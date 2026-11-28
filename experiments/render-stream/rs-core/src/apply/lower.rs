@@ -22,9 +22,97 @@ pub enum TexRef {
     Wire(Id),
 }
 
+/// How a lowered command was identified as text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TextKind {
+    #[default]
+    None,
+    Msdf,
+    Glyph,
+}
+
+/// Offline diagnostics: map packed vertex item rows back to wire item IDs. Build on demand;
+/// rows are slab slots and cannot be inferred from paint order or from equal transforms.
+pub fn census_item_rows(applier: &super::Applier) -> std::collections::HashMap<u32, Id> {
+    applier
+        .items
+        .iter()
+        .map(|(&id, rec)| (rec.row, id))
+        .collect()
+}
+
+/// Largest glyph source-region side, in texture pixels.
+pub const GLYPH_MAX_REGION_SIDE: f32 = 256.0;
+/// A bitmap atlas must be shared by at least this many distinct items.
+pub const GLYPH_MIN_ITEMS: usize = 2;
+/// Godot image formats used by bitmap glyph atlases.
+pub const GLYPH_ATLAS_FORMATS: &[&str] = &["L8", "RGBA8"];
+
+/// Census-only heuristic over all current texture users, followed by metadata annotation.
+/// Call again when any user's commands or texture format changes, even if a text item's
+/// geometry did not change. No wire facts or draw geometry are modified.
+pub fn classify_census_text<'a>(
+    state: &crate::state::ResolvedState,
+    lowered: impl IntoIterator<Item = &'a mut Lowered>,
+) {
+    use std::collections::{HashMap, HashSet};
+    #[derive(Default)]
+    struct Usage {
+        rejected: bool,
+        size: Option<[f32; 2]>,
+        varied: bool,
+        items: HashSet<Id>,
+    }
+    let mut usage: HashMap<Id, Usage> = HashMap::new();
+    for item in state.items.values() {
+        for cmd in &item.commands.list {
+            let Some(tex) = cmd.tex() else { continue };
+            let u = usage.entry(tex).or_default();
+            u.items.insert(item.id);
+            if let Command::TextureRectRegion { src, .. } = cmd {
+                let size = [src[2].abs(), src[3].abs()];
+                u.rejected |= size
+                    .iter()
+                    .any(|&v| !v.is_finite() || v <= 0.0 || v > GLYPH_MAX_REGION_SIDE);
+                if let Some(first) = u.size {
+                    u.varied |= size != first;
+                } else {
+                    u.size = Some(size);
+                }
+            } else {
+                u.rejected = true;
+            }
+        }
+    }
+    let atlases: HashSet<Id> = usage
+        .into_iter()
+        .filter_map(|(id, u)| {
+            let format = state.textures.get(&id)?.format.as_deref()?;
+            (!u.rejected
+                && u.varied
+                && u.items.len() >= GLYPH_MIN_ITEMS
+                && GLYPH_ATLAS_FORMATS.contains(&format))
+            .then_some(id)
+        })
+        .collect();
+    for item in lowered {
+        for d in &mut item.draws {
+            d.text = if d.msdf.is_some() {
+                TextKind::Msdf
+            } else if matches!(d.tex, TexRef::Wire(id) if atlases.contains(&id)) {
+                TextKind::Glyph
+            } else {
+                TextKind::None
+            };
+        }
+    }
+}
+
 /// One lowered draw: an index range of the item's own arrays and the state the op fixes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LDraw {
+    /// Diagnostic text identity; bitmap glyphs are classified only for census.
+    pub text: TextKind,
     pub first_index: u32,
     pub index_count: u32,
     pub tex: TexRef,
@@ -303,6 +391,7 @@ impl<'a> Builder<'a> {
     fn begin(&mut self, tex: TexRef, force_repeat: bool) -> usize {
         let first = self.out.idx.len() as u32;
         self.out.draws.push(LDraw {
+            text: TextKind::None,
             first_index: first,
             index_count: 0,
             tex,
@@ -700,6 +789,11 @@ fn region(b: &mut Builder<'_>, r: Region) {
     // An MSDF rect keeps the flag with Godot's default white texture too: the GLES3 renderer
     // sets INSTANCE_FLAGS_USE_MSDF whatever the texture (rasterizer_canvas_gles3.cpp:999).
     b.out.draws[d].msdf = r.msdf;
+    b.out.draws[d].text = if r.msdf.is_some() {
+        TextKind::Msdf
+    } else {
+        TextKind::None
+    };
     if texref == TexRef::White {
         b.quad(dst, [0.0, 0.0, 1.0, 1.0], false, r.modulate);
     } else {

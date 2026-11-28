@@ -137,6 +137,10 @@ pub const DRAW_GROUP_COMPOSITE: u32 = 64;
 /// instance (identity transform, white, zero custom), so its arithmetic is unchanged.
 pub const DRAW_INSTANCED: u32 = 128;
 
+/// Census-only bitmap glyph identity. Producers leave this off on normal paths;
+/// it carries no new executor behaviour.
+pub const DRAW_TEXT_GLYPH: u32 = 256;
+
 /// One instance of a [`DRAW_INSTANCED`] draw: 64 bytes, Godot's `MULTIMESH_TRANSFORM_2D` instance
 /// as its GLES3 storage hands it to `canvas.glsl` (`instance_xform0`, `instance_xform1`, then the
 /// colour and custom data unpacked).
@@ -1040,6 +1044,7 @@ pub mod plan;
 /// [`TextureOp::Surface`] operations in order. [`pdl1::encode`] writes `PDL1` for a root list
 /// without aliases (every list before /16), `PDL2` otherwise; [`pdl1::decode`] reads both.
 pub mod fill;
+pub mod lift;
 
 pub mod pdl1 {
     use super::*;

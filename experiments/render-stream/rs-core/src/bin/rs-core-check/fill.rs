@@ -50,6 +50,16 @@ fn group_owner_textures(
 /// reasons and their top five draw/op triggers, region/area/call distributions, structural changes
 /// and scissored fill costs. `--pin-time` holds shader time at the first planned frame for hashing.
 pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
+    replay(args, None, &mut std::io::stdout().lock())
+}
+
+/// Share validation, resource loading, program registration and continuous apply with census.
+/// Census branches before fill's texture sampling and only accounts selected frames.
+pub(crate) fn replay(
+    args: &Args,
+    mut census: Option<super::census::Census>,
+    out: &mut dyn Write,
+) -> ExitCode {
     use gsw_canvas_draw_list::fill::{self, Class, FillOptions};
     use gsw_canvas_draw_list::TextureOp;
     use render_stream_core::apply::geom;
@@ -81,7 +91,7 @@ pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
         },
     };
     let draws_dir = args.get("draws").map(PathBuf::from);
-    let run = || -> Result<(), wire::Error> {
+    let mut run = || -> Result<(), wire::Error> {
         let data = std::fs::read(path)
             .map_err(|e| wire::Error::new("recording-unreadable", e.to_string()))?;
         let version = wire::version_of_magic(&data)
@@ -113,6 +123,9 @@ pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
             format: gsw_canvas_draw_list::Format::Rgb10A2,
         });
         a.cover_walk = args.get("cover") != Some("off");
+        if census.is_some() {
+            a.set_census_text(true);
+        }
         a.set_cover_noops(args.get("noop") != Some("off"));
         a.set_cover_tiles(args.get("tiles") != Some("off"));
         a.set_group_scissor(args.get("group-scissor") != Some("off"));
@@ -120,7 +133,6 @@ pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
         a.set_group_cells(args.get("group-cells") != Some("off"));
         let mut payloads = PayloadStore::default();
         let mut need = Vec::new();
-        let mut out = std::io::stdout().lock();
         // Per shader hash: (samples the screen, with mipmaps; reads TIME).
         let mut shader_use: HashMap<render_stream_core::state::Hash, (bool, bool)> = HashMap::new();
         let mut programs = 1u32;
@@ -150,30 +162,60 @@ pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. } => {}
                 Accepted::Transaction => {
+                    if census.as_ref().is_some_and(|c| c.past_end(v.state().seq)) {
+                        break;
+                    }
                     payloads.accept_transaction(&v, span.bytes(&data))?;
                     a.prepare(v.state(), v.delta());
                     a.needed(v.state(), v.delta(), &payloads, &mut need);
                     for h in &need {
-                        let Some(dir) = store.as_ref() else { break };
-                        for ext in ["grt", "grm", "grp"] {
-                            let p = dir.join("sha256").join(format!("{}.{ext}", h.to_hex()));
-                            if let Ok(b) = std::fs::read(&p) {
-                                payloads.provide(&b, h, version, true)?;
-                                break;
+                        let mut loaded = false;
+                        if let Some(dir) = store.as_ref() {
+                            for ext in ["grt", "grm", "grp"] {
+                                let p = dir.join("sha256").join(format!("{}.{ext}", h.to_hex()));
+                                if let Ok(b) = std::fs::read(&p) {
+                                    payloads.provide(&b, h, version, true)?;
+                                    loaded = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !loaded {
+                            if let Some(c) = census.as_mut() {
+                                c.skipped_hashes.insert(*h);
                             }
                         }
                     }
-                    register_synthetic_programs(
-                        &mut a,
-                        v.state(),
-                        &payloads,
-                        &mut programs,
-                        Some(&mut shader_use),
-                    )?;
+                    if let Some(c) = census.as_mut() {
+                        c.vertex_stage_programs += register_census_programs(
+                            &mut a,
+                            v.state(),
+                            &payloads,
+                            &mut programs,
+                            Some(&mut shader_use),
+                        )?;
+                    } else {
+                        register_synthetic_programs(
+                            &mut a,
+                            v.state(),
+                            &payloads,
+                            &mut programs,
+                            Some(&mut shader_use),
+                        )?;
+                    }
                     let covered = {
                         let st = a.apply(v.state(), v.delta(), &payloads);
                         (st.covered_draws, st.covered_ops, st.noop_draws)
                     };
+                    if let Some(c) = census.as_mut() {
+                        if c.wants(v.state().seq) {
+                            let line = c.observe(&a, v.state(), v.item_meta());
+                            writeln!(out, "{line}")
+                                .map_err(|e| wire::Error::new("io", e.to_string()))?;
+                        }
+                        a.list.consumed();
+                        continue;
+                    }
                     for op in &a.list.texture_ops {
                         match *op {
                             TextureOp::Upload {
@@ -522,6 +564,9 @@ pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
                 }
             }
         }
+        if let Some(c) = census.as_ref() {
+            writeln!(out, "{}", c.summary()).map_err(|e| wire::Error::new("io", e.to_string()))?;
+        }
         if let Some(p) = damage_out.as_ref() {
             std::fs::write(p, format!("{:#}\n", damage.report()))
                 .map_err(|e| wire::Error::new("io", e.to_string()))?;
@@ -531,7 +576,8 @@ pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("rs-core-check fill: {e}");
+            let command = if census.is_some() { "census" } else { "fill" };
+            eprintln!("rs-core-check {command}: {e}");
             ExitCode::FAILURE
         }
     }
@@ -868,6 +914,55 @@ pub(crate) fn register_synthetic_programs(
         a.set_program(hash, ProgramEntry::Ready(info));
     }
     Ok(())
+}
+
+/// Census alone needs conservative vertex bounds; ordinary synthetic programs keep their facts.
+pub(crate) fn register_census_programs(
+    a: &mut render_stream_core::apply::Applier,
+    state: &render_stream_core::state::ResolvedState,
+    payloads: &render_stream_core::apply::payloads::PayloadStore,
+    next: &mut u32,
+    shader_use: Option<
+        &mut std::collections::HashMap<render_stream_core::state::Hash, (bool, bool)>,
+    >,
+) -> Result<u32, wire::Error> {
+    use render_stream_core::apply::programs::ProgramEntry;
+    // Capture only new hashes before the ordinary helper resolves them. The override is census-only;
+    // every other caller retains the same synthetic metadata and does not scan vertex code.
+    let pending: std::collections::HashSet<_> = a
+        .pending_shaders(state)
+        .into_iter()
+        .map(|(_, hash, _)| hash)
+        .collect();
+    register_synthetic_programs(a, state, payloads, next, shader_use)?;
+    let mut vertex_programs = 0;
+    for hash in pending {
+        let code = payloads.shaders.get(&hash).map_or("", String::as_str);
+        if !census_vertex_stage(code) {
+            continue;
+        }
+        if let Some(ProgramEntry::Ready(info)) = a.program_entry(&hash) {
+            let mut info = info.clone();
+            info.vertex = true;
+            a.set_program(hash, ProgramEntry::Ready(info));
+            vertex_programs += 1;
+        }
+    }
+    Ok(vertex_programs)
+}
+
+/// Match `void\s+vertex\s*\(` without a parser dependency. Unknown code is conservative too.
+fn census_vertex_stage(code: &str) -> bool {
+    code.trim().is_empty()
+        || code.contains("skip_vertex_transform")
+        || code.match_indices("void").any(|(i, _)| {
+            let rest = &code[i + "void".len()..];
+            rest.starts_with(char::is_whitespace)
+                && rest
+                    .trim_start()
+                    .strip_prefix("vertex")
+                    .is_some_and(|s| s.trim_start().starts_with('('))
+        })
 }
 
 #[cfg(test)]

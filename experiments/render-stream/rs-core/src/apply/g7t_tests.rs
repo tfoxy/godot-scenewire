@@ -758,3 +758,165 @@ fn canvas_texture_payload_present_keeps_draw_bytes_identical() {
         before.list.consumed();
     }
 }
+
+mod text_identity {
+    use super::*;
+    use gsw_canvas_draw_list::{DRAW_MSDF, DRAW_TEXT_GLYPH};
+    use lower::TextKind;
+
+    fn region(size: [f32; 2]) -> Command {
+        Command::TextureRectRegion {
+            tex: Some(11),
+            transpose: false,
+            clip_uv: false,
+            rect: [0.0, 0.0, 8.0, 8.0],
+            src: [0.0, 0.0, size[0], size[1]],
+            modulate: [1.0; 4],
+        }
+    }
+
+    fn scene() -> (ResolvedState, PayloadStore) {
+        let (mut state, mut store) = canvas_texture_mesh_scene();
+        provide_canvas_diffuse(&mut store);
+        let item = state.items.get_mut(&9).unwrap();
+        item.commands = commands(vec![region([8.0, 12.0])], vec![]);
+        let mut other = item.clone();
+        other.id = 10;
+        other.draw_index = 10;
+        other.xform[4] = 24.0;
+        other.commands = commands(vec![region([6.0, 12.0])], vec![]);
+        state.items.insert(10, other);
+        state.canvases.get_mut(&1).unwrap().items.push(10);
+        (state, store)
+    }
+
+    fn kinds(state: &ResolvedState) -> Vec<TextKind> {
+        let tables = Tables {
+            textures: HashMap::from([(11, (512, 512))]),
+        };
+        let mut lowered: Vec<_> = [9, 10]
+            .iter()
+            .map(|id| lower::lower(&state.items[id].commands, &tables))
+            .collect();
+        lower::classify_census_text(state, &mut lowered);
+        lowered
+            .iter()
+            .flat_map(|l| l.draws.iter().map(|d| d.text))
+            .collect()
+    }
+
+    #[test]
+    fn msdf_is_text_without_census() {
+        let tables = Tables {
+            textures: HashMap::from([(11, (512, 512))]),
+        };
+        let c = commands(
+            vec![Command::MsdfTextureRectRegion {
+                tex: Some(11),
+                outline: 0,
+                rect: [0.0, 0.0, 8.0, 8.0],
+                src: [0.0, 0.0, 8.0, 8.0],
+                modulate: [1.0; 4],
+                px_range: 8.0,
+                scale: 1.0,
+            }],
+            vec![],
+        );
+        assert_eq!(lower::lower(&c, &tables).draws[0].text, TextKind::Msdf);
+    }
+
+    #[test]
+    fn varied_shared_atlas_regions_are_glyphs() {
+        let (mut state, _) = scene();
+        for format in ["RGBA8", "L8"] {
+            state.textures.get_mut(&11).unwrap().format = Some(format.into());
+            assert_eq!(kinds(&state), vec![TextKind::Glyph; 2]);
+        }
+    }
+
+    #[test]
+    fn one_large_sprite_region_rejects_the_whole_atlas() {
+        let (mut state, _) = scene();
+        state.items.get_mut(&10).unwrap().commands.list[0] = region([257.0, 12.0]);
+        assert_eq!(kinds(&state), vec![TextKind::None; 2]);
+    }
+
+    #[test]
+    fn plain_texture_rect_rejects_the_whole_atlas() {
+        let (mut state, _) = scene();
+        state
+            .items
+            .get_mut(&10)
+            .unwrap()
+            .commands
+            .list
+            .push(Command::TextureRect {
+                tex: Some(11),
+                tile: false,
+                transpose: false,
+                rect: [0.0, 0.0, 8.0, 8.0],
+                modulate: [1.0; 4],
+            });
+        assert_eq!(kinds(&state), vec![TextKind::None; 3]);
+    }
+
+    #[test]
+    fn equal_regions_single_item_and_other_formats_are_not_glyphs() {
+        let (mut state, _) = scene();
+        state.items.get_mut(&10).unwrap().commands.list[0] = region([8.0, 12.0]);
+        assert_eq!(kinds(&state), vec![TextKind::None; 2]);
+        let (mut state, _) = scene();
+        state.items.remove(&10);
+        let tables = Tables {
+            textures: HashMap::from([(11, (512, 512))]),
+        };
+        let mut lowered = lower::lower(&state.items[&9].commands, &tables);
+        lower::classify_census_text(&state, [&mut lowered]);
+        assert_eq!(lowered.draws[0].text, TextKind::None);
+        let (mut state, _) = scene();
+        state.textures.get_mut(&11).unwrap().format = Some("RGB8".into());
+        assert_eq!(kinds(&state), vec![TextKind::None; 2]);
+    }
+
+    #[test]
+    fn packed_glyph_flag_is_opt_in_and_updates_cross_item_usage() {
+        let (mut state, store) = scene();
+        let mut a = canvas_texture_applier();
+        a.cover_walk = false;
+        a.apply(
+            &state,
+            &TxDelta {
+                full: true,
+                ..Default::default()
+            },
+            &store,
+        );
+        let normal = a.list.draws.clone();
+        assert_eq!(normal.len(), 2);
+        assert!(normal
+            .iter()
+            .all(|d| d.flags & (DRAW_TEXT_GLYPH | DRAW_MSDF) == 0));
+        a.set_census_text(true);
+        a.apply(&state, &TxDelta::default(), &store);
+        assert!(a.list.draws.iter().all(|d| d.flags & DRAW_TEXT_GLYPH != 0));
+        let mut stripped = a.list.draws.clone();
+        for d in &mut stripped {
+            d.flags &= !DRAW_TEXT_GLYPH;
+        }
+        assert_eq!(stripped, normal);
+        // Changing a different user's source region invalidates cached text identity.
+        state.items.get_mut(&10).unwrap().commands.list[0] = region([257.0, 12.0]);
+        a.apply(&state, &TxDelta::default(), &store);
+        assert!(a.list.draws.iter().all(|d| d.flags & DRAW_TEXT_GLYPH == 0));
+        state.items.get_mut(&10).unwrap().commands.list[0] = region([6.0, 12.0]);
+        a.apply(&state, &TxDelta::default(), &store);
+        assert!(a.list.draws.iter().all(|d| d.flags & DRAW_TEXT_GLYPH != 0));
+        a.set_census_text(false);
+        a.apply(&state, &TxDelta::default(), &store);
+        assert_eq!(a.list.draws, normal);
+        assert!(a
+            .lowered_items()
+            .iter()
+            .all(|(_, l)| l.draws.iter().all(|d| d.text == TextKind::None)));
+    }
+}

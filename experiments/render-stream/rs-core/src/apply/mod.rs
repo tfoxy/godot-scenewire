@@ -755,6 +755,8 @@ struct Spare {
 
 /// The applier: owns the packed list it fills.
 pub struct Applier {
+    /// Bitmap text diagnostics, opt-in; never enabled by normal clients.
+    census_text: bool,
     pub tweens: crate::tweens::Playback,
     pub list: DrawList,
     /// Client-owned TIME pin; absent keeps the carried clock. No TIME reader still uses 0.
@@ -1342,6 +1344,24 @@ fn sampler_bits(filter: Filter, repeat: Repeat, force_repeat: bool) -> u32 {
 }
 
 impl Applier {
+    /// Enable offline text identity. Forces assembly on census applies so changes in any
+    /// atlas user's commands are reflected even when the text geometry stays cached.
+    pub fn set_census_text(&mut self, enabled: bool) {
+        if self.census_text != enabled {
+            self.census_text = enabled;
+            self.force_walk = true;
+            if !enabled {
+                for rec in self.items.values_mut() {
+                    for d in &mut rec.lowered.draws {
+                        if d.text == lower::TextKind::Glyph {
+                            d.text = lower::TextKind::None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn new(viewport: Viewport) -> Self {
         let target = Target {
             width: viewport.width,
@@ -1354,6 +1374,7 @@ impl Applier {
             surface: gsw_canvas_draw_list::ROOT_SURFACE,
         };
         Applier {
+            census_text: false,
             tweens: Default::default(),
             list: DrawList::new(target),
             pinned_shader_time: None,
@@ -3174,6 +3195,9 @@ impl Applier {
         if std::mem::take(&mut self.ov_walk) {
             why |= Why::OVERRIDE;
         }
+        if self.census_text {
+            self.force_walk = true;
+        }
         if std::mem::take(&mut self.force_walk) {
             why |= Why::CANVAS;
         }
@@ -4316,6 +4340,9 @@ impl Applier {
     // ------------------------------------------------------------------------------- assembly
 
     fn assemble(&mut self, state: &ResolvedState) {
+        if self.census_text {
+            lower::classify_census_text(state, self.items.values_mut().map(|r| &mut r.lowered));
+        }
         // The table the cover walk culled is rebuilt from the assembled one.
         self.cover_unswap();
         // G7o2: the previous index buffer and draw table, to mark only what changed.
@@ -4571,6 +4598,7 @@ impl Applier {
             for ld in &rec.lowered.draws {
                 lowered_draws += 1;
                 let LDraw {
+                    text,
                     first_index,
                     index_count,
                     tex,
@@ -4657,6 +4685,11 @@ impl Applier {
                         scissor: scissor.unwrap_or([0; 4]),
                         flags: if scissor.is_some() { DRAW_SCISSOR } else { 0 }
                             | if msdf.is_some() { DRAW_MSDF } else { 0 }
+                            | if self.census_text && text == lower::TextKind::Glyph {
+                                gsw_canvas_draw_list::DRAW_TEXT_GLYPH
+                            } else {
+                                0
+                            }
                             | if instanced.is_some() {
                                 DRAW_INSTANCED
                             } else {

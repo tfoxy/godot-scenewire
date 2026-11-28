@@ -21,6 +21,7 @@
 //!   rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]
 //!   rs-core-check fill <recording> [--store <dir>] [--seqs 8,18,...] [--every N] [--cell 8]
 //!                      [--damage <summary.json>] [--damage-every N] [--pin-time] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off]
+//!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover]
 //!   rs-core-check motion <recording> [--store <dir>] [--why]
 //!
 //! `goldens` runs golden-2 ... golden-19 (exits non-zero on any failing check). `transcode` (W13a,
@@ -70,6 +71,8 @@ mod calls;
 #[path = "rs-core-check/fill.rs"]
 mod fill_cmd;
 use fill_cmd::cmd_fill;
+#[path = "rs-core-check/census.rs"]
+mod census;
 #[path = "rs-core-check/apply_digests.rs"]
 mod apply_digests;
 
@@ -110,6 +113,7 @@ fn usage() -> ExitCode {
          rs-core-check draw-skip-diff <recording>... [--store <dir>] [--every N] [--sabotage ph3-drop-pending]\n  \
          rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]\n  \
          rs-core-check fill <recording> [--store <dir>] [--seqs a,b] [--every N] [--cell 8] [--damage <summary.json>] [--damage-every N] [--pin-time] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off] [--group-cells off]\n  \
+         rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover]\n  \
          rs-core-check motion <recording> [--store <dir>] [--why]\n  \
          rs-core-check live-decode <coded> [--expect <recording>] [--bases keep|none] [--repeats N] [--stats <jsonl>] [--sabotage drop-base|wrong-prefix]"
     );
@@ -138,6 +142,13 @@ impl Args {
                     || name == "why"
                     || name == "pin-time"
                     || name == "damage-compare-naive"
+                    || (name == "cover"
+                        && raw.get(i + 1).is_none_or(|v| {
+                            !matches!(
+                                v.as_str(),
+                                "on" | "off" | "eager" | "deferred" | "1" | "0"
+                            )
+                        }))
                 {
                     flags.push((name.to_string(), "1".to_string()));
                 } else {
@@ -185,6 +196,7 @@ fn main() -> ExitCode {
         "lowered" => cmd_lowered(&args),
         "state-dump" => cmd_state_dump(&args),
         "fill" => cmd_fill(&args),
+        "census" => census::cmd(&args),
         "calls" => calls::cmd(&args),
         "motion" => cmd_motion(&args),
         "validate" => cmd_validate(&args),
