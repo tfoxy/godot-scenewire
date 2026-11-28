@@ -78,7 +78,6 @@ func _record(meta: Dictionary, body: PackedByteArray) -> PackedByteArray:
 
 func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1, placeholder: bool = false) -> PackedByteArray:
 	var offset: int = RsWire.as_int(record["offset"])
-	var end: int = offset + RsWire.as_int(record["byte_length"])
 	var meta_end: int = offset + 8 + data.decode_u32(offset + 4)
 	var meta: Dictionary = _integers(JSON.parse_string(data.slice(offset + 8, meta_end).get_string_from_utf8()))
 	meta["seq"] = seq
@@ -93,9 +92,9 @@ func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1
 				texture.merge({"kind": "placeholder", "hash": null, "format": null, "width": 0, "height": 0, "payload_bytes": 0}, true)
 	for id: int in [8, 9]:
 		var canvas_texture: Dictionary = {
-			"id": id, "origin": "created", "kind": "canvas", "status": "ok", "reason": null,
-			"version": seq, "hash": null, "format": null, "width": 0, "height": 0,
-			"mipmaps": false, "payload_bytes": 0,
+			"id": id, "origin": "created", "adopted_content": null, "kind": "canvas", "status": "ok", "reason": null,
+			"version": seq, "hash": null, "format": null, "source_format": null, "width": 0, "height": 0,
+			"mipmaps": false, "payload_bytes": 0, "variants": [],
 			"canvas": {"diffuse": 1, "filter": "default", "repeat": "default"},
 		}
 		if seq == 5:
@@ -126,15 +125,51 @@ func _canvas_transaction(data: PackedByteArray, record: Dictionary, seq: int = 1
 		for command: Dictionary in commands:
 			if command.has("tex") and command["tex"] in [1, 2]:
 				command["tex"] = 8 + RsWire.as_int(item["id"]) % 2
-	return _record(meta, data.slice(meta_end, end))
+	# Draw one opaque red rect in canvas coordinates despite a nonidentity item transform.
+	# Append the item and its command floats in wire traversal order.
+	var template_item: Dictionary = items[0]
+	var identity_item: Dictionary = template_item.duplicate(true)
+	identity_item["id"] = 6
+	identity_item["draw_index"] = 5
+	identity_item["material"] = null
+	identity_item["commands"] = [{"op": "add_rect", "aa": false, "f": meta["blocks"][2]["count"]}]
+	var ordered_item: Dictionary = {}
+	for key: String in identity_item:
+		if key == "content_version":
+			ordered_item["use_identity_transform"] = true
+		ordered_item[key] = identity_item[key]
+	items.append(ordered_item)
+	var canvas: Dictionary = meta["canvases"][0]
+	var canvas_items: Array = canvas["items"]
+	canvas_items.append(6)
+	var spans: Array = RsWire._frame(data, offset)["blocks"]
+	var body := PackedByteArray()
+	body.resize(4)
+	body.encode_u32(0, spans.size())
+	for i: int in spans.size():
+		var start: int = spans[i][0]
+		var size: int = spans[i][1]
+		var block: PackedByteArray = data.slice(start, start + size)
+		if i == 0:
+			block.append_array(PackedFloat32Array([1, 0, 0, 1, 200, 100, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0]).to_byte_array())
+			meta["blocks"][i]["count"] += 18
+		elif i == 2:
+			block.append_array(PackedFloat32Array([500, 300, 16, 16, 1, 0, 0, 1]).to_byte_array())
+			meta["blocks"][i]["count"] += 8
+		var length := PackedByteArray()
+		length.resize(4)
+		length.encode_u32(0, block.size())
+		body.append_array(length)
+		body.append_array(block)
+	return _record(meta, body)
 
 
 func _run() -> void:
 	var rid_errors := RidErrors.new()
 	OS.add_logger(rid_errors)
 	var base: String = ProjectSettings.globalize_path("res://../../../.local/teardown-selftest")
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-6/inline.rs6")
-	var records: Array[Dictionary] = RsWire.split_records(data, 6)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-11/inline.rs11")
+	var records: Array[Dictionary] = RsWire.split_records(data, 11)["records"]
 	var session: PackedByteArray = data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"]))
 	var transaction := PackedByteArray()
 	var transaction_record: Dictionary = {}
@@ -162,7 +197,7 @@ func _run() -> void:
 	var settings: Dictionary = {
 		"RS_RECEIVER_OUT": base.path_join("applied.json"),
 		"RS_RECEIVER_URL": "ws://127.0.0.1:1/render-stream",
-		"RS_RECEIVER_PROTOCOL": "6", "RS_RECEIVER_RECEIVED_MAX_BYTES": "0",
+		"RS_RECEIVER_PROTOCOL": "11", "RS_RECEIVER_RECEIVED_MAX_BYTES": "0",
 	}
 	for key: String in settings:
 		saved[key] = OS.get_environment(key) if OS.has_environment(key) else null
@@ -205,7 +240,9 @@ func _run() -> void:
 			await process_frame
 			if DisplayServer.get_name() != "headless":
 				await RenderingServer.frame_post_draw
-				print("[teardown-selftest] %s seq %d pixels %s" % [mode, seq - 1, RsWire.sha256_hex(viewport.get_texture().get_image().get_data())])
+				var image: Image = viewport.get_texture().get_image()
+				_check(mode + " applies identity transform %d" % seq, image.get_pixel(508, 308).is_equal_approx(Color.RED))
+				print("[teardown-selftest] %s seq %d pixels %s" % [mode, seq - 1, RsWire.sha256_hex(image.get_data())])
 			accepted = applier.accept(_canvas_transaction(data, transaction_record, seq, seq == 2), 0)
 			errors = accepted["errors"]
 			_check(mode + " accepts replacement %d" % seq, errors.is_empty())

@@ -41,7 +41,6 @@ namespace {
 struct Gd {
   GDExtensionClassLibraryPtr library = nullptr;
   GDExtensionInterfaceGlobalGetSingleton global_get_singleton = nullptr;
-  GDExtensionInterfaceGetGodotVersion get_godot_version = nullptr;  // UIT
   GDExtensionInterfaceClassdbGetMethodBind classdb_get_method_bind = nullptr;
   GDExtensionInterfaceObjectMethodBindPtrcall ptrcall = nullptr;
   GDExtensionInterfaceObjectDestroy object_destroy = nullptr;
@@ -504,108 +503,111 @@ inline void rs_call(Rs which, std::initializer_list<const void *> args, void *re
   gd.ptrcall(engine.binds[which], engine.rs, args.size() ? args.begin() : nullptr, ret);
 }
 
-// UIT (render-stream-11.md "As built (UIT)"): RenderingServer binds no
-// canvas_item_set_use_identity_transform (rendering_server.cpp has no ClassDB entry; only
-// CPUParticles2D calls it, through CanvasItem), so the shim calls the virtual through the
-// singleton's vtable, as the capture hooks it. 461 is its slot in Godot 4.5.1's RenderingServer
-// (calibration/godot-4.5.1-stable-linux-release.json, the header's declaration order; the Itanium
-// ABI lays the wasm vtable out the same way). RenderingServer derives from Object alone, so the
-// singleton pointer needs no adjustment. A RID is one uint64 passed by value, as hooks.cpp takes
-// it. Any engine other than 4.5.1 refuses the op instead of calling an unknown slot.
-constexpr size_t kUseIdentityTransformSlot = 461;
+// Unbound RenderingServer setters must be located in this engine's vtable, not the
+// capture binary's calibration: Object's prefix differs between engine builds. Ptrcall two
+// bound setters on a stand-in object whose typed trampolines record the virtual slot. Only
+// accept the header's exact distance and call the virtual immediately after the second setter.
+// Keep each probe's virtual-call signature ABI-compatible (including RID by value on wasm).
 struct RidByValue {
   uint64_t id;
 };
-using FnSetUseIdentityTransform = void (*)(void *, RidByValue, bool);
+namespace slotprobe {
+constexpr int SLOTS = 640;
+template <typename Rid, typename Value>
+struct Probe {
+  using Fn = void (*)(void *, Rid, Value);
+  inline static int hit = -1;
+  template <int N>
+  static void tramp(void *, Rid, Value) {
+    hit = N;
+  }
+  template <int... I>
+  static constexpr std::array<Fn, sizeof...(I)> make_table(std::integer_sequence<int, I...>) {
+    return {{&tramp<I>...}};
+  }
+  inline static const std::array<Fn, SLOTS> TABLE = make_table(std::make_integer_sequence<int, SLOTS>{});
+  struct alignas(16) Fake {
+    const Fn *vptr;
+    uint8_t zero[8192];
+  };
 
-bool identity_slot_known() {
-  GDExtensionGodotVersion v{};
-  gd.get_godot_version(&v);
-  return v.major == 4 && v.minor == 5 && v.patch == 1;
+  static int adjacent_slot(Rs first, Rs second, int distance, const void *value, int (&hits)[2]) {
+    static Fake fake;
+    std::memset(&fake, 0, sizeof(fake));
+    fake.vptr = TABLE.data();
+    uint64_t rid = 0;
+    const void *args[2] = {&rid, value};
+    const Rs binds[2] = {first, second};
+    for (int k = 0; k < 2; k++) {
+      hit = -1;
+      gd.ptrcall(engine.binds[binds[k]], &fake, args, nullptr);
+      hits[k] = hit;
+    }
+    return hits[0] >= 0 && hits[1] == hits[0] + distance && hits[1] + 1 < SLOTS
+               ? hits[1] + 1
+               : -1;
+  }
+};
+struct State {
+  int slot = -2;  // -2: not probed; -1: refused for this engine.
+  int unset = 0;
+};
+State identity, seed;
+}  // namespace slotprobe
+
+// RenderingServer does not bind canvas_item_set_use_identity_transform. In
+// servers/rendering_server.h draw_behind_parent is six virtuals after clip, then identity
+// immediately follows draw_behind_parent.
+int identity_slot() {
+  auto &state = slotprobe::identity;
+  if (state.slot != -2) return state.slot;
+  GDExtensionBool value = false;
+  int hits[2] = {-1, -1};
+  state.slot = slotprobe::Probe<RidByValue, bool>::adjacent_slot(
+      RS_CANVAS_ITEM_SET_CLIP, RS_CANVAS_ITEM_SET_DRAW_BEHIND_PARENT, 6, &value, hits);
+  if (state.slot < 0) {
+    std::fprintf(stderr, "[rs_core_ext] canvas_item_set_use_identity_transform probe failed "
+                         "(slots %d, %d): the item keeps its composed transform\n", hits[0], hits[1]);
+  }
+  return state.slot;
 }
 
 void set_use_identity_transform(uint64_t item, bool enable) {
-  static const bool known = identity_slot_known();
-  if (!known) {
-    static bool warned = false;
-    if (!warned) {
-      warned = true;
-      std::fprintf(stderr, "[rs_core_ext] canvas_item_set_use_identity_transform: no known vtable slot "
-                           "on this engine (4.5.1 only); the item keeps its composed transform\n");
-    }
+  int slot = identity_slot();
+  if (slot < 0) {
+    slotprobe::identity.unset++;
     return;
   }
   void **vtable = *reinterpret_cast<void ***>(engine.rs);
-  reinterpret_cast<FnSetUseIdentityTransform>(vtable[kUseIdentityTransformSlot])(engine.rs, RidByValue{item},
-                                                                                 enable);
+  using Fn = void (*)(void *, RidByValue, bool);
+  reinterpret_cast<Fn>(vtable[slot])(engine.rs, RidByValue{item}, enable);
 }
 
-// PM6a (render-stream-12.md "As built (PM6a)"): `particles_set_seed`. Godot 4.5.1 declares it a
-// RenderingServer virtual but binds it to no method, so no ptrcall reaches it. The shim calls the
-// virtual itself, at the vtable slot right after `particles_set_collision_base_size`'s (the header
-// declares the two in that order). That slot is not a constant: the Object prefix differs between
-// the editor and a release template. So the shim finds it once, by ptrcalling two bound
-// `(RID, float)` setters on a stand-in object whose vtable is a table of trampolines that each
-// record their own index. The two indices must lie exactly 14 slots apart (the header's distance
-// from `particles_set_amount_ratio`); otherwise the seed is left unset and counted.
-namespace seedprobe {
-constexpr int SLOTS = 640;
-using ProbeFn = void (*)(void *, uint64_t, float);
-using SeedFn = void (*)(void *, uint64_t, uint32_t);
-int g_hit = -1;
-template <int N>
-void tramp(void *, uint64_t, float) {
-  g_hit = N;
-}
-template <int... I>
-constexpr std::array<ProbeFn, sizeof...(I)> make_table(std::integer_sequence<int, I...>) {
-  return {{&tramp<I>...}};
-}
-const std::array<ProbeFn, SLOTS> TABLE = make_table(std::make_integer_sequence<int, SLOTS>{});
-struct alignas(16) Fake {
-  const ProbeFn *vptr;
-  uint8_t zero[8192];
-};
-// -2: not probed yet; -1: the probe failed (the seed is never set).
-int g_slot = -2;
-int g_unset = 0;
-}  // namespace seedprobe
-
+// particles_set_seed is also unbound: collision_base_size follows amount_ratio by
+// fourteen virtuals, then seed immediately follows collision_base_size.
 int seed_slot() {
-  using namespace seedprobe;
-  if (g_slot != -2) return g_slot;
-  g_slot = -1;
-  static Fake fake;
-  std::memset(&fake, 0, sizeof(fake));
-  fake.vptr = TABLE.data();
-  uint64_t rid = 0;
-  double v = 0.0;
-  const void *args[2] = {&rid, &v};
+  auto &state = slotprobe::seed;
+  if (state.slot != -2) return state.slot;
+  double value = 0.0;
   int hits[2] = {-1, -1};
-  const int binds[2] = {RS_PARTICLES_SET_AMOUNT_RATIO, RS_PARTICLES_SET_COLLISION_BASE_SIZE};
-  for (int k = 0; k < 2; k++) {
-    g_hit = -1;
-    gd.ptrcall(engine.binds[binds[k]], &fake, args, nullptr);
-    hits[k] = g_hit;
-  }
-  if (hits[0] >= 0 && hits[1] == hits[0] + 14 && hits[1] + 1 < SLOTS) {
-    g_slot = hits[1] + 1;
-  } else {
+  state.slot = slotprobe::Probe<uint64_t, float>::adjacent_slot(
+      RS_PARTICLES_SET_AMOUNT_RATIO, RS_PARTICLES_SET_COLLISION_BASE_SIZE, 14, &value, hits);
+  if (state.slot < 0) {
     std::fprintf(stderr, "[rs_core_ext] particles_set_seed probe failed (slots %d, %d): seeds stay unset\n",
                  hits[0], hits[1]);
   }
-  return g_slot;
+  return state.slot;
 }
 
 void particles_set_seed(uint64_t particles, uint32_t seed) {
   int slot = seed_slot();
   if (slot < 0) {
-    seedprobe::g_unset++;
+    slotprobe::seed.unset++;
     return;
   }
   void **vtable = *reinterpret_cast<void ***>(engine.rs);
-  auto fn = reinterpret_cast<seedprobe::SeedFn>(vtable[slot]);
-  fn(engine.rs, particles, seed);
+  using Fn = void (*)(void *, uint64_t, uint32_t);
+  reinterpret_cast<Fn>(vtable[slot])(engine.rs, particles, seed);
 }
 
 #ifdef __EMSCRIPTEN__
@@ -2587,7 +2589,6 @@ bool load(GDExtensionInterfaceGetProcAddress get, GDExtensionClassLibraryPtr lib
   gd.library = library;
   bool ok = true;
   ok &= bind(get, "global_get_singleton", &gd.global_get_singleton);
-  ok &= bind(get, "get_godot_version", &gd.get_godot_version);
   ok &= bind(get, "classdb_get_method_bind", &gd.classdb_get_method_bind);
   ok &= bind(get, "object_method_bind_ptrcall", &gd.ptrcall);
   ok &= bind(get, "object_destroy", &gd.object_destroy);

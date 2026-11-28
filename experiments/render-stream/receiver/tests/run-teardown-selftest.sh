@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Render the teardown regression on RD and GLES3 in a private gamescope session.
+# Render CanvasTexture ownership and identity-transform regressions on RD and GLES3.
 # Build the native extension and import the receiver project before running this script.
 # Usage: run-teardown-selftest.sh [absolute evidence directory]
 set -euo pipefail
@@ -36,7 +36,8 @@ for method in mobile gl_compatibility; do
 		--verbose --script res://tests/teardown_selftest.gd)
 	run_rendered "$OUT/$method" "$RECEIVER_DIR"
 	if [ "$(cat "$OUT/$method/exit-code.txt")" != 0 ] ||
-		rg -q 'ERROR:|RID allocations.*leaked|RIDs of type.*leaked' "$OUT/$method/stdout.log"; then
+		rg -q 'ERROR:|RID allocations.*leaked|RIDs of type.*leaked|probe failed' "$OUT/$method/stdout.log" ||
+		! rg -q '\[teardown-selftest\] [1-9][0-9]* checks, 0 failed' "$OUT/$method/stdout.log"; then
 		failed=$((failed + 1))
 		echo "$method: FAIL (see $OUT/$method/stdout.log)"
 	elif [ "${RS_RECEIVER_RID_LEDGER:-}" = 1 ] && {
@@ -49,5 +50,5 @@ for method in mobile gl_compatibility; do
 		echo "$method: PASS"
 	fi
 done
-quiet_summary "$OUT"
+legs_quiet_summary
 exit "$failed"
