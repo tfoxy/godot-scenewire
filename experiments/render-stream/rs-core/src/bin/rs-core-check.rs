@@ -11,7 +11,7 @@
 //!   rs-core-check apply-bench <recording> --store <dir> [--missing fail|skip] [--repeats N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
 //!   rs-core-check profile <recording> --store <dir> [--repeats N] [--digest inline|deferred] [--clock time|allocs] [--apply-every N] [--programs synthetic]
-//!   rs-core-check apply-digests <recording> --store <dir> [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
+//!   rs-core-check apply-digests <recording> --store <dir> [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
 //!                              [--group-merge on|off|undo|verify] (undo hashes the unpermuted list)
 //!   rs-core-check walk-diff <recording>... [--store <dir>] [--digests <file>] [--cover 1 [--cover-every N]] [--cover-lists <file>] [--max-texture-side N]
 //!   rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]
@@ -106,7 +106,7 @@ fn usage() -> ExitCode {
          rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
          rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]\n  \
-         rs-core-check apply-digests <recording> --store <dir> [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
+         rs-core-check apply-digests <recording> --store <dir> [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
          rs-core-check validate <recording>... [--version 2..17] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
          rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]\n  \
          rs-core-check client-diff <recording>... [--store <dir>] [--sabotage ph2-skip-body-digest|ph2-skip-dep-texture|ph2-park-stale|ph2-skip-material-textures]\n  \
