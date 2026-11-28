@@ -5,7 +5,7 @@
 //
 // ?mode=oracle: streamed partial/full pixel comparison, driven by scripts/damage-oracle.ts.
 // ?mode=bench&arm=gsw-rs|gsw-rs-inline|gsw-rs-base&input=<url>&store=<dir url>&name=<input>
-//   &nonce=<leg nonce>&warmup=1&repeats=1[&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1]
+//   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1]
 // `gsw-rs-base` (G7o2) is `gsw-rs` on a second build (gate7-bench.ts --rs-build-base, served at
 // /gsw-rs-base/): the before arm of a before/after comparison. `prof=1` (G7o2) turns the core's
 // phase timers on (`prof_enable`) and adds each sample's `phases` (µs per core phase, `prof_take`);
@@ -54,6 +54,7 @@ interface BenchState {
 declare global {
   interface Window {
     __bench?: BenchState;
+    __benchTraceProgress?: { seq: number; warmup: boolean };
   }
 }
 
@@ -71,6 +72,7 @@ export interface GswRs extends ProgramHost {
   /** G7o2 (absent from builds before it). */
   stage_payload?(len: number, hash: string): number;
   provide_staged?(): number;
+  defer_payload?(hash: string): number;
   payload_verify_json?(): string;
   apply(): number;
   draw(): number;
@@ -273,35 +275,70 @@ interface Sample {
   texture_upload_bytes: number;
 }
 
-async function runBench(): Promise<void> {
-  const arm = params.get("arm") ?? "gsw-rs";
+/** Inclusive transaction seq bounds. Null keeps the original whole-recording path. */
+export function readReplayWindow(
+  params: URLSearchParams,
+): { from: number; to: number | null } | null {
+  if (!params.has("from") && !params.has("to")) return null;
+  const from = Number(params.get("from") ?? "1");
+  const to = params.has("to") ? Number(params.get("to")) : null;
+  if (
+    params.get("from") === "" ||
+    params.get("to") === "" ||
+    !Number.isSafeInteger(from) ||
+    from < 1 ||
+    (to !== null && (!Number.isSafeInteger(to) || to < from))
+  )
+    throw new Error("replay window needs positive integer from <= to");
+  return { from, to };
+}
+
+export async function runBench(
+  benchParams = params,
+  moduleOverride?: GswRsModule,
+): Promise<void> {
+  const arm = benchParams.get("arm") ?? "gsw-rs";
   if (arm !== "gsw-rs" && arm !== "gsw-rs-inline" && arm !== "gsw-rs-base")
     throw new Error(
       `arm must be gsw-rs, gsw-rs-inline or gsw-rs-base (got ${arm})`,
     );
   const wasmDir = arm === "gsw-rs-base" ? "gsw-rs-base" : "gsw-rs";
   // A build without timers (an earlier base) runs unprofiled.
-  let profile = params.get("prof") === "1";
-  const input = params.get("input");
-  const store = params.get("store");
-  const name = params.get("name") ?? "input";
-  const nonce = params.get("nonce") ?? "";
-  const warmup = Number(params.get("warmup") ?? "1");
-  const repeats = Number(params.get("repeats") ?? "1");
-  const sabotage = (params.get("sabotage") ?? "").split(",").filter(Boolean);
+  const userTimings = benchParams.get("prof") === "1";
+  let profile = userTimings;
+  const input = benchParams.get("input");
+  const store = benchParams.get("store");
+  const name = benchParams.get("name") ?? "input";
+  const nonce = benchParams.get("nonce") ?? "";
+  const warmup = Number(benchParams.get("warmup") ?? "1");
+  const repeats = Number(benchParams.get("repeats") ?? "1");
+  const replayWindow = readReplayWindow(benchParams);
+  const missing = benchParams.get("missing") ?? "fail";
+  if (missing !== "fail" && missing !== "skip")
+    throw new Error("missing must be fail or skip");
+  const skipMissing = missing === "skip";
+  const missingSkipped = new Set<string>();
+  const sabotage = (benchParams.get("sabotage") ?? "")
+    .split(",")
+    .filter(Boolean);
   const shotFrames = new Set(
-    (params.get("shot-frames") ?? "").split(",").filter(Boolean).map(Number),
+    (benchParams.get("shot-frames") ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map(Number),
   );
   const shotSeqs = new Set(
-    (params.get("shot-seqs") ?? "").split(",").filter(Boolean).map(Number),
+    (benchParams.get("shot-seqs") ?? "").split(",").filter(Boolean).map(Number),
   );
   if (!input || !nonce) throw new Error("bench needs ?input= and ?nonce=");
   const corrupt = sabotage.includes("corrupt-payload");
 
   setState({ state: "running", detail: "loading rs-gsw-wasm" });
-  const mod = (await import(
-    /* @vite-ignore */ `${location.origin}/${wasmDir}/rs_gsw_wasm.js`
-  )) as GswRsModule;
+  const mod =
+    moduleOverride ??
+    ((await import(
+      /* @vite-ignore */ `${location.origin}/${wasmDir}/rs_gsw_wasm.js`
+    )) as GswRsModule);
   const wasmBytes = await (
     await fetch(`/${wasmDir}/rs_gsw_wasm_bg.wasm`)
   ).arrayBuffer();
@@ -370,7 +407,7 @@ async function runBench(): Promise<void> {
     if (gs.start() < 0) throw new Error(`start: ${gs.error()}`);
     await nextFrame();
     const watchdog = makeWatchdog();
-    const t0 = performance.now();
+    let t0 = performance.now();
     const samples: Sample[] = [];
     const rafTimes: number[] = [];
     const longGaps: { gapMs: number; prevWorkMs: number }[] = [];
@@ -381,23 +418,42 @@ async function runBench(): Promise<void> {
     let error: string | null = null;
     let parityViolations = 0;
     const shots: { frame: number; seq: number; path: string }[] = [];
+    let enteredWindow = false;
     for (let i = 1; i < recordCount; i++) {
-      const ts = await nextFrame();
-      const cbStart = performance.now();
-      if (lastRaf >= 0 && ts - lastRaf > 250)
-        longGaps.push({ gapMs: ts - lastRaf, prevWorkMs });
-      if (lastRaf >= 0) rafTimes.push(ts - lastRaf);
-      lastRaf = ts;
-      // gpu_complete (report-only): the previous frame's fence, polled before this frame's work.
-      if (fenceDrawEnd >= 0 && gs.poll_fence() === 1) {
-        gpuComplete.push(performance.now() - fenceDrawEnd);
+      // File-mode transactions are consecutive. Resources between transactions retain seq.
+      // Use the next transaction's seq to pace the boundary without accepting it early.
+      const previousSeq = replayWindow ? stats().seq : 0;
+      if (
+        replayWindow &&
+        replayWindow.to !== null &&
+        enteredWindow &&
+        previousSeq >= replayWindow.to
+      )
+        break;
+      const paced = !replayWindow || previousSeq + 1 >= replayWindow.from;
+      if (replayWindow && paced && !enteredWindow) {
+        t0 = performance.now();
         fenceDrawEnd = -1;
+        enteredWindow = true;
       }
-
+      const ts = paced ? await nextFrame() : 0;
+      const cbStart = performance.now();
+      if (paced) {
+        if (lastRaf >= 0 && ts - lastRaf > 250)
+          longGaps.push({ gapMs: ts - lastRaf, prevWorkMs });
+        if (lastRaf >= 0) rafTimes.push(ts - lastRaf);
+        lastRaf = ts;
+        // gpu_complete (report-only): the previous frame's fence, polled before this frame's work.
+        if (fenceDrawEnd >= 0 && gs.poll_fence() === 1) {
+          gpuComplete.push(performance.now() - fenceDrawEnd);
+          fenceDrawEnd = -1;
+        }
+      }
       const a = nowUs();
       let code = gs.accept(i);
       const decodeUs = nowUs() - a;
       let provideUs = 0;
+      let provideStart = a + decodeUs;
       let verifyUs = 0;
       let verifyPhases: Record<string, number> | undefined;
       let provided = 0;
@@ -411,6 +467,23 @@ async function runBench(): Promise<void> {
         const names: string[] = [];
         for (let k = 0; k < n; k++)
           names.push(hex(hashes.subarray(32 * k, 32 * k + 32)));
+        if (skipMissing) {
+          // Deferring removes the hash from the core's needed queue, so later provides keep
+          // their cursor aligned and apply can leave the unavailable resource cold.
+          for (let k = names.length - 1; k >= 0; k--) {
+            const h = names[k];
+            if (payloads.has(h)) continue;
+            if (!gs.defer_payload)
+              throw new Error("missing=skip needs a build with defer_payload");
+            if (gs.defer_payload(h) < 0) {
+              error = `record ${i}: defer ${h}: ${gs.error()}`;
+              break;
+            }
+            missingSkipped.add(h);
+            names.splice(k, 1);
+          }
+          if (error) break;
+        }
         // G7o2: the fetch completion verifies and decodes each payload as it arrives, ahead of
         // the frame that applies it (outside total_us).
         const v0 = nowUs();
@@ -442,6 +515,7 @@ async function runBench(): Promise<void> {
         if (profile && staging) verifyPhases = takePhases();
         if (error) break;
         const p0 = nowUs();
+        provideStart = p0;
         for (const h of names) {
           if (staging) {
             if ((gs.provide_staged as () => number)() < 0) {
@@ -478,10 +552,14 @@ async function runBench(): Promise<void> {
       let applyUs = 0;
       let drawUs = 0;
       let programUs = 0;
+      let programStart = a;
+      let applyStart = a;
+      let drawStart = a;
       if (code === ACCEPT_TRANSACTION) {
         // G7s: custom shaders this transaction names first, transpiled and compiled once per code
         // hash (inside the frame's total, as in the receiver page).
         const q0 = nowUs();
+        programStart = q0;
         try {
           await resolvePrograms(gs, memory, null);
         } catch (e) {
@@ -490,11 +568,13 @@ async function runBench(): Promise<void> {
         }
         programUs = nowUs() - q0;
         const b = nowUs();
+        applyStart = b;
         if (gs.apply() < 0) {
           error = `record ${i}: apply: ${gs.error()}`;
           break;
         }
         const c = nowUs();
+        drawStart = c;
         if (gs.draw() < 0) {
           error = `record ${i}: draw: ${gs.error()}`;
           break;
@@ -519,6 +599,35 @@ async function runBench(): Promise<void> {
         st.executed_calls !== st.expected_calls
       )
         parityViolations++;
+      if (userTimings && paced) {
+        // Numeric bounds reuse the existing wall timers; diagnostics add no marks when off.
+        const detail = { seq: st.seq, repeat: r, warmup: isWarmup };
+        const measure = (phase: string, start: number, duration: number) =>
+          performance.measure(`rs-bench:${phase}`, {
+            start: start / 1000,
+            duration: duration / 1000,
+            detail,
+          });
+        measure("decode", a, decodeUs);
+        // Payload verification sits between decode and provide, outside the bench total.
+        measure("provide", provideStart, provideUs);
+        measure("program", programStart, programUs);
+        measure("apply", applyStart, applyUs);
+        measure("draw", drawStart, drawUs);
+        window.__benchTraceProgress = { seq: st.seq, warmup: isWarmup };
+        // CDP has consumed these entries; do not retain a recording's worth in the JS timeline.
+        for (const phase of ["decode", "provide", "program", "apply", "draw"])
+          performance.clearMeasures(`rs-bench:${phase}`);
+      }
+      // Replay the prefix through the same accept/provide/program/apply/draw/digest path,
+      // without rAF waits or samples. A window measures transactions, not resource records.
+      if (
+        replayWindow &&
+        (code !== ACCEPT_TRANSACTION ||
+          st.seq < replayWindow.from ||
+          (replayWindow.to !== null && st.seq > replayWindow.to))
+      )
+        continue;
       if (
         code === ACCEPT_TRANSACTION &&
         (shotFrames.has(st.frame) || shotSeqs.has(st.seq)) &&
@@ -571,6 +680,14 @@ async function runBench(): Promise<void> {
       });
       prevWorkMs = performance.now() - cbStart;
     }
+    if (
+      replayWindow &&
+      !error &&
+      (samples.length === 0 ||
+        samples[0].seq !== replayWindow.from ||
+        (replayWindow.to !== null && samples.at(-1)?.seq !== replayWindow.to))
+    )
+      error = `replay window ${replayWindow.from}..${replayWindow.to ?? "end"} is not fully present in the recording`;
     // record-digest-complete (D31): every accepted record has its digest before evidence.
     let digestPending = 0;
     if (!error) {
@@ -612,6 +729,15 @@ async function runBench(): Promise<void> {
       },
       shots,
       evidence: isWarmup ? null : JSON.parse(gs.evidence_json()),
+      ...(replayWindow
+        ? {
+            measured: {
+              first_seq: samples[0]?.seq ?? null,
+              last_seq: samples.at(-1)?.seq ?? null,
+              frames: samples.length,
+            },
+          }
+        : {}),
       samples,
     });
     if (error) break;
@@ -642,6 +768,8 @@ async function runBench(): Promise<void> {
       },
       warmup,
       repeats,
+      ...(skipMissing ? { missing_skipped: [...missingSkipped].sort() } : {}),
+      ...(replayWindow ? { window: replayWindow } : {}),
       sabotage,
       results: repeatResults,
     }),
