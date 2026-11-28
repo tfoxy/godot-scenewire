@@ -952,6 +952,39 @@ gains one host grant and two /12 sabotage kinds.
    `frzp-catches-freeze-drop-events` and `frzp-catches-freeze-send-positions`
    (`lib/gate8-pt-checks.ts`, `lib/gate8-pt-receiver-checks.ts`).
 
+## As built (PSV)
+
+PSV specializes uniform-switched particle process shaders on gl_compatibility receivers. A sampler
+behind a uniform branch can still count against a GLES3 driver's vertex sampler limit, preventing
+the shared process shader from linking. Folding sampler switches to constants lets the driver
+discard unused sampler branches. Nothing changes on the wire or in the capture.
+
+1. **The rule (native and web).** For a `particles` shader declaring sampler-gating bool switches,
+   the planner creates one shader RID per base shader ID and resolved switch vector. It applies
+   the host-time rewrite and PSE's subparticle stub before folding. Materials with equal vectors
+   share a variant; each material binds its variant and sends no parameter setters for the folded
+   switches. A receiver without gl_compatibility keeps the same op stream.
+2. **The folded values.** rs-core `apply::programs::process_switch_values` resolves `use_tex_param[]`,
+   `use_color_ramp`, `has_initial_ramp`, `use_alpha_curve`, `use_emission_curve`, `use_limiter_curve`,
+   `has_emission_color` and `turbulence_enabled` from the material's resolved parameters. An omitted
+   parameter takes the declaration's literal default, otherwise false; missing elements of a
+   supplied array take false. `fold_process_switches` replaces these uniform declarations with
+   `const bool` declarations, including a const array for `use_tex_param`. Comments, uses and other
+   switches, including `emission_shape`, stay unchanged. A shader with no foldable switches or an
+   unsupported declaration retains its original code.
+3. **Lifetime.** Variants are reference-counted by material use. A switch change rebinds the
+   material, and a variant is freed when no material uses it. Replacing the base shader's code or
+   freeing the base shader invalidates and frees all of its variants.
+4. **Counters.** The planner's `particles_resources` counters feed applied.json `w11.particles`:
+   `process_variants_created` and `process_variants_freed` count variant shader RIDs created and
+   freed during the apply. `process_variants_resident` is the signed per-apply delta, created minus
+   freed, which the receiver sums to obtain the resident count. All three fields are emitted when
+   either creation or freeing occurs, including a zero resident delta when the counts balance;
+   otherwise they are omitted.
+5. **Receiver sabotage.** `no-process-variants` (native and web) disables specialization and
+   retains the shared process shader and its switch uniforms for comparison. Host-time rewriting
+   and PSE's subparticle stub remain active independently.
+
 ## Versioning
 
 As /11: any change to framing, a key, a key order, a block layout, an enum spelling or a payload

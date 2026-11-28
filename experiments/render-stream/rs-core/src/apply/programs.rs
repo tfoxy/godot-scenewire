@@ -497,6 +497,183 @@ pub fn without_subparticles(code: &str) -> Option<String> {
     }
 }
 
+/// Sampler-gating switches in declaration order, with each bool array flattened. This is also a
+/// stable per-material variant key; unrelated material parameters do not enter it.
+pub type ProcessSwitchValues = Vec<(String, Vec<bool>)>;
+
+struct ProcessSwitchDecl<'a> {
+    name: &'a str,
+    range: std::ops::Range<usize>,
+    array: bool,
+    defaults: Vec<bool>,
+}
+
+fn process_switch_decls(code: &str) -> Option<Vec<ProcessSwitchDecl<'_>>> {
+    use super::particles::{switch_tokens, SWITCH_UNIFORMS};
+    let toks = switch_tokens(code);
+    let mut out = Vec::new();
+    for (i, &(token, depth, start)) in toks.iter().enumerate() {
+        if token != "uniform" || depth != 0 || toks.get(i + 1)?.0 != "bool" {
+            continue;
+        }
+        // Qualified uniforms have global or per-instance ownership, not material values.
+        // Keep the qualifier and declaration intact, and exclude the name from the vector.
+        if i > 0 && matches!(toks[i - 1].0, "global" | "instance") {
+            continue;
+        }
+        let name = toks.get(i + 2)?.0;
+        if !SWITCH_UNIFORMS.iter().any(|(n, _, _)| *n == name)
+            || !matches!(
+                name,
+                "use_tex_param"
+                    | "use_color_ramp"
+                    | "has_initial_ramp"
+                    | "use_alpha_curve"
+                    | "use_emission_curve"
+                    | "use_limiter_curve"
+                    | "has_emission_color"
+                    | "turbulence_enabled"
+            )
+        {
+            continue;
+        }
+        let end = (i + 3..toks.len()).find(|&j| toks[j].0 == ";" && toks[j].1 == 0)?;
+        let mut j = i + 3;
+        let array = toks[j].0 == "[";
+        let len = if array {
+            let size = toks.get(j + 1)?.0;
+            let len = size.parse::<usize>().ok().or_else(|| {
+                toks.windows(6).find_map(|t| {
+                    (t[0].0 == "const"
+                        && t[0].1 == 0
+                        && t[1].0 == "int"
+                        && t[2].0 == size
+                        && t[3].0 == "="
+                        && t[5].0 == ";")
+                        .then(|| t[4].0.parse::<usize>().ok())
+                        .flatten()
+                })
+            })?;
+            if toks.get(j + 2)?.0 != "]" || len == 0 {
+                return None;
+            }
+            j += 3;
+            len
+        } else {
+            1
+        };
+        let mut defaults = vec![false; len];
+        if let Some(eq) = (j..end).find(|&k| toks[k].0 == "=") {
+            // Accept literal defaults only; never mistake `!true` or a larger expression for
+            // the single literal inside it.
+            let mut expr: Vec<&str> = toks[eq + 1..end].iter().map(|t| t.0).collect();
+            if array {
+                if expr.starts_with(&["bool", "["]) {
+                    let close = expr.iter().position(|t| *t == "]")?;
+                    expr.drain(..=close);
+                }
+                let (open, close) = (*expr.first()?, *expr.last()?);
+                if !matches!((open, close), ("(", ")") | ("{", "}")) {
+                    return None;
+                }
+                expr = expr[1..expr.len() - 1].to_vec();
+            }
+            if expr.len() != len * 2 - 1
+                || expr.iter().enumerate().any(|(i, t)| {
+                    if i % 2 == 0 {
+                        !matches!(*t, "true" | "false")
+                    } else {
+                        *t != ","
+                    }
+                })
+            {
+                return None;
+            }
+            let literals: Vec<bool> = expr
+                .iter()
+                .filter_map(|t| match *t {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                })
+                .collect();
+            if literals.len() != len {
+                return None;
+            }
+            defaults = literals;
+        }
+        out.push(ProcessSwitchDecl {
+            name,
+            range: start..toks[end].2 + 1,
+            array,
+            defaults,
+        });
+    }
+    Some(out)
+}
+
+/// Resolve sampler-gating bools from a material, using declared defaults for unset parameters
+/// and zero for missing array elements, as Godot's uniform upload does. Arrays may have literal
+/// sizes or a named literal `const int` size. Unsupported declarations return `None` so callers
+/// can retain the original shader instead of changing its meaning.
+pub fn process_switch_values(code: &str, params: &[Param]) -> Option<ProcessSwitchValues> {
+    Some(
+        process_switch_decls(code)?
+            .into_iter()
+            .map(|decl| {
+                let values = match param(params, decl.name).and_then(|p| numbers(&p.value)) {
+                    Some(v) => (0..decl.defaults.len())
+                        .map(|i| v.get(i).is_some_and(|x| *x != 0.0))
+                        .collect(),
+                    None => decl.defaults,
+                };
+                (decl.name.to_owned(), values)
+            })
+            .collect(),
+    )
+}
+
+/// Replace sampler-gating process uniforms with constants so GLES3 can discard unused sampler
+/// branches. Only declarations change; uses and unrelated switches retain their original code.
+/// `values` comes from [`process_switch_values`]. Missing entries use declared defaults (else
+/// zero). `None` means there are no switches to fold, or a declaration cannot be resolved safely.
+pub fn fold_process_switches(code: &str, values: &ProcessSwitchValues) -> Option<String> {
+    let decls = process_switch_decls(code)?;
+    if decls.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(code.len());
+    let mut last = 0;
+    for decl in decls {
+        let value = values
+            .iter()
+            .find(|(n, _)| n == decl.name)
+            .map(|(_, v)| v)
+            .unwrap_or(&decl.defaults);
+        if value.len() != decl.defaults.len() {
+            return None;
+        }
+        out.push_str(&code[last..decl.range.start]);
+        out.push_str(&format!("const bool {}", decl.name));
+        if decl.array {
+            out.push_str(&format!("[{}] = bool[{}](", value.len(), value.len()));
+            out.push_str(
+                &value
+                    .iter()
+                    .map(bool::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            out.push_str(");");
+        } else {
+            out.push_str(&format!(" = {};", value[0]));
+        }
+        last = decl.range.end;
+    }
+    out.push_str(&code[last..]);
+    Some(out)
+}
+
 /// The uniform a `canvas_item` shader's final alpha provably is a multiple of: [`alpha_uniform`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlphaRef {
@@ -1072,6 +1249,10 @@ pub fn param<'p>(params: &'p [Param], name: &str) -> Option<&'p Param> {
         .iter()
         .find(|p| &*p.name == name && p.value != ParamValue::Nil)
 }
+
+#[cfg(test)]
+#[path = "programs_psv_tests.rs"]
+mod psv_tests;
 
 #[cfg(test)]
 mod tests {

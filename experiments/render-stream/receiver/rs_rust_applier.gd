@@ -45,7 +45,7 @@ const CORE_SABOTAGES: Array[String] = [
 	# PFB: a particles material's colours set as given whatever the host's rendering method.
 	"gl-particle-colors",
 	# PSE: a particles shader's emit_subparticle calls left in on gl_compatibility (pre-PSE).
-	"no-subparticle-stub",
+	"no-subparticle-stub", "no-process-variants",
 	# W11d (render-stream-11.md "As built (W11d)"): the /11 receiver sabotages the core implements.
 	"stale-dynamic-rx", "no-prune", "ignore-released",
 	# W13d (render-stream-13.md "As built (W13a)", "Sabotages"): a /13 full is un-predicted against

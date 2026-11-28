@@ -20,6 +20,9 @@ use crate::ops::{self, Op, OpBuf, RidRef};
 use crate::vt::{gd, Vt};
 use render_stream_core::apply::dynamic::DynamicMeshes;
 use render_stream_core::apply::payloads::MeshGeometry;
+use render_stream_core::apply::programs::{
+    fold_process_switches, process_switch_values, ProcessSwitchValues,
+};
 use render_stream_core::delivery::DeliveryPrefs;
 use render_stream_core::payload::{self, MeshPayload, TexturePayload};
 use render_stream_core::state::*;
@@ -79,6 +82,8 @@ pub struct Sabotage {
     /// receiver, `emit_subparticle` calls and all (the pre-PSE receiver: GLES3 fails to compile a
     /// RendererRD host's sub-emitter code, so its emitters draw nothing).
     pub no_subparticle_stub: bool,
+    /// Keep the shared process shader and its switch uniforms on GLES3.
+    pub no_process_variants: bool,
 }
 
 impl Sabotage {
@@ -112,6 +117,7 @@ impl Sabotage {
             "drop-particles-restart" => s.drop_particles_restart = true,
             "gl-particle-colors" => s.gl_particle_colors = true,
             "no-subparticle-stub" => s.no_subparticle_stub = true,
+            "no-process-variants" => s.no_process_variants = true,
             _ => {}
         }
         s
@@ -592,6 +598,15 @@ struct ShaderM {
     hash: Option<Hash>,
     /// "<name>/<index>" -> (name, index, texture serial), in insertion order.
     defaults: Vec<(String, Box<str>, i64, u64)>,
+    /// Rewritten process code, retained only for GLES3 shaders with foldable switches.
+    process_code: Option<String>,
+}
+
+type ProcessVariantKey = (Id, ProcessSwitchValues);
+
+struct ProcessVariantM {
+    handle: u32,
+    refs: usize,
 }
 
 #[derive(Debug)]
@@ -599,6 +614,7 @@ struct MaterialM {
     handle: u32,
     shader: Option<u32>,
     params: Vec<(Box<str>, ParamKey)>,
+    process_variant: Option<ProcessVariantKey>,
 }
 
 /// What one item names (for residency): its commands' textures and `rid` instance parameters, its
@@ -745,6 +761,10 @@ struct Counters {
     particle_colors_linearized: i64,
     /// PSE: `particles` shaders whose `emit_subparticle` calls were stubbed (gl_compatibility).
     shaders_subparticles_stubbed: i64,
+    process_variants_created: i64,
+    process_variants_freed: i64,
+    /// Per-apply created minus freed; the receiver sums these deltas into the resident count.
+    process_variants_resident: i64,
     // material_resources, in rs_applier.gd's key order
     shaders_created: i64,
     shader_code_sets: i64,
@@ -855,6 +875,7 @@ pub struct Planner {
     meshes: BTreeMap<Id, MeshM>,
     shaders: BTreeMap<Id, ShaderM>,
     materials: BTreeMap<Id, MaterialM>,
+    process_variants: BTreeMap<ProcessVariantKey, ProcessVariantM>,
     /// PM2: the resident multimeshes (named `ok` /11 entries).
     multimeshes: BTreeMap<Id, MultimeshM>,
     /// PM6a: the resident emitters (named `ok` /12 entries and their `ok` subemitters).
@@ -990,6 +1011,7 @@ impl Planner {
             + self.textures.len()
             + self.meshes.len()
             + self.shaders.len()
+            + self.process_variants.len()
             + self.materials.len()
             + self.multimeshes.len()
             + self.particles.len()
@@ -1000,7 +1022,7 @@ impl Planner {
             self.items.len() as i64,
             self.textures.len() as i64,
             self.meshes.len() as i64,
-            self.shaders.len() as i64,
+            (self.shaders.len() + self.process_variants.len()) as i64,
             self.materials.len() as i64,
         ]
     }
@@ -3308,11 +3330,97 @@ impl Planner {
     }
 
     fn free_shader(&mut self, id: Id, ops: &mut OpBuf, c: &mut Counters) {
+        self.invalidate_process_variants(id, ops, c);
         let s = self.shaders.remove(&id).unwrap();
         ops.op(Op::FreeRid, 1);
         ops.rid(RidRef::Shader(s.handle));
         self.freed_by_apply += 1;
         c.shaders_freed += 1;
+    }
+
+    fn free_process_variant(&mut self, key: &ProcessVariantKey, ops: &mut OpBuf, c: &mut Counters) {
+        let variant = self.process_variants.remove(key).unwrap();
+        ops.op(Op::FreeRid, 1);
+        ops.rid(RidRef::Shader(variant.handle));
+        self.freed_by_apply += 1;
+        c.shaders_freed += 1;
+        c.process_variants_freed += 1;
+        c.process_variants_resident -= 1;
+    }
+
+    fn invalidate_process_variants(&mut self, shader: Id, ops: &mut OpBuf, c: &mut Counters) {
+        let keys: Vec<_> = self
+            .process_variants
+            .keys()
+            .filter(|k| k.0 == shader)
+            .cloned()
+            .collect();
+        for key in keys {
+            self.free_process_variant(&key, ops, c);
+        }
+        for material in self.materials.values_mut() {
+            if material
+                .process_variant
+                .as_ref()
+                .is_some_and(|k| k.0 == shader)
+            {
+                material.process_variant = None;
+            }
+        }
+    }
+
+    fn process_variant(
+        &mut self,
+        st: &ResolvedState,
+        shader: Id,
+        params: &[Param],
+        ops: &mut OpBuf,
+        c: &mut Counters,
+    ) -> Option<ProcessVariantKey> {
+        if !self.gl_compatibility || self.sab.no_process_variants {
+            return None;
+        }
+        let code = self.shaders.get(&shader)?.process_code.as_deref()?;
+        let values = process_switch_values(code, params)?;
+        let key = (shader, values);
+        if !self.process_variants.contains_key(&key) {
+            let folded = fold_process_switches(code, &key.1)?;
+            let handle = self.handle(4);
+            ops.op(Op::ShaderCreate, 1);
+            ops.u(handle);
+            ops.op(Op::ShaderSetCode, 1);
+            ops.rid(RidRef::Shader(handle));
+            ops.bytes(folded.as_bytes());
+            for d in &st.shaders[&shader].default_textures {
+                let (rid, _) = self.texture_rid(st, d.tex);
+                ops.op(Op::ShaderSetDefaultTexture, 1);
+                ops.rid(RidRef::Shader(handle));
+                ops.bytes(d.name.as_bytes());
+                ops.rid(rid);
+                ops.i64(d.index);
+                c.default_texture_sets += 1;
+            }
+            self.process_variants
+                .insert(key.clone(), ProcessVariantM { handle, refs: 0 });
+            self.created_rids += 1;
+            c.shaders_created += 1;
+            c.shader_code_sets += 1;
+            c.process_variants_created += 1;
+            c.process_variants_resident += 1;
+        }
+        Some(key)
+    }
+
+    fn release_process_variant(&mut self, material: Id) {
+        if let Some(key) = self
+            .materials
+            .get_mut(&material)
+            .unwrap()
+            .process_variant
+            .take()
+        {
+            self.process_variants.get_mut(&key).unwrap().refs -= 1;
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3396,12 +3504,14 @@ impl Planner {
                         handle: h,
                         hash: None,
                         defaults: vec![],
+                        process_code: None,
                     },
                 );
                 c.shaders_created += 1;
             }
             let h = self.shaders[&id].handle;
             if self.shaders[&id].hash != hash {
+                self.invalidate_process_variants(id, ops, c);
                 ops.op(Op::ShaderSetCode, 1);
                 ops.rid(RidRef::Shader(h));
                 // P3-TM: a shader whose code reads TIME reads the host's shader time instead,
@@ -3428,6 +3538,18 @@ impl Planner {
                         }
                     }
                     _ => code,
+                };
+                self.shaders.get_mut(&id).unwrap().process_code = if self.gl_compatibility
+                    && e.mode == Some(ShaderMode::Particles)
+                    && process_switch_values(code, &[]).is_some_and(|v| !v.is_empty())
+                {
+                    Some(if self.sab.vertex_flat_varyings {
+                        render_stream_core::apply::programs::flat_varyings(code)
+                    } else {
+                        code.to_owned()
+                    })
+                } else {
+                    None
                 };
                 if self.sab.vertex_flat_varyings {
                     let flat = render_stream_core::apply::programs::flat_varyings(code);
@@ -3458,6 +3580,7 @@ impl Planner {
                 ops.rid(rid);
                 ops.i64(d.index);
                 c.default_texture_sets += 1;
+                self.set_process_default_texture(id, &d.name, d.index, rid, ops, c);
             }
             let stale: Vec<(Box<str>, i64)> = self.shaders[&id]
                 .defaults
@@ -3473,6 +3596,28 @@ impl Planner {
                 ops.i64(index);
                 let sh = self.shaders.get_mut(&id).unwrap();
                 sh.defaults.retain(|x| !(x.1 == name && x.2 == index));
+                c.default_texture_sets += 1;
+                self.set_process_default_texture(id, &name, index, RidRef::None, ops, c);
+            }
+        }
+    }
+
+    fn set_process_default_texture(
+        &self,
+        shader: Id,
+        name: &str,
+        index: i64,
+        rid: RidRef,
+        ops: &mut OpBuf,
+        c: &mut Counters,
+    ) {
+        for (key, variant) in &self.process_variants {
+            if key.0 == shader {
+                ops.op(Op::ShaderSetDefaultTexture, 1);
+                ops.rid(RidRef::Shader(variant.handle));
+                ops.bytes(name.as_bytes());
+                ops.rid(rid);
+                ops.i64(index);
                 c.default_texture_sets += 1;
             }
         }
@@ -3559,6 +3704,7 @@ impl Planner {
             if !gone {
                 continue;
             }
+            self.release_process_variant(id);
             let m = self.materials.remove(&id).unwrap();
             ops.op(Op::FreeRid, 1);
             ops.rid(RidRef::Material(m.handle));
@@ -3586,22 +3732,37 @@ impl Planner {
                         handle: h,
                         shader: None,
                         params: vec![],
+                        process_variant: None,
                     },
                 );
                 c.materials_created += 1;
                 rid_changed.insert(id);
             }
             let h = self.materials[&id].handle;
-            let shader = e
+            let variant = e
                 .shader
-                .and_then(|s| self.shaders.get(&s))
-                .map(|s| s.handle);
+                .and_then(|s| self.process_variant(st, s, &e.params, ops, c));
+            let shader = variant
+                .as_ref()
+                .map(|key| self.process_variants[key].handle)
+                .or_else(|| {
+                    e.shader
+                        .and_then(|s| self.shaders.get(&s))
+                        .map(|s| s.handle)
+                });
             if shader != self.materials[&id].shader {
                 ops.op(Op::MaterialSetShader, 1);
                 ops.rid(RidRef::Material(h));
                 ops.rid(shader.map(RidRef::Shader).unwrap_or(RidRef::None));
                 self.materials.get_mut(&id).unwrap().shader = shader;
                 c.material_shader_sets += 1;
+            }
+            if self.materials[&id].process_variant != variant {
+                self.release_process_variant(id);
+                if let Some(key) = &variant {
+                    self.process_variants.get_mut(key).unwrap().refs += 1;
+                }
+                self.materials.get_mut(&id).unwrap().process_variant = variant.clone();
             }
             if self.sab.stale_param && !is_new {
                 continue;
@@ -3617,6 +3778,26 @@ impl Planner {
                     .is_some_and(|s| s.mode == Some(ShaderMode::Particles));
             for (i, p) in e.params.iter().enumerate() {
                 wanted.insert(&p.name);
+                if variant
+                    .as_ref()
+                    .is_some_and(|key| key.1.iter().any(|(name, _)| name == &*p.name))
+                {
+                    // Godot retains material parameters across shader rebinds. Clear any value
+                    // we sent before folding, so it cannot override a later shader's default.
+                    if self.materials[&id].params.iter().any(|x| x.0 == p.name) {
+                        ops.op(Op::MaterialSetParam, 1);
+                        ops.rid(RidRef::Material(h));
+                        ops.bytes(p.name.as_bytes());
+                        ops.bytes(&[crate::vt::T_NIL]);
+                        c.param_sets += 1;
+                    }
+                    self.materials
+                        .get_mut(&id)
+                        .unwrap()
+                        .params
+                        .retain(|x| x.0 != p.name);
+                    continue;
+                }
                 let converted;
                 let p = match &p.value {
                     ParamValue::Flat(v) if linear && p.ty == VariantType::Color => {
@@ -3728,13 +3909,24 @@ impl Planner {
                 ops.rid(RidRef::Material(h));
                 ops.bytes(name.as_bytes());
                 ops.bytes(&[crate::vt::T_NIL]);
+                c.param_sets += 1;
                 self.materials
                     .get_mut(&id)
                     .unwrap()
                     .params
                     .retain(|x| x.0 != name);
-                c.param_sets += 1;
             }
+        }
+        // Sweep after every material rebind so two materials exchanging vectors share the
+        // existing shaders, rather than freeing and recreating one midway through the walk.
+        let unused: Vec<_> = self
+            .process_variants
+            .iter()
+            .filter(|(_, v)| v.refs == 0)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in unused {
+            self.free_process_variant(&key, ops, c);
         }
     }
 
@@ -4457,6 +4649,11 @@ impl Planner {
             n += 1;
         }
         let shaders = std::mem::take(&mut self.shaders);
+        for m in std::mem::take(&mut self.process_variants).values() {
+            ops.op(Op::FreeRid, 1);
+            ops.rid(RidRef::Shader(m.handle));
+            n += 1;
+        }
         for m in shaders.values() {
             ops.op(Op::FreeRid, 1);
             ops.rid(RidRef::Shader(m.handle));
@@ -4759,6 +4956,11 @@ fn write_stats(
     // PSE: likewise only when a shader's emit_subparticle calls were stubbed.
     if c.shaders_subparticles_stubbed > 0 {
         pt_resources.push(("shaders_subparticles_stubbed", c.shaders_subparticles_stubbed));
+    }
+    if c.process_variants_created != 0 || c.process_variants_freed != 0 {
+        pt_resources.push(("process_variants_created", c.process_variants_created));
+        pt_resources.push(("process_variants_freed", c.process_variants_freed));
+        pt_resources.push(("process_variants_resident", c.process_variants_resident));
     }
     let pt_any = pt_resources.iter().any(|(_, n)| *n != 0);
     v.dict(
@@ -5075,3 +5277,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "plan_psv_tests.rs"]
+mod psv_tests;

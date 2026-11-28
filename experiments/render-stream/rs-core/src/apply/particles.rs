@@ -322,13 +322,10 @@ pub const SWITCH_UNIFORMS: &[(&str, &str, Switch)] = &[
     ("turbulence_enabled", "bool", Switch::Turbulence),
 ];
 
-/// PSE: the switch uniforms `code` declares at the top level (`uniform <type> <name>`, an array
-/// size allowed, with the type [`SWITCH_UNIFORMS`] gives), each with its declared default when it
-/// is a `true`/`false`/integer literal (`None`: the GLSL zero). Comments are skipped.
-pub fn declared_switches(code: &str) -> Vec<(Switch, Option<f64>)> {
-    // Tokens outside comments, with the brace depth each one sits at.
+/// Shader tokens outside comments, with brace depth and byte offset.
+pub(super) fn switch_tokens(code: &str) -> Vec<(&str, i32, usize)> {
     let bytes = code.as_bytes();
-    let mut toks: Vec<(&str, i32)> = Vec::new();
+    let mut toks: Vec<(&str, i32, usize)> = Vec::new();
     let mut depth = 0i32;
     let mut i = 0;
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
@@ -353,7 +350,7 @@ pub fn declared_switches(code: &str) -> Vec<(Switch, Option<f64>)> {
             while i < bytes.len() && word(bytes[i]) {
                 i += 1;
             }
-            toks.push((&code[start..i], depth));
+            toks.push((&code[start..i], depth, start));
             continue;
         }
         match c {
@@ -362,13 +359,21 @@ pub fn declared_switches(code: &str) -> Vec<(Switch, Option<f64>)> {
             _ => {}
         }
         if !c.is_ascii_whitespace() {
-            toks.push((&code[i..i + 1], depth));
+            toks.push((&code[i..i + 1], depth, i));
         }
         i += 1;
     }
+    toks
+}
+
+/// PSE: the switch uniforms `code` declares at the top level (`uniform <type> <name>`, an array
+/// size allowed, with the type [`SWITCH_UNIFORMS`] gives), each with its declared default when it
+/// is a `true`/`false`/integer literal (`None`: the GLSL zero). Comments are skipped.
+pub fn declared_switches(code: &str) -> Vec<(Switch, Option<f64>)> {
+    let toks = switch_tokens(code);
     let mut out: Vec<(Switch, Option<f64>)> = Vec::new();
     for k in 0..toks.len() {
-        if toks[k] != ("uniform", 0) || k + 2 >= toks.len() {
+        if (toks[k].0, toks[k].1) != ("uniform", 0) || k + 2 >= toks.len() {
             continue;
         }
         let (ty, name) = (toks[k + 1].0, toks[k + 2].0);
