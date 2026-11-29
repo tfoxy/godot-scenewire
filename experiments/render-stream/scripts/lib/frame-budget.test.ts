@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { frameBudget, type TraceEvent } from "./frame-budget";
@@ -94,4 +95,63 @@ describe("frame budget", () => {
     );
     expect(() => frameBudget({ traceEvents: events })).toThrow(/renderer/i);
   });
+});
+
+it("splits windows by marks without including prefix, gap or repeat boundaries", async () => {
+  const { windowFrameBudgets } = await import("./frame-budget");
+  const mark = (name: string, ts: number): TraceEvent => ({
+    ph: "I",
+    cat: "blink.user_timing",
+    name,
+    pid: 1,
+    tid: 11,
+    ts,
+  });
+  const traceEvents = [
+    ...fixture.traceEvents,
+    ...fixture.traceEvents
+      .filter((e: TraceEvent) => e.ph !== "M")
+      .map((e: TraceEvent) => ({ ...e, ts: e.ts! + 100000 })),
+    {
+      ph: "X",
+      name: "FireAnimationFrame",
+      pid: 1,
+      tid: 11,
+      ts: 51000,
+      dur: 30000,
+    },
+    mark("rs-bench:w:1:0:start", 1100),
+    mark("rs-bench:w:1:0:end", 21100),
+    mark("rs-bench:w:1:1:start", 101100),
+    mark("rs-bench:w:1:1:end", 121100),
+  ];
+  const reports = windowFrameBudgets({ traceEvents });
+  expect(
+    reports.map((r) => [
+      r.repeat,
+      r.window,
+      r.frames.length,
+      r.summary.measured_s,
+    ]),
+  ).toEqual([
+    [1, 0, 2, 0.02],
+    [1, 1, 2, 0.02],
+  ]);
+  expect(reports[0].frames).toEqual(frameBudget(fixture).frames);
+  expect(reports[1].summary).toEqual(reports[0].summary);
+  expect(reports[0].phase_measures).toEqual(
+    frameBudget(fixture).phase_measures,
+  );
+  expect(() =>
+    windowFrameBudgets({
+      traceEvents: traceEvents.filter((e) => e.name !== "rs-bench:w:1:1:end"),
+    }),
+  ).toThrow(/incomplete window/);
+});
+
+it("keeps the legacy frame-budget JSON byte-identical", () => {
+  const json = `${JSON.stringify(frameBudget(fixture), null, 2)}\n`;
+  expect(createHash("sha256").update(json).digest("hex")).toBe(
+    "4ea59a57e0a8faca8af0b4d2f21b8bb2621ed42cffeb6f7482355d9ca46d50f9",
+  );
 });

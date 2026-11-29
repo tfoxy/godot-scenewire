@@ -63,7 +63,11 @@ const ready = setInterval(() => {
 );
 function env(dir: string, mode: string) {
   const overrides: Record<string, object> = {
-    options: { extra_query: "ff=1&label=a b;$literal", arm: "gsw-rs-inline" },
+    options: {
+      extra_query: "ff=1&label=a b;$literal",
+      arm: "gsw-rs-inline",
+      repeats: 3,
+    },
     windows: {
       windows: "10-20,30-40",
       arms_json: join(root, "arms.json"),
@@ -200,15 +204,19 @@ try {
     for (const [flag, value] of [
       ["--arm", mode === "options" ? "gsw-rs-inline" : "gsw-rs"],
       ["--env", "desktop"],
-      ["--from", "10"],
-      ["--to", "20"],
       ["--warmup", "0"],
-      ["--repeats", "1"],
+      ["--repeats", mode === "options" ? "3" : "1"],
       ["--missing", "skip"],
       ["--shot-seqs", "10,20"],
       ["--rs-sabotage", "drop-draws"],
     ])
       assert.equal(argv[argv.indexOf(flag) + 1], value);
+    if (mode === "windows")
+      assert(!argv.includes("--from") && !argv.includes("--to"));
+    else {
+      assert.equal(argv[argv.indexOf("--from") + 1], "10");
+      assert.equal(argv[argv.indexOf("--to") + 1], "20");
+    }
     if (
       [
         "windows",

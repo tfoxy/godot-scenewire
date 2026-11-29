@@ -2070,6 +2070,22 @@ pub fn apply_web(
     ablation.cache = Some(cache);
 }
 
+/// Replace a diagnostic selection without losing the last applied projection. Keeping the
+/// projection lets the next apply restore items selected by the previous arm. Classification
+/// caches and totals belong to the new selection; an unused empty selector keeps the plain path.
+/// A mid-run swap does not reach a retained once snapshot; callers reset() first.
+pub fn set_ablate(slot: &mut Option<Ablation>, selector: &str) -> Result<(), String> {
+    let next = Ablation::parse(selector)?;
+    if let Some(current) = slot.as_mut() {
+        current.actions = next.actions;
+        current.totals = next.totals;
+        current.cache = None;
+    } else if !next.actions.is_empty() {
+        *slot = Some(next);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate as fixture_core;
@@ -2077,6 +2093,36 @@ mod tests {
     use fixture_core::apply::ablation::{
         apply_web, classify, classify_fresh, classify_shared, revisit_web, Ablation,
     };
+
+    #[test]
+    fn runtime_selection_restores_the_previous_projection() {
+        let (s, mut a, store) = synthetic();
+        let mut slot = None;
+        super::set_ablate(&mut slot, "").unwrap();
+        assert!(slot.is_none(), "an unused selector must keep the plain path");
+        a.apply(&s, &full_delta(&s), &store);
+        a.list.consumed();
+        super::set_ablate(&mut slot, "drop:text").unwrap();
+        let selector = slot.as_mut().unwrap();
+        apply_web(selector, &s, &TxDelta::default(), &store, &mut a);
+        assert!(selector.projected(&s).items[&6].commands.list.is_empty());
+        a.list.consumed();
+        assert!(super::set_ablate(&mut slot, "bad").is_err());
+        assert_eq!(slot.as_ref().unwrap().actions[0].class, "text");
+        super::set_ablate(&mut slot, "drop:alpha0").unwrap();
+        let selector = slot.as_mut().unwrap();
+        assert!(selector.cache.is_none());
+        apply_web(selector, &s, &TxDelta::default(), &store, &mut a);
+        assert_eq!(selector.projected(&s).items[&6].commands, s.items[&6].commands);
+        assert!(selector.projected(&s).items[&4].commands.list.is_empty());
+        a.list.consumed();
+        super::set_ablate(&mut slot, "").unwrap();
+        let selector = slot.as_mut().unwrap();
+        apply_web(selector, &s, &TxDelta::default(), &store, &mut a);
+        for (&id, item) in &s.items {
+            assert_eq!(selector.projected(&s).items[&id].commands, item.commands);
+        }
+    }
 
     #[test]
     fn regression_drop_text_preserves_owner_group_and_child() {

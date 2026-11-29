@@ -91,7 +91,10 @@ function describe(values: number[]): Distribution {
   };
 }
 
-export function frameBudget(trace: { traceEvents: TraceEvent[] }) {
+export function frameBudget(
+  trace: { traceEvents: TraceEvent[] },
+  bounds?: { start: number; end: number; renderer: string },
+) {
   const events = trace.traceEvents;
   const names = new Map<string, string>();
   for (const e of events)
@@ -108,22 +111,44 @@ export function frameBudget(trace: { traceEvents: TraceEvent[] }) {
     all.some((e) => thread(e) === t && e.name.startsWith("rs-bench:")),
   );
   const renderer =
-    profiled.length === 1
+    bounds?.renderer ??
+    (profiled.length === 1
       ? profiled[0]
       : candidates.length === 1
         ? candidates[0]
-        : null;
+        : null);
   if (!renderer)
     throw new Error(
       "trace needs one identifiable bench renderer with rAF callbacks (enable prof=1)",
     );
-  const raf = rafs.filter((e) => thread(e) === renderer);
+  let raf = rafs.filter((e) => thread(e) === renderer);
+  let windowEnd = Number.POSITIVE_INFINITY;
+  if (bounds) {
+    // Marks are recorded inside the first/last measured callbacks. Select those callbacks,
+    // keeping the last as the endpoint; no interval may bridge a gap or the next window.
+    const first = raf.filter((e) => e.ts <= bounds.start).at(-1)?.ts;
+    const last = raf.filter((e) => e.ts <= bounds.end).at(-1)?.ts;
+    windowEnd =
+      raf.find((e) => last !== undefined && e.ts > last)?.ts ??
+      Number.POSITIVE_INFINITY;
+    raf = raf.filter(
+      (e) =>
+        first !== undefined &&
+        last !== undefined &&
+        e.ts >= first &&
+        e.ts <= last,
+    );
+  }
   const starts = [...new Set(raf.map((e) => e.ts))];
-  if (starts.length < 2)
+  if (starts.length < 2 && (!bounds || starts.length === 0))
     throw new Error(
       "trace needs at least two rAF callbacks for a complete frame interval",
     );
-  const main = all.filter((e) => thread(e) === renderer);
+  const main = all.filter(
+    (e) =>
+      thread(e) === renderer &&
+      (!bounds || (e.ts >= raf[0].ts && e.ts < windowEnd)),
+  );
   const phaseSpans = Object.fromEntries(
     BENCH_PHASES.map((p) => [
       p,
@@ -203,6 +228,47 @@ export function frameBudget(trace: { traceEvents: TraceEvent[] }) {
       columns.map((c) => [c, describe(frames.map((f) => f[c]))]),
     ),
   };
+}
+
+/** Split one page trace by the bench's measured-window marks (warmups emit none). */
+export function windowFrameBudgets(trace: { traceEvents: TraceEvent[] }) {
+  const starts = new Map<string, TraceEvent>();
+  const reports = [];
+  for (const e of [...trace.traceEvents].sort(
+    (a, b) => (a.ts ?? 0) - (b.ts ?? 0),
+  )) {
+    const match = /^rs-bench:w:(\d+):(\d+):(start|end)$/.exec(e.name ?? "");
+    if (!match || e.ts === undefined || e.ph === "e" || e.ph === "E") continue;
+    const key = `${match[1]}-${match[2]}`;
+    if (match[3] === "start") {
+      if (starts.has(key)) throw new Error(`duplicate window start ${key}`);
+      starts.set(key, e);
+    } else {
+      const start = starts.get(key);
+      if (start?.ts === undefined || thread(start) !== thread(e))
+        throw new Error(`window ${key} has no matching start mark`);
+      const budget = frameBudget(trace, {
+        start: start.ts,
+        end: e.ts,
+        renderer: thread(e),
+      });
+      reports.push({
+        repeat: Number(match[1]),
+        window: Number(match[2]),
+        ...budget,
+        summary: {
+          ...budget.summary,
+          measured_s: (e.ts - start.ts) / 1_000_000,
+        },
+      });
+      starts.delete(key);
+    }
+  }
+  if (starts.size)
+    throw new Error(`incomplete window marks: ${[...starts.keys()].join(",")}`);
+  if (!reports.length)
+    throw new Error("trace has no complete measured-window marks");
+  return reports;
 }
 
 export function readTrace(path: string): { traceEvents: TraceEvent[] } {

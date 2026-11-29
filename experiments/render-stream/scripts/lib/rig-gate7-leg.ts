@@ -18,6 +18,7 @@ interface LegArgs {
   arms_json?: string;
   rs_sabotage?: string[] | string;
   trace_seconds?: number;
+  repeats?: number;
   gate7_env?: "device" | "desktop";
 }
 function list(value: string | (string | number)[]) {
@@ -108,6 +109,9 @@ export async function runLeg(): Promise<number> {
     const trace = a.trace_seconds ?? 0;
     if (!Number.isFinite(trace) || trace < 0)
       throw new Error("trace_seconds must be nonnegative");
+    const repeats = a.repeats ?? 1;
+    if (!Number.isInteger(repeats) || repeats < 1)
+      throw new Error("repeats must be a positive integer");
     const args = [
       "--arm",
       a.arm ?? "gsw-rs",
@@ -122,14 +126,13 @@ export async function runLeg(): Promise<number> {
       "--warmup",
       "0",
       "--repeats",
-      "1",
-      "--from",
-      String(a.from),
-      "--to",
-      String(a.to),
+      String(repeats),
       "--missing",
       "skip",
     ];
+    // gate7-bench takes the replay span either as --from/--to or as --windows, never both.
+    if (a.windows === undefined)
+      args.push("--from", String(a.from), "--to", String(a.to));
     if (trace > 0) {
       args.push("--trace-seconds", String(trace));
       const query = new URLSearchParams(a.extra_query);

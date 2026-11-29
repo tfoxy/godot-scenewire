@@ -97,6 +97,8 @@ struct ReplayOptions<'a> {
     tiles_off: bool,
     tiles_schedule: usize,
     ablate: &'a str,
+    #[cfg(test)]
+    ablate_schedule: &'a [(usize, &'a str)],
     compare_spec: &'a str,
     time_hz: Option<u16>,
 }
@@ -192,6 +194,13 @@ fn replay(
                      retention: &mut Retention,
                      delta: &render_stream_core::state::TxDelta|
      -> Result<String, Error> {
+        #[cfg(test)]
+        for &(after, selector) in options.ablate_schedule {
+            if applies == after {
+                render_stream_core::apply::ablation::set_ablate(&mut ablation, selector)
+                    .map_err(|e| Error::new("ablate", e))?;
+            }
+        }
         if synthetic {
             fill_cmd::register_synthetic_programs(a, v.state(), payloads, &mut programs, None)?;
         }
@@ -400,7 +409,7 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         };
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         let rows = replay(
-            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" } }, &mut read,
+            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
         )?;
         if group_merge == "verify" {
             eprintln!(
@@ -426,6 +435,32 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_ablation_recording_digests() {
+        let data = include_bytes!("../../../../protocol/golden-6/full.rs6");
+        use sha2::{Digest, Sha256};
+        let mut bodies = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-6/payloads")).unwrap() {
+            let body = std::fs::read(entry.unwrap().path()).unwrap();
+            bodies.insert(render_stream_core::state::Hash(Sha256::digest(&body).into()), body);
+        }
+        let run = |options: ReplayOptions<'_>| replay(data, 1, true, true, "on", false, options, &mut |h| bodies.get(h).cloned()).unwrap();
+        let plain = run(ReplayOptions { missing_skip: true, ..ReplayOptions::default() });
+        let empty = run(ReplayOptions { missing_skip: true, ablate_schedule: &[(0, "")], ..ReplayOptions::default() });
+        assert_eq!(plain, empty, "unused empty selector changed the plain path");
+        for selector in ["drop:text", "drop:alpha0", "plain:shader:*"] {
+            let selected = run(ReplayOptions { missing_skip: true, ablate: selector, ..ReplayOptions::default() });
+            let swapped = run(ReplayOptions { missing_skip: true, ablate_schedule: &[(1, selector)], ..ReplayOptions::default() });
+            assert_eq!(plain[0], swapped[0]);
+            if selector != "drop:alpha0" {
+                assert_ne!(plain, selected, "fixture must exercise {selector}");
+            }
+            assert_eq!(selected[1..], swapped[1..], "first apply after enabling {selector}");
+            let disabled = run(ReplayOptions { missing_skip: true, ablate_schedule: &[(1, selector), (2, "")], ..ReplayOptions::default() });
+            assert_eq!(plain[2..], disabled[2..], "first apply after disabling {selector}");
+        }
+    }
 
     #[test]
     fn merged_digest_includes_the_final_short_group() {

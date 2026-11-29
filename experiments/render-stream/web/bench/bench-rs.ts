@@ -6,6 +6,9 @@
 // ?mode=oracle: streamed partial/full pixel comparison, driven by scripts/damage-oracle.ts.
 // ?mode=bench&arm=gsw-rs|gsw-rs-inline|gsw-rs-base&input=<url>&store=<dir url>&name=<input>
 //   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1][&ablate=drop:shader:<hash>][&gpu-timer=1]
+// Opt-in: &windows=600-780,781-960 and &arms=<JSON [{name,policy?,ablate?}]>.
+// &ff=1 skips executor work in unmeasured spans, restoring and draining before window entry.
+// Multi-window tracing uses trace-ready=1 to wait for the host before replay.
 // `gsw-rs-base` (G7o2) is `gsw-rs` on a second build (gate7-bench.ts --rs-build-base, served at
 // /gsw-rs-base/): the before arm of a before/after comparison. `prof=1` (G7o2) turns the core's
 // phase timers on (`prof_enable`) and adds each sample's `phases` (µs per core phase, `prof_take`);
@@ -48,9 +51,9 @@ import {
 } from "../../../../packages/render-stream-client/src/programs";
 
 import { FrameGpuTimer } from "./gpu-timer";
-import { renderPolicyJson } from "./policy";
+import { readReplayArms, readReplayWindows, renderPolicyJson } from "./policy";
 
-export { renderPolicyJson } from "./policy";
+export { readReplayArms, readReplayWindows, renderPolicyJson } from "./policy";
 
 interface BenchState {
   state: "running" | "done" | "error";
@@ -62,6 +65,7 @@ declare global {
   interface Window {
     __bench?: BenchState;
     __benchTraceProgress?: { seq: number; warmup: boolean };
+    __benchTraceReady?: boolean;
   }
 }
 
@@ -85,6 +89,9 @@ export interface GswRs extends ProgramHost {
   apply(): number;
   draw(): number;
   ablation_json(): string;
+  set_ablate?(selector: string): void;
+  set_no_execute?(off: boolean): void;
+  resync_executor?(): number;
   reset_ablation_totals?(): void;
   stats_ptr(): number;
   digest(): number;
@@ -322,7 +329,14 @@ export async function runBench(
   const nonce = benchParams.get("nonce") ?? "";
   const warmup = Number(benchParams.get("warmup") ?? "1");
   const repeats = Number(benchParams.get("repeats") ?? "1");
-  const replayWindow = readReplayWindow(benchParams);
+  const replayWindows = readReplayWindows(benchParams);
+  const replayArms = readReplayArms(benchParams.get("arms"));
+  const multi = replayWindows !== null || replayArms !== null;
+  const fastForward = benchParams.get("ff") === "1";
+  const singleWindow = readReplayWindow(benchParams);
+  const windows = replayWindows ?? [
+    singleWindow ?? (multi ? { from: 1, to: null } : null),
+  ];
   const missing = benchParams.get("missing") ?? "fail";
   if (missing !== "fail" && missing !== "skip")
     throw new Error("missing must be fail or skip");
@@ -391,8 +405,12 @@ export async function runBench(
       format: "rgb10a2",
     }),
   );
+  if (fastForward && (!gs.set_no_execute || !gs.resync_executor))
+    throw new Error(
+      "ff=1 needs a build with set_no_execute and resync_executor",
+    );
   const policy = renderPolicyJson(benchParams.get("policy"));
-  if (policy !== null) {
+  if (policy !== null && !replayArms) {
     if (!gs.set_policy) throw new Error("build lacks set_policy");
     gs.set_policy(policy);
   }
@@ -421,7 +439,13 @@ export async function runBench(
     return out;
   };
 
+  if (multi && benchParams.get("trace-ready") === "1") {
+    setState({ state: "running", detail: "waiting for trace" });
+    while (!window.__benchTraceReady)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+  }
   const repeatResults: unknown[] = [];
+  let activeAblate = benchParams.get("ablate") ?? "";
   for (let r = 0; r < warmup + repeats; r++) {
     const isWarmup = r < warmup;
     setState({
@@ -429,6 +453,20 @@ export async function runBench(
       detail: `${name} ${arm} ${isWarmup ? "warmup" : "repeat"} ${isWarmup ? r + 1 : r - warmup + 1}`,
     });
     if (gs.reset() < 0) throw new Error(`reset: ${gs.error()}`);
+    const repeatArm = replayArms?.[r % replayArms.length];
+    if (repeatArm) {
+      if (!gs.set_policy) throw new Error("build lacks set_policy");
+      gs.set_policy(repeatArm.policy ?? policy ?? "{}");
+      const selector = repeatArm.ablate ?? benchParams.get("ablate") ?? "";
+      if (selector || activeAblate) {
+        if (!gs.set_ablate) throw new Error("build lacks set_ablate");
+        gs.set_ablate(selector);
+        activeAblate = selector;
+      }
+    }
+    let executionOff = false;
+    let prefixRestored = false;
+    if (fastForward) gs.set_no_execute!(false);
     if (gs.start() < 0) throw new Error(`start: ${gs.error()}`);
     if (backing !== null) {
       const css = canvas.getBoundingClientRect();
@@ -436,23 +474,143 @@ export async function runBench(
       canvas.style.height = `${css.height}px`;
     }
     await nextFrame();
-    const watchdog = makeWatchdog();
+    let windowIndex = 0;
+    let replayWindow = windows[windowIndex];
+    let watchdog = makeWatchdog();
     let t0 = performance.now();
-    const samples: Sample[] = [];
-    const gpuTimer =
+    let samples: Sample[] = [];
+    let gpuTimer =
       benchParams.get("gpu-timer") === "1"
         ? new FrameGpuTimer(canvas.getContext("webgl2"))
         : null;
-    const rafTimes: number[] = [];
-    const longGaps: { gapMs: number; prevWorkMs: number }[] = [];
-    const gpuComplete: number[] = [];
+    let rafTimes: number[] = [];
+    let longGaps: { gapMs: number; prevWorkMs: number }[] = [];
+    let gpuComplete: number[] = [];
     let fenceDrawEnd = -1;
     let prevWorkMs = 0;
     let lastRaf = -1;
     let error: string | null = null;
     let parityViolations = 0;
-    const shots: { frame: number; seq: number; path: string }[] = [];
+    let shots: { frame: number; seq: number; path: string }[] = [];
     let enteredWindow = false;
+    let measuredFirst: number | null = null;
+    let measuredLast: number | null = null;
+    let finishedWindow = false;
+    const advanceWindow = () => {
+      finishedWindow = false;
+      windowIndex++;
+      replayWindow = windows[windowIndex];
+      watchdog = makeWatchdog();
+      t0 = performance.now();
+      samples = [];
+      gpuTimer =
+        benchParams.get("gpu-timer") === "1"
+          ? new FrameGpuTimer(canvas.getContext("webgl2"))
+          : null;
+      rafTimes = [];
+      longGaps = [];
+      gpuComplete = [];
+      fenceDrawEnd = -1;
+      prevWorkMs = 0;
+      lastRaf = -1;
+      error = null;
+      parityViolations = 0;
+      shots = [];
+      enteredWindow = false;
+      measuredFirst = null;
+      measuredLast = null;
+    };
+    const finishWindow = async () => {
+      if (multi && !isWarmup && measuredLast !== null) {
+        performance.mark(`rs-bench:w:${r}:${windowIndex}:end`, {
+          startTime: measuredLast,
+        });
+        performance.clearMarks(`rs-bench:w:${r}:${windowIndex}:end`);
+      }
+      if (
+        replayWindow &&
+        !error &&
+        (samples.length === 0 ||
+          samples[0].seq !== replayWindow.from ||
+          (replayWindow.to !== null && samples.at(-1)?.seq !== replayWindow.to))
+      )
+        error = `replay window ${replayWindow.from}..${replayWindow.to ?? "end"} is not fully present in the recording`;
+      // record-digest-complete (D31): every accepted record has its digest before evidence.
+      let digestPending = 0;
+      if (!error) {
+        gs.digest();
+        digestPending = stats().digests_pending;
+        if (digestPending > 0)
+          error = `record-digest-complete: ${digestPending} accepted record(s) without a digest`;
+      }
+      const gpu = gpuTimer ? await gpuTimer.finish() : null;
+      const vis = watchdog.stop();
+      repeatResults.push({
+        ...(multi
+          ? {
+              arm: repeatArm?.name ?? arm,
+              window: windowIndex,
+              measured_s:
+                measuredFirst === null || measuredLast === null
+                  ? 0
+                  : (measuredLast - measuredFirst) / 1000,
+            }
+          : {}),
+        ...(multi || benchParams.has("ablate")
+          ? { ablation: JSON.parse(gs.ablation_json()) }
+          : {}),
+        ...(gpu ? { gpu } : {}),
+        canvas: {
+          width: canvas?.width,
+          height: canvas?.height,
+          css_width: canvas?.style.width,
+          css_height: canvas?.style.height,
+          backing,
+        },
+        repeat: r,
+        warmup: isWarmup,
+        error,
+        wall_ms: performance.now() - t0,
+        heap_bytes: memory.buffer.byteLength,
+        parity_violations: parityViolations,
+        digest_pending: digestPending,
+        staging,
+        staging_build: stagingBuild,
+        payload_verify: gs.payload_verify_json
+          ? JSON.parse(gs.payload_verify_json())
+          : null,
+        raf: {
+          tp_ms: median(rafTimes),
+          p95_ms: percentile(rafTimes, 0.95),
+          max_ms: rafTimes.length ? Math.max(...rafTimes) : 0,
+          intervals: rafTimes.length,
+        },
+        gpu_complete_ms: {
+          count: gpuComplete.length,
+          p50: median(gpuComplete),
+          p95: percentile(gpuComplete, 0.95),
+        },
+        watchdog: {
+          hiddenMs: vis.hiddenMs,
+          hides: vis.hides,
+          longGaps,
+          tpMs: median(rafTimes),
+        },
+        shots,
+        evidence: isWarmup ? null : JSON.parse(gs.evidence_json()),
+        ...(replayWindow
+          ? {
+              measured: {
+                first_seq: samples[0]?.seq ?? null,
+                last_seq: samples.at(-1)?.seq ?? null,
+                frames: samples.length,
+              },
+            }
+          : {}),
+        samples,
+      });
+      finishedWindow = true;
+    };
     for (let i = 1; i < recordCount; i++) {
       // File-mode transactions are consecutive. Resources between transactions retain seq.
       // Use the next transaction's seq to pace the boundary without accepting it early.
@@ -462,10 +620,24 @@ export async function runBench(
         replayWindow.to !== null &&
         enteredWindow &&
         previousSeq >= replayWindow.to
-      )
-        break;
+      ) {
+        if (!multi || windowIndex + 1 === windows.length) break;
+        await finishWindow();
+        if (error) break;
+        advanceWindow();
+      }
       const paced = !replayWindow || previousSeq + 1 >= replayWindow.from;
+      if (fastForward && !paced && !executionOff) {
+        executionOff = true;
+        gs.set_no_execute!(true);
+      }
       if (replayWindow && paced && !enteredWindow) {
+        if (prefixRestored) {
+          // Let the last prefix draw submit and finish before starting any window timers.
+          await nextFrame();
+          while (gs.poll_fence() === 0) await nextFrame();
+          prefixRestored = false;
+        }
         t0 = performance.now();
         gs.reset_ablation_totals?.();
         fenceDrawEnd = -1;
@@ -609,6 +781,24 @@ export async function runBench(
           error = `record ${i}: apply: ${gs.error()}`;
           break;
         }
+        // Execute the restore on the LAST unmeasured transaction. The next window
+        // starts only after this draw and its fence drain, with ordinary incremental inputs.
+        if (
+          fastForward &&
+          executionOff &&
+          replayWindow &&
+          stats().seq === replayWindow.from - 1
+        ) {
+          // Retire any earlier frame's fence so this restore draw gets its own fence.
+          while (gs.poll_fence() === 0) await nextFrame();
+          gs.set_no_execute!(false);
+          executionOff = false;
+          if (gs.resync_executor!() < 0) {
+            error = `record ${i}: resync: ${gs.error()}`;
+            break;
+          }
+          prefixRestored = true;
+        }
         const gpuSeq = gpuTimer ? stats().seq : 0;
         const inWindow =
           !replayWindow ||
@@ -680,13 +870,27 @@ export async function runBench(
         const sp = gs.shot();
         const w = gs.target_width();
         const h = gs.target_height();
-        const path = `shot-${name}-f${st.frame}.rgba`;
+        const path = multi
+          ? `shot-${name}-r${r}-w${windowIndex}-f${st.frame}.rgba`
+          : `shot-${name}-f${st.frame}.rgba`;
         await put(
           nonce,
           path,
           new Uint8Array(memory.buffer, sp, w * h * 4).slice(),
         );
         shots.push({ frame: st.frame, seq: st.seq, path });
+      }
+      if (multi) {
+        if (measuredFirst === null) {
+          measuredFirst = cbStart;
+          if (!isWarmup) {
+            performance.mark(`rs-bench:w:${r}:${windowIndex}:start`, {
+              startTime: cbStart,
+            });
+            performance.clearMarks(`rs-bench:w:${r}:${windowIndex}:start`);
+          }
+        }
+        measuredLast = cbStart;
       }
       samples.push({
         index: i,
@@ -724,78 +928,13 @@ export async function runBench(
       });
       prevWorkMs = performance.now() - cbStart;
     }
-    if (
-      replayWindow &&
-      !error &&
-      (samples.length === 0 ||
-        samples[0].seq !== replayWindow.from ||
-        (replayWindow.to !== null && samples.at(-1)?.seq !== replayWindow.to))
-    )
-      error = `replay window ${replayWindow.from}..${replayWindow.to ?? "end"} is not fully present in the recording`;
-    // record-digest-complete (D31): every accepted record has its digest before evidence.
-    let digestPending = 0;
-    if (!error) {
-      gs.digest();
-      digestPending = stats().digests_pending;
-      if (digestPending > 0)
-        error = `record-digest-complete: ${digestPending} accepted record(s) without a digest`;
+    if (!finishedWindow) await finishWindow();
+    // An exhausted recording can end exactly at a completed window. Still check the next
+    // requested window, so it cannot disappear from an otherwise successful result.
+    if (multi && !error && windowIndex + 1 < windows.length) {
+      advanceWindow();
+      await finishWindow();
     }
-    const gpu = gpuTimer ? await gpuTimer.finish() : null;
-    const vis = watchdog.stop();
-    repeatResults.push({
-      ...(benchParams.has("ablate")
-        ? { ablation: JSON.parse(gs.ablation_json()) }
-        : {}),
-      ...(gpu ? { gpu } : {}),
-      canvas: {
-        width: canvas?.width,
-        height: canvas?.height,
-        css_width: canvas?.style.width,
-        css_height: canvas?.style.height,
-        backing,
-      },
-      repeat: r,
-      warmup: isWarmup,
-      error,
-      wall_ms: performance.now() - t0,
-      heap_bytes: memory.buffer.byteLength,
-      parity_violations: parityViolations,
-      digest_pending: digestPending,
-      staging,
-      staging_build: stagingBuild,
-      payload_verify: gs.payload_verify_json
-        ? JSON.parse(gs.payload_verify_json())
-        : null,
-      raf: {
-        tp_ms: median(rafTimes),
-        p95_ms: percentile(rafTimes, 0.95),
-        max_ms: rafTimes.length ? Math.max(...rafTimes) : 0,
-        intervals: rafTimes.length,
-      },
-      gpu_complete_ms: {
-        count: gpuComplete.length,
-        p50: median(gpuComplete),
-        p95: percentile(gpuComplete, 0.95),
-      },
-      watchdog: {
-        hiddenMs: vis.hiddenMs,
-        hides: vis.hides,
-        longGaps,
-        tpMs: median(rafTimes),
-      },
-      shots,
-      evidence: isWarmup ? null : JSON.parse(gs.evidence_json()),
-      ...(replayWindow
-        ? {
-            measured: {
-              first_seq: samples[0]?.seq ?? null,
-              last_seq: samples.at(-1)?.seq ?? null,
-              frames: samples.length,
-            },
-          }
-        : {}),
-      samples,
-    });
     if (error) break;
   }
   setState({ state: "running", detail: "uploading results" });
@@ -825,7 +964,14 @@ export async function runBench(
       warmup,
       repeats,
       ...(skipMissing ? { missing_skipped: [...missingSkipped].sort() } : {}),
-      ...(replayWindow ? { window: replayWindow } : {}),
+      ...(multi
+        ? {
+            ...(replayWindows ? { windows: replayWindows } : {}),
+            ...(replayArms ? { arms: replayArms } : {}),
+          }
+        : singleWindow
+          ? { window: singleWindow }
+          : {}),
       sabotage,
       ...(benchParams.has("ablate")
         ? { ablation: JSON.parse(gs.ablation_json()) }

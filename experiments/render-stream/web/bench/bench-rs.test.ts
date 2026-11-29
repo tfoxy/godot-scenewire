@@ -44,6 +44,59 @@ describe("replay seq window", () => {
 it.each(
   [
     { repeats: 1, windowed: true, policy: "quantised:20" },
+    { repeats: 2, windowed: true, ff: true },
+    { repeats: 1, windowed: true, ff: true, pendingFence: true },
+    { repeats: 1, windowed: true, ff: true, oldBuild: "set_no_execute" },
+    { repeats: 1, windowed: true, ff: true, oldBuild: "resync_executor" },
+    { repeats: 1, windowed: true, ff: true, resyncFailure: true },
+    { repeats: 1, windowed: true, ff: true, missing: "skip", staging: true },
+    { repeats: 1, windowed: true, ff: true, resource: true },
+    { repeats: 1, windowed: true, ff: true, toOnly: true },
+    { repeats: 1, windowed: false, ff: true },
+    { repeats: 2, windowed: true, windows: "1500-1502,1505-1507", ff: true },
+    {
+      repeats: 1,
+      windowed: true,
+      windows: "1500-1502,1503-1505",
+      ff: true,
+      resource: true,
+    },
+    {
+      repeats: 2,
+      windowed: true,
+      windows: "1500-1502,1505-1507",
+      arms: true,
+      ablate: true,
+    },
+    {
+      repeats: 1,
+      windowed: true,
+      windows: "1500-1502,1503-1505",
+      resource: true,
+    },
+    { repeats: 4, windowed: true, arms: true },
+    {
+      repeats: 4,
+      windowed: true,
+      windows: "1500-1502",
+      arms: true,
+      abba: true,
+    },
+    { repeats: 2, windowed: true, windows: "1500-1502,1505-1507", arms: true },
+    {
+      repeats: 1,
+      windowed: true,
+      arms: true,
+      policyOnly: true,
+      oldBuild: "set_ablate",
+    },
+    {
+      repeats: 1,
+      windowed: true,
+      windows: "1807-1809,1810-1812",
+      incomplete: true,
+    },
+    { repeats: 2, windowed: false, arms: true },
     {
       repeats: 1,
       windowed: true,
@@ -59,6 +112,16 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    oldBuild: "",
+    resyncFailure: false,
+    pendingFence: false,
+    ff: false,
+    ablate: false,
+    incomplete: false,
+    windows: null,
+    arms: false,
+    abba: false,
+    policyOnly: false,
     policy: null,
     missing: "none",
     staging: false,
@@ -68,12 +131,22 @@ it.each(
   })),
 )("replays with repeats=$repeats, window=$windowed, resource=$resource, toOnly=$toOnly", async ({
   repeats,
+  ff,
+  oldBuild,
+  resyncFailure,
+  pendingFence,
   windowed,
   missing,
   staging,
   resource,
   toOnly,
   policy,
+  windows,
+  arms,
+  abba,
+  policyOnly,
+  ablate,
+  incomplete,
 }) => {
   const from = toOnly ? 1 : 1500;
   const to = toOnly ? 3 : 1800;
@@ -85,17 +158,37 @@ it.each(
   let resets = 0;
   let frames = 0;
   let draws = 0;
+  let noExecute = false;
+  const executedSeqs: number[] = [];
+  const resyncSeqs: number[] = [];
+  let appliedSeq = 0;
+  let restored = false;
+  let drainPolls = 0;
+  let toggles = 0;
   let deferred = 0;
   let provided = 0;
   let staged = 0;
+  let ablationResets = 0;
+  let ablationDrawStart = 0;
+  const ablationSeqs: number[] = [];
+  const events: string[] = [];
+  const restoreFlow: string[] = [];
+  const shotPaths: string[] = [];
   let uploaded:
     | {
         window: { from: number; to: number };
         repeats: number;
         missing_skipped?: string[];
         results: {
+          ablation?: { draws: number };
+          arm?: string;
+          window?: number;
+          measured_s?: number;
+          repeat: number;
+          raf: { intervals: number };
           error: string | null;
           samples: { seq: number }[];
+          shots: { frame: number; seq: number; path: string }[];
           measured: { frames: number };
         }[];
       }
@@ -109,6 +202,7 @@ it.each(
     }
     reset() {
       resets++;
+      events.push("reset");
       stats.fill(0);
       return 0;
     }
@@ -150,14 +244,49 @@ it.each(
     pending_shaders() {
       return 0;
     }
+    set_ablate(selector: string) {
+      events.push(`ablate:${selector}`);
+    }
     set_policy(json: string) {
       policies.push(json);
+      events.push(`policy:${json}`);
+    }
+    reset_ablation_totals() {
+      restoreFlow.push(`enter:${stats[1]}`);
+      ablationResets++;
+      ablationSeqs.push(stats[1]);
+      ablationDrawStart = draws;
+    }
+    ablation_json() {
+      return JSON.stringify({ draws: draws - ablationDrawStart });
+    }
+    set_no_execute(off: boolean) {
+      noExecute = off;
+      toggles++;
+    }
+    resync_executor() {
+      if (resyncFailure) return -1;
+      expect(noExecute).toBe(false);
+      // Resync the last unmeasured transaction, then drain it before window entry.
+      expect(appliedSeq).toBe(stats[1]);
+      restoreFlow.push(`restore:${stats[1]}`);
+      resyncSeqs.push(stats[1]);
+      restored = true;
+      return 0;
     }
     apply() {
+      appliedSeq = stats[1];
       return 0;
     }
     draw() {
       draws++;
+      if (!noExecute) executedSeqs.push(stats[1]);
+      if (restored) {
+        restoreFlow.push(`draw:${stats[1]}`);
+        drainPolls = Number(pendingFence);
+        expect(noExecute).toBe(false);
+        restored = false;
+      }
       return 0;
     }
     stats_ptr() {
@@ -167,13 +296,32 @@ it.each(
       return 0;
     }
     poll_fence() {
+      restoreFlow.push(`fence:${stats[1]}`);
+      if (drainPolls > 0) {
+        drainPolls--;
+        return 0;
+      }
       return 1;
     }
     evidence_json() {
       return "{}";
     }
+    shot() {
+      return 512;
+    }
+    target_width() {
+      return 1;
+    }
+    target_height() {
+      return 1;
+    }
+    error() {
+      return "resync_executor requires viewport clear=Always (surface 5)";
+    }
     free() {}
   }
+  if (oldBuild)
+    Object.defineProperty(FakeRs.prototype, oldBuild, { value: undefined });
   if (staging)
     Object.defineProperty(FakeRs.prototype, "stage_payload", {
       value: (_length: number, hash: string) => {
@@ -192,29 +340,121 @@ it.each(
     getElementById: () => null,
   });
   vi.stubGlobal("requestAnimationFrame", (callback: (ts: number) => void) => {
+    restoreFlow.push(`raf:${stats[1]}`);
     frames++;
     queueMicrotask(() => callback(performance.now()));
   });
   vi.stubGlobal("fetch", async (_url: string, options?: RequestInit) => {
-    if (options?.method === "PUT") uploaded = JSON.parse(String(options.body));
+    if (options?.method === "PUT") {
+      if (_url.endsWith(".rgba")) shotPaths.push(_url);
+      else uploaded = JSON.parse(String(options.body));
+    }
     if (_url.endsWith("index.jsonl"))
       return new Response(JSON.stringify({ hash: "01".repeat(32) }));
     return new Response(new Uint8Array(4));
   });
+  const mark = vi.spyOn(performance, "mark");
   const measure = vi.spyOn(performance, "measure");
   try {
     const query = `input=/recording&nonce=test&warmup=0&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
     const params = new URLSearchParams(query);
+    params.set(
+      "shot-seqs",
+      windows
+        ? windows
+            .split(",")
+            .map((s) => s.split("-")[0])
+            .join(",")
+        : String(windowed ? from : 1),
+    );
+    if (ff) params.set("ff", "1");
+    if (ablate) params.set("ablate", "drop:noop");
     if (policy !== null) params.set("policy", policy);
-    await runBench(params, {
+    if (windows) {
+      params.delete("from");
+      params.delete("to");
+      params.set("windows", windows);
+    }
+    const armOrder = abba ? ["A", "B", "B", "A"] : ["A", "B"];
+    if (arms)
+      params.set(
+        "arms",
+        JSON.stringify(
+          armOrder.map((name) =>
+            name === "A"
+              ? {
+                  name,
+                  policy: "pinned",
+                  ...(policyOnly ? {} : { ablate: "drop:text" }),
+                }
+              : { name },
+          ),
+        ),
+      );
+    const run = runBench(params, {
       default: async () => ({ memory }),
       GswRs: FakeRs,
     } as unknown as import("./bench-rs").GswRsModule);
-    expect(policies).toEqual(
-      policy === null
-        ? []
-        : [(await import("./bench-rs")).renderPolicyJson(policy)],
-    );
+    if (oldBuild && ff) {
+      await expect(run).rejects.toThrow(
+        "ff=1 needs a build with set_no_execute and resync_executor",
+      );
+      expect(uploaded).toBeUndefined();
+      return;
+    }
+    await run;
+    if (resyncFailure) {
+      expect(uploaded?.results[0].error).toBe(
+        `record ${from - 1}: resync: resync_executor requires viewport clear=Always (surface 5)`,
+      );
+      expect(uploaded?.results[0].samples).toEqual([]);
+      expect(executedSeqs).toEqual([]);
+      return;
+    }
+    if (ff) {
+      const bounds = windows
+        ? windows.split(",").map((s) => s.split("-").map(Number))
+        : [[windowed ? from : 1, windowed ? to : 1809]];
+      const measuredSeqs = bounds.flatMap(([a, b]) =>
+        Array.from({ length: b - a + 1 }, (_, i) => a + i),
+      );
+      const entries = bounds
+        .filter(
+          ([a], index) =>
+            a > 1 && (index === 0 || bounds[index - 1][1] < a - 1),
+        )
+        .map(([a]) => a - 1);
+      expect(executedSeqs).toEqual(
+        Array.from({ length: repeats }, () =>
+          [...measuredSeqs, ...entries].sort((a, b) => a - b),
+        ).flat(),
+      );
+      for (const seq of entries) {
+        const restore = restoreFlow.indexOf(`restore:${seq}`);
+        expect(
+          restoreFlow.slice(restore, restore + 5 + 2 * Number(pendingFence)),
+        ).toEqual([
+          `restore:${seq}`,
+          `draw:${seq}`,
+          `raf:${seq}`,
+          `fence:${seq}`,
+          ...(pendingFence ? [`raf:${seq}`, `fence:${seq}`] : []),
+          `enter:${seq}`,
+        ]);
+      }
+      expect(resyncSeqs).toEqual(
+        Array.from({ length: repeats }, () => entries).flat(),
+      );
+    } else {
+      expect(toggles).toBe(0);
+      expect(resyncSeqs).toEqual([]);
+    }
+    if (!arms)
+      expect(policies).toEqual(
+        policy === null
+          ? []
+          : [(await import("./bench-rs")).renderPolicyJson(policy)],
+      );
     if (missing === "fatal") {
       expect(uploaded?.results[0].error).toBe(
         `record 1: payload ${"00".repeat(32)} not in the store`,
@@ -224,6 +464,19 @@ it.each(
       expect(provided).toBe(0);
       return;
     }
+    if (incomplete) {
+      expect(uploaded?.results).toHaveLength(2);
+      expect(uploaded?.results[0].error).toBeNull();
+      expect(uploaded?.results[1].error).toBe(
+        "replay window 1810..1812 is not fully present in the recording",
+      );
+      expect(uploaded?.results[1].measured).toEqual({
+        first_seq: null,
+        last_seq: null,
+        frames: 0,
+      });
+      return;
+    }
     if (missing === "skip") {
       expect(uploaded?.missing_skipped).toEqual(["00".repeat(32)]);
       expect(deferred).toBe(1800 * repeats);
@@ -231,11 +484,149 @@ it.each(
       expect(staged).toBe(staging ? 1800 * repeats : 0);
     } else expect(uploaded).not.toHaveProperty("missing_skipped");
     expect(uploaded?.repeats).toBe(repeats);
+    const allShots = uploaded!.results.flatMap((row) => row.shots);
+    for (const row of uploaded!.results) {
+      for (const shot of row.shots) {
+        expect(shot.path).toBe(
+          windows || arms
+            ? `shot-input-r${row.repeat}-w${row.window}-f${shot.frame}.rgba`
+            : `shot-input-f${shot.frame}.rgba`,
+        );
+      }
+    }
+    if (windows || arms)
+      expect(new Set(allShots.map((s) => s.path)).size).toBe(allShots.length);
+    expect(shotPaths).toHaveLength(allShots.length);
+    if (windows || arms) {
+      const bounds = windows
+        ? windows.split(",").map((s) => s.split("-").map(Number))
+        : windowed
+          ? [[from, to]]
+          : [[1, 1809]];
+      expect(uploaded?.results).toHaveLength(repeats * bounds.length);
+      expect(resets).toBe(repeats);
+      expect(ablationResets).toBe(repeats * bounds.length);
+      const rowKeys = ["arm", "window", "measured_s"];
+      for (const [index, result] of (uploaded?.results ?? []).entries()) {
+        const w = index % bounds.length;
+        const r = Math.floor(index / bounds.length);
+        const [first, last] = bounds[w];
+        expect(result.error).toBeNull();
+        expect(result.repeat).toBe(r);
+        expect(result.arm).toBe(
+          arms ? armOrder[r % armOrder.length] : "gsw-rs",
+        );
+        expect(result).toHaveProperty("ablation");
+        expect(result.window).toBe(w);
+        if (ablate)
+          expect(result.ablation).toEqual({ draws: last - first + 1 });
+        expect(result.measured).toEqual({
+          first_seq: first,
+          last_seq: last,
+          frames: last - first + 1,
+        });
+        expect(result.samples.map((s) => s.seq)).toEqual(
+          Array.from({ length: last - first + 1 }, (_, i) => first + i),
+        );
+        const marks = mark.mock.calls.filter(([name]) =>
+          name.startsWith(`rs-bench:w:${r}:${w}:`),
+        );
+        expect(result.measured_s).toBe(
+          (marks[1][1]!.startTime! - marks[0][1]!.startTime!) / 1000,
+        );
+        expect(result.raf.intervals).toBe(
+          last - first + Number(resource && first <= 1500 && last > 1500),
+        );
+        expect(Object.keys(result)).toEqual(expect.arrayContaining(rowKeys));
+      }
+      expect(ablationSeqs).toEqual(
+        Array.from({ length: repeats }, () =>
+          bounds.map(([first]) => first - 1),
+        ).flat(),
+      );
+      expect(draws).toBe(bounds.at(-1)![1] * repeats);
+      expect(frames).toBe(
+        (1 +
+          bounds.reduce((n, [a, b]) => n + b - a + 1, 0) +
+          Number(resource) +
+          (ff
+            ? bounds.filter(
+                ([a], index) =>
+                  a > 1 && (index === 0 || bounds[index - 1][1] < a - 1),
+              ).length
+            : 0)) *
+          repeats,
+      );
+      expect(mark.mock.calls.map(([name]) => name)).toEqual(
+        Array.from({ length: repeats }, (_, r) =>
+          bounds.flatMap((_, w) => [
+            `rs-bench:w:${r}:${w}:start`,
+            `rs-bench:w:${r}:${w}:end`,
+          ]),
+        ).flat(),
+      );
+      if (arms) {
+        let previousSelector = ablate ? "drop:noop" : "";
+        const expectedEvents = Array.from({ length: repeats }, (_, r) => {
+          const isA = armOrder[r % armOrder.length] === "A";
+          const selector =
+            !policyOnly && isA ? "drop:text" : ablate ? "drop:noop" : "";
+          const ablateEvents =
+            selector || previousSelector ? [`ablate:${selector}`] : [];
+          previousSelector = selector;
+          return [
+            "reset",
+            `policy:${isA ? '{"shader_time":"pinned"}' : "{}"}`,
+            ...ablateEvents,
+          ];
+        }).flat();
+        expect(events).toEqual(expectedEvents);
+        if (abba)
+          expect(events.filter((e) => e.startsWith("ablate:"))).toEqual([
+            "ablate:drop:text",
+            "ablate:",
+            "ablate:drop:text",
+          ]);
+      }
+      return;
+    }
+    expect(Object.keys(uploaded ?? {})).toEqual([
+      "schema",
+      "arm",
+      "input",
+      "page",
+      "warmup",
+      "repeats",
+      ...(missing === "skip" ? ["missing_skipped"] : []),
+      ...(windowed ? ["window"] : []),
+      "sabotage",
+      "results",
+    ]);
     if (windowed) expect(uploaded?.window).toEqual({ from, to });
     else expect(uploaded).not.toHaveProperty("window");
     expect(uploaded?.results).toHaveLength(repeats);
     for (const result of uploaded?.results ?? []) {
       expect(result.error).toBeNull();
+      expect(Object.keys(result)).toEqual([
+        "canvas",
+        "repeat",
+        "warmup",
+        "error",
+        "wall_ms",
+        "heap_bytes",
+        "parity_violations",
+        "digest_pending",
+        "staging",
+        "staging_build",
+        "payload_verify",
+        "raf",
+        "gpu_complete_ms",
+        "watchdog",
+        "shots",
+        "evidence",
+        ...(windowed ? ["measured"] : []),
+        "samples",
+      ]);
       if (windowed) expect(result.measured.frames).toBe(measured);
       else expect(result).not.toHaveProperty("measured");
       expect(result.samples.map((s) => s.seq)).toEqual(
@@ -248,7 +639,12 @@ it.each(
     expect(resets).toBe(repeats);
     expect(draws).toBe((windowed ? to : 1809) * repeats); // prefix really applied/drew again after each reset
     expect(frames).toBe(
-      (windowed ? measured + Number(resource) + 1 : 1810) * repeats,
+      (windowed
+        ? measured +
+          Number(resource) +
+          1 +
+          (1 + Number(pendingFence)) * Number(ff && from > 1)
+        : 1810) * repeats,
     ); // one setup rAF plus the measured window
     expect(measure).toHaveBeenCalledTimes(
       windowed ? 5 * (measured + Number(resource)) * repeats : 0,
@@ -272,6 +668,7 @@ it.each(
     }
   } finally {
     measure.mockRestore();
+    mark.mockRestore();
   }
 });
 
@@ -300,5 +697,84 @@ describe("render policy query", () => {
   ])("rejects %s", async (value) => {
     const { renderPolicyJson } = await import("./bench-rs");
     expect(() => renderPolicyJson(value)).toThrow(/policy/);
+  });
+});
+
+describe("multi-window and arm queries", () => {
+  it("parses sorted disjoint inclusive windows", async () => {
+    const { readReplayWindows } = await import("./bench-rs");
+    expect(readReplayWindows(new URLSearchParams())).toBeNull();
+    expect(
+      readReplayWindows(new URLSearchParams("windows=1-2,3-4,8-8")),
+    ).toEqual([
+      { from: 1, to: 2 },
+      { from: 3, to: 4 },
+      { from: 8, to: 8 },
+    ]);
+  });
+  it.each([
+    "",
+    "3-4,1-2",
+    "1-3,3-4",
+    "1-4,2-3",
+    "0-2",
+    "1-",
+    "1-2,",
+    "1.5-2",
+    "3-2",
+    "1-9007199254740992",
+  ])("rejects windows %s", async (value) => {
+    const { readReplayWindows } = await import("./bench-rs");
+    expect(() =>
+      readReplayWindows(new URLSearchParams({ windows: value })),
+    ).toThrow(/window/);
+  });
+  it("rejects ambiguous bounds", async () => {
+    const { readReplayWindows } = await import("./bench-rs");
+    expect(() =>
+      readReplayWindows(new URLSearchParams("windows=1-2&from=1")),
+    ).toThrow(/window/);
+  });
+  it("validates arm policy shorthand and JSON", async () => {
+    const { readReplayArms } = await import("./bench-rs");
+    expect(readReplayArms(null)).toBeNull();
+    expect(
+      readReplayArms(
+        '[{"name":"A","policy":"pinned"},{"name":"B","policy":{"damage":"static"}},{"name":"A"}]',
+      ),
+    ).toEqual([
+      { name: "A", policy: '{"shader_time":"pinned"}', ablate: null },
+      { name: "B", policy: '{"damage":"static"}', ablate: null },
+      { name: "A", policy: null, ablate: null },
+    ]);
+  });
+  it("accepts arm selectors, including an explicit empty selection", async () => {
+    const { readReplayArms } = await import("./bench-rs");
+    expect(
+      readReplayArms(
+        '[{"name":"A","ablate":"drop:text"},{"name":"B","ablate":""}]',
+      ),
+    ).toEqual([
+      { name: "A", policy: null, ablate: "drop:text" },
+      { name: "B", policy: null, ablate: "" },
+    ]);
+  });
+  it.each([
+    "",
+    "{}",
+    "[]",
+    "null",
+    "[null]",
+    '[{"policy":"live"}]',
+    '[{"name":""}]',
+    '[{"name":1}]',
+    '[{"name":"A","policy":null}]',
+    '[{"name":"A","policy":[]}]',
+    '[{"name":"A","policy":"bad"}]',
+    '[{"name":"A","backing":1}]',
+    '[{"name":"A","ablate":1}]',
+  ])("rejects arms %s", async (value) => {
+    const { readReplayArms } = await import("./bench-rs");
+    expect(() => readReplayArms(value)).toThrow(/arm|policy/);
   });
 });

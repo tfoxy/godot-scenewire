@@ -1740,6 +1740,24 @@ impl Applier {
         out
     }
 
+    /// After `context_restored`, the first live surface sampling a later restore pass.
+    /// Such a redraw cannot reconstruct the previous-frame pixels that normal replay samples.
+    pub fn restore_forward_sampler(&self) -> Option<Id> {
+        let set = self.surfaces.as_ref()?;
+        let position: std::collections::BTreeMap<Id, usize> = set.passes().enumerate()
+            .map(|(k, (list, _))| (list.target.surface as Id, k)).collect();
+        let mut sampled = Vec::new();
+        for (list, _) in set.passes() {
+            let id = list.target.surface as Id;
+            let a = set.applier(id)?;
+            surfaces::sampled(list, &a.surface_aliases, &mut sampled);
+            if sampled.iter().any(|s| position.get(s).is_some_and(|k| *k > position[&id])) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
     pub fn context_restored(&mut self, payloads: &PayloadStore) {
         self.list.dirty.all = true;
         self.list.dirty.draws = true;

@@ -28,7 +28,7 @@ use godot_scene_web_rust_prototype::canvas_items::{
     CanvasItemsExecutor, ContextState, ExecError, ExecOptions, ExecStats, FenceState, Sabotage,
     SurfacePass,
 };
-use gsw_canvas_draw_list::{Binding, UniformValue};
+use gsw_canvas_draw_list::{Binding, TextureOp, UniformValue};
 use gsw_canvas_draw_list::{Format, Target};
 use render_stream_core::apply::geom::{self, Xform};
 use render_stream_core::apply::material_residency::MaterialCounts;
@@ -47,7 +47,7 @@ use render_stream_core::state::VariantEncoding;
 use render_stream_core::state::{Hash, Id, ResolvedState, ShaderSource};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, RecordSpan};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use wasm_bindgen::prelude::*;
 
 // W11t: the /11 live coding (rs-core `coding`) for the browser receivers.
@@ -87,6 +87,7 @@ fn execute_lists(
     x: &mut CanvasItemsExecutor,
     a: &mut Applier,
     transparent_clear: bool,
+    deferred_surface_frees: &[u32],
 ) -> Result<ExecStats, ExecError> {
     // Only the executor sees the override. Keep the retained host target intact, including on
     // context-loss/error returns; non-root viewport passes keep their own clears and blending.
@@ -95,13 +96,22 @@ fn execute_lists(
         a.list.target = client_root_target(host_target, true);
     }
     let result = match a.surfaces.as_ref() {
-        None => x.execute(&a.list),
+        None if deferred_surface_frees.is_empty() => x.execute(&a.list),
+        None => x.execute_frame(&a.list, &[], deferred_surface_frees),
         Some(set) => {
             let passes: Vec<SurfacePass<'_>> = set
                 .passes()
                 .map(|(list, clear)| SurfacePass { list, clear })
                 .collect();
-            x.execute_frame(&a.list, &passes, set.freed())
+            if deferred_surface_frees.is_empty() {
+                x.execute_frame(&a.list, &passes, set.freed())
+            } else {
+                let mut freed = deferred_surface_frees.to_vec();
+                freed.extend_from_slice(set.freed());
+                freed.sort_unstable();
+                freed.dedup();
+                x.execute_frame(&a.list, &passes, &freed)
+            }
         }
     };
     if transparent_clear {
@@ -125,6 +135,38 @@ fn backing_viewport(mut viewport: Viewport, scale: f32) -> Viewport {
     viewport.width = width;
     viewport.height = height;
     viewport
+}
+
+/// Execution is paused, but the executor still owns pre-gap resources. Keep their frees
+/// until the restore draw, which deletes them before uploading current resident resources.
+#[derive(Default)]
+struct DeferredFrees {
+    textures: BTreeSet<u32>,
+    surfaces: BTreeSet<u32>,
+}
+
+impl DeferredFrees {
+    fn collect(&mut self, a: &Applier) {
+        let mut textures = |list: &gsw_canvas_draw_list::DrawList| {
+            for op in &list.texture_ops {
+                if let TextureOp::Free { id } = op {
+                    self.textures.insert(*id);
+                }
+            }
+        };
+        textures(&a.list);
+        if let Some(set) = &a.surfaces {
+            for (list, _) in set.passes() {
+                textures(list);
+            }
+            self.surfaces.extend(set.freed());
+        }
+    }
+
+    fn clear(&mut self) {
+        self.textures.clear();
+        self.surfaces.clear();
+    }
 }
 
 fn consume_without_execute(a: &mut Applier) {
@@ -994,6 +1036,7 @@ pub struct GswRs {
     digested: usize,
     stats: Stats,
     last_exec: ExecStats,
+    deferred_frees: DeferredFrees,
     /// I1: the item queries' scratch, empty until an extension queries: one item's
     /// [`QUERY_ROW`] floats (`query_item`), the batch's ids (`query_ids`) and its rows
     /// (`query_items`) or visibility bytes (`items_visible`).
@@ -1280,6 +1323,7 @@ impl GswRs {
             digested: 0,
             stats: Stats::default(),
             last_exec: ExecStats::default(),
+            deferred_frees: DeferredFrees::default(),
             query: QueryScratch::default(),
             particles_scratch: Vec::new(),
             particles_curves: Vec::new(),
@@ -1634,6 +1678,83 @@ impl GswRs {
         Ok(())
     }
 
+    /// Replace the diagnostic selection at the next apply, preserving its previous projection.
+    /// A mid-run swap does not reach a retained once snapshot; callers reset() first.
+    pub fn set_ablate(&mut self, selector: &str) -> Result<(), JsValue> {
+        render_stream_core::apply::ablation::set_ablate(&mut self.opts.ablation, selector)
+            .map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// Consume draw inputs without submitting them to GL while replaying an unmeasured span.
+    pub fn set_no_execute(&mut self, off: bool) {
+        self.opts.no_execute = off;
+    }
+
+    /// Requeue resident resources and the full draw list before resuming execution.
+    pub fn resync_executor(&mut self) -> i32 {
+        let Some(a) = self.applier.as_mut() else {
+            self.error = "resync_executor before start".into();
+            return -1;
+        };
+        // Replaying only the current list cannot reconstruct an accumulating surface.
+        if let (Some(surfaces), Some(v)) = (&a.surfaces, &self.validator) {
+            for id in surfaces.ids() {
+                if v.state().viewports.get(&id).is_some_and(|surface| {
+                    surface.clear != render_stream_core::state::ViewportClear::Always
+                }) {
+                    self.error = format!("resync_executor requires viewport clear=Always (surface {id})");
+                    return -1;
+                }
+                if v.state().viewports.get(&id).is_some_and(|surface| {
+                    matches!(surface.update, render_stream_core::state::ViewportUpdate::Once
+                        | render_stream_core::state::ViewportUpdate::Disabled)
+                }) {
+                    self.error = format!("resync_executor cannot restore surface {id}: update=once/disabled snapshot");
+                    return -1;
+                }
+            }
+        }
+        // Include the last unmeasured apply: its draw may be the restore draw itself.
+        self.deferred_frees.collect(a);
+        a.context_restored(&self.payloads);
+        if let Some(id) = a.restore_forward_sampler() {
+            self.error = format!("resync_executor cannot restore surface {id}: it samples a later surface");
+            return -1;
+        }
+        a.list.texture_ops.splice(0..0, self.deferred_frees.textures.iter()
+            .map(|id| TextureOp::Free { id: *id }));
+        0
+    }
+
+    /// Diagnostic hash of the current executor output, including queued uploads and dirty ranges.
+    /// Call at the same consumption boundary in both runs; never on the measured frame path.
+    pub fn output_digest(&self) -> String {
+        fn add(bytes: &mut Vec<u8>, a: &Applier) {
+            bytes.extend_from_slice(&wire::sha256(format!("{:?}", a.list).as_bytes()).0);
+            bytes.extend_from_slice(format!("{:?}", a.assembled_draws()).as_bytes());
+            let s = &a.stats;
+            bytes.extend_from_slice(format!(
+                "{} {} {} {} {} {} {}",
+                s.covers, s.covered_draws, s.covered_ops, s.noop_draws,
+                s.tile_covers, s.tile_tested, s.tile_hidden_px
+            ).as_bytes());
+        }
+        let Some(a) = &self.applier else { return String::new(); };
+        let mut bytes = Vec::new();
+        if let Some(set) = &a.surfaces {
+            bytes.extend_from_slice(format!("freed {:?}", set.freed()).as_bytes());
+            for (list, clear) in set.passes() {
+                bytes.extend_from_slice(format!("pass {} {clear}", list.target.surface).as_bytes());
+                if let Some(pass) = set.applier(list.target.surface) {
+                    add(&mut bytes, pass);
+                }
+            }
+        }
+        bytes.extend_from_slice(b"root");
+        add(&mut bytes, a);
+        wire::sha256(&bytes).to_hex()
+    }
+
     /// Executor-declared optional features (read-only).
     pub fn policy_caps(&self) -> u32 {
         self.opts.policy.caps
@@ -1757,6 +1878,7 @@ impl GswRs {
     pub fn reset(&mut self) -> i32 {
         if let Some(ablation) = self.opts.ablation.as_mut() { ablation.reset_totals(); }
         self.validator = None;
+        self.deferred_frees.clear();
         self.query.gen += 1;
         self.applier = None;
         self.payloads.clear();
@@ -3308,6 +3430,7 @@ impl GswRs {
         self.stats.draws = a.stats.emitted_draws;
         let t = prof::start();
         if self.opts.no_execute {
+            self.deferred_frees.collect(a);
             consume_without_execute(a);
             self.last_exec = ExecStats::default();
             self.last_upload_bytes = (0, 0);
@@ -3317,8 +3440,9 @@ impl GswRs {
             return 0;
         }
         self.last_upload_bytes = a.list.queued_texture_bytes();
+        let deferred_surface_frees: Vec<u32> = self.deferred_frees.surfaces.iter().copied().collect();
         let mut expected = expected_calls(a);
-        let mut result = execute_lists(x, a, self.opts.transparent_clear);
+        let mut result = execute_lists(x, a, self.opts.transparent_clear, &deferred_surface_frees);
         // A restored context (D14, D29): every GL object is new, so the list goes again with
         // `dirty.all` and every resident texture re-queued from the payload store. A list that
         // already carried `dirty.all` executes on the new objects (`restored == 1`) without its
@@ -3338,14 +3462,14 @@ impl GswRs {
             self.totals.restores += 1;
             self.last_restore_draw = true;
             expected = expected_calls(a);
-            result = execute_lists(x, a, self.opts.transparent_clear);
+            result = execute_lists(x, a, self.opts.transparent_clear, &deferred_surface_frees);
         } else {
             self.last_restore_draw = false;
         }
         match result {
             Ok(es) => {
                 if let Some(o) = self.oracle.as_mut() {
-                    if let Err(e) = execute_lists(&mut o.executor, a, self.opts.transparent_clear)
+                    if let Err(e) = execute_lists(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees)
                         .and_then(|_| o.observe(x, &es, self.stats.frame, self.stats.seq, a.viewport().width, a.viewport().height)) {
                         self.error = format!("damage oracle: {e:?}");
                         return -1;
@@ -3357,6 +3481,7 @@ impl GswRs {
                 if let Some(set) = a.surfaces.as_mut() {
                     set.consumed();
                 }
+                self.deferred_frees.clear();
                 self.last_exec = es;
                 self.stats.damage_mode = es.damage_mode;
                 self.stats.damage_us = es.damage_us;
@@ -4641,6 +4766,254 @@ mod ablation_tests {
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_ablation_clip_tween_walk() {
         check_ablation_override_walk(true, true);
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_resync_rejects_accumulating_surfaces() {
+        use fixture_core::{validate::{Options, Validator}, wire};
+        use wasm_bindgen::JsCast;
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        for clear in ["never", "next_frame", "always"] {
+            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), "{}").unwrap();
+            let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
+            let spans = wire::split_records(data, 16).unwrap();
+            let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+            let record = spans[1].bytes(data);
+            let frame = wire::frame(record, spans[1].offset).unwrap();
+            let meta = std::str::from_utf8(frame.meta).unwrap()
+                .replace(r#""clear":"next_frame""#, r#""clear":"always""#)
+                .replacen(r#""clear":"always""#, &format!(r#""clear":"{clear}""#), 1);
+            let body = &record[frame.body..];
+            let mut tx = ((4 + meta.len() + body.len()) as u32).to_le_bytes().to_vec();
+            tx.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+            tx.extend_from_slice(meta.as_bytes());
+            tx.extend_from_slice(body);
+            v.accept(&tx, spans[1].offset).unwrap();
+            let mut a = Applier::new(viewport());
+            a.apply(v.state(), v.delta(), &g.payloads);
+            assert!(a.surfaces.as_ref().unwrap().ids().contains(&1));
+            g.validator = Some(v);
+            g.applier = Some(a);
+            let before = g.output_digest();
+            if clear == "always" {
+                assert_eq!(g.resync_executor(), 0);
+            } else {
+                assert_eq!(g.resync_executor(), -1);
+                assert_eq!(g.error(), "resync_executor requires viewport clear=Always (surface 1)");
+                assert_eq!(g.output_digest(), before, "rejection must not mutate executor inputs");
+            }
+        }
+    }
+
+    fn resync_scene() -> (ResolvedState, fixture_core::validate::Validator) {
+        resync_scene_with_update("always")
+    }
+
+    fn resync_scene_with_update(update: &str) -> (ResolvedState, fixture_core::validate::Validator) {
+        use fixture_core::{validate::{Options, Validator}, wire};
+        let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
+        let spans = wire::split_records(data, 16).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+        let record = spans[1].bytes(data);
+        let frame = wire::frame(record, spans[1].offset).unwrap();
+        let mut meta = std::str::from_utf8(frame.meta).unwrap()
+            .replace(r#""clear":"next_frame""#, r#""clear":"always""#)
+            // Match the synthetic passes' modes in the validator used by restore guards.
+            .replace(r#""update":"when_parent_visible""#, r#""update":"always""#)
+            .replace(r#""update":"disabled""#, r#""update":"always""#);
+        if update != "always" {
+            meta = meta.replacen(r#""update":"always""#, &format!(r#""update":"{update}""#), 1)
+                .replacen(r#""once_seq":0"#, r#""once_seq":1"#, 1);
+        }
+        let body = &record[frame.body..];
+        let mut tx = ((4 + meta.len() + body.len()) as u32).to_le_bytes().to_vec();
+        tx.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        tx.extend_from_slice(meta.as_bytes());
+        tx.extend_from_slice(body);
+        v.accept(&tx, spans[1].offset).unwrap();
+        let mut s = v.state().clone();
+        let surface = s.viewports[&1].clone();
+        let alias = s.textures[&3].clone();
+        s.items.clear();
+        s.canvases.clear();
+        s.textures.clear();
+        s.viewports.clear();
+        let mut c = root();
+        c.items = vec![10, 11, 12];
+        s.canvases.insert(1, c);
+        for id in 1..=3 {
+            let tex = 99 + id;
+            s.items.insert(9 + id, item(9 + id, ON_ROOT, resync_texture(tex)));
+            let mut c = root();
+            c.id = 1 + id;
+            c.root = false;
+            c.attached = false;
+            c.items = vec![10 * (1 + id)];
+            s.canvases.insert(c.id, c);
+            let mut p = surface.clone();
+            p.id = id;
+            if id != 1 {
+                p.update = fixture_core::state::ViewportUpdate::Always;
+                p.once_seq = 0;
+            }
+            p.parent = Some(0);
+            p.active_seq = id as i64;
+            p.size = [32, 16];
+            p.canvases = vec![ViewportCanvas { canvas: 1 + id, layer: 0, sublayer: 0 }];
+            p.canvas_xforms = vec![geom::IDENTITY];
+            s.viewports.insert(id, p);
+            let mut t = alias.clone();
+            t.id = tex;
+            t.viewport = Some(id);
+            s.textures.insert(tex, t);
+            let parent = Parent { kind: ParentKind::Canvas, id: 1 + id };
+            s.items.insert(10 * (1 + id), item(10 * (1 + id), parent,
+                rect_cmds([0.0, 0.0, 32.0, 16.0], [0.0, 1.0, 0.0, 1.0])));
+        }
+        (s, v)
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_resync_rejects_retained_snapshots() {
+        use fixture_core::state::ViewportUpdate;
+        use wasm_bindgen::JsCast;
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        for (update, expected) in [("once", ViewportUpdate::Once), ("disabled", ViewportUpdate::Disabled)] {
+            let (s, v) = resync_scene_with_update(update);
+            assert_eq!(v.state().viewports[&1].update, expected);
+            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), "{}").unwrap();
+            let mut a = Applier::new(viewport());
+            a.apply(&s, &full_delta(&s), &g.payloads);
+            assert!(a.surfaces.as_ref().unwrap().ids().contains(&1));
+            super::consume_without_execute(&mut a);
+            g.applier = Some(a);
+            g.validator = Some(v);
+            let before = g.output_digest();
+            assert_eq!(g.resync_executor(), -1);
+            assert_eq!(g.error(), "resync_executor cannot restore surface 1: update=once/disabled snapshot");
+            assert_eq!(g.output_digest(), before, "rejection must not mutate executor inputs");
+        }
+    }
+
+    fn resync_texture(id: Id) -> Commands {
+        Commands { list: vec![Command::TextureRect { tex: Some(id), tile: false,
+            transpose: false, rect: [0.0, 0.0, 32.0, 16.0], modulate: [1.0; 4] }],
+            ..Commands::default() }
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_resync_surface_dependency_order() {
+        use wasm_bindgen::JsCast;
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        for forward in [false, true] {
+            let (mut s, v) = resync_scene();
+            if forward {
+                s.items.get_mut(&20).unwrap().commands = resync_texture(101);
+                s.items.get_mut(&30).unwrap().commands = resync_texture(102);
+            } else {
+                s.items.get_mut(&30).unwrap().commands = resync_texture(100);
+                s.items.get_mut(&40).unwrap().commands = resync_texture(101);
+            }
+            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), "{}").unwrap();
+            let mut a = Applier::new(viewport());
+            for seq in 1..=3 {
+                s.seq = seq;
+                s.items.get_mut(&40).unwrap().modulate[0] = seq as f32 / 3.0;
+                a.apply(&s, &full_delta(&s), &g.payloads);
+                let order: Vec<_> = a.surfaces.as_ref().unwrap().passes()
+                    .map(|(list, _)| list.target.surface).collect();
+                if seq == 1 { assert_eq!(order, vec![1, 2, 3]); }
+                super::consume_without_execute(&mut a);
+            }
+            g.applier = Some(a);
+            g.validator = Some(v);
+            if forward {
+                assert_eq!(g.resync_executor(), -1);
+                assert_eq!(g.error(), "resync_executor cannot restore surface 1: it samples a later surface");
+            } else {
+                assert_eq!(g.resync_executor(), 0);
+            }
+        }
+    }
+
+    /// Runs in a browser with a real executor, so stale parked targets and image allocations
+    /// are observed in addition to the applier's lists.
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_resync_delivers_frees(canvas: web_sys::HtmlCanvasElement) {
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        for same_apply in [false, true] {
+            let mut baseline = Vec::new();
+            for ff in [false, true] {
+                let (mut s, v) = resync_scene();
+                // Only A is reached. Keep its alias in the root when A is deactivated.
+                s.canvases.get_mut(&1).unwrap().items = vec![10, 13];
+                s.items.insert(13, item(13, ON_ROOT, resync_texture(200)));
+                s.items.get_mut(&13).unwrap().xform[4] = 40.0;
+                let parent = Parent { kind: ParentKind::Canvas, id: 2 };
+                s.items.insert(21, item(21, parent, resync_texture(201)));
+                s.canvases.get_mut(&2).unwrap().items.push(21);
+                let (image_state, _, store) = synthetic();
+                for id in [200, 201] {
+                    let mut t = image_state.textures[&5].clone();
+                    t.id = id;
+                    s.textures.insert(id, t);
+                }
+                let mut g = super::GswRs::new(canvas.clone(), "{}").unwrap();
+                g.payloads = store;
+                let mut a = Applier::new(viewport());
+                a.apply(&s, &full_delta(&s), &g.payloads);
+                g.applier = Some(a);
+                g.validator = Some(v);
+                assert_eq!(g.prepare_executor(), 0, "{}", g.error());
+                assert_eq!(g.draw(), 0, "{}", g.error());
+                assert_eq!(g.executor.as_ref().unwrap().surfaces(), vec![1]);
+                assert!(!g.shot().is_null());
+                let initial = g.shot_buf.clone();
+                g.set_no_execute(ff);
+                s.seq += 1;
+                s.items.remove(&13);
+                s.items.remove(&21);
+                s.canvases.get_mut(&1).unwrap().items = vec![10];
+                s.canvases.get_mut(&2).unwrap().items = vec![20];
+                s.textures.remove(&200);
+                s.textures.remove(&201);
+                let mut d = full_delta(&s);
+                d.items_removed = vec![13, 21];
+                d.textures_removed = vec![200, 201];
+                if same_apply { s.viewports.get_mut(&1).unwrap().active = false; }
+                g.applier.as_mut().unwrap().apply(&s, &d, &g.payloads);
+                if !same_apply {
+                    assert_eq!(g.draw(), 0, "{}", g.error());
+                    if !ff { assert_eq!(g.last_exec.texture_frees, 2); }
+                    s.seq += 1;
+                    s.viewports.get_mut(&1).unwrap().active = false;
+                    g.applier.as_mut().unwrap().apply(&s, &full_delta(&s), &g.payloads);
+                }
+                assert_eq!(g.applier.as_ref().unwrap().surfaces.as_ref().unwrap().freed(), &[1]);
+                // Also cover frees in the last unmeasured apply, before its restore draw.
+                if !same_apply || !ff { assert_eq!(g.draw(), 0, "{}", g.error()); }
+                if ff {
+                    g.set_no_execute(false);
+                    assert_eq!(g.resync_executor(), 0, "{}", g.error());
+                    assert_eq!(g.draw(), 0, "{}", g.error());
+                    assert_eq!(g.last_exec.texture_frees, 2, "image frees must reach the executor");
+                }
+                assert!(g.executor.as_ref().unwrap().surfaces().is_empty(), "surface free must reach the executor");
+                assert!(g.deferred_frees.textures.is_empty());
+                assert!(g.deferred_frees.surfaces.is_empty());
+                assert!(!g.shot().is_null());
+                assert_ne!(g.shot_buf, initial, "deactivated alias must lose its old pixels");
+                if ff { assert_eq!(g.shot_buf, baseline, "restore must match executed replay"); }
+                else { baseline = g.shot_buf.clone(); }
+                // A second restore cannot replay the deferred image frees.
+                assert_eq!(g.resync_executor(), 0, "{}", g.error());
+                assert_eq!(g.draw(), 0, "{}", g.error());
+                assert_eq!(g.last_exec.texture_frees, 0);
+            }
+        }
     }
 
     fn check_surface_revisit(always: bool) {

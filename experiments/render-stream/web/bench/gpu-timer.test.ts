@@ -113,7 +113,7 @@ test("bench GPU queries and fences use the CPU sequence window", async () => {
   );
   const loop = source.slice(
     source.indexOf("    for (let i = 1; i < recordCount; i++)"),
-    source.indexOf("    // record-digest-complete"),
+    source.indexOf("    if (!finishedWindow) await finishWindow();"),
   );
   const f = fakeGl();
   f.ready();
@@ -137,6 +137,8 @@ test("bench GPU queries and fences use the CPU sequence window", async () => {
   const script = transformSync(
     `async function run(env) {
     const {gs, stats, gpuTimer, samples, gpuComplete, nowUs, performance} = env;
+    const multi = false, fastForward = false;
+    let executionOff = false, prefixRestored = false;
     const recordCount = 7, replayWindow = {from: 3, to: 5}, userTimings = false, ACCEPT_TRANSACTION = 0,
       ACCEPT_RESOURCE = 1, ACCEPT_END = 2, ACCEPT_NEEDS_PAYLOADS = 3;
     const nextFrame = async () => performance.now();
