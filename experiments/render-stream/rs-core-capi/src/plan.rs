@@ -852,6 +852,8 @@ pub struct Planner {
     pub sab: Sabotage,
     pub ablation: Option<crate::ablation::NativeAblation>,
     pub ablation_error: Option<String>,
+    pub policy: render_stream_core::apply::RenderPolicy,
+    pub pinned_shader_time: Option<f64>,
     /// Turns every delta shortcut off (rs_applier.gd's O(state) walk), for the equivalence tests.
     pub full_scan: bool,
     /// Counts replace upload evidence arrays in apply results; drawing is unchanged.
@@ -3782,6 +3784,11 @@ impl Planner {
         shaders_moved: &BTreeSet<Id>,
         tex_rid_changed: bool,
     ) {
+        if self.policy.shader_time == render_stream_core::apply::ShaderTime::Pinned
+            && self.pinned_shader_time.is_none()
+        {
+            self.pinned_shader_time = st.shader_time;
+        }
         // An entry changes only through the applied transactions' upserts and removals.
         let resident: Vec<Id> = if self.full_scan {
             self.materials.keys().copied().collect()
@@ -3944,11 +3951,12 @@ impl Planner {
             if timed {
                 let name = render_stream_core::apply::programs::HOST_TIME_PARAM;
                 wanted.insert(name);
-                let t = if self.sab.shader_time_frozen {
-                    0.0
-                } else {
-                    st.shader_time.unwrap_or(0.0)
-                };
+                let t = render_stream_core::apply::time::shader_time_policy(
+                    st.shader_time,
+                    self.policy.shader_time,
+                    self.pinned_shader_time,
+                    self.sab.shader_time_frozen,
+                );
                 let key = ParamKey::Val(VariantType::Float, ParamBits::Nums(vec![t.to_bits()], 0));
                 let m = self.materials.get_mut(&id).unwrap();
                 let send = match m.params.iter_mut().find(|x| &*x.0 == name) {

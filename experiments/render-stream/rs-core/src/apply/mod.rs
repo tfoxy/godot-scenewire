@@ -33,6 +33,12 @@ pub mod programs;
 pub mod residency;
 pub mod retention;
 pub mod surfaces;
+pub mod time;
+
+#[cfg(test)]
+mod shader_time_tests;
+
+pub use gsw_canvas_draw_list::policy::{DamagePreset, ExecCaps, RenderPolicy, ShaderTime};
 
 use crate::prof;
 use crate::state::{
@@ -762,6 +768,7 @@ pub struct Applier {
     pub list: DrawList,
     /// Client-owned TIME pin; absent keeps the carried clock. No TIME reader still uses 0.
     pub pinned_shader_time: Option<f32>,
+    pub policy: RenderPolicy,
     /// G7o4: `list.merged_draw_count()` as of the last `assemble`.
     expected_calls: Option<u32>,
     viewport: Viewport,
@@ -1379,6 +1386,7 @@ impl Applier {
             tweens: Default::default(),
             list: DrawList::new(target),
             pinned_shader_time: None,
+            policy: RenderPolicy::default(),
             expected_calls: None,
             viewport,
             items: IdMap::default(),
@@ -2491,13 +2499,15 @@ impl Applier {
         self.prepared = false;
         self.last_delta = None;
         // P3-TM: TIME for every program that reads it (the executor sets it per frame).
-        self.list.shader_time = if self.sabotage.shader_time_frozen {
-            0.0
-        } else {
-            state.shader_time.map_or(0.0, |time| {
-                self.pinned_shader_time.unwrap_or(time as f32)
-            })
-        };
+        if self.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
+            self.pinned_shader_time = state.shader_time.map(|t| t as f32);
+        }
+        self.list.shader_time = time::shader_time_policy(
+            state.shader_time,
+            self.policy.shader_time,
+            self.pinned_shader_time.map(f64::from),
+            self.sabotage.shader_time_frozen,
+        ) as f32;
         // G7q: every transaction prepared since the last apply, merged (one: the caller's).
         let merged = self.merged.take();
         let delta = merged.as_ref().unwrap_or(delta);

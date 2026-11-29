@@ -19,6 +19,9 @@
 
 mod damage_oracle;
 mod program_hold;
+use gsw_canvas_draw_list::policy::{DamagePreset, RenderPolicy, ShaderTime};
+#[cfg(test)]
+use gsw_canvas_draw_list::policy::ExecCaps;
 use program_hold::HeldPrograms;
 
 use godot_scene_web_rust_prototype::canvas_items::{
@@ -268,6 +271,7 @@ struct Opts {
     digest_skip: bool,
     format_rgba8: bool,
     exec: ExecOptions,
+    policy: RenderPolicy,
     apply: ApplySabotage,
     /// TAG2: the override table's sabotages (`override-no-inherit`, `override-no-damage`,
     /// `override-fast-path-miss`).
@@ -404,6 +408,135 @@ fn find_number(json: &str, key: &str) -> Option<u64> {
     rest[..end].parse().ok()
 }
 
+/// Split a caller-written JSON object without matching keys inside nested objects or strings.
+/// Policy strings contain no escapes; the surrounding legacy options may contain escaped strings.
+fn object_fields(json: &str) -> Result<Vec<(&str, &str)>, String> {
+    let json = json.trim();
+    let body = json
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .ok_or("policy: expected object")?;
+    if body.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut fields = Vec::new();
+    let (mut start, mut depth, mut quoted, mut escaped) = (0, 0i32, false, false);
+    for (i, ch) in body
+        .char_indices()
+        .chain(std::iter::once((body.len(), ',')))
+    {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                quoted = false;
+            }
+        } else {
+            match ch {
+                '"' => quoted = true,
+                '{' | '[' => depth += 1,
+                '}' | ']' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err("policy: unbalanced object".into());
+                    }
+                }
+                ',' if depth == 0 => {
+                    let (key, value) = body[start..i]
+                        .split_once(':')
+                        .ok_or("policy: expected key:value")?;
+                    let key = key
+                        .trim()
+                        .strip_prefix('"')
+                        .and_then(|k| k.strip_suffix('"'))
+                        .filter(|k| !k.contains(['"', '\\']))
+                        .ok_or("policy: invalid key")?;
+                    if fields.iter().any(|(k, _)| *k == key) {
+                        return Err(format!("policy: duplicate key {key}"));
+                    }
+                    fields.push((key, value.trim()));
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    if quoted || depth != 0 {
+        return Err("policy: unterminated value".into());
+    }
+    Ok(fields)
+}
+
+/// Policy JSON: {"shader_time":"live"|"pinned"|{"quantised":20},"damage":"off"|"static"|"stepped"}.
+/// Missing fields are off. Capabilities are read-only and cannot be supplied here. Zero Hz is Live.
+fn parse_policy(json: &str) -> Result<RenderPolicy, String> {
+    let mut policy = RenderPolicy {
+        caps: ExecOptions::POLICY_CAPS,
+        ..RenderPolicy::default()
+    };
+    for (key, value) in object_fields(json)? {
+        match key {
+            "shader_time" => {
+                policy.shader_time = match value {
+                    "\"live\"" => ShaderTime::Live,
+                    "\"pinned\"" => ShaderTime::Pinned,
+                    _ => {
+                        let fields = object_fields(value)?;
+                        if fields.len() != 1 || fields[0].0 != "quantised" {
+                            return Err(
+                                "policy: expected shader_time live, pinned or {quantised:hz}"
+                                    .into(),
+                            );
+                        }
+                        let hz = fields[0].1;
+                        if hz.is_empty()
+                            || !hz.bytes().all(|c| c.is_ascii_digit())
+                            || (hz.len() > 1 && hz.starts_with('0'))
+                        {
+                            return Err("policy: expected integer hz in 0..65535".into());
+                        }
+                        match hz.parse::<u16>().map_err(|_| "policy: hz exceeds u16")? {
+                            0 => ShaderTime::Live,
+                            hz => ShaderTime::Quantised { hz },
+                        }
+                    }
+                }
+            }
+            "damage" => {
+                policy.damage = match value {
+                    "\"off\"" => DamagePreset::Off,
+                    "\"static\"" => DamagePreset::Static,
+                    "\"stepped\"" => DamagePreset::Stepped,
+                    _ => return Err("policy: expected damage off, static or stepped".into()),
+                }
+            }
+            _ => return Err(format!("policy: unknown key {key}")),
+        }
+    }
+    Ok(policy)
+}
+
+fn parse_policy_options(json: &str) -> Result<RenderPolicy, String> {
+    let mut policy = RenderPolicy {
+        caps: ExecOptions::POLICY_CAPS,
+        ..RenderPolicy::default()
+    };
+    if json.contains("\"damage_redraw\":true") {
+        policy.damage = DamagePreset::Static;
+    }
+    if json.contains("\"policy\"") {
+        if let Some((_, policy_json)) = object_fields(json)?
+            .into_iter()
+            .find(|(key, _)| *key == "policy")
+        {
+            policy = parse_policy(policy_json)?;
+        }
+    }
+    Ok(policy)
+}
+
 fn parse_options(json: &str) -> Result<Opts, String> {
     // A flat, caller-written object: {"digest":"inline"|"deferred"|"none","sabotage":[...],
     // "format":...}.
@@ -469,7 +602,9 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     };
     o.transcoder = json.contains("\"transcoder\":true");
     o.no_viewports = json.contains("\"viewports\":false");
-    o.exec.damage = json.contains("\"damage_redraw\":true");
+    o.policy = parse_policy_options(json)?;
+    o.exec.damage = o.policy.damage != DamagePreset::Off;
+    o.exec.damage_preset = o.policy.damage;
     o.transparent_clear = json.contains("\"transparent_clear\":true");
     o.variant_policy = match find_str(json, "variant_policy").as_deref() {
         None | Some("") => None,
@@ -826,7 +961,6 @@ pub struct GswRs {
     spans: Vec<RecordSpan>,
     validator: Option<Validator>,
     applier: Option<Applier>,
-    static_shaders: bool,
     pinned_shader_time: Option<f32>,
     executor: Option<CanvasItemsExecutor>,
     oracle: Option<damage_oracle::Oracle>,
@@ -1124,7 +1258,6 @@ impl GswRs {
             spans: Vec::new(),
             validator: None,
             applier: None,
-            static_shaders: false,
             pinned_shader_time: None,
             executor: None,
             oracle: None,
@@ -1216,10 +1349,20 @@ impl GswRs {
 
     /// Toggle retained damage planning; the next enabled frame redraws in full.
     pub fn set_damage_redraw(&mut self, on: bool) {
-        self.opts.exec.damage = on;
+        self.set_damage_preset(if on { DamagePreset::Static } else { DamagePreset::Off });
+    }
+
+    fn set_damage_preset(&mut self, preset: DamagePreset) {
+        self.opts.policy.damage = preset;
+        self.opts.exec.damage = preset != DamagePreset::Off;
+        self.opts.exec.damage_preset = preset;
+        if let Some(a) = self.applier.as_mut() {
+            a.policy.damage = self.opts.policy.damage;
+        }
         if let Some(x) = self.executor.as_mut() {
             let mut options = x.options();
-            options.damage = on;
+            options.damage = self.opts.exec.damage;
+            options.damage_preset = preset;
             x.set_options(options);
         }
     }
@@ -1465,10 +1608,35 @@ impl GswRs {
     /// Pin material TIME on the first apply carrying it. The pin belongs to this core,
     /// so a coding resync can rebuild its applier without choosing a new phase.
     pub fn set_static_shaders(&mut self, on: bool) {
-        if self.static_shaders != on {
-            self.static_shaders = on;
+        let shader_time = if on { ShaderTime::Pinned } else { ShaderTime::Live };
+        if self.opts.policy.shader_time != shader_time {
+            self.opts.policy.shader_time = shader_time;
+            self.pinned_shader_time = None;
+            if let Some(a) = self.applier.as_mut() {
+                a.policy.shader_time = shader_time;
+                a.pinned_shader_time = None;
+            }
+        }
+    }
+
+    /// Replace all policy fields. See constructor policy JSON; capabilities are executor-owned.
+    pub fn set_policy(&mut self, json: &str) -> Result<(), JsValue> {
+        let policy = parse_policy(json).map_err(|e| JsValue::from_str(&e))?;
+        if policy.shader_time != self.opts.policy.shader_time {
             self.pinned_shader_time = None;
         }
+        self.set_damage_preset(policy.damage);
+        self.opts.policy = policy;
+        if let Some(a) = self.applier.as_mut() {
+            a.policy = policy;
+            a.pinned_shader_time = self.pinned_shader_time;
+        }
+        Ok(())
+    }
+
+    /// Executor-declared optional features (read-only).
+    pub fn policy_caps(&self) -> u32 {
+        self.opts.policy.caps
     }
 
     /// J1: settle the links `define_program` began (`CanvasItemsExecutor::poll_programs`): call
@@ -1741,6 +1909,7 @@ impl GswRs {
             });
         }
         let mut applier = Applier::new(viewport);
+        applier.policy = self.opts.policy;
         applier.set_deferred_cover(true);
         applier.sabotage = self.opts.apply;
         applier.cover_walk = !self.opts.no_cover_walk;
@@ -2224,6 +2393,7 @@ impl GswRs {
             return -1;
         };
         let mut applier = Applier::new(viewport);
+        applier.policy = self.opts.policy;
         applier.set_deferred_cover(true);
         applier.sabotage = self.opts.apply;
         applier.cover_walk = !self.opts.no_cover_walk;
@@ -2723,7 +2893,7 @@ impl GswRs {
         if !applied {
             return 0;
         }
-        if self.static_shaders && self.pinned_shader_time.is_none() {
+        if self.opts.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
             self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);
         }
         let st = &a.stats;
@@ -2940,7 +3110,7 @@ impl GswRs {
         } else {
             a.apply(v.state(), v.delta(), &self.payloads).clone()
         };
-        if self.static_shaders && self.pinned_shader_time.is_none() {
+        if self.opts.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
             self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);
         }
         // W11c: the display moved to S_n, so what only the old display held leaves now.
@@ -4639,5 +4809,119 @@ mod ablation_tests {
         assert!(selector.json().contains("\"first_item_ids\":[3,4,10]"));
         assert!(super::parse_options(r#"{"ablate":"plain:noop"}"#).is_err());
         assert!(super::parse_options("{}").unwrap().ablation.is_none());
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+
+    #[test]
+    fn policy_json_defaults_steps_and_errors() {
+        let off = parse_policy("{}").unwrap();
+        assert_eq!(off.shader_time, ShaderTime::Live);
+        assert_eq!(off.damage, DamagePreset::Off);
+        assert_eq!(off.caps, ExecCaps::DAMAGE);
+        let p =
+            parse_policy(r#"{ "shader_time": {"quantised": 20}, "damage": "stepped" }"#).unwrap();
+        assert_eq!(p.shader_time, ShaderTime::Quantised { hz: 20 });
+        assert_eq!(p.damage, DamagePreset::Stepped);
+        assert_eq!(
+            parse_policy(r#"{"shader_time":{"quantised":0}}"#)
+                .unwrap()
+                .shader_time,
+            ShaderTime::Live
+        );
+        assert_eq!(
+            parse_policy(r#"{"shader_time":"pinned"}"#)
+                .unwrap()
+                .shader_time,
+            ShaderTime::Pinned
+        );
+        for json in [
+            r#"{"caps":1}"#,
+            r#"{"unknown":0}"#,
+            r#"{"damage":"sttaic"}"#,
+            r#"{"shader_time":{"quantised":65536}}"#,
+            r#"{"shader_time":{"quantised":-1}}"#,
+            r#"{"shader_time":{"quantised":20.5}}"#,
+            r#"{"shader_time":{"quantised":020}}"#,
+            r#"{"shader_time":{"quantised":20,"extra":0}}"#,
+            r#"{"damage":"off","damage":"static"}"#,
+            r#"{"damage":"off",}"#,
+            r#"{"shader_time":true}"#,
+            r#"{"shader_time":{"quantised":20}"#,
+        ] {
+            assert!(parse_policy(json).is_err(), "accepted {json}");
+        }
+    }
+
+    #[test]
+    fn nested_policy_and_legacy_damage_share_state() {
+        let p =
+            parse_policy_options(r#"{"damage_redraw":true,"policy":{"damage":"off"}}"#).unwrap();
+        assert_eq!(p.damage, DamagePreset::Off);
+        let p = parse_policy_options(r#"{"damage_redraw":true}"#).unwrap();
+        assert_eq!(p.damage, DamagePreset::Static);
+        assert!(parse_policy_options(r#"{"policy":{"extra":true}}"#).is_err());
+    }
+
+    #[wasm_bindgen]
+    pub fn regression_policy_json() {
+        policy_json_defaults_steps_and_errors();
+    }
+
+    #[wasm_bindgen]
+    pub fn regression_policy_options() {
+        nested_policy_and_legacy_damage_share_state();
+    }
+
+    #[wasm_bindgen]
+    pub fn regression_policy_shims_and_atomic_setter() {
+        use wasm_bindgen::JsCast;
+        let canvas = JsValue::NULL.unchecked_into();
+        let mut g = GswRs::new(
+            canvas,
+            r#"{"policy":{"shader_time":"pinned","damage":"static"}}"#,
+        )
+        .unwrap();
+        assert_eq!(g.opts.policy.shader_time, ShaderTime::Pinned);
+        assert!(g.opts.exec.damage);
+        assert_eq!(g.policy_caps(), ExecCaps::DAMAGE);
+        g.applier = Some(Applier::new(Viewport {
+            width: 64,
+            height: 32,
+            clear: [0.0; 4],
+            global_xform: geom::IDENTITY,
+            cull_mask: u32::MAX,
+            format: Format::Rgba8,
+        }));
+        g.pinned_shader_time = Some(3.5);
+        g.set_static_shaders(false);
+        assert_eq!(g.opts.policy.shader_time, ShaderTime::Live);
+        assert_eq!(g.pinned_shader_time, None);
+        g.set_static_shaders(true);
+        assert_eq!(g.opts.policy.shader_time, ShaderTime::Pinned);
+        assert_eq!(
+            g.applier.as_ref().unwrap().policy.shader_time,
+            ShaderTime::Pinned
+        );
+        g.set_damage_redraw(false);
+        assert_eq!(g.opts.policy.damage, DamagePreset::Off);
+        g.set_policy(r#"{"shader_time":{"quantised":20},"damage":"stepped"}"#)
+            .unwrap();
+        assert_eq!(g.opts.policy.shader_time, ShaderTime::Quantised { hz: 20 });
+        assert_eq!(g.opts.policy.damage, DamagePreset::Stepped);
+        assert_eq!(g.applier.as_ref().unwrap().policy, g.opts.policy);
+        assert!(g.opts.exec.damage);
+        assert_eq!(g.opts.exec.damage_preset, DamagePreset::Stepped);
+        let saved = g.opts.policy;
+        assert!(g.set_policy(r#"{"unknown":1}"#).is_err());
+        assert_eq!(g.opts.policy, saved);
+        g.set_policy("{}").unwrap();
+        assert_eq!(g.opts.policy.shader_time, ShaderTime::Live);
+        assert_eq!(g.opts.policy.damage, DamagePreset::Off);
+        assert!(!g.opts.exec.damage);
+        assert_eq!(g.opts.exec.damage_preset, DamagePreset::Off);
     }
 }

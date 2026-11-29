@@ -42,6 +42,98 @@ fn opts() -> PlanOptions {
         calls_max: 100.,
     }
 }
+
+#[test]
+fn presets_preserve_legacy_options_and_limit_stepped_area() {
+    use crate::policy::DamagePreset;
+    let defaults = PlanOptions::default();
+    for preset in [
+        DamagePreset::Off,
+        DamagePreset::Static,
+        DamagePreset::Stepped,
+    ] {
+        let options = PlanOptions::preset(preset);
+        assert_eq!(options.cell, defaults.cell);
+        assert_eq!(options.regions_max, defaults.regions_max);
+        assert_eq!(options.calls_max, defaults.calls_max);
+        assert_eq!(
+            options.area_max,
+            if preset == DamagePreset::Stepped {
+                0.12
+            } else {
+                defaults.area_max
+            }
+        );
+    }
+}
+
+#[test]
+fn stepped_preset_holds_time_and_limits_large_step_damage() {
+    use crate::policy::DamagePreset;
+    let mut l = list();
+    quad(&mut l, [0., 0., 64., 64.]);
+    // Keep the replay-call threshold out of the way: only the TIME-reading draw changes.
+    for _ in 0..3 {
+        quad(&mut l, [96., 96., 8., 8.]);
+    }
+    l.bindings.push(Binding {
+        program: 1,
+        ..Binding::default()
+    });
+    l.draws[0].program = 1;
+    let facts = Facts {
+        time: vec![true],
+        ..Facts::default()
+    };
+    let stepped = PlanOptions::preset(DamagePreset::Stepped);
+    let mut p = CheckedPlanner(Planner::new());
+    assert_eq!(
+        p.plan(&l, &facts, &stepped).0,
+        Plan::Full(FullReason::First)
+    );
+    p.commit();
+    assert_eq!(p.plan(&l, &facts, &stepped).0, Plan::Skip);
+    p.commit();
+    l.shader_time = 0.05;
+    assert_eq!(p.plan(&l, &facts, &stepped).0, Plan::Full(FullReason::Area));
+    // The same change was a partial redraw under the legacy preset.
+    assert!(matches!(
+        p.plan(&l, &facts, &PlanOptions::preset(DamagePreset::Static))
+            .0,
+        Plan::Partial { .. }
+    ));
+    p.commit();
+    assert_eq!(p.plan(&l, &facts, &stepped).0, Plan::Skip);
+}
+
+#[test]
+fn stepped_preset_keeps_small_time_steps_partial() {
+    use crate::policy::DamagePreset;
+    let mut l = list();
+    quad(&mut l, [0., 0., 8., 8.]);
+    for _ in 0..3 {
+        quad(&mut l, [96., 96., 8., 8.]);
+    }
+    l.bindings.push(Binding {
+        program: 1,
+        ..Binding::default()
+    });
+    l.draws[0].program = 1;
+    let facts = Facts {
+        time: vec![true],
+        ..Facts::default()
+    };
+    let options = PlanOptions::preset(DamagePreset::Stepped);
+    let mut p = CheckedPlanner(Planner::new());
+    p.plan(&l, &facts, &options);
+    p.commit();
+    l.shader_time = 0.05;
+    assert!(matches!(
+        p.plan(&l, &facts, &options).0,
+        Plan::Partial { .. }
+    ));
+}
+
 fn list() -> DrawList {
     DrawList {
         target: Target {

@@ -48,6 +48,9 @@ import {
 } from "../../../../packages/render-stream-client/src/programs";
 
 import { FrameGpuTimer } from "./gpu-timer";
+import { renderPolicyJson } from "./policy";
+
+export { renderPolicyJson } from "./policy";
 
 interface BenchState {
   state: "running" | "done" | "error";
@@ -78,6 +81,7 @@ export interface GswRs extends ProgramHost {
   provide_staged?(): number;
   defer_payload?(hash: string): number;
   payload_verify_json?(): string;
+  set_policy?(json: string): void;
   apply(): number;
   draw(): number;
   ablation_json(): string;
@@ -387,6 +391,11 @@ export async function runBench(
       format: "rgb10a2",
     }),
   );
+  const policy = renderPolicyJson(benchParams.get("policy"));
+  if (policy !== null) {
+    if (!gs.set_policy) throw new Error("build lacks set_policy");
+    gs.set_policy(policy);
+  }
   // Step 1 (Q14c, file mode): the recording enters wasm memory ONCE, outside every timer.
   const ptr = gs.alloc_recording(data.length);
   new Uint8Array(memory.buffer, ptr, data.length).set(data);

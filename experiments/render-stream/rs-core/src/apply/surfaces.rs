@@ -392,6 +392,7 @@ impl Applier {
             .clone_from(&root.tweens.materials.display);
         self.sabotage = root.sabotage;
         self.pinned_shader_time = root.pinned_shader_time;
+        self.policy = root.policy;
         self.delivery = root.delivery.clone();
         self.stream_version = root.stream_version;
         self.half_instances = root.half_instances;
@@ -890,6 +891,7 @@ impl SurfaceSet {
 #[cfg(test)]
 mod static_shader_tests {
     use super::*;
+    use crate::apply::ShaderTime;
 
     #[test]
     fn surface_inherits_shader_time_pin_on_creation_and_toggle() {
@@ -910,6 +912,37 @@ mod static_shader_tests {
             surface.inherit_options(&root);
             surface.apply(&state, &TxDelta::default(), &PayloadStore::default());
             assert_eq!(surface.list.shader_time.to_bits(), pin.unwrap_or(9.0).to_bits());
+        }
+    }
+
+    #[test]
+    fn surface_inherits_shader_time_policy_on_creation_and_toggle() {
+        let viewport = Viewport {
+            width: 64,
+            height: 32,
+            clear: [0.0; 4],
+            global_xform: geom::IDENTITY,
+            cull_mask: u32::MAX,
+            format: gsw_canvas_draw_list::Format::Rgb10A2,
+        };
+        let mut root = Applier::new(viewport);
+        let mut surface = Applier::new(viewport);
+        let mut state = ResolvedState::empty(16);
+        state.shader_time = Some(1234.049999);
+        for (policy, expected) in [
+            (ShaderTime::Quantised { hz: 20 }, 1234.0_f32),
+            (ShaderTime::Live, 1234.049999_f64 as f32),
+            (ShaderTime::Pinned, 1.25),
+            (ShaderTime::Quantised { hz: 20 }, 1234.0),
+        ] {
+            root.policy.shader_time = policy;
+            root.pinned_shader_time = Some(1.25);
+            if policy == ShaderTime::Live {
+                root.pinned_shader_time = None;
+            }
+            surface.inherit_options(&root);
+            surface.apply(&state, &TxDelta::default(), &PayloadStore::default());
+            assert_eq!(surface.list.shader_time.to_bits(), expected.to_bits());
         }
     }
 }

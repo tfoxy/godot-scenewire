@@ -98,6 +98,81 @@ pub extern "C" fn rsc_set_full_scan(h: *mut RsCore, on: i32) {
     guard(h, (), |c| c.planner.full_scan = on != 0);
 }
 
+/// Size-versioned C policy. Missing complete fields are off; unknown trailing bytes are ignored.
+/// shader_time: 0 Live, 1 Pinned, 2 Quantised. damage: 0 Off, 1 Static, 2 Stepped.
+#[repr(C)]
+pub struct RscPolicy {
+    pub shader_time: u32,
+    pub shader_time_hz: u32,
+    pub damage: u32,
+}
+
+/// Replace the policy. Returns 1 on success, 0 with an error in text (policy unchanged).
+/// A null pointer with size zero resets to defaults. hz=0 means Live.
+/// # Safety
+/// `policy` addresses at least `struct_size` readable bytes, or is null with size zero.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_set_policy(
+    h: *mut RsCore,
+    policy: *const RscPolicy,
+    struct_size: u32,
+) -> i32 {
+    use render_stream_core::apply::{DamagePreset, RenderPolicy, ShaderTime};
+    guard(h, 0, |c| {
+        if policy.is_null() && struct_size != 0 {
+            c.text = b"policy: null pointer with nonzero size".to_vec();
+            return 0;
+        }
+        let field = |offset: usize| -> u32 {
+            if struct_size as usize >= offset + 4 {
+                std::ptr::read_unaligned((policy as *const u8).add(offset).cast::<u32>())
+            } else {
+                0
+            }
+        };
+        let shader_time = match field(0) {
+            0 => ShaderTime::Live,
+            1 => ShaderTime::Pinned,
+            2 => match u16::try_from(field(4)) {
+                Ok(0) => ShaderTime::Live,
+                Ok(hz) => ShaderTime::Quantised { hz },
+                Err(_) => {
+                    c.text = b"policy: hz exceeds u16".to_vec();
+                    return 0;
+                }
+            },
+            _ => {
+                c.text = b"policy: unknown shader_time".to_vec();
+                return 0;
+            }
+        };
+        let damage = match field(8) {
+            0 => DamagePreset::Off,
+            1 => DamagePreset::Static,
+            2 => DamagePreset::Stepped,
+            _ => {
+                c.text = b"policy: unknown damage".to_vec();
+                return 0;
+            }
+        };
+        if shader_time != c.planner.policy.shader_time {
+            c.planner.pinned_shader_time = None;
+        }
+        c.planner.policy = RenderPolicy {
+            shader_time,
+            damage,
+            caps: 0,
+        };
+        1
+    })
+}
+
+/// The Godot RenderingServer executor supports shader TIME only, with no optional annotations.
+#[no_mangle]
+pub extern "C" fn rsc_policy_caps(h: *mut RsCore) -> u32 {
+    guard(h, 0, |_| 0)
+}
+
 /// The session record at `offset` of `data`, a render-stream/`version` stream (6 through 19):
 /// returns 4 (session) or 0 (error); vt holds the accept_record()-shaped Dictionary either way.
 ///
@@ -698,3 +773,6 @@ pub unsafe extern "C" fn rsc_encode_ack(h: *mut RsCore, data: *const u8, len: us
 pub unsafe extern "C" fn rsc_subprotocol(h: *mut RsCore, data: *const u8, len: usize) -> i32 {
     client_call(h, "subprotocol", data, len)
 }
+
+#[cfg(test)]
+mod policy_tests;

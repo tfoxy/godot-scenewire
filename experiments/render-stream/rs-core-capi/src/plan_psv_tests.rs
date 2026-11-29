@@ -739,3 +739,53 @@ fn undrawn_particle_items_keeps_emitters_variants_and_other_canvas_ops() {
         emitter.floats.as_mut().unwrap().speed_scale = 2.0;
     }
 }
+
+#[test]
+fn material_time_policy_steps_pins_and_preserves_live_precision() {
+    use render_stream_core::apply::ShaderTime;
+    fn time_bits(planner: &Planner) -> u64 {
+        let key = &planner.materials[&101]
+            .params
+            .iter()
+            .find(|(name, _)| name.as_ref() == render_stream_core::apply::programs::HOST_TIME_PARAM)
+            .unwrap()
+            .1;
+        match key {
+            ParamKey::Val(VariantType::Float, ParamBits::Nums(nums, _)) => nums[0],
+            _ => panic!("TIME must be a float"),
+        }
+    }
+    let mut st = state();
+    let mut planner = Planner::new();
+    planner.policy.shader_time = ShaderTime::Quantised { hz: 20 };
+    st.shader_time = Some(1234.001);
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), 1234.0_f64.to_bits());
+    st.shader_time = Some(1234.049999);
+    let (_, counters) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), 1234.0_f64.to_bits());
+    assert_eq!(counters.param_sets, 0);
+    st.shader_time = Some(1234.051);
+    let (_, counters) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), 1234.05_f64.to_bits());
+    assert_eq!(counters.param_sets, 3);
+    planner.policy.shader_time = ShaderTime::Live;
+    st.shader_time = Some(1.234567890123);
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), st.shader_time.unwrap().to_bits());
+    planner.policy.shader_time = ShaderTime::Pinned;
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    let pin = time_bits(&planner);
+    st.shader_time = Some(7.0);
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), pin);
+    st.shader_time = None;
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), 0.0_f64.to_bits());
+    st.shader_time = Some(7.0);
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), pin);
+    planner.sab.shader_time_frozen = true;
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    assert_eq!(time_bits(&planner), 0.0_f64.to_bits());
+}

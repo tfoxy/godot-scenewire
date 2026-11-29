@@ -2176,7 +2176,7 @@ impl CanvasItemsExecutor {
     }
 
     pub fn set_options(&mut self, options: ExecOptions) {
-        if self.options.damage != options.damage {
+        if self.options.damage != options.damage || self.options.damage_preset != options.damage_preset {
             self.planner.invalidate();
             self.damage_reason = 105;
         }
@@ -2387,7 +2387,7 @@ impl CanvasItemsExecutor {
                 programs: &self.programs, texture_revisions: &self.texture_revisions,
                 program_revisions: &self.program_revisions,
             };
-            let (plan, planned) = self.planner.plan(root, &facts, &PlanOptions::default());
+            let (plan, planned) = self.planner.plan(root, &facts, &PlanOptions::preset(self.options.damage_preset));
             self.damage_history_reads = planned.history_reads as u32;
             stats.damage_us = ((performance_now() - started) * 1000.0) as u32;
             stats.damage_regions = planned.region_count as u32;

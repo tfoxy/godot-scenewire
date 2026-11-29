@@ -57,6 +57,20 @@ impl Default for PlanOptions {
     }
 }
 
+impl PlanOptions {
+    /// Planner thresholds only; the executor still gates planning when damage is Off.
+    pub fn preset(preset: crate::policy::DamagePreset) -> Self {
+        let mut options = Self::default();
+        if preset == crate::policy::DamagePreset::Stepped {
+            // Limit partials to 12% of the target: large partial redraws lose on tiled mobile
+            // GPUs because retained tiles must be loaded and draws replayed per region. TIME
+            // steps damage their readers; unchanged TIME needs no separate step detection.
+            options.area_max = 0.12;
+        }
+        options
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FullReason {
     First,

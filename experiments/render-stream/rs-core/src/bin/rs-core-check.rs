@@ -11,7 +11,7 @@
 //!   rs-core-check apply-bench <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--repeats N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
 //!   rs-core-check profile <recording> --store <dir> [--repeats N] [--digest inline|deferred] [--clock time|allocs] [--apply-every N] [--programs synthetic]
-//!   rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
+//!   rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
 //!                              [--group-merge on|off|undo|verify] (undo hashes the unpermuted list)
 //!   rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]
 //!   rs-core-check walk-diff <recording>... [--store <dir>] [--digests <file>] [--cover 1 [--cover-every N]] [--cover-lists <file>] [--max-texture-side N]
@@ -21,7 +21,7 @@
 //!   rs-core-check state-dump <recording> --seqs 8,18,... --out <dir>
 //!   rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]
 //!   rs-core-check fill <recording> [--store <dir>] [--seqs 8,18,...] [--every N] [--cell 8]
-//!                      [--damage <summary.json>] [--damage-every N] [--pin-time] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off]
+//!                      [--damage [<summary.json>]] [--damage-every N] [--pin-time | --time-hz N (0=live)] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off]
 //!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]
 //!   rs-core-check motion <recording> [--store <dir>] [--why]
 //!
@@ -107,14 +107,14 @@ fn usage() -> ExitCode {
          rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
          rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]\n  \
-         rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
+         rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
          rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]\n  \
          rs-core-check validate <recording>... [--version 2..17] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
          rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]\n  \
          rs-core-check client-diff <recording>... [--store <dir>] [--sabotage ph2-skip-body-digest|ph2-skip-dep-texture|ph2-park-stale|ph2-skip-material-textures]\n  \
          rs-core-check draw-skip-diff <recording>... [--store <dir>] [--every N] [--sabotage ph3-drop-pending]\n  \
          rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]\n  \
-         rs-core-check fill <recording> [--store <dir>] [--seqs a,b] [--every N] [--cell 8] [--damage <summary.json>] [--damage-every N] [--pin-time] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off] [--group-cells off]\n  \
+         rs-core-check fill <recording> [--store <dir>] [--seqs a,b] [--every N] [--cell 8] [--damage [<summary.json>]] [--damage-every N] [--pin-time | --time-hz N (0=live)] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off] [--group-cells off]\n  \
          rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]\n  \
          rs-core-check motion <recording> [--store <dir>] [--why]\n  \
          rs-core-check live-decode <coded> [--expect <recording>] [--bases keep|none] [--repeats N] [--stats <jsonl>] [--sabotage drop-base|wrong-prefix]"
@@ -143,6 +143,7 @@ impl Args {
                     || name == "baseline"
                     || name == "why"
                     || name == "pin-time"
+                    || (name == "damage" && raw.get(i + 1).is_none_or(|v| v.starts_with("--")))
                     || name == "damage-compare-naive"
                     || (name == "cover"
                         && raw.get(i + 1).is_none_or(|v| {

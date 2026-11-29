@@ -49,6 +49,9 @@ fn group_owner_textures(
 /// (default 1), against the last planned execution. Its summary includes plan fractions, full
 /// reasons and their top five draw/op triggers, region/area/call distributions, structural changes
 /// and scissored fill costs. `--pin-time` holds shader time at the first planned frame for hashing.
+/// `--time-hz N` quantises TIME on the host clock and selects Stepped damage thresholds; zero
+/// keeps Live TIME and legacy thresholds. It cannot be combined with `--pin-time`.
+/// With a bare `--damage`, the summary is printed as the final JSON line instead of written to a file.
 pub(crate) fn cmd_fill(args: &Args) -> ExitCode {
     replay(args, None, &mut std::io::stdout().lock())
 }
@@ -80,6 +83,20 @@ pub(crate) fn replay(
         .max(1);
     let cell: u32 = args.get("cell").and_then(|s| s.parse().ok()).unwrap_or(8);
     let damage_out = args.get("damage").map(PathBuf::from);
+    let time_hz = match args.get("time-hz") {
+        None => None,
+        Some(value) => match value.parse::<u16>() {
+            Ok(hz) => Some(hz),
+            Err(_) => {
+                eprintln!("rs-core-check fill: --time-hz must be an integer in 0..65535 (0=Live)");
+                return ExitCode::FAILURE;
+            }
+        },
+    };
+    if time_hz.is_some() && args.get("pin-time").is_some() {
+        eprintln!("rs-core-check fill: --time-hz and --pin-time are mutually exclusive");
+        return ExitCode::FAILURE;
+    }
     let damage_every = match args.get("damage-every") {
         None => 1,
         Some(v) => match v.parse::<usize>() {
@@ -123,6 +140,9 @@ pub(crate) fn replay(
             format: gsw_canvas_draw_list::Format::Rgb10A2,
         });
         a.cover_walk = args.get("cover") != Some("off");
+        if let Some(hz) = time_hz {
+            a.policy.shader_time = render_stream_core::apply::ShaderTime::Quantised { hz };
+        }
         if census.is_some() {
             a.set_census_text(true);
         }
@@ -142,6 +162,7 @@ pub(crate) fn replay(
         let mut revisions: HashMap<u32, u32> = HashMap::new();
         let mut n = 0usize;
         let mut damage = DamageRun::new(damage_every, args.get("pin-time").is_some());
+        damage.time_hz = time_hz;
         // `--damage-from`/`--damage-to`: count only plans whose transaction seq falls in the
         // window (every plan still runs and commits, so the reference list stays continuous).
         damage.naive = args.get("damage-compare-naive").map(|_| Default::default());
@@ -568,8 +589,13 @@ pub(crate) fn replay(
             writeln!(out, "{}", c.summary()).map_err(|e| wire::Error::new("io", e.to_string()))?;
         }
         if let Some(p) = damage_out.as_ref() {
-            std::fs::write(p, format!("{:#}\n", damage.report()))
-                .map_err(|e| wire::Error::new("io", e.to_string()))?;
+            let report = damage.report();
+            if args.get("damage") == Some("1") {
+                writeln!(out, "{report}").map_err(|e| wire::Error::new("io", e.to_string()))?;
+            } else {
+                std::fs::write(p, format!("{report:#}\n"))
+                    .map_err(|e| wire::Error::new("io", e.to_string()))?;
+            }
         }
         Ok(())
     };
@@ -626,6 +652,7 @@ struct DamageRun {
     plan_us: Vec<f64>,
     every: usize,
     pin_time: bool,
+    time_hz: Option<u16>,
     pinned_time: Option<f32>,
     triggers: std::collections::BTreeMap<
         String,
@@ -656,6 +683,7 @@ impl DamageRun {
             plan_us: Vec::new(),
             every,
             pin_time,
+            time_hz: None,
             pinned_time: None,
             triggers: Default::default(),
             transactions: 0,
@@ -683,7 +711,7 @@ impl DamageRun {
         opts: &gsw_canvas_draw_list::fill::FillOptions,
     ) -> Option<gsw_canvas_draw_list::damage::Plan> {
         use gsw_canvas_draw_list::{
-            damage::{Plan, PlanOptions},
+            damage::Plan,
             fill,
         };
         let serial = self.transactions;
@@ -700,10 +728,11 @@ impl DamageRun {
             list
         };
         let started = std::time::Instant::now();
-        let (plan, stats) = self.planner.plan(list, facts, &PlanOptions::default());
+        let options = gsw_canvas_draw_list::damage::PlanOptions::preset(self.preset());
+        let (plan, stats) = self.planner.plan(list, facts, &options);
         let plan_us = started.elapsed().as_secs_f64() * 1_000_000.;
         if let Some(naive) = self.naive.as_mut() {
-            let (reference, _) = naive.plan_naive(list, facts, &PlanOptions::default());
+            let (reference, _) = naive.plan_naive(list, facts, &options);
             assert_eq!(
                 plan, reference,
                 "damage Plan difference at transaction {serial}"
@@ -792,6 +821,14 @@ impl DamageRun {
             })
             .collect()
     }
+    fn preset(&self) -> gsw_canvas_draw_list::policy::DamagePreset {
+        use gsw_canvas_draw_list::policy::DamagePreset;
+        if self.time_hz.is_some_and(|hz| hz > 0) {
+            DamagePreset::Stepped
+        } else {
+            DamagePreset::Static
+        }
+    }
     fn report(&self) -> J {
         let frames = self.counts.iter().sum::<usize>();
         let fraction = |n| {
@@ -807,6 +844,9 @@ impl DamageRun {
             "plan_fractions": {"skip": fraction(self.counts[0]), "full": fraction(self.counts[1]), "partial": fraction(self.counts[2])},
             "full_reasons": self.reasons,
             "pin_time": self.pin_time, "pinned_shader_time": self.pinned_time,
+            "time_hz": self.time_hz,
+            "damage_preset": if self.time_hz.is_some_and(|hz| hz > 0) { "stepped" } else { "static" },
+            "area_max": gsw_canvas_draw_list::damage::PlanOptions::preset(self.preset()).area_max,
             "full_triggers": {
                 "ScreenReader": self.top_triggers("ScreenReader"),
                 "HistoryRead": self.top_triggers("HistoryRead"),
@@ -971,6 +1011,89 @@ mod tests {
     use render_stream_core::apply::payloads::PayloadStore;
     use render_stream_core::apply::{Applier, Viewport};
     use render_stream_core::state::*;
+
+    #[test]
+    fn damage_cli_time_hz_selects_stepped_and_accepts_bare_damage() {
+        let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/golden-13/full.rs13")
+            .display()
+            .to_string();
+        let raw = vec![
+            recording,
+            "--damage".into(),
+            "--time-hz".into(),
+            "20".into(),
+            "--seqs".into(),
+            "-999".into(),
+        ];
+        let args = Args::parse(&raw).unwrap();
+        assert_eq!(args.get("damage"), Some("1"));
+        let mut output = Vec::new();
+        assert_eq!(replay(&args, None, &mut output), ExitCode::SUCCESS);
+        let report: J = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["time_hz"], 20);
+        assert_eq!(report["damage_preset"], "stepped");
+        assert!((report["area_max"].as_f64().unwrap() - 0.12).abs() < 1e-7);
+        assert!(report["frames"].as_u64().unwrap() > 0);
+        let sum: f64 = ["skip", "partial", "full"]
+            .iter()
+            .map(|key| report["plan_fractions"][key].as_f64().unwrap())
+            .sum();
+        assert!((sum - 1.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn damage_cli_rejects_invalid_time_hz_and_conflicting_pin() {
+        let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/golden-13/full.rs13")
+            .display()
+            .to_string();
+        for (hz, pin) in [
+            ("-1", false),
+            ("65536", false),
+            ("20.5", false),
+            ("20", true),
+        ] {
+            let mut flags = vec![
+                ("time-hz".into(), hz.into()),
+                ("seqs".into(), "-999".into()),
+            ];
+            if pin {
+                flags.push(("pin-time".into(), "1".into()));
+            }
+            let args = Args {
+                positional: vec![recording.clone()],
+                flags,
+            };
+            assert_eq!(
+                replay(&args, None, &mut Vec::new()),
+                ExitCode::FAILURE,
+                "hz={hz}, pin={pin}"
+            );
+        }
+    }
+
+    #[test]
+    fn damage_cli_zero_time_hz_keeps_legacy_threshold() {
+        let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/golden-13/full.rs13")
+            .display()
+            .to_string();
+        let args = Args {
+            positional: vec![recording],
+            flags: vec![
+                ("time-hz".into(), "0".into()),
+                ("damage".into(), "1".into()),
+                ("seqs".into(), "-999".into()),
+            ],
+        };
+        let mut output = Vec::new();
+        assert_eq!(replay(&args, None, &mut output), ExitCode::SUCCESS);
+        let report: J = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["time_hz"], 0);
+        assert_eq!(report["damage_preset"], "static");
+        assert_eq!(report["area_max"], 0.5);
+    }
 
     #[test]
     fn damage_cli_samples_transactions_and_writes_planner_summary() {

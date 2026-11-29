@@ -1,5 +1,6 @@
 import { resolvePrograms } from "../../../../packages/render-stream-client/src/programs";
 import type { GswRs, GswRsModule } from "./bench-rs";
+import { renderPolicyJson } from "./policy";
 
 interface OracleHost extends GswRs {
   rx(len: number): number;
@@ -98,13 +99,28 @@ export async function* records(url: string): AsyncGenerator<Uint8Array> {
   }
 }
 
-export async function runOracle(): Promise<void> {
+async function loadModule(): Promise<GswRsModule> {
+  const mod = (await import(
+    /* @vite-ignore */ `${location.origin}/gsw-rs/rs_gsw_wasm.js`
+  )) as GswRsModule;
+  return mod;
+}
+
+export async function runOracle(loadedModule?: GswRsModule): Promise<void> {
   const p = new URLSearchParams(location.search);
   const nonce = p.get("nonce");
   const input = p.get("input");
   const store = p.get("store");
   if (!nonce || !input || !store)
     throw new Error("oracle needs input, store and nonce");
+  const policy = renderPolicyJson(p.get("policy"));
+  const damage = p.get("damage");
+  if (damage !== null && !["on", "off", "static", "stepped"].includes(damage))
+    throw new Error(`invalid damage: ${damage}`);
+  const missing = p.get("missing") ?? "fail";
+  if (missing !== "fail" && missing !== "skip")
+    throw new Error("missing must be fail or skip");
+  const missingSkipped = new Set<string>();
   const cadence = Number(p.get("apply-every") ?? 3);
   const from = Number(p.get("from-seq") ?? 0);
   const to = Number(p.get("to-seq") ?? Number.MAX_SAFE_INTEGER);
@@ -112,9 +128,7 @@ export async function runOracle(): Promise<void> {
     window.__bench = { state: "running", detail };
   };
   state("loading oracle");
-  const mod = (await import(
-    /* @vite-ignore */ `${location.origin}/gsw-rs/rs_gsw_wasm.js`
-  )) as GswRsModule;
+  const mod = loadedModule ?? (await loadModule());
   const { memory } = await mod.default({
     module_or_path: await (
       await fetch("/gsw-rs/rs_gsw_wasm_bg.wasm")
@@ -155,9 +169,15 @@ export async function runOracle(): Promise<void> {
     if (!res.ok) throw new Error(`PUT ${name}: ${res.status}`);
   };
   gs.enable_damage_oracle(shadow);
-  // Only the primary receives these options; the independent shadow stays full redraw, K=1.
+  // The shadow redraws the same (possibly TIME-quantised) list in full, K=1.
   gs.set_draw_batching(Number(p.get("batching") ?? 0));
-  gs.set_damage_redraw(p.get("damage") !== "off");
+  if (policy !== null || damage === "stepped" || damage === "static") {
+    if (!gs.set_policy) throw new Error("build lacks set_policy");
+    const options = JSON.parse(policy ?? "{}");
+    if (damage !== null) options.damage = damage === "on" ? "static" : damage;
+    else if (!("damage" in options)) options.damage = "static";
+    gs.set_policy(JSON.stringify(options));
+  } else gs.set_damage_redraw(damage !== "off");
   if (p.get("static-shaders") === "1") {
     if (typeof gs.set_static_shaders !== "function")
       throw new Error("build lacks set_static_shaders");
@@ -207,7 +227,18 @@ export async function runOracle(): Promise<void> {
           const res = await fetch(
             `${store}/sha256/${hash}.${["grt", "grm", "grp"][kinds[i]]}`,
           );
-          if (!res.ok) throw new Error(`payload ${hash}: HTTP ${res.status}`);
+          if (!res.ok) {
+            if (res.status === 404 && missing === "skip") {
+              if (!gs.defer_payload)
+                throw new Error(
+                  "missing=skip needs a build with defer_payload",
+                );
+              check(gs.defer_payload(hash), "defer_payload");
+              missingSkipped.add(hash);
+              continue;
+            }
+            throw new Error(`payload ${hash}: HTTP ${res.status}`);
+          }
           const bytes = new Uint8Array(await res.arrayBuffer());
           const ptr = gs.alloc_payload(bytes.length);
           new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
@@ -229,7 +260,9 @@ export async function runOracle(): Promise<void> {
         if (stopped) break;
       }
     }
-    if (!ended && !stopped) throw new Error("recording-incomplete");
+    // An explicit inclusive bound can finish a capture that has no end record.
+    if (!ended && !stopped && seq !== to)
+      throw new Error("recording-incomplete");
     if (pending && !stopped && seq <= to) await draw();
     const report = JSON.parse(gs.damage_oracle_json()) as OracleReport;
     if (report.first_mismatch) {
@@ -271,7 +304,15 @@ export async function runOracle(): Promise<void> {
         );
       }
     }
-    await put("oracle.json", JSON.stringify(report));
+    await put(
+      "oracle.json",
+      JSON.stringify({
+        ...report,
+        ...(missing === "skip"
+          ? { missing_skipped: [...missingSkipped].sort() }
+          : {}),
+      }),
+    );
     window.__bench = { state: "done", detail: "oracle complete" };
   } finally {
     await stream.return(undefined);

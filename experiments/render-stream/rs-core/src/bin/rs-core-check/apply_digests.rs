@@ -98,6 +98,7 @@ struct ReplayOptions<'a> {
     tiles_schedule: usize,
     ablate: &'a str,
     compare_spec: &'a str,
+    time_hz: Option<u16>,
 }
 
 /// Select game-visible drawn items so neither cover nor a previous override changes the driver.
@@ -150,6 +151,9 @@ fn replay(
         cull_mask: vp.canvas_cull_mask as u32,
         format: gsw_canvas_draw_list::Format::Rgb10A2,
     });
+    if let Some(hz) = options.time_hz {
+        a.policy.shader_time = render_stream_core::apply::ShaderTime::Quantised { hz };
+    }
     a.set_deferred_cover(options.deferred_cover);
     let mut tiles_on = !options.tiles_off;
     a.set_cover_tiles(tiles_on);
@@ -219,6 +223,9 @@ fn replay(
             a.apply(v.state(), delta, payloads);
         }
         texture_uploads += u64::from(a.stats.texture_uploads);
+        if options.time_hz.is_some() {
+            eprintln!("shader_time seq={} seconds={:.9}", v.state().seq, a.list.shader_time);
+        }
         applies += 1;
         early_settles += usize::from(options.deferred_cover && !a.cover_due());
         if options.overrides {
@@ -376,6 +383,13 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         Ok(n) => n,
         _ => return usage(),
     };
+    let time_hz = match args.get("time-hz") {
+        None => None,
+        Some(hz) => match hz.parse::<u16>() {
+            Ok(hz) => Some(hz),
+            Err(_) => return usage(),
+        },
+    };
     let run = || -> Result<(), Error> {
         let data = std::fs::read(path).map_err(|e| Error::new("io", e.to_string()))?;
         let mut read = |h: &render_stream_core::state::Hash| {
@@ -386,7 +400,7 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         };
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         let rows = replay(
-            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" } }, &mut read,
+            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" } }, &mut read,
         )?;
         if group_merge == "verify" {
             eprintln!(

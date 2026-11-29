@@ -206,6 +206,8 @@ pub struct ExecOptions {
     pub batching: u32,
     /// Plan and execute retained damage, including partial redraws.
     pub damage: bool,
+    /// Planner thresholds when damage is enabled; Off preserves the legacy thresholds.
+    pub damage_preset: gsw_canvas_draw_list::policy::DamagePreset,
     pub sabotage: Option<Sabotage>,
     /// Draw the target the way Godot's GLES3 renderer draws a 2D render target: design y up the
     /// GL window (row 0 at the bottom is design row 0), through `screen_transform` exactly as
@@ -219,11 +221,17 @@ pub struct ExecOptions {
     pub tiny_viewport: bool,
 }
 
+impl ExecOptions {
+    /// Optional render policies implemented by this executor.
+    pub const POLICY_CAPS: u32 = gsw_canvas_draw_list::policy::ExecCaps::DAMAGE;
+}
+
 impl Default for ExecOptions {
     fn default() -> Self {
         Self {
             batching: batching::DEFAULT,
             damage: false,
+            damage_preset: gsw_canvas_draw_list::policy::DamagePreset::Off,
             sabotage: None,
             godot_orientation: false,
             tiny_viewport: false,

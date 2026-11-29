@@ -19,6 +19,24 @@ void rsc_free(RsCore *h);
 uint32_t rsc_op_count();
 void rsc_set_sabotage(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_full_scan(RsCore *h, int32_t on);
+// Size-versioned policy: incomplete/missing fields read as zero; trailing bytes ignored.
+// shader_time: 0 Live, 1 Pinned, 2 Quantised (hz=0 means Live).
+// damage: 0 Off, 1 Static, 2 Stepped. Unsupported executor features emit no annotations.
+struct rsc_policy {
+  uint32_t shader_time;
+  uint32_t shader_time_hz;
+  uint32_t damage;
+};
+// 1 success, 0 invalid (error in text, old policy retained). nullptr + size 0 resets.
+int32_t rsc_set_policy(RsCore *h, const struct rsc_policy *policy, uint32_t struct_size);
+// Executor-declared capability bits. Reserved bits stay clear until implemented.
+enum {
+  RSC_POLICY_CAP_DAMAGE = 1,
+  RSC_POLICY_CAP_TARGET_CLASS = 2, // reserved
+  RSC_POLICY_CAP_SCALED_COPY = 4,  // reserved
+  RSC_POLICY_CAP_RUN_CACHE = 8,    // reserved
+};
+uint32_t rsc_policy_caps(RsCore *h);
 // the hello's texture_encodings and gpu_formats; 1, or 0
 // with the error in text.
 int32_t rsc_set_delivery(RsCore *h, const uint8_t *encodings, size_t encodings_len,

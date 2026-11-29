@@ -29,7 +29,9 @@ async function main(): Promise<void> {
       "static-shaders": { type: "boolean", default: false },
       sabotage: { type: "string" },
       batching: { type: "string", default: "0" },
-      damage: { type: "string", default: "on" },
+      policy: { type: "string" },
+      missing: { type: "string", default: "fail" },
+      damage: { type: "string" },
       "rs-build": { type: "string", default: DEFAULT_RS_BUILD },
       "allow-no-partial": { type: "boolean", default: false },
     },
@@ -57,8 +59,13 @@ async function main(): Promise<void> {
     Number(a.batching) > 0xffff_ffff
   )
     throw new Error(`invalid --batching: ${a.batching}`);
-  if (!["on", "off"].includes(a.damage))
+  if (
+    a.damage !== undefined &&
+    !["on", "off", "static", "stepped"].includes(a.damage)
+  )
     throw new Error(`invalid --damage: ${a.damage}`);
+  if (!["fail", "skip"].includes(a.missing))
+    throw new Error(`invalid --missing: ${a.missing}`);
   if (
     a.sabotage &&
     ![
@@ -139,9 +146,15 @@ async function main(): Promise<void> {
       nonce,
       "apply-every": a["apply-every"],
       batching: a.batching,
-      damage: a.damage,
+      missing: a.missing,
     });
-    for (const key of ["from-seq", "to-seq", "sabotage"] as const)
+    for (const key of [
+      "from-seq",
+      "to-seq",
+      "sabotage",
+      "policy",
+      "damage",
+    ] as const)
       if (a[key] !== undefined) query.set(key, a[key]);
     if (a["static-shaders"]) query.set("static-shaders", "1");
     await page.goto(`${origin}/rs.html?${query}`);

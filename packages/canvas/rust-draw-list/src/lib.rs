@@ -32,6 +32,9 @@
 //!
 //! No render-stream concept (wire ids, sessions, records) belongs here.
 
+pub mod policy;
+pub use policy::{DamagePreset, ExecCaps, RenderPolicy, ShaderTime};
+
 use bytemuck::{Pod, Zeroable};
 
 /// One canvas item's per-frame state: 48 bytes, three RGBA32F texels in an executor's data

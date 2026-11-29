@@ -43,6 +43,12 @@ describe("replay seq window", () => {
 
 it.each(
   [
+    { repeats: 1, windowed: true, policy: "quantised:20" },
+    {
+      repeats: 1,
+      windowed: true,
+      policy: '{"shader_time":"pinned","damage":"static"}',
+    },
     { repeats: 1, windowed: true },
     { repeats: 2, windowed: true },
     { repeats: 1, windowed: false },
@@ -53,6 +59,7 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    policy: null,
     missing: "none",
     staging: false,
     resource: false,
@@ -66,6 +73,7 @@ it.each(
   staging,
   resource,
   toOnly,
+  policy,
 }) => {
   const from = toOnly ? 1 : 1500;
   const to = toOnly ? 3 : 1800;
@@ -73,6 +81,7 @@ it.each(
   const { runBench } = await import("./bench-rs");
   const memory = new WebAssembly.Memory({ initial: 1 });
   const stats = new Uint32Array(memory.buffer, 0, 40);
+  const policies: string[] = [];
   let resets = 0;
   let frames = 0;
   let draws = 0;
@@ -141,6 +150,9 @@ it.each(
     pending_shaders() {
       return 0;
     }
+    set_policy(json: string) {
+      policies.push(json);
+    }
     apply() {
       return 0;
     }
@@ -192,10 +204,17 @@ it.each(
   const measure = vi.spyOn(performance, "measure");
   try {
     const query = `input=/recording&nonce=test&warmup=0&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
-    await runBench(new URLSearchParams(query), {
+    const params = new URLSearchParams(query);
+    if (policy !== null) params.set("policy", policy);
+    await runBench(params, {
       default: async () => ({ memory }),
       GswRs: FakeRs,
     } as unknown as import("./bench-rs").GswRsModule);
+    expect(policies).toEqual(
+      policy === null
+        ? []
+        : [(await import("./bench-rs")).renderPolicyJson(policy)],
+    );
     if (missing === "fatal") {
       expect(uploaded?.results[0].error).toBe(
         `record 1: payload ${"00".repeat(32)} not in the store`,
@@ -254,4 +273,32 @@ it.each(
   } finally {
     measure.mockRestore();
   }
+});
+
+describe("render policy query", () => {
+  it.each([
+    [null, null],
+    ["live", '{"shader_time":"live"}'],
+    ["pinned", '{"shader_time":"pinned"}'],
+    ["quantised:20", '{"shader_time":{"quantised":20}}'],
+    [
+      '{"shader_time":{"quantised":30},"damage":"stepped"}',
+      '{"shader_time":{"quantised":30},"damage":"stepped"}',
+    ],
+  ])("normalises %s", async (value, expected) => {
+    const { renderPolicyJson } = await import("./bench-rs");
+    expect(renderPolicyJson(value)).toBe(expected);
+  });
+  it.each([
+    "",
+    "quantised:-1",
+    "quantised:20.5",
+    "quantised:65536",
+    "[]",
+    "null",
+    "{",
+  ])("rejects %s", async (value) => {
+    const { renderPolicyJson } = await import("./bench-rs");
+    expect(() => renderPolicyJson(value)).toThrow(/policy/);
+  });
 });
