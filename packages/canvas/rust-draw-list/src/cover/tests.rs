@@ -150,6 +150,40 @@ impl L {
 
 const ID: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
+#[test]
+fn single_draw_claim_is_the_walks_claim() {
+    let mut facts = Facts::default();
+    facts.opacity.insert(7, atlas(None));
+    for blend in [Blend::Mix, Blend::PremulAlpha, Blend::Add] {
+        for textured in [false, true] {
+            let mut l = L::new(false);
+            let d = if textured {
+                l.grid(ID, [-10.0, -10.0, 110.0, 60.0], 7, 3,
+                    [0.0, 0.0, 1.0, 1.0], 7, blend, 1.0)
+            } else {
+                l.rect([10.0, 5.0, 90.0, 45.0], blend, 1.0)
+            };
+            for min_area in [0, 100_000] {
+                let mut w = CoverWalk {
+                    min_cover_area: min_area,
+                    ..CoverWalk::default()
+                };
+                w.run(&l.list, &facts);
+                let claim = draw_claim(&l.list, d, &facts, i64::from(min_area));
+                assert_eq!(claim, w.cover_of(&l.list, d, &facts));
+                assert_eq!(claim.is_some(), blend != Blend::Add && min_area == 0);
+                if let Some((rect, _)) = claim {
+                    assert_eq!(rect, if textured {
+                        PxRect { x0: 0, y0: 0, x1: 100, y1: 50 }
+                    } else {
+                        PxRect { x0: 10, y0: 5, x1: 90, y1: 45 }
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// Runs the walk; checks that the culled list paints what the full list paints (the oracle) and
 /// returns the kept draws and operations.
 fn walk(l: &L, facts: &Facts) -> (Vec<bool>, Vec<bool>) {

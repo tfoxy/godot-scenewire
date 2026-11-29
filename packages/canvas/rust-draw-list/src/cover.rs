@@ -1324,6 +1324,21 @@ fn bounds_of(list: &DrawList, d: usize, local: &Local, facts: &impl CoverFacts) 
     .intersect(&clip)
 }
 
+/// Proves the rectangle one draw opaquely overwrites, using the walk's per-draw proof.
+/// The boolean says whether it also overwrites destination alpha. `min_area` is in pixels.
+/// This does not run the walk or consider any other draw.
+pub fn draw_claim(
+    list: &DrawList,
+    d: usize,
+    facts: &impl CoverFacts,
+    min_area: i64,
+) -> Option<(PxRect, bool)> {
+    list.draws.get(d)?;
+    let mut local = Local::default();
+    local_of(list, d, facts, &mut local, false);
+    cover_rect(list, d, &mut local, facts, min_area, &mut Scratch::default())
+}
+
 /// The pixels draw `d` overwrites (see the module docs), with whether it writes alpha there, or
 /// None when it is not a cover: the screen half of the analysis, over its [`Local`] (whose lazy
 /// parts it fills in).

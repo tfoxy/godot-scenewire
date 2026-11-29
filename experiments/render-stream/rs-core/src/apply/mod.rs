@@ -26,6 +26,7 @@ pub mod lower;
 pub mod material_residency;
 pub mod meshes;
 pub mod multimesh;
+pub mod occlusion;
 pub mod overrides;
 pub mod particles;
 pub mod payloads;
@@ -1334,6 +1335,14 @@ const WHITE: [f32; 4] = [1.0; 4];
 const Z_MIN: i64 = -4096;
 const Z_MAX: i64 = 4096;
 
+fn absolute_z(parent_z: i64, it: &Item) -> i64 {
+    if it.z_relative {
+        (parent_z + it.z_index).clamp(Z_MIN, Z_MAX)
+    } else {
+        it.z_index
+    }
+}
+
 fn sampler_bits(filter: Filter, repeat: Repeat, force_repeat: bool) -> u32 {
     let linear = matches!(
         filter,
@@ -1349,6 +1358,117 @@ fn sampler_bits(filter: Filter, repeat: Repeat, force_repeat: bool) -> u32 {
         }
     };
     (if linear { Sampler::LINEAR } else { 0 }) | wrap
+}
+
+/// Resolves material state once for the walk and single-item proofs. Diagnostics are returned
+/// separately so a read-only proof cannot change applier bookkeeping.
+fn resolve_material(
+    state: &ResolvedState,
+    material: Option<Id>,
+    sabotage: &ApplySabotage,
+    programs: &HashMap<Hash, ProgramEntry, payloads::HashBuild>,
+    deferred: &HashSet<Hash, payloads::HashBuild>,
+    linking: &HashSet<Hash, payloads::HashBuild>,
+) -> (MaterialEff, Option<ApplyShortcut>) {
+    let mut note = None;
+    let eff = (|| {
+        if sabotage.ignore_material {
+            return NO_MATERIAL;
+        }
+        let Some(mid) = material else {
+            return NO_MATERIAL;
+        };
+        let Some(m) = state.materials.get(&mid) else {
+            return NO_MATERIAL;
+        };
+        let shader = m.shader.and_then(|sid| state.shaders.get(&sid));
+        let reads_screen = shader.is_some_and(|s| s.uses.contains(&ShaderUse::ScreenTexture));
+        if m.status != EntryStatus::Ok {
+            note = Some(ApplyShortcut::MaterialUnsupportedDefault);
+            return refused(reads_screen);
+        }
+        let Some(s) = shader else {
+            return NO_MATERIAL;
+        };
+        if s.status != EntryStatus::Ok {
+            note = Some(ApplyShortcut::MaterialUnsupportedDefault);
+            return refused(reads_screen);
+        }
+        // A shader drawn by its program (custom, or a `particles_animation` template) whose code
+        // a live client deferred (still loading, or unavailable) and that has no program: the
+        // owner's own draws (and every user inheriting the material) are omitted until the code
+        // arrives and compiles; descendants with their own material, and the traversal, stay.
+        // A program still linking omits the same draws until it is registered.
+        if !deferred.is_empty() || !linking.is_empty() {
+            if let Some(h) = s.hash {
+                let by_program = s
+                    .builtin
+                    .as_ref()
+                    .is_none_or(|b| b.particles_animation && !sabotage.no_flipbook);
+                if by_program
+                    && (deferred.contains(&h) || linking.contains(&h))
+                    && !programs.contains_key(&h)
+                {
+                    let why = if deferred.contains(&h) {
+                        ApplyShortcut::ShaderUnavailable
+                    } else {
+                        ApplyShortcut::ShaderLinking
+                    };
+                    note = Some(why);
+                    return MaterialEff {
+                        skip: true,
+                        ..NO_MATERIAL
+                    };
+                }
+            }
+        }
+        let blend_of = |b: BlendMode| match b {
+            BlendMode::Mix => Blend::Mix,
+            BlendMode::Add => Blend::Add,
+            BlendMode::Sub => Blend::Sub,
+            BlendMode::Mul => Blend::Mul,
+            BlendMode::PremulAlpha => Blend::PremulAlpha,
+            BlendMode::Disabled => Blend::Disabled,
+        };
+        // PM3: a `particles_animation` template draws as its item-space program once one is
+        // defined (the flipbook is its vertex() over INSTANCE_CUSTOM.z); until then, or when
+        // refused, as the builtin it names.
+        let flipbook = !sabotage.no_flipbook
+            && s.builtin.as_ref().is_some_and(|b| b.particles_animation)
+            && s.hash
+                .is_some_and(|h| matches!(programs.get(&h), Some(ProgramEntry::Ready(_))));
+        if let (Some(b), false) = (&s.builtin, flipbook) {
+            return MaterialEff {
+                blend: blend_of(b.blend_mode),
+                unshaded: b.light_mode == LightMode::Unshaded,
+                light_only: b.light_mode == LightMode::LightOnly,
+                program: None,
+                screen: None,
+                skip: false,
+            };
+        }
+        // G7s: a custom shader draws as its item-space program; a refused one (transpile,
+        // compile, or withheld code without a library) as no material, like the native
+        // receiver's shaderless material; one the adapter never registered with the builtin
+        // program (`slice-shader-builtin`, typed `gsw-shader-builtin`).
+        match s.hash.and_then(|h| programs.get(&h).map(|e| (h, e))) {
+            Some((hash, ProgramEntry::Ready(info))) => MaterialEff {
+                blend: blend_of(info.blend),
+                unshaded: info.light == LightMode::Unshaded,
+                light_only: info.light == LightMode::LightOnly,
+                program: Some((mid, hash)),
+                // The wire's `uses` decides whether GLES3 copies here; the code says if with mips.
+                screen: reads_screen.then(|| info.screen.unwrap_or(false)),
+                skip: false,
+            },
+            Some((_, ProgramEntry::Refused { .. })) => refused(reads_screen),
+            None => {
+                note = Some(ApplyShortcut::ShaderBuiltin);
+                refused(reads_screen)
+            }
+        }
+    })();
+    (eff, note)
 }
 
 impl Applier {
@@ -3864,11 +3984,7 @@ impl Applier {
                 geom::round_half_away(fc[3]),
             ]);
         }
-        let z = if it.z_relative {
-            (z + it.z_index).clamp(Z_MIN, Z_MAX)
-        } else {
-            it.z_index
-        };
+        let z = absolute_z(z, it);
         // The material owner and its material (the owner is this item or a walked ancestor).
         let owner = match material_owner {
             Some(o) if it.use_parent_material => o,
@@ -4125,101 +4241,13 @@ impl Applier {
 
     /// `material`: the material owner's material.
     fn material_unswapped(&mut self, state: &ResolvedState, material: Option<Id>) -> MaterialEff {
-        if self.sabotage.ignore_material {
-            return NO_MATERIAL;
+        let (eff, note) = resolve_material(
+            state, material, &self.sabotage, &self.programs, &self.deferred, &self.linking,
+        );
+        if let Some(note) = note {
+            self.note(note.as_str(), 1);
         }
-        let Some(mid) = material else {
-            return NO_MATERIAL;
-        };
-        let Some(m) = state.materials.get(&mid) else {
-            return NO_MATERIAL;
-        };
-        let shader = m.shader.and_then(|sid| state.shaders.get(&sid));
-        let reads_screen = shader.is_some_and(|s| s.uses.contains(&ShaderUse::ScreenTexture));
-        if m.status != EntryStatus::Ok {
-            self.note(ApplyShortcut::MaterialUnsupportedDefault.as_str(), 1);
-            return refused(reads_screen);
-        }
-        let Some(s) = shader else {
-            return NO_MATERIAL;
-        };
-        if s.status != EntryStatus::Ok {
-            self.note(ApplyShortcut::MaterialUnsupportedDefault.as_str(), 1);
-            return refused(reads_screen);
-        }
-        // A shader drawn by its program (custom, or a `particles_animation` template) whose code
-        // a live client deferred (still loading, or unavailable) and that has no program: the
-        // owner's own draws (and every user inheriting the material) are omitted until the code
-        // arrives and compiles; descendants with their own material, and the traversal, stay.
-        // A program still linking omits the same draws until it is registered.
-        if !self.deferred.is_empty() || !self.linking.is_empty() {
-            if let Some(h) = s.hash {
-                let by_program = s
-                    .builtin
-                    .as_ref()
-                    .is_none_or(|b| b.particles_animation && !self.sabotage.no_flipbook);
-                if by_program
-                    && (self.deferred.contains(&h) || self.linking.contains(&h))
-                    && !self.programs.contains_key(&h)
-                {
-                    let why = if self.deferred.contains(&h) {
-                        ApplyShortcut::ShaderUnavailable
-                    } else {
-                        ApplyShortcut::ShaderLinking
-                    };
-                    self.note(why.as_str(), 1);
-                    return MaterialEff {
-                        skip: true,
-                        ..NO_MATERIAL
-                    };
-                }
-            }
-        }
-        let blend_of = |b: BlendMode| match b {
-            BlendMode::Mix => Blend::Mix,
-            BlendMode::Add => Blend::Add,
-            BlendMode::Sub => Blend::Sub,
-            BlendMode::Mul => Blend::Mul,
-            BlendMode::PremulAlpha => Blend::PremulAlpha,
-            BlendMode::Disabled => Blend::Disabled,
-        };
-        // PM3: a `particles_animation` template draws as its item-space program once one is
-        // defined (the flipbook is its vertex() over INSTANCE_CUSTOM.z); until then, or when
-        // refused, as the builtin it names.
-        let flipbook = !self.sabotage.no_flipbook
-            && s.builtin.as_ref().is_some_and(|b| b.particles_animation)
-            && s.hash
-                .is_some_and(|h| matches!(self.programs.get(&h), Some(ProgramEntry::Ready(_))));
-        if let (Some(b), false) = (&s.builtin, flipbook) {
-            return MaterialEff {
-                blend: blend_of(b.blend_mode),
-                unshaded: b.light_mode == LightMode::Unshaded,
-                light_only: b.light_mode == LightMode::LightOnly,
-                program: None,
-                screen: None,
-                skip: false,
-            };
-        }
-        // G7s: a custom shader draws as its item-space program; a refused one (transpile,
-        // compile, or withheld code without a library) as no material, like the native
-        // receiver's shaderless material; one the adapter never registered with the builtin
-        // program (`slice-shader-builtin`, typed `gsw-shader-builtin`).
-        match s.hash.and_then(|h| self.programs.get(&h).map(|e| (h, e))) {
-            Some((hash, ProgramEntry::Ready(info))) => MaterialEff {
-                blend: blend_of(info.blend),
-                unshaded: info.light == LightMode::Unshaded,
-                light_only: info.light == LightMode::LightOnly,
-                program: Some((mid, hash)),
-                // The wire's `uses` decides whether GLES3 copies here; the code says if with mips.
-                screen: reads_screen.then(|| info.screen.unwrap_or(false)),
-                skip: false,
-            },
-            Some((_, ProgramEntry::Refused { .. })) => refused(reads_screen),
-            None => {
-                self.note(ApplyShortcut::ShaderBuiltin.as_str(), 1);
-                refused(reads_screen)
-            }
-        }
+        eff
     }
 
     /// PM3: fill every instanced draw's range from its multimesh's newest buffer, where the
@@ -5145,3 +5173,6 @@ mod accept_names_tests;
 
 #[cfg(test)]
 mod material_tween_tests;
+
+#[cfg(test)]
+mod occlusion_tests;
