@@ -15,6 +15,7 @@ name = "rs-core-capi-check"
 path = "src/bin/rs-core-capi-check.rs"
 
 [dependencies]
+gsw-canvas-draw-list = { path = "../../../packages/canvas/rust-draw-list" }
 render-stream-core = { path = "../rs-core" }
 # Already in rs-core's dependency graph (same lockfile versions); used only by the check CLI to
 # read applied.json and by the session/transaction meta helpers.
@@ -25,6 +26,3 @@ opt-level = 3
 lto = true
 codegen-units = 1
 debug = 1
-
-[dev-dependencies]
-gsw-canvas-draw-list = { path = "../../../packages/canvas/rust-draw-list" }

@@ -10,6 +10,7 @@ extends Node
 ##
 ## File mode (RS_RECEIVER_MODE unset or "file"):
 ##   RS_RECEIVER_RECORDING   absolute .rs2 path (required)
+##   RS_RECEIVER_ABLATE      optional drop:<class>,plain:shader:<hash> diagnostic selector
 ##   RS_RECEIVER_OUT         absolute applied.json path (required); shots go to <dirname>/shots/,
 ##                           state dumps to <dirname>/state/
 ##   RS_RECEIVER_SHOT_SEQS   CSV of transaction seqs to screenshot (optional)
@@ -455,6 +456,8 @@ var _fetcher: RsResourceFetcher = null
 var _pending_apply: Dictionary = {}
 var _delivery: String = ""
 var _sabotage: String = ""
+var _ablate: String = ""
+var _ablation: Array = []
 ## G7e: the web export's sources and sinks (no-ops natively).
 var _io := RsIo.new()
 ## G7o2 (D31): the web export's file mode on the Rust core takes each record's digest after the
@@ -893,6 +896,13 @@ func _parse_resource_env(live: bool) -> bool:
 	_cache.memory_budget_bytes = memory_budget
 	_cache.cache_budget_bytes = cache_budget
 	_sabotage = sabotage
+	_ablate = RsConfig.get_env("RS_RECEIVER_ABLATE").strip_edges().trim_prefix("ablate=")
+	var warned: Dictionary = {}
+	for action: String in _ablate.split(",", false):
+		var content_class: String = action.get_slice(":", 1)
+		if content_class in ["noop", "covered"] and not warned.has(content_class):
+			_log("ablate class unsupported on native: %s" % content_class)
+			warned[content_class] = true
 	return true
 
 
@@ -943,6 +953,8 @@ func _parse_perf_env() -> bool:
 		_log("error: RS_RECEIVER_PERF_SAMPLES must be 0 or 1 (got %s)" % JSON.stringify(samples))
 		return false
 	_perf_samples = samples == "1" and _perf != null
+	if _perf != null:
+		_perf.frame_samples_enabled = _perf_samples
 	_rss_every = _non_negative_env("RS_RECEIVER_RSS_EVERY", 0)
 	return true
 
@@ -1138,6 +1150,8 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		var apply_error: String = stats["error"]
 		_fail_with_error(seq, apply_error)
 		return {"ok": false, "stats": {}}
+	if stats.has("ablation_json"):
+		_ablation = JSON.parse_string(str(stats["ablation_json"]))
 	var applied: Dictionary = stats["resources"]
 	for key: String in ["created", "updated", "replaced", "freed", "upload_bytes", "skipped_commands"]:
 		resources[key] = applied[key]
@@ -1331,7 +1345,7 @@ func _begin_session(accepted: Dictionary) -> bool:
 				return false
 		_fetcher.accept_encoding = _accept_encoding
 	var blocks: Array = record["blocks"]
-	_applier.sabotage = _sabotage
+	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
 	_applier.begin_session()
 	_log("session %s stream %s (%s, %s) applied (%d RS calls)" % [meta["session_id"], stream_meta["stream_id"], stream_meta["transport"], stream_meta["encoding"], _applier.rs_calls])
 	if _live and _conn_index == 1:
@@ -3328,6 +3342,9 @@ func _received_sha256() -> String:
 
 
 func _write_report() -> void:
+	if _ablate != "":
+		_report["ablation"] = _ablation
+		_log("ablation %s" % JSON.stringify(_ablation))
 	_flush_digests()
 	if _cache_report != null and _cache.dir != "":
 		var cache_report: Dictionary = _cache_report
@@ -3405,6 +3422,8 @@ func _write_perf_report(final: bool = true) -> void:
 	# `counts` stays null there rather than a misleading all-zero (D9: declared, not guessed).
 	_perf.payloads = _payload_counters(true)
 	var doc: Dictionary = _perf.to_dict(viewport_rid, headless, _acks_sent if _live else null, final)
+	if _ablate != "":
+		doc["ablation"] = _ablation
 	var temp_path: String = _perf_out_path + ".tmp"
 	var file: FileAccess = FileAccess.open(temp_path, FileAccess.WRITE)
 	if file == null:

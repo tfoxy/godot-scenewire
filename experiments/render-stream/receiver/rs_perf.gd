@@ -131,6 +131,9 @@ var stats_us := Histogram.new()
 ## G7o3: RS_RECEIVER_PERF_SAMPLES=1's per-transaction timings (receiver.gd), and the Rust core's
 ## payload counters (receiver.gd _note_payload_counters()).
 var samples: Array[Dictionary] = []
+var frame_samples_enabled: bool = false
+var gpu_frames: Array[Dictionary] = []
+var _sample_frame: int = 0
 var payloads: Dictionary = {}
 
 var _last_frame_us: int = -1
@@ -173,6 +176,14 @@ func enable_render_time_measurement(viewport_rid: RID) -> void:
 
 ## G6c: one gpu_render_us/cpu_render_us sample per frame, once measurement is on (rendered only).
 func record_render_time(headless: bool) -> void:
+	if frame_samples_enabled:
+		_sample_frame += 1
+		var gpu_us: Variant = null
+		if not headless and _measure_enabled:
+			var measured_ms: float = RenderingServer.viewport_get_measured_render_time_gpu(_measure_viewport)
+			if measured_ms > 0.0:
+				gpu_us = measured_ms * 1000.0
+		gpu_frames.append({"frame_index": _sample_frame, "seq": timeline_seq, "gpu_us": gpu_us})
 	if headless or not _measure_enabled:
 		return
 	var gpu_ms: float = RenderingServer.viewport_get_measured_render_time_gpu(_measure_viewport)
@@ -295,6 +306,13 @@ func to_dict(viewport_rid: RID, headless: bool, counts: Variant, final: bool = t
 		},
 		"timeline": _timeline,
 	}
+	if frame_samples_enabled:
+		doc["gpu_frames"] = {
+			"status": "skipped-headless" if headless else "available",
+			"getter_lag_frames": 2,
+			"seq_at_read": "newest applied; samples are not shifted for getter lag",
+			"samples": gpu_frames,
+		}
 	# G7o3: only when there is something to say (an unsampled run writes no samples).
 	if not payloads.is_empty():
 		doc["payloads"] = payloads

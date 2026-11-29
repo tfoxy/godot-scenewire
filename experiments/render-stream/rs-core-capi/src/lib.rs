@@ -12,6 +12,7 @@
 //!
 //! The declarations are mirrored by hand in `receiver/ext/rs_core_capi.h`.
 
+pub mod ablation;
 pub mod core;
 pub mod mm;
 pub mod ops;

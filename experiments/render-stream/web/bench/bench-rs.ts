@@ -5,7 +5,7 @@
 //
 // ?mode=oracle: streamed partial/full pixel comparison, driven by scripts/damage-oracle.ts.
 // ?mode=bench&arm=gsw-rs|gsw-rs-inline|gsw-rs-base&input=<url>&store=<dir url>&name=<input>
-//   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1]
+//   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1][&ablate=drop:shader:<hash>][&gpu-timer=1]
 // `gsw-rs-base` (G7o2) is `gsw-rs` on a second build (gate7-bench.ts --rs-build-base, served at
 // /gsw-rs-base/): the before arm of a before/after comparison. `prof=1` (G7o2) turns the core's
 // phase timers on (`prof_enable`) and adds each sample's `phases` (µs per core phase, `prof_take`);
@@ -35,6 +35,8 @@
 // `payload-verified-before-use` judges. Shell sabotages: `corrupt-payload` flips one byte of
 // every payload copy before staging (must be refused before use), `verify-in-frame` provides
 // through the in-frame path on a staging build.
+// Opt-in ablate=drop:noop,plain:shader:* forwards the shared selector. Each repeat's
+// ablation rows count original commands/draws selected (including draws cover already removes).
 // Report-only: gpu_complete_ms, a fenceSync after the blit polled on later frames (no timer query
 // on phones). Per repeat: T_p (rAF median), the wasm heap, the watchdog. shot-frames reads the
 // RGB10_A2 target back (RGBA/UNSIGNED_BYTE) after the transaction of each listed host frame and
@@ -44,6 +46,8 @@ import {
   type ProgramHost,
   resolvePrograms,
 } from "../../../../packages/render-stream-client/src/programs";
+
+import { FrameGpuTimer } from "./gpu-timer";
 
 interface BenchState {
   state: "running" | "done" | "error";
@@ -76,6 +80,8 @@ export interface GswRs extends ProgramHost {
   payload_verify_json?(): string;
   apply(): number;
   draw(): number;
+  ablation_json(): string;
+  reset_ablation_totals?(): void;
   stats_ptr(): number;
   digest(): number;
   poll_fence(): number;
@@ -332,6 +338,14 @@ export async function runBench(
   );
   if (!input || !nonce) throw new Error("bench needs ?input= and ?nonce=");
   const corrupt = sabotage.includes("corrupt-payload");
+  const backing = benchParams.has("backing")
+    ? Number(benchParams.get("backing"))
+    : null;
+  if (
+    backing !== null &&
+    (!Number.isFinite(backing) || backing < 0 || backing > 1)
+  )
+    throw new Error("backing must be in 0..1");
 
   setState({ state: "running", detail: "loading rs-gsw-wasm" });
   const mod =
@@ -368,6 +382,8 @@ export async function runBench(
     JSON.stringify({
       digest: arm === "gsw-rs-inline" ? "inline" : "deferred",
       sabotage,
+      ablate: benchParams.get("ablate") ?? "",
+      ...(backing !== null ? { backing: String(backing) } : {}),
       format: "rgb10a2",
     }),
   );
@@ -405,10 +421,19 @@ export async function runBench(
     });
     if (gs.reset() < 0) throw new Error(`reset: ${gs.error()}`);
     if (gs.start() < 0) throw new Error(`start: ${gs.error()}`);
+    if (backing !== null) {
+      const css = canvas.getBoundingClientRect();
+      canvas.style.width = `${css.width}px`;
+      canvas.style.height = `${css.height}px`;
+    }
     await nextFrame();
     const watchdog = makeWatchdog();
     let t0 = performance.now();
     const samples: Sample[] = [];
+    const gpuTimer =
+      benchParams.get("gpu-timer") === "1"
+        ? new FrameGpuTimer(canvas.getContext("webgl2"))
+        : null;
     const rafTimes: number[] = [];
     const longGaps: { gapMs: number; prevWorkMs: number }[] = [];
     const gpuComplete: number[] = [];
@@ -433,11 +458,13 @@ export async function runBench(
       const paced = !replayWindow || previousSeq + 1 >= replayWindow.from;
       if (replayWindow && paced && !enteredWindow) {
         t0 = performance.now();
+        gs.reset_ablation_totals?.();
         fenceDrawEnd = -1;
         enteredWindow = true;
       }
       const ts = paced ? await nextFrame() : 0;
       const cbStart = performance.now();
+      gpuTimer?.poll();
       if (paced) {
         if (lastRaf >= 0 && ts - lastRaf > 250)
           longGaps.push({ gapMs: ts - lastRaf, prevWorkMs });
@@ -573,9 +600,17 @@ export async function runBench(
           error = `record ${i}: apply: ${gs.error()}`;
           break;
         }
+        const gpuSeq = gpuTimer ? stats().seq : 0;
+        const inWindow =
+          !replayWindow ||
+          (gpuSeq >= replayWindow.from &&
+            (replayWindow.to === null || gpuSeq <= replayWindow.to));
         const c = nowUs();
         drawStart = c;
-        if (gs.draw() < 0) {
+        if (inWindow) gpuTimer?.begin(i, gpuSeq);
+        const drawResult = gs.draw();
+        if (inWindow) gpuTimer?.end();
+        if (drawResult < 0) {
           error = `record ${i}: draw: ${gs.error()}`;
           break;
         }
@@ -696,8 +731,20 @@ export async function runBench(
       if (digestPending > 0)
         error = `record-digest-complete: ${digestPending} accepted record(s) without a digest`;
     }
+    const gpu = gpuTimer ? await gpuTimer.finish() : null;
     const vis = watchdog.stop();
     repeatResults.push({
+      ...(benchParams.has("ablate")
+        ? { ablation: JSON.parse(gs.ablation_json()) }
+        : {}),
+      ...(gpu ? { gpu } : {}),
+      canvas: {
+        width: canvas?.width,
+        height: canvas?.height,
+        css_width: canvas?.style.width,
+        css_height: canvas?.style.height,
+        backing,
+      },
       repeat: r,
       warmup: isWarmup,
       error,
@@ -771,9 +818,13 @@ export async function runBench(
       ...(skipMissing ? { missing_skipped: [...missingSkipped].sort() } : {}),
       ...(replayWindow ? { window: replayWindow } : {}),
       sabotage,
+      ...(benchParams.has("ablate")
+        ? { ablation: JSON.parse(gs.ablation_json()) }
+        : {}),
       results: repeatResults,
     }),
   );
+  if (benchParams.has("ablate")) console.info("ablation", gs.ablation_json());
   gs.free();
   setState({
     state: "done",

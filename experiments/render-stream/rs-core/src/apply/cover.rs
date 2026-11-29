@@ -64,7 +64,7 @@ pub(super) struct CoverState {
     assembled: bool,
     /// Boxed (made on first use): [`Applier::cull_covered`] takes it out of the applier for
     /// every walk.
-    walk: Option<Box<gsw_canvas_draw_list::cover::CoverWalk>>,
+    pub(super) walk: Option<Box<gsw_canvas_draw_list::cover::CoverWalk>>,
     /// The assembled table while the list holds the culled one (`culled`).
     full: Table,
     /// The table the executor last saw, while `shown_valid` (it differed from the full table).
@@ -85,9 +85,9 @@ pub(super) struct CoverState {
     group_restore_check: Option<Table>,
 }
 
-struct Facts<'a> {
-    resident: &'a IdMap<residency::Resident>,
-    applier: &'a Applier,
+pub(super) struct Facts<'a> {
+    pub(super) resident: &'a IdMap<residency::Resident>,
+    pub(super) applier: &'a Applier,
 }
 
 impl CoverFacts for Facts<'_> {

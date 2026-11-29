@@ -107,6 +107,30 @@ fn execute_lists(
     result
 }
 
+fn backing_viewport(mut viewport: Viewport, scale: f32) -> Viewport {
+    let width = ((viewport.width as f32 * scale).floor() as u32).max(1);
+    let height = ((viewport.height as f32 * scale).floor() as u32).max(1);
+    let xf = [
+        width as f32 / viewport.width as f32,
+        0.0,
+        0.0,
+        height as f32 / viewport.height as f32,
+        0.0,
+        0.0,
+    ];
+    viewport.global_xform = geom::mul(&xf, &viewport.global_xform);
+    viewport.width = width;
+    viewport.height = height;
+    viewport
+}
+
+fn consume_without_execute(a: &mut Applier) {
+    a.list.consumed();
+    if let Some(set) = a.surfaces.as_mut() {
+        set.consumed();
+    }
+}
+
 fn client_root_target(mut target: Target, transparent_clear: bool) -> Target {
     if transparent_clear {
         target.clear[3] = 0.0;
@@ -235,6 +259,7 @@ pub struct MotionFacts {
 
 #[derive(Clone, Default)]
 struct Opts {
+    ablation: Option<render_stream_core::apply::ablation::Ablation>,
     digest_inline: bool,
     /// PH2 `"digest":"none"`: no record digest is ever computed (`DigestPolicy::Never`), for a
     /// caller that never reads one (the client package). The harness receiver never sends it.
@@ -320,6 +345,9 @@ struct Opts {
     client_tweens: bool,
     /// Client-only root clear override; neither the session nor offscreen surfaces change.
     transparent_clear: bool,
+    /// Diagnostics: apply without submitting GL work, or scale only the root backing.
+    no_execute: bool,
+    backing: Option<f32>,
 }
 
 /// G8kb: every `uastc` variant hash of the state's textures (the KTX2 payloads).
@@ -384,6 +412,16 @@ fn parse_options(json: &str) -> Result<Opts, String> {
         digest_never: json.contains("\"digest\":\"none\""),
         ..Opts::default()
     };
+    if let Some(selector) = find_str(json, "ablate").filter(|s| !s.is_empty()) {
+        o.ablation = Some(render_stream_core::apply::ablation::Ablation::parse(&selector)?);
+    }
+    if let Some(scale) = find_str(json, "backing") {
+        let scale: f32 = scale.parse().map_err(|_| "backing: expected 0..1")?;
+        if !scale.is_finite() || !(0.0..=1.0).contains(&scale) {
+            return Err("backing: expected 0..1".into());
+        }
+        o.backing = Some(scale);
+    }
     // G7t: draw the target in Godot's orientation and screen transform, so pixel-centre ties
     // break as the engine's (gate 4's hex box, gate 6's LineEdit).
     o.exec.godot_orientation = true;
@@ -454,6 +492,8 @@ fn parse_options(json: &str) -> Result<Opts, String> {
             match name {
                 "skip-payload-hash" => o.skip_payload_hash = true,
                 "digest-skip" => o.digest_skip = true,
+                "no-execute" => o.no_execute = true,
+                "tiny-viewport" => o.exec.tiny_viewport = true,
                 "ignore-clip" => o.apply.ignore_clip = true,
                 "clip-before-clear" => o.apply.clip_before_clear = true,
                 "reupload" => o.apply.reupload = true,
@@ -1547,6 +1587,7 @@ impl GswRs {
 
     /// Drop the session (state, payloads, list) and keep the GL context: a new repeat.
     pub fn reset(&mut self) -> i32 {
+        if let Some(ablation) = self.opts.ablation.as_mut() { ablation.reset_totals(); }
         self.validator = None;
         self.query.gen += 1;
         self.applier = None;
@@ -1674,7 +1715,7 @@ impl GswRs {
             declares,
             typed,
         };
-        let viewport = Viewport {
+        let mut viewport = Viewport {
             width: window[0],
             height: window[1],
             clear: s.clear_color,
@@ -1686,6 +1727,10 @@ impl GswRs {
                 Format::Rgb10A2
             },
         };
+        if let Some(scale) = self.opts.backing {
+            viewport = backing_viewport(viewport, scale);
+            self.presentation.target = [viewport.width, viewport.height];
+        }
         self.canvas.set_width(viewport.width);
         self.canvas.set_height(viewport.height);
         if self.executor.is_none() {
@@ -2666,7 +2711,11 @@ impl GswRs {
             return 0;
         };
         a.pinned_shader_time = self.pinned_shader_time;
-        let applied = if always {
+        let applied = if let Some(ablation) = self.opts.ablation.as_mut() {
+            render_stream_core::apply::ablation::revisit_web(
+                ablation, v.state(), &self.payloads, a, always,
+            )
+        } else if always {
             a.reapply(v.state(), &self.payloads)
         } else {
             a.revisit(v.state(), &self.payloads)
@@ -2883,7 +2932,14 @@ impl GswRs {
         // A deferred payload that reached the store since (`defer_payload`) is drawn by this apply.
         a.absorb_deferred(v.state(), &self.payloads);
         a.pinned_shader_time = self.pinned_shader_time;
-        let st = a.apply(v.state(), v.delta(), &self.payloads).clone();
+        let st = if let Some(ablation) = self.opts.ablation.as_mut() {
+            render_stream_core::apply::ablation::apply_web(
+                ablation, v.state(), v.delta(), &self.payloads, a,
+            );
+            a.stats.clone()
+        } else {
+            a.apply(v.state(), v.delta(), &self.payloads).clone()
+        };
         if self.static_shaders && self.pinned_shader_time.is_none() {
             self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);
         }
@@ -3081,6 +3137,15 @@ impl GswRs {
         self.stats.emitted_draws = a.stats.emitted_draws;
         self.stats.draws = a.stats.emitted_draws;
         let t = prof::start();
+        if self.opts.no_execute {
+            consume_without_execute(a);
+            self.last_exec = ExecStats::default();
+            self.last_upload_bytes = (0, 0);
+            self.stats.expected_calls = 0;
+            self.stats.executed_calls = 0;
+            prof::add(prof::EXECUTE, t);
+            return 0;
+        }
         self.last_upload_bytes = a.list.queued_texture_bytes();
         let mut expected = expected_calls(a);
         let mut result = execute_lists(x, a, self.opts.transparent_clear);
@@ -3294,7 +3359,11 @@ impl GswRs {
             None
         };
         let active = a.tweens.active();
-        a.tween_tick(v.state(), &self.payloads, local_us, input);
+        if let Some(ablation) = self.opts.ablation.as_ref() {
+            a.tween_tick(ablation.projected(v.state()), &self.payloads, local_us, input);
+        } else {
+            a.tween_tick(v.state(), &self.payloads, local_us, input);
+        }
         if new_picture {
             self.tween_records.clear();
             self.tween_picture = false;
@@ -3342,7 +3411,11 @@ impl GswRs {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
             return 0;
         };
-        let r = a.refresh_overrides(v.state(), &self.payloads);
+        let r = if let Some(ablation) = self.opts.ablation.as_ref() {
+            a.refresh_overrides(ablation.projected(v.state()), &self.payloads)
+        } else {
+            a.refresh_overrides(v.state(), &self.payloads)
+        };
         self.stats.set_expected(a);
         match r {
             Refresh::Clean => 0,
@@ -3829,6 +3902,17 @@ impl GswRs {
             .unwrap_or_default()
     }
 
+    /// Start a report window without discarding cached classification or projection.
+    pub fn reset_ablation_totals(&mut self) {
+        if let Some(a) = self.opts.ablation.as_mut() {
+            a.clear_totals();
+        }
+    }
+
+    pub fn ablation_json(&self) -> String {
+        self.opts.ablation.as_ref().map_or_else(|| "[]".into(), |a| a.json())
+    }
+
     /// applied.json's receiver-side parts (off the frame path, after `digest()`): every applied
     /// transaction (`seq`, `frame`, `encoding`, `record_sha256`, `created`, `freed`, the command
     /// counts and the texture accounting of `resources`), `uploads[]` and `unsupported[]`, in the
@@ -4186,4 +4270,374 @@ pub fn encode_ack(input: &str) -> Result<String, JsValue> {
 #[wasm_bindgen]
 pub fn subprotocol(input: &str) -> Result<String, JsValue> {
     render_stream_core::client::call("subprotocol", input).map_err(|e| JsValue::from_str(&e))
+}
+
+#[cfg(test)]
+mod ablation_tests {
+    use render_stream_core as fixture_core;
+    include!("../../../rs-core/src/apply/ablation_fixture.rs");
+
+    fn check_ablation_override_walk(clip: bool, tween: bool) {
+        std::panic::set_hook(Box::new(|p| {
+            web_sys::console::error_1(&p.to_string().into())
+        }));
+        use fixture_core::apply::{
+            ablation::apply_web,
+            programs::{ProgramEntry, ProgramInfo},
+        };
+        use fixture_core::{
+            validate::{Options, Validator},
+            wire,
+        };
+        use wasm_bindgen::JsCast;
+        let opts = if clip {
+            r#"{"ablate":"drop:clipgroup","client_tweens":true}"#
+        } else {
+            r#"{"ablate":"plain:shader:*","client_tweens":true}"#
+        };
+        let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), opts).unwrap();
+        let data = include_bytes!("../../../protocol/golden-8/full.rs8");
+        let spans = wire::split_records(data, 8).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(8)).unwrap();
+        for span in &spans[1..4] {
+            v.accept(span.bytes(data), span.offset).unwrap();
+        }
+        let record = spans[4].bytes(data);
+        let frame = wire::frame(record, spans[4].offset).unwrap();
+        let meta = std::str::from_utf8(frame.meta).unwrap();
+        let start = meta.find(r#"{"id":7,"origin":"adopted","parent"#).unwrap();
+        let end = meta[start..]
+            .find(r#",{"id":8,"origin":"created","parent"#)
+            .unwrap()
+            + start;
+        let tail = meta[end..].find(r#"],"textures":["#).unwrap() + end;
+        let owner = meta[start..end]
+            .replace(r#""children":[]"#, r#""children":[8]"#)
+            .replace(r#""clip":false"#, &format!(r#""clip":{clip}"#));
+        let child = meta[end + 1..tail]
+            .replace(
+                r#""parent":{"kind":"canvas","id":1}"#,
+                r#""parent":{"kind":"item","id":7}"#,
+            )
+            .replace(
+                r#"{"op":"add_texture_rect","tex":7,"tile":false,"transpose":false,"f":60}"#,
+                r#"{"op":"add_rect","aa":false,"f":60}"#,
+            );
+        let meta = format!("{}{owner},{child}{}", &meta[..start], &meta[tail..])
+            .replace(r#""items":[1,2,3,4,5,6,8]"#, r#""items":[1,2,3,4,5,6]"#);
+        let mut body = record[frame.body..].to_vec();
+        // The first block holds eight 18-float item rows. Keep the child inside its
+        // parent's clip, so restoring that clip produces an observable scissor.
+        assert_eq!(u32::from_le_bytes(body[4..8].try_into().unwrap()), 144 * 4);
+        for (k, value) in geom::IDENTITY.iter().enumerate() {
+            let offset = 8 + (7 * 18 + k) * 4;
+            body[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut tx = ((4 + meta.len() + body.len()) as u32)
+            .to_le_bytes()
+            .to_vec();
+        tx.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        tx.extend_from_slice(meta.as_bytes());
+        tx.extend_from_slice(&body);
+        v.accept(&tx, spans[4].offset).unwrap();
+        assert_eq!(v.state().items[&7].clip, clip);
+        let hash = v.state().shaders[&1].hash.unwrap();
+        let code = "shader_type canvas_item; void fragment(){COLOR=vec4(1.0);}";
+        g.payloads.shaders.insert(hash, code.into());
+        let mut a = Applier::new(super::Viewport {
+            width: 640,
+            height: 360,
+            ..viewport()
+        });
+        a.cover_walk = false;
+        a.set_program(
+            hash,
+            ProgramEntry::Ready(
+                ProgramInfo::from_meta_json(
+                    1,
+                    r#"{"blend":"mix","lightMode":"normal","uniforms":[],"samplers":[]}"#,
+                )
+                .unwrap()
+                .with_code(code),
+            ),
+        );
+        a.apply(v.state(), v.delta(), &g.payloads);
+        assert!(
+            a.list.draws.iter().any(|d| d.program != 0),
+            "base custom program must draw"
+        );
+        if clip {
+            assert!(a
+                .list
+                .draws
+                .iter()
+                .any(|d| d.flags & gsw_canvas_draw_list::DRAW_SCISSOR != 0));
+        }
+        apply_web(
+            g.opts.ablation.as_mut().unwrap(),
+            v.state(),
+            v.delta(),
+            &g.payloads,
+            &mut a,
+        );
+        if tween {
+            use fixture_core::tweens::{Begin, Event, Kind, Pose, Record, Step};
+            let record = Record {
+                seq: v.state().seq,
+                frame: v.state().frame,
+                time: 0,
+                poses: vec![Pose {
+                    item: 8,
+                    kind: Kind::Node2d,
+                    values: [
+                        0., 0., 0., 1., 1., 0., 0., 0., 1., 1., 1., 1., 1., 1., 1., 1.,
+                    ],
+                }],
+                events: vec![Event::Begin(Begin {
+                    id: 1,
+                    item: 8,
+                    order: 1,
+                    begin: 0,
+                    end: 1_000_000,
+                    steps: vec![Step {
+                        components: vec![0],
+                        start: 0,
+                        duration: 1_000_000,
+                        trans: 0,
+                        ease: 0,
+                        from: Some(vec![0.]),
+                        to: vec![1.],
+                    }],
+                })],
+            };
+            a.tween_tick(v.state(), &g.payloads, 0., Some((0, &[record])));
+            // Restore the projection after seeding playback; the adapter's tick is under test.
+            apply_web(
+                g.opts.ablation.as_mut().unwrap(),
+                v.state(),
+                v.delta(),
+                &g.payloads,
+                &mut a,
+            );
+        }
+        g.validator = Some(v);
+        g.applier = Some(a);
+        assert_eq!(
+            g.set_overrides(
+                &[1],
+                &[1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 0., 0., 0., 0., 0., 0.]
+            ),
+            0
+        );
+        if tween {
+            assert_eq!(g.tween_tick(500_000., false), 1);
+        } else {
+            assert_eq!(g.refresh_overrides(), 3);
+        }
+        let a = g.applier.as_ref().unwrap();
+        assert!(!a.list.draws.is_empty());
+        if clip {
+            assert!(
+                a.list
+                    .draws
+                    .iter()
+                    .all(|d| d.flags & gsw_canvas_draw_list::DRAW_SCISSOR == 0),
+                "drop:clipgroup must stay unclipped after an override walk"
+            );
+        } else {
+            assert!(
+                a.list.draws.iter().all(|d| d.program == 0),
+                "plain:shader must stay builtin after an override walk"
+            );
+        }
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_plain_override_walk() {
+        check_ablation_override_walk(false, false);
+    }
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_clip_override_walk() {
+        check_ablation_override_walk(true, false);
+    }
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_plain_tween_walk() {
+        check_ablation_override_walk(false, true);
+    }
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_clip_tween_walk() {
+        check_ablation_override_walk(true, true);
+    }
+
+    fn check_surface_revisit(always: bool) {
+        std::panic::set_hook(Box::new(|p| {
+            web_sys::console::error_1(&p.to_string().into())
+        }));
+        use fixture_core::apply::ablation::apply_web;
+        use fixture_core::{
+            validate::{Options, Validator},
+            wire,
+        };
+        use wasm_bindgen::JsCast;
+        let mut g = super::GswRs::new(
+            wasm_bindgen::JsValue::NULL.unchecked_into(),
+            r#"{"ablate":"drop:clipgroup"}"#,
+        )
+        .unwrap();
+        let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
+        let spans = wire::split_records(data, 16).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+        let record = spans[1].bytes(data);
+        let frame = wire::frame(record, spans[1].offset).unwrap();
+        let meta = std::str::from_utf8(frame.meta).unwrap();
+        // Keep the vector's viewport graph and float blocks; make its surface item a clipped rect.
+        let start = meta
+            .find(r#""id":3,"origin":"created","parent":{"kind":"canvas","id":2}"#)
+            .unwrap();
+        let (prefix, item) = meta.split_at(start);
+        let meta = format!(
+            "{}{}",
+            prefix,
+            item.replace(r#""clip":false"#, r#""clip":true"#)
+        )
+        .replace(
+            r#"{"op":"add_texture_rect","tex":5,"tile":false,"transpose":false,"f":16}"#,
+            r#"{"op":"add_rect","aa":false,"f":16}"#,
+        );
+        let body = &record[frame.body..];
+        let mut tx = ((4 + meta.len() + body.len()) as u32)
+            .to_le_bytes()
+            .to_vec();
+        tx.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        tx.extend_from_slice(meta.as_bytes());
+        tx.extend_from_slice(body);
+        v.accept(&tx, spans[1].offset).unwrap();
+        let mut a = Applier::new(viewport());
+        a.cover_walk = false;
+        a.apply(v.state(), v.delta(), &g.payloads);
+        assert!(!a
+            .surfaces
+            .as_ref()
+            .unwrap()
+            .applier(1)
+            .unwrap()
+            .list
+            .draws
+            .is_empty());
+        apply_web(
+            g.opts.ablation.as_mut().unwrap(),
+            v.state(),
+            v.delta(),
+            &g.payloads,
+            &mut a,
+        );
+        assert!(a
+            .surfaces
+            .as_ref()
+            .unwrap()
+            .applier(1)
+            .unwrap()
+            .list
+            .draws
+            .is_empty());
+        a.list.consumed();
+        a.surfaces.as_mut().unwrap().consumed();
+        g.validator = Some(v);
+        g.applier = Some(a);
+        assert_eq!(g.revisit(), 0, "no revisit reason");
+        let hash = Hash([77; 32]);
+        g.applier.as_mut().unwrap().defer(hash);
+        g.payloads
+            .shaders
+            .insert(hash, "shader_type canvas_item;".into());
+        assert_eq!(if always { g.reapply() } else { g.revisit() }, 1);
+        assert!(g
+            .applier
+            .as_ref()
+            .unwrap()
+            .surfaces
+            .as_ref()
+            .unwrap()
+            .applier(1)
+            .unwrap()
+            .list
+            .draws
+            .is_empty());
+        // A pending transaction must keep ownership of prepare/apply.
+        let state = g.validator.as_ref().unwrap().state();
+        g.applier
+            .as_mut()
+            .unwrap()
+            .prepare(state, &TxDelta::default());
+        assert_eq!(g.revisit(), 0);
+        assert_eq!(g.reapply(), 0);
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_surface_revisit() {
+        check_surface_revisit(false);
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_surface_reapply() {
+        check_surface_revisit(true);
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_matrix_diagnostic_options() {
+        let defaults = super::parse_options("{}").unwrap();
+        assert!(!defaults.no_execute);
+        assert!(defaults.backing.is_none());
+        let tiny = super::parse_options(r#"{"sabotage":["tiny-viewport"]}"#).unwrap();
+        assert_ne!(
+            tiny.exec, defaults.exec,
+            "tiny-viewport must reach the executor"
+        );
+        let opts = super::parse_options(r#"{"sabotage":["no-execute"],"backing":"0.5"}"#).unwrap();
+        assert!(opts.no_execute);
+        let scaled = super::backing_viewport(viewport(), opts.backing.unwrap());
+        assert_eq!([scaled.width, scaled.height], [32, 16]);
+        assert_eq!(scaled.global_xform, [0.5, 0.0, 0.0, 0.5, 0.0, 0.0]);
+        let full = super::backing_viewport(viewport(), 1.0);
+        assert_eq!([full.width, full.height], [64, 32]);
+        assert_eq!(full.global_xform, viewport().global_xform);
+        let zero = super::backing_viewport(viewport(), 0.0);
+        assert_eq!([zero.width, zero.height], [1, 1]);
+        for scale in ["-0.1", "1.1", "NaN", "inf", "bad"] {
+            assert!(super::parse_options(&format!(r#"{{"backing":"{scale}"}}"#)).is_err());
+        }
+        let (s, mut a, store) = synthetic();
+        a.apply(&s, &full_delta(&s), &store);
+        let draws = a.list.draws.clone();
+        assert!(!a.list.dirty.is_clean());
+        super::consume_without_execute(&mut a);
+        assert!(a.list.dirty.is_clean());
+        assert_eq!(a.list.draws, draws);
+        assert!(a.list.texture_ops.is_empty());
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ablation_options_and_shared_matches() {
+        use fixture_core::apply::ablation::{apply_web, classify, classify_shared};
+        let (s, mut a, store) = synthetic();
+        let mut opts = super::parse_options(r#"{"ablate":"drop:noop,plain:shader:02"}"#).unwrap();
+        a.apply(&s, &full_delta(&s), &store);
+        let mut classes = classify_shared(&s, *a.viewport(), &store);
+        for (id,set) in classify(&s,&mut a).items { classes.items.entry(id).or_default().extend(set); }
+        let expected = opts.ablation.as_ref().unwrap().matched(&classes);
+        assert_eq!(expected, vec![vec![3,4,10], vec![8]]);
+        let selector = opts.ablation.as_mut().unwrap();
+        apply_web(selector, &s, &full_delta(&s), &store, &mut a);
+        assert!(selector.json().contains("\"first_item_ids\":[3,4,10]"));
+        assert!(super::parse_options(r#"{"ablate":"plain:noop"}"#).is_err());
+        assert!(super::parse_options("{}").unwrap().ablation.is_none());
+    }
 }

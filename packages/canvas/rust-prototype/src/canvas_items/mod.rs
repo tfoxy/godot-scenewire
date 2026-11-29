@@ -215,6 +215,8 @@ pub struct ExecOptions {
     /// edges, a LineEdit's StyleBoxFlat). Shots read the target without a row swap and the present draw
     /// flips it onto the canvas. Off by default, which keeps `executor-webgl.ts`'s orientation.
     pub godot_orientation: bool,
+    /// Diagnostic: retain every draw call but restrict its fill to one target pixel.
+    pub tiny_viewport: bool,
 }
 
 impl Default for ExecOptions {
@@ -224,6 +226,17 @@ impl Default for ExecOptions {
             damage: false,
             sabotage: None,
             godot_orientation: false,
+            tiny_viewport: false,
+        }
+    }
+}
+
+impl ExecOptions {
+    fn diagnostic_scissor(self, scissor: Option<[i32; 4]>) -> Option<[i32; 4]> {
+        if self.tiny_viewport {
+            Some([0, 0, 1, 1])
+        } else {
+            scissor
         }
     }
 }
@@ -1222,6 +1235,20 @@ mod tests {
         assert_eq!(effective_scissor(Some(own), Some([16, 0, 24, 20])), Some([16, 8, 8, 12]));
         assert_eq!(effective_scissor(Some(own), Some([24, 8, 4, 4])), Some([24, 8, 0, 4]));
         assert_eq!(effective_scissor(Some([i32::MAX-2, 0, 20, 4]), Some([0, 0, 8, 4])), Some([i32::MAX-2, 0, 0, 4]));
+    }
+
+    #[test]
+    fn tiny_viewport_scissors_every_draw_and_defaults_off() {
+        let normal = ExecOptions::default();
+        assert!(!normal.tiny_viewport);
+        let tiny = ExecOptions {
+            tiny_viewport: true,
+            ..normal
+        };
+        for scissor in [None, Some([4, 8, 20, 30]), Some([4, 8, 0, 0])] {
+            assert_eq!(normal.diagnostic_scissor(scissor), scissor);
+            assert_eq!(tiny.diagnostic_scissor(scissor), Some([0, 0, 1, 1]));
+        }
     }
 
     #[test]

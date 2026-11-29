@@ -96,6 +96,8 @@ struct ReplayOptions<'a> {
     missing_skip: bool,
     tiles_off: bool,
     tiles_schedule: usize,
+    ablate: &'a str,
+    compare_spec: &'a str,
 }
 
 /// Select game-visible drawn items so neither cover nor a previous override changes the driver.
@@ -163,6 +165,21 @@ fn replay(
     let mut programs = 1;
     let mut held = None;
     let mut applies = 0usize;
+    let mut texture_uploads = 0u64;
+    let mut ablation = if options.ablate.is_empty() {
+        None
+    } else {
+        Some(render_stream_core::apply::ablation::Ablation::parse(options.ablate)
+            .map_err(|e| Error::new("ablate", e))?)
+    };
+    let comparison = if options.compare_spec.is_empty() { None } else {
+        Some(render_stream_core::apply::ablation::Ablation::parse(options.compare_spec)
+            .map_err(|e| Error::new("ablate", e))?)
+    };
+    let mut comparison_cache = comparison.clone().unwrap_or_default();
+    let mut comparison_mismatches = vec![0u64; comparison.as_ref().map_or(0, |s| s.actions.len())];
+    let mut comparison_seqs = vec![0u64; comparison_mismatches.len()];
+    let mut geometry_mismatches = 0u64;
     let mut refreshes = [0usize; 4];
     let mut early_settles = 0usize;
     let mut apply = |a: &mut Applier,
@@ -179,7 +196,29 @@ fn replay(
             tiles_on = !tiles_on;
             a.set_cover_tiles(tiles_on);
         }
-        a.apply(v.state(), delta, payloads);
+        if let Some(selector) = &comparison {
+            let fresh = render_stream_core::apply::ablation::classify_fresh(v.state(), payloads, a);
+            let cached = comparison_cache.classify_cached(v.state(), delta, payloads, a);
+            if cached.draws.iter().any(|(id, n)| fresh.draws.get(id) != Some(n))
+                || cached.rects.iter().any(|(id, r)| fresh.rects.get(id) != Some(r)) { geometry_mismatches += 1; }
+            for (i, (fresh_ids, cached_ids)) in selector.matched(&fresh).iter().zip(selector.matched(cached)).enumerate() {
+                if fresh_ids != &cached_ids {
+                    comparison_seqs[i] += 1;
+                    let fresh: std::collections::BTreeSet<_> = fresh_ids.iter().collect();
+                    let cached: std::collections::BTreeSet<_> = cached_ids.iter().collect();
+                    comparison_mismatches[i] += fresh.symmetric_difference(&cached).count() as u64;
+                    if comparison_seqs[i] <= 3 {
+                        eprintln!("ablate-compare mismatch: seq={} class={} fresh={fresh_ids:?} cached={cached_ids:?}", v.state().seq, selector.actions[i].class);
+                    }
+                }
+            }
+        }
+        if let Some(selector) = ablation.as_mut() {
+            render_stream_core::apply::ablation::apply_web(selector, v.state(), delta, payloads, a);
+        } else {
+            a.apply(v.state(), delta, payloads);
+        }
+        texture_uploads += u64::from(a.stats.texture_uploads);
         applies += 1;
         early_settles += usize::from(options.deferred_cover && !a.cover_due());
         if options.overrides {
@@ -248,16 +287,42 @@ fn replay(
         rows.last_mut().expect("held transaction").1 =
             Some(apply(&mut a, &v, &mut payloads, &mut retention, &delta)?);
     }
+    if let Some(selector) = comparison {
+        let counts = comparison_cache.cache_counts();
+        let classes: Vec<_> = selector.actions.iter().enumerate().map(|(i, action)| serde_json::json!({
+            "action": format!("{}:{}", if action.plain { "plain" } else { "drop" }, action.class),
+            "mismatches": comparison_mismatches[i], "mismatched_seqs": comparison_seqs[i]
+        })).collect();
+        println!("{}", serde_json::json!({"transactions": applies, "classes": classes,
+            "geometry_mismatched_seqs": geometry_mismatches, "classified_items": counts.0,
+            "lowered_items": counts.1, "web_refreshes": counts.2}));
+        if geometry_mismatches > 0 || comparison_mismatches.iter().any(|&n| n > 0) {
+            return Err(Error::new("ablate-compare", "incremental classification differs from fresh"));
+        }
+    }
     if options.deferred_cover {
         eprintln!("cover: early_settles={early_settles} applies={applies}");
     }
     if options.overrides {
         eprintln!("overrides: Clean={} Moved={} Walked={} Deferred={}", refreshes[0], refreshes[1], refreshes[2], refreshes[3]);
     }
+    eprintln!("apply: applies={applies} texture_uploads={texture_uploads}");
+    if let Some(selector) = ablation {
+        eprintln!("ablation: {}", selector.json());
+    }
     Ok(rows)
 }
 
-pub(super) fn cmd(args: &Args) -> ExitCode {
+pub(super) fn cmd_compare(args: &Args) -> ExitCode {
+    if args.get("spec").is_none_or(str::is_empty) || args.get("apply-every").is_some_and(|s| s != "1") {
+        return usage();
+    }
+    cmd_impl(args, true)
+}
+
+pub(super) fn cmd(args: &Args) -> ExitCode { cmd_impl(args, false) }
+
+fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
     let Some(path) = args.positional.first() else {
         return usage();
     };
@@ -289,7 +354,7 @@ pub(super) fn cmd(args: &Args) -> ExitCode {
         "synthetic" => true,
         _ => return usage(),
     };
-    let digest = match args.get("digest").unwrap_or("full") {
+    let digest = match if compare { "off" } else { args.get("digest").unwrap_or("full") } {
         mode @ ("full" | "loose" | "off") => mode,
         _ => return usage(),
     };
@@ -321,7 +386,7 @@ pub(super) fn cmd(args: &Args) -> ExitCode {
         };
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         let rows = replay(
-            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule }, &mut read,
+            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" } }, &mut read,
         )?;
         if group_merge == "verify" {
             eprintln!(

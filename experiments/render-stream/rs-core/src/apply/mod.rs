@@ -18,6 +18,7 @@
 //!   walk re-runs over the state and the index buffer and draw table are rebuilt; vertices stay in
 //!   each item's slab range, so only changed items' vertices move.
 
+pub mod ablation;
 mod cover;
 pub mod dynamic;
 pub mod geom;
@@ -2170,6 +2171,13 @@ impl Applier {
             }
         }
         true
+    }
+
+    /// Whether a conditional revisit has pending resource or program work.
+    pub fn needs_revisit(&self, store: &PayloadStore) -> bool {
+        !self.restore_resized.is_empty()
+            || self.programs_dirty
+            || self.deferred.iter().any(|h| store.has(h))
     }
 
     /// With no transaction waiting: the deferred payloads that reached `store` since the last

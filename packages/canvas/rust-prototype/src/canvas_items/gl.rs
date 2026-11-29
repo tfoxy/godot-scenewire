@@ -3983,7 +3983,9 @@ impl CanvasItemsExecutor {
                         .intersects(&gsw_canvas_draw_list::cover::PxRect::xywh(region)) { continue; }
                     let rect = effective_scissor(own, Some(region));
                     if rect.is_some_and(|r| r[2] <= 0 || r[3] <= 0) { continue; }
-                    apply_scissor(gl, cache, rect, height, godot, stats);
+                    apply_scissor(
+                        gl, cache, self.options.diagnostic_scissor(rect), height, godot, stats,
+                    );
                     issue_call(gl, call, instance_count);
                     stats.draw_calls += 1;
                     if slot_call { stats.slot_calls += 1; }
@@ -3991,7 +3993,10 @@ impl CanvasItemsExecutor {
                 }
             } else {
                 // Preserve Full's issue count even for a draw with an empty own scissor.
-                apply_scissor(gl, cache, effective_scissor(own, None), height, godot, stats);
+                apply_scissor(
+                    gl, cache, self.options.diagnostic_scissor(effective_scissor(own, None)),
+                    height, godot, stats,
+                );
                 issue_call(gl, call, instance_count);
                 stats.draw_calls += 1;
                 if slot_call { stats.slot_calls += 1; }

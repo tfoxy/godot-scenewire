@@ -226,6 +226,24 @@ impl Core {
     }
 
     pub fn set_sabotage(&mut self, name: &str) {
+        let (name, selector) = if let Some(text) = name.strip_prefix("ablate=") {
+            ("", Some(text))
+        } else if let Some((name, text)) = name.split_once(";ablate=") {
+            (name, Some(text))
+        } else {
+            (name, None)
+        };
+        self.planner.ablation_error = None;
+        self.planner.ablation = match selector.filter(|s| !s.is_empty()) {
+            Some(text) => match crate::ablation::NativeAblation::parse(text) {
+                Ok(a) => Some(a),
+                Err(e) => {
+                    self.planner.ablation_error = Some(e);
+                    None
+                }
+            },
+            None => None,
+        };
         self.planner.sab = Sabotage::parse(name);
         self.w11_sab = W11Sabotage {
             stale_dynamic_rx: name == "stale-dynamic-rx",
@@ -437,6 +455,24 @@ impl Core {
         self.ops.clear();
         let v = self.validator.as_ref().expect("a session");
         let s = v.session();
+        if let Some(ablation) = self.planner.ablation.as_mut() {
+            let size = s
+                .viewport
+                .presentation_size
+                .unwrap_or(s.viewport.logical_size);
+            ablation.viewport = Some(render_stream_core::apply::Viewport {
+                width: size[0].max(1) as u32,
+                height: size[1].max(1) as u32,
+                clear: s.clear_color,
+                global_xform: if size == s.viewport.logical_size {
+                    render_stream_core::apply::geom::IDENTITY
+                } else {
+                    s.host_final_xform
+                },
+                cull_mask: s.viewport.canvas_cull_mask as u32,
+                format: gsw_canvas_draw_list::Format::Rgb10A2,
+            });
+        }
         self.planner.begin_session(
             &mut self.ops,
             self.version,

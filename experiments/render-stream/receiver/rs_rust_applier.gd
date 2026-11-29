@@ -201,7 +201,13 @@ func state_json() -> String:
 
 
 func begin_session() -> void:
-	var opened: String = _core.call("open", _viewport, _root_canvas, sabotage if CORE_SABOTAGES.has(sabotage) else "")
+	var base_sabotage: String = sabotage.get_slice(";", 0)
+	var options: String = base_sabotage if CORE_SABOTAGES.has(base_sabotage) else ""
+	if sabotage.contains(";ablate="):
+		options += ";ablate=" + sabotage.get_slice(";ablate=", 1)
+	elif sabotage.begins_with("ablate="):
+		options = sabotage
+	var opened: String = _core.call("open", _viewport, _root_canvas, options)
 	if opened != "":
 		push_error(opened)
 		return

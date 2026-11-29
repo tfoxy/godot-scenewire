@@ -844,6 +844,8 @@ struct SkippedShader {
 #[derive(Default)]
 pub struct Planner {
     pub sab: Sabotage,
+    pub ablation: Option<crate::ablation::NativeAblation>,
+    pub ablation_error: Option<String>,
     /// Turns every delta shortcut off (rs_applier.gd's O(state) walk), for the equivalence tests.
     pub full_scan: bool,
     /// Counts replace upload evidence arrays in apply results; drawing is unchanged.
@@ -1664,6 +1666,51 @@ impl Planner {
     /// `apply_state()`: reconciles the RenderingServer with `st`, writing the calls to `ops` and
     /// the statistics Dictionary to `stats`. Every payload needed() named must be in `payloads`.
     pub fn apply(
+        &mut self,
+        st: &ResolvedState,
+        payloads: &Payloads,
+        ops: &mut OpBuf,
+        stats: &mut Vt,
+    ) -> Result<(), String> {
+        if let Some(error) = &self.ablation_error {
+            return Err(error.clone());
+        }
+        let Some(mut ablation) = self.ablation.take() else {
+            return self.apply_inner(st, payloads, ops, stats);
+        };
+        let delta = TxDelta {
+            full: self.full_scan,
+            canvases_upserted: self.touched.canvases.iter().copied().collect(),
+            textures_upserted: self.touched.textures.iter().copied().collect(),
+            meshes_upserted: self.touched.meshes.iter().copied().collect(),
+            shaders_upserted: self.touched.shaders.iter().copied().collect(),
+            materials_upserted: self.touched.materials.iter().copied().collect(),
+            multimeshes_upserted: self.touched.multimeshes.iter().copied().collect(),
+            particles_upserted: self.touched.particles.iter().copied().collect(),
+            items_upserted: self.touched.items.iter().copied()
+                .filter(|id| st.items.contains_key(id)).collect(),
+            items_removed: self.touched.items.iter().copied()
+                .filter(|id| !st.items.contains_key(id)).collect(),
+            ..TxDelta::default()
+        };
+        let result = match ablation.project(st, payloads, &delta) {
+            Ok((projected, changed)) => {
+                self.touched.items.extend(changed);
+                self.apply_inner(projected, payloads, ops, stats)
+            }
+            Err(error) => Err(error),
+        };
+        if result.is_ok() {
+            let n = u32::from_le_bytes(stats.out[1..5].try_into().unwrap());
+            stats.out[1..5].copy_from_slice(&(n + 1).to_le_bytes());
+            stats.key("ablation_json");
+            stats.str(&ablation.selector.json());
+        }
+        self.ablation = Some(ablation);
+        result
+    }
+
+    fn apply_inner(
         &mut self,
         st: &ResolvedState,
         payloads: &Payloads,

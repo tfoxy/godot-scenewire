@@ -8,11 +8,12 @@
 //!   rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]
 //!   rs-core-check validate <recording>... [--version 2..17] [--recover]
 //!                          [--item-meta-asked <request json>|none] [--item-meta-dump <path>]
-//!   rs-core-check apply-bench <recording> --store <dir> [--missing fail|skip] [--repeats N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
+//!   rs-core-check apply-bench <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--repeats N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
 //!   rs-core-check profile <recording> --store <dir> [--repeats N] [--digest inline|deferred] [--clock time|allocs] [--apply-every N] [--programs synthetic]
-//!   rs-core-check apply-digests <recording> --store <dir> [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
+//!   rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
 //!                              [--group-merge on|off|undo|verify] (undo hashes the unpermuted list)
+//!   rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]
 //!   rs-core-check walk-diff <recording>... [--store <dir>] [--digests <file>] [--cover 1 [--cover-every N]] [--cover-lists <file>] [--max-texture-side N]
 //!   rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]
 //!   rs-core-check scissors <recording> [--store <dir>]
@@ -106,7 +107,8 @@ fn usage() -> ExitCode {
          rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
          rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]\n  \
-         rs-core-check apply-digests <recording> --store <dir> [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
+         rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
+         rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]\n  \
          rs-core-check validate <recording>... [--version 2..17] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
          rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]\n  \
          rs-core-check client-diff <recording>... [--store <dir>] [--sabotage ph2-skip-body-digest|ph2-skip-dep-texture|ph2-park-stale|ph2-skip-material-textures]\n  \
@@ -188,6 +190,7 @@ fn main() -> ExitCode {
         "pick-bench" => cmd_pick_bench(&args),
         "profile" => cmd_profile(&args),
         "apply-digests" => apply_digests::cmd(&args),
+        "ablate-compare" => apply_digests::cmd_compare(&args),
         "walk-diff" => cmd_walk_diff(&args),
         "material-diff" => cmd_material_diff(&args),
         "client-diff" => cmd_client_diff(&args),
@@ -1094,7 +1097,7 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let run = || -> Result<(Vec<f64>, Vec<u32>), wire::Error> {
+    let run = || -> Result<(Vec<f64>, Vec<u32>, u64), wire::Error> {
         let version = wire::version_of_magic(&data)
             .ok_or_else(|| wire::Error::new("bad-magic", "not a render-stream recording"))?;
         let spans = wire::split_records(&data, version)?;
@@ -1127,6 +1130,10 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
         // `--programs synthetic`: every shader gets fill's synthetic program (screen readers read
         // the screen, as in a client); by default shaders wait and their items draw builtin.
         let synthetic = args.get("programs") == Some("synthetic");
+        let mut ablation = args.get("ablate")
+            .map(render_stream_core::apply::ablation::Ablation::parse)
+            .transpose().map_err(|e| wire::Error::new("ablate", e))?;
+        let mut relowerings = 0u64;
         let mut programs = 1u32;
         let mut payloads = PayloadStore::default();
         let mut need = Vec::new();
@@ -1179,7 +1186,15 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                         )?;
                     }
                     let t = Instant::now();
-                    let st = a.apply(v.state(), v.delta(), &payloads);
+                    if let Some(selector) = ablation.as_mut() {
+                        render_stream_core::apply::ablation::apply_web(
+                            selector, v.state(), v.delta(), &payloads, &mut a,
+                        );
+                    } else {
+                        a.apply(v.state(), v.delta(), &payloads);
+                    }
+                    let st = &a.stats;
+                    relowerings += u64::from(st.relowered);
                     times.push(t.elapsed().as_secs_f64() * 1e6);
                     whys.push(st.why);
                     if st.why != 0 && std::env::var("RS_APPLY_BENCH_VERBOSE").is_ok() {
@@ -1196,13 +1211,15 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                 }
             }
         }
-        Ok((times, whys))
+        Ok((times, whys, relowerings))
     };
     let mut all = Vec::new();
     let mut whys = Vec::new();
+    let mut relowerings = Vec::new();
     for _ in 0..repeats {
         match run() {
-            Ok((t, w)) => {
+            Ok((t, w, n)) => {
+                relowerings.push(n);
                 all.extend(t);
                 whys = w;
             }
@@ -1212,6 +1229,7 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
             }
         }
     }
+    println!("re-lowerings per repeat: {relowerings:?}");
     all.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let pct = |p: f64| all[((p * all.len() as f64).ceil() as usize).clamp(1, all.len()) - 1];
     let walks = whys.iter().filter(|w| **w != 0).count();
