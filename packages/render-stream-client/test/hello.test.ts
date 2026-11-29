@@ -203,6 +203,16 @@ describe("coreStartOptions (PH2)", () => {
     expect(coreStartOptions(12)).toContain('"digest":"none"');
   });
 
+  it("omits default backing and passes a chosen scale to wasm only", () => {
+    const original = coreStartOptions(13);
+    expect(coreStartOptions(13, true, false, false, false, true, 1)).toBe(
+      original,
+    );
+    expect(coreStartOptions(13, true, false, false, false, true, 0.5)).toBe(
+      `${original.slice(0, -1)},"backing":"0.5"}`,
+    );
+  });
+
   it("omits default coverTiles and emits false only when disabled", () => {
     const original =
       '{"digest":"none","sabotage":[],"format":"rgb10a2","texture_encodings":"block,decoded","live_protocol":13,"log":"summary"}';

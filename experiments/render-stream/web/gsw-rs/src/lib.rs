@@ -121,7 +121,20 @@ fn execute_lists(
     result
 }
 
-fn backing_viewport(mut viewport: Viewport, scale: f32) -> Viewport {
+fn check_backing_scale(scale: f64) -> Result<(), &'static str> {
+    if scale.is_finite() && scale > 0.0 && scale <= 1.0 {
+        Ok(())
+    } else {
+        Err("backing: expected finite scale in (0, 1]")
+    }
+}
+
+fn backing_viewport(mut viewport: Viewport, scale: f64) -> Viewport {
+    // Keep the default viewport bit for bit, including signed zeroes in its transform.
+    if scale == 1.0 {
+        return viewport;
+    }
+    let scale = scale as f32;
     let width = ((viewport.width as f32 * scale).floor() as u32).max(1);
     let height = ((viewport.height as f32 * scale).floor() as u32).max(1);
     let xf = [
@@ -138,6 +151,47 @@ fn backing_viewport(mut viewport: Viewport, scale: f32) -> Viewport {
     viewport
 }
 
+// Use the actual floored dimensions, independently per axis, rather than the requested scale.
+fn backing_ratio(backing: &Viewport, presentation: &Viewport) -> [f64; 2] {
+    [
+        backing.width as f64 / presentation.width as f64,
+        backing.height as f64 / presentation.height as f64,
+    ]
+}
+
+fn backing_point(x: f64, y: f64, ratio: [f64; 2]) -> [f32; 2] {
+    [(x * ratio[0]) as f32, (y * ratio[1]) as f32]
+}
+
+fn presentation_rect(rect: geom::Rect, ratio: [f64; 2]) -> Vec<f64> {
+    rect.iter()
+        .enumerate()
+        .map(|(i, v)| f64::from(*v) / ratio[i % 2])
+        .collect()
+}
+
+fn presentation_xform(xform: Xform, ratio: [f64; 2]) -> [f64; 6] {
+    std::array::from_fn(|i| f64::from(xform[i]) / ratio[i % 2])
+}
+
+// Overrides act in presentation space. Conjugate by the backing scale so translations and
+// rotations still mean the same thing when the target is reduced (including unequal rounding).
+fn backing_overrides(values: &[f32], ratio: [f64; 2]) -> Vec<f32> {
+    let mut out = values.to_vec();
+    if ratio != [1.0, 1.0] {
+        for row in out.chunks_exact_mut(16) {
+            row[1] = (f64::from(row[1]) * ratio[1] / ratio[0]) as f32;
+            row[2] = (f64::from(row[2]) * ratio[0] / ratio[1]) as f32;
+            row[4] = (f64::from(row[4]) * ratio[0]) as f32;
+            row[5] = (f64::from(row[5]) * ratio[1]) as f32;
+            row[12] = (f64::from(row[12]) * ratio[0]) as f32;
+            row[13] = (f64::from(row[13]) * ratio[1]) as f32;
+            row[14] = (f64::from(row[14]) * ratio[0]) as f32;
+            row[15] = (f64::from(row[15]) * ratio[1]) as f32;
+        }
+    }
+    out
+}
 /// Execution is paused, but the executor still owns pre-gap resources. Keep their frees
 /// until the restore draw, which deletes them before uploading current resident resources.
 #[derive(Default)]
@@ -394,7 +448,7 @@ struct Opts {
     transparent_clear: bool,
     /// Diagnostics: apply without submitting GL work, or scale only the root backing.
     no_execute: bool,
-    backing: Option<f32>,
+    backing: Option<f64>,
 }
 
 /// G8kb: every `uastc` variant hash of the state's textures (the KTX2 payloads).
@@ -592,10 +646,8 @@ fn parse_options(json: &str) -> Result<Opts, String> {
         o.ablation = Some(render_stream_core::apply::ablation::Ablation::parse(&selector)?);
     }
     if let Some(scale) = find_str(json, "backing") {
-        let scale: f32 = scale.parse().map_err(|_| "backing: expected 0..1")?;
-        if !scale.is_finite() || !(0.0..=1.0).contains(&scale) {
-            return Err("backing: expected 0..1".into());
-        }
+        let scale: f64 = scale.parse().map_err(|_| "backing: expected scale in (0, 1]")?;
+        check_backing_scale(scale)?;
         o.backing = Some(scale);
     }
     // G7t: draw the target in Godot's orientation and screen transform, so pixel-centre ties
@@ -972,23 +1024,34 @@ struct QueryScratch {
 
 /// Item `id`'s facts in `row` ([`QUERY_ROW`] floats); false (the row untouched) when the state
 /// holds no such item.
-fn write_row(a: &Applier, state: &ResolvedState, id: u32, row: &mut [f64]) -> bool {
+fn write_row(
+    a: &Applier,
+    state: &ResolvedState,
+    id: u32,
+    row: &mut [f64],
+    ratio: [f64; 2],
+) -> bool {
     let Some(f) = a.query_item(state, id) else {
         return false;
     };
     row[0] = f.parent.map_or(-1.0, f64::from);
     row[1] = f64::from(u8::from(f.visible));
     row[2] = f64::from(u8::from(f.xform.is_some()));
-    for (o, x) in row[3..9].iter_mut().zip(f.xform.unwrap_or([0.0; 6])) {
-        *o = f64::from(x);
+    for (o, x) in row[3..9]
+        .iter_mut()
+        .zip(presentation_xform(f.xform.unwrap_or([0.0; 6]), ratio))
+    {
+        *o = x;
     }
     row[9] = f64::from(u8::from(f.rect.is_some()));
-    for (o, x) in row[10..14].iter_mut().zip(f.rect.unwrap_or([0.0; 4])) {
-        *o = f64::from(x);
+    for (o, x) in row[10..14]
+        .iter_mut()
+        .zip(presentation_rect(f.rect.unwrap_or([0.0; 4]), ratio))
+    {
+        *o = x;
     }
     true
 }
-
 #[wasm_bindgen]
 pub struct GswRs {
     canvas: web_sys::HtmlCanvasElement,
@@ -1099,6 +1162,11 @@ pub struct GswRs {
     last_digest: [u8; 32],
     /// The session viewport, kept so a resync can rebuild the applier (`live_rebuild`).
     viewport: Option<Viewport>,
+    /// Root before backing reduction: runtime changes always start from this viewport.
+    presentation_viewport: Option<Viewport>,
+    transaction_pending: bool,
+    /// Whole override table in the public presentation coordinate system.
+    presentation_overrides: (Vec<u32>, Vec<f32>),
     /// G7g: the window `set_window` named (else the session's presentation size).
     window: Option<[u32; 2]>,
     /// G7g: the adopted presentation (`presentation_json`).
@@ -1360,6 +1428,9 @@ impl GswRs {
             stream_index: 1,
             last_digest: [0; 32],
             viewport: None,
+            presentation_viewport: None,
+            transaction_pending: false,
+            presentation_overrides: (Vec::new(), Vec::new()),
             window: None,
             presentation: Presentation::default(),
             last_restore_draw: false,
@@ -1424,6 +1495,54 @@ impl GswRs {
         self.opts.no_cover_tiles = !on;
         if let Some(a) = self.applier.as_mut() {
             a.set_cover_tiles(on);
+        }
+    }
+
+    /// Choose the root backing size, retaining the scene, frozen records and surface targets.
+    /// An accepted transaction keeps ownership of its outstanding provisions and apply.
+    pub fn set_backing_scale(&mut self, scale: f64) -> Result<(), JsValue> {
+        check_backing_scale(scale).map_err(JsValue::from_str)?;
+        if self.opts.backing.unwrap_or(1.0) == scale {
+            return Ok(());
+        }
+        self.opts.backing = Some(scale);
+        let Some(presentation) = self.presentation_viewport else {
+            return Ok(());
+        };
+        let viewport = backing_viewport(presentation, scale);
+        self.viewport = Some(viewport);
+        self.presentation.target = [viewport.width, viewport.height];
+        self.canvas.set_width(viewport.width);
+        self.canvas.set_height(viewport.height);
+        let ratio = self.backing_ratio();
+        if let Some(a) = self.applier.as_mut() {
+            a.set_viewport(viewport);
+            a.set_overrides(
+                &self.presentation_overrides.0,
+                &backing_overrides(&self.presentation_overrides.1, ratio),
+            )
+            .map_err(|e| JsValue::from_str(&e))?;
+        }
+        // Prepared transactions absorb the invalidation in their own apply. Otherwise refresh
+        // now so the next draw has the resized rows even when no host transaction arrives.
+        self.reapply();
+        Ok(())
+    }
+
+    /// Current backing and presentation dimensions (zero before adopting a session).
+    pub fn backing_info(&self) -> String {
+        let p = self
+            .presentation_viewport
+            .map_or([0, 0], |v| [v.width, v.height]);
+        let b = self.viewport.map_or([0, 0], |v| [v.width, v.height]);
+        format!("{{\"scale\":{},\"backing_w\":{},\"backing_h\":{},\"presentation_w\":{},\"presentation_h\":{}}}",
+            self.opts.backing.unwrap_or(1.0), b[0], b[1], p[0], p[1])
+    }
+
+    fn backing_ratio(&self) -> [f64; 2] {
+        match (self.viewport.as_ref(), self.presentation_viewport.as_ref()) {
+            (Some(b), Some(p)) => backing_ratio(b, p),
+            _ => [1.0, 1.0],
         }
     }
 
@@ -2055,6 +2174,9 @@ impl GswRs {
                 Format::Rgb10A2
             },
         };
+        self.presentation_viewport = Some(viewport);
+        self.presentation_overrides = (Vec::new(), Vec::new());
+        self.transaction_pending = false;
         if let Some(scale) = self.opts.backing {
             viewport = backing_viewport(viewport, scale);
             self.presentation.target = [viewport.width, viewport.height];
@@ -2161,10 +2283,11 @@ impl GswRs {
         Ok(())
     }
 
-    /// Hands `motion_on` to the validator (with the session viewport's params) and to the dynamic
-    /// mesh store; a fresh connection starts with no facts.
+    /// Hands `motion_on` to the validator (with the presentation viewport's params) and to the
+    /// dynamic mesh store; a fresh connection starts with no facts. Motion is measured in
+    /// presentation pixels so the frame cap's idle thresholds do not depend on the backing scale.
     fn sync_motion(&mut self) {
-        let params = match (self.motion_on, self.viewport) {
+        let params = match (self.motion_on, self.presentation_viewport.or(self.viewport)) {
             (true, Some(vp)) => Some(render_stream_core::motion::MotionParams {
                 global: vp.global_xform,
                 size: [vp.width as f32, vp.height as f32],
@@ -2237,6 +2360,7 @@ impl GswRs {
             Accepted::ResourceHint { .. } => ACCEPT_RESOURCE_HINT,
             Accepted::ResourceUnhint { .. } => ACCEPT_RESOURCE_UNHINT,
             Accepted::Transaction => {
+                self.transaction_pending = true;
                 if self.opts.client_tweens {
                     if let Some(r) = v.tween_record() {
                         self.tween_records.push(r.clone());
@@ -2562,6 +2686,7 @@ impl GswRs {
     /// applier that walks the whole resolved state, as the native receiver's reconcile does.
     /// Payloads stay (content-addressed). Returns `ACCEPT_TRANSACTION` or `ACCEPT_NEEDS_PAYLOADS`.
     pub fn live_rebuild(&mut self) -> i32 {
+        self.transaction_pending = true;
         let (Some(v), Some(viewport)) = (self.validator.as_ref(), self.viewport) else {
             self.error = "live_rebuild before start".into();
             return -1;
@@ -2651,6 +2776,10 @@ impl GswRs {
         self.validator = None;
         self.query.gen += 1;
         self.applier = None;
+        self.viewport = None;
+        self.presentation_viewport = None;
+        self.presentation_overrides = (Vec::new(), Vec::new());
+        self.transaction_pending = false;
         if !keep_payloads {
             self.payloads.clear();
         }
@@ -3309,6 +3438,7 @@ impl GswRs {
         if self.opts.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
             self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);
         }
+        self.transaction_pending = false;
         // W11c: the display moved to S_n, so what only the old display held leaves now.
         if !self.opts.ignore_released {
             let shown = &*a;
@@ -3758,6 +3888,7 @@ impl GswRs {
     /// 6 affine, 4 modulate, 1 visible, 1 frozen, 4 clip outsets).
     /// 0, or -1 (`error`: `override-table`). Composed at the next apply, or `refresh_overrides`.
     pub fn set_overrides(&mut self, ids: &[u32], vals: &[f32]) -> i32 {
+        let ratio = self.backing_ratio();
         let Some(a) = self.applier.as_mut() else {
             if ids.is_empty() {
                 return 0;
@@ -3765,8 +3896,16 @@ impl GswRs {
             self.error = "override-table: no session".into();
             return -1;
         };
-        match a.set_overrides(ids, vals) {
-            Ok(()) => 0,
+        let scaled;
+        let values = if ratio == [1.0, 1.0] { vals } else {
+            scaled = backing_overrides(vals, ratio);
+            &scaled
+        };
+        match a.set_overrides(ids, values) {
+            Ok(()) => {
+                self.presentation_overrides = (ids.to_vec(), vals.to_vec());
+                0
+            },
             Err(e) => {
                 self.error = e;
                 -1
@@ -3803,7 +3942,8 @@ impl GswRs {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
             return 0;
         };
-        u32::from(write_row(a, v.state(), id, &mut self.query.item))
+        let ratio = self.backing_ratio();
+        u32::from(write_row(a, v.state(), id, &mut self.query.item, ratio))
     }
 
     /// Internal extension composition base: tweens included, extension overrides excluded.
@@ -3811,7 +3951,8 @@ impl GswRs {
     pub fn query_display_transform(&mut self, id: u32) -> u32 {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else { return 0; };
         let Some(xform) = a.query_display_transform(v.state(),id) else { return 0; };
-        for (out,value) in self.query.item.iter_mut().zip(xform) { *out = value as f64; }
+        let ratio = self.backing_ratio();
+        for (out,value) in self.query.item.iter_mut().zip(presentation_xform(xform, ratio)) { *out = value; }
         1
     }
 
@@ -3846,13 +3987,14 @@ impl GswRs {
     /// transform, no rect). Returns the rows' address (valid until the next batch or memory
     /// growth).
     pub fn query_items(&mut self, n: usize) -> *const f64 {
+        let ratio = self.backing_ratio();
         let q = &mut self.query;
         let n = n.min(q.ids.len());
         q.rows.clear();
         q.rows.resize(n * QUERY_ROW, 0.0);
         if let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) {
             for (k, row) in q.rows.chunks_exact_mut(QUERY_ROW).enumerate() {
-                if !write_row(a, v.state(), q.ids[k], row) {
+                if !write_row(a, v.state(), q.ids[k], row, ratio) {
                     row[0] = -1.0;
                 }
             }
@@ -3909,7 +4051,7 @@ impl GswRs {
             return Vec::new();
         };
         a.query_control_rect(v.state(), id)
-            .map(|r| r.iter().map(|x| f64::from(*x)).collect())
+            .map(|r| presentation_rect(r, self.backing_ratio()))
             .unwrap_or_default()
     }
 
@@ -3919,7 +4061,7 @@ impl GswRs {
             return Vec::new();
         };
         a.query_subtree_rect(v.state(), id)
-            .map(|r| r.iter().map(|x| f64::from(*x)).collect())
+            .map(|r| presentation_rect(r, self.backing_ratio()))
             .unwrap_or_default()
     }
 
@@ -3965,7 +4107,8 @@ impl GswRs {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
             return -1.0;
         };
-        a.pick(v.state(), x as f32, y as f32).map_or(-1.0, f64::from)
+        let [x, y] = backing_point(x, y, self.backing_ratio());
+        a.pick(v.state(), x, y).map_or(-1.0, f64::from)
     }
 
     /// INP1 `toGame`: `[item (-1: none), x, y]`, the point mapped through the inverse of the hit
@@ -3974,11 +4117,13 @@ impl GswRs {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
             return vec![-1.0, x, y];
         };
-        match a.to_game(v.state(), x as f32, y as f32) {
+        let ratio = self.backing_ratio();
+        let [bx, by] = backing_point(x, y, ratio);
+        match a.to_game(v.state(), bx, by) {
             Some((item, p)) => vec![
                 item.map_or(-1.0, f64::from),
-                f64::from(p[0]),
-                f64::from(p[1]),
+                f64::from(p[0]) / ratio[0],
+                f64::from(p[1]) / ratio[1],
             ],
             None => Vec::new(),
         }
@@ -5216,6 +5361,123 @@ mod ablation_tests {
     }
 
     #[test]
+    fn backing_scale_validation_and_default_identity() {
+        for scale in [0.0, -0.1, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(super::check_backing_scale(scale).is_err());
+        }
+        for scale in [f64::MIN_POSITIVE, 0.5, 1.0] {
+            assert!(super::check_backing_scale(scale).is_ok());
+        }
+        let mut vp = viewport();
+        vp.global_xform = [1.25, -0.0, 0.25, 2.0, 15.0, -7.0];
+        let full = super::backing_viewport(vp, 1.0);
+        assert_eq!([full.width, full.height], [vp.width, vp.height]);
+        assert_eq!(
+            full.global_xform.map(f32::to_bits),
+            vp.global_xform.map(f32::to_bits)
+        );
+        assert!(super::parse_options("{}").unwrap().backing.is_none());
+    }
+
+    #[test]
+    fn backing_picks_and_queries_stay_in_presentation_pixels() {
+        let mut it = item(1, ON_ROOT, rect_cmds([8.0, 4.0, 32.0, 16.0], [1.0; 4]));
+        it.custom_rect = true;
+        it.custom_rect_rect = [8.0, 4.0, 32.0, 16.0];
+        let s = state_with(vec![it]);
+        let store = PayloadStore::default();
+        // Odd sizes exercise independent flooring, too; include a translated host transform.
+        let mut vp = viewport();
+        vp.width = 65;
+        vp.height = 33;
+        vp.global_xform[4] = 2.0;
+        vp.global_xform[5] = 1.0;
+        let mut full_row = [0.0; super::QUERY_ROW];
+        for scale in [1.0, 0.5, 0.37] {
+            let backing = super::backing_viewport(vp, scale);
+            let ratio = super::backing_ratio(&backing, &vp);
+            let mut a = Applier::new(backing);
+            a.cover_walk = false;
+            a.apply(&s, &full_delta(&s), &store);
+            let [x, y] = super::backing_point(20.0, 12.0, ratio);
+            assert_eq!(a.pick(&s, x, y), Some(1));
+            a.set_pick_order(super::PickOrder::Tree);
+            assert_eq!(a.pick(&s, x, y), Some(1));
+            let (_, game) = a.to_game(&s, x, y).unwrap();
+            assert!((f64::from(game[0]) / ratio[0] - 20.0).abs() < 0.001);
+            assert!((f64::from(game[1]) / ratio[1] - 12.0).abs() < 0.001);
+            let mut row = [0.0; super::QUERY_ROW];
+            assert!(super::write_row(&a, &s, 1, &mut row, ratio));
+            if scale == 1.0 {
+                full_row = row;
+            }
+            for (actual, expected) in row.iter().zip(full_row) {
+                assert!((actual - expected).abs() < 1.0, "scale={scale}: {row:?}");
+            }
+            let control = super::presentation_rect(a.query_control_rect(&s, 1).unwrap(), ratio);
+            for (actual, expected) in control.iter().zip([10.0, 5.0, 32.0, 16.0]) {
+                assert!((actual - expected).abs() < 1.0);
+            }
+            let mut values = [0.0; 16];
+            values[..6].copy_from_slice(&[1.0, 0.0, 0.0, 1.0, 5.0, 3.0]);
+            values[6..11].fill(1.0);
+            let packed = super::backing_overrides(&values, ratio);
+            a.set_overrides(&[1], &packed).unwrap();
+            a.refresh_overrides(&s, &store);
+            let [x, y] = super::backing_point(25.0, 15.0, ratio);
+            let (hit, game) = a.to_game(&s, x, y).unwrap();
+            assert_eq!(hit, Some(1));
+            assert!((f64::from(game[0]) / ratio[0] - 20.0).abs() < 0.001);
+            assert!((f64::from(game[1]) / ratio[1] - 12.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn backing_clip_outsets_and_tree_picks_use_presentation_pixels() {
+        let mut parent = item(1, ON_ROOT, rect_cmds([0.0, 0.0, 20.0, 12.0], [1.0; 4]));
+        parent.clip = true;
+        parent.children = vec![2];
+        let child = item(
+            2,
+            Parent {
+                kind: ParentKind::Item,
+                id: 1,
+            },
+            rect_cmds([21.0, 3.0, 8.0, 2.0], [1.0; 4]),
+        );
+        let s = state_with(vec![parent, child]);
+        let store = PayloadStore::default();
+        let mut vp = viewport();
+        vp.width = 65;
+        vp.height = 33;
+        let mut values = [0.0; 16];
+        values[..6].copy_from_slice(&geom::IDENTITY);
+        values[6..11].fill(1.0);
+        values[12..16].copy_from_slice(&[2.0, 4.0, 3.0, 6.0]);
+        for scale in [1.0, 0.5] {
+            let backing = super::backing_viewport(vp, scale);
+            let ratio = super::backing_ratio(&backing, &vp);
+            if scale != 1.0 {
+                assert_ne!(ratio[0], ratio[1]);
+            }
+            let packed = super::backing_overrides(&values, ratio);
+            for i in 12..16 {
+                assert_eq!(packed[i], (f64::from(values[i]) * ratio[i % 2]) as f32);
+            }
+            let mut a = Applier::new(backing);
+            a.cover_walk = false;
+            a.apply(&s, &full_delta(&s), &store);
+            a.set_overrides(&[1], &packed).unwrap();
+            a.refresh_overrides(&s, &store);
+            a.set_hit_filters(&[2], &[1]).unwrap();
+            for (x, expected) in [(22.0, Some(2)), (26.0, None)] {
+                let [bx, by] = super::backing_point(x, 4.0, ratio);
+                assert_eq!(a.pick_tree(&s, bx, by), expected, "scale={scale}, x={x}");
+            }
+        }
+    }
+
+    #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_ff_preserves_no_execute_sabotage() {
         use wasm_bindgen::JsCast;
@@ -5254,7 +5516,7 @@ mod ablation_tests {
         assert_eq!(full.global_xform, viewport().global_xform);
         let zero = super::backing_viewport(viewport(), 0.0);
         assert_eq!([zero.width, zero.height], [1, 1]);
-        for scale in ["-0.1", "1.1", "NaN", "inf", "bad"] {
+        for scale in ["0", "-0.1", "1.1", "NaN", "inf", "bad"] {
             assert!(super::parse_options(&format!(r#"{{"backing":"{scale}"}}"#)).is_err());
         }
         let (s, mut a, store) = synthetic();

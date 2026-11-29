@@ -122,6 +122,52 @@ describe("picture layout", () => {
     expect(parseObjectFit("")).toBe("fill");
   });
 
+  it("maps the actual half-sized picture under none and scale-down", () => {
+    const canvas = document.createElement("canvas");
+    Object.defineProperties(canvas, {
+      clientWidth: { value: 900 },
+      clientHeight: { value: 700 },
+      offsetWidth: { value: 900 },
+      offsetHeight: { value: 700 },
+    });
+    canvas.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 900, height: 700 }) as DOMRect;
+    canvas.width = 300;
+    canvas.height = 150;
+    document.body.append(canvas);
+    for (const fit of ["none", "scale-down"]) {
+      canvas.style.cssText = `object-fit:${fit};padding:0;border:0`;
+      const half = readLayout(canvas, [600, 300]);
+      expect(pictureRect(half)).toEqual({ x: 300, y: 275, w: 300, h: 150 });
+      expect(clientToPresentation(half, 450, 350)).toEqual({ x: 300, y: 150 });
+      expect(clientToPresentation(half, 310, 300)).toEqual({ x: 20, y: 50 });
+      expect(clientToPresentation(half, 200, 250)).toBeNull();
+      expect(clientToPresentation(half, 600, 350)).toBeNull();
+      expect(
+        presentationToClient(half, { x: 20, y: 50, w: 40, h: 20 }),
+      ).toEqual({ x: 310, y: 300, w: 20, h: 10 });
+    }
+    canvas.remove();
+  });
+
+  it("contains the floored backing aspect and maps to the odd presentation size", () => {
+    const l = layout({
+      box: { x: 0, y: 0, w: 900, h: 700 },
+      backing: [300, 150],
+      presentation: [601, 301],
+    });
+    expect(pictureRect(l)).toEqual({ x: 0, y: 125, w: 900, h: 450 });
+    expect(clientToPresentation(l, 450, 350)).toEqual({ x: 300.5, y: 150.5 });
+    expect(clientToPresentation(l, 0, 125)).toEqual({ x: 0, y: 0 });
+    expect(clientToPresentation(l, 450, 124)).toBeNull();
+    expect(presentationToClient(l, { x: 0, y: 0, w: 601, h: 301 })).toEqual({
+      x: 0,
+      y: 125,
+      w: 900,
+      h: 450,
+    });
+  });
+
   it("reads the canvas on demand", () => {
     const canvas = document.createElement("canvas");
     canvas.width = 1920;

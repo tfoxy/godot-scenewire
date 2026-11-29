@@ -92,7 +92,8 @@ const KEEP: u64 = 64;
 /// Runs an animated owner must hold still before it is classified again.
 pub(crate) const STILL: u32 = 4;
 
-/// [`TileWalk::min_hidden_px`]'s default.
+/// [`TileWalk::min_hidden_px`]'s default, in target pixels. A reduced backing scale lets
+/// fewer covers qualify, which is appropriate for the smaller target.
 pub const DEFAULT_MIN_HIDDEN_PX: u32 = 4096;
 
 /// What one owner's classification read, and the cells it claimed: kept while every vertex stays

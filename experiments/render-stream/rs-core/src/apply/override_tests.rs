@@ -1438,3 +1438,64 @@ fn clip_outset_uses_presentation_edges_and_revives_a_culled_clipper() {
     b.apply(&s, &delta, &store);
     assert!(b.list.draws.is_empty());
 }
+
+#[test]
+fn viewport_resize_matches_fresh_applier_with_frozen_records() {
+    let store = PayloadStore::default();
+    for remove in [false, true] {
+        let mut s = base();
+        let mut a = applier();
+        let mut vp = *a.viewport();
+        vp.width /= 2;
+        vp.height /= 2;
+        vp.global_xform = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+        let mut b = Applier::new(vp);
+        // Freeze semantics themselves are out of scope: both appliers see the same history.
+        for ap in [&mut a, &mut b] {
+            ap.apply(&s, &full_delta(&s), &store);
+            freeze(ap, &s, &store, &[P], 2);
+        }
+        let d = if remove {
+            s.items.remove(&P);
+            s.items.remove(&C1);
+            s.items.remove(&C2);
+            s.items.get_mut(&G).unwrap().children.clear();
+            TxDelta {
+                items_upserted: vec![G],
+                items_removed: vec![P, C1, C2],
+                ..TxDelta::default()
+            }
+        } else {
+            let child = s.items.get_mut(&C1).unwrap();
+            child.commands = Commands::default();
+            child.content_version += 1;
+            child.xform[4] += 40.0;
+            TxDelta {
+                items_upserted: vec![C1],
+                items_commands: vec![C1],
+                ..TxDelta::default()
+            }
+        };
+        for ap in [&mut a, &mut b] {
+            ap.apply(&s, &d, &store);
+            ap.list.consumed();
+        }
+        let held_ids = |ap: &Applier| -> std::collections::BTreeSet<Id> {
+            ap.frozen
+                .keys()
+                .copied()
+                .filter(|id| ap.items.contains_key(id))
+                .collect()
+        };
+        let before = held_ids(&a);
+        assert!(!before.is_empty());
+        a.set_viewport(vp);
+        assert!(a.reapply(&s, &store));
+        assert_eq!(
+            held_ids(&a),
+            before,
+            "held records changed, removed={remove}"
+        );
+        assert_eq!(a.paint_digest(), b.paint_digest(), "removed={remove}");
+    }
+}

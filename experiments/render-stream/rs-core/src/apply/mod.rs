@@ -1698,6 +1698,25 @@ impl Applier {
         &self.viewport
     }
 
+    /// Replace root presentation geometry without discarding retained scene or resource state.
+    /// The next apply (or reapply) walks again and the executor receives a full frame. Prepared
+    /// transactions keep ownership of their provisions and apply; non-root surfaces keep their
+    /// own viewport sizes and retained targets.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.cover_unswap();
+        self.viewport = viewport;
+        self.list.target.width = viewport.width;
+        self.list.target.height = viewport.height;
+        self.list.target.format = viewport.format;
+        self.list.target.clear = viewport.clear;
+        self.force_walk = true;
+        // Vertex-stage canvas matrices are global-coordinate binding inputs too.
+        self.binding_inputs.fill(None);
+        // Cover/group/tile memos and executor damage all consume this full invalidation.
+        self.list.dirty.all = true;
+        self.list.dirty.draws = true;
+    }
+
     /// The last walk's paint order (diagnostics and the `ordering-model` test): each attached
     /// item with its final transform and composed modulate, in draw order.
     pub fn paint_order(&self) -> Vec<(Id, Xform, [f32; 4])> {

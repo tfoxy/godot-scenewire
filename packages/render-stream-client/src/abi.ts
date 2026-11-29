@@ -53,6 +53,9 @@ export interface GswRs {
   set_motion?(on: boolean): void;
   set_damage_redraw?(on: boolean): void;
   set_cover_tiles?(on: boolean): void;
+  /** Local root resolution; absent on older cores. Throws for a scale outside (0, 1]. */
+  set_backing_scale?(scale: number): void;
+  backing_info?(): string;
   /** The motion facts block (`MOTION_FIELDS`) of the last accepted transaction. */
   motion_ptr?(): number;
   /** The motion facts block's size in bytes. Optional: a core without it has only the first four

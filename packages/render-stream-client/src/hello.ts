@@ -93,6 +93,7 @@ export function coreStartOptions(
   damageRedraw = false,
   clientTweens = false,
   coverTiles = true,
+  backingScale = 1,
 ): string {
   return JSON.stringify({
     digest: "none",
@@ -108,6 +109,7 @@ export function coreStartOptions(
     ...(damageRedraw ? { damage_redraw: true } : {}),
     ...(clientTweens ? { client_tweens: true } : {}),
     ...(coverTiles ? {} : { coverTiles: false }),
+    ...(backingScale === 1 ? {} : { backing: String(backingScale) }),
   });
 }
 

@@ -3,8 +3,9 @@
 // window's px, which is what the game's input takes). Pure functions over a box description, so
 // they are testable without a DOM; `client.ts` reads the canvas on demand, never per frame.
 //
-// The backing store is the presentation 1:1, and the product sizes
-// the canvas's CSS box. A box of another aspect shows the picture by the canvas's `object-fit`
+// The backing store may be reduced independently of the presentation. The browser fits the
+// backing-sized picture into the CSS box; normalized points map to presentation pixels.
+// A box of another aspect shows the picture by the canvas's `object-fit`
 // (`fill` stretches, `contain` letterboxes, `cover` crops, `none`, `scale-down`) at its
 // `object-position`; the bars (or the crop) map to null.
 
@@ -21,7 +22,7 @@ export interface PictureLayout {
   readonly box: Rect;
   readonly fit: ObjectFit;
   readonly position: readonly [PositionAxis, PositionAxis];
-  /** The backing store, in canvas px (the picture's natural size). */
+  /** The backing store, in canvas px: the browser picture's natural size. */
   readonly backing: readonly [number, number];
   /** The session's presentation size: the host window's px. */
   readonly presentation: readonly [number, number];

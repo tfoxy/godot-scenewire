@@ -1182,3 +1182,41 @@ fn regression_surface_tween_respects_once_and_disabled() {
         assert_eq!(set.applier(5).unwrap().paint_digest(), held);
     }
 }
+
+#[test]
+fn viewport_resize_keeps_sampled_surface_and_its_size() {
+    let s = scene();
+    let store = PayloadStore::default();
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &store);
+    let held = a
+        .surfaces
+        .as_ref()
+        .unwrap()
+        .applier(5)
+        .unwrap()
+        .paint_digest();
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    let mut vp = *a.viewport();
+    vp.width /= 2;
+    vp.height /= 2;
+    vp.global_xform = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+    a.set_viewport(vp);
+    assert!(a.list.dirty.all);
+    assert!(a.reapply(&s, &store));
+    let surfaces = a.surfaces.as_ref().unwrap();
+    assert_eq!(surfaces.stats.reached, 1);
+    // The unchanged non-root target can be reused without another surface pass.
+    assert_eq!(
+        surfaces.passes().count() as u32 + surfaces.stats.unchanged,
+        1
+    );
+    assert!(surfaces.freed().is_empty());
+    assert!(a.list.draws.iter().any(|d| d.texture == 100));
+    let pass = surfaces.applier(5).unwrap();
+    assert_eq!((pass.viewport().width, pass.viewport().height), (32, 16));
+    assert_eq!(pass.paint_digest(), held);
+    assert_eq!(a.list.target.width, 32);
+    assert_eq!(a.surface_aliases.get(&100), Some(&5));
+}

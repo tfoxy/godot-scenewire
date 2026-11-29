@@ -173,6 +173,26 @@ and protocol rebuilds; it changes only work skipped under later opaque draws, so
 stay the same. Runtime changes wake the client and settle before the next draw.
 The setter is optional on `RenderStreamClient` for existing test doubles.
 
+## Canvas backing scale
+
+`backingScale` defaults to `1`. Choose any finite value in `(0, 1]` at creation, or
+call `client.setBackingScale(0.5)` at runtime. The backing width and height are the
+presentation dimensions multiplied by the scale, floored and clamped to at least one pixel;
+they are independent of CSS size and device pixel ratio. Pointer picking and query rectangles
+continue to use presentation pixels. The browser fits the actual backing-sized picture into the
+canvas CSS box. With `object-fit: none` or `scale-down`, a lower scale can therefore display a
+smaller picture; pointer mapping and overlay rectangles follow that displayed picture.
+
+Reducing the scale softens text and UI. Fill-proportional GPU time scales with the square of
+the scale (`s²`); other work does not necessarily scale with it. A runtime change causes one
+full redraw. It preserves retained scene and resource state, including viewport surfaces and
+frozen subtrees. The setting survives reconnects and protocol rebuilds.
+
+`client.getBackingScale()` returns `{ scale, backingWidth, backingHeight, presentationWidth, presentationHeight }`,
+or `null` before the core exists. Dimensions are zero until a session is adopted. Both methods
+are optional on `RenderStreamClient` for existing test doubles. The hello's backing dimensions
+are the canvas size at connect time; later scale changes do not update that hello.
+
 ## Static shaders
 
 `staticShaders: true` pins every material shader's `TIME` to the first carried shader time applied

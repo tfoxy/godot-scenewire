@@ -1039,3 +1039,74 @@ fn block_map_fetch_only_for_enabled_selected_blocks_and_rgba_keeps_own_table() {
     p.prepare_opacity_maps(&s);
     assert!(p.textures[&Hash([9; 32])].opacity.is_none());
 }
+
+#[test]
+fn viewport_resize_matches_fresh_replay() {
+    let store = PayloadStore::default();
+    for (deferred, pending) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut s = state_with(vec![
+            item(
+                1,
+                ON_ROOT,
+                rect_cmds([0.0, 0.0, 64.0, 32.0], [1.0, 0.0, 0.0, 0.5]),
+            ),
+            item(
+                2,
+                ON_ROOT,
+                rect_cmds([4.0, 2.0, 32.0, 24.0], [0.0, 1.0, 0.0, 1.0]),
+            ),
+            item(
+                3,
+                ON_ROOT,
+                rect_cmds([50.0, 8.0, 20.0, 8.0], [0.0, 0.0, 1.0, 1.0]),
+            ),
+        ]);
+        s.items.get_mut(&2).unwrap().clip = true;
+        let mut scaled = viewport();
+        scaled.width = 31;
+        scaled.height = 15;
+        scaled.global_xform = [31.0 / 64.0, 0.0, 0.0, 15.0 / 32.0, 0.0, 0.0];
+        let mut a = Applier::new(viewport());
+        let mut b = Applier::new(scaled);
+        for ap in [&mut a, &mut b] {
+            ap.set_deferred_cover(deferred);
+            ap.set_cover_min_area(0);
+            ap.set_cover_tiles_min_hidden(1);
+        }
+        for seq in 1..=2 {
+            let d = if seq == 1 {
+                full_delta(&s)
+            } else {
+                s.items.get_mut(&2).unwrap().xform[4] = 5.0;
+                TxDelta {
+                    seq,
+                    items_upserted: vec![2],
+                    ..TxDelta::default()
+                }
+            };
+            a.apply(&s, &d, &store);
+            b.apply(&s, &d, &store);
+            a.settle_cover();
+            b.settle_cover();
+            a.list.consumed();
+            b.list.consumed();
+        }
+        let empty = TxDelta::default();
+        if pending {
+            a.prepare(&s, &empty);
+        }
+        a.set_viewport(scaled);
+        assert!(a.list.dirty.all, "resize must invalidate damage");
+        if pending {
+            assert!(!a.reapply(&s, &store), "prepared transaction owns the apply");
+            a.apply(&s, &empty, &store);
+        } else {
+            assert!(a.reapply(&s, &store));
+        }
+        a.settle_cover();
+        assert_eq!(a.list.target, b.list.target);
+        assert_eq!(a.paint_digest(), b.paint_digest(), "deferred={deferred}");
+        assert_eq!(a.list.depth_tiles, b.list.depth_tiles);
+        assert_eq!(a.list.depth_draws, b.list.depth_draws);
+    }
+}

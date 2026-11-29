@@ -201,6 +201,8 @@ export interface StreamCore {
   setDrawBatching?(mask: number): void;
   setDamageRedraw?(on: boolean): void;
   setCoverTiles?(on: boolean): void;
+  setBackingScale?(scale: number): void;
+  getBackingScale?(): RenderStreamBackingInfo | null;
   tweensActive?(): boolean;
   tweenTick?(nowMs: number, picture: boolean): boolean;
   tweenDiagnostics?(): Record<string, number>;
@@ -326,6 +328,27 @@ const hex = (bytes: Uint8Array): string => {
   return s;
 };
 
+/** The chosen root backing scale and current dimensions, in pixels. */
+export interface RenderStreamBackingInfo {
+  readonly scale: number;
+  readonly backingWidth: number;
+  readonly backingHeight: number;
+  readonly presentationWidth: number;
+  readonly presentationHeight: number;
+}
+
+export function checkBackingScale(scale: number): void {
+  if (
+    typeof scale !== "number" ||
+    !Number.isFinite(scale) ||
+    scale <= 0 ||
+    scale > 1
+  )
+    throw new TypeError(
+      "render-stream client: backingScale must be finite and in (0, 1]",
+    );
+}
+
 /** `StreamCore` over a replaceable `GswRs` instance and its module memory. */
 export class WasmStreamCore implements StreamCore, ExtensionCore {
   private instance: GswRs | null = null;
@@ -353,6 +376,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private staticShadersDirty = false;
   private damageRedraw = false;
   private coverTiles = true;
+  private backingScale = 1;
+  private backingScaleDirty = false;
   private particleUploadReady = false;
   private particleIdlePaused = false;
   private programsHeld = false;
@@ -464,6 +489,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         if (this.motionOn) next.set_motion?.(true);
         next.set_damage_redraw?.(this.damageRedraw);
         next.set_cover_tiles?.(this.coverTiles);
+        next.set_backing_scale?.(this.backingScale);
         next.set_async_programs?.(true);
         next.set_static_shaders?.(this.staticShaders);
         if (this.drawBatching !== undefined)
@@ -883,6 +909,33 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.instance?.set_static_shaders?.(on);
   }
 
+  setBackingScale(scale: number): void {
+    checkBackingScale(scale);
+    if (this.disposed || this.backingScale === scale) return;
+    this.instance?.set_backing_scale?.(scale);
+    this.backingScale = scale;
+    this.backingScaleDirty = true;
+  }
+
+  getBackingScale(): RenderStreamBackingInfo | null {
+    const json = this.instance?.backing_info?.();
+    if (!json) return null;
+    const info = JSON.parse(json) as {
+      scale: number;
+      backing_w: number;
+      backing_h: number;
+      presentation_w: number;
+      presentation_h: number;
+    };
+    return {
+      scale: info.scale,
+      backingWidth: info.backing_w,
+      backingHeight: info.backing_h,
+      presentationWidth: info.presentation_w,
+      presentationHeight: info.presentation_h,
+    };
+  }
+
   setCoverTiles(on: boolean): void {
     this.coverTiles = on;
     // draw() settles pending cover work, so this needs no reapply/dirty flag.
@@ -906,6 +959,12 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
 
   settleParticles(_seq: number): boolean {
     const g = this.instance;
+    // A resize already rebuilt and applied an idle picture in wasm. Schedule its draw even
+    // when no host transaction or particle work arrives. A pending transaction owns its apply.
+    if (g !== null && this.backingScaleDirty && !this.transactionPending) {
+      this.backingScaleDirty = false;
+      return true;
+    }
     if (g === null || g.reapply === undefined) return false;
     const uploaded =
       this.particles.settling && this.particles.settle(g, this.memory);
@@ -930,6 +989,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     if (this.g.apply() < 0) throw failWith(seq, this.g.error());
     this.staticShadersDirty = false;
     this.drawBatchingDirty = false;
+    this.backingScaleDirty = false;
   }
 
   draw(seq: number): void {
@@ -955,6 +1015,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.instance?.live_reset(keepPayloads);
     this.programsHeld = false;
     this.transactionPending = false;
+    this.backingScaleDirty = false;
     this.lastAcceptedSeq = 0;
   }
 

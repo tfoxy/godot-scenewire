@@ -463,6 +463,7 @@ describe("endpoint protocol changes", () => {
     damageRedraw?: boolean,
     drawBatching?: boolean | number,
     coverTiles?: boolean,
+    backingScale?: number,
   ) {
     vi.useFakeTimers();
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -476,10 +477,26 @@ describe("endpoint protocol changes", () => {
         viewports?: boolean;
         transparent_clear?: boolean;
         coverTiles?: boolean;
+        backing?: string;
       };
       readonly free = vi.fn();
       readonly set_window = vi.fn();
       readonly set_cover_tiles = vi.fn();
+      private backingScale = 1;
+      readonly set_backing_scale = vi.fn((scale: number) => {
+        this.backingScale = scale;
+        this.canvas.width = Math.max(1, Math.floor(300 * scale));
+        this.canvas.height = Math.max(1, Math.floor(150 * scale));
+      });
+      backing_info() {
+        return JSON.stringify({
+          scale: this.backingScale,
+          backing_w: this.canvas.width,
+          backing_h: this.canvas.height,
+          presentation_w: 300,
+          presentation_h: 150,
+        });
+      }
       set_static_shaders: ((on: boolean) => void) | undefined = vi.fn();
       set_draw_batching: ((mask: number) => void) | undefined = vi.fn();
       readonly reapply = vi.fn(() => 1);
@@ -566,6 +583,7 @@ describe("endpoint protocol changes", () => {
       ...(damageRedraw !== undefined ? { damageRedraw } : {}),
       ...(drawBatching !== undefined ? { drawBatching } : {}),
       ...(coverTiles !== undefined ? { coverTiles } : {}),
+      ...(backingScale !== undefined ? { backingScale } : {}),
       ...(viewports !== undefined ? { viewports } : {}),
       ...(transparentClear !== undefined ? { transparentClear } : {}),
       onStatus: (st) => statuses.push(st),
@@ -915,6 +933,81 @@ describe("endpoint protocol changes", () => {
     expect(settle.call(c, 1)).toBe(false);
     h.c.dispose();
     set.mockRestore();
+  });
+
+  it("backing scale validates, dedupes, wakes and survives creation and rebuilds", async () => {
+    const make = (scale?: number) =>
+      mount(
+        13,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        scale,
+      );
+    for (const initial of [undefined, 1, 0.5]) {
+      const h = make(initial);
+      expect(h.c.getBackingScale?.()).toBeNull();
+      h.c.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      const g = h.instances[0];
+      expect(g.options.backing).toBe(initial === 0.5 ? "0.5" : undefined);
+      expect(h.c.getBackingScale?.()).toMatchObject({ scale: initial ?? 1 });
+      const loop = (h.c as unknown as { loop: { wake(): void } }).loop;
+      const wake = vi.spyOn(loop, "wake");
+      const before = g.set_backing_scale.mock.calls.length;
+      h.c.setBackingScale?.(0.25);
+      expect(g.set_backing_scale).toHaveBeenCalledTimes(before + 1);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(h.c.getBackingScale?.()).toEqual({
+        scale: 0.25,
+        backingWidth: 75,
+        backingHeight: 37,
+        presentationWidth: 300,
+        presentationHeight: 150,
+      });
+      h.c.setBackingScale?.(0.25);
+      expect(g.set_backing_scale).toHaveBeenCalledTimes(before + 1);
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(h.c.toGame(240, 120)).toEqual({
+        item: 7,
+        point: { x: 240, y: 120 },
+        drawn: { x: 240, y: 120 },
+      });
+      expect(g.to_game).toHaveBeenLastCalledWith(240, 120);
+      for (const invalid of [0, -0.1, 1.1, NaN, Infinity, "0.5", null]) {
+        expect(() => h.c.setBackingScale?.(invalid as number)).toThrow(
+          TypeError,
+        );
+      }
+      h.c.setEndpoint({ ...endpoint, protocol: 14 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.instances.at(-1)?.options.backing).toBe("0.25");
+      expect(h.instances.at(-1)?.set_backing_scale).toHaveBeenLastCalledWith(
+        0.25,
+      );
+      h.c.dispose();
+      expect(h.c.getBackingScale?.()).toBeNull();
+      const calls = h.instances.at(-1)?.set_backing_scale.mock.calls.length;
+      h.c.setBackingScale?.(1);
+      expect(h.instances.at(-1)?.set_backing_scale).toHaveBeenCalledTimes(
+        calls ?? 0,
+      );
+    }
+    const h = make();
+    h.c.setBackingScale?.(0.5);
+    h.c.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.instances[0].options.backing).toBe("0.5");
+    h.c.dispose();
+    for (const invalid of [0, -1, 1.1, NaN, Infinity, "0.5", null]) {
+      expect(() => make(invalid as number)).toThrow(/backingScale/);
+    }
   });
 
   it("coverTiles validates, dedupes, wakes and persists before creation and rebuilds", async () => {

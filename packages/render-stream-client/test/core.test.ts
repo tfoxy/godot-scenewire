@@ -36,6 +36,15 @@ function harness(
     readonly set_async_programs = vi.fn();
     readonly set_damage_redraw = vi.fn();
     set_cover_tiles: ((on: boolean) => void) | undefined = vi.fn();
+    readonly set_backing_scale = vi.fn();
+    backing_info = () =>
+      JSON.stringify({
+        scale: 0.5,
+        backing_w: 150,
+        backing_h: 75,
+        presentation_w: 300,
+        presentation_h: 150,
+      });
     /** What `poll_programs` answers next (J1). */
     settled = 0;
     readonly poll_programs = vi.fn(() => this.settled);
@@ -520,6 +529,60 @@ describe("WasmStreamCore program links (J1)", () => {
     // No emitter is settling: no reapply (the fake core has none either way).
     expect(core.settleParticles(1)).toBe(false);
     expect(libRs).toContain("pub fn reapply(");
+  });
+});
+
+describe("WasmStreamCore backing scale", () => {
+  it("forwards settings and presentation-space picks/queries without scaling in TS", () => {
+    const { core, instances } = harness();
+    core.setBackingScale(0.5);
+    expect(instances[0].set_backing_scale).toHaveBeenLastCalledWith(0.5);
+    expect(core.getBackingScale()).toEqual({
+      scale: 0.5,
+      backingWidth: 150,
+      backingHeight: 75,
+      presentationWidth: 300,
+      presentationHeight: 150,
+    });
+    const hit = vi.fn(() => 7);
+    const game = vi.fn((x: number, y: number) => [7, x, y]);
+    const rect = vi.fn(() => [120, 60, 40, 20]);
+    Object.assign(instances[0], {
+      hit_test: hit,
+      to_game: game,
+      query_control_rect: rect,
+    });
+    expect(core.hitTest(240, 120)).toBe(7);
+    expect(hit).toHaveBeenLastCalledWith(240, 120);
+    expect(Array.from(core.toGame(240, 120))).toEqual([7, 240, 120]);
+    expect(game).toHaveBeenLastCalledWith(240, 120);
+    expect(Array.from(core.queryControlRect(7))).toEqual([120, 60, 40, 20]);
+    const calls = instances[0].set_backing_scale.mock.calls.length;
+    core.setBackingScale(0.5);
+    expect(instances[0].set_backing_scale).toHaveBeenCalledTimes(calls);
+    expect(core.settleParticles(1)).toBe(true);
+    expect(core.settleParticles(1)).toBe(false);
+    core.beginConnection(14);
+    expect(instances[1].set_backing_scale).toHaveBeenLastCalledWith(0.5);
+    for (const invalid of [0, -1, 2, NaN, Infinity]) {
+      expect(() => core.setBackingScale(invalid)).toThrow(TypeError);
+    }
+    core.dispose();
+    expect(core.getBackingScale()).toBeNull();
+  });
+
+  it("leaves a pending transaction to consume the resize in its own apply", () => {
+    const { core, instances } = harness();
+    core.receive(bytes, true);
+    Object.assign(instances[0], {
+      apply: vi.fn(() => 0),
+      reapply: vi.fn(() => 1),
+    });
+    core.setBackingScale(0.5);
+    expect(core.settleParticles(1)).toBe(false);
+    core.apply(1);
+    expect(core.settleParticles(1)).toBe(false);
+    core.dispose();
   });
 });
 

@@ -21,7 +21,7 @@ ITEM_ROW_STRIDE queryEpoch queryItemRows queryVisibleMany
   .split(/\s+/);
 
 const TYPE_EXPORTS = `
-RenderStreamClient RenderStreamClientOptions RenderStreamExtension RenderStreamEndpoint
+RenderStreamClient RenderStreamClientOptions RenderStreamBackingInfo RenderStreamExtension RenderStreamEndpoint
 RenderStreamProtocol ClientHelloFacts CoreBuild RenderStreamCore RenderStreamFailureReason
 RenderStreamStats RenderStreamStatus RenderStreamTransport RenderStreamTransportEvents
 RenderStreamTransportFactory RenderStreamCarrier ApplyOn CreditStage Affine2D ExtensionFrame ExtensionSession ItemMeta
@@ -42,6 +42,28 @@ describe("@godot-scene-web/render-stream-client export surface", () => {
     const parsed = parseBarrelExports(indexSource);
     expect(parsed.values.sort()).toEqual([...VALUE_EXPORTS].sort());
     expect(parsed.types.sort()).toEqual([...TYPE_EXPORTS].sort());
+  });
+});
+
+describe("backing scale public types", () => {
+  it("types the option and getter while keeping methods optional for test doubles", () => {
+    const options: Pick<client.RenderStreamClientOptions, "backingScale"> = {
+      backingScale: 0.5,
+    };
+    const fake: Pick<
+      client.RenderStreamClient,
+      "setBackingScale" | "getBackingScale"
+    > = {};
+    const info: client.RenderStreamBackingInfo = {
+      scale: 0.5,
+      backingWidth: 150,
+      backingHeight: 75,
+      presentationWidth: 300,
+      presentationHeight: 150,
+    };
+    expect(options.backingScale).toBe(info.scale);
+    expect(fake.setBackingScale).toBeUndefined();
+    expect(fake.getBackingScale).toBeUndefined();
   });
 });
 

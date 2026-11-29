@@ -2,7 +2,12 @@
 // instance, released by `dispose()`.
 
 import type { GswRs } from "./abi";
-import { StreamFailure, WasmStreamCore } from "./core";
+import {
+  checkBackingScale,
+  type RenderStreamBackingInfo,
+  StreamFailure,
+  WasmStreamCore,
+} from "./core";
 import {
   type RenderStreamEndpoint,
   type RenderStreamProtocol,
@@ -200,6 +205,8 @@ export interface RenderStreamClientOptions {
   damageRedraw?: boolean;
   /** Use the cover walk's depth tiles. Defaults to true; switch per scene with `setCoverTiles`. */
   coverTiles?: boolean;
+  /** Fraction of presentation pixels used for the canvas backing, in (0, 1]. Defaults to 1. */
+  backingScale?: number;
   /** How much motion per transaction still counts as ambient under `frameCap` (each field
    * optional, defaults: scene content `IDLE_MOTION_MAX_PX` 1 px and `IDLE_COLOR_STEP_MAX` 8/255,
    * animation content `IDLE_ANIMATION_MAX_PX` 128 px and `IDLE_ANIMATION_COLOR_STEP_MAX`
@@ -281,6 +288,9 @@ export interface RenderStreamClient {
   setDamageRedraw?(on: boolean): void;
   /** Switch depth tiles per scene without changing pixels. */
   setCoverTiles?(on: boolean): void;
+  /** Change the canvas backing scale in (0, 1]; a rare settings change costing one full redraw. */
+  setBackingScale?(scale: number): void;
+  getBackingScale?(): RenderStreamBackingInfo | null;
 }
 
 /** The events that count as input for the frame cap, listened to on the canvas's document. */
@@ -406,6 +416,8 @@ export function createRenderStreamClient(
     throw new TypeError(
       "render-stream client: staticParticles must be a boolean",
     );
+  if (options.backingScale !== undefined)
+    checkBackingScale(options.backingScale);
   if (typeof (options.coverTiles ?? true) !== "boolean")
     throw new TypeError("render-stream client: coverTiles must be a boolean");
   checkFrameCap(options.frameCap ?? "off");
@@ -461,6 +473,7 @@ class Client implements RenderStreamClient {
   private staticShaders: boolean;
   private damageRedraw: boolean;
   private coverTiles: boolean;
+  private backingScale: number;
   /** Its bounds (the loop's, once there is one). */
   private frameCapBounds: RenderStreamFrameCapBounds | undefined;
   /** The document the wake listeners are on (null: none, the cap is off). */
@@ -506,6 +519,7 @@ class Client implements RenderStreamClient {
     this.staticShaders = o.staticShaders ?? false;
     this.damageRedraw = o.damageRedraw ?? false;
     this.coverTiles = o.coverTiles ?? true;
+    this.backingScale = o.backingScale ?? 1;
     this.frameCapBounds = o.frameCapBounds;
     this.listenInput();
     this.listenVisibility();
@@ -553,6 +567,18 @@ class Client implements RenderStreamClient {
     this.staticShaders = on;
     this.core?.setStaticShaders(on);
     this.loop?.wake();
+  }
+
+  setBackingScale(scale: number): void {
+    checkBackingScale(scale);
+    if (this.disposed || this.backingScale === scale) return;
+    this.core?.setBackingScale(scale);
+    this.backingScale = scale;
+    this.loop?.wake();
+  }
+
+  getBackingScale(): RenderStreamBackingInfo | null {
+    return this.disposed ? null : (this.core?.getBackingScale() ?? null);
   }
 
   setCoverTiles(on: boolean): void {
@@ -787,6 +813,7 @@ class Client implements RenderStreamClient {
             this.damageRedraw,
             this.o.clientTweens,
             this.coverTiles,
+            this.backingScale,
           ),
         );
       } catch (e) {
@@ -820,6 +847,7 @@ class Client implements RenderStreamClient {
       this.core.setDrawBatching(this.drawBatching);
     this.core.setDamageRedraw(this.damageRedraw);
     this.core.setCoverTiles(this.coverTiles);
+    this.core.setBackingScale(this.backingScale);
     this.ext?.bind(this.core);
     // This can precede the session's executor: create its context with the same attributes.
     const gl = canvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
