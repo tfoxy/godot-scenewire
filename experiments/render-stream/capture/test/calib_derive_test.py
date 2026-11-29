@@ -16,6 +16,13 @@ DRIVER = sys.argv.pop(1)
 
 
 class DeriveFileTest(unittest.TestCase):
+    def test_discardable_relocations(self):
+        with tempfile.TemporaryDirectory(prefix="calib-derive-discardable-") as temp:
+            binary = Path(temp) / "pe-null"
+            synth.build(binary, "pe-null")
+            result = subprocess.run([DRIVER, "--pe-discardable", str(binary)], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout.decode() + result.stderr.decode())
+
     def test_wanted_slot_names(self):
         with tempfile.TemporaryDirectory(prefix="calib-derive-names-") as temp:
             root = Path(temp)

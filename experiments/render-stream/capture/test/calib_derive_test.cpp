@@ -200,6 +200,24 @@ void parity(const char *abi) {
 }  // namespace
 
 int main(int argc, char **argv) {
+  if (argc == 3 && std::string(argv[1]) == "--pe-discardable") {
+    grc::CalibFileReader reader;
+    std::string error;
+    expect(reader.open(argv[2], &error), "open PE with discardable relocations: " + error);
+    constexpr uint64_t base = 0x140000000;
+    expect(reader.readonly_ranges() == std::vector<std::pair<uint64_t, uint64_t>>{
+               {base + 0x4000, base + 0x5000}},
+           "discardable PE relocation section excluded from scan ranges");
+    const auto pointer = reader.read_u64(base + 0x4108);
+    expect(pointer.kind == grc::CalibWord::value && pointer.bits == base + 0x4001 &&
+           reader.is_pointer_word(base + 0x4108, pointer.bits) &&
+           !reader.is_pointer_word(base + 0x4008, pointer.bits),
+           "DIR64 entries in discardable section still classify relocated pointers");
+    expect(reader.read_u64(base + 0x6000).kind == grc::CalibWord::value,
+           "discardable PE relocation section remains readable");
+    std::printf("calib_derive discardable: %d passed, %d failed\n", passed, failed);
+    return failed ? 1 : 0;
+  }
   if ((argc == 7 || argc == 8) && std::string(argv[1]) == "--file") {
     std::string record, error;
     if (!file_record(argv[2], argv[3], argv[4], argv[5], &record, &error, argc == 8 ? std::strtoul(argv[7], nullptr, 0) : 0)) {

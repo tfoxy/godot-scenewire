@@ -98,6 +98,42 @@ void mapped_pe() {
   check(c.abstract_vtable_vaddr == preferred + 0x1200 && c.concrete_vtable_vaddr == preferred + 0x1280 &&
         c.placeholder_kind == "code" && c.pure_placeholder == preferred + 0x2010,
         "ASLR removed from PE vtables and code placeholder");
+  // Turn the data section into discardable read-only debug data with a decoy
+  // primary abstract table. Direct reads remain valid, but scans must ignore it.
+  word(0x3000, 0); word(0x3008, base + 0x1100);
+  put(image, sections + 80 + 36, 0x42000040, 4);
+#if defined(_WIN32)
+  check(VirtualProtect(image + 0x3000, 0x1000, PAGE_READONLY, &old), "protect discardable PE section");
+#endif
+  CalibLiveReader decoy(fp, image, 0x1000);
+  check(decoy.error().empty() && decoy.readonly_ranges() == reader.readonly_ranges(),
+        "discardable PE section excluded from scan ranges");
+  check(decoy.readable_range_count() == reader.readable_range_count() &&
+        decoy.read_u64(base + 0x3000).kind == CalibWord::value &&
+        decoy.read_u64(base + 0x3000).bits == 0 &&
+        decoy.read_u64(base + 0x3008).bits == base + 0x1100,
+        "discardable PE decoy words remain readable");
+  Calibration decoy_calib; decoy_calib.platform = fp.platform;
+  checks.clear(); error.clear();
+  check(derive_calibration(decoy, base + 0x1290, table(), &decoy_calib, &checks, &error),
+        "derive ignores discardable PE decoy");
+  if (!error.empty()) std::fprintf(stderr, "decoy derive detail: %s\n", error.c_str());
+  check(checks.size() >= 2 && checks[1].ok && checks[1].detail == "primary abstract vtables: 1",
+        "discardable PE decoy leaves unique abstract table");
+  check(serialize_derived_calibration(decoy_calib, table()) == serialize_derived_calibration(c, table()),
+        "discardable PE decoy preserves serialized calibration bytes");
+  put(image, sections + 80 + 36, 0x62000040, 4);
+#if defined(_WIN32)
+  check(VirtualProtect(image + 0x3000, 0x1000, PAGE_EXECUTE_READ, &old), "protect executable discardable PE section");
+#endif
+  CalibLiveReader discardable_exec(fp, image, 0x1000);
+  check(discardable_exec.is_exec(base + 0x3000) &&
+        discardable_exec.readonly_ranges() == reader.readonly_ranges(),
+        "discardable executable PE section retains executable classification without scanning");
+  put(image, sections + 80 + 36, flags[2], 4);
+#if defined(_WIN32)
+  check(VirtualProtect(image + 0x3000, 0x1000, PAGE_READWRITE, &old), "restore PE data protection");
+#endif
   // The loader may rewrite OptionalHeader.ImageBase to the actual mapping address.
   put(image, opt + 24, base, 8);
   CalibLiveReader relocated(fp, image, 0x1000);

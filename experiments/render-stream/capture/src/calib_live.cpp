@@ -138,7 +138,8 @@ CalibLiveReader::CalibLiveReader(const ProcessFingerprint &fp, const uint8_t *ba
 #endif
       if (readable) {
         readable_.emplace_back(cursor, next);
-        if (!writable) readonly_.emplace_back(cursor, next);
+        // Discardable debug/relocation data remains readable, but is not a vtable scan domain.
+        if (!writable && !(s.characteristics & 0x02000000)) readonly_.emplace_back(cursor, next);
         if (executable) executable_.emplace_back(cursor, next);
       }
       cursor = next;

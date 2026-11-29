@@ -371,7 +371,8 @@ bool CalibFileReader::open(const std::string &path, std::string *error, uint32_t
       if (h.image_base > UINT64_MAX - s.va || !range(s.raw_off, s.raw_size, n) ||
           !add(h.image_base + s.va, s.raw_off, std::min(s.vsize, s.raw_size),
                s.characteristics & 0x20000000u,
-               !(s.characteristics & (0x80000000u | 0x20000000u))))
+               // Keep discardable sections readable for relocation parsing, outside vtable scans.
+               !(s.characteristics & (0x80000000u | 0x20000000u | 0x02000000u))))
         return fail(error, "invalid PE section range");
     const uint64_t opt = le(d + 0x3c, 4) + 24;
     if (!range(opt, 160, n)) return fail(error, "truncated PE directories");
