@@ -135,43 +135,32 @@ export async function createSession(
   }
 }
 
-export async function runPage(
+// Keep related pages in one automation session: deleting the last window can deliver a
+// delayed disconnect after a subsequent desktop session has already been created.
+export async function withSafariSession(
   base,
-  url,
   udid,
+  callback,
   {
-    timeoutMs = 600000,
-    pollMs = 250,
     commands = /** @type {Record<string, unknown>[]} */ ([]),
     sessionRetryMs = 5000,
   } = {},
 ) {
   const session = await createSession(base, udid, { commands, sessionRetryMs });
-  const send = (method, path, body) =>
-    request(base, method, path, body, { commands });
   const path = `/session/${session.sessionId}`;
+  const send = (method, target, body) =>
+    request(base, method, target, body, { commands });
   let failure;
-  let finalResult;
+  let result;
   try {
     await send("POST", `${path}/timeouts`, {
       implicit: 0,
       pageLoad: 30000,
       script: 30000,
     });
-    await send("POST", `${path}/url`, { url });
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const result = await send("POST", `${path}/execute/sync`, {
-        script: "return window.__rtcResult || null",
-        args: [],
-      });
-      if (result) {
-        finalResult = { ...result, capabilities: session.capabilities };
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
-    }
-    if (!finalResult) throw Error("Safari page result timeout");
+    result = await callback((url, options = {}) =>
+      runSessionPage(base, session, url, { commands, ...options }),
+    );
   } catch (error) {
     failure = error;
   }
@@ -181,5 +170,37 @@ export async function runPage(
     failure ??= error;
   }
   if (failure) throw failure;
-  return finalResult;
+  return result;
+}
+
+async function runSessionPage(
+  base,
+  session,
+  url,
+  {
+    timeoutMs = 600000,
+    pollMs = 250,
+    commands = /** @type {Record<string, unknown>[]} */ ([]),
+  } = {},
+) {
+  const path = `/session/${session.sessionId}`;
+  const send = (method, target, body) =>
+    request(base, method, target, body, { commands });
+  await send("POST", `${path}/url`, { url });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await send("POST", `${path}/execute/sync`, {
+      // With pageLoadStrategy=none, the previous page may still be current after /url.
+      script:
+        "return location.href === arguments[0] ? window.__rtcResult || null : null",
+      args: [url],
+    });
+    if (result) return { ...result, capabilities: session.capabilities };
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  throw Error("Safari page result timeout");
+}
+
+export async function runPage(base, url, udid, options = {}) {
+  return withSafariSession(base, udid, (page) => page(url, options), options);
 }

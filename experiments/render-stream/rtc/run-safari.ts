@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { buildPage } from "./build-page.mjs";
 import { startProbe } from "./probe.mjs";
-import { errorDetails, runPage, selectSimulator } from "./safari.mjs";
+import { errorDetails, selectSimulator, withSafariSession } from "./safari.mjs";
 import {
   collectSafariDiagnostics,
   withSafariDriver,
@@ -77,32 +77,53 @@ try {
         let legFailed = false;
         const legDevice = leg === "iphone-safari" ? device : undefined;
         try {
+          if (leg === "iphone-safari" && simulatorError) throw simulatorError;
+          commands[`${leg}-session`] = [];
+          await withSafariSession(
+            base,
+            legDevice,
+            async (runPage) => {
+              for (const negative of [false, true]) {
+                const label = `${leg}${negative ? "-negative" : ""}`;
+                try {
+                  const url = new URL(pageUrl);
+                  url.searchParams.set(
+                    "h",
+                    `${discovery.ip}:${discovery.port}`,
+                  );
+                  url.searchParams.set("f", discovery.fp);
+                  if (legDevice) url.searchParams.set("seq", "200");
+                  if (negative) url.searchParams.set("neg", "1");
+                  commands[label] ??= [];
+                  const result = await runPage(url.href, {
+                    commands: commands[label],
+                  });
+                  results[label] = {
+                    ...result,
+                    ...(legDevice ? { selection } : {}),
+                  };
+                  legFailed ||= result.ok !== true;
+                  ok &&= result.ok === true;
+                } catch (error) {
+                  results[label] = { ok: false, ...errorDetails(error) };
+                  legFailed = true;
+                  ok = false;
+                }
+              }
+            },
+            { commands: commands[`${leg}-session`] },
+          );
+        } catch (error) {
+          // Session setup/cleanup failures affect both pages, including a completed page.
           for (const negative of [false, true]) {
             const label = `${leg}${negative ? "-negative" : ""}`;
-            try {
-              if (leg === "iphone-safari" && simulatorError)
-                throw simulatorError;
-              const url = new URL(pageUrl);
-              url.searchParams.set("h", `${discovery.ip}:${discovery.port}`);
-              url.searchParams.set("f", discovery.fp);
-              if (legDevice) url.searchParams.set("seq", "200");
-              if (negative) url.searchParams.set("neg", "1");
-              commands[label] ??= [];
-              const result = await runPage(base, url.href, legDevice, {
-                commands: commands[label],
-              });
-              results[label] = {
-                ...result,
-                ...(legDevice ? { selection } : {}),
-              };
-              legFailed ||= result.ok !== true;
-              ok &&= result.ok === true;
-            } catch (error) {
-              results[label] = { ok: false, ...errorDetails(error) };
-              legFailed = true;
-              ok = false;
-            }
+            const recorded = results[label];
+            results[label] = recorded
+              ? { ...recorded, ok: false, sessionError: errorDetails(error) }
+              : { ok: false, ...errorDetails(error) };
           }
+          legFailed = true;
+          ok = false;
         } finally {
           if (legFailed) {
             try {

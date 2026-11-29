@@ -14,7 +14,7 @@
 //     to the source, result.json is dropped and legs.json names only the view's groups.
 //  4. dropMemoryCacheOccupancy (W11e): a /11 applied.json loses only its memory-cache occupancy.
 //  5. WRP's wait probe (waitProbeChecks, midStreamFetchWait, waitProbeIds): honest probes pass;
-//     a shot that moves under the longer wait, a delay that did not lengthen the wait, a
+//     a shot that moves under the injected delay, missing delayed-fetch evidence, a
 //     draw-during-wait sabotage that changes no shot, and a missing applied.json fail; a run the
 //     smoke tier skipped is skipped-by-tier, and no probed leg makes no rows.
 
@@ -582,10 +582,18 @@ try {
   const root = makeSelfTestTempDir(join(tmpdir(), "self-test-gate7b-wrp-"));
   // A leg dir: applied.json (status, transactions with process frames, seq 4 fetching after a
   // `wait`-frame gap) and two 2x2 shots of colour `c`.
+  type FetchEvidence = {
+    delay_us?: number;
+    seq?: number;
+    verified?: boolean;
+    missing?: boolean;
+    fetched?: number;
+  };
   const leg = async (
     dir: string,
     wait: number,
     c: [number, number, number],
+    evidence: FetchEvidence = {},
     status = "ok",
   ) => {
     mkdirSync(join(dir, "shots"), { recursive: true });
@@ -593,12 +601,40 @@ try {
       { seq: 1, process_frame: 7, resources: { fetched: 14 } },
       { seq: 2, process_frame: 8, resources: { fetched: 0 } },
       { seq: 3, process_frame: 9, resources: { fetched: 0 } },
-      { seq: 4, process_frame: 9 + wait, resources: { fetched: 1 } },
+      {
+        seq: 4,
+        process_frame: 9 + wait,
+        resources: { fetched: evidence.fetched ?? 1 },
+      },
       { seq: 5, process_frame: 10 + wait, resources: { fetched: 0 } },
     ];
     writeFileSync(
       join(dir, "applied.json"),
-      JSON.stringify({ status, transactions: txs }),
+      JSON.stringify({
+        status,
+        transactions: txs,
+        fetches: evidence.missing
+          ? []
+          : [
+              {
+                stream: 0,
+                seq: evidence.seq ?? 4,
+                hash: "0123456789abcdef",
+                source: "directory",
+                status: null,
+                bytes: 128,
+                start_us: 100000,
+                end_us: 100100,
+                verified: evidence.verified ?? true,
+                kind: "shader",
+                ...(Object.hasOwn(evidence, "delay_us")
+                  ? evidence.delay_us === undefined
+                    ? {}
+                    : { delay_us: evidence.delay_us }
+                  : { delay_us: 50000 }),
+              },
+            ],
+      }),
     );
     for (const f of ["seq-15.png", "seq-16.png"]) {
       const px = new Uint8Array(16);
@@ -617,6 +653,7 @@ try {
     web: [number, [number, number, number]],
     wait: [number, [number, number, number]] | "skip" | "missing",
     sab: [number, [number, number, number]],
+    evidence: FetchEvidence = {},
   ) => {
     const base = join(root, `case-${n++}`);
     const l = {
@@ -636,8 +673,8 @@ try {
         join(l.waitDir, "skipped-by-tier.txt"),
         "skipped-by-tier\n",
       );
-    } else if (wait !== "missing") await leg(l.waitDir, ...wait);
-    await leg(l.sabotageDir, ...sab);
+    } else if (wait !== "missing") await leg(l.waitDir, ...wait, evidence);
+    await leg(l.sabotageDir, ...sab, evidence);
     const rows = await waitProbeChecks([l]);
     const by = (id: string) => rows.find((r) => r.id === id);
     return {
@@ -659,14 +696,38 @@ try {
       moved.caught?.passed === true,
     JSON.stringify(moved),
   );
-  const vacuous = await run([2, red], [2, red], [2, blue]);
+  const equal = await run([2, red], [2, red], [2, blue]);
   expect(
-    "waitProbeChecks: a delay that does not lengthen the wait fails both rows (the probe proved nothing)",
-    vacuous.invisible?.passed === false &&
-      /did not lengthen the wait/.test(vacuous.invisible.detail) &&
-      vacuous.caught?.passed === false,
-    JSON.stringify(vacuous),
+    "waitProbeChecks: equal frame counts pass when a completed delayed fetch and sabotage prove the wait",
+    equal.invisible?.passed === true && equal.caught?.passed === true,
+    JSON.stringify(equal),
   );
+  const loadedBaseline = await run([10, red], [6, red], [6, blue]);
+  expect(
+    "waitProbeChecks: a baseline stalled by scheduling can take more frames than the delayed probes",
+    loadedBaseline.invisible?.passed === true &&
+      loadedBaseline.caught?.passed === true,
+    JSON.stringify(loadedBaseline),
+  );
+  for (const evidence of [
+    { delay_us: undefined },
+    { delay_us: 0 },
+    { seq: 1 },
+    { verified: false },
+    { missing: true },
+    { fetched: 2 },
+  ]) {
+    const vacuous = await run([2, red], [4, red], [4, blue], evidence);
+    expect(
+      `waitProbeChecks: unproven delayed fetch fails both rows (${JSON.stringify(evidence)})`,
+      vacuous.invisible?.passed === false &&
+        /no complete verified mid-stream directory fetch evidence after the configured delay phase/.test(
+          vacuous.invisible.detail,
+        ) &&
+        vacuous.caught?.passed === false,
+      JSON.stringify(vacuous),
+    );
+  }
   const uncaught = await run([2, red], [4, red], [4, red]);
   expect(
     "waitProbeChecks: a draw-during-wait sabotage that changes no shot fails the catches row",

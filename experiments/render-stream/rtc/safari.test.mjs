@@ -9,6 +9,7 @@ import {
   request,
   runPage,
   selectSimulator,
+  withSafariSession,
 } from "./safari.mjs";
 
 test("LAN selection rejects internal and multicast addresses and records en0 provenance", () => {
@@ -274,6 +275,39 @@ test("cleanup request failure is recorded without replacing the original WebDriv
     assert.match(failures[0].error, /original failure/);
     assert.match(failures[1].error, /cleanup failure/);
     assert.equal(failures[1].method, "DELETE");
+  } finally {
+    await fake.close();
+  }
+});
+
+test("related pages share one session and reject the old page's result during navigation", async () => {
+  let polls = 0;
+  const fake = await fakeDriver((calls) => {
+    const call = calls.at(-1);
+    // Model a navigation that leaves the previous completed page current for one poll.
+    assert.equal(call.body.args.length, 1);
+    assert.match(call.body.script, /location.href === arguments\[0\]/);
+    return ++polls === 2 ? null : { ok: true, url: call.body.args[0] };
+  });
+  try {
+    await withSafariSession(fake.url, undefined, async (page) => {
+      const positive = await page("http://localhost:1234/?positive", {
+        pollMs: 1,
+      });
+      const negative = await page("http://localhost:1234/?neg=1", {
+        pollMs: 1,
+      });
+      assert.equal(positive.url, "http://localhost:1234/?positive");
+      assert.equal(negative.url, "http://localhost:1234/?neg=1");
+      assert.equal(fake.calls.filter((c) => c.method === "DELETE").length, 0);
+    });
+    assert.equal(fake.calls.filter((c) => c.path === "/session").length, 1);
+    assert.equal(
+      fake.calls.filter((c) => c.path.endsWith("/timeouts")).length,
+      1,
+    );
+    assert.equal(fake.calls.filter((c) => c.method === "DELETE").length, 1);
+    assert.equal(polls, 3);
   } finally {
     await fake.close();
   }

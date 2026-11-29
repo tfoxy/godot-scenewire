@@ -10,6 +10,9 @@ async function drive(
   platform,
   {
     failPage = false,
+    failPositivePage = false,
+    failSessionSetup = false,
+    failSessionClose = false,
     failSimulator,
     failDriver = false,
     failDiagnostics = false,
@@ -141,16 +144,19 @@ async function drive(
     "./safari.mjs": {
       async request() {},
       async runPage(_base, url, udid) {
-        events.push(url);
-        assert.equal(
-          udid,
-          new URL(url).searchParams.has("seq") ? "stub-udid" : undefined,
-        );
-        if (failPage)
-          throw new TypeError("fetch failed", {
-            cause: { code: "ECONNRESET", message: "socket closed" },
-          });
-        return { ok: true };
+        return safariPage(url, udid);
+      },
+      async withSafariSession(_base, udid, callback) {
+        events.push(`session-start ${udid ?? "desktop"}`);
+        if (failSessionSetup) throw Error("SESSION SETUP: invalid session id");
+        let result;
+        try {
+          result = await callback((url) => safariPage(url, udid));
+        } finally {
+          events.push(`session-end ${udid ?? "desktop"}`);
+        }
+        if (failSessionClose) throw Error("CLEANUP DELETE: invalid session id");
+        return result;
       },
       errorDetails: (error) => ({ error: String(error), cause: error.cause }),
       selectSimulator: () => ({
@@ -160,6 +166,20 @@ async function drive(
       }),
     },
   };
+  async function safariPage(url, udid) {
+    events.push(url);
+    assert.equal(
+      udid,
+      new URL(url).searchParams.has("seq") ? "stub-udid" : undefined,
+    );
+    if (failPositivePage && !new URL(url).searchParams.has("neg"))
+      throw Error("Safari page result timeout");
+    if (failPage)
+      throw new TypeError("fetch failed", {
+        cause: { code: "ECONNRESET", message: "socket closed" },
+      });
+    return { ok: true, evidence: "page payload" };
+  }
   const context = createContext({
     process: { platform },
     console: { log() {} },
@@ -185,7 +205,15 @@ async function drive(
   });
   await module.evaluate();
   assert.equal(artifacts.length, 1);
-  assert.equal(artifacts[0].ok, !failPage && !failSimulator && !failDriver);
+  assert.equal(
+    artifacts[0].ok,
+    !failPage &&
+      !failPositivePage &&
+      !failSessionSetup &&
+      !failSessionClose &&
+      !failSimulator &&
+      !failDriver,
+  );
   return {
     builds,
     result: artifacts[0],
@@ -235,6 +263,16 @@ test("desktop and iPhone Safari run without the Linux quiet lock", async () => {
 
 test("simulator boots before one shared driver runs desktop then iPhone sessions", async () => {
   const { events, driverOptions } = await drive("run-safari.ts", "darwin");
+  assert.equal(events.filter((e) => e.startsWith("session-start")).length, 2);
+  const desktopEnd = events.indexOf("session-end desktop");
+  const pagesInSession = events.slice(
+    events.indexOf("session-start desktop"),
+    desktopEnd,
+  );
+  assert.equal(
+    pagesInSession.filter((e) => e.startsWith("http://localhost")).length,
+    2,
+  );
   const starts = events.filter((e) => e.startsWith("driver-start"));
   assert.equal(starts.length, 1);
   assert.equal(driverOptions[0].startupMs, 60000);
@@ -332,5 +370,44 @@ test("both browser drivers build the package page before serving", async () => {
     const { events } = await drive(file, "darwin");
     assert.ok(events.indexOf("build-page") >= 0);
     assert.ok(events.indexOf("build-page") < events.indexOf("serve"));
+  }
+});
+
+test("session close failure preserves each page's error or successful payload", async () => {
+  const { result } = await drive("run-safari.ts", "darwin", {
+    failPositivePage: true,
+    failSessionClose: true,
+  });
+  for (const prefix of ["safari", "iphone-safari"]) {
+    const positive = result.results[prefix];
+    const negative = result.results[`${prefix}-negative`];
+    assert.equal(positive.ok, false);
+    assert.match(positive.error, /Safari page result timeout/);
+    assert.equal(negative.ok, false);
+    assert.equal(negative.evidence, "page payload");
+    assert.equal(negative.error, undefined);
+    for (const page of [positive, negative])
+      assert.match(
+        page.sessionError.error,
+        /CLEANUP DELETE: invalid session id/,
+      );
+  }
+});
+
+test("session setup failure reports the setup error on both page labels", async () => {
+  const { result } = await drive("run-safari.ts", "darwin", {
+    failSessionSetup: true,
+  });
+  for (const label of [
+    "safari",
+    "safari-negative",
+    "iphone-safari",
+    "iphone-safari-negative",
+  ]) {
+    assert.equal(result.results[label].ok, false);
+    assert.match(
+      result.results[label].error,
+      /SESSION SETUP: invalid session id/,
+    );
   }
 });

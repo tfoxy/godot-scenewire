@@ -1058,11 +1058,15 @@ func _note_directory_fetch(stream_index: int, seq: int, hash: String, got: Dicti
 	var end_us: int = got["end_us"]
 	# G6s: dropped under RS_RECEIVER_LOG=summary, as the other per-transaction arrays are.
 	if _log_mode != "summary":
-		_fetches.append({
+		var fetch_entry: Dictionary = {
 			"stream": stream_index, "seq": seq, "hash": hash, "source": "directory",
 			"status": null, "bytes": got_bytes, "start_us": start_us, "end_us": end_us,
 			"verified": got["verified"], "kind": "mesh" if mesh else ("shader" if shader else "texture"),
-		})
+		}
+		# Only delayed lazy-store GETs carry this configured delay-phase evidence.
+		if got.get("delay_us", 0) > 0:
+			fetch_entry["delay_us"] = got["delay_us"]
+		_fetches.append(fetch_entry)
 	resources["fetched"] = RsWire.as_int(resources["fetched"]) + 1
 	if shader:
 		resources["shader_payload_fetches"] = RsWire.as_int(resources["shader_payload_fetches"]) + 1
@@ -2713,6 +2717,8 @@ func _poll_store_fetch() -> void:
 		else:
 			got["start_us"] = result["start_us"]
 			got["end_us"] = result["end_us"]
+			if result.get("delay_us", 0) > 0:
+				got["delay_us"] = result["delay_us"]
 			var status: Variant = result["status"]
 			var fetch_error: String = result["error"]
 			if status is int and RsWire.as_int(status) == 404:

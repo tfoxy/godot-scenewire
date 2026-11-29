@@ -445,8 +445,8 @@ export const WAIT_PROBE_DELAY_MS = "50";
 
 /** WRP: two more replays of each WAIT_PROBE_LEGS leg the source has, under `<probeRoot>`
  * (= `<out>/<gate>/web-probe`), kept out of the views and the repeat: `wait` delays every store
- * GET (the mid-stream fetch waits frames longer), and `sabotage-draw-during-wait` does the same on
- * the pre-WRP receiver, which keeps drawing while it waits. Each id keeps its gate 8 group's
+ * GET (the mid-stream fetch completes after the injected delay), and
+ * `sabotage-draw-during-wait` does the same on the pre-WRP receiver, which keeps drawing while it waits. Each id keeps its gate 8 group's
  * prefix (`g8pt/wait/...`), so it runs in the same leg shard as the leg it is judged against. */
 export function webProbeSpecs(
   discovered: readonly DiscoveredLeg[],
@@ -510,10 +510,12 @@ const WAIT_INVISIBLE_ID = "web-wait-invisible@web";
 const WAIT_CATCHES_ID = "web-wait-invisible-catches-draw-during-wait@web";
 
 /** WRP's two rows over each probed leg (webProbeSpecs). web-wait-invisible@web: with every store
- * GET delayed, the mid-stream fetch waits longer than in the leg's own web run, and every shot
- * still equals that run's byte for byte (the replay draws no frame while it waits).
- * web-wait-invisible-catches-draw-during-wait@web: on the pre-WRP receiver, under the same longer
- * wait, at least one shot differs. A run the smoke tier skipped leaves both failing with a
+ * GET delayed, a verified mid-stream directory row records the configured delay phase before
+ * GET issuance and is written after completion. Every shot still equals that run's byte for
+ * byte (the replay draws no frame while it waits).
+ * web-wait-invisible-catches-draw-during-wait@web: on the pre-WRP receiver, under the same
+ * injected delay, at least one shot differs. Frame counts across independent runs are diagnostic:
+ * scheduler stalls can make an undelayed run take more process frames than a delayed one. A run the smoke tier skipped leaves both failing with a
  * `skipped-by-tier` detail (the tier verdict excuses it); no probed leg, no rows. */
 export async function waitProbeChecks(
   legs: readonly {
@@ -528,8 +530,19 @@ export async function waitProbeChecks(
   const caught: string[] = [];
   let skipped: string | null = null;
   let shots = 0;
-  type Applied = Parameters<typeof midStreamFetchWait>[0] & {
+  type Applied = {
     status?: string;
+    transactions?: {
+      seq?: number;
+      process_frame?: number | null;
+      resources?: { fetched?: number } | null;
+    }[];
+    fetches?: {
+      seq?: number;
+      source?: string;
+      verified?: boolean;
+      delay_us?: number;
+    }[];
   };
   for (const l of legs) {
     for (const d of [l.webDir, l.waitDir, l.sabotageDir])
@@ -563,9 +576,36 @@ export async function waitProbeChecks(
         return null;
       }
       const w = midStreamFetchWait(applied);
-      if (w === null || w <= baseWait) {
+      const midStream = (applied.transactions ?? [])
+        .slice(1)
+        .filter((t) => (t.resources?.fetched ?? 0) > 0);
+      const fetched = midStream.reduce(
+        (n, t) => n + (t.resources?.fetched ?? 0),
+        0,
+      );
+      const seqs = new Set(midStream.map((t) => t.seq));
+      const completed = (applied.fetches ?? []).filter((f) => seqs.has(f.seq));
+      // delay_us records the configured delay, not elapsed time. The lazy-store GET is
+      // issued after that delay phase; its directory row is appended after completion.
+      // Check that ordering evidence rather than the relative scheduling of two runs.
+      if (
+        w === null ||
+        fetched === 0 ||
+        completed.length !== fetched ||
+        midStream.some(
+          (t) =>
+            completed.filter((f) => f.seq === t.seq).length !==
+            t.resources?.fetched,
+        ) ||
+        completed.some(
+          (f) =>
+            f.source !== "directory" ||
+            f.verified !== true ||
+            f.delay_us !== Number(WAIT_PROBE_DELAY_MS) * 1000,
+        )
+      ) {
         out.push(
-          `${l.leg} (${name}): the delayed GETs did not lengthen the wait (${w ?? "none"} frames, the web run's ${baseWait})`,
+          `${l.leg} (${name}): no complete verified mid-stream directory fetch evidence after the configured delay phase (${WAIT_PROBE_DELAY_MS} ms)`,
         );
         return null;
       }
@@ -610,7 +650,7 @@ export async function waitProbeChecks(
         `${l.leg}: every shot equals the leg's own web run on the draw-during-wait receiver, so the probe would not see a frame drawn while waiting`,
       );
   }
-  const crit = `WRP (results/p3/wrp.md): ${WAIT_PROBE_LEGS.join(", ")} replayed with every store GET ${WAIT_PROBE_DELAY_MS} ms late (RS_RECEIVER_FETCH_DELAY_MS) waits longer for its mid-stream fetch`;
+  const crit = `WRP (results/p3/wrp.md): ${WAIT_PROBE_LEGS.join(", ")} replayed with RS_RECEIVER_FETCH_DELAY_MS=${WAIT_PROBE_DELAY_MS} records a verified mid-stream directory fetch after GET completion, with the configured delay phase before GET issuance`;
   if (skipped)
     return [
       {
@@ -633,13 +673,13 @@ export async function waitProbeChecks(
       WAIT_INVISIBLE_ID,
       `${crit}, and every shot still equals its web run byte for byte: no frame is drawn while a transaction waits`,
       invisible,
-      `${legs.length} leg(s), ${shots} shots identical under the longer wait`,
+      `${legs.length} leg(s), ${shots} shots identical under the injected delay`,
     ),
     mk(
       WAIT_CATCHES_ID,
       `${crit}, and on the draw-during-wait receiver (frames keep drawing while it waits) a shot differs`,
       caught,
-      "the draw-during-wait receiver changes a shot under the longer wait",
+      "the draw-during-wait receiver changes a shot under the injected delay",
     ),
   ];
 }
