@@ -7,7 +7,17 @@
 #   --input <inputs.json> --rs-build <build-dir> --window <from-to> --repeats <N> \
 #   --load-arm '<candidate>={"extra_query":"backing=<scale>"}' > <legs.jsonl>
 # rig run --legs <legs.jsonl> --out <results-dir> --device <phone> --owner <owner> \
-#   --ext shared:gsw-quiet --leg-cmd experiments/render-stream/scripts/rig-leg-gate7.sh
+#   --ext shared:gsw-quiet --temp-guard-c 4 --block-timeout <bound> \
+#   --leg-cmd experiments/render-stream/scripts/rig-leg-gate7.sh
+# Block shape for phone throughput (each page load measures many windows):
+# - Windows mode with --ff: the trace starts before the replay, and the fast-forward prefix memo
+#   makes repeats 2..N of a window cheap. Add --trace-seconds and --shot-seqs as the lane needs.
+# - --repeats 6 when CPU-side numbers (rAF, decode, apply) matter, since a longer continuous load
+#   warms the phone and drifts them; up to 9 when only GPU-side numbers matter.
+# - Runtime arms (policy, ablate) share one leg through --arms-json. Load-time arms (sabotage,
+#   backing) are separate legs, ordered ABBA with --load-arm.
+# - 3-4 legs per block (--block-size), so the block cool-down is paid once; keep a block near
+#   30 minutes and let rig yield between blocks.
 set -euo pipefail
 SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
 ROOT="$(realpath "$SCRIPT_DIR/../../..")"
