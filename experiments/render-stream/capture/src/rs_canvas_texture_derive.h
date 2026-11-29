@@ -1,4 +1,4 @@
-// Bounded Linux/GCC instruction proof for a calibrated RenderingServer slot.
+// Bounded x86-64 GCC/MinGW instruction proof for a calibrated RenderingServer slot.
 #pragma once
 #include "rs_canvas_texture_resolver.h"
 

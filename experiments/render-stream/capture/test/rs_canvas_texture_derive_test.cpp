@@ -87,6 +87,8 @@ struct Fake : CanvasTextureDeriveReader {
   }
 };
 }
+int windows_derive_tests();
+int windows_pe_parity_tests(int *skipped);
 int main() {
   CanvasTextureRecord r; std::string why;
   for (bool gl:{false,true}) for (auto bias:{0ULL,0x700000000000ULL}) for (bool negative:{false,true}) {
@@ -135,7 +137,7 @@ int main() {
   refuses("wrong backend type",[](Fake &f){f.memory[0x1400]='X';},"derive-storage-type");
   refuses("unterminated type name",[](Fake &f){f.memory[0x141d]='X';},"derive-storage-type");
   refuses("setter outside executable image",[](Fake &f){f.put<std::uint64_t>(0x1228,0x4000);},"derive-layout-pattern");
-  for (auto platform:{"windows-x86_64","macos-x86_64","macos-arm64"}) {
+  for (auto platform:{"macos-x86_64","macos-arm64"}) {
     Fake f;
     check(!derive_canvas_texture_record(f,platform,"Godot Engine v4.5.1.stable.official",0x1000,&r,&why)
           && why=="platform-unrecorded" && f.copies==0 && f.storage_reads==0,"unsupported platform zero reads");
@@ -146,5 +148,10 @@ int main() {
   { Fake f;
     check(derive_canvas_texture_record(f,"linux-x86_64","SlayTheSpire2 MegaDot v4.5.1.m.14.mono.custom_build",
                                        0x1000,&r,&why),"MegaDot 4.5.1 still requires entire instruction proof"); }
-  std::printf("%d passed, 0 failed, 0 skipped\n",checks);
+  std::printf("Linux/macOS: %d passed, 0 failed, 0 skipped\n",checks);
+  const int windows_checks = windows_derive_tests();
+  int skipped = 0;
+  const int pe_checks = windows_pe_parity_tests(&skipped);
+  std::printf("Total: %d passed, 0 failed, %d skipped\n",checks + windows_checks + pe_checks, skipped);
+  return 0;
 }

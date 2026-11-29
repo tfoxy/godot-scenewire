@@ -97,9 +97,18 @@ else()
 endif()
 
 add_executable(rs_canvas_texture_derive_test test/rs_canvas_texture_derive_test.cpp
-  src/rs_canvas_texture_derive.cpp)
+  test/rs_canvas_texture_derive_windows_test.cpp test/rs_canvas_texture_derive_pe_test.cpp
+  src/rs_canvas_texture_derive.cpp src/pe_image.cpp src/rs_sha256.cpp)
 target_include_directories(rs_canvas_texture_derive_test PRIVATE src)
-target_link_libraries(rs_canvas_texture_derive_test PRIVATE grc_warnings)
+target_link_libraries(rs_canvas_texture_derive_test PRIVATE grc_warnings grc_platform)
+if(GRC_WINDOWS)
+  # Keep the parity reader's static binary independent of unused platform adapters.
+  target_sources(rs_canvas_texture_derive_test PRIVATE src/rs_platform_win32.cpp)
+  target_compile_definitions(rs_canvas_texture_derive_test PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 PSAPI_VERSION=2)
+  target_compile_options(rs_canvas_texture_derive_test PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(rs_canvas_texture_derive_test PRIVATE -Wl,--gc-sections)
+endif()
 if(GRC_MACOS)
   set_target_properties(rs_canvas_texture_derive_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   grc_sign_macho(rs_canvas_texture_derive_test)
@@ -115,6 +124,17 @@ if(GRC_MACOS)
   grc_sign_macho(rs_canvas_texture_resolver_test)
 endif()
 grc_add_test(NAME rs_canvas_texture_resolver COMMAND rs_canvas_texture_resolver_test)
+
+add_executable(rs_canvas_texture_resolver_gd_test test/rs_canvas_texture_resolver_gd_test.cpp
+  src/rs_canvas_texture_resolver_gd.cpp src/rs_canvas_texture_resolver.cpp
+  src/rs_canvas_texture_derive.cpp src/report.cpp)
+target_include_directories(rs_canvas_texture_resolver_gd_test PRIVATE src vendor)
+target_link_libraries(rs_canvas_texture_resolver_gd_test PRIVATE grc_warnings)
+if(GRC_MACOS)
+  set_target_properties(rs_canvas_texture_resolver_gd_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  grc_sign_macho(rs_canvas_texture_resolver_gd_test)
+endif()
+grc_add_test(NAME rs_canvas_texture_resolver_gd COMMAND rs_canvas_texture_resolver_gd_test)
 
 add_executable(rs_canvas_texture_liveness_test test/rs_canvas_texture_liveness_test.cpp)
 target_include_directories(rs_canvas_texture_liveness_test PRIVATE src vendor)

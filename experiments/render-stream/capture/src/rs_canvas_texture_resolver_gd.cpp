@@ -30,6 +30,7 @@ GDExtensionMethodBindPtr rd_format_call = nullptr, rd_type_call = nullptr;
 std::uint64_t type_checks = 0;
 CanvasTextureLiveCounts live_counts;
 const char *storage_source = "none";
+std::uint64_t derivation_ns = 0;
 std::uint64_t image_reads = 0, storage_reads = 0, owner_reads = 0;
 
 void call(GDExtensionMethodBindPtr bind, const GDExtensionConstTypePtr *args, void *out) {
@@ -143,7 +144,8 @@ bool main_image_word(const ProcessFingerprint &fp, std::uint64_t address, bool r
 // tail may be anonymous; only main-image writable, non-executable PT_LOAD data is eligible.
 class DeriveReader final : public CanvasTextureDeriveReader {
  public:
-  explicit DeriveReader(const ProcessFingerprint &fp) : fp_(fp) {}
+  explicit DeriveReader(const ProcessFingerprint &fp, std::uint64_t create_slot = 0)
+      : fp_(fp), create_slot_(create_slot) {}
   bool image(std::uint64_t address, void *out, std::size_t bytes,
              CanvasTextureImageRange kind) override {
     using Range = CanvasTextureImageRange;
@@ -187,10 +189,12 @@ class DeriveReader final : public CanvasTextureDeriveReader {
     if (!valid) return false;
     ++image_reads;
     if (!safe_copy(address, out, bytes)) return false;
+    if (kind == Range::readonly && address == create_slot_ && bytes == sizeof(create_code_))
+      std::memcpy(&create_code_, out, sizeof(create_code_));
     // Probe-only sabotage changes a local copy, never engine memory. It must refuse before
     // the global/storage pointer is read, and exercises the ordinary decoder refusal path.
     const char *sabotage = rs::env("GRC_CTRES_SABOTAGE");
-    if (kind == Range::code && bytes == 29 && sabotage &&
+    if (kind == Range::code && address == create_code_ && sabotage &&
         std::strcmp(sabotage, "derive-create-opcode") == 0)
       static_cast<unsigned char *>(out)[0] ^= 1;
     return true;
@@ -201,6 +205,7 @@ class DeriveReader final : public CanvasTextureDeriveReader {
   }
  private:
   const ProcessFingerprint &fp_;
+  std::uint64_t create_slot_ = 0, create_code_ = 0;
 };
 }  // namespace
 
@@ -211,10 +216,8 @@ static void attach_once(const Calibration &calib, const ProcessFingerprint &fp) 
   if (!resolver.permanent_failure().empty()) {
     resolver.attach(true, nullptr, resolver.permanent_failure()); return;
   }
-  // Other platforms need independently validated records and platform heap readers. Never
-  // reinterpret a Linux record as a Windows or Mach-O layout just because versions agree.
-  if (fp.platform != "linux-x86_64" &&
-      (fp.platform != "windows-x86_64" || calib.canvas_texture_storage.empty())) {
+  // Runtime derivation and heap reads are validated only for these two platforms.
+  if (fp.platform != "linux-x86_64" && fp.platform != "windows-x86_64") {
     resolver.attach(true, nullptr, "platform-unrecorded"); return;
   }
   CanvasTextureRecord record;
@@ -246,9 +249,14 @@ static void attach_once(const Calibration &calib, const ProcessFingerprint &fp) 
         std::uint64_t(slot) > (UINT64_MAX-table-fp.load_bias-16)/8) {
       resolver.attach(true, nullptr, "derive-create-slot"); return;
     }
-    DeriveReader reader(fp);
-    if (!derive_canvas_texture_record(reader, fp.platform, fp.version_string,
-                                     table+fp.load_bias+16+8*std::uint64_t(slot), &record, &why)) {
+    const auto create_slot = table+fp.load_bias+16+8*std::uint64_t(slot);
+    DeriveReader reader(fp, create_slot);
+    const auto start = std::chrono::steady_clock::now();
+    const bool derived = derive_canvas_texture_record(reader, fp.platform, fp.version_string,
+                                                      create_slot, &record, &why);
+    derivation_ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - start).count());
+    if (!derived) {
       resolver.attach(true, nullptr, why); return;
     }
   }
@@ -338,7 +346,7 @@ void canvas_texture_resolver_detach() {
   rd_texture_call = rd_valid_call = rd_format_call = rd_type_call = nullptr;
   type_checks = 0;
   live_counts = {};
-  storage_source = "none"; image_reads = storage_reads = owner_reads = 0;
+  storage_source = "none"; derivation_ns = 0; image_reads = storage_reads = owner_reads = 0;
 }
 
 void canvas_texture_resolver_arm_begin() {
@@ -371,7 +379,8 @@ bool canvas_texture_resolve(std::uint64_t rid, CanvasTextureChannels *out) {
 
 std::string canvas_texture_resolver_json() {
   auto json = resolver.json();
-  json.insert(1, std::string("\"storage_source\":\"") + storage_source + "\",\"derivation_image_reads\":" +
+  json.insert(1, std::string("\"storage_source\":\"") + storage_source + "\",\"derivation_ns\":" +
+      std::to_string(derivation_ns) + ",\"derivation_image_reads\":" +
       std::to_string(image_reads) + ",\"derivation_storage_reads\":" + std::to_string(storage_reads) +
       ",\"owner_reads\":" + std::to_string(owner_reads) +
       ",\"live_native\":" + std::to_string(live_counts.native) +

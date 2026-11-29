@@ -9,8 +9,10 @@ MinGW PE records decode operands independently; Mach-O remains unsupported.
 import argparse
 import hashlib
 import json
+import os
 import re
 import struct
+import subprocess
 from pathlib import Path
 
 from calibrate import CalibrationError, Elf, find_vtable
@@ -85,9 +87,13 @@ def main():
     parser.add_argument("--base", type=Path, required=True)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--verify", action="store_true", help="rederive and compare storage fields in --base")
+    parser.add_argument("--runtime-check", type=Path, metavar="DERIVE_TEST",
+                        help="run Windows C++ parity against the verified or output record")
     args = parser.parse_args()
     try:
         base = json.loads(args.base.read_text())
+        if args.runtime_check and base["engine"]["platform"] != "windows-x86_64":
+            raise ValueError("--runtime-check requires windows-x86_64")
         record, evidence = derive(args.binary, base)
         if args.verify:
             expected = base.get("canvas_texture_storage", {})
@@ -97,15 +103,23 @@ def main():
                            if expected.get(k) != actual.get(k)]
             if differences:
                 raise ValueError("storage mismatch: " + "; ".join(differences))
-            print(f"verified {len(actual)} storage fields")
-            return
-        if not args.out:
-            raise ValueError("--out is required unless --verify is used")
+            print(f"verified {len(actual)} storage fields", flush=True)
+            parity_record = args.base
+        else:
+            if not args.out:
+                raise ValueError("--out is required unless --verify is used")
+            args.out.write_text(json.dumps(record, indent=2) + "\n")
+            args.out.with_suffix(".storage-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+            print(f"calibrated RD + GLES3: {args.out}", flush=True)
+            parity_record = args.out
+        if args.runtime_check:
+            env = {**os.environ, "GRC_CTRES_PE_EXE": str(args.binary.resolve()),
+                   "GRC_CTRES_PE_RECORD": str(parity_record.resolve())}
+            run = subprocess.run([str(args.runtime_check.resolve())], env=env, check=False)
+            if run.returncode:
+                raise ValueError(f"runtime check failed (exit {run.returncode})")
     except (CalibrationError, ValueError, KeyError, OSError) as error:
         parser.exit(1, f"canvas calibration refused: {error}\n")
-    args.out.write_text(json.dumps(record, indent=2) + "\n")
-    args.out.with_suffix(".storage-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
-    print(f"calibrated RD + GLES3: {args.out}")
 
 
 if __name__ == "__main__":

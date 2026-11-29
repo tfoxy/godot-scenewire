@@ -147,6 +147,57 @@ class CanvasPeTests(unittest.TestCase):
             self.assertEqual(run.returncode, 1 if changed else 0, run.stderr)
             self.assertIn("rd_validator" if changed else "verified 20 storage fields", run.stderr if changed else run.stdout)
 
+    def test_runtime_check(self):
+        base = fixture(self.binary)
+        base_path = self.binary.with_suffix(".base.json")
+        base_path.write_text(json.dumps(base))
+        output = self.binary.with_suffix(".out.json")
+        stub = self.binary.parent / "runtime-check"
+        tool = Path(__file__).resolve().parents[1] / "calibrate_canvas_textures.py"
+        # The stub checks both the environment and the just-produced record.
+        stub.write_text("#!" + sys.executable + "\n" + """
+import json, os, sys
+from pathlib import Path
+exe = Path(os.environ['GRC_CTRES_PE_EXE'])
+record = Path(os.environ['GRC_CTRES_PE_RECORD'])
+assert exe == Path(sys.argv[0]).parent / 'synthetic.exe'
+assert record == Path(sys.argv[0]).parent / 'synthetic.out.json'
+assert json.loads(record.read_text())['canvas_texture_storage']['rd_owner'] == 256
+print('stub parity: RD + GLES3 passed', flush=True)
+sys.exit(7 if record.with_suffix('.fail').exists() else 0)
+""")
+        stub.chmod(0o755)
+        for verify in (False, True):
+            for mismatch in (False, True):
+                with self.subTest(verify=verify, mismatch=mismatch):
+                    failure = output.with_suffix('.fail')
+                    if mismatch:
+                        failure.touch()
+                    else:
+                        failure.unlink(missing_ok=True)
+                    args = ["--base", str(output), "--verify"] if verify else [
+                        "--base", str(base_path), "--out", str(output)]
+                    run = subprocess.run([sys.executable, str(tool), "--binary", str(self.binary),
+                                          *args, "--runtime-check", str(stub)],
+                                         capture_output=True, text=True)
+                    self.assertEqual(run.returncode, 1 if mismatch else 0, run.stderr)
+                    self.assertIn("stub parity: RD + GLES3 passed", run.stdout)
+                    if mismatch:
+                        self.assertIn("runtime check failed (exit 7)", run.stderr)
+
+    def test_runtime_check_requires_windows(self):
+        base = fixture(self.binary)
+        base['engine']['platform'] = 'linux-x86_64'
+        base_path = self.binary.with_suffix('.json')
+        base_path.write_text(json.dumps(base))
+        tool = Path(__file__).resolve().parents[1] / "calibrate_canvas_textures.py"
+        run = subprocess.run([sys.executable, str(tool), "--binary", str(self.binary),
+                              "--base", str(base_path), "--out", str(self.binary.with_suffix('.out')),
+                              "--runtime-check", str(self.binary.parent / 'absent')],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("--runtime-check requires windows-x86_64", run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
