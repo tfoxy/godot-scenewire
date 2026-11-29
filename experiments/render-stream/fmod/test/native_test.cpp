@@ -132,6 +132,7 @@ int main(int argc, char **argv) {
     grc_fmod_v1 api{};
     check(get(&api) == 1 && api.abi_version == 1 && api.size == sizeof(api) && api.self, "v1 table");
     grc_fmod_host_v1 host{1, sizeof(host), nullptr, config, nullptr, log};
+    if (mode.starts_with("no-log")) host.log = nullptr;
     grc_fmod_bank_source_v1 source{1, sizeof(source), nullptr, source_count, source_info,
       source_open, source_read, source_seek, source_close};
     const bool supplied = mode.starts_with("source-");
@@ -143,7 +144,7 @@ int main(int argc, char **argv) {
     char reason[128]{};
     check(api.state(api.self, reason, sizeof(reason)) == result && reason == expected, "state differs from start");
     check(api.start(api.self, &host, supplied ? &source : nullptr, error, sizeof(error)) == result, "session latch");
-    check(logs == (result ? 0u : 1u), "failure must log once");
+    check(logs == (result || !host.log ? 0u : 1u), "failure must log once when host logger exists");
     check(!wrong_thread, "host callback ran on product thread");
     check(callback_allocations == 0, "FMOD callback allocated");
     if (supplied) check(source_calls > 0, "source not called");

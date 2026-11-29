@@ -1328,7 +1328,7 @@ if(GRC_WINDOWS)
 endif()
 
 if(NOT GRC_WINDOWS)
-add_executable(rs_audio_slab_test test/rs_audio_slab_test.cpp src/rs_audio_sender.cpp src/rs_audio_cue.cpp src/rs_audio_slab.cpp src/rs_audio_assets.cpp
+add_executable(rs_audio_slab_test test/rs_audio_slab_test.cpp test/rs_audio_test_alloc.cpp src/rs_audio_sender.cpp src/rs_audio_cue.cpp src/rs_audio_slab.cpp src/rs_audio_assets.cpp
   src/rs_audio_wire.cpp src/rs_sha256.cpp src/report.cpp)
 target_include_directories(rs_audio_slab_test PRIVATE src)
 target_link_libraries(rs_audio_slab_test PRIVATE grc_warnings grc_platform Threads::Threads)

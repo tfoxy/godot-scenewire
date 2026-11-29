@@ -107,7 +107,7 @@ if(BUILD_TESTING)
     target_include_directories(grc_fmod_native_test PRIVATE .)
     target_link_libraries(grc_fmod_native_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
     set_target_properties(grc_fmod_native_test PROPERTIES ENABLE_EXPORTS YES)
-    foreach(mode exact patch outside retry create bank not-loaded source-ok source-info source-open source-read source-seek source-overread source-late)
+    foreach(mode exact patch outside retry create bank not-loaded missing-symbol no-log no-log-create source-ok source-info source-open source-read source-seek source-overread source-late)
       add_test(NAME "fmod_native_${mode}" COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/test/native_driver.py"
         "$<TARGET_FILE:grc_fmod_native_test>" "$<TARGET_FILE:grc_fmod>"

@@ -14,6 +14,7 @@
 #include <windows.h>
 #endif
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 namespace grc::audio {
@@ -67,7 +68,8 @@ std::string clock_domain() {
 #endif
   return unavailable;
 }
-Link::Link(Sender &sender) : sender_(sender), domain_(clock_domain()) {
+Link::Link(Sender &sender, std::function<void(const std::string &)> log)
+  : sender_(sender), log_(std::move(log)), domain_(clock_domain()) {
   std::lock_guard lock(endpoint_mu); endpoint = this;
 }
 Link::~Link() { shutdown(); }
@@ -77,13 +79,25 @@ void Link::shutdown() {
   attach(nullptr); endpoint = nullptr;
 }
 int Link::attach(const grc_audio_link_v1 *link) {
-  if (link && (link->abi_version != 1 || link->size < sizeof(grc_audio_link_v1) || !link->link_out)) return -1;
   std::lock_guard lock(mu_);
+  if (link && (link->abi_version != 1 || link->size < sizeof(grc_audio_link_v1) || !link->link_out)) {
+    log("link state=rejected reason=abi-mismatch expected_abi=1 received_abi=" + std::to_string(link->abi_version) +
+        " expected_size_min=" + std::to_string(sizeof(grc_audio_link_v1)) + " received_size=" +
+        std::to_string(link->size) + " link_out=" + (link->abi_version != 1 || link->size < sizeof(grc_audio_link_v1) ? "not-read" :
+          link->link_out ? "present" : "missing"));
+    return -1;
+  }
   down("link-down", true);
   if (!link) return 1;
   api_ = *link; state_ = "connecting"; reason_.clear();
+  log("link state=connecting reason=attach");
   LinkMessage hello; hello.clock_domain = domain_; hello.bankset = std::string(32, '0');
   out_.push_back(encode_link(hello)); sender_.wake_source(); return 1;
+}
+void Link::log(const std::string &message) const {
+  const auto line = "[grc-audio] " + message;
+  if (log_) log_(line);
+  else { std::fprintf(stdout, "%s\n", line.c_str()); std::fflush(stdout); }
 }
 bool Link::needs(const Connection &c, const std::string &id) const {
 #if defined(GRC_AUDIO_LINK_TESTING)
@@ -104,7 +118,9 @@ void Link::down(const std::string &reason, bool detach) {
     Take waiting; waiting.recipients = take.waiting; unavailable(id, waiting, "link-down");
   }
   pending_.clear(); streams_.clear(); out_.clear(); sent_mask_ = 0;
-  state_ = detach ? "detached" : "down"; reason_ = reason;
+  const std::string next = detach ? "detached" : "down";
+  if (state_ != next) log("link state=" + next + " reason=" + reason);
+  state_ = next; reason_ = reason;
   if (detach) api_ = {};
   lane_states();
 }
@@ -114,8 +130,19 @@ int Link::input(const std::uint8_t *msg, std::size_t len) {
   if (state_ == "down") return -1;
   try {
     if (!msg || !len) throw std::invalid_argument("audio-protocol");
+    // decode_link rejects unknown versions before returning the hello fields.
+    if (state_ == "connecting" && len >= 3 && msg[0] == 0) {
+      const auto version = unsigned(msg[1]) | (unsigned(msg[2]) << 8);
+      if (version != 1) {
+        log("hello mismatch expected_version=1 received_version=" + std::to_string(version));
+        down("link-protocol"); return -1;
+      }
+    }
     auto m = decode_link(Bytes(msg, msg + len));
-    if (m.type == 0 && (m.clock_domain == std::string(32, '0') || domain_ == std::string(32, '0') || m.clock_domain != domain_)) { down("clock-domain"); return -1; }
+    if (m.type == 0 && (m.clock_domain == std::string(32, '0') || domain_ == std::string(32, '0') || m.clock_domain != domain_)) {
+      log("hello mismatch expected_clock_domain=" + domain_ + " received_clock_domain=" + m.clock_domain);
+      down("clock-domain"); return -1;
+    }
     if (!receive(m)) { down("link-protocol"); return -1; }
     return 1;
   } catch (const std::invalid_argument &) { down("link-protocol"); return -1; }
@@ -145,6 +172,7 @@ bool Link::receive(const LinkMessage &m) {
     if (old_bankset != m.bankset || old_lanes != lane_snapshot_locked()) resync(1001, "stream-ended");
     bankset_ = m.bankset;
     state_ = "up"; reason_.clear();
+    log("link state=up reason=hello");
     lane_states(); update_mask(); return true;
   }
   if (state_ != "up" || m.type > 4) return false;

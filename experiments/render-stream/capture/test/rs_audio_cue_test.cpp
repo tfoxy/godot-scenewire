@@ -122,7 +122,16 @@ int main() {
     check(api.active() == 1, "open connection activates producer");
     check(t.texts.size() == 1 && t.texts[0].text.find("\"groups\":{\"SFX\":0}") != std::string::npos,
         "audio-state includes dormant group snapshot");
+    const auto dropped = [&] {
+      j::JValue evidence;
+      if (!j::Reader(h.json()).parse(&evidence)) return std::string("invalid-json");
+      const auto *cue = evidence.get("cue");
+      const auto *counter = cue ? cue->get("dropped_zero_gain") : nullptr;
+      return counter && counter->kind == j::JValue::Number ? counter->text : "missing";
+    };
+    check(dropped() == "0", "zero-gain drop counter starts at zero after dormant cues");
     check(api.cue(1, id, key.data(), key.size(), "SFX", 3, 123, 1, 1) == 0, "zero group gain suppresses cue");
+    check(dropped() == "1", "muted cue increments live-audio zero-gain drop counter to one");
     const grc_audio_gain gain{"SFX", 3, 0.5f};
     check(api.groups(&gain, 1, 0) == 1, "incremental group gain");
     auto bad = a::Bytes(id, id + 16); bad[0] ^= 1;
@@ -142,6 +151,7 @@ int main() {
     check(api.key_id(nullptr, 0, empty) == 1 && api.cue(4, empty, nullptr, 0, "SFX", 3, 128, 1, 1) == 1,
         "loop-stop-all supports empty key with matching digest");
     h.drain_cues(); h.sender().frame();
+    check(dropped() == "1", "accepted and invalid cues leave zero-gain drop counter unchanged");
     unsigned cues = 0; bool fields = true;
     for (const auto &text : t.texts) {
       j::JValue v; fields &= j::Reader(text.text).parse(&v);

@@ -12,13 +12,14 @@
 #include <cmath>
 #include <memory>
 
-namespace { std::atomic<uint64_t> allocations{0}; bool counting = false; }
-void *operator new(size_t n) { if (counting) ++allocations; if (void *p = std::malloc(n ? n : 1)) return p; throw std::bad_alloc(); }
-void *operator new[](size_t n) { return ::operator new(n); }
-[[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete[](void *p) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete(void *p, size_t) noexcept { std::free(p); }
-[[gnu::noinline]] void operator delete[](void *p, size_t) noexcept { std::free(p); }
+// Keep the replacement allocation pair in its own translation unit so optimized
+// callers see new/delete rather than only the inlined malloc half of the pair.
+namespace grc::audio::test {
+extern std::atomic<uint64_t> allocations;
+extern bool counting;
+}
+using grc::audio::test::allocations;
+using grc::audio::test::counting;
 namespace grc::audio {
 struct AudioSlabTestAccess {
   static void worst(AudioSlab &slab) {
@@ -289,6 +290,9 @@ void regressions() {
 }
 }
 int main() {
+  counting = true; void *probe = ::operator new(16); counting = false;
+  ::operator delete(probe);
+  check(allocations.exchange(0) == 1, "allocation counter detects a real allocation");
   regressions();
   AudioSlab slab; Sink sink; slab.arm(); slab.attach(&sink);
   SampleState s; s.key = 1; s.ready = true; s.hash.fill('a'); s.hash[64] = 0;

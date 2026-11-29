@@ -126,7 +126,10 @@ int CueIngress::cue(std::uint32_t kind, const std::uint8_t *id, const char *key,
   if (!open_) return 0;
   for (std::size_t i = 0; i < group_count_; ++i) {
     const auto &g = groups_[i];
-    if (g.len == group_len && (!group_len || std::memcmp(g.name.data(), group, group_len) == 0) && g.gain == 0) return 0;
+    if (g.len == group_len && (!group_len || std::memcmp(g.name.data(), group, group_len) == 0) && g.gain == 0) {
+      dropped_zero_gain_.fetch_add(1, std::memory_order_relaxed);
+      return 0;
+    }
   }
   return enqueue(record) ? 1 : -1;
 }

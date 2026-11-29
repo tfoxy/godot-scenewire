@@ -43,6 +43,59 @@ std::string state(a::Hub &h, const char *field) {
   return v.get("link")->get(field)->text;
 }
 int main() {
+  {
+    Fake t; a::Sender sender({}, t, false);
+    std::vector<std::string> logs;
+    a::Link link(sender, [&](const std::string &line) { logs.push_back(line); });
+    Host host;
+    grc_audio_link_v1 api{1, sizeof(grc_audio_link_v1), &host, Host::output};
+    link.attach(nullptr);
+    check(logs.empty(), "already detached link does not log");
+    link.attach(&api);
+    check(logs == std::vector<std::string>{"[grc-audio] link state=connecting reason=attach"},
+        "attach logs one connecting transition");
+    auto bytes = a::encode_link(hello());
+    link.input(bytes.data(), bytes.size());
+    check(logs.size() == 2 && logs.back() == "[grc-audio] link state=up reason=hello",
+        "hello logs one up transition");
+    link.drain(); link.drain();
+    check(logs.size() == 2, "ordinary drain emits no diagnostics");
+    a::BlockHeader header; header.frames = 1;
+    a::LinkMessage block; block.type = 1; block.block = a::encode_block(header, a::Bytes(4));
+    const auto media = a::encode_link(block);
+    link.input(media.data(), media.size()); link.input(media.data(), media.size());
+    check(logs.size() == 2, "ordinary blocks emit no diagnostics");
+    link.attach(nullptr); link.attach(nullptr);
+    check(logs.size() == 3 && logs.back() == "[grc-audio] link state=detached reason=link-down",
+        "detach logs once and repeated detach stays silent");
+    link.attach(&api);
+    bytes[1] = 2;
+    link.input(bytes.data(), bytes.size()); link.input(bytes.data(), bytes.size());
+    check(logs.size() == 6 && logs[4] == "[grc-audio] hello mismatch expected_version=1 received_version=2" &&
+        logs[5] == "[grc-audio] link state=down reason=link-protocol",
+        "wrong hello version logs expected and received once per attempt");
+    link.attach(&api);
+    auto bad = hello(); bad.clock_domain = std::string(32, '0'); bytes = a::encode_link(bad);
+    const auto before = logs.size();
+    link.input(bytes.data(), bytes.size()); link.input(bytes.data(), bytes.size());
+    check(logs.size() == before + 2 && logs[before] == "[grc-audio] hello mismatch expected_clock_domain=" +
+        a::clock_domain() + " received_clock_domain=" + std::string(32, '0') &&
+        logs.back() == "[grc-audio] link state=down reason=clock-domain",
+        "wrong hello clock logs expected and received once per attempt");
+    link.attach(&api); bytes = a::encode_link(hello()); link.input(bytes.data(), bytes.size());
+    host.accept = false;
+    const auto up = logs.size(); link.drain(); link.drain();
+    check(logs.size() == up + 1 && logs.back() == "[grc-audio] link state=down reason=link-down",
+        "callback refusal logs down once");
+    api.abi_version = 2;
+    const auto rejected = logs.size(); link.attach(&api);
+    check(logs.size() == rejected + 1 && logs.back().find("expected_abi=1 received_abi=2") != std::string::npos &&
+        logs.back().ends_with("link_out=not-read"),
+        "attach ABI rejection identifies expected and received ABI");
+    link.shutdown(); const auto stopped = logs.size(); link.shutdown();
+    check(logs.size() == stopped && !logs.empty() && logs.back() == "[grc-audio] link state=detached reason=link-down",
+        "shutdown logs detach once");
+  }
   check(a::boot_clock_domain("darwin",123456789)=="9b55f64b336f574d0c47090f55faf488" &&
       a::boot_clock_domain("windows",123456789)=="cad0a973714e52ba943ba5b28b2e1459",
       "boot-domain SHA256 prefixes include tagged NULs and u64le seconds");

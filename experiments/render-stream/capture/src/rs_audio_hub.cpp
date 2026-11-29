@@ -82,7 +82,8 @@ void Hub::opened(std::uint32_t conn, unsigned codecs) {
           fmod_snapshot(bank, cues_.group_snapshot(), lanes) : "null"), true);
       return;
     }
-    sender_.text(conn, event("audio-state", ",\"godot\":{\"buses\":[],\"voices\":[" + voices + "]},\"fmod\":" +
+    sender_.text(conn, event("audio-state", ",\"godot\":" +
+        (source_armed_ ? "{\"buses\":[],\"voices\":[" + voices + "]}" : "null") + ",\"fmod\":" +
         (demo_ || cue_attached() ? fmod_snapshot(demo_ ? bankset : bank, cues_.group_snapshot(), demo_ ? lane : lanes) : "null")), true);
   });
   if (godot_) {
@@ -259,6 +260,7 @@ std::string Hub::json() const {
   }
   j.key("cue").object_begin().field("attached", cue_attached());
   j.key("ring_high_water").unsigned_integer(cues_.high_water());
+  j.key("dropped_zero_gain").unsigned_integer(cues_.dropped_zero_gain());
   j.key("groups_full").unsigned_integer(cues_.groups_full());
   j.key("groups_refused").unsigned_integer(cues_.groups_refused()).object_end();
   j.key("link"); link_.evidence(j);

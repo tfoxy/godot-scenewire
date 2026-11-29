@@ -54,6 +54,26 @@ bool paired(const std::vector<std::string> &texts) {
 }
 int main() {
   a::Config cfg;
+  // Match the Godot snapshot to the capability advertised for an unattached source.
+  for (bool armed : {false, true}) {
+    Fake t; a::Hub h(cfg, t, false, armed, false);
+    h.sender().add(1);
+    h.sender().text(1, "{\"type\":\"track-ready\",\"audio\":{\"clock_us\":1" + h.ready(1) + "}");
+    h.opened(1); h.sender().frame();
+    j::JValue ready, snapshot;
+    const bool parsed = t.texts.size() == 2 && j::Reader(t.texts[0]).parse(&ready) &&
+        j::Reader(t.texts[1]).parse(&snapshot);
+    const auto *audio = ready.get("audio");
+    const auto *capability = audio ? audio->get("godot") : nullptr;
+    const auto *godot = snapshot.get("godot");
+    check(parsed && ready.get("type") && ready.get("type")->text == "track-ready" &&
+        capability && capability->kind == j::JValue::Bool && capability->b == armed,
+        armed ? "armed no-slab track-ready advertises Godot" : "unarmed no-slab track-ready advertises no Godot");
+    check(parsed && godot && (armed ? godot->kind == j::JValue::Object : godot->kind == j::JValue::Null),
+        armed ? "armed no-slab audio-state keeps Godot object" : "unarmed no-slab audio-state has null Godot");
+    if (armed) check(t.texts[1].find("\"godot\":{\"buses\":[],\"voices\":[]}") != std::string::npos,
+        "armed no-slab Godot object is byte-identical");
+  }
   for (bool threaded : {false, true}) {
     Fake t; t.threaded = threaded;
     a::Sender s(cfg, t, false); s.add(1); t.queued = cfg.queue_bytes;
@@ -178,6 +198,9 @@ int main() {
   }
   {
     Fake t; a::Hub h(cfg, t, true); h.sender().add(1, "legacy"); h.opened(1); h.sender().frame();
+    check(h.ready(1).find("\"godot\":true") != std::string::npos && !t.texts.empty() &&
+        t.texts[0].find("\"godot\":{\"buses\":[],\"voices\":[]}") != std::string::npos,
+        "demo advertises Godot and keeps byte-identical initial synthetic object");
     h.removed(1);
     const auto wav = a::Hub::synthetic_wav();
     h.asset_served("asset-hash", "wav", wav.size());
@@ -202,7 +225,9 @@ int main() {
     source.volumes(voice.key, {0, 1, 2, 3, 4, 5}, {}, 6, 3);
     source.drop(sample.key, 4);
     Fake t; auto config = cfg; config.godot_sample = true;
-    a::Hub h(config, t); h.sender().add(1); h.opened(1); h.sender().frame();
+    a::Hub h(config, t); h.sender().add(1);
+    check(h.ready(1).find("\"godot\":true") != std::string::npos, "available slab advertises Godot");
+    h.opened(1); h.sender().frame();
     check(t.texts.size() == 3 && t.texts[0].find("\"voice\":1") != std::string::npos &&
           t.texts[1].find("\"type\":\"sample\"") != std::string::npos &&
           t.texts[2].find("\"bus\":5") != std::string::npos, "Hub joins restore retained sample and every route");
@@ -222,7 +247,9 @@ int main() {
     check(closed.size() == 2 && closed[0].reason == "audio-overflow" && closed[1].reason == "audio-overflow",
           "bus overflow resync closes every open audio connection");
     h.removed(1); h.removed(2); const auto before = t.texts.size();
-    h.sender().add(3); h.opened(3); h.sender().frame();
+    h.sender().add(3);
+    check(h.ready(3).find("\"godot\":false") != std::string::npos, "unavailable slab advertises no Godot even when armed");
+    h.opened(3); h.sender().frame();
     check(t.texts.size() > before && t.texts[before].find("\"godot\":null") != std::string::npos, "reconnect after bus overflow contains null Godot source");
   }
   std::printf("rs_audio_test: %d checks, %d failures\n", checks, failures);

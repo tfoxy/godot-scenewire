@@ -1,3 +1,6 @@
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
 #include "../grc_fmod.h"
 #include "cache.hpp"
 #include "link.hpp"
@@ -10,13 +13,49 @@
 #include <limits>
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 namespace grc::fmod {
 namespace {
+std::string module_path() {
+#if defined(_WIN32)
+  HMODULE module = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+      reinterpret_cast<LPCWSTR>(&module_path), &module)) return "?";
+  std::vector<wchar_t> wide(32768);
+  const auto length = GetModuleFileNameW(module, wide.data(), static_cast<DWORD>(wide.size()));
+  if (!length || length >= wide.size()) return "?";
+  const auto size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(length), nullptr, 0, nullptr, nullptr);
+  if (!size) return "?";
+  std::string path(size, '\0');
+  if (WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(length), path.data(), size, nullptr, nullptr) != size)
+    return "?";
+  return path;
+#else
+  Dl_info info{};
+  if (dladdr(reinterpret_cast<const void *>(&module_path), &info) && info.dli_fname && *info.dli_fname)
+    return info.dli_fname;
+  return "?";
+#endif
+}
+void log_start(const char *result) {
+  // The module stays loaded for process life, including after a latched failure.
+  static std::once_flag logged;
+  std::call_once(logged, [result] {
+    const auto path = module_path();
+    std::fprintf(stdout, "[grc-audio] module start abi=%u result=%s path=%s\n", GRC_FMOD_ABI_VERSION, result, path.c_str());
+    std::fflush(stdout);
+  });
+}
 void copy_reason(char *out, std::size_t cap, const std::string &reason) {
   if (!out || !cap) return;
   const auto n = std::min(cap - 1, reason.size());
@@ -31,6 +70,7 @@ class Module {
     attempted_ = true;
     if (!host || host->abi_version != GRC_FMOD_ABI_VERSION || host->size < sizeof(*host) || !host->config) {
       reason_ = "create";
+      log_start("invalid-host-abi");
       copy_reason(error, cap, reason_);
       return 0;
     }
@@ -39,6 +79,7 @@ class Module {
     if (banks) {
       if (banks->abi_version != GRC_FMOD_ABI_VERSION || banks->size < sizeof(*banks)) {
         reason_ = "bank-load";
+        log_start("invalid-bank-source-abi");
         copy_reason(error, cap, reason_);
         return 0;
       }
@@ -50,6 +91,7 @@ class Module {
       }).detach();
     } catch (...) {
       reason_ = "create";
+      log_start("worker-create");
       copy_reason(error, cap, reason_);
       return 0;
     }
@@ -124,7 +166,12 @@ class Module {
       const auto core = config("core_lib", "libfmod.so.14"), studio_name = config("studio_lib", "libfmodstudio.so.14");
 #endif
       Api api;
-      api.bind(core.c_str(), studio_name.c_str());
+      try {
+        api.bind(core.c_str(), studio_name.c_str());
+      } catch (const std::exception &error) {
+        log_start(std::strcmp(error.what(), "version") == 0 ? "missing-symbol" : error.what());
+        throw;
+      }
       // Banks outlive the Studio system, including release-time file callbacks.
       std::unique_ptr<Banks> banks;
       struct System {
@@ -199,7 +246,9 @@ class Module {
       {
         std::lock_guard lock(mutex_);
         cache_ = cache; pool_ = pool;
-        on_ = !stopping_; reason_ = stopping_ ? "stopped" : ""; ready_ = true; changed_.notify_all();
+        on_ = !stopping_; reason_ = stopping_ ? "stopped" : "";
+        log_start(on_ ? "ok" : reason_.c_str());
+        ready_ = true; changed_.notify_all();
       }
       for (;;) {
         std::deque<Command> commands;
@@ -258,6 +307,7 @@ class Module {
     } catch (...) {
       failure = "create";
     }
+    if (!failure.empty()) log_start(failure.c_str());
     if (!failure.empty() && host.log) {
       // One diagnostic for the first failure. No product callback holds our locks.
       const std::string line = "grc_fmod off: " + failure;

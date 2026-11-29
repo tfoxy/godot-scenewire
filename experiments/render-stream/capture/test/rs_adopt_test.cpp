@@ -3319,10 +3319,12 @@ AdoptPlan make_viewport_plan() {
     v.canvas_xform = kMoved;
     return v;
   };
-  plan.viewports.push_back(surface(kA, kRootViewport, 64, 0x5101, true));
-  plan.viewports.push_back(surface(kB, kA, 65, 0x5102, true));
-  plan.viewports.push_back(surface(kC, kRootViewport, 66, 0x5103, true));
-  plan.viewports.push_back(surface(kD, kRootViewport, 67, 0x5101, false));
+  plan.viewports = {
+      surface(kA, kRootViewport, 64, 0x5101, true),
+      surface(kB, kA, 65, 0x5102, true),
+      surface(kC, kRootViewport, 66, 0x5103, true),
+      surface(kD, kRootViewport, 67, 0x5101, false),
+  };
   AdoptedLayer layer;
   layer.canvas = 0x5201;
   layer.viewport = kA;

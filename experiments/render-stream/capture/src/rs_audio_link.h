@@ -15,7 +15,9 @@ std::string boot_clock_domain(std::string_view platform, std::uint64_t seconds);
 // sender-owned; only drain() invokes the product's non-reentrant callback.
 class Link {
  public:
-  explicit Link(Sender &sender);
+  // An optional diagnostic sink receives complete lines, under the link mutex.
+  // Production uses stdout, matching the capture's audio probe diagnostics.
+  explicit Link(Sender &sender, std::function<void(const std::string &)> log = {});
   ~Link();
   void shutdown();
   int attach(const grc_audio_link_v1 *link);
@@ -58,7 +60,9 @@ class Link {
   std::uint16_t effective_mask(const Connection &c) const;
   void update_mask();
   bool receive(const LinkMessage &m);
+  void log(const std::string &message) const;
   Sender &sender_;
+  std::function<void(const std::string &)> log_;
   mutable std::mutex mu_;
   grc_audio_link_v1 api_{};
   std::string state_ = "detached", reason_, domain_, bankset_ = std::string(32, '0');

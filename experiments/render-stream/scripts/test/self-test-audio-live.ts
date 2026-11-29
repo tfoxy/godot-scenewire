@@ -61,7 +61,11 @@ interface Connection {
 interface Evidence {
   schema: string;
   godot: { state: string; unsampled: number };
-  cue: { attached: boolean; ring_high_water: number };
+  cue: {
+    attached: boolean;
+    ring_high_water: number;
+    dropped_zero_gain: number;
+  };
   link: { state: string; clock_domain: string | null; bankset: string | null };
   send_path: Record<string, string>;
   connections: Connection[];
@@ -427,6 +431,7 @@ try {
       e.godot.unsampled === 0,
     "schema and synthetic Godot source state",
   );
+  check(e.cue.dropped_zero_gain === 0, "demo reports zero muted cue drops");
   check(
     e.cue.attached === false &&
       e.cue.ring_high_water === 0 &&

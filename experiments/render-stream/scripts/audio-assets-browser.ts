@@ -230,6 +230,7 @@ try {
       pending_ends_full: number;
       pending_updates_full: number;
     };
+    cue: { dropped_zero_gain: number };
     assets: { hash: string; codec: string; hits: number; bytes: number }[];
   }
   let accounting: AudioEvidence | undefined;
@@ -251,6 +252,11 @@ try {
       })
     );
   }, "exact per-asset hit and byte accounting");
+  assert.equal(
+    accounting!.cue.dropped_zero_gain,
+    0,
+    "asset-only stream has no muted cue drops",
+  );
   assert.deepEqual(accounting!.godot, {
     state: "sample",
     unsampled: null,

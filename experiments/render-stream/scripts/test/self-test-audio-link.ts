@@ -82,7 +82,11 @@ interface Text {
 interface Evidence {
   connections: { messages: Record<string, number> }[];
   link: { wants: number; relayed_bytes: number; relayed_blocks: number };
-  cue: { attached: boolean; ring_high_water: number };
+  cue: {
+    attached: boolean;
+    ring_high_water: number;
+    dropped_zero_gain: number;
+  };
 }
 async function open(port: number, credential: string) {
   const { track, status } = await RawTrack.open(port, "render-stream-audio.1");
@@ -246,6 +250,10 @@ try {
       evidence().link.relayed_bytes === 4192 &&
       evidence().link.relayed_blocks === 2,
     "one want and one complete relay in evidence",
+  );
+  check(
+    evidence().cue.dropped_zero_gain === 0,
+    "unmuted link reports zero muted cue drops",
   );
   check(
     evidence().cue.attached &&

@@ -47,6 +47,7 @@ class CueIngress {
   bool overflow(); // consumes the overflow and disables producers atomically
   std::string group_snapshot() const;
   std::uint64_t high_water() const { return ring_.high_water(); }
+  std::uint64_t dropped_zero_gain() const { return dropped_zero_gain_.load(std::memory_order_relaxed); }
   std::uint64_t groups_full() const { return groups_full_.load(std::memory_order_relaxed); }
   std::uint64_t groups_refused() const { return groups_refused_.load(std::memory_order_relaxed); }
  private:
@@ -61,7 +62,7 @@ class CueIngress {
   std::uint64_t epoch_ = 0;
   CueRing ring_;
   std::atomic<bool> overflow_{false};
-  std::atomic<std::uint64_t> groups_full_{0}, groups_refused_{0};
+  std::atomic<std::uint64_t> groups_full_{0}, groups_refused_{0}, dropped_zero_gain_{0};
 };
 // The storage is allocated on the first grant and retained until library unload:
 // a producer that loaded the dormant gate before teardown must never see freed memory.
