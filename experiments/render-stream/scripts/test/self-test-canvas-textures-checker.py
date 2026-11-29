@@ -137,6 +137,25 @@ def strict_refusals(root):
             "records": [{"rid": int(rid), "reason": "not-2d-unproven"} for rid in CANVASES]})
 
 
+class LateDrawOrder(unittest.TestCase):
+    """Arm-redraw wrappers bind by the late draw's capture frame; the late wrapper binds after it,
+    however many frames the sliced census and the staged drain take."""
+
+    LATE = {"fixture_frame": 52, "capture_frame": 51}
+
+    def test_arm_redraw_wrappers_bind_by_the_late_draw(self):
+        for index in [0, 1]:
+            self.assertTrue(checker.adopts_in_order(index, 48, self.LATE))
+            self.assertTrue(checker.adopts_in_order(index, 51, self.LATE))
+
+    def test_arm_redraw_wrapper_after_the_late_draw_fails(self):
+        self.assertFalse(checker.adopts_in_order(0, 52, self.LATE))
+
+    def test_late_wrapper_binds_after_the_late_draw(self):
+        self.assertTrue(checker.adopts_in_order(2, 52, self.LATE))
+        self.assertFalse(checker.adopts_in_order(2, 51, self.LATE))
+
+
 UNRESOLVED_REASON = {"mismatch": "selfcheck-mismatch", "bad-derivation": "derive-create-pattern"}
 
 

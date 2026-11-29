@@ -84,10 +84,14 @@ func _process(_delta: float) -> void:
 		_save("pending-mutation.json", {"fixture_frame": _frame, "capture_frame_upper": int(state["frame"]) + 1,
 			"canvas": str(_canvases[1].get_id()), "diffuse": str(_textures[0].get_rid().get_id()),
 			"filter": RenderingServer.CANVAS_ITEM_TEXTURE_FILTER_LINEAR})
-	elif _frame == 45:
+	elif _frame == 65:
+		# A rendered attach slices the resource census, one unit per one-us drain, ahead of the
+		# staged wrappers; together they take thirty-odd frames after arm. Draw the late wrapper
+		# well after that drain and record when, so the checker can order bindings against it.
 		_check(_armed, "capture armed")
 		_late = true
 		queue_redraw()
+		_save("late-draw.json", {"fixture_frame": _frame, "capture_frame": int(_api.call("state")["frame"])})
 	elif _frame == 70:
 		_invoke("disarm")
 	elif _frame == 75:

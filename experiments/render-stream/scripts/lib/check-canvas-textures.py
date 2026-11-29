@@ -8,6 +8,14 @@ import sys
 from pathlib import Path
 
 
+def adopts_in_order(index, binding_frame, late_draw):
+    """Wrappers 0 and 1 bind in the arm's staged drain, behind the sliced resource census. The
+    fixture draws wrapper 2 later, at a process step where the capture had reached
+    late_draw["capture_frame"], so wrapper 2 binds in a later frame and 0 and 1 by then."""
+    late = late_draw["capture_frame"]
+    return binding_frame > late if index == 2 else binding_frame <= late
+
+
 def judge(root, renderer, negative=False, mismatch=False, derived=False, bad_derivation=False):
     checks = []
 
@@ -202,7 +210,7 @@ def judge(root, renderer, negative=False, mismatch=False, derived=False, bad_der
                         and row.get("value") == expected_filter for row in adopted_rows),
                     directory.name + ": current texture filter " + str(index))
             if arm == 1:
-                require(binding["frame"] >= 44 if index == 2 else binding["frame"] < 44,
+                require(adopts_in_order(index, binding["frame"], load("late-draw.json")),
                         "first reference adopts at arm redraw or later draw: " + str(index))
         for image in source["sources"]:
             adopted = next((row for row in rows if row.get("rid") == image["rid"]
