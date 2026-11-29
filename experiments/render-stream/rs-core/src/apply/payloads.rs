@@ -34,10 +34,9 @@ pub struct TexturePixels {
     /// process material names (render-stream-12.md "Curve textures"). GSW's particle simulation
     /// samples them on the CPU at their stored values (`rgba` clamps them to [0, 1]).
     pub floats: Option<Vec<f32>>,
-    /// Which texels of `rgba` are fully opaque, made beside the RGBA8 pixels and built from them
-    /// when first asked (None for a block, half-float or empty texture: those never count as
-    /// opaque). The applier's cover walk reads it to prove that a draw sampling this texture
-    /// overwrites what lies beneath.
+    /// Opaque texels from RGBA8, or an enabled matching GOM1 proof for an original block variant.
+    /// Half-float, empty and transcoded block textures have no proof. The applier's cover walk
+    /// reads it to prove that a draw sampling this texture overwrites what lies beneath.
     pub opacity: Option<std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>>,
     /// The payload's own `Image.Format` name, mipmaps flag and `data` length (every level): what
     /// the native receiver's upload accounting reads (the former GDScript applier, `rs_applier.gd`, removed in G7gd; `uploads[].data_bytes`).
@@ -571,6 +570,12 @@ pub type HashBuild = std::hash::BuildHasherDefault<crate::validate::IdHasher>;
 #[derive(Default)]
 pub struct PayloadStore {
     pub textures: HashMap<Hash, TexturePixels, HashBuild>,
+    opacity_maps: bool,
+    maps: HashMap<Hash, Vec<u8>, HashBuild>,
+    map_tables: HashMap<Hash, std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>, HashBuild>,
+    /// Failed block-map bindings since construction; missing bodies and mismatched level 0.
+    pub opacity_map_missing: u64,
+    pub opacity_map_mismatched: u64,
     pub meshes: HashMap<Hash, MeshGeometry, HashBuild>,
     /// Shader code (GRP1): a payload's, or a `withheld` shader's from the adapter's library. The
     /// adapter transpiles it once per hash ([`super::Applier::pending_shaders`], G7s).
@@ -611,20 +616,102 @@ fn decoded_bytes(d: &Decoded) -> u64 {
         Decoded::Texture(px) => px.held_bytes(),
         Decoded::Mesh(g) => g.data_bytes(),
         Decoded::Shader(code) => code.len() as u64,
+        Decoded::OpacityMap(bytes) => bytes.len() as u64,
     }
 }
 
 impl PayloadStore {
+    /// Opt in to retaining verified GOM1 bodies. Disabled stores ignore them before decode.
+    pub fn set_opacity_maps(&mut self, on: bool) {
+        self.opacity_maps = on;
+        if !on {
+            let hashes: Vec<_> = self.maps.keys().copied().collect();
+            for hash in hashes { self.release(&hash); }
+            for px in self.textures.values_mut().filter(|px| px.compressed.is_some()) {
+                px.opacity = None;
+            }
+        }
+    }
+
+    pub fn opacity_maps_enabled(&self) -> bool {
+        self.opacity_maps
+    }
+
+    /// Bind only original block variants. Construct on first staging need and share by map hash;
+    /// unused map bodies need no table, and the cover walk never decodes wire bytes.
+    pub fn prepare_opacity_maps(&mut self, state: &crate::state::ResolvedState) {
+        use crate::state::{EntryStatus, TextureKind, VariantEncoding};
+        use gsw_canvas_draw_list::opacity::Opacity;
+        if !self.opacity_maps { return; }
+        let mut bindings: HashMap<Hash, Option<Hash>, HashBuild> = HashMap::default();
+        for t in state.textures.values().filter(|t| {
+            t.kind == TextureKind::Image && t.status == EntryStatus::Ok
+        }) {
+            for v in t.variants.iter().filter(|v| v.encoding == VariantEncoding::Block) {
+                let map = v.opacity.map(|(h, _)| h);
+                bindings.entry(v.hash).and_modify(|old| {
+                    // Conflicting bindings cannot assign a proof to shared payload pixels.
+                    if *old != map { *old = None; }
+                }).or_insert(map);
+            }
+        }
+        for (hash, px) in self.textures.iter_mut().filter(|(_, px)| px.compressed.is_some()) {
+            px.opacity = None;
+            let Some(Some(map_hash)) = bindings.get(hash) else { continue; };
+            let Some(bytes) = self.maps.get(map_hash) else {
+                self.opacity_map_missing += 1;
+                continue;
+            };
+            if let Some(table) = self.map_tables.get(map_hash) {
+                if table.width() == px.width && table.height() == px.height {
+                    px.opacity = Some(table.clone());
+                } else {
+                    self.opacity_map_mismatched += 1;
+                }
+                continue;
+            }
+            let map = crate::payload::decode_opacity(bytes).expect("verified map body");
+            if map.width != px.width || map.height != px.height {
+                self.opacity_map_mismatched += 1;
+                continue;
+            }
+            let table = std::sync::Arc::new(if map.flags != 0 {
+                Opacity::from_uniform_map(map.width, map.height, map.flags == 1)
+            } else {
+                Opacity::from_cell_map(map.width, map.height, map.cell_log2, map.classes, map.masks)
+            });
+            px.opacity = Some(table.clone());
+            self.map_tables.insert(*map_hash, table);
+        }
+    }
+
+    /// Map bodies of referenced original block payloads share their residency protection.
+    pub fn protect_opacity_maps(
+        &self, state: &crate::state::ResolvedState, referenced: &mut HashSet<Hash>,
+    ) {
+        if !self.opacity_maps { return; }
+        for t in state.textures.values() {
+            for v in &t.variants {
+                if v.encoding == crate::state::VariantEncoding::Block && referenced.contains(&v.hash) {
+                    if let Some((hash, _)) = v.opacity { referenced.insert(hash); }
+                }
+            }
+        }
+    }
+
     pub fn has(&self, hash: &Hash) -> bool {
         self.textures.contains_key(hash)
             || self.meshes.contains_key(hash)
             || self.shaders.contains_key(hash)
+            || self.maps.contains_key(hash)
     }
 
     pub fn clear(&mut self) {
         self.textures.clear();
         self.meshes.clear();
         self.shaders.clear();
+        self.maps.clear();
+        self.map_tables.clear();
         self.order.clear();
         self.touched.clear();
         self.bytes = 0;
@@ -654,6 +741,7 @@ impl PayloadStore {
         v: &crate::validate::Validator,
         record: &[u8],
     ) -> Result<u32, crate::wire::Error> {
+        self.prepare_opacity_maps(v.state());
         // The motion measure reads what this transaction ingested, never an earlier one's.
         self.dynamic.recycle_moved();
         self.multimeshes.recycle_moved();
@@ -670,12 +758,13 @@ impl PayloadStore {
         self.dynamic.ingest(v.state(), v.dynamic_bodies(), record)
     }
 
-    /// W11c: every hash held (textures, meshes and shaders).
+    /// Every hash held (textures, meshes, shaders and enabled opacity maps).
     pub fn hashes(&self) -> impl Iterator<Item = &Hash> + '_ {
         self.textures
             .keys()
             .chain(self.meshes.keys())
             .chain(self.shaders.keys())
+            .chain(self.maps.keys())
     }
 
     /// P3-LV: removes `hash` from every table and from `bytes` (its slot in `order` goes stale).
@@ -688,6 +777,10 @@ impl PayloadStore {
         }
         if let Some(c) = self.shaders.remove(hash) {
             self.bytes = self.bytes.saturating_sub(c.len() as u64);
+        }
+        self.map_tables.remove(hash);
+        if let Some(bytes) = self.maps.remove(hash) {
+            self.bytes = self.bytes.saturating_sub(bytes.len() as u64);
         }
         self.touched.remove(hash);
     }
@@ -717,6 +810,11 @@ impl PayloadStore {
         version: u8,
         verify: bool,
     ) -> Result<(), crate::wire::Error> {
+        if !self.opacity_maps
+            && crate::payload::payload_kind(bytes, version) == crate::payload::PayloadKind::OpacityMap
+        {
+            return Ok(());
+        }
         let d = verify_decode(bytes, expected, version, verify)?;
         self.insert(*expected, d);
         Ok(())
@@ -725,6 +823,7 @@ impl PayloadStore {
     /// A payload [`verify_decode`] already checked against `hash` (G7o2: a staged payload moving
     /// into the store when its transaction is applied).
     pub fn insert(&mut self, hash: Hash, d: Decoded) {
+        if matches!(&d, Decoded::OpacityMap(_)) && !self.opacity_maps { return; }
         // A re-provide replaces the held entry and moves the hash to the back (its old slot goes
         // stale), as the scan-and-remove this replaces did.
         self.remove_held(&hash);
@@ -743,6 +842,7 @@ impl PayloadStore {
             Decoded::Shader(code) => {
                 self.shaders.insert(hash, code);
             }
+            Decoded::OpacityMap(bytes) => { self.maps.insert(hash, bytes); }
         }
     }
 
@@ -765,13 +865,14 @@ impl PayloadStore {
                 self.textures.get(h).map_or(0, |t| t.held_bytes())
                     + self.meshes.get(h).map_or(0, |m| m.data_bytes())
                     + self.shaders.get(h).map_or(0, |s| s.len() as u64)
+                    + self.maps.get(h).map_or(0, |s| s.len() as u64)
             })
             .sum()
     }
 
     /// G7k: entries currently held (the "memory-cache entries" metric G6s checks natively).
     pub fn len(&self) -> usize {
-        self.textures.len() + self.meshes.len() + self.shaders.len()
+        self.textures.len() + self.meshes.len() + self.shaders.len() + self.maps.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -808,6 +909,7 @@ pub enum Decoded {
     Texture(TexturePixels),
     Mesh(MeshGeometry),
     Shader(String),
+    OpacityMap(Vec<u8>),
 }
 
 /// The SHA-256 check against `expected` (skipped only by `verify == false`, the
@@ -855,6 +957,10 @@ fn decode_payload(bytes: &[u8], version: u8) -> Result<Decoded, crate::wire::Err
     use crate::payload::{decode_mesh, decode_shader, decode_texture_v, payload_kind, PayloadKind};
     let bad = bad_payload;
     Ok(match payload_kind(bytes, version) {
+        PayloadKind::OpacityMap => {
+            crate::payload::decode_opacity(bytes)?;
+            Decoded::OpacityMap(bytes.to_vec())
+        }
         PayloadKind::Texture => {
             let t = decode_texture_v(bytes, version)?;
             Decoded::Texture(texture_pixels(
@@ -991,6 +1097,10 @@ impl PayloadStream {
         stream.verify = true;
         stream.external_digest = Some(digest);
         stream
+    }
+
+    pub fn is_opacity_map(&self) -> bool {
+        crate::payload::payload_kind(&self.buf, self.version) == crate::payload::PayloadKind::OpacityMap
     }
 
     pub fn expected(&self) -> &Hash {
@@ -1171,6 +1281,7 @@ impl PayloadStage {
             Decoded::Texture(_) => "otherTexture",
             Decoded::Mesh(_) => "mesh",
             Decoded::Shader(_) => "shader",
+            Decoded::OpacityMap(_) => "opacityMap",
         };
         (kind, decoded_bytes(&s.decoded))
     }
@@ -1344,6 +1455,96 @@ pub fn needed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_map_attaches_to_original_block() {
+        use crate::validate::{Accepted, Options, Validator};
+        let data = include_bytes!("../../../protocol/golden-20/inline-opacity.rs20");
+        let spans = crate::wire::split_records(data, 20).unwrap();
+        let mut store = PayloadStore::default();
+        store.set_opacity_maps(true);
+        let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(20)).unwrap();
+        let mut checked = 0;
+        for span in &spans[1..] {
+            let record = span.bytes(data);
+            match v.accept(record, span.offset).unwrap() {
+                Accepted::Resource { hash } => {
+                    store.provide(v.inline_payload(&hash).unwrap(), &hash, 20, true).unwrap();
+                }
+                Accepted::Transaction => {
+                    for t in v.state().textures.values() {
+                        for variant in &t.variants {
+                            if variant.opacity.is_some() {
+                                let w = t.width as u32;
+                                let h = t.height as u32;
+                                store.textures.insert(variant.hash,
+                                    texture_block_level0(variant.format.as_deref().unwrap(), w, h,
+                                        &vec![0; (w.div_ceil(4) * h.div_ceil(4) * 16) as usize]).unwrap().unwrap());
+                            }
+                        }
+                    }
+                    store.accept_transaction(&v, record).unwrap();
+                    for t in v.state().textures.values() {
+                        for variant in &t.variants {
+                            if variant.opacity.is_some() {
+                                assert!(store.textures[&variant.hash].opacity.is_some(),
+                                    "original block must receive its inline map's proof");
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
+    fn inline_opacity_fill_ingestion() {
+        use crate::validate::{Accepted, Options, Validator};
+        let data = include_bytes!("../../../protocol/golden-20/inline-opacity.rs20");
+        let spans = crate::wire::split_records(data, 20).unwrap();
+        for on in [false, true] {
+            let mut store = PayloadStore::default();
+            store.set_opacity_maps(on);
+            let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(20)).unwrap();
+            let mut maps = 0;
+            for span in &spans[1..] {
+                if let Accepted::Resource { hash } = v.accept(span.bytes(data), span.offset).unwrap() {
+                    let bytes = v.inline_payload(&hash).unwrap();
+                    store.provide(bytes, &hash, 20, true).unwrap();
+                    if bytes.starts_with(&crate::payload::GOM1_MAGIC) {
+                        maps += 1;
+                        assert_eq!(store.has(&hash), on);
+                        if on {
+                            let held = store.total_bytes();
+                            assert!(store.provide(bytes, &Hash([0; 32]), 20, true).is_err());
+                            assert_eq!(store.total_bytes(), held);
+                            assert!(store.hashes().any(|h| *h == hash));
+                            assert!(store.release(&hash));
+                            assert_eq!(store.total_bytes(), held - bytes.len() as u64);
+                            store.provide(bytes, &hash, 20, true).unwrap();
+                            store.set_opacity_maps(false);
+                            assert!(!store.has(&hash));
+                        }
+                    }
+                }
+            }
+            assert_eq!(maps, 1);
+        }
+    }
+
+    #[test]
+    fn disabled_maps_ignore_even_malformed_bodies() {
+        let bytes = crate::payload::GOM1_MAGIC;
+        let mut store = PayloadStore::default();
+        store.provide(&bytes, &Hash([0; 32]), 20, true).unwrap();
+        assert_eq!(store.total_bytes(), 0);
+        assert_eq!(store.hashes().count(), 0);
+        store.set_opacity_maps(true);
+        assert!(store.provide(&bytes, &crate::wire::sha256(&bytes), 20, true).is_err());
+    }
 
     /// A 2×1 RGBA8 GRT1 payload.
     fn grt1(px: [u8; 8]) -> Vec<u8> {

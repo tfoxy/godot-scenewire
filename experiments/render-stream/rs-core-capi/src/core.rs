@@ -913,6 +913,7 @@ impl Core {
             PayloadKind::Mesh => payload::decode_mesh(bytes).map(|_| ()),
             PayloadKind::Shader => payload::decode_shader(bytes).map(|_| ()),
             PayloadKind::Ktx2 => payload::decode_ktx2(bytes).map(|_| ()),
+            PayloadKind::OpacityMap => Ok(()),
         };
         if let Err(e) = decoded {
             return Err(format!(

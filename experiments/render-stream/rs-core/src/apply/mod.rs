@@ -978,6 +978,7 @@ pub struct Applier {
     /// opaque only where the whole block it was reduced from is. An adapter sets the real value;
     /// the default, 2048, is the smallest a WebGL2 or GLES3 context may report. 0: no limit.
     pub max_texture_side: u32,
+    map_opacity_active: bool,
     cover: cover::CoverState,
     /// render-stream/16 viewport surfaces (surfaces.rs). The `viewports` core option: false
     /// applies the viewport table but builds no surface pass (every `viewport` texture samples
@@ -1598,6 +1599,7 @@ impl Applier {
             reconcile_frozen: false,
             cover_walk: true,
             max_texture_side: 2048,
+            map_opacity_active: false,
             cover: cover::CoverState::default(),
             viewports_enabled: true,
             surfaces: None,
@@ -2108,6 +2110,7 @@ impl Applier {
         // applier's: a default `delivery` would pick other variants than the ones resident.
         self.delivery = old.delivery;
         self.stream_version = old.stream_version;
+        self.map_opacity_active = old.map_opacity_active;
     }
 
     /// Step 2's half of the applier (Q14c): update the named textures from the accepted
@@ -2212,6 +2215,18 @@ impl Applier {
                     if !kept {
                         push(sel.hash, out);
                     }
+                }
+            }
+        }
+        if store.opacity_maps_enabled() {
+            for id in self.pending.iter().chain(self.resident.keys()) {
+                let Some(t) = state.textures.get(id) else { continue; };
+                let hash = self.resident.get(id).and_then(|r| kept_hash(&self.delivery, r, t))
+                    .or_else(|| self.delivery.select(t).map(|s| s.hash));
+                if let Some(v) = t.variants.iter().find(|v| {
+                    v.encoding == crate::state::VariantEncoding::Block && Some(v.hash) == hash
+                }) {
+                    if let Some((map, _)) = v.opacity { push(map, out); }
                 }
             }
         }
@@ -2615,6 +2630,22 @@ impl Applier {
             }
         }
         self.pending = pending;
+        // A map may arrive or change while the block payload stays resident. Refresh facts without
+        // uploading pixels; disabling maps clears previously attached proofs on the next apply.
+        if payloads.opacity_maps_enabled() || self.map_opacity_active {
+            let mut changed = false;
+            for r in self.resident.values_mut() {
+                if crate::delivery::block_family(&r.format).is_some() {
+                    let next = r.hash.and_then(|h| payloads.textures.get(&h))
+                        .and_then(|px| px.opacity.clone());
+                    changed |= r.opacity.as_ref().map(|o| o.id())
+                        != next.as_ref().map(|o| o.id());
+                    r.opacity = next;
+                }
+            }
+            if changed { self.opacity_changed(); }
+        }
+        self.map_opacity_active = payloads.opacity_maps_enabled();
         resized
     }
 

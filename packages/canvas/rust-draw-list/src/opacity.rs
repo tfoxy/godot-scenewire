@@ -135,6 +135,24 @@ impl Opacity {
         }
     }
 
+    /// A whole-level map proof. It carries no positive-alpha facts, even when opaque.
+    pub fn from_uniform_map(width: u32, height: u32, opaque: bool) -> Opacity {
+        Opacity {
+            width,
+            height,
+            kind: if opaque && width > 0 && height > 0 {
+                Kind::All
+            } else {
+                Kind::None
+            }.into(),
+            src: std::sync::Mutex::new(None),
+            any: std::sync::OnceLock::new(),
+            all: std::sync::OnceLock::new(),
+            id: next_id(),
+            nonzero: None,
+        }
+    }
+
     /// A conservative cell proof: packed 2-bit classes (0 neither, 1 opaque, 2 zero,
     /// 3 mixed), then one row-major LSB-first mask per mixed 32×32 block. Cell edges
     /// are `1 << cell_log2`; outside cells must be zero. Invalid input proves nothing.

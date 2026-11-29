@@ -2448,38 +2448,37 @@ impl Validator {
         let b = self.bufs.blocks[0];
         let bytes = &record[b.start..b.start + b.len];
         let len = b.len as i64;
-        let carried = if self.opts.version >= 20 && bytes.get(..8) == Some(&payload::GOM1_MAGIC) {
-            let map = payload::decode_opacity(bytes)?;
-            Carried::Opacity { width: map.width, height: map.height, len }
-        } else {
-            match payload::payload_kind(bytes, self.opts.version) {
-                PayloadKind::Shader => {
-                    payload::decode_shader(bytes)?;
-                    Carried::Shader { len }
-                }
-                PayloadKind::Mesh => {
-                    let m = payload::decode_mesh(bytes)?;
-                    Carried::Mesh {
-                        primitive: m.primitive,
-                        format: m.format,
-                        vertex_count: m.vertex_count,
-                        index_count: m.index_count,
-                        len,
-                    }
-                }
-                PayloadKind::Ktx2 => Carried::Ktx2 {
-                    shape: payload::decode_ktx2(bytes)?,
+        let carried = match payload::payload_kind(bytes, self.opts.version) {
+            PayloadKind::OpacityMap => {
+                let map = payload::decode_opacity(bytes)?;
+                Carried::Opacity { width: map.width, height: map.height, len }
+            }
+            PayloadKind::Shader => {
+                payload::decode_shader(bytes)?;
+                Carried::Shader { len }
+            }
+            PayloadKind::Mesh => {
+                let m = payload::decode_mesh(bytes)?;
+                Carried::Mesh {
+                    primitive: m.primitive,
+                    format: m.format,
+                    vertex_count: m.vertex_count,
+                    index_count: m.index_count,
                     len,
-                },
-                PayloadKind::Texture => {
-                    let t = payload::decode_texture_v(bytes, self.opts.version)?;
-                    Carried::Texture {
-                        format: t.format,
-                        width: t.width,
-                        height: t.height,
-                        mipmaps: t.mipmaps,
-                        len,
-                    }
+                }
+            }
+            PayloadKind::Ktx2 => Carried::Ktx2 {
+                shape: payload::decode_ktx2(bytes)?,
+                len,
+            },
+            PayloadKind::Texture => {
+                let t = payload::decode_texture_v(bytes, self.opts.version)?;
+                Carried::Texture {
+                    format: t.format,
+                    width: t.width,
+                    height: t.height,
+                    mipmaps: t.mipmaps,
+                    len,
                 }
             }
         };

@@ -124,6 +124,16 @@ impl CoverFacts for Facts<'_> {
 }
 
 impl Applier {
+    /// Proof changes can leave vertices untouched; discard cover memos that trust vertex dirt.
+    pub(super) fn opacity_changed(&mut self) {
+        if let Some(walk) = self.cover.walk.as_mut() {
+            walk.forget();
+        }
+        if let Some(tiles) = self.cover.tiles.as_mut() {
+            tiles.forget();
+        }
+    }
+
     /// Before `assemble` rebuilds the table: the list takes back the assembled table it was culled
     /// from (so the assembly marks the table dirty only when the assembled table changed), and the
     /// culled one is kept as what the executor last saw.

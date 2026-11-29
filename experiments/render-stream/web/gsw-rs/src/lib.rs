@@ -2326,9 +2326,21 @@ impl GswRs {
         let t = prof::start();
         let st = v.state();
         a.needed(st, v.delta(), &self.payloads, &mut self.needed);
+        let maps: HashSet<Hash> = if self.payloads.opacity_maps_enabled() && !self.needed.is_empty() {
+            st.textures.values().flat_map(|t| t.variants.iter()
+                .filter_map(|v| v.opacity.map(|(h, _)| h))).collect()
+        } else { HashSet::new() };
+        if !maps.is_empty() {
+            // An optional map dropped while disabled can remain carried and cannot be fetched.
+            self.needed.retain(|h| !maps.contains(h) || v.check_fetch(h).is_ok());
+        }
         self.provide_cursor = 0;
         self.stats.needed = self.needed.len() as u32;
         if self.needed.is_empty() {
+            if !maps.is_empty() {
+                self.needed_bytes.clear();
+                self.needed_kinds.clear();
+            }
             prof::add(prof::NEEDED, t);
             return ACCEPT_TRANSACTION;
         }
@@ -2343,7 +2355,9 @@ impl GswRs {
         let ktx2 = uastc_hashes(st);
         for h in &self.needed {
             self.needed_bytes.extend_from_slice(&h.0);
-            self.needed_kinds.push(if shader.contains(h) {
+            self.needed_kinds.push(if maps.contains(h) {
+                4
+            } else if shader.contains(h) {
                 2
             } else if mesh.contains(h) {
                 1
@@ -2652,9 +2666,20 @@ impl GswRs {
     }
 
     /// One byte per needed hash: 0 a texture (GRT1, `.grt`), 1 a mesh surface (GRM1, `.grm`),
-    /// 2 shader code (GRP1, `.grp`); the store's file extension.
+    /// 2 shader code (GRP1, `.grp`), 3 KTX2 (`.ktx2`), 4 opacity map (GOM1, `.gom1`).
     pub fn needed_kinds_ptr(&self) -> *const u8 {
         self.needed_kinds.as_ptr()
+    }
+
+    /// Enable GOM1 proofs for original block textures and fetch their map bodies. Default off.
+    pub fn set_opacity_maps(&mut self, on: bool) {
+        self.payloads.set_opacity_maps(on);
+    }
+
+    pub fn opacity_maps_json(&self) -> String {
+        format!("{{\"enabled\":{},\"missing\":{},\"mismatched\":{}}}",
+            self.payloads.opacity_maps_enabled(), self.payloads.opacity_map_missing,
+            self.payloads.opacity_map_mismatched)
     }
 
     /// Reserve room for the next needed payload; the caller writes it through a view.
@@ -2704,6 +2729,11 @@ impl GswRs {
             return -1;
         };
         let bytes = &self.payload_buf[..len];
+        if !self.payloads.opacity_maps_enabled()
+            && render_stream_core::payload::payload_kind(bytes, self.version)
+                == render_stream_core::payload::PayloadKind::OpacityMap {
+            return 0;
+        }
         match self
             .stage
             .stage(bytes, &hash, self.version, !self.opts.skip_payload_hash)
@@ -2797,6 +2827,7 @@ impl GswRs {
             self.error = format!("resource-unavailable: payload stream {id} is not open");
             return -1;
         };
+        if !self.payloads.opacity_maps_enabled() && s.is_opacity_map() { return 0; }
         match self.stage.stage_stream(s) {
             Ok(()) => {
                 self.verify.staged += 1;
@@ -3002,6 +3033,7 @@ impl GswRs {
         let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
             return 0;
         };
+        self.payloads.prepare_opacity_maps(v.state());
         a.pinned_shader_time = self.pinned_shader_time;
         let applied = if let Some(ablation) = self.opts.ablation.as_mut() {
             render_stream_core::apply::ablation::revisit_web(
@@ -3186,6 +3218,7 @@ impl GswRs {
         let mut referenced = a.referenced_payload_hashes();
         self.held.protect_payloads(&mut referenced);
         if let Some(v) = self.validator.as_ref() {
+            self.payloads.protect_opacity_maps(v.state(), &mut referenced);
             referenced.extend(
                 self.payloads.hashes().filter(|h| v.check_fetch(h).is_err()).copied(),
             );
@@ -3221,6 +3254,7 @@ impl GswRs {
             self.error = "apply before start".into();
             return -1;
         };
+        self.payloads.prepare_opacity_maps(v.state());
         // A deferred payload that reached the store since (`defer_payload`) is drawn by this apply.
         a.absorb_deferred(v.state(), &self.payloads);
         a.pinned_shader_time = self.pinned_shader_time;
@@ -3299,6 +3333,7 @@ impl GswRs {
                 let mut referenced = a.referenced_payload_hashes();
                 // Budgeted definitions still need this code after the apply's cache sweep.
                 self.held.protect_payloads(&mut referenced);
+                self.payloads.protect_opacity_maps(v.state(), &mut referenced);
                 // The same shared predicate native uses: named/carried inline bytes cannot
                 // be fetched again, even when no currently drawn command references them.
                 referenced.extend(
@@ -4544,6 +4579,8 @@ impl GswRs {
 
 #[cfg(test)]
 mod tween_tests;
+#[cfg(test)]
+mod opacity_tests;
 
 // Pure protocol helpers: the native C ABI exports the same JSON/text boundary.
 #[wasm_bindgen]

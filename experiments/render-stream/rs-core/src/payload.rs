@@ -687,7 +687,8 @@ pub fn decode_shader(bytes: &[u8]) -> Result<ShaderPayload<'_>, Error> {
 }
 
 /// The payload format a resource record's payload claims by its magic, as the validator tells them
-/// apart at `version` (GRP1 only from /5, GRM1 only from /4; anything else is read as GRT1).
+/// apart at `version` (GOM1 from /20, KTX2 from /9, GRP1 from /5, GRM1 from /4;
+/// anything else is read as GRT1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PayloadKind {
     Texture,
@@ -695,11 +696,15 @@ pub enum PayloadKind {
     Shader,
     /// /9 only: a `render-stream-texture/ktx2` payload, a delivery variant (never drawn directly).
     Ktx2,
+    /// /20: a level-0 opacity proof, never a drawable texture.
+    OpacityMap,
 }
 
 pub fn payload_kind(bytes: &[u8], version: u8) -> PayloadKind {
     let head = bytes.get(..8);
-    if version >= 9 && bytes.get(..12) == Some(&KTX2_IDENTIFIER[..]) {
+    if version >= 20 && head == Some(&GOM1_MAGIC[..]) {
+        PayloadKind::OpacityMap
+    } else if version >= 9 && bytes.get(..12) == Some(&KTX2_IDENTIFIER[..]) {
         PayloadKind::Ktx2
     } else if version >= 5 && head == Some(&GRP1_MAGIC[..]) {
         PayloadKind::Shader
@@ -1092,5 +1097,6 @@ mod opacity_tests {
         assert_eq!(decode_opacity(&good[..7]), Err(OpacityError::Magic));
         assert_eq!(decode_opacity(&good[..17]), Err(OpacityError::Length));
         assert_eq!(payload_kind(good, 19), PayloadKind::Texture);
+        assert_eq!(payload_kind(good, 20), PayloadKind::OpacityMap);
     }
 }

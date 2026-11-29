@@ -818,3 +818,224 @@ fn a_textured_cover_needs_every_sampled_texel_opaque() {
         assert_eq!(st.covered_draws, u32::from(!hole), "hole {hole}");
     }
 }
+
+fn map_body(flags: u8, mask: u64) -> Vec<u8> {
+    let mut b = crate::payload::GOM1_MAGIC.to_vec();
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&16u32.to_le_bytes());
+    b.extend_from_slice(&[2, flags]);
+    if flags == 0 {
+        b.push(3);
+        b.extend_from_slice(&mask.to_le_bytes());
+    }
+    b
+}
+
+fn block_map_scene(map: Hash, bytes: usize) -> ResolvedState {
+    let mut s = state_with(vec![
+        item(1, ON_ROOT, rect_cmds([2., 2., 4., 4.], [1., 0., 0., 1.])),
+        item(2, ON_ROOT, Commands {
+            list: vec![Command::TextureRectRegion {
+                tex: Some(5), transpose: false, clip_uv: false,
+                rect: [0., 0., 64., 32.], src: [5., 5., 6., 6.], modulate: [1.; 4],
+            }], ..Commands::default()
+        }),
+    ]);
+    s.textures.insert(5, Texture {
+        id: 5, origin: Origin::Created, adopted_content: None, kind: TextureKind::Image,
+        status: EntryStatus::Ok, reason: None, version: 1, hash: Some(Hash([8; 32])),
+        format: Some("RGBA8".into()), source_format: None, width: 16, height: 16,
+        mipmaps: false, payload_bytes: 1024,
+        variants: vec![TextureVariant {
+            encoding: VariantEncoding::Block, hash: Hash([9; 32]), payload_bytes: 256,
+            format: Some("DXT5".into()), params: None, opacity: Some((map, bytes as u64)),
+        }], size_override: None, canvas: None, target: None, viewport: None,
+    });
+    s
+}
+
+fn block_map_store(on: bool, body: &[u8]) -> PayloadStore {
+    let mut p = PayloadStore::default();
+    p.set_opacity_maps(on);
+    p.textures.insert(Hash([9; 32]),
+        payloads::texture_block_level0("DXT5", 16, 16, &[0; 256]).unwrap().unwrap());
+    p.provide(body, &crate::wire::sha256(body), 20, true).unwrap();
+    p
+}
+
+fn block_map_applier() -> Applier {
+    let mut a = Applier::new(viewport());
+    a.delivery = crate::delivery::DeliveryPrefs::parse("block,decoded", "s3tc").unwrap();
+    a.stream_version = 20;
+    a.set_cover_min_area(0);
+    a
+}
+
+#[test]
+fn block_map_opaque_proves_cover_and_maps_off_preserves_list() {
+    let body = map_body(1, 0);
+    let mut s = block_map_scene(crate::wire::sha256(&body), body.len());
+    let mut on = block_map_store(true, &body);
+    on.prepare_opacity_maps(&s);
+    let table = on.textures[&Hash([9; 32])].opacity.as_ref().unwrap();
+    assert!(table.all());
+    assert!(table.nonzero().is_none());
+    let id = table.id();
+    on.prepare_opacity_maps(&s);
+    assert_eq!(on.textures[&Hash([9; 32])].opacity.as_ref().unwrap().id(), id);
+    let mut a = block_map_applier();
+    assert_eq!(a.apply(&s, &full_delta(&s), &on).covered_draws, 1);
+
+    let mut off = block_map_store(false, &body);
+    off.prepare_opacity_maps(&s);
+    let mut before = block_map_applier();
+    before.apply(&s, &full_delta(&s), &off);
+    assert_eq!(before.stats.covered_draws, 0);
+    before.list.consumed();
+    let baseline = format!("{:?}", before.list);
+    s.textures.get_mut(&5).unwrap().variants[0].opacity = None;
+    let mut unchanged = block_map_applier();
+    unchanged.apply(&s, &full_delta(&s), &off);
+    unchanged.list.consumed();
+    assert_eq!(format!("{:?}", unchanged.list), baseline);
+}
+
+#[test]
+fn block_map_mixed_matches_rgba_cells_and_254_fails_closed() {
+    use gsw_canvas_draw_list::opacity::Opacity;
+    for hole in [false, true] {
+        let mut rgba = vec![255; 16 * 16 * 4];
+        let mut mask = 0u64;
+        for cy in 0..4usize {
+            for cx in 0..4usize {
+                let opaque = (1..3).contains(&cx) && (1..3).contains(&cy)
+                    && !(hole && (cx, cy) == (2, 2));
+                if opaque { mask |= 1 << (cy * 8 + cx); }
+                for y in cy * 4..cy * 4 + 4 {
+                    for x in cx * 4..cx * 4 + 4 {
+                        if !(1..3).contains(&cx) || !(1..3).contains(&cy) {
+                            rgba[4 * (y * 16 + x) + 3] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        if hole { rgba[4 * (8 * 16 + 8) + 3] = 254; }
+        let body = map_body(0, mask);
+        let s = block_map_scene(crate::wire::sha256(&body), body.len());
+        let mut p = block_map_store(true, &body);
+        p.prepare_opacity_maps(&s);
+        let map = p.textures[&Hash([9; 32])].opacity.as_ref().unwrap();
+        let oracle = Opacity::from_rgba8(16, 16, &rgba);
+        for y0 in (0..16).step_by(4) {
+            for x0 in (0..16).step_by(4) {
+                for y1 in (y0 + 4..=16).step_by(4) {
+                    for x1 in (x0 + 4..=16).step_by(4) {
+                        assert_eq!(map.region(x0, y0, x1 - 1, y1 - 1),
+                            oracle.region(x0, y0, x1 - 1, y1 - 1));
+                    }
+                }
+            }
+        }
+        assert!(!map.region(0, 0, 4, 4));
+        assert_eq!(map.region(4, 4, 11, 11), !hole);
+        if hole {
+            assert!(oracle.region(9, 9, 10, 10));
+            assert!(!map.region(9, 9, 10, 10), "a clear cell proves none of its texels");
+        }
+        let mut a = block_map_applier();
+        assert_eq!(a.apply(&s, &full_delta(&s), &p).covered_draws, u32::from(!hole));
+    }
+}
+
+#[test]
+fn block_map_late_replacement_mismatch_and_disable_refresh_resident() {
+    let opaque = map_body(1, 0);
+    let opaque_hash = crate::wire::sha256(&opaque);
+    let mut s = block_map_scene(opaque_hash, opaque.len());
+    let mut p = block_map_store(true, &opaque);
+    p.release(&opaque_hash);
+    p.prepare_opacity_maps(&s);
+    assert_eq!(p.opacity_map_missing, 1);
+    assert!(p.textures[&Hash([9; 32])].opacity.is_none());
+    let mut a = block_map_applier();
+    assert_eq!(a.apply(&s, &full_delta(&s), &p).covered_draws, 0);
+    assert_eq!(a.stats.texture_uploads, 1);
+    p.provide(&opaque, &opaque_hash, 20, true).unwrap();
+    p.prepare_opacity_maps(&s);
+    a.list.consumed();
+    assert_eq!(a.apply(&s, &TxDelta::default(), &p).covered_draws, 1);
+    assert_eq!(a.stats.texture_uploads, 0);
+    let first_id = p.textures[&Hash([9; 32])].opacity.as_ref().unwrap().id();
+
+    let zero = map_body(2, 0);
+    let zero_hash = crate::wire::sha256(&zero);
+    s.textures.get_mut(&5).unwrap().variants[0].opacity = Some((zero_hash, zero.len() as u64));
+    p.prepare_opacity_maps(&s);
+    a.list.consumed();
+    assert_eq!(a.apply(&s, &TxDelta::default(), &p).covered_draws, 0);
+    p.provide(&zero, &zero_hash, 20, true).unwrap();
+    p.prepare_opacity_maps(&s);
+    let table = p.textures[&Hash([9; 32])].opacity.as_ref().unwrap();
+    assert!(!table.any());
+    assert_ne!(table.id(), first_id);
+    assert!(table.nonzero().is_none());
+
+    let mut wrong = opaque.clone();
+    wrong[8..12].copy_from_slice(&32u32.to_le_bytes());
+    let wrong_hash = crate::wire::sha256(&wrong);
+    s.textures.get_mut(&5).unwrap().variants[0].opacity = Some((wrong_hash, wrong.len() as u64));
+    p.provide(&wrong, &wrong_hash, 20, true).unwrap();
+    p.prepare_opacity_maps(&s);
+    assert_eq!(p.opacity_map_mismatched, 1);
+    assert!(p.textures[&Hash([9; 32])].opacity.is_none());
+    s.textures.get_mut(&5).unwrap().variants[0].opacity = Some((opaque_hash, opaque.len() as u64));
+    p.prepare_opacity_maps(&s);
+    a.list.consumed();
+    assert_eq!(a.apply(&s, &TxDelta::default(), &p).covered_draws, 1);
+    p.set_opacity_maps(false);
+    a.list.consumed();
+    assert_eq!(a.apply(&s, &TxDelta::default(), &p).covered_draws, 0);
+}
+
+#[test]
+fn block_map_fetch_only_for_enabled_selected_blocks_and_rgba_keeps_own_table() {
+    let body = map_body(1, 0);
+    let hash = crate::wire::sha256(&body);
+    let mut s = block_map_scene(hash, body.len());
+    let mut p = block_map_store(false, &body);
+    let mut a = block_map_applier();
+    a.prepare(&s, &full_delta(&s));
+    let mut needed = Vec::new();
+    a.needed(&s, &full_delta(&s), &p, &mut needed);
+    assert!(needed.is_empty());
+    p.set_opacity_maps(true);
+    a.needed(&s, &full_delta(&s), &p, &mut needed);
+    assert_eq!(needed, vec![hash]);
+    let mut referenced = std::collections::HashSet::from([Hash([9; 32])]);
+    p.protect_opacity_maps(&s, &mut referenced);
+    assert!(referenced.contains(&hash));
+    a.apply(&s, &full_delta(&s), &p);
+    a.prepare(&s, &TxDelta::default());
+    a.needed(&s, &TxDelta::default(), &p, &mut needed);
+    assert_eq!(needed, vec![hash], "a resident block still needs its late map");
+    a.delivery = crate::delivery::DeliveryPrefs::default();
+    a.delivery.upgrade = true;
+    let delta = TxDelta { textures_upserted: vec![5], ..full_delta(&s) };
+    a.prepare(&s, &delta);
+    a.needed(&s, &delta, &p, &mut needed);
+    assert_eq!(needed, vec![Hash([8; 32])]);
+
+    p.provide(&body, &hash, 20, true).unwrap();
+    p.textures.insert(Hash([9; 32]), payloads::texture_transcoded("RGBA8", 16, 16, false, &[255; 1024]).unwrap());
+    let id = p.textures[&Hash([9; 32])].opacity.as_ref().unwrap().id();
+    p.prepare_opacity_maps(&s);
+    assert_eq!(p.textures[&Hash([9; 32])].opacity.as_ref().unwrap().id(), id);
+    // The bytes of a compressed UASTC transcode are not the source block variant's proof.
+    p.textures.insert(Hash([9; 32]), payloads::texture_transcoded("DXT5", 16, 16, false, &[0; 256]).unwrap());
+    let v = &mut s.textures.get_mut(&5).unwrap().variants[0];
+    v.encoding = VariantEncoding::Uastc;
+    v.opacity = None;
+    p.prepare_opacity_maps(&s);
+    assert!(p.textures[&Hash([9; 32])].opacity.is_none());
+}

@@ -149,7 +149,13 @@ function probeGpuFormats(mask: string | null): string {
 const CLOSE_WAIT_MS = 2000;
 /** RS_RECEIVER_RECONNECT_ON_LOSS: the most lost connections one run reconnects after. */
 const LOSS_RECONNECTS_MAX = 3;
-const KIND_NAME = ["texture", "mesh", "shader", "texture-ktx2"] as const;
+const KIND_NAME = [
+  "texture",
+  "mesh",
+  "shader",
+  "texture-ktx2",
+  "texture-opacity",
+] as const;
 
 /** The page's fragment token (`#token=<hex>`), read once; the fragment is then removed from the
  * address (before anything logs), so the token is never in a URL, a log line or evidence. */
