@@ -10,6 +10,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -748,14 +749,62 @@ expect(
 // run-gate6.sh's fresh-output guard (asserted below to still be the real one), so a wrapper that
 // writes into the child's --out fails here as it failed on the phone.
 const GUARD = 'if [ -d "$OUT" ] && [ -n "$(ls -A "$OUT" 2>/dev/null)" ]; then';
-function sweepWrapper(opts: { childRc?: number; socket?: boolean | "stetho" }) {
+function rigOnPath(): string | undefined {
+  for (const d of (process.env.PATH ?? "").split(":")) {
+    const p = join(d || ".", "rig");
+    if (existsSync(p)) return realpathSync(p);
+  }
+  return undefined;
+}
+const rig =
+  process.env.GSW_TEST_RIG_BIN ?? process.env.RIG_BIN ?? rigOnPath() ?? "rig";
+const rigAdb =
+  process.env.GSW_TEST_RIG_ADB ??
+  process.env.RIG_ADB ??
+  join(dirname(dirname(rig)), "test", "fixtures", "fake-adb");
+const hasRig = existsSync(rig) && existsSync(rigAdb);
+function rigEnv(tmp: string): NodeJS.ProcessEnv {
+  const state = join(tmp, "rig-state");
+  const config = join(tmp, "rig-config");
+  mkdirSync(state, { mode: 0o700 });
+  mkdirSync(config);
+  writeFileSync(
+    join(config, "devices.toml"),
+    '[devices.phone]\nserial = "FAKE0001"\n',
+  );
+  writeFileSync(
+    join(config, "adapters.toml"),
+    `[adapters.gsw-quiet]\nkind = "command"\ncommand = ${JSON.stringify(join(SCRIPTS, "lib", "rig-quiet-adapter.sh"))}\n`,
+  );
+  return {
+    ...process.env,
+    RIG_BIN: rig,
+    RIG_STATE_DIR: state,
+    RIG_CONFIG_DIR: config,
+    RIG_LEDGER: join(tmp, "rig-ledger.jsonl"),
+    RIG_ADB: rigAdb,
+    RIG_HOLD_ID: "",
+    RIG_HOLD_PID: "",
+    GSW_RIG_DEVICE: "phone",
+    ANDROID_SERIAL: "FAKE0001",
+    G7V_PHONE_LOCK: join(tmp, "legacy.lock"),
+    GSW_PHONE_QUIET: "",
+    GSW_QUIET_DIR: join(tmp, "quiet"),
+    GSW_QUIET_SHARE_MAX_S: "0",
+  };
+}
+function sweepWrapper(opts: {
+  childRc?: number;
+  socket?: boolean | "stetho";
+  interrupt?: boolean;
+  nested?: boolean;
+}) {
   const tmp = makeSelfTestTempDir(join(tmpdir(), "self-test-gate7-vp-wrap-"));
   const runDir = join(tmp, "gate6", "dev-g31-gsw-w2-vp-vfx6");
   const script = `
 set -u
 REPO_ROOT=${JSON.stringify(join(SCRIPTS, "..", "..", ".."))}
 source ${JSON.stringify(join(SCRIPTS, "lib", "gate7-vp-phone.sh"))}
-export G7V_PHONE_LOCK=${JSON.stringify(join(tmp, "phone.lock"))}
 VP_CHROME_WAIT_TRIES=2
 vp_adb() {
   echo "$*" >>${JSON.stringify(join(tmp, "adb.log"))}
@@ -764,26 +813,55 @@ vp_adb() {
   *topResumedActivity*|*activities*) echo "  topResumedActivity=ActivityRecord{x u0 com.motorola.launcher3/.Launcher t1}" ;;
   esac
 }
-sleep() { :; }
+# Skip Chrome startup/verification sleeps only. This function is exported through rig,
+# so quiet's holder-release polling must keep its real sleeps.
+sleep() { case "$1" in 1|1.5|0.5) ;; *) command sleep "$@" ;; esac; }
 vp_sweep_run ${JSON.stringify(runDir)} 1 ${JSON.stringify(`${runDir}.log`)} -- bash -c '
 OUT="$1"
 ${GUARD}
   echo "child: $OUT already holds files" >&2; exit 1
 fi
 mkdir -p "$OUT/rates"
-if flock -n "$2" true; then echo LOCK_FREE; else echo LOCK_HELD; fi
+"$RIG_BIN" status --json >"$OUT/hold.json"
+bash "$2" status >"$OUT/quiet.txt"
 : >"$OUT/rates/ok"
-exit ${opts.childRc ?? 0}' _ ${JSON.stringify(runDir)} ${JSON.stringify(join(tmp, "phone.lock"))}
+${opts.interrupt ? 'kill -TERM "$PPID"; sleep 30' : ""}
+exit ${opts.childRc ?? 0}' _ ${JSON.stringify(runDir)} ${JSON.stringify(join(SCRIPTS, "lib", "quiet.sh"))}
 echo "rc=$?"
-if flock -n ${JSON.stringify(join(tmp, "phone.lock"))} true; then echo AFTER_FREE; else echo AFTER_HELD; fi
+"$RIG_BIN" status --json >${JSON.stringify(join(tmp, "after.json"))}
 `;
-  const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+  const r = spawnSync(
+    opts.nested ? rig : "bash",
+    opts.nested
+      ? [
+          "with",
+          "android:phone",
+          "exclusive:ext:gsw-quiet",
+          "--owner",
+          "nested-test",
+          "--",
+          "bash",
+          "-c",
+          script,
+        ]
+      : ["-c", script],
+    {
+      encoding: "utf8",
+      env: rigEnv(tmp),
+      timeout: 30_000,
+    },
+  );
   const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
   const out = {
     stdout: r.stdout,
     stderr: r.stderr,
     rc: Number(/rc=(\d+)/.exec(r.stdout)?.[1] ?? -1),
-    afterFree: r.stdout.includes("AFTER_FREE"),
+    afterFree:
+      JSON.parse(read(join(tmp, "after.json")) || "{}").holders?.length === 0,
+    holds: JSON.parse(read(join(runDir, "hold.json")) || "{}").holders ?? [],
+    quiet: read(join(runDir, "quiet.txt")),
+    ledger: read(join(tmp, "rig-ledger.jsonl")),
+    lock: JSON.parse(read(join(`${runDir}.sweep`, "phone-lock.json")) || "{}"),
     childLog: read(`${runDir}.log`),
     runFiles: existsSync(runDir) ? readdirSync(runDir).sort() : [],
     sweepFiles: existsSync(`${runDir}.sweep`)
@@ -798,70 +876,189 @@ if flock -n ${JSON.stringify(join(tmp, "phone.lock"))} true; then echo AFTER_FRE
   removeSelfTestTempDir(tmp);
   return out;
 }
-const ok = sweepWrapper({});
-expect(
-  "wrapper: the child's --out stays fresh (its guard passes) and holds only the child's files",
-  ok.rc === 0 &&
-    ok.runFiles.join(",") === "rates" &&
-    !/already holds files/.test(ok.childLog),
-  JSON.stringify(ok),
-);
-expect(
-  "wrapper: lock and Chrome evidence go to <run>.sweep/",
-  [
-    "chrome-start.log",
-    "chrome-stop-final.json",
-    "events.log",
-    "phone-lock.json",
-  ].every((f) => ok.sweepFiles.includes(f)),
-  ok.sweepFiles.join(","),
-);
-expect(
-  "wrapper: the lock is held while the child runs and released after",
-  ok.childLog.includes("LOCK_HELD") && ok.afterFree,
-  JSON.stringify({ log: ok.childLog, free: ok.afterFree }),
-);
-expect(
-  "wrapper: lock, then Chrome, then the child; the child stopped, then Chrome force-stopped, then the lock released",
-  ok.events.join("|") ===
-    "lock taken|chrome socket up after 1x0.5 s (sweep)|chrome started|child started|child exit 0|child stopped|chrome force-stopped|lock released",
-  ok.events.join("|"),
-);
-const amStart = ok.adb.findIndex((l) => l.includes("am start"));
-const forceStop = ok.adb.findIndex((l) => l.includes("am force-stop"));
-expect(
-  "wrapper: adb opens Chrome before the child and force-stops it after",
-  amStart >= 0 && forceStop > amStart,
-  ok.adb.join(" / "),
-);
-const failed = sweepWrapper({ childRc: 3 });
-expect(
-  "wrapper: a failing child's code is returned, and Chrome is still force-stopped and the lock released",
-  failed.rc === 3 &&
-    failed.events.includes("chrome force-stopped") &&
-    failed.afterFree,
-  JSON.stringify(failed.events),
-);
-const stetho = sweepWrapper({ socket: "stetho" });
-expect(
-  "wrapper: only an app's Stetho socket (Google Messages) is not Chrome's: exit 1, no child, Chrome force-stopped, lock released",
-  stetho.rc === 1 &&
-    !stetho.events.includes("child started") &&
-    stetho.events.some((e) => e.startsWith("no chrome socket")) &&
-    stetho.events.includes("chrome force-stopped") &&
-    stetho.afterFree,
-  JSON.stringify(stetho.events),
-);
-const noSocket = sweepWrapper({ socket: false });
-expect(
-  "wrapper: no DevTools socket: exit 1, no child, Chrome force-stopped, lock released",
-  noSocket.rc === 1 &&
-    !noSocket.events.includes("child started") &&
-    noSocket.events.includes("chrome force-stopped") &&
-    noSocket.afterFree &&
-    noSocket.runFiles.length === 0,
-  JSON.stringify(noSocket),
-);
+if (hasRig) {
+  const ok = sweepWrapper({});
+  expect(
+    "wrapper: the child's --out stays fresh (its guard passes) and holds only the child's files",
+    ok.rc === 0 &&
+      ok.runFiles.join(",") === "hold.json,quiet.txt,rates" &&
+      !/already holds files/.test(ok.childLog),
+    JSON.stringify(ok),
+  );
+  expect(
+    "wrapper: lock and Chrome evidence go to <run>.sweep/",
+    [
+      "chrome-start.log",
+      "chrome-stop-final.json",
+      "events.log",
+      "phone-lock.json",
+    ].every((f) => ok.sweepFiles.includes(f)),
+    ok.sweepFiles.join(","),
+  );
+  expect(
+    "wrapper: default shared quiet and phone are held while the child runs, released after",
+    ok.holds.length === 1 &&
+      ok.afterFree &&
+      ok.lock.via === "rig" &&
+      ok.holds[0].id === ok.lock.hold &&
+      ok.quiet.includes("shared gsw-gate7-vp") &&
+      ok.ledger.indexOf('"event":"grant"') <
+        ok.ledger.indexOf('"event":"release"'),
+    JSON.stringify({ log: ok.childLog, free: ok.afterFree }),
+  );
+  expect(
+    "wrapper: lock, then Chrome, then the child; the child stopped, then Chrome force-stopped, then the lock released",
+    ok.events.join("|") ===
+      "lock taken|chrome socket up after 1x0.5 s (sweep)|chrome started|child started|child exit 0|child stopped|chrome force-stopped|lock released",
+    ok.events.join("|"),
+  );
+  const amStart = ok.adb.findIndex((l) => l.includes("am start"));
+  const forceStop = ok.adb.findIndex((l) => l.includes("am force-stop"));
+  expect(
+    "wrapper: adb opens Chrome before the child and force-stops it after",
+    amStart >= 0 && forceStop > amStart,
+    ok.adb.join(" / "),
+  );
+  const failed = sweepWrapper({ childRc: 3 });
+  expect(
+    "wrapper: a failing child's code is returned, and Chrome is still force-stopped and the lock released",
+    failed.rc === 3 &&
+      failed.events.includes("chrome force-stopped") &&
+      failed.afterFree,
+    JSON.stringify(failed),
+  );
+  const interrupted = sweepWrapper({ interrupt: true });
+  expect(
+    "wrapper: TERM after grant stops Chrome before rig releases",
+    interrupted.rc === 130 &&
+      interrupted.afterFree &&
+      interrupted.events.indexOf("chrome force-stopped") <
+        interrupted.events.indexOf("lock released"),
+    JSON.stringify(interrupted),
+  );
+  // F1: a session cancellation reaches the locked shell directly and through rig's
+  // forwarding. Repeat with real cleanup sleeps so later TERM can land inside teardown.
+  for (let attempt = 1; attempt <= 10; attempt++) {
+    const tmp = makeSelfTestTempDir(
+      join(tmpdir(), "self-test-gate7-vp-group-"),
+    );
+    const env = rigEnv(tmp);
+    const runDir = join(tmp, "run");
+    const sweep = join(tmp, "sweep.sh");
+    writeFileSync(
+      sweep,
+      `
+source ${JSON.stringify(join(SCRIPTS, "lib", "gate7-vp-phone.sh"))}
+vp_adb() {
+  echo "$*" >>${JSON.stringify(join(tmp, "adb.log"))}
+  case "$*" in
+    *"/proc/net/unix"*) echo "0000: 00000002 0 0 0001 01 1 @chrome_devtools_remote" ;;
+    *"am force-stop"*) date -u +%FT%T.%3NZ >${JSON.stringify(join(tmp, "force-stop.at"))} ;;
+  esac
+}
+vp_sweep_run ${JSON.stringify(runDir)} 1 ${JSON.stringify(`${runDir}.log`)} -- sleep 60
+`,
+    );
+    const driver = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+setsid bash ${JSON.stringify(sweep)} >${JSON.stringify(join(tmp, "sweep.log"))} 2>&1 &
+pg=$!
+for _ in $(seq 1 400); do
+  grep -q 'child started' ${JSON.stringify(`${runDir}.sweep/events.log`)} 2>/dev/null && break
+  sleep 0.025
+done
+kill -TERM -- "-$pg"
+wait "$pg"
+# The session leader can exit before vp_sweep_run's subshell finishes its EXIT trap.
+# Wait for every non-zombie member, including rig and its locked child.
+python3 - "$pg" <<'PYGROUP'
+import glob, os, signal, sys, time
+pg = int(sys.argv[1])
+for _ in range(400):
+    alive = []
+    for path in glob.glob('/proc/[0-9]*/stat'):
+        try:
+            stat = open(path).read().rsplit(') ', 1)[1].split()
+            if stat[0] != 'Z' and int(stat[2]) == pg: alive.append(path)
+        except (FileNotFoundError, ProcessLookupError): pass
+    if not alive: break
+    time.sleep(0.025)
+else:
+    os.killpg(pg, signal.SIGKILL)
+    sys.exit('sweep process group did not finish teardown')
+PYGROUP
+"$RIG_BIN" status --json >${JSON.stringify(join(tmp, "after.json"))}
+`,
+      ],
+      { env, encoding: "utf8", timeout: 30_000 },
+    );
+    const read = (file: string) =>
+      existsSync(file) ? readFileSync(file, "utf8") : "";
+    const events = read(`${runDir}.sweep/events.log`);
+    const stopped = events.indexOf("chrome force-stopped");
+    const released = events.indexOf("lock released");
+    const forceStopAt = Date.parse(read(join(tmp, "force-stop.at")).trim());
+    const ledger = read(join(tmp, "rig-ledger.jsonl"))
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    const release = ledger.find((e) => e.event === "release");
+    const after = JSON.parse(read(join(tmp, "after.json")) || "{}");
+    expect(
+      `wrapper: process-group TERM ${attempt}/10 force-stops Chrome before rig releases`,
+      driver.status === 0 &&
+        read(join(tmp, "adb.log")).includes("am force-stop") &&
+        stopped >= 0 &&
+        released > stopped &&
+        existsSync(`${runDir}.sweep/chrome-stop-final.json`) &&
+        Number.isFinite(forceStopAt) &&
+        Date.parse(release?.ts) >= forceStopAt &&
+        after.holders?.length === 0 &&
+        after.requests?.length === 0,
+      JSON.stringify({ events, ledger, after, stderr: driver.stderr }),
+    );
+    removeSelfTestTempDir(tmp);
+  }
+  const nested = sweepWrapper({ nested: true });
+  expect(
+    "wrapper: a covering ancestor rig hold nests without a second grant",
+    nested.rc === 0 &&
+      nested.holds.length === 1 &&
+      nested.ledger
+        .split("\n")
+        .filter((l) => l.includes('"event":"grant"') && !JSON.parse(l).nested)
+        .length === 1,
+    JSON.stringify(nested),
+  );
+  const stetho = sweepWrapper({ socket: "stetho" });
+  expect(
+    "wrapper: only an app's Stetho socket (Google Messages) is not Chrome's: exit 1, no child, Chrome force-stopped, lock released",
+    stetho.rc === 1 &&
+      !stetho.events.includes("child started") &&
+      stetho.events.some((e) => e.startsWith("no chrome socket")) &&
+      stetho.events.includes("chrome force-stopped") &&
+      stetho.afterFree,
+    JSON.stringify(stetho.events),
+  );
+  const noSocket = sweepWrapper({ socket: false });
+  expect(
+    "wrapper: no DevTools socket: exit 1, no child, Chrome force-stopped, lock released",
+    noSocket.rc === 1 &&
+      !noSocket.events.includes("child started") &&
+      noSocket.events.includes("chrome force-stopped") &&
+      noSocket.afterFree &&
+      noSocket.runFiles.length === 0,
+    JSON.stringify(noSocket),
+  );
+} else {
+  console.log(
+    `skip rig-wrapper cases: rig or fake adb is missing (${rig}, ${rigAdb}); install rig (scripts/install.sh in the rig-lease repository) or set RIG_BIN`,
+  );
+}
 expect(
   "gate6c-legs.sh: every device arm waits for Chrome's socket before the daemon restart, and stops the sweep when it never comes",
   /if ! vp_chrome_start "\$A\/chrome-start.log" "\$arm"; then[\s\S]*?exit 1\n\t\t\tfi\n\t\t\tvp_event "daemon restart \(\$arm\)"\n\t\t\tgate7_daemon_restart/.test(
@@ -870,13 +1067,13 @@ expect(
 );
 // D1: a device sweep interrupted while it WAITS for the phone lock (another session holds it) must
 // not touch the phone: no force-stop of the other session's Chrome, no "lock released" for a lock
-// it never took. A holder keeps G7V_PHONE_LOCK; the sweep is started in its own process group,
+// it never took. Another rig hold keeps the phone; the sweep starts in its own process group,
 // TERMed once it waits, and the fake adb log and events.log are read.
-{
+if (hasRig) {
   const tmp = makeSelfTestTempDir(
     join(tmpdir(), "self-test-gate7-vp-lockwait-"),
   );
-  const lock = join(tmp, "phone.lock");
+  const env = rigEnv(tmp);
   const runDir = join(tmp, "gate6", "dev-g31-gsw-w2-vp-vfx6");
   const sweep = join(tmp, "sweep.sh");
   writeFileSync(
@@ -884,7 +1081,6 @@ expect(
     `set -u
 REPO_ROOT=${JSON.stringify(join(SCRIPTS, "..", "..", ".."))}
 source ${JSON.stringify(join(SCRIPTS, "lib", "gate7-vp-phone.sh"))}
-export G7V_PHONE_LOCK=${JSON.stringify(lock)}
 vp_adb() {
   echo "$*" >>${JSON.stringify(join(tmp, "adb.log"))}
   case "$*" in *"/proc/net/unix"*) echo "0000: 00000002 0 0 0001 01 1 @chrome_devtools_remote" ;; esac
@@ -895,29 +1091,38 @@ vp_sweep_run ${JSON.stringify(runDir)} 1 ${JSON.stringify(`${runDir}.log`)} -- t
   const driver = `
 set -u
 : >${JSON.stringify(join(tmp, "adb.log"))}
-flock ${JSON.stringify(lock)} sh -c 'echo held >"$1"; sleep 30' _ ${JSON.stringify(join(tmp, "holder"))} &
-holder=$!
-for _ in $(seq 1 100); do [ -s ${JSON.stringify(join(tmp, "holder"))} ] && break; sleep 0.05; done
+holder=$("$RIG_BIN" acquire android:phone --owner blocking-test --pid $$)
 setsid bash ${JSON.stringify(sweep)} 2>${JSON.stringify(join(tmp, "sweep.err"))} &
 pg=$!
 for _ in $(seq 1 100); do grep -q 'waiting for the phone lock' ${JSON.stringify(join(tmp, "sweep.err"))} 2>/dev/null && break; sleep 0.05; done
-sleep 0.3
+for _ in $(seq 1 100); do
+  "$RIG_BIN" status --json >${JSON.stringify(join(tmp, "queued.json"))}
+  python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["requests"])' ${JSON.stringify(join(tmp, "queued.json"))} && break
+  sleep 0.05
+done
 kill -TERM -- "-$pg" 2>/dev/null
 for _ in $(seq 1 100); do kill -0 "$pg" 2>/dev/null || break; sleep 0.05; done
-kill "$holder" 2>/dev/null; pkill -P "$holder" 2>/dev/null; wait 2>/dev/null
+wait "$pg" 2>/dev/null
+"$RIG_BIN" status --json >${JSON.stringify(join(tmp, "cancelled.json"))}
+"$RIG_BIN" release --hold "$holder"
 echo done
 `;
-  spawnSync("bash", ["-c", driver], { encoding: "utf8", timeout: 30_000 });
+  spawnSync("bash", ["-c", driver], { encoding: "utf8", timeout: 30_000, env });
   const read = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
   const adbLog = read(join(tmp, "adb.log"));
   const events = read(join(`${runDir}.sweep`, "events.log"));
   const waited = read(join(tmp, "sweep.err")).includes(
     "waiting for the phone lock",
   );
+  const cancelled = JSON.parse(read(join(tmp, "cancelled.json")) || "{}");
+  const queued = JSON.parse(read(join(tmp, "queued.json")) || "{}");
   removeSelfTestTempDir(tmp);
   expect(
     "wrapper (D1): TERM while waiting for a held phone lock: no Chrome force-stop, no adb at all, no lock taken or released",
     waited &&
+      queued.requests?.length === 1 &&
+      cancelled.requests?.length === 0 &&
+      cancelled.holders?.length === 1 &&
       !adbLog.includes("force-stop") &&
       adbLog.trim() === "" &&
       !events.includes("lock released") &&
@@ -962,9 +1167,11 @@ expect(
     ),
 );
 expect(
-  "gate7-vp-phone.sh: the lock is the main checkout's artifacts/perf/g31-phone.lock",
-  phone.includes("artifacts/perf/g31-phone.lock") &&
-    phone.includes("--git-common-dir"),
+  "gate7-vp-phone.sh: phone and quiet use rig with no legacy phone flock",
+  !phone.includes("g31-phone.lock") &&
+    phone.includes("RIG_BIN") &&
+    phone.includes("ext:gsw-quiet") &&
+    !phone.includes("flock"),
 );
 expect(
   "gate7-vp-phone.sh: adb runs on ANDROID_SERIAL",

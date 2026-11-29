@@ -32,8 +32,9 @@ import {
   readGpuDeviceMetrics,
   resetGfxInfo,
   reverseServerPort,
-  selectDevice,
+  type selectDevice,
 } from "./device";
+import { selectLeasedDevice } from "./device-lock";
 import {
   describeFit,
   resolveViewportPolicy,
@@ -92,6 +93,8 @@ export interface DeviceOptions {
   serial?: string;
   adbBin?: string;
   devtoolsPort?: number;
+  /** Rig wait duration, e.g. 30m (default) or 10s. */
+  lockTimeout?: string;
 }
 
 export interface RunOptions {
@@ -450,491 +453,500 @@ export async function runComparison(options: RunOptions): Promise<RunOutcome> {
   // Device preflight FIRST, before anything expensive. A device run that cannot see the phone must
   // say so in a second with one actionable message, not after generating a 15 MB atlas page.
   const preflight =
-    kind === "device" ? await selectDevice(options.device ?? {}) : undefined;
+    kind === "device"
+      ? await selectLeasedDevice(options.device ?? {})
+      : undefined;
 
-  // Say it out loud instead of dropping them. `--chrome-arg` exists for flags a scenario NEEDS (a
-  // WebGPU scenario is not measurable without them), so a device run that silently ignored them
-  // would report numbers for a page that never got the feature — which reads as the feature being
-  // slow, not as the flag having gone nowhere.
-  if (preflight !== undefined && extraArgs.length > 0) {
-    onProgress(
-      "WARNING: --chrome-arg is IGNORED with --env device — the phone's Chrome is attached to, not launched",
-    );
-  }
-
-  const runId = new Date().toISOString().replace(/[:.]/g, "-");
-  const outDir = options.outDir ?? join(artifactsDir, "runs", runId);
-  await mkdir(outDir, { recursive: true });
-
-  const baseParams = resolveParams(scenario, paramOverrides);
-  const atlas = await ensureAtlasFixture(
-    artifactsDir,
-    atlasOptionsFor(baseParams),
-  );
-  onProgress(
-    `atlas ${atlas.pageSize}x${atlas.pageSize}, ${atlas.regions.length} regions, ${(atlas.bytes / 1e6).toFixed(2)} MB${atlas.generated ? " (generated)" : " (cached)"}`,
-  );
-
-  const background = await backgroundFixtureFor(
-    scenario,
-    baseParams,
-    artifactsDir,
-  );
-  if (background.described) {
-    onProgress(background.described);
-  }
-  const font = await fontFixtureFor(scenario);
-  if (font.described) {
-    onProgress(font.described);
-  }
-
-  const server = await startPerfServer({
-    atlasPngPath: atlas.pngPath,
-    atlasJsonPath: atlas.jsonPath,
-    backgroundPngPath: background.backgroundPngPath,
-    backgroundSize: background.backgroundSize,
-    fontPath: font.fontPath,
-    latinFontPath: font.latinFontPath,
-  });
-
-  let browser: PerfBrowser;
   try {
-    browser =
-      preflight === undefined
-        ? await openLocalBrowser({
-            artifactsDir,
-            headless,
-            windowSize: viewport,
-            deviceScaleFactor,
-            extraArgs,
-          })
-        : await openDeviceBrowser({
-            ...options.device,
-            serial: preflight.entry.serial,
-            serverPort: server.port,
-            onProgress,
-          });
-  } catch (error) {
-    // The server holds the event loop open; without this an unreachable phone hangs the CLI after
-    // printing its (perfectly good) error.
-    await server.close();
-    throw error;
-  }
-  onProgress(browser.describe);
+    // Say it out loud instead of dropping them. `--chrome-arg` exists for flags a scenario NEEDS (a
+    // WebGPU scenario is not measurable without them), so a device run that silently ignored them
+    // would report numbers for a page that never got the feature — which reads as the feature being
+    // slow, not as the flag having gone nowhere.
+    if (preflight !== undefined && extraArgs.length > 0) {
+      onProgress(
+        "WARNING: --chrome-arg is IGNORED with --env device — the phone's Chrome is attached to, not launched",
+      );
+    }
 
-  const device =
-    preflight === undefined ? undefined : (browser as DeviceBrowser);
-  // What GPU is this, really? Asked once per run, browser-level, and it costs nothing — but without
-  // it a bucket total is a number with no environment attached, and GPU numbers are comparable within
-  // an environment ONLY (this box is SwiftShader; there is no hardware GPU here at all).
-  const gpuHardware = await readGpuHardware(browser.client);
-  onProgress(
-    collectGpu
-      ? `gpu: ${gpuHardware.hardware}${gpuHardware.hardwareDetail && gpuHardware.hardwareDetail !== gpuHardware.hardware ? ` — ${gpuHardware.hardwareDetail}` : ""}`
-      : `gpu: NOT COLLECTED (--no-gpu); gpu.available will be false. CPU numbers are unaffected. Hardware is ${gpuHardware.hardware}`,
-  );
+    const runId = new Date().toISOString().replace(/[:.]/g, "-");
+    const outDir = options.outDir ?? join(artifactsDir, "runs", runId);
+    await mkdir(outDir, { recursive: true });
 
-  // DESKTOP VRAM, gated on the environment actually being able to produce it. All four conditions are
-  // load-bearing:
-  //   * not a device run — the phone's driver figure comes from `dumpsys gfxinfo` at the same seam;
-  //   * `--gpu` on — a run that declined to measure the GPU must not publish a GPU byte count;
-  //   * an NVIDIA renderer string, straight from Chrome (`describeGpuHardware`) — a headless
-  //     SwiftShader run has no GPU context at all, and shelling out to nvidia-smi there would pay a
-  //     subprocess per bracket to learn nothing;
-  //   * a pid we LAUNCHED — attribution is by descendant pid, and there is nothing to descend from
-  //     when the harness attached to a browser it did not spawn.
-  const chromePid = browser.pid;
-  const vramEnabled =
-    !device && collectGpu && chromePid !== null && isNvidiaGpu(gpuHardware);
-  if (vramEnabled) {
-    onProgress(
-      `vram: nvidia-smi per-process, attributed to the ${GPU_PROCESS_FLAG} descendant of chrome pid ${chromePid} — never the box-wide fb_memory_usage`,
-    );
-  }
-  if (memoryDump) {
-    onProgress(
-      "memory-dump: ON — Chrome's own allocator totals as a CROSS-CHECK. Self-counted; where it disagrees with the driver's VRAM figure, the DRIVER is the truth",
-    );
-  }
-
-  const conditionsBefore = await device?.conditions();
-  const naturalViewport = device
-    ? await probeNaturalViewport(browser, viewport)
-    : undefined;
-  if (device && conditionsBefore) {
-    onProgress(
-      `before: battery ${conditionsBefore.batteryPct ?? "?"}% ${conditionsBefore.batteryTemperatureC ?? "?"} °C, thermalStatus ${conditionsBefore.thermalStatus ?? "?"}`,
+    const baseParams = resolveParams(scenario, paramOverrides);
+    const atlas = await ensureAtlasFixture(
+      artifactsDir,
+      atlasOptionsFor(baseParams),
     );
     onProgress(
-      emulate
-        ? `viewport: measuring at ${viewport.width}x${viewport.height}@${deviceScaleFactor} (EMULATED, --viewport was passed) — the phone's own is ${naturalViewport ?? "unknown"}`
-        : `viewport: measuring at the phone's OWN ${naturalViewport ?? "unknown"} — the scenario stage is fitted into it`,
+      `atlas ${atlas.pageSize}x${atlas.pageSize}, ${atlas.regions.length} regions, ${(atlas.bytes / 1e6).toFixed(2)} MB${atlas.generated ? " (generated)" : " (cached)"}`,
     );
-  }
-  onProgress(
-    fit
-      ? "fit: on — the scenario shapes itself to the viewport's aspect and is scaled to fit it"
-      : "fit: off — the scenario is laid out directly in the viewport at its authored size",
-  );
 
-  const env: ReportEnvironment = {
-    kind,
-    label: options.env?.label ?? browser.envLabel,
-    // Never throttle a phone: it IS the slow hardware. `null` is legal for a device browser-render
-    // report precisely so nobody has to invent a "1" that reads like a measured choice.
-    cpuThrottle:
-      browser.defaultCpuThrottle === null
-        ? null
-        : (options.env?.cpuThrottle ?? 1),
-    device: null,
-  };
+    const background = await backgroundFixtureFor(
+      scenario,
+      baseParams,
+      artifactsDir,
+    );
+    if (background.described) {
+      onProgress(background.described);
+    }
+    const font = await fontFixtureFor(scenario);
+    if (font.described) {
+      onProgress(font.described);
+    }
 
-  const reports: BrowserPerfReport[] = [];
-  let viewportWarned = false;
-  // The GEOMETRY LOCK. The first measured repeat fixes the geometry every later one must match:
-  // decode and raster cost scale with the raster scale, so a repeat taken at a different fit scale
-  // (a phone rotated mid-run, a window resized) is a different experiment and must not be averaged
-  // into the same median.
-  let locked: StageFit | undefined;
-  try {
-    for (const mechanism of mechanisms) {
-      const params = resolveParams(scenario, { ...paramOverrides, mechanism });
-      const runs: ReportMetrics[] = [];
-      const failures: string[] = [];
-      let lastTrace = "";
-      let lastShot = "";
+    const server = await startPerfServer({
+      atlasPngPath: atlas.pngPath,
+      atlasJsonPath: atlas.jsonPath,
+      backgroundPngPath: background.backgroundPngPath,
+      backgroundSize: background.backgroundSize,
+      fontPath: font.fontPath,
+      latinFontPath: font.latinFontPath,
+    });
 
-      for (let repeat = 0; repeat < warmups + repeats; repeat++) {
-        const isWarmup = repeat < warmups;
-        const tag = `${mechanism}-${isWarmup ? "warmup" : `r${repeat - warmups}`}`;
-        const tracePath = join(outDir, "traces", `${tag}.json.gz`);
-        const shotPath = join(outDir, "shots", `${tag}.png`);
-        const url = server.scenarioUrl({
-          ...params,
-          scenario: scenario.name,
-          durationMs,
-          // The page fits itself: only it knows the real viewport, which on a device run is
-          // deliberately not one this process chose.
-          fit: fit ? 1 : 0,
-          // A per-repeat URL is what makes each repeat a COLD decode: Chrome's decoded-image cache
-          // is keyed by URL and survives across contexts.
-          cacheBust: `${runId}-${tag}`,
+    let browser: PerfBrowser;
+    try {
+      browser =
+        preflight === undefined
+          ? await openLocalBrowser({
+              artifactsDir,
+              headless,
+              windowSize: viewport,
+              deviceScaleFactor,
+              extraArgs,
+            })
+          : await openDeviceBrowser({
+              ...options.device,
+              serial: preflight.entry.serial,
+              serverPort: server.port,
+              onProgress,
+            });
+    } catch (error) {
+      // The server holds the event loop open; without this an unreachable phone hangs the CLI after
+      // printing its (perfectly good) error.
+      await server.close();
+      throw error;
+    }
+    onProgress(browser.describe);
+
+    const device =
+      preflight === undefined ? undefined : (browser as DeviceBrowser);
+    // What GPU is this, really? Asked once per run, browser-level, and it costs nothing — but without
+    // it a bucket total is a number with no environment attached, and GPU numbers are comparable within
+    // an environment ONLY (this box is SwiftShader; there is no hardware GPU here at all).
+    const gpuHardware = await readGpuHardware(browser.client);
+    onProgress(
+      collectGpu
+        ? `gpu: ${gpuHardware.hardware}${gpuHardware.hardwareDetail && gpuHardware.hardwareDetail !== gpuHardware.hardware ? ` — ${gpuHardware.hardwareDetail}` : ""}`
+        : `gpu: NOT COLLECTED (--no-gpu); gpu.available will be false. CPU numbers are unaffected. Hardware is ${gpuHardware.hardware}`,
+    );
+
+    // DESKTOP VRAM, gated on the environment actually being able to produce it. All four conditions are
+    // load-bearing:
+    //   * not a device run — the phone's driver figure comes from `dumpsys gfxinfo` at the same seam;
+    //   * `--gpu` on — a run that declined to measure the GPU must not publish a GPU byte count;
+    //   * an NVIDIA renderer string, straight from Chrome (`describeGpuHardware`) — a headless
+    //     SwiftShader run has no GPU context at all, and shelling out to nvidia-smi there would pay a
+    //     subprocess per bracket to learn nothing;
+    //   * a pid we LAUNCHED — attribution is by descendant pid, and there is nothing to descend from
+    //     when the harness attached to a browser it did not spawn.
+    const chromePid = browser.pid;
+    const vramEnabled =
+      !device && collectGpu && chromePid !== null && isNvidiaGpu(gpuHardware);
+    if (vramEnabled) {
+      onProgress(
+        `vram: nvidia-smi per-process, attributed to the ${GPU_PROCESS_FLAG} descendant of chrome pid ${chromePid} — never the box-wide fb_memory_usage`,
+      );
+    }
+    if (memoryDump) {
+      onProgress(
+        "memory-dump: ON — Chrome's own allocator totals as a CROSS-CHECK. Self-counted; where it disagrees with the driver's VRAM figure, the DRIVER is the truth",
+      );
+    }
+
+    const conditionsBefore = await device?.conditions();
+    const naturalViewport = device
+      ? await probeNaturalViewport(browser, viewport)
+      : undefined;
+    if (device && conditionsBefore) {
+      onProgress(
+        `before: battery ${conditionsBefore.batteryPct ?? "?"}% ${conditionsBefore.batteryTemperatureC ?? "?"} °C, thermalStatus ${conditionsBefore.thermalStatus ?? "?"}`,
+      );
+      onProgress(
+        emulate
+          ? `viewport: measuring at ${viewport.width}x${viewport.height}@${deviceScaleFactor} (EMULATED, --viewport was passed) — the phone's own is ${naturalViewport ?? "unknown"}`
+          : `viewport: measuring at the phone's OWN ${naturalViewport ?? "unknown"} — the scenario stage is fitted into it`,
+      );
+    }
+    onProgress(
+      fit
+        ? "fit: on — the scenario shapes itself to the viewport's aspect and is scaled to fit it"
+        : "fit: off — the scenario is laid out directly in the viewport at its authored size",
+    );
+
+    const env: ReportEnvironment = {
+      kind,
+      label: options.env?.label ?? browser.envLabel,
+      // Never throttle a phone: it IS the slow hardware. `null` is legal for a device browser-render
+      // report precisely so nobody has to invent a "1" that reads like a measured choice.
+      cpuThrottle:
+        browser.defaultCpuThrottle === null
+          ? null
+          : (options.env?.cpuThrottle ?? 1),
+      device: null,
+    };
+
+    const reports: BrowserPerfReport[] = [];
+    let viewportWarned = false;
+    // The GEOMETRY LOCK. The first measured repeat fixes the geometry every later one must match:
+    // decode and raster cost scale with the raster scale, so a repeat taken at a different fit scale
+    // (a phone rotated mid-run, a window resized) is a different experiment and must not be averaged
+    // into the same median.
+    let locked: StageFit | undefined;
+    try {
+      for (const mechanism of mechanisms) {
+        const params = resolveParams(scenario, {
+          ...paramOverrides,
+          mechanism,
         });
+        const runs: ReportMetrics[] = [];
+        const failures: string[] = [];
+        let lastTrace = "";
+        let lastShot = "";
 
-        onProgress(`  ${tag}…`);
-        // THE OUT-OF-BAND BRACKET. Neither the phone's `dumpsys gfxinfo` nor the desktop's
-        // `nvidia-smi` has a trace representation, so both are sampled around the page's own `run()`
-        // — as tightly as an adb round trip / a subprocess allows. The bracket therefore covers
-        // mount + the measured window, which is wider than the trace window: stated in the docs
-        // rather than papered over, and for the VRAM delta it is exactly the span wanted, because
-        // mount is when a scenario uploads its textures.
-        //
-        // ONE SEAM, TWO INSTRUMENTS: a device run gets the gfxinfo window, a desktop NVIDIA run the
-        // nvidia one, and `--memory-dump` adds Chrome's own dump to whichever is in play. Every hook
-        // is individually try/caught on top of `capture.ts`'s own `.catch()`, so one instrument
-        // failing can never suppress another — and a failure here must never fail a measurement.
-        let windowDevice: GpuDeviceMetrics | null = null;
-        let vramBefore: ChromeVramSample | null = null;
-        const chromePackage = device?.chromePackage ?? null;
-        const hooks: {
-          before?: () => Promise<void>;
-          after?: () => Promise<void>;
-        }[] = [];
-        if (device && collectGpu && chromePackage) {
-          hooks.push({
-            before: () => resetGfxInfo(device.adb, chromePackage),
-            after: async () => {
-              windowDevice = await readGpuDeviceMetrics(
-                device.adb,
-                chromePackage,
-              );
-            },
+        for (let repeat = 0; repeat < warmups + repeats; repeat++) {
+          const isWarmup = repeat < warmups;
+          const tag = `${mechanism}-${isWarmup ? "warmup" : `r${repeat - warmups}`}`;
+          const tracePath = join(outDir, "traces", `${tag}.json.gz`);
+          const shotPath = join(outDir, "shots", `${tag}.png`);
+          const url = server.scenarioUrl({
+            ...params,
+            scenario: scenario.name,
+            durationMs,
+            // The page fits itself: only it knows the real viewport, which on a device run is
+            // deliberately not one this process chose.
+            fit: fit ? 1 : 0,
+            // A per-repeat URL is what makes each repeat a COLD decode: Chrome's decoded-image cache
+            // is keyed by URL and survives across contexts.
+            cacheBust: `${runId}-${tag}`,
           });
-        }
-        if (vramEnabled && chromePid !== null) {
-          hooks.push({
-            before: async () => {
-              vramBefore = await sampleChromeVram(chromePid);
-            },
-            after: async () => {
-              windowDevice = vramMetrics(
-                vramBefore,
-                await sampleChromeVram(chromePid),
+
+          onProgress(`  ${tag}…`);
+          // THE OUT-OF-BAND BRACKET. Neither the phone's `dumpsys gfxinfo` nor the desktop's
+          // `nvidia-smi` has a trace representation, so both are sampled around the page's own `run()`
+          // — as tightly as an adb round trip / a subprocess allows. The bracket therefore covers
+          // mount + the measured window, which is wider than the trace window: stated in the docs
+          // rather than papered over, and for the VRAM delta it is exactly the span wanted, because
+          // mount is when a scenario uploads its textures.
+          //
+          // ONE SEAM, TWO INSTRUMENTS: a device run gets the gfxinfo window, a desktop NVIDIA run the
+          // nvidia one, and `--memory-dump` adds Chrome's own dump to whichever is in play. Every hook
+          // is individually try/caught on top of `capture.ts`'s own `.catch()`, so one instrument
+          // failing can never suppress another — and a failure here must never fail a measurement.
+          let windowDevice: GpuDeviceMetrics | null = null;
+          let vramBefore: ChromeVramSample | null = null;
+          const chromePackage = device?.chromePackage ?? null;
+          const hooks: {
+            before?: () => Promise<void>;
+            after?: () => Promise<void>;
+          }[] = [];
+          if (device && collectGpu && chromePackage) {
+            hooks.push({
+              before: () => resetGfxInfo(device.adb, chromePackage),
+              after: async () => {
+                windowDevice = await readGpuDeviceMetrics(
+                  device.adb,
+                  chromePackage,
+                );
+              },
+            });
+          }
+          if (vramEnabled && chromePid !== null) {
+            hooks.push({
+              before: async () => {
+                vramBefore = await sampleChromeVram(chromePid);
+              },
+              after: async () => {
+                windowDevice = vramMetrics(
+                  vramBefore,
+                  await sampleChromeVram(chromePid),
+                );
+              },
+            });
+          }
+          if (memoryDump) {
+            // Same seam, and the dump is SYNCHRONOUS with the call: `deterministic: true` also asks
+            // Chrome to run a GC first, so the totals describe live allocations rather than whatever
+            // had not been collected yet.
+            const requestDump = async () => {
+              await browser.client.send(
+                "Tracing.requestMemoryDump",
+                { levelOfDetail: "detailed", deterministic: true },
+                { flat: true, timeoutMs: 30_000 },
               );
-            },
+            };
+            hooks.push({ before: requestDump, after: requestDump });
+          }
+          const gfxWindow =
+            hooks.length === 0
+              ? undefined
+              : {
+                  before: async () => {
+                    for (const hook of hooks) {
+                      await hook.before?.().catch(() => undefined);
+                    }
+                  },
+                  after: async () => {
+                    for (const hook of hooks) {
+                      await hook.after?.().catch(() => undefined);
+                    }
+                  },
+                };
+          let capture: Awaited<ReturnType<typeof captureRun>>;
+          try {
+            capture = await captureRun({
+              client: browser.client,
+              targets: browser.targets,
+              url,
+              tracePath,
+              viewport,
+              deviceScaleFactor,
+              emulate,
+              cpuThrottle: env.cpuThrottle,
+              categories,
+              window: gfxWindow,
+              // On a phone a stalled poll almost always means the tab went to the background; fail in
+              // 20 s with the reason instead of after a minute with "CDP timeout".
+              probeTimeoutMs: device ? 20_000 : 30_000,
+            });
+          } catch (error) {
+            throw device ? decorateDeviceError(error) : error;
+          }
+          await mkdir(join(outDir, "shots"), { recursive: true });
+          await writeFile(shotPath, capture.screenshot);
+
+          const presence = await checkPresence({
+            screenshot: capture.screenshot,
+            samplePoints: capture.page.samplePoints,
+            devicePixelRatio: capture.page.devicePixelRatio,
+            // MEASURED scale, not DPR × CSS: an Android screenshot is the physical window, which is
+            // neither `viewport × DPR` nor the same on both axes. See presence.ts.
+            cssViewport: capture.page.viewport,
           });
-        }
-        if (memoryDump) {
-          // Same seam, and the dump is SYNCHRONOUS with the call: `deterministic: true` also asks
-          // Chrome to run a GC first, so the totals describe live allocations rather than whatever
-          // had not been collected yet.
-          const requestDump = async () => {
-            await browser.client.send(
-              "Tracing.requestMemoryDump",
-              { levelOfDetail: "detailed", deterministic: true },
-              { flat: true, timeoutMs: 30_000 },
+
+          // An emulation that did not take effect changes the geometry under the measurement, so say
+          // so rather than let the presence guard report a mysterious "blank page". Only checked when
+          // emulation was actually requested: on a device run the page's viewport is SUPPOSED to be
+          // the phone's own and differ from this default.
+          if (
+            emulate &&
+            !viewportWarned &&
+            Math.abs(capture.page.viewport.width - viewport.width) > 2
+          ) {
+            viewportWarned = true;
+            onProgress(
+              `WARNING: requested a ${viewport.width}x${viewport.height} viewport but the page reports ${capture.page.viewport.width}x${capture.page.viewport.height} — Emulation.setDeviceMetricsOverride did not take effect`,
             );
-          };
-          hooks.push({ before: requestDump, after: requestDump });
-        }
-        const gfxWindow =
-          hooks.length === 0
-            ? undefined
-            : {
-                before: async () => {
-                  for (const hook of hooks) {
-                    await hook.before?.().catch(() => undefined);
-                  }
-                },
-                after: async () => {
-                  for (const hook of hooks) {
-                    await hook.after?.().catch(() => undefined);
-                  }
-                },
-              };
-        let capture: Awaited<ReturnType<typeof captureRun>>;
-        try {
-          capture = await captureRun({
-            client: browser.client,
-            targets: browser.targets,
-            url,
-            tracePath,
-            viewport,
-            deviceScaleFactor,
-            emulate,
-            cpuThrottle: env.cpuThrottle,
-            categories,
-            window: gfxWindow,
-            // On a phone a stalled poll almost always means the tab went to the background; fail in
-            // 20 s with the reason instead of after a minute with "CDP timeout".
-            probeTimeoutMs: device ? 20_000 : 30_000,
+          }
+
+          const measuredFit = fitOf(capture.page);
+          if (!isWarmup && locked === undefined) {
+            locked = measuredFit;
+            env.geometry = geometryOf(
+              capture.page,
+              emulate
+                ? `${viewport.width}x${viewport.height}@${deviceScaleFactor}`
+                : null,
+            );
+            onProgress(`geometry: ${describeFit(measuredFit, fit)}`);
+          }
+
+          if (isWarmup) {
+            continue;
+          }
+          lastTrace = tracePath;
+          lastShot = shotPath;
+
+          // Chrome told us it DROPPED events. A truncated capture does not look broken — it looks like
+          // a page that did less work, which is the most dangerous shape a perf measurement can take, so
+          // the repeat is discarded rather than analyzed. The GPU categories are the usual cause.
+          if (capture.traceDataLoss) {
+            failures.push(
+              `${tag}: Chrome reported dataLossOccurred — the trace ring buffer wrapped and events were DROPPED, ` +
+                `so this capture is TRUNCATED, not cheap; run DISCARDED. ` +
+                (collectGpu
+                  ? "The GPU categories are the usual cause: re-run with --no-gpu (CPU numbers are unaffected) or a shorter --duration."
+                  : "Try a shorter --duration."),
+            );
+            continue;
+          }
+
+          // A repeat measured at different geometry is a different experiment. Discarded rather than
+          // averaged in — the alternative is a median over two raster scales, which is a number that
+          // describes nothing.
+          if (locked && !sameGeometry(locked, measuredFit)) {
+            failures.push(
+              `${tag}: geometry CHANGED mid-run (${describeFit(locked, fit)} -> ${describeFit(measuredFit, fit)}) — ` +
+                "raster scale drives decode cost, so this repeat is not comparable with the others; run DISCARDED",
+            );
+            continue;
+          }
+          // The scenario under-declared its own stage: content it mounts lies outside the box the fit
+          // scaled, so the stage's clip is eating it. A scenario defect, named as one.
+          if (capture.page.fit.samplePointsOutsideStage > 0) {
+            failures.push(
+              `${tag}: ${capture.page.fit.samplePointsOutsideStage}/${capture.page.samplePoints.length} sample points lie OUTSIDE the scenario's declared stage ` +
+                `(${capture.page.fit.stage.width}x${capture.page.fit.stage.height} CSS px) — \`${scenario.name}.stageSize()\` is too small for what it mounts; run DISCARDED`,
+            );
+            continue;
+          }
+          if (!capture.page.fit.fits) {
+            failures.push(
+              `${tag}: the fitted stage (${capture.page.fit.fitted.width}x${capture.page.fit.fitted.height}) does not fit the ` +
+                `${capture.page.viewport.width}x${capture.page.viewport.height} viewport — the content genuinely cannot be shown at this size; run DISCARDED`,
+            );
+            continue;
+          }
+
+          if (!presence.ok) {
+            // The geometry goes in the message: a presence failure is almost always "the content did
+            // not fit the viewport", and a bare hit count makes that indistinguishable from "the page
+            // rendered nothing". `outsideViewport` separates the two outright.
+            failures.push(
+              `${tag}: presence guard failed — only ${presence.sampleHits}/${presence.sampleCount} sample points were on screen ` +
+                `(${presence.outsideViewport} of the misses fell OUTSIDE the viewport entirely, i.e. the content did not fit; ` +
+                `page viewport ${capture.page.viewport.width}x${capture.page.viewport.height} CSS px, ` +
+                `${describeFit(measuredFit, fit)}, ` +
+                `screenshot ${presence.imageSize.width}x${presence.imageSize.height} px, ` +
+                `CSS->image scale ${presence.scale.x}x${presence.scale.y}; screenshot ${shotPath}); run DISCARDED`,
+            );
+            continue;
+          }
+
+          // A device trace is captured over a USB-forwarded websocket and can take longer to read and
+          // parse than to record. Without this line a slow phase is indistinguishable from a hang —
+          // which is exactly how a real stall in this pipeline was misdiagnosed twice.
+          onProgress(`  ${tag}: analyzing trace…`);
+          const events = await readTraceEvents(tracePath);
+          // The dumps come out of the trace, not out of the CDP reply: `Tracing.requestMemoryDump`
+          // answers with a guid and writes the numbers into the capture as `ph: "v"` events.
+          const deviceMetrics = memoryDump
+            ? withMemoryDump(windowDevice, gpuMemoryDumpOf(events))
+            : windowDevice;
+          if (!isWarmup && deviceMetrics) {
+            onProgress(`  ${tag}: ${describeGpuMemory(deviceMetrics)}`);
+          }
+          const traceMetrics = analyzeTrace(events, {
+            windowMs: capture.page.windowMs,
+            watchImageUrl: scenario.watchImageUrl,
+            imagesExpected: scenario.paintsImages ?? true,
+            gpu: {
+              collected: collectGpu,
+              ...gpuHardware,
+              device: deviceMetrics,
+            },
           });
-        } catch (error) {
-          throw device ? decorateDeviceError(error) : error;
+          runs.push({
+            ...traceMetrics,
+            readyMs: Math.round(capture.page.readyMs * 100) / 100,
+            blockedMs: Math.round(capture.page.blockedMs * 100) / 100,
+            longAnimationFrames: capture.page.longAnimationFrames,
+            longTaskCount: capture.page.longTaskCount,
+            layerCount: capture.layerCount,
+            presented: {
+              nonEmptyRatio: presence.nonEmptyRatio,
+              sampleHits: presence.sampleHits,
+              sampleCount: presence.sampleCount,
+              screenshot: relative(process.cwd(), shotPath),
+            },
+            // The scenario's own counters, only when it reported any. Spread rather than assigned so a
+            // scenario that declares none carries NO key — an absent block means "not measured", and
+            // writing `scenario: undefined` (or `{}`) here would blur that into "counted nothing".
+            ...(capture.page.scenarioMetrics
+              ? { scenario: capture.page.scenarioMetrics }
+              : {}),
+          });
         }
-        await mkdir(join(outDir, "shots"), { recursive: true });
-        await writeFile(shotPath, capture.screenshot);
 
-        const presence = await checkPresence({
-          screenshot: capture.screenshot,
-          samplePoints: capture.page.samplePoints,
-          devicePixelRatio: capture.page.devicePixelRatio,
-          // MEASURED scale, not DPR × CSS: an Android screenshot is the physical window, which is
-          // neither `viewport × DPR` nor the same on both axes. See presence.ts.
-          cssViewport: capture.page.viewport,
-        });
-
-        // An emulation that did not take effect changes the geometry under the measurement, so say
-        // so rather than let the presence guard report a mysterious "blank page". Only checked when
-        // emulation was actually requested: on a device run the page's viewport is SUPPOSED to be
-        // the phone's own and differ from this default.
-        if (
-          emulate &&
-          !viewportWarned &&
-          Math.abs(capture.page.viewport.width - viewport.width) > 2
-        ) {
-          viewportWarned = true;
-          onProgress(
-            `WARNING: requested a ${viewport.width}x${viewport.height} viewport but the page reports ${capture.page.viewport.width}x${capture.page.viewport.height} — Emulation.setDeviceMetricsOverride did not take effect`,
+        if (runs.length === 0) {
+          throw new Error(
+            `mechanism "${mechanism}": every repeat failed.\n${failures.join("\n")}`,
           );
         }
 
-        const measuredFit = fitOf(capture.page);
-        if (!isWarmup && locked === undefined) {
-          locked = measuredFit;
-          env.geometry = geometryOf(
-            capture.page,
-            emulate
-              ? `${viewport.width}x${viewport.height}@${deviceScaleFactor}`
-              : null,
-          );
-          onProgress(`geometry: ${describeFit(measuredFit, fit)}`);
-        }
-
-        if (isWarmup) {
-          continue;
-        }
-        lastTrace = tracePath;
-        lastShot = shotPath;
-
-        // Chrome told us it DROPPED events. A truncated capture does not look broken — it looks like
-        // a page that did less work, which is the most dangerous shape a perf measurement can take, so
-        // the repeat is discarded rather than analyzed. The GPU categories are the usual cause.
-        if (capture.traceDataLoss) {
-          failures.push(
-            `${tag}: Chrome reported dataLossOccurred — the trace ring buffer wrapped and events were DROPPED, ` +
-              `so this capture is TRUNCATED, not cheap; run DISCARDED. ` +
-              (collectGpu
-                ? "The GPU categories are the usual cause: re-run with --no-gpu (CPU numbers are unaffected) or a shorter --duration."
-                : "Try a shorter --duration."),
-          );
-          continue;
-        }
-
-        // A repeat measured at different geometry is a different experiment. Discarded rather than
-        // averaged in — the alternative is a median over two raster scales, which is a number that
-        // describes nothing.
-        if (locked && !sameGeometry(locked, measuredFit)) {
-          failures.push(
-            `${tag}: geometry CHANGED mid-run (${describeFit(locked, fit)} -> ${describeFit(measuredFit, fit)}) — ` +
-              "raster scale drives decode cost, so this repeat is not comparable with the others; run DISCARDED",
-          );
-          continue;
-        }
-        // The scenario under-declared its own stage: content it mounts lies outside the box the fit
-        // scaled, so the stage's clip is eating it. A scenario defect, named as one.
-        if (capture.page.fit.samplePointsOutsideStage > 0) {
-          failures.push(
-            `${tag}: ${capture.page.fit.samplePointsOutsideStage}/${capture.page.samplePoints.length} sample points lie OUTSIDE the scenario's declared stage ` +
-              `(${capture.page.fit.stage.width}x${capture.page.fit.stage.height} CSS px) — \`${scenario.name}.stageSize()\` is too small for what it mounts; run DISCARDED`,
-          );
-          continue;
-        }
-        if (!capture.page.fit.fits) {
-          failures.push(
-            `${tag}: the fitted stage (${capture.page.fit.fitted.width}x${capture.page.fit.fitted.height}) does not fit the ` +
-              `${capture.page.viewport.width}x${capture.page.viewport.height} viewport — the content genuinely cannot be shown at this size; run DISCARDED`,
-          );
-          continue;
-        }
-
-        if (!presence.ok) {
-          // The geometry goes in the message: a presence failure is almost always "the content did
-          // not fit the viewport", and a bare hit count makes that indistinguishable from "the page
-          // rendered nothing". `outsideViewport` separates the two outright.
-          failures.push(
-            `${tag}: presence guard failed — only ${presence.sampleHits}/${presence.sampleCount} sample points were on screen ` +
-              `(${presence.outsideViewport} of the misses fell OUTSIDE the viewport entirely, i.e. the content did not fit; ` +
-              `page viewport ${capture.page.viewport.width}x${capture.page.viewport.height} CSS px, ` +
-              `${describeFit(measuredFit, fit)}, ` +
-              `screenshot ${presence.imageSize.width}x${presence.imageSize.height} px, ` +
-              `CSS->image scale ${presence.scale.x}x${presence.scale.y}; screenshot ${shotPath}); run DISCARDED`,
-          );
-          continue;
-        }
-
-        // A device trace is captured over a USB-forwarded websocket and can take longer to read and
-        // parse than to record. Without this line a slow phase is indistinguishable from a hang —
-        // which is exactly how a real stall in this pipeline was misdiagnosed twice.
-        onProgress(`  ${tag}: analyzing trace…`);
-        const events = await readTraceEvents(tracePath);
-        // The dumps come out of the trace, not out of the CDP reply: `Tracing.requestMemoryDump`
-        // answers with a guid and writes the numbers into the capture as `ph: "v"` events.
-        const deviceMetrics = memoryDump
-          ? withMemoryDump(windowDevice, gpuMemoryDumpOf(events))
-          : windowDevice;
-        if (!isWarmup && deviceMetrics) {
-          onProgress(`  ${tag}: ${describeGpuMemory(deviceMetrics)}`);
-        }
-        const traceMetrics = analyzeTrace(events, {
-          windowMs: capture.page.windowMs,
-          watchImageUrl: scenario.watchImageUrl,
-          imagesExpected: scenario.paintsImages ?? true,
-          gpu: {
-            collected: collectGpu,
-            ...gpuHardware,
-            device: deviceMetrics,
+        const report: BrowserPerfReport = {
+          schema: REPORT_SCHEMA,
+          repo: "godot-scene-web",
+          // Every scenario in this package measures a real page in a browser; the sibling repos emit
+          // the same envelope with their own profile (producer-walk / wire-payload / asset-render).
+          profile: "browser-render",
+          scenario: scenario.name,
+          env,
+          params,
+          repeats: runs.length,
+          warmups,
+          metrics: medianMetrics(runs),
+          runs,
+          artifacts: {
+            trace: relative(process.cwd(), lastTrace),
+            screenshot: relative(process.cwd(), lastShot),
           },
-        });
-        runs.push({
-          ...traceMetrics,
-          readyMs: Math.round(capture.page.readyMs * 100) / 100,
-          blockedMs: Math.round(capture.page.blockedMs * 100) / 100,
-          longAnimationFrames: capture.page.longAnimationFrames,
-          longTaskCount: capture.page.longTaskCount,
-          layerCount: capture.layerCount,
-          presented: {
-            nonEmptyRatio: presence.nonEmptyRatio,
-            sampleHits: presence.sampleHits,
-            sampleCount: presence.sampleCount,
-            screenshot: relative(process.cwd(), shotPath),
-          },
-          // The scenario's own counters, only when it reported any. Spread rather than assigned so a
-          // scenario that declares none carries NO key — an absent block means "not measured", and
-          // writing `scenario: undefined` (or `{}`) here would blur that into "counted nothing".
-          ...(capture.page.scenarioMetrics
-            ? { scenario: capture.page.scenarioMetrics }
-            : {}),
-        });
+          ...(failures.length > 0 ? { failures } : {}),
+        };
+        reports.push(report);
       }
 
-      if (runs.length === 0) {
-        throw new Error(
-          `mechanism "${mechanism}": every repeat failed.\n${failures.join("\n")}`,
+      // Device conditions AFTER the last repeat. Sampled here, while the phone is still attached, and
+      // written into the shared `env` object every report references — which is also why the report
+      // files are written below rather than inside the loop.
+      if (device && conditionsBefore) {
+        const after = await device.conditions();
+        const warnings = conditionWarnings(conditionsBefore, after);
+        env.device = {
+          model: device.props.model,
+          androidRelease: device.props.androidRelease,
+          chrome: device.chromeVersion,
+          serial: device.props.serial,
+          manufacturer: device.props.manufacturer,
+          androidSdk: device.props.androidSdk,
+          chromePackage: device.chromePackage,
+          ...conditionsBefore,
+          after,
+          warnings,
+          isolation: device.targets.isolation,
+          // What the scenario was ACTUALLY measured at — the phone's own viewport unless `--viewport`
+          // forced an emulated one. Reporting the requested size here while the page rendered at
+          // another would make the report lie about its own geometry.
+          viewport: env.geometry
+            ? `${env.geometry.viewport.width}x${env.geometry.viewport.height}@${env.geometry.devicePixelRatio}${emulate ? " (emulated)" : ""}`
+            : `${viewport.width}x${viewport.height}@${deviceScaleFactor}`,
+          naturalViewport: naturalViewport ?? undefined,
+        };
+        onProgress(
+          `after:  battery ${after.batteryPct ?? "?"}% ${after.batteryTemperatureC ?? "?"} °C, thermalStatus ${after.thermalStatus ?? "?"}`,
+        );
+        for (const warning of warnings) {
+          onProgress(`WARNING: ${warning}`);
+        }
+      }
+
+      for (const report of reports) {
+        await writeFile(
+          join(outDir, `${scenario.name}-${report.params.mechanism}.json`),
+          `${JSON.stringify(report, null, 2)}\n`,
         );
       }
-
-      const report: BrowserPerfReport = {
-        schema: REPORT_SCHEMA,
-        repo: "godot-scene-web",
-        // Every scenario in this package measures a real page in a browser; the sibling repos emit
-        // the same envelope with their own profile (producer-walk / wire-payload / asset-render).
-        profile: "browser-render",
-        scenario: scenario.name,
-        env,
-        params,
-        repeats: runs.length,
-        warmups,
-        metrics: medianMetrics(runs),
-        runs,
-        artifacts: {
-          trace: relative(process.cwd(), lastTrace),
-          screenshot: relative(process.cwd(), lastShot),
-        },
-        ...(failures.length > 0 ? { failures } : {}),
-      };
-      reports.push(report);
+    } finally {
+      onProgress("closing browser…");
+      await browser.close();
+      onProgress("closing harness server…");
+      await server.close();
+      onProgress("done");
     }
 
-    // Device conditions AFTER the last repeat. Sampled here, while the phone is still attached, and
-    // written into the shared `env` object every report references — which is also why the report
-    // files are written below rather than inside the loop.
-    if (device && conditionsBefore) {
-      const after = await device.conditions();
-      const warnings = conditionWarnings(conditionsBefore, after);
-      env.device = {
-        model: device.props.model,
-        androidRelease: device.props.androidRelease,
-        chrome: device.chromeVersion,
-        serial: device.props.serial,
-        manufacturer: device.props.manufacturer,
-        androidSdk: device.props.androidSdk,
-        chromePackage: device.chromePackage,
-        ...conditionsBefore,
-        after,
-        warnings,
-        isolation: device.targets.isolation,
-        // What the scenario was ACTUALLY measured at — the phone's own viewport unless `--viewport`
-        // forced an emulated one. Reporting the requested size here while the page rendered at
-        // another would make the report lie about its own geometry.
-        viewport: env.geometry
-          ? `${env.geometry.viewport.width}x${env.geometry.viewport.height}@${env.geometry.devicePixelRatio}${emulate ? " (emulated)" : ""}`
-          : `${viewport.width}x${viewport.height}@${deviceScaleFactor}`,
-        naturalViewport: naturalViewport ?? undefined,
-      };
-      onProgress(
-        `after:  battery ${after.batteryPct ?? "?"}% ${after.batteryTemperatureC ?? "?"} °C, thermalStatus ${after.thermalStatus ?? "?"}`,
-      );
-      for (const warning of warnings) {
-        onProgress(`WARNING: ${warning}`);
-      }
-    }
-
-    for (const report of reports) {
-      await writeFile(
-        join(outDir, `${scenario.name}-${report.params.mechanism}.json`),
-        `${JSON.stringify(report, null, 2)}\n`,
-      );
-    }
+    return { reports, outDir, notMeasured };
   } finally {
-    onProgress("closing browser…");
-    await browser.close();
-    onProgress("closing harness server…");
-    await server.close();
-    onProgress("done");
+    preflight?.release();
   }
-
-  return { reports, outDir, notMeasured };
 }
 
 /**
@@ -964,71 +976,83 @@ export async function serveScenarios(
     durationMs = 2500,
     artifactsDir = DEFAULT_ARTIFACTS_DIR,
   } = options;
-  const scenario = getScenario(scenarioName);
-  const baseParams = resolveParams(scenario, paramOverrides);
-  const atlas = await ensureAtlasFixture(
-    artifactsDir,
-    atlasOptionsFor(baseParams),
-  );
-  const background = await backgroundFixtureFor(
-    scenario,
-    baseParams,
-    artifactsDir,
-  );
-  const font = await fontFixtureFor(scenario);
-  const server = await startPerfServer({
-    atlasPngPath: atlas.pngPath,
-    atlasJsonPath: atlas.jsonPath,
-    backgroundPngPath: background.backgroundPngPath,
-    backgroundSize: background.backgroundSize,
-    fontPath: font.fontPath,
-    latinFontPath: font.latinFontPath,
-  });
-  // `--serve` exists so a HUMAN (or chrome-devtools-mcp) can open the very page the harness measures,
-  // and the most common reason to do that is on a phone — so these URLs carry the fit by default.
-  // `--no-fit` serves the unfitted page instead, which is what the desktop run measures.
-  const fit = options.fit ?? true;
-  const urls = mechanismsOf(scenario).map((mechanism) =>
-    server.scenarioUrl({
-      ...resolveParams(scenario, { ...paramOverrides, mechanism }),
-      scenario: scenario.name,
-      durationMs,
-      fit: fit ? 1 : 0,
-      autorun: 1,
-      cacheBust: mechanism,
-    }),
-  );
+  const selected = options.reverseToDevice
+    ? await selectLeasedDevice(options.device ?? {})
+    : undefined;
+  try {
+    const scenario = getScenario(scenarioName);
+    const baseParams = resolveParams(scenario, paramOverrides);
+    const atlas = await ensureAtlasFixture(
+      artifactsDir,
+      atlasOptionsFor(baseParams),
+    );
+    const background = await backgroundFixtureFor(
+      scenario,
+      baseParams,
+      artifactsDir,
+    );
+    const font = await fontFixtureFor(scenario);
+    const server = await startPerfServer({
+      atlasPngPath: atlas.pngPath,
+      atlasJsonPath: atlas.jsonPath,
+      backgroundPngPath: background.backgroundPngPath,
+      backgroundSize: background.backgroundSize,
+      fontPath: font.fontPath,
+      latinFontPath: font.latinFontPath,
+    });
+    // `--serve` exists so a HUMAN (or chrome-devtools-mcp) can open the very page the harness measures,
+    // and the most common reason to do that is on a phone — so these URLs carry the fit by default.
+    // `--no-fit` serves the unfitted page instead, which is what the desktop run measures.
+    const fit = options.fit ?? true;
+    const urls = mechanismsOf(scenario).map((mechanism) =>
+      server.scenarioUrl({
+        ...resolveParams(scenario, { ...paramOverrides, mechanism }),
+        scenario: scenario.name,
+        durationMs,
+        fit: fit ? 1 : 0,
+        autorun: 1,
+        cacheBust: mechanism,
+      }),
+    );
 
-  // `--serve --env device` makes these exact URLs work IN THE PHONE'S BROWSER, by tunnelling the
-  // phone's own 127.0.0.1:<port> back here. That is how the render gets eyeballed on the device and
-  // how an independent DevTools trace gets taken there.
-  let reversedTo: string | null = null;
-  let adb: Awaited<ReturnType<typeof selectDevice>>["adb"] | undefined;
-  if (options.reverseToDevice) {
-    try {
-      const selected = await selectDevice(options.device ?? {});
-      adb = selected.adb;
-      await reverseServerPort(adb, server.port);
-      reversedTo = selected.entry.serial;
-    } catch (error) {
-      await server.close();
-      throw error;
-    }
-  }
-
-  return {
-    origin: server.origin,
-    urls,
-    reversedTo,
-    async close() {
-      if (adb) {
-        await adb
-          .exec(["reverse", "--remove", `tcp:${server.port}`])
-          .catch(() => "");
+    // `--serve --env device` makes these exact URLs work IN THE PHONE'S BROWSER, by tunnelling the
+    // phone's own 127.0.0.1:<port> back here. That is how the render gets eyeballed on the device and
+    // how an independent DevTools trace gets taken there.
+    let reversedTo: string | null = null;
+    let adb: Awaited<ReturnType<typeof selectDevice>>["adb"] | undefined;
+    if (options.reverseToDevice) {
+      try {
+        if (!selected) throw new Error("device preflight missing");
+        adb = selected.adb;
+        await reverseServerPort(adb, server.port);
+        reversedTo = selected.entry.serial;
+      } catch (error) {
+        await server.close();
+        throw error;
       }
-      await server.close();
-    },
-  };
+    }
+
+    return {
+      origin: server.origin,
+      urls,
+      reversedTo,
+      async close() {
+        if (adb) {
+          await adb
+            .exec(["reverse", "--remove", `tcp:${server.port}`])
+            .catch(() => "");
+        }
+        try {
+          await server.close();
+        } finally {
+          selected?.release();
+        }
+      },
+    };
+  } catch (error) {
+    selected?.release();
+    throw error;
+  }
 }
 
 /**
@@ -1079,81 +1103,94 @@ export async function dumpTraceNames(
     fit: options.fit,
   });
   const preflight =
-    kind === "device" ? await selectDevice(options.device ?? {}) : undefined;
+    kind === "device"
+      ? await selectLeasedDevice(options.device ?? {})
+      : undefined;
 
-  const scenario = getScenario(scenarioName);
-  const params = resolveParams(scenario, paramOverrides);
-  const atlas = await ensureAtlasFixture(artifactsDir, atlasOptionsFor(params));
-  const background = await backgroundFixtureFor(scenario, params, artifactsDir);
-  const font = await fontFixtureFor(scenario);
+  try {
+    const scenario = getScenario(scenarioName);
+    const params = resolveParams(scenario, paramOverrides);
+    const atlas = await ensureAtlasFixture(
+      artifactsDir,
+      atlasOptionsFor(params),
+    );
+    const background = await backgroundFixtureFor(
+      scenario,
+      params,
+      artifactsDir,
+    );
+    const font = await fontFixtureFor(scenario);
 
-  const server = await startPerfServer({
-    atlasPngPath: atlas.pngPath,
-    atlasJsonPath: atlas.jsonPath,
-    backgroundPngPath: background.backgroundPngPath,
-    backgroundSize: background.backgroundSize,
-    fontPath: font.fontPath,
-    latinFontPath: font.latinFontPath,
-  });
-  let browser: PerfBrowser;
-  try {
-    browser =
-      preflight === undefined
-        ? await openLocalBrowser({
-            artifactsDir,
-            headless,
-            windowSize: viewport,
-            // The probe must launch the browser a MEASURED run launches, flags included: a trace
-            // taken without them is a histogram of a different Chrome.
-            extraArgs: options.extraArgs,
-          })
-        : await openDeviceBrowser({
-            ...options.device,
-            serial: preflight.entry.serial,
-            serverPort: server.port,
-          });
-  } catch (error) {
-    await server.close();
-    throw error;
-  }
-  const tracePath = join(artifactsDir, "trace-names", "capture.json.gz");
-  try {
-    const capture = await captureRun({
-      client: browser.client,
-      targets: browser.targets,
-      url: server.scenarioUrl({
-        ...params,
-        scenario: scenario.name,
-        durationMs,
-        fit: fit ? 1 : 0,
-        cacheBust: "dump-trace-names",
-      }),
-      tracePath,
-      viewport,
-      emulate,
-      cpuThrottle: browser.defaultCpuThrottle,
-      categories,
+    const server = await startPerfServer({
+      atlasPngPath: atlas.pngPath,
+      atlasJsonPath: atlas.jsonPath,
+      backgroundPngPath: background.backgroundPngPath,
+      backgroundSize: background.backgroundSize,
+      fontPath: font.fontPath,
+      latinFontPath: font.latinFontPath,
     });
-    const events = await readTraceEvents(capture.tracePath);
-    const histogram = traceNameHistogram(events);
-    const header = [
-      `browser: ${browser.describe}`,
-      `categories: ${categories.join(",")}`,
-      `trace: ${capture.tracePath} (${(capture.traceBytes / 1e6).toFixed(2)} MB)`,
-      "",
-    ].join("\n");
-    return {
-      // The matcher probe goes FIRST: on a new Chrome (and above all on the phone, whose GPU decode
-      // path emits a different cache family from this box's SwiftShader) the only question that
-      // matters is "do the analyzer's names still match?", and it should not have to be answered by
-      // reading 200 histogram rows.
-      text: `${header + formatMatcherProbe(events)}\n\n${formatTraceNameHistogram(histogram, limit)}`,
-      chrome: browser.version,
-      tracePath: capture.tracePath,
-    };
+    let browser: PerfBrowser;
+    try {
+      browser =
+        preflight === undefined
+          ? await openLocalBrowser({
+              artifactsDir,
+              headless,
+              windowSize: viewport,
+              // The probe must launch the browser a MEASURED run launches, flags included: a trace
+              // taken without them is a histogram of a different Chrome.
+              extraArgs: options.extraArgs,
+            })
+          : await openDeviceBrowser({
+              ...options.device,
+              serial: preflight.entry.serial,
+              serverPort: server.port,
+            });
+    } catch (error) {
+      await server.close();
+      throw error;
+    }
+    const tracePath = join(artifactsDir, "trace-names", "capture.json.gz");
+    try {
+      const capture = await captureRun({
+        client: browser.client,
+        targets: browser.targets,
+        url: server.scenarioUrl({
+          ...params,
+          scenario: scenario.name,
+          durationMs,
+          fit: fit ? 1 : 0,
+          cacheBust: "dump-trace-names",
+        }),
+        tracePath,
+        viewport,
+        emulate,
+        cpuThrottle: browser.defaultCpuThrottle,
+        categories,
+      });
+      const events = await readTraceEvents(capture.tracePath);
+      const histogram = traceNameHistogram(events);
+      const header = [
+        `browser: ${browser.describe}`,
+        `categories: ${categories.join(",")}`,
+        `trace: ${capture.tracePath} (${(capture.traceBytes / 1e6).toFixed(2)} MB)`,
+        "",
+      ].join("\n");
+      return {
+        // The matcher probe goes FIRST: on a new Chrome (and above all on the phone, whose GPU decode
+        // path emits a different cache family from this box's SwiftShader) the only question that
+        // matters is "do the analyzer's names still match?", and it should not have to be answered by
+        // reading 200 histogram rows.
+        text: `${header + formatMatcherProbe(events)}\n\n${formatTraceNameHistogram(histogram, limit)}`,
+        chrome: browser.version,
+        tracePath: capture.tracePath,
+      };
+    } finally {
+      await browser.close();
+      await server.close();
+    }
   } finally {
-    await browser.close();
-    await server.close();
+    preflight?.release();
   }
 }
 

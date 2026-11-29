@@ -75,6 +75,7 @@
 #   quiet.sh shared    [--label L] [--log F] -- <command...>   the command under a shared hold
 #   quiet.sh exclusive [--label L] [--log F] -- <command...>   the command under an exclusive hold
 #   quiet.sh light     [--label L] [--log F] -- <command...>   the command niced, holding nothing
+#   quiet.sh try|want|unwant <shared|exclusive> --owner PID --label L
 #   quiet.sh status                                            live holders and waiters
 #   quiet.sh summary <log.jsonl> [--wall-s S] [--out F.json]   totals per mode, per label
 #   quiet.sh hold <shared|exclusive> --owner PID [--label L] [--log F]   (internal: the holder)
@@ -444,10 +445,11 @@ quiet__unpin() {
 # `acquired <wait s>`, `nested <mode> <holder> <label>` or `error <reason>` -- and, when acquired,
 # holds the lock until SIGTERM or its owner exits. Waiting notices go to stderr.
 quiet__hold() {
-	local mode="$1" owner="" label="" log=""
+	local mode="$1" owner="" label="" log="" try_only=0
 	shift
 	while [ $# -gt 0 ]; do
 		case "$1" in
+		--try) try_only=1 && shift ;;
 		--owner) owner="$2" && shift 2 ;;
 		--label) label="$2" && shift 2 ;;
 		--log) log="$2" && shift 2 ;;
@@ -470,7 +472,7 @@ quiet__hold() {
 		return 1
 	fi
 
-	if under="$(quiet__ancestor_hold "$owner")"; then
+	if [ "$try_only" = 0 ] && under="$(quiet__ancestor_hold "$owner")"; then
 		local under_mode="${under%% *}" event="nested"
 		if [ "$mode" = "exclusive" ] && [ "$under_mode" = "shared" ]; then
 			event="nested-unisolated"
@@ -482,6 +484,8 @@ quiet__hold() {
 	fi
 
 	local budget_s="${GSW_QUIET_WAIT_BUDGET_S:-0}" ledger="${GSW_QUIET_WAIT_LEDGER:-}"
+	# A try never reads or writes the wait budget/ledger, even if inherited env is invalid.
+	[ "$try_only" = 0 ] || { budget_s=0; ledger=""; }
 	local budget_us start_us
 	local ledger_fd="" ledger_spent_us=0
 	budget_us="$(quiet__secs_us "$budget_s")"
@@ -495,10 +499,15 @@ quiet__hold() {
 	quiet__check_budget
 	if [ "$mode" = "exclusive" ]; then
 		QUIET__DEFER_US=0
-		[ "$QUIET_SCHED" = v1 ] || quiet__defer "$owner" "$owner_ticks" "$label" "$me" "$my_ticks"
+		if [ "$try_only" = 1 ]; then
+			# A blocking holder would defer on entry to an open share window.
+			if quiet__share_window_open; then echo busy; return 75; fi
+		else
+			[ "$QUIET_SCHED" = v1 ] || quiet__defer "$owner" "$owner_ticks" "$label" "$me" "$my_ticks"
+		fi
 		sched+=",\"deferred_s\":$(quiet__secs 0 "$QUIET__DEFER_US")"
 	fi
-	if [ "$mode" = "exclusive" ] && [ "${GSW_QUIET_SELFTEST_NO_MARKER:-0}" != 1 ]; then
+	if [ "$mode" = "exclusive" ] && [ "$try_only" = 0 ] && [ "${GSW_QUIET_SELFTEST_NO_MARKER:-0}" != 1 ]; then
 		# (GSW_QUIET_SELFTEST_NO_MARKER exists only so test/self-test-quiet.sh can show the
 		# starvation the marker prevents.) A v2 marker is never bypassed by a share window: this
 		# acquirer already deferred to it. GSW_QUIET_SCHED=v1 writes the v1 name.
@@ -506,9 +515,9 @@ quiet__hold() {
 		[ "$QUIET_SCHED" = v1 ] || marker+=".v2"
 		QUIET__CLEAN+=("$marker")
 		printf '%s %s %s %s %s\n' "$me" "$my_ticks" "$EPOCHSECONDS" "$owner" "$label" >"$marker"
-	else
+	elif [ "$mode" = "shared" ] || [ "$try_only" = 0 ]; then
 		# Registered while it waits, so a deferring exclusive acquirer sees the demand.
-		if [ "$mode" = "shared" ] && [ "$QUIET_SCHED" != v1 ]; then
+		if [ "$mode" = "shared" ] && [ "$try_only" = 0 ] && [ "$QUIET_SCHED" != v1 ]; then
 			mkdir -p "$QUIET_SWAITERS" 2>/dev/null || true
 			swaiter="$QUIET_SWAITERS/$me"
 			QUIET__CLEAN+=("$swaiter")
@@ -531,6 +540,7 @@ quiet__hold() {
 				sched+=",\"backfill\":true"
 				break
 			fi
+			if [ "$try_only" = 1 ]; then echo busy; return 75; fi
 			if [ "$noticed" = 0 ] && [ "$polls" -ge 10 ]; then
 				echo "quiet.sh: $label waits for a timing leg's exclusive turn (waiter $QUIET__WAITER)" >&2
 				noticed=1
@@ -544,7 +554,11 @@ quiet__hold() {
 	while :; do
 		quiet__check_budget
 		rc=0
-		flock -w 1 -E 75 "$flag" "$fd" || rc=$?
+		if [ "$try_only" = 1 ]; then
+			flock -n -E 75 "$flag" "$fd" || rc=$?
+		else
+			flock -w 1 -E 75 "$flag" "$fd" || rc=$?
+		fi
 		[ "$rc" = 0 ] && break
 		if [ "$rc" != 75 ]; then
 			rm -f "$marker" "$swaiter"
@@ -552,6 +566,7 @@ quiet__hold() {
 			quiet__log "$log" "\"event\":\"error\",$common,\"detail\":\"flock exited $rc\""
 			return 1
 		fi
+		if [ "$try_only" = 1 ]; then echo busy; return 75; fi
 		quiet__alive "$owner" "$owner_ticks" || {
 			rm -f "$marker" "$swaiter"
 			exit 0
@@ -608,6 +623,53 @@ quiet__hold() {
 	done
 	quiet__hold_release owner-exited
 	exit 0
+}
+
+# The adapter commands use the owner's identity in markers, not the short-lived CLI's pid.
+quiet__request_cmd() {
+	local cmd="$1" mode="${2:-}" owner="" label=""
+	[ $# -ge 2 ] || return 2
+	shift 2
+	case "$mode" in shared | exclusive) ;; *) return 2 ;; esac
+	while [ $# -gt 0 ]; do
+		[ $# -ge 2 ] || return 2
+		case "$1" in
+		--owner) owner="$2" ;;
+		--label) label="$2" ;;
+		*) return 2 ;;
+		esac
+		shift 2
+	done
+	[[ "$owner" =~ ^[1-9][0-9]*$ ]] && [ -n "$label" ] || return 2
+	local marker="$QUIET_SWAITERS/$owner"
+	[ "$mode" != exclusive ] || marker="$QUIET_WAITERS/$owner.v2"
+	if [ "$cmd" = unwant ]; then
+		rm -f "$marker"
+		return
+	fi
+	quiet__stat "$owner" || return 2
+	if [ "$cmd" = want ]; then
+		mkdir -p "$(dirname "$marker")" || return 1
+		local row="$owner $QUIET__TICKS $EPOCHSECONDS $owner $label" old=""
+		# Idempotent registration must not wake rig's filesystem watches on every retry.
+		if [ -f "$marker" ]; then
+			read -r old <"$marker" || true
+			[[ "$old" = "$owner $QUIET__TICKS "*" $owner $label" ]] && return 0
+		fi
+		printf '%s\n' "$row" >"$marker"
+		return
+	fi
+	local rfd holder line=""
+	# Only this private pipe belongs to the holder. No rig stdio pipe stays open after return.
+	exec {rfd}< <(exec bash "$QUIET_SH" hold "$mode" --try --owner "$owner" --label "$label" </dev/null 2>/dev/null)
+	holder=$!
+	read -r -u "$rfd" line || true
+	exec {rfd}<&-
+	case "$line" in
+	acquired\ *) printf '%s\n' "$holder" ;;
+	busy) wait "$holder" 2>/dev/null || true; return 75 ;;
+	*) wait "$holder" 2>/dev/null || true; echo "quiet.sh try: ${line:-holder exited}" >&2; return 1 ;;
+	esac
 }
 
 quiet__holders_brief() {
@@ -876,6 +938,9 @@ quiet__main() {
 	local cmd="${1:-}"
 	[ $# -gt 0 ] && shift
 	case "$cmd" in
+	try | want | unwant)
+		quiet__request_cmd "$cmd" "$@"
+		;;
 	hold)
 		quiet__hold "$@"
 		;;

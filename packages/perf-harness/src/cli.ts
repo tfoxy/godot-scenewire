@@ -76,6 +76,7 @@ thresholds, so the gate survives a different machine. Exits non-zero when a rela
 
 Device options (--env device)
   --device-serial <s>     which phone (default: ANDROID_SERIAL, or the only connected device)
+  --device-lock-timeout <d> rig phone wait limit, e.g. 30m (default) or 10s
   --devtools-port <n>     local port for adb forward -> localabstract:chrome_devtools_remote (default: 9222)
   --adb <path>            adb binary (default: GSW_PERF_ADB, then adb from PATH)
 
@@ -112,7 +113,12 @@ interface Args {
   /** Extra Chrome launch flags, in the order given. Desktop only — see `--chrome-arg` in USAGE. */
   chromeArgs: string[];
   help: boolean;
-  device: { serial?: string; adbBin?: string; devtoolsPort?: number };
+  device: {
+    serial?: string;
+    adbBin?: string;
+    devtoolsPort?: number;
+    lockTimeout?: string;
+  };
 }
 
 function parseArgs(argv: string[]): Args {
@@ -169,6 +175,10 @@ function parseArgs(argv: string[]): Args {
     } else if (arg === "--device-serial") {
       args.device.serial = argv[++i];
       args.envKind = "device";
+    } else if (arg === "--device-lock-timeout") {
+      args.device.lockTimeout = argv[++i];
+      if (!args.device.lockTimeout)
+        throw new Error("--device-lock-timeout needs a duration");
     } else if (arg === "--devtools-port") {
       args.device.devtoolsPort = Number(argv[++i]);
     } else if (arg === "--adb") {

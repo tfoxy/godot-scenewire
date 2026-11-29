@@ -480,6 +480,7 @@
       "why": "the quiet lock: its own self-tests (scheduling only; no leg's output depends on it)",
       "paths": [
         "experiments/render-stream/scripts/lib/quiet.sh",
+        "experiments/render-stream/scripts/lib/rig-quiet-adapter.sh",
         "experiments/render-stream/scripts/lib/quiet-lock.ts",
         "experiments/render-stream/scripts/test/self-test-quiet*.sh",
         "experiments/render-stream/scripts/test/quiet-fixtures/**"
@@ -1410,6 +1411,16 @@
         "experiments/render-stream/fixtures/gate7-*/**"
       ],
       "reach": ["g7x:*"]
+    },
+    {
+      "why": "the standalone rig gate7 leg adapter and artifact post-processing: exercised by their stub-bench self-test; no standard gate invokes the adapter",
+      "paths": [
+        "experiments/render-stream/scripts/rig-leg-gate7.sh",
+        "experiments/render-stream/scripts/lib/rig-gate7-leg.ts",
+        "experiments/render-stream/scripts/lib/gate7-leg-post.ts",
+        "experiments/render-stream/scripts/test/self-test-rig-leg-gate7.ts"
+      ],
+      "reach": ["pure"]
     },
     {
       "why": "VS5b: the viewport-surface phone-cost sweeps (run-gate7.sh G7V_LEGS=vp-..., opt-in, never in a default leg): the viewport-perf fixture, the summary, the phone and identity helpers and their pure self-test (self-test-gate7-vp.ts); grouped with gate 7's device legs",

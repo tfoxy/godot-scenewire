@@ -65,6 +65,8 @@ settle() { sleep 0.3; }
 
 echo "self-test-quiet: private lock under $GSW_QUIET_DIR"
 
+source "$SCRIPT_DIR/test/quiet-fixtures/rig.sh"
+
 # --- 1. semantics -----------------------------------------------------------------------------
 qsh exclusive --label hold-x --log "$LOG" -- sleep 1.2 &
 settle

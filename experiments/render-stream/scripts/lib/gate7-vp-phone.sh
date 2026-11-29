@@ -12,8 +12,7 @@
 #                               DevTools socket: the device daemon attaches, it never launches
 #   vp_chrome_stop <json>       `am force-stop com.android.chrome`, then records Chrome's pids and the
 #                               foreground activity (both must be gone/other); always returns 0
-#   vp_phone_lock_path          the phone lock every G31 session shares: the main checkout's
-#                               artifacts/perf/g31-phone.lock (G7V_PHONE_LOCK overrides)
+#   RIG_BIN                     rig lease CLI (default rig); phone and quiet granted together
 #   vp_sweep_run <run dir> <device 0|1> <log> -- <child command...>
 #                               one sweep (run-gate7.sh g7v_vp_sweep): the child (run-gate6.sh,
 #                               whose --out is <run dir> and must stay fresh) in the background with
@@ -92,17 +91,6 @@ vp_chrome_stop() {
 	return 0
 }
 
-vp_phone_lock_path() {
-	if [ -n "${G7V_PHONE_LOCK:-}" ]; then
-		echo "$G7V_PHONE_LOCK"
-		return 0
-	fi
-	local common
-	common="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	[ -n "$common" ] || common="$REPO_ROOT/.git"
-	echo "$(dirname "$common")/artifacts/perf/g31-phone.lock"
-}
-
 vp__sha() { sha256sum "$1" 2>/dev/null | cut -c1-64; }
 
 vp_identity_json() {
@@ -131,18 +119,20 @@ vp_identity_json() {
 		"$(date -u +%FT%T.%3NZ)"
 }
 
-vp_sweep_run() {
+vp__sweep_locked() {
 	local run_dir="$1" device="$2" log="$3"
 	shift 3
 	[ "${1:-}" = "--" ] && shift
 	local ev="$run_dir.sweep"
 	mkdir -p "$ev" "$(dirname "$log")"
-	(
 		child=""
 		child_started=0
-		lock_fd=""
-		lock_held=0
+		lock_held="$device"
+		local sweep_cleaned=0
 		vp__sweep_cleanup() {
+			trap '' INT TERM HUP
+			[ "$sweep_cleaned" = 0 ] || return 0
+			sweep_cleaned=1
 			set +e
 			local dpid waited=0
 			if [ -n "$child" ] && kill -0 "$child" 2>/dev/null; then
@@ -165,29 +155,20 @@ vp_sweep_run() {
 				echo "$(date -u +%FT%T.%3NZ) chrome force-stopped" >>"$ev/events.log"
 				echo "vp_sweep_run: Chrome force-stopped ($(cat "$ev/chrome-stop-final.json"))" >&2
 			fi
-			if [ "$lock_held" = 1 ]; then
-				flock -u "$lock_fd"
-				echo "$(date -u +%FT%T.%3NZ) lock released" >>"$ev/events.log"
-				echo "vp_sweep_run: phone lock released" >&2
-			fi
+
 		}
 		trap vp__sweep_cleanup EXIT
-		trap 'exit 130' INT TERM HUP
+		# Rig can forward another signal before the EXIT trap's first statement runs.
+		trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
 		if [ "$device" = 1 ]; then
-			local lock t0
-			lock="$(vp_phone_lock_path)"
-			mkdir -p "$(dirname "$lock")"
-			exec {lock_fd}>>"$lock"
-			t0="$(date +%s.%N)"
-			echo "vp_sweep_run: waiting for the phone lock $lock" >&2
-			if ! flock "$lock_fd"; then
-				echo "vp_sweep_run: the phone lock $lock was not taken (interrupted or failed); nothing ran on the phone" >&2
-				exit 1
-			fi
-			lock_held=1
 			echo "$(date -u +%FT%T.%3NZ) lock taken" >>"$ev/events.log"
-			printf '{"lock":"%s","wait_s":%s,"acquired_at":"%s"}\n' "$lock" \
-				"$(awk -v a="$t0" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')" "$(date -u +%FT%T.%3NZ)" >"$ev/phone-lock.json"
+			python3 - "$ev/phone-lock.json" <<'PYLOCK'
+import datetime, json, os, sys, time
+json.dump({"via": "rig", "hold": os.environ["RIG_HOLD_ID"],
+           "wait_s": round(time.time() - float(os.environ["GSW_RIG_WAIT_START"]), 3),
+           "acquired_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+           "resources": os.environ["GSW_RIG_RESOURCES"].split()}, open(sys.argv[1], "w"))
+PYLOCK
 			if ! G7V_VP_EVENTS="$ev/events.log" vp_chrome_start "$ev/chrome-start.log" sweep; then
 				echo "vp_sweep_run: Chrome's DevTools socket did not appear (see $ev/chrome-start.log)" >&2
 				exit 1
@@ -203,5 +184,50 @@ vp_sweep_run() {
 		child=""
 		echo "$(date -u +%FT%T.%3NZ) child exit $rc" >>"$ev/events.log"
 		exit "$rc"
-	)
 }
+
+# The outer process owns only rig's lifetime. Teardown lives in its child, under the hold.
+# Phone legs share quiet by default; GSW_PHONE_QUIET=exclusive remains available
+# when a lane needs exclusive quiet.
+vp_sweep_run() (
+	local run_dir="$1" device="$2" log="$3"
+	if [ "$device" != 1 ]; then vp__sweep_locked "$@"; return; fi
+	local rig="${RIG_BIN:-rig}" quiet="${GSW_PHONE_QUIET:-shared}"
+	command -v "$rig" >/dev/null 2>&1 || {
+		echo 'install rig (scripts/install.sh in the rig-lease repository) or set RIG_BIN' >&2; return 1;
+	}
+	local dev="${GSW_RIG_DEVICE:-${ANDROID_SERIAL:-}}"
+	[ -n "$dev" ] || { echo 'vp_sweep_run: ANDROID_SERIAL or GSW_RIG_DEVICE is required' >&2; return 2; }
+	local resources=("exclusive:android:$dev") estimate=() lane=()
+	case "$quiet" in
+	shared | exclusive) resources+=("$quiet:ext:gsw-quiet") ;;
+	none) ;;
+	*) echo 'GSW_PHONE_QUIET must be exclusive, shared or none' >&2; return 2 ;;
+	esac
+	[ -z "${GSW_RIG_LANE:-}" ] || lane=(--lane "$GSW_RIG_LANE")
+	[ -z "${GSW_RIG_ESTIMATE:-}" ] || estimate=(--estimate "$GSW_RIG_ESTIMATE")
+	export GSW_RIG_WAIT_START="$(date +%s.%N)" GSW_RIG_RESOURCES="${resources[*]}"
+	export VP_CHROME_PACKAGE VP_CHROME_ACTIVITY VP_CHROME_WAIT_TRIES
+	export -f vp__sweep_locked vp_adb vp_chrome_start vp_chrome_socket_up vp_chrome_stop vp_event
+	# Preserve test/embedding helper overrides as well as the production helpers.
+	declare -F sleep >/dev/null && export -f sleep
+	local rig_pid="" rc=0 rig_cleaned=0
+	vp__rig_cleanup() {
+		trap '' INT TERM HUP
+		[ "$rig_cleaned" = 0 ] || return 0
+		rig_cleaned=1
+		if [ -n "$rig_pid" ]; then kill -TERM "$rig_pid" 2>/dev/null; wait "$rig_pid" 2>/dev/null; fi
+		if [ -f "$run_dir.sweep/phone-lock.json" ]; then
+			echo "$(date -u +%FT%T.%3NZ) lock released" >>"$run_dir.sweep/events.log"
+		fi
+	}
+	trap vp__rig_cleanup EXIT
+	trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
+	echo 'vp_sweep_run: waiting for the phone lock through rig' >&2
+	"$rig" with "${resources[@]}" --owner gsw-gate7-vp "${lane[@]}" "${estimate[@]}" -- \
+		bash -c 'vp__sweep_locked "$@"' _ "$@" &
+	rig_pid=$!
+	wait "$rig_pid" || rc=$?
+	rig_pid=""
+	return "$rc"
+)
