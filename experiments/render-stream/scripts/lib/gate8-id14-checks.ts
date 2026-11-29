@@ -22,7 +22,8 @@
 //                       for it carries that id, and a re-keyed copy keeps it
 //   id-shared           live: A and B (/14, the same request) get byte-identical item_meta records,
 //                       raw and coded, from the host's memo; C (/13, asks nothing) gets the same
-//                       transaction bytes as A, raw and coded
+//                       transactions as A (seq/base_seq aside, un-predicted), and identical raw
+//                       and coded bytes wherever their connection-local seqs also agree
 //   id-late-join        live/d (joins after step 60): its first full table equals A's at that frame
 //                       and carries the fixture's current filters
 //   id-rearm            live, one: custom callables on property_list_changed are > 0 on every
@@ -812,7 +813,10 @@ export function sameTransactions(
   return { problems, normalized, strict };
 }
 
-function sharedProblems(leg: string): { problems: string[]; detail: string } {
+export function sharedProblems(leg: string): {
+  problems: string[];
+  detail: string;
+} {
   const problems: string[] = [];
   const am = metaByRange(lines(join(leg, "a")));
   const bm = metaByRange(lines(join(leg, "b")));
@@ -830,15 +834,13 @@ function sharedProblems(leg: string): { problems: string[]; detail: string } {
   }
   if (compared === 0)
     problems.push("A and B have no item_meta record over the same range");
-  // A and B against C: a viewer whose hello missed the held frame starts one seq later, and
-  // byte for byte needs equal seqs, so the strict count is over both.
+  // A and B against C: credit/ack arrival can put a viewer one transaction ahead even after
+  // the hello barrier. seq, base_seq, envelope_seq and coding/predictor history are connection-local
+  // (render-stream-11.md "Sharing"). Compare common frames and base frames un-predicted,
+  // with seq/base_seq zeroed; still check raw and coded bytes when the seqs also agree.
   const ac = sameTransactions(join(leg, "a"), 14, join(leg, "c"), 13, "A/C");
   const bc = sameTransactions(join(leg, "b"), 14, join(leg, "c"), 13, "B/C");
   problems.push(...ac.problems, ...bc.problems);
-  if (ac.strict + bc.strict < 10)
-    problems.push(
-      `only ${ac.strict + bc.strict} /14 transactions share a seq with C's (byte for byte)`,
-    );
   const summary = readJson<{
     connections?: Array<{ item_meta?: { shared: number } }>;
   }>(join(leg, "host", "evidence", "live-summary.json"));
@@ -1457,7 +1459,7 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
   // id-shared
   push(
     "id-shared",
-    "ID3 shared: two lockstep /14 viewers with the same v2 request get byte-identical item_meta records (raw and coded, the re-stamp deltas included) from the host's memo, and a /13 viewer asking nothing gets the same transaction bytes as a /14 one, raw and coded",
+    "ID3 shared: two /14 viewers with the same v2 request get byte-identical item_meta records over matching frame ranges (raw and coded, the re-stamp deltas included) from the host's memo; a /13 viewer asking nothing gets equal un-predicted transactions at common frames and base frames (seq/base_seq aside), also raw and coded byte-identical when their connection-local seqs agree",
     ["live"],
     () => sharedProblems(join(g, "live")),
   );

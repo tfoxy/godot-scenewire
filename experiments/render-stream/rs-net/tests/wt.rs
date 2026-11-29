@@ -671,10 +671,15 @@ fn inbound_limits_close_like_websocket() {
     ];
     for (i, (bytes, code)) in cases.iter().enumerate() {
         let c = rt.block_on(connect(&h));
+        // Force write_all to yield after the invalid header, exposing a peer close before
+        // the rest of the rejected body has entered QUIC's send buffer.
+        c.quic_connection().set_send_window(64);
         let local = h.wait_opened(i);
         let (mut s, _r) = rt.block_on(open_live(&c));
-        rt.block_on(s.write_all(bytes)).unwrap();
-        assert_eq!(h.wait_closed(local).0, *code, "case {i}");
+        // A rejected header can stop the stream before write_all finishes. The contract is
+        // the host/client close code, not successful delivery of the rejected message's body.
+        let written = rt.block_on(s.write_all(bytes));
+        assert_eq!(h.wait_closed(local).0, *code, "case {i}, write: {written:?}");
         assert_eq!(rt.block_on(close_code(&c)).map(|c| c.0), Some(u64::from(*code)));
     }
 }
