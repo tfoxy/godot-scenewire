@@ -43,6 +43,123 @@ fn payload_meta<T>(
     Ok(out)
 }
 
+// ------------------------------------------------------------------------------------- GOM1
+
+pub const GOM1_MAGIC: [u8; 8] = *b"GOM1\r\n\x1a\n";
+
+/// Typed failures of the GOM1 body grammar (render-stream-20.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpacityError {
+    Magic,
+    Length,
+    Dimensions,
+    Cell,
+    Flags,
+    Padding,
+}
+
+impl OpacityError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Magic => "opacity-magic",
+            Self::Length => "opacity-length",
+            Self::Dimensions => "opacity-dimensions",
+            Self::Cell => "opacity-cell",
+            Self::Flags => "opacity-flags",
+            Self::Padding => "opacity-padding",
+        }
+    }
+}
+
+impl std::fmt::Display for OpacityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for OpacityError {}
+
+impl From<OpacityError> for Error {
+    fn from(e: OpacityError) -> Self {
+        Error::new(e.code(), "invalid GOM1 opacity map")
+    }
+}
+
+/// Borrowed, validated level-0 proof. Whole flags have empty classes and masks;
+/// otherwise classes are packed, two bits per block, and masks are in mixed-block order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpacityMap<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub cell_log2: u8,
+    pub flags: u8,
+    pub classes: &'a [u8],
+    pub masks: &'a [u8],
+}
+
+pub fn decode_opacity(bytes: &[u8]) -> Result<OpacityMap<'_>, OpacityError> {
+    use OpacityError::*;
+    if bytes.get(..8) != Some(&GOM1_MAGIC) {
+        return Err(Magic);
+    }
+    if bytes.len() < 18 {
+        return Err(Length);
+    }
+    let width = le_u32(bytes, 8);
+    let height = le_u32(bytes, 12);
+    if width == 0 || height == 0 {
+        return Err(Dimensions);
+    }
+    let cell_log2 = bytes[16];
+    if cell_log2 > 3 {
+        return Err(Cell);
+    }
+    let flags = bytes[17];
+    if flags > 2 {
+        return Err(Flags);
+    }
+    let mut map = OpacityMap { width, height, cell_log2, flags, classes: &[], masks: &[] };
+    if flags != 0 {
+        return if bytes.len() == 18 { Ok(map) } else { Err(Length) };
+    }
+    let bw = width.div_ceil(32) as u64;
+    let n = usize::try_from(bw * height.div_ceil(32) as u64).map_err(|_| Length)?;
+    let end = 18usize.checked_add(n.div_ceil(4)).ok_or(Length)?;
+    let classes = bytes.get(18..end).ok_or(Length)?;
+    let class = |i: usize| (classes[i / 4] >> (2 * (i % 4))) & 3;
+    let mixed = (0..n).filter(|&i| class(i) == 3).count();
+    let side = 32usize >> cell_log2;
+    let mask_bytes = (side * side).div_ceil(8);
+    let expected = end.checked_add(mixed.checked_mul(mask_bytes).ok_or(Length)?).ok_or(Length)?;
+    if expected != bytes.len() {
+        return Err(Length);
+    }
+    if n % 4 != 0 && classes.last().unwrap() >> (2 * (n % 4)) != 0 {
+        return Err(Padding);
+    }
+    let masks = &bytes[end..];
+    let mut at = 0;
+    for i in 0..n {
+        if class(i) != 3 {
+            continue;
+        }
+        let x0 = (i as u64 % bw) * 32;
+        let y0 = (i as u64 / bw) * 32;
+        for bit in 0..side * side {
+            if masks[at + bit / 8] & (1 << (bit % 8)) != 0
+                && (x0 + ((bit % side) << cell_log2) as u64 >= width as u64
+                    || y0 + ((bit / side) << cell_log2) as u64 >= height as u64)
+            {
+                return Err(Padding);
+            }
+        }
+        at += mask_bytes;
+    }
+    map.classes = classes;
+    map.masks = masks;
+    Ok(map)
+}
+
 // ------------------------------------------------------------------------------------- GRT1
 
 /// The six uncompressed formats with a known pixel size (render-stream-2.md "Texture payload").
@@ -815,5 +932,165 @@ mod tests {
         assert_eq!(decode_ktx2(&srgb).unwrap_err().code, "ktx2-header");
         assert_eq!(payload_kind(good, 9), PayloadKind::Ktx2);
         assert_eq!(payload_kind(good, 8), PayloadKind::Texture);
+    }
+}
+
+#[cfg(test)]
+mod opacity_tests {
+    use super::*;
+    use gsw_canvas_draw_list::opacity::Opacity;
+
+    fn encode(w: u32, h: u32, cell: u8, rgba: &[u8]) -> Vec<u8> {
+        let bw = w.div_ceil(32);
+        let n = bw * h.div_ceil(32);
+        let mut classes = vec![0; n.div_ceil(4) as usize];
+        let mut masks = Vec::new();
+        let side = 32 >> cell;
+        for i in 0..n {
+            let x0 = i % bw * 32;
+            let y0 = i / bw * 32;
+            let alpha = |x, y| rgba[4 * (y * w + x) as usize + 3];
+            let values = (y0..(y0 + 32).min(h)).flat_map(|y|
+                (x0..(x0 + 32).min(w)).map(move |x| alpha(x, y)));
+            let class = if values.clone().all(|a| a == 255) { 1 }
+                else if values.clone().all(|a| a == 0) { 2 } else { 3 };
+            classes[i as usize / 4] |= class << (2 * (i % 4));
+            if class == 3 {
+                let mut mask = vec![0u8; (side * side) as usize / 8];
+                for cy in 0..side {
+                    for cx in 0..side {
+                        let x = x0 + (cx << cell);
+                        let y = y0 + (cy << cell);
+                        if x < w && y < h && (y..(y + (1 << cell)).min(h)).all(|ty|
+                            (x..(x + (1 << cell)).min(w)).all(|tx| alpha(tx, ty) == 255))
+                        {
+                            let bit = (cy * side + cx) as usize;
+                            mask[bit / 8] |= 1 << (bit % 8);
+                        }
+                    }
+                }
+                masks.extend(mask);
+            }
+        }
+        let mut bytes = GOM1_MAGIC.to_vec();
+        bytes.extend(w.to_le_bytes());
+        bytes.extend(h.to_le_bytes());
+        bytes.extend([cell, 0]);
+        bytes.extend(classes);
+        bytes.extend(masks);
+        bytes
+    }
+
+    fn table(bytes: &[u8]) -> Opacity {
+        let map = decode_opacity(bytes).unwrap();
+        Opacity::from_cell_map(map.width, map.height, map.cell_log2, map.classes, map.masks)
+    }
+
+    #[test]
+    fn random_rgba_round_trip_matches_brute_force_cell_regions() {
+        let (w, h) = (67u32, 71u32);
+        let mut seed = 0x12345678u32;
+        let mut next = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        let mut rgba = vec![0; (4 * w * h) as usize];
+        for pixel in rgba.chunks_exact_mut(4) {
+            let r = next();
+            pixel.copy_from_slice(&r.to_le_bytes());
+            pixel[3] = if r % 97 == 0 { 254 } else { 255 };
+        }
+        for cell in 0..=3 {
+            let bytes = encode(w, h, cell, &rgba);
+            let o = table(&bytes);
+            let bit = |x: u32, y: u32| {
+                let x0 = x >> cell << cell;
+                let y0 = y >> cell << cell;
+                (y0..(y0 + (1 << cell)).min(h)).all(|ty|
+                    (x0..(x0 + (1 << cell)).min(w)).all(|tx|
+                        rgba[4 * (ty * w + tx) as usize + 3] == 255))
+            };
+            let mut any = false;
+            let mut all = true;
+            for y in 0..h {
+                for x in 0..w {
+                    let proven = bit(x, y);
+                    assert_eq!(o.texel(x as i64, y as i64), proven);
+                    any |= proven;
+                    all &= proven;
+                }
+            }
+            assert_eq!(o.any(), any);
+            assert_eq!(o.all(), all);
+            assert!(o.nonzero().is_none());
+            for _ in 0..500 {
+                let (xa, xb, ya, yb) = (next() % w, next() % w, next() % h, next() % h);
+                let (x0, x1, y0, y1) = (xa.min(xb), xa.max(xb), ya.min(yb), ya.max(yb));
+                let want = (y0..=y1).all(|y| (x0..=x1).all(|x| bit(x, y)));
+                assert_eq!(o.region(x0 as i64, y0 as i64, x1 as i64, y1 as i64), want);
+            }
+            assert!(!o.region(-1, 0, 0, 0));
+            assert!(!o.region(0, 0, w as i64, h as i64));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires GRC_OPACITY_TOOL pointing to capture/build/rs_opacity_test"]
+    fn capture_map_round_trip_matches_brute_force_cells() {
+        let tool = std::env::var_os("GRC_OPACITY_TOOL").expect("GRC_OPACITY_TOOL");
+        let path = std::env::temp_dir().join(format!("gom1-capture-{}.bin", std::process::id()));
+        let status = std::process::Command::new(tool).arg("--write").arg(&path).status().unwrap();
+        assert!(status.success());
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let map = decode_opacity(&bytes).unwrap();
+        assert_eq!((map.width, map.height, map.cell_log2, map.flags), (67, 71, 2, 0));
+        let o = table(&bytes);
+        let (w, h) = (67u32, 71u32);
+        let mut seed = 0x12345678u32;
+        let alpha: Vec<u8> = (0..w * h).map(|_| {
+            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+            if seed % 97 == 0 { 254 } else { 255 }
+        }).collect();
+        let proven = |x: u32, y: u32| {
+            let (x0, y0) = (x / 4 * 4, y / 4 * 4);
+            (y0..(y0 + 4).min(h)).all(|ty|
+                (x0..(x0 + 4).min(w)).all(|tx| alpha[(ty * w + tx) as usize] == 255))
+        };
+        for y in 0..h { for x in 0..w {
+            assert_eq!(o.texel(x as i64, y as i64), proven(x, y), "texel {x},{y}");
+            let (x1, y1) = ((x + 5).min(w - 1), (y + 7).min(h - 1));
+            let want = (y..=y1).all(|ty| (x..=x1).all(|tx| proven(tx, ty)));
+            assert_eq!(o.region(x as i64, y as i64, x1 as i64, y1 as i64), want);
+        }}
+        assert!(!o.all());
+        assert!(o.any());
+    }
+
+    #[test]
+    fn alpha_254_makes_its_entire_cell_unproven() {
+        for cell in 0..=3 {
+            let (w, h) = (35u32, 37u32);
+            let mut rgba = vec![255; (4 * w * h) as usize];
+            rgba[4 * (33 * w + 33) as usize + 3] = 254;
+            let bytes = encode(w, h, cell, &rgba);
+            let o = table(&bytes);
+            let start = 33 >> cell << cell;
+            for y in start..(start + (1 << cell)).min(h) {
+                for x in start..(start + (1 << cell)).min(w) {
+                    assert!(!o.texel(x as i64, y as i64));
+                    assert!(!o.region(0, 0, x as i64, y as i64));
+                }
+            }
+            assert!(o.region(0, 0, 31, 31));
+            assert!(!o.all());
+            assert!(o.any());
+        }
+    }
+
+    #[test]
+    fn whole_flags_and_typed_errors() {
+        let good = include_bytes!("../../protocol/golden-20/payloads/opaque.gom1");
+        assert_eq!(decode_opacity(good).unwrap().flags, 1);
+        assert_eq!(decode_opacity(&good[..7]), Err(OpacityError::Magic));
+        assert_eq!(decode_opacity(&good[..17]), Err(OpacityError::Length));
+        assert_eq!(payload_kind(good, 19), PayloadKind::Texture);
     }
 }

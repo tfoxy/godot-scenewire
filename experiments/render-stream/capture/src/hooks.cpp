@@ -1,3 +1,4 @@
+#include "rs_opacity.h"
 #include "rs_hook_admission.h"
 #include "rs_platform.h"
 #include "hooks.h"
@@ -1729,6 +1730,37 @@ void attach_block_variant(rs::PayloadCopy *copy, int64_t source_format, int64_t 
   rs::texture_delivery_note_block(true, static_cast<uint64_t>(block.payload_bytes));
 }
 
+// Derive beside the retained block variant, before coding the decoded base at rest.
+void attach_opacity(rs::PayloadCopy *copy, const rs::PayloadPtr &base) {
+  if (!rs::texture_opacity_enabled() || copy->block_hash.empty() || base == nullptr) return;
+  const int stride = rs::payload_pixel_size(copy->format);
+  // Only the engine's unorm8 decodes can prove exact alpha.
+  if (copy->format != 5 && copy->format != 2 && copy->format != 3 && copy->format != 4) return;
+  rs::TextureCache &cache = rs::texture_cache();
+  const rs::CacheKey key{copy->block_hash, "opacity", "gom1/cell2"};
+  rs::PageBytes map;
+  std::string hash;
+  if (cache.get(key, &map, &hash) != rs::CacheResult::Hit) {
+    if (base->size() < 16) return;
+    const auto *p = base->data();
+    const std::size_t meta_len = std::uint32_t(p[8]) | (std::uint32_t(p[9]) << 8) |
+        (std::uint32_t(p[10]) << 16) | (std::uint32_t(p[11]) << 24);
+    const std::size_t offset = 16 + meta_len;
+    if (offset > base->size()) return;
+    const auto body = rs::encode_opacity(copy->width, copy->height, p + offset,
+        base->size() - offset, stride, copy->format == 5 ? 3 : -1);
+    if (body.empty()) return;
+    map.assign(body.begin(), body.end());
+    hash = sha256_hex(map.data(), map.size());
+    cache.put(key, hash, map.data(), map.size(), "gom1");
+  }
+  copy->opacity_hash = hash;
+  copy->opacity_payload_bytes = map.size();
+  rs::PayloadPtr body = std::make_shared<rs::PayloadBytes>(std::move(map));
+  rs::code_at_rest(&body);
+  copy->opacity_bytes = std::move(body);
+}
+
 // the host decode through the persisted cache. The
 // source key is the hash of the hooked image's own GRT1 payload; a verified file for (key,
 // decoded, params) stands in for the engine's decompress, and a derived payload is stored. The
@@ -1870,6 +1902,7 @@ void run_texture_job(const rs::TextureJobPtr &job, std::shared_ptr<ImageDuplicat
     if (handled) {
       attach_block_variant(&actual, base.format, base.width, base.height, base.mipmaps,
                            base.data_bytes, src_data, &source);
+      attach_opacity(&actual, bytes);
     } else {
       actual.reason = "unsupported-format";
     }
@@ -2019,6 +2052,7 @@ rs::PayloadCopy copy_payload_identity(const ImageFacts &facts, const Ref *image,
       if (handled) {
         attach_block_variant(&out, facts.format, facts.width, facts.height, facts.mipmaps,
                              facts.data_size, src_data, &source);
+        attach_opacity(&out, *bytes);
         return out;
       }
       copy.decode_ns = out.decode_ns;  // the cost of a decode that was tried and refused
@@ -2640,6 +2674,7 @@ std::vector<std::pair<uint64_t, std::string>> g_set_path_calls;
 // worker job's) must not stay alive for the session through this registry.
 void slim_note(CacheNote *note) {
   note->copy.block_bytes.reset();
+  note->copy.opacity_bytes.reset();
 }
 
 // Resolves a finished job into its note (source key, outcome, status, hash) and drops the job, and

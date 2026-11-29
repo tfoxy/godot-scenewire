@@ -177,6 +177,7 @@ pub fn mode_offers(mode: &str, encoding: VariantEncoding) -> bool {
         _ => false,
     }
 }
+const VARIANT_KEYS_V20: &[&str] = &["encoding", "hash", "payload_bytes", "format", "params", "opacity"];
 const VARIANT_KEYS: &[&str] = &["encoding", "hash", "payload_bytes", "format", "params"];
 const ADOPTION_KEYS: &[&str] = &["mode", "frame"];
 const FEATURES_KEYS: &[&str] = &[
@@ -2714,16 +2715,17 @@ const IMAGE_FORMAT_NAMES: &[&str] = &[
     "ASTC_4x4", "ASTC_4x4_HDR", "ASTC_8x8", "ASTC_8x8_HDR",
 ];
 
-/// A /9 `variants` array of five-key objects (render-stream-9.md "Texture entries"), `what` naming
+/// A /9 `variants` array, with /20 optional opacity references, `what` naming
 /// the holder in messages; the cross-entry rules are `delivery-entry` (validate.rs).
-fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<TextureVariant>, Error> {
+fn check_variants(ck: &mut Ck, v: Value, what: &str, version: u8) -> Result<Vec<TextureVariant>, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("{what} {d}"));
     let mut variants = Vec::new();
     let Some(list) = ck.arr(v) else {
         return Err(err(ck, "\"variants\" is not an array"));
     };
     for &item in list {
-        let Some(v) = ck.fields(item, VARIANT_KEYS) else {
+        let has_opacity = version >= 20 && ck.has_key(item, "opacity");
+        let Some(v) = ck.fields(item, if has_opacity { VARIANT_KEYS_V20 } else { VARIANT_KEYS }) else {
             return Err(err(ck, "has a \"variants\" entry with the wrong keys"));
         };
         let Some(encoding) = enum_of(ck, v.at(0), VariantEncoding::ALL, VariantEncoding::as_str)
@@ -2762,7 +2764,18 @@ fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<TextureVarian
                 "has a variant \"params\" that is neither null nor a string",
             ));
         };
+        let opacity = if has_opacity {
+            if encoding != VariantEncoding::Block {
+                return Err(err(ck, "opacity is only legal on block variants"));
+            }
+            let value = ck.fields(v.at(5), &["hash", "payload_bytes"])
+                .and_then(|f| Some((ck.hash(f.at(0))?, ck.int_ge(f.at(1), 1)? as u64)));
+            Some(value.ok_or_else(|| err(ck, "opacity has invalid keys, hash or payload_bytes"))?)
+        } else {
+            None
+        };
         variants.push(TextureVariant {
+            opacity,
             encoding,
             hash,
             payload_bytes,
@@ -2775,6 +2788,7 @@ fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<TextureVarian
 
 /// `checkTextureEntrySchema`.
 fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
+    let stream_version = version;
     let err = |ck: &Ck, d: &str| ck.schema(format!("a textures[] entry {d}"));
     // render-stream-8.md "Resource tables": at /8 `adopted_content` follows `origin` and
     // `source_format` follows `format`, so the later keys shift by one, then two.
@@ -2899,7 +2913,7 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
     // cross-entry rules are `delivery-entry` (validate.rs).
     let mut variants = Vec::new();
     if v9 {
-        variants = check_variants(ck, f.at(12 + s2), "a textures[] entry")?;
+        variants = check_variants(ck, f.at(12 + s2), "a textures[] entry", stream_version)?;
     }
     let mut cs = if v9 { 1 } else { 0 };
     let mut size_override = None;
@@ -4729,6 +4743,7 @@ fn check_resource_hint(
     ck: &mut Ck,
     meta: Value,
     blocks: &mut Vec<BlockDesc>,
+    version: u8,
 ) -> Result<ResourceHint, Error> {
     blocks.clear();
     let Some(f) = ck.fields(meta, RESOURCE_HINT_KEYS) else {
@@ -4765,7 +4780,7 @@ fn check_resource_hint(
     let Some(payload_bytes) = ck.int_ge(f.at(8), 1) else {
         return Err(ck.schema("\"payload_bytes\" is not an integer >= 1"));
     };
-    let variants = check_variants(ck, f.at(9), "resource_hint")?;
+    let variants = check_variants(ck, f.at(9), "resource_hint", version)?;
     // /9's order rule (sorted by encoding, at most one each) and a variant's payload_bytes >= 1.
     let mut previous: Option<usize> = None;
     for v in &variants {
@@ -5030,7 +5045,7 @@ fn check_meta(
             crate::item_meta::check_record(&mut ck, meta, version, descs)?,
         )),
         Some(b"resource_hint") if version >= 15 => {
-            Decoded::ResourceHint(Box::new(check_resource_hint(&mut ck, meta, descs)?))
+            Decoded::ResourceHint(Box::new(check_resource_hint(&mut ck, meta, descs, version)?))
         }
         Some(b"resource_unhint") if version >= 15 => {
             Decoded::ResourceUnhint(check_resource_unhint(&mut ck, meta, descs)?)
@@ -5093,5 +5108,18 @@ mod stretch_visible_tests {
             stretch_visible_size(&s("canvas_items", "keep_height"), hd, [2340, 1080]),
             [2340.0, 1080.0]
         );
+    }
+}
+
+#[cfg(test)]
+mod opacity_schema_tests {
+    use super::*;
+
+    #[test]
+    fn opacity_variant_is_accepted_at_twenty() {
+        let bytes = br#"[{"encoding":"block","hash":"1111111111111111111111111111111111111111111111111111111111111111","payload_bytes":30,"format":"DXT5","params":null,"opacity":{"hash":"2222222222222222222222222222222222222222222222222222222222222222","payload_bytes":18}}]"#;
+        let doc = Doc::parse(bytes).ok().unwrap();
+        let mut ck = Ck::new(&doc, 0);
+        assert!(check_variants(&mut ck, doc.root(), "test", 20).is_ok());
     }
 }

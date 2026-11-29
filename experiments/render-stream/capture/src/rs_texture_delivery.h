@@ -73,7 +73,13 @@ std::int64_t block_data_bytes(const std::string &format, std::int64_t width, std
                               bool mipmaps);
 
 // The block variant a texture hook built (empty hash: none).
+bool parse_opacity_maps(const char *value, bool *on, std::string *error);
+void texture_opacity_set_enabled(bool on);
+bool texture_opacity_enabled();
+
 struct BlockVariant {
+  std::string opacity_hash;
+  std::uint64_t opacity_payload_bytes = 0;
   std::string hash;           // SHA-256 of the whole GRT1 payload
   std::string format;         // the source block format's name
   std::uint64_t payload_bytes = 0;

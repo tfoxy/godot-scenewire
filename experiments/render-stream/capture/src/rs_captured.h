@@ -110,6 +110,9 @@ void texture_entry_names(const rs2::TextureEntry &t, Add add) {
     if (!v.hash.empty()) {
       add(v.hash, v.payload_bytes, true);
     }
+    if (!v.opacity_hash.empty()) {
+      add(v.opacity_hash, v.opacity_payload_bytes, true);
+    }
   }
 }
 template <typename Add>

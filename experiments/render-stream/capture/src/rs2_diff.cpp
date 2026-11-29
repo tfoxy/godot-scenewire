@@ -509,7 +509,8 @@ bool texture_entry_equal(const TextureEntry &a, const TextureEntry &b) {
     const TextureVariant &y = b.variants[i];
     if (x.encoding != y.encoding || x.hash != y.hash || x.payload_bytes != y.payload_bytes ||
         x.has_format != y.has_format || x.format != y.format || x.has_params != y.has_params ||
-        x.params != y.params) {
+        x.params != y.params || x.opacity_hash != y.opacity_hash ||
+        x.opacity_payload_bytes != y.opacity_payload_bytes) {
       return false;
     }
   }
@@ -1156,14 +1157,14 @@ static_assert(sizeof(CanvasState) == 80, "CanvasState changed: update canvas_sta
 // one of these structs must be added there too.
 #if defined(__x86_64__) && defined(__GLIBCXX__)
 static_assert(sizeof(TextureEntry) == 216, "TextureEntry changed: update texture_entry_difference");
-static_assert(sizeof(TextureVariant) == 128, "TextureVariant changed: update texture_entry_difference");
+static_assert(sizeof(TextureVariant) == 168, "TextureVariant changed: update texture_entry_difference");
 static_assert(sizeof(MeshEntry) == 96, "MeshEntry changed: update mesh_entry_difference");
 static_assert(sizeof(MeshSurface) == 88, "MeshSurface changed: update mesh_entry_difference");
 static_assert(sizeof(ShaderEntry) == 160, "ShaderEntry changed: update shader_entry_difference");
 static_assert(sizeof(MaterialEntry) == 56, "MaterialEntry changed: update material_entry_difference");
 #elif defined(_LIBCPP_VERSION) && ((defined(__x86_64__) && defined(_WIN32)) || defined(__APPLE__))
 static_assert(sizeof(TextureEntry) == 192, "TextureEntry changed: update texture_entry_difference");
-static_assert(sizeof(TextureVariant) == 104, "TextureVariant changed: update texture_entry_difference");
+static_assert(sizeof(TextureVariant) == 136, "TextureVariant changed: update texture_entry_difference");
 static_assert(sizeof(MeshEntry) == 96, "MeshEntry changed: update mesh_entry_difference");
 static_assert(sizeof(MeshSurface) == 80, "MeshSurface changed: update mesh_entry_difference");
 static_assert(sizeof(ShaderEntry) == 152, "ShaderEntry changed: update shader_entry_difference");
@@ -1578,6 +1579,7 @@ std::vector<PayloadName> collect_names(const Snapshot &state, bool variants) {
     }
     for (std::size_t i = 0; variants && i < t.variants.size(); ++i) {
       add(t.variants[i].hash, t.variants[i].payload_bytes);
+      add(t.variants[i].opacity_hash, t.variants[i].opacity_payload_bytes);
     }
   }
   for (const MeshEntry &m : state.meshes) {

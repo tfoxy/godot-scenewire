@@ -1355,6 +1355,67 @@ pub fn run_golden(version: u8, read: ReadFn, opts: GoldenOptions) -> Vec<Check> 
         checks: Vec::new(),
     };
     match suite.json("index.json") {
+        Some(index) if version == 20 => {
+            for entry in index["opacity_payloads"].as_array().into_iter().flatten() {
+                let file = entry["file"].as_str().unwrap();
+                let Some(bytes) = suite.bytes(file) else {
+                    suite.ok(false, file, "missing");
+                    continue;
+                };
+                suite.ok(wire::sha256(&bytes).to_hex() == entry["sha256"],
+                    format!("{file} hash"), "SHA-256");
+                let map = payload::decode_opacity(&bytes);
+                suite.ok(map.as_ref().is_ok_and(|m|
+                    json!(m.width) == entry["width"] && json!(m.height) == entry["height"]
+                        && json!(m.cell_log2) == entry["cell_log2"] && json!(m.flags) == entry["flags"]),
+                    file, format!("{map:?}"));
+            }
+            for entry in index["payload_invalid"].as_array().into_iter().flatten() {
+                let file = entry["file"].as_str().unwrap();
+                let Some(bytes) = suite.bytes(file) else {
+                    suite.ok(false, file, "missing");
+                    continue;
+                };
+                let result = payload::decode_opacity(&bytes);
+                suite.ok(result.as_ref().is_err_and(|e| e.code() == entry["error"].as_str().unwrap()),
+                    file, format!("{result:?}"));
+            }
+            for entry in index["valid"].as_array().into_iter().flatten() {
+                let file = entry["file"].as_str().unwrap();
+                let Some(bytes) = suite.bytes(file) else {
+                    suite.ok(false, file, "missing");
+                    continue;
+                };
+                suite.ok(wire::sha256(&bytes).to_hex() == entry["sha256"],
+                    format!("{file} hash"), "SHA-256");
+                let result = validate_recording(&bytes, suite.opts());
+                suite.ok(result.is_ok(), file, format!("{result:?}"));
+                let result = canon::decoded_recording(&bytes, 20);
+                suite.ok(result.is_ok(), format!("{file} decoded"), format!("{:?}", result.err()));
+                let result = resolve_recording(&bytes, 20, suite.opts);
+                suite.ok(result.as_ref().is_ok_and(|(j, _)| {
+                    let variant = &j["transactions"][0]["state"]["textures"][0]["variants"][0];
+                    variant.get("opacity").is_some() == (file != "without-opacity.rs20")
+                }), format!("{file} resolved opacity"), format!("{:?}", result.as_ref().err()));
+                if file == "release-opacity.rs20" {
+                    let trace = carried_trace(&bytes, suite.opts()).unwrap();
+                    let map = wire::sha256(&suite.bytes("payloads/opaque.gom1").unwrap()).to_hex();
+                    suite.ok(trace.len() == 2 && trace[0].names.contains(&map)
+                        && trace[0].carried.contains(&map) && !trace[1].names.contains(&map)
+                        && !trace[1].carried.contains(&map), "opacity lifetime", "names and carried pruning");
+                }
+            }
+            for entry in index["invalid"].as_array().into_iter().flatten() {
+                let file = entry["file"].as_str().unwrap();
+                let Some(bytes) = suite.bytes(file) else {
+                    suite.ok(false, file, "missing");
+                    continue;
+                };
+                let result = validate_recording(&bytes, Options::new(entry["version"].as_u64().unwrap() as u8));
+                suite.ok(result.as_ref().is_err_and(|e| e.code == entry["error"].as_str().unwrap()),
+                    file, format!("{result:?}"));
+            }
+        }
         Some(index) if version == 19 => {
             for entry in index["valid"].as_array().into_iter().flatten() {
                 let file = entry["file"].as_str().unwrap();
@@ -1603,7 +1664,7 @@ pub fn run_golden(version: u8, read: ReadFn, opts: GoldenOptions) -> Vec<Check> 
     suite.checks
 }
 
-/// golden-2 to golden-18 (or one of them), plus the cross-version `bad-magic` checks.
+/// Every supported golden version (or one), plus the cross-version `bad-magic` checks.
 pub fn run_all(read: ReadFn, only: Option<u8>, opts: GoldenOptions) -> Vec<Check> {
     let mut checks = Vec::new();
     for v in 2..=wire::LATEST {

@@ -1730,6 +1730,8 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
     request.mipmaps = out.mipmaps;
     request.version = texture.version;
     // G8kp: the hooked block bytes, when the hook kept them (a /9 passthrough stream).
+    request.block.opacity_hash = copy.opacity_hash;
+    request.block.opacity_payload_bytes = copy.opacity_payload_bytes;
     request.block.hash = copy.block_hash;
     request.block.format = copy.block_format;
     request.block.payload_bytes =
@@ -4266,6 +4268,8 @@ void variant_bodies_of(const rs2::TextureEntry &entry, const PayloadCopy &copy,
     if (!copy.block_hash.empty() && variant.hash == copy.block_hash &&
         copy.block_bytes != nullptr) {
       out->emplace_back(variant.hash, copy.block_bytes);
+      if (!variant.opacity_hash.empty() && copy.opacity_bytes != nullptr)
+        out->emplace_back(variant.opacity_hash, copy.opacity_bytes);
     } else if (!uastc_hash.empty() && variant.hash == uastc_hash && uastc_bytes != nullptr) {
       out->emplace_back(variant.hash, uastc_bytes);
     }
@@ -6800,6 +6804,8 @@ void Mirror::full_walk_resources(FullWalk *out) const {
         for (const rs2::TextureVariant &variant : out->textures.back().variants) {
           if (variant.hash == texture.copy.block_hash && texture.copy.block_bytes != nullptr) {
             out->payloads.emplace(variant.hash, texture.copy.block_bytes);
+            if (!variant.opacity_hash.empty() && texture.copy.opacity_bytes != nullptr)
+              out->payloads.emplace(variant.opacity_hash, texture.copy.opacity_bytes);
           } else if (variant.hash == texture.uastc_hash && texture.uastc_bytes != nullptr) {
             out->payloads.emplace(variant.hash, texture.uastc_bytes);
           }
@@ -7224,6 +7230,8 @@ void Mirror::res_publish_resources(
         for (const rs2::TextureVariant &variant : entry.variants) {
           if (variant.hash == texture.copy.block_hash && texture.copy.block_bytes != nullptr) {
             share.payloads.emplace_back(variant.hash, texture.copy.block_bytes);
+            if (!variant.opacity_hash.empty() && texture.copy.opacity_bytes != nullptr)
+              share.payloads.emplace_back(variant.opacity_hash, texture.copy.opacity_bytes);
           } else if (variant.hash == texture.uastc_hash && texture.uastc_bytes != nullptr) {
             share.payloads.emplace_back(variant.hash, texture.uastc_bytes);  // G8ku: a KTX2
           }

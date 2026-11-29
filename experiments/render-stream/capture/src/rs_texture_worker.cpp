@@ -300,6 +300,8 @@ bool resolve_captured(Captured *captured, bool fault, std::string *error) {
       request.height = entry.height;
       request.mipmaps = entry.mipmaps;
       request.version = entry.version;
+      request.block.opacity_hash = actual.opacity_hash;
+      request.block.opacity_payload_bytes = actual.opacity_payload_bytes;
       request.block.hash = actual.block_hash;
       request.block.format = actual.block_format;
       request.block.payload_bytes = static_cast<std::uint64_t>(actual.block_payload_bytes);
@@ -307,6 +309,8 @@ bool resolve_captured(Captured *captured, bool fault, std::string *error) {
       for (const rs2::TextureVariant &variant : entry.variants) {
         if (variant.hash == actual.block_hash) {
           captured->payloads.emplace(variant.hash, actual.block_bytes);
+          if (!variant.opacity_hash.empty() && actual.opacity_bytes != nullptr)
+            captured->payloads.emplace(variant.opacity_hash, actual.opacity_bytes);
         }
       }
     }

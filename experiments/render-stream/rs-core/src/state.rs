@@ -629,6 +629,8 @@ impl Texture {
 #[derive(Clone, PartialEq, Debug)]
 pub struct TextureVariant {
     pub encoding: VariantEncoding,
+    /// /20 block variants only: a GOM1 body hash and its complete byte length.
+    pub opacity: Option<(Hash, u64)>,
     pub hash: Hash,
     pub payload_bytes: i64,
     /// `block` only: the source block format.

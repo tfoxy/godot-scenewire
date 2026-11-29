@@ -75,6 +75,13 @@ std::shared_ptr<Entry> make_entry(Source source, std::uint64_t priority) {
   entry->variant_bodies = std::move(source.variant_bodies);
   entry->record = std::make_shared<const std::vector<std::uint8_t>>(
       rs2::encode_resource_hint(entry->hint));
+  const bool maps = std::any_of(entry->hint.variants.begin(), entry->hint.variants.end(),
+      [](const rs2::TextureVariant &v) { return !v.opacity_hash.empty(); });
+  if (maps) {
+    entry->hint.wire_version = rs2::ProtocolVersion::V20;
+    entry->record20 = std::make_shared<const std::vector<std::uint8_t>>(
+        rs2::encode_resource_hint(entry->hint));
+  } else entry->record20 = entry->record;
   return entry;
 }
 
@@ -211,7 +218,7 @@ const Entry *Table::held(const std::string &hash) const {
 }
 
 void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage, std::size_t max,
-          Diff *out) {
+          Diff *out, rs2::ProtocolVersion version) {
   *out = Diff();
   // Unhints: a sent hash whose entry left the table or the budget (or, under hint-early-unhint,
   // any hint sent at an earlier callback).
@@ -249,7 +256,7 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     if (!entry->admitted || entry->in_state || sent->hinted.count(entry->hint.hash) != 0) {
       continue;
     }
-    out->records.push_back(entry->record);
+    out->records.push_back(version >= rs2::ProtocolVersion::V20 ? entry->record20 : entry->record);
     out->hinted.push_back(entry);
     sent->hinted[entry->hint.hash] = Sent::Hinted{frame, false};
   }

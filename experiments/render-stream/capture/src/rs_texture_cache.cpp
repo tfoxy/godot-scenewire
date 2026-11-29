@@ -38,10 +38,10 @@ bool params_ok(const std::string &s) {
 }
 
 bool encoding_ok(const std::string &s) {
-  return s == "decoded" || s == "block" || s == "uastc" || s == "etc1s";
+  return s == "decoded" || s == "block" || s == "uastc" || s == "etc1s" || s == "opacity";
 }
 
-bool ext_ok(const std::string &s) { return s == "grt" || s == "ktx2"; }
+bool ext_ok(const std::string &s) { return s == "grt" || s == "ktx2" || s == "gom1"; }
 
 // The little JSON the index needs: flat objects of strings and non-negative integers, written by
 // this file only. Unknown or malformed rows are skipped (index rows are hints).

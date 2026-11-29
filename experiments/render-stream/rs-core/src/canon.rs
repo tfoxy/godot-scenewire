@@ -755,6 +755,17 @@ fn texture(w: &mut W, t: &Texture, v: u8) {
             w.raw(",");
             w.key("params");
             w.opt_str(variant.params.as_deref());
+            if let Some((hash, bytes)) = variant.opacity {
+                w.raw(",");
+                w.key("opacity");
+                w.raw("{");
+                w.key("hash");
+                w.hash(&Some(hash));
+                w.raw(",");
+                w.key("payload_bytes");
+                w.int(bytes as i64);
+                w.raw("}");
+            }
             w.raw("}");
         }
         w.raw("],");

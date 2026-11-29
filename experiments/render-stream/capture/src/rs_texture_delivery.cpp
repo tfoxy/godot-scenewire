@@ -12,6 +12,7 @@ namespace {
 std::mutex g_policy_mutex;
 DeliveryPolicy g_policy;
 std::atomic<bool> g_block_enabled{false};
+std::atomic<bool> g_opacity_enabled{false};
 std::mutex g_stats_mutex;
 DeliveryStats g_stats;
 std::atomic<bool> g_basis_enabled{false};
@@ -163,6 +164,16 @@ rs2::TextureDeliveryDeclaration declare_texture_delivery(const DeliveryPolicy &p
   return declaration;
 }
 
+bool parse_opacity_maps(const char *value, bool *on, std::string *error) {
+  const std::string text = value != nullptr ? value : "";
+  *on = text == "on";
+  if (text.empty() || text == "off" || *on) return true;
+  *error = "invalid GRC_OPACITY_MAPS=" + text + " (expected off or on)";
+  return false;
+}
+void texture_opacity_set_enabled(bool on) { g_opacity_enabled.store(on); }
+bool texture_opacity_enabled() { return g_opacity_enabled.load(); }
+
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request) {
   std::vector<rs2::TextureVariant> out;
   // G8kp: `block` (the hooked bytes); G8ku adds `uastc`, G8ke `etc1s`.
@@ -175,6 +186,8 @@ std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request)
     block.payload_bytes = request.block.payload_bytes;
     block.has_format = true;
     block.format = request.block.format;
+    block.opacity_hash = request.block.opacity_hash;
+    block.opacity_payload_bytes = request.block.opacity_payload_bytes;
     out.push_back(std::move(block));
   }
   // G8ku: `uastc`, once its lazy encode finished (D6), under basis-uastc only.

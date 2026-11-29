@@ -448,7 +448,8 @@ std::size_t stage_index(AckStage stage) { return static_cast<std::size_t>(stage)
 
 // The hello `protocol` string of a version (render-stream-N.md "Live transport").
 const char *protocol_string(ProtocolVersion version) {
-  return version == ProtocolVersion::V19 ? kProtocolV19
+  return version == ProtocolVersion::V20 ? kProtocolV20
+         : version == ProtocolVersion::V19 ? kProtocolV19
          : version == ProtocolVersion::V18   ? kProtocolV18
          : is_v17_or_later(version) ? kProtocolV17
          : version == ProtocolVersion::V16 ? kProtocolV16
@@ -1647,7 +1648,8 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       // ID3: render-stream.14 -> /14 (render-stream-14.md), listed only under a v2 grant.
       // render-stream.15 -> /15 (render-stream-15.md), listed only under GRC_STREAM_VERSION=15.
       // VS2: render-stream.16 -> /16 (render-stream-16.md), listed only under GRC_STREAM_VERSION=16.
-      c.version = event.subprotocol == kSubprotocolV19 ? ProtocolVersion::V19
+      c.version = event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
+                  : event.subprotocol == kSubprotocolV19 ? ProtocolVersion::V19
                   : event.subprotocol == kSubprotocolV18   ? ProtocolVersion::V18
                   : event.subprotocol == kSubprotocolV17 ? ProtocolVersion::V17
                   : event.subprotocol == kSubprotocolV16 ? ProtocolVersion::V16
@@ -1672,7 +1674,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       }
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
-        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
+        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
         c.log = grc::rs::open_file(path_join(config_.tap_dir, "live-" + n + ".jsonl"), "wb");
         // P3-SP: the stream copy is one frame's messages per flush (flush_taps), so a buffer
         // that holds them keeps it to about one write per frame.
@@ -3230,7 +3232,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       // render-stream-15.md "Placement and ordering": after the connection's first transaction,
       // at most kPerFrame records a callback, behind this callback's transaction.
       rs::hints::Diff d;
-      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d);
+      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d, c.version);
       if (!d.records.empty()) {
         Job &job = batch_job(c);
         if (!job.has_tx) {
@@ -3491,7 +3493,7 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
   json.field("schema", std::string("render-stream-live-summary/1"));
   if (is_v17_or_later(template_.version)) {
     json.key("client_tweens").object_begin();
-    for (const auto &field : tweens_.state(template_.version == ProtocolVersion::V19)) {
+    for (const auto &field : tweens_.state(template_.version >= ProtocolVersion::V19)) {
       if (const auto *n = std::get_if<std::int64_t>(&field.second.data)) {
         json.field(field.first, *n);
       } else if (const auto *drops = std::get_if<rs::capture::Value::Object>(&field.second.data)) {

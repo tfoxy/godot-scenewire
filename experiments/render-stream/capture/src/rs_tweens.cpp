@@ -249,7 +249,7 @@ void Host::drop(const char *scope, const std::string &reason) {
   add(stats_.drops_by_reason[reason]);
 }
 void Host::filter_material_event() {
-  for (const auto &v : viewers_) if (v.second.version != rs2::ProtocolVersion::V19) {
+  for (const auto &v : viewers_) if (v.second.version < rs2::ProtocolVersion::V19) {
     const char *version = v.second.version == rs2::ProtocolVersion::V18 ? rs2::kProtocolV18 : rs2::kProtocolV17;
     add(stats_.material_events_filtered_by_version[version]);
   }
@@ -278,7 +278,7 @@ void Host::begin(const Value &value, std::uint64_t now_us, const Resolve &resolv
   bool is_material = false, unpublished = false;
   if (materials) {
     const bool allowed = std::any_of(viewers_.begin(),viewers_.end(),[](const auto &v) {
-      return v.second.version == rs2::ProtocolVersion::V19;
+      return v.second.version >= rs2::ProtocolVersion::V19;
     });
     const auto reason = materials(static_cast<std::uint64_t>(*obj),&material,allowed);
     if (reason != "node") {
@@ -371,7 +371,7 @@ void Host::begin(const Value &value, std::uint64_t now_us, const Resolve &resolv
     // Retain the API timestamp and canonical endpoints; no ownership moves until publication.
     live.implicit_start = false;
     live.eligible.emplace();
-    for (const auto &v : viewers_) if (!is_material || v.second.version == rs2::ProtocolVersion::V19)
+    for (const auto &v : viewers_) if (!is_material || v.second.version >= rs2::ProtocolVersion::V19)
       live.eligible->insert(v.first);
     publication_.push_back(std::move(live));
     return;
@@ -398,7 +398,7 @@ void Host::accept(Live live, std::uint64_t now_us) {
   if (is_material) filter_material_event();
   for (auto &viewer : viewers_) {
     if (live.eligible && !live.eligible->count(viewer.first)) continue;
-    if (is_material && viewer.second.version != rs2::ProtocolVersion::V19) continue;
+    if (is_material && viewer.second.version < rs2::ProtocolVersion::V19) continue;
     auto &v = viewer.second;
     Pending pending{event,live.announced_us,implicit,{}};
     const auto inherit = [&](const Generation &source, Claims transferred) {

@@ -1358,3 +1358,21 @@ grc_add_test(NAME rs_audio_assets_gd COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test/self-test-audio-assets.sh)
 set_tests_properties(rs_audio_assets_gd PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+# GOM1 capture producer and optional exact engine decoder checks from a local Godot checkout.
+add_executable(rs_opacity_test test/rs_opacity_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp src/rs_hints.cpp src/rs_texture_worker.cpp
+  src/rs_texture_cache.cpp src/rs_sha256.cpp src/rs_gate8_policy.cpp
+  src/rs_texture_decode.cpp src/rs_texture_delivery.cpp src/iface.cpp)
+target_include_directories(rs_opacity_test PRIVATE src vendor)
+target_link_libraries(rs_opacity_test PRIVATE grc_warnings grc_platform grc_codecs Threads::Threads)
+set(GRC_GODOT_SOURCE "${GRC_REPO_ROOT}/../godot-4.5.1-stable" CACHE PATH "Local Godot source for exact decoder tests")
+if(EXISTS "${GRC_GODOT_SOURCE}/thirdparty/misc/bcdec.h")
+  target_sources(rs_opacity_test PRIVATE "${GRC_GODOT_SOURCE}/thirdparty/etcpak/DecodeRGB.cpp"
+    "${GRC_GODOT_SOURCE}/thirdparty/etcpak/Tables.cpp")
+  target_include_directories(rs_opacity_test PRIVATE "${GRC_GODOT_SOURCE}"
+    "${GRC_GODOT_SOURCE}/thirdparty/etcpak")
+  target_compile_definitions(rs_opacity_test PRIVATE GRC_ENGINE_DECODERS=1)
+  set_source_files_properties("${GRC_GODOT_SOURCE}/thirdparty/etcpak/DecodeRGB.cpp"
+    "${GRC_GODOT_SOURCE}/thirdparty/etcpak/Tables.cpp" PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+grc_add_test(NAME rs_opacity COMMAND rs_opacity_test)

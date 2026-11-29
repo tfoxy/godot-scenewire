@@ -108,7 +108,9 @@ bool parse_rest_fault(const char *value, bool *keep_identity, std::string *error
 }
 
 bool rest_codable(const std::uint8_t *data, std::size_t size) {
-  return data != nullptr && size > sizeof(kGrt1) + 64 && std::equal(kGrt1, kGrt1 + 8, data);
+  constexpr std::uint8_t gom1[8] = {0x47, 0x4F, 0x4D, 0x31, 0x0D, 0x0A, 0x1A, 0x0A};
+  return data != nullptr && size > sizeof(kGrt1) + 64 &&
+      (std::equal(kGrt1, kGrt1 + 8, data) || std::equal(gom1, gom1 + 8, data));
 }
 
 void code_at_rest(PayloadPtr *bytes) {

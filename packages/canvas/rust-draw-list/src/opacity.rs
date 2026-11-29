@@ -135,6 +135,101 @@ impl Opacity {
         }
     }
 
+    /// A conservative cell proof: packed 2-bit classes (0 neither, 1 opaque, 2 zero,
+    /// 3 mixed), then one row-major LSB-first mask per mixed 32×32 block. Cell edges
+    /// are `1 << cell_log2`; outside cells must be zero. Invalid input proves nothing.
+    /// Clear bits mean unproven, so map-backed tables have no positive-alpha facts.
+    pub fn from_cell_map(
+        width: u32,
+        height: u32,
+        cell_log2: u8,
+        classes: &[u8],
+        masks: &[u8],
+    ) -> Opacity {
+        let build = || -> Option<Kind> {
+            if width == 0 || height == 0 || cell_log2 > 3 {
+                return None;
+            }
+            let bw = width.div_ceil(BLOCK) as u64;
+            let n = usize::try_from(bw * height.div_ceil(BLOCK) as u64).ok()?;
+            if classes.len() != n.div_ceil(4)
+                || (n % 4 != 0 && classes.last()? >> (2 * (n % 4)) != 0)
+            {
+                return None;
+            }
+            let class = |i: usize| (classes[i / 4] >> (2 * (i % 4))) & 3;
+            let side = (BLOCK >> cell_log2) as usize;
+            let mask_bytes = (side * side).div_ceil(8);
+            let mixed = (0..n).filter(|&i| class(i) == 3).count();
+            if mixed.checked_mul(mask_bytes)? != masks.len() {
+                return None;
+            }
+            let mut blocks = Vec::with_capacity(n);
+            let mut rows = Vec::new();
+            let mut at = 0;
+            for i in 0..n {
+                match class(i) {
+                    1 => blocks.push(ALL),
+                    0 | 2 => blocks.push(NONE),
+                    _ => {
+                        let mask = &masks[at..at + mask_bytes];
+                        at += mask_bytes;
+                        let bx = (i as u64 % bw) as u32 * BLOCK;
+                        let by = (i as u64 / bw) as u32 * BLOCK;
+                        let w = (width - bx).min(BLOCK);
+                        let h = (height - by).min(BLOCK);
+                        let mut words = [0u32; BLOCK as usize];
+                        for bit in 0..side * side {
+                            if mask[bit / 8] & (1 << (bit % 8)) == 0 {
+                                continue;
+                            }
+                            let x = ((bit % side) as u32) << cell_log2;
+                            let y = ((bit / side) as u32) << cell_log2;
+                            if x >= w || y >= h {
+                                return None;
+                            }
+                            let x1 = (x + (1 << cell_log2)).min(w);
+                            let bits = (u32::MAX >> (BLOCK - (x1 - x))) << x;
+                            for row in &mut words[y as usize..(y + (1 << cell_log2)).min(h) as usize] {
+                                *row |= bits;
+                            }
+                        }
+                        let full = u32::MAX >> (BLOCK - w);
+                        if words[..h as usize].iter().all(|&r| r == full) {
+                            blocks.push(ALL);
+                        } else if words.iter().all(|&r| r == 0) {
+                            blocks.push(NONE);
+                        } else {
+                            let offset = u32::try_from(rows.len()).ok()?;
+                            if offset >= NONE - BLOCK {
+                                return None;
+                            }
+                            blocks.push(offset);
+                            rows.extend_from_slice(&words);
+                        }
+                    }
+                }
+            }
+            Some(if blocks.iter().all(|&b| b == ALL) {
+                Kind::All
+            } else if blocks.iter().all(|&b| b == NONE) {
+                Kind::None
+            } else {
+                Kind::Blocks { blocks, rows }
+            })
+        };
+        Opacity {
+            width,
+            height,
+            kind: build().unwrap_or(Kind::None).into(),
+            src: std::sync::Mutex::new(None),
+            any: std::sync::OnceLock::new(),
+            all: std::sync::OnceLock::new(),
+            id: next_id(),
+            nonzero: None,
+        }
+    }
+
     /// [`Opacity::from_rgba8`] of `rgba`, built one queried block at a time. It holds shared
     /// pixels until every block has been resolved; clones share an initialized block cache.
     pub fn lazy(width: u32, height: u32, rgba: crate::SharedBytes) -> Opacity {
@@ -712,3 +807,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "opacity_tests.rs"]
+mod cell_map_tests;

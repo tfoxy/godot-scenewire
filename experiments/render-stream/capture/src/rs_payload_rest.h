@@ -37,7 +37,7 @@
 // encode whose result is not smaller keeps nothing, but readers already following it get the
 // whole (larger) member. A host with no live listener, or with one coding, never makes one.
 //
-// Mesh and shader payloads, KTX2 bodies and anything not GRT1 are never coded. Nothing here runs
+// Mesh and shader payloads, KTX2 bodies and anything neither GRT1 nor GOM1 are never coded. Nothing here runs
 // while no stream is armed: the hooks build no body then.
 //
 // Engine-free and thread-safe (atomics; the config is set at arm, before any hook builds a body).
@@ -76,13 +76,13 @@ const char *rest_coding_token(RestCoding coding);  // "identity", "zstd" or "gzi
 // GRC_AT_REST_FAULT: unset/empty, or `keep-identity`. False with `error` set otherwise.
 bool parse_rest_fault(const char *value, bool *keep_identity, std::string *error);
 
-// Whether `bytes` (a whole payload) is a GRT1 payload long enough to code (render-stream-2.md
+// Whether `bytes` (a whole payload) is a GRT1 or GOM1 payload long enough to code (render-stream-2.md
 // "HTTP (live)": a mesh or shader payload, and any short body, stays as it is).
 bool rest_codable(const std::uint8_t *data, std::size_t size);
 
 // Codes `*bytes` (an identity body, just built and hashed, not yet shared with another thread) at
 // rest under the configured coding. Replaces it with the coded body when that is smaller; marks it
-// tried either way. A null, already coded or non-GRT1 body is left as it is (non-GRT1: tried).
+// tried either way. A null, already coded or non-GRT1/GOM1 body is left as it is (other bodies: tried).
 void code_at_rest(PayloadPtr *bytes);
 
 // Who inflated a coded body (the counters' index).

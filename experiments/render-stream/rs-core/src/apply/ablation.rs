@@ -2700,6 +2700,7 @@ mod tests {
             .variants
             .push(TextureVariant {
                 encoding: VariantEncoding::Block,
+                opacity: None,
                 hash: block,
                 payload_bytes: 8,
                 format: Some("DXT1".into()),

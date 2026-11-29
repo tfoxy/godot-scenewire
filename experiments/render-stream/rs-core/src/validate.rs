@@ -501,6 +501,7 @@ enum Undo {
 /// A resource payload's decoded shape, for `resource-payload`.
 #[derive(Clone, Debug)]
 enum Carried {
+    Opacity { width: u32, height: u32, len: i64 },
     Texture {
         format: String,
         width: i64,
@@ -528,7 +529,8 @@ enum Carried {
 impl Carried {
     fn len(&self) -> i64 {
         match self {
-            Carried::Texture { len, .. }
+            Carried::Opacity { len, .. }
+            | Carried::Texture { len, .. }
             | Carried::Mesh { len, .. }
             | Carried::Shader { len }
             | Carried::Ktx2 { len, .. } => *len,
@@ -565,6 +567,9 @@ fn texture_names(t: &Texture, inline_max: i64, f: &mut impl FnMut(Hash, bool)) {
     }
     for v in &t.variants {
         f(v.hash, false);
+        if let Some((hash, _)) = v.opacity {
+            f(hash, false);
+        }
     }
 }
 
@@ -861,6 +866,7 @@ fn variant_equal(x: &TextureVariant, y: &TextureVariant) -> bool {
         && ieq(x.payload_bytes, y.payload_bytes)
         && x.format == y.format
         && x.params == y.params
+        && x.opacity == y.opacity
 }
 
 fn variants_equal(a: &[TextureVariant], b: &[TextureVariant]) -> bool {
@@ -2442,33 +2448,38 @@ impl Validator {
         let b = self.bufs.blocks[0];
         let bytes = &record[b.start..b.start + b.len];
         let len = b.len as i64;
-        let carried = match payload::payload_kind(bytes, self.opts.version) {
-            PayloadKind::Shader => {
-                payload::decode_shader(bytes)?;
-                Carried::Shader { len }
-            }
-            PayloadKind::Mesh => {
-                let m = payload::decode_mesh(bytes)?;
-                Carried::Mesh {
-                    primitive: m.primitive,
-                    format: m.format,
-                    vertex_count: m.vertex_count,
-                    index_count: m.index_count,
-                    len,
+        let carried = if self.opts.version >= 20 && bytes.get(..8) == Some(&payload::GOM1_MAGIC) {
+            let map = payload::decode_opacity(bytes)?;
+            Carried::Opacity { width: map.width, height: map.height, len }
+        } else {
+            match payload::payload_kind(bytes, self.opts.version) {
+                PayloadKind::Shader => {
+                    payload::decode_shader(bytes)?;
+                    Carried::Shader { len }
                 }
-            }
-            PayloadKind::Ktx2 => Carried::Ktx2 {
-                shape: payload::decode_ktx2(bytes)?,
-                len,
-            },
-            PayloadKind::Texture => {
-                let t = payload::decode_texture_v(bytes, self.opts.version)?;
-                Carried::Texture {
-                    format: t.format,
-                    width: t.width,
-                    height: t.height,
-                    mipmaps: t.mipmaps,
+                PayloadKind::Mesh => {
+                    let m = payload::decode_mesh(bytes)?;
+                    Carried::Mesh {
+                        primitive: m.primitive,
+                        format: m.format,
+                        vertex_count: m.vertex_count,
+                        index_count: m.index_count,
+                        len,
+                    }
+                }
+                PayloadKind::Ktx2 => Carried::Ktx2 {
+                    shape: payload::decode_ktx2(bytes)?,
                     len,
+                },
+                PayloadKind::Texture => {
+                    let t = payload::decode_texture_v(bytes, self.opts.version)?;
+                    Carried::Texture {
+                        format: t.format,
+                        width: t.width,
+                        height: t.height,
+                        mipmaps: t.mipmaps,
+                        len,
+                    }
                 }
             }
         };
@@ -2581,7 +2592,8 @@ impl Validator {
                 || t.payload_bytes != h.payload_bytes;
             for v in &t.variants {
                 if let Some(hv) = h.variants.iter().find(|x| x.encoding == v.encoding) {
-                    differs |= hv.hash != v.hash || hv.payload_bytes != v.payload_bytes;
+                    differs |= hv.hash != v.hash || hv.payload_bytes != v.payload_bytes
+                        || hv.opacity != v.opacity;
                 }
             }
             if differs {
@@ -6328,6 +6340,19 @@ impl Validator {
         for t in &tx.textures {
             if t.kind != TextureKind::Image || t.status != EntryStatus::Ok {
                 continue;
+            }
+            for variant in &t.variants {
+                if let Some((hash, bytes)) = variant.opacity {
+                    if let Some(carried) = self.carried.get(&hash) {
+                        if !matches!(carried, Carried::Opacity { width, height, len }
+                            if i64::from(*width) == t.width && i64::from(*height) == t.height
+                                && *len as u64 == bytes)
+                        {
+                            return Err(Error::new("resource-payload",
+                                format!("texture {} opacity map has the wrong shape or length", t.id)));
+                        }
+                    }
+                }
             }
             let Some(h) = t.hash else { continue };
             if t.payload_bytes > inline_max {

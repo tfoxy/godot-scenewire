@@ -357,7 +357,7 @@ void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<floa
   out += "]}";
 }
 
-void append_texture_variants(std::string &out, const std::vector<TextureVariant> &variants) {
+void append_texture_variants(std::string &out, const std::vector<TextureVariant> &variants, bool v20) {
   out += ",\"variants\":[";
   for (std::size_t i = 0; i < variants.size(); ++i) {
     const TextureVariant &v = variants[i];
@@ -371,13 +371,20 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
     append_json_optional_string(out, v.has_format, v.format);
     out += ",\"params\":";
     append_json_optional_string(out, v.has_params, v.params);
+    if (v20 && v.encoding == VariantEncoding::Block && !v.opacity_hash.empty()) {
+      out += ",\"opacity\":{\"hash\":";
+      append_json_string(out, v.opacity_hash);
+      out += ",\"payload_bytes\":";
+      append_json_int(out, v.opacity_payload_bytes);
+      out += "}";
+    }
     out += "}";
   }
   out += "]";
 }
 
 void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool v9, bool v15,
-                          bool v16) {
+                          bool v16, bool v20) {
   out += "{\"id\":";
   append_json_int(out, t.id);
   if (v8) {
@@ -419,7 +426,7 @@ void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool
   append_json_int(out, t.payload_bytes);
   if (v9) {
     // render-stream-9.md "Texture entries": variants, right after payload_bytes.
-    append_texture_variants(out, t.variants);
+    append_texture_variants(out, t.variants, v20);
   }
   if (v15 && t.size_override_w != 0) {
     // render-stream-15.md "Size override": optional, after variants and before canvas.
@@ -1014,6 +1021,9 @@ std::vector<std::uint8_t> magic() {
 }
 
 std::vector<std::uint8_t> magic(ProtocolVersion version) {
+  if (version == ProtocolVersion::V20) {
+    return std::vector<std::uint8_t>(kMagicV20.begin(), kMagicV20.end());
+  }
   if (version == ProtocolVersion::V19) {
     return std::vector<std::uint8_t>(kMagicV19.begin(), kMagicV19.end());
   }
@@ -1071,6 +1081,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   std::string m;
   m += "{\"type\":\"session\",\"protocol\":";
   const char *protocol =
+      session.version == ProtocolVersion::V20 ? kProtocolV20 :
       session.version == ProtocolVersion::V19 ? kProtocolV19 :
       session.version == ProtocolVersion::V18
           ? kProtocolV18
@@ -1656,7 +1667,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     append_texture_entry(m, transaction.textures[i], v8, v9,
                          is_v15_or_later(transaction.version),
-                         is_v16(transaction.version));
+                         is_v16(transaction.version), transaction.version >= ProtocolVersion::V20);
   }
   m += "]";
 
@@ -2056,7 +2067,7 @@ std::vector<std::uint8_t> encode_resource_hint(const ResourceHint &hint) {
   append_json_bool(m, hint.mipmaps);
   m += ",\"payload_bytes\":";
   append_json_int(m, hint.payload_bytes);
-  append_texture_variants(m, hint.variants);
+  append_texture_variants(m, hint.variants, hint.wire_version >= ProtocolVersion::V20);
   m += ",\"path\":";
   append_json_optional_string(m, hint.has_path, hint.path);
   m += ",\"cause\":";

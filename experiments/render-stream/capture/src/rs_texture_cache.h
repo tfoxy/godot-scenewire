@@ -5,7 +5,7 @@
 // directory's own: `sha256/<hash>.grt|.ktx2` for the bytes and `index-v1.jsonl` mapping each key to
 // the variant's hash and size. A key is (source key, encoding, params_id): the source key is the
 // SHA-256 of the hooked image as a GRT1 payload in its own format (D7), the encoding one of
-// decoded|block|uastc|etc1s, and params_id names the producer and every setting that changes the
+// decoded|block|uastc|etc1s|opacity, and params_id names the producer and every setting that changes the
 // bytes (`engine-decompress/4.5.1` for the host decode, `basisu-1.60/uastc-l2/zstd6/linear` for
 // the Basis encoder). The cache is agnostic of what the bytes are.
 //
@@ -40,7 +40,7 @@ bool parse_cache_config(const char *dir, const char *max_bytes, CacheConfig *out
 
 struct CacheKey {
   std::string source;    // 64 lowercase hex: SHA-256 of the hooked image as GRT1 (D7)
-  std::string encoding;  // decoded | block | uastc | etc1s
+  std::string encoding;  // decoded | block | uastc | etc1s | opacity
   std::string params;    // [A-Za-z0-9._/+-]+
   bool operator<(const CacheKey &o) const {
     if (source != o.source) return source < o.source;

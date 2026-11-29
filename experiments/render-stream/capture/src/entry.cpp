@@ -2700,6 +2700,14 @@ void stream_start() {
       }
       return;
     }
+    bool opacity_maps = false;
+    if (!rs::parse_opacity_maps(rs::env("GRC_OPACITY_MAPS"), &opacity_maps, &error)) {
+      log_line("stream: refused opacity maps (" + error + ")");
+      g_stream.status = "refused";
+      g_stream.reason = error;
+      return;
+    }
+    rs::texture_opacity_set_enabled(opacity_maps && gate8.file_version >= rs2::ProtocolVersion::V20);
     rs::texture_delivery_set_policy(delivery);
     g_stream.policy.texture_delivery = rs::declare_texture_delivery(delivery);
     // G8kp: the hooks keep a block-compressed source's own bytes (the `block` variant) only on a
@@ -3298,7 +3306,8 @@ void stream_start() {
   // ID3: GRC_STREAM_VERSION=14 selects /14 (render-stream-14.md): /13 plus item_meta v2.
   // GRC_STREAM_VERSION=15 selects /15 (render-stream-15.md): /14 plus hints and size_override.
   // VS2: GRC_STREAM_VERSION=16 selects /16 (render-stream-16.md): /15 plus viewport surfaces.
-  session.version = g_stream.gate8.speaks_v19() ? rs2::ProtocolVersion::V19
+  session.version = g_stream.gate8.file_version == rs2::ProtocolVersion::V20 ? rs2::ProtocolVersion::V20
+                    : g_stream.gate8.speaks_v19() ? rs2::ProtocolVersion::V19
                     : g_stream.gate8.speaks_v18()   ? rs2::ProtocolVersion::V18
                     : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? rs2::ProtocolVersion::V17
                     : g_stream.gate8.speaks_v16() ? rs2::ProtocolVersion::V16
@@ -3846,7 +3855,7 @@ void stream_start() {
                                                    rs2::kSubprotocolV11, rs2::kSubprotocolV12,
                                                    rs2::kSubprotocolV13, rs2::kSubprotocolV14,
                                                    rs2::kSubprotocolV15, rs2::kSubprotocolV16,
-                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19};
+                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20};
     {
       // ID3: the list itself, for the pure-path check (identical without a v2 grant).
       std::string names;
@@ -5145,7 +5154,7 @@ void hints_file(uint64_t frame) {
   }
   rs::hints::Diff d;
   rs::hints::diff(g_hints.table, &g_hints.file_sent, frame, g_hints.sabotage,
-                  rs::hints::kPerFrame, &d);
+                  rs::hints::kPerFrame, &d, g_stream.gate8.file_version);
   if (d.records.empty()) {
     return;
   }
@@ -7160,7 +7169,7 @@ cap::Value::Object api_state() {
     snapshot["capture_threads"] = own;
   }
   if (g_live.hub) snapshot["client_tweens"] =
-      g_live.hub->tweens().state(g_stream.gate8.file_version == rs2::ProtocolVersion::V19);
+      g_live.hub->tweens().state(g_stream.gate8.file_version >= rs2::ProtocolVersion::V19);
   return snapshot;
 }
 void api_json_value(JsonWriter &j, const cap::Value &v) {

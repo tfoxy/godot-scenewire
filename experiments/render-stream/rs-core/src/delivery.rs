@@ -328,6 +328,7 @@ mod tests {
     fn block(format: &str, b: u8) -> TextureVariant {
         TextureVariant {
             encoding: VariantEncoding::Block,
+            opacity: None,
             hash: Hash([b; 32]),
             payload_bytes: 10,
             format: Some(format.into()),
@@ -338,6 +339,7 @@ mod tests {
     fn uastc(b: u8) -> TextureVariant {
         TextureVariant {
             encoding: VariantEncoding::Uastc,
+            opacity: None,
             hash: Hash([b; 32]),
             payload_bytes: 10,
             format: None,

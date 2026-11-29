@@ -1,6 +1,6 @@
 # render-stream/19 wire format and announced material-parameter tweens
 
-Status: **specified, not implemented**. /19 is render-stream/18
+Status: **implemented** (landed in `43cdafa81`). /19 is render-stream/18
 ([render-stream-18.md](render-stream-18.md)) plus announced ShaderMaterial
 parameter tweens. A producer can announce, for example, a dissolve threshold
 from 1 to 0 over two seconds; the client evaluates it between host transactions.

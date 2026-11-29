@@ -73,7 +73,8 @@ struct Entry {
   std::uint64_t rid = 0;
   PayloadPtr body;
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;
-  std::shared_ptr<const std::vector<std::uint8_t>> record;  // the encoded resource_hint
+  std::shared_ptr<const std::vector<std::uint8_t>> record;
+  std::shared_ptr<const std::vector<std::uint8_t>> record20;  // the encoded resource_hint
   bool in_state = false;  // the current captured state names `hint.hash`
   bool admitted = false;  // within the budget: hinted
   bool removed = false;   // freed, changed or disarmed: unhinted wherever it was sent
@@ -142,7 +143,7 @@ struct Diff {
 // One sink's records for frame callback `frame`: unhints first, then hints in priority order, at
 // most `max` records in all; `sent` is updated as if they were all delivered.
 void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage, std::size_t max,
-          Diff *out);
+          Diff *out, rs2::ProtocolVersion version = rs2::ProtocolVersion::V15);
 
 // Every hash a GET must find now: each admitted live entry's hash and variant hashes, and each
 // hash still hinted on one of `sinks` (removed or dropped entries until their unhint goes out),

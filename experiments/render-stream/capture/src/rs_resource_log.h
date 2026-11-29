@@ -205,6 +205,9 @@ struct PayloadCopy {
   // decode at /9, the hooked block bytes as a GRT1 payload in their own format (the `block`
   // variant). Empty hash and null bytes otherwise. Never logged, never part of a prediction's
   // facts: a worker fills them with the content (TextureJob::fill).
+  std::string opacity_hash;
+  std::uint64_t opacity_payload_bytes = 0;
+  std::shared_ptr<const PayloadBytes> opacity_bytes;
   std::string block_hash;
   std::string block_format;
   std::int64_t block_payload_bytes = 0;

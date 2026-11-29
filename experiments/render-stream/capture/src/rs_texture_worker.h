@@ -118,6 +118,9 @@ class TextureJob {
     copy->hash_ns = actual_.hash_ns;
     copy->decode_ns = actual_.decode_ns;
     // G8kp: the block variant is content too (built and hashed beside the decode).
+    copy->opacity_hash = actual_.opacity_hash;
+    copy->opacity_payload_bytes = actual_.opacity_payload_bytes;
+    copy->opacity_bytes = actual_.opacity_bytes;
     copy->block_hash = actual_.block_hash;
     copy->block_format = actual_.block_format;
     copy->block_payload_bytes = actual_.block_payload_bytes;
