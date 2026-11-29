@@ -43,7 +43,37 @@ describe("replay seq window", () => {
 
 it.each(
   [
+    ...[
+      { memo: "1" },
+      { memo: "1", memoHit: false },
+      { memo: "0" },
+      {},
+      { memo: "1", ff: false },
+      { memo: "1", oldBuild: "memo_stage" },
+      { memo: "" },
+      { oldBuild: "memo_stage" },
+      { oldBuild: "set_prefix_memo" },
+      { ff: false },
+      ...["corrupt-payload", "verify-in-frame", "skip-payload-hash"].map(
+        (sabotage) => ({ sabotage }),
+      ),
+      ...["corrupt-payload", "verify-in-frame", "skip-payload-hash"].map(
+        (sabotage) => ({ memo: "1", sabotage }),
+      ),
+    ].map((row) => ({
+      repeats: 2,
+      windowed: true,
+      ff: true,
+      missing: "skip",
+      staging: true,
+      ...row,
+    })),
     { repeats: 1, windowed: true, policy: "quantised:20" },
+    {
+      repeats: 1,
+      windowed: true,
+      gpuFormatMask: "bptc,s3tc,etc2,astc",
+    },
     { repeats: 1, windowed: true, traceReady: true },
     { repeats: 2, windowed: true, ff: true },
     { repeats: 1, windowed: true, ff: true, pendingFence: true },
@@ -113,6 +143,10 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    memo: null,
+    gpuFormatMask: null,
+    memoHit: true,
+    sabotage: "",
     traceReady: false,
     oldBuild: "",
     resyncFailure: false,
@@ -133,6 +167,10 @@ it.each(
   })),
 )("replays with repeats=$repeats, window=$windowed, resource=$resource, toOnly=$toOnly", async ({
   repeats,
+  memo,
+  gpuFormatMask,
+  memoHit,
+  sabotage,
   traceReady,
   ff,
   oldBuild,
@@ -171,6 +209,20 @@ it.each(
   let deferred = 0;
   let provided = 0;
   let staged = 0;
+  let allocations = 0;
+  let memoEnabled = false;
+  let repeatMemoHits = 0;
+  const memoCalls: number[] = [];
+  const effectiveStaging = staging && sabotage !== "verify-in-frame";
+  const memoOn =
+    memo !== "0" &&
+    ff &&
+    staging &&
+    oldBuild !== "memo_stage" &&
+    oldBuild !== "set_prefix_memo" &&
+    !["corrupt-payload", "verify-in-frame", "skip-payload-hash"].includes(
+      sabotage,
+    );
   let ablationResets = 0;
   let ablationDrawStart = 0;
   const ablationSeqs: number[] = [];
@@ -183,6 +235,7 @@ it.each(
         repeats: number;
         missing_skipped?: string[];
         results: {
+          prefix_memo?: { enabled: boolean; payload_hits: number };
           ablation?: { draws: number };
           arm?: string;
           window?: number;
@@ -197,6 +250,12 @@ it.each(
       }
     | undefined;
   class FakeRs {
+    constructor(_canvas: HTMLCanvasElement, options: string) {
+      const parsed = JSON.parse(options);
+      if (gpuFormatMask !== null)
+        expect(parsed.gpu_format_mask).toBe(gpuFormatMask);
+      else expect(parsed).not.toHaveProperty("gpu_format_mask");
+    }
     alloc_recording() {
       return 256;
     }
@@ -205,6 +264,7 @@ it.each(
     }
     reset() {
       resets++;
+      repeatMemoHits = 0;
       events.push("reset");
       stats.fill(0);
       return 0;
@@ -234,6 +294,7 @@ it.each(
       return 0;
     }
     alloc_payload() {
+      allocations++;
       return 512;
     }
     provide() {
@@ -262,6 +323,23 @@ it.each(
     }
     ablation_json() {
       return JSON.stringify({ draws: draws - ablationDrawStart });
+    }
+    set_prefix_memo(on: boolean) {
+      memoEnabled = on;
+    }
+    memo_stage(hash: string) {
+      expect(hash).toBe("01".repeat(32));
+      expect(noExecute).toBe(true);
+      expect(stats[1]).toBeLessThan(from);
+      memoCalls.push(stats[1]);
+      if (memoHit) repeatMemoHits++;
+      return Number(memoHit);
+    }
+    prefix_memo_json() {
+      return JSON.stringify({
+        enabled: memoEnabled,
+        payload_hits: repeatMemoHits,
+      });
     }
     set_no_execute(off: boolean) {
       noExecute = off;
@@ -374,6 +452,9 @@ it.each(
       params.set("trace-ready", "1");
     }
     if (ff) params.set("ff", "1");
+    if (memo !== null) params.set("memo", memo);
+    if (gpuFormatMask !== null) params.set("gpu-format-mask", gpuFormatMask);
+    if (sabotage) params.set("sabotage", sabotage);
     if (ablate) params.set("ablate", "drop:noop");
     if (policy !== null) params.set("policy", policy);
     if (windows) {
@@ -401,7 +482,7 @@ it.each(
       default: async () => ({ memory }),
       GswRs: FakeRs,
     } as unknown as import("./bench-rs").GswRsModule);
-    if (oldBuild && ff) {
+    if (["set_no_execute", "resync_executor"].includes(oldBuild) && ff) {
       await expect(run).rejects.toThrow(
         "ff=1 needs a build with set_no_execute and resync_executor",
       );
@@ -498,7 +579,25 @@ it.each(
       expect(uploaded?.missing_skipped).toEqual(["00".repeat(32)]);
       expect(deferred).toBe(1800 * repeats);
       expect(provided).toBe(1800 * repeats);
-      expect(staged).toBe(staging ? 1800 * repeats : 0);
+      const hits = memoOn && memoHit ? (from - 1) * repeats : 0;
+      expect(staged).toBe(effectiveStaging ? 1800 * repeats - hits : 0);
+      expect(allocations).toBe(1800 * repeats - hits);
+      expect(memoEnabled).toBe(memoOn);
+      expect(memoCalls).toEqual(
+        memoOn
+          ? Array.from({ length: repeats }, () =>
+              Array.from({ length: from - 1 }, (_, i) => i + 1),
+            ).flat()
+          : [],
+      );
+      for (const result of uploaded?.results ?? []) {
+        if (memoOn)
+          expect(result.prefix_memo).toEqual({
+            enabled: true,
+            payload_hits: memoHit ? from - 1 : 0,
+          });
+        else expect(result).not.toHaveProperty("prefix_memo");
+      }
     } else expect(uploaded).not.toHaveProperty("missing_skipped");
     expect(uploaded?.repeats).toBe(repeats);
     const allShots = uploaded!.results.flatMap((row) => row.shots);
@@ -639,6 +738,7 @@ it.each(
         "staging",
         "staging_build",
         "payload_verify",
+        ...(memoOn ? ["prefix_memo"] : []),
         "raf",
         "gpu_complete_ms",
         "watchdog",

@@ -19,6 +19,7 @@
 
 mod damage_oracle;
 mod program_hold;
+mod prefix_memo;
 use gsw_canvas_draw_list::policy::{DamagePreset, RenderPolicy, ShaderTime};
 #[cfg(test)]
 use gsw_canvas_draw_list::policy::ExecCaps;
@@ -992,6 +993,10 @@ fn write_row(a: &Applier, state: &ResolvedState, id: u32, row: &mut [f64]) -> bo
 pub struct GswRs {
     canvas: web_sys::HtmlCanvasElement,
     opts: Opts,
+    /// Runtime execution toggle for an unmeasured replay prefix, independent of sabotages.
+    ff_no_execute: bool,
+    prefix_memo_on: bool,
+    prefix_memo: prefix_memo::PrefixMemo,
     /// TAG2: an extension listens for removed items (`onItemsRemoved`): every applier logs them.
     log_removed: bool,
     /// HIT1: the client's mouse filters, handed to every applier (`set_hit_filters`).
@@ -1293,6 +1298,9 @@ impl GswRs {
         Ok(GswRs {
             canvas,
             opts,
+            ff_no_execute: false,
+            prefix_memo_on: false,
+            prefix_memo: prefix_memo::PrefixMemo::default(),
             log_removed: false,
             hit_filters: (Vec::new(), Vec::new()),
             pick_order: PickOrder::Drawn,
@@ -1687,7 +1695,34 @@ impl GswRs {
 
     /// Consume draw inputs without submitting them to GL while replaying an unmeasured span.
     pub fn set_no_execute(&mut self, off: bool) {
-        self.opts.no_execute = off;
+        self.ff_no_execute = off;
+    }
+
+    /// Opt in to verified payload and record-digest reuse during unmeasured prefixes.
+    pub fn set_prefix_memo(&mut self, on: bool) {
+        self.prefix_memo_on = on;
+    }
+
+    /// Stage a prefix payload verified earlier in this recording: 1 hit, 0 miss, -1 bad hash.
+    pub fn memo_stage(&mut self, hash_hex: &str) -> i32 {
+        if !self.prefix_memo_on || !self.ff_no_execute || self.opts.skip_payload_hash {
+            return 0;
+        }
+        let Some(hash) = Hash::from_hex(hash_hex) else {
+            self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
+            return -1;
+        };
+        if self.prefix_memo.stage_hit(&mut self.stage, &hash) {
+            self.verify.staged += 1;
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Per-repeat hits and retained entries; omitted by the bench unless explicitly enabled.
+    pub fn prefix_memo_json(&self) -> String {
+        self.prefix_memo.json(self.prefix_memo_on)
     }
 
     /// Requeue resident resources and the full draw list before resuming execution.
@@ -1850,12 +1885,14 @@ impl GswRs {
     /// Step 1, file mode: reserve `len` bytes for the recording; the caller writes them through a
     /// view of the returned pointer.
     pub fn alloc_recording(&mut self, len: usize) -> *mut u8 {
+        self.prefix_memo = prefix_memo::PrefixMemo::default();
         self.data = vec![0; len];
         self.data.as_mut_ptr()
     }
 
     /// Frame the loaded recording: the record count, or -1 (see `error`).
     pub fn load(&mut self, len: usize) -> i32 {
+        self.prefix_memo = prefix_memo::PrefixMemo::default();
         self.data.truncate(len);
         let Some(version) = wire::version_of_magic(&self.data) else {
             self.error = "bad-magic: not a render-stream/2..11 recording".into();
@@ -1876,6 +1913,7 @@ impl GswRs {
 
     /// Drop the session (state, payloads, list) and keep the GL context: a new repeat.
     pub fn reset(&mut self) -> i32 {
+        self.prefix_memo.reset_hits();
         if let Some(ablation) = self.opts.ablation.as_mut() { ablation.reset_totals(); }
         self.validator = None;
         self.deferred_frees.clear();
@@ -2734,10 +2772,12 @@ impl GswRs {
                 == render_stream_core::payload::PayloadKind::OpacityMap {
             return 0;
         }
-        match self
-            .stage
-            .stage(bytes, &hash, self.version, !self.opts.skip_payload_hash)
-        {
+        let result = if self.prefix_memo_on && self.ff_no_execute && !self.opts.skip_payload_hash {
+            self.prefix_memo.stage(&mut self.stage, bytes, &hash, self.version)
+        } else {
+            self.stage.stage(bytes, &hash, self.version, !self.opts.skip_payload_hash)
+        };
+        match result {
             Ok(()) => {
                 self.verify.staged += 1;
                 0
@@ -3464,7 +3504,7 @@ impl GswRs {
         self.stats.emitted_draws = a.stats.emitted_draws;
         self.stats.draws = a.stats.emitted_draws;
         let t = prof::start();
-        if self.opts.no_execute {
+        if self.opts.no_execute || self.ff_no_execute {
             self.deferred_frees.collect(a);
             consume_without_execute(a);
             self.last_exec = ExecStats::default();
@@ -4129,8 +4169,14 @@ impl GswRs {
         };
         for k in self.digested.min(stop)..stop {
             if v.record_digests()[k].is_none() {
-                let span = self.spans[self.accepted[k]];
-                v.set_record_digest(k, wire::record_sha256(span.bytes(&self.data)));
+                let index = self.accepted[k];
+                let span = self.spans[index];
+                let hash = if self.prefix_memo_on && self.ff_no_execute {
+                    self.prefix_memo.digest(index, span.bytes(&self.data))
+                } else {
+                    wire::record_sha256(span.bytes(&self.data))
+                };
+                v.set_record_digest(k, hash);
                 n += 1;
             }
         }
@@ -5167,6 +5213,24 @@ mod ablation_tests {
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_ablation_surface_reapply() {
         check_surface_revisit(true);
+    }
+
+    #[test]
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_ff_preserves_no_execute_sabotage() {
+        use wasm_bindgen::JsCast;
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        for sabotage in [false, true] {
+            let options = if sabotage { r#"{"sabotage":["no-execute"]}"# } else { "{}" };
+            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), options).unwrap();
+            g.set_no_execute(true);
+            assert!(g.opts.no_execute || g.ff_no_execute);
+            g.reset();
+            assert!(g.ff_no_execute, "reset keeps the caller's execution toggle");
+            g.set_no_execute(false);
+            assert_eq!(g.opts.no_execute || g.ff_no_execute, sabotage, "ending fast-forward must preserve no-execute sabotage");
+            assert_eq!(g.opts.no_execute, sabotage);
+        }
     }
 
     #[test]

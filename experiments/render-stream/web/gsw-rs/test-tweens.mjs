@@ -20,10 +20,23 @@ const tests = require(path);
 const names = Object.keys(tests).filter((name) =>
   name.startsWith("regression_"),
 );
-assert.equal(names.length, 18);
+assert.equal(names.length, 29);
+const browserOnly = new Map([
+  [
+    "regression_resync_delivers_frees",
+    "requires a real canvas and GL executor",
+  ],
+]);
 let passed = 0;
 let failed = 0;
+let skipped = 0;
 for (const name of names) {
+  const reason = browserOnly.get(name);
+  if (reason) {
+    skipped++;
+    console.log(`SKIP ${name}: ${reason}`);
+    continue;
+  }
   try {
     // A WASM panic aborts its instance; isolate each regression for useful failures.
     delete require.cache[path];
@@ -35,5 +48,5 @@ for (const name of names) {
     console.error(`FAIL ${name}: ${error}`);
   }
 }
-console.log(JSON.stringify({ passed, failed, skipped: 0 }));
+console.log(JSON.stringify({ passed, failed, skipped }));
 process.exitCode = failed ? 1 : 0;

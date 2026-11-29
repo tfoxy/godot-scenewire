@@ -8,6 +8,11 @@
 //   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1][&ablate=drop:shader:<hash>][&gpu-timer=1]
 // Opt-in: &windows=600-780,781-960 and &arms=<JSON [{name,policy?,ablate?}]>.
 // &ff=1 skips executor work in unmeasured spans, restoring and draining before window entry.
+// &gpu-format-mask=bptc,s3tc,etc2,astc masks delivery formats for payload-mix comparisons.
+// With &ff=1, verified payloads and record digests are reused across repeats in the prefix.
+// &memo=0 disables this reuse.
+// A hit was verified earlier in this page load against the same hash, not on this repeat.
+// Verification sabotages disable the memo; measured-frame staging and digests are unchanged.
 // Tracing uses trace-ready=1 to wait for the host and mark measured windows.
 // `gsw-rs-base` (G7o2) is `gsw-rs` on a second build (gate7-bench.ts --rs-build-base, served at
 // /gsw-rs-base/): the before arm of a before/after comparison. `prof=1` (G7o2) turns the core's
@@ -91,6 +96,9 @@ export interface GswRs extends ProgramHost {
   ablation_json(): string;
   set_ablate?(selector: string): void;
   set_no_execute?(off: boolean): void;
+  set_prefix_memo?(on: boolean): void;
+  memo_stage?(hash: string): number;
+  prefix_memo_json?(): string;
   resync_executor?(): number;
   reset_ablation_totals?(): void;
   stats_ptr(): number;
@@ -405,12 +413,27 @@ export async function runBench(
       ablate: benchParams.get("ablate") ?? "",
       ...(backing !== null ? { backing: String(backing) } : {}),
       format: "rgb10a2",
+      ...(benchParams.has("gpu-format-mask")
+        ? { gpu_format_mask: benchParams.get("gpu-format-mask") }
+        : {}),
     }),
   );
   if (fastForward && (!gs.set_no_execute || !gs.resync_executor))
     throw new Error(
       "ff=1 needs a build with set_no_execute and resync_executor",
     );
+  const memoOn =
+    fastForward &&
+    benchParams.get("memo") !== "0" &&
+    staging &&
+    typeof gs.memo_stage === "function" &&
+    typeof gs.set_prefix_memo === "function" &&
+    !sabotage.some((name) =>
+      ["corrupt-payload", "verify-in-frame", "skip-payload-hash"].includes(
+        name,
+      ),
+    );
+  if (memoOn) gs.set_prefix_memo!(true);
   const policy = renderPolicyJson(benchParams.get("policy"));
   if (policy !== null && !replayArms) {
     if (!gs.set_policy) throw new Error("build lacks set_policy");
@@ -581,6 +604,7 @@ export async function runBench(
         payload_verify: gs.payload_verify_json
           ? JSON.parse(gs.payload_verify_json())
           : null,
+        ...(memoOn ? { prefix_memo: JSON.parse(gs.prefix_memo_json!()) } : {}),
         raf: {
           tp_ms: median(rafTimes),
           p95_ms: percentile(rafTimes, 0.95),
@@ -699,6 +723,7 @@ export async function runBench(
         const v0 = nowUs();
         if (staging) {
           for (const h of names) {
+            if (memoOn && executionOff && gs.memo_stage!(h) === 1) continue;
             let bytes = payloads.get(h);
             if (!bytes) {
               error = `record ${i}: payload ${h} not in the store`;
