@@ -1063,9 +1063,13 @@ thread_local AdoptMaterialStats *g_arm_profile = nullptr;
 using ArmTime = std::uint64_t AdoptMaterialStats::*;
 thread_local ArmTime g_arm_phase = nullptr;
 thread_local std::uint64_t g_arm_since = 0;
+thread_local std::uint64_t (*g_arm_clock)() = now_ns;
+
+// Texture lookup timing is shared with lazy adoption; use the arm clock only while profiling.
+std::uint64_t arm_or_now_ns() { return g_arm_profile ? g_arm_clock() : now_ns(); }
 
 void arm_phase(ArmTime phase) {
-  const auto now = now_ns();
+  const auto now = g_arm_clock();
   if (g_arm_phase) g_arm_profile->*g_arm_phase += now - g_arm_since;
   g_arm_since = now;
   g_arm_phase = phase;
@@ -1829,6 +1833,9 @@ struct CensusWalk {
   std::int64_t size = 0, page = 0, pages = 0;
   std::int32_t key[2] = {0, 0};
   std::uint64_t elapsed_ns = 0, slices = 0;
+  std::uint64_t slice_max_ns = 0, unit_max_ns = 0;
+  std::string unit_max_kind, unit_max_path;
+  std::uint32_t unit_max_entries = 0;
 };
 CensusWalk g_census_walk;
 std::atomic<bool> g_census_wanted{false};
@@ -1931,14 +1938,19 @@ void add_theme_fonts(std::vector<std::uint64_t> *fonts) {
 // unit, so arbitrarily small budgets make progress. A directory listing is indivisible.
 bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
   if (g_census.built) return true;
-  const auto t0 = now_ns();
+  const auto t0 = clock();
   auto &walk = g_census_walk;
   ++walk.slices;
   RefSlot ts_holder;
   void *ts = nullptr;
   bool ts_resolved = false;
   do {
+    const auto unit_t0 = clock();
+    const char *unit_kind = nullptr;
+    std::string unit_path;
+    std::uint32_t unit_entries = 0;
     if (walk.phase == CensusWalk::Themes) {
+      unit_kind = "theme";
       void *db = singleton_object("ThemeDB");
       RefSlot font, theme;
       if (db) {
@@ -1959,10 +1971,22 @@ bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
         walk.phase = CensusWalk::Directories;
       }
     } else if (walk.phase == CensusWalk::Directories) {
-      if (walk.loader && walk.font_tag && walk.ctex_tag && !walk.stack.empty())
+      if (walk.loader && walk.font_tag && walk.ctex_tag && !walk.stack.empty()) {
+        const auto &dir = walk.stack.back();
+        if (!dir.listed) {
+          unit_kind = "listing";
+          unit_path = dir.path;
+        } else if (dir.cursor < dir.names.size()) {
+          unit_kind = "entry";
+          unit_path = dir.path.back() == '/' ? dir.path + dir.names[dir.cursor]
+                                           : dir.path + "/" + dir.names[dir.cursor];
+        }
         census_directory(walk.loader);
-      else walk.phase = CensusWalk::Glyphs;
+        if (unit_kind && std::strcmp(unit_kind, "listing") == 0)
+          unit_entries = static_cast<std::uint32_t>(walk.stack.back().names.size());
+      } else walk.phase = CensusWalk::Glyphs;
     } else if (walk.phase == CensusWalk::Glyphs) {
+      unit_kind = "glyphs";
       if (!ts_resolved) {
         ts = text_server(&ts_holder);
         ts_resolved = true;
@@ -1998,10 +2022,24 @@ bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
       g_res_stats.cached_compressed = static_cast<std::uint32_t>(g_census.compressed.size());
       g_res_stats.cache_paths = static_cast<std::uint32_t>(g_census.paths.size());
     }
+    const auto unit_ns = clock() - unit_t0;
+    if (unit_kind && unit_ns > walk.unit_max_ns) {
+      walk.unit_max_ns = unit_ns;
+      walk.unit_max_kind = unit_kind;
+      walk.unit_max_path = std::move(unit_path);
+      walk.unit_max_entries = unit_entries;
+    }
   } while (!g_census.built && clock() < deadline);
-  walk.elapsed_ns += now_ns() - t0;
+  const auto slice_ns = clock() - t0;
+  walk.elapsed_ns += slice_ns;
+  walk.slice_max_ns = std::max(walk.slice_max_ns, slice_ns);
   g_res_stats.census_ns = walk.elapsed_ns;
   g_res_stats.census_slices = walk.slices;
+  g_res_stats.census_slice_max_ns = walk.slice_max_ns;
+  g_res_stats.census_unit_max_ns = walk.unit_max_ns;
+  g_res_stats.census_unit_max_kind = walk.unit_max_kind;
+  g_res_stats.census_unit_max_path = walk.unit_max_path;
+  g_res_stats.census_unit_max_entries = walk.unit_max_entries;
   if (g_census.built) g_census_wanted.store(false, std::memory_order_relaxed);
   return g_census.built;
 }
@@ -2480,7 +2518,7 @@ bool node_texture_proves_2d(std::uint64_t rid) {
 void adopt_texture_locked_out(std::uint64_t rid) {
   ArmPhase phase(&AdoptMaterialStats::arm_texture_other_ns);
   if (g_arm_profile) ++g_arm_profile->arm_texture_other;
-  const std::uint64_t t0 = now_ns();
+  const std::uint64_t t0 = arm_or_now_ns();
   const bool main = std::this_thread::get_id() == g_res_main;
   rs::RegistryKind kind = rs::RegistryKind::Texture2d;
   bool updated = true;
@@ -2546,14 +2584,14 @@ void adopt_texture_locked_out(std::uint64_t rid) {
           g_arm_phase = &AdoptMaterialStats::arm_texture_warm_ns;
           if (in_flight) {
             ++g_arm_profile->arm_texture_in_flight;
-            g_arm_profile->arm_texture_in_flight_ns += now_ns() - t0;
+            g_arm_profile->arm_texture_in_flight_ns += arm_or_now_ns() - t0;
           }
         }
       } else {
         ++g_warm_stats.discarded_superseded;
         if (warm->source == WarmSource::Reload) ++g_reload_stats.dropped_unreferenced;
       }
-      g_res_stats.lookup_ns += now_ns() - t0;
+      g_res_stats.lookup_ns += arm_or_now_ns() - t0;
       return;
     }
   }
@@ -2625,7 +2663,7 @@ void adopt_texture_locked_out(std::uint64_t rid) {
           ++g_res_stats.refused_not_2d_unproven;
           record_refusal_locked(std::move(record));
         }
-        g_res_stats.lookup_ns += now_ns() - t0;
+        g_res_stats.lookup_ns += arm_or_now_ns() - t0;
         return;
       }
     }
@@ -2670,7 +2708,7 @@ void adopt_texture_locked_out(std::uint64_t rid) {
       ++g_res_stats.refused_no_image;
       record_refusal_locked(std::move(record));
     }
-    g_res_stats.lookup_ns += now_ns() - t0;
+    g_res_stats.lookup_ns += arm_or_now_ns() - t0;
     return;
   }
   if (!held && !reload_source && g_stage_current == rid) {
@@ -2769,7 +2807,7 @@ void adopt_texture_locked_out(std::uint64_t rid) {
   } else if (reload_source) {
     ++g_reload_stats.dropped_unreferenced;
   }
-  g_res_stats.lookup_ns += now_ns() - t0;
+  g_res_stats.lookup_ns += arm_or_now_ns() - t0;
 }
 
 // LAR1 (design R4; M9 folded in): the texture family's dispatch (materialize's RefKind::Texture,
@@ -4583,6 +4621,7 @@ void *node_material(void *node, RefSlot *slot) {
 // (D4) and hands the code here; destroying the temporary frees its RID through the hooked free,
 // also passed straight through. False when nothing reached the server.
 bool preprocess_with_temp(const std::string &raw, const std::string &path, std::string *out) {
+  ArmPhase phase(&AdoptMaterialStats::arm_shader_temp_setup_ns);
   StringName cls("Shader");
   void *temp = g_iface.classdb_construct_object2(cls.ptr());
   if (temp == nullptr) {
@@ -4595,12 +4634,15 @@ bool preprocess_with_temp(const std::string &raw, const std::string &path, std::
     const GDExtensionConstTypePtr args[1] = {text.data};
     ptrcall(kResourceSetPathCache, temp, args, nullptr);
   }
+  phase.set(&AdoptMaterialStats::arm_shader_temp_set_code_ns);
   {
     OwnedString text(raw);
     const GDExtensionConstTypePtr args[1] = {text.data};
     ptrcall(kShaderSetCode, temp, args, nullptr);
   }
+  phase.set(&AdoptMaterialStats::arm_shader_temp_get_rid_ns);
   get_rid(kResourceGetRid, temp);
+  phase.set(&AdoptMaterialStats::arm_shader_temp_free_ns);
   g_iface.object_destroy(temp);
   hooks_internal_end();
   return made != 0;
@@ -4619,7 +4661,7 @@ bool ensure_shader(void *shader, std::uint64_t rid) {
     return true;
   }
   if (mat_sabotage() == AdoptMaterialSabotage::None && replay_shader_descriptor(rid)) return true;
-  phase.set(&AdoptMaterialStats::arm_shader_preprocessed_ns);
+  phase.set(&AdoptMaterialStats::arm_shader_get_code_ns);
   if (g_arm_profile) {
     --g_arm_profile->arm_shader_cached;
     ++g_arm_profile->arm_shader_preprocessed;
@@ -4628,6 +4670,7 @@ bool ensure_shader(void *shader, std::uint64_t rid) {
   std::uint64_t epoch;
   { std::lock_guard<std::mutex> lock(g_descriptor_mutex); epoch = g_descriptor_epoch; }
   const std::string raw = string_of(kShaderGetCode, shader);
+  phase.set(&AdoptMaterialStats::arm_shader_temp_setup_ns);
   std::string code;
   bool refused = false;
   if (mat_sabotage() == AdoptMaterialSabotage::RawShaderCode) {
@@ -4637,6 +4680,7 @@ bool ensure_shader(void *shader, std::uint64_t rid) {
   } else if (has_include_directive(code)) {
     refused = true;  // Q5: the preprocessor left the #include (it could not resolve it)
   }
+  phase.set(&AdoptMaterialStats::arm_shader_adopt_ns);
   const bool adopted = refused
                            ? hooks_adopt_shader_refused(rid, rs2::ShaderReason::ShaderAdoptInclude)
                            : hooks_adopt_shader(rid, code);
@@ -4646,6 +4690,7 @@ bool ensure_shader(void *shader, std::uint64_t rid) {
       if (refused) ++s.shaders_include_refused;
     });
   }
+  phase.set(&AdoptMaterialStats::arm_shader_defaults_ns);
   if (adopted && !refused) {
     // Shader defaults (Shader::set_default_texture_parameter): index 0 of every sampler uniform.
     for (const UniformDecl &u : scan_uniforms(code)) {
@@ -5165,10 +5210,10 @@ void resolve_pending_once(bool at_arm) {
 void resolve_pending(bool at_arm) {
   Mirror &m = mirror_instance();
   for (int round = 0; round < 4 && m.has_pending_material_refs(); ++round) {
-    const auto start = g_arm_profile ? now_ns() : 0;
+    const auto start = g_arm_profile ? g_arm_clock() : 0;
     if (g_arm_profile) ++g_arm_profile->arm_resolve_rounds;
     resolve_pending_once(at_arm);
-    if (g_arm_profile) g_arm_profile->arm_resolve_round_ns[round] += now_ns() - start;
+    if (g_arm_profile) g_arm_profile->arm_resolve_round_ns[round] += g_arm_clock() - start;
   }
 }
 
@@ -5303,6 +5348,10 @@ AdoptMaterialStats adopt_material_stats() {
   return g_mat_stats;
 }
 
+void adopt_materials_test_clock(std::uint64_t (*clock)()) {
+  g_arm_clock = clock ? clock : now_ns;
+}
+
 void adopt_materials_at_arm() {
   if (!g_res_active.load(std::memory_order_acquire) || fault() == AdoptFault::NoResources ||
       !mirror_enabled() ||
@@ -5310,7 +5359,7 @@ void adopt_materials_at_arm() {
     return;
   }
   AdoptMaterialStats profile;
-  const std::uint64_t t0 = now_ns();
+  const std::uint64_t t0 = g_arm_clock();
   g_arm_profile = &profile;
   g_arm_phase = &AdoptMaterialStats::arm_tag_node_map_ns;
   g_arm_since = t0;
@@ -5328,6 +5377,10 @@ void adopt_materials_at_arm() {
   }
   arm_phase(nullptr);
   profile.arm_ns = g_arm_since - t0;
+  profile.arm_shader_preprocessed_ns = profile.arm_shader_get_code_ns +
+      profile.arm_shader_temp_setup_ns + profile.arm_shader_temp_set_code_ns +
+      profile.arm_shader_temp_get_rid_ns + profile.arm_shader_temp_free_ns +
+      profile.arm_shader_adopt_ns + profile.arm_shader_defaults_ns;
   g_arm_profile = nullptr;
   mat_stat([&](AdoptMaterialStats &s) {
     s.arm_ns += profile.arm_ns;
@@ -5338,6 +5391,13 @@ void adopt_materials_at_arm() {
     s.arm_shader_cached_ns += profile.arm_shader_cached_ns;
     s.arm_shader_readback_ns += profile.arm_shader_readback_ns;
     s.arm_shader_preprocessed_ns += profile.arm_shader_preprocessed_ns;
+    s.arm_shader_get_code_ns += profile.arm_shader_get_code_ns;
+    s.arm_shader_temp_setup_ns += profile.arm_shader_temp_setup_ns;
+    s.arm_shader_temp_set_code_ns += profile.arm_shader_temp_set_code_ns;
+    s.arm_shader_temp_get_rid_ns += profile.arm_shader_temp_get_rid_ns;
+    s.arm_shader_temp_free_ns += profile.arm_shader_temp_free_ns;
+    s.arm_shader_adopt_ns += profile.arm_shader_adopt_ns;
+    s.arm_shader_defaults_ns += profile.arm_shader_defaults_ns;
     s.arm_material_params_ns += profile.arm_material_params_ns;
     s.arm_instance_params_ns += profile.arm_instance_params_ns;
     s.arm_texture_warm_ns += profile.arm_texture_warm_ns;
@@ -5370,7 +5430,7 @@ bool materialize_param_texture(std::uint64_t rid, bool shader_default, TexturePr
   const bool result = materialize(rid, RefKind::Texture, proof);
   if (shader_default) {
     ++g_arm_profile->arm_default_textures;
-    g_arm_profile->arm_default_textures_ns += now_ns() - start;
+    g_arm_profile->arm_default_textures_ns += g_arm_clock() - start;
   }
   return result;
 }
@@ -6863,6 +6923,10 @@ void adopt_census_detach() {
   if (!g_census.built) {
     g_census_walk = CensusWalk();
     g_res_stats.census_ns = g_res_stats.census_slices = 0;
+    g_res_stats.census_slice_max_ns = g_res_stats.census_unit_max_ns = 0;
+    g_res_stats.census_unit_max_kind.clear();
+    g_res_stats.census_unit_max_path.clear();
+    g_res_stats.census_unit_max_entries = 0;
   }
 }
 

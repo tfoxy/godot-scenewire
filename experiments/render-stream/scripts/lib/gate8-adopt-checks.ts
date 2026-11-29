@@ -836,6 +836,9 @@ const VLC_DIRS = Array.from({ length: VLC_ROUNDS }, (_, r) =>
 // comparison. The identity readiness pair is wall time and frame count from load to decision.
 const isTiming = (k: string) =>
   k.endsWith("_ns") ||
+  k === "census_unit_max_kind" ||
+  k === "census_unit_max_path" ||
+  k === "census_unit_max_entries" ||
   k === "identity_ready_ms" ||
   k === "identity_wait_frames";
 // LAR6: the texture-content split a deferred capture changes on purpose (a registered texture whose

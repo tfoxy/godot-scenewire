@@ -61,6 +61,8 @@ grc::rs::CanvasTextureReader *g_canvas_reader = nullptr;
 bool g_warm_fixture_in_flight = false;
 std::uint64_t g_stage_test_ns = 0;
 std::uint64_t stage_test_clock() { return g_stage_test_ns; }
+std::uint64_t g_arm_test_ns = 0;
+std::uint64_t arm_test_clock() { return g_arm_test_ns += 100; }
 
 void check(bool condition, const std::string &what) {
   ++g_checks;
@@ -489,7 +491,7 @@ bool hooks_warm_promote(const std::shared_ptr<rs::WarmTaskBase> &) { return fals
 bool hooks_adopt_mesh(uint64_t, const std::vector<rs::AdoptSurface> &, const float[6]) {
   return false;
 }
-// G8m: the material path's hooks (never reached here: the engine walk does not run).
+// The material path's hooks publish into the fake mirror when enabled.
 void hooks_internal_begin(std::string *, uint64_t *) {}
 void hooks_internal_end() {}
 bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
@@ -2677,10 +2679,17 @@ void test_sliced_census() {
   w.overrides["Theme.get_default_font"] = w.overrides["ThemeDB.get_fallback_font"];
   w.overrides["TextServerManager.get_primary_interface"] = [&](fake::Object *, FakeArgs, void *out) { fake::put_object(out, &ts); };
   const auto path_arg = [](FakeArgs args) { const std::string *p = nullptr; std::memcpy(&p, args[0], 8); return *p; };
+  bool big_directory = false;
   w.overrides["ResourceLoader.list_directory"] = [&](fake::Object *, FakeArgs args, void *out) {
-    g_stage_test_ns += 10 * census_tick_ns;
-    const auto names = path_arg(args) == "res://" ? std::vector<std::string>{"sub/", "font.tres", "unknown.tres", "other.tres"}
-                                                : std::vector<std::string>{"compressed.ctex", "canvas.tres"};
+    std::vector<std::string> names;
+    if (big_directory) {
+      if (path_arg(args) == "res://") names = {"big/"};
+      else for (int i = 0; i < 64; ++i) names.push_back("file" + std::to_string(i) + ".tres");
+    } else {
+      names = path_arg(args) == "res://" ? std::vector<std::string>{"sub/", "font.tres", "unknown.tres", "other.tres"}
+                                       : std::vector<std::string>{"compressed.ctex", "canvas.tres"};
+    }
+    g_stage_test_ns += names.size() * census_tick_ns;
     std::vector<std::uint64_t> packed{1, names.size()};
     for (const auto &name : names) packed.push_back(reinterpret_cast<std::uint64_t>(&fake::intern(name.c_str())));
     w.cow_storage.push_back(std::move(packed));
@@ -2712,6 +2721,16 @@ void test_sliced_census() {
         "census: original unique font order, size keys and page order are preserved");
   check(stats.fonts == 2 && stats.cached_compressed == 1 && stats.cache_paths == 5,
         "census: original stats count unique fonts, compressed RIDs and file paths");
+  const auto check_max = [&](const AdoptResourceStats &s) {
+    const auto entries = big_directory ? 64u : 4u;
+    check(s.census_unit_max_ns == entries * census_tick_ns && s.census_unit_max_kind == "listing" &&
+              s.census_unit_max_path == (big_directory ? "res://big/" : "res://") &&
+              s.census_unit_max_entries == entries,
+          "census: longest unit is the largest directory listing with its path and name count");
+    check(s.census_slice_max_ns >= s.census_unit_max_ns && s.census_slice_max_ns <= s.census_ns,
+          "census: longest slice includes the longest unit and is bounded by total time");
+  };
+  check_max(stats);
   check(std::count_if(expected.begin(), expected.end(), [](const auto &s) { return s.find("page:") == 0; }) == 8,
         "census: both fonts, both size caches and every page are present");
   for (auto budget : {0u, 1u, 5u}) {
@@ -2728,9 +2747,24 @@ void test_sliced_census() {
     check(done && slices > 1, "census: tiny slices yield and finish");
     check(adopt_census_test_snapshot() == expected, "census: sliced paths, types, font and page lists equal one shot");
     const auto sliced = adopt_resource_stats();
+    check_max(sliced);
     check(sliced.fonts == stats.fonts && sliced.cached_compressed == stats.cached_compressed &&
               sliced.cache_paths == stats.cache_paths, "census: sliced census stats are unchanged");
   }
+  big_directory = true;
+  adopt_process_reset(); arrays.clear(); g_stage_test_ns = 0;
+  check(adopt_census_step(UINT64_MAX, stage_test_clock), "census: large directory completes in one shot");
+  const auto big_expected = adopt_census_test_snapshot();
+  check_max(adopt_resource_stats());
+  for (auto budget : {0u, 1u, 5u}) {
+    adopt_process_reset(); arrays.clear(); g_stage_test_ns = 0;
+    int slices = 0;
+    while (!adopt_census_step(g_stage_test_ns + budget, stage_test_clock) && ++slices < 200) {}
+    check(slices > 1 && slices < 200 && adopt_census_test_snapshot() == big_expected,
+          "census: large sliced directory inventory equals one shot");
+    check_max(adopt_resource_stats());
+  }
+  big_directory = false;
   // Completion in standby is retained, but it is not an eager warm source on a later arm.
   adopt_process_reset(); arrays.clear();
   adopt_census_attach(false);
@@ -2750,6 +2784,11 @@ void test_sliced_census() {
     adopt_census_frame(1, stage_test_clock);
     check(w.count("ResourceLoader.list_directory") == directories && adopt_resource_stats().census_ns == 0,
           "census schedule: arm and re-arm do no census work after standby completion");
+    const auto armed = adopt_resource_stats();
+    check(armed.census_slice_max_ns == 0 && armed.census_unit_max_ns == 0 &&
+              armed.census_unit_max_kind.empty() && armed.census_unit_max_path.empty() &&
+              armed.census_unit_max_entries == 0,
+          "census schedule: arm resets longest census slice and unit diagnostics");
     check(!adopt_stage_holds_publish(), "census schedule: complete census permits first publish");
     adopt_resources_end(); adopt_release();
   }
@@ -2759,6 +2798,11 @@ void test_sliced_census() {
   for (int i = 0; i < 5; ++i) adopt_census_frame(0, stage_test_clock);
   check(adopt_census_test_snapshot().size() > 1, "census schedule: partial walk has found fonts");
   adopt_census_detach();
+  const auto detached = adopt_resource_stats();
+  check(detached.census_ns == 0 && detached.census_slices == 0 && detached.census_slice_max_ns == 0 &&
+            detached.census_unit_max_ns == 0 && detached.census_unit_max_kind.empty() &&
+            detached.census_unit_max_path.empty() && detached.census_unit_max_entries == 0,
+        "census schedule: detach clears partial census timings and longest-unit identity");
   const auto calls_at_detach = w.calls;
   for (int i = 0; i < 5; ++i) adopt_census_frame(0, stage_test_clock);
   check(w.calls == calls_at_detach && adopt_census_test_snapshot().size() == 1,
@@ -3853,6 +3897,8 @@ void test_staged_canvas_texture_rereads() {
 // belongs to the enclosing material/shader phase, and lazy work must leave arm counters alone.
 void test_material_arm_phases(bool in_flight) {
   using namespace grc::rs;
+  g_arm_test_ns = 0;
+  adopt_materials_test_clock(arm_test_clock);
   uint64_t warm = 0xfa00, cold = 0xfa01;
   constexpr uint64_t material = 0xfa02, shader = 0xfa03;
   std::vector<uint64_t> reads;
@@ -3892,12 +3938,20 @@ void test_material_arm_phases(bool in_flight) {
   adopt_stage_begin(3000, warm_now_ns());
   adopt_materials_at_arm();
   const auto stats = adopt_material_stats();
-  const auto sum = stats.arm_tag_node_map_ns + stats.arm_resolve_pending_ns +
-      stats.arm_shader_cached_ns + stats.arm_shader_readback_ns + stats.arm_shader_preprocessed_ns +
-      stats.arm_material_params_ns + stats.arm_instance_params_ns + stats.arm_texture_warm_ns +
-      stats.arm_texture_queued_ns + stats.arm_texture_other_ns;
-  check(stats.arm_ns > 0 && sum <= stats.arm_ns * 1.05 && sum >= stats.arm_ns * 0.95,
-        "arm phases: exclusive phase sum is within five percent of arm_ns");
+  const auto check_phase_sums = [](const AdoptMaterialStats &s) {
+    const auto sum = s.arm_tag_node_map_ns + s.arm_resolve_pending_ns +
+        s.arm_shader_cached_ns + s.arm_shader_readback_ns + s.arm_shader_preprocessed_ns +
+        s.arm_material_params_ns + s.arm_instance_params_ns + s.arm_texture_warm_ns +
+        s.arm_texture_queued_ns + s.arm_texture_other_ns;
+    check(s.arm_ns > 0 && sum == s.arm_ns,
+          "arm phases: exclusive phase sum equals arm_ns");
+    const auto preprocessed = s.arm_shader_get_code_ns + s.arm_shader_temp_setup_ns +
+        s.arm_shader_temp_set_code_ns + s.arm_shader_temp_get_rid_ns + s.arm_shader_temp_free_ns +
+        s.arm_shader_adopt_ns + s.arm_shader_defaults_ns;
+    check(preprocessed == s.arm_shader_preprocessed_ns,
+          "arm phases: seven shader sub-phases sum exactly to the preprocessed total");
+  };
+  check_phase_sums(stats);
   check(stats.arm_texture_warm == 1 && stats.arm_texture_warm_ns > 0 &&
             stats.arm_texture_in_flight == (in_flight ? 1u : 0u) &&
             (stats.arm_texture_in_flight_ns > 0) == in_flight &&
@@ -3917,12 +3971,63 @@ void test_material_arm_phases(bool in_flight) {
   materialize_param_texture(warm);
   check(adopt_material_stats().arm_texture_other == stats.arm_texture_other,
         "arm phases: lazy reference does not change arm counters");
+
+  // A shader with no registry code exercises the temporary Shader path, including nested defaults.
+  const auto saved_iface = grc::g_iface;
+  material_parameter_interface();
+  const uint64_t base = in_flight ? 0xfb10 : 0xfb00;
+  auto &engine = w.make({"Object", "Engine"});
+  auto &tree = w.make({"Object", "SceneTree"});
+  auto &node = w.make({"Object", "Node", "CanvasItem", "Control"}, base);
+  auto &shader_material = w.make({"Object", "Resource", "Material", "ShaderMaterial"}, base + 1);
+  auto &uncached_shader = w.make({"Object", "Resource", "Shader"}, base + 2);
+  auto &default_texture = w.make({"Object", "Resource", "Texture", "Texture2D", "ImageTexture"}, warm);
+  w.singletons["Engine"] = &engine;
+  w.overrides["Engine.get_main_loop"] = [&](fake::Object *, FakeArgs, void *ret) { fake::put_object(ret, &tree); };
+  w.overrides["Object.connect"] = [](fake::Object *, FakeArgs, void *ret) { fake::put_int(ret, 0); };
+  w.overrides["CanvasItem.get_material"] = [&](fake::Object *, FakeArgs, void *ret) { fake::put_object(ret, &shader_material); };
+  w.overrides["ShaderMaterial.get_shader"] = [&](fake::Object *, FakeArgs, void *ret) { fake::put_object(ret, &uncached_shader); };
+  w.overrides["Shader.get_code"] = [&](fake::Object *, FakeArgs, void *ret) { std::memcpy(ret, &code, sizeof(code)); };
+  w.overrides["Resource.get_path"] = [](fake::Object *, FakeArgs, void *ret) {
+    const auto *path = &fake::intern("res://shader.gdshader");
+    std::memcpy(ret, &path, sizeof(path));
+  };
+  w.overrides["Shader.get_default_texture_parameter"] = [&](fake::Object *, FakeArgs, void *ret) {
+    fake::put_object(ret, &default_texture);
+  };
+  grc::g_iface.classdb_construct_object2 = [](GDExtensionConstStringNamePtr) -> GDExtensionObjectPtr {
+    return &fake::world().make({"Object", "Resource", "Shader"});
+  };
+  adopt_materials_at_arm();  // Connect the node map before introducing the material's holder.
+  m.adopt_item(node.rid, 1);
+  alignas(8) unsigned char node_variant[24]{};
+  void *object = &node;
+  fake::detail::from_type<void *, GDEXTENSION_VARIANT_TYPE_OBJECT>(node_variant, &object);
+  const GDExtensionConstVariantPtr args[] = {node_variant};
+  GDExtensionCallError error{};
+  check(g_node_added_info.call_func != nullptr, "arm phases: uncached shader holder can enter the node map");
+  if (g_node_added_info.call_func != nullptr)
+    g_node_added_info.call_func(g_node_added_info.callable_userdata, args, 1, nullptr, &error);
+  m.set_material(node.rid, shader_material.rid, 1);
+  const auto set_code_calls = w.count("Shader.set_code");
+  adopt_materials_at_arm();
+  const auto preprocessed = adopt_material_stats();
+  check(m.knows_shader(uncached_shader.rid) && preprocessed.arm_shader_preprocessed == 1 &&
+            preprocessed.arm_shader_preprocessed_ns > 0 &&
+            preprocessed.arm_shader_get_code_ns > 0 && preprocessed.arm_shader_temp_setup_ns > 0 &&
+            preprocessed.arm_shader_temp_set_code_ns > 0 && preprocessed.arm_shader_temp_get_rid_ns > 0 &&
+            preprocessed.arm_shader_temp_free_ns > 0 && preprocessed.arm_shader_adopt_ns > 0 &&
+            preprocessed.arm_shader_defaults_ns > 0 && w.count("Shader.set_code") == set_code_calls + 1,
+        "arm phases: uncached shader records preprocessing sub-phases and constructs a temporary");
+  check_phase_sums(preprocessed);
+  grc::g_iface = saved_iface;
   g_stage_test_adopt = false;
   g_warm_fixture_in_flight = false;
   g_material_adopt_to_mirror = false;
   stream_end();
   adopt_release();
   registry_configure(false, RegistryFault::None);
+  adopt_materials_test_clock(nullptr);
 }
 
 void test_staged_texture_budget() {

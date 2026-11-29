@@ -1317,6 +1317,11 @@ std::string result_json() {
       json.field("cache_paths", static_cast<int64_t>(r.cache_paths));
       json.field("census_ns", static_cast<int64_t>(r.census_ns));
       json.field("census_slices", static_cast<int64_t>(r.census_slices));
+      json.field("census_slice_max_ns", static_cast<int64_t>(r.census_slice_max_ns));
+      json.field("census_unit_max_ns", static_cast<int64_t>(r.census_unit_max_ns));
+      json.field("census_unit_max_kind", r.census_unit_max_kind);
+      json.field("census_unit_max_path", r.census_unit_max_path);
+      json.field("census_unit_max_entries", static_cast<int64_t>(r.census_unit_max_entries));
       json.field("lookup_ns", static_cast<int64_t>(r.lookup_ns));
       json.object_end();
       // G8m (D11, D12, Q5): material and shader adoption's account (`materials` above is G8a's
@@ -1353,6 +1358,13 @@ std::string result_json() {
       json.field("arm_shader_cached_ns", static_cast<int64_t>(ms.arm_shader_cached_ns));
       json.field("arm_shader_readback_ns", static_cast<int64_t>(ms.arm_shader_readback_ns));
       json.field("arm_shader_preprocessed_ns", static_cast<int64_t>(ms.arm_shader_preprocessed_ns));
+      json.field("arm_shader_get_code_ns", static_cast<int64_t>(ms.arm_shader_get_code_ns));
+      json.field("arm_shader_temp_setup_ns", static_cast<int64_t>(ms.arm_shader_temp_setup_ns));
+      json.field("arm_shader_temp_set_code_ns", static_cast<int64_t>(ms.arm_shader_temp_set_code_ns));
+      json.field("arm_shader_temp_get_rid_ns", static_cast<int64_t>(ms.arm_shader_temp_get_rid_ns));
+      json.field("arm_shader_temp_free_ns", static_cast<int64_t>(ms.arm_shader_temp_free_ns));
+      json.field("arm_shader_adopt_ns", static_cast<int64_t>(ms.arm_shader_adopt_ns));
+      json.field("arm_shader_defaults_ns", static_cast<int64_t>(ms.arm_shader_defaults_ns));
       json.field("arm_material_params_ns", static_cast<int64_t>(ms.arm_material_params_ns));
       json.field("arm_instance_params_ns", static_cast<int64_t>(ms.arm_instance_params_ns));
       json.field("arm_texture_warm_ns", static_cast<int64_t>(ms.arm_texture_warm_ns));

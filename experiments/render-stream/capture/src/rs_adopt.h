@@ -441,6 +441,11 @@ struct AdoptResourceStats {
   std::uint32_t cache_paths = 0;       // resource paths the census listed
   std::uint64_t census_slices = 0;     // slices spent on this census
   std::uint64_t census_ns = 0;         // the one-time census (fonts, resource cache)
+  std::uint64_t census_slice_max_ns = 0;
+  std::uint64_t census_unit_max_ns = 0;
+  std::string census_unit_max_kind;
+  std::string census_unit_max_path;
+  std::uint32_t census_unit_max_entries = 0;  // name count for a listing, otherwise zero
   std::uint64_t lookup_ns = 0;         // every adoption's read-back, census excluded
 };
 
@@ -631,14 +636,21 @@ struct AdoptMaterialStats {
   std::uint32_t items_adopted = 0;
   bool node_map_connected = false;         // SceneTree.node_added connected
   std::uint64_t arm_ns = 0;                // the walk's material and instance-parameter reads
-  // Arm-only exclusive phases: sum these ten *_ns fields to recover arm_ns.
+  // Arm-only exclusive phases: sum the ten top-level *_ns fields to recover arm_ns.
   // Shader cached includes retained registry code and already-known shaders; readback is the
   // server getter path; preprocessed is the temporary Shader path. Counts are phase entries.
   std::uint64_t arm_tag_node_map_ns = 0;
   std::uint64_t arm_resolve_pending_ns = 0;
   std::uint64_t arm_shader_cached_ns = 0;
   std::uint64_t arm_shader_readback_ns = 0;
-  std::uint64_t arm_shader_preprocessed_ns = 0;
+  std::uint64_t arm_shader_preprocessed_ns = 0;  // sum of the seven sub-phases below
+  std::uint64_t arm_shader_get_code_ns = 0;
+  std::uint64_t arm_shader_temp_setup_ns = 0;
+  std::uint64_t arm_shader_temp_set_code_ns = 0;
+  std::uint64_t arm_shader_temp_get_rid_ns = 0;
+  std::uint64_t arm_shader_temp_free_ns = 0;
+  std::uint64_t arm_shader_adopt_ns = 0;
+  std::uint64_t arm_shader_defaults_ns = 0;
   std::uint64_t arm_material_params_ns = 0;
   std::uint64_t arm_instance_params_ns = 0;
   std::uint64_t arm_texture_warm_ns = 0;
@@ -674,6 +686,8 @@ void adopt_materials_attachment_end();
 void adopt_materials_configure(AdoptMaterialSabotage sabotage);
 const char *adopt_material_sabotage_name(AdoptMaterialSabotage sabotage);
 AdoptMaterialStats adopt_material_stats();
+// Test-only arm timing clock on the calling thread; nullptr restores the steady clock.
+void adopt_materials_test_clock(std::uint64_t (*clock)());
 // At arm, once the hook log is open (entry.cpp, after the walk; same main-loop iteration, before
 // the first transaction): connects the node map to SceneTree.node_added, resolves every adopted
 // item's material and reads the adopted items' instance parameters.

@@ -53,6 +53,11 @@ if args.mode == "census":
                              staged_max_frame_ms=stage["max_frame_us"] / 1000,
                              census_ms=census_ns / 1e6, census_slices=slices,
                              census_mean_slice_ms=census_ns / slices / 1e6 if slices else 0,
+                             census_slice_max_ms=resources.get("census_slice_max_ns", 0) / 1e6,
+                             census_unit_max_ms=resources.get("census_unit_max_ns", 0) / 1e6,
+                             census_unit_max_kind=resources.get("census_unit_max_kind", ""),
+                             census_unit_max_path=resources.get("census_unit_max_path", ""),
+                             census_unit_max_entries=resources.get("census_unit_max_entries", 0),
                              arm_to_first_publish_ms=stage["arm_to_first_publish_us"] / 1000))
     print(json.dumps({"label": "resource probe shape; frame intervals include synchronization", "arms": runs}, indent=2))
     raise SystemExit(0)
