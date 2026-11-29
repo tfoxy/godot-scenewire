@@ -452,3 +452,290 @@ fn gl_op_stream_contains_folded_constants() {
     assert!(code.contains("const bool use_tex_param[2] = bool[2](true, false);"));
     assert!(code.contains("const bool use_color_ramp = true;"));
 }
+
+#[test]
+fn gl_matches_original_psv_bytes() {
+    let mut st = state();
+    let mut planner = gl();
+    let (first, _) = reconcile(&mut planner, &st, CODE, &Touched::default());
+    st.materials.get_mut(&102).unwrap().params[0].value = ParamValue::Flat(vec![0.0, 1.0]);
+    let (changed, _) = reconcile(&mut planner, &st, CODE, &change_material(102));
+    assert_eq!(
+        digest(&first),
+        "7d5088c1b2d9d8031181f35eaccd0ff4ed83b63b5841a693994d111639dc1650"
+    );
+    assert_eq!(
+        digest(&changed),
+        "66a362e278c69a70e9a721fca976d4c0da93b38bfe3bac11d20ccadb35462a95"
+    );
+}
+
+#[test]
+fn steady_visits_use_cached_declarations_and_values() {
+    let st = state();
+    let mut planner = gl();
+    reconcile(&mut planner, &st, CODE, &Touched::default());
+    // Poison the retained source: only creating a new variant may read/tokenise it.
+    // Existing variants must resolve through the cached declarations and values.
+    planner.shaders.get_mut(&10).unwrap().process_code =
+        Some("uniform bool use_tex_param[UNKNOWN];".into());
+    let mut touched = Touched::default();
+    touched.materials.extend(st.materials.keys().copied());
+    let (ops, c) = reconcile(&mut planner, &st, CODE, &touched);
+    assert!(
+        ops.words.is_empty(),
+        "steady visits must not read process code"
+    );
+    assert_eq!(c.process_variants_created, 0);
+    assert_eq!(c.process_variants_freed, 0);
+}
+
+/// Local CPU microbenchmark, independent of any renderer or frame pacing.
+#[test]
+#[ignore = "requires GSW_PSV_REAL_SHADER; reports steady-state CPU cost only"]
+fn psv_visit_cost() {
+    let bytes = std::fs::read(std::env::var("GSW_PSV_REAL_SHADER").expect("GSW_PSV_REAL_SHADER"))
+        .expect("read real shader");
+    let code = render_stream_core::payload::decode_shader(&bytes)
+        .unwrap()
+        .code;
+    let st = state();
+    let mut planner = gl();
+    reconcile(&mut planner, &st, code, &Touched::default());
+    let named = st.materials.keys().copied().collect();
+    let mut touched = Touched::default();
+    touched.materials.extend(st.materials.keys().copied());
+    let mut samples = Vec::new();
+    for repeat in 0..6 {
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            planner.apply_materials(
+                std::hint::black_box(&st),
+                &mut OpBuf::default(),
+                &mut Counters::default(),
+                &named,
+                &mut BTreeSet::new(),
+                &touched,
+                &BTreeSet::new(),
+                false,
+            );
+        }
+        let us = start.elapsed().as_secs_f64() * 1e6 / (200 * st.materials.len()) as f64;
+        if repeat != 0 {
+            samples.push(us);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "psv_visit_cost: {:.3} us/steady-state material visit (median of 5; 600 visits/sample)",
+        samples[2]
+    );
+}
+
+#[test]
+fn borrowed_param_comparison_matches_owned_keys_bit_for_bit() {
+    let planner = Planner::new();
+    let st = ResolvedState::empty(12);
+    let values = [
+        ParamValue::Nil,
+        ParamValue::Tex(1),
+        ParamValue::Tex(2),
+        ParamValue::Scalar(0.0),
+        ParamValue::Scalar(-0.0),
+        ParamValue::Scalar(f64::NAN),
+        ParamValue::Scalar(f64::from_bits(f64::NAN.to_bits() + 1)),
+        ParamValue::Flat(vec![0.0]),
+        ParamValue::Flat(vec![-0.0]),
+        ParamValue::Flat(vec![f64::NAN, 1.0]),
+        ParamValue::Nested {
+            components: 1,
+            values: vec![0.0],
+        },
+        ParamValue::Nested {
+            components: 2,
+            values: vec![0.0],
+        },
+    ];
+    for ty in [
+        VariantType::Float,
+        VariantType::PackedFloat64Array,
+        VariantType::Rid,
+    ] {
+        for a in &values {
+            for b in &values {
+                let p = Param {
+                    name: "value".into(),
+                    ty,
+                    value: a.clone(),
+                };
+                let q = Param {
+                    value: b.clone(),
+                    ..p.clone()
+                };
+                let key = planner.param(&st, &p).1;
+                assert_eq!(
+                    planner.param_matches(&st, &q, &key),
+                    key == planner.param(&st, &q).1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn undrawn_particle_items_keeps_emitters_variants_and_other_canvas_ops() {
+    let mut st = state();
+    let mut emitter = super::tests::emitter();
+    emitter.process_material = Some(101);
+    emitter.restarts = 1;
+    emitter.process_requests = 1;
+    st.particles.insert(1, emitter);
+    st.canvases.insert(
+        1,
+        Canvas {
+            id: 1,
+            origin: Origin::RootQuery,
+            root: true,
+            attached: true,
+            layer: 0,
+            sublayer: 0,
+            items: vec![200],
+            xform: IDENTITY,
+            modulate: WHITE,
+        },
+    );
+    let rect = Command::Rect {
+        aa: false,
+        rect: [1.0, 2.0, 3.0, 4.0],
+        color: WHITE,
+    };
+    st.items.insert(
+        200,
+        Item {
+            id: 200,
+            origin: Origin::Created,
+            parent: Some(Parent {
+                kind: ParentKind::Canvas,
+                id: 1,
+            }),
+            children: vec![],
+            visible: true,
+            draw_index: 0,
+            z_index: 0,
+            z_relative: true,
+            behind: false,
+            clip: false,
+            custom_rect: false,
+            visibility_layer: 1,
+            texture_filter: Filter::Default,
+            texture_repeat: Repeat::Default,
+            material: None,
+            use_parent_material: false,
+            instance_params: vec![],
+            canvas_group: None,
+            copy_to_backbuffer: None,
+            use_identity_transform: false,
+            content_version: 1,
+            xform: IDENTITY,
+            modulate: WHITE,
+            self_modulate: WHITE,
+            custom_rect_rect: [0.0; 4],
+            commands: Commands {
+                list: vec![
+                    rect.clone(),
+                    Command::Particles {
+                        particles: 1,
+                        tex: None,
+                    },
+                    rect,
+                ],
+                ..Commands::default()
+            },
+        },
+    );
+    let provided = HashMap::new();
+    let library = HashMap::from([(
+        st.shaders[&10].hash.unwrap().to_hex(),
+        Library::Ok(CODE.into()),
+    )]);
+    let dynamic = DynamicMeshes::default();
+    let multimeshes = MmStore::default();
+    let emits = [ParticleEmit::from_wire(1, 1, 31, &[1.0; 23])];
+    let payloads = Payloads {
+        provided: &provided,
+        library: &library,
+        dynamic: &dynamic,
+        multimeshes: &multimeshes,
+        particle_emits: &emits,
+        version: 12,
+    };
+    let mut honest = gl();
+    let mut sabotaged = gl();
+    sabotaged.sab = Sabotage::parse("undrawn-particle-items");
+    for planner in [&mut honest, &mut sabotaged] {
+        planner.begin_session(&mut OpBuf::default(), 12, WHITE, IDENTITY, 1);
+    }
+    for round in 0..2 {
+        honest.full_scan = true;
+        sabotaged.full_scan = true;
+        let mut a = OpBuf::default();
+        let mut b = OpBuf::default();
+        honest
+            .apply(&st, &payloads, &mut a, &mut Vt::new())
+            .unwrap();
+        sabotaged
+            .apply(&st, &payloads, &mut b, &mut Vt::new())
+            .unwrap();
+        assert_eq!(honest.particles.len(), 1);
+        assert_eq!(sabotaged.particles.len(), 1);
+        assert_eq!(honest.process_variants.len(), 1);
+        assert_eq!(sabotaged.process_variants.len(), 1);
+        let item = RidRef::Item(honest.items[&200].handle).word();
+        let emitter = RidRef::Particles(honest.particles[&1].handle).word();
+        let add = [Op::AddParticles as u32, item, emitter, RidRef::None.word()];
+        let at = a
+            .words
+            .windows(4)
+            .position(|w| w == add)
+            .expect("honest particle draw");
+        assert!(
+            !b.words.windows(4).any(|w| w == add),
+            "undrawn-particle-items must omit AddParticles"
+        );
+        a.words.drain(at..at + 4);
+        // The complete remaining stream includes every emitter setter, restart, process request,
+        // emit, shader variant, parameter setter, and canvas command on either side of the draw.
+        assert_eq!(
+            a.words, b.words,
+            "round {round}: only AddParticles may differ"
+        );
+        assert_eq!(a.arena, b.arena, "round {round}: arena must be identical");
+        if round > 0 {
+            assert!(b
+                .words
+                .windows(2)
+                .any(|w| w == [Op::ParticlesRestart as u32, emitter]));
+            assert!(b.words.windows(3).any(|w| w
+                == [
+                    Op::ParticlesSetFloat as u32,
+                    emitter,
+                    ops::PT_FLOAT_REQUEST_PROCESS_TIME
+                ]));
+        }
+        assert!(b
+            .words
+            .windows(2)
+            .any(|w| w == [Op::ParticlesEmit as u32, emitter]));
+        if round == 0 {
+            assert!(b
+                .words
+                .windows(2)
+                .any(|w| w == [Op::ParticlesCreate as u32, honest.particles[&1].handle]));
+        }
+        st.items.get_mut(&200).unwrap().content_version += 1;
+        let emitter = st.particles.get_mut(&1).unwrap();
+        emitter.restarts += 1;
+        emitter.process_requests += 1;
+        emitter.floats.as_mut().unwrap().speed_scale = 2.0;
+    }
+}

@@ -21,7 +21,8 @@ use crate::vt::{gd, Vt};
 use render_stream_core::apply::dynamic::DynamicMeshes;
 use render_stream_core::apply::payloads::MeshGeometry;
 use render_stream_core::apply::programs::{
-    fold_process_switches, process_switch_values, ProcessSwitchValues,
+    fold_process_switches_from_decls, process_switch_decls, process_switch_values_from_decls,
+    process_switch_values_match, ProcessSwitchDecl, ProcessSwitchValues,
 };
 use render_stream_core::delivery::DeliveryPrefs;
 use render_stream_core::payload::{self, MeshPayload, TexturePayload};
@@ -71,6 +72,8 @@ pub struct Sabotage {
     /// PM6a: the pre-PM6 planner -- every `add_particles` is counted undrawn
     /// (`particles_commands_undrawn`, `particles-undrawn`) and no emitter is made.
     pub undrawn_particles: bool,
+    /// Keep every emitter and process operation, omitting only canvas particle draws.
+    pub undrawn_particle_items: bool,
     /// PM6a: the emitters are replayed but `particle_emits` is ignored (no `particles_emit`).
     pub ignore_particle_emits: bool,
     /// PM6a: the emitters are replayed but `particles_restart` is never issued.
@@ -113,6 +116,7 @@ impl Sabotage {
             "undrawn-multimesh" => s.undrawn_multimesh = true,
             "ignore-identity-transform" => s.ignore_identity_transform = true,
             "undrawn-particles" => s.undrawn_particles = true,
+            "undrawn-particle-items" => s.undrawn_particle_items = true,
             "ignore-particle-emits" => s.ignore_particle_emits = true,
             "drop-particles-restart" => s.drop_particles_restart = true,
             "gl-particle-colors" => s.gl_particle_colors = true,
@@ -600,6 +604,8 @@ struct ShaderM {
     defaults: Vec<(String, Box<str>, i64, u64)>,
     /// Rewritten process code, retained only for GLES3 shaders with foldable switches.
     process_code: Option<String>,
+    /// Owned declarations whose source ranges address the retained rewritten process code.
+    process_switches: Vec<ProcessSwitchDecl>,
 }
 
 type ProcessVariantKey = (Id, ProcessSwitchValues);
@@ -1639,6 +1645,37 @@ impl Planner {
         match c {
             Container::Canvas(id) => self.canvases.get_mut(&id).map(|c| &mut c.children),
             Container::Item(id) => self.items.get_mut(&id).map(|i| &mut i.children),
+        }
+    }
+
+    /// Compare a borrowed parameter without serializing its Variant or allocating a key.
+    fn param_matches(&self, st: &ResolvedState, p: &Param, key: &ParamKey) -> bool {
+        if p.ty == VariantType::Rid {
+            let serial = match &p.value {
+                ParamValue::Tex(t) => self.texture_rid(st, *t).1,
+                _ => 0,
+            };
+            return *key == ParamKey::Rid(serial);
+        }
+        let ParamKey::Val(ty, bits) = key else {
+            return false;
+        };
+        if *ty != p.ty {
+            return false;
+        }
+        match (bits, &p.value) {
+            (ParamBits::Nil, ParamValue::Nil) => true,
+            (ParamBits::Tex(a), ParamValue::Tex(b)) => a == b,
+            (ParamBits::Nums(xs, 0), ParamValue::Scalar(x)) => xs.as_slice() == [x.to_bits()],
+            (ParamBits::Nums(xs, kind), ParamValue::Flat(ys)) if *kind == 1 => {
+                xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| *x == y.to_bits())
+            }
+            (ParamBits::Nums(xs, kind), ParamValue::Nested { components, values })
+                if *kind == 2 + components =>
+            {
+                xs.len() == values.len() && xs.iter().zip(values).all(|(x, y)| *x == y.to_bits())
+            }
+            _ => false,
         }
     }
 
@@ -3419,19 +3456,28 @@ impl Planner {
     fn process_variant(
         &mut self,
         st: &ResolvedState,
+        material: Id,
         shader: Id,
         params: &[Param],
         ops: &mut OpBuf,
         c: &mut Counters,
-    ) -> Option<ProcessVariantKey> {
+    ) -> Option<u32> {
         if !self.gl_compatibility || self.sab.no_process_variants {
             return None;
         }
-        let code = self.shaders.get(&shader)?.process_code.as_deref()?;
-        let values = process_switch_values(code, params)?;
+        let entry = self.shaders.get(&shader)?;
+        let code = entry.process_code.as_deref()?;
+        if let Some(key) = self.materials[&material].process_variant.as_ref() {
+            if key.0 == shader
+                && process_switch_values_match(&entry.process_switches, params, &key.1)
+            {
+                return Some(self.process_variants[key].handle);
+            }
+        }
+        let values = process_switch_values_from_decls(&entry.process_switches, params);
         let key = (shader, values);
         if !self.process_variants.contains_key(&key) {
-            let folded = fold_process_switches(code, &key.1)?;
+            let folded = fold_process_switches_from_decls(code, &entry.process_switches, &key.1)?;
             let handle = self.handle(4);
             ops.op(Op::ShaderCreate, 1);
             ops.u(handle);
@@ -3455,7 +3501,12 @@ impl Planner {
             c.process_variants_created += 1;
             c.process_variants_resident += 1;
         }
-        Some(key)
+        self.release_process_variant(material);
+        let variant = self.process_variants.get_mut(&key).unwrap();
+        variant.refs += 1;
+        let handle = variant.handle;
+        self.materials.get_mut(&material).unwrap().process_variant = Some(key);
+        Some(handle)
     }
 
     fn release_process_variant(&mut self, material: Id) {
@@ -3552,6 +3603,7 @@ impl Planner {
                         hash: None,
                         defaults: vec![],
                         process_code: None,
+                        process_switches: vec![],
                     },
                 );
                 c.shaders_created += 1;
@@ -3586,24 +3638,22 @@ impl Planner {
                     }
                     _ => code,
                 };
-                self.shaders.get_mut(&id).unwrap().process_code = if self.gl_compatibility
-                    && e.mode == Some(ShaderMode::Particles)
-                    && process_switch_values(code, &[]).is_some_and(|v| !v.is_empty())
-                {
-                    Some(if self.sab.vertex_flat_varyings {
-                        render_stream_core::apply::programs::flat_varyings(code)
-                    } else {
-                        code.to_owned()
-                    })
+                let flattened;
+                let code = if self.sab.vertex_flat_varyings {
+                    flattened = render_stream_core::apply::programs::flat_varyings(code);
+                    flattened.as_str()
                 } else {
-                    None
+                    code
                 };
-                if self.sab.vertex_flat_varyings {
-                    let flat = render_stream_core::apply::programs::flat_varyings(code);
-                    ops.bytes(flat.as_bytes());
+                let switches = if self.gl_compatibility && e.mode == Some(ShaderMode::Particles) {
+                    process_switch_decls(code).unwrap_or_default()
                 } else {
-                    ops.bytes(code.as_bytes());
-                }
+                    vec![]
+                };
+                let entry = self.shaders.get_mut(&id).unwrap();
+                entry.process_code = (!switches.is_empty()).then(|| code.to_owned());
+                entry.process_switches = switches;
+                ops.bytes(code.as_bytes());
                 self.shaders.get_mut(&id).unwrap().hash = hash;
                 c.shader_code_sets += 1;
             }
@@ -3788,28 +3838,21 @@ impl Planner {
             let h = self.materials[&id].handle;
             let variant = e
                 .shader
-                .and_then(|s| self.process_variant(st, s, &e.params, ops, c));
-            let shader = variant
-                .as_ref()
-                .map(|key| self.process_variants[key].handle)
-                .or_else(|| {
-                    e.shader
-                        .and_then(|s| self.shaders.get(&s))
-                        .map(|s| s.handle)
-                });
+                .and_then(|s| self.process_variant(st, id, s, &e.params, ops, c));
+            if variant.is_none() {
+                self.release_process_variant(id);
+            }
+            let shader = variant.or_else(|| {
+                e.shader
+                    .and_then(|s| self.shaders.get(&s))
+                    .map(|s| s.handle)
+            });
             if shader != self.materials[&id].shader {
                 ops.op(Op::MaterialSetShader, 1);
                 ops.rid(RidRef::Material(h));
                 ops.rid(shader.map(RidRef::Shader).unwrap_or(RidRef::None));
                 self.materials.get_mut(&id).unwrap().shader = shader;
                 c.material_shader_sets += 1;
-            }
-            if self.materials[&id].process_variant != variant {
-                self.release_process_variant(id);
-                if let Some(key) = &variant {
-                    self.process_variants.get_mut(key).unwrap().refs += 1;
-                }
-                self.materials.get_mut(&id).unwrap().process_variant = variant.clone();
             }
             if self.sab.stale_param && !is_new {
                 continue;
@@ -3825,7 +3868,8 @@ impl Planner {
                     .is_some_and(|s| s.mode == Some(ShaderMode::Particles));
             for (i, p) in e.params.iter().enumerate() {
                 wanted.insert(&p.name);
-                if variant
+                if self.materials[&id]
+                    .process_variant
                     .as_ref()
                     .is_some_and(|key| key.1.iter().any(|(name, _)| name == &*p.name))
                 {
@@ -3861,15 +3905,18 @@ impl Planner {
                     }
                     _ => p,
                 };
-                let (variant, key) = self.param(st, p);
-                let m = self.materials.get_mut(&id).unwrap();
-                // MRA: held names are unique and usually in the entry's order, so try the same
-                // position before the scan.
+                let m = &self.materials[&id];
+                // Held names usually follow the entry order; folded switches can shift them.
                 let at = if m.params.get(i).is_some_and(|x| x.0 == p.name) {
                     Some(i)
                 } else {
                     m.params.iter().position(|x| x.0 == p.name)
                 };
+                if at.is_some_and(|at| self.param_matches(st, p, &m.params[at].1)) {
+                    continue;
+                }
+                let (variant, key) = self.param(st, p);
+                let m = self.materials.get_mut(&id).unwrap();
                 if let Some(at) = at {
                     let entry = &mut m.params[at];
                     if entry.1 == key {
@@ -4552,6 +4599,9 @@ impl Planner {
                         });
                         continue;
                     }
+                    if sab.undrawn_particle_items {
+                        continue;
+                    }
                     ops.op(Op::AddParticles, 1);
                     ops.rid(rid);
                     ops.rid(RidRef::Particles(self.particles[particles].handle));
@@ -5217,7 +5267,7 @@ fn pt_align(e: &Particles) -> i64 {
 mod tests {
     use super::*;
 
-    fn emitter() -> Particles {
+    pub(super) fn emitter() -> Particles {
         Particles {
             id: 1,
             origin: Origin::Created,

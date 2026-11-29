@@ -501,14 +501,19 @@ pub fn without_subparticles(code: &str) -> Option<String> {
 /// stable per-material variant key; unrelated material parameters do not enter it.
 pub type ProcessSwitchValues = Vec<(String, Vec<bool>)>;
 
-struct ProcessSwitchDecl<'a> {
-    name: &'a str,
+/// Owned sampler-switch declaration, including its source range for folding.
+#[derive(Debug)]
+pub struct ProcessSwitchDecl {
+    name: String,
     range: std::ops::Range<usize>,
     array: bool,
     defaults: Vec<bool>,
 }
 
-fn process_switch_decls(code: &str) -> Option<Vec<ProcessSwitchDecl<'_>>> {
+/// Parse once when process code changes. Unsupported declarations retain the original shader.
+pub fn process_switch_decls(code: &str) -> Option<Vec<ProcessSwitchDecl>> {
+    #[cfg(test)]
+    PROCESS_SWITCH_SCANS.with(|n| n.set(n.get() + 1));
     use super::particles::{switch_tokens, SWITCH_UNIFORMS};
     let toks = switch_tokens(code);
     let mut out = Vec::new();
@@ -603,7 +608,7 @@ fn process_switch_decls(code: &str) -> Option<Vec<ProcessSwitchDecl<'_>>> {
             defaults = literals;
         }
         out.push(ProcessSwitchDecl {
-            name,
+            name: name.to_owned(),
             range: start..toks[end].2 + 1,
             array,
             defaults,
@@ -617,20 +622,57 @@ fn process_switch_decls(code: &str) -> Option<Vec<ProcessSwitchDecl<'_>>> {
 /// sizes or a named literal `const int` size. Unsupported declarations return `None` so callers
 /// can retain the original shader instead of changing its meaning.
 pub fn process_switch_values(code: &str, params: &[Param]) -> Option<ProcessSwitchValues> {
-    Some(
-        process_switch_decls(code)?
-            .into_iter()
-            .map(|decl| {
-                let values = match param(params, decl.name).and_then(|p| numbers(&p.value)) {
-                    Some(v) => (0..decl.defaults.len())
-                        .map(|i| v.get(i).is_some_and(|x| *x != 0.0))
-                        .collect(),
-                    None => decl.defaults,
-                };
-                (decl.name.to_owned(), values)
-            })
-            .collect(),
-    )
+    Some(process_switch_values_from_decls(
+        &process_switch_decls(code)?,
+        params,
+    ))
+}
+
+#[cfg(test)]
+thread_local! {
+    static PROCESS_SWITCH_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resolve a variant key from cached declarations, without reading or tokenising source code.
+pub fn process_switch_values_from_decls(
+    decls: &[ProcessSwitchDecl],
+    params: &[Param],
+) -> ProcessSwitchValues {
+    decls
+        .iter()
+        .map(|decl| {
+            // Resolve the name once per declaration; numeric values are borrowed.
+            let source = param(params, &decl.name).and_then(|p| numbers(&p.value));
+            let values = (0..decl.defaults.len())
+                .map(|i| match source {
+                    Some(v) => v.get(i).is_some_and(|x| *x != 0.0),
+                    None => decl.defaults[i],
+                })
+                .collect();
+            (decl.name.clone(), values)
+        })
+        .collect()
+}
+
+/// Compare only switch values with a retained variant key, without allocating.
+pub fn process_switch_values_match(
+    decls: &[ProcessSwitchDecl],
+    params: &[Param],
+    values: &ProcessSwitchValues,
+) -> bool {
+    decls.len() == values.len()
+        && decls.iter().zip(values).all(|(decl, (name, values))| {
+            let source = param(params, &decl.name).and_then(|p| numbers(&p.value));
+            name == &decl.name
+                && values.len() == decl.defaults.len()
+                && values.iter().enumerate().all(|(i, value)| {
+                    *value
+                        == match source {
+                            Some(v) => v.get(i).is_some_and(|x| *x != 0.0),
+                            None => decl.defaults[i],
+                        }
+                })
+        })
 }
 
 /// Replace sampler-gating process uniforms with constants so GLES3 can discard unused sampler
@@ -638,7 +680,15 @@ pub fn process_switch_values(code: &str, params: &[Param]) -> Option<ProcessSwit
 /// `values` comes from [`process_switch_values`]. Missing entries use declared defaults (else
 /// zero). `None` means there are no switches to fold, or a declaration cannot be resolved safely.
 pub fn fold_process_switches(code: &str, values: &ProcessSwitchValues) -> Option<String> {
-    let decls = process_switch_decls(code)?;
+    fold_process_switches_from_decls(code, &process_switch_decls(code)?, values)
+}
+
+/// Fold using declarations parsed from this exact source, without scanning it again.
+pub fn fold_process_switches_from_decls(
+    code: &str,
+    decls: &[ProcessSwitchDecl],
+    values: &ProcessSwitchValues,
+) -> Option<String> {
     if decls.is_empty() {
         return None;
     }
@@ -647,7 +697,7 @@ pub fn fold_process_switches(code: &str, values: &ProcessSwitchValues) -> Option
     for decl in decls {
         let value = values
             .iter()
-            .find(|(n, _)| n == decl.name)
+            .find(|(n, _)| n == &decl.name)
             .map(|(_, v)| v)
             .unwrap_or(&decl.defaults);
         if value.len() != decl.defaults.len() {

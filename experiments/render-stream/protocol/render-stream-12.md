@@ -974,7 +974,10 @@ discard unused sampler branches. Nothing changes on the wire or in the capture.
    unsupported declaration retains its original code.
 3. **Lifetime.** Variants are reference-counted by material use. A switch change rebinds the
    material, and a variant is freed when no material uses it. Replacing the base shader's code or
-   freeing the base shader invalidates and frees all of its variants.
+   freeing the base shader invalidates and frees all of its variants. The planner caches owned
+   switch declarations when process code changes. Steady material visits compare only the
+   switch values against the retained variant key, without tokenising code or allocating a key;
+   source folding runs only when a new variant is created.
 4. **Counters.** The planner's `particles_resources` counters feed applied.json `w11.particles`:
    `process_variants_created` and `process_variants_freed` count variant shader RIDs created and
    freed during the apply. `process_variants_resident` is the signed per-apply delta, created minus
@@ -983,7 +986,11 @@ discard unused sampler branches. Nothing changes on the wire or in the capture.
    otherwise they are omitted.
 5. **Receiver sabotage.** `no-process-variants` (native and web) disables specialization and
    retains the shared process shader and its switch uniforms for comparison. Host-time rewriting
-   and PSE's subparticle stub remain active independently.
+   and PSE's subparticle stub remain active independently. `undrawn-particle-items` omits only
+   the canvas `AddParticles` command: emitters, PSV variants, emitter configuration, processing,
+   restarts and emits remain as built, and every other canvas command stays. This isolates the
+   particle draw-command cost from emitter existence. `undrawn-particles` instead creates no
+   emitters.
 
 ## Versioning
 

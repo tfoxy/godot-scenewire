@@ -463,3 +463,25 @@ fn psv_real() {
     }
     println!("{} vectors verified", vectors.len());
 }
+
+#[test]
+fn cached_switch_resolution_never_scans_source() {
+    let decls = process_switch_decls(UBER).unwrap();
+    let scans = PROCESS_SWITCH_SCANS.with(|n| n.get());
+    for params in [
+        vec![],
+        vec![param("use_tex_param", ParamValue::Flat(vec![0.0, 2.0]))],
+        vec![param("use_color_ramp", ParamValue::Nil)],
+        vec![param("use_color_ramp", ParamValue::Scalar(f64::NAN))],
+    ] {
+        let values = process_switch_values_from_decls(&decls, &params);
+        for _ in 0..10 {
+            assert!(process_switch_values_match(&decls, &params, &values));
+        }
+        assert!(fold_process_switches_from_decls(UBER, &decls, &values).is_some());
+        let mut changed = values.clone();
+        changed[0].1[0] = !changed[0].1[0];
+        assert!(!process_switch_values_match(&decls, &params, &changed));
+    }
+    assert_eq!(PROCESS_SWITCH_SCANS.with(|n| n.get()), scans);
+}

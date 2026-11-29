@@ -40,8 +40,8 @@ const CORE_SABOTAGES: Array[String] = [
 	"undrawn-multimesh",
 	# UIT: every /11 use_identity_transform ignored (the pre-UIT receiver).
 	"ignore-identity-transform",
-	# PM6a: the pre-PM6 planner (every add_particles undrawn), and two emitter-replay faults.
-	"undrawn-particles", "ignore-particle-emits", "drop-particles-restart",
+	# Particle draw suppression and emitter-replay faults.
+	"undrawn-particles", "undrawn-particle-items", "ignore-particle-emits", "drop-particles-restart",
 	# PFB: a particles material's colours set as given whatever the host's rendering method.
 	"gl-particle-colors",
 	# PSE: a particles shader's emit_subparticle calls left in on gl_compatibility (pre-PSE).
