@@ -10,6 +10,8 @@ import {
   removeSelfTestTempDir,
 } from "../lib/self-test-temp";
 
+// A fresh checkout (CI runners) has no .local yet.
+mkdirSync(resolve(".local"), { recursive: true });
 const root = makeSelfTestTempDir(resolve(".local/self-test-rig-leg-"));
 const adapter = resolve("experiments/render-stream/scripts/rig-leg-gate7.sh");
 let passed = 0;
