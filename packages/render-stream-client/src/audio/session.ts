@@ -9,7 +9,7 @@ import {
   type RenderStreamCarrier,
   type RenderStreamTransportFactory,
 } from "../transport";
-import { AudioClockEstimator } from "./clock";
+import { AudioClockEstimator, RenderAheadMonitor } from "./clock";
 import {
   type AudioContextLike,
   type AudioStage,
@@ -77,6 +77,16 @@ export interface OpenAudioTrackOptions
   onOpen?(ready: AudioReady): void;
   onEvent?(event: AudioEvent): void;
   onStage?(row: AudioStage): void;
+  /**
+   * Called once per confirmed increase in AudioContext render-ahead, on every audio path.
+   * All values are milliseconds: current render-ahead, preceding baseline, and their difference.
+   * Playback state stays intact; the caller may replace its context and reopen with the same store.
+   */
+  onRenderAheadStep?(info: {
+    renderAheadMs: number;
+    baseMs: number;
+    stepMs: number;
+  }): void;
 }
 export interface AudioTrack {
   readonly state: TrackSink["state"];
@@ -134,6 +144,7 @@ export function openAudioTrack(
     ((id) => clearTimeout(id as ReturnType<typeof setTimeout>));
   const store = options.store ?? new TakeStore();
   const clock = new AudioClockEstimator();
+  const monitor = new RenderAheadMonitor();
   let engine: AudioSessionRuntime["engine"];
   let sampleEngine: ReturnType<AudioSessionRuntime["sampleEngine"]>;
   let failAudio = (): void => {};
@@ -367,6 +378,23 @@ export function openAudioTrack(
         break;
       case "clock":
         clock.reply(m.c, m.h, now());
+        if (!runtime) {
+          const step = monitor.sample(
+            options.context.currentTime,
+            now(),
+            options.context.getOutputTimestamp?.() ?? {},
+          );
+          if (step) {
+            stage?.({
+              type: "render-ahead",
+              handledMs: now(),
+              render_ahead_ms: step.renderAheadMs,
+              base_ms: step.baseMs,
+              step_ms: step.stepMs,
+            });
+            call(options.onRenderAheadStep, step);
+          }
+        }
         break;
     }
     call(options.onEvent, m);

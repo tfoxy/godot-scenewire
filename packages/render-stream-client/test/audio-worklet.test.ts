@@ -358,15 +358,20 @@ describe("audio path lifecycle", () => {
       close: vi.fn(() => end({ reason: "client-close" })),
     } as unknown as AudioTrack;
     vi.mocked(openMainTrack).mockReturnValue(result);
+    const onRenderAheadStep = vi.fn();
     const track = openPublicTrack({
       url: "ws://localhost/render-stream",
       credential: "token",
       context: ctx,
+      onRenderAheadStep,
     });
     await Promise.resolve();
     await Promise.resolve();
     expect(openMainTrack).toHaveBeenCalledTimes(1);
     expect(vi.mocked(openMainTrack).mock.calls[0][0].context).toBe(ctx);
+    expect(openMainTrack).toHaveBeenCalledWith(
+      expect.objectContaining({ onRenderAheadStep }),
+    );
     track.close();
     await track.finished;
     expect(result.close).toHaveBeenCalledTimes(1);
@@ -435,6 +440,97 @@ describe("audio path lifecycle", () => {
     vi.mocked(openMainTrack).mockReturnValue(track);
     return track;
   }
+  it.each([
+    "worker",
+    "worklet",
+  ] as const)("reports a render-ahead step without resetting the %s or output stamp", async (path) => {
+    vi.stubGlobal("isSecureContext", path === "worklet");
+    if (path === "worklet") {
+      vi.stubGlobal(
+        "AudioWorkletNode",
+        class {
+          connect = vi.fn();
+          disconnect = vi.fn();
+          port = {
+            close: vi.fn(),
+            onmessage: null as ((event: { data: unknown }) => void) | null,
+            postMessage: () =>
+              queueMicrotask(() =>
+                this.port.onmessage?.({ data: { kind: "ready" } }),
+              ),
+          };
+        },
+      );
+    }
+    const Worker = fakeWorker(),
+      ctx = context(),
+      onStage = vi.fn(),
+      onRenderAheadStep = vi.fn();
+    const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+    const stamp = { contextTime: 0.997, performanceTime: 997 };
+    ctx.getOutputTimestamp = () => stamp;
+    ctx.currentTime = 1.033;
+    const track = openPublicTrack({
+      url: "ws://localhost/render-stream",
+      credential: "token",
+      context: ctx,
+      onStage,
+      onRenderAheadStep,
+    });
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    try {
+      const worker = Worker.instances[0];
+      const request = () =>
+        worker.receive(
+          path === "worklet"
+            ? { kind: "anchor-request" }
+            : {
+                kind: "batch",
+                postedMs: performance.timeOrigin + performance.now(),
+                items: [{ kind: "anchor-request" }],
+              },
+        );
+      const lastAnchor = () =>
+        worker.postMessage.mock.calls
+          .filter(([m]) => m.kind === "anchor")
+          .at(-1)?.[0].data;
+      for (let i = 0; i < 3; i++) request();
+      const anchorBefore = lastAnchor();
+      ctx.currentTime += 0.3333;
+      request();
+      expect(
+        onStage.mock.calls.filter(([r]) => r.type === "render-ahead"),
+      ).toHaveLength(0);
+      expect(onRenderAheadStep).not.toHaveBeenCalled();
+      request();
+      const rows = onStage.mock.calls.filter(
+        ([r]) => r.type === "render-ahead",
+      );
+      expect(rows).toHaveLength(1);
+      expect(Math.abs(rows[0][0].step_ms - 333)).toBeLessThanOrEqual(1);
+      expect(rows[0][0].base_ms).toBeCloseTo(33, 5);
+      expect(rows[0][0].render_ahead_ms).toBeCloseTo(366.3, 5);
+      expect(onRenderAheadStep).toHaveBeenCalledExactlyOnceWith({
+        renderAheadMs: expect.closeTo(366.3, 5),
+        baseMs: expect.closeTo(33, 5),
+        stepMs: expect.closeTo(333.3, 5),
+      });
+      expect(lastAnchor().stamp).toEqual(anchorBefore.stamp);
+      request();
+      request();
+      expect(
+        onStage.mock.calls.filter(([r]) => r.type === "render-ahead"),
+      ).toHaveLength(1);
+      expect(onRenderAheadStep).toHaveBeenCalledTimes(1);
+      expect(
+        worker.postMessage.mock.calls.some(([m]) => m.kind === "reset"),
+      ).toBe(false);
+    } finally {
+      track.close();
+      await track.finished;
+      now.mockRestore();
+    }
+  });
   it.each([
     "auto",
     "worklet",
@@ -681,6 +777,7 @@ describe("audio path lifecycle", () => {
       result = fallbackTrack(),
       ctx = context(),
       onStage = vi.fn(),
+      onRenderAheadStep = vi.fn(),
       store = new TakeStore();
     const track = openPublicTrack({
       url: "ws://localhost/render-stream",
@@ -688,6 +785,7 @@ describe("audio path lifecycle", () => {
       context: ctx,
       store,
       onStage,
+      onRenderAheadStep,
     });
     const worker = Worker.instances[0],
       error = worker.onerror!;
@@ -699,7 +797,7 @@ describe("audio path lifecycle", () => {
     });
     expect(openMainTrack).toHaveBeenCalledTimes(1);
     expect(openMainTrack).toHaveBeenCalledWith(
-      expect.objectContaining({ context: ctx, store }),
+      expect.objectContaining({ context: ctx, store, onRenderAheadStep }),
     );
     expect(
       onStage.mock.calls

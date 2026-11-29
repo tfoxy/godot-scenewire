@@ -44,6 +44,9 @@ export interface AudioStage {
   lane_spans?: number;
   lane_blocks?: number;
   lead_ms?: number;
+  render_ahead_ms?: number;
+  base_ms?: number;
+  step_ms?: number;
   at?: "worker";
 }
 interface Voice {

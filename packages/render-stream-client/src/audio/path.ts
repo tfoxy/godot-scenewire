@@ -2,6 +2,7 @@
 
 import { webSocketUrl } from "../endpoint";
 import type { TrackCloseInfo, TrackState } from "../track";
+import { RenderAheadMonitor } from "./clock";
 import { type AudioStage, MainAudioEngine } from "./mainEngine";
 import { MainSinkReceiver } from "./mainSink";
 import { GodotSampleEngine } from "./sampleEngine";
@@ -98,23 +99,47 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
       });
     }
   };
-  const anchor = () => ({
-    currentTime: context.currentTime,
-    now: performance.timeOrigin + performance.now(),
-    running: context.state === "running",
-    stamp: (() => {
-      const s = context.getOutputTimestamp();
-      if (!s.contextTime && !s.performanceTime) return {};
-      return {
-        contextTime: s.contextTime,
-        performanceTime:
-          s.performanceTime === undefined
-            ? undefined
-            : performance.timeOrigin + s.performanceTime,
-      };
-    })(),
-  });
+  const monitor = new RenderAheadMonitor();
+  const anchor = () => {
+    const currentTime = context.currentTime;
+    const now = performance.now();
+    const running = context.state === "running";
+    const stamp = context.getOutputTimestamp();
+    if (!running) monitor.reset();
+    else {
+      const step = monitor.sample(currentTime, now, stamp);
+      if (step) {
+        stage({
+          type: "render-ahead",
+          handledMs: now,
+          render_ahead_ms: step.renderAheadMs,
+          base_ms: step.baseMs,
+          step_ms: step.stepMs,
+        });
+        emit(options.onRenderAheadStep, step);
+      }
+    }
+    return {
+      currentTime,
+      now: performance.timeOrigin + now,
+      running,
+      stamp:
+        !stamp.contextTime && !stamp.performanceTime
+          ? {}
+          : {
+              contextTime: stamp.contextTime,
+              performanceTime:
+                stamp.performanceTime === undefined
+                  ? undefined
+                  : performance.timeOrigin + stamp.performanceTime,
+            },
+    };
+  };
   const sync = () => worker?.postMessage({ kind: "anchor", data: anchor() });
+  const statechange = () => {
+    monitor.reset();
+    sync();
+  };
   const cleanup = () => {
     abortSetup?.();
     abortSetup = undefined;
@@ -134,7 +159,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
     }
     channel?.port1.close();
     channel?.port2.close();
-    context.removeEventListener("statechange", sync);
+    context.removeEventListener("statechange", statechange);
     disposePrelude();
   };
   const complete = (info: TrackCloseInfo) => {
@@ -463,7 +488,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
         [channel.port1],
       );
     }
-    context.addEventListener("statechange", sync);
+    context.addEventListener("statechange", statechange);
   })().catch(fail);
   return {
     get state() {

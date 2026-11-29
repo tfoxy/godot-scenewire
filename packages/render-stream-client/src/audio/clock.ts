@@ -1,3 +1,50 @@
+export const RENDER_AHEAD_STEP_S = 0.1;
+export const OUTPUT_STAMP_FRESH_MS = 40;
+export const RENDER_AHEAD_CONFIRM = 2;
+
+/** Detect persistent increases between the render clock and the speaker clock. */
+export class RenderAheadMonitor {
+  private base: number | undefined;
+  private streak = 0;
+  reset(): void {
+    this.base = undefined;
+    this.streak = 0;
+  }
+  sample(
+    currentTime: number,
+    nowMs: number,
+    stamp: AudioTimestamp,
+  ): { renderAheadMs: number; baseMs: number; stepMs: number } | null {
+    const { contextTime, performanceTime } = stamp;
+    if (
+      contextTime === undefined ||
+      performanceTime === undefined ||
+      (contextTime === 0 && performanceTime === 0) ||
+      !Number.isFinite(contextTime) ||
+      !Number.isFinite(performanceTime)
+    )
+      return null;
+    const age = nowMs - performanceTime;
+    if (age < 0 || age > OUTPUT_STAMP_FRESH_MS) return null;
+    const r = currentTime - (contextTime + age / 1000);
+    if (this.base === undefined) this.base = r;
+    else if (r <= this.base + RENDER_AHEAD_STEP_S) {
+      this.base = Math.min(this.base, r);
+      this.streak = 0;
+    } else if (++this.streak >= RENDER_AHEAD_CONFIRM) {
+      const step = {
+        renderAheadMs: r * 1000,
+        baseMs: this.base * 1000,
+        stepMs: (r - this.base) * 1000,
+      };
+      this.base = r;
+      this.streak = 0;
+      return step;
+    }
+    return null;
+  }
+}
+
 /** Minimum-RTT media clock. Capture µs -> performance ms -> output context seconds. */
 export class AudioClockEstimator {
   private offsetMs = 0;

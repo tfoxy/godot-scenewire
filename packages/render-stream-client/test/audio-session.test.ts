@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
-import { AudioClockEstimator } from "../src/audio/clock";
+import { AudioClockEstimator, RenderAheadMonitor } from "../src/audio/clock";
 import type { AudioContextLike } from "../src/audio/mainEngine";
 import {
   type OpenAudioTrackOptions,
@@ -461,6 +461,37 @@ describe("audio session", () => {
     expect(store.peek(BANK, KEY)).toBeUndefined();
     s.track.close();
   });
+  it("reports render-ahead steps to the owner on all-main without diagnostics", async () => {
+    const onRenderAheadStep = vi.fn();
+    const s = await setup({ onRenderAheadStep });
+    try {
+      s.ready();
+      s.snapshot();
+      s.clock.t = 1000;
+      s.context.currentTime = 1.033;
+      s.context.getOutputTimestamp = () => ({
+        contextTime: 0.997,
+        performanceTime: 997,
+      });
+      const reply = () => s.text({ type: "clock", c: 0, h: 1000000 });
+      for (let i = 0; i < 3; i++) reply();
+      s.context.currentTime += 0.3333;
+      reply();
+      expect(onRenderAheadStep).not.toHaveBeenCalled();
+      reply();
+      expect(onRenderAheadStep).toHaveBeenCalledExactlyOnceWith({
+        renderAheadMs: expect.closeTo(366.3, 5),
+        baseMs: expect.closeTo(33, 5),
+        stepMs: expect.closeTo(333.3, 5),
+      });
+      reply();
+      reply();
+      expect(onRenderAheadStep).toHaveBeenCalledTimes(1);
+    } finally {
+      s.track.close();
+      await s.track.finished;
+    }
+  });
   it("probes eight clocks 50 ms apart and then one every five seconds", async () => {
     const s = await setup();
     s.ready();
@@ -739,6 +770,29 @@ describe("audio session", () => {
 });
 
 describe("audio media clock", () => {
+  it("confirms a render-ahead step using fresh output stamps", () => {
+    const monitor = new RenderAheadMonitor();
+    let now = 1000;
+    const sample = (renderAheadMs: number, ageMs = 3) => {
+      now += 5000;
+      const performanceTime = now - ageMs;
+      return monitor.sample(now / 1000 + renderAheadMs / 1000, now, {
+        contextTime: performanceTime / 1000,
+        performanceTime,
+      });
+    };
+    for (let i = 0; i < 6; i++) expect(sample(32.5)).toBeNull();
+    expect(sample(54.6)).toBeNull();
+    expect(sample(102.9, 211)).toBeNull();
+    expect(sample(365.8)).toBeNull();
+    const step = sample(366.4);
+    expect(step?.renderAheadMs).toBeCloseTo(366.4, 5);
+    expect(step?.baseMs).toBeCloseTo(32.5, 5);
+    expect(Math.abs((step?.stepMs ?? 0) - 333.9)).toBeLessThanOrEqual(0.5);
+    expect(sample(364)).toBeNull();
+    monitor.reset();
+    expect(sample(33)).toBeNull();
+  });
   it("uses the minimum RTT midpoint and getOutputTimestamp to map capture time", () => {
     const c = new AudioClockEstimator();
     c.reset(5000000, 1000);
