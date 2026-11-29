@@ -15,7 +15,7 @@ window/frame_pacing/android/enable_frame_pacing=false
 
 [rendering]
 renderer/rendering_method="mobile"
-renderer/rendering_method.mobile="mobile"
+renderer/rendering_method.mobile="gl_compatibility"
 renderer/rendering_method.windows="forward_plus"
 rendering_device/driver.windows="vulkan"
 textures/vram_compression/import_etc2_astc=true
