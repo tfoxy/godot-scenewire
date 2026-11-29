@@ -21,7 +21,7 @@
 //!   rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]
 //!   rs-core-check fill <recording> [--store <dir>] [--seqs 8,18,...] [--every N] [--cell 8]
 //!                      [--damage <summary.json>] [--damage-every N] [--pin-time] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off]
-//!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover]
+//!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]
 //!   rs-core-check motion <recording> [--store <dir>] [--why]
 //!
 //! `goldens` runs golden-2 ... golden-19 (exits non-zero on any failing check). `transcode` (W13a,
@@ -113,7 +113,7 @@ fn usage() -> ExitCode {
          rs-core-check draw-skip-diff <recording>... [--store <dir>] [--every N] [--sabotage ph3-drop-pending]\n  \
          rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]\n  \
          rs-core-check fill <recording> [--store <dir>] [--seqs a,b] [--every N] [--cell 8] [--damage <summary.json>] [--damage-every N] [--pin-time] [--damage-compare-naive] [--draws <dir>] [--cover off] [--noop off] [--tiles off] [--group-cells off]\n  \
-         rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover]\n  \
+         rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]\n  \
          rs-core-check motion <recording> [--store <dir>] [--why]\n  \
          rs-core-check live-decode <coded> [--expect <recording>] [--bases keep|none] [--repeats N] [--stats <jsonl>] [--sabotage drop-base|wrong-prefix]"
     );

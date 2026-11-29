@@ -2,7 +2,8 @@
 //! a summary. Areas use scissor-clipped cover bounds, union shares use exact rectangle unions.
 //! Cover walking defaults on. Draw shares count only non-zero-area text; degenerate text is
 //! reported separately by kind. Summary shares are ratios of summed areas/counts; fill screens
-//! are the sampled-frame mean.
+//! are the sampled-frame mean. Conservative vertex bounds preserve exact lift eligibility;
+//! --vertex-bounds quad reports a ceiling assuming vertex programs keep serialized geometry.
 
 use super::{fill_cmd, Args};
 use gsw_canvas_draw_list::{
@@ -35,6 +36,7 @@ pub(crate) struct Census {
     to: i64,
     every: u64,
     frames: u64,
+    vertex_bounds: VertexBounds,
     totals: Totals,
     pub(crate) vertex_stage_programs: u32,
     pub(crate) skipped_hashes: HashSet<Hash>,
@@ -58,6 +60,11 @@ impl Census {
             to,
             every: every as u64,
             frames: 0,
+            vertex_bounds: match args.get("vertex-bounds").unwrap_or("conservative") {
+                "conservative" => VertexBounds::Conservative,
+                "quad" => VertexBounds::Quad,
+                _ => return Err("--vertex-bounds must be conservative or quad".into()),
+            },
             totals: Totals::default(),
             skipped_hashes: HashSet::new(),
             vertex_stage_programs: 0,
@@ -80,10 +87,14 @@ impl Census {
         meta: &ItemMetaTable,
     ) -> J {
         let rows = census_item_rows(a);
-        let facts = Facts(a);
+        let facts = BoundsFacts {
+            inner: Facts(a),
+            mode: self.vertex_bounds,
+        };
         let mut frame = measure(&a.list, &facts);
         for blocked in &lift::lift_with_facts(&a.list, &facts).blocked {
-            if cover::draw_bounds(&a.list, blocked.draw as usize, &facts).is_empty() {
+            let area = cover::draw_bounds(&a.list, blocked.draw as usize, &facts).area() as u64;
+            if area == 0 {
                 continue;
             }
             let (program, texture, item) = match blocked.blocker {
@@ -104,15 +115,16 @@ impl Census {
                 }
                 Blocker::ScreenOp(_) => (None, None, None),
             };
-            *frame
-                .blockers
-                .entry(BlockerKey {
+            frame.record_blocker(
+                BlockerKey {
                     rule: format!("{:?}", blocked.rule),
                     program_hash: program,
                     texture_hash: texture,
                     item_id: item,
-                })
-                .or_default() += 1;
+                },
+                area,
+                matches!(blocked.blocker, Blocker::Draw(_)),
+            );
         }
         for (d, draw) in a.list.draws.iter().enumerate() {
             if let Some(class) = draw_item(&a.list, d, &rows).and_then(|id| meta.field(id, "class"))
@@ -126,6 +138,7 @@ impl Census {
         let mut line = frame.report(1);
         line["type"] = json!("frame");
         line["seq"] = json!(state.seq);
+        self.label_mode(&mut line);
         line
     }
 
@@ -135,7 +148,42 @@ impl Census {
         line["sampled_frames"] = json!(self.frames);
         line["skipped_hashes"] = json!(self.skipped_hashes.len());
         line["vertex_stage_programs"] = json!(self.vertex_stage_programs);
+        self.label_mode(&mut line);
         line
+    }
+
+    fn label_mode(&self, line: &mut J) {
+        line["vertex_bounds"] = json!(match self.vertex_bounds {
+            VertexBounds::Conservative => "conservative",
+            VertexBounds::Quad => "quad",
+        });
+        line["exact"] = json!(self.vertex_bounds == VertexBounds::Conservative);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VertexBounds {
+    Conservative,
+    Quad,
+}
+
+// Census-only ceiling: keep screen reads and alpha facts, but bound vertex programs by their
+// transformed, clipped serialized geometry. A vertex shader may move outside those bounds;
+// this is never a safe lifting policy for an executor. The applier's cover walk is unchanged.
+struct BoundsFacts<F> {
+    inner: F,
+    mode: VertexBounds,
+}
+impl<F: CoverFacts> CoverFacts for BoundsFacts<F> {
+    fn opacity(&self, texture: u32) -> Option<&gsw_canvas_draw_list::opacity::Opacity> {
+        self.inner.opacity(texture)
+    }
+    fn program(&self, slot: u32) -> ProgramFacts {
+        let mut p = self.inner.program(slot);
+        if self.mode == VertexBounds::Quad {
+            p.vertex_stage = false;
+        }
+        p
     }
 }
 
@@ -179,6 +227,12 @@ struct BlockerKey {
 }
 
 #[derive(Default)]
+struct BlockedArea {
+    draws: u64,
+    area: u64,
+}
+
+#[derive(Default)]
 struct Totals {
     msdf: u64,
     glyph: u64,
@@ -192,10 +246,22 @@ struct Totals {
     lifted_union: u64,
     non_lifted_fill: f64,
     blockers: BTreeMap<BlockerKey, u64>,
+    blocking_programs: BTreeMap<Option<String>, BlockedArea>,
     // Per class: [not Glyph, Glyph]. Include non-text draws to expose false negatives too.
     classes: BTreeMap<String, [u64; 2]>,
 }
 impl Totals {
+    fn record_blocker(&mut self, key: BlockerKey, area: u64, is_draw: bool) {
+        if is_draw {
+            let program = self
+                .blocking_programs
+                .entry(key.program_hash.clone())
+                .or_default();
+            program.draws += 1;
+            program.area += area;
+        }
+        *self.blockers.entry(key).or_default() += 1;
+    }
     fn add(&mut self, other: &Self) {
         self.msdf += other.msdf;
         self.glyph += other.glyph;
@@ -211,6 +277,11 @@ impl Totals {
         for (k, n) in &other.blockers {
             *self.blockers.entry(k.clone()).or_default() += n;
         }
+        for (k, n) in &other.blocking_programs {
+            let counts = self.blocking_programs.entry(k.clone()).or_default();
+            counts.draws += n.draws;
+            counts.area += n.area;
+        }
         for (k, n) in &other.classes {
             let counts = self.classes.entry(k.clone()).or_default();
             counts[0] += n[0];
@@ -220,6 +291,8 @@ impl Totals {
     fn report(&self, frames: u64) -> J {
         let mut blockers: Vec<_> = self.blockers.iter().collect();
         blockers.sort_by(|(ka, a), (kb, b)| b.cmp(a).then(ka.cmp(kb)));
+        let mut programs: Vec<_> = self.blocking_programs.iter().collect();
+        programs.sort_by(|(ka, a), (kb, b)| b.area.cmp(&a.area).then(ka.cmp(kb)));
         let classes: BTreeMap<_, _> = self
             .classes
             .iter()
@@ -244,6 +317,14 @@ impl Totals {
             "top_blockers": blockers.into_iter().take(10).map(|(k, n)| json!({
                 "rule": k.rule, "program_hash": k.program_hash, "texture_hash": k.texture_hash,
                 "item_id": k.item_id, "count": n,
+            })).collect::<Vec<_>>(),
+            // Each non-degenerate blocked text draw contributes its full bounds area once to
+            // its first blocker (including intrinsic exclusions). Null names built-in draws;
+            // screen-op blockers stay in the denominator but have no blocking program.
+            "top_blocking_programs": programs.into_iter().take(10).map(|(program, n)| json!({
+                "program_hash": program, "blocked_text_draws": n.draws,
+                "blocked_text_bounds_area_px": n.area,
+                "blocked_text_area_share": ratio(n.area, self.text_area - self.lifted_area),
             })).collect::<Vec<_>>(),
             "glyph_class_agreement": classes,
         })
@@ -501,12 +582,87 @@ mod tests {
                     );
                     assert_eq!(count, 1);
                     assert_eq!(measure(&a.list, &Facts(&a)).lifted, 0);
+                    let mut ceiling = Census::new(&args(&["--vertex-bounds", "quad"])).unwrap();
+                    let frame = ceiling.observe(&a, &state, &ItemMetaTable::default());
+                    assert_eq!(frame["lifted"]["draws"], 1, "quad code={code:?}");
                 } else {
                     assert_eq!(decision.lifted, vec![0], "code={code:?}, census={census}");
                     assert_eq!(count, 0);
                 }
             }
         }
+    }
+    #[test]
+    fn census_vertex_bounds_mode_is_explicit_and_validated() {
+        let conservative = replay(&[]);
+        let explicit = replay(&["--vertex-bounds", "conservative"]);
+        assert_eq!(conservative, explicit);
+        let exact = conservative.last().unwrap();
+        assert_eq!(exact["vertex_bounds"], "conservative");
+        assert_eq!(exact["exact"], true);
+        let quad = replay(&["--vertex-bounds", "quad"]);
+        let ceiling = quad.last().unwrap();
+        assert_eq!(ceiling["vertex_bounds"], "quad");
+        assert_eq!(ceiling["exact"], false);
+        assert!(Census::new(&args(&["--vertex-bounds", "invalid"])).is_err());
+    }
+    #[test]
+    fn census_blocking_programs_rank_summed_area_and_include_all_blocked_area() {
+        let mut first = Totals {
+            text_area: 1000,
+            lifted_area: 100,
+            ..Default::default()
+        };
+        let key = |program: &str| BlockerKey {
+            program_hash: Some(program.into()),
+            ..Default::default()
+        };
+        first.record_blocker(key("many-small"), 100, true);
+        first.record_blocker(key("many-small"), 100, true);
+        first.record_blocker(key("large"), 500, true);
+        first.record_blocker(BlockerKey::default(), 200, false);
+        let mut second = Totals {
+            text_area: 100,
+            lifted_area: 0,
+            ..Default::default()
+        };
+        second.record_blocker(key("large"), 100, true);
+        first.add(&second);
+        let j = first.report(2);
+        assert_eq!(
+            j["top_blocking_programs"][0],
+            json!({
+                "program_hash": "large", "blocked_text_draws": 2,
+                "blocked_text_bounds_area_px": 600, "blocked_text_area_share": 0.6,
+            })
+        );
+        assert_eq!(
+            j["top_blocking_programs"][1]["blocked_text_area_share"],
+            0.2
+        );
+        assert_eq!(j["top_blocking_programs"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn census_quad_bounds_preserve_transform_clip_and_screen_read_exclusion() {
+        let mut l = scene();
+        rect(&mut l, [0., 0., 10., 10.], DRAW_MSDF);
+        l.draws[0].program = 1;
+        l.items[0].xform[4] = 50.;
+        l.draws[0].flags |= DRAW_SCISSOR;
+        l.draws[0].scissor = [55, 0, 5, 10];
+        let facts = BoundsFacts {
+            inner: Plain,
+            mode: VertexBounds::Quad,
+        };
+        assert_eq!(
+            cover::draw_bounds(&l, 0, &facts),
+            PxRect::xywh([55, 0, 5, 10])
+        );
+        // Unknown programs read the screen; quad mode must not erase that exclusion.
+        assert_eq!(
+            lift::lift_with_facts(&l, &facts).blocked[0].rule,
+            lift::Rule::ReadsScreen
+        );
     }
     #[test]
     fn census_counts_kind_area_lift_and_restricted_fill() {
@@ -793,5 +949,17 @@ mod identity_tests {
         assert_eq!(j["top_blockers"][0]["item_id"], id);
         assert_eq!(j["top_blockers"][0]["rule"], "LaterDraw");
         assert_eq!(j["top_blockers"][0]["count"], 1);
+        assert_eq!(
+            j["top_blocking_programs"][0],
+            json!({
+                "program_hash": null, "blocked_text_draws": 1,
+                "blocked_text_bounds_area_px": 100, "blocked_text_area_share": 1.0,
+            })
+        );
+        c.observe(&a, v.state(), &meta);
+        assert_eq!(
+            c.summary()["top_blocking_programs"][0]["blocked_text_bounds_area_px"],
+            200
+        );
     }
 }
