@@ -36,7 +36,6 @@
 // reference-native{,-repeat,-armed}/, receiver-native{,-patch}/, reference-half{,-repeat}/.
 
 import { join } from "node:path";
-
 import {
   decodePngRgba,
   fileExists,
@@ -84,6 +83,7 @@ import {
 } from "./gate6a-checks";
 import { loadWire5, type Wire5 } from "./gate55-wire";
 import { type Gate5Raster, rasterizeItems } from "./geometry-raster";
+import { phaseHeartbeat } from "./phase-heartbeat";
 
 // ---------------------------------------------------------------------------------------------
 // expected.json (render-stream-gate6-hd-expected/1)
@@ -1397,10 +1397,26 @@ export async function runGate6h(
     legDir: "capture-native",
     expectedClass: wantedClass(e.unsupported),
   });
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat(
+      "judge/wire-decode",
+      "start",
+      join(D, "capture-native", RECORDING_NAME),
+    );
   const wireFull = await loadWire5(join(D, "capture-native", RECORDING_NAME));
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/wire-decode", "end", wireFull.path);
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat(
+      "judge/wire-decode",
+      "start",
+      join(D, "capture-native", PATCH_RECORDING_NAME),
+    );
   const wirePatch = await loadWire5(
     join(D, "capture-native", PATCH_RECORDING_NAME),
   );
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/wire-decode", "end", wirePatch.path);
   {
     const pairs = unsupportedPairs(cap.full);
     const problems = evaluateUnsupportedClass(cap, pairs, e.unsupported);
@@ -1632,6 +1648,12 @@ export async function runGate6h(
   for (const shot of e.shots) {
     const content = undecidedContentHd(e, shot);
     for (const pres of PRESENTATIONS) {
+      if (process.env.RS_PHASE_LOG)
+        phaseHeartbeat(
+          "judge/shot-compare",
+          "start",
+          `${D} ${shot.id} ${pres}`,
+        );
       const p = e.presentations[pres];
       const raster = rasterOfShotHd(e, shot, pres);
       const ri = regionIndexHd(shot.regions, p.size[0], p.size[1], p.scale);
@@ -1728,6 +1750,8 @@ export async function runGate6h(
         }
         prev[pres] = { regions: shot.regions, raster, content, ref };
       }
+      if (process.env.RS_PHASE_LOG)
+        phaseHeartbeat("judge/shot-compare", "end", `${D} ${shot.id} ${pres}`);
     }
   }
 

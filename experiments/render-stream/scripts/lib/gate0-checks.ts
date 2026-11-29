@@ -29,7 +29,6 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-
 import { compareRgbaBuffers } from "../../../../packages/test-harness/src/image-diff";
 import {
   checkHeadlessNoGpu,
@@ -44,6 +43,7 @@ import {
   synthesizeExpected,
   synthesizePreexistingReference,
 } from "./gate0-expected";
+import { phaseHeartbeat } from "./phase-heartbeat";
 import {
   applyTransaction,
   createRecordingValidator,
@@ -773,7 +773,11 @@ function summarizeRecordingOnce(
   path: string,
   data: Uint8Array | undefined,
 ): RecordingSummary {
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/recording-decode", "start", path);
   if (!data) {
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/recording-decode", "end", path);
     return {
       path,
       present: false,
@@ -871,6 +875,8 @@ function summarizeRecordingOnce(
   }
   validateBefore(split.records.length);
   summary.errors = errors ?? validator?.finish() ?? [];
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/recording-decode", "end", path);
   return summary;
 }
 

@@ -4,6 +4,7 @@ import {
   spawnSync,
 } from "node:child_process";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getSystemErrorName } from "node:util";
 import { phaseHeartbeat } from "./phase-heartbeat";
@@ -47,10 +48,49 @@ export function judgeSpawnSync(
   out: string | undefined,
   timeoutMs: number,
 ) {
-  const temporary = mkdtempSync(join(tmpdir(), "judge-child-"));
   let result: SpawnSyncReturns<string>;
   let timedOut = false;
+  let retainTemporary = false;
+  let diagnostics: {
+    hang_forest?: string;
+    reports?: string[];
+    diagnostics_error?: string;
+    diagnostics_directory?: string;
+  } = {};
+  const temporary = mkdtempSync(join(tmpdir(), "judge-child-"));
   try {
+    const env = options.env ?? process.env;
+    // Each component is a label, never a path (views may be absolute evidence directories).
+    const label = [child.group, basename(child.view), child.checker]
+      .map((part) => part.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80))
+      .join("-");
+    let reportDirectory = temporary;
+    try {
+      const preferred = resolve(
+        env.RS_JUDGE_OUT ?? temporary,
+        "judge-reports",
+        label,
+      );
+      mkdirSync(preferred, { recursive: true });
+      reportDirectory = preferred;
+    } catch {
+      // Report setup must not prevent a checker from running. The private directory
+      // already exists and remains available if saving timeout evidence also fails.
+    }
+    const nodeOptions = [
+      env.NODE_OPTIONS,
+      "--report-on-signal",
+      "--report-signal=SIGUSR2",
+      "--report-exclude-env",
+      "--inspect-port=0",
+      `--report-directory=${JSON.stringify(reportDirectory)}`,
+      "--report-filename=report.json",
+      // Node rejects an empty CLI filename. Reset it at startup to select its automatic
+      // timestamp/PID/sequence names, including in pnpm/tsx descendants sharing NODE_OPTIONS.
+      `--import=data:text/javascript,${encodeURIComponent('process.report.filename = "";')}`,
+    ]
+      .filter(Boolean)
+      .join(" ");
     const statusPath = join(temporary, "status.json");
     result = spawnSync(
       "python3",
@@ -63,7 +103,9 @@ export function judgeSpawnSync(
       ],
       {
         ...options,
-        timeout: timeoutMs + 1000,
+        env: { ...env, NODE_OPTIONS: nodeOptions },
+        // Allow the bounded report wait, then the existing cleanup grace period.
+        timeout: timeoutMs + 6000,
         // The supervisor handles TERM by SIGKILLing and reaping its entire subtree.
         killSignal: "SIGTERM",
       },
@@ -72,8 +114,50 @@ export function judgeSpawnSync(
       const status = JSON.parse(readFileSync(statusPath, "utf8")) as {
         timed_out: boolean;
         launch_error?: { errno: number };
+        hang_forest?: string;
+        reports?: string[];
       };
       timedOut = status.timed_out === true;
+      if (timedOut && status.hang_forest) {
+        try {
+          const target = process.env.RS_JUDGE_OUT ?? out;
+          const evidence = target
+            ? join(resolve(target), "judge-reports", label, basename(temporary))
+            : temporary;
+          mkdirSync(evidence, { recursive: true });
+          const forest = join(evidence, "hang-forest.txt");
+          if (evidence !== temporary)
+            copyFileSync(resolve(temporary, status.hang_forest), forest);
+          const reports = (status.reports ?? []).map((path) => {
+            const source = resolve(temporary, path);
+            const destination = join(evidence, basename(source));
+            if (source !== destination) copyFileSync(source, destination);
+            return relative(evidence, destination);
+          });
+          const saved = { ...status, hang_forest: "hang-forest.txt", reports };
+          writeFileSync(
+            join(evidence, "status.json"),
+            `${JSON.stringify(saved)}\n`,
+          );
+          diagnostics = {
+            hang_forest: relative(target ?? temporary, forest),
+            reports: reports.map((path) =>
+              relative(target ?? temporary, join(evidence, path)),
+            ),
+          };
+        } catch (error) {
+          // Evidence storage can fail independently of the deadline verdict. Keep the only
+          // remaining copy and name it in the index so local recovery remains possible.
+          retainTemporary = true;
+          diagnostics = {
+            diagnostics_error: String(error),
+            diagnostics_directory: temporary,
+          };
+          console.error(
+            `judge diagnostics could not be saved: ${error}; retained ${temporary}`,
+          );
+        }
+      }
       if (status.launch_error) {
         const { errno } = status.launch_error;
         const code = getSystemErrorName(errno);
@@ -103,7 +187,8 @@ export function judgeSpawnSync(
         );
     }
   } finally {
-    rmSync(temporary, { recursive: true, force: true });
+    if (!retainTemporary && (!timedOut || process.env.RS_JUDGE_OUT || out))
+      rmSync(temporary, { recursive: true, force: true });
   }
   if (
     timedOut ||
@@ -118,11 +203,15 @@ export function judgeSpawnSync(
       console.error(error.message);
       throw error;
     }
-    mkdirSync(target, { recursive: true });
-    writeFileSync(
-      join(target, "judge-timeout.json"),
-      `${JSON.stringify({ status: error.status, ...child, timeout_ms: timeoutMs })}\n`,
-    );
+    try {
+      mkdirSync(target, { recursive: true });
+      writeFileSync(
+        join(target, "judge-timeout.json"),
+        `${JSON.stringify({ status: error.status, ...child, timeout_ms: timeoutMs, ...diagnostics })}\n`,
+      );
+    } catch (saveError) {
+      console.error(`judge timeout index could not be saved: ${saveError}`);
+    }
     console.error(error.message);
     throw error;
   }

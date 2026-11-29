@@ -5,12 +5,11 @@ export function phaseHeartbeat(
   event: string,
   name: string,
 ): void {
+  if (!process.env.RS_PHASE_LOG) return;
   const line = `render-stream phase ${new Date().toISOString()} ${phase} ${event} ${name}\n`;
-  if (process.env.RS_PHASE_LOG) {
-    try {
-      appendFileSync(process.env.RS_PHASE_LOG, line);
-    } catch (error) {
-      console.error(`heartbeat: ${error}`);
-    }
+  try {
+    appendFileSync(process.env.RS_PHASE_LOG, line);
+  } catch (error) {
+    console.error(`heartbeat: ${error}`);
   }
 }

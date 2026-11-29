@@ -25,7 +25,6 @@
 // scene/sabotage-receiver-ignore-canvas-stacking/, snap/{project,import,capture}/.
 
 import { join } from "node:path";
-
 import { readJson } from "./gate-minus1-checks";
 import {
   type AppliedJson,
@@ -72,6 +71,7 @@ import {
   shotFiles,
 } from "./gate6h-checks";
 import { loadWire5, txAt, type Wire5 } from "./gate55-wire";
+import { phaseHeartbeat } from "./phase-heartbeat";
 
 export const G6B_DIRS = {
   hd: "hd",
@@ -1079,7 +1079,11 @@ export async function runGate6b(
         problems.push(`${label} resources.jsonl: ${log.problem}`);
       const state = canvasLogState(log.lines);
       for (const sink of [RECORDING_NAME, PATCH_RECORDING_NAME]) {
+        if (process.env.RS_PHASE_LOG)
+          phaseHeartbeat("judge/wire-decode", "start", join(dir, sink));
         const wire = await loadWire5(join(dir, sink));
+        if (process.env.RS_PHASE_LOG)
+          phaseHeartbeat("judge/wire-decode", "end", wire.path);
         if (wire.error) problems.push(`${label} ${sink}: ${wire.error}`);
         const r = evaluateCanvasCommands(wire, state, quit, `${label} ${sink}`);
         problems.push(...r.problems);
@@ -1107,7 +1111,11 @@ export async function runGate6b(
     const problems: string[] = [];
     let compared = 0;
     for (const sink of [RECORDING_NAME, PATCH_RECORDING_NAME]) {
+      if (process.env.RS_PHASE_LOG)
+        phaseHeartbeat("judge/wire-decode", "start", join(S, "capture", sink));
       const w = await loadWire5(join(S, "capture", sink));
+      if (process.env.RS_PHASE_LOG)
+        phaseHeartbeat("judge/wire-decode", "end", w.path);
       const a = evaluateStackingParity(
         scene.steps,
         hudsOfScene(oScene),
@@ -1116,7 +1124,15 @@ export async function runGate6b(
       );
       problems.push(...a.problems);
       compared += a.compared;
+      if (process.env.RS_PHASE_LOG)
+        phaseHeartbeat(
+          "judge/wire-decode",
+          "start",
+          join(H, "capture-half", sink),
+        );
       const wh = await loadWire5(join(H, "capture-half", sink));
+      if (process.env.RS_PHASE_LOG)
+        phaseHeartbeat("judge/wire-decode", "end", wh.path);
       const b = evaluateStackingParity(
         hd.steps,
         hudsOfHd(oHalf),
@@ -1138,10 +1154,26 @@ export async function runGate6b(
   }
 
   // atlas-parity-half
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat(
+      "judge/wire-decode",
+      "start",
+      join(H, "capture-half", RECORDING_NAME),
+    );
   const wireHalf = await loadWire5(join(H, "capture-half", RECORDING_NAME));
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/wire-decode", "end", wireHalf.path);
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat(
+      "judge/wire-decode",
+      "start",
+      join(H, "capture-half", PATCH_RECORDING_NAME),
+    );
   const wireHalfPatch = await loadWire5(
     join(H, "capture-half", PATCH_RECORDING_NAME),
   );
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/wire-decode", "end", wireHalfPatch.path);
   {
     const oHalf = await loadHdOracle(
       join(H, "reference-half"),
@@ -1189,9 +1221,17 @@ export async function runGate6b(
       ...hd.created_later.map((c) => c.name),
     ];
     const namesHalf = nameIds6(wireHalf.transactions, order);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat(
+        "judge/wire-decode",
+        "start",
+        join(H, "capture-native", RECORDING_NAME),
+      );
     const wireNative = await loadWire5(
       join(H, "capture-native", RECORDING_NAME),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/wire-decode", "end", wireNative.path);
     const namesNative = nameIds6(wireNative.transactions, order);
     const a = evaluateStyleboxAaScale(
       hd,
@@ -1253,6 +1293,8 @@ export async function runGate6b(
   }
   const none = new Set<string>();
   for (const shot of hd.shots) {
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", `${H} half ${shot.id}`);
     const ref = await loadFrame(join(refDir, "shots", `${shot.id}.png`));
     const ri = regionIndexHd(
       shot.regions as Record<string, Box>,
@@ -1272,6 +1314,8 @@ export async function runGate6b(
           : null;
       diffs.get(l.leg)?.push({ shot: shot.id, diff });
     }
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", `${H} half ${shot.id}`);
   }
 
   // Honest half receivers.
@@ -1520,7 +1564,11 @@ export async function runGate6b(
     const seqs = shotSeqs(scene.shots, recording.transactions);
     const ref = await loadReferenceShots6(join(S, "reference"), scene.shots);
     const shots = await loadReceiverShots6(dir, scene.shots, seqs);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", dir);
     const d = compareShots6(scene.shots, ref, shots, none);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", dir);
     const applied = await readJson<AppliedJson>(join(dir, "applied.json"));
     const requested = await requestedSeqs(dir);
     const cps: Checkpoint[] = d.map((x) => ({

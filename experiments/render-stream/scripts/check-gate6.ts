@@ -47,6 +47,7 @@ import {
 import { type G6pLegEntry, runGate6p } from "./lib/gate6p-checks";
 import { type G6sLegEntry, runGate6s } from "./lib/gate6s-checks";
 import { runGate6z, verifyManifestEvidence } from "./lib/gate6z-checks";
+import { phaseHeartbeat } from "./lib/phase-heartbeat";
 import { buildManifest } from "./make-features";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -166,6 +167,7 @@ export async function buildGate6Report(out: string): Promise<Gate6Report> {
   };
 
   if (run.includes("g6a")) {
+    phaseHeartbeat("judge/g6a", "start", out);
     const expected = JSON.parse(
       await readFile(
         join(EXPERIMENT_DIR, "fixtures", "gate6-scene", "expected.json"),
@@ -180,8 +182,10 @@ export async function buildGate6Report(out: string): Promise<Gate6Report> {
     Object.assign(report.freshness, r.freshness);
     Object.assign(report.mismatch_tables, r.mismatch_tables);
     Object.assign(report.census, r.census);
+    phaseHeartbeat("judge/g6a", "end", out);
   }
   if (run.includes("g6h")) {
+    phaseHeartbeat("judge/g6h", "start", out);
     const expected = JSON.parse(
       await readFile(
         join(EXPERIMENT_DIR, "fixtures", "gate6-hd", "expected.json"),
@@ -196,6 +200,7 @@ export async function buildGate6Report(out: string): Promise<Gate6Report> {
     Object.assign(report.freshness, r.freshness);
     Object.assign(report.mismatch_tables, r.mismatch_tables);
     Object.assign(report.census, r.census);
+    phaseHeartbeat("judge/g6h", "end", out);
   }
   if (run.includes("g6l")) {
     const expected = JSON.parse(
@@ -212,6 +217,7 @@ export async function buildGate6Report(out: string): Promise<Gate6Report> {
     Object.assign(report.live, r.timing);
   }
   if (run.includes("g6b")) {
+    phaseHeartbeat("judge/g6b", "start", out);
     const scene = JSON.parse(
       await readFile(
         join(EXPERIMENT_DIR, "fixtures", "gate6-scene", "expected.json"),
@@ -230,6 +236,7 @@ export async function buildGate6Report(out: string): Promise<Gate6Report> {
     Object.assign(report.mismatch_tables, r.mismatch_tables);
     Object.assign(report.census, r.census);
     Object.assign(report.hazard, r.hazard);
+    phaseHeartbeat("judge/g6b", "end", out);
   }
   if (run.includes("g6s")) {
     const expected = JSON.parse(

@@ -37,7 +37,6 @@
 //   animate/{capture,reference,receiver}/, refused/{capture,reference,receiver}/
 
 import { join } from "node:path";
-
 import {
   decodePngRgba,
   fileExists,
@@ -82,6 +81,7 @@ import {
 } from "./gate6-expected";
 import { loadWire5, txAt, type Wire5, type Wire5Tx } from "./gate55-wire";
 import type { Gate5Raster } from "./geometry-raster";
+import { phaseHeartbeat } from "./phase-heartbeat";
 
 export type Gate6Check = Gate5Check;
 
@@ -1783,8 +1783,24 @@ export async function runGate6a(
     );
   }
 
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat(
+      "judge/wire-decode",
+      "start",
+      join(S, "capture", RECORDING_NAME),
+    );
   const full5 = await loadWire5(join(S, "capture", RECORDING_NAME));
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/wire-decode", "end", full5.path);
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat(
+      "judge/wire-decode",
+      "start",
+      join(S, "capture", PATCH_RECORDING_NAME),
+    );
   const patch5 = await loadWire5(join(S, "capture", PATCH_RECORDING_NAME));
+  if (process.env.RS_PHASE_LOG)
+    phaseHeartbeat("judge/wire-decode", "end", patch5.path);
   const names = nameIds6(full5.transactions, [
     ...e.creation_order,
     ...e.created_later.map((c) => c.name),
@@ -1824,6 +1840,8 @@ export async function runGate6a(
   const refRefused = await loadReferenceShots6(join(R, "reference"), r.shots);
   const refAnimate = await loadReferenceShots6(join(A, "reference"), e.shots);
   {
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", join(S, "reference"));
     const a = evaluateExpectedImage6(
       e,
       "reference-scene",
@@ -1832,6 +1850,10 @@ export async function runGate6a(
       rasters,
       join(S, "reference", "shots"),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", join(S, "reference"));
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", join(R, "reference"));
     const b = evaluateExpectedImage6(
       r,
       "reference-refused",
@@ -1840,6 +1862,8 @@ export async function runGate6a(
       refusedRasters,
       join(R, "reference", "shots"),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", join(R, "reference"));
     checkpoints.push(...a.checkpoints, ...b.checkpoints);
     const compared = [...a.checkpoints, ...b.checkpoints].reduce(
       (n, c) => n + (c.compared ?? 0),
@@ -1858,7 +1882,11 @@ export async function runGate6a(
         [join(S, "reference", "shots"), join(R, "reference", "shots")],
       ),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", `${S}/reference presence`);
     const p = evaluatePresence6("reference-scene", e.shots, ref, rasters);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", `${S}/reference presence`);
     checks.push(
       check(
         "presence-reference",
@@ -1868,7 +1896,11 @@ export async function runGate6a(
         [join(S, "reference", "shots")],
       ),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", `${S}/reference freshness`);
     const f = evaluateFreshness6(e, "reference-scene", e.shots, ref);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", `${S}/reference freshness`);
     freshness["reference-scene"] = f.table;
     const sw = evaluateScrollWire(e, full5, names.ids);
     const fw = evaluateFreshWithoutRedraw6(e, full5, names.ids);
@@ -1883,10 +1915,14 @@ export async function runGate6a(
         [join(S, "reference", "shots"), full5.path],
       ),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", `${S}/reference-repeat`);
     const rep = compareLegsBudget6(e.shots, ref, repeat, rasters, [
       "reference-scene",
       "reference-scene-repeat",
     ]);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", `${S}/reference-repeat`);
     budgets["reference-repeat"] = rep.budgets;
     checks.push(
       check(
@@ -1897,10 +1933,14 @@ export async function runGate6a(
         [join(S, "reference-repeat", "shots")],
       ),
     );
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", `${S}/reference-armed`);
     const arm = compareLegsBudget6(e.shots, ref, armed, rasters, [
       "reference-scene",
       "reference-scene-armed",
     ]);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", `${S}/reference-armed`);
     checks.push(
       check(
         "armed-transparent",
@@ -1982,7 +2022,15 @@ export async function runGate6a(
       hidden.filter((f) => f <= e.capture_quit_frame),
     );
     census["capture-scene"] = c.detail;
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat(
+        "judge/wire-decode",
+        "start",
+        join(A, "capture", RECORDING_NAME),
+      );
     const animate5 = await loadWire5(join(A, "capture", RECORDING_NAME));
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/wire-decode", "end", animate5.path);
     const animateNames = nameIds6(animate5.transactions, [
       ...e.creation_order,
       ...e.created_later.map((x) => x.name),
@@ -2033,7 +2081,11 @@ export async function runGate6a(
     const seqs = shotSeqs(view.shots, recording?.transactions ?? []);
     const shots = await loadReceiverShots6(dir, view.shots, seqs);
     const exclude = excludedRegions(leg.variant);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "start", dir);
     const diffs = compareShots6(view.shots, reference, shots, exclude);
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/shot-compare", "end", dir);
     const applied = await readJson<AppliedJson>(join(dir, "applied.json"));
     const requested = await requestedSeqs6(dir);
     const cps: Checkpoint[] = diffs.map((d) => ({

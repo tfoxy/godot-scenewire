@@ -57,6 +57,7 @@ import {
   shotFiles,
 } from "./gate6h-checks";
 import { JUDGE_CHILD_TIMEOUT_MS, judgeSpawnSync } from "./gate7-judge-child";
+import { phaseHeartbeat } from "./phase-heartbeat";
 import { stretchVisibleSize } from "./render-stream-2";
 import { pm1Level, widePm1Problems } from "./wide-tolerance";
 
@@ -183,6 +184,7 @@ function cmpRec(
   allow: string[],
 ): { identical: boolean; detail: string } {
   const script = resolve(HERE, "..", "cmp-rec.ts");
+  phaseHeartbeat("judge/cmpRec", "start", `${a} ${b}`);
   const r = judgeSpawnSync(
     "pnpm",
     [
@@ -201,6 +203,7 @@ function cmpRec(
     process.env.RS_JUDGE_OUT ?? resolve(a, ".."),
     JUDGE_CHILD_TIMEOUT_MS,
   );
+  phaseHeartbeat("judge/cmpRec", "end", `${a} ${b} exit=${r.status}`);
   const text = (r.stdout ?? "").trim();
   let detail = text.slice(0, 400);
   try {
@@ -303,6 +306,11 @@ export async function runGate6bWide(
     let bandPx = 0;
     let otherPx = 0;
     for (const p of WIDE_SIZES.filter((s) => s[1] === LOGICAL[1])) {
+      phaseHeartbeat(
+        "judge/shot-compare",
+        "start",
+        join(X, `reference-${sizeName(p)}`),
+      );
       const dir = join(X, `reference-${sizeName(p)}`);
       const oracleText = existsSync(join(dir, "oracle.jsonl"))
         ? readFileSync(join(dir, "oracle.jsonl"), "utf8")
@@ -377,6 +385,11 @@ export async function runGate6bWide(
               );
           }
       }
+      phaseHeartbeat(
+        "judge/shot-compare",
+        "end",
+        join(X, `reference-${sizeName(p)}`),
+      );
       // Every shot compared (a partial size fails), and the +-1 pixels bounded as a fraction.
       problems.push(
         ...widePm1Problems(sizeName(p), {
@@ -436,6 +449,7 @@ export async function runGate6bWide(
     refDir: string,
     seqs: Map<string, number>,
   ) => {
+    phaseHeartbeat("judge/shot-compare", "start", `${dir} ${refDir}`);
     const outDiffs: { shot: string; diff: Diff | null }[] = [];
     for (const shot of hd.shots) {
       const seq = seqs.get(shot.id);
@@ -452,6 +466,7 @@ export async function runGate6bWide(
             : null,
       });
     }
+    phaseHeartbeat("judge/shot-compare", "end", `${dir} ${refDir}`);
     return outDiffs;
   };
 

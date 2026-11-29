@@ -387,6 +387,13 @@ jobs:
               echo "gate7 timing ($LABEL/${o##*/}/$r):"
               cat "$f"
             done < <(find -P "$o/$ID/run" -type f \( -name judge-timing.jsonl -o -name runner-timing.jsonl \) -print0)
+            # Keep timeout diagnostics regardless of the run rc, including every nested report.
+            while IFS= read -r -d '' f; do
+              r="${f#"$o/$ID/run/"}"
+              dest="$art/judge-reports/${o##*/}/$r"
+              mkdir -p "$(dirname "$dest")"
+              cp "$f" "$dest"
+            done < <(find -P "$o/$ID/run" -type f \( -path '*/judge-reports/*' -o -name hang-forest.txt \) -print0)
           done
           # the check ids of the run's own verdict (lib/check-census.py): the merge's checks.json
           # shows a leg-sharded run judged the same checks as the whole run
@@ -446,6 +453,13 @@ jobs:
             k="${o##*/v}"
             ev="$art/evidence/$LABEL${k:+-r$k}"
             mkdir -p "$ev/run"
+            # Deadline diagnostics are retained without size/count caps in failing-evidence.
+            while IFS= read -r -d '' f; do
+              r="${f#"$run/run/"}"
+              dest="$ev/run/$r"
+              mkdir -p "$(dirname "$dest")"
+              cp "$f" "$dest"
+            done < <(find -P "$run/run" -type f \( -path '*/judge-reports/*' -o -name hang-forest.txt -o -name judge-timeout.json \) -print0)
             for f in command.txt run.log tier-verdict.json; do [ -f "$run/$f" ] && cp "$run/$f" "$ev/"; done
             [ -f "$run/run/result.json" ] && cp "$run/run/result.json" "$ev/run/"
             [ -f "$run/run/bench-instr.json" ] && cp "$run/run/bench-instr.json" "$ev/run/"
