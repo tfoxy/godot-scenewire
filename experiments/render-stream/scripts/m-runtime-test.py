@@ -206,6 +206,7 @@ FAIL linger flood deadline returns/closes within bound
                     (native / 'bin').mkdir(parents=True)
                     (native / 'bin/abi_convention_probe').touch()
                     (native / 'librender_stream_capture.dylib').write_bytes(b'capture')
+                    (native / 'libgrc_fmod.dylib').write_bytes(b'fmod')
                     (native / 'rs-net-build.json').write_text(json.dumps({'tests': {
                         'target': 'aarch64-apple-darwin' if arch == 'arm64' else 'x86_64-apple-darwin', 'ran': True}}))
                     (native / 'rs-net-check.json').write_text('{}')

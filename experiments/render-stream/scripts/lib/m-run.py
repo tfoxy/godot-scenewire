@@ -161,6 +161,10 @@ def main():
             if not dylib.is_file():
                 raise ValueError("universal capture dylib is missing")
             binaries.append(dylib)
+            fmod = bundle / "libgrc_fmod.dylib"
+            if not fmod.is_file():
+                raise ValueError("universal FMOD host module is missing")
+            binaries.append(fmod)
             for arch in ("arm64", "x86_64"):
                 shutil.copyfile(build / arch / "CTestTestfile.cmake", out / f"ctest-{arch}.cmake")
             shutil.copyfile(bundle / "ctest.xml", out / "ctest.xml")

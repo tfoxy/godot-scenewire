@@ -207,14 +207,14 @@
       "reach": ["pure", "pnpm-test"]
     },
     {
-      "why": "Optional host FMOD module: its standalone CMake/ctest suite covers takes, host links, live lanes and error latches; check-fmod-licence.sh is separate acceptance. No existing capture or receiver leg loads it",
+      "why": "Optional host FMOD module: Windows and macOS capture bundles build and smoke-load it without an SDK or runtime. The standalone CMake/ctest suite and check-fmod-licence.sh remain separate acceptance",
       "paths": [
         "experiments/render-stream/fmod/**",
         "experiments/render-stream/scripts/*fmod*",
         "experiments/render-stream/scripts/test/*fmod*",
         "NOTICE*"
       ],
-      "reach": ["none"],
+      "reach": ["windows", "macos"],
       "exclusive": true
     },
     {

@@ -152,6 +152,7 @@ class Runner(unittest.TestCase):
                     (bundle / "bin").mkdir(parents=True)
                     (bundle / "bin/abi_convention_probe").touch()
                     (bundle / "librender_stream_capture.dylib").touch()
+                    (bundle / "libgrc_fmod.dylib").touch()
                     names = ("abi",) + tuple(runner.POSIX_CTESTS)
                     (bundle / "ctest.xml").write_text(
                         f'<testsuite tests="{len(names)}">'
@@ -211,6 +212,8 @@ class Runner(unittest.TestCase):
                         self.assertTrue((out / "rs-net-build.json").exists())
                         self.assertTrue((out / "rs-net-check.json").exists())
                         self.assertIn(str(bundle / "librender_stream_net.dylib"), dict(calls)["m-imports"])
+                        self.assertIn(str(bundle / "libgrc_fmod.dylib"), dict(calls)["m-imports"])
+                        self.assertIn(str(bundle / "libgrc_fmod.dylib"), dict(calls)["m-sign"])
                         self.assertIn("rs-net: 3 passed", summary.read_text())
 
 

@@ -67,6 +67,9 @@ done
 # Allocator report checks use synthetic evidence and need no native capture build.
 NAMES+=("self-test-capture-memory-report")
 CMDS+=("python3 '$SCRIPT_DIR/lib/test-capture-memory-report.py'")
+# FMOD edits must keep both native bundle build/load checks in the plan.
+NAMES+=("self-test-fmod-bundle")
+CMDS+=("python3 '$SCRIPT_DIR/test/test-fmod-bundle.py'")
 # The CanvasTexture probe checker's control branches, judged on synthetic evidence.
 NAMES+=("self-test-canvas-textures-checker")
 CMDS+=("python3 '$SCRIPT_DIR/test/self-test-canvas-textures-checker.py'")

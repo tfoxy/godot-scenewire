@@ -609,7 +609,7 @@ jobs:
           name: mruntime
           path: ${{ runner.temp }}/mruntime
 
-      - name: Native macOS capture and net builds, tests and binary checks
+      - name: Native macOS capture, net and FMOD builds, tests and binary checks
         env:
           MACOS_ARCH: ${{ matrix.arch }}
         run: |

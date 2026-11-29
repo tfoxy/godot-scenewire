@@ -75,6 +75,7 @@ PYCTEST
 	lipo "$B/bundle/librender_stream_capture.dylib" -verify_arch arm64 x86_64
 	codesign -s - --force "$B/bundle/librender_stream_capture.dylib"
 	codesign --verify --strict "$B/bundle/librender_stream_capture.dylib"
+	bash "$HERE/build-fmod-bundle.sh" --target macos --out "$B/bundle"
 	cp "$B/$native_arch/render_stream_capture.gdextension" "$B/bundle/"
 	{
 		xcodebuild -version
@@ -109,6 +110,7 @@ if [ "$TARGET" = windows ]; then
 		-DGRC_LLVM_MINGW_ROOT="$LLVM_MINGW_ROOT" \
 		-DCMAKE_BUILD_TYPE="$BUILD_TYPE"
 	"${CMAKE}" --build "$B" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+	bash "$HERE/build-fmod-bundle.sh" --target windows --out "$B/bin"
 	rm -rf "$B/bundle"
 	python3 -I - "$B" "$HERE/.." "$LLVM_MINGW_ROOT/bin/llvm-strip" <<'PYBUNDLE'
 import hashlib, json, shutil, subprocess, sys
@@ -181,9 +183,10 @@ manifest["tests"].append({"name": "wlive-probe", "exe": "wlive/fetch-cft-windows
                           "interpreter": "python", "args": ["--probe", "wlive/wlive-probe.html"], "env": {}})
 manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 size = sum(p.stat().st_size for p in bundle.rglob("*") if p.is_file())
-# headroom for statically linked capture tests (about 3 MB each); the uploaded artifact compresses to about a third
-if size > 320_000_000:
-    raise ValueError(f"bundle exceeds 320 MB: {size} bytes")
+# headroom for statically linked capture tests (about 3 MB each) and the optional FMOD host module
+# and its smoke loader (~1.5 MB stripped); the uploaded artifact compresses to about a third
+if size > 330_000_000:
+    raise ValueError(f"bundle exceeds 330 MB: {size} bytes")
 print(f"wlive-probe bundle: total bundle bytes={size}")
 PYPROBE
 	python3 -I - "$B" "$HERE/w-imports.py" "$LLVM_MINGW_ROOT/bin/llvm-objdump" <<'PYIMPORTS'
