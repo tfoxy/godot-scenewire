@@ -24,7 +24,12 @@ async function entries(dir: string) {
 }
 async function lift(source: string, target: string) {
   await mkdir(target, { recursive: true });
-  for (const name of ["result.json", "frame-budget.json"]) {
+  const budgets = (await entries(source))
+    .filter(
+      (entry) => entry.isFile() && /^frame-budget\..+\.json$/.test(entry.name),
+    )
+    .map((entry) => entry.name);
+  for (const name of ["result.json", "frame-budget.json", ...budgets]) {
     await copyFile(join(source, name), join(target, name)).catch(
       (error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;

@@ -44,6 +44,7 @@ describe("replay seq window", () => {
 it.each(
   [
     { repeats: 1, windowed: true, policy: "quantised:20" },
+    { repeats: 1, windowed: true, traceReady: true },
     { repeats: 2, windowed: true, ff: true },
     { repeats: 1, windowed: true, ff: true, pendingFence: true },
     { repeats: 1, windowed: true, ff: true, oldBuild: "set_no_execute" },
@@ -112,6 +113,7 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    traceReady: false,
     oldBuild: "",
     resyncFailure: false,
     pendingFence: false,
@@ -131,6 +133,7 @@ it.each(
   })),
 )("replays with repeats=$repeats, window=$windowed, resource=$resource, toOnly=$toOnly", async ({
   repeats,
+  traceReady,
   ff,
   oldBuild,
   resyncFailure,
@@ -367,6 +370,9 @@ it.each(
             .join(",")
         : String(windowed ? from : 1),
     );
+    if (traceReady) {
+      params.set("trace-ready", "1");
+    }
     if (ff) params.set("ff", "1");
     if (ablate) params.set("ablate", "drop:noop");
     if (policy !== null) params.set("policy", policy);
@@ -401,6 +407,17 @@ it.each(
       );
       expect(uploaded).toBeUndefined();
       return;
+    }
+    if (traceReady) {
+      await vi.waitFor(() => {
+        expect(window.__bench).toEqual({
+          state: "running",
+          detail: "waiting for trace",
+        });
+      });
+      expect(frames).toBe(0);
+      expect(mark).not.toHaveBeenCalled();
+      window.__benchTraceReady = true;
     }
     await run;
     if (resyncFailure) {
@@ -590,6 +607,9 @@ it.each(
       }
       return;
     }
+    expect(mark.mock.calls.map(([name]) => name)).toEqual(
+      traceReady ? ["rs-bench:w:0:0:start", "rs-bench:w:0:0:end"] : [],
+    );
     expect(Object.keys(uploaded ?? {})).toEqual([
       "schema",
       "arm",

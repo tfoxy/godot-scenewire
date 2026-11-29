@@ -8,7 +8,7 @@
 //   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1][&ablate=drop:shader:<hash>][&gpu-timer=1]
 // Opt-in: &windows=600-780,781-960 and &arms=<JSON [{name,policy?,ablate?}]>.
 // &ff=1 skips executor work in unmeasured spans, restoring and draining before window entry.
-// Multi-window tracing uses trace-ready=1 to wait for the host before replay.
+// Tracing uses trace-ready=1 to wait for the host and mark measured windows.
 // `gsw-rs-base` (G7o2) is `gsw-rs` on a second build (gate7-bench.ts --rs-build-base, served at
 // /gsw-rs-base/): the before arm of a before/after comparison. `prof=1` (G7o2) turns the core's
 // phase timers on (`prof_enable`) and adds each sample's `phases` (µs per core phase, `prof_take`);
@@ -332,6 +332,8 @@ export async function runBench(
   const replayWindows = readReplayWindows(benchParams);
   const replayArms = readReplayArms(benchParams.get("arms"));
   const multi = replayWindows !== null || replayArms !== null;
+  const traceReady = benchParams.get("trace-ready") === "1";
+  const marked = multi || traceReady;
   const fastForward = benchParams.get("ff") === "1";
   const singleWindow = readReplayWindow(benchParams);
   const windows = replayWindows ?? [
@@ -439,7 +441,7 @@ export async function runBench(
     return out;
   };
 
-  if (multi && benchParams.get("trace-ready") === "1") {
+  if (traceReady) {
     setState({ state: "running", detail: "waiting for trace" });
     while (!window.__benchTraceReady)
       await new Promise((resolve) => setTimeout(resolve, 10));
@@ -521,7 +523,7 @@ export async function runBench(
       measuredLast = null;
     };
     const finishWindow = async () => {
-      if (multi && !isWarmup && measuredLast !== null) {
+      if (marked && !isWarmup && measuredLast !== null) {
         performance.mark(`rs-bench:w:${r}:${windowIndex}:end`, {
           startTime: measuredLast,
         });
@@ -880,7 +882,7 @@ export async function runBench(
         );
         shots.push({ frame: st.frame, seq: st.seq, path });
       }
-      if (multi) {
+      if (marked) {
         if (measuredFirst === null) {
           measuredFirst = cbStart;
           if (!isWarmup) {

@@ -1,4 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSite, parseArgs, waitTracedBench } from "../gate7-bench";
@@ -91,96 +98,98 @@ describe("CDP trace stream", () => {
 });
 
 // Exercise the gate driver against a fake page/CDP seam; no browser or quiet lock.
-it("starts at a measured seq threshold and stops promptly when the page is done", async () => {
-  const dir = await mkdtemp(join(process.cwd(), ".local/trace-driver-test-"));
+it.each([
+  1, 2,
+])("starts a single-window trace before replay with %i bounded repeat budgets", async (repeats) => {
+  const dir = await mkdtemp(join(process.cwd(), ".local/single-trace-test-"));
   dirs.push(dir);
-  vi.useFakeTimers();
-  const states = [
-    { state: "running", detail: "warmup", seq: 100, warmup: true },
-    { state: "running", detail: "repeat", seq: 9, warmup: false },
-    { state: "running", detail: "repeat", seq: 10, warmup: false },
-    { state: "done", detail: "done", seq: 20, warmup: false },
-  ];
-  let polls = 0;
-  const fixture = await readFile(
-    new URL("../test/fixtures/frame-budget.json", import.meta.url),
-    "utf8",
-  );
-  const stop = vi.fn(async () => {
-    await writeFile(join(dir, "trace.json"), fixture);
-  });
-  const startTrace = vi.fn(async () => {
-    expect(polls).toBe(3);
-    return { stop };
-  });
-  const result = waitTracedBench(
-    {
-      evaluate: async <T>() => states[polls++] as T,
-      close: async () => {},
-      startTrace,
-    },
-    { traceSeconds: 5, traceFromSeq: 10 },
-    dir,
-    "fake",
-  );
-  await vi.advanceTimersByTimeAsync(149);
-  expect(startTrace).toHaveBeenCalledTimes(1);
-  expect(stop).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(2);
-  expect(stop).toHaveBeenCalled();
-  await result;
-  expect(
-    JSON.parse(await readFile(join(dir, "frame-budget.json"), "utf8")).frames,
-  ).toHaveLength(2);
-  expect(await readFile(join(dir, "frame-budget.json"), "utf8")).toBe(
-    `${JSON.stringify(frameBudget(JSON.parse(fixture)), null, 2)}\n`,
-  );
-});
-
-it("stops at the trace bound when the page never finishes", async () => {
-  const dir = await mkdtemp(join(process.cwd(), ".local/trace-bound-test-"));
-  dirs.push(dir);
-  vi.useFakeTimers();
-  const started = Date.now();
-  const stop = vi.fn(async () => {});
-  const result = waitTracedBench(
-    {
-      evaluate: async <T>() =>
-        ({ state: "running", detail: "repeat", seq: 10, warmup: false }) as T,
-      close: async () => {},
-      startTrace: async () => ({ stop }),
-    },
-    { traceSeconds: 5, traceFromSeq: 10 },
-    dir,
-    "unfinished",
-  );
-  const timeout = expect(result).rejects.toThrow("timed out after 1800000 ms");
-  await vi.advanceTimersByTimeAsync(4999);
-  expect(stop).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  expect(stop).toHaveBeenCalledTimes(1);
-  // Keep the page unfinished, without simulating thirty minutes of polling.
-  vi.setSystemTime(started + 30 * 60_000 + 1);
-  await vi.advanceTimersByTimeAsync(50);
-  await timeout;
-});
-
-it("fails explicitly if a measured repeat never reaches the trace threshold", async () => {
-  await expect(
-    waitTracedBench(
-      {
-        evaluate: async <T>() =>
-          ({ state: "done", detail: "done", seq: 9, warmup: false }) as T,
-        close: async () => {},
-        startTrace: async () => {
-          throw new Error("must not start");
-        },
-      },
-      { traceSeconds: 5, traceFromSeq: 10 },
-      "unused",
-      "fake",
+  const fixture = JSON.parse(
+    await readFile(
+      new URL("../test/fixtures/frame-budget.json", import.meta.url),
+      "utf8",
     ),
-  ).rejects.toThrow("trace threshold seq 10 was never reported");
+  );
+  const start = 1100;
+  const end = 11100;
+  fixture.traceEvents.push(
+    ...Array.from({ length: repeats }, (_, repeat) => [
+      {
+        ph: "I",
+        name: `rs-bench:w:${repeat}:0:start`,
+        pid: 1,
+        tid: 11,
+        ts: start + repeat * 10000,
+      },
+      {
+        ph: "I",
+        name: `rs-bench:w:${repeat}:0:end`,
+        pid: 1,
+        tid: 11,
+        ts: end + repeat * 10000,
+      },
+    ]).flat(),
+  );
+  const order: string[] = [];
+  let stopped = false;
+  await waitTracedBench(
+    {
+      startTrace: async () => {
+        order.push("start");
+        return {
+          stop: async () => {
+            if (stopped) return;
+            stopped = true;
+            order.push("stop");
+            await writeFile(join(dir, "trace.json"), JSON.stringify(fixture));
+          },
+        };
+      },
+      evaluate: async <T>(expression: string) => {
+        order.push(expression.includes("TraceReady") ? "release" : "wait");
+        return { state: "done", detail: "done" } as T;
+      },
+      close: async () => {},
+    },
+    dir,
+    "single window",
+  );
+  expect(order).toEqual(["start", "release", "wait", "stop"]);
+  expect(
+    (await readdir(dir)).filter((name) => name.startsWith("frame-budget")),
+  ).toEqual(
+    repeats === 1
+      ? ["frame-budget.json"]
+      : ["frame-budget.0-0.json", "frame-budget.1-0.json"],
+  );
+  for (let repeat = 0; repeat < repeats; repeat++) {
+    const name =
+      repeats === 1 ? "frame-budget.json" : `frame-budget.${repeat}-0.json`;
+    expect(await readFile(join(dir, name), "utf8")).toBe(
+      `${JSON.stringify(frameBudget(fixture, { start: start + repeat * 10000, end: end + repeat * 10000, renderer: "1:11" }), null, 2)}\n`,
+    );
+  }
+});
+
+it.each([
+  "0",
+  "10",
+])("refuses the removed --trace-from-seq option (%s)", (seq) => {
+  expect(() =>
+    parseArgs([
+      "--arm",
+      "gsw-rs",
+      "--inputs",
+      "unused",
+      "--out",
+      "unused",
+      "--trace-seconds",
+      "5",
+      "--trace-from-seq",
+      seq,
+    ]),
+  ).toThrow(
+    "--trace-from-seq removed: traces start before the replay; use --from/--to",
+  );
 });
 
 it("rejects a sequence window starting at zero in the gate driver", () => {
@@ -223,6 +232,30 @@ it("keeps the legacy URL byte-identical and forwards new options", async () => {
   ).toBe(
     "http://localhost/rs.html?mode=bench&arm=gsw-rs&input=inputs%2Ffixture.rs2&store=inputs%2Ffixture-store&name=fixture&nonce=nonce&warmup=1&repeats=3",
   );
+  const windowArgs = [...argv, "--from", "10", "--to", "20"];
+  const untraced = pageUrl(
+    parseArgs(windowArgs),
+    "http://localhost",
+    "nonce",
+    input,
+    "gsw-rs",
+    0,
+    1,
+  );
+  expect(untraced).toBe(
+    "http://localhost/rs.html?mode=bench&arm=gsw-rs&input=inputs%2Ffixture.rs2&store=inputs%2Ffixture-store&name=fixture&nonce=nonce&warmup=0&repeats=1&from=10&to=20",
+  );
+  const traced = parseArgs([...windowArgs, "--trace-seconds", "5"]);
+  expect(
+    new URL(
+      pageUrl(traced, "http://localhost", "nonce", input, "gsw-rs", 0, 1),
+    ).searchParams.get("trace-ready"),
+  ).toBe("1");
+  expect(
+    new URL(
+      pageUrl(traced, "http://localhost", "nonce", input, "gsw-rs", 1, 0),
+    ).searchParams.has("trace-ready"),
+  ).toBe(false);
   const dir = await mkdtemp(join(process.cwd(), ".local/args-test-"));
   dirs.push(dir);
   const arms = '[{"name":"A","policy":"pinned"},{"name":"B"}]';
@@ -301,7 +334,6 @@ it("starts one trace before releasing replay and writes each window's budget", a
       },
       close: async () => {},
     },
-    { traceSeconds: 0.001, traceFromSeq: 0 },
     dir,
     "windows",
     true,

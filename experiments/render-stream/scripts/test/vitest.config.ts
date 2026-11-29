@@ -6,6 +6,7 @@ export default defineConfig({
     include: [
       "experiments/render-stream/scripts/lib/frame-budget*.test.ts",
       "experiments/render-stream/web/bench/bench-rs.test.ts",
+      "experiments/render-stream/scripts/test/rig-legs-gate7.test.ts",
     ],
   },
   resolve: { conditions: ["development"] },

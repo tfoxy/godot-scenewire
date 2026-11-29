@@ -6,7 +6,7 @@ import { type LegResult, postGate7Leg } from "./gate7-leg-post";
 
 const scripts = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const root = resolve(scripts, "../../..");
-interface LegArgs {
+export interface LegArgs {
   input: string;
   from: number;
   to: number;
@@ -104,8 +104,8 @@ export async function runLeg(): Promise<number> {
     const env = a.gate7_env ?? "device";
     if (env !== "device" && env !== "desktop")
       throw new Error("gate7_env must be device or desktop");
-    // The bench waits for the full trace timer even after the replay window ends.
-    // Enable tracing only when the lane supplies a duration.
+    // Tracing starts before replay and stops when the page reports done.
+    // Enable it only when the lane opts in.
     const trace = a.trace_seconds ?? 0;
     if (!Number.isFinite(trace) || trace < 0)
       throw new Error("trace_seconds must be nonnegative");
@@ -133,18 +133,7 @@ export async function runLeg(): Promise<number> {
     // gate7-bench takes the replay span either as --from/--to or as --windows, never both.
     if (a.windows === undefined)
       args.push("--from", String(a.from), "--to", String(a.to));
-    if (trace > 0) {
-      args.push("--trace-seconds", String(trace));
-      const query = new URLSearchParams(a.extra_query);
-      // The bench marks each window and starts a single trace before replay.
-      if (
-        a.windows === undefined &&
-        a.arms_json === undefined &&
-        !query.has("windows") &&
-        !query.has("arms")
-      )
-        args.push("--trace-from-seq", String(a.from));
-    }
+    if (trace > 0) args.push("--trace-seconds", String(trace));
     if (a.shot_seqs !== undefined) args.push("--shot-seqs", list(a.shot_seqs));
     if (a.rs_sabotage !== undefined)
       args.push("--rs-sabotage", list(a.rs_sabotage));

@@ -21,9 +21,7 @@
 //   gate7-bench.ts --interleave gsw-ts,gsw-rs,gsw-rs-inline --rounds 5 ...  # G7x's bench protocol
 //   gate7-bench.ts --interleave gsw-rs-base,gsw-rs --rs-build-base <dir> ...  # G7o2: before/after
 //       [--windows a-b,c-d --arms-json <file> --extra-query 'k=v&...']
-//       With windows/arms, --trace-seconds enables one trace covering all measured windows;
-//       the duration and --trace-from-seq threshold apply only to the legacy single-window trace.
-//       [--trace-seconds N --trace-from-seq S] # Rust replay trace + frame-budget.json
+//       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
 //       [--missing skip] # Rust replay: leave absent store payloads cold
 //       [--profile]   # G7o2: the core's phase timers on in every Rust page (diagnostics only)
 // `gsw-ts` is the TypeScript arm (G7x renamed it; G7a retired its `gsw` alias: since G7a the GSW
@@ -93,7 +91,7 @@ import {
 } from "./lib/browser-harness";
 import { probeDeviceAdb } from "./lib/device-probes";
 import { DeviceSampler } from "./lib/device-sampler";
-import { frameBudget, readTrace, windowFrameBudgets } from "./lib/frame-budget";
+import { readTrace, windowFrameBudgets } from "./lib/frame-budget";
 import {
   type BenchInputSummary,
   decide,
@@ -151,7 +149,6 @@ interface Args {
   /** G7o2: `prof=1` on every Rust page (per-sample core phases; never a budget run). */
   profile: boolean;
   traceSeconds: number;
-  traceFromSeq: number;
   fromSeq: number | undefined;
   toSeq: number | undefined;
   windows: string | undefined;
@@ -200,7 +197,6 @@ export function parseArgs(argv: string[]): Args {
     rsBuildBase: undefined,
     profile: false,
     traceSeconds: 0,
-    traceFromSeq: 0,
     fromSeq: undefined,
     toSeq: undefined,
     windows: undefined,
@@ -336,8 +332,9 @@ export function parseArgs(argv: string[]): Args {
         a.traceSeconds = Number(v());
         break;
       case "--trace-from-seq":
-        a.traceFromSeq = Number(v());
-        break;
+        throw new HarnessUsageError(
+          "--trace-from-seq removed: traces start before the replay; use --from/--to",
+        );
       case "--profile":
         a.profile = true;
         break;
@@ -442,14 +439,9 @@ export function parseArgs(argv: string[]): Args {
     );
   if (a.arm !== "native" && a.taskset)
     throw new HarnessUsageError("--taskset is a native-arm option");
-  if (
-    !Number.isFinite(a.traceSeconds) ||
-    a.traceSeconds < 0 ||
-    !Number.isSafeInteger(a.traceFromSeq) ||
-    a.traceFromSeq < 0
-  )
+  if (!Number.isFinite(a.traceSeconds) || a.traceSeconds < 0)
     throw new HarnessUsageError(
-      "--trace-seconds needs a nonnegative finite number; --trace-from-seq a nonnegative integer",
+      "--trace-seconds needs a nonnegative finite number",
     );
   if (
     a.traceSeconds > 0 &&
@@ -458,8 +450,6 @@ export function parseArgs(argv: string[]): Args {
     throw new HarnessUsageError(
       "tracing needs a Rust bench arm (gsw-rs, gsw-rs-inline or gsw-rs-base)",
     );
-  if (a.traceFromSeq > 0 && a.traceSeconds === 0)
-    throw new HarnessUsageError("--trace-from-seq needs --trace-seconds");
   if (
     a.missing === "skip" &&
     (!usesRustArm(a) || a.interleave.includes("gsw-ts"))
@@ -502,10 +492,6 @@ export function parseArgs(argv: string[]): Args {
   if (a.interleave.length > 0 && (query.has("windows") || query.has("arms")))
     throw new HarnessUsageError(
       "--interleave cannot be combined with windows or arms",
-    );
-  if ((query.has("windows") || query.has("arms")) && a.traceFromSeq > 0)
-    throw new HarnessUsageError(
-      "multi-window tracing starts before replay; omit --trace-from-seq",
     );
   return a;
 }
@@ -907,12 +893,7 @@ export function pageUrl(
   if (args.windows !== undefined) q.set("windows", args.windows);
   if (args.armsJson !== undefined) q.set("arms", args.armsJson);
   const url = `${origin}/rs.html?${q.toString()}${args.extraQuery ? `&${args.extraQuery}` : ""}`;
-  const query = new URL(url).searchParams;
-  return repeats > 0 &&
-    args.traceSeconds > 0 &&
-    (query.has("windows") || query.has("arms"))
-    ? `${url}&trace-ready=1`
-    : url;
+  return repeats > 0 && args.traceSeconds > 0 ? `${url}&trace-ready=1` : url;
 }
 
 /**
@@ -970,12 +951,12 @@ async function runRustProtocol(
         warmup,
         repeats,
       );
-      const markedWindows =
-        new URL(url).searchParams.get("trace-ready") === "1";
+      const query = new URL(url).searchParams;
+      const multi = query.has("windows") || query.has("arms");
       const page = await openPage(url);
       try {
         if (args.traceSeconds > 0 && step.round !== 0)
-          await waitTracedBench(page, args, traceDir, label, markedWindows);
+          await waitTracedBench(page, traceDir, label, multi);
         else await waitBench(page, 30 * 60_000, label);
       } finally {
         await page.close().catch(() => {});
@@ -1061,14 +1042,6 @@ async function waitBench(
   page: BenchPage,
   timeoutMs: number,
   label: string,
-  onPoll?: (
-    state: {
-      state: string;
-      detail: string;
-      seq?: number;
-      warmup?: boolean;
-    } | null,
-  ) => Promise<void>,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let last = "";
@@ -1079,13 +1052,8 @@ async function waitBench(
         detail: string;
         seq?: number;
         warmup?: boolean;
-      } | null>(
-        onPoll
-          ? "window.__bench ? { ...window.__bench, ...window.__benchTraceProgress } : null"
-          : "window.__bench ?? null",
-      )
+      } | null>("window.__bench ?? null")
       .catch(() => null);
-    await onPoll?.(state);
     if (state) {
       if (state.detail !== last) {
         last = state.detail;
@@ -1099,75 +1067,45 @@ async function waitBench(
       throw new Error(
         `${label}: timed out after ${timeoutMs} ms (last: ${last})`,
       );
-    await new Promise((r) => setTimeout(r, onPoll ? 50 : 500));
+    await new Promise((r) => setTimeout(r, 500));
   }
 }
 
 export async function waitTracedBench(
   page: BenchPage,
-  args: Pick<Args, "traceSeconds" | "traceFromSeq">,
   dir: string,
   label: string,
-  markedWindows = false,
+  multi = false,
 ): Promise<void> {
-  let trace: Awaited<ReturnType<typeof startHarnessTrace>> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let finished: Promise<void> | undefined;
+  if (!page.startTrace)
+    throw new Error("bench page has no browser-target CDP trace connection");
   const path = join(dir, "trace.json");
+  const trace = await page.startTrace(path);
   try {
-    if (markedWindows) {
-      if (!page.startTrace)
-        throw new Error(
-          "bench page has no browser-target CDP trace connection",
-        );
-      trace = await page.startTrace(path);
-      await page.evaluate("window.__benchTraceReady = true");
-      await waitBench(page, 30 * 60_000, label);
-      await trace.stop();
-      for (const report of windowFrameBudgets(readTrace(path))) {
-        await writeFile(
-          join(dir, `frame-budget.${report.repeat}-${report.window}.json`),
-          `${JSON.stringify(report, null, 2)}\n`,
-        );
-      }
-      return;
-    }
-    await waitBench(page, 30 * 60_000, label, async (state) => {
-      if (
-        !trace &&
-        state?.warmup === false &&
-        (state.seq ?? -1) >= args.traceFromSeq
-      ) {
-        if (!page.startTrace)
-          throw new Error(
-            "bench page has no browser-target CDP trace connection",
-          );
-        trace = await page.startTrace(path);
-        console.log(
-          `gate7-bench: ${label}: trace started at seq ${state.seq} for up to ${args.traceSeconds} s`,
-        );
-        timer = setTimeout(() => {
-          finished = trace!.stop();
-          // Preserve failures while replaying; await below propagates them.
-          void finished.catch(() => {});
-        }, args.traceSeconds * 1000);
-      }
-    });
-    if (!trace)
-      throw new Error(
-        `trace threshold seq ${args.traceFromSeq} was never reported by a measured repeat`,
-      );
-    if (timer) clearTimeout(timer);
-    // Done follows the page's final window marks and evidence upload. Stopping CDP
-    // flushes those events without waiting out the remainder of the trace bound.
-    await (finished ?? trace.stop());
-    await writeFile(
-      join(dir, "frame-budget.json"),
-      `${JSON.stringify(frameBudget(readTrace(path)), null, 2)}\n`,
-    );
+    await page.evaluate("window.__benchTraceReady = true");
+    await waitBench(page, 30 * 60_000, label);
   } finally {
-    if (timer) clearTimeout(timer);
-    await trace?.stop();
+    await trace.stop();
+  }
+  const reports = windowFrameBudgets(readTrace(path));
+  // Multiple repeats use window-style filenames while keeping legacy single-window budget contents.
+  const numbered = multi || reports.length > 1;
+  for (const report of reports) {
+    const {
+      repeat,
+      window,
+      summary: { measured_s: _measured, ...summary },
+      ...budget
+    } = report;
+    await writeFile(
+      join(
+        dir,
+        numbered
+          ? `frame-budget.${repeat}-${window}.json`
+          : "frame-budget.json",
+      ),
+      `${JSON.stringify(multi ? report : { ...budget, summary }, null, 2)}\n`,
+    );
   }
 }
 

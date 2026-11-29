@@ -34,7 +34,10 @@ if(process.env.CASE === 'page-error') row.error = 'synthetic page failure';
 let rows = [{warmup:true,measured_s:100},row];
 if(['windows','query-windows','arms'].includes(process.env.CASE)) rows.push({...row,measured_s:0.75});
 fs.writeFileSync(path.join(page,'result.json'), JSON.stringify({results:rows}));
-fs.writeFileSync(path.join(page,'frame-budget.json'), JSON.stringify({marker:'final'}));
+if(['windows','query-windows','arms'].includes(process.env.CASE)) {
+ fs.writeFileSync(path.join(page,'frame-budget.0-0.json'), JSON.stringify({marker:'first-window'}));
+ fs.writeFileSync(path.join(page,'frame-budget.0-1.json'), JSON.stringify({marker:'second-window'}));
+} else fs.writeFileSync(path.join(page,'frame-budget.json'), JSON.stringify({marker:'final'}));
 fs.writeFileSync(path.join(page,'trace.json'), JSON.stringify({traceEvents:[]}));
 if(process.env.CASE === 'rerun') {
  const second = page + '-rerun'; fs.mkdirSync(second);
@@ -172,10 +175,18 @@ try {
       passed++;
     }
     if (!["no-trace", "default-trace"].includes(mode)) {
-      assert.equal(
-        read(dir, "frame-budget.json").marker,
-        mode === "rerun" ? "rerun" : "final",
-      );
+      if (["windows", "query-windows", "arms"].includes(mode)) {
+        assert(!existsSync(join(dir, "frame-budget.json")));
+        assert.equal(read(dir, "frame-budget.0-0.json").marker, "first-window");
+        assert.equal(
+          read(dir, "frame-budget.0-1.json").marker,
+          "second-window",
+        );
+      } else
+        assert.equal(
+          read(dir, "frame-budget.json").marker,
+          mode === "rerun" ? "rerun" : "final",
+        );
       passed++;
       assert.deepEqual(
         JSON.parse(
@@ -217,17 +228,7 @@ try {
       assert.equal(argv[argv.indexOf("--from") + 1], "10");
       assert.equal(argv[argv.indexOf("--to") + 1], "20");
     }
-    if (
-      [
-        "windows",
-        "query-windows",
-        "arms",
-        "no-trace",
-        "default-trace",
-      ].includes(mode)
-    )
-      assert(!argv.includes("--trace-from-seq"));
-    else assert.equal(argv[argv.indexOf("--trace-from-seq") + 1], "10");
+    assert(!argv.includes("--trace-from-seq"));
     if (["no-trace", "default-trace"].includes(mode))
       assert(!argv.includes("--trace-seconds"));
     else assert.equal(argv[argv.indexOf("--trace-seconds") + 1], "1");
