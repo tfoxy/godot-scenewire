@@ -48,7 +48,7 @@ export type FetchAudioAsset = (
 interface Sample {
   info: AudioSample;
   refs: number;
-  load?: Promise<Decoded>;
+  load?: Promise<Decoded> & { settled?: boolean };
 }
 interface Decoded {
   buffer: AudioBuffer;
@@ -210,16 +210,55 @@ export class GodotSampleEngine {
     sample.refs++;
     if (!sample.load) {
       const info = sample.info;
-      sample.load = Promise.resolve()
-        .then(() =>
-          this.fetchAsset!(variant.hash, {
-            store: info.store,
-            cache: info.store ? "default" : "no-store",
-          }),
-        )
-        .then((bytes) => this.context.decodeAudioData(bytes))
-        .then((buffer) => this.prepare(buffer, info, variant.codec));
+      if (!this.stage) {
+        sample.load = Promise.resolve()
+          .then(() =>
+            this.fetchAsset!(variant.hash, {
+              store: info.store,
+              cache: info.store ? "default" : "no-store",
+            }),
+          )
+          .then((bytes) => this.context.decodeAudioData(bytes))
+          .then((buffer) => this.prepare(buffer, info, variant.codec));
+      } else {
+        let fetchAt = 0,
+          decodeAt = 0,
+          fetchMs = 0,
+          byteLength = 0;
+        const load: NonNullable<Sample["load"]> = Promise.resolve()
+          .then(() => {
+            fetchAt = performance.now();
+            return this.fetchAsset!(variant.hash, {
+              store: info.store,
+              cache: info.store ? "default" : "no-store",
+            });
+          })
+          .then((bytes) => {
+            decodeAt = performance.now();
+            fetchMs = decodeAt - fetchAt;
+            // decodeAudioData may detach the input buffer.
+            byteLength = bytes.byteLength;
+            return this.context.decodeAudioData(bytes);
+          })
+          .then((buffer) => {
+            const decodeMs = performance.now() - decodeAt;
+            const data = this.prepare(buffer, info, variant.codec);
+            load.settled = true;
+            if (generation === this.generation)
+              this.stage?.({
+                type: "sample-load",
+                sample: info.id,
+                fetch_ms: fetchMs,
+                decode_ms: decodeMs,
+                bytes: byteLength,
+              });
+            return data;
+          });
+        sample.load = load;
+      }
     }
+    // Every voice sharing an unsettled load is cold; a retained decoded sample is warm.
+    const cold = this.stage && !sample.load.settled;
     void sample.load
       .then((data) => {
         if (generation !== this.generation || !this.voices.has(v.start.voice))
@@ -241,6 +280,7 @@ export class GodotSampleEngine {
           voice: v.start.voice,
           contextTime: v.anchor,
           t: v.t,
+          cold,
         });
         for (const command of v.commands) this.command(v, command);
         v.commands = [];

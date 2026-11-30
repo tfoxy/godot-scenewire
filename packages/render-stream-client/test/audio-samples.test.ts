@@ -79,7 +79,9 @@ class Context {
     };
   };
   decoded = this.createBuffer(2, 8, 8);
-  decodeAudioData = vi.fn(async () => this.decoded as unknown as AudioBuffer);
+  decodeAudioData = vi.fn(
+    async (_bytes: ArrayBuffer) => this.decoded as unknown as AudioBuffer,
+  );
 }
 const HASH = "ab".repeat(32);
 const VOLUMES = [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3];
@@ -115,7 +117,7 @@ const state = (extra: Partial<AudioBusState> = {}): AudioBusState => ({
 async function settled() {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 }
-function setup(codecs = ["wav"]) {
+function setup(codecs = ["wav"], diag = true) {
   const context = new Context();
   context.decoded.getChannelData(0).set([0, 1, 2, 3, 4, 5, 6, 7]);
   const fetch = vi.fn(async () => new ArrayBuffer(64)),
@@ -129,7 +131,7 @@ function setup(codecs = ["wav"]) {
     (t) => t / 1e6,
     active,
     failure,
-    (row) => stages.push(row),
+    diag ? (row) => stages.push(row) : undefined,
   );
   const send = (m: Omit<SampleEvent, "t" | "s">, t = 1000000) =>
     engine.handle(
@@ -138,6 +140,152 @@ function setup(codecs = ["wav"]) {
   return { context, engine, fetch, active, failure, stages, send };
 }
 describe("Godot sample playback", () => {
+  it("excludes loop preparation from decode timing", async () => {
+    let nowMs = 100;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const s = setup();
+    const createBuffer = s.context.createBuffer;
+    s.context.createBuffer = (...args) => {
+      nowMs += 500;
+      return createBuffer(...args);
+    };
+    s.fetch.mockImplementation(async () => {
+      nowMs += 10;
+      return new ArrayBuffer(64);
+    });
+    s.context.decodeAudioData.mockImplementation(async () => {
+      nowMs += 20;
+      return s.context.decoded as unknown as AudioBuffer;
+    });
+    try {
+      s.send(registration({ loop: { mode: "backward", begin: 0, end: 8 } }));
+      s.send(start());
+      await settled();
+      expect(nowMs).toBe(630);
+      expect(s.stages[0]).toEqual({
+        type: "sample-load",
+        sample: 1,
+        fetch_ms: 10,
+        decode_ms: 20,
+        bytes: 64,
+      });
+    } finally {
+      s.engine.dispose();
+      now.mockRestore();
+    }
+  });
+  it("reports one fetch/decode timing row and marks only starts waiting on the shared load cold", async () => {
+    let nowMs = 100;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const s = setup();
+    let fetched!: (bytes: ArrayBuffer) => void;
+    let decoded!: (buffer: AudioBuffer) => void;
+    s.fetch.mockImplementation(() => new Promise((r) => (fetched = r)));
+    s.context.decodeAudioData.mockImplementation((bytes) => {
+      structuredClone(bytes, { transfer: [bytes] });
+      return new Promise((r) => (decoded = r));
+    });
+    try {
+      s.send(registration());
+      s.send(start());
+      await settled();
+      nowMs = 115;
+      s.send(start({ voice: 2 }));
+      nowMs = 137;
+      fetched(new ArrayBuffer(32));
+      await settled();
+      expect(s.stages).toEqual([]);
+      expect(s.context.decodeAudioData.mock.calls[0][0].byteLength).toBe(0);
+      // Decoding is still unsettled, even though fetch has finished.
+      nowMs = 140;
+      s.send(start({ voice: 3 }));
+      nowMs = 166;
+      decoded(s.context.decoded as unknown as AudioBuffer);
+      await settled();
+      expect(s.stages).toEqual([
+        {
+          type: "sample-load",
+          sample: 1,
+          fetch_ms: 37,
+          decode_ms: 29,
+          bytes: 32,
+        },
+        ...[1, 2, 3].map((voice) => ({
+          type: "sample-start",
+          voice,
+          contextTime: 10,
+          t: 1000000,
+          cold: true,
+        })),
+      ]);
+      nowMs = 200;
+      s.send(start({ voice: 4 }));
+      await settled();
+      expect(s.stages.at(-1)).toEqual({
+        type: "sample-start",
+        voice: 4,
+        contextTime: 10,
+        t: 1000000,
+        cold: false,
+      });
+      expect(s.stages.filter((row) => row.type === "sample-load")).toHaveLength(
+        1,
+      );
+      expect(s.fetch).toHaveBeenCalledTimes(1);
+      expect(s.context.decodeAudioData).toHaveBeenCalledTimes(1);
+      expect(s.context.sources.map((source) => source.starts)).toEqual(
+        Array(4).fill([[10, 0]]),
+      );
+    } finally {
+      s.engine.dispose();
+      now.mockRestore();
+    }
+  });
+  it("reports another load and a cold start after no-store data is released", async () => {
+    const s = setup();
+    s.send(registration({ store: false }));
+    s.send(start());
+    await settled();
+    s.send(start({ voice: 2 }));
+    await settled();
+    s.context.sources[0].end();
+    s.context.sources[1].end();
+    s.send(start({ voice: 3 }));
+    await settled();
+    expect(s.stages.filter((row) => row.type === "sample-load")).toHaveLength(
+      2,
+    );
+    expect(s.stages.filter((row) => row.type === "sample-start")).toMatchObject(
+      [
+        { voice: 1, cold: true },
+        { voice: 2, cold: false },
+        { voice: 3, cold: true },
+      ],
+    );
+    expect(s.fetch).toHaveBeenCalledTimes(2);
+    s.engine.dispose();
+  });
+  it("does not read timing clocks or emit stage rows with diagnostics off", async () => {
+    const now = vi.spyOn(performance, "now");
+    const s = setup(["wav"], false);
+    try {
+      s.send(registration());
+      s.send(start());
+      await settled();
+      s.send(start({ voice: 2 }));
+      await settled();
+      expect(now).not.toHaveBeenCalled();
+      expect(s.stages).toEqual([]);
+      expect(s.fetch).toHaveBeenCalledTimes(1);
+      expect(s.context.sources.map((source) => source.starts)).toEqual([
+        [[10, 0]],
+        [[10, 0]],
+      ]);
+    } finally {
+      s.engine.dispose();
+      now.mockRestore();
+    }
+  });
   it("fetches only on first start and plays a late one-shot immediately from zero", async () => {
     const s = setup();
     s.send(registration());
@@ -336,6 +484,13 @@ describe("Godot sample playback", () => {
     s.send(registration());
     await settled();
     expect(s.context.sources).toHaveLength(0);
+    expect(s.stages.filter((row) => row.type === "sample-load")).toHaveLength(
+      1,
+    );
+    expect(s.stages.find((row) => row.type === "sample-start")).toMatchObject({
+      voice: 1,
+      cold: true,
+    });
     s.send({ type: "pause", voice: 1, paused: false }, 9100000);
     expect(s.context.sources[0].starts).toEqual([[10.1, 0.4]]);
     s.engine.dispose();
@@ -374,15 +529,47 @@ describe("Godot sample playback", () => {
     await settled();
     expect(s.context.sources).toHaveLength(0);
     expect(s.failure).not.toHaveBeenCalled();
+    expect(s.stages).toEqual([]);
     s.engine.dispose();
   });
-  it("fails the session on asset failure without an unhandled rejection", async () => {
+  it.each([
+    "reset",
+    "dispose",
+  ] as const)("ignores an in-flight decode after %s even when the sample id is reused", async (action) => {
     const s = setup();
-    s.fetch.mockRejectedValueOnce(new Error("fetch failed"));
+    let decoded!: (buffer: AudioBuffer) => void;
+    s.context.decodeAudioData.mockImplementationOnce(
+      () => new Promise((resolve) => (decoded = resolve)),
+    );
+    s.send(registration());
+    s.send(start());
+    await settled();
+    expect(s.context.decodeAudioData).toHaveBeenCalledTimes(1);
+    s.engine[action]();
+    if (action === "reset") s.send(registration());
+    decoded(s.context.decoded as unknown as AudioBuffer);
+    await settled();
+    expect(s.stages).toEqual([]);
+    expect(s.context.sources).toHaveLength(0);
+    expect(s.failure).not.toHaveBeenCalled();
+    s.engine.dispose();
+  });
+  it.each([
+    "fetch",
+    "decode",
+  ] as const)("fails the session on %s failure without an unhandled rejection", async (stage) => {
+    const s = setup();
+    if (stage === "fetch")
+      s.fetch.mockRejectedValueOnce(new Error("fetch failed"));
+    else
+      s.context.decodeAudioData.mockRejectedValueOnce(
+        new Error("decode failed"),
+      );
     s.send(registration());
     s.send(start());
     await settled();
     expect(s.failure).toHaveBeenCalledTimes(1);
+    expect(s.stages).toEqual([]);
     s.engine.dispose();
   });
   it("schedules per-bus voice volumes relative to actual start and keeps routes through bus moves", async () => {

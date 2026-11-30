@@ -32,6 +32,12 @@ export interface AudioStage {
   contextTime?: number;
   t?: number;
   voice?: number;
+  sample?: number;
+  fetch_ms?: number;
+  decode_ms?: number;
+  bytes?: number;
+  /** True when a sample voice waited for an unsettled fetch/decode load. */
+  cold?: boolean;
   s?: number;
   lane?: number;
   stream?: number;

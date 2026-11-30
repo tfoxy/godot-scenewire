@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { AudioClockEstimator, RenderAheadMonitor } from "../src/audio/clock";
-import type { AudioContextLike } from "../src/audio/mainEngine";
+import type { AudioContextLike, AudioStage } from "../src/audio/mainEngine";
 import {
   type OpenAudioTrackOptions,
   openAudioTrack,
@@ -271,6 +271,64 @@ async function setup(extra: Partial<OpenAudioTrackOptions> = {}) {
 }
 
 describe("audio session", () => {
+  it("forwards additive sample load timing and cold flags to onStage", async () => {
+    const stages: AudioStage[] = [];
+    const fetchAsset = vi.fn(async () => new ArrayBuffer(44));
+    const s = await setup({ fetchAsset, onStage: (row) => stages.push(row) });
+    s.ready();
+    s.snapshot();
+    s.text({
+      type: "sample",
+      id: 1,
+      variants: [{ codec: "wav", hash: HASH, bytes: 44 }],
+      channels: 2,
+      rate: 48000,
+      length_ms: 100,
+      loop: { mode: "disabled", begin: 0, end: 0 },
+      store: true,
+    });
+    const start = (voice: number) =>
+      s.text({
+        type: "start",
+        voice,
+        sample: 1,
+        bus: 0,
+        offset_s: 0,
+        pitch: 1,
+        volumes: [1, 1, 1, 1, 1, 1, 1, 1],
+      });
+    start(1);
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    start(2);
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    const loads = stages.filter((row) => row.type === "sample-load");
+    expect(loads).toEqual([
+      {
+        type: "sample-load",
+        sample: 1,
+        fetch_ms: expect.any(Number),
+        decode_ms: expect.any(Number),
+        bytes: 44,
+        handledMs: s.clock.t,
+      },
+    ]);
+    expect(stages.filter((row) => row.type === "sample-start")).toEqual(
+      [true, false].map((cold, index) => ({
+        type: "sample-start",
+        voice: index + 1,
+        contextTime: 0,
+        t: 0,
+        handledMs: s.clock.t,
+        cold,
+      })),
+    );
+    expect(fetchAsset).toHaveBeenCalledTimes(1);
+    expect(s.context.sources.map((source) => source.starts)).toEqual([
+      [0],
+      [0],
+    ]);
+    s.track.close();
+  });
   it("shares the track handshake while offering only the audio subprotocol", async () => {
     const s = await setup({ client: "test-web", codecs: ["mp3", "wav"] });
     s.ready();
