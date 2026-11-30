@@ -1402,6 +1402,7 @@
         "experiments/render-stream/scripts/gate7-phone-tool.ts",
         "experiments/render-stream/scripts/lib/gate7-bench-summary.ts",
         "experiments/render-stream/scripts/lib/gate7x-bench.ts",
+        "experiments/render-stream/scripts/lib/gate7x-bench.test.ts",
         "experiments/render-stream/scripts/lib/gate7-dev*.ts",
         "experiments/render-stream/scripts/lib/gate7-device-legs.ts",
         "experiments/render-stream/scripts/lib/gate7d-checks.ts",

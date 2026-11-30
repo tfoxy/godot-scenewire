@@ -1631,7 +1631,16 @@ export interface WatchdogSample {
   hiddenMs: number;
   hides: number;
   /** Every rAF interval above the limit, with the work the previous callback did. */
-  longGaps: { gapMs: number; prevWorkMs: number }[];
+  longGaps: {
+    gapMs: number;
+    prevWorkMs: number;
+    /** Paced-interval index within the window/repeat, before recording this interval. */
+    frame?: number;
+    /** Record seq or record index being paced, as documented by the producing page. */
+    seq?: number;
+    at_ms?: number;
+    epoch_ms?: number;
+  }[];
   /** The repeat's median rAF interval. */
   tpMs: number;
 }
@@ -1644,9 +1653,10 @@ export interface WatchdogVerdict {
 
 /**
  * The watchdog (Q13b, docs/perf-harness.md "A retraction"): a repeat with hidden time > 0, or with a
- * rAF gap > 250 ms the receiver did not cause, is `invalid` and is re-run, never read as slow. A gap
- * is receiver-caused when the callback before it worked at least `gap - 2 T_p` (its own work plus
- * up to two ticks of compositor slack explain it).
+ * rAF gap > 250 ms the receiver did not cause, is `invalid` and excluded from measurement.
+ * Rust pages keep valid repeats and retry once only on page errors or an empty window/arm cell;
+ * TypeScript pages retain their whole-page retry. A gap is receiver-caused when the callback
+ * before it worked at least `gap - 2 T_p` (its own work plus up to two ticks of compositor slack explain it).
  */
 export function watchdogVerdict(
   sample: WatchdogSample,

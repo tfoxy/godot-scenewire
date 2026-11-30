@@ -669,7 +669,9 @@ async function main(): Promise<void> {
       pids: () => [15792],
       conditionsMs: 60,
       memoryMs: 40,
+      foregroundMs: 60,
     });
+    await sampler.mark("before");
     sampler.start();
     await new Promise((r) => setTimeout(r, 400));
     const tl = await sampler.stop();
@@ -684,6 +686,26 @@ async function main(): Promise<void> {
         tl.gpu_memory[0].bytes === 14372668 &&
         !tl.derated,
       `${tl.conditions.length} condition, ${tl.meminfo.length} meminfo samples`,
+    );
+    for (const stream of [
+      "conditions",
+      "cpu_freq",
+      "meminfo",
+      "gpu_memory",
+      "foreground",
+      "page_marks",
+    ] as const) {
+      const polls = tl[stream] ?? [];
+      check(
+        `sampler-${stream}-poll-end`,
+        polls.length > 0 &&
+          polls.every((p) => Number.isFinite(p.end_ms) && p.end_ms >= p.t_ms),
+      );
+    }
+    check(
+      "sampler-slow-poll-starts",
+      tl.cpu_freq[0].t_ms >= tl.conditions[0].end_ms &&
+        tl.gpu_memory[0].t_ms >= tl.cpu_freq[0].end_ms,
     );
     writeFileSync(
       join(root, G31.serial, "cpufreq.txt"),

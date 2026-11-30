@@ -509,7 +509,14 @@ export async function runBench(
         ? new FrameGpuTimer(canvas.getContext("webgl2"))
         : null;
     let rafTimes: number[] = [];
-    let longGaps: { gapMs: number; prevWorkMs: number }[] = [];
+    let longGaps: {
+      gapMs: number;
+      prevWorkMs: number;
+      frame: number;
+      seq: number;
+      at_ms: number;
+      epoch_ms: number;
+    }[] = [];
     let gpuComplete: number[] = [];
     let fenceDrawEnd = -1;
     let prevWorkMs = 0;
@@ -674,7 +681,14 @@ export async function runBench(
       gpuTimer?.poll();
       if (paced) {
         if (lastRaf >= 0 && ts - lastRaf > 250)
-          longGaps.push({ gapMs: ts - lastRaf, prevWorkMs });
+          longGaps.push({
+            gapMs: ts - lastRaf,
+            prevWorkMs,
+            frame: rafTimes.length,
+            seq: i, // Record index about to be accepted (includes resource records).
+            at_ms: ts - t0,
+            epoch_ms: performance.timeOrigin + ts,
+          });
         if (lastRaf >= 0) rafTimes.push(ts - lastRaf);
         lastRaf = ts;
         // gpu_complete (report-only): the previous frame's fence, polled before this frame's work.

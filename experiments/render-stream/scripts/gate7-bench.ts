@@ -35,8 +35,9 @@
 //   gsw:    web/bench/ bundled by esbuild (platform browser), served cross-origin isolated by
 //           browser-harness.ts's HarnessServer; decode/hash/validate/resolve per record per rAF.
 //           Desktop: launchHarnessBrowser + checkBrowserProvenance (D9). Device: openHarnessDevice
-//           + checkDeviceProvenance (D24, Q13b), the device sampler, the watchdog per repeat (an
-//           invalid repeat re-runs the input once), and with --probes the Q13a/Q13b device probes.
+//           + checkDeviceProvenance (D24, Q13b), the device sampler, and the watchdog per repeat.
+//           Rust keeps valid repeats, retrying once on page errors or an empty window/arm cell;
+//           TypeScript retries the whole input once. Optional probes cover Q13a/Q13b.
 //   web:    the G7e web export of receiver/ (build-web-receiver.sh, reused/cached by source sha256),
 //           one fresh page per warmup/repeat at receiver.html?env=<base64url JSON>, the SAME file-mode
 //           replay as native (RS_RECEIVER_RECORDING/_STORE_DIR mapped to same-origin URLs the harness
@@ -105,6 +106,7 @@ import {
   ARMS_7X,
   type Arm7x,
   judge,
+  pageRetryDecision,
   planInterleaved,
   type RoundResult,
   type RsBenchJson,
@@ -902,7 +904,7 @@ export function pageUrl(
  * then one measured pass). A single `--arm gsw-rs`/`gsw-rs-inline` run is one page with
  * `--warmup`/`--repeats`. Writes `<out>/g7x-bench.json` (every measured round and R2-R4).
  */
-async function runRustProtocol(
+export async function runRustProtocol(
   args: Args,
   inputs: BenchInput[],
   openPage: (url: string) => Promise<BenchPage>,
@@ -933,8 +935,8 @@ async function runRustProtocol(
     const repeats = single ? args.repeats : step.round === 0 ? 0 : 1;
     let got: RoundResult[] = [];
     let t0 = Date.now();
-    // The watchdog (Q13b): a measured page with an invalid repeat (hidden, throttled) is re-run
-    // once, never read as slow; both attempts are kept.
+    // Keep valid Rust repeats; a page error or a cell with no valid repeat re-runs the page
+    // once, with both attempts kept. The TypeScript arm retains its whole-page retry.
     for (let attempt = 0; attempt < 2; attempt++) {
       const label = `${step.input} ${step.arm} ${step.round === 0 ? "warmup" : `round ${step.round}`}${attempt ? " (re-run)" : ""}`;
       await mark(`${label} before`);
@@ -954,7 +956,15 @@ async function runRustProtocol(
       const query = new URL(url).searchParams;
       const multi = query.has("windows") || query.has("arms");
       const page = await openPage(url);
+      let clock: { offset_ms: number; rtt_ms: number };
       try {
+        const hostBefore = Date.now();
+        const pageNow = await page.evaluate<number>("Date.now()");
+        const hostAfter = Date.now();
+        clock = {
+          offset_ms: pageNow - (hostBefore + hostAfter) / 2,
+          rtt_ms: hostAfter - hostBefore,
+        };
         if (args.traceSeconds > 0 && step.round !== 0)
           await waitTracedBench(page, traceDir, label, multi);
         else await waitBench(page, 30 * 60_000, label);
@@ -969,20 +979,21 @@ async function runRustProtocol(
       const raw = JSON.parse(
         await readFile(join(evidence, nonce, file), "utf8"),
       );
-      await writeFile(
-        join(pagesDir, `${resultStem}.json`),
-        JSON.stringify(raw),
-      );
-      if (args.traceSeconds > 0)
-        await writeFile(join(traceDir, "result.json"), JSON.stringify(raw));
+      raw.clock = clock;
       got =
         step.arm === "gsw-ts"
           ? summarizeTsPage(raw, step.round)
           : summarizeRsPage(raw as RsBenchJson, step.round);
+      const rows = raw.results.filter(
+        (row: { warmup: boolean }) => !row.warmup,
+      );
+      for (const [i, result] of got.entries()) {
+        const row = rows[i];
+        result.repeat = row.repeat;
+        row.harness_valid = result.valid;
+        row.harness_reasons = result.reasons;
+      }
       if (raw.windows || raw.arms) {
-        const rows = raw.results.filter(
-          (row: { warmup: boolean }) => !row.warmup,
-        );
         for (const [i, result] of got.entries()) {
           const row = rows[i];
           Object.assign(result, {
@@ -993,9 +1004,36 @@ async function runRustProtocol(
           });
         }
       }
-      if (step.round === 0 || got.every((g) => g.valid)) break;
+      await writeFile(
+        join(pagesDir, `${resultStem}.json`),
+        JSON.stringify(raw),
+      );
+      if (args.traceSeconds > 0)
+        await writeFile(join(traceDir, "result.json"), JSON.stringify(raw));
+      const retry =
+        step.arm === "gsw-ts"
+          ? {
+              rerun: got.some((g) => !g.valid),
+              dropped: [],
+              reason: got.flatMap((g) => g.reasons).join("; "),
+            }
+          : pageRetryDecision(got);
+      if (step.round === 0) break;
+      if (!retry.rerun) {
+        if (retry.dropped.length > 0)
+          console.log(
+            `gate7-bench: ${label}: dropped ${retry.dropped.length} stalled row(s): ${retry.dropped
+              .map(
+                (g) =>
+                  `repeat ${g.repeat}/window ${g.window ?? "page"}/arm ${g.policy_arm ?? g.arm}: ${g.reasons.join("; ")}`,
+              )
+              .join("; ")}`,
+          );
+        break;
+      }
+      if (attempt === 1) break;
       console.log(
-        `gate7-bench: ${label}: invalid (${got.flatMap((g) => g.reasons).join("; ")}), re-running once`,
+        `gate7-bench: ${label}: invalid (${retry.reason}), re-running once`,
       );
     }
     const label = `${step.input} ${step.arm} ${step.round === 0 ? "warmup" : `round ${step.round}`}`;
@@ -1391,7 +1429,7 @@ async function runGswArm(
         );
         summary = summarizeGswBench(raw);
         attempts.push(summary);
-        // The watchdog (Q13b): an invalid repeat is re-run, never read as slow.
+        // TypeScript keeps the whole-page watchdog retry; invalid repeats are never read as slow.
         if (summary.repeats.every((r) => r.valid)) break;
         console.log(
           `gate7-bench: ${leg}: ${summary.repeats.filter((r) => !r.valid).length} invalid repeat(s), re-running once`,

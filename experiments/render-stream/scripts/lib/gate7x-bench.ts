@@ -116,6 +116,12 @@ export interface RoundResult {
   round: number;
   valid: boolean;
   reasons: string[];
+  /** The page's replay/digest failure, separate from watchdog invalidation. */
+  error?: string | null;
+  repeat?: number;
+  window?: number;
+  policy_arm?: string;
+  measured_s?: number;
   tp_ms: number | null;
   heap_bytes: number | null;
   phases: Record<string, Stats>;
@@ -159,6 +165,7 @@ export function summarizeRsPage(
       round,
       valid: verdict.valid && !r.error,
       reasons,
+      error: r.error,
       tp_ms: r.raf.tp_ms,
       heap_bytes: r.heap_bytes,
       phases,
@@ -214,6 +221,7 @@ export function summarizeTsPage(
       round,
       valid: verdict.valid && !r.error,
       reasons: [...verdict.reasons, ...(r.error ? [r.error] : [])],
+      error: r.error,
       tp_ms: r.raf.tp_ms,
       heap_bytes: null,
       phases,
@@ -223,6 +231,40 @@ export function summarizeTsPage(
     });
   }
   return out;
+}
+
+/** Keep usable repeats unless a page error or an empty (window, arm) cell needs a new page. */
+export function pageRetryDecision(rows: RoundResult[]): {
+  rerun: boolean;
+  dropped: RoundResult[];
+  reason: string;
+} {
+  const dropped = rows.filter((row) => !row.valid);
+  const errors = rows.flatMap((row) => (row.error ? [row.error] : []));
+  if (errors.length > 0)
+    return { rerun: true, dropped, reason: `page error: ${errors.join("; ")}` };
+  const cells = new Map<string, { valid: boolean; label: string }>();
+  for (const row of rows) {
+    const arm = row.policy_arm ?? row.arm;
+    const key = JSON.stringify([row.window ?? null, arm]);
+    const cell = cells.get(key) ?? {
+      valid: false,
+      label: `window ${row.window ?? "page"}/arm ${arm}`,
+    };
+    cell.valid ||= row.valid;
+    cells.set(key, cell);
+  }
+  const empty = [...cells.values()].filter((cell) => !cell.valid);
+  return {
+    rerun: empty.length > 0,
+    dropped,
+    reason:
+      empty.length > 0
+        ? `no valid row in ${empty.map((cell) => cell.label).join(", ")}`
+        : dropped.length > 0
+          ? `${dropped.length} invalid row(s) dropped; every cell has a valid row`
+          : "all measured rows valid",
+  };
 }
 
 export interface Judgement {
@@ -335,7 +377,7 @@ export function tableRows(results: RoundResult[]): string[] {
   for (const input of inputs)
     for (const arm of ARMS_7X) {
       const rs = results.filter(
-        (r) => r.input === input && r.arm === arm && r.round >= 1,
+        (r) => r.valid && r.input === input && r.arm === arm && r.round >= 1,
       );
       if (rs.length === 0) continue;
       const keys =
@@ -361,7 +403,7 @@ export function tableRows(results: RoundResult[]): string[] {
         return `${k.replace("_us", "")} ${fmtMs(s.p50_us)}/${fmtMs(s.p95_us)}`;
       });
       rows.push(
-        `| ${input} | ${arm} | ${rs.filter((r) => r.valid).length}/${rs.length} | ${cells.join(" · ")} |`,
+        `| ${input} | ${arm} | ${rs.length}/${rs.length} | ${cells.join(" · ")} |`,
       );
     }
   return rows;

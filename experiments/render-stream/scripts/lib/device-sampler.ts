@@ -178,6 +178,7 @@ export type ForegroundFormat =
 
 export interface ForegroundSample {
   t_ms: number;
+  end_ms: number;
   /** null: no resumed-activity line, or one that names no package (unknown, never a void). */
   package: string | null;
   /** `package` is the browser under test. */
@@ -218,6 +219,7 @@ export async function readForeground(
   pkg: string,
   t_ms: number,
 ): Promise<ForegroundSample> {
+  const started = Date.now();
   const text = await adb
     .shell(
       "dumpsys activity activities | grep -E 'topResumedActivity|ResumedActivity'",
@@ -226,6 +228,7 @@ export async function readForeground(
   const top = parseTopResumedActivity(text);
   return {
     t_ms,
+    end_ms: t_ms + Date.now() - started,
     package: top.package,
     browser: top.package === pkg,
     line: top.line,
@@ -233,16 +236,18 @@ export async function readForeground(
   };
 }
 
+/** Poll t_ms/end_ms bound the adb command(s), relative to started_at on the host clock. */
 export interface SamplerTimeline {
   schema: "render-stream-gate7-device-samples/1";
   started_at: string;
-  conditions: ({ t_ms: number } & DeviceConditions)[];
-  cpu_freq: { t_ms: number; samples: CpuFreqSample[] }[];
-  meminfo: { t_ms: number; samples: MeminfoSample[] }[];
-  gpu_memory: { t_ms: number; bytes: number | null }[];
+  conditions: ({ t_ms: number; end_ms: number } & DeviceConditions)[];
+  cpu_freq: { t_ms: number; end_ms: number; samples: CpuFreqSample[] }[];
+  meminfo: { t_ms: number; end_ms: number; samples: MeminfoSample[] }[];
+  gpu_memory: { t_ms: number; end_ms: number; bytes: number | null }[];
   /** G7o2: [`DeviceSampler.mark`]'s samples, around every page of a bench. */
   page_marks: {
     t_ms: number;
+    end_ms: number;
     label: string;
     conditions: DeviceConditions;
     cpu_freq: CpuFreqSample[];
@@ -268,9 +273,10 @@ export interface DeviceSamplerOptions {
 
 /** Samples on its own timers until `stop()`; one in-flight adb call per stream, never overlapping. */
 export class DeviceSampler {
+  private readonly t0 = Date.now();
   private readonly timeline: SamplerTimeline = {
     schema: "render-stream-gate7-device-samples/1",
-    started_at: new Date().toISOString(),
+    started_at: new Date(this.t0).toISOString(),
     conditions: [],
     cpu_freq: [],
     meminfo: [],
@@ -278,7 +284,6 @@ export class DeviceSampler {
     page_marks: [],
     derated: false,
   };
-  private readonly t0 = Date.now();
   private timers: ReturnType<typeof setInterval>[] = [];
   private inflight = new Set<Promise<void>>();
 
@@ -295,19 +300,27 @@ export class DeviceSampler {
   }
 
   async sampleSlow(): Promise<void> {
-    const t = Date.now() - this.t0;
+    let t = Date.now() - this.t0;
     this.timeline.conditions.push({
       t_ms: t,
       ...(await sampleConditions(this.adb)),
+      end_ms: Date.now() - this.t0,
     });
     if (this.options.clusters) {
+      t = Date.now() - this.t0;
       const samples = await readCpuFreqs(this.adb, this.options.clusters);
       if (samples.some((s) => s.derated)) this.timeline.derated = true;
-      this.timeline.cpu_freq.push({ t_ms: t, samples });
+      this.timeline.cpu_freq.push({
+        t_ms: t,
+        end_ms: Date.now() - this.t0,
+        samples,
+      });
     }
+    t = Date.now() - this.t0;
     this.timeline.gpu_memory.push({
       t_ms: t,
       bytes: await readGpuMemoryBytes(this.adb, this.options.chromePackage),
+      end_ms: Date.now() - this.t0,
     });
   }
 
@@ -322,6 +335,7 @@ export class DeviceSampler {
       cpu_freq: this.options.clusters
         ? await readCpuFreqs(this.adb, this.options.clusters)
         : [],
+      end_ms: Date.now() - this.t0,
     };
     if (mark.cpu_freq.some((s) => s.derated)) this.timeline.derated = true;
     this.timeline.page_marks.push(mark);
@@ -332,7 +346,11 @@ export class DeviceSampler {
     const pids = await this.options.pids();
     const samples: MeminfoSample[] = [];
     for (const pid of pids) samples.push(await readMeminfoPss(this.adb, pid));
-    this.timeline.meminfo.push({ t_ms: t, samples });
+    this.timeline.meminfo.push({
+      t_ms: t,
+      end_ms: Date.now() - this.t0,
+      samples,
+    });
   }
 
   async sampleForeground(): Promise<void> {

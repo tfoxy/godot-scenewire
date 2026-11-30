@@ -75,6 +75,13 @@ it.each(
       gpuFormatMask: "bptc,s3tc,etc2,astc",
     },
     { repeats: 1, windowed: true, traceReady: true },
+    {
+      repeats: 2,
+      windowed: true,
+      windows: "1500-1502,1505-1507",
+      ff: true,
+      gaps: true,
+    },
     { repeats: 2, windowed: true, ff: true },
     { repeats: 1, windowed: true, ff: true, pendingFence: true },
     { repeats: 1, windowed: true, ff: true, oldBuild: "set_no_execute" },
@@ -148,6 +155,7 @@ it.each(
     memoHit: true,
     sabotage: "",
     traceReady: false,
+    gaps: false,
     oldBuild: "",
     resyncFailure: false,
     pendingFence: false,
@@ -172,6 +180,7 @@ it.each(
   memoHit,
   sabotage,
   traceReady,
+  gaps,
   ff,
   oldBuild,
   resyncFailure,
@@ -242,6 +251,16 @@ it.each(
           measured_s?: number;
           repeat: number;
           raf: { intervals: number };
+          watchdog: {
+            longGaps: {
+              gapMs: number;
+              prevWorkMs: number;
+              frame: number;
+              seq: number;
+              at_ms: number;
+              epoch_ms: number;
+            }[];
+          };
           error: string | null;
           samples: { seq: number }[];
           shots: { frame: number; seq: number; path: string }[];
@@ -423,6 +442,9 @@ it.each(
   vi.stubGlobal("requestAnimationFrame", (callback: (ts: number) => void) => {
     restoreFlow.push(`raf:${stats[1]}`);
     frames++;
+    if (gaps) {
+      clockMs += [1500, 1501, 1505].includes(stats[1]) ? 400 : 16;
+    }
     queueMicrotask(() => callback(performance.now()));
   });
   vi.stubGlobal("fetch", async (_url: string, options?: RequestInit) => {
@@ -436,6 +458,10 @@ it.each(
   });
   const mark = vi.spyOn(performance, "mark");
   const measure = vi.spyOn(performance, "measure");
+  let clockMs = 0;
+  const now = gaps
+    ? vi.spyOn(performance, "now").mockImplementation(() => clockMs)
+    : null;
   try {
     const query = `input=/recording&nonce=test&warmup=0&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
     const params = new URLSearchParams(query);
@@ -501,6 +527,45 @@ it.each(
       window.__benchTraceReady = true;
     }
     await run;
+    if (gaps) {
+      expect(uploaded?.results.map((row) => row.watchdog.longGaps)).toEqual(
+        Array.from({ length: repeats }, (_, repeat) => {
+          // Setup + prefix drain take two ticks; each measured window then starts at zero.
+          const firstWindowStart = repeat * 1296 + 32;
+          return [
+            [
+              {
+                gapMs: 400,
+                prevWorkMs: 0,
+                frame: 0,
+                seq: 1501,
+                at_ms: 416,
+                epoch_ms: performance.timeOrigin + firstWindowStart + 416,
+              },
+              {
+                gapMs: 400,
+                prevWorkMs: 0,
+                frame: 1,
+                seq: 1502,
+                at_ms: 816,
+                epoch_ms: performance.timeOrigin + firstWindowStart + 816,
+              },
+            ],
+            [
+              {
+                gapMs: 400,
+                prevWorkMs: 0,
+                frame: 0,
+                seq: 1506,
+                at_ms: 416,
+                epoch_ms:
+                  performance.timeOrigin + firstWindowStart + 816 + 16 + 416,
+              },
+            ],
+          ];
+        }).flat(),
+      );
+    }
     if (resyncFailure) {
       expect(uploaded?.results[0].error).toBe(
         `record ${from - 1}: resync: resync_executor requires viewport clear=Always (surface 5)`,
@@ -787,6 +852,7 @@ it.each(
       );
     }
   } finally {
+    now?.mockRestore();
     measure.mockRestore();
     mark.mockRestore();
   }

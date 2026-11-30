@@ -1,11 +1,26 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
 
+import { type WatchdogSample, watchdogVerdict } from "./browser-harness";
+
 type Row = {
+  repeat?: number;
+  window?: number;
+  arm?: string;
+  harness_valid?: boolean;
+  harness_reasons?: string[];
+  watchdog?: WatchdogSample;
   warmup?: boolean;
   error?: string | null;
   measured_s?: number;
@@ -95,7 +110,114 @@ function measuredSeconds(row: Row, notes: string[]): number | undefined {
   }
 }
 
-/** Lift the final page attempt, retaining a watchdog's first attempt separately. */
+type PageResult = {
+  arm?: string;
+  clock?: { offset_ms: number; rtt_ms: number };
+  results: Row[];
+};
+const STREAMS = [
+  "conditions",
+  "cpu_freq",
+  "meminfo",
+  "gpu_memory",
+  "foreground",
+  "page_marks",
+] as const;
+type Poll = { t_ms: number; end_ms?: number };
+type DeviceSamples = { started_at: string } & Partial<
+  Record<(typeof STREAMS)[number], Poll[]>
+>;
+
+function rowVerdict(row: Row) {
+  // Older copied pages have no harness annotation; use the same watchdog/error rule.
+  const verdict = row.watchdog
+    ? watchdogVerdict(row.watchdog)
+    : { valid: true, reasons: [] };
+  return {
+    valid: row.harness_valid ?? (verdict.valid && !row.error),
+    reasons: row.harness_reasons ?? [
+      ...verdict.reasons,
+      ...(row.error ? [row.error] : []),
+    ],
+  };
+}
+
+/** Gap start_ms/end_ms use the sampler clock; null means the clock evidence is unavailable. */
+function gapEntries(
+  page: PageResult,
+  attempt: string,
+  samples?: DeviceSamples,
+) {
+  return page.results
+    .filter((row) => !row.warmup)
+    .flatMap((row) => {
+      const watchdog = row.watchdog;
+      if (!watchdog) return [];
+      return watchdog.longGaps
+        .filter(
+          (gap) =>
+            watchdogVerdict({
+              ...watchdog,
+              longGaps: [gap],
+            }).uncausedGapsMs.length > 0,
+        )
+        .map((gap) => {
+          // epoch_ms is the current rAF callback: the gap ends there, one interval after its start.
+          const end =
+            samples && page.clock && gap.epoch_ms !== undefined
+              ? gap.epoch_ms -
+                page.clock.offset_ms -
+                Date.parse(samples.started_at)
+              : NaN;
+          const end_ms = Number.isFinite(end) ? end : null;
+          const start_ms = end_ms === null ? null : end_ms - gap.gapMs;
+          const polls = Object.fromEntries(
+            start_ms === null || end_ms === null
+              ? []
+              : STREAMS.map((stream) => {
+                  // Old sampler JSON has only t_ms; retain it as a point sample.
+                  const records = (samples?.[stream] ?? []).map((p) => ({
+                    stream,
+                    t_ms: p.t_ms,
+                    end_ms: p.end_ms ?? p.t_ms,
+                  }));
+                  return [
+                    stream,
+                    {
+                      overlaps: records.filter(
+                        (p) => p.t_ms <= end_ms && p.end_ms >= start_ms,
+                      ),
+                      before:
+                        records
+                          .filter((p) => p.end_ms < start_ms)
+                          .sort((a, b) => b.end_ms - a.end_ms)[0] ?? null,
+                      after:
+                        records
+                          .filter((p) => p.t_ms > end_ms)
+                          .sort((a, b) => a.t_ms - b.t_ms)[0] ?? null,
+                    },
+                  ];
+                }),
+          );
+          return {
+            attempt,
+            repeat: row.repeat ?? null,
+            window: row.window ?? null,
+            arm: row.arm ?? page.arm ?? null,
+            gapMs: gap.gapMs,
+            prevWorkMs: gap.prevWorkMs,
+            frame: gap.frame ?? null,
+            seq: gap.seq ?? null,
+            epoch_ms: gap.epoch_ms ?? null,
+            start_ms,
+            end_ms,
+            polls,
+          };
+        });
+    });
+}
+
+/** Lift the final page attempt and retain the first attempt when a page needs a retry. */
 export async function postGate7Leg(
   dir: string,
   benchOk: boolean,
@@ -103,28 +225,70 @@ export async function postGate7Leg(
   const run = join(dir, "run");
   const pages = join(run, "g7x-pages");
   const names = (await entries(pages)).map((e) => e.name).sort();
-  const rerun = names.find((n) => n.endsWith("-r1-rerun"));
-  const first = names.find((n) => n.endsWith("-r1"));
+  const stem = (suffix: string) =>
+    names
+      .find((n) => n.endsWith(suffix) || n.endsWith(`${suffix}.json`))
+      ?.replace(/\.json$/, "");
+  const rerun = stem("-r1-rerun");
+  const first = stem("-r1");
   const final = rerun ?? first;
   const notes: string[] = [];
+  const liftPage = async (name: string, target: string) => {
+    if (names.includes(name)) await lift(join(pages, name), target);
+    else {
+      await mkdir(target, { recursive: true });
+      await copyFile(join(pages, `${name}.json`), join(target, "result.json"));
+    }
+  };
   if (rerun && first) {
-    await lift(join(pages, first), join(dir, "attempt1"));
-    notes.push("Used watchdog rerun; first attempt retained in attempt1.");
+    await liftPage(first, join(dir, "attempt1"));
+    notes.push("Used page rerun; first attempt retained in attempt1.");
   }
-  if (final) await lift(join(pages, final), dir);
-  else {
-    const raw =
-      names.find((n) => n.endsWith("-r1-rerun.json")) ??
-      names.find((n) => n.endsWith("-r1.json"));
-    if (raw) await copyFile(join(pages, raw), join(dir, "result.json"));
-  }
+  if (final) await liftPage(final, dir);
   const result = JSON.parse(
     await readFile(join(dir, "result.json"), "utf8"),
-  ) as { results: Row[] };
+  ) as PageResult;
+  const attempts = [{ attempt: "final", page: result }];
+  if (rerun && first)
+    attempts.push({
+      attempt: "attempt1",
+      page: JSON.parse(
+        await readFile(join(dir, "attempt1", "result.json"), "utf8"),
+      ) as PageResult,
+    });
+  const samplerFile = (await entries(run)).find(
+    (e) => e.isFile() && /^device-samples-.+\.json$/.test(e.name),
+  );
+  const samples = samplerFile
+    ? (JSON.parse(
+        await readFile(join(run, samplerFile.name), "utf8"),
+      ) as DeviceSamples)
+    : undefined;
+  await writeFile(
+    join(dir, "watchdog-gaps.json"),
+    `${JSON.stringify(
+      attempts.flatMap(({ page, attempt }) =>
+        gapEntries(page, attempt, samples),
+      ),
+      null,
+      2,
+    )}\n`,
+  );
+  for (const { page, attempt } of attempts) {
+    for (const row of page.results.filter(
+      (r) => !r.warmup && !rowVerdict(r).valid,
+    )) {
+      notes.push(
+        `Dropped ${attempt} repeat ${row.repeat ?? "unknown"}, window ${row.window ?? "page"}, arm ${row.arm ?? page.arm ?? "page"}: ${rowVerdict(row).reasons.join("; ")}`,
+      );
+    }
+  }
   const rows = result.results.filter((r) => !r.warmup);
   if (!rows.length) throw new Error("Expected at least one measured row");
-  // Multiple windows/arms share one page; count only their measured durations.
-  const durations = rows.map((row) => measuredSeconds(row, notes));
+  // Multiple windows/arms share one page; only valid final-attempt rows contribute measured time.
+  const durations = rows
+    .filter((row) => rowVerdict(row).valid)
+    .map((row) => measuredSeconds(row, notes));
   const measured_s = durations.every((s) => s !== undefined)
     ? durations.reduce((sum, s) => sum + s, 0)
     : undefined;

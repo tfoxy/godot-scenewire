@@ -230,7 +230,14 @@ async function runBench(): Promise<void> {
     if (validator.errors) throw new Error(validator.errors[0]);
     const samples: RecordSample[] = [];
     const rafTimes: number[] = [];
-    const longGaps: { gapMs: number; prevWorkMs: number }[] = [];
+    const longGaps: {
+      gapMs: number;
+      prevWorkMs: number;
+      frame: number;
+      seq: number;
+      at_ms: number;
+      epoch_ms: number;
+    }[] = [];
     let prevWorkMs = 0;
     let lastRaf = -1;
     let error: string | null = null;
@@ -238,7 +245,14 @@ async function runBench(): Promise<void> {
       const ts = await nextFrame();
       const cbStart = performance.now();
       if (lastRaf >= 0 && ts - lastRaf > 250)
-        longGaps.push({ gapMs: ts - lastRaf, prevWorkMs });
+        longGaps.push({
+          gapMs: ts - lastRaf,
+          prevWorkMs,
+          frame: rafTimes.length,
+          seq: i, // Record index about to be accepted (includes resource records).
+          at_ms: ts - t0,
+          epoch_ms: performance.timeOrigin + ts,
+        });
       if (lastRaf >= 0) rafTimes.push(ts - lastRaf);
       lastRaf = ts;
       hashUs = 0;
