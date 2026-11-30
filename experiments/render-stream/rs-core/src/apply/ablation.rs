@@ -796,9 +796,11 @@ pub fn classify_shared_with_dynamic(
         .iter()
         .map(|(&id, it)| (id, lower::lower(&it.commands, &tables)))
         .collect();
+    let passes = canvas_passes(state, viewport);
     classify_items(
         state,
         viewport,
+        &passes,
         payloads,
         &lowered,
         state.items.keys().copied(),
@@ -806,11 +808,95 @@ pub fn classify_shared_with_dynamic(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    static CANVAS_PASS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type CanvasPasses = BTreeMap<Id, Vec<(super::Viewport, geom::Xform)>>;
+
+// Match the old Debug configuration's float identity: signed zeros differ, all NaNs agree.
+fn config_float(value: f32) -> u32 {
+    if value.is_nan() {
+        f32::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ViewportConfig {
+    size: [u32; 2],
+    clear: [u32; 4],
+    global_xform: [u32; 6],
+    cull_mask: u32,
+    format: gsw_canvas_draw_list::Format,
+}
+
+impl From<super::Viewport> for ViewportConfig {
+    fn from(viewport: super::Viewport) -> Self {
+        Self {
+            size: [viewport.width, viewport.height],
+            clear: viewport.clear.map(config_float),
+            global_xform: viewport.global_xform.map(config_float),
+            cull_mask: viewport.cull_mask,
+            format: viewport.format,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ClassificationConfig {
+    has_viewports: bool,
+    viewport: ViewportConfig,
+    cover: Option<(u32, bool)>,
+}
+
+fn same_passes(a: &CanvasPasses, b: &CanvasPasses) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|((id, rows), (other_id, other_rows))| {
+            id == other_id
+                && rows.len() == other_rows.len()
+                && rows
+                    .iter()
+                    .zip(other_rows)
+                    .all(|((vp, xf), (other_vp, other_xf))| {
+                        ViewportConfig::from(*vp) == ViewportConfig::from(*other_vp)
+                            && xf.map(config_float) == other_xf.map(config_float)
+                    })
+        })
+}
+
+// Resolve each ancestor only once, including missing parents and cycles. A provisional None
+// marks the current path; finding it again means the whole path has no canvas ancestor.
+fn item_canvases(state: &ResolvedState) -> IdTable<Option<Id>> {
+    let mut canvases = IdTable::new();
+    let mut path = Vec::new();
+    for &id in state.items.keys() {
+        let mut current = id;
+        let canvas = loop {
+            if let Some(canvas) = canvases.get(&current) {
+                break *canvas;
+            }
+            canvases.insert(current, None);
+            path.push(current);
+            match state.items.get(&current).and_then(|item| item.parent) {
+                Some(parent) if parent.kind == ParentKind::Canvas => break Some(parent.id),
+                Some(parent) => current = parent.id,
+                None => break None,
+            }
+        };
+        for id in path.drain(..) {
+            canvases.insert(id, canvas);
+        }
+    }
+    canvases
+}
+
 // One canvas can be drawn in several targets, with different masks and row transforms.
-fn canvas_passes(
-    state: &ResolvedState,
-    root: super::Viewport,
-) -> BTreeMap<Id, Vec<(super::Viewport, geom::Xform)>> {
+fn canvas_passes(state: &ResolvedState, root: super::Viewport) -> CanvasPasses {
+    #[cfg(test)]
+    CANVAS_PASS_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut out = BTreeMap::<Id, Vec<_>>::new();
     for (&id, c) in &state.canvases {
         if c.attached {
@@ -820,51 +906,48 @@ fn canvas_passes(
     if state.viewports.is_empty() {
         return out;
     }
+    // Viewport sampling also reads commands, inherited materials, shader defaults and proxies.
+    // Viewports have no TxDelta list, so recompute per apply rather than use a partial gate.
+    let canvases = item_canvases(state);
     let mut reached = BTreeSet::new();
     loop {
         let mut sampled = BTreeSet::new();
         for item in state.items.values() {
-            let mut parent = item.parent;
-            let mut seen = BTreeSet::new();
-            while let Some(p) = parent {
-                if p.kind == ParentKind::Canvas {
-                    if out.contains_key(&p.id) {
-                        let material = effective_material(state, item.id)
-                            .and_then(|id| state.materials.get(&id));
-                        let samplers = material
-                            .into_iter()
-                            .flat_map(|m| &m.params)
-                            .chain(&item.instance_params)
-                            .filter_map(|p| match p.value {
-                                ParamValue::Tex(id) => Some(id),
-                                _ => None,
-                            });
-                        let defaults = material
-                            .and_then(|m| m.shader)
-                            .and_then(|id| state.shaders.get(&id))
-                            .into_iter()
-                            .flat_map(|s| &s.default_textures)
-                            .map(|t| t.tex);
-                        for tex in item
-                            .commands
-                            .list
-                            .iter()
-                            .filter_map(Command::tex)
-                            .chain(samplers)
-                            .chain(defaults)
-                        {
-                            let tex = super::proxy_hop(state, tex);
-                            if let Some(v) = state.textures.get(&tex).and_then(|t| t.viewport) {
-                                sampled.insert(v);
-                            }
-                        }
+            if canvases
+                .get(&item.id)
+                .copied()
+                .flatten()
+                .is_some_and(|id| out.contains_key(&id))
+            {
+                let material =
+                    effective_material(state, item.id).and_then(|id| state.materials.get(&id));
+                let samplers = material
+                    .into_iter()
+                    .flat_map(|m| &m.params)
+                    .chain(&item.instance_params)
+                    .filter_map(|p| match p.value {
+                        ParamValue::Tex(id) => Some(id),
+                        _ => None,
+                    });
+                let defaults = material
+                    .and_then(|m| m.shader)
+                    .and_then(|id| state.shaders.get(&id))
+                    .into_iter()
+                    .flat_map(|s| &s.default_textures)
+                    .map(|t| t.tex);
+                for tex in item
+                    .commands
+                    .list
+                    .iter()
+                    .filter_map(Command::tex)
+                    .chain(samplers)
+                    .chain(defaults)
+                {
+                    let tex = super::proxy_hop(state, tex);
+                    if let Some(v) = state.textures.get(&tex).and_then(|t| t.viewport) {
+                        sampled.insert(v);
                     }
-                    break;
                 }
-                if !seen.insert(p.id) {
-                    break;
-                }
-                parent = state.items.get(&p.id).and_then(|i| i.parent);
             }
         }
         let mut added = false;
@@ -914,6 +997,7 @@ fn canvas_passes(
 fn classify_items(
     state: &ResolvedState,
     viewport: super::Viewport,
+    passes: &CanvasPasses,
     payloads: &PayloadStore,
     lowered: &BTreeMap<Id, super::lower::Lowered>,
     ids: impl IntoIterator<Item = Id>,
@@ -930,7 +1014,6 @@ fn classify_items(
         viewport: Some(viewport),
         ..Classes::default()
     };
-    let passes = canvas_passes(state, viewport);
     for id in ids {
         let Some(it) = state.items.get(&id) else {
             continue;
@@ -1226,20 +1309,20 @@ struct ClassificationCache {
     alpha_inputs: IdTable<AlphaInput>,
     alpha_canvases: BTreeMap<Id, (bool, f32)>,
     alpha_mask: Option<u32>,
-    alpha_passes: String,
+    alpha_has_viewports: bool,
+    passes: CanvasPasses,
     lowered: BTreeMap<Id, super::lower::Lowered>,
     lowered_versions: BTreeMap<Id, i64>,
     classes: Classes,
     children: BTreeMap<Id, BTreeSet<Id>>,
     parents: BTreeMap<Id, Id>,
     diagnostic: Option<Applier>,
-    config: String,
-    shader_code: BTreeMap<Hash, String>,
-    mesh_bodies: BTreeMap<Id, (Vec<bool>, Vec<u64>)>,
+    config: Option<ClassificationConfig>,
+    shader_code: BTreeMap<Id, (Option<Hash>, bool)>,
+    mesh_bodies: BTreeMap<Id, MeshBodyKey>,
     instance_bodies: BTreeMap<(bool, Id), u64>,
-    texture_bodies: BTreeMap<Id, (Option<Hash>, bool, usize)>,
-    // Keep previous opacity objects alive until their identities have been compared.
-    opacity: Vec<std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>>,
+    texture_bodies: BTreeMap<Id, TextureBodyKey>,
+    dependencies: ResourceDependencies,
     classified_items: u64,
     lowered_items: u64,
     web_refreshes: u64,
@@ -1252,6 +1335,146 @@ impl std::fmt::Debug for ClassificationCache {
             .field("lowered_items", &self.lowered_items)
             .field("web_refreshes", &self.web_refreshes)
             .finish_non_exhaustive()
+    }
+}
+
+/// Content-addressed bodies need presence checks, not copies of decoded content.
+#[derive(Default)]
+struct MeshBodyKey {
+    surfaces: Vec<(Option<Hash>, bool)>,
+    serials: Vec<u64>,
+}
+
+struct TextureBodyKey {
+    hash: Option<Hash>,
+    present: bool,
+    // Keep the previous object alive so its address cannot be recycled before comparison.
+    opacity: Option<std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Resource {
+    Canvas(Id),
+    Material(Id),
+    Shader(Id),
+    Texture(Id),
+    Mesh(Id),
+    Multimesh(Id),
+    Particles(Id),
+}
+
+/// Direct users only. Item inheritance is expanded through the existing child graph.
+/// Each resource below reads at most one other resource for shared classification.
+#[derive(Default)]
+struct ResourceDependencies {
+    item_inputs: BTreeMap<Id, Vec<Resource>>,
+    item_users: BTreeMap<Resource, BTreeSet<Id>>,
+    resource_inputs: BTreeMap<Resource, Resource>,
+    resource_users: BTreeMap<Resource, BTreeSet<Resource>>,
+}
+
+impl ResourceDependencies {
+    fn resource(&mut self, resource: Resource, input: Option<Resource>) {
+        if self.resource_inputs.get(&resource).copied() == input {
+            return;
+        }
+        if let Some(old) = self.resource_inputs.remove(&resource) {
+            let users = self.resource_users.get_mut(&old).unwrap();
+            users.remove(&resource);
+            if users.is_empty() {
+                self.resource_users.remove(&old);
+            }
+        }
+        if let Some(input) = input {
+            self.resource_inputs.insert(resource, input);
+            self.resource_users
+                .entry(input)
+                .or_default()
+                .insert(resource);
+        }
+    }
+
+    fn item(&mut self, state: &ResolvedState, id: Id) {
+        let item = state.items.get(&id);
+        let inputs = || {
+            item.into_iter().flat_map(|item| {
+                item.parent
+                    .filter(|p| p.kind == ParentKind::Canvas)
+                    .map(|p| Resource::Canvas(p.id))
+                    .into_iter()
+                    .chain(
+                        item.material
+                            .filter(|_| !item.use_parent_material)
+                            .map(Resource::Material),
+                    )
+                    .chain(item.commands.list.iter().flat_map(|command| {
+                        [
+                            command.tex().map(Resource::Texture),
+                            match command {
+                                Command::Mesh { mesh, .. } => Some(Resource::Mesh(*mesh)),
+                                Command::Multimesh { multimesh, .. } => {
+                                    Some(Resource::Multimesh(*multimesh))
+                                }
+                                Command::Particles { particles, .. } => {
+                                    Some(Resource::Particles(*particles))
+                                }
+                                _ => None,
+                            },
+                        ]
+                        .into_iter()
+                        .flatten()
+                    }))
+            })
+        };
+        if item.is_some()
+            && self
+                .item_inputs
+                .get(&id)
+                .is_some_and(|old| old.iter().copied().eq(inputs()))
+        {
+            return;
+        }
+        if let Some(old) = self.item_inputs.remove(&id) {
+            for input in old {
+                // Commands can repeat a resource; erase its reverse edge only once.
+                if let Some(users) = self.item_users.get_mut(&input) {
+                    users.remove(&id);
+                    if users.is_empty() {
+                        self.item_users.remove(&input);
+                    }
+                }
+            }
+        }
+        if item.is_none() {
+            return;
+        }
+        let inputs: Vec<_> = inputs().collect();
+        for &input in &inputs {
+            self.item_users.entry(input).or_default().insert(id);
+        }
+        self.item_inputs.insert(id, inputs);
+    }
+
+    fn affected(
+        &self,
+        roots: impl IntoIterator<Item = Resource>,
+    ) -> (BTreeSet<Resource>, BTreeSet<Id>) {
+        let mut resources: BTreeSet<_> = roots.into_iter().collect();
+        let mut todo: Vec<_> = resources.iter().copied().collect();
+        let mut items = BTreeSet::new();
+        while let Some(resource) = todo.pop() {
+            if let Some(users) = self.item_users.get(&resource) {
+                items.extend(users);
+            }
+            if let Some(users) = self.resource_users.get(&resource) {
+                for &user in users {
+                    if resources.insert(user) {
+                        todo.push(user);
+                    }
+                }
+            }
+        }
+        (resources, items)
     }
 }
 
@@ -1382,6 +1605,118 @@ impl AlphaInput {
 }
 
 impl ClassificationCache {
+    fn mesh_body_changes(
+        &mut self,
+        state: &ResolvedState,
+        delta: &TxDelta,
+        payloads: &PayloadStore,
+        dynamic: &super::dynamic::DynamicMeshes,
+    ) -> BTreeSet<Id> {
+        if delta.full {
+            self.mesh_bodies
+                .retain(|id, _| state.meshes.contains_key(id));
+        } else {
+            for id in &delta.meshes_removed {
+                if !state.meshes.contains_key(id) {
+                    self.mesh_bodies.remove(id);
+                }
+            }
+        }
+        let mut changed = BTreeSet::new();
+        for (&id, mesh) in &state.meshes {
+            let serials = dynamic.get(id).map_or(&[][..], |m| m.serials.as_slice());
+            let surfaces = || {
+                mesh.surfaces.iter().map(|s| {
+                    (
+                        s.hash,
+                        s.hash.is_some_and(|h| payloads.meshes.contains_key(&h)),
+                    )
+                })
+            };
+            if self.mesh_bodies.get(&id).is_some_and(|old| {
+                old.serials == serials && old.surfaces.iter().copied().eq(surfaces())
+            }) {
+                continue;
+            }
+            let key = self.mesh_bodies.entry(id).or_default();
+            key.surfaces.clear();
+            key.surfaces.extend(surfaces());
+            // Dynamic bodies expose per-surface serials. Copy only when those serials change.
+            if key.serials != serials {
+                key.serials.clear();
+                key.serials.extend_from_slice(serials);
+            }
+            changed.insert(id);
+        }
+        changed
+    }
+
+    fn body_changes(
+        &mut self,
+        state: &ResolvedState,
+        delta: &TxDelta,
+        payloads: &PayloadStore,
+        dynamic: &super::dynamic::DynamicMeshes,
+        shader: &mut BTreeSet<Id>,
+        mesh: &mut BTreeSet<Id>,
+    ) -> BTreeSet<Id> {
+        if delta.full {
+            self.shader_code
+                .retain(|id, _| state.shaders.contains_key(id));
+            self.texture_bodies
+                .retain(|id, _| state.textures.contains_key(id));
+        } else {
+            for id in &delta.shaders_removed {
+                if !state.shaders.contains_key(id) {
+                    self.shader_code.remove(id);
+                }
+            }
+            for id in &delta.textures_removed {
+                if !state.textures.contains_key(id) {
+                    self.texture_bodies.remove(id);
+                }
+            }
+        }
+        for (&id, entry) in &state.shaders {
+            let key = (
+                entry.hash,
+                entry
+                    .hash
+                    .is_some_and(|h| payloads.shaders.contains_key(&h)),
+            );
+            if self.shader_code.get(&id) != Some(&key) {
+                self.shader_code.insert(id, key);
+                shader.insert(id);
+            }
+        }
+        mesh.extend(self.mesh_body_changes(state, delta, payloads, dynamic));
+        let mut pixels_changed = BTreeSet::new();
+        for (&id, texture) in &state.textures {
+            let pixels = texture.hash.and_then(|h| payloads.textures.get(&h));
+            let opacity = pixels.and_then(|p| p.opacity.as_ref());
+            let pointer = |p: Option<&std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>>| {
+                p.map(std::sync::Arc::as_ptr)
+            };
+            if self.texture_bodies.get(&id).is_some_and(|old| {
+                old.hash == texture.hash
+                    && old.present == pixels.is_some()
+                    && pointer(old.opacity.as_ref()) == pointer(opacity)
+            }) {
+                continue;
+            }
+            self.texture_bodies.insert(
+                id,
+                TextureBodyKey {
+                    hash: texture.hash,
+                    present: pixels.is_some(),
+                    opacity: opacity.cloned(),
+                },
+            );
+            pixels_changed.insert(id);
+        }
+        pixels_changed
+    }
+
     fn instance_changes(
         &mut self,
         state: &ResolvedState,
@@ -1462,13 +1797,11 @@ impl ClassificationCache {
             .collect();
         let viewport_changes = sync_table(&mut self.resources.viewports, &state.viewports);
         let passes = canvas_passes(state, viewport);
-        let passes_config = if state.viewports.is_empty() {
-            String::new()
-        } else {
-            format!("{passes:?}")
-        };
-        let passes_changed = self.alpha_passes != passes_config;
-        self.alpha_passes = passes_config;
+        let has_viewports = !state.viewports.is_empty();
+        let passes_changed = self.alpha_has_viewports != has_viewports
+            || (has_viewports && !same_passes(&self.passes, &passes));
+        self.alpha_has_viewports = has_viewports;
+        self.passes = passes;
         let reset = passes_changed
             || !viewport_changes.is_empty()
             || self.alpha_mask != Some(viewport.cull_mask)
@@ -1532,26 +1865,10 @@ impl ClassificationCache {
             // Only selected geometry needs its texture sizes and mesh bodies watched.
             let texture = sync_table(&mut self.resources.textures, &state.textures);
             let mesh = sync_table(&mut self.resources.meshes, &state.meshes);
-            let bodies: BTreeMap<_, _> = state
-                .meshes
-                .iter()
-                .map(|(&id, m)| {
-                    (
-                        id,
-                        (
-                            m.surfaces
-                                .iter()
-                                .map(|s| s.hash.is_some_and(|h| payloads.meshes.contains_key(&h)))
-                                .collect(),
-                            dynamic.get(id).map_or_else(Vec::new, |m| m.serials.clone()),
-                        ),
-                    )
-                })
-                .collect();
-            if !texture.is_empty() || !mesh.is_empty() || self.mesh_bodies != bodies {
+            let bodies_changed = self.mesh_body_changes(state, delta, payloads, dynamic);
+            if !texture.is_empty() || !mesh.is_empty() || !bodies_changed.is_empty() {
                 roots.extend(self.classes.items.keys().copied());
             }
-            self.mesh_bodies = bodies;
         }
         // Keep the old child edges until removed parents' descendants have been visited.
         let dirty = descendants(&roots, &self.children);
@@ -1588,7 +1905,7 @@ impl ClassificationCache {
                 };
             }
             let mut alpha = 1.0;
-            let contexts = canvas.and_then(|c| passes.get(&c.id));
+            let contexts = canvas.and_then(|c| self.passes.get(&c.id));
             let mut visible = contexts.is_some_and(|views| {
                 views.iter().any(|(vp, _)| {
                     let mut alpha = 1.0;
@@ -1629,20 +1946,18 @@ impl ClassificationCache {
         requested: Option<&[Action]>,
         native_particles: bool,
     ) {
-        let config = format!(
-            "{:?}:{:?}:{:?}",
-            if state.viewports.is_empty() {
-                None
-            } else {
-                Some(canvas_passes(state, viewport))
-            },
-            viewport,
-            reference
+        let passes = canvas_passes(state, viewport);
+        let config = ClassificationConfig {
+            has_viewports: !state.viewports.is_empty(),
+            viewport: viewport.into(),
+            cover: reference
                 .and_then(|r| r.cover.walk.as_ref())
-                .map(|w| (w.min_cover_area, w.drop_noops))
-        );
-        let reset = self.config != config;
-        self.config = config;
+                .map(|w| (w.min_cover_area, w.drop_noops)),
+        };
+        let reset = self.config.as_ref() != Some(&config)
+            || (config.has_viewports && !same_passes(&self.passes, &passes));
+        self.config = Some(config);
+        self.passes = passes;
         let canvas = sync_delta_table(
             &mut self.resources.canvases,
             &state.canvases,
@@ -1680,81 +1995,68 @@ impl ClassificationCache {
         );
         let (mm, pt) = self.instance_changes(state, payloads);
         let viewport_changes = sync_table(&mut self.resources.viewports, &state.viewports);
-        let shader_code: BTreeMap<_, _> = state
-            .shaders
-            .values()
-            .filter_map(|s| {
-                let hash = s.hash?;
-                Some((hash, payloads.shaders.get(&hash)?.clone()))
-            })
-            .collect();
-        for (&id, entry) in &state.shaders {
-            if entry
-                .hash
-                .is_some_and(|h| self.shader_code.get(&h) != shader_code.get(&h))
-            {
-                shader.insert(id);
-            }
+        let pixels_changed =
+            self.body_changes(state, delta, payloads, dynamic, &mut shader, &mut mesh);
+        // Refresh only changed resource edges. Full states rebuild the index, including removals.
+        if reset || delta.full {
+            self.dependencies = ResourceDependencies::default();
         }
-        self.shader_code = shader_code;
-        let mesh_bodies: BTreeMap<_, _> = state
-            .meshes
-            .iter()
-            .map(|(&id, m)| {
-                (
-                    id,
-                    (
-                        m.surfaces
-                            .iter()
-                            .map(|s| s.hash.is_some_and(|h| payloads.meshes.contains_key(&h)))
-                            .collect(),
-                        dynamic.get(id).map_or_else(Vec::new, |m| m.serials.clone()),
-                    ),
-                )
-            })
-            .collect();
-        for (&id, input) in &mesh_bodies {
-            if self.mesh_bodies.get(&id) != Some(input) {
-                mesh.insert(id);
-            }
-        }
-        self.mesh_bodies = mesh_bodies;
-        let mut opacity = Vec::new();
-        let texture_bodies: BTreeMap<_, _> = state
-            .textures
-            .iter()
-            .map(|(&id, t)| {
-                let pixels = t.hash.and_then(|h| payloads.textures.get(&h));
-                let key = pixels.and_then(|p| p.opacity.as_ref()).map_or(0, |p| {
-                    opacity.push(p.clone());
-                    std::sync::Arc::as_ptr(p) as usize
-                });
-                (id, (t.hash, pixels.is_some(), key))
-            })
-            .collect();
-        let mut pixels_changed = BTreeSet::new();
-        for (&id, input) in &texture_bodies {
-            if self.texture_bodies.get(&id) != Some(input) {
-                pixels_changed.insert(id);
-            }
-        }
-        self.texture_bodies = texture_bodies;
-        self.opacity = opacity;
-        // A canvas texture reads its diffuse even though commands name only the wrapper.
-        loop {
-            let before = texture.len();
-            for (&id, t) in &state.textures {
-                if t.canvas
-                    .as_ref()
+        for id in if reset || delta.full {
+            state.textures.keys().copied().collect()
+        } else {
+            texture.clone()
+        } {
+            self.dependencies.resource(
+                Resource::Texture(id),
+                state
+                    .textures
+                    .get(&id)
+                    .and_then(|t| t.canvas.as_ref())
                     .and_then(|c| c.diffuse)
-                    .is_some_and(|d| texture.contains(&d))
-                {
-                    texture.insert(id);
-                }
-            }
-            if before == texture.len() {
-                break;
-            }
+                    .map(Resource::Texture),
+            );
+        }
+        for id in if reset || delta.full {
+            state.materials.keys().copied().collect()
+        } else {
+            material.clone()
+        } {
+            self.dependencies.resource(
+                Resource::Material(id),
+                state
+                    .materials
+                    .get(&id)
+                    .and_then(|m| m.shader)
+                    .map(Resource::Shader),
+            );
+        }
+        for id in if reset || delta.full {
+            state.multimeshes.keys().copied().collect()
+        } else {
+            mm.clone()
+        } {
+            self.dependencies.resource(
+                Resource::Multimesh(id),
+                state
+                    .multimeshes
+                    .get(&id)
+                    .and_then(|m| m.mesh)
+                    .map(Resource::Mesh),
+            );
+        }
+        for id in if reset || delta.full {
+            state.particles.keys().copied().collect()
+        } else {
+            pt.clone()
+        } {
+            self.dependencies.resource(
+                Resource::Particles(id),
+                state
+                    .particles
+                    .get(&id)
+                    .and_then(|p| p.draw_passes.first().copied().flatten())
+                    .map(Resource::Mesh),
+            );
         }
         let roots: BTreeSet<_> = delta
             .items_upserted
@@ -1791,53 +2093,36 @@ impl ClassificationCache {
             }
             dirty.extend(state.items.keys().copied());
         }
-        let mut resource_roots = BTreeSet::new();
-        if reset
-            || !viewport_changes.is_empty()
-            || !canvas.is_empty()
-            || !material.is_empty()
-            || !shader.is_empty()
-            || !texture.is_empty()
-            || !mesh.is_empty()
-            || !mm.is_empty()
-            || !pt.is_empty()
-        {
-            for (&id, item) in &state.items {
-                let mut hit = reset || !viewport_changes.is_empty();
-                let mut parent = item.parent;
-                let mut seen = BTreeSet::new();
-                while let Some(p) = parent {
-                    if p.kind == ParentKind::Canvas {
-                        hit |= canvas.contains(&p.id);
-                        break;
-                    }
-                    if !seen.insert(p.id) {
-                        break;
-                    }
-                    parent = state.items.get(&p.id).and_then(|i| i.parent);
-                }
-                if let Some(m) = effective_material(state, id) {
-                    hit |= material.contains(&m)
-                        || state
-                            .materials
-                            .get(&m)
-                            .and_then(|m| m.shader)
-                            .is_some_and(|s| shader.contains(&s));
-                }
-                hit |= item.commands.list.iter().any(|c| {
-                    c.tex().is_some_and(|t| texture.contains(&t))
-                        || matches!(c, Command::Mesh { mesh: m, .. } if mesh.contains(m))
-                        || matches!(c, Command::Multimesh { multimesh: m, .. } if mm.contains(m)
-                            || state.multimeshes.get(m).and_then(|m| m.mesh).is_some_and(|m| mesh.contains(&m)))
-                        || matches!(c, Command::Particles { particles: p, .. } if pt.contains(p)
-                            || state.particles.get(p).and_then(|p| p.draw_passes.first().copied().flatten()).is_some_and(|m| mesh.contains(&m)))
-                });
-                if hit {
-                    resource_roots.insert(id);
-                }
-            }
+        for id in if reset || delta.full {
+            state.items.keys().copied().collect()
+        } else {
+            roots
+        } {
+            self.dependencies.item(state, id);
         }
-        dirty.extend(descendants(&resource_roots, &self.children));
+        // A canvas texture reads its diffuse; shaders and instance meshes have direct resource
+        // users too. Traverse from the changed set, with a visited set for diffuse cycles.
+        let changed_resources = canvas
+            .iter()
+            .copied()
+            .map(Resource::Canvas)
+            .chain(material.iter().copied().map(Resource::Material))
+            .chain(shader.iter().copied().map(Resource::Shader))
+            .chain(texture.iter().copied().map(Resource::Texture))
+            .chain(pixels_changed.iter().copied().map(Resource::Texture))
+            .chain(mesh.iter().copied().map(Resource::Mesh))
+            .chain(mm.iter().copied().map(Resource::Multimesh))
+            .chain(pt.iter().copied().map(Resource::Particles));
+        let (resources, resource_roots) = self.dependencies.affected(changed_resources);
+        texture.extend(resources.iter().filter_map(|r| match r {
+            Resource::Texture(id) => Some(*id),
+            _ => None,
+        }));
+        if reset || !viewport_changes.is_empty() {
+            dirty.extend(state.items.keys().copied());
+        } else {
+            dirty.extend(resource_roots);
+        }
         dirty = descendants(&dirty, &self.children);
         self.lowered.retain(|id, _| state.items.contains_key(id));
         self.lowered_versions
@@ -1874,6 +2159,7 @@ impl ClassificationCache {
         let changed = classify_items(
             state,
             viewport,
+            &self.passes,
             payloads,
             &self.lowered,
             dirty.iter().copied(),
@@ -2090,6 +2376,8 @@ pub fn set_ablate(slot: &mut Option<Ablation>, selector: &str) -> Result<(), Str
 mod tests {
     use crate as fixture_core;
     include!("ablation_fixture.rs");
+    include!("ablation_canvas_tests.rs");
+    include!("ablation_resource_tests.rs");
     use fixture_core::apply::ablation::{
         apply_web, classify, classify_fresh, classify_shared, revisit_web, Ablation,
     };
@@ -2099,7 +2387,10 @@ mod tests {
         let (s, mut a, store) = synthetic();
         let mut slot = None;
         super::set_ablate(&mut slot, "").unwrap();
-        assert!(slot.is_none(), "an unused selector must keep the plain path");
+        assert!(
+            slot.is_none(),
+            "an unused selector must keep the plain path"
+        );
         a.apply(&s, &full_delta(&s), &store);
         a.list.consumed();
         super::set_ablate(&mut slot, "drop:text").unwrap();
@@ -2113,7 +2404,10 @@ mod tests {
         let selector = slot.as_mut().unwrap();
         assert!(selector.cache.is_none());
         apply_web(selector, &s, &TxDelta::default(), &store, &mut a);
-        assert_eq!(selector.projected(&s).items[&6].commands, s.items[&6].commands);
+        assert_eq!(
+            selector.projected(&s).items[&6].commands,
+            s.items[&6].commands
+        );
         assert!(selector.projected(&s).items[&4].commands.list.is_empty());
         a.list.consumed();
         super::set_ablate(&mut slot, "").unwrap();

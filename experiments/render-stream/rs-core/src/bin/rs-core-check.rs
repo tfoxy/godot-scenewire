@@ -8,7 +8,7 @@
 //!   rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]
 //!   rs-core-check validate <recording>... [--version 2..17] [--recover]
 //!                          [--item-meta-asked <request json>|none] [--item-meta-dump <path>]
-//!   rs-core-check apply-bench <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--repeats N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
+//!   rs-core-check apply-bench <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
 //!   rs-core-check profile <recording> --store <dir> [--repeats N] [--digest inline|deferred] [--clock time|allocs] [--apply-every N] [--programs synthetic]
 //!   rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
@@ -107,6 +107,7 @@ fn usage() -> ExitCode {
          rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
          rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]\n  \
+         rs-core-check apply-bench <recording> --store <dir> [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--programs synthetic]\n  \
          rs-core-check apply-digests <recording> --store <dir> [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
          rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]\n  \
          rs-core-check validate <recording>... [--version 2..17] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
@@ -1098,7 +1099,33 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let run = || -> Result<(Vec<f64>, Vec<u32>, u64), wire::Error> {
+    // Samples are buffered and written after replay, outside the timed apply region.
+    let sampling = args.get("samples").is_some();
+    fn sample_clock() -> f64 {
+        static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        T0.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e6
+    }
+    if sampling {
+        render_stream_core::prof::set_clock(Some(sample_clock));
+    }
+    let from = args.get("from").and_then(|s| s.parse::<i64>().ok()).unwrap_or(i64::MIN);
+    let to = args.get("to").and_then(|s| s.parse::<i64>().ok()).unwrap_or(i64::MAX);
+    if from > to {
+        eprintln!("rs-core-check apply-bench: --from exceeds --to");
+        return ExitCode::FAILURE;
+    }
+    // Keep prefix work identifiable in sampled stacks; selectors start fresh at `from`.
+    #[inline(never)]
+    fn apply_prefix(
+        a: &mut Applier,
+        v: &Validator,
+        payloads: &PayloadStore,
+    ) {
+        a.apply(v.state(), v.delta(), payloads);
+        a.list.consumed();
+    }
+    let mut samples = Vec::new();
+    let mut run = |repeat: usize| -> Result<(Vec<f64>, Vec<u32>, u64), wire::Error> {
         let version = wire::version_of_magic(&data)
             .ok_or_else(|| wire::Error::new("bad-magic", "not a render-stream recording"))?;
         let spans = wire::split_records(&data, version)?;
@@ -1186,6 +1213,17 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                             None,
                         )?;
                     }
+                    if v.state().seq > to {
+                        break;
+                    }
+                    if v.state().seq < from {
+                        apply_prefix(&mut a, &v, &payloads);
+                        continue;
+                    }
+                    let allocations = if sampling {
+                        render_stream_core::prof::take();
+                        ALLOCATIONS.load(std::sync::atomic::Ordering::Relaxed)
+                    } else { 0 };
                     let t = Instant::now();
                     if let Some(selector) = ablation.as_mut() {
                         render_stream_core::apply::ablation::apply_web(
@@ -1194,9 +1232,33 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                     } else {
                         a.apply(v.state(), v.delta(), &payloads);
                     }
+                    let elapsed_us = t.elapsed().as_secs_f64() * 1e6;
+                    let allocations = if sampling {
+                        ALLOCATIONS.load(std::sync::atomic::Ordering::Relaxed) - allocations
+                    } else { 0 };
                     let st = &a.stats;
                     relowerings += u64::from(st.relowered);
-                    times.push(t.elapsed().as_secs_f64() * 1e6);
+                    times.push(elapsed_us);
+                    if sampling {
+                        let phases: serde_json::Map<String, J> = render_stream_core::prof::NAMES
+                            .iter().zip(render_stream_core::prof::take())
+                            .map(|(name, us)| (name.to_string(), json!(us))).collect();
+                        let (classified, lowered, web_refreshes) = ablation.as_ref()
+                            .map_or((0, 0, 0), |s| s.cache_counts());
+                        samples.push(json!({
+                            "repeat": repeat, "seq": v.state().seq, "apply_us": elapsed_us,
+                            "walk_us": st.walk_us, "assemble_us": st.assemble_us,
+                            "other_us": elapsed_us - st.walk_us - st.assemble_us,
+                            "phases_us": phases,
+                            "relowered": st.relowered, "why": st.why, "allocations": allocations,
+                            "emitted_draws": st.emitted_draws,
+                            "items": v.state().items.len(), "upserted": v.delta().items_upserted.len(),
+                            "commands": v.delta().items_commands.len(),
+                            "classified_cumulative": classified, "lowered_cumulative": lowered,
+                            "web_refreshes_cumulative": web_refreshes,
+                            "projected_cumulative": ablation.as_ref().map_or(0, |s| s.projected_items()),
+                        }));
+                    }
                     whys.push(st.why);
                     if st.why != 0 && std::env::var("RS_APPLY_BENCH_VERBOSE").is_ok() {
                         eprintln!(
@@ -1212,13 +1274,18 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                 }
             }
         }
+        if sampling {
+            if let Some(selector) = &ablation {
+                eprintln!("ablation repeat {repeat}: {}", selector.json());
+            }
+        }
         Ok((times, whys, relowerings))
     };
     let mut all = Vec::new();
     let mut whys = Vec::new();
     let mut relowerings = Vec::new();
-    for _ in 0..repeats {
-        match run() {
+    for repeat in 0..repeats {
+        match run(repeat) {
             Ok((t, w, n)) => {
                 relowerings.push(n);
                 all.extend(t);
@@ -1230,7 +1297,24 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
             }
         }
     }
+    if let Some(path) = args.get("samples") {
+        let write = || -> std::io::Result<()> {
+            let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+            for sample in &samples {
+                writeln!(out, "{sample}")?;
+            }
+            out.flush()
+        };
+        if let Err(e) = write() {
+            eprintln!("rs-core-check apply-bench: {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     println!("re-lowerings per repeat: {relowerings:?}");
+    if all.is_empty() {
+        eprintln!("rs-core-check apply-bench: no transactions in selected range");
+        return ExitCode::FAILURE;
+    }
     all.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let pct = |p: f64| all[((p * all.len() as f64).ceil() as usize).clamp(1, all.len()) - 1];
     let walks = whys.iter().filter(|w| **w != 0).count();
