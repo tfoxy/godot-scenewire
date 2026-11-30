@@ -1430,6 +1430,9 @@
       "paths": [
         "experiments/render-stream/scripts/rig-leg-gate7.sh",
         "experiments/render-stream/scripts/lib/rig-gate7-leg.ts",
+        "experiments/render-stream/scripts/rig-legs-gate7.ts",
+        "experiments/render-stream/scripts/lib/rig-legs-gate7.ts",
+        "experiments/render-stream/scripts/test/rig-legs-gate7.test.ts",
         "experiments/render-stream/scripts/lib/gate7-leg-post.ts",
         "experiments/render-stream/scripts/test/self-test-rig-leg-gate7.ts"
       ],

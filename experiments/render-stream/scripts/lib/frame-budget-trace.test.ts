@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -6,7 +7,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSite, parseArgs, waitTracedBench } from "../gate7-bench";
@@ -16,6 +17,7 @@ import {
   TRACE_CATEGORIES,
   type TraceConnection,
 } from "./frame-budget-trace";
+import { postGate7Leg } from "./gate7-leg-post";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -25,6 +27,33 @@ afterEach(async () => {
 });
 
 describe("CDP trace stream", () => {
+  it("passes an explicit category selection to CDP without changing defaults", async () => {
+    const send = vi.fn(async () => ({}));
+    const categories = ["devtools.timeline", "blink.user_timing"];
+    await startCdpTrace(
+      { send, onComplete: () => () => {}, dispose: async () => {} },
+      "unused",
+      { categories },
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith("Tracing.start", {
+      traceConfig: {
+        recordMode: "recordContinuously",
+        includedCategories: categories,
+      },
+      transferMode: "ReturnAsStream",
+      streamFormat: "json",
+      streamCompression: "gzip",
+    });
+    expect(TRACE_CATEGORIES).toEqual([
+      "toplevel",
+      "devtools.timeline",
+      "gpu",
+      "viz",
+      "disabled-by-default-devtools.timeline.frame",
+      "blink.user_timing",
+    ]);
+  });
+
   it("subscribes before ending, streams text/base64 chunks, and stops idempotently", async () => {
     const dir = await mkdtemp(join(process.cwd(), ".local/trace-test-"));
     dirs.push(dir);
@@ -161,6 +190,7 @@ it.each([
   repeats,
   compression,
 }) => {
+  const categories = ["devtools.timeline", "blink.user_timing"];
   const dir = await mkdtemp(join(process.cwd(), ".local/single-trace-test-"));
   dirs.push(dir);
   const fixture = JSON.parse(
@@ -194,7 +224,7 @@ it.each([
   await waitTracedBench(
     {
       startTrace: async (path, options) => {
-        expect(options).toEqual({ compression });
+        expect(options).toEqual({ compression, categories });
         order.push("start");
         const outputPath = path + (compression === "gzip" ? ".gz" : "");
         return {
@@ -222,6 +252,7 @@ it.each([
     "single window",
     false,
     compression,
+    categories,
   );
   expect(order).toEqual(["start", "release", "wait", "stop"]);
   expect(
@@ -498,4 +529,334 @@ it("defaults trace compression to gzip and accepts only gzip or none", () => {
   expect(() => parseArgs([...base, "--trace-compression"])).toThrow(
     /needs a value/,
   );
+});
+
+it("accepts a non-empty comma category list and leaves defaults to the trace collector", () => {
+  const base = ["--arm", "gsw-rs", "--inputs", "unused", "--out", "unused"];
+  expect(parseArgs(base).traceCategories).toBeUndefined();
+  expect(
+    parseArgs([
+      ...base,
+      "--trace-categories",
+      "devtools.timeline, blink.user_timing",
+    ]).traceCategories,
+  ).toEqual(["devtools.timeline", "blink.user_timing"]);
+  for (const value of ["", " ", ",", "gpu,", ",gpu", "gpu,,viz", "--profile"])
+    expect(() => parseArgs([...base, "--trace-categories", value])).toThrow(
+      /trace-categories/,
+    );
+  expect(() => parseArgs([...base, "--trace-categories"])).toThrow(
+    /needs a value/,
+  );
+});
+
+it("rejects exclusion entries in bench trace categories as offline-only", () => {
+  const base = ["--arm", "gsw-rs", "--inputs", "unused", "--out", "unused"];
+  for (const categories of ["-gpu", "gpu,-viz", "gpu, -viz", "-", "gpu,--viz"])
+    expect(() =>
+      parseArgs([...base, "--trace-categories", categories]),
+    ).toThrow(/trace-categories.*exclusions are offline-only/);
+});
+
+it.each([
+  "-gpu",
+  "gpu, -viz",
+  ["gpu", "-viz"],
+  ["gpu", " -viz"],
+])("rejects exclusion entries in rig trace_categories: %j", async (categories) => {
+  const dir = await mkdtemp(
+    join(process.cwd(), ".local/category-exclusion-leg-"),
+  );
+  dirs.push(dir);
+  const stub = join(dir, "bench.cjs");
+  await writeFile(
+    stub,
+    `#!/usr/bin/env node
+require('node:fs').writeFileSync(require('node:path').join(process.env.RIG_LEG_DIR, 'bench-started'), '');
+process.exit(7);
+`,
+    { mode: 0o755 },
+  );
+  const child = spawn(
+    process.execPath,
+    [
+      "--conditions=development",
+      "--import",
+      "tsx",
+      resolve("experiments/render-stream/scripts/lib/rig-gate7-leg.ts"),
+    ],
+    {
+      cwd: process.cwd(),
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        GATE7_BENCH_CMD: stub,
+        RIG_LEG_DIR: dir,
+        RIG_LEG_JSON: JSON.stringify({
+          args: {
+            input: "unused",
+            rs_build: "unused",
+            from: 10,
+            to: 20,
+            gate7_env: "desktop",
+            trace_categories: categories,
+          },
+        }),
+      },
+    },
+  );
+  const code = await new Promise((ok, fail) => {
+    child.once("error", fail);
+    child.once("exit", ok);
+  });
+  expect(code).toBe(1);
+  expect(
+    JSON.parse(await readFile(join(dir, "leg-result.json"), "utf8")),
+  ).toEqual({
+    ok: false,
+    notes: [
+      "trace_categories takes includes only; exclusions are offline-only",
+    ],
+  });
+  expect(await readdir(dir)).not.toContain("bench-started");
+});
+
+it.each([
+  undefined,
+  "devtools.timeline,blink.user_timing",
+  ["devtools.timeline", "blink.user_timing"],
+])("forwards leg trace_categories to the bench argv: %j", async (categories) => {
+  const dir = await mkdtemp(join(process.cwd(), ".local/category-leg-"));
+  dirs.push(dir);
+  const stub = join(dir, "bench.cjs");
+  await writeFile(
+    stub,
+    `#!/usr/bin/env node
+require('node:fs').writeFileSync(require('node:path').join(process.env.RIG_LEG_DIR, 'argv.json'), JSON.stringify(process.argv.slice(2)));
+process.exit(7);
+`,
+    { mode: 0o755 },
+  );
+  const format =
+    categories === undefined
+      ? undefined
+      : Array.isArray(categories)
+        ? "proto"
+        : "json";
+  const child = spawn(
+    process.execPath,
+    [
+      "--conditions=development",
+      "--import",
+      "tsx",
+      resolve("experiments/render-stream/scripts/lib/rig-gate7-leg.ts"),
+    ],
+    {
+      cwd: process.cwd(),
+      detached: true,
+      stdio: "ignore",
+      env: {
+        ...process.env,
+        GATE7_BENCH_CMD: stub,
+        RIG_LEG_DIR: dir,
+        RIG_LEG_JSON: JSON.stringify({
+          args: {
+            input: "unused",
+            rs_build: "unused",
+            from: 10,
+            to: 20,
+            gate7_env: "desktop",
+            trace_seconds: 1,
+            trace_categories: categories,
+            trace_format: format,
+          },
+        }),
+      },
+    },
+  );
+  const code = await new Promise((ok, fail) => {
+    child.once("error", fail);
+    child.once("exit", ok);
+  });
+  expect(code).toBe(7); // Stub deliberately fails after capturing argv; no browser or device.
+  const argv: string[] = JSON.parse(
+    await readFile(join(dir, "argv.json"), "utf8"),
+  );
+  if (format === undefined) expect(argv).not.toContain("--trace-format");
+  else
+    expect(
+      argv.slice(
+        argv.indexOf("--trace-format"),
+        argv.indexOf("--trace-format") + 2,
+      ),
+    ).toEqual(["--trace-format", format]);
+  if (categories === undefined)
+    expect(argv).not.toContain("--trace-categories");
+  else
+    expect(
+      argv.slice(
+        argv.indexOf("--trace-categories"),
+        argv.indexOf("--trace-categories") + 2,
+      ),
+    ).toEqual(["--trace-categories", "devtools.timeline,blink.user_timing"]);
+});
+
+it.each([
+  "gzip",
+  "none",
+] as const)("collects proto %s bytes with matching CDP params and file name", async (compression) => {
+  const dir = await mkdtemp(join(process.cwd(), ".local/proto-cdp-"));
+  dirs.push(dir);
+  const proto = Buffer.from([0x0a, 0x03, 0xff, 0x00, 0x80]);
+  const data = compression === "gzip" ? gzipSync(proto) : proto;
+  let listener: ((p: { stream?: string }) => void) | undefined;
+  const send = vi.fn(async (method: string) => {
+    if (method === "Tracing.end") listener?.({ stream: "proto-handle" });
+    if (method === "IO.read")
+      return { data: data.toString("base64"), base64Encoded: true, eof: true };
+    return {};
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const trace = await startCdpTrace(
+      {
+        send,
+        onComplete(fn) {
+          listener = fn;
+          return () => {};
+        },
+        dispose: async () => {},
+      },
+      join(dir, "trace.json"),
+      { format: "proto", compression },
+    );
+    expect(send).toHaveBeenCalledWith("Tracing.start", {
+      traceConfig: {
+        recordMode: "recordContinuously",
+        includedCategories: TRACE_CATEGORIES,
+      },
+      transferMode: "ReturnAsStream",
+      streamFormat: "proto",
+      streamCompression: compression,
+    });
+    expect(trace.path).toBe(
+      join(dir, `trace.pb${compression === "gzip" ? ".gz" : ""}`),
+    );
+    expect((await trace.stop()).bytes).toBe(data.length);
+    expect(await readFile(trace.path)).toEqual(data);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("proto"));
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("end→complete"));
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("defaults trace format to json and validates json or proto", () => {
+  const base = ["--arm", "gsw-rs", "--inputs", "unused", "--out", "unused"];
+  expect(parseArgs(base).traceFormat).toBe("json");
+  for (const format of ["json", "proto"])
+    expect(parseArgs([...base, "--trace-format", format]).traceFormat).toBe(
+      format,
+    );
+  for (const format of ["", "protobuf", "JSON"])
+    expect(() => parseArgs([...base, "--trace-format", format])).toThrow(
+      /trace-format.*json.*proto/,
+    );
+  expect(() => parseArgs([...base, "--trace-format"])).toThrow(/needs a value/);
+});
+
+it.each([
+  false,
+  true,
+])("skips proto analysis after stopping replay (multi=%s)", async (multi) => {
+  const dir = await mkdtemp(join(process.cwd(), ".local/proto-bench-"));
+  dirs.push(dir);
+  const order: string[] = [];
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await waitTracedBench(
+      {
+        startTrace: async (path, options) => {
+          expect(path).toBe(join(dir, "trace.pb"));
+          expect(options).toEqual({ compression: "gzip", format: "proto" });
+          order.push("start");
+          return {
+            path: `${path}.gz`,
+            stop: async () => {
+              order.push("stop");
+              await writeFile(
+                `${path}.gz`,
+                gzipSync(Buffer.from([0xff, 0x80])),
+              );
+            },
+          };
+        },
+        evaluate: async <T>(expression: string) => {
+          order.push(expression.includes("TraceReady") ? "release" : "wait");
+          return { state: "done", detail: "done" } as T;
+        },
+        close: async () => {},
+      },
+      dir,
+      "proto probe",
+      multi,
+      "gzip",
+      undefined,
+      "proto",
+    );
+    expect(order).toEqual(["start", "release", "wait", "stop"]);
+    expect(await readdir(dir)).toEqual(["trace.pb.gz"]);
+    expect(
+      log.mock.calls.filter(([message]) =>
+        /proto.*skip.*frame-budget/i.test(String(message)),
+      ),
+    ).toEqual([["gate7-bench: proto trace; skipping frame-budget analysis"]]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it.each([
+  "gzip",
+  "none",
+] as const)("post-processes a proto %s leg without frame-budget files", async (compression) => {
+  const dir = await mkdtemp(join(process.cwd(), ".local/proto-post-"));
+  dirs.push(dir);
+  const page = join(dir, "run/g7x-pages/fixture-gsw-rs-r1");
+  await mkdir(page, { recursive: true });
+  const proto = Buffer.from([0x0a, 0x03, 0xff, 0x00, 0x80]);
+  const data = compression === "gzip" ? gzipSync(proto) : proto;
+  await writeFile(
+    join(page, `trace.pb${compression === "gzip" ? ".gz" : ""}`),
+    data,
+  );
+  const result = {
+    results: [
+      { repeat: 0, harness_valid: true, measured_s: 2 },
+      {
+        repeat: 1,
+        harness_valid: false,
+        harness_reasons: ["watchdog stall"],
+        measured_s: 10,
+      },
+    ],
+  };
+  await writeFile(join(page, "result.json"), JSON.stringify(result));
+  const verdict = await postGate7Leg(dir, true);
+  expect(verdict.ok).toBe(true);
+  expect(verdict.measured_s).toBe(2);
+  expect(verdict.notes).toEqual([expect.stringContaining("watchdog stall")]);
+  const saved = await readFile(join(dir, "trace.pb.gz"));
+  if (compression === "gzip") expect(saved).toEqual(data);
+  expect(gunzipSync(saved)).toEqual(proto);
+  expect(JSON.parse(await readFile(join(dir, "result.json"), "utf8"))).toEqual(
+    result,
+  );
+  expect(
+    (await readdir(dir)).filter(
+      (name) =>
+        name.startsWith("frame-budget") || name.startsWith("trace.json"),
+    ),
+  ).toEqual([]);
 });

@@ -51,26 +51,26 @@ async function lift(source: string, target: string) {
       },
     );
   }
-  try {
-    await copyFile(
-      join(source, "trace.json.gz"),
-      join(target, "trace.json.gz"),
-    );
-    return;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const trace = join(source, "trace.json");
-  try {
-    await pipeline(
-      createReadStream(trace),
-      createGzip(),
-      createWriteStream(join(target, "trace.json.gz")),
-    );
-    await rm(trace);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    await rm(join(target, "trace.json.gz"), { force: true });
+  for (const name of ["trace.json", "trace.pb"]) {
+    const compressed = join(target, `${name}.gz`);
+    try {
+      await copyFile(join(source, `${name}.gz`), compressed);
+      continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const trace = join(source, name);
+    try {
+      await pipeline(
+        createReadStream(trace),
+        createGzip(),
+        createWriteStream(compressed),
+      );
+      await rm(trace);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      await rm(compressed, { force: true });
+    }
   }
 }
 

@@ -19,6 +19,9 @@ export interface LegArgs {
   rs_sabotage?: string[] | string;
   trace_seconds?: number;
   trace_compression?: "gzip" | "none";
+  trace_format?: "json" | "proto";
+  /** Override the collector's included categories for this leg. */
+  trace_categories?: string[] | string;
   repeats?: number;
   warm_frames?: number;
   gate7_env?: "device" | "desktop";
@@ -124,6 +127,21 @@ export async function runLeg(): Promise<number> {
       a.trace_compression !== "none"
     )
       throw new Error("trace_compression must be gzip or none");
+    if (
+      a.trace_format !== undefined &&
+      a.trace_format !== "json" &&
+      a.trace_format !== "proto"
+    )
+      throw new Error("trace_format must be json or proto");
+    if (
+      a.trace_categories !== undefined &&
+      list(a.trace_categories)
+        .split(",")
+        .some((category) => category.trim().startsWith("-"))
+    )
+      throw new Error(
+        "trace_categories takes includes only; exclusions are offline-only",
+      );
     const repeats = a.repeats ?? 1;
     if (!Number.isInteger(repeats) || repeats < 1)
       throw new Error("repeats must be a positive integer");
@@ -152,6 +170,10 @@ export async function runLeg(): Promise<number> {
     if (trace > 0) args.push("--trace-seconds", String(trace));
     if (a.trace_compression !== undefined)
       args.push("--trace-compression", a.trace_compression);
+    if (a.trace_format !== undefined)
+      args.push("--trace-format", a.trace_format);
+    if (a.trace_categories !== undefined)
+      args.push("--trace-categories", list(a.trace_categories));
     if (a.shot_seqs !== undefined) args.push("--shot-seqs", list(a.shot_seqs));
     if (a.rs_sabotage !== undefined)
       args.push("--rs-sabotage", list(a.rs_sabotage));

@@ -24,6 +24,8 @@
 //       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
 //       [--trace-compression gzip|none] # CDP stream compression (default gzip)
 //       [--warm-frames N] # Rust replay: warm N frames per window before measuring (needs ff=1)
+//       [--trace-format json|proto] # CDP stream format (default json; proto skips frame budgets)
+//       [--trace-categories a,b,c] # CDP included categories (default collector categories)
 //       [--missing skip] # Rust replay: leave absent store payloads cold
 //       [--profile]   # G7o2: the core's phase timers on in every Rust page (diagnostics only)
 // `gsw-ts` is the TypeScript arm (G7x renamed it; G7a retired its `gsw` alias: since G7a the GSW
@@ -155,6 +157,8 @@ interface Args {
   profile: boolean;
   traceSeconds: number;
   traceCompression: "gzip" | "none";
+  traceFormat: "json" | "proto";
+  traceCategories: string[] | undefined;
   fromSeq: number | undefined;
   toSeq: number | undefined;
   windows: string | undefined;
@@ -205,6 +209,8 @@ export function parseArgs(argv: string[]): Args {
     profile: false,
     traceSeconds: 0,
     traceCompression: "gzip",
+    traceFormat: "json",
+    traceCategories: undefined,
     fromSeq: undefined,
     toSeq: undefined,
     windows: undefined,
@@ -342,6 +348,30 @@ export function parseArgs(argv: string[]): Args {
         if (compression !== "gzip" && compression !== "none")
           throw new HarnessUsageError("--trace-compression takes gzip or none");
         a.traceCompression = compression;
+        break;
+      }
+      case "--trace-format": {
+        const format = v();
+        if (format !== "json" && format !== "proto")
+          throw new HarnessUsageError("--trace-format takes json or proto");
+        a.traceFormat = format;
+        break;
+      }
+      case "--trace-categories": {
+        const categories = v()
+          .split(",")
+          .map((category) => category.trim());
+        if (categories.some((category) => category.startsWith("-")))
+          throw new HarnessUsageError(
+            "--trace-categories takes includes only; exclusions are offline-only",
+          );
+        if (
+          categories.some((category) => !category || category.startsWith("--"))
+        )
+          throw new HarnessUsageError(
+            "--trace-categories needs a non-empty comma list",
+          );
+        a.traceCategories = categories;
         break;
       }
       case "--trace-seconds":
@@ -997,6 +1027,8 @@ export async function runRustProtocol(
             label,
             multi,
             args.traceCompression,
+            args.traceCategories,
+            args.traceFormat,
           );
         else await waitBench(page, 30 * 60_000, label);
       } finally {
@@ -1152,15 +1184,28 @@ export async function waitTracedBench(
   label: string,
   multi = false,
   compression: "gzip" | "none" = "gzip",
+  categories?: string[],
+  format: "json" | "proto" = "json",
 ): Promise<void> {
   if (!page.startTrace)
     throw new Error("bench page has no browser-target CDP trace connection");
-  const trace = await page.startTrace(join(dir, "trace.json"), { compression });
+  const trace = await page.startTrace(
+    join(dir, format === "proto" ? "trace.pb" : "trace.json"),
+    {
+      compression,
+      ...(format === "json" ? {} : { format }),
+      ...(categories === undefined ? {} : { categories }),
+    },
+  );
   try {
     await page.evaluate("window.__benchTraceReady = true");
     await waitBench(page, 30 * 60_000, label);
   } finally {
     await trace.stop();
+  }
+  if (format === "proto") {
+    console.log("gate7-bench: proto trace; skipping frame-budget analysis");
+    return;
   }
   const reports = windowFrameBudgets(await readTrace(trace.path));
   // Multiple repeats use window-style filenames while keeping legacy single-window budget contents.

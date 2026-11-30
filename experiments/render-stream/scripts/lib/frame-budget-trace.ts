@@ -17,24 +17,34 @@ export interface TraceConnection {
 
 export interface TraceOptions {
   compression?: "gzip" | "none";
+  categories?: string[];
+  format?: "json" | "proto";
 }
 
 /** Browser-target CDP only. Stream chunks go straight to disk, including base64 IO.read chunks. */
 export async function startCdpTrace(
   connection: TraceConnection,
   path: string,
-  { compression = "gzip" }: TraceOptions = {},
+  {
+    compression = "gzip",
+    categories = TRACE_CATEGORIES,
+    format = "json",
+  }: TraceOptions = {},
 ) {
+  const tracePath =
+    format === "proto"
+      ? path.replace(/(?:\.(?:json|pb))?(?:\.gz)?$/, ".pb")
+      : path;
   const outputPath =
-    path.replace(/\.gz$/, "") + (compression === "gzip" ? ".gz" : "");
+    tracePath.replace(/\.gz$/, "") + (compression === "gzip" ? ".gz" : "");
   try {
     await connection.send("Tracing.start", {
       traceConfig: {
         recordMode: "recordContinuously",
-        includedCategories: TRACE_CATEGORIES,
+        includedCategories: categories,
       },
       transferMode: "ReturnAsStream",
-      streamFormat: "json",
+      streamFormat: format,
       streamCompression: compression,
     });
   } catch (error) {
@@ -97,7 +107,7 @@ export async function startCdpTrace(
         bytes,
       };
       console.error(
-        `frame-budget-trace: end→complete ${(metrics.end_ms / 1000).toFixed(2)} s, read ${(metrics.read_ms / 1000).toFixed(2)} s, ${(metrics.bytes / 1_000_000).toFixed(2)} MB (${compression} bytes)`,
+        `frame-budget-trace: end→complete ${(metrics.end_ms / 1000).toFixed(2)} s, read ${(metrics.read_ms / 1000).toFixed(2)} s, ${(metrics.bytes / 1_000_000).toFixed(2)} MB (${compression} bytes, ${format})`,
       );
       return metrics;
     } finally {
