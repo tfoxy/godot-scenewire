@@ -13,7 +13,26 @@
 use super::geom::{self, Rect, Xform};
 use super::{Applier, IdMap, Why};
 use crate::apply::payloads::PayloadStore;
-use crate::state::{Canvas, Id, ParentKind, ResolvedState, TxDelta};
+use crate::state::{Canvas, Commands, Id, Item, Origin, Parent, ParentKind, ResolvedState, TxDelta};
+
+/// Walk-only views of removed frozen records. Commands remain in their lowered records;
+/// the walk needs only the held structure and display, including the original parent edge.
+#[derive(Default)]
+pub(super) struct FrozenWalk {
+    pub items: IdMap<Item>,
+    item_children: IdMap<Vec<Id>>,
+    canvas_items: IdMap<Vec<Id>>,
+}
+
+impl FrozenWalk {
+    pub fn children(&self, parent: Parent) -> &[Id] {
+        let map = match parent.kind {
+            ParentKind::Item => &self.item_children,
+            ParentKind::Canvas => &self.canvas_items,
+        };
+        map.get(&parent.id).map_or(&[], Vec::as_slice)
+    }
+}
 
 /// Floats per item in [`Applier::set_overrides`]' packed table: 6 affine (Godot's column order:
 /// x axis, y axis, origin), 4 modulate, 1 visible (0 hides the subtree), 1 frozen (FRZ-HOOK: hold
@@ -380,16 +399,25 @@ impl Applier {
     /// The redraw path (§3.2 "Redraw"): compose a changed table now, with no transaction. The
     /// changed subtrees' rows are recomputed (`move_subtree`) and marked dirty; a visibility
     /// change, a clip in a moved subtree or a canvas group walks and re-assembles. While a
-    /// transaction is accepted and not applied, nothing is done: that apply composes the table.
+    /// transaction is accepted and not applied, composition is deferred to that apply; frozen
+    /// membership and display are captured from the applied records, before the accepted state
+    /// replaces them. Before the first apply there are no records, so capture the supplied state.
     pub fn refresh_overrides(&mut self, state: &ResolvedState, payloads: &PayloadStore) -> Refresh {
         if !self.overrides_dirty() {
             return Refresh::Clean;
         }
+        // Capture before deferring composition: the next apply may already carry host changes
+        // to the newly frozen subtree. Its membership sync must then keep this display.
+        self.sync_frozen(state);
         if self.prepared || self.first {
             return Refresh::Deferred;
         }
         let changed = std::mem::take(&mut self.ov_changed);
         let mut walk = std::mem::take(&mut self.ov_walk) || self.always_walk;
+        if !walk && self.has_removed_frozen_members(state) {
+            self.stats.why |= Why::MOVE_FALLBACK;
+            walk = true;
+        }
         // I4: a changed subtree that reaches a canvas group walks (`moves_reach_group`).
         if !walk
             && ((self.back_buffer_always_walks && !self.back_buffer_items.is_empty())
@@ -495,11 +523,11 @@ impl Applier {
 
     /// Frozen subtree: recompute the frozen membership (every item under a frozen root)
     /// when the table's `frozen` flags changed, and mark a full item reconcile when a root was
-    /// unfrozen. Called once at the top of `apply`; `set_overrides` (which has no state) only
-    /// records the change. The membership persists across applies, so a frozen subtree whose root
-    /// has since left the state stays held until it is unfrozen: a member whose state entry is
-    /// gone but whose record is held stays while its root is still frozen (the state has no
-    /// parent chain for it to be found again).
+    /// unfrozen. Called by `refresh_overrides` and at the top of `apply`; `set_overrides` (which
+    /// has no state) only records the change. Membership persists across applies, so a frozen
+    /// subtree whose root has left the state stays held until it is unfrozen. A member whose state
+    /// entry is gone but whose record is held stays while its root is still frozen (the state has
+    /// no parent chain for it to be found again).
     pub fn sync_frozen(&mut self, state: &ResolvedState) {
         let unfreeze = !std::mem::take(&mut self.unfrozen).is_empty();
         if !self.frozen_dirty && !unfreeze {
@@ -507,6 +535,9 @@ impl Applier {
         }
         self.frozen_dirty = false;
         self.frozen_res_dirty = true;
+        // A prepared state is accepted but has not been painted. Freeze the applied tree and
+        // its local display instead; the accepted state may have removed or reparented members.
+        let applied = self.prepared && !self.first;
         let old = std::mem::take(&mut self.frozen);
         let roots: Vec<Id> = self
             .overrides
@@ -521,7 +552,11 @@ impl Applier {
                     continue;
                 }
                 self.frozen.insert(cur, root);
-                if let Some(it) = state.items.get(&cur) {
+                if applied {
+                    if let Some(rec) = self.items.get(&cur) {
+                        stack.extend(rec.key.children.iter().copied());
+                    }
+                } else if let Some(it) = state.items.get(&cur) {
                     stack.extend(it.children.iter().copied());
                 }
             }
@@ -536,14 +571,94 @@ impl Applier {
         }
         self.frozen_display.retain(|id, _| self.frozen.contains_key(id));
         for id in self.frozen.keys() {
-            if let Some(item) = state.items.get(id) {
-                self.frozen_display.entry(*id).or_insert_with(|| {
-                    self.tweens.display.get(id).copied()
-                        .unwrap_or_else(|| crate::tweens::Display::host(item))
-                });
+            let display = self.tweens.display.get(id).copied().or_else(|| {
+                if applied {
+                    self.items.get(id).map(|rec| crate::tweens::Display {
+                        xform: rec.xform,
+                        modulate: rec.modulate,
+                        self_modulate: rec.self_modulate,
+                    })
+                } else {
+                    state.items.get(id).map(crate::tweens::Display::host)
+                }
+            });
+            if let Some(display) = display {
+                self.frozen_display.entry(*id).or_insert(display);
             }
         }
         self.reconcile_frozen |= unfreeze;
+    }
+
+    /// Incremental moves read only host edges. A walk restores held removed members that
+    /// those edges no longer name, including top-level items of a moved canvas.
+    pub(super) fn has_removed_frozen_members(&self, state: &ResolvedState) -> bool {
+        self.frozen
+            .keys()
+            .any(|id| !state.items.contains_key(id) && self.items.contains_key(id))
+    }
+
+    /// Restore removed frozen members to traversal without copying the host state or payloads.
+    /// Live items and their child lists still come from the host; a removed member's retained
+    /// structural key supplies its old parent, draw order and children until it is unfrozen.
+    pub(super) fn frozen_walk(&self, state: &ResolvedState) -> FrozenWalk {
+        let mut held = FrozenWalk::default();
+        for id in self
+            .frozen
+            .keys()
+            .filter(|id| !state.items.contains_key(*id))
+        {
+            let Some(rec) = self.items.get(id) else {
+                continue;
+            };
+            let key = &rec.key;
+            if let Some(parent) = key.parent {
+                let map = match parent.kind {
+                    ParentKind::Item => &mut held.item_children,
+                    ParentKind::Canvas => &mut held.canvas_items,
+                };
+                map.entry(parent.id).or_default().push(*id);
+            }
+            held.items.insert(
+                *id,
+                Item {
+                    id: *id,
+                    origin: Origin::Created,
+                    parent: key.parent,
+                    children: key.children.clone(),
+                    visible: key.visible,
+                    draw_index: key.draw_index,
+                    z_index: key.z_index,
+                    z_relative: key.z_relative,
+                    behind: key.behind,
+                    clip: key.clip,
+                    custom_rect: key.custom_rect,
+                    visibility_layer: key.visibility_layer,
+                    texture_filter: key.texture_filter,
+                    texture_repeat: key.texture_repeat,
+                    material: key.material,
+                    use_parent_material: key.use_parent_material,
+                    instance_params: Vec::new(),
+                    canvas_group: key.canvas_group,
+                    copy_to_backbuffer: key.copy_to_backbuffer,
+                    use_identity_transform: key.use_identity_transform,
+                    content_version: rec.content_version,
+                    xform: rec.xform,
+                    modulate: rec.modulate,
+                    self_modulate: rec.self_modulate,
+                    custom_rect_rect: key.custom_rect_rect,
+                    commands: Commands::default(),
+                },
+            );
+        }
+        // Frozen membership is a hash table: equal-index additions must not inherit its order.
+        for children in held
+            .item_children
+            .values_mut()
+            .chain(held.canvas_items.values_mut())
+        {
+            children.sort_unstable();
+        }
+        held
     }
 
     /// FRZ-HOOK: the frozen root `id` is held under, if any: `id` itself is a member, or an item

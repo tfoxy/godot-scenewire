@@ -497,6 +497,8 @@ impl DepIndex {
 struct ItemRec {
     row: u32,
     content_version: i64,
+    /// Whether the held item had commands (canvas groups distinguish empty command lists).
+    has_commands: bool,
     lowered: Lowered,
     vstart: u32,
     vcap: u32,
@@ -3026,6 +3028,8 @@ impl Applier {
                 }
                 self.overrides.remove(&id);
                 let rec = self.items.remove(&id).unwrap();
+                // Released frozen records may still be attached: rebuild the draw list.
+                why |= Why::ITEM_REMOVED;
                 self.items_epoch += 1;
                 self.free_rows.push(rec.row);
                 self.back_buffer_items.remove(&id);
@@ -3069,6 +3073,7 @@ impl Applier {
                 let mut rec = ItemRec {
                     row,
                     content_version: it.content_version,
+                    has_commands: !it.commands.list.is_empty(),
                     lowered,
                     vstart: 0,
                     vcap: 0,
@@ -3105,6 +3110,7 @@ impl Applier {
                 continue;
             };
             {
+                rec.has_commands = !it.commands.list.is_empty();
                 let content_changed = rec.content_version != it.content_version;
                 {
                     // clip-before-clear's model (fixtures/gate3/make_expected.py
@@ -3408,6 +3414,10 @@ impl Applier {
             why |= Why::CANVAS;
         }
         let mut walk = why & !Why::CONTENT_SHAPE != 0 || content_walk || self.always_walk;
+        if !walk && self.has_removed_frozen_members(state) {
+            why |= Why::MOVE_FALLBACK;
+            walk = true;
+        }
         if !walk && self.back_buffer_always_walks && !self.back_buffer_items.is_empty() {
             why |= Why::BACK_BUFFER;
             walk = true;
@@ -3520,6 +3530,7 @@ impl Applier {
         self.walk_serial += 1;
         self.groups.clear();
         let vp = self.viewport;
+        let held = self.frozen_walk(state);
         // The canvases this viewport draws, with their (layer, sublayer) and transform: the root's
         // attached canvases, or (render-stream/16) a surface's `canvases` rows.
         let mut canvases: Vec<(&Canvas, i64, i64, Xform)> = match &self.surface {
@@ -3563,14 +3574,23 @@ impl Applier {
                     canvas.modulate
                 },
             };
-            let (from, to) = self.children_into(state, &canvas.items, &mut stack);
+            let (from, to) = self.children_into(
+                state,
+                &held,
+                crate::state::Parent {
+                    kind: crate::state::ParentKind::Canvas,
+                    id: canvas.id,
+                },
+                &canvas.items,
+                &mut stack,
+            );
             // TAG2: the table is looked at once per walk, never per item: an empty table walks
             // the instance without it.
             let ov = !self.overrides.is_empty();
             for k in from..to {
                 let (child, it) = stack[k];
                 self.cull(
-                    state, child, it, &canvas_xf, None, WHITE, 0, None, &cv, &mut stack, ov,
+                    state, &held, child, it, &canvas_xf, None, WHITE, 0, None, &cv, &mut stack, ov,
                 );
             }
             stack.truncate(from);
@@ -3912,14 +3932,20 @@ impl Applier {
     fn children_into<'s>(
         &mut self,
         state: &'s ResolvedState,
+        held: &'s overrides::FrozenWalk,
+        parent: crate::state::Parent,
         children: &[Id],
         stack: &mut Vec<(Id, &'s Item)>,
     ) -> (usize, usize) {
         let from = stack.len();
         let mut last = i64::MIN;
         let mut in_order = true;
-        for c in children {
-            match state.items.get(c) {
+        let extra = held.children(parent);
+        for c in children
+            .iter()
+            .chain(extra.iter().filter(|c| !children.contains(c)))
+        {
+            match state.items.get(c).or_else(|| held.items.get(c)) {
                 Some(it) => {
                     if it.draw_index > last {
                         last = it.draw_index;
@@ -3948,6 +3974,7 @@ impl Applier {
     fn cull<'s>(
         &mut self,
         state: &'s ResolvedState,
+        held: &'s overrides::FrozenWalk,
         id: Id,
         it: &Item,
         parent_xf: &Xform,
@@ -4057,15 +4084,29 @@ impl Applier {
         } else {
             it.canvas_group
         };
-        let has_commands = !it.commands.list.is_empty();
+        let has_commands = if held.items.contains_key(&id) {
+            self.items.get(&id).is_some_and(|r| r.has_commands)
+        } else {
+            !it.commands.list.is_empty()
+        };
         let use_group = group.is_some_and(|g| g.fit_empty || has_commands);
         let group_from = self.attach.len();
-        let (from, to) = self.children_into(state, &it.children, stack);
+        let (from, to) = self.children_into(
+            state,
+            held,
+            crate::state::Parent {
+                kind: crate::state::ParentKind::Item,
+                id,
+            },
+            &it.children,
+            stack,
+        );
         for k in from..to {
             let (c, ci) = stack[k];
             if ci.behind || use_group {
                 self.cull(
                     state,
+                    held,
                     c,
                     ci,
                     &final_xf,
@@ -4259,6 +4300,7 @@ impl Applier {
             if !ci.behind && !use_group {
                 self.cull(
                     state,
+                    held,
                     c,
                     ci,
                     &final_xf,

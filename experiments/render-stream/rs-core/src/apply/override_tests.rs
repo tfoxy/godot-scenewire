@@ -839,6 +839,352 @@ fn frozen_holds_records_through_change_and_removal_then_unfreeze() {
 }
 
 #[test]
+fn frozen_next_apply_change_matches_unchanged_oracle_after_rewalk() {
+    let store = PayloadStore::default();
+    for phase in ["drawn", "prepared", "first"] {
+        for change in ["xform", "commands", "both", "removed"] {
+            let first = phase == "first";
+            // A first apply has no lowered commands to hold; structural edits here exercise
+            // the prepared path's membership in the previously painted tree.
+            if (first && change != "xform") || (phase != "prepared" && change == "removed") {
+                continue;
+            }
+            let original = base();
+            let mut changed = original.clone();
+            let mut delta = TxDelta {
+                seq: 2,
+                items_upserted: vec![C1],
+                ..TxDelta::default()
+            };
+            if matches!(change, "xform" | "both") {
+                changed.items.get_mut(&C1).unwrap().xform[4] += 40.0;
+            }
+            if matches!(change, "commands" | "both") {
+                let child = changed.items.get_mut(&C1).unwrap();
+                child.commands = Commands::default();
+                child.content_version += 1;
+                delta.items_commands = vec![C1];
+            }
+            if change == "removed" {
+                changed.items.get_mut(&P).unwrap().children = vec![C2];
+                delta.items_upserted.push(P);
+                changed.items.remove(&C1);
+                delta.items_upserted = vec![P];
+                delta.items_removed = vec![C1];
+            }
+            if first {
+                delta = full_delta(&changed);
+                delta.seq = 2;
+            }
+            let unchanged_delta = if first {
+                TxDelta {
+                    seq: 2,
+                    ..full_delta(&original)
+                }
+            } else {
+                TxDelta {
+                    seq: 2,
+                    ..TxDelta::default()
+                }
+            };
+            let mut actual = applier();
+            let mut oracle = applier();
+            let (ids, vals) = frozen_table(P);
+            for (ap, accepted, tx) in [
+                (&mut actual, &changed, &delta),
+                (&mut oracle, &original, &unchanged_delta),
+            ] {
+                if !first {
+                    ap.apply(&original, &full_delta(&original), &store);
+                }
+                if phase == "prepared" {
+                    ap.prepare(accepted, tx);
+                }
+                ap.set_overrides(&ids, &vals).unwrap();
+                // gsw-rs refreshes with the accepted state after prepare, before apply.
+                let refresh_state = if phase == "prepared" {
+                    accepted
+                } else {
+                    &original
+                };
+                let refresh = ap.refresh_overrides(refresh_state, &store);
+                if phase != "drawn" {
+                    assert_eq!(refresh, Refresh::Deferred);
+                }
+                ap.apply(accepted, tx, &store);
+            }
+            assert_eq!(
+                actual.paint_digest(),
+                oracle.paint_digest(),
+                "FRZ bug (a): next apply changed frozen display, phase={phase}, change={change}"
+            );
+            for scaled in [false, true] {
+                let mut vp = *oracle.viewport();
+                if scaled {
+                    vp.width /= 2;
+                    vp.height /= 2;
+                    vp.global_xform = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+                }
+                actual.set_viewport(vp);
+                oracle.set_viewport(vp);
+                assert!(actual.reapply(&changed, &store));
+                assert!(oracle.reapply(&original, &store));
+                assert_eq!(
+                    actual.paint_digest(), oracle.paint_digest(),
+                    "FRZ bug (a): rewalk changed frozen display, phase={phase}, change={change}, scaled={scaled}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn frozen_prepared_membership_uses_applied_children() {
+    let original = base();
+    let store = PayloadStore::default();
+    for removed in [false, true] {
+        let mut accepted = original.clone();
+        accepted.items.get_mut(&P).unwrap().children = vec![C2];
+        let mut delta = TxDelta {
+            seq: 2,
+            items_upserted: vec![P],
+            ..TxDelta::default()
+        };
+        if removed {
+            accepted.items.remove(&C1);
+            delta.items_removed = vec![C1];
+        } else {
+            accepted.items.get_mut(&C1).unwrap().parent = Some(in_item(G));
+            accepted.items.get_mut(&G).unwrap().children.push(C1);
+            delta.items_upserted.extend([G, C1]);
+        }
+        let mut ap = applier();
+        ap.apply(&original, &full_delta(&original), &store);
+        ap.prepare(&accepted, &delta);
+        let (ids, vals) = frozen_table(P);
+        ap.set_overrides(&ids, &vals).unwrap();
+        assert_eq!(ap.refresh_overrides(&accepted, &store), Refresh::Deferred);
+        for id in [P, C1, C2] {
+            assert_eq!(
+                ap.frozen.get(&id),
+                Some(&P),
+                "prepared member {id}, removed={removed}"
+            );
+            assert_eq!(
+                ap.frozen_display.get(&id),
+                Some(&crate::tweens::Display::host(&original.items[&id]))
+            );
+        }
+    }
+}
+
+#[test]
+fn frozen_host_removal_matches_unchanged_oracle_after_rewalk() {
+    let store = PayloadStore::default();
+    for case in ["subtree", "canvas-root", "child", "group", "empty-group"] {
+        let mut original = base();
+        if case.ends_with("group") {
+            let commands = original.items[&C1].commands.clone();
+            let parent = original.items.get_mut(&P).unwrap();
+            parent.canvas_group = Some(CanvasGroup {
+                mode: CanvasGroupMode::Transparent,
+                clear_margin: 0.0,
+                fit_empty: true,
+                fit_margin: 0.0,
+                blur_mipmaps: false,
+            });
+            if case == "group" {
+                parent.commands = commands;
+            }
+        }
+        let mut removed = original.clone();
+        let mut actual = applier();
+        let mut oracle = applier();
+        let root = if case == "canvas-root" { G } else { P };
+        for ap in [&mut actual, &mut oracle] {
+            ap.apply(&original, &full_delta(&original), &store);
+            // Capture before the removal, isolating deletion from late capture.
+            freeze(ap, &original, &store, &[root], 2);
+        }
+        let (removed_ids, upserted) = match case {
+            "canvas-root" => {
+                removed.canvases.get_mut(&CANVAS).unwrap().items = vec![Q];
+                (vec![G, P, C1, C2], Vec::new())
+            }
+            "child" => {
+                removed.items.get_mut(&P).unwrap().children = vec![C2];
+                (vec![C1], vec![P])
+            }
+            _ => {
+                removed.items.get_mut(&G).unwrap().children.clear();
+                (vec![P, C1, C2], vec![G])
+            }
+        };
+        for id in &removed_ids {
+            removed.items.remove(id);
+        }
+        actual.apply(
+            &removed,
+            &TxDelta {
+                seq: 3,
+                canvases_upserted: if case == "canvas-root" {
+                    vec![CANVAS]
+                } else {
+                    Vec::new()
+                },
+                items_upserted: upserted,
+                items_removed: removed_ids,
+                ..TxDelta::default()
+            },
+            &store,
+        );
+        oracle.apply(
+            &original,
+            &TxDelta {
+                seq: 3,
+                ..TxDelta::default()
+            },
+            &store,
+        );
+        assert_eq!(
+            actual.paint_digest(),
+            oracle.paint_digest(),
+            "FRZ bug (b): host removal changed frozen display, case={case}"
+        );
+        for scaled in [false, true] {
+            let mut vp = *oracle.viewport();
+            if scaled {
+                vp.width /= 2;
+                vp.height /= 2;
+                vp.global_xform = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+            }
+            actual.set_viewport(vp);
+            oracle.set_viewport(vp);
+            assert!(actual.reapply(&removed, &store));
+            assert!(oracle.reapply(&original, &store));
+            assert_eq!(
+                actual.paint_digest(),
+                oracle.paint_digest(),
+                "FRZ bug (b): rewalk changed frozen display, case={case}, scaled={scaled}"
+            );
+        }
+        // Clearing the freeze must release the restored edges as well as the held records.
+        actual.set_overrides(&[], &[]).unwrap();
+        actual.apply(
+            &removed,
+            &TxDelta {
+                seq: 4,
+                ..TxDelta::default()
+            },
+            &store,
+        );
+        let mut fresh = Applier::new(*actual.viewport());
+        fresh.apply(&removed, &full_delta(&removed), &store);
+        assert_eq!(
+            actual.paint_digest(),
+            fresh.paint_digest(),
+            "unfreeze, case={case}"
+        );
+    }
+}
+
+
+#[test]
+fn frozen_removed_members_follow_live_ancestor_move_and_redraw() {
+    let store = PayloadStore::default();
+    for (canvas_root, redraw) in [(false, false), (true, false), (false, true)] {
+        let mut original = base();
+        let mut removed = original.clone();
+        let mut actual = applier();
+        let mut oracle = applier();
+        let root = if canvas_root { G } else { P };
+        for ap in [&mut actual, &mut oracle] {
+            ap.apply(&original, &full_delta(&original), &store);
+            freeze(ap, &original, &store, &[root], 2);
+        }
+        let mut removed_ids = vec![P, C1, C2];
+        let mut removal = TxDelta {
+            seq: 3,
+            ..TxDelta::default()
+        };
+        if canvas_root {
+            removed_ids.push(G);
+            removed.canvases.get_mut(&CANVAS).unwrap().items = vec![Q];
+            removal.canvases_upserted = vec![CANVAS];
+        } else {
+            removed.items.get_mut(&G).unwrap().children.clear();
+            removal.items_upserted = vec![G];
+        }
+        for id in &removed_ids {
+            removed.items.remove(id);
+        }
+        removal.items_removed = removed_ids;
+        actual.apply(&removed, &removal, &store);
+        oracle.apply(
+            &original,
+            &TxDelta {
+                seq: 3,
+                ..TxDelta::default()
+            },
+            &store,
+        );
+        assert_eq!(actual.paint_digest(), oracle.paint_digest(), "before move");
+        if redraw {
+            // A non-frozen override on the live ancestor must move the held subtree.
+            let ancestor = G;
+            let (mut ids, mut vals) = frozen_table(root);
+            let (extra_ids, extra_vals) = table(ancestor, LIFT, TINT, true);
+            ids.extend(extra_ids);
+            vals.extend(extra_vals);
+            for (ap, state) in [(&mut actual, &removed), (&mut oracle, &original)] {
+                ap.set_overrides(&ids, &vals).unwrap();
+                ap.refresh_overrides(state, &store);
+            }
+        } else {
+            let mut movement = TxDelta {
+                seq: 4,
+                ..TxDelta::default()
+            };
+            if canvas_root {
+                for state in [&mut removed, &mut original] {
+                    state.canvases.get_mut(&CANVAS).unwrap().xform[4] += 1.0;
+                }
+                movement.canvases_upserted = vec![CANVAS];
+            } else {
+                for state in [&mut removed, &mut original] {
+                    state.items.get_mut(&G).unwrap().xform[4] += 1.0;
+                }
+                movement.items_upserted = vec![G];
+            }
+            actual.apply(&removed, &movement, &store);
+            oracle.apply(&original, &movement, &store);
+        }
+        assert_eq!(
+            actual.paint_digest(),
+            oracle.paint_digest(),
+            "removed frozen members missed movement, canvas_root={canvas_root}, redraw={redraw}"
+        );
+        for scaled in [false, true] {
+            let mut vp = *oracle.viewport();
+            if scaled {
+                vp.width /= 2;
+                vp.height /= 2;
+                vp.global_xform = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+            }
+            for (ap, state) in [(&mut actual, &removed), (&mut oracle, &original)] {
+                ap.set_viewport(vp);
+                assert!(ap.reapply(state, &store));
+            }
+            assert_eq!(
+                actual.paint_digest(),
+                oracle.paint_digest(),
+                "rewalk, canvas_root={canvas_root}, redraw={redraw}, scaled={scaled}"
+            );
+        }
+    }
+}
+
+#[test]
 fn sabotage_frozen_still_applies_is_caught() {
     let store = PayloadStore::default();
     let mut s = base();
