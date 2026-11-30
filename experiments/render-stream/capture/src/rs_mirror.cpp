@@ -5391,7 +5391,24 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
   return out;
 }
 
-MaterialEntry Mirror::wire_material(const Material &material) {
+bool Mirror::unresolved_shader_defaults(const Material &material) const {
+  const auto *shader = material.has_shader ? shaders_.find(material.shader) : nullptr;
+  return shader != nullptr && !shader->unresolvable_defaults.empty();
+}
+
+void Mirror::shader_defaults_changed(std::uint32_t shader) {
+  // A default's resolvability changes the material entry even though no material setter ran.
+  // Propagate at the mutation, like shader free, so idle snapshots need no additional walk.
+  for (auto &entry : materials_.unmarked()) {
+    Material &material = entry.second;
+    if (material.has_shader && material.shader == shader) {
+      materials_.mark(entry.first, &material);
+      ++material.version;
+    }
+  }
+}
+
+MaterialEntry Mirror::wire_material(const Material &material) const {
   MaterialEntry out;
   out.id = material.id;
   out.origin = material.origin;
@@ -5402,9 +5419,15 @@ MaterialEntry Mirror::wire_material(const Material &material) {
     out.status = MaterialStatus::Unsupported;
     out.has_reason = true;
     out.reason = MaterialReason::UnknownShader;
+  } else if (unresolved_shader_defaults(material)) {
+    out.status = MaterialStatus::Unsupported;
+    out.has_reason = true;
+    out.reason = MaterialReason::UnknownTexture;
   }
   const Material::WireParams &wire = wire_params(material);
   const MaterialStatus status = out.status;
+  const bool has_reason = out.has_reason;
+  const MaterialReason reason = out.reason;
   out.params = wire.params;
   if (wire.unsupported && out.status == MaterialStatus::Ok) {
     out.status = MaterialStatus::Unsupported;
@@ -5415,8 +5438,8 @@ MaterialEntry Mirror::wire_material(const Material &material) {
     // PM5: what a connection below /12 sees (the Array parameter refused, as before PM5).
     MaterialEntry below = out;
     below.status = status;
-    below.has_reason = material.shader_unknown;
-    below.reason = MaterialReason::UnknownShader;
+    below.has_reason = has_reason;
+    below.reason = reason;
     below.params = wire.below_params;
     if (wire.below_unsupported && below.status == MaterialStatus::Ok) {
       below.status = MaterialStatus::Unsupported;
@@ -5554,7 +5577,7 @@ bool Mirror::material_unsupported(std::uint32_t material_id) const {
     return t != textures_.all().end() &&
            (t->second.status == TextureStatus::Unsupported || pending_ids_.count(tex) != 0);
   };
-  // P3-CAP: wire_material()'s status without building the entry (the same two conditions).
+  // wire_material()'s status without building the entry.
   const Material::WireParams &wire = wire_params(material);
   if (material.shader_unknown || wire.unsupported) {
     return true;
@@ -5634,6 +5657,7 @@ void Mirror::shader_set_default_texture_parameter(std::uint64_t rid, const std::
     return;
   }
   const auto key = std::make_pair(name, index);
+  const bool was_unresolved = !shader->unresolvable_defaults.empty();
   shader->default_textures.erase(key);
   shader->unresolvable_defaults.erase(key);
   if (texture != 0) {
@@ -5646,6 +5670,9 @@ void Mirror::shader_set_default_texture_parameter(std::uint64_t rid, const std::
     }
   }
   ++shader->version;
+  if (was_unresolved != !shader->unresolvable_defaults.empty()) {
+    shader_defaults_changed(shader->id);
+  }
 }
 
 void Mirror::material_create(std::uint64_t rid, std::uint64_t frame) {
@@ -8046,11 +8073,15 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
     if (dep.kind == 2) {
       Shader *shader = recover_commands_ ? shaders_.mut(dep.owner) : nullptr;
       if (!shader) continue;
+      const bool was_unresolved = !shader->unresolvable_defaults.empty();
       for (auto it = shader->unresolvable_defaults.begin(); it != shader->unresolvable_defaults.end();) {
         if (it->second != rid) { ++it; continue; }
         shader->default_textures[it->first] = out.published_id;
         it = shader->unresolvable_defaults.erase(it);
         ++shader->version;
+      }
+      if (was_unresolved != !shader->unresolvable_defaults.empty()) {
+        shader_defaults_changed(shader->id);
       }
       continue;
     }

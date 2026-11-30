@@ -3148,6 +3148,153 @@ void test_material_params() {
         "create_from_shader with an unknown shader RID: shader null, unknown-shader");
 }
 
+void test_material_unresolved_shader_defaults() {
+  using namespace grc::rs2;
+  // Exercise both hook-created and late-adopted resources. Shadow compares each cached
+  // snapshot with the independent full walk, including all resource and derived item fields.
+  for (bool adopted : {false, true}) {
+    Mirror m;
+    bind_root(&m);
+    m.set_hc_shadow(true, ProtocolVersion::V12);
+    m.set_recover(true, true, true);
+    // The adopter stages missing texture RIDs before binding defaults; these are scheduling
+    // dependencies, rather than the owner-deduplicated diagnostic refusal notes.
+    for (std::uint64_t rid : {0x900, 0x901, 0x902}) m.texture_stage_pending(rid);
+    if (adopted) {
+      m.shader_adopt(0x800, shader_input(kTint), 1);
+      m.material_adopt(0x700, 1);
+      m.material_set_shader(0x700, 0x800, 1);
+    } else {
+      m.shader_create_from_code(0x800, shader_input(kTint), 1);
+      m.material_create_from_shader(0x700, 0x800, 1);
+    }
+    m.material_create_from_shader(0x701, 0x800, 1);  // a second user of the shader
+    m.shader_create_from_code(0x801, shader_input(kTint), 1);
+    m.material_create_from_shader(0x702, 0x801, 1);  // unrelated material
+    for (std::uint64_t rid : {100, 101, 102}) {
+      m.canvas_item_create(rid, 1);
+      m.set_parent(rid, rid == 101 ? 100 : kRootCanvas, 1);
+    }
+    m.set_material(100, 0x700, 1);
+    m.set_use_parent_material(101, true, 1);
+    m.set_material(102, 0x701, 1);
+    m.set_draw_index(102, 1, 1);
+    Snapshot previous = m.snapshot(1, 1).state;
+    std::uint64_t seq = 1;
+    const auto capture = [&](bool unsupported, bool bumped) {
+      ++seq;
+      Snapshot current = m.snapshot(seq, seq).state;
+      for (std::uint32_t id : {1, 2}) {
+        const auto *mat = material(current, id);
+        check(mat && mat->status == (unsupported ? MaterialStatus::Unsupported : MaterialStatus::Ok) &&
+                  mat->has_reason == unsupported &&
+                  (!unsupported || mat->reason == MaterialReason::UnknownTexture),
+              "unresolved shader default: shared wire material is unsupported/unknown-texture");
+        check(mat && mat->version == material(previous, id)->version + (bumped ? 1 : 0),
+              "unresolved shader default transition bumps every bound material version once");
+      }
+      check(material_entry_difference(*material(current, 3), *material(previous, 3)) == nullptr,
+            "shader default mutation leaves unrelated material unchanged");
+      for (std::uint32_t id : {1, 2, 3}) {
+        check(has_entry(current, id, "canvas_item_set_material",
+                        UnsupportedReason::UnsupportedMaterial) == unsupported,
+              "shared and inherited items agree with serialized effective material status");
+      }
+      const auto patch = make_patch(previous, current);
+      check(patch.materials.size() == (bumped ? 2u : 0u),
+            "shader default transition marks just its material users for the patch");
+      check(encode_transaction(make_full(resolve(previous, patch))) ==
+                encode_transaction(make_full(current)),
+            "shader default transition: resolved patch equals full transaction byte for byte");
+      check(m.stats().hc_shadow_mismatches == 0,
+            "shader default transition: cached resources and derived entries equal full walk");
+      previous = std::move(current);
+    };
+    m.shader_set_default_texture_parameter(0x800, "paints", 0x900, 0, 2);
+    capture(true, true);  // default set on an already published material
+    m.shader_set_default_texture_parameter(0x800, "paints", 0, 0, 3);
+    capture(false, true);  // clearing the last unresolved binding restores support
+    m.shader_set_default_texture_parameter(0x800, "paints", 0x900, 0, 4);
+    capture(true, true);
+    // A second unresolved array slot keeps the material unsupported until both resolve.
+    m.shader_set_default_texture_parameter(0x800, "paints", 0x901, 1, 5);
+    capture(true, false);
+    grc::rs::PayloadPtr bytes;
+    const auto copy = rgba8_copy(4, 4, fill(4, 4, 3), &bytes);
+    m.texture_adopt(0x900, copy, bytes, AdoptedContent::Current, 6);
+    capture(true, false);
+    m.texture_adopt(0x901, copy, bytes, AdoptedContent::Current, 7);
+    capture(false, true);  // late recovery of the last unresolved default
+    m.texture_adopt(0x901, copy, bytes, AdoptedContent::Current, 8);
+    capture(false, false);  // duplicate adoption and stale cleared dependency do nothing
+
+    // RID rebinding retains the shader identity and its unresolved defaults. Binding a
+    // material to it must use the same status as create_from_shader and adoption do.
+    m.shader_set_default_texture_parameter(0x800, "paints", 0x902, 0, 9);
+    capture(true, true);
+    m.shader_rebind(0x800, 0x802);
+    m.material_set_shader(0x700, 0x801, 10);
+    auto rebound = m.snapshot(++seq, 10).state;
+    check(material(rebound, 1)->status == MaterialStatus::Ok &&
+              material(rebound, 1)->version == material(previous, 1)->version + 1 &&
+              !has_entry(rebound, 2, "canvas_item_set_material", UnsupportedReason::UnsupportedMaterial),
+          "rebinding to a resolved shader restores own and inherited material support");
+    m.material_set_shader(0x700, 0x802, 11);
+    const auto unresolved = m.snapshot(++seq, 11).state;
+    check(material(unresolved, 1)->status == MaterialStatus::Unsupported &&
+              material(unresolved, 1)->reason == MaterialReason::UnknownTexture &&
+              material(unresolved, 1)->version == material(rebound, 1)->version + 1,
+          "rebinding to unresolved shader after RID rebind publishes unknown-texture");
+    check(m.stats().hc_shadow_mismatches == 0,
+          "shader and material rebinds preserve cached/full-walk equality");
+  }
+}
+
+void test_material_unresolved_defaults_below_v12() {
+  using namespace grc::rs2;
+  Mirror m;
+  bind_root(&m);
+  m.set_hc_shadow(true, ProtocolVersion::V12);
+  Mirror::ParticlesOptions options;
+  options.enabled = true;
+  options.param_arrays = true;
+  m.set_particles(options);
+  m.shader_create_from_code(0x800, shader_input(kTint), 1);
+  m.material_create_from_shader(0x700, 0x800, 1);
+  grc::rs::DecodedParam array;
+  array.type = "array";
+  array.status = "unsupported";
+  array.reason = "param-type";
+  array.array_form = true;
+  array.array_type = "int32";
+  array.array_n = 2;
+  array.array_f = {1, 0};
+  m.material_set_param(0x700, "flags", array, 1);
+  m.shader_set_default_texture_parameter(0x800, "paints", 0x900, 0, 1);
+  auto before = m.snapshot(1, 1).state;
+  const auto *mat = material(before, 1);
+  check(mat && mat->status == MaterialStatus::Unsupported && mat->has_reason &&
+            mat->reason == MaterialReason::UnknownTexture && mat->below_v12 &&
+            mat->below_v12->status == MaterialStatus::Unsupported && mat->below_v12->has_reason &&
+            mat->below_v12->reason == MaterialReason::UnknownTexture,
+        "unresolved default status and reason survive the below-/12 material form");
+  m.shader_set_default_texture_parameter(0x800, "paints", 0, 0, 2);
+  auto after = m.snapshot(2, 2).state;
+  mat = material(after, 1);
+  check(mat && mat->status == MaterialStatus::Ok && !mat->has_reason && mat->below_v12 &&
+            mat->below_v12->status == MaterialStatus::Unsupported &&
+            mat->below_v12->reason == MaterialReason::ParamType,
+        "cleared default restores each protocol version's own parameter verdict");
+  for (auto version : {ProtocolVersion::V5, ProtocolVersion::V11, ProtocolVersion::V12}) {
+    before.version = after.version = version;
+    check(encode_transaction(make_full(resolve(before, make_patch(before, after)))) ==
+              encode_transaction(make_full(after)),
+          "unresolved default full/patch equality holds at /5, /11 and /12");
+  }
+  check(m.stats().hc_shadow_mismatches == 0,
+        "below-/12 unresolved default cached material equals full walk");
+}
+
 void test_material_items_and_derived_entries() {
   Mirror m;
   bind_root(&m);
@@ -5557,6 +5704,8 @@ int main() {
   test_material_tables_lifecycle();
   test_material_params();
   test_material_params_shared();
+  test_material_unresolved_shader_defaults();
+  test_material_unresolved_defaults_below_v12();
   test_material_items_and_derived_entries();
   test_canvas_modulate_and_light();
   test_canvas_layers();

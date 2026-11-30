@@ -797,7 +797,8 @@ class Mirror {
   void shader_set_code(std::uint64_t rid, const ShaderCodeInput &code, std::uint64_t frame);
   // shader_set_default_texture_parameter: the (name, index) entry set to a known texture's id or
   // removed for RID(); an unknown texture RID removes it and marks the entry unresolvable (items
-  // drawing with the shader then get `unsupported-material`). version + 1.
+  // drawing with the shader then get `unsupported-material`). version + 1. A change in whether
+  // defaults are resolvable also bumps and marks each bound material's version/status.
   void shader_set_default_texture_parameter(std::uint64_t rid, const std::string &name,
                                             std::uint64_t texture, std::int32_t index,
                                             std::uint64_t frame);
@@ -1643,7 +1644,10 @@ class Mirror {
   // P3-TM: whether `shader` is an `ok` wire shader whose `uses` names `time` (wire_shader's
   // status rules, without building the entry).
   bool reads_time(const Shader &shader) const;
-  static rs2::MaterialEntry wire_material(const Material &material);
+  rs2::MaterialEntry wire_material(const Material &material) const;
+  bool unresolved_shader_defaults(const Material &material) const;
+  // Called only when a shader enters or leaves the unresolved-default state, under mutex_.
+  void shader_defaults_changed(std::uint32_t shader);
   // P3-CAP: material.wire, brought up to date with material.version.
   static const Material::WireParams &wire_params(const Material &material);
   // A decoded Variant as a wire Param (`tex` already resolved by the caller for a rid); false

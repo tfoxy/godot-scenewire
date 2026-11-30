@@ -1,11 +1,67 @@
 #!/usr/bin/env python3
 """Check payloads and dependency ordering in the rendered resident resource probe."""
 
+import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 from PIL import Image
+
+
+# Share the evidence-to-refusal mapping and exact pixel policy with the resident check.
+_spec = importlib.util.spec_from_file_location("attach_resident", Path(__file__).with_name("check-attach-resident.py"))
+resident = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(resident)
+
+
+def check_census(resources, warm, index, require):
+    require(warm["schema"] == "render-stream-warm/1" and warm["final"] is True
+            and warm["arm_index"] == index + 1 and warm["fault"] == "none"
+            and warm["skipped"] is None and warm["warm_complete"] is True
+            and isinstance(warm["census_at_warm"], bool),
+            f"round {index} invalid warm census evidence")
+    if index > 0:
+        require(warm["census_at_warm"], f"round {index} must reuse completed census")
+    if warm["census_at_warm"]:
+        require(resources["census_ns"] == 0 and resources["census_slices"] == 0,
+                f"round {index} standby census must leave zero per-arm work")
+    else:
+        require(resources["census_ns"] > 0 and resources["census_slices"] > 0,
+                f"round {index} first-arm census must run when incomplete at warm")
+
+
+def check_refusal_counts(resources, context, index, require):
+    count = len(context["records"]) if context else 0
+    expected = {"textures_refused": count, "refused_not_2d_unproven": count, "refused_live": count}
+    require(all(resources.get(key) == value for key, value in expected.items()),
+            f"round {index} texture refusal counts disagree with evidence: {expected}")
+    require(all(value == expected.get(key, 0) for key, value in resources.items()
+                if key.startswith("refused_") or key.endswith("_refused")),
+            f"round {index} resource refusals: {resources}")
+
+
+def refused_proxy_row(row, context):
+    return context is not None and row in context["proxy_rows"]
+
+
+def check_proxy_history(rows, context, index, require):
+    if context:
+        adopt, update = context["proxy_rows"]
+        require(adopt["status"] == update["status"] == "unsupported"
+                and adopt["version"] == update["version"]
+                and adopt["rid"] == update["rid"] and adopt["id"] == update["id"],
+                f"round {index} refused proxy lost identity or advanced its version")
+        return rows.index(adopt), rows.index(update)
+    adopted = [at for at, row in enumerate(rows) if row.get("kind") == "proxy"
+               and row.get("op") == "adopt" and row.get("status") == "ok"]
+    updated = [at for at, row in enumerate(rows) if row.get("kind") == "proxy"
+               and row.get("op") == "texture_proxy_update" and row.get("status") == "ok"
+               and row.get("version", 0) >= 2]
+    require(bool(adopted), f"round {index} proxy identity lost at adoption")
+    require(bool(updated), f"round {index} proxy never followed the next frame")
+    return adopted[0], updated[0]
 
 
 def load(path):
@@ -70,6 +126,7 @@ def check(root, baseline=False):
                     f"round {index} planned draw hook must drive the shader clock")
         staged = gate["adopt_stats"].get("staged")
         browser = load(root / f"browser-{index}/applied.json")
+        context = resident.check_unsupported(root, index, browser, True, require)
         first_publish_frame = browser["transactions"][0]["frame"]
         late = first_references[index]
         require(late["round"] == index and late["frame"] > first_publish_frame,
@@ -133,13 +190,10 @@ def check(root, baseline=False):
             adoption_reports.append({"round": index, "staged": staged, **trace})
         resources = gate["adopt_stats"]["resources"]
         if not baseline:
-            require(resources["census_ns"] > 0 if index == 0 else resources["census_ns"] == 0,
-                    f"round {index} census must run only on the first arm")
+            check_census(resources, warm, index, require)
         else:
             skipped_checks += 1
-        require(all(value == 0 for key, value in resources.items()
-                    if key.startswith("refused_") or key.endswith("_refused")),
-                f"round {index} resource refusals: {resources}")
+        check_refusal_counts(resources, context, index, require)
         adoption = gate["particles"]["adoption"]
         require(all(value == 0 for key, value in adoption.items() if "refused" in key),
                 f"round {index} particle refusals: {adoption}")
@@ -152,6 +206,8 @@ def check(root, baseline=False):
             if row.get("status") not in ("unsupported", "refused"):
                 continue
             if row.get("kind") == "shader" and row.get("reason") == "shader-mode":
+                continue
+            if refused_proxy_row(row, context):
                 continue
             # A setter can temporarily point to an unread image. During staged adoption its
             # dependency may land on a later frame, but must resolve before the first snapshot.
@@ -169,16 +225,7 @@ def check(root, baseline=False):
         require(not bad, f"round {index} unusable payloads: {bad[:1]}")
         require(adoption["ppm_builtin"] > 0 or gate["particles"]["builtin_resolved"] > 0,
                 f"round {index} particle shader never keyed")
-        require(any(row.get("kind") == "proxy" and row.get("op") == "adopt" and row.get("status") == "ok"
-                    for row in rows), f"round {index} proxy identity lost at adoption")
-        require(any(row.get("kind") == "proxy" and row.get("op") == "texture_proxy_update"
-                    and row.get("status") == "ok" and row.get("version", 0) >= 2 for row in rows),
-                f"round {index} proxy never followed the next frame")
-        proxy_adopt = next(i for i, row in enumerate(rows)
-                           if row.get("kind") == "proxy" and row.get("op") == "adopt" and row.get("status") == "ok")
-        proxy_update = next(i for i, row in enumerate(rows)
-                            if row.get("kind") == "proxy" and row.get("op") == "texture_proxy_update"
-                            and row.get("status") == "ok" and row.get("version", 0) >= 2)
+        proxy_adopt, proxy_update = check_proxy_history(rows, context, index, require)
         require(proxy_adopt < proxy_update, f"round {index} proxy updated before adoption")
         require(any(row.get("kind") == "canvas" and row.get("op") == "canvas_texture_set_channel"
                     and row.get("status") == "ok" for row in rows), f"round {index} CanvasTexture")
@@ -227,13 +274,16 @@ def check(root, baseline=False):
         require(first_image.getpixel((280, 320)) == first_image.getpixel((270, 320))
                 and image.getpixel((280, 320)) != image.getpixel((270, 320)),
                 f"round {index} post-publish texture did not appear after the first snapshot")
-        require(image.tobytes() == native.tobytes(), f"round {index} native/browser differ")
+        mask = resident.compare_native(image, native, context, index, require)
         for point, color in [((428, 48), (255, 0, 0, 255)), ((468, 48), (255, 0, 0, 255)),
                              ((320, 40), (255, 255, 0, 255)), ((320, 80), (255, 0, 255, 255)),
                              ((300, 130), (0, 255, 0, 255)), ((320, 130), (0, 255, 0, 255)),
                              ((380, 40), (0, 0, 255, 255)), ((380, 80), (0, 255, 0, 255)),
                              ((320, 180), (0, 255, 255, 255)), ((380, 180), (0, 255, 0, 255)), ((320, 230), (255, 0, 0, 255))]:
-            require(image.getpixel(point) == color, f"round {index} missing drawn resource at {point}")
+            # Native still proves the refused resource was painted. Other points must
+            # keep their exact browser color, including the attached-size rect until detach.
+            painted = native if mask.getpixel(point) else image
+            require(painted.getpixel(point) == color, f"round {index} missing drawn resource at {point}")
         require(image.getpixel((340, 130)) == image.getpixel((380, 130)),
                 f"round {index} hidden multimesh instance drawn")
         require(image.getpixel((360, 230)) == image.getpixel((380, 230)),
@@ -248,6 +298,6 @@ def check(root, baseline=False):
 if __name__ == "__main__":
     try:
         check(Path(sys.argv[1]), "--baseline" in sys.argv[2:])
-    except (AssertionError, KeyError, OSError, ValueError, StopIteration) as error:
+    except (AssertionError, KeyError, OSError, ValueError, StopIteration, subprocess.SubprocessError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         sys.exit(1)
