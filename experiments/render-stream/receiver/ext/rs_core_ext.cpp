@@ -2067,7 +2067,7 @@ struct MethodSpec {
   int args;
 };
 constexpr MethodSpec METHODS[M_COUNT] = {
-    {"open", 3},             // (viewport: RID, root_canvas: RID, sabotage: String) -> String ("" ok)
+    {"open", 4},             // (viewport: RID, root_canvas: RID, sabotage: String, hsr: String) -> String ("" ok)
     {"session", 3},          // (data: PackedByteArray, offset: int, version: int 6..19) -> Dictionary
     {"begin_session", 0},    // () -> int (ops executed)
     {"accept", 2},           // (data: PackedByteArray, offset: int) -> Dictionary
@@ -2145,6 +2145,11 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       }
       if (rsc_op_count() != rsc::OP_COUNT) {
         ret_string(ret, "rs-core-ext: the core's op table does not match the shim's");
+        return;
+      }
+      std::string hsr = arg_string(args[3]);
+      if (!rsc_set_hsr(inst->core, reinterpret_cast<const uint8_t *>(hsr.data()), hsr.size())) {
+        ret_string(ret, "RS_RECEIVER_HSR must be off or skip-covered-readers");
         return;
       }
       inst->viewport = arg_rid(args[0]);

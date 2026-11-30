@@ -437,6 +437,7 @@ receiver_core_env() {
 write_invocation() {
 	local dir="$1"
 	shift
+	[ -z "${RS_RECEIVER_HSR:-}" ] || LEG_ENV+=(RS_RECEIVER_HSR="$RS_RECEIVER_HSR")
 	receiver_core_env "$@"
 	printf '%s\n' "$@" >"$dir/argv.txt"
 	{

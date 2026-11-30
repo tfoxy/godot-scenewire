@@ -17,6 +17,7 @@ pub mod core;
 pub mod mm;
 pub mod ops;
 pub mod plan;
+pub mod skip_readers;
 pub mod vt;
 
 use crate::core::Core;
@@ -91,6 +92,15 @@ pub extern "C" fn rsc_op_count() -> u32 {
 pub unsafe extern "C" fn rsc_set_sabotage(h: *mut RsCore, name: *const u8, len: usize) {
     let name = text(name, len).to_string();
     guard(h, (), |c| c.set_sabotage(&name));
+}
+
+/// Configure the native coverage optimization. Unknown options leave the setting unchanged.
+/// # Safety
+/// `name` points to `len` UTF-8 bytes. Configure before the first session.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_set_hsr(h: *mut RsCore, name: *const u8, len: usize) -> i32 {
+    let name = text(name, len);
+    guard(h, 0, |c| i32::from(c.planner.configure_hsr(name)))
 }
 
 #[no_mangle]

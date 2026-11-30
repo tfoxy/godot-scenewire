@@ -207,7 +207,7 @@ func begin_session() -> void:
 		options += ";ablate=" + sabotage.get_slice(";ablate=", 1)
 	elif sabotage.begins_with("ablate="):
 		options = sabotage
-	var opened: String = _core.call("open", _viewport, _root_canvas, options)
+	var opened: String = _core.call("open", _viewport, _root_canvas, options, RsConfig.get_env("RS_RECEIVER_HSR"))
 	if opened != "":
 		push_error(opened)
 		return

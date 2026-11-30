@@ -473,6 +473,10 @@ impl Core {
                 format: gsw_canvas_draw_list::Format::Rgb10A2,
             });
         }
+        if self.planner.skip_readers.is_some() {
+            self.planner.skip_viewport = [0, 0, s.viewport.logical_size[0] as i32, s.viewport.logical_size[1] as i32];
+            self.planner.skip_cull_mask = s.viewport.canvas_cull_mask as u32;
+        }
         self.planner.begin_session(
             &mut self.ops,
             self.version,

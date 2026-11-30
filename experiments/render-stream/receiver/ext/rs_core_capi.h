@@ -17,6 +17,7 @@ struct RsCore;
 RsCore *rsc_new();
 void rsc_free(RsCore *h);
 uint32_t rsc_op_count();
+int32_t rsc_set_hsr(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_sabotage(RsCore *h, const uint8_t *name, size_t len);
 void rsc_set_full_scan(RsCore *h, int32_t on);
 // Size-versioned policy: incomplete/missing fields read as zero; trailing bytes ignored.

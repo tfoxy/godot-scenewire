@@ -319,6 +319,7 @@ extends Node
 ## the GDScript decoder and applier, so it is the only core; applied.json's `receiver` block still
 ## records it as `core` ("rust").
 ##   RS_RECEIVER_CORE       unset or rust; any other value is a usage error (G7gd)
+##   RS_RECEIVER_HSR        off (default) | skip-covered-readers: hide proven covered screen readers.
 ##   RS_RECEIVER_CORE_EXT   the adapter's .gdextension (default res://ext/rs_core.gdextension,
 ##                          built by scripts/build-rs-core-ext.sh); a missing or unloadable
 ##                          adapter is a usage error
@@ -363,6 +364,7 @@ const CANVAS_COUNTERS: Array[String] = ["canvases_created", "canvas_attach", "ca
 ## canvas_item_set_copy_to_backbuffer calls, in each transaction's `resources` and in
 ## resources_summary of a /10 stream only (every older report keeps its shape).
 const BACKBUFFER_COUNTERS: Array[String] = ["canvas_group_sets", "backbuffer_copy_sets"]
+const SKIP_READER_COUNTERS: Array[String] = ["skip_readers_considered", "skip_readers_evaluated", "skip_readers_hidden", "skip_occluder_proofs", "skip_claims_computed", "skip_dirty_seen", "skip_dirty_local_rejects"]
 ## File mode carries exactly one stream; transactions and shots name it as stream 1. Live mode
 ## numbers its connections from 1 (a second one after an RS_RECEIVER_RECONNECT).
 const FILE_STREAM: int = 1
@@ -456,6 +458,7 @@ var _fetcher: RsResourceFetcher = null
 var _pending_apply: Dictionary = {}
 var _delivery: String = ""
 var _sabotage: String = ""
+var _hsr_enabled: bool = false
 var _ablate: String = ""
 var _ablation: Array = []
 ## G7e: the web export's sources and sinks (no-ops natively).
@@ -1194,6 +1197,10 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		resources[key] = mesh_resources[key]
 		if _summary.has(key):
 			_summary[key] = RsWire.as_int(_summary[key]) + RsWire.as_int(mesh_resources[key])
+	if _hsr_enabled:
+		for key: String in SKIP_READER_COUNTERS:
+			resources[key] = stats[key]
+			_summary[key] = RsWire.as_int(_summary.get(key, 0)) + RsWire.as_int(stats[key])
 	var material_resources: Dictionary = stats["material_resources"]
 	for key: String in MATERIAL_COUNTERS:
 		if material_resources.has(key):
@@ -1764,6 +1771,7 @@ func _finish() -> void:
 			return
 	_report["status"] = "ok"
 	_write_report()
+	_log_hsr()
 	_log("ok: %d transactions applied, %d shots, %d state dumps, %d unsupported, %d RS calls" % [_transactions.size(), _shots.size(), _state_paths.size(), _unsupported.size(), _applier.rs_calls])
 	_quit(EXIT_OK)
 
@@ -3096,6 +3104,11 @@ func _last_seq() -> int:
 ## usage error) when RS_RECEIVER_CORE names anything but rust (G7gd removed the GDScript core) or
 ## the adapter does not load.
 func _parse_core_env() -> bool:
+	var hsr: String = RsConfig.get_env("RS_RECEIVER_HSR")
+	if hsr != "" and hsr != "off" and hsr != "skip-covered-readers":
+		_log("error: RS_RECEIVER_HSR must be off or skip-covered-readers (got %s)" % JSON.stringify(hsr))
+		return false
+	_hsr_enabled = hsr == "skip-covered-readers"
 	var kind: String = RsConfig.get_env("RS_RECEIVER_CORE").strip_edges()
 	if kind != "" and kind != "rust":
 		_log("error: RS_RECEIVER_CORE must be rust or unset (got %s); G7gd removed the GDScript core" % JSON.stringify(kind))
@@ -3313,6 +3326,7 @@ func _finish_live() -> void:
 	_report["shots_missed"] = missed
 	_report["status"] = "ok"
 	_write_report()
+	_log_hsr()
 	_log("ok: %d transactions received, %d shots, %d missed windows, acks %s, %d RS calls, closed by %s (%s)" % [_transactions.size(), _shots.size(), missed.size(), JSON.stringify(_acks_sent), _applier.rs_calls, str(_stream_report["closed_by"]), str(_stream_report["close_code"])])
 	_quit(EXIT_OK)
 
@@ -3428,6 +3442,10 @@ func _write_perf_report(final: bool = true) -> void:
 	# `counts` stays null there rather than a misleading all-zero (D9: declared, not guessed).
 	_perf.payloads = _payload_counters(true)
 	var doc: Dictionary = _perf.to_dict(viewport_rid, headless, _acks_sent if _live else null, final)
+	if _summary.has("skip_readers_considered"):
+		doc["hsr"] = {}
+		for key: String in SKIP_READER_COUNTERS:
+			doc["hsr"][key] = _summary.get(key, 0)
 	if _ablate != "":
 		doc["ablation"] = _ablation
 	var temp_path: String = _perf_out_path + ".tmp"
@@ -3534,6 +3552,16 @@ func _prepare_sources() -> bool:
 static func _env_or_null(variable: String) -> Variant:
 	var value: String = RsConfig.get_env(variable).strip_edges()
 	return null if value == "" else value
+
+
+## File and live completion expose the same opt-in census to log consumers.
+func _log_hsr() -> void:
+	if not _hsr_enabled:
+		return
+	var counters: PackedStringArray = []
+	for key: String in SKIP_READER_COUNTERS:
+		counters.append("%s=%d" % [key, RsWire.as_int(_summary.get(key, 0))])
+	_log("hsr: " + " ".join(counters))
 
 
 func _log(text: String) -> void:

@@ -2,6 +2,7 @@
 //! These use the same lowering and per-draw opacity proof as the assembled cover walk.
 
 use super::*;
+use crate::state::Command;
 use gsw_canvas_draw_list::cover::{draw_claim, CoverFacts, PxRect};
 
 /// A root-to-leaf item chain and its canvas. Missing links and cycles are unproven.
@@ -34,6 +35,141 @@ fn material(path: &[&Item]) -> Option<Id> {
     owner
 }
 
+fn cover_context<'a>(st: &'a ResolvedState, id: Id, viewport: [i32; 4], cull_mask: u32)
+    -> Option<(&'a Canvas, Vec<&'a Item>, [f32; 6], [f32; 4], MaterialEff)>
+{
+    let (canvas, path) = chain(st, id)?;
+    if !canvas.attached || viewport[2] <= 0 || viewport[3] <= 0
+        || path.iter().any(|it| !it.visible || it.visibility_layer & cull_mask == 0
+            || it.canvas_group.is_some()
+            || it.copy_to_backbuffer.is_some() || it.clip)
+    {
+        return None;
+    }
+    let owner = material(&path);
+    // Without the executor's compiled-program state, custom code cannot prove builtin cover.
+    // This also excludes particles_animation's program-dependent vertex stage.
+    if owner.and_then(|mid| st.materials.get(&mid))
+        .and_then(|m| m.shader).and_then(|sid| st.shaders.get(&sid))
+        .is_some_and(|s| s.builtin.as_ref().is_none_or(|b| b.particles_animation))
+    {
+        return None;
+    }
+    let (eff, _) = resolve_material(st, owner, &ApplySabotage::default(),
+        &HashMap::default(), &HashSet::default(), &HashSet::default());
+    if eff.skip || eff.light_only || eff.program.is_some() {
+        return None;
+    }
+    let mut xform = canvas.xform;
+    let mut modulate = WHITE;
+    for it in &path {
+        xform = geom::mul(&xform, &it.xform);
+        modulate = mul4(it.modulate, modulate);
+        if modulate[3] < 0.007 { return None }
+    }
+    let it = path[path.len() - 1];
+    let draw_xform = if it.use_identity_transform { canvas.xform } else { xform };
+    let modulate = mul4(mul4(modulate, it.self_modulate),
+        if eff.unshaded { WHITE } else { canvas.modulate });
+    Some((canvas, path, draw_xform, modulate, eff))
+}
+
+/// Cheap cover candidate check, sharing the final proof's chain and material checks.
+/// The bounds are a conservative screen envelope; unknown geometry uses the viewport.
+/// No triangles or opacity tables are built here.
+pub fn cover_candidate(st: &ResolvedState, id: Id, viewport: [i32; 4], cull_mask: u32)
+    -> Option<(Id, PxRect)>
+{
+    let (canvas, _, _, _, _) = cover_context(st, id, viewport, cull_mask)?;
+    Some((canvas.id, item_bounds(st, id, viewport)?.1))
+}
+
+/// A conservative local admission check for the native candidate cache. It never follows
+/// parents or lowers commands; passing still requires the complete shared cover proof.
+pub fn local_cover_candidate(st: &ResolvedState, it: &Item) -> bool {
+    if !it.visible || it.modulate[3] < 1.0 || it.self_modulate[3] < 1.0
+        || it.clip || it.canvas_group.is_some() || it.copy_to_backbuffer.is_some()
+        || it.commands.list.is_empty()
+    { return false; }
+    if it.material.and_then(|m| st.materials.get(&m))
+        .and_then(|m| m.shader).and_then(|s| st.shaders.get(&s))
+        .is_some_and(|s| s.builtin.as_ref().is_none_or(|b| b.particles_animation))
+    { return false; }
+    let mut draws = false;
+    for cmd in &it.commands.list {
+        match cmd {
+            Command::Rect { aa: false, .. } | Command::TextureRect { .. }
+                | Command::TextureRectRegion { .. } | Command::NinePatch { .. }
+                | Command::Polygon { .. } | Command::TriangleArray { .. }
+                | Command::Mesh { .. } => { draws = true; }
+            Command::SetTransform { .. } | Command::ClipIgnore { .. } => {}
+            _ => return false,
+        }
+    }
+    draws
+}
+
+/// Whether a local edit can introduce a screen reader. An inherited material needs the
+/// normal chain check; items with no own or inherited material cannot become readers.
+pub fn local_reader_candidate(st: &ResolvedState, it: &Item) -> bool {
+    it.use_parent_material || it.material.and_then(|m| st.materials.get(&m))
+        .and_then(|m| m.shader).and_then(|s| st.shaders.get(&s))
+        .is_some_and(|s| s.uses.contains(&ShaderUse::ScreenTexture))
+}
+
+/// Conservative viewport-clipped pixel bounds without lowering. Unknown command geometry or
+/// a custom vertex program can reach the whole viewport. A custom cull rect is not a draw clip.
+pub fn item_bounds(st: &ResolvedState, id: Id, viewport: [i32; 4]) -> Option<(Id, PxRect)> {
+    let (canvas, path) = chain(st, id)?;
+    let vp = PxRect::xywh(viewport);
+    let it = *path.last()?;
+    if material(&path).and_then(|m| st.materials.get(&m))
+        .and_then(|m| m.shader).and_then(|s| st.shaders.get(&s))
+        .is_some_and(|s| s.builtin.is_none()) {
+        return Some((canvas.id, vp));
+    }
+    let mut x = canvas.xform;
+    for item in &path { x = geom::mul(&x, &item.xform); }
+    if it.use_identity_transform { x = canvas.xform; }
+    let mut command_x = geom::IDENTITY;
+    let mut bounds: Option<Rect> = None;
+    for cmd in &it.commands.list {
+        let r = match cmd {
+            Command::SetTransform { transform } => { command_x = *transform; continue; }
+            Command::ClipIgnore { .. } => continue,
+            Command::Rect { rect, aa: false, .. } => *rect,
+            Command::TextureRect { rect, transpose, .. } => {
+                let mut r = [rect[0], rect[1], rect[2].abs(), rect[3].abs()];
+                if *transpose { r.swap(2, 3); }
+                r
+            }
+            // Region clipping only shrinks the destination rectangle.
+            Command::TextureRectRegion { rect, transpose, .. } => {
+                let mut r = [rect[0], rect[1], rect[2].abs(), rect[3].abs()];
+                if *transpose { r.swap(2, 3); }
+                r
+            }
+            Command::MsdfTextureRectRegion { rect, .. } =>
+                [rect[0], rect[1], rect[2].abs(), rect[3].abs()],
+            _ => return Some((canvas.id, vp)),
+        };
+        let r = geom::xform_rect(&geom::mul(&x, &command_x), &r);
+        if r.iter().any(|v| !v.is_finite() || v.abs() > gsw_canvas_draw_list::cover::FAR as f32) {
+            return Some((canvas.id, vp));
+        }
+        bounds = Some(bounds.map_or(r, |b| geom::merge(&b, &r)));
+    }
+    let b = bounds.unwrap_or([0.0; 4]);
+    let m = gsw_canvas_draw_list::cover::MARGIN as f32;
+    let rect = if bounds.is_none() { PxRect::EMPTY } else { PxRect {
+        x0: (b[0] - m - 0.5).ceil() as i32,
+        y0: (b[1] - m - 0.5).ceil() as i32,
+        x1: (b[0] + b[2] + m - 0.5).ceil() as i32,
+        y1: (b[1] + b[3] + m - 0.5).ceil() as i32,
+    }};
+    Some((canvas.id, rect.intersect(&vp)))
+}
+
 /// Rectangles `[x0, x1) × [y0, y1)` this item's draws opaquely overwrite on the root
 /// viewport `[x, y, width, height]`. An unsupported chain or material proves nothing.
 /// `cull_mask` is the root viewport's `canvas_cull_mask`.
@@ -46,39 +182,9 @@ pub fn item_claims(
     viewport: [i32; 4],
     cull_mask: u32,
 ) -> Vec<PxRect> {
-    let Some((canvas, path)) = chain(st, id) else { return Vec::new() };
-    if !canvas.attached || viewport[2] <= 0 || viewport[3] <= 0
-        || path.iter().any(|it| !it.visible || it.visibility_layer & cull_mask == 0
-            || it.canvas_group.is_some()
-            || it.copy_to_backbuffer.is_some() || it.clip)
-    {
-        return Vec::new();
-    }
-    let owner = material(&path);
-    // Without the executor's compiled-program state, custom code cannot prove builtin cover.
-    // This also excludes particles_animation's program-dependent vertex stage.
-    if owner.and_then(|mid| st.materials.get(&mid))
-        .and_then(|m| m.shader).and_then(|sid| st.shaders.get(&sid))
-        .is_some_and(|s| s.builtin.as_ref().is_none_or(|b| b.particles_animation))
-    {
-        return Vec::new();
-    }
-    let (eff, _) = resolve_material(st, owner, &ApplySabotage::default(),
-        &HashMap::default(), &HashSet::default(), &HashSet::default());
-    if eff.skip || eff.light_only || eff.program.is_some() {
-        return Vec::new();
-    }
-    let mut xform = canvas.xform;
-    let mut modulate = WHITE;
-    for it in &path {
-        xform = geom::mul(&xform, &it.xform);
-        modulate = mul4(it.modulate, modulate);
-        if modulate[3] < 0.007 { return Vec::new() }
-    }
+    let Some((_, path, draw_xform, modulate, eff)) = cover_context(st, id, viewport, cull_mask)
+        else { return Vec::new() };
     let it = path[path.len() - 1];
-    let draw_xform = if it.use_identity_transform { canvas.xform } else { xform };
-    let modulate = mul4(mul4(modulate, it.self_modulate),
-        if eff.unshaded { WHITE } else { canvas.modulate });
     let lowered = lower::lower(&it.commands, tables);
     let bounds = geom::xform_rect(&draw_xform,
         &if it.custom_rect { it.custom_rect_rect } else { lowered.rect });
@@ -172,4 +278,57 @@ pub fn screen_reader(st: &ResolvedState, id: Id) -> bool {
     material(&path).and_then(|mid| st.materials.get(&mid))
         .and_then(|m| m.shader).and_then(|sid| st.shaders.get(&sid))
         .is_some_and(|s| s.uses.contains(&ShaderUse::ScreenTexture))
+}
+
+/// Canvas of an explicit full back-buffer copy that survives visibility, layer and alpha culling.
+/// Grouped or clipped copies are unproven reset boundaries. A region copy leaves the rest of the
+/// buffer unchanged while disabling the automatic full copy, so it cannot terminate reuse.
+pub fn copy_canvas(st: &ResolvedState, id: Id, cull_mask: u32) -> Option<Id> {
+    let (canvas, path) = chain(st, id)?;
+    if !canvas.attached || path.last()?.copy_to_backbuffer != Some([0.0; 4])
+        || path.iter().any(|it| !it.visible || it.visibility_layer & cull_mask == 0
+            || it.canvas_group.is_some() || it.clip) { return None; }
+    let mut modulate = WHITE;
+    for it in path {
+        modulate = mul4(it.modulate, modulate);
+        if modulate[3] < 0.007 { return None; }
+    }
+    Some(canvas.id)
+}
+
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
+mod local_tests {
+    use super::*;
+    use crate as fixture_core;
+    include!("ablation_fixture.rs");
+
+    #[test]
+    fn local_admission_needs_no_chain_and_rejects_unsupported_items() {
+        let mut st = state_with(vec![item(10, ON_ROOT,
+            rect_cmds([0.0, 0.0, 64.0, 32.0], WHITE))]);
+        let mut it = st.items.remove(&10).unwrap();
+        it.parent = Some(Parent { kind: ParentKind::Item, id: 999 });
+        assert!(local_cover_candidate(&st, &it));
+        st.items.insert(10, it.clone());
+        assert!(cover_candidate(&st, 10, [0, 0, 64, 32], u32::MAX).is_none());
+        for cmd in [
+            Command::MsdfTextureRectRegion { tex: None, outline: 0, rect: [0.0; 4],
+                src: [0.0; 4], modulate: WHITE, px_range: 1.0, scale: 1.0 },
+            Command::Particles { particles: 1, tex: None },
+            Command::Multimesh { multimesh: 1, tex: None },
+            Command::Primitive { tex: None, points: Span::default(),
+                colors: Span::default(), uvs: Span::default() },
+        ] {
+            it.commands.list = vec![cmd];
+            assert!(!local_cover_candidate(&st, &it));
+        }
+        it.commands = rect_cmds([0.0, 0.0, 64.0, 32.0], WHITE);
+        it.modulate[3] = 0.5;
+        assert!(!local_cover_candidate(&st, &it));
+        it.modulate = WHITE; it.self_modulate[3] = 0.5;
+        assert!(!local_cover_candidate(&st, &it));
+        it.self_modulate = WHITE; it.commands = Commands::default();
+        assert!(!local_cover_candidate(&st, &it));
+    }
 }

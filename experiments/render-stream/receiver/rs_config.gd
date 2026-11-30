@@ -54,4 +54,9 @@ static func _parse_args() -> void:
 		var equals: int = pair.find("=")
 		if equals <= 0:
 			continue
-		_args[pair.substr(0, equals)] = pair.substr(equals + 1)
+		var arg_name: String = pair.substr(0, equals)
+		var arg_value: String = pair.substr(equals + 1)
+		if arg_name == "RS_RECEIVER_HSR":
+			# Android am --esa splits on commas, so command-line options can use semicolons.
+			arg_value = arg_value.replace(";", ",")
+		_args[arg_name] = arg_value

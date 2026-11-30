@@ -850,6 +850,9 @@ struct SkippedShader {
 #[derive(Default)]
 pub struct Planner {
     pub sab: Sabotage,
+    pub skip_readers: Option<Box<crate::skip_readers::SkipReaders>>,
+    pub skip_viewport: [i32; 4],
+    pub skip_cull_mask: u32,
     pub ablation: Option<crate::ablation::NativeAblation>,
     pub ablation_error: Option<String>,
     pub policy: render_stream_core::apply::RenderPolicy,
@@ -963,6 +966,19 @@ impl Planner {
             root_modulate: WHITE,
             ..Planner::default()
         }
+    }
+
+    pub fn configure_hsr(&mut self, name: &str) -> bool {
+        match name {
+            "skip-covered-readers" => {
+                if self.skip_readers.is_none() { self.skip_readers = Some(Box::default()); }
+            }
+            "" | "off" => {
+                if let Some(skip) = self.skip_readers.take() { self.touched.items.extend(skip.hidden.keys()); }
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn handle(&mut self, kind: usize) -> u32 {
@@ -1776,7 +1792,7 @@ impl Planner {
         // PM2: every multimesh to look at: touched, newly (un)named, or resident (a handful; a
         // resident one's mesh RID may have changed with no multimesh entry moving).
         let mut mm_cands: BTreeSet<Id> = s.mm.keys().copied().collect();
-        let touched = std::mem::take(&mut self.touched);
+        let mut touched = std::mem::take(&mut self.touched);
         for &id in &touched.textures {
             if st
                 .textures
@@ -2481,6 +2497,32 @@ impl Planner {
                 visit.insert(*item);
             }
         }
+        if let Some(skip) = &mut self.skip_readers {
+            let hashes = |id| self.textures.get(&id).and_then(|t| t.hash);
+            let mesh = |id| {
+                use render_stream_core::apply::{geom, payloads::{mesh_geometry, MeshBuffers}};
+                let native = self.meshes.get(&id)?;
+                let surfaces = if let Some(dynamic) = payloads.dynamic.get(id) {
+                    dynamic.surfaces.iter().cloned().collect::<Option<Vec<_>>>()?
+                } else {
+                    native.surfaces.iter().map(|s| mesh_geometry(s.layout.primitive,
+                        s.layout.format, s.aabb, s.layout.vertex_count as usize,
+                        s.layout.index_count as usize, MeshBuffers { vertex: &s.bufs[0],
+                            attribute: &s.bufs[1], skin: &s.bufs[2], index: &s.bufs[3],
+                            uv_scale: s.uv_scale }).ok()).collect::<Option<Vec<_>>>()?
+                };
+                let rect = |a: [f32; 6]| [a[0], a[1], a[3], a[4]];
+                let bounds = if let Some(a) = native.custom_aabb { rect(a) } else {
+                    surfaces.iter().map(|s| rect(s.aabb)).reduce(|a, b| geom::merge(&a, &b))?
+                };
+                Some((surfaces, bounds))
+            };
+            // Residency changes can select a different payload without a wire texture edit.
+            touched.textures.extend(uploads.iter().map(|up| up.id));
+            skip.update(st, &touched, self.full_scan, payloads, &hashes, &mesh,
+                self.skip_viewport, self.skip_cull_mask);
+            visit.extend(skip.changed.iter().copied().filter(|id| st.items.contains_key(id)));
+        }
         for id in visit {
             self.apply_item(
                 st,
@@ -2523,6 +2565,18 @@ impl Planner {
             &skipped_shaders,
             self.summary_uploads,
         );
+        if let Some(skip) = &self.skip_readers {
+            let n = u32::from_le_bytes(stats.out[1..5].try_into().unwrap());
+            stats.out[1..5].copy_from_slice(&(n + 7).to_le_bytes());
+            for (key, value) in [("skip_readers_considered", skip.considered()),
+                ("skip_readers_evaluated", skip.evaluated),
+                ("skip_readers_hidden", skip.hidden.len()), ("skip_occluder_proofs", skip.proofs),
+                ("skip_claims_computed", skip.claims_computed),
+                ("skip_dirty_seen", skip.dirty_seen),
+                ("skip_dirty_local_rejects", skip.dirty_local_rejects)] {
+                stats.key(key); stats.int(value as i64);
+            }
+        }
         Ok(())
     }
 
@@ -4045,6 +4099,7 @@ impl Planner {
         let wire = &st.items[&id];
         let sab = self.sab;
         let v5 = self.version >= 5;
+        let visible = wire.visible && !self.skip_readers.as_ref().is_some_and(|s| s.hidden.contains_key(&id));
         let me = self.items.get_mut(&id).unwrap();
         let rid = RidRef::Item(me.handle);
         if is_new || !feq(&wire.xform, &me.xform) {
@@ -4065,11 +4120,11 @@ impl Planner {
             ops.fs(&wire.self_modulate);
             me.self_modulate = wire.self_modulate;
         }
-        if is_new || wire.visible != me.visible {
+        if is_new || visible != me.visible {
             ops.op(Op::ItemSetVisible, 1);
             ops.rid(rid);
-            ops.b(wire.visible);
-            me.visible = wire.visible;
+            ops.b(visible);
+            me.visible = visible;
         }
         let apply_clip = |me: &mut ItemM, ops: &mut OpBuf| {
             if is_new || wire.clip != me.clip {
@@ -4790,6 +4845,7 @@ impl Planner {
         self.skipped_items.clear();
         self.tex_skips.borrow_mut().clear();
         self.touched.clear();
+        if self.skip_readers.is_some() { self.skip_readers = Some(Box::default()); }
         self.synthetic_shaders.clear();
         self.rs_calls += (ops.rs_calls - ops_before) as i64;
         self.disposed_frees = n;
@@ -5386,3 +5442,8 @@ mod tests {
 #[cfg(test)]
 #[path = "plan_psv_tests.rs"]
 mod psv_tests;
+
+#[cfg(test)]
+#[allow(dead_code, unused_imports)]
+#[path = "plan_skip_tests.rs"]
+mod skip_tests;
