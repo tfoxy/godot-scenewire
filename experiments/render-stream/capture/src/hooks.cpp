@@ -2416,7 +2416,8 @@ rs::ShaderCopy copy_shader_code(const void *code_ptr, rs::PayloadPtr *payload_ou
 
 // the capture's own temporary objects. While a thread is inside
 // hooks_internal_begin/end, shader_create_from_code hands the code it receives to the caller
-// (rs_adopt.cpp's temporary Shader) instead of the mirror and the hook log, and every other
+// (rs_adopt.cpp's temporary Shader) and returns a real empty shader without compiling it,
+// instead of sending the code to the server, mirror or hook log. Every other
 // shader and free call passes straight to the engine: none of them is the game's.
 thread_local bool t_internal = false;
 // Capture is dlopen'd: avoid __tls_get_addr per hook using a few bytes of glibc's static TLS surplus.
@@ -3766,9 +3767,18 @@ void hook_attach_skeleton(void *self, RID item, RID skeleton) {
 RID hook_shader_create_from_code(void *self, const void *code, const void *path_hint) {
   OffmainGuard inflight;
 
-  if (internal_work()) {  // G8m (D4): the capture's temporary Shader
-    const RID made =
-        original<FnShaderCreateFromCode>(kShaderCreateFromCode)(self, code, path_hint);
+  if (internal_work()) {  // The capture's temporary Shader needs only a valid empty server RID.
+    RID made{};
+    if (!g_omitted[kShaderCreate]) {
+      made = original<FnCreate>(kShaderCreate)(self);
+    } else {
+      // Older calibrations omit this optional hook, so the bind dispatches the untouched
+      // engine slot. Never dispatch through the bind when the create hook is installed.
+      const auto bind = method_bind("RenderingServer", "shader_create", 529393457LL);
+      if (bind != nullptr && g_iface.object_method_bind_ptrcall != nullptr) {
+        g_iface.object_method_bind_ptrcall(bind, self, nullptr, &made);
+      }
+    }
     if (t_internal_code != nullptr) {
       *t_internal_code = rs::decode_string(code);
     }

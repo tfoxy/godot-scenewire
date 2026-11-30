@@ -4614,12 +4614,13 @@ void *node_material(void *node, RefSlot *slot) {
   return slot->object();
 }
 
-// D11: the code a capture-owned temporary Shader sends the server for `raw`: set_path_cache to the
+// Preprocess `raw` with a capture-owned temporary Shader: set_path_cache to the
 // original's path (so a relative #include resolves as it did for the original; the cache entry
 // stays the original's, ~Resource only unregisters itself), set_code(raw), then get_rid(), which
-// creates the server shader through the hooked shader_create_from_code under the reentrancy flag
-// (D4) and hands the code here; destroying the temporary frees its RID through the hooked free,
-// also passed straight through. False when nothing reached the server.
+// reaches the hooked shader_create_from_code under the reentrancy flag. That hook records the
+// preprocessed code and returns a real empty server shader without compiling the code on the
+// server. Destroying the temporary frees that valid empty RID through the hooked free, passed
+// straight through. True only when the hook recorded code and returned a valid RID.
 bool preprocess_with_temp(const std::string &raw, const std::string &path, std::string *out) {
   ArmPhase phase(&AdoptMaterialStats::arm_shader_temp_setup_ns);
   StringName cls("Shader");

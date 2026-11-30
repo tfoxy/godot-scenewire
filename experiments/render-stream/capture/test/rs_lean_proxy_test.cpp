@@ -1,8 +1,9 @@
-// Exercise the actual lean vtable thunks without starting a Godot host or capture stream.
+// Exercise the actual vtable thunks, including internal shader adoption, without a Godot host.
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
 
+#include "fake_godot_iface.h"
 #include "hooks.h"
 #include "rs_registry.h"
 #include "rs_standby.h"
@@ -19,6 +20,70 @@ void update(void *, Rid, Rid) { ++updates; }
 void size(void *, Rid, int, int) { ++sizes; }
 void replace(void *, Rid, Rid) { ++replaces; }
 void free_rid(void *, Rid) { ++frees; }
+
+int shader_empty_creates = 0, shader_code_creates = 0;
+std::uint64_t shader_freed = 0;
+Rid shader_empty(void *) { ++shader_empty_creates; return {701}; }
+Rid shader_code(void *, const void *, const void *) { ++shader_code_creates; return {702}; }
+void shader_free(void *, Rid rid) { shader_freed = rid.id; }
+GDExtensionInt shader_utf8(GDExtensionConstStringPtr ptr, char *out, GDExtensionInt size) {
+  const auto &text = *static_cast<const std::string *>(ptr);
+  if (out != nullptr) std::memcpy(out, text.data(), static_cast<std::size_t>(size));
+  return static_cast<GDExtensionInt>(text.size());
+}
+
+void test_internal_shader(bool create_hooked) {
+  using namespace grc;
+  Calibration calib;
+  calib.slots = {{"shader_create_from_code", 1}, {"free", 2}};
+  if (create_hooked) calib.slots.emplace_back("shader_create", 0);
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  // The same engine address point backs all three published tables. A missing optional
+  // shader_create slot remains the engine function, as with an older calibration.
+  void *table[] = {nullptr, nullptr, reinterpret_cast<void *>(&shader_empty),
+                   reinterpret_cast<void *>(&shader_code), reinterpret_cast<void *>(&shader_free)};
+  struct Server { void **vptr; } server{table + 2};
+  ShadowVtable shadow;
+  std::string error;
+  expect(shadow.build(&server, 3, plan.replacements, &error), "shader fake vtable builds");
+  expect(shadow.publish(ShadowVtable::Table::Armed), "shader fake vtable arms");
+  fake::world().overrides["RenderingServer.shader_create"] =
+      [](fake::Object *self, const GDExtensionConstTypePtr *, void *ret) {
+        auto *s = reinterpret_cast<Server *>(self);
+        *static_cast<Rid *>(ret) = reinterpret_cast<Rid (*)(void *)>(s->vptr[0])(s);
+      };
+  hooks_attachment_open();
+  const std::string code = "shader_type canvas_item;\n// preprocessed include: \xc3\xa9\n";
+  std::string recorded;
+  std::uint64_t recorded_rid = 0;
+  shader_empty_creates = shader_code_creates = 0;
+  shader_freed = 0;
+  hooks_internal_begin(&recorded, &recorded_rid);
+  const auto rid = reinterpret_cast<Rid (*)(void *, const void *, const void *)>(server.vptr[1])(
+      &server, &code, nullptr);
+  reinterpret_cast<void (*)(void *, Rid)>(server.vptr[2])(&server, rid);
+  hooks_internal_end();
+  expect(recorded == code, "internal shader records exact preprocessed UTF-8 code");
+  expect(shader_code_creates == 0, "internal shader never calls original create_from_code");
+  expect(shader_empty_creates == 1, "internal shader calls original empty create once");
+  expect(rid.id == 701 && recorded_rid == 701, "internal shader returns original empty RID");
+  expect(shader_freed == 701, "internal shader free reaches server with empty RID");
+  expect(rs::registry_stats().entries == 0, "internal shader bypasses create registry");
+
+  // Ordinary calls must retain the original create-from-code path and its RID.
+  const int before_code = shader_code_creates, before_empty = shader_empty_creates;
+  const auto ordinary = reinterpret_cast<Rid (*)(void *, const void *, const void *)>(server.vptr[1])(
+      &server, &code, nullptr);
+  expect(ordinary.id == 702 && shader_code_creates == before_code + 1 &&
+             shader_empty_creates == before_empty,
+         "ordinary shader still calls original create_from_code");
+  rs::registry_note_free(ordinary.id);
+  bool was_shadow = false, restored = false;
+  expect(shadow.disarm(&was_shadow, &restored) && was_shadow && restored,
+         "shader fake vtable restores engine");
+  hooks_attachment_close();
+}
 
 void test_late_version_plans() {
   using namespace grc;
@@ -71,6 +136,12 @@ void test_late_version_plans() {
 int main() {
   using namespace grc;
   using namespace grc::rs;
+  fake::install();
+  g_iface.string_to_utf8_chars = &shader_utf8;
+  registry_configure(true, RegistryFault::None);
+  test_internal_shader(false);
+  test_internal_shader(true);
+  registry_configure(false, RegistryFault::None);
   test_late_version_plans();
 #ifdef _WIN32
   _putenv_s("GRC_STREAM_VERSION", "16");
