@@ -20,7 +20,15 @@ export interface LegArgs {
   trace_seconds?: number;
   trace_compression?: "gzip" | "none";
   repeats?: number;
+  warm_frames?: number;
   gate7_env?: "device" | "desktop";
+}
+/** Opt-in only: an omitted leg argument preserves the existing bench argv. */
+export function warmFramesArgv(frames: number | undefined): string[] {
+  if (frames === undefined) return [];
+  if (!Number.isSafeInteger(frames) || frames < 1)
+    throw new Error("warm_frames must be a positive integer");
+  return ["--warm-frames", String(frames)];
 }
 function list(value: string | (string | number)[]) {
   return Array.isArray(value) ? value.join(",") : value;
@@ -134,6 +142,7 @@ export async function runLeg(): Promise<number> {
       "0",
       "--repeats",
       String(repeats),
+      ...warmFramesArgv(a.warm_frames),
       "--missing",
       "skip",
     ];
@@ -231,12 +240,16 @@ export async function runLeg(): Promise<number> {
   }
   return interrupted || (result.ok ? 0 : rc || 1);
 }
-runLeg().then(
-  (code) => {
-    process.exitCode = code;
-  },
-  (error) => {
-    console.error(error);
-    process.exitCode = 1;
-  },
-);
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+)
+  runLeg().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error) => {
+      console.error(error);
+      process.exitCode = 1;
+    },
+  );

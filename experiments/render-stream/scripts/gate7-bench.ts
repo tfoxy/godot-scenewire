@@ -23,6 +23,7 @@
 //       [--windows a-b,c-d --arms-json <file> --extra-query 'k=v&...']
 //       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
 //       [--trace-compression gzip|none] # CDP stream compression (default gzip)
+//       [--warm-frames N] # Rust replay: warm N frames per window before measuring (needs ff=1)
 //       [--missing skip] # Rust replay: leave absent store payloads cold
 //       [--profile]   # G7o2: the core's phase timers on in every Rust page (diagnostics only)
 // `gsw-ts` is the TypeScript arm (G7x renamed it; G7a retired its `gsw` alias: since G7a the GSW
@@ -171,6 +172,7 @@ interface Args {
   inputs: string;
   out: string;
   warmup: number;
+  warmFrames: number | undefined;
   repeats: number;
   binary: string | undefined;
   receiverDir: string | undefined;
@@ -228,6 +230,7 @@ export function parseArgs(argv: string[]): Args {
     inputs: "",
     out: "",
     warmup: 1,
+    warmFrames: undefined,
     repeats: 5,
     binary: undefined,
     receiverDir: undefined,
@@ -387,6 +390,11 @@ export function parseArgs(argv: string[]): Args {
       case "--warmup":
         a.warmup = Number(v());
         break;
+      case "--warm-frames":
+        a.warmFrames = Number(v());
+        if (!Number.isSafeInteger(a.warmFrames) || a.warmFrames < 1)
+          throw new HarnessUsageError("--warm-frames needs a positive integer");
+        break;
       case "--repeats":
         a.repeats = Number(v());
         break;
@@ -481,6 +489,11 @@ export function parseArgs(argv: string[]): Args {
         "--from/--to need positive integer from <= to",
       );
   }
+  if (
+    a.warmFrames !== undefined &&
+    (!usesRustArm(a) || a.interleave.includes("gsw-ts"))
+  )
+    throw new HarnessUsageError("--warm-frames needs Rust bench arms");
   const extra = new URLSearchParams(a.extraQuery);
   const query = new URLSearchParams(extra);
   if (a.windows !== undefined) query.set("windows", a.windows);
@@ -896,6 +909,7 @@ export function pageUrl(
     warmup: String(warmup),
     repeats: String(repeats),
   });
+  if (args.warmFrames !== undefined) q.set("warm", String(args.warmFrames));
   if (args.fromSeq !== undefined) q.set("from", String(args.fromSeq));
   if (args.toSeq !== undefined) q.set("to", String(args.toSeq));
   if (args.missing === "skip") q.set("missing", "skip");

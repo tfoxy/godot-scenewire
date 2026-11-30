@@ -44,6 +44,19 @@ describe("replay seq window", () => {
 it.each(
   [
     ...[
+      { warm: "2" },
+      { warm: "2", warmupPasses: 1, arms: true },
+      { warm: "0" },
+      { warm: "2", ff: false },
+      { warm: "-1" },
+      { warm: "1.5" },
+      { warm: "NaN" },
+      { warm: "" },
+      { warm: "2", windows: "1500-1504,1508-1512", arms: true },
+      { warm: "2", windows: "1500-1504,1505-1509", resource: true },
+      { warm: "20", windows: "1500-1504,1508-1512" },
+      { warm: "2", toOnly: true },
+      { warm: "2", windowed: false },
       { memo: "1" },
       { memo: "1", memoHit: false },
       { memo: "0" },
@@ -150,6 +163,8 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    warmupPasses: 0,
+    warm: null,
     memo: null,
     gpuFormatMask: null,
     memoHit: true,
@@ -175,6 +190,8 @@ it.each(
   })),
 )("replays with repeats=$repeats, window=$windowed, resource=$resource, toOnly=$toOnly", async ({
   repeats,
+  warmupPasses,
+  warm,
   memo,
   gpuFormatMask,
   memoHit,
@@ -210,6 +227,12 @@ it.each(
   let draws = 0;
   let noExecute = false;
   const executedSeqs: number[] = [];
+  const passDraws: number[][] = [];
+  const passRestores: number[][] = [];
+  let digested: number[] = [];
+  let lastDigested = 0;
+  let verified = 0;
+  const savedPayloads = new Set<string>();
   const resyncSeqs: number[] = [];
   let appliedSeq = 0;
   let restored = false;
@@ -242,6 +265,7 @@ it.each(
     | {
         window: { from: number; to: number };
         repeats: number;
+        warm?: { frames: number; ms: number };
         missing_skipped?: string[];
         results: {
           prefix_memo?: { enabled: boolean; payload_hits: number };
@@ -283,6 +307,11 @@ it.each(
     }
     reset() {
       resets++;
+      passDraws.push([]);
+      passRestores.push([]);
+      digested = [];
+      lastDigested = 0;
+      verified = 0;
       repeatMemoHits = 0;
       events.push("reset");
       stats.fill(0);
@@ -349,10 +378,14 @@ it.each(
     memo_stage(hash: string) {
       expect(hash).toBe("01".repeat(32));
       expect(noExecute).toBe(true);
-      expect(stats[1]).toBeLessThan(from);
+      if (warm === null) expect(stats[1]).toBeLessThan(from);
       memoCalls.push(stats[1]);
-      if (memoHit) repeatMemoHits++;
-      return Number(memoHit);
+      const hit = memoHit && (warm === null || savedPayloads.has(hash));
+      if (hit) {
+        repeatMemoHits++;
+        verified++;
+      }
+      return Number(hit);
     }
     prefix_memo_json() {
       return JSON.stringify({
@@ -371,6 +404,7 @@ it.each(
       expect(appliedSeq).toBe(stats[1]);
       restoreFlow.push(`restore:${stats[1]}`);
       resyncSeqs.push(stats[1]);
+      passRestores.at(-1)!.push(stats[1]);
       restored = true;
       return 0;
     }
@@ -380,7 +414,10 @@ it.each(
     }
     draw() {
       draws++;
-      if (!noExecute) executedSeqs.push(stats[1]);
+      if (!noExecute) {
+        executedSeqs.push(stats[1]);
+        if (!restored) passDraws.at(-1)!.push(stats[1]);
+      }
       if (restored) {
         restoreFlow.push(`draw:${stats[1]}`);
         drainPolls = Number(pendingFence);
@@ -393,6 +430,10 @@ it.each(
       return 0;
     }
     digest() {
+      if (stats[2] > lastDigested) {
+        digested.push(stats[2]);
+        lastDigested = stats[2];
+      }
       return 0;
     }
     poll_fence() {
@@ -403,8 +444,11 @@ it.each(
       }
       return 1;
     }
+    payload_verify_json() {
+      return JSON.stringify({ verified });
+    }
     evidence_json() {
-      return "{}";
+      return JSON.stringify({ record_digests: digested });
     }
     shot() {
       return 512;
@@ -427,6 +471,8 @@ it.each(
       value: (_length: number, hash: string) => {
         expect(hash).toBe("01".repeat(32));
         staged++;
+        verified++;
+        if (memoEnabled && noExecute) savedPayloads.add(hash);
         return 0;
       },
     });
@@ -459,11 +505,14 @@ it.each(
   const mark = vi.spyOn(performance, "mark");
   const measure = vi.spyOn(performance, "measure");
   let clockMs = 0;
-  const now = gaps
-    ? vi.spyOn(performance, "now").mockImplementation(() => clockMs)
-    : null;
+  const now =
+    warm !== null
+      ? vi.spyOn(performance, "now").mockReturnValue(0)
+      : gaps
+        ? vi.spyOn(performance, "now").mockImplementation(() => clockMs)
+        : null;
   try {
-    const query = `input=/recording&nonce=test&warmup=0&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
+    const query = `input=/recording&nonce=test&warmup=${warmupPasses}&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
     const params = new URLSearchParams(query);
     params.set(
       "shot-seqs",
@@ -478,6 +527,7 @@ it.each(
       params.set("trace-ready", "1");
     }
     if (ff) params.set("ff", "1");
+    if (warm !== null) params.set("warm", warm);
     if (memo !== null) params.set("memo", memo);
     if (gpuFormatMask !== null) params.set("gpu-format-mask", gpuFormatMask);
     if (sabotage) params.set("sabotage", sabotage);
@@ -504,10 +554,38 @@ it.each(
           ),
         ),
       );
-    const run = runBench(params, {
+    const module = {
       default: async () => ({ memory }),
       GswRs: FakeRs,
-    } as unknown as import("./bench-rs").GswRsModule);
+    } as unknown as import("./bench-rs").GswRsModule;
+    const invalidWarm =
+      warm !== null &&
+      (warm === "" || !Number.isSafeInteger(Number(warm)) || Number(warm) < 0);
+    if (invalidWarm || (Number(warm) > 0 && !ff)) {
+      await expect(runBench(params, module)).rejects.toThrow(
+        invalidWarm ? "warm must be a nonnegative integer" : "warm needs ff=1",
+      );
+      expect(uploaded).toBeUndefined();
+      return;
+    }
+    let baseline: typeof uploaded;
+    let baselineMarks: typeof mark.mock.calls = [];
+    let baselineMeasures: typeof measure.mock.calls = [];
+    if (warm !== null) {
+      const coldParams = new URLSearchParams(params);
+      coldParams.delete("warm");
+      await runBench(coldParams, module);
+      baseline = uploaded;
+      baselineMarks = [...mark.mock.calls];
+      baselineMeasures = [...measure.mock.calls];
+      mark.mockClear();
+      measure.mockClear();
+      passDraws.length = 0;
+      passRestores.length = 0;
+      savedPayloads.clear();
+      uploaded = undefined;
+    }
+    const run = runBench(params, module);
     if (["set_no_execute", "resync_executor"].includes(oldBuild) && ff) {
       await expect(run).rejects.toThrow(
         "ff=1 needs a build with set_no_execute and resync_executor",
@@ -527,6 +605,41 @@ it.each(
       window.__benchTraceReady = true;
     }
     await run;
+    if (warm !== null) {
+      const n = Number(warm);
+      if (n > 0) {
+        const bounds = windows
+          ? windows.split(",").map((s) => s.split("-").map(Number))
+          : [[windowed ? from : 1, windowed ? to : 1809]];
+        expect(passDraws[warmupPasses]).toEqual(
+          bounds.flatMap(([a, b]) =>
+            Array.from({ length: Math.min(n, b - a + 1) }, (_, i) => a + i),
+          ),
+        );
+        expect(passRestores[warmupPasses]).toEqual(
+          bounds.filter(([a]) => a > 1).map(([a]) => a - 1),
+        );
+        expect(passDraws).toHaveLength(warmupPasses + repeats + 1);
+        expect(uploaded?.warm).toEqual({ frames: n, ms: 0 });
+        expect(savedPayloads.size).toBe(1);
+        expect(uploaded?.results[warmupPasses].prefix_memo?.payload_hits).toBe(
+          windowed ? from - 1 : 0,
+        );
+      } else {
+        expect(passDraws).toHaveLength(repeats);
+        expect(uploaded).not.toHaveProperty("warm");
+      }
+      // Memo hit counters change because the warm pass seeds the cache. All measured
+      // samples, payload verification, evidence/digests, shots and timings stay identical.
+      const withoutMemo = (page: typeof uploaded) =>
+        JSON.parse(JSON.stringify(page), (key, value) =>
+          key === "prefix_memo" || key === "warm" ? undefined : value,
+        );
+      expect(withoutMemo(uploaded)).toEqual(withoutMemo(baseline));
+      expect(mark.mock.calls).toEqual(baselineMarks);
+      expect(measure.mock.calls).toEqual(baselineMeasures);
+      return;
+    }
     if (gaps) {
       expect(uploaded?.results.map((row) => row.watchdog.longGaps)).toEqual(
         Array.from({ length: repeats }, (_, repeat) => {

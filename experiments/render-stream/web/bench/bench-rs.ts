@@ -11,6 +11,7 @@
 // &gpu-format-mask=bptc,s3tc,etc2,astc masks delivery formats for payload-mix comparisons.
 // With &ff=1, verified payloads and record digests are reused across repeats in the prefix.
 // &memo=0 disables this reuse.
+// &warm=N (positive integer, requires &ff=1) draws N paced frames per window once before measurement.
 // A hit was verified earlier in this page load against the same hash, not on this repeat.
 // Verification sabotages disable the memo; measured-frame staging and digests are unchanged.
 // Tracing uses trace-ready=1 to wait for the host and mark measured windows.
@@ -343,6 +344,14 @@ export async function runBench(
   const traceReady = benchParams.get("trace-ready") === "1";
   const marked = multi || traceReady;
   const fastForward = benchParams.get("ff") === "1";
+  const warmFrames = Number(benchParams.get("warm") ?? "0");
+  if (
+    benchParams.get("warm") === "" ||
+    !Number.isSafeInteger(warmFrames) ||
+    warmFrames < 0
+  )
+    throw new Error("warm must be a nonnegative integer");
+  if (warmFrames > 0 && !fastForward) throw new Error("warm needs ff=1");
   const singleWindow = readReplayWindow(benchParams);
   const windows = replayWindows ?? [
     singleWindow ?? (multi ? { from: 1, to: null } : null),
@@ -471,11 +480,18 @@ export async function runBench(
   }
   const repeatResults: unknown[] = [];
   let activeAblate = benchParams.get("ablate") ?? "";
-  for (let r = 0; r < warmup + repeats; r++) {
-    const isWarmup = r < warmup;
+  let warm: { frames: number; ms: number } | undefined;
+  const warmPasses = Number(warmFrames > 0 && repeats > 0);
+  for (let pass = 0; pass < warmup + repeats + warmPasses; pass++) {
+    const isWarmPass = warmPasses > 0 && pass === warmup;
+    const r = pass - Number(warmPasses > 0 && pass > warmup);
+    const isWarmup = r < warmup || isWarmPass;
+    const warmStart = isWarmPass ? performance.now() : 0;
     setState({
       state: "running",
-      detail: `${name} ${arm} ${isWarmup ? "warmup" : "repeat"} ${isWarmup ? r + 1 : r - warmup + 1}`,
+      detail: isWarmPass
+        ? `${name} ${arm} warm ${warmFrames}`
+        : `${name} ${arm} ${isWarmup ? "warmup" : "repeat"} ${isWarmup ? r + 1 : r - warmup + 1}`,
     });
     if (gs.reset() < 0) throw new Error(`reset: ${gs.error()}`);
     const repeatArm = replayArms?.[r % replayArms.length];
@@ -501,11 +517,12 @@ export async function runBench(
     await nextFrame();
     let windowIndex = 0;
     let replayWindow = windows[windowIndex];
-    let watchdog = makeWatchdog();
+    let watchdog = isWarmPass ? null : makeWatchdog();
+    let warmPacedFrames = 0;
     let t0 = performance.now();
     let samples: Sample[] = [];
     let gpuTimer =
-      benchParams.get("gpu-timer") === "1"
+      !isWarmPass && benchParams.get("gpu-timer") === "1"
         ? new FrameGpuTimer(canvas.getContext("webgl2"))
         : null;
     let rafTimes: number[] = [];
@@ -532,11 +549,12 @@ export async function runBench(
       finishedWindow = false;
       windowIndex++;
       replayWindow = windows[windowIndex];
-      watchdog = makeWatchdog();
+      watchdog = isWarmPass ? null : makeWatchdog();
+      warmPacedFrames = 0;
       t0 = performance.now();
       samples = [];
       gpuTimer =
-        benchParams.get("gpu-timer") === "1"
+        !isWarmPass && benchParams.get("gpu-timer") === "1"
           ? new FrameGpuTimer(canvas.getContext("webgl2"))
           : null;
       rafTimes = [];
@@ -576,7 +594,7 @@ export async function runBench(
           error = `record-digest-complete: ${digestPending} accepted record(s) without a digest`;
       }
       const gpu = gpuTimer ? await gpuTimer.finish() : null;
-      const vis = watchdog.stop();
+      const vis = watchdog!.stop();
       repeatResults.push({
         ...(multi
           ? {
@@ -655,16 +673,19 @@ export async function runBench(
         previousSeq >= replayWindow.to
       ) {
         if (!multi || windowIndex + 1 === windows.length) break;
-        await finishWindow();
+        if (!isWarmPass) await finishWindow();
         if (error) break;
         advanceWindow();
       }
-      const paced = !replayWindow || previousSeq + 1 >= replayWindow.from;
+      const inReplayWindow =
+        !replayWindow || previousSeq + 1 >= replayWindow.from;
+      const paced =
+        inReplayWindow && (!isWarmPass || warmPacedFrames < warmFrames);
       if (fastForward && !paced && !executionOff) {
         executionOff = true;
         gs.set_no_execute!(true);
       }
-      if (replayWindow && paced && !enteredWindow) {
+      if (replayWindow && inReplayWindow && !enteredWindow) {
         if (prefixRestored) {
           // Let the last prefix draw submit and finish before starting any window timers.
           await nextFrame();
@@ -679,7 +700,7 @@ export async function runBench(
       const ts = paced ? await nextFrame() : 0;
       const cbStart = performance.now();
       gpuTimer?.poll();
-      if (paced) {
+      if (paced && !isWarmPass) {
         if (lastRaf >= 0 && ts - lastRaf > 250)
           longGaps.push({
             gapMs: ts - lastRaf,
@@ -824,11 +845,17 @@ export async function runBench(
         }
         // Execute the restore on the LAST unmeasured transaction. The next window
         // starts only after this draw and its fence drain, with ordinary incremental inputs.
+        const restoreWindow =
+          isWarmPass &&
+          replayWindow?.to === stats().seq &&
+          windows[windowIndex + 1]?.from === stats().seq + 1
+            ? windows[windowIndex + 1]
+            : replayWindow;
         if (
           fastForward &&
           executionOff &&
-          replayWindow &&
-          stats().seq === replayWindow.from - 1
+          restoreWindow &&
+          stats().seq === restoreWindow.from - 1
         ) {
           // Retire any earlier frame's fence so this restore draw gets its own fence.
           while (gs.poll_fence() === 0) await nextFrame();
@@ -874,7 +901,7 @@ export async function runBench(
         st.executed_calls !== st.expected_calls
       )
         parityViolations++;
-      if (userTimings && paced) {
+      if (userTimings && paced && !isWarmPass) {
         // Numeric bounds reuse the existing wall timers; diagnostics add no marks when off.
         const detail = { seq: st.seq, repeat: r, warmup: isWarmup };
         const measure = (phase: string, start: number, duration: number) =>
@@ -903,6 +930,11 @@ export async function runBench(
           (replayWindow.to !== null && st.seq > replayWindow.to))
       )
         continue;
+      if (isWarmPass) {
+        if (code === ACCEPT_TRANSACTION && paced) warmPacedFrames++;
+        window.__benchTraceProgress = { seq: st.seq, warmup: true };
+        continue;
+      }
       if (
         code === ACCEPT_TRANSACTION &&
         (shotFrames.has(st.frame) || shotSeqs.has(st.seq)) &&
@@ -969,6 +1001,11 @@ export async function runBench(
       });
       prevWorkMs = performance.now() - cbStart;
     }
+    if (isWarmPass) {
+      if (error) throw new Error(`warm pass: ${error}`);
+      warm = { frames: warmFrames, ms: performance.now() - warmStart };
+      continue;
+    }
     if (!finishedWindow) await finishWindow();
     // An exhausted recording can end exactly at a completed window. Still check the next
     // requested window, so it cannot disappear from an otherwise successful result.
@@ -1004,6 +1041,7 @@ export async function runBench(
       },
       warmup,
       repeats,
+      ...(warm ? { warm } : {}),
       ...(skipMissing ? { missing_skipped: [...missingSkipped].sort() } : {}),
       ...(multi
         ? {

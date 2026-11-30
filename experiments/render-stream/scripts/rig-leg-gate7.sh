@@ -2,6 +2,8 @@
 # rig run leg adapter; rig owns device snapshots and Chrome force-stop after this returns.
 # Tracing is opt-in; gate7-bench traces before replay through page done, with gzip by default.
 # Use --trace-compression none (leg args trace_compression: "none") for a plain trace.json.
+# Leg arg warm_frames: N opts into a short GL warm pass (requires extra_query ff=1),
+# avoiding a first-use GPU flush on measured repeat 0. Omit it to keep the existing replay.
 # The generator's --repeats counts full cycles through each leg's arms_json array.
 # Generate a lane:
 # mise exec -- node --conditions=development --import tsx experiments/render-stream/scripts/rig-legs-gate7.ts \

@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   mkdir,
   mkdtemp,
@@ -8,9 +10,10 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseArgs, runRustProtocol } from "../gate7-bench";
+import { pageUrl, parseArgs, runRustProtocol } from "../gate7-bench";
 import type { RoundResult, RsBenchJson } from "./gate7x-bench";
 import * as bench from "./gate7x-bench";
+import { warmFramesArgv } from "./rig-gate7-leg";
 
 type PageRow = RsBenchJson["results"][number] & {
   window?: number;
@@ -389,4 +392,148 @@ it.each([
       /gate7-bench: scene-full gsw-rs round 1: dropped 1 stalled row\(s\): repeat 2\/window (?:0|page)\/arm (?:A|gsw-rs): .*rAF gap/,
     );
   }
+});
+
+describe("truncated GL warm pass host options", () => {
+  const base = [
+    "--arm",
+    "gsw-rs",
+    "--inputs",
+    "unused.json",
+    "--out",
+    "unused",
+  ];
+  const input = {
+    name: "scene",
+    recording: "unused",
+    store: null,
+    transactions: 3,
+    source: "test",
+  };
+
+  it("adds warm to the Rust page URL only when requested", () => {
+    const args = parseArgs([...base, "--extra-query", "ff=1"]);
+    const url = (options: typeof args) =>
+      new URL(pageUrl(options, "http://bench", "nonce", input, "gsw-rs", 0, 2));
+    expect(url(args).searchParams.has("warm")).toBe(false);
+    const warm = parseArgs([
+      ...base,
+      "--warm-frames",
+      "4",
+      "--extra-query",
+      "ff=1",
+    ]);
+    expect(url(warm).searchParams.get("warm")).toBe("4");
+    expect(url(warm).searchParams.get("ff")).toBe("1");
+    expect(url(warm).searchParams.get("repeats")).toBe("2");
+  });
+
+  it.each([
+    "0",
+    "-1",
+    "1.5",
+    "NaN",
+    "Infinity",
+    "9007199254740992",
+    "",
+  ])("rejects --warm-frames %j", (value) => {
+    expect(() => parseArgs([...base, "--warm-frames", value])).toThrow(
+      /warm-frames.*positive integer/,
+    );
+  });
+
+  it("rejects the warm flag for non-Rust arms", () => {
+    expect(() =>
+      parseArgs([...base, "--arm", "gsw-ts", "--warm-frames", "4"]),
+    ).toThrow(/warm-frames.*Rust/);
+  });
+
+  it("maps the opt-in leg argument to the bench argv", () => {
+    expect(warmFramesArgv(undefined)).toEqual([]);
+    expect(warmFramesArgv(4)).toEqual(["--warm-frames", "4"]);
+  });
+
+  it("passes warm_frames through the real leg adapter argv", async () => {
+    const dir = await mkdtemp(join(process.cwd(), ".local/g7x-warm-argv-"));
+    dirs.push(dir);
+    const stub = join(dir, "bench.cjs");
+    const argvPath = join(dir, "argv.json");
+    await writeFile(
+      stub,
+      `#!/usr/bin/env node
+require('node:fs').writeFileSync(process.env.RIG_LEG_DIR + '/argv.json', JSON.stringify(process.argv.slice(2)));
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    const child = spawn(
+      "setsid",
+      [
+        process.execPath,
+        "--conditions=development",
+        "--import",
+        "tsx",
+        join(
+          process.cwd(),
+          "experiments/render-stream/scripts/lib/rig-gate7-leg.ts",
+        ),
+      ],
+      {
+        env: {
+          ...process.env,
+          GATE7_BENCH_CMD: stub,
+          RIG_LEG_DIR: dir,
+          RIG_LEG_JSON: JSON.stringify({
+            args: {
+              input: "unused.json",
+              rs_build: "unused",
+              from: 1,
+              to: 3,
+              gate7_env: "desktop",
+              warm_frames: 4,
+              extra_query: "ff=1",
+            },
+          }),
+        },
+        stdio: "pipe",
+        timeout: 4000,
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (data) => {
+      stderr += data;
+    });
+    const [code] = await once(child, "exit");
+    expect(stderr).toBe("");
+    // The stub deliberately fails after recording argv, so no browser or postprocessing is needed.
+    expect(code).toBe(1);
+    const argv = JSON.parse(await readFile(argvPath, "utf8")) as string[];
+    expect(
+      argv.slice(
+        argv.indexOf("--warm-frames"),
+        argv.indexOf("--warm-frames") + 2,
+      ),
+    ).toEqual(["--warm-frames", "4"]);
+    expect(
+      argv.slice(
+        argv.indexOf("--extra-query"),
+        argv.indexOf("--extra-query") + 2,
+      ),
+    ).toEqual(["--extra-query", "ff=1"]);
+  });
+
+  it.each([
+    0,
+    -1,
+    1.5,
+    NaN,
+    Infinity,
+    Number.MAX_SAFE_INTEGER + 1,
+    "4",
+    null,
+  ])("rejects leg warm_frames %j", (value) => {
+    expect(() => warmFramesArgv(value as number)).toThrow(
+      "warm_frames must be a positive integer",
+    );
+  });
 });
