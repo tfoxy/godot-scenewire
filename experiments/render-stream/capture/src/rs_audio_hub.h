@@ -14,7 +14,7 @@ class Hub : public GodotSink {
   static Bytes synthetic_wav();
   Sender &sender() { return sender_; }
   std::string ready(std::uint32_t conn = 0);
-  void opened(std::uint32_t conn, unsigned codecs = 1);
+  void opened(std::uint32_t conn, unsigned codecs = 1, std::uint32_t credit_bytes = 0);
   void removed(std::uint32_t conn);
   bool message(std::uint32_t conn, const std::string &text);
   // Event producers enqueue without touching the carrier. No engine API is called here.

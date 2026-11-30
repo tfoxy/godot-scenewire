@@ -147,12 +147,13 @@ struct H {
       check(hub->bind("input", &r, &error), "fixture bind: " + error);
     }
   }
-  void open(std::uint32_t conn, std::uint64_t now, const std::string &sp = tr::kTrackSubprotocolV1) {
+  void open(std::uint32_t conn, std::uint64_t now, const std::string &sp = tr::kTrackSubprotocolV1,
+      const std::string &carrier = "ws") {
     Event e;
     e.kind = Event::Opened;
     e.conn = conn;
     e.subprotocol = sp;
-    e.carrier = "ws";
+    e.carrier = carrier;
     e.origin = "http://127.0.0.1:1";
     hub->on_event(e, now);
   }
@@ -1308,6 +1309,46 @@ void test_audio_handshake() {
   check(armed.last_close(2).second == "stream-ended", "late audio open after stream end");
 }
 
+void test_audio_credit_hello() {
+  auto config = base_config(); config.kinds = {"input", "audio"}; config.audio_source_armed = true;
+  config.credentials["audio"] = std::string(64, 'd');
+  const std::string prefix = "{\"type\":\"track-hello\",\"protocol\":\"render-stream-audio/1\",\"kind\":\"audio\","
+      "\"formats\":[\"gsw-audio/1\"],\"credential\":\"" + config.credentials["audio"] + "\","
+      "\"audio\":{\"codecs\":[\"pcm16\"],\"sample_codecs\":[\"wav\"]";
+  for (const std::string value : {"0", "16383", "1048577", "-1", "65536.5", "1e5", "true", "null", "\"65536\"", "18446744073709551616"}) {
+    H h(config); h.open(1, kS, tr::kAudioSubprotocolV1);
+    h.text(1, prefix + ",\"credit_bytes\":" + value + "}}", kS);
+    check(refused(h, 1, 1002, "track-protocol", "audio"), "audio credit refuses " + value);
+  }
+  for (const std::string value : {"", ",\"credit_bytes\":16384", ",\"credit_bytes\":65536", ",\"credit_bytes\":1048576"}) {
+    H h(config); h.open(1, kS, tr::kAudioSubprotocolV1);
+    h.text(1, prefix + value + "}}", kS);
+    check(h.hub->open_tracks() == 1, "audio credit valid hello " + value);
+    h.text(1, "{\"type\":\"ack\",\"bytes\":0}", kS);
+    if (value.empty()) check(h.last_close(1).second == "audio-protocol", "unarmed ack closes audio-protocol");
+    else {
+      check(h.hub->open_tracks() == 1, "armed hello forwards credit to sender");
+      h.text(1, "{\"type\":\"ack\",\"bytes\":1}", kS);
+      check(h.last_close(1).second == "audio-protocol", "ack beyond sent closes audio-protocol");
+    }
+  }
+  {
+    H h(config);
+    h.open(1, kS, tr::kAudioSubprotocolV1, "wt");
+    h.text(1, prefix + ",\"credit_bytes\":65536}}", kS);
+    check(refused(h, 1, 1002, "track-protocol", "audio"), "WT audio hello refuses credit with detail audio");
+    check(h.hub->open_tracks() == 0, "WT credit refusal never opens audio");
+  }
+  {
+    H h(config);
+    h.open(1, kS, tr::kAudioSubprotocolV1, "wt");
+    h.text(1, prefix + "}}", kS);
+    check(h.hub->open_tracks() == 1, "WT audio without credit still opens");
+    h.text(1, "{\"type\":\"ack\",\"bytes\":0}", kS);
+    check(h.last_close(1).second == "audio-protocol", "WT unarmed ack closes audio-protocol");
+  }
+}
+
 void test_audio_evidence_cadence() {
   auto config = base_config();
   config.kinds = {"input", "audio"};
@@ -1329,6 +1370,7 @@ void test_audio_evidence_cadence() {
 }
 
 int main() {
+  test_audio_credit_hello();
   test_audio_evidence_cadence();
   test_audio_handshake();
   test_claims();

@@ -2,11 +2,15 @@
 import { describe, expect, it } from "vitest";
 import vectors from "../../../../../experiments/render-stream/protocol/audio-vectors.json";
 import {
+  AUDIO_ACK_STEP_BYTES,
+  AUDIO_CREDIT_BYTES,
+  audioHello,
   type BlockHeader,
   canonicalKey,
   decodeBlock,
   decodeLink,
   decodePrefix,
+  encodeAudioText,
   encodeBlock,
   encodeLink,
   encodePrefix,
@@ -94,4 +98,42 @@ describe("audio golden WT stream prefixes", () => {
       expect(decodePrefix(unhex(v.hex))).toEqual(prefix);
       expect(hex(encodePrefix(prefix))).toBe(v.hex);
     });
+});
+
+describe("audio take byte credit wire", () => {
+  const hello =
+    '{"type":"track-hello","protocol":"render-stream-track/1","credential":"token"}';
+  const unarmed =
+    '{"type":"track-hello","protocol":"render-stream-audio/1","credential":"token","audio":{"codecs":["pcm16"],"sample_codecs":["wav"]}}';
+  it("keeps the unarmed hello golden unchanged and adds credit only on opt-in", () => {
+    expect(AUDIO_CREDIT_BYTES).toBe(65536);
+    expect(AUDIO_ACK_STEP_BYTES).toBe(16384);
+    expect(audioHello(hello, ["wav"])).toBe(unarmed);
+    expect(audioHello(hello, ["wav"], false)).toBe(unarmed);
+    expect(audioHello(hello, ["wav"], true)).toBe(
+      '{"type":"track-hello","protocol":"render-stream-audio/1","credential":"token","audio":{"codecs":["pcm16"],"sample_codecs":["wav"],"credit_bytes":65536}}',
+    );
+  });
+  it("encodes cumulative take byte acknowledgements", () => {
+    expect(encodeAudioText({ type: "ack", bytes: 16480 })).toBe(
+      '{"type":"ack","bytes":16480}',
+    );
+    expect(encodeAudioText({ type: "ack", bytes: 0 })).toBe(
+      '{"type":"ack","bytes":0}',
+    );
+    expect(
+      encodeAudioText({ type: "ack", bytes: Number.MAX_SAFE_INTEGER }),
+    ).toBe('{"type":"ack","bytes":9007199254740991}');
+  });
+  it.each([
+    -1,
+    0.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])("rejects invalid ack bytes %s", (bytes) => {
+    expect(() => encodeAudioText({ type: "ack", bytes })).toThrow(
+      "audio-protocol",
+    );
+  });
 });

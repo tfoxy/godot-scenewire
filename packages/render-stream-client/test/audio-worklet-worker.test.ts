@@ -9,6 +9,7 @@ import {
 import type { SinkBatch, SinkPost } from "../src/audio/sinkBatch";
 import type { SinkEnvelope } from "../src/audio/sinkProtocol";
 import type { Block } from "../src/audio/wire";
+import type { RenderStreamTransportEvents } from "../src/transport";
 
 vi.mock("../src/audio/session", () => ({ openAudioTrack: vi.fn() }));
 
@@ -152,4 +153,68 @@ it("keeps diag-off page posts byte-identical and worklet commands on the origina
   await Promise.resolve();
   expect(f.page).toHaveLength(2);
   expect(f.sink).toHaveLength(2);
+});
+
+it.each([
+  undefined,
+  false,
+  true,
+])("negotiates byte credit in the Worker hello only when enabled (%s)", async (credit) => {
+  vi.resetModules();
+  const actual = await vi.importActual<typeof import("../src/audio/session")>(
+    "../src/audio/session",
+  );
+  let session!: AudioTrack;
+  let events!: RenderStreamTransportEvents;
+  const sent: string[] = [];
+  vi.mocked(openAudioTrack).mockImplementationOnce((options, runtime) => {
+    session = actual.openAudioTrack(
+      {
+        ...options,
+        reconnect: false,
+        transport: (_endpoint, _protocol, on) => {
+          events = on;
+          return {
+            carrier: "websocket",
+            send: (text) => {
+              sent.push(text);
+            },
+            close: () => {},
+            fetchResource: async () => new ArrayBuffer(0),
+          };
+        },
+      },
+      runtime,
+    );
+    return session;
+  });
+  vi.stubGlobal("onmessage", null);
+  vi.stubGlobal("postMessage", () => {});
+  await import("../src/audio/transport.worker");
+  globalThis.onmessage!(
+    new MessageEvent("message", {
+      data: {
+        kind: "init",
+        options: { url: "ws://localhost/audio", credential: "token", credit },
+        port: { postMessage: () => {} },
+        anchor: { currentTime: 0, now: 0, running: false, stamp: {} },
+        takes: [],
+        diag: false,
+      },
+    }),
+  );
+  try {
+    await Promise.resolve();
+    events.open();
+    const hello = JSON.parse(sent[0]);
+    expect(hello.protocol).toBe("render-stream-audio/1");
+    expect(hello.audio).toEqual({
+      codecs: ["pcm16"],
+      sample_codecs: ["wav"],
+      ...(credit ? { credit_bytes: 65536 } : {}),
+    });
+  } finally {
+    session.close();
+    await session.finished;
+  }
 });

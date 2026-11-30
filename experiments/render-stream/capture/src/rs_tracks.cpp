@@ -4,6 +4,7 @@
 #include "rs_platform.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <set>
 #include <utility>
@@ -93,6 +94,7 @@ bool formats_valid(const std::vector<std::string> &formats, bool allow_empty) {
 // The parsed hello (Q1.2).
 struct Hello {
   unsigned audio_codecs = 1;
+  std::uint32_t audio_credit_bytes = 0;
   std::string kind;
   std::vector<std::string> formats;
   std::vector<std::string> down_formats;
@@ -141,6 +143,16 @@ bool parse_hello(const std::string &text, bool audio, Hello *out, std::string *d
           std::none_of(codecs->items.begin(), codecs->items.end(),
               [](const JValue &x) { return x.text == "pcm16"; })) {
         *detail = "audio"; return false;
+      }
+      if (const auto *credit = a->get("credit_bytes")) {
+        if (credit->kind != JValue::Number) { *detail = "audio"; return false; }
+        const auto result = std::from_chars(credit->text.data(), credit->text.data() + credit->text.size(),
+            out->audio_credit_bytes);
+        if (result.ec != std::errc{} ||
+            result.ptr != credit->text.data() + credit->text.size() ||
+            out->audio_credit_bytes < 16384 || out->audio_credit_bytes > 1048576) {
+          *detail = "audio"; return false;
+        }
       }
       out->audio_codecs = 0;
       for (const auto &codec : samples->items) out->audio_codecs |= codec.text == "wav" ? 1u : codec.text == "mp3" ? 2u : codec.text == "ogg-vorbis" ? 4u : 0u;
@@ -646,6 +658,10 @@ void TrackHub::on_hello(Conn &c, const std::string &text, std::uint64_t now_ns) 
     refuse(c, 1002, "track-protocol", detail);
     return;
   }
+  if (c.audio && hello.audio_credit_bytes && c.carrier != "ws") {
+    refuse(c, 1002, "track-protocol", "audio");
+    return;
+  }
   c.info.kind = hello.kind;
   c.info.client = hello.client;
   c.info.view = hello.view;
@@ -753,7 +769,7 @@ void TrackHub::on_hello(Conn &c, const std::string &text, std::uint64_t now_ns) 
        (c.info.subject.empty() ? std::string() : " subject=" + c.info.subject));
   // Q4: opened() only after track-ready was queued.
   const TrackInfo info = c.info;
-  if (c.audio) { audio_->opened(c.conn, hello.audio_codecs); audio_drain(); }
+  if (c.audio) { audio_->opened(c.conn, hello.audio_codecs, hello.audio_credit_bytes); audio_drain(); }
   receiver->opened(info);
 }
 

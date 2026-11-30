@@ -429,6 +429,8 @@ export function encodePrefix(p: MediaPrefix): Uint8Array {
 
 export const AUDIO_PROTOCOL = "render-stream-audio/1";
 export const AUDIO_SUBPROTOCOL = "render-stream-audio.1";
+export const AUDIO_CREDIT_BYTES = 65536;
+export const AUDIO_ACK_STEP_BYTES = 16384;
 export interface AudioReady {
   clock_us: number;
   rate: 48000;
@@ -542,6 +544,7 @@ export type AudioEvent =
     ))
   | { type: "clock"; c: number; h: number };
 export type AudioClientMessage =
+  | { type: "ack"; bytes: number }
   | { type: "clock"; c: number }
   | { type: "lanes"; ids: number[] }
   | { type: "have"; bankset: string; key_ids: string[]; reset: boolean };
@@ -801,6 +804,9 @@ export function decodeAudioText(value: string): AudioEvent {
 }
 export function encodeAudioText(v: AudioClientMessage): string {
   switch (v.type) {
+    case "ack":
+      requireWire(time(v.bytes));
+      break;
     case "clock":
       requireWire(Number.isFinite(v.c) && v.c >= 0);
       break;
@@ -826,11 +832,19 @@ export function encodeAudioText(v: AudioClientMessage): string {
 }
 
 /** Adapt only the envelope: the existing track client still validates the common handshake. */
-export function audioHello(value: string, codecs: readonly string[]): string {
+export function audioHello(
+  value: string,
+  codecs: readonly string[],
+  credit = false,
+): string {
   const hello = JSON.parse(value);
   requireWire(hello.type === "track-hello");
   hello.protocol = AUDIO_PROTOCOL;
-  hello.audio = { codecs: ["pcm16"], sample_codecs: codecs };
+  hello.audio = {
+    codecs: ["pcm16"],
+    sample_codecs: codecs,
+    ...(credit ? { credit_bytes: AUDIO_CREDIT_BYTES } : {}),
+  };
   const result = JSON.stringify(hello);
   requireWire(utf8.encode(result).length <= 4096);
   return result;

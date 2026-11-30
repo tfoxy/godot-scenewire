@@ -1,5 +1,6 @@
 #include "rs_audio_hub.h"
 #include "rs_json_lite.h"
+#include "rs_sha256.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -14,13 +15,19 @@ struct Fake : grc::rs2::LiveTransport, a::MediaTransport {
   std::uint64_t queued = 0;
   bool threaded = false;
   bool reject = false;
+  a::Bytes sequence;
+  void record(const a::Bytes &v) {
+    for (unsigned i = 0; i < 4; ++i) sequence.push_back((v.size() >> (i * 8)) & 255);
+    sequence.insert(sequence.end(), v.begin(), v.end());
+  }
   std::vector<std::string> texts;
   std::vector<std::uint32_t> text_conns;
   std::vector<a::Bytes> blocks;
   std::vector<unsigned> classes;
   std::vector<std::thread::id> threads;
-  bool send_binary(std::uint32_t, a::Bytes v) override { if (reject) return false; blocks.push_back(std::move(v)); classes.push_back(2); return true; }
+  bool send_binary(std::uint32_t, a::Bytes v) override { if (reject) return false; record(v); blocks.push_back(std::move(v)); classes.push_back(2); return true; }
   bool send_text(std::uint32_t conn, std::string v) override {
+    record(a::Bytes(v.begin(), v.end()));
     // Test-only sabotage: losing a stop control must break the voice-pairing oracle.
     if (!(std::getenv("AUDIO_DROP_CUES") && v.find("\"stop\"") != std::string::npos)) { texts.push_back(std::move(v)); text_conns.push_back(conn); }
     classes.push_back(0); return true;
@@ -52,7 +59,143 @@ bool paired(const std::vector<std::string> &texts) {
   }
   return starts == 2 && stops == 2 && live.empty();
 }
+// Length-prefixed carrier hand-offs captured before byte credit support.
+void unarmed_golden() {
+  for (bool threaded : {false, true}) {
+    Fake t; t.threaded = threaded; a::Config cfg;
+    a::Sender s(cfg, t, false); s.add(1);
+    s.text(1, "{\"type\":\"track-ready\",\"audio\":{\"clock_us\":1,\"rate\":48000}}", false, 1000000);
+    s.text(1, "{\"type\":\"cue\",\"t\":1000000}", true, 1000000);
+    for (unsigned i = 0; i < 20; ++i) {
+      auto b = block(); b.header.frames = 2048; b.payload.resize(8192, i);
+      b.header.stream = 7; b.header.block = i; b.header.flags = i == 0 ? 1 : i == 19 ? 2 : 0;
+      s.block(1, std::move(b), i == 19 ? "{\"type\":\"take-ready\",\"t\":1000000}" : "", 1000000);
+    }
+    s.block(1, block(true), {}, 1000000);
+    s.block(1, block(true, 900000), {}, 1000000); // Expired lane never reaches the wire.
+    s.pump(threaded, 1000001);
+    const auto hash = grc::sha256_hex(t.sequence.data(), t.sequence.size());
+    std::printf("unarmed golden: %s (%zu bytes)\n", hash.c_str(), t.sequence.size());
+    check(hash == "97bb34303f89f865718f41b4b9a4344a0024d0406f89ac66c13024fa11a9dbc9", "unarmed base pump sequence bytes");
+    check(t.blocks.size() == 21 && t.texts.size() == 3 && s.stats(1).dropped[2] == 1,
+        "unarmed golden drains all takes, completion and fresh lane");
+  }
+}
+void credit_tests() {
+  a::Config cfg;
+  {
+    Fake t; t.threaded = true; a::Sender s(cfg, t, false); s.add(1, "wt"); s.credit(1, 65536);
+    for (unsigned i = 0; i < 20; ++i) {
+      auto b = block(); b.header.frames = 2048; b.payload.resize(8192); b.header.block = i;
+      s.block(1, std::move(b), {}, 1000000);
+    }
+    s.pump(true, 1000001);
+    const auto e = s.evidence().at(1);
+    check(e.credit_bytes == 0 && e.stats.credit_holds == 0, "WT sender never arms or holds take credit");
+    check(t.blocks.size() == 20 && !s.pending(true), "WT takes drain beyond the credit window without acks");
+    check(!s.ack(1, 0), "WT sender remains unarmed and refuses ack");
+  }
+  for (bool threaded : {false, true}) {
+    Fake t; t.threaded = threaded; a::Sender s(cfg, t, false); s.add(1, "ws"); s.credit(1, 65536);
+    for (unsigned i = 0; i < 20; ++i) {
+      auto b = block(); b.header.frames = 2048; b.payload.resize(8192); b.header.block = i;
+      s.block(1, std::move(b), i == 19 ? "{\"type\":\"take-ready\"}" : "", 1000000);
+    }
+    s.text(1, "{\"type\":\"cue\"}", false, 1000000);
+    s.block(1, block(true), {}, 1000000);
+    s.pump(threaded, 1000001);
+    check(t.blocks.size() == 9 && t.texts.size() == 1 && s.stats(1).sent[1] == 8 &&
+        s.stats(1).sent[2] == 1, "credit holds after eight 8240-byte takes; text and lane pass");
+    check(!s.pending(threaded), "held-only connection is not pending on either send path");
+    auto e = s.evidence().at(1);
+    check(e.credit_bytes == 65536 && e.acked_bytes == 0 && e.stats.credit_holds > 0,
+        "armed evidence records credit and holds");
+    check(s.ack(1, 16480, 1000010), "ack two handled blocks");
+    check(s.pending(threaded), "ack makes held takes pending");
+    s.pump(threaded, 1000011);
+    check(s.stats(1).sent[1] == 10 && t.blocks.size() == 11 && !s.pending(threaded),
+        "ack 16480 releases exactly two takes");
+    // Credit never prevents lane expiry, gap signaling or a later control.
+    s.block(1, block(true, 900000), {}, 1000012);
+    s.block(1, block(true, 1000012), {}, 1000012);
+    s.text(1, "{\"type\":\"stop\"}", false, 1000012);
+    s.pump(threaded, 1000013);
+    check(s.stats(1).dropped[2] == 1 && s.stats(1).gaps == 1 && t.texts.size() == 2,
+        "held takes preserve lane expiry, gap and text priority");
+    check((a::decode_block(t.blocks.back()).header.flags & 8) != 0, "fresh lane after expired lane carries gap");
+    check(!s.ack(999, 0, 1000020), "ack unknown connection refused");
+    check(!s.ack(1, 16479, 1000020), "decreasing ack refused");
+    check(!s.ack(1, 82401, 1000020), "ack beyond sent take bytes refused");
+    check(s.ack(1, 16480, 1000020), "equal cumulative ack accepted");
+    check(s.evidence().at(1).acked_bytes == 16480, "invalid acks do not change acknowledged bytes");
+    // Completion stays behind the final take, even across multiple credit windows.
+    for (unsigned i = 0; i < 5; ++i) {
+      const auto sent = s.stats(1).sent[1] * 8240;
+      check(s.ack(1, sent, 1000030 + i), "ack remaining credit window");
+      s.pump(threaded, 1000040 + i);
+    }
+    check(s.stats(1).sent[1] == 20 && t.texts.back().find("take-ready") != std::string::npos,
+        "take-ready waits until all held takes are sent");
+    s.remove(1); e = s.evidence().at(1);
+    check(e.closed && e.credit_bytes == 65536 && e.acked_bytes == 20 * 8240 && e.stats.credit_holds > 0,
+        "retired evidence retains credit fields");
+  }
+  {
+    Fake t; a::Sender s(cfg, t, false); s.add(1);
+    s.block(1, block(), {}, 1000000); s.pump(false, 1000001);
+    check(!s.ack(1, 0) && !s.ack(1, 2096), "all acks on unarmed connection refused");
+  }
+  {
+    Fake t; a::Sender s(cfg, t, false); s.add(1, "ws"); s.credit(1, 65536);
+    t.queued = cfg.queue_bytes; s.text(1, "cue", false, 1000000);
+    check(s.ack(1, 0, 3900000), "ack with no handled takes is valid");
+    s.pump(false, 4000001);
+    const auto closes = s.take_closes();
+    check(closes.size() == 1 && closes[0].reason == "audio-stalled",
+        "ack never extends a control's stall clock");
+  }
+  for (bool with_acks : {false, true}) {
+    Fake t; a::Sender s(cfg, t, false); s.add(1, "ws"); s.credit(1, 16384);
+    for (unsigned i = 0; i < 100; ++i) {
+      auto b = block(); b.header.frames = 2048; b.payload.resize(8192); s.block(1, std::move(b), {}, 1000000);
+    }
+    s.pump(false, 1000001);
+    if (with_acks) {
+      for (unsigned i = 1; i <= 6; ++i) {
+        const auto at = 1000000 + i * cfg.stall_ms * 500ull;
+        check(s.ack(1, s.stats(1).sent[1] * 8240, at), "periodic cumulative ack accepted");
+        s.pump(false, at + 1);
+      }
+      check(s.take_closes().empty() && s.stats(1).stalls == 0,
+          "acks each half stall interval prevent stall over three intervals");
+    } else {
+      s.pump(false, 1000000 + cfg.stall_ms * 1000ull);
+      check(s.take_closes().empty(), "held take does not stall at boundary");
+      s.pump(false, 1000001 + cfg.stall_ms * 1000ull);
+      const auto closes = s.take_closes();
+      check(closes.size() == 1 && closes[0].reason == "audio-stalled", "held take stalls without ack");
+    }
+  }
+  {
+    Fake t; a::Hub h(cfg, t, false, false, false); h.sender().add(1, "ws"); h.opened(1, 1, 65536);
+    h.sender().frame();
+    auto b = block(); h.sender().block(1, b); h.sender().frame();
+    check(h.message(1, "{\"type\":\"ack\",\"bytes\":2096}"), "Hub accepts valid take ack");
+    for (const char *value : {"-1", "1.5", "2e3", "true", "null", "\"2096\"", "[]", "{}",
+        "18446744073709551616", "2095", "2097"})
+      check(!h.message(1, std::string("{\"type\":\"ack\",\"bytes\":") + value + "}"), "Hub rejects invalid ack number");
+    check(!h.message(1, "{\"type\":\"ack\"}"), "Hub rejects missing ack bytes");
+    h.removed(1);
+    j::JValue e; const auto json = h.json();
+    check(j::Reader(json).parse(&e) && e.get("connections")->items[0].get("credit_bytes")->text == "65536" &&
+        e.get("connections")->items[0].get("acked_bytes")->text == "2096" &&
+        e.get("connections")->items[0].get("credit_holds"), "Hub serializes credit evidence after removal");
+  }
+}
+
 int main() {
+  credit_tests();
+  unarmed_golden();
   a::Config cfg;
   // Match the Godot snapshot to the capability advertised for an unattached source.
   for (bool armed : {false, true}) {

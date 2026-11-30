@@ -37,8 +37,38 @@ void Sender::remove(std::uint32_t conn) {
   auto it = conns_.find(conn);
   if (it == conns_.end()) return;
   const auto &c = it->second;
-  retired_[conn] = {c.stats, c.carrier, c.threaded, true};
+  retired_[conn] = {c.stats, c.carrier, c.threaded, true, c.credit_bytes, c.acked_bytes};
   conns_.erase(it);
+}
+void Sender::credit(std::uint32_t conn, std::uint32_t bytes) {
+  std::lock_guard lock(mu_);
+  const auto it = conns_.find(conn);
+  // Take credit relies on the WebSocket carrier retaining every handed-off block.
+  if (it != conns_.end() && it->second.carrier == "ws") it->second.credit_bytes = bytes;
+}
+bool Sender::ack(std::uint32_t conn, std::uint64_t bytes, std::uint64_t at_us) {
+  {
+    std::lock_guard lock(mu_);
+    const auto it = conns_.find(conn);
+    if (it == conns_.end()) return false;
+    auto &c = it->second;
+    if (!c.credit_bytes || c.closing || bytes < c.acked_bytes || bytes > c.take_sent) return false;
+    c.acked_bytes = bytes;
+    c.last_ack_us = at_us ? at_us : now_us();
+  }
+  cv_.notify_all();
+  return true;
+}
+bool Sender::pending_locked(bool threaded) const {
+  for (const auto &[id, c] : conns_) {
+    (void)id;
+    if (c.threaded == threaded && (!c.queues[0].empty() || !c.queues[2].empty() ||
+        (!c.queues[1].empty() && c.take_eligible()))) return true;
+  }
+  return false;
+}
+bool Sender::pending(bool threaded) const {
+  std::lock_guard lock(mu_); return pending_locked(threaded);
 }
 bool Sender::text(std::uint32_t conn, std::string text, bool stamp, std::uint64_t at_us) {
   {
@@ -99,7 +129,10 @@ void Sender::pump(bool threaded, std::uint64_t supplied_us) {
       bool stalled = false;
       for (unsigned priority = 0; priority < 2; ++priority) {
         const auto &q = c.queues[priority];
-        if (!q.empty() && !q.front().close_code && at_us > q.front().enqueued_us + config_.stall_ms * 1000ull) stalled = true;
+        if (q.empty() || q.front().close_code) continue;
+        const auto since = priority == 1 && c.credit_bytes ?
+            std::max(q.front().enqueued_us, c.last_ack_us) : q.front().enqueued_us;
+        if (at_us > since + config_.stall_ms * 1000ull) stalled = true;
       }
       if (stalled) { ++c.stats.stalls; finish(conn, c, 1001, "audio-stalled"); continue; }
       auto &lanes = c.queues[2];
@@ -111,7 +144,11 @@ void Sender::pump(bool threaded, std::uint64_t supplied_us) {
         } else ++m;
       }
       unsigned priority = 0;
-      while (priority < 3 && c.queues[priority].empty()) ++priority;
+      while (priority < 3) {
+        if (c.queues[priority].empty()) { ++priority; continue; }
+        if (priority == 1 && !c.take_eligible()) { ++c.stats.credit_holds; ++priority; continue; }
+        break;
+      }
       if (priority == 3) continue;
       const auto &m = c.queues[priority].front();
       if (m.close_code) { finish(conn, c, m.close_code, m.text); continue; }
@@ -165,6 +202,7 @@ void Sender::pump(bool threaded, std::uint64_t supplied_us) {
     if (gap) { c.gaps &= ~(1u << m.block.header.lane); ++c.stats.gaps; }
     c.stats.max_lateness_us = std::max(c.stats.max_lateness_us, lateness_us);
     ++c.stats.sent[cls];
+    if (cls == 1 && c.credit_bytes) c.take_sent += bytes_size;
     if (m.binary) {
       ++c.stats.payload_messages; c.stats.payload_bytes += bytes_size;
     } else {
@@ -195,7 +233,7 @@ Sender::Stats Sender::stats(std::uint32_t conn) const {
 std::map<std::uint32_t, Sender::Evidence> Sender::evidence() const {
   std::lock_guard lock(mu_);
   auto out = retired_;
-  for (const auto &[id, c] : conns_) out[id] = {c.stats, c.carrier, c.threaded, c.closing};
+  for (const auto &[id, c] : conns_) out[id] = {c.stats, c.carrier, c.threaded, c.closing, c.credit_bytes, c.acked_bytes};
   return out;
 }
 void Sender::source(std::function<void()> drain) {
@@ -210,11 +248,7 @@ void Sender::run() {
   rs::set_current_thread_name("rs-audio");
   std::unique_lock lock(mu_);
   for (;;) {
-    bool pending = false;
-    for (const auto &[id, c] : conns_) {
-      (void)id;
-      if (c.threaded) for (const auto &q : c.queues) pending |= !q.empty();
-    }
+    const bool pending = pending_locked(true);
     if (!stopping_ && !source_pending_.load(std::memory_order_relaxed)) {
       if (pending) cv_.wait_for(lock, std::chrono::milliseconds(1));
       else cv_.wait(lock);

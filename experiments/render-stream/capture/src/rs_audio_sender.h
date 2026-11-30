@@ -28,15 +28,23 @@ class Sender {
   struct Stats {
     std::array<std::uint64_t, 3> sent{}, dropped{};
     std::uint64_t gaps = 0, stalls = 0, max_lateness_us = 0, backpressured_lane_drops = 0;
-    std::uint64_t payload_messages = 0, payload_bytes = 0;
+    std::uint64_t payload_messages = 0, payload_bytes = 0, credit_holds = 0;
     std::map<std::string, std::uint64_t> texts;
   };
-  struct Evidence { Stats stats; std::string carrier; bool threaded = false, closed = false; };
+  struct Evidence {
+    Stats stats; std::string carrier; bool threaded = false, closed = false;
+    std::uint32_t credit_bytes = 0;
+    std::uint64_t acked_bytes = 0;
+  };
   // Automatic worker in production; deterministic pump() and supplied capture times in tests.
   Sender(Config config, rs2::LiveTransport &transport, bool automatic = true);
   ~Sender();
   void add(std::uint32_t conn, std::string carrier = {});
   void remove(std::uint32_t conn);
+  void credit(std::uint32_t conn, std::uint32_t bytes);
+  bool ack(std::uint32_t conn, std::uint64_t bytes, std::uint64_t at_us = 0);
+  // Whether this send path has eligible work (held takes alone let the worker sleep).
+  bool pending(bool threaded) const;
   bool text(std::uint32_t conn, std::string text, bool stamp = false,
             std::uint64_t at_us = 0);
   bool block(std::uint32_t conn, Block block, std::string after = {}, std::uint64_t at_us = 0);
@@ -64,7 +72,11 @@ class Sender {
     std::array<std::deque<Message>, 3> queues;
     std::uint16_t gaps = 0;
     Stats stats;
+    std::uint32_t credit_bytes = 0;
+    std::uint64_t take_sent = 0, acked_bytes = 0, last_ack_us = 0;
+    bool take_eligible() const { return !credit_bytes || take_sent - acked_bytes < credit_bytes; }
   };
+  bool pending_locked(bool threaded) const;
   void run();
   Config config_;
   rs2::LiveTransport &transport_;

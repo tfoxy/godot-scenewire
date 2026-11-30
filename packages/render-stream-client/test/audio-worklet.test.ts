@@ -752,9 +752,11 @@ describe("audio path lifecycle", () => {
     }
   });
   it.each([
-    false,
-    true,
-  ])("keeps the secure worklet init message and transfer unchanged (diag: %s)", async (diag) => {
+    [false, undefined],
+    [true, undefined],
+    [false, true],
+    [true, true],
+  ] as const)("keeps secure worklet initialization compatible (diag: %s, credit: %s)", async (diag, credit) => {
     secure();
     const Worker = fakeWorker(),
       ctx = context(),
@@ -792,6 +794,7 @@ describe("audio path lifecycle", () => {
       context: ctx,
       store,
       onStage: diag ? onStage : undefined,
+      credit,
     });
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(Worker.instances).toHaveLength(1);
@@ -805,6 +808,7 @@ describe("audio path lifecycle", () => {
           credential: "token",
           client: undefined,
           codecs: undefined,
+          ...(credit === undefined ? {} : { credit }),
           reconnect: undefined,
           readyTimeoutMs: undefined,
           credentialTimeoutMs: undefined,
@@ -843,8 +847,12 @@ describe("audio path lifecycle", () => {
       credential: "token",
       context: ctx,
       path: "worker",
+      credit: true,
     });
     expect(Worker.instances[0].postMessage.mock.calls[0][0].sink).toBe("main");
+    expect(
+      Worker.instances[0].postMessage.mock.calls[0][0].options.credit,
+    ).toBe(true);
     expect(
       (ctx as unknown as AudioContext).audioWorklet.addModule,
     ).not.toHaveBeenCalled();

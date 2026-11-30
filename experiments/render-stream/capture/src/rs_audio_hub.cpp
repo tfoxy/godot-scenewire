@@ -4,6 +4,7 @@
 #include "rs_platform.h"
 #include "rs_sha256.h"
 #include <chrono>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <sstream>
@@ -61,10 +62,11 @@ std::string Hub::ready(std::uint32_t conn) {
       std::string((godot_ ? godot_->available() : source_armed_) ? "true" : "false") + ",\"fmod\":" +
       std::string(demo_ || cue_attached() ? "true" : "false") + ",\"lanes\":[" + (demo_ ? lane : link_.advertise(conn)) + "]}";
 }
-void Hub::opened(std::uint32_t conn, unsigned codecs) {
+void Hub::opened(std::uint32_t conn, unsigned codecs, std::uint32_t credit_bytes) {
   auto source_lock = godot_slab().lock();
   std::lock_guard lock(mu_);
   conns_[conn];
+  sender_.credit(conn, credit_bytes);
   link_.groups(cues_.group_snapshot());
   cues_.connections(true);
   std::string voices;
@@ -158,6 +160,14 @@ bool Hub::message(std::uint32_t conn, const std::string &text) {
   const auto *type = root.get("type");
   if (!type || type->kind != JValue::String) return false;
   auto &c = it->second;
+  if (type->text == "ack") {
+    const auto *v = root.get("bytes");
+    if (!v || v->kind != JValue::Number) return false;
+    std::uint64_t bytes = 0;
+    const auto result = std::from_chars(v->text.data(), v->text.data() + v->text.size(), bytes);
+    if (result.ec != std::errc{} || result.ptr != v->text.data() + v->text.size()) return false;
+    return sender_.ack(conn, bytes);
+  }
   if (type->text == "clock") {
     auto *v = root.get("c");
     if (!v || v->kind != JValue::Number) return false;
@@ -290,6 +300,9 @@ std::string Hub::json() const {
     j.object_end().key("gaps").unsigned_integer(c.stats.gaps);
     j.key("backpressured_lane_drops").unsigned_integer(c.stats.backpressured_lane_drops);
     j.key("max_lateness_us").unsigned_integer(c.stats.max_lateness_us);
+    j.key("credit_bytes").unsigned_integer(c.credit_bytes);
+    j.key("acked_bytes").unsigned_integer(c.acked_bytes);
+    j.key("credit_holds").unsigned_integer(c.stats.credit_holds);
     j.key("stalls").unsigned_integer(c.stats.stalls).object_end();
   }
   j.array_end().key("assets").array_begin();

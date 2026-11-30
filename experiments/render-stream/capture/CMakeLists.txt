@@ -1287,6 +1287,18 @@ target_include_directories(rs_audio_test PRIVATE src)
 target_link_libraries(rs_audio_test PRIVATE grc_warnings grc_platform Threads::Threads)
 grc_add_test(NAME rs_audio COMMAND rs_audio_test)
 
+# Standalone measurement; timing assertions do not belong in CTest.
+# Linux-only: Benchmark is outside the established Windows bundle.
+if(NOT GRC_WINDOWS)
+add_executable(rs_audio_sender_bench test/rs_audio_sender_bench.cpp
+  src/rs_audio_slab.cpp src/rs_audio_assets.cpp src/rs_audio_link.cpp src/rs_audio_cue.cpp
+  src/rs_audio_hub.cpp src/rs_audio_sender.cpp src/rs_audio_wire.cpp src/rs_sha256.cpp src/report.cpp)
+target_include_directories(rs_audio_sender_bench PRIVATE src)
+target_link_libraries(rs_audio_sender_bench PRIVATE grc_warnings grc_platform Threads::Threads)
+else()
+  grc_linux_only("rs_audio_sender_bench" "Benchmark is outside the established Windows bundle.")
+endif()
+
 add_executable(rs_audio_cue_test test/rs_audio_cue_test.cpp src/rs_audio_slab.cpp src/rs_audio_assets.cpp src/rs_audio_link.cpp src/rs_audio_cue.cpp
   src/rs_audio_hub.cpp src/rs_audio_sender.cpp src/rs_audio_wire.cpp src/rs_sha256.cpp src/report.cpp)
 target_include_directories(rs_audio_cue_test PRIVATE src)

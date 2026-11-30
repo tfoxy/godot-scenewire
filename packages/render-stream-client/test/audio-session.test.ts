@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { AudioClockEstimator, RenderAheadMonitor } from "../src/audio/clock";
-import type { AudioContextLike, AudioStage } from "../src/audio/mainEngine";
+import {
+  type AudioContextLike,
+  type AudioStage,
+  MainAudioEngine,
+} from "../src/audio/mainEngine";
 import {
   type OpenAudioTrackOptions,
   openAudioTrack,
@@ -197,7 +201,10 @@ function pcm(values: number[]): Uint8Array {
   });
   return b;
 }
-async function setup(extra: Partial<OpenAudioTrackOptions> = {}) {
+async function setup(
+  extra: Partial<OpenAudioTrackOptions> = {},
+  carrier: "websocket" | "webtransport" = "websocket",
+) {
   const clock = new Clock(),
     context = new Context();
   const links: {
@@ -215,6 +222,7 @@ async function setup(extra: Partial<OpenAudioTrackOptions> = {}) {
     };
     links.push(link);
     return {
+      carrier,
       send: (t) => link.sent.push(t),
       close: (c, r) => {
         link.closes.push([c, r]);
@@ -1123,4 +1131,240 @@ it("closes on an asset rejection and cancels late fetches when the track closes"
     expect(s.context.sources).toHaveLength(0);
     s.track.close();
   }
+});
+
+describe("audio take byte credit", () => {
+  const payload = new Uint8Array(8192);
+  function begin(s: Awaited<ReturnType<typeof setup>>, blocks: number) {
+    s.text({
+      type: "take-start",
+      key_id: KEY,
+      stream: 1,
+      frames: blocks * 2048,
+      bankset: BANK,
+    });
+  }
+  function take(
+    s: Awaited<ReturnType<typeof setup>>,
+    block: number,
+    last = false,
+  ) {
+    s.block(
+      header({
+        frames: 2048,
+        block,
+        flags: (block === 0 ? 1 : 0) | (last ? 2 : 0),
+      }),
+      payload,
+    );
+  }
+  const acks = (s: Awaited<ReturnType<typeof setup>>) =>
+    s.messages().filter((m) => m.type === "ack");
+
+  it.each([
+    "websocket",
+    "webtransport",
+  ] as const)("arms credit and acknowledges over 1 MB of takes only on WebSocket (%s)", async (carrier) => {
+    const s = await setup({ credit: true }, carrier);
+    s.ready();
+    s.snapshot();
+    begin(s, 128);
+    for (let block = 0; block < 128; block++) take(s, block, block === 127);
+    expect(s.messages()[0].audio).toEqual({
+      codecs: ["pcm16"],
+      sample_codecs: ["wav"],
+      ...(carrier === "websocket" ? { credit_bytes: 65536 } : {}),
+    });
+    expect(acks(s)).toEqual(
+      carrier === "websocket"
+        ? Array.from({ length: 64 }, (_, i) => ({
+            type: "ack",
+            bytes: (i + 1) * 16480,
+          }))
+        : [],
+    );
+    expect(s.track.state).toBe("open");
+    s.track.close();
+  });
+
+  it("opts in at hello and acknowledges two 8240 B takes only after takeBlock returns", async () => {
+    const s = await setup({ credit: true });
+    s.ready();
+    s.snapshot();
+    expect(s.messages()[0].audio.credit_bytes).toBe(65536);
+    begin(s, 4);
+    const handled = vi.spyOn(MainAudioEngine.prototype, "takeBlock");
+    const sent = vi.spyOn(s.link.sent, "push");
+    try {
+      take(s, 0);
+      expect(acks(s)).toEqual([]);
+      take(s, 1);
+      expect(acks(s)).toEqual([{ type: "ack", bytes: 16480 }]);
+      expect(handled).toHaveBeenCalledTimes(2);
+      expect(sent).toHaveBeenCalledExactlyOnceWith(
+        '{"type":"ack","bytes":16480}',
+      );
+      expect(sent.mock.invocationCallOrder[0]).toBeGreaterThan(
+        handled.mock.invocationCallOrder[1],
+      );
+      take(s, 2);
+      take(s, 3, true);
+      expect(acks(s)).toEqual([
+        { type: "ack", bytes: 16480 },
+        { type: "ack", bytes: 32960 },
+      ]);
+    } finally {
+      handled.mockRestore();
+      sent.mockRestore();
+      s.track.close();
+    }
+  });
+  it("never acknowledges lane blocks", async () => {
+    const s = await setup({ credit: true });
+    s.ready();
+    s.snapshot();
+    for (let block = 0; block < 16; block++)
+      s.block(
+        header({
+          kind: 2,
+          lane: 1,
+          frames: 512,
+          block,
+          flags: block === 0 ? 1 : 0,
+        }),
+        new Uint8Array(2048),
+      );
+    expect(acks(s)).toEqual([]);
+    expect(s.track.state).toBe("open");
+    s.track.close();
+  });
+  it.each([
+    undefined,
+    false,
+  ])("keeps unarmed hello and more than 1 MB of takes free of acks (credit: %s)", async (credit) => {
+    const s = await setup({ credit });
+    s.ready();
+    s.snapshot();
+    expect(s.messages()[0].audio).not.toHaveProperty("credit_bytes");
+    begin(s, 128);
+    for (let block = 0; block < 128; block++) take(s, block, block === 127);
+    expect(acks(s)).toEqual([]);
+    expect(s.track.state).toBe("open");
+    s.track.close();
+  });
+  it("resets handled and acknowledged bytes on reconnect, ignoring the old generation", async () => {
+    const s = await setup({
+      credit: true,
+      reconnect: { initialMs: 250, maxMs: 1000 },
+    });
+    s.ready();
+    s.snapshot();
+    begin(s, 4);
+    take(s, 0);
+    take(s, 1);
+    take(s, 2);
+    expect(acks(s)).toEqual([{ type: "ack", bytes: 16480 }]);
+    s.link.on.close(1001, "audio-stalled");
+    s.clock.advance(250);
+    const next = s.links[1];
+    next.on.open();
+    next.on.message(JSON.stringify(readyMessage()));
+    next.on.message(
+      JSON.stringify({
+        type: "audio-state",
+        t: 0,
+        s: 0,
+        godot: null,
+        fmod: { bankset: BANK, groups: {}, lanes: [LANE] },
+      }),
+    );
+    next.on.message(
+      JSON.stringify({
+        type: "take-start",
+        t: 0,
+        s: 1,
+        key_id: KEY,
+        stream: 1,
+        frames: 4096,
+        bankset: BANK,
+      }),
+    );
+    const nextAcks = () =>
+      next.sent
+        .filter(Boolean)
+        .map((t) => JSON.parse(t))
+        .filter((m) => m.type === "ack");
+    s.link.on.message(
+      encodeBlock(header({ frames: 2048, block: 3, flags: 2 }), payload)
+        .buffer as ArrayBuffer,
+    );
+    next.on.message(
+      encodeBlock(header({ frames: 2048, flags: 1 }), payload)
+        .buffer as ArrayBuffer,
+    );
+    expect(nextAcks()).toEqual([]);
+    next.on.message(
+      encodeBlock(header({ frames: 2048, block: 1, flags: 2 }), payload)
+        .buffer as ArrayBuffer,
+    );
+    expect(nextAcks()).toEqual([{ type: "ack", bytes: 16480 }]);
+    expect(s.track.state).toBe("open");
+    s.track.close();
+    expect(s.clock.timers.size).toBe(0);
+  });
+  it("does not carry an ack into a new connection when handling closes the old one", async () => {
+    const s = await setup({
+      credit: true,
+      reconnect: { initialMs: 250, maxMs: 1000 },
+    });
+    s.ready();
+    s.snapshot();
+    begin(s, 4);
+    take(s, 0);
+    const original = MainAudioEngine.prototype.takeBlock;
+    const handled = vi
+      .spyOn(MainAudioEngine.prototype, "takeBlock")
+      .mockImplementationOnce(function (this: MainAudioEngine, block, pcm) {
+        original.call(this, block, pcm);
+        s.link.on.close(1001, "audio-stalled");
+      });
+    try {
+      take(s, 1);
+      s.clock.advance(250);
+      const next = s.links[1];
+      next.on.open();
+      next.on.message(JSON.stringify(readyMessage()));
+      expect(next.sent.filter((text) => text.includes('"type":"ack"'))).toEqual(
+        [],
+      );
+      expect(s.track.state).toBe("open");
+    } finally {
+      handled.mockRestore();
+      s.track.close();
+    }
+  });
+  it("queues acks through the existing rate bucket and drops queued acks on reconnect", async () => {
+    const s = await setup({
+      credit: true,
+      reconnect: { initialMs: 250, maxMs: 1000 },
+    });
+    const ready = readyMessage();
+    ready.rate = { messages_per_second: 10, burst: 1 };
+    s.ready(ready);
+    s.snapshot();
+    begin(s, 4);
+    for (let block = 0; block < 4; block++) take(s, block, block === 3);
+    expect(acks(s)).toEqual([]);
+    s.clock.advance(300);
+    expect(acks(s)).toEqual([{ type: "ack", bytes: 16480 }]);
+    s.link.on.close(1001, "audio-stalled");
+    s.clock.advance(250);
+    const next = s.links[1];
+    next.on.open();
+    next.on.message(JSON.stringify(readyMessage()));
+    s.clock.advance(1000);
+    expect(next.sent.filter((t) => t.includes('"type":"ack"'))).toEqual([]);
+    s.track.close();
+    expect(s.clock.timers.size).toBe(0);
+  });
 });

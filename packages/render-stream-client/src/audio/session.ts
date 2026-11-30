@@ -19,6 +19,7 @@ import { type FetchAudioAsset, GodotSampleEngine } from "./sampleEngine";
 import { TakeStore } from "./takeStore";
 import { createWebTransportTransport } from "./webtransport";
 import {
+  AUDIO_ACK_STEP_BYTES,
   AUDIO_SUBPROTOCOL,
   type AudioClientMessage,
   type AudioCue,
@@ -70,6 +71,8 @@ export interface OpenAudioTrackOptions
   context: AudioContextLike;
   /** Sample asset codecs in preference order; PCM16 blocks and WAV assets are always accepted. */
   codecs?: readonly ("ogg-vorbis" | "mp3" | "wav")[];
+  /** Acknowledge handled take bytes on WebSocket to bound queued take data. Default: false. */
+  credit?: boolean;
   transport?: RenderStreamTransportFactory;
   /** Fetch a hash-addressed sample asset; honor cache:no-store when store is false. */
   fetchAsset?: FetchAudioAsset;
@@ -400,6 +403,9 @@ export function openAudioTrack(
     call(options.onEvent, m);
   };
   let mediaSession = 0;
+  let takeCredit = false;
+  let handledTakeBytes = 0;
+  let ackedTakeBytes = 0;
   let sinkActivity = (): void => {};
   receiveBlock = (data, key) => {
     if (!snapshot || !ready) {
@@ -459,9 +465,25 @@ export function openAudioTrack(
         );
     }
   };
+  const handleBlock = (data: ArrayBuffer, key?: string): void => {
+    const generation = mediaSession;
+    receiveBlock(data, key);
+    // Count received messages once; buffered WT blocks replay through receiveBlock only.
+    if (
+      takeCredit &&
+      generation === mediaSession &&
+      new Uint8Array(data)[3] === 1
+    ) {
+      handledTakeBytes += data.byteLength;
+      if (handledTakeBytes - ackedTakeBytes >= AUDIO_ACK_STEP_BYTES) {
+        send({ type: "ack", bytes: handledTakeBytes });
+        ackedTakeBytes = handledTakeBytes;
+      }
+    }
+  };
   const mediaBlock = (data: ArrayBuffer, key?: string): void => {
     try {
-      receiveBlock(data, key);
+      handleBlock(data, key);
     } catch {
       failAudio();
     }
@@ -492,6 +514,9 @@ export function openAudioTrack(
     );
   const transport: RenderStreamTransportFactory = (endpoint, _protocol, on) => {
     const generation = ++mediaSession;
+    takeCredit = false;
+    handledTakeBytes = 0;
+    ackedTakeBytes = 0;
     overflowClose = false;
     sinkActivity = () => on.message("");
     let opened = false;
@@ -547,7 +572,7 @@ export function openAudioTrack(
           } else {
             if (!opened || !snapshot || !ready)
               throw new Error("audio-protocol");
-            receiveBlock(data);
+            handleBlock(data);
           }
         } catch {
           fail();
@@ -569,7 +594,8 @@ export function openAudioTrack(
       send(text) {
         if (hello) {
           hello = false;
-          link.send(audioHello(text, codecs));
+          takeCredit = options.credit === true && link.carrier === "websocket";
+          link.send(audioHello(text, codecs, takeCredit));
         } else link.send(text);
       },
       close(code, reason) {

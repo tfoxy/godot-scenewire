@@ -81,7 +81,8 @@ never FMOD banks, engine code, or client-side event/parameter replay.
 - Every seat event text carries event capture time `t` and carrier hand-off
   time `s`; blocks carry made/due/sent times. Opt-in client stage tables and
   seat `render-stream-live-audio/1` evidence expose counts, drops, gaps, stalls
-  and send path. Taps contain control types/counts, never PCM, assets or keys.
+  and send path. Per-connection evidence also includes `credit_bytes`, `acked_bytes` and
+  `credit_holds` (take-head selection attempts held by credit), retained after close. Taps contain control types/counts, never PCM, assets or keys.
 
 ## Connection and handshake
 
@@ -97,6 +98,18 @@ The hello is a `track-hello` (the track/1 handshake rules below) with these valu
   the client decodes; `pcm16` is required. `sample_codecs` lists the asset codecs it decodes,
   client preference first; `wav` is always accepted, listed or not. A missing `audio` member means
   `{codecs:["pcm16"], sample_codecs:["wav"]}`.
+- `audio.credit_bytes` optionally arms client-acknowledged take-block credit. It must be an
+  integer in 16384..1048576; invalid values use the existing hello refusal with detail `audio`.
+  It is valid only when audio media travels on the WebSocket carrier. On a WebTransport media
+  connection, a hello containing `credit_bytes` is refused with `track-protocol` and detail
+  `audio`. Absent means unarmed (0), preserving the existing hello and payload wire bytes. Credit is per
+  connection and resets on reconnect. It does not change the ready message.
+- On an armed connection, a take head is eligible only while sent take bytes minus acknowledged
+  take bytes is less than `credit_bytes`. The eligible block is sent whole, so outstanding bytes
+  can exceed the window by less than one block. Held takes let controls and lanes go ahead;
+  credit never holds those classes, and overdue lanes are still dropped at dequeue.
+  The take stall clock starts at the later of enqueue time and the last valid ack time. A held
+  take with no further ack closes `audio-stalled` when the sender next pumps after the stall limit.
 - `track-ready` adds
   `audio: {clock_us, rate: 48000, lane_block_frames: 512, codec: "pcm16", godot: bool, fmod: bool, lanes: [{id, name, group}]}`.
   `clock_us` is the capture clock when the ready was sent.
@@ -198,6 +211,14 @@ retain their bus identity when indices shift. Out-of-range indices close
 | `lanes` | `ids: [1–15]` | Lanes wanted (replaces the previous set). |
 | `have` | `bankset, key_ids: [32 hex], reset: bool` | Takes the client holds. The first after open has `reset: true`. Several messages may follow, each listing at most 100 ids. |
 | `clock` | `c` (`performance.now()` ms) | A clock sample request. |
+| `ack` | `bytes: N` (nonnegative integer) | Cumulative take-block bytes handled on this connection, only when `audio.credit_bytes` was present. |
+
+For `ack`, N counts kind 1 blocks only: each 48-byte header plus its payload, excluding carrier
+framing. The client acknowledges after handling the block. N must not decrease or exceed the
+cumulative take bytes handed off by the seat; equal values are valid. Missing, malformed,
+negative or overflowing counts, decreasing counts, counts beyond sent bytes, and any ack on an
+unarmed connection (including WebTransport) close `audio-protocol`. Acks use the same client text
+size and rate bucket.
 
 Anything else closes `audio-protocol`. `""` is the keepalive. The client never sends voice state
 or an end.
