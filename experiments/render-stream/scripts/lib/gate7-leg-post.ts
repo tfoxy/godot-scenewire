@@ -51,6 +51,15 @@ async function lift(source: string, target: string) {
       },
     );
   }
+  try {
+    await copyFile(
+      join(source, "trace.json.gz"),
+      join(target, "trace.json.gz"),
+    );
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
   const trace = join(source, "trace.json");
   try {
     await pipeline(

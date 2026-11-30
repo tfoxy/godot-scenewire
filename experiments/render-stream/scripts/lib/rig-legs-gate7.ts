@@ -34,6 +34,12 @@ function validateArgs(args: LegArgs) {
     (!Number.isFinite(args.trace_seconds) || args.trace_seconds < 0)
   )
     throw new Error("trace_seconds must be nonnegative");
+  if (
+    args.trace_compression !== undefined &&
+    args.trace_compression !== "gzip" &&
+    args.trace_compression !== "none"
+  )
+    throw new Error("trace_compression must be gzip or none");
   for (const key of ["arm", "windows", "arms_json"] as const)
     if (
       args[key] !== undefined &&
@@ -109,6 +115,7 @@ export function gate7Legs(argv: string[]): Gate7Leg[] {
   let ff = false;
   let armsJson: string | undefined;
   let traceSeconds: number | undefined;
+  let traceCompression: LegArgs["trace_compression"];
   let shotSeqs: number[] | undefined;
   const loadArms: { name: string; args: Record<string, unknown> }[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -147,6 +154,13 @@ export function gate7Legs(argv: string[]): Gate7Leg[] {
       case "--arms-json":
         armsJson = value();
         break;
+      case "--trace-compression": {
+        const compression = value();
+        if (compression !== "gzip" && compression !== "none")
+          throw new Error("--trace-compression takes gzip or none");
+        traceCompression = compression;
+        break;
+      }
       case "--trace-seconds":
         traceSeconds = Number(value());
         break;
@@ -190,6 +204,9 @@ export function gate7Legs(argv: string[]): Gate7Leg[] {
     ...(ff ? { extra_query: "ff=1" } : {}),
     ...(armsJson === undefined ? {} : { arms_json: armsJson }),
     ...(traceSeconds === undefined ? {} : { trace_seconds: traceSeconds }),
+    ...(traceCompression === undefined
+      ? {}
+      : { trace_compression: traceCompression }),
     ...(shotSeqs === undefined ? {} : { shot_seqs: shotSeqs }),
   };
   const baseArgs = withArmCycles(base);

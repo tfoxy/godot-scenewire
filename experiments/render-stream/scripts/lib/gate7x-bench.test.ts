@@ -162,6 +162,15 @@ it.each([
     arm: "gsw-rs",
     trace: true,
     multi: true,
+    compression: "gzip",
+  },
+  {
+    failure: "stall",
+    expectedPages: 1,
+    arm: "gsw-rs",
+    trace: true,
+    multi: true,
+    compression: "none",
   },
   {
     failure: "stall",
@@ -197,6 +206,7 @@ it.each([
   arm,
   trace,
   multi,
+  compression,
 }) => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const dir = await mkdtemp(join(process.cwd(), ".local/g7x-retry-test-"));
@@ -216,7 +226,9 @@ it.each([
     "1",
     "--repeats",
     "3",
-    ...(trace ? ["--trace-seconds", "1"] : []),
+    ...(trace
+      ? ["--trace-seconds", "1", "--trace-compression", compression ?? "gzip"]
+      : []),
     ...(multi ? ["--windows", "1-3", "--arms-json", armsFile] : []),
   ]);
   let opened = 0;
@@ -273,33 +285,40 @@ it.each([
             ? Date.now() + 50
             : { state: "done", detail: "done" }) as T,
         close,
-        startTrace: async (path: string) => ({
-          stop: async () => {
-            const fixture = JSON.parse(
-              await readFile(
-                new URL("../test/fixtures/frame-budget.json", import.meta.url),
-                "utf8",
-              ),
-            );
-            fixture.traceEvents.push(
-              {
-                ph: "I",
-                name: "rs-bench:w:1:0:start",
-                pid: 1,
-                tid: 11,
-                ts: 1100,
-              },
-              {
-                ph: "I",
-                name: "rs-bench:w:1:0:end",
-                pid: 1,
-                tid: 11,
-                ts: 11100,
-              },
-            );
-            await writeFile(path, JSON.stringify(fixture));
-          },
-        }),
+        startTrace: async (path: string, options) => {
+          expect(options).toEqual({ compression });
+          return {
+            path,
+            stop: async () => {
+              const fixture = JSON.parse(
+                await readFile(
+                  new URL(
+                    "../test/fixtures/frame-budget.json",
+                    import.meta.url,
+                  ),
+                  "utf8",
+                ),
+              );
+              fixture.traceEvents.push(
+                {
+                  ph: "I",
+                  name: "rs-bench:w:1:0:start",
+                  pid: 1,
+                  tid: 11,
+                  ts: 1100,
+                },
+                {
+                  ph: "I",
+                  name: "rs-bench:w:1:0:end",
+                  pid: 1,
+                  tid: 11,
+                  ts: 11100,
+                },
+              );
+              await writeFile(path, JSON.stringify(fixture));
+            },
+          };
+        },
       };
     },
     "http://localhost",

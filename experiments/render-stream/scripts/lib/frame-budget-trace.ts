@@ -15,8 +15,18 @@ export interface TraceConnection {
   dispose(): Promise<void>;
 }
 
+export interface TraceOptions {
+  compression?: "gzip" | "none";
+}
+
 /** Browser-target CDP only. Stream chunks go straight to disk, including base64 IO.read chunks. */
-export async function startCdpTrace(connection: TraceConnection, path: string) {
+export async function startCdpTrace(
+  connection: TraceConnection,
+  path: string,
+  { compression = "gzip" }: TraceOptions = {},
+) {
+  const outputPath =
+    path.replace(/\.gz$/, "") + (compression === "gzip" ? ".gz" : "");
   try {
     await connection.send("Tracing.start", {
       traceConfig: {
@@ -25,24 +35,35 @@ export async function startCdpTrace(connection: TraceConnection, path: string) {
       },
       transferMode: "ReturnAsStream",
       streamFormat: "json",
+      streamCompression: compression,
     });
   } catch (error) {
     await connection.dispose();
     throw error;
   }
-  let stopping: Promise<void> | undefined;
+  let stopping:
+    | Promise<{ end_ms: number; read_ms: number; bytes: number }>
+    | undefined;
   const save = async () => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let off = () => {};
     let handle: string | undefined;
+    let endStarted: number | undefined;
+    let completeAt: number | undefined;
+    let readMs = 0;
+    let bytes = 0;
     try {
       const complete = new Promise<{ stream?: string }>((res, rej) => {
-        off = connection.onComplete(res);
+        off = connection.onComplete((params) => {
+          completeAt = performance.now();
+          res(params);
+        });
         timer = setTimeout(
           () => rej(new Error("Tracing.tracingComplete timed out")),
           180_000,
         );
       });
+      endStarted = performance.now();
       const [, result] = await Promise.all([
         connection.send("Tracing.end"),
         complete,
@@ -50,23 +71,35 @@ export async function startCdpTrace(connection: TraceConnection, path: string) {
       handle = result.stream;
       if (!handle)
         throw new Error("Tracing.tracingComplete returned no stream");
-      const file = await open(path, "w");
+      const file = await open(outputPath, "w");
       try {
+        const readStarted = performance.now();
         for (;;) {
           const chunk = (await connection.send("IO.read", {
             handle,
             size: 1 << 20,
           })) as { data: string; base64Encoded?: boolean; eof?: boolean };
-          await file.writeFile(
-            chunk.base64Encoded
-              ? Buffer.from(chunk.data, "base64")
-              : chunk.data,
-          );
+          const data = chunk.base64Encoded
+            ? Buffer.from(chunk.data, "base64")
+            : Buffer.from(chunk.data);
+          bytes += data.byteLength;
+          await file.writeFile(data);
           if (chunk.eof) break;
         }
+        readMs = performance.now() - readStarted;
       } finally {
         await file.close();
       }
+      const metrics = {
+        end_ms:
+          (completeAt ?? performance.now()) - (endStarted ?? performance.now()),
+        read_ms: readMs,
+        bytes,
+      };
+      console.error(
+        `frame-budget-trace: end→complete ${(metrics.end_ms / 1000).toFixed(2)} s, read ${(metrics.read_ms / 1000).toFixed(2)} s, ${(metrics.bytes / 1_000_000).toFixed(2)} MB (${compression} bytes)`,
+      );
+      return metrics;
     } finally {
       if (timer) clearTimeout(timer);
       off();
@@ -74,5 +107,5 @@ export async function startCdpTrace(connection: TraceConnection, path: string) {
       await connection.dispose();
     }
   };
-  return { stop: () => (stopping ??= save()) };
+  return { path: outputPath, stop: () => (stopping ??= save()) };
 }

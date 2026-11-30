@@ -67,7 +67,11 @@ if(['windows','query-windows','arms'].includes(process.env.CASE)) {
  fs.writeFileSync(path.join(page,'frame-budget.0-0.json'), JSON.stringify({marker:'first-window'}));
  fs.writeFileSync(path.join(page,'frame-budget.0-1.json'), JSON.stringify({marker:'second-window'}));
 } else fs.writeFileSync(path.join(page,'frame-budget.json'), JSON.stringify({marker:'final'}));
-fs.writeFileSync(path.join(page,'trace.json'), JSON.stringify({traceEvents:[]}));
+if(process.env.CASE === 'gzip') {
+ const gzip = require('node:zlib').gzipSync(JSON.stringify({traceEvents:[]}), {level:1});
+ fs.writeFileSync(path.join(page,'trace.json.gz'), gzip);
+ fs.writeFileSync(path.join(dir,'source-trace.gz'), gzip);
+} else fs.writeFileSync(path.join(page,'trace.json'), JSON.stringify({traceEvents:[]}));
 if(process.env.CASE.startsWith('rerun')) {
  const second = page + '-rerun'; fs.mkdirSync(second);
  fs.writeFileSync(path.join(second,'result.json'),JSON.stringify({arm:'gsw-rs',clock,results:[{warmup:true},row,{...stalled,repeat:3}]}));
@@ -101,7 +105,9 @@ function env(dir: string, mode: string) {
       extra_query: "ff=1&label=a b;$literal",
       arm: "gsw-rs-inline",
       repeats: 3,
+      trace_compression: "none",
     },
+    gzip: { trace_compression: "gzip" },
     windows: {
       windows: "10-20,30-40",
       arms_json: join(root, "arms.json"),
@@ -160,6 +166,7 @@ try {
     "measured",
     "zero",
     "normal",
+    "gzip",
     "fallback",
     "rerun",
     "rerun-no-trace",
@@ -242,6 +249,13 @@ try {
         { traceEvents: [] },
       );
       passed++;
+      if (mode === "gzip") {
+        assert.deepEqual(
+          readFileSync(join(dir, "trace.json.gz")),
+          readFileSync(join(dir, "source-trace.gz")),
+        );
+        passed++;
+      }
     } else {
       assert(!existsSync(join(dir, "frame-budget.json")));
       assert(!existsSync(join(dir, "trace.json.gz")));
@@ -286,6 +300,13 @@ try {
       assert.equal(argv[argv.indexOf("--to") + 1], "20");
     }
     assert(!argv.includes("--trace-from-seq"));
+    if (mode === "options" || mode === "gzip")
+      assert.equal(
+        argv[argv.indexOf("--trace-compression") + 1],
+        mode === "gzip" ? "gzip" : "none",
+      );
+    else assert(!argv.includes("--trace-compression"));
+    passed++;
     if (
       [
         "no-trace",

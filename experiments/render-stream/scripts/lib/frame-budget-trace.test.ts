@@ -7,6 +7,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSite, parseArgs, waitTracedBench } from "../gate7-bench";
 import { frameBudget } from "./frame-budget";
@@ -36,6 +37,7 @@ describe("CDP trace stream", () => {
         if (method === "Tracing.start")
           expect(params).toMatchObject({
             transferMode: "ReturnAsStream",
+            streamCompression: "none",
             traceConfig: { includedCategories: TRACE_CATEGORIES },
           });
         if (method === "Tracing.end") listener?.({ stream: "trace-handle" });
@@ -59,8 +61,17 @@ describe("CDP trace stream", () => {
         calls.push("dispose");
       },
     };
-    const trace = await startCdpTrace(connection, join(dir, "trace.json"));
-    await Promise.all([trace.stop(), trace.stop()]);
+    const trace = await startCdpTrace(connection, join(dir, "trace.json"), {
+      compression: "none",
+    });
+    const [metrics, repeatedMetrics] = await Promise.all([
+      trace.stop(),
+      trace.stop(),
+    ]);
+    expect(metrics).toEqual(repeatedMetrics);
+    expect(metrics.end_ms).toBeGreaterThanOrEqual(0);
+    expect(metrics.read_ms).toBeGreaterThanOrEqual(0);
+    expect(metrics.bytes).toBe(Buffer.byteLength('{"traceEvents":[]}'));
     expect(JSON.parse(await readFile(join(dir, "trace.json"), "utf8"))).toEqual(
       { traceEvents: [] },
     );
@@ -73,6 +84,49 @@ describe("CDP trace stream", () => {
       "IO.close",
       "dispose",
     ]);
+  });
+
+  it("writes base64 gzip chunks unchanged and reports compressed bytes by default", async () => {
+    const dir = await mkdtemp(join(process.cwd(), ".local/gzip-trace-test-"));
+    dirs.push(dir);
+    const json = JSON.stringify({ traceEvents: [{ name: "rs-bench:draw" }] });
+    const gzip = gzipSync(json);
+    const chunks = [gzip.subarray(0, 7), gzip.subarray(7)];
+    let listener: ((p: { stream?: string }) => void) | undefined;
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const trace = await startCdpTrace(
+        {
+          async send(method, params) {
+            if (method === "Tracing.start")
+              expect(params).toMatchObject({ streamCompression: "gzip" });
+            if (method === "Tracing.end") listener?.({ stream: "gzip-handle" });
+            if (method === "IO.read")
+              return {
+                data: chunks.shift()!.toString("base64"),
+                base64Encoded: true,
+                eof: chunks.length === 0,
+              };
+            return {};
+          },
+          onComplete(fn) {
+            listener = fn;
+            return () => {};
+          },
+          async dispose() {},
+        },
+        join(dir, "trace.json"),
+      );
+      expect(trace.path).toBe(join(dir, "trace.json.gz"));
+      const metrics = await trace.stop();
+      expect(metrics.bytes).toBe(gzip.length);
+      const saved = await readFile(trace.path);
+      expect(saved).toEqual(gzip);
+      expect(gunzipSync(saved).toString("utf8")).toBe(json);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("gzip bytes"));
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("detaches on a refused start", async () => {
@@ -99,8 +153,14 @@ describe("CDP trace stream", () => {
 
 // Exercise the gate driver against a fake page/CDP seam; no browser or quiet lock.
 it.each([
-  1, 2,
-])("starts a single-window trace before replay with %i bounded repeat budgets", async (repeats) => {
+  { repeats: 1, compression: "gzip" as const },
+  { repeats: 2, compression: "gzip" as const },
+  { repeats: 1, compression: "none" as const },
+  { repeats: 2, compression: "none" as const },
+])("starts a single-window trace with $repeats repeats and $compression compression", async ({
+  repeats,
+  compression,
+}) => {
   const dir = await mkdtemp(join(process.cwd(), ".local/single-trace-test-"));
   dirs.push(dir);
   const fixture = JSON.parse(
@@ -133,14 +193,22 @@ it.each([
   let stopped = false;
   await waitTracedBench(
     {
-      startTrace: async () => {
+      startTrace: async (path, options) => {
+        expect(options).toEqual({ compression });
         order.push("start");
+        const outputPath = path + (compression === "gzip" ? ".gz" : "");
         return {
+          path: outputPath,
           stop: async () => {
             if (stopped) return;
             stopped = true;
             order.push("stop");
-            await writeFile(join(dir, "trace.json"), JSON.stringify(fixture));
+            await writeFile(
+              outputPath,
+              compression === "gzip"
+                ? gzipSync(JSON.stringify(fixture))
+                : JSON.stringify(fixture),
+            );
           },
         };
       },
@@ -152,6 +220,8 @@ it.each([
     },
     dir,
     "single window",
+    false,
+    compression,
   );
   expect(order).toEqual(["start", "release", "wait", "stop"]);
   expect(
@@ -320,13 +390,16 @@ it("starts one trace before releasing replay and writes each window's budget", a
     if (stopped) return;
     stopped = true;
     order.push("stop");
-    await writeFile(join(dir, "trace.json"), JSON.stringify(fixture));
+    await writeFile(
+      join(dir, "trace.json.gz"),
+      gzipSync(JSON.stringify(fixture)),
+    );
   };
   await waitTracedBench(
     {
-      startTrace: async () => {
+      startTrace: async (path) => {
         order.push("start");
-        return { stop };
+        return { path: `${path}.gz`, stop };
       },
       evaluate: async <T>(expression: string) => {
         order.push(expression.includes("TraceReady") ? "release" : "wait");
@@ -409,4 +482,20 @@ it("rejects interleave before judging two rounds with two windows or policy arms
       /--interleave.*windows.*arms/,
     );
   }
+});
+
+it("defaults trace compression to gzip and accepts only gzip or none", () => {
+  const base = ["--arm", "gsw-rs", "--inputs", "unused", "--out", "unused"];
+  expect(parseArgs(base).traceCompression).toBe("gzip");
+  for (const compression of ["gzip", "none"])
+    expect(
+      parseArgs([...base, "--trace-compression", compression]).traceCompression,
+    ).toBe(compression);
+  for (const compression of ["zip", "", "GZIP"])
+    expect(() =>
+      parseArgs([...base, "--trace-compression", compression]),
+    ).toThrow(/trace-compression.*gzip.*none/);
+  expect(() => parseArgs([...base, "--trace-compression"])).toThrow(
+    /needs a value/,
+  );
 });

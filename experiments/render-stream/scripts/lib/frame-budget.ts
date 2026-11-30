@@ -1,8 +1,9 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
-import { readFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { createGunzip } from "node:zlib";
 
 /** Chrome trace timestamps and durations are microseconds. */
 export interface TraceEvent {
@@ -271,14 +272,27 @@ export function windowFrameBudgets(trace: { traceEvents: TraceEvent[] }) {
   return reports;
 }
 
-export function readTrace(path: string): { traceEvents: TraceEvent[] } {
-  const bytes = readFileSync(path);
-  return JSON.parse(
-    (bytes[0] === 0x1f && bytes[1] === 0x8b
-      ? gunzipSync(bytes)
-      : bytes
-    ).toString("utf8"),
-  );
+export async function readTrace(
+  path: string,
+): Promise<{ traceEvents: TraceEvent[] }> {
+  const file = await open(path, "r");
+  try {
+    const magic = Buffer.alloc(2);
+    await file.read(magic, 0, 2, 0);
+    if (magic[0] !== 0x1f || magic[1] !== 0x8b)
+      return JSON.parse((await file.readFile()).toString("utf8"));
+    const chunks: Buffer[] = [];
+    await pipeline(
+      file.createReadStream({ start: 0, autoClose: false }),
+      createGunzip(),
+      async (source) => {
+        for await (const chunk of source) chunks.push(chunk as Buffer);
+      },
+    );
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } finally {
+    await file.close();
+  }
 }
 
 if (
@@ -289,7 +303,7 @@ if (
     const path = process.argv[2];
     if (!path)
       throw new Error("usage: frame-budget.ts <trace.json[.gz]> [--json]");
-    const report = frameBudget(readTrace(path));
+    const report = frameBudget(await readTrace(path));
     if (process.argv.includes("--json"))
       console.log(JSON.stringify(report, null, 2));
     else {

@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { frameBudget, type TraceEvent } from "./frame-budget";
+import { frameBudget, readTrace, type TraceEvent } from "./frame-budget";
 
 const fixture = JSON.parse(
   readFileSync(
@@ -154,4 +157,23 @@ it("keeps the legacy frame-budget JSON byte-identical", () => {
   expect(createHash("sha256").update(json).digest("hex")).toBe(
     "4ea59a57e0a8faca8af0b4d2f21b8bb2621ed42cffeb6f7482355d9ca46d50f9",
   );
+});
+
+it("reads plain and gzip traces by magic bytes regardless of filename", async () => {
+  const scratch = join(process.cwd(), ".local");
+  await mkdir(scratch, { recursive: true });
+  const dir = await mkdtemp(join(scratch, "read-trace-"));
+  try {
+    const json = JSON.stringify(fixture);
+    const plain = join(dir, "plain.json.gz");
+    const compressed = join(dir, "gzip.json");
+    await writeFile(plain, json);
+    await writeFile(compressed, gzipSync(json));
+    expect(await readTrace(plain)).toEqual(fixture);
+    expect(await readTrace(compressed)).toEqual(await readTrace(plain));
+    await writeFile(compressed, Buffer.from([0x1f, 0x8b, 0x00]));
+    await expect(readTrace(compressed)).rejects.toThrow();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

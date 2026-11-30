@@ -367,6 +367,7 @@ export async function launchHarnessBrowser(
 export async function startHarnessTrace(
   browser: Browser | DeviceBrowser,
   path: string,
+  options: import("./frame-budget-trace").TraceOptions = {},
 ) {
   const { startCdpTrace } = await import("./frame-budget-trace");
   if ("newBrowserCDPSession" in browser) {
@@ -384,6 +385,7 @@ export async function startHarnessTrace(
         dispose: () => session.detach(),
       },
       path,
+      options,
     );
   }
   const client = browser.client;
@@ -398,6 +400,7 @@ export async function startHarnessTrace(
       dispose: async () => {}, // The device harness owns this shared CDP connection.
     },
     path,
+    options,
   );
 }
 

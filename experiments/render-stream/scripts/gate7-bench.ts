@@ -22,6 +22,7 @@
 //   gate7-bench.ts --interleave gsw-rs-base,gsw-rs --rs-build-base <dir> ...  # G7o2: before/after
 //       [--windows a-b,c-d --arms-json <file> --extra-query 'k=v&...']
 //       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
+//       [--trace-compression gzip|none] # CDP stream compression (default gzip)
 //       [--missing skip] # Rust replay: leave absent store payloads cold
 //       [--profile]   # G7o2: the core's phase timers on in every Rust page (diagnostics only)
 // `gsw-ts` is the TypeScript arm (G7x renamed it; G7a retired its `gsw` alias: since G7a the GSW
@@ -93,6 +94,7 @@ import {
 import { probeDeviceAdb } from "./lib/device-probes";
 import { DeviceSampler } from "./lib/device-sampler";
 import { readTrace, windowFrameBudgets } from "./lib/frame-budget";
+import type { TraceOptions } from "./lib/frame-budget-trace";
 import {
   type BenchInputSummary,
   decide,
@@ -151,6 +153,7 @@ interface Args {
   /** G7o2: `prof=1` on every Rust page (per-sample core phases; never a budget run). */
   profile: boolean;
   traceSeconds: number;
+  traceCompression: "gzip" | "none";
   fromSeq: number | undefined;
   toSeq: number | undefined;
   windows: string | undefined;
@@ -199,6 +202,7 @@ export function parseArgs(argv: string[]): Args {
     rsBuildBase: undefined,
     profile: false,
     traceSeconds: 0,
+    traceCompression: "gzip",
     fromSeq: undefined,
     toSeq: undefined,
     windows: undefined,
@@ -330,6 +334,13 @@ export function parseArgs(argv: string[]): Args {
       case "--to":
         a.toSeq = Number(v());
         break;
+      case "--trace-compression": {
+        const compression = v();
+        if (compression !== "gzip" && compression !== "none")
+          throw new HarnessUsageError("--trace-compression takes gzip or none");
+        a.traceCompression = compression;
+        break;
+      }
       case "--trace-seconds":
         a.traceSeconds = Number(v());
         break;
@@ -966,7 +977,13 @@ export async function runRustProtocol(
           rtt_ms: hostAfter - hostBefore,
         };
         if (args.traceSeconds > 0 && step.round !== 0)
-          await waitTracedBench(page, traceDir, label, multi);
+          await waitTracedBench(
+            page,
+            traceDir,
+            label,
+            multi,
+            args.traceCompression,
+          );
         else await waitBench(page, 30 * 60_000, label);
       } finally {
         await page.close().catch(() => {});
@@ -1071,7 +1088,13 @@ export async function runRustProtocol(
 }
 
 interface BenchPage {
-  startTrace?(path: string): ReturnType<typeof startHarnessTrace>;
+  startTrace?(
+    path: string,
+    options?: TraceOptions,
+  ): Promise<{
+    path: string;
+    stop(): Promise<unknown>;
+  }>;
   evaluate<T>(expression: string): Promise<T>;
   close(): Promise<void>;
 }
@@ -1114,18 +1137,18 @@ export async function waitTracedBench(
   dir: string,
   label: string,
   multi = false,
+  compression: "gzip" | "none" = "gzip",
 ): Promise<void> {
   if (!page.startTrace)
     throw new Error("bench page has no browser-target CDP trace connection");
-  const path = join(dir, "trace.json");
-  const trace = await page.startTrace(path);
+  const trace = await page.startTrace(join(dir, "trace.json"), { compression });
   try {
     await page.evaluate("window.__benchTraceReady = true");
     await waitBench(page, 30 * 60_000, label);
   } finally {
     await trace.stop();
   }
-  const reports = windowFrameBudgets(readTrace(path));
+  const reports = windowFrameBudgets(await readTrace(trace.path));
   // Multiple repeats use window-style filenames while keeping legacy single-window budget contents.
   const numbered = multi || reports.length > 1;
   for (const report of reports) {
@@ -1237,7 +1260,8 @@ async function runGswArm(
         return {
           evaluate: (e) => page.evaluate(e),
           close: () => page.close(),
-          startTrace: (path) => startHarnessTrace(launched.browser, path),
+          startTrace: (path, options) =>
+            startHarnessTrace(launched.browser, path, options),
         };
       };
     } else {
@@ -1349,7 +1373,8 @@ async function runGswArm(
         return {
           evaluate: (e) => page.evaluate(e),
           close: () => page.close(),
-          startTrace: (path) => startHarnessTrace(harness.browser, path),
+          startTrace: (path, options) =>
+            startHarnessTrace(harness.browser, path, options),
         };
       };
     }

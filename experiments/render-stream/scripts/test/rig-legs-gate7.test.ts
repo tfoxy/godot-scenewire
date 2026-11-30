@@ -239,6 +239,8 @@ it.each([
   ["--id-prefix", "bad/id"],
   ["--trace-seconds", "NaN"],
   ["--trace-seconds", "-1"],
+  ["--trace-compression", "zip"],
+  ["--load-arm", 'bad={"trace_compression":"zip"}'],
   ["--shot-seqs", "1,no"],
   ["--load-arm", "broken"],
   ["--load-arm", "bad=[]"],
@@ -277,4 +279,31 @@ it("prints only rig JSONL from the development-condition CLI", () => {
   expect(output).toBe(
     `${JSON.stringify(gate7Legs([...base, "--legs-per-arm", "1"])[0])}\n`,
   );
+});
+
+it.each([
+  "gzip",
+  "none",
+])("forwards trace compression %s to every leg", (compression) => {
+  const legs = gate7Legs([...base, "--trace-compression", compression]);
+  expect(legs.every((leg) => leg.args.trace_compression === compression)).toBe(
+    true,
+  );
+  expect(
+    gate7Legs(base).every((leg) => !("trace_compression" in leg.args)),
+  ).toBe(true);
+});
+
+it("allows a load arm to override trace compression", () => {
+  const legs = gate7Legs([
+    ...base,
+    "--trace-compression",
+    "gzip",
+    "--load-arm",
+    'plain={"trace_compression":"none"}',
+  ]);
+  for (const leg of legs)
+    expect(leg.args.trace_compression).toBe(
+      leg.arm === "plain" ? "none" : "gzip",
+    );
 });

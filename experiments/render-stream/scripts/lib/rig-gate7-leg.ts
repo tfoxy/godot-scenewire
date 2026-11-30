@@ -18,6 +18,7 @@ export interface LegArgs {
   arms_json?: string;
   rs_sabotage?: string[] | string;
   trace_seconds?: number;
+  trace_compression?: "gzip" | "none";
   repeats?: number;
   gate7_env?: "device" | "desktop";
 }
@@ -109,6 +110,12 @@ export async function runLeg(): Promise<number> {
     const trace = a.trace_seconds ?? 0;
     if (!Number.isFinite(trace) || trace < 0)
       throw new Error("trace_seconds must be nonnegative");
+    if (
+      a.trace_compression !== undefined &&
+      a.trace_compression !== "gzip" &&
+      a.trace_compression !== "none"
+    )
+      throw new Error("trace_compression must be gzip or none");
     const repeats = a.repeats ?? 1;
     if (!Number.isInteger(repeats) || repeats < 1)
       throw new Error("repeats must be a positive integer");
@@ -134,6 +141,8 @@ export async function runLeg(): Promise<number> {
     if (a.windows === undefined)
       args.push("--from", String(a.from), "--to", String(a.to));
     if (trace > 0) args.push("--trace-seconds", String(trace));
+    if (a.trace_compression !== undefined)
+      args.push("--trace-compression", a.trace_compression);
     if (a.shot_seqs !== undefined) args.push("--shot-seqs", list(a.shot_seqs));
     if (a.rs_sabotage !== undefined)
       args.push("--rs-sabotage", list(a.rs_sabotage));
