@@ -5361,7 +5361,8 @@ mod ablation_tests {
     }
 
     #[test]
-    fn backing_scale_validation_and_default_identity() {
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_backing_scale_validation_and_default_identity() {
         for scale in [0.0, -0.1, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert!(super::check_backing_scale(scale).is_err());
         }
@@ -5380,7 +5381,8 @@ mod ablation_tests {
     }
 
     #[test]
-    fn backing_picks_and_queries_stay_in_presentation_pixels() {
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_backing_picks_and_queries_stay_in_presentation_pixels() {
         let mut it = item(1, ON_ROOT, rect_cmds([8.0, 4.0, 32.0, 16.0], [1.0; 4]));
         it.custom_rect = true;
         it.custom_rect_rect = [8.0, 4.0, 32.0, 16.0];
@@ -5433,7 +5435,8 @@ mod ablation_tests {
     }
 
     #[test]
-    fn backing_clip_outsets_and_tree_picks_use_presentation_pixels() {
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn regression_backing_clip_outsets_and_tree_picks_use_presentation_pixels() {
         let mut parent = item(1, ON_ROOT, rect_cmds([0.0, 0.0, 20.0, 12.0], [1.0; 4]));
         parent.clip = true;
         parent.children = vec![2];

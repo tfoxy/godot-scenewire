@@ -20,7 +20,7 @@ const tests = require(path);
 const names = Object.keys(tests).filter((name) =>
   name.startsWith("regression_"),
 );
-assert.equal(names.length, 29);
+assert.equal(names.length, 35);
 const browserOnly = new Map([
   [
     "regression_resync_delivers_frees",
