@@ -7,7 +7,8 @@ as probe-capture-attach.sh --resources --extension. The production sources stay 
 Run at least three fresh probes, recording load/GPU utilization alongside each run, then
 report RUN... to summarize each resident arm. This diagnostic includes tracing overhead;
 use its results as upper bounds under the recorded load, never as an idle timing budget.
-census RUN... reads uninstrumented census/staging counters and API-call timings for three arms.
+census RUN... reads uninstrumented census/staging counters for resident arms or a census-only probe.
+Resident runs also report the API-call timings for their three arms.
 materials RUN... reads arm_ns and the exclusive phase counters from ordinary resource results.
 The in-flight/default-texture times are subsets of the texture phases, not additional phases.
 frames RUN... reports the worst three attached callbacks with inclusive phase timings and
@@ -36,22 +37,36 @@ if args.mode == "census":
     runs = []
     for path in args.paths:
         resident = path / "resident"
+        single_arm = not resident.exists()
+        state_path = path / "census-run-state.json"
+        run_state = json.loads(state_path.read_text()) if state_path.exists() else None
         timing_path = resident / "api-timing.jsonl"
         timings = [json.loads(line) for line in timing_path.read_text().splitlines()] if timing_path.exists() else []
-        for index in range(3):
-            result = json.loads((resident / f"resource-result-{index}.json").read_text())
+        sources = [(index, resident / f"resource-result-{index}.json") for index in range(3)]
+        if single_arm:
+            sources = [(0, path / "g8mm/capture/evidence/result.json")]
+        for index, result_path in sources:
+            result = json.loads(result_path.read_text())
             adoption = result["stream"]["gate8"]["adopt_stats"]
             resources = adoption["resources"]
             stage = adoption["staged"]
-            frames = json.loads((resident / f"adoption-frames-{index}.json").read_text())["frames"]
+            frames_path = resident / f"adoption-frames-{index}.json"
+            frames = [] if single_arm else json.loads(frames_path.read_text())["frames"]
             calls = {row["method"]: row["elapsed_us"] / 1000 for row in timings if row["round"] == index}
             census_ns = resources["census_ns"]
             slices = resources.get("census_slices", int(census_ns > 0))
-            runs.append(dict(run=str(path.resolve()), arm=index, api_ms=calls,
+            runs.append(dict(run=str(path.resolve()), arm=index, run_state=run_state, api_ms=calls,
                              max_arming_interval_ms=max((f["interval_us"] / 1000 for f in frames
                                                         if f["phase"] == "arming"), default=0),
                              staged_max_frame_ms=stage["max_frame_us"] / 1000,
-                             census_ms=census_ns / 1e6, census_slices=slices,
+                             census_ns=census_ns, census_ms=census_ns / 1e6, census_slices=slices,
+                             census_slice_max_ns=resources.get("census_slice_max_ns", 0),
+                             census_unit_max_ns=resources.get("census_unit_max_ns", 0),
+                             census_listing_mode=resources.get("census_listing_mode", "list_directory" if census_ns else ""),
+                             census_imported_hits=resources.get("census_imported_hits"),
+                             result_counters={key: value for key, value in resources.items()
+                                              if key in ("cache_paths", "fonts", "cached_compressed", "textures")
+                                              or key.startswith("refused_") or key.endswith("_refused")},
                              census_mean_slice_ms=census_ns / slices / 1e6 if slices else 0,
                              census_slice_max_ms=resources.get("census_slice_max_ns", 0) / 1e6,
                              census_unit_max_ms=resources.get("census_unit_max_ns", 0) / 1e6,

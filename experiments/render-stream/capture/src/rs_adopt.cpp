@@ -372,6 +372,14 @@ enum BindId : int {
   kThemeGetDefaultFont,
   kFontGetRids,
   kLoaderListDirectory,
+  kLoaderExtensions,
+  kDirOpen,
+  kDirBegin,
+  kDirNext,
+  kDirIsDir,
+  kDirEnd,
+  kDirHidden,
+  kDirNavigational,
   kLoaderHasCached,
   kLoaderGetCachedRef,
   kImageGetWidth,
@@ -501,6 +509,14 @@ const BindSpec kBinds[kBindCount] = {
     {"Theme", "get_default_font", 3229501585LL},                  // -> Font
     {"Font", "get_rids", 3995934104LL},                           // -> Array[RID]
     {"ResourceLoader", "list_directory", 3538744774LL},           // (String) -> String[]
+    {"ResourceLoader", "get_recognized_extensions_for_type", 3538744774LL},
+    {"DirAccess", "open", 1923528528LL},
+    {"DirAccess", "list_dir_begin", 166280745LL},
+    {"DirAccess", "get_next", 2841200299LL},
+    {"DirAccess", "current_is_dir", 36873697LL},
+    {"DirAccess", "list_dir_end", 3218959716LL},
+    {"DirAccess", "set_include_hidden", 2586408642LL},
+    {"DirAccess", "set_include_navigational", 2586408642LL},
     {"ResourceLoader", "has_cached", 2323990056LL},               // (String) -> bool
     {"ResourceLoader", "get_cached_ref", 1748875256LL},           // (String) -> Resource
     {"Image", "get_width", 3905245786LL},
@@ -666,6 +682,7 @@ bool resolve_binds(std::string *missing) {
     if (g_bind[i] == nullptr) {
       g_bind[i] = method_bind(kBinds[i].cls, kBinds[i].method, kBinds[i].hash);
     }
+    if (i >= kLoaderExtensions && i <= kDirNavigational) continue;
     if (g_bind[i] == nullptr) {
       *missing = std::string(kBinds[i].cls) + "." + kBinds[i].method;
       return false;
@@ -1812,13 +1829,23 @@ bool page_consistent(const ImageShape &c, const ImageShape &i) {
   return any;
 }
 
-// Only values and directory listings survive a slice; no cached Resource reference does.
+// Directory handles survive listing batches; cached Resource references never survive a slice.
+struct CensusListing {
+  RefSlot ref;
+  bool begun = false;
+  ~CensusListing() {
+    if (begun) ptrcall(kDirEnd, ref.object(), nullptr, nullptr);
+  }
+};
+// Sixteen entries limit indivisible listing work between frame-deadline checks.
+constexpr std::uint32_t kCensusListingBatch = 16;
 struct CensusDirectory {
   std::string path;
   int depth = 0;
   bool listed = false;
   std::vector<std::string> names;
   std::size_t cursor = 0;
+  std::unique_ptr<CensusListing> listing;
 };
 struct CensusWalk {
   enum Phase { Themes, Directories, Glyphs, Done } phase = Themes;
@@ -1836,6 +1863,9 @@ struct CensusWalk {
   std::uint64_t slice_max_ns = 0, unit_max_ns = 0;
   std::string unit_max_kind, unit_max_path;
   std::uint32_t unit_max_entries = 0;
+  std::uint32_t imported_hits = 0;
+  bool listing_ready = false, resumable = false;
+  std::unordered_set<std::string> extensions;
 };
 CensusWalk g_census_walk;
 std::atomic<bool> g_census_wanted{false};
@@ -1862,6 +1892,7 @@ void census_path(void *loader, const std::string &path) {
   if (object == nullptr) {
     return;
   }
+  if (path.compare(0, std::strlen("res://.godot/imported/"), "res://.godot/imported/") == 0) ++g_census_walk.imported_hits;
   entry.kind = CensusKind::Other;
   if (g_iface.object_cast_to(object, font_tag) != nullptr) {
     entry.kind = CensusKind::Font;
@@ -1878,34 +1909,127 @@ void census_path(void *loader, const std::string &path) {
   }
 }
 
-void census_directory(void *loader) {
-  auto &stack = g_census_walk.stack;
+std::vector<std::string> census_strings(void *packed) {
+  const unsigned char *cow = nullptr;
+  std::memcpy(&cow, static_cast<unsigned char *>(packed) + 8, sizeof(cow));
+  std::vector<std::string> out;
+  for (std::int64_t i = 0; i < cowdata_size(cow); ++i) out.push_back(utf8_of(cow + i * 8));
+  return out;
+}
+
+void census_listing_prepare(void *loader) {
+  auto &walk = g_census_walk;
+  walk.listing_ready = true;
+  walk.resumable = true;
+  for (int i = kLoaderExtensions; i <= kDirNavigational; ++i)
+    if (!g_bind[i]) walk.resumable = false;
+  g_res_stats.census_listing_mode = walk.resumable ? "resumable" : "list_directory";
+  if (!walk.resumable) return;
+  // An empty type includes loaders whose handles_type accepts only a concrete Resource
+  // subclass (for example CompressedTexture2D). This is list_directory's untyped set.
+  OwnedString type("");
+  const GDExtensionConstTypePtr args[] = {type.data};
+  Builtin extensions(GDEXTENSION_VARIANT_TYPE_PACKED_STRING_ARRAY);
+  ptrcall(kLoaderExtensions, loader, args, extensions.ptr());
+  for (auto extension : census_strings(extensions.ptr())) {
+    if (!extension.empty() && extension.front() == '.') extension.erase(0, 1);
+    for (auto &c : extension) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    walk.extensions.insert(std::move(extension));
+  }
+}
+
+std::uint32_t census_directory(void *loader) {
+  auto &walk = g_census_walk;
+  auto &stack = walk.stack;
   auto &dir = stack.back();
   if (!dir.listed) {
-    Builtin list(GDEXTENSION_VARIANT_TYPE_PACKED_STRING_ARRAY);
-    OwnedString arg(dir.path);
-    const GDExtensionConstTypePtr args[] = {arg.data};
-    ptrcall(kLoaderListDirectory, loader, args, list.ptr());
-    const unsigned char *cow = nullptr;
-    std::memcpy(&cow, list.data + 8, sizeof(cow));
-    const auto count = cowdata_size(cow);
-    for (std::int64_t i = 0; i < count; ++i) dir.names.push_back(utf8_of(cow + i * 8));
-    dir.listed = true;
-    return;  // Check the deadline immediately after each indivisible listing.
+    if (!walk.listing_ready) census_listing_prepare(loader);
+    if (!walk.resumable) {
+      Builtin list(GDEXTENSION_VARIANT_TYPE_PACKED_STRING_ARRAY);
+      OwnedString arg(dir.path);
+      const GDExtensionConstTypePtr args[] = {arg.data};
+      ptrcall(kLoaderListDirectory, loader, args, list.ptr());
+      dir.names = census_strings(list.ptr());
+      dir.listed = true;
+      return static_cast<std::uint32_t>(dir.names.size());
+    }
+    if (!dir.listing) {
+      dir.listing = std::make_unique<CensusListing>();
+      OwnedString path(dir.path);
+      const GDExtensionConstTypePtr args[] = {path.data};
+      ptrcall(kDirOpen, nullptr, args, &dir.listing->ref.slot);
+      if (!dir.listing->ref.object()) {
+        dir.listing.reset();
+        dir.listed = true;
+        return 0;
+      }
+      // ResourceLoader uses raw get_next, including hidden entries. The public bind
+      // filters them, so enable both flags and skip navigation explicitly below.
+      const std::uint8_t yes = 1;
+      const GDExtensionConstTypePtr flags[] = {&yes};
+      ptrcall(kDirHidden, dir.listing->ref.object(), flags, nullptr);
+      ptrcall(kDirNavigational, dir.listing->ref.object(), flags, nullptr);
+      std::int64_t error = 0;
+      ptrcall(kDirBegin, dir.listing->ref.object(), nullptr, &error);
+      if (error != 0) {
+        dir.listing.reset();
+        dir.listed = true;
+        return 0;
+      }
+      dir.listing->begun = true;
+    }
+    std::uint32_t entries = 0;
+    for (; entries < kCensusListingBatch; ++entries) {
+      Builtin value(GDEXTENSION_VARIANT_TYPE_STRING);
+      ptrcall(kDirNext, dir.listing->ref.object(), nullptr, value.ptr());
+      auto name = utf8_of(value.ptr());
+      if (name.empty()) {
+        dir.listing.reset();
+        std::sort(dir.names.begin(), dir.names.end());
+        dir.names.erase(std::unique(dir.names.begin(), dir.names.end()), dir.names.end());
+        dir.listed = true;
+        break;
+      }
+      if (get_bool(kDirIsDir, dir.listing->ref.object())) {
+        if (name != "." && name != "..") dir.names.push_back(name + "/");
+        continue;
+      }
+      const auto ends = [&](const char *suffix) {
+        const auto n = std::strlen(suffix);
+        return name.size() >= n && name.compare(name.size() - n, n, suffix) == 0;
+      };
+      // The importer recognizes any existing .import sidecar, even for an unknown
+      // extension. Seeing that sidecar supplies its resource name without an exists call.
+      const bool imported = ends(".import");
+      if (imported || ends(".remap") || ends(".uid")) name.resize(name.rfind('.'));
+      if (ends(".gdc")) name.replace(name.size() - 4, 4, ".gd");
+      auto lower = name;
+      for (auto &c : lower) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+      // This iterator assumes each loader's _recognize_path stays within its advertised
+      // extensions. Narrowing (for example a subset of .tres) is covered; widening
+      // beyond those extensions would lose census paths.
+      bool recognized = imported;
+      for (auto dot = lower.find('.'); !recognized && dot != std::string::npos;
+           dot = lower.find('.', dot + 1))
+        recognized = walk.extensions.count(lower.substr(dot + 1)) != 0;
+      if (recognized) dir.names.push_back(std::move(name));
+    }
+    return entries;
   }
   if (dir.cursor == dir.names.size()) {
     stack.pop_back();
-    return;
+    return 0;
   }
   const auto &name = dir.names[dir.cursor++];
   const auto path = dir.path.back() == '/' ? dir.path + name : dir.path + "/" + name;
   if (!name.empty() && name.back() == '/') {
-    if (dir.depth < 32) stack.push_back({path, dir.depth + 1, false, {}, 0});
-  } else if (g_census_walk.result.paths.size() < 200000) {
+    if (dir.depth < 32) stack.push_back({path, dir.depth + 1, false, {}, 0, {}});
+  } else if (walk.result.paths.size() < 200000) {
     census_path(loader, path);
   } else {
     stack.clear();
   }
+  return 0;
 }
 
 void add_theme_fonts(std::vector<std::uint64_t> *fonts) {
@@ -1935,7 +2059,7 @@ void add_theme_fonts(std::vector<std::uint64_t> *fonts) {
 }
 
 // Caller holds g_res_mutex for this slice only. Even an expired deadline performs one
-// unit, so arbitrarily small budgets make progress. A directory listing is indivisible.
+// unit, so arbitrarily small budgets make progress. Listings yield between entry batches.
 bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
   if (g_census.built) return true;
   const auto t0 = clock();
@@ -1967,7 +2091,7 @@ bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
         walk.font_tag = Tags::tag("Font");
         walk.ctex_tag = Tags::tag("CompressedTexture2D");
         walk.canvas_tag = Tags::tag("CanvasTexture");
-        walk.stack.push_back({"res://", 0, false, {}, 0});
+        walk.stack.push_back({"res://", 0, false, {}, 0, {}});
         walk.phase = CensusWalk::Directories;
       }
     } else if (walk.phase == CensusWalk::Directories) {
@@ -1981,9 +2105,8 @@ bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
           unit_path = dir.path.back() == '/' ? dir.path + dir.names[dir.cursor]
                                            : dir.path + "/" + dir.names[dir.cursor];
         }
-        census_directory(walk.loader);
-        if (unit_kind && std::strcmp(unit_kind, "listing") == 0)
-          unit_entries = static_cast<std::uint32_t>(walk.stack.back().names.size());
+        const auto entries = census_directory(walk.loader);
+        if (unit_kind && std::strcmp(unit_kind, "listing") == 0) unit_entries = entries;
       } else walk.phase = CensusWalk::Glyphs;
     } else if (walk.phase == CensusWalk::Glyphs) {
       unit_kind = "glyphs";
@@ -2035,11 +2158,13 @@ bool census_step_locked(std::uint64_t deadline, std::uint64_t (*clock)()) {
   walk.slice_max_ns = std::max(walk.slice_max_ns, slice_ns);
   g_res_stats.census_ns = walk.elapsed_ns;
   g_res_stats.census_slices = walk.slices;
+  g_res_stats.census_imported_hits = walk.imported_hits;
   g_res_stats.census_slice_max_ns = walk.slice_max_ns;
   g_res_stats.census_unit_max_ns = walk.unit_max_ns;
   g_res_stats.census_unit_max_kind = walk.unit_max_kind;
   g_res_stats.census_unit_max_path = walk.unit_max_path;
   g_res_stats.census_unit_max_entries = walk.unit_max_entries;
+  g_res_stats.census_listing_mode = walk.listing_ready ? (walk.resumable ? "resumable" : "list_directory") : "";
   if (g_census.built) g_census_wanted.store(false, std::memory_order_relaxed);
   return g_census.built;
 }
@@ -6928,6 +7053,8 @@ void adopt_census_detach() {
     g_res_stats.census_unit_max_kind.clear();
     g_res_stats.census_unit_max_path.clear();
     g_res_stats.census_unit_max_entries = 0;
+    g_res_stats.census_listing_mode.clear();
+    g_res_stats.census_imported_hits = 0;
   }
 }
 
@@ -6967,6 +7094,8 @@ void adopt_process_reset() {
 #ifdef GRC_ADOPT_TEST
   // Fake interfaces can replace builtins between fixtures.
   g_array_size = nullptr;
+  for (int i = kLoaderExtensions; i <= kDirNavigational; ++i) g_bind[i] = nullptr;
+  g_binds_resolved = false;
 #endif
 }
 

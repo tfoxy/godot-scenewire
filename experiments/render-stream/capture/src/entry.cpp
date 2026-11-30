@@ -1319,6 +1319,8 @@ std::string result_json() {
       json.field("census_slices", static_cast<int64_t>(r.census_slices));
       json.field("census_slice_max_ns", static_cast<int64_t>(r.census_slice_max_ns));
       json.field("census_unit_max_ns", static_cast<int64_t>(r.census_unit_max_ns));
+      json.field("census_imported_hits", static_cast<int64_t>(r.census_imported_hits));
+      json.field("census_listing_mode", r.census_listing_mode);
       json.field("census_unit_max_kind", r.census_unit_max_kind);
       json.field("census_unit_max_path", r.census_unit_max_path);
       json.field("census_unit_max_entries", static_cast<int64_t>(r.census_unit_max_entries));

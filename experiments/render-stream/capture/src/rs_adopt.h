@@ -439,13 +439,15 @@ struct AdoptResourceStats {
   std::uint32_t fonts = 0;             // TextServer font RIDs the census found
   std::uint32_t cached_compressed = 0; // CompressedTexture2D RIDs the census found
   std::uint32_t cache_paths = 0;       // resource paths the census listed
+  std::uint32_t census_imported_hits = 0;  // cached paths under res://.godot/imported/
   std::uint64_t census_slices = 0;     // slices spent on this census
   std::uint64_t census_ns = 0;         // the one-time census (fonts, resource cache)
   std::uint64_t census_slice_max_ns = 0;
   std::uint64_t census_unit_max_ns = 0;
   std::string census_unit_max_kind;
   std::string census_unit_max_path;
-  std::uint32_t census_unit_max_entries = 0;  // name count for a listing, otherwise zero
+  std::uint32_t census_unit_max_entries = 0;  // entries in a listing batch, otherwise zero
+  std::string census_listing_mode;
   std::uint64_t lookup_ns = 0;         // every adoption's read-back, census excluded
 };
 

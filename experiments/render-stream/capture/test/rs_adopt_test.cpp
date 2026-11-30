@@ -2615,6 +2615,14 @@ void test_sliced_census() {
   using namespace grc::rs;
   auto &w = fake::world();
   const auto saved = grc::g_iface;
+  static bool resumable_enabled = false;
+  resumable_enabled = false;
+  grc::g_iface.classdb_get_method_bind = [](GDExtensionConstStringNamePtr cls,
+      GDExtensionConstStringNamePtr method, GDExtensionInt hash) -> GDExtensionMethodBindPtr {
+    if (!resumable_enabled && fake::name_of(cls) == "DirAccess" && fake::name_of(method) == "get_next")
+      return nullptr;
+    return fake::detail::method_bind(cls, method, hash);
+  };
   static std::vector<std::vector<std::array<std::uint64_t, 3>>> arrays;
   arrays.clear(); arrays.reserve(20);
   static std::uint64_t census_tick_ns = 1;
@@ -2683,8 +2691,15 @@ void test_sliced_census() {
   w.overrides["ResourceLoader.list_directory"] = [&](fake::Object *, FakeArgs args, void *out) {
     std::vector<std::string> names;
     if (big_directory) {
-      if (path_arg(args) == "res://") names = {"big/"};
-      else for (int i = 0; i < 64; ++i) names.push_back("file" + std::to_string(i) + ".tres");
+      if (path_arg(args) == "res://") names = {".godot/", ".hidden/", "big/"};
+      else if (path_arg(args) == "res://.hidden/") names = {"hidden.tres"};
+      else if (path_arg(args) == "res://.godot/") names = {"imported/"};
+      else if (path_arg(args) == "res://.godot/imported/") names = {"cached.ctex"};
+      else {
+        for (int i = 0; i < 4096; ++i) names.push_back("file" + std::to_string(i) + ".tres");
+        names.insert(names.end(), {".hidden.tres", "script.gd", "UPPER.TRES", "opaque.custom"});
+        std::sort(names.begin(), names.end());
+      }
     } else {
       names = path_arg(args) == "res://" ? std::vector<std::string>{"sub/", "font.tres", "unknown.tres", "other.tres"}
                                        : std::vector<std::string>{"compressed.ctex", "canvas.tres"};
@@ -2722,7 +2737,14 @@ void test_sliced_census() {
   check(stats.fonts == 2 && stats.cached_compressed == 1 && stats.cache_paths == 5,
         "census: original stats count unique fonts, compressed RIDs and file paths");
   const auto check_max = [&](const AdoptResourceStats &s) {
-    const auto entries = big_directory ? 64u : 4u;
+    const auto entries = big_directory ? 4100u : 4u;
+    if (s.census_listing_mode == "resumable") {
+      check(s.census_unit_max_ns <= 16 * census_tick_ns && s.census_unit_max_kind == "listing" &&
+                s.census_unit_max_entries <= 16,
+            "census: longest resumable unit is at most one batch");
+      return;
+    }
+    check(s.census_listing_mode == "list_directory", "census: missing get_next bind selects fallback");
     check(s.census_unit_max_ns == entries * census_tick_ns && s.census_unit_max_kind == "listing" &&
               s.census_unit_max_path == (big_directory ? "res://big/" : "res://") &&
               s.census_unit_max_entries == entries,
@@ -2756,14 +2778,107 @@ void test_sliced_census() {
   check(adopt_census_step(UINT64_MAX, stage_test_clock), "census: large directory completes in one shot");
   const auto big_expected = adopt_census_test_snapshot();
   check_max(adopt_resource_stats());
+  // The old unit and the iterator see the same tree through independent fake APIs.
+  const auto put_strings = [&](void *out, const std::vector<std::string> &names) {
+    std::vector<std::uint64_t> packed{1, names.size()};
+    for (const auto &name : names) packed.push_back(reinterpret_cast<std::uint64_t>(&fake::intern(name.c_str())));
+    w.cow_storage.push_back(std::move(packed));
+    const void *data = w.cow_storage.back().data() + 2;
+    std::memcpy(static_cast<unsigned char *>(out) + 8, &data, 8);
+  };
+  std::map<fake::Object *, std::vector<std::string>> listings;
+  std::map<fake::Object *, std::size_t> cursors;
+  int live_handles = 0, closed_handles = 0;
+  w.overrides["ResourceLoader.get_recognized_extensions_for_type"] = [&](fake::Object *, FakeArgs args, void *out) {
+    check(path_arg(args).empty(), "census: untyped extension query includes concrete resource loaders");
+    put_strings(out, {"tres", "gd", "ctex"});
+  };
+  w.overrides["DirAccess.open"] = [&](fake::Object *, FakeArgs args, void *out) {
+    auto &handle = w.make({"Object", "DirAccess"});
+    auto &names = listings[&handle];
+    if (path_arg(args) == "res://") names = {"big", ".hidden", ".godot"};
+    else if (path_arg(args) == "res://.hidden/") names = {"hidden.tres"};
+    else if (path_arg(args) == "res://.godot/") names = {"imported"};
+    else if (path_arg(args) == "res://.godot/imported/") names = {"cached.ctex"};
+    else {
+      names = {".", "..", ".hidden.tres", "script.gdc", "UPPER.TRES.uid", "opaque.custom.import", "ignore.txt", "nope.remap"};
+      for (int i = 4095; i >= 0; --i) {
+        const auto name = "file" + std::to_string(i) + ".tres";
+        names.push_back(name + ".import");
+        names.push_back(name + ".remap");
+        names.push_back(name + ".uid");
+        names.push_back(name);
+      }
+    }
+    cursors[&handle] = 0;
+    ++live_handles;
+    fake::put_object(out, &handle);
+  };
+  for (const auto *method : {"DirAccess.set_include_hidden", "DirAccess.set_include_navigational"})
+    w.overrides[method] = [](fake::Object *, FakeArgs args, void *) {
+      check(*static_cast<const std::uint8_t *>(args[0]) == 1, "census: iterator includes raw hidden and navigation entries");
+    };
+  w.overrides["DirAccess.list_dir_begin"] = [](fake::Object *, FakeArgs, void *out) { fake::put_int(out, 0); };
+  w.overrides["DirAccess.get_next"] = [&](fake::Object *handle, FakeArgs, void *out) {
+    g_stage_test_ns += census_tick_ns;
+    auto &cursor = cursors[handle];
+    const auto &names = listings[handle];
+    const auto *name = &fake::intern(cursor < names.size() ? names[cursor++].c_str() : "");
+    std::memcpy(out, &name, 8);
+  };
+  w.overrides["DirAccess.current_is_dir"] = [&](fake::Object *handle, FakeArgs, void *out) {
+    const auto &name = listings[handle][cursors[handle] - 1];
+    *static_cast<std::uint8_t *>(out) = name == "." || name == ".." || name == "big" || name == ".hidden" || name == ".godot" || name == "imported";
+  };
+  w.overrides["DirAccess.list_dir_end"] = [&](fake::Object *, FakeArgs, void *) { --live_handles; ++closed_handles; };
+  const auto saved_ref_set = grc::g_iface.ref_set_object;
+  static int refs_released = 0;
+  refs_released = 0;
+  grc::g_iface.ref_set_object = [](GDExtensionRefPtr ref, GDExtensionObjectPtr object) {
+    auto *old = static_cast<fake::Object *>(fake::detail::ref_get(ref));
+    if (!object && old && old->classes.count("DirAccess")) ++refs_released;
+    fake::detail::ref_set(ref, object);
+  };
+  resumable_enabled = true;
+  adopt_process_reset(); arrays.clear(); g_stage_test_ns = 0;
+  const auto old_calls = w.count("ResourceLoader.list_directory");
+  const auto extension_calls = w.count("ResourceLoader.get_recognized_extensions_for_type");
+  check(adopt_census_step(UINT64_MAX, stage_test_clock), "census: resumable one shot completes");
+  check(adopt_census_test_snapshot() == big_expected, "census: iterator equals OLD listing including sidecars, hidden, compiled script and duplicates");
+  check(adopt_resource_stats().census_imported_hits == 1,
+        "census: cached hit under hidden imported directory is counted");
+  check(w.count("ResourceLoader.list_directory") == old_calls &&
+            w.count("ResourceLoader.get_recognized_extensions_for_type") == extension_calls + 1,
+        "census: resumable path never uses old listing and fetches extensions once per census");
+  check(live_handles == 0 && refs_released == closed_handles, "census: completed handles close and release their refs");
   for (auto budget : {0u, 1u, 5u}) {
     adopt_process_reset(); arrays.clear(); g_stage_test_ns = 0;
     int slices = 0;
-    while (!adopt_census_step(g_stage_test_ns + budget, stage_test_clock) && ++slices < 200) {}
-    check(slices > 1 && slices < 200 && adopt_census_test_snapshot() == big_expected,
+    bool done = false;
+    while (!done && ++slices < 20000) {
+      const auto deadline = g_stage_test_ns + budget;
+      done = adopt_census_step(deadline, stage_test_clock);
+      check(g_stage_test_ns <= deadline + 16 * census_tick_ns,
+            "census: thousands of entries stay within budget plus one batch");
+    }
+    check(slices > 1 && slices < 20000 && adopt_census_test_snapshot() == big_expected,
           "census: large sliced directory inventory equals one shot");
     check_max(adopt_resource_stats());
   }
+  adopt_process_reset(); arrays.clear(); g_stage_test_ns = 0;
+  adopt_census_attach(false);
+  for (int i = 0; i < 20 && (live_handles == 0 || w.count("DirAccess.get_next") == 0); ++i)
+    adopt_census_frame(0, stage_test_clock);
+  check(live_handles == 1, "census: partial directory holds one handle");
+  const auto releases_before_detach = refs_released;
+  adopt_census_detach();
+  check(live_handles == 0 && refs_released == releases_before_detach + 1,
+        "census: detach mid-directory ends listing and releases handle");
+  const auto calls_after_detach = w.calls;
+  for (int i = 0; i < 5; ++i) adopt_census_frame(0, stage_test_clock);
+  check(w.calls == calls_after_detach, "census: detached iterator performs no engine work");
+  grc::g_iface.ref_set_object = saved_ref_set;
+  resumable_enabled = false;
   big_directory = false;
   // Completion in standby is retained, but it is not an eager warm source on a later arm.
   adopt_process_reset(); arrays.clear();

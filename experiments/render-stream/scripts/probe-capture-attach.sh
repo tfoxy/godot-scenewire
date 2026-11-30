@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Rendered late-load evidence, standby counters, and resident detach/attach browser proof.
 # Uses runner-owned projects; never changes the source fixtures or capture implementation.
-# Usage: probe-capture-attach.sh --out DIR [--gsw-bundle DIR] [--cycle [--sabotage-detach]] [--resources] [--large-textures] [--extension FILE] [--canvas-texture-resolve 0|1]
+# Usage: probe-capture-attach.sh --out DIR [--gsw-bundle DIR] [--cycle [--sabotage-detach]] [--resources] [--large-textures] [--extension FILE] [--canvas-texture-resolve 0|1] [--census-seed N] [--census-only]
 # Prerequisites: build-capture.sh. Default replay also needs receiver --import + build-rs-core-ext.sh.
 # --cycle requires --gsw-bundle (build-rs-core.sh + gate7-tool.ts gsw-bundle) and Python Pillow.
 # --resource-baseline checks an older extension without the identity/census reuse counters.
-# This is correctness evidence, not a timing A/B.
+# --census-seed N seeds a large listing after import; --census-only times its first arm only.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXPERIMENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -20,9 +20,15 @@ PROBE_CALIBRATION=""
 PROBE_EXTENSION=""
 RESOURCE_BASELINE=0
 CANVAS_TEXTURE_RESOLVE=""
+CENSUS_SEED=0
+CENSUS_ONLY=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--out) OUT="$2"; shift 2 ;;
+	--census-seed)
+		[[ "${2:-}" =~ ^[0-9]+$ ]] || { echo '--census-seed requires a nonnegative integer' >&2; exit 2; }
+		CENSUS_SEED="$2"; shift 2 ;;
+	--census-only) CENSUS_ONLY=1; shift ;;
 	--gsw-bundle) BUNDLE="$(realpath "$2")"; shift 2 ;;
 	--calibration) PROBE_CALIBRATION="$(realpath "$2")"; shift 2 ;;
 	--canvas-texture-resolve)
@@ -39,6 +45,9 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 [ -n "$OUT" ] || { echo '--out is required' >&2; exit 2; }
+if [ "$CYCLE" = 1 ] && { [ "$CENSUS_ONLY" = 1 ] || [ "$CENSUS_SEED" -gt 0 ]; }; then
+	echo 'census options cannot be combined with resident cycles' >&2; exit 2
+fi
 if [ -n "$PROBE_EXTENSION" ]; then
 	[ -f "$PROBE_EXTENSION" ] || { echo "missing extension: $PROBE_EXTENSION" >&2; exit 2; }
 else
@@ -46,7 +55,7 @@ else
 	echo 'run build-capture.sh first' >&2; exit 2;
 	}
 fi
-if [ "$CYCLE" != 1 ] && [ ! -f "$EXPERIMENT_DIR/receiver/ext/build/librs_core_ext.so" ]; then
+if [ "$CYCLE" != 1 ] && [ "$CENSUS_ONLY" != 1 ] && [ ! -f "$EXPERIMENT_DIR/receiver/ext/build/librs_core_ext.so" ]; then
 	echo 'run the receiver import and build-rs-core-ext.sh first' >&2; exit 2
 fi
 if [ -n "$BUNDLE" ] && [ ! -f "$BUNDLE/build.json" ]; then
@@ -218,7 +227,22 @@ PYTOKEN
 	echo "probe-capture-attach: resident evidence $OUT"
 	exit 0
 fi
-for group in g8mm g8pt; do
+census_groups=(g8mm g8pt)
+census_modes=(reference standby late)
+if [ "$CENSUS_ONLY" = 1 ]; then census_groups=(g8mm); census_modes=(late); fi
+census_first_arm() {
+	# Record launch conditions after acquiring the timing lock, including any queue wait.
+	python3 - "$OUT/census-run-state.json" "$CENSUS_SEED" <<'PYSTATE'
+import datetime, json, os, sys
+from pathlib import Path
+Path(sys.argv[1]).write_text(json.dumps({
+    'at_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    'load_average': os.getloadavg(), 'seed_entries': int(sys.argv[2]),
+}, indent=2) + '\n')
+PYSTATE
+	run_rendered "$@"
+}
+for group in "${census_groups[@]}"; do
 	fixture="$OUT/projects/$group"
 	mkdir -p "$fixture"
 	cp "$EXPERIMENT_DIR/fixtures/gate8-${group#g8}"/* "$fixture/"
@@ -229,11 +253,43 @@ import sys
 p = Path(sys.argv[1])
 p.write_text(p.read_text().replace('[autoload]', '[autoload]\nAttachProbe="*res://attach_probe.gd"'))
 PY
+	if [ "$CENSUS_ONLY" = 1 ]; then
+		# Exercise attach's sliced drain, as a resident consumer does on its first arm.
+		python3 - "$fixture/loader.gd" <<'PYATTACH'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+path.write_text(path.read_text() + '''
+\tif status == GDExtensionManager.LOAD_STATUS_OK:
+\t\tvar capture: Object = Engine.get_singleton("RenderStreamCapture")
+\t\tfor method: String in ["attach", "arm"]:
+\t\t\tvar result: int = capture.call(method, {})
+\t\t\tif result != OK:
+\t\t\t\tpush_error("census probe " + method + " failed: " + str(result))
+\t\t\t\tget_tree().quit(1)
+''')
+PYATTACH
+	fi
 	LEG_ENV=()
 	run_headless "$OUT/$group/import" none -- mise exec -- godot --headless --path "$fixture" --import
 	[ "$(cat "$OUT/$group/import/exit-code.txt")" = 0 ]
+	if [ "$CENSUS_SEED" -gt 0 ]; then
+		# Seed after import so these census-only sidecars are never passed to an importer.
+		python3 - "$fixture" "$CENSUS_SEED" <<'PYSEED'
+from pathlib import Path
+import sys
+project, count = Path(sys.argv[1]), int(sys.argv[2])
+source, imported = project / 'census-seed', project / '.godot/imported'
+source.mkdir(exist_ok=True)
+imported.mkdir(parents=True, exist_ok=True)
+for index in range(count):
+    (source / f'entry-{index:06}.opaque').write_bytes(b'')
+    (source / f'entry-{index:06}.opaque.import').write_text('')
+    (imported / f'entry-{index:06}.ctex').write_bytes(b'')
+PYSEED
+	fi
 	gs_start 640 360 "$OUT/gamescope-$group"
-	for mode in reference standby late; do
+	for mode in "${census_modes[@]}"; do
 		dir="$OUT/$group/$mode"
 		[ "$mode" = late ] && dir="$OUT/$group/capture"
 		mkdir -p "$dir/shots" "$dir/evidence" "$dir/store"
@@ -247,14 +303,34 @@ PY
 			if [ "$mode" = standby ]; then
 				LEG_ENV+=(GRC_MODE=standby)
 			else
-				LEG_ENV+=(GRC_MODE=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12
+				if [ "$CENSUS_ONLY" = 1 ]; then LEG_ENV+=(GRC_MODE=detached); else LEG_ENV+=(GRC_MODE=arm); fi
+				LEG_ENV+=(RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12
 					GRC_STREAM_OUT="$dir/recording.rs12" GRC_RESOURCE_STORE_DIR="$dir/store")
 			fi
 		fi
 		RENDERED_EXTRA_ARGS=(--max-fps 60)
-		run_rendered "$dir" "$fixture"
+		if [ "$CENSUS_ONLY" = 1 ]; then
+			timing_leg census:first-arm census_first_arm "$dir" "$fixture"
+		else
+			run_rendered "$dir" "$fixture"
+		fi
 		[ "$(cat "$dir/exit-code.txt")" = 0 ]
 	done
+	if [ "$CENSUS_ONLY" = 1 ]; then
+		python3 - "$dir/evidence/result.json" "$CENSUS_SEED" <<'PYRESULT'
+import json, sys
+from pathlib import Path
+stats = json.loads(Path(sys.argv[1]).read_text())['stream']['gate8']['adopt_stats']
+assert stats['ran'], 'census probe did not adopt'
+assert stats['resources']['census_slices'] > 0, 'census probe did not walk'
+assert stats['resources']['cache_paths'] >= 2 * int(sys.argv[2]), 'census probe missed seeded paths'
+assert stats['staged']['pending'] == 0, 'census probe did not finish'
+assert stats['staged']['arm_to_first_publish_us'] > 0, 'census probe did not publish'
+PYRESULT
+		gs_teardown "$OUT/gamescope-$group"
+		GS_RUN_DIR=""
+		continue
+	fi
 	RECORDING_NAME=recording.rs12
 	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
 	RECEIVER_STATE=1
@@ -264,7 +340,7 @@ PY
 	gs_teardown "$OUT/gamescope-$group"
 	GS_RUN_DIR=""
 done
-if [ -n "$BUNDLE" ]; then
+if [ -n "$BUNDLE" ] && [ "$CENSUS_ONLY" != 1 ]; then
 	mise exec -- pnpm exec tsx --conditions=development -e '
 		const { readFileSync, writeFileSync } = require("node:fs");
 		const { join } = require("node:path");

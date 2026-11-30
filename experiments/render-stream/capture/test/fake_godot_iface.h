@@ -121,6 +121,9 @@ inline void string_name_new(GDExtensionUninitializedStringNamePtr dest, const ch
 inline GDExtensionMethodBindPtr method_bind(GDExtensionConstStringNamePtr cls,
                                             GDExtensionConstStringNamePtr method, GDExtensionInt) {
   const std::string key = name_of(cls) + "." + name_of(method);
+  // Legacy fixtures model only ResourceLoader.list_directory. Opt in to iterator binds
+  // by supplying its fake get_next; otherwise exercise the missing-bind fallback.
+  if (key == "DirAccess.get_next" && !world().overrides.count(key)) return nullptr;
   return const_cast<std::string *>(&intern(key.c_str()));
 }
 

@@ -832,10 +832,12 @@ const vlcDir = (c: string, r: number) => `validation-log-cost/${c}-${r + 1}`;
 const VLC_DIRS = Array.from({ length: VLC_ROUNDS }, (_, r) =>
   VLC_CONFIGS.map((c) => vlcDir(c, r)),
 ).flat();
-// The adopt_stats fields that are timings (differ run to run), left out of a deferred = late
+// Timings and listing diagnostics (differ run to run), left out of a deferred = late
 // comparison. The identity readiness pair is wall time and frame count from load to decision.
 const isTiming = (k: string) =>
   k.endsWith("_ns") ||
+  k === "census_listing_mode" ||
+  k === "census_imported_hits" ||
   k === "census_unit_max_kind" ||
   k === "census_unit_max_path" ||
   k === "census_unit_max_entries" ||
