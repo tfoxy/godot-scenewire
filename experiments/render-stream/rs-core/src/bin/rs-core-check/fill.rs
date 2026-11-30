@@ -8,6 +8,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+#[path = "fill_classes.rs"]
+mod fill_classes;
+
 fn group_owner_textures(
     merged: &gsw_canvas_draw_list::DrawList,
     unmerged: &gsw_canvas_draw_list::DrawList,
@@ -36,6 +39,9 @@ fn group_owner_textures(
 /// `--draws <dir>` writes, for each printed transaction, `<dir>/draws-<seq>.jsonl`: one line per
 /// draw (class, fragments, bounds, blend, texture, program, the opaque share of its sampled
 /// texels and its first vertex's colour and modulate alpha).
+/// `--draw-classes on` adds exact draw pixels and packed-row item IDs to those files, and
+/// `ablation_items` (shared classifier memberships, group ancestry and resource IDs) to frames.
+/// Membership describes the original item; a group owner's composite can use a builtin program.
 /// The applier's cover walk runs as it does in a client (`--cover off` turns it off, `--noop off`
 /// only its no-op drops): the list accounted is what an executor would draw. Each line also
 /// reports `covered_draws` and `covered_ops`, what the walk left out of that transaction's list,
@@ -108,6 +114,7 @@ pub(crate) fn replay(
         },
     };
     let draws_dir = args.get("draws").map(PathBuf::from);
+    let draw_classes = args.get("draw-classes") == Some("on");
     let mut run = || -> Result<(), wire::Error> {
         let data = std::fs::read(path)
             .map_err(|e| wire::Error::new("recording-unreadable", e.to_string()))?;
@@ -153,6 +160,7 @@ pub(crate) fn replay(
         a.set_group_cells(args.get("group-cells") != Some("off"));
         let mut payloads = PayloadStore::default();
         let mut need = Vec::new();
+        let mut missing_hashes = std::collections::BTreeSet::new();
         // Per shader hash: (samples the screen, with mipmaps; reads TIME).
         let mut shader_use: HashMap<render_stream_core::state::Hash, (bool, bool)> = HashMap::new();
         let mut programs = 1u32;
@@ -202,6 +210,9 @@ pub(crate) fn replay(
                             }
                         }
                         if !loaded {
+                            if draw_classes {
+                                missing_hashes.insert(h.to_hex());
+                            }
                             if let Some(c) = census.as_mut() {
                                 c.skipped_hashes.insert(*h);
                             }
@@ -418,7 +429,9 @@ pub(crate) fn replay(
                         } else {
                             group_owner_textures(&a.list, &a.unmerged_list())
                         };
-                        let line = json!({
+                        let attribution = draw_classes
+                            .then(|| fill_classes::Attribution::new(&a, v.state(), &payloads));
+                        let mut line = json!({
                             "seq": seq, "target": [r.width, r.height],
                             "draws": a.list.draws.len(), "triangles": a.list.indices.len() / 3,
                             "total_screens": (r.total() / screen * 1000.0).round() / 1000.0,
@@ -448,6 +461,23 @@ pub(crate) fn replay(
                             "covered_draws": covered.0, "covered_ops": covered.1, "noop_draws": covered.2,
                             "large": large, "ops": ops,
                         });
+                        if let Some(attribution) = &attribution {
+                            line["ablation_items"] = attribution.items.clone();
+                            line["missing_hashes"] = json!(missing_hashes);
+                            line["draw_px"] = json!(Class::ALL
+                                .iter()
+                                .filter(|c| matches!(
+                                    c,
+                                    Class::Opaque
+                                        | Class::Blended
+                                        | Class::ScreenReader
+                                        | Class::Program
+                                        | Class::ToBackBuffer
+                                        | Class::GroupComposite
+                                ))
+                                .map(|c| r.px[*c as usize])
+                                .sum::<f64>());
+                        }
                         let _ = writeln!(out, "{line}");
                         if let Some(dir) = draws_dir.as_ref() {
                             let mut w = std::io::BufWriter::new(
@@ -557,7 +587,7 @@ pub(crate) fn replay(
                                 } else {
                                     None
                                 };
-                                let line = json!({
+                                let mut line = json!({
                                     "draw": d, "class": class.name(),
                                     "screens": (px / screen * 10000.0).round() / 10000.0,
                                     "group_rejected_screens": r1.group_rejected_px.iter().sum::<f64>() / screen,
@@ -569,6 +599,16 @@ pub(crate) fn replay(
                                     "shader": shader,
                                     "sums": draw_sums(&a.list, d),
                                 });
+                                if let Some(attribution) = &attribution {
+                                    line["px"] = json!(px);
+                                    line["item_ids"] = json!(attribution.item_ids(&a.list, d));
+                                    line["shader_hash"] = draw
+                                        .program
+                                        .checked_sub(1)
+                                        .and_then(|slot| a.binding_key(slot))
+                                        .map(|key| json!(key.hash.to_hex()))
+                                        .unwrap_or(J::Null);
+                                }
                                 let _ = writeln!(w, "{line}");
                             }
                         }
@@ -1011,6 +1051,63 @@ mod tests {
     use render_stream_core::apply::payloads::PayloadStore;
     use render_stream_core::apply::{Applier, Viewport};
     use render_stream_core::state::*;
+
+    #[test]
+    fn draw_classes_are_opt_in_and_resolve_packed_rows() {
+        let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/golden-13/full.rs13")
+            .display()
+            .to_string();
+        let dir = std::env::temp_dir().join(format!("fill-classes-{}", std::process::id()));
+        let raw = vec![
+            recording.clone(),
+            "--draws".into(),
+            dir.display().to_string(),
+            "--draw-classes".into(),
+            "on".into(),
+        ];
+        let mut output = Vec::new();
+        assert_eq!(
+            replay(&Args::parse(&raw).unwrap(), None, &mut output),
+            ExitCode::SUCCESS
+        );
+        let frames: Vec<J> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(!frames.is_empty());
+        let mut draws = 0;
+        for frame in &frames {
+            let items = frame["ablation_items"]
+                .as_array()
+                .expect("opt-in item classes");
+            let text =
+                std::fs::read_to_string(dir.join(format!("draws-{}.jsonl", frame["seq"]))).unwrap();
+            let mut px = 0.0;
+            for line in text.lines() {
+                let draw: J = serde_json::from_str(line).unwrap();
+                let ids = draw["item_ids"].as_array().expect("packed row identities");
+                assert_eq!(ids.len(), 1);
+                assert!(items.iter().any(|item| item["id"] == ids[0]));
+                assert!(draw["px"].as_f64().unwrap() >= 0.0);
+                px += draw["px"].as_f64().unwrap();
+                draws += 1;
+            }
+            assert!((px - frame["draw_px"].as_f64().unwrap()).abs() < 1e-6);
+        }
+        assert!(draws > 0);
+        let mut output = Vec::new();
+        assert_eq!(
+            replay(&Args::parse(&[recording]).unwrap(), None, &mut output),
+            ExitCode::SUCCESS
+        );
+        for line in String::from_utf8(output).unwrap().lines() {
+            let frame: J = serde_json::from_str(line).unwrap();
+            assert!(frame.get("ablation_items").is_none());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn damage_cli_time_hz_selects_stepped_and_accepts_bare_damage() {
