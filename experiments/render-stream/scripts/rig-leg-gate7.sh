@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # rig run leg adapter; rig owns device snapshots and Chrome force-stop after this returns.
-# Tracing is opt-in; gate7-bench traces before replay through page done, with gzip by default.
-# Use --trace-compression none (leg args trace_compression: "none") for a plain trace.json.
+# Tracing is opt-in; gate7-bench traces before replay through page done, with proto + gzip by default.
+# Proto avoids the on-device JSON export cost; pinned host traceconv converts it for frame budgets.
+# Run python3 experiments/render-stream/scripts/fetch-traceconv.py once before tracing.
+# Use --trace-compression none (leg args trace_compression: "none") for an uncompressed trace.
 # Leg arg warm_frames: N opts into a short GL warm pass (requires extra_query ff=1),
 # avoiding a first-use GPU flush on measured repeat 0. Omit it to keep the existing replay.
-# Use --trace-format proto (leg args trace_format: "proto") for trace.pb[.gz] without frame budgets.
+# Use --trace-format json (leg args trace_format: "json") to opt into Chrome's JSON export.
 # Use --trace-categories a,b,c (leg args trace_categories: ["a", "b", "c"]) to select categories.
 # The generator's --repeats counts full cycles through each leg's arms_json array.
 # Generate a lane:

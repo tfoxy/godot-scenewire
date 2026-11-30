@@ -1,9 +1,17 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
-import { open } from "node:fs/promises";
-import { resolve } from "node:path";
+import { execFile } from "node:child_process";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createGunzip } from "node:zlib";
+import {
+  type TraceConverter,
+  verifyTraceConverter,
+} from "./frame-budget-trace";
 
 /** Chrome trace timestamps and durations are microseconds. */
 export interface TraceEvent {
@@ -274,13 +282,32 @@ export function windowFrameBudgets(trace: { traceEvents: TraceEvent[] }) {
 
 export async function readTrace(
   path: string,
+  converter?: TraceConverter,
 ): Promise<{ traceEvents: TraceEvent[] }> {
   const file = await open(path, "r");
   try {
     const magic = Buffer.alloc(2);
     await file.read(magic, 0, 2, 0);
-    if (magic[0] !== 0x1f || magic[1] !== 0x8b)
-      return JSON.parse((await file.readFile()).toString("utf8"));
+    const gzip = magic[0] === 0x1f && magic[1] === 0x8b;
+    if (/\.pb(?:\.gz)?$/.test(path)) {
+      const executable = await verifyTraceConverter(converter);
+      const temp = await mkdtemp(join(tmpdir(), "gsw-traceconv-"));
+      try {
+        const input = gzip ? join(temp, "trace.pb") : resolve(path);
+        const output = join(temp, "trace.json");
+        if (gzip)
+          await pipeline(
+            file.createReadStream({ start: 0, autoClose: false }),
+            createGunzip(),
+            createWriteStream(input),
+          );
+        await promisify(execFile)(executable, ["json", input, output]);
+        return JSON.parse(await readFile(output, "utf8"));
+      } finally {
+        await rm(temp, { recursive: true, force: true });
+      }
+    }
+    if (!gzip) return JSON.parse((await file.readFile()).toString("utf8"));
     const chunks: Buffer[] = [];
     await pipeline(
       file.createReadStream({ start: 0, autoClose: false }),

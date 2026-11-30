@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
   mkdir,
@@ -9,6 +10,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pageUrl, parseArgs, runRustProtocol } from "../gate7-bench";
 import type { RoundResult, RsBenchJson } from "./gate7x-bench";
@@ -179,6 +181,15 @@ it.each([
     failure: "stall",
     expectedPages: 1,
     arm: "gsw-rs",
+    trace: true,
+    multi: true,
+    compression: "gzip",
+    format: "json",
+  },
+  {
+    failure: "stall",
+    expectedPages: 1,
+    arm: "gsw-rs",
     trace: false,
     multi: false,
   },
@@ -210,6 +221,7 @@ it.each([
   trace,
   multi,
   compression,
+  format,
 }) => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const dir = await mkdtemp(join(process.cwd(), ".local/g7x-retry-test-"));
@@ -232,11 +244,27 @@ it.each([
     ...(trace
       ? ["--trace-seconds", "1", "--trace-compression", compression ?? "gzip"]
       : []),
+    ...(format ? ["--trace-format", format] : []),
     ...(multi ? ["--windows", "1-3", "--arms-json", armsFile] : []),
   ]);
   let opened = 0;
   let original = "";
   const close = vi.fn(async () => {});
+  const proto = Buffer.from([0x0a, 0x00]);
+  const converted = join(dir, "converted.json");
+  const conversionLog = join(dir, "conversion.json");
+  const converterScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const [format, input, output] = process.argv.slice(2);
+if (format !== 'json' || !fs.readFileSync(input).equals(Buffer.from([10, 0]))) process.exit(1);
+fs.writeFileSync(${JSON.stringify(conversionLog)}, JSON.stringify({format, input, output}));
+fs.copyFileSync(${JSON.stringify(converted)}, output);
+`;
+  const converter = {
+    path: join(dir, "traceconv.cjs"),
+    sha256: createHash("sha256").update(converterScript).digest("hex"),
+  };
+  await writeFile(converter.path, converterScript, { mode: 0o755 });
   await runRustProtocol(
     args,
     [
@@ -289,9 +317,14 @@ it.each([
             : { state: "done", detail: "done" }) as T,
         close,
         startTrace: async (path: string, options) => {
-          expect(options).toEqual({ compression });
+          const json = format === "json";
+          expect(options).toEqual(
+            json ? { compression } : { compression, format: "proto" },
+          );
+          expect(path).toMatch(json ? /trace\.json$/ : /trace\.pb$/);
+          const output = path + (compression === "gzip" ? ".gz" : "");
           return {
-            path,
+            path: output,
             stop: async () => {
               const fixture = JSON.parse(
                 await readFile(
@@ -318,7 +351,12 @@ it.each([
                   ts: 11100,
                 },
               );
-              await writeFile(path, JSON.stringify(fixture));
+              const bytes = json ? Buffer.from(JSON.stringify(fixture)) : proto;
+              if (!json) await writeFile(converted, JSON.stringify(fixture));
+              await writeFile(
+                output,
+                compression === "gzip" ? gzipSync(bytes) : bytes,
+              );
             },
           };
         },
@@ -328,7 +366,27 @@ it.each([
     "nonce",
     evidence,
     "desktop",
+    undefined,
+    converter,
   );
+  if (trace) {
+    const pageDir = join(dir, "g7x-pages", `scene-full-${arm}-r1`);
+    const traceName = `trace.${format === "json" ? "json" : "pb"}${compression === "gzip" ? ".gz" : ""}`;
+    expect(await readdir(pageDir)).toContain(traceName);
+    const budget = JSON.parse(
+      await readFile(join(pageDir, "frame-budget.1-0.json"), "utf8"),
+    );
+    expect(budget.frames).toHaveLength(1);
+    expect(budget.phase_measures).toBeDefined();
+    expect(budget.summary.swaps).toBeDefined();
+    expect(budget.summary.dropped).toBeDefined();
+    if (format === "json")
+      await expect(readFile(conversionLog)).rejects.toThrow(/ENOENT/);
+    else
+      expect(JSON.parse(await readFile(conversionLog, "utf8"))).toMatchObject({
+        format: "json",
+      });
+  }
   expect(opened).toBe(expectedPages);
   expect(close).toHaveBeenCalledTimes(expectedPages);
   const stem = `scene-full-${arm}-r1`;

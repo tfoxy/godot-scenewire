@@ -19,6 +19,7 @@ export interface LegArgs {
   rs_sabotage?: string[] | string;
   trace_seconds?: number;
   trace_compression?: "gzip" | "none";
+  /** Defaults to proto with host conversion; json opts into on-device JSON export. */
   trace_format?: "json" | "proto";
   /** Override the collector's included categories for this leg. */
   trace_categories?: string[] | string;

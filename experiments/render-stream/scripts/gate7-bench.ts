@@ -24,7 +24,7 @@
 //       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
 //       [--trace-compression gzip|none] # CDP stream compression (default gzip)
 //       [--warm-frames N] # Rust replay: warm N frames per window before measuring (needs ff=1)
-//       [--trace-format json|proto] # CDP stream format (default json; proto skips frame budgets)
+//       [--trace-format json|proto] # Default proto; pinned host traceconv supplies JSON for analysis
 //       [--trace-categories a,b,c] # CDP included categories (default collector categories)
 //       [--missing skip] # Rust replay: leave absent store payloads cold
 //       [--profile]   # G7o2: the core's phase timers on in every Rust page (diagnostics only)
@@ -97,7 +97,11 @@ import {
 import { probeDeviceAdb } from "./lib/device-probes";
 import { DeviceSampler } from "./lib/device-sampler";
 import { readTrace, windowFrameBudgets } from "./lib/frame-budget";
-import type { TraceOptions } from "./lib/frame-budget-trace";
+import {
+  type TraceConverter,
+  type TraceOptions,
+  verifyTraceConverter,
+} from "./lib/frame-budget-trace";
 import {
   type BenchInputSummary,
   decide,
@@ -209,7 +213,7 @@ export function parseArgs(argv: string[]): Args {
     profile: false,
     traceSeconds: 0,
     traceCompression: "gzip",
-    traceFormat: "json",
+    traceFormat: "proto",
     traceCategories: undefined,
     fromSeq: undefined,
     toSeq: undefined,
@@ -969,6 +973,7 @@ export async function runRustProtocol(
   envLabel: string,
   /** G7o2: the device sampler's per-page mark (cpufreq and conditions between pages). */
   mark: (label: string) => Promise<void> = async () => {},
+  traceConverter?: TraceConverter,
 ): Promise<void> {
   const arms: Arm7x[] =
     args.interleave.length > 0 ? args.interleave : [args.arm as Arm7x];
@@ -1029,6 +1034,7 @@ export async function runRustProtocol(
             args.traceCompression,
             args.traceCategories,
             args.traceFormat,
+            traceConverter,
           );
         else await waitBench(page, 30 * 60_000, label);
       } finally {
@@ -1185,7 +1191,8 @@ export async function waitTracedBench(
   multi = false,
   compression: "gzip" | "none" = "gzip",
   categories?: string[],
-  format: "json" | "proto" = "json",
+  format: "json" | "proto" = "proto",
+  converter?: TraceConverter,
 ): Promise<void> {
   if (!page.startTrace)
     throw new Error("bench page has no browser-target CDP trace connection");
@@ -1203,11 +1210,7 @@ export async function waitTracedBench(
   } finally {
     await trace.stop();
   }
-  if (format === "proto") {
-    console.log("gate7-bench: proto trace; skipping frame-budget analysis");
-    return;
-  }
-  const reports = windowFrameBudgets(await readTrace(trace.path));
+  const reports = windowFrameBudgets(await readTrace(trace.path, converter));
   // Multiple repeats use window-style filenames while keeping legacy single-window budget contents.
   const numbered = multi || reports.length > 1;
   for (const report of reports) {
@@ -1320,7 +1323,10 @@ async function runGswArm(
           evaluate: (e) => page.evaluate(e),
           close: () => page.close(),
           startTrace: (path, options) =>
-            startHarnessTrace(launched.browser, path, options),
+            startHarnessTrace(launched.browser, path, {
+              format: args.traceFormat,
+              ...options,
+            }),
         };
       };
     } else {
@@ -1433,7 +1439,10 @@ async function runGswArm(
           evaluate: (e) => page.evaluate(e),
           close: () => page.close(),
           startTrace: (path, options) =>
-            startHarnessTrace(harness.browser, path, options),
+            startHarnessTrace(harness.browser, path, {
+              format: args.traceFormat,
+              ...options,
+            }),
         };
       };
     }
@@ -2227,6 +2236,8 @@ async function runBasisBench(
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  if (args.traceSeconds > 0 && args.traceFormat === "proto")
+    await verifyTraceConverter();
   await mkdir(args.out, { recursive: true });
   const inputs =
     args.arm === "gsw-basis" ? [] : loadInputs(args.inputs, args.only);

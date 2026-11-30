@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdir,
   mkdtemp,
@@ -41,7 +42,7 @@ describe("CDP trace stream", () => {
         includedCategories: categories,
       },
       transferMode: "ReturnAsStream",
-      streamFormat: "json",
+      streamFormat: "proto",
       streamCompression: "gzip",
     });
     expect(TRACE_CATEGORIES).toEqual([
@@ -92,6 +93,7 @@ describe("CDP trace stream", () => {
     };
     const trace = await startCdpTrace(connection, join(dir, "trace.json"), {
       compression: "none",
+      format: "json",
     });
     const [metrics, repeatedMetrics] = await Promise.all([
       trace.stop(),
@@ -145,6 +147,7 @@ describe("CDP trace stream", () => {
           async dispose() {},
         },
         join(dir, "trace.json"),
+        { format: "json" },
       );
       expect(trace.path).toBe(join(dir, "trace.json.gz"));
       const metrics = await trace.stop();
@@ -253,6 +256,7 @@ it.each([
     false,
     compression,
     categories,
+    "json",
   );
   expect(order).toEqual(["start", "release", "wait", "stop"]);
   expect(
@@ -441,6 +445,9 @@ it("starts one trace before releasing replay and writes each window's budget", a
     dir,
     "windows",
     true,
+    "gzip",
+    undefined,
+    "json",
   );
   expect(order).toEqual(["start", "release", "wait", "stop"]);
   for (const w of [0, 1]) {
@@ -752,9 +759,9 @@ it.each([
   }
 });
 
-it("defaults trace format to json and validates json or proto", () => {
+it("defaults trace format to proto and validates json or proto", () => {
   const base = ["--arm", "gsw-rs", "--inputs", "unused", "--out", "unused"];
-  expect(parseArgs(base).traceFormat).toBe("json");
+  expect(parseArgs(base).traceFormat).toBe("proto");
   for (const format of ["json", "proto"])
     expect(parseArgs([...base, "--trace-format", format]).traceFormat).toBe(
       format,
@@ -769,58 +776,132 @@ it("defaults trace format to json and validates json or proto", () => {
 it.each([
   false,
   true,
-])("skips proto analysis after stopping replay (multi=%s)", async (multi) => {
+])("analyzes the default proto trace after stopping replay (multi=%s)", async (multi) => {
   const dir = await mkdtemp(join(process.cwd(), ".local/proto-bench-"));
   dirs.push(dir);
+  const fixture = JSON.parse(
+    await readFile(
+      new URL("../test/fixtures/frame-budget.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  fixture.traceEvents.push(
+    { ph: "I", name: "rs-bench:w:0:0:start", pid: 1, tid: 11, ts: 1100 },
+    { ph: "I", name: "rs-bench:w:0:0:end", pid: 1, tid: 11, ts: 21100 },
+  );
+  const script = `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv[2] !== 'json' || !fs.readFileSync(process.argv[3]).equals(Buffer.from([255,128]))) process.exit(1);
+fs.writeFileSync(process.argv[4], ${JSON.stringify(JSON.stringify(fixture))});
+`;
+  const converter = {
+    path: join(dir, "converter.cjs"),
+    sha256: createHash("sha256").update(script).digest("hex"),
+  };
+  await writeFile(converter.path, script, { mode: 0o755 });
   const order: string[] = [];
-  const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  try {
-    await waitTracedBench(
-      {
-        startTrace: async (path, options) => {
-          expect(path).toBe(join(dir, "trace.pb"));
-          expect(options).toEqual({ compression: "gzip", format: "proto" });
-          order.push("start");
-          return {
-            path: `${path}.gz`,
-            stop: async () => {
-              order.push("stop");
-              await writeFile(
-                `${path}.gz`,
-                gzipSync(Buffer.from([0xff, 0x80])),
-              );
-            },
-          };
-        },
-        evaluate: async <T>(expression: string) => {
-          order.push(expression.includes("TraceReady") ? "release" : "wait");
-          return { state: "done", detail: "done" } as T;
-        },
-        close: async () => {},
+  await waitTracedBench(
+    {
+      startTrace: async (path, options) => {
+        expect(path).toBe(join(dir, "trace.pb"));
+        expect(options).toEqual({ compression: "gzip", format: "proto" });
+        order.push("start");
+        return {
+          path: `${path}.gz`,
+          stop: async () => {
+            order.push("stop");
+            await writeFile(`${path}.gz`, gzipSync(Buffer.from([0xff, 0x80])));
+          },
+        };
       },
-      dir,
-      "proto probe",
-      multi,
-      "gzip",
-      undefined,
-      "proto",
-    );
-    expect(order).toEqual(["start", "release", "wait", "stop"]);
-    expect(await readdir(dir)).toEqual(["trace.pb.gz"]);
-    expect(
-      log.mock.calls.filter(([message]) =>
-        /proto.*skip.*frame-budget/i.test(String(message)),
-      ),
-    ).toEqual([["gate7-bench: proto trace; skipping frame-budget analysis"]]);
-  } finally {
-    log.mockRestore();
+      evaluate: async <T>(expression: string) => {
+        order.push(expression.includes("TraceReady") ? "release" : "wait");
+        return { state: "done", detail: "done" } as T;
+      },
+      close: async () => {},
+    },
+    dir,
+    "proto probe",
+    multi,
+    "gzip",
+    undefined,
+    undefined,
+    converter,
+  );
+  expect(order).toEqual(["start", "release", "wait", "stop"]);
+  const report = JSON.parse(
+    await readFile(
+      join(dir, multi ? "frame-budget.0-0.json" : "frame-budget.json"),
+      "utf8",
+    ),
+  );
+  const expected = frameBudget(fixture, {
+    start: 1100,
+    end: 21100,
+    renderer: "1:11",
+  });
+  expect(report.frames).toEqual(expected.frames);
+  expect(report.phase_measures).toEqual(expected.phase_measures);
+  expect(report.summary.swaps).toEqual(expected.summary.swaps);
+  expect(report.summary.dropped).toEqual(expected.summary.dropped);
+  expect(report.frames).toHaveLength(2);
+});
+
+it.each([
+  { trace: [], preflight: false },
+  { trace: ["--trace-seconds", "1"], preflight: true },
+  {
+    trace: ["--trace-seconds", "1", "--trace-format", "json"],
+    preflight: false,
+  },
+])("checks the converter at startup only for proto tracing: $trace", async ({
+  trace,
+  preflight,
+}) => {
+  const dir = await mkdtemp(join(process.cwd(), ".local/trace-startup-"));
+  dirs.push(dir);
+  const child = spawn(
+    process.execPath,
+    [
+      "--conditions=development",
+      "--import",
+      "tsx",
+      resolve("experiments/render-stream/scripts/gate7-bench.ts"),
+      "--arm",
+      "gsw-rs",
+      "--inputs",
+      join(dir, "missing-input.json"),
+      "--out",
+      join(dir, "out"),
+      ...trace,
+    ],
+    {
+      env: { ...process.env, GSW_TRACECONV: join(dir, "missing-converter") },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let stderr = "";
+  child.stderr.on("data", (data) => {
+    stderr += String(data);
+  });
+  const code = await new Promise((ok, fail) => {
+    child.once("error", fail);
+    child.once("exit", ok);
+  });
+  expect(code).toBe(1);
+  if (preflight) {
+    expect(stderr).toContain("fetch-traceconv.py");
+    expect(stderr).not.toContain("missing-input.json");
+  } else {
+    expect(stderr).toContain("missing-input.json");
+    expect(stderr).not.toContain("fetch-traceconv.py");
   }
 });
 
 it.each([
   "gzip",
   "none",
-] as const)("post-processes a proto %s leg without frame-budget files", async (compression) => {
+] as const)("post-processes a proto %s leg with single and per-window frame-budget files", async (compression) => {
   const dir = await mkdtemp(join(process.cwd(), ".local/proto-post-"));
   dirs.push(dir);
   const page = join(dir, "run/g7x-pages/fixture-gsw-rs-r1");
@@ -843,7 +924,18 @@ it.each([
     ],
   };
   await writeFile(join(page, "result.json"), JSON.stringify(result));
+  const budgets = [
+    "frame-budget.json",
+    "frame-budget.0-0.json",
+    "frame-budget.1-0.json",
+  ];
+  for (const name of budgets)
+    await writeFile(join(page, name), JSON.stringify({ marker: name }));
   const verdict = await postGate7Leg(dir, true);
+  for (const name of budgets)
+    expect(await readFile(join(dir, name), "utf8")).toBe(
+      JSON.stringify({ marker: name }),
+    );
   expect(verdict.ok).toBe(true);
   expect(verdict.measured_s).toBe(2);
   expect(verdict.notes).toEqual([expect.stringContaining("watchdog stall")]);
@@ -854,9 +946,6 @@ it.each([
     result,
   );
   expect(
-    (await readdir(dir)).filter(
-      (name) =>
-        name.startsWith("frame-budget") || name.startsWith("trace.json"),
-    ),
+    (await readdir(dir)).filter((name) => name.startsWith("trace.json")),
   ).toEqual([]);
 });

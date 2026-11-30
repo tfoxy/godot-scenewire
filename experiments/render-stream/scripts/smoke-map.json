@@ -202,6 +202,11 @@
   },
   "rules": [
     {
+      "why": "Pinned host trace converter fetch tooling needs pure checks only",
+      "paths": ["experiments/render-stream/scripts/fetch-traceconv.py"],
+      "reach": ["pure"]
+    },
+    {
       "why": "CDP replay trace collection and per-frame budget analysis are host tooling with synthetic trace tests; changes reach pure checks and package tests, not rendered receiver legs",
       "paths": ["experiments/render-stream/scripts/lib/frame-budget*.ts"],
       "reach": ["pure", "pnpm-test"]
