@@ -190,6 +190,25 @@ def capture_hang(status_path):
                 command = read("cmdline").replace("\0", " ").strip()
                 output.write(f"{pid} {stat[1]} {stat[0]} {read('wchan').strip()} "
                              f"{max(0, uptime - int(stat[19]) / ticks):.3f} {threads} {command}\n")
+                output.write("  threads:\n")
+                try:
+                    tids = sorted(os.listdir(f"/proc/{pid}/task"), key=int)
+                except OSError:
+                    tids = []
+                for tid in tids:
+                    try:
+                        task = f"/proc/{pid}/task/{tid}"
+                        with open(f"{task}/comm", errors="replace") as stream:
+                            comm = stream.read().strip()
+                        with open(f"{task}/stat", errors="replace") as stream:
+                            state = stream.read().rsplit(") ", 1)[1].split()[0]
+                        with open(f"{task}/wchan", errors="replace") as stream:
+                            wchan = stream.read().strip()
+                        output.write(f"    tid={tid} comm={json.dumps(comm)} "
+                                     f"state={state} wchan={wchan}\n")
+                    except (OSError, ValueError, IndexError):
+                        # Threads may disappear independently while the process stays alive.
+                        continue
                 if (read("comm").strip() == "node" or
                         os.path.basename(os.readlink(f"/proc/{pid}/exe")) == "node"):
                     env = dict(item.split("=", 1) for item in read("environ").split("\0") if "=" in item)

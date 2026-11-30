@@ -27,8 +27,8 @@
 //     ignore-presentation is no sabotage there (why the gating leg is at 1170x540)
 
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { cmpRecJsonOutput, compareRecordingPair } from "./cmp-rec-core";
 import { readJson } from "./gate-minus1-checks";
 import {
   type AppliedJson,
@@ -56,12 +56,9 @@ import {
   requestedSeqs,
   shotFiles,
 } from "./gate6h-checks";
-import { JUDGE_CHILD_TIMEOUT_MS, judgeSpawnSync } from "./gate7-judge-child";
 import { phaseHeartbeat } from "./phase-heartbeat";
 import { stretchVisibleSize } from "./render-stream-2";
 import { pm1Level, widePm1Problems } from "./wide-tolerance";
-
-const HERE = dirname(fileURLToPath(import.meta.url));
 
 export const WIDE_DIR = "wide";
 /** The receiver presentations (gate6b-legs.sh G6B_WIDE_SIZES) and the 16:9 control capture. */
@@ -177,42 +174,23 @@ export function diffColumns(
   return out;
 }
 
-/** cmp-rec.ts --json on two recordings (its main exits, so it runs as a child). */
-function cmpRec(
+/** Compare in-process, retaining the CLI's existing check detail and phase heartbeats. */
+export function cmpRec(
   a: string,
   b: string,
   allow: string[],
 ): { identical: boolean; detail: string } {
-  const script = resolve(HERE, "..", "cmp-rec.ts");
   phaseHeartbeat("judge/cmpRec", "start", `${a} ${b}`);
-  const r = judgeSpawnSync(
-    "pnpm",
-    [
-      "exec",
-      "tsx",
-      "--conditions=development",
-      script,
-      "--json",
-      "--allow-session",
-      allow.join(","),
-      a,
-      b,
-    ],
-    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, cwd: resolve(HERE, "..") },
-    { group: "g7-6", view: a, checker: "cmp-rec.ts" },
-    process.env.RS_JUDGE_OUT ?? resolve(a, ".."),
-    JUDGE_CHILD_TIMEOUT_MS,
+  const result = compareRecordingPair(a, b, allow);
+  phaseHeartbeat(
+    "judge/cmpRec",
+    "end",
+    `${a} ${b} exit=${result.identical ? 0 : 1}`,
   );
-  phaseHeartbeat("judge/cmpRec", "end", `${a} ${b} exit=${r.status}`);
-  const text = (r.stdout ?? "").trim();
-  let detail = text.slice(0, 400);
-  try {
-    const j = JSON.parse(text) as Record<string, unknown>;
-    detail = JSON.stringify(j).slice(0, 400);
-  } catch {
-    detail = `${detail} ${(r.stderr ?? "").slice(0, 200)}`;
-  }
-  return { identical: r.status === 0, detail };
+  // The CLI prints a summary after its JSON. Preserve the judge's fallback detail,
+  // including its separator before empty stderr, so existing check text stays stable.
+  const text = cmpRecJsonOutput([result]).trim();
+  return { identical: result.identical, detail: `${text.slice(0, 400)} ` };
 }
 
 export async function runGate6bWide(

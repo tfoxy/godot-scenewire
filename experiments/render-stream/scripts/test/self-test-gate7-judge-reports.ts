@@ -47,6 +47,22 @@ const checkTimeout = (out: string, marker: string, functionName?: string) => {
     forest.split("\n").some((line) => line.startsWith(`${pid} `)),
     `forest must list node PID ${pid}`,
   );
+  const processBlocks = forest.trim().split(/\n(?=\d+ )/);
+  for (const block of processBlocks) {
+    const row = block.split("\n").find((line) => /^\d+ /.test(line));
+    if (!row) continue;
+    assert.match(
+      block,
+      /\n {2}threads:\n/,
+      `PID ${row.split(" ")[0]} needs thread diagnostics`,
+    );
+  }
+  const nodeBlock = processBlocks.find((block) => block.startsWith(`${pid} `));
+  assert.ok(nodeBlock, `missing process block for PID ${pid}`);
+  assert.match(
+    nodeBlock,
+    new RegExp(`\\n    tid=${pid} comm="[^"\\n]+" state=\\S wchan=\\S+`),
+  );
   assert.ok(
     status.reports.length > 0,
     "timeout must retain diagnostic reports",
@@ -86,8 +102,8 @@ const checkTimeout = (out: string, marker: string, functionName?: string) => {
   for (const path of supervisor.reports)
     assert.ok(existsSync(resolve(persisted, "..", path)));
   // Every process in the snapshot must be reaped, including pnpm and nested supervisors.
-  for (const line of forest.trim().split("\n").slice(1))
-    dead(Number(line.split(" ")[0]));
+  for (const line of forest.trim().split("\n"))
+    if (/^\d+ /.test(line)) dead(Number(line.split(" ")[0]));
   return { reports, forest };
 };
 try {

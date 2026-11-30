@@ -1261,9 +1261,21 @@
       "reach": ["native:gate8@*"]
     },
     {
-      "why": "PM1's cmp-rec.ts: a by-hand record-by-record recording comparator (byte identity against a base checkout), run by no gate; pure type-checks it",
-      "paths": ["experiments/render-stream/scripts/cmp-rec.ts"],
-      "reach": ["pure"]
+      "why": "The recording comparator is shared by the CLI and gate 6's wide checks, including gate 7's file and live gate 6 judges; pure tests compare CLI and in-process results",
+      "paths": [
+        "experiments/render-stream/scripts/cmp-rec.ts",
+        "experiments/render-stream/scripts/lib/cmp-rec*.ts"
+      ],
+      "reach": [
+        "pure",
+        "native:gate6@*",
+        "g7:g7-6@*",
+        "g7live:g7-6@*",
+        "g7live:g7-r@*",
+        "g7live:g7-k@*",
+        "g7live:g7-lc@*",
+        "windows"
+      ]
     },
     {
       "why": "gate 6",
