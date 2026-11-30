@@ -81,8 +81,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[wasm_bindgen::prelude::wasm_bindgen]
-    pub fn regression_pending_snapshot_keeps_held_after_new_entries_and_deduplicates_hashes() {
+    fn pending_snapshot_keeps_held_after_new_entries_and_deduplicates_hashes() {
         let mut held = HeldPrograms::default();
         held.hold((4, 40, false));
         held.hold((5, 40, false));
@@ -98,8 +97,7 @@ mod tests {
     }
 
     #[test]
-    #[wasm_bindgen::prelude::wasm_bindgen]
-    pub fn regression_held_code_stays_protected_until_defined_or_refused() {
+    fn held_code_stays_protected_until_defined_or_refused() {
         let mut held = HeldPrograms::default();
         held.hold((1, 10, false));
         held.hold((2, 20, false));
@@ -117,8 +115,7 @@ mod tests {
     }
 
     #[test]
-    #[wasm_bindgen::prelude::wasm_bindgen]
-    pub fn regression_reset_clears_all_never_begun_shaders() {
+    fn reset_clears_all_never_begun_shaders() {
         let mut held = HeldPrograms::default();
         for i in 0..14 {
             held.hold((i, i, false));
