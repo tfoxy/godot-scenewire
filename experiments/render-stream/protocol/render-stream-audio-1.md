@@ -214,7 +214,8 @@ or an end.
   a voice are therefore exact, whatever the network delay.
 - **`stop {reason:"end"}`** stops the voice at that mapped time if it is still playing.
 - **Lane blocks** play at `due_us + L`, the jitter target: 60 ms by default. A client whose
-  scheduling thread lags may raise L to cover the measured lag, up to 250 ms, and lowers it only on
+  scheduling thread lags may raise L to cover the measured lag, up to a client cap of at most
+  250 ms (reference: worklet 120 ms, worker+main 250 ms), and lowers it only on
   session reset or when no lane has audio scheduled. A block that cannot start by `due_us + L` with
   L at its cap is dropped, never played late.
   A client may hand consecutive blocks of one lane epoch to its audio API as one contiguous span; each

@@ -77,6 +77,7 @@ export class SinkBatcher {
     private send: (batch: SinkBatch, transfer: Transferable[]) => void,
     private currentTime: () => number,
     private clock = now,
+    private filterLaneBlockStages = true,
   ) {}
   push(message: SinkEnvelope | SinkPost): void {
     let item: PendingItem;
@@ -106,6 +107,7 @@ export class SinkBatcher {
       };
     } else {
       if (
+        this.filterLaneBlockStages &&
         message.kind === "stage" &&
         typeof message.data === "object" &&
         message.data !== null &&

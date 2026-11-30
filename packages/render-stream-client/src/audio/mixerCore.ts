@@ -1,7 +1,12 @@
 // Adapted from sts2-couch-coop mixerCore.ts; copyright 2026 Tomás Fox, MIT.
 // Segment interpolation, take lead/underrun fades, group smoothing and idle DC follow its mixer.
 // Track groups and lane ids replace product buses; capture-clock deadlines replace lane reanchoring.
-import { LaneJitterBuffer } from "./laneJitterBuffer";
+import {
+  LANE_LEAD_MARGIN_S,
+  LANE_LEAD_MIN_S,
+  LaneJitterBuffer,
+  WORKLET_LANE_LEAD_MAX_S,
+} from "./laneJitterBuffer";
 import type { MixerStage, SinkEnvelope } from "./sinkProtocol";
 import { blockPcm, type Take } from "./takeStore";
 
@@ -41,7 +46,11 @@ export class MixerCore {
   private epoch = 0;
   private takes = new Map<string, Take>();
   private streams = new Map<number, Voice[]>();
-  private lanes = new Map<number, { voice: Voice; jitter: LaneJitterBuffer }>();
+  private lanes = new Map<
+    number,
+    { voice: Voice; jitter: LaneJitterBuffer; epoch: number }
+  >();
+  private laneLead = LANE_LEAD_MIN_S;
   private voices = new Set<Voice>();
   private segments: Segment[] = [];
   private groups: Record<string, number> = {};
@@ -160,15 +169,30 @@ export class MixerCore {
           state = {
             voice: this.voice(c.lane.group, 1, 1, false, c.lane.id),
             jitter: new LaneJitterBuffer(),
+            epoch: -1,
           };
           this.lanes.set(c.lane.id, state);
         }
+        if (
+          h.stream > state.epoch &&
+          !this.segments.some((s) => s.voice.lane !== null)
+        )
+          this.laneLead = LANE_LEAD_MIN_S;
+        state.epoch = Math.max(state.epoch, h.stream);
+        // Share one lead across lanes. Only accepted, salvageable blocks may raise it.
+        const need = this.time - c.due + LANE_LEAD_MARGIN_S;
+        const target =
+          need > this.laneLead && need <= WORKLET_LANE_LEAD_MAX_S
+            ? need
+            : this.laneLead;
+        const raised = target > this.laneLead;
         const decision = state.jitter.accept(
           h.stream,
           h.block,
           c.due,
           this.time,
           !!(h.flags & 8),
+          target,
         );
         if (!decision) {
           this.stage?.({
@@ -179,15 +203,22 @@ export class MixerCore {
           });
           break;
         }
+        if (raised) {
+          this.laneLead = target;
+          this.stage?.({ type: "lane-lead", lead_ms: target * 1000 });
+        }
         if (decision.newEpoch) this.removeSegments(state.voice);
-        this.add(state.voice, blockPcm(c.block), decision.at, decision.fade);
-        this.stage?.({
-          type: "lane-start",
-          lane: c.lane.id,
-          stream: h.stream,
-          block: h.block,
-          contextTime: decision.at,
-        });
+        const fade = decision.fade || raised;
+        this.add(state.voice, blockPcm(c.block), decision.at, fade);
+        // Sample steady starts; preserve every discontinuity and lead change.
+        if (this.stage && (h.block % 16 === 0 || fade))
+          this.stage({
+            type: "lane-start",
+            lane: c.lane.id,
+            stream: h.stream,
+            block: h.block,
+            contextTime: decision.at,
+          });
         break;
       }
       case "lane-stop": {
@@ -228,6 +259,7 @@ export class MixerCore {
     v.segments = 0;
   }
   private reset(): void {
+    this.laneLead = LANE_LEAD_MIN_S;
     this.segments.length = 0;
     this.voices.clear();
     this.streams.clear();

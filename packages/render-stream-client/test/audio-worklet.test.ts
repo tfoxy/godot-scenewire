@@ -221,6 +221,112 @@ describe("audio worklet port", () => {
     f.engine.laneBlock(b, lane, 0);
     expect(f.render(0.065).left[0]).toBe(0);
   });
+  it("keeps on-time lane starts at the fixed lead without raising it", () => {
+    const f = fixture(),
+      lane = { id: 9, group: "custom", state: "on" } as const;
+    for (let i = 0; i < 32; i++) {
+      f.setTime(i * 0.01);
+      f.engine.laneBlock(block(i, i === 0 ? 1 : 0), lane, i * 0.01);
+    }
+    const segments = (
+      f.core as unknown as { segments: { startFrame: number }[] }
+    ).segments;
+    expect(segments.map((s) => s.startFrame)).toEqual(
+      Array.from({ length: 32 }, (_, i) => (i * 0.01 + 0.06) * 48000),
+    );
+    expect(f.rows.map((r) => r.contextTime)).toEqual([0.06, 0.22]);
+    expect(f.rows.every((r) => r.type === "lane-start")).toBe(true);
+  });
+  it("salvages a lane block 90 ms late at 110 ms lead with a fade", () => {
+    const f = fixture(),
+      lane = { id: 9, group: "custom", state: "on" } as const;
+    f.engine.laneBlock(block(), lane, 0);
+    f.render(0.06, 480);
+    f.setTime(0.1);
+    const b = block(1, 0);
+    new Int16Array(b.payload.buffer).fill(16384);
+    f.engine.laneBlock(b, lane, 0.01);
+    expect(f.rows.at(-2)).toMatchObject({
+      type: "lane-lead",
+      lead_ms: expect.closeTo(110, 9),
+    });
+    expect(f.rows.at(-1)).toMatchObject({
+      type: "lane-start",
+      contextTime: expect.closeTo(0.12, 9),
+    });
+    const out = f.render(0.12);
+    expect(out.left[0]).toBe(0);
+    expect(out.left[127]).toBeGreaterThan(0);
+    expect(out.left[127]).toBeLessThan(0.5);
+    // The session keeps the raised lead when subsequent blocks arrive on time.
+    f.engine.laneBlock(block(16, 0), lane, 0.2);
+    expect(f.rows.at(-1)?.contextTime).toBeCloseTo(0.31);
+    expect(f.rows.filter((r) => r.type === "lane-lead")).toHaveLength(1);
+  });
+  it("drops needs of 130 and 220 ms without changing the lead", () => {
+    const f = fixture(),
+      lane = { id: 9, group: "custom", state: "on" } as const;
+    for (const [index, time] of [0.11, 0.2].entries()) {
+      f.setTime(time);
+      f.engine.laneBlock(block(index, 0), lane, 0);
+    }
+    expect(f.rows.map((r) => r.type)).toEqual(["lane-drop", "lane-drop"]);
+    f.engine.laneBlock(block(16, 0), lane, 0.2);
+    expect(f.rows.at(-1)?.contextTime).toBe(0.26);
+  });
+  it("shares lead across lanes and resets on a new epoch only when all lanes are empty", () => {
+    const f = fixture(),
+      lane = { id: 9, group: "custom", state: "on" } as const,
+      other = { ...lane, id: 10 };
+    f.setTime(0.09);
+    f.engine.laneBlock(block(), lane, 0);
+    f.engine.laneBlock(block(), other, 0.09);
+    expect(f.rows.at(-1)?.contextTime).toBeCloseTo(0.2);
+    f.engine.stopLane(9);
+    const newer = block();
+    newer.header.stream = 6;
+    f.engine.laneBlock(newer, lane, 0.09);
+    expect(f.rows.at(-1)?.contextTime).toBeCloseTo(0.2);
+    f.render(0.11, 4800);
+    const newest = block();
+    newest.header.stream = 7;
+    f.engine.laneBlock(newest, lane, 0.21);
+    expect(f.rows.at(-1)?.contextTime).toBeCloseTo(0.27);
+  });
+  it("resets the worklet lane lead to 60 ms on session reset", () => {
+    const f = fixture(),
+      lane = { id: 9, group: "custom", state: "on" } as const;
+    f.setTime(0.09);
+    f.engine.laneBlock(block(), lane, 0);
+    expect(f.rows[0]).toMatchObject({ type: "lane-lead", lead_ms: 110 });
+    f.engine.reset();
+    f.engine.laneBlock(block(), lane, 0.09);
+    expect(f.rows.at(-1)?.contextTime).toBeCloseTo(0.15);
+  });
+  it("samples every sixteenth lane start plus fades and raises, but keeps all drops", () => {
+    const f = fixture(),
+      lane = { id: 9, group: "custom", state: "on" } as const;
+    for (let i = 0; i < 32; i++)
+      f.engine.laneBlock(block(i, i === 5 ? 8 : 0), lane, i * 0.01);
+    expect(f.rows.map((r) => [r.type, r.block])).toEqual([
+      ["lane-start", 0],
+      ["lane-start", 5],
+      ["lane-start", 16],
+    ]);
+    f.setTime(0.41);
+    f.engine.laneBlock(block(32, 0), lane, 0.32);
+    expect(f.rows.at(-2)?.type).toBe("lane-lead");
+    expect(f.rows.at(-1)).toMatchObject({ type: "lane-start", block: 32 });
+    f.setTime(0.43);
+    f.engine.laneBlock(block(33, 0), lane, 0.33);
+    expect(f.rows.at(-1)).toMatchObject({ type: "lane-start", block: 33 });
+    f.engine.laneBlock(block(34, 0), lane, 0);
+    f.engine.laneBlock(block(35, 0), lane, 0);
+    expect(f.rows.slice(-2).map((r) => [r.type, r.block])).toEqual([
+      ["lane-drop", 34],
+      ["lane-drop", 35],
+    ]);
+  });
   it("fences stale messages and keeps the resident take across reconnect", () => {
     const f = fixture();
     f.engine.loadTake(take);
@@ -481,20 +587,19 @@ describe("audio path lifecycle", () => {
     try {
       const worker = Worker.instances[0];
       const request = () =>
-        worker.receive(
-          path === "worklet"
-            ? { kind: "anchor-request" }
-            : {
-                kind: "batch",
-                postedMs: performance.timeOrigin + performance.now(),
-                items: [{ kind: "anchor-request" }],
-              },
-        );
+        worker.receive({
+          kind: "batch",
+          postedMs: performance.timeOrigin + performance.now(),
+          items: [{ kind: "anchor-request" }],
+        });
       const lastAnchor = () =>
         worker.postMessage.mock.calls
           .filter(([m]) => m.kind === "anchor")
           .at(-1)?.[0].data;
       for (let i = 0; i < 3; i++) request();
+      expect(worker.postMessage).toHaveBeenLastCalledWith({
+        kind: "batch-ack",
+      });
       const anchorBefore = lastAnchor();
       ctx.currentTime += 0.3333;
       request();
@@ -646,7 +751,10 @@ describe("audio path lifecycle", () => {
       await track.finished;
     }
   });
-  it("keeps the secure worklet init message and transfer unchanged", async () => {
+  it.each([
+    false,
+    true,
+  ])("keeps the secure worklet init message and transfer unchanged (diag: %s)", async (diag) => {
     secure();
     const Worker = fakeWorker(),
       ctx = context(),
@@ -675,6 +783,7 @@ describe("audio path lifecycle", () => {
         };
       },
     );
+    const now = vi.spyOn(performance, "now").mockReturnValue(123);
     const store = new TakeStore();
     store.put(take);
     const track = openPublicTrack({
@@ -682,11 +791,11 @@ describe("audio path lifecycle", () => {
       credential: "token",
       context: ctx,
       store,
-      onStage,
+      onStage: diag ? onStage : undefined,
     });
     for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(Worker.instances).toHaveLength(1);
-    expect(Worker.instances[0].postMessage.mock.calls[0]).toEqual([
+    const expected = [
       {
         kind: "init",
         options: {
@@ -704,20 +813,26 @@ describe("audio path lifecycle", () => {
         port: port1,
         anchor: {
           currentTime: 0,
-          now: expect.any(Number),
+          now: performance.timeOrigin + 123,
           running: true,
           stamp: {},
         },
         takes: [take],
-        diag: true,
+        diag,
       },
       [port1],
-    ]);
-    expect(onStage).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "audio-path", path: "worklet" }),
+    ];
+    expect(Worker.instances[0].postMessage.mock.calls[0]).toEqual(expected);
+    expect(JSON.stringify(Worker.instances[0].postMessage.mock.calls[0])).toBe(
+      JSON.stringify(expected),
     );
+    if (diag)
+      expect(onStage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "audio-path", path: "worklet" }),
+      );
     track.close();
     await track.finished;
+    now.mockRestore();
   });
   it("allows explicit Worker selection even on a secure page", async () => {
     secure();

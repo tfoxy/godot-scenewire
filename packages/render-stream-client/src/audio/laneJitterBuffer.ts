@@ -1,4 +1,8 @@
 // Adapted from sts2-couch-coop laneJitterBuffer.ts; copyright 2026 Tomás Fox, MIT.
+export const LANE_LEAD_MIN_S = 0.06;
+export const LANE_LEAD_MARGIN_S = 0.02;
+export const WORKLET_LANE_LEAD_MAX_S = 0.12;
+
 export class LaneJitterBuffer {
   private epoch = -1;
   private next = 0;
@@ -13,7 +17,7 @@ export class LaneJitterBuffer {
     dueContextTime: number,
     now: number,
     gap: boolean,
-    target = 0.06,
+    target = LANE_LEAD_MIN_S,
     count = 1,
   ): { at: number; fade: boolean; newEpoch: boolean } | null {
     if (epoch < this.epoch || (epoch === this.epoch && index < this.next))

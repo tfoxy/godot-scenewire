@@ -1,7 +1,11 @@
 // Adapted from sts2-couch-coop mainSink.ts; copyright 2026 Tomás Fox, MIT.
 // Arrival-time one-shots, streaming takes and clocked lanes share the same node lifecycle.
 import { createKeepAlive, type KeepAliveHandle } from "./keepAlive";
-import { LaneJitterBuffer } from "./laneJitterBuffer";
+import {
+  LANE_LEAD_MARGIN_S,
+  LANE_LEAD_MIN_S,
+  LaneJitterBuffer,
+} from "./laneJitterBuffer";
 import { blockPcm, type Take } from "./takeStore";
 import type { AudioCue, Block, LinkLane } from "./wire";
 
@@ -19,9 +23,8 @@ export type AudioContextLike = Pick<
   | "createChannelSplitter"
   | "createChannelMerger"
 >;
-export const LANE_LEAD_MIN_S = 0.06;
+export { LANE_LEAD_MARGIN_S, LANE_LEAD_MIN_S } from "./laneJitterBuffer";
 export const LANE_LEAD_MAX_S = 0.25;
-export const LANE_LEAD_MARGIN_S = 0.02;
 
 export interface AudioStage {
   type: string;

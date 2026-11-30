@@ -62,14 +62,18 @@ scope.onmessage = (e: MessageEvent) => {
   const currentTime = () =>
     anchor.currentTime + (anchor.running ? (now() - anchor.now) / 1000 : 0);
   batcher =
-    m.sink === "main"
+    m.sink === "main" || m.diag
       ? new SinkBatcher(
           (batch, transfer) => scope.postMessage(batch, transfer),
           currentTime,
+          now,
+          m.sink === "main",
         )
       : undefined;
   engine = new WorkletAudioEngine(
-    batcher ? { postMessage: (message) => batcher!.push(message) } : m.port,
+    m.sink === "main"
+      ? { postMessage: (message) => batcher!.push(message) }
+      : m.port,
   );
   const store = new TakeStore();
   for (const take of m.takes as Take[]) store.put(take);

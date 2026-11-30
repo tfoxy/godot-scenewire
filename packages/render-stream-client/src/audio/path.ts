@@ -402,7 +402,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
       }
     };
     worker.onmessage = (e) => {
-      if (!useMainSink) {
+      if (!useMainSink && !options.onStage) {
         void handleMessage(e.data);
         return;
       }
@@ -415,11 +415,12 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
         for (const item of e.data.items) {
           if (closed || settled || fallingBack) break;
           if ("command" in item) {
+            if (!receiver) throw new Error("audio-protocol");
             if (item.command.kind === "lane-block") {
               lane_spans++;
               lane_blocks += item.command.count ?? 1;
             }
-            receiver!.handle(item);
+            receiver.handle(item);
           } else void handleMessage(item);
         }
         stage({
