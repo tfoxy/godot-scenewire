@@ -309,6 +309,10 @@ describe("audio session", () => {
         fetch_ms: expect.any(Number),
         decode_ms: expect.any(Number),
         bytes: 44,
+        codec: "wav",
+        store: true,
+        cached: false,
+        trigger: "register",
         handledMs: s.clock.t,
       },
     ]);

@@ -652,6 +652,7 @@ export function openAudioTrack(
       (count) => engine.setSampleActive(count),
       () => failAudio(),
       stage ? (row) => stage({ ...row, handledMs: now() }) : undefined,
+      store.sampleCache,
     );
   return {
     get state() {

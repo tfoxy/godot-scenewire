@@ -1,5 +1,6 @@
 // Adapted from sts2-couch-coop takeStore.ts; copyright 2026 Tomás Fox, MIT.
 // The product-independent store has no HTTP route, index or settings dependency.
+import { SampleCache } from "./sampleCache";
 import type { Block } from "./wire";
 export interface Take {
   bankset: string;
@@ -35,6 +36,7 @@ export function blockPcm(block: Block): Float32Array[] {
   return pcm;
 }
 export class TakeStore {
+  readonly sampleCache = new SampleCache();
   private banks = new Map<string, Map<string, Take>>();
   private streams = new Map<number, Assembly>();
   peek(bankset: string, keyId: string): Take | undefined {

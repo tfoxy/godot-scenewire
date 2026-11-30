@@ -61,6 +61,7 @@ never FMOD banks, engine code, or client-side event/parameter replay.
   lifetime only while referenced if looping, longer than STORE_MAX_MS, or
   started on a NO_STORE_BUSES bus. The bus rule precedes its start message.
   Otherwise HTTP policy is `private, max-age=31536000, immutable`.
+  A client may fetch and decode a `store: true` sample on registration and retain its decoded buffer by hash across reconnects; `store: false` samples load only for a voice.
 - The seat owns voice end via a playback clock integrating pitch and pauses:
   end = start time + remaining frames / (rate × pitch). It answers activity and
   position from that clock and emits exactly one stop, at the first frame

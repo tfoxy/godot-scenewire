@@ -1,8 +1,11 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AudioContextLike, AudioStage } from "../src/audio/mainEngine";
 import { SampleBuses } from "../src/audio/sampleBuses";
+import { SAMPLE_CACHE_MAX_BYTES, SampleCache } from "../src/audio/sampleCache";
 import { GodotSampleEngine } from "../src/audio/sampleEngine";
+import { SampleNetwork } from "../src/audio/sampleNetwork";
+import { TakeStore } from "../src/audio/takeStore";
 import {
   type AudioBusState,
   type AudioSample,
@@ -55,6 +58,7 @@ class Source extends Node {
 }
 class Context {
   currentTime = 10;
+  sampleRate = 8;
   destination = new Node();
   sources: Source[] = [];
   createGain = () => new Node();
@@ -117,7 +121,7 @@ const state = (extra: Partial<AudioBusState> = {}): AudioBusState => ({
 async function settled() {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 }
-function setup(codecs = ["wav"], diag = true) {
+function setup(codecs = ["wav"], diag = true, store = new TakeStore()) {
   const context = new Context();
   context.decoded.getChannelData(0).set([0, 1, 2, 3, 4, 5, 6, 7]);
   const fetch = vi.fn(async () => new ArrayBuffer(64)),
@@ -132,14 +136,466 @@ function setup(codecs = ["wav"], diag = true) {
     active,
     failure,
     diag ? (row) => stages.push(row) : undefined,
+    store.sampleCache,
   );
   const send = (m: Omit<SampleEvent, "t" | "s">, t = 1000000) =>
     engine.handle(
       decodeAudioText(JSON.stringify({ ...m, t, s: t })) as SampleEvent,
     );
-  return { context, engine, fetch, active, failure, stages, send };
+  return { context, engine, fetch, active, failure, stages, send, store };
 }
+function resourceObserver() {
+  let callback: PerformanceObserverCallback | undefined;
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  const Observer = vi.fn(
+    class {
+      observe = observe;
+      disconnect = disconnect;
+      constructor(cb: PerformanceObserverCallback) {
+        callback = cb;
+      }
+    },
+  );
+  vi.stubGlobal("PerformanceObserver", Observer);
+  return {
+    Observer,
+    observe,
+    disconnect,
+    emit: (...entries: Partial<PerformanceResourceTiming>[]) =>
+      callback?.(
+        { getEntries: () => entries } as PerformanceObserverEntryList,
+        {} as PerformanceObserver,
+      ),
+  };
+}
+describe("Godot sample network stages", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+  it("creates one resource observer lazily only with diagnostics enabled", async () => {
+    const observer = resourceObserver();
+    const off = setup(["wav"], false);
+    off.send(registration());
+    off.send(start());
+    await settled();
+    expect(off.fetch).toHaveBeenCalledTimes(1);
+    expect(observer.Observer).not.toHaveBeenCalled();
+    off.engine.dispose();
+
+    const on = setup();
+    expect(observer.Observer).not.toHaveBeenCalled();
+    on.send(registration());
+    on.send(
+      registration({
+        id: 2,
+        variants: [{ codec: "wav", hash: "cd".repeat(32), bytes: 64 }],
+      }),
+    );
+    await settled();
+    expect(observer.Observer).toHaveBeenCalledTimes(1);
+    expect(observer.observe).toHaveBeenCalledExactlyOnceWith({
+      type: "resource",
+    });
+    on.engine.dispose();
+  });
+  it("splits a matching synthetic resource entry into four network deltas", async () => {
+    const observer = resourceObserver();
+    const s = setup();
+    vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValue(200);
+    s.send(registration());
+    await settled();
+    observer.emit({ name: `https://host/resources/sha256/${"cd".repeat(32)}` });
+    expect(s.stages.filter((r) => r.type === "sample-net")).toEqual([]);
+    observer.emit({
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 110,
+      requestStart: 120,
+      responseStart: 140,
+      responseEnd: 170,
+      duration: 60,
+      transferSize: 512,
+    });
+    expect(s.stages.filter((r) => r.type === "sample-net")).toEqual([
+      {
+        type: "sample-net",
+        sample: 1,
+        queue_ms: 10,
+        ttfb_ms: 20,
+        body_ms: 30,
+        deliver_ms: 30,
+        transfer_bytes: 512,
+      },
+    ]);
+    s.engine.dispose();
+  });
+  it("matches a later entry only to a load still live when it started", () => {
+    const observer = resourceObserver();
+    vi.spyOn(performance, "now").mockReturnValue(250);
+    const stages: Omit<AudioStage, "handledMs">[] = [];
+    const network = new SampleNetwork((row) => stages.push(row));
+    network.begin(1, HASH, 100)!.resolved(150);
+    network.begin(2, HASH, 200)!.resolved(250);
+    observer.emit({
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 210,
+      requestStart: 215,
+      responseStart: 225,
+      responseEnd: 240,
+      transferSize: 512,
+    });
+    expect(stages).toEqual([
+      {
+        type: "sample-net",
+        sample: 2,
+        queue_ms: 5,
+        ttfb_ms: 10,
+        body_ms: 15,
+        deliver_ms: 10,
+        transfer_bytes: 512,
+      },
+    ]);
+    network.dispose();
+  });
+  it("bounds unmatched resolved loads and prunes on observer delivery without timers", () => {
+    const observer = resourceObserver();
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const stages: Omit<AudioStage, "handledMs">[] = [];
+    const network = new SampleNetwork((row) => stages.push(row));
+    for (let sample = 1; sample <= 1000; sample++) {
+      now = sample * 1000;
+      network.begin(sample, HASH, now)!.resolved(now + 10);
+    }
+    expect(Reflect.get(network, "pending").size).toBeLessThanOrEqual(100);
+    now += 120000;
+    observer.emit({
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 1000010,
+      requestStart: 1000011,
+      responseStart: 1000012,
+      responseEnd: 1000013,
+      transferSize: 64,
+    });
+    expect(Reflect.get(network, "pending").size).toBe(0);
+    expect(stages).toEqual([]);
+    network.dispose();
+  });
+  it("reports only duration and delivery time when request timing is hidden", async () => {
+    const observer = resourceObserver();
+    const s = setup();
+    vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValue(200);
+    s.send(registration());
+    await settled();
+    observer.emit({
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 110,
+      requestStart: 0,
+      responseStart: 0,
+      responseEnd: 170,
+      duration: 60,
+      transferSize: 0,
+    });
+    expect(s.stages.filter((r) => r.type === "sample-net")).toEqual([
+      { type: "sample-net", sample: 1, duration: 60, deliver_ms: 30 },
+    ]);
+    s.engine.dispose();
+  });
+  it("waits for JS resolution when the observer delivers the entry first", async () => {
+    const observer = resourceObserver();
+    const s = setup();
+    let resolve!: (bytes: ArrayBuffer) => void;
+    s.fetch.mockImplementationOnce(
+      () =>
+        new Promise<ArrayBuffer>((r) => {
+          resolve = r;
+        }),
+    );
+    vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValue(200);
+    s.send(registration());
+    await settled();
+    const entry = {
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 110,
+      requestStart: 120,
+      responseStart: 140,
+      responseEnd: 170,
+      transferSize: 512,
+    };
+    observer.emit({ ...entry, startTime: 90 }); // An older request is unrelated.
+    observer.emit(entry);
+    expect(s.stages.filter((r) => r.type === "sample-net")).toEqual([]);
+    resolve(new ArrayBuffer(64));
+    await settled();
+    expect(s.stages.filter((r) => r.type === "sample-net")).toEqual([
+      {
+        type: "sample-net",
+        sample: 1,
+        queue_ms: 10,
+        ttfb_ms: 20,
+        body_ms: 30,
+        deliver_ms: 30,
+        transfer_bytes: 512,
+      },
+    ]);
+    observer.emit(entry); // Repeated delivery must not duplicate the row.
+    expect(s.stages.filter((r) => r.type === "sample-net")).toHaveLength(1);
+    s.engine.dispose();
+  });
+  it.each([
+    "reset",
+    "dispose",
+  ] as const)("disconnects and ignores pending resource entries after %s", async (action) => {
+    const observer = resourceObserver();
+    const s = setup();
+    let resolve!: (bytes: ArrayBuffer) => void;
+    s.fetch.mockImplementationOnce(
+      () =>
+        new Promise<ArrayBuffer>((r) => {
+          resolve = r;
+        }),
+    );
+    vi.spyOn(performance, "now").mockReturnValueOnce(100).mockReturnValue(200);
+    s.send(registration());
+    await settled();
+    s.engine[action]();
+    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+    observer.emit({
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 110,
+      requestStart: 120,
+      responseStart: 140,
+      responseEnd: 170,
+      transferSize: 512,
+    });
+    resolve(new ArrayBuffer(64));
+    await settled();
+    expect(s.stages).toEqual([]);
+    if (action === "reset") {
+      s.send(registration());
+      await settled();
+      // A decoded cache hit has no new fetch to observe.
+      expect(observer.Observer).toHaveBeenCalledTimes(1);
+      s.send(
+        registration({
+          id: 2,
+          variants: [{ codec: "wav", hash: "cd".repeat(32), bytes: 64 }],
+        }),
+      );
+      await settled();
+      expect(observer.Observer).toHaveBeenCalledTimes(2);
+    }
+    s.engine.dispose();
+  });
+  it("removes rejected fetches before matching a retry of the same hash", async () => {
+    const observer = resourceObserver();
+    const s = setup();
+    s.fetch.mockRejectedValueOnce(new Error("fetch failed"));
+    vi.spyOn(performance, "now")
+      .mockReturnValueOnce(100)
+      .mockReturnValueOnce(200)
+      .mockReturnValue(300);
+    s.send(registration());
+    await settled();
+    s.send(start());
+    await settled();
+    observer.emit({
+      name: `https://host/resources/sha256/${HASH}`,
+      startTime: 210,
+      requestStart: 220,
+      responseStart: 240,
+      responseEnd: 270,
+      transferSize: 512,
+    });
+    expect(s.stages.filter((r) => r.type === "sample-net")).toHaveLength(1);
+    expect(s.fetch).toHaveBeenCalledTimes(2);
+    s.engine.dispose();
+  });
+  it("keeps playback working when resource observation is unsupported", async () => {
+    const observer = resourceObserver();
+    observer.observe.mockImplementationOnce(() => {
+      throw new Error("unsupported");
+    });
+    const s = setup();
+    s.send(registration());
+    s.send(start());
+    await settled();
+    expect(s.context.sources).toHaveLength(1);
+    expect(s.failure).not.toHaveBeenCalled();
+    expect(observer.disconnect).toHaveBeenCalledTimes(1);
+    s.engine.dispose();
+  });
+});
 describe("Godot sample playback", () => {
+  it("prefetches a stored registration without a start exactly once", async () => {
+    const s = setup();
+    s.send(registration());
+    await settled();
+    expect(s.fetch).toHaveBeenCalledTimes(1);
+    expect(s.context.decodeAudioData).toHaveBeenCalledTimes(1);
+    expect(s.context.sources).toHaveLength(0);
+    s.engine.dispose();
+  });
+  it("keeps a decoded hash across reset so the next start is warm", async () => {
+    const s = setup();
+    s.send(registration());
+    s.send(start());
+    await settled();
+    s.engine.reset();
+    s.send(registration());
+    await settled();
+    s.send(start({ voice: 2 }));
+    await settled();
+    expect(s.fetch).toHaveBeenCalledTimes(1);
+    expect(s.context.decodeAudioData).toHaveBeenCalledTimes(1);
+    expect(s.stages.filter((r) => r.type === "sample-start")).toMatchObject([
+      { voice: 1, cold: true },
+      { voice: 2, cold: false },
+    ]);
+    s.engine.dispose();
+  });
+  it("reports a cache hit on a re-registered decoded hash", async () => {
+    const s = setup();
+    s.send(registration());
+    s.send(start());
+    await settled();
+    s.engine.reset();
+    s.send(registration());
+    s.send(start({ voice: 2 }));
+    await settled();
+    expect(s.stages.filter((r) => r.type === "sample-load")).toMatchObject([
+      { cached: false, codec: "wav", store: true, trigger: "register" },
+      { cached: true, codec: "wav", store: true, trigger: "register" },
+    ]);
+    s.engine.dispose();
+  });
+  it("loads no-store data only for a voice and never reuses it across reset", async () => {
+    const s = setup();
+    s.send(registration({ store: false }));
+    await settled();
+    expect(s.fetch).not.toHaveBeenCalled();
+    s.send(start());
+    await settled();
+    s.engine.reset();
+    s.send(registration({ store: false }));
+    await settled();
+    expect(s.fetch).toHaveBeenCalledTimes(1);
+    s.send(start({ voice: 2 }));
+    await settled();
+    expect(s.fetch).toHaveBeenCalledTimes(2);
+    expect(s.stages.filter((r) => r.type === "sample-load")).toMatchObject([
+      { cached: false, store: false, trigger: "start" },
+      { cached: false, store: false, trigger: "start" },
+    ]);
+    expect(
+      Object.values(s.store.sampleCache).some((v) => v instanceof Map),
+    ).toBe(false);
+    s.engine.dispose();
+  });
+  it("does not fetch or allocate a cache Map without Godot sample events", async () => {
+    const s = setup();
+    s.engine.snapshot({
+      type: "audio-state",
+      t: 0,
+      s: 0,
+      godot: null,
+      fmod: null,
+    });
+    await settled();
+    s.engine.reset();
+    expect(s.fetch).not.toHaveBeenCalled();
+    expect(s.context.decodeAudioData).not.toHaveBeenCalled();
+    expect(
+      Object.values(s.store.sampleCache).some((v) => v instanceof Map),
+    ).toBe(false);
+    s.engine.dispose();
+  });
+  it("shares raw decoded buffers through TakeStore across engine rebuilds", async () => {
+    const first = setup();
+    first.send(registration({ loop: { mode: "backward", begin: 0, end: 8 } }));
+    first.send(start());
+    await settled();
+    first.engine.dispose();
+    const next = setup(["wav"], true, first.store);
+    next.send(registration({ loop: { mode: "forward", begin: 0, end: 8 } }));
+    // Even an immediate start on a fulfilled raw cache hit has no decode wait.
+    next.send(start());
+    await settled();
+    expect(first.fetch).toHaveBeenCalledTimes(1);
+    expect(first.context.decodeAudioData).toHaveBeenCalledTimes(1);
+    expect(next.fetch).not.toHaveBeenCalled();
+    expect(next.context.decodeAudioData).not.toHaveBeenCalled();
+    expect([...next.context.sources[0].buffer!.getChannelData(0)]).toEqual([
+      0, 1, 2, 3, 4, 5, 6, 7,
+    ]);
+    expect(next.stages).toMatchObject([
+      {
+        type: "sample-load",
+        cached: true,
+        fetch_ms: 0,
+        decode_ms: 0,
+        bytes: 0,
+      },
+      { type: "sample-start", cold: false },
+    ]);
+    next.engine.dispose();
+  });
+  it("separates decoded hashes at different context sample rates", async () => {
+    const first = setup();
+    first.send(registration());
+    await settled();
+    first.engine.dispose();
+    const next = setup(["wav"], true, first.store);
+    next.context.sampleRate = 16;
+    next.send(registration());
+    await settled();
+    expect(next.fetch).toHaveBeenCalledTimes(1);
+    expect(next.context.decodeAudioData).toHaveBeenCalledTimes(1);
+    next.engine.dispose();
+  });
+  it("prefetches a supported variant when it arrives without a voice", async () => {
+    const s = setup();
+    s.send(
+      registration({ variants: [{ codec: "mp3", hash: HASH, bytes: 64 }] }),
+    );
+    await settled();
+    expect(s.fetch).not.toHaveBeenCalled();
+    s.send({
+      type: "sample-variant",
+      id: 1,
+      codec: "wav",
+      hash: HASH,
+      bytes: 64,
+    });
+    await settled();
+    expect(s.fetch).toHaveBeenCalledTimes(1);
+    expect(s.stages).toMatchObject([
+      { type: "sample-load", trigger: "register" },
+    ]);
+    s.engine.dispose();
+  });
+  it.each([
+    "fetch",
+    "decode",
+  ] as const)("retries a rejected %s on the next start", async (at) => {
+    const s = setup();
+    if (at === "fetch") s.fetch.mockRejectedValueOnce(new Error("failed"));
+    else s.context.decodeAudioData.mockRejectedValueOnce(new Error("failed"));
+    s.send(registration());
+    await settled();
+    expect(s.failure).toHaveBeenCalledTimes(1);
+    s.send(start());
+    await settled();
+    expect(s.fetch).toHaveBeenCalledTimes(2);
+    expect(s.context.sources).toHaveLength(1);
+    expect(s.stages[0]).toMatchObject({
+      type: "sample-load",
+      cached: false,
+      trigger: "start",
+    });
+    s.engine.dispose();
+  });
   it("excludes loop preparation from decode timing", async () => {
     let nowMs = 100;
     const now = vi.spyOn(performance, "now").mockImplementation(() => nowMs);
@@ -168,6 +624,10 @@ describe("Godot sample playback", () => {
         fetch_ms: 10,
         decode_ms: 20,
         bytes: 64,
+        codec: "wav",
+        store: true,
+        cached: false,
+        trigger: "register",
       });
     } finally {
       s.engine.dispose();
@@ -209,6 +669,10 @@ describe("Godot sample playback", () => {
           fetch_ms: 37,
           decode_ms: 29,
           bytes: 32,
+          codec: "wav",
+          store: true,
+          cached: false,
+          trigger: "register",
         },
         ...[1, 2, 3].map((voice) => ({
           type: "sample-start",
@@ -286,11 +750,11 @@ describe("Godot sample playback", () => {
       now.mockRestore();
     }
   });
-  it("fetches only on first start and plays a late one-shot immediately from zero", async () => {
+  it("prefetches once and plays a late one-shot immediately from zero", async () => {
     const s = setup();
     s.send(registration());
     await settled();
-    expect(s.fetch).not.toHaveBeenCalled();
+    expect(s.fetch).toHaveBeenCalledTimes(1);
     s.send(start({ offset_s: 0.5 }));
     await settled();
     expect(s.fetch).toHaveBeenCalledExactlyOnceWith(HASH, {
@@ -452,6 +916,81 @@ describe("Godot sample playback", () => {
     ]);
     s.engine.dispose();
   });
+  it.each([
+    "settled",
+    "pending",
+  ] as const)("does not retain a %s prefetch after a no-store downgrade", async (phase) => {
+    const s = setup();
+    let resolve!: (bytes: ArrayBuffer) => void;
+    if (phase === "pending")
+      s.fetch.mockImplementationOnce(
+        () =>
+          new Promise<ArrayBuffer>((r) => {
+            resolve = r;
+          }),
+      );
+    s.send(registration());
+    await settled();
+    s.send(registration({ store: false }));
+    s.engine.dispose();
+    if (phase === "pending") {
+      resolve(new ArrayBuffer(64));
+      await settled();
+    }
+    expect(Reflect.get(s.store.sampleCache, "entries").has(`${HASH}@8`)).toBe(
+      false,
+    );
+    expect(Reflect.get(s.store.sampleCache, "bytes")).toBe(0);
+    const rebuilt = setup(["wav"], true, s.store);
+    rebuilt.send(registration());
+    await settled();
+    expect(rebuilt.fetch).toHaveBeenCalledTimes(1);
+    expect(rebuilt.stages).toContainEqual(
+      expect.objectContaining({
+        type: "sample-load",
+        cached: false,
+      }),
+    );
+    rebuilt.engine.dispose();
+  });
+  it.each([
+    "settled",
+    "pending",
+  ] as const)("pins a downgraded %s entry only until the last stored registration releases", async (phase) => {
+    const s = setup();
+    let resolve!: (bytes: ArrayBuffer) => void;
+    if (phase === "pending")
+      s.fetch.mockImplementationOnce(
+        () =>
+          new Promise<ArrayBuffer>((r) => {
+            resolve = r;
+          }),
+      );
+    s.send(registration());
+    await settled();
+    const other = setup(["wav"], true, s.store);
+    other.send(registration());
+    await settled();
+    s.send(registration({ store: false }));
+    s.engine.dispose();
+    if (phase === "pending") {
+      resolve(new ArrayBuffer(64));
+      await settled();
+    }
+    expect(other.fetch).not.toHaveBeenCalled();
+    other.send(start());
+    await settled();
+    expect(other.context.sources).toHaveLength(1);
+    expect(
+      Reflect.get(s.store.sampleCache, "entries").get(`${HASH}@8`).refs,
+    ).toBe(1);
+    other.engine.reset();
+    expect(Reflect.get(s.store.sampleCache, "entries").has(`${HASH}@8`)).toBe(
+      false,
+    );
+    expect(Reflect.get(s.store.sampleCache, "bytes")).toBe(0);
+    other.engine.dispose();
+  });
   it("reuses stored samples and retains an unregistered sample only for its existing voice", async () => {
     const s = setup();
     s.send(registration());
@@ -549,7 +1088,11 @@ describe("Godot sample playback", () => {
     if (action === "reset") s.send(registration());
     decoded(s.context.decoded as unknown as AudioBuffer);
     await settled();
-    expect(s.stages).toEqual([]);
+    if (action === "reset")
+      expect(s.stages).toMatchObject([
+        { type: "sample-load", cached: true, trigger: "register" },
+      ]);
+    else expect(s.stages).toEqual([]);
     expect(s.context.sources).toHaveLength(0);
     expect(s.failure).not.toHaveBeenCalled();
     s.engine.dispose();
@@ -803,5 +1346,69 @@ describe("Godot audio wire validation", () => {
     expect(() => decodeAudioText(JSON.stringify({ ...m, t: 1, s: 1 }))).toThrow(
       "audio-protocol",
     );
+  });
+});
+
+describe("decoded sample cache", () => {
+  const buffer = (bytes: number) =>
+    ({ length: bytes / 4, numberOfChannels: 1 }) as AudioBuffer;
+  it("evicts the least recently used orphan while keeping live entries pinned", async () => {
+    const cache = new SampleCache();
+    const load = vi.fn(async () => buffer(SAMPLE_CACHE_MAX_BYTES / 2));
+    const a = cache.acquire("a", 48000, load).entry;
+    const b = cache.acquire("b", 48000, load).entry;
+    await Promise.all([a.buffer, b.buffer]);
+    cache.release(a);
+    cache.release(b);
+    const hitA = cache.acquire("a", 48000, load);
+    expect(hitA.cached).toBe(true);
+    cache.release(hitA.entry);
+    const c = cache.acquire("c", 48000, load).entry;
+    await c.buffer;
+    expect(cache.acquire("a", 48000, load).cached).toBe(true);
+    const newB = cache.acquire("b", 48000, load);
+    expect(newB.cached).toBe(false);
+    await newB.entry.buffer;
+    // All three are now live and exceed the cap; none may be evicted.
+    expect(cache.acquire("c", 48000, load).cached).toBe(true);
+    expect(cache.acquire("a", 48000, load).cached).toBe(true);
+    expect(cache.acquire("b", 48000, load).cached).toBe(true);
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+  it("counts every live registration and evicts after the last release", async () => {
+    const cache = new SampleCache();
+    const load = vi.fn(async () => buffer(SAMPLE_CACHE_MAX_BYTES + 4));
+    const first = cache.acquire("large", 48000, load).entry;
+    const second = cache.acquire("large", 48000, load);
+    expect(second.cached).toBe(true);
+    await first.buffer;
+    cache.release(first);
+    const third = cache.acquire("large", 48000, load);
+    expect(third.cached).toBe(true);
+    cache.release(second.entry);
+    cache.release(third.entry);
+    const retry = cache.acquire("large", 48000, load);
+    expect(retry.cached).toBe(false);
+    await retry.entry.buffer;
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+  it("evicts a decoded orphan after its registration drops while loading", async () => {
+    const cache = new SampleCache();
+    let resolve!: (data: AudioBuffer) => void;
+    const entry = cache.acquire(
+      "pending",
+      48000,
+      () =>
+        new Promise((r) => {
+          resolve = r;
+        }),
+    ).entry;
+    cache.release(entry);
+    await settled();
+    resolve(buffer(SAMPLE_CACHE_MAX_BYTES + 4));
+    await entry.buffer;
+    const retry = cache.acquire("pending", 48000, async () => buffer(4));
+    expect(retry.cached).toBe(false);
+    await retry.entry.buffer;
   });
 });

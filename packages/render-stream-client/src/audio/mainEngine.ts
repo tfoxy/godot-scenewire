@@ -12,6 +12,7 @@ import type { AudioCue, Block, LinkLane } from "./wire";
 export type AudioContextLike = Pick<
   AudioContext,
   | "currentTime"
+  | "sampleRate"
   | "destination"
   | "createGain"
   | "createBuffer"
@@ -35,7 +36,17 @@ export interface AudioStage {
   sample?: number;
   fetch_ms?: number;
   decode_ms?: number;
+  queue_ms?: number;
+  ttfb_ms?: number;
+  body_ms?: number;
+  deliver_ms?: number;
+  transfer_bytes?: number;
+  duration?: number;
   bytes?: number;
+  codec?: string;
+  store?: boolean;
+  cached?: boolean;
+  trigger?: "register" | "start";
   /** True when a sample voice waited for an unsettled fetch/decode load. */
   cold?: boolean;
   s?: number;

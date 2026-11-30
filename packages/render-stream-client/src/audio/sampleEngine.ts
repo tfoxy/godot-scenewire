@@ -32,7 +32,9 @@
 // Emscripten glue and the position worklet are replaced by the track's capture-clock timeline.
 import type { AudioContextLike, AudioStage } from "./mainEngine";
 import { SampleBuses, type SampleRoute } from "./sampleBuses";
+import { type CachedSample, SampleCache } from "./sampleCache";
 import { sampleLoopFrames } from "./sampleLoop";
+import { SampleNetwork, type SampleNetworkLoad } from "./sampleNetwork";
 import type {
   AudioSample,
   AudioSnapshot,
@@ -48,6 +50,7 @@ export type FetchAudioAsset = (
 interface Sample {
   info: AudioSample;
   refs: number;
+  cached?: CachedSample;
   load?: Promise<Decoded> & { settled?: boolean };
 }
 interface Decoded {
@@ -88,6 +91,7 @@ export class GodotSampleEngine {
   private buses: SampleBuses;
   private active = 0;
   private generation = 0;
+  private network?: SampleNetwork;
   constructor(
     private context: AudioContextLike,
     private codecs: readonly string[],
@@ -96,6 +100,7 @@ export class GodotSampleEngine {
     private activity: (count: number) => void,
     private failure: () => void,
     private stage?: (row: Omit<AudioStage, "handledMs">) => void,
+    private cache = new SampleCache(),
   ) {
     this.buses = new SampleBuses(context);
   }
@@ -110,8 +115,13 @@ export class GodotSampleEngine {
         const prior = this.samples.get(m.id);
         if (prior) {
           prior.info = m;
-          if (!m.store) prior.load = undefined;
+          if (!m.store) {
+            this.releaseCached(prior, false);
+            prior.load = undefined;
+          }
         } else this.samples.set(m.id, { info: m, refs: 0 });
+        const sample = this.samples.get(m.id)!;
+        if (sample.info.store) this.ensureLoad(sample, "register");
         for (const v of this.voices.values())
           if (v.start.sample === m.id) this.load(v);
         break;
@@ -126,11 +136,13 @@ export class GodotSampleEngine {
             { codec: m.codec, hash: m.hash, bytes: m.bytes },
           ],
         };
+        if (sample.info.store) this.ensureLoad(sample, "register");
         for (const v of this.voices.values())
           if (v.start.sample === m.id) this.load(v);
         break;
       }
       case "sample-drop":
+        this.releaseCached(this.samples.get(m.id));
         this.samples.delete(m.id);
         break;
       case "start":
@@ -199,95 +211,155 @@ export class GodotSampleEngine {
     if (v.loading || v.anchor !== null) return;
     const sample = this.samples.get(v.start.sample);
     if (!sample) return; // A snapshot precedes the registrations it references.
-    const variant = [...this.codecs, "wav"]
-      .map((codec) => sample.info.variants.find((v) => v.codec === codec))
-      .find(Boolean);
-    if (!variant) return; // A lazily built WAV can arrive in sample-variant.
-    if (!this.fetchAsset) throw new Error("audio-protocol");
+    const load = this.ensureLoad(sample, "start");
+    if (!load) return;
     const generation = this.generation;
     v.loading = true;
     v.sample = sample;
     sample.refs++;
-    if (!sample.load) {
-      const info = sample.info;
-      if (!this.stage) {
-        sample.load = Promise.resolve()
+    // Every voice sharing an unsettled load is cold; a retained decoded sample is warm.
+    const cold = this.stage && !load.settled;
+    void load
+      .then(
+        (data) => {
+          if (generation !== this.generation || !this.voices.has(v.start.voice))
+            return;
+          v.data = data;
+          v.anchor = v.lastAt = this.context.currentTime;
+          const lateness = Math.max(
+            0,
+            this.context.currentTime - this.contextTime(v.t),
+          );
+          const looping = sample.info.loop.mode !== "disabled";
+          const position = v.initial ?? (looping ? v.start.offset_s : 0);
+          v.position = data.offset(
+            position + (looping && !v.paused ? lateness * v.pitch : 0),
+          );
+          if (!v.paused) this.source(v, v.anchor);
+          this.stage?.({
+            type: "sample-start",
+            voice: v.start.voice,
+            contextTime: v.anchor,
+            t: v.t,
+            cold,
+          });
+          for (const command of v.commands) this.command(v, command);
+          v.commands = [];
+        },
+        () => {},
+      )
+      .catch(() => {
+        if (generation === this.generation) this.failure();
+      });
+  }
+  private ensureLoad(
+    sample: Sample,
+    trigger: "register" | "start",
+  ): Sample["load"] {
+    if (sample.load) return sample.load;
+    const variant = [...this.codecs, "wav"]
+      .map((codec) => sample.info.variants.find((v) => v.codec === codec))
+      .find(Boolean);
+    if (!variant) return; // A lazily built WAV can arrive in sample-variant.
+    if (!this.fetchAsset) {
+      if (trigger === "register") return;
+      throw new Error("audio-protocol");
+    }
+    const info = sample.info;
+    const generation = this.generation;
+    let fetchMs = 0,
+      decodeMs = 0,
+      byteLength = 0;
+    const decode = () => {
+      if (!this.stage)
+        return Promise.resolve()
           .then(() =>
             this.fetchAsset!(variant.hash, {
               store: info.store,
               cache: info.store ? "default" : "no-store",
             }),
           )
-          .then((bytes) => this.context.decodeAudioData(bytes))
-          .then((buffer) => this.prepare(buffer, info, variant.codec));
-      } else {
-        let fetchAt = 0,
-          decodeAt = 0,
-          fetchMs = 0,
-          byteLength = 0;
-        const load: NonNullable<Sample["load"]> = Promise.resolve()
-          .then(() => {
-            fetchAt = performance.now();
-            return this.fetchAsset!(variant.hash, {
-              store: info.store,
-              cache: info.store ? "default" : "no-store",
-            });
-          })
-          .then((bytes) => {
+          .then((bytes) => this.context.decodeAudioData(bytes));
+      let fetchAt = 0,
+        decodeAt = 0;
+      let networkLoad: SampleNetworkLoad | undefined;
+      return Promise.resolve()
+        .then(() => {
+          fetchAt = performance.now();
+          if (generation === this.generation) {
+            this.network ??= new SampleNetwork(this.stage!);
+            networkLoad = this.network.begin(info.id, variant.hash, fetchAt);
+          }
+          return this.fetchAsset!(variant.hash, {
+            store: info.store,
+            cache: info.store ? "default" : "no-store",
+          });
+        })
+        .then(
+          (bytes) => {
             decodeAt = performance.now();
+            networkLoad?.resolved(decodeAt);
             fetchMs = decodeAt - fetchAt;
             // decodeAudioData may detach the input buffer.
             byteLength = bytes.byteLength;
             return this.context.decodeAudioData(bytes);
-          })
-          .then((buffer) => {
-            const decodeMs = performance.now() - decodeAt;
-            const data = this.prepare(buffer, info, variant.codec);
-            load.settled = true;
-            if (generation === this.generation)
-              this.stage?.({
-                type: "sample-load",
-                sample: info.id,
-                fetch_ms: fetchMs,
-                decode_ms: decodeMs,
-                bytes: byteLength,
-              });
-            return data;
-          });
-        sample.load = load;
-      }
-    }
-    // Every voice sharing an unsettled load is cold; a retained decoded sample is warm.
-    const cold = this.stage && !sample.load.settled;
-    void sample.load
-      .then((data) => {
-        if (generation !== this.generation || !this.voices.has(v.start.voice))
-          return;
-        v.data = data;
-        v.anchor = v.lastAt = this.context.currentTime;
-        const lateness = Math.max(
-          0,
-          this.context.currentTime - this.contextTime(v.t),
-        );
-        const looping = sample.info.loop.mode !== "disabled";
-        const position = v.initial ?? (looping ? v.start.offset_s : 0);
-        v.position = data.offset(
-          position + (looping && !v.paused ? lateness * v.pitch : 0),
-        );
-        if (!v.paused) this.source(v, v.anchor);
-        this.stage?.({
-          type: "sample-start",
-          voice: v.start.voice,
-          contextTime: v.anchor,
-          t: v.t,
-          cold,
+          },
+          (error: unknown) => {
+            networkLoad?.failed();
+            throw error;
+          },
+        )
+        .then((buffer) => {
+          decodeMs = performance.now() - decodeAt;
+          return buffer;
         });
-        for (const command of v.commands) this.command(v, command);
-        v.commands = [];
-      })
-      .catch(() => {
-        if (generation === this.generation) this.failure();
-      });
+    };
+    let cached = false;
+    let raw: Promise<AudioBuffer>;
+    if (info.store) {
+      const acquired = this.cache.acquire(
+        variant.hash,
+        this.context.sampleRate,
+        decode,
+      );
+      sample.cached = acquired.entry;
+      cached = acquired.cached;
+      raw = acquired.entry.buffer;
+    } else raw = decode();
+    const load: NonNullable<Sample["load"]> = raw.then((buffer) => {
+      const data = this.prepare(buffer, info, variant.codec);
+      load.settled = true;
+      if (generation === this.generation)
+        this.stage?.({
+          type: "sample-load",
+          sample: info.id,
+          fetch_ms: fetchMs,
+          decode_ms: decodeMs,
+          bytes: byteLength,
+          codec: variant.codec,
+          store: info.store,
+          cached,
+          trigger,
+        });
+      return data;
+    });
+    // A fulfilled raw cache entry has no fetch/decode wait, even if prepare is queued.
+    load.settled = sample.cached?.settled ?? false;
+    sample.load = load;
+    void load.catch(() => {
+      if (sample.load === load) {
+        sample.load = undefined;
+        this.releaseCached(sample);
+      }
+      if (generation === this.generation) this.failure();
+    });
+    return load;
+  }
+  private releaseCached(sample: Sample | undefined, retain = true): void {
+    if (sample?.cached) {
+      this.cache.release(sample.cached, retain);
+      sample.cached = undefined;
+    }
   }
   private prepare(
     buffer: AudioBuffer,
@@ -447,6 +519,8 @@ export class GodotSampleEngine {
   }
   reset(): void {
     this.generation++;
+    this.network?.dispose();
+    this.network = undefined;
     for (const v of this.voices.values()) {
       for (const instance of v.nodes) {
         instance.node.onended = null;
@@ -455,6 +529,7 @@ export class GodotSampleEngine {
       }
       this.cleanup(v);
     }
+    for (const sample of this.samples.values()) this.releaseCached(sample);
     this.samples.clear();
     this.active = 0;
     this.activity(0);

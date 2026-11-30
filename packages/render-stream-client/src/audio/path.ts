@@ -291,6 +291,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
             get currentTime() {
               return context.currentTime;
             },
+            sampleRate: context.sampleRate,
             destination: node as unknown as AudioDestinationNode,
             createGain: context.createGain.bind(context),
             createBuffer: context.createBuffer.bind(context),
@@ -313,6 +314,7 @@ export function openAudioTrack(options: OpenAudioTrackOptions): AudioTrack {
       options.onStage
         ? (row) => stage({ ...row, handledMs: performance.now() })
         : undefined,
+      store.sampleCache,
     );
     const handleMessage = async (message: MessageEvent["data"]) => {
       try {
