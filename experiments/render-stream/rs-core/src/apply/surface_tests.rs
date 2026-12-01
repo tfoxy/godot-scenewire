@@ -178,6 +178,33 @@ fn applier() -> Applier {
 }
 
 #[test]
+fn viewport_alias_texel_size_uses_the_live_surface_after_resize() {
+    let mut s = scene();
+    let mut a = applier();
+    let store = PayloadStore::default();
+    a.apply(&s, &full_delta(&s), &store);
+    assert!(a.list.texture_ops.contains(&TextureOp::Surface {
+        id: 100,
+        surface: 5,
+    }));
+    a.list.consumed();
+
+    // The host changes only the viewport record: texture 100 is not upserted or re-pended.
+    s.viewports.get_mut(&5).unwrap().size = [64, 32];
+    a.apply(&s, &TxDelta::default(), &store);
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!([pass.list.target.width, pass.list.target.height], [64, 32]);
+    assert_eq!(
+        a.list.texture_sizes.get(&100),
+        None,
+        "viewport aliases must resolve texel size from the live surface target"
+    );
+    assert!(!a.list.texture_ops.iter().any(|op| matches!(op,
+        TextureOp::Size { id: 100, .. }
+    )));
+}
+
+#[test]
 fn surface_groups_inherit_scissor_option_on_creation_and_update() {
     let mut s = scene();
     let owner = s.items.get_mut(&20).unwrap();

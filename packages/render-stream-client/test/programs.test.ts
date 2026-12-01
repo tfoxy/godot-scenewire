@@ -16,6 +16,18 @@ const counts = (): ProgramCounts => ({
 afterEach(() => vi.restoreAllMocks());
 
 describe("budgeted shader definitions", () => {
+  it("opts streamed custom shaders into logical texture pixel size", () => {
+    const g = programHost(1);
+    g.pending_code = () =>
+      "shader_type canvas_item; void fragment() { COLOR = vec4(TEXTURE_PIXEL_SIZE, 0.0, 1.0); }";
+    const define = vi.spyOn(g, "define_program");
+    definePrograms(g, counts());
+    expect(define).toHaveBeenCalledOnce();
+    expect(define.mock.calls[0][1]).toContain(
+      "#define TEXTURE_PIXEL_SIZE GSW_TEXTURE_PIXEL_SIZE",
+    );
+  });
+
   it("counts distinct hashes with identical GLSL across slices without deduplicating definitions", () => {
     const g = programHost(7);
     const out = counts();

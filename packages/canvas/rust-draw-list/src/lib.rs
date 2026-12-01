@@ -446,6 +446,12 @@ pub enum TextureOp {
     Free {
         id: u32,
     },
+    /// Change the logical size a custom shader reads, without uploading new pixels.
+    Size {
+        id: u32,
+        width: u32,
+        height: u32,
+    },
     /// (Re)define texture `id` as `width × height` block-compressed texels of `format`, level 0
     /// only, from `len` bytes at `bytes` (`len` is the format's level-0 size,
     /// [`CompressedFormat::level_bytes`]). The executor uploads it only where the context
@@ -488,11 +494,12 @@ impl TextureOp {
             | TextureOp::UploadHalf { id, .. }
             | TextureOp::UploadCompressed { id, .. }
             | TextureOp::Free { id }
+            | TextureOp::Size { id, .. }
             | TextureOp::Surface { id, .. } => id,
         }
     }
 
-    /// The byte length an upload reads at its `bytes` (None for a free).
+    /// The byte length an upload reads at its `bytes` (None for a metadata operation or free).
     pub fn byte_len(&self) -> Option<(TextureBytes, usize)> {
         match *self {
             TextureOp::Upload {
@@ -508,7 +515,7 @@ impl TextureOp {
                 ..
             } => Some((bytes, 8 * width as usize * height as usize)),
             TextureOp::UploadCompressed { bytes, len, .. } => Some((bytes, len as usize)),
-            TextureOp::Free { .. } | TextureOp::Surface { .. } => None,
+            TextureOp::Free { .. } | TextureOp::Surface { .. } | TextureOp::Size { .. } => None,
         }
     }
 }
@@ -683,6 +690,11 @@ pub struct DrawList {
     pub bindings: Vec<Binding>,
     pub dirty: Dirty,
     pub texture_ops: Vec<TextureOp>,
+    /// Logical texture dimensions for custom shaders, retained across `consumed`. Upload helpers
+    /// default these to the source size, before an executor reduces the upload. A producer can
+    /// replace them with Godot's size override without uploading pixels again. Ordered for
+    /// deterministic draw-list debug digests. Not in PDL1/PDL2.
+    pub texture_sizes: std::collections::BTreeMap<u32, [u32; 2]>,
     /// The byte arena: uploads queued by copy ([`TextureBytes::Arena`]).
     pub texture_bytes: Vec<u8>,
     /// Uploads queued by reference ([`TextureBytes::Shared`]), released by [`Self::consumed`].
@@ -773,6 +785,23 @@ pub fn depth_level(list: &DrawList, d: u32) -> Option<u32> {
 }
 
 impl DrawList {
+    /// Update logical dimensions and notify the executor only when they change.
+    pub fn set_texture_size(&mut self, id: u32, width: u32, height: u32) {
+        if self.texture_sizes.insert(id, [width, height]) != Some([width, height]) {
+            self.texture_ops.push(TextureOp::Size { id, width, height });
+        }
+    }
+
+    /// The logical texel size of a custom shader's bound texture (white is always 1×1).
+    pub fn texture_pixel_size(&self, id: u32) -> [f32; 2] {
+        let [w, h] = if id == WHITE_TEXTURE {
+            [1, 1]
+        } else {
+            self.texture_sizes.get(&id).copied().unwrap_or([1, 1])
+        };
+        [1.0 / w.max(1) as f32, 1.0 / h.max(1) as f32]
+    }
+
     pub fn new(target: Target) -> Self {
         DrawList {
             target,
@@ -788,6 +817,7 @@ impl DrawList {
     pub fn upload_texture(&mut self, id: u32, width: u32, height: u32, rgba: &[u8]) {
         debug_assert_eq!(rgba.len(), 4 * width as usize * height as usize);
         let bytes = self.arena(rgba);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::Upload {
             id,
             width,
@@ -800,6 +830,7 @@ impl DrawList {
     pub fn upload_texture_shared(&mut self, id: u32, width: u32, height: u32, rgba: SharedBytes) {
         debug_assert_eq!(rgba.len(), 4 * width as usize * height as usize);
         let bytes = self.share(rgba);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::Upload {
             id,
             width,
@@ -813,6 +844,7 @@ impl DrawList {
         let offset = self.texture_bytes.len();
         let len = 4 * width as usize * height as usize;
         self.texture_bytes.resize(offset + len, 0);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::Upload {
             id,
             width,
@@ -829,6 +861,7 @@ impl DrawList {
     pub fn upload_half_texture(&mut self, id: u32, width: u32, height: u32, rgba16f: &[u8]) {
         debug_assert_eq!(rgba16f.len(), 8 * width as usize * height as usize);
         let bytes = self.arena(rgba16f);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::UploadHalf {
             id,
             width,
@@ -847,6 +880,7 @@ impl DrawList {
     ) {
         debug_assert_eq!(rgba16f.len(), 8 * width as usize * height as usize);
         let bytes = self.share(rgba16f);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::UploadHalf {
             id,
             width,
@@ -867,6 +901,7 @@ impl DrawList {
         debug_assert_eq!(level0.len() as u64, format.level_bytes(width, height));
         let len = level0.len() as u32;
         let bytes = self.arena(level0);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::UploadCompressed {
             id,
             width,
@@ -889,6 +924,7 @@ impl DrawList {
         debug_assert_eq!(level0.len() as u64, format.level_bytes(width, height));
         let len = level0.len() as u32;
         let bytes = self.share(level0);
+        self.texture_sizes.insert(id, [width, height]);
         self.texture_ops.push(TextureOp::UploadCompressed {
             id,
             width,
@@ -936,6 +972,7 @@ impl DrawList {
     }
 
     pub fn free_texture(&mut self, id: u32) {
+        self.texture_sizes.remove(&id);
         self.texture_ops.push(TextureOp::Free { id });
     }
 
@@ -1215,6 +1252,7 @@ pub mod pdl1 {
             texture_ops,
             texture_bytes: Vec::new(),
             texture_shared: Vec::new(),
+            texture_sizes: Default::default(),
             shader_time: 0.0,
             screen_ops: Vec::new(),
             instances: Vec::new(),
@@ -1229,6 +1267,21 @@ pub mod pdl1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_shader_texel_size_tracks_logical_size_and_white() {
+        let mut list = DrawList::default();
+        list.upload_texture(7, 4, 2, &[255; 32]);
+        assert_eq!(list.texture_pixel_size(7), [0.25, 0.5]);
+        list.set_texture_size(7, 16, 8);
+        assert_eq!(list.texture_pixel_size(7), [0.0625, 0.125]);
+        list.consumed();
+        assert_eq!(list.texture_pixel_size(7), [0.0625, 0.125]);
+        list.texture_sizes.insert(WHITE_TEXTURE, [16, 8]);
+        assert_eq!(list.texture_pixel_size(WHITE_TEXTURE), [1.0, 1.0]);
+        list.free_texture(7);
+        assert!(!list.texture_sizes.contains_key(&7));
+    }
 
     #[test]
     fn instanced_draws_never_merge() {

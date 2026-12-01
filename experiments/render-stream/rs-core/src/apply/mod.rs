@@ -1902,6 +1902,7 @@ impl Applier {
     }
 
     pub fn context_restored(&mut self, payloads: &PayloadStore) {
+        let logical_sizes = self.list.texture_sizes.clone();
         self.list.dirty.all = true;
         self.list.dirty.draws = true;
         for (id, r) in &self.resident {
@@ -1931,6 +1932,9 @@ impl Applier {
                 // Not on the GPU any more: nothing it draws may hide what lies beneath.
                 r.opacity = None;
             }
+        }
+        for (id, [w, h]) in logical_sizes {
+            self.list.set_texture_size(id, w, h);
         }
         // A cover whose pixels could not be re-uploaded no longer hides anything.
         if self.request_cover(false) {
@@ -2125,6 +2129,7 @@ impl Applier {
     /// full transaction re-queues every texture's pixels into the draw list's byte arena at once
     /// (+384 MB of wasm heap on STS2 combat) to put back what the GPU holds.
     pub fn inherit_residency(&mut self, old: Applier) {
+        self.list.texture_sizes = old.list.texture_sizes;
         self.resident = old.resident;
         self.kept = old.kept;
         // The session's delivery choices (and the payloads it refused) are the viewer's, not the
@@ -2665,6 +2670,22 @@ impl Applier {
                 }
             }
             if changed { self.opacity_changed(); }
+        }
+        // Logical size can change while a resident payload stays identical (size_override).
+        // Apply it after uploads, whose helpers seed the payload's source dimensions.
+        // Viewport aliases read the live surface target: it can resize without a texture upsert.
+        for &id in &self.pending {
+            if let Some(t) = state.textures.get(&id) {
+                let size = match t.kind {
+                    TextureKind::Image if t.status == EntryStatus::Ok => {
+                        Some(t.logical_size().map(|n| n.max(1) as u32))
+                    }
+                    _ => None,
+                };
+                if let Some(size) = size {
+                    self.list.set_texture_size(id, size[0], size[1]);
+                }
+            }
         }
         self.map_opacity_active = payloads.opacity_maps_enabled();
         resized

@@ -256,7 +256,9 @@ export function definePrograms(
     let transpiled: ReturnType<typeof transpileGodotItemShader>;
     try {
       transpilerUsed = true;
-      transpiled = transpileGodotItemShader(code);
+      transpiled = transpileGodotItemShader(code, {
+        texturePixelSizeUniform: true,
+      });
     } catch (e) {
       if (!(e instanceof UnsupportedShaderError)) throw e;
       g.refuse_program(i, "gsw-shader-transpile", e.message);

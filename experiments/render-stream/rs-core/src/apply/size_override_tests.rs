@@ -109,3 +109,61 @@ fn a_region_on_a_padded_payload_normalizes_by_the_override() {
     let far = uvs.iter().map(|uv| uv[0]).fold(0.0f32, f32::max);
     assert!((far - 3366.0 / 3368.0).abs() < 1e-6, "far u {far}");
 }
+
+#[test]
+fn logical_shader_texel_size_survives_payload_reuse_and_context_restore() {
+    let mut state = ResolvedState::empty(15);
+    let mut t = atlas(Some([16, 8]));
+    t.width = 4;
+    t.height = 2;
+    let hash = t.hash.unwrap();
+    state.textures.insert(5, t);
+    let mut store = PayloadStore::default();
+    let mut px = pixels();
+    px.width = 4;
+    px.height = 2;
+    px.rgba = vec![255; 32].into();
+    px.data_len = 32;
+    store.textures.insert(hash, px);
+    let mut a = Applier::new(Viewport {
+        width: 32,
+        height: 32,
+        clear: [0.0; 4],
+        global_xform: geom::IDENTITY,
+        cull_mask: u32::MAX,
+        format: Format::Rgba8,
+    });
+    a.pending.insert(5);
+    a.sync_textures(&state, &TxDelta::default(), &store, &Default::default());
+    assert_eq!(a.list.texture_pixel_size(5), [1.0 / 16.0, 1.0 / 8.0]);
+    a.list.consumed();
+    let t = state.textures.get_mut(&5).unwrap();
+    t.size_override = Some([32, 16]);
+    t.version += 1;
+    a.pending.insert(5);
+    a.sync_textures(&state, &TxDelta::default(), &store, &Default::default());
+    assert_eq!(
+        a.list.texture_ops,
+        vec![gsw_canvas_draw_list::TextureOp::Size {
+            id: 5,
+            width: 32,
+            height: 16,
+        }],
+        "same payload needs only a logical size update"
+    );
+    assert_eq!(a.list.texture_pixel_size(5), [1.0 / 32.0, 1.0 / 16.0]);
+    a.context_restored(&store);
+    assert_eq!(a.list.texture_pixel_size(5), [1.0 / 32.0, 1.0 / 16.0]);
+    assert_eq!(
+        a.list
+            .texture_pixel_size(gsw_canvas_draw_list::WHITE_TEXTURE),
+        [1.0; 2]
+    );
+    a.list.consumed();
+    let mut rebuilt = Applier::new(*a.viewport());
+    rebuilt.inherit_residency(a);
+    rebuilt.pending.insert(5);
+    rebuilt.sync_textures(&state, &TxDelta::default(), &store, &Default::default());
+    assert!(rebuilt.list.texture_ops.is_empty());
+    assert_eq!(rebuilt.list.texture_pixel_size(5), [1.0 / 32.0, 1.0 / 16.0]);
+}

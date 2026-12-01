@@ -96,9 +96,10 @@ impl CanvasItemsTestHarness {
         });
     }
 
-    /// Draw one surface pass before the held root, consuming the root on success.
+    /// Draw one surface pass with the held root's bindings, then the root, consuming it on success.
     pub fn execute_surface(&mut self, surface: u32, pdl: &[u8]) -> Result<String, JsValue> {
         let mut list = pdl1::decode(pdl).map_err(js)?;
+        list.bindings = self.list.bindings.clone();
         list.target.surface = surface;
         let pass = SurfacePass { list: &list, clear: true };
         let stats = self.executor
@@ -148,6 +149,7 @@ impl CanvasItemsTestHarness {
         next.texture_ops = std::mem::take(&mut self.list.texture_ops);
         next.texture_bytes = std::mem::take(&mut self.list.texture_bytes);
         next.texture_shared = std::mem::take(&mut self.list.texture_shared);
+        next.texture_sizes = std::mem::take(&mut self.list.texture_sizes);
         self.list = next;
         Ok(())
     }
@@ -229,6 +231,12 @@ impl CanvasItemsTestHarness {
         }
         self.list.upload_texture(id, width, height, rgba);
         Ok(())
+    }
+
+    /// Set the logical size independently of the uploaded payload.
+    pub fn set_texture_size(&mut self, id: u32, width: u32, height: u32) {
+        self.list.set_texture_size(id, width, height);
+        self.list.dirty.draws = true;
     }
 
     pub fn free_texture(&mut self, id: u32) {
@@ -364,6 +372,17 @@ impl CanvasItemsTestHarness {
             .ok_or_else(|| js("no target yet"))?;
         let mut out = vec![0u8; 4 * w as usize * h as usize];
         self.executor.read_target(&mut out).map_err(js)?;
+        Ok(out)
+    }
+
+    /// A surface target read back RGBA8, in design rows.
+    pub fn read_surface(&mut self, surface: u32) -> Result<Vec<u8>, JsValue> {
+        let (w, h) = self
+            .executor
+            .surface_size(surface)
+            .ok_or_else(|| js("no surface target yet"))?;
+        let mut out = vec![0u8; 4 * w as usize * h as usize];
+        self.executor.read_surface(surface, &mut out).map_err(js)?;
         Ok(out)
     }
 

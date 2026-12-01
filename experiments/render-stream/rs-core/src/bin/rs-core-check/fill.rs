@@ -308,6 +308,9 @@ pub(crate) fn replay(
                                     }
                                 }
                             }
+                            TextureOp::Size { id, .. } => {
+                                *revisions.entry(id).or_default() += 1;
+                            }
                             TextureOp::UploadCompressed { id, .. }
                             | TextureOp::UploadHalf { id, .. }
                             | TextureOp::Surface { id, .. }

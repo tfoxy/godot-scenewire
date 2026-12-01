@@ -73,6 +73,8 @@ import {
 export const ITEM_SHADER_PRELUDE_NAMES = {
   /** `uniform sampler2D TEXTURE;`: the item's own texture, straight (not premultiplied). */
   texture: "TEXTURE",
+  /** Optional logical texel size, declared by an opted-in module and set by its renderer. */
+  texturePixelSize: "GSW_TEXTURE_PIXEL_SIZE",
   /** Declared BY THE MODULE when the code reads the screen (`uniform sampler2D SCREEN_TEXTURE;`):
    *  the renderer binds its back-buffer copy here (`screenTexture`), never a user texture. */
   screenTexture: "SCREEN_TEXTURE",
@@ -529,8 +531,14 @@ function unsetValue(
   return out;
 }
 
-/** Transpile a `canvas_item` shader to an item-space module. Throws `UnsupportedShaderError`. */
-export function transpileGodotItemShader(code: string): TranspiledItemShader {
+/** Transpile a `canvas_item` shader to an item-space module. Throws `UnsupportedShaderError`.
+ * `texturePixelSizeUniform` declares GSW_TEXTURE_PIXEL_SIZE in stages that read TEXTURE_PIXEL_SIZE;
+ * the renderer supplies 1 / logical texture size. By default it reads the bound allocation's size.
+ */
+export function transpileGodotItemShader(
+  code: string,
+  options: { texturePixelSizeUniform?: boolean } = {},
+): TranspiledItemShader {
   const cleaned = sanitizeReservedIdentifiers(
     stripComments(stripIncludeMarkers(code)),
   );
@@ -761,10 +769,18 @@ export function transpileGodotItemShader(code: string): TranspiledItemShader {
   // (rasterizer_canvas_gles3.cpp:2378-2400); the renderer's TEXTURE is the draw's texture.
   const builtinDefines = (text: string): string[] => {
     const out: string[] = [];
-    if (hasToken(text, "TEXTURE_PIXEL_SIZE"))
-      out.push(
-        `#define TEXTURE_PIXEL_SIZE (vec2(1.0) / vec2(textureSize(${ITEM_SHADER_PRELUDE_NAMES.texture}, 0)))`,
-      );
+    if (hasToken(text, "TEXTURE_PIXEL_SIZE")) {
+      if (options.texturePixelSizeUniform) {
+        out.push(
+          `uniform vec2 ${ITEM_SHADER_PRELUDE_NAMES.texturePixelSize};`,
+          `#define TEXTURE_PIXEL_SIZE ${ITEM_SHADER_PRELUDE_NAMES.texturePixelSize}`,
+        );
+      } else {
+        out.push(
+          `#define TEXTURE_PIXEL_SIZE (vec2(1.0) / vec2(textureSize(${ITEM_SHADER_PRELUDE_NAMES.texture}, 0)))`,
+        );
+      }
+    }
     if (hasToken(text, "AT_LIGHT_PASS"))
       out.push("#define AT_LIGHT_PASS false");
     // GLES3 renames it to gl_InstanceID (material_storage.cpp:1248): the index within the draw

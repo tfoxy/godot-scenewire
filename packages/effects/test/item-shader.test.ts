@@ -500,6 +500,33 @@ describe("transpileGodotItemShader vertex() (P3-VX)", () => {
     ]);
   });
 
+  it("opts into logical texel sizes in both stages without changing default output", () => {
+    const code = `shader_type canvas_item;
+void vertex() { VERTEX += TEXTURE_PIXEL_SIZE; }
+void fragment() { COLOR = texture(TEXTURE, UV + TEXTURE_PIXEL_SIZE); }`;
+    const original = transpileGodotItemShader(code);
+    expect(
+      transpileGodotItemShader(code, { texturePixelSizeUniform: false }),
+    ).toEqual(original);
+    for (const stage of [original.glsl, original.vertexGlsl]) {
+      expect(stage).toContain(
+        "#define TEXTURE_PIXEL_SIZE (vec2(1.0) / vec2(textureSize(TEXTURE, 0)))",
+      );
+      expect(stage).not.toContain("GSW_TEXTURE_PIXEL_SIZE");
+    }
+    const logical = transpileGodotItemShader(code, {
+      texturePixelSizeUniform: true,
+    });
+    for (const stage of [logical.glsl, logical.vertexGlsl]) {
+      expect(stage).toContain("uniform vec2 GSW_TEXTURE_PIXEL_SIZE;");
+      expect(stage).toContain(
+        "#define TEXTURE_PIXEL_SIZE GSW_TEXTURE_PIXEL_SIZE",
+      );
+      expect(stage).not.toContain("textureSize(TEXTURE");
+    }
+    expect(logical.uniforms).toEqual(original.uniforms);
+  });
+
   it("admits TEXTURE_PIXEL_SIZE and AT_LIGHT_PASS in fragment()", () => {
     const t = transpileGodotItemShader(
       "shader_type canvas_item;\nvoid fragment() { if (!AT_LIGHT_PASS) COLOR = texture(TEXTURE, UV + TEXTURE_PIXEL_SIZE); }",

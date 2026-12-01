@@ -1776,7 +1776,8 @@ impl Dirt {
                 | crate::TextureOp::UploadCompressed { id, .. }
                 | crate::TextureOp::UploadHalf { id, .. }
                 | crate::TextureOp::Free { id }
-                | crate::TextureOp::Surface { id, .. } => id,
+                | crate::TextureOp::Surface { id, .. }
+                | crate::TextureOp::Size { id, .. } => id,
             }));
         self.textures.sort_unstable();
         self.textures.dedup();

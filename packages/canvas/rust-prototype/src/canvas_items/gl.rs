@@ -346,6 +346,7 @@ struct CompiledItem {
     screen_pixel_size: Option<(u32, u32)>,
     /// `TIME` (declared by a module whose code reads it) and the bits of the
     /// [`DrawList::shader_time`] it was set to.
+    u_texture_pixel_size: Option<glow::UniformLocation>,
     u_time: Option<glow::UniformLocation>,
     time: Option<u32>,
 }
@@ -1342,6 +1343,7 @@ fn finish_item(
             if !canvas
                 && (name == "TEXTURE"
                     || name == "SCREEN_PIXEL_SIZE"
+                    || name == "GSW_TEXTURE_PIXEL_SIZE"
                     || name == "TIME"
                     || name.starts_with("gsw_")
                     || name.starts_with("u_"))
@@ -1390,6 +1392,7 @@ fn finish_item(
             msdf_state: None,
             u_screen_pixel_size: gl.get_uniform_location(program, "SCREEN_PIXEL_SIZE"),
             screen_pixel_size: None,
+            u_texture_pixel_size: gl.get_uniform_location(program, "GSW_TEXTURE_PIXEL_SIZE"),
             u_time: gl.get_uniform_location(program, "TIME"),
             time: None,
         };
@@ -1815,6 +1818,7 @@ pub struct CanvasItemsExecutor {
     preparation: ObjectPreparation,
     cache: Cache,
     textures: HashMap<u32, glow::Texture>,
+    texture_sizes: HashMap<u32, [u32; 2]>,
     /// [`TextureOp::Surface`] aliases: texture id to the surface whose colour texture it
     /// samples.
     surface_aliases: HashMap<u32, u32>,
@@ -1893,6 +1897,7 @@ impl CanvasItemsExecutor {
             preparation: ObjectPreparation::default(),
             cache: Cache::default(),
             textures: HashMap::new(),
+            texture_sizes: HashMap::new(),
             surface_aliases: HashMap::new(),
             target_unit_stale: false,
             calls: Vec::new(),
@@ -2230,6 +2235,7 @@ impl CanvasItemsExecutor {
             self.damage_reason = 101;
             // Every handle belongs to the dead context: forget them without calling GL.
             self.textures.clear();
+            self.texture_sizes.clear();
             self.surface_aliases.clear();
             self.target_unit_stale = false;
             self.fence = None;
@@ -2750,7 +2756,7 @@ impl CanvasItemsExecutor {
                     }
                     check_texture_bytes(list, op, id)?;
                 }
-                TextureOp::Free { id } | TextureOp::Surface { id, .. } => {
+                TextureOp::Free { id } | TextureOp::Surface { id, .. } | TextureOp::Size { id, .. } => {
                     if id == WHITE_TEXTURE {
                         return Err(ExecError::Invalid("texture id 0 is the white texel".into()));
                     }
@@ -2829,11 +2835,23 @@ impl CanvasItemsExecutor {
             let id = match *op {
                 TextureOp::Upload { id, .. } | TextureOp::UploadHalf { id, .. }
                 | TextureOp::UploadCompressed { id, .. } | TextureOp::Free { id }
-                | TextureOp::Surface { id, .. } => id,
+                | TextureOp::Surface { id, .. } | TextureOp::Size { id, .. } => id,
             };
+            match *op {
+                TextureOp::Upload { width, height, .. }
+                | TextureOp::UploadHalf { width, height, .. }
+                | TextureOp::UploadCompressed { width, height, .. }
+                | TextureOp::Size { width, height, .. } => {
+                    self.texture_sizes.insert(id, [width, height]);
+                }
+                TextureOp::Free { .. } | TextureOp::Surface { .. } => {
+                    self.texture_sizes.remove(&id);
+                }
+            }
             let revision = self.texture_revisions.entry(id).or_default();
             *revision = revision.wrapping_add(1);
             match *op {
+                TextureOp::Size { .. } => {}
                 TextureOp::Upload { id, width, height, .. } => {
                     let texture = match self.textures.get(&id) {
                         Some(texture) => *texture,
@@ -3782,6 +3800,24 @@ impl CanvasItemsExecutor {
                         )
                     };
                     item.screen_pixel_size = Some((width, height));
+                }
+                if item.u_texture_pixel_size.is_some() {
+                    let [w, h] = if draw.texture == WHITE_TEXTURE {
+                        [1, 1]
+                    } else {
+                        self.texture_sizes.get(&draw.texture).copied().or_else(|| {
+                            let surface = self.surface_aliases.get(&draw.texture)?;
+                            let list = if *surface == objects.active {
+                                &objects.list
+                            } else {
+                                objects.parked.get(surface)?
+                            };
+                            let t = list.target.as_ref()?;
+                            Some([t.width, t.height])
+                        }).unwrap_or([1, 1])
+                    };
+                    let [x, y] = [1.0 / w.max(1) as f32, 1.0 / h.max(1) as f32];
+                    unsafe { gl.c().uniform_2_f32(item.u_texture_pixel_size.as_ref(), x, y) };
                 }
                 let time = list.shader_time.to_bits();
                 if item.u_time.is_some() && item.time != Some(time) {
