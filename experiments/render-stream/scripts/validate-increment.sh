@@ -265,8 +265,8 @@ run_one() {
 		launch "$dir" -- bash "$SCRIPT_DIR/test/run-pure-self-tests.sh" --out "$dir" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	lock-tests)
-		launch "$dir" -- bash -c 'rc=0; bash "$1" --out "$3/quiet" || rc=$?; bash "$2" --out "$3/sched" || rc=$?; exit $rc' _ \
-			"$SCRIPT_DIR/test/self-test-quiet.sh" "$SCRIPT_DIR/test/self-test-quiet-sched.sh" "$dir" >"$dir/run.log" 2>&1 || rc=$?
+		launch "$dir" -- bash -c 'rc=0; bash "$1" --out "$4/quiet" || rc=$?; bash "$2" --out "$4/sched" || rc=$?; bash "$3" --out "$4/rig" || rc=$?; exit $rc' _ \
+			"$SCRIPT_DIR/test/self-test-quiet.sh" "$SCRIPT_DIR/test/self-test-quiet-sched.sh" "$SCRIPT_DIR/test/self-test-quiet-rig.sh" "$dir" >"$dir/run.log" 2>&1 || rc=$?
 		;;
 	libcxx)
 		launch "$dir" -- bash "$SCRIPT_DIR/libcxx-control.sh" --extension "$EXT" --calibration "$CAL" --out "$dir/run" 2>&1 | tee "$dir/run.log" || rc=$?

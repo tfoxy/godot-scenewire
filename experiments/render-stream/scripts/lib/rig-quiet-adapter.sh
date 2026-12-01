@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # rig command adapter for the machine-wide quiet scheduler. Configure this executable as
 # adapters.gsw-quiet (kind = "command"); resource modes select shared/exclusive admission.
+export GSW_QUIET_VIA_RIG=0
 set -uo pipefail
 source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/quiet.sh"
 

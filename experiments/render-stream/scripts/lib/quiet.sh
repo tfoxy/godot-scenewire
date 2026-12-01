@@ -466,6 +466,7 @@ quiet__hold() {
 	quiet__stat "$me"
 	local my_ticks="$QUIET__TICKS"
 	common="\"mode\":\"$mode\",\"label\":$(quiet__json_str "$label"),\"owner\":$owner,\"holder\":$me"
+	[ "${GSW_QUIET_RIG_BRIDGE:-0}" != 1 ] || common+=',"via":"rig"'
 	if ! mkdir -p "$QUIET_DIR" "$QUIET_WAITERS" "$QUIET_HOLDERS" 2>/dev/null || ! : >>"$QUIET_LOCK" 2>/dev/null; then
 		echo "error cannot create $QUIET_LOCK"
 		quiet__log "$log" "\"event\":\"error\",$common,\"detail\":\"cannot create the lock\""
@@ -728,10 +729,232 @@ QUIET__DEPTH=0
 QUIET__MODE=""
 QUIET__HOLDER=""
 QUIET__RFD=""
+QUIET__RIG_HOLD=""
+
+# Only the default machine lock participates in rig's machine-wide admission queue.
+quiet__via_rig() {
+	[ "${GSW_QUIET_VIA_RIG:-1}" != 0 ] &&
+		[ -z "${RS_QUIET_LOCK_DIR:-}" ] &&
+		[ "$QUIET_LOCK" = "${XDG_RUNTIME_DIR:-/tmp}/godot-scene-web/quiet.lock" ] &&
+		command -v rig >/dev/null 2>&1
+}
+
+quiet__rig_budget() {
+	local value spent_us=0 budget_us exhausted=0 now start="${2:-$EPOCHREALTIME}"
+	QUIET__RIG_TIMEOUT=60m
+	QUIET__RIG_BUDGET_ACTIVE=0
+	now="${EPOCHREALTIME/[.,]/}"
+	start="${start/[.,]/}"
+	spent_us=$((10#$now - 10#$start))
+	QUIET__RIG_SPENT_US="$spent_us"
+	budget_us="$(quiet__secs_us "${GSW_QUIET_WAIT_BUDGET_S:-0}")"
+	[ "$budget_us" -gt 0 ] || return 0
+	QUIET__RIG_BUDGET_ACTIVE=1
+	if [ -n "${GSW_QUIET_WAIT_LEDGER:-}" ]; then
+		if [ -f "$GSW_QUIET_WAIT_LEDGER" ]; then
+			while read -r value; do
+				quiet__parse_secs_us "$value"
+				spent_us=$((spent_us + QUIET__US))
+			done <"$GSW_QUIET_WAIT_LEDGER"
+		fi
+		if [ -f "$GSW_QUIET_WAIT_LEDGER.exhausted" ]; then
+			while read -r value; do
+				quiet__parse_secs_us "$value"
+				[ "$QUIET__US" -le "$spent_us" ] || spent_us="$QUIET__US"
+			done <"$GSW_QUIET_WAIT_LEDGER.exhausted"
+			exhausted=1
+		fi
+	fi
+	QUIET__RIG_SPENT_US="$spent_us"
+	[ "$exhausted" = 0 ] && [ "$spent_us" -lt "$budget_us" ] || return 75
+	QUIET__RIG_TIMEOUT="$(quiet__secs 0 "$((budget_us - spent_us))")s"
+}
+
+quiet__rig_exhausted() {
+	local label="$1" spent_us="$2" spent budget holders
+	spent="$(quiet__secs 0 "$spent_us")"
+	local budget_us
+	budget_us="$(quiet__secs_us "${GSW_QUIET_WAIT_BUDGET_S:-0}")"
+	[ "$budget_us" -gt 0 ] || budget_us=3600000000
+	budget="$(quiet__secs 0 "$budget_us")"
+	holders="$(quiet__holders_brief)"
+	quiet__log "$QUIET_LOG" "\"event\":\"wait-budget\",\"label\":$(quiet__json_str "$label"),\"via\":\"rig\",\"spent_s\":$spent,\"budget_s\":$budget,\"holders\":$(quiet__json_str "$holders")"
+	echo "quiet.sh: $label gave up: this run's lock-wait budget is spent ($spent s of $budget s; holders: $holders). Check quiet.sh status, then rerun." >&2
+	[ -z "${GSW_QUIET_WAIT_LEDGER:-}" ] || printf '%s\n' "$spent" >>"$GSW_QUIET_WAIT_LEDGER.exhausted"
+	exit 75
+}
+
+quiet__rig_log_acquire() {
+	local mode="$1" label="$2" start="$3" wait_s
+	# The adapter owns global events, including crash release. The caller's run log includes
+	# the whole rig queue wait rather than just the adapter's final nonblocking attempt.
+	local QUIET_EVENTS=/dev/null
+	QUIET__RIG_SINCE="$EPOCHREALTIME"
+	QUIET__RIG_COMMON="\"mode\":\"$mode\",\"label\":$(quiet__json_str "$label"),\"owner\":$BASHPID,\"holder\":$BASHPID,\"via\":\"rig\""
+	wait_s="$(quiet__secs "$start" "$QUIET__RIG_SINCE")"
+	[ -z "${GSW_QUIET_WAIT_LEDGER:-}" ] || printf '%s\n' "$wait_s" >>"$GSW_QUIET_WAIT_LEDGER"
+	quiet__log "$QUIET_LOG" "\"event\":\"acquire\",$QUIET__RIG_COMMON,\"wait_s\":$wait_s"
+}
+
+quiet__rig_log_release() {
+	local QUIET_EVENTS=/dev/null
+	quiet__log "$QUIET_LOG" "\"event\":\"release\",$QUIET__RIG_COMMON,\"hold_s\":$(quiet__secs "$QUIET__RIG_SINCE" "$EPOCHREALTIME"),\"reason\":\"released\""
+}
+
+# rig with/run do not set RIG_EXEC_HELD. Inspect all live ancestors as well so a
+# fresh exclusive request cannot wait on pool capacity owned by its own parent.
+quiet__rig_pool_ancestor() {
+	rig status --json | python3 -c '
+import json, sys
+from pathlib import Path
+holders = json.load(sys.stdin)["holders"]
+pid = int(sys.argv[1])
+ancestors = set()
+for _ in range(64):
+    if pid <= 1 or pid in ancestors:
+        break
+    ancestors.add(pid)
+    try:
+        pid = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        break
+sys.exit(0 if any(h["pid"] in ancestors and any(r["name"].startswith("pool:") for r in h["resources"]) for h in holders) else 1)
+' "$1"
+}
+
+# A cumulative ledger is shared by parallel runners. Re-read it while admission is
+# pending; once a shared command marks admission, its runtime is outside the budget.
+quiet__rig_wait() {
+	local child="$1" label="$2" start="$3" admitted="${4:-}" rc=0 saved_traps
+	QUIET__RIG_EXHAUSTED=0
+	# This runs in the sourcing shell: forward signals to rig while it waits, then put the caller's own
+	# handlers back (a runner's TERM/INT cleanup must survive an exclusive acquire).
+	saved_traps="$(trap -p TERM INT HUP)"
+	trap 'kill -TERM "$child" 2>/dev/null || true' TERM
+	trap 'kill -INT "$child" 2>/dev/null || true' INT
+	trap 'kill -HUP "$child" 2>/dev/null || true' HUP
+	while kill -0 "$child" 2>/dev/null; do
+		if [ "$QUIET__RIG_BUDGET_ACTIVE" = 1 ] && { [ -z "$admitted" ] || [ ! -f "$admitted" ]; }; then
+			if ! quiet__rig_budget "$label" "$start"; then
+				# Admission can race this check. An exclusive grant is released by the
+				# caller after reading rig's output; a shared grant owns its own cleanup.
+				if [ -n "$admitted" ] && [ -f "$admitted" ]; then continue; fi
+				QUIET__RIG_EXHAUSTED=1
+				kill -TERM "$child" 2>/dev/null || true
+				break
+			fi
+			sleep .1
+		else
+			wait "$child" || rc=$?
+		fi
+	done
+	rc=0
+	wait "$child" || rc=$?
+	trap - TERM INT HUP
+	eval "$saved_traps"
+	return "$rc"
+}
+
+quiet__rig_acquire() {
+	local label="$1" owner="$BASHPID" start="$EPOCHREALTIME" output rc=0 line value
+	if [ -n "${RIG_EXEC_HELD:-}" ]; then
+		echo "quiet.sh: cannot acquire exclusive under rig exec: ancestor holds the cpu pool" >&2
+		return 2
+	fi
+	if quiet__rig_pool_ancestor "$owner"; then
+		echo "quiet.sh: cannot acquire exclusive under rig hold: ancestor holds the cpu pool" >&2
+		return 2
+	fi
+	quiet__rig_budget "$label" "$start" || quiet__rig_exhausted "$label" "$QUIET__RIG_SPENT_US"
+	mkdir -p "$QUIET_DIR"
+	output="$(mktemp "$QUIET_DIR/rig-wait.XXXXXX")" || return 1
+	# The owner is this long-lived shell. Command substitution must never choose its pid.
+	# A non-quiet rig ancestor does not cover this fresh hold. Preserve its identity
+	# in the caller, but prevent rig from treating this request as an upgrade to it.
+	GSW_QUIET_RIG_BRIDGE=1 env -u RIG_HOLD_ID -u RIG_HOLD_PID -u RIG_OWNER rig wait --pid "$owner" --owner "gsw:$label" \
+		--timeout "$QUIET__RIG_TIMEOUT" --print-env exclusive:pool:cpu exclusive:ext:gsw-quiet >"$output" &
+	quiet__rig_wait "$!" "$label" "$start" || rc=$?
+	QUIET__RIG_HOLD=""
+	while read -r line; do
+		[[ "$line" == *RIG_HOLD_ID=* ]] || continue
+		value="${line#*RIG_HOLD_ID=}"
+		value="${value%% *}"
+		value="${value#\'}"
+		value="${value%\'}"
+		value="${value#\"}"
+		value="${value%\"}"
+		[[ "$value" =~ ^[a-zA-Z0-9-]+$ ]] && QUIET__RIG_HOLD="$value"
+	done <"$output"
+	rm -f "$output"
+	# Re-check after a grant, before accounting or handing control to the command.
+	quiet__rig_budget "$label" "$start" || QUIET__RIG_EXHAUSTED=1
+	if [ "$QUIET__RIG_EXHAUSTED" = 1 ] || [ "$rc" = 75 ]; then
+		[ -z "$QUIET__RIG_HOLD" ] || rig release --hold "$QUIET__RIG_HOLD"
+		QUIET__RIG_HOLD=""
+		quiet__rig_exhausted "$label" "${QUIET__RIG_SPENT_US:-3600000000}"
+	fi
+	[ "$rc" = 0 ] && [ -n "$QUIET__RIG_HOLD" ] || {
+		echo "quiet.sh: rig could not acquire the cpu pool and quiet lock (exit $rc)" >&2
+		[ "$rc" != 0 ] || rc=1
+		return "$rc"
+	}
+	QUIET__MODE=exclusive
+	quiet__rig_log_acquire exclusive "$label" "$start"
+}
+
+# Shell functions, builtins and aliases need the caller's shell; they are not CPU-accounted.
+# An ancestor check must happen before rig calls its non-nesting command adapter.
+quiet__rig_shared() {
+	[ "$(type -t -- "$1")" = file ] &&
+		[ "$QUIET__DEPTH" = 0 ] && quiet__via_rig && ! quiet__ancestor_hold "$BASHPID" >/dev/null
+}
+
+quiet__rig_run() {
+	local label="$1" start="$EPOCHREALTIME" run_dir admitted rc=0 child
+	shift
+	mkdir -p "$QUIET_DIR"
+	quiet__rig_budget "$label" "$start" || quiet__rig_exhausted "$label" "$QUIET__RIG_SPENT_US"
+	run_dir="$(mktemp -d "$QUIET_DIR/rig-exec.XXXXXX")" || return 1
+	admitted="$run_dir/admitted"
+	GSW_QUIET_RIG_BRIDGE=1 rig exec --label "gsw:$label" --optional-ext shared:gsw-quiet \
+		--timeout "$QUIET__RIG_TIMEOUT" -- bash "$QUIET_SH" rig-command "$label" "$QUIET_LOG" "$start" "$admitted" -- "$@" <&0 &
+	child=$!
+	quiet__rig_wait "$child" "$label" "$start" "$admitted" || rc=$?
+	# rig uses 75 both for admission timeout and a command's own exit code. Only
+	# the admitted command can create this marker; a timeout spends the wait budget.
+	if { [ "$rc" = 75 ] || [ "$QUIET__RIG_EXHAUSTED" = 1 ]; } && [ ! -f "$admitted" ]; then
+		rmdir "$run_dir"
+		quiet__rig_budget "$label" "$start" || true
+		quiet__rig_exhausted "$label" "$QUIET__RIG_SPENT_US"
+	fi
+	rm -f "$admitted"
+	rmdir "$run_dir"
+	return "$rc"
+}
+
+# CLI commands forward signals and wait for the child before dropping its hold.
+quiet__command() {
+	local rc=0
+	"$@" <&0 &
+	local child=$!
+	trap 'kill -TERM "$child" 2>/dev/null || true' TERM INT HUP
+	while :; do
+		rc=0
+		wait "$child" || rc=$?
+		kill -0 "$child" 2>/dev/null || break
+	done
+	trap - TERM INT HUP
+	return "$rc"
+}
+
 
 # quiet__spawn <mode> <label>: starts a holder for this shell and reads its one line.
 quiet__spawn() {
 	local mode="$1" label="$2" line="" owner="$BASHPID"
+	if [ "$mode" = exclusive ] && quiet__via_rig && ! quiet__ancestor_hold "$owner" >/dev/null; then
+		quiet__rig_acquire "$label" || exit $?
+		return 0
+	fi
 	exec {QUIET__RFD}< <(exec bash "$QUIET_SH" hold "$mode" --owner "$owner" --label "$label" --log "$QUIET_LOG" </dev/null)
 	QUIET__HOLDER="$!"
 	read -r -u "$QUIET__RFD" line || true
@@ -793,7 +1016,15 @@ quiet_release() {
 	[ "$QUIET__DEPTH" -gt 0 ] || return 0
 	QUIET__DEPTH=$((QUIET__DEPTH - 1))
 	[ "$QUIET__DEPTH" = 0 ] || return 0
-	quiet__stop_holder
+	if [ -n "$QUIET__RIG_HOLD" ]; then
+		local rc=0
+		rig release --hold "$QUIET__RIG_HOLD" || rc=$?
+		if [ "$rc" != 0 ]; then QUIET__DEPTH=1; return "$rc"; fi
+		QUIET__RIG_HOLD=""
+		quiet__rig_log_release
+	else
+		quiet__stop_holder
+	fi
 	QUIET__MODE=""
 }
 
@@ -801,6 +1032,10 @@ quiet_release() {
 quiet_run() {
 	local mode="$1" label="$2" rc=0
 	shift 3
+	if [ "$mode" = shared ] && quiet__rig_shared "$1"; then
+		(quiet__rig_run "$label" "$@")
+		return $?
+	fi
 	quiet_acquire "$mode" "$label"
 	"$@" || rc=$?
 	quiet_release
@@ -938,6 +1173,30 @@ quiet__main() {
 	local cmd="${1:-}"
 	[ $# -gt 0 ] && shift
 	case "$cmd" in
+	rig-command)
+		local label="$1" start="$3" admitted="$4" rc=0 covered=1
+		QUIET_LOG="$2"
+		unset GSW_QUIET_RIG_BRIDGE
+		shift 5
+		quiet__rig_budget "$label" "$start" || return 75
+		if ! quiet__ancestor_hold "$BASHPID" >/dev/null; then
+			# rig exec can nest under a pool-only ancestor or omit an unconfigured
+			# adapter. The ordinary shared holder still serializes with quiet users.
+			covered=0
+			# The wrapper polls the cumulative ledger until admission. Record this
+			# combined rig/flock wait once, after the final budget check below.
+			GSW_QUIET_WAIT_LEDGER= quiet_acquire shared "$label"
+		fi
+		quiet__rig_budget "$label" "$start" || { quiet_release; return 75; }
+		: >"$admitted" || { quiet_release; return 1; }
+		if [ "$covered" = 0 ] && [ -n "${GSW_QUIET_WAIT_LEDGER:-}" ]; then
+			printf '%s\n' "$(quiet__secs "$start" "$EPOCHREALTIME")" >>"$GSW_QUIET_WAIT_LEDGER"
+		fi
+		if [ "$covered" = 1 ]; then quiet__rig_log_acquire shared "$label" "$start"; fi
+		quiet__command "$@" || rc=$?
+		if [ "$covered" = 1 ]; then quiet__rig_log_release; else quiet_release; fi
+		return "$rc"
+		;;
 	try | want | unwant)
 		quiet__request_cmd "$cmd" "$@"
 		;;
@@ -966,16 +1225,12 @@ quiet__main() {
 		label="${label:0:160}"
 		# The command runs as a child (the hold outlives it); a TERM/INT/HUP to this wrapper is
 		# passed on, so `timeout ... quiet.sh shared -- cmd` never leaves cmd running unlocked.
+		if [ "$cmd" = shared ] && quiet__rig_shared "$1"; then
+			quiet__rig_run "$label" "$@"
+			return $?
+		fi
 		quiet_acquire "$cmd" "$label"
-		"$@" <&0 &
-		local child=$!
-		trap 'kill -TERM "$child" 2>/dev/null || true' TERM INT HUP
-		while :; do
-			rc=0
-			wait "$child" || rc=$?
-			kill -0 "$child" 2>/dev/null || break
-		done
-		trap - TERM INT HUP
+		quiet__command "$@" || rc=$?
 		quiet_release
 		return "$rc"
 		;;

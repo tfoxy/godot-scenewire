@@ -59,6 +59,20 @@ On Linux, every build script holds the machine-wide quiet lock shared (`scripts/
 it waits while a timing measurement runs. Native macOS builds use the hosted runner's Apple tools.
 Run them from anywhere; paths are resolved from the script.
 
+When `rig` is installed and the default machine lock is used, an exclusive quiet acquire takes
+the entire CPU pool and `ext:gsw-quiet` in one hold. Shared command wrappers (`quiet_run shared`
+and `quiet.sh shared -- command`) use `rig exec` for executable files so builds join the machine-wide
+CPU/memory queue. Shell functions, builtins and aliases keep the in-process shared path and are not
+CPU-accounted. In-process shared acquires and light commands keep their existing behavior. Ancestor holds nest
+without another rig request; timing legs still acquire and release individually. Rig acquisitions
+and releases are logged with `via=rig`. Set `GSW_QUIET_VIA_RIG=0` to use the standalone quiet lock;
+private locks (including `RS_QUIET_LOCK_DIR`) and installations without rig use it automatically.
+Rig waits use the remaining quiet wait budget, or 60 minutes when no budget is set.
+An exclusive acquire under any rig hold that includes the CPU pool without a quiet ancestor
+fails immediately with exit 2:
+the job already owns part of the CPU pool and cannot wait for the entire pool. A hold of only non-pool resources
+can coexist with a separate exclusive quiet hold.
+
 ```bash
 S=experiments/render-stream/scripts
 
