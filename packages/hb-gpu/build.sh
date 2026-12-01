@@ -24,7 +24,7 @@
 # Usage: packages/hb-gpu/build.sh   (from anywhere; paths are derived)
 
 set -euo pipefail
-[ -n "${RIG_EXEC_HELD:-}${GSW_HEAVY_REENTRY:-}" ] || GSW_HEAVY_REENTRY=1 exec "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/scripts/heavy.sh" hb-gpu-build -- "$0" "$@"
+[ -n "${RIG_EXEC_HELD:-}${GSW_HEAVY_REENTRY:-}" ] || GSW_HEAVY_REENTRY=1 exec "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/scripts/heavy.sh" hb-gpu-build -- bash "$0" "$@"
 unset GSW_HEAVY_REENTRY
 
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
