@@ -31,9 +31,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --root ../.. --config ../../vitest.config.ts packages/tscn-parser/test"
+    "build": "../../scripts/heavy.sh @godot-scene-web/tscn-parser:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/tscn-parser:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @godot-scene-web/tscn-parser:test -- vitest run --root ../.. --config ../../vitest.config.ts packages/tscn-parser/test"
   },
   "devDependencies": {
     "@godot-scene-web/core": "workspace:*"

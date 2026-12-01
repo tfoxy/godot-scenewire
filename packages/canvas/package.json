@@ -51,9 +51,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "cd ../.. && vitest run --config vitest.config.ts packages/canvas/test"
+    "build": "../../scripts/heavy.sh @godot-scene-web/canvas:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/canvas:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @godot-scene-web/canvas:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/canvas/test \"$@\"' '@godot-scene-web/canvas:test'"
   },
   "dependencies": {
     "@godot-scene-web/canvas-effects": "workspace:*",

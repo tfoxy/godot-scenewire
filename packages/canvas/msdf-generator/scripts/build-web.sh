@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[ -n "${RIG_EXEC_HELD:-}${GSW_HEAVY_REENTRY:-}" ] || GSW_HEAVY_REENTRY=1 exec "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/scripts/heavy.sh" canvas-msdf-generator-build-web -- "$0" "$@"
+unset GSW_HEAVY_REENTRY
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 CRATE="$ROOT/packages/canvas/msdf-generator"
 OUT="${GSW_MSDF_GENERATOR_OUT:-$ROOT/.sts2/msdf-generator-web}"

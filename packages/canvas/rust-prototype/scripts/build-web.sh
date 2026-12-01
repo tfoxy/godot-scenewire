@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[ -n "${RIG_EXEC_HELD:-}${GSW_HEAVY_REENTRY:-}" ] || GSW_HEAVY_REENTRY=1 exec "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/scripts/heavy.sh" canvas-rust-prototype-build-web -- "$0" "$@"
+unset GSW_HEAVY_REENTRY
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 CRATE="$ROOT/packages/canvas/rust-prototype"
 OUT="${GSW_RUST_PROTOTYPE_OUT:-$ROOT/.sts2/rust-prototype-web}"

@@ -30,9 +30,9 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "cd ../.. && vitest run --config vitest.config.ts packages/vue/test"
+    "build": "../../scripts/heavy.sh @godot-scene-web/vue:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/vue:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @godot-scene-web/vue:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/vue/test \"$@\"' '@godot-scene-web/vue:test'"
   },
   "dependencies": {
     "@godot-scene-web/core": "workspace:*",

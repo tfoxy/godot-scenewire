@@ -5,9 +5,9 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "../../scripts/heavy.sh @godot-scene-web/playground:build -- bash -c 'tsc --noEmit && vite build \"$@\"' '@godot-scene-web/playground:build'",
     "dev": "vite --host 127.0.0.1",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/playground:typecheck -- tsc --noEmit"
   },
   "dependencies": {
     "@godot-scene-web/core": "workspace:*",

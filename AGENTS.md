@@ -56,6 +56,8 @@ mise exec -- godot --version
 
 Do not run package managers outside the repo root unless a package-specific command requires it.
 
+Heavy scripts queue through `scripts/heavy.sh` (rig's machine-wide admission queue); you don't need to do anything. If a command seems stuck, run `rig queue`. Exit 75 is a queue timeout, not a failure: retry.
+
 **TypeScript 7.** `tsc` (and therefore `pnpm typecheck`) is TypeScript 7.1 beta, the Go compiler. It has no
 in-process compiler API, so `import ts from "typescript"` does not work: code that needs to parse TypeScript uses
 `typescript/sync` (a tsgo child process) and `typescript/ast` (node guards, `SyntaxKind`), as

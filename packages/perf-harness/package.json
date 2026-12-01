@@ -27,9 +27,9 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --root ../.. --config ../../vitest.config.ts packages/perf-harness/test"
+    "build": "../../scripts/heavy.sh @godot-scene-web/perf-harness:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/perf-harness:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @godot-scene-web/perf-harness:test -- vitest run --root ../.. --config ../../vitest.config.ts packages/perf-harness/test"
   },
   "dependencies": {
     "@godot-scene-web/canvas": "workspace:*",

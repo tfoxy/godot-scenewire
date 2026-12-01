@@ -46,10 +46,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
+    "build": "../../scripts/heavy.sh @godot-scene-web/hb-gpu:build -- tsdown",
     "build:wasm": "./build.sh",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "cd ../.. && vitest run --config vitest.config.ts packages/hb-gpu/test",
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/hb-gpu:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @godot-scene-web/hb-gpu:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/hb-gpu/test \"$@\"' '@godot-scene-web/hb-gpu:test'",
     "test:glyph-pixel": "cd ../.. && GSW_HB_GPU_PIXEL=1 xvfb-run -a vitest run packages/hb-gpu/test/glyphPixelXvfb.test.ts"
   },
   "devDependencies": {

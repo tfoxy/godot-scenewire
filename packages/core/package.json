@@ -31,8 +31,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsdown",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run --root ../.. --config ../../vitest.config.ts packages/core/test"
+    "build": "../../scripts/heavy.sh @godot-scene-web/core:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @godot-scene-web/core:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @godot-scene-web/core:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/core/test \"$@\"' '@godot-scene-web/core:test'"
   }
 }
