@@ -10,6 +10,11 @@ use its results as upper bounds under the recorded load, never as an idle timing
 census RUN... reads uninstrumented census/staging counters for resident arms or a census-only probe.
 Resident runs also report the API-call timings for their three arms.
 materials RUN... reads arm_ns and the exclusive phase counters from ordinary resource results.
+prepare-shaders PROJECT copies gate8-mat with a rendered first-arm/re-arm/re-attach driver.
+shaders RUN... reports those arms' phase counters and SHA-256 of every adopted shader's code.
+It requires zero refusals on Forward+; GL permits only texture/not-2d-unproven refusals.
+Multiple runs compare refusal family/reason/dependents per arm against the first run of
+each renderer, ignoring process-local RIDs and frame numbers. Pass A then B for parity.
 The in-flight/default-texture times are subsets of the texture phases, not additional phases.
 frames RUN... reports the worst three attached callbacks with inclusive phase timings and
 the callback time outside those phases. In particular, hello-wait is fixture synchronization,
@@ -22,15 +27,157 @@ the explicitly timed browser-hello wait. It includes tracing/descheduling and fi
 ms/MB on these small resources is not a bandwidth or large-texture scaling estimate.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
+import shutil
+import struct
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("mode", choices=("prepare", "report", "frames", "materials", "census"))
+parser.add_argument("mode", choices=("prepare", "report", "frames", "materials", "census", "prepare-shaders", "shaders"))
 parser.add_argument("paths", nargs="+", type=Path)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[4]
 cap = root / "experiments/render-stream/capture"
+if args.mode == "prepare-shaders":
+    assert len(args.paths) == 1
+    dest = args.paths[0]
+    shutil.copytree(root / "experiments/render-stream/fixtures/gate8-mat", dest,
+                    ignore=shutil.ignore_patterns(".godot"))
+    (dest / "loader.gd").write_text('''extends Node
+## Runner-owned driver for the unmodified gate8-mat scene.
+var arm_frame: int = 12
+var _api: Object
+var _out: String
+var _frame: int = 0
+var _since: int = 0
+var _round: int = 0
+var _phase: String = "before-load"
+
+func _ready() -> void:
+\t_out = OS.get_environment("RS_SHADER_PROBE_OUT")
+
+func _invoke(method: String) -> void:
+\tvar status: int = _api.call(method, {"linger_ms": 0} if method == "disarm" else {})
+\tif status != OK:
+\t\tpush_error("shader probe: %s returned %d" % [method, status])
+\t\tget_tree().quit(1)
+
+func _armed(info: Dictionary) -> void:
+\t_phase = "streaming"
+\t_since = _frame
+\tvar file := FileAccess.open(_out.path_join("armed-%d.json" % _round), FileAccess.WRITE)
+\tfile.store_string(JSON.stringify({"info": info, "state": _api.call("state")}))
+
+func _disarmed(_info: Dictionary) -> void:
+\t# Capture writes this load-lifetime file again at each disarm.
+\tvar result := FileAccess.get_file_as_string(OS.get_environment("GRC_EVIDENCE_DIR").path_join("result.json"))
+\tvar file := FileAccess.open(_out.path_join("result-%d.json" % _round), FileAccess.WRITE)
+\tfile.store_string(result)
+\t_phase = "settled"
+
+func _arm_failed(reason: Variant) -> void:
+\tpush_error("shader probe: arm failed: " + str(reason))
+\tget_tree().quit(1)
+
+func _process(_delta: float) -> void:
+\t_frame += 1
+\tif _phase == "before-load" and _frame == arm_frame:
+\t\tvar status := GDExtensionManager.load_extension(OS.get_environment("GRC_EXTENSION"))
+\t\tif status != GDExtensionManager.LOAD_STATUS_OK:
+\t\t\tpush_error("shader probe: extension load failed: " + str(status))
+\t\t\tget_tree().quit(1)
+\t\t\treturn
+\t\t_api = Engine.get_singleton("RenderStreamCapture")
+\t\t_api.connect("armed", _armed)
+\t\t_api.connect("disarmed", _disarmed)
+\t\t_api.connect("arm_failed", _arm_failed)
+\t\t_invoke("attach")
+\t\t_phase = "arming"
+\t\t_invoke("arm")
+\telif _phase == "streaming" and _frame >= _since + 24:
+\t\tget_viewport().get_texture().get_image().save_png(_out.path_join("native-%d.png" % _round))
+\t\t_phase = "disarming"
+\t\t_invoke("disarm")
+\telif _phase == "settled":
+\t\tif _round == 2:
+\t\t\tget_tree().quit()
+\t\t\treturn
+\t\tif _round == 1:
+\t\t\t_invoke("detach")
+\t\t_round += 1
+\t\t_since = _frame
+\t\t_phase = "between-arms"
+\telif _phase == "between-arms" and _frame >= _since + 12:
+\t\tif _round == 2:
+\t\t\t_invoke("attach")
+\t\t_phase = "arming"
+\t\t_invoke("arm")
+''')
+    raise SystemExit(0)
+
+if args.mode == "shaders":
+    rows = []
+    refusal_baselines = {}
+    for path in args.paths:
+        base = path / "shaders"
+        host_log = (base / "host/stdout.log").read_text()
+        if any("Vulkan" in line and "Forward+" in line for line in host_log.splitlines()):
+            renderer = "forward_plus"
+        elif any("OpenGL" in line and "Compatibility" in line for line in host_log.splitlines()):
+            renderer = "gl_compatibility"
+        else:
+            raise AssertionError(f"{path}: unknown shader probe renderer")
+        for index, kind in enumerate(("first-arm", "rearm", "reattach"), 1):
+            evidence = base / "evidence" / (f"arm-{index}" if index > 1 else "")
+            result = json.loads((base / f"result-{index - 1}.json").read_text())
+            recording = "recording.rs8" + (f".arm-{index}" if index > 1 else "")
+            assert Path(result["stream"]["path"]).name == recording, f"{path}: stale {kind} result"
+            stats = result["stream"]["gate8"]["adopt_stats"]["material_adoption"]
+            parts = ("get_code", "temp_setup", "temp_set_code", "temp_get_rid", "temp_free",
+                     "adopt", "defaults")
+            subphases = [f"arm_shader_{part}_ns" for part in parts]
+            if all(field in stats for field in subphases):
+                assert sum(stats[field] for field in subphases) == stats["arm_shader_preprocessed_ns"], (
+                    f"{path}: shader sub-phases do not sum to preprocessed time for {kind}")
+            assert (base / f"armed-{index - 1}.json").is_file(), f"{path}: missing {kind}"
+            assert (base / f"native-{index - 1}.png").is_file(), f"{path}: missing rendered {kind}"
+            store = base / (f"store.arm-{index}" if index > 1 else "store")
+            shaders = []
+            for payload in sorted(store.rglob("*")):
+                if not payload.is_file():
+                    continue
+                data = payload.read_bytes()
+                if data[:8] != b"GRP1\r\n\x1a\n":
+                    continue
+                meta_len, = struct.unpack_from("<I", data, 8)
+                code = data[12 + meta_len:]
+                name = ("rel" if b"rel_tinted" in code else "main" if b"instance uniform" in code
+                        else "spare" if b"tinted(" in code else "builtin")
+                shaders.append(dict(name=name, payload_sha256=hashlib.sha256(data).hexdigest(),
+                                    code_sha256=hashlib.sha256(code).hexdigest(), code_bytes=len(code)))
+            assert {shader["name"] for shader in shaders} >= {"main", "rel", "spare"}, (
+                f"{path}: missing gate8-mat shader payloads for {kind}")
+            load_1min = float((base / "loadavg.txt").read_text().split()[0])
+            refusals = json.loads((evidence / "refusals.json").read_text())["records"]
+            assert stats["shaders_include_refused"] == 0, f"{path}: shader include refusal for {kind}"
+            for refusal in refusals:
+                assert (renderer == "gl_compatibility" and refusal["family"] == "texture"
+                        and refusal["reason"] == "not-2d-unproven"), (
+                    f"{path}: unexpected refusal for {renderer} {kind}: {refusal}")
+            # Preserve multiplicity and dependents; only process-local RID/frame facts differ.
+            signature = sorted(json.dumps({key: refusal[key] for key in ("family", "reason", "dependents")},
+                                          sort_keys=True) for refusal in refusals)
+            reference_path, reference = refusal_baselines.setdefault((renderer, kind), (path, signature))
+            assert signature == reference, (
+                f"{path}: refusal set differs for {renderer} {kind} from {reference_path}: "
+                f"{signature} != {reference}")
+            rows.append(dict(run=str(path.resolve()), renderer=renderer, arm=index, kind=kind,
+                             load_1min=load_1min, **stats,
+                             shader_payloads=shaders, refusals=refusals))
+    print(json.dumps({"shader_adoption": rows}, indent=2))
+    raise SystemExit(0)
+
 if args.mode == "census":
     # Ordinary, uninstrumented resource probes. Frame intervals include synchronization;
     # staged_max_frame_ms isolates the census/texture drain from the browser hello wait.

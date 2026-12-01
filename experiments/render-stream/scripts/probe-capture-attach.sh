@@ -6,6 +6,8 @@
 # --cycle requires --gsw-bundle (build-rs-core.sh + gate7-tool.ts gsw-bundle) and Python Pillow.
 # --resource-baseline checks an older extension without the identity/census reuse counters.
 # --census-seed N seeds a large listing after import; --census-only times its first arm only.
+# --shader-fixture collects rendered first-arm/re-arm/re-attach timings without a receiver.
+# Pair --extension builds and --rendering-method forward_plus|gl_compatibility for shader A/B.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXPERIMENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -22,9 +24,15 @@ RESOURCE_BASELINE=0
 CANVAS_TEXTURE_RESOLVE=""
 CENSUS_SEED=0
 CENSUS_ONLY=0
+SHADER_FIXTURE=0
+RENDERING_METHOD=gl_compatibility
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--out) OUT="$2"; shift 2 ;;
+	--shader-fixture) SHADER_FIXTURE=1; shift ;;
+	--rendering-method)
+		case "${2:-}" in forward_plus|gl_compatibility) RENDERING_METHOD="$2" ;; *) echo 'unsupported rendering method' >&2; exit 2 ;; esac
+		shift 2 ;;
 	--census-seed)
 		[[ "${2:-}" =~ ^[0-9]+$ ]] || { echo '--census-seed requires a nonnegative integer' >&2; exit 2; }
 		CENSUS_SEED="$2"; shift 2 ;;
@@ -40,11 +48,14 @@ while [ "$#" -gt 0 ]; do
 	--resources) RESOURCES=1; CYCLE=1; shift ;;
 	--large-textures) LARGE_TEXTURES=1; RESOURCES=1; CYCLE=1; shift ;;
 	--sabotage-detach) SABOTAGE_DETACH=1; shift ;;
-	--help|-h) sed -n '2,6p' "$0"; exit 0 ;;
+	--help|-h) sed -n '2,10p' "$0"; exit 0 ;;
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
 [ -n "$OUT" ] || { echo '--out is required' >&2; exit 2; }
+if [ "$SHADER_FIXTURE" = 1 ] && { [ "$CYCLE" = 1 ] || [ "$CENSUS_ONLY" = 1 ] || [ "$CENSUS_SEED" -gt 0 ]; }; then
+	echo '--shader-fixture cannot be combined with cycle/resource/census options' >&2; exit 2
+fi
 if [ "$CYCLE" = 1 ] && { [ "$CENSUS_ONLY" = 1 ] || [ "$CENSUS_SEED" -gt 0 ]; }; then
 	echo 'census options cannot be combined with resident cycles' >&2; exit 2
 fi
@@ -55,7 +66,7 @@ else
 	echo 'run build-capture.sh first' >&2; exit 2;
 	}
 fi
-if [ "$CYCLE" != 1 ] && [ "$CENSUS_ONLY" != 1 ] && [ ! -f "$EXPERIMENT_DIR/receiver/ext/build/librs_core_ext.so" ]; then
+if [ "$CYCLE" != 1 ] && [ "$CENSUS_ONLY" != 1 ] && [ "$SHADER_FIXTURE" != 1 ] && [ ! -f "$EXPERIMENT_DIR/receiver/ext/build/librs_core_ext.so" ]; then
 	echo 'run the receiver import and build-rs-core-ext.sh first' >&2; exit 2
 fi
 if [ -n "$BUNDLE" ] && [ ! -f "$BUNDLE/build.json" ]; then
@@ -102,6 +113,42 @@ cleanup() {
 	if [ -n "${GS_RUN_DIR:-}" ]; then gs_teardown "$GS_RUN_DIR" || true; fi
 }
 trap cleanup EXIT
+if [ "$SHADER_FIXTURE" = 1 ]; then
+	python3 "$SCRIPT_DIR/lib/late-attach-hitch.py" prepare-shaders "$OUT/project"
+	LEG_ENV=()
+	run_headless "$OUT/import" none -- mise exec -- godot --headless --path "$OUT/project" --import
+	[ "$(cat "$OUT/import/exit-code.txt")" = 0 ]
+	gs_start 640 360 "$OUT/gamescope-shaders"
+	mkdir -p "$OUT/shaders/evidence"
+	LEG_ENV=(GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=detached
+		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip GRC_STREAM_VERSION=8 GRC_VALIDATION_LOG=off
+		GRC_EVIDENCE_DIR="$OUT/shaders/evidence" RS_SHADER_PROBE_OUT="$OUT/shaders"
+		GRC_STREAM_OUT="$OUT/shaders/recording.rs8" GRC_RESOURCE_STORE_DIR="$OUT/shaders/store"
+		RS_FIXTURE_QUIT_FRAME=600 XDG_DATA_HOME="$OUT/shaders/xdg-data")
+	RENDERED_EXTRA_ARGS=(--max-fps 60 --rendering-method "$RENDERING_METHOD")
+	if [ "$RENDERING_METHOD" = forward_plus ]; then
+		RENDERED_EXTRA_ARGS+=(--rendering-driver vulkan)
+	fi
+	timing_leg_begin shader-attach
+	cat /proc/loadavg >"$OUT/shaders/loadavg.txt"
+	run_rendered "$OUT/shaders/host" "$OUT/project"
+	timing_leg_end
+	[ "$(cat "$OUT/shaders/host/exit-code.txt")" = 0 ]
+	if rg -q 'SCRIPT ERROR|ERROR:' "$OUT/shaders/host/stdout.log"; then
+		echo 'shader probe: host error; see shaders/host/stdout.log' >&2; exit 1
+	fi
+	if [ "$RENDERING_METHOD" = forward_plus ]; then
+		rg -q 'Vulkan.*Forward\+' "$OUT/shaders/host/stdout.log"
+	else
+		rg -q 'OpenGL.*Compatibility' "$OUT/shaders/host/stdout.log"
+	fi
+	python3 "$SCRIPT_DIR/lib/late-attach-hitch.py" shaders "$OUT" >"$OUT/shaders/summary.json"
+	gs_teardown "$GS_RUN_DIR"
+	GS_RUN_DIR=""
+	quiet_summary "$OUT" "$(quiet__secs "$LEGS_QUIET_T0" "$EPOCHREALTIME")"
+	echo "probe-capture-attach: shader evidence $OUT"
+	exit 0
+fi
 if [ "$CYCLE" = 1 ]; then
 	# One rendered host and three browser streams; resources keeps the first re-arm attached.
 	fixture="$OUT/project"
