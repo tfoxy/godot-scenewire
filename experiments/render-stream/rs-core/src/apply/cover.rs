@@ -80,6 +80,7 @@ pub(super) struct CoverState {
     pub(super) group_ranges: Vec<gsw_canvas_draw_list::cover::groups::GroupRange>,
     pub(super) groups_off: bool,
     pub(super) group_merge_off: bool,
+    pub(super) group_sink_off: bool,
     pub(super) group_merge_check: bool,
     /// Diagnostic input table, before either group optimization, for the next restore.
     group_restore_check: Option<Table>,
@@ -301,6 +302,7 @@ impl Applier {
             applier: self,
         };
         let original = self.cover.group_merge_check.then(|| group_check_digest(&list));
+        groups.sink_off = self.cover.group_sink_off;
         changed |= groups.merge(
             &mut list,
             &facts,
@@ -310,6 +312,7 @@ impl Applier {
             let mut plain = list.clone();
             groups.restore_merge_copy(&mut plain);
             assert_eq!(original, group_check_digest(&plain), "group restore changed list fields");
+            assert!(groups.check_sink_dependencies(&plain, &facts), "invalid group sink dependencies");
             assert!(
                 groups.check_merge(&plain, &list),
                 "group merge changed more than order and indices"
@@ -375,6 +378,11 @@ impl Applier {
     /// Whether disjoint, scissored Copy groups share a back-buffer pass (default on).
     pub fn set_group_merge(&mut self, on: bool) {
         self.cover.group_merge_off = !on;
+    }
+
+    /// Whether disjoint group blocks may sink past independent target writes (default on).
+    pub fn set_group_sink(&mut self, on: bool) {
+        self.cover.group_sink_off = !on;
     }
 
     /// Opt-in exhaustive diagnostics: check each merge and the next apply's restored input.

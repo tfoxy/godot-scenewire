@@ -88,6 +88,9 @@ it.each(
       gpuFormatMask: "bptc,s3tc,etc2,astc",
     },
     { repeats: 1, windowed: true, traceReady: true },
+    { repeats: 1, windowed: true, groupSink: "0" },
+    { repeats: 1, windowed: true, groupSink: "1" },
+    { repeats: 2, windowed: true, groupPassInventory: true },
     {
       repeats: 2,
       windowed: true,
@@ -167,6 +170,8 @@ it.each(
     warm: null,
     memo: null,
     gpuFormatMask: null,
+    groupSink: null,
+    groupPassInventory: false,
     memoHit: true,
     sabotage: "",
     traceReady: false,
@@ -194,6 +199,8 @@ it.each(
   warm,
   memo,
   gpuFormatMask,
+  groupSink,
+  groupPassInventory,
   memoHit,
   sabotage,
   traceReady,
@@ -261,6 +268,8 @@ it.each(
   const events: string[] = [];
   const restoreFlow: string[] = [];
   const shotPaths: string[] = [];
+  const shotEvidence: { seq: number; group_passes: unknown }[] = [];
+  const groupPasses = [{ surface: 0, back_buffer_passes: 1, target_passes: 2 }];
   let uploaded:
     | {
         window: { from: number; to: number };
@@ -295,6 +304,8 @@ it.each(
   class FakeRs {
     constructor(_canvas: HTMLCanvasElement, options: string) {
       const parsed = JSON.parse(options);
+      expect(parsed.groupSink).toBe(groupSink !== "0");
+      expect(parsed.groupPassInventory).toBe(groupPassInventory);
       if (gpuFormatMask !== null)
         expect(parsed.gpu_format_mask).toBe(gpuFormatMask);
       else expect(parsed).not.toHaveProperty("gpu_format_mask");
@@ -448,7 +459,10 @@ it.each(
       return JSON.stringify({ verified });
     }
     evidence_json() {
-      return JSON.stringify({ record_digests: digested });
+      return JSON.stringify({
+        record_digests: digested,
+        ...(groupPassInventory ? { group_passes: groupPasses } : {}),
+      });
     }
     shot() {
       return 512;
@@ -496,6 +510,8 @@ it.each(
   vi.stubGlobal("fetch", async (_url: string, options?: RequestInit) => {
     if (options?.method === "PUT") {
       if (_url.endsWith(".rgba")) shotPaths.push(_url);
+      else if (_url.endsWith(".rgba.json"))
+        shotEvidence.push(JSON.parse(String(options.body)));
       else uploaded = JSON.parse(String(options.body));
     }
     if (_url.endsWith("index.jsonl"))
@@ -530,6 +546,8 @@ it.each(
     if (warm !== null) params.set("warm", warm);
     if (memo !== null) params.set("memo", memo);
     if (gpuFormatMask !== null) params.set("gpu-format-mask", gpuFormatMask);
+    if (groupSink !== null) params.set("groupsink", groupSink);
+    if (groupPassInventory) params.set("group-pass-inventory", "1");
     if (sabotage) params.set("sabotage", sabotage);
     if (ablate) params.set("ablate", "drop:noop");
     if (policy !== null) params.set("policy", policy);
@@ -791,6 +809,13 @@ it.each(
     if (windows || arms)
       expect(new Set(allShots.map((s) => s.path)).size).toBe(allShots.length);
     expect(shotPaths).toHaveLength(allShots.length);
+    expect(
+      shotEvidence.map(({ seq, group_passes }) => ({ seq, group_passes })),
+    ).toEqual(
+      groupPassInventory
+        ? allShots.map(({ seq }) => ({ seq, group_passes: groupPasses }))
+        : [],
+    );
     if (windows || arms) {
       const bounds = windows
         ? windows.split(",").map((s) => s.split("-").map(Number))

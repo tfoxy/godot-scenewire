@@ -132,8 +132,14 @@ fn insert_target(list: &mut DrawList, groups: &mut [GroupRange], at: usize, rect
 }
 
 #[test]
-fn target_hit_stops_run_and_target_miss_keeps_all_target_draws_in_order() {
-    for (rect, expected) in [([70., 10., 5., 5.], (2, 3)), ([120., 10., 5., 5.], (1, 2))] {
+fn target_hit_sinks_disjoint_blocks_and_target_miss_keeps_target_order() {
+    // Group regions are [9,9,12,12], [39,9,12,12], [69,9,12,12]; even a further
+    // one-texel bilinear guard leaves them disjoint. The hit at x=70 prevents
+    // hoisting the last producer, but misses both earlier blocks, so sinking those
+    // blocks past it is exact and gives (1,2). All draws are builtin (no screen
+    // reader), all openings are Copies, and neither mip generation nor sampling is
+    // enabled. Only this disjoint crossed target write may move ahead of composites.
+    for rect in [[70., 10., 5., 5.], [120., 10., 5., 5.]] {
         let (mut list, mut groups) = fixture(&[10., 40., 70.]);
         insert_target(&mut list, &mut groups, 2, rect);
         let target: Vec<_> = list
@@ -143,14 +149,19 @@ fn target_hit_stops_run_and_target_miss_keeps_all_target_draws_in_order() {
             .map(|d| d.first_index)
             .collect();
         run(&mut list, &groups);
-        assert_eq!(passes(&list), expected);
+        assert_eq!(passes(&list), (1, 2));
+        let expected = if rect[0] == 70. {
+            vec![target[1], target[0], target[2], target[3]]
+        } else {
+            target
+        };
         assert_eq!(
             list.draws
                 .iter()
                 .filter(|d| d.flags & DRAW_TO_BACK_BUFFER == 0)
                 .map(|d| d.first_index)
                 .collect::<Vec<_>>(),
-            target
+            expected
         );
     }
 }

@@ -420,6 +420,8 @@ export async function runBench(
       digest: arm === "gsw-rs-inline" ? "inline" : "deferred",
       sabotage,
       ablate: benchParams.get("ablate") ?? "",
+      groupSink: benchParams.get("groupsink") !== "0",
+      groupPassInventory: benchParams.get("group-pass-inventory") === "1",
       ...(backing !== null ? { backing: String(backing) } : {}),
       format: "rgb10a2",
       ...(benchParams.has("gpu-format-mask")
@@ -951,6 +953,16 @@ export async function runBench(
           path,
           new Uint8Array(memory.buffer, sp, w * h * 4).slice(),
         );
+        if (benchParams.get("group-pass-inventory") === "1") {
+          await put(
+            nonce,
+            `${path}.json`,
+            JSON.stringify({
+              seq: st.seq,
+              ...JSON.parse(gs.evidence_json()),
+            }),
+          );
+        }
         shots.push({ frame: st.frame, seq: st.seq, path });
       }
       if (marked) {

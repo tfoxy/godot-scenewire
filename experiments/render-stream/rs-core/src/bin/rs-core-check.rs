@@ -115,7 +115,7 @@ fn usage() -> ExitCode {
          rs-core-check client-diff <recording>... [--store <dir>] [--sabotage ph2-skip-body-digest|ph2-skip-dep-texture|ph2-park-stale|ph2-skip-material-textures]\n  \
          rs-core-check draw-skip-diff <recording>... [--store <dir>] [--every N] [--sabotage ph3-drop-pending]\n  \
          rs-core-check calls <recording> [--store <dir>] [--seqs a,b] [--every N] [--slots 1|4]\n  \
-         rs-core-check fill <recording> [--store <dir>] [--seqs a,b] [--every N] [--cell 8] [--damage [<summary.json>]] [--damage-every N] [--pin-time | --time-hz N (0=live)] [--damage-compare-naive] [--draws <dir>] [--draw-classes on] [--cover off] [--noop off] [--tiles off] [--group-cells off]\n  \
+         rs-core-check fill <recording> [--store <dir>] [--seqs a,b] [--every N] [--cell 8] [--damage [<summary.json>]] [--damage-every N] [--pin-time | --time-hz N (0=live)] [--damage-compare-naive] [--draws <dir>] [--draw-classes on] [--passes on] [--cover off] [--noop off] [--tiles off] [--group-cells off]\n  \
          rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]\n  \
          rs-core-check motion <recording> [--store <dir>] [--why]\n  \
          rs-core-check live-decode <coded> [--expect <recording>] [--bases keep|none] [--repeats N] [--stats <jsonl>] [--sabotage drop-base|wrong-prefix]"

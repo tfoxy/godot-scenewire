@@ -11,6 +11,9 @@ use std::process::ExitCode;
 #[path = "fill_classes.rs"]
 mod fill_classes;
 
+#[path = "passes.rs"]
+mod passes;
+
 fn group_owner_textures(
     merged: &gsw_canvas_draw_list::DrawList,
     unmerged: &gsw_canvas_draw_list::DrawList,
@@ -36,6 +39,8 @@ fn group_owner_textures(
 /// transpiler, so every shader gets a synthetic program whose screen sampling and `TIME` use come
 /// from its code. A texture counts as opaque when its RGBA8 upload has no alpha below 255, and a
 /// draw when every texel it samples is (a barycentric grid of samples inside each triangle).
+/// `--passes on` replaces fill sampling with a host-only ordered pass inventory, sampled by
+/// sequence number (`--seqs` or `--every`). Programs retain conservative vertex-stage facts.
 /// `--draws <dir>` writes, for each printed transaction, `<dir>/draws-<seq>.jsonl`: one line per
 /// draw (class, fragments, bounds, blend, texture, program, the opaque share of its sampled
 /// texels and its first vertex's colour and modulate alpha).
@@ -115,6 +120,7 @@ pub(crate) fn replay(
     };
     let draws_dir = args.get("draws").map(PathBuf::from);
     let draw_classes = args.get("draw-classes") == Some("on");
+    let pass_inventory = args.get("passes") == Some("on");
     let mut run = || -> Result<(), wire::Error> {
         let data = std::fs::read(path)
             .map_err(|e| wire::Error::new("recording-unreadable", e.to_string()))?;
@@ -157,6 +163,7 @@ pub(crate) fn replay(
         a.set_cover_tiles(args.get("tiles") != Some("off"));
         a.set_group_scissor(args.get("group-scissor") != Some("off"));
         a.set_group_merge(args.get("group-merge") != Some("off"));
+        a.set_group_sink(args.get("group-sink") != Some("off"));
         a.set_group_cells(args.get("group-cells") != Some("off"));
         let mut payloads = PayloadStore::default();
         let mut need = Vec::new();
@@ -191,7 +198,9 @@ pub(crate) fn replay(
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. } => {}
                 Accepted::Transaction => {
-                    if census.as_ref().is_some_and(|c| c.past_end(v.state().seq)) {
+                    if (pass_inventory && seqs.as_ref().and_then(|s| s.iter().max())
+                        .is_some_and(|&end| v.state().seq > end))
+                        || census.as_ref().is_some_and(|c| c.past_end(v.state().seq)) {
                         break;
                     }
                     payloads.accept_transaction(&v, span.bytes(&data))?;
@@ -210,7 +219,7 @@ pub(crate) fn replay(
                             }
                         }
                         if !loaded {
-                            if draw_classes {
+                            if draw_classes || pass_inventory {
                                 missing_hashes.insert(h.to_hex());
                             }
                             if let Some(c) = census.as_mut() {
@@ -218,14 +227,17 @@ pub(crate) fn replay(
                             }
                         }
                     }
-                    if let Some(c) = census.as_mut() {
-                        c.vertex_stage_programs += register_census_programs(
+                    if census.is_some() || pass_inventory {
+                        let vertex_programs = register_census_programs(
                             &mut a,
                             v.state(),
                             &payloads,
                             &mut programs,
                             Some(&mut shader_use),
                         )?;
+                        if let Some(c) = census.as_mut() {
+                            c.vertex_stage_programs += vertex_programs;
+                        }
                     } else {
                         register_synthetic_programs(
                             &mut a,
@@ -244,6 +256,24 @@ pub(crate) fn replay(
                             let line = c.observe(&a, v.state(), v.item_meta());
                             writeln!(out, "{line}")
                                 .map_err(|e| wire::Error::new("io", e.to_string()))?;
+                        }
+                        a.list.consumed();
+                        continue;
+                    }
+                    if pass_inventory {
+                        let seq = v.state().seq;
+                        let want = seqs.as_ref().map_or_else(
+                            || seq >= 0 && (seq as usize).is_multiple_of(every),
+                            |seqs| seqs.contains(&seq),
+                        );
+                        n += 1;
+                        if want {
+                            let line = passes::observe(&a, v.state(), &missing_hashes);
+                            writeln!(out, "{line}")
+                                .map_err(|e| wire::Error::new("io", e.to_string()))?;
+                        }
+                        if let Some(surfaces) = a.surfaces.as_mut() {
+                            surfaces.consumed();
                         }
                         a.list.consumed();
                         continue;
@@ -996,7 +1026,7 @@ pub(crate) fn register_synthetic_programs(
     Ok(())
 }
 
-/// Census alone needs conservative vertex bounds; ordinary synthetic programs keep their facts.
+/// Census and pass inventory need conservative vertex bounds; ordinary fill keeps its facts.
 pub(crate) fn register_census_programs(
     a: &mut render_stream_core::apply::Applier,
     state: &render_stream_core::state::ResolvedState,
@@ -1007,8 +1037,8 @@ pub(crate) fn register_census_programs(
     >,
 ) -> Result<u32, wire::Error> {
     use render_stream_core::apply::programs::ProgramEntry;
-    // Capture only new hashes before the ordinary helper resolves them. The override is census-only;
-    // every other caller retains the same synthetic metadata and does not scan vertex code.
+    // Capture only new hashes before the ordinary helper resolves them. The override is diagnostic;
+    // ordinary fill retains the same synthetic metadata and does not scan vertex code.
     let pending: std::collections::HashSet<_> = a
         .pending_shaders(state)
         .into_iter()

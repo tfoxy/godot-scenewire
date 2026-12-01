@@ -399,6 +399,7 @@ impl Applier {
         self.cover_walk = root.cover_walk;
         self.cover.groups_off = root.cover.groups_off;
         self.cover.group_merge_off = root.cover.group_merge_off;
+        self.cover.group_sink_off = root.cover.group_sink_off;
         self.cover.group_merge_check = root.cover.group_merge_check;
         self.cover.groups.cells_off = root.cover.groups.cells_off;
         // Diagnostics (`rs-core-check walk-diff`): an oracle root's surfaces walk every apply too.

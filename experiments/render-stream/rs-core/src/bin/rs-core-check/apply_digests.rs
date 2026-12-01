@@ -87,6 +87,7 @@ fn output_digest_mode(a: &Applier, undo_merge: bool, legacy_groups: bool, loose:
 #[derive(Clone, Copy, Default)]
 struct ReplayOptions<'a> {
     deferred_cover: bool,
+    conservative_programs: bool,
     settle_skips_refresh: bool,
     overrides: bool,
     digest: &'a str,
@@ -162,6 +163,7 @@ fn replay(
     a.ov_sabotage.settle_skips_refresh = options.settle_skips_refresh;
     a.set_group_scissor(group_scissor);
     a.set_group_merge(group_merge != "off");
+    a.set_group_sink(group_merge != "sink-off");
     a.set_group_merge_check(group_merge == "verify");
     let mut payloads = PayloadStore::default();
     let mut retention = Retention::default();
@@ -202,7 +204,11 @@ fn replay(
             }
         }
         if synthetic {
-            fill_cmd::register_synthetic_programs(a, v.state(), payloads, &mut programs, None)?;
+            if options.conservative_programs {
+                fill_cmd::register_census_programs(a, v.state(), payloads, &mut programs, None)?;
+            } else {
+                fill_cmd::register_synthetic_programs(a, v.state(), payloads, &mut programs, None)?;
+            }
         }
         // The first N applies use the initial setting; the next apply sees the first flip.
         if options.tiles_schedule > 0 && applies > 0 && applies % options.tiles_schedule == 0 {
@@ -347,11 +353,11 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         _ => return usage(),
     };
     let group_merge = match args.get("group-merge").unwrap_or("on") {
-        mode @ ("on" | "off" | "undo" | "verify") => mode,
+        mode @ ("on" | "off" | "undo" | "verify" | "sink-off") => mode,
         _ => return usage(),
     };
     let synthetic = match args.get("programs").unwrap_or("synthetic") {
-        "synthetic" => true,
+        "synthetic" | "conservative" => true,
         "unregistered" => false,
         _ => return usage(),
     };
@@ -409,7 +415,7 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         };
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         let rows = replay(
-            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
+            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { conservative_programs: args.get("programs") == Some("conservative"), deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
         )?;
         if group_merge == "verify" {
             eprintln!(

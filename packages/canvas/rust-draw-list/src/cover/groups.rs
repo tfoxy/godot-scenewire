@@ -156,6 +156,8 @@ pub struct GroupWalk {
     merger: merge::MergeWalk,
     /// Diagnostics may disable only the dead-cell facts, retaining C0 scissors.
     pub cells_off: bool,
+    /// Disable dependency-checked block sinking, retaining the existing producer hoist.
+    pub sink_off: bool,
 }
 
 fn xywh(r: PxRect) -> [i32; 4] {
@@ -446,10 +448,11 @@ impl GroupWalk {
     }
 
     /// Hoist disjoint Copy groups after the first group's children. Call after scissoring and
-    /// compaction. The prefix before the first back-buffer operation stays fixed, including
-    /// every index the target depth window tests.
+    /// compaction. Independent whole blocks may also sink to the last opening. The original
+    /// prefix and its explicit depth_draws stay fixed: newly moved target draws are unlisted
+    /// and must never acquire a depth test from the later screen-operation boundary.
     pub fn merge(&mut self, list: &mut DrawList, facts: &impl CoverFacts, on: bool) -> bool {
-        self.merger.run(list, &mut self.work, facts, on)
+        self.merger.run(list, &mut self.work, facts, on, !self.sink_off)
     }
 
     pub fn work(&self) -> &[GroupWork] {
@@ -459,6 +462,11 @@ impl GroupWalk {
     /// Undo only the permutation in a diagnostic clone, keeping the group scissors.
     pub fn restore_merge_copy(&self, list: &mut DrawList) {
         self.merger.restore_copy(list);
+    }
+
+    /// Re-prove every block sink using the original conservative geometry and program facts.
+    pub fn check_sink_dependencies(&self, before: &DrawList, facts: &impl CoverFacts) -> bool {
+        self.merger.check_dependencies(before, facts)
     }
 
     /// Check every draw field and remapped operation/instance index against the input table.

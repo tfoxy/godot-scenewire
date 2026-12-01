@@ -121,6 +121,34 @@ fn execute_lists(
     result
 }
 
+/// Finish a successful execution while its surface order is still available to diagnostics.
+/// The optional snapshot follows execute_lists: surface passes in order, then the root.
+fn finish_successful_draw(a: &mut Applier, group_passes: Option<&mut String>) {
+    if let Some(saved) = group_passes {
+        let mut passes = Vec::new();
+        let mut observe = |list: &gsw_canvas_draw_list::DrawList| {
+            let report = gsw_canvas_draw_list::fill::account(list, &Default::default());
+            passes.push(format!(
+                "{{\"surface\":{},\"back_buffer_passes\":{},\"target_passes\":{}}}",
+                list.target.surface, report.back_buffer_passes, report.target_passes
+            ));
+        };
+        if let Some(surfaces) = &a.surfaces {
+            for (list, _) in surfaces.passes() {
+                observe(list);
+            }
+        }
+        observe(&a.list);
+        *saved = passes.join(",");
+    }
+    debug_assert!(!a.cover_due());
+    a.list.consumed();
+    debug_assert!(!a.cover_due());
+    if let Some(set) = a.surfaces.as_mut() {
+        set.consumed();
+    }
+}
+
 fn check_backing_scale(scale: f64) -> Result<(), &'static str> {
     if scale.is_finite() && scale > 0.0 && scale <= 1.0 {
         Ok(())
@@ -425,6 +453,8 @@ struct Opts {
     /// `no-cover-tiles`: the cover walk's tile half off, so the root list carries no depth
     /// tables (an A/B of the depth-tested tiles; it changes no pixel).
     no_cover_tiles: bool,
+    no_group_sink: bool,
+    group_pass_inventory: bool,
     /// PM6a's receiver sabotage `ignore-particle-emits` on GSW: every wire emit is dropped
     /// (counted `emits_dropped`) instead of consumed.
     ignore_particle_emits: bool,
@@ -670,6 +700,8 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.summary_log = json.contains("\"log\":\"summary\"");
     o.client_tweens = json.contains("\"client_tweens\":true");
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
+    o.no_group_sink = json.contains("\"groupSink\":false");
+    o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
     o.live_protocol = if json.contains("\"live_protocol\":19") {
         19
     } else if json.contains("\"live_protocol\":18") {
@@ -1104,6 +1136,8 @@ pub struct GswRs {
     digested: usize,
     stats: Stats,
     last_exec: ExecStats,
+    /// Opt-in inventory of the last successful draw, retained after list consumption.
+    last_group_passes: String,
     deferred_frees: DeferredFrees,
     /// I1: the item queries' scratch, empty until an extension queries: one item's
     /// [`QUERY_ROW`] floats (`query_item`), the batch's ids (`query_ids`) and its rows
@@ -1399,6 +1433,7 @@ impl GswRs {
             digested: 0,
             stats: Stats::default(),
             last_exec: ExecStats::default(),
+            last_group_passes: String::new(),
             deferred_frees: DeferredFrees::default(),
             query: QueryScratch::default(),
             particles_scratch: Vec::new(),
@@ -2196,6 +2231,7 @@ impl GswRs {
         applier.sabotage = self.opts.apply;
         applier.cover_walk = !self.opts.no_cover_walk;
         applier.set_cover_tiles(!self.opts.no_cover_tiles);
+        applier.set_group_sink(!self.opts.no_group_sink);
         applier.viewports_enabled = !self.opts.no_viewports;
         set_max_texture_side(&mut applier, self.executor.as_ref());
         applier.ov_sabotage = self.opts.ov;
@@ -2697,6 +2733,7 @@ impl GswRs {
         applier.sabotage = self.opts.apply;
         applier.cover_walk = !self.opts.no_cover_walk;
         applier.set_cover_tiles(!self.opts.no_cover_tiles);
+        applier.set_group_sink(!self.opts.no_group_sink);
         applier.viewports_enabled = !self.opts.no_viewports;
         set_max_texture_side(&mut applier, self.executor.as_ref());
         applier.half_instances = v.session().engine.rendering_method == "gl_compatibility";
@@ -3680,12 +3717,10 @@ impl GswRs {
                         return -1;
                     }
                 }
-                debug_assert!(!a.cover_due());
-                a.list.consumed();
-                debug_assert!(!a.cover_due());
-                if let Some(set) = a.surfaces.as_mut() {
-                    set.consumed();
-                }
+                finish_successful_draw(
+                    a,
+                    self.opts.group_pass_inventory.then_some(&mut self.last_group_passes),
+                );
                 self.deferred_frees.clear();
                 self.last_exec = es;
                 self.stats.damage_mode = es.damage_mode;
@@ -4727,6 +4762,9 @@ impl GswRs {
                 out.push_str(&format!(",\"last_record_sha256\":\"{}\"", last.to_hex()));
             }
         }
+        if self.opts.group_pass_inventory {
+            out.push_str(&format!(",\"group_passes\":[{}]", self.last_group_passes));
+        }
         out.push_str(&format!(",\"last_exec\":{}", self.last_exec.to_json()));
         if self.version >= 11 {
             let w = &self.w11;
@@ -4973,6 +5011,50 @@ mod ablation_tests {
                 "plain:shader must stay builtin after an override walk"
             );
         }
+    }
+
+    #[test]
+    fn group_pass_inventory_retains_consumed_surface_passes() {
+        use fixture_core::{
+            validate::{Options, Validator},
+            wire,
+        };
+        let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
+        let spans = wire::split_records(data, 16).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+        v.accept(spans[1].bytes(data), spans[1].offset).unwrap();
+        let mut a = Applier::new(viewport());
+        a.apply(v.state(), v.delta(), &super::PayloadStore::default());
+        a.settle_cover();
+        let expected: Vec<_> = a
+            .surfaces
+            .as_ref()
+            .unwrap()
+            .passes()
+            .map(|(list, _)| list.target.surface)
+            .chain(std::iter::once(0))
+            .collect();
+        assert!(expected.len() > 1, "fixture must execute non-root surfaces");
+        let mut saved = String::new();
+        super::finish_successful_draw(&mut a, Some(&mut saved));
+        assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 0);
+        let evidence = format!("{{\"group_passes\":[{saved}]}}");
+        assert_eq!(evidence.matches("\"surface\":").count(), expected.len());
+        let mut position = 0;
+        for surface in expected {
+            let row = format!("{{\"surface\":{surface},");
+            let offset = evidence[position..]
+                .find(&row)
+                .unwrap_or_else(|| panic!("missing executed surface {surface} in {evidence}"));
+            position += offset + row.len();
+        }
+    }
+
+    #[test]
+    fn group_sink_is_default_on_and_can_be_disabled_at_load() {
+        assert!(!super::parse_options("{}").unwrap().no_group_sink);
+        assert!(super::parse_options(r#"{"groupSink":false}"#).unwrap().no_group_sink);
+        assert!(!super::parse_options(r#"{"groupSink":true}"#).unwrap().no_group_sink);
     }
 
     #[test]
