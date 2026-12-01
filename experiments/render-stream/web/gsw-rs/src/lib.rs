@@ -2747,6 +2747,10 @@ impl GswRs {
             applier.tweens = std::mem::take(&mut old.tweens);
             if !self.opts.rebuild_reupload {
                 applier.inherit_residency(old);
+            } else {
+                // Re-uploading residency must still flush the old queue: the executor keeps
+                // its textures, including ones a pending Free or Size has yet to update.
+                applier.inherit_pending_texture_ops(&mut old);
             }
         }
         // J1: a link still settling registers with this applier when it does.

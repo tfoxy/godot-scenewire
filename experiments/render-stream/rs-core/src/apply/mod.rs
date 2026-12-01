@@ -2128,7 +2128,11 @@ impl Applier {
     /// already resident is not uploaded again, and what left the table is freed. Without it the
     /// full transaction re-queues every texture's pixels into the draw list's byte arena at once
     /// (+384 MB of wasm heap on STS2 combat) to put back what the GPU holds.
-    pub fn inherit_residency(&mut self, old: Applier) {
+    ///
+    /// Pending texture operations travel with that residency: an upload may not have reached
+    /// the executor yet. Call before the fresh applier queues any operations of its own.
+    pub fn inherit_residency(&mut self, mut old: Applier) {
+        self.inherit_pending_texture_ops(&mut old);
         self.list.texture_sizes = old.list.texture_sizes;
         self.resident = old.resident;
         self.kept = old.kept;
@@ -2137,6 +2141,27 @@ impl Applier {
         self.delivery = old.delivery;
         self.stream_version = old.stream_version;
         self.map_opacity_active = old.map_opacity_active;
+    }
+
+    /// Carry an old applier's unconsumed texture operations into a fresh applier, even when
+    /// residency is deliberately rebuilt. The executor still owns textures named by queued
+    /// frees and logical size changes. Move both payload stores with the queue so arena offsets
+    /// and shared indices keep addressing the same bytes, ahead of any newly queued operations.
+    /// Surface passes clear their duplicate texture queues after applying; only the root's
+    /// queue reaches the executor.
+    ///
+    /// # Panics
+    /// If this applier has already queued texture operations or their bytes.
+    pub fn inherit_pending_texture_ops(&mut self, old: &mut Applier) {
+        assert!(
+            self.list.texture_ops.is_empty()
+                && self.list.texture_bytes.is_empty()
+                && self.list.texture_shared.is_empty(),
+            "inherit pending texture operations before queuing new ones"
+        );
+        self.list.texture_ops = std::mem::take(&mut old.list.texture_ops);
+        self.list.texture_bytes = std::mem::take(&mut old.list.texture_bytes);
+        self.list.texture_shared = std::mem::take(&mut old.list.texture_shared);
     }
 
     /// Step 2's half of the applier (Q14c): update the named textures from the accepted

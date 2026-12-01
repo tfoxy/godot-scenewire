@@ -355,6 +355,15 @@ fn texture_region_uses_texpixel_size_and_flips() {
 /// on STS2 combat). A texture the new state no longer names is freed, as the native reconcile does.
 #[test]
 fn rebuilt_applier_inherits_resident_textures_and_uploads_nothing_again() {
+    check_rebuilt_applier_resident_upload(true);
+}
+
+#[test]
+fn rebuilt_applier_preserves_pending_resident_upload() {
+    check_rebuilt_applier_resident_upload(false);
+}
+
+fn check_rebuilt_applier_resident_upload(consumed: bool) {
     let mut s = state_with(vec![item(
         1,
         ON_ROOT,
@@ -411,7 +420,9 @@ fn rebuilt_applier_inherits_resident_textures_and_uploads_nothing_again() {
     );
     let mut old = Applier::new(viewport());
     assert_eq!(old.apply(&s, &full_delta(&s), &store).texture_uploads, 1);
-    old.list.consumed();
+    if consumed {
+        old.list.consumed();
+    }
 
     // Without inheritance the fresh applier uploads the texture again (the defect's shape). GLJ:
     // a first apply's upload shares the store's pixels, so nothing is copied into the arena; the
@@ -420,22 +431,34 @@ fn rebuilt_applier_inherits_resident_textures_and_uploads_nothing_again() {
     let st = fresh.apply(&s, &full_delta(&s), &store).clone();
     assert_eq!((st.texture_uploads, fresh.list.queued_texture_bytes()), (1, (0, 1024)));
     let rgba = &store.textures[&hash].rgba;
-    assert_eq!(std::sync::Arc::strong_count(rgba), 2, "the list holds the store's own pixels");
+    let retained = if consumed { 1 } else { 2 };
+    assert_eq!(
+        std::sync::Arc::strong_count(rgba),
+        retained + 1,
+        "the list holds the store's own pixels"
+    );
     fresh.list.consumed();
-    assert_eq!(std::sync::Arc::strong_count(rgba), 1, "consumed releases them");
+    assert_eq!(std::sync::Arc::strong_count(rgba), retained, "consumed releases them");
     let mut copying = Applier::new(viewport());
     copying.sabotage.arena_upload = true;
     let st = copying.apply(&s, &full_delta(&s), &store).clone();
     assert_eq!((st.texture_uploads, copying.list.queued_texture_bytes()), (1, (1024, 0)));
 
-    // With it the same full uploads nothing, and the draw list's arena stays empty.
+    // The same full uploads nothing new; an unconsumed upload still reaches the executor.
     let mut rebuilt = Applier::new(viewport());
     rebuilt.inherit_residency(old);
     let st = rebuilt.apply(&s, &full_delta(&s), &store).clone();
     assert_eq!(st.texture_uploads, 0);
     assert_eq!(st.texture_frees, 0);
-    assert_eq!(rebuilt.list.queued_texture_bytes(), (0, 0));
-    assert!(rebuilt.list.texture_ops.is_empty());
+    if consumed {
+        assert_eq!(rebuilt.list.queued_texture_bytes(), (0, 0));
+        assert!(rebuilt.list.texture_ops.is_empty());
+    } else {
+        assert_eq!(rebuilt.list.queued_texture_bytes(), (0, 1024));
+        assert_eq!(rebuilt.list.texture_ops.len(), 1);
+        let (bytes, len) = rebuilt.list.texture_ops[0].byte_len().unwrap();
+        assert_eq!(rebuilt.list.texture_data(bytes, len), Some(&rgba[..]));
+    }
     assert_eq!(rebuilt.list.draws[0].texture, 5);
 
     // A texture the full no longer holds is freed (the native reconcile).
@@ -444,6 +467,92 @@ fn rebuilt_applier_inherits_resident_textures_and_uploads_nothing_again() {
     s.textures.remove(&5);
     let st = again.apply(&s, &full_delta(&s), &store).clone();
     assert_eq!((st.texture_frees, st.texture_uploads), (1, 0));
+}
+
+#[test]
+fn rebuilt_applier_preserves_pending_arena_texture_ops() {
+    rebuilt_applier_preserves_pending_texture_ops(false, true);
+}
+
+#[test]
+fn rebuilt_applier_preserves_pending_shared_texture_ops() {
+    rebuilt_applier_preserves_pending_texture_ops(true, true);
+}
+
+#[test]
+fn rebuilt_applier_preserves_pending_ops_without_residency() {
+    rebuilt_applier_preserves_pending_texture_ops(false, false);
+    rebuilt_applier_preserves_pending_texture_ops(true, false);
+}
+
+fn rebuilt_applier_preserves_pending_texture_ops(shared: bool, residency: bool) {
+    use gsw_canvas_draw_list::CompressedFormat;
+
+    let mut old = Applier::new(viewport());
+    let rgba: gsw_canvas_draw_list::SharedBytes = vec![11, 22, 33, 44].into();
+    let half: gsw_canvas_draw_list::SharedBytes = vec![55; 8].into();
+    let block: gsw_canvas_draw_list::SharedBytes = vec![66; 8].into();
+    if shared {
+        old.list.upload_texture_shared(5, 1, 1, rgba.clone());
+    } else {
+        old.list.upload_texture(5, 1, 1, &rgba);
+    }
+    old.list.free_texture(6);
+    old.list.set_texture_size(5, 32, 16);
+    if shared {
+        old.list.upload_half_texture_shared(7, 1, 1, half.clone());
+        old.list.upload_compressed_texture_shared(8, 4, 4, CompressedFormat::Dxt1, block.clone());
+    } else {
+        old.list.upload_half_texture(7, 1, 1, &half);
+        old.list.upload_compressed_texture(8, 4, 4, CompressedFormat::Dxt1, &block);
+    }
+    old.list.alias_surface(9, 10);
+    let expected_ops = old.list.texture_ops.clone();
+    let expected_bytes = old.list.queued_texture_bytes();
+    let arena_ptr = old.list.texture_bytes.as_ptr();
+
+    let mut rebuilt = Applier::new(viewport());
+    if residency {
+        rebuilt.inherit_residency(old);
+        assert_eq!(rebuilt.list.texture_sizes.get(&5), Some(&[32, 16]));
+    } else {
+        rebuilt.inherit_pending_texture_ops(&mut old);
+        assert!(old.list.texture_ops.is_empty());
+        assert_eq!(old.list.queued_texture_bytes(), (0, 0));
+        assert!(rebuilt.list.texture_sizes.is_empty());
+    }
+    assert_eq!(
+        rebuilt.list.texture_ops,
+        expected_ops,
+        "all pending ops survive in order"
+    );
+    assert_eq!(rebuilt.list.queued_texture_bytes(), expected_bytes);
+    if shared {
+        assert!(std::sync::Arc::ptr_eq(&rebuilt.list.texture_shared[0], &rgba));
+    } else {
+        assert_eq!(
+            rebuilt.list.texture_bytes.as_ptr(),
+            arena_ptr,
+            "move the arena without copying"
+        );
+    }
+
+    // New operations must follow the inherited ones, with both stores still addressable.
+    rebuilt.list.upload_texture(11, 1, 1, &[77; 4]);
+    rebuilt.list.upload_texture_shared(12, 1, 1, vec![88; 4].into());
+    assert_eq!(&rebuilt.list.texture_ops[..expected_ops.len()], expected_ops);
+    let expected_pixels: [&[u8]; 5] = [&rgba, &half, &block, &[77; 4], &[88; 4]];
+    for (op, pixels) in rebuilt.list.texture_ops.iter()
+        .filter(|op| op.byte_len().is_some())
+        .zip(expected_pixels)
+    {
+        let (bytes, len) = op.byte_len().unwrap();
+        assert_eq!(rebuilt.list.texture_data(bytes, len), Some(pixels));
+    }
+    rebuilt.list.consumed();
+    assert!(rebuilt.list.texture_ops.is_empty());
+    assert_eq!(rebuilt.list.queued_texture_bytes(), (0, 0));
+    assert_eq!(std::sync::Arc::strong_count(&rgba), 1);
 }
 
 #[test]
