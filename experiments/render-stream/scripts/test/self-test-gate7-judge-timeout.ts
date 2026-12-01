@@ -29,7 +29,9 @@ const state = (pid: number): string => {
       .split(") ")[1]!
       .split(" ")[0]!;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "gone";
+    // ESRCH: the process exited between the open and the read.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ESRCH") return "gone";
     throw error;
   }
 };
