@@ -228,6 +228,8 @@ it.each(
       staging: true,
       ...row,
     })),
+    { core: "product", repeats: 1, windowed: true },
+    { core: "product", repeats: 2, windowed: true, ff: true },
     { staticRoot: "5066,7", windowed: true, ff: true, repeats: 2 },
     { staticRoot: "5066", windowed: true, resource: true, repeats: 1 },
     { staticRoot: "5066", windowed: false, repeats: 1 },
@@ -316,6 +318,7 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    core: null,
     staticRoot: null,
     warmupPasses: 0,
     warm: null,
@@ -346,6 +349,7 @@ it.each(
   })),
 )("replays with repeats=$repeats, window=$windowed, resource=$resource, toOnly=$toOnly", async ({
   repeats,
+  core,
   staticRoot,
   warmupPasses,
   warm,
@@ -457,6 +461,9 @@ it.each(
   class FakeRs {
     constructor(_canvas: HTMLCanvasElement, options: string) {
       const parsed = JSON.parse(options);
+      expect(parsed.digest).toBe(core === "product" ? "none" : "deferred");
+      if (core === "product") expect(parsed.log).toBe("summary");
+      else expect(parsed).not.toHaveProperty("log");
       expect(parsed.groupSink).toBe(groupSink !== "0");
       expect(parsed.groupPassInventory).toBe(groupPassInventory);
       if (gpuFormatMask !== null)
@@ -607,6 +614,7 @@ it.each(
       return 0;
     }
     digest() {
+      expect(core).not.toBe("product");
       if (stats[2] > lastDigested) {
         digested.push(stats[2]);
         lastDigested = stats[2];
@@ -696,6 +704,7 @@ it.each(
   try {
     const query = `input=/recording&nonce=test&warmup=${warmupPasses}&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
     const params = new URLSearchParams(query);
+    if (core !== null) params.set("core", core);
     if (staticRoot !== null) params.set("static-root", staticRoot);
     params.set(
       "shot-seqs",
@@ -1101,7 +1110,9 @@ it.each(
     expect(uploaded?.results).toHaveLength(repeats);
     for (const result of uploaded?.results ?? []) {
       expect(result.error).toBeNull();
+      expect(result).toHaveProperty("core", core ?? "bench");
       expect(Object.keys(result)).toEqual([
+        "core",
         "canvas",
         "repeat",
         "warmup",

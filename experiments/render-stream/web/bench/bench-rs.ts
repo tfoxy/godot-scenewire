@@ -7,6 +7,7 @@
 // ?mode=bench&arm=gsw-rs|gsw-rs-inline|gsw-rs-base&input=<url>&store=<dir url>&name=<input>
 //   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1][&ablate=drop:shader:<hash>][&gpu-timer=1]
 // Opt-in: &windows=600-780,781-960 and &arms=<JSON [{name,policy?,ablate?}]>.
+// &core=product uses digest:none and log:summary, matching the product client. Default: bench.
 // &static-root=<id>[,<id>] caches through set_overrides at the first window transaction.
 // &ff=1 skips executor work in unmeasured spans, restoring and draining before window entry.
 // &gpu-format-mask=bptc,s3tc,etc2,astc masks delivery formats for payload-mix comparisons.
@@ -333,6 +334,8 @@ export async function runBench(
     throw new Error(
       `arm must be gsw-rs, gsw-rs-inline or gsw-rs-base (got ${arm})`,
     );
+  const core = benchParams.get("core") === "product" ? "product" : "bench";
+  const digestNone = core === "product";
   const wasmDir = arm === "gsw-rs-base" ? "gsw-rs-base" : "gsw-rs";
   // A build without timers (an earlier base) runs unprofiled.
   const userTimings = benchParams.get("prof") === "1";
@@ -430,7 +433,12 @@ export async function runBench(
   const gs = new mod.GswRs(
     canvas,
     JSON.stringify({
-      digest: arm === "gsw-rs-inline" ? "inline" : "deferred",
+      digest: digestNone
+        ? "none"
+        : arm === "gsw-rs-inline"
+          ? "inline"
+          : "deferred",
+      ...(digestNone ? { log: "summary" } : {}),
       sabotage,
       ablate: benchParams.get("ablate") ?? "",
       groupSink: benchParams.get("groupsink") !== "0",
@@ -603,7 +611,7 @@ export async function runBench(
         error = `replay window ${replayWindow.from}..${replayWindow.to ?? "end"} is not fully present in the recording`;
       // record-digest-complete (D31): every accepted record has its digest before evidence.
       let digestPending = 0;
-      if (!error) {
+      if (!error && !digestNone) {
         gs.digest();
         digestPending = stats().digests_pending;
         if (digestPending > 0)
@@ -626,6 +634,7 @@ export async function runBench(
           ? { ablation: JSON.parse(gs.ablation_json()) }
           : {}),
         ...(gpu ? { gpu } : {}),
+        core,
         canvas: {
           width: canvas?.width,
           height: canvas?.height,
@@ -922,7 +931,7 @@ export async function runBench(
       const phases = profile ? takePhases() : undefined;
       // D31: the deferred record digest, after the frame's timed window, once per frame.
       let evidenceUs = 0;
-      if (arm !== "gsw-rs-inline") {
+      if (!digestNone && arm !== "gsw-rs-inline") {
         const e0 = nowUs();
         gs.digest();
         evidenceUs = nowUs() - e0;
