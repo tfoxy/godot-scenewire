@@ -94,6 +94,7 @@ export function coreStartOptions(
   clientTweens = false,
   coverTiles = true,
   backingScale = 1,
+  loadingPlaceholder: "white" | "none" = "white",
 ): string {
   return JSON.stringify({
     digest: "none",
@@ -110,6 +111,7 @@ export function coreStartOptions(
     ...(clientTweens ? { client_tweens: true } : {}),
     ...(coverTiles ? {} : { coverTiles: false }),
     ...(backingScale === 1 ? {} : { backing: String(backingScale) }),
+    ...(loadingPlaceholder === "none" ? { loading_placeholder: "none" } : {}),
   });
 }
 

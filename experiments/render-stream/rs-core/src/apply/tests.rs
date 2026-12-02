@@ -1231,3 +1231,6 @@ fn viewport_resize_matches_fresh_replay() {
         assert_eq!(a.list.depth_draws, b.list.depth_draws);
     }
 }
+
+#[path = "loading_placeholder_tests.rs"]
+pub(super) mod loading_placeholder_tests;

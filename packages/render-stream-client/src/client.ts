@@ -161,6 +161,9 @@ export interface RenderStreamClientOptions {
   resourceHints?: boolean;
   /** Play announced Godot tweens locally. Opt-in, approximate parity; requires /17 or later. /19 also grants material parameters; select a /19 endpoint explicitly. Default false. */
   clientTweens?: boolean;
+  /** Pending named texture payloads draw white by default. "none" omits affected draws until
+   * their payload arrives. Client-local; unset and freed texture fallbacks keep drawing. */
+  loadingPlaceholder?: "white" | "none";
   /** Hint GETs at once (default 2). At most 3, reserving a slot for demand; 0 disables prefetch. */
   prefetchMaxInFlight?: number;
   /** Per-connection hint payload byte budget, completed plus in flight (default 64 MiB). */
@@ -390,6 +393,14 @@ export function createRenderStreamClient(
         `render-stream client: ${key} must be a non-negative safe integer`,
       );
   }
+  if (
+    options.loadingPlaceholder !== undefined &&
+    options.loadingPlaceholder !== "white" &&
+    options.loadingPlaceholder !== "none"
+  )
+    throw new TypeError(
+      'render-stream client: loadingPlaceholder must be "white" or "none"',
+    );
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
   clientProtocol(
@@ -814,6 +825,7 @@ class Client implements RenderStreamClient {
             this.o.clientTweens,
             this.coverTiles,
             this.backingScale,
+            this.o.loadingPlaceholder,
           ),
         );
       } catch (e) {

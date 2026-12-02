@@ -508,6 +508,7 @@ impl Applier {
         self.stream_version = root.stream_version;
         self.half_instances = root.half_instances;
         self.cover_walk = root.cover_walk;
+        self.loading_placeholder = root.loading_placeholder;
         self.cover.groups_off = root.cover.groups_off;
         self.cover.group_merge_off = root.cover.group_merge_off;
         self.cover.group_sink_off = root.cover.group_sink_off;
@@ -845,9 +846,21 @@ impl SurfaceSet {
             pass.applier.configure_surface(e, root.viewport.clear);
             if tween_tick {
                 if !pass.applier.tween_material_dirty.is_empty() {
-                    pass.applier
+                    let pending_changed = pass
+                        .applier
                         .refresh_bindings(state, &TxDelta::default(), &[], payloads);
-                    pass.applier.request_cover(false);
+                    let assembled =
+                        pass.applier.loading_placeholder == super::LoadingPlaceholder::None
+                            && pending_changed;
+                    if assembled {
+                        pass.applier.assemble(state);
+                        pass.applier.write_instances(state, payloads);
+                    }
+                    pass.applier.request_cover(assembled);
+                    if assembled && !pass.applier.cover.deferred {
+                        pass.applier.expected_calls =
+                            Some(pass.applier.list.merged_draw_count() as u32);
+                    }
                 }
                 pass.applier.refresh_overrides(state, payloads);
             } else {
@@ -1061,6 +1074,111 @@ mod static_shader_tests {
             surface.apply(&state, &TxDelta::default(), &PayloadStore::default());
             assert_eq!(surface.list.shader_time.to_bits(), pin.unwrap_or(9.0).to_bits());
         }
+    }
+
+    #[test]
+    fn loading_none_surface_tween_refresh_reassembles_pending_sampler() {
+        use super::super::tests::loading_placeholder_tests::{
+            pixels, sampler_applier, sampler_scene, HASH,
+        };
+        use crate::state::{Param, ParamValue, VariantType};
+        use crate::tweens::material::Held;
+
+        let sampler = sampler_scene(Some(5), false);
+        let mut state = super::super::surface_tests::scene();
+        for (id, texture) in sampler.textures.iter() {
+            state.textures.insert(*id, texture.clone());
+        }
+        state.materials = sampler.materials;
+        state.shaders = sampler.shaders;
+        state.materials.get_mut(&40).unwrap().params.push(Param {
+            name: "fade".into(),
+            ty: VariantType::Float,
+            value: ParamValue::Scalar(1.),
+        });
+        let mut beneath = state.items[&20].clone();
+        beneath.id = 21;
+        beneath.draw_index = 19;
+        state.items.insert(21, beneath);
+        state.canvases.get_mut(&2).unwrap().items.push(21);
+        state.items.get_mut(&20).unwrap().material = Some(40);
+        let mut store = PayloadStore::default();
+        pixels(&mut store, 255);
+        let mut root = sampler_applier(super::super::LoadingPlaceholder::None);
+        root.apply(
+            &state,
+            &TxDelta {
+                full: true,
+                ..TxDelta::default()
+            },
+            &store,
+        );
+        assert_eq!(
+            root.surfaces
+                .as_ref()
+                .unwrap()
+                .applier(5)
+                .unwrap()
+                .assembled_draws()
+                .len(),
+            2
+        );
+        root.list.consumed();
+        root.surfaces.as_mut().unwrap().consumed();
+
+        store.textures.remove(&HASH);
+        // Lose this existing pass's sampler, then inherit a scalar material display update.
+        // No host transaction or item move is needed for the surface refresh path.
+        let pass = root.surfaces.as_mut().unwrap().passes.get_mut(&5).unwrap();
+        assert_eq!(pass.applier.restore_unavailable(HASH), 1);
+        root.tweens.materials.display.insert(
+            40,
+            [(
+                "fade".into(),
+                Held {
+                    ty: VariantType::Float,
+                    components: vec![Some(0.5)],
+                },
+            )]
+            .into(),
+        );
+        root.tick_surfaces(&state, &store);
+        let pass = root.surfaces.as_ref().unwrap().applier(5).unwrap();
+        assert_eq!(
+            pass.assembled_draws().len(),
+            1,
+            "surface material refresh must omit pending sampler"
+        );
+        assert_eq!(pass.list.draws.len(), 1);
+        assert_eq!(pass.stats.covered_draws, 0);
+        root.surfaces.as_mut().unwrap().consumed();
+
+        pixels(&mut store, 255);
+        let pass = root.surfaces.as_mut().unwrap().passes.get_mut(&5).unwrap();
+        assert!(pass.applier.revisit(&state, &store));
+        assert_eq!(pass.applier.assembled_draws().len(), 2);
+        assert_eq!(pass.applier.list.bindings[0].samplers[0].texture, 5);
+    }
+
+    #[test]
+    fn surface_inherits_loading_placeholder() {
+        let viewport = Viewport {
+            width: 64,
+            height: 32,
+            clear: [0.; 4],
+            global_xform: geom::IDENTITY,
+            cull_mask: u32::MAX,
+            format: gsw_canvas_draw_list::Format::Rgb10A2,
+        };
+        let mut root = Applier::new(viewport);
+        let mut surface = Applier::new(viewport);
+        assert_eq!(
+            surface.loading_placeholder,
+            super::super::LoadingPlaceholder::White,
+        );
+        root.loading_placeholder = super::super::LoadingPlaceholder::None;
+        surface.inherit_options(&root);
+        assert_eq!(surface.loading_placeholder, root.loading_placeholder);
     }
 
     #[test]

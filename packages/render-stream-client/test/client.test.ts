@@ -464,6 +464,7 @@ describe("endpoint protocol changes", () => {
     drawBatching?: boolean | number,
     coverTiles?: boolean,
     backingScale?: number,
+    loadingPlaceholder?: "white" | "none",
   ) {
     vi.useFakeTimers();
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -584,6 +585,7 @@ describe("endpoint protocol changes", () => {
       ...(drawBatching !== undefined ? { drawBatching } : {}),
       ...(coverTiles !== undefined ? { coverTiles } : {}),
       ...(backingScale !== undefined ? { backingScale } : {}),
+      ...(loadingPlaceholder !== undefined ? { loadingPlaceholder } : {}),
       ...(viewports !== undefined ? { viewports } : {}),
       ...(transparentClear !== undefined ? { transparentClear } : {}),
       onStatus: (st) => statuses.push(st),
@@ -1007,6 +1009,47 @@ describe("endpoint protocol changes", () => {
     h.c.dispose();
     for (const invalid of [0, -1, 1.1, NaN, Infinity, "0.5", null]) {
       expect(() => make(invalid as number)).toThrow(/backingScale/);
+    }
+  });
+
+  it("loadingPlaceholder validates and reaches core creation and protocol rebuilds", async () => {
+    const make = (value?: "white" | "none") =>
+      mount(
+        13,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        value,
+      );
+    for (const invalid of ["preview", "", null, true, 1, {}])
+      expect(() => make(invalid as never)).toThrow(/loadingPlaceholder/);
+    for (const value of [undefined, "white", "none"] as const) {
+      const h = make(value);
+      h.c.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.instances[0].options.loading_placeholder).toBe(
+        value === "none" ? "none" : undefined,
+      );
+      const conn = h.open();
+      expect(JSON.parse(conn.send.mock.calls[0][0])).not.toHaveProperty(
+        "loading_placeholder",
+      );
+      expect(JSON.parse(conn.send.mock.calls[0][0])).not.toHaveProperty(
+        "loadingPlaceholder",
+      );
+      h.c.setEndpoint({ ...endpoint, protocol: 14 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.instances.at(-1)?.options.loading_placeholder).toBe(
+        value === "none" ? "none" : undefined,
+      );
+      h.c.dispose();
     }
   });
 

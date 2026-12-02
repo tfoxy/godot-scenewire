@@ -563,6 +563,7 @@ struct Opts {
     /// viewport texture samples transparent (stat `surfaces_skipped`).
     no_viewports: bool,
     client_tweens: bool,
+    loading_placeholder: render_stream_core::apply::LoadingPlaceholder,
     /// Client-only root clear override; neither the session nor offscreen surfaces change.
     transparent_clear: bool,
     /// Diagnostics: apply without submitting GL work, or scale only the root backing.
@@ -788,6 +789,15 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     }
     o.summary_log = json.contains("\"log\":\"summary\"");
     o.client_tweens = json.contains("\"client_tweens\":true");
+    for (key, value) in object_fields(json)? {
+        if key == "loading_placeholder" {
+            o.loading_placeholder = match value {
+                "\"white\"" => render_stream_core::apply::LoadingPlaceholder::White,
+                "\"none\"" => render_stream_core::apply::LoadingPlaceholder::None,
+                _ => return Err("loading_placeholder: expected white or none".into()),
+            };
+        }
+    }
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
     o.no_group_sink = json.contains("\"groupSink\":false");
     o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
@@ -2325,6 +2335,7 @@ impl GswRs {
         }
         let mut applier = Applier::new(viewport);
         applier.policy = self.opts.policy;
+        applier.loading_placeholder = self.opts.loading_placeholder;
         applier.set_deferred_cover(true);
         applier.sabotage = self.opts.apply;
         applier.cover_walk = !self.opts.no_cover_walk;
@@ -2827,6 +2838,7 @@ impl GswRs {
         };
         let mut applier = Applier::new(viewport);
         applier.policy = self.opts.policy;
+        applier.loading_placeholder = self.opts.loading_placeholder;
         applier.set_deferred_cover(true);
         applier.sabotage = self.opts.apply;
         applier.cover_walk = !self.opts.no_cover_walk;
@@ -5231,6 +5243,29 @@ mod ablation_tests {
                 .find(&row)
                 .unwrap_or_else(|| panic!("missing executed surface {surface} in {evidence}"));
             position += offset + row.len();
+        }
+    }
+
+    #[test]
+    fn loading_placeholder_is_local_white_by_default() {
+        use render_stream_core::apply::LoadingPlaceholder;
+        assert_eq!(
+            super::parse_options("{}").unwrap().loading_placeholder,
+            LoadingPlaceholder::White,
+        );
+        for (value, expected) in [
+            ("white", LoadingPlaceholder::White),
+            ("none", LoadingPlaceholder::None),
+        ] {
+            let opts = super::parse_options(
+                &format!(r#"{{"loading_placeholder":"{value}"}}"#),
+            ).unwrap();
+            assert_eq!(opts.loading_placeholder, expected);
+        }
+        for value in [r#""preview""#, "null", "false", "1"] {
+            assert!(super::parse_options(
+                &format!(r#"{{"loading_placeholder":{value}}}"#),
+            ).is_err());
         }
     }
 

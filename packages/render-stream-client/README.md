@@ -4,6 +4,13 @@ A browser client for a render-stream host: it connects, applies the stream's tra
 wasm core, draws them on a WebGL2 canvas and returns credit. `createRenderStreamClient` is the entry
 point; `client.stats()` reports what it is doing.
 
+`clientTweens: true` opts into local playback of announced Godot tweens (protocol 17 or later).
+`loadingPlaceholder: "none"` omits draws whose CanvasTexture diffuse or named material sampler
+has a pending image payload, until that payload arrives. The default, `"white"`, preserves the
+white texture fallback; direct image draws already skip missing payloads. Unset sampler hints,
+freed or unset diffuse textures, and untextured primitives keep their usual appearance. This
+option is client-local and requires no host grant or protocol change.
+
 ## Pacing
 
 `pacing` selects credit settings and, for saver, client presentation slots. It changes

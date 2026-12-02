@@ -391,7 +391,7 @@ fn recording_claims_and_order_match_the_full_walk() {
                 }
                 let st = v.state();
                 let tables = TableView { state: st, payloads: &payloads, meshes: &a.meshes,
-                    delivery: &a.delivery, kept: &a.kept };
+                    delivery: &a.delivery, kept: &a.kept, loading_placeholder: a.loading_placeholder };
                 let facts = super::cover::Facts { resident: &a.resident, applier: &a };
                 let mut walk_claims: HashMap<Id, Vec<PxRect>> = HashMap::new();
                 for (d, draw) in a.list.draws.iter().enumerate() {

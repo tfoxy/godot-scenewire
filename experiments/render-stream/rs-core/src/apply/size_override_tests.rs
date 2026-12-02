@@ -65,6 +65,7 @@ fn region_uvs(size_override: Option<[u32; 2]>, src: [f32; 4]) -> (lower::TexDraw
         meshes: &meshes,
         delivery: &delivery,
         kept: &kept,
+        loading_placeholder: LoadingPlaceholder::White,
     };
     let commands = Commands {
         list: vec![Command::TextureRectRegion {

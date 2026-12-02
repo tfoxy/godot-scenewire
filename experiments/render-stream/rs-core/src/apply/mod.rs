@@ -776,8 +776,18 @@ struct Spare {
     mesh_versions: Vec<(Id, i64)>,
 }
 
+/// Client-local rendering while a named image payload has not arrived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LoadingPlaceholder {
+    #[default]
+    White,
+    None,
+}
+
 /// The applier: owns the packed list it fills.
 pub struct Applier {
+    /// Configure before the first apply; white preserves the standard fallback.
+    pub loading_placeholder: LoadingPlaceholder,
     /// Bitmap text diagnostics, opt-in; never enabled by normal clients.
     census_text: bool,
     pub tweens: crate::tweens::Playback,
@@ -852,6 +862,9 @@ pub struct Applier {
     /// they read (sampler parameters, shader defaults, a canvas texture's diffuse): a slot is
     /// refreshed only when one of its inputs changed ([`Applier::refresh_bindings`]).
     binding_inputs: Vec<Option<(BindingKey, Vec<Id>)>>,
+    binding_pending: Vec<bool>,
+    #[cfg(test)]
+    binding_refreshes: u32,
     /// MRA diagnostics (`rs-core-check material-diff`): refresh every live binding at every
     /// apply, the refresh before MRA, the oracle the incremental one is compared against.
     pub always_refresh_bindings: bool,
@@ -1042,6 +1055,7 @@ struct TableView<'a> {
     delivery: &'a crate::delivery::DeliveryPrefs,
     /// G8kb (D6): textures `keep` holds on a payload D3 no longer chooses, and that payload.
     kept: &'a HashMap<Id, Hash, payloads::HashBuild>,
+    loading_placeholder: LoadingPlaceholder,
 }
 
 impl TableView<'_> {
@@ -1102,6 +1116,39 @@ fn proxy_hop(state: &ResolvedState, t: Id) -> Id {
         }
         _ => t,
     }
+}
+
+/// Resolve only a named image payload, preserving unset, freed and unsupported whites.
+/// Return its id so binding invalidation also follows CanvasTexture/proxy dependencies.
+fn pending_image(
+    state: &ResolvedState,
+    id: Id,
+    delivery: &crate::delivery::DeliveryPrefs,
+    kept: &HashMap<Id, Hash, payloads::HashBuild>,
+    payloads: &PayloadStore,
+) -> Option<Id> {
+    let mut t = state.textures.get(&id)?;
+    if t.status != EntryStatus::Ok {
+        return None;
+    }
+    if t.kind == TextureKind::Canvas {
+        t = state.textures.get(&t.canvas.as_ref()?.diffuse?)?;
+        if t.status != EntryStatus::Ok {
+            return None;
+        }
+    }
+    if t.kind == TextureKind::Proxy {
+        t = state.textures.get(&t.target?)?;
+    }
+    if t.status != EntryStatus::Ok || t.kind != TextureKind::Image {
+        return None;
+    }
+    let hash = kept
+        .get(&t.id)
+        .copied()
+        .or_else(|| delivery.select(t).map(|s| s.hash))?;
+    // A released entry keeps its metadata while its pixels are fetched again: still pending.
+    (!payloads.has_pixels(&hash)).then_some(t.id)
 }
 
 /// Whether a resident texture of `kind` can be bound by a draw: an image or placeholder on the
@@ -1167,6 +1214,19 @@ impl lower::Tables for TableView<'_> {
                 .and_then(|d| self.state.textures.get(&d))
             {
                 Some(d) if d.kind != TextureKind::Canvas => match self.drawable(d) {
+                    TexDraw::Skip
+                        if self.loading_placeholder == LoadingPlaceholder::None
+                            && pending_image(
+                                self.state,
+                                d.id,
+                                self.delivery,
+                                self.kept,
+                                self.payloads,
+                            )
+                            .is_some() =>
+                    {
+                        TexDraw::Skip
+                    }
                     TexDraw::Skip => TexDraw::White,
                     other => other,
                 },
@@ -1523,6 +1583,7 @@ impl Applier {
             surface: gsw_canvas_draw_list::ROOT_SURFACE,
         };
         Applier {
+            loading_placeholder: LoadingPlaceholder::default(),
             census_text: false,
             tweens: Default::default(),
             list: DrawList::new(target),
@@ -1560,6 +1621,9 @@ impl Applier {
             programs_dirty: false,
             programs_changed: false,
             binding_inputs: Vec::new(),
+            binding_pending: Vec::new(),
+            #[cfg(test)]
+            binding_refreshes: 0,
             always_refresh_bindings: false,
             skip_binding_refresh: false,
             binding_slots: HashMap::new(),
@@ -3042,6 +3106,7 @@ impl Applier {
             meshes: &mesh_res,
             delivery: &delivery,
             kept: &kept,
+            loading_placeholder: self.loading_placeholder,
         };
         if !resized.is_empty() {
             why |= Why::TEXTURE_SIZE;
@@ -3304,7 +3369,12 @@ impl Applier {
             || payloads.particles.membership != self.pt_membership;
         let membership_changed = payloads.particles.membership != self.pt_membership;
         self.pt_membership = payloads.particles.membership;
-        if !resized.is_empty() || dep_mesh_changed {
+        // None also re-lowers texture-table changes with no resident size change: pending
+        // diffuse/white transitions and repoints whose new dependency is still pending.
+        // White retains size-only dependency invalidation.
+        let dep_texture_changed = self.loading_placeholder == LoadingPlaceholder::None
+            && (!delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty());
+        if !resized.is_empty() || dep_mesh_changed || dep_texture_changed {
             let serial = self.serial;
             self.deps.maybe_rebuild(&self.items);
             // PH2: the dependents of what changed (`DepIndex`), else (the oracle) every item; each
@@ -3364,7 +3434,13 @@ impl Applier {
                 .filter(|(_, rec)| rec.lowered_at != serial)
                 .filter(|(_, rec)| {
                     rec.tex_sizes.iter().any(|(t, s)| {
-                        resized.contains(t) || lower::Tables::texture_size(&tables, *t) != *s
+                        resized.contains(t)
+                            || lower::Tables::texture_size(&tables, *t) != *s
+                            // None must refresh availability and diffuse/proxy dependencies even
+                            // when the old and new drawable sizes are both absent.
+                            || (dep_texture_changed
+                                && (delta.textures_upserted.contains(t)
+                                    || delta.textures_removed.contains(t)))
                     }) || rec.mesh_versions.iter().any(|(m, v)| {
                         state.meshes.get(m).map(|e| e.version).unwrap_or(-1) != *v
                             || mesh_res.changed.contains(m)
@@ -3582,6 +3658,9 @@ impl Applier {
             #[cfg(not(target_arch = "wasm32"))]
             let t1 = std::time::Instant::now();
             let t = prof::start();
+            if self.loading_placeholder == LoadingPlaceholder::None {
+                self.refresh_bindings(state, delta, &resized, payloads);
+            }
             self.assemble(state);
             prof::add(prof::ASSEMBLE, t);
             #[cfg(not(target_arch = "wasm32"))]
@@ -3591,7 +3670,13 @@ impl Applier {
             }
         }
         let t = prof::start();
-        self.refresh_bindings(state, delta, &resized, payloads);
+        if self.loading_placeholder == LoadingPlaceholder::White {
+            self.refresh_bindings(state, delta, &resized, payloads);
+        } else if !assembled && self.refresh_bindings(state, delta, &resized, payloads) {
+            self.assemble(state);
+            assembled = true;
+            self.stats.reassembled = true;
+        }
         prof::add(prof::BINDINGS, t);
         self.write_instances(state, payloads);
         self.first = false;
@@ -3820,7 +3905,28 @@ impl Applier {
         delta: &TxDelta,
         resized: &[Id],
         payloads: &PayloadStore,
-    ) {
+    ) -> bool {
+        #[cfg(test)]
+        {
+            self.binding_refreshes += 1;
+        }
+        if self.loading_placeholder == LoadingPlaceholder::None {
+            self.refresh_bindings_with::<true>(state, delta, resized, payloads)
+        } else {
+            self.refresh_bindings_with::<false>(state, delta, resized, payloads)
+        }
+    }
+
+    // Specialize the binding loop so White never allocates, reads or writes pending slots,
+    // and never resolves the additional pending-image dependencies per sampler.
+    fn refresh_bindings_with<const NONE: bool>(
+        &mut self,
+        state: &ResolvedState,
+        delta: &TxDelta,
+        resized: &[Id],
+        payloads: &PayloadStore,
+    ) -> bool {
+        let mut pending_changed = false;
         let all = self.first
             || self.always_refresh_bindings
             || std::mem::take(&mut self.programs_changed)
@@ -3835,6 +3941,10 @@ impl Applier {
             textures.extend(&delta.textures_upserted);
             textures.extend(&delta.textures_removed);
             textures.extend(resized);
+            if NONE {
+                // A local redraw may precede the apply that consumes restore invalidation.
+                textures.extend(&self.restore_resized);
+            }
             textures.sort_unstable();
             textures.dedup();
         }
@@ -3842,11 +3952,17 @@ impl Applier {
             self.binding_inputs.resize(self.binding_keys.len(), None);
         }
         self.cover.alpha_zero.resize(self.binding_keys.len(), false);
+        if NONE {
+            self.binding_pending.resize(self.binding_keys.len(), false);
+        }
         let mut live = 0u32;
         for slot in 0..self.binding_keys.len() as u32 {
             let Some(key) = self.binding_keys[slot as usize] else {
                 self.binding_inputs[slot as usize] = None;
                 self.cover.alpha_zero[slot as usize] = false;
+                if NONE {
+                    self.binding_pending[slot as usize] = false;
+                }
                 continue;
             };
             live += 1;
@@ -3874,9 +3990,16 @@ impl Applier {
             let Some(ProgramEntry::Ready(info)) = self.programs.get(&key.hash) else {
                 self.binding_inputs[slot as usize] = Some((key, Vec::new()));
                 self.cover.alpha_zero[slot as usize] = false;
+                if NONE {
+                    self.binding_pending[slot as usize] = false;
+                }
                 continue;
             };
-            let (binding, texs) = self.binding_of(state, &key, info);
+            let (binding, texs, pending) = self.binding_of::<NONE>(state, &key, info, payloads);
+            if NONE && self.binding_pending[slot as usize] != pending {
+                self.binding_pending[slot as usize] = pending;
+                pending_changed = true;
+            }
             // Named sampler formats are binding facts. TEXTURE varies per draw, so the
             // evaluator leaves it unbounded; no pixel data is read for this proof.
             let formats: Vec<_> = binding
@@ -3909,15 +4032,17 @@ impl Applier {
         self.tween_material_dirty.clear();
         self.stats.bindings = live;
         self.stats.bindings_changed = self.bindings_changed.len() as u32;
+        pending_changed
     }
 
     /// One binding's values, and the texture ids they read (see [`Applier::refresh_bindings`]).
-    fn binding_of(
+    fn binding_of<const NONE: bool>(
         &self,
         state: &ResolvedState,
         key: &BindingKey,
         info: &ProgramInfo,
-    ) -> (Binding, Vec<Id>) {
+        payloads: &PayloadStore,
+    ) -> (Binding, Vec<Id>, bool) {
         let material = state.materials.get(&key.material);
         let params: &[Param] = if self.sabotage.stale_param {
             self.stale_params
@@ -3955,6 +4080,7 @@ impl Applier {
             })
             .collect();
         let mut texs: Vec<Id> = Vec::new();
+        let mut pending = false;
         let shader = material
             .and_then(|m| m.shader)
             .and_then(|s| state.shaders.get(&s));
@@ -3983,6 +4109,31 @@ impl Applier {
                     };
                 };
                 texs.push(wire);
+                if NONE {
+                    let resolved = match state.textures.get(&wire) {
+                        Some(t) if t.kind == TextureKind::Canvas => {
+                            t.canvas.as_ref().and_then(|c| c.diffuse)
+                        }
+                        _ => Some(wire),
+                    };
+                    if let Some(id) = resolved {
+                        texs.push(id);
+                        if let Some(target) = state
+                            .textures
+                            .get(&id)
+                            .filter(|t| t.kind == TextureKind::Proxy)
+                            .and_then(|t| t.target)
+                        {
+                            texs.push(target);
+                        }
+                    }
+                    if let Some(id) =
+                        pending_image(state, wire, &self.delivery, &self.kept, payloads)
+                    {
+                        pending |= !self.resident.get(&id).is_some_and(|r| bindable(r.kind));
+                        texs.push(id);
+                    }
+                }
                 let gpu = Some(wire)
                     .map(|t| match state.textures.get(&t) {
                         Some(e) if e.kind == TextureKind::Canvas => {
@@ -4051,6 +4202,7 @@ impl Applier {
                 samplers,
             },
             texs,
+            pending,
         )
     }
 
@@ -4740,6 +4892,29 @@ impl Applier {
     // ------------------------------------------------------------------------------- assembly
 
     fn assemble(&mut self, state: &ResolvedState) {
+        if self.loading_placeholder == LoadingPlaceholder::None {
+            self.assemble_with::<true>(state);
+        } else {
+            self.assemble_with::<false>(state);
+        }
+    }
+
+    // White has the standard assembly loop, without a pending-slot lookup per draw.
+    fn assemble_with<const NONE: bool>(&mut self, state: &ResolvedState) {
+        if NONE {
+            debug_assert!(
+                self.binding_pending.len() == self.binding_keys.len()
+                    && self.binding_keys.iter().enumerate().all(|(slot, key)| {
+                        key.is_none_or(|key| {
+                            self.binding_inputs
+                                .get(slot)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|(cached, _)| *cached == key)
+                        })
+                    }),
+                "pending sampler bindings must be refreshed before assembly"
+            );
+        }
         if self.census_text {
             lower::classify_census_text(state, self.items.values_mut().map(|r| &mut r.lowered));
         }
@@ -5021,6 +5196,17 @@ impl Applier {
             } else {
                 (a.program, a.blend)
             };
+            if NONE
+                && program != BUILTIN_PROGRAM
+                && self
+                    .binding_pending
+                    .get((program - 1) as usize)
+                    .copied()
+                    .unwrap_or(false)
+            {
+                skips += rec.lowered.draws.len() as u32;
+                continue;
+            }
             let extra = e.flags;
             let (item_filter, item_repeat) = (a.filter, a.repeat);
             // G7o4: an untextured item's draws through the builtin program ignore the texture.

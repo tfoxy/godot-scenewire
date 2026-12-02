@@ -11,7 +11,7 @@
 //! `OV = false` instance of `cull` / `move_rec`, which is the code before TAG2.
 
 use super::geom::{self, Rect, Xform};
-use super::{Applier, IdMap, Why};
+use super::{Applier, IdMap, LoadingPlaceholder, Why};
 use crate::apply::payloads::PayloadStore;
 use crate::state::{Canvas, Commands, Id, Item, Origin, Parent, ParentKind, ResolvedState, TxDelta};
 
@@ -305,7 +305,7 @@ impl Applier {
         if materials.is_empty() {
             return;
         }
-        self.refresh_bindings(
+        let pending_changed = self.refresh_bindings(
             state,
             &TxDelta {
                 materials_upserted: materials.to_vec(),
@@ -314,7 +314,14 @@ impl Applier {
             &[],
             payloads,
         );
-        if self.request_cover(false) {
+        let assembled = self.loading_placeholder == LoadingPlaceholder::None && pending_changed;
+        if assembled {
+            self.assemble(state);
+            // `assemble` rebuilds the multimesh slots unwritten; every assembly is followed by
+            // `write_instances` so a shifted instanced draw never reads another mesh's data.
+            self.write_instances(state, payloads);
+        }
+        if self.request_cover(assembled) || (assembled && !self.cover.deferred) {
             self.expected_calls = Some(self.list.merged_draw_count() as u32);
         }
         self.coalesce_dirty();
@@ -484,16 +491,23 @@ impl Applier {
         let result = if walk {
             self.stats.why |= Why::OVERRIDE;
             self.walk(state);
+            if self.loading_placeholder == LoadingPlaceholder::None {
+                self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
+            }
             self.assemble(state);
             assembled = true;
-            self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
+            if self.loading_placeholder == LoadingPlaceholder::White {
+                self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
+            }
             self.write_instances(state, payloads);
             if !self.cover.deferred {
                 self.expected_calls = Some(self.list.merged_draw_count() as u32);
             }
             Refresh::Walked
         } else {
-            if std::mem::take(&mut self.move_attach) {
+            let pending_changed = self.loading_placeholder == LoadingPlaceholder::None
+                && self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
+            if std::mem::take(&mut self.move_attach) || pending_changed {
                 self.assemble(state);
                 assembled = true;
                 self.write_instances(state, payloads);
