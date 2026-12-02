@@ -8,7 +8,7 @@ export {
   type RenderStreamClientOptions,
 } from "./client";
 export type { ColdPayload } from "./cold";
-export type { RenderStreamBackingInfo } from "./core";
+export type { RenderStreamBackingInfo, RenderStreamResidency } from "./core";
 export {
   type RenderStreamEndpoint,
   RenderStreamEndpointError,

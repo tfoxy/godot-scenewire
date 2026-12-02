@@ -43,6 +43,12 @@ pub struct TexturePixels {
     pub format: String,
     pub mipmaps: bool,
     pub data_len: usize,
+    /// True only for an HTTP body staged in this session.
+    pub refetchable: bool,
+    /// Metadata remains after a successful GPU upload releases the CPU pixels.
+    pub released: bool,
+    /// Level-0 upload bytes, retained even after CPU pixels are released.
+    pub level0_bytes: u64,
 }
 
 /// One mesh surface's 2D geometry.
@@ -207,6 +213,9 @@ pub fn texture_rgba8(
             format: format.to_string(),
             mipmaps: false,
             data_len: data.len(),
+            refetchable: false,
+            released: false,
+            level0_bytes: (4 * n) as u64,
             compressed: None,
             half: None,
             floats,
@@ -249,6 +258,9 @@ pub fn texture_rgba8(
         format: format.to_string(),
         mipmaps: false,
         data_len: data.len(),
+        refetchable: false,
+        released: false,
+        level0_bytes: (4 * n) as u64,
         compressed: None,
         half: None,
         floats: None,
@@ -332,6 +344,9 @@ pub fn texture_rgba16f(
         format: format.to_string(),
         mipmaps: false,
         data_len: data.len(),
+        refetchable: false,
+        released: false,
+        level0_bytes: (8 * n) as u64,
     }))
 }
 
@@ -363,6 +378,9 @@ pub fn texture_block_level0(
         format: format.to_string(),
         mipmaps: false,
         data_len: data.len(),
+        refetchable: false,
+        released: false,
+        level0_bytes: len as u64,
     }))
 }
 
@@ -627,7 +645,7 @@ impl PayloadStore {
         if !on {
             let hashes: Vec<_> = self.maps.keys().copied().collect();
             for hash in hashes { self.release(&hash); }
-            for px in self.textures.values_mut().filter(|px| px.compressed.is_some()) {
+            for px in self.textures.values_mut().filter(|px| crate::payload::block_format(&px.format).is_some()) {
                 px.opacity = None;
             }
         }
@@ -655,7 +673,7 @@ impl PayloadStore {
                 }).or_insert(map);
             }
         }
-        for (hash, px) in self.textures.iter_mut().filter(|(_, px)| px.compressed.is_some()) {
+        for (hash, px) in self.textures.iter_mut().filter(|(_, px)| crate::payload::block_format(&px.format).is_some()) {
             px.opacity = None;
             let Some(Some(map_hash)) = bindings.get(hash) else { continue; };
             let Some(bytes) = self.maps.get(map_hash) else {
@@ -704,6 +722,34 @@ impl PayloadStore {
             || self.meshes.contains_key(hash)
             || self.shaders.contains_key(hash)
             || self.maps.contains_key(hash)
+    }
+
+    /// Whether a deferred payload's body is available, rather than only texture metadata.
+    pub fn has_body(&self, hash: &Hash) -> bool {
+        self.has_pixels(hash)
+            || self.meshes.contains_key(hash)
+            || self.shaders.contains_key(hash)
+            || self.maps.contains_key(hash)
+    }
+
+    /// Whether a texture has its upload bytes, rather than just retained metadata.
+    pub fn has_pixels(&self, hash: &Hash) -> bool {
+        self.textures.get(hash).is_some_and(|px| !px.released)
+    }
+
+    /// Release only re-fetchable non-curve pixels; metadata and opacity remain drawable.
+    pub fn release_pixels(&mut self, hash: &Hash) -> bool {
+        let Some(px) = self.textures.get_mut(hash) else { return false; };
+        if !px.refetchable || px.released || px.height <= 4 || px.floats.is_some() {
+            return false;
+        }
+        if let Some(opacity) = &px.opacity { opacity.resolve_all(); }
+        self.bytes = self.bytes.saturating_sub(px.held_bytes());
+        px.rgba = SharedBytes::default();
+        px.compressed = None;
+        px.half = None;
+        px.released = true;
+        true
     }
 
     pub fn clear(&mut self) {
@@ -1230,6 +1276,9 @@ fn texture_pixels_owned(
             width: h.width as u32,
             height: h.height as u32,
             data_len: data.len(),
+            refetchable: false,
+            released: false,
+            level0_bytes: level0 as u64,
             rgba: std::sync::Arc::new(data),
             format: h.format,
             mipmaps: false,
@@ -1339,6 +1388,13 @@ impl PayloadStage {
                 self.refused_count += 1;
                 Err(e)
             }
+        }
+    }
+
+    /// Mark only bodies received by the HTTP staging entry points, never library/transcodes.
+    pub fn mark_refetchable(&mut self, hash: &Hash) {
+        if let Some(Staged { decoded: Decoded::Texture(px), .. }) = self.staged.get_mut(hash) {
+            px.refetchable = true;
         }
     }
 

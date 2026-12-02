@@ -53,6 +53,8 @@ export interface GswRs {
   set_motion?(on: boolean): void;
   set_damage_redraw?(on: boolean): void;
   set_cover_tiles?(on: boolean): void;
+  set_release_uploaded(on: boolean): void;
+  release_step(budgetPx: number): number;
   /** Local root resolution; absent on older cores. Throws for a scale outside (0, 1]. */
   set_backing_scale?(scale: number): void;
   backing_info?(): string;
@@ -342,6 +344,8 @@ export const CLIENT_CORE_METHODS = [
   "error",
   "session_meta",
   "set_window",
+  "set_release_uploaded",
+  "release_step",
   "pending_shaders",
   "pending_hash",
   "pending_shader_id",

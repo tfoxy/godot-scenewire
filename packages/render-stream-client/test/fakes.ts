@@ -48,6 +48,19 @@ export class FakeCore implements StreamCore {
   readonly calls: string[] = [];
   staged = new Set<string>();
   missing: string[] = [];
+  releaseUploaded = false;
+  setReleaseUploadedCalls: boolean[] = [];
+  releaseOnDraw: string[] = [];
+  releaseStepCalls: number[] = [];
+  releaseStepResults: number[] = [];
+  releaseStep(budgetPx: number): number {
+    this.releaseStepCalls.push(budgetPx);
+    return this.releaseStepResults.shift() ?? 0;
+  }
+  setReleaseUploaded(on: boolean): void {
+    this.releaseUploaded = on;
+    this.setReleaseUploadedCalls.push(on);
+  }
   redrawResult: "ok" | "lost" = "ok";
   disposed = 0;
   /** How many `receive` calls asked for a decoded copy (the pure client must be 0). */
@@ -213,6 +226,7 @@ export class FakeCore implements StreamCore {
   }
   draw(seq: number): void {
     this.calls.push(`draw ${seq}`);
+    if (this.releaseUploaded) this.missing = [...this.releaseOnDraw];
   }
   redraw(seq: number): "ok" | "lost" {
     this.calls.push(`redraw ${seq}`);

@@ -65,7 +65,12 @@
 
 import { type AckStage, AckWriter } from "./ack";
 import { type ColdPayload, ColdTracker } from "./cold";
-import type { Needed, SessionMeta, StreamCore } from "./core";
+import type {
+  Needed,
+  RenderStreamResidency,
+  SessionMeta,
+  StreamCore,
+} from "./core";
 import { failWith, StreamFailure } from "./core";
 import { type RenderStreamEndpoint, sameEndpoint } from "./endpoint";
 import type { ExtensionHost } from "./extensions";
@@ -163,6 +168,8 @@ export interface RenderStreamStats {
   creditRttMsP50: number | null;
   /** The wasm instance's memory (0 after dispose). */
   heapBytes: number;
+  /** Live store contents, sampled only when stats() is called. */
+  residency?: RenderStreamResidency;
   /** Custom shader counters for the current wasm instance (kept across reconnects). Defined
    * includes links still pending; refused includes transpile and compile failures. */
   programs?: Readonly<ProgramCounts>;
@@ -754,6 +761,7 @@ export class StreamLoop {
   }
 
   private drawSerial = 0;
+  private releaseDrain = false;
   private tweenWaitPaused = false;
   private tweenPayloadPauses = 0;
 
@@ -798,6 +806,7 @@ export class StreamLoop {
       appliesPerSec: perSec,
       creditRttMsP50: p50,
       heapBytes: this.o.core.heapBytes(),
+      residency: this.o.core.residency?.(),
       staging: this.o.core.stagingStats?.(),
       programs: this.o.core.programCounts?.(),
       carrier:
@@ -1310,6 +1319,7 @@ export class StreamLoop {
         );
       this.fetcher = this.makeFetcher();
     }
+    this.o.core.setReleaseUploaded?.(this.makeFetcher !== null);
     this.status({ kind: "streaming", firstFrame: false });
   }
 
@@ -1328,6 +1338,7 @@ export class StreamLoop {
   }
 
   private readonly onFrame = (timestamp?: number): void => {
+    const drawsBefore = this.drawSerial;
     const cycleWasOpen = this.starvation?.isOpen === true;
     this.frameId = null;
     this.lastFrameAt = this.o.clock.now();
@@ -1356,6 +1367,13 @@ export class StreamLoop {
         }
       }
       this.step(cycleWasOpen, timestamp ?? this.lastFrameAt);
+      if (
+        this.releaseDrain &&
+        this.makeFetcher !== null &&
+        this.ctx === "ok" &&
+        this.drawSerial === drawsBefore
+      )
+        this.releaseDrain = (this.o.core.releaseStep?.(262144) ?? 0) > 0;
     } catch (e) {
       this.fail(e);
       return;
@@ -1575,6 +1593,7 @@ export class StreamLoop {
     this.fetcher?.abort();
     this.fetcher = null;
     this.makeFetcher = null;
+    this.releaseDrain = false;
     this.pending = null;
     this.queue = [];
     this.coalesced = [];
@@ -2249,6 +2268,7 @@ export class StreamLoop {
   private drawCore(seq: number): void {
     if (!this.cold.pending) {
       this.o.core.draw(seq);
+      this.releaseDrain = this.makeFetcher !== null;
       this.drawSerial++;
       this.notifyPresent(seq);
       this.sampleDamage(this.o.clock.now());
@@ -2256,6 +2276,7 @@ export class StreamLoop {
     }
     const start = this.o.clock.now();
     this.o.core.draw(seq);
+    this.releaseDrain = this.makeFetcher !== null;
     this.drawSerial++;
     this.notifyPresent(seq);
     this.sampleDamage(this.o.clock.now());
@@ -2363,6 +2384,7 @@ export class StreamLoop {
       this.restoreWant = null;
       return;
     }
+    this.releaseDrain = this.makeFetcher !== null;
     this.drawSerial++;
     this.notifyPresent(this.lastAppliedSeq);
     this.sampleDamage(this.o.clock.now());

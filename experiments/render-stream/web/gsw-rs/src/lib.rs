@@ -48,8 +48,96 @@ use render_stream_core::state::VariantEncoding;
 use render_stream_core::state::{Hash, Id, ResolvedState, ShaderSource};
 use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, RecordSpan};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use gsw_canvas_draw_list::opacity::OPACITY_RESOLVE_SLICE_PX;
 use wasm_bindgen::prelude::*;
+
+/// Resolve cursors refer to revisions in the store; the queue owns no pixel allocation.
+type ReleaseQueue = VecDeque<(Hash, u64, usize)>;
+
+fn surface_resident(a: &Applier, hash: &Hash) -> bool {
+    a.surfaces
+        .as_ref()
+        .is_some_and(|set| set.resident_texture_hashes().any(|h| h == *hash))
+}
+
+fn queue_uploaded(queue: &mut ReleaseQueue, store: &mut PayloadStore, a: &mut Applier, on: bool) {
+    let uploaded = std::mem::take(&mut a.uploaded_hashes);
+    if !on || a.sabotage.reupload {
+        return;
+    }
+    for hash in uploaded {
+        let Some(px) = store.textures.get(&hash) else {
+            continue;
+        };
+        if !px.refetchable
+            || px.released
+            || px.height <= 4
+            || px.floats.is_some()
+            || surface_resident(a, &hash)
+        {
+            continue;
+        }
+        let Some(opacity) = &px.opacity else {
+            store.release_pixels(&hash);
+            continue;
+        };
+        let id = opacity.id();
+        queue.retain(|&(h, revision, _)| h != hash || revision == id);
+        if opacity.resolve_some(&mut 0, 0).1 {
+            store.release_pixels(&hash);
+        } else if !queue.iter().any(|&(h, _, _)| h == hash) {
+            queue.push_back((hash, id, 0));
+        }
+    }
+}
+
+fn restore_applier(queue: &mut ReleaseQueue, a: &mut Applier, store: &PayloadStore) {
+    queue.clear();
+    a.context_restored(store);
+}
+
+fn drain_releases(
+    queue: &mut ReleaseQueue,
+    store: &mut PayloadStore,
+    a: &Applier,
+    on: bool,
+    budget_px: u64,
+) -> usize {
+    let mut spent = 0;
+    while let Some(&mut (hash, revision, ref mut cursor)) = queue.front_mut() {
+        let Some(px) = store.textures.get(&hash) else {
+            queue.pop_front();
+            continue;
+        };
+        if !on
+            || a.sabotage.reupload
+            || px.released
+            || px.opacity.as_ref().map(|o| o.id()) != Some(revision)
+        {
+            queue.pop_front();
+            continue;
+        }
+        let (visited, done) = px
+            .opacity
+            .as_ref()
+            .unwrap()
+            .resolve_some(cursor, budget_px.saturating_sub(spent));
+        spent += visited;
+        if done {
+            if !surface_resident(a, &hash) {
+                store.release_pixels(&hash);
+            }
+            queue.pop_front();
+        } else {
+            break;
+        }
+        if spent >= budget_px {
+            break;
+        }
+    }
+    queue.len()
+}
 
 // W11t: the /11 live coding (rs-core `coding`) for the browser receivers.
 mod live_coding;
@@ -253,6 +341,7 @@ impl DeferredFrees {
 }
 
 fn consume_without_execute(a: &mut Applier) {
+    a.uploaded_hashes.clear();
     a.list.consumed();
     if let Some(set) = a.surfaces.as_mut() {
         set.consumed();
@@ -1126,6 +1215,8 @@ pub struct GswRs {
     needed_bytes: Vec<u8>,
     provide_cursor: usize,
     payload_buf: Vec<u8>,
+    release_uploaded: bool,
+    opacity_resolve: ReleaseQueue,
     /// Payloads arriving in pieces (`stream_begin` .. `stream_finish`), each in its own buffer
     /// so concurrent fetches never share one; keyed by the id `stream_begin` returned.
     streams: HashMap<u32, PayloadStream>,
@@ -1426,6 +1517,8 @@ impl GswRs {
             needed_bytes: Vec::new(),
             provide_cursor: 0,
             payload_buf: Vec::new(),
+            release_uploaded: false,
+            opacity_resolve: VecDeque::new(),
             streams: HashMap::new(),
             next_stream: 0,
             first_tx: true,
@@ -1686,20 +1779,24 @@ impl GswRs {
     /// `alloc_payload`: verified against pending shader `i`'s hash (its name in the library) and
     /// decoded, as `RsResourceCache.library_code()` does. A library read is never a fetch.
     pub fn provide_library(&mut self, i: u32, len: usize) -> i32 {
-        let Some((_, hash, _)) = self.pending.get(i as usize).copied() else {
-            self.error = format!("provide_library: no pending shader {i}");
-            return -1;
-        };
-        match self
-            .payloads
-            .provide(&self.payload_buf[..len], &hash, self.version, true)
-        {
-            Ok(()) => 0,
-            Err(e) => {
-                self.error = fail(e);
-                -1
+        let result = (|| {
+            let Some((_, hash, _)) = self.pending.get(i as usize).copied() else {
+                self.error = format!("provide_library: no pending shader {i}");
+                return -1;
+            };
+            match self
+                .payloads
+                .provide(&self.payload_buf[..len], &hash, self.version, true)
+            {
+                Ok(()) => 0,
+                Err(e) => {
+                    self.error = fail(e);
+                    -1
+                }
             }
-        }
+        })();
+        self.shrink_payload_buf();
+        result
     }
 
     /// Pending shader `i` transpiled: compile `glsl` (the effects transpiler's item-space module)
@@ -1905,7 +2002,7 @@ impl GswRs {
         }
         // Include the last unmeasured apply: its draw may be the restore draw itself.
         self.deferred_frees.collect(a);
-        a.context_restored(&self.payloads);
+        restore_applier(&mut self.opacity_resolve, a, &self.payloads);
         if let Some(id) = a.restore_forward_sampler() {
             self.error = format!("resync_executor cannot restore surface {id}: it samples a later surface");
             return -1;
@@ -2072,6 +2169,7 @@ impl GswRs {
         self.validator = None;
         self.deferred_frees.clear();
         self.query.gen += 1;
+        self.opacity_resolve.clear();
         self.applier = None;
         self.payloads.clear();
         self.retention.clear();
@@ -2816,6 +2914,7 @@ impl GswRs {
         self.tween_picture = false;
         self.validator = None;
         self.query.gen += 1;
+        self.opacity_resolve.clear();
         self.applier = None;
         self.viewport = None;
         self.presentation_viewport = None;
@@ -2890,6 +2989,35 @@ impl GswRs {
             self.payloads.opacity_map_mismatched)
     }
 
+    /// Enable CPU pixel release only for sessions able to restore bodies over HTTP.
+    pub fn set_release_uploaded(&mut self, on: bool) {
+        self.release_uploaded = on;
+    }
+
+    /// Resolve one bounded slice and release completed uploaded textures. A lost context
+    /// leaves pixels intact until its restore draw has uploaded them again.
+    pub fn release_step(&mut self, budget_px: u32) -> i32 {
+        let Some(a) = self.applier.as_ref() else {
+            self.error = "release_step before start".into();
+            return -1;
+        };
+        if !self.executor.as_mut().is_some_and(|x| x.context_state() == ContextState::Ready) {
+            return self.opacity_resolve.len() as i32;
+        }
+        let t = prof::start();
+        let pending = drain_releases(&mut self.opacity_resolve, &mut self.payloads, a,
+            self.release_uploaded, u64::from(budget_px));
+        prof::add(prof::RELEASE_STEP, t);
+        pending as i32
+    }
+
+    fn shrink_payload_buf(&mut self) {
+        const PAYLOAD_BUF_KEEP_BYTES: usize = 1 << 20;
+        if self.payload_buf.capacity() > PAYLOAD_BUF_KEEP_BYTES {
+            self.payload_buf = Vec::new();
+        }
+    }
+
     /// Reserve room for the next needed payload; the caller writes it through a view.
     pub fn alloc_payload(&mut self, len: usize) -> *mut u8 {
         if self.payload_buf.len() < len {
@@ -2900,31 +3028,35 @@ impl GswRs {
 
     /// Verify (SHA-256 against the next needed hash) and ingest the payload just written.
     pub fn provide(&mut self, len: usize) -> i32 {
-        let Some(hash) = self.needed.get(self.provide_cursor).copied() else {
-            self.error = "provide: nothing is needed".into();
-            return -1;
-        };
-        let bytes = &self.payload_buf[..len];
-        match self
-            .payloads
-            .provide(bytes, &hash, self.version, !self.opts.skip_payload_hash)
-        {
-            Ok(()) => {
-                self.note_quantized(&hash);
-                self.provide_cursor += 1;
-                self.totals.provided += 1;
-                self.totals.provided_bytes += len as u64;
-                self.verify.provided_in_frame += 1;
-                if self.opts.skip_payload_hash {
-                    self.verify.unverified_used += 1;
+        let result = (|| {
+            let Some(hash) = self.needed.get(self.provide_cursor).copied() else {
+                self.error = "provide: nothing is needed".into();
+                return -1;
+            };
+            let bytes = &self.payload_buf[..len];
+            match self
+                .payloads
+                .provide(bytes, &hash, self.version, !self.opts.skip_payload_hash)
+            {
+                Ok(()) => {
+                    self.note_quantized(&hash);
+                    self.provide_cursor += 1;
+                    self.totals.provided += 1;
+                    self.totals.provided_bytes += len as u64;
+                    self.verify.provided_in_frame += 1;
+                    if self.opts.skip_payload_hash {
+                        self.verify.unverified_used += 1;
+                    }
+                    0
                 }
-                0
+                Err(e) => {
+                    self.error = fail(e);
+                    -1
+                }
             }
-            Err(e) => {
-                self.error = fail(e);
-                -1
-            }
-        }
+        })();
+        self.shrink_payload_buf();
+        result
     }
 
     /// G7o2: verify (SHA-256 against `hash_hex`, the needed hash the payload was fetched for) and
@@ -2932,32 +3064,37 @@ impl GswRs {
     /// completion, between frames) rather than inside the frame that applies it. A mismatch is
     /// refused here (`resource-hash`, nothing staged), so the transaction can never use it.
     pub fn stage_payload(&mut self, len: usize, hash_hex: &str) -> i32 {
-        let Some(hash) = Hash::from_hex(hash_hex) else {
-            self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
-            return -1;
-        };
-        let bytes = &self.payload_buf[..len];
-        if !self.payloads.opacity_maps_enabled()
-            && render_stream_core::payload::payload_kind(bytes, self.version)
-                == render_stream_core::payload::PayloadKind::OpacityMap {
-            return 0;
-        }
-        let result = if self.prefix_memo_on && self.ff_no_execute && !self.opts.skip_payload_hash {
-            self.prefix_memo.stage(&mut self.stage, bytes, &hash, self.version)
-        } else {
-            self.stage.stage(bytes, &hash, self.version, !self.opts.skip_payload_hash)
-        };
-        match result {
-            Ok(()) => {
-                self.verify.staged += 1;
-                0
+        let result = (|| {
+            let Some(hash) = Hash::from_hex(hash_hex) else {
+                self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
+                return -1;
+            };
+            let bytes = &self.payload_buf[..len];
+            if !self.payloads.opacity_maps_enabled()
+                && render_stream_core::payload::payload_kind(bytes, self.version)
+                    == render_stream_core::payload::PayloadKind::OpacityMap {
+                return 0;
             }
-            Err(e) => {
-                self.verify.refused += 1;
-                self.error = fail(e);
-                -1
+            let result = if self.prefix_memo_on && self.ff_no_execute && !self.opts.skip_payload_hash {
+                self.prefix_memo.stage(&mut self.stage, bytes, &hash, self.version)
+            } else {
+                self.stage.stage(bytes, &hash, self.version, !self.opts.skip_payload_hash)
+            };
+            match result {
+                Ok(()) => {
+                    self.stage.mark_refetchable(&hash);
+                    self.verify.staged += 1;
+                    0
+                }
+                Err(e) => {
+                    self.verify.refused += 1;
+                    self.error = fail(e);
+                    -1
+                }
             }
-        }
+        })();
+        self.shrink_payload_buf();
+        result
     }
 
     /// Begin staging the payload fetched for `hash_hex` as it arrives, in pieces (a fetch
@@ -3038,8 +3175,10 @@ impl GswRs {
             return -1;
         };
         if !self.payloads.opacity_maps_enabled() && s.is_opacity_map() { return 0; }
+        let hash = *s.expected();
         match self.stage.stage_stream(s) {
             Ok(()) => {
+                self.stage.mark_refetchable(&hash);
                 self.verify.staged += 1;
                 0
             }
@@ -3089,45 +3228,49 @@ impl GswRs {
     /// transcoder worker; nothing is staged yet. A mismatch is refused here (`resource-hash`), as
     /// `stage_payload` refuses one, so a perturbed KTX2 is never transcoded.
     pub fn stage_ktx2(&mut self, len: usize, hash_hex: &str) -> i32 {
-        let Some(hash) = Hash::from_hex(hash_hex) else {
-            self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
-            return -1;
-        };
-        let shape = self.validator.as_ref().and_then(|v| {
-            v.state().textures.values().find_map(|t| {
-                t.variants
-                    .iter()
-                    .any(|x| x.hash == hash && x.encoding == VariantEncoding::Uastc)
-                    .then_some((t.width, t.height, t.mipmaps))
-            })
-        });
-        let Some((w, h, mips)) = shape else {
-            self.verify.refused += 1;
-            self.error = format!(
-                "resource-payload: {hash_hex} is not a uastc variant of the accepted state"
-            );
-            return -1;
-        };
-        let verify = !self.opts.skip_payload_hash;
-        match render_stream_core::apply::payloads::verify_ktx2(
-            &self.payload_buf[..len],
-            &hash,
-            verify,
-            w,
-            h,
-            mips,
-        ) {
-            Ok(()) => {
-                self.ktx2_verified
-                    .insert(hash, (w as u32, h as u32, mips, len, verify));
-                0
-            }
-            Err(e) => {
+        let result = (|| {
+            let Some(hash) = Hash::from_hex(hash_hex) else {
+                self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
+                return -1;
+            };
+            let shape = self.validator.as_ref().and_then(|v| {
+                v.state().textures.values().find_map(|t| {
+                    t.variants
+                        .iter()
+                        .any(|x| x.hash == hash && x.encoding == VariantEncoding::Uastc)
+                        .then_some((t.width, t.height, t.mipmaps))
+                })
+            });
+            let Some((w, h, mips)) = shape else {
                 self.verify.refused += 1;
-                self.error = fail(e);
-                -1
+                self.error = format!(
+                    "resource-payload: {hash_hex} is not a uastc variant of the accepted state"
+                );
+                return -1;
+            };
+            let verify = !self.opts.skip_payload_hash;
+            match render_stream_core::apply::payloads::verify_ktx2(
+                &self.payload_buf[..len],
+                &hash,
+                verify,
+                w,
+                h,
+                mips,
+            ) {
+                Ok(()) => {
+                    self.ktx2_verified
+                        .insert(hash, (w as u32, h as u32, mips, len, verify));
+                    0
+                }
+                Err(e) => {
+                    self.verify.refused += 1;
+                    self.error = fail(e);
+                    -1
+                }
             }
-        }
+        })();
+        self.shrink_payload_buf();
+        result
     }
 
     /// G8kb: step 3 of a KTX2 payload's arrival. Stage the worker's transcode of `hash_hex` (every
@@ -3135,38 +3278,42 @@ impl GswRs {
     /// name (a block format this context uploads, or `RGBA8`). Only a KTX2 `stage_ktx2` verified
     /// may be staged; `provide_staged` then moves it to the store like any staged payload.
     pub fn stage_transcoded(&mut self, len: usize, hash_hex: &str, format: &str) -> i32 {
-        let Some(hash) = Hash::from_hex(hash_hex) else {
-            self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
-            return -1;
-        };
-        let Some((w, h, mips, ktx2_len, verified)) = self.ktx2_verified.remove(&hash) else {
-            self.error = format!(
-                "resource-unverified: KTX2 {hash_hex} was transcoded without being verified"
-            );
-            return -1;
-        };
-        match render_stream_core::apply::payloads::texture_transcoded(
-            format,
-            w,
-            h,
-            mips,
-            &self.payload_buf[..len],
-        ) {
-            Ok(px) => {
-                self.stage.put(
-                    hash,
-                    render_stream_core::apply::payloads::Decoded::Texture(px),
-                    ktx2_len,
-                    verified,
+        let result = (|| {
+            let Some(hash) = Hash::from_hex(hash_hex) else {
+                self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
+                return -1;
+            };
+            let Some((w, h, mips, ktx2_len, verified)) = self.ktx2_verified.remove(&hash) else {
+                self.error = format!(
+                    "resource-unverified: KTX2 {hash_hex} was transcoded without being verified"
                 );
-                self.verify.staged += 1;
-                0
+                return -1;
+            };
+            match render_stream_core::apply::payloads::texture_transcoded(
+                format,
+                w,
+                h,
+                mips,
+                &self.payload_buf[..len],
+            ) {
+                Ok(px) => {
+                    self.stage.put(
+                        hash,
+                        render_stream_core::apply::payloads::Decoded::Texture(px),
+                        ktx2_len,
+                        verified,
+                    );
+                    self.verify.staged += 1;
+                    0
+                }
+                Err(e) => {
+                    self.error = format!("delivery-transcode-failed: {e}");
+                    -1
+                }
             }
-            Err(e) => {
-                self.error = format!("delivery-transcode-failed: {e}");
-                -1
-            }
-        }
+        })();
+        self.shrink_payload_buf();
+        result
     }
 
     /// the transcode of KTX2
@@ -3356,8 +3503,22 @@ impl GswRs {
             .map(|a| a.retained())
             .unwrap_or_default();
         let (gl_bytes, pinned_bytes) = self.pinned_and_gl_bytes();
+        // Diagnostic-only walk: no per-stage or per-frame accounting on the normal path.
+        // Count shared pixel allocations once per store entry, not once per Arc owner.
+        let (mut decoded_bytes, mut block_bytes, mut half_bytes) = (0u64, 0u64, 0u64);
+        for px in self.payloads.textures.values() {
+            decoded_bytes += px.rgba.len() as u64;
+            block_bytes += px.compressed.as_ref().map_or(0, |b| b.len() as u64);
+            half_bytes += px.half.as_ref().map_or(0, |b| b.len() as u64);
+        }
+        let released: Vec<_> = self.payloads.textures.values().filter(|px| px.released).collect();
+        let pending_px: u64 = self.opacity_resolve.iter().filter_map(|(h, id, _)| {
+            let px = self.payloads.textures.get(h)?;
+            let o = px.opacity.as_ref()?;
+            (!px.released && o.id() == *id).then(|| o.unresolved_pixels())
+        }).sum();
         format!(
-            "{{\"entries\":{},\"bytes\":{},\"gl_texture_bytes\":{},\"pinned_bytes\":{},\"evictions\":{},\"budget_bytes\":{},\"resident_items\":{},\"resident_textures\":{},\"resident_meshes\":{},\"resident_shaders\":{},\"resident_materials\":{}{}}}",
+            "{{\"entries\":{},\"bytes\":{},\"gl_texture_bytes\":{},\"pinned_bytes\":{},\"evictions\":{},\"budget_bytes\":{},\"resident_items\":{},\"resident_textures\":{},\"resident_meshes\":{},\"resident_shaders\":{},\"resident_materials\":{},\"decoded_texture_bytes\":{},\"block_texture_bytes\":{},\"half_texture_bytes\":{},\"opacity_resolve_pending\":{},\"opacity_resolve_pending_px\":{},\"released_textures\":{},\"released_texture_bytes\":{},\"recording_capacity\":{},\"payload_scratch_capacity\":{},\"rx_capacity\":{},\"upload_arena_capacity\":{}{}}}",
             self.payloads.len(),
             self.payloads.total_bytes(),
             gl_bytes,
@@ -3372,6 +3533,17 @@ impl GswRs {
             owned[3],
             owned[4],
             owned[5],
+            decoded_bytes,
+            block_bytes,
+            half_bytes,
+            self.opacity_resolve.len(),
+            pending_px,
+            released.len(),
+            released.iter().map(|px| px.level0_bytes).sum::<u64>(),
+            self.data.capacity(),
+            self.payload_buf.capacity(),
+            self.rx.capacity(),
+            self.applier.as_ref().map_or(0, |a| a.list.texture_bytes.capacity()),
             self.retention_keys(),
         )
     }
@@ -3424,7 +3596,8 @@ impl GswRs {
             return (0, 0);
         };
         let gl: std::collections::HashSet<_> = a.resident_texture_hashes().collect();
-        let gl_bytes = self.payloads.bytes_of(&gl);
+        let gl_bytes = gl.iter().filter_map(|h| self.payloads.textures.get(h))
+            .map(|px| px.level0_bytes).sum();
         let mut referenced = a.referenced_payload_hashes();
         self.held.protect_payloads(&mut referenced);
         if let Some(v) = self.validator.as_ref() {
@@ -3551,7 +3724,8 @@ impl GswRs {
                     self.payloads.hashes().filter(|h| v.check_fetch(h).is_err()).copied(),
                 );
                 let gl: std::collections::HashSet<_> = a.resident_texture_hashes().collect();
-                let store_budget = budget.saturating_sub(self.payloads.bytes_of(&gl));
+                let store_budget = budget.saturating_sub(gl.iter().filter_map(|h| self.payloads.textures.get(h))
+                    .map(|px| px.level0_bytes).sum());
                 let evicted = self.payloads.evict_unreferenced(&referenced, store_budget);
                 self.totals.residency_evictions += evicted as u64;
             }
@@ -3697,7 +3871,7 @@ impl GswRs {
             || matches!(&result, Ok(es) if es.restored == 1)
             || x.context_state() == ContextState::Restored
         {
-            a.context_restored(&self.payloads);
+            restore_applier(&mut self.opacity_resolve, a, &self.payloads);
             a.settle_cover();
             self.stats.set_expected(a);
             self.stats.emitted_draws = a.stats.emitted_draws;
@@ -3717,6 +3891,7 @@ impl GswRs {
                 if let Some(o) = self.oracle.as_mut() {
                     if let Err(e) = execute_lists(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees)
                         .and_then(|_| o.observe(x, &es, self.stats.frame, self.stats.seq, a.viewport().width, a.viewport().height)) {
+                        self.opacity_resolve.clear();
                         self.error = format!("damage oracle: {e:?}");
                         return -1;
                     }
@@ -3725,6 +3900,7 @@ impl GswRs {
                     a,
                     self.opts.group_pass_inventory.then_some(&mut self.last_group_passes),
                 );
+                queue_uploaded(&mut self.opacity_resolve, &mut self.payloads, a, self.release_uploaded);
                 self.deferred_frees.clear();
                 self.last_exec = es;
                 self.stats.damage_mode = es.damage_mode;
@@ -3754,9 +3930,11 @@ impl GswRs {
                     self.totals.parity_violations += 1;
                 }
                 prof::add(prof::EXECUTE, t);
+                self.release_step(OPACITY_RESOLVE_SLICE_PX as u32);
                 0
             }
             Err(e) => {
+                self.opacity_resolve.clear();
                 self.error = format!("execute: {e:?}");
                 -1
             }
@@ -3810,8 +3988,8 @@ impl GswRs {
         )
     }
 
-    /// What this receiver already has of a hinted `hash_hex`: bit 0, the payload is in the store
-    /// or staged; bit 1, the newest accepted state already draws it (a texture with this hash is
+    /// What this receiver already has of a hinted `hash_hex`: bit 0, the payload body is in the
+    /// store or staged; bit 1, the newest accepted state already draws it (a texture with this hash is
     /// named by a command, material or canvas texture: a hint that trails its reference). A texture
     /// only listed in the table does not count: a host hints a texture created while armed right
     /// after the transaction that lists it, ahead of its first draw.
@@ -3823,10 +4001,10 @@ impl GswRs {
             (Some(v), Some(a)) => v.hint(&h).and_then(|h| a.delivery.select_hint(h)),
             _ => None,
         };
-        let held = self.payloads.has(&h)
+        let held = self.payloads.has_body(&h)
             || self.stage.has(&h)
             || selected
-                .is_some_and(|(hash, _, _)| self.payloads.has(&hash) || self.stage.has(&hash));
+                .is_some_and(|(hash, _, _)| self.payloads.has_body(&hash) || self.stage.has(&hash));
         let named = match (self.validator.as_ref(), self.applier.as_ref()) {
             (Some(v), Some(a)) if v.names_contains(&h) => v
                 .state()
@@ -4814,6 +4992,8 @@ impl GswRs {
 mod tween_tests;
 #[cfg(test)]
 mod opacity_tests;
+#[cfg(test)]
+mod release_tests;
 
 // Pure protocol helpers: the native C ABI exports the same JSON/text boundary.
 #[wasm_bindgen]

@@ -152,6 +152,9 @@ async function run(): Promise<void> {
   let exitCode = 3;
 
   const writeReport = async (): Promise<void> => {
+    const heapBeforeReport = cfg.perfOut
+      ? (memory?.buffer.byteLength ?? null)
+      : null;
     if (gs) {
       gs.digest();
       try {
@@ -172,6 +175,8 @@ async function run(): Promise<void> {
         `${JSON.stringify(
           perf.report({
             wasm_heap_bytes: memory?.buffer.byteLength ?? null,
+            wasm_heap_bytes_before_report: heapBeforeReport,
+            residency: gs ? JSON.parse(gs.residency_json()) : null,
             gsw: gs ? JSON.parse(gs.evidence_json()) : null,
           }),
           null,

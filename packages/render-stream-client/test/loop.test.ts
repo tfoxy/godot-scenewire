@@ -31,6 +31,29 @@ const WAIT: Pick<LoopOptions, "creditStage" | "applyOn" | "resourceHoldMs"> = {
 };
 
 describe("render-stream client loop", () => {
+  it("reads residency only when stats are requested and tolerates a core without it", () => {
+    const h = streaming();
+    expect(h.loop.stats().residency).toBeUndefined();
+    let reads = 0;
+    const residency = {
+      entries: 2,
+      bytes: 64,
+      glTextureBytes: 32,
+      pinnedBytes: 48,
+    };
+    Object.assign(h.core, {
+      residency: () => {
+        reads++;
+        return residency;
+      },
+    });
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    expect(reads).toBe(0);
+    expect(h.loop.stats().residency).toEqual(residency);
+    expect(reads).toBe(1);
+  });
+
   it("sends the hello on open and credits only from the frame loop", () => {
     const h = streaming();
     const t = h.last();
@@ -463,6 +486,99 @@ describe("render-stream client loop", () => {
     expect(h.core.calls.at(-1)).toBe("redraw 1");
     h.clock.frame();
     expect(h.core.calls.at(-1)).toBe("draw 2");
+  });
+
+  it("drains release work on idle frames until empty and rearms after a draw", () => {
+    const h = streaming();
+    h.core.releaseStepResults = [2, 1, 0, 0];
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toEqual([]);
+    for (let i = 0; i < 3; i++) h.clock.frame();
+    expect(h.core.releaseStepCalls).toEqual([262144, 262144, 262144]);
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toHaveLength(3);
+    h.last().on.message(tx(2, [], false));
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toHaveLength(3);
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toHaveLength(4);
+  });
+
+  it("does not drain release work during context loss or in a file session", () => {
+    const h = streaming();
+    h.core.releaseStepResults = [2, 0];
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    h.loop.contextLost();
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toEqual([]);
+    h.loop.contextRestored();
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toEqual([]);
+    h.clock.frame();
+    expect(h.core.releaseStepCalls).toEqual([262144]);
+    const file = harness();
+    file.loop.connect();
+    file.last().on.open();
+    file.last().on.message(session(2, "none"));
+    file.last().on.message(tx(1));
+    file.clock.frame();
+    file.clock.frame();
+    file.clock.frame();
+    expect(file.core.releaseStepCalls).toEqual([]);
+  });
+
+  it("re-fetches released HTTP pixels after context restore", async () => {
+    const h = streaming();
+    const t = h.last();
+    expect(h.core.setReleaseUploadedCalls).toEqual([true]);
+    h.core.releaseOnDraw = ["aa"];
+    t.on.message(tx(1));
+    h.clock.frame();
+    expect(h.core.missing).toEqual(["aa"]);
+    h.loop.contextLost();
+    h.loop.contextRestored();
+    h.clock.frame();
+    expect(t.gets).toHaveLength(1);
+    expect(t.gets[0].path).toContain("aa");
+    t.gets[0].resolve(200);
+    await flush();
+    h.clock.frame();
+    expect(h.core.calls).toContain("take aa");
+    expect(h.core.calls.at(-1)).toBe("redraw 1");
+  });
+
+  it("re-lowers when released HTTP pixels are unavailable during restore", async () => {
+    const h = streaming();
+    const t = h.last();
+    h.core.releaseOnDraw = ["aa"];
+    t.on.message(tx(1));
+    h.clock.frame();
+    h.loop.contextLost();
+    h.loop.contextRestored();
+    h.clock.frame();
+    expect(t.gets).toHaveLength(1);
+    t.gets[0].resolve(404);
+    await flush();
+    h.clock.frame();
+    expect(h.core.calls.slice(-3)).toEqual([
+      "restore-unavailable aa",
+      "revisit 1",
+      "redraw 1",
+    ]);
+  });
+
+  it("keeps pixels for a session without HTTP fetch", () => {
+    const h = harness();
+    h.loop.connect();
+    h.last().on.open();
+    h.last().on.message(session(2, "none"));
+    h.core.releaseOnDraw = ["aa"];
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    expect(h.core.setReleaseUploadedCalls).toEqual([false]);
+    expect(h.core.missing).toEqual([]);
   });
 
   it("dispose is idempotent and silences the old connection", () => {

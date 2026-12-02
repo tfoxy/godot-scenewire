@@ -558,6 +558,9 @@ fn static_cache_keeps_texture_sampler_scissor_and_global_uploads() {
             format: "RGBA8".into(),
             mipmaps: false,
             data_len: 1024,
+            level0_bytes: 1024,
+            refetchable: false,
+            released: false,
             compressed: None,
             half: None,
             floats: None,
@@ -2471,4 +2474,108 @@ fn static_cache_bake_splice_keeps_parking_flip_positions() {
         same_draws(&a.list, 1..2, &control.list, n - 1..n);
         assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
     }
+}
+
+fn released_texture_fixture() -> (ResolvedState, PayloadStore, Hash) {
+    let (s, mut store, hash) = payload_fixture(false);
+    let mut px = payloads::texture_rgba8("RGBA8", 8, 8, &[255; 256]).unwrap();
+    px.refetchable = true;
+    store.insert(hash, payloads::Decoded::Texture(px));
+    (s, store, hash)
+}
+
+#[test]
+fn static_cache_bakes_and_rebakes_from_root_residency_after_pixel_release() {
+    let (s, mut store, hash) = released_texture_fixture();
+    let mut a = applier();
+    a.cover_walk = false;
+    a.apply(&s, &super::override_tests::full_delta_tex(&s), &store);
+    consume(&mut a);
+    a.uploaded_hashes.clear();
+    assert!(store.release_pixels(&hash));
+    assert!(!store.has_pixels(&hash));
+    cache(&mut a, &[P]);
+    a.apply(&s, &TxDelta::default(), &store);
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    same_as_fresh(&a, &s, &released_texture_fixture().1);
+    assert!(a.uploaded_hashes.is_empty());
+    assert!(
+        a.surfaces
+            .as_ref()
+            .unwrap()
+            .resident_texture_hashes()
+            .next()
+            .is_none(),
+        "static lists share root residency; they have no applier residents"
+    );
+    consume(&mut a);
+    assert!(a.invalidate_static(P));
+    a.apply(&s, &TxDelta::default(), &store);
+    rebaked(
+        &a,
+        InvalidationReason::Explicit,
+        &s,
+        &released_texture_fixture().1,
+    );
+    assert!(a.uploaded_hashes.is_empty());
+    assert_eq!(a.restore_missing(&store), vec![hash]);
+    let arrived = released_texture_fixture().1;
+    a.context_restored(&arrived);
+    assert!(a.uploaded_hashes.contains(&hash));
+    assert!(a
+        .surfaces
+        .as_ref()
+        .unwrap()
+        .passes()
+        .any(|(l, _)| l.draws.iter().any(|d| d.texture == 5)));
+    consume(&mut a);
+    a.apply(&s, &TxDelta::default(), &arrived);
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 3);
+    same_as_fresh(&a, &s, &arrived);
+}
+
+#[test]
+fn static_cache_released_metadata_defers_bake_until_refetched() {
+    let (s, mut store, hash) = released_texture_fixture();
+    assert!(store.release_pixels(&hash));
+    let mut a = applier();
+    a.cover_walk = false;
+    cache(&mut a, &[P]);
+    let d = super::override_tests::full_delta_tex(&s);
+    a.prepare(&s, &d);
+    let mut needed = Vec::new();
+    a.needed(&s, &d, &store, &mut needed);
+    assert_eq!(needed, vec![hash]);
+    a.defer(hash);
+    a.apply(&s, &d, &store);
+    assert_eq!(
+        a.static_cache.stats(P).unwrap().bakes,
+        0,
+        "retained dimensions do not make a released body ready for baking"
+    );
+    consume(&mut a);
+    let arrived = released_texture_fixture().1;
+    assert!(a.revisit(&s, &arrived));
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    same_as_fresh(&a, &s, &arrived);
+}
+
+#[test]
+fn static_cache_released_metadata_arrival_rebakes_after_defer_cap() {
+    let (s, mut store, hash) = released_texture_fixture();
+    assert!(store.release_pixels(&hash));
+    let mut a = applier();
+    a.cover_walk = false;
+    cache(&mut a, &[P]);
+    a.defer(hash);
+    let d = super::override_tests::full_delta_tex(&s);
+    let no_delta = TxDelta::default();
+    for frame in 0..=super::static_cache::STATIC_DEFER_FRAMES {
+        a.apply(&s, if frame == 0 { &d } else { &no_delta }, &store);
+        consume(&mut a);
+    }
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    let arrived = released_texture_fixture().1;
+    assert!(a.revisit(&s, &arrived));
+    rebaked(&a, InvalidationReason::Payload, &s, &arrived);
 }

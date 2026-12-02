@@ -980,6 +980,7 @@ mod pse_tests {
             width: 2, height: 1, rgba: std::sync::Arc::new(Vec::new()), compressed: None,
             half: None, floats: Some(values.clone()), opacity: None, format: "RGBAF".into(),
             mipmaps: false, data_len: 32,
+            refetchable: false, released: false, level0_bytes: 32,
         };
         for store in [&mut old, &mut side] { store.textures.insert(hash, pixels.clone()); }
         let legacy: serde_json::Value = serde_json::from_str(&describe(&s, &mut old, false, false)).unwrap();
@@ -1017,6 +1018,7 @@ mod pse_tests {
             width: 1, height: 1, rgba: std::sync::Arc::new(vec![0, 1, 128, 255]),
             compressed: None, half: None, floats: None, opacity: None,
             format: "RGBA8".into(), mipmaps: false, data_len: 4,
+            refetchable: false, released: false, level0_bytes: 4,
         };
         let mut out = Vec::new();
         append_curve(&px, &mut out);

@@ -792,6 +792,8 @@ pub struct Applier {
     free_rows: Vec<u32>,
     /// Resident textures, native semantics (`residency`); the GPU holds the `ok` images.
     resident: IdMap<residency::Resident>,
+    /// Uploads awaiting a successful draw (including context restoration).
+    pub uploaded_hashes: HashSet<Hash, payloads::HashBuild>,
     names: residency::Names,
     /// The texture ids `prepare` chose for this transaction (G7q: for every transaction prepared
     /// since the last apply).
@@ -1531,6 +1533,7 @@ impl Applier {
             items: IdMap::default(),
             free_rows: Vec::new(),
             resident: IdMap::default(),
+            uploaded_hashes: HashSet::default(),
             names: residency::Names::default(),
             pending: Default::default(),
             prepared: false,
@@ -1904,7 +1907,7 @@ impl Applier {
             .resident
             .values()
             .filter_map(|r| r.hash)
-            .filter(|h| !payloads.textures.contains_key(h))
+            .filter(|h| !payloads.has_pixels(h))
             .collect();
         out.sort_unstable();
         out.dedup();
@@ -1960,7 +1963,8 @@ impl Applier {
             .filter_map(|(id, r)| r.hash.map(|h| (*id, h)))
             .collect();
         for (id, hash) in ids {
-            if let Some(px) = payloads.textures.get(&hash) {
+            if let Some(px) = payloads.textures.get(&hash).filter(|_| payloads.has_pixels(&hash)) {
+                self.uploaded_hashes.insert(hash);
                 upload_pixels(&mut self.list, id, px, self.sabotage.arena_upload);
             } else if let Some(r) = self.resident.get_mut(&id) {
                 // Not on the GPU any more: nothing it draws may hide what lies beneath.
@@ -2176,6 +2180,7 @@ impl Applier {
         self.inherit_pending_texture_ops(&mut old);
         self.list.texture_sizes = old.list.texture_sizes;
         self.resident = old.resident;
+        self.uploaded_hashes = old.uploaded_hashes;
         self.kept = old.kept;
         // The session's delivery choices (and the payloads it refused) are the viewer's, not the
         // applier's: a default `delivery` would pick other variants than the ones resident.
@@ -2304,8 +2309,10 @@ impl Applier {
                     let kept = self.resident.get(id).is_some_and(|r| {
                         r.hash != Some(sel.hash) && kept_hash(&self.delivery, r, t).is_some()
                     });
-                    if !kept {
-                        push(sel.hash, out);
+                    let same = self.resident.get(id).is_some_and(|r| r.hash == Some(sel.hash));
+                    if !kept && (!same || self.sabotage.reupload)
+                        && !store.has_pixels(&sel.hash) && !out.contains(&sel.hash) {
+                        out.push(sel.hash);
                     }
                 }
             }
@@ -2404,7 +2411,7 @@ impl Applier {
         let arrived: Vec<Hash> = self
             .deferred
             .iter()
-            .filter(|h| store.has(h))
+            .filter(|h| store.has_body(h))
             .copied()
             .collect();
         if arrived.is_empty() {
@@ -2430,7 +2437,7 @@ impl Applier {
     pub fn needs_revisit(&self, store: &PayloadStore) -> bool {
         !self.restore_resized.is_empty()
             || self.programs_dirty
-            || self.deferred.iter().any(|h| store.has(h))
+            || self.deferred.iter().any(|h| store.has_body(h))
     }
 
     /// With no transaction waiting: the deferred payloads that reached `store` since the last
@@ -2442,7 +2449,7 @@ impl Applier {
     pub fn revisit(&mut self, state: &ResolvedState, store: &PayloadStore) -> bool {
         if self.restore_resized.is_empty()
             && !self.programs_dirty
-            && !self.deferred.iter().any(|h| store.has(h))
+            && !self.deferred.iter().any(|h| store.has_body(h))
         {
             return false;
         }
@@ -2651,7 +2658,7 @@ impl Applier {
                     {
                         continue;
                     }
-                    let Some(px) = payloads.textures.get(&hash) else {
+                    let Some(px) = payloads.textures.get(&hash).filter(|_| payloads.has_pixels(&hash)) else {
                         // A deferred payload: the entry's older payload is not drawn in its place.
                         if self.deferred.contains(&hash) {
                             let gpu = old.as_ref().is_some_and(|r| {
@@ -2707,6 +2714,8 @@ impl Applier {
                         },
                     );
                     self.kept.remove(&id);
+                    debug_assert!(payloads.has_pixels(&hash));
+                    self.uploaded_hashes.insert(hash);
                     upload_pixels(&mut self.list, id, px, self.sabotage.arena_upload);
                     self.stats.texture_uploads += 1;
                     self.stats.texture_upload_bytes += px.held_bytes();
@@ -5479,6 +5488,8 @@ mod pick_tree_tests;
 mod gap2_rx_tests;
 #[cfg(test)]
 mod size_override_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod surface_tests;
 

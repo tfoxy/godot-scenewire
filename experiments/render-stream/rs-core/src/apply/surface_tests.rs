@@ -784,6 +784,9 @@ fn image(id: Id, version: i64, byte: u8) -> (Texture, payloads::TexturePixels) {
         format: "RGBA8".into(),
         mipmaps: false,
         data_len: 16,
+        refetchable: false,
+        released: false,
+        level0_bytes: (16) as u64,
         compressed: None,
         half: None,
         floats: None,
@@ -1246,4 +1249,294 @@ fn viewport_resize_keeps_sampled_surface_and_its_size() {
     assert_eq!(pass.paint_digest(), held);
     assert_eq!(a.list.target.width, 32);
     assert_eq!(a.surface_aliases.get(&100), Some(&5));
+}
+
+fn released_image_scene() -> (ResolvedState, PayloadStore, Hash) {
+    let mut s = scene();
+    let (image_scene, mut store, hash) = super::override_tests::tex_scene();
+    s.textures.insert(5, image_scene.textures[&5].clone());
+    let mut px = payloads::texture_rgba8("RGBA8", 8, 8, &[255; 256]).unwrap();
+    px.refetchable = true;
+    store.insert(hash, payloads::Decoded::Texture(px));
+    s.items.get_mut(&20).unwrap().commands = tex_rect(5, [2.0, 2.0, 8.0, 8.0]);
+    s.items
+        .insert(11, item(11, on(1), tex_rect(5, [40.0, 0.0, 8.0, 8.0])));
+    s.canvases.get_mut(&1).unwrap().items.push(11);
+    (s, store, hash)
+}
+
+fn assert_released_surface_matches_control(a: &Applier, control: &Applier) {
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    let want = control.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert!(!want.list.draws.is_empty());
+    assert_eq!(pass.paint_digest(), want.paint_digest());
+    assert_eq!(pass.list.draws, want.list.draws);
+    assert_eq!(pass.resident[&5], want.resident[&5]);
+    // Passes share the root's GPU objects; they must never send an upload to the executor.
+    assert!(pass.list.texture_ops.is_empty());
+    assert!(pass.list.texture_bytes.is_empty());
+    assert!(pass.list.texture_shared.is_empty());
+    assert!(a.list.texture_ops.iter().all(|op| op.id() != 5));
+}
+
+#[test]
+fn released_image_draws_in_newly_activated_surface() {
+    let (mut s, mut store, hash) = released_image_scene();
+    let mut control = applier();
+    control.apply(&s, &full_delta(&s), &store);
+    s.viewports.get_mut(&5).unwrap().active = false;
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &store);
+    assert!(a.surfaces.as_ref().unwrap().applier(5).is_none());
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    assert!(store.release_pixels(&hash));
+    s.viewports.get_mut(&5).unwrap().active = true;
+    a.apply(&s, &TxDelta::default(), &store);
+    assert_released_surface_matches_control(&a, &control);
+}
+
+#[test]
+fn released_image_draws_after_surface_rebuild() {
+    let (s, mut store, hash) = released_image_scene();
+    let mut control = applier();
+    control.apply(&s, &full_delta(&s), &store);
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &store);
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    // The successful root upload may already have released its pixels before a later
+    // surface rebuild (for example, an unrelated deferred payload arriving).
+    assert!(store.release_pixels(&hash));
+    a.surfaces_rebuild = true;
+    a.apply(&s, &TxDelta::default(), &store);
+    assert_released_surface_matches_control(&a, &control);
+}
+
+#[test]
+fn released_image_draws_when_inactive_surface_returns() {
+    let (mut s, mut store, hash) = released_image_scene();
+    let mut control = applier();
+    control.apply(&s, &full_delta(&s), &store);
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &store);
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    s.viewports.get_mut(&5).unwrap().active = false;
+    a.apply(&s, &TxDelta::default(), &store);
+    assert!(a.surfaces.as_ref().unwrap().applier(5).is_none());
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    assert!(store.release_pixels(&hash));
+    s.viewports.get_mut(&5).unwrap().active = true;
+    a.apply(&s, &TxDelta::default(), &store);
+    assert_released_surface_matches_control(&a, &control);
+}
+
+#[test]
+fn released_image_without_root_residency_is_not_seeded_into_surface() {
+    let (s, mut store, hash) = released_image_scene();
+    assert!(store.release_pixels(&hash));
+    let mut a = applier();
+    a.defer(hash);
+    a.apply(&s, &full_delta(&s), &store);
+    assert!(!a.resident.contains_key(&5));
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert!(!pass.resident.contains_key(&5));
+    assert!(pass.list.draws.is_empty());
+    assert!(pass.list.texture_ops.is_empty());
+}
+
+
+fn existing_surface_after_release(
+    new_name: bool,
+    update: ViewportUpdate,
+    release: bool,
+) -> Applier {
+    let (full, mut store, hash) = released_image_scene();
+    let mut s = full.clone();
+    if new_name {
+        s.textures.remove(&5);
+        s.items.get_mut(&20).unwrap().commands = rect([2.0, 2.0, 8.0, 8.0]);
+        s.items.remove(&11);
+        s.canvases.get_mut(&1).unwrap().items.retain(|i| *i != 11);
+    }
+    s.viewports.get_mut(&5).unwrap().update = update;
+    s.viewports.get_mut(&5).unwrap().once_seq = 1;
+    let mut a = applier();
+    let d = full_delta(&s);
+    a.prepare(&s, &d);
+    a.apply(&s, &d, &store);
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!(pass.resident.contains_key(&5), !new_name);
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+
+    // While this existing pass is not due, only the root uploads the new image.
+    s.seq += 1;
+    if update == ViewportUpdate::WhenParentVisible {
+        s.viewports.get_mut(&5).unwrap().parent = None;
+    }
+    let (changed_hash, d2) = if new_name {
+        s.textures.insert(5, full.textures[&5].clone());
+        s.items.insert(11, full.items[&11].clone());
+        s.canvases.get_mut(&1).unwrap().items.push(11);
+        let mut it20 = full.items[&20].clone();
+        it20.content_version = s.seq as i64 + 10;
+        s.items.insert(20, it20);
+        (
+            hash,
+            TxDelta {
+                seq: s.seq,
+                items_upserted: vec![11, 20],
+                items_commands: vec![11, 20],
+                canvases_upserted: vec![1],
+                textures_upserted: vec![5],
+                ..TxDelta::default()
+            },
+        )
+    } else {
+        let h2 = Hash([9; 32]);
+        let mut px = payloads::texture_rgba8("RGBA8", 16, 8, &[128; 512]).unwrap();
+        px.refetchable = true;
+        store.insert(h2, payloads::Decoded::Texture(px));
+        let t = s.textures.get_mut(&5).unwrap();
+        t.hash = Some(h2);
+        t.version = 2;
+        t.width = 16;
+        t.height = 8;
+        (
+            h2,
+            TxDelta {
+                seq: s.seq,
+                textures_upserted: vec![5],
+                ..TxDelta::default()
+            },
+        )
+    };
+    a.prepare(&s, &d2);
+    a.apply(&s, &d2, &store);
+    assert_eq!(a.resident[&5].hash, Some(changed_hash));
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_ne!(
+        pass.resident.get(&5).and_then(|r| r.hash),
+        Some(changed_hash)
+    );
+    assert_eq!(a.surfaces.as_ref().unwrap().passes().count(), 0);
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    if release {
+        assert!(store.release_pixels(&changed_hash));
+    }
+
+    // A later frame makes the pass due without a texture or item upsert.
+    s.seq += 1;
+    let vp = s.viewports.get_mut(&5).unwrap();
+    vp.once_seq = 2;
+    vp.parent = Some(0);
+    let d3 = TxDelta {
+        seq: s.seq,
+        ..TxDelta::default()
+    };
+    a.prepare(&s, &d3);
+    a.apply(&s, &d3, &store);
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert!(pass.list.texture_ops.is_empty());
+    assert!(pass.list.texture_bytes.is_empty());
+    assert!(pass.list.texture_shared.is_empty());
+    assert!(a.list.texture_ops.iter().all(|op| op.id() != 5));
+    a
+}
+
+#[test]
+fn released_image_existing_once_pass_new_name() {
+    let control = existing_surface_after_release(true, ViewportUpdate::Once, false);
+    let released = existing_surface_after_release(true, ViewportUpdate::Once, true);
+    assert_released_surface_matches_control(&released, &control);
+}
+
+fn existing_surface_new_hash(update: ViewportUpdate) {
+    let control = existing_surface_after_release(false, update, false);
+    let released = existing_surface_after_release(false, update, true);
+    assert_released_surface_matches_control(&released, &control);
+    let pass = released.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!((pass.resident[&5].width, pass.resident[&5].height), (16, 8));
+    assert_eq!(pass.resident[&5].version, 2);
+    assert_eq!(pass.list.texture_sizes.get(&5), Some(&[16, 8]));
+}
+
+#[test]
+fn released_image_existing_once_pass_new_hash() {
+    existing_surface_new_hash(ViewportUpdate::Once);
+}
+
+#[test]
+fn released_image_existing_disabled_pass_new_hash() {
+    existing_surface_new_hash(ViewportUpdate::Disabled);
+}
+
+#[test]
+fn released_image_existing_parent_visible_pass_new_hash() {
+    existing_surface_new_hash(ViewportUpdate::WhenParentVisible);
+}
+
+#[test]
+fn released_image_existing_pass_drops_stale_hash_until_refetched() {
+    let (mut s, mut store, h1) = released_image_scene();
+    let mut a = applier();
+    let d = full_delta(&s);
+    a.prepare(&s, &d);
+    a.apply(&s, &d, &store);
+    let original = a.surfaces.as_ref().unwrap().applier(5).unwrap().paint_digest();
+    a.list.consumed();
+    a.surfaces.as_mut().unwrap().consumed();
+    assert!(store.release_pixels(&h1));
+
+    let h2 = Hash([9; 32]);
+    store.insert(h2, payloads::Decoded::Texture(
+        payloads::texture_rgba8("RGBA8", 8, 8, &[128; 256]).unwrap(),
+    ));
+    for (version, hash) in [(2, h2), (3, h1)] {
+        s.seq += 1;
+        let t = s.textures.get_mut(&5).unwrap();
+        t.hash = Some(hash);
+        t.version = version;
+        let d = TxDelta {
+            seq: s.seq,
+            textures_upserted: vec![5],
+            ..TxDelta::default()
+        };
+        a.prepare(&s, &d);
+        if hash == h1 {
+            let mut needed = Vec::new();
+            a.needed(&s, &d, &store, &mut needed);
+            assert!(needed.contains(&h1));
+            a.defer(h1);
+        }
+        a.apply(&s, &d, &store);
+        let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+        if hash == h2 {
+            assert_eq!(pass.resident[&5].hash, Some(h2));
+            assert!(pass.list.draws.iter().any(|d| d.texture == 5));
+        } else {
+            assert!(a.list.texture_ops.iter().any(|op| matches!(op, TextureOp::Free { id: 5 })));
+            assert_eq!(pass.list.draws.iter().filter(|d| d.texture == 5).count(), 0,
+                "an existing pass must not draw the image freed by the root");
+            assert!(!pass.resident.contains_key(&5));
+            assert!(!pass.kept.contains_key(&5));
+        }
+        a.list.consumed();
+        a.surfaces.as_mut().unwrap().consumed();
+    }
+
+    // Production arrival revisits the prepared scene without a new texture upsert.
+    store.insert(h1, payloads::Decoded::Texture(
+        payloads::texture_rgba8("RGBA8", 8, 8, &[255; 256]).unwrap(),
+    ));
+    assert!(a.revisit(&s, &store));
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!(pass.resident[&5].hash, Some(h1));
+    assert!(pass.list.draws.iter().any(|d| d.texture == 5));
+    assert_eq!(pass.paint_digest(), original);
+    assert!(pass.list.texture_ops.is_empty());
 }

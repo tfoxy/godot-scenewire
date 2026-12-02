@@ -157,6 +157,11 @@ impl SurfaceSet {
         })
     }
 
+    /// All surface-pass residents, including passes not scheduled for this draw.
+    pub fn resident_texture_hashes(&self) -> impl Iterator<Item = crate::state::Hash> + '_ {
+        self.passes.values().flat_map(|pass| pass.applier.resident_texture_hashes())
+    }
+
     /// The surfaces whose GL objects the executor frees this frame.
     pub fn freed(&self) -> &[u32] {
         &self.freed
@@ -177,6 +182,7 @@ impl SurfaceSet {
                 PassKey::Viewport(id) => {
                     if let Some(p) = self.passes.get_mut(id) {
                         p.applier.list.consumed();
+                        p.applier.uploaded_hashes.clear();
                     }
                 }
                 PassKey::Static(id) => {
@@ -416,7 +422,55 @@ impl Applier {
             dirty: true,
         }));
         a.inherit_options(root);
+        // Image GPU objects belong to the root and are shared by every pass. A fresh
+        // pass needs their residency even when the store has released the CPU pixels;
+        // seeding only the root's residents cannot claim an image the GPU lacks.
+        a.resident.extend(
+            root.resident.iter()
+                .filter(|(_, r)| r.kind == crate::state::TextureKind::Image)
+                .map(|(&id, r)| (id, r.clone())),
+        );
         a
+    }
+
+    /// Existing passes can lag the root while their viewport is not due. Image GPU
+    /// objects are shared, so refresh their facts before lowering even if the CPU
+    /// body has since been released. Drop images freed by the root as well.
+    fn inherit_image_residency(&mut self, root: &Applier) {
+        let mut changed = false;
+        self.resident.retain(|&id, r| {
+            if r.kind == crate::state::TextureKind::Image && !root.resident.contains_key(&id) {
+                self.kept.remove(&id);
+                // The root already freed the shared GPU object. Invalidate this
+                // pass's bindings without issuing a duplicate free.
+                self.restore_resized.push(id);
+                changed = true;
+                false
+            } else {
+                true
+            }
+        });
+        for (&id, r) in &root.resident {
+            if r.kind != crate::state::TextureKind::Image
+                || self.resident.get(&id).is_some_and(|old| {
+                    old.kind == r.kind && old.hash == r.hash
+                })
+            {
+                continue;
+            }
+            self.resident.insert(id, r.clone());
+            self.kept.remove(&id);
+            if let Some(&[w, h]) = root.list.texture_sizes.get(&id) {
+                self.list.set_texture_size(id, w, h);
+            }
+            // Feed the pass's dependency and binding refresh just as a changed
+            // resident in sync_textures would, including same-size hash changes.
+            self.restore_resized.push(id);
+            changed = true;
+        }
+        if changed {
+            self.opacity_changed();
+        }
     }
 
     /// The options a surface applier takes from the root, and its programs.
@@ -797,6 +851,7 @@ impl SurfaceSet {
                 }
                 pass.applier.refresh_overrides(state, payloads);
             } else {
+                pass.applier.inherit_image_residency(root);
                 let d = pass.pending.take().unwrap_or_else(|| delta.clone());
                 pass.applier.apply(state, &d, payloads);
             }

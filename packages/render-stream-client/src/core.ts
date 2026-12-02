@@ -60,6 +60,20 @@ export function failWith(seq: number | null, error: string): StreamFailure {
     : new StreamFailure(seq, error.slice(0, at), error.slice(at + 2));
 }
 
+/** On-demand residency diagnostics. Byte counts describe live store contents, while
+ * `heapBytes` measures the wasm linear memory's grown size. Pinned bytes are a subset
+ * of store bytes; GL bytes estimate resident level-0 storage by unique payload hash. */
+export interface RenderStreamResidency {
+  entries: number;
+  bytes: number;
+  glTextureBytes: number;
+  pinnedBytes: number;
+  /** RGBA8 level-0 bytes, including textures decoded from other source formats. */
+  decodedTextureBytes?: number;
+  blockTextureBytes?: number;
+  halfTextureBytes?: number;
+}
+
 /** A hint selected with the same delivery preferences as a demand payload. */
 export interface HintSelection {
   hash: string;
@@ -201,6 +215,9 @@ export interface StreamCore {
   setDrawBatching?(mask: number): void;
   setDamageRedraw?(on: boolean): void;
   setCoverTiles?(on: boolean): void;
+  setReleaseUploaded?(on: boolean): void;
+  /** Drain uploaded texture opacity work; returns the number of entries still pending. */
+  releaseStep?(budgetPx: number): number;
   setBackingScale?(scale: number): void;
   getBackingScale?(): RenderStreamBackingInfo | null;
   tweensActive?(): boolean;
@@ -226,6 +243,8 @@ export interface StreamCore {
   /** A fresh session on the next message (a reconnect); payloads kept when `keepPayloads`. */
   reset(keepPayloads: boolean): void;
   heapBytes(): number;
+  /** Called only by stats(), never by the frame or staging path. */
+  residency?(): RenderStreamResidency | undefined;
   /** Custom shader counters, absent on cores that do not report them. */
   programCounts?(): Readonly<ProgramCounts>;
   dispose(): void;
@@ -357,6 +376,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private logRemoved = false;
   /** `setMotion`: re-applied to every new instance. */
   private motionOn = false;
+  private releaseUploaded = false;
   private motionU32: Uint32Array | null = null;
   private motionF32: Float32Array | null = null;
   /** The block holds the animation measures (`motion_len`). */
@@ -489,6 +509,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         if (this.motionOn) next.set_motion?.(true);
         next.set_damage_redraw?.(this.damageRedraw);
         next.set_cover_tiles?.(this.coverTiles);
+        next.set_release_uploaded(this.releaseUploaded);
         next.set_backing_scale?.(this.backingScale);
         next.set_async_programs?.(true);
         next.set_static_shaders?.(this.staticShaders);
@@ -936,6 +957,15 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     };
   }
 
+  setReleaseUploaded(on: boolean): void {
+    this.releaseUploaded = on;
+    this.instance?.set_release_uploaded(on);
+  }
+
+  releaseStep(budgetPx: number): number {
+    return this.g.release_step(budgetPx);
+  }
+
   setCoverTiles(on: boolean): void {
     this.coverTiles = on;
     // draw() settles pending cover work, so this needs no reapply/dirty flag.
@@ -1021,6 +1051,21 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
 
   heapBytes(): number {
     return this.instance === null ? 0 : this.memory.buffer.byteLength;
+  }
+
+  residency(): RenderStreamResidency | undefined {
+    const json = this.instance?.residency_json?.();
+    if (!json) return undefined;
+    const r = JSON.parse(json);
+    return {
+      entries: r.entries,
+      bytes: r.bytes,
+      glTextureBytes: r.gl_texture_bytes,
+      pinnedBytes: r.pinned_bytes,
+      decodedTextureBytes: r.decoded_texture_bytes,
+      blockTextureBytes: r.block_texture_bytes,
+      halfTextureBytes: r.half_texture_bytes,
+    };
   }
 
   programCounts(): Readonly<ProgramCounts> {

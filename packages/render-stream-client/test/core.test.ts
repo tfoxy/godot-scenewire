@@ -35,6 +35,7 @@ function harness(
     readonly set_log_removed = vi.fn();
     readonly set_async_programs = vi.fn();
     readonly set_damage_redraw = vi.fn();
+    readonly set_release_uploaded = vi.fn();
     set_cover_tiles: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_backing_scale = vi.fn();
     backing_info = () =>
@@ -147,6 +148,51 @@ function harness(
 const bytes = new Uint8Array([1, 2, 3]).buffer;
 
 describe("WasmStreamCore executor preparation", () => {
+  it("samples store residency on demand, including decoded and block texture bytes", () => {
+    const { core, instances } = harness();
+    const read = vi.fn(() =>
+      JSON.stringify({
+        entries: 7,
+        bytes: 4096,
+        gl_texture_bytes: 2048,
+        pinned_bytes: 3072,
+        decoded_texture_bytes: 2048,
+        block_texture_bytes: 1024,
+        half_texture_bytes: 512,
+      }),
+    );
+    Object.assign(instances[0], { residency_json: read });
+    expect(read).not.toHaveBeenCalled();
+    expect(core.residency()).toEqual({
+      entries: 7,
+      bytes: 4096,
+      glTextureBytes: 2048,
+      pinnedBytes: 3072,
+      decodedTextureBytes: 2048,
+      blockTextureBytes: 1024,
+      halfTextureBytes: 512,
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    core.dispose();
+    expect(core.residency()).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the texture breakdown absent when an older core does not report it", () => {
+    const { core, instances } = harness();
+    Object.assign(instances[0], {
+      residency_json: () =>
+        JSON.stringify({
+          entries: 1,
+          bytes: 16,
+          gl_texture_bytes: 16,
+          pinned_bytes: 16,
+        }),
+    });
+    expect(core.residency()).toMatchObject({ entries: 1, bytes: 16 });
+    expect(core.residency()?.decodedTextureBytes).toBeUndefined();
+  });
+
   it("adapts stage return codes and uses the current instance after protocol replacement", () => {
     const { core, instances } = harness();
     const begin = vi.fn(() => 0);
@@ -586,6 +632,18 @@ describe("WasmStreamCore backing scale", () => {
   });
 });
 
+describe("WasmStreamCore uploaded pixel release", () => {
+  it("forwards the setting and preserves it across instance recreation", () => {
+    const { core, instances } = harness();
+    core.setReleaseUploaded(true);
+    expect(instances[0].set_release_uploaded).toHaveBeenLastCalledWith(true);
+    core.beginConnection(13);
+    expect(instances[1].set_release_uploaded).toHaveBeenLastCalledWith(true);
+    core.setReleaseUploaded(false);
+    expect(instances[1].set_release_uploaded).toHaveBeenLastCalledWith(false);
+  });
+});
+
 describe("WasmStreamCore cover tiles", () => {
   it("forwards toggles and preserves them across instance recreation", () => {
     const { core, instances } = harness();
@@ -825,6 +883,7 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 });
     const instances: FakeQueryCore[] = [];
     class FakeQueryCore {
+      readonly set_release_uploaded = vi.fn();
       readonly free = vi.fn();
       readonly set_log_removed = vi.fn();
       epoch = 0;

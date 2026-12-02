@@ -666,7 +666,12 @@ impl ResourceWatch {
             id,
             hash,
             logical: t.map(|t| t.logical_size()),
+            // Released entries retain dimensions, but a bake can sample them only while
+            // this id has the hash on the GPU. Otherwise defer and watch for body arrival.
             pixels: hash
+                .filter(|h| {
+                    store.has_pixels(h) || a.resident.get(&id).is_some_and(|r| r.hash == Some(*h))
+                })
                 .and_then(|h| store.textures.get(&h))
                 .map(|p| [p.width, p.height]),
         }

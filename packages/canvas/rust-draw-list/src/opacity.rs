@@ -12,6 +12,9 @@
 /// Block edge in texels: one `u32` bit row per block row.
 pub const BLOCK: u32 = 32;
 
+/// Maximum newly resolved texels per incremental drain (plus one edge block).
+pub const OPACITY_RESOLVE_SLICE_PX: u64 = 262_144;
+
 const ALL: u32 = u32::MAX;
 const NONE: u32 = u32::MAX - 1;
 
@@ -43,20 +46,13 @@ impl std::fmt::Debug for Opacity {
 
 impl Clone for Opacity {
     fn clone(&self) -> Opacity {
-        // Snapshot the unpublished source under the same lock initialization takes. If it
-        // already took the source, wait for its table rather than cloning an empty revision.
-        let src = self.src.lock().unwrap_or_else(|e| e.into_inner());
-        let mut kind = self.kind.clone();
-        let pixels = src.clone();
-        drop(src);
-        if pixels.is_none() && kind.get().is_none() {
-            kind = self.kind().clone().into();
-        }
+        // Initialize before cloning so every clone shares the demand cache and source lifetime.
+        let kind = self.kind().clone().into();
         Opacity {
             width: self.width,
             height: self.height,
             kind,
-            src: std::sync::Mutex::new(pixels),
+            src: std::sync::Mutex::new(None),
             any: self.any.clone(),
             all: self.all.clone(),
             id: self.id,
@@ -261,6 +257,46 @@ impl Opacity {
             id: next_id(),
             nonzero: crate::alpha::AlphaTable::from_rgba8(width, height, &rgba),
         }
+    }
+
+    /// Resolve every lazy block, releasing the shared source pixels while preserving all facts.
+    pub fn resolve_all(&self) {
+        self.resolve_some(&mut 0, u64::MAX);
+    }
+
+    /// Resolve lazy blocks in row order, charging only newly resolved, real texels.
+    /// A slice may exceed `budget_px` by less than one block; a zero budget only skips
+    /// resolved blocks. The cursor belongs to this revision, not to a clone's caller.
+    pub fn resolve_some(&self, cursor: &mut usize, budget_px: u64) -> (u64, bool) {
+        let Kind::Demand(d) = self.kind() else { return (0, true); };
+        if d.unresolved.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return (0, true);
+        }
+        let mut visited = 0;
+        while *cursor < d.blocks.len() {
+            if d.blocks[*cursor].get().is_none() {
+                if visited >= budget_px { break; }
+                d.block(self.width, self.height, *cursor);
+                visited += self.block_pixels(*cursor);
+            }
+            *cursor += 1;
+        }
+        (visited, d.unresolved.load(std::sync::atomic::Ordering::Acquire) == 0)
+    }
+
+    fn block_pixels(&self, i: usize) -> u64 {
+        let bw = self.width.div_ceil(BLOCK) as usize;
+        let x = (i % bw) as u32 * BLOCK;
+        let y = (i / bw) as u32 * BLOCK;
+        u64::from((self.width - x).min(BLOCK)) * u64::from((self.height - y).min(BLOCK))
+    }
+
+    /// Diagnostic-only count of real texels in unresolved blocks; does not resolve them.
+    pub fn unresolved_pixels(&self) -> u64 {
+        let Kind::Demand(d) = self.kind() else { return 0; };
+        if d.unresolved.load(std::sync::atomic::Ordering::Acquire) == 0 { return 0; }
+        d.blocks.iter().enumerate().filter(|(_, b)| b.get().is_none())
+            .map(|(i, _)| self.block_pixels(i)).sum()
     }
 
     /// Positive-alpha facts of this same RGBA8 revision, built once with the upload. The
@@ -829,3 +865,84 @@ mod tests {
 #[cfg(test)]
 #[path = "opacity_tests.rs"]
 mod cell_map_tests;
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+    #[test]
+    fn incremental_slices_match_eager_and_release_only_after_completion() {
+        for (w, h) in [(65, 67), (1025, 1027), (3, 7)] {
+            let mut data = vec![255; 4 * w * h];
+            for i in (3..data.len()).step_by(12) { data[i] = 0; }
+            let pixels: crate::SharedBytes = data.into();
+            let weak = std::sync::Arc::downgrade(&pixels);
+            let eager = Opacity::from_rgba8(w as u32, h as u32, &pixels);
+            let lazy = Opacity::lazy(w as u32, h as u32, pixels);
+            let clone = lazy.clone();
+            let (mut cursor, mut visited) = (0, 0);
+            assert_eq!(lazy.resolve_some(&mut cursor, 0), (0, false));
+            loop {
+                let (px, done) = lazy.resolve_some(&mut cursor, 1025);
+                assert!(px <= 1025 + 1024);
+                visited += px;
+                assert_eq!(weak.upgrade().is_none(), done);
+                if done { break; }
+            }
+            assert_eq!(visited, (w * h) as u64, "edge blocks count actual texels");
+            assert_eq!(lazy.resolve_some(&mut 0, 1), (0, true));
+            lazy.resolve_all();
+            for table in [&lazy, &clone] {
+                assert_eq!((table.any(), table.all()), (eager.any(), eager.all()));
+                for (x, y) in [(0, 0), (w as i64 - 1, h as i64 - 1), (31, 32)] {
+                    assert_eq!(table.region(x, y, x, y), eager.region(x, y, x, y));
+                }
+                assert_eq!(table, &eager);
+            }
+        }
+    }
+
+    #[test]
+    fn incremental_skips_demanded_blocks_and_eager_kinds() {
+        let pixels: crate::SharedBytes = vec![255; 4 * 65 * 67].into();
+        let o = Opacity::lazy(65, 67, pixels);
+        assert!(o.region(0, 0, 31, 31));
+        let mut cursor = 0;
+        assert_eq!(o.resolve_some(&mut cursor, 1), (1024, false));
+        assert_eq!(cursor, 2, "skip queried block without charging it");
+        let mut visited = 1024;
+        loop {
+            let (px, done) = o.resolve_some(&mut cursor, OPACITY_RESOLVE_SLICE_PX);
+            visited += px;
+            if done { break; }
+        }
+        assert_eq!(visited, 65 * 67 - 1024);
+        for o in [Opacity::from_uniform_map(65, 67, true),
+            Opacity::from_uniform_map(65, 67, false),
+            Opacity::from_rgba8(1, 1, &[255; 4]),
+            Opacity::lazy(1, 1, vec![0; 3].into())] {
+            assert_eq!(o.resolve_some(&mut 0, 0), (0, true));
+        }
+    }
+
+    #[test]
+    fn resolve_all_releases_source_even_for_a_preinit_clone() {
+        let mut data = vec![255; 4 * 65 * 67];
+        for i in (3..data.len()).step_by(12) { data[i] = 0; }
+        let pixels: crate::SharedBytes = data.into();
+        let weak = std::sync::Arc::downgrade(&pixels);
+        let eager = Opacity::from_rgba8(65, 67, &pixels);
+        let lazy = Opacity::lazy(65, 67, pixels.clone());
+        let cloned = lazy.clone();
+        drop(pixels);
+        lazy.resolve_all();
+        assert!(weak.upgrade().is_none());
+        for table in [&lazy, &cloned] {
+            assert_eq!(table.all(), eager.all());
+            assert_eq!(table.any(), eager.any());
+            for (x, y) in [(0, 0), (31, 32), (64, 66)] {
+                assert_eq!(table.region(x, y, x, y), eager.region(x, y, x, y));
+            }
+            assert_eq!(table, &eager);
+        }
+    }
+}
