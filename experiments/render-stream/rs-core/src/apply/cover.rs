@@ -92,6 +92,17 @@ pub(super) struct Facts<'a> {
 }
 
 impl CoverFacts for Facts<'_> {
+    fn skip_cover(&self, texture: u32) -> bool {
+        // Cached COPY aliases stay non-occluders even though Disabled blend overwrites alpha.
+        !self.applier.static_cache.is_empty()
+            && self
+                .applier
+                .static_render
+                .bakes
+                .values()
+                .any(|bake| bake.texture == texture)
+    }
+
     fn opacity(&self, texture: u32) -> Option<&Opacity> {
         self.resident.get(&texture)?.opacity.as_deref()
     }
@@ -125,6 +136,35 @@ impl CoverFacts for Facts<'_> {
 }
 
 impl Applier {
+    /// A bake has its own cover walk, group ranges and no depth tiles or outside occluders.
+    pub(super) fn cover_static(&mut self, mut list: DrawList, prefix: usize) -> DrawList {
+        let mut cover = CoverState {
+            tiles_off: true,
+            group_ranges: self
+                .cover
+                .group_ranges
+                .iter()
+                .filter(|g| g.composite.end <= prefix)
+                .cloned()
+                .collect(),
+            alpha_zero: self.cover.alpha_zero.clone(),
+            groups_off: self.cover.groups_off,
+            group_merge_off: self.cover.group_merge_off,
+            group_sink_off: self.cover.group_sink_off,
+            group_merge_check: self.cover.group_merge_check,
+            ..CoverState::default()
+        };
+        cover.groups.cells_off = self.cover.groups.cells_off;
+        let stats = self.stats.clone();
+        std::mem::swap(&mut self.cover, &mut cover);
+        std::mem::swap(&mut self.list, &mut list);
+        self.cull_covered();
+        std::mem::swap(&mut self.list, &mut list);
+        self.cover = cover;
+        self.stats = stats;
+        list
+    }
+
     /// Proof changes can leave vertices untouched; discard cover memos that trust vertex dirt.
     pub(super) fn opacity_changed(&mut self) {
         if let Some(walk) = self.cover.walk.as_mut() {

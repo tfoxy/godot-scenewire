@@ -33,6 +33,10 @@ pub mod payloads;
 pub mod programs;
 pub mod residency;
 pub mod retention;
+pub mod static_cache;
+#[cfg(test)]
+mod static_cache_tests;
+mod static_render;
 pub mod surfaces;
 pub mod time;
 
@@ -749,10 +753,19 @@ fn moves_reach_group(owners: &HashSet<Id>, state: &ResolvedState, roots: &[Id]) 
 /// G7o3: the canvas a walk is under, and the modulate its shaded rows multiply in.
 struct WalkCanvas {
     id: Id,
+    layer: i64,
+    sublayer: i64,
     modulate: [f32; 4],
     /// UIT: the canvas transform (`viewport.global_xform · canvas.xform`), what an item under
     /// `use_identity_transform` draws with (`_current_camera_transform`).
     xform: Xform,
+}
+
+/// The visible pose produced by one cull step, shared with ancestor-chain validation.
+struct CullPose {
+    final_xf: Xform,
+    draw_xf: Xform,
+    modulate: [f32; 4],
 }
 
 /// G7o3: a replaced lowering's buffers (see [`Applier::lower_item`]).
@@ -938,6 +951,9 @@ pub struct Applier {
     /// the client's override table, the ids changed
     /// since it was last composed, and whether a change needs the walk (visibility).
     overrides: IdMap<overrides::Override>,
+    /// Opt-in cached-subtree registration and shared lifecycle diagnostics.
+    pub static_cache: static_cache::StaticCache,
+    static_render: static_render::StaticRender,
     ov_changed: Vec<Id>,
     ov_walk: bool,
     pub ov_sabotage: overrides::OverrideSabotage,
@@ -1585,6 +1601,8 @@ impl Applier {
             pt_mesh: IdMap::default(),
             pt_membership: 0,
             overrides: IdMap::default(),
+            static_cache: static_cache::StaticCache::default(),
+            static_render: static_render::StaticRender::default(),
             ov_changed: Vec::new(),
             ov_walk: false,
             ov_sabotage: overrides::OverrideSabotage::default(),
@@ -1706,6 +1724,16 @@ impl Applier {
     /// own viewport sizes and retained targets.
     pub fn set_viewport(&mut self, viewport: Viewport) {
         self.cover_unswap();
+        if !self.static_cache.is_empty()
+            && (self.viewport.width != viewport.width
+                || self.viewport.height != viewport.height
+                || self.viewport.global_xform != viewport.global_xform
+                || self.viewport.format != viewport.format
+                || self.viewport.clear != viewport.clear
+                || self.viewport.cull_mask != viewport.cull_mask)
+        {
+            self.invalidate_all_static(static_cache::InvalidationReason::Target);
+        }
         self.viewport = viewport;
         self.list.target.width = viewport.width;
         self.list.target.height = viewport.height;
@@ -1902,6 +1930,9 @@ impl Applier {
     }
 
     pub fn context_restored(&mut self, payloads: &PayloadStore) {
+        if !self.static_cache.is_empty() {
+            self.invalidate_all_static(static_cache::InvalidationReason::ContextRestored);
+        }
         let logical_sizes = self.list.texture_sizes.clone();
         self.list.dirty.all = true;
         self.list.dirty.draws = true;
@@ -1916,6 +1947,9 @@ impl Applier {
         aliases.sort_unstable();
         for (t, v) in aliases {
             self.list.alias_surface(t, v as u32);
+        }
+        for bake in self.static_render.bakes.values() {
+            self.list.alias_surface(bake.texture, bake.surface);
         }
         if let Some(set) = self.surfaces.as_mut() {
             set.context_restored();
@@ -2030,6 +2064,13 @@ impl Applier {
             let start = verts.len() as u32;
             verts.extend_from_slice(&[Vertex::default(); 4]);
             self.group_quads.insert(id, start);
+        }
+        for bake in self.static_render.bakes.values_mut() {
+            let start = verts.len() as u32;
+            verts.extend_from_slice(
+                &self.list.vertices[bake.vstart as usize..bake.vstart as usize + 4],
+            );
+            bake.vstart = start;
         }
         self.list.vertices = verts;
         self.vertex_holes = 0;
@@ -2727,6 +2768,12 @@ impl Applier {
         self.stats = ApplyStats::default();
         self.account = Default::default();
         self.serial += 1;
+        let static_active = !self.static_cache.is_empty();
+        if static_active {
+            if !self.static_render.reentry {
+                self.static_cache.begin_frame();
+            }
+        }
         self.shader_refusals.clear();
         self.bindings_changed.clear();
         if !self.prepared {
@@ -2747,6 +2794,10 @@ impl Applier {
         // G7q: every transaction prepared since the last apply, merged (one: the caller's).
         let merged = self.merged.take();
         let delta = merged.as_ref().unwrap_or(delta);
+        if static_active {
+            self.absorb_deferred(state, payloads);
+            self.begin_static(state, delta, payloads);
+        }
         // Frozen subtree: one membership sync per apply. `frozen` (the held items) is
         // tested once below; only when it is non-empty do the upsert/removal paths look it up.
         self.sync_frozen(state);
@@ -2758,6 +2809,7 @@ impl Applier {
         }
         let frozen = !self.frozen.is_empty();
         let reconcile = std::mem::take(&mut self.reconcile_frozen);
+        self.static_render.released = false;
         // Mesh residency first (the lowering draws the resident surfaces): the native receiver
         // applies meshes before it replays commands (`rs_applier.gd` step 3b).
         let t = prof::start();
@@ -3294,6 +3346,11 @@ impl Applier {
                 Some(c) => Box::new(c.iter().filter_map(|id| items.get_key_value(id))),
                 None => Box::new(items.iter()),
             };
+            let listed: Box<dyn Iterator<Item = (&Id, &ItemRec)>> = if static_active {
+                Box::new(listed.filter(|(id, _)| !self.static_holds(**id)))
+            } else {
+                listed
+            };
             let stale: Vec<Id> = listed
                 .filter(|(_, rec)| rec.lowered_at != serial)
                 .filter(|(_, rec)| {
@@ -3502,7 +3559,7 @@ impl Applier {
         prof::add(prof::CLASSIFY, t);
         self.stats.why = why;
         self.stats.back_buffer_items = self.back_buffer_items.len() as u32;
-        let assembled = walk || why != 0;
+        let mut assembled = walk || why != 0;
         if assembled {
             #[cfg(not(target_arch = "wasm32"))]
             let t0 = std::time::Instant::now();
@@ -3531,6 +3588,17 @@ impl Applier {
         self.first = false;
         self.meshes = mesh_res;
         self.kept = kept;
+        if static_active {
+            if std::mem::take(&mut self.static_render.environment_invalidated)
+                || self.static_range_invalidated()
+            {
+                self.static_render.reentry = true;
+                self.apply(state, &TxDelta::default(), payloads);
+                self.static_render.reentry = false;
+                return &self.stats;
+            }
+            assembled |= self.bake_static(state, payloads);
+        }
         // The frame's rows, vertices and instances are final: the cover walk reads them, and the
         // dirty ranges (before they are merged across gaps) for what it remembers.
         let culled_changed = self.request_cover(assembled);
@@ -3568,10 +3636,30 @@ impl Applier {
 
     // ------------------------------------------------------------------------------- the walk
 
+    fn walk_canvas(&self, canvas: &Canvas, layer: i64, sublayer: i64, xform: Xform) -> WalkCanvas {
+        WalkCanvas {
+            id: canvas.id,
+            layer,
+            sublayer,
+            xform,
+            modulate: if canvas.root && self.sabotage.ignore_canvas_modulate {
+                WHITE
+            } else {
+                canvas.modulate
+            },
+        }
+    }
+
     fn walk(&mut self, state: &ResolvedState) {
         self.stats.structural = true;
         self.parking = !self.move_walks && self.back_buffer_items.is_empty();
         self.attach.clear();
+        if !self.static_cache.is_empty() {
+            for bake in self.static_render.bakes.values_mut() {
+                bake.attached = false;
+            }
+        }
+        self.static_render.order_offset = 0;
         self.walk_keys.clear();
         self.walk_serial += 1;
         self.groups.clear();
@@ -3609,17 +3697,9 @@ impl Applier {
         // G7o3: every item's children in draw order, looked up once, on one stack (a call's
         // children sit above its caller's).
         let mut stack: Vec<(Id, &Item)> = Vec::new();
-        for (canvas, _, _, canvas_xf) in canvases {
+        for (canvas, layer, sublayer, canvas_xf) in canvases {
             let start = self.attach.len();
-            let cv = WalkCanvas {
-                id: canvas.id,
-                xform: canvas_xf,
-                modulate: if canvas.root && self.sabotage.ignore_canvas_modulate {
-                    WHITE
-                } else {
-                    canvas.modulate
-                },
-            };
+            let cv = self.walk_canvas(canvas, layer, sublayer, canvas_xf);
             let (from, to) = self.children_into(
                 state,
                 &held,
@@ -3637,6 +3717,7 @@ impl Applier {
                 let (child, it) = stack[k];
                 self.cull(
                     state, &held, child, it, &canvas_xf, None, WHITE, 0, None, &cv, &mut stack, ov,
+                    false,
                 );
             }
             stack.truncate(from);
@@ -3647,15 +3728,7 @@ impl Applier {
                 self.attach[start..].sort_unstable_by_key(|a| (a.z, a.order));
             }
         }
-        // PH2: where each entry landed, for a later move's parking flip.
-        if self.parking {
-            let serial = self.walk_serial;
-            for (k, a) in self.attach.iter().enumerate() {
-                if let Some(rec) = self.items.get_mut(&a.item) {
-                    rec.attach_at = (serial, k as u32);
-                }
-            }
-        }
+        self.record_attach_positions();
         // CG3: a synthesized group rect no owner draws any more gives its vertices back.
         if !self.group_quads.is_empty() {
             let groups = &self.groups;
@@ -4016,24 +4089,18 @@ impl Applier {
         (from, stack.len())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn cull<'s>(
-        &mut self,
-        state: &'s ResolvedState,
-        held: &'s overrides::FrozenWalk,
+    /// One pose fold for both recursive cull and the cached root's ancestor-chain check.
+    fn cull_pose(
+        &self,
         id: Id,
         it: &Item,
         parent_xf: &Xform,
-        clip: Option<Rect>,
         parent_modulate: [f32; 4],
-        z: i64,
-        material_owner: Option<(Id, Option<Id>)>,
         cv: &WalkCanvas,
-        stack: &mut Vec<(Id, &'s Item)>,
         ov: bool,
-    ) {
+    ) -> Option<CullPose> {
         if !it.visible || it.visibility_layer & self.viewport.cull_mask == 0 {
-            return;
+            return None;
         }
         #[allow(unused_mut)]
         let mut modulate = mul4(self.display_local(id, it).modulate, parent_modulate);
@@ -4044,7 +4111,7 @@ impl Applier {
         if ov {
             if let Some(o) = self.overrides.get(&id) {
                 if !o.visible {
-                    return;
+                    return None;
                 }
                 modulate = mul4(modulate, o.modulate);
                 if self.ov_sabotage.no_inherit {
@@ -4055,7 +4122,7 @@ impl Applier {
             }
         }
         if modulate[3] < 0.007 {
-            return;
+            return None;
         }
         // UIT (renderer_canvas_cull.cpp:330-333, :257, :373-377): the children always get the
         // composed transform; the item itself draws (and clips and culls) with the canvas's alone.
@@ -4064,13 +4131,25 @@ impl Applier {
         } else {
             own_xf.unwrap_or(final_xf)
         };
+        Some(CullPose {
+            final_xf,
+            draw_xf,
+            modulate,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cull_clip(
+        &self,
+        id: Id,
+        it: &Item,
+        clip: Option<Rect>,
+        draw_xf: Xform,
+        content_rect: Rect,
+        clip_eff: bool,
+        ov: bool,
+    ) -> Option<Option<Rect>> {
         let mut own_clip = clip;
-        // G7o3: what the walk reads of the item's record, in one lookup (the walk changes no
-        // lowering).
-        let (content_rect, draws_something, clip_eff) = match self.items.get(&id) {
-            Some(r) => (r.lowered.rect, !r.lowered.draws.is_empty(), r.clip_eff),
-            None => ([0.0; 4], false, false),
-        };
         let clips = if self.sabotage.ignore_clip {
             false
         } else if self.sabotage.clip_before_clear {
@@ -4098,7 +4177,7 @@ impl Applier {
             ];
             let fc = geom::intersect(&clip.unwrap_or(vp), &global);
             if fc[2] < 0.5 || fc[3] < 0.5 {
-                return;
+                return None;
             }
             own_clip = Some([
                 geom::round_half_away(fc[0]),
@@ -4107,12 +4186,127 @@ impl Applier {
                 geom::round_half_away(fc[3]),
             ]);
         }
+        Some(own_clip)
+    }
+
+    fn cull_material_owner(
+        id: Id,
+        it: &Item,
+        inherited: Option<(Id, Option<Id>)>,
+    ) -> (Id, Option<Id>) {
+        match inherited {
+            Some(owner) if it.use_parent_material => owner,
+            _ => (id, it.material),
+        }
+    }
+
+    fn cull_group(&self, id: Id, it: &Item, held: bool) -> (Option<CanvasGroup>, bool, bool) {
+        let group = if self.sabotage.drop_canvas_group {
+            None
+        } else {
+            it.canvas_group
+        };
+        let has_commands = if held {
+            self.items.get(&id).is_some_and(|r| r.has_commands)
+        } else {
+            !it.commands.list.is_empty()
+        };
+        let use_group = group.is_some_and(|g| g.fit_empty || has_commands);
+        (group, has_commands, use_group)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn static_environment(
+        &self,
+        state: &ResolvedState,
+        it: &Item,
+        parent_xf: &Xform,
+        clip: Option<Rect>,
+        parent_modulate: [f32; 4],
+        z: i64,
+        material_owner: Option<(Id, Option<Id>)>,
+        cv: &WalkCanvas,
+        ov: bool,
+        enclosing_group: bool,
+    ) -> static_cache::InheritedEnvironment {
+        static_cache::InheritedEnvironment {
+            parent_xform: parent_xf.map(f32::to_bits),
+            parent_modulate: parent_modulate.map(f32::to_bits),
+            parent_z: z,
+            z_relative: it.z_relative,
+            material_owner,
+            clip: clip.map(|r| r.map(f32::to_bits)),
+            filter: self.default_filter(state),
+            repeat: self.default_repeat(state),
+            visibility_layer: it.visibility_layer,
+            cull_mask: self.viewport.cull_mask,
+            canvas: cv.id,
+            layer: cv.layer,
+            sublayer: cv.sublayer,
+            canvas_xform: cv.xform.map(f32::to_bits),
+            canvas_modulate: cv.modulate.map(f32::to_bits),
+            overrides: ov,
+            enclosing_group,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cull<'s>(
+        &mut self,
+        state: &'s ResolvedState,
+        held: &'s overrides::FrozenWalk,
+        id: Id,
+        it: &Item,
+        parent_xf: &Xform,
+        clip: Option<Rect>,
+        parent_modulate: [f32; 4],
+        z: i64,
+        material_owner: Option<(Id, Option<Id>)>,
+        cv: &WalkCanvas,
+        stack: &mut Vec<(Id, &'s Item)>,
+        ov: bool,
+        enclosing_group: bool,
+    ) {
+        let Some(CullPose {
+            final_xf,
+            draw_xf,
+            modulate,
+        }) = self.cull_pose(id, it, parent_xf, parent_modulate, cv, ov)
+        else {
+            return;
+        };
+        // A hidden root reserves neither a quad nor attach order; retain its bake for show.
+        let static_active = !self.static_cache.is_empty();
+        if static_active && self.static_cache.stats(id).is_some() {
+            let environment = self.static_environment(
+                state,
+                it,
+                parent_xf,
+                clip,
+                parent_modulate,
+                z,
+                material_owner,
+                cv,
+                ov,
+                enclosing_group,
+            );
+            if self.attach_static(id, environment) {
+                return;
+            }
+        }
+        // G7o3: what the walk reads of the item's record, in one lookup (the walk changes no
+        // lowering).
+        let (content_rect, draws_something, clip_eff) = match self.items.get(&id) {
+            Some(r) => (r.lowered.rect, !r.lowered.draws.is_empty(), r.clip_eff),
+            None => ([0.0; 4], false, false),
+        };
+        let Some(own_clip) = self.cull_clip(id, it, clip, draw_xf, content_rect, clip_eff, ov)
+        else {
+            return;
+        };
         let z = absolute_z(z, it);
         // The material owner and its material (the owner is this item or a walked ancestor).
-        let owner = match material_owner {
-            Some(o) if it.use_parent_material => o,
-            _ => (id, it.material),
-        };
+        let owner = Self::cull_material_owner(id, it, material_owner);
         let eff = self.material_of(state, owner.1);
         let MaterialEff {
             blend,
@@ -4125,17 +4319,10 @@ impl Applier {
         // CG3 (renderer_canvas_cull.cpp:458-478): an item with a canvas group and commands (or
         // `fit_empty`) culls every child, behind or not, before it attaches, and its range is
         // what they attached at its z since it began.
-        let group = if self.sabotage.drop_canvas_group {
-            None
-        } else {
-            it.canvas_group
-        };
-        let has_commands = if held.items.contains_key(&id) {
-            self.items.get(&id).is_some_and(|r| r.has_commands)
-        } else {
-            !it.commands.list.is_empty()
-        };
-        let use_group = group.is_some_and(|g| g.fit_empty || has_commands);
+        let (group, has_commands, use_group) =
+            self.cull_group(id, it, held.items.contains_key(&id));
+        let child_enclosing_group =
+            static_active && (enclosing_group || use_group || it.copy_to_backbuffer.is_some());
         let group_from = self.attach.len();
         let (from, to) = self.children_into(
             state,
@@ -4163,6 +4350,7 @@ impl Applier {
                     cv,
                     stack,
                     ov,
+                    child_enclosing_group,
                 );
             }
         }
@@ -4308,7 +4496,7 @@ impl Applier {
             if emit || parked || copy.is_some() || (ranged && rec.on_screen) {
                 let scissor =
                     own_clip.map(|r| [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32]);
-                let order = self.attach.len() as u32;
+                let order = self.attach.len() as u32 + self.static_render.order_offset;
                 if let Some(local) = synth_rect {
                     self.write_group_quad(id, row_index, local);
                 }
@@ -4357,6 +4545,7 @@ impl Applier {
                     cv,
                     stack,
                     ov,
+                    child_enclosing_group,
                 );
             }
         }
@@ -4569,6 +4758,13 @@ impl Applier {
         // rasterizer_canvas_gles3.cpp:409-540), reset per canvas (one call each), first as a list
         // of emissions (which attach entry draws, how) with the back-buffer operations before
         // each, then as draws.
+        let static_active = !self.static_cache.is_empty();
+        if static_active {
+            self.static_render.draw_owners.clear();
+            self.static_render.uses.clear();
+            self.static_render.op_before.clear();
+            self.static_render.op_owners.clear();
+        }
         let (vw, vh) = (self.viewport.width, self.viewport.height);
         let whole = [0, 0, vw as i32, vh as i32];
         let mut emits = std::mem::take(&mut self.spare_emits);
@@ -4586,6 +4782,8 @@ impl Applier {
             }
         }
         {
+            let mut cached_source = None;
+            let mut group_source = None;
             let mut canvas: Option<Id> = None;
             let mut open: Option<Id> = None;
             let (mut backbuffer_copy, mut gen_mipmaps) = (false, false);
@@ -4612,6 +4810,8 @@ impl Applier {
                     (backbuffer_copy, gen_mipmaps, cached, mips_cached) =
                         (false, false, false, false);
                     bb_rect = None;
+                    cached_source = None;
+                    group_source = None;
                 }
                 let ops_from = ops.len() as u32;
                 // A BackBufferCopy outside any group (its rect untransformed; `Rect2()` is whole).
@@ -4648,6 +4848,7 @@ impl Applier {
                         backbuffer_copy = false;
                         open = Some(owner);
                         opens_group = true;
+                        group_source = Some(ops.len() - 1);
                     }
                 }
                 if let Some(at) = pre_owner {
@@ -4690,14 +4891,35 @@ impl Applier {
                     ops.push(op(ScreenOpKind::Copy, region, gen_mipmaps, gen_mipmaps));
                     backbuffer_copy = false;
                     cached = true;
+                    cached_source = Some(ops.len() - 1);
                     mips_cached = gen_mipmaps;
                     gen_mipmaps = false;
+                }
+                if static_active && gen_mipmaps {
+                    if let Some(source) = cached_source {
+                        self.static_render.uses.push((a.item, source));
+                    }
                 }
                 if gen_mipmaps {
                     let region = bb_rect.unwrap_or(whole);
                     ops.push(op(ScreenOpKind::Mipmaps, region, false, true));
                     gen_mipmaps = false;
                     mips_cached = true;
+                }
+                if static_active && a.emit && !skip {
+                    let source = if closes_group || open.is_some() {
+                        group_source
+                    } else if a.program != BUILTIN_PROGRAM && rec.screen.is_some() {
+                        cached_source
+                    } else {
+                        None
+                    };
+                    if let Some(source) = source {
+                        self.static_render.uses.push((a.item, source));
+                    }
+                }
+                if closes_group {
+                    group_source = None;
                 }
                 let to_back_buffer = if open.is_some() {
                     DRAW_TO_BACK_BUFFER
@@ -4720,9 +4942,45 @@ impl Applier {
                     opens_group: opens_group && pre_owner.is_none(),
                     closes_group,
                 });
+                if a.synth {
+                    if let Some(bake) = self.static_render.bakes.get(&a.item) {
+                        let from = ops.len() as u32;
+                        for &o in &bake.tail_ops {
+                            ops.push(o);
+                            match o.kind {
+                                ScreenOpKind::Copy => {
+                                    cached = true;
+                                    mips_cached = o.mipmaps;
+                                    bb_rect = Some(o.region);
+                                    cached_source = Some(ops.len() - 1);
+                                }
+                                ScreenOpKind::Mipmaps => {
+                                    mips_cached = true;
+                                }
+                                ScreenOpKind::Clear => {}
+                            }
+                        }
+                        emits.push(Emit {
+                            at: u32::MAX,
+                            ops: (from, ops.len() as u32),
+                            flags: 0,
+                            group: 0,
+                            pre: false,
+                            opens_group: false,
+                            closes_group: false,
+                        });
+                    }
+                }
+                if static_active {
+                    self.static_render.op_owners.resize(ops.len(), a.item);
+                }
             }
         }
         // The draws, each operation run before the next non-empty draw.
+        if static_active {
+            self.static_render.op_before.resize(ops.len(), None);
+        }
+        let mut pending_sources: Vec<usize> = Vec::new();
         let mut pending: Vec<ScreenOp> = Vec::new();
         let mut emit_starts = if self.groups.is_empty() {
             Vec::new()
@@ -4734,6 +4992,9 @@ impl Applier {
                 emit_starts.push(self.list.draws.len());
             }
             pending.extend_from_slice(&ops[e.ops.0 as usize..e.ops.1 as usize]);
+            if static_active {
+                pending_sources.extend(e.ops.0 as usize..e.ops.1 as usize);
+            }
             if e.at == u32::MAX {
                 continue;
             }
@@ -4764,14 +5025,41 @@ impl Applier {
                 if !pending.is_empty() && draw.index_count > 0 {
                     draw.flags |= DRAW_SCREEN_OPS;
                     let before = list.draws.len() as u32;
+                    if static_active {
+                        for source in pending_sources.drain(..) {
+                            self.static_render.op_before[source] = Some(before as usize);
+                        }
+                    }
                     for mut o in pending.drain(..) {
                         o.before = before;
                         list.screen_ops.push(o);
                     }
                 }
+                if static_active {
+                    self.static_render.draw_owners.push(a.item);
+                }
                 list.draws.push(draw);
             };
             if a.synth {
+                if let Some(bake) = self.static_render.bakes.get(&a.item) {
+                    let first = self.list.indices.len() as u32;
+                    self.list
+                        .indices
+                        .extend([0, 2, 1, 3, 2, 0].iter().map(|i| bake.vstart + i));
+                    push(
+                        &mut self.list,
+                        Draw {
+                            first_index: first,
+                            index_count: 6,
+                            texture: bake.texture,
+                            sampler: Sampler::CLAMP,
+                            blend: Blend::Disabled as u32,
+                            program: BUILTIN_PROGRAM,
+                            ..Draw::default()
+                        },
+                    );
+                    continue;
+                }
                 // CG3: the owner's synthesized `CANVAS_RECT_IS_GROUP` rect (white, untextured).
                 if let Some(&base) = self.group_quads.get(&a.item) {
                     lowered_draws += 1;
@@ -5031,20 +5319,27 @@ impl Applier {
         };
         // TAG2: one table check per moved root. `override-fast-path-miss` forgets the table on a
         // transaction's rows-only path (the redraw path still composes it).
-        if self.overrides.is_empty() || (self.ov_sabotage.fast_path_miss && self.in_apply) {
-            self.move_rec::<false>(state, id, &parent_xf, parent_mod)
-        } else {
-            self.move_rec::<true>(state, id, &parent_xf, parent_mod)
+        let ov = !self.overrides.is_empty() && !(self.ov_sabotage.fast_path_miss && self.in_apply);
+        match (ov, !self.static_render.bakes.is_empty()) {
+            (false, false) => self.move_rec::<false, false>(state, id, &parent_xf, parent_mod),
+            (true, false) => self.move_rec::<true, false>(state, id, &parent_xf, parent_mod),
+            (false, true) => self.move_rec::<false, true>(state, id, &parent_xf, parent_mod),
+            (true, true) => self.move_rec::<true, true>(state, id, &parent_xf, parent_mod),
         }
     }
 
-    fn move_rec<const OV: bool>(
+    fn move_rec<const OV: bool, const STATIC: bool>(
         &mut self,
         state: &ResolvedState,
         id: Id,
         parent_xf: &Xform,
         parent_mod: [f32; 4],
     ) -> bool {
+        // The ancestor-chain check already validated this bake before row updates. Its
+        // synthetic entry stays attached; held member records must not be visited or moved.
+        if STATIC && self.static_render.bakes.contains_key(&id) {
+            return true;
+        }
         let Some(it) = state.items.get(&id) else {
             return true;
         };
@@ -5140,7 +5435,7 @@ impl Applier {
         }
         self.write_row(state, id);
         for &c in &it.children {
-            if !self.move_rec::<OV>(state, c, &final_xf, modulate) {
+            if !self.move_rec::<OV, STATIC>(state, c, &final_xf, modulate) {
                 return false;
             }
         }
@@ -5314,3 +5609,20 @@ mod material_tween_tests;
 
 #[cfg(test)]
 mod occlusion_tests;
+
+impl Applier {
+    /// PH2: where each entry landed, for a later move's parking flip. Any edit of `attach` after
+    /// a walk (the static bake's prefix splice) must call this again, or the flip reads a stale
+    /// index and silently skips an item moving on screen.
+    pub(super) fn record_attach_positions(&mut self) {
+        if !self.parking {
+            return;
+        }
+        let serial = self.walk_serial;
+        for (k, a) in self.attach.iter().enumerate() {
+            if let Some(rec) = self.items.get_mut(&a.item) {
+                rec.attach_at = (serial, k as u32);
+            }
+        }
+    }
+}

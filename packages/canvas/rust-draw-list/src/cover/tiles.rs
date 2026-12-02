@@ -533,7 +533,12 @@ impl TileWalk {
     ) -> Option<([u32; 4], [f64; 2])> {
         out.clear();
         let draw = &list.draws[e];
-        cover_state_of(draw, list.target.opaque, || facts.opacity(draw.texture))?;
+        cover_state_of(
+            draw,
+            list.target.opaque,
+            facts.skip_cover(draw.texture),
+            || facts.opacity(draw.texture),
+        )?;
         let local = &mut self.local;
         local_of(list, e, facts, local, true);
         let item = local.item?;
@@ -988,7 +993,14 @@ impl TileWalk {
                 break;
             }
             let draw = &list.draws[e];
-            if cover_state_of(draw, list.target.opaque, || facts.opacity(draw.texture)).is_none() {
+            if cover_state_of(
+                draw,
+                list.target.opaque,
+                facts.skip_cover(draw.texture),
+                || facts.opacity(draw.texture),
+            )
+            .is_none()
+            {
                 continue;
             }
             // (Only an owner over some testable draw before it is classified.)

@@ -223,6 +223,12 @@ fn noop_state(list: &DrawList, d: usize, facts: &impl CoverFacts) -> NoopState {
 
 /// What the walk needs beyond the list.
 pub trait CoverFacts {
+    /// Exclude a texture's draws from cover ownership without changing executor input.
+    /// This also excludes them from depth-tile ownership and local cover classification.
+    fn skip_cover(&self, _texture: u32) -> bool {
+        false
+    }
+
     /// The opacity of texture `id` as the executor holds it (None: unknown, never opaque).
     fn opacity(&self, texture: u32) -> Option<&Opacity>;
     /// Binding slot `slot` (0-based): its program's facts.
@@ -639,7 +645,12 @@ fn opaque_alpha(a: f32) -> bool {
 /// Returns `Some(writes_alpha)`.
 fn cover_state(list: &DrawList, d: usize, facts: &impl CoverFacts) -> Option<bool> {
     let draw = &list.draws[d];
-    cover_state_of(draw, list.target.opaque, || facts.opacity(draw.texture))
+    cover_state_of(
+        draw,
+        list.target.opaque,
+        facts.skip_cover(draw.texture),
+        || facts.opacity(draw.texture),
+    )
 }
 
 /// [`cover_state`] of `draw` on a target that is `opaque_target`, `opacity` giving its texture's
@@ -647,9 +658,11 @@ fn cover_state(list: &DrawList, d: usize, facts: &impl CoverFacts) -> Option<boo
 fn cover_state_of<'a>(
     draw: &Draw,
     opaque_target: bool,
+    skip: bool,
     opacity: impl FnOnce() -> Option<&'a Opacity>,
 ) -> Option<bool> {
-    if draw.index_count < 3
+    if skip
+        || draw.index_count < 3
         || draw.program != BUILTIN_PROGRAM
         || draw.flags
             & (DRAW_TO_BACK_BUFFER
@@ -1196,7 +1209,12 @@ fn local_of(list: &DrawList, d: usize, facts: &impl CoverFacts, out: &mut Local,
     out.lbox = lbox;
     out.opacity = opacity.map_or(0, Opacity::id);
     out.cand = (|| {
-        let writes_alpha = cover_state_of(draw, list.target.opaque, || opacity)?;
+        let writes_alpha = cover_state_of(
+            draw,
+            list.target.opaque,
+            facts.skip_cover(draw.texture),
+            || opacity,
+        )?;
         item?;
         if !finite {
             return None;

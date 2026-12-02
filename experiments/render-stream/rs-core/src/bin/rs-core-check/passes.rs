@@ -116,7 +116,10 @@ fn observe_list(
             "backdrop_sample": reads_screen,
             "composite": draw.flags & (DRAW_GROUP_CLIP | DRAW_GROUP_COMPOSITE) != 0})
     }).collect();
-    let unmerged = a.unmerged_list();
+    // A static pass has the root's rows/bindings, but owns its already-covered draw order.
+    let root_list = std::ptr::eq(list, &a.list);
+    let restored = root_list.then(|| a.unmerged_list());
+    let unmerged = restored.as_ref().unwrap_or(list);
     let merged_index = |old: usize| {
         let c = &unmerged.draws[old];
         list.draws.iter().position(|d| {
@@ -171,7 +174,7 @@ pub(super) fn observe(a: &Applier, state: &ResolvedState, missing: &BTreeSet<Str
     let mut surfaces = Vec::new();
     if let Some(set) = &a.surfaces {
         for (list, clear) in set.passes() {
-            let surface = set.applier(list.target.surface).unwrap();
+            let surface = set.applier(list.target.surface).unwrap_or(a);
             let mut entry = observe_list(surface, state, list, missing);
             entry["clear"] = json!(clear);
             surfaces.push(entry);

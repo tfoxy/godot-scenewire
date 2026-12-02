@@ -15,6 +15,80 @@ pub(super) const C1: Id = 12;
 pub(super) const C2: Id = 13;
 pub(super) const Q: Id = 14;
 
+#[test]
+fn static_cache_registration_distinguishes_cached_from_frozen() {
+    let mut a = applier();
+    let mut vals = [0.0; OVERRIDE_FLOATS];
+    vals[0] = 1.0;
+    vals[3] = 1.0;
+    vals[6..11].fill(1.0);
+    vals[11] = 1.0;
+    a.set_overrides(&[P as u32], &vals).unwrap();
+    let frozen = *a.overrides().next().unwrap().1;
+    vals[11] = 2.0;
+    a.set_overrides(&[P as u32], &vals).unwrap();
+    let cached = *a.overrides().next().unwrap().1;
+    assert!(frozen.frozen && cached.frozen);
+    assert_ne!(cached, frozen, "cached registration must survive decoding");
+}
+
+#[test]
+fn static_cache_override_modes_register_and_release_atomically() {
+    let mut a = applier();
+    let mut vals = [0.0; OVERRIDE_FLOATS];
+    vals[0] = 1.0;
+    vals[3] = 1.0;
+    vals[6..11].fill(1.0);
+    for mode in [0.0, 1.0, 2.0, -3.0, 3.0, 2.0] {
+        vals[11] = mode;
+        a.set_overrides(&[P as u32], &vals).unwrap();
+        let o = *a.overrides().next().unwrap().1;
+        assert_eq!(o.frozen, mode != 0.0);
+        assert_eq!(o.cached, mode == 2.0);
+        assert_eq!(a.static_cache.stats(P).is_some(), mode == 2.0);
+    }
+    let totals = *a.static_cache.totals();
+    a.set_overrides(&[P as u32], &vals).unwrap();
+    assert_eq!(*a.static_cache.totals(), totals);
+    let mut invalid = vals;
+    invalid[0] = f32::NAN;
+    assert!(a.set_overrides(&[Q as u32], &invalid).is_err());
+    assert!(a.set_overrides(&[Q as u32, Q as u32], &[vals, vals].concat()).is_err());
+    assert_eq!(*a.static_cache.totals(), totals);
+    assert!(a.static_cache.stats(P).is_some());
+    assert!(a.static_cache.stats(Q).is_none());
+    a.set_overrides(&[], &[]).unwrap();
+    assert!(a.static_cache.is_empty());
+    assert_eq!(a.static_cache.totals().releases, totals.releases + 1);
+}
+
+#[test]
+fn static_cache_pending_registration_stays_live_and_survives_rebuild() {
+    let state = base();
+    let mut a = applier();
+    let mut vals = [0.0; OVERRIDE_FLOATS];
+    vals[0] = 1.0;
+    vals[3] = 1.0;
+    vals[6..11].fill(1.0);
+    vals[11] = 2.0;
+    a.set_overrides(&[P as u32], &vals).unwrap();
+    a.sync_frozen(&state);
+    // A request remains live until eligibility and a successful bake establish the hold.
+    assert!(a.frozen.is_empty());
+    assert!(a.frozen_display.is_empty());
+    let mut replacement = applier();
+    replacement.inherit_overrides(&mut a);
+    assert!(a.static_cache.is_empty());
+    assert!(replacement.static_cache.stats(P).is_some());
+    assert!(replacement.overrides().next().unwrap().1.cached);
+    replacement.set_overrides(&[], &[]).unwrap();
+    replacement.sync_frozen(&state);
+    assert!(replacement.static_cache.is_empty());
+    assert!(replacement.frozen.is_empty());
+    assert!(replacement.frozen_display.is_empty());
+    assert!(replacement.reconcile_frozen);
+}
+
 pub(super) fn item(id: Id, parent: Parent, children: Vec<Id>, rect: Option<[f32; 4]>) -> Item {
     Item {
         id,

@@ -121,6 +121,13 @@ pub(crate) fn replay(
     let draws_dir = args.get("draws").map(PathBuf::from);
     let draw_classes = args.get("draw-classes") == Some("on");
     let pass_inventory = args.get("passes") == Some("on");
+    let roots = match super::static_roots::parse(args) {
+        Ok(roots) => roots,
+        Err(e) => {
+            eprintln!("rs-core-check fill: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     let mut run = || -> Result<(), wire::Error> {
         let data = std::fs::read(path)
             .map_err(|e| wire::Error::new("recording-unreadable", e.to_string()))?;
@@ -152,6 +159,7 @@ pub(crate) fn replay(
             cull_mask: vp.canvas_cull_mask as u32,
             format: gsw_canvas_draw_list::Format::Rgb10A2,
         });
+        super::static_roots::register(&mut a, &roots)?;
         a.cover_walk = args.get("cover") != Some("off");
         if let Some(hz) = time_hz {
             a.policy.shader_time = render_stream_core::apply::ShaderTime::Quantised { hz };
@@ -268,7 +276,10 @@ pub(crate) fn replay(
                         );
                         n += 1;
                         if want {
-                            let line = passes::observe(&a, v.state(), &missing_hashes);
+                            let mut line = passes::observe(&a, v.state(), &missing_hashes);
+                            if !roots.is_empty() {
+                                line["static_cache"] = super::static_roots::report(&a, &roots);
+                            }
                             writeln!(out, "{line}")
                                 .map_err(|e| wire::Error::new("io", e.to_string()))?;
                         }
@@ -494,6 +505,9 @@ pub(crate) fn replay(
                             "covered_draws": covered.0, "covered_ops": covered.1, "noop_draws": covered.2,
                             "large": large, "ops": ops,
                         });
+                        if !roots.is_empty() {
+                            line["static_cache"] = super::static_roots::report(&a, &roots);
+                        }
                         if let Some(attribution) = &attribution {
                             line["ablation_items"] = attribution.items.clone();
                             line["missing_hashes"] = json!(missing_hashes);
@@ -651,6 +665,11 @@ pub(crate) fn replay(
                     let pending = damage_out.is_some()
                         && !(damage.transactions - 1).is_multiple_of(damage.every);
                     let dirty = pending.then(|| std::mem::take(&mut a.list.dirty));
+                    if !roots.is_empty() {
+                        if let Some(surfaces) = a.surfaces.as_mut() {
+                            surfaces.consumed();
+                        }
+                    }
                     a.list.consumed();
                     if let Some(dirty) = dirty {
                         a.list.dirty = dirty;
@@ -1081,6 +1100,51 @@ fn census_vertex_stage(code: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_root_cli_bakes_through_overrides_and_reports_passes() {
+        let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/golden-7/window2.rs7")
+            .display()
+            .to_string();
+        let mut raw = vec![recording, "--missing".into(), "skip".into()];
+        for inventory in [false, true] {
+            if inventory {
+                raw.extend(["--passes".into(), "on".into()]);
+            }
+            let mut plain = Vec::new();
+            assert_eq!(
+                replay(&Args::parse(&raw).unwrap(), None, &mut plain),
+                ExitCode::SUCCESS
+            );
+            let mut cached_args = raw.clone();
+            cached_args.extend(["--static-root".into(), "1".into()]);
+            let mut cached = Vec::new();
+            assert_eq!(
+                replay(&Args::parse(&cached_args).unwrap(), None, &mut cached),
+                ExitCode::SUCCESS
+            );
+            let lines = |bytes: Vec<u8>| {
+                String::from_utf8(bytes)
+                    .unwrap()
+                    .lines()
+                    .map(|s| serde_json::from_str::<J>(s).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let plain = lines(plain);
+            let cached = lines(cached);
+            assert_eq!(plain.len(), cached.len());
+            assert!(plain.iter().all(|l| l.get("static_cache").is_none()));
+            assert_eq!(cached[0]["static_cache"]["roots"][0]["state"], "baked");
+            assert_eq!(cached[0]["static_cache"]["totals"]["bakes"], 1);
+            if inventory {
+                assert_eq!(cached[0]["surfaces"].as_array().unwrap().len(), 2);
+                assert_eq!(cached[1]["surfaces"].as_array().unwrap().len(), 1);
+                assert_eq!(cached[0]["surfaces"][0]["draws"][0]["items"], json!([1]));
+            }
+        }
+    }
+
     use render_stream_core::apply::payloads::PayloadStore;
     use render_stream_core::apply::{Applier, Viewport};
     use render_stream_core::state::*;

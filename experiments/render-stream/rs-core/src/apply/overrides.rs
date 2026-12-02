@@ -35,8 +35,8 @@ impl FrozenWalk {
 }
 
 /// Floats per item in [`Applier::set_overrides`]' packed table: 6 affine (Godot's column order:
-/// x axis, y axis, origin), 4 modulate, 1 visible (0 hides the subtree), 1 frozen (FRZ-HOOK: hold
-/// the subtree's records across transactions), 4 clip outsets (left, top, right, bottom).
+/// x axis, y axis, origin), 4 modulate, 1 visible (0 hides the subtree), 1 hold mode
+/// (0 live, 2 cached, any other nonzero value frozen), 4 clip outsets (left, top, right, bottom).
 pub const OVERRIDE_FLOATS: usize = 16;
 
 /// HIT1 [`Applier::set_hit_filters`]: the node takes pointer input (`mouse_filter` STOP or PASS).
@@ -139,6 +139,8 @@ pub struct Override {
     /// Frozen subtree: hold the subtree. `apply` keeps the records of items whose nearest
     /// frozen ancestor has this flag, skipping their upserts and removals.
     pub frozen: bool,
+    /// Request a cached static subtree. Cached implies frozen; only hold mode 2 enables it.
+    pub cached: bool,
     /// Screen-space clip growth [left, top, right, bottom], before ancestor intersection.
     pub clip_outset: [f32; 4],
 }
@@ -342,6 +344,7 @@ impl Applier {
                 modulate: [v[6], v[7], v[8], v[9]],
                 visible: v[10] != 0.0,
                 frozen: v[11] != 0.0,
+                cached: v[11] == 2.0,
                 clip_outset: [v[12], v[13], v[14], v[15]],
             };
             if next.insert(id, o).is_some() {
@@ -354,7 +357,7 @@ impl Applier {
                 Some(old) => {
                     self.ov_walk |= old.visible != o.visible || old.clip_outset != o.clip_outset;
                     self.ov_changed.push(*id);
-                    if old.frozen != o.frozen {
+                    if old.frozen != o.frozen || old.cached != o.cached {
                         self.frozen_dirty = true;
                         if old.frozen && !o.frozen {
                             self.unfrozen.push(*id);
@@ -378,6 +381,22 @@ impl Applier {
                     self.frozen_dirty = true;
                     self.unfrozen.push(*id);
                 }
+            }
+        }
+        // Mutate registration only after validating the entire replacement table.
+        let released: Vec<Id> = self
+            .overrides
+            .iter()
+            .filter(|(id, old)| old.cached && !next.get(id).is_some_and(|o| o.cached))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in released {
+            self.static_cache.release(id);
+            self.release_static(id);
+        }
+        for (id, o) in &next {
+            if o.cached {
+                self.static_cache.register(*id);
             }
         }
         // A table going from empty to set (or back) changes which `cull` instance walks; the
@@ -412,8 +431,30 @@ impl Applier {
         if self.prepared || self.first {
             return Refresh::Deferred;
         }
+        let static_active = !self.static_cache.is_empty() || self.static_render.released;
+        if static_active {
+            self.check_static_environments(state);
+        }
+        let static_pending = static_active
+            && self.static_cache.roots().any(|root| {
+                self.static_cache.stats(root).unwrap().state
+                    != super::static_cache::StaticState::Baked
+            });
+        if static_active && (self.force_walk || static_pending || self.static_render.released) {
+            // Cached redraws need apply's ancestor/range checks, reconciliation and re-bake.
+            // A released bake also reconciles its held commands before the redraw goes live.
+            // Reentry keeps the applied-frame cache clock unchanged.
+            let reentry = self.static_render.reentry;
+            self.static_render.reentry = true;
+            self.apply(state, &TxDelta::default(), payloads);
+            self.static_render.reentry = reentry;
+            return Refresh::Walked;
+        }
         let changed = std::mem::take(&mut self.ov_changed);
-        let mut walk = std::mem::take(&mut self.ov_walk) || self.always_walk;
+        // With no cache activity, preserve the original refresh contract: apply consumes
+        // viewport invalidation and reconciles plain frozen roots on its next transaction.
+        let forced = static_active && std::mem::take(&mut self.force_walk);
+        let mut walk = std::mem::take(&mut self.ov_walk) || forced || self.always_walk;
         if !walk && self.has_removed_frozen_members(state) {
             self.stats.why |= Why::MOVE_FALLBACK;
             walk = true;
@@ -462,6 +503,16 @@ impl Applier {
             }
             Refresh::Moved
         };
+        if static_active
+            && (std::mem::take(&mut self.static_render.environment_invalidated)
+                || self.static_range_invalidated())
+        {
+            let reentry = self.static_render.reentry;
+            self.static_render.reentry = true;
+            self.apply(state, &TxDelta::default(), payloads);
+            self.static_render.reentry = reentry;
+            return Refresh::Walked;
+        }
         // The cover walk reads the rows this refresh moved: what it left out may show now.
         if self.request_cover(assembled) {
             self.expected_calls = Some(self.list.merged_draw_count() as u32);
@@ -506,6 +557,10 @@ impl Applier {
     /// must call `reset_tweens_for_resync` on the old applier before inheriting them.
     pub fn inherit_overrides(&mut self, old: &mut Applier) {
         self.overrides = std::mem::take(&mut old.overrides);
+        self.static_cache = std::mem::take(&mut old.static_cache);
+        if !self.static_cache.is_empty() {
+            self.invalidate_all_static(super::static_cache::InvalidationReason::ExecutorRebuilt);
+        }
         self.removed_log = old.removed_log.take();
         self.hit_filters = std::mem::take(&mut old.hit_filters);
         self.pick_order = old.pick_order;
@@ -529,7 +584,7 @@ impl Applier {
     /// entry is gone but whose record is held stays while its root is still frozen (the state has
     /// no parent chain for it to be found again).
     pub fn sync_frozen(&mut self, state: &ResolvedState) {
-        let unfreeze = !std::mem::take(&mut self.unfrozen).is_empty();
+        let mut unfreeze = !std::mem::take(&mut self.unfrozen).is_empty();
         if !self.frozen_dirty && !unfreeze {
             return;
         }
@@ -539,12 +594,21 @@ impl Applier {
         // its local display instead; the accepted state may have removed or reparented members.
         let applied = self.prepared && !self.first;
         let old = std::mem::take(&mut self.frozen);
-        let roots: Vec<Id> = self
-            .overrides
-            .iter()
-            .filter(|(_, o)| o.frozen)
-            .map(|(id, _)| *id)
-            .collect();
+        let roots: Vec<Id> =
+            self.overrides
+                .iter()
+                .filter(|(id, o)| {
+                    o.frozen
+                        && (!o.cached
+                            || self.static_cache.stats(**id).is_some_and(|s| {
+                                s.state == super::static_cache::StaticState::Baked
+                            }))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+        // Pending/live cached roots leave the hold set even though their override still
+        // says frozen. Reconcile every released hold before live assembly or a new bake.
+        unfreeze |= !self.static_cache.is_empty() && old.values().any(|root| !roots.contains(root));
         for &root in &roots {
             let mut stack = vec![root];
             while let Some(cur) = stack.pop() {
@@ -717,6 +781,9 @@ impl Applier {
                 tex.extend(rec.tex_sizes.iter().map(|(t, _)| *t));
                 mesh.extend(rec.mesh_versions.iter().map(|(m, _)| *m));
             }
+        }
+        if !self.static_cache.is_empty() {
+            self.static_textures(&mut tex);
         }
         (tex, mesh)
     }

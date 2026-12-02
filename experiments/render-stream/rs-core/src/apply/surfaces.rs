@@ -36,7 +36,8 @@
 //! - **`viewports: false`** (the core option, D3): the table is applied but no surface is built;
 //!   every `viewport` texture samples transparent; `skipped_off` counts what would have run.
 //!
-//! Nothing here runs while the state holds no viewport (below /16 the table is always empty).
+//! Static subtree passes share the executor queue, but run only on bake frames, independently
+//! of viewport closure, due rules and the presence of wire viewports.
 
 use super::geom::{self, Xform};
 use super::payloads::PayloadStore;
@@ -118,6 +119,13 @@ struct Pass {
     stale: bool,
 }
 
+/// Surface identity is independent of the wire viewport id namespace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PassKey {
+    Viewport(Id),
+    Static(Id),
+}
+
 /// The root applier's surface passes ([`Applier::surfaces`]).
 #[derive(Default)]
 pub struct SurfaceSet {
@@ -125,7 +133,10 @@ pub struct SurfaceSet {
     /// The surface passes to execute at the next draw, in order: (viewport id, clear first).
     /// Several applies before one draw accumulate here (a pass ordered by an earlier apply is
     /// carried until `consumed`, its clear ORed with later ones).
-    order: Vec<(Id, bool)>,
+    order: Vec<(PassKey, bool)>,
+    static_passes: BTreeMap<Id, DrawList>,
+    /// Bake order survives consumption: an enclosing bake can sample earlier static aliases.
+    static_order: Vec<Id>,
     /// Godot's order over every active viewport at the last apply (a restored context re-renders
     /// the live surfaces in it).
     last_order: Vec<Id>,
@@ -137,8 +148,12 @@ pub struct SurfaceSet {
 impl SurfaceSet {
     /// This frame's passes, in execution order, with whether each clears first.
     pub fn passes(&self) -> impl Iterator<Item = (&DrawList, bool)> + '_ {
-        self.order.iter().filter_map(|(id, clear)| {
-            self.passes.get(id).map(|p| (&p.applier.list, *clear))
+        self.order.iter().filter_map(|(key, clear)| {
+            match key {
+                PassKey::Viewport(id) => self.passes.get(id).map(|p| &p.applier.list),
+                PassKey::Static(id) => self.static_passes.get(id),
+            }
+            .map(|list| (list, *clear))
         })
     }
 
@@ -149,19 +164,26 @@ impl SurfaceSet {
 
     /// The merged draw calls an executor issues for this frame's surface passes.
     pub fn expected_calls(&self) -> u32 {
-        self.order
-            .iter()
-            .filter_map(|(id, _)| self.passes.get(id))
-            .map(|p| p.applier.expected_calls())
+        self.passes()
+            .map(|(list, _)| list.merged_draw_count() as u32)
             .sum()
     }
 
     /// The surface lists this frame executed were consumed (dirty ranges and texture operations
     /// forgotten); the frees reached the executor.
     pub fn consumed(&mut self) {
-        for (id, _) in &self.order {
-            if let Some(p) = self.passes.get_mut(id) {
-                p.applier.list.consumed();
+        for (key, _) in &self.order {
+            match key {
+                PassKey::Viewport(id) => {
+                    if let Some(p) = self.passes.get_mut(id) {
+                        p.applier.list.consumed();
+                    }
+                }
+                PassKey::Static(id) => {
+                    if let Some(list) = self.static_passes.get_mut(id) {
+                        list.consumed();
+                    }
+                }
             }
         }
         self.order.clear();
@@ -212,8 +234,43 @@ impl SurfaceSet {
                 p.stale = true;
             }
         }
-        self.order = order;
+        self.order = order
+            .into_iter()
+            .map(|(id, clear)| (PassKey::Viewport(id), clear))
+            .collect();
+        for &root in &self.static_order {
+            if let Some(list) = self.static_passes.get_mut(&root) {
+                list.dirty.all = true;
+                list.dirty.draws = true;
+                self.order.push((PassKey::Static(root), true));
+            }
+        }
         self.freed.clear();
+    }
+
+    pub(super) fn has_surface(&self, id: u32) -> bool {
+        self.passes.contains_key(&id)
+            || self
+                .static_passes
+                .values()
+                .any(|list| list.target.surface == id)
+            || self.freed.contains(&id)
+    }
+
+    pub(super) fn queue_static(&mut self, root: Id, list: DrawList) {
+        self.static_passes.insert(root, list);
+        self.static_order.retain(|id| *id != root);
+        self.static_order.push(root);
+        self.order.retain(|(key, _)| *key != PassKey::Static(root));
+        self.order.push((PassKey::Static(root), true));
+    }
+
+    pub(super) fn release_static(&mut self, root: Id) {
+        self.static_order.retain(|id| *id != root);
+        if let Some(list) = self.static_passes.remove(&root) {
+            self.freed.push(list.target.surface);
+        }
+        self.order.retain(|(key, _)| *key != PassKey::Static(root));
     }
 
     /// The surface's applier (diagnostics and tests).
@@ -238,7 +295,7 @@ impl SurfaceSet {
             p.applier.list.dirty.all = true;
             p.applier.list.dirty.draws = true;
         }
-        self.order.retain(|(o, _)| *o != id);
+        self.order.retain(|(o, _)| *o != PassKey::Viewport(id));
     }
 }
 
@@ -589,7 +646,11 @@ impl Applier {
         }
         let mut set = self.surfaces.take().unwrap_or_default();
         set.run(self, state, delta, payloads, false);
-        if !(set.passes.is_empty() && set.freed.is_empty() && state.viewports.is_empty()) {
+        if !(set.passes.is_empty()
+            && set.static_passes.is_empty()
+            && set.freed.is_empty()
+            && state.viewports.is_empty())
+        {
             self.surfaces = Some(set);
         }
     }
@@ -616,7 +677,17 @@ impl SurfaceSet {
     ) {
         self.stats = SurfaceStats::default();
         // Passes an earlier apply ordered that no draw has run yet: carried (must render).
-        let mut carried: BTreeMap<Id, bool> = std::mem::take(&mut self.order).into_iter().collect();
+        let mut static_order = Vec::new();
+        let mut carried: BTreeMap<Id, bool> = std::mem::take(&mut self.order)
+            .into_iter()
+            .filter_map(|(key, clear)| match key {
+                PassKey::Viewport(id) => Some((id, clear)),
+                PassKey::Static(id) => {
+                    static_order.push((PassKey::Static(id), clear));
+                    None
+                }
+            })
+            .collect();
         let max_side = root.max_texture_side;
         let rebuild = std::mem::take(&mut root.surfaces_rebuild);
         // Passes whose viewport is gone or inactive free their target and applier; a rebuild
@@ -644,6 +715,14 @@ impl SurfaceSet {
         let mut scratch: Vec<Id> = Vec::new();
         sampled(&root.list, &root.surface_aliases, &mut scratch);
         queue.extend(scratch.iter().copied());
+        for (key, _) in &static_order {
+            if let PassKey::Static(id) = key {
+                if let Some(list) = self.static_passes.get(id) {
+                    sampled(list, &root.surface_aliases, &mut scratch);
+                    queue.extend(scratch.iter().copied());
+                }
+            }
+        }
         let mut visited: HashSet<Id> = HashSet::new();
         let mut deferred: HashSet<Id> = HashSet::new();
         let mut due: Vec<Id> = Vec::new();
@@ -774,7 +853,8 @@ impl SurfaceSet {
                 // Carried from an earlier apply and not due now: rendered as that apply ordered.
                 executed.insert(v);
                 pass.stale = false;
-                self.order.push((v, carried_clear.unwrap_or(true)));
+                self.order
+                    .push((PassKey::Viewport(v), carried_clear.unwrap_or(true)));
                 continue;
             }
             let a = &pass.applier;
@@ -823,7 +903,10 @@ impl SurfaceSet {
             pass.time = time;
             pass.stale = false;
             executed.insert(v);
-            self.order.push((v, clear || carried_clear.unwrap_or(false)));
+            self.order.push((
+                PassKey::Viewport(v),
+                clear || carried_clear.unwrap_or(false),
+            ));
         }
         // A surface not rendered this frame whose size changed lost its contents (Godot
         // re-allocates the render target at once): free it, so it samples transparent.
@@ -852,7 +935,10 @@ impl SurfaceSet {
             .order
             .iter()
             .enumerate()
-            .map(|(k, (id, _))| (*id, k))
+            .filter_map(|(k, (key, _))| match key {
+                PassKey::Viewport(id) => Some((*id, k)),
+                _ => None,
+            })
             .collect();
         let freed_now: IdSet = self.freed.iter().map(|f| *f as Id).collect();
         for (id, p) in self.passes.iter_mut() {
@@ -878,8 +964,14 @@ impl SurfaceSet {
                 p.stale = true;
             }
         }
+        self.order.extend(static_order);
         self.stats.rendered = self.order.len() as u32;
-        self.stats.live = self.passes.len() as u32;
+        self.stats.live = (self.passes.len() + self.static_passes.len()) as u32;
+        for list in self.static_passes.values() {
+            self.stats.allocated += 1;
+            self.stats.allocated_pixels +=
+                u64::from(list.target.width) * u64::from(list.target.height);
+        }
         for p in self.passes.values() {
             if let Some([w, h]) = p.allocated {
                 self.stats.allocated += 1;

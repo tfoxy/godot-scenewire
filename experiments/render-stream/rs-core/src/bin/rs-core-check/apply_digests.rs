@@ -6,7 +6,7 @@
 //! recording at the same cadence must produce identical digests, including binding slots and
 //! dirty-range order. The merge check also compares variants within each apply.
 
-use super::{fill_cmd, list_digest, usage, Args};
+use super::{fill_cmd, list_digest, static_roots, usage, Args};
 use render_stream_core::apply::{
     geom, overrides::Refresh, payloads::PayloadStore, retention::Retention, Applier, Viewport,
 };
@@ -75,8 +75,13 @@ fn output_digest_mode(a: &Applier, undo_merge: bool, legacy_groups: bool, loose:
         h.update(format!("freed {:?}", set.freed()));
         for (list, clear) in set.passes() {
             h.update(format!("pass {} {clear}", list.target.surface));
-            let pass = set.applier(list.target.surface).expect("surface pass");
-            add(&mut h, pass, undo_merge, legacy_groups, loose);
+            if let Some(pass) = set.applier(list.target.surface) {
+                add(&mut h, pass, undo_merge, legacy_groups, loose);
+            } else {
+                // Static side lists share root bindings and rows, and have no separate applier.
+                // Hash their complete executor input, including their independent cover output.
+                h.update(list_digest(list).0);
+            }
         }
     }
     h.update(b"root");
@@ -86,6 +91,7 @@ fn output_digest_mode(a: &Applier, undo_merge: bool, legacy_groups: bool, loose:
 
 #[derive(Clone, Copy, Default)]
 struct ReplayOptions<'a> {
+    static_roots: &'a [u32],
     deferred_cover: bool,
     conservative_programs: bool,
     settle_skips_refresh: bool,
@@ -154,6 +160,7 @@ fn replay(
         cull_mask: vp.canvas_cull_mask as u32,
         format: gsw_canvas_draw_list::Format::Rgb10A2,
     });
+    static_roots::register(&mut a, options.static_roots)?;
     if let Some(hz) = options.time_hz {
         a.policy.shader_time = render_stream_core::apply::ShaderTime::Quantised { hz };
     }
@@ -329,6 +336,9 @@ fn replay(
         eprintln!("overrides: Clean={} Moved={} Walked={} Deferred={}", refreshes[0], refreshes[1], refreshes[2], refreshes[3]);
     }
     eprintln!("apply: applies={applies} texture_uploads={texture_uploads}");
+    if !options.static_roots.is_empty() {
+        eprintln!("static_cache: {}", static_roots::report(&a, options.static_roots));
+    }
     if let Some(selector) = ablation {
         eprintln!("ablation: {}", selector.json());
     }
@@ -347,6 +357,14 @@ pub(super) fn cmd(args: &Args) -> ExitCode { cmd_impl(args, false) }
 fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
     let Some(path) = args.positional.first() else {
         return usage();
+    };
+    let roots = match static_roots::parse(args) {
+        Ok(roots) if !compare || roots.is_empty() => roots,
+        Ok(_) => return usage(),
+        Err(e) => {
+            eprintln!("rs-core-check apply-digests: {e}");
+            return ExitCode::FAILURE;
+        }
     };
     let every = match args.get("apply-every").unwrap_or("1").parse::<usize>() {
         Ok(n) if n > 0 => n,
@@ -415,7 +433,7 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         };
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         let rows = replay(
-            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { conservative_programs: args.get("programs") == Some("conservative"), deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
+            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { static_roots: &roots, conservative_programs: args.get("programs") == Some("conservative"), deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
         )?;
         if group_merge == "verify" {
             eprintln!(
@@ -441,6 +459,57 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_root_digests_include_bake_and_steady_frames() {
+        let data = include_bytes!("../../../../protocol/golden-7/window2.rs7");
+        let run = |roots| {
+            replay(
+                data,
+                1,
+                true,
+                true,
+                "on",
+                false,
+                ReplayOptions {
+                    static_roots: roots,
+                    digest: "full",
+                    missing_skip: true,
+                    ..ReplayOptions::default()
+                },
+                &mut |_| None,
+            )
+            .unwrap()
+        };
+        let plain = run(&[]);
+        let cached = run(&[1]);
+        assert_eq!(cached.len(), 3);
+        assert_ne!(plain, cached);
+        assert_eq!(
+            cached,
+            run(&[1]),
+            "bake and reuse must both digest deterministically"
+        );
+        assert_eq!(plain, run(&[]), "default-off remains unchanged");
+        // Applying fewer transactions still registers through the same production path.
+        assert!(replay(
+            data,
+            2,
+            true,
+            true,
+            "on",
+            false,
+            ReplayOptions {
+                static_roots: &[1],
+                missing_skip: true,
+                ..ReplayOptions::default()
+            },
+            &mut |_| None
+        )
+        .unwrap()[1]
+            .1
+            .is_some());
+    }
 
     #[test]
     fn runtime_ablation_recording_digests() {
