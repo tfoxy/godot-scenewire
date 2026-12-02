@@ -21,6 +21,7 @@
 //   gate7-bench.ts --interleave gsw-ts,gsw-rs,gsw-rs-inline --rounds 5 ...  # G7x's bench protocol
 //   gate7-bench.ts --interleave gsw-rs-base,gsw-rs --rs-build-base <dir> ...  # G7o2: before/after
 //       [--windows a-b,c-d --arms-json <file> --extra-query 'k=v&...']
+//       [--static-root <id>[,<id>]] # cache through overrides at the first window frame
 //       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
 //       [--trace-compression gzip|none] # CDP stream compression (default gzip)
 //       [--warm-frames N] # Rust replay: warm N frames per window before measuring (needs ff=1)
@@ -168,6 +169,7 @@ interface Args {
   windows: string | undefined;
   armsJson: string | undefined;
   extraQuery: string | undefined;
+  staticRoot: string | undefined;
   missing: "fail" | "skip";
   /** G7x: Rust-arm sabotages (drop-draws, stale-item-row, digest-skip, skip-payload-hash). */
   rsSabotage: string[];
@@ -220,6 +222,7 @@ export function parseArgs(argv: string[]): Args {
     windows: undefined,
     armsJson: undefined,
     extraQuery: undefined,
+    staticRoot: undefined,
     missing: "fail",
     webBundleBase: undefined,
     rsBuild: join(
@@ -330,6 +333,9 @@ export function parseArgs(argv: string[]): Args {
         break;
       case "--arms-json":
         a.armsJson = readFileSync(resolve(v()), "utf8");
+        break;
+      case "--static-root":
+        a.staticRoot = v();
         break;
       case "--extra-query":
         a.extraQuery = v();
@@ -543,11 +549,12 @@ export function parseArgs(argv: string[]): Args {
   if (
     (a.windows !== undefined ||
       a.armsJson !== undefined ||
-      a.extraQuery !== undefined) &&
+      a.extraQuery !== undefined ||
+      a.staticRoot !== undefined) &&
     (!usesRustArm(a) || a.interleave.includes("gsw-ts"))
   )
     throw new HarnessUsageError(
-      "--windows/--arms-json/--extra-query need Rust bench arms",
+      "--windows/--arms-json/--extra-query/--static-root need Rust bench arms",
     );
   if (a.interleave.length > 0 && (query.has("windows") || query.has("arms")))
     throw new HarnessUsageError(
@@ -953,6 +960,7 @@ export function pageUrl(
   if (args.shotSeqs.length) q.set("shot-seqs", args.shotSeqs.join(","));
   if (args.windows !== undefined) q.set("windows", args.windows);
   if (args.armsJson !== undefined) q.set("arms", args.armsJson);
+  if (args.staticRoot !== undefined) q.set("static-root", args.staticRoot);
   const url = `${origin}/rs.html?${q.toString()}${args.extraQuery ? `&${args.extraQuery}` : ""}`;
   return repeats > 0 && args.traceSeconds > 0 ? `${url}&trace-ready=1` : url;
 }

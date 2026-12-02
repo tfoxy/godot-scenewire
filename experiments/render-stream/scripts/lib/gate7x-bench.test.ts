@@ -469,6 +469,31 @@ describe("truncated GL warm pass host options", () => {
     source: "test",
   };
 
+  it("forwards static-root only when requested through the production override option", () => {
+    const url = (argv: string[]) =>
+      new URL(
+        pageUrl(
+          parseArgs([...base, ...argv]),
+          "http://bench",
+          "nonce",
+          input,
+          "gsw-rs",
+          0,
+          2,
+        ),
+      );
+    expect(url([]).searchParams.has("static-root")).toBe(false);
+    expect(
+      url(["--static-root", "5066,7"]).searchParams.get("static-root"),
+    ).toBe("5066,7");
+    expect(url(["--static-root", "5066"]).searchParams.has("ablate")).toBe(
+      false,
+    );
+    expect(() =>
+      parseArgs([...base, "--arm", "gsw-ts", "--static-root", "5066"]),
+    ).toThrow(/static-root.*Rust/);
+  });
+
   it("adds warm to the Rust page URL only when requested", () => {
     const args = parseArgs([...base, "--extra-query", "ff=1"]);
     const url = (options: typeof args) =>

@@ -20,6 +20,9 @@
 mod damage_oracle;
 mod program_hold;
 mod prefix_memo;
+mod static_stats;
+#[cfg(test)]
+mod static_tests;
 use gsw_canvas_draw_list::policy::{DamagePreset, RenderPolicy, ShaderTime};
 #[cfg(test)]
 use gsw_canvas_draw_list::policy::ExecCaps;
@@ -178,11 +181,19 @@ fn execute_lists(
     transparent_clear: bool,
     deferred_surface_frees: &[u32],
 ) -> Result<ExecStats, ExecError> {
+    if a.static_cache.totals().registrations != 0 {
+        x.set_surface_copies(a.static_copy_textures());
+    }
     // Only the executor sees the override. Keep the retained host target intact, including on
     // context-loss/error returns; non-root viewport passes keep their own clears and blending.
     let host_target = a.list.target;
     if transparent_clear {
         a.list.target = client_root_target(host_target, true);
+        if let Some(set) = a.surfaces.as_mut() {
+            for target in set.static_targets_mut() {
+                *target = client_root_target(*target, true);
+            }
+        }
     }
     let result = match a.surfaces.as_ref() {
         None if deferred_surface_frees.is_empty() => x.execute(&a.list),
@@ -205,6 +216,12 @@ fn execute_lists(
     };
     if transparent_clear {
         a.list.target = host_target;
+        if let Some(set) = a.surfaces.as_mut() {
+            for target in set.static_targets_mut() {
+                target.clear = host_target.clear;
+                target.opaque = host_target.opaque;
+            }
+        }
     }
     result
 }
@@ -2043,6 +2060,8 @@ impl GswRs {
                 bytes.extend_from_slice(format!("pass {} {clear}", list.target.surface).as_bytes());
                 if let Some(pass) = set.applier(list.target.surface) {
                     add(&mut bytes, pass);
+                } else {
+                    bytes.extend_from_slice(&wire::sha256(format!("{:?}", list).as_bytes()).0);
                 }
             }
         }
@@ -3930,6 +3949,9 @@ impl GswRs {
                 self.stats.slot_bytes = es.slot_bytes;
                 self.stats.slot_fallbacks = es.slot_fallbacks;
                 self.stats.use_programs = es.use_programs;
+                // The independent K=1 expectation predates the executor's COPY boundaries.
+                // Slot accounting below already includes those splits in draws_merged.
+                expected += es.copy_splits;
                 if es.slot_calls != 0 { expected = es.draws - es.draws_skipped - es.draws_merged; }
                 self.totals.draw_calls += u64::from(es.draw_calls);
                 self.totals.texture_uploads += u64::from(es.texture_uploads);
@@ -4114,7 +4136,7 @@ impl GswRs {
         json
     }
     /// TAG2 (§3.2): the client's override table, whole (packed: an id each, 16 floats each:
-    /// 6 affine, 4 modulate, 1 visible, 1 frozen, 4 clip outsets).
+    /// 6 affine, 4 modulate, 1 visible, 1 hold (0 live, 1 frozen, 2 cached), 4 clip outsets).
     /// 0, or -1 (`error`: `override-table`). Composed at the next apply, or `refresh_overrides`.
     pub fn set_overrides(&mut self, ids: &[u32], vals: &[f32]) -> i32 {
         let ratio = self.backing_ratio();
@@ -4140,6 +4162,17 @@ impl GswRs {
                 -1
             }
         }
+    }
+
+    /// Invalidate a cached root at the next apply. Redraws can keep sampling the old bake
+    /// until then. Returns false when the root has no cached override.
+    pub fn invalidate_static(&mut self, root: u32) -> bool {
+        self.applier.as_mut().is_some_and(|a| a.invalidate_static(root))
+    }
+
+    /// Cached-subtree diagnostics, off the frame path, in rs-core-check's report shape.
+    pub fn static_cache_json(&self) -> String {
+        static_stats::json(self.applier.as_ref())
     }
 
     /// TAG2 redraw path: compose a changed table now, with no transaction. 0 clean, 1 deferred
@@ -4955,6 +4988,9 @@ impl GswRs {
             if let Some(Some(last)) = digests.last() {
                 out.push_str(&format!(",\"last_record_sha256\":\"{}\"", last.to_hex()));
             }
+        }
+        if self.applier.as_ref().is_some_and(|a| a.static_cache.totals().registrations != 0) {
+            out.push_str(&format!(",\"static_cache\":{}", self.static_cache_json()));
         }
         if self.opts.group_pass_inventory {
             out.push_str(&format!(",\"group_passes\":[{}]", self.last_group_passes));

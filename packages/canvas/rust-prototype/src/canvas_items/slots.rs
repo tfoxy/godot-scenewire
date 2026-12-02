@@ -143,7 +143,7 @@ impl SlotProgram {
         size: (u32, u32),
         godot: bool,
         draw: &Draw,
-        opaque: bool,
+        premultiply: bool,
         sabotage: Option<Sabotage>,
     ) {
         if cache.program != Some(self.program) {
@@ -166,7 +166,6 @@ impl SlotProgram {
             );
             self.projection = Some((width, height, godot));
         }
-        let premultiply = premultiplies(Blend::from_u32(draw.blend).unwrap_or(Blend::Mix), opaque);
         if self.premultiply != Some(premultiply) {
             unsafe {
                 gl.c()

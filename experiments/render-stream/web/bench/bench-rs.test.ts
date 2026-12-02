@@ -1,13 +1,160 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { GswRsModule } from "./bench-rs";
+import { runOracle } from "./oracle";
 
 let readReplayWindow: typeof import("./bench-rs").readReplayWindow;
+let readStaticRoots: typeof import("./bench-rs").readStaticRoots;
 beforeAll(async () => {
   // Import the real bench in idle mode, without starting wasm or touching a browser.
   vi.stubGlobal("location", { search: "?mode=idle" });
   vi.stubGlobal("document", { getElementById: () => null });
-  ({ readReplayWindow } = await import("./bench-rs"));
+  ({ readReplayWindow, readStaticRoots } = await import("./bench-rs"));
 });
 afterAll(() => vi.unstubAllGlobals());
+
+describe("cached static roots", () => {
+  it("keeps default-off absent and accepts comma-separated u32 ids", () => {
+    expect(readStaticRoots(new URLSearchParams())).toBeNull();
+    expect(
+      readStaticRoots(new URLSearchParams("static-root=5066,4294967295")),
+    ).toEqual(new Uint32Array([5066, 4294967295]));
+  });
+  it.each([
+    "",
+    "1,",
+    "-1",
+    "1.5",
+    "4294967296",
+    "1,1",
+    "NaN",
+  ])("rejects invalid static-root %s", (value) => {
+    expect(() =>
+      readStaticRoots(new URLSearchParams({ "static-root": value })),
+    ).toThrow(/static-root/);
+  });
+});
+
+it.each([
+  null,
+  "5066,7",
+])("registers static roots %s at the first compared draw, after the prefix", async (roots) => {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const events: string[] = [];
+  const tables: { ids: number[]; values: number[] }[] = [];
+  let seq = 0;
+  let uploaded: unknown;
+  const staticCache = { roots: [{ root: 5066, state: "baked", bakes: 1 }] };
+  class FakeRs {
+    rx() {
+      return 1024;
+    }
+    live_session() {
+      return 0;
+    }
+    live_accept() {
+      seq++;
+      new Uint32Array(memory.buffer, 0, 3).set([0, seq, seq]);
+      return seq === 4 ? 2 : 0;
+    }
+    stats_ptr() {
+      return 0;
+    }
+    enable_damage_oracle() {}
+    set_draw_batching() {}
+    set_damage_redraw() {}
+    pending_shaders() {
+      return 0;
+    }
+    damage_oracle_compare(on: boolean) {
+      events.push(`compare:${seq}:${on}`);
+    }
+    set_overrides(ids: Uint32Array, values: Float32Array) {
+      events.push(`cache:${seq}`);
+      tables.push({ ids: [...ids], values: [...values] });
+      return 0;
+    }
+    static_cache_json() {
+      events.push("static-stats");
+      return JSON.stringify(staticCache);
+    }
+    apply() {
+      events.push(`apply:${seq}`);
+      return 0;
+    }
+    draw() {
+      return 0;
+    }
+    damage_oracle_json() {
+      return JSON.stringify({ mismatched: 0 });
+    }
+    free() {}
+  }
+  const query = new URLSearchParams({
+    input: "/patch.rs",
+    store: "/store",
+    nonce: "test",
+    "apply-every": "1",
+    "from-seq": "2",
+    "to-seq": "3",
+  });
+  if (roots) query.set("static-root", roots);
+  vi.stubGlobal("location", { search: `?${query}` });
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("document", {
+    getElementById: () => ({}),
+    createElement: () => ({}),
+    body: { append() {} },
+  });
+  vi.stubGlobal("requestAnimationFrame", (callback: () => void) =>
+    queueMicrotask(callback),
+  );
+  vi.stubGlobal("fetch", async (url: string, options?: RequestInit) => {
+    if (options?.method === "PUT") {
+      uploaded = JSON.parse(String(options.body));
+      return new Response();
+    }
+    return new Response(
+      url === "/patch.rs"
+        ? new Uint8Array([
+            71,
+            82,
+            83,
+            74,
+            13,
+            10,
+            26,
+            10,
+            ...new Uint8Array(20),
+          ])
+        : new Uint8Array(4),
+    );
+  });
+  await runOracle({
+    default: async () => ({ memory }),
+    GswRs: FakeRs,
+  } as unknown as GswRsModule);
+  expect(events.filter((event) => event.startsWith("compare:"))).toEqual([
+    "compare:1:false",
+    "compare:2:true",
+    "compare:3:true",
+  ]);
+  if (roots) {
+    expect(tables).toEqual([
+      {
+        ids: [5066, 7],
+        values: Array(2)
+          .fill([1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0])
+          .flat(),
+      },
+    ]);
+    expect(events.indexOf("cache:2")).toBeLessThan(events.indexOf("apply:2"));
+    expect(uploaded).toEqual({ mismatched: 0, static_cache: staticCache });
+  } else {
+    expect(tables).toEqual([]);
+    expect(events).not.toContain("static-stats");
+    expect(uploaded).toEqual({ mismatched: 0 });
+  }
+});
 
 describe("replay seq window", () => {
   it("keeps the legacy replay path when no window is supplied", () => {
@@ -81,6 +228,9 @@ it.each(
       staging: true,
       ...row,
     })),
+    { staticRoot: "5066,7", windowed: true, ff: true, repeats: 2 },
+    { staticRoot: "5066", windowed: true, resource: true, repeats: 1 },
+    { staticRoot: "5066", windowed: false, repeats: 1 },
     { repeats: 1, windowed: true, policy: "quantised:20" },
     {
       repeats: 1,
@@ -166,6 +316,7 @@ it.each(
       { repeats: 2, windowed: true, missing: "skip", staging },
     ]),
   ].map((row) => ({
+    staticRoot: null,
     warmupPasses: 0,
     warm: null,
     memo: null,
@@ -195,6 +346,7 @@ it.each(
   })),
 )("replays with repeats=$repeats, window=$windowed, resource=$resource, toOnly=$toOnly", async ({
   repeats,
+  staticRoot,
   warmupPasses,
   warm,
   memo,
@@ -242,6 +394,7 @@ it.each(
   const savedPayloads = new Set<string>();
   const resyncSeqs: number[] = [];
   let appliedSeq = 0;
+  const staticSets: number[] = [];
   let restored = false;
   let drainPolls = 0;
   let toggles = 0;
@@ -419,6 +572,19 @@ it.each(
       restored = true;
       return 0;
     }
+    set_overrides(ids: Uint32Array, values: Float32Array) {
+      staticSets.push(stats[1]);
+      expect(noExecute).toBe(false);
+      expect([...ids]).toEqual(staticRoot!.split(",").map(Number));
+      for (let k = 0; k < ids.length; k++)
+        expect([...values.slice(k * 16, (k + 1) * 16)]).toEqual([
+          1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0,
+        ]);
+      return 0;
+    }
+    static_cache_json() {
+      return '{"roots":[{"root":5066,"state":"baked","bakes":1}]}';
+    }
     apply() {
       appliedSeq = stats[1];
       return 0;
@@ -530,6 +696,7 @@ it.each(
   try {
     const query = `input=/recording&nonce=test&warmup=${warmupPasses}&repeats=${repeats}${windowed ? `${toOnly ? "" : `&from=${from}`}&to=${to}&prof=1` : ""}${missing !== "none" ? "&store=/store" : ""}${missing === "skip" ? "&missing=skip" : ""}`;
     const params = new URLSearchParams(query);
+    if (staticRoot !== null) params.set("static-root", staticRoot);
     params.set(
       "shot-seqs",
       windows
@@ -926,6 +1093,11 @@ it.each(
     ]);
     if (windowed) expect(uploaded?.window).toEqual({ from, to });
     else expect(uploaded).not.toHaveProperty("window");
+    expect(staticSets).toEqual(
+      staticRoot === null
+        ? []
+        : Array.from({ length: repeats }, () => (windowed ? from : 1)),
+    );
     expect(uploaded?.results).toHaveLength(repeats);
     for (const result of uploaded?.results ?? []) {
       expect(result.error).toBeNull();
@@ -942,6 +1114,7 @@ it.each(
         "staging_build",
         "payload_verify",
         ...(memoOn ? ["prefix_memo"] : []),
+        ...(staticRoot === null ? [] : ["static_cache"]),
         "raf",
         "gpu_complete_ms",
         "watchdog",

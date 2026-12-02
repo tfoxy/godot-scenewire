@@ -81,6 +81,29 @@ export interface HintSelection {
   bytes: number;
 }
 
+/** Cached-subtree diagnostics in the core's report shape. Read only by stats(), never per frame. */
+export interface StaticCacheStats {
+  readonly roots: readonly {
+    readonly root: number;
+    readonly state: "pending" | "baked" | "live";
+    readonly reason: string | null;
+    readonly bakes: number;
+    readonly last_invalidation: {
+      readonly frame: number;
+      readonly reason: string;
+    } | null;
+  }[];
+  readonly totals: {
+    readonly registrations: number;
+    readonly releases: number;
+    readonly bakes: number;
+    readonly invalidations: number;
+    readonly live_fallbacks: number;
+    /** Decimal u64 text, so JSON preserves the count. */
+    readonly target_texels: string;
+  };
+}
+
 /** A payload a transaction needs, hex SHA-256 and kind (0 texture, 1 mesh, 2 shader, 3 KTX2). */
 export interface Needed {
   hash: string;
@@ -158,6 +181,7 @@ export interface StreamCore {
   /** A fetched body, verified and decoded on arrival; the refusal, or null. */
   stage(hash: string, bytes: Uint8Array, sample?: StagingSample): string | null;
   stagingStats?(): StagingStats;
+  staticCacheStats?(): StaticCacheStats | undefined;
   /** A fetched body staged as it arrives, each chunk hashed when written, with no copy of
    * the whole body; `sizeHint` (its `Content-Length`, 0 when unknown) sizes the buffer only.
    * `workerDigest` is only for exclusively owned bytes hashed before worker transfer; the
@@ -374,6 +398,9 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private executorError: string | null = null;
   private sessionStarted = false;
   private logRemoved = false;
+  /** Snapshot of the last successful table copy; re-sent only when an instance is replaced. */
+  private overrideTable: [Uint32Array, Float32Array] | null = null;
+  private overrideResend = false;
   /** `setMotion`: re-applied to every new instance. */
   private motionOn = false;
   private releaseUploaded = false;
@@ -521,6 +548,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       }
       this.instance = next;
       this.protocol = protocol;
+      // Unlike the option setters, set_overrides needs an initialized session/applier.
+      this.overrideResend = this.overrideTable !== null;
     }
     this.coding =
       this.liveCoding !== ""
@@ -586,6 +615,11 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         throw failWith(null, g.error());
       this.sessionStarted = true;
       if (this.executorError !== null) throw failWith(null, this.executorError);
+      if (this.overrideResend && this.overrideTable !== null) {
+        const [ids, vals] = this.overrideTable;
+        if (g.set_overrides(ids, vals) < 0) throw failWith(null, g.error());
+        this.overrideResend = false;
+      }
       return { kind: "session", meta: JSON.parse(g.session_meta()) };
     }
     const code = g.live_accept(len);
@@ -1043,6 +1077,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   reset(keepPayloads: boolean): void {
     this.resetParticles();
     this.instance?.live_reset(keepPayloads);
+    this.overrideTable = null;
+    this.overrideResend = false;
     this.programsHeld = false;
     this.transactionPending = false;
     this.backingScaleDirty = false;
@@ -1138,10 +1174,21 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   setOverrides(ids: Uint32Array, vals: Float32Array): void {
     if (this.g.set_overrides(ids, vals) < 0)
       throw failWith(this.seqOrNull(), this.g.error());
+    this.overrideTable = ids.length > 0 ? [ids.slice(), vals.slice()] : null;
+    this.overrideResend = false;
   }
 
   refreshOverrides(): number {
     return this.g.refresh_overrides();
+  }
+
+  invalidateStatic(id: number): boolean {
+    return this.instance?.invalidate_static?.(id) ?? false;
+  }
+
+  staticCacheStats(): StaticCacheStats | undefined {
+    const json = this.instance?.static_cache_json?.();
+    return json === undefined ? undefined : JSON.parse(json);
   }
 
   /** A view of the core's one scratch row (no copy, no allocation): valid until the next
@@ -1246,6 +1293,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.instance?.free();
     this.instance = null;
     this.statsView = null;
+    this.overrideTable = null;
+    this.overrideResend = false;
     this.motionU32 = null;
     this.retireQueries();
     this.decoded = null;

@@ -1822,10 +1822,13 @@ pub struct CanvasItemsExecutor {
     /// [`TextureOp::Surface`] aliases: texture id to the surface whose colour texture it
     /// samples.
     surface_aliases: HashMap<u32, u32>,
+    /// Explicit full-target COPY aliases; normal viewport texture draws are unaffected.
+    surface_copies: std::collections::HashSet<u32>,
     /// A surface pass bound its own texture on [`UNIT_TARGET`] (where the RGB10_A2 blit reads
     /// the root's): the next blit binds the root's again.
     target_unit_stale: bool,
     calls: Vec<Call>,
+    copy_calls: Vec<Call>,
     active_slots: bool,
     slot_units_touched: bool,
     slots_failed: bool,
@@ -1899,8 +1902,10 @@ impl CanvasItemsExecutor {
             textures: HashMap::new(),
             texture_sizes: HashMap::new(),
             surface_aliases: HashMap::new(),
+            surface_copies: std::collections::HashSet::new(),
             target_unit_stale: false,
             calls: Vec::new(),
+            copy_calls: Vec::new(),
             active_slots: false,
             slot_units_touched: false,
             slots_failed: false,
@@ -2288,6 +2293,19 @@ impl CanvasItemsExecutor {
         }
     }
 
+    /// Replace the aliases whose Disabled builtin draws copy target texels verbatim. Their
+    /// calls are isolated after planning, retaining the original texture slots and draw flags.
+    /// No inference from normal surface aliases.
+    pub fn set_surface_copies(&mut self, textures: impl IntoIterator<Item = u32>) {
+        self.surface_copies.clear();
+        self.surface_copies.extend(textures);
+    }
+
+    /// Aliases classified as premultiplied target copies (for tests and diagnostics).
+    pub fn surface_copy_textures(&self) -> impl Iterator<Item = u32> + '_ {
+        self.surface_copies.iter().copied()
+    }
+
     /// Run one frame of `list` (see the module note) and blit it to the canvas. The caller calls
     /// `list.consumed()` afterwards. On an error nothing was drawn.
     pub fn execute(&mut self, list: &DrawList) -> Result<ExecStats, ExecError> {
@@ -2455,7 +2473,7 @@ impl CanvasItemsExecutor {
                 programs: &self.programs, texture_revisions: &self.texture_revisions,
                 program_revisions: &self.program_revisions,
             };
-            let counts = if ready {
+            let mut counts = if ready {
                 let plan = &mut self.objects.as_mut().unwrap().list.slot_plan;
                 plan.update(list, |id| facts.known_texture(id), |p| facts.known_binding(p));
                 calls.clear();
@@ -2468,6 +2486,17 @@ impl CanvasItemsExecutor {
                 self.objects.as_mut().unwrap().list.slot_plan.invalidate();
                 plan_calls(list, |id| facts.known_texture(id), |p| facts.known_binding(p), &mut calls)
             };
+            // COPY's texels are already premultiplied; ordinary Disabled draws need their
+            // own uniform state. Split after planning so cover/depth facts and the slot stream
+            // remain unchanged, including a COPY beside an untextured Disabled draw.
+            if !self.surface_copies.is_empty() {
+                let added = super::surface_copies::isolate_calls(list, &calls, |d|
+                    d.program == BUILTIN_PROGRAM && d.blend == Blend::Disabled as u32
+                        && self.surface_copies.contains(&d.texture), &mut self.copy_calls);
+                std::mem::swap(&mut calls, &mut self.copy_calls);
+                counts.merged -= added;
+                stats.copy_splits += added;
+            }
             // Bounds only feed the partial region loop; a Full or damage-off frame skips the walk.
             if partial.is_some() {
                 call_bounds(list, &mut calls, |d| self.planner.draw_bounds(d));
@@ -2562,9 +2591,10 @@ impl CanvasItemsExecutor {
         }
     }
 
-    /// Free every surface's list objects (a producer that starts over: a fresh applier holds no
-    /// surface pass). Nothing when none exists.
+    /// Free every surface's list objects and forget COPY classification when a producer starts
+    /// over. A fresh applier holds neither surface passes nor their premultiplied aliases.
     pub fn free_all_surfaces(&mut self) {
+        self.surface_copies.clear();
         let ids: Vec<u32> = self
             .objects
             .as_ref()
@@ -3607,6 +3637,11 @@ impl CanvasItemsExecutor {
             };
             // `plan_calls` admitted only known blends.
             let blend = Blend::from_u32(draw.blend).unwrap_or(Blend::Mix);
+            // A Disabled surface COPY samples already-premultiplied target pixels. Its
+            // identity colour/tint must pass them through unchanged, in either target format.
+            let surface_copy = draw.program == BUILTIN_PROGRAM && blend == Blend::Disabled
+                && self.surface_copies.contains(&draw.texture);
+            let premultiply = !surface_copy && premultiplies(blend, opaque);
             let msdf = draw.flags & DRAW_MSDF != 0;
             let slot_call = self.active_slots && draw.program == BUILTIN_PROGRAM
                 && draw.flags & (DRAW_GROUP_CLIP | DRAW_GROUP_COMPOSITE | DRAW_INSTANCED) == 0;
@@ -3619,7 +3654,7 @@ impl CanvasItemsExecutor {
             }
             if slot_call {
                 if let SlotPrograms::Ready(programs) = &mut objects.slots {
-                    programs[msdf as usize].bind(gl, cache, (width, height), godot, draw, opaque, sabotage);
+                    programs[msdf as usize].bind(gl, cache, (width, height), godot, draw, premultiply, sabotage);
                 }
             } else if group_mode != 0 {
                 // A group owner through Godot's default clip-children or canvas-group shader.
@@ -3901,7 +3936,6 @@ impl CanvasItemsExecutor {
                 stats.depth_tested += 1;
             }
             set_blend(gl, cache, blend, opaque, stats);
-            let premultiply = premultiplies(blend, opaque);
             // (The MSDF variant holds its own `u_premultiply_out`, set above.)
             if !slot_call && draw.program == BUILTIN_PROGRAM
                 && !msdf
@@ -4011,6 +4045,9 @@ impl CanvasItemsExecutor {
                 }
                 Some(range.count)
             } else { None };
+            // The copied texels are exactly representable in the matching target format.
+            // Dithering must not perturb them. Other draws retain the context's default state.
+            if surface_copy { unsafe { gl.c().disable(glow::DITHER); } }
             let own = (draw.flags & DRAW_SCISSOR != 0).then_some(draw.scissor);
             if let Some((regions, back_regions)) = partial {
                 let regions = if to_back_buffer { back_regions } else { regions };
@@ -4037,6 +4074,7 @@ impl CanvasItemsExecutor {
                 stats.draw_calls += 1;
                 if slot_call { stats.slot_calls += 1; }
             }
+            if surface_copy { unsafe { gl.c().enable(glow::DITHER); } }
             if instance_count.is_some() {
                 unsafe {
                     for k in 0..INSTANCE_ATTRIBUTES {

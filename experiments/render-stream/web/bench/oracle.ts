@@ -1,6 +1,7 @@
 import { resolvePrograms } from "../../../../packages/render-stream-client/src/programs";
 import type { GswRs, GswRsModule } from "./bench-rs";
 import { renderPolicyJson } from "./policy";
+import { readStaticRoots } from "./static-roots";
 
 interface OracleHost extends GswRs {
   rx(len: number): number;
@@ -113,6 +114,15 @@ export async function runOracle(loadedModule?: GswRsModule): Promise<void> {
   const store = p.get("store");
   if (!nonce || !input || !store)
     throw new Error("oracle needs input, store and nonce");
+  const staticRoots = readStaticRoots(p);
+  const staticValues = staticRoots
+    ? new Float32Array(staticRoots.length * 16)
+    : null;
+  if (staticValues) {
+    for (let k = 0; k < staticValues.length; k += 16)
+      staticValues.set([1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0], k);
+  }
+  let staticRegistered = false;
   const policy = renderPolicyJson(p.get("policy"));
   const damage = p.get("damage");
   if (damage !== null && !["on", "off", "static", "stepped"].includes(damage))
@@ -190,6 +200,15 @@ export async function runOracle(loadedModule?: GswRsModule): Promise<void> {
   const draw = async () => {
     await new Promise(requestAnimationFrame);
     gs.damage_oracle_compare(seq >= from && seq <= to);
+    // Keep the prefix live; the first compared apply supplies the bake's shader TIME.
+    if (staticRoots && !staticRegistered && seq >= from && seq <= to) {
+      if (!gs.set_overrides || !gs.static_cache_json)
+        throw new Error(
+          "static-root needs set_overrides and static_cache_json",
+        );
+      check(gs.set_overrides(staticRoots, staticValues!), "static-root");
+      staticRegistered = true;
+    }
     check(gs.apply(), "apply");
     check(gs.draw(), "draw");
     pending = 0;
@@ -308,6 +327,9 @@ export async function runOracle(loadedModule?: GswRsModule): Promise<void> {
       "oracle.json",
       JSON.stringify({
         ...report,
+        ...(staticRoots
+          ? { static_cache: JSON.parse(gs.static_cache_json!()) }
+          : {}),
         ...(missing === "skip"
           ? { missing_skipped: [...missingSkipped].sort() }
           : {}),

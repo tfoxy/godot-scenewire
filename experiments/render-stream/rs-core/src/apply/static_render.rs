@@ -40,6 +40,12 @@ pub(super) struct BakedRoot {
 }
 
 impl Applier {
+    /// Aliases used by synthesized full-target COPY draws. Ordinary viewport aliases keep
+    /// their material's texture semantics; executors opt in only these cached-target copies.
+    pub fn static_copy_textures(&self) -> impl Iterator<Item = u32> + '_ {
+        self.static_render.bakes.values().map(|bake| bake.texture)
+    }
+
     /// Re-bake from current host state at the next apply. Until that apply, the old target
     /// remains usable by redraws; begin_static releases it before frozen filtering runs.
     pub fn invalidate_static(&mut self, root: Id) -> bool {

@@ -123,7 +123,7 @@ export interface OverrideValues {
   /** false hides the subtree. */
   visible?: boolean;
   /** Hold the subtree. `apply` keeps its records and skips its upserts
-   * and removals until it is cleared. */
+   * and removals until it is cleared. `get` also reports true for a cached subtree. */
   frozen?: boolean;
   /** Enlarge this item's child clip in presentation px: [left, top, right, bottom].
    * Values are expected to be >= 0. Applied after transforming its clip box, before
@@ -137,8 +137,8 @@ export interface OverrideValues {
  * already has changes nothing.
  *
  * Single ownership per id: the table holds ONE entry per item (transform, modulate, visible,
- * frozen and clipOutset together), and `set`, `translate`, `scaleAbout`, `setGlobal`, `freeze`
- * and `clear` all replace or remove values another module may have written on the same id (`set` and `clear`
+ * hold mode and clipOutset together), and `set`, `translate`, `scaleAbout`, `setGlobal`, `freeze`,
+ * `cache` and `clear` all replace or remove values another module may have written on the same id (`set` and `clear`
  * replace all values). Modules sharing a client must write disjoint ids (or one module composes the
  * others' wishes). When two modules' `beforeDraw` change the same id, the host logs one
  * `console.warn` per module pair. */
@@ -148,6 +148,13 @@ export interface OverrideTable {
   set(id: number, o: OverrideValues): void;
   /** FRZ-HOOK: set or clear the item's `frozen` flag, leaving the other values as they are. */
   freeze(id: number, on: boolean): void;
+  /** Bake an eligible prefix subtree into a retained target. Selects the hold mode (2 cached,
+   * 1 frozen, 0 live); false clears the hold. Leaves the entry's other values unchanged.
+   * Older wasm treats a cached override as frozen. Ineligible roots run live; see stats().staticCache. */
+  cache(id: number, on: boolean): void;
+  /** Re-bake a cached root on the next apply. Redraws keep its previous bake until then.
+   * False when unsupported or the root has no cached override. Does not change the table. */
+  invalidateStatic(id: number): boolean;
   /** Replaces only the transform (the item's own entry; ancestors' entries still compose). */
   translate(id: number, dx: number, dy: number): void;
   scaleAbout(id: number, sx: number, sy: number, px: number, py: number): void;
@@ -334,8 +341,9 @@ export interface ExtensionCore {
   setLogRemoved(on: boolean): void;
   takeRemoved(): Uint32Array;
   /** The whole table: ids and 16 floats each (6 affine, 4 modulate, 1 visible,
-   * 1 frozen, 4 clip outsets in left/top/right/bottom order). */
+   * 1 hold (0 live, 1 frozen, 2 cached), 4 clip outsets in left/top/right/bottom order). */
   setOverrides(ids: Uint32Array, vals: Float32Array): void;
+  invalidateStatic?(id: number): boolean;
   /** Compose a changed table now (0 clean, 1 deferred to the pending apply, 2 moved, 3 walked). */
   refreshOverrides(): number;
   /** `[parent, visible, has_xform, xform x6, has_rect, rect x4]`, or empty. The answer may be
@@ -428,7 +436,7 @@ interface Entry {
   xform: Affine2D;
   modulate: RGBA;
   visible: boolean;
-  frozen: boolean;
+  hold: 0 | 1 | 2;
   clipOutset: readonly [number, number, number, number];
 }
 
@@ -455,6 +463,7 @@ class Table implements OverrideTable {
   constructor(
     private readonly query: ItemQuery,
     private readonly displayed?: (id: number) => Affine2D | null,
+    private readonly invalidate?: (id: number) => boolean,
   ) {}
 
   get size(): number {
@@ -470,7 +479,7 @@ class Table implements OverrideTable {
     if (
       old &&
       old.visible === e.visible &&
-      old.frozen === e.frozen &&
+      old.hold === e.hold &&
       same(old.xform, e.xform) &&
       same(old.modulate, e.modulate) &&
       same(old.clipOutset, e.clipOutset)
@@ -507,18 +516,30 @@ class Table implements OverrideTable {
       xform: o.transform ? ([...o.transform] as Affine2D) : IDENTITY,
       modulate: o.modulate ? ([...o.modulate] as RGBA) : WHITE,
       visible: o.visible ?? true,
-      frozen: o.frozen ?? false,
+      hold: o.frozen ? 1 : 0,
       clipOutset: o.clipOutset ? [...o.clipOutset] : [0, 0, 0, 0],
     });
   }
 
   freeze(id: number, on: boolean): void {
+    this.setHold(id, on ? 1 : 0);
+  }
+
+  cache(id: number, on: boolean): void {
+    this.setHold(id, on ? 2 : 0);
+  }
+
+  invalidateStatic(id: number): boolean {
+    return this.invalidate?.(id) ?? false;
+  }
+
+  private setHold(id: number, hold: Entry["hold"]): void {
     const old = this.entries.get(id);
     this.put(id, {
       xform: old?.xform ?? IDENTITY,
       modulate: old?.modulate ?? WHITE,
       visible: old?.visible ?? true,
-      frozen: on,
+      hold,
       clipOutset: old?.clipOutset ?? [0, 0, 0, 0],
     });
   }
@@ -529,7 +550,7 @@ class Table implements OverrideTable {
       xform,
       modulate: old?.modulate ?? WHITE,
       visible: old?.visible ?? true,
-      frozen: old?.frozen ?? false,
+      hold: old?.hold ?? 0,
       clipOutset: old?.clipOutset ?? [0, 0, 0, 0],
     });
   }
@@ -562,7 +583,7 @@ class Table implements OverrideTable {
           transform: e.xform,
           modulate: e.modulate,
           visible: e.visible,
-          frozen: e.frozen,
+          frozen: e.hold !== 0,
           clipOutset: e.clipOutset,
         }
       : null;
@@ -610,7 +631,7 @@ class Table implements OverrideTable {
       vals.set(e.xform, k * 16);
       vals.set(e.modulate, k * 16 + 6);
       vals[k * 16 + 10] = e.visible ? 1 : 0;
-      vals[k * 16 + 11] = e.frozen ? 1 : 0;
+      vals[k * 16 + 11] = e.hold;
       vals.set(e.clipOutset, k * 16 + 12);
       k++;
     }
@@ -734,10 +755,13 @@ export class ExtensionHost {
       },
     };
     this.query = query;
-    this.table = new Table(this.query, (id) =>
-      this.core?.queryDisplayedTransform
-        ? this.core.queryDisplayedTransform(id)
-        : this.query.transform(id),
+    this.table = new Table(
+      this.query,
+      (id) =>
+        this.core?.queryDisplayedTransform
+          ? this.core.queryDisplayedTransform(id)
+          : this.query.transform(id),
+      (id) => this.core?.invalidateStatic?.(id) ?? false,
     );
     if (this.drawers.length > 1) this.table.owners = new Map();
   }
@@ -764,6 +788,7 @@ export class ExtensionHost {
   /** A fresh core instance (a client's one, after load). */
   bind(core: ExtensionCore): void {
     this.core = core;
+    if (this.table.size > 0) this.table.dirty = true;
     this.epochBase = this.epochLast + 1;
     this.epochLast = this.epochBase;
     if (this.listensRemoved) core.setLogRemoved(true);

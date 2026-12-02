@@ -165,6 +165,9 @@ export interface GswRs {
   /** Whole override table, 16 floats per id; last four are clip outsets (L/T/R/B). */
   set_overrides(ids: Uint32Array, vals: Float32Array): number;
   refresh_overrides(): number;
+  /** Cached-subtree support; older wasm treats hold value 2 as frozen. */
+  invalidate_static?(id: number): boolean;
+  static_cache_json?(): string;
   tweens_active?(): boolean;
   tween_tick?(localUs: number, picture: boolean): number;
   tween_diagnostics_json?(): string;

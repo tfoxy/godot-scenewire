@@ -52,6 +52,8 @@ pub use gl::{gpu_families, CanvasItemsExecutor, ContextState, ExecError, FenceSt
 #[cfg(all(target_arch = "wasm32", feature = "canvas-items-test"))]
 pub mod test_harness;
 
+pub mod surface_copies;
+
 /// Runtime draw batching flags; other bits are reserved and have no effect. Texture slots are on
 /// by default: they are exact (each slot texture is sampled at level 0 through the same sampler
 /// objects and shader arithmetic as the single-texture program), and they cut draw calls.
@@ -318,6 +320,8 @@ pub struct ExecStats {
     pub slot_fallbacks: u32,
     /// Every useProgram issued during execution, including auxiliary passes.
     pub use_programs: u32,
+    /// Planned merges undone to isolate premultiplied target COPY draws.
+    pub copy_splits: u32,
 }
 
 impl ExecStats {
@@ -348,7 +352,7 @@ impl ExecStats {
                 "\"textureBinds\":{},\"samplerBinds\":{},\"glCalls\":{},\"restored\":{},",
                 "\"fenceIssued\":{},\"programBinds\":{},\"bindingUploads\":{},",
                 "\"screenCopies\":{},\"screenMipmaps\":{},\"depthTiles\":{},\"depthTested\":{},\"plannedCalls\":{},\"damageMode\":{},\"damageReason\":{},",
-                "\"damageRegions\":{},\"damagePermille\":{},\"damageChanged\":{},\"damageUs\":{},\"damageCalls\":{},\"damageOpsSkipped\":{},\"slotCalls\":{},\"slotBytes\":{},\"slotFallbacks\":{},\"usePrograms\":{}}}"
+                "\"damageRegions\":{},\"damagePermille\":{},\"damageChanged\":{},\"damageUs\":{},\"damageCalls\":{},\"damageOpsSkipped\":{},\"slotCalls\":{},\"slotBytes\":{},\"slotFallbacks\":{},\"usePrograms\":{},\"copySplits\":{}}}"
             ),
             self.draws,
             self.draw_calls,
@@ -389,6 +393,7 @@ impl ExecStats {
             self.slot_bytes,
             self.slot_fallbacks,
             self.use_programs,
+            self.copy_splits,
 
         )
     }
@@ -1343,16 +1348,18 @@ mod tests {
             slot_bytes: 16,
             slot_fallbacks: 17,
             use_programs: 18,
+            copy_splits: 19,
             ..ExecStats::default()
         };
         // The word block is read by position: a new field goes last and bumps WORDS.
-        assert_eq!(ExecStats::WORDS, 39);
+        assert_eq!(ExecStats::WORDS, 40);
         assert_eq!(stats.as_words()[23], 7);
         assert_eq!(stats.as_words()[0], 3);
         assert_eq!(stats.as_words()[19], 1);
         assert_eq!(stats.as_words()[21], 5);
-        assert_eq!(&stats.as_words()[25..], &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18]);
+        assert_eq!(&stats.as_words()[25..], &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19]);
         assert!(stats.to_json().starts_with("{\"draws\":3,"));
+        assert!(stats.to_json().ends_with("\"copySplits\":19}"));
     }
 
     #[test]

@@ -33,6 +33,9 @@ function harness(
     readonly free = vi.fn();
     readonly live_reset = vi.fn();
     readonly set_log_removed = vi.fn();
+    readonly set_overrides = vi.fn((_ids: Uint32Array, _vals: Float32Array) =>
+      this.live_session.mock.calls.length > 0 ? 0 : -1,
+    );
     readonly set_async_programs = vi.fn();
     readonly set_damage_redraw = vi.fn();
     readonly set_release_uploaded = vi.fn();
@@ -146,6 +149,91 @@ function harness(
 }
 
 const bytes = new Uint8Array([1, 2, 3]).buffer;
+
+describe("WasmStreamCore cached static subtrees", () => {
+  it("re-sends a snapshot of the override table after a protocol swap", () => {
+    const { core, instances } = harness();
+    core.receive(bytes, false);
+    const ids = new Uint32Array([2, 3]);
+    const vals = new Float32Array(32);
+    vals[11] = 2;
+    vals[27] = 1;
+    core.setOverrides(ids, vals);
+    ids.fill(0);
+    vals.fill(0);
+    core.beginConnection(14);
+    expect(instances[1].set_overrides).not.toHaveBeenCalled();
+    core.receive(bytes, false);
+    const [sentIds, sentVals] = instances[1].set_overrides.mock.calls[0];
+    expect([...sentIds]).toEqual([2, 3]);
+    expect(sentVals[11]).toBe(2);
+    expect(sentVals[27]).toBe(1);
+    core.beginConnection(14); // A URL-only reconnect keeps its instance and table.
+    expect(instances[1].set_overrides).toHaveBeenCalledTimes(1);
+    core.setOverrides(new Uint32Array(0), new Float32Array(0));
+    core.beginConnection(15);
+    core.receive(bytes, false);
+    expect(instances[2].set_overrides).not.toHaveBeenCalled();
+  });
+
+  it("does no override copy on an empty swap and forgets the table on reset", () => {
+    const { core, instances } = harness();
+    core.beginConnection(14);
+    core.receive(bytes, false);
+    expect(instances[1].set_overrides).not.toHaveBeenCalled();
+    core.setOverrides(new Uint32Array([2]), new Float32Array(16));
+    core.reset(true);
+    core.beginConnection(15);
+    core.receive(bytes, false);
+    expect(instances[2].set_overrides).not.toHaveBeenCalled();
+  });
+
+  it("adapts optional invalidation and diagnostics only when requested", () => {
+    const { core, instances } = harness();
+    expect(core.invalidateStatic(2)).toBe(false);
+    expect(core.staticCacheStats()).toBeUndefined();
+    const report = {
+      roots: [
+        {
+          root: 2,
+          state: "baked",
+          reason: null,
+          bakes: 1,
+          last_invalidation: null,
+        },
+      ],
+      totals: {
+        registrations: 1,
+        releases: 0,
+        bakes: 1,
+        invalidations: 0,
+        live_fallbacks: 0,
+        target_texels: "230400",
+      },
+    };
+    const invalidate = vi.fn(() => true);
+    const stats = vi.fn(() => JSON.stringify(report));
+    Object.assign(instances[0], {
+      invalidate_static: invalidate,
+      static_cache_json: stats,
+    });
+    expect(stats).not.toHaveBeenCalled();
+    expect(core.invalidateStatic(2)).toBe(true);
+    expect(invalidate).toHaveBeenCalledWith(2);
+    expect(core.staticCacheStats()).toEqual(report);
+    const h = loopHarness();
+    Object.assign(h.core, { staticCacheStats: () => core.staticCacheStats() });
+    expect(h.loop.stats().staticCache).toEqual(report);
+    expect(stats).toHaveBeenCalledTimes(2);
+    core.beginConnection(14); // Old wasm after a replacement has neither optional export.
+    expect(core.invalidateStatic(2)).toBe(false);
+    expect(core.staticCacheStats()).toBeUndefined();
+    expect(h.loop.stats().staticCache).toBeUndefined();
+    core.dispose();
+    expect(core.invalidateStatic(2)).toBe(false);
+    expect(core.staticCacheStats()).toBeUndefined();
+  });
+});
 
 describe("WasmStreamCore executor preparation", () => {
   it("samples store residency on demand, including decoded and block texture bytes", () => {

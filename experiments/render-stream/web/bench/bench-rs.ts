@@ -7,6 +7,7 @@
 // ?mode=bench&arm=gsw-rs|gsw-rs-inline|gsw-rs-base&input=<url>&store=<dir url>&name=<input>
 //   &nonce=<leg nonce>&warmup=1&repeats=1[&from=<seq>&to=<seq>][&shot-frames=10,60,...][&sabotage=drop-draws,...][&prof=1][&ablate=drop:shader:<hash>][&gpu-timer=1]
 // Opt-in: &windows=600-780,781-960 and &arms=<JSON [{name,policy?,ablate?}]>.
+// &static-root=<id>[,<id>] caches through set_overrides at the first window transaction.
 // &ff=1 skips executor work in unmeasured spans, restoring and draining before window entry.
 // &gpu-format-mask=bptc,s3tc,etc2,astc masks delivery formats for payload-mix comparisons.
 // With &ff=1, verified payloads and record digests are reused across repeats in the prefix.
@@ -58,8 +59,10 @@ import {
 
 import { FrameGpuTimer } from "./gpu-timer";
 import { readReplayArms, readReplayWindows, renderPolicyJson } from "./policy";
+import { readStaticRoots } from "./static-roots";
 
 export { readReplayArms, readReplayWindows, renderPolicyJson } from "./policy";
+export { readStaticRoots } from "./static-roots";
 
 interface BenchState {
   state: "running" | "done" | "error";
@@ -92,6 +95,8 @@ export interface GswRs extends ProgramHost {
   defer_payload?(hash: string): number;
   payload_verify_json?(): string;
   set_policy?(json: string): void;
+  set_overrides?(ids: Uint32Array, values: Float32Array): number;
+  static_cache_json?(): string;
   apply(): number;
   draw(): number;
   ablation_json(): string;
@@ -343,6 +348,14 @@ export async function runBench(
   const multi = replayWindows !== null || replayArms !== null;
   const traceReady = benchParams.get("trace-ready") === "1";
   const marked = multi || traceReady;
+  const staticRoots = readStaticRoots(benchParams);
+  const staticValues = staticRoots
+    ? new Float32Array(staticRoots.length * 16)
+    : null;
+  if (staticValues) {
+    for (let k = 0; k < staticValues.length; k += 16)
+      staticValues.set([1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 2, 0, 0, 0, 0], k);
+  }
   const fastForward = benchParams.get("ff") === "1";
   const warmFrames = Number(benchParams.get("warm") ?? "0");
   if (
@@ -507,6 +520,7 @@ export async function runBench(
         activeAblate = selector;
       }
     }
+    let staticRegistered = false;
     let executionOff = false;
     let prefixRestored = false;
     if (fastForward) gs.set_no_execute!(false);
@@ -632,6 +646,9 @@ export async function runBench(
           ? JSON.parse(gs.payload_verify_json())
           : null,
         ...(memoOn ? { prefix_memo: JSON.parse(gs.prefix_memo_json!()) } : {}),
+        ...(staticRoots
+          ? { static_cache: JSON.parse(gs.static_cache_json!()) }
+          : {}),
         raf: {
           tp_ms: median(rafTimes),
           p95_ms: percentile(rafTimes, 0.95),
@@ -839,6 +856,19 @@ export async function runBench(
           break;
         }
         programUs = nowUs() - q0;
+        // Register AFTER the unmeasured prefix and BEFORE this frame's apply. The bake
+        // then clones this transaction's shader TIME, including on the first shot.
+        if (staticRoots && !staticRegistered && inReplayWindow) {
+          if (!gs.set_overrides || !gs.static_cache_json)
+            throw new Error(
+              "static-root needs set_overrides and static_cache_json",
+            );
+          if (gs.set_overrides(staticRoots, staticValues!) < 0) {
+            error = `record ${i}: static-root: ${gs.error()}`;
+            break;
+          }
+          staticRegistered = true;
+        }
         const b = nowUs();
         applyStart = b;
         if (gs.apply() < 0) {

@@ -561,6 +561,110 @@ describe("render-stream client extensions (TAG2)", () => {
     });
   });
 
+  it("cache and freeze select one hold mode, preserving the other override values", () => {
+    const core = new ExtCore();
+    const ext = new ExtensionHost([{ id: "cache" }]);
+    ext.bind(core);
+    const o = ext.overrides;
+    o.set(2, {
+      transform: [1, 0, 0, 1, 12, 34],
+      modulate: [0.5, 1, 0.25, 1],
+      visible: false,
+      clipOutset: [3, 5, 7, 11],
+    });
+    const before = o.get(2);
+    for (const [mode, on, packed] of [
+      ["cache", true, 2],
+      ["freeze", true, 1],
+      ["cache", true, 2],
+      ["cache", false, 0],
+      ["cache", true, 2],
+      ["freeze", false, 0],
+    ] as const) {
+      o[mode](2, on);
+      ext.beforeDraw(1, 0);
+      expect(core.tables.at(-1)?.vals).toEqual([
+        1,
+        0,
+        0,
+        1,
+        12,
+        34,
+        0.5,
+        1,
+        0.25,
+        1,
+        0,
+        packed,
+        3,
+        5,
+        7,
+        11,
+      ]);
+      expect(o.get(2)).toEqual({ ...before, frozen: packed !== 0 });
+    }
+    o.cache(2, false);
+    const copies = ext.copies;
+    ext.beforeDraw(1, 0);
+    expect(ext.copies).toBe(copies); // Identical values stay clean.
+    o.cache(2, true);
+    o.translate(2, 56, 78);
+    ext.beforeDraw(1, 0);
+    expect(core.tables.at(-1)?.vals[11]).toBe(2);
+    o.set(2, {});
+    ext.beforeDraw(1, 0);
+    expect(core.tables.at(-1)?.vals[11]).toBe(0);
+    o.cache(2, true);
+    o.clear(2);
+    ext.beforeDraw(1, 0);
+    expect(core.tables.at(-1)).toEqual({ ids: [], vals: [] });
+    o.cache(2, true);
+    o.freeze(3, true);
+    o.clearAll();
+    ext.beforeDraw(1, 0);
+    expect(core.tables.at(-1)).toEqual({ ids: [], vals: [] });
+  });
+
+  it("bind re-sends retained cached and frozen entries once, and an empty bind stays clean", () => {
+    const ext = new ExtensionHost([{ id: "cache" }]);
+    const first = new ExtCore();
+    ext.bind(first);
+    ext.beforeDraw(1, 0);
+    expect(first.tables).toEqual([]);
+    ext.overrides.cache(2, true);
+    ext.overrides.freeze(3, true);
+    ext.beforeDraw(1, 0);
+    const next = new ExtCore();
+    ext.bind(next);
+    ext.beforeDraw(2, 0);
+    ext.beforeDraw(2, 0);
+    expect(next.tables).toEqual(first.tables);
+    expect(next.refreshes).toBe(1);
+    ext.overrides.clearAll();
+    ext.bind(next); // A pending clear must still reach an already populated core.
+    ext.beforeDraw(2, 0);
+    expect(next.tables.at(-1)).toEqual({ ids: [], vals: [] });
+  });
+
+  it("invalidateStatic delegates on demand and is harmless with an older or unbound core", () => {
+    const ext = new ExtensionHost([{ id: "cache" }]);
+    expect(ext.overrides.invalidateStatic(2)).toBe(false);
+    const core = new ExtCore();
+    ext.bind(core);
+    expect(ext.overrides.invalidateStatic(2)).toBe(false);
+    const invalidated: number[] = [];
+    Object.assign(core, {
+      invalidateStatic: (id: number) => {
+        invalidated.push(id);
+        return true;
+      },
+    });
+    expect(ext.overrides.invalidateStatic(2)).toBe(true);
+    expect(invalidated).toEqual([2]);
+    ext.beforeDraw(1, 0);
+    expect(core.tables).toEqual([]);
+  });
+
   it("two modules changing the same id warn once per pair; disjoint ids and one module never", () => {
     const warn = console.warn;
     const warnings: string[] = [];

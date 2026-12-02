@@ -45,7 +45,7 @@ use super::{Applier, ApplyShortcut, IdMap, Viewport};
 use crate::state::{
     Filter, Id, Repeat, ResolvedState, TxDelta, ViewportClear, ViewportSurface, ViewportUpdate,
 };
-use gsw_canvas_draw_list::{DrawList, Format, DRAW_UNTEXTURED};
+use gsw_canvas_draw_list::{DrawList, Format, Target, DRAW_UNTEXTURED};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::hash::BuildHasherDefault;
 
@@ -146,6 +146,12 @@ pub struct SurfaceSet {
 }
 
 impl SurfaceSet {
+    /// Cached targets clone the root's clear/blend contract. A receiver may temporarily
+    /// override those fields for execution, restoring them before the next apply.
+    pub fn static_targets_mut(&mut self) -> impl Iterator<Item = &mut Target> + '_ {
+        self.static_passes.values_mut().map(|list| &mut list.target)
+    }
+
     /// This frame's passes, in execution order, with whether each clears first.
     pub fn passes(&self) -> impl Iterator<Item = (&DrawList, bool)> + '_ {
         self.order.iter().filter_map(|(key, clear)| {

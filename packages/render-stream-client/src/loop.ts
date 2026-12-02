@@ -121,6 +121,8 @@ export type RenderStreamStatus =
   | { kind: "ended" };
 
 export interface RenderStreamStats {
+  /** Cached static roots and lifecycle totals; absent on older wasm. Read on demand. */
+  staticCache?: import("./core").StaticCacheStats;
   /** Selected preset, or null when using the credit knobs directly. The pacing fields through
    * `draws` are set by `stats()` before disposal; optional so consumer stats literals remain
    * compatible, as with `frameCap`. */
@@ -808,6 +810,7 @@ export class StreamLoop {
       heapBytes: this.o.core.heapBytes(),
       residency: this.o.core.residency?.(),
       staging: this.o.core.stagingStats?.(),
+      staticCache: this.o.core.staticCacheStats?.(),
       programs: this.o.core.programCounts?.(),
       carrier:
         this.conn?.opened && this.conn.closeInfo === null
