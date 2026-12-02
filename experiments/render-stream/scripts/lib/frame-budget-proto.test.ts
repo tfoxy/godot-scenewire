@@ -44,6 +44,9 @@ it.each([
   "pb.gz",
 ])("converts .%s on the host and cleans temporary files", async (suffix) => {
   const dir = await scratch();
+  const scratchDir = join(dir, "scratch");
+  await mkdir(scratchDir);
+  vi.stubEnv("RS_SCRATCH_TMPDIR", scratchDir);
   const converter = await fakeConverter(dir);
   const path = join(dir, `trace.${suffix}`);
   const proto = Buffer.from([0x0a, 0x00]);
@@ -51,6 +54,7 @@ it.each([
   await writeFile(path, bytes);
   expect(await readTrace(path, converter)).toEqual({ traceEvents: [] });
   const args = JSON.parse(await readFile(join(dir, "args.json"), "utf8"));
+  expect(args.output.startsWith(`${scratchDir}/gsw-traceconv-`)).toBe(true);
   expect(args.format).toBe("json");
   expect(args.bytes).toEqual([...proto]);
   expect(await readFile(path)).toEqual(bytes);

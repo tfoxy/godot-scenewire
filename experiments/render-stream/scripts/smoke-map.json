@@ -212,6 +212,14 @@
       "reach": ["pure", "pnpm-test"]
     },
     {
+      "why": "Scratch directory selection and its regression tests reach pure checks and package tests",
+      "paths": [
+        "experiments/render-stream/scripts/lib/scratch-dir*.ts",
+        "experiments/render-stream/scripts/lib/self-test-temp.test.ts"
+      ],
+      "reach": ["pure", "pnpm-test"]
+    },
+    {
       "why": "Optional host FMOD module: Windows and macOS capture bundles build and smoke-load it without an SDK or runtime. The standalone CMake/ctest suite and check-fmod-licence.sh remain separate acceptance",
       "paths": [
         "experiments/render-stream/fmod/**",

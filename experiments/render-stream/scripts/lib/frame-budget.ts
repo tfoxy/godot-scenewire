@@ -2,7 +2,6 @@
 import { execFile } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,7 @@ import {
   type TraceConverter,
   verifyTraceConverter,
 } from "./frame-budget-trace";
+import { scratchTmpdir } from "./scratch-dir";
 
 /** Chrome trace timestamps and durations are microseconds. */
 export interface TraceEvent {
@@ -291,7 +291,10 @@ export async function readTrace(
     const gzip = magic[0] === 0x1f && magic[1] === 0x8b;
     if (/\.pb(?:\.gz)?$/.test(path)) {
       const executable = await verifyTraceConverter(converter);
-      const temp = await mkdtemp(join(tmpdir(), "gsw-traceconv-"));
+      const minFreeBytes = 4 * (await file.stat()).size + 1024 ** 3;
+      const temp = await mkdtemp(
+        join(scratchTmpdir(minFreeBytes), "gsw-traceconv-"),
+      );
       try {
         const input = gzip ? join(temp, "trace.pb") : resolve(path);
         const output = join(temp, "trace.json");
