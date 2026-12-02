@@ -20,6 +20,8 @@ pub enum TexRef {
     White,
     /// A wire texture-table id, resolved to a resident GPU texture at assembly.
     Wire(Id),
+    /// A region preview selected while lowering, with UVs remapped to that region.
+    Preview { wire: Id, gpu: Id },
 }
 
 /// How a lowered command was identified as text.
@@ -99,7 +101,7 @@ pub fn classify_census_text<'a>(
         for d in &mut item.draws {
             d.text = if d.msdf.is_some() {
                 TextKind::Msdf
-            } else if matches!(d.tex, TexRef::Wire(id) if atlases.contains(&id)) {
+            } else if matches!(d.tex, TexRef::Wire(id) | TexRef::Preview { wire: id, .. } if atlases.contains(&id)) {
                 TextKind::Glyph
             } else {
                 TextKind::None
@@ -331,6 +333,10 @@ pub trait Tables {
             TexDraw::Sized(w, h, m) => Some((w, h, m)),
             _ => None,
         }
+    }
+    /// A pending texture's exact region preview, its logical size and region key.
+    fn region_preview(&self, _id: Id, _source: [f32; 4]) -> Option<(Id, [u32; 2], crate::meta::PreviewRegion)> {
+        None
     }
     /// The surfaces of a drawable mesh (`ok`, every payload present), with its `mesh_get_aabb`
     /// rect; `None` when it cannot be drawn.
@@ -689,6 +695,28 @@ impl<'a> Builder<'a> {
             .extend_from_slice(&[first, first + 1, first + 2, first, first + 2, first + 3]);
     }
 
+    fn region_scale(&mut self, tex: Option<Id>, source: [f32; 4])
+        -> Option<(TexRef, [f32; 2], Option<crate::meta::PreviewRegion>)>
+    {
+        // Record the wire dependency even when only a region (and no page) can draw.
+        let page = self.uv_scale(tex);
+        if let Some(wire) = tex {
+            if let Some((gpu, size, key)) = self.tables.region_preview(wire, source) {
+                return Some((TexRef::Preview { wire, gpu },
+                    [1. / size[0] as f32, 1. / size[1] as f32], Some(key)));
+            }
+        }
+        page.map(|(t, px)| (t, px, None))
+    }
+
+    fn remap_region(&mut self, first: usize, px: [f32; 2], key: Option<crate::meta::PreviewRegion>) {
+        let Some(key) = key else { return; };
+        for v in &mut self.out.verts[first..] {
+            v.uv = [(v.uv[0] / px[0] - key[0] as f32) / key[2] as f32,
+                    (v.uv[1] / px[1] - key[1] as f32) / key[3] as f32];
+        }
+    }
+
     fn uv_scale(&mut self, tex: Option<Id>) -> Option<(TexRef, [f32; 2])> {
         match tex {
             None => Some((TexRef::White, [1.0, 1.0])),
@@ -750,7 +778,8 @@ struct Region {
 /// (TYPE_RECT with `CANVAS_RECT_REGION`): flips from negative sizes of either rect (XOR), the
 /// source scaled by `texpixel_size`, transpose swapping the destination size.
 fn region(b: &mut Builder<'_>, r: Region) {
-    let Some((texref, px)) = b.uv_scale(r.tex) else {
+    let source = [r.src[0], r.src[1], r.src[0] + r.src[2].abs(), r.src[1] + r.src[3].abs()];
+    let Some((texref, px, key)) = b.region_scale(r.tex, source) else {
         // Item::get_rect still counts the command's rect (the clip rect does not depend on the
         // texture): sizes made positive, transposed.
         let mut dst = [r.rect[0], r.rect[1], r.rect[2].abs(), r.rect[3].abs()];
@@ -761,6 +790,7 @@ fn region(b: &mut Builder<'_>, r: Region) {
         b.out.note(Shortcut::TextureUnavailableSkipped);
         return;
     };
+    let first_vertex = b.out.verts.len();
     let mut dst = r.rect;
     let mut s = r.src;
     let mut flip_h = false;
@@ -816,6 +846,7 @@ fn region(b: &mut Builder<'_>, r: Region) {
             b.quad(dst, src, r.transpose, r.modulate);
         }
     }
+    b.remap_region(first_vertex, px, key);
     b.end(d);
 }
 
@@ -1219,7 +1250,8 @@ pub fn lower_reusing(
                 draw_center,
                 modulate,
             } => {
-                let Some((texref, px)) = b.uv_scale(*tex) else {
+                let endpoints = [source[0], source[1], source[0] + source[2], source[1] + source[3]];
+                let Some((texref, px, key)) = b.region_scale(*tex, endpoints) else {
                     b.add_rect_bounds(*rect);
                     b.out.note(Shortcut::TextureUnavailableSkipped);
                     continue;
@@ -1261,6 +1293,7 @@ pub fn lower_reusing(
                         axes(Axis::Stretch, Axis::Stretch, 1).unwrap_or_default()
                     }
                 };
+                let first_vertex = b.out.verts.len();
                 let d = b.begin(texref, false);
                 for &(y0, y1, v0, v1, ym) in &ys {
                     for &(x0, x1, u0, u1, xm) in &xs {
@@ -1289,6 +1322,7 @@ pub fn lower_reusing(
                         ]);
                     }
                 }
+                b.remap_region(first_vertex, px, key);
                 b.end(d);
             }
             Command::Line {

@@ -25,11 +25,8 @@ import {
 } from "../../../../packages/render-stream-client/src/programs";
 import {
   ACCEPT_END,
-  ACCEPT_ITEM_META,
   ACCEPT_NEEDS_PAYLOADS,
   ACCEPT_RESOURCE,
-  ACCEPT_RESOURCE_HINT,
-  ACCEPT_RESOURCE_UNHINT,
   ACCEPT_TRANSACTION,
   failWith,
   finish,
@@ -63,6 +60,7 @@ import {
 } from "./evidence";
 import { runLive, takeToken } from "./live";
 import { type FrameSample, type PayloadVerify, Perf } from "./perf";
+import { fileRecordSkipped } from "./records";
 import { readRecording, SourceError, StoreFetcher } from "./source";
 import { KtxStager } from "./transcode";
 
@@ -249,6 +247,12 @@ async function run(): Promise<void> {
           // preference lists uastc; D6's policy (null: the module's default).
           transcoder: true,
           variant_policy: cfg.variantPolicy ?? "",
+          ...(cfg.loadingPlaceholder === undefined
+            ? {}
+            : { loading_placeholder: cfg.loadingPlaceholder }),
+          ...(cfg.loadingPreview === undefined
+            ? {}
+            : { live_protocol: 21, loading_previews: cfg.loadingPreview }),
         }),
       );
     } catch (e) {
@@ -353,11 +357,7 @@ async function run(): Promise<void> {
         inlinePending++;
         continue;
       }
-      // TAG1: an item_meta record: the core holds it for its transaction; nothing to apply.
-      if (code === ACCEPT_ITEM_META) continue;
-      // A /15 recording's hint records: advisory, nothing to apply.
-      if (code === ACCEPT_RESOURCE_HINT || code === ACCEPT_RESOURCE_UNHINT)
-        continue;
+      if (fileRecordSkipped(code)) continue;
       if (code === ACCEPT_END) {
         ended = true;
         break;

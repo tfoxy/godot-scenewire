@@ -82,7 +82,11 @@ import {
   type RenderStreamFrameCap,
   type RenderStreamFrameCapBounds,
 } from "./frame-cap";
-import { clientHello, clientProtocol } from "./hello";
+import {
+  clientHello,
+  clientProtocol,
+  type LoadingPreviewRequest,
+} from "./hello";
 import { type HintLead, HintTable } from "./hints";
 import {
   PacingStarvationTracker,
@@ -381,6 +385,7 @@ export interface LoopOptions {
   /** Keep resource hints in a table (`hints`) and prefetch while idle. Default false. */
   resourceHints?: boolean;
   clientTweens?: boolean;
+  loadingPreviews?: LoadingPreviewRequest;
   /** Hint GETs at once, default 2; clamped below the fetch cap to reserve a demand slot. */
   prefetchMaxInFlight?: number;
   /** Completed plus in-flight hint payload bytes per connection, default 64 MiB. */
@@ -547,6 +552,7 @@ export class StreamLoop {
   };
   /** A revisit drew deferred payloads in: the callback draws once with no transaction. */
   private revisitDraw = false;
+  private previewChanged = false;
   /** Applier runs so far (J1: a callback with none may settle particle bursts). */
   private applierRuns = 0;
   /** Missed payloads, first reference to first draw. */
@@ -966,18 +972,21 @@ export class StreamLoop {
     conn.credit = credit;
     this.creditStage = credit.creditStage;
     this.send(
-      clientHello({
-        protocol: this.protocol(),
-        creditWindow: credit.creditWindow,
-        creditStage: this.creditStage,
-        token: this.endpoint.token,
-        backing: c.backing,
-        css: c.css,
-        dprMilli: c.dprMilli,
-        gpuFormats: c.gpuFormats,
-        itemMeta: this.ext?.request ?? null,
-        clientTweens: this.o.clientTweens,
-      }),
+      clientHello(
+        {
+          protocol: this.protocol(),
+          creditWindow: credit.creditWindow,
+          creditStage: this.creditStage,
+          token: this.endpoint.token,
+          backing: c.backing,
+          css: c.css,
+          dprMilli: c.dprMilli,
+          gpuFormats: c.gpuFormats,
+          itemMeta: this.ext?.request ?? null,
+          clientTweens: this.o.clientTweens,
+        },
+        this.o.loadingPreviews,
+      ),
     );
     this.executorPreparing = true;
     this.executorNeedsBegin = true;
@@ -1099,6 +1108,9 @@ export class StreamLoop {
       case "item_meta":
         // Identities for the extensions, at receipt (no ext: skipped).
         if (this.ext) this.ext.itemMeta();
+        return;
+      case "loading_preview":
+        if (this.o.loadingPreviews !== undefined) this.previewChanged = true;
         return;
       case "tween":
       case "held":
@@ -1441,7 +1453,10 @@ export class StreamLoop {
       )
         this.pollDeferred();
       if (this.prefetch !== null) this.prefetchIdle();
-      if (linked) this.programsSettled();
+      if (linked || this.previewChanged) {
+        this.previewChanged = false;
+        this.programsSettled();
+      }
       // J1: with no applier run in this callback and none waiting, particle bursts still in
       // progress continue (a host that went idle right after the join still converges), and one
       // that ends is applied over the same state and drawn.
@@ -1608,6 +1623,7 @@ export class StreamLoop {
     this.cold.reset();
     this.hints?.clear();
     this.clearPrefetch();
+    this.previewChanged = false;
     this.revisitDraw = false;
     this.undrawn.length = 0;
     this.applyDue = null;
@@ -2001,7 +2017,7 @@ export class StreamLoop {
     p.spent = 0;
   }
 
-  /** J1: a program link settled this callback. A run due takes it in (the core's revisit
+  /** A program link or preview arrived since the last draw. A run due takes it in (the core's revisit
    * declines while a transaction is prepared, and finds nothing left after an apply took it);
    * otherwise a revisit draws the materials it omitted. Either way this callback draws. */
   private programsSettled(): void {

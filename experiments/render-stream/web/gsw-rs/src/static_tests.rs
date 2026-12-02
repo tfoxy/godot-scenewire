@@ -382,3 +382,172 @@ pub fn browser_static_copy_pixels(canvas: web_sys::HtmlCanvasElement) -> u32 {
     }
     checked
 }
+
+/// A real executor must sample advisory pixels before replacing them with the full image.
+#[wasm_bindgen]
+pub fn browser_loading_preview_pixels(
+    canvas: web_sys::HtmlCanvasElement,
+    reference_canvas: web_sys::HtmlCanvasElement,
+) -> u32 {
+    use fixture_core::validate::{Options, Validator};
+    let preview_color = [200, 40, 80, 255];
+    let full_color = [10, 230, 50, 255];
+    let mut checked = 0;
+    for kind in 0..6 {
+        let data: &[u8] = if kind >= 4 {
+            include_bytes!("../../../protocol/golden-21/region-64-32-one.rs21")
+        } else {
+            include_bytes!("../../../protocol/golden-21/one.rs21")
+        };
+        let spans = super::wire::split_records(data, 21).unwrap();
+        let mut validator = Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap();
+        validator
+            .accept(spans[1].bytes(data), spans[1].offset)
+            .unwrap();
+        let mut record = spans[2].bytes(data).to_vec();
+        let end = record.len();
+        record[end - 4..].copy_from_slice(&preview_color);
+        let accepted = validator.accept(&record, spans[2].offset).unwrap();
+        let preview = validator.loading_preview().unwrap();
+        let hash = preview.hash;
+        let mut image = validator
+            .state()
+            .textures
+            .values()
+            .find(|t| t.hash == Some(hash))
+            .unwrap()
+            .clone();
+        image.id = 5;
+        image.width = 16;
+        image.height = 16;
+        image.size_override = None;
+        image.format = Some("RGBA8".into());
+        image.variants.clear();
+        let tex = Some(if kind == 1 { 6 } else { 5 });
+        let command = match kind {
+            0 | 1 => Command::TextureRect {
+                tex,
+                tile: false,
+                transpose: false,
+                rect: [0., 0., 64., 32.],
+                modulate: [1.; 4],
+            },
+            2 | 4 => Command::TextureRectRegion {
+                tex,
+                transpose: false,
+                clip_uv: true,
+                rect: [0., 0., 64., 32.],
+                src: if kind == 4 {
+                    [0.1, 0.2, -0.8, 0.7]
+                } else {
+                    [2.25, 3.5, -5.5, 6.25]
+                },
+                modulate: [1.; 4],
+            },
+            _ => Command::NinePatch {
+                tex,
+                rect: [0., 0., 64., 32.],
+                source: if kind == 5 {
+                    [0., 0., 1., 1.]
+                } else {
+                    [2., 2., 12., 12.]
+                },
+                margins: if kind == 5 { [0.25; 4] } else { [2.; 4] },
+                x_axis: Axis::Stretch,
+                y_axis: Axis::Stretch,
+                draw_center: true,
+                modulate: [1.; 4],
+            },
+        };
+        let mut state = state_with(vec![item(
+            1,
+            ON_ROOT,
+            Commands {
+                list: vec![command],
+                ..Commands::default()
+            },
+        )]);
+        state.textures.insert(5, image.clone());
+        if kind == 1 {
+            state.textures.insert(
+                7,
+                Texture {
+                    id: 7,
+                    kind: TextureKind::Proxy,
+                    hash: None,
+                    target: Some(5),
+                    ..image.clone()
+                },
+            );
+            state.textures.insert(
+                6,
+                Texture {
+                    id: 6,
+                    kind: TextureKind::Canvas,
+                    hash: None,
+                    canvas: Some(CanvasTexture {
+                        diffuse: Some(7),
+                        filter: Filter::Nearest,
+                        repeat: Repeat::Disabled,
+                    }),
+                    ..image
+                },
+            );
+        }
+        let (mut g, _) = receiver(Format::Rgba8, 1.);
+        g.canvas = canvas.clone();
+        canvas.set_width(64);
+        canvas.set_height(32);
+        g.applier.as_mut().unwrap().loading_placeholder = LoadingPlaceholder::Preview;
+        g.applier.as_mut().unwrap().defer(hash);
+        apply(&mut g, &state, true);
+        assert_eq!(g.prepare_executor(), 0, "{}", g.error());
+        assert_eq!(g.draw(), 0, "{}", g.error());
+        assert!(!g.shot().is_null());
+        let empty = g.shot_buf.clone();
+        g.applier
+            .as_mut()
+            .unwrap()
+            .accept_loading_previews(&validator, accepted);
+        assert!(g.applier.as_mut().unwrap().revisit(&state, &g.payloads));
+        assert_eq!(g.draw(), 0, "{}", g.error());
+        assert!(!g.shot().is_null());
+        let advisory = g.shot_buf.clone();
+        assert_ne!(advisory, empty, "kind {kind}: preview is visible");
+        for color in [preview_color, full_color] {
+            if color == full_color {
+                g.payloads.textures.insert(
+                    hash,
+                    payloads::texture_rgba8("RGBA8", 16, 16, &color.repeat(256)).unwrap(),
+                );
+                assert!(g.applier.as_mut().unwrap().revisit(&state, &g.payloads));
+                assert_eq!(g.draw(), 0, "{}", g.error());
+                assert!(!g.shot().is_null());
+                assert_ne!(
+                    g.shot_buf, advisory,
+                    "kind {kind}: full pixels replace preview"
+                );
+            }
+            let (mut reference, _) = receiver(Format::Rgba8, 1.);
+            reference.canvas = reference_canvas.clone();
+            reference_canvas.set_width(64);
+            reference_canvas.set_height(32);
+            reference.payloads.textures.insert(
+                hash,
+                payloads::texture_rgba8("RGBA8", 16, 16, &color.repeat(256)).unwrap(),
+            );
+            // The full-image oracle follows the same diffuse/proxy names as preview mode.
+            reference.applier.as_mut().unwrap().loading_placeholder = LoadingPlaceholder::Preview;
+            apply(&mut reference, &state, true);
+            assert_eq!(reference.prepare_executor(), 0, "{}", reference.error());
+            assert_eq!(reference.draw(), 0, "{}", reference.error());
+            assert!(!reference.shot().is_null());
+            assert_eq!(
+                g.shot_buf, reference.shot_buf,
+                "kind {kind}, color {color:?}"
+            );
+            checked += 1;
+        }
+    }
+    checked
+}

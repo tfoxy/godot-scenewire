@@ -1510,3 +1510,12 @@ describe("damage diagnostics", () => {
     expect(first?.us).toBe(80);
   });
 });
+
+it("accepts a loading preview as advisory without fetching or a transaction", () => {
+  const { core, instances } = harness();
+  core.beginConnection(21);
+  core.receive(bytes, false);
+  instances[instances.length - 1].code = 9;
+  expect(core.receive(bytes, true)).toEqual({ kind: "loading_preview" });
+  expect(instances[instances.length - 1].hint_state).not.toHaveBeenCalled();
+});

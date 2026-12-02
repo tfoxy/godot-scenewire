@@ -160,6 +160,7 @@ pub const ACCEPT_ITEM_META: i32 = 5;
 /// A /15 `resource_hint` record (render-stream-15.md "Resource hints"), now in the validator's
 /// hint table: nothing to apply, nothing to ack, not a transaction. `hint_json` reads it.
 pub const ACCEPT_TWEEN: i32 = 8;
+pub const ACCEPT_LOADING_PREVIEW: i32 = 9;
 pub const ACCEPT_RESOURCE_HINT: i32 = 6;
 /// A /15 `resource_unhint` record: the hash left the hint table. `hint_json` reads it.
 pub const ACCEPT_RESOURCE_UNHINT: i32 = 7;
@@ -580,6 +581,7 @@ struct Opts {
     /// viewport texture samples transparent (stat `surfaces_skipped`).
     no_viewports: bool,
     client_tweens: bool,
+    loading_previews: Option<render_stream_core::meta::PreviewGrant>,
     loading_placeholder: render_stream_core::apply::LoadingPlaceholder,
     /// Client-only root clear override; neither the session nor offscreen surfaces change.
     transparent_clear: bool,
@@ -807,18 +809,34 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.summary_log = json.contains("\"log\":\"summary\"");
     o.client_tweens = json.contains("\"client_tweens\":true");
     for (key, value) in object_fields(json)? {
+        if key == "loading_previews" {
+            let sizes = object_fields(value).map_err(|_| "meta-schema: loading_previews requires sizes")?;
+            if sizes.len() != 2 || sizes[0].0 != "page" || sizes[1].0 != "region" {
+                return Err("meta-schema: loading_previews requires page, region in order".into());
+            }
+            let page = match sizes[0].1 { "16" => 16, "32" => 32, "64" => 64,
+                _ => return Err("meta-schema: loading_previews invalid page".into()) };
+            let region = match sizes[1].1 { "0" => 0, "16" => 16, "32" => 32,
+                _ => return Err("meta-schema: loading_previews invalid region".into()) };
+            o.loading_previews = Some(render_stream_core::meta::PreviewGrant { page, region });
+        }
         if key == "loading_placeholder" {
             o.loading_placeholder = match value {
                 "\"white\"" => render_stream_core::apply::LoadingPlaceholder::White,
                 "\"none\"" => render_stream_core::apply::LoadingPlaceholder::None,
-                _ => return Err("loading_placeholder: expected white or none".into()),
+                "\"preview\"" => render_stream_core::apply::LoadingPlaceholder::Preview,
+                _ => return Err("loading_placeholder: expected white, none or preview".into()),
             };
         }
     }
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
     o.no_group_sink = json.contains("\"groupSink\":false");
     o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
-    o.live_protocol = if json.contains("\"live_protocol\":19") {
+    o.live_protocol = if json.contains("\"live_protocol\":21") {
+        21
+    } else if json.contains("\"live_protocol\":20") {
+        20
+    } else if json.contains("\"live_protocol\":19") {
         19
     } else if json.contains("\"live_protocol\":18") {
         18
@@ -843,6 +861,10 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     } else {
         0
     };
+    if o.loading_placeholder == render_stream_core::apply::LoadingPlaceholder::Preview
+        && (o.live_protocol != 21 || o.loading_previews.is_none()) {
+        return Err("loading_placeholder: preview requires protocol 21 and loading_previews".into());
+    }
     o.transcoder = json.contains("\"transcoder\":true");
     o.no_viewports = json.contains("\"viewports\":false");
     o.policy = parse_policy_options(json)?;
@@ -2281,6 +2303,9 @@ impl GswRs {
         if !self.opts.client_tweens && s.client_tweens {
             return Err("meta-schema: unrequested client_tweens grant".into());
         }
+        if self.opts.loading_previews != s.loading_previews {
+            return Err("meta-schema: loading_previews grant differs from request".into());
+        }
         let vp = &s.viewport;
         let size = vp.presentation_size.unwrap_or(vp.logical_size);
         let pres = [size[0].max(1) as u32, size[1].max(1) as u32];
@@ -2500,6 +2525,9 @@ impl GswRs {
                 return -1;
             }
         };
+        if let Some(a) = self.applier.as_mut() {
+            a.accept_loading_previews(v, accepted);
+        }
         if let Some(Some(d)) = v.record_digests().last() {
             self.last_digest = d.0;
         }
@@ -2523,6 +2551,7 @@ impl GswRs {
             Accepted::Tween => ACCEPT_TWEEN,
             Accepted::ResourceHint { .. } => ACCEPT_RESOURCE_HINT,
             Accepted::ResourceUnhint { .. } => ACCEPT_RESOURCE_UNHINT,
+            Accepted::LoadingPreview { .. } => ACCEPT_LOADING_PREVIEW,
             Accepted::Transaction => {
                 self.transaction_pending = true;
                 if self.opts.client_tweens {
@@ -2784,6 +2813,23 @@ impl GswRs {
             );
             return -1;
         }
+        // A lost transaction can name a preview hash absent from the last accepted state.
+        // Previews are advisory, so discard them until the recovery full restores the names.
+        if self.version >= 21
+            && self.validator.as_ref().is_some_and(|v| {
+                v.session().loading_previews.is_some() && (v.skipping() || self.predict_await_full)
+            })
+            && self.rx.get(8..byte_length).is_some_and(|m| m.starts_with(b"{\"type\":\"loading_preview\""))
+        {
+            if byte_length != len {
+                self.error = format!(
+                    "live-framing: a message of {len} bytes holds a {byte_length}-byte record; every message after the first is exactly one record"
+                );
+                return -1;
+            }
+            self.rx_offset += len;
+            return ACCEPT_HELD;
+        }
         // W13c: while a `predict-check` resync awaits its full transaction, patches are dropped.
         if self.predict_await_full {
             match peek_transaction(&self.rx[..byte_length]) {
@@ -2871,6 +2917,7 @@ impl GswRs {
         if let Some(mut old) = self.applier.take() {
             // The override table, removed-id log and frozen display survive supersession.
             applier.inherit_overrides(&mut old);
+            applier.inherit_loading_previews(&mut old, v);
             // Supersession folds accepted records in call order and preserves the timeline.
             // transport_skip already reset playback and frozen poses for a coding resync.
             applier.tweens = std::mem::take(&mut old.tweens);
@@ -5283,7 +5330,8 @@ mod ablation_tests {
     }
 
     #[test]
-    fn loading_placeholder_is_local_white_by_default() {
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    pub fn loading_preview_options_test() {
         use render_stream_core::apply::LoadingPlaceholder;
         assert_eq!(
             super::parse_options("{}").unwrap().loading_placeholder,
@@ -5298,10 +5346,18 @@ mod ablation_tests {
             ).unwrap();
             assert_eq!(opts.loading_placeholder, expected);
         }
-        for value in [r#""preview""#, "null", "false", "1"] {
+        for value in [r#""invalid""#, "null", "false", "1"] {
             assert!(super::parse_options(
                 &format!(r#"{{"loading_placeholder":{value}}}"#),
             ).is_err());
+        }
+        let opts = super::parse_options(r#"{"loading_placeholder":"preview","live_protocol":21,"loading_previews":{"page":64,"region":32}}"#).unwrap();
+        assert_eq!(opts.loading_placeholder, LoadingPlaceholder::Preview);
+        assert_eq!(opts.loading_previews, Some(render_stream_core::meta::PreviewGrant { page:64, region:32 }));
+        for input in [r#"{"loading_placeholder":"preview"}"#,
+            r#"{"loading_placeholder":"preview","live_protocol":20,"loading_previews":{"page":64,"region":32}}"#,
+            r#"{"loading_placeholder":"preview","live_protocol":21}"#] {
+            assert!(super::parse_options(input).is_err());
         }
     }
 

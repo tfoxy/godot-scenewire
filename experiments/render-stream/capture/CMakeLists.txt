@@ -148,6 +148,7 @@ grc_add_test(NAME rs_canvas_texture_liveness COMMAND rs_canvas_texture_liveness_
 if(GRC_MACOS)
   enable_testing()
   grc_macos_engine_free_tests()
+  target_sources(render_stream_capture PRIVATE src/rs_texture_preview.cpp src/rs_texture_preview_producer.cpp)
   return()
 endif()
 include(cmake/platform-tests.cmake)
@@ -296,6 +297,7 @@ list(APPEND GRC_CAPTURE_SOURCES src/calib_live.cpp src/calib_derive.cpp src/mach
 if(NOT GRC_WINDOWS)
   list(APPEND GRC_CAPTURE_SOURCES src/pe_image.cpp)
 endif()
+list(APPEND GRC_CAPTURE_SOURCES src/rs_texture_preview.cpp src/rs_texture_preview_producer.cpp)
 add_library(render_stream_capture SHARED ${GRC_CAPTURE_SOURCES})
 target_include_directories(render_stream_capture PRIVATE src vendor ${GRC_INJECT_GEN})
 add_dependencies(render_stream_capture grc_inject_script)
@@ -593,6 +595,7 @@ add_executable(rs_live_test
   src/rs_canvas_texture_shim.cpp
   src/rs_histogram.cpp
   src/rs_live.cpp
+  src/rs_texture_preview.cpp
   src/rs_tweens.cpp
   src/rs_hints.cpp
   src/rs_item_meta.cpp
@@ -603,6 +606,8 @@ add_executable(rs_live_test
   src/rs_sha1.cpp
   src/rs_ws.cpp
 )
+target_sources(rs_live_test PRIVATE src/rs_texture_preview_producer.cpp src/rs_texture_worker.cpp
+  src/rs_texture_cache.cpp src/rs_texture_delivery.cpp src/rs_texture_payload.cpp src/rs_sha256.cpp)
 target_include_directories(rs_live_test PRIVATE src test)
 target_link_libraries(rs_live_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 target_compile_definitions(rs_live_test PRIVATE
@@ -636,6 +641,7 @@ add_executable(rs_live_window_test
   src/rs_canvas_texture_shim.cpp
   src/rs_histogram.cpp
   src/rs_live.cpp
+  src/rs_texture_preview.cpp
   src/rs_tweens.cpp
   src/rs_hints.cpp
   src/rs_item_meta.cpp
@@ -676,6 +682,7 @@ add_executable(rs_live_host
   src/rs_canvas_texture_shim.cpp
   src/rs_histogram.cpp
   src/rs_live.cpp
+  src/rs_texture_preview.cpp
   src/rs_tweens.cpp
   src/rs_hints.cpp
   src/rs_item_meta.cpp
@@ -1093,6 +1100,23 @@ target_compile_definitions(rs_texture_payload_test PRIVATE
   GRC_GOLDEN2_DIR="${GRC_DATA_PREFIX}protocol/golden-2")
 target_link_libraries(rs_texture_payload_test PRIVATE grc_warnings)
 grc_add_test(NAME rs_texture_payload COMMAND rs_texture_payload_test)
+
+add_executable(rs_texture_preview_test test/rs_texture_preview_test.cpp
+  src/rs_texture_preview.cpp src/rs_sha256.cpp)
+target_include_directories(rs_texture_preview_test PRIVATE src)
+target_link_libraries(rs_texture_preview_test PRIVATE grc_warnings)
+grc_add_test(NAME rs_texture_preview COMMAND rs_texture_preview_test)
+
+add_executable(rs_texture_preview_producer_test test/rs_texture_preview_producer_test.cpp
+  src/rs_texture_preview_producer.cpp src/rs_texture_preview.cpp src/rs_texture_worker.cpp
+  src/rs_texture_delivery.cpp
+  src/rs_texture_payload.cpp src/rs_texture_cache.cpp src/rs_sha256.cpp)
+target_include_directories(rs_texture_preview_producer_test PRIVATE src)
+target_link_libraries(rs_texture_preview_producer_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
+target_compile_definitions(rs_texture_preview_producer_test PRIVATE
+  GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_texture_preview_producer_tmp")
+grc_add_test(NAME rs_texture_preview_producer COMMAND rs_texture_preview_producer_test)
+
 
 # VS2: also a real mirror, so the viewport taps' ids are checked against the mirror's.
 add_executable(rs_resource_log_test

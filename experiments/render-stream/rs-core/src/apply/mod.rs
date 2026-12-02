@@ -23,6 +23,7 @@ mod cover;
 pub mod dynamic;
 pub mod geom;
 pub mod lower;
+mod loading_previews;
 pub mod material_residency;
 pub mod meshes;
 pub mod multimesh;
@@ -782,12 +783,17 @@ pub enum LoadingPlaceholder {
     #[default]
     White,
     None,
+    Preview,
 }
 
 /// The applier: owns the packed list it fills.
 pub struct Applier {
     /// Configure before the first apply; white preserves the standard fallback.
     pub loading_placeholder: LoadingPlaceholder,
+    loading_previews: HashMap<(Hash, Option<crate::meta::PreviewRegion>), std::sync::Arc<crate::meta::LoadingPreview>>,
+    loading_preview_revision: u64,
+    preview_applied_revision: u64,
+    preview_gpu: loading_previews::GpuPreviews,
     /// Bitmap text diagnostics, opt-in; never enabled by normal clients.
     census_text: bool,
     pub tweens: crate::tweens::Playback,
@@ -1056,6 +1062,7 @@ struct TableView<'a> {
     /// G8kb (D6): textures `keep` holds on a payload D3 no longer chooses, and that payload.
     kept: &'a HashMap<Id, Hash, payloads::HashBuild>,
     loading_placeholder: LoadingPlaceholder,
+    previews: &'a loading_previews::GpuPreviews,
 }
 
 impl TableView<'_> {
@@ -1079,6 +1086,11 @@ impl TableView<'_> {
                     // payload and its upload keep the entry's width/height.
                     let [w, h] = t.logical_size();
                     TexDraw::Sized(w as u32, h as u32, t.mipmaps)
+                }
+                _ if self.loading_placeholder == LoadingPlaceholder::Preview
+                    && t.hash.is_some_and(|h| self.previews.contains_key(&(h, None, t.logical_size().map(|n| n.max(1) as u32)))) => {
+                    let [w, h] = t.logical_size();
+                    TexDraw::Sized(w as u32, h as u32, false)
                 }
                 _ => TexDraw::Skip,
             },
@@ -1200,6 +1212,17 @@ impl TableView<'_> {
 }
 
 impl lower::Tables for TableView<'_> {
+    fn region_preview(&self, wire: Id, source: [f32; 4]) -> Option<(Id, [u32; 2], crate::meta::PreviewRegion)> {
+        if self.loading_placeholder != LoadingPlaceholder::Preview { return None; }
+        let id = loading_previews::image_id(self.state, wire)?;
+        if pending_image(self.state, wire, self.delivery, self.kept, self.payloads).is_none() { return None; }
+        let t = self.state.textures.get(&id)?;
+        let size = t.logical_size().map(|n| n.max(1) as u32);
+        let key = crate::meta::preview_region_key(source.map(f64::from), size)?;
+        let p = self.previews.get(&(t.hash?, Some(key), size))?;
+        Some((p.id, size, key))
+    }
+
     fn texture_draw(&self, id: Id) -> lower::TexDraw {
         use lower::TexDraw;
         let Some(t) = self.state.textures.get(&id) else {
@@ -1215,7 +1238,7 @@ impl lower::Tables for TableView<'_> {
             {
                 Some(d) if d.kind != TextureKind::Canvas => match self.drawable(d) {
                     TexDraw::Skip
-                        if self.loading_placeholder == LoadingPlaceholder::None
+                        if self.loading_placeholder != LoadingPlaceholder::White
                             && pending_image(
                                 self.state,
                                 d.id,
@@ -1571,6 +1594,51 @@ impl Applier {
         }
     }
 
+    /// Read-only advisory image store; full payload delivery remains unchanged.
+    pub fn loading_preview(&self, hash: &Hash) -> Option<&crate::meta::LoadingPreview> {
+        self.loading_preview_region(hash, None)
+    }
+
+    /// Lookup an exact region key, or the page when `region` is `None`.
+    pub fn loading_preview_region(&self, hash: &Hash, region: Option<crate::meta::PreviewRegion>) -> Option<&crate::meta::LoadingPreview> {
+        self.loading_previews.get(&(*hash, region)).map(std::sync::Arc::as_ref)
+    }
+
+    /// Changes on insertion, replacement or removal, independently of drawing.
+    pub fn loading_preview_revision(&self) -> u64 {
+        self.loading_preview_revision
+    }
+
+    /// Call after accepting a preview, transaction or unhint, even before the next draw.
+    pub fn accept_loading_previews(&mut self, v: &crate::validate::Validator, accepted: crate::validate::Accepted) {
+        if let crate::validate::Accepted::LoadingPreview { .. } = accepted {
+            let p = v.loading_preview().expect("accepted preview");
+            self.loading_previews.insert((p.hash, p.region), std::sync::Arc::new(p.clone()));
+            self.loading_preview_revision = self.loading_preview_revision.wrapping_add(1);
+        }
+        if matches!(accepted, crate::validate::Accepted::Transaction | crate::validate::Accepted::ResourceUnhint { .. }) {
+            self.prune_loading_previews(v);
+        }
+    }
+
+    /// Carry advisory CPU pixels across a rebuild, independently of GPU residency.
+    /// Prune against current names because the old applier may predate accepted transactions.
+    pub fn inherit_loading_previews(&mut self, old: &mut Applier, v: &crate::validate::Validator) {
+        self.loading_previews = std::mem::take(&mut old.loading_previews);
+        self.loading_preview_revision = old.loading_preview_revision;
+        self.prune_loading_previews(v);
+    }
+
+    fn prune_loading_previews(&mut self, v: &crate::validate::Validator) {
+        if !self.loading_previews.is_empty() {
+            let before = self.loading_previews.len();
+            self.loading_previews.retain(|(h, _), _| v.preview_named(h));
+            if self.loading_previews.len() != before {
+                self.loading_preview_revision = self.loading_preview_revision.wrapping_add(1);
+            }
+        }
+    }
+
     pub fn new(viewport: Viewport) -> Self {
         let target = Target {
             width: viewport.width,
@@ -1584,6 +1652,10 @@ impl Applier {
         };
         Applier {
             loading_placeholder: LoadingPlaceholder::default(),
+            loading_previews: HashMap::new(),
+            loading_preview_revision: 0,
+            preview_applied_revision: 0,
+            preview_gpu: Default::default(),
             census_text: false,
             tweens: Default::default(),
             list: DrawList::new(target),
@@ -2035,6 +2107,9 @@ impl Applier {
                 r.opacity = None;
             }
         }
+        for p in self.preview_gpu.values() {
+            self.list.upload_texture(p.id, p.preview.width, p.preview.height, &p.preview.rgba);
+        }
         for (id, [w, h]) in logical_sizes {
             self.list.set_texture_size(id, w, h);
         }
@@ -2246,6 +2321,8 @@ impl Applier {
         self.resident = old.resident;
         self.uploaded_hashes = old.uploaded_hashes;
         self.kept = old.kept;
+        self.preview_applied_revision = old.preview_applied_revision;
+        self.preview_gpu = old.preview_gpu;
         // The session's delivery choices (and the payloads it refused) are the viewer's, not the
         // applier's: a default `delivery` would pick other variants than the ones resident.
         self.delivery = old.delivery;
@@ -2279,6 +2356,7 @@ impl Applier {
     /// `accept` and `apply` (`apply` runs it itself when the adapter did not).
     pub fn prepare(&mut self, state: &ResolvedState, delta: &TxDelta) {
         let t = prof::start();
+        self.names.diffuse_proxies = self.loading_placeholder == LoadingPlaceholder::Preview;
         self.names.update(state, delta, self.first);
         let candidates = residency::candidates(
             &mut self.names,
@@ -2499,7 +2577,9 @@ impl Applier {
 
     /// Whether a conditional revisit has pending resource or program work.
     pub fn needs_revisit(&self, store: &PayloadStore) -> bool {
-        !self.restore_resized.is_empty()
+        (self.loading_placeholder == LoadingPlaceholder::Preview
+            && self.preview_applied_revision != self.loading_preview_revision)
+            || !self.restore_resized.is_empty()
             || self.programs_dirty
             || self.deferred.iter().any(|h| store.has_body(h))
     }
@@ -2511,7 +2591,9 @@ impl Applier {
     /// its materials omitted). False (nothing applied) when none of these happened, or while a
     /// transaction is prepared (its own apply absorbs them).
     pub fn revisit(&mut self, state: &ResolvedState, store: &PayloadStore) -> bool {
-        if self.restore_resized.is_empty()
+        if !(self.loading_placeholder == LoadingPlaceholder::Preview
+            && self.preview_applied_revision != self.loading_preview_revision)
+            && self.restore_resized.is_empty()
             && !self.programs_dirty
             && !self.deferred.iter().any(|h| store.has_body(h))
         {
@@ -3090,7 +3172,15 @@ impl Applier {
                 }
             }
         }
+        // A later wire entry may claim an id previously used by a substitute. Free that
+        // substitute before the wire texture uploads into its id, then allocate another id.
+        if self.loading_placeholder == LoadingPlaceholder::Preview {
+            self.retire_preview_collisions(state);
+        }
         let mut resized = self.sync_textures(state, delta, payloads, frozen_tex);
+        if self.loading_placeholder == LoadingPlaceholder::Preview {
+            resized.extend(self.sync_previews(state, payloads));
+        }
         if !self.restore_resized.is_empty() {
             resized.append(&mut self.restore_resized);
             resized.sort_unstable();
@@ -3100,6 +3190,7 @@ impl Applier {
         // G8kb: the kept map after this transaction's residency (restored below, as mesh_res).
         let kept = std::mem::take(&mut self.kept);
         let delivery = self.delivery.clone();
+        let previews = std::mem::take(&mut self.preview_gpu);
         let tables = TableView {
             state,
             payloads,
@@ -3107,6 +3198,7 @@ impl Applier {
             delivery: &delivery,
             kept: &kept,
             loading_placeholder: self.loading_placeholder,
+            previews: &previews,
         };
         if !resized.is_empty() {
             why |= Why::TEXTURE_SIZE;
@@ -3372,7 +3464,7 @@ impl Applier {
         // None also re-lowers texture-table changes with no resident size change: pending
         // diffuse/white transitions and repoints whose new dependency is still pending.
         // White retains size-only dependency invalidation.
-        let dep_texture_changed = self.loading_placeholder == LoadingPlaceholder::None
+        let dep_texture_changed = self.loading_placeholder != LoadingPlaceholder::White
             && (!delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty());
         if !resized.is_empty() || dep_mesh_changed || dep_texture_changed {
             let serial = self.serial;
@@ -3511,6 +3603,7 @@ impl Applier {
             }
         }
 
+        self.preview_gpu = previews;
         prof::add(prof::DEPENDENCY, t);
         prof::sub(prof::DEPENDENCY, prof::get(prof::LOWER) - lower0);
         let t = prof::start();
@@ -3658,7 +3751,7 @@ impl Applier {
             #[cfg(not(target_arch = "wasm32"))]
             let t1 = std::time::Instant::now();
             let t = prof::start();
-            if self.loading_placeholder == LoadingPlaceholder::None {
+            if self.loading_placeholder != LoadingPlaceholder::White {
                 self.refresh_bindings(state, delta, &resized, payloads);
             }
             self.assemble(state);
@@ -3910,16 +4003,16 @@ impl Applier {
         {
             self.binding_refreshes += 1;
         }
-        if self.loading_placeholder == LoadingPlaceholder::None {
-            self.refresh_bindings_with::<true>(state, delta, resized, payloads)
-        } else {
-            self.refresh_bindings_with::<false>(state, delta, resized, payloads)
+        match self.loading_placeholder {
+            LoadingPlaceholder::White => self.refresh_bindings_with::<0>(state, delta, resized, payloads),
+            LoadingPlaceholder::None => self.refresh_bindings_with::<1>(state, delta, resized, payloads),
+            LoadingPlaceholder::Preview => self.refresh_bindings_with::<2>(state, delta, resized, payloads),
         }
     }
 
     // Specialize the binding loop so White never allocates, reads or writes pending slots,
     // and never resolves the additional pending-image dependencies per sampler.
-    fn refresh_bindings_with<const NONE: bool>(
+    fn refresh_bindings_with<const MODE: u8>(
         &mut self,
         state: &ResolvedState,
         delta: &TxDelta,
@@ -3941,7 +4034,7 @@ impl Applier {
             textures.extend(&delta.textures_upserted);
             textures.extend(&delta.textures_removed);
             textures.extend(resized);
-            if NONE {
+            if MODE != 0 {
                 // A local redraw may precede the apply that consumes restore invalidation.
                 textures.extend(&self.restore_resized);
             }
@@ -3952,7 +4045,7 @@ impl Applier {
             self.binding_inputs.resize(self.binding_keys.len(), None);
         }
         self.cover.alpha_zero.resize(self.binding_keys.len(), false);
-        if NONE {
+        if MODE != 0 {
             self.binding_pending.resize(self.binding_keys.len(), false);
         }
         let mut live = 0u32;
@@ -3960,7 +4053,7 @@ impl Applier {
             let Some(key) = self.binding_keys[slot as usize] else {
                 self.binding_inputs[slot as usize] = None;
                 self.cover.alpha_zero[slot as usize] = false;
-                if NONE {
+                if MODE != 0 {
                     self.binding_pending[slot as usize] = false;
                 }
                 continue;
@@ -3990,13 +4083,13 @@ impl Applier {
             let Some(ProgramEntry::Ready(info)) = self.programs.get(&key.hash) else {
                 self.binding_inputs[slot as usize] = Some((key, Vec::new()));
                 self.cover.alpha_zero[slot as usize] = false;
-                if NONE {
+                if MODE != 0 {
                     self.binding_pending[slot as usize] = false;
                 }
                 continue;
             };
-            let (binding, texs, pending) = self.binding_of::<NONE>(state, &key, info, payloads);
-            if NONE && self.binding_pending[slot as usize] != pending {
+            let (binding, texs, pending) = self.binding_of::<MODE>(state, &key, info, payloads);
+            if MODE != 0 && self.binding_pending[slot as usize] != pending {
                 self.binding_pending[slot as usize] = pending;
                 pending_changed = true;
             }
@@ -4036,7 +4129,7 @@ impl Applier {
     }
 
     /// One binding's values, and the texture ids they read (see [`Applier::refresh_bindings`]).
-    fn binding_of<const NONE: bool>(
+    fn binding_of<const MODE: u8>(
         &self,
         state: &ResolvedState,
         key: &BindingKey,
@@ -4109,7 +4202,7 @@ impl Applier {
                     };
                 };
                 texs.push(wire);
-                if NONE {
+                if MODE != 0 {
                     let resolved = match state.textures.get(&wire) {
                         Some(t) if t.kind == TextureKind::Canvas => {
                             t.canvas.as_ref().and_then(|c| c.diffuse)
@@ -4130,7 +4223,8 @@ impl Applier {
                     if let Some(id) =
                         pending_image(state, wire, &self.delivery, &self.kept, payloads)
                     {
-                        pending |= !self.resident.get(&id).is_some_and(|r| bindable(r.kind));
+                        pending |= !self.resident.get(&id).is_some_and(|r| bindable(r.kind))
+                            && !(MODE == 2 && self.page_preview_gpu(state, wire).is_some());
                         texs.push(id);
                     }
                 }
@@ -4144,7 +4238,14 @@ impl Applier {
                     .inspect(|g| texs.push(*g))
                     .filter(|g| self.resident.get(g).is_some_and(|r| bindable(r.kind)))
                     .unwrap_or(WHITE_TEXTURE);
-                let linear = s.linear.unwrap_or(true);
+                let preview = if MODE == 2 { self.page_preview_gpu(state, wire) } else { None };
+                let gpu = preview.unwrap_or_else(|| {
+                    if MODE == 2 {
+                        let resolved = loading_previews::image_id(state, wire);
+                        resolved.filter(|g| self.resident.get(g).is_some_and(|r| bindable(r.kind))).unwrap_or(gpu)
+                    } else { gpu }
+                });
+                let linear = preview.is_some() || s.linear.unwrap_or(true);
                 let repeat = s.repeat.unwrap_or(false);
                 SamplerUniform {
                     name: s.name.clone(),
@@ -4892,16 +4993,16 @@ impl Applier {
     // ------------------------------------------------------------------------------- assembly
 
     fn assemble(&mut self, state: &ResolvedState) {
-        if self.loading_placeholder == LoadingPlaceholder::None {
-            self.assemble_with::<true>(state);
-        } else {
-            self.assemble_with::<false>(state);
+        match self.loading_placeholder {
+            LoadingPlaceholder::White => self.assemble_with::<0>(state),
+            LoadingPlaceholder::None => self.assemble_with::<1>(state),
+            LoadingPlaceholder::Preview => self.assemble_with::<2>(state),
         }
     }
 
     // White has the standard assembly loop, without a pending-slot lookup per draw.
-    fn assemble_with<const NONE: bool>(&mut self, state: &ResolvedState) {
-        if NONE {
+    fn assemble_with<const MODE: u8>(&mut self, state: &ResolvedState) {
+        if MODE != 0 {
             debug_assert!(
                 self.binding_pending.len() == self.binding_keys.len()
                     && self.binding_keys.iter().enumerate().all(|(slot, key)| {
@@ -5196,7 +5297,7 @@ impl Applier {
             } else {
                 (a.program, a.blend)
             };
-            if NONE
+            if MODE != 0
                 && program != BUILTIN_PROGRAM
                 && self
                     .binding_pending
@@ -5294,7 +5395,7 @@ impl Applier {
                 } = *ld;
                 let (texture, filter, repeat) = match tex {
                     TexRef::White => (WHITE_TEXTURE, item_filter, item_repeat),
-                    TexRef::Wire(tid) => {
+                    TexRef::Wire(tid) | TexRef::Preview { wire: tid, .. } => {
                         let (canvas, drawable, gpu) = match memo {
                             Some((t, facts)) if t == tid => facts,
                             _ => {
@@ -5327,6 +5428,14 @@ impl Applier {
                             }
                         };
                         // A canvas texture draws its diffuse with its own filter/repeat when set.
+                        let preview = if MODE == 2 {
+                            match tex {
+                                TexRef::Preview { gpu, .. } => Some(gpu),
+                                _ => loading_previews::page_gpu(state, &self.resident, &self.preview_gpu, tid),
+                            }
+                        } else { None };
+                        let drawable = drawable || preview.is_some();
+                        let gpu = preview.unwrap_or(gpu);
                         let (gpu, f, r) = match canvas {
                             Some((_, cf, cr)) => (
                                 gpu,
@@ -5347,7 +5456,7 @@ impl Applier {
                             skips += 1;
                             continue;
                         }
-                        (gpu, f, r)
+                        (gpu, if preview.is_some() { Filter::Linear } else { f }, r)
                     }
                 };
                 let first = self.list.indices.len() as u32;

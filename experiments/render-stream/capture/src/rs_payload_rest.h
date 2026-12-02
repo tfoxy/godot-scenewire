@@ -94,6 +94,7 @@ enum class InflateSite : std::uint8_t {
   Sabotage,  // a sabotage's corrupted copy
   Restore,   // a released path-less texture restored to the dummy at disarm
   Sibling,   // the source of a sibling coding's encode (the sibling pool)
+  Preview,   // the post-publication loading-preview worker
   kCount,
 };
 const char *inflate_site_name(InflateSite site);

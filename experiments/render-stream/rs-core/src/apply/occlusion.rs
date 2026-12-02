@@ -212,6 +212,7 @@ pub fn item_claims(
     for ld in lowered.draws {
         let (texture, filter, repeat) = match ld.tex {
             TexRef::White => (WHITE_TEXTURE, filter, repeat),
+            TexRef::Preview { gpu, .. } => (gpu, Filter::Linear, repeat),
             TexRef::Wire(tid) => match st.textures.get(&tid) {
                 Some(t) if t.kind == TextureKind::Canvas => {
                     let ct = t.canvas.as_ref();

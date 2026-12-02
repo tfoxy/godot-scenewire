@@ -23,6 +23,88 @@ const golden = (v: 11 | 12) =>
   ) as Record<string, unknown>;
 
 describe("clientHello", () => {
+  it("encodes exact preview sizes last and matches internal core options", () => {
+    const facts = {
+      protocol: 21 as const,
+      creditWindow: 2 as const,
+      token: null,
+      backing: [640, 360] as [number, number],
+      css: [640, 360] as [number, number],
+      dprMilli: 1000,
+      gpuFormats: "none",
+      clientTweens: true,
+    };
+    for (const page of [16, 32, 64] as const)
+      for (const region of [0, 16, 32] as const) {
+        const request = { page, region };
+        const hello = clientHello(facts, request);
+        expect(
+          JSON.stringify(hello).endsWith(
+            `"client_tweens":true,"loading_previews":${JSON.stringify(request)}}`,
+          ),
+        ).toBe(true);
+        expect(
+          JSON.parse(
+            coreStartOptions(
+              21,
+              true,
+              false,
+              false,
+              false,
+              true,
+              1,
+              "white",
+              request,
+            ),
+          ).loading_previews,
+        ).toEqual(request);
+      }
+    expect(() =>
+      clientHello({ ...facts, protocol: 20 }, { page: 16, region: 0 }),
+    ).toThrow("loadingPreviews");
+    expect(() =>
+      coreStartOptions(20, true, false, false, false, true, 1, "white", {
+        page: 16,
+        region: 0,
+      }),
+    ).toThrow("loadingPreviews");
+    expect(() => clientHello(facts, { region: 16, page: 32 })).toThrow(
+      "loadingPreviews",
+    );
+  });
+  it("names /21 with preview requests absent by default", () => {
+    const facts = {
+      creditWindow: 2 as const,
+      token: null,
+      backing: [640, 360] as [number, number],
+      css: [640, 360] as [number, number],
+      dprMilli: 1000,
+      gpuFormats: "none",
+    };
+    expect(clientHello({ ...facts, protocol: 21 })).toEqual({
+      ...clientHello({ ...facts, protocol: 20 }),
+      protocol: "render-stream/21",
+    });
+    expect(clientProtocol(21, null)).toBe(21);
+    expect(JSON.parse(coreStartOptions(21)).live_protocol).toBe(21);
+  });
+  it("names /20 without changing the /19 hello grammar", () => {
+    const facts = {
+      creditWindow: 2 as const,
+      token: null,
+      backing: [640, 360] as [number, number],
+      css: [640, 360] as [number, number],
+      dprMilli: 1000,
+      gpuFormats: "none",
+    };
+    const old = clientHello({ ...facts, protocol: 19 });
+    expect(clientHello({ ...facts, protocol: 20 })).toEqual({
+      ...old,
+      protocol: "render-stream/20",
+    });
+    expect(clientProtocol(20, null)).toBe(20);
+    expect(JSON.parse(coreStartOptions(20)).live_protocol).toBe(20);
+  });
   it.each([
     11, 12,
   ] as const)("has golden-%i's control hello keys in order", (v) => {

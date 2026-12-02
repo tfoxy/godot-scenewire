@@ -10,6 +10,11 @@
 // N`, wm.cpp's rule) or RS_RECEIVER_MAX_FPS, RS_RECEIVER_CREDIT_WINDOW (the /7 hello's request,
 // default 2 since G7wd; 1 is explicit), and the bearer token, which comes from the page's fragment (never from `?env=`).
 
+import {
+  type LoadingPreviewRequest,
+  loadingPreviewRequest,
+} from "../../../../packages/render-stream-client/src/hello";
+
 export type ReceiverMode = "file" | "live";
 
 /** A GSW receiver's live wire version (RS_RECEIVER_PROTOCOL): 7 to 13 (PM5 adds 12, W13c 13),
@@ -18,6 +23,9 @@ export type LiveProtocol = 7 | 8 | 9 | 10 | 11 | 12 | 13 | 16;
 
 export interface ReceiverConfig {
   mode: ReceiverMode;
+  /** File replay: RS_RECEIVER_LOADING_PLACEHOLDER and preview maximum sides. */
+  loadingPlaceholder?: "white" | "none" | "preview";
+  loadingPreview?: LoadingPreviewRequest;
   /** URL path of the recording (file mode). */
   recording: string;
   /** URL path of applied.json; shots go to <dirname>/shots/, state dumps to <dirname>/state/. */
@@ -385,8 +393,52 @@ export function readConfig(
     throw new UsageError(
       `RS_RECEIVER_CACHE_MODE must be fresh or warm (got ${cacheMode})`,
     );
+  const loadingPlaceholder = env.RS_RECEIVER_LOADING_PLACEHOLDER;
+  if (
+    loadingPlaceholder !== undefined &&
+    !["white", "none", "preview"].includes(loadingPlaceholder)
+  )
+    throw new UsageError(
+      "RS_RECEIVER_LOADING_PLACEHOLDER must be white, none or preview",
+    );
+  if (loadingPlaceholder !== undefined && mode !== "file")
+    throw new UsageError("RS_RECEIVER_LOADING_PLACEHOLDER is file-mode only");
+  let loadingPreview: LoadingPreviewRequest | undefined;
+  try {
+    loadingPreview = loadingPreviewRequest(
+      21,
+      loadingPlaceholder as "white" | "none" | "preview" | undefined,
+      {
+        ...(env.RS_RECEIVER_LOADING_PREVIEW_PAGE === undefined
+          ? {}
+          : {
+              page: Number(
+                env.RS_RECEIVER_LOADING_PREVIEW_PAGE,
+              ) as LoadingPreviewRequest["page"],
+            }),
+        ...(env.RS_RECEIVER_LOADING_PREVIEW_REGION === undefined
+          ? {}
+          : {
+              region: Number(
+                env.RS_RECEIVER_LOADING_PREVIEW_REGION,
+              ) as LoadingPreviewRequest["region"],
+            }),
+      },
+    );
+  } catch (e) {
+    throw new UsageError(String(e));
+  }
   return {
     mode,
+    ...(loadingPlaceholder === undefined
+      ? {}
+      : {
+          loadingPlaceholder: loadingPlaceholder as
+            | "white"
+            | "none"
+            | "preview",
+        }),
+    ...(loadingPreview === undefined ? {} : { loadingPreview }),
     recording,
     out,
     shotSeqs: seqList("RS_RECEIVER_SHOT_SEQS", env.RS_RECEIVER_SHOT_SEQS),

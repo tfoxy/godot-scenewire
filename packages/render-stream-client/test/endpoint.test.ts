@@ -31,8 +31,8 @@ describe("validateEndpoint", () => {
     ).toBe("/render-stream");
   });
 
-  it("accepts protocol 17", () => {
-    expect(validateEndpoint({ ...ok, protocol: 17 }).protocol).toBe(17);
+  it.each([17, 19, 20, 21])("accepts protocol %i", (protocol) => {
+    expect(validateEndpoint({ ...ok, protocol }).protocol).toBe(protocol);
   });
 
   it.each([
@@ -44,7 +44,7 @@ describe("validateEndpoint", () => {
     ["uppercase token", { ...ok, token: "A".repeat(64) }],
     ["short token", { ...ok, token: "a".repeat(63) }],
     ["protocol 10", { ...ok, protocol: 10 }],
-    ["protocol 20", { ...ok, protocol: 20 }],
+    ["protocol 22", { ...ok, protocol: 22 }],
     ["protocol string", { ...ok, protocol: "12" }],
     ["presentation 0", { ...ok, presentation: [0, 1] }],
     ["presentation shape", { ...ok, presentation: [1] }],

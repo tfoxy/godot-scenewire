@@ -171,12 +171,15 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
+#include <tuple>
 #include <string>
 #include <vector>
 
 #include "rs13_predict.h"
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
+#include "rs_texture_preview_demand.h"
 #include "rs_carried.h"
 #include "rs_hints.h"
 #include "rs_histogram.h"
@@ -235,6 +238,7 @@ struct ControlMessage {
   // hello, /13 only, optional: the identity the viewer
   // asks for. Absent: not asked (the hello is byte for byte a no-extension client's).
   bool client_tweens = false;
+  std::optional<PreviewGrant> loading_previews;
   bool has_item_meta = false;
   rs::item_meta::Request item_meta;
   // ack, resync
@@ -338,6 +342,7 @@ inline constexpr const char *kSubprotocolV16 = "render-stream.16";
 inline constexpr const char *kSubprotocolV17 = "render-stream.17";
 // /18 retains /16 grammar and widens only the credit-window range.
 inline constexpr const char *kSubprotocolV20 = "render-stream.20";
+inline constexpr const char *kSubprotocolV21 = "render-stream.21";
 inline constexpr const char *kSubprotocolV19 = "render-stream.19";
 inline constexpr const char *kSubprotocolV18 = "render-stream.18";
 
@@ -659,6 +664,21 @@ class Hub {
   // stream. A connection still awaiting its hello is not a viewer (it names no resource yet).
   rs::tweens::Host &tweens() { return tweens_; }
   const rs::tweens::Host &tweens() const { return tweens_; }
+  // Main-thread handoff after publication. No lookup or encode without a granted viewer.
+  static constexpr std::size_t kPreviewBytesPerFrame = 64 * 1024;
+  static constexpr std::size_t kPreviewRegionsPerHash = 256;
+  std::vector<PreviewGrant> preview_grants() const;
+  std::size_t retained_preview_count() const;
+  bool has_preview_viewer() const;
+  // Tag distinct producer reductions with their granted maximum; zero serves any fitting grant.
+  bool offer_preview(const std::string &hash, PreviewRegion region, std::uint32_t width, std::uint32_t height,
+                     const std::vector<std::uint8_t> &rgba, std::uint32_t granted_size = 0);
+  using PreviewCounters = rs::PreviewCounters;
+  // Read only, main-thread demand from already published connection state. The epoch changes
+  // on publication, grant, departure, and outbox handoff; ungranted callbacks cost one branch.
+  std::uint64_t preview_demand_epoch() const { return preview_demand_epoch_; }
+  const rs::PreviewDemand &preview_demand();
+  PreviewCounters &preview_counters() { return preview_counters_; }
   bool has_viewer() const;
   std::size_t viewer_count() const;
 
@@ -878,6 +898,21 @@ class Hub {
   bool predict_stale_done_ = false;  // W13b: predict-stale acted (once per host)
   // render-stream-15.md: the job's hint and unhint records, after its transaction (or alone).
   void form_hints(Job &job);
+  void queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
+  void form_previews(Job &job);
+  using PreviewKey = rs::PreviewKey;
+  // Size selects the granted producer result; wire width/height may be smaller.
+  struct PreviewValue {
+    std::uint32_t width = 0, height = 0;
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;
+  };
+  std::map<std::string, std::map<PreviewKey, PreviewValue>> previews_;
+  std::set<std::string> preview_prune_;
+  void prune_previews(const rs::Captured *snapshot);
+  PreviewCounters preview_counters_;
+  std::size_t preview_viewers_ = 0;
+  std::uint64_t preview_demand_epoch_ = 0, preview_demand_cached_epoch_ = ~std::uint64_t(0);
+  rs::PreviewDemand preview_demand_;
   const rs::hints::Table *hints_ = nullptr;
   rs::hints::Sabotage hint_sabotage_ = rs::hints::Sabotage::None;
   std::vector<HintEvent> hint_events_;

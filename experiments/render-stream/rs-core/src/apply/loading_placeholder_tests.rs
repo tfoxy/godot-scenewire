@@ -746,7 +746,7 @@ fn multimesh_sampler_scene() -> (ResolvedState, PayloadStore) {
     let bytes: Vec<_> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
     store.multimeshes.ingest(&s, &[
         crate::validate::MmBufferRef { multimesh: 1, start: 0, floats: 8 },
-        crate::validate::MmBufferRef { multimesh: 2, start: 8, floats: 8 },
+        crate::validate::MmBufferRef { multimesh: 2, start: 32, floats: 8 },
     ], &bytes);
     pixels(&mut store, 255);
     (s, store)
@@ -908,4 +908,408 @@ fn loading_none_second_id_on_released_hash_draws_nothing_until_fetched() {
         assert!(!a.resident.contains_key(&8), "sampler={sampler}: id 8 waits for pixels");
         assert_eq!(a.assembled_draws().len(), 1, "sampler={sampler}: pending id 8 draws nothing");
     }
+}
+
+pub(in crate::apply) fn page_preview(a: &mut Applier, alpha: u8) {
+    a.loading_previews.insert((HASH, None), std::sync::Arc::new(crate::meta::LoadingPreview {
+        hash: HASH, region: None, width: 2, height: 2,
+        rgba: [255, 80, 20, alpha].repeat(4),
+    }));
+    a.loading_preview_revision += 1;
+}
+
+#[test]
+fn loading_preview_page_draws_pending_images_and_canvas_diffuse() {
+    for (proxy, region) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut s = scene(proxy);
+        s.default_texture_filter = Filter::Nearest;
+        let mut direct = s.items[&2].clone();
+        direct.id = 3;
+        if region {
+            if let Command::TextureRectRegion { tex, .. } = &mut direct.commands.list[0] {
+                *tex = Some(5);
+            }
+        } else {
+            direct.commands.list[0] = Command::TextureRect {
+                tex: Some(5), tile: false, transpose: false,
+                rect: [0., 0., 64., 32.], modulate: [1.; 4],
+            };
+        }
+        s.items.insert(3, direct);
+        s.canvases.get_mut(&1).unwrap().items.push(3);
+        let store = PayloadStore::default();
+        let mut a = sampler_applier(LoadingPlaceholder::Preview);
+        a.defer(HASH);
+        a.apply(&s, &full_delta(&s), &store);
+        assert_eq!(a.assembled_draws().len(), 1, "no preview means no fallback");
+        a.list.consumed();
+        page_preview(&mut a, 255);
+        assert!(a.revisit(&s, &store));
+        assert_eq!(a.assembled_draws().len(), 3, "preview draws direct and diffuse");
+        let draws = a.assembled_draws();
+        assert_eq!(draws[1].texture, draws[2].texture);
+        assert_ne!(draws[1].texture, 5);
+        assert_ne!(draws[1].sampler & Sampler::LINEAR, 0);
+        assert_eq!(a.list.texture_sizes[&draws[1].texture], [16, 16]);
+    }
+}
+
+#[test]
+fn loading_preview_arrival_replacement_and_drop_invalidate_cover() {
+    for deferred in [false, true] {
+        for alpha in [0, 255] {
+            let s = scene(false);
+            let store = PayloadStore::default();
+            let mut a = sampler_applier(LoadingPlaceholder::Preview);
+            a.set_deferred_cover(deferred);
+            a.defer(HASH);
+            a.apply(&s, &full_delta(&s), &store);
+            assert_eq!(a.assembled_draws().len(), 1);
+            a.list.consumed();
+            page_preview(&mut a, alpha);
+            assert!(a.needs_revisit(&store));
+            assert!(a.revisit(&s, &store));
+            a.settle_cover();
+            assert_eq!(a.assembled_draws().len(), 2);
+            assert_eq!(a.stats.covered_draws, u32::from(alpha == 255));
+            assert!(a.cover_recheck());
+            a.list.consumed();
+            page_preview(&mut a, 255 - alpha);
+            assert!(a.revisit(&s, &store));
+            a.settle_cover();
+            assert_eq!(a.stats.covered_draws, u32::from(alpha == 0));
+            assert!(a.cover_recheck());
+            a.list.consumed();
+            // The wire store prunes when the last resolved name and hint leave.
+            a.loading_previews.clear();
+            a.loading_preview_revision += 1;
+            assert!(a.revisit(&s, &store));
+            a.settle_cover();
+            assert!(a.preview_gpu.is_empty());
+            assert_eq!(a.list.draws.len(), 1);
+            assert!(a.cover_recheck());
+        }
+    }
+}
+
+#[test]
+fn loading_preview_full_payload_wins_and_cpu_record_survives_refetch() {
+    for full_first in [false, true] {
+        for sampler in [false, true] {
+            let s = if sampler { sampler_scene(Some(6), false) } else { scene(true) };
+            let mut store = PayloadStore::default();
+            let mut a = sampler_applier(LoadingPlaceholder::Preview);
+            if full_first { pixels(&mut store, 255); } else { a.defer(HASH); }
+            a.apply(&s, &full_delta(&s), &store);
+            a.list.consumed();
+            page_preview(&mut a, 255);
+            a.revisit(&s, &store);
+            assert_eq!(a.preview_gpu.len(), usize::from(!full_first));
+            if !full_first {
+                a.list.consumed();
+                pixels(&mut store, 255);
+                assert!(a.revisit(&s, &store));
+            }
+            assert!(a.preview_gpu.is_empty(), "full upload frees preview GPU texture");
+            assert!(a.loading_preview(&HASH).is_some(), "CPU preview stays while named");
+            let draw = a.assembled_draws().last().unwrap();
+            let texture = if sampler { a.list.bindings[0].samplers[0].texture } else { draw.texture };
+            assert_eq!(texture, 5, "full_first={full_first} sampler={sampler}");
+            a.list.consumed();
+            store.textures.get_mut(&HASH).unwrap().refetchable = true;
+            assert!(store.release_pixels(&HASH));
+            assert_eq!(a.restore_unavailable(HASH), 1);
+            assert!(a.revisit(&s, &store));
+            assert_eq!(a.assembled_draws().len(), 2);
+            assert_eq!(a.preview_gpu.len(), 1, "refetch reuses CPU preview");
+            a.list.consumed();
+            a.context_restored(&store);
+            assert!(a.list.texture_ops.iter().any(|op| op.id() == a.preview_gpu[&(HASH, None, [16, 16])].id));
+        }
+    }
+}
+
+#[test]
+fn loading_preview_samplers_resolve_diffuse_and_proxy_and_keep_hint_defaults() {
+    for shader_default in [false, true] {
+        for wire in [5, 6, 7] {
+            let mut s = sampler_scene(Some(wire), shader_default);
+            let mut proxy = s.textures[&5].clone();
+            proxy.id = 7;
+            proxy.kind = TextureKind::Proxy;
+            proxy.hash = None;
+            proxy.target = Some(5);
+            s.textures.insert(7, proxy);
+            s.textures.get_mut(&6).unwrap().canvas.as_mut().unwrap().diffuse = Some(7);
+            let store = PayloadStore::default();
+            let mut a = sampler_applier(LoadingPlaceholder::Preview);
+            a.defer(HASH);
+            a.apply(&s, &full_delta(&s), &store);
+            assert_eq!(a.assembled_draws().len(), 1);
+            a.list.consumed();
+            page_preview(&mut a, 0);
+            assert!(a.revisit(&s, &store));
+            assert_eq!(a.assembled_draws().len(), 2);
+            let sampler = &a.list.bindings[0].samplers[0];
+            assert_eq!(sampler.texture, a.preview_gpu[&(HASH, None, [16, 16])].id);
+            assert_ne!(sampler.sampler & Sampler::LINEAR, 0);
+        }
+    }
+    let s = sampler_scene(None, false);
+    let store = PayloadStore::default();
+    let mut a = sampler_applier(LoadingPlaceholder::Preview);
+    a.apply(&s, &full_delta(&s), &store);
+    assert_eq!(a.assembled_draws().len(), 2);
+    assert_eq!(a.list.bindings[0].samplers[0].texture, gsw_canvas_draw_list::BLACK_TEXTURE);
+}
+
+#[test]
+fn loading_preview_multimesh_arrival_and_local_redraw_rewrite_instances() {
+    for sampler in [false, true] {
+        let (mut s, mut store) = multimesh_sampler_scene();
+        if !sampler {
+            s.items.get_mut(&2).unwrap().material = None;
+            s.items.get_mut(&2).unwrap().commands.list[0] = Command::Multimesh { multimesh: 1, tex: Some(6) };
+        }
+        store.textures.remove(&HASH);
+        let mut a = sampler_applier(LoadingPlaceholder::Preview);
+        a.defer(HASH);
+        a.apply(&s, &full_delta(&s), &store);
+        assert_eq!(a.list.instanced.len(), 1);
+        a.list.consumed();
+        page_preview(&mut a, 255);
+        assert!(a.revisit(&s, &store));
+        assert_eq!(a.list.instanced.len(), 2);
+        assert_eq!(a.list.instances.iter().map(|i| i.xform[3]).collect::<Vec<_>>(), [10., 100.]);
+        a.list.consumed();
+        override_pose(&mut a, false, 0.);
+        a.refresh_overrides(&s, &store);
+        assert_eq!(a.list.instanced.len(), 1);
+        a.list.consumed();
+        override_pose(&mut a, true, 0.);
+        a.refresh_overrides(&s, &store);
+        assert_eq!(a.list.instanced.len(), 2);
+        a.refresh_tween_materials(&s, &store, &[40]);
+        assert_eq!(a.list.instances.iter().map(|i| i.xform[3]).collect::<Vec<_>>(), [10., 100.]);
+    }
+}
+
+#[test]
+fn loading_preview_does_not_change_white_or_none_output() {
+    let s = scene(true);
+    let store = PayloadStore::default();
+    for mode in [LoadingPlaceholder::White, LoadingPlaceholder::None] {
+        let mut baseline = sampler_applier(mode);
+        baseline.defer(HASH);
+        baseline.apply(&s, &full_delta(&s), &store);
+        let mut previews = sampler_applier(mode);
+        previews.defer(HASH);
+        page_preview(&mut previews, 255);
+        previews.apply(&s, &full_delta(&s), &store);
+        assert_eq!(baseline.paint_digest(), previews.paint_digest());
+        assert_eq!(format!("{:?}", baseline.list), format!("{:?}", previews.list));
+        assert!(previews.preview_gpu.is_empty());
+    }
+}
+
+#[test]
+fn loading_preview_shared_hash_keeps_each_entries_logical_pixel_size() {
+    let mut s = scene(false);
+    let mut image = s.textures[&5].clone();
+    image.id = 8;
+    image.size_override = Some([32, 64]);
+    s.textures.insert(8, image);
+    let mut other = s.items[&2].clone();
+    other.id = 3;
+    other.draw_index = 3;
+    other.commands.list = vec![Command::TextureRect {
+        tex: Some(8), tile: false, transpose: false,
+        rect: [0., 0., 64., 32.], modulate: [1.; 4],
+    }];
+    s.items.insert(3, other);
+    s.canvases.get_mut(&1).unwrap().items.push(3);
+    let store = PayloadStore::default();
+    let mut a = sampler_applier(LoadingPlaceholder::Preview);
+    a.defer(HASH);
+    page_preview(&mut a, 255);
+    a.apply(&s, &full_delta(&s), &store);
+    assert_eq!(a.loading_previews.len(), 1, "CPU pixels shared");
+    assert_eq!(a.preview_gpu.len(), 2, "one GPU logical size per entry");
+    for id in [2, 3] {
+        let uv: Vec<_> = a.items[&id].lowered.verts.iter().map(|v| v.uv).collect();
+        let expected = [[0., 0.], [0., 1.], [1., 1.], [1., 0.]];
+        assert_eq!(uv, expected, "page keeps normalized UVs for entry {id}");
+    }
+    let draws = a.assembled_draws();
+    assert_eq!(draws.len(), 3);
+    assert_ne!(draws[1].texture, draws[2].texture);
+    assert_eq!(a.list.texture_pixel_size(draws[1].texture), [1. / 16., 1. / 16.]);
+    assert_eq!(a.list.texture_pixel_size(draws[2].texture), [1. / 32., 1. / 64.]);
+}
+
+#[test]
+fn loading_preview_cover_includes_the_linear_filter_footprint() {
+    let mut s = scene(false);
+    // This quad maps the entire destination into the center of a two-texel preview.
+    // Its first texel alone is opaque, but every covered sample also touches the second.
+    if let Command::TextureRectRegion { src, .. } = &mut s.items.get_mut(&2).unwrap().commands.list[0] {
+        *src = [6., 0., 4., 16.];
+    }
+    let store = PayloadStore::default();
+    let mut a = sampler_applier(LoadingPlaceholder::Preview);
+    a.defer(HASH);
+    a.loading_previews.insert((HASH, None), std::sync::Arc::new(crate::meta::LoadingPreview {
+        hash: HASH, region: None, width: 2, height: 1,
+        rgba: vec![255, 255, 255, 255, 255, 255, 255, 0],
+    }));
+    a.loading_preview_revision += 1;
+    a.apply(&s, &full_delta(&s), &store);
+    assert_eq!(a.assembled_draws().len(), 2);
+    assert_eq!(a.stats.covered_draws, 0);
+    assert!(a.cover_recheck());
+}
+
+fn region_preview(a: &mut Applier, key: crate::meta::PreviewRegion) {
+    a.loading_previews.insert((HASH, Some(key)), std::sync::Arc::new(crate::meta::LoadingPreview {
+        hash: HASH, region: Some(key), width: 2, height: 2, rgba: vec![255; 16],
+    }));
+    a.loading_preview_revision += 1;
+}
+
+#[test]
+fn loading_preview_regions_remap_fractional_flipped_and_edge_sources() {
+    for (src, transpose, key) in [
+        ([2.25, 3.5, 5.5, 6.25], false, [2, 3, 6, 7]),
+        ([2.25, 3.5, -5.5, -6.25], false, [2, 3, 6, 7]),
+        ([2.25, 3.5, -5.5, 6.25], true, [2, 3, 6, 7]),
+        ([-1.5, 14.5, 5., 4.], false, [0, 14, 4, 2]),
+    ] {
+        for clip_uv in [false, true] {
+            let mut s = scene(true);
+            if let Command::TextureRectRegion { src: source, transpose: tr, clip_uv: clip, .. } = &mut s.items.get_mut(&2).unwrap().commands.list[0] {
+                *source = src; *tr = transpose; *clip = clip_uv;
+            }
+            let mut full = PayloadStore::default();
+            pixels(&mut full, 255);
+            let mut reference = sampler_applier(LoadingPlaceholder::White);
+            reference.apply(&s, &full_delta(&s), &full);
+            let original = reference.items[&2].lowered.verts.clone();
+            let mut a = sampler_applier(LoadingPlaceholder::Preview);
+            a.defer(HASH);
+            region_preview(&mut a, key);
+            a.apply(&s, &full_delta(&s), &PayloadStore::default());
+            let actual = &a.items[&2].lowered.verts;
+            assert_eq!(actual.len(), original.len(), "{src:?}");
+            assert!(!actual.is_empty());
+            for (v, baseline) in actual.iter().zip(&original) {
+                assert_eq!(v.pos, baseline.pos);
+                let expected = [(baseline.uv[0] * 16. - key[0] as f32) / key[2] as f32,
+                    (baseline.uv[1] * 16. - key[1] as f32) / key[3] as f32];
+                assert_eq!(v.uv, expected, "{src:?}");
+            }
+            assert!(matches!(a.items[&2].lowered.draws[0].tex, TexRef::Preview { .. }));
+        }
+    }
+}
+
+#[test]
+fn loading_preview_region_page_arrival_orders_and_drop_fallback() {
+    for region_first in [false, true] {
+        let mut s = scene(false);
+        if let Command::TextureRectRegion { src, .. } = &mut s.items.get_mut(&2).unwrap().commands.list[0] { *src = [4., 4., 8., 8.]; }
+        let empty = PayloadStore::default();
+        let mut a = sampler_applier(LoadingPlaceholder::Preview);
+        a.defer(HASH);
+        a.apply(&s, &full_delta(&s), &empty);
+        assert!(a.items[&2].lowered.draws.is_empty());
+        if region_first { region_preview(&mut a, [4,4,8,8]); } else { page_preview(&mut a, 255); }
+        assert!(a.revisit(&s, &empty));
+        if region_first { page_preview(&mut a, 255); } else { region_preview(&mut a, [4,4,8,8]); }
+        assert!(a.revisit(&s, &empty));
+        assert_eq!(a.items[&2].lowered.verts[0].uv, [0.,0.]);
+        assert!(matches!(a.items[&2].lowered.draws[0].tex, TexRef::Preview { .. }));
+        a.loading_previews.remove(&(HASH, Some([4,4,8,8])));
+        a.loading_preview_revision += 1;
+        assert!(a.revisit(&s, &empty));
+        assert_eq!(a.items[&2].lowered.verts[0].uv, [0.25,0.25]);
+        assert_eq!(a.items[&2].lowered.draws[0].tex, TexRef::Wire(6));
+        a.loading_previews.clear(); a.loading_preview_revision += 1;
+        assert!(a.revisit(&s, &empty));
+        assert!(a.items[&2].lowered.draws.is_empty());
+    }
+}
+
+#[test]
+fn loading_preview_nine_patch_remaps_each_cell_and_prefers_full_pixels() {
+    use crate::state::Axis;
+    for source in [[2.5, 3.5, 8., 8.], [10.5, 11.5, -8., -8.]] {
+        let mut s = scene(false);
+        s.items.get_mut(&2).unwrap().commands.list = vec![Command::NinePatch {
+            tex: Some(6), rect: [0.,0.,64.,32.], source, margins: [2.;4],
+            x_axis: Axis::Tile, y_axis: Axis::TileFit, draw_center: true, modulate:[1.;4],
+        }];
+        let mut full = PayloadStore::default(); pixels(&mut full,255);
+        let mut baseline = sampler_applier(LoadingPlaceholder::White);
+        baseline.apply(&s,&full_delta(&s),&full);
+        let original = baseline.items[&2].lowered.verts.clone();
+        let key = crate::meta::preview_region_key([source[0] as f64,source[1] as f64,
+            (source[0]+source[2]) as f64,(source[1]+source[3]) as f64],[16,16]).unwrap();
+        let mut a = sampler_applier(LoadingPlaceholder::Preview);a.defer(HASH);
+        region_preview(&mut a,key);
+        a.apply(&s,&full_delta(&s),&PayloadStore::default());
+        assert_eq!(a.items[&2].lowered.verts.len(),original.len());
+        for (v, old) in a.items[&2].lowered.verts.iter().zip(&original) {
+            assert_eq!(v.uv, [(old.uv[0]*16.-key[0] as f32)/key[2] as f32,
+                (old.uv[1]*16.-key[1] as f32)/key[3] as f32]);
+        }
+        assert!(a.revisit(&s,&full));
+        assert_eq!(a.items[&2].lowered.verts,original);
+        assert_eq!(a.items[&2].lowered.draws[0].tex,TexRef::Wire(6));
+    }
+}
+
+#[test]
+fn loading_preview_region_outside_entry_logical_size_uses_page() {
+    let mut s = scene(false);
+    s.textures.get_mut(&5).unwrap().size_override = Some([8,8]);
+    if let Command::TextureRectRegion { src, .. } = &mut s.items.get_mut(&2).unwrap().commands.list[0] { *src = [4.,4.,8.,8.]; }
+    let mut a = sampler_applier(LoadingPlaceholder::Preview);a.defer(HASH);
+    page_preview(&mut a,255);region_preview(&mut a,[4,4,8,8]);
+    a.apply(&s,&full_delta(&s),&PayloadStore::default());
+    assert_eq!(a.preview_gpu.len(),1);
+    assert_eq!(a.items[&2].lowered.draws[0].tex,TexRef::Wire(6));
+    assert_eq!(a.items[&2].lowered.verts[0].uv,[0.5,0.5]);
+}
+
+#[test]
+fn loading_preview_region_cover_follows_region_then_page_then_full_pixels() {
+    let mut s = scene(false);
+    if let Command::TextureRectRegion { src, .. } = &mut s.items.get_mut(&2).unwrap().commands.list[0] {
+        *src = [4., 4., 8., 8.];
+    }
+    let mut store = PayloadStore::default();
+    let mut a = sampler_applier(LoadingPlaceholder::Preview);
+    a.defer(HASH);
+    page_preview(&mut a, 255);
+    region_preview(&mut a, [4, 4, 8, 8]);
+    let preview = std::sync::Arc::make_mut(
+        a.loading_previews.get_mut(&(HASH, Some([4, 4, 8, 8]))).unwrap(),
+    );
+    for pixel in preview.rgba.chunks_exact_mut(4) {
+        pixel[3] = 0;
+    }
+    a.apply(&s, &full_delta(&s), &store);
+    assert_eq!(a.stats.covered_draws, 0, "transparent region beats opaque page");
+    assert!(a.cover_recheck());
+    a.list.consumed();
+    a.loading_previews.remove(&(HASH, Some([4, 4, 8, 8])));
+    a.loading_preview_revision += 1;
+    assert!(a.revisit(&s, &store));
+    assert_eq!(a.stats.covered_draws, 1, "page opacity applies after region drops");
+    assert!(a.cover_recheck());
+    a.list.consumed();
+    pixels(&mut store, 0);
+    assert!(a.revisit(&s, &store));
+    assert_eq!(a.stats.covered_draws, 0, "full pixels replace advisory opacity");
+    assert!(a.cover_recheck());
 }

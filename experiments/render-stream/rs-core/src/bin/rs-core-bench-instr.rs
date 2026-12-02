@@ -42,7 +42,7 @@ fn run(data: &[u8]) -> Result<(usize, u64), wire::Error> {
             | Accepted::Tween
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
-            | Accepted::ResourceUnhint { .. } => {}
+            | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}
             Accepted::Transaction => {
                 payloads.accept_transaction(&v, span.bytes(data))?;
                 applier.prepare(v.state(), v.delta());

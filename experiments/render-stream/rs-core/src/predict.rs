@@ -2781,7 +2781,7 @@ pub fn to13_with(
             Decoded::Tween(_) => unreachable!("tween at /12"),
             Decoded::ItemMeta(_) => unreachable!("item_meta at /12"),
             // Nor a hint record (an unknown type below /15).
-            Decoded::ResourceHint(_) | Decoded::ResourceUnhint(_) => {
+            Decoded::ResourceHint(_) | Decoded::ResourceUnhint(_) | Decoded::LoadingPreview(_) => {
                 unreachable!("resource hints at /12")
             }
         }
@@ -2824,7 +2824,7 @@ pub fn to12(data13: &[u8], no_reset: bool) -> Result<Vec<u8>, Error> {
             crate::validate::Accepted::ItemMeta => {}
             // A /13 stream has no hint records (unknown types below /15).
             crate::validate::Accepted::ResourceHint { .. }
-            | crate::validate::Accepted::ResourceUnhint { .. } => unreachable!("hints at /13"),
+            | crate::validate::Accepted::ResourceUnhint { .. } | crate::validate::Accepted::LoadingPreview { .. } => unreachable!("hints at /13"),
         }
         out_lens.push(out.len() - at);
         in_lens.push(rec.len());

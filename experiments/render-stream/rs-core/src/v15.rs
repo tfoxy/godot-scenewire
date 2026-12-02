@@ -55,7 +55,7 @@ pub fn to14_from15(data15: &[u8]) -> Result<Vec<u8>, Error> {
         let rec = span.bytes(data15);
         let at = out.len();
         match v.accept(rec, span.offset)? {
-            Accepted::ResourceHint { .. } | Accepted::ResourceUnhint { .. } => {}
+            Accepted::ResourceHint { .. } | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}
             Accepted::End => crate::predict::fix_end(rec, &out_lens, &in_lens, &mut out),
             Accepted::Transaction => {
                 let meta_len = wire::le_u32(rec, 4) as usize;

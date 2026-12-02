@@ -170,6 +170,8 @@ bool parse_gate8_policy(const char *stream_version, const char *adopt, const cha
       parsed.file_version = rs2::ProtocolVersion::V17;
     } else if (text == "16") {
       parsed.file_version = rs2::ProtocolVersion::V16;  // render-stream-16.md
+    } else if (text == "21") {
+      parsed.file_version = rs2::ProtocolVersion::V21;
     } else if (text == "20") {
       parsed.file_version = rs2::ProtocolVersion::V20;
     } else if (text == "19") {
@@ -178,7 +180,7 @@ bool parse_gate8_policy(const char *stream_version, const char *adopt, const cha
       parsed.file_version = rs2::ProtocolVersion::V18;
     } else {
       *error = "invalid GRC_STREAM_VERSION=" + text +
-               " (expected 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 or 20)";
+               " (expected 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21)";
       return false;
     }
     parsed.stream_version_set = true;
@@ -297,6 +299,10 @@ std::vector<std::string> gate8_live_subprotocols(const Gate8Policy &policy) {
   // `source_format` below /8 and R8/RG8 are legal payload formats at /6, so an older client reads a
   // default-decoded texture as a plain one.
   const bool narrow = policy.any();
+  if (policy.file_version == rs2::ProtocolVersion::V21) {
+    return {rs2::kSubprotocolV21, rs2::kSubprotocolV20, rs2::kSubprotocolV19, rs2::kSubprotocolV18,
+            rs2::kSubprotocolV17, rs2::kSubprotocolV16};
+  }
   if (policy.file_version == rs2::ProtocolVersion::V20) {
     return {rs2::kSubprotocolV20, rs2::kSubprotocolV19, rs2::kSubprotocolV18,
             rs2::kSubprotocolV17, rs2::kSubprotocolV16};

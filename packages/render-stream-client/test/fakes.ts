@@ -375,6 +375,7 @@ export function harness(
     | "prefetchBudgetBytes"
     | "frameCap"
     | "clientTweens"
+    | "loadingPreviews"
   > = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,

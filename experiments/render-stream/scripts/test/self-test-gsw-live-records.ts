@@ -15,7 +15,10 @@
 // Exits non-zero if any assertion fails.
 
 import * as abi from "../../../../packages/render-stream-client/src/abi";
-import { liveRecordKind } from "../../web/gsw-receiver/records";
+import {
+  fileRecordSkipped,
+  liveRecordKind,
+} from "../../web/gsw-receiver/records";
 
 let assertions = 0;
 const failures: string[] = [];
@@ -53,6 +56,10 @@ check(
   "resource_unhint is not skipped",
 );
 check(
+  liveRecordKind(abi.ACCEPT_LOADING_PREVIEW) === "skip",
+  "loading_preview is not skipped",
+);
+check(
   liveRecordKind(abi.ACCEPT_RESOURCE) === "resource",
   "a resource record is not a resource",
 );
@@ -62,6 +69,27 @@ check(
 );
 const unknown = Math.max(...codes.map((c) => c[1])) + 1;
 check(liveRecordKind(unknown) === null, `unknown code ${unknown} has a kind`);
+
+for (const [name, code] of codes) {
+  const skipped =
+    code === abi.ACCEPT_ITEM_META ||
+    code === abi.ACCEPT_RESOURCE_HINT ||
+    code === abi.ACCEPT_RESOURCE_UNHINT ||
+    code === abi.ACCEPT_LOADING_PREVIEW;
+  check(
+    fileRecordSkipped(code) === skipped,
+    `${name} file replay skip mismatch`,
+  );
+}
+const fileFrames = [
+  abi.ACCEPT_TRANSACTION,
+  abi.ACCEPT_LOADING_PREVIEW,
+  abi.ACCEPT_TRANSACTION,
+].filter((code) => !fileRecordSkipped(code));
+check(
+  fileFrames.length === 2,
+  "file replay emits extra transaction frame entries",
+);
 
 for (const f of failures) console.error(`FAIL ${f}`);
 console.log(

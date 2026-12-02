@@ -33,6 +33,8 @@ import {
   clientProtocol,
   coreStartOptions,
   gpuFormatsOf,
+  type LoadingPreviewRequest,
+  loadingPreviewRequest,
 } from "./hello";
 import type { HintEntry } from "./hints";
 import {
@@ -162,8 +164,12 @@ export interface RenderStreamClientOptions {
   /** Play announced Godot tweens locally. Opt-in, approximate parity; requires /17 or later. /19 also grants material parameters; select a /19 endpoint explicitly. Default false. */
   clientTweens?: boolean;
   /** Pending named texture payloads draw white by default. "none" omits affected draws until
-   * their payload arrives. Client-local; unset and freed texture fallbacks keep drawing. */
-  loadingPlaceholder?: "white" | "none";
+   * their payload arrives. "preview" draws /21 loading previews when available, otherwise omits
+   * the draw. Unset and freed texture fallbacks keep drawing. */
+  loadingPlaceholder?: "white" | "none" | "preview";
+  /** Preview maximum sides in pixels. Requires "preview" and /21; defaults page 64, region 32.
+   * Region 0 requests page previews only. Previews draw with linear filtering. */
+  loadingPreview?: Partial<LoadingPreviewRequest>;
   /** Hint GETs at once (default 2). At most 3, reserving a slot for demand; 0 disables prefetch. */
   prefetchMaxInFlight?: number;
   /** Per-connection hint payload byte budget, completed plus in flight (default 64 MiB). */
@@ -396,11 +402,17 @@ export function createRenderStreamClient(
   if (
     options.loadingPlaceholder !== undefined &&
     options.loadingPlaceholder !== "white" &&
-    options.loadingPlaceholder !== "none"
+    options.loadingPlaceholder !== "none" &&
+    options.loadingPlaceholder !== "preview"
   )
     throw new TypeError(
-      'render-stream client: loadingPlaceholder must be "white" or "none"',
+      'render-stream client: loadingPlaceholder must be "white", "none" or "preview"',
     );
+  loadingPreviewRequest(
+    endpoint.protocol,
+    options.loadingPlaceholder,
+    options.loadingPreview,
+  );
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
   clientProtocol(
@@ -664,6 +676,11 @@ class Client implements RenderStreamClient {
 
   setEndpoint(e: RenderStreamEndpoint): void {
     const next = validateEndpoint(e);
+    loadingPreviewRequest(
+      next.protocol,
+      this.o.loadingPlaceholder,
+      this.o.loadingPreview,
+    );
     clientProtocol(
       next.protocol,
       this.ext?.request,
@@ -826,6 +843,11 @@ class Client implements RenderStreamClient {
             this.coverTiles,
             this.backingScale,
             this.o.loadingPlaceholder,
+            loadingPreviewRequest(
+              protocol,
+              this.o.loadingPlaceholder,
+              this.o.loadingPreview,
+            ),
           ),
         );
       } catch (e) {
@@ -880,6 +902,11 @@ class Client implements RenderStreamClient {
       recorder: this.recorder,
       resourceHints: this.o.resourceHints === true,
       clientTweens: this.o.clientTweens === true,
+      loadingPreviews: loadingPreviewRequest(
+        this.endpoint.protocol,
+        this.o.loadingPlaceholder,
+        this.o.loadingPreview,
+      ),
       prefetchMaxInFlight: this.o.prefetchMaxInFlight,
       prefetchBudgetBytes: this.o.prefetchBudgetBytes,
       frameCap: this.frameCap,

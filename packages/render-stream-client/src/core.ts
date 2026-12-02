@@ -7,6 +7,7 @@ import {
   ACCEPT_END,
   ACCEPT_HELD,
   ACCEPT_ITEM_META,
+  ACCEPT_LOADING_PREVIEW,
   ACCEPT_NEEDS_PAYLOADS,
   ACCEPT_RESOURCE,
   ACCEPT_RESOURCE_HINT,
@@ -127,6 +128,7 @@ export type CoreMessage =
   /** An item_meta record (identities for extensions): nothing to apply, no ack. */
   | { kind: "item_meta" }
   | { kind: "tween" }
+  | { kind: "loading_preview" }
   /** W11t: a based message that did not decode: ask the host for a `coding` resync. */
   | { kind: "coding-resync"; seq: number; error: string }
   /** A /15 `resource_hint` (render-stream-15.md): advisory, nothing to apply, no ack. `held`:
@@ -646,6 +648,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       // W13c: a patch dropped while a predict-check resync awaits its full.
       if (code === ACCEPT_HELD) return { kind: "held" };
       if (code === 8) return { kind: "tween" };
+      if (code === ACCEPT_LOADING_PREVIEW) return { kind: "loading_preview" };
       if (code === ACCEPT_ITEM_META) return { kind: "item_meta" };
       return this.hintMessage(code === ACCEPT_RESOURCE_HINT);
     }

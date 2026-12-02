@@ -87,6 +87,7 @@ await withQuietLock(
         ["restored_surface_cases", "regression_resync_delivers_frees", 1],
         ["cached_copy_cases", "browser_static_copy_pixels", 64],
         ["reset_copy_cases", "browser_static_reset_clears_copies", 1],
+        ["loading_preview_cases", "browser_loading_preview_pixels", 12],
       ] as const;
       const report: Record<string, number> = {
         passed: 0,

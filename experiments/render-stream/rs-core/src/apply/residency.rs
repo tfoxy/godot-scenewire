@@ -95,6 +95,8 @@ pub struct Names {
     /// PH2 sabotage `ph2-skip-material-textures`: the fast path never re-builds, so a named
     /// material's new texture parameter is not named.
     pub skip_material_rebuild: bool,
+    /// Preview draws follow a CanvasTexture diffuse proxy to its image payload.
+    pub diffuse_proxies: bool,
     /// P3-CT: the directly named (commands, instance parameters, materials) `ok` canvas textures.
     canvas_named: BTreeSet<Id>,
     /// P3-CT: their diffuses, named through them.
@@ -153,11 +155,12 @@ fn item_names(it: &crate::state::Item) -> Vec<Id> {
 impl Names {
     pub fn clear(&mut self) {
         let generation = self.generation + 1;
-        let (oracle, sabotage) = (self.always_rebuild_materials, self.skip_material_rebuild);
+        let (oracle, sabotage, diffuse_proxies) = (self.always_rebuild_materials, self.skip_material_rebuild, self.diffuse_proxies);
         *self = Names::default();
         self.generation = generation;
         self.always_rebuild_materials = oracle;
         self.skip_material_rebuild = sabotage;
+        self.diffuse_proxies = diffuse_proxies;
     }
 
     pub fn is_named(&self, id: Id) -> bool {
@@ -197,21 +200,29 @@ impl Names {
                 dirty |= self.canvas_named.remove(&id);
             }
         }
-        dirty |= upserted.iter().any(|id| self.canvas_named.contains(id));
+        dirty |= upserted.iter().any(|id| self.canvas_named.contains(id)
+            || (self.diffuse_proxies && self.from_canvas.contains(id)));
         if !dirty {
             return;
         }
-        let set: BTreeSet<Id> = self
-            .canvas_named
-            .iter()
-            .filter_map(|c| {
-                let t = state.textures.get(c)?;
-                match t.kind {
-                    TextureKind::Proxy => t.target,
-                    _ => t.canvas.as_ref()?.diffuse,
+        let mut set = BTreeSet::new();
+        for c in &self.canvas_named {
+            let Some(t) = state.textures.get(c) else { continue; };
+            let target = match t.kind {
+                TextureKind::Proxy => t.target,
+                _ => t.canvas.as_ref().and_then(|c| c.diffuse),
+            };
+            if let Some(id) = target {
+                set.insert(id);
+                if self.diffuse_proxies && t.kind == TextureKind::Canvas {
+                    if let Some(proxy) = state.textures.get(&id).filter(|p| {
+                        p.kind == TextureKind::Proxy && p.status == EntryStatus::Ok
+                    }) {
+                        set.extend(proxy.target);
+                    }
                 }
-            })
-            .collect();
+            }
+        }
         for t in set.symmetric_difference(&self.from_canvas) {
             self.changed.insert(*t);
         }

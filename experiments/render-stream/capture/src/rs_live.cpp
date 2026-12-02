@@ -139,6 +139,7 @@ struct Value {
   std::uint64_t number = 0;
   // the one nested value of any control message, the
   // /13 hello's `item_meta`: an object whose values are arrays of strings.
+  std::optional<PreviewGrant> preview_grant;
   bool is_object = false;
   std::vector<std::pair<std::string, std::vector<std::string>>> object;
 };
@@ -178,6 +179,25 @@ class Parser {
           if (!integer(&value.number)) {
             return fail(error, "\"" + key + "\" is not a non-negative integer <= 2^53-1");
           }
+        } else if (c == '{' && key == "loading_previews") {
+          const auto start = p_;
+          std::vector<std::pair<std::string, Value>> sizes;
+          // Parse the nested object with the same strict integer and duplicate-key rules.
+          std::size_t end = s_.find('}', p_);
+          if (end == std::string::npos || !Parser(s_.substr(p_, end-p_+1)).parse(&sizes, error) ||
+              sizes.size() != 2 || sizes[0].first != "page" || sizes[1].first != "region")
+            return fail(error, "loading_previews requires page, region in order");
+          auto number = [](const Value &v) { return !v.is_bool && !v.is_null && !v.is_string && !v.is_object && !v.preview_grant; };
+          const auto page = sizes[0].second.number, region = sizes[1].second.number;
+          if (!number(sizes[0].second) || !number(sizes[1].second) ||
+              (page != 16 && page != 32 && page != 64) || (region != 0 && region != 16 && region != 32))
+            return fail(error, "loading_previews invalid sizes");
+          // The session echoes this object verbatim and requires canonical meta.
+          const auto canonical = "{\"page\":" + std::to_string(page) + ",\"region\":" + std::to_string(region) + "}";
+          if (s_.substr(start, end-start+1) != canonical)
+            return fail(error, "loading_previews requires canonical sizes");
+          p_ = end + 1;
+          value.preview_grant = PreviewGrant{static_cast<std::uint32_t>(page), static_cast<std::uint32_t>(region), s_.substr(start,p_-start)};
         } else if (c == '{' && key == "item_meta") {
           value.is_object = true;
           if (!string_lists(&value.object)) {
@@ -448,7 +468,8 @@ std::size_t stage_index(AckStage stage) { return static_cast<std::size_t>(stage)
 
 // The hello `protocol` string of a version (render-stream-N.md "Live transport").
 const char *protocol_string(ProtocolVersion version) {
-  return version == ProtocolVersion::V20 ? kProtocolV20
+  return version == ProtocolVersion::V21 ? kProtocolV21
+       : version == ProtocolVersion::V20 ? kProtocolV20
          : version == ProtocolVersion::V19 ? kProtocolV19
          : version == ProtocolVersion::V18   ? kProtocolV18
          : is_v17_or_later(version) ? kProtocolV17
@@ -577,6 +598,12 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   const bool optional_item_meta =
       message.type == ControlType::Hello && is_v13_or_later(version);
   for (const auto &field : fields) {
+    if (message.type == ControlType::Hello && version >= ProtocolVersion::V21 && field.first == "loading_previews") {
+      if (!field.second.preview_grant) return fail("loading_previews requires sizes");
+      if (fields.back().first != "loading_previews") return fail("loading_previews must be last");
+      message.loading_previews = field.second.preview_grant;
+      continue;
+    }
     if (message.type == ControlType::Hello && is_v17_or_later(version) &&
         field.first == "client_tweens") {
       if (!field.second.is_bool || field.second.number != 1) return fail("client_tweens must be true");
@@ -874,6 +901,12 @@ struct Hub::Conn {
   bool hello_received = false;
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;
+  std::optional<PreviewGrant> loading_previews;
+  std::map<std::string, std::set<PreviewRegion>> previews_sent;
+  std::set<PreviewKey> previews_pending;
+  std::set<std::string> preview_names;
+  std::shared_ptr<const rs::Captured> preview_demand_base;
+  std::map<std::string, std::uint64_t> preview_first_frame;
   Session session;
   std::uint64_t next_seq = 1;
   // The credit window: the sent seqs that
@@ -1061,6 +1094,7 @@ struct Hub::Counters {
   std::uint64_t coded_wire_bytes = 0;
   std::uint64_t coding_ns = 0;
   std::uint64_t shared_sends = 0;
+  std::uint64_t preview_records = 0, preview_bytes = 0;
   std::uint64_t resource_records = 0;
   std::uint64_t resource_bytes = 0;
   std::uint64_t record_bytes_total = 0;  // the records' message bytes (EndStats::bytes_total)
@@ -1114,6 +1148,7 @@ struct Hub::Job {
   std::vector<std::shared_ptr<const rs::item_meta::Batch>> meta_batches;
   // render-stream-15.md: hint and unhint records, sent after the transaction (or alone).
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> hints;
+  std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> previews;
   bool send = true;      // false: drop-message (formed, tapped, never sent)
   bool reorder = false;  // HC5 sabotage: the transaction goes out before its records
   // The frame line (log_frame), written when the job completes.
@@ -1563,6 +1598,11 @@ void Hub::close_files(Conn &c) {
 }
 
 void Hub::release_closed(Conn &c) {
+  if (c.loading_previews) {
+    --preview_viewers_;
+    ++preview_demand_epoch_;
+    c.preview_demand_base.reset();
+  }
   if (c.meta_grant != nullptr) {
     ++item_meta_version_;  // TAG1: the union may shrink to nothing
   }
@@ -1648,7 +1688,8 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       // ID3: render-stream.14 -> /14 (render-stream-14.md), listed only under a v2 grant.
       // render-stream.15 -> /15 (render-stream-15.md), listed only under GRC_STREAM_VERSION=15.
       // VS2: render-stream.16 -> /16 (render-stream-16.md), listed only under GRC_STREAM_VERSION=16.
-      c.version = event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
+      c.version = event.subprotocol == kSubprotocolV21 ? ProtocolVersion::V21
+                : event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
                   : event.subprotocol == kSubprotocolV19 ? ProtocolVersion::V19
                   : event.subprotocol == kSubprotocolV18   ? ProtocolVersion::V18
                   : event.subprotocol == kSubprotocolV17 ? ProtocolVersion::V17
@@ -1674,7 +1715,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       }
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
-        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
+        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
         c.log = grc::rs::open_file(path_join(config_.tap_dir, "live-" + n + ".jsonl"), "wb");
         // P3-SP: the stream copy is one frame's messages per flush (flush_taps), so a buffer
         // that holds them keeps it to about one write per frame.
@@ -1864,6 +1905,8 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         return;
       }
       c.client_tweens = message.client_tweens;
+      c.loading_previews = message.loading_previews;
+      if (c.loading_previews) { ++preview_viewers_; ++preview_demand_epoch_; }
       if (c.client_tweens) tweens_.grant(c.s.connection, c.version);
       c.hello_received = true;
       c.credit = true;  // the hello is the credit for the session and seq 1
@@ -2497,6 +2540,268 @@ void Hub::form_item_meta(Job &job, bool full,
   o.max_record_bytes = std::max<std::uint64_t>(o.max_record_bytes, bytes.size());
 }
 
+bool Hub::has_preview_viewer() const { return preview_viewers_ != 0; }
+
+const rs::PreviewDemand &Hub::preview_demand() {
+  sync();
+  if (preview_demand_cached_epoch_ == preview_demand_epoch_) return preview_demand_;
+  preview_demand_cached_epoch_ = preview_demand_epoch_;
+  preview_demand_ = {};
+  if (!has_preview_viewer()) return preview_demand_;
+  std::map<std::string, std::uint64_t> first_frames;
+  for (const auto &entry : conns_) if (entry.second->state != State::Closed && entry.second->loading_previews) {
+    for (const auto &p : entry.second->preview_first_frame) {
+      const auto inserted = first_frames.emplace(p.first, p.second);
+      inserted.first->second = std::min(inserted.first->second, p.second);
+    }
+  }
+  for (const auto &entry : conns_) {
+    const auto &c = *entry.second;
+    if (c.state != State::Streaming || !c.loading_previews || !c.s.sent) continue;
+    preview_demand_.retained.insert(c.preview_names.begin(), c.preview_names.end());
+    if (c.session.resources.delivery == Delivery::Inline) continue;
+    auto add = [&](const rs::PreviewSource &source, PreviewRegion region) {
+      const auto size = region ? c.loading_previews->region : c.loading_previews->page;
+      if (!size || !source.body) return;
+      const auto sent = c.previews_sent.find(source.hash);
+      if (sent != c.previews_sent.end() && (sent->second.count(region) ||
+          (region && sent->second.size() - sent->second.count(std::nullopt) >= kPreviewRegionsPerHash))) return;
+      const rs::PreviewKey key{source.hash, region, size};
+      const auto held = previews_.find(source.hash);
+      if (held != previews_.end() && (held->second.count(PreviewKey{source.hash, region, size}) ||
+                                     held->second.count(PreviewKey{source.hash, region, 0}))) return;
+      if (region && !preview_demand_.requests.count(key)) {
+        std::size_t held_regions = 0;
+        if (held != previews_.end()) for (const auto &r : held->second)
+          if (r.first.region && r.first.size == size) ++held_regions;
+        if (held_regions >= kPreviewRegionsPerHash) return;
+        std::size_t count = held_regions;
+        for (const auto &r : preview_demand_.requests) if (r.first.hash == key.hash && r.first.size == size && r.first.region) ++count;
+        if (count >= kPreviewRegionsPerHash) return;
+      }
+      auto &candidates = preview_demand_.requests[key];
+      const auto same_source = [&](const rs::PreviewSource &candidate) {
+        return std::tie(candidate.id, candidate.rid, candidate.version) ==
+               std::tie(source.id, source.rid, source.version);
+      };
+      if (std::none_of(candidates.begin(), candidates.end(), same_source)) candidates.push_back(source);
+    };
+    std::map<std::uint32_t, rs::PreviewSource> sources;
+    if (c.base) for (const auto &t : c.base->state.textures) {
+      if (t.kind != TextureKind::Image || t.status != TextureStatus::Ok || !t.has_hash ||
+          t.width <= 0 || t.height <= 0 || t.payload_bytes <= c.session.resources.inline_max_bytes) continue;
+      const auto body = c.base->payloads.find(t.hash);
+      if (body == c.base->payloads.end()) continue;
+      rs::PreviewSource source;
+      source.body = body->second; source.id = t.id; source.version = t.version;
+      source.published_frame = first_frames.at(t.hash);
+      source.hash = t.hash; source.format = t.format;
+      source.width = std::uint32_t(t.width); source.height = std::uint32_t(t.height);
+      source.logical_width = t.size_override_w ? t.size_override_w : source.width;
+      source.logical_height = t.size_override_h ? t.size_override_h : source.height;
+      sources[t.id] = source;
+      add(source, std::nullopt);
+    }
+    std::map<std::uint32_t, const TextureEntry *> textures;
+    if (c.loading_previews->region && c.base) for (const auto &t : c.base->state.textures) textures[t.id] = &t;
+    if (c.loading_previews->region && c.base) for (const auto &item : c.base->state.items) {
+      for (const auto &cmd : item.commands) {
+        if (!cmd.has_tex || (cmd.kind != CommandKind::AddTextureRectRegion &&
+            cmd.kind != CommandKind::AddMsdfTextureRectRegion && cmd.kind != CommandKind::AddNinePatch)) continue;
+        auto id = cmd.tex;
+        for (std::size_t depth = 0; !sources.count(id) && depth < textures.size(); ++depth) {
+          const auto texture = textures.find(id);
+          if (texture == textures.end() || texture->second->status != TextureStatus::Ok) break;
+          const auto &t = *texture->second;
+          if (t.kind == TextureKind::Proxy && t.has_target) id = t.target;
+          else if (t.kind == TextureKind::Canvas && t.has_canvas && t.canvas.has_diffuse) id = t.canvas.diffuse;
+          else break;
+        }
+        const auto found = sources.find(id);
+        if (found == sources.end()) continue;
+        const auto &source = found->second;
+        const auto region = rs::preview_region_key(cmd.src[0], cmd.src[1], cmd.src[2], cmd.src[3],
+                                                   source.logical_width, source.logical_height);
+        if (region) add(source, region);
+      }
+    }
+    if (hints_) for (const auto &named : c.hint_sent.hinted) {
+      if (named.second.spent) continue;
+      const auto *h = hints_->held(named.first);
+      if (!h || h->hint.width <= 0 || h->hint.height <= 0 || h->hint.payload_bytes <= c.session.resources.inline_max_bytes) continue;
+      rs::PreviewSource source;
+      source.body = h->body; source.rid = h->rid; source.hash = h->hint.hash; source.format = h->hint.format;
+      source.width = source.logical_width = std::uint32_t(h->hint.width);
+      source.height = source.logical_height = std::uint32_t(h->hint.height);
+      source.published_frame = first_frames.at(source.hash);
+      add(source, std::nullopt);
+    }
+  }
+  return preview_demand_;
+}
+
+std::vector<PreviewGrant> Hub::preview_grants() const {
+  std::vector<PreviewGrant> grants;
+  for (const auto &entry : conns_) {
+    const auto &c = *entry.second;
+    if (c.state == State::Closed || !c.loading_previews) continue;
+    const auto &g = *c.loading_previews;
+    if (std::none_of(grants.begin(), grants.end(), [&](const PreviewGrant &v) { return v.page == g.page && v.region == g.region; })) grants.push_back(g);
+  }
+  return grants;
+}
+
+std::size_t Hub::retained_preview_count() const {
+  std::size_t n = 0;
+  for (const auto &entry : previews_) n += entry.second.size();
+  return n;
+}
+
+bool Hub::offer_preview(const std::string &hash, PreviewRegion region, std::uint32_t width, std::uint32_t height,
+                        const std::vector<std::uint8_t> &rgba, std::uint32_t granted_size) {
+  sync();
+  if (!has_preview_viewer()) return false;
+  if (hash.size() != 64 || hash.find_first_not_of("0123456789abcdef") != std::string::npos ||
+      width == 0 || width > 64 || height == 0 || height > 64 || rgba.size() != width * height * 4) return false;
+  if (region && ((*region)[2] == 0 || (*region)[3] == 0)) return false;
+  const auto size = granted_size;
+  const auto grants = preview_grants();
+  if (std::none_of(grants.begin(), grants.end(), [&](const PreviewGrant &g) {
+      return (size == 0 || (region ? g.region : g.page) == size) && (region ? g.region : g.page) >= std::max(width,height);
+    })) return false;
+  PreviewKey key{hash, region, size};
+  auto &held = previews_[hash];
+  if (region && held.count(key) == 0) {
+    std::size_t count = 0;
+    for (const auto &v : held) if (v.first.region && v.first.size == size) ++count;
+    if (count >= kPreviewRegionsPerHash) return false;
+  }
+  std::string rect = "null";
+  if (region) { rect = "["; for (unsigned i=0;i<4;++i) { if(i) rect += ","; rect += std::to_string((*region)[i]); } rect += "]"; }
+  const std::string meta = "{\"type\":\"loading_preview\",\"hash\":\"" + hash +
+      "\",\"region\":" + rect + ",\"width\":" + std::to_string(width) + ",\"height\":" + std::to_string(height) +
+      ",\"blocks\":[{\"name\":\"rgba8\",\"type\":\"u8\",\"count\":" + std::to_string(rgba.size()) + "}]}";
+  std::vector<std::uint8_t> bytes;
+  auto u32 = [&bytes](std::uint32_t n) { for (unsigned i = 0; i < 4; ++i) bytes.push_back(static_cast<std::uint8_t>(n >> (8 * i))); };
+  u32(static_cast<std::uint32_t>(4 + meta.size() + 4 + 4 + rgba.size()));
+  u32(static_cast<std::uint32_t>(meta.size()));
+  bytes.insert(bytes.end(), meta.begin(), meta.end()); u32(1); u32(static_cast<std::uint32_t>(rgba.size()));
+  bytes.insert(bytes.end(), rgba.begin(), rgba.end());
+  ++preview_demand_epoch_;
+  held[key] = PreviewValue{width, height, std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes))};
+  preview_prune_.insert(hash);
+  for (auto &entry : conns_) {
+    auto &c = *entry.second;
+    if (c.state != State::Closed && c.loading_previews && c.preview_names.count(hash)) c.previews_pending.insert(key);
+  }
+  return true;
+}
+
+void Hub::prune_previews(const rs::Captured *snapshot) {
+  for (auto &entry : conns_) {
+    auto &c = *entry.second;
+    if (!c.loading_previews) continue;
+    if (c.state == State::Closed && !c.preview_names.empty()) {
+      preview_prune_.insert(c.preview_names.begin(), c.preview_names.end());
+      c.preview_names.clear(); c.previews_pending.clear(); c.previews_sent.clear();
+    }
+  }
+  std::set<std::string> current_names;
+  if (!preview_prune_.empty() && snapshot != nullptr) for (const auto &t : snapshot->state.textures)
+    if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok && t.has_hash) current_names.insert(t.hash);
+  std::set<std::string> waiting_names;
+  for (const auto &hash : preview_prune_) {
+    bool named = false;
+    for (const auto &entry : conns_) if (entry.second->loading_previews && entry.second->preview_names.count(hash)) { named = true; break; }
+    if (!named) {
+      if (current_names.count(hash) || (hints_ != nullptr && hints_->held(hash) != nullptr)) {
+        // Credit can delay the first transaction naming this result. Recheck only these waiting
+        // hashes; connection-named results are reconsidered when their last sent name leaves.
+        waiting_names.insert(hash);
+      } else {
+        previews_.erase(hash);
+      }
+    }
+  }
+  preview_prune_ = std::move(waiting_names);
+}
+
+void Hub::queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns) {
+  std::set<std::string> names;
+  if (c.base != nullptr) for (const auto &t : c.base->state.textures)
+    if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok && t.has_hash) names.insert(t.hash);
+  for (const auto &h : c.hint_sent.hinted) if (!h.second.spent) names.insert(h.first);
+  for (const auto &h : c.preview_names) if (!names.count(h)) {
+    preview_prune_.insert(h);
+    c.previews_sent.erase(h);
+  }
+  for (const auto &h : names) if (!c.preview_names.count(h)) {
+    const auto found = previews_.find(h);
+    if (found != previews_.end()) for (const auto &p : found->second) c.previews_pending.insert(p.first);
+  }
+  if (c.preview_names != names || c.preview_demand_base != c.base) ++preview_demand_epoch_;
+  c.preview_demand_base = c.base;
+  for (auto it = c.preview_first_frame.begin(); it != c.preview_first_frame.end();) {
+    if (!names.count(it->first)) it = c.preview_first_frame.erase(it); else ++it;
+  }
+  for (const auto &hash : names) c.preview_first_frame.emplace(hash, frame);
+  c.preview_names = std::move(names);
+  std::size_t queued = 0;
+  for (auto it = c.previews_pending.begin(); it != c.previews_pending.end();) {
+    const auto key = *it;
+    const auto found = previews_.find(key.hash);
+    if (!c.preview_names.count(key.hash) || found == previews_.end() || !found->second.count(key)) { it = c.previews_pending.erase(it); continue; }
+    const auto &p = found->second.at(key);
+    const auto max = key.region ? c.loading_previews->region : c.loading_previews->page;
+    bool allowed = max >= std::max(p.width,p.height) && (key.size == 0 || max == key.size) && c.session.resources.delivery != Delivery::Inline;
+    const auto sent = c.previews_sent.find(key.hash);
+    if (sent != c.previews_sent.end()) {
+      if (sent->second.count(key.region)) allowed = false;
+      const auto regions = sent->second.size() - sent->second.count(std::nullopt);
+      if (key.region && regions >= kPreviewRegionsPerHash) allowed = false;
+    }
+    bool resolved = false;
+    if (c.base != nullptr) for (const auto &t : c.base->state.textures) {
+      if (t.kind != TextureKind::Image || t.status != TextureStatus::Ok || !t.has_hash || t.hash != key.hash) continue;
+      resolved = true;
+      if (t.payload_bytes <= c.session.resources.inline_max_bytes) allowed = false;
+      if (key.region) {
+        const auto &r = *key.region;
+        const auto w = t.size_override_w ? t.size_override_w : t.width;
+        const auto h = t.size_override_h ? t.size_override_h : t.height;
+        if (std::uint64_t(r[0])+r[2] > std::uint64_t(w) || std::uint64_t(r[1])+r[3] > std::uint64_t(h)) allowed = false;
+      }
+    }
+    if (c.hint_sent.contains(key.hash) && hints_ != nullptr) {
+      const auto *h = hints_->held(key.hash);
+      if (h && h->hint.payload_bytes <= c.session.resources.inline_max_bytes) allowed = false;
+      if (h && !resolved && key.region && (std::uint64_t((*key.region)[0])+(*key.region)[2] > std::uint64_t(h->hint.width) ||
+          std::uint64_t((*key.region)[1])+(*key.region)[3] > std::uint64_t(h->hint.height))) allowed = false;
+    }
+    if (!allowed || p.bytes->size() > c.s.max_message_bytes) { it = c.previews_pending.erase(it); continue; }
+    if (queued + p.bytes->size() > kPreviewBytesPerFrame) break;
+    Job &job = batch_job(c); job.frame = frame; job.now_ns = now_ns; job.max_message_bytes = c.s.max_message_bytes;
+    ++preview_demand_epoch_;
+    job.previews.push_back(p.bytes); c.previews_sent[key.hash].insert(key.region); queued += p.bytes->size();
+    it = c.previews_pending.erase(it);
+  }
+}
+
+void Hub::form_previews(Job &job) {
+  for (const auto &record : job.previews) {
+    std::shared_ptr<const std::vector<std::uint8_t>> wire;
+    if (job.form->coding != rs::live_coding::Coding::Off) {
+      wire = coded_plain(&job.out.coded_shared, &job.out.coding_ns, *record, "");
+    }
+    if (form_deliver(job, *record, job.send, wire.get())) {
+      ++job.out.preview_records;
+      job.out.preview_bytes += record->size();
+    }
+    job.out.record_bytes_total += record->size();
+    job.out.max_record_bytes = std::max<std::uint64_t>(job.out.max_record_bytes, record->size());
+  }
+}
+
 void Hub::form_hints(Job &job) {
   FormState &f = *job.form;
   Counters &o = job.out;
@@ -2562,6 +2867,7 @@ void Hub::run_job(Job &job) {
   }
   if (!job.has_tx) {
     form_hints(job);  // render-stream-15.md: a frame with no transaction still sends its hints
+    form_previews(job);
     return;
   }
   const rs::Captured &snapshot = *job.target;
@@ -2782,6 +3088,7 @@ void Hub::run_job(Job &job) {
     deliver_record(r);  // reorder: after the transaction that names them
   }
   form_hints(job);  // render-stream-15.md: never ahead of the frame's transaction
+  form_previews(job);
   job.tx_formed = true;
   job.tx_bytes = bytes.size();
   job.diff_ns = full ? 0 : t1 - t0;
@@ -2826,6 +3133,8 @@ void Hub::complete(Job &job) {
   }
   c.s.predict_states_reused += o.predict_states_reused;
   c.s.predict_states_made += o.predict_states_made;
+  preview_counters_.records_sent += o.preview_records;
+  preview_counters_.bytes_sent += o.preview_bytes;
   c.stats.resource_records += o.resource_records;
   c.stats.resource_bytes += o.resource_bytes;
   c.stats.bytes_total += o.record_bytes_total;
@@ -3042,6 +3351,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         }
         c.session = template_;
         c.session.client_tweens = c.client_tweens;
+        c.session.loading_previews = c.loading_previews;
         // G7n: the connection's own version (render-stream.7 -> /7: the GRS7 magic, the /7
         // protocol string and publication.credit_window, the grant).
         c.session.version = c.version;
@@ -3262,6 +3572,9 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         }
       }
     }
+    if (c.loading_previews && c.state == State::Streaming && c.s.sent > 0) {
+      queue_previews(c, frame, now_ns);
+    }
     if (c.job != nullptr && c.job->has_tx) {
       // HC5: the frame line names the transaction's bytes; it is written when the job completes
       // (complete(): unless the job ended the connection with message-too-large).
@@ -3271,6 +3584,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       log_frame(c, frame, now_ns, credit_before, "null");
     }
   }
+  if (!previews_.empty()) prune_previews(snapshot.get());
   frame_targets_.clear();  // P3-SP: the shared work holds snapshots; it lives for one callback
   submit_batch();
   // HC5: the live logs are flushed here (and at each sync), the taps by the jobs' batch end.
@@ -3504,6 +3818,18 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
         json.object_end();
       }
     }
+    json.object_end();
+  }
+  if (template_.version >= ProtocolVersion::V21) {
+    json.key("loading_previews").object_begin();
+    json.field("computed", static_cast<std::int64_t>(preview_counters_.computed));
+    json.field("cache_hits", static_cast<std::int64_t>(preview_counters_.cache_hits));
+    json.field("records_sent", static_cast<std::int64_t>(preview_counters_.records_sent));
+    json.field("bytes_sent", static_cast<std::int64_t>(preview_counters_.bytes_sent));
+    json.field("stale_dropped", static_cast<std::int64_t>(preview_counters_.stale_dropped));
+    json.key("compute_us").array_begin();
+    for (auto us : preview_counters_.compute_us) json.integer(static_cast<std::int64_t>(us));
+    json.array_end();
     json.object_end();
   }
   json.key("connections").array_begin();

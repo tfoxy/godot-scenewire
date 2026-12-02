@@ -353,6 +353,7 @@ fn record_type(r: &Accepted) -> &'static str {
         Accepted::Tween => "tween",
         Accepted::ResourceHint { .. } => "resource_hint",
         Accepted::ResourceUnhint { .. } => "resource_unhint",
+        Accepted::LoadingPreview { .. } => "loading_preview",
     }
 }
 
@@ -987,7 +988,8 @@ fn cmd_pick_bench(args: &Args) -> ExitCode {
                 | Accepted::Tween
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
-                | Accepted::ResourceUnhint { .. } => {}
+                | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                 Accepted::Transaction => {
                     payloads.accept_transaction(&v, span.bytes(&data))?;
                     a.prepare(v.state(), v.delta());
@@ -1189,7 +1191,8 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                 | Accepted::Tween
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
-                | Accepted::ResourceUnhint { .. } => {}
+                | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                 Accepted::Transaction => {
                     payloads.accept_transaction(&v, span.bytes(&data))?;
                     a.prepare(v.state(), v.delta());
@@ -1588,7 +1591,8 @@ fn cmd_walk_diff(args: &Args) -> ExitCode {
                     | Accepted::Tween
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
-                    | Accepted::ResourceUnhint { .. } => {}
+                    | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                     Accepted::Transaction => {
                         payloads.accept_transaction(&v, span.bytes(&data))?;
                         inc.prepare(v.state(), v.delta());
@@ -1907,7 +1911,8 @@ fn cmd_material_diff(args: &Args) -> ExitCode {
                     | Accepted::Tween
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
-                    | Accepted::ResourceUnhint { .. } => {}
+                    | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                     Accepted::Transaction => {
                         payloads.accept_transaction(&v, span.bytes(&data))?;
                         inc.prepare(v.state(), v.delta());
@@ -2167,7 +2172,8 @@ fn cmd_client_diff(args: &Args) -> ExitCode {
                     | Accepted::Tween
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
-                    | Accepted::ResourceUnhint { .. } => {}
+                    | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                     Accepted::Transaction => {
                         n += 1;
                         bodies += h.v.dynamic_bodies().len();
@@ -2478,7 +2484,8 @@ fn cmd_scissors(args: &Args) -> ExitCode {
                 | Accepted::Tween
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
-                | Accepted::ResourceUnhint { .. } => {}
+                | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                 Accepted::Transaction => {
                     payloads.accept_transaction(&v, span.bytes(&data))?;
                     a.prepare(v.state(), v.delta());
@@ -2568,7 +2575,8 @@ fn cmd_lowered(args: &Args) -> ExitCode {
                 | Accepted::Tween
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
-                | Accepted::ResourceUnhint { .. } => {}
+                | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                 Accepted::Transaction => {
                     payloads.accept_transaction(&v, span.bytes(&data))?;
                     a.prepare(v.state(), v.delta());
@@ -3190,7 +3198,8 @@ fn cmd_draw_skip_diff(args: &Args) -> ExitCode {
                     | Accepted::Tween
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
-                    | Accepted::ResourceUnhint { .. } => {}
+                    | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
                     Accepted::Transaction => {
                         n += 1;
                         for s in [&mut o, &mut k] {

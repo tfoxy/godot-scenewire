@@ -38,7 +38,7 @@ bool params_ok(const std::string &s) {
 }
 
 bool encoding_ok(const std::string &s) {
-  return s == "decoded" || s == "block" || s == "uastc" || s == "etc1s" || s == "opacity";
+  return s == "decoded" || s == "block" || s == "uastc" || s == "etc1s" || s == "opacity" || s == "preview";
 }
 
 bool ext_ok(const std::string &s) { return s == "grt" || s == "ktx2" || s == "gom1"; }

@@ -60,7 +60,9 @@ export function helloV9(
     | "render-stream/16"
     | "render-stream/17"
     | "render-stream/18"
-    | "render-stream/19" = "render-stream/9",
+    | "render-stream/19"
+    | "render-stream/20"
+    | "render-stream/21" = "render-stream/9",
   liveCoding = "",
 ): Record<string, unknown> {
   return {
@@ -80,6 +82,54 @@ export const CLIENT_LIVE_CODING = "zstd-base,zstd";
 /** The inbound buffer the client announces (the harness's default, 16 MiB). */
 export const CLIENT_INBOUND_BYTES = 16777216;
 
+/** Negotiated maximum preview sides in pixels. */
+export interface LoadingPreviewRequest {
+  page: 16 | 32 | 64;
+  region: 0 | 16 | 32;
+}
+
+/** Validate public partial sizes and normalize the request before constructing the hello. */
+export function loadingPreviewRequest(
+  protocol: number,
+  mode: "white" | "none" | "preview" | undefined,
+  sizes?: Partial<LoadingPreviewRequest>,
+): LoadingPreviewRequest | undefined {
+  if (
+    sizes !== undefined &&
+    (sizes === null ||
+      typeof sizes !== "object" ||
+      Array.isArray(sizes) ||
+      Object.keys(sizes).some((key) => key !== "page" && key !== "region") ||
+      (sizes.page !== undefined && ![16, 32, 64].includes(sizes.page)) ||
+      (sizes.region !== undefined && ![0, 16, 32].includes(sizes.region)))
+  )
+    throw new TypeError(
+      "render-stream client: loadingPreview requires page 16/32/64 and region 0/16/32",
+    );
+  if (mode !== "preview") return undefined;
+  if (protocol < 21)
+    throw new TypeError(
+      'render-stream client: loadingPlaceholder "preview" requires protocol 21',
+    );
+  return { page: sizes?.page ?? 64, region: sizes?.region ?? 32 };
+}
+
+function previewRequest(
+  protocol: number,
+  request: LoadingPreviewRequest,
+): LoadingPreviewRequest {
+  if (
+    protocol < 21 ||
+    Object.keys(request).join(",") !== "page,region" ||
+    ![16, 32, 64].includes(request.page) ||
+    ![0, 16, 32].includes(request.region)
+  )
+    throw new TypeError(
+      "render-stream client: loadingPreviews needs page/region sizes at protocol 21",
+    );
+  return { page: request.page, region: request.region };
+}
+
 /**
  * The core's start options (rs-gsw-wasm `parse_options`). `digest: "none"`, since the client
  * never reads a record's SHA-256 (`last_digest_ptr`, `digest()`); every check that reads no record
@@ -94,14 +144,22 @@ export function coreStartOptions(
   clientTweens = false,
   coverTiles = true,
   backingScale = 1,
-  loadingPlaceholder: "white" | "none" = "white",
+  loadingPlaceholder: "white" | "none" | "preview" = "white",
+  loadingPreviews?: LoadingPreviewRequest,
 ): string {
+  const previews =
+    loadingPlaceholder === "preview"
+      ? loadingPreviewRequest(protocol, loadingPlaceholder, loadingPreviews)
+      : loadingPreviews;
   return JSON.stringify({
     digest: "none",
     sabotage: [],
     format: transparentClear ? "rgba8" : "rgb10a2",
     texture_encodings: "block,decoded",
     live_protocol: protocol,
+    ...(previews !== undefined
+      ? { loading_previews: previewRequest(protocol, previews) }
+      : {}),
     log: "summary",
     // render-stream/16 (viewport-surfaces-design.md D3): the key is there only when off, so every
     // other option string is byte for byte what it was.
@@ -111,7 +169,9 @@ export function coreStartOptions(
     ...(clientTweens ? { client_tweens: true } : {}),
     ...(coverTiles ? {} : { coverTiles: false }),
     ...(backingScale === 1 ? {} : { backing: String(backingScale) }),
-    ...(loadingPlaceholder === "none" ? { loading_placeholder: "none" } : {}),
+    ...(loadingPlaceholder !== "white"
+      ? { loading_placeholder: loadingPlaceholder }
+      : {}),
   });
 }
 
@@ -187,7 +247,10 @@ function hasV2(itemMeta: ClientHelloFacts["itemMeta"]): boolean {
  * encodings `block,decoded` or `decoded` (clientTextureEncodings; no `uastc` until the client
  * carries the KTX2 transcoder), no manifest, and the
  * `zstd-base,zstd` live coding offer last. */
-export function clientHello(f: ClientHelloFacts): Record<string, unknown> {
+export function clientHello(
+  f: ClientHelloFacts,
+  loadingPreviews?: LoadingPreviewRequest,
+): Record<string, unknown> {
   const maxWindow = f.protocol >= 18 ? 8 : 2;
   if (
     !Number.isInteger(f.creditWindow) ||
@@ -243,5 +306,7 @@ export function clientHello(f: ClientHelloFacts): Record<string, unknown> {
       );
     hello.client_tweens = true;
   }
+  if (loadingPreviews !== undefined)
+    hello.loading_previews = previewRequest(f.protocol, loadingPreviews);
   return hello;
 }

@@ -1489,6 +1489,23 @@ std::vector<BasisJobPtr> Mirror::basis_jobs() const {
   return out;
 }
 
+bool Mirror::preview_current(std::uint32_t id, std::uint64_t rid, std::uint64_t version,
+                             const std::string &hash, std::uint64_t *current_version) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (rid) {
+    const auto found = texture_by_rid_.find(rid);
+    if (found == texture_by_rid_.end()) return false;
+    id = found->second;
+  }
+  const auto *texture = textures_.find(id);
+  if (!texture || texture->status != rs2::TextureStatus::Ok ||
+      texture->kind != rs2::TextureKind::Image || (version && texture->version != version)) return false;
+  const bool valid = texture->job ? texture->job->done() && !texture->job->mispredict() && texture->job->actual().hash == hash
+                                  : texture->copy.hash == hash;
+  if (valid && current_version) *current_version = texture->version;
+  return valid;
+}
+
 std::size_t Mirror::service_basis(bool attach, bool wait) {
   std::unique_lock<std::mutex> lock(mutex_);
   if (!basis_submit_) {

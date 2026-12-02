@@ -137,3 +137,198 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
         assert!(g.payloads.opacity_map_missing > missing);
     }
 }
+
+#[test]
+#[wasm_bindgen]
+pub fn protocol20_options_session_and_apply() {
+    assert_eq!(parse_options(r#"{"live_protocol":20}"#).unwrap().live_protocol, 20);
+    let data = include_bytes!("../../../protocol/golden-20/without-opacity.rs20");
+    let spans = wire::split_records(data, 20).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(20)).unwrap();
+    let mut a = Applier::new(Viewport {
+        width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
+        cull_mask: u32::MAX, format: Format::Rgba8,
+    });
+    let mut transactions = 0;
+    for span in &spans[1..] {
+        if v.accept(span.bytes(data), span.offset).unwrap() == Accepted::Transaction {
+            a.prepare(v.state(), v.delta());
+            a.apply(v.state(), v.delta(), &PayloadStore::default());
+            transactions += 1;
+        }
+    }
+    assert_eq!(transactions, 1);
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn protocol21_preview_request_requires_grant_and_retains_record() {
+    let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
+    let options = parse_options(request).unwrap();
+    assert_eq!(options.live_protocol, 21);
+    assert_eq!(options.loading_previews, Some(render_stream_core::meta::PreviewGrant { page:64, region:32 }));
+    let data = include_bytes!("../../../protocol/golden-21/one.rs21");
+    let spans = wire::split_records(data, 21).unwrap();
+    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), request).unwrap();
+    g.version = 21;
+    g.live = true;
+    // Feed accepted records directly: no executor or GL is needed for advisory storage.
+    g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap());
+    g.applier = Some(Applier::new(Viewport {
+        width:640, height:360, clear:[0.;4], global_xform:geom::IDENTITY,
+        cull_mask:u32::MAX, format:Format::Rgba8,
+    }));
+    g.rx = spans[1].bytes(data).to_vec();
+    assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+    g.rx = spans[2].bytes(data).to_vec();
+    assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW);
+    let p = g.validator.as_ref().unwrap().loading_preview().unwrap();
+    assert_eq!(g.applier.as_ref().unwrap().loading_preview(&p.hash).unwrap().rgba, [1,2,3,4]);
+    let region = include_bytes!("../../../protocol/golden-21/region-edge.rs21");
+    let rs = wire::split_records(region,21).unwrap();
+    g.rx = rs[2].bytes(region).to_vec();
+    assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW);
+    let p = g.validator.as_ref().unwrap().loading_preview().unwrap();
+    assert!(p.region.is_some());
+    assert_eq!(g.applier.as_ref().unwrap().loading_preview_region(&p.hash,p.region).unwrap().rgba, [1,2,3,4]);
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn protocol21_preview_grant_checks_run_before_gl() {
+    std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+    let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
+    let granted = include_bytes!("../../../protocol/golden-21/one.rs21").as_slice();
+    let different = include_bytes!("../../../protocol/golden-21/grant-16-0.rs21").as_slice();
+    let absent = include_bytes!("../../../protocol/golden-21/invalid/ungranted.rs21").as_slice();
+    let older = include_bytes!("../../../protocol/golden-20/without-opacity.rs20").as_slice();
+    for (data, version, options) in [
+        (older,20,r#"{"live_protocol":20,"loading_previews":{"page":64,"region":32}}"#), (absent,21,request), (different,21,request),
+        (granted,21,r#"{"live_protocol":21}"#),
+    ] {
+        let spans = wire::split_records(data,version).unwrap();
+        let mut g = GswRs::new(JsValue::NULL.unchecked_into(), options).unwrap();
+        g.rx = data[..spans[1].offset].to_vec();
+        assert_eq!(g.live_session(g.rx.len(),version), -1);
+        assert!(g.error().starts_with("meta-schema: loading_previews"), "{}", g.error());
+    }
+    for bad in ["true", "null", r#"{"region":32,"page":64}"#, r#"{"page":8,"region":32}"#,
+        r#"{"page":64,"region":64}"#, r#"{"page":64,"region":32,"extra":0}"#] {
+        assert!(parse_options(&format!("{{\"loading_previews\":{bad}}}")).is_err());
+    }
+}
+
+
+fn preview_receiver() -> (GswRs, Vec<u8>, Vec<u8>, Hash) {
+    std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+    let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
+    let data = include_bytes!("../../../protocol/golden-21/one.rs21");
+    let spans = wire::split_records(data, 21).unwrap();
+    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), request).unwrap();
+    g.version = 21;
+    g.live = true;
+    g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap());
+    let vp = Viewport {
+        width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
+        cull_mask: u32::MAX, format: Format::Rgba8,
+    };
+    g.viewport = Some(vp);
+    g.applier = Some(Applier::new(vp));
+    let tx = spans[1].bytes(data).to_vec();
+    let preview = spans[2].bytes(data).to_vec();
+    g.rx = tx.clone();
+    assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+    g.rx = preview.clone();
+    assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW);
+    let hash = g.validator.as_ref().unwrap().loading_preview().unwrap().hash;
+    (g, tx, preview, hash)
+}
+
+fn preview_repack(record: &[u8], change: impl FnOnce(String) -> String) -> Vec<u8> {
+    let n = wire::le_u32(record, 4) as usize;
+    let meta = change(std::str::from_utf8(&record[8..8 + n]).unwrap().to_owned());
+    let body = &record[8 + n..];
+    let mut out = ((4 + meta.len() + body.len()) as u32).to_le_bytes().to_vec();
+    out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+    out.extend_from_slice(meta.as_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
+fn preview_recovery(predict_failure: bool) {
+    let (mut g, tx, preview, hash) = preview_receiver();
+    let lost_hash = Hash([0xab; 32]);
+    let lost = preview_repack(&tx, |m| m.replace(&hash.to_hex(), &lost_hash.to_hex())
+        .replace("\"seq\":1", "\"seq\":2").replace("\"frame\":1", "\"frame\":2")
+        .replace("\"version\":1", "\"version\":2"));
+    if predict_failure {
+        g.rx = preview_repack(&lost, |m| m.replace("ef46db3751d8e999", "0000000000000000"));
+        assert_eq!(g.live_accept(g.rx.len()), -1);
+        assert!(g.error().starts_with("predict-check:"), "{}", g.error());
+        assert!(g.predict_await_full);
+        assert!(!g.validator.as_ref().unwrap().skipping());
+    } else {
+        // The transport never handed this transaction to the validator.
+        g.transport_skip();
+        assert!(g.validator.as_ref().unwrap().skipping());
+    }
+    assert!(!g.validator.as_ref().unwrap().preview_named(&lost_hash));
+    let advisory = preview_repack(&preview, |m| m.replace(&hash.to_hex(), &lost_hash.to_hex()));
+    g.rx = advisory.clone();
+    assert_eq!(g.live_accept(g.rx.len()), ACCEPT_HELD, "{}", g.error());
+    assert!(g.applier.as_ref().unwrap().loading_preview(&lost_hash).is_none());
+    // The shell reports the coding resync after the already-buffered advisory record.
+    if predict_failure { g.transport_skip(); }
+    g.rx = preview_repack(&lost, |m| m.replace("\"seq\":2", "\"seq\":3")
+        .replace("\"frame\":2", "\"frame\":3"));
+    assert!(g.live_accept(g.rx.len()) >= 0, "{}", g.error());
+    assert_eq!(g.validator.as_ref().unwrap().state().seq, 3);
+    assert!(!g.predict_await_full);
+    assert!(!g.validator.as_ref().unwrap().skipping());
+    g.rx = advisory;
+    assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW, "{}", g.error());
+    assert_eq!(g.applier.as_ref().unwrap().loading_preview(&lost_hash).unwrap().rgba, [1, 2, 3, 4]);
+    // Strict unknown-hash validation resumes after the full.
+    g.rx = preview_repack(&preview, |m| m.replace(&hash.to_hex(), &Hash([0xcd; 32]).to_hex()));
+    assert_eq!(g.live_accept(g.rx.len()), -1);
+    assert!(g.error().starts_with("preview-unknown:"), "{}", g.error());
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_loading_preview_after_transport_skip() {
+    preview_recovery(false);
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_loading_preview_after_predict_failure() {
+    preview_recovery(true);
+}
+
+#[test]
+#[wasm_bindgen]
+pub fn regression_loading_previews_survive_rebuild_and_prune() {
+    for reupload in [false, true] {
+        let (mut g, tx, preview, hash) = preview_receiver();
+        g.opts.rebuild_reupload = reupload;
+        g.rx = preview_repack(&preview, |m| m.replace("\"region\":null", "\"region\":[0,0,1,1]"));
+        assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW);
+        let revision = g.applier.as_ref().unwrap().loading_preview_revision();
+        assert!(g.live_rebuild() >= 0, "{}", g.error());
+        let a = g.applier.as_ref().unwrap();
+        assert_eq!(a.loading_preview(&hash).unwrap().rgba, [1, 2, 3, 4]);
+        assert_eq!(a.loading_preview_region(&hash, Some([0, 0, 1, 1])).unwrap().rgba, [1, 2, 3, 4]);
+        assert!(a.loading_preview_revision() >= revision);
+        let removed = preview_repack(&tx, |m| m.replace(&hash.to_hex(), &Hash([0xab; 32]).to_hex())
+            .replace("\"seq\":1", "\"seq\":2").replace("\"frame\":1", "\"frame\":2")
+            .replace("\"version\":1", "\"version\":2"));
+        // Rebuild must prune against the current validator even if the old applier was stale.
+        g.validator.as_mut().unwrap().accept(&removed, 0).unwrap();
+        assert!(g.live_rebuild() >= 0, "{}", g.error());
+        let a = g.applier.as_ref().unwrap();
+        assert!(a.loading_preview(&hash).is_none());
+        assert!(a.loading_preview_region(&hash, Some([0, 0, 1, 1])).is_none());
+        assert!(a.loading_preview_revision() > revision);
+    }
+}

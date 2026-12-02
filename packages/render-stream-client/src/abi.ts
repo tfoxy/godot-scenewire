@@ -230,6 +230,8 @@ export const ACCEPT_ITEM_META = 5;
 export const ACCEPT_RESOURCE_HINT = 6;
 /** A /15 `resource_unhint` record. */
 export const ACCEPT_RESOURCE_UNHINT = 7;
+/** A /21 loading preview, retained by rs-core without drawing or credit. */
+export const ACCEPT_LOADING_PREVIEW = 9;
 
 /** lib.rs `Stats`, `#[repr(C)]`, all u32, in this order. */
 export const STAT_FIELDS = [

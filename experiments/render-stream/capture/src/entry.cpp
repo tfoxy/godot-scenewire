@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
 // GDExtension entry point and the arming decision.
 //
@@ -488,6 +489,7 @@ struct Live {
   std::string tls_cert;
   std::string tls_key;
   std::unique_ptr<rs2::Hub> hub;
+  std::unique_ptr<rs::TexturePreviewProducer> previews;
   // the track grant and its hub, built only when GRC_LIVE_TRACKS
   // grants a kind (null otherwise: live_drain's one extra null test). Declared after `carriers`,
   // whose set it sends through, so it is destroyed first.
@@ -3308,7 +3310,8 @@ void stream_start() {
   // ID3: GRC_STREAM_VERSION=14 selects /14 (render-stream-14.md): /13 plus item_meta v2.
   // GRC_STREAM_VERSION=15 selects /15 (render-stream-15.md): /14 plus hints and size_override.
   // VS2: GRC_STREAM_VERSION=16 selects /16 (render-stream-16.md): /15 plus viewport surfaces.
-  session.version = g_stream.gate8.file_version == rs2::ProtocolVersion::V20 ? rs2::ProtocolVersion::V20
+  session.version = g_stream.gate8.file_version == rs2::ProtocolVersion::V21 ? rs2::ProtocolVersion::V21
+                  : g_stream.gate8.file_version == rs2::ProtocolVersion::V20 ? rs2::ProtocolVersion::V20
                     : g_stream.gate8.speaks_v19() ? rs2::ProtocolVersion::V19
                     : g_stream.gate8.speaks_v18()   ? rs2::ProtocolVersion::V18
                     : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? rs2::ProtocolVersion::V17
@@ -3857,7 +3860,7 @@ void stream_start() {
                                                    rs2::kSubprotocolV11, rs2::kSubprotocolV12,
                                                    rs2::kSubprotocolV13, rs2::kSubprotocolV14,
                                                    rs2::kSubprotocolV15, rs2::kSubprotocolV16,
-                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20};
+                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20, rs2::kSubprotocolV21};
     {
       // ID3: the list itself, for the pure-path check (identical without a v2 grant).
       std::string names;
@@ -4435,6 +4438,7 @@ void workers_finish() {
 // starts what the last callback did not (drain) or drops the queue, the wait joins the pool, and
 // the main thread then abandons what is left.
 std::size_t encoders_finish_begin() {
+  if (g_live.previews) g_live.previews->discard_queued();
   siblings_close_begin();  // the sibling pool closes with the encode pool
   if (g_stream.basis_config.drain && g_stream.encoders_started) {
     // G8kf: the prepare step's end. Start what the last callback did not, then wait for every
@@ -4447,6 +4451,7 @@ std::size_t encoders_finish_begin() {
 }
 
 void encoders_finish_wait() {
+  if (g_live.previews) g_live.previews->stop();
   siblings_close_wait();
   if (g_stream.basis_config.drain && g_stream.encoders_started) {
     rs::texture_encode_pool().drain();
@@ -4455,6 +4460,15 @@ void encoders_finish_wait() {
 }
 
 void encoders_finish_end(std::size_t dropped) {
+  if (g_live.previews) {
+    const rs::PreviewDemand empty;
+    g_live.previews->service_previews(g_state.frames_total, ~std::uint64_t(0),
+        [&empty]() -> const rs::PreviewDemand & { return empty; },
+        [](rs::PreviewSource &) { return false; },
+        [](const rs::PreviewKey &, const rs::TexturePreview &) { return false; },
+        &g_live.hub->preview_counters());
+    g_live.previews.reset();
+  }
   if (g_stream.basis_config.drain && g_stream.encoders_started) {
     log_line("stream: drained the uastc encode pool at stream end");
     rs::mirror_instance().set_basis_submit(nullptr);
@@ -4472,7 +4486,7 @@ void encoders_finish_end(std::size_t dropped) {
 // G8ku: a lazy encode nobody will publish is dropped at stream end (the pool discards what is
 // queued and waits only for the encodes in flight); the mirror forgets its submitter.
 void encoders_finish() {
-  if (!g_stream.basis && !siblings_started()) {
+  if (!g_stream.basis && !siblings_started() && !g_live.previews) {
     siblings_close_begin();  // a stream whose pool never started only closes the gate
     return;
   }
@@ -5352,6 +5366,17 @@ void stream_publish(uint64_t frame) {
   // nanoseconds this function otherwise takes before the snapshot would have been copied.
   const uint64_t now_ns = monotonic_ns();
   const bool live_wants = g_live.hub != nullptr && g_live.hub->wants_snapshot(frame, now_ns);
+  // Preview demand names only bodies already published by the hub. Completion never changes
+  // the mirror epoch or delays a drawable transaction.
+  if (g_live.hub && (g_live.hub->has_preview_viewer() || g_live.previews)) {
+    if (!g_live.previews) g_live.previews = std::make_unique<rs::TexturePreviewProducer>(&rs::texture_cache());
+    g_live.previews->service_previews(frame, g_live.hub->preview_demand_epoch(),
+        []() -> const rs::PreviewDemand & { return g_live.hub->preview_demand(); },
+        [](rs::PreviewSource &s) { return rs::mirror_instance().preview_current(s.id, s.rid, s.version, s.hash, &s.version); },
+        [](const rs::PreviewKey &k, const rs::TexturePreview &p) {
+          return g_live.hub->offer_preview(k.hash, k.region, p.width, p.height, p.rgba, k.size);
+        }, &g_live.hub->preview_counters(), [](const std::string &line) { log_line(line); });
+  }
   // G8ku (D6): start the lazy encodes this frame's state admits and attach the finished ones,
   // before the epoch is read, so an attached variant is this callback's mutation. Under
   // GRC_TEXTURE_ENCODE_WAIT_FRAME finished encodes wait for that frame, which waits for them all.
@@ -6486,7 +6511,7 @@ void live_close_async_begin() {
 
 // --- LS3: the capture's own threads and sockets, and the disarm's accounting -------------------
 
-// Threads named by the capture (rs-ws-io, grc-net-wt, grc-tex, grc-enc, grc-writer, grc-former,
+// Threads named by the capture (rs-ws-io, grc-net-wt, grc-tex, grc-enc, grc-prev, grc-writer, grc-former,
 // grc-teardown), counted by name, and the process total.
 void thread_census(JsonWriter *json) {
   const auto census = rs::thread_census();
@@ -6834,7 +6859,7 @@ void api_teardown_advance(bool blocking) {
       t.step = TeardownStep::Encoders;
       continue;
     case TeardownStep::Encoders:
-      if (!t.encoders_pending && (g_stream.basis || siblings_started()) && g_stream.status == "open") {
+      if (!t.encoders_pending && (g_stream.basis || siblings_started() || g_live.previews) && g_stream.status == "open") {
         t.callback_phase = "encode-wait";
         t.encoders_dropped = encoders_finish_begin();
         t.encoders_pending = true;
@@ -7172,6 +7197,18 @@ cap::Value::Object api_state() {
   }
   if (g_live.hub) snapshot["client_tweens"] =
       g_live.hub->tweens().state(g_stream.gate8.file_version >= rs2::ProtocolVersion::V19);
+  if (g_live.hub && g_stream.gate8.file_version >= rs2::ProtocolVersion::V21) {
+    const auto &p = g_live.hub->preview_counters();
+    cap::Value::Array times;
+    for (auto us : p.compute_us) times.emplace_back(static_cast<std::int64_t>(us));
+    snapshot["loading_previews"] = cap::Value::Object{
+      {"computed", static_cast<std::int64_t>(p.computed)},
+      {"cache_hits", static_cast<std::int64_t>(p.cache_hits)},
+      {"records_sent", static_cast<std::int64_t>(p.records_sent)},
+      {"bytes_sent", static_cast<std::int64_t>(p.bytes_sent)},
+      {"stale_dropped", static_cast<std::int64_t>(p.stale_dropped)},
+      {"compute_us", std::move(times)}};
+  }
   return snapshot;
 }
 void api_json_value(JsonWriter &j, const cap::Value &v) {

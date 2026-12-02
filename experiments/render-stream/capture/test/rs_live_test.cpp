@@ -9,6 +9,8 @@
 // connection. Driven through a fake transport: no socket, no engine. The tap directory is under
 // the build tree.
 
+#include "rs_texture_preview_producer.h"
+#include "rs_texture_payload.h"
 #include <dirent.h>
 
 #include <algorithm>
@@ -4755,6 +4757,352 @@ void test_v18_hello_range() {
   }
 }
 
+void test_preview_demand() {
+  auto hello = [](const char *grant) {
+    std::string h = hello7("null", 2);
+    h.replace(h.find("render-stream/7"), 15, "render-stream/21");
+    h.pop_back();
+    h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
+    if (grant) h += std::string(",\"loading_previews\":") + grant;
+    return h + "}";
+  };
+  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  tmpl.resources.inline_max_bytes = 0; tmpl.resources.delivery = Delivery::OutOfBand;
+  FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
+  Hub hub(&transport, cfg, tmpl);
+  check(hub.preview_demand_epoch() == 0 && hub.preview_demand().requests.empty(), "ungranted demand is empty");
+  hub.on_event(opened_with(1, kSubprotocolV21), 0);
+  hub.on_event(text(1, hello(R"({"page":64,"region":32})")), 0);
+  hub.on_event(opened_with(2, kSubprotocolV21), 0);
+  hub.on_event(text(2, hello(R"({"page":16,"region":0})")), 0);
+  check(hub.preview_demand().requests.empty(), "grant alone never starts unpublished preview work");
+  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
+  const std::string hash(64, 'e');
+  std::vector<std::function<void()>> preview_jobs;
+  grc::rs::TexturePreviewProducer producer(nullptr, [&](std::function<void()> work) {
+    preview_jobs.push_back(std::move(work)); return true;
+  });
+  auto service = [&](std::uint64_t frame) {
+    producer.service_previews(frame,hub.preview_demand_epoch(),
+        [&]() -> const grc::rs::PreviewDemand & { return hub.preview_demand(); },
+        [](grc::rs::PreviewSource &) { return true; },
+        [&](const grc::rs::PreviewKey &k,const grc::rs::TexturePreview &p) {
+          return hub.offer_preview(k.hash,k.region,p.width,p.height,p.rgba,k.size);
+        },&hub.preview_counters());
+  };
+  service(9);
+  check(!producer.started() && preview_jobs.empty(), "no producer job before first drawable transaction");
+  TextureEntry texture; texture.id = 1; texture.has_hash = texture.has_format = true;
+  texture.hash = hash; texture.format = "RGBA8"; texture.width = 64; texture.height = 32;
+  texture.size_override_w = 128; texture.size_override_h = 96; texture.payload_bytes = 8192;
+  snapshot.state.textures.push_back(texture);
+  const std::vector<std::uint8_t> pixels(64*32*4,255);
+  snapshot.payloads[hash] = std::make_shared<grc::rs::PayloadBytes>(
+      grc::rs::encode_payload(5,64,32,false,pixels.data(),pixels.size()));
+  ItemState item; item.id = 1;
+  Command command; command.kind = CommandKind::AddTextureRectRegion; command.has_tex = true;
+  command.tex = 1; command.src = {127.5f,95.5f,-2.f,-2.f}; item.commands.push_back(command);
+  command.kind = CommandKind::AddNinePatch; item.commands.push_back(command);
+  snapshot.state.items.push_back(item);
+  hub.on_frame(10, 160000000, &snapshot, 1, 1000); hub.sync();
+  const auto demand = hub.preview_demand();
+  check(demand.requests.size() == 3 && demand.retained.count(hash), "two page grants and one deduplicated drawn region");
+  check(demand.requests.count({hash, std::nullopt, 64}) && demand.requests.count({hash, std::nullopt, 16}), "distinct page sizes requested");
+  check(demand.requests.count({hash, std::array<std::uint32_t,4>{125,93,3,3},32}), "flipped fractional draw uses logical edge key");
+  for (const auto &r : demand.requests) check(r.second.size() == 1 && r.second.front().published_frame == 10 && r.second.front().logical_width == 128 &&
+      r.second.front().width == 64 && r.second.front().body == snapshot.payloads.find(hash)->second, "demand retains published physical body and logical shape");
+  const auto epoch = hub.preview_demand_epoch();
+  hub.on_frame(11, 176000000, nullptr, 1, 0); hub.sync();
+  check(hub.preview_demand_epoch() == epoch, "unchanged callback does not invalidate demand");
+  service(11);
+  check(producer.started() && preview_jobs.size() == 1 && hub.retained_preview_count() == 0,
+        "published hash queues one batch for two page sizes and drawn region");
+  for (auto &work : preview_jobs) work();
+  preview_jobs.clear();
+  check(hub.retained_preview_count() == 0, "worker completion never offers from worker thread");
+  service(12);
+  check(hub.preview_demand().requests.empty() && hub.retained_preview_count() == 3,
+        "main-thread handoff satisfies each granted size and key");
+  // This connection still has credit, so service the hub's snapshot request before checking
+  // the previews appended behind that frame's transaction.
+  hub.on_frame(12,192000000,&snapshot,1,1000); hub.sync();
+  const auto bin = of_conn(transport, Sent::Binary, 1);
+  check(bin.size() == 5 && has(meta_at(bin[2].bytes,0), "patch") &&
+      has(meta_at(bin.back().bytes,0), "loading_preview"), "offered result follows drawable transaction");
+  check(hub.preview_demand().retained.count(hash) && hub.preview_demand().requests.empty(), "sent previews keep hash cache alive");
+  check(of_conn(transport,Sent::Binary,2).size() == 4 && hub.preview_counters().records_sent == 3,
+        "two connections receive their own granted page sizes");
+  hub.on_event(closed(1,1000), 12); hub.on_event(closed(2,1000), 12);
+  check(!hub.has_preview_viewer() && hub.preview_demand().retained.empty(), "last grant departure evicts producer names");
+
+  tmpl.resources.delivery = Delivery::Inline;
+  FakeTransport inline_transport; Hub inline_hub(&inline_transport,cfg,tmpl);
+  inline_hub.on_event(opened_with(1,kSubprotocolV21),0);
+  inline_hub.on_event(text(1,hello(R"({"page":64,"region":32})")),0);
+  inline_hub.on_frame(10,160000000,&snapshot,1,1000); inline_hub.sync();
+  check(inline_hub.preview_demand().requests.empty(), "inline delivery creates no producer work");
+}
+
+void test_preview_current_candidate() {
+  std::string hello = hello7("null", 1);
+  hello.replace(hello.find("render-stream/7"), 15, "render-stream/21");
+  hello.pop_back();
+  hello += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8","loading_previews":{"page":32,"region":0}})";
+  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  tmpl.resources.delivery = Delivery::OutOfBand; tmpl.resources.inline_max_bytes = 0;
+  FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 1;
+  Hub hub(&transport,cfg,tmpl);
+  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
+  const std::string hash(64,'d');
+  TextureEntry texture; texture.id = 1; texture.has_hash = texture.has_format = true;
+  texture.hash = hash; texture.format = "RGBA8"; texture.width = 64; texture.height = 32;
+  texture.payload_bytes = 8192;
+  snapshot.state.textures.push_back(texture);
+  const std::vector<std::uint8_t> pixels(64*32*4,255);
+  snapshot.payloads[hash] = std::make_shared<grc::rs::PayloadBytes>(
+      grc::rs::encode_payload(5,64,32,false,pixels.data(),pixels.size()));
+  auto frame = [&](std::uint64_t n) { hub.on_frame(n,n*16000000,&snapshot,n,1000); hub.sync(); };
+  hub.on_event(opened_with(1,kSubprotocolV21),0); hub.on_event(text(1,hello),0);
+  frame(1);
+  const auto stalled_count = of_conn(transport,Sent::Binary,1).size();
+  snapshot.state.textures.clear(); texture.id = 2; snapshot.state.textures.push_back(texture);
+  hub.on_event(opened_with(2,kSubprotocolV21),1); hub.on_event(text(2,hello),1);
+  frame(2);
+  check(of_conn(transport,Sent::Binary,1).size() == stalled_count,"first preview peer stays credit stalled on old source");
+  std::vector<std::function<void()>> jobs;
+  grc::rs::TexturePreviewProducer producer(nullptr,[&](std::function<void()> work) {
+    jobs.push_back(std::move(work)); return true;
+  });
+  auto service = [&](std::uint64_t n) {
+    producer.service_previews(n,hub.preview_demand_epoch(),
+        [&]() -> const grc::rs::PreviewDemand & { return hub.preview_demand(); },
+        [](grc::rs::PreviewSource &source) { return source.id == 2; },
+        [&](const grc::rs::PreviewKey &key,const grc::rs::TexturePreview &preview) {
+          return hub.offer_preview(key.hash,key.region,preview.width,preview.height,preview.rgba,key.size);
+        },&hub.preview_counters());
+  };
+  const auto &candidates = hub.preview_demand().requests.at({hash,std::nullopt,32});
+  check(candidates.size() == 2 && candidates[0].id == 1 && candidates[1].id == 2,
+        "same-key demand retains each distinct connection source");
+  service(3);
+  check(producer.started() && jobs.size() == 1,"current same-key source survives stale peer source");
+  for (auto &job : jobs) job();
+  jobs.clear(); service(4); frame(4);
+  const auto sent = of_conn(transport,Sent::Binary,2);
+  check(!sent.empty() && has(meta_at(sent.back().bytes,0),"loading_preview"),"current peer receives preview while old peer stays stalled");
+}
+
+void test_loading_previews() {
+  auto hello = [](int version, const char *grant) {
+    std::string h = hello7("null", 2);
+    h.replace(h.find("render-stream/7"), 15, "render-stream/" + std::to_string(version));
+    h.pop_back();
+    h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
+    if (grant != nullptr) h += std::string(",\"loading_previews\":") + grant;
+    return h + "}";
+  };
+  ControlMessage parsed;
+  std::string why;
+  check(parse_control(hello(21, R"({"page":64,"region":32})"), &parsed, &why, ProtocolVersion::V21) && parsed.loading_previews,
+        "preview size hello accepted: " + why);
+  for (const char *bad : {"true", "false", "null", "1", "\"true\"", R"({"region":32,"page":64})", R"({"page":16,"region":64})", R"({"page":8,"region":16})", R"({"page":16,"region":0,"extra":0})", R"({"page":16,"region":0,"region":16})", R"({ "page":64,"region":32})", R"({"page":64, "region":32})", R"({"p\u0061ge":64,"region":32})"})
+    check(!parse_control(hello(21, bad), &parsed, &why, ProtocolVersion::V21), "invalid preview request refused");
+  check(!parse_control(hello(20, R"({"page":64,"region":32})"), &parsed, &why, ProtocolVersion::V20), "preview hello below21 refused");
+  Session tmpl = template_v6();
+  tmpl.version = ProtocolVersion::V21;
+  tmpl.resources.inline_max_bytes = 0;
+  tmpl.resources.delivery = Delivery::OutOfBand;
+  FakeTransport transport;
+  LiveConfig cfg; cfg.credit_window_max = 2;
+  Hub hub(&transport, cfg, tmpl);
+  const std::string hash(64, 'a');
+  const std::vector<std::uint8_t> rgba{1,2,3,4};
+  check(!hub.offer_preview(hash, std::nullopt, 1, 1, rgba), "ungranted hub ignores offers");
+  hub.on_event(opened_with(1, kSubprotocolV21), 0);
+  hub.on_event(text(1, hello(21, R"({"page":64,"region":32})")), 0);
+  check(hub.has_preview_viewer(), "hello creates preview viewer");
+  check(hub.offer_preview(hash, std::nullopt, 1, 1, rgba), "granted offer accepted");
+  check(!hub.offer_preview(hash, std::nullopt, 65, 1, rgba), "oversize offer refused");
+  auto snapshot = captured_v6();
+  snapshot.state.version = ProtocolVersion::V21;
+  for (auto t : snapshot.state.textures) if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok) {
+    t.has_hash = true; t.hash = hash; t.payload_bytes = 4096;
+    snapshot.state.textures.set(t);
+  }
+  auto frame = [&](std::uint64_t n) { hub.on_frame(n, n*16000000, &snapshot, 1, 1000); hub.sync(); };
+  frame(1);
+  auto bin = of_conn(transport, Sent::Binary, 1);
+  check(bin.size() == 3 && has(meta_at(bin.back().bytes, 0), "loading_preview"), "preview after first transaction");
+  if (bin.empty()) return;
+  check(has(meta_at(bin.front().bytes, 8), "\"loading_previews\":{\"page\":64,\"region\":32},\"blocks\""), "preview grant before blocks");
+  frame(2);
+  check(of_conn(transport, Sent::Binary, 1).size() == 4, "preview sent once despite more transactions");
+  hub.on_event(opened_with(2, kSubprotocolV21), 2);
+  hub.on_event(text(2, hello(21, R"({"page":64,"region":32})")), 2);
+  frame(3);
+  check(of_conn(transport, Sent::Binary, 2).size() == 3, "late join replays applicable preview");
+  hub.on_event(opened_with(3, kSubprotocolV21), 3);
+  hub.on_event(text(3, hello(21, nullptr)), 3);
+  hub.on_event(opened_with(4, kSubprotocolV20), 3);
+  hub.on_event(text(4, hello(20, nullptr)), 3);
+  frame(4);
+  const auto off = of_conn(transport, Sent::Binary, 3);
+  check(off.size() == 2 && !has(meta_at(off.front().bytes, 8), "loading_previews"), "ungranted peer gets no preview");
+  const auto old = of_conn(transport, Sent::Binary, 4);
+  check(old.size() == 2 && off.size() == 2 && old[1].bytes == off[1].bytes, "ungranted21 transaction equals20 bytes");
+  auto session21 = encode_session(tmpl);
+  tmpl.version = ProtocolVersion::V20;
+  auto session20 = encode_session(tmpl);
+  std::string normalized(session21.begin(), session21.end());
+  normalized.replace(normalized.find("render-stream/21"), 16, "render-stream/20");
+  check(normalized == std::string(session20.begin(), session20.end()), "ungranted21 session equals20 apart from version");
+  check(hub.preview_counters().records_sent == 2, "preview sent counter excludes ungranted");
+  check(hub.preview_grants().size() == 1 && hub.preview_grants()[0].page == 64 && hub.preview_grants()[0].region == 32,
+        "producer sees distinct granted sizes");
+  check(hub.retained_preview_count() == 1, "preview retained while named");
+  // A new name set resets once-per-hash delivery, and each callback is bounded.
+  hub.on_event(text(1, ack(hub.summaries()[0].stream_id, 1, "submitted")), 4);
+  snapshot.state.textures.clear();
+  frame(5);
+  for (unsigned i = 0; i < 5; ++i) {
+    auto t = captured_v6().state.textures.front();
+    t.id = i + 1; t.kind = TextureKind::Image; t.status = TextureStatus::Ok;
+    t.has_hash = true; t.hash = std::string(63,'b') + "0123456789abcdef"[i]; t.payload_bytes = 4096;
+    snapshot.state.textures.push_back(t);
+    hub.offer_preview(t.hash, std::nullopt, 64, 64, std::vector<std::uint8_t>(64*64*4, 1));
+  }
+  const auto before = hub.preview_counters().records_sent;
+  hub.on_event(text(1, ack(hub.summaries()[0].stream_id, 2, "submitted")), 5);
+  frame(6);
+  check(hub.preview_counters().records_sent - before == 3,
+        "per-connection frame preview bound");
+  frame(7);
+  check(hub.preview_counters().records_sent - before == 5,
+        "bounded remainder sends next callback without credit");
+  for (int mode = 0; mode < 3; ++mode) {
+    Session policy = template_v6(); policy.version = ProtocolVersion::V21;
+    policy.resources.delivery = mode == 1 ? Delivery::Inline : Delivery::OutOfBand;
+    policy.resources.inline_max_bytes = mode == 2 ? 4096 : 0;
+    FakeTransport sink; Hub other(&sink, cfg, policy);
+    other.on_event(opened_with(1, kSubprotocolV21), 0);
+    other.on_event(text(1, hello(21, R"({"page":64,"region":32})")), 0);
+    other.offer_preview(hash, std::nullopt, 1, 1, rgba);
+    auto snap = captured_v6(); snap.state.version = ProtocolVersion::V21;
+    for (auto t : snap.state.textures) if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok) {
+      t.has_hash = true; t.hash = mode == 0 ? std::string(64, 'd') : hash;
+      t.payload_bytes = 4096; snap.state.textures.set(t);
+    }
+    other.on_frame(1, 16000000, &snap, 1, 1000); other.sync();
+    check(other.preview_counters().records_sent == 0, "unknown and inline previews suppressed");
+    if (mode == 0) {
+      grc::rs::hints::Table table; grc::rs::hints::Source src;
+      src.hint.hash = hash; src.hint.format = "RGBA8"; src.hint.width = 1; src.hint.height = 1;
+      src.hint.payload_bytes = 4096; src.rid = 99;
+      src.body = std::make_shared<grc::rs::PayloadBytes>(std::vector<std::uint8_t>(4096, 1));
+      table.add(std::move(src)); table.walk(); other.set_hints(&table, grc::rs::hints::Sabotage::None);
+      other.offer_preview(hash, std::nullopt, 1, 1, rgba);
+      other.on_frame(2, 32000000, &snap, 2, 1000); other.sync();
+      check(other.preview_counters().records_sent == 1, "hint alone permits preview");
+      table.remove(hash); other.on_frame(3, 48000000, &snap, 3, 1000); other.sync();
+      check(other.preview_counters().records_sent == 1, "unhint alone suppresses replay");
+      other.set_hints(nullptr, grc::rs::hints::Sabotage::None);
+    }
+  }
+}
+
+void test_loading_preview_credit_starvation() {
+  std::string hello = hello7("null", 2);
+  hello.replace(hello.find("render-stream/7"), 15, "render-stream/21");
+  hello.pop_back();
+  hello += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8","loading_previews":{"page":64,"region":32}})";
+  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  tmpl.resources.delivery = Delivery::OutOfBand; tmpl.resources.inline_max_bytes = 0;
+  FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
+  Hub hub(&transport, cfg, tmpl);
+  hub.on_event(opened_with(1, kSubprotocolV21), 0);
+  hub.on_event(text(1, hello), 0);
+  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  auto frame = [&](std::uint64_t n) { hub.on_frame(n, n*16000000, &snapshot, n, 1000); hub.sync(); };
+  frame(1); frame(2);
+  const auto before = of_conn(transport, Sent::Binary, 1).size();
+  check(before == 3, "preview fixture fills both credit slots");
+  const std::string hash(64, 'c');
+  for (auto t : snapshot.state.textures) if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok) {
+    t.has_hash = true; t.hash = hash; t.payload_bytes = 4096; ++t.version;
+    snapshot.state.textures.set(t);
+  }
+  check(hub.offer_preview(hash, std::nullopt, 1, 1, {1,2,3,4}), "preview offered before sent state names hash");
+  frame(3);
+  check(of_conn(transport, Sent::Binary, 1).size() == before, "credit-less callback sends no transaction or preview");
+  check(hub.retained_preview_count() == 1, "current snapshot retains preview without credit");
+  const auto stream = hub.summaries()[0].stream_id;
+  hub.on_event(text(1, ack(stream, 1, "submitted")), 3);
+  hub.on_event(text(1, ack(stream, 2, "submitted")), 3);
+  frame(4);
+  auto bin = of_conn(transport, Sent::Binary, 1);
+  check(bin.size() == before + 2 && has(meta_at(bin.back().bytes, 0), "loading_preview"),
+        "retained preview follows the transaction that names its hash");
+  check(hub.preview_counters().records_sent == 1, "credit release sends exactly one preview");
+  frame(5);
+  check(hub.preview_counters().records_sent == 1, "next callback never repeats the preview");
+  unsigned previews = 0;
+  bin = of_conn(transport, Sent::Binary, 1);
+  for (std::size_t i = 1; i < bin.size(); ++i)
+    if (has(meta_at(bin[i].bytes, 0), "\"type\":\"loading_preview\"")) ++previews;
+  check(previews == 1, "one loading_preview record across both credited callbacks");
+}
+
+void test_loading_preview_regions() {
+  auto hello = [](const char *sizes) {
+    std::string h = hello7("null", 2);
+    h.replace(h.find("render-stream/7"), 15, "render-stream/21");
+    h.pop_back();
+    return h + R"(,"texture_encodings":"decoded","gpu_formats":"rgba8","loading_previews":)" + sizes + "}";
+  };
+  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  tmpl.resources.delivery = Delivery::OutOfBand; tmpl.resources.inline_max_bytes = 0;
+  FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
+  Hub hub(&transport,cfg,tmpl);
+  hub.on_event(opened_with(1,kSubprotocolV21),0);
+  hub.on_event(text(1,hello(R"({"page":16,"region":16})")),0);
+  hub.on_event(opened_with(2,kSubprotocolV21),0);
+  hub.on_event(text(2,hello(R"({"page":64,"region":0})")),0);
+  const std::string hash(64,'e'); const std::vector<std::uint8_t> rgba{1,2,3,4};
+  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  snapshot.state.textures.clear();
+  auto t = captured_v6().state.textures.front();
+  t.kind = TextureKind::Image; t.status = TextureStatus::Ok; t.has_hash = true; t.hash = hash;
+  t.width = 512; t.height = 2; t.payload_bytes = 4096; snapshot.state.textures.push_back(t);
+  hub.offer_preview(hash,std::nullopt,1,1,rgba,16);
+  hub.offer_preview(hash,std::nullopt,1,1,rgba,64);
+  hub.offer_preview(hash,std::array<std::uint32_t,4>{511,1,1,1},1,1,rgba,16);
+  hub.on_frame(1,16000000,&snapshot,1,1000); hub.sync();
+  auto one = of_conn(transport,Sent::Binary,1); auto two = of_conn(transport,Sent::Binary,2);
+  check(one.size() == 4 && two.size() == 3,"page and edge region only reach matching grants");
+  check(has(meta_at(one[0].bytes,8),R"("loading_previews":{"page":16,"region":16})"),"grant preserves canonical requested object bytes");
+  check(hub.preview_grants().size() == 2,"producer sees both grants");
+  for(unsigned i=0;i<255;++i)
+    check(hub.offer_preview(hash,std::array<std::uint32_t,4>{i,0,1,1},1,1,rgba,16),"region admitted under limit");
+  check(!hub.offer_preview(hash,std::array<std::uint32_t,4>{255,0,1,1},1,1,rgba,16),"region outbox capped at256 per size");
+  check(hub.offer_preview(hash,std::array<std::uint32_t,4>{255,0,1,1},1,1,rgba),"generic size admitted separately");
+  // A result for an already delivered key never sends twice.
+  hub.offer_preview(hash,std::nullopt,1,1,rgba,16);
+  const auto before = hub.preview_counters().records_sent;
+  hub.on_frame(2,32000000,&snapshot,2,1000); hub.sync();
+  check(hub.preview_counters().records_sent-before <= 255,"once per key and byte bound");
+  hub.on_frame(3,48000000,&snapshot,3,1000); hub.sync();
+  check(hub.preview_counters().records_sent == 258,"at most256 region keys plus pages");
+  snapshot.state.textures.clear();
+  for (const auto &c : hub.summaries()) hub.on_event(text(c.connection,ack(c.stream_id,1,"submitted")),3);
+  hub.on_frame(4,64000000,&snapshot,4,1000); hub.sync();
+  check(hub.retained_preview_count() == 0,"last resolved name prunes outbox");
+  hub.offer_preview(std::string(64,'f'),std::nullopt,1,1,rgba);
+  hub.on_frame(5,80000000,&snapshot,5,1000); hub.sync();
+  check(hub.retained_preview_count() == 0,"unnamed offers pruned after callback");
+}
+
 int main(int argc, char **argv) {
   grc::rs13::set_verify_meta(true);  // W13p: predict_meta() == the meta JSON
   // HC5: `--formation=thread` runs every hub here through the encode thread (each frame callback
@@ -4764,6 +5112,11 @@ int main(int argc, char **argv) {
       grc::rs2::set_default_formation(grc::rs2::Formation::Thread, true);
     }
   }
+  test_preview_demand();
+  test_preview_current_candidate();
+  test_loading_previews();
+  test_loading_preview_regions();
+  test_loading_preview_credit_starvation();
   test_client_tweens();
   test_tween_lifecycle();
   test_tween18_lifecycle();

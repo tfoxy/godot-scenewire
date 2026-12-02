@@ -172,6 +172,8 @@ const char *inflate_site_name(InflateSite site) {
       return "restore";
     case InflateSite::Sibling:
       return "sibling";
+    case InflateSite::Preview:
+      return "preview";
     case InflateSite::kCount:
       break;
   }

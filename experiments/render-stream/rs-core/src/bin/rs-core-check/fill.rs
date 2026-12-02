@@ -204,7 +204,7 @@ pub(crate) fn replay(
                 | Accepted::Tween
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
-                | Accepted::ResourceUnhint { .. } => {}
+                | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}
                 Accepted::Transaction => {
                     if (pass_inventory && seqs.as_ref().and_then(|s| s.iter().max())
                         .is_some_and(|&end| v.state().seq > end))

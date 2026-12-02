@@ -35,9 +35,9 @@ impl HelloParams {
     #[cold]
     pub fn encode(&self) -> Result<String, String> {
         let f = &self.facts;
-        let version = json_integer(&f["protocol"], 19).unwrap_or(0);
-        if !(16..=19).contains(&version) {
-            return Err("render-stream client: protocol must be in 16..19".into());
+        let version = json_integer(&f["protocol"], 21).unwrap_or(0);
+        if !(16..=21).contains(&version) {
+            return Err("render-stream client: protocol must be in 16..21".into());
         }
         let max = if version >= 18 { 8 } else { 2 };
         let window = json_integer(&f["creditWindow"], max).unwrap_or(0);
@@ -131,14 +131,23 @@ impl HelloParams {
         if f["clientTweens"] == true {
             out["client_tweens"] = true.into();
         }
+        if let Some(request) = f.get("loadingPreviews") {
+            let keys: Vec<_> = request.as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
+            if version < 21 || keys != ["page", "region"]
+                || ![Some(16), Some(32), Some(64)].contains(&request["page"].as_u64())
+                || ![Some(0), Some(16), Some(32)].contains(&request["region"].as_u64()) {
+                return Err("render-stream client: loadingPreviews needs page/region sizes at protocol 21".into());
+            }
+            out["loading_previews"] = request.clone();
+        }
         Ok(out.to_string())
     }
 }
 
 #[cold]
 pub fn subprotocol(version: u64) -> Result<String, String> {
-    if !(16..=19).contains(&version) {
-        return Err("render-stream client: protocol must be in 16..19".into());
+    if !(16..=21).contains(&version) {
+        return Err("render-stream client: protocol must be in 16..21".into());
     }
     Ok(format!("render-stream.{version}"))
 }
@@ -216,10 +225,10 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     if !e.get("token").is_some_and(|v| v.is_null() || hex64(v)) {
         return Err(fail("token must be 64 lowercase hex or null"));
     }
-    let version = json_integer(&value["protocol"], 19).unwrap_or(0);
-    if !(11..=19).contains(&version) {
+    let version = json_integer(&value["protocol"], 21).unwrap_or(0);
+    if !(11..=21).contains(&version) {
         return Err(fail(&format!(
-            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18 or 19 (got {})",
+            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21 (got {})",
             e.get("protocol")
                 .map_or("undefined".into(), Value::to_string)
         )));
@@ -375,8 +384,33 @@ pub fn call(operation: &str, input: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     #[test]
+    fn protocol20_session_applies() {
+        use crate::{
+            apply::{geom, payloads::PayloadStore, Applier, Viewport},
+            validate::{Accepted, Options, Validator},
+            wire,
+        };
+        use gsw_canvas_draw_list::Format;
+        let data = include_bytes!("../../../protocol/golden-20/without-opacity.rs20");
+        let spans = wire::split_records(data, 20).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(20)).unwrap();
+        let mut a = Applier::new(Viewport {
+            width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
+            cull_mask: u32::MAX, format: Format::Rgba8,
+        });
+        let mut transactions = 0;
+        for span in &spans[1..] {
+            if v.accept(span.bytes(data), span.offset).unwrap() == Accepted::Transaction {
+                a.apply(v.state(), v.delta(), &PayloadStore::default());
+                transactions += 1;
+            }
+        }
+        assert_eq!(transactions, 1);
+    }
+
+    #[test]
     fn hello_integral_floats_encode_as_integers() {
-        for version in 16..=19 {
+        for version in 16..=21 {
             let facts = json!({
                 "protocol": version as f64,
                 "creditWindow": 2.0,
@@ -466,6 +500,24 @@ mod tests {
                     v["name"]
                 );
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod preview_hello_tests {
+    use super::*;
+    #[test]
+    fn preview_hello_request_has_exact_sizes_and_is_last_at_21() {
+        let mut facts = serde_json::json!({"protocol":21,"creditWindow":2,"token":null,"backing":[640,360],"css":[640,360],"dprMilli":1000,"clientTweens":true,"loadingPreviews":{"page":64,"region":32}});
+        let text = HelloParams { facts: facts.clone() }.encode().unwrap();
+        assert!(text.ends_with("\"client_tweens\":true,\"loading_previews\":{\"page\":64,\"region\":32}}"));
+        facts["protocol"] = 20.into();
+        assert!(HelloParams { facts: facts.clone() }.encode().is_err());
+        facts["protocol"] = 21.into();
+        for bad in [Value::Bool(true), Value::Bool(false), Value::Null, Value::from(1), serde_json::json!({"page":32,"region":8}), serde_json::json!({"region":16,"page":32})] {
+            facts["loadingPreviews"] = bad;
+            assert!(HelloParams { facts: facts.clone() }.encode().is_err());
         }
     }
 }

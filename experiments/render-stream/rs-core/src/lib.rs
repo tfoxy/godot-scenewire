@@ -45,3 +45,6 @@ mod pm5_tests;
 mod predict_tests;
 #[cfg(test)]
 mod v16_tests;
+
+#[cfg(test)]
+mod preview_tests;

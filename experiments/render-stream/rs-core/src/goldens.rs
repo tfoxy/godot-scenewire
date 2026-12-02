@@ -194,7 +194,8 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
             | Accepted::Tween
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
-            | Accepted::ResourceUnhint { .. } => {}
+            | Accepted::ResourceUnhint { .. }
+            | Accepted::LoadingPreview { .. } => {}
         }
     }
     Ok((
@@ -1355,6 +1356,20 @@ pub fn run_golden(version: u8, read: ReadFn, opts: GoldenOptions) -> Vec<Check> 
         checks: Vec::new(),
     };
     match suite.json("index.json") {
+        Some(index) if version == 21 => {
+            for kind in ["valid", "invalid"] {
+                for entry in index[kind].as_array().into_iter().flatten() {
+                    let file = entry["file"].as_str().unwrap();
+                    let Some(data) = suite.bytes(file) else { suite.ok(false, file, "missing"); continue; };
+                    suite.ok(wire::sha256(&data).to_hex() == entry["sha256"], format!("{file} hash"), "SHA-256");
+                    let v = entry["version"].as_u64().unwrap_or(21) as u8;
+                    let result = validate_recording(&data, Options::new(v));
+                    suite.ok(if kind == "valid" { result.is_ok() } else {
+                        result.as_ref().is_err_and(|e| Some(e.code) == entry["error"].as_str())
+                    }, file, format!("{result:?}"));
+                }
+            }
+        }
         Some(index) if version == 20 => {
             for entry in index["opacity_payloads"].as_array().into_iter().flatten() {
                 let file = entry["file"].as_str().unwrap();

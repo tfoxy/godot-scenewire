@@ -117,6 +117,7 @@ pub enum Accepted {
     ResourceHint { hash: Hash },
     /// /15: a `resource_unhint` for `hash`, now gone from [`Validator::hints`]. Nothing to apply.
     ResourceUnhint { hash: Hash },
+    LoadingPreview { hash: Hash },
 }
 
 // ------------------------------------------------------------------------------------- id hashing
@@ -719,6 +720,7 @@ pub struct Validator {
     /// record's count includes.
     skipped_tx: i64,
     session: Session,
+    preview: Option<meta::LoadingPreview>,
     snap_declared: bool,
     state: ResolvedState,
     delta: TxDelta,
@@ -1887,6 +1889,7 @@ impl Validator {
                     Decoded::ResourceUnhint(_) => "resource_unhint",
                     Decoded::Session(_) => "session",
                     Decoded::Tween(_) => "tween",
+                    Decoded::LoadingPreview(_) => "loading_preview",
                 };
                 return Err(Error::new(
                     "missing-session",
@@ -1954,6 +1957,7 @@ impl Validator {
             skipping: false,
             skipped_tx: 0,
             session,
+            preview: None,
             snap_declared,
             state: ResolvedState::empty(version),
             delta: TxDelta::default(),
@@ -2022,6 +2026,16 @@ impl Validator {
     }
 
     /// /15: the hint in effect for `hash` (render-stream-15.md "Resource hints"), if any.
+    pub fn loading_preview(&self) -> Option<&meta::LoadingPreview> {
+        self.preview.as_ref()
+    }
+
+    /// An ok image entry or active hint names the decoded hash. Variants do not count.
+    pub fn preview_named(&self, hash: &Hash) -> bool {
+        self.hints.contains_key(hash) || self.state.textures.values().any(|t|
+            t.kind == TextureKind::Image && t.status == EntryStatus::Ok && t.hash.as_ref() == Some(hash))
+    }
+
     pub fn hint(&self, hash: &Hash) -> Option<&ResourceHint> {
         self.hints.get(hash).map(|h| &**h)
     }
@@ -2372,6 +2386,43 @@ impl Validator {
             self.pt_emits.clear();
         }
         let accepted = match decoded {
+            Decoded::LoadingPreview(p) => {
+                self.item_meta_orphan(offset, "a loading_preview record")?;
+                if self.session.loading_previews.is_none() {
+                    return Err(Error::new("meta-schema", "loading_preview without grant"));
+                }
+                if !self.preview_named(&p.hash) {
+                    return Err(Error::new("preview-unknown", "preview hash is neither named nor hinted"));
+                }
+                let res = &self.session.resources;
+                let inline = res.delivery == "inline" || self.hints.get(&p.hash).is_some_and(|h| h.payload_bytes <= res.inline_max_bytes)
+                    || self.state.textures.values().any(|t| t.kind == TextureKind::Image && t.status == EntryStatus::Ok && t.hash == Some(p.hash) && t.payload_bytes <= res.inline_max_bytes);
+                if inline {
+                    return Err(Error::new("preview-inline", "preview payload travels inline"));
+                }
+                let grant = self.session.loading_previews.unwrap();
+                let max = if p.region.is_some() { grant.region } else { grant.page };
+                if p.width.max(p.height) > max {
+                    return Err(Error::new("preview-size", "preview exceeds granted maximum"));
+                }
+                if let Some([x,y,w,h]) = p.region {
+                    // Resolved entries carry logical overrides; hints only carry stored dimensions.
+                    let sizes: Vec<_> = self.state.textures.values().filter(|t|
+                        t.kind == TextureKind::Image && t.status == EntryStatus::Ok && t.hash == Some(p.hash))
+                        .map(|t| t.logical_size()).collect();
+                    let inside = |size: [i64; 2]| u64::from(x) + u64::from(w) <= size[0] as u64
+                        && u64::from(y) + u64::from(h) <= size[1] as u64;
+                    let valid = if sizes.is_empty() {
+                        self.hints.get(&p.hash).is_some_and(|h| inside([h.width, h.height]))
+                    } else { sizes.into_iter().all(inside) };
+                    if !valid { return Err(Error::new("preview-region", "preview region outside logical texture")); }
+                }
+                self.bytes_total += record.len() as u64;
+                self.max_record_bytes = self.max_record_bytes.max(record.len() as u64);
+                let hash = p.hash;
+                self.preview = Some(p);
+                Accepted::LoadingPreview { hash }
+            }
             Decoded::Tween(r) => {
                 self.item_meta_orphan(offset, "a tween record")?;
                 if !self.session.client_tweens {

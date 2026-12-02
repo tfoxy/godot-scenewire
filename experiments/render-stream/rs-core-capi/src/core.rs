@@ -637,6 +637,14 @@ impl Core {
                 v.key("hash");
                 v.str(&hash.to_hex());
             }
+            Accepted::LoadingPreview { hash } => {
+                kind = KIND_HINT;
+                v.dict(2);
+                v.key("type");
+                v.str("loading_preview");
+                v.key("hash");
+                v.str(&hash.to_hex());
+            }
             Accepted::ResourceUnhint { hash } => {
                 kind = KIND_HINT;
                 v.dict(2);

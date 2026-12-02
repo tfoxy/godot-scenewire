@@ -47,7 +47,7 @@ fn rows_of_item_18(ignore: bool) -> Vec<(i64, [f32; 6])> {
             | Accepted::Tween
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
-            | Accepted::ResourceUnhint { .. } => {}
+            | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}
             Accepted::Transaction => {
                 store.accept_transaction(&v, rec).unwrap();
                 let st = v.state();

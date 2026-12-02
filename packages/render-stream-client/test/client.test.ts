@@ -464,7 +464,8 @@ describe("endpoint protocol changes", () => {
     drawBatching?: boolean | number,
     coverTiles?: boolean,
     backingScale?: number,
-    loadingPlaceholder?: "white" | "none",
+    loadingPlaceholder?: "white" | "none" | "preview",
+    loadingPreview?: { page?: 16 | 32 | 64; region?: 0 | 16 | 32 },
   ) {
     vi.useFakeTimers();
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -586,6 +587,7 @@ describe("endpoint protocol changes", () => {
       ...(coverTiles !== undefined ? { coverTiles } : {}),
       ...(backingScale !== undefined ? { backingScale } : {}),
       ...(loadingPlaceholder !== undefined ? { loadingPlaceholder } : {}),
+      ...(loadingPreview !== undefined ? { loadingPreview } : {}),
       ...(viewports !== undefined ? { viewports } : {}),
       ...(transparentClear !== undefined ? { transparentClear } : {}),
       onStatus: (st) => statuses.push(st),
@@ -1028,7 +1030,7 @@ describe("endpoint protocol changes", () => {
         undefined,
         value,
       );
-    for (const invalid of ["preview", "", null, true, 1, {}])
+    for (const invalid of ["invalid", "", null, true, 1, {}])
       expect(() => make(invalid as never)).toThrow(/loadingPlaceholder/);
     for (const value of [undefined, "white", "none"] as const) {
       const h = make(value);
@@ -1051,6 +1053,55 @@ describe("endpoint protocol changes", () => {
       );
       h.c.dispose();
     }
+  });
+
+  it("preview requests its sizes in the hello and core and rejects protocol downgrades", async () => {
+    for (const sizes of [undefined, {}, { page: 16, region: 0 }] as const) {
+      const h = mount(
+        21,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "preview",
+        sizes,
+      );
+      h.c.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      const expected = { page: sizes?.page ?? 64, region: sizes?.region ?? 32 };
+      expect(h.instances[0].options.loading_previews).toEqual(expected);
+      expect(h.instances[0].options.loading_placeholder).toBe("preview");
+      const conn = h.open();
+      expect(JSON.parse(conn.send.mock.calls[0][0]).loading_previews).toEqual(
+        expected,
+      );
+      expect(() => h.c.setEndpoint({ ...endpoint, protocol: 20 })).toThrow(
+        /protocol 21/,
+      );
+      h.c.dispose();
+    }
+    expect(() =>
+      mount(
+        20,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "preview",
+      ),
+    ).toThrow(/protocol 21/);
   });
 
   it("coverTiles validates, dedupes, wakes and persists before creation and rebuilds", async () => {

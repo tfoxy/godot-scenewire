@@ -95,7 +95,7 @@ fn run(path: &str, version: u8) -> (usize, usize, usize) {
             | Accepted::Tween
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
-            | Accepted::ResourceUnhint { .. } => {}
+            | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}
             Accepted::Transaction => {
                 txs += 1;
                 observe(&v, &a, &mut last);

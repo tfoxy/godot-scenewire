@@ -1467,6 +1467,8 @@ pub struct Session {
     /// /16 only (render-stream-16.md "Session: `viewports`"): always `Some` at /16.
     pub viewports: Option<ViewportsMode>,
     pub client_tweens: bool,
+    /// /21: opt-in advisory loading previews.
+    pub loading_previews: Option<PreviewGrant>,
     pub clear_color: [f32; 4],
     pub root_canvas_xform: [f32; 6],
     pub host_visible_rect: [f32; 4],
@@ -1698,6 +1700,11 @@ fn check_session(
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "client_tweens");
     }
+    let loading_previews = version >= 21 && ck.has_key(meta, "loading_previews");
+    if loading_previews {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "loading_previews");
+    }
     let Some(f) = ck.fields(meta, &keys) else {
         return Err(ck.schema("session has the wrong top-level keys or order"));
     };
@@ -1708,6 +1715,15 @@ fn check_session(
     if client_tweens && ck.boolean(at("client_tweens")) != Some(true) {
         return Err(ck.schema("client_tweens must be true"));
     }
+    let loading_previews = if loading_previews {
+        let f = ck.fields(at("loading_previews"), &["page", "region"])
+            .ok_or_else(|| ck.schema("loading_previews requires page, region in order"))?;
+        let page = ck.int(f.at(0)).filter(|n| [16,32,64].contains(n))
+            .ok_or_else(|| ck.schema("invalid loading_previews page"))? as u32;
+        let region = ck.int(f.at(1)).filter(|n| [0,16,32].contains(n))
+            .ok_or_else(|| ck.schema("invalid loading_previews region"))? as u32;
+        Some(PreviewGrant { page, region })
+    } else { None };
     let expected_protocol = format!("render-stream/{version}");
     if ck.string(at("protocol")) != Some(expected_protocol.as_bytes()) {
         return Err(ck.schema(format!("unknown protocol {}", lossy(ck, at("protocol")))));
@@ -2107,6 +2123,7 @@ fn check_session(
         adoption,
         unknown_item_skip: skip_declared,
         client_tweens,
+        loading_previews,
         viewports,
         clear_color: [0.0; 4],
         root_canvas_xform: [0.0; 6],
@@ -4846,6 +4863,70 @@ fn check_resource_unhint(
     Ok(hash)
 }
 
+/// Negotiated maximum sides for page and region previews.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreviewGrant {
+    pub page: u32,
+    pub region: u32,
+}
+
+/// A region in logical texture pixels; `None` identifies the page preview.
+pub type PreviewRegion = [u32; 4];
+
+/// Source is [sx0, sy0, sx1, sy1]. Order endpoints, round outwards, and intersect with logical bounds.
+/// Empty intersections or non-finite source rectangles have no region key.
+pub fn preview_region_key(source: [f64; 4], logical_size: [u32; 2]) -> Option<PreviewRegion> {
+    if source.iter().any(|n| !n.is_finite()) { return None; }
+    let [sx0, sy0, sx1, sy1] = source;
+    let x = sx0.min(sx1).floor().clamp(0., logical_size[0] as f64) as u32;
+    let y = sy0.min(sy1).floor().clamp(0., logical_size[1] as f64) as u32;
+    let right = sx0.max(sx1).ceil().clamp(0., logical_size[0] as f64) as u32;
+    let bottom = sy0.max(sy1).ceil().clamp(0., logical_size[1] as f64) as u32;
+    (right > x && bottom > y).then_some([x, y, right - x, bottom - y])
+}
+
+/// Straight RGBA8 texels for a decoded image hash; advisory and never a cached payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadingPreview {
+    pub hash: Hash,
+    pub region: Option<PreviewRegion>,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+fn check_loading_preview(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) -> Result<LoadingPreview, Error> {
+    let Some(f) = ck.fields(meta, &["type", "hash", "region", "width", "height", "blocks"]) else {
+        return Err(ck.schema("loading_preview has the wrong keys or order"));
+    };
+    let hash = ck.hash(f.at(1)).ok_or_else(|| ck.schema("invalid preview hash"))?;
+    let region = if ck.null(f.at(2)) { None } else {
+        let a = ck.arr(f.at(2)).filter(|a| a.len() == 4)
+            .ok_or_else(|| ck.schema("invalid preview region"))?;
+        let mut r = [0u32; 4];
+        for i in 0..4 {
+            let n = ck.int(a[i]).filter(|n| *n >= if i < 2 { 0 } else { 1 })
+                .ok_or_else(|| ck.schema("invalid preview region integer"))?;
+            r[i] = u32::try_from(n).map_err(|_| Error::new("preview-region", "region exceeds logical texture bounds"))?;
+        }
+        Some(r)
+    };
+    let width = ck.int(f.at(3)).filter(|n| (1..=64).contains(n)).ok_or_else(|| ck.schema("invalid preview width"))? as u32;
+    let height = ck.int(f.at(4)).filter(|n| (1..=64).contains(n)).ok_or_else(|| ck.schema("invalid preview height"))? as u32;
+    let a = ck.arr(f.at(5)).filter(|a| a.len() == 1).ok_or_else(|| ck.schema("preview requires one block"))?;
+    let b = ck.fields(a[0], BLOCK_KEYS).ok_or_else(|| ck.schema("invalid preview block keys"))?;
+    if ck.string(b.at(0)) != Some(b"rgba8") || ck.string(b.at(1)) != Some(b"u8") {
+        return Err(ck.schema("preview requires rgba8 u8 block"));
+    }
+    let count = ck.uint(b.at(2)).ok_or_else(|| ck.schema("invalid preview count"))?;
+    if count != u64::from(width * height * 4) {
+        return Err(Error::new("preview-length", "preview count differs from width*height*4"));
+    }
+    blocks.clear();
+    blocks.push(BlockDesc { ty: BlockType::U8, count });
+    Ok(LoadingPreview { hash, region, width, height, rgba: Vec::new() })
+}
+
 // ------------------------------------------------------------------------------------- decodeRecord
 
 /// What a record decoded as. A transaction's fields are in the caller's [`TxMeta`].
@@ -4862,6 +4943,7 @@ pub enum Decoded {
     ResourceHint(Box<ResourceHint>),
     /// /15 only: a `resource_unhint` record's hash.
     ResourceUnhint(Hash),
+    LoadingPreview(LoadingPreview),
 }
 
 /// Reusable storage for [`decode_record`].
@@ -4981,6 +5063,7 @@ pub fn decode_record_with(
                 .to_string(),
             Decoded::Transaction => tx.block_name(i).to_string(),
             Decoded::Resource(_) => "payload".to_string(),
+            Decoded::LoadingPreview(_) => "rgba8".to_string(),
             Decoded::Tween(_) => "tween_f32".to_string(),
             Decoded::End(_)
             | Decoded::ItemMeta(_)
@@ -5002,6 +5085,10 @@ pub fn decode_record_with(
     bufs.descs = descs;
     r?;
     let mut decoded = decoded;
+    if let Decoded::LoadingPreview(p) = &mut decoded {
+        let b = &bufs.blocks[0];
+        p.rgba.extend_from_slice(&record[b.start..b.start + b.len]);
+    }
     if let Decoded::Session(s) = &mut decoded {
         let b = |i: usize| {
             F32s(&record[bufs.blocks[i].start..bufs.blocks[i].start + bufs.blocks[i].len])
@@ -5040,6 +5127,7 @@ fn check_meta(
             Decoded::Transaction
         }
         Some(b"resource") => Decoded::Resource(check_resource(&mut ck, meta, descs)?),
+        Some(b"loading_preview") if version >= 21 => Decoded::LoadingPreview(check_loading_preview(&mut ck, meta, descs)?),
         Some(b"end") => Decoded::End(check_end(&mut ck, meta, descs)?),
         Some(b"item_meta") if version >= 13 => Decoded::ItemMeta(Box::new(
             crate::item_meta::check_record(&mut ck, meta, version, descs)?,

@@ -5,7 +5,7 @@ import {
   MESSAGE_APPLY_MAX_UNDRAWN,
   RECONNECT_BACKOFF_MS,
 } from "../src/loop";
-import { flush, harness, msg, session, tx } from "./fakes";
+import { ENDPOINT, flush, harness, msg, session, tx } from "./fakes";
 
 /** Connects and opens the first connection, then delivers its session. */
 /** The frame-paced loop (credit at `submitted`, apply in the frame callback) unless `pacing` says. */
@@ -31,6 +31,36 @@ const WAIT: Pick<LoopOptions, "creditStage" | "applyOn" | "resourceHoldMs"> = {
 };
 
 describe("render-stream client loop", () => {
+  it("revisits a preview arrival in the next frame without a transaction or credit", () => {
+    const h = harness(
+      2,
+      {
+        creditStage: "submitted",
+        applyOn: "frame",
+        loadingPreviews: { page: 64, region: 32 },
+      },
+      undefined,
+      { ...ENDPOINT, protocol: 21 },
+    );
+    h.loop.connect();
+    h.last().on.open();
+    h.last().on.message(session(2));
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    const credit = h.last().acks().slice();
+    h.core.calls.length = 0;
+    h.last().on.message(msg({ kind: "loading_preview" }));
+    expect(h.core.calls).not.toContain("revisit 1");
+    h.clock.frame();
+    expect(h.core.calls).toContain("revisit 1");
+    expect(h.core.calls).toContain("draw 1");
+    expect(h.last().acks()).toEqual(credit);
+    h.core.calls.length = 0;
+    h.clock.frame();
+    expect(h.core.calls).not.toContain("revisit 1");
+    expect(h.core.calls).not.toContain("draw 1");
+  });
+
   it("reads residency only when stats are requested and tolerates a core without it", () => {
     const h = streaming();
     expect(h.loop.stats().residency).toBeUndefined();

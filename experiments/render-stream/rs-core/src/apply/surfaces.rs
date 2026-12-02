@@ -444,6 +444,28 @@ impl Applier {
     /// body has since been released. Drop images freed by the root as well.
     fn inherit_image_residency(&mut self, root: &Applier) {
         let mut changed = false;
+        if self.loading_placeholder == super::LoadingPlaceholder::Preview {
+            let hashes: std::collections::HashSet<_> = self.preview_gpu.iter()
+                .filter(|(key, p)| root.preview_gpu.get(key).is_none_or(|r| r.id != p.id || !std::sync::Arc::ptr_eq(&r.preview, &p.preview)))
+                .map(|(key, _)| key.0)
+                .chain(root.preview_gpu.iter()
+                    .filter(|(key, p)| self.preview_gpu.get(key).is_none_or(|r| r.id != p.id || !std::sync::Arc::ptr_eq(&r.preview, &p.preview)))
+                    .map(|(key, _)| key.0)).collect();
+            for (&id, r) in &root.resident {
+                if r.hash.is_some_and(|h| hashes.contains(&h)) { self.restore_resized.push(id); }
+            }
+            // Pending images have no resident record; the dependency index still names them.
+            if !hashes.is_empty() {
+                self.restore_resized.extend(self.deps.tex.keys().copied());
+                self.restore_resized.extend(self.binding_inputs.iter().flatten()
+                    .flat_map(|(_, textures)| textures.iter().copied()));
+            }
+            changed |= !hashes.is_empty();
+            self.preview_gpu.clone_from(&root.preview_gpu);
+            for p in self.preview_gpu.values() {
+                self.list.set_texture_size(p.id, p.logical_size[0], p.logical_size[1]);
+            }
+        }
         self.resident.retain(|&id, r| {
             if r.kind == crate::state::TextureKind::Image && !root.resident.contains_key(&id) {
                 self.kept.remove(&id);
@@ -515,6 +537,10 @@ impl Applier {
         self.half_instances = root.half_instances;
         self.cover_walk = root.cover_walk;
         self.loading_placeholder = root.loading_placeholder;
+        if self.loading_placeholder == super::LoadingPlaceholder::Preview {
+            self.loading_previews.clone_from(&root.loading_previews);
+            self.loading_preview_revision = root.loading_preview_revision;
+        }
         self.cover.groups_off = root.cover.groups_off;
         self.cover.group_merge_off = root.cover.group_merge_off;
         self.cover.group_sink_off = root.cover.group_sink_off;
@@ -856,7 +882,7 @@ impl SurfaceSet {
                         .applier
                         .refresh_bindings(state, &TxDelta::default(), &[], payloads);
                     let assembled =
-                        pass.applier.loading_placeholder == super::LoadingPlaceholder::None
+                        pass.applier.loading_placeholder != super::LoadingPlaceholder::White
                             && pending_changed;
                     if assembled {
                         pass.applier.assemble(state);
@@ -1164,6 +1190,44 @@ mod static_shader_tests {
         assert!(pass.applier.revisit(&state, &store));
         assert_eq!(pass.applier.assembled_draws().len(), 2);
         assert_eq!(pass.applier.list.bindings[0].samplers[0].texture, 5);
+    }
+
+    #[test]
+    fn loading_preview_surface_inherits_replacement_and_drop_without_duplicate_uploads() {
+        use super::super::tests::loading_placeholder_tests::{
+            page_preview, sampler_applier, sampler_scene, HASH,
+        };
+        let state = sampler_scene(Some(6), false);
+        let store = PayloadStore::default();
+        let mode = super::super::LoadingPlaceholder::Preview;
+        let mut root = sampler_applier(mode);
+        root.defer(HASH);
+        page_preview(&mut root, 255);
+        root.apply(&state, &TxDelta { full:true, ..TxDelta::default() }, &store);
+        let mut pass = sampler_applier(mode);
+        pass.inherit_options(&root);
+        pass.inherit_image_residency(&root);
+        pass.apply(&state, &TxDelta { full:true, ..TxDelta::default() }, &store);
+        assert_eq!(pass.assembled_draws().len(), 2);
+        assert_eq!(pass.list.bindings[0].samplers[0].texture, root.list.bindings[0].samplers[0].texture);
+        assert!(!pass.list.texture_ops.iter().any(|op| matches!(op, gsw_canvas_draw_list::TextureOp::Upload { .. })));
+        let old = pass.preview_gpu.values().next().unwrap().preview.clone();
+        root.list.consumed(); pass.list.consumed();
+        page_preview(&mut root, 0);
+        assert!(root.revisit(&state, &store));
+        pass.inherit_options(&root);
+        pass.inherit_image_residency(&root);
+        assert!(!std::sync::Arc::ptr_eq(&old, &pass.preview_gpu.values().next().unwrap().preview));
+        assert!(!pass.restore_resized.is_empty());
+        pass.refresh_tween_materials(&state, &store, &[40]);
+        assert_eq!(pass.assembled_draws().len(), 2);
+        root.loading_previews.clear(); root.loading_preview_revision += 1;
+        assert!(root.revisit(&state, &store));
+        pass.inherit_options(&root);
+        pass.inherit_image_residency(&root);
+        pass.refresh_tween_materials(&state, &store, &[40]);
+        assert_eq!(pass.assembled_draws().len(), 1);
+        assert!(pass.preview_gpu.is_empty());
     }
 
     #[test]

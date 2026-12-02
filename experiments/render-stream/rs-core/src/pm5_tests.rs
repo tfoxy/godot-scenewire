@@ -460,7 +460,7 @@ fn gsw_counts_every_add_particles_undrawn() {
             | Accepted::Tween
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
-            | Accepted::ResourceUnhint { .. } => {}
+            | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}
             Accepted::Transaction => {
                 txs += 1;
                 store.accept_transaction(&v, rec).unwrap();

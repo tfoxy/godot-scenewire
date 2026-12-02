@@ -96,6 +96,27 @@ void drawing_item(Mirror *m, std::uint64_t item, std::uint64_t tex, std::uint64_
   m->add_texture_rect(item, kRect, tex, false, kRed, false, frame);
 }
 
+void test_preview_current() {
+  Mirror mirror;
+  PayloadPtr bytes;
+  const auto copy = sync_copy(8,8,37,&bytes);
+  auto job = std::make_shared<TextureJob>(predicted(copy));
+  mirror.texture_2d_create(1234,predicted(copy),nullptr,1,job);
+  check(!mirror.preview_current(0,1234,1,copy.hash), "preview rejects unfinished hint source");
+  job->finish(copy,bytes);
+  const auto epoch = mirror.epoch();
+  std::uint64_t version = 0;
+  check(mirror.preview_current(0,1234,0,copy.hash,&version) && version == 1, "hint preview binds current version read-only");
+  check(mirror.preview_current(0,1234,1,copy.hash), "preview accepts finished hint source without settling");
+  check(mirror.epoch() == epoch, "preview validation leaves mirror epoch unchanged");
+  check(!mirror.preview_current(0,1234,2,copy.hash), "preview rejects changed version");
+  check(!mirror.preview_current(0,1234,1,std::string(64,'f')), "preview rejects changed hash");
+  const auto newer = sync_copy(8,8,99,&bytes);
+  auto pending = std::make_shared<TextureJob>(predicted(newer));
+  mirror.texture_2d_update(1234,predicted(newer),nullptr,0,2,pending);
+  check(!mirror.preview_current(0,1234,1,copy.hash), "new pending content invalidates published preview");
+}
+
 // --- configuration -------------------------------------------------------------------------
 
 void test_parse() {
@@ -588,6 +609,7 @@ void test_log_order() {
 }  // namespace
 
 int main() {
+  test_preview_current();
   test_parse();
   test_pool();
   test_submit_front();

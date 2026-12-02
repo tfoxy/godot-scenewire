@@ -11,6 +11,14 @@ white texture fallback; direct image draws already skip missing payloads. Unset 
 freed or unset diffuse textures, and untextured primitives keep their usual appearance. This
 option is client-local and requires no host grant or protocol change.
 
+`loadingPlaceholder: "preview"` requires protocol 21 and an equal host grant. Pending plain images,
+CanvasTexture diffuse textures and named material samplers draw their loading preview with linear
+filtering, or stay omitted until a preview or full payload arrives. Region and nine-patch draws
+prefer an exact region preview, then the page preview. `loadingPreview: { page: 64, region: 32 }`
+sets the requested maximum sides in pixels (the defaults); `page` accepts 16, 32 or 64, and `region`
+accepts 0, 16 or 32. Region 0 requests page previews only. Full pixels replace previews, and static
+subtree caches keep waiting for full pixels.
+
 ## Pacing
 
 `pacing` selects credit settings and, for saver, client presentation slots. It changes

@@ -158,7 +158,7 @@ void test_v9_policy() {
   check(parse("9", nullptr, nullptr, nullptr, &p, &error) &&
             p.file_version == ProtocolVersion::V9 && !p.any() && p.speaks_v8() && p.speaks_v9(),
         "GRC_STREAM_VERSION=9 is a /9 file sink without a policy (G8k9)");
-  check(!parse("7", nullptr, nullptr, nullptr, &p, &error) && error.find("6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 or 20") != std::string::npos,
+  check(!parse("7", nullptr, nullptr, nullptr, &p, &error) && error.find("6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21") != std::string::npos,
         "GRC_STREAM_VERSION=7 is still invalid");
   check(parse("8", nullptr, nullptr, nullptr, &p, &error) && !p.speaks_v9(), "/8 does not speak /9");
   Gate8Policy policy;
@@ -248,9 +248,9 @@ void test_v10_policy() {
         "GRC_STREAM_VERSION=10 is a /10 file sink without a policy, speaking /8 and /9's keys");
   check(parse("9", nullptr, nullptr, nullptr, &p, &error) && !p.speaks_v10(),
         "/9 does not speak /10");
-  check(!parse("21", nullptr, nullptr, nullptr, &p, &error) &&
-            error.find("6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 or 20") != std::string::npos,
-        "GRC_STREAM_VERSION=21 is invalid, and the error lists 20");
+  check(!parse("22", nullptr, nullptr, nullptr, &p, &error) &&
+            error.find("6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21") != std::string::npos,
+        "GRC_STREAM_VERSION=22 is invalid, and the error lists 21");
   // render-stream-15.md "Who speaks /15": .15 first, then /13's list; /15 speaks every /14 key.
   check(parse("15", nullptr, nullptr, nullptr, &p, &error) &&
             p.file_version == ProtocolVersion::V15 && p.speaks_v15() && p.speaks_v14() &&
@@ -710,6 +710,14 @@ int main() {
     check(grc::rs::gate8_live_subprotocols(policy) == std::vector<std::string>{
       "render-stream.19", "render-stream.18", "render-stream.17", "render-stream.16"},
       "/19 offers exactly .19, .18, .17, .16 in order");
+  }
+  {
+    Gate8Policy policy; std::string error;
+    check(grc::rs::parse_gate8_policy("21", nullptr, nullptr, nullptr, &policy, &error),
+          "GRC_STREAM_VERSION=21 parses");
+    check(grc::rs::gate8_live_subprotocols(policy) == std::vector<std::string>{
+      "render-stream.21", "render-stream.20", "render-stream.19", "render-stream.18",
+      "render-stream.17", "render-stream.16"}, "21 offers exactly21 through16");
   }
   test_v11_policy();
   test_delivery_seam();

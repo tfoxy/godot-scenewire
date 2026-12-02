@@ -2579,3 +2579,31 @@ fn static_cache_released_metadata_arrival_rebakes_after_defer_cap() {
     assert!(a.revisit(&s, &arrived));
     rebaked(&a, InvalidationReason::Payload, &s, &arrived);
 }
+
+#[test]
+fn static_cache_loading_preview_waits_for_full_pixels_past_defer_cap() {
+    let (s, store, hash) = payload_fixture(false);
+    let empty = PayloadStore::default();
+    let mut a = applier();
+    a.loading_placeholder = LoadingPlaceholder::Preview;
+    a.cover_walk = false;
+    cache(&mut a, &[P]);
+    a.defer(hash);
+    a.loading_previews.insert((hash, None), std::sync::Arc::new(crate::meta::LoadingPreview {
+        hash, region: None, width: 1, height: 1, rgba: vec![255; 4],
+    }));
+    a.loading_preview_revision += 1;
+    let mut d = full_delta(&s);
+    d.textures_upserted = s.textures.keys().copied().collect();
+    let unchanged = TxDelta::default();
+    for frame in 0..=super::static_cache::STATIC_DEFER_FRAMES + 2 {
+        a.apply(&s, if frame == 0 { &d } else { &unchanged }, &empty);
+        assert_eq!(a.static_cache.stats(P).unwrap().bakes, 0, "frame {frame}");
+        assert!(a.static_render.bakes.is_empty(), "preview must stay live");
+        consume(&mut a);
+    }
+    assert_eq!(a.preview_gpu.len(), 1);
+    assert!(a.revisit(&s, &store));
+    assert_eq!(a.static_cache.stats(P).unwrap().bakes, 1);
+    assert!(a.preview_gpu.is_empty());
+}

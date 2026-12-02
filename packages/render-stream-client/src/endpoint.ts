@@ -2,10 +2,21 @@
 // listener and its resource GETs are, the token, and the wire version the host streams. A product
 // receives it from its own control channel; the client validates it before it connects.
 
-/** The live protocol versions this client speaks (render-stream/11 through /19, including
- * /13 prediction, /14 item_meta v2, /15 resource hints, /16 viewport surfaces, /17 tweens and /18 credit windows and /19 material tweens; W11t live
- * coding on each). */
-export type RenderStreamProtocol = 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19;
+/** The live protocol versions this client speaks (render-stream/11 through /21, including
+ * /13 prediction, /14 item_meta v2, /15 resource hints, /16 viewport surfaces, /17 tweens,
+ * /18 credit windows, /19 material tweens and /20 opacity maps; W11t live coding on each). */
+export type RenderStreamProtocol =
+  | 11
+  | 12
+  | 13
+  | 14
+  | 15
+  | 16
+  | 17
+  | 18
+  | 19
+  | 20
+  | 21;
 
 export interface RenderStreamEndpoint {
   /** ws(s) URL of the host's `/render-stream`, absolute or page-relative (an http(s) page URL's
@@ -82,10 +93,12 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
     e.protocol !== 16 &&
     e.protocol !== 17 &&
     e.protocol !== 18 &&
-    e.protocol !== 19
+    e.protocol !== 19 &&
+    e.protocol !== 20 &&
+    e.protocol !== 21
   )
     fail(
-      `protocol must be 11, 12, 13, 14, 15, 16, 17, 18 or 19 (got ${JSON.stringify(e.protocol)})`,
+      `protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21 (got ${JSON.stringify(e.protocol)})`,
     );
   let presentation: [number, number] | undefined;
   if (e.presentation !== undefined) {

@@ -1186,6 +1186,10 @@ class Mirror {
   // results for later (GRC_TEXTURE_ENCODE_WAIT_FRAME before its frame); `wait` first waits for
   // every encode in flight (that frame itself). Returns the number of variants attached.
   std::size_t service_basis(bool attach, bool wait);
+  // Read-only: never settle a publication job to validate a preview. A version-zero hint
+  // binds its current version through the output token before the producer submits it.
+  bool preview_current(std::uint32_t id, std::uint64_t rid, std::uint64_t version,
+                       const std::string &hash, std::uint64_t *current_version = nullptr) const;
   // G8kf: GRC_TEXTURE_PENDING=publish (see TextureWorkerConfig). The frame callback calls
   // service_pending() before it reads the epoch: a texture published as `delivery-pending` whose
   // worker has finished gets its next version, which advances the epoch (a mutation).

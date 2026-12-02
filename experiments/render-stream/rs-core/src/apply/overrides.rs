@@ -314,7 +314,7 @@ impl Applier {
             &[],
             payloads,
         );
-        let assembled = self.loading_placeholder == LoadingPlaceholder::None && pending_changed;
+        let assembled = self.loading_placeholder != LoadingPlaceholder::White && pending_changed;
         if assembled {
             self.assemble(state);
             // `assemble` rebuilds the multimesh slots unwritten; every assembly is followed by
@@ -491,7 +491,7 @@ impl Applier {
         let result = if walk {
             self.stats.why |= Why::OVERRIDE;
             self.walk(state);
-            if self.loading_placeholder == LoadingPlaceholder::None {
+            if self.loading_placeholder != LoadingPlaceholder::White {
                 self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
             }
             self.assemble(state);
@@ -505,7 +505,7 @@ impl Applier {
             }
             Refresh::Walked
         } else {
-            let pending_changed = self.loading_placeholder == LoadingPlaceholder::None
+            let pending_changed = self.loading_placeholder != LoadingPlaceholder::White
                 && self.refresh_bindings(state, &TxDelta::default(), &[], payloads);
             if std::mem::take(&mut self.move_attach) || pending_changed {
                 self.assemble(state);

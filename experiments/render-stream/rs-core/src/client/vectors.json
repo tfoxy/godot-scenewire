@@ -347,19 +347,19 @@
     "name": "invalid-protocol10",
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":10},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18 or 19 (got 10)"
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21 (got 10)"
   },
   {
-    "name": "invalid-protocol20",
+    "name": "invalid-protocol22",
     "op": "resolve_descriptor",
-    "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":20},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18 or 19 (got 20)"
+    "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":22},\"origin\":\"https://h/\"}",
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21 (got 22)"
   },
   {
     "name": "invalid-protocol-string",
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":\"12\"},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18 or 19 (got \"12\")"
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21 (got \"12\")"
   },
   {
     "name": "invalid-presentation0",
@@ -3684,5 +3684,17 @@
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":19,\"presentation\":[640.0,360.0]},\"origin\":\"https://h\"}",
     "output": "{\"url\":\"wss://h/rs\",\"resourceBase\":\"https://h\",\"token\":null,\"protocol\":19,\"presentation\":[640,360]}"
+  },
+  {
+    "name": "hello-json-float-numbers-20",
+    "op": "client_hello",
+    "input": "{\"protocol\":20.0,\"creditWindow\":2.0,\"inboundBufferBytes\":16777216.0,\"token\":null,\"backing\":[640.0,360.0],\"css\":[640.0,360.0],\"dprMilli\":1000.0,\"gpuFormats\":\"none\"}",
+    "output": "{\"type\":\"hello\",\"protocol\":\"render-stream/20\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\"}"
+  },
+  {
+    "name": "subprotocol20",
+    "op": "subprotocol",
+    "input": "20",
+    "output": "render-stream.20"
   }
 ]

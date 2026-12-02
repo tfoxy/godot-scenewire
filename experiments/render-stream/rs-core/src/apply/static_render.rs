@@ -412,7 +412,7 @@ impl Applier {
         !broken.is_empty()
     }
 
-    fn static_id(&self, state: &ResolvedState, texture: bool) -> u32 {
+    pub(super) fn static_id(&self, state: &ResolvedState, texture: bool) -> u32 {
         (1..=u32::MAX)
             .rev()
             .find(|&id| {
@@ -428,6 +428,7 @@ impl Applier {
                         && !self.surface_aliases.contains_key(&id)
                         && !state.textures.contains_key(&id)
                         && !self.resident.contains_key(&id)
+                        && !self.preview_gpu.values().any(|p| p.id == id)
                         && !self.static_render.bakes.values().any(|b| b.texture == id)
                 } else {
                     !self
@@ -507,6 +508,13 @@ impl Applier {
                     .is_some_and(|e| e.enclosing_group),
                 payloads_pending,
             };
+            // A preview is presentation-only: even the normal missing-payload defer cap must
+            // never freeze its advisory pixels into a static subtree.
+            if self.loading_placeholder == super::LoadingPlaceholder::Preview
+                && resources.iter().any(|r| matches!(r, ResourceWatch::Texture { hash: Some(_), pixels: None, .. }))
+            {
+                continue;
+            }
             if self.static_cache.prepare(root, inputs) != Some(BakeDecision::Bake) {
                 continue;
             }

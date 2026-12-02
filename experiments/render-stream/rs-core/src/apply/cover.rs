@@ -104,7 +104,8 @@ impl CoverFacts for Facts<'_> {
     }
 
     fn opacity(&self, texture: u32) -> Option<&Opacity> {
-        self.resident.get(&texture)?.opacity.as_deref()
+        self.resident.get(&texture).and_then(|r| r.opacity.as_deref())
+            .or_else(|| self.applier.preview_gpu.values().find(|p| p.id == texture).map(|p| p.opacity.as_ref()))
     }
 
     fn program(&self, slot: u32) -> ProgramFacts {

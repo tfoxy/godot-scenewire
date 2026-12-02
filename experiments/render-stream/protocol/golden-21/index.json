@@ -1,0 +1,326 @@
+{
+  "schema": "render-stream-21-golden-index/1",
+  "protocol": "render-stream/21",
+  "valid": [
+    {
+      "file": "one.rs21",
+      "sha256": "aed09f68f18d2ac745d91a858974e2b4b852c7a939bc9717db156bdf04934af5"
+    },
+    {
+      "file": "edge64.rs21",
+      "sha256": "76a1599d614107a559d799e522d857ffdae805ecf1ae3231415f893636e1b6dc"
+    },
+    {
+      "file": "nonsquare.rs21",
+      "sha256": "b0048136bdb56e698130fc7b9d3e804d79e5adc0659f0bce0c29304d542ca6f7"
+    },
+    {
+      "file": "hinted.rs21",
+      "sha256": "6be16a77c3803bb41bb606289745dca3a4e4fd3b5d50b961bd1ff84df3c5e389"
+    },
+    {
+      "file": "replacement.rs21",
+      "sha256": "5bbb6338b6b75bc44982fdc4c2e849ff6965bf76cb2f8b252dc41cf110761373"
+    },
+    {
+      "file": "grant-16-0.rs21",
+      "sha256": "fab69a50f9a7fb65f6444fb0db3e9b60a8f40a4442664f093dc972e632801840"
+    },
+    {
+      "file": "grant-16-16.rs21",
+      "sha256": "51f7dd2eb75b6006f57ee3cf4d6e64b71a320c99c43f39e45a4d258735fda1a9"
+    },
+    {
+      "file": "region-16-16-one.rs21",
+      "sha256": "e668c18e6ca27945367fdb7320f0236031f6672f5d407bad4c92bf539ca1a5c9"
+    },
+    {
+      "file": "region-16-16-max.rs21",
+      "sha256": "c16fee5d15acf938cb1a232f72a15515cd2b103915e04341126571130210dc9f"
+    },
+    {
+      "file": "region-16-16-nonsquare.rs21",
+      "sha256": "2b40b9849e36f035d797c025fb64da49e0da5b46ed6cfb6bf82fb806db13037a"
+    },
+    {
+      "file": "grant-16-32.rs21",
+      "sha256": "a172fb4f21dc5c98465b2faa1d135d1228c5099f1db091d48d09c671c1f84235"
+    },
+    {
+      "file": "region-16-32-one.rs21",
+      "sha256": "2a0ccda1adc4a6831509f47c478b2c6c2c9d37276e8d833309a003e9fe193650"
+    },
+    {
+      "file": "region-16-32-max.rs21",
+      "sha256": "29de0f4d4c2bcdc7f443bafff938a1efc2bd76835759334d4398a1bc3f5e17c0"
+    },
+    {
+      "file": "region-16-32-nonsquare.rs21",
+      "sha256": "2230c4d8c695f0ea528d136eec5abe958ad51b23adde217dd6488d22c9149119"
+    },
+    {
+      "file": "grant-32-0.rs21",
+      "sha256": "578e80bdd1b3bc77b2039235d7027f112d106923d7b42891e6baef9a7cc2f210"
+    },
+    {
+      "file": "grant-32-16.rs21",
+      "sha256": "014710872936b1568c2ab0e861c05678507be8d5a2238bc0256722b6df1b841d"
+    },
+    {
+      "file": "region-32-16-one.rs21",
+      "sha256": "d6228419a7f3ee9893be6ce40cdf02ffc5adc7e607d54448ccc5409af878203e"
+    },
+    {
+      "file": "region-32-16-max.rs21",
+      "sha256": "23f3c455d39c657a81dcd742afaa7c971a5acb9436a39c65950b053b45dea59e"
+    },
+    {
+      "file": "region-32-16-nonsquare.rs21",
+      "sha256": "1db01b1279405176cba3c51d756172b507cdde74992557fe0f26bb5287ccbb35"
+    },
+    {
+      "file": "grant-32-32.rs21",
+      "sha256": "bdcfc15cf4f7f8abc3739ab0fe70b8529b69a9c7741a8d32a64090a4f1ba9a22"
+    },
+    {
+      "file": "region-32-32-one.rs21",
+      "sha256": "233d067780d2affd1f647e7f5fcae716eb172296df35170010d245db6690fa8c"
+    },
+    {
+      "file": "region-32-32-max.rs21",
+      "sha256": "332c2d4b148553b5e102f11e858a44f5794ac4d0d9f7757d3d6735d9fa7f9dd8"
+    },
+    {
+      "file": "region-32-32-nonsquare.rs21",
+      "sha256": "c0e8b6a8f1319a73f9c9b8d2e9e4b53b29951c8bc2e80196cc72b02ee66d11ba"
+    },
+    {
+      "file": "grant-64-0.rs21",
+      "sha256": "6cb43b55b2df4c33b53fb95c64d5861c791de87b0c43f3877caa010b020e5b29"
+    },
+    {
+      "file": "grant-64-16.rs21",
+      "sha256": "fe58926a38c481364dea86a08994ca07a9bb42b8db8624f26c7fdb6f1836aa73"
+    },
+    {
+      "file": "region-64-16-one.rs21",
+      "sha256": "fe00a5fff01e0c42e75dc0b27e2afff0dba313e2f98898cdc3e555627cb34356"
+    },
+    {
+      "file": "region-64-16-max.rs21",
+      "sha256": "8d86c7f2d312047d79e1519777d48af64f8b283d39811da48a12af48925edadc"
+    },
+    {
+      "file": "region-64-16-nonsquare.rs21",
+      "sha256": "bed9cfe9b1d958f5f0d31f3bb6b8a8f3ce817d68aa6954e2b653dd38c9dcd447"
+    },
+    {
+      "file": "grant-64-32.rs21",
+      "sha256": "76a1599d614107a559d799e522d857ffdae805ecf1ae3231415f893636e1b6dc"
+    },
+    {
+      "file": "region-64-32-one.rs21",
+      "sha256": "ac3447c556c64f7db56463562c1576a403e84b70abdadb1c87c87f1eab125560"
+    },
+    {
+      "file": "region-64-32-max.rs21",
+      "sha256": "2d5ee80bf75a8f633099bbb4ea5b132d814e4c30168e4224e1efe5b3abc7b955"
+    },
+    {
+      "file": "region-64-32-nonsquare.rs21",
+      "sha256": "3874a6511c540978cd83d1cffd6eb22b9ac41728c63b2e4d4542d51e18afd526"
+    },
+    {
+      "file": "region-edge.rs21",
+      "sha256": "4266e65078be0ae7d818f7d08ad05bca4a637f7c9c400e5ea4934ec2c8254836"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid/page-size.rs21",
+      "sha256": "73e124b59c7332781cd7ca9121f244597172557c3ba0df2f715c727c33db456b",
+      "error": "preview-size",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-size.rs21",
+      "sha256": "6723c33e277fc6ab815a4fc2069929291c74753af41273b3477611788130636b",
+      "error": "preview-size",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-disabled.rs21",
+      "sha256": "aa1a51389a096978dcb081e2e7988d9d4ccb20c509711c9cc7a6a4b76574f10f",
+      "error": "preview-size",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-huge.rs21",
+      "sha256": "6ec3c1311aaa0a38b3c174534d47041bc6ae86e0c2efb9dc312ea79c7511e8b1",
+      "error": "preview-region",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-outside.rs21",
+      "sha256": "2545c35522020b9abe9ebc130d96fd3ccc58a9bd7a9c529617329268991c2524",
+      "error": "preview-region",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-override.rs21",
+      "sha256": "93a46abbf0cc3ee3ee78a4598c17d1276de781578bf75e034c7cd5afbacc80e3",
+      "error": "preview-region",
+      "version": 21
+    },
+    {
+      "file": "invalid/length.rs21",
+      "sha256": "8a0bfbb3b0d74e4a1305264084d0602de881d164a8d3aecad4ac521b31dbfe32",
+      "error": "preview-length",
+      "version": 21
+    },
+    {
+      "file": "invalid/unknown.rs21",
+      "sha256": "f9eac7e57ff10816aeedc6ff49be258e731ff9552148915b99fab7cf585306e5",
+      "error": "preview-unknown",
+      "version": 21
+    },
+    {
+      "file": "invalid/inline-threshold.rs21",
+      "sha256": "8a372d6453827fb28c775d8d9869c6bdf9ac44d47419b585c9245067cb8bdaf0",
+      "error": "preview-inline",
+      "version": 21
+    },
+    {
+      "file": "invalid/inline-delivery.rs21",
+      "sha256": "a5299b3ff6225c79f2195cc2541476b3ec83d3dea58c630f93a1175a0ba65f82",
+      "error": "preview-inline",
+      "version": 21
+    },
+    {
+      "file": "invalid/ungranted.rs21",
+      "sha256": "3e2dcad43a1383e06b9942787835f6838f2e3f1db898aa883a84f7cc2a58e2ab",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/session-below21.rs20",
+      "sha256": "dad9ffe301731e4827998e2cfeb9e596585a8f5c591f0ad2bb0e842a30cea67a",
+      "error": "meta-schema",
+      "version": 20
+    },
+    {
+      "file": "invalid/record-below21.rs20",
+      "sha256": "e3964962920ef7aa9fc3df314fe6f243876120380ff76857d498a2c5afd4177a",
+      "error": "meta-schema",
+      "version": 20
+    },
+    {
+      "file": "invalid/grant-true.rs21",
+      "sha256": "e06d2d0247efc54f2da0b74f0b4c28a58ff71a011dcffb63e2ba57138445b63d",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-order.rs21",
+      "sha256": "40f1458303e08ede9acca1c330a3c926081cb5ca14dd7c1c55b1bfadd5aea7b8",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-extra.rs21",
+      "sha256": "111ff0b06e01d507788ca0a6f18955ebe07cd6c89872163a0ad59ea30a7729f9",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-page.rs21",
+      "sha256": "6a5c8f5a0d8966ed328b5aee445336dac8fee64375a464a41b4ecdc5b70d713d",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-region.rs21",
+      "sha256": "cf8a89852398c978bcc78cc3d233707aab2564547b6783135198aa1ef0172f48",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-fraction.rs21",
+      "sha256": "540c063f87705a5c50309921159a36197589da82bc0ac92da805019028572205",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-negative.rs21",
+      "sha256": "11381b9b9a0c8d49aecbfa82ce4e495e5b91c1656475cb43ae439cc06d19d33f",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/region-empty.rs21",
+      "sha256": "8e983183dd952f083ff1ef47935f297a481f012d0234be4c9165a78002e2c337",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/block-name.rs21",
+      "sha256": "f8f3b4885fae29083d3c459cf6c161993f1812da3de3db591512d718c8b1d499",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/block-type.rs21",
+      "sha256": "278f5b2a7d7a3e8a4a0c257930fe90f65356bc19e375d9aeaa5ba081b614c37b",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/hash.rs21",
+      "sha256": "ec32e5e4555b1b3dae4c9500749a5e400a031dd703b153183bba842bf5146ee5",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/width-zero.rs21",
+      "sha256": "a5973135b5ef41b2b04001b282ef74279e0727bc1b5b72ebe181ecb4e8edf5ed",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/height-large.rs21",
+      "sha256": "c11b4c6c2f39c930881cdf03721728db1ad63c161c5738b5872f21ce8311f8ec",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/fraction.rs21",
+      "sha256": "54b0ba8a8e18bcf013000f8e0918f0d33365b769b29c4f8143be77a0674ade11",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/extra.rs21",
+      "sha256": "50e6cbacf7c0bcd459837512d2cfbd723024d6aa0a7a4a00b576bb3dd8a9492e",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/order.rs21",
+      "sha256": "89be8f2305ed74f983efb9997faa664dffba71e9fedf2af2b9eba6522b343fa4",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-false.rs21",
+      "sha256": "5cc685a1820362cc3ee05d155b9179fb7e859802c93f55e8fb31da945cacb877",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-null.rs21",
+      "sha256": "1c0efc8d476629caebd7bb2769aea3439d860d5b3dc9d4760884089f8665a213",
+      "error": "meta-schema",
+      "version": 21
+    }
+  ]
+}

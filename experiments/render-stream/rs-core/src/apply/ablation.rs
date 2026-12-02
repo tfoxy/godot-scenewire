@@ -1142,7 +1142,7 @@ fn classify_items(
                     xf
                 };
                 for d in &l.draws {
-                    if !matches!(d.tex, TexRef::Wire(_)) || d.instanced.is_some() {
+                    if !matches!(d.tex, TexRef::Wire(_) | TexRef::Preview { .. }) || d.instanced.is_some() {
                         continue;
                     }
                     let target = if d.clip_ignored {
