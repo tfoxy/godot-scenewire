@@ -2,14 +2,11 @@
 # Self-test for scripts/install-agent-config.sh, scripts/gen-codex-config.py and
 # scripts/gen-dsh-config.py.
 #
-# Everything happens in a THROWAWAY detached worktree under .worktrees/, so the checkout you run this
-# from is never modified. The working-tree copies of scripts/, agents/ and skills/ are copied into
-# it, so this gates uncommitted work rather than HEAD.
+# Use a scratch clone and its detached worktrees so shared Git config, project memory and
+# private/.shared stay inside the fixture. Copy the working-tree scripts/, agents/ and skills/
+# to exercise uncommitted changes.
 #
-# The `--user` half is hermetic: a fake $HOME plus a stub `codex` on PATH that records its argv.
-# Nothing here ever writes into the real ~/.claude, ~/.codex, ~/.agents, or the real project memory
-# store — the memory assertions only look at a symlink target. (The installer does `mkdir -p` the
-# main checkout's .agents/memory, which is the point of it; it never puts files there.)
+# The `--user` half uses a fake home and a stub codex that records its arguments.
 #
 # DSH role-preset generation uses the committed fixture through DSH_PRESET_FILE, so it does not
 # depend on the installed harness. The launcher composition check is skipped when dsh or a web
@@ -21,8 +18,6 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 REPO="$PWD"
-MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-MEMORY="$MAIN/.agents/memory"
 REAL_HOME="${HOME:-}"
 
 pass=0; fail=0
@@ -42,45 +37,16 @@ tomlq() { # tomlq <file> <python expr over `d`>
 }
 
 TMP="$(mktemp -d)" || die "mktemp"
-WTBASE="$REPO/.worktrees/test-install-agent-config-$$"
-mkdir -p "$WTBASE"
+trap 'rm -rf "$TMP"' EXIT
+WTBASE="$TMP"
+MAIN="$TMP/main"
+MEMORY="$MAIN/.agents/memory"
 WT="$WTBASE/wt"
 WT2="$WTBASE/wt2"
 WT3="$WTBASE/wt3"
 
-# The installer now writes git config, and a linked worktree SHARES .git/config with the checkout
-# it was made from — so these keys are saved here and put back on exit. Without that, running this
-# test would quietly reconfigure (or, on a not-yet-installed checkout, leave behind) the real repo.
-GITCFG_KEYS=(core.hooksPath commit.template tag.gpgsign)
-declare -A GITCFG_SAVED=()
-for k in "${GITCFG_KEYS[@]}"; do
-  GITCFG_SAVED[$k]="$(git -C "$REPO" config --local --get "$k" 2>/dev/null || true)"
-done
-
-cleanup() {
-  for w in "$WT" "$WT2" "$WT3"; do
-    [ -d "$w" ] && git -C "$REPO" worktree remove --force "$w" >/dev/null 2>&1
-  done
-  git -C "$REPO" worktree prune >/dev/null 2>&1
-  for k in "${GITCFG_KEYS[@]}"; do
-    if [ -n "${GITCFG_SAVED[$k]}" ]; then
-      git -C "$REPO" config --local "$k" "${GITCFG_SAVED[$k]}" >/dev/null 2>&1
-    else
-      git -C "$REPO" config --local --unset-all "$k" >/dev/null 2>&1
-    fi
-  done
-  rm -rf "$TMP"
-  rm -rf "$WTBASE"
-}
-trap cleanup EXIT
-
-# Start from an unconfigured repo, or "the installer set this" is indistinguishable from "the real
-# checkout already had it" — the worktrees below read the same shared config. Restored by cleanup.
-for k in "${GITCFG_KEYS[@]}"; do
-  git -C "$REPO" config --local --unset-all "$k" >/dev/null 2>&1
-done
-
-git -C "$REPO" worktree add --detach "$WT" HEAD >/dev/null 2>&1 || die "git worktree add"
+git clone -q --shared --no-checkout -- "$REPO" "$MAIN" || die "clone scratch repo"
+git -C "$MAIN" worktree add --detach "$WT" HEAD >/dev/null 2>&1 || die "git worktree add"
 for d in scripts agents skills; do
   [ -d "$REPO/$d" ] || continue
   mkdir -p "$WT/$d"
@@ -237,7 +203,7 @@ printf '# user rules\n' > "$FAKEHOME_SIGN/.claude/CLAUDE.md"
 printf '[user]\n\tsigningkey = DEADBEEFDEADBEEF\n' > "$FAKEHOME_SIGN/.gitconfig"
 env HOME="$FAKEHOME_SIGN" bash "$WT/scripts/install-agent-config.sh" > "$TMP/install-signing.log" 2>&1
 eq "tag.gpgsign when a signing key exists" "true" "$(git -C "$WT" config --get tag.gpgsign)"
-git -C "$REPO" config --local --unset-all tag.gpgsign >/dev/null 2>&1
+git -C "$MAIN" config --local --unset-all tag.gpgsign >/dev/null 2>&1
 
 echo "== memory =="
 ok ".agents/memory is a symlink"  test -L "$WT/.agents/memory"
@@ -288,17 +254,16 @@ eq "…with no sandbox_workspace_write table"    "False" \
 ok "…and a comment saying why"                grep -q 'read-only' "$MAINLIKE/.codex/config.toml"
 
 echo "== worktree /.mcp.json =="
-if [ -f "$MAIN/.mcp.json" ]; then
-  ok "a worktree gets a symlink to the main checkout's /.mcp.json" test -L "$WT/.mcp.json"
-  eq "…pointing at the main checkout" "$MAIN/.mcp.json" "$(readlink "$WT/.mcp.json")"
-  ok "…and the generator picked it up" grep -q '^\[mcp_servers\.' "$WT/.codex/config.toml"
-else
-  # This repo's main checkout has no /.mcp.json today, so the installer must say so and leave the
-  # worktree without one, rather than creating a dangling symlink.
-  ok "no /.mcp.json is invented when the main checkout has none" test ! -e "$WT/.mcp.json"
-  ok "…and the installer says nothing to link"  grep -q 'nothing to link' "$INSTALL_LOG"
-  ok "…and config.toml has no [mcp_servers]"    bash -c '! grep -q "^\[mcp_servers\." "$1"' _ "$WT/.codex/config.toml"
-fi
+ok "no /.mcp.json is invented when the main checkout has none" test ! -e "$WT/.mcp.json"
+ok "…and the installer says nothing to link" grep -q 'nothing to link' "$INSTALL_LOG"
+ok "…and config.toml has no [mcp_servers]" bash -c '! grep -q "^\[mcp_servers\." "$1"' _ "$WT/.codex/config.toml"
+
+printf '{"mcpServers":{"main-only":{"command":"main-cmd"}}}\n' > "$MAIN/.mcp.json"
+env HOME="$FAKEHOME_RO" bash "$WT/scripts/install-agent-config.sh" > "$TMP/install-main-mcp.log" 2>&1
+eq "install with main /.mcp.json exits 0" 0 "$?"
+ok "a worktree gets a symlink to the main checkout's /.mcp.json" test -L "$WT/.mcp.json"
+eq "…pointing at the main checkout" "$MAIN/.mcp.json" "$(readlink "$WT/.mcp.json")"
+ok "…and the generator picked it up" grep -qxF '[mcp_servers.main-only]' "$WT/.codex/config.toml"
 
 # rm FIRST: writing to the path would follow the symlink and overwrite the main checkout's file.
 rm -f "$WT/.mcp.json"
@@ -425,6 +390,7 @@ snapshot() { (
   find .claude .agents .codex .dsh .mcp.json -printf '%p %y %l\n' 2>/dev/null | LC_ALL=C sort
   find .claude .agents .codex .dsh .mcp.json -type f -printf '%p\n' 2>/dev/null | LC_ALL=C sort \
     | xargs -r sha256sum
+  if [ -f AGENTS.override.md ]; then sha256sum AGENTS.override.md; fi
 ) }
 snapshot "$WT" > "$TMP/snap1"
 env HOME="$FAKEHOME_RO" bash "$WT/scripts/install-agent-config.sh" > "$TMP/install2.log" 2>&1
@@ -439,7 +405,7 @@ fi
 echo "== zero-byte settings and hooks files =="
 # `jq '.x = $v'` on a ZERO-BYTE file runs the filter zero times, prints nothing and exits 0, so a
 # `-f` existence test plus tmp+mv silently truncates the file and drops the key.
-git -C "$REPO" worktree add --detach "$WT3" HEAD >/dev/null 2>&1 || die "git worktree add wt3"
+git -C "$MAIN" worktree add --detach "$WT3" HEAD >/dev/null 2>&1 || die "git worktree add wt3"
 cp -a "$REPO/scripts/." "$WT3/scripts/" || die "copy scripts"
 mkdir -p "$WT3/.claude" "$WT3/.codex"
 : > "$WT3/.claude/settings.json"
@@ -457,7 +423,7 @@ eq "0-byte .codex/hooks.json still gets exactly one guard hook" 1 \
       "$WT3/.codex/hooks.json" 2>/dev/null)"
 
 echo "== preflight: a stray .codex FILE =="
-git -C "$REPO" worktree add --detach "$WT2" HEAD >/dev/null 2>&1 || die "git worktree add wt2"
+git -C "$MAIN" worktree add --detach "$WT2" HEAD >/dev/null 2>&1 || die "git worktree add wt2"
 cp -a "$REPO/scripts/." "$WT2/scripts/" || die "copy scripts"
 : > "$WT2/.codex"
 env HOME="$FAKEHOME_RO" bash "$WT2/scripts/install-agent-config.sh" > "$TMP/pre.log" 2>&1
@@ -527,9 +493,23 @@ mkdir -p "$MINI/agents" "$MINI/skills/pub-skill"
 cp -a "$WT/scripts" "$MINI/scripts"
 rm -f "$MINI/scripts/install-with-extra-skills.sh"
 cp "$REPO/.gitignore" "$MINI/.gitignore"   # the working-tree copy, like scripts/
+printf '# Public rules\n\n@private/AGENTS.md\n@unrelated.md\n' > "$MINI/AGENTS.md"
 printf -- '---\nname: pub-role\ndescription: A public agent.\n---\n\n# Public role\n' > "$MINI/agents/pub-role.md"
 printf -- '---\nname: pub-skill\ndescription: stub\n---\n' > "$MINI/skills/pub-skill/SKILL.md"
-git -C "$MINI" add -A && git -C "$MINI" commit -qm init
+git -C "$MINI" add -A && git -C "$MINI" commit -qm init || die "commit private companion fixture"
+
+DSH_PRESET_FILE="$TMP/standard.patch.yml"
+sed '/^          - id: tool-bash$/i\
+          - id: agent-instructions\
+            name: "@deepseek-ai/dsh-agent-instructions"\
+            config:\
+              maxBytes: 65536\
+              instructionFileCandidates: ["AGENTS.md", "CLAUDE.md"]
+' "$MINI/scripts/test-support/dsh-standard.patch.yml" > "$DSH_PRESET_FILE"
+CANDIDATES='instructionFileCandidates: ["AGENTS.override.md"]'
+OVERRIDE="$MINI/AGENTS.override.md"
+SHARED="$TMP/agent-rules/sts2-family.md"
+SHARED_COPY="$MINI/private/.shared/sts2-family.md"
 
 env HOME="$FAKEHOME_RO" bash "$MINI/scripts/install-agent-config.sh" > "$TMP/mini-fresh.log" 2>&1
 eq "a fresh clone without private/ installs" 0 "$?"
@@ -539,6 +519,25 @@ ok "…and makes no private link"  test ! -e "$MINI/private"
 ok "…and no root overlay link"    test ! -L "$MINI/.codex-orchestration.toml"
 ok "the public agent is linked"   test -e "$MINI/.claude/agents/pub-role.md"
 
+ok "public checkout has no override" test ! -e "$OVERRIDE"
+eq "Codex's project document budget is set" 65536 \
+  "$(tomlq "$MINI/.codex/config.toml" "d.get('project_doc_max_bytes')")"
+eq "the public checkout keeps the default candidates in both role presets" 2 \
+  "$(grep -Fc 'instructionFileCandidates: ["AGENTS.md", "CLAUDE.md"]' "$MINI/.dsh/profile.patch.yml")"
+ok "the public checkout leaves the standard preset alone" \
+  bash -c '! grep -qx -- "- id: preset-standard" "$1"' _ "$MINI/.dsh/profile.patch.yml"
+
+mkdir -p "$(dirname "$SHARED")"
+printf '# Shared rules\n' > "$SHARED"
+env HOME="$FAKEHOME_RO" bash "$MINI/scripts/install-agent-config.sh" > "$TMP/mini-shared-only.log" 2>&1
+eq "a checkout with the sibling source and no companion installs" 0 "$?"
+ok "the sibling rules alone create an override" test -f "$OVERRIDE"
+ok "a shared-only override lists AGENTS.md then the sibling rules" \
+  grep -Fq 'from AGENTS.md, ../agent-rules/sts2-family.md; do not edit' "$OVERRIDE"
+ok "a shared-only override keeps the private import line (nothing to strip)" \
+  grep -qx '@private/AGENTS.md' "$OVERRIDE"
+mv "$SHARED" "$TMP/shared-away.md"
+
 mkdir -p "$MINI/private/agents" "$MINI/private/skills/priv-skill" "$MINI/private/skills/pub-skill"
 printf -- '---\nname: priv-role\ndescription: A private agent.\n---\n\n# Private role\n\nSee [x](../docs/x.md).\n' \
   > "$MINI/private/agents/priv-role.md"
@@ -546,6 +545,18 @@ printf -- '---\nname: pub-role\ndescription: A shadow.\n---\n\n# Shadow role\n' 
 printf -- '---\nname: priv-skill\ndescription: stub\n---\n' > "$MINI/private/skills/priv-skill/SKILL.md"
 printf -- '---\nname: pub-skill\ndescription: shadow\n---\n' > "$MINI/private/skills/pub-skill/SKILL.md"
 printf '[gate]\n' > "$MINI/private/.codex-orchestration.toml"
+printf '# Private rules\n\n@.shared/sts2-family.md\n@~/repo/agent-rules/sts2-family.md\n' \
+  > "$MINI/private/AGENTS.md"
+
+AUTHORED="$TMP/authored-override.md"
+printf '# Local rules\n\n<!-- generated by scripts/gen-agents-override.sh from AGENTS.md, private/AGENTS.md; do not edit; re-run the installer after editing a source. -->\n' > "$AUTHORED"
+cp "$AUTHORED" "$OVERRIDE"
+env HOME="$FAKEHOME_RO" bash "$MINI/scripts/install-agent-config.sh" > "$TMP/mini-authored.out" 2> "$TMP/mini-authored.err"
+eq "install with an authored override exits 0" 0 "$?"
+ok "the authored override survives the install" cmp -s "$AUTHORED" "$OVERRIDE"
+eq "the generator emits one warning for an authored override" 1 \
+  "$(grep -Fc 'leaving user-authored AGENTS.override.md in place' "$TMP/mini-authored.err")"
+rm "$OVERRIDE"
 env HOME="$FAKEHOME_RO" bash "$MINI/scripts/install-agent-config.sh" > "$TMP/mini-main.log" 2>&1
 eq "main checkout with private/ installs" 0 "$?"
 ok "main: private agent linked into .claude/agents"  test -e "$MINI/.claude/agents/priv-role.md"
@@ -564,6 +575,24 @@ ok "main: private agent reaches DSH"   grep -qx '    - id: agentcfg-preset-priv-
 ok "main: the private dir and overlay stay untracked" \
   test -z "$(git -C "$MINI" status --porcelain --ignored=no -- private .codex-orchestration.toml)"
 
+ok "the override includes the public rules" grep -qxF '# Public rules' "$OVERRIDE"
+ok "the override includes the private rules" grep -qxF '# Private rules' "$OVERRIDE"
+eq "the private-only override lists the sources in order" \
+  $'<!-- source: AGENTS.md -->\n<!-- source: private/AGENTS.md -->' \
+  "$(grep '^<!-- source:' "$OVERRIDE")"
+ok "the override is gitignored" git -C "$MINI" check-ignore -q AGENTS.override.md
+ok "the generator's temporary file is gitignored" git -C "$MINI" check-ignore -q .AGENTS.override.fixture
+eq "the private-only override drops the resolved import" \
+  $'@unrelated.md\n@.shared/sts2-family.md\n@~/repo/agent-rules/sts2-family.md' \
+  "$(grep '^@' "$OVERRIDE")"
+ok "DSH patches the standard preset when the override exists" \
+  grep -qxF -- '- id: preset-standard' "$MINI/.dsh/profile.patch.yml"
+eq "DSH uses the override in the standard preset and every role preset" 4 \
+  "$(grep -Fc "$CANDIDATES" "$MINI/.dsh/profile.patch.yml")"
+ok "DSH removes the default candidates when the override exists" \
+  bash -c '! grep -qF AGENTS.md "$1"' _ "$MINI/.dsh/profile.patch.yml"
+
+mv "$TMP/shared-away.md" "$SHARED"
 MINIWT="$MINI/.worktrees/wt"
 git -C "$MINI" worktree add -q --detach "$MINIWT" HEAD >/dev/null 2>&1 || die "git worktree add mini"
 env HOME="$FAKEHOME_RO" bash "$MINIWT/scripts/install-agent-config.sh" > "$TMP/mini-wt.log" 2>&1
@@ -578,10 +607,46 @@ ok "worktree: the private link is ignored by git" \
 eq "worktree: Codex may write the private companion" "True" \
   "$(tomlq "$MINIWT/.codex/config.toml" "'$MINI/private' in d['sandbox_workspace_write']['writable_roots']")"
 
+eq "the linked checkout finds the shared source beside the main checkout" \
+  $'<!-- source: AGENTS.md -->\n<!-- source: private/AGENTS.md -->\n<!-- source: ../agent-rules/sts2-family.md -->' \
+  "$(grep '^<!-- source:' "$MINIWT/AGENTS.override.md")"
+ok "the linked checkout includes the shared rules" \
+  grep -qxF '# Shared rules' "$MINIWT/AGENTS.override.md"
+eq "the override drops all concatenated imports" '@unrelated.md' \
+  "$(grep '^@' "$MINIWT/AGENTS.override.md")"
+ok "the installer copies the shared rules" cmp -s "$SHARED" "$SHARED_COPY"
+ok "the shared copy is a regular file" test -f "$SHARED_COPY"
+ok "the shared copy is not a symlink" test ! -L "$SHARED_COPY"
+
 snapshot "$MINIWT" > "$TMP/mini-snap1"; readlink "$MINIWT/private" >> "$TMP/mini-snap1"
 env HOME="$FAKEHOME_RO" bash "$MINIWT/scripts/install-agent-config.sh" > /dev/null 2>&1
 snapshot "$MINIWT" > "$TMP/mini-snap2"; readlink "$MINIWT/private" >> "$TMP/mini-snap2"
 ok "worktree: a second run changes nothing" diff -q "$TMP/mini-snap1" "$TMP/mini-snap2"
+
+mv "$SHARED_COPY" "$TMP/shared-sentinel.md"
+ln -s "$TMP/shared-sentinel.md" "$SHARED_COPY"
+printf '# Updated shared rules\n' > "$SHARED"
+env HOME="$FAKEHOME_RO" bash "$MINI/scripts/install-agent-config.sh" > "$TMP/mini-shared.log" 2>&1
+eq "install over a symlink at the shared copy exits 0" 0 "$?"
+ok "the installer replaces the symlink with the current source" cmp -s "$SHARED" "$SHARED_COPY"
+ok "the replacement is not a symlink" test ! -L "$SHARED_COPY"
+ok "the former symlink target is preserved" grep -qxF '# Shared rules' "$TMP/shared-sentinel.md"
+
+mv "$SHARED" "$TMP/shared-away.md"
+env HOME="$FAKEHOME_RO" bash "$MINIWT/scripts/install-agent-config.sh" > "$TMP/mini-fallback.log" 2>&1
+eq "install using the fallback source exits 0" 0 "$?"
+ok "the fallback override names the in-project copy" \
+  grep -qxF '<!-- source: private/.shared/sts2-family.md -->' "$MINIWT/AGENTS.override.md"
+ok "the fallback override includes the copied rules" \
+  grep -qxF '# Updated shared rules' "$MINIWT/AGENTS.override.md"
+eq "the fallback override drops the concatenated imports" '@unrelated.md' \
+  "$(grep '^@' "$MINIWT/AGENTS.override.md")"
+
+head -c 61440 /dev/zero | tr '\0' x > "$SHARED"
+env HOME="$FAKEHOME_RO" bash "$MINIWT/scripts/install-agent-config.sh" > "$TMP/mini-oversize.log" 2>&1
+eq "an oversized override still generates" 0 "$?"
+ok "the generator warns above 60 KiB" grep -qF 'exceeds 60 KiB' "$TMP/mini-oversize.log"
+mv "$TMP/shared-away.md" "$SHARED"
 
 ln -sfn /nonexistent/private "$MINIWT/private"
 env HOME="$FAKEHOME_RO" bash "$MINIWT/scripts/install-agent-config.sh" > /dev/null 2>&1
@@ -597,8 +662,10 @@ ok "worktree: …and the installer says so" grep -q 'private is a real directory
 eq "worktree: a real root file is never replaced" "real" "$(cat "$MINIWT/.codex-orchestration.toml")"
 rm -rf "$MINIWT/private" "$MINIWT/.codex-orchestration.toml"
 
-# The companion goes away: its links are dropped, the public setup is untouched.
+# The companion goes away: its links are dropped, the public setup is untouched. Park the sibling
+# rules too, or they alone would (correctly) keep an override alive.
 mv "$MINI/private" "$TMP/mini-private-away"
+if [ -f "$SHARED" ]; then mv "$SHARED" "$TMP/shared-parked.md"; fi
 env HOME="$FAKEHOME_RO" bash "$MINIWT/scripts/install-agent-config.sh" > /dev/null 2>&1
 env HOME="$FAKEHOME_RO" bash "$MINI/scripts/install-agent-config.sh" > "$TMP/mini-gone.log" 2>&1
 eq "main: install after private/ went away exits 0" 0 "$?"
@@ -607,6 +674,8 @@ ok "main: the dangling root overlay link is removed" test ! -L "$MINI/.codex-orc
 ok "main: its Codex agent is removed"                test ! -e "$MINI/.codex/agents/priv-role.toml"
 ok "main: the public agent is still linked"          test -e "$MINI/.claude/agents/pub-role.md"
 ok "worktree: no dangling private link is left"      test ! -L "$MINIWT/private"
+ok "main: the stale override is removed"             test ! -e "$OVERRIDE"
+ok "worktree: the stale override is removed"         test ! -e "$MINIWT/AGENTS.override.md"
 git -C "$MINI" worktree remove --force "$MINIWT" >/dev/null 2>&1
 
 echo "== live Claude worktree directory =="

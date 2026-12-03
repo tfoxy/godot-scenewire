@@ -1,4 +1,7 @@
 .agents/
+# Generated project instructions for Codex and DeepSeek Harness.
+/AGENTS.override.md
+/.AGENTS.override.*
 .worktrees/
 .local/
 .ai/
