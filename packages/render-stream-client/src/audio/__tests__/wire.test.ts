@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import vectors from "../../../../../experiments/render-stream/protocol/audio-vectors.json";
+import vectors from "../../../../../render-stream/protocol/audio-vectors.json";
 import {
   AUDIO_ACK_STEP_BYTES,
   AUDIO_CREDIT_BYTES,

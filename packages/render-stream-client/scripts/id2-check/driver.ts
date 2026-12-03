@@ -9,9 +9,9 @@ import {
   checkBrowserProvenance,
   HarnessServer,
   launchHarnessBrowser,
-} from "../../../../experiments/render-stream/scripts/lib/browser-harness";
+} from "../../../../render-stream/scripts/lib/browser-harness";
 
-import { splitRecords } from "../../../../experiments/render-stream/scripts/lib/render-stream-2";
+import { splitRecords } from "../../../../render-stream/scripts/lib/render-stream-2";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../../..");

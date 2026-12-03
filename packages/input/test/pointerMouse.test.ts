@@ -9,7 +9,7 @@ import {
   type PointerGesture,
   type PointerGestureDecision,
   type PointerMap,
-} from "@godot-scene-web/input/pointer";
+} from "@scenewire/input/pointer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createInputSession,

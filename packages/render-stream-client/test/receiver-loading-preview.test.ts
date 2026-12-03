@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readConfig } from "../../../experiments/render-stream/web/gsw-receiver/config";
+import { readConfig } from "../../../render-stream/web/gsw-receiver/config";
 
 function config(extra: Record<string, string> = {}) {
   const env = {

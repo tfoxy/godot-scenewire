@@ -23,7 +23,7 @@ artifacts/perf/
 fixtures/assets/fonts/roboto/
 
 # Wire specifications keep deliberate manual wrapping.
-experiments/render-stream/protocol/
+render-stream/protocol/
 
 # Vendored third-party sources stay byte-identical to upstream.
-experiments/render-stream/rs-net/vendor/
+render-stream/rs-net/vendor/

@@ -1,0 +1,276 @@
+// C ABI of render-stream/rs-core-capi (Rust staticlib), mirrored by hand from its
+// src/lib.rs, src/ops.rs and src/vt.rs.
+//
+// Every answer lands in one of three per-handle buffers the caller reads right after the call:
+// rsc_vt (a Variant tree, vt.rs), rsc_text (bytes) and rsc_ops_words/rsc_ops_arena
+// (RenderingServer calls, ops.rs). The buffers stay valid until the next call on the handle.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+extern "C" {
+
+struct RsCore;
+
+RsCore *rsc_new();
+void rsc_free(RsCore *h);
+uint32_t rsc_op_count();
+int32_t rsc_set_hsr(RsCore *h, const uint8_t *name, size_t len);
+void rsc_set_sabotage(RsCore *h, const uint8_t *name, size_t len);
+void rsc_set_full_scan(RsCore *h, int32_t on);
+// Size-versioned policy: incomplete/missing fields read as zero; trailing bytes ignored.
+// shader_time: 0 Live, 1 Pinned, 2 Quantised (hz=0 means Live).
+// damage: 0 Off, 1 Static, 2 Stepped. Unsupported executor features emit no annotations.
+struct rsc_policy {
+  uint32_t shader_time;
+  uint32_t shader_time_hz;
+  uint32_t damage;
+};
+// 1 success, 0 invalid (error in text, old policy retained). nullptr + size 0 resets.
+int32_t rsc_set_policy(RsCore *h, const struct rsc_policy *policy, uint32_t struct_size);
+// Executor-declared capability bits. Reserved bits stay clear until implemented.
+enum {
+  RSC_POLICY_CAP_DAMAGE = 1,
+  RSC_POLICY_CAP_TARGET_CLASS = 2, // reserved
+  RSC_POLICY_CAP_SCALED_COPY = 4,  // reserved
+  RSC_POLICY_CAP_RUN_CACHE = 8,    // reserved
+};
+uint32_t rsc_policy_caps(RsCore *h);
+// the hello's texture_encodings and gpu_formats; 1, or 0
+// with the error in text.
+int32_t rsc_set_delivery(RsCore *h, const uint8_t *encodings, size_t encodings_len,
+                         const uint8_t *gpu_formats, size_t gpu_formats_len);
+// G8ku: D6 keep (0) or upgrade (1); and a SHA-256 hex (64 bytes, no NUL) of `len` bytes.
+void rsc_set_variant_upgrade(RsCore *h, int32_t on);
+// G8kwh: WebGL's BC alignment rule (D3 skips BC payloads of a texture not 4-aligned): 1 on, 0 off.
+void rsc_set_bc_aligned_only(RsCore *h, int32_t on);
+// PFB: the receiver renders with gl_compatibility (it uploads a particles material's colours as
+// given, so a RendererRD host's linearized colours are converted before material_set_param).
+void rsc_set_gl_compatibility(RsCore *h, int32_t on);
+// G8kf: the receiver could not transcode this variant (hex hash); D3 skips it from now on. 1, or 0
+// for a malformed hash.
+int32_t rsc_refuse_variant(RsCore *h, const uint8_t *hash, size_t hlen);
+void rsc_sha256_hex(const uint8_t *data, size_t len, uint8_t *out);
+// Apply stats: uploads/mesh_uploads become row counts; upload_count excludes placeholders.
+// Off by default; the RenderingServer operation stream is identical in either mode.
+void rsc_set_summary_uploads(RsCore *h, int32_t on);
+// G7o2 (D31): the next session defers the record digest; rsc_record_digest fills it later
+// (text: the record at `offset`'s sha256 hex; 1, or 0 with the error in text).
+void rsc_set_digest_deferred(RsCore *h, int32_t on);
+// Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.
+int32_t rsc_set_digest_policy(RsCore *h, int32_t policy);
+int32_t rsc_record_digest(RsCore *h, const uint8_t *data, size_t len, size_t offset);
+// 4 (session) or 0 (error); vt: {record, errors, kind}. `version` is the stream's wire version,
+// 6 through 19.
+int32_t rsc_session(RsCore *h, const uint8_t *data, size_t len, size_t offset, uint32_t version);
+// Native picking is GUI tree order only, with no drawn-order fallback. With no filters,
+// rsc_pick returns -1 and rsc_to_game returns [-1, x, y] (no native overrides yet).
+// set_hit_filters: 1 success, 0 invalid (text holds the error); replaces the whole table.
+int32_t rsc_set_hit_filters(RsCore *h, const uint32_t *ids, const uint8_t *filters, size_t n);
+int64_t rsc_pick(RsCore *h, float x, float y);
+// false for a singular override; out is unchanged. true writes [item|-1, game_x, game_y].
+bool rsc_to_game(RsCore *h, float x, float y, double out[3]);
+// Pure client helpers: UTF-8 input; 1 success or 0 error. text holds the result or {"error":...}.
+int32_t rsc_client_hello(RsCore *h, const uint8_t *data, size_t len);
+int32_t rsc_resolve_descriptor(RsCore *h, const uint8_t *data, size_t len);
+int32_t rsc_parse_host_error(RsCore *h, const uint8_t *data, size_t len);
+int32_t rsc_encode_ack(RsCore *h, const uint8_t *data, size_t len);
+int32_t rsc_subprotocol(RsCore *h, const uint8_t *data, size_t len);
+// ops.
+void rsc_begin_session(RsCore *h);
+// 1 resource, 2 transaction, 3 end, 5 held, 6 item_meta, 7 hint, 8 tween, 0 error;
+// vt: {record, errors, kind}. Advisory hints and recorded tweens require no apply.
+int32_t rsc_accept(RsCore *h, const uint8_t *data, size_t len, size_t offset);
+// text: the last resource record's payload; 0 when there is none.
+int32_t rsc_resource_payload(RsCore *h);
+// vt: {hashes, ids, mesh_hashes, shader_hashes, library}.
+void rsc_needed(RsCore *h);
+// 1 kept, 0 with "<code>: <detail>" in text.
+int32_t rsc_provide(RsCore *h, const uint8_t *hash, size_t hlen, const uint8_t *data, size_t len);
+// G7o3: a payload as it arrives: 1 staged (verified, decoded), 0 with "<code>: <detail>" in text.
+int32_t rsc_stage(RsCore *h, const uint8_t *hash, size_t hlen, const uint8_t *data, size_t len);
+// G7o3: drops a staged payload (evicted by the receiver's memory cache).
+void rsc_unstage(RsCore *h, const uint8_t *hash, size_t hlen);
+void rsc_provide_library(RsCore *h, const uint8_t *hash, size_t hlen, int32_t ok,
+                         const uint8_t *body, size_t blen);
+// 1 with ops and the stats vt, 0 with "<code>: <detail>" in text.
+int32_t rsc_apply(RsCore *h);
+// ops; returns the RID count.
+int64_t rsc_dispose(RsCore *h);
+// text: JSON.
+void rsc_state_json(RsCore *h);
+// vt: Dictionary.
+void rsc_counters(RsCore *h);
+const uint8_t *rsc_vt(RsCore *h, size_t *n);
+const uint8_t *rsc_text(RsCore *h, size_t *n);
+const uint32_t *rsc_ops_words(RsCore *h, size_t *n);
+const uint8_t *rsc_ops_arena(RsCore *h, size_t *n);
+
+// W11t (render-stream-11.md "As built (W11t)"): the /11 live coding's decoder, one handle per
+// connection. rsc_coding_decode on every WebSocket message before rsc_session/rsc_accept:
+// 1 decoded (*out valid until the next call), 2 uncoded (*out = data), 0 skipped (no apply, no
+// ack), -1 error (rsc_coding_error; resync rsc_coding_seq when it is not 0). Bound by the shim
+// since W11d (RsCore.coding_*).
+typedef struct RscCoding RscCoding;
+RscCoding *rsc_coding_new(const uint8_t *offer, size_t len, uint64_t max_bytes);
+void rsc_coding_free(RscCoding *h);
+int32_t rsc_coding_decode(RscCoding *h, const uint8_t *data, size_t len, const uint8_t **out,
+                          size_t *out_len);
+uint64_t rsc_coding_seq(RscCoding *h);
+const uint8_t *rsc_coding_error(RscCoding *h, size_t *n);
+const uint8_t *rsc_coding_stats(RscCoding *h, size_t *n);
+
+// W11d (render-stream-11.md "As built (W11d)"): the /11 receiver API. rsc_accept and rsc_apply
+// ingest dynamic bodies and run the retention rule; vt: the hashes it dropped since the last call
+// (an Array of hex Strings) for the receiver's cache to forget.
+void rsc_take_released(RsCore *h);
+// inline-fetch-zero before every origin fetch: 1 allowed, 0 with the error in text.
+int32_t rsc_check_fetch(RsCore *h, const uint8_t *hash, size_t hlen);
+// After a coding error the receiver resyncs: the next transaction is the full one, at any seq.
+void rsc_transport_skip(RsCore *h);
+// Evidence; text: GSW's `dynamic_sha256` digest (hex) of the dynamic bodies held.
+void rsc_dynamic_sha256(RsCore *h);
+
+}  // extern "C"
+
+namespace rsc {
+
+// ops.rs: RidRef words (kind << 29 | handle).
+constexpr uint32_t KIND_ITEM = 0;
+constexpr uint32_t KIND_CANVAS = 1;
+constexpr uint32_t KIND_TEXTURE = 2;
+// G8ku: plan.rs KTX2_FORMAT, the image-format code of a KTX2 payload in a texture op.
+constexpr int64_t KTX2_FORMAT = 1000;
+constexpr uint32_t KIND_MESH = 3;
+constexpr uint32_t KIND_SHADER = 4;
+constexpr uint32_t KIND_MATERIAL = 5;
+constexpr uint32_t KIND_SPECIAL = 6;
+constexpr uint32_t KIND_NONE = 7;
+
+// ops.rs: opcodes (operands documented there).
+enum Op : uint32_t {
+  SetDefaultClearColor = 1,
+  ViewportSetCanvasTransform = 2,
+  ViewportSetCanvasCullMask = 3,
+  FreeRid = 4,
+  Texture2dPlaceholderCreate = 5,
+  TextureReplaceWithPlaceholder = 6,
+  CanvasTextureCreate = 7,
+  CanvasTextureSetChannel = 8,
+  CanvasTextureSetFilter = 9,
+  CanvasTextureSetRepeat = 10,
+  Texture2dCreate = 11,
+  Texture2dUpdate = 12,
+  TextureReplaceWithImage = 13,
+  MeshCreate = 14,
+  MeshClear = 15,
+  MeshAddSurface = 16,
+  MeshSetCustomAabb = 17,
+  MeshSurfaceUpdateRegion = 18,
+  ShaderCreate = 19,
+  ShaderSetCode = 20,
+  ShaderSetDefaultTexture = 21,
+  MaterialCreate = 22,
+  MaterialSetShader = 23,
+  MaterialSetParam = 24,
+  CanvasCreate = 25,
+  ViewportAttachCanvas = 26,
+  ViewportRemoveCanvas = 27,
+  ViewportSetCanvasStacking = 28,
+  CanvasSetModulate = 29,
+  ViewportSetDefaultFilter = 30,
+  ViewportSetDefaultRepeat = 31,
+  CanvasItemCreate = 32,
+  ItemSetParent = 33,
+  ItemSetTransform = 34,
+  ItemSetModulate = 35,
+  ItemSetSelfModulate = 36,
+  ItemSetVisible = 37,
+  ItemSetClip = 38,
+  ItemSetCustomRect = 39,
+  ItemSetVisibilityLayer = 40,
+  ItemSetZIndex = 41,
+  ItemSetZRelative = 42,
+  ItemSetDrawBehindParent = 43,
+  ItemSetDrawIndex = 44,
+  ItemSetDefaultFilter = 45,
+  ItemSetDefaultRepeat = 46,
+  ItemSetMaterial = 47,
+  ItemSetUseParentMaterial = 48,
+  ItemSetInstanceParam = 49,
+  ItemClear = 50,
+  AddRect = 51,
+  AddTextureRect = 52,
+  AddTextureRectRegion = 53,
+  AddMsdfTextureRectRegion = 54,
+  AddLine = 55,
+  AddPolyline = 56,
+  AddMultiline = 57,
+  AddCircle = 58,
+  AddPrimitive = 59,
+  AddPolygon = 60,
+  AddTriangleArray = 61,
+  AddNinePatch = 62,
+  AddSetTransform = 63,
+  AddClipIgnore = 64,
+  AddMesh = 65,
+  ItemSetCopyToBackbuffer = 66,
+  // item, i64 mode, f32 clear_margin, bool fit_empty, f32 fit_margin, bool blur_mipmaps (CG1, /10)
+  ItemSetCanvasGroupMode = 67,
+  // PM2: /11 multimesh (multimesh handles live in the KIND_MESH table).
+  MultimeshCreate = 68,
+  MultimeshAllocate = 69,
+  MultimeshSetMesh = 70,
+  MultimeshSetCustomAabb = 71,
+  MultimeshSetVisibleInstances = 72,
+  MultimeshSetBuffer = 73,
+  AddMultimesh = 74,
+  // UIT: item, bool (canvas_item_set_use_identity_transform, through its vtable slot).
+  ItemSetUseIdentityTransform = 75,
+  // PM6a: /12 GPU particles (emitter handles live in the KIND_MESH table); operands in ops.rs.
+  ParticlesCreate = 76,
+  ParticlesSetBool = 77,
+  ParticlesSetInt = 78,
+  ParticlesSetFloat = 79,
+  ParticlesSetSeed = 80,
+  ParticlesSetCustomAabb = 81,
+  ParticlesSetEmissionTransform = 82,
+  ParticlesSetEmitterVelocity = 83,
+  ParticlesSetTrails = 84,
+  ParticlesSetTrailBindPoses = 85,
+  ParticlesSetRid = 86,
+  ParticlesSetDrawPasses = 87,
+  ParticlesSetDrawPassMesh = 88,
+  ParticlesRestart = 89,
+  ParticlesEmit = 90,
+  AddParticles = 91,
+  TextureSetSizeOverride = 92,
+  OP_COUNT = 93,
+};
+
+// PM6a: the `which` operand of the generic particles setters (ops.rs PT_*).
+enum PtBool : uint32_t { PT_BOOL_EMITTING, PT_BOOL_ONE_SHOT, PT_BOOL_INTERPOLATE, PT_BOOL_FRACTIONAL_DELTA, PT_BOOL_LOCAL, PT_BOOL_COUNT };
+enum PtInt : uint32_t { PT_INT_MODE, PT_INT_AMOUNT, PT_INT_FIXED_FPS, PT_INT_DRAW_ORDER, PT_INT_TRANSFORM_ALIGN, PT_INT_COUNT };
+enum PtFloat : uint32_t {
+  PT_FLOAT_AMOUNT_RATIO, PT_FLOAT_LIFETIME, PT_FLOAT_PRE_PROCESS_TIME, PT_FLOAT_EXPLOSIVENESS,
+  PT_FLOAT_RANDOMNESS, PT_FLOAT_SPEED_SCALE, PT_FLOAT_COLLISION_BASE_SIZE, PT_FLOAT_INTERP_TO_END,
+  PT_FLOAT_REQUEST_PROCESS_TIME, PT_FLOAT_COUNT
+};
+enum PtRid : uint32_t { PT_RID_PROCESS_MATERIAL, PT_RID_SUBEMITTER, PT_RID_COUNT };
+
+// vt.rs tags.
+constexpr uint8_t T_NIL = 0;
+constexpr uint8_t T_BOOL = 1;
+constexpr uint8_t T_INT = 2;
+constexpr uint8_t T_FLOAT = 3;
+constexpr uint8_t T_STRING = 4;
+constexpr uint8_t T_ARRAY = 5;
+constexpr uint8_t T_DICT = 6;
+constexpr uint8_t T_MATH = 7;
+constexpr uint8_t T_PACKED = 8;
+constexpr uint8_t T_RID = 9;
+constexpr uint8_t T_PACKED_STRINGS = 10;
+
+}  // namespace rsc

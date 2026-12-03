@@ -11,7 +11,7 @@
 # validate-summary.json in the validate-increment shape, so the remote merge job treats it as a run.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RS="$REPO/experiments/render-stream"
+RS="$REPO/render-stream"
 S="$RS/scripts"
 OUT=""
 while [ $# -gt 0 ]; do

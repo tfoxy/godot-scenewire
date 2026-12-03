@@ -106,10 +106,10 @@ jobs:
           ref: ${{ inputs.sha }}
           persist-credentials: false
           sparse-checkout: |
-            experiments/render-stream/scripts/lib/remote-matrix.py
-            experiments/render-stream/scripts/remote-jobs.json
-            experiments/render-stream/scripts/run-gate7.sh
-            experiments/render-stream/scripts/run-gate8.sh
+            render-stream/scripts/lib/remote-matrix.py
+            render-stream/scripts/remote-jobs.json
+            render-stream/scripts/run-gate7.sh
+            render-stream/scripts/run-gate8.sh
           sparse-checkout-cone-mode: false
       # lib/remote-matrix.py: one job per run, per gate 7 group (<id>@<group>), per pure shard,
       # per determinism repeat count; leg shards of native gate 8 and g7-8 (<label>-<k>of<n>,
@@ -125,7 +125,7 @@ jobs:
           # a milestone sweep is the full tier (validate-increment.sh --milestone)
           TIER: ${{ inputs.milestone != '' && 'full' || inputs.tier }}
         run: |
-          python3 experiments/render-stream/scripts/lib/remote-matrix.py --runs "$RUNS" --run-groups "$RUN_GROUPS" \
+          python3 render-stream/scripts/lib/remote-matrix.py --runs "$RUNS" --run-groups "$RUN_GROUPS" \
             --determinism "$DETERMINISM" --pure-shards "$PURE_SHARDS" --max-parallel "$MAX_PARALLEL" \
             --leg-shards "${LEG_SHARDS:-auto}" --tier "$TIER" --github-output "$GITHUB_OUTPUT" --explain
 
@@ -247,7 +247,7 @@ jobs:
           mkdir -p "$RS_QUIET_LOCK_DIR"
           # Heartbeats bypass validate-increment's run.log redirection and remain in the job log.
           export RS_PHASE_LOG="/proc/$$/fd/1"
-          source experiments/render-stream/scripts/lib/watchdog-diagnostics.sh
+          source render-stream/scripts/lib/watchdog-diagnostics.sh
           # vi OUT ARGS...: preserve snapshots in the job log before the deadline and on kill.
           vi() {
             local out="$1" s=$((WATCHDOG_MIN * 60)) rc=0 wd started
@@ -263,7 +263,7 @@ jobs:
             ) &
             wd=$!
             # Explicitly capture failure: errexit must not bypass diagnostics on a single run.
-            timeout -k 60 "$s" bash experiments/render-stream/scripts/validate-increment.sh "$@" || rc=$?
+            timeout -k 60 "$s" bash render-stream/scripts/validate-increment.sh "$@" || rc=$?
             kill "$wd" 2>/dev/null || true
             wait "$wd" 2>/dev/null || true
             if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
@@ -271,7 +271,7 @@ jobs:
               watchdog_snapshot "$out" killed
               if [ -f "$out/plan.json" ]; then
                 now=$(date +%s)
-                python3 experiments/render-stream/scripts/lib/validate-summary.py "$out" "$started" "$now" || true
+                python3 render-stream/scripts/lib/validate-summary.py "$out" "$started" "$now" || true
               fi
             fi
             return "$rc"
@@ -295,14 +295,14 @@ jobs:
             # order varies across runners, its entries do not; remote-determinism.ts buildContentMap)
             brec=()
             for r in artifacts/render-stream/web-receiver/*/bundle/build.json; do [ -f "$r" ] && brec+=(--build-record "$r"); done
-            [ -d "$o/$ID/run" ] && pnpm exec tsx --conditions=development experiments/render-stream/scripts/lib/remote-determinism.ts \
+            [ -d "$o/$ID/run" ] && pnpm exec tsx --conditions=development render-stream/scripts/lib/remote-determinism.ts \
               --digest "$o/$ID/run" --out "$RUNNER_TEMP/det/$LABEL/r$k.digest.json" "${brec[@]}" || true
           done
           # this runner's repeats are compared here too, as directories: a disagreement gets its pixel
           # report (count, bbox, channel deltas), which digests alone cannot give
           runs=()
           for o in "${outs[@]}"; do [ -d "$o$ID/run" ] && runs+=("$o$ID/run"); done
-          [ "${#runs[@]}" -ge 2 ] && pnpm exec tsx --conditions=development experiments/render-stream/scripts/lib/remote-determinism.ts \
+          [ "${#runs[@]}" -ge 2 ] && pnpm exec tsx --conditions=development render-stream/scripts/lib/remote-determinism.ts \
             --out "$RUNNER_TEMP/det/$LABEL/same-runner.json" "${brec[@]}" "${runs[@]}" | grep -v '^  \(GL\|Vulkan\)' | tail -40 || true
           cp "$RUNNER_TEMP/swrast-provenance.json" "$RUNNER_TEMP/det/$LABEL/" 2>/dev/null || true
           cp "$RUNNER_TEMP/browser-provenance.json" "$RUNNER_TEMP/det/$LABEL/" 2>/dev/null || true
@@ -316,7 +316,7 @@ jobs:
           for b in "$RUNNER_TEMP"/v*/"$ID"/run/gsw-bundle; do
             [ -f "$b/build.json" ] && mkdir -p "$RUNNER_TEMP/det/$LABEL/builds" && cp "$b/build.json" "$RUNNER_TEMP/det/$LABEL/builds/gsw-build.json" || true
           done
-          python3 experiments/render-stream/scripts/lib/validate-summary.py --merge --out "$RUNNER_TEMP/vmerged" \
+          python3 render-stream/scripts/lib/validate-summary.py --merge --out "$RUNNER_TEMP/vmerged" \
             --expect "$ID" "${outs[@]}" || true
           cp "$RUNNER_TEMP/vmerged/validate-summary.json" "$RUNNER_TEMP/v/validate-summary.json"
           exit $rc
@@ -325,7 +325,7 @@ jobs:
         if: always() && matrix.label == 'windows'
         with:
           name: wbundle
-          path: experiments/render-stream/capture/build-windows/bundle
+          path: render-stream/capture/build-windows/bundle
           retention-days: 1
           if-no-files-found: ignore
 
@@ -333,7 +333,7 @@ jobs:
         if: always() && matrix.label == 'windows'
         with:
           name: wfile-linux
-          path: experiments/render-stream/capture/build-windows/wfile-linux
+          path: render-stream/capture/build-windows/wfile-linux
           retention-days: 1
           if-no-files-found: ignore
 
@@ -349,7 +349,7 @@ jobs:
           set +e # best effort: a job that died in setup has no run dir, and that must not fail here
           art="$RUNNER_TEMP/art"
           mkdir -p "$art"
-          [ -f "experiments/render-stream/receiver/ext/build/build-rs-core-web.log" ] && cp "experiments/render-stream/receiver/ext/build/build-rs-core-web.log" "$art/"
+          [ -f "render-stream/receiver/ext/build/build-rs-core-web.log" ] && cp "render-stream/receiver/ext/build/build-rs-core-web.log" "$art/"
           [ -f "$RUNNER_TEMP/v/validate-summary.json" ] && cp "$RUNNER_TEMP/v/validate-summary.json" "$art/"
           [ -f "$RUNNER_TEMP/v/rtc/run/rtc-linux.json" ] && cp "$RUNNER_TEMP/v/rtc/run/rtc-linux.json" "$art/"
           [ -f "$RUNNER_TEMP/v/$ID/run/libcxx-control.json" ] && cp "$RUNNER_TEMP/v/$ID/run/libcxx-control.json" "$art/"
@@ -397,7 +397,7 @@ jobs:
           done
           # the check ids of the run's own verdict (lib/check-census.py): the merge's checks.json
           # shows a leg-sharded run judged the same checks as the whole run
-          [ -d "$RUNNER_TEMP/v/$ID/run" ] && python3 -I experiments/render-stream/scripts/lib/check-census.py \
+          [ -d "$RUNNER_TEMP/v/$ID/run" ] && python3 -I render-stream/scripts/lib/check-census.py \
             --job "$RUNNER_TEMP/v/$ID/run" --id "$ID" --label "$LABEL" --group "$GROUP" --legs "$LEGS" --out "$art/checks-$LABEL.json"
           # bench-instr's per-case Ir, rustc, valgrind, CPU model and binary sha (a few KB)
           for o in "$RUNNER_TEMP"/v "$RUNNER_TEMP"/v[0-9]*; do
@@ -523,7 +523,7 @@ jobs:
       - uses: ./.github/actions/rs-setup
       - name: Desktop Safari, iPhone 13 Simulator and Apple cdylib sizes
         run: |
-          python3 -I experiments/render-stream/scripts/lib/rtc-run.py --out "$RUNNER_TEMP/rtc" --summary
+          python3 -I render-stream/scripts/lib/rtc-run.py --out "$RUNNER_TEMP/rtc" --summary
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -565,17 +565,17 @@ jobs:
 
       - name: Prepare stock macOS template and imported capture fixtures
         run: |
-          bash experiments/render-stream/scripts/fetch-macos-template.sh
-          python3 -I -B experiments/render-stream/scripts/m-runtime-test.py
-          python3 -I -B experiments/render-stream/scripts/m-file-test.py
-          python3 -I -B experiments/render-stream/scripts/lib/m1-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"
-          python3 -I -B experiments/render-stream/scripts/lib/mfile-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"
-          python3 -I -B experiments/render-stream/scripts/lib/mlive-bundle.py --out "$RUNNER_TEMP/mruntime"
-          python3 -I -B experiments/render-stream/scripts/m-swap-test.py
-          python3 -I -B experiments/render-stream/scripts/lib/mswap-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"
+          bash render-stream/scripts/fetch-macos-template.sh
+          python3 -I -B render-stream/scripts/m-runtime-test.py
+          python3 -I -B render-stream/scripts/m-file-test.py
+          python3 -I -B render-stream/scripts/lib/m1-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"
+          python3 -I -B render-stream/scripts/lib/mfile-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"
+          python3 -I -B render-stream/scripts/lib/mlive-bundle.py --out "$RUNNER_TEMP/mruntime"
+          python3 -I -B render-stream/scripts/m-swap-test.py
+          python3 -I -B render-stream/scripts/lib/mswap-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"
 
       - name: Record Linux file-sink references twice
-        run: bash experiments/render-stream/scripts/mfile-linux-ref.sh --out "$RUNNER_TEMP/mfile-linux"
+        run: bash render-stream/scripts/mfile-linux-ref.sh --out "$RUNNER_TEMP/mfile-linux"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -628,7 +628,7 @@ jobs:
           MACOS_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I experiments/render-stream/scripts/lib/m-run.py --repo "$GITHUB_WORKSPACE" \
+          python3 -I render-stream/scripts/lib/m-run.py --repo "$GITHUB_WORKSPACE" \
             --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
             --runtime-bundle "$RUNNER_TEMP/mruntime"
 
@@ -636,7 +636,7 @@ jobs:
         if: always()
         with:
           name: mbundle-${{ matrix.arch }}
-          path: experiments/render-stream/capture/build/macos/bundle
+          path: render-stream/capture/build/macos/bundle
           retention-days: 1
           if-no-files-found: ignore
 
@@ -682,7 +682,7 @@ jobs:
           MACOS_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I -B experiments/render-stream/scripts/lib/m-run.py --suite swap \
+          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
             --label "macos-swap-$MACOS_ARCH" --runtime-bundle "$RUNNER_TEMP/mruntime"
 
@@ -741,7 +741,7 @@ jobs:
           MACOS_ARCH: ${{ matrix.arch }}
         run: |
           test "$(uname -m)" = "$MACOS_ARCH"
-          python3 -I -B experiments/render-stream/scripts/lib/mlive-driver.py \
+          python3 -I -B render-stream/scripts/lib/mlive-driver.py \
             --config "$RUNNER_TEMP/mruntime/mlive/mlive-$MACOS_ARCH.json" \
             --native-bundle "$RUNNER_TEMP/mbundle" --repo "$GITHUB_WORKSPACE" \
             --out "$RUNNER_TEMP/art" --label "macos-live-$MACOS_ARCH"
@@ -794,7 +794,7 @@ jobs:
       - name: Compare file-sink recordings
         run: |
           pnpm install --frozen-lockfile >/dev/null
-          python3 -I -B experiments/render-stream/scripts/lib/m-equiv.py --linux "$RUNNER_TEMP/mfile-linux" --arm64-art "$RUNNER_TEMP/macos-arm64" --x86_64-art "$RUNNER_TEMP/macos-x86_64" --out "$RUNNER_TEMP/art"
+          python3 -I -B render-stream/scripts/lib/m-equiv.py --linux "$RUNNER_TEMP/mfile-linux" --arm64-art "$RUNNER_TEMP/macos-arm64" --x86_64-art "$RUNNER_TEMP/macos-x86_64" --out "$RUNNER_TEMP/art"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -817,8 +817,8 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            experiments/render-stream/scripts/lib/w-run.py
-            experiments/render-stream/scripts/w-imports.py
+            render-stream/scripts/lib/w-run.py
+            render-stream/scripts/w-imports.py
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
@@ -828,7 +828,7 @@ jobs:
 
       - name: Windows tests
         shell: pwsh
-        run: python -I experiments/render-stream/scripts/lib/w-run.py --bundle "$env:RUNNER_TEMP/wbundle" --out "$env:RUNNER_TEMP/art" --id windows --label windows-win --imports-tool experiments/render-stream/scripts/w-imports.py
+        run: python -I render-stream/scripts/lib/w-run.py --bundle "$env:RUNNER_TEMP/wbundle" --out "$env:RUNNER_TEMP/art" --id windows --label windows-win --imports-tool render-stream/scripts/w-imports.py
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -872,7 +872,7 @@ jobs:
       - name: Compare file-sink recordings
         run: |
           pnpm install --frozen-lockfile >/dev/null
-          python3 -I experiments/render-stream/scripts/lib/w-equiv.py --linux "$RUNNER_TEMP/wfile-linux" --windows-art "$RUNNER_TEMP/win" --out "$RUNNER_TEMP/art" --id windows --label windows-equiv
+          python3 -I render-stream/scripts/lib/w-equiv.py --linux "$RUNNER_TEMP/wfile-linux" --windows-art "$RUNNER_TEMP/win" --out "$RUNNER_TEMP/art" --id windows --label windows-equiv
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -913,7 +913,7 @@ jobs:
         shell: pwsh
         env:
           WLIVE_REPO_ROOT: ${{ github.workspace }}
-        run: python -I experiments/render-stream/scripts/lib/w-run.py --suite live --bundle "$env:RUNNER_TEMP/wbundle" --out "$env:RUNNER_TEMP/art" --id windows --label windows-live --imports-tool experiments/render-stream/scripts/w-imports.py
+        run: python -I render-stream/scripts/lib/w-run.py --suite live --bundle "$env:RUNNER_TEMP/wbundle" --out "$env:RUNNER_TEMP/art" --id windows --label windows-live --imports-tool render-stream/scripts/w-imports.py
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -954,7 +954,7 @@ jobs:
         shell: pwsh
         env:
           WSWAP_REPO_ROOT: ${{ github.workspace }}
-        run: python -I experiments/render-stream/scripts/lib/w-run.py --suite swap --bundle "$env:RUNNER_TEMP/wbundle" --out "$env:RUNNER_TEMP/art" --id windows --label windows-swap --imports-tool experiments/render-stream/scripts/w-imports.py
+        run: python -I render-stream/scripts/lib/w-run.py --suite swap --bundle "$env:RUNNER_TEMP/wbundle" --out "$env:RUNNER_TEMP/art" --id windows --label windows-swap --imports-tool render-stream/scripts/w-imports.py
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -1000,7 +1000,7 @@ jobs:
             dirs=(det/"$id"-det*/r*.digest.json)
             # each runner's own pixel report, beside the cross-runner one
             for f in det/"$id"-det*/same-runner.json; do [ -f "$f" ] && mkdir -p out/same-runner && cp "$f" "out/same-runner/$(basename "$(dirname "$f")").json"; done
-            pnpm exec tsx --conditions=development experiments/render-stream/scripts/lib/remote-determinism.ts \
+            pnpm exec tsx --conditions=development render-stream/scripts/lib/remote-determinism.ts \
               --out "out/gates/$id.json" "${dirs[@]}" || rc=$?
           done
           python3 - <<'PY'
@@ -1108,14 +1108,14 @@ jobs:
             for f in jobs/*; do [ "$f" = jobs/job-single ] || mv "$f" jobs/job-single/; done
           fi
           rc=0
-          python3 experiments/render-stream/scripts/lib/validate-summary.py --merge --out merged \
+          python3 render-stream/scripts/lib/validate-summary.py --merge --out merged \
             --expect "$(cat expect.txt)" --remote-json remote.json jobs/*/ || rc=$?
           # Required RTC platform artifacts carry browser phases and Apple sizes into the row.
-          python3 -I experiments/render-stream/scripts/lib/remote-merge-rtc.py \
+          python3 -I render-stream/scripts/lib/remote-merge-rtc.py \
             --summary merged/validate-summary.json --jobs jobs
           cp jobs/*/toolchain-hashes.json merged/ 2>/dev/null || true
           # the check-id census: per run id, the union of its jobs' checks (lib/check-census.py)
-          python3 -I experiments/render-stream/scripts/lib/check-census.py --merge --out merged/checks.json jobs/*/checks-*.json || true
+          python3 -I render-stream/scripts/lib/check-census.py --merge --out merged/checks.json jobs/*/checks-*.json || true
           cp determinism/*.json merged/ 2>/dev/null || true
           for ev in jobs/*/evidence/*; do [ -d "$ev" ] && cp -r "$ev" failing/; done
           echo "failing=$(find failing -mindepth 1 -maxdepth 1 | wc -l)" >>"$GITHUB_OUTPUT"

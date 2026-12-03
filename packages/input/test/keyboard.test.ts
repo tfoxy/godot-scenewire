@@ -5,7 +5,7 @@ import {
   type FocusedElementLike,
   type KeyboardCaptureOptions,
   type KeyboardLayoutLike,
-} from "@godot-scene-web/input/keyboard";
+} from "@scenewire/input/keyboard";
 import { describe, expect, it, vi } from "vitest";
 import {
   createInputSession,

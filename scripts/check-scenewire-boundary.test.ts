@@ -62,15 +62,13 @@ describe("Scenewire dependency boundary", () => {
     "const path = `${ROOT}/packages/effects/src/index.ts`;",
     'cp "$REPO_ROOT/packages/html/vendor/font.woff2" "$OUT"',
     'cp $REPO_ROOT/packages/html/vendor/font.woff2 "$OUT"',
-    'cp ../../../apps/playground/pads.html "$OUT"',
-    'cp ../../../godot/project/scripts/inspect_scene.gd "$OUT"',
-    'cp ../../../fixtures/control.tscn "$OUT"',
+    'cp ../../apps/playground/pads.html "$OUT"',
+    'cp ../../godot/project/scripts/inspect_scene.gd "$OUT"',
+    'cp ../../fixtures/control.tscn "$OUT"',
   ])("rejects static dependency reference: %s", (source) => {
     const violations = check(
       source,
-      source.startsWith("cp ")
-        ? "experiments/render-stream/scripts/probe.sh"
-        : clientFile,
+      source.startsWith("cp ") ? "render-stream/scripts/probe.sh" : clientFile,
     );
     expect(violations).toHaveLength(1);
   });
@@ -88,13 +86,13 @@ describe("Scenewire dependency boundary", () => {
     expect(
       check(
         '[dependencies]\nscene = { path = "../../layout" }',
-        "packages/canvas/rust-prototype/Cargo.toml",
+        "packages/canvas-rs/rust-prototype/Cargo.toml",
       ),
     ).toHaveLength(1);
     expect(
       check(
         '[dependencies.scene]\npath = "../../core"',
-        "packages/canvas/rust-draw-list/Cargo.toml",
+        "packages/canvas-rs/rust-draw-list/Cargo.toml",
       ),
     ).toHaveLength(1);
   });
@@ -121,27 +119,24 @@ import "@godot-scene-web/core";`),
     expect(
       check(
         '# cp "$ROOT/packages/html/file"\ntrue',
-        "experiments/render-stream/scripts/probe.sh",
+        "render-stream/scripts/probe.sh",
       ),
     ).toEqual([]);
     expect(
       check(
         "; packages/html/file\n[application]",
-        "experiments/render-stream/fixtures/probe/project.godot",
+        "render-stream/fixtures/probe/project.godot",
       ),
     ).toEqual([]);
   });
 
   it("resolves script-directory variables from the referencing file", () => {
-    const script = "experiments/render-stream/web/client-tweens/run.sh";
+    const script = "render-stream/web/client-tweens/run.sh";
     expect(
-      check('cp "$HERE/../../../../packages/html/vendor/x.woff2" .', script),
+      check('cp "$HERE/../../../packages/html/vendor/x.woff2" .', script),
     ).toHaveLength(1);
     expect(
-      check(
-        'cp "${SCRIPT_DIR}/../../../../godot/project/scripts/a.gd" .',
-        script,
-      ),
+      check('cp "${SCRIPT_DIR}/../../../godot/project/scripts/a.gd" .', script),
     ).toHaveLength(1);
     expect(check('cp "$HERE/../../fixtures/gate4-text/x" .', script)).toEqual(
       [],
@@ -160,7 +155,7 @@ import "@godot-scene-web/core";`),
     ).toHaveLength(1);
     expect(check('join(root, "packages", "html", "src");')).toHaveLength(1);
     expect(
-      check('join(root, "packages", "canvas", "rust-prototype");'),
+      check('join(root, "packages", "canvas-rs", "rust-prototype");'),
     ).toEqual([]);
     expect(check('throw new Error("see the input docs for details");')).toEqual(
       [],
@@ -168,10 +163,10 @@ import "@godot-scene-web/core";`),
   });
 
   it("resolves CARGO_MANIFEST_DIR-relative Rust literals from the crate root", () => {
-    const rs = "packages/canvas/rust-prototype/src/lib.rs";
+    const rs = "packages/canvas-rs/rust-prototype/src/lib.rs";
     expect(
       check(
-        'concat!(env!("CARGO_MANIFEST_DIR"), "/../src/executor-webgl.ts")',
+        'concat!(env!("CARGO_MANIFEST_DIR"), "/../../canvas/src/executor-webgl.ts")',
         rs,
       ),
     ).toHaveLength(1);
@@ -185,32 +180,32 @@ import "@godot-scene-web/core";`),
 
   it("allows Scenewire modules, both whole Rust crates and local fixture keys", () => {
     expect(
-      check(`import "@godot-scene-web/input/gamepad";
+      check(`import "@scenewire/input/gamepad";
 import "../../direct-peer/src/index";
-const wasm = "../../canvas/rust-prototype/src/lib.rs";`),
+const wasm = "../../canvas-rs/rust-prototype/src/lib.rs";`),
     ).toEqual([]);
     expect(
       check(
         'draw = { path = "../rust-draw-list" }',
-        "packages/canvas/rust-prototype/Cargo.toml",
+        "packages/canvas-rs/rust-prototype/Cargo.toml",
       ),
     ).toEqual([]);
     expect(
       check(
         'cp "$EXPERIMENT_DIR/fixtures/gate4" "$OUT"',
-        "experiments/render-stream/scripts/probe.sh",
+        "render-stream/scripts/probe.sh",
       ),
     ).toEqual([]);
     expect(
       check(
         'const key = "fixtures/gate4/expected.json";',
-        "experiments/render-stream/scripts/probe.ts",
+        "render-stream/scripts/probe.ts",
       ),
     ).toEqual([]);
   });
 
   it("does not exempt actual imports in changed-path metadata tooling", () => {
-    const file = "experiments/render-stream/scripts/lib/smoke-plan.py";
+    const file = "render-stream/scripts/lib/smoke-plan.py";
     expect(check('paths = ["packages/html/src/index.ts"]', file)).toEqual([]);
     expect(
       check('const value = require("packages/html/src/surprise");', file),
@@ -219,7 +214,7 @@ const wasm = "../../canvas/rust-prototype/src/lib.rs";`),
       check('const dependency = require("@godot-scene-web/html");', file),
     ).toHaveLength(1);
     expect(
-      check('import "../../../../packages/html/src/index";', file),
+      check('import "../../../packages/html/src/index";', file),
     ).toHaveLength(1);
   });
 
@@ -234,12 +229,8 @@ const wasm = "../../canvas/rust-prototype/src/lib.rs";`),
       "packages/render-stream-client/generated/output.ts",
       'import "@godot-scene-web/html";',
     );
-    put(
-      repo,
-      "experiments/render-stream/README.md",
-      'import "@godot-scene-web/html";',
-    );
-    put(repo, "packages/html/src/index.ts", 'import "@godot-scene-web/input";');
+    put(repo, "render-stream/README.md", 'import "@godot-scene-web/html";');
+    put(repo, "packages/html/src/index.ts", 'import "@scenewire/input";');
     const result = checkBoundary(repo);
     expect(result.files).toBe(1);
     expect(result.violations).toHaveLength(1);
@@ -281,7 +272,7 @@ const wasm = "../../canvas/rust-prototype/src/lib.rs";`),
     expect(failed.stderr).toContain(
       `${clientFile}:1: forbidden scene-web dependency @godot-scene-web/layout`,
     );
-    put(repo, clientFile, 'import "@godot-scene-web/input";');
+    put(repo, clientFile, 'import "@scenewire/input";');
     const passed = run();
     expect(passed.status).toBe(0);
     expect(passed.stdout).toContain("1 files checked, 0 violations");

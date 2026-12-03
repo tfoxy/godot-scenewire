@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-CRATE_DIR = ROOT / "packages/canvas/rust-prototype"
+CRATE_DIR = ROOT / "packages/canvas-rs/rust-prototype"
 LOCKFILE = CRATE_DIR / "Cargo.lock"
 REFERENCE_DIR = ROOT / "artifacts/reference/wgpu"
 TARGET = "wasm32-unknown-unknown"
@@ -234,8 +234,8 @@ def build_reference() -> None:
             "schema": "gsw-wgpu-reference/1",
             "target": TARGET,
             "features": FEATURES,
-            "cargoManifest": "packages/canvas/rust-prototype/Cargo.toml",
-            "cargoLock": "packages/canvas/rust-prototype/Cargo.lock",
+            "cargoManifest": "packages/canvas-rs/rust-prototype/Cargo.toml",
+            "cargoLock": "packages/canvas-rs/rust-prototype/Cargo.lock",
             "packages": [
                 {key: package[key] for key in ("name", "version", "checksum", "source")}
                 for package in packages

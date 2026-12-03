@@ -1,5 +1,5 @@
 // Browser pointer capture -> gsw-input/1 mouse, touch and wheel records (docs/input.md "Pointer"),
-// exported as `@godot-scene-web/input/pointer`. Mouse and pen always become `mouse_motion` /
+// exported as `@scenewire/input/pointer`. Mouse and pen always become `mouse_motion` /
 // `mouse_button`. In `mode: "native"` (default) touch becomes `screen_touch` / `screen_drag`, and
 // the host's own `emulate_mouse_from_touch` serves mouse-only UI exactly as on a real phone; in
 // `mode: "mouse"` touch is translated into mouse gestures by `pointer-mouse-mode.ts`, which drives

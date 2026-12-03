@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the render-stream client's core: the existing
-# rs-gsw-wasm crate (experiments/render-stream/web/gsw-rs), `cargo --release --target
+# rs-gsw-wasm crate (render-stream/web/gsw-rs), `cargo --release --target
 # wasm32-unknown-unknown` offline and `wasm-bindgen =0.2.129 --target web`, into
 # $GSW_RENDER_STREAM_CLIENT_OUT (or the first argument):
 #
@@ -18,24 +18,24 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${HERE}/../../.." && pwd)"
-QUIET="${ROOT}/experiments/render-stream/scripts/lib/quiet.sh"
+QUIET="${ROOT}/render-stream/scripts/lib/quiet.sh"
 if [ -z "${RS_QUIET_BUILD_WRAPPED:-}" ] && [ -f "$QUIET" ]; then
 	RS_QUIET_BUILD_WRAPPED=1 exec bash "$QUIET" shared --label "render-stream-client build-web.sh" -- \
 		bash "${BASH_SOURCE[0]}" "$@"
 fi
 OUT="${1:-${GSW_RENDER_STREAM_CLIENT_OUT:-}}"
 [ -n "$OUT" ] || { echo "build-web.sh: pass OUT or set GSW_RENDER_STREAM_CLIENT_OUT" >&2; exit 2; }
-WASM="${ROOT}/experiments/render-stream/web/gsw-rs"
+WASM="${ROOT}/render-stream/web/gsw-rs"
 WASM_BINDGEN="${GSW_WASM_BINDGEN_CLI:-wasm-bindgen}"
 want="wasm-bindgen 0.2.129"
 have="$("$WASM_BINDGEN" --version)"
 [ "$have" = "$want" ] || { echo "build-web.sh: need $want (got $have)" >&2; exit 2; }
 
 sha="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
-if ! git -C "$ROOT" diff --quiet HEAD -- experiments/render-stream/rs-core experiments/render-stream/web/gsw-rs \
-	packages/canvas/rust-draw-list packages/canvas/rust-prototype 2>/dev/null ||
-	[ -n "$(git -C "$ROOT" ls-files --others --exclude-standard -- experiments/render-stream/rs-core \
-		experiments/render-stream/web/gsw-rs packages/canvas/rust-draw-list packages/canvas/rust-prototype)" ]; then
+if ! git -C "$ROOT" diff --quiet HEAD -- render-stream/rs-core render-stream/web/gsw-rs \
+	packages/canvas-rs/rust-draw-list packages/canvas-rs/rust-prototype 2>/dev/null ||
+	[ -n "$(git -C "$ROOT" ls-files --others --exclude-standard -- render-stream/rs-core \
+		render-stream/web/gsw-rs packages/canvas-rs/rust-draw-list packages/canvas-rs/rust-prototype)" ]; then
 	sha="${sha}-dirty"
 fi
 tree="$(bash "${HERE}/core-tree.sh" "$ROOT")"

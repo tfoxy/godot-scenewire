@@ -1,5 +1,5 @@
 {
-  "name": "@godot-scene-web/render-stream-client",
+  "name": "@scenewire/render-stream-client",
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
@@ -35,8 +35,8 @@
     "THIRD-PARTY-NOTICES"
   ],
   "scripts": {
-    "build": "../../scripts/heavy.sh @godot-scene-web/render-stream-client:build -- bash -c 'tsdown && tsdown --config tsdown.audio.config.ts \"$@\"' '@godot-scene-web/render-stream-client:build'",
-    "typecheck": "../../scripts/heavy.sh @godot-scene-web/render-stream-client:typecheck -- tsc -p tsconfig.json --noEmit",
-    "test": "../../scripts/heavy.sh @godot-scene-web/render-stream-client:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/render-stream-client/test \"$@\"' '@godot-scene-web/render-stream-client:test'"
+    "build": "../../scripts/heavy.sh @scenewire/render-stream-client:build -- bash -c 'tsdown && tsdown --config tsdown.audio.config.ts \"$@\"' '@scenewire/render-stream-client:build'",
+    "typecheck": "../../scripts/heavy.sh @scenewire/render-stream-client:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @scenewire/render-stream-client:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/render-stream-client/test \"$@\"' '@scenewire/render-stream-client:test'"
   }
 }

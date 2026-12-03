@@ -7,7 +7,7 @@ import {
   type PointerCaptureOptions,
   type PointerTargetHit,
   type PointerTargetResolver,
-} from "@godot-scene-web/input/pointer";
+} from "@scenewire/input/pointer";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createInputSession,

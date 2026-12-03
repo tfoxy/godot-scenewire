@@ -9,7 +9,7 @@
 // `gsw-shader-transpile` with its message, a GL compile failure the same with GL's log, and missing
 // library code `shader-withheld`: each draws its items without their material, as the native
 // receiver draws a shaderless one. Shared by the client (client.ts), the harness receiver page
-// (experiments/render-stream/web/gsw-receiver) and the bench page.
+// (render-stream/web/gsw-receiver) and the bench page.
 
 import {
   transpileGodotItemShader,

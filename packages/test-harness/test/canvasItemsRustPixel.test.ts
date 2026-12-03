@@ -3,7 +3,7 @@
 // THE RUST `canvas-items` EXECUTOR, BYTE-IDENTICAL TO THE TYPESCRIPT EXECUTOR, ON A REAL GPU.
 //
 // Every case of `../src/canvas-pixel/canvas-items-cases` is drawn twice in one page: as a packed
-// `PDL1` list through `packages/canvas/rust-prototype`'s `canvas-items` executor (the
+// `PDL1` list through `packages/canvas-rs/rust-prototype`'s `canvas-items` executor (the
 // `canvas-items-test` wasm module), and as the equivalent `@godot-scene-web/canvas` DrawList
 // through the TypeScript executor into the canvas package's `StageTarget`. Per frame, every byte must agree:
 //   - the shot: Rust `read_target` == TypeScript `StageTarget.readPixels` (RGBA8 readback of the
@@ -20,7 +20,7 @@
 // the real GPU, no window, never headed, never Xvfb (Xvfb does not contain a headed Chromium
 // under Wayland).
 // Opt in with GSW_CANVAS_ITEMS_PIXEL=1. The wasm is built first by
-// `packages/canvas/rust-prototype/scripts/build-canvas-items-test.sh` (cargo, offline, incremental).
+// `packages/canvas-rs/rust-prototype/scripts/build-canvas-items-test.sh` (cargo, offline, incremental).
 //
 // Artifacts (never committed): `artifacts/canvas-items-pixel/<case>-f<frame>-{rust,ts}.png`.
 
@@ -50,7 +50,7 @@ const WASM = process.env.GSW_CANVAS_ITEMS_WASM ?? join(ARTIFACTS, "wasm");
 const BUILD = join(
   ROOT,
   "packages",
-  "canvas",
+  "canvas-rs",
   "rust-prototype",
   "scripts",
   "build-canvas-items-test.sh",

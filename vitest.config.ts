@@ -7,13 +7,13 @@ export default defineConfig({
       "packages/**/test/**/*.test.ts",
       "apps/**/test/**/*.test.ts",
       "scripts/check-scenewire-boundary.test.ts",
-      "experiments/render-stream/web/canvas-pixel/test/**/*.test.ts",
+      "render-stream/web/canvas-pixel/test/**/*.test.ts",
     ],
   },
   resolve: {
     conditions: ["development"],
     alias: {
-      "@godot-scene-web/direct-peer": new URL(
+      "@scenewire/direct-peer": new URL(
         "./packages/direct-peer/src/index.ts",
         import.meta.url,
       ).pathname,
@@ -70,19 +70,19 @@ export default defineConfig({
         import.meta.url,
       ).pathname,
       // Subpaths (`/keyboard`, `/gamepad`, `/pointer`) go ABOVE this entry when they land: prefix match.
-      "@godot-scene-web/input/gamepad": new URL(
+      "@scenewire/input/gamepad": new URL(
         "./packages/input/src/gamepad.ts",
         import.meta.url,
       ).pathname,
-      "@godot-scene-web/input/keyboard": new URL(
+      "@scenewire/input/keyboard": new URL(
         "./packages/input/src/keyboard.ts",
         import.meta.url,
       ).pathname,
-      "@godot-scene-web/input/pointer": new URL(
+      "@scenewire/input/pointer": new URL(
         "./packages/input/src/pointer.ts",
         import.meta.url,
       ).pathname,
-      "@godot-scene-web/input": new URL(
+      "@scenewire/input": new URL(
         "./packages/input/src/index.ts",
         import.meta.url,
       ).pathname,

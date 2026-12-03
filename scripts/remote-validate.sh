@@ -43,8 +43,8 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(git rev-parse --show-toplevel)" || exit 2
-PLANNER="${RV_PLANNER:-$REPO/experiments/render-stream/scripts/validate-increment.sh}"
-SMOKE_MAP="$REPO/experiments/render-stream/scripts/smoke-map.json"
+PLANNER="${RV_PLANNER:-$REPO/render-stream/scripts/validate-increment.sh}"
+SMOKE_MAP="$REPO/render-stream/scripts/smoke-map.json"
 REMOTE="${RV_REMOTE:-origin}"
 POLL_S="${RV_POLL_S:-4}"
 # gh run watch's poll interval. Each poll lists the run's jobs; several agents' watchers at 10 s
@@ -192,7 +192,7 @@ LOCAL = {"g1c-rate": ("gate1", "g1a,g1c"), "g1d": ("gate1", "g1a,g1d"), "g2c-pin
 for x in s["runs"]:
     for g in x.get("skipped_remote_groups", []):
         gate, legs = LOCAL.get(g, (None, None))
-        how = (f"bash experiments/render-stream/scripts/run-{gate}.sh --legs {legs} --extension ... --calibration ... "
+        how = (f"bash render-stream/scripts/run-{gate}.sh --legs {legs} --extension ... --calibration ... "
                f"(or validate-increment.sh --only {x['id']} --tier full)") if gate else f"validate-increment.sh --only {x['id']} --tier full"
         print(f"  skipped timing group {g} ({x['id']}), run it locally: {how}")
 n = len(s["runs"])
@@ -314,8 +314,8 @@ REFUSED_IDS="$(python3 -c 'import json,sys; print(",".join(x["id"] for x in json
 PARTIAL_IDS="$(python3 -c 'import json,sys; print(",".join(x["id"] for x in json.load(open(sys.argv[1]))["refused"] if x.get("groups")))' "$TMP/split.json")"
 PARTIAL_GROUPS="$(python3 -c 'import json,sys; print(",".join(sorted({g for x in json.load(open(sys.argv[1]))["refused"] for g in x.get("groups") or []})))' "$TMP/split.json")"
 if [ "$AND_LOCAL" = 1 ]; then
-	REFUSED_IDS="$(python3 "$REPO/experiments/render-stream/scripts/lib/stress-policy.py" local "$TMP/plan/plan.json" "$ONLY" "$REFUSED_IDS")" || exit 2
-	python3 "$REPO/experiments/render-stream/scripts/lib/stress-policy.py" local "$TMP/plan/plan.json" "$ONLY" "$PARTIAL_IDS" >/dev/null || exit 2
+	REFUSED_IDS="$(python3 "$REPO/render-stream/scripts/lib/stress-policy.py" local "$TMP/plan/plan.json" "$ONLY" "$REFUSED_IDS")" || exit 2
+	python3 "$REPO/render-stream/scripts/lib/stress-policy.py" local "$TMP/plan/plan.json" "$ONLY" "$PARTIAL_IDS" >/dev/null || exit 2
 fi
 RUNS_JSON="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["remote"]))' "$TMP/split.json")"
 REFUSED_JSON="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["refused"]))' "$TMP/split.json")"
@@ -363,13 +363,13 @@ snapshot() {
 # first, leg shards, estimated makespan); the slot and pure-shard counts are the workflow's env
 matrix_explain() {
 	local wf="$REPO/.github/workflows/$WORKFLOW" ps mp rg="${GROUPS_JSON:-}"
-	[ -f "$REPO/experiments/render-stream/scripts/lib/remote-matrix.py" ] || return 0
+	[ -f "$REPO/render-stream/scripts/lib/remote-matrix.py" ] || return 0
 	local tier="$TIER"
 	[ "$MILESTONE" = 1 ] && tier=full
 	[ -n "$rg" ] || rg='{}'
 	ps="$(sed -n 's/^  PURE_SHARDS: "\([0-9]*\)".*/\1/p' "$wf")"
 	mp="$(sed -n 's/^  MAX_PARALLEL: "\([0-9]*\)".*/\1/p' "$wf")"
-	python3 "$REPO/experiments/render-stream/scripts/lib/remote-matrix.py" --runs "$RUNS_JSON" --run-groups "$rg" \
+	python3 "$REPO/render-stream/scripts/lib/remote-matrix.py" --runs "$RUNS_JSON" --run-groups "$rg" \
 		--determinism "$DETERMINISM" --pure-shards "${ps:-6}" --max-parallel "${mp:-16}" --leg-shards "${LEG_SHARDS:-auto}" --tier "$tier" --explain 2>&1
 }
 

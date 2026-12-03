@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import libRs from "../../../experiments/render-stream/web/gsw-rs/src/lib.rs?raw";
+import libRs from "../../../render-stream/web/gsw-rs/src/lib.rs?raw";
 import {
   ACCEPT_NEEDS_PAYLOADS,
   ACCEPT_RESOURCE_HINT,

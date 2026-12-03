@@ -1,4 +1,4 @@
-# @godot-scene-web/render-stream-client
+# @scenewire/render-stream-client
 
 A browser client for a render-stream host: it connects, applies the stream's transactions in a
 wasm core, draws them on a WebGL2 canvas and returns credit. `createRenderStreamClient` is the entry
@@ -284,7 +284,7 @@ the client draws each into its own surface.
 | `resourceHints` | `false` | Enables the hint table, idle prefetch and hint stats (see below). At /16 it does not change the offer; the host's `GRC_RESOURCE_HINTS` decides whether it sends any. Below /16 it offers `render-stream.15`, as before.                                                         |
 
 The host's own switch is `GRC_VIEWPORTS=on|off` (default on), documented with the other `GRC_*`
-variables in `experiments/render-stream/protocol/streaming-host.md`. `stats()` reports
+variables in `render-stream/protocol/streaming-host.md`. `stats()` reports
 `surfacesRendered`, `surfacesSkipped`, `surfacesUnchanged`, `surfacesAllocated` and `surfacePixels`
 (the last apply's; all 0 on a stream with no viewport surface). Items inside a surface are not
 pickable on the client (`pick_tree` stays root-only).

@@ -17,20 +17,21 @@ on:
     branches: [main]
     paths:
       - pnpm-lock.yaml
-      - experiments/render-stream/*/Cargo.lock
-      - experiments/render-stream/web/*/Cargo.lock
-      - experiments/render-stream/capture/**
-      - experiments/render-stream/scripts/build-capture.sh
-      - experiments/render-stream/scripts/lib/llvm-mingw.sh
+      - render-stream/*/Cargo.lock
+      - render-stream/web/*/Cargo.lock
+      - render-stream/capture/**
+      - render-stream/scripts/build-capture.sh
+      - render-stream/scripts/lib/llvm-mingw.sh
       - packages/input/godot/addons/gsw_input/*.gd
-      - experiments/render-stream/rs-core/**
-      - experiments/render-stream/rs-core-capi/**
-      - packages/canvas/rust-draw-list/**
-      - experiments/render-stream/receiver/ext/*.cpp
-      - experiments/render-stream/receiver/ext/*.h
-      - experiments/render-stream/scripts/build-rs-core-ext.sh
-      - experiments/render-stream/scripts/build-web-receiver.sh
-      - experiments/render-stream/scripts/run-gate0.sh
+      - render-stream/rs-core/**
+      - render-stream/rs-core-capi/**
+      - packages/canvas-rs/rust-draw-list/**
+      - packages/canvas-rs/rust-prototype/Cargo.lock
+      - render-stream/receiver/ext/*.cpp
+      - render-stream/receiver/ext/*.h
+      - render-stream/scripts/build-rs-core-ext.sh
+      - render-stream/scripts/build-web-receiver.sh
+      - render-stream/scripts/run-gate0.sh
       - .github/actions/rs-setup/**
       - .github/workflows/remote-cache-seed.yml
 
@@ -73,5 +74,5 @@ jobs:
       - name: Report
         run: |
           echo "seed setup: $(( $(date +%s) - SETUP_T0 )) s"
-          du -sh ~/.cache/godot-render-stream/* "$HOME"/.cargo/registry experiments/render-stream/capture/build \
-            experiments/render-stream/receiver/ext/build 2>/dev/null
+          du -sh ~/.cache/godot-render-stream/* "$HOME"/.cargo/registry render-stream/capture/build \
+            render-stream/receiver/ext/build 2>/dev/null

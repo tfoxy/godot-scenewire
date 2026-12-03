@@ -17,10 +17,7 @@ interface Vector {
 }
 const vectors = JSON.parse(
   readFileSync(
-    resolve(
-      process.cwd(),
-      "experiments/render-stream/rs-core/src/client/vectors.json",
-    ),
+    resolve(process.cwd(), "render-stream/rs-core/src/client/vectors.json"),
     "utf8",
   ),
 ) as Vector[];

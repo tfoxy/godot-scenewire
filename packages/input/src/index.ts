@@ -1,4 +1,4 @@
-// @godot-scene-web/input root entry: DOM-free gsw-input/1 types, codec, sender session and Godot
+// @scenewire/input root entry: DOM-free gsw-input/1 types, codec, sender session and Godot
 // enum values.
 // Browser captures arrive as their own subpaths (`./keyboard`, `./gamepad`, `./pointer`) so this
 // entry never pulls DOM code. Spec: docs/input.md.

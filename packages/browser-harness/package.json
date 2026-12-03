@@ -1,5 +1,5 @@
 {
-  "name": "@godot-scene-web/browser-harness",
+  "name": "@scenewire/browser-harness",
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
@@ -11,7 +11,7 @@
     }
   },
   "scripts": {
-    "typecheck": "../../scripts/heavy.sh @godot-scene-web/browser-harness:typecheck -- tsc -p tsconfig.json --noEmit"
+    "typecheck": "../../scripts/heavy.sh @scenewire/browser-harness:typecheck -- tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "pixelmatch": "^7.2.0",

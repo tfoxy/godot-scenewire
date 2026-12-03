@@ -30,14 +30,14 @@ playwright-report/
 test-results/
 artifacts/
 .sts2/
-packages/canvas/rust-prototype/target/
-packages/canvas/rust-draw-list/target/
-experiments/render-stream/rs-core/target/
-experiments/render-stream/rs-core-capi/target/
-experiments/render-stream/rs-net/target/
-experiments/render-stream/web/gsw-rs/target/
+packages/canvas-rs/rust-prototype/target/
+packages/canvas-rs/rust-draw-list/target/
+render-stream/rs-core/target/
+render-stream/rs-core-capi/target/
+render-stream/rs-net/target/
+render-stream/web/gsw-rs/target/
 # The native receiver's GDExtension adapter (G7xn), built by scripts/build-rs-core-ext.sh.
-experiments/render-stream/receiver/ext/build/
+render-stream/receiver/ext/build/
 # Explicit (already covered by artifacts/): perf-harness traces, screenshots, chrome profiles and the
 # multi-MB generated atlas page. Never commit any of it.
 artifacts/perf/
@@ -68,12 +68,12 @@ apps/playground/public/recovered
 
 # Gate -1 render-stream capture library: CMake build tree and the .gdextension
 # file CMake generates into it with absolute paths.
-experiments/render-stream/capture/build/
-experiments/render-stream/capture/build-windows/
-experiments/render-stream/capture/build-libcxx/
+render-stream/capture/build/
+render-stream/capture/build-windows/
+render-stream/capture/build-libcxx/
 
 # Android shell spike: staged projects, native libraries, APKs and downloadable script packs.
-experiments/render-stream/android-shell/build/
+render-stream/android-shell/build/
 
 # Android signing credentials never belong in the public tree.
 *.keystore

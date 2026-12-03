@@ -1,7 +1,7 @@
 # gsw-input/1
 
 Status: **draft, normative**. Format string `gsw-input/1`. The TypeScript codec is
-`@godot-scene-web/input` (`packages/input/src/codec.ts`, private until `/1` is frozen by its first
+`@scenewire/input` (`packages/input/src/codec.ts`, private until `/1` is frozen by its first
 two consumers); the shared conformance vectors are `packages/input/conformance/v1/`. Godot citations
 are to `../godot-4.5.1-stable`.
 
@@ -476,7 +476,7 @@ Meta goes down or up); `maxHeld` (16; the 17th press is not forwarded, counted).
 **never** gated by a filter or guard. Blur, `visibilitychange` hidden, `pagehide`, disable and
 dispose release every latched key.
 
-The capture (`@godot-scene-web/input/keyboard`, `createKeyboardCapture({ sink, … })`) pushes
+The capture (`@scenewire/input/keyboard`, `createKeyboardCapture({ sink, … })`) pushes
 records to its `sink` one at a time; `heldState()` returns one `keyboard` held state (the latched
 presses in press order, empty when none) for the syncs that follow `hello`. Defaults:
 repeats dropped, `chords: "browser"`, `preventDefault: "scroll"` (Space, arrows,
@@ -556,7 +556,7 @@ Claim (the fix for several windows on one machine, see "Many instances on one ma
   Incognito window and a normal window of the same origin do not share locks, so both can claim
   pad 0.
 
-The capture (`@godot-scene-web/input/gamepad`) pushes records to its `sink` (an `InputSink`) one at
+The capture (`@scenewire/input/gamepad`) pushes records to its `sink` (an `InputSink`) one at
 a time; `heldState()` (an `InputSyncSource`) returns each present slot's `joypad` held state
 (pressed buttons, then nonzero axes) for the syncs that follow `hello`. `claims()` lists the current
 claims (`index`, `id`, `slot`, `state` `pending`/`held`, `exclusive`) for diagnostics.
@@ -687,7 +687,7 @@ Release guarantees: `setPointerCapture` keeps a release that ends off the stage;
 out is always released (at the last mapped point if the release maps to `null`); `pointercancel`,
 `blur`, hidden, `pagehide` and dispose release held buttons and cancel touches.
 
-### Pointer capture (`@godot-scene-web/input/pointer`)
+### Pointer capture (`@scenewire/input/pointer`)
 
 ```ts
 const capture = createPointerCapture({
@@ -959,7 +959,7 @@ Cost and opt-in (capture `targets` option):
 The client's desktop metadata cost probe runs from the repository root:
 
 ```bash
-experiments/render-stream/scripts/lib/quiet.sh exclusive -- mise exec -- pnpm exec tsx \
+render-stream/scripts/lib/quiet.sh exclusive -- mise exec -- pnpm exec tsx \
   --conditions=development packages/render-stream-client/scripts/bench-item-meta.ts
 ```
 

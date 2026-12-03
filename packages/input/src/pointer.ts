@@ -1,4 +1,4 @@
-// @godot-scene-web/input/pointer: the browser pointer capture (mouse, pen, touch, wheel; touch as
+// @scenewire/input/pointer: the browser pointer capture (mouse, pen, touch, wheel; touch as
 // mouse gestures in mode "mouse") and the DOM-free object-fit mapper it is usually given. A subpath
 // of its own so the root entry never pulls capture code (docs/architecture.md). Spec:
 // docs/input.md "Pointer".

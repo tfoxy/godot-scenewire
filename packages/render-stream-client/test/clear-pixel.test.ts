@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Opt in with GSW_STREAM_CLEAR_PIXEL=1. Build the production wasm locally, offline, first:
-// experiments/render-stream/scripts/build-rs-core.sh --wasm-only
+// render-stream/scripts/build-rs-core.sh --wasm-only
 // Like the test-harness Rust pixel tests, this opens headless Chromium and reads executor bytes.
 
 import { createHash } from "node:crypto";
@@ -17,10 +17,7 @@ const enabled = process.env.GSW_STREAM_CLEAR_PIXEL === "1";
 
 /** A resource-free rectangle over the unchanged golden session's host clear colour. */
 async function recording(version = 6, clip = false): Promise<string> {
-  const dir = join(
-    root,
-    `experiments/render-stream/protocol/golden-${version}`,
-  );
+  const dir = join(root, `render-stream/protocol/golden-${version}`);
   const original = await readFile(join(dir, `full.rs${version}`));
   const decoded = JSON.parse(
     await readFile(join(dir, "full.decoded.json"), "utf8"),
@@ -116,9 +113,7 @@ it.skipIf(!enabled)(
   async () => {
     const wasmDir = join(root, "artifacts/render-stream/rs-core/latest/gsw-rs");
     const bundle = await build({
-      entryPoints: [
-        join(root, "experiments/render-stream/web/client-options-probe.ts"),
-      ],
+      entryPoints: [join(root, "render-stream/web/client-options-probe.ts")],
       bundle: true,
       format: "esm",
       platform: "browser",

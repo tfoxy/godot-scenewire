@@ -6,8 +6,8 @@ import {
   encodeInputMessage,
   type InputRecord,
   parseInputMessage,
-} from "@godot-scene-web/input";
-import { createPointerCapture } from "@godot-scene-web/input/pointer";
+} from "@scenewire/input";
+import { createPointerCapture } from "@scenewire/input/pointer";
 import { describe, expect, it } from "vitest";
 import {
   type Affine2D,

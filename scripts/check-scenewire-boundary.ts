@@ -4,13 +4,13 @@ import { dirname, extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const scenewire = [
-  "experiments/render-stream",
+  "render-stream",
   "packages/render-stream-client",
   "packages/input",
   "packages/direct-peer",
   "packages/browser-harness",
-  "packages/canvas/rust-draw-list",
-  "packages/canvas/rust-prototype",
+  "packages/canvas-rs/rust-draw-list",
+  "packages/canvas-rs/rust-prototype",
 ];
 const scenePackages = new Set([
   "tscn-parser",
@@ -78,15 +78,7 @@ function sceneWeb(path: string): boolean {
   )
     return true;
   const [, pkg] = /^packages\/([^/]+)/.exec(path) ?? [];
-  return (
-    scenePackages.has(pkg) &&
-    !(
-      pkg === "canvas" &&
-      ["rust-draw-list", "rust-prototype"].some((crate) =>
-        within(path, `packages/canvas/${crate}`),
-      )
-    )
-  );
+  return scenePackages.has(pkg);
 }
 
 // Resolve existing ancestors too: a symlink must not hide a dependency, even if its
@@ -129,8 +121,8 @@ export interface Violation {
 function metadata(file: string, reference: string): boolean {
   if (reference.startsWith(".") || reference.startsWith("@")) return false;
   return (
-    file === "experiments/render-stream/scripts/smoke-map.json" ||
-    (file === "experiments/render-stream/scripts/lib/smoke-plan.py" &&
+    file === "render-stream/scripts/smoke-map.json" ||
+    (file === "render-stream/scripts/lib/smoke-plan.py" &&
       new Set([
         "packages/html/src/index.ts",
         "packages/canvas/src/executor-webgl.ts",
@@ -143,8 +135,7 @@ function metadata(file: string, reference: string): boolean {
         "packages/effects/src/index.ts",
         "packages/hb-gpu/src/index.ts",
       ]).has(reference)) ||
-    (file ===
-      "experiments/render-stream/scripts/test/self-test-validate-tier.sh" &&
+    (file === "render-stream/scripts/test/self-test-validate-tier.sh" &&
       reference === "packages/test-harness/test/canvasItemsRustPixel.test.ts")
   );
 }
@@ -182,7 +173,7 @@ export function checkReferences(
       let base = fromRoot ? root : fromFile;
       const name = rooted ? (variable[1] ?? variable[2]) : "";
       if (/^(?:EXPERIMENT_DIR|experimentDir)$/.test(name))
-        base = resolve(root, "experiments/render-stream");
+        base = resolve(root, "render-stream");
       // Script-directory variables ($HERE, $SCRIPT_DIR, ${DIR}, ...) resolve from the
       // referencing file, as `HERE="$(cd "$(dirname "$0")" && pwd)"` does at run time.
       else if (scriptDirVariable.test(name)) base = fromFile;
@@ -201,7 +192,7 @@ export function checkReferences(
         base =
           spec !== "fixtures/" && existsSync(resolve(root, spec))
             ? root
-            : resolve(root, "experiments/render-stream");
+            : resolve(root, "render-stream");
       if (
         !fromRoot &&
         !(rooted && scriptDirVariable.test(name)) &&

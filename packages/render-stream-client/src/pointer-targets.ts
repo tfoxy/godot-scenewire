@@ -1,6 +1,6 @@
 // IN12 (docs/input.md "Pointer targets"): which node the user pointed at, as the stream drew it.
 // `pointerTargetResolver(client, {climb})` is the render-stream resolver for
-// `@godot-scene-web/input/pointer`'s `resolveTarget`; it returns a structural hit and imports
+// `@scenewire/input/pointer`'s `resolveTarget`; it returns a structural hit and imports
 // nothing from the input package (each stays free of the other).
 //
 // On demand only: nothing here runs per frame, and a client nobody resolves on pays nothing. A

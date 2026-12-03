@@ -5,7 +5,7 @@
 // touched either would throw here.
 import { describe, expect, it } from "vitest";
 
-describe("@godot-scene-web/input root entry", () => {
+describe("@scenewire/input root entry", () => {
   it("imports and round-trips a message without DOM globals", async () => {
     expect(typeof (globalThis as { document?: unknown }).document).toBe(
       "undefined",

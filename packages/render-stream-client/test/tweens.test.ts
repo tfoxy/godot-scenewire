@@ -66,10 +66,7 @@ describe("client tweens", () => {
   });
   it("keeps the Rust parity reference in sync with every Godot easing pair", () => {
     const rows = JSON.parse(
-      readFileSync(
-        "experiments/render-stream/rs-core/test/tween-easing.json",
-        "utf8",
-      ),
+      readFileSync("render-stream/rs-core/test/tween-easing.json", "utf8"),
     ) as number[][];
     const trans = [
       "linear",

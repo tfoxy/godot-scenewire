@@ -84,7 +84,7 @@ runs:
       id: pins
       shell: bash
       run: |
-        rs=experiments/render-stream/scripts
+        rs=render-stream/scripts
         pin() { sed -n "s/^$1=\"\([0-9a-f]\{64\}\)\".*/\1/p" "$2" | head -1; }
         {
           echo "editor=$(pin EXPECTED_EDITOR_SHA256 $rs/build-web-receiver.sh)"
@@ -162,7 +162,7 @@ runs:
           [ "$try" != 3 ] || { echo "::error::playwright install-deps chromium failed 3 times"; exit 1; }
           sleep 15
         done
-        pin="$(grep -A1 '^export const EXPECTED_CHROMIUM_SHA256 =' experiments/render-stream/scripts/lib/browser-harness.ts |
+        pin="$(grep -A1 '^export const EXPECTED_CHROMIUM_SHA256 =' render-stream/scripts/lib/browser-harness.ts |
           sed -n 's/^ *"\([0-9a-f]\{64\}\)";$/\1/p')"
         exe="$(pnpm exec node -e 'console.log(require("@playwright/test").chromium.executablePath())')"
         [ -n "$pin" ] || { echo "::error::no EXPECTED_CHROMIUM_SHA256 in browser-harness.ts"; exit 1; }
@@ -199,13 +199,13 @@ runs:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
-        key: cargo-registry-${{ runner.os }}-${{ hashFiles('experiments/render-stream/*/Cargo.lock', 'experiments/render-stream/web/*/Cargo.lock', 'packages/canvas/rust-prototype/Cargo.lock') }}
+        key: cargo-registry-${{ runner.os }}-${{ hashFiles('render-stream/*/Cargo.lock', 'render-stream/web/*/Cargo.lock', 'packages/canvas-rs/rust-prototype/Cargo.lock') }}
         restore-keys: cargo-registry-${{ runner.os }}-
 
     - name: cargo fetch
       shell: bash
       run: |
-        for lock in experiments/render-stream/*/Cargo.lock experiments/render-stream/web/*/Cargo.lock packages/canvas/rust-prototype/Cargo.lock; do
+        for lock in render-stream/*/Cargo.lock render-stream/web/*/Cargo.lock packages/canvas-rs/rust-prototype/Cargo.lock; do
           [ -f "$lock" ] || continue
           (cd "$(dirname "$lock")" && cargo fetch --locked)
         done
@@ -222,7 +222,7 @@ runs:
       id: llvm-mingw-pin
       if: inputs.llvm-mingw == 'true'
       shell: bash
-      run: bash experiments/render-stream/scripts/lib/llvm-mingw.sh --print-pin >>"$GITHUB_OUTPUT"
+      run: bash render-stream/scripts/lib/llvm-mingw.sh --print-pin >>"$GITHUB_OUTPUT"
 
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: llvm-mingw-cache
@@ -234,7 +234,7 @@ runs:
     - name: llvm-mingw
       if: inputs.llvm-mingw == 'true'
       shell: bash
-      run: bash experiments/render-stream/scripts/lib/llvm-mingw.sh --ensure
+      run: bash render-stream/scripts/lib/llvm-mingw.sh --ensure
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.llvm-mingw == 'true' && inputs.save == 'true' && steps.llvm-mingw-cache.outputs.cache-hit != 'true'
@@ -415,7 +415,7 @@ runs:
         import hashlib, json, os, sys
         root = os.environ["GITHUB_WORKSPACE"]
         bad = 0
-        for e in json.load(open(os.path.join(root, "experiments/render-stream/fixtures/gate4-i18n/fonts.lock.json"))):
+        for e in json.load(open(os.path.join(root, "render-stream/fixtures/gate4-i18n/fonts.lock.json"))):
             p = os.path.normpath(os.path.join(root, e["source"]))
             ok = os.path.isfile(p) and hashlib.sha256(open(p, "rb").read()).hexdigest() == e["sha256"]
             print(("ok  " if ok else "BAD ") + e["file"])
@@ -429,7 +429,7 @@ runs:
     - name: Date the capture sources
       if: inputs.capture-build == 'true'
       shell: bash
-      run: find experiments/render-stream/capture -path '*/build' -prune -o -type f -exec touch -d 2000-01-01 {} +
+      run: find render-stream/capture -path '*/build' -prune -o -type f -exec touch -d 2000-01-01 {} +
 
     # Locally built native outputs link against the runner image's glibc, so their keys name the image:
     # a seed on a newer image must never hand its binaries to jobs on an older one.
@@ -443,18 +443,18 @@ runs:
       id: capture-cache
       if: inputs.capture-build == 'true'
       with:
-        path: experiments/render-stream/capture/build
-        key: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ hashFiles('experiments/render-stream/capture/**', 'experiments/render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
+        path: render-stream/capture/build
+        key: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ hashFiles('render-stream/capture/**', 'render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
 
     - name: Capture build
       if: inputs.capture-build == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: CMAKE=cmake bash experiments/render-stream/scripts/build-capture.sh
+      run: CMAKE=cmake bash render-stream/scripts/build-capture.sh
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.capture-build == 'true' && inputs.save == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
       with:
-        path: experiments/render-stream/capture/build
+        path: render-stream/capture/build
         key: ${{ steps.capture-cache.outputs.cache-primary-key }}
 
     # rs-core-capi (Rust staticlib) + the C++ shim. Only the built library is cached; a hit skips the
@@ -463,20 +463,20 @@ runs:
       id: rs-core-ext-cache
       if: inputs.rs-core-ext == 'true'
       with:
-        path: experiments/render-stream/receiver/ext/build
-        key: rs-core-ext-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ inputs.rust-version }}-${{ hashFiles('experiments/render-stream/rs-core/**', 'experiments/render-stream/rs-core-capi/**', 'packages/canvas/rust-draw-list/**', 'experiments/render-stream/receiver/ext/*.cpp', 'experiments/render-stream/receiver/ext/*.h', 'experiments/render-stream/capture/vendor/**', 'experiments/render-stream/scripts/build-rs-core-ext.sh') }}
+        path: render-stream/receiver/ext/build
+        key: rs-core-ext-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-core/**', 'render-stream/rs-core-capi/**', 'packages/canvas-rs/rust-draw-list/**', 'render-stream/receiver/ext/*.cpp', 'render-stream/receiver/ext/*.h', 'render-stream/capture/vendor/**', 'render-stream/scripts/build-rs-core-ext.sh') }}
 
     - name: rs-core GDExtension
       if: inputs.rs-core-ext == 'true' && steps.rs-core-ext-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
         mkdir -p "${RS_QUIET_LOCK_DIR:-$RUNNER_TEMP/quiet-lock}"
-        bash experiments/render-stream/scripts/build-rs-core-ext.sh --no-test
+        bash render-stream/scripts/build-rs-core-ext.sh --no-test
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.rs-core-ext == 'true' && inputs.save == 'true' && steps.rs-core-ext-cache.outputs.cache-hit != 'true'
       with:
-        path: experiments/render-stream/receiver/ext/build
+        path: render-stream/receiver/ext/build
         key: ${{ steps.rs-core-ext-cache.outputs.cache-primary-key }}
 
     # The receiver project's .godot import cache: every native receiver launch needs it (a fresh local
@@ -485,7 +485,7 @@ runs:
     - name: Receiver project import
       if: inputs.rs-core-ext == 'true' && inputs.godot == 'true'
       shell: bash
-      run: mise exec -- godot --headless --path experiments/render-stream/receiver --import
+      run: mise exec -- godot --headless --path render-stream/receiver --import
 
     # Gate 7's browser renderer: ANGLE's Vulkan backend on Mesa's
     # lavapipe (--use-angle=vulkan with mesa-vulkan-drivers, the only Vulkan device on a GPU-less

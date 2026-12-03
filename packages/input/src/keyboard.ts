@@ -1,4 +1,4 @@
-// @godot-scene-web/input/keyboard: the browser keyboard capture and the DOM-free key map it uses.
+// @scenewire/input/keyboard: the browser keyboard capture and the DOM-free key map it uses.
 // A subpath of its own so the root entry never pulls capture code (docs/architecture.md).
 // Spec: docs/input.md "Keyboard".
 

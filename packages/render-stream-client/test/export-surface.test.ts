@@ -36,7 +36,7 @@ RenderStreamFrameCap RenderStreamFrameCapBounds RenderStreamPacing StaticCacheSt
   .trim()
   .split(/\s+/);
 
-describe("@godot-scene-web/render-stream-client export surface", () => {
+describe("@scenewire/render-stream-client export surface", () => {
   it("exports exactly the checked-in value and type lists", () => {
     expect(Object.keys(client).sort()).toEqual([...VALUE_EXPORTS].sort());
     const parsed = parseBarrelExports(indexSource);
@@ -159,7 +159,7 @@ TrackEndpoint TrackErrorCode TrackReady TrackSink TrackState TrackStats
   .trim()
   .split(/\s+/);
 
-describe("@godot-scene-web/render-stream-client/tracks export surface", () => {
+describe("@scenewire/render-stream-client/tracks export surface", () => {
   it("exports exactly the checked-in value and type lists", () => {
     expect(Object.keys(tracks).sort()).toEqual(
       [...TRACKS_VALUE_EXPORTS].sort(),

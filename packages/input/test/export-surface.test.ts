@@ -35,7 +35,7 @@ InputSyncSource
   .trim()
   .split(/\s+/);
 
-describe("@godot-scene-web/input export surface", () => {
+describe("@scenewire/input export surface", () => {
   it("exports exactly the checked-in value and type lists", () => {
     expect(Object.keys(input).sort()).toEqual([...VALUE_EXPORTS].sort());
     const parsed = parseBarrelExports(indexSource);
@@ -66,7 +66,7 @@ GamepadCaptureOptions GamepadCapture
   .trim()
   .split(/\s+/);
 
-describe("@godot-scene-web/input/gamepad export surface", () => {
+describe("@scenewire/input/gamepad export surface", () => {
   it("exports exactly the checked-in value list", () => {
     expect(Object.keys(gamepad).sort()).toEqual(
       [...GAMEPAD_VALUE_EXPORTS].sort(),
@@ -105,7 +105,7 @@ DomKeyEvent KeyboardLayoutLike KeyRecordOptions
   .trim()
   .split(/\s+/);
 
-describe("@godot-scene-web/input/keyboard export surface", () => {
+describe("@scenewire/input/keyboard export surface", () => {
   it("exports exactly the checked-in value and type lists", () => {
     expect(Object.keys(keyboard).sort()).toEqual(
       [...KEYBOARD_VALUE_EXPORTS].sort(),
@@ -133,7 +133,7 @@ PointerBox PointerMap PointerObjectFit PointerObjectPosition PointerPoint Pointe
   .trim()
   .split(/\s+/);
 
-describe("@godot-scene-web/input/pointer export surface", () => {
+describe("@scenewire/input/pointer export surface", () => {
   it("exports exactly the checked-in value and type lists", () => {
     expect(Object.keys(pointer).sort()).toEqual(
       [...POINTER_VALUE_EXPORTS].sort(),

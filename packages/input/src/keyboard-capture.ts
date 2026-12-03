@@ -1,5 +1,5 @@
 // Browser keyboard capture -> gsw-input/1 `key` records (docs/input.md "Keyboard"), exported as
-// `@godot-scene-web/input/keyboard`. The DOM `code`/`key` mapping is ./keymap (Godot's
+// `@scenewire/input/keyboard`. The DOM `code`/`key` mapping is ./keymap (Godot's
 // dom_keys.inc port); this file is the capture policy around it, ported from CouchCoop's mirror
 // keyboard capture.
 //

@@ -7,13 +7,13 @@ import {
   resolveRecording,
   validateRecording,
   wireVersionOf,
-} from "../../../experiments/render-stream/scripts/lib/render-stream-2";
+} from "../../../render-stream/scripts/lib/render-stream-2";
 import { validateEndpoint } from "../src/endpoint";
 import { clientHello, clientProtocol } from "../src/hello";
 import { StreamLoop } from "../src/loop";
 import { ENDPOINT, FakeClock, FakeCore, FakeTransport } from "./fakes";
 
-const dir = join(process.cwd(), "experiments/render-stream/protocol/golden-18");
+const dir = join(process.cwd(), "render-stream/protocol/golden-18");
 const index = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) as {
   valid: { file: string }[];
   invalid: { file: string; version: number; code: string }[];

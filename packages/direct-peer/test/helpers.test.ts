@@ -7,7 +7,7 @@ import {
   formatFingerprintHex,
   ICE_CREDENTIAL_PREFIX,
   parseFingerprint,
-} from "@godot-scene-web/direct-peer";
+} from "@scenewire/direct-peer";
 import { describe, expect, it } from "vitest";
 
 const fp = Uint8Array.from({ length: 32 }, (_, i) => i);

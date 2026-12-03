@@ -1,5 +1,5 @@
 {
-  "name": "@godot-scene-web/input",
+  "name": "@scenewire/input",
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
@@ -43,8 +43,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "../../scripts/heavy.sh @godot-scene-web/input:build -- tsdown",
-    "typecheck": "../../scripts/heavy.sh @godot-scene-web/input:typecheck -- tsc -p tsconfig.json --noEmit",
-    "test": "../../scripts/heavy.sh @godot-scene-web/input:test -- vitest run --root ../.. --config ../../vitest.config.ts packages/input/test"
+    "build": "../../scripts/heavy.sh @scenewire/input:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @scenewire/input:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @scenewire/input:test -- vitest run --root ../.. --config ../../vitest.config.ts packages/input/test"
   }
 }

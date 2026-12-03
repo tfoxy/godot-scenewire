@@ -1,5 +1,5 @@
 {
-  "name": "@godot-scene-web/direct-peer",
+  "name": "@scenewire/direct-peer",
   "version": "0.1.0",
   "license": "MIT",
   "type": "module",
@@ -28,8 +28,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "../../scripts/heavy.sh @godot-scene-web/direct-peer:build -- tsdown",
-    "typecheck": "../../scripts/heavy.sh @godot-scene-web/direct-peer:typecheck -- tsc -p tsconfig.json --noEmit",
-    "test": "../../scripts/heavy.sh @godot-scene-web/direct-peer:test -- vitest run --root ../.. --config ../../vitest.config.ts packages/direct-peer/test"
+    "build": "../../scripts/heavy.sh @scenewire/direct-peer:build -- tsdown",
+    "typecheck": "../../scripts/heavy.sh @scenewire/direct-peer:typecheck -- tsc -p tsconfig.json --noEmit",
+    "test": "../../scripts/heavy.sh @scenewire/direct-peer:test -- vitest run --root ../.. --config ../../vitest.config.ts packages/direct-peer/test"
   }
 }

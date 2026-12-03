@@ -1,4 +1,4 @@
-// @godot-scene-web/render-stream-client: a live render-stream client.
+// @scenewire/render-stream-client: a live render-stream client.
 // Private until the wire freezes; consumers alias this source.
 
 export {

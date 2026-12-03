@@ -9,8 +9,8 @@
 # Usage: packages/render-stream-client/scripts/core-tree.sh [GSW_ROOT]
 set -euo pipefail
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-PATHS=(experiments/render-stream/rs-core experiments/render-stream/web/gsw-rs
-	packages/canvas/rust-draw-list packages/canvas/rust-prototype)
+PATHS=(render-stream/rs-core render-stream/web/gsw-rs
+	packages/canvas-rs/rust-draw-list packages/canvas-rs/rust-prototype)
 ids=""
 for p in "${PATHS[@]}"; do
 	ids="${ids}$(git -C "$ROOT" rev-parse "HEAD:$p") $p"$'\n'

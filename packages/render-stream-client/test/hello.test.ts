@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { itemMetaRequestProblem } from "../../../experiments/render-stream/scripts/lib/render-stream-2";
+import { itemMetaRequestProblem } from "../../../render-stream/scripts/lib/render-stream-2";
 import { mergeWants } from "../src/extensions";
 import {
   clientHello,
@@ -16,7 +16,7 @@ const golden = (v: 11 | 12) =>
     readFileSync(
       join(
         process.cwd(),
-        `experiments/render-stream/protocol/golden-${v}/control/valid/hello-live-coding.json`,
+        `render-stream/protocol/golden-${v}/control/valid/hello-live-coding.json`,
       ),
       "utf8",
     ),

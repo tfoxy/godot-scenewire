@@ -1,4 +1,4 @@
-// @godot-scene-web/input/gamepad: a polled W3C Gamepad API capture that emits gsw-input/1
+// @scenewire/input/gamepad: a polled W3C Gamepad API capture that emits gsw-input/1
 // `joypad_button` / `joypad_motion` records in Godot's own vocabulary. Spec: docs/input.md "Gamepad".
 //
 // The Gamepad API has no input events: a pad is a per-frame snapshot, so the capture runs an rAF poll

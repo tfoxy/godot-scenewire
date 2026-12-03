@@ -6,7 +6,7 @@ import {
   createPointerCapture,
   type PointerCaptureOptions,
   type PointerMap,
-} from "@godot-scene-web/input/pointer";
+} from "@scenewire/input/pointer";
 import { afterEach, describe, expect, it } from "vitest";
 import { type InputRecord, MouseButton } from "../src/index";
 

@@ -9,12 +9,12 @@
     "includes": [
       "**",
       "!packages/hb-gpu/vendor/hb-gpu.mjs",
-      "!experiments/render-stream/protocol/golden",
-      "!experiments/render-stream/protocol/golden-1",
-      "!experiments/render-stream/protocol/golden-2",
-      "!experiments/render-stream/protocol/golden-*",
-      "!experiments/render-stream/protocol/features",
-      "!experiments/render-stream/fixtures/**/*.json"
+      "!render-stream/protocol/golden",
+      "!render-stream/protocol/golden-1",
+      "!render-stream/protocol/golden-2",
+      "!render-stream/protocol/golden-*",
+      "!render-stream/protocol/features",
+      "!render-stream/fixtures/**/*.json"
     ]
   },
   "formatter": {

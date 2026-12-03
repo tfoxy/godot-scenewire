@@ -24,10 +24,10 @@ git init -q -b main "$TMP/seed"
 	git config user.email t@example.com && git config user.name t
 	printf 'ign/\nartifacts/\n' >.gitignore
 	echo one >a.txt && echo two >b.txt
-	mkdir -p experiments/render-stream/scripts scripts
-	cp "$ROOT/experiments/render-stream/scripts/smoke-map.json" "$ROOT/experiments/render-stream/scripts/remote-jobs.json" \
-		"$ROOT/experiments/render-stream/scripts/run-gate7.sh" "$ROOT/experiments/render-stream/scripts/run-gate8.sh" experiments/render-stream/scripts/
-	mkdir -p experiments/render-stream/scripts/lib && cp "$ROOT/experiments/render-stream/scripts/lib/remote-matrix.py" experiments/render-stream/scripts/lib/
+	mkdir -p render-stream/scripts scripts
+	cp "$ROOT/render-stream/scripts/smoke-map.json" "$ROOT/render-stream/scripts/remote-jobs.json" \
+		"$ROOT/render-stream/scripts/run-gate7.sh" "$ROOT/render-stream/scripts/run-gate8.sh" render-stream/scripts/
+	mkdir -p render-stream/scripts/lib && cp "$ROOT/render-stream/scripts/lib/remote-matrix.py" render-stream/scripts/lib/
 	cp "$ROOT/scripts/remote-validate.sh" "$ROOT/scripts/remote-run-branch.sh" "$ROOT/scripts/check-public-tree.py" \
 		"$ROOT/scripts/public-tree.conf" scripts/
 	git add -A && git commit -qm seed && git remote add origin "$BARE" && git push -q origin main
@@ -145,8 +145,8 @@ import json, re, sys
 root = sys.argv[1]
 wf = open(root + "/.github/workflows/remote-validate.yml").read()
 block = wf[wf.index("  plan:"):wf.index("  validate:")]
-need = {"experiments/render-stream/scripts/lib/remote-matrix.py", "experiments/render-stream/scripts/remote-jobs.json"}
-need |= {s["groups"]["from"] for s in json.load(open(root + "/experiments/render-stream/scripts/remote-jobs.json"))["leg_shards"].values()}
+need = {"render-stream/scripts/lib/remote-matrix.py", "render-stream/scripts/remote-jobs.json"}
+need |= {s["groups"]["from"] for s in json.load(open(root + "/render-stream/scripts/remote-jobs.json"))["leg_shards"].values()}
 sys.exit(0 if all(n in block for n in need) and "max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}" in wf else 1)
 PY
 check "--determinism rejects a non-count" bash -c "cd '$CLONE' && bash '$WRAP' --dry-run --determinism 3,x >/dev/null 2>&1; test \$? = 2"
@@ -207,7 +207,7 @@ check "a summary with failed > 0 exits non-zero" test "$rc" != 0
 check "failing evidence is downloaded" bash -c "ls '$CLONE'/artifacts/render-stream/remote/*/failing-evidence/pure-evidence.txt"
 
 FAKE_GH_MODE=ok FAKE_GH_SKIPPED=g1d bash "$WRAP" >"$TMP/skipped.out" 2>&1
-check "skipped timing groups are printed with how to run them locally" grep -q 'skipped timing group g1d (pure), run it locally: bash experiments/render-stream/scripts/run-gate1.sh --legs g1a,g1d' "$TMP/skipped.out"
+check "skipped timing groups are printed with how to run them locally" grep -q 'skipped timing group g1d (pure), run it locally: bash render-stream/scripts/run-gate1.sh --legs g1a,g1d' "$TMP/skipped.out"
 
 FAKE_GH_MODE=ok FAKE_GH_DET_REQ=3,1 FAKE_GH_DET=true bash "$WRAP" --only native-rust-gate0 --determinism 3,1 >"$TMP/det.out" 2>&1; rc=$?
 check "an agreeing determinism run exits 0 and says so" bash -c "test $rc = 0 && grep -q 'determinism AGREES over 4 runs: 3/3 shots, 2/2 dumps' '$TMP/det.out'"
@@ -313,7 +313,7 @@ check "injected listing: 2 h old ref kept at 5 h" have refs/heads/remote-run/b
 check "injected listing: main and tags never touched" bash -c "git --git-dir='$BARE' rev-parse -q --verify refs/heads/main && git --git-dir='$BARE' rev-parse -q --verify refs/tags/lightweight"
 
 # ---- validate-summary.py --merge --------------------------------------------------------------------------------------------------
-VS="$ROOT/experiments/render-stream/scripts/lib/validate-summary.py"
+VS="$ROOT/render-stream/scripts/lib/validate-summary.py"
 mkdir -p "$TMP/jobs/job-pure" "$TMP/jobs/job-cargo-a"
 mk() { # mk <dir> <id> <phase> <rc> <setup_s>
 	printf '{"schema":"render-stream-validate-summary/2","wall_s":%s,"runs":[{"id":"%s","phase":"%s","rc":"%s","wall_s":2.5,"lock_wait_s":0.0,"lock_hold_s":0.0,"lock":{},"lock_summaries":0,"skipped_by_tier":0,"unavailable":[],"failing":[]}],"phases":{},"milestone":null,"base":"abc","sabotage":{"run":false,"why":[]},"skipped_targets":7,"failed":0}\n' "2.5" "$2" "$3" "$4" >"$1/validate-summary.json"
@@ -394,7 +394,7 @@ PYTEST
 for spec in macos:7 windows:5; do
 	id="${spec%:*}"; total="${spec#*:}"
 	mkdir -p "$TMP/$id-jobs"
-	python3 -I -B "$ROOT/experiments/render-stream/scripts/lib/remote-matrix.py" --runs "[\"$id\"]" >"$TMP/$id-jobs/remote.json"
+	python3 -I -B "$ROOT/render-stream/scripts/lib/remote-matrix.py" --runs "[\"$id\"]" >"$TMP/$id-jobs/remote.json"
 	jobs=()
 	for ((n=1; n<=total; n++)); do
 		job="$TMP/$id-jobs/job-$n"
@@ -530,12 +530,12 @@ assert "bench_instr" not in {x["id"]: x for x in rows}["bench-instr"]
 PY
 
 # ---- pure shards: the split ---------------------------------------------------------------------------------------------------------
-PURE="$ROOT/experiments/render-stream/scripts/test/run-pure-self-tests.sh"
+PURE="$ROOT/render-stream/scripts/test/run-pure-self-tests.sh"
 bash "$PURE" --list >"$TMP/all.txt"
 check "--list names the whole suite when RS_PURE_SHARD is unset" test "$(wc -l <"$TMP/all.txt")" -gt 20
 RS_PURE_SHARD= bash "$PURE" --list >"$TMP/empty.txt"
 check "an empty RS_PURE_SHARD is the whole suite, byte for byte" cmp -s "$TMP/all.txt" "$TMP/empty.txt"
-PARTS="$ROOT/experiments/render-stream/scripts/test/pure-shard-weights.json"
+PARTS="$ROOT/render-stream/scripts/test/pure-shard-weights.json"
 for n in 2 3 4 5 6 7; do
 	: >"$TMP/cat$n.txt"
 	for i in $(seq 1 "$n"); do RS_PURE_SHARD="$i/$n" bash "$PURE" --list >>"$TMP/cat$n.txt"; done
@@ -557,7 +557,7 @@ check "the split is deterministic" cmp -s "$TMP/s24a.txt" "$TMP/s24b.txt"
 check "a bad shard spec is refused" bash -c "! RS_PURE_SHARD=5/4 bash '$PURE' --list >/dev/null 2>&1"
 check "6 shards balance: the heaviest is within one unit of the mean" python3 -I - "$ROOT" <<'PY'
 import importlib.util, json, subprocess, sys
-d = sys.argv[1] + "/experiments/render-stream/scripts/test/"
+d = sys.argv[1] + "/render-stream/scripts/test/"
 spec = importlib.util.spec_from_file_location("ps", d + "pure-shard.py")
 ps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ps)
@@ -601,7 +601,7 @@ assert '24.04' in install['run'] and '_LIBCPP_VERSION' in install['run']
 assert 'libcxx-provenance.json' in install['run']
 trim = next(s for s in steps if s.get('name') == 'Trim artifact')['run']
 assert 'run/libcxx-control.json' in trim and 'cp ' in trim
-spec = importlib.util.spec_from_file_location('matrix', root / 'experiments/render-stream/scripts/lib/remote-matrix.py')
+spec = importlib.util.spec_from_file_location('matrix', root / 'render-stream/scripts/lib/remote-matrix.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 jobs = m.expand(['libcxx-control'])['include']
 assert len(jobs) == 1 and jobs[0]['id'] == 'libcxx-control' and jobs[0]['watchdog'] == '60', jobs
@@ -668,7 +668,7 @@ steps = j["steps"]
 assert not any("rs-setup" in s.get("uses", "") or "setup-python" in s.get("uses", "") or "cmake" in s.get("run", "") for s in steps)
 checkout = steps[0]["with"]
 assert checkout["persist-credentials"] is False and checkout["sparse-checkout-cone-mode"] is False
-assert checkout["sparse-checkout"].splitlines() == ["experiments/render-stream/scripts/lib/w-run.py", "experiments/render-stream/scripts/w-imports.py"]
+assert checkout["sparse-checkout"].splitlines() == ["render-stream/scripts/lib/w-run.py", "render-stream/scripts/w-imports.py"]
 run = next(s for s in steps if s.get("name") == "Windows tests")
 assert run["shell"] == "pwsh" and "python -I" in run["run"] and "--imports-tool" in run["run"]
 assert "windows" in w["jobs"]["merge"]["needs"]

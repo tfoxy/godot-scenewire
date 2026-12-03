@@ -4,7 +4,7 @@ import {
   DirectPeerError,
   type DirectPeerOptions,
   openDirectPeer,
-} from "@godot-scene-web/direct-peer";
+} from "@scenewire/direct-peer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const offer = {
