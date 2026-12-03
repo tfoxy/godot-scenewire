@@ -1,8 +1,7 @@
 # Commits and releases
 
-How a change gets from a working tree into a release people can read. One convention across the
-three published repos — `godot-scene-web`, `spirectl` and `sts2-couch-coop` share this document and
-the same hook; only the changelog voice differs.
+Scenewire uses Conventional Commits and records changes that affect stream hosts, receivers and
+integrators in [CHANGELOG.md](../CHANGELOG.md).
 
 ## The short version
 
@@ -35,38 +34,28 @@ Nine, closed. If none fits, the commit is probably two commits.
 | `ci`       | workflows and the release pipeline                                                     | —        |
 | `chore`    | everything else                                                                        | —        |
 
-Earlier history used a wider, drifting set. Those fold in: `cleanup` → `refactor`, `bench` →
-`test` (or `perf` when a number moved), and `html` / `particles` / `analyze` become **scopes**, e.g.
-`fix(html): …`. Package names make good scopes: `layout`, `tscn-parser`, `canvas`, `hb-gpu`, `vue`.
-
-`!` before the colon marks a breaking change, with a `BREAKING CHANGE:` footer saying what breaks.
-Every package under `packages/` is published to npm on tag, so a break is somebody's build.
+Use a scope that identifies the affected area, such as `capture`, `rs-core`, `input` or
+`render-stream-client`. Mark breaking changes with `!` before the colon and a `BREAKING CHANGE:`
+footer explaining the impact on consumers.
 
 ## The `Changelog:` trailer
 
-Release notes are not assembled from subjects. A release spans hundreds of commits whose subjects
-are correct and unreadable, so the note is written _once, at commit time_, by whoever still has the
-context:
+Write the release note when you make the commit.
 
 ```
-fix(layout): clamp offsets on stretched anchors
+fix(client): restore playback after reconnect
 
-Compute stretch offsets the way Godot does, so a Control driven by anchors_preset
-lands on the same rectangle in the browser as in the editor.
+Resume the presentation loop after the receiver adopts the new session.
 
-Changelog: Stretched Controls using anchors_preset now match Godot geometry.
+Changelog: The browser receiver resumes playback after reconnecting to its host.
 ```
 
-Rules that keep it cheap:
-
-- Only `feat`, `fix` and `perf` need one. The other six types — where most agent commits land —
-  need nothing at all.
-- `Changelog: none` is a complete answer, and the hook accepts it. Writing the word is the point:
-  it makes "is this visible to a consumer?" a decision rather than an omission.
-- Write it for someone rendering a scene with this, not for the reviewer of the diff: what changes
-  in their output, their call site, their build. Name the package, the export, the property.
-- `Refs: sts2-couch-coop@<sha>` is an optional second trailer for work that spans the repos — worth
-  using, since couch aliases this repo's **source** and pins it by commit for releases.
+- Only `feat`, `fix` and `perf` require a trailer. Use `Changelog: none` when the change has no
+  effect on consumers.
+- Describe what a host, receiver or downstream application sees. Name the affected package,
+  export or protocol feature when it helps the integrator.
+- For changes that span repositories, an optional `Refs: sts2-couch-coop@<sha>` trailer can point
+  to the corresponding consumer change.
 
 ## Branches and merging
 
@@ -86,8 +75,8 @@ changes, and `git blame` should land on a commit whose body explains the whole c
 
 This repository is public, and `scripts/check-public-tree.py` keeps internal material out of it.
 It runs in `pnpm check` (alone: `pnpm check-public-tree`), in the `pre-push` hook that
-`scripts/install-agent-config.sh` wires up, in `scripts/remote-validate.sh` before its snapshot
-push, and in the publish workflow before anything is built. It refuses:
+`scripts/install-agent-config.sh` wires up, and in `scripts/remote-validate.sh` before its snapshot
+push. It refuses:
 
 - a tracked `*.md` / `*.mdx` file that is not on the allowlist in `scripts/public-tree.conf`;
 - a path on that file's denylist (research results, handoffs, design notes, ledgers, `private/`),
@@ -101,45 +90,18 @@ belongs in the private companion checked out at `private/`, which is gitignored;
 links each worktree's `private` to the main checkout's. Run `bash scripts/test-check-public-tree.sh`
 after changing the check itself.
 
-## Cutting a release
+## Release notes and tags
 
-1. Draft the notes from the trailers:
+1. Run `scripts/collect-changelog.sh` to draft release notes from the trailers since the last tag.
+   Review any `feat`, `fix` or `perf` commits the script lists as missing a trailer.
+2. Edit the draft into a `## [x.y.z] - YYYY-MM-DD` section in `CHANGELOG.md`.
+   Run `scripts/changelog-section.sh x.y.z` to check that the section can be extracted.
+3. Commit the changelog and any release metadata. Maintainers create and push annotated tags.
 
-   ```bash
-   scripts/collect-changelog.sh            # since the last tag
-   ```
+Scenewire consumers build from source. Tags mark source releases.
 
-   It prints the trailers grouped under Keep a Changelog headings, then lists every `feat`/`fix`/
-   `perf` commit with **no** trailer. Decide about each of those before moving on.
-
-2. Rewrite the draft under a new `## [x.y.z] - YYYY-MM-DD` heading in `CHANGELOG.md`, in words an
-   integrator would read.
-
-3. Bump **every** publishable package in `packages/` to the same version — `pnpm release:check-tag`
-   refuses a tag unless they all agree — and commit that with the changelog:
-
-   ```bash
-   pnpm release:check-tag v0.2.0
-   scripts/changelog-section.sh 0.2.0      # the same gate the workflow runs
-   git commit -m 'chore(release): v0.2.0'
-   ```
-
-4. Tag and push the tag. Tags are annotated and signed (`tag.gpgsign`, set by the installer when a
-   signing key exists) because `publish.yml` triggers on them:
-
-   ```bash
-   git tag v0.2.0 -m 'godot-scene-web v0.2.0'
-   git push origin main
-   git push origin v0.2.0
-   ```
-
-`publish.yml` typechecks, tests, builds, re-checks the tag against every package version, checks
-that `CHANGELOG.md` has a section for it, and publishes the packages to npm with provenance. It
-creates no GitHub Release, so `CHANGELOG.md` in the repo _is_ the published record.
-
-Branch and tag pushes require an explicit request, except for temporary validation refs and
-workflow staging required by the documented remote-validation workflow. Those pushes are
-authorized as part of validation; main, release branches and tags are outside that exception.
+Branch and tag pushes require an explicit request. The documented remote-validation workflow
+may push its temporary validation refs and stage its workflow as part of validation.
 
 ## Reading the history
 

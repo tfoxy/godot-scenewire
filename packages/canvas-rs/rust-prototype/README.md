@@ -292,14 +292,14 @@ the default output's bytes.
 takes `PDL1` dumps and texture uploads, and returns shots and stats. Never
 enable it in a shipping module, because a dependency's wasm-bindgen exports
 land in the final module. `scripts/build-canvas-items-test.sh` builds that
-module into ignored `artifacts/canvas-items-pixel/wasm/`. The pixel suite
-`GSW_CANVAS_ITEMS_PIXEL=1 mise exec -- pnpm vitest run
-packages/test-harness/test/canvasItemsRustPixel.test.ts` (run with `DISPLAY`
-and `WAYLAND_DISPLAY` unset) builds that module, then draws every case of
-`packages/test-harness/src/canvas-pixel/canvas-items-cases.ts` through both
-executors in headless Chromium on the real GPU. It requires byte-identical
-shots and canvases, and checks that each sabotage fails exactly its predicted
-cases.
+module into ignored `artifacts/canvas-items-pixel/wasm/`. Run
+`mise exec -- pnpm test:canvas-items-parity` from the root of
+[godot-scene-web](https://github.com/tfoxy/godot-scene-web). The parity script
+uses Scenewire's `build-canvas-items-test.sh` in the sibling checkout. Set
+`SCENE_WEB_SCENEWIRE_ROOT` to the absolute path of Scenewire if it is checked
+out elsewhere. The suite compares both executors in headless Chromium on the
+real GPU. It requires byte-identical shots and canvases, and checks that each
+sabotage fails exactly its predicted cases.
 
 ## Browser build
 
@@ -318,22 +318,34 @@ generated Wasm, and writes its PNG witnesses under ignored
 `.sts2/rust-webgl-proof/`. Run it on both backends (`GSW_RUST_BACKEND=gl`).
 It requires Playwright Chromium.
 
-For the source integration gate, run
-`mise exec -- node packages/canvas/test/rust-integration/test-integration-browser.mjs`
-after the WebAssembly build. It bundles the current canvas TypeScript source,
-drives Rust and retained WebGL in Chromium, and writes 9 screenshots plus
-an artifact hash and pixel receipt under ignored `.sts2/rust-webgl-integration/`.
+After the WebAssembly build in Scenewire, run the source integration gate
+from the `packages/canvas` directory in godot-scene-web. Pass the absolute
+Scenewire output directory in `GSW_RUST_PROTOTYPE_OUT`.
 
-To check GPU validation rollback with the optional test feature, use a separate
-ignored artifact directory:
+```bash
+GSW_RUST_PROTOTYPE_OUT=/absolute/path/to/godot-scenewire/.sts2/rust-prototype-web \
+  mise exec -- node test/rust-integration/test-integration-browser.mjs
+```
+
+It bundles the current canvas TypeScript source, drives Rust and retained
+WebGL in Chromium, and writes 9 screenshots plus an artifact hash and pixel
+receipt under ignored `.sts2/rust-webgl-integration/`.
+
+To check GPU validation rollback, build the optional test feature from
+the Scenewire root in a separate ignored artifact directory.
 
 ```bash
 GSW_RUST_PROTOTYPE_FEATURES=webgl,gl-backend,fault-injection \
   GSW_RUST_PROTOTYPE_OUT="$PWD/.sts2/rust-prototype-web-fault" \
   packages/canvas-rs/rust-prototype/scripts/build-web.sh
-GSW_RUST_PROTOTYPE_OUT="$PWD/.sts2/rust-prototype-web-fault" \
+```
+
+Run the fault-injection driver from `packages/canvas` in godot-scene-web.
+
+```bash
+GSW_RUST_PROTOTYPE_OUT=/absolute/path/to/godot-scenewire/.sts2/rust-prototype-web-fault \
   GSW_RUST_FAULT_INJECTION=1 \
-  mise exec -- node packages/canvas/test/rust-integration/test-integration-browser.mjs
+  mise exec -- node test/rust-integration/test-integration-browser.mjs
 ```
 
 This writes a separate `.sts2/rust-webgl-fault/receipt.json` and PNG set. The

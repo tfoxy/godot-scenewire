@@ -37,10 +37,9 @@ if { has 'xvfb-run' || has 'run-gpu\.sh'; } \
    && has '(test:(webgpu-composite|webgl-composite|canvas-pixel)|bench:canvas-upload)'; then
   deny "test:webgpu-composite, test:webgl-composite, test:canvas-pixel and bench:canvas-upload ALREADY run under \`xvfb-run -a\`. Wrapping another xvfb around one deadlocks.
 
-Run the script bare:
-  mise exec -- pnpm test:webgpu-composite
+These scripts live in the godot-scene-web workspace. Run the script bare from that workspace.
 Or, if you need a different display setup, put the wrapper around the INNER vitest:
-  xvfb-run -a npx vitest run packages/test-harness/test/webgpuCompositeXvfb.test.ts"
+  xvfb-run -a pnpm exec vitest run <test-file>"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -107,7 +106,7 @@ fi
 #    test a STALE BUILD instead of your edit. Every package.json script passes --conditions=development.
 # ---------------------------------------------------------------------------------------------
 if has '(^|[[:space:];&|])(npx[[:space:]]+)?tsx[[:space:]]' && ! has '\-\-conditions=development'; then
-  warn "This \`tsx\` call has no --conditions=development, so @godot-scene-web/* imports resolve to dist/ — you would be running the last BUILT bundle, not your edit. The package.json scripts (perf, parity:fixture, text:*) all pass it. Add --conditions=development, or invoke via \`mise exec -- pnpm <script>\`."
+  warn "This \`tsx\` call has no --conditions=development, so @scenewire/* imports can resolve to dist/ and run the last built bundle. Add --conditions=development, or invoke via \`mise exec -- pnpm <script>\`."
 fi
 
 # ---------------------------------------------------------------------------------------------

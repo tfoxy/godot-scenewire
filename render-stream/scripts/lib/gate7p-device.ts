@@ -169,7 +169,9 @@ export async function legFacts(legDir: string): Promise<LegFacts> {
   };
 }
 
-/** perf-report/1's `env.device` block (docs/perf-report-contract.md) from a leg's facts. */
+/** Assemble a leg's facts into perf-report/1's `env.device` block.
+ * https://github.com/tfoxy/godot-scene-web/blob/main/docs/perf-report-contract.md
+ */
 export function envDeviceBlock(
   f: LegFacts,
   rows: readonly DeviceRowRepeat[],

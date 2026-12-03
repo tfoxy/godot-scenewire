@@ -7,11 +7,11 @@
   "description": "gsw-input/1: Godot-vocabulary keyboard, gamepad and pointer input records, codec and captures.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tfoxy/godot-scene-web.git"
+    "url": "https://github.com/tfoxy/godot-scenewire"
   },
-  "homepage": "https://github.com/tfoxy/godot-scene-web#readme",
+  "homepage": "https://github.com/tfoxy/godot-scenewire#readme",
   "bugs": {
-    "url": "https://github.com/tfoxy/godot-scene-web/issues"
+    "url": "https://github.com/tfoxy/godot-scenewire/issues"
   },
   "sideEffects": false,
   "exports": {

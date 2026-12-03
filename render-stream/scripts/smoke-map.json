@@ -417,32 +417,6 @@
       "exclusive": true
     },
     {
-      "why": "Scene-web packages and the Rust-versus-TypeScript canvas parity runner: workspace tests cover these; they do not reach the Scenewire program pixel suite",
-      "paths": [
-        "packages/tscn-parser/**",
-        "packages/scene-graph/**",
-        "packages/core/**",
-        "packages/layout/**",
-        "packages/html/**",
-        "packages/vue/**",
-        "packages/canvas/src/**",
-        "packages/canvas/test/**",
-        "packages/canvas/msdf-generator/**",
-        "packages/canvas/package.json",
-        "packages/canvas/tsconfig.json",
-        "packages/canvas/tsdown.config.ts",
-        "packages/canvas-effects/**",
-        "packages/hb-gpu/**",
-        "packages/effects/**",
-        "packages/project/**",
-        "packages/perf-harness/**",
-        "packages/test-harness/**",
-        "scripts/test-canvas-items-parity.sh"
-      ],
-      "reach": ["pnpm-test"],
-      "exclusive": true
-    },
-    {
       "why": "repo worktree tooling: no leg runs it",
       "paths": ["scripts/create-worktree.sh"],
       "reach": ["none"],
@@ -917,7 +891,7 @@
       "reach": ["native:gate8@*", "cargo:render-stream/web/gsw-rs"]
     },
     {
-      "why": "packages: the toolkit's own suite too",
+      "why": "packages: Scenewire's package test suite",
       "paths": ["packages/**"],
       "reach": ["pnpm-test"]
     },
@@ -1503,14 +1477,13 @@
       "exclusive": true
     },
     {
-      "why": "repo metadata, playground and maintenance tooling: no gate leg or package test runs them (agent config, hooks, changelog, public-tree and worktree tools have separate scripts/test-* self-tests); .gitignore changes tracking, not execution",
+      "why": "repo metadata and maintenance tooling: no gate leg or package test runs them (agent config, hooks, changelog, public-tree and worktree tools have separate scripts/test-* self-tests); .gitignore changes tracking, not execution",
       "paths": [
         ".gitignore",
         ".gitmessage",
         ".prettierignore",
         "LICENSE",
         "biome.json",
-        "apps/playground/**",
         "scripts/agent_config.py",
         "scripts/changelog-section.sh",
         "scripts/check-public-tree.py",
@@ -1539,12 +1512,9 @@
       "exclusive": true
     },
     {
-      "why": "by-hand diagnostics, fixture generators and reference refreshers: no gate leg or package test executes these entry points; package.json's test:default-font-parity, godot:outline-ref and test:input-godot are separate commands; compose-g7p.sh and live-log-schema.py only read kept runs",
+      "why": "Manual diagnostics, reference refreshers and the separate input addon test",
       "paths": [
-        "scripts/default-font-parity.ts",
-        "scripts/generate-fixture-textures.ts",
-        "scripts/godot-outline-ref.ts",
-        "scripts/inline-default-font.mjs",
+        "scripts/profile-canvas-rust.mjs",
         "scripts/test-godot.sh",
         "scripts/test_update_wgpu_reference.py",
         "scripts/update-wgpu-reference.sh",
@@ -1575,19 +1545,8 @@
       "exclusive": true
     },
     {
-      "why": "toolkit fixtures and test helpers: html/test/fixtures.test.ts and layout/test/membership.test.ts walk fixtures; perf-harness/test/text-shaper-agreement.test.ts and latin-fixture.test.ts load the font helpers; core/test/release-tag.test.ts, html/canvas/input/render-stream-client export-surface tests, project/test/package-resolution.test.ts, tscn-parser/test/package-smoke.test.ts and perf-harness/test/{text-fidelity,rust-mark-health}.test.ts import the remaining helpers",
-      "paths": [
-        "fixtures/**",
-        "scripts/ensure-cjk-font.ts",
-        "scripts/ensure-latin-font.ts",
-        "scripts/ensure-roboto-fonts.ts",
-        "scripts/parse-barrel-exports.ts",
-        "scripts/profile-canvas-rust.mjs",
-        "scripts/test-build-lock.ts",
-        "scripts/test-support/text-image-metrics.ts",
-        "scripts/validate-release-tag.ts",
-        "vitest.config.ts"
-      ],
+      "why": "Shared export-surface test helper and workspace test configuration",
+      "paths": ["scripts/parse-barrel-exports.ts", "vitest.config.ts"],
       "reach": ["pnpm-test"]
     },
     {
@@ -1600,9 +1559,8 @@
       "reach": ["*"]
     },
     {
-      "why": "Godot reference project and calibration generator: test-harness/src/parity.ts runs godot/project's inspect_scene.gd, perf-harness/src/godot-text-bench.ts runs bench_text.gd, and calibrate.sh (with fetch-windows-template.sh and fetch-macos-template.sh for stock templates) writes the calibration records consumed by validate-increment.sh and native runners; a narrower native/live reach is not established, so keep '*'",
+      "why": "Calibration and stock template scripts supply records to the planner and native runners",
       "paths": [
-        "godot/project/**",
         "render-stream/scripts/calibrate.sh",
         "render-stream/scripts/fetch-windows-template.sh",
         "render-stream/scripts/fetch-macos-template.sh"

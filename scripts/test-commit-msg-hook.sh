@@ -52,7 +52,7 @@ rejects() { # rejects <desc> <message> [expected substring in stderr]
 echo "== must accept =="
 accepts "a bare one-liner"            'chore(scripts): drop the stale resource cache path'
 accepts "no scope"                    'refactor: retire the legacy offset compatibility path'
-accepts "deep scope"                  'test(packages/layout): cover the stretched-anchor routes'
+accepts "deep scope"                  'test(packages/input): cover the keyboard routes'
 accepts "subject of exactly 72" "$(printf 'feat: %066d\n\nbody\n\nChangelog: yes' 1)"
 accepts "feat with a changelog line" 'feat(layout): support anchors_preset on stretched Controls
 
@@ -82,7 +82,7 @@ https://github.com/actions/checkout/commit/fbc6f3992d24b796d5a048ff273f7fcc4a7b6
 accepts "a fenced block"             'docs(qa): record the test command
 
 ```
-pnpm vitest run packages/layout/test/anchors.test.ts -t "a very long test name that runs well past one hundred columns"
+pnpm vitest run packages/input/test/keyboard.test.ts -t "a very long test name that runs well past one hundred columns"
 ```'
 
 echo "== must accept: a raw message file as git hands it over =="

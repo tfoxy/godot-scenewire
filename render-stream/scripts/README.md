@@ -186,8 +186,8 @@ bash render-stream/scripts/validate-increment.sh [--base main] [--out DIR] \
   `render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with
   `GSW_CANVAS_ITEMS_PIXEL=1`. Both tiers run every case; any failure fails the run. The run
   holds the shared quiet lock. The Rust executor, client shader helper and program fixtures
-  reach this run. The Rust-versus-TypeScript executor parity suite stays in `test-harness`
-  and runs separately with `mise exec -- pnpm test:canvas-items-parity`.
+  reach this run. The Rust-versus-TypeScript executor parity suite lives in the sibling
+  [godot-scene-web repo](https://github.com/tfoxy/godot-scene-web) and uses this repo's test wasm build.
   It is refused remotely: the program suite rejects llvmpipe and SwiftShader, including the hosted
   lavapipe renderer, and does not implement the gate 7 CI renderer allowance. The remote plan lists
   the reason; `scripts/remote-validate.sh --and-local` includes it locally.

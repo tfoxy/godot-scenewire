@@ -15,12 +15,9 @@ playwright-report/
 .playwright-cli/
 test-results/
 artifacts/
-artifacts/perf/
 *.tsbuildinfo
 *.import
 *.uid
-
-fixtures/assets/fonts/roboto/
 
 # Wire specifications keep deliberate manual wrapping.
 render-stream/protocol/

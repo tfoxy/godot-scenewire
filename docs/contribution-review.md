@@ -22,7 +22,7 @@ For every repository, require workflow approval for **all external contributors*
 
 Pin actions to full commit SHAs when editing workflows. Enable repository SHA enforcement only after every published workflow satisfies it; otherwise existing releases fail. Approval is not a security sandbox. Do not add privileged automation that checks out or executes PR code, including `pull_request_target` and privileged `workflow_run` consumers. Do not use personal/self-hosted runners for untrusted PRs.
 
-Write access, merges, release tags, and publishing remain with maintainers. A public PR does not authorize a release. Retain existing manual tag control. See [GitHub's settings guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository).
+Maintainers control write access, merges and release tags. Keep tag creation manual. See [GitHub's settings guidance](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository).
 
 ## Reviewing GitHub Actions updates
 

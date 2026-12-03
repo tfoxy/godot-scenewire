@@ -94,7 +94,7 @@ runs:
         if grep -qE '=$' "$GITHUB_OUTPUT"; then echo "::error::a sha pin was not found"; exit 1; fi
 
     # The repo only allows actions owned by GitHub, the owner, or pnpm/action-setup, so node and pnpm
-    # come the way publish.yml gets them (versions equal mise.toml's), not through jdx/mise-action.
+    # use the pins in mise.toml.
     # No `cache: pnpm` here: setup-node saves in its post step, and a branch-saved cache is useless.
     - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
       with:

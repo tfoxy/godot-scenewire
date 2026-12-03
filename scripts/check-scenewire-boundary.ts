@@ -1,32 +1,34 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+} from "node:fs";
 import { dirname, extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const scenewire = [
-  "render-stream",
-  "packages/render-stream-client",
-  "packages/input",
-  "packages/direct-peer",
-  "packages/browser-harness",
-  "packages/canvas-rs/rust-draw-list",
-  "packages/canvas-rs/rust-prototype",
+const deletedDirectories = [
+  "apps/playground",
+  "fixtures",
+  "godot/project",
+  ...[
+    "tscn-parser",
+    "scene-graph",
+    "core",
+    "layout",
+    "html",
+    "vue",
+    "canvas",
+    "canvas-effects",
+    "hb-gpu",
+    "effects",
+    "project",
+    "perf-harness",
+    "test-harness",
+  ].map((pkg) => `packages/${pkg}`),
 ];
-const scenePackages = new Set([
-  "tscn-parser",
-  "scene-graph",
-  "core",
-  "layout",
-  "html",
-  "vue",
-  "canvas",
-  "canvas-effects",
-  "hb-gpu",
-  "effects",
-  "project",
-  "perf-harness",
-  "test-harness",
-]);
 const sourceExtensions = new Set([
   ".ts",
   ".tsx",
@@ -70,15 +72,8 @@ function within(path: string, directory: string): boolean {
   return path === directory || path.startsWith(`${directory}/`);
 }
 
-function sceneWeb(path: string): boolean {
-  if (
-    ["apps/playground", "fixtures", "godot/project"].some((p) =>
-      within(path, p),
-    )
-  )
-    return true;
-  const [, pkg] = /^packages\/([^/]+)/.exec(path) ?? [];
-  return scenePackages.has(pkg);
+function deletedPath(path: string): boolean {
+  return deletedDirectories.some((directory) => within(path, directory));
 }
 
 // Resolve existing ancestors too: a symlink must not hide a dependency, even if its
@@ -105,39 +100,16 @@ function crateRoot(path: string, root: string): string {
   return dirname(path);
 }
 
-// Relative or variable-rooted path words inside a longer string (a shell command line,
-// a template). Bare repository paths there are prose ("see packages/html/...").
+// Shell commands in configuration files also use bare repository paths.
 const innerPaths =
   /(?:\$\{[\w.]+\}\/|\$\w+\/|(?:\.\.?\/)+)[^\s"'\x60<>;|(){}[\],]+/g;
+const commandPaths =
+  /(?<![\w./-])(?:@godot-scene-web\/|(?:packages|apps|godot|fixtures)\/)[^\s"'\x60<>;|(){}[\],]+/g;
 
 export interface Violation {
   file: string;
   line: number;
   reference: string;
-}
-
-// These literals describe changed paths or expected command arguments; none loads
-// the referenced code. Keep dependency imports checked even in these tooling files.
-function metadata(file: string, reference: string): boolean {
-  if (reference.startsWith(".") || reference.startsWith("@")) return false;
-  return (
-    file === "render-stream/scripts/smoke-map.json" ||
-    (file === "render-stream/scripts/lib/smoke-plan.py" &&
-      new Set([
-        "packages/html/src/index.ts",
-        "packages/canvas/src/executor-webgl.ts",
-        "packages/canvas/msdf-generator/src/index.ts",
-        "packages/test-harness/src/canvas-pixel/canvas-items-entry.ts",
-        "packages/test-harness/src/image-diff.ts",
-        "packages/test-harness/src/image-diff-types.ts",
-        "packages/test-harness/package.json",
-        "packages/test-harness/test/canvasItemsRustPixel.test.ts",
-        "packages/effects/src/index.ts",
-        "packages/hb-gpu/src/index.ts",
-      ]).has(reference)) ||
-    (file === "render-stream/scripts/test/self-test-validate-tier.sh" &&
-      reference === "packages/test-harness/test/canvasItemsRustPixel.test.ts")
-  );
 }
 
 export function checkReferences(
@@ -162,13 +134,17 @@ export function checkReferences(
         return;
       }
     }
-    if (/^\/(?:packages|apps|godot|fixtures)\//.test(spec))
-      spec = spec.slice(1);
-    if (metadata(file, spec)) return;
-    const scoped = /^@godot-scene-web\/([^/]+)/.exec(spec);
-    let forbidden = scoped !== null && scenePackages.has(scoped[1]);
-    if (!scoped) {
-      const fromRoot = rooted || /^(?:packages|apps|godot)\//.test(spec);
+    const explicitRoot = /^\/(?:packages|apps|godot|fixtures)(?:\/|$)/.test(
+      spec,
+    );
+    // A slash-delimited fixture component is also used to classify arbitrary paths.
+    if (spec === "/fixtures/") return;
+    if (explicitRoot) spec = spec.slice(1);
+    let forbidden = spec.startsWith("@godot-scene-web/");
+    if (!forbidden) {
+      const fixtureKey = /^fixtures(?:\/|$)/.test(spec);
+      const fromRoot =
+        rooted || explicitRoot || /^(?:packages|apps|godot)\//.test(spec);
       const fromFile = dirname(resolve(root, file));
       let base = fromRoot ? root : fromFile;
       const name = rooted ? (variable[1] ?? variable[2]) : "";
@@ -182,23 +158,18 @@ export function checkReferences(
         base = crateRoot(resolve(root, file), root);
       if (!rooted && file.endsWith(".rs") && spec.startsWith("/.."))
         spec = spec.slice(1);
-      // Bare fixture keys are relative to the experiment (or the Rust module),
-      // whereas repository fixtures resolve from a literal repository root.
-      if (
-        !rooted &&
-        spec.startsWith("fixtures/") &&
-        !existsSync(resolve(fromFile, spec))
-      )
-        base =
-          spec !== "fixtures/" && existsSync(resolve(root, spec))
-            ? root
-            : resolve(root, "render-stream");
+      // Bare render-stream fixture keys are relative to that subtree.
+      if (!fromRoot && fixtureKey)
+        base = within(file, "render-stream")
+          ? resolve(root, "render-stream")
+          : existsSync(resolve(fromFile, "fixtures"))
+            ? fromFile
+            : root;
       if (
         !fromRoot &&
-        !(rooted && scriptDirVariable.test(name)) &&
+        !fixtureKey &&
         !spec.startsWith(".") &&
-        !spec.startsWith("/") &&
-        !spec.startsWith("fixtures/")
+        !spec.startsWith("/")
       )
         return;
       let target = resolve(base, spec);
@@ -209,8 +180,8 @@ export function checkReferences(
         if (module) target = module;
       }
       forbidden =
-        sceneWeb(relative(root, target).replaceAll("\\", "/")) ||
-        sceneWeb(
+        deletedPath(relative(root, target).replaceAll("\\", "/")) ||
+        deletedPath(
           relative(canonical(root), canonical(target)).replaceAll("\\", "/"),
         );
     }
@@ -224,12 +195,13 @@ export function checkReferences(
   // Tokenize strings before comments so URLs and comment markers inside paths
   // survive. Scan unquoted shell paths too. Prose, licenses and Markdown are not
   // dependency inputs. This is a static check, not an evaluator of computed code.
-  const hashComments = /\.(?:sh|py|toml|gd|godot|yml|yaml)$/.test(file);
+  const hashComments =
+    file.endsWith("ignore") || /\.(?:sh|py|toml|gd|godot|yml|yaml)$/.test(file);
   const tokens = new RegExp(
     String.raw`"(?:\\[\s\S]|[^"\\])*"|'(?:\\.|[^'\\\n])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|<!--[^]*?-->|/\*[^]*?\*/|//[^\n]*` +
       (hashComments ? String.raw`|\#[^\n]*` : "") +
       (file.endsWith(".godot") ? String.raw`|;[^\n]*` : "") +
-      String.raw`|(?:\$\{[\w.]+\}/|\$\w+/|(?:\.\.?/)+|@godot-scene-web/|(?:packages|apps|godot|fixtures)/)[^\s"'\x60<>;|(){}\[\],]+`,
+      String.raw`|(?<![\w./-])(?:\$\{[\w.]+\}/|\$\w+/|(?:\.\.?/)+|@godot-scene-web/|(?:packages|apps|godot|fixtures)/)[^\s"'\x60<>;|(){}\[\],]+`,
     "g",
   );
   for (const token of source.matchAll(tokens)) {
@@ -248,23 +220,20 @@ export function checkReferences(
       check(reference, token.index);
       continue;
     }
-    // A longer string can still load code: a shell command line in a JS string or a
-    // template. Check its relative path words; prose rarely holds those.
     for (const inner of reference.matchAll(innerPaths))
       check(inner[0], token.index + 1 + (inner.index ?? 0));
+    if (/\.(?:json|sh|yml|yaml)$/.test(file)) {
+      for (const inner of reference.matchAll(commandPaths))
+        check(inner[0], token.index + 1 + (inner.index ?? 0));
+    }
   }
   // Segment-wise joins: join(root, "packages", "html", ...).
   for (const joined of source.matchAll(
-    /["'\x60]packages["'\x60]\s*,\s*["'\x60]([\w-]+)["'\x60](?:\s*,\s*["'\x60]([\w-]+)["'\x60])?/g,
+    /["'\x60](packages|apps|godot)["'\x60]\s*,\s*["'\x60]([\w-]+)["'\x60]/g,
   )) {
-    if (!scenePackages.has(joined[1])) continue;
-    if (
-      joined[1] === "canvas" &&
-      /^rust-(?:draw-list|prototype)$/.test(joined[2] ?? "")
-    )
-      continue;
+    const reference = `${joined[1]}/${joined[2]}`;
+    if (!deletedPath(reference)) continue;
     const line = source.slice(0, joined.index).split("\n").length;
-    const reference = `packages/${joined[1]}`;
     const key = `${line}:${reference}`;
     if (!seen.has(key)) violations.push({ file, line, reference });
     seen.add(key);
@@ -286,27 +255,49 @@ export function checkBoundary(root: string): {
       "--cached",
       "--others",
       "--exclude-standard",
-      "--",
-      ...scenewire,
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   ).split("\0");
   const violations: Violation[] = [];
+  const rootPath = canonical(root);
   let files = 0;
   for (const file of new Set(paths)) {
+    if (!file) continue;
+    const path = resolve(root, file);
+    let isLink: boolean;
+    try {
+      isLink = lstatSync(path).isSymbolicLink();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") continue;
+      throw error;
+    }
+    const linkTarget = isLink
+      ? resolve(canonical(dirname(path)), readlinkSync(path))
+      : resolve(rootPath, file);
+    const reference = [
+      file,
+      relative(rootPath, linkTarget).replaceAll("\\", "/"),
+      relative(rootPath, canonical(linkTarget)).replaceAll("\\", "/"),
+    ].find(deletedPath);
+    if (reference) {
+      violations.push({ file, line: 1, reference });
+      continue;
+    }
+    if (isLink && !existsSync(path)) continue;
     if (
-      !file ||
-      (!sourceExtensions.has(extname(file)) && !file.endsWith("CMakeLists.txt"))
+      file === "scripts/check-scenewire-boundary.ts" ||
+      file === "scripts/check-scenewire-boundary.test.ts"
     )
       continue;
-    const path = resolve(root, file);
-    if (!existsSync(path)) continue; // staged deletions
+    if (
+      !sourceExtensions.has(extname(file)) &&
+      !file.endsWith("CMakeLists.txt") &&
+      !file.endsWith("Dockerfile") &&
+      file !== ".prettierignore"
+    )
+      continue;
     files++;
-    const target = relative(canonical(root), canonical(path)).replaceAll(
-      "\\",
-      "/",
-    );
-    if (sceneWeb(target)) violations.push({ file, line: 1, reference: target });
     violations.push(...checkReferences(file, readFileSync(path, "utf8"), root));
   }
   return { files, violations };

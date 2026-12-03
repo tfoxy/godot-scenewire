@@ -24,7 +24,7 @@ import {
 } from "./device-sampler";
 
 export const TRACE_NAMES_COMMAND = (serial: string) =>
-  `mise exec -- pnpm perf -- --env device --device-serial ${serial} --dump-trace-names`;
+  `mise exec -- pnpm --dir ../godot-scene-web perf -- --env device --device-serial ${serial} --dump-trace-names`;
 
 export interface DisplayModes {
   modes: { id: number; width: number; height: number; fps: number }[];

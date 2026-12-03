@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -136,6 +137,7 @@ import "@godot-scene-web/core";`),
       check('cp "$HERE/../../../packages/html/vendor/x.woff2" .', script),
     ).toHaveLength(1);
     expect(
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: input for the static scanner
       check('cp "${SCRIPT_DIR}/../../../godot/project/scripts/a.gd" .', script),
     ).toHaveLength(1);
     expect(check('cp "$HERE/../../fixtures/gate4-text/x" .', script)).toEqual(
@@ -149,6 +151,7 @@ import "@godot-scene-web/core";`),
     ).toHaveLength(1);
     expect(
       check(
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: input for the static scanner
         "const cmd = `bash ${here}/../../test-harness/run.sh now`;",
         "packages/browser-harness/src/x.ts",
       ),
@@ -204,21 +207,7 @@ const wasm = "../../canvas-rs/rust-prototype/src/lib.rs";`),
     ).toEqual([]);
   });
 
-  it("does not exempt actual imports in changed-path metadata tooling", () => {
-    const file = "render-stream/scripts/lib/smoke-plan.py";
-    expect(check('paths = ["packages/html/src/index.ts"]', file)).toEqual([]);
-    expect(
-      check('const value = require("packages/html/src/surprise");', file),
-    ).toHaveLength(1);
-    expect(
-      check('const dependency = require("@godot-scene-web/html");', file),
-    ).toHaveLength(1);
-    expect(
-      check('import "../../../packages/html/src/index";', file),
-    ).toHaveLength(1);
-  });
-
-  it("scans untracked source but excludes ignored outputs, documentation and the opposite dependency direction", () => {
+  it("scans untracked source and rejects files in deleted directories", () => {
     const repo = join(scratch, "scan");
     mkdirSync(repo);
     execFileSync("git", ["init", "--quiet", repo]);
@@ -233,7 +222,65 @@ const wasm = "../../canvas-rs/rust-prototype/src/lib.rs";`),
     put(repo, "packages/html/src/index.ts", 'import "@scenewire/input";');
     const result = checkBoundary(repo);
     expect(result.files).toBe(1);
-    expect(result.violations).toHaveLength(1);
+    expect(result.violations.map(({ file }) => file)).toEqual([
+      "packages/html/src/index.ts",
+      clientFile,
+    ]);
+  });
+
+  it("allows ignored scene-stack leftovers but rejects a force-added leftover", () => {
+    const repo = join(scratch, "leftovers");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "--quiet", repo]);
+    copyFileSync(join(root, ".gitignore"), join(repo, ".gitignore"));
+    for (const font of [
+      "roboto/Roboto-bench.ttf",
+      "roboto/Roboto[wdth,wght].ttf",
+      "roboto/Roboto-Italic[wdth,wght].ttf",
+      "noto-sans-sc/NotoSansSC-bench.ttf",
+      "noto-sans-sc/NotoSansSC[wght].ttf",
+      "roboto-msdf/Roboto-bench-msdf.ttf",
+    ]) {
+      put(repo, `fixtures/assets/fonts/${font}`, "");
+    }
+    const link = join(repo, "apps/playground/public/recovered");
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync("../../../fixtures", link);
+    expect(checkBoundary(repo).violations).toEqual([]);
+
+    const font = "fixtures/assets/fonts/roboto/x.ttf";
+    put(repo, font, "");
+    execFileSync("git", ["-C", repo, "add", "-f", font]);
+    expect(checkBoundary(repo).violations).toEqual([
+      { file: font, line: 1, reference: font },
+    ]);
+  });
+
+  it("checks tracked root tooling for all scene-web imports and deleted paths", () => {
+    const repo = join(scratch, "tooling");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "--quiet", repo]);
+    put(repo, "tooling.json", '{"run":"pnpm vitest run packages/html/test"}');
+    put(repo, "scripts/probe.ts", 'import "@godot-scene-web/new-package";');
+    put(repo, "scripts/probe.sh", "cp fixtures/control.tscn /tmp/out");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    expect(checkBoundary(repo).violations).toEqual([
+      {
+        file: "scripts/probe.sh",
+        line: 1,
+        reference: "fixtures/control.tscn",
+      },
+      {
+        file: "scripts/probe.ts",
+        line: 1,
+        reference: "@godot-scene-web/new-package",
+      },
+      {
+        file: "tooling.json",
+        line: 1,
+        reference: "packages/html/test",
+      },
+    ]);
   });
 
   it("rejects symlinks to the scene-web side", () => {
@@ -246,7 +293,20 @@ const wasm = "../../canvas-rs/rust-prototype/src/lib.rs";`),
       "../../effects/src/index.ts",
       join(repo, "packages/render-stream-client/src/alias.ts"),
     );
-    expect(checkBoundary(repo).violations).toHaveLength(2);
+    expect(checkBoundary(repo).violations).toHaveLength(3);
+  });
+
+  it("rejects a tracked symlink to a deleted target", () => {
+    const repo = join(scratch, "dangling-symlink");
+    mkdirSync(repo);
+    execFileSync("git", ["init", "--quiet", repo]);
+    const link = "packages/input/scene-layout.ts";
+    put(repo, "packages/input/a.ts", 'import "./scene-layout";');
+    symlinkSync("../layout/src/index.ts", join(repo, link));
+    execFileSync("git", ["-C", repo, "add", "."]);
+    expect(checkBoundary(repo).violations).toEqual([
+      { file: link, line: 1, reference: "packages/layout/src/index.ts" },
+    ]);
   });
 
   it("exits nonzero on a deliberate violation and succeeds after it is removed", () => {

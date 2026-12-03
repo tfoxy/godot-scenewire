@@ -4,6 +4,11 @@
   "license": "MIT",
   "type": "module",
   "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tfoxy/godot-scenewire"
+  },
+  "homepage": "https://github.com/tfoxy/godot-scenewire#readme",
   "exports": {
     "./*": {
       "development": "./src/*.ts",

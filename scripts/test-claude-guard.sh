@@ -86,23 +86,23 @@ expect allow 'tail --pid=123 -f /dev/null'
 expect allow 'git log --grep pgrep'
 
 echo "== must warn, not block =="
-expect warn 'tsx packages/perf-harness/src/cli.ts run S1'
-expect warn 'pnpm test' "$REPO/packages/canvas"
+expect warn 'tsx render-stream/scripts/report-gate7.ts'
+expect warn 'pnpm test' "$REPO/packages/input"
 
 echo "== must allow =="
 # `pnpm` cases warn under the Codex harness on purpose: its session cwd is a subdirectory, which is
 # exactly what rule 3 (run package managers from the repo root) exists to catch.
 expect allow 'mise exec -- pnpm test:webgpu-composite' "" warn
 expect allow 'pnpm test:canvas-pixel' "" warn
-expect allow 'xvfb-run -a npx vitest run packages/test-harness/test/webgpuCompositeXvfb.test.ts'
+expect allow 'xvfb-run -a pnpm exec vitest run packages/input/test/pointerBrowser.test.ts' "" warn
 expect allow 'mise exec -- pnpm check' "" warn
 expect allow 'mise exec -- pnpm build' "" warn
 expect allow 'mise exec -- pnpm test' "" warn
-expect allow 'mise exec -- pnpm test:parity' "" warn
-expect allow 'tsx --conditions=development packages/perf-harness/src/cli.ts run S1'
-expect allow 'mise exec -- pnpm perf -- validate-report artifacts/perf/run/report.json' "" warn
+expect allow 'mise exec -- pnpm test:input-godot' "" warn
+expect allow 'tsx --conditions=development render-stream/scripts/report-gate7.ts'
+expect allow 'mise exec -- pnpm render-stream:report2' "" warn
 expect allow 'biome check .'
-expect allow 'vitest run packages/tscn-parser'
+expect allow 'vitest run packages/direct-peer'
 expect allow 'bash scripts/install-agent-config.sh'
 
 echo "== must warn: git push outside the remote wrapper =="

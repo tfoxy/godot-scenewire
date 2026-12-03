@@ -362,15 +362,6 @@ pixel_runner_rc=$?
 check "pixel runner builds then opts into only the program suite and preserves failure" \
 	"[ $pixel_runner_rc = 1 ] && [ \"\$(cat '$TMP/pixel-calls')\" = \"\$(printf 'build\\ntest')\" ] && test -s '$TMP/pixel-runner/quiet-lock-summary.json'"
 
-# The scene-web parity command keeps its own suite, output and failure status.
-PATH="$TMP/pixel-bin:$PATH" PIXEL_STUB_LOG="$TMP/parity-calls" \
-    PIXEL_TEST_FILE=packages/test-harness/test/canvasItemsRustPixel.test.ts \
-    GSW_CANVAS_ITEMS_PARITY_OUT="$TMP/parity-runner" \
-    bash "$SCRIPT_DIR/../../scripts/test-canvas-items-parity.sh" >"$TMP/parity-runner.log" 2>&1
-parity_runner_rc=$?
-check "parity runner builds then opts into only the TS oracle suite and preserves failure" \
-    "[ $parity_runner_rc = 1 ] && [ \"\$(cat '$TMP/parity-calls')\" = \"\$(printf 'build\\ntest')\" ] && test -s '$TMP/parity-runner/quiet-lock-summary.json'"
-
 # A pixel test failure keeps its exit code even when all tier-excused checks would pass.
 cat >"$TMP/stub-pixel.sh" <<'STUB'
 [ "$RS_VALIDATE_KIND" = canvas-pixel ] || exit 2

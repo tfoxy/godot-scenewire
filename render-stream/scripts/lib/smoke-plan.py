@@ -451,26 +451,6 @@ def self_test(m):
         boundary = P("scripts/" + name)
         check(f"{name} reaches its workspace checks only",
               not boundary["unmatched"] and set(boundary["targets"]) == {"pure", "pnpm-test"})
-    scene_web_paths = [
-        "packages/html/src/index.ts",
-        "packages/canvas/src/executor-webgl.ts",
-        "packages/canvas/msdf-generator/src/index.ts",
-        "packages/test-harness/src/canvas-pixel/canvas-items-entry.ts",
-        "packages/test-harness/src/image-diff.ts",
-        "packages/test-harness/src/image-diff-types.ts",
-        "packages/test-harness/package.json",
-        "packages/test-harness/test/canvasItemsRustPixel.test.ts",
-        "packages/effects/src/index.ts",
-        "packages/hb-gpu/src/index.ts",
-        "scripts/test-canvas-items-parity.sh",
-    ]
-    for path in scene_web_paths:
-        for tier in ("smoke", "full"):
-            scene_web = plan(m, [path], repo, tier=tier)
-            check(f"{path} leaves Scenewire canvas pixels out of {tier}",
-                  not scene_web["unmatched"]
-                  and "canvas-pixel" not in {r["id"] for r in scene_web["runs"]}
-                  and "pnpm-test" in {r["id"] for r in scene_web["runs"]})
     check("canvas-pixel is explicitly refused on software-only hosted runners",
           "llvmpipe" in m["remote"]["refuse"]["ids"].get("canvas-pixel", ""))
     a = P("render-stream/results/grt.md")

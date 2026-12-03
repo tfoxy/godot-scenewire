@@ -34,7 +34,7 @@ new_repo() {
   git -C "$d" config user.email t@example.com
   git -C "$d" config user.name t
   git -C "$d" config commit.gpgsign false
-  mkdir -p "$d/scripts" "$d/docs" "$d/packages/core"
+  mkdir -p "$d/scripts" "$d/docs" "$d/packages/input"
   cp "$CHECK_SRC" "$d/scripts/check-public-tree.py"
   cat >"$d/scripts/public-tree.conf" <<CONF
 # test conf
@@ -52,8 +52,8 @@ allow-md packages/*/README.md
 CONF
   printf '# readme\n' >"$d/README.md"
   printf '# guide\n\nExample id: %s\n' "$PLACEHOLDER" >"$d/docs/guide.md"
-  printf '# core\n' >"$d/packages/core/README.md"
-  printf 'code\n' >"$d/packages/core/index.ts"
+  printf '# input\n' >"$d/packages/input/README.md"
+  printf 'code\n' >"$d/packages/input/index.ts"
   printf '/private\n' >"$d/.gitignore"
   git -C "$d" add -A && git -C "$d" commit -qm init
 }
@@ -72,9 +72,9 @@ g = lambda pat, path: bool(c.glob_to_regex(pat).match(path))
 cases = [
     ("**/results/**", "results/x.md", True), ("**/results/**", "a/b/results/c/d.json", True),
     ("**/results/**", "a/results", False), ("docs/*.md", "docs/a.md", True),
-    ("docs/*.md", "docs/sub/a.md", False), ("packages/*/README.md", "packages/core/README.md", True),
-    ("packages/*/README.md", "packages/a/b/README.md", False), ("fixtures/**/README.md", "fixtures/README.md", True),
-    ("fixtures/**/README.md", "fixtures/a/b/README.md", True), ("**/handoff-*", "handoff-x.md", True),
+    ("docs/*.md", "docs/sub/a.md", False), ("packages/*/README.md", "packages/input/README.md", True),
+    ("packages/*/README.md", "packages/a/b/README.md", False), ("render-stream/fixtures/**/README.md", "render-stream/fixtures/README.md", True),
+    ("render-stream/fixtures/**/README.md", "render-stream/fixtures/a/b/README.md", True), ("**/handoff-*", "handoff-x.md", True),
     ("**/handoff-*", "docs/handoff-x.md", True), ("**/handoff-*", "docs/xhandoff-x.md", False),
     ("a?c", "abc", True), ("a?c", "a/c", False), ("v[0-9].md", "v1.md", True), ("v[!0-9].md", "v1.md", False),
     ("a.b", "aXb", False), ("private", "private", True), ("private/**", "private/a/b", True),
@@ -107,17 +107,17 @@ rc_is "a non-md file under results/ fails" 1 "$(run "$R")"
 ok "…via its parent directory" grep -q '\[deny\] exp/results/x/a.json' "$TMP/out"
 git -C "$R" rm -rq --cached exp; rm -rf "$R/exp"
 
-printf 'const id = "%s";\n' "$FAKE_ID" >"$R/packages/core/ids.ts"; git -C "$R" add packages/core/ids.ts
+printf 'const id = "%s";\n' "$FAKE_ID" >"$R/packages/input/ids.ts"; git -C "$R" add packages/input/ids.ts
 rc_is "a Steam64-like id fails" 1 "$(run "$R")"
-ok "…with file:line" grep -q '\[deny-text\] packages/core/ids.ts:1' "$TMP/out"
+ok "…with file:line" grep -q '\[deny-text\] packages/input/ids.ts:1' "$TMP/out"
 ok "…and never echoes the matched text" bash -c "! grep -qF '$FAKE_ID' '$TMP/out'"
-printf 'const id = "%s"; // and %s\n' "$PLACEHOLDER" "$FAKE_ID" >"$R/packages/core/ids.ts"; git -C "$R" add packages/core/ids.ts
+printf 'const id = "%s"; // and %s\n' "$PLACEHOLDER" "$FAKE_ID" >"$R/packages/input/ids.ts"; git -C "$R" add packages/input/ids.ts
 rc_is "a placeholder on the line does not exempt another id" 1 "$(run "$R")"
-printf 'const id = "%s";\n' "$PLACEHOLDER" >"$R/packages/core/ids.ts"; git -C "$R" add packages/core/ids.ts
+printf 'const id = "%s";\n' "$PLACEHOLDER" >"$R/packages/input/ids.ts"; git -C "$R" add packages/input/ids.ts
 rc_is "the placeholder alone passes" 0 "$(run "$R")"
-printf '\0binary %s\n' "$FAKE_ID" >"$R/packages/core/blob.bin"; git -C "$R" add packages/core/blob.bin
+printf '\0binary %s\n' "$FAKE_ID" >"$R/packages/input/blob.bin"; git -C "$R" add packages/input/blob.bin
 rc_is "binary files are not text-scanned" 0 "$(run "$R")"
-git -C "$R" rm -q --cached packages/core/blob.bin packages/core/ids.ts; rm "$R/packages/core/blob.bin" "$R/packages/core/ids.ts"
+git -C "$R" rm -q --cached packages/input/blob.bin packages/input/ids.ts; rm "$R/packages/input/blob.bin" "$R/packages/input/ids.ts"
 
 # The script and its conf spell out the patterns they deny.
 printf '# %s\n' "$FAKE_ID" >>"$R/scripts/public-tree.conf"; git -C "$R" add scripts/public-tree.conf
@@ -161,7 +161,7 @@ git -C "$R" remote add origin "$BARE"; git -C "$R" push -q origin main
 base="$(git -C "$R" rev-parse HEAD)"
 
 git -C "$R" switch -q -c topic
-printf 'more\n' >>"$R/packages/core/index.ts"; git -C "$R" commit -qam "code change"
+printf 'more\n' >>"$R/packages/input/index.ts"; git -C "$R" commit -qam "code change"
 head="$(git -C "$R" rev-parse HEAD)"
 rc_is "--push with a zero remote sha (new branch) works" 0 "$(run "$R" --push "$head" "$ZERO" origin)"
 ok "…checking only the commits not on origin" grep -q 'not on origin (1 commits)' "$TMP/out"

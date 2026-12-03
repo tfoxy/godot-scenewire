@@ -1,10 +1,8 @@
 // render-stream-report/1: the measured-cost report schema, its validator and its cross-repeat aggregator.
 //
-// This is new: nothing else in the repository defines it (D10), and it is never the same document
-// as perf-report/1 (../../../docs/perf-report-contract.md), which is a different,
-// browser-specific contract this file must not touch. The gate's own pass/fail result stays
-// render-stream-gate6-report/1, written by check-gate6.ts (another increment); this module only
-// knows the measured-cost envelope.
+// Scope: the measured-cost envelope. The browser perf-report/1 contract lives in godot-scene-web
+// (https://github.com/tfoxy/godot-scene-web/blob/main/docs/perf-report-contract.md).
+// check-gate6.ts writes the gate's pass/fail result as render-stream-gate6-report/1.
 //
 // `validate()` collects every problem it finds and returns them as `"<code>: <detail>"` strings
 // (unlike the wire decoders in render-stream-0.ts/render-stream-2.ts, which stop at the first
@@ -327,7 +325,7 @@ export const BROWSER_KINDS: readonly ReceiverKind[] = [
 ];
 
 /** Q12 `provenance.env`. `device` is perf-report/1's `env.device` block as device.ts produces it
- * (docs/perf-report-contract.md), copied and not generalized (D17). */
+ * (https://github.com/tfoxy/godot-scene-web/blob/main/docs/perf-report-contract.md). */
 export interface ReportEnv {
   kind: "desktop" | "device";
   device_id: "g31" | "g86" | null;
