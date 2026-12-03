@@ -15,10 +15,8 @@
 # depend on the installed harness. The launcher composition check is skipped when dsh or a web
 # profile is unavailable.
 #
-# This repo has no sibling-owned skills, so its EXTRA_SKILLS is empty and the installer's
-# sibling-skill loop is a no-op. That is asserted directly, and the loop itself is still exercised:
-# a patched COPY of the installer inside the throwaway worktree points EXTRA_SKILLS at a fake
-# sibling repo, so the "link it in" and "never replace a real directory" branches stay covered.
+# The throwaway worktree starts without any sibling checkout. A patched COPY of the installer
+# points EXTRA_SKILLS at a fake sibling repo to exercise linking and preserving real directories.
 
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -152,11 +150,8 @@ for d in "$WT"/skills/*/; do
   ok ".agents/skills/$n resolves"          test -e "$WT/.agents/skills/$n"
 done
 
-echo "== sibling skills (EXTRA_SKILLS is empty in this repo) =="
-eq "EXTRA_SKILLS is empty" "EXTRA_SKILLS=()" \
-  "$(grep -m1 '^EXTRA_SKILLS=' "$WT/scripts/install-agent-config.sh")"
-# An empty array under `set -u` must not abort the installer, and must link nothing.
-ok "the empty loop links no sibling skill" \
+echo "== sibling skills (sibling checkouts absent) =="
+ok "no sibling skill is linked" \
   bash -c '! grep -qE "^ +\.claude/skills/.+ -> \.\./" "$1"' _ "$INSTALL_LOG"
 # (plus the private companion's, when the main checkout has one)
 eq ".agents/skills holds exactly this repo's skills" \
@@ -188,7 +183,7 @@ printf -- '---\nname: locally-installed\ndescription: stub\n---\n' \
   > "$WTBASE/sibling-repo/skills/locally-installed/SKILL.md"
 mkdir -p "$WT/.claude/skills/locally-installed"
 printf 'local\n' > "$WT/.claude/skills/locally-installed/MARKER"
-sed 's|^EXTRA_SKILLS=()$|EXTRA_SKILLS=(../sibling-repo/skills/fake-sibling ../sibling-repo/skills/locally-installed ../nope/skills/absent)|' \
+sed 's|^EXTRA_SKILLS=.*|EXTRA_SKILLS=(../sibling-repo/skills/fake-sibling ../sibling-repo/skills/locally-installed ../nope/skills/absent)|' \
   "$WT/scripts/install-agent-config.sh" > "$WT/scripts/install-with-extra-skills.sh"
 env HOME="$FAKEHOME_RO" bash "$WT/scripts/install-with-extra-skills.sh" > "$TMP/install-extra.log" 2>&1
 eq "install with a non-empty EXTRA_SKILLS exits 0" 0 "$?"
