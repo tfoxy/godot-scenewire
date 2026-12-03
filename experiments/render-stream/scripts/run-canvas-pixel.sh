@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Build the canvas-items test wasm and gate both pixel suites. File parallelism is disabled:
-# each suite can build the same wasm, and concurrent builds would race over its output.
+# Build the canvas-items test wasm and gate the Rust-only program pixel suite.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -20,8 +19,7 @@ bash "$SCRIPT_DIR/lib/quiet.sh" shared --label validate:canvas-pixel --log "$OUT
 		export GSW_CANVAS_ITEMS_WASM="$GSW_CANVAS_ITEMS_OUT"
 		mise exec -- bash packages/canvas/rust-prototype/scripts/build-canvas-items-test.sh
 		mise exec -- pnpm exec vitest run --no-file-parallelism \
-			packages/test-harness/test/canvasItemsRustPixel.test.ts \
-			packages/test-harness/test/canvasItemsProgramPixel.test.ts
+			experiments/render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts
 	' _ "$ROOT" || rc=$?
 bash "$SCRIPT_DIR/lib/quiet.sh" summary "$OUT/quiet-lock.jsonl" \
 	--out "$OUT/quiet-lock-summary.json" >/dev/null

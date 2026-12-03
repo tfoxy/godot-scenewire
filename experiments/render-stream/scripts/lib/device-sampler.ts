@@ -1,5 +1,5 @@
 // Gate 7 device sampler. Everything goes through
-// perf-harness's `Adb` (packages/perf-harness/src/device.ts), so a fake `adb` binary drives it in
+// perf-harness's `Adb` (packages/browser-harness/src/device.ts), so a fake `adb` binary drives it in
 // self-test-device-harness.ts exactly as the phone does:
 //   - `sampleConditions` every 30 s (thermal status and hottest sensor, battery % and temperature);
 //   - the CPU frequency caps where readable unrooted (`scaling_max_freq` / `scaling_cur_freq` of
@@ -15,7 +15,7 @@ import {
   type DeviceConditions,
   parseGpuMemoryBytes,
   sampleConditions,
-} from "../../../../packages/perf-harness/src/device";
+} from "../../../../packages/browser-harness/src/device";
 
 export interface CpuCluster {
   name: string;

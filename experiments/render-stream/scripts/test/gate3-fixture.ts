@@ -8,7 +8,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import {
   expectedReceiverUnsupported,
   GATE0_HOOKS,

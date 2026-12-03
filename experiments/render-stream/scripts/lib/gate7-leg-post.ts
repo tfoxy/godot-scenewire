@@ -10,7 +10,7 @@ import {
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 
 import { type WatchdogSample, watchdogVerdict } from "./browser-harness";
 

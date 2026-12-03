@@ -35,7 +35,7 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import { pckContentDigest } from "./godot-pck";
 
 /** Keys whose values differ between two runs of identical rendering by design. */

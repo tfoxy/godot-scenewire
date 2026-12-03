@@ -23,7 +23,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareRgbaBuffers } from "../../../../packages/test-harness/src/image-diff";
+import { compareRgbaBuffers } from "../../../../packages/browser-harness/src/image-diff";
 import { deriveClipRects } from "./clip-derive";
 import { decodePngRgba } from "./gate-minus1-checks";
 import { loadRecording } from "./gate0-checks";

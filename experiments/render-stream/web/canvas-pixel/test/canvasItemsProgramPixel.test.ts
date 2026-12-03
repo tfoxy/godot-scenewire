@@ -2,8 +2,8 @@
 //
 // THE RUST `canvas-items` EXECUTOR'S ITEM-SPACE PROGRAMS, ON A REAL GPU, AGAINST A HAND MODEL.
 //
-// Every case of `../src/canvas-pixel/canvas-items-program-cases` is Godot `canvas_item` shader code
-// transpiled by `@godot-scene-web/effects` (`transpileGodotItemShader`), compiled by the executor
+// Every case of `../src/canvas-items-program-cases` is Godot `canvas_item` shader code
+// transpiled by the client's Godot shader helper (`transpileGodotItemShader`), compiled by the executor
 // (`define_program`) and drawn through a `PDL1` list whose draws name bindings (`set_binding`),
 // into Godot's non-transparent RGB10_A2 target. The TypeScript executor has no programs, so each
 // expected pixel is the shader's arithmetic by hand, converted as the target and its readback
@@ -32,16 +32,16 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Browser, chromium, type Page } from "@playwright/test";
 import * as esbuild from "esbuild";
-import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildProgramCases } from "../src/canvas-pixel/canvas-items-program-cases";
+import sharp from "../../../../../packages/browser-harness/src/sharp";
+import { buildProgramCases } from "../src/canvas-items-program-cases";
 import type {
   ProgramCaseResult,
   ProgramMode,
-} from "../src/canvas-pixel/canvas-items-program-entry";
+} from "../src/canvas-items-program-entry";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(here, "..", "..", "..");
+const ROOT = join(here, "..", "..", "..", "..", "..");
 const ARTIFACTS = join(ROOT, "artifacts", "canvas-items-pixel");
 const WASM = join(ARTIFACTS, "wasm");
 const BUILD = join(
@@ -60,9 +60,7 @@ let page: Page;
 
 async function bundle(): Promise<string> {
   const result = await esbuild.build({
-    entryPoints: [
-      join(here, "..", "src", "canvas-pixel", "canvas-items-program-entry.ts"),
-    ],
+    entryPoints: [join(here, "..", "src", "canvas-items-program-entry.ts")],
     bundle: true,
     format: "esm",
     platform: "browser",

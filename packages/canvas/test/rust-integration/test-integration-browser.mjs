@@ -641,7 +641,7 @@ try {
     ...(glBackend ? { backend: "gl" } : {}),
     presentModes: results["present-parity"],
     source:
-      "packages/canvas/rust-prototype/scripts/integration-browser-entry.ts",
+      "packages/canvas/test/rust-integration/integration-browser-entry.ts",
     glueSha256: createHash("sha256").update(glue).digest("hex"),
     wasmSha256: createHash("sha256").update(wasm).digest("hex"),
     summary: Object.fromEntries(

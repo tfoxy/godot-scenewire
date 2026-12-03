@@ -13,7 +13,7 @@
     "format": "biome check --write . && prettier --write \"**/*.{md,yml,yaml}\"",
     "format:check": "biome check . && prettier --check \"**/*.{md,yml,yaml}\"",
     "lint": "biome lint .",
-    "test": "scripts/heavy.sh test -- vitest run",
+    "test": "pnpm check-scenewire-boundary && scripts/heavy.sh test -- vitest run",
     "test:parser": "scripts/heavy.sh test:parser -- vitest run packages/tscn-parser",
     "test:layout": "scripts/heavy.sh test:layout -- vitest run packages/layout",
     "test:input-godot": "scripts/test-godot.sh",
@@ -21,6 +21,7 @@
     "test:default-font-parity": "tsx --conditions=development scripts/default-font-parity.ts",
     "test:webgpu-composite": "scripts/heavy.sh test:webgpu-composite -- xvfb-run -a vitest run packages/test-harness/test/webgpuCompositeXvfb.test.ts",
     "test:webgl-composite": "scripts/heavy.sh test:webgl-composite -- xvfb-run -a vitest run packages/test-harness/test/webglCompositeXvfb.test.ts",
+    "test:canvas-items-parity": "bash scripts/test-canvas-items-parity.sh",
     "test:canvas-pixel": "scripts/heavy.sh test:canvas-pixel -- xvfb-run -a vitest run packages/test-harness/test/canvasPixelXvfb.test.ts",
     "test:canvas-modes-pixel": "GSW_CANVAS_MODES_PIXEL=1 vitest run packages/test-harness/test/canvasModesPixel.test.ts --disable-console-intercept",
     "test:canvas-glyph-pixel": "scripts/heavy.sh test:canvas-glyph-pixel -- env GSW_CANVAS_GLYPH_PIXEL=1 xvfb-run -a vitest run packages/test-harness/test/canvasGlyphPixelXvfb.test.ts",
@@ -49,7 +50,8 @@
     "render-stream:features": "tsx --conditions=development experiments/render-stream/scripts/make-features.ts",
     "typecheck": "scripts/heavy.sh typecheck -- pnpm -r --filter './packages/**' --filter './apps/**' run typecheck",
     "typecheck:experiments": "scripts/heavy.sh typecheck:experiments -- tsc -p experiments/render-stream/tsconfig.json --noEmit",
-    "typecheck:ts6": "scripts/heavy.sh typecheck:ts6 -- pnpm -r --filter './packages/**' --filter './apps/**' exec tsc6 -p tsconfig.json --noEmit"
+    "typecheck:ts6": "scripts/heavy.sh typecheck:ts6 -- pnpm -r --filter './packages/**' --filter './apps/**' exec tsc6 -p tsconfig.json --noEmit",
+    "check-scenewire-boundary": "tsx --conditions=development scripts/check-scenewire-boundary.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.16",

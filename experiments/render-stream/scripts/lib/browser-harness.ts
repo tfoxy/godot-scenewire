@@ -7,7 +7,7 @@
 // NEVER headed, never Xvfb, never a desktop window.
 // `headless: false` is deliberate: it is what stops Playwright adding its OWN old-headless
 // switches, while `--headless=new --enable-gpu --use-angle=vulkan` is what actually removes the
-// window and keeps the real GPU -- the exact pattern `packages/test-harness/test/canvasGlyphPixelXvfb.test.ts`
+// window and keeps the real GPU -- the exact pattern the canvas glyph pixel test
 // established, pinned here for gate 7 (D9).
 //
 // PROVENANCE IS A GATE, NOT A LOG LINE. `checkBrowserProvenance` refuses the leg
@@ -70,7 +70,7 @@ import {
   type DeviceConditions,
   openDeviceBrowser,
   reverseServerPort,
-} from "../../../../packages/perf-harness/src/device";
+} from "../../../../packages/browser-harness/src/device";
 import {
   ciRendererAllowance,
   launchArgsFor,

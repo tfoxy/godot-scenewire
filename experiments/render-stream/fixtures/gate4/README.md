@@ -34,7 +34,7 @@ mise exec -- godot --headless --path experiments/render-stream/fixtures/gate4 --
   compute, and every atlas page with the GRT1 SHA-256 of `font_get_texture_image`. Page bytes go
   to `<log dir>/pages/<sha256>.grt`. It never calls a getter that uploads, never shapes a hidden
   node, and carries its own GRT1 encoder.
-- `fonts.lock.json`: the one font. Its source is `packages/html/vendor/`; no font binary is
+- `fonts.lock.json`: the one font. Its source is `experiments/render-stream/fixtures/fonts/`; no font binary is
   committed here.
 - `fonts/.gitignore`, `fonts/.gdignore`: the provisioned copy stays ignored and unimported.
 - `make_expected.py`: writes `expected.json` (`--check` compares values). It derives the census

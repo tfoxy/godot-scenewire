@@ -23,7 +23,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import sharp from "../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../packages/browser-harness/src/sharp";
 import { loadRecording } from "./lib/gate0-checks";
 import {
   type Gate7Check,

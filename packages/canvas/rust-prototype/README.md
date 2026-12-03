@@ -319,7 +319,7 @@ generated Wasm, and writes its PNG witnesses under ignored
 It requires Playwright Chromium.
 
 For the source integration gate, run
-`mise exec -- node packages/canvas/rust-prototype/scripts/test-integration-browser.mjs`
+`mise exec -- node packages/canvas/test/rust-integration/test-integration-browser.mjs`
 after the WebAssembly build. It bundles the current canvas TypeScript source,
 drives Rust and retained WebGL in Chromium, and writes 9 screenshots plus
 an artifact hash and pixel receipt under ignored `.sts2/rust-webgl-integration/`.
@@ -333,7 +333,7 @@ GSW_RUST_PROTOTYPE_FEATURES=webgl,gl-backend,fault-injection \
   packages/canvas/rust-prototype/scripts/build-web.sh
 GSW_RUST_PROTOTYPE_OUT="$PWD/.sts2/rust-prototype-web-fault" \
   GSW_RUST_FAULT_INJECTION=1 \
-  mise exec -- node packages/canvas/rust-prototype/scripts/test-integration-browser.mjs
+  mise exec -- node packages/canvas/test/rust-integration/test-integration-browser.mjs
 ```
 
 This writes a separate `.sts2/rust-webgl-fault/receipt.json` and PNG set. The

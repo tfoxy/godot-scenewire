@@ -38,7 +38,7 @@ import { fileURLToPath } from "node:url";
 import {
   AdbError,
   selectDevice,
-} from "../../../../packages/perf-harness/src/device";
+} from "../../../../packages/browser-harness/src/device";
 import {
   acceptWebSocket,
   checkDeviceProvenance,
@@ -624,7 +624,7 @@ async function main(): Promise<void> {
   {
     const { bin, root } = makeFakeAdb([{ serial: G31.serial, fixture: "g31" }]);
     const { Adb } = await import(
-      "../../../../packages/perf-harness/src/device"
+      "../../../../packages/browser-harness/src/device"
     );
     const adb = new Adb({ bin, serial: G31.serial });
     const probes = await probeDeviceAdb(adb, "g31", G31);

@@ -25,7 +25,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import {
   covFindings,
   deviceRowProblems,

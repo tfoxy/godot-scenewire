@@ -1,8 +1,8 @@
 // Real-consumer probe: sample the item texture actually uploaded to WebGL, after draw().
 // No alternate tween evaluator participates in the assertions.
-import { createRenderStreamClient } from "../../../packages/render-stream-client/src/client";
-import { WasmStreamCore } from "../../../packages/render-stream-client/src/core";
-import { createWebSocketTransport } from "../../../packages/render-stream-client/src/transport";
+import { createRenderStreamClient } from "../../../../../../packages/render-stream-client/src/client";
+import { WasmStreamCore } from "../../../../../../packages/render-stream-client/src/core";
+import { createWebSocketTransport } from "../../../../../../packages/render-stream-client/src/transport";
 
 type Label = "enabled" | "disabled";
 type Item = {

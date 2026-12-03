@@ -24,8 +24,8 @@ import { fileURLToPath } from "node:url";
 
 import type { CDPSession, Page } from "@playwright/test";
 
-import type { CdpClient } from "../../../../packages/perf-harness/src/cdp";
-import type { Adb } from "../../../../packages/perf-harness/src/device";
+import type { CdpClient } from "../../../../packages/browser-harness/src/cdp";
+import type { Adb } from "../../../../packages/browser-harness/src/device";
 
 export type LifecycleAction = "suspend" | "reload" | "close" | "context-loss";
 export type SuspendKind = "hidden" | "frozen";

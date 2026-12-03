@@ -27,7 +27,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import sharp from "../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../packages/browser-harness/src/sharp";
 import {
   BROWSER_LAUNCH_ARGS,
   checkBrowserProvenance,

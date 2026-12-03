@@ -4,16 +4,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-import type {
-  Draw,
-  Trace,
-} from "../../../../apps/playground/src/client-tweens-check";
 import {
   BACKGROUND_THROTTLING_ARGS,
   BROWSER_LAUNCH_ARGS,
   checkBrowserProvenance,
   launchHarnessBrowser,
 } from "../../scripts/lib/browser-harness";
+import type { Draw, Trace } from "./page/src/client-tweens-check";
 
 const [out, port, pagePort, sabotage] = process.argv.slice(2);
 assert(
@@ -31,8 +28,11 @@ const check = (name: string, run: () => void) => {
   }
 };
 const server = await createServer({
-  configFile: join(root, "apps/playground/vite.config.ts"),
-  root: join(root, "apps/playground"),
+  configFile: join(
+    root,
+    "experiments/render-stream/web/client-tweens/page/vite.config.ts",
+  ),
+  root: join(root, "experiments/render-stream/web/client-tweens/page"),
   server: {
     host: "127.0.0.1",
     port: Number(pagePort),

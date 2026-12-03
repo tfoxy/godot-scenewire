@@ -490,7 +490,7 @@ it("bundles fresh worktree sources through the development condition", async () 
     },
   ]);
   expect(await readFile(join(site, "bench-rs.js"), "utf8")).toContain(
-    "packages/effects/src/shaders/",
+    "packages/render-stream-client/src/godot/shaders/",
   );
 });
 

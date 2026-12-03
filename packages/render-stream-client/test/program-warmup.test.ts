@@ -4,7 +4,7 @@ import { programHost } from "./program-host";
 // Each test gets a fresh page-level warm-up state.
 async function programs() {
   vi.resetModules();
-  const shaders = await import("@godot-scene-web/effects/shaders");
+  const shaders = await import("../src/godot/shaders");
   const transpile = vi.spyOn(shaders, "transpileGodotItemShader");
   return { ...(await import("../src/programs")), transpile };
 }

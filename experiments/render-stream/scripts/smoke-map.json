@@ -396,22 +396,51 @@
       "exclusive": true
     },
     {
-      "why": "canvas-items pixel parity: executor, shader and image comparison dependencies; both opt-in suites run whole in every tier",
+      "why": "Rust canvas-items program pixels: executor, client shader helper and Rust-only pixel fixtures; the opt-in suite runs whole in every tier",
       "paths": [
-        "packages/canvas/**",
-        "packages/canvas-effects/**",
-        "packages/effects/**",
-        "packages/hb-gpu/**",
-        "packages/core/**",
-        "packages/test-harness/src/canvas-pixel/**",
-        "packages/test-harness/src/image-diff*.ts",
-        "packages/test-harness/package.json",
-        "packages/test-harness/test/canvasItemsRustPixel.test.ts",
-        "packages/test-harness/test/canvasItemsProgramPixel.test.ts",
+        "packages/canvas/rust-draw-list/**",
+        "packages/canvas/rust-prototype/**",
+        "packages/render-stream-client/src/godot/shaders/**",
+        "experiments/render-stream/web/canvas-pixel/src/**",
+        "packages/browser-harness/src/sharp.ts",
+        "packages/browser-harness/package.json",
+        "experiments/render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts",
         "experiments/render-stream/scripts/run-canvas-pixel.sh",
         "vitest.config.ts"
       ],
       "reach": ["canvas-pixel"]
+    },
+    {
+      "why": "Scenewire dependency boundary and its deliberate-violation self-test run in the workspace test path",
+      "paths": ["scripts/check-scenewire-boundary*"],
+      "reach": ["pnpm-test"],
+      "exclusive": true
+    },
+    {
+      "why": "Scene-web packages and the Rust-versus-TypeScript canvas parity runner: workspace tests cover these; they do not reach the Scenewire program pixel suite",
+      "paths": [
+        "packages/tscn-parser/**",
+        "packages/scene-graph/**",
+        "packages/core/**",
+        "packages/layout/**",
+        "packages/html/**",
+        "packages/vue/**",
+        "packages/canvas/src/**",
+        "packages/canvas/test/**",
+        "packages/canvas/msdf-generator/**",
+        "packages/canvas/package.json",
+        "packages/canvas/tsconfig.json",
+        "packages/canvas/tsdown.config.ts",
+        "packages/canvas-effects/**",
+        "packages/hb-gpu/**",
+        "packages/effects/**",
+        "packages/project/**",
+        "packages/perf-harness/**",
+        "packages/test-harness/**",
+        "scripts/test-canvas-items-parity.sh"
+      ],
+      "reach": ["pnpm-test"],
+      "exclusive": true
     },
     {
       "why": "repo worktree tooling: no leg runs it",
@@ -1189,7 +1218,8 @@
         "experiments/render-stream/scripts/check-gate4.ts",
         "experiments/render-stream/scripts/lib/gate4*-*.ts",
         "experiments/render-stream/fixtures/gate4/**",
-        "experiments/render-stream/fixtures/gate4-*/**"
+        "experiments/render-stream/fixtures/gate4-*/**",
+        "experiments/render-stream/fixtures/fonts/**"
       ],
       "reach": ["native:gate4@*", "g7:g7-4@*"]
     },

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import sharp from "../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../packages/browser-harness/src/sharp";
 
 import { loadRecording } from "./lib/gate0-checks";
 import { runWebLegs } from "./lib/gate7-web-legs";

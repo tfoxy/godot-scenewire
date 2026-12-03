@@ -1,6 +1,6 @@
 // The GSW canvas receiver's bundle (`no-source-scene`, G7a):
-// web/gsw-receiver/main.ts bundled by esbuild (platform browser, conditions ["development"], as
-// packages/perf-harness/src/serve.ts bundles), its page, and the rs-gsw-wasm build
+// web/gsw-receiver/main.ts bundled by esbuild (platform browser, conditions ["development"]),
+// its page, and the rs-gsw-wasm build
 // (scripts/build-rs-core.sh) in one directory the harness serves at `/gsw-bundle/`. build.json
 // records every file's sha256, the bundle's own sha256 (RS_RECEIVER_BUILD_SHA256) and the esbuild
 // metafile's input list, which `no-source-scene@gsw` reads.

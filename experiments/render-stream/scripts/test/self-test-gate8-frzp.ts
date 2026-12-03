@@ -21,7 +21,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import type { G8aCheck } from "../lib/gate8-adopt-checks";
 import { type PtPixels, runG8ptFrzp } from "../lib/gate8-pt-receiver-checks";
 import {

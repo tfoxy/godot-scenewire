@@ -512,7 +512,7 @@ statistics for the resulting /16 stream, as for earlier transcodes.
 
 ## Generic producer helper
 
-Ship a small GDScript helper under `godot/project/scripts/` that can create a Tween
+Ship a small GDScript helper under `experiments/render-stream/web/client-tweens/godot/` that can create a Tween
 and record its property schedule, or announce an existing caller-built Tween with
 an explicit schedule. It maps chain/parallel/interval/delay to start offsets,
 uses the same bound API, and routes kill/cancel through `tween_cancel`. It cannot
@@ -528,7 +528,7 @@ consumer use this helper; no downstream game's hook code belongs in this repo.
 
 ### Using the helper
 
-Copy `godot/project/scripts/announced_tween.gd` into the game's scripts directory
+Copy `experiments/render-stream/web/client-tweens/godot/announced_tween.gd` into the game's scripts directory
 (or preload it by its project-relative path). IDs are chosen by the producer and
 must be unique among its live announcements. For example:
 
@@ -576,7 +576,7 @@ mise exec -- experiments/render-stream/web/client-tweens/run.sh "$PWD/.local/cli
 ```
 
 It imports an isolated generic project, rebuilds the client WASM from this checkout,
-runs a headless Godot host, and opens the playground's `client-tweens.html` through
+runs a headless Godot host, and opens `web/client-tweens/page/client-tweens.html` through
 the repository's headless Chromium harness. The runner takes the quiet lock per
 leg and refuses the real-time leg at machine load above 4. Pass a fresh ignored
 absolute output directory. `--self-test-only` checks the helper without capture;

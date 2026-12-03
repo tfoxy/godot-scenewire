@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import { runG8tag2, tag2QuietWindow } from "../lib/gate8-tag2-checks";
 import {
   makeSelfTestTempDir,

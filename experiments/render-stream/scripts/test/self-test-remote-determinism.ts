@@ -12,7 +12,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import { canonicalEqual } from "../lib/gate1-checks";
 import { pckContentDigest } from "../lib/godot-pck";
 import {

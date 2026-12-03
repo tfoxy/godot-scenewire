@@ -425,16 +425,14 @@ def self_test(m):
     pixel_paths = [
         "packages/canvas/rust-prototype/src/canvas_items/gl.rs",
         "packages/canvas/rust-draw-list/src/lib.rs",
-        "packages/canvas/src/executor-webgl.ts",
-        "packages/test-harness/src/canvas-pixel/canvas-items-entry.ts",
-        "packages/test-harness/src/image-diff.ts",
-        "packages/test-harness/src/image-diff-types.ts",
-        "packages/test-harness/package.json",
-        "packages/test-harness/test/canvasItemsRustPixel.test.ts",
-        "packages/test-harness/test/canvasItemsProgramPixel.test.ts",
         "packages/canvas/rust-prototype/scripts/build-canvas-items-test.sh",
-        "packages/effects/src/index.ts",
-        "packages/hb-gpu/src/index.ts",
+        "packages/render-stream-client/src/godot/shaders/item-shader.ts",
+        "experiments/render-stream/web/canvas-pixel/src/canvas-items-program-entry.ts",
+        "experiments/render-stream/web/canvas-pixel/src/canvas-items-program-cases.ts",
+        "experiments/render-stream/web/canvas-pixel/src/canvas-items-cases.ts",
+        "packages/browser-harness/src/sharp.ts",
+        "packages/browser-harness/package.json",
+        "experiments/render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts",
         "vitest.config.ts",
         "experiments/render-stream/scripts/run-canvas-pixel.sh",
     ]
@@ -443,6 +441,36 @@ def self_test(m):
             pixel = plan(m, [path], repo, tier=tier)
             check(f"{path} gates canvas pixels in {tier}", not pixel["unmatched"]
                   and {"id": "canvas-pixel", "kind": "canvas-pixel", "phase": "setup"} in pixel["runs"])
+    for name in ("LICENSE-OpenSans", "OpenSans_SemiBold.woff2"):
+        for tier in ("smoke", "full"):
+            fonts = plan(m, ["experiments/render-stream/fixtures/fonts/" + name], repo, tier=tier)
+            check(f"copied {name} reaches only the gate 4 consumers in {tier}",
+                  not fonts["unmatched"] and set(fonts["targets"]) == {
+                      "pure", "native:gate4@rust", "g7:g7-4@gsw", "g7:g7-4@web/rust"})
+    for name in ("check-scenewire-boundary.ts", "check-scenewire-boundary.test.ts"):
+        boundary = P("scripts/" + name)
+        check(f"{name} reaches its workspace checks only",
+              not boundary["unmatched"] and set(boundary["targets"]) == {"pure", "pnpm-test"})
+    scene_web_paths = [
+        "packages/html/src/index.ts",
+        "packages/canvas/src/executor-webgl.ts",
+        "packages/canvas/msdf-generator/src/index.ts",
+        "packages/test-harness/src/canvas-pixel/canvas-items-entry.ts",
+        "packages/test-harness/src/image-diff.ts",
+        "packages/test-harness/src/image-diff-types.ts",
+        "packages/test-harness/package.json",
+        "packages/test-harness/test/canvasItemsRustPixel.test.ts",
+        "packages/effects/src/index.ts",
+        "packages/hb-gpu/src/index.ts",
+        "scripts/test-canvas-items-parity.sh",
+    ]
+    for path in scene_web_paths:
+        for tier in ("smoke", "full"):
+            scene_web = plan(m, [path], repo, tier=tier)
+            check(f"{path} leaves Scenewire canvas pixels out of {tier}",
+                  not scene_web["unmatched"]
+                  and "canvas-pixel" not in {r["id"] for r in scene_web["runs"]}
+                  and "pnpm-test" in {r["id"] for r in scene_web["runs"]})
     check("canvas-pixel is explicitly refused on software-only hosted runners",
           "llvmpipe" in m["remote"]["refuse"]["ids"].get("canvas-pixel", ""))
     a = P("experiments/render-stream/results/grt.md")

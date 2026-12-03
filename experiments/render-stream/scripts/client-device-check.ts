@@ -67,18 +67,18 @@ import { build } from "esbuild";
 import {
   buildThreadIndex,
   computeCpu,
-} from "../../../packages/perf-harness/src/analyze";
+} from "../../../packages/browser-harness/src/analyze";
 import {
   CdpClient,
   type CdpParams,
   type SendOptions,
-} from "../../../packages/perf-harness/src/cdp";
+} from "../../../packages/browser-harness/src/cdp";
 import {
   readTraceEvents,
   startTracing,
   stopTracing,
   traceCategoriesFor,
-} from "../../../packages/perf-harness/src/trace";
+} from "../../../packages/browser-harness/src/trace";
 import type {
   RenderStreamClient,
   RenderStreamEndpoint,

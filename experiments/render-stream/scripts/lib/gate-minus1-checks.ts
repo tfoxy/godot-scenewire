@@ -11,9 +11,8 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
-import { compareRgbaBuffers } from "../../../../packages/test-harness/src/image-diff";
+import { compareRgbaBuffers } from "../../../../packages/browser-harness/src/image-diff";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import { engineCall, loadResourceLog } from "./gate2-checks";
 import { assertValidationLog } from "./validation-log";
 

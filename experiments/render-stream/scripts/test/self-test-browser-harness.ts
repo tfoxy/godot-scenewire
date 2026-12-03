@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import type { CDPSession, Page } from "@playwright/test";
 
-import { compareRgbaBuffers } from "../../../../packages/test-harness/src/image-diff";
+import { compareRgbaBuffers } from "../../../../packages/browser-harness/src/image-diff";
 import {
   BACKGROUND_THROTTLING_ARGS,
   BROWSER_LAUNCH_ARGS,

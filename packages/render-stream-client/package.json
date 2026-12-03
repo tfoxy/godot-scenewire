@@ -38,8 +38,5 @@
     "build": "../../scripts/heavy.sh @godot-scene-web/render-stream-client:build -- bash -c 'tsdown && tsdown --config tsdown.audio.config.ts \"$@\"' '@godot-scene-web/render-stream-client:build'",
     "typecheck": "../../scripts/heavy.sh @godot-scene-web/render-stream-client:typecheck -- tsc -p tsconfig.json --noEmit",
     "test": "../../scripts/heavy.sh @godot-scene-web/render-stream-client:test -- bash -c 'cd ../.. && vitest run --config vitest.config.ts packages/render-stream-client/test \"$@\"' '@godot-scene-web/render-stream-client:test'"
-  },
-  "dependencies": {
-    "@godot-scene-web/effects": "workspace:*"
   }
 }

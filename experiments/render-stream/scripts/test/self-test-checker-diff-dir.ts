@@ -21,7 +21,7 @@ import {
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { compareRgbaBuffers } from "../../../../packages/test-harness/src/image-diff";
+import { compareRgbaBuffers } from "../../../../packages/browser-harness/src/image-diff";
 import { checkerDiffDir } from "../lib/gate0-checks";
 import {
   makeSelfTestTempDir,

@@ -432,7 +432,7 @@ such /19 conversion support.
 
 1. **Addressing: recommend ShaderMaterial ObjectID only at capture.** Resource
    identity matches sharing and the wire's `material` key. M3 extends
-   `godot/project/scripts/announced_tween.gd` to accept material targets and
+   `experiments/render-stream/web/client-tweens/godot/announced_tween.gd` to accept material targets and
    resolve `material:shader_parameter/x` to the material in GDScript, forwarding
    its ObjectID and a normalized `shader_parameter/x` path. Capture accepts no
    node-path alias. The material/step key orders are fixed above.
@@ -615,7 +615,7 @@ dissolve-style canvas shader, a shared material, a separate Vector2 parameter
 step and two `resource_local_to_scene` instances. Announce and run matching native tweens, with host transactions around
 10 Hz. Use the repo's private headless gamescope runners for rendered Godot and
 browser legs; no independent headed launch. Build/import only the required legs.
-Extend `godot/project/scripts/announced_tween.gd` to accept direct material
+Extend `experiments/render-stream/web/client-tweens/godot/announced_tween.gd` to accept direct material
 targets and Vector3/Vector4 values, and resolve a CanvasItem's
 `material:shader_parameter/x` path to its material in GDScript before calling
 capture with the resource ObjectID. Keep native Godot tween creation and

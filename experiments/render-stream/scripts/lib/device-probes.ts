@@ -14,7 +14,7 @@ import {
   type DeviceConditions,
   parseGpuMemoryBytes,
   sampleConditions,
-} from "../../../../packages/perf-harness/src/device";
+} from "../../../../packages/browser-harness/src/device";
 import type { DeviceTableEntry } from "./browser-harness";
 import {
   type CpuFreqSample,

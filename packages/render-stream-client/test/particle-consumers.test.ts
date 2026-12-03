@@ -1,10 +1,11 @@
 // @vitest-environment node
-import type { GodotProcessMaterial } from "@godot-scene-web/effects/particles";
+
 import { transformSync } from "esbuild";
 import { expect, it } from "vitest";
 import probe from "../../../experiments/render-stream/web/client-options-probe.ts?raw";
 import live from "../../../experiments/render-stream/web/gsw-receiver/live.ts?raw";
 import file from "../../../experiments/render-stream/web/gsw-receiver/main.ts?raw";
+import type { GodotProcessMaterial } from "../src/godot/particles";
 import { GswParticles, type ParticlesHost } from "../src/particles";
 
 // Execute the consumers' own calls and the probe's wrapper: a direct particles unit test

@@ -3,7 +3,12 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "jsdom",
-    include: ["packages/**/test/**/*.test.ts", "apps/**/test/**/*.test.ts"],
+    include: [
+      "packages/**/test/**/*.test.ts",
+      "apps/**/test/**/*.test.ts",
+      "scripts/check-scenewire-boundary.test.ts",
+      "experiments/render-stream/web/canvas-pixel/test/**/*.test.ts",
+    ],
   },
   resolve: {
     conditions: ["development"],

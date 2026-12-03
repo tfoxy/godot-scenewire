@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { godotEaseSample } from "../../effects/src/easing/numeric";
 import { clientHello, clientProtocol, coreStartOptions } from "../src/hello";
 import { createRecorder } from "../src/recorder";
 import { ENDPOINT, FakeCore, flush, harness, msg, session, tx } from "./fakes";
+import { godotEaseSample } from "./godot/numeric-easing";
 
 class TweenCore extends FakeCore {
   active = false;

@@ -2,12 +2,12 @@
 // drop their simulation (never drawn from the old output) and start a fresh one when the code
 // arrives; other emitters are untouched.
 
+import { describe, expect, it, vi } from "vitest";
 import {
   GodotGpuEmitter,
   type GodotGpuEmitterConfig,
   staticWarmSeconds,
-} from "@godot-scene-web/effects/particles";
-import { describe, expect, it, vi } from "vitest";
+} from "../src/godot/particles";
 import {
   GswParticles,
   type ParticlesHost,

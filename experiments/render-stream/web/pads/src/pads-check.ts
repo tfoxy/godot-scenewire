@@ -8,7 +8,7 @@ import {
   createGamepadCapture,
   type GamepadPadsMode,
   type GamepadRecord,
-} from "../../../packages/input/src/gamepad";
+} from "../../../../../packages/input/src/gamepad";
 
 const query = new URLSearchParams(location.search);
 const label =

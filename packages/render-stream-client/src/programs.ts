@@ -2,7 +2,7 @@
 //
 // After a transaction is accepted and its payloads provided, every custom shader its named
 // materials name that has no program yet is transpiled to an item-space module by
-// `@godot-scene-web/effects` (`transpileGodotItemShader`) and handed to wasm once per code hash,
+// the local `transpileGodotItemShader` and handed to wasm once per code hash,
 // which compiles it in the `canvas-items` executor and registers it with the applier. A `withheld`
 // shader's code comes from RS_RECEIVER_SHADER_LIBRARY (`<library>/sha256/<hash>.grp`, verified in
 // wasm against its name; a library read is not a fetch). A transpiler refusal is typed
@@ -14,7 +14,7 @@
 import {
   transpileGodotItemShader,
   UnsupportedShaderError,
-} from "@godot-scene-web/effects/shaders";
+} from "./godot/shaders";
 
 // One warm-up per loaded client module. A real transpile makes it unnecessary, even if its
 // shader is refused; a definePrograms call with nothing pending (every apply) does not. No host or wasm instance is passed to the idle callback.

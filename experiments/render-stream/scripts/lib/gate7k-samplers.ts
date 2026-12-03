@@ -7,7 +7,7 @@
 //   - JS heap from CDP `Performance.getMetrics` (`JSHeapUsedSize`);
 //   - the wasm heap from the page's own `window.__rsWasmHeap()` (both receivers already expose
 //     this: GSW's `memory.buffer.byteLength`, the web export's `HEAP8.byteLength`; it never shrinks);
-//   - per-process GPU memory from `nvidia-smi`, reusing `packages/perf-harness/src/nvidia.ts`'s
+//   - per-process GPU memory from `nvidia-smi`, reusing `packages/browser-harness/src/nvidia.ts`'s
 //     `sampleChromeVram` (same pid-attributed reader the device/desktop perf harness uses).
 //
 // This never asks a receiver for anything: every number here comes from OUTSIDE the page (the
@@ -18,9 +18,9 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Browser, CDPSession, Page } from "@playwright/test";
-// ../../../../packages/perf-harness/src/nvidia.ts (the repo's own relative-import convention for
+// ../../../../packages/browser-harness/src/nvidia.ts (the repo's own relative-import convention for
 // scripts/lib reaching a package's TypeScript source, e.g. device-sampler.ts, browser-harness.ts).
-import { sampleChromeVram } from "../../../../packages/perf-harness/src/nvidia";
+import { sampleChromeVram } from "../../../../packages/browser-harness/src/nvidia";
 import {
   type ChromiumProcessInfo,
   collectChromiumProcesses,

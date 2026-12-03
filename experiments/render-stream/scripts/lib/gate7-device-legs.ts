@@ -28,7 +28,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join, relative, resolve } from "node:path";
 
-import type { TargetLease } from "../../../../packages/perf-harness/src/browser";
+import type { TargetLease } from "../../../../packages/browser-harness/src/browser";
 import {
   checkDeviceProvenance,
   DEVICE_PAGE_FACTS_EXPRESSION,

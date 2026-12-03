@@ -38,7 +38,7 @@
 import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { compareRgbaBuffers } from "../../../../packages/test-harness/src/image-diff";
+import { compareRgbaBuffers } from "../../../../packages/browser-harness/src/image-diff";
 import {
   decodePngRgba,
   fileExists,

@@ -1,7 +1,7 @@
 /**
  * The page half of `test/canvasItemsProgramPixel.test.ts`: draws one case of
  * `./canvas-items-program-cases` through the Rust `canvas-items` executor's item-space program
- * path on the real GPU. Each program's Godot code is transpiled here by `@godot-scene-web/effects`
+ * path on the real GPU. Each program's Godot code is transpiled here by the client's Godot shader helper
  * (`transpileGodotItemShader`), compiled by the executor (`define_program`), and its binding set
  * on the list (`set_binding`) before one `execute`; the target is read back.
  *
@@ -14,7 +14,7 @@
  * expectations.
  */
 
-import { transpileGodotItemShader } from "@godot-scene-web/effects/shaders";
+import { transpileGodotItemShader } from "../../../../../packages/render-stream-client/src/godot/shaders/index";
 import { encodePdl1 } from "./canvas-items-cases";
 import { programCaseByName } from "./canvas-items-program-cases";
 

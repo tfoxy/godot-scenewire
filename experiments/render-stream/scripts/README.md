@@ -182,13 +182,14 @@ bash experiments/render-stream/scripts/validate-increment.sh [--base main] [--ou
 - `--plan` prints the plan (targets, sabotage decision, runs) and exits.
 - `--tier smoke` (default) runs one representative leg per reached live group and receiver and
   one receiver leg per file group; `--tier full` runs every leg of the reached groups.
-- `canvas-pixel` builds the canvas-items test wasm and runs both
-  `canvasItemsRustPixel.test.ts` and `canvasItemsProgramPixel.test.ts` with
+- `canvas-pixel` builds the canvas-items test wasm and runs
+  `experiments/render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts` with
   `GSW_CANVAS_ITEMS_PIXEL=1`. Both tiers run every case; any failure fails the run. The run
-  holds the shared quiet lock and serializes test files because their setup builds the same wasm.
-  Canvas code, shader dependencies, pixel fixtures and comparison helpers reach this run.
-  It is refused remotely: these suites reject llvmpipe and SwiftShader, including the hosted
-  lavapipe renderer, and do not implement the gate 7 CI renderer allowance. The remote plan lists
+  holds the shared quiet lock. The Rust executor, client shader helper and program fixtures
+  reach this run. The Rust-versus-TypeScript executor parity suite stays in `test-harness`
+  and runs separately with `mise exec -- pnpm test:canvas-items-parity`.
+  It is refused remotely: the program suite rejects llvmpipe and SwiftShader, including the hosted
+  lavapipe renderer, and does not implement the gate 7 CI renderer allowance. The remote plan lists
   the reason; `scripts/remote-validate.sh --and-local` includes it locally.
 - `--milestone` runs every target with every sabotage leg; with an explicit `--base REF` it is the
   delta sweep over the targets the diff since `REF` reaches.
@@ -210,7 +211,7 @@ run fails. The summary always includes `lock_wait_budget` (`budget_s`, `spent_s`
 An exhausted budget prints **INCOMPLETE, not code failures** and exits **75**; check
 `quiet.sh status`, then rerun. `python3 lib/smoke-plan.py --self-test --map smoke-map.json` tests the map.
 
-Run just the canvas-items pixel suites, including their wasm build:
+Run just the canvas-items program pixel suite, including its wasm build:
 
 ```bash
 bash experiments/render-stream/scripts/validate-increment.sh --tier full --only canvas-pixel \
@@ -312,3 +313,16 @@ Most runs need none of these; runners set what their legs need.
 - `test/self-test-browser-harness.ts` (needs Chromium), `test/self-test-rs-core.ts` and
   `test/self-test-rs-core-wasm.mjs` (need a core build) are not pure; `run-gate7.sh` runs them.
 - `test/run-rs-ws-interop.sh` checks the capture's WebSocket server against Node and Godot clients.
+
+## Dependency boundary
+
+`mise exec -- pnpm check-scenewire-boundary` checks render-stream, its client, input,
+direct-peer, browser-harness and the two Rust canvas crates for dependencies on the
+scene-web stack. It scans tracked and unignored new source/configuration files,
+including package specifiers, relative paths, shell paths and Cargo path dependencies.
+Comments, documentation and the smoke planner's explicit changed-path test inputs
+are metadata. Computed paths are not evaluated. Symlinks are resolved before checking.
+
+The check runs in both `pnpm check` and `pnpm test` (the validator's `pnpm-test` path).
+Its Vitest self-test creates an isolated repository, injects a forbidden import and
+asserts that the command fails, then removes the violation and asserts success.

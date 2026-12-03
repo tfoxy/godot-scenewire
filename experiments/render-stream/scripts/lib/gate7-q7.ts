@@ -17,7 +17,7 @@ import { existsSync, readdirSync, symlinkSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import sharp from "../../../../packages/test-harness/node_modules/sharp/lib/index.js";
+import sharp from "../../../../packages/browser-harness/src/sharp";
 import { decodePngRgba } from "./gate-minus1-checks";
 import type { Gate3xExpected } from "./gate3x-expected";
 import {

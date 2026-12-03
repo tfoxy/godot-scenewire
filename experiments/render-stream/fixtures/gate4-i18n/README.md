@@ -17,7 +17,7 @@ mise exec -- godot --headless --path experiments/render-stream/fixtures/gate4-i1
 
 - `project.godot`, `loader.gd`, `fonts/`: as `fixtures/gate4` (the pinned text inputs, the `GrcLoader`
   autoload, the ignored font copies).
-- `fonts.lock.json`: four entries. Open Sans comes from `packages/html/vendor/`; the three
+- `fonts.lock.json`: four entries. Open Sans comes from `experiments/render-stream/fixtures/fonts/`; the three
   OFL-1.1 fallbacks come from the engine checkout's `thirdparty/fonts/` with their sizes, SHA-256
   and licence files. `scripts/lib/provision-fonts.sh` copies and verifies them; no font binary is
   committed here.

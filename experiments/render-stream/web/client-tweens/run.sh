@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real-time Godot -> capture -> playground check. No desktop display or downloads.
+# Real-time Godot -> capture -> browser check. No desktop display or downloads.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../../.." && pwd)"
@@ -28,7 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$OUT/project/scripts"
-cp "$REPO_ROOT/godot/project/scripts/announced_tween.gd" "$REPO_ROOT/godot/project/scripts/client_tweens_check.gd" "$OUT/project/scripts/"
+cp "${HERE}/godot/announced_tween.gd" "${HERE}/godot/client_tweens_check.gd" "$OUT/project/scripts/"
 cat > "$OUT/project/project.godot" <<'PROJECT'
 config_version=5
 [application]

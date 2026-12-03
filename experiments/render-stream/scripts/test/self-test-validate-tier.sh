@@ -347,7 +347,7 @@ bash)
     echo build >>"$PIXEL_STUB_LOG"
     ;;
 pnpm)
-    [ "$*" = 'pnpm exec vitest run --no-file-parallelism packages/test-harness/test/canvasItemsRustPixel.test.ts packages/test-harness/test/canvasItemsProgramPixel.test.ts' ]
+    [ "$*" = "pnpm exec vitest run --no-file-parallelism $PIXEL_TEST_FILE" ]
     echo test >>"$PIXEL_STUB_LOG"
     exit 1
     ;;
@@ -356,10 +356,20 @@ esac
 MISE
 chmod +x "$TMP/pixel-bin/mise"
 PATH="$TMP/pixel-bin:$PATH" PIXEL_STUB_LOG="$TMP/pixel-calls" \
+    PIXEL_TEST_FILE=experiments/render-stream/web/canvas-pixel/test/canvasItemsProgramPixel.test.ts \
 	bash "$SCRIPT_DIR/run-canvas-pixel.sh" --out "$TMP/pixel-runner" >"$TMP/pixel-runner.log" 2>&1
 pixel_runner_rc=$?
-check "pixel runner builds then opts into both serialized suites and preserves failure" \
+check "pixel runner builds then opts into only the program suite and preserves failure" \
 	"[ $pixel_runner_rc = 1 ] && [ \"\$(cat '$TMP/pixel-calls')\" = \"\$(printf 'build\\ntest')\" ] && test -s '$TMP/pixel-runner/quiet-lock-summary.json'"
+
+# The scene-web parity command keeps its own suite, output and failure status.
+PATH="$TMP/pixel-bin:$PATH" PIXEL_STUB_LOG="$TMP/parity-calls" \
+    PIXEL_TEST_FILE=packages/test-harness/test/canvasItemsRustPixel.test.ts \
+    GSW_CANVAS_ITEMS_PARITY_OUT="$TMP/parity-runner" \
+    bash "$SCRIPT_DIR/../../../scripts/test-canvas-items-parity.sh" >"$TMP/parity-runner.log" 2>&1
+parity_runner_rc=$?
+check "parity runner builds then opts into only the TS oracle suite and preserves failure" \
+    "[ $parity_runner_rc = 1 ] && [ \"\$(cat '$TMP/parity-calls')\" = \"\$(printf 'build\\ntest')\" ] && test -s '$TMP/parity-runner/quiet-lock-summary.json'"
 
 # A pixel test failure keeps its exit code even when all tier-excused checks would pass.
 cat >"$TMP/stub-pixel.sh" <<'STUB'

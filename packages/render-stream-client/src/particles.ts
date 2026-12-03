@@ -1,7 +1,7 @@
 // PM6b (render-stream-12.md "As built (PM6b)"): GSW simulates /12 GPU particles itself, the
 // approximate tier. The wasm side (`rs-core` apply/particles.rs) describes every `ok` 2D emitter
 // with its process material's builtin key, uniforms and curve textures; this file keeps one
-// `GodotGpuEmitter` (packages/effects: gl_compatibility's particle storage and the generated
+// local `GodotGpuEmitter` (gl_compatibility's particle storage and the generated
 // ParticleProcessMaterial shader, with Godot's RNG) per emitter, applies the wire's setters,
 // seed, restarts and process requests in PM6a's order (rule 4), steps each by the host's shader
 // time delta, and hands the packed instances back for the next `apply`, which draws them as an
@@ -36,7 +36,7 @@ import {
   godotGpuApproximateFeatures,
   staticOneShotExpired,
   staticWarmSeconds,
-} from "@godot-scene-web/effects/particles";
+} from "./godot/particles";
 
 /** The wasm module's particles surface (`GswRs`). */
 export interface ParticlesHost {

@@ -146,7 +146,7 @@ async function transpileSet(ctx: Ctx): Promise<Gate7Check> {
   }
   return mk(
     "shader-transpile-set@gsw",
-    `G7s "Predicted transpile set": every gate 5.5c shader the wire does not refuse (${predicted.join(", ")}) transpiles in packages/effects and compiles in canvas-items, one program per code hash, on every honest ShaderMaterial leg; none is typed gsw-shader-transpile or drawn with the builtin program`,
+    `G7s "Predicted transpile set": every gate 5.5c shader the wire does not refuse (${predicted.join(", ")}) transpiles in render-stream-client and compiles in canvas-items, one program per code hash, on every honest ShaderMaterial leg; none is typed gsw-shader-transpile or drawn with the builtin program`,
     problems,
     `${predicted.length} shaders, each a program on ${HONEST_SHADER_LEGS.length} legs`,
   );

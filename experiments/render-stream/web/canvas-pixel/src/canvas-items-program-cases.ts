@@ -1,6 +1,6 @@
 /**
  * The cases of `test/canvasItemsProgramPixel.test.ts`. Each draws Godot `canvas_item` shader
- * code through the whole item-space path on the real GPU: `@godot-scene-web/effects`'
+ * code through the whole item-space path on the real GPU: the client's Godot shader helper's
  * `transpileGodotItemShader` (in the page), the Rust `canvas-items` executor's program compile and
  * binding, and a `PDL1` list into Godot's non-transparent RGB10_A2 target (`Target::opaque`). The
  * TypeScript executor has no item-space programs, so the reference is a hand model: every

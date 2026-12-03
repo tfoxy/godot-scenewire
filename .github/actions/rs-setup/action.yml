@@ -400,6 +400,7 @@ runs:
         path: ~/.cache/godot-render-stream/bin
         key: ${{ steps.wb-cache.outputs.cache-primary-key }}
 
+    # Open Sans is bundled under render-stream fixtures; the other fonts come from Godot.
     - name: Gate 4 fonts
       if: inputs.fonts == 'true'
       shell: bash
