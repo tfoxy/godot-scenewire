@@ -444,7 +444,9 @@ runs:
       if: inputs.capture-build == 'true'
       with:
         path: render-stream/capture/build
-        key: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ hashFiles('render-stream/capture/**', 'render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
+        # The Linux .gdextension embeds the library's absolute path, which contains the repository
+        # name: a build restored under another name points Godot at a missing file.
+        key: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ github.repository }}-${{ hashFiles('render-stream/capture/**', 'render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
 
     - name: Capture build
       if: inputs.capture-build == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
