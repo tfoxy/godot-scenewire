@@ -134,8 +134,8 @@ gs_start() {
 	command -v gamescope >/dev/null 2>&1 || gs_die "gamescope is not installed"
 	gs_refuse_live_record "$run_dir"
 
-	# THE WAYLAND TRAP (same one qa-recipes.md and bring-up-gamescope-instance.sh document): with
-	# an inherited WAYLAND_DISPLAY, a client's display auto-detection can sail past this private
+	# THE WAYLAND TRAP (also in the couch-coop QA notes and bring-up-gamescope-instance.sh): with an
+	# inherited WAYLAND_DISPLAY, a client's display auto-detection can sail past this private
 	# display onto the real desktop compositor. -u strips both before gamescope even forks; the
 	# launched godot process (gs_launch_godot) strips them again on top of that, belt and braces.
 	#
@@ -426,9 +426,10 @@ gs_unix_listeners() {
 }
 
 # Proves the godot process's display connection belongs to OUR compositor session, not some other
-# X server on the box (this box already has at least one real desktop X server running). Two
-# checks, both required, mirroring qa-recipes.md 2.x ("environment values alone are insufficient
-# proof; inspect the server/socket ownership or its client/window tree"):
+# X server on the box (this box already has at least one real desktop X server running).
+# Environment values alone do not prove which display server a process talks to, so ownership of
+# the display socket is checked as well (the couch-coop QA notes apply the same rule). Two checks,
+# both required:
 #
 #   1. Environment: godot's own DISPLAY equals $display and it inherited no WAYLAND_DISPLAY.
 #   2. Socket ownership: every pid holding the LISTENING socket for that display number is either
