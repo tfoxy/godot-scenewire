@@ -176,7 +176,7 @@ fn expected_calls(a: &Applier) -> u32 {
 
 /// One frame of the applier's lists: its surface passes (render-stream/16; none without a
 /// viewport, which is exactly `execute` of the root) and the root.
-fn execute_lists(
+fn execute_lists<const LAT: bool>(
     x: &mut CanvasItemsExecutor,
     a: &mut Applier,
     transparent_clear: bool,
@@ -196,22 +196,26 @@ fn execute_lists(
             }
         }
     }
+    let execute = if LAT {
+        CanvasItemsExecutor::lat_execute_frame
+    } else {
+        CanvasItemsExecutor::execute_frame
+    };
     let result = match a.surfaces.as_ref() {
-        None if deferred_surface_frees.is_empty() => x.execute(&a.list),
-        None => x.execute_frame(&a.list, &[], deferred_surface_frees),
+        None => execute(x, &a.list, &[], deferred_surface_frees),
         Some(set) => {
             let passes: Vec<SurfacePass<'_>> = set
                 .passes()
                 .map(|(list, clear)| SurfacePass { list, clear })
                 .collect();
             if deferred_surface_frees.is_empty() {
-                x.execute_frame(&a.list, &passes, set.freed())
+                execute(x, &a.list, &passes, set.freed())
             } else {
                 let mut freed = deferred_surface_frees.to_vec();
                 freed.extend_from_slice(set.freed());
                 freed.sort_unstable();
                 freed.dedup();
-                x.execute_frame(&a.list, &passes, &freed)
+                execute(x, &a.list, &passes, &freed)
             }
         }
     };
@@ -1276,6 +1280,8 @@ pub struct GswRs {
     digested: usize,
     stats: Stats,
     last_exec: ExecStats,
+    lat_gpu: Option<(js_sys::Function, js_sys::Function)>,
+    lat_exec: [f64; 4],
     /// Opt-in inventory of the last successful draw, retained after list consumption.
     last_group_passes: String,
     deferred_frees: DeferredFrees,
@@ -1575,6 +1581,8 @@ impl GswRs {
             digested: 0,
             stats: Stats::default(),
             last_exec: ExecStats::default(),
+            lat_gpu: None,
+            lat_exec: [0.0; 4],
             last_group_passes: String::new(),
             deferred_frees: DeferredFrees::default(),
             query: QueryScratch::default(),
@@ -2869,6 +2877,14 @@ impl GswRs {
         code
     }
 
+    /// The last accepted transaction's host capture time, when the session grants tweens.
+    pub fn transaction_time_us(&self) -> Option<f64> {
+        self.validator
+            .as_ref()
+            .and_then(Validator::tween_time)
+            .map(|time| time as f64)
+    }
+
     /// The last accepted record's SHA-256 (live mode digests inline): 32 bytes, zeros under
     /// `"digest":"none"`.
     pub fn last_digest_ptr(&self) -> *const u8 {
@@ -3916,13 +3932,44 @@ impl GswRs {
         0
     }
 
+    /// Install browser timer query hooks around the primary executor.
+    pub fn lat_gpu_hooks(&mut self, start: js_sys::Function, end: js_sys::Function) {
+        self.lat_gpu = Some((start, end));
+    }
+
+    /// Last draw's CPU phases in milliseconds and actual issue count.
+    pub fn lat_take(&self) -> Vec<f64> {
+        vec![
+            prof::get(prof::COVER) / 1000.0,
+            self.lat_exec[0],
+            self.lat_exec[1],
+            self.lat_exec[2],
+            self.lat_exec[3],
+        ]
+    }
+
     /// Step 4: texture ops, dirty uploads, draws, blit.
     pub fn draw(&mut self) -> i32 {
+        if self.lat_gpu.is_some() {
+            self.draw_inner::<true>()
+        } else {
+            self.draw_inner::<false>()
+        }
+    }
+
+    fn draw_inner<const LAT: bool>(&mut self) -> i32 {
+        if LAT {
+            self.lat_exec = [0.0; 4];
+        }
         let (Some(a), Some(x)) = (self.applier.as_mut(), self.executor.as_mut()) else {
             self.error = "draw before start".into();
             return -1;
         };
+        let cover_t = if LAT { prof::start() } else { None };
         a.settle_cover();
+        if LAT {
+            prof::add(prof::COVER, cover_t);
+        }
         self.stats.set_expected(a);
         self.stats.emitted_draws = a.stats.emitted_draws;
         self.stats.draws = a.stats.emitted_draws;
@@ -3940,7 +3987,16 @@ impl GswRs {
         self.last_upload_bytes = a.list.queued_texture_bytes();
         let deferred_surface_frees: Vec<u32> = self.deferred_frees.surfaces.iter().copied().collect();
         let mut expected = expected_calls(a);
-        let mut result = execute_lists(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+        if LAT {
+            if let Some((begin, _)) = &self.lat_gpu {
+                let _ = begin.call0(&JsValue::NULL);
+            }
+        }
+        let mut result =
+            execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+        if LAT {
+            self.lat_exec = x.lat_take();
+        }
         // A restored context (D14, D29): every GL object is new, so the list goes again with
         // `dirty.all` and every resident texture re-queued from the payload store. A list that
         // already carried `dirty.all` executes on the new objects (`restored == 1`) without its
@@ -3950,7 +4006,11 @@ impl GswRs {
             || x.context_state() == ContextState::Restored
         {
             restore_applier(&mut self.opacity_resolve, a, &self.payloads);
+            let cover_t = if LAT { prof::start() } else { None };
             a.settle_cover();
+            if LAT {
+                prof::add(prof::COVER, cover_t);
+            }
             self.stats.set_expected(a);
             self.stats.emitted_draws = a.stats.emitted_draws;
             self.stats.draws = a.stats.emitted_draws;
@@ -3960,14 +4020,32 @@ impl GswRs {
             self.totals.restores += 1;
             self.last_restore_draw = true;
             expected = expected_calls(a);
-            result = execute_lists(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+            result = execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+            if LAT {
+                for (total, part) in self.lat_exec.iter_mut().zip(x.lat_take()) {
+                    *total += part;
+                }
+            }
         } else {
             self.last_restore_draw = false;
+        }
+        if LAT {
+            if let Some((_, end)) = &self.lat_gpu {
+                let _ = end.call0(&JsValue::NULL);
+            }
+            let [prep, issue, blit, _] = self.lat_exec;
+            for (phase, ms) in [
+                (prof::EXEC_PREP, prep),
+                (prof::EXEC_ISSUE, issue),
+                (prof::EXEC_BLIT, blit),
+            ] {
+                prof::sub(phase, -ms * 1000.0);
+            }
         }
         match result {
             Ok(es) => {
                 if let Some(o) = self.oracle.as_mut() {
-                    if let Err(e) = execute_lists(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees)
+                    if let Err(e) = execute_lists::<false>(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees)
                         .and_then(|_| o.observe(x, &es, self.stats.frame, self.stats.seq, a.viewport().width, a.viewport().height)) {
                         self.opacity_resolve.clear();
                         self.error = format!("damage oracle: {e:?}");

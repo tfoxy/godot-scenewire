@@ -42,6 +42,8 @@ export interface GswRs {
   payload_verify_json(): string;
   apply(): number;
   draw(): number;
+  lat_gpu_hooks?(start: () => void, end: () => void): void;
+  lat_take?(): Float64Array;
   /** GLJ: `{arena, shared}`, the texture bytes the last draw took from the draw list's byte arena
    * (copied by apply) and from the payload store's own bytes (shared). */
   last_upload_bytes_json(): string;
@@ -114,6 +116,8 @@ export interface GswRs {
   rx_ptr(): number;
   live_session(len: number, version: number): number;
   live_accept(len: number): number;
+  /** Validated host capture time of the last accepted transaction, when available. */
+  transaction_time_us?(): number | undefined;
   last_digest_ptr(): number;
   live_rebuild(): number;
   /** A coding resync skipped transactions; the next full may jump the seq. */
@@ -199,6 +203,8 @@ export interface GswRs {
 }
 
 export interface GswRsModule {
+  prof_enable?(on: boolean): void;
+  prof_take?(): Float64Array;
   default(init: {
     module_or_path: BufferSource | WebAssembly.Module;
   }): Promise<{ memory: WebAssembly.Memory }>;

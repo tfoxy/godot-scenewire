@@ -1811,6 +1811,8 @@ pub struct CanvasItemsExecutor {
     options: ExecOptions,
     planner: Planner,
     damage_reason: u32,
+    // Start, first issue start, last issue end, and blit duration in milliseconds, then issue count.
+    lat: [f64; 5],
     damage_history_reads: u32,
     texture_revisions: HashMap<u32, u32>,
     program_revisions: HashMap<u32, u32>,
@@ -1893,6 +1895,7 @@ impl CanvasItemsExecutor {
             options,
             planner: Planner::new(),
             damage_reason: if options.damage { 105 } else { 0 },
+            lat: [0.0; 5],
             damage_history_reads: 0,
             texture_revisions: HashMap::new(),
             program_revisions: HashMap::new(),
@@ -2327,7 +2330,27 @@ impl CanvasItemsExecutor {
         surfaces: &[SurfacePass<'_>],
         freed: &[u32],
     ) -> Result<ExecStats, ExecError> {
-        let result = self.execute_frame_inner(root, surfaces, freed);
+        let result = self.execute_frame_inner::<false>(root, surfaces, freed);
+        self.finish_frame(result)
+    }
+
+    /// Timed specialization; the ordinary executor never reads a probe flag or clock.
+    pub fn lat_execute_frame(
+        &mut self,
+        root: &DrawList,
+        surfaces: &[SurfacePass<'_>],
+        freed: &[u32],
+    ) -> Result<ExecStats, ExecError> {
+        self.lat = [performance_now(), 0.0, 0.0, 0.0, 0.0];
+        let result = self.execute_frame_inner::<true>(root, surfaces, freed);
+        if self.lat[4] == 0.0 {
+            self.lat[1] = performance_now();
+        }
+        self.finish_frame(result)
+    }
+
+    #[inline]
+    fn finish_frame(&mut self, result: Result<ExecStats, ExecError>) -> Result<ExecStats, ExecError> {
         if result.is_err() && self.options.damage {
             self.planner.invalidate();
         } else if self.options.damage {
@@ -2337,7 +2360,18 @@ impl CanvasItemsExecutor {
         result
     }
 
-    fn execute_frame_inner(
+    /// Prep, issue span, blit (ms), and actual issue_call count for the last execution.
+    pub fn lat_take(&self) -> [f64; 4] {
+        let [start, first, last, blit, calls] = self.lat;
+        [
+            first - start,
+            if calls > 0.0 { last - first } else { 0.0 },
+            blit,
+            calls,
+        ]
+    }
+
+    fn execute_frame_inner<const LAT: bool>(
         &mut self,
         root: &DrawList,
         surfaces: &[SurfacePass<'_>],
@@ -2385,7 +2419,7 @@ impl CanvasItemsExecutor {
             stats.draws += pass.list.draws.len() as u32;
             let result = self.activate(pass.list.target.surface).and_then(|()| {
                 self.ensure_target(&pass.list.target, false)?;
-                self.run_list(pass.list, pass.clear, None, &mut stats);
+                self.run_list::<LAT>(pass.list, pass.clear, None, &mut stats);
                 Ok(())
             });
             if let Err(e) = result {
@@ -2436,8 +2470,12 @@ impl CanvasItemsExecutor {
                 return Ok(stats);
             }
         }
-        self.run_list(root, true, partial.as_ref().map(|(r, b)| (r.as_slice(), b.as_slice())), &mut stats);
+        self.run_list::<LAT>(root, true, partial.as_ref().map(|(r, b)| (r.as_slice(), b.as_slice())), &mut stats);
+        let blit_start = if LAT { performance_now() } else { 0.0 };
         self.blit(root.target.format);
+        if LAT {
+            self.lat[3] = performance_now() - blit_start;
+        }
         if self.fence.is_none()
             && let Ok(fence) =
                 unsafe { self.gl.c().fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) }
@@ -2451,7 +2489,7 @@ impl CanvasItemsExecutor {
     }
 
     /// Upload the active list's dirty ranges, plan its calls and draw them into its target.
-    fn run_list(&mut self, list: &DrawList, clear: bool, partial: Option<(&[[i32; 4]], &[[i32; 4]])>, stats: &mut ExecStats) {
+    fn run_list<const LAT: bool>(&mut self, list: &DrawList, clear: bool, partial: Option<(&[[i32; 4]], &[[i32; 4]])>, stats: &mut ExecStats) {
         self.upload(list, stats);
         self.version_bindings(list);
         let requested_slots = self.options.batching & super::batching::SLOTS != 0;
@@ -2518,7 +2556,7 @@ impl CanvasItemsExecutor {
         let depth = tables && root && clear && self.depth_program_ready() && self.ensure_depth();
         // Group cells use the independent back-buffer depth attachment, including on surfaces.
         let group_depth = !list.group_cells.is_empty() && self.depth_program_ready();
-        self.draw(list, &calls, clear, depth, group_depth, partial, stats);
+        self.draw::<LAT>(list, &calls, clear, depth, group_depth, partial, stats);
         self.calls = calls;
         if let Some(o) = self.objects.as_mut() {
             o.list.needs_full = false;
@@ -3448,7 +3486,7 @@ impl CanvasItemsExecutor {
     }
 
     /// Draw `calls` into the active target, cleared first when `clear` is due.
-    fn draw(
+    fn draw<const LAT: bool>(
         &mut self,
         list: &DrawList,
         calls: &[Call],
@@ -4059,7 +4097,14 @@ impl CanvasItemsExecutor {
                     apply_scissor(
                         gl, cache, self.options.diagnostic_scissor(rect), height, godot, stats,
                     );
+                    if LAT && self.lat[4] == 0.0 {
+                        self.lat[1] = performance_now();
+                    }
                     issue_call(gl, call, instance_count);
+                    if LAT {
+                        self.lat[2] = performance_now();
+                        self.lat[4] += 1.0;
+                    }
                     stats.draw_calls += 1;
                     if slot_call { stats.slot_calls += 1; }
                     stats.damage_calls += 1;
@@ -4070,7 +4115,14 @@ impl CanvasItemsExecutor {
                     gl, cache, self.options.diagnostic_scissor(effective_scissor(own, None)),
                     height, godot, stats,
                 );
+                if LAT && self.lat[4] == 0.0 {
+                    self.lat[1] = performance_now();
+                }
                 issue_call(gl, call, instance_count);
+                if LAT {
+                    self.lat[2] = performance_now();
+                    self.lat[4] += 1.0;
+                }
                 stats.draw_calls += 1;
                 if slot_call { stats.slot_calls += 1; }
             }

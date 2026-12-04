@@ -31,7 +31,11 @@ pub const BINDINGS: usize = 17;
 pub const ADAPTER: usize = 18;
 pub const EXECUTE: usize = 19;
 pub const RELEASE_STEP: usize = 20;
-pub const COUNT: usize = 21;
+pub const COVER: usize = 21;
+pub const EXEC_PREP: usize = 22;
+pub const EXEC_ISSUE: usize = 23;
+pub const EXEC_BLIT: usize = 24;
+pub const COUNT: usize = 25;
 
 pub const NAMES: [&str; COUNT] = [
     "meta",
@@ -55,6 +59,10 @@ pub const NAMES: [&str; COUNT] = [
     "adapter",
     "execute",
     "release_step",
+    "cover",
+    "exec_prep",
+    "exec_issue",
+    "exec_blit",
 ];
 
 thread_local! {

@@ -165,6 +165,8 @@ export interface StreamCore {
     sessionSeen: boolean,
     copyDecoded?: boolean,
   ): CoreMessage;
+  /** Host capture time in microseconds, read immediately after accepting a transaction. */
+  transactionTimeUs?(): number | undefined;
   /** A copy of the last decoded message's bytes (`receive` with `copyDecoded` true), or
    * null. The pure client never asks, so it never copies. */
   takeDecoded(): Uint8Array | null;
@@ -484,6 +486,10 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     if (this.instance === null)
       throw new Error("the stream core is unavailable");
     return this.instance;
+  }
+
+  transactionTimeUs(): number | undefined {
+    return this.g.transaction_time_us?.();
   }
 
   tweensActive(): boolean {

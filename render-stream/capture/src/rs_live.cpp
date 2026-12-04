@@ -1,5 +1,7 @@
 #include "rs_live.h"
 
+#include "rs_latency_probe.h"
+
 #include "rs_platform.h"
 
 #include <algorithm>
@@ -3065,6 +3067,16 @@ void Hub::run_job(Job &job) {
   if (is_v13_or_later(meta.version)) {
     f.spare_out = std::move(previous);  // W13f: the next /13 coding's buffer, once it is ours alone
   }
+  const auto deliver_transaction = [&](const std::vector<std::uint8_t> &message,
+                                       const std::vector<std::uint8_t> *coded_message) {
+    if (std::FILE *file = latency_probe::trace_file()) {
+      const latency_probe::Transaction tx{meta.seq, meta.frame};
+      latency_probe::trace(file, "formed", f.id, tx, job.now_ns);
+      const latency_probe::SendingTransaction sending(tx);
+      return form_deliver(job, message, job.send, coded_message);
+    }
+    return form_deliver(job, message, job.send, coded_message);
+  };
   if (meta_in_shared) {
     // Sabotage meta-in-shared: the record rides inside the transaction's message, so this
     // viewer's transaction bytes are no longer the ones its opted-out lockstep peers get.
@@ -3074,8 +3086,8 @@ void Hub::run_job(Job &job) {
     if (coded) {
       joined_wire = coded_plain(&o.coded_shared, &o.coding_ns, joined, "");
     }
-    form_deliver(job, joined, job.send, joined_wire.get());
-  } else if (!form_deliver(job, bytes, job.send, wire.get())) {
+    deliver_transaction(joined, joined_wire.get());
+  } else if (!deliver_transaction(bytes, wire.get())) {
     job.lines.push_back(Line()
                             .num("frame", frame)
                             .num("t_us", now_ns / 1000)

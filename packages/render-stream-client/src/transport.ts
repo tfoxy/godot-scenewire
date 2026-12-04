@@ -38,8 +38,10 @@ export interface RenderStreamTransport {
 }
 
 export interface RenderStreamTransportEvents {
+  /** Opt-in native MessageEvent timestamp; select the handler once, off the message path. */
+  messageTimestamp?: boolean;
   open(): void;
-  message(data: ArrayBuffer | string): void;
+  message(data: ArrayBuffer | string, eventTime?: number): void;
   close(code: number, reason: string): void;
 }
 
@@ -62,8 +64,10 @@ export function createWebSocketTransport(
     ]);
     ws.binaryType = "arraybuffer";
     ws.onopen = () => on.open();
-    ws.onmessage = (ev: MessageEvent) =>
-      on.message(ev.data as ArrayBuffer | string);
+    ws.onmessage = on.messageTimestamp
+      ? (ev: MessageEvent) =>
+          on.message(ev.data as ArrayBuffer | string, ev.timeStamp)
+      : (ev: MessageEvent) => on.message(ev.data as ArrayBuffer | string);
     // Every handler is dropped once the socket closed: a socket the browser still holds must not
     // keep the client (and its wasm instance) reachable after a dispose.
     ws.onclose = (ev: CloseEvent) => {
@@ -261,6 +265,7 @@ export function carrierTransport(
         if (abandoned || userClosed) return;
         try {
           attempt = factory(endpoint, subprotocol, {
+            messageTimestamp: on.messageTimestamp,
             // Events of an abandoned attempt are dropped by the identity check.
             open() {
               if (current !== attempt || abandoned) return;
@@ -268,8 +273,8 @@ export function carrierTransport(
               clear();
               on.open();
             },
-            message(d) {
-              if (current === attempt && !abandoned) on.message(d);
+            message(d, eventTime) {
+              if (current === attempt && !abandoned) on.message(d, eventTime);
             },
             close(code, reason) {
               if (current !== attempt || abandoned) return;

@@ -358,6 +358,33 @@ describe("saver loop integration", () => {
     observed.loop.dispose();
   });
 
+  it("reports host capture time only to a transaction observer", () => {
+    const onTransaction = vi.fn();
+    const observed = streaming({ pacingObserver: { onTransaction } });
+    const plain = streaming();
+    const readTime = vi
+      .fn()
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(123_456)
+      .mockReturnValueOnce(undefined);
+    const unusedRead = vi.fn();
+    Object.assign(observed.core, { transactionTimeUs: readTime });
+    Object.assign(plain.core, { transactionTimeUs: unusedRead });
+    for (let i = 0; i < 3; i++) {
+      observed.frame();
+      plain.frame();
+    }
+    expect(onTransaction.mock.calls.map(([info]) => info)).toStrictEqual([
+      { seq: 1, frame: 1, arrivalMs: 0, tUs: 0 },
+      { seq: 2, frame: 2, arrivalMs: 10, tUs: 123_456 },
+      { seq: 3, frame: 3, arrivalMs: 20, tUs: undefined },
+    ]);
+    expect(readTime).toHaveBeenCalledTimes(3);
+    expect(unusedRead).not.toHaveBeenCalled();
+    observed.loop.dispose();
+    plain.loop.dispose();
+  });
+
   it("ignores observer return values and exceptions", () => {
     const reject = vi.fn(() => {
       throw new Error("observer failure");

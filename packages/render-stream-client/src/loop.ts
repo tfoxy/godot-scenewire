@@ -88,6 +88,7 @@ import {
   type LoadingPreviewRequest,
 } from "./hello";
 import { type HintLead, HintTable } from "./hints";
+import type { LatProbe } from "./lat-probe";
 import {
   PacingStarvationTracker,
   type RenderStreamPacing,
@@ -346,12 +347,20 @@ export interface HelloCanvas {
 /** @internal Observation only, using the loop's monotonic clock in milliseconds.
  * Return values are ignored and exceptions cannot fail playback. */
 export interface PacingObserver {
-  onTransaction?(info: { seq: number; frame: number; arrivalMs: number }): void;
+  onTransaction?(info: {
+    seq: number;
+    frame: number;
+    arrivalMs: number;
+    /** Capture time in microseconds on the host clock, present with a tween grant. */
+    tUs?: number;
+  }): void;
   onPresent?(info: { seqs: number[]; newestSeq: number; tMs: number }): void;
   onSlot?(info: Readonly<SaverSlot>): void;
 }
 
 export interface LoopOptions {
+  /** Measurement only; absent in normal clients. */
+  latProbe?: LatProbe;
   core: StreamCore;
   transport: RenderStreamTransportFactory;
   endpoint: RenderStreamEndpoint;
@@ -618,6 +627,60 @@ export class StreamLoop {
       frameCapLimits(o.frameCapBounds),
     );
     if (this.cap.mode === "automatic") o.core.setMotion?.(true);
+    if (o.latProbe) this.installLatProbe(o.latProbe);
+  }
+
+  /** Replace methods once, so the disabled loop has no per-stage probe checks. */
+  private installLatProbe(p: LatProbe): void {
+    const message = this.onMessage.bind(this);
+    this.onMessage = (conn, data, eventTime) => {
+      p.beginMessage(data, eventTime);
+      try {
+        message(conn, data, eventTime);
+      } finally {
+        p.endMessage();
+      }
+    };
+    const frame = this.onFrame;
+    this.onFrame = (ts) => {
+      p.beginFrame(ts);
+      try {
+        frame(ts);
+      } finally {
+        p.endFrame();
+      }
+    };
+    const core = this.o.core;
+    const receive = core.receive.bind(core);
+    core.receive = (...args) => {
+      const m = receive(...args);
+      p.accept("seq" in m ? m.seq : null);
+      return m;
+    };
+    const prepare = core.prepareApply.bind(core),
+      apply = core.apply.bind(core);
+    core.prepareApply = (seq) => {
+      p.applyStart();
+      prepare(seq);
+    };
+    core.apply = (seq) => {
+      try {
+        apply(seq);
+      } finally {
+        p.applyEnd();
+      }
+    };
+    const drawCore = this.drawCore.bind(this);
+    this.drawCore = (seq) => {
+      p.beforeDraw([...this.undrawn]);
+      drawCore(seq);
+    };
+    const draw = core.draw.bind(core);
+    core.draw = (seq) => {
+      p.drawStart();
+      draw(seq);
+      p.drawEnd();
+    };
   }
 
   // ----------------------------------------------------------------------- public
@@ -951,7 +1014,8 @@ export class StreamLoop {
         `render-stream.${protocol}`,
         {
           open: () => this.onOpen(conn),
-          message: (d) => this.onMessage(conn, d),
+          messageTimestamp: this.o.latProbe !== undefined,
+          message: (d, eventTime) => this.onMessage(conn, d, eventTime),
           close: (code, reason) => {
             if (conn === this.conn) conn.closeInfo = { code, reason };
           },
@@ -1049,7 +1113,11 @@ export class StreamLoop {
     undrawn.length = 0;
   }
 
-  private onMessage(conn: Connection, data: ArrayBuffer | string): void {
+  private onMessage(
+    conn: Connection,
+    data: ArrayBuffer | string,
+    _eventTime?: number,
+  ): void {
     if (conn !== this.conn || this.phase !== "streaming") return;
     try {
       if (typeof data === "string") this.onHostText(conn, data);
@@ -1165,6 +1233,7 @@ export class StreamLoop {
         seq: m.seq,
         frame: m.frame,
         arrivalMs: now,
+        tUs: this.o.core.transactionTimeUs?.(),
       });
     } catch {
       /* Observation cannot fail playback. */
@@ -1352,7 +1421,7 @@ export class StreamLoop {
     this.timerId = null;
   }
 
-  private readonly onFrame = (timestamp?: number): void => {
+  private onFrame = (timestamp?: number): void => {
     const drawsBefore = this.drawSerial;
     const cycleWasOpen = this.starvation?.isOpen === true;
     this.frameId = null;

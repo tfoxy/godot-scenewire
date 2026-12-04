@@ -19,6 +19,7 @@
 //                               host needs GRC_LIVE_EXPOSE=lan unless loopback (non-loopback; 2)
 //   GRC_LIVE_WT_LISTEN          CAR2: the same for `wt` (default 127.0.0.1 and --wt-port)
 // and from flags:
+//   --latency-bench-frames=N small /16 fixture with async formation at 60 Hz for N frames
 //   --benchmark=16|18 engine-free animated scene, anchored 60 Hz callbacks (default: old fixture)
 //   --items=N         benchmark rectangle count (default 1024)
 //   --frames=N        stop after N callbacks (default 0: until signal)
@@ -347,6 +348,7 @@ int main(int argc, char **argv) {
   std::string track_caps;
   unsigned long big_resource_mib = 0;
   int benchmark = 0;
+  bool latency_bench = false;
   unsigned long item_count = 1024;
   unsigned long frames = 0;
   for (int i = 1; i < argc; ++i) {
@@ -361,6 +363,14 @@ int main(int argc, char **argv) {
         return 2;
       }
       benchmark = std::atoi(v);
+    } else if (const char *v = value_of("--latency-bench-frames")) {
+      char *end = nullptr;
+      frames = std::strtoul(v, &end, 10);
+      if (*end != '\0' || frames < 1 || frames > 1000000) {
+        std::fprintf(stderr, "rs_live_host: --latency-bench-frames needs 1..1000000\n");
+        return 2;
+      }
+      latency_bench = true;
     } else if (const char *v = value_of("--items")) {
       item_count = std::strtoul(v, nullptr, 10);
       if (item_count < 1 || item_count > 32768) return 2;
@@ -618,6 +628,9 @@ int main(int argc, char **argv) {
     const char *subprotocol = benchmark == 18 ? kSubprotocolV18 : kSubprotocolV16;
     server_config.subprotocols = {subprotocol};
     server_config.hello_token_subprotocols = {subprotocol};
+  } else if (latency_bench) {
+    server_config.subprotocols.insert(server_config.subprotocols.begin(), kSubprotocolV16);
+    server_config.hello_token_subprotocols.push_back(kSubprotocolV16);
   }
   server_config.auth_token = token;
   server_config.enforce_origins = sabotage != "accept-any-origin";
@@ -649,6 +662,9 @@ int main(int argc, char **argv) {
   if (benchmark != 0) {
     services.config["subprotocols"] = server_config.subprotocols.front();
     services.config["hello_token_subprotocols"] = server_config.subprotocols.front();
+  } else if (latency_bench) {
+    services.config["subprotocols"] = "render-stream.16,render-stream.7,render-stream.6";
+    services.config["hello_token_subprotocols"] = "render-stream.7,render-stream.16";
   }
   services.config["max_inbound_text"] = std::to_string(server_config.max_inbound_text);
   services.config["max_queued_bytes"] = std::to_string(server_config.max_queued_bytes);
@@ -826,6 +842,10 @@ int main(int argc, char **argv) {
   policy.max_payload_bytes = 16777216;
   tmpl.resources = resources_info(policy, Fetch::Http);
   tmpl.resources.auth = token.empty() ? Auth::None : Auth::Bearer;
+  if (latency_bench) {
+    live_config.formation = Formation::Thread;
+    live_config.formation_wait = false;
+  }
   Hub hub(&transport, live_config, tmpl);
   ServingSummary serving;
   // TRK1: the track hub and its recording receiver, as entry.cpp builds them.
@@ -1026,7 +1046,7 @@ int main(int argc, char **argv) {
       std::fflush(timeline);
       timeline_at = now + 1000000000ull;
     }
-    if (benchmark != 0) {
+    if (benchmark != 0 || latency_bench) {
       std::this_thread::sleep_until(start + std::chrono::nanoseconds(frame * 1000000000ull / 60));
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(16));

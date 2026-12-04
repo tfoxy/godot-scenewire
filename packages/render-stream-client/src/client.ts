@@ -37,6 +37,7 @@ import {
   loadingPreviewRequest,
 } from "./hello";
 import type { HintEntry } from "./hints";
+import { LatProbe, latProbeEnabled } from "./lat-probe";
 import {
   CORE_LOAD_TIMEOUT_MS,
   CoreLoadError,
@@ -472,6 +473,7 @@ const EMPTY_STATS: RenderStreamStats = Object.freeze({
 });
 
 class Client implements RenderStreamClient {
+  private readonly latProbe = latProbeEnabled() ? new LatProbe() : null;
   private loop: StreamLoop | null = null;
   private core: WasmStreamCore | null = null;
   private loading: Promise<void> | null = null;
@@ -824,6 +826,12 @@ class Client implements RenderStreamClient {
       this.o.resourceHints,
       this.o.clientTweens,
     );
+    const lat = this.latProbe;
+    if (lat) {
+      if (!mod.prof_enable || !mod.prof_take)
+        throw new CoreLoadError("latProbe requires a probe-enabled wasm build");
+      mod.prof_enable(true);
+    }
     const build = (protocol: RenderStreamProtocol): GswRs => {
       const presentation = this.endpoint.presentation;
       if (presentation) {
@@ -860,6 +868,30 @@ class Client implements RenderStreamClient {
         throw new CoreLoadError(`the core refused the canvas: ${String(e)}`);
       }
       try {
+        if (lat) {
+          if (!g.lat_take || !g.lat_gpu_hooks || !mod.prof_take)
+            throw new CoreLoadError(
+              "latProbe requires a probe-enabled wasm build",
+            );
+          g.lat_gpu_hooks(lat.gpuStart, lat.gpuEnd);
+          const accept = g.live_accept.bind(g);
+          const draw = g.draw.bind(g);
+          const take = g.lat_take.bind(g);
+          const resetProfile = mod.prof_take;
+          g.live_accept = (len) => {
+            try {
+              return accept(len);
+            } finally {
+              lat.accepted();
+            }
+          };
+          g.draw = () => {
+            resetProfile();
+            const result = draw();
+            lat.phases(take());
+            return result;
+          };
+        }
         if (presentation) g.set_window(presentation[0], presentation[1]);
       } catch (e) {
         g.free();
@@ -885,10 +917,12 @@ class Client implements RenderStreamClient {
     this.ext?.bind(this.core);
     // This can precede the session's executor: create its context with the same attributes.
     const gl = canvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
+    if (lat) lat.bindGl(gl);
     const gpuFormats = gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
     this.loop = new StreamLoop({
+      latProbe: lat ?? undefined,
       core: this.core,
       transport: this.carrierFactory,
       endpoint: this.endpoint,

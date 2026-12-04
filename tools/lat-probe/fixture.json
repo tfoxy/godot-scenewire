@@ -1,0 +1,73 @@
+{
+  "origin": 1000000,
+  "messages": [
+    {
+      "seq": 1,
+      "ev_ts": 10,
+      "t_handler": 11,
+      "t_accept_end": 13,
+      "bytes": 100,
+      "applied_in_message": false,
+      "t_apply0": null,
+      "t_apply1": null
+    },
+    {
+      "seq": 2,
+      "ev_ts": 14,
+      "t_handler": 15,
+      "t_accept_end": 16,
+      "bytes": 120,
+      "applied_in_message": false,
+      "t_apply0": null,
+      "t_apply1": null
+    },
+    {
+      "seq": 3,
+      "ev_ts": null,
+      "t_handler": 40,
+      "t_accept_end": 42,
+      "bytes": 80,
+      "applied_in_message": false,
+      "t_apply0": null,
+      "t_apply1": null
+    }
+  ],
+  "frames": [
+    {
+      "frame": 1,
+      "raf_ts": 19,
+      "t_frame_start": 20,
+      "t_apply0": 21,
+      "t_apply1": 23,
+      "t_before_draw1": 24,
+      "t_draw0": 25,
+      "cover_ms": 1,
+      "exec_prep_ms": 2,
+      "exec_issue_ms": 3,
+      "exec_blit_ms": 1,
+      "calls": 8,
+      "t_draw1": 33,
+      "t_task_end": 34,
+      "seqs": [1, 2],
+      "gpu_ms": 5
+    },
+    {
+      "frame": 2,
+      "raf_ts": 44,
+      "t_frame_start": 45,
+      "t_apply0": 46,
+      "t_apply1": 49,
+      "t_before_draw1": 51,
+      "t_draw0": 52,
+      "cover_ms": 2,
+      "exec_prep_ms": 3,
+      "exec_issue_ms": 2,
+      "exec_blit_ms": 1,
+      "calls": 4,
+      "t_draw1": 61,
+      "t_task_end": 62,
+      "seqs": [3],
+      "gpu_ms": null
+    }
+  ]
+}

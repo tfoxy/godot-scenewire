@@ -1,6 +1,7 @@
 #include "rs_page_allocator.h"
 #include "rs_ws.h"
 
+#include "rs_latency_probe.h"
 #include "rs_platform.h"
 
 #include <algorithm>
@@ -672,6 +673,11 @@ class SendQueue {
 // Connection state (I/O thread only, guarded by Impl::mu).
 // ---------------------------------------------------------------------------
 
+struct TracedTransaction {
+  std::uint64_t end_offset;
+  latency_probe::Transaction tx;
+};
+
 struct Conn {
   rs::SocketHandle fd = rs::kInvalidSocket;
   std::uint32_t id = 0;
@@ -691,6 +697,8 @@ struct Conn {
   std::uint64_t max_queued_bytes_seen = 0;
   std::uint64_t sent_bytes = 0;
   std::uint64_t sent_messages = 0;
+  // Only allocated by an opted-in transaction enqueue. Offsets count WebSocket bytes.
+  std::unique_ptr<std::deque<TracedTransaction>> traced_transactions;
   std::uint64_t received_text = 0;
   // CAR4 (D12). peer_loopback: the peer's address is 127/8, ::1 or ::ffff:127/104. sniffed: the
   // first byte was judged (only with ServerConfig::tls). With `tls`, send_q still holds the
@@ -918,6 +926,19 @@ struct Server::Impl {
     }
   }
 
+  void trace_write(Conn &c, std::FILE *file, std::size_t n) {
+    bool completed = false;
+    if (c.traced_transactions) {
+      auto &pending = *c.traced_transactions;
+      while (!pending.empty() && pending.front().end_offset <= c.sent_bytes) {
+        latency_probe::trace(file, "write", c.id, pending.front().tx, c.sent_bytes, n);
+        pending.pop_front();
+        completed = true;
+      }
+    }
+    if (!completed) latency_probe::trace(file, "write", c.id, {}, c.sent_bytes, n);
+  }
+
   // CAR4: the TLS half of try_flush. Sends pending ciphertext; when it is all on the socket,
   // encrypts the next kTlsChunk of plaintext (at most up to a segment's end) and goes on, until
   // the socket would block, both queues are empty, or this pass has encrypted kFlushSliceBytes.
@@ -930,6 +951,13 @@ struct Server::Impl {
         const std::ptrdiff_t n = rs::socket_send(c.fd, c.tls_out.data() + c.tls_out_off, c.tls_out.size() - c.tls_out_off);
         if (n > 0) {
           c.tls_out_off += static_cast<std::size_t>(n);
+          // The plaintext offset is on the socket only once its ciphertext has flushed.
+          if (std::FILE *file = latency_probe::trace_file(); file && c.opened &&
+              c.tls_out_off == c.tls_out.size() && c.traced_transactions &&
+              !c.traced_transactions->empty() &&
+              c.traced_transactions->front().end_offset <= c.sent_bytes) {
+            trace_write(c, file, static_cast<std::size_t>(n));
+          }
           continue;
         }
         if (n < 0 && (rs::last_socket_error().kind == rs::SockErr::WouldBlock)) return;
@@ -967,6 +995,9 @@ struct Server::Impl {
       if (n > 0) {
         c.send_q.consume(static_cast<std::size_t>(n));
         c.sent_bytes += static_cast<std::uint64_t>(n);
+        if (std::FILE *file = latency_probe::trace_file(); file && c.opened) {
+          trace_write(c, file, static_cast<std::size_t>(n));
+        }
         budget -= static_cast<std::size_t>(n);
         continue;
       }
@@ -1739,7 +1770,19 @@ struct Server::Impl {
       if (it == conns.end() || it->second.phase != Conn::Phase::Open || it->second.shutdown_after_flush) {
         ok = false;
       } else if (enqueue_raw(it->second, std::move(frame), /*bypass_limit=*/false)) {
-        it->second.sent_messages++;
+        Conn &c = it->second;
+        ++c.sent_messages;
+        if (std::FILE *file = latency_probe::trace_file()) {
+          const std::uint64_t end_offset = c.sent_bytes + c.send_q.size();
+          const auto tx = latency_probe::sending;
+          if (tx.seq != 0) {
+            if (!c.traced_transactions) {
+              c.traced_transactions = std::make_unique<std::deque<TracedTransaction>>();
+            }
+            c.traced_transactions->push_back({end_offset, tx});
+          }
+          latency_probe::trace(file, "enqueue", id, tx, end_offset, c.sent_messages);
+        }
         ok = true;
       } else {
         begin_close(it->second, 1008, "queued bytes exceeded");
