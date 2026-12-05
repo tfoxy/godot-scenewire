@@ -2968,6 +2968,7 @@ impl Applier {
             self.frozen_res_dirty = true;
         }
         let frozen = !self.frozen.is_empty();
+        let hold_frozen = frozen && !self.ov_sabotage.frozen_still_applies;
         let reconcile = std::mem::take(&mut self.reconcile_frozen);
         self.static_render.released = false;
         // Mesh residency first (the lowering draws the resident surfaces): the native receiver
@@ -3000,7 +3001,7 @@ impl Applier {
         let removed_vec: Vec<Id>;
         let removed: &[Id] = if self.surface.is_some() {
             &surface_rems
-        } else if frozen {
+        } else if hold_frozen {
             removed_vec = delta
                 .items_removed
                 .iter()
@@ -3067,10 +3068,10 @@ impl Applier {
         // ancestor (anywhere up its parent chain) is held from its first frame. A fresh applier's
         // first apply (a coding resync's rebuild) has no held records: it draws the members from
         // the state, so the frozen subtree shows the host's state at the resync, and holds them
-        // from the next transaction on. `frozen-still-applies` leaves the upserts in (it skips
-        // only the removals), so the freeze-then-apply shot changes.
+        // from the next transaction on. `frozen-still-applies` accepts both upserts and removals
+        // so the frozen subtree paints the host changes.
         let up_vec: Vec<Id>;
-        if frozen && !self.ov_sabotage.frozen_still_applies {
+        if hold_frozen {
             let first = self.first;
             let mut free = std::collections::HashSet::new();
             up_vec = upserted
@@ -3286,8 +3287,8 @@ impl Applier {
                 .items
                 .keys()
                 .filter(|id| {
-                    (!state.items.contains_key(id) || !self.is_member(**id))
-                        && !self.frozen.contains_key(id)
+                    !(state.items.contains_key(id) && self.is_member(**id)
+                        || hold_frozen && self.frozen.contains_key(id))
                 })
                 .copied()
                 .collect();

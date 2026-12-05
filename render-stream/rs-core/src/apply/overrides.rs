@@ -228,8 +228,8 @@ pub struct OverrideSabotage {
     /// INP1 `inverse-skip`: [`Applier::to_game`] returns the hit item with the point unmapped
     /// (the inverse of the item's effective override is never applied).
     pub inverse_skip: bool,
-    /// FRZ-HOOK `frozen-still-applies`: a frozen item's upsert still applies (only the removal is
-    /// skipped), so the freeze-then-apply shot changes. Fails the freeze-then-apply check.
+    /// FRZ-HOOK `frozen-still-applies`: host upserts and removals still apply to frozen items.
+    /// Fails the freeze-then-apply check.
     pub frozen_still_applies: bool,
     /// FRZ-HOOK `frozen-sweeps`: [`Applier::referenced_payload_hashes`] omits the frozen
     /// subtree's payloads, so the retention sweep drops them. Fails the retention check.

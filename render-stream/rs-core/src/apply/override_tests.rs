@@ -1447,6 +1447,83 @@ fn sabotage_frozen_still_applies_is_caught() {
 }
 
 #[test]
+fn sabotage_frozen_still_applies_matches_browser_sequence() {
+    let store = PayloadStore::default();
+    let mut state = base();
+    state.seq = 1;
+    for id in [G, P, C1, C2, Q] {
+        state.items.get_mut(&id).unwrap().origin = Origin::Adopted;
+    }
+    let first = TxDelta {
+        seq: state.seq,
+        ..full_delta(&state)
+    };
+    let mut sabotaged = applier();
+    sabotaged.ov_sabotage.frozen_still_applies = true;
+    let mut unfrozen = applier();
+    for ap in [&mut sabotaged, &mut unfrozen] {
+        ap.prepare(&state, &first);
+        ap.apply(&state, &first, &store);
+    }
+    let rest = unfrozen.paint_digest();
+
+    // The fixture deletes a child before moving the parent. The browser can refresh the
+    // freeze after accepting the deletion, while the original children are still painted.
+    state.seq = 2;
+    state.items.get_mut(&P).unwrap().children = vec![C1];
+    state.items.remove(&C2);
+    let removal = TxDelta {
+        seq: state.seq,
+        items_upserted: vec![P],
+        items_removed: vec![C2],
+        ..TxDelta::default()
+    };
+    for ap in [&mut sabotaged, &mut unfrozen] {
+        ap.prepare(&state, &removal);
+    }
+    let (ids, vals) = frozen_table(P);
+    sabotaged.set_overrides(&ids, &vals).unwrap();
+    assert_eq!(
+        sabotaged.refresh_overrides(&state, &store),
+        Refresh::Deferred
+    );
+    assert_eq!(sabotaged.paint_digest(), rest);
+    for ap in [&mut sabotaged, &mut unfrozen] {
+        ap.apply(&state, &removal, &store);
+    }
+    let before_move = unfrozen.paint_digest();
+
+    state.seq = 3;
+    state.items.get_mut(&P).unwrap().xform[4] += 10.0;
+    let movement = TxDelta {
+        seq: state.seq,
+        items_upserted: vec![P],
+        ..TxDelta::default()
+    };
+    let apply_move = |ap: &mut Applier| {
+        ap.prepare(&state, &movement);
+        ap.apply(&state, &movement, &store).why
+    };
+    assert_eq!(apply_move(&mut unfrozen), 0);
+    let why = apply_move(&mut sabotaged);
+    assert_ne!(
+        unfrozen.paint_digest(),
+        before_move,
+        "the host move must paint"
+    );
+    assert_eq!(
+        sabotaged.items[&C1].draw_xform,
+        unfrozen.items[&C1].draw_xform
+    );
+    assert_eq!(
+        sabotaged.paint_digest(),
+        unfrozen.paint_digest(),
+        "the sabotaged freeze must paint the host move without the deleted child"
+    );
+    assert_eq!(why, 0, "the parent move must take the rows-only path");
+}
+
+#[test]
 fn unfreeze_reapplies_a_skipped_change() {
     let store = PayloadStore::default();
     let mut s = base();
