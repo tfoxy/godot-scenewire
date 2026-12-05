@@ -423,6 +423,18 @@
       "exclusive": true
     },
     {
+      "why": "machine-wide admission queue wrapper: legs run through it unchanged; its shell is checked by pure",
+      "paths": ["scripts/heavy.sh"],
+      "reach": ["pure"],
+      "exclusive": true
+    },
+    {
+      "why": "latency-probe trace analysis tooling and its own unit test: run by hand; no gate leg runs it",
+      "paths": ["tools/lat-probe/**"],
+      "reach": ["none"],
+      "exclusive": true
+    },
+    {
       "why": "rs-core's examples (parse_cost, BIN-D's coded_decode): standalone benches run by hand; no receiver links them, so only the crate's own build and tests reach them",
       "paths": ["render-stream/rs-core/examples/**"],
       "reach": ["pure", "cargo:render-stream/rs-core"],

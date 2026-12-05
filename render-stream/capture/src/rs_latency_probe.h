@@ -6,12 +6,14 @@
 #include <cstdlib>
 #include <mutex>
 
+#include "rs_platform.h"
+
 namespace grc::latency_probe {
 
 // Keep the disabled path to one cached lookup and skip all timing and queue bookkeeping.
 inline std::FILE *trace_file() {
   static std::FILE *const file = []() {
-    const char *path = std::getenv("GRC_LATENCY_TRACE");
+    const char *path = rs::env("GRC_LATENCY_TRACE");
     return path != nullptr && *path != '\0' ? std::fopen(path, "w") : nullptr;
   }();
   return file;
