@@ -19,6 +19,137 @@ sets the requested maximum sides in pixels (the defaults); `page` accepts 16, 32
 accepts 0, 16 or 32. Region 0 requests page previews only. Full pixels replace previews, and static
 subtree caches keep waiting for full pixels.
 
+## Receiver in a worker
+
+The default entry point, `createRenderStreamClient`, runs the receiver on the main thread. To opt
+in, use `createRenderStreamWorkerClient` from `@scenewire/render-stream-client/worker`. It returns
+a client synchronously and defaults `receiverThread` to `"worker"`. Select `receiverThread: "main"`
+to use the same client interface with the main-thread receiver.
+
+Define `setup(init)` in a module that can run in either scope. It returns `{ extensions }`, with
+optional `pointerTargets` configuration for synchronous pointer target resolution. The same
+function runs in the worker after it receives the canvas, or on the main thread when you select
+`"main"` or the client falls back. In `"main"` mode, supplying `extensions` directly bypasses
+`setup`. Pass structured-cloneable data as `init`.
+
+```ts
+// receiver-setup.ts
+import type { RenderStreamWorkerSetup } from "@scenewire/render-stream-client/worker-entry";
+
+export const setup: RenderStreamWorkerSetup<{ publishFrameSeq: boolean }> = (
+  init,
+) => ({
+  extensions: init.publishFrameSeq
+    ? [{ id: "frame-seq", publish: (frame) => frame.seq }]
+    : [],
+});
+```
+
+In your dedicated worker module, call `startRenderStreamWorker(setup)` once. The helper handles
+startup, canvas adoption and the receiver lifecycle.
+
+```ts
+// stream-worker.ts
+import { startRenderStreamWorker } from "@scenewire/render-stream-client/worker-entry";
+import { setup } from "./receiver-setup";
+
+startRenderStreamWorker(setup);
+```
+
+Use a lazy `import()` behind your application's opt-in so the default bundle carries no receiver
+worker code. Keep the literal `new Worker(new URL(..., import.meta.url), { type: "module" })`
+inside the factory so bundlers such as Vite can find the worker entry. The factory lets the
+client create the worker at `connect()` after checking for browser support.
+
+```ts
+// receiver.ts
+import { createRenderStreamClient } from "@scenewire/render-stream-client";
+import type { RenderStreamClientOptions } from "@scenewire/render-stream-client";
+
+export async function mountReceiver(
+  options: Pick<RenderStreamClientOptions, "canvas" | "core" | "endpoint">,
+  useWorker: boolean,
+) {
+  if (!useWorker) {
+    const client = createRenderStreamClient(options);
+    client.connect();
+    return client;
+  }
+
+  const { createRenderStreamWorkerClient } =
+    await import("@scenewire/render-stream-client/worker");
+  const { setup } = await import("./receiver-setup");
+  const client = createRenderStreamWorkerClient({
+    ...options,
+    receiverThread: "worker",
+    worker: () =>
+      new Worker(new URL("./stream-worker.ts", import.meta.url), {
+        type: "module",
+      }),
+    setup,
+    init: { publishFrameSeq: true },
+  });
+  client.connect();
+  return client;
+}
+```
+
+Worker mode throws `TypeError` if you supply a `transport` function, `extensions` or `recorder`.
+Declare extensions through `setup` and select the main thread for a custom transport or recorder.
+
+### Extension data on the main thread
+
+`SplitExtension` is available from both worker subpaths. The existing extension hooks run where
+the receiver draws. Three optional hooks let the page exchange data with the extension.
+
+- `publish(frame)` runs after a draw. Return a structured-cloneable value or `undefined` to keep
+  the previous value. On the main thread, `client.published(id)` returns `undefined` until a
+  value arrives. `client.onPublished(listener)` calls the listener with the extension id when a
+  value arrives and returns an unsubscribe function.
+- `annotateHit(item, query, frame)` supplies a structured-cloneable value for a pick candidate.
+  Return `null` to omit it. Read it synchronously with `client.hitAnnotation(id, item)`, which
+  returns `null` when there is no annotation. Worker picking is on by default and can be disabled
+  with `hits: false`.
+- `onControl(message)` receives the structured-cloneable message sent by
+  `client.control(id, message)`. Call `session.requestRedraw()` from the extension if the message
+  changes what it draws.
+
+In worker mode, synchronous hit answers come from the latest draw snapshot the page has received.
+`client.published(id)` keeps the latest value the extension supplied in the current connection,
+which can come from an earlier draw. A control message can change a later draw. With the
+main-thread receiver, `hitAnnotation` queries the live receiver on demand and `control` calls
+the hook directly.
+
+### Startup and canvas ownership
+
+`client.receiverThread()` reports `"pending"` during worker startup, `"worker"` once the canvas
+transfers off the page, or `"main"` once the main-thread receiver is created. If worker startup
+fails before the transfer, the client tries the main thread on the same canvas.
+`client.fallbackReason()` names the reason for the attempt or returns `null` if there was no fallback.
+
+If fallback throws before creating the main-thread receiver, for example if `setup` throws,
+`receiverThread()` stays `"pending"` and `fallbackReason()` still names the attempted fallback.
+Watch `onStatus` for the terminal `failed` status with reason `receiver-worker`.
+
+| Fallback reason       | When it applies                                                                  |
+| --------------------- | -------------------------------------------------------------------------------- |
+| `no-offscreen`        | Creation detects missing `Worker`, `OffscreenCanvas` or canvas transfer support. |
+| `worker-start`        | The factory or startup message fails, or the worker errors before it is ready.   |
+| `worker-timeout`      | The worker does not become ready before the startup deadline.                    |
+| `worker-core-load`    | The worker cannot load the receiver core.                                        |
+| `worker-no-raf`       | `requestAnimationFrame` is unavailable in the worker.                            |
+| `no-offscreen-webgl2` | The worker cannot create a WebGL2 context on a probe `OffscreenCanvas`.          |
+| `transfer-failed`     | `canvas.transferControlToOffscreen()` throws.                                    |
+
+After `transferControlToOffscreen()` succeeds, the worker owns the backing size and fallback ends.
+Use CSS for page layout and never write `canvas.width` or `canvas.height` after transfer. A fatal
+worker error at that point reports a failed status with reason `receiver-worker`. Create a new
+client with a fresh canvas to recover.
+
+Enabling the latency probe with `?latProbe=1` requires a probe-enabled WASM build. In worker
+mode, marks such as `lat:f<N>:s` and `lat:f<N>:e` are emitted on the worker thread. Inspect them
+in a trace that includes the worker thread.
+
 ## Pacing
 
 `pacing` selects credit settings and, for saver, client presentation slots. It changes
