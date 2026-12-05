@@ -104,6 +104,7 @@ export function coreItemQuery(
   core: () => Pick<
     ExtensionCore,
     | "queryItem"
+    | "queryDisplayedTransform"
     | "itemVisible"
     | "queryChildren"
     | "queryControlRect"
@@ -112,7 +113,7 @@ export function coreItemQuery(
   > | null,
 ): ItemQuery {
   const item = (id: number): ArrayLike<number> => core()?.queryItem(id) ?? [];
-  return {
+  const query: ItemQuery = {
     parent: (id) => {
       const f = item(id);
       return f.length > 0 && f[0] >= 0 ? f[0] : null;
@@ -122,6 +123,12 @@ export function coreItemQuery(
       const f = item(id);
       if (f.length === 0 || f[2] === 0) return null;
       return [f[3], f[4], f[5], f[6], f[7], f[8]];
+    },
+    displayedTransform: (id) => {
+      const current = core();
+      return current?.queryDisplayedTransform
+        ? current.queryDisplayedTransform(id)
+        : query.transform(id);
     },
     rect: (id) => {
       const f = item(id);
@@ -144,6 +151,7 @@ export function coreItemQuery(
     meta: () => null,
     hitTest: (x, y) => core()?.hitTest(x, y) ?? null,
   };
+  return query;
 }
 
 /** The default climb: the first item up from `hit` that names a node, else `hit`. */

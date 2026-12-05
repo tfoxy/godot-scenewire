@@ -168,6 +168,8 @@ export interface GswRs {
   take_removed(): Uint32Array;
   /** Whole override table, 16 floats per id; last four are clip outsets (L/T/R/B). */
   set_overrides(ids: Uint32Array, vals: Float32Array): number;
+  /** Recognizes the raise flag in the packed override hold mode. */
+  override_raise_supported?(): boolean;
   refresh_overrides(): number;
   /** Cached-subtree support; older wasm treats hold value 2 as frozen. */
   invalidate_static?(id: number): boolean;

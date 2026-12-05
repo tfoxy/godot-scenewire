@@ -125,6 +125,14 @@ export interface OverrideValues {
   /** Hold the subtree. `apply` keeps its records and skips its upserts
    * and removals until it is cleared. `get` also reports true for a cached subtree. */
   frozen?: boolean;
+  /** Draw this item's subtree after every other item in its canvas. Applies to root-viewport
+   * canvases and keeps rectangle clips (`clip_contents`). Raised items keep their relative Z
+   * and draw order. If raising a member puts it in a different draw-order band from its canvas
+   * group's owner, it leaves that group's composite (its mask, modulate and shader), as with a
+   * different `z_index`. Raise the group's owner to move the whole composite. Tree-order input
+   * picking follows the host's GUI order.
+   * Older wasm ignores raise. */
+  raise?: boolean;
   /** Enlarge this item's child clip in presentation px: [left, top, right, bottom].
    * Values are expected to be >= 0. Applied after transforming its clip box, before
    * intersecting the ancestor clip. Has no effect on an item that does not clip. */
@@ -137,14 +145,14 @@ export interface OverrideValues {
  * already has changes nothing.
  *
  * Single ownership per id: the table holds ONE entry per item (transform, modulate, visible,
- * hold mode and clipOutset together), and `set`, `translate`, `scaleAbout`, `setGlobal`, `freeze`,
+ * hold mode, raise and clipOutset together), and `set`, `translate`, `scaleAbout`, `setGlobal`, `freeze`,
  * `cache` and `clear` all replace or remove values another module may have written on the same id (`set` and `clear`
  * replace all values). Modules sharing a client must write disjoint ids (or one module composes the
  * others' wishes). When two modules' `beforeDraw` change the same id, the host logs one
  * `console.warn` per module pair. */
 export interface OverrideTable {
   /** Replaces the item's whole override with these values (absent ones: identity, white,
-   * visible, not frozen, zero clip outset). */
+   * visible, not frozen, not raised, zero clip outset). */
   set(id: number, o: OverrideValues): void;
   /** FRZ-HOOK: set or clear the item's `frozen` flag, leaving the other values as they are. */
   freeze(id: number, on: boolean): void;
@@ -175,15 +183,24 @@ export interface OverrideTable {
   readonly size: number;
 }
 
-/** Reads the game's resolved state (the newest accepted transaction; while a transaction waits
- * for its payloads that is one ahead of the drawn picture). No override is applied. For many ids
- * per frame use `queryVisibleMany` / `queryItemRows` (one core call per list), and skip the work
- * while `queryEpoch` holds. */
+/** Reads the game's resolved state from the newest accepted transaction, which may be waiting
+ * for payloads before it can draw. Host state queries exclude extension overrides. See
+ * `displayedTransform` and `hitTest` for their display semantics. For many ids per frame use
+ * `queryVisibleMany` / `queryItemRows` (one core call per list), and skip the batch while
+ * `queryEpoch` holds. */
 export interface ItemQuery {
   parent(id: number): number | null;
   children(id: number): Uint32Array;
   /** Latest accepted host transform, before client tweens and extension overrides. */
   transform(id: number): Affine2D | null;
+  /** Global draw transform used as the base for `setGlobal`, or null without a resolved
+   * transform. Uses the newest accepted hierarchy and host transforms with the current client
+   * tween or held poses where available. While payloads are pending, this can combine newer
+   * host state with poses from the previous picture. Extension transform overrides are excluded.
+   * Tween samples can change between draws without advancing `queryEpoch`.
+   * The host's query always provides this method and falls back to `transform` on cores
+   * that lack the display query. */
+  displayedTransform?(id: number): Affine2D | null;
   /** The global AABB of the item's own commands, presentation px (null: it draws nothing). */
   rect(id: number): Rect | null;
   /** The global AABB of the Control's laid-out box, presentation px, before overrides.
@@ -327,8 +344,8 @@ export function queryItemRows(
  * `subtreeRect` or `visible` may answer differently: an applied or accepted transaction changed an
  * item or a canvas, or the session changed. A transaction that changes no item (a static scene still gets a
  * new `seq` every frame) keeps it, so a module may keep what it computed from the query while the
- * epoch holds. `meta` and `hitTest` are not covered. Null for a query that has no epoch (any
- * `ItemQuery` but the client's own): treat every frame as changed.
+ * epoch holds. `displayedTransform`, `meta` and `hitTest` are not covered. Null for a query that
+ * has no epoch (any `ItemQuery` but the client's own): treat every frame as changed.
  */
 export function queryEpoch(query: ItemQuery): number | null {
   return (query as BatchItemQuery)[BATCH_QUERY]?.epoch() ?? null;
@@ -341,15 +358,16 @@ export interface ExtensionCore {
   setLogRemoved(on: boolean): void;
   takeRemoved(): Uint32Array;
   /** The whole table: ids and 16 floats each (6 affine, 4 modulate, 1 visible,
-   * 1 hold (0 live, 1 frozen, 2 cached), 4 clip outsets in left/top/right/bottom order). */
+   * 1 hold and raise (0 live, 1 frozen, 2 cached, plus 4 when raised),
+   * 4 clip outsets in left/top/right/bottom order). */
   setOverrides(ids: Uint32Array, vals: Float32Array): void;
   invalidateStatic?(id: number): boolean;
   /** Compose a changed table now (0 clean, 1 deferred to the pending apply, 2 moved, 3 walked). */
   refreshOverrides(): number;
   /** `[parent, visible, has_xform, xform x6, has_rect, rect x4]`, or empty. The answer may be
-   * the core's one scratch row: read it before the next `queryItem`. */
+   * the core's one scratch row. Read it before the next `queryItem` or `queryDisplayedTransform`. */
   queryItem(id: number): ArrayLike<number>;
-  /** Internal setGlobal base: includes client tweens, excludes extension overrides. */
+  /** The shared base for `displayedTransform` and `setGlobal`, before extension transforms. */
   queryDisplayedTransform?(id: number): Affine2D | null;
   /** `queryItem`'s `visible` from the ancestor walk alone (false for no such item). */
   itemVisible(id: number): boolean;
@@ -437,8 +455,11 @@ interface Entry {
   modulate: RGBA;
   visible: boolean;
   hold: 0 | 1 | 2;
+  raise: boolean;
   clipOutset: readonly [number, number, number, number];
 }
+
+export const OVERRIDE_RAISE_FLAG = 4;
 
 const same = (a: readonly number[], b: readonly number[]): boolean => {
   if (a.length !== b.length) return false;
@@ -462,7 +483,6 @@ class Table implements OverrideTable {
 
   constructor(
     private readonly query: ItemQuery,
-    private readonly displayed?: (id: number) => Affine2D | null,
     private readonly invalidate?: (id: number) => boolean,
   ) {}
 
@@ -480,6 +500,7 @@ class Table implements OverrideTable {
       old &&
       old.visible === e.visible &&
       old.hold === e.hold &&
+      old.raise === e.raise &&
       same(old.xform, e.xform) &&
       same(old.modulate, e.modulate) &&
       same(old.clipOutset, e.clipOutset)
@@ -517,6 +538,7 @@ class Table implements OverrideTable {
       modulate: o.modulate ? ([...o.modulate] as RGBA) : WHITE,
       visible: o.visible ?? true,
       hold: o.frozen ? 1 : 0,
+      raise: o.raise ?? false,
       clipOutset: o.clipOutset ? [...o.clipOutset] : [0, 0, 0, 0],
     });
   }
@@ -540,6 +562,7 @@ class Table implements OverrideTable {
       modulate: old?.modulate ?? WHITE,
       visible: old?.visible ?? true,
       hold,
+      raise: old?.raise ?? false,
       clipOutset: old?.clipOutset ?? [0, 0, 0, 0],
     });
   }
@@ -551,6 +574,7 @@ class Table implements OverrideTable {
       modulate: old?.modulate ?? WHITE,
       visible: old?.visible ?? true,
       hold: old?.hold ?? 0,
+      raise: old?.raise ?? false,
       clipOutset: old?.clipOutset ?? [0, 0, 0, 0],
     });
   }
@@ -564,8 +588,8 @@ class Table implements OverrideTable {
   }
 
   setGlobal(id: number, xf: Affine2D): void {
-    const resolved = this.displayed
-      ? this.displayed(id)
+    const resolved = this.query.displayedTransform
+      ? this.query.displayedTransform(id)
       : this.query.transform(id);
     if (resolved === null) return;
     const p = this.query.parent(id);
@@ -584,6 +608,7 @@ class Table implements OverrideTable {
           modulate: e.modulate,
           visible: e.visible,
           frozen: e.hold !== 0,
+          raise: e.raise,
           clipOutset: e.clipOutset,
         }
       : null;
@@ -631,7 +656,8 @@ class Table implements OverrideTable {
       vals.set(e.xform, k * 16);
       vals.set(e.modulate, k * 16 + 6);
       vals[k * 16 + 10] = e.visible ? 1 : 0;
-      vals[k * 16 + 11] = e.hold;
+      // Float 11 packs the hold mode in bits 0–1 and raise in bit 2.
+      vals[k * 16 + 11] = e.hold | (e.raise ? OVERRIDE_RAISE_FLAG : 0);
       vals.set(e.clipOutset, k * 16 + 12);
       k++;
     }
@@ -710,6 +736,10 @@ export class ExtensionHost {
         if (f.length === 0 || f[2] === 0) return null;
         return [f[3], f[4], f[5], f[6], f[7], f[8]];
       },
+      displayedTransform: (id) =>
+        this.core?.queryDisplayedTransform
+          ? this.core.queryDisplayedTransform(id)
+          : query.transform(id),
       rect: (id) => {
         const f = this.item(id);
         if (f.length === 0 || f[9] === 0) return null;
@@ -757,10 +787,6 @@ export class ExtensionHost {
     this.query = query;
     this.table = new Table(
       this.query,
-      (id) =>
-        this.core?.queryDisplayedTransform
-          ? this.core.queryDisplayedTransform(id)
-          : this.query.transform(id),
       (id) => this.core?.invalidateStatic?.(id) ?? false,
     );
     if (this.drawers.length > 1) this.table.owners = new Map();

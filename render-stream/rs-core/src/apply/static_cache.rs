@@ -101,6 +101,7 @@ pub struct InheritedEnvironment {
     pub parent_xform: [u32; 6],
     pub parent_modulate: [u32; 4],
     pub parent_z: i64,
+    pub raised: bool,
     pub z_relative: bool,
     pub material_owner: Option<(Id, Option<Id>)>,
     pub clip: Option<[u32; 4]>,

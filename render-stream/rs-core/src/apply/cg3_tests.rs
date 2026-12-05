@@ -1,7 +1,7 @@
 //! CG3: canvas groups and back-buffer copies in the applier (hand-built /10 states; the order and
 //! operations GLES3's `canvas_render_items` makes, rasterizer_canvas_gles3.cpp:409-540).
 
-use super::*;
+use super::{overrides::OVERRIDE_FLOATS, *};
 use crate::state::*;
 
 fn item(id: Id, parent: Parent, commands: Commands) -> Item {
@@ -178,6 +178,31 @@ fn clip_group_draws_its_range_into_the_back_buffer_then_the_mask_through_the_cli
     );
     // The two back-buffer draws merge; nothing merges across a target, program or operation.
     assert_eq!(a.list.merged_draw_count(), 3);
+}
+
+#[test]
+fn raising_a_clip_group_member_draws_it_outside_the_mask() {
+    let s = hp_bar();
+    let store = PayloadStore::default();
+    let mut a = Applier::new(viewport());
+    a.cover_walk = false;
+    a.apply(&s, &full_delta(&s), &store);
+    let mut values = [0.0; OVERRIDE_FLOATS];
+    values[..6].copy_from_slice(&geom::IDENTITY);
+    values[6..11].fill(1.0);
+    values[11] = 4.0;
+
+    a.set_overrides(&[3], &values).unwrap();
+    a.refresh_overrides(&s, &store);
+    assert_eq!(firsts(&a), [[9.0, 2.0], [10.0, 4.0], [40.0, 0.0], [8.0, 2.0]]);
+    assert_eq!(a.list.draws[1].flags & DRAW_GROUP_CLIP, DRAW_GROUP_CLIP);
+    assert_eq!(a.list.draws[3].flags & DRAW_TO_BACK_BUFFER, 0);
+
+    a.set_overrides(&[2], &values).unwrap();
+    a.refresh_overrides(&s, &store);
+    assert_eq!(firsts(&a), [[40.0, 0.0], [8.0, 2.0], [9.0, 2.0], [10.0, 4.0]]);
+    assert_eq!(a.list.draws[1].flags & DRAW_TO_BACK_BUFFER, DRAW_TO_BACK_BUFFER);
+    assert_eq!(a.list.draws[3].flags & DRAW_GROUP_CLIP, DRAW_GROUP_CLIP);
 }
 
 #[test]

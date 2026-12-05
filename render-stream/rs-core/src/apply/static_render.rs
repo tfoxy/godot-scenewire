@@ -2,7 +2,7 @@
 use super::static_cache::{
     BakeDecision, BakeInputs, InheritedEnvironment, InvalidationReason, StaticState,
 };
-use super::*;
+use super::{overrides::Override, *};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -27,7 +27,7 @@ pub(super) struct BakedRoot {
     target: Target,
     resources: Vec<ResourceWatch>,
     first: Attach,
-    last: (i32, u32),
+    last: (AttachZ, u32),
     entries: u32,
     first_order: u32,
     last_order: u32,
@@ -40,6 +40,37 @@ pub(super) struct BakedRoot {
 }
 
 impl Applier {
+    /// A member that changes draw-order band can change the bake's pixels or prefix range.
+    pub(super) fn invalidate_static_member_raise(&mut self, ids: &[Id], next: &IdMap<Override>) {
+        for (&root, bake) in &self.static_render.bakes {
+            if ids.iter().any(|&id| {
+                id != root && bake.members.contains(&id) && self.raise_band_changed(id, next)
+            }) {
+                self.static_cache.invalidate(root, InvalidationReason::Structure);
+            }
+        }
+    }
+
+    fn raise_band_changed(&self, mut id: Id, next: &IdMap<Override>) -> bool {
+        let (mut before, mut after) = (false, false);
+        // The retained records describe the baked hierarchy. Apply checks incoming structure
+        // changes separately, before filtering out held upserts.
+        for _ in 0..=self.items.len() {
+            before |= self.overrides.get(&id).is_some_and(|o| o.raise);
+            after |= next.get(&id).is_some_and(|o| o.raise);
+            if before && after {
+                return false;
+            }
+            match self.items.get(&id).and_then(|item| item.key.parent) {
+                Some(parent) if parent.kind == crate::state::ParentKind::Item => id = parent.id,
+                Some(_) => return before != after,
+                None => break,
+            }
+        }
+        // If the retained chain is unavailable, invalidate the bake conservatively.
+        true
+    }
+
     /// Aliases used by synthesized full-target COPY draws. Ordinary viewport aliases keep
     /// their material's texture semantics; executors opt in only these cached-target copies.
     pub fn static_copy_textures(&self) -> impl Iterator<Item = u32> + '_ {
@@ -215,9 +246,11 @@ impl Applier {
         );
         let (mut parent_xf, mut parent_modulate) = (cv.xform, WHITE);
         let (mut clip, mut z, mut owner, mut enclosing) = (None, 0, None, false);
+        let mut raised = false;
         let ov = !self.overrides.is_empty();
         for it in chain.into_iter().rev() {
             let pose = self.cull_pose(it.id, it, &parent_xf, parent_modulate, &cv, ov)?;
+            raised |= pose.raise;
             if it.id == root {
                 return Some(self.static_environment(
                     state,
@@ -230,6 +263,7 @@ impl Applier {
                     &cv,
                     ov,
                     enclosing,
+                    raised,
                 ));
             }
             let (rect, clip_eff) = self

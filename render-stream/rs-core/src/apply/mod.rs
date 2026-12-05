@@ -549,10 +549,13 @@ struct ItemRec {
     attach_at: (u64, u32),
 }
 
+// Within one canvas, sort by (raised, z index) before considering attach order.
+type AttachZ = (bool, i32);
+
 #[derive(Clone, Copy, Debug)]
 struct Attach {
     item: Id,
-    z: i32,
+    z: AttachZ,
     scissor: Option<[i32; 4]>,
     blend: Blend,
     /// `Draw::program`: 0, or a binding slot + 1.
@@ -767,6 +770,7 @@ struct CullPose {
     final_xf: Xform,
     draw_xf: Xform,
     modulate: [f32; 4],
+    raise: bool,
 }
 
 /// G7o3: a replaced lowering's buffers (see [`Applier::lower_item`]).
@@ -970,7 +974,7 @@ pub struct Applier {
     /// PM6b: [`particles::ParticleBuffers::membership`] at the last apply.
     pt_membership: u64,
     /// the client's override table, the ids changed
-    /// since it was last composed, and whether a change needs the walk (visibility).
+    /// since it was last composed, and whether a change needs the walk (visibility, clip, raise).
     overrides: IdMap<overrides::Override>,
     /// Opt-in cached-subtree registration and shared lifecycle diagnostics.
     pub static_cache: static_cache::StaticCache,
@@ -3683,7 +3687,7 @@ impl Applier {
         // Content changes of shape alone keep the walk's results (attach list, rows): only the
         // index buffer and the draw table are re-assembled (G7a's incremental structural apply).
         // TAG2: a table changed since it was last composed: its subtrees move with this
-        // transaction's (a visibility change walks).
+        // transaction's. Changes to visibility, clip outsets or raise require a walk.
         let ov_changed = std::mem::take(&mut self.ov_changed);
         if std::mem::take(&mut self.ov_walk) {
             why |= Why::OVERRIDE;
@@ -3904,12 +3908,11 @@ impl Applier {
                 let (child, it) = stack[k];
                 self.cull(
                     state, &held, child, it, &canvas_xf, None, WHITE, 0, None, &cv, &mut stack, ov,
-                    false,
+                    false, false,
                 );
             }
             stack.truncate(from);
-            // Per-z lists concatenated in z order; within a z, attach order (a stable sort,
-            // skipped when the list is already in z order).
+            // Unraised items precede raised ones. Within each band sort by z, then attach order.
             if !self.sabotage.ignore_z && self.attach[start..].windows(2).any(|w| w[0].z > w[1].z) {
                 // The stable sort without its scratch allocation: (z, attach order) is unique.
                 self.attach[start..].sort_unstable_by_key(|a| (a.z, a.order));
@@ -4369,12 +4372,14 @@ impl Applier {
         #[allow(unused_mut)]
         let mut final_xf = geom::mul(parent_xf, &self.display_local(id, it).xform);
         let mut own_xf: Option<Xform> = None;
+        let mut raise = false;
         // TAG2 (§3.2): `final_xf' = O · (parent_xf · it.xform)`; children, cull and clips follow.
         if ov {
             if let Some(o) = self.overrides.get(&id) {
                 if !o.visible {
                     return None;
                 }
+                raise = o.raise;
                 modulate = mul4(modulate, o.modulate);
                 if self.ov_sabotage.no_inherit {
                     own_xf = Some(geom::mul(&o.xform, &final_xf));
@@ -4397,6 +4402,7 @@ impl Applier {
             final_xf,
             draw_xf,
             modulate,
+            raise,
         })
     }
 
@@ -4490,11 +4496,13 @@ impl Applier {
         cv: &WalkCanvas,
         ov: bool,
         enclosing_group: bool,
+        raised: bool,
     ) -> static_cache::InheritedEnvironment {
         static_cache::InheritedEnvironment {
             parent_xform: parent_xf.map(f32::to_bits),
             parent_modulate: parent_modulate.map(f32::to_bits),
             parent_z: z,
+            raised,
             z_relative: it.z_relative,
             material_owner,
             clip: clip.map(|r| r.map(f32::to_bits)),
@@ -4528,15 +4536,18 @@ impl Applier {
         stack: &mut Vec<(Id, &'s Item)>,
         ov: bool,
         enclosing_group: bool,
+        raised: bool,
     ) {
         let Some(CullPose {
             final_xf,
             draw_xf,
             modulate,
+            raise,
         }) = self.cull_pose(id, it, parent_xf, parent_modulate, cv, ov)
         else {
             return;
         };
+        let raised = raised || raise;
         // A hidden root reserves neither a quad nor attach order; retain its bake for show.
         let static_active = !self.static_cache.is_empty();
         if static_active && self.static_cache.stats(id).is_some() {
@@ -4551,6 +4562,7 @@ impl Applier {
                 cv,
                 ov,
                 enclosing_group,
+                raised,
             );
             if self.attach_static(id, environment) {
                 return;
@@ -4567,6 +4579,7 @@ impl Applier {
             return;
         };
         let z = absolute_z(z, it);
+        let attach_z = (raised, z as i32);
         // The material owner and its material (the owner is this item or a walked ancestor).
         let owner = Self::cull_material_owner(id, it, material_owner);
         let eff = self.material_of(state, owner.1);
@@ -4580,7 +4593,7 @@ impl Applier {
         let canvas = cv.id;
         // CG3 (renderer_canvas_cull.cpp:458-478): an item with a canvas group and commands (or
         // `fit_empty`) culls every child, behind or not, before it attaches, and its range is
-        // what they attached at its z since it began.
+        // what they attached at its z and in its draw-order band since it began.
         let (group, has_commands, use_group) =
             self.cull_group(id, it, held.items.contains_key(&id));
         let child_enclosing_group =
@@ -4613,6 +4626,7 @@ impl Applier {
                     stack,
                     ov,
                     child_enclosing_group,
+                    raised,
                 );
             }
         }
@@ -4630,12 +4644,11 @@ impl Applier {
         let mut synth_rect: Option<Rect> = None;
         let mut ranged = false;
         if let (true, Some(g)) = (use_group, group) {
-            let zi = z as i32;
             let mut first: Option<usize> = None;
             let mut accum: Rect = [0.0; 4];
             for k in group_from..self.attach.len() {
                 let a = &self.attach[k];
-                if a.z != zi {
+                if a.z != attach_z {
                     continue;
                 }
                 accum = match first {
@@ -4774,7 +4787,7 @@ impl Applier {
                     would_emit,
                     parked,
                     item: id,
-                    z: z as i32,
+                    z: attach_z,
                     scissor,
                     blend,
                     program,
@@ -4808,6 +4821,7 @@ impl Applier {
                     stack,
                     ov,
                     child_enclosing_group,
+                    raised,
                 );
             }
         }

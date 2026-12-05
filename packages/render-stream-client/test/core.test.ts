@@ -36,6 +36,7 @@ function harness(
     readonly set_overrides = vi.fn((_ids: Uint32Array, _vals: Float32Array) =>
       this.live_session.mock.calls.length > 0 ? 0 : -1,
     );
+    override_raise_supported?: () => boolean;
     readonly set_async_programs = vi.fn();
     readonly set_damage_redraw = vi.fn();
     readonly set_release_uploaded = vi.fn();
@@ -151,6 +152,35 @@ function harness(
 const bytes = new Uint8Array([1, 2, 3]).buffer;
 
 describe("WasmStreamCore cached static subtrees", () => {
+  it("keeps hold modes on legacy wasm and resends raise to supporting wasm", () => {
+    const { core, instances } = harness();
+    core.receive(bytes, false);
+    const ids = new Uint32Array([2, 3, 4]);
+    const vals = new Float32Array(48);
+    vals[11] = 4;
+    vals[27] = 5;
+    vals[43] = 6;
+    core.setOverrides(ids, vals);
+    const modes = (v: Float32Array) => [v[11], v[27], v[43]];
+    expect(modes(instances[0].set_overrides.mock.calls[0][1])).toEqual([
+      0, 1, 2,
+    ]);
+    expect(modes(vals)).toEqual([4, 5, 6]);
+
+    core.beginConnection(14);
+    instances[1].override_raise_supported = () => true;
+    core.receive(bytes, false);
+    expect(modes(instances[1].set_overrides.mock.calls[0][1])).toEqual([
+      4, 5, 6,
+    ]);
+
+    core.beginConnection(15);
+    core.receive(bytes, false);
+    expect(modes(instances[2].set_overrides.mock.calls[0][1])).toEqual([
+      0, 1, 2,
+    ]);
+  });
+
   it("re-sends a snapshot of the override table after a protocol swap", () => {
     const { core, instances } = harness();
     core.receive(bytes, false);

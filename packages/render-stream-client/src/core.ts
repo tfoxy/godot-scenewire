@@ -19,7 +19,11 @@ import {
   statsWords,
 } from "./abi";
 import type { RenderStreamProtocol } from "./endpoint";
-import { type ExtensionCore, ITEM_ROW_STRIDE } from "./extensions";
+import {
+  type ExtensionCore,
+  ITEM_ROW_STRIDE,
+  OVERRIDE_RAISE_FLAG,
+} from "./extensions";
 import type { ResourceHintRecord } from "./hints";
 import {
   CLIENT_PARTICLE_PACING,
@@ -625,7 +629,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       if (this.executorError !== null) throw failWith(null, this.executorError);
       if (this.overrideResend && this.overrideTable !== null) {
         const [ids, vals] = this.overrideTable;
-        if (g.set_overrides(ids, vals) < 0) throw failWith(null, g.error());
+        if (this.writeOverrides(ids, vals) < 0) throw failWith(null, g.error());
         this.overrideResend = false;
       }
       return { kind: "session", meta: JSON.parse(g.session_meta()) };
@@ -1181,10 +1185,26 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
 
   /** Whole override table, 16 floats per id; last four are clip outsets (L/T/R/B). */
   setOverrides(ids: Uint32Array, vals: Float32Array): void {
-    if (this.g.set_overrides(ids, vals) < 0)
+    if (this.writeOverrides(ids, vals) < 0)
       throw failWith(this.seqOrNull(), this.g.error());
     this.overrideTable = ids.length > 0 ? [ids.slice(), vals.slice()] : null;
     this.overrideResend = false;
+  }
+
+  private writeOverrides(ids: Uint32Array, vals: Float32Array): number {
+    const g = this.g;
+    let packed = vals;
+    if (!g.override_raise_supported?.()) {
+      // Older wasm treats any nonzero mode other than 2 as frozen.
+      for (let k = 11; k < vals.length; k += 16) {
+        const hold = vals[k] - OVERRIDE_RAISE_FLAG;
+        if (hold === 0 || hold === 1 || hold === 2) {
+          if (packed === vals) packed = vals.slice();
+          packed[k] = hold;
+        }
+      }
+    }
+    return g.set_overrides(ids, packed);
   }
 
   refreshOverrides(): number {

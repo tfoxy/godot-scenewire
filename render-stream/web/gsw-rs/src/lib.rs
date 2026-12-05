@@ -4261,7 +4261,7 @@ impl GswRs {
         json
     }
     /// TAG2 (§3.2): the client's override table, whole (packed: an id each, 16 floats each:
-    /// 6 affine, 4 modulate, 1 visible, 1 hold (0 live, 1 frozen, 2 cached), 4 clip outsets).
+    /// 6 affine, 4 modulate, 1 visible, 1 hold and raise, 4 clip outsets).
     /// 0, or -1 (`error`: `override-table`). Composed at the next apply, or `refresh_overrides`.
     pub fn set_overrides(&mut self, ids: &[u32], vals: &[f32]) -> i32 {
         let ratio = self.backing_ratio();
@@ -4287,6 +4287,11 @@ impl GswRs {
                 -1
             }
         }
+    }
+
+    /// This instance decodes the raise flag in the packed override hold mode.
+    pub fn override_raise_supported(&self) -> bool {
+        true
     }
 
     /// Invalidate a cached root at the next apply. Redraws can keep sampling the old bake

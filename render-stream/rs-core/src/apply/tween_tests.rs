@@ -1,5 +1,5 @@
 use super::{
-    override_tests::{applier, base, C1, P},
+    override_tests::{applier, base, C1, G, P},
     *,
 };
 use crate::tweens::*;
@@ -468,6 +468,26 @@ fn displayed_base_and_drawn_hits_include_tween_but_host_queries_do_not() {
         .unwrap();
     assert_eq!(a.pick_tree(&s, display[4] + 1., display[5] + 1.), Some(C1));
     assert_eq!(a.pick_tree(&s, host[4] + 1., host[5] + 1.), None);
+
+    // The receiver queries with the validator's accepted state even before it applies.
+    // An untweened ancestor's accepted pose composes with P's previous tween sample.
+    let mut accepted = s.clone();
+    accepted.items.get_mut(&G).unwrap().xform[4] += 100.;
+    let delta = crate::state::TxDelta {
+        items_upserted: vec![G],
+        ..Default::default()
+    };
+    a.prepare(&accepted, &delta);
+    assert_eq!(
+        a.query_item(&accepted, C1).unwrap().xform.unwrap()[4],
+        host[4] + 100.
+    );
+    assert_eq!(
+        a.query_display_transform(&accepted, C1).unwrap()[4],
+        display[4] + 100.
+    );
+    assert_eq!(a.hit_test(display[4] + 1., display[5] + 1.), Some(C1));
+    assert_eq!(a.hit_test(display[4] + 101., display[5] + 1.), None);
 }
 
 fn reframe(bytes: &[u8], update: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {

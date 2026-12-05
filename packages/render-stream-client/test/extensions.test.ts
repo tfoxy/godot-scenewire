@@ -496,11 +496,27 @@ describe("render-stream client extensions (TAG2)", () => {
       modulate: [1, 1, 1, 1],
       visible: false,
       frozen: false,
+      raise: false,
       clipOutset: [0, 0, 0, 0],
     });
     expect(() => o.translate(1, Number.NaN, 0)).toThrow(/non-finite/);
     o.clearAll();
     expect(o.size).toBe(0);
+  });
+
+  it("setGlobal falls back to the host transform only when the display query is absent", () => {
+    const host = new ExtensionHost([]);
+    host.bind(new ExtCore());
+    const want: Affine2D = [1, 0, 0, 1, 100, 50];
+    host.overrides.translate(1, 5, 0);
+
+    host.query.displayedTransform = () => null;
+    host.overrides.setGlobal(2, want);
+    expect(host.overrides.get(2)).toBeNull();
+
+    delete host.query.displayedTransform;
+    host.overrides.setGlobal(2, want);
+    expect(host.overrides.get(2)?.transform).toEqual([1, 0, 0, 1, 85, 30]);
   });
 
   it("clipOutset packs four edges per 16-float row and set replaces it", () => {
@@ -543,6 +559,7 @@ describe("render-stream client extensions (TAG2)", () => {
       modulate: [1, 1, 1, 1],
       visible: true,
       frozen: true,
+      raise: false,
       clipOutset: [0, 0, 0, 0],
     });
     o.freeze(2, false);
@@ -623,6 +640,43 @@ describe("render-stream client extensions (TAG2)", () => {
     o.clearAll();
     ext.beforeDraw(1, 0);
     expect(core.tables.at(-1)).toEqual({ ids: [], vals: [] });
+  });
+
+  it("packs raise with the hold mode and preserves it across partial updates", () => {
+    const core = new ExtCore();
+    const host = new ExtensionHost([]);
+    host.bind(core);
+    const o = host.overrides;
+    const draw = () => host.beforeDraw(null, 0);
+    const packed = () => core.tables.at(-1)?.vals[11];
+
+    o.set(2, { raise: true });
+    draw();
+    expect(o.get(2)?.raise).toBe(true);
+    expect(core.tables[0].vals).toHaveLength(16);
+    expect(packed()).toBe(4);
+    o.set(2, { raise: true });
+    draw();
+    expect(host.copies).toBe(1);
+
+    o.translate(2, 5, 10);
+    o.setGlobal(2, [1, 0, 0, 1, 35, 40]);
+    expect(o.get(2)?.transform).toEqual([1, 0, 0, 1, 25, 20]);
+    expect(o.get(2)?.raise).toBe(true);
+    o.freeze(2, true);
+    draw();
+    expect(packed()).toBe(5);
+    o.cache(2, true);
+    draw();
+    expect(packed()).toBe(6);
+    o.freeze(2, false);
+    draw();
+    expect(packed()).toBe(4);
+
+    o.set(2, { transform: o.get(2)?.transform });
+    draw();
+    expect(o.get(2)?.raise).toBe(false);
+    expect(packed()).toBe(0);
   });
 
   it("bind re-sends retained cached and frozen entries once, and an empty bind stays clean", () => {
@@ -1310,10 +1364,12 @@ describe("render-stream client item queries (I1/I2)", () => {
   });
 });
 
-it("setGlobal composes over the displayed tween base while ItemQuery remains host state", () => {
+it("exposes the displayed tween base used by setGlobal independently of the accepted host pose", () => {
   class TweenBaseCore extends ExtCore {
+    sampleX = 60;
+
     queryDisplayedTransform(id: number): Affine2D | null {
-      return id === 2 ? [1, 0, 0, 1, 60, 20] : null;
+      return id === 2 ? [1, 0, 0, 1, this.sampleX, 20] : null;
     }
   }
   let hostTransform: Affine2D | null = null;
@@ -1322,14 +1378,19 @@ it("setGlobal composes over the displayed tween base while ItemQuery remains hos
       id: "target",
       beforeDraw(frame) {
         hostTransform = frame.query.transform(2);
+        const tweenBase: Affine2D = [1, 0, 0, 1, 60, 20];
+        expect(frame.query.displayedTransform?.(2)).toEqual(tweenBase);
         frame.overrides.translate(1, 5, 0);
         frame.overrides.setGlobal(2, [1, 0, 0, 1, 100, 80]);
+        expect(frame.query.displayedTransform?.(2)).toEqual(tweenBase);
+        expect(frame.query.displayedTransform?.(99)).toBeNull();
       },
     },
   ]);
   const core = new TweenBaseCore();
   ext.bind(core);
   ext.beforeDraw(1, 0);
+  expect(ext.errors).toBe(0);
   expect(hostTransform).toEqual([1, 0, 0, 1, 10, 20]);
   const table = core.tables.at(-1)!;
   const offset = table.ids.indexOf(2) * 16;
@@ -1337,4 +1398,8 @@ it("setGlobal composes over the displayed tween base while ItemQuery remains hos
   expect(
     mulAffine(own, mulAffine([1, 0, 0, 1, 5, 0], [1, 0, 0, 1, 60, 20])),
   ).toEqual([1, 0, 0, 1, 100, 80]);
+  const epoch = queryEpoch(ext.query);
+  core.sampleX = 70;
+  expect(queryEpoch(ext.query)).toBe(epoch);
+  expect(ext.query.displayedTransform?.(2)).toEqual([1, 0, 0, 1, 70, 20]);
 });

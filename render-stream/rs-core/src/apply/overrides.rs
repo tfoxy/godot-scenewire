@@ -35,8 +35,9 @@ impl FrozenWalk {
 }
 
 /// Floats per item in [`Applier::set_overrides`]' packed table: 6 affine (Godot's column order:
-/// x axis, y axis, origin), 4 modulate, 1 visible (0 hides the subtree), 1 hold mode
-/// (0 live, 2 cached, any other nonzero value frozen), 4 clip outsets (left, top, right, bottom).
+/// x axis, y axis, origin), 4 modulate, 1 visible (0 hides the subtree), 1 hold and raise,
+/// 4 clip outsets (left, top, right, bottom). Hold is 0 live, 1 frozen, or 2 cached.
+/// Raised entries set bit 2 in the hold value (4, 5, 6). Other legacy nonzero values freeze.
 pub const OVERRIDE_FLOATS: usize = 16;
 
 /// HIT1 [`Applier::set_hit_filters`]: the node takes pointer input (`mouse_filter` STOP or PASS).
@@ -141,6 +142,8 @@ pub struct Override {
     pub frozen: bool,
     /// Request a cached static subtree. Cached implies frozen; only hold mode 2 enables it.
     pub cached: bool,
+    /// Sort this subtree in the raised band of its canvas.
+    pub raise: bool,
     /// Screen-space clip growth [left, top, right, bottom], before ancestor intersection.
     pub clip_outset: [f32; 4],
 }
@@ -346,20 +349,32 @@ impl Applier {
             if v.iter().any(|f| !f.is_finite()) {
                 return Err(format!("override-table: item {id} has a non-finite value"));
             }
+            let raise = matches!(v[11], 4.0 | 5.0 | 6.0);
+            let hold = if raise { f32::from(v[11] as u8 & 0b11) } else { v[11] };
             let o = Override {
                 xform: [v[0], v[1], v[2], v[3], v[4], v[5]],
                 modulate: [v[6], v[7], v[8], v[9]],
                 visible: v[10] != 0.0,
-                frozen: v[11] != 0.0,
-                cached: v[11] == 2.0,
+                frozen: hold != 0.0,
+                cached: hold == 2.0,
+                raise,
                 clip_outset: [v[12], v[13], v[14], v[15]],
             };
             if next.insert(id, o).is_some() {
                 return Err(format!("override-table: item {id} is listed twice"));
             }
         }
+        let mut raise_changes = Vec::new();
+        let has_bakes = !self.static_render.bakes.is_empty();
         for (id, o) in &next {
-            match self.overrides.get(id) {
+            let old = self.overrides.get(id);
+            if old.is_some_and(|o| o.raise) != o.raise {
+                self.ov_walk = true;
+                if has_bakes {
+                    raise_changes.push(*id);
+                }
+            }
+            match old {
                 Some(old) if old == o => {}
                 Some(old) => {
                     self.ov_walk |= old.visible != o.visible || old.clip_outset != o.clip_outset;
@@ -382,7 +397,10 @@ impl Applier {
         }
         for (id, old) in &self.overrides {
             if !next.contains_key(id) {
-                self.ov_walk |= !old.visible || old.clip_outset != [0.0; 4];
+                self.ov_walk |= old.raise || !old.visible || old.clip_outset != [0.0; 4];
+                if old.raise && has_bakes {
+                    raise_changes.push(*id);
+                }
                 self.ov_changed.push(*id);
                 if old.frozen {
                     self.frozen_dirty = true;
@@ -406,6 +424,9 @@ impl Applier {
                 self.static_cache.register(*id);
             }
         }
+        if !raise_changes.is_empty() {
+            self.invalidate_static_member_raise(&raise_changes, &next);
+        }
         // A table going from empty to set (or back) changes which `cull` instance walks; the
         // rows-only path below handles it, since `move_subtree` composes from the parent's record.
         self.overrides = next;
@@ -424,7 +445,7 @@ impl Applier {
 
     /// The redraw path (§3.2 "Redraw"): compose a changed table now, with no transaction. The
     /// changed subtrees' rows are recomputed (`move_subtree`) and marked dirty; a visibility
-    /// change, a clip in a moved subtree or a canvas group walks and re-assembles. While a
+    /// or raise change, a clip in a moved subtree or a canvas group walks and re-assembles. While a
     /// transaction is accepted and not applied, composition is deferred to that apply; frozen
     /// membership and display are captured from the applied records, before the accepted state
     /// replaces them. Before the first apply there are no records, so capture the supplied state.

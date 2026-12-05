@@ -214,6 +214,8 @@ describe("pointerTargetResolver", () => {
     }));
     expect(q.parent(3)).toBeNull();
     expect(q.transform(3)).toEqual([1, 0, 0, 1, 100, 50]);
+    expect(q.displayedTransform?.(3)).toEqual(q.transform(3));
+    expect(q.displayedTransform?.(99)).toBeNull();
     expect(q.meta(3)).toBeNull();
     expect(q.controlRect(3)).toEqual({ x: 100, y: 50, w: 40, h: 20 });
     expect(q.controlRect(99)).toBeNull();

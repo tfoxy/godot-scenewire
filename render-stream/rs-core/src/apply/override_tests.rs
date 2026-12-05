@@ -47,6 +47,14 @@ fn static_cache_override_modes_register_and_release_atomically() {
         assert_eq!(o.cached, mode == 2.0);
         assert_eq!(a.static_cache.stats(P).is_some(), mode == 2.0);
     }
+    for (mode, frozen, cached) in [(4.0, false, false), (5.0, true, false), (6.0, true, true)] {
+        vals[11] = mode;
+        a.set_overrides(&[P as u32], &vals).unwrap();
+        let o = *a.overrides().next().unwrap().1;
+        assert_eq!(o.frozen, frozen);
+        assert_eq!(o.cached, cached);
+        assert_eq!(a.static_cache.stats(P).is_some(), cached);
+    }
     let totals = *a.static_cache.totals();
     a.set_overrides(&[P as u32], &vals).unwrap();
     assert_eq!(*a.static_cache.totals(), totals);
@@ -203,6 +211,167 @@ fn table(id: Id, xf: Xform, modulate: [f32; 4], visible: bool) -> (Vec<u32>, Vec
     v.push(0.0); // frozen
     v.extend_from_slice(&[0.0; 4]); // clip outsets
     (vec![id], v)
+}
+
+#[test]
+fn raise_orders_a_subtree_within_its_canvas_and_keeps_its_clip() {
+    let mut s = base();
+    let g = s.items.get_mut(&G).unwrap();
+    g.clip = true;
+    g.custom_rect = true;
+    g.custom_rect_rect = [0., 0., 30., 60.];
+    let c1 = s.items.get_mut(&C1).unwrap();
+    c1.z_index = Z_MAX;
+    let c2 = s.items.get_mut(&C2).unwrap();
+    c2.z_relative = false;
+    c2.z_index = Z_MIN;
+    let q = s.items.get_mut(&Q).unwrap();
+    q.z_index = Z_MAX;
+    q.xform = [1., 0., 0., 1., -280., 195.];
+
+    const OTHER_CANVAS: Id = 2;
+    const OTHER_ITEM: Id = 20;
+    let mut canvas = s.canvases[&CANVAS].clone();
+    canvas.id = OTHER_CANVAS;
+    canvas.layer = 1;
+    canvas.items = vec![OTHER_ITEM];
+    s.canvases.insert(OTHER_CANVAS, canvas);
+    s.items.insert(
+        OTHER_ITEM,
+        item(
+            OTHER_ITEM,
+            Parent { kind: ParentKind::Canvas, id: OTHER_CANVAS },
+            vec![],
+            Some([0., 0., 4., 4.]),
+        ),
+    );
+
+    let mut a = applier();
+    let store = PayloadStore::default();
+    a.apply(&s, &full_delta(&s), &store);
+    let order = |a: &Applier| a.attach.iter().map(|e| e.item).collect::<Vec<_>>();
+    let original = [C2, G, C1, Q, OTHER_ITEM];
+    assert_eq!(order(&a), original);
+    assert_eq!(a.hit_test(22., 207.), Some(Q));
+
+    let (ids, mut vals) = table(P, geom::IDENTITY, WHITE, true);
+    vals[11] = 4.;
+    a.set_overrides(&ids, &vals).unwrap();
+    assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+    assert_eq!(order(&a), [G, Q, C2, C1, OTHER_ITEM]);
+    assert_eq!(a.hit_test(22., 207.), Some(C1));
+    assert_eq!(a.hit_test(42., 207.), None);
+    a.set_hit_filters(&[C1, Q], &[HIT_INPUT, HIT_INPUT]).unwrap();
+    assert_eq!(a.pick(&s, 22., 207.), Some(C1));
+
+    vals[11] = 0.;
+    a.set_overrides(&ids, &vals).unwrap();
+    assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+    assert_eq!(order(&a), original);
+
+    vals[11] = 4.;
+    a.set_overrides(&ids, &vals).unwrap();
+    assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+    a.set_overrides(&[], &[]).unwrap();
+    assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+    assert_eq!(order(&a), original);
+
+    let (other_ids, mut other_vals) = table(OTHER_ITEM, geom::IDENTITY, WHITE, true);
+    other_vals[11] = 4.;
+    a.set_overrides(&other_ids, &other_vals).unwrap();
+    assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+    assert_eq!(order(&a), original);
+    assert_eq!(a.hit_test(22., 207.), Some(Q));
+}
+
+#[test]
+fn raise_keeps_canvas_group_ranges_in_one_draw_order_band() {
+    let mut s = base();
+    s.items.get_mut(&P).unwrap().canvas_group = Some(CanvasGroup {
+        mode: CanvasGroupMode::Transparent,
+        clear_margin: 0.0,
+        fit_empty: true,
+        fit_margin: 0.0,
+        blur_mipmaps: false,
+    });
+    let mut a = applier();
+    let store = PayloadStore::default();
+    a.apply(&s, &full_delta(&s), &store);
+
+    for (root, start, order) in [
+        (P, C1, [G, Q, C1, C2, P]),
+        (C1, C2, [G, C2, P, Q, C1]),
+    ] {
+        let (ids, mut vals) = table(root, geom::IDENTITY, WHITE, true);
+        vals[11] = 4.;
+        a.set_overrides(&ids, &vals).unwrap();
+        assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+        assert_eq!(a.attach.iter().map(|e| e.item).collect::<Vec<_>>(), order);
+        assert_eq!(
+            a.attach.iter().find(|e| e.group_start == Some(P)).unwrap().item,
+            start
+        );
+    }
+}
+
+#[test]
+fn raise_updates_a_cached_prefix_when_an_ancestor_or_member_changes_band() {
+    let mut s = base();
+    s.items.get_mut(&G).unwrap().commands.list.clear();
+    let store = PayloadStore::default();
+    for (root, order) in [(G, [Q, C1, C2]), (C1, [C2, Q, C1])] {
+        let mut a = applier();
+        let (ids, mut vals) = table(P, geom::IDENTITY, WHITE, true);
+        vals[11] = 2.;
+        a.set_overrides(&ids, &vals).unwrap();
+        a.apply(&s, &full_delta(&s), &store);
+        assert_eq!(
+            a.static_cache.stats(P).unwrap().state,
+            super::static_cache::StaticState::Baked
+        );
+
+        let (raised_ids, mut raised_vals) = table(root, geom::IDENTITY, WHITE, true);
+        raised_vals[11] = 4.;
+        a.set_overrides(&[ids, raised_ids].concat(), &[vals, raised_vals].concat())
+            .unwrap();
+        assert_eq!(a.refresh_overrides(&s, &store), Refresh::Walked);
+        assert!(a.static_render.bakes.is_empty());
+        assert_eq!(a.attach.iter().map(|e| e.item).collect::<Vec<_>>(), order);
+    }
+}
+
+#[test]
+fn redundant_member_raise_preserves_the_cached_pose() {
+    let mut s = base();
+    for id in [G, Q] {
+        s.items.get_mut(&id).unwrap().commands.list.clear();
+    }
+    let store = PayloadStore::default();
+    let mut a = applier();
+    let mut values = table(G, geom::IDENTITY, WHITE, true).1.repeat(3);
+    values[11] = 4.0;
+    values[OVERRIDE_FLOATS + 11] = 2.0;
+    a.set_overrides(&[G, P], &values[..2 * OVERRIDE_FLOATS]).unwrap();
+    a.apply(&s, &full_delta(&s), &store);
+    assert_eq!(a.static_cache.stats(P).unwrap().state, super::static_cache::StaticState::Baked);
+    let held = a.query_display_transform(&s, C1).unwrap();
+    let bake = a.static_render.bakes[&P].texture;
+
+    s.items.get_mut(&C1).unwrap().xform[4] += 40.0;
+    a.apply(&s, &TxDelta { seq: 2, items_upserted: vec![C1], ..TxDelta::default() }, &store);
+    assert_eq!(a.query_display_transform(&s, C1), Some(held));
+    let invalidations = a.static_cache.totals().invalidations;
+
+    values[2 * OVERRIDE_FLOATS + 11] = 4.0;
+    let ids = [G, P, C1];
+    for count in [3, 2] {
+        a.set_overrides(&ids[..count], &values[..count * OVERRIDE_FLOATS]).unwrap();
+        a.refresh_overrides(&s, &store);
+        assert_eq!(a.static_cache.stats(P).unwrap().state, super::static_cache::StaticState::Baked);
+        assert_eq!(a.static_cache.totals().invalidations, invalidations);
+        assert_eq!(a.static_render.bakes[&P].texture, bake);
+        assert_eq!(a.query_display_transform(&s, C1), Some(held));
+    }
 }
 
 const LIFT: Xform = [1.0, 0.0, 0.0, 1.0, 0.0, -119.0];
