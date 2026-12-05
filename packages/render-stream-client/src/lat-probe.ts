@@ -118,8 +118,16 @@ export class LatProbe {
       gpu_timer: this.ext !== null,
     });
   }
-  drain(): LatRows {
+  drain(final = false): LatRows {
     this.pollGpu();
+    if (final) {
+      // No later callback will collect these queries. Keep the rows with an unknown GPU time.
+      for (const { query, row } of this.pending) {
+        row.gpu_ms = null;
+        this.gl?.deleteQuery(query);
+      }
+      this.pending.length = 0;
+    }
     // Keep a row until all of its pending GPU timers can be accounted for.
     const waiting = new Set(this.pending.map(({ row }) => row));
     return {

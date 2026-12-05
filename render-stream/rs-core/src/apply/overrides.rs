@@ -14,6 +14,7 @@ use super::geom::{self, Rect, Xform};
 use super::{Applier, IdMap, LoadingPlaceholder, Why};
 use crate::apply::payloads::PayloadStore;
 use crate::state::{Canvas, Commands, Id, Item, Origin, Parent, ParentKind, ResolvedState, TxDelta};
+use std::ops::ControlFlow;
 
 /// Walk-only views of removed frozen records. Commands remain in their lowered records;
 /// the walk needs only the held structure and display, including the original parent edge.
@@ -63,7 +64,7 @@ pub fn check_hit_filters(ids: &[u32], filters: &[u8]) -> Result<(), String> {
 }
 
 /// The item parent of `id` in the state (None at a canvas or for an unknown id).
-fn parent_item(state: &ResolvedState, id: Id) -> Option<Id> {
+pub(super) fn parent_item(state: &ResolvedState, id: Id) -> Option<Id> {
     state
         .items
         .get(&id)
@@ -90,6 +91,7 @@ fn under(state: &ResolvedState, id: Id, root: Id) -> bool {
 enum PickVisit {
     Enter(Id, Xform),
     Leave(Id, Xform),
+    EndClip,
 }
 
 /// ID2: push `ids` (siblings) so that the highest `draw_index` pops first; ties keep the state's
@@ -101,6 +103,7 @@ fn push_siblings(state: &ResolvedState, ids: &[Id], parent_xf: Xform, stack: &mu
         PickVisit::Enter(c, _) | PickVisit::Leave(c, _) => {
             state.items.get(c).map_or(i64::MIN, |it| it.draw_index)
         }
+        PickVisit::EndClip => i64::MIN,
     });
 }
 
@@ -123,12 +126,61 @@ fn singular(xf: &Xform) -> bool {
     det == 0.0 || !det.is_finite()
 }
 
-/// Whether the presentation-space point `p` is inside `rect` in the space `xf` maps from
-/// (`Rect2::has_point`: begin inclusive, end exclusive).
-fn contains_local(xf: &Xform, rect: &Rect, p: [f32; 2]) -> bool {
-    let [lx, ly] = geom::xform_point(&geom::affine_inverse(xf), p);
+/// A local rectangle and the transform from its space to the pick space.
+pub(super) struct PickGeometry {
+    pub rect: Rect,
+    pub xform: Xform,
+}
+
+impl PickGeometry {
+    fn contains(&self, p: [f32; 2]) -> bool {
+        contains_rect(
+            &self.rect,
+            geom::xform_point(&geom::affine_inverse(&self.xform), p),
+        )
+    }
+}
+
+/// Rect2::has_point: begin inclusive, end exclusive.
+pub(super) fn contains_rect(rect: &Rect, [x, y]: [f32; 2]) -> bool {
     let [rx, ry, rw, rh] = *rect;
-    lx >= rx && ly >= ry && lx < rx + rw && ly < ry + rh
+    x >= rx && y >= ry && x < rx + rw && y < ry + rh
+}
+
+pub(super) fn scissor_misses(scissor: &Rect, [x, y]: [f32; 2]) -> bool {
+    let [sx, sy, sw, sh] = *scissor;
+    x < sx || y < sy || x >= sx + sw || y >= sy + sh
+}
+
+/// A point query can prune a clip or return the first hit. A snapshot sees every candidate
+/// and receives the matching end of each clip it enters.
+pub(super) trait PickVisitor {
+    fn candidate(&mut self, id: Id, geometry: PickGeometry) -> ControlFlow<Id>;
+    fn scissor(&mut self, rect: Option<Rect>) -> bool;
+    fn clip(&mut self, geometry: PickGeometry) -> bool;
+    fn end_clip(&mut self) {}
+}
+
+struct PointPick<F> {
+    point: [f32; 2],
+    hit: F,
+}
+
+impl<F: FnMut(Id) -> ControlFlow<Id>> PickVisitor for PointPick<F> {
+    fn candidate(&mut self, id: Id, geometry: PickGeometry) -> ControlFlow<Id> {
+        if geometry.contains(self.point) {
+            return (self.hit)(id);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn scissor(&mut self, rect: Option<Rect>) -> bool {
+        !rect.is_some_and(|r| scissor_misses(&r, self.point))
+    }
+
+    fn clip(&mut self, geometry: PickGeometry) -> bool {
+        geometry.contains(self.point)
+    }
 }
 
 /// One item's override.
@@ -1021,35 +1073,45 @@ impl Applier {
     /// AABB). Nothing is computed per frame: this reads the records the walk and the rows-only
     /// path already keep. The mouse filters are not applied: see [`Applier::pick`].
     pub fn hit_test(&self, x: f32, y: f32) -> Option<Id> {
-        self.drawn_at(x, y).next()
+        self.visit_drawn(&mut PointPick {
+            point: [x, y],
+            hit: ControlFlow::Break,
+        })
+        .break_value()
     }
 
-    /// Every drawn item under `(x, y)`, topmost first ([`Applier::hit_test`]'s test).
-    fn drawn_at(&self, x: f32, y: f32) -> impl Iterator<Item = Id> + '_ {
-        self.attach.iter().rev().filter_map(move |a| {
+    pub(super) fn visit_drawn(&self, visitor: &mut impl PickVisitor) -> ControlFlow<Id> {
+        for a in self.attach.iter().rev() {
             if !a.emit || a.parked {
-                return None;
+                continue;
             }
             // The draw walk already applied clip outsets and intersected ancestor clips.
-            if let Some(s) = a.scissor {
-                let (sx, sy) = (s[0] as f32, s[1] as f32);
-                if x < sx || y < sy || x >= sx + s[2] as f32 || y >= sy + s[3] as f32 {
-                    return None;
-                }
+            if !visitor.scissor(a.scissor.map(|s| s.map(|v| v as f32))) {
+                continue;
             }
-            let rec = self.items.get(&a.item)?;
-            if rec.lowered.draws.is_empty() {
-                return None;
+            let Some(rec) = self.items.get(&a.item) else {
+                continue;
+            };
+            if rec.lowered.draws.is_empty() || singular(&rec.draw_xform) {
+                continue;
             }
-            let xf = rec.draw_xform;
-            let det = xf[0] * xf[3] - xf[1] * xf[2];
-            if det == 0.0 || !det.is_finite() {
-                return None;
-            }
-            let [lx, ly] = geom::xform_point(&geom::affine_inverse(&xf), [x, y]);
-            let [rx, ry, rw, rh] = rec.lowered.rect;
-            (lx >= rx && ly >= ry && lx < rx + rw && ly < ry + rh).then_some(a.item)
-        })
+            visitor.candidate(
+                a.item,
+                PickGeometry {
+                    rect: rec.lowered.rect,
+                    xform: rec.draw_xform,
+                },
+            )?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    pub(super) fn effective_pick_order(&self) -> PickOrder {
+        if self.hit_filters.is_empty() || self.ov_sabotage.pick_draw_order {
+            PickOrder::Drawn
+        } else {
+            self.pick_order
+        }
     }
 
     /// HIT1: the item the pointer is on, as Godot's GUI picking would choose it as far as the
@@ -1073,27 +1135,32 @@ impl Applier {
         if self.hit_filters.is_empty() {
             return self.hit_test(x, y);
         }
-        if self.pick_order == PickOrder::Tree && !self.ov_sabotage.pick_draw_order {
+        if self.effective_pick_order() == PickOrder::Tree {
             return self.pick_tree(state, x, y);
         }
         let mut proxy: Option<Id> = None;
-        for id in self.drawn_at(x, y) {
-            if let Some(p) = proxy {
-                if !under(state, id, p) {
-                    return Some(p);
+        self.visit_drawn(&mut PointPick {
+            point: [x, y],
+            hit: |id| {
+                if let Some(p) = proxy {
+                    if !under(state, id, p) {
+                        return ControlFlow::Break(p);
+                    }
                 }
-            }
-            if self.hit_filters.get(&id) != Some(&HIT_IGNORE) {
-                return Some(id);
-            }
-            if let Some(anc) = self.input_ancestor(state, id) {
-                proxy = match proxy {
-                    Some(p) if anc == p || !under(state, anc, p) => Some(p),
-                    _ => Some(anc),
-                };
-            }
-        }
-        proxy
+                if self.hit_filters.get(&id) != Some(&HIT_IGNORE) {
+                    return ControlFlow::Break(id);
+                }
+                if let Some(anc) = self.input_ancestor(state, id) {
+                    proxy = match proxy {
+                        Some(p) if anc == p || !under(state, anc, p) => Some(p),
+                        _ => Some(anc),
+                    };
+                }
+                ControlFlow::Continue(())
+            },
+        })
+        .break_value()
+        .or(proxy)
     }
 
     /// ID2: the order [`Applier::pick`] reads from now on (kept across a coding resync).
@@ -1204,11 +1271,26 @@ impl PickSource for Applier {
 
 /// Godot GUI tree order, with custom rectangles and source-specific display transforms.
 pub fn pick_tree(source: &impl PickSource, state: &ResolvedState, x: f32, y: f32) -> Option<Id> {
+    visit_tree(
+        source,
+        state,
+        &mut PointPick {
+            point: [x, y],
+            hit: ControlFlow::Break,
+        },
+    )
+    .break_value()
+}
+
+pub(super) fn visit_tree(
+    source: &impl PickSource,
+    state: &ResolvedState,
+    visitor: &mut impl PickVisitor,
+) -> ControlFlow<Id> {
     let mut canvases: Vec<&crate::state::Canvas> =
         state.canvases.values().filter(|c| c.attached).collect();
     insertion_sort_by_key(&mut canvases, |c| (c.layer, c.sublayer, c.id));
     let ov = source.has_overrides();
-    let p = [x, y];
     let mut stack: Vec<PickVisit> = Vec::new();
     for cv in canvases.iter().rev() {
         let canvas_xf = geom::mul(&source.viewport_xform(), &cv.xform);
@@ -1244,18 +1326,23 @@ pub fn pick_tree(source: &impl PickSource, state: &ResolvedState, x: f32, y: f32
                     };
                     stack.push(PickVisit::Leave(id, own_xf));
                     if it.clip && !source.pick_no_clip() {
-                        let inside = pick_rect(source, id, it).is_some_and(|r| {
-                            match source.override_of(id) {
-                                Some(o) if o.clip_outset != [0.0; 4] => {
-                                    let clip = o.outset_clip(geom::xform_rect(&own_xf, &r));
-                                    contains_local(&geom::IDENTITY, &clip, p)
-                                }
-                                _ => contains_local(&own_xf, &r, p),
-                            }
-                        });
-                        if !inside {
+                        let Some(rect) = pick_rect(source, id, it) else {
+                            continue;
+                        };
+                        let clip = match source.override_of(id) {
+                            Some(o) if o.clip_outset != [0.0; 4] => PickGeometry {
+                                rect: o.outset_clip(geom::xform_rect(&own_xf, &rect)),
+                                xform: geom::IDENTITY,
+                            },
+                            _ => PickGeometry {
+                                rect,
+                                xform: own_xf,
+                            },
+                        };
+                        if !visitor.clip(clip) {
                             continue;
                         }
+                        stack.push(PickVisit::EndClip);
                     }
                     push_siblings(state, &it.children, final_xf, &mut stack);
                 }
@@ -1266,14 +1353,21 @@ pub fn pick_tree(source: &impl PickSource, state: &ResolvedState, x: f32, y: f32
                     let Some(it) = state.items.get(&id) else {
                         continue;
                     };
-                    if pick_rect(source, id, it).is_some_and(|r| contains_local(&own_xf, &r, p)) {
-                        return Some(id);
+                    if let Some(rect) = pick_rect(source, id, it) {
+                        visitor.candidate(
+                            id,
+                            PickGeometry {
+                                rect,
+                                xform: own_xf,
+                            },
+                        )?;
                     }
                 }
+                PickVisit::EndClip => visitor.end_clip(),
             }
         }
     }
-    None
+    ControlFlow::Continue(())
 }
 
 /// ID2 (ID-D2): the rect a tree pick tests, in the item's own space: its custom rect, or the
@@ -1298,8 +1392,35 @@ pub fn map_pick_to_game(
     let Some(hit) = hit else {
         return Some((None, p));
     };
+    Some((Some(hit), override_inverse(source, state, hit).map(p)?))
+}
+
+/// There are three answers: no transform is needed, a transform can be applied, or the
+/// hit's override is singular and there is no corresponding game point.
+#[derive(Clone, Copy)]
+pub(super) enum OverrideInverse {
+    None,
+    Affine(Xform),
+    Singular,
+}
+
+impl OverrideInverse {
+    pub(super) fn map(self, point: [f32; 2]) -> Option<[f32; 2]> {
+        match self {
+            Self::None => Some(point),
+            Self::Affine(inv) => Some(geom::xform_point(&inv, point)),
+            Self::Singular => None,
+        }
+    }
+}
+
+pub(super) fn override_inverse(
+    source: &impl PickSource,
+    state: &ResolvedState,
+    hit: Id,
+) -> OverrideInverse {
     if !source.has_overrides() || source.inverse_skip() {
-        return Some((Some(hit), p));
+        return OverrideInverse::None;
     }
     // An item drawn under `use_identity_transform` ignores its ancestors' transforms, and so
     // their overrides.
@@ -1308,7 +1429,7 @@ pub fn map_pick_to_game(
         .get(&hit)
         .is_some_and(|it| it.use_identity_transform)
     {
-        return Some((Some(hit), p));
+        return OverrideInverse::None;
     }
     let mut e = geom::IDENTITY;
     let mut cur = Some(hit);
@@ -1328,9 +1449,8 @@ pub fn map_pick_to_game(
             break;
         }
     }
-    let det = e[0] * e[3] - e[1] * e[2];
-    if det == 0.0 || !det.is_finite() {
-        return None;
+    if singular(&e) {
+        return OverrideInverse::Singular;
     }
-    Some((Some(hit), geom::xform_point(&geom::affine_inverse(&e), p)))
+    OverrideInverse::Affine(geom::affine_inverse(&e))
 }

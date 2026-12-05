@@ -41,6 +41,7 @@ use render_stream_core::apply::overrides::{
     check_hit_filters, OverrideSabotage, PickOrder, Refresh,
 };
 use render_stream_core::apply::payloads::{PayloadStage, PayloadStore, PayloadStream};
+use render_stream_core::apply::pick_snapshot::{PickSnapshot, PickSnapshotCache};
 use render_stream_core::apply::programs::{ProgramEntry, ProgramInfo};
 use render_stream_core::apply::residency::TextureAccount;
 use render_stream_core::apply::retention::Retention;
@@ -1241,6 +1242,8 @@ pub struct GswRs {
     hit_filters: (Vec<u32>, Vec<u8>),
     /// ID2: the pick order, handed to every applier (`set_pick_order`).
     pick_order: PickOrder,
+    // A new session needs its own snapshot even if its buffers match the previous session.
+    pick_snapshot: PickSnapshotCache,
     data: Vec<u8>,
     version: u8,
     spans: Vec<RecordSpan>,
@@ -1561,6 +1564,7 @@ impl GswRs {
             log_removed: false,
             hit_filters: (Vec::new(), Vec::new()),
             pick_order: PickOrder::Drawn,
+            pick_snapshot: PickSnapshotCache::default(),
             data: Vec::new(),
             version: 6,
             spans: Vec::new(),
@@ -1647,7 +1651,12 @@ impl GswRs {
 impl GswRs {
     #[wasm_bindgen(constructor)]
     pub fn new(canvas: JsValue, options: &str) -> Result<GswRs, JsValue> {
-        Self::new_with_canvas(cast_canvas(canvas)?, options)
+        let canvas = match canvas.dyn_into::<web_sys::OffscreenCanvas>() {
+            Ok(canvas) => GlCanvas::Offscreen(canvas),
+            // HTML canvases can come from another realm and fail an instanceof check.
+            Err(canvas) => GlCanvas::Html(canvas.unchecked_into()),
+        };
+        Self::new_with_canvas(canvas, options)
     }
 
     /// Test tool: attach an independent full-redraw executor before starting a session.
@@ -2252,6 +2261,7 @@ impl GswRs {
         self.prefix_memo.reset_hits();
         if let Some(ablation) = self.opts.ablation.as_mut() { ablation.reset_totals(); }
         self.validator = None;
+        self.pick_snapshot = PickSnapshotCache::default();
         self.deferred_frees.clear();
         self.query.gen += 1;
         self.opacity_resolve.clear();
@@ -2500,6 +2510,7 @@ impl GswRs {
         self.viewport = Some(viewport);
         self.stats.stream = self.stream_index;
         self.validator = Some(v);
+        self.pick_snapshot = PickSnapshotCache::default();
         self.accepted.push(0);
         self.stats.accepted_records = 1;
         self.sync_motion();
@@ -3033,6 +3044,7 @@ impl GswRs {
         self.tween_records.clear();
         self.tween_picture = false;
         self.validator = None;
+        self.pick_snapshot = PickSnapshotCache::default();
         self.query.gen += 1;
         self.opacity_resolve.clear();
         self.applier = None;
@@ -4545,6 +4557,25 @@ impl GswRs {
             ],
             None => Vec::new(),
         }
+    }
+
+    /// [u32 pointer, u32 length, f32 pointer, f32 length, unchanged]. Lengths count elements.
+    /// Read the buffers before another snapshot build, session change, reset or free.
+    pub fn pick_snapshot(&mut self) -> Vec<u32> {
+        let mut snapshot = match (&self.validator, &self.applier) {
+            (Some(v), Some(a)) => PickSnapshot::build(a, v.state()),
+            _ => PickSnapshot::empty(PickOrder::Drawn),
+        };
+        snapshot.set_ratio(self.backing_ratio());
+        let (snapshot, unchanged) = self.pick_snapshot.update(snapshot);
+        let (words, floats) = snapshot.buffers();
+        vec![
+            words.as_ptr() as u32,
+            words.len() as u32,
+            floats.as_ptr() as u32,
+            floats.len() as u32,
+            u32::from(unchanged),
+        ]
     }
 
     /// TAG2 `ItemQuery.children`, in the state's order.

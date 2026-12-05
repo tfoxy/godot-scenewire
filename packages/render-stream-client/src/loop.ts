@@ -381,6 +381,7 @@ export interface LoopOptions {
    * runs once per drawn frame, in the frame callback, before the draw. Default `message`. */
   applyOn?: ApplyOn;
   onStatus: (s: RenderStreamStatus) => void;
+  onHintsChanged?(): void;
   canvas: () => HelloCanvas;
   clock: LoopClock;
   connectTimeoutMs?: number;
@@ -613,6 +614,8 @@ export class StreamLoop {
       ? new HintTable(
           () => o.clock.now(),
           () => cold.frames,
+          undefined,
+          o.onHintsChanged,
         )
       : null;
     this.prefetch =

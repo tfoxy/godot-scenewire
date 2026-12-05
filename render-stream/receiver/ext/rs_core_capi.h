@@ -72,6 +72,15 @@ int32_t rsc_set_hit_filters(RsCore *h, const uint32_t *ids, const uint8_t *filte
 int64_t rsc_pick(RsCore *h, float x, float y);
 // false for a singular override; out is unchanged. true writes [item|-1, game_x, game_y].
 bool rsc_to_game(RsCore *h, float x, float y, double out[3]);
+struct RscPickSnapshot {
+  const uint32_t *u32_ptr;
+  size_t u32_len;
+  const float *f32_ptr;
+  size_t f32_len;
+  bool unchanged;
+};
+// GUI tree order; lengths count elements; false leaves out untouched; buffers are borrowed until the next snapshot build or rsc_free.
+bool rsc_pick_snapshot(RsCore *h, RscPickSnapshot *out);
 // Pure client helpers: UTF-8 input; 1 success or 0 error. text holds the result or {"error":...}.
 int32_t rsc_client_hello(RsCore *h, const uint8_t *data, size_t len);
 int32_t rsc_resolve_descriptor(RsCore *h, const uint8_t *data, size_t len);

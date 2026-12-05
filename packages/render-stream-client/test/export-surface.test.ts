@@ -162,11 +162,15 @@ describe("@scenewire/render-stream-client worker export surfaces", () => {
     expect(Object.keys(worker)).toEqual(["createRenderStreamWorkerClient"]);
     expect(Object.keys(workerEntry)).toEqual(["startRenderStreamWorker"]);
     expect(parseBarrelExports(workerSource).types.sort()).toEqual([
+      "PublishFrame",
       "RenderStreamFallbackReason",
       "RenderStreamWorkerSetup",
+      "SplitExtension",
     ]);
-    expect(parseBarrelExports(workerEntrySource).types).toEqual([
+    expect(parseBarrelExports(workerEntrySource).types.sort()).toEqual([
+      "PublishFrame",
       "RenderStreamWorkerSetup",
+      "SplitExtension",
     ]);
     expectTypeOf<worker.WorkerRenderStreamClient>().toExtend<client.RenderStreamClient>();
     expectTypeOf<

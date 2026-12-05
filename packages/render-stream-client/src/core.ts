@@ -109,6 +109,14 @@ export interface StaticCacheStats {
   };
 }
 
+/** The owned pick buffers for a drawn frame. They can be transferred off the receiver thread. */
+export interface PickSnapshot {
+  order: "drawn" | "tree";
+  ratio: [number, number];
+  u32: Uint32Array;
+  f32: Float32Array;
+}
+
 /** A payload a transaction needs, hex SHA-256 and kind (0 texture, 1 mesh, 2 shader, 3 KTX2). */
 export interface Needed {
   hash: string;
@@ -1311,6 +1319,28 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
    * override). */
   toGame(x: number, y: number): ArrayLike<number> {
     return this.instance?.to_game(x, y) ?? [];
+  }
+
+  /** The changed snapshot, or null if unchanged or unavailable. Read after drawing. */
+  pickSnapshot(): PickSnapshot | null {
+    const result = this.instance?.pick_snapshot?.();
+    if (result?.[4] !== 0) return null;
+    const [wordPtr, wordCount, floatPtr, floatCount] = result;
+    const memory = this.memory.buffer;
+    const u32 = new Uint32Array(memory, wordPtr, wordCount).slice();
+    const f32 = new Float32Array(memory, floatPtr, floatCount).slice();
+    // The u32 header stores the two f64 ratios in little-endian order after the mode.
+    const ratios = new DataView(
+      memory,
+      wordPtr + Uint32Array.BYTES_PER_ELEMENT,
+      16,
+    );
+    return {
+      order: u32[0] === 1 ? "tree" : "drawn",
+      ratio: [ratios.getFloat64(0, true), ratios.getFloat64(8, true)],
+      u32,
+      f32,
+    };
   }
 
   dispose(): void {

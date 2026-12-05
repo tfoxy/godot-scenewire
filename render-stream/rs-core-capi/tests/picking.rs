@@ -188,3 +188,71 @@ fn native_metadata_filters_commit_with_transaction() {
     }
     assert!(checked > 0 && inputs > 0 && ignored > 0 && held > 0);
 }
+
+#[test]
+fn capi_pick_snapshot_borrows_the_cached_tree_buffers() {
+    use render_stream_core::apply::pick_snapshot::PickSnapshot;
+    use rs_core_capi::core::Core;
+    use std::mem::MaybeUninit;
+
+    let (session, tx) = fixture();
+    let ids = [1, 2, 3];
+    let filters = [HIT_INPUT, HIT_INPUT, HIT_IGNORE];
+    let mut native = Core::new();
+    assert_eq!(native.session(&session, 0, 6), 4);
+    assert_eq!(native.accept(&tx, 0), 2);
+    native.set_hit_filters(&ids, &filters).unwrap();
+    let expected = PickSnapshot::build_tree(&native, native.state().unwrap());
+    let (words, floats) = expected.buffers();
+    assert!(!floats.is_empty());
+    for [x, y] in [[90., 10.], [110., 10.]] {
+        assert_eq!(
+            expected.at(x, y).map(|(id, [gx, gy])| {
+                [id.map_or(-1., f64::from), f64::from(gx), f64::from(gy)]
+            }),
+            native.to_game(x, y)
+        );
+    }
+
+    unsafe {
+        let h = rsc_new();
+        assert_eq!(rsc_session(h, session.as_ptr(), session.len(), 0, 6), 4);
+        assert_eq!(rsc_accept(h, tx.as_ptr(), tx.len(), 0), 2);
+        assert_eq!(rsc_set_hit_filters(h, ids.as_ptr(), filters.as_ptr(), 3), 1);
+        assert!(!rsc_pick_snapshot(h, std::ptr::null_mut()));
+        let mut result = MaybeUninit::<RscPickSnapshot>::uninit();
+        assert!(rsc_pick_snapshot(h, result.as_mut_ptr()));
+        let mut result = result.assume_init();
+        assert!(!result.unchanged);
+        assert_eq!(
+            std::slice::from_raw_parts(result.u32_ptr, result.u32_len),
+            words
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(result.f32_ptr, result.f32_len),
+            floats
+        );
+
+        let ptr = result.u32_ptr;
+        assert!(rsc_pick_snapshot(h, &mut result));
+        assert!(result.unchanged);
+        assert_eq!(result.u32_ptr, ptr);
+
+        assert_eq!(rsc_set_hit_filters(h, ids.as_ptr(), filters.as_ptr(), 0), 1);
+        assert!(rsc_pick_snapshot(h, &mut result));
+        assert!(!result.unchanged);
+        assert_eq!(rsc_pick(h, 90., 10.), -1);
+        native.set_hit_filters(&[], &[]).unwrap();
+        let (empty, _) = native.pick_snapshot();
+        let (words, floats) = empty.buffers();
+        assert_eq!(
+            std::slice::from_raw_parts(result.u32_ptr, result.u32_len),
+            words
+        );
+        assert_eq!(
+            std::slice::from_raw_parts(result.f32_ptr, result.f32_len),
+            floats
+        );
+        rsc_free(h);
+    }
+}

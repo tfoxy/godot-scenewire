@@ -2,8 +2,10 @@
 // Bound the fixture with --frames N. Set GRC_LIVE_MAX_CONNECTIONS=2,
 // GRC_LIVE_AWAIT_HELLOS=2, and a nonzero GRC_LIVE_AWAIT_HELLO_MS.
 // Set GRC_LIVE_HOLD_WINDOWS=N-N so both receivers apply the final frame before End.
+// For --extension, set RS_SCALE_NODES and GRC_ITEM_META=groups on the host.
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { Page } from "@playwright/test";
 import {
   compareRgbaBuffers,
@@ -58,6 +60,7 @@ async function takeShot(page: Page) {
       ...facts,
       draws,
       applied: api.stats()?.applied,
+      probe: api.heldProbe(),
       mode: api.mode,
       fallbackReason: api.fallbackReason,
       base64: btoa(blocks.join("")),
@@ -67,11 +70,98 @@ async function takeShot(page: Page) {
   return { ...facts, rgba: Buffer.from(base64, "base64") };
 }
 
+async function checkContext(page: Page) {
+  let error: string | null = null;
+  try {
+    await page.waitForFunction(
+      () => (window as unknown as PhoneWindow).__rsc.contextProbe().draws > 0,
+      undefined,
+      { timeout: 20_000 },
+    );
+    await page.evaluate(() => {
+      const api = (window as unknown as PhoneWindow).__rsc;
+      api.testContext("lose-context");
+    });
+    await page.waitForFunction(
+      () =>
+        (window as unknown as PhoneWindow).__rsc
+          .contextProbe()
+          .events.some(({ event }) => event === "lost"),
+      undefined,
+      { timeout: 10_000 },
+    );
+    await page.evaluate(async () => {
+      const api = (window as unknown as PhoneWindow).__rsc;
+      // Hold the loss across several presentation callbacks before restoring.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      api.testContext("restore-context");
+    });
+    await page.waitForFunction(
+      () => {
+        const { draws, events } = (
+          window as unknown as PhoneWindow
+        ).__rsc.contextProbe();
+        const restore = events.find(({ event }) => event === "restored");
+        return restore !== undefined && draws > restore.draws;
+      },
+      undefined,
+      { timeout: 15_000 },
+    );
+  } catch (failure) {
+    error = String(failure);
+  }
+  const { draws, events } = await page.evaluate(() =>
+    (window as unknown as PhoneWindow).__rsc.contextProbe(),
+  );
+  const [loss, restore] = events;
+  const ok =
+    error === null &&
+    loss?.event === "lost" &&
+    restore?.event === "restored" &&
+    loss.draws === restore.draws &&
+    draws > restore.draws;
+  return { ok, events, draws_after: draws, error };
+}
+
+function comparePoints(
+  count: number,
+  main: Awaited<ReturnType<typeof takeShot>>,
+  worker: Awaited<ReturnType<typeof takeShot>>,
+) {
+  const a = main.probe?.samples ?? [];
+  const b = worker.probe?.samples ?? [];
+  const mismatches = Array.from({ length: count }, (_, i) => i)
+    .filter((i) => !a[i] || !b[i] || !isDeepStrictEqual(a[i], b[i]))
+    .map((index) => ({ index, main: a[index], worker: b[index] }));
+  return {
+    count,
+    main_count: a.length,
+    worker_count: b.length,
+    item_hits: a.filter((sample) => sample.answer?.item != null).length,
+    mismatches: mismatches.length,
+    details: mismatches,
+  };
+}
+
 async function main() {
-  const args = process.argv.slice(2);
-  const coreDir = args[0] === "--core" && args[1];
-  if (!coreDir || args.length !== 2)
-    throw new Error("usage: worker-pixel.ts --core DIR");
+  const { values } = parseArgs({
+    options: {
+      core: { type: "string" },
+      extension: { type: "boolean" },
+      points: { type: "string" },
+      "context-loss": { type: "boolean" },
+    },
+  });
+  const coreDir = values.core;
+  const points = Number(values.points ?? 0);
+  if (
+    !coreDir ||
+    (values.points !== undefined &&
+      (!Number.isSafeInteger(points) || points < 1))
+  )
+    throw new Error(
+      "usage: worker-pixel.ts --core DIR [--extension] [--points N] [--context-loss]",
+    );
   const rxDir = resolve(env("RS_BENCH_RX_DIR"));
   const dir = dirname(rxDir);
   const staticDir = join(rxDir, "static");
@@ -138,13 +228,25 @@ async function main() {
             endpoint,
             core,
             snapshotOnEnd: true,
+            overrideExtension: values.extension,
+            samplePoints: points,
+            observeContext: values["context-loss"],
           },
         ),
       ),
     );
-    const [main, worker] = await Promise.all([
+    const [main, worker, contextLoss] = await Promise.all([
       takeShot(mainPage),
       takeShot(workerPage),
+      values["context-loss"]
+        ? checkContext(workerPage).then((result) => {
+            writeFileSync(
+              join(dir, "context.json"),
+              `${JSON.stringify(result, null, 2)}\n`,
+            );
+            return result;
+          })
+        : null,
     ]);
     const provenance = await checkBrowserProvenance(
       mainPage,
@@ -221,6 +323,14 @@ async function main() {
       channel_detail: cmp.channelDelta
         ? describeChannelDelta(cmp.channelDelta)
         : null,
+      override_anchors: values.extension
+        ? {
+            main: main.probe?.anchor ?? null,
+            worker: worker.probe?.anchor ?? null,
+          }
+        : null,
+      client_to_game: points ? comparePoints(points, main, worker) : null,
+      context_loss: contextLoss,
       page_errors: pageErrors,
       renderer: provenance.renderer,
       images,
@@ -238,6 +348,27 @@ async function main() {
     if (pageErrors.length) throw new Error(pageErrors.join("; "));
     if (!cmp.ok || differingBytes !== 0)
       throw new Error(`worker-pixel: ${differingBytes} RGBA bytes differ`);
+    if (values.extension) {
+      for (const shot of [main, worker]) {
+        const anchor = shot.probe?.anchor;
+        if (!anchor || anchor.seq !== shot.seq)
+          throw new Error(
+            `worker-pixel: no overridden item on the ${shot.mode} held frame`,
+          );
+        if (points && shot.probe?.samples[0]?.answer?.item !== anchor.item)
+          throw new Error(
+            `worker-pixel: ${shot.mode} did not pick the overridden item`,
+          );
+      }
+    }
+    if (result.client_to_game?.mismatches)
+      throw new Error(
+        `worker-pixel: ${result.client_to_game.mismatches} clientToGame samples differ`,
+      );
+    if (contextLoss && !contextLoss.ok)
+      throw new Error(
+        "worker-pixel: worker context loss and restore check failed",
+      );
   } finally {
     await launched?.browser.close();
     await server.stop();

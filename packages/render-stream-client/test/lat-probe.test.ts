@@ -300,3 +300,22 @@ describe("latency probe", () => {
     }
   });
 });
+
+it("finalizes rows with unfinished GPU queries without dropping them or reporting a partial GPU time", () => {
+  const { gl, state } = gpuMock([1000000, 2000000]);
+  const p = new LatProbe(() => 1);
+  p.bindGl(gl as unknown as WebGL2RenderingContext);
+  p.beginFrame(1);
+  p.gpuStart();
+  p.gpuEnd();
+  p.gpuStart();
+  p.gpuEnd();
+  p.drawStart();
+  p.drawEnd();
+  p.endFrame();
+  state.ready.add(0);
+  expect(p.drain().frames).toEqual([]);
+  expect(p.drain(true).frames).toMatchObject([{ frame: 1, gpu_ms: null }]);
+  expect(gl.deleteQuery).toHaveBeenCalledTimes(2);
+  expect(p.drain().frames).toEqual([]);
+});

@@ -16,7 +16,11 @@ import {
   WAKE_EVENTS,
   WAKE_LISTEN,
 } from "./client";
-import { checkBackingScale, type RenderStreamBackingInfo } from "./core";
+import {
+  checkBackingScale,
+  type PickSnapshot,
+  type RenderStreamBackingInfo,
+} from "./core";
 import {
   type RenderStreamEndpoint,
   sameEndpoint,
@@ -41,25 +45,35 @@ import {
 import type { RenderStreamCore } from "./loader";
 import type { RenderStreamStats, RenderStreamStatus } from "./loop";
 import type { RenderStreamPacing } from "./pacing";
+import { pickAt, pickItemAt } from "./pick-walk";
 import {
   clientToPresentation,
   presentationToClient,
   readLayout,
 } from "./pointer";
 import {
+  POINTER_TARGET_ANNOTATION,
+  POINTER_TARGET_RESOLVER,
   POINTER_TARGET_SOURCE,
+  type PointerTargetAnnotation,
+  type PointerTargetResolverOptions,
   type PointerTargetSourceHolder,
+  pointerTargetAt,
+  resolverFor,
 } from "./pointer-targets";
+import { mainSplitAdapter, type PublishedValues } from "./split-extension";
 import {
   type Command,
   type FrameSnapshot,
   type PlainOptions,
   type RenderStreamFallbackReason,
   type RenderStreamWorkerSetup,
+  type TestContextOp,
   WORKER_PROTOCOL_VERSION,
   type Event as WorkerEvent,
 } from "./worker-protocol";
 
+export type { PublishFrame, SplitExtension } from "./split-extension";
 export type {
   RenderStreamFallbackReason,
   RenderStreamWorkerSetup,
@@ -69,6 +83,8 @@ export interface RenderStreamWorkerClientOptions<I>
   extends RenderStreamClientOptions {
   /** Defaults to the worker. Select main for page-owned options such as custom transports. */
   receiverThread?: "worker" | "main";
+  /** Build worker pick snapshots after each draw. Defaults to true. */
+  hits?: boolean;
   worker(): Worker;
   setup: RenderStreamWorkerSetup<I>;
   /** A structured-cloneable value supplied to setup in the selected receiver scope. */
@@ -78,7 +94,17 @@ export interface RenderStreamWorkerClientOptions<I>
 export interface WorkerRenderStreamClient extends RenderStreamClient {
   receiverThread(): "pending" | "worker" | "main";
   fallbackReason(): RenderStreamFallbackReason | null;
+  /** The latest value published by an extension in the current connection. */
+  published<T = unknown>(extId: string): T | undefined;
+  /** Subscribe to changed extension ids. Returns an unsubscribe function. */
+  onPublished(listener: (extId: string) => void): () => void;
+  hitAnnotation<T = unknown>(extId: string, item: number): T | null;
+  control(extId: string, message: unknown): void;
+  /** @internal Drives context loss on worker test pages. */
+  testContext(op: TestContextOp): void;
 }
+
+type Control = Extract<Command, { k: "control" }>;
 
 const READY_GRACE_MS = 2000;
 const DISPOSE_TIMEOUT_MS = 1000;
@@ -153,6 +179,9 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     "pending";
   private reason: RenderStreamFallbackReason | null = null;
   private main: RenderStreamClient | null = null;
+  private mainSplit: ReturnType<typeof mainSplitAdapter> | null = null;
+  private mainPointerTargets: PointerTargetResolverOptions | undefined;
+  private workerPointerTargets = false;
   private worker: Worker | null = null;
   private started = false;
   private disposed = false;
@@ -163,6 +192,11 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     Extract<Command, { k: "set" }>["key"],
     Extract<Command, { k: "set" }>
   >();
+  private readonly pendingControls: Control[] = [];
+  private readonly warnedControls = new Set<string>();
+  private readonly publications = new Map<string, unknown>();
+  private readonly publicationListeners = new Set<(extId: string) => void>();
+  private readonly annotations = new Map<string, Map<number, unknown>>();
   private resize: ResizeObserver | null = null;
   private resolution: MediaQueryList | null = null;
   private unlisten = false;
@@ -174,10 +208,12 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     "conn" | "seq" | "tMs" | "presentation" | "backing"
   > | null = null;
   private backing: [number, number] = [0, 0];
+  private pick: PickSnapshot | null = null;
   private backingInfo: RenderStreamBackingInfo | null = null;
   private latestStats: RenderStreamStats | null = null;
   private latestHints: readonly HintEntry[] = NO_HINTS;
-  private removeProbe: (() => void) | undefined;
+  private latestHintsConn: number | null = null;
+  private finishProbe: (() => void) | undefined;
 
   constructor(private readonly options: RenderStreamWorkerClientOptions<I>) {
     const {
@@ -191,6 +227,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       onStatus: _status,
       onHeldFrame: _heldFrame,
       receiverThread,
+      hits: _hits,
       worker: _worker,
       setup: _setup,
       init: _init,
@@ -244,6 +281,43 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     return this.reason;
   }
 
+  published<T = unknown>(extId: string): T | undefined {
+    return this.publications.get(extId) as T | undefined;
+  }
+
+  onPublished(listener: (extId: string) => void): () => void {
+    if (!this.disposed) this.publicationListeners.add(listener);
+    return () => this.publicationListeners.delete(listener);
+  }
+
+  hitAnnotation<T = unknown>(extId: string, item: number): T | null {
+    if (this.disposed) return null;
+    if (this.mainSplit)
+      return this.mainSplit.hitAnnotation(extId, item) as T | null;
+    const hits = this.annotations.get(extId);
+    return hits?.has(item) ? (hits.get(item) as T) : null;
+  }
+
+  control(extId: string, message: unknown): void {
+    if (this.disposed || this.terminal) return;
+    if (this.mainSplit) {
+      this.mainSplit.control(extId, message);
+    } else if (this.thread === "worker") {
+      this.post({ k: "control", ext: extId, msg: message });
+    } else {
+      // Capture the same message now even if the worker handshake is still pending.
+      try {
+        this.pendingControls.push({
+          k: "control",
+          ext: extId,
+          msg: structuredClone(message),
+        });
+      } catch (error) {
+        this.warnControl(extId, error);
+      }
+    }
+  }
+
   connect(): void {
     if (this.disposed) return;
     if (this.main) {
@@ -286,7 +360,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
         observe: {
           pacing: observer !== undefined,
           slots: observer?.onSlot !== undefined,
-          hits: false,
+          hits: this.options.hits ?? true,
           ...(this.options.onHeldFrame && { heldFrame: true }),
         },
         init: this.options.init,
@@ -304,9 +378,13 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     if (this.disposed) return;
     this.disposed = true;
     this.stopListening();
-    this.removeProbe?.();
-    this.removeProbe = undefined;
+    this.pendingControls.length = 0;
+    this.publicationListeners.clear();
+    this.publications.clear();
+    this.annotations.clear();
+    this.pick = null;
     this.main?.dispose();
+    this.mainSplit = null;
     if (this.thread !== "worker" || this.worker === null) {
       this.stopWorker();
       return;
@@ -477,22 +555,49 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     );
   }
 
-  // Worker hit queries require a synchronous pick snapshot on the page.
   toGame(x: number, y: number) {
-    return this.main?.toGame(x, y) ?? null;
+    if (this.main) return this.main.toGame(x, y);
+    return this.disposed || this.pick === null ? null : pickAt(this.pick, x, y);
   }
   clientToGame(x: number, y: number) {
-    return this.main?.clientToGame(x, y) ?? null;
+    if (this.main) return this.main.clientToGame(x, y);
+    const point = this.cssToPresentation(x, y);
+    return point === null ? null : this.toGame(point.x, point.y);
   }
-  [POINTER_TARGET_SOURCE]() {
-    const source = (this.main as PointerTargetSourceHolder | null)?.[
-      POINTER_TARGET_SOURCE
-    ];
-    if (!source)
-      throw new TypeError(
-        "pointerTargetResolver requires a main-thread receiver",
+  [POINTER_TARGET_RESOLVER](options?: PointerTargetResolverOptions) {
+    if (this.main) {
+      const source = (this.main as PointerTargetSourceHolder)[
+        POINTER_TARGET_SOURCE
+      ];
+      if (!source)
+        throw new TypeError(
+          "pointerTargetResolver: expected a client from createRenderStreamClient",
+        );
+      return resolverFor(
+        source.call(this.main),
+        options?.climb === undefined ? this.mainPointerTargets : options,
       );
-    return source.call(this.main);
+    }
+    if (!this.workerPointerTargets || options?.climb !== undefined)
+      throw new TypeError(
+        "pointerTargetResolver: declare pointerTargets in the worker setup",
+      );
+    return (x: number, y: number) => {
+      const drawn = this.cssToPresentation(x, y);
+      if (!drawn || !this.pick) return null;
+      const hit = pickItemAt(this.pick, drawn.x, drawn.y);
+      if (hit === null) return null;
+      const target = this.hitAnnotation<PointerTargetAnnotation>(
+        POINTER_TARGET_ANNOTATION,
+        hit,
+      );
+      return target && pointerTargetAt(target, drawn, this.frame?.seq ?? null);
+    };
+  }
+
+  testContext(op: TestContextOp): void {
+    if (!this.disposed && this.thread === "worker")
+      this.post({ k: "test", op });
   }
 
   private useMain(reason: RenderStreamFallbackReason | null = null): void {
@@ -506,19 +611,35 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       pacingObserver,
     } = this.options;
     this.reason = reason;
+    const configured: ReturnType<RenderStreamWorkerSetup<I>> =
+      extensions === undefined ? setup(init) : { extensions };
+    const { extensions: chosen, pointerTargets } = configured;
+    this.mainPointerTargets = pointerTargets;
+    const adapter = mainSplitAdapter(
+      chosen,
+      () =>
+        (this.main as PointerTargetSourceHolder | null)?.[
+          POINTER_TARGET_SOURCE
+        ]?.(),
+      pacingObserver,
+      (values) => this.mergePublications(values),
+    );
     this.main = createRenderStreamClient({
       ...this.plain,
       core,
       canvas: this.canvas,
       endpoint: this.endpoint,
-      extensions: extensions ?? setup(init).extensions,
+      extensions: chosen,
       transport,
       recorder,
-      pacingObserver,
+      pacingObserver: adapter.pacingObserver,
       onStatus: (status) => this.status(status),
       onHeldFrame: this.options.onHeldFrame,
     });
+    this.mainSplit = adapter;
     this.thread = "main";
+    for (const { ext, msg } of this.pendingControls) adapter.control(ext, msg);
+    this.pendingControls.length = 0;
   }
 
   private fallback(reason: RenderStreamFallbackReason): void {
@@ -561,6 +682,8 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     }
     for (const setter of this.pendingSetters.values()) this.post(setter);
     this.pendingSetters.clear();
+    for (const command of this.pendingControls) this.post(command);
+    this.pendingControls.length = 0;
     this.postEndpoint();
     this.onResize();
     this.onVisibility();
@@ -568,6 +691,8 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   }
 
   private readonly onMessage = ({ data }: MessageEvent<WorkerEvent>): void => {
+    // Rows already posted by the worker can arrive while disposal is in flight.
+    if ("lat" in data && data.lat) this.consumeLatency?.(data.lat);
     if (data.k === "disposed") {
       this.latestStats = data.stats;
       this.stopWorker();
@@ -581,11 +706,16 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       case "refused":
         this.fallback(data.reason);
         break;
+      case "pointer-targets":
+        this.workerPointerTargets = true;
+        break;
       case "status":
         this.latestStats = data.stats;
         if (data.status.kind === "streaming" && !data.status.firstFrame) {
           this.frame = null;
+          this.pick = null;
           this.latestHints = NO_HINTS;
+          this.latestHintsConn = null;
           this.backingInfo = null;
         }
         if (
@@ -597,6 +727,9 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
         break;
       case "frame":
         this.merge(data);
+        break;
+      case "hints":
+        this.mergeHints(data.conn, data.hints);
         break;
       case "held-frame":
         this.notify(() => this.options.onHeldFrame?.(data.frame));
@@ -620,6 +753,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   private failWorker(detail: string): void {
     this.stopWorker();
     this.stopListening();
+    this.pendingControls.length = 0;
     this.terminal = { kind: "failed", reason: "receiver-worker", detail };
     this.status(this.terminal);
   }
@@ -629,6 +763,11 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     // The facade already reported the initial boot on either receiver.
     if (status.kind === "connecting" && this.lastStatus?.kind === "connecting")
       return;
+    if (status.kind === "streaming" && !status.firstFrame) {
+      this.publications.clear();
+      this.annotations.clear();
+      this.mainSplit?.reset();
+    }
     this.lastStatus = status;
     this.notify(() => this.options.onStatus?.(status));
   }
@@ -651,8 +790,22 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     try {
       this.worker?.postMessage(command);
     } catch (error) {
-      this.failWorker(String(error));
+      if (
+        command.k === "control" &&
+        (error as { name?: string } | null)?.name === "DataCloneError"
+      )
+        this.warnControl(command.ext, error);
+      else this.failWorker(String(error));
     }
+  }
+
+  private warnControl(extId: string, error: unknown): void {
+    if (this.warnedControls.has(extId)) return;
+    this.warnedControls.add(extId);
+    console.error(
+      `render-stream extension "${extId}" control message error`,
+      error,
+    );
   }
 
   private postEndpoint(): void {
@@ -670,6 +823,10 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   private stopWorker(): void {
     this.clearTimer();
     this.pendingSetters.clear();
+    if (this.disposed) {
+      this.finishProbe?.();
+      this.finishProbe = undefined;
+    }
     if (!this.worker) return;
     this.worker.onmessage = null;
     this.worker.onerror = null;
@@ -771,6 +928,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     const messages = new LatRing<LatMessage>(LAT_MESSAGE_CAPACITY);
     const frames = new LatRing<LatFrame>(LAT_FRAME_CAPACITY);
     let gpu_timer = false;
+    let finished = false;
     this.consumeLatency = (lat) => {
       gpu_timer = lat.gpu_timer;
       for (const row of lat.messages) {
@@ -786,11 +944,15 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       __latProbe?: () => LatRows;
       __latProbeInfo?: () => unknown;
     };
-    const drain = () => ({
-      origin: page.performance.timeOrigin,
-      messages: messages.take(),
-      frames: frames.take(),
-    });
+    const drain = () => {
+      const rows = {
+        origin: page.performance.timeOrigin,
+        messages: messages.take(),
+        frames: frames.take(),
+      };
+      if (finished) remove();
+      return rows;
+    };
     const info = () => ({
       messages: messages.count,
       frames: frames.count,
@@ -798,11 +960,29 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     });
     page.__latProbe = drain;
     page.__latProbeInfo = info;
-    this.removeProbe = () => {
-      this.consumeLatency = undefined;
+    function remove() {
       if (page.__latProbe === drain) delete page.__latProbe;
       if (page.__latProbeInfo === info) delete page.__latProbeInfo;
+    }
+    this.finishProbe = () => {
+      this.consumeLatency = undefined;
+      finished = true;
+      if (!messages.count && !frames.count) remove();
     };
+  }
+
+  private mergeHints(conn: number, hints: readonly HintEntry[]): void {
+    this.latestHints = Object.freeze(hints);
+    this.latestHintsConn = conn;
+  }
+
+  private mergePublications(values: PublishedValues): void {
+    const entries = Object.entries(values);
+    for (const [id, value] of entries) this.publications.set(id, value);
+    for (const [id] of entries) {
+      for (const listener of this.publicationListeners)
+        this.notify(() => listener(id));
+    }
   }
 
   private merge(frame: FrameSnapshot): void {
@@ -810,15 +990,24 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     const { conn, seq, presentation, backing } = frame;
     const tMs = frame.tMs + this.offset;
     if (conn !== this.frame?.conn) {
-      this.latestHints = NO_HINTS;
+      if (conn !== this.latestHintsConn) this.latestHints = NO_HINTS;
       this.backingInfo = null;
+      this.pick = null;
+      this.publications.clear();
+      this.annotations.clear();
     }
     this.frame = { conn, seq, tMs, presentation, backing };
     this.backing = backing;
     if (frame.stats) this.latestStats = frame.stats;
     if (frame.backingInfo !== undefined) this.backingInfo = frame.backingInfo;
-    if (frame.hints) this.latestHints = Object.freeze(frame.hints);
-    if (frame.lat) this.consumeLatency?.(frame.lat);
+    if (frame.pick) this.pick = frame.pick;
+    if (frame.hints) this.mergeHints(conn, frame.hints);
+    if (frame.annotations) {
+      this.annotations.clear();
+      for (const [id, hits] of Object.entries(frame.annotations))
+        this.annotations.set(id, new Map(hits));
+    }
+    if (frame.published) this.mergePublications(frame.published);
 
     const observer = this.options.pacingObserver;
     if (!observer) return;

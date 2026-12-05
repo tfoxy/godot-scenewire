@@ -3,13 +3,26 @@
 import { MessageChannel, type MessagePort } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTEXT_ATTRIBUTES, EMPTY_STATS, pageClock } from "../src/client";
+import { IDENTITY, type ItemQuery } from "../src/extensions";
+import { HintTable } from "../src/hints";
 import { loadCore } from "../src/loader";
 import {
   createOffscreenClient,
   type OffscreenClientOptions,
 } from "../src/offscreen-client";
+import {
+  coreItemQuery,
+  POINTER_TARGET_SOURCE,
+  type PointerTargetSource,
+} from "../src/pointer-targets";
+import type { SplitExtension } from "../src/worker-entry";
 import { startRenderStreamWorker } from "../src/worker-entry";
-import type { Command, Event } from "../src/worker-protocol";
+import type {
+  Command,
+  Event,
+  RenderStreamWorkerSetup,
+} from "../src/worker-protocol";
+import drawnProxy from "./fixtures/pick-snapshot/drawn-proxy.json";
 
 vi.mock("../src/loader", { spy: true });
 vi.mock("../src/offscreen-client");
@@ -39,15 +52,31 @@ const loseContext = vi.fn();
 const context = vi.fn(() => ({ getExtension: () => ({ loseContext }) }));
 const closeScope = vi.fn();
 const ports: MessagePort[] = [];
-const setup = vi.fn(() => ({ extensions: [] }));
+const setup = vi.fn<RenderStreamWorkerSetup<unknown>>(() => ({
+  extensions: [],
+}));
 let now: number;
 let host: ReturnType<typeof makeClient>;
 let clientOptions: OffscreenClientOptions;
 
 function makeClient() {
+  const query = {
+    ...coreItemQuery(() => null),
+    parent: vi.fn<ItemQuery["parent"]>(() => null),
+    meta: vi.fn<ItemQuery["meta"]>(() => null),
+    transform: vi.fn<ItemQuery["transform"]>(() => null),
+  };
+  const effective = vi.fn<PointerTargetSource["effective"]>(() => IDENTITY);
   return {
+    [POINTER_TARGET_SOURCE]: () => ({
+      cssToPresentation: () => null,
+      query: () => query,
+      effective,
+      drawnSeq: () => 7,
+    }),
     connect: vi.fn(),
     setVisible: vi.fn(),
+    testContext: vi.fn(),
     wake: vi.fn(),
     setEndpoint: vi.fn(),
     setPacing: vi.fn(),
@@ -75,6 +104,8 @@ function makeClient() {
           ReturnType<typeof createOffscreenClient>["readDrawState"]
         >,
     ),
+    pickSnapshot:
+      vi.fn<ReturnType<typeof createOffscreenClient>["pickSnapshot"]>(),
     hints: vi.fn(() => []),
     takeLatencyRows: vi.fn(),
     stats: vi.fn(() => EMPTY_STATS),
@@ -260,6 +291,7 @@ describe("worker receiver handshake over MessageChannel", () => {
         latProbe: true,
       }),
       loaded,
+      [],
     );
     expect(setup).toHaveBeenCalledWith(init.init);
     expect(clientOptions.onHeldFrame).toBeUndefined();
@@ -328,6 +360,7 @@ it("snapshots draws after accounting, batching observers and sampling stats ever
   expect(frame).not.toHaveProperty("stats");
   expect(frame).not.toHaveProperty("backingInfo");
   expect(frame).not.toHaveProperty("hints");
+  expect(host.pickSnapshot).not.toHaveBeenCalled();
 
   clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
   expect(await p.receive()).toMatchObject({ k: "status" });
@@ -350,4 +383,313 @@ it("snapshots draws after accounting, batching observers and sampling stats ever
     k: "disposed",
     stats: { draws: 2 },
   });
+});
+
+it.each([
+  { draw: "context restore with a run due", drawnSeq: 1 },
+  { draw: "normal draw", drawnSeq: 2 },
+])("posts the drawn sequence after a $draw", async ({ drawnSeq }) => {
+  const p = pair();
+  await adopt(p);
+  const state = host.readDrawState();
+  host.readDrawState.mockReturnValue({ ...state, seq: 1 });
+  clientOptions.pacingObserver?.onPresent?.({ seqs: [], newestSeq: 2, tMs: 8 });
+  host.readDrawState.mockReturnValue({ ...state, seq: drawnSeq });
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    seq: drawnSeq,
+    present: { newestSeq: 2 },
+  });
+});
+
+it("posts each draw's sequence and geometry when two presents share a task", async () => {
+  const p = pair();
+  await adopt(p);
+  const { pacingObserver } = clientOptions;
+  const state = { ...host.readDrawState(), seq: 0 };
+  host.readDrawState.mockReturnValue(state);
+  pacingObserver?.onPresent?.({ seqs: [1], newestSeq: 1, tMs: 8 });
+  host.readDrawState.mockReturnValue({
+    seq: 1,
+    presentation: [480, 320],
+    backing: [240, 160],
+  });
+  pacingObserver?.onPresent?.({ seqs: [2], newestSeq: 2, tMs: 9 });
+  host.readDrawState.mockReturnValue({ ...state, seq: 2 });
+
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    seq: 1,
+    tMs: 8,
+    presentation: [640, 400],
+    backing: [320, 200],
+    present: { newestSeq: 1 },
+  });
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    seq: 2,
+    tMs: 9,
+    presentation: [480, 320],
+    backing: [240, 160],
+    present: { newestSeq: 2 },
+  });
+});
+
+it("transfers changed pick buffers before delivering a held image", async () => {
+  const p = pair();
+  await adopt(p, {
+    ...init,
+    observe: { ...init.observe, hits: true, heldFrame: true },
+  });
+  const { pacingObserver, onHeldFrame } = clientOptions;
+  const u32 = Uint32Array.of(1, 0, 1072693248, 0, 1072693248);
+  const f32 = Float32Array.of();
+  host.pickSnapshot.mockReturnValueOnce({
+    order: "tree",
+    ratio: [1, 1],
+    u32,
+    f32,
+  });
+  pacingObserver?.onPresent?.({ seqs: [7], newestSeq: 7, tMs: 7 });
+  onHeldFrame?.({
+    seq: 7,
+    hostFrame: 10,
+    width: 1,
+    height: 1,
+    rgba: new Uint8Array(4),
+  });
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    pick: {
+      order: "tree",
+      ratio: [1, 1],
+      u32: Uint32Array.of(1, 0, 1072693248, 0, 1072693248),
+      f32: Float32Array.of(),
+    },
+  });
+  expect(u32.byteLength).toBe(0);
+  expect(await p.receive()).toMatchObject({ k: "held-frame" });
+
+  pacingObserver?.onPresent?.({ seqs: [], newestSeq: 7, tMs: 8 });
+  expect(await p.receive()).not.toHaveProperty("pick");
+  expect(host.pickSnapshot).toHaveBeenCalledTimes(2);
+});
+
+it("runs split hooks on the worker and isolates each uncloneable hook", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  let label = "initial";
+  let broken = false;
+  const publish = vi.fn<NonNullable<SplitExtension["publish"]>>(
+    ({ seq, now, effective }) =>
+      label === "initial" ? { seq, now, effective: effective(21) } : undefined,
+  );
+  const annotateHit = vi.fn<NonNullable<SplitExtension["annotateHit"]>>(
+    (item, query) => {
+      query.parent(100);
+      return item === (label === "initial" ? 21 : 22) ? label : null;
+    },
+  );
+  const onControl = vi.fn((message: unknown) => {
+    label = String(message);
+    broken = true;
+  });
+  const otherPublish = vi.fn(() => (broken ? () => {} : "before"));
+  const otherAnnotate = vi.fn<NonNullable<SplitExtension["annotateHit"]>>(
+    (_item, query) => {
+      query.parent(100);
+      return broken ? () => {} : "other";
+    },
+  );
+  const extensions = [
+    { id: "card", beforeDraw: vi.fn(), publish, annotateHit, onControl },
+    { id: "other", publish: otherPublish, annotateHit: otherAnnotate },
+  ];
+  setup.mockReturnValue({ extensions });
+  const p = pair();
+  await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+  expect(vi.mocked(createOffscreenClient).mock.calls[0][2]).toEqual(extensions);
+  const parent = host[POINTER_TARGET_SOURCE]().query().parent;
+  host.pickSnapshot.mockReturnValueOnce({
+    order: "drawn",
+    ratio: [1, 1],
+    u32: Uint32Array.from(drawnProxy.u32),
+    f32: Float32Array.from(drawnProxy.f32),
+  });
+  const draw = (now: number) =>
+    clientOptions.pacingObserver?.onPresent?.({
+      seqs: [7],
+      newestSeq: 7,
+      tMs: now,
+    });
+  draw(8);
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    published: {
+      card: { seq: 7, now: 8, effective: IDENTITY },
+      other: "before",
+    },
+    annotations: {
+      card: [[21, "initial"]],
+      other: [
+        [21, "other"],
+        [22, "other"],
+        [25, "other"],
+      ],
+    },
+  });
+  expect(parent).toHaveBeenCalledTimes(1);
+  expect(annotateHit.mock.calls.map(([id]) => id)).toEqual([21, 22, 25]);
+
+  p.send({ k: "control", ext: "card", msg: "updated" });
+  await vi.waitFor(() => expect(onControl).toHaveBeenCalledWith("updated"));
+  draw(9);
+  const next = await p.receive();
+  expect(next).toMatchObject({
+    k: "frame",
+    annotations: { card: [[22, "updated"]] },
+  });
+  expect(next).not.toHaveProperty("published");
+  expect(next).not.toHaveProperty("pick");
+  expect(next).not.toHaveProperty("annotations.other");
+  expect(parent).toHaveBeenCalledTimes(2);
+  expect(error).toHaveBeenCalledTimes(2);
+  expect(otherPublish).toHaveBeenCalledTimes(2);
+  const otherCalls = otherAnnotate.mock.calls.length;
+  draw(10);
+  expect(await p.receive()).toMatchObject({ k: "frame", seq: 7 });
+  expect(otherPublish).toHaveBeenCalledTimes(2);
+  expect(otherAnnotate).toHaveBeenCalledTimes(otherCalls);
+  expect(error).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  "default",
+  "custom",
+] as const)("annotates only picked candidates for the %s pointer climb", async (mode) => {
+  const climb = vi.fn((hit: number) => (hit === 22 ? null : undefined));
+  const pointerTargets = mode === "custom" ? { climb } : {};
+  setup.mockReturnValue({ extensions: [], pointerTargets });
+  const source = host[POINTER_TARGET_SOURCE]();
+  const query = source.query();
+  query.parent.mockImplementation((id) => (id === 21 || id === 22 ? 20 : null));
+  query.transform.mockImplementation((id) =>
+    id === 20 ? [2, 0, 0, 4, 10, 6] : null,
+  );
+  query.meta.mockImplementation((id) =>
+    id === 20
+      ? {
+          id,
+          node: true,
+          path: ".",
+          instanceId: "18446744073709551615",
+          groups: [],
+          meta: {},
+        }
+      : null,
+  );
+  source.effective.mockImplementation((id) =>
+    id === 20 ? [1, 0, 0, 1, 8, -4] : IDENTITY,
+  );
+  const p = pair();
+  await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+  host.pickSnapshot.mockReturnValueOnce({
+    order: "drawn",
+    ratio: [1, 1],
+    u32: Uint32Array.from(drawnProxy.u32),
+    f32: Float32Array.from(drawnProxy.f32),
+  });
+  clientOptions.pacingObserver?.onPresent?.({
+    seqs: [7],
+    newestSeq: 7,
+    tMs: 8,
+  });
+  expect(await p.receive()).toEqual({ k: "pointer-targets" });
+  const ancestor = {
+    key: 20,
+    identity: { item: 20, path: ".", instanceId: "18446744073709551615" },
+    inv: [0.5, -0, -0, 0.25, -9, -0.5],
+  };
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    annotations: {
+      "scenewire.pointerTarget": [
+        [21, ancestor],
+        ...(mode === "default" ? [[22, ancestor]] : []),
+        [25, { key: 25, identity: { item: 25 }, inv: [1, -0, -0, 1, -0, -0] }],
+      ],
+    },
+  });
+  if (mode === "custom")
+    expect(climb.mock.calls.map(([hit]) => hit)).toEqual([21, 22, 25]);
+});
+
+it("forwards test context commands to the adopted canvas receiver", async () => {
+  const p = pair();
+  await adopt(p);
+  p.send({ k: "test", op: "lose-context" });
+  p.send({ k: "test", op: "restore-context" });
+  p.send({ k: "dispose" });
+  expect(await p.receive()).toMatchObject({ k: "disposed" });
+  expect(host.testContext.mock.calls).toEqual([
+    ["lose-context"],
+    ["restore-context"],
+  ]);
+});
+
+it("flushes worker latency rows at stream end and on disposal without another draw", async () => {
+  const p = pair();
+  await adopt(p);
+  const lat = {
+    origin: 123,
+    gpu_timer: true,
+    messages: [],
+    frames: [{ frame: 1 }],
+  } as NonNullable<ReturnType<typeof host.takeLatencyRows>>;
+  host.takeLatencyRows.mockReturnValueOnce(lat);
+  clientOptions.onStatus?.({ kind: "ended" });
+  expect(await p.receive()).toMatchObject({
+    k: "status",
+    status: { kind: "ended" },
+    lat,
+  });
+  expect(host.takeLatencyRows).toHaveBeenLastCalledWith(true);
+
+  const final = { ...lat, frames: [{ ...lat.frames[0], frame: 2 }] };
+  host.takeLatencyRows.mockReturnValueOnce(final);
+  p.send({ k: "dispose" });
+  expect(await p.receive()).toMatchObject({ k: "disposed", lat: final });
+  expect(host.takeLatencyRows).toHaveBeenLastCalledWith(true);
+  expect(host.dispose).toHaveBeenCalledOnce();
+});
+
+it("posts changing hints while the receiver makes no draws", async () => {
+  const p = pair();
+  await adopt(p);
+  const table = new HintTable(
+    () => 1,
+    undefined,
+    undefined,
+    () => clientOptions.onHintsChanged?.(),
+  );
+  host.hints.mockImplementation(() => table.entries());
+  const hint = {
+    hash: "next",
+    cause: "test",
+    path: "next.png",
+    priority: 1,
+  } as Parameters<HintTable["hint"]>[0];
+  table.hint(hint);
+  expect(await p.receive()).toMatchObject({
+    k: "hints",
+    conn: 0,
+    hints: [{ hash: "next", state: "pending" }],
+  });
+  table.markFetched("next");
+  expect(await p.receive()).toMatchObject({
+    k: "hints",
+    hints: [{ hash: "next", state: "fetched" }],
+  });
+  table.unhint("next");
+  expect(await p.receive()).toMatchObject({ k: "hints", hints: [] });
+  expect(host.pickSnapshot).not.toHaveBeenCalled();
 });

@@ -18,6 +18,12 @@ import { delayTransport } from "../../scripts/lib/delay-transport";
 import { createGpuLoad } from "../pace-model/gpu-load";
 import type { Calibration, Segment } from "../pace-model/probe";
 import { type GpuLoadMode, gpuLoadLoop } from "./gpu-load-loop";
+import {
+  OVERRIDE_PROBE,
+  type OverrideAnchor,
+  paritySetup,
+} from "./parity-extension";
+import type { ParityContextEvent } from "./parity-worker";
 import { presentationTrace } from "./presentation-trace";
 import { probe } from "./probe";
 
@@ -25,6 +31,7 @@ interface Mounted {
   client: RenderStreamClient | null;
   workerClient?: WorkerRenderStreamClient;
   heldFrame?: HeldFrame;
+  heldProbe?: ReturnType<typeof sampleHeldFrame>;
   canvas: HTMLCanvasElement;
   loadCanvas: HTMLCanvasElement | null;
   stopLoad: () => void;
@@ -34,6 +41,7 @@ interface Mounted {
   fallbackAt: number | null;
   calibration: Calibration | null;
   presentation: ReturnType<typeof presentationTrace>;
+  contextEvents: { event: ParityContextEvent; draws: number }[];
 }
 
 let mounted: Mounted | null = null;
@@ -55,6 +63,36 @@ function layout(aspect: number, backingScale: number) {
   };
 }
 
+function sampleHeldFrame(session: Mounted, count: number) {
+  const { client, canvas, workerClient } = session;
+  if (!client) return null;
+  const anchor =
+    workerClient?.published<OverrideAnchor>(OVERRIDE_PROBE) ?? null;
+  const rect = canvas.getBoundingClientRect();
+  const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
+  const rows = Math.ceil(count / columns);
+  const samples = Array.from({ length: count }, (_, i) => {
+    let x: number;
+    let y: number;
+    if (i === 0 && anchor) {
+      ({ x, y } = client.presentationToCss({
+        x: anchor.x,
+        y: anchor.y,
+        w: 0,
+        h: 0,
+      }));
+    } else if (i === 1) {
+      x = rect.left - 1;
+      y = rect.top - 1;
+    } else {
+      x = rect.left + ((i % columns) + 0.5) * (rect.width / columns);
+      y = rect.top + (Math.floor(i / columns) + 0.5) * (rect.height / rows);
+    }
+    return { x, y, answer: client.clientToGame(x, y) };
+  });
+  return { anchor, samples };
+}
+
 const api = {
   ready: true,
   probe,
@@ -66,6 +104,18 @@ const api = {
   },
   shot() {
     return mounted?.heldFrame ?? null;
+  },
+  heldProbe() {
+    return mounted?.heldProbe ?? null;
+  },
+  contextProbe() {
+    return {
+      events: mounted?.contextEvents ?? [],
+      draws: mounted?.drawTimes.length ?? 0,
+    };
+  },
+  testContext(op: "lose-context" | "restore-context") {
+    mounted?.workerClient?.testContext(op);
   },
   statuses,
   heapAtStart,
@@ -83,6 +133,9 @@ const api = {
     applyOn?: "frame" | "message";
     holdAtSeq?: number;
     snapshotOnEnd?: boolean;
+    overrideExtension?: boolean;
+    samplePoints?: number;
+    observeContext?: boolean;
     /** 1 = the device pixel ratio (native resolution); < 1 renders smaller and lets CSS scale. */
     backingScale?: number;
   }) {
@@ -114,6 +167,7 @@ const api = {
       fallbackAt: null,
       calibration: null,
       presentation: presentationTrace(),
+      contextEvents: [],
     };
     mounted = session;
     try {
@@ -216,6 +270,13 @@ const api = {
           o.holdAtSeq !== undefined || o.snapshotOnEnd
             ? (frame) => {
                 session.heldFrame = frame;
+                if (o.overrideExtension || o.samplePoints) {
+                  // Query this draw before the receiver clears its state at stream end.
+                  session.heldProbe = sampleHeldFrame(
+                    session,
+                    o.samplePoints ?? 0,
+                  );
+                }
               }
             : undefined,
         onStatus: (s) => {
@@ -230,7 +291,7 @@ const api = {
           }
         },
       };
-      if (useWorker) {
+      if (useWorker || o.overrideExtension) {
         // This entry is served separately so the default phone page has no worker imports.
         const {
           createRenderStreamWorkerClient,
@@ -240,22 +301,46 @@ const api = {
           throw new Error("client-phone: mount disposed");
         session.workerClient = createRenderStreamWorkerClient({
           ...options,
+          receiverThread: useWorker ? "worker" : "main",
           pacingObserver: {
             ...session.presentation.observer,
             onPresent(info) {
               session.presentation.observer.onPresent?.(info);
+              if (!useWorker) return;
               session.drawTimes.push(info.tMs);
               session.firstFrameAt ??= info.tMs;
               if (session.workerClient?.stats().pacingFallback)
                 session.fallbackAt ??= info.tMs;
             },
           },
-          worker: () =>
-            new Worker(new URL("./receiver-worker.js", import.meta.url), {
+          worker: () => {
+            const entry =
+              o.overrideExtension || o.observeContext
+                ? "./parity-worker.js"
+                : "./receiver-worker.js";
+            const worker = new Worker(new URL(entry, import.meta.url), {
               type: "module",
-            }),
-          setup: () => ({ extensions: [] }),
-          init: null,
+            });
+            if (o.observeContext) {
+              worker.addEventListener(
+                "message",
+                (
+                  message: MessageEvent<{ parityContext?: ParityContextEvent }>,
+                ) => {
+                  const { parityContext } = message.data;
+                  if (!parityContext) return;
+                  message.stopImmediatePropagation();
+                  session.contextEvents.push({
+                    event: parityContext,
+                    draws: session.drawTimes.length,
+                  });
+                },
+              );
+            }
+            return worker;
+          },
+          setup: paritySetup,
+          init: o.overrideExtension ?? false,
         });
         client = session.workerClient;
       } else {

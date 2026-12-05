@@ -18,6 +18,7 @@ export async function bundleClientPhone(outdir: string) {
         here,
         "../../../packages/render-stream-client/src/receiver-worker.ts",
       ),
+      "parity-worker": join(here, "parity-worker.ts"),
     },
     bundle: true,
     platform: "browser",

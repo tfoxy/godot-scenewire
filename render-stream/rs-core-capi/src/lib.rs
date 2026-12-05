@@ -720,6 +720,40 @@ pub unsafe extern "C" fn rsc_to_game(h: *mut RsCore, x: f32, y: f32, out: *mut f
     })
 }
 
+/// Borrowed result of rsc_pick_snapshot. Lengths count elements.
+#[repr(C)]
+pub struct RscPickSnapshot {
+    pub u32_ptr: *const u32,
+    pub u32_len: usize,
+    pub f32_ptr: *const f32,
+    pub f32_len: usize,
+    pub unchanged: bool,
+}
+
+/// Rebuild the GUI tree pick snapshot. Returns false on failure, leaving `out` untouched.
+///
+/// # Safety
+/// `h` is a live handle and `out` points to writable storage. The buffers remain readable
+/// until the next snapshot build or until the handle is freed.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_pick_snapshot(h: *mut RsCore, out: *mut RscPickSnapshot) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    guard(h, false, |c| {
+        let (snapshot, unchanged) = c.pick_snapshot();
+        let (words, floats) = snapshot.buffers();
+        out.write(RscPickSnapshot {
+            u32_ptr: words.as_ptr(),
+            u32_len: words.len(),
+            f32_ptr: floats.as_ptr(),
+            f32_len: floats.len(),
+            unchanged,
+        });
+        true
+    })
+}
+
 // Pure client helpers share the handle's text output, like the other text-returning C calls.
 fn client_call(h: *mut RsCore, operation: &str, data: *const u8, len: usize) -> i32 {
     guard(h, 0, |c| {

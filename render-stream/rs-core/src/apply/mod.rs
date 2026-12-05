@@ -31,6 +31,7 @@ pub mod occlusion;
 pub mod overrides;
 pub mod particles;
 pub mod payloads;
+pub mod pick_snapshot;
 pub mod programs;
 pub mod residency;
 pub mod retention;

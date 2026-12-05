@@ -345,6 +345,7 @@ type ClientScope =
       layout?: undefined;
       clock: LoopClock;
       document?: undefined;
+      onHintsChanged?: undefined;
     }
   | {
       canvas: OffscreenCanvas;
@@ -352,6 +353,7 @@ type ClientScope =
       clock: LoopClock;
       document: null;
       latProbe: LatProbe | null;
+      onHintsChanged?(): void;
       takeLoadedCore?(): Awaited<ReturnType<typeof loadCore>> | undefined;
     };
 
@@ -742,6 +744,12 @@ class Client implements RenderStreamClient {
     };
   }
 
+  /** Read the pick buffers on the canvas's owning thread after a draw. */
+  pickSnapshot() {
+    this.ext?.flushHitFilters();
+    return this.core?.pickSnapshot() ?? null;
+  }
+
   setVisible(visible: boolean): void {
     if (visible && this.pacing === "saver") this.loop?.resetSaver();
   }
@@ -1035,6 +1043,7 @@ class Client implements RenderStreamClient {
     }
     if (lat) lat.bindGl(gl);
     const gpuFormats = gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
+    // The transferred canvas dispatches context events in its owning worker.
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
     const onHeldFrame = this.o.onHeldFrame;
@@ -1058,6 +1067,7 @@ class Client implements RenderStreamClient {
       ext: this.ext,
       recorder: this.recorder,
       resourceHints: this.o.resourceHints === true,
+      onHintsChanged: this.scope.onHintsChanged,
       clientTweens: this.o.clientTweens === true,
       loadingPreviews: loadingPreviewRequest(
         this.endpoint.protocol,

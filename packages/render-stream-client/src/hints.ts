@@ -120,6 +120,7 @@ export class HintTable {
     private readonly now: () => number,
     private readonly frames: () => number = () => 0,
     private readonly max = HINT_TABLE_MAX,
+    private readonly onChange?: () => void,
   ) {}
 
   /** A `resource_hint`. `held`: the payload is already here; `named`: the accepted state already
@@ -142,7 +143,6 @@ export class HintTable {
     };
     this.map.set(e.hash, e);
     if (e.state === "pending") this.pendingCount++;
-    this.sorted = null;
     if (this.map.size > this.max) {
       let last = e;
       for (const x of this.map.values())
@@ -150,6 +150,7 @@ export class HintTable {
       this.remove(last);
       this.totals.hintsDropped++;
     }
+    this.changed();
   }
 
   /** A `resource_unhint`: the host stops serving `hash`. False when it was not in the table. */
@@ -158,19 +159,19 @@ export class HintTable {
     const e = this.map.get(hash);
     if (e === undefined) return false;
     this.remove(e);
+    this.changed();
     return true;
   }
 
   /** A transaction named these hinted hashes: each one's first naming records its lead. */
   referenced(hashes: readonly string[]): void {
-    let at = -1;
+    let at: number | undefined;
     for (const h of hashes) {
       const e = this.map.get(h);
       if (e === undefined || e.state === "referenced") continue;
-      if (at < 0) at = this.now();
+      at ??= this.now();
       if (e.state === "pending") this.pendingCount--;
       e.state = "referenced";
-      this.sorted = null;
       const leadMs = at - e.receivedAt;
       const t = this.totals;
       t.hintsReferenced++;
@@ -186,6 +187,7 @@ export class HintTable {
       });
       this.logDirty = true;
     }
+    if (at !== undefined) this.changed();
   }
 
   /** The receiver has the payload (a prefetcher's GET landed): no longer pending. */
@@ -194,7 +196,7 @@ export class HintTable {
     if (e === undefined || e.state !== "pending") return;
     e.state = "fetched";
     this.pendingCount--;
-    this.sorted = null;
+    this.changed();
   }
 
   has(hash: string): boolean {
@@ -233,9 +235,10 @@ export class HintTable {
 
   /** The connection ended: its hints end with it (the totals stay). */
   clear(): void {
+    if (this.map.size === 0) return;
     this.map.clear();
     this.pendingCount = 0;
-    this.sorted = null;
+    this.changed();
   }
 
   /** The lead records, newest last; the same frozen array until a reference adds one. */
@@ -250,7 +253,11 @@ export class HintTable {
   private remove(e: Entry): void {
     this.map.delete(e.hash);
     if (e.state === "pending") this.pendingCount--;
+  }
+
+  private changed(): void {
     this.sorted = null;
+    this.onChange?.();
   }
 }
 

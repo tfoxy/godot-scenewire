@@ -735,6 +735,35 @@ describe("WasmStreamCore backing scale", () => {
     expect(core.getBackingScale()).toBeNull();
   });
 
+  it("copies changed pick buffers out of the current wasm memory with the exact backing ratio", () => {
+    const { core, memory, instances } = harness();
+    expect(core.pickSnapshot()).toBeNull();
+    const ratio: [number, number] = [81 / 161, 61 / 121];
+    let unchanged = 0;
+    Object.assign(instances[0], {
+      pick_snapshot: () => {
+        if (unchanged === 0) {
+          memory.grow(1);
+          const view = new DataView(memory.buffer);
+          view.setUint32(16, 1, true);
+          view.setFloat64(20, ratio[0], true);
+          view.setFloat64(28, ratio[1], true);
+          new Float32Array(memory.buffer, 80, 2).set([0.25, -0]);
+        }
+        return new Uint32Array([16, 5, 80, 2, unchanged]);
+      },
+    });
+    const snapshot = core.pickSnapshot();
+    expect(snapshot?.order).toBe("tree");
+    expect(snapshot?.ratio).toEqual(ratio);
+    expect(snapshot?.f32).toEqual(new Float32Array([0.25, -0]));
+    memory.grow(1);
+    expect(snapshot?.u32.length).toBe(5);
+    expect(snapshot?.f32.length).toBe(2);
+    unchanged = 1;
+    expect(core.pickSnapshot()).toBeNull();
+  });
+
   it("leaves a pending transaction to consume the resize in its own apply", () => {
     const { core, instances } = harness();
     core.receive(bytes, true);

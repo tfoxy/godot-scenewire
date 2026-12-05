@@ -197,6 +197,9 @@ export interface GswRs {
   // Pointer mapping.
   hit_test(x: number, y: number): number;
   to_game(x: number, y: number): Float64Array;
+  /** [u32 pointer, u32 length, f32 pointer, f32 length, unchanged], lengths in elements.
+   * Optional for cores built before worker picking. */
+  pick_snapshot?(): Uint32Array;
   // The mouse filters hit tests pick by (1 STOP/PASS, 2 IGNORE or not a Control).
   set_hit_filters(ids: Uint32Array, filters: Uint8Array): number;
   // The order hit tests pick by (0 topmost-drawn order, 1 Godot's GUI tree order).

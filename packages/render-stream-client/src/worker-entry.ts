@@ -4,6 +4,14 @@ import type { HintEntry } from "./hints";
 import { CORE_LOAD_TIMEOUT_MS, loadCore } from "./loader";
 import type { PacingObserver, RenderStreamStatus } from "./loop";
 import { createOffscreenClient } from "./offscreen-client";
+import { pickCandidates } from "./pick-walk";
+import {
+  describePointerTarget,
+  POINTER_TARGET_ANNOTATION,
+  POINTER_TARGET_SOURCE,
+  type PointerTargetSource,
+} from "./pointer-targets";
+import { publishFrame, SplitExtensionHost } from "./split-extension";
 import {
   type Command,
   type Event,
@@ -14,6 +22,7 @@ import {
   WORKER_PROTOCOL_VERSION,
 } from "./worker-protocol";
 
+export type { PublishFrame, SplitExtension } from "./split-extension";
 export type { RenderStreamWorkerSetup } from "./worker-protocol";
 
 interface WorkerScope {
@@ -23,9 +32,14 @@ interface WorkerScope {
 }
 
 type Client = ReturnType<typeof createOffscreenClient>;
-type Observations = Pick<FrameSnapshot, "arrivals" | "slots"> & {
+type DrawState = ReturnType<Client["readDrawState"]>;
+type Observations = Pick<
+  FrameSnapshot,
+  "arrivals" | "slots" | "pick" | "annotations" | "published"
+> & {
   order: NonNullable<FrameSnapshot["observerOrder"]>;
   draw?: Presentation;
+  state?: DrawState;
 };
 
 function sameBacking(
@@ -56,14 +70,19 @@ export function startRenderStreamWorker<I>(
   let load: AbortController | undefined;
   let loaded: Awaited<ReturnType<typeof loadCore>> | undefined;
   let client: Client | undefined;
-  let lastDrawState: ReturnType<Client["readDrawState"]> | undefined;
+  let lastDrawState: DrawState | undefined;
+  let split: SplitExtensionHost | undefined;
+  let extensionSource: PointerTargetSource | undefined;
+  let candidates: number[] | undefined;
   let closed = false;
   let conn = 0;
   let tMs = 0;
   let statsAt = -Infinity;
   let backingInfo: RenderStreamBackingInfo | null = null;
   let hints: readonly HintEntry[] | undefined;
+  let hintsQueued = false;
   let gpuTimer = false;
+  let warnedPickSize = false;
   let batch: Observations = { order: [] };
   let flushTimer: number | undefined;
 
@@ -79,12 +98,43 @@ export function startRenderStreamWorker<I>(
     return next;
   }
 
+  function takeHints() {
+    if (!init?.options.resourceHints || !client) return;
+    const table = client.hints();
+    if (table === hints) return;
+    hints = table;
+    return table;
+  }
+
+  function hintsChanged() {
+    if (hintsQueued) return;
+    hintsQueued = true;
+    queueMicrotask(() => {
+      hintsQueued = false;
+      if (closed || batch.draw) return; // A pending draw carries the new table.
+      const table = takeHints();
+      if (table) scope.postMessage({ k: "hints", conn, hints: table });
+    });
+  }
+
+  function takeLatency(final = false) {
+    const lat = client?.takeLatencyRows(final);
+    if (
+      !lat ||
+      (!lat.messages.length && !lat.frames.length && lat.gpu_timer === gpuTimer)
+    )
+      return;
+    gpuTimer = lat.gpu_timer;
+    return lat;
+  }
+
   function snapshot(observed: Observations) {
     if (closed || !client) return;
-    const { draw, arrivals, slots, order } = observed;
+    const { draw, arrivals, slots, order, pick, annotations, published } =
+      observed;
     if (draw) {
       tMs = draw.tMs;
-      lastDrawState = { ...client.readDrawState(), seq: draw.newestSeq };
+      lastDrawState = observed.state;
     }
     const state = lastDrawState ?? client.readDrawState();
     const next: FrameSnapshot = { k: "frame", conn, tMs, ...state };
@@ -92,6 +142,8 @@ export function startRenderStreamWorker<I>(
       next.present = { seqs: draw.seqs, newestSeq: draw.newestSeq };
     if (arrivals) next.arrivals = arrivals;
     if (slots) next.slots = slots;
+    if (annotations) next.annotations = annotations;
+    if (published) next.published = published;
     // The common order needs no tags. Missed saver slots can also precede
     // a draw, or interleave with arrivals while a draw is waiting.
     const usualOrder = [
@@ -109,26 +161,26 @@ export function startRenderStreamWorker<I>(
         next.backingInfo = backing;
       }
     }
-    if (init?.options.resourceHints) {
-      const table = client.hints();
-      if (table !== hints) {
-        hints = table;
-        next.hints = table;
-      }
-    }
+    const table = takeHints();
+    if (table) next.hints = table;
     if (pageClock.now() - statsAt >= STATS_INTERVAL_MS) {
       next.stats = client.stats();
       statsAt = pageClock.now();
     }
-    const lat = client.takeLatencyRows();
-    if (
-      lat &&
-      (lat.messages.length || lat.frames.length || lat.gpu_timer !== gpuTimer)
-    ) {
-      gpuTimer = lat.gpu_timer;
-      next.lat = lat;
-    }
-    scope.postMessage(next);
+    const lat = takeLatency();
+    if (lat) next.lat = lat;
+    if (pick) {
+      const bytes = pick.u32.byteLength + pick.f32.byteLength;
+      if (!warnedPickSize && bytes > 256 * 1024) {
+        warnedPickSize = true;
+        console.warn(
+          "render-stream worker pick snapshot exceeds 256 KiB",
+          bytes,
+        );
+      }
+      next.pick = pick;
+      scope.postMessage(next, [pick.u32.buffer, pick.f32.buffer]);
+    } else scope.postMessage(next);
   }
 
   function scheduleFlush() {
@@ -142,34 +194,64 @@ export function startRenderStreamWorker<I>(
     onPresent(draw) {
       if (batch.draw) {
         const previous = takeBatch();
+        // The previous draw's accounting has finished before this present.
+        if (client && previous.state)
+          previous.state.seq = client.readDrawState().seq;
         queueMicrotask(() => snapshot(previous));
       }
       batch.draw = draw;
+      batch.state = client?.readDrawState();
+      const hits = init?.observe.hits === true;
+      if (hits) batch.pick = client?.pickSnapshot() ?? undefined;
+      if (split && extensionSource) {
+        const annotate = hits && split.hasAnnotators;
+        if (annotate && batch.pick) candidates = pickCandidates(batch.pick);
+        if (annotate || split.hasPublishers) {
+          const frame = publishFrame(extensionSource, draw.newestSeq, draw.tMs);
+          if (frame) {
+            if (split.hasPublishers) batch.published = split.publish(frame);
+            if (annotate && candidates)
+              batch.annotations = split.annotate(candidates, frame);
+          }
+        }
+      }
       if (init?.observe.pacing) batch.order.push("present");
       const drawing = batch;
       cancelFlush();
       // Draw accounting, the first-frame status and the saver slot finish in this task.
       queueMicrotask(() => {
-        if (batch === drawing) snapshot(takeBatch());
+        if (batch === drawing) {
+          if (client && drawing.state)
+            drawing.state.seq = client.readDrawState().seq;
+          snapshot(takeBatch());
+        }
       });
     },
   };
 
   function status(status: RenderStreamStatus) {
     if (status.kind === "streaming" && !status.firstFrame) {
-      if (batch.order.length) snapshot(takeBatch());
+      if (batch.draw || batch.order.length) snapshot(takeBatch());
       conn++;
       tMs = 0;
       lastDrawState = undefined;
       backingInfo = null;
       hints = undefined;
+      candidates = undefined;
     }
+    const final = status.kind === "ended" || status.kind === "failed";
     const send = () => {
       if (closed || !client) return;
       statsAt = pageClock.now();
-      scope.postMessage({ k: "status", status, stats: client.stats() });
+      const lat = final ? takeLatency(true) : undefined;
+      scope.postMessage({
+        k: "status",
+        status,
+        stats: client.stats(),
+        ...(lat && { lat }),
+      });
     };
-    if (batch.draw) queueMicrotask(send);
+    if (batch.draw || final) queueMicrotask(send);
     else send();
   }
 
@@ -255,7 +337,28 @@ export function startRenderStreamWorker<I>(
       };
     }
     try {
-      setup(command.init as I);
+      const { extensions, pointerTargets } = setup(command.init as I);
+      if (pointerTargets) {
+        if (extensions.some(({ id }) => id === POINTER_TARGET_ANNOTATION))
+          throw new TypeError(
+            `render-stream worker extension id "${POINTER_TARGET_ANNOTATION}" is reserved`,
+          );
+        split = new SplitExtensionHost([
+          ...extensions,
+          {
+            id: POINTER_TARGET_ANNOTATION,
+            annotateHit: (hit, query, frame) =>
+              describePointerTarget(
+                hit,
+                query,
+                frame.effective,
+                pointerTargets.climb,
+              ),
+          },
+        ]);
+      } else if (extensions.length > 0) {
+        split = new SplitExtensionHost(extensions);
+      }
       client = createOffscreenClient(
         {
           ...command.options,
@@ -266,15 +369,29 @@ export function startRenderStreamWorker<I>(
           latProbe: command.latProbe,
           pacingObserver: observer,
           onStatus: status,
+          onHintsChanged: command.options.resourceHints
+            ? hintsChanged
+            : undefined,
           onHeldFrame: command.observe.heldFrame
-            ? (frame) =>
-                scope.postMessage({ k: "held-frame", frame }, [
-                  frame.rgba.buffer,
-                ])
+            ? (frame) => {
+                const send = () => {
+                  if (!closed)
+                    scope.postMessage({ k: "held-frame", frame }, [
+                      frame.rgba.buffer,
+                    ]);
+                };
+                // The draw's geometry must be visible to the held-frame callback.
+                if (batch.draw) queueMicrotask(send);
+                else send();
+              }
             : undefined,
         },
         loaded,
+        extensions,
       );
+      if (split?.hasPublishers || split?.hasAnnotators)
+        extensionSource = client[POINTER_TARGET_SOURCE]();
+      if (pointerTargets) scope.postMessage({ k: "pointer-targets" });
     } catch (error) {
       closed = true;
       scope.postMessage({
@@ -346,15 +463,22 @@ export function startRenderStreamWorker<I>(
       case "wake":
         client?.wake?.();
         break;
+      case "control":
+        split?.control(data.ext, data.msg);
+        break;
+      case "test":
+        client?.testContext(data.op);
+        break;
       case "dispose": {
         const stats = client?.stats() ?? EMPTY_STATS;
+        const lat = takeLatency(true);
         closed = true;
         load?.abort();
         loaded = undefined;
         cancelFlush();
         client?.dispose();
         client = undefined;
-        scope.postMessage({ k: "disposed", stats });
+        scope.postMessage({ k: "disposed", stats, ...(lat && { lat }) });
         scope.close();
         break;
       }

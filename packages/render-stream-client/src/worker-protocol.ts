@@ -3,9 +3,8 @@ import type {
   RenderStreamClient,
   RenderStreamClientOptions,
 } from "./client";
-import type { RenderStreamBackingInfo } from "./core";
+import type { PickSnapshot, RenderStreamBackingInfo } from "./core";
 import type { RenderStreamEndpoint } from "./endpoint";
-import type { RenderStreamExtension } from "./extensions";
 import type { HeldFrame } from "./held-frame";
 import type { HintEntry } from "./hints";
 import type { LatRows } from "./lat-probe";
@@ -17,9 +16,15 @@ import type {
 } from "./loop";
 import type { PointerTargetResolverOptions } from "./pointer-targets";
 import type { SaverSlot } from "./saver";
+import type {
+  HitAnnotations,
+  PublishedValues,
+  SplitExtension,
+} from "./split-extension";
 
 export type RenderStreamWorkerSetup<I> = (init: I) => {
-  extensions: readonly RenderStreamExtension[];
+  extensions: readonly SplitExtension[];
+  /** Enable synchronous pointer targets. The worker reserves `scenewire.pointerTarget` for them. */
   pointerTargets?: PointerTargetResolverOptions;
 };
 
@@ -56,6 +61,9 @@ type Setter = {
 
 export const WORKER_PROTOCOL_VERSION = 1;
 
+/** @internal Drives WEBGL_lose_context on the worker's canvas in tests. */
+export type TestContextOp = "lose-context" | "restore-context";
+
 export type Command =
   | {
       k: "init";
@@ -68,7 +76,7 @@ export type Command =
       observe: {
         pacing: boolean;
         slots: boolean;
-        hits: false;
+        hits: boolean;
         heldFrame?: boolean;
       };
       init: unknown;
@@ -80,15 +88,26 @@ export type Command =
   | ({ k: "layout" } & Layout)
   | { k: "visible"; visible: boolean }
   | { k: "wake" }
+  | { k: "control"; ext: string; msg: unknown }
+  | { k: "test"; op: TestContextOp }
   | { k: "dispose" };
+
+export type WorkerLatencyRows = LatRows & { gpu_timer: boolean };
 
 export type Event =
   | { k: "ready"; v: typeof WORKER_PROTOCOL_VERSION; timeOrigin: number }
   | { k: "refused"; reason: RenderStreamFallbackReason; detail: string }
-  | { k: "status"; status: RenderStreamStatus; stats: RenderStreamStats }
+  | {
+      k: "status";
+      status: RenderStreamStatus;
+      stats: RenderStreamStats;
+      lat?: WorkerLatencyRows;
+    }
+  | { k: "pointer-targets" }
   | FrameSnapshot
+  | { k: "hints"; conn: number; hints: readonly HintEntry[] }
   | { k: "held-frame"; frame: HeldFrame }
-  | { k: "disposed"; stats: RenderStreamStats };
+  | { k: "disposed"; stats: RenderStreamStats; lat?: WorkerLatencyRows };
 
 export type TransactionArrival = Parameters<
   NonNullable<PacingObserver["onTransaction"]>
@@ -105,6 +124,9 @@ export interface FrameSnapshot {
   presentation: [number, number] | null;
   backing: [number, number];
   backingInfo?: RenderStreamBackingInfo | null;
+  pick?: PickSnapshot;
+  annotations?: HitAnnotations;
+  published?: PublishedValues;
   arrivals?: TransactionArrival[];
   present?: Omit<Presentation, "tMs">;
   slots?: SaverSlot[];
@@ -112,5 +134,5 @@ export interface FrameSnapshot {
   observerOrder?: ("arrival" | "present" | "slot")[];
   stats?: RenderStreamStats;
   hints?: readonly HintEntry[];
-  lat?: LatRows & { gpu_timer: boolean };
+  lat?: WorkerLatencyRows;
 }

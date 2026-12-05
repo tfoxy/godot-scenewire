@@ -7,10 +7,17 @@ import {
   type RenderStreamClientOptions,
 } from "../src/client";
 import { RenderStreamEndpointError } from "../src/endpoint";
+import { type Affine2D, IDENTITY, type ItemMeta } from "../src/extensions";
 import type { HintEntry } from "../src/hints";
 import { LAT_TIME_FIELDS, type LatFrame, type LatRows } from "../src/lat-probe";
 import type { RenderStreamStatus } from "../src/loop";
-import { pointerTargetResolver } from "../src/pointer-targets";
+import {
+  coreItemQuery,
+  POINTER_TARGET_ANNOTATION,
+  POINTER_TARGET_SOURCE,
+  pointerTargetResolver,
+} from "../src/pointer-targets";
+import type { SplitExtension } from "../src/worker-client";
 import {
   createRenderStreamWorkerClient,
   type RenderStreamFallbackReason,
@@ -22,6 +29,8 @@ import type {
   FrameSnapshot,
   Event as WorkerEvent,
 } from "../src/worker-protocol";
+import drawnProxy from "./fixtures/pick-snapshot/drawn-proxy.json";
+import drawnSingular from "./fixtures/pick-snapshot/drawn-singular.json";
 
 vi.mock("../src/client", { spy: true });
 
@@ -723,4 +732,387 @@ it("forwards a stream retry but makes post-transfer worker errors terminal", asy
   expect(client.receiverThread()).toBe("worker");
   expect(client.fallbackReason()).toBeNull();
   expect(createRenderStreamClient).not.toHaveBeenCalled();
+});
+
+it("picks the held picture through DOM layout and clears it at a new connection", async () => {
+  const onHeldFrame = vi.fn<NonNullable<Setup["onHeldFrame"]>>();
+  const { client, fake, canvas } = launch({ onHeldFrame, holdAtSeq: 9 });
+  canvas.style.objectFit = "contain";
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({ observe: { hits: true } });
+  await fake.event(ready());
+  const expected = {
+    item: 21,
+    point: { x: 28, y: 19 },
+    drawn: { x: 32, y: 22 },
+  };
+  let heldPoint: ReturnType<typeof client.clientToGame> = null;
+  onHeldFrame.mockImplementation(() => {
+    heldPoint = client.clientToGame(20, 26.25);
+  });
+  const { u32, f32 } = drawnProxy;
+  await fake.event({
+    ...firstFrame,
+    seq: 9,
+    presentation: [160, 120],
+    backing: [160, 120],
+    pick: {
+      order: "drawn",
+      ratio: [1, 1],
+      u32: Uint32Array.from(u32),
+      f32: Float32Array.from(f32),
+    },
+  });
+  await fake.event({
+    k: "held-frame",
+    frame: {
+      seq: 9,
+      hostFrame: 10,
+      width: 1,
+      height: 1,
+      rgba: new Uint8Array(4),
+    },
+  });
+  expect(onHeldFrame).toHaveBeenCalledOnce();
+  expect(heldPoint).toEqual(expected);
+  expect(client.toGame(32, 22)).toEqual(expected);
+  expect(client.clientToGame(20, 12)).toBeNull();
+  await fake.event({
+    ...firstFrame,
+    seq: 9,
+    presentation: [160, 120],
+    backing: [160, 120],
+  });
+  expect(client.clientToGame(20, 26.25)).toEqual(expected);
+  await fake.event({ ...firstFrame, conn: 2 });
+  expect(client.toGame(32, 22)).toBeNull();
+});
+
+it("resolves worker targets against the same held frame as the live main query", async () => {
+  const parent = 20;
+  const meta: ItemMeta = {
+    id: parent,
+    node: true,
+    path: ".",
+    scene: "res://control.tscn",
+    instanceId: "18446744073709551615",
+    groups: [],
+    meta: {},
+  };
+  const query = {
+    ...coreItemQuery(() => ({
+      queryItem: (id) =>
+        id === 22 ? [parent, 1, 0] : [-1, 1, 1, 2, 0, 0, 4, 10, 6],
+      hitTest: (x, y) => (x === 32 && y === 22 ? 22 : null),
+      queryChildren: () => new Uint32Array(0),
+      itemVisible: () => true,
+      queryControlRect: () => [],
+      querySubtreeRect: () => [],
+    })),
+    meta: (id: number) => (id === parent ? meta : null),
+  };
+  let drawnSeq = 9;
+  vi.mocked(createRenderStreamClient).mockImplementation((options) => ({
+    ...mainStub(options),
+    [POINTER_TARGET_SOURCE]: () => ({
+      cssToPresentation: (x: number, y: number) =>
+        y < 12.5 || y > 87.5 ? null : { x: x * 1.6, y: (y - 12.5) * 1.6 },
+      query: () => query,
+      effective: (id: number): Affine2D =>
+        id === parent ? [1, 0, 0, 1, 8, -4] : IDENTITY,
+      drawnSeq: () => drawnSeq,
+    }),
+  }));
+  const climb = vi.fn((hit: number) => (hit === 22 ? parent : null));
+  const main = launch({
+    receiverThread: "main",
+    setup: () => ({
+      extensions: [],
+      pointerTargets: { climb },
+    }),
+  });
+  const resolveMain = pointerTargetResolver(main.client);
+  const { client, fake, canvas, setup } = launch({ holdAtSeq: 9 });
+  canvas.style.objectFit = "contain";
+  client.connect();
+  await fake.event(ready());
+  expect(() => pointerTargetResolver(client)).toThrow(
+    "declare pointerTargets in the worker setup",
+  );
+  await fake.event({ k: "pointer-targets" });
+  expect(setup).not.toHaveBeenCalled();
+  const resolveWorker = pointerTargetResolver(client);
+  expect(resolveWorker(20, 26.25)).toBeNull();
+
+  const frame: FrameSnapshot = {
+    ...firstFrame,
+    seq: drawnSeq,
+    presentation: [160, 120],
+    backing: [160, 120],
+  };
+  await fake.event({
+    ...frame,
+    pick: {
+      order: "drawn",
+      ratio: [1, 1],
+      u32: Uint32Array.from(drawnSingular.u32),
+      f32: Float32Array.from(drawnSingular.f32),
+    },
+    annotations: {
+      "scenewire.pointerTarget": [
+        [
+          22,
+          {
+            key: parent,
+            identity: {
+              item: parent,
+              path: ".",
+              scene: meta.scene,
+              instanceId: meta.instanceId,
+            },
+            inv: [0.5, 0, 0, 0.25, -9, -0.5],
+          },
+        ],
+      ],
+    },
+  });
+  expect(client.clientToGame(20, 26.25)).toBeNull();
+  expect(resolveWorker(20, 26.25)).toEqual({
+    key: parent,
+    identity: {
+      item: parent,
+      path: ".",
+      scene: meta.scene,
+      instanceId: meta.instanceId,
+    },
+    local: { x: 7, y: 5 },
+    frame: 9,
+  });
+  for (const [x, y] of [
+    [20, 26.25],
+    [20, 12],
+    [50, 50],
+  ])
+    expect(resolveWorker(x, y)).toEqual(resolveMain(x, y));
+  expect(climb).toHaveBeenCalledWith(22, query);
+  drawnSeq = 10;
+  await fake.event({ ...frame, seq: drawnSeq });
+  expect(resolveWorker(20, 26.25)).toEqual(resolveMain(20, 26.25));
+
+  await fake.event({ ...frame, conn: 2 });
+  expect(resolveWorker(20, 26.25)).toBeNull();
+});
+
+it("labels a worker pointer target with the frame snapshot's drawn sequence", async () => {
+  const { client, fake, canvas } = launch();
+  canvas.style.objectFit = "contain";
+  client.connect();
+  await fake.event(ready());
+  await fake.event({ k: "pointer-targets" });
+  await fake.event({
+    ...firstFrame,
+    seq: 1,
+    present: { seqs: [], newestSeq: 2 },
+    presentation: [160, 120],
+    backing: [160, 120],
+    pick: {
+      order: "drawn",
+      ratio: [1, 1],
+      u32: Uint32Array.from(drawnSingular.u32),
+      f32: Float32Array.from(drawnSingular.f32),
+    },
+    annotations: {
+      [POINTER_TARGET_ANNOTATION]: [
+        [22, { key: 22, identity: { item: 22 }, inv: IDENTITY }],
+      ],
+    },
+  });
+
+  expect(pointerTargetResolver(client)(20, 26.25)?.frame).toBe(1);
+});
+
+it("forwards test context commands only to the adopted worker", async () => {
+  const { client, fake } = launch();
+  client.testContext("lose-context");
+  client.connect();
+  await fake.event(ready());
+  client.testContext("lose-context");
+  client.testContext("restore-context");
+  client.dispose();
+  client.testContext("lose-context");
+  expect(fake.commands.filter(({ k }) => k === "test")).toEqual([
+    { k: "test", op: "lose-context" },
+    { k: "test", op: "restore-context" },
+  ]);
+});
+
+it("opts out of hit snapshots", () => {
+  const { client, fake } = launch({ hits: false });
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({ observe: { hits: false } });
+  expect(fake.commands[0]).not.toHaveProperty("options.hits");
+});
+
+it("merges split publications and replacements before notifying worker readers", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { client, fake } = launch();
+  const seen: unknown[] = [];
+  const unsubscribe = client.onPublished((id) => {
+    seen.push([id, client.published(id), client.hitAnnotation(id, 21)]);
+  });
+  const pending = { raised: true };
+  client.control("card", pending);
+  pending.raised = false;
+  client.connect();
+  await fake.event(ready());
+  expect(fake.commands.find(({ k }) => k === "control")).toEqual({
+    k: "control",
+    ext: "card",
+    msg: { raised: true },
+  });
+  expect(fake.commands.at(-1)?.k).toBe("connect");
+  client.control("card", () => {});
+  client.control("card", () => {});
+  expect(error).toHaveBeenCalledOnce();
+  expect(client.receiverThread()).toBe("worker");
+  client.control("card", { raised: true });
+  expect(fake.commands.at(-1)).toEqual({
+    k: "control",
+    ext: "card",
+    msg: { raised: true },
+  });
+  await fake.event({
+    ...firstFrame,
+    published: { card: { raised: true } },
+    annotations: {
+      card: [
+        [21, "hit"],
+        [22, "another"],
+      ],
+    },
+  });
+  expect(seen).toEqual([["card", { raised: true }, "hit"]]);
+  await fake.event({ ...firstFrame, annotations: { card: [[22, false]] } });
+  expect(client.hitAnnotation("card", 21)).toBeNull();
+  expect(client.hitAnnotation("card", 22)).toBe(false);
+  expect(client.published("card")).toEqual({ raised: true });
+  unsubscribe();
+  await fake.event({
+    ...firstFrame,
+    published: { card: null },
+    annotations: {},
+  });
+  expect(seen).toHaveLength(1);
+  expect(client.published("card")).toBeNull();
+  expect(client.hitAnnotation("card", 22)).toBeNull();
+  await fake.event({ ...firstFrame, conn: 2 });
+  expect(client.published("card")).toBeUndefined();
+});
+
+it.each([
+  "main",
+  "fallback",
+] as const)("adapts split hooks in %s mode with live, on-demand hit annotations", (modeOfReceiver) => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const query = coreItemQuery(() => null);
+  vi.mocked(createRenderStreamClient).mockImplementation((options) => ({
+    ...mainStub(options),
+    [POINTER_TARGET_SOURCE]: () => ({
+      cssToPresentation: () => null,
+      query: () => query,
+      effective: () => IDENTITY,
+      drawnSeq: () => 4,
+    }),
+  }));
+  let mode = "initial";
+  const extension: SplitExtension = {
+    id: "card",
+    beforeDraw: vi.fn(),
+    publish: vi.fn(({ seq }) =>
+      mode === "initial" ? { mode, seq } : undefined,
+    ),
+    annotateHit: vi.fn((id) => `${id}:${mode}`),
+    onControl: vi.fn((message) => {
+      mode = String(message);
+    }),
+  };
+  const brokenPublish = vi.fn(() => () => "uncloneable");
+  const onPresent = vi.fn();
+  if (modeOfReceiver === "fallback")
+    vi.stubGlobal("OffscreenCanvas", undefined);
+  const { client, fake } = launch({
+    receiverThread: modeOfReceiver === "main" ? "main" : "worker",
+    setup: () => ({
+      extensions: [extension, { id: "broken", publish: brokenPublish }],
+    }),
+    pacingObserver: { onPresent },
+  });
+  const onPublished = vi.fn();
+  client.onPublished(onPublished);
+  const options = vi.mocked(createRenderStreamClient).mock.calls[0][0];
+  expect(client.receiverThread()).toBe("main");
+  expect(options.extensions?.[0]).toBe(extension);
+  const draw = { seqs: [4], newestSeq: 4, tMs: 10 };
+  options.pacingObserver?.onPresent?.(draw);
+  expect(onPresent).toHaveBeenCalledWith(draw);
+  expect(onPublished).toHaveBeenCalledExactlyOnceWith("card");
+  expect(client.published("card")).toEqual({ mode: "initial", seq: 4 });
+  expect(extension.annotateHit).not.toHaveBeenCalled();
+  expect(client.hitAnnotation("card", 21)).toBe("21:initial");
+  expect(extension.annotateHit).toHaveBeenCalledWith(
+    21,
+    query,
+    expect.objectContaining({ seq: 4, now: 10 }),
+  );
+  client.control("card", "updated");
+  expect(extension.onControl).toHaveBeenCalledExactlyOnceWith("updated");
+  expect(client.hitAnnotation("card", 21)).toBe("21:updated");
+  options.pacingObserver?.onPresent?.({ ...draw, tMs: 11 });
+  expect(client.published("card")).toEqual({ mode: "initial", seq: 4 });
+  expect(onPublished).toHaveBeenCalledOnce();
+  expect(error).toHaveBeenCalledOnce();
+  expect(brokenPublish).toHaveBeenCalledOnce();
+  expect(fake.commands).toEqual([]);
+});
+
+it("keeps hints posted before the first frame and exposes final latency rows after disposal", async () => {
+  history.replaceState(null, "", "?latProbe=1");
+  const { client, fake } = launch({ resourceHints: true });
+  client.connect();
+  await fake.event(ready(800));
+  await fake.event({
+    k: "status",
+    status: { kind: "streaming", firstFrame: false },
+    stats: EMPTY_STATS,
+  });
+  const hint = { hash: "next" } as HintEntry;
+  await fake.event({ k: "hints", conn: 1, hints: [hint] });
+  expect(client.hints()).toEqual([hint]);
+  await fake.event(firstFrame);
+  expect(client.hints()).toEqual([hint]);
+
+  const page = window as Window & { __latProbe?: () => LatRows };
+  const lat = (seq: number) => ({
+    origin: performance.timeOrigin + 800,
+    gpu_timer: false,
+    messages: [{ seq, t_handler: 15 }] as LatRows["messages"],
+    frames: [],
+  });
+  await fake.event({
+    k: "status",
+    status: { kind: "ended" },
+    stats: EMPTY_STATS,
+    lat: lat(1),
+  });
+  expect(page.__latProbe?.().messages).toMatchObject([
+    { seq: 1, t_handler: 815 },
+  ]);
+  client.dispose();
+  await fake.event({ ...firstFrame, lat: lat(2) });
+  await fake.event({ k: "disposed", stats: EMPTY_STATS, lat: lat(3) });
+  expect(page.__latProbe?.().messages).toMatchObject([
+    { seq: 2, t_handler: 815 },
+    { seq: 3, t_handler: 815 },
+  ]);
+  expect(page.__latProbe).toBeUndefined();
 });

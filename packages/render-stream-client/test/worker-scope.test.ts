@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { STAT_FIELDS } from "../src/abi";
 import { loadCore } from "../src/loader";
 import type { RenderStreamStatus } from "../src/loop";
 import {
@@ -8,6 +9,7 @@ import {
   type Layout,
   type OffscreenClientOptions,
 } from "../src/offscreen-client";
+import type { SplitExtension } from "../src/worker-entry";
 import { scriptedEnv } from "./loader-env";
 
 vi.mock("../src/loader", { spy: true });
@@ -226,6 +228,161 @@ it("connects without a page and reads current layout for each hello", async () =
     client.dispose();
   }
   expect(cancelFrame).toHaveBeenCalledWith(42);
+});
+
+it("applies offscreen overrides and holds draws until context restore", async () => {
+  const sockets: Socket[] = [];
+  class Socket {
+    static readonly OPEN = 1;
+    static readonly CLOSED = 3;
+    readonly readyState = Socket.OPEN;
+    readonly send = vi.fn();
+    readonly close = vi.fn();
+    onopen: (() => void) | null = null;
+    onmessage: ((message: { data: ArrayBuffer }) => void) | null = null;
+
+    constructor() {
+      sockets.push(this);
+    }
+  }
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal("location", new URL("https://example.test/worker.js"));
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => {
+    frame = next;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const statsOffset = 1024;
+  const stats = new Uint32Array(memory.buffer, statsOffset, STAT_FIELDS.length);
+  stats[STAT_FIELDS.indexOf("seq")] = 7;
+  stats[STAT_FIELDS.indexOf("frame")] = 10;
+  const mod = scriptedEnv().glueModule.default();
+  const setOverrides = vi.fn((_ids: Uint32Array, _values: Float32Array) => 0);
+  const draw = vi.fn(() => 0);
+  class GswRs extends mod.GswRs {
+    set_overrides = setOverrides;
+    draw = draw;
+    stats_ptr() {
+      return statsOffset;
+    }
+    particles_sync() {
+      return "";
+    }
+    restore_missing() {
+      return "";
+    }
+    session_meta() {
+      return JSON.stringify({
+        session_id: "session",
+        stream: { stream_id: "stream" },
+        viewport: { presentation_size: [300, 150] },
+        resources: { fetch: "inline" },
+      });
+    }
+  }
+  class LiveCoding extends mod.LiveCoding {
+    decode_rx(_core: unknown, length: number) {
+      return length;
+    }
+  }
+  const canvas = new WorkerCanvas(300, 150);
+  canvas.getContext.mockReturnValue({
+    getSupportedExtensions: () => [],
+    getExtension: () => null,
+  });
+  const lost = new Event("webglcontextlost", { cancelable: true });
+  const restored = new Event("webglcontextrestored");
+  const glExtension = {
+    loseContext: vi.fn(() => canvas.dispatchEvent(lost)),
+    restoreContext: vi.fn(() => canvas.dispatchEvent(restored)),
+  };
+  canvas.getContext.mockReturnValue({
+    getSupportedExtensions: () => [],
+    getExtension: () => glExtension,
+  });
+  const removeListener = vi.spyOn(canvas, "removeEventListener");
+  const extension: SplitExtension = {
+    id: "shift",
+    beforeDraw({ overrides }) {
+      overrides.translate(21, 8, 2);
+    },
+  };
+  const onStatus = vi.fn<(status: RenderStreamStatus) => void>();
+  const client = createOffscreenClient(
+    {
+      canvas: canvas as unknown as OffscreenCanvas,
+      core,
+      endpoint,
+      carrier: "websocket",
+      applyOn: "frame",
+      onStatus,
+      layout: () => ({ css: [300, 150], dprMilli: 1000 }),
+    },
+    {
+      mod: { ...mod, GswRs, LiveCoding } as unknown as Awaited<
+        ReturnType<typeof loadCore>
+      >["mod"],
+      memory,
+    },
+    [extension],
+  );
+  try {
+    client.connect();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0];
+    socket.onopen?.();
+    socket.onmessage?.({ data: Uint8Array.of(1).buffer });
+    socket.onmessage?.({ data: Uint8Array.of(2).buffer });
+    frame?.(performance.now());
+    expect(onStatus.mock.calls.map(([status]) => status)).toEqual([
+      { kind: "connecting" },
+      { kind: "connecting" },
+      { kind: "streaming", firstFrame: false },
+      { kind: "streaming", firstFrame: true },
+    ]);
+    expect(setOverrides).toHaveBeenCalledOnce();
+    const [ids, values] = setOverrides.mock.calls[0];
+    expect([...ids]).toEqual([21]);
+    expect([...values.subarray(0, 6)]).toEqual([1, 0, 0, 1, 8, 2]);
+    expect(draw).toHaveBeenCalledOnce();
+    expect(setOverrides.mock.invocationCallOrder[0]).toBeLessThan(
+      draw.mock.invocationCallOrder[0],
+    );
+
+    client.testContext("lose-context");
+    expect(glExtension.loseContext).toHaveBeenCalledOnce();
+    expect(lost.defaultPrevented).toBe(true);
+    stats[STAT_FIELDS.indexOf("seq")] = 8;
+    socket.onmessage?.({ data: Uint8Array.of(3).buffer });
+    frame?.(performance.now());
+    expect(draw).toHaveBeenCalledOnce();
+
+    // Keep the extension acquired before loss so the test can restore the context.
+    canvas.getContext.mockReturnValue({
+      getSupportedExtensions: () => [],
+      getExtension: () => null,
+    });
+    client.testContext("restore-context");
+    expect(glExtension.restoreContext).toHaveBeenCalledOnce();
+    frame?.(performance.now());
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(onStatus).toHaveBeenLastCalledWith({
+      kind: "streaming",
+      firstFrame: true,
+    });
+  } finally {
+    client.dispose();
+  }
+  expect(removeListener).toHaveBeenCalledWith(
+    "webglcontextlost",
+    expect.any(Function),
+  );
+  expect(removeListener).toHaveBeenCalledWith(
+    "webglcontextrestored",
+    expect.any(Function),
+  );
 });
 
 it.each([

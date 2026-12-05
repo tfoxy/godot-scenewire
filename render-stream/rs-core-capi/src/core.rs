@@ -11,6 +11,8 @@ use crate::ops::OpBuf;
 use crate::plan::{Library, Needed, Payloads, Planner, Sabotage};
 use crate::vt::{gd, Vt};
 use render_stream_core::apply::dynamic::{body_sha256, DynamicMeshes};
+use render_stream_core::apply::overrides::PickOrder;
+use render_stream_core::apply::pick_snapshot::{PickSnapshot, PickSnapshotCache};
 use render_stream_core::apply::retention::Retention;
 use render_stream_core::canon;
 use render_stream_core::meta::{self, DecodeBufs, TxMeta};
@@ -98,6 +100,7 @@ pub struct Core {
     validator: Option<Validator>,
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
+    pick_snapshot: PickSnapshotCache,
     pub planner: Planner,
     provided: HashMap<Hash, Vec<u8>>,
     /// G7o3 (D31): payloads verified and checked when they arrived (`stage`, the receiver's fetch
@@ -1183,6 +1186,14 @@ impl Core {
         self.state()
             .and_then(|state| render_stream_core::apply::overrides::pick_tree(self, state, x, y))
             .map_or(-1, i64::from)
+    }
+
+    pub fn pick_snapshot(&mut self) -> (&PickSnapshot, bool) {
+        let next = self.state().map_or_else(
+            || PickSnapshot::empty(PickOrder::Tree),
+            |state| PickSnapshot::build_tree(self, state),
+        );
+        self.pick_snapshot.update(next)
     }
 
     pub fn to_game(&self, x: f32, y: f32) -> Option<[f64; 3]> {

@@ -1,0 +1,40 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { expect, it } from "vitest";
+import type { GswRsModule } from "../src/abi";
+
+const wasmDir =
+  process.env.GSW_TEST_WASM_DIR ??
+  join(process.cwd(), "artifacts/render-stream/rs-core/latest/gsw-rs");
+const gluePath = join(wasmDir, "rs_gsw_wasm.js");
+
+it.skipIf(!process.env.GSW_TEST_WASM_DIR && !existsSync(gluePath))(
+  "constructs GswRs with a same-origin iframe's canvas",
+  async () => {
+    const glueUrl = pathToFileURL(gluePath).href;
+    const glue: GswRsModule = await import(/* @vite-ignore */ glueUrl);
+    const wasm = readFileSync(join(wasmDir, "rs_gsw_wasm_bg.wasm"));
+    await glue.default({ module_or_path: new Uint8Array(wasm) });
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    try {
+      const canvas = iframe.contentDocument!.createElement("canvas");
+      expect(canvas instanceof HTMLCanvasElement).toBe(false);
+      const core = new glue.GswRs(canvas, "{}");
+      try {
+        const first = core.pick_snapshot!();
+        expect(first[1]).toBe(5);
+        expect(first[3]).toBe(0);
+        expect(first[4]).toBe(0);
+        expect(core.pick_snapshot!()[4]).toBe(1);
+        core.live_reset(true);
+        expect(core.pick_snapshot!()[4]).toBe(0);
+      } finally {
+        core.free();
+      }
+    } finally {
+      iframe.remove();
+    }
+  },
+);

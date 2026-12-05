@@ -3,9 +3,8 @@
 // `@scenewire/input/pointer`'s `resolveTarget`; it returns a structural hit and imports
 // nothing from the input package (each stays free of the other).
 //
-// On demand only: nothing here runs per frame, and a client nobody resolves on pays nothing. A
-// resolve is one `hitTest` (the core's pick, overrides included: the topmost drawn item read by
-// the session's mouse filters, or Godot's own GUI pick order, which also finds a Control that
+// A main-thread resolve runs on demand. It uses one `hitTest` (the core's pick with overrides,
+// in drawn order with the session's mouse filters or Godot's GUI order, which finds a Control that
 // draws nothing), a `parent` climb to the first item with a node identity, and one inverse
 // of that item's drawn transform:
 // `local = (E · T)⁻¹ · drawn point`, where `T` is the game's transform and `E` the composed
@@ -83,6 +82,24 @@ export const POINTER_TARGET_SOURCE: unique symbol = Symbol(
 );
 export interface PointerTargetSourceHolder {
   readonly [POINTER_TARGET_SOURCE]?: () => PointerTargetSource;
+}
+
+/** The worker facade resolves from the held frame instead of a live item query. */
+export const POINTER_TARGET_RESOLVER: unique symbol = Symbol(
+  "render-stream pointer target resolver",
+);
+interface PointerTargetResolverHolder {
+  [POINTER_TARGET_RESOLVER]?(
+    options?: PointerTargetResolverOptions,
+  ): RenderStreamPointerTargetResolver;
+}
+
+export const POINTER_TARGET_ANNOTATION = "scenewire.pointerTarget";
+
+export interface PointerTargetAnnotation {
+  key: number;
+  identity: RenderStreamPointerTarget["identity"];
+  inv: Affine2D;
 }
 
 const IDENTITY_FIELDS: readonly ItemMetaField[] = ["class", "scene", "path"];
@@ -185,12 +202,43 @@ function identityOf(
   return out;
 }
 
+/** The part of a target shared by every point that hits this item. */
+export function describePointerTarget(
+  hit: number,
+  query: ItemQuery,
+  effective: (id: number) => Affine2D,
+  climb: PointerTargetResolverOptions["climb"],
+): PointerTargetAnnotation | null {
+  let key = climb?.(hit, query);
+  if (key === undefined) key = defaultClimb(hit, query);
+  if (key === null) return null;
+  const xf = mulAffine(effective(key), query.transform(key) ?? IDENTITY);
+  return {
+    key,
+    inv: invertAffine(xf),
+    identity: identityOf(key, query.meta(key)),
+  };
+}
+
+export function pointerTargetAt(
+  { key, identity, inv }: PointerTargetAnnotation,
+  drawn: Point,
+  frame: number | null,
+): RenderStreamPointerTarget {
+  const local = {
+    x: inv[0] * drawn.x + inv[2] * drawn.y + inv[4],
+    y: inv[1] * drawn.x + inv[3] * drawn.y + inv[5],
+  };
+  return { key, identity, local, ...(frame !== null && { frame }) };
+}
+
 /** The resolver over a source (the testable core of `pointerTargetResolver`). */
 export function resolverFor(
   source: PointerTargetSource,
   options: PointerTargetResolverOptions = {},
 ): RenderStreamPointerTargetResolver {
-  const climb = options.climb;
+  const { climb } = options;
+  const effective = source.effective.bind(source);
   return (clientX, clientY) => {
     const query = source.query();
     if (query === null) return null;
@@ -198,43 +246,25 @@ export function resolverFor(
     if (drawn === null) return null;
     const hit = query.hitTest(drawn.x, drawn.y);
     if (hit === null) return null;
-    let target: number | null | undefined = climb?.(hit, query);
-    if (target === undefined) target = defaultClimb(hit, query);
-    if (target === null) return null;
-    const xf = mulAffine(
-      source.effective(target),
-      query.transform(target) ?? IDENTITY,
-    );
-    const inv = invertAffine(xf);
-    const local = {
-      x: inv[0] * drawn.x + inv[2] * drawn.y + inv[4],
-      y: inv[1] * drawn.x + inv[3] * drawn.y + inv[5],
-    };
-    const frame = source.drawnSeq();
-    const out: {
-      key: number;
-      identity: RenderStreamPointerTarget["identity"];
-      local: Point;
-      frame?: number;
-    } = {
-      key: target,
-      identity: identityOf(target, query.meta(target)),
-      local,
-    };
-    if (frame !== null) out.frame = frame;
-    return out;
+    const target = describePointerTarget(hit, query, effective, climb);
+    return target && pointerTargetAt(target, drawn, source.drawnSeq());
   };
 }
 
 /**
  * The render-stream target resolver for `createPointerCapture({ targets, resolveTarget })`:
- * `(clientX, clientY) -> {key, identity, local, frame} | null`. Reads the client on demand (no
- * per-frame work); null before the core is up, on a letterbox bar, or over bare clear colour.
+ * `(clientX, clientY) -> {key, identity, local, frame} | null`. Returns null before a picture is
+ * available, on a letterbox bar, or over bare clear colour. With a worker receiver, call
+ * after worker setup and declare `pointerTargets` there to enable the resolver and set its climb.
  */
 export function pointerTargetResolver(
   client: RenderStreamClient,
   options: PointerTargetResolverOptions = {},
 ): RenderStreamPointerTargetResolver {
+  const resolve = (client as PointerTargetResolverHolder)[
+    POINTER_TARGET_RESOLVER
+  ];
+  if (resolve) return resolve.call(client, options);
   const provide = (client as PointerTargetSourceHolder)[POINTER_TARGET_SOURCE];
   if (typeof provide !== "function")
     throw new TypeError(
