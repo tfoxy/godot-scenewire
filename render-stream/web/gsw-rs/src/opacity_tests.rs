@@ -1,5 +1,4 @@
 use super::*;
-use wasm_bindgen::JsCast;
 
 fn receiver(on: bool) -> (GswRs, Hash, Vec<u8>) {
     receiver_with_inline_max(on, 0)
@@ -7,7 +6,7 @@ fn receiver(on: bool) -> (GswRs, Hash, Vec<u8>) {
 
 fn receiver_with_inline_max(on: bool, inline_max: u32) -> (GswRs, Hash, Vec<u8>) {
     std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
-    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), "{}").unwrap();
+    let mut g = GswRs::new_without_canvas("{}").unwrap();
     g.version = 20;
     g.set_opacity_maps(on);
     let data = include_bytes!("../../../protocol/golden-20/inline-opacity.rs20");
@@ -169,7 +168,7 @@ pub fn protocol21_preview_request_requires_grant_and_retains_record() {
     assert_eq!(options.loading_previews, Some(render_stream_core::meta::PreviewGrant { page:64, region:32 }));
     let data = include_bytes!("../../../protocol/golden-21/one.rs21");
     let spans = wire::split_records(data, 21).unwrap();
-    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), request).unwrap();
+    let mut g = GswRs::new_without_canvas(request).unwrap();
     g.version = 21;
     g.live = true;
     // Feed accepted records directly: no executor or GL is needed for advisory storage.
@@ -207,7 +206,7 @@ pub fn protocol21_preview_grant_checks_run_before_gl() {
         (granted,21,r#"{"live_protocol":21}"#),
     ] {
         let spans = wire::split_records(data,version).unwrap();
-        let mut g = GswRs::new(JsValue::NULL.unchecked_into(), options).unwrap();
+        let mut g = GswRs::new_without_canvas(options).unwrap();
         g.rx = data[..spans[1].offset].to_vec();
         assert_eq!(g.live_session(g.rx.len(),version), -1);
         assert!(g.error().starts_with("meta-schema: loading_previews"), "{}", g.error());
@@ -224,7 +223,7 @@ fn preview_receiver() -> (GswRs, Vec<u8>, Vec<u8>, Hash) {
     let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
     let data = include_bytes!("../../../protocol/golden-21/one.rs21");
     let spans = wire::split_records(data, 21).unwrap();
-    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), request).unwrap();
+    let mut g = GswRs::new_without_canvas(request).unwrap();
     g.version = 21;
     g.live = true;
     g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap());

@@ -169,11 +169,98 @@ pub mod canvas {
     use crate::damage::DeviceRect;
     use glow::HasContext;
     use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::{EventTarget, HtmlCanvasElement, OffscreenCanvas};
+
+    /// The canvas backing store for an executor on the page or in a worker.
+    #[derive(Clone)]
+    pub enum GlCanvas {
+        Html(HtmlCanvasElement),
+        Offscreen(OffscreenCanvas),
+    }
+
+    impl GlCanvas {
+        pub fn width(&self) -> u32 {
+            match self {
+                Self::Html(canvas) => canvas.width(),
+                Self::Offscreen(canvas) => canvas.width(),
+            }
+        }
+
+        pub fn height(&self) -> u32 {
+            match self {
+                Self::Html(canvas) => canvas.height(),
+                Self::Offscreen(canvas) => canvas.height(),
+            }
+        }
+
+        pub fn set_width(&self, width: u32) {
+            match self {
+                Self::Html(canvas) => canvas.set_width(width),
+                Self::Offscreen(canvas) => canvas.set_width(width),
+            }
+        }
+
+        pub fn set_height(&self, height: u32) {
+            match self {
+                Self::Html(canvas) => canvas.set_height(height),
+                Self::Offscreen(canvas) => canvas.set_height(height),
+            }
+        }
+    }
+
+    impl From<HtmlCanvasElement> for GlCanvas {
+        fn from(canvas: HtmlCanvasElement) -> Self {
+            Self::Html(canvas)
+        }
+    }
+
+    impl AsRef<EventTarget> for GlCanvas {
+        fn as_ref(&self) -> &EventTarget {
+            match self {
+                Self::Html(canvas) => canvas.as_ref(),
+                Self::Offscreen(canvas) => canvas.as_ref(),
+            }
+        }
+    }
+
+    /// Context creation shared by the HTML-only scene backend and the canvas-items executor.
+    pub trait GlContextSource {
+        fn get_context_with_context_options(
+            &self,
+            context_id: &str,
+            options: &JsValue,
+        ) -> Result<Option<js_sys::Object>, JsValue>;
+    }
+
+    impl GlContextSource for HtmlCanvasElement {
+        fn get_context_with_context_options(
+            &self,
+            context_id: &str,
+            options: &JsValue,
+        ) -> Result<Option<js_sys::Object>, JsValue> {
+            HtmlCanvasElement::get_context_with_context_options(self, context_id, options)
+        }
+    }
+
+    impl GlContextSource for GlCanvas {
+        fn get_context_with_context_options(
+            &self,
+            context_id: &str,
+            options: &JsValue,
+        ) -> Result<Option<js_sys::Object>, JsValue> {
+            match self {
+                Self::Html(canvas) => canvas.get_context_with_context_options(context_id, options),
+                Self::Offscreen(canvas) => {
+                    canvas.get_context_with_context_options(context_id, options)
+                }
+            }
+        }
+    }
 
     /// Create the canvas's WebGL2 context with `attributes`. A canvas that already has a context
     /// returns that one (the browser ignores the attributes then), exactly as `getContext` does.
     pub fn create_context(
-        canvas: &web_sys::HtmlCanvasElement,
+        canvas: &impl GlContextSource,
         attributes: ContextAttributes,
     ) -> Result<web_sys::WebGl2RenderingContext, String> {
         let options = js_sys::Object::new();
@@ -332,7 +419,7 @@ pub mod canvas {
     /// hook a backend reads to tell a lost context from a refused operation, without querying GL.
     /// A loss is `preventDefault`ed so the browser may restore the context.
     pub struct LossWatch {
-        canvas: web_sys::HtmlCanvasElement,
+        target: EventTarget,
         flags: std::rc::Rc<LossFlags>,
         on_lost: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
         on_restored: wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>,
@@ -343,7 +430,7 @@ pub mod canvas {
         restored: std::cell::Cell<bool>,
     }
     impl LossWatch {
-        pub fn new(canvas: &web_sys::HtmlCanvasElement) -> Self {
+        pub fn new(target: &EventTarget) -> Self {
             let flags = std::rc::Rc::new(LossFlags::default());
             let lost_flags = flags.clone();
             let on_lost = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
@@ -357,16 +444,16 @@ pub mod canvas {
             let on_restored = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
                 move |_event: web_sys::Event| restored_flags.restored.set(true),
             );
-            let _ = canvas.add_event_listener_with_callback(
+            let _ = target.add_event_listener_with_callback(
                 "webglcontextlost",
                 on_lost.as_ref().unchecked_ref(),
             );
-            let _ = canvas.add_event_listener_with_callback(
+            let _ = target.add_event_listener_with_callback(
                 "webglcontextrestored",
                 on_restored.as_ref().unchecked_ref(),
             );
             Self {
-                canvas: canvas.clone(),
+                target: target.clone(),
                 flags,
                 on_lost,
                 on_restored,
@@ -393,11 +480,11 @@ pub mod canvas {
     }
     impl Drop for LossWatch {
         fn drop(&mut self) {
-            let _ = self.canvas.remove_event_listener_with_callback(
+            let _ = self.target.remove_event_listener_with_callback(
                 "webglcontextlost",
                 self.on_lost.as_ref().unchecked_ref(),
             );
-            let _ = self.canvas.remove_event_listener_with_callback(
+            let _ = self.target.remove_event_listener_with_callback(
                 "webglcontextrestored",
                 self.on_restored.as_ref().unchecked_ref(),
             );

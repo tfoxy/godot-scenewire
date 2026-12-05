@@ -1,13 +1,11 @@
 use super::*;
 use render_stream_core::tweens::{Begin, Event, Kind, Pose, Record, Step};
-use wasm_bindgen::JsCast;
 
 fn receiver() -> GswRs {
     std::panic::set_hook(Box::new(|p| {
         web_sys::console::error_1(&p.to_string().into())
     }));
-    let canvas = JsValue::NULL.unchecked_into();
-    let mut g = GswRs::new(canvas, "{\"client_tweens\":true}").unwrap();
+    let mut g = GswRs::new_without_canvas("{\"client_tweens\":true}").unwrap();
     let data = include_bytes!("../../../protocol/golden-17/full.rs17");
     let spans = wire::split_records(data, 17).unwrap();
     let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(17)).unwrap();
@@ -241,8 +239,7 @@ fn material_receiver() -> GswRs {
     std::panic::set_hook(Box::new(|p| {
         web_sys::console::error_1(&p.to_string().into())
     }));
-    let canvas = JsValue::NULL.unchecked_into();
-    let mut g = GswRs::new(canvas, "{\"live_protocol\":19,\"client_tweens\":true}").unwrap();
+    let mut g = GswRs::new_without_canvas("{\"live_protocol\":19,\"client_tweens\":true}").unwrap();
     let data = include_bytes!("../../../protocol/golden-19/mixed.rs19");
     let spans = wire::split_records(data, 19).unwrap();
     let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(19)).unwrap();

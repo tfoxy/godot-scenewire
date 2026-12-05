@@ -5,7 +5,6 @@ include!("../../../rs-core/src/apply/ablation_fixture.rs");
 #[test]
 #[wasm_bindgen]
 pub fn regression_release_hint_metadata_does_not_hold_base_or_selected_variant() {
-    use wasm_bindgen::JsCast;
     std::panic::set_hook(Box::new(|info| {
         web_sys::console::error_1(&JsValue::from_str(&info.to_string()));
     }));
@@ -19,7 +18,7 @@ pub fn regression_release_hint_metadata_does_not_hold_base_or_selected_variant()
     let base = hint.hash;
     let variant = hint.variants[0].hash;
     // Construction retains the canvas without using it; hint queries need no GPU.
-    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), "{}").unwrap();
+    let mut g = GswRs::new_without_canvas("{}").unwrap();
     let mut a = Applier::new(viewport());
     a.delivery.encodings = vec!["block".into(), "decoded".into()];
     a.delivery.gpu_formats = vec!["s3tc".into()];

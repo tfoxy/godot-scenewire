@@ -1009,6 +1009,11 @@
       "reach": ["pure"]
     },
     {
+      "why": "The worker receiver's desk parity check: a real-time page comparing the main-thread and worker receivers on one host session, driven by hand through bench-live-scale.sh's host-only mode, not a validate-increment target; the client package and client-phone page it mounts are reached by their own rules",
+      "paths": ["render-stream/scripts/worker-pixel.ts"],
+      "reach": ["pure"]
+    },
+    {
       "why": "CAR5's client carrier check (carrier-design.md \"As built (CAR5)\"): a real-time headless-Chromium page driven by hand through run-client-carrier-check.sh against a tag-scene capture with GRC_LIVE_CARRIERS=ws,wt, not a validate-increment target; the package it mounts is reached above",
       "paths": [
         "render-stream/scripts/client-carrier-check.ts",

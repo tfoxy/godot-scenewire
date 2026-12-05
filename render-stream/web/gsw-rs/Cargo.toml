@@ -14,7 +14,7 @@ gsw-canvas-draw-list = { path = "../../../packages/canvas-rs/rust-draw-list" }
 scenewire-canvas = { path = "../../../packages/canvas-rs/rust-prototype", default-features = false, features = ["canvas-items"] }
 wasm-bindgen = "=0.2.129"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement", "console"] }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "OffscreenCanvas", "console"] }
 
 [profile.release]
 opt-level = 3

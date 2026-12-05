@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type LoopOptions,
   MESSAGE_APPLY_MAX_FRAME_GAP_MS,
   MESSAGE_APPLY_MAX_UNDRAWN,
   RECONNECT_BACKOFF_MS,
 } from "../src/loop";
+import { PACING_TRIAL_CYCLES } from "../src/pacing";
 import { ENDPOINT, flush, harness, msg, session, tx } from "./fakes";
 
 /** Connects and opens the first connection, then delivers its session. */
@@ -31,6 +32,87 @@ const WAIT: Pick<LoopOptions, "creditStage" | "applyOn" | "resourceHoldMs"> = {
 };
 
 describe("render-stream client loop", () => {
+  it.each([
+    "frame",
+    "message",
+  ] as const)("holds an accepted transaction through a %s-path draw", (applyOn) => {
+    const onHeldDraw = vi.fn();
+    const h = harness(2, { applyOn, holdAtSeq: 2, onHeldDraw });
+    const receive = vi.spyOn(h.core, "receive");
+    h.loop.connect();
+    const t = h.last();
+    t.on.open();
+    t.on.message(session(2));
+    h.clock.frame();
+    t.on.message(tx(1));
+    t.on.message(tx(2));
+    t.on.message(tx(3));
+    expect(receive).toHaveBeenCalledTimes(3);
+    expect(onHeldDraw).not.toHaveBeenCalled();
+    h.clock.frame();
+    expect(h.core.calls.at(-1)).toBe("draw 2");
+    expect(onHeldDraw).toHaveBeenCalledExactlyOnceWith(2, 2);
+    t.on.message(tx(4));
+    h.clock.frame();
+    expect(receive).toHaveBeenCalledTimes(3);
+    expect(onHeldDraw).toHaveBeenCalledTimes(1);
+  });
+
+  it("draws the held transaction when balanced pacing would fall back on it", () => {
+    const holdAtSeq = PACING_TRIAL_CYCLES + 1;
+    const onHeldDraw = vi.fn();
+    const h = harness(
+      2,
+      { pacing: "balanced", holdAtSeq, onHeldDraw },
+      undefined,
+      {
+        ...ENDPOINT,
+        protocol: 18,
+      },
+    );
+    h.loop.connect();
+    const t = h.last();
+    t.on.open();
+    t.on.message(session(3));
+    t.on.message(tx(1));
+    h.clock.frame();
+    for (let seq = 2; seq < holdAtSeq; seq++) {
+      h.clock.frame(); // A presenting callback waits for the next transaction.
+      t.on.message(tx(seq));
+      h.clock.frame();
+    }
+    expect(h.loop.stats().starvedCycleShare).toBe(1);
+    h.clock.frame();
+    t.on.message(tx(holdAtSeq));
+    h.clock.frame();
+    expect(t.closed).toEqual({ code: 1000, reason: "sequence held" });
+    expect(onHeldDraw).toHaveBeenCalledExactlyOnceWith(holdAtSeq, holdAtSeq);
+    t.on.close(1000, "sequence held");
+    h.clock.frame();
+    expect(h.transports).toHaveLength(1);
+    h.loop.dispose();
+  });
+
+  it("reads the final host frame before closing a bounded stream", () => {
+    const onHeldDraw = vi.fn();
+    const h = harness(2, { snapshotOnEnd: true, onHeldDraw });
+    h.loop.connect();
+    const t = h.last();
+    t.on.open();
+    t.on.message(session(2));
+    t.on.message(
+      msg({ kind: "transaction", seq: 1, frame: 25, full: true, needed: [] }),
+    );
+    h.clock.frame();
+    expect(onHeldDraw).not.toHaveBeenCalled();
+    h.core.calls.length = 0;
+    t.on.message(msg({ kind: "end" }));
+    h.clock.frame();
+    expect(h.core.calls).toContain("draw 1");
+    expect(onHeldDraw).toHaveBeenCalledExactlyOnceWith(1, 25);
+    expect(t.closed).toEqual({ code: 1000, reason: "end seen" });
+  });
+
   it("revisits a preview arrival in the next frame without a transaction or credit", () => {
     const h = harness(
       2,

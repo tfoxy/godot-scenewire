@@ -1,10 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { parseBarrelExports } from "../../../scripts/parse-barrel-exports";
+import manifest from "../package.json";
 import * as client from "../src/index";
 import indexSource from "../src/index.ts?raw";
 import trackSource from "../src/track.ts?raw";
 import * as tracks from "../src/tracks";
 import tracksSource from "../src/tracks.ts?raw";
+import * as worker from "../src/worker-client";
+import workerSource from "../src/worker-client.ts?raw";
+import * as workerEntry from "../src/worker-entry";
+import workerEntrySource from "../src/worker-entry.ts?raw";
 
 // Consumers alias this package's source and may mirror these names in ambient declarations, so
 // both runtime and erased type exports are pinned.
@@ -151,6 +156,34 @@ openTrack RenderStreamTrackError TRACK_PROTOCOL TRACK_SUBPROTOCOL trackDispositi
 `
   .trim()
   .split(/\s+/);
+
+describe("@scenewire/render-stream-client worker export surfaces", () => {
+  it("publishes the opt-in facade and worker entry as separate subpaths", () => {
+    expect(Object.keys(worker)).toEqual(["createRenderStreamWorkerClient"]);
+    expect(Object.keys(workerEntry)).toEqual(["startRenderStreamWorker"]);
+    expect(parseBarrelExports(workerSource).types.sort()).toEqual([
+      "RenderStreamFallbackReason",
+      "RenderStreamWorkerSetup",
+    ]);
+    expect(parseBarrelExports(workerEntrySource).types).toEqual([
+      "RenderStreamWorkerSetup",
+    ]);
+    expectTypeOf<worker.WorkerRenderStreamClient>().toExtend<client.RenderStreamClient>();
+    expectTypeOf<
+      worker.RenderStreamWorkerClientOptions<null>["init"]
+    >().toEqualTypeOf<null>();
+    expect(manifest.exports["./worker"]).toEqual({
+      development: "./src/worker-client.ts",
+      types: "./dist/worker-client.d.ts",
+      import: "./dist/worker-client.js",
+    });
+    expect(manifest.exports["./worker-entry"]).toEqual({
+      development: "./src/worker-entry.ts",
+      types: "./dist/worker-entry.d.ts",
+      import: "./dist/worker-entry.js",
+    });
+  });
+});
 
 const TRACKS_TYPE_EXPORTS = `
 OpenTrackOptions TrackClock TrackCloseInfo TrackCredentialContext TrackCredentialProvider TrackDisposition

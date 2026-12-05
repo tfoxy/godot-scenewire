@@ -27,6 +27,7 @@ import {
   type RenderStreamFrameCap,
   type RenderStreamFrameCapBounds,
 } from "./frame-cap";
+import { type HeldFrame, readHeldFrame } from "./held-frame";
 import {
   CLIENT_INBOUND_BYTES,
   CLIENT_LIVE_CODING,
@@ -81,7 +82,7 @@ import {
 // Match canvas_items/gl.rs CONTEXT_ATTRIBUTES: the first getContext fixes these,
 // even when the session has not created the executor yet. RGBA8 blits require a
 // single-sampled default framebuffer.
-const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
+export const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   alpha: true,
   antialias: false,
   depth: false,
@@ -95,6 +96,12 @@ export interface RenderStreamClientOptions {
   canvas: HTMLCanvasElement;
   core: RenderStreamCore;
   endpoint: RenderStreamEndpoint;
+  /** @internal Hold the first accepted sequence at or above this value. */
+  holdAtSeq?: number;
+  /** @internal Keep a copy of the final drawn frame once a bounded stream ends. */
+  snapshotOnEnd?: boolean;
+  /** @internal Receive a one-shot readback for holdAtSeq or snapshotOnEnd. */
+  onHeldFrame?: (frame: HeldFrame) => void;
   /** Default: the `carrier` below. An explicit factory overrides it. */
   transport?: RenderStreamTransportFactory;
   /** Which live carrier to use. `auto` (default): WebTransport when the descriptor has
@@ -305,7 +312,7 @@ export interface RenderStreamClient {
 }
 
 /** The events that count as input for the frame cap, listened to on the canvas's document. */
-const WAKE_EVENTS = [
+export const WAKE_EVENTS = [
   "pointerdown",
   "pointermove",
   "pointerup",
@@ -315,7 +322,10 @@ const WAKE_EVENTS = [
   "keyup",
   "wheel",
 ] as const;
-const WAKE_LISTEN: AddEventListenerOptions = { capture: true, passive: true };
+export const WAKE_LISTEN: AddEventListenerOptions = {
+  capture: true,
+  passive: true,
+};
 
 /** @internal The loop clock uses the browser APIs of its current scope. */
 export const pageClock: LoopClock = {
@@ -342,11 +352,12 @@ type ClientScope =
       clock: LoopClock;
       document: null;
       latProbe: LatProbe | null;
+      takeLoadedCore?(): Awaited<ReturnType<typeof loadCore>> | undefined;
     };
 
 type ClientOptions = Omit<RenderStreamClientOptions, "canvas">;
 
-function drawBatchingMask(value: boolean | number): number {
+export function drawBatchingMask(value: boolean | number): number {
   if (typeof value === "boolean") return value ? 1 : 0;
   if (
     typeof value !== "number" ||
@@ -375,7 +386,20 @@ export function createRenderStreamClient(
 export function createScopedClient(
   options: ClientOptions,
   scope: ClientScope,
-): RenderStreamClient {
+): Client {
+  const { endpoint, coreLoadTimeoutMs, ext } = validateClientOptions(options);
+  // Absent the option there is no recorder (and no per-message copy); present, one ring.
+  const recorder = options.recorder ? createRecorder(options.recorder) : null;
+  return new Client(options, scope, endpoint, coreLoadTimeoutMs, ext, recorder);
+}
+
+/** @internal Check options on the owning thread before constructing the receiver. */
+export function validateClientOptions(options: ClientOptions) {
+  const hold = options.holdAtSeq;
+  if (hold !== undefined && (!Number.isSafeInteger(hold) || hold < 1))
+    throw new TypeError(
+      "render-stream client: holdAtSeq must be a positive safe integer",
+    );
   const carrier = options.carrier ?? "auto";
   if (
     carrier !== "auto" &&
@@ -479,23 +503,67 @@ export function createScopedClient(
     checkBackingScale(options.backingScale);
   if (typeof (options.coverTiles ?? true) !== "boolean")
     throw new TypeError("render-stream client: coverTiles must be a boolean");
-  checkFrameCap(options.frameCap ?? "off");
-  frameCapLimits(options.frameCapBounds);
-  // Absent the option there is no recorder (and no per-message copy); present, one ring.
-  const recorder = options.recorder ? createRecorder(options.recorder) : null;
-  return new Client(options, scope, endpoint, coreLoadTimeoutMs, ext, recorder);
+  checkFrameCap(options.frameCap ?? "off", options.frameCapBounds);
+  return { endpoint, coreLoadTimeoutMs, ext };
 }
 
-function checkFrameCap(mode: unknown): asserts mode is RenderStreamFrameCap {
+export function checkFrameCap(
+  mode: unknown,
+  bounds?: RenderStreamFrameCapBounds,
+): asserts mode is RenderStreamFrameCap {
   if (mode !== "off" && mode !== "automatic")
     throw new TypeError(
       'render-stream client: frameCap must be "off" or "automatic"',
     );
+  if (bounds !== undefined) frameCapLimits(bounds);
 }
 
-const NO_HINTS: readonly HintEntry[] = Object.freeze([]);
+export function checkPacingSetter(
+  pacing: RenderStreamPacing,
+  options: Pick<ClientOptions, "creditWindow" | "creditStage">,
+): void {
+  checkPacing(pacing);
+  if (options.creditWindow !== undefined || options.creditStage !== undefined)
+    throw new TypeError(
+      "render-stream client: setPacing conflicts with explicit credit knobs",
+    );
+}
 
-const EMPTY_STATS: RenderStreamStats = Object.freeze({
+export function checkBooleanSetting(key: string, value: unknown): void {
+  if (typeof value !== "boolean")
+    throw new TypeError(`render-stream client: ${key} must be a boolean`);
+}
+
+export function validateClientEndpoint(
+  options: ClientOptions,
+  endpoint: RenderStreamEndpoint,
+  request?: Parameters<typeof clientProtocol>[1],
+): RenderStreamEndpoint {
+  const next = validateEndpoint(endpoint);
+  loadingPreviewRequest(
+    next.protocol,
+    options.loadingPlaceholder,
+    options.loadingPreview,
+  );
+  clientProtocol(
+    next.protocol,
+    request,
+    options.resourceHints,
+    options.clientTweens,
+  );
+  if (
+    options.creditWindow !== undefined &&
+    options.creditWindow > (next.protocol >= 18 ? 8 : 2)
+  )
+    throw new TypeError(
+      "render-stream client: creditWindow exceeds endpoint protocol range",
+    );
+  return next;
+}
+
+export const NO_HINTS: readonly HintEntry[] = Object.freeze([]);
+
+export const EMPTY_STATS: RenderStreamStats = Object.freeze({
   damageModeCounts: Object.freeze([0, 0, 0, 0] as const),
   damageUsP50: null,
   damagePermilleP50: null,
@@ -506,6 +574,30 @@ const EMPTY_STATS: RenderStreamStats = Object.freeze({
   heapBytes: 0,
   carrier: null,
 });
+
+export function preConnectStats(
+  pacing: RenderStreamPacing | null,
+  creditStage: CreditStage | undefined,
+  protocol: RenderStreamProtocol,
+): RenderStreamStats {
+  return {
+    ...EMPTY_STATS,
+    saverDivisor: null,
+    saverDisplayHz: null,
+    saverMissedSlotShare: null,
+    saverStaleSlotShare: null,
+    saverCapacityHz: null,
+    pacing,
+    pacingFallback: false,
+    creditStage:
+      pacing === null
+        ? (creditStage ?? "applied")
+        : resolvePacing(pacing, protocol, false).creditStage,
+    creditWindowGranted: null,
+    starvedCycleShare: null,
+    draws: 0,
+  };
+}
 
 class Client implements RenderStreamClient {
   private readonly latProbe: LatProbe | null;
@@ -594,11 +686,7 @@ class Client implements RenderStreamClient {
 
   setPacing(pacing: RenderStreamPacing): void {
     if (this.disposed) return;
-    checkPacing(pacing);
-    if (this.o.creditWindow !== undefined || this.o.creditStage !== undefined)
-      throw new TypeError(
-        "render-stream client: setPacing conflicts with explicit credit knobs",
-      );
+    checkPacingSetter(pacing, this.o);
     this.pacing = pacing;
     this.listenVisibility();
     this.loop?.setPacing(pacing);
@@ -608,8 +696,7 @@ class Client implements RenderStreamClient {
     mode: RenderStreamFrameCap,
     bounds?: RenderStreamFrameCapBounds,
   ): void {
-    checkFrameCap(mode);
-    if (bounds !== undefined) frameCapLimits(bounds);
+    checkFrameCap(mode, bounds);
     if (this.disposed) return;
     this.frameCap = mode;
     if (bounds !== undefined) this.frameCapBounds = { ...bounds };
@@ -626,10 +713,7 @@ class Client implements RenderStreamClient {
   }
 
   setStaticShaders(on: boolean): void {
-    if (typeof on !== "boolean")
-      throw new TypeError(
-        "render-stream client: staticShaders must be a boolean",
-      );
+    checkBooleanSetting("staticShaders", on);
     if (this.disposed || this.staticShaders === on) return;
     this.staticShaders = on;
     this.core?.setStaticShaders(on);
@@ -648,9 +732,22 @@ class Client implements RenderStreamClient {
     return this.disposed ? null : (this.core?.getBackingScale() ?? null);
   }
 
+  /** Snapshot readers run where the backing canvas is owned. */
+  readDrawState() {
+    const { canvas } = this.scope;
+    return {
+      seq: this.loop?.drawnSeq ?? null,
+      presentation: this.presentation,
+      backing: [canvas.width, canvas.height] as [number, number],
+    };
+  }
+
+  setVisible(visible: boolean): void {
+    if (visible && this.pacing === "saver") this.loop?.resetSaver();
+  }
+
   setCoverTiles(on: boolean): void {
-    if (typeof on !== "boolean")
-      throw new TypeError("render-stream client: coverTiles must be a boolean");
+    checkBooleanSetting("coverTiles", on);
     if (this.disposed || this.coverTiles === on) return;
     this.coverTiles = on;
     this.core?.setCoverTiles(on);
@@ -658,20 +755,14 @@ class Client implements RenderStreamClient {
   }
 
   setDamageRedraw(on: boolean): void {
-    if (typeof on !== "boolean")
-      throw new TypeError(
-        "render-stream client: damageRedraw must be a boolean",
-      );
+    checkBooleanSetting("damageRedraw", on);
     if (this.disposed || this.damageRedraw === on) return;
     this.damageRedraw = on;
     this.core?.setDamageRedraw(on);
   }
 
   setStaticParticles(on: boolean): void {
-    if (typeof on !== "boolean")
-      throw new TypeError(
-        "render-stream client: staticParticles must be a boolean",
-      );
+    checkBooleanSetting("staticParticles", on);
     if (this.disposed || this.staticParticles === on) return;
     this.staticParticles = on;
     this.core?.setStaticParticles(on);
@@ -719,25 +810,7 @@ class Client implements RenderStreamClient {
   }
 
   setEndpoint(e: RenderStreamEndpoint): void {
-    const next = validateEndpoint(e);
-    loadingPreviewRequest(
-      next.protocol,
-      this.o.loadingPlaceholder,
-      this.o.loadingPreview,
-    );
-    clientProtocol(
-      next.protocol,
-      this.ext?.request,
-      this.o.resourceHints,
-      this.o.clientTweens,
-    );
-    if (
-      this.o.creditWindow !== undefined &&
-      this.o.creditWindow > (next.protocol >= 18 ? 8 : 2)
-    )
-      throw new TypeError(
-        "render-stream client: creditWindow exceeds endpoint protocol range",
-      );
+    const next = validateClientEndpoint(this.o, e, this.ext?.request);
     if (sameEndpoint(next, this.endpoint)) return;
     this.endpoint = next;
     this.loop?.setEndpoint(next);
@@ -746,24 +819,8 @@ class Client implements RenderStreamClient {
   stats(): Readonly<RenderStreamStats> {
     if (this.disposed) return EMPTY_STATS;
     return (
-      this.loop?.stats() ?? {
-        ...EMPTY_STATS,
-        saverDivisor: null,
-        saverDisplayHz: null,
-        saverMissedSlotShare: null,
-        saverStaleSlotShare: null,
-        saverCapacityHz: null,
-        pacing: this.pacing,
-        pacingFallback: false,
-        creditStage:
-          this.pacing === null
-            ? (this.o.creditStage ?? "applied")
-            : resolvePacing(this.pacing, this.endpoint.protocol, false)
-                .creditStage,
-        creditWindowGranted: null,
-        starvedCycleShare: null,
-        draws: 0,
-      }
+      this.loop?.stats() ??
+      preConnectStats(this.pacing, this.o.creditStage, this.endpoint.protocol)
     );
   }
 
@@ -862,10 +919,13 @@ class Client implements RenderStreamClient {
   private async load(): Promise<void> {
     const abort = new AbortController();
     this.loadAbort = abort;
-    const { mod, memory } = await loadCore(this.o.core, {
-      timeoutMs: this.coreLoadTimeoutMs,
-      signal: abort.signal,
-    });
+    const preloaded =
+      this.scope.document === null ? this.scope.takeLoadedCore?.() : undefined;
+    const { mod, memory } = await (preloaded ??
+      loadCore(this.o.core, {
+        timeoutMs: this.coreLoadTimeoutMs,
+        signal: abort.signal,
+      }));
     this.loadAbort = null;
     if (this.disposed) return;
     const { canvas, layout, clock } = this.scope;
@@ -890,8 +950,7 @@ class Client implements RenderStreamClient {
       let g: GswRs;
       try {
         g = new mod.GswRs(
-          // An offscreen caller supplies a core whose glue accepts OffscreenCanvas.
-          canvas as HTMLCanvasElement,
+          canvas,
           coreStartOptions(
             protocol,
             this.o.viewports ?? true,
@@ -969,11 +1028,23 @@ class Client implements RenderStreamClient {
     this.ext?.bind(this.core);
     // This can precede the session's executor: create its context with the same attributes.
     const gl = canvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
+    if (layout !== undefined && gl === null) {
+      this.core.dispose();
+      this.core = null;
+      throw new NoWebgl2("this browser gives no WebGL2 context");
+    }
     if (lat) lat.bindGl(gl);
     const gpuFormats = gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
+    const onHeldFrame = this.o.onHeldFrame;
     this.loop = new StreamLoop({
+      holdAtSeq: this.o.holdAtSeq,
+      snapshotOnEnd: this.o.snapshotOnEnd,
+      onHeldDraw:
+        onHeldFrame && (this.o.holdAtSeq !== undefined || this.o.snapshotOnEnd)
+          ? (seq, frame) => onHeldFrame(readHeldFrame(gl, seq, frame))
+          : undefined,
       latProbe: lat ?? undefined,
       core: this.core,
       transport: this.carrierFactory,

@@ -151,6 +151,7 @@ export function parseObjectFit(value: string): ObjectFit {
 export function readLayout(
   canvas: HTMLCanvasElement,
   presentation: readonly [number, number] | null,
+  backing?: [number, number],
 ): PictureLayout {
   const r = canvas.getBoundingClientRect();
   const cs = getComputedStyle(canvas);
@@ -167,7 +168,7 @@ export function readLayout(
     w: Math.max(0, canvas.clientWidth - pl - pr) * sx,
     h: Math.max(0, canvas.clientHeight - pt - pb) * sy,
   };
-  const backing: [number, number] = [canvas.width, canvas.height];
+  backing ??= [canvas.width, canvas.height];
   return {
     box,
     fit: parseObjectFit(cs.objectFit),

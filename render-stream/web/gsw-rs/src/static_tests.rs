@@ -4,7 +4,7 @@ use render_stream_core as fixture_core;
 include!("../../../rs-core/src/apply/ablation_fixture.rs");
 use fixture_core::apply::static_cache::{InvalidationReason, StaticState};
 use gsw_canvas_draw_list::{Blend, Sampler, TextureOp};
-use wasm_bindgen::{prelude::wasm_bindgen, JsCast};
+use wasm_bindgen::prelude::wasm_bindgen;
 
 const CACHED: [f32; 16] = [
     1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 2., 0., 0., 0., 0.,
@@ -14,7 +14,7 @@ fn receiver(format: Format, scale: f64) -> (GswRs, ResolvedState) {
     std::panic::set_hook(Box::new(|p| {
         web_sys::console::error_1(&p.to_string().into())
     }));
-    let mut g = GswRs::new(JsValue::NULL.unchecked_into(), "{}").unwrap();
+    let mut g = GswRs::new_without_canvas("{}").unwrap();
     let mut parent = item(
         1,
         ON_ROOT,
@@ -277,12 +277,12 @@ pub fn browser_static_reset_clears_copies(
     oracle_canvas: web_sys::HtmlCanvasElement,
 ) -> u32 {
     let (mut g, s) = receiver(Format::Rgba8, 1.);
-    g.canvas = canvas.clone();
+    g.canvas = canvas.clone().into();
     canvas.set_width(g.viewport.unwrap().width);
     canvas.set_height(g.viewport.unwrap().height);
     oracle_canvas.set_width(canvas.width());
     oracle_canvas.set_height(canvas.height());
-    g.enable_damage_oracle(oracle_canvas).unwrap();
+    g.enable_damage_oracle(oracle_canvas.into()).unwrap();
     g.damage_oracle_compare(false);
     assert_eq!(g.set_overrides(&[1], &CACHED), 0);
     apply(&mut g, &s, true);
@@ -325,7 +325,7 @@ pub fn browser_static_copy_pixels(canvas: web_sys::HtmlCanvasElement) -> u32 {
                             let (mut g, mut s) = receiver(format, scale);
                             disabled_suffix(&mut s);
                             g.applier.as_mut().unwrap().cover_walk = true;
-                            g.canvas = canvas.clone();
+                            g.canvas = canvas.clone().into();
                             canvas.set_width(g.viewport.unwrap().width);
                             canvas.set_height(g.viewport.unwrap().height);
                             g.opts.exec.batching = batching;
@@ -495,7 +495,7 @@ pub fn browser_loading_preview_pixels(
             );
         }
         let (mut g, _) = receiver(Format::Rgba8, 1.);
-        g.canvas = canvas.clone();
+        g.canvas = canvas.clone().into();
         canvas.set_width(64);
         canvas.set_height(32);
         g.applier.as_mut().unwrap().loading_placeholder = LoadingPlaceholder::Preview;
@@ -529,7 +529,7 @@ pub fn browser_loading_preview_pixels(
                 );
             }
             let (mut reference, _) = receiver(Format::Rgba8, 1.);
-            reference.canvas = reference_canvas.clone();
+            reference.canvas = reference_canvas.clone().into();
             reference_canvas.set_width(64);
             reference_canvas.set_height(32);
             reference.payloads.textures.insert(

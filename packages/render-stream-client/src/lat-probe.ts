@@ -55,7 +55,7 @@ export interface LatRows {
   frames: LatFrame[];
 }
 
-class Ring<T> {
+export class LatRing<T> {
   private rows: T[] = [];
   private next = 0;
   constructor(private readonly capacity: number) {}
@@ -91,10 +91,12 @@ export function latProbeEnabled(): boolean {
   }
 }
 const MARK_BATCH = 256;
+export const LAT_MESSAGE_CAPACITY = 8192;
+export const LAT_FRAME_CAPACITY = 4096;
 
 export class LatProbe {
-  private readonly messages = new Ring<LatMessage>(8192);
-  private readonly frames = new Ring<LatFrame>(4096);
+  private readonly messages = new LatRing<LatMessage>(LAT_MESSAGE_CAPACITY);
+  private readonly frames = new LatRing<LatFrame>(LAT_FRAME_CAPACITY);
   message: LatMessage | null = null;
   frame: LatFrame | null = null;
   private serial = 0;
@@ -125,6 +127,9 @@ export class LatProbe {
       messages: this.messages.take(),
       frames: this.frames.take((row) => waiting.has(row)),
     };
+  }
+  get hasGpuTimer(): boolean {
+    return this.ext !== null;
   }
   bindGl(gl: WebGL2RenderingContext | null): void {
     this.gl = gl;

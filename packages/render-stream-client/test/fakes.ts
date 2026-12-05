@@ -366,6 +366,7 @@ export function harness(
     LoopOptions,
     | "creditStage"
     | "applyOn"
+    | "pacing"
     | "ext"
     | "recorder"
     | "resourceHoldMs"
@@ -376,6 +377,9 @@ export function harness(
     | "frameCap"
     | "clientTweens"
     | "loadingPreviews"
+    | "holdAtSeq"
+    | "onHeldDraw"
+    | "snapshotOnEnd"
   > = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,

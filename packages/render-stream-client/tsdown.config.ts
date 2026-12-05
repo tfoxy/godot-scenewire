@@ -1,7 +1,13 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
-  entry: ["src/index.ts", "src/tracks.ts", "src/webtransport.ts"],
+  entry: [
+    "src/index.ts",
+    "src/tracks.ts",
+    "src/webtransport.ts",
+    "src/worker-client.ts",
+    "src/worker-entry.ts",
+  ],
   format: ["esm"],
   dts: true,
   sourcemap: true,

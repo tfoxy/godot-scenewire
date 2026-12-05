@@ -32,6 +32,7 @@ use scenewire_canvas::canvas_items::{
     CanvasItemsExecutor, ContextState, ExecError, ExecOptions, ExecStats, FenceState, Sabotage,
     SurfacePass,
 };
+use scenewire_canvas::present::canvas::GlCanvas;
 use gsw_canvas_draw_list::{Binding, TextureOp, UniformValue};
 use gsw_canvas_draw_list::{Format, Target};
 use render_stream_core::apply::geom::{self, Xform};
@@ -53,7 +54,7 @@ use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, RecordSpan};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use gsw_canvas_draw_list::opacity::OPACITY_RESOLVE_SLICE_PX;
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::{JsCast, prelude::*};
 
 /// Resolve cursors refer to revisions in the store; the queue owns no pixel allocation.
 type ReleaseQueue = VecDeque<(Hash, u64, usize)>;
@@ -1228,7 +1229,7 @@ fn write_row(
 }
 #[wasm_bindgen]
 pub struct GswRs {
-    canvas: web_sys::HtmlCanvasElement,
+    canvas: GlCanvas,
     opts: Opts,
     /// Runtime execution toggle for an unmeasured replay prefix, independent of sabotages.
     ff_no_execute: bool,
@@ -1538,10 +1539,18 @@ fn fail(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-#[wasm_bindgen]
+fn cast_canvas(canvas: JsValue) -> Result<GlCanvas, JsValue> {
+    match canvas.dyn_into::<web_sys::HtmlCanvasElement>() {
+        Ok(canvas) => Ok(GlCanvas::Html(canvas)),
+        Err(canvas) => canvas
+            .dyn_into::<web_sys::OffscreenCanvas>()
+            .map(GlCanvas::Offscreen)
+            .map_err(|_| JsValue::from_str("canvas must be an HTMLCanvasElement or OffscreenCanvas")),
+    }
+}
+
 impl GswRs {
-    #[wasm_bindgen(constructor)]
-    pub fn new(canvas: web_sys::HtmlCanvasElement, options: &str) -> Result<GswRs, JsValue> {
+    fn new_with_canvas(canvas: GlCanvas, options: &str) -> Result<Self, JsValue> {
         let opts = parse_options(options).map_err(|e| JsValue::from_str(&e))?;
         Ok(GswRs {
             canvas,
@@ -1627,8 +1636,22 @@ impl GswRs {
         })
     }
 
+    #[cfg(test)]
+    fn new_without_canvas(options: &str) -> Result<Self, JsValue> {
+        // State-only tests run in Node without a canvas and never call the executor.
+        Self::new_with_canvas(GlCanvas::Html(JsValue::NULL.unchecked_into()), options)
+    }
+}
+
+#[wasm_bindgen]
+impl GswRs {
+    #[wasm_bindgen(constructor)]
+    pub fn new(canvas: JsValue, options: &str) -> Result<GswRs, JsValue> {
+        Self::new_with_canvas(cast_canvas(canvas)?, options)
+    }
+
     /// Test tool: attach an independent full-redraw executor before starting a session.
-    pub fn enable_damage_oracle(&mut self, canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
+    pub fn enable_damage_oracle(&mut self, canvas: JsValue) -> Result<(), JsValue> {
         if self.executor.is_some() || self.oracle.is_some() {
             return Err(JsValue::from_str("enable_damage_oracle must precede start"));
         }
@@ -1636,7 +1659,10 @@ impl GswRs {
         options.damage = false;
         options.batching = 0;
         options.sabotage = None;
-        self.oracle = Some(damage_oracle::Oracle::new(canvas, options).map_err(|e| JsValue::from_str(&e))?);
+        let canvas = cast_canvas(canvas)?;
+        self.oracle = Some(
+            damage_oracle::Oracle::new(canvas, options).map_err(|e| JsValue::from_str(&e))?,
+        );
         self.set_damage_redraw(true);
         Ok(())
     }
@@ -5212,13 +5238,12 @@ mod ablation_tests {
             validate::{Options, Validator},
             wire,
         };
-        use wasm_bindgen::JsCast;
         let opts = if clip {
             r#"{"ablate":"drop:clipgroup","client_tweens":true}"#
         } else {
             r#"{"ablate":"plain:shader:*","client_tweens":true}"#
         };
-        let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), opts).unwrap();
+        let mut g = super::GswRs::new_without_canvas(opts).unwrap();
         let data = include_bytes!("../../../protocol/golden-8/full.rs8");
         let spans = wire::split_records(data, 8).unwrap();
         let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(8)).unwrap();
@@ -5476,10 +5501,9 @@ mod ablation_tests {
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_resync_rejects_accumulating_surfaces() {
         use fixture_core::{validate::{Options, Validator}, wire};
-        use wasm_bindgen::JsCast;
         std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
         for clear in ["never", "next_frame", "always"] {
-            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), "{}").unwrap();
+            let mut g = super::GswRs::new_without_canvas("{}").unwrap();
             let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
             let spans = wire::split_records(data, 16).unwrap();
             let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
@@ -5582,12 +5606,11 @@ mod ablation_tests {
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_resync_rejects_retained_snapshots() {
         use fixture_core::state::ViewportUpdate;
-        use wasm_bindgen::JsCast;
         std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
         for (update, expected) in [("once", ViewportUpdate::Once), ("disabled", ViewportUpdate::Disabled)] {
             let (s, v) = resync_scene_with_update(update);
             assert_eq!(v.state().viewports[&1].update, expected);
-            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), "{}").unwrap();
+            let mut g = super::GswRs::new_without_canvas("{}").unwrap();
             let mut a = Applier::new(viewport());
             a.apply(&s, &full_delta(&s), &g.payloads);
             assert!(a.surfaces.as_ref().unwrap().ids().contains(&1));
@@ -5610,7 +5633,6 @@ mod ablation_tests {
     #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_resync_surface_dependency_order() {
-        use wasm_bindgen::JsCast;
         std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
         for forward in [false, true] {
             let (mut s, v) = resync_scene();
@@ -5621,7 +5643,7 @@ mod ablation_tests {
                 s.items.get_mut(&30).unwrap().commands = resync_texture(100);
                 s.items.get_mut(&40).unwrap().commands = resync_texture(101);
             }
-            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), "{}").unwrap();
+            let mut g = super::GswRs::new_without_canvas("{}").unwrap();
             let mut a = Applier::new(viewport());
             for seq in 1..=3 {
                 s.seq = seq;
@@ -5665,7 +5687,7 @@ mod ablation_tests {
                     t.id = id;
                     s.textures.insert(id, t);
                 }
-                let mut g = super::GswRs::new(canvas.clone(), "{}").unwrap();
+                let mut g = super::GswRs::new(canvas.clone().into(), "{}").unwrap();
                 g.payloads = store;
                 let mut a = Applier::new(viewport());
                 a.apply(&s, &full_delta(&s), &g.payloads);
@@ -5729,12 +5751,7 @@ mod ablation_tests {
             validate::{Options, Validator},
             wire,
         };
-        use wasm_bindgen::JsCast;
-        let mut g = super::GswRs::new(
-            wasm_bindgen::JsValue::NULL.unchecked_into(),
-            r#"{"ablate":"drop:clipgroup"}"#,
-        )
-        .unwrap();
+        let mut g = super::GswRs::new_without_canvas(r#"{"ablate":"drop:clipgroup"}"#).unwrap();
         let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
         let spans = wire::split_records(data, 16).unwrap();
         let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
@@ -5959,11 +5976,10 @@ mod ablation_tests {
     #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_ff_preserves_no_execute_sabotage() {
-        use wasm_bindgen::JsCast;
         std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
         for sabotage in [false, true] {
             let options = if sabotage { r#"{"sabotage":["no-execute"]}"# } else { "{}" };
-            let mut g = super::GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), options).unwrap();
+            let mut g = super::GswRs::new_without_canvas(options).unwrap();
             g.set_no_execute(true);
             assert!(g.opts.no_execute || g.ff_no_execute);
             g.reset();
@@ -6093,13 +6109,9 @@ mod policy_tests {
 
     #[wasm_bindgen]
     pub fn regression_policy_shims_and_atomic_setter() {
-        use wasm_bindgen::JsCast;
-        let canvas = JsValue::NULL.unchecked_into();
-        let mut g = GswRs::new(
-            canvas,
-            r#"{"policy":{"shader_time":"pinned","damage":"static"}}"#,
-        )
-        .unwrap();
+        let mut g =
+            GswRs::new_without_canvas(r#"{"policy":{"shader_time":"pinned","damage":"static"}}"#)
+                .unwrap();
         assert_eq!(g.opts.policy.shader_time, ShaderTime::Pinned);
         assert!(g.opts.exec.damage);
         assert_eq!(g.policy_caps(), ExecCaps::DAMAGE);

@@ -2,6 +2,7 @@
 use scenewire_canvas::canvas_items::{
     CanvasItemsExecutor, ExecError, ExecOptions, ExecStats,
 };
+use scenewire_canvas::present::canvas::GlCanvas;
 
 pub struct Oracle {
     pub executor: CanvasItemsExecutor,
@@ -25,7 +26,7 @@ pub struct Oracle {
 }
 
 impl Oracle {
-    pub fn new(canvas: web_sys::HtmlCanvasElement, options: ExecOptions) -> Result<Self, String> {
+    pub fn new(canvas: GlCanvas, options: ExecOptions) -> Result<Self, String> {
         Ok(Self {
             executor: CanvasItemsExecutor::new(canvas, options)?,
             compare: true,

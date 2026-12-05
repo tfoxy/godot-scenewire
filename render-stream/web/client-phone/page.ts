@@ -4,6 +4,7 @@
 // mount/dispose/stats plus the page-side probes (probe.ts) to the driver. Like web/client-check/,
 // it loads the package and nothing of the harness receiver.
 
+import type { HeldFrame } from "../../../packages/render-stream-client/src/held-frame";
 import {
   createRenderStreamClient,
   type RenderStreamClient,
@@ -12,6 +13,7 @@ import {
   type RenderStreamStatus,
 } from "../../../packages/render-stream-client/src/index";
 import { carrierTransport } from "../../../packages/render-stream-client/src/transport";
+import type { WorkerRenderStreamClient } from "../../../packages/render-stream-client/src/worker-client";
 import { delayTransport } from "../../scripts/lib/delay-transport";
 import { createGpuLoad } from "../pace-model/gpu-load";
 import type { Calibration, Segment } from "../pace-model/probe";
@@ -21,6 +23,8 @@ import { probe } from "./probe";
 
 interface Mounted {
   client: RenderStreamClient | null;
+  workerClient?: WorkerRenderStreamClient;
+  heldFrame?: HeldFrame;
   canvas: HTMLCanvasElement;
   loadCanvas: HTMLCanvasElement | null;
   stopLoad: () => void;
@@ -54,6 +58,15 @@ function layout(aspect: number, backingScale: number) {
 const api = {
   ready: true,
   probe,
+  get mode() {
+    return mounted?.workerClient?.receiverThread() ?? "main";
+  },
+  get fallbackReason() {
+    return mounted?.workerClient?.fallbackReason() ?? null;
+  },
+  shot() {
+    return mounted?.heldFrame ?? null;
+  },
   statuses,
   heapAtStart,
   mountAt,
@@ -68,10 +81,18 @@ const api = {
     /** PH3: the client's pacing options (undefined: the package's defaults). */
     creditStage?: "submitted" | "applied";
     applyOn?: "frame" | "message";
+    holdAtSeq?: number;
+    snapshotOnEnd?: boolean;
     /** 1 = the device pixel ratio (native resolution); < 1 renders smaller and lets CSS scale. */
     backingScale?: number;
   }) {
     if (mounted) throw new Error("already mounted");
+    const useWorker =
+      new URLSearchParams(location.search).get("thread") === "worker";
+    if (useWorker && o.oneWayMs && o.oneWayMs > 0)
+      throw new Error(
+        "client-phone: oneWayMs is unavailable with the receiver worker",
+      );
     const mount = ++mounts;
     const p = o.endpoint.presentation ?? [1920, 1080];
     const box = layout(p[0] / p[1], o.backingScale ?? 1);
@@ -169,7 +190,7 @@ const api = {
       document.body.append(canvas);
       mountAt[mount] = performance.now();
       let client: RenderStreamClient | null = null;
-      client = createRenderStreamClient({
+      const options: Parameters<typeof createRenderStreamClient>[0] = {
         canvas,
         core: o.core,
         endpoint: o.endpoint,
@@ -189,6 +210,14 @@ const api = {
           : {}),
         pacingObserver: session.presentation.observer,
         applyOn: o.applyOn,
+        holdAtSeq: o.holdAtSeq,
+        snapshotOnEnd: o.snapshotOnEnd,
+        onHeldFrame:
+          o.holdAtSeq !== undefined || o.snapshotOnEnd
+            ? (frame) => {
+                session.heldFrame = frame;
+              }
+            : undefined,
         onStatus: (s) => {
           statuses.push({ ...s, t: performance.now(), mount });
           if (s.kind === "streaming" && !s.firstFrame) {
@@ -200,7 +229,38 @@ const api = {
             if (heap > 0) heapAtStart[mount] = heap;
           }
         },
-      });
+      };
+      if (useWorker) {
+        // This entry is served separately so the default phone page has no worker imports.
+        const {
+          createRenderStreamWorkerClient,
+        }: typeof import("../../../packages/render-stream-client/src/worker-client") =
+          await import(new URL("./worker-client.js", import.meta.url).href);
+        if (mounted !== session)
+          throw new Error("client-phone: mount disposed");
+        session.workerClient = createRenderStreamWorkerClient({
+          ...options,
+          pacingObserver: {
+            ...session.presentation.observer,
+            onPresent(info) {
+              session.presentation.observer.onPresent?.(info);
+              session.drawTimes.push(info.tMs);
+              session.firstFrameAt ??= info.tMs;
+              if (session.workerClient?.stats().pacingFallback)
+                session.fallbackAt ??= info.tMs;
+            },
+          },
+          worker: () =>
+            new Worker(new URL("./receiver-worker.js", import.meta.url), {
+              type: "module",
+            }),
+          setup: () => ({ extensions: [] }),
+          init: null,
+        });
+        client = session.workerClient;
+      } else {
+        client = createRenderStreamClient(options);
+      }
       client.connect();
       session.client = client;
       let draws = 0;
@@ -217,7 +277,7 @@ const api = {
           session.fallbackAt = t;
         session.recorder = requestAnimationFrame(record);
       };
-      session.recorder = requestAnimationFrame(record);
+      if (!useWorker) session.recorder = requestAnimationFrame(record);
       return box;
     } catch (error) {
       if (mounted === session) api.dispose();
@@ -253,4 +313,5 @@ const api = {
   },
 };
 
-(window as unknown as { __rsc: typeof api }).__rsc = api;
+export type ClientPhoneApi = typeof api;
+(window as unknown as { __rsc: ClientPhoneApi }).__rsc = api;

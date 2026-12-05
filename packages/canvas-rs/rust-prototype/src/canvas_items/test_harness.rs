@@ -40,7 +40,7 @@ impl CanvasItemsTestHarness {
     ) -> Result<CanvasItemsTestHarness, JsValue> {
         let sabotage = Sabotage::parse(sabotage).map_err(js)?;
         let executor = CanvasItemsExecutor::new(
-            canvas,
+            canvas.into(),
             ExecOptions {
                 sabotage,
                 godot_orientation,
@@ -58,7 +58,7 @@ impl CanvasItemsTestHarness {
     /// Context-only construction for preparation lifecycle tests.
     pub fn begin(canvas: web_sys::HtmlCanvasElement) -> Result<CanvasItemsTestHarness, JsValue> {
         Ok(Self {
-            executor: CanvasItemsExecutor::begin(canvas, ExecOptions::default()).map_err(js)?,
+            executor: CanvasItemsExecutor::begin(canvas.into(), ExecOptions::default()).map_err(js)?,
             list: DrawList::default(),
             surface_list: DrawList::default(),
         })

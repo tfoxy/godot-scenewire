@@ -100,13 +100,12 @@ pub(crate) mod tests {
     use crate::GswRs;
     use render_stream_core::validate::{DigestPolicy, Options, Validator};
     use std::sync::Arc;
-    use wasm_bindgen::JsCast;
 
     fn receiver(options: &str) -> GswRs {
         std::panic::set_hook(Box::new(|p| {
             web_sys::console::error_1(&p.to_string().into())
         }));
-        GswRs::new(wasm_bindgen::JsValue::NULL.unchecked_into(), options).unwrap()
+        GswRs::new_without_canvas(options).unwrap()
     }
 
     fn stage(g: &mut GswRs, bytes: &[u8], hash: &Hash) -> i32 {

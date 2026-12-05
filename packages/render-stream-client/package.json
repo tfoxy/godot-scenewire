@@ -27,6 +27,16 @@
       "types": "./dist/webtransport.d.ts",
       "import": "./dist/webtransport.js"
     },
+    "./worker": {
+      "development": "./src/worker-client.ts",
+      "types": "./dist/worker-client.d.ts",
+      "import": "./dist/worker-client.js"
+    },
+    "./worker-entry": {
+      "development": "./src/worker-entry.ts",
+      "types": "./dist/worker-entry.d.ts",
+      "import": "./dist/worker-entry.js"
+    },
     "./audio": {
       "development": "./src/audio.ts",
       "types": "./dist/audio.d.ts",

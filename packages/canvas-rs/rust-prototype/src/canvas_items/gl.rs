@@ -28,7 +28,7 @@ use super::{
 };
 use crate::present::{
     ContextAttributes,
-    canvas::{LossWatch, create_context},
+    canvas::{GlCanvas, LossWatch, create_context},
 };
 use glow::HasContext;
 use gsw_canvas_draw_list::{
@@ -1804,7 +1804,7 @@ impl DamageFacts for FrameFacts<'_> {
 
 /// The executor. See the module note.
 pub struct CanvasItemsExecutor {
-    canvas: web_sys::HtmlCanvasElement,
+    canvas: GlCanvas,
     context: web_sys::WebGl2RenderingContext,
     gl: Gl,
     loss: LossWatch,
@@ -1873,18 +1873,18 @@ impl CanvasItemsExecutor {
 
     /// Create `canvas`'s WebGL2 context ([`CONTEXT_ATTRIBUTES`]) and every object a frame needs.
     /// The canvas must have no context yet. The first `execute` must carry `dirty.all`.
-    pub fn new(canvas: web_sys::HtmlCanvasElement, options: ExecOptions) -> Result<Self, String> {
+    pub fn new(canvas: GlCanvas, options: ExecOptions) -> Result<Self, String> {
         let mut executor = Self::begin(canvas, options)?;
         executor.finish_prepare()?;
         Ok(executor)
     }
 
     /// Create and wrap the context and read capabilities, without issuing builtin programs.
-    pub fn begin(canvas: web_sys::HtmlCanvasElement, options: ExecOptions) -> Result<Self, String> {
+    pub fn begin(canvas: GlCanvas, options: ExecOptions) -> Result<Self, String> {
         let context = create_context(&canvas, CONTEXT_ATTRIBUTES)?;
         // glow's capability reads require a live context.
         if context.is_context_lost() { return Err(ExecError::Lost.to_string()); }
-        let loss = LossWatch::new(&canvas);
+        let loss = LossWatch::new(canvas.as_ref());
         let raw = glow::Context::from_webgl2_context(context.clone());
         let max_side = unsafe { raw.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } as u32;
         Ok(CanvasItemsExecutor {

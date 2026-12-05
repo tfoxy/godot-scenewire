@@ -66,13 +66,19 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function mockCore(construct: (canvas: OffscreenCanvas) => void) {
+function mockCore(
+  construct: (canvas: OffscreenCanvas) => void,
+  free = vi.fn(),
+) {
   const { glueModule } = scriptedEnv();
   const mod = glueModule.default();
   class Core extends mod.GswRs {
     constructor(canvas: OffscreenCanvas) {
       super();
       construct(canvas);
+    }
+    override free() {
+      free();
     }
   }
   vi.mocked(loadCore).mockResolvedValue({
@@ -113,6 +119,40 @@ it("probes WebGL2 with a fresh offscreen canvas when the core refuses the canvas
   } finally {
     client.dispose();
   }
+});
+
+it("frees the constructed core when the adopted canvas has no WebGL2", async () => {
+  const canvas = new WorkerCanvas(300, 150);
+  const construct = vi.fn();
+  const free = vi.fn();
+  mockCore(construct, free);
+  vi.stubGlobal("location", new URL("https://example.test/worker.js"));
+  const socket = vi.fn(() => {});
+  vi.stubGlobal("WebSocket", socket);
+  const { promise, resolve } = Promise.withResolvers<RenderStreamStatus>();
+  const client = createOffscreenClient({
+    canvas: canvas as unknown as OffscreenCanvas,
+    layout: () => ({ css: [300, 150], dprMilli: 1000 }),
+    core,
+    endpoint,
+    onStatus(status) {
+      if (status.kind === "failed") resolve(status);
+    },
+  });
+  try {
+    client.connect();
+    expect(await promise).toMatchObject({
+      kind: "failed",
+      reason: "no-webgl2",
+      detail: "this browser gives no WebGL2 context",
+    });
+    expect(construct).toHaveBeenCalledWith(canvas);
+    expect(free).toHaveBeenCalledOnce();
+    expect(socket).not.toHaveBeenCalled();
+  } finally {
+    client.dispose();
+  }
+  expect(free).toHaveBeenCalledOnce();
 });
 
 it("connects without a page and reads current layout for each hello", async () => {
@@ -211,7 +251,12 @@ it.each([
   try {
     expect(client.takeLatencyRows()).toEqual(
       enabled
-        ? { origin: performance.timeOrigin, messages: [], frames: [] }
+        ? {
+            origin: performance.timeOrigin,
+            messages: [],
+            frames: [],
+            gpu_timer: false,
+          }
         : null,
     );
     expect(search).not.toHaveBeenCalled();

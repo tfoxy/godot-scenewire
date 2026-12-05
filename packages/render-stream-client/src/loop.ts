@@ -359,6 +359,12 @@ export interface PacingObserver {
 }
 
 export interface LoopOptions {
+  /** @internal Stop receiving after accepting this sequence or a later one. */
+  holdAtSeq?: number;
+  /** @internal Capture after the end record and all outstanding work have been drawn. */
+  snapshotOnEnd?: boolean;
+  /** @internal Called synchronously after drawing the final state for readback. */
+  onHeldDraw?: (seq: number, hostFrame: number) => void;
   /** Measurement only; absent in normal clients. */
   latProbe?: LatProbe;
   core: StreamCore;
@@ -506,6 +512,8 @@ export class StreamLoop {
   /** The restore refetches that settled unavailable. */
   private readonly restoreFailed = new Map<string, FetchResult>();
   private lastAppliedSeq = 0;
+  private lastAppliedFrame = 0;
+  private holding = false;
   /** IN12: the transaction on screen (the last draw's), null before one in this session; a
    * pointer target's `frame`. */
   drawnSeq: number | null = null;
@@ -1118,7 +1126,8 @@ export class StreamLoop {
     data: ArrayBuffer | string,
     _eventTime?: number,
   ): void {
-    if (conn !== this.conn || this.phase !== "streaming") return;
+    if (this.holding || conn !== this.conn || this.phase !== "streaming")
+      return;
     try {
       if (typeof data === "string") this.onHostText(conn, data);
       else this.onBinary(conn, data);
@@ -1204,6 +1213,11 @@ export class StreamLoop {
         this.endSeen = true;
         return;
       case "transaction":
+        // A hold must draw the accepted transaction before pacing can reopen the connection.
+        if (this.o.holdAtSeq !== undefined && m.seq >= this.o.holdAtSeq) {
+          this.holding = true;
+          break;
+        }
         if (this.pacingTrial() && this.starvation?.transaction()) {
           this.fellBack = true;
           this.starvation = null;
@@ -1542,7 +1556,7 @@ export class StreamLoop {
       // A payload that just arrived is a real change: drawn in this callback. So is the end: a
       // skipped callback that sees it would drain without ever drawing (or acking `submitted`)
       // the last applied state.
-      if (!present && (this.revisitDraw || this.endSeen)) {
+      if (!present && (this.revisitDraw || this.endSeen || this.holding)) {
         this.cap.activity(now, this.revisitDraw ? "payload" : "end");
         present = true;
       }
@@ -1585,19 +1599,29 @@ export class StreamLoop {
     if (this.phase !== "streaming") return;
     if (
       this.ctx === "ok" &&
-      this.endSeen &&
+      (this.endSeen || this.holding) &&
       this.queue.length === 0 &&
       this.pending === null &&
       (this.deferred.size === 0 || conn.closeInfo !== null)
     ) {
+      if (
+        (this.holding || this.o.snapshotOnEnd) &&
+        this.o.onHeldDraw &&
+        this.connApplied > 0
+      ) {
+        // An earlier draw may already have presented. Draw again in this callback so
+        // the default framebuffer is valid until the one readback finishes.
+        if (this.drawSerial === drawsBefore) this.drawCore(this.lastAppliedSeq);
+        this.o.onHeldDraw(this.lastAppliedSeq, this.lastAppliedFrame);
+      }
       // The receiver closes first (the host lingers for it after the end record), once the
       // deferred payloads are drawn (unless the host closed already).
       this.phase = "draining";
-      conn.transport?.close(1000, "end seen");
+      conn.transport?.close(1000, this.holding ? "sequence held" : "end seen");
       this.deadline = now + CLOSE_WAIT_MS;
       return;
     }
-    if (conn.closeInfo !== null && !this.endSeen) {
+    if (conn.closeInfo !== null && !this.endSeen && !this.holding) {
       const { code, reason } = conn.closeInfo;
       if (!conn.sessionSeen && code === 1008 && reason === "unauthorized")
         throw new StreamFailure(null, "live-connect-failed", "unauthorized");
@@ -1697,6 +1721,7 @@ export class StreamLoop {
     this.undrawn.length = 0;
     this.applyDue = null;
     this.endSeen = false;
+    this.holding = false;
     this.rebuildDue = false;
     this.lastCreditAt = null;
     if (conn?.sessionSeen) {
@@ -2266,6 +2291,7 @@ export class StreamLoop {
     this.undrawn.push(seq);
     if (this.creditStage === "applied") this.lastCreditAt = now;
     this.lastAppliedSeq = seq;
+    this.lastAppliedFrame = p.item.frame;
     this.applied += folded.length + 1;
     this.connApplied += folded.length + 1;
     this.applyTimes[this.applyCount % APPLY_RING] = now;

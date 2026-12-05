@@ -210,7 +210,9 @@ export interface GswRsModule {
   default(init: {
     module_or_path: BufferSource | WebAssembly.Module;
   }): Promise<{ memory: WebAssembly.Memory }>;
-  GswRs: { new (canvas: HTMLCanvasElement, options: string): GswRs };
+  GswRs: {
+    new (canvas: HTMLCanvasElement | OffscreenCanvas, options: string): GswRs;
+  };
   /** W11t: rs-core's live-coding decoder (gsw-rs live_coding.rs). */
   LiveCoding: { new (offer: string, maxBytes: number): LiveCoding };
 }
