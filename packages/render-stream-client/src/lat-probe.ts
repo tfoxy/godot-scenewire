@@ -30,6 +30,31 @@ export interface LatFrame {
   gpu_ms: number | null;
   seqs: number[];
 }
+
+/** Absolute timestamps to translate when latency rows cross clock origins. */
+export const LAT_TIME_FIELDS = [
+  "ev_ts",
+  "raf_ts",
+  "t_handler",
+  "t_accept_end",
+  "t_frame_start",
+  "t_apply0",
+  "t_apply1",
+  "t_before_draw1",
+  "t_draw0",
+  "t_draw1",
+  "t_task_end",
+] as const satisfies readonly Extract<
+  keyof LatMessage | keyof LatFrame,
+  `t_${string}` | `${string}_ts`
+>[];
+
+export interface LatRows {
+  origin: number;
+  messages: LatMessage[];
+  frames: LatFrame[];
+}
+
 class Ring<T> {
   private rows: T[] = [];
   private next = 0;
@@ -79,25 +104,27 @@ export class LatProbe {
   private pending: { query: WebGLQuery; row: LatFrame }[] = [];
   private active: WebGLQuery | null = null;
   constructor(private readonly now = () => performance.now()) {
-    const g = globalThis as typeof globalThis & {
-      __latProbe?: () => unknown;
+    if (typeof window === "undefined") return;
+    const g = window as typeof window & {
+      __latProbe?: () => LatRows;
       __latProbeInfo?: () => unknown;
     };
-    g.__latProbe = () => {
-      this.pollGpu();
-      // A drained row cannot receive a timer result in a later read.
-      const waiting = new Set(this.pending.map(({ row }) => row));
-      return {
-        origin: performance.timeOrigin,
-        messages: this.messages.take(),
-        frames: this.frames.take((row) => waiting.has(row)),
-      };
-    };
+    g.__latProbe = () => this.drain();
     g.__latProbeInfo = () => ({
       messages: this.messages.count,
       frames: this.frames.count,
       gpu_timer: this.ext !== null,
     });
+  }
+  drain(): LatRows {
+    this.pollGpu();
+    // Keep a row until all of its pending GPU timers can be accounted for.
+    const waiting = new Set(this.pending.map(({ row }) => row));
+    return {
+      origin: performance.timeOrigin,
+      messages: this.messages.take(),
+      frames: this.frames.take((row) => waiting.has(row)),
+    };
   }
   bindGl(gl: WebGL2RenderingContext | null): void {
     this.gl = gl;

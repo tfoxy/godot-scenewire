@@ -1,14 +1,13 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LatProbe, latProbeEnabled } from "../src/lat-probe";
+import {
+  LAT_TIME_FIELDS,
+  LatProbe,
+  type LatRows,
+  latProbeEnabled,
+} from "../src/lat-probe";
 import { harness, session, tx } from "./fakes";
 
-type Dump = {
-  messages: Record<string, unknown>[];
-  frames: Record<string, unknown>[];
-};
-const dump = () =>
-  (globalThis as typeof globalThis & { __latProbe: () => Dump }).__latProbe();
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -53,10 +52,11 @@ describe("latency probe", () => {
     expect(latProbeEnabled()).toBe(true);
     let t = 100;
     const probe = new LatProbe(() => ++t);
+    const mark = vi.fn();
     vi.stubGlobal("performance", {
       now: () => ++t,
       timeOrigin: 123,
-      mark: vi.fn(),
+      mark,
       clearMarks: vi.fn(),
     });
     const options = {
@@ -71,7 +71,7 @@ describe("latency probe", () => {
     h.last().on.message(tx(1), 91);
     h.last().on.message(tx(2), 92);
     h.clock.frame();
-    const rows = dump();
+    const rows = probe.drain();
     expect(rows.messages).toHaveLength(3);
     expect(rows.messages[1]).toMatchObject({
       seq: 1,
@@ -97,9 +97,56 @@ describe("latency probe", () => {
       "t_draw0",
       "t_draw1",
       "t_task_end",
-    ])
+    ] as const)
       expect(rows.frames[0]?.[key], key).toBeTypeOf("number");
-    expect(dump()).toEqual({ origin: 123, messages: [], frames: [] });
+    expect(mark.mock.calls).toEqual([["lat:f1:s"], ["lat:f1:e"]]);
+    expect(probe.drain()).toEqual({ origin: 123, messages: [], frames: [] });
+  });
+  it("lists every absolute timestamp field for clock translation", () => {
+    vi.stubGlobal("performance", { timeOrigin: 123, mark: vi.fn() });
+    const p = new LatProbe(() => 1);
+    p.beginMessage(new ArrayBuffer(1));
+    p.beginFrame();
+    const keys = new Set([
+      ...Object.keys(p.message ?? {}),
+      ...Object.keys(p.frame ?? {}),
+    ]);
+    const timestamps = [...keys].filter(
+      (key) => key.startsWith("t_") || key.endsWith("_ts"),
+    );
+    expect([...LAT_TIME_FIELDS].sort()).toEqual(timestamps.sort());
+  });
+  it("installs page readers for the drain and probe status", () => {
+    const page: {
+      __latProbe?: () => LatRows;
+      __latProbeInfo?: () => {
+        messages: number;
+        frames: number;
+        gpu_timer: boolean;
+      };
+    } = {};
+    vi.stubGlobal("window", page);
+    vi.stubGlobal("__latProbe", undefined);
+    vi.stubGlobal("__latProbeInfo", undefined);
+    const p = new LatProbe(() => 1);
+    p.beginMessage("abc", 0);
+    p.endMessage();
+
+    expect(page.__latProbeInfo?.()).toEqual({
+      messages: 1,
+      frames: 0,
+      gpu_timer: false,
+    });
+    expect(page.__latProbe?.()).toMatchObject({
+      origin: performance.timeOrigin,
+      messages: [{ bytes: 3, ev_ts: 0 }],
+      frames: [],
+    });
+    expect(p.drain()).toEqual({
+      origin: performance.timeOrigin,
+      messages: [],
+      frames: [],
+    });
   });
   it("bounds message storage and preserves receipt order", () => {
     const p = new LatProbe(() => 1);
@@ -108,7 +155,7 @@ describe("latency probe", () => {
       p.accept(seq);
       p.endMessage();
     }
-    const rows = dump().messages;
+    const rows = p.drain().messages;
     expect(rows).toHaveLength(8192);
     expect(rows[0]?.seq).toBe(8);
     expect(rows[8191]?.seq).toBe(8199);
@@ -121,7 +168,7 @@ describe("latency probe", () => {
     p.applyStart();
     p.applyEnd();
     p.endMessage();
-    const m = dump().messages[0];
+    const m = p.drain().messages[0];
     expect(m).toMatchObject({
       seq: 7,
       applied_in_message: true,
@@ -152,7 +199,7 @@ describe("latency probe", () => {
     p.drawEnd();
     p.endFrame();
     state.ready.add(1);
-    const { frames: rows } = dump();
+    const { frames: rows } = p.drain();
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       cover_ms: 0.1,
@@ -163,7 +210,7 @@ describe("latency probe", () => {
       gpu_ms: 2.5,
     });
     state.disjoint = true;
-    expect(dump().frames).toMatchObject([{ frame: 2, gpu_ms: null }]);
+    expect(p.drain().frames).toMatchObject([{ frame: 2, gpu_ms: null }]);
     expect(gl.deleteQuery).toHaveBeenCalledTimes(3);
   });
   it("summarizes two draws from one callback in one row", () => {
@@ -194,7 +241,7 @@ describe("latency probe", () => {
     state.ready.add(0);
     state.ready.add(1);
 
-    const { frames } = dump();
+    const { frames } = p.drain();
     expect(frames).toHaveLength(1);
     expect(frames[0]).toMatchObject({
       seqs: [1, 2],
@@ -228,10 +275,10 @@ describe("latency probe", () => {
     p.drawEnd();
     p.endFrame();
     state.ready.add(0);
-    expect(dump().frames).toEqual([]);
+    expect(p.drain().frames).toEqual([]);
     state.ready.add(1);
-    expect(dump().frames).toMatchObject([{ frame: 1, gpu_ms: 5 }]);
-    expect(dump().frames).toEqual([]);
+    expect(p.drain().frames).toMatchObject([{ frame: 1, gpu_ms: 5 }]);
+    expect(p.drain().frames).toEqual([]);
   });
   it("clears the probe's User Timing marks and preserves page marks", () => {
     const pageMark = "consumer:keep";

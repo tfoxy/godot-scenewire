@@ -47,6 +47,7 @@ import {
 import {
   type ApplyOn,
   type CreditStage,
+  type HelloCanvas,
   type LoopClock,
   type PacingObserver,
   type RenderStreamStats,
@@ -316,13 +317,34 @@ const WAKE_EVENTS = [
 ] as const;
 const WAKE_LISTEN: AddEventListenerOptions = { capture: true, passive: true };
 
-const pageClock: LoopClock = {
+/** @internal The loop clock uses the browser APIs of its current scope. */
+export const pageClock: LoopClock = {
   now: () => performance.now(),
-  requestFrame: (cb) => requestAnimationFrame(cb),
-  cancelFrame: (id) => cancelAnimationFrame(id),
-  setTimeout: (cb, ms) => window.setTimeout(cb, ms),
-  clearTimeout: (id) => window.clearTimeout(id),
+  requestFrame: (cb) => globalThis.requestAnimationFrame(cb),
+  cancelFrame: (id) => globalThis.cancelAnimationFrame(id),
+  setTimeout: (cb, ms) => Number(globalThis.setTimeout(cb, ms)),
+  clearTimeout: (id) => globalThis.clearTimeout(id),
 };
+
+/** @internal CSS dimensions and DPR supplied by the owner of a transferred canvas. */
+export type Layout = Pick<HelloCanvas, "css" | "dprMilli">;
+
+type ClientScope =
+  | {
+      canvas: HTMLCanvasElement;
+      layout?: undefined;
+      clock: LoopClock;
+      document?: undefined;
+    }
+  | {
+      canvas: OffscreenCanvas;
+      layout(): Layout;
+      clock: LoopClock;
+      document: null;
+      latProbe: LatProbe | null;
+    };
+
+type ClientOptions = Omit<RenderStreamClientOptions, "canvas">;
 
 function drawBatchingMask(value: boolean | number): number {
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -340,6 +362,19 @@ function drawBatchingMask(value: boolean | number): number {
 
 export function createRenderStreamClient(
   options: RenderStreamClientOptions,
+): RenderStreamClient {
+  return createScopedClient(options, {
+    get canvas() {
+      return options.canvas;
+    },
+    clock: pageClock,
+  });
+}
+
+/** @internal Share validation and construction with the offscreen entry point. */
+export function createScopedClient(
+  options: ClientOptions,
+  scope: ClientScope,
 ): RenderStreamClient {
   const carrier = options.carrier ?? "auto";
   if (
@@ -448,7 +483,7 @@ export function createRenderStreamClient(
   frameCapLimits(options.frameCapBounds);
   // Absent the option there is no recorder (and no per-message copy); present, one ring.
   const recorder = options.recorder ? createRecorder(options.recorder) : null;
-  return new Client(options, endpoint, coreLoadTimeoutMs, ext, recorder);
+  return new Client(options, scope, endpoint, coreLoadTimeoutMs, ext, recorder);
 }
 
 function checkFrameCap(mode: unknown): asserts mode is RenderStreamFrameCap {
@@ -473,7 +508,7 @@ const EMPTY_STATS: RenderStreamStats = Object.freeze({
 });
 
 class Client implements RenderStreamClient {
-  private readonly latProbe = latProbeEnabled() ? new LatProbe() : null;
+  private readonly latProbe: LatProbe | null;
   private loop: StreamLoop | null = null;
   private core: WasmStreamCore | null = null;
   private loading: Promise<void> | null = null;
@@ -510,10 +545,14 @@ class Client implements RenderStreamClient {
       this.loop?.resetSaver();
   };
 
+  private get pageCanvas(): HTMLCanvasElement | null {
+    return this.scope.document === null ? null : this.scope.canvas;
+  }
+
   private listenVisibility(): void {
     const want =
       this.pacing === "saver" && !this.disposed
-        ? this.o.canvas.ownerDocument
+        ? (this.pageCanvas?.ownerDocument ?? null)
         : null;
     if (want === this.visibilityDoc) return;
     this.visibilityDoc?.removeEventListener(
@@ -525,12 +564,15 @@ class Client implements RenderStreamClient {
   }
 
   constructor(
-    private readonly o: RenderStreamClientOptions,
+    private readonly o: ClientOptions,
+    private readonly scope: ClientScope,
     private endpoint: RenderStreamEndpoint,
     private readonly coreLoadTimeoutMs: number,
     private readonly ext: ExtensionHost | null,
     private readonly recorder: RenderStreamRecorder | null,
   ) {
+    if (scope.document === null) this.latProbe = scope.latProbe;
+    else this.latProbe = latProbeEnabled() ? new LatProbe() : null;
     this.carrierFactory =
       o.transport ??
       carrierTransport(o.carrier ?? "auto", { fetchInWorker: o.fetchInWorker });
@@ -644,7 +686,7 @@ class Client implements RenderStreamClient {
   private listenInput(): void {
     const want =
       this.frameCap === "automatic" && !this.disposed
-        ? (this.o.canvas.ownerDocument ?? null)
+        ? (this.pageCanvas?.ownerDocument ?? null)
         : null;
     if (want === this.wakeDoc) return;
     for (const t of WAKE_EVENTS) {
@@ -727,15 +769,22 @@ class Client implements RenderStreamClient {
 
   cssToPresentation(clientX: number, clientY: number): Point | null {
     if (this.disposed || this.presentation === null) return null;
+    const canvas = this.pageCanvas;
+    if (canvas === null) return null;
     return clientToPresentation(
-      readLayout(this.o.canvas, this.presentation),
+      readLayout(canvas, this.presentation),
       clientX,
       clientY,
     );
   }
 
   presentationToCss(r: Rect): Rect {
-    const l = readLayout(this.o.canvas, this.presentation);
+    const canvas = this.pageCanvas;
+    if (canvas === null)
+      throw new TypeError(
+        "render-stream client: CSS coordinates require a page canvas",
+      );
+    const l = readLayout(canvas, this.presentation);
     return presentationToClient(l, r);
   }
 
@@ -787,7 +836,7 @@ class Client implements RenderStreamClient {
     this.listenVisibility();
     this.loadAbort?.abort();
     this.loadAbort = null;
-    const canvas = this.o.canvas;
+    const canvas = this.scope.canvas;
     this.loop?.dispose();
     this.loop = null;
     this.ext?.dispose();
@@ -819,7 +868,7 @@ class Client implements RenderStreamClient {
     });
     this.loadAbort = null;
     if (this.disposed) return;
-    const canvas = this.o.canvas;
+    const { canvas, layout, clock } = this.scope;
     const protocol = clientProtocol(
       this.endpoint.protocol,
       this.ext?.request,
@@ -841,7 +890,8 @@ class Client implements RenderStreamClient {
       let g: GswRs;
       try {
         g = new mod.GswRs(
-          canvas,
+          // An offscreen caller supplies a core whose glue accepts OffscreenCanvas.
+          canvas as HTMLCanvasElement,
           coreStartOptions(
             protocol,
             this.o.viewports ?? true,
@@ -859,9 +909,11 @@ class Client implements RenderStreamClient {
           ),
         );
       } catch (e) {
-        const probe = document
-          .createElement("canvas")
-          .getContext("webgl2", CONTEXT_ATTRIBUTES);
+        const probeCanvas =
+          layout !== undefined
+            ? new OffscreenCanvas(1, 1)
+            : document.createElement("canvas");
+        const probe = probeCanvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
         probe?.getExtension("WEBGL_lose_context")?.loseContext();
         if (probe === null)
           throw new NoWebgl2("this browser gives no WebGL2 context");
@@ -950,8 +1002,17 @@ class Client implements RenderStreamClient {
         this.presentation = v?.presentation_size ?? v?.logical_size ?? null;
       },
       onStatus: (s) => this.status(s),
-      clock: pageClock,
+      clock,
       canvas: () => {
+        if (layout !== undefined) {
+          const { css, dprMilli } = layout();
+          return {
+            backing: [canvas.width, canvas.height],
+            css,
+            dprMilli,
+            gpuFormats,
+          };
+        }
         const rect = canvas.getBoundingClientRect();
         return {
           backing: [canvas.width, canvas.height],
