@@ -158,7 +158,8 @@ class TextureWorkerPool {
   TextureWorkerPool() = default;
   // LS3: the threads' name (pthread_setname_np), so a disarm can be judged by the capture's own
   // threads being gone.
-  explicit TextureWorkerPool(const char *thread_name) : thread_name_(thread_name) {}
+  explicit TextureWorkerPool(const char *thread_name, int max_workers = kMaxTextureWorkers)
+      : thread_name_(thread_name), max_workers_(max_workers) {}
   ~TextureWorkerPool();
   TextureWorkerPool(const TextureWorkerPool &) = delete;
   TextureWorkerPool &operator=(const TextureWorkerPool &) = delete;
@@ -191,6 +192,7 @@ class TextureWorkerPool {
   void run();
 
   const char *thread_name_ = "grc-pool";
+  const int max_workers_ = kMaxTextureWorkers;
   mutable std::mutex mutex_;
   std::condition_variable work_cv_;
   std::condition_variable idle_cv_;

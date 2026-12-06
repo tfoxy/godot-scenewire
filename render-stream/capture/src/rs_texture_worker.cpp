@@ -104,7 +104,7 @@ TextureWorkerPool::~TextureWorkerPool() { stop(); }
 
 bool TextureWorkerPool::start(int workers, std::uint64_t delay_ms) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (running_ || workers < 1 || workers > kMaxTextureWorkers) {
+  if (running_ || workers < 1 || workers > max_workers_) {
     return false;
   }
   running_ = true;

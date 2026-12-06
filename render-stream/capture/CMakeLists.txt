@@ -933,11 +933,19 @@ endif()
 # snapshots (full-transaction bytes) and log lines; stop/drain/refusal, mispredict, the fault knob.
 add_executable(rs_texture_worker_test
   test/rs_texture_worker_test.cpp src/rs_texture_worker.cpp src/rs_mirror.cpp src/rs_texture_delivery.cpp
+  src/rs_texture_basis.cpp src/rs_basis_encode.cpp src/rs_texture_cache.cpp
   src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp
   src/rs_mesh_payload.cpp src/rs_sha256.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs_texture_worker_test PRIVATE src)
-target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs Threads::Threads)
+target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs grc_basisu grc_platform Threads::Threads)
 grc_add_test(NAME rs_texture_worker COMMAND rs_texture_worker_test)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+grc_add_test(NAME rs_texture_prepare COMMAND bash
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_texture_prepare_test.sh
+  ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
+set_tests_properties(rs_texture_prepare PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 180)
+endif()
 
 # the arm-time adoption pass: a born-armed hook sequence and the
 # walk's AdoptPlan give the same mirror state but for origin; the walk sabotages; the residue under

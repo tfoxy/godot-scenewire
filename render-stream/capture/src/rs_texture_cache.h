@@ -32,11 +32,11 @@ namespace rs {
 struct CacheConfig {
   std::string dir;               // empty: disabled
   std::uint64_t max_bytes = 0;   // 0: unbounded
+  std::vector<std::string> write_encodings = {};  // empty: all encodings
 };
 
-// Parses GRC_TEXTURE_CACHE_DIR / GRC_TEXTURE_CACHE_MAX_BYTES (either may be null). A bad byte
-// count, or a max without a dir, returns false with *error naming the variable.
-bool parse_cache_config(const char *dir, const char *max_bytes, CacheConfig *out,
+// Parses the cache environment (null means unset). False names the invalid variable.
+bool parse_cache_config(const char *dir, const char *max_bytes, const char *encodings, CacheConfig *out,
                         std::string *error);
 
 struct CacheKey {
@@ -56,7 +56,7 @@ bool cache_hash_valid(const std::string &hash);
 struct CacheStats {
   std::int64_t hits = 0;
   std::int64_t misses = 0;
-  std::int64_t corrupt = 0;   // files that failed verify-against-name, deleted
+  std::int64_t corrupt = 0;   // cache reads that failed verify-against-name
   std::int64_t puts = 0;
   std::int64_t evicted = 0;   // files removed by the byte budget
   std::int64_t bytes_hit = 0;
@@ -77,17 +77,17 @@ class TextureCache {
   bool enabled() const;
 
   // The verified bytes for `key`. Hit: *bytes and *hash set (the file's name, equal to the
-  // SHA-256 of its content). Corrupt: the file did not match its name (or its recorded size); it
-  // and every row naming it are gone and the caller derives the bytes again. Miss: no row, or the
-  // file is missing (its row is dropped).
+  // SHA-256 of its content). Corrupt: the file did not match its name or size. Miss: no row or no
+  // readable file. Missing and corrupt files are pruned from the index when they can be removed.
   CacheResult get(const CacheKey &key, std::vector<std::uint8_t> *bytes, std::string *hash);
   CacheResult get(const CacheKey &key, PageBytes *bytes, std::string *hash);
 
-  // Stores `size` bytes whose SHA-256 is `hash` (the caller's, not recomputed) under `key`, then
-  // applies the byte budget. `ext` is "grt" or "ktx2". False when the key, hash or ext is invalid
-  // or the files cannot be written (the cache then simply stays cold).
+  // Stores the caller's bytes and SHA-256 under `key` and applies the byte budget. The first
+  // writer keeps its row while its file is live. On success, `stored_hash` (if given) names that
+  // row's file. Use get() to verify and serve a different writer's bytes. An encoding excluded
+  // from writes succeeds without touching the index and returns the caller's hash.
   bool put(const CacheKey &key, const std::string &hash, const std::uint8_t *data,
-           std::size_t size, const std::string &ext);
+           std::size_t size, const std::string &ext, std::string *stored_hash = nullptr);
 
   // Index lookup only (a hint: the file is not read).
   bool has(const CacheKey &key) const;
@@ -101,22 +101,27 @@ class TextureCache {
     std::string ext;
     std::uint64_t bytes = 0;
     std::uint64_t use = 0;
+    bool same_file(const Row &other) const { return hash == other.hash && ext == other.ext; }
   };
   std::string file_path(const std::string &hash, const std::string &ext) const;
-  void append_row(const CacheKey &key, const Row &row);
-  void append_delete(const CacheKey &key);
-  void drop_hash_locked(const std::string &hash);
-  void evict_locked(const std::string &keep_hash);
+  void reset_index() const;
+  bool refresh_locked() const;
+  static std::string row_text(const CacheKey &key, const Row &row);
+  bool append_locked(const std::string &text);
+  bool drop_file_locked(const Row &row);
+  void evict_locked(const Row &keep);
   std::uint64_t total_bytes_locked() const;
   void compact_locked();
 
   mutable std::mutex mutex_;
   bool enabled_ = false;
   CacheConfig config_;
-  std::map<CacheKey, Row> rows_;
-  std::uint64_t clock_ = 0;
+  mutable std::map<CacheKey, Row> rows_;
+  mutable std::uint64_t clock_ = 0;
+  mutable std::uint64_t index_generation_ = 0;
+  mutable std::int64_t index_offset_ = 0;
+  mutable std::int64_t lines_ = 0;
   std::uint64_t tmp_counter_ = 0;
-  std::int64_t lines_ = 0;
   CacheStats stats_;
 };
 

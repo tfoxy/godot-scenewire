@@ -1470,7 +1470,7 @@ void Mirror::reset_basis(Texture *texture) {
   texture->uastc_hash.clear();
   texture->uastc_params.clear();
   texture->uastc_bytes.reset();
-  texture->basis_decided = false;
+  texture->basis_result = BasisResult::Pending;
 }
 
 void Mirror::set_basis_submit(BasisSubmit submit) {
@@ -1506,6 +1506,29 @@ bool Mirror::preview_current(std::uint32_t id, std::uint64_t rid, std::uint64_t 
   return valid;
 }
 
+BasisResult Mirror::basis_prepare_result(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = texture_by_rid_.find(rid);
+  const auto *texture = found == texture_by_rid_.end() ? nullptr : textures_.find(found->second);
+  if (!texture || texture->kind != TextureKind::Image) {
+    return BasisResult::Unavailable;
+  }
+  if (texture->status == TextureStatus::Unsupported && texture->has_reason &&
+      texture->reason == TextureReason::UnsupportedFormat) {
+    return BasisResult::Format;
+  }
+  if (texture->status != TextureStatus::Ok) {
+    return BasisResult::Unavailable;
+  }
+  if (texture->job && texture->job->done() && texture->job->mispredict()) {
+    return BasisResult::Failed;
+  }
+  if (!texture->job && !texture->bytes) {
+    return BasisResult::Unavailable;
+  }
+  return texture->basis_result;
+}
+
 std::size_t Mirror::service_basis(bool attach, bool wait) {
   std::unique_lock<std::mutex> lock(mutex_);
   if (!basis_submit_) {
@@ -1531,17 +1554,17 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
       ++epoch_;  // G8kf: the encode below is of the version the receivers will see
     }
     if (texture.kind != TextureKind::Image || texture.status != TextureStatus::Ok ||
-        texture.basis_decided || texture.basis != nullptr || texture.bytes == nullptr ||
-        texture.job != nullptr) {
+        texture.basis_result != BasisResult::Pending || texture.basis != nullptr ||
+        texture.bytes == nullptr || texture.job != nullptr) {
       continue;
     }
     const char *format = image_format_name(texture.copy.format);
     const std::string name = format != nullptr ? format : "";
     const bool mipmaps = texture.copy.mipmaps_known && texture.copy.mipmaps;
-    const char *decline = basis_decline_reason(name, texture.copy.width, texture.copy.height,
+    const BasisResult decline = basis_decline(name, texture.copy.width, texture.copy.height,
                                                texture.updated, config.min_px);
-    if (decline != nullptr) {
-      texture.basis_decided = true;
+    if (decline != BasisResult::Pending) {
+      texture.basis_result = decline;
       texture_delivery_note_basis_decline(decline);
       continue;
     }
@@ -1591,10 +1614,10 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
                          texture.copy.hash == job->source_hash();
     if (!current) {
       texture_delivery_note_basis_result(false, true, *job);
-      continue;  // the content changed meanwhile; the change already reset basis_decided
+      continue;  // the content changed meanwhile and reset its Basis result
     }
-    texture.basis_decided = true;
     if (!outcome.ok || outcome.ktx2 == nullptr || outcome.hash == texture.copy.hash) {
+      texture.basis_result = outcome.lookup_miss ? BasisResult::CacheMiss : BasisResult::Failed;
       texture_delivery_note_basis_result(false, false, *job);
       continue;
     }
@@ -1602,6 +1625,11 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
     texture.uastc_hash = outcome.hash;
     texture.uastc_params = outcome.params;
     texture.uastc_bytes = outcome.ktx2;
+    if (outcome.store_failed) {
+      texture.basis_result = BasisResult::StoreFailed;
+    } else {
+      texture.basis_result = outcome.cache == "hit" ? BasisResult::CacheHit : BasisResult::Encoded;
+    }
     texture_delivery_note_basis_result(true, false, *job);
     ++attached;
   }
@@ -4675,7 +4703,7 @@ void Mirror::copy_texture_content(Texture *t, const Texture *b) {
   t->uastc_hash = b->uastc_hash;
   t->uastc_params = b->uastc_params;
   t->uastc_bytes = b->uastc_bytes;
-  t->basis_decided = b->basis_decided;
+  t->basis_result = b->basis_result;
   t->override_w = b->override_w;  // GLES3's texture_replace copies the whole struct
   t->override_h = b->override_h;
 }

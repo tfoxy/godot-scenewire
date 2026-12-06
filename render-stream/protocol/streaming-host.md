@@ -196,12 +196,65 @@ Delivery variants and the host cache (`/9`):
 | -------- | ------ |
 | `GRC_HTTP_ENCODING` | `zstd,gzip` (default), a single `zstd` or `gzip`, either order of the two, or `off`: the content codings of payload GETs, most preferred first, negotiated per request (a request that takes neither gets identity bytes). The first is how texture bodies are held at rest. With a second one, each coded texture a live listener serves is also coded in it once, on background threads after publication (for the default pair, a parallel level-3 deflate on up to four threads), and kept beside the first (two small coded bodies, never an identity copy); a request that takes only the second coding while that copy is being made is answered at once with a chunked response that follows the encode, and gets identity bytes only when the copy cannot be made. Browsers send `zstd` only to loopback and https origins, and a plain-http LAN page sends `gzip, deflate`, so the default serves such a page gzip. Before the default listed both codings, that page got identity bytes. |
 | `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only) or `basis-uastc` (adds a KTX2 UASTC variant). `decoded` is always offered. Needs `GRC_STREAM_VERSION=9` or later. |
-| `GRC_TEXTURE_ENCODE_WORKERS`, `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | The UASTC encode pool size (separate from the decode pool), encoder level (part of the cache key), and the smallest texture that gets a Basis variant. |
-| `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persisted host cache of decoded payloads and KTX2 files, keyed by source, encoding and encoder parameters and verified before serving; and its LRU budget. Must be outside any git repository. A later session on the same directory runs no decodes or encodes and publishes the same hashes. |
+| `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
+| `GRC_TEXTURE_ENCODE_WORKERS` | UASTC encode pool size, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached UASTC variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
+| `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | Encoder level (part of the cache key) and the smallest texture that gets a Basis variant. |
+| `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persistent cache for decoded payloads and KTX2 files with an optional LRU byte budget. Must be outside any git repository. The cache keys files by source, encoding and encoder parameters and verifies them before serving. Later sessions reuse those payloads and hashes while they remain cached. |
+| `GRC_TEXTURE_CACHE_ENCODINGS` | Comma-separated encodings to persist, such as `uastc` to reserve the budget for KTX2. By default all encodings can be written. Existing entries remain readable. Host decodes missing from the cache are regenerated and served as usual. |
+
+Capture processes on the same host can share a cache directory on a local filesystem. Use a
+capture build with shared-cache support in every process and set the same byte budget for
+predictable eviction. Leave the cache's index and lock files in place while any process uses it.
+When several processes encode the same cold texture at once, the first write determines the
+cached payload. Other processes use that payload if it is still available and verifies. Set
+`GRC_TEXTURE_CACHE_ENCODINGS=uastc` in every process sharing a UASTC-only cache. The CLI accepts
+the same allowlist as `--cache-encodings uastc`.
 
 `scripts/prepare-textures.sh --cache <dir> (--project <dir> | --images <dir> | --list <file>)`
 warms that cache before any session, headless on the pinned template, computing the same source
-keys the hooks compute (`GRC_TEXTURE_ENCODE_DRAIN=1` is set by the script so the encodes finish).
+keys the hooks compute. It prints each file's result as it becomes available and reports the drain
+before exiting.
+
+To prepare textures from inside a Godot game, load the capture extension in a separate headless
+instance with `GRC_MODE=arm` and the calibration for that binary. The prepare-only mode writes
+payloads only to the cache. Set these variables before loading the extension.
+
+```sh
+GRC_MODE=arm
+GRC_CALIBRATION=/absolute/path/to/calibration.json
+GRC_STREAM_VERSION=9
+GRC_TEXTURE_PREPARE_ONLY=1
+GRC_TEXTURE_DECODE=engine
+GRC_TEXTURE_CACHE_DIR=/absolute/shared/texture-cache
+GRC_TEXTURE_CACHE_ENCODINGS=uastc
+GRC_TEXTURE_DELIVERY=basis-uastc
+GRC_TEXTURE_ENCODE_DRAIN=1
+```
+
+Prepare-only arms default to a 128 MiB decoded payload limit. For a streaming seat to offer
+a prepared texture whose decoded payload exceeds the normal 64 MiB limit, raise
+`GRC_RESOURCE_MAX_PAYLOAD_BYTES` on that seat, for example to `134217728` for 128 MiB.
+
+From C#, get the singleton with `Engine.GetSingleton("RenderStreamCapture")`. Once it is armed,
+load the textures on the main thread. After each load, use `capture.Call("prepare_texture", options)`
+with a Godot dictionary containing `"rid"` set to `unchecked((long)texture.GetRid().Id)`.
+A return value of 0 accepts the request. Other return codes mean no completion will be emitted.
+Keep the texture alive and unmodified until `texture_prepare_done`. With one request at a time,
+await `ToSignal(capture, "texture_prepare_done")` after an accepted call. To prepare in parallel,
+connect to `texture_prepare_done` and match completions by RID. The capture accepts up to two
+outstanding requests per encode worker, or one in lookup-only mode. Godot emits the signal on the
+main thread after the capture frame callback returns. The handler or `ToSignal` continuation can
+release the completed texture, submit the next request, or call `disarm` directly. The signal
+carries one dictionary containing the same `rid` and a `status` string. The possible
+statuses are `encoded`, `cache-hit`, `declined-updated`,
+`declined-format` (including float images refused by the host format policy),
+`declined-small`, `cache-miss` (lookup-only mode),
+`store-failed` (encoding succeeded and the cache write or verification failed), `failed`,
+`unavailable` (the capture has no usable image for the RID), and `cancelled` (stream teardown).
+
+After the last completion, call `disarm` with `{"linger_ms": 0}` and wait for `disarmed` before
+quitting. With `GRC_TEXTURE_ENCODE_DRAIN=1`, disarm completes after the encode pool has drained.
+Godot also emits `disarmed` after the capture frame callback returns. The script uses the same signals.
 
 ### Live listener and carriers
 

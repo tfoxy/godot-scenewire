@@ -5,10 +5,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include "rs_file.h"
+#include <limits>
 #include <set>
 #include <sstream>
+#include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/file.h>
+#endif
+
+#include "rs_file.h"
 #include "rs_platform.h"
 #include "rs_sha256.h"
 
@@ -18,6 +29,81 @@ namespace rs {
 namespace fs = std::filesystem;
 
 namespace {
+
+// Lock a stable file because compaction replaces the index. Order is always the instance mutex,
+// then this lock. Each acquisition opens the lock independently, including within one process.
+class IndexLock {
+ public:
+  explicit IndexLock(const std::string &dir) {
+    const auto path = dir + "/index-v1.lock";
+#ifdef _WIN32
+    handle_ = ::CreateFileW(fs_path(path).c_str(), GENERIC_READ | GENERIC_WRITE,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      OVERLAPPED offset{};
+      if (!::LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &offset)) {
+        ::CloseHandle(handle_);
+        handle_ = INVALID_HANDLE_VALUE;
+      }
+    }
+#else
+    file_.reset(open_file(path, "ab"));
+    if (file_) {
+      int rc;
+      do {
+        rc = ::flock(::fileno(file_.get()), LOCK_EX);
+      } while (rc == -1 && errno == EINTR);
+      if (rc != 0) file_.reset();
+    }
+#endif
+  }
+
+  ~IndexLock() {
+#ifdef _WIN32
+    if (handle_ != INVALID_HANDLE_VALUE) {
+      OVERLAPPED offset{};
+      ::UnlockFileEx(handle_, 0, 1, 0, &offset);
+      ::CloseHandle(handle_);
+    }
+#endif
+  }
+  IndexLock(const IndexLock &) = delete;
+  IndexLock &operator=(const IndexLock &) = delete;
+
+  explicit operator bool() const {
+#ifdef _WIN32
+    return handle_ != INVALID_HANDLE_VALUE;
+#else
+    return static_cast<bool>(file_);
+#endif
+  }
+
+ private:
+#ifdef _WIN32
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
+#else
+  File file_;
+#endif
+};
+
+bool write_file(const std::string &path, const char *mode, const void *data, std::size_t size) {
+  auto *file = open_file(path, mode);
+  if (!file) return false;
+  const bool written = std::fwrite(data, 1, size, file) == size;
+  return std::fclose(file) == 0 && written;
+}
+
+CacheResult read_payload(const std::string &path, const std::string &hash, std::uint64_t size,
+                         PageBytes *data) {
+  data->clear();
+  File in(open_file(path, "rb"));
+  if (!in) return CacheResult::Miss;
+  if (!file_read_all(in.get(), data)) return CacheResult::Miss;
+  in.reset();  // Close the file before hashing, so it can be evicted during verification.
+  return data->size() == size && sha256_hex(data->data(), data->size()) == hash
+             ? CacheResult::Hit : CacheResult::Corrupt;
+}
 
 bool hex64(const std::string &s) {
   if (s.size() != 64) return false;
@@ -91,7 +177,9 @@ bool parse_u64(const std::string &s, std::uint64_t *out) {
   std::uint64_t v = 0;
   for (char c : s) {
     if (c < '0' || c > '9') return false;
-    v = v * 10 + static_cast<std::uint64_t>(c - '0');
+    const auto digit = static_cast<std::uint64_t>(c - '0');
+    if (v > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) return false;
+    v = v * 10 + digit;
   }
   *out = v;
   return true;
@@ -105,7 +193,7 @@ bool cache_key_valid(const CacheKey &key) {
   return hex64(key.source) && encoding_ok(key.encoding) && params_ok(key.params);
 }
 
-bool parse_cache_config(const char *dir, const char *max_bytes, CacheConfig *out,
+bool parse_cache_config(const char *dir, const char *max_bytes, const char *encodings, CacheConfig *out,
                         std::string *error) {
   *out = CacheConfig();
   const std::string d = dir != nullptr ? dir : "";
@@ -122,6 +210,25 @@ bool parse_cache_config(const char *dir, const char *max_bytes, CacheConfig *out
     }
     out->max_bytes = v;
   }
+  const std::string list = encodings != nullptr ? encodings : "";
+  if (!list.empty()) {
+    if (d.empty()) {
+      *error = "GRC_TEXTURE_CACHE_ENCODINGS needs GRC_TEXTURE_CACHE_DIR";
+      return false;
+    }
+    std::size_t start = 0;
+    for (;;) {
+      const std::size_t comma = list.find(',', start);
+      const std::string encoding = list.substr(start, comma - start);
+      if (!encoding_ok(encoding)) {
+        *error = "invalid encoding in GRC_TEXTURE_CACHE_ENCODINGS: '" + encoding + "'";
+        return false;
+      }
+      out->write_encodings.push_back(encoding);
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+  }
   out->dir = d;
   return true;
 }
@@ -133,10 +240,9 @@ std::string TextureCache::file_path(const std::string &hash, const std::string &
 bool TextureCache::open(const CacheConfig &config, std::string *error) {
   std::lock_guard<std::mutex> lock(mutex_);
   enabled_ = false;
-  rows_.clear();
   stats_ = CacheStats();
-  clock_ = 0;
-  lines_ = 0;
+  reset_index();
+  index_generation_ = 0;
   config_ = config;
   if (config.dir.empty()) {
     return true;
@@ -147,11 +253,63 @@ bool TextureCache::open(const CacheConfig &config, std::string *error) {
     *error = "GRC_TEXTURE_CACHE_DIR '" + config.dir + "' is not usable: " + ec.message();
     return false;
   }
-  const std::string index = config.dir + "/index-v1.jsonl";
-  File in(open_file(index, "r"));
+  const IndexLock index_lock(config.dir);
+  if (!index_lock || !refresh_locked()) {
+    *error = "GRC_TEXTURE_CACHE_DIR '" + config.dir + "' cannot lock or load its index";
+    return false;
+  }
+  if (lines_ > static_cast<std::int64_t>(rows_.size()) * 2 + 16) compact_locked();
+  enabled_ = true;
+  return true;
+}
+
+void TextureCache::reset_index() const {
+  rows_.clear();
+  clock_ = 0;
+  lines_ = 0;
+  index_offset_ = 0;
+}
+
+bool TextureCache::refresh_locked() const {
+#ifdef _WIN32
+  const auto seek = ::_fseeki64;
+  const auto tell = ::_ftelli64;
+#else
+  const auto seek = ::fseeko;
+  const auto tell = ::ftello;
+#endif
+  std::uint64_t generation = 0;
+  {
+    File marker(open_file(config_.dir + "/index-v1.generation", "rb"));
+    if (marker) {
+      std::string line;
+      if (!file_getline(marker.get(), &line) || !parse_u64(line, &generation)) return false;
+    } else if (errno != ENOENT) {
+      return false;
+    }
+  }
+  if (generation != index_generation_) {
+    reset_index();
+    index_generation_ = generation;
+  }
+  const std::string index = config_.dir + "/index-v1.jsonl";
+  File in(open_file(index, "rb"));
+  if (!in) {
+    if (errno != ENOENT) return false;
+    reset_index();
+    return true;
+  }
+  if (seek(in.get(), 0, SEEK_END) != 0) return false;
+  const auto end = tell(in.get());
+  if (end < 0) return false;
+  if (end < index_offset_) reset_index();
+  if (end == index_offset_) return true;
+  if (seek(in.get(), index_offset_, SEEK_SET) != 0) return false;
+
   std::string line;
   std::map<std::string, std::string> f;
-  while (file_getline(in.get(), &line)) {
+  while (file_getline(in.get(), &line) && !std::feof(in.get()) && !std::ferror(in.get())) {
+    index_offset_ += static_cast<std::int64_t>(line.size()) + 1;
     if (line.empty()) continue;
     ++lines_;
     if (!parse_row(line, &f)) continue;
@@ -171,11 +329,13 @@ bool TextureCache::open(const CacheConfig &config, std::string *error) {
     clock_ = std::max(clock_, row.use);
     rows_[key] = row;
   }
-  // Windows readers deny replacement until closed; compaction replaces this index.
-  in.reset();
-  enabled_ = true;
-  if (lines_ > static_cast<std::int64_t>(rows_.size()) * 2 + 16) {
-    compact_locked();
+  if (std::ferror(in.get())) return false;
+  if (index_offset_ != end) {
+    // A writer can exit mid-row. Discard its unterminated suffix before the next append.
+    in.reset();
+    std::error_code ec;
+    fs::resize_file(fs_path(index), static_cast<std::uintmax_t>(index_offset_), ec);
+    if (ec) return false;
   }
   return true;
 }
@@ -183,7 +343,7 @@ bool TextureCache::open(const CacheConfig &config, std::string *error) {
 void TextureCache::close() {
   std::lock_guard<std::mutex> lock(mutex_);
   enabled_ = false;
-  rows_.clear();
+  reset_index();
 }
 
 bool TextureCache::enabled() const {
@@ -196,105 +356,110 @@ std::string TextureCache::dir() const {
   return config_.dir;
 }
 
-void TextureCache::append_row(const CacheKey &key, const Row &row) {
-  File file(open_file(config_.dir + "/index-v1.jsonl", "a"));
+std::string TextureCache::row_text(const CacheKey &key, const Row &row) {
   std::ostringstream out;
   out << "{\"v\":1,\"source\":\"" << key.source << "\",\"encoding\":\"" << key.encoding
       << "\",\"params\":\"" << key.params << "\",\"hash\":\"" << row.hash << "\",\"bytes\":"
       << row.bytes << ",\"ext\":\"" << row.ext << "\",\"use\":" << row.use << "}\n";
-  const auto text = out.str();
-  if (file) (void)std::fwrite(text.data(), 1, text.size(), file.get());
-  ++lines_;
+  return out.str();
 }
 
-void TextureCache::append_delete(const CacheKey &key) {
-  File file(open_file(config_.dir + "/index-v1.jsonl", "a"));
-  std::ostringstream out;
-  out << "{\"v\":1,\"del\":1,\"source\":\"" << key.source << "\",\"encoding\":\"" << key.encoding
-      << "\",\"params\":\"" << key.params << "\"}\n";
-  const auto text = out.str();
-  if (file) (void)std::fwrite(text.data(), 1, text.size(), file.get());
+bool TextureCache::append_locked(const std::string &text) {
+  if (!write_file(config_.dir + "/index-v1.jsonl", "ab", text.data(), text.size())) return false;
+  index_offset_ += static_cast<std::int64_t>(text.size());
   ++lines_;
+  return true;
 }
 
 void TextureCache::compact_locked() {
   const std::string index = config_.dir + "/index-v1.jsonl";
-  const std::string tmp = index + ".tmp." + std::to_string(process_id());
-  {
-    File file(open_file(tmp, "w"));
-    for (const auto &kv : rows_) {
-      std::ostringstream out;
-      out << "{\"v\":1,\"source\":\"" << kv.first.source << "\",\"encoding\":\""
-          << kv.first.encoding << "\",\"params\":\"" << kv.first.params << "\",\"hash\":\""
-          << kv.second.hash << "\",\"bytes\":" << kv.second.bytes << ",\"ext\":\""
-          << kv.second.ext << "\",\"use\":" << kv.second.use << "}\n";
-      const auto text = out.str();
-      if (file) (void)std::fwrite(text.data(), 1, text.size(), file.get());
+  const std::string marker = config_.dir + "/index-v1.generation";
+  const std::string suffix = ".tmp." + std::to_string(process_id());
+  const std::string tmp = index + suffix;
+  const std::string marker_tmp = marker + suffix;
+  File file(open_file(tmp, "wb"));
+  if (!file) return;
+  std::int64_t size = 0;
+  bool written = true;
+  for (const auto &kv : rows_) {
+    const auto text = row_text(kv.first, kv.second);
+    if (std::fwrite(text.data(), 1, text.size(), file.get()) != text.size()) {
+      written = false;
+      break;
     }
+    size += static_cast<std::int64_t>(text.size());
   }
-  std::error_code ec;
-  fs::rename(fs_path(tmp), fs_path(index), ec);
-  if (ec) {
-    fs::remove(fs_path(tmp), ec);
+  written = (std::fclose(file.release()) == 0) && written;
+  const auto next = std::to_string(index_generation_ + 1) + "\n";
+  // Change the generation before replacing the index. If interrupted between renames, peers
+  // reload the old index once. A replacement can never be mistaken for an append.
+  if (!written || !write_file(marker_tmp, "wb", next.data(), next.size()) ||
+      !replace_file(marker_tmp, marker) || !replace_file(tmp, index)) {
+    remove_file(tmp);
+    remove_file(marker_tmp);
     return;
   }
+  ++index_generation_;
+  index_offset_ = size;
   lines_ = static_cast<std::int64_t>(rows_.size());
 }
 
-// Removes every row naming `hash`, and its file.
-void TextureCache::drop_hash_locked(const std::string &hash) {
-  std::string ext = "grt";
-  std::vector<CacheKey> gone;
-  for (const auto &kv : rows_) {
-    if (kv.second.hash == hash) {
-      ext = kv.second.ext;
-      gone.push_back(kv.first);
-    }
-  }
-  for (const CacheKey &key : gone) {
-    rows_.erase(key);
-    append_delete(key);
-  }
+bool TextureCache::drop_file_locked(const Row &row) {
   std::error_code ec;
-  fs::remove(fs_path(file_path(hash, ext)), ec);
+  fs::remove(fs_path(file_path(row.hash, row.ext)), ec);
+  // Windows can refuse deletion while another process is reading. Keep its rows in that case
+  // so a later eviction can retry it.
+  if (ec) return false;
+  for (auto it = rows_.begin(); it != rows_.end();) {
+    if (!it->second.same_file(row)) {
+      ++it;
+      continue;
+    }
+    const CacheKey &key = it->first;
+    std::ostringstream out;
+    out << "{\"v\":1,\"del\":1,\"source\":\"" << key.source << "\",\"encoding\":\"" << key.encoding
+        << "\",\"params\":\"" << key.params << "\"}\n";
+    if (!append_locked(out.str())) return false;
+    it = rows_.erase(it);
+  }
+  return true;
 }
 
+using FileKey = std::pair<std::string, std::string>;
+
 std::uint64_t TextureCache::total_bytes_locked() const {
-  std::set<std::string> seen;
+  std::set<FileKey> seen;
   std::uint64_t total = 0;
   for (const auto &kv : rows_) {
-    if (seen.insert(kv.second.hash).second) total += kv.second.bytes;
+    if (seen.emplace(kv.second.hash, kv.second.ext).second) total += kv.second.bytes;
   }
   return total;
 }
 
-void TextureCache::evict_locked(const std::string &keep_hash) {
+void TextureCache::evict_locked(const Row &keep) {
   if (config_.max_bytes == 0) return;
   while (total_bytes_locked() > config_.max_bytes) {
     // The least recently used file: a file's recency is the newest use among its rows.
-    std::map<std::string, std::uint64_t> newest;
+    std::map<FileKey, Row> newest;
     for (const auto &kv : rows_) {
-      auto &u = newest[kv.second.hash];
-      u = std::max(u, kv.second.use);
+      const Row &row = kv.second;
+      if (row.same_file(keep)) continue;
+      auto &latest = newest[{row.hash, row.ext}];
+      if (latest.hash.empty() || row.use > latest.use) latest = row;
     }
-    std::string victim;
-    std::uint64_t best = 0;
-    for (const auto &kv : newest) {
-      if (kv.first == keep_hash) continue;
-      if (victim.empty() || kv.second < best) {
-        victim = kv.first;
-        best = kv.second;
-      }
-    }
-    if (victim.empty()) return;  // only the entry just stored is left: it stays, over budget
-    drop_hash_locked(victim);
+    const auto victim = std::min_element(newest.begin(), newest.end(), [](const auto &a, const auto &b) {
+      return a.second.use < b.second.use;
+    });
+    if (victim == newest.end() || !drop_file_locked(victim->second)) return;
     ++stats_.evicted;
   }
 }
 
 bool TextureCache::has(const CacheKey &key) const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return enabled_ && rows_.count(key) != 0;
+  if (!enabled_) return false;
+  const IndexLock index_lock(config_.dir);
+  return index_lock && refresh_locked() && rows_.count(key) != 0;
 }
 
 CacheResult TextureCache::get(const CacheKey &key, std::vector<std::uint8_t> *bytes,
@@ -317,41 +482,48 @@ CacheResult TextureCache::get(const CacheKey &key, PageBytes *bytes,
     }
     auto it = rows_.find(key);
     if (it == rows_.end()) {
-      ++stats_.misses;
-      return CacheResult::Miss;
+      const IndexLock index_lock(config_.dir);
+      if (index_lock && refresh_locked()) it = rows_.find(key);
+      if (it == rows_.end()) {
+        ++stats_.misses;
+        return CacheResult::Miss;
+      }
     }
     row = it->second;
     path = file_path(row.hash, row.ext);
   }
-  // The read and the verify run outside the lock: workers hit the cache in parallel.
-  File in(open_file(path, "rb"));
+  // Workers can read and verify cache hits in parallel.
   PageBytes data;
-  const bool present = static_cast<bool>(in);
-  if (present) {
-    (void)file_read_all(in.get(), &data);
-  }
-  // Release the reader before corrupt-file deletion, which Windows otherwise refuses.
-  in.reset();
-  const bool good =
-      present && data.size() == row.bytes && sha256_hex(data.data(), data.size()) == row.hash;
+  auto result = read_payload(path, row.hash, row.bytes, &data);
   std::lock_guard<std::mutex> lock(mutex_);
-  auto it = rows_.find(key);
-  if (!present) {
-    if (it != rows_.end() && it->second.hash == row.hash) {
-      rows_.erase(it);
-      append_delete(key);
+  if (enabled_ && path == file_path(row.hash, row.ext)) {
+    const IndexLock index_lock(config_.dir);
+    if (index_lock && refresh_locked()) {
+      auto it = rows_.find(key);
+      if (it != rows_.end() && (result != CacheResult::Hit || !it->second.same_file(row))) {
+        // A peer may have repaired or replaced the file since the first read. Only remove
+        // a file that still fails verification while writers are excluded.
+        row = it->second;
+        const auto current = file_path(row.hash, row.ext);
+        result = read_payload(current, row.hash, row.bytes, &data);
+        std::error_code ec;
+        if (result == CacheResult::Corrupt ||
+            (result == CacheResult::Miss && !fs::exists(fs_path(current), ec) && !ec)) {
+          drop_file_locked(row);
+          it = rows_.end();
+        }
+      }
+      if (result == CacheResult::Hit && it != rows_.end() && it->second.same_file(row)) {
+        Row touched = it->second;
+        touched.use = ++clock_;
+        if (append_locked(row_text(key, touched))) it->second = touched;
+      }
     }
-    ++stats_.misses;
-    return CacheResult::Miss;
   }
-  if (!good) {
-    drop_hash_locked(row.hash);
-    ++stats_.corrupt;
-    return CacheResult::Corrupt;
-  }
-  if (it != rows_.end() && it->second.hash == row.hash) {
-    it->second.use = ++clock_;
-    append_row(key, it->second);
+  if (result != CacheResult::Hit) {
+    if (result == CacheResult::Corrupt) ++stats_.corrupt;
+    else ++stats_.misses;
+    return result;
   }
   ++stats_.hits;
   stats_.bytes_hit += static_cast<std::int64_t>(data.size());
@@ -361,49 +533,60 @@ CacheResult TextureCache::get(const CacheKey &key, PageBytes *bytes,
 }
 
 bool TextureCache::put(const CacheKey &key, const std::string &hash, const std::uint8_t *data,
-                       std::size_t size, const std::string &ext) {
+                       std::size_t size, const std::string &ext, std::string *stored_hash) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!enabled_ || !cache_key_valid(key) || !hex64(hash) || !ext_ok(ext) || data == nullptr) {
     return false;
   }
-  const std::string path = file_path(hash, ext);
+  const auto &encodings = config_.write_encodings;
+  if (!encodings.empty() && std::find(encodings.begin(), encodings.end(), key.encoding) == encodings.end()) {
+    if (stored_hash) *stored_hash = hash;
+    return true;
+  }
+  const IndexLock index_lock(config_.dir);
+  if (!index_lock || !refresh_locked()) return false;
+
   std::error_code ec;
-  if (!fs::exists(fs_path(path), ec) || fs::file_size(fs_path(path), ec) != size) {
+  auto existing = rows_.find(key);
+  if (existing != rows_.end()) {
+    const Row winner = existing->second;
+    const auto winner_path = fs_path(file_path(winner.hash, winner.ext));
+    if (fs::file_size(winner_path, ec) == winner.bytes && !ec) {
+      if (stored_hash) *stored_hash = winner.hash;
+      return true;
+    }
+    if (!drop_file_locked(winner)) return false;
+  }
+
+  const std::string path = file_path(hash, ext);
+  if (fs::file_size(fs_path(path), ec) != size || ec) {
     const std::string tmp = path + ".tmp." + std::to_string(process_id()) + "." +
                             std::to_string(++tmp_counter_);
-    {
-      File out(open_file(tmp, "wb"));
-      if (!out || std::fwrite(data, 1, size, out.get()) != size) {
-        out.reset();
-        fs::remove(fs_path(tmp), ec);
-        return false;
-      }
-    }
-    fs::rename(fs_path(tmp), fs_path(path), ec);
-    if (ec) {
-      fs::remove(fs_path(tmp), ec);
+    if (!write_file(tmp, "wb", data, size) || !replace_file(tmp, path)) {
+      remove_file(tmp);
       return false;
     }
   }
-  Row row;
-  row.hash = hash;
-  row.ext = ext;
-  row.bytes = size;
-  row.use = ++clock_;
+  const Row row{hash, ext, size, ++clock_};
+  if (!append_locked(row_text(key, row))) return false;
   rows_[key] = row;
-  append_row(key, row);
   ++stats_.puts;
   stats_.bytes_put += static_cast<std::int64_t>(size);
-  evict_locked(hash);
+  evict_locked(row);
+  if (stored_hash) *stored_hash = hash;
   return true;
 }
 
 CacheStats TextureCache::stats() const {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (enabled_) {
+    const IndexLock index_lock(config_.dir);
+    if (index_lock) refresh_locked();
+  }
   CacheStats s = stats_;
   s.entries = static_cast<std::int64_t>(rows_.size());
-  std::set<std::string> files;
-  for (const auto &kv : rows_) files.insert(kv.second.hash);
+  std::set<FileKey> files;
+  for (const auto &kv : rows_) files.emplace(kv.second.hash, kv.second.ext);
   s.files = static_cast<std::int64_t>(files.size());
   s.bytes = static_cast<std::int64_t>(total_bytes_locked());
   return s;

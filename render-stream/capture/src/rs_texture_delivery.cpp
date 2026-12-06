@@ -228,8 +228,9 @@ bool parse_basis_config(const char *level, const char *min_px, const char *worke
     out->min_px = v;
   }
   if (workers != nullptr && *workers != '\0') {
-    if (!parse_int(workers, 1, 16, &v)) {
-      *error = std::string("invalid GRC_TEXTURE_ENCODE_WORKERS=") + workers + " (expected 1..16)";
+    if (!parse_int(workers, 0, kMaxEncodeWorkers, &v)) {
+      *error = std::string("invalid GRC_TEXTURE_ENCODE_WORKERS=") + workers +
+               " (expected 0.." + std::to_string(kMaxEncodeWorkers) + ")";
       return false;
     }
     out->encode_workers = static_cast<int>(v);
@@ -278,18 +279,35 @@ BasisConfig texture_delivery_basis_config() {
   return g_basis_config;
 }
 
-const char *basis_decline_reason(const std::string &format, std::int64_t width,
-                                 std::int64_t height, bool updated, std::int64_t min_px) {
-  if (updated) {
-    return "updated";
+const char *basis_result_name(BasisResult result) {
+  switch (result) {
+    case BasisResult::Pending: return "pending";
+    case BasisResult::Updated: return "declined-updated";
+    case BasisResult::Format: return "declined-format";
+    case BasisResult::Small: return "declined-small";
+    case BasisResult::Encoded: return "encoded";
+    case BasisResult::CacheHit: return "cache-hit";
+    case BasisResult::CacheMiss: return "cache-miss";
+    case BasisResult::Failed: return "failed";
+    case BasisResult::Unavailable: return "unavailable";
+    case BasisResult::Cancelled: return "cancelled";
+    case BasisResult::StoreFailed: return "store-failed";
   }
+  return "failed";
+}
+
+BasisResult basis_decline(const std::string &format, std::int64_t width,
+                          std::int64_t height, bool updated, std::int64_t min_px) {
   if (format != "RGBA8" && format != "RGB8") {
-    return "format";
+    return BasisResult::Format;
+  }
+  if (updated) {
+    return BasisResult::Updated;
   }
   if (width <= 0 || height <= 0 || width * height < min_px) {
-    return "small";
+    return BasisResult::Small;
   }
-  return nullptr;
+  return BasisResult::Pending;
 }
 
 bool grt1_rgba8_levels(const PageBytes &grt1, const std::string &format,
@@ -349,15 +367,13 @@ bool grt1_rgba8_levels(const PageBytes &grt1, const std::string &format,
   return true;
 }
 
-void texture_delivery_note_basis_decline(const char *reason) {
+void texture_delivery_note_basis_decline(BasisResult reason) {
   std::lock_guard<std::mutex> lock(g_stats_mutex);
-  const std::string r(reason);
-  if (r == "updated") {
-    ++g_basis_stats.declined_updated;
-  } else if (r == "format") {
-    ++g_basis_stats.declined_format;
-  } else {
-    ++g_basis_stats.declined_small;
+  switch (reason) {
+    case BasisResult::Updated: ++g_basis_stats.declined_updated; break;
+    case BasisResult::Format: ++g_basis_stats.declined_format; break;
+    case BasisResult::Small: ++g_basis_stats.declined_small; break;
+    default: break;
   }
 }
 
@@ -389,7 +405,7 @@ void texture_delivery_note_basis_result(bool attached, bool stale, const BasisJo
   } else if (attached) {
     ++g_basis_stats.uastc_built;
     g_basis_stats.uastc_bytes += o.ktx2 != nullptr ? static_cast<std::int64_t>(o.ktx2->size()) : 0;
-  } else {
+  } else if (!o.lookup_miss) {
     ++g_basis_stats.uastc_failed;
   }
 }

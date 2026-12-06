@@ -108,12 +108,13 @@ rs2::TextureDeliveryDeclaration declare_texture_delivery(const DeliveryPolicy &p
 // need none).
 constexpr const char *kBasisEncoderName = "basisu-1.60";
 constexpr int kDefaultUastcLevel = 1;
+constexpr int kMaxEncodeWorkers = 64;
 
 // The Basis knobs, parsed once at stream start under a /9 basis-uastc stream.
 struct BasisConfig {
   int uastc_level = kDefaultUastcLevel;  // GRC_TEXTURE_UASTC_LEVEL 0..4
   std::int64_t min_px = 16384;   // GRC_TEXTURE_BASIS_MIN_PX (D12(c), default 128x128)
-  int encode_workers = 2;        // GRC_TEXTURE_ENCODE_WORKERS 1..16 (the encode pool)
+  int encode_workers = 2;        // GRC_TEXTURE_ENCODE_WORKERS 0..64 (0: cache lookup only)
   // GRC_TEXTURE_ENCODE_WAIT_FRAME (a test knob, default 0 = off): finished encodes are attached
   // only at that frame's publish, which first waits for every encode queued so far (the main thread
   // waits; it never encodes), so a recording's lazy variants appear at one known frame.
@@ -141,12 +142,14 @@ void texture_delivery_set_basis(bool enabled, const BasisConfig &config);
 bool texture_delivery_basis_enabled();
 BasisConfig texture_delivery_basis_config();
 
-// D12 for one ok image entry: nullptr when a Basis variant may be offered, else the decline
-// reason: "updated" (D12(a): texture_2d_update'd, which covers glyph atlases and every in-place
-// update), "format" (D12(b): the payload is not RGBA8 or RGB8; a block source counts by its
-// decoded payload) or "small" (D12(c): fewer than min_px texels).
-const char *basis_decline_reason(const std::string &format, std::int64_t width,
-                                 std::int64_t height, bool updated, std::int64_t min_px);
+enum class BasisResult : std::uint8_t {
+  Pending, Updated, Format, Small, Encoded, CacheHit, CacheMiss, Failed, Unavailable, Cancelled, StoreFailed,
+};
+const char *basis_result_name(BasisResult result);
+// Pending when an ok image can enter the Basis queue, otherwise the eligibility rule it fails.
+// A block-compressed source counts by the format of its decoded payload.
+BasisResult basis_decline(const std::string &format, std::int64_t width,
+                          std::int64_t height, bool updated, std::int64_t min_px);
 
 // The mip levels of a GRT1 payload of `format` (RGBA8 or RGB8), as straight RGBA8 (RGB8 gains
 // alpha 255), level 0 first, each max(1, w >> i) x max(1, h >> i). False on a payload whose
@@ -170,6 +173,8 @@ class BasisJob {
 
   struct Outcome {
     bool ok = false;
+    bool lookup_miss = false;  // lookup-only mode had no verified variant
+    bool store_failed = false;  // the encoded variant is usable but was not confirmed in the cache
     std::string error;
     std::string hash;    // SHA-256 of the KTX2 bytes (before any fault)
     std::string params;  // the encoder's params_id
@@ -177,7 +182,7 @@ class BasisJob {
     std::uint64_t encode_ns = 0;
     std::uint64_t hash_ns = 0;
     // G8kc's cache (D8): "hit" (served from a verified file, no encode), "miss" or "corrupt"
-    // (encoded, then stored), "" when the cache is closed (encoded).
+    // (needed an encode), "" when the cache is bypassed (encoded).
     std::string cache;
   };
 
@@ -250,7 +255,7 @@ struct BasisStats {
   std::uint64_t encode_ns_max = 0;
   std::uint64_t encode_px_total = 0;   // level-0 texels encoded (for ms per Mpx)
 };
-void texture_delivery_note_basis_decline(const char *reason);
+void texture_delivery_note_basis_decline(BasisResult reason);
 void texture_delivery_note_basis_submit();
 // Every basisu encode actually run (on an encode worker), whether or not its result is attached.
 void texture_delivery_note_encode_run();

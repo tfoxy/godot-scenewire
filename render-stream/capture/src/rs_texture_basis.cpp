@@ -22,18 +22,18 @@ std::uint64_t now_ns() {
 }  // namespace
 
 TextureWorkerPool &texture_encode_pool() {
-  static TextureWorkerPool pool("grc-enc");
+  static TextureWorkerPool pool("grc-enc", kMaxEncodeWorkers);
   return pool;
 }
 
-void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
+void run_basis_job(BasisJob *job, const BasisConfig &config) {
   BasisJob::Outcome out;
   // G8kc (D7, D8): a persisted encode of this source at these params is served instead of encoding
   // (verified against its name by the cache); a miss or a corrupt file encodes and stores.
   TextureCache &cache = texture_cache();
-  const CacheKey key{job->cache_source(), "uastc",
-                     ::rs::basis::params_id(level) != nullptr ? ::rs::basis::params_id(level) : ""};
-  const bool keyed = cache.enabled() && cache_key_valid(key) && !corrupt;
+  const char *params = ::rs::basis::params_id(config.uastc_level);
+  const CacheKey key{job->cache_source(), "uastc", params != nullptr ? params : ""};
+  const bool keyed = cache.enabled() && cache_key_valid(key) && !config.fault_corrupt;
   if (keyed) {
     PageBytes bytes;
     std::string hash;
@@ -42,7 +42,7 @@ void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
       out.cache = "hit";
       out.hash = hash;
       out.params = key.params;
-      if (perturb && !bytes.empty()) {
+      if (config.fault_perturb && !bytes.empty()) {
         bytes.back() ^= 0x01;  // perturb-ktx2 applies to served bytes too, never to the cache
       }
       out.ktx2 = std::make_shared<const PayloadBytes>(std::move(bytes));
@@ -51,6 +51,11 @@ void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
       return;
     }
     out.cache = got == CacheResult::Corrupt ? "corrupt" : "miss";
+  }
+  if (config.encode_workers == 0) {
+    out.lookup_miss = true;
+    job->finish(std::move(out));
+    return;
   }
   // TDR: the decoded body is held coded at rest; the encode reads it inflated, on this pool.
   const auto source = rs::identity_of(job->source(), rs::InflateSite::Basis);
@@ -71,7 +76,7 @@ void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
   }
   texture_delivery_note_encode_run();
   const std::uint64_t t0 = now_ns();
-  ::rs::basis::EncodeResult r = ::rs::basis::encode_uastc_ktx2(in.data(), in.size(), level);
+  ::rs::basis::EncodeResult r = ::rs::basis::encode_uastc_ktx2(in.data(), in.size(), config.uastc_level);
   const std::uint64_t t1 = now_ns();
   out.encode_ns = t1 - t0;
   if (!r.ok) {
@@ -79,7 +84,7 @@ void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
     job->finish(std::move(out));
     return;
   }
-  if (corrupt && r.ktx2.size() > 104) {
+  if (config.fault_corrupt && r.ktx2.size() > 104) {
     // KTX2 level index: 24-byte entries from byte 80, each led by the level's byte offset (LE u64).
     std::uint64_t at = 0;
     for (int i = 0; i < 8; ++i) at |= static_cast<std::uint64_t>(r.ktx2[80 + i]) << (8 * i);
@@ -89,9 +94,22 @@ void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
   out.hash_ns = now_ns() - t1;
   out.params = r.params_id;
   if (keyed) {
-    cache.put(key, out.hash, r.ktx2.data(), r.ktx2.size(), "ktx2");
+    std::string stored_hash;
+    if (!cache.put(key, out.hash, r.ktx2.data(), r.ktx2.size(), "ktx2", &stored_hash)) {
+      out.store_failed = true;
+    } else if (stored_hash != out.hash) {
+      // A peer finished first. Adopt its verified bytes before publishing anything. If the
+      // cache has since evicted or lost that file, this job still holds its own complete body.
+      PageBytes winner;
+      if (cache.get(key, &winner, &stored_hash) == CacheResult::Hit) {
+        out.hash = std::move(stored_hash);
+        r.ktx2 = std::move(winner);
+      } else {
+        out.store_failed = true;
+      }
+    }
   }
-  if (perturb && !r.ktx2.empty()) {
+  if (config.fault_perturb && !r.ktx2.empty()) {
     r.ktx2.back() ^= 0x01;  // perturb-ktx2: after hashing, so the bytes no longer match the hash
   }
   out.ktx2 = std::make_shared<const PayloadBytes>(std::move(r.ktx2));
@@ -99,9 +117,8 @@ void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt) {
   job->finish(std::move(out));
 }
 
-bool submit_basis_job(const BasisJobPtr &job, int level, bool perturb, bool corrupt) {
-  return texture_encode_pool().submit(
-      [job, level, perturb, corrupt] { run_basis_job(job.get(), level, perturb, corrupt); });
+bool submit_basis_job(const BasisJobPtr &job, const BasisConfig &config) {
+  return texture_encode_pool().submit([job, config] { run_basis_job(job.get(), config); });
 }
 
 }  // namespace rs

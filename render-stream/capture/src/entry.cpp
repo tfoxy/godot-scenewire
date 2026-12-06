@@ -200,6 +200,7 @@
 #include <ctime>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -414,10 +415,12 @@ struct Stream {
   rs::HoldBack holdback;
   bool workers_started = false;
   uint64_t texture_cache_max_bytes = 0;  // G8kc: GRC_TEXTURE_CACHE_MAX_BYTES (0: unbounded)
+  std::optional<rs::CacheStats> final_texture_cache_stats;
   // G8ku: the /9 basis-uastc encode pool (rs_texture_basis.h) and its knobs.
   bool basis = false;
   bool encoders_started = false;
   rs::BasisConfig basis_config;
+  std::vector<std::int64_t> basis_prepare_rids;  // outstanding main-thread prepare requests
   // G8a (D13): GRC_MIRROR_MAX_ITEMS / GRC_MIRROR_MAX_COMMANDS, read at arm.
   size_t max_items = rs2::kMaxLiveItems;
   size_t max_commands = rs2::kMaxCommandsPerItem;
@@ -1453,8 +1456,12 @@ std::string result_json() {
   json.object_end();
   // Additive (G8kc): present only under GRC_TEXTURE_CACHE_DIR, so every other run's result.json
   // is unchanged. derivations is what the cache did not have: the engine decodes this session ran.
-  if (rs::texture_cache().enabled()) {
-    const rs::CacheStats cache = rs::texture_cache().stats();
+  auto cache_stats = g_stream.final_texture_cache_stats;
+  if (!cache_stats && rs::texture_cache().enabled()) {
+    cache_stats = rs::texture_cache().stats();
+  }
+  if (cache_stats) {
+    const rs::CacheStats &cache = *cache_stats;
     const rs::DecodeStats decode = rs::texture_decode_stats();
     json.key("texture_cache").object_begin();
     json.field("max_bytes", static_cast<int64_t>(g_stream.texture_cache_max_bytes));
@@ -2573,7 +2580,25 @@ void stream_start() {
     ~DropUnstarted() { ext_carriers_drop_unstarted(); }
   } drop_unstarted;
   const bool files = !g_stream.path.empty() || !g_stream.patch_path.empty();
-  if (!files && g_live.listen.empty()) {
+  const std::string prepare_mode = env_string("GRC_TEXTURE_PREPARE_ONLY");
+  const bool prepare_only = prepare_mode == "1";
+  std::string prepare_error;
+  if (!prepare_mode.empty() && prepare_mode != "0" && !prepare_only) {
+    prepare_error = "GRC_TEXTURE_PREPARE_ONLY must be 0 or 1";
+  } else if (prepare_only && (files || !g_live.listen.empty() ||
+                              !env_string("GRC_RESOURCE_STORE_DIR").empty())) {
+    prepare_error = "GRC_TEXTURE_PREPARE_ONLY cannot be combined with file sinks, a live listener or a resource store";
+  } else if (prepare_only && env_string("GRC_TEXTURE_CACHE_DIR").empty()) {
+    prepare_error = "GRC_TEXTURE_PREPARE_ONLY needs GRC_TEXTURE_CACHE_DIR";
+  }
+  if (!prepare_error.empty()) {
+    log_line("stream: refused texture prepare (" + prepare_error + ")");
+    g_stream.status = "refused";
+    g_stream.reason = prepare_error;
+    if (!g_live.listen.empty()) live_decided("refused", prepare_error);
+    return;
+  }
+  if (!prepare_only && !files && g_live.listen.empty()) {
     return;
   }
   const char *sabotage_kind = grc::rs::env("GRC_SABOTAGE");
@@ -2828,14 +2853,14 @@ void stream_start() {
                   : std::string()) +
              (rest.keep_identity ? " fault=keep-identity" : ""));
   }
-  // GRC_TEXTURE_CACHE_DIR and GRC_TEXTURE_CACHE_MAX_BYTES,
-  // valid at every version (the cache only stands in for a derivation, never changes a payload).
+  // The persisted cache is valid at every version. It only stands in for a derivation.
   // Unset, the cache is closed and nothing below it runs.
   {
     rs::CacheConfig cache;
     std::string error;
     if (!rs::parse_cache_config(grc::rs::env("GRC_TEXTURE_CACHE_DIR"),
-                                grc::rs::env("GRC_TEXTURE_CACHE_MAX_BYTES"), &cache, &error) ||
+                                grc::rs::env("GRC_TEXTURE_CACHE_MAX_BYTES"),
+                                grc::rs::env("GRC_TEXTURE_CACHE_ENCODINGS"), &cache, &error) ||
         !rs::texture_cache().open(cache, &error)) {
       log_line("stream: refused texture cache (" + error + ")");
       g_stream.status = "refused";
@@ -2950,9 +2975,9 @@ void stream_start() {
     uint64_t max_payload_bytes = 0;
     uint64_t inline_max_bytes = 0;
     std::string error;
+    const char *payload_limit = grc::rs::env("GRC_RESOURCE_MAX_PAYLOAD_BYTES");
     if (!rs::parse_format_policy(grc::rs::env("GRC_RESOURCE_FORMATS"), &formats, &error) ||
-        !rs::parse_max_payload_bytes(grc::rs::env("GRC_RESOURCE_MAX_PAYLOAD_BYTES"),
-                                     &max_payload_bytes, &error)) {
+        !rs::parse_max_payload_bytes(payload_limit, &max_payload_bytes, &error)) {
       // error says which variable
     } else if (!hooks_image_payload_available()) {
       error = "image-access-unavailable";
@@ -2995,6 +3020,11 @@ void stream_start() {
       g_stream.store_dir = env_string("GRC_RESOURCE_STORE_DIR");
       if (!g_stream.store_dir.empty() && g_rearm.arm_index >= 2) {
         g_stream.store_dir += ".arm-" + std::to_string(g_rearm.arm_index);  // LS3
+      }
+      // A prepare-only arm has no transport. Allow large decoded inputs without
+      // raising the default size of payloads published by streaming hosts.
+      if (prepare_only && (payload_limit == nullptr || *payload_limit == '\0')) {
+        max_payload_bytes = 128ull << 20;
       }
       const bool delivery_inline = inline_max_bytes >= max_payload_bytes;
       if (!g_stream.store_dir.empty() && !rs::is_absolute_path(g_stream.store_dir)) {
@@ -3230,7 +3260,7 @@ void stream_start() {
     g_stream.reason = why;
     return;
   }
-  if (sabotage.ok && !files && !live_ok) {
+  if (sabotage.ok && !prepare_only && !files && !live_ok) {
     g_stream.status = "refused";
     g_stream.reason = "no file sink and no live listener (" + g_live.reason + ")";
     return;
@@ -3460,30 +3490,28 @@ void stream_start() {
   }
   // G8ku: the encode pool, and the mirror's way to it, before the mirror sees any call.
   if (g_stream.basis) {
-    g_stream.encoders_started =
-        rs::texture_encode_pool().start(g_stream.basis_config.encode_workers, 0);
-    const int level = g_stream.basis_config.uastc_level;
-    const bool perturb = g_stream.basis_config.fault_perturb;
-    const bool corrupt = g_stream.basis_config.fault_corrupt;
+    const rs::BasisConfig config = g_stream.basis_config;
+    const int worker_count = std::max(1, config.encode_workers);
+    g_stream.encoders_started = rs::texture_encode_pool().start(worker_count, 0);
     // G8kf: under GRC_TEXTURE_ENCODE_DRAIN the submit waits for room first (at most two jobs per
     // worker beside the mirror); it runs under the mirror's lock, which the encode workers never take.
-    const std::size_t room =
-        g_stream.basis_config.drain ? static_cast<std::size_t>(g_stream.basis_config.encode_workers) * 2 - 1
-                                    : static_cast<std::size_t>(-1);
-    rs::mirror_instance().set_basis_submit([level, perturb, corrupt, room](const rs::BasisJobPtr &job) {
-      if (room != static_cast<std::size_t>(-1)) {
-        rs::texture_encode_pool().wait_outstanding_at_most(room);
+    rs::mirror_instance().set_basis_submit([config, worker_count](const rs::BasisJobPtr &job) {
+      if (config.drain) {
+        rs::texture_encode_pool().wait_outstanding_at_most(
+            static_cast<std::size_t>(worker_count) * 2 - 1);
       }
-      return rs::submit_basis_job(job, level, perturb, corrupt);
+      return rs::submit_basis_job(job, config);
     });
     log_line("stream: basis-uastc encode_workers=" +
              std::to_string(g_stream.basis_config.encode_workers) + " uastc_level=" +
-             std::to_string(level) + " min_px=" + std::to_string(g_stream.basis_config.min_px) +
+             std::to_string(config.uastc_level) + " min_px=" + std::to_string(g_stream.basis_config.min_px) +
              (g_stream.basis_config.wait_frame != 0
                   ? " wait_frame=" + std::to_string(g_stream.basis_config.wait_frame)
                   : std::string()) +
-             (perturb ? " fault=perturb-ktx2" : "") + (corrupt ? " fault=corrupt-ktx2" : "") +
-             (g_stream.encoders_started ? "" : " (encode pool failed to start: no uastc variant)"));
+             (config.fault_perturb ? " fault=perturb-ktx2" : "") +
+             (config.fault_corrupt ? " fault=corrupt-ktx2" : "") +
+             (!g_stream.encoders_started ? " (encode pool failed to start: no uastc variant)" :
+              config.encode_workers == 0 ? " (one cache lookup worker)" : ""));
   }
   rs::mirror_enable(true);  // off -> on: a fresh mirror session
   // Before the root query, so every hook call the session sees is under the declared policy.
@@ -4457,12 +4485,18 @@ void workers_finish() {
   }
 }
 
-// G8ku: a lazy encode nobody will publish is dropped at stream end (the pool discards what is
-// queued and waits only for the encodes in flight); the mirror forgets its submitter.
-// LS3: in three steps, so a disarm waits for the encodes on its teardown thread: the main thread
-// starts what the last callback did not (drain) or drops the queue, the wait joins the pool, and
-// the main thread then abandons what is left.
+void texture_prepare_emit(std::int64_t rid, rs::BasisResult result) {
+  g_api->queue({"texture_prepare_done", {cap::Value::Object{
+      {"rid", rid}, {"status", rs::basis_result_name(result)}}}});
+}
+
+// A disarm waits for the encodes on its teardown thread. Start what the last callback did not
+// (drain) or drop the queue, then join the pool and abandon what is left.
 std::size_t encoders_finish_begin() {
+  for (const auto rid : g_stream.basis_prepare_rids) {
+    texture_prepare_emit(rid, rs::BasisResult::Cancelled);
+  }
+  g_stream.basis_prepare_rids.clear();
   if (g_live.previews) g_live.previews->discard_queued();
   siblings_close_begin();  // the sibling pool closes with the encode pool
   if (g_stream.basis_config.drain && g_stream.encoders_started) {
@@ -5480,6 +5514,14 @@ void stream_publish(uint64_t frame) {
     const uint64_t wait_frame = g_stream.basis_config.wait_frame;
     const std::size_t attached = rs::mirror_instance().service_basis(
         wait_frame == 0 || frame >= wait_frame, wait_frame != 0 && frame == wait_frame);
+    if (!g_stream.basis_prepare_rids.empty()) {
+      std::erase_if(g_stream.basis_prepare_rids, [](std::int64_t rid) {
+        const auto result = rs::mirror_instance().basis_prepare_result(static_cast<std::uint64_t>(rid));
+        if (result == rs::BasisResult::Pending) return false;
+        texture_prepare_emit(rid, result);
+        return true;
+      });
+    }
     if (attached != 0 && wait_frame != 0 && frame == wait_frame) {
       log_line("stream: attached " + std::to_string(attached) + " uastc variants at frame " +
                std::to_string(frame));
@@ -6580,6 +6622,8 @@ void disarm_evidence() {
   emit_registry();
   if (rs::texture_cache().enabled()) {
     emit("texture-cache.json", hooks_texture_cache_json());  // G8kc
+    // A later shutdown still writes result.json after disarm has released the cache.
+    g_stream.final_texture_cache_stats = rs::texture_cache().stats();
   }
   emit_canvas_texture_shim();
   emit_headless_texture_release();
@@ -7500,7 +7544,24 @@ void test_memory_snapshot() {
   emit_load("memory-" + phase + ".json", json.take());
 }
 
+int api_prepare_texture(const cap::Value::Object &options) {
+  if (std::this_thread::get_id() != g_api_main) return 2;
+  if (g_api->phase() != cap::State::Armed || g_stream.status != "open" ||
+      !g_stream.basis || !g_stream.basis_config.drain) return 3;
+  if (!g_stream.encoders_started) return 2;
+  const auto field = options.find("rid");
+  const auto *rid = field != options.end() ? std::get_if<std::int64_t>(&field->second.data) : nullptr;
+  if (options.size() != 1 || rid == nullptr || *rid == 0) return 31;
+  auto &pending = g_stream.basis_prepare_rids;
+  const auto limit = static_cast<std::size_t>(std::max(1, g_stream.basis_config.encode_workers * 2));
+  if (g_api->disarm_pending() || pending.size() >= limit ||
+      std::find(pending.begin(), pending.end(), *rid) != pending.end()) return 44;
+  pending.push_back(*rid);
+  return 0;
+}
+
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options) {
+  if (method == "prepare_texture") return api_prepare_texture(options);
   if (method == "state" && std::this_thread::get_id() == g_api_main) test_memory_snapshot();
   cap::Value result;
   if (method == "state") result = api_state();

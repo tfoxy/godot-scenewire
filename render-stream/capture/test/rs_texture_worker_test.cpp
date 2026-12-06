@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -21,8 +22,11 @@
 #include "rs_mirror.h"
 #include "rs_resource_log.h"
 #include "rs_sha256.h"
+#include "rs_texture_basis.h"
+#include "rs_texture_cache.h"
 #include "rs_texture_payload.h"
 #include "rs_texture_worker.h"
+#include "test_paths.h"
 
 namespace {
 
@@ -94,6 +98,118 @@ void drawing_item(Mirror *m, std::uint64_t item, std::uint64_t tex, std::uint64_
   m->set_parent(item, kRootCanvas, frame);
   m->set_draw_index(item, static_cast<std::int32_t>(item), frame);
   m->add_texture_rect(item, kRect, tex, false, kRed, false, frame);
+}
+
+void test_basis_lookup_only() {
+  using namespace grc::rs;
+  const std::string dir = grc::test::temp_directory("grc-basis-lookup");
+  std::string error;
+  check(texture_cache().open({dir, 0}, &error), "open Basis cache");
+  check(!texture_encode_pool().start(kMaxEncodeWorkers + 1, 0) &&
+            texture_encode_pool().start(kMaxTextureWorkers + 1, 0),
+        "the encode pool supports more workers than the decode pool and refuses an excessive count");
+  texture_encode_pool().stop();
+
+  PayloadPtr warm_bytes, cold_bytes;
+  auto warm = sync_copy(8, 8, 71, &warm_bytes);
+  auto cold = sync_copy(8, 8, 37, &cold_bytes);
+  warm.source_key = warm.hash;
+  const PageBytes blocks(32, 0x5A);
+  cold.block_bytes = std::make_shared<PayloadBytes>(
+      encode_payload(17, 8, 8, false, blocks.data(), blocks.size()));  // DXT1
+  cold.block_hash = grc::sha256_hex(cold.block_bytes->data(), cold.block_bytes->size());
+  cold.block_format = "DXT1";
+  cold.block_payload_bytes = static_cast<std::int64_t>(cold.block_bytes->size());
+  cold.source_key = cold.block_hash;
+  BasisJob seed(1, 1, warm.hash, warm_bytes, "RGBA8", 8, 8, false, warm.source_key);
+  run_basis_job(&seed, BasisConfig());
+  check(seed.outcome().ok && texture_cache().stats().entries == 1, "encode one warm cache entry");
+
+  BasisConfig config;
+  config.encode_workers = 0;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  DeliveryPolicy policy;
+  policy.mode = "basis-uastc";
+  texture_delivery_set_policy(policy);
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  check(texture_encode_pool().start(1, 0), "start one lookup worker");
+  std::promise<void> release_worker;
+  const auto worker_gate = release_worker.get_future();
+  check(texture_encode_pool().submit([&worker_gate] { worker_gate.wait(); }), "block the lookup worker");
+  std::vector<BasisJobPtr> submitted;
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    if (!submit_basis_job(job, config)) return false;
+    submitted.push_back(job);
+    return true;
+  });
+  mirror.texture_2d_create(400, warm, warm_bytes, 1);
+  mirror.texture_2d_create(500, cold, cold_bytes, 1);
+  drawing_item(&mirror, 600, 400, 1);
+  drawing_item(&mirror, 601, 500, 1);
+  // The only worker is blocked. A completed job here would have run inline on this thread.
+  check(mirror.service_basis(true, false) == 0 && submitted.size() == 2 &&
+            !submitted[0]->done() && !submitted[1]->done(),
+        "service_basis leaves both lookups on the worker queue");
+  release_worker.set_value();
+  check(mirror.service_basis(true, true) == 1 && mirror.service_basis(true, false) == 0,
+        "only the warm entry attaches a variant");
+  check(mirror.basis_prepare_result(400) == BasisResult::CacheHit &&
+            mirror.basis_prepare_result(500) == BasisResult::CacheMiss,
+        "prepare observes a verified cache hit and a cold lookup independently");
+  const auto frame = mirror.snapshot(1, 1);
+  const auto payload = frame.payloads.find(seed.outcome().hash);
+  check(frame.state.textures.size() == 2, "snapshot includes both textures");
+  if (frame.state.textures.size() == 2) {
+    const auto &warm_state = frame.state.textures[0];
+    const auto &cold_state = frame.state.textures[1];
+    check(warm_state.hash == warm.hash && warm_state.variants.size() == 1 &&
+              warm_state.variants.front().encoding == grc::rs2::VariantEncoding::Uastc &&
+              warm_state.variants.front().hash == seed.outcome().hash &&
+              payload != frame.payloads.end() && *payload->second == *seed.outcome().ktx2,
+          "warm texture offers decoded and the verified UASTC variant");
+    check(cold_state.hash == cold.hash && cold_state.variants.size() == 1 &&
+              cold_state.variants.front().encoding == grc::rs2::VariantEncoding::Block,
+          "cold texture offers decoded and block");
+  }
+  const auto stats = texture_delivery_basis_stats();
+  check(stats.cache_hits == 1 && stats.encodes_run == 0 && stats.uastc_failed == 0 &&
+            texture_cache().stats().entries == 1,
+        "lookup-only records one hit, zero encodes, and no error on a miss");
+  texture_encode_pool().stop();
+  texture_delivery_set_basis(false, BasisConfig());
+  texture_delivery_set_policy(DeliveryPolicy());
+  texture_cache().close();
+  check(grc::test::remove_tree(dir), "remove Basis cache");
+}
+
+void test_basis_prepare_result() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.min_px = 64;
+  texture_delivery_set_basis(true, config);
+  Mirror mirror;
+  BasisJobPtr queued;
+  mirror.set_basis_submit([&queued](const BasisJobPtr &job) { queued = job; return true; });
+  PayloadPtr image, small;
+  const auto image_copy = sync_copy(8, 8, 19, &image);
+  const auto small_copy = sync_copy(4, 4, 22, &small);
+  mirror.texture_2d_create(400, image_copy, image, 1);
+  mirror.texture_2d_create(500, small_copy, small, 1);
+  mirror.service_basis(true, false);
+  check(queued && mirror.basis_prepare_result(400) == BasisResult::Pending,
+        "prepare waits while the encode is unfinished");
+  check(mirror.basis_prepare_result(500) == BasisResult::Small &&
+            mirror.basis_prepare_result(600) == BasisResult::Unavailable,
+        "prepare reports a declined image and an unknown RID without encoding");
+  if (queued) {
+    run_basis_job(queued.get(), config);
+    check(mirror.service_basis(true, false) == 1 &&
+              mirror.basis_prepare_result(400) == BasisResult::Encoded,
+          "prepare reports the attached encode after completion");
+  }
+  texture_delivery_set_basis(false, BasisConfig());
 }
 
 void test_preview_current() {
@@ -609,6 +725,8 @@ void test_log_order() {
 }  // namespace
 
 int main() {
+  test_basis_lookup_only();
+  test_basis_prepare_result();
   test_preview_current();
   test_parse();
   test_pool();

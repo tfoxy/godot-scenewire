@@ -1,10 +1,9 @@
 // The lazy Basis encodes (rs_texture_delivery.h).
 //
-// Encodes run on their own capture-owned pool, `GRC_TEXTURE_ENCODE_WORKERS` threads (default 2) at
-// nice +10, never on the RenderingServer caller and never on G8kw's copy/decode/hash pool: one
-// UASTC encode takes seconds per Mpx, so sharing G8kw's FIFO would hold every decode (and with it
-// publication) behind it. A job reads only its own immutable decoded payload (the mirror's
-// shared GRT1 bytes), never the engine, the mirror or a sink.
+// Basis jobs run on a separate capture-owned pool at nice +10. A UASTC encode can take seconds
+// per megapixel, so this pool keeps that work out of the copy/decode queue. A job reads the
+// cache and its immutable decoded payload. With GRC_TEXTURE_ENCODE_WORKERS=0, one worker
+// verifies cached variants and completes misses without encoding.
 #ifndef GRC_RS_TEXTURE_BASIS_H
 #define GRC_RS_TEXTURE_BASIS_H
 
@@ -23,10 +22,11 @@ TextureWorkerPool &texture_encode_pool();
 // is flipped BEFORE hashing, so the hash matches the published bytes and the file passes every header
 // check but Godot's transcoder refuses it (the cache is bypassed); under `perturb` (the perturb-ktx2
 // fault) one byte is flipped after hashing. Finishes the job exactly once.
-void run_basis_job(BasisJob *job, int level, bool perturb, bool corrupt = false);
+// Lookup-only jobs verify the cached body, if present, and skip encoding.
+void run_basis_job(BasisJob *job, const BasisConfig &config);
 
-// Queues `job` on the encode pool; false (the job untouched) when the pool is not running.
-bool submit_basis_job(const BasisJobPtr &job, int level, bool perturb, bool corrupt = false);
+// Queues a Basis job. False if the pool is unavailable, with the job untouched.
+bool submit_basis_job(const BasisJobPtr &job, const BasisConfig &config);
 
 }  // namespace rs
 }  // namespace grc

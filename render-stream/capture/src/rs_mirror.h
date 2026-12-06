@@ -1186,6 +1186,8 @@ class Mirror {
   // results for later (GRC_TEXTURE_ENCODE_WAIT_FRAME before its frame); `wait` first waits for
   // every encode in flight (that frame itself). Returns the number of variants attached.
   std::size_t service_basis(bool attach, bool wait);
+  // The current image outcome for a prepare request, read after service_basis on the main thread.
+  BasisResult basis_prepare_result(std::uint64_t rid) const;
   // Read-only: never settle a publication job to validate a preview. A version-zero hint
   // binds its current version through the output token before the producer submits it.
   bool preview_current(std::uint32_t id, std::uint64_t rid, std::uint64_t version,
@@ -1308,13 +1310,13 @@ class Mirror {
     std::uint64_t pending_version = 0;
     // G8ku (D6, D12): `updated` once a texture_2d_update reached it (D12(a): never Basis after);
     // the encode of the current content while it runs; the attached uastc variant; and
-    // `basis_decided` once this content's Basis outcome is known (attached, declined, failed).
+    // the Basis result for the current content.
     bool updated = false;
     BasisJobPtr basis;
     std::string uastc_hash;
     std::string uastc_params;
     PayloadPtr uastc_bytes;
-    bool basis_decided = false;
+    BasisResult basis_result = BasisResult::Pending;
     // Canvas fields (kind == Canvas only).
     bool has_diffuse = false;
     std::uint32_t diffuse_id = 0;

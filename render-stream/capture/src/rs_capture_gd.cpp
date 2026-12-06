@@ -13,6 +13,7 @@ constexpr auto kString = GDEXTENSION_VARIANT_TYPE_STRING;
 constexpr auto kArray = GDEXTENSION_VARIANT_TYPE_ARRAY;
 constexpr auto kBool = GDEXTENSION_VARIANT_TYPE_BOOL;
 constexpr auto kFloat = GDEXTENSION_VARIANT_TYPE_FLOAT;
+constexpr auto kCallable = GDEXTENSION_VARIANT_TYPE_CALLABLE;
 // Engine and Object method hashes from Godot 4.5.1's extension API dump.
 constexpr std::int64_t kRegisterSingleton = 965313290LL;
 constexpr std::int64_t kUnregisterSingleton = 3304788590LL;
@@ -149,7 +150,7 @@ tweens::Value tween_value(GDExtensionConstVariantPtr v, int depth = 0) {
 }
 struct Method { const char *name; bool state; bool tween = false; bool cancel = false; };
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
-                    {"tween_begin",false,true}, {"tween_cancel",false,true,true}};
+                    {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true}};
 void call(void *data, GDExtensionClassInstancePtr,
           const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
           GDExtensionVariantPtr ret, GDExtensionCallError *error) {
@@ -214,6 +215,14 @@ template<class T> void resolve(const char *name, T *ptr, std::string *missing) {
   *ptr = reinterpret_cast<T>(g_iface.get_proc_address(name));
   if (!*ptr && missing->empty()) *missing = name;
 }
+void emit_deferred(void *, const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
+                   GDExtensionVariantPtr, GDExtensionCallError *error) {
+  *error = {};
+  // Godot can flush its queue during shutdown, after the scene root is gone.
+  if (g_root_finalized || !g_object) return;
+  Var ret;
+  g_iface.object_method_bind_call(f.emit, g_object, args, argc, &ret.v, error);
+}
 }  // namespace
 bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
                          TweenInvoke tween_invoke, TweenEnabled tween_enabled) {
@@ -256,6 +265,15 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.destroy[t] = g_iface.variant_get_ptr_destructor(t);
     if (!f.destroy[t]) { *why = "capture-class-unavailable: destructor"; return false; }
   }
+  if (singleton) {
+    f.from[kCallable] = g_iface.get_variant_from_type_constructor(kCallable);
+    f.destroy[kCallable] = g_iface.variant_get_ptr_destructor(kCallable);
+    if (!g_iface.callable_custom_create2 || !g_iface.object_get_instance_id ||
+        !f.from[kCallable] || !f.destroy[kCallable]) {
+      *why = "capture-class-unavailable: deferred signal callable";
+      return false;
+    }
+  }
   f.reg = method_bind("Engine", "register_singleton", kRegisterSingleton);
   f.unreg = method_bind("Engine", "unregister_singleton", kUnregisterSingleton);
   f.emit = method_bind("Object", "emit_signal", kEmitSignal);
@@ -283,7 +301,8 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     }
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }
-  for (const char *signal : {"armed", "disarmed", "arm_failed", "stream_ended", "client_connected", "client_left"}) {
+  for (const char *signal : {"armed", "disarmed", "arm_failed", "stream_ended", "client_connected", "client_left",
+                             "texture_prepare_done"}) {
     StringName name(signal);
     bool client = std::strncmp(signal, "client_", 7) == 0;
     bool reason = std::strcmp(signal, "arm_failed") == 0 || std::strcmp(signal, "stream_ended") == 0;
@@ -309,7 +328,24 @@ void gd_capture_emit(const Signal &signal) {
   if (!signal.args.empty()) write(signal.args[0], &a.v);
   if (signal.args.size() > 1) write(signal.args[1], &b.v);
   GDExtensionCallError e{};
-  g_iface.object_method_bind_call(f.emit, g_object, args, signal.args.size() + 1, &ret.v, &e);
+  const auto argc = signal.args.size() + 1;
+  if (signal.name == "texture_prepare_done" || signal.name == "disarmed") {
+    // Awaiters can resume inline and submit work or release RIDs. Let Godot emit after
+    // the capture frame callback returns, even for connections without CONNECT_DEFERRED.
+    alignas(8) std::uint8_t callable[16];
+    GDExtensionCallableCustomInfo2 info{};
+    info.token = g_iface.library;
+    info.object_id = g_iface.object_get_instance_id(g_object);
+    info.call_func = emit_deferred;
+    g_iface.callable_custom_create2(callable, &info);
+    Var target;
+    f.from[kCallable](&target.v, callable);
+    f.destroy[kCallable](callable);
+    StringName deferred("call_deferred");
+    f.call(&target.v, deferred.ptr(), args, argc, &ret.v, &e);
+    return;
+  }
+  g_iface.object_method_bind_call(f.emit, g_object, args, argc, &ret.v, &e);
 }
 void gd_capture_unregister() {
   if (!g_registered) return;

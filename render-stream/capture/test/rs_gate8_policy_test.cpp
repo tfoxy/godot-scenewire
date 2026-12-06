@@ -608,8 +608,14 @@ void test_delivery_seam() {
   check(!grc::rs::parse_basis_config("5", nullptr, nullptr, nullptr, nullptr, &b, &error) &&
             error.find("invalid GRC_TEXTURE_UASTC_LEVEL=5") == 0,
         "a UASTC level above 4 is refused naming the variable");
-  check(!grc::rs::parse_basis_config(nullptr, nullptr, "0", nullptr, nullptr, &b, &error) &&
-            !grc::rs::parse_basis_config(nullptr, nullptr, "17", nullptr, nullptr, &b, &error) &&
+  check(grc::rs::parse_basis_config(nullptr, nullptr, "0", nullptr, nullptr, &b, &error) &&
+            b.encode_workers == 0,
+        "zero encode workers selects lookup-only mode");
+  check(grc::rs::parse_basis_config(nullptr, nullptr, "64", nullptr, nullptr, &b, &error) &&
+            b.encode_workers == 64,
+        "a prepare instance can use up to 64 encode workers");
+  check(!grc::rs::parse_basis_config(nullptr, nullptr, "-1", nullptr, nullptr, &b, &error) &&
+            !grc::rs::parse_basis_config(nullptr, nullptr, "65", nullptr, nullptr, &b, &error) &&
             !grc::rs::parse_basis_config(nullptr, nullptr, nullptr, nullptr, "flip", &b, &error),
         "bad encode workers and an unknown fault are refused");
   check(!b.drain, "GRC_TEXTURE_ENCODE_DRAIN is off by default");
@@ -620,12 +626,15 @@ void test_delivery_seam() {
             !grc::rs::parse_basis_config(nullptr, nullptr, nullptr, nullptr, nullptr, &b, &error, "yes") &&
             error.find("invalid GRC_TEXTURE_ENCODE_DRAIN=yes") == 0,
         "GRC_TEXTURE_ENCODE_DRAIN parses 0/1 and refuses anything else naming the variable");
-  check(grc::rs::basis_decline_reason("RGBA8", 128, 128, false, 16384) == nullptr &&
-            grc::rs::basis_decline_reason("RGB8", 256, 64, false, 16384) == nullptr &&
-            std::string(grc::rs::basis_decline_reason("RGBA8", 128, 128, true, 16384)) == "updated" &&
-            std::string(grc::rs::basis_decline_reason("LA8", 256, 256, false, 16384)) == "format" &&
-            std::string(grc::rs::basis_decline_reason("RGBAF", 256, 256, false, 16384)) == "format" &&
-            std::string(grc::rs::basis_decline_reason("RGBA8", 127, 128, false, 16384)) == "small",
+  using grc::rs::basis_decline;
+  using grc::rs::BasisResult;
+  check(basis_decline("RGBA8", 128, 128, false, 16384) == BasisResult::Pending &&
+            basis_decline("RGB8", 256, 64, false, 16384) == BasisResult::Pending &&
+            basis_decline("RGBA8", 128, 128, true, 16384) == BasisResult::Updated &&
+            basis_decline("LA8", 256, 256, false, 16384) == BasisResult::Format &&
+            basis_decline("RGBAF", 256, 256, false, 16384) == BasisResult::Format &&
+            basis_decline("RGBF", 128, 1, true, 16384) == BasisResult::Format &&
+            basis_decline("RGBA8", 127, 128, false, 16384) == BasisResult::Small,
         "D12: updated, format and size decide, in that order");
   // A 2x1 RGB8 GRT1 with mipmaps (levels 2x1, 1x1): RGB8 gains alpha 255.
   {

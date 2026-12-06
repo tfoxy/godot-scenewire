@@ -121,6 +121,10 @@ int main(int argc, char **argv) {
       return 2;
     }
     expected.insert(argv[2]);
+    if (expected.count("replace-twice") != 0) {
+      // Cache compaction also replaces an existing index through the platform helper.
+      expected.insert("cache-replace-after-read");
+    }
   }
 
   // Each invocation owns a directory, including concurrent manifest runs.
