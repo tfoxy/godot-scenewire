@@ -62,14 +62,16 @@ still be a correct /15 receiver.
   the hash stays the identity.
 - `cause`: `create`, the texture was created while the host was armed; `warm`, it existed before
   the arm and the host has prepared its payload since (late arm); `predicted`, the host expects it
-  from an earlier session; `integrator`, the game integration asked for it. A host built to this
-  text emits `create` and `warm`; the other two are reserved meanings, valid on the wire.
+  from an earlier session; `integrator`, the game integration asked for it. The host emits
+  `create` and `warm` by default. With `GRC_RESOURCE_HINTS=integrator`, the host emits `integrator`
+  for pristine textures on the configured path list. Both modes use the same wire format.
+  `predicted` remains reserved.
 - `priority`: lower is sooner. A receiver that prefetches takes hints in ascending `priority`, and
   in record order at equal `priority`. The host built to this text numbers each hint when its payload
   is ready to serve. Numbering follows payload readiness, which tracks creation order but may reorder
-  by decode completion; within a frame, ready `create` sources precede ready `warm` sources. This is
-  a host heuristic: a receiver cannot rely on numbering beyond lower being sooner and record order
-  at ties. The wire meaning of `priority` is unchanged.
+  by decode completion. Within a frame, the default mode orders ready `create` sources before
+  ready `warm` sources, and integrator mode orders ready sources by the configured path list.
+  Receivers can rely on lower numbers coming sooner and record order at ties.
 
 ### The pin rule
 

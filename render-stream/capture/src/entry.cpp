@@ -564,9 +564,12 @@ rs2::ViewportsMode viewports_mode() {
 // otherwise none of this runs.
 struct HintState {
   bool on = false;
-  // VS2 (viewport-surfaces-design.md D14): GRC_RESOURCE_HINTS, read at arm when the stream speaks
-  // /15 or later; off keeps hints off at /15 and /16.
-  bool resource_hints = true;
+  // GRC_RESOURCE_HINTS and GRC_RESOURCE_HINT_PATHS, read at arm for /15 and later.
+  rs::ResourceHintMode mode = rs::ResourceHintMode::On;
+  rs::ResourceHintPaths paths;
+  std::vector<bool> integrator_seen;  // indexed by paths.index
+  std::vector<std::string> integrator_missing;
+  bool integrator_reported = false;
   uint64_t budget = rs::hints::kDefaultBudgetBytes;  // GRC_RESOURCE_HINT_BUDGET_BYTES
   uint64_t inline_max = 0;
   rs::hints::Sabotage sabotage = rs::hints::Sabotage::None;  // GRC_HINT_SABOTAGE (never on the wire)
@@ -578,6 +581,7 @@ struct HintState {
   // result.json gate8.hints
   uint64_t sources_create = 0;
   uint64_t sources_warm = 0;
+  uint64_t sources_integrator = 0;
   uint64_t skipped_inline = 0;  // payload_bytes <= inline_max_bytes: never hinted
   uint64_t added = 0;
   uint64_t removed_freed = 0;
@@ -1032,6 +1036,11 @@ std::string result_json() {
       json.field("sabotage", std::string(rs::hints::sabotage_name(g_hints.sabotage)));
       json.field("sources_create", static_cast<int64_t>(g_hints.sources_create));
       json.field("sources_warm", static_cast<int64_t>(g_hints.sources_warm));
+      json.field("sources_integrator", static_cast<int64_t>(g_hints.sources_integrator));
+      json.field("integrator_listed", static_cast<int64_t>(g_hints.paths.index.size()));
+      json.key("integrator_missing").array_begin();
+      for (const auto &path : g_hints.integrator_missing) json.string(path);
+      json.array_end();
       json.field("skipped_inline", static_cast<int64_t>(g_hints.skipped_inline));
       json.field("added", static_cast<int64_t>(g_hints.added));
       json.field("removed_freed", static_cast<int64_t>(g_hints.removed_freed));
@@ -2964,9 +2973,25 @@ void stream_start() {
       // error names the variable
     } else if (g_stream.gate8.speaks_v15() &&
                !rs::parse_resource_hints(grc::rs::env("GRC_RESOURCE_HINTS"),
-                                         &g_hints.resource_hints, &error)) {
-      // error names the variable (VS2, D14)
+                                         &g_hints.mode, &error)) {
+      // error names the variable
     } else {
+      if (g_stream.gate8.speaks_v15()) {
+        const char *paths = rs::env("GRC_RESOURCE_HINT_PATHS");
+        if (g_hints.mode == rs::ResourceHintMode::Integrator) {
+          g_hints.paths = rs::parse_resource_hint_paths(paths);
+          g_hints.integrator_seen.resize(g_hints.paths.index.size());
+          if (g_hints.paths.dropped != 0) {
+            log_line("hints: GRC_RESOURCE_HINT_PATHS dropped " +
+                     std::to_string(g_hints.paths.dropped) + " empty or non-res:// entries");
+          }
+          if (g_hints.paths.index.empty()) {
+            log_line("hints: off because GRC_RESOURCE_HINT_PATHS has no res:// entries");
+          }
+        } else if (g_hints.mode == rs::ResourceHintMode::On && paths != nullptr) {
+          log_line("hints: GRC_RESOURCE_HINT_PATHS ignored with GRC_RESOURCE_HINTS=on");
+        }
+      }
       g_stream.store_dir = env_string("GRC_RESOURCE_STORE_DIR");
       if (!g_stream.store_dir.empty() && g_rearm.arm_index >= 2) {
         g_stream.store_dir += ".arm-" + std::to_string(g_rearm.arm_index);  // LS3
@@ -5069,8 +5094,10 @@ void item_meta_frame(uint64_t frame) {
 
 void hints_start() {
   const bool inline_only = g_stream.policy.inline_max_bytes >= g_stream.policy.max_payload_bytes;
-  // VS2 (viewport-surfaces-design.md D14): /15 or later, not all inline, GRC_RESOURCE_HINTS!=off.
-  g_hints.on = g_stream.gate8.speaks_v15() && !inline_only && g_hints.resource_hints;
+  const bool integrator = g_hints.mode == rs::ResourceHintMode::Integrator;
+  g_hints.on = g_stream.gate8.speaks_v15() && !inline_only &&
+               (g_hints.mode == rs::ResourceHintMode::On ||
+                (integrator && !g_hints.paths.index.empty()));
   g_hints.inline_max = g_stream.policy.inline_max_bytes;
   g_hints.table.configure(g_hints.budget);
   rs::mirror_instance().set_hint_watch(g_hints.on);
@@ -5084,7 +5111,8 @@ void hints_start() {
       log_line("hints: cannot open " + path);
     }
   }
-  log_line("hints: on budget=" + std::to_string(g_hints.budget) +
+  log_line(std::string(integrator ? "hints: integrator budget=" : "hints: on budget=") +
+           std::to_string(g_hints.budget) +
            (g_hints.sabotage == rs::hints::Sabotage::None
                 ? std::string()
                 : std::string(" (sabotage ") + rs::hints::sabotage_name(g_hints.sabotage) + ")"));
@@ -5120,16 +5148,15 @@ void hints_drain_live() {
   }
 }
 
+bool hints_registry_path(uint64_t rid, rs::RegistryTextureRecord *record) {
+  return rs::registry_on() && rs::registry_texture(rid, record) && record->path != nullptr;
+}
+
 // The registry path of `rid` while the texture is pristine (render-stream-15.md "path"), or none.
 bool hints_path(uint64_t rid, std::string *out) {
-  if (!rs::registry_on()) {
-    return false;
-  }
   rs::RegistryTextureRecord record;
-  if (!rs::registry_texture(rid, &record) || record.path == nullptr) {
-    return false;
-  }
-  if (!rs::hints::keep_path(record.edited, g_hints.sabotage)) {
+  if (!hints_registry_path(rid, &record) ||
+      !rs::hints::keep_path(record.edited, g_hints.sabotage)) {
     return false;
   }
   *out = rs::decode_string(record.path.get());
@@ -5137,7 +5164,8 @@ bool hints_path(uint64_t rid, std::string *out) {
 }
 
 void hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause cause,
-               rs::PayloadPtr body, std::vector<std::pair<std::string, rs::PayloadPtr>> bodies) {
+               rs::PayloadPtr body, std::vector<std::pair<std::string, rs::PayloadPtr>> bodies,
+               const rs::hints::SourceCandidate *integrator = nullptr) {
   if (!entry.has_hash || !entry.has_format || entry.payload_bytes <= g_hints.inline_max) {
     ++g_hints.skipped_inline;  // render-stream-15.md: inline payloads are never hinted
     return;
@@ -5152,7 +5180,14 @@ void hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause caus
   source.hint.mipmaps = entry.mipmaps;
   source.hint.payload_bytes = entry.payload_bytes;
   source.hint.variants = entry.variants;
-  source.hint.has_path = hints_path(rid, &source.hint.path);
+  if (integrator != nullptr) {
+    source.hint.has_path = true;
+    source.hint.path = integrator->path;
+    source.origin = integrator->origin;
+  } else {
+    source.hint.has_path = hints_path(rid, &source.hint.path);
+    source.origin = cause;
+  }
   source.hint.cause = cause;
   source.rid = rid;
   source.body = std::move(body);
@@ -5213,6 +5248,44 @@ void hints_file(uint64_t frame) {
   g_stream.publisher->add_hint_records(std::move(d.records));
 }
 
+void hints_add_warm(rs::WarmHint &warm, rs2::HintCause cause,
+                    const rs::hints::SourceCandidate *integrator = nullptr) {
+  std::vector<std::pair<std::string, rs::PayloadPtr>> bodies;
+  const rs2::TextureEntry entry = rs::Mirror::ok_image_entry(warm.copy, &bodies);
+  hints_add(entry, warm.rid, cause, std::move(warm.body), std::move(bodies), integrator);
+}
+
+void hints_add_integrator(std::vector<rs::Mirror::HintSource> &created,
+                          std::vector<rs::WarmHint> &warm) {
+  std::vector<rs::hints::SourceCandidate> candidates;
+  candidates.reserve(created.size() + warm.size());
+  const auto add_candidate = [&candidates](uint64_t rid, rs2::HintCause origin) {
+    rs::RegistryTextureRecord record;
+    rs::hints::SourceCandidate source{rid, {}, false, origin};
+    if (hints_registry_path(rid, &record)) {
+      source.path = rs::decode_string(record.path.get());
+      source.edited = record.edited;
+    }
+    candidates.push_back(std::move(source));
+  };
+  for (const auto &s : created) add_candidate(s.rid, rs2::HintCause::Create);
+  for (const auto &s : warm) add_candidate(s.rid, rs2::HintCause::Warm);
+  // The table keeps its next priority across frames, even if a later frame brings a path
+  // earlier in the list. Only sources ready in this frame are ordered by the list.
+  for (const auto &selected : rs::hints::select_sources(g_hints.mode, g_hints.paths, candidates,
+                                                       g_hints.integrator_seen)) {
+    ++g_hints.sources_integrator;
+    const auto &candidate = candidates[selected.source_index];
+    if (candidate.origin == rs2::HintCause::Create) {
+      auto &s = created[selected.source_index];
+      hints_add(s.entry, candidate.rid, selected.cause, std::move(s.body),
+                std::move(s.variant_bodies), &candidate);
+    } else {
+      hints_add_warm(warm[selected.source_index - created.size()], selected.cause, &candidate);
+    }
+  }
+}
+
 void hints_frame(uint64_t frame) {
   if (!g_hints.on) {
     return;
@@ -5220,24 +5293,29 @@ void hints_frame(uint64_t frame) {
   hints_drain_live();  // the previous callback's live hints, dated with their own frame
   // Sources: a create's payload at rest, a warm body at rest (zero copies, decodes or hashes).
   {
+    const bool integrator = g_hints.mode == rs::ResourceHintMode::Integrator;
     std::vector<rs::Mirror::HintSource> created;
     rs::mirror_instance().poll_hint_sources(&created);
-    for (rs::Mirror::HintSource &s : created) {
-      ++g_hints.sources_create;
-      hints_add(s.entry, s.rid, rs2::HintCause::Create, std::move(s.body),
-                std::move(s.variant_bodies));
+    if (!integrator) {
+      for (auto &s : created) {
+        ++g_hints.sources_create;
+        hints_add(s.entry, s.rid, rs2::HintCause::Create, std::move(s.body),
+                  std::move(s.variant_bodies));
+      }
     }
+    std::vector<rs::WarmHint> warm;
     if (rs::adopt_resources_active()) {
-      std::vector<rs::WarmHint> warm;
       rs::adopt_warm_hint_sources(&g_hints.warm_offered, &warm);
       // Warm order: RIDs grow with creation, so the oldest texture is hinted first.
       std::sort(warm.begin(), warm.end(),
                 [](const rs::WarmHint &a, const rs::WarmHint &b) { return a.rid < b.rid; });
-      for (rs::WarmHint &w : warm) {
+    }
+    if (integrator) {
+      hints_add_integrator(created, warm);
+    } else {
+      for (auto &w : warm) {
         ++g_hints.sources_warm;
-        std::vector<std::pair<std::string, rs::PayloadPtr>> bodies;
-        const rs2::TextureEntry entry = rs::Mirror::ok_image_entry(w.copy, &bodies);
-        hints_add(entry, w.rid, rs2::HintCause::Warm, std::move(w.body), std::move(bodies));
+        hints_add_warm(w, rs2::HintCause::Warm);
       }
     }
   }
@@ -5256,9 +5334,8 @@ void hints_frame(uint64_t frame) {
         }
       } else if (state == 2) {
         gone.emplace_back(entry->hint.hash, false);
-      } else if (entry->hint.cause == rs2::HintCause::Create ||
-                 !rs::adopt_warm_alive(entry->rid)) {
-        gone.emplace_back(entry->hint.hash, entry->hint.cause == rs2::HintCause::Create ||
+      } else if (entry->origin == rs2::HintCause::Create || !rs::adopt_warm_alive(entry->rid)) {
+        gone.emplace_back(entry->hint.hash, entry->origin == rs2::HintCause::Create ||
                                                 !rs::registry_lookup(entry->rid, nullptr));
       }
     }
@@ -5307,7 +5384,26 @@ void hints_frame(uint64_t frame) {
 
 // The stream's end: nothing more is hinted, and nothing stays pinned for a hint (no unhint
 // records are needed at the end of a stream).
+void hints_report_integrator_missing() {
+  if (g_hints.mode != rs::ResourceHintMode::Integrator || g_hints.integrator_reported) return;
+  g_hints.integrator_reported = true;
+  auto &missing = g_hints.integrator_missing;
+  missing.resize(g_hints.paths.index.size());
+  for (const auto &[path, index] : g_hints.paths.index) {
+    if (!g_hints.integrator_seen[index]) missing[index] = path;
+  }
+  missing.erase(std::remove(missing.begin(), missing.end(), std::string()), missing.end());
+  JsonWriter json;
+  json.array_begin();
+  for (const auto &path : missing) json.string(path);
+  json.array_end();
+  std::string list = json.take();
+  list.erase(std::remove(list.begin(), list.end(), '\n'), list.end());
+  log_line("hints: integrator_missing=" + list);
+}
+
 void hints_finish() {
+  hints_report_integrator_missing();
   if (!g_hints.on) {
     return;
   }

@@ -31,7 +31,9 @@
 #ifndef GRC_RS_GATE8_POLICY_H
 #define GRC_RS_GATE8_POLICY_H
 
+#include <cstddef>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "rs2_snapshot.h"
@@ -113,10 +115,16 @@ bool parse_viewports_policy(const char *viewports, const char *sabotage, Viewpor
                             std::string *error);
 const char *viewport_sabotage_name(ViewportSabotage sabotage);
 
-// VS2 (viewport-surfaces-design.md D14): GRC_RESOURCE_HINTS = on | off, default on (null or empty:
-// on), read when the stream speaks /15 or later. Hints are on when the stream speaks /15 or later,
-// its payloads are not all inline and this is not off.
-bool parse_resource_hints(const char *value, bool *on, std::string *error);
+// GRC_RESOURCE_HINTS, read at /15 or later. Null and empty select On.
+enum class ResourceHintMode { On, Off, Integrator };
+bool parse_resource_hints(const char *value, ResourceHintMode *mode, std::string *error);
+
+struct ResourceHintPaths {
+  std::unordered_map<std::string, std::size_t> index;
+  std::size_t dropped = 0;  // empty or non-res:// entries
+};
+// GRC_RESOURCE_HINT_PATHS. Indices are consecutive in first-occurrence order.
+ResourceHintPaths parse_resource_hint_paths(const char *value);
 
 // Parses the four variables (each may be null). On a bad value returns false with *error naming
 // the variable and its accepted values, and leaves *out default.

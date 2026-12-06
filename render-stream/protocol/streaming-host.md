@@ -136,7 +136,8 @@ Set before the capture's GDExtension loads.
 | `GRC_EVIDENCE_DIR` | Where the capture writes `result.json` and its `evidence/` files. |
 | `GRC_STREAM_VERSION` | Wire version of the sinks (default `6`; `6`, `8` to `18`). Later versions are opt-in. Up to `15` the live listener offers the chosen version first and older ones after it; `18` lists `.18`, `.17`, then `.16`; `17` lists `.17` then `.16`; `16` lists only `.16`. Each connection uses its selected subprotocol's version. `15` adds resource hints and the texture size override ([render-stream-15.md](render-stream-15.md)); `16` adds viewport surfaces ([render-stream-16.md](render-stream-16.md)); `17` adds client tweens ([render-stream-17.md](render-stream-17.md)); `18` widens the credit window to 1..8 ([render-stream-18.md](render-stream-18.md)). |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. On, the capture mirrors non-root viewports (a `SubViewport`, a `SubViewportContainer`, an embedded window) and a `GRC_STREAM_VERSION=16`, `17` or `18` stream carries them; the session says `"viewports":"on"`, or `"unavailable"` when the calibration record lacks a hook of the viewport family (the behaviour is then the off one). `off` keeps the typed `non-root-viewport` behaviour of earlier versions and sends an empty viewport table. A client's `viewports: false` option is the receiver-side switch; the stream is the same either way, so the host needs no restart to try either. |
-| `GRC_RESOURCE_HINTS` | `on` (default) or `off`: whether a stream that speaks `/15` or later sends resource hints (when its payloads are not all inline). Moving a seat to `/16` does not force the hints' host cost; `off` sends none at `/15` or `/16`. A client keeps them in a table only with its `resourceHints` option, and ignores them otherwise. |
+| `GRC_RESOURCE_HINTS` | On `/15` or later, `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
+| `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
 | `GRC_STREAM_OUT`, `GRC_STREAM_PATCH_OUT` | File sinks: a recording with full transactions, and one with patches. |
 | `GRC_RESOURCE_STORE_DIR` | The out-of-band payload store a file sink's resources are written to. |
 | `GRC_ADOPT` | `arm`: at arm, walk the scene tree and adopt existing canvases, layers, items, textures, meshes, glyph atlases, materials and shaders, so a running game can be captured mid-session. Must arm on the main thread. |
@@ -150,6 +151,19 @@ Set before the capture's GDExtension loads.
 | `GRC_SHADER_POLICY` | `source` (default) serves game shader code to receivers; `params` and `exclude` do not. |
 | `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names; `/14` adds identity columns). |
 | `GRC_PERF_TIMELINE_MAX_BYTES` | Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
+
+Integrator mode hints eligible listed textures that already exist when the stream arms, using the
+late-arm warm pass.
+A listed texture created while armed gets a hint only if its path is in the registry when capture
+consumes its ready body and before a transaction names the texture. A texture that misses this
+window is fetched on its first draw. For example, a threaded load can assign the texture's final
+path too late to hint it.
+
+In `result.json`, `stream.gate8.hints` reports `integrator_listed` (distinct paths after parsing),
+`sources_integrator` (matching pristine sources before delivery and budget checks), and
+`integrator_missing` (listed paths with no matching source during this arm). Without
+`GRC_ADOPT=arm`, the registry is off and every listed path is reported missing. The host also logs
+`integrator_missing` at disarm or stream finish.
 
 For a windowed host, use `GRC_ROOT_SIZE=observe`. Before arming, the consumer sets the root
 Window's `content_scale_mode` to `canvas_items`, `content_scale_size` to W×H and

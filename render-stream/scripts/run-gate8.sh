@@ -5203,54 +5203,58 @@ run_capture_g8hint() {
 	run_capture "$dir" "" none
 }
 
-# run_g8hint_probe <host dir> <port> <pid>: while the live host runs, a GET for every hint its
+# run_g8hint_probe <host dir> <port> <pid> <hint mode>: while the live host runs, a GET for every hint its
 # evidence/hints.jsonl logs on a live connection, as soon as the line appears (the host flushes
-# each line). One probe.jsonl line per hash: the HTTP status, the body's SHA-256 and, for a GET
-# that missed, whether the host had already logged the hash's unhint on that connection by then
-# (an unhint ends the pin, so a later miss is allowed).
+# each line). One probe.jsonl line per hash with the HTTP status and the body's SHA-256.
+# The on-mode control also samples whether the connection unhinted before the request.
 run_g8hint_probe() {
-	local host="$1" port="$2" pid="$3" log="$1/evidence/hints.jsonl" out="$1/probe.jsonl"
+	local host="$1" port="$2" pid="$3" mode="$4" log="$1/evidence/hints.jsonl" out="$1/probe.jsonl"
 	local -A seen=()
-	local hash status sha unhinted rounds=0
+	local hash sink status sha unhinted rounds=0
 	: >"$out"
 	while kill -0 "$pid" 2>/dev/null && [ "$rounds" -lt 6000 ]; do
 		rounds=$((rounds + 1))
 		if [ -s "$log" ]; then
-			while read -r hash; do
+			while read -r hash sink; do
 				[ -n "$hash" ] && [ -z "${seen[$hash]:-}" ] || continue
 				seen[$hash]=1
 				rm -f "$host/probe.body"
+				unhinted=""
+				if [ "$mode" = on ]; then
+					unhinted=',"unhinted_before":false'
+					if jq -es --arg h "$hash" --arg sink "$sink" \
+						'map(select(.hash == $h and .sink == $sink and (.op == "hint" or .op == "unhint")))
+						| last | .op == "unhint"' "$log" >/dev/null 2>&1; then
+						unhinted=',"unhinted_before":true'
+					fi
+				fi
 				status="$(curl -s --max-time 5 -o "$host/probe.body" -w '%{http_code}' \
 					"http://127.0.0.1:$port/resources/sha256/$hash" 2>/dev/null)" || true
 				[[ "$status" =~ ^[0-9]{3}$ ]] || status=000
 				sha=""
 				[ ! -f "$host/probe.body" ] || sha="$(sha256sum "$host/probe.body" | awk '{print $1}')"
-				unhinted=false
-				if [ "$status" != 200 ] && jq -e --arg h "$hash" \
-					'select(.op == "unhint" and .hash == $h and (.sink | startswith("live:")))' "$log" >/dev/null 2>&1; then
-					unhinted=true
-				fi
-				printf '{"hash":"%s","status":%d,"sha256":"%s","unhinted_before":%s}\n' \
+				printf '{"hash":"%s","status":%d,"sha256":"%s"%s}\n' \
 					"$hash" "$((10#$status))" "$sha" "$unhinted" >>"$out"
-			done < <(jq -r 'select(.op == "hint" and (.sink | startswith("live:"))) | .hash' "$log" 2>/dev/null)
+			done < <(jq -r 'select(.op == "hint" and (.sink | startswith("live:"))) | [.hash, .sink] | @tsv' "$log" 2>/dev/null)
 		fi
 		sleep 0.02
 	done
 	rm -f "$host/probe.body"
 }
 
-# run_g8hint_live <dir>: g8hint/live/host, the fixture as a live /15 host (no file sink) holding its
-# first armed publish for the receiver's hello, g8hint/live/receiver, the native receiver at
+# run_g8hint_live <dir> <hint mode> [env word...]: the fixture as a live /15 host (no file sink) holding its
+# first armed publish for the receiver's hello, the native receiver at
 # RS_RECEIVER_PROTOCOL=15 (headless, so it fetches what transactions name and ignores the hints),
 # and the probe beside them.
 run_g8hint_live() {
-	local dir="$1" host="$1/host" recv="$1/receiver" waited=0 port="" pid
+	local host="$1/host" recv="$1/receiver" mode="$2" waited=0 port="" pid
+	shift 2
 	mkdir -p "$host/evidence" "$recv"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
 		GRC_EVIDENCE_DIR="$host/evidence" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=20000
-		GRC_VALIDATION_LOG=on "${G8HINT_ENV[@]}" RS_FIXTURE_STEP_LOG="$host/steps.jsonl"
-		RS_FIXTURE_TEXTURE_LOG="$host/textures.jsonl"
+		GRC_VALIDATION_LOG=on "${G8HINT_ENV[@]}" GRC_RESOURCE_HINTS="$mode" RS_FIXTURE_STEP_LOG="$host/steps.jsonl"
+		RS_FIXTURE_TEXTURE_LOG="$host/textures.jsonl" "$@"
 	)
 	start_headless_bg "$host" -- "$BINARY" --headless --max-fps 60 --path "$G8HINT_FIXTURE_DIR"
 	pid="$BG_PID"
@@ -5266,7 +5270,7 @@ run_g8hint_live() {
 	if [ -z "$port" ]; then
 		echo "the live host is not listening (see g8hint/live/host/evidence/live.json)" >"$recv/skipped.txt"
 	else
-		run_g8hint_probe "$host" "$port" "$pid" &
+		run_g8hint_probe "$host" "$port" "$pid" "$mode" &
 		local probe_pid=$!
 		LEG_ENV=(
 			RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream" RS_RECEIVER_PROTOCOL=15
@@ -5285,13 +5289,21 @@ run_g8hint() {
 	RECORDING_NAME=recording.rs15
 	PATCH_RECORDING_NAME=recording-patch.rs15
 	echo "run-gate8: g8hint honest/capture (/15, armed at $G8HINT_ARM_FRAME, GRC_ADOPT=arm)"
-	run_capture_g8hint "$g/honest/capture" "${G8HINT_ENV[@]}"
+	# On mode ignores the list and still hints all eligible textures.
+	run_capture_g8hint "$g/honest/capture" "${G8HINT_ENV[@]}" GRC_RESOURCE_HINTS=on \
+		GRC_RESOURCE_HINT_PATHS=res://hint/p1.tres
 	for s in "${G8HINT_SABOTAGES[@]}"; do
 		echo "run-gate8: g8hint sabotage-$s/capture (GRC_HINT_SABOTAGE=$s)"
 		run_capture_g8hint "$g/sabotage-$s/capture" "${G8HINT_ENV[@]}" GRC_HINT_SABOTAGE="$s"
 	done
 	echo "run-gate8: g8hint live (/15 live host, native receiver at /15, a GET per hint)"
-	run_g8hint_live "$g/live"
+	run_g8hint_live "$g/live" on
+	echo "run-gate8: g8hint integrator (/15 live host, allowlisted warm and create textures)"
+	run_g8hint_live "$g/integrator" integrator \
+		GRC_RESOURCE_HINT_PATHS=res://hint/a3.tres,res://hint/a1.tres,res://hint/p3.tres,res://hint/p1.tres,res://hint/p2.tres,res://hint/missing.tres,res://hint/late.tres \
+		RS_FIXTURE_LATE_PATH=1 \
+		GRC_LIVE_TAP_DIR="$g/integrator/host/tap"
+
 	RECORDING_NAME=recording.rs13
 	PATCH_RECORDING_NAME=recording-patch.rs13
 	echo "run-gate8: g8hint v13/capture (the same at /13: no hints, no size override)"

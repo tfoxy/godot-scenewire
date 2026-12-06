@@ -20,8 +20,10 @@ import {
   type FileLeg,
   type G8hintExpected,
   type HintsResult,
+  type IntegratorHostEvidence,
   type ProbeLine,
   predCounters,
+  predIntegrator,
   predMeta,
   predPath,
   predPrecedes,
@@ -138,7 +140,7 @@ function honestLeg(): FileLeg {
     unhints: [],
     first_draws: [],
     entries: new Map(),
-    in_state: new Set(),
+    first_state_frame: new Map(),
     transactions: 66,
   };
   texs.forEach((t, i) => {
@@ -165,7 +167,7 @@ function honestLeg(): FileLeg {
     if (!h) continue;
     const entry = entryOf(h.meta);
     facts.entries.set(h.meta.hash, entry);
-    facts.in_state.add(h.meta.hash);
+    facts.first_state_frame.set(h.meta.hash, 25);
     facts.first_draws.push({
       hash: h.meta.hash,
       seq: 16,
@@ -453,6 +455,174 @@ const passing = (p: Record<string, string[]>) =>
   );
 }
 
+{
+  const { facts, result } = honestLeg();
+  const lateHash = hex(20);
+  const latePath = "res://hint/late.tres";
+  const integrator = {
+    ...facts!,
+    hints: facts!.hints
+      .filter((h) =>
+        ["p1", "p3", "a1", "a3"].some((name) => ex.paths[name] === h.meta.path),
+      )
+      .map((h) => ({
+        ...h,
+        meta: { ...h.meta, cause: "integrator" as const },
+      })),
+  };
+  const stats = {
+    ...result!,
+    sources_create: 0,
+    sources_warm: 0,
+    sources_integrator: 4,
+    integrator_listed: 7,
+    integrator_missing: ["res://hint/missing.tres", latePath],
+    removed_freed: 2,
+  };
+  const gets = integrator.hints.map(({ meta: { hash } }) => ({
+    hash,
+    status: 200,
+    sha256: hash,
+    unhinted_before: false,
+  }));
+  const freedHash = integrator.hints.find((h) => h.meta.path === ex.paths.a3)!
+    .meta.hash;
+  const drawnHash = integrator.hints.find((h) => h.meta.path === ex.paths.a1)!
+    .meta.hash;
+  const unhint = {
+    op: "unhint" as const,
+    sink: "live:1",
+    hash: freedHash,
+    frame: 40,
+  };
+  const hostGet = {
+    op: "http-get",
+    hash: freedHash,
+    rid: null,
+    conn: 1,
+    http_status: 404,
+    frame: 40,
+  };
+  const host: IntegratorHostEvidence = {
+    connection: 1,
+    hints: [unhint],
+    resources: [hostGet],
+  };
+  const checkIntegrator = (
+    probe: ProbeLine[],
+    evidence = host,
+    recording = integrator,
+  ) => predIntegrator(recording, facts, probe, stats, ex, lateHash, evidence);
+  expect(
+    checkIntegrator(gets).length === 0,
+    "integrator: the late texture has no hint",
+  );
+  const lateHint = hintMeta(
+    {
+      name: "late",
+      hash: lateHash,
+      cause: "create",
+      path: null,
+      size: ex.fixture_size,
+    },
+    4,
+  );
+  expect(
+    checkIntegrator(gets, host, {
+      ...integrator,
+      hints: [
+        ...integrator.hints,
+        { meta: lateHint, record: 20, unhinted_at: null },
+      ],
+    }).some((p) => p.includes("with integrator cause") && p.endsWith(", late")),
+    "integrator: hinting the late texture fails",
+  );
+  const missingBody = (
+    path: string | null,
+    unhintedBefore: boolean,
+    status = 404,
+  ) =>
+    gets.map((get, i) =>
+      integrator.hints[i].meta.path === path
+        ? { ...get, status, sha256: "", unhinted_before: unhintedBefore }
+        : get,
+    );
+  expect(
+    checkIntegrator(missingBody(ex.paths.a3, false)).length === 0,
+    "integrator: host 404 at the unhint frame passes",
+  );
+  expect(
+    checkIntegrator(missingBody(ex.paths.a3, false), {
+      ...host,
+      resources: [{ ...hostGet, frame: 41 }],
+    }).length === 0,
+    "integrator: host 404 after the unhint frame passes",
+  );
+  for (const status of [500, 0]) {
+    expect(
+      checkIntegrator(missingBody(ex.paths.a3, true, status), {
+        ...host,
+        resources: [{ ...hostGet, http_status: status }],
+      }).some((p) => p.includes(`a3: GET ${status}`)),
+      `integrator: GET ${status} after an unhint fails`,
+    );
+  }
+  expect(
+    checkIntegrator(missingBody(ex.paths.a1, true), {
+      ...host,
+      hints: [{ ...unhint, hash: drawnHash }],
+      resources: [{ ...hostGet, hash: drawnHash }],
+    }).some((p) => p.includes("a1: GET 404")),
+    "integrator: a drawn texture must still return 200",
+  );
+  expect(
+    checkIntegrator(missingBody(ex.paths.a3, true), {
+      ...host,
+      resources: [{ ...hostGet, frame: 39 }],
+    }).some((p) => p.includes("a3: GET 404")),
+    "integrator: host 404 before the unhint frame fails",
+  );
+  expect(
+    checkIntegrator(missingBody(ex.paths.a3, true), {
+      ...host,
+      hints: [{ ...unhint, sink: "live:2" }],
+    }).some((p) => p.includes("a3: GET 404")),
+    "integrator: an unhint on another connection fails",
+  );
+  expect(
+    checkIntegrator(missingBody(ex.paths.a3, true), {
+      ...host,
+      resources: [{ ...hostGet, conn: 2 }],
+    }).some((p) => p.includes("a3: GET 404")),
+    "integrator: a host 404 on another connection fails",
+  );
+  expect(
+    checkIntegrator(missingBody(ex.paths.a3, true), {
+      ...host,
+      resources: [],
+    }).some((p) => p.includes("a3: GET 404")),
+    "integrator: a probe 404 without a host GET fails",
+  );
+  expect(
+    checkIntegrator(gets, host, { ...integrator, first_draws: [] }).some((p) =>
+      p.includes("at first draw"),
+    ),
+    "integrator: missing transaction hashes fail",
+  );
+  expect(
+    checkIntegrator(gets.filter((get) => get.hash !== freedHash)).some((p) =>
+      p.includes("a3: GET missing"),
+    ),
+    "integrator: missing GET fails",
+  );
+  expect(
+    checkIntegrator(gets, host, facts!).some((p) =>
+      p.includes("with integrator cause"),
+    ),
+    "integrator: unfiltered hints fail",
+  );
+}
+
 // --- edge diff and the empty tree ----------------------------------------------------------------------
 const root = makeSelfTestTempDir(join(tmpdir(), "self-test-gate8-hint-"));
 try {
@@ -510,7 +680,7 @@ try {
 
   mkdirSync(join(root, "tree/g8hint"), { recursive: true });
   const { checks } = await runG8hint(join(root, "tree"), ex);
-  expect(checks.length === 13, `empty tree: ${checks.length} checks, want 13`);
+  expect(checks.length === 14, `empty tree: ${checks.length} checks, want 14`);
   expect(
     checks.every((c) => !c.passed),
     "empty tree: a check passed",

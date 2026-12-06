@@ -36,6 +36,7 @@
 
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
+#include "rs_gate8_policy.h"
 
 namespace grc {
 namespace rs {
@@ -60,10 +61,31 @@ inline bool keep_path(bool edited, Sabotage sabotage) {
   return !edited || sabotage == Sabotage::EditedPath;
 }
 
+// Registry metadata for a ready create or warm source. An empty path means no registry path.
+struct SourceCandidate {
+  std::uint64_t rid;
+  std::string path;
+  bool edited;
+  rs2::HintCause origin;
+};
+
+struct SelectedSource {
+  std::size_t source_index;
+  rs2::HintCause cause;
+  std::size_t path_index;
+};
+
+// In integrator mode, mark listed paths seen (including edited sources) in the arm's
+// path_seen vector, indexed by paths.index. Only pristine matches are selected.
+std::vector<SelectedSource> select_sources(ResourceHintMode mode, const ResourceHintPaths &paths,
+                                           const std::vector<SourceCandidate> &sources,
+                                           std::vector<bool> &path_seen);
+
 // One candidate. `hint.priority` is ignored (the table numbers entries in add order).
 struct Source {
   rs2::ResourceHint hint;
   std::uint64_t rid = 0;
+  rs2::HintCause origin = rs2::HintCause::Create;  // create or warm, for leavers
   PayloadPtr body;  // the decoded payload (null only for the unknown-hash sabotage's entry)
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;  // (variant hash, body)
 };
@@ -71,6 +93,7 @@ struct Source {
 struct Entry {
   rs2::ResourceHint hint;  // priority assigned
   std::uint64_t rid = 0;
+  rs2::HintCause origin = rs2::HintCause::Create;  // create or warm, for leavers
   PayloadPtr body;
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;
   std::shared_ptr<const std::vector<std::uint8_t>> record;

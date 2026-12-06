@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string_view>
 
 #include "rs_live.h"
 
@@ -253,19 +254,44 @@ const char *viewport_sabotage_name(ViewportSabotage sabotage) {
   return "none";
 }
 
-bool parse_resource_hints(const char *value, bool *on, std::string *error) {
-  *on = true;
+bool parse_resource_hints(const char *value, ResourceHintMode *mode, std::string *error) {
+  *mode = ResourceHintMode::On;
   if (value == nullptr || *value == '\0') {
     return true;
   }
   const std::string text(value);
   if (text == "off") {
-    *on = false;
+    *mode = ResourceHintMode::Off;
+  } else if (text == "integrator") {
+    *mode = ResourceHintMode::Integrator;
   } else if (text != "on") {
-    *error = "invalid GRC_RESOURCE_HINTS=" + text + " (expected on or off)";
+    *error = "invalid GRC_RESOURCE_HINTS=" + text + " (expected on, off or integrator)";
     return false;
   }
   return true;
+}
+
+ResourceHintPaths parse_resource_hint_paths(const char *value) {
+  ResourceHintPaths paths;
+  if (value == nullptr) return paths;
+  const std::string_view text(value);
+  constexpr std::string_view whitespace = " \t\r\n\f\v";
+  for (std::size_t start = 0;;) {
+    const std::size_t comma = text.find(',', start);
+    const auto entry = text.substr(start, comma - start);
+    const std::size_t first = entry.find_first_not_of(whitespace);
+    const auto path = first == std::string_view::npos
+                          ? std::string_view()
+                          : entry.substr(first, entry.find_last_not_of(whitespace) - first + 1);
+    if (path.substr(0, 6) == "res://") {
+      paths.index.try_emplace(std::string(path), paths.index.size());
+    } else {
+      ++paths.dropped;
+    }
+    if (comma == std::string_view::npos) break;
+    start = comma + 1;
+  }
+  return paths;
 }
 
 bool gate8_policy_allows(const Gate8Policy &policy, bool files, std::string *error) {

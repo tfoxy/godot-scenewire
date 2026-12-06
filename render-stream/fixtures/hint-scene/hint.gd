@@ -24,6 +24,7 @@ extends Node
 ##   RS_FIXTURE_TEXTURE_LOG  absolute path: one JSONL line per texture created, updated or freed
 ##   RS_FIXTURE_SHOT_DIR     absolute dir: step-<k>.png at each settle frame (rendered runs only)
 ##   RS_FIXTURE_QUIT_FRAME   >= the default
+##   RS_FIXTURE_LATE_PATH    1: create "late" at K+5, name it at K+7 and keep it alive undrawn
 
 const SETTLE_OFFSET: int = 7
 const SIDE: int = 96
@@ -54,6 +55,7 @@ var _frame: int = 0
 var _arm_frame: int = 10
 var _quit_frame: int = 0
 var _shot_dir: String = ""
+var _late_path: bool = false
 var _step_log_file: FileAccess
 var _texture_log_file: FileAccess
 var _failed: bool = false
@@ -93,10 +95,17 @@ func _process(_delta: float) -> void:
 		_make("a2", false)
 		_make("a3", true)
 		_make("a4", true)
+		if _late_path:
+			# _textures keeps the undrawn texture alive for the whole leg.
+			_make("late", false)
 		if _load_edge("edge_b", ResourceLoader.CACHE_MODE_IGNORE) == null:
 			_failed = true
 			get_tree().quit(2)
 			return
+	elif _frame == k + 7 and _late_path:
+		var late: ImageTexture = _textures["late"]
+		late.take_over_path("res://hint/late.tres")
+		_log_texture("path", "late", late, "res://hint/late.tres")
 	elif _frame == k + 15:
 		for name: String in ["p1", "p2", "a1", "a2"]:
 			_show_small(name)
@@ -196,6 +205,7 @@ func _show_edge(name: String, at: Vector2) -> void:
 
 func _read_environment() -> bool:
 	_arm_frame = _int_env("RS_FIXTURE_ARM_FRAME", 10, 4)
+	_late_path = OS.get_environment("RS_FIXTURE_LATE_PATH") == "1"
 	var quit_default: int = _arm_frame + 65
 	_quit_frame = _int_env("RS_FIXTURE_QUIT_FRAME", quit_default, quit_default)
 	var step_log: String = _path_env("RS_FIXTURE_STEP_LOG")

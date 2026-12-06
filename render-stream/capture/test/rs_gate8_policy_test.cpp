@@ -391,16 +391,38 @@ void test_v16_policy() {
             error == "invalid GRC_VIEWPORT_SABOTAGE=bogus (expected no-adjacency, no-node-route or wrong-order)",
         "viewport sabotage: an unknown kind refuses and leaves the default");
 
-  // GRC_RESOURCE_HINTS.
-  bool hints = false;
-  check(grc::rs::parse_resource_hints(nullptr, &hints, &error) && hints, "hints: unset is on");
-  check(grc::rs::parse_resource_hints("", &hints, &error) && hints, "hints: empty is on");
-  check(grc::rs::parse_resource_hints("off", &hints, &error) && !hints, "hints: off");
-  check(grc::rs::parse_resource_hints("on", &hints, &error) && hints, "hints: on");
+  using grc::rs::ResourceHintMode;
+  using grc::rs::parse_resource_hint_paths;
+  using grc::rs::parse_resource_hints;
+  ResourceHintMode hints = ResourceHintMode::Off;
+  check(parse_resource_hints(nullptr, &hints, &error) && hints == ResourceHintMode::On,
+        "hints: unset is on");
+  check(parse_resource_hints("", &hints, &error) && hints == ResourceHintMode::On,
+        "hints: empty is on");
+  check(parse_resource_hints("off", &hints, &error) && hints == ResourceHintMode::Off,
+        "hints: off");
+  check(parse_resource_hints("on", &hints, &error) && hints == ResourceHintMode::On,
+        "hints: on");
+  check(parse_resource_hints("integrator", &hints, &error) &&
+            hints == ResourceHintMode::Integrator,
+        "hints: integrator");
   error.clear();
-  check(!grc::rs::parse_resource_hints("0", &hints, &error) && hints &&
-            error == "invalid GRC_RESOURCE_HINTS=0 (expected on or off)",
+  check(!parse_resource_hints("0", &hints, &error) && hints == ResourceHintMode::On &&
+            error == "invalid GRC_RESOURCE_HINTS=0 (expected on, off or integrator)",
         "hints: any other value refuses");
+
+  const auto unset = parse_resource_hint_paths(nullptr);
+  check(unset.index.empty() && unset.dropped == 0, "hint paths: unset");
+  const auto empty = parse_resource_hint_paths("");
+  check(empty.index.empty() && empty.dropped == 1, "hint paths: empty");
+  const auto invalid = parse_resource_hint_paths(" ,user://a.png,https://a.png,");
+  check(invalid.index.empty() && invalid.dropped == 4, "hint paths: all entries dropped");
+  const auto paths = parse_resource_hint_paths(
+      " res://b.png\t,\nres://a page.png ,res://b.png,\r, relative.png, res://c.png,");
+  check(paths.dropped == 3, "hint paths: count all malformed entries");
+  check(paths.index == decltype(paths.index){{"res://b.png", 0}, {"res://a page.png", 1},
+                                            {"res://c.png", 2}},
+        "hint paths: trim whitespace and index first occurrences in list order");
 }
 
 // W11b (render-stream-11.md "Opt-in and version policy", "Sabotage kinds").

@@ -39,6 +39,33 @@ const char *sabotage_name(Sabotage sabotage) {
   return "none";
 }
 
+std::vector<SelectedSource> select_sources(ResourceHintMode mode, const ResourceHintPaths &paths,
+                                           const std::vector<SourceCandidate> &sources,
+                                           std::vector<bool> &path_seen) {
+  std::vector<SelectedSource> selected;
+  if (mode == ResourceHintMode::Off) return selected;
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    const auto &source = sources[i];
+    if (mode == ResourceHintMode::On) {
+      selected.push_back({i, source.origin, 0});
+      continue;
+    }
+    const auto match = paths.index.find(source.path);
+    if (match == paths.index.end()) continue;
+    path_seen[match->second] = true;
+    if (keep_path(source.edited, Sabotage::None)) {
+      selected.push_back({i, rs2::HintCause::Integrator, match->second});
+    }
+  }
+  if (mode == ResourceHintMode::Integrator) {
+    std::stable_sort(selected.begin(), selected.end(),
+                     [](const SelectedSource &a, const SelectedSource &b) {
+                       return a.path_index < b.path_index;
+                     });
+  }
+  return selected;
+}
+
 std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling) {
   const auto one = [&sibling](const PayloadPtr &body) -> std::uint64_t {
     if (body == nullptr) {
@@ -71,6 +98,7 @@ std::shared_ptr<Entry> make_entry(Source source, std::uint64_t priority) {
   entry->hint = std::move(source.hint);
   entry->hint.priority = priority;
   entry->rid = source.rid;
+  entry->origin = source.origin;
   entry->body = std::move(source.body);
   entry->variant_bodies = std::move(source.variant_bodies);
   entry->record = std::make_shared<const std::vector<std::uint8_t>>(

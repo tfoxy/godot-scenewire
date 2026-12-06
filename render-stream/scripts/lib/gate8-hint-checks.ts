@@ -6,6 +6,7 @@
 //   sabotage-<kind>/capture             the same with GRC_HINT_SABOTAGE=<kind>, one per kind
 //   live/host, live/receiver            a live /15 host (evidence/hints.jsonl, probe.jsonl: a GET
 //                                       per hint as it went out) and the native receiver at /15
+//   integrator/host, integrator/receiver  a live /15 allowlist run, with the host tap and GET probe
 //   v13/capture                         the same fixture at /13
 //   reference, honest/receiver,         rendered: the unarmed fixture's shots and the native
 //   v13/receiver                        receiver replaying the /15 and the /13 recording
@@ -19,6 +20,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodePngRgba } from "./gate-minus1-checks";
+import type { ResourceLine } from "./gate2-checks";
 import {
   check,
   type G8aCheck,
@@ -94,6 +96,9 @@ export interface HintsResult {
   sabotage: string;
   sources_create: number;
   sources_warm: number;
+  sources_integrator?: number;
+  integrator_listed?: number;
+  integrator_missing?: string[];
   skipped_inline: number;
   added: number;
   removed_freed: number;
@@ -137,8 +142,8 @@ export interface RecordingFacts {
   first_draws: FirstDraw[];
   /** every ok image entry ever resolved, by hash (the latest) */
   entries: Map<string, ResolvedTexture>;
-  /** the hashes any transaction's state holds as an ok image */
-  in_state: Set<string>;
+  /** first frame whose transaction state holds each ok image hash */
+  first_state_frame: Map<string, number>;
   transactions: number;
 }
 
@@ -151,7 +156,7 @@ export function readRecordingFacts(bytes: Uint8Array): RecordingFacts {
     unhints: [],
     first_draws: [],
     entries: new Map(),
-    in_state: new Set(),
+    first_state_frame: new Map(),
     transactions: 0,
   };
   facts.errors = validateRecording(bytes, version);
@@ -180,7 +185,8 @@ export function readRecordingFacts(bytes: Uint8Array): RecordingFacts {
       for (const t of rt.state.textures) {
         if (t.kind === "image" && t.status === "ok" && t.hash) {
           facts.entries.set(t.hash, t);
-          facts.in_state.add(t.hash);
+          if (!facts.first_state_frame.has(t.hash))
+            facts.first_state_frame.set(t.hash, rt.frame);
         }
       }
       for (const item of rt.state.items) {
@@ -273,7 +279,9 @@ async function readFileLeg(dir: string, rs: string): Promise<FileLeg> {
 /** Whether the host holds a hint's payload (stored, or in some transaction's state): not the
  * unknown-hash sabotage's hint. */
 function held(leg: FileLeg, h: ResourceHintMeta): boolean {
-  return leg.store.has(h.hash) || (leg.facts?.in_state.has(h.hash) ?? false);
+  return (
+    leg.store.has(h.hash) || (leg.facts?.first_state_frame.has(h.hash) ?? false)
+  );
 }
 
 function pathMatches(want: string, got: string | null): boolean {
@@ -574,7 +582,126 @@ export interface ProbeLine {
   hash: string;
   status: number;
   sha256: string;
-  unhinted_before: boolean;
+  unhinted_before?: boolean;
+}
+
+type HintResourceLine = Pick<
+  ResourceLine,
+  "frame" | "op" | "rid" | "hash" | "conn" | "http_status"
+>;
+
+export interface IntegratorHostEvidence {
+  connection: number;
+  hints: HintLine[];
+  resources: HintResourceLine[];
+}
+
+const LATE_PATH = "res://hint/late.tres";
+
+async function readLateTextureHash(
+  host: string,
+  resources: HintResourceLine[],
+): Promise<string | null> {
+  const textures = jsonl<{
+    op: string;
+    rid: number;
+    path: string;
+  }>(await readText(join(host, "textures.jsonl")));
+  const path = textures.find((t) => t.op === "path" && t.path === LATE_PATH);
+  if (!path) return null;
+  const created = resources.find(
+    (r) => r.op === "texture_2d_create" && r.rid === String(path.rid),
+  );
+  return created?.hash ?? null;
+}
+
+function host404AfterUnhint(
+  hash: string,
+  host: IntegratorHostEvidence,
+): boolean {
+  const sink = `live:${host.connection}`;
+  const unhint = host.hints.find(
+    (h) => h.op === "unhint" && h.hash === hash && h.sink === sink,
+  );
+  // The probe makes one GET per hash. These freed fixture textures are never drawn.
+  const get = host.resources.find(
+    (r) =>
+      r.op === "http-get" &&
+      r.hash === hash &&
+      r.conn === host.connection &&
+      r.http_status === 404,
+  );
+  return !!(unhint && get && get.frame >= unhint.frame);
+}
+
+export function predIntegrator(
+  facts: RecordingFacts | null,
+  control: RecordingFacts | null,
+  probe: ProbeLine[],
+  result: HintsResult | undefined,
+  ex: G8hintExpected,
+  lateHash: string | null,
+  host: IntegratorHostEvidence,
+): string[] {
+  if (facts?.version !== 15 || facts.errors.length > 0)
+    return [`no valid /15 tap: ${facts?.errors[0] ?? "missing tap"}`];
+  const problems: string[] = [];
+  const drawn = ["p1", "a1"];
+  const freed = ["p3", "a3"];
+  const expected = [...drawn, ...freed];
+  const names = facts.hints.map((h) =>
+    h.meta.hash === lateHash ? "late" : nameOf(ex, h.meta),
+  );
+  if (
+    names.length !== expected.length ||
+    expected.some((name) => names.filter((n) => n === name).length !== 1) ||
+    facts.hints.some((h) => h.meta.cause !== "integrator")
+  )
+    problems.push(
+      `expected exactly ${expected.join(", ")} with integrator cause; saw ${names.join(", ")}`,
+    );
+
+  if (!lateHash) problems.push("late: missing creation hash or path evidence");
+
+  const byHash = new Map(probe.map((p) => [p.hash, p]));
+  for (const [index, h] of facts.hints.entries()) {
+    const { hash, path } = h.meta;
+    const name = names[index] ?? hash.slice(0, 12);
+    const get = byHash.get(hash);
+    const isFreed = freed.includes(name);
+    const servable =
+      get?.status === 200
+        ? get.sha256 === hash
+        : get?.status === 404 && isFreed && host404AfterUnhint(hash, host);
+    if (!servable)
+      problems.push(
+        `${name}: GET ${get?.status ?? "missing"}, want 200 with the hinted hash${isFreed ? " or a host 404 at or after its unhint" : ""}`,
+      );
+    if (control?.hints.find((c) => c.meta.path === path)?.meta.hash !== hash)
+      problems.push(
+        `${name}: hash differs from the same texture in the on-mode recording`,
+      );
+    if (
+      drawn.includes(name) &&
+      !facts.first_draws.some((d) => d.hash === hash && d.hinted_now)
+    )
+      problems.push(`${name}: the hint did not match the hash at first draw`);
+    if (isFreed && h.unhinted_at === null)
+      problems.push(`${name}: the freed texture was not unhinted`);
+  }
+  if (
+    !result?.on ||
+    result.sources_create !== 0 ||
+    result.sources_warm !== 0 ||
+    result.sources_integrator !== expected.length ||
+    result.integrator_listed !== expected.length + 3 ||
+    result.integrator_missing?.length !== 2 ||
+    result.integrator_missing[0] !== "res://hint/missing.tres" ||
+    result.integrator_missing[1] !== LATE_PATH ||
+    result.removed_freed !== freed.length
+  )
+    problems.push(`unexpected integrator stats: ${JSON.stringify(result)}`);
+  return problems;
 }
 
 interface ShotDiff {
@@ -693,7 +820,7 @@ export async function runG8hint(
           .map((d) => `${d.hash.slice(0, 8)}@seq${d.seq}`)
           .join(", ");
       if (id === "hint-servable")
-        detail = `${honest?.store.size} store files; live: ${probe.filter((l) => l.status === 200).length}/${probe.length} GETs 200 (${probe.filter((l) => l.unhinted_before).length} after the unhint)`;
+        detail = `${honest?.store.size} store files; live: ${probe.filter((l) => l.status === 200).length}/${probe.length} GETs 200 (${probe.filter((l) => l.status !== 200 && l.unhinted_before).length} misses after the unhint)`;
       if (id === "hint-meta")
         detail = `${f.hints.filter((h) => f.entries.has(h.meta.hash)).length} of ${f.hints.length} hinted hashes reached a transaction, each entry equal to its hint`;
       if (id === "hint-unhint")
@@ -774,6 +901,50 @@ export async function runG8hint(
         "the live /15 host hinted every warm and created texture on the native receiver's /15 connection (result.json live_hints/live_unhints equal its hints.jsonl, pinned_max > 0) and the native receiver at RS_RECEIVER_PROTOCOL=15 ran the stream to its end",
         problems,
         detail,
+      ),
+    );
+  }
+
+  {
+    const host = join(g, "integrator/host");
+    const connection = 1;
+    const tap = join(host, `tap/stream-${connection}.rs2`);
+    const facts = existsSync(tap)
+      ? readRecordingFacts(readFileSync(tap))
+      : null;
+    const gets = jsonl<ProbeLine>(await readText(join(host, "probe.jsonl")));
+    const result = await readJson<{
+      stream?: { gate8?: { hints?: HintsResult } };
+    }>(join(host, "evidence/result.json"));
+    const resources = jsonl<HintResourceLine>(
+      await readText(join(host, "evidence/resources.jsonl")),
+    );
+    const hints = jsonl<HintLine>(
+      await readText(join(host, "evidence/hints.jsonl")),
+    );
+    const lateHash = await readLateTextureHash(host, resources);
+    const problems = ran("integrator/host")
+      ? predIntegrator(
+          facts,
+          f ?? null,
+          gets,
+          result?.stream?.gate8?.hints,
+          ex,
+          lateHash,
+          { connection, hints, resources },
+        )
+      : null;
+    const receiverExit = (
+      await readText(join(g, "integrator/receiver/exit-code.txt"))
+    )?.trim();
+    if (problems && receiverExit !== "0")
+      problems.push(`integrator/receiver exit ${receiverExit ?? "missing"}`);
+    checks.push(
+      check(
+        "hint-integrator",
+        "only pristine listed textures with paths known when capture consumes their ready bodies are hinted with integrator cause. GETs follow the pin rule, first draws name the hinted hashes, freed textures are unhinted, and no hint names the late texture's hash",
+        problems,
+        `${facts?.hints.length ?? 0} hints, ${gets.filter((p) => p.status === 200).length} GETs 200`,
       ),
     );
   }

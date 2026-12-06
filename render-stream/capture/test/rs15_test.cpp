@@ -318,6 +318,48 @@ void test_path_rule() {
   check(hints::keep_path(true, hints::Sabotage::EditedPath), "hint-edited-path sends it anyway");
 }
 
+void test_integrator_sources() {
+  using grc::rs::ResourceHintMode;
+  using rs2::HintCause;
+  const grc::rs::ResourceHintPaths paths{{{"res://first.png", 0}, {"res://second.png", 1},
+                                         {"res://edited.png", 2}, {"res://missing.png", 3}}};
+  const std::vector<hints::SourceCandidate> sources{
+      {1, "res://off-list.png", false, HintCause::Create},
+      {2, "res://edited.png", true, HintCause::Warm},
+      {3, "", false, HintCause::Create},
+      {4, "res://second.png", false, HintCause::Create},
+      {5, "res://first.png", false, HintCause::Warm},
+      {6, "res://first.png", false, HintCause::Warm},
+  };
+  std::vector<bool> seen(paths.index.size());
+  const auto selected = hints::select_sources(ResourceHintMode::Integrator, paths, sources, seen);
+  check(selected.size() == 3 && selected[0].source_index == 4 &&
+            selected[1].source_index == 5 && selected[2].source_index == 3,
+        "integrator: keep only pristine listed sources, stably ordered by list index");
+  bool integrator_causes = !selected.empty();
+  for (const auto &selection : selected)
+    integrator_causes = integrator_causes && selection.cause == HintCause::Integrator;
+  check(integrator_causes, "integrator: all selected sources use the integrator cause");
+  check(seen == std::vector<bool>{true, true, true, false},
+        "integrator: an edited source is seen, an absent path is missing");
+
+  const auto all = hints::select_sources(ResourceHintMode::On, paths, sources, seen);
+  bool unchanged = all.size() == sources.size();
+  for (std::size_t i = 0; i < all.size(); ++i)
+    unchanged = unchanged && all[i].source_index == i && all[i].cause == sources[i].origin;
+  check(unchanged, "on: all sources pass through in order with their original causes");
+  check(hints::select_sources(ResourceHintMode::Off, paths, sources, seen).empty(),
+        "off: no sources pass through");
+
+  auto warm = source('1', 10);
+  warm.hint.cause = HintCause::Integrator;
+  warm.origin = HintCause::Warm;
+  hints::Table table;
+  check(table.add(std::move(warm)) && table.live()[0]->hint.cause == HintCause::Integrator &&
+            table.live()[0]->origin == HintCause::Warm,
+        "integrator: the table retains the source origin");
+}
+
 void test_at_rest_bytes() {
   hints::Entry e;
   e.body = body_of(100);
@@ -334,6 +376,7 @@ int main() {
   test_payload_ready_table();
   test_sabotages();
   test_path_rule();
+  test_integrator_sources();
   test_at_rest_bytes();
   if (g_failures == 0) {
     std::printf("rs15: all checks passed\n");
