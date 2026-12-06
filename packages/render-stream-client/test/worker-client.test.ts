@@ -409,6 +409,19 @@ describe("worker fallback on an untouched canvas", () => {
   });
 });
 
+it.each([
+  undefined,
+  false,
+  true,
+])("posts the low-latency canvas option in worker init (lowLatencyCanvas=%s)", (lowLatencyCanvas) => {
+  const options = lowLatencyCanvas === undefined ? {} : { lowLatencyCanvas };
+  const { client, fake } = launch(options);
+  client.connect();
+  const [init] = fake.commands;
+  expect(init.k).toBe("init");
+  if (init.k === "init") expect(init.options).toEqual(options);
+});
+
 it("posts absolute core and endpoint URLs from the owning document", async () => {
   const owner = document.implementation.createHTMLDocument();
   vi.spyOn(owner, "URL", "get").mockReturnValue(
@@ -420,6 +433,7 @@ it("posts absolute core and endpoint URLs from the owning document", async () =>
   });
   expect(client.stats()).toMatchObject({
     creditStage: "applied",
+    lowLatencyCanvas: false,
     draws: 0,
     pacing: null,
   });
@@ -594,7 +608,7 @@ it("merges latest frame geometry, preserves optional copies and translates obser
   await fake.event({
     ...firstFrame,
     backingInfo,
-    stats: { ...EMPTY_STATS, draws: 7 },
+    stats: { ...EMPTY_STATS, draws: 7, lowLatencyCanvas: true },
     hints: [hint],
     slots: [{ k: 2, t: 27, missed: true, stale: false }],
     arrivals: [{ seq: 4, frame: 2, arrivalMs: 24, tUs: 4321 }],
@@ -623,7 +637,7 @@ it("merges latest frame geometry, preserves optional copies and translates obser
   });
   expect(width).not.toHaveBeenCalled();
   expect(height).not.toHaveBeenCalled();
-  expect(client.stats().draws).toBe(7);
+  expect(client.stats()).toMatchObject({ draws: 7, lowLatencyCanvas: true });
   expect(client.hints()).toEqual([hint]);
   expect(Object.isFrozen(client.hints())).toBe(true);
   expect(client.getBackingScale?.()).toEqual(backingInfo);

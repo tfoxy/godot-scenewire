@@ -1,5 +1,4 @@
 import {
-  CONTEXT_ATTRIBUTES,
   createScopedClient,
   type Layout,
   pageClock,
@@ -76,7 +75,7 @@ export function createOffscreenClient(
     testContext(op: TestContextOp) {
       if (op === "lose-context") {
         loseContext = options.canvas
-          .getContext("webgl2", CONTEXT_ATTRIBUTES)
+          .getContext("webgl2", client.contextAttributes)
           ?.getExtension("WEBGL_lose_context");
         loseContext?.loseContext();
       } else {

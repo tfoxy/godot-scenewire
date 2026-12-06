@@ -4,6 +4,12 @@ A browser client for a render-stream host: it connects, applies the stream's tra
 wasm core, draws them on a WebGL2 canvas and returns credit. `createRenderStreamClient` is the entry
 point; `client.stats()` reports what it is doing.
 
+`lowLatencyCanvas: true` requests Chrome's low-latency canvas by passing `desynchronized: true`
+on the first WebGL2 context request. The default is `false`. The browser sets the attributes for
+the canvas's lifetime, so use a fresh canvas to change the request. The option applies on the main
+thread and in the worker. `client.stats().lowLatencyCanvas` reports whether the browser granted
+the setting for the stream canvas and is `false` before the context exists.
+
 `clientTweens: true` opts into local playback of announced Godot tweens (protocol 17 or later).
 `loadingPlaceholder: "none"` omits draws whose CanvasTexture diffuse or named material sampler
 has a pending image payload, until that payload arrives. The default, `"white"`, preserves the

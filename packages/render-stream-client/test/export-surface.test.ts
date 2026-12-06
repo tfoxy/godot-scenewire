@@ -84,6 +84,15 @@ describe("cover tiles public types", () => {
 });
 
 describe("RenderStreamStats", () => {
+  it("exposes the canvas request and actual context setting", () => {
+    expectTypeOf<
+      client.RenderStreamClientOptions["lowLatencyCanvas"]
+    >().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<client.RenderStreamStats["lowLatencyCanvas"]>().toEqualTypeOf<
+      boolean | undefined
+    >();
+  });
+
   it("pins saver pacing and its optional stats on the existing public types", () => {
     const pacing: client.RenderStreamPacing = "saver";
     const stats: Pick<

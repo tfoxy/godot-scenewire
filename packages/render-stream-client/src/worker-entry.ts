@@ -1,4 +1,4 @@
-import { CONTEXT_ATTRIBUTES, EMPTY_STATS, pageClock } from "./client";
+import { EMPTY_STATS, pageClock, webglContextAttributes } from "./client";
 import type { RenderStreamBackingInfo } from "./core";
 import {
   type Affine2D,
@@ -388,7 +388,7 @@ export function startRenderStreamWorker<I>(
     try {
       const gl = new OffscreenCanvas(1, 1).getContext(
         "webgl2",
-        CONTEXT_ATTRIBUTES,
+        webglContextAttributes(command.options.lowLatencyCanvas),
       );
       if (gl === null) {
         refuse(

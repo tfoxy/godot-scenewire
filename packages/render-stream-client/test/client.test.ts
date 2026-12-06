@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCEPT_END } from "../src/abi";
+import { CONTEXT_ATTRIBUTES } from "../src/client";
 import { WasmStreamCore } from "../src/core";
 import type { RenderStreamProtocol } from "../src/endpoint";
 import type { RenderStreamExtension } from "../src/extensions";
@@ -48,6 +49,59 @@ const core = {
 };
 
 describe("createRenderStreamClient", () => {
+  it.each([
+    [undefined, null],
+    [false, { desynchronized: false }],
+    [true, { desynchronized: true }],
+    [true, {}],
+  ] as const)("requests lowLatencyCanvas=%s and reports the granted attributes %j", async (lowLatencyCanvas, actual: WebGLContextAttributes | null) => {
+    vi.useFakeTimers();
+    loader.env = scriptedEnv().env;
+    const canvas = document.createElement("canvas");
+    const loseContext = vi.fn();
+    const getContext = vi.spyOn(canvas, "getContext").mockReturnValue({
+      getContextAttributes: () => actual,
+      getSupportedExtensions: () => [],
+      getExtension: () => ({ loseContext }),
+    } as unknown as WebGL2RenderingContext);
+    const transport = vi.fn(() => ({
+      send() {},
+      close() {},
+      fetchResource: () => stall<never>(),
+    }));
+    const client = createRenderStreamClient({
+      canvas,
+      core: freshCore(),
+      endpoint,
+      transport,
+      ...(lowLatencyCanvas === undefined ? {} : { lowLatencyCanvas }),
+    });
+    try {
+      expect(client.stats().lowLatencyCanvas).toBe(false);
+      expect(getContext).not.toHaveBeenCalled();
+      client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport).toHaveBeenCalledOnce();
+      expect(client.stats().lowLatencyCanvas).toBe(
+        actual?.desynchronized ?? false,
+      );
+      expect(getContext).toHaveBeenCalledOnce();
+      expect(getContext).toHaveBeenCalledBefore(transport);
+      client.dispose();
+      const attributes = lowLatencyCanvas
+        ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
+        : CONTEXT_ATTRIBUTES;
+      expect(getContext.mock.calls).toEqual([
+        ["webgl2", attributes],
+        ["webgl2", attributes],
+      ]);
+      expect(loseContext).toHaveBeenCalledOnce();
+    } finally {
+      client.dispose();
+      getContext.mockRestore();
+    }
+  });
+
   it("accepts saver with an automatic frame cap and rejects explicit credit knobs", () => {
     const options = {
       canvas: document.createElement("canvas"),
@@ -262,6 +316,7 @@ describe("createRenderStreamClient", () => {
     a.connect();
     expect(statuses).toEqual([]);
     expect(a.stats()).toEqual({
+      lowLatencyCanvas: false,
       damageModeCounts: [0, 0, 0, 0],
       damageUsP50: null,
       damagePermilleP50: null,

@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { STAT_FIELDS } from "../src/abi";
+import { CONTEXT_ATTRIBUTES } from "../src/client";
 import { loadCore } from "../src/loader";
 import type { RenderStreamStatus } from "../src/loop";
 import {
@@ -9,7 +10,11 @@ import {
   type Layout,
   type OffscreenClientOptions,
 } from "../src/offscreen-client";
-import type { SplitExtension } from "../src/worker-entry";
+import {
+  type SplitExtension,
+  startRenderStreamWorker,
+} from "../src/worker-entry";
+import type { Command, Event as WorkerEvent } from "../src/worker-protocol";
 import { scriptedEnv } from "./loader-env";
 
 vi.mock("../src/loader", { spy: true });
@@ -43,7 +48,7 @@ class WorkerCanvas extends EventTarget {
   getContext = vi.fn<
     () => Pick<
       WebGL2RenderingContext,
-      "getSupportedExtensions" | "getExtension"
+      "getSupportedExtensions" | "getExtension" | "getContextAttributes"
     > | null
   >(() => null);
 }
@@ -91,7 +96,10 @@ function mockCore(
   });
 }
 
-it("probes WebGL2 with a fresh offscreen canvas when the core refuses the canvas", async () => {
+it.each([
+  false,
+  true,
+])("probes WebGL2 with a fresh offscreen canvas when the core refuses it (lowLatencyCanvas=%s)", async (lowLatencyCanvas) => {
   mockCore(() => {
     throw new Error("canvas refused");
   });
@@ -102,6 +110,7 @@ it("probes WebGL2 with a fresh offscreen canvas when the core refuses the canvas
     layout: () => ({ css: [300, 150], dprMilli: 1000 }),
     core,
     endpoint,
+    lowLatencyCanvas,
     onStatus(status) {
       if (status.kind === "failed") resolve(status);
     },
@@ -116,8 +125,13 @@ it("probes WebGL2 with a fresh offscreen canvas when the core refuses the canvas
     const [, probe] = WorkerCanvas.created;
     expect(WorkerCanvas.created).toHaveLength(2);
     expect([probe.width, probe.height]).toEqual([1, 1]);
-    expect(probe.getContext).toHaveBeenCalledWith("webgl2", expect.any(Object));
+    const attributes = lowLatencyCanvas
+      ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
+      : CONTEXT_ATTRIBUTES;
+    expect(probe.getContext.mock.calls).toEqual([["webgl2", attributes]]);
     expect(canvas.getContext).not.toHaveBeenCalled();
+    client.dispose();
+    expect(canvas.getContext.mock.calls).toEqual([["webgl2", attributes]]);
   } finally {
     client.dispose();
   }
@@ -157,7 +171,10 @@ it("frees the constructed core when the adopted canvas has no WebGL2", async () 
   expect(free).toHaveBeenCalledOnce();
 });
 
-it("connects without a page and reads current layout for each hello", async () => {
+it.each([
+  false,
+  true,
+])("connects without a page and reads current layout for each hello (lowLatencyCanvas=%s)", async (lowLatencyCanvas) => {
   const sockets: Socket[] = [];
   class Socket {
     static readonly OPEN = 1;
@@ -182,6 +199,7 @@ it("connects without a page and reads current layout for each hello", async () =
   mockCore(build);
   const canvas = new WorkerCanvas(900, 600);
   canvas.getContext.mockReturnValue({
+    getContextAttributes: () => null,
     getSupportedExtensions: () => [],
     getExtension: () => null,
   });
@@ -191,6 +209,7 @@ it("connects without a page and reads current layout for each hello", async () =
     canvas: canvas as unknown as OffscreenCanvas,
     core,
     endpoint,
+    lowLatencyCanvas,
     carrier: "websocket",
     pacing: "saver",
     frameCap: "automatic",
@@ -224,10 +243,106 @@ it("connects without a page and reads current layout for each hello", async () =
       presentation_backing_h: 600,
     });
     expect(readLayout).toHaveBeenCalledTimes(2);
+    expect(canvas.getContext).toHaveBeenCalledOnce();
+    client.testContext("lose-context");
+    client.testContext("restore-context");
   } finally {
     client.dispose();
   }
   expect(cancelFrame).toHaveBeenCalledWith(42);
+  const attributes = lowLatencyCanvas
+    ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
+    : CONTEXT_ATTRIBUTES;
+  expect(canvas.getContext.mock.calls).toEqual([
+    ["webgl2", attributes],
+    ["webgl2", attributes],
+    ["webgl2", attributes],
+  ]);
+});
+
+it.each([
+  [false, false],
+  [true, true],
+  [true, false],
+] as const)("uses the worker init option %s and reports the adopted canvas's actual setting %s", async (lowLatencyCanvas, actual) => {
+  class GlCanvas extends WorkerCanvas {
+    constructor(width: number, height: number) {
+      super(width, height);
+      this.getContext.mockReturnValue({
+        getContextAttributes: () => ({
+          desynchronized: width === 1 ? lowLatencyCanvas : actual,
+        }),
+        getSupportedExtensions: () => [],
+        getExtension: () => null,
+      });
+    }
+  }
+  vi.stubGlobal("OffscreenCanvas", GlCanvas);
+  vi.stubGlobal("location", new URL("https://example.test/worker.js"));
+  const socket = vi.fn(
+    class {
+      close() {}
+    },
+  );
+  vi.stubGlobal("WebSocket", socket);
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    vi.fn(() => 42),
+  );
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("onmessage", null);
+  vi.stubGlobal("close", vi.fn());
+  const ready = Promise.withResolvers<void>();
+  const postMessage = vi.fn((event: WorkerEvent) => {
+    if (event.k === "ready") ready.resolve();
+  });
+  vi.stubGlobal("postMessage", postMessage);
+  mockCore(vi.fn());
+  startRenderStreamWorker(() => ({ extensions: [] }));
+  const send = (data: Command) =>
+    globalThis.onmessage?.({ data } as MessageEvent);
+  try {
+    send({
+      k: "init",
+      v: 1,
+      core,
+      endpoint,
+      options: { lowLatencyCanvas },
+      layout: { css: [300, 150], dprMilli: 1000 },
+      latProbe: false,
+      observe: { pacing: false, slots: false, hits: false },
+      init: null,
+    });
+    await ready.promise;
+    const [probe] = WorkerCanvas.created;
+    const canvas = new GlCanvas(300, 150);
+    send({ k: "canvas", canvas: canvas as unknown as OffscreenCanvas });
+    expect(canvas.getContext).not.toHaveBeenCalled();
+    send({ k: "connect" });
+    await vi.waitFor(() => expect(socket).toHaveBeenCalledOnce());
+
+    const attributes = lowLatencyCanvas
+      ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
+      : CONTEXT_ATTRIBUTES;
+    expect(probe.getContext.mock.calls).toEqual([["webgl2", attributes]]);
+    expect(canvas.getContext.mock.calls).toEqual([["webgl2", attributes]]);
+    expect(postMessage).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        k: "status",
+        stats: expect.objectContaining({ lowLatencyCanvas: false }),
+      }),
+    );
+    expect(postMessage).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        k: "status",
+        stats: expect.objectContaining({ lowLatencyCanvas: actual }),
+      }),
+    );
+  } finally {
+    send({ k: "dispose" });
+  }
 });
 
 it("applies offscreen overrides and holds draws until context restore", async () => {
@@ -289,6 +404,7 @@ it("applies offscreen overrides and holds draws until context restore", async ()
   }
   const canvas = new WorkerCanvas(300, 150);
   canvas.getContext.mockReturnValue({
+    getContextAttributes: () => null,
     getSupportedExtensions: () => [],
     getExtension: () => null,
   });
@@ -299,6 +415,7 @@ it("applies offscreen overrides and holds draws until context restore", async ()
     restoreContext: vi.fn(() => canvas.dispatchEvent(restored)),
   };
   canvas.getContext.mockReturnValue({
+    getContextAttributes: () => null,
     getSupportedExtensions: () => [],
     getExtension: () => glExtension,
   });
@@ -361,6 +478,7 @@ it("applies offscreen overrides and holds draws until context restore", async ()
 
     // Keep the extension acquired before loss so the test can restore the context.
     canvas.getContext.mockReturnValue({
+      getContextAttributes: () => null,
       getSupportedExtensions: () => [],
       getExtension: () => null,
     });

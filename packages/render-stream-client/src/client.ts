@@ -92,8 +92,20 @@ export const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   desynchronized: false,
 };
 
+/** @internal Match the scoped client and the worker capability probe. */
+export function webglContextAttributes(
+  lowLatencyCanvas: boolean | undefined,
+): WebGLContextAttributes {
+  return lowLatencyCanvas
+    ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
+    : CONTEXT_ATTRIBUTES;
+}
+
 export interface RenderStreamClientOptions {
   canvas: HTMLCanvasElement;
+  /** Request a desynchronized WebGL2 context (Chrome's low-latency canvas) at the canvas's
+   * first getContext. Fixed for the canvas's lifetime. Default false. */
+  lowLatencyCanvas?: boolean;
   core: RenderStreamCore;
   endpoint: RenderStreamEndpoint;
   /** @internal Hold the first accepted sequence at or above this value. */
@@ -566,6 +578,7 @@ export function validateClientEndpoint(
 export const NO_HINTS: readonly HintEntry[] = Object.freeze([]);
 
 export const EMPTY_STATS: RenderStreamStats = Object.freeze({
+  lowLatencyCanvas: false,
   damageModeCounts: Object.freeze([0, 0, 0, 0] as const),
   damageUsP50: null,
   damagePermilleP50: null,
@@ -602,6 +615,7 @@ export function preConnectStats(
 }
 
 class Client implements RenderStreamClient {
+  readonly contextAttributes: WebGLContextAttributes;
   private readonly latProbe: LatProbe | null;
   private loop: StreamLoop | null = null;
   private core: WasmStreamCore | null = null;
@@ -665,6 +679,7 @@ class Client implements RenderStreamClient {
     private readonly ext: ExtensionHost | null,
     private readonly recorder: RenderStreamRecorder | null,
   ) {
+    this.contextAttributes = webglContextAttributes(o.lowLatencyCanvas);
     if (scope.document === null) this.latProbe = scope.latProbe;
     else this.latProbe = latProbeEnabled() ? new LatProbe() : null;
     this.carrierFactory =
@@ -910,7 +925,7 @@ class Client implements RenderStreamClient {
     this.core?.dispose();
     this.core = null;
     canvas
-      .getContext("webgl2", CONTEXT_ATTRIBUTES)
+      .getContext("webgl2", this.contextAttributes)
       ?.getExtension("WEBGL_lose_context")
       ?.loseContext();
   }
@@ -980,7 +995,7 @@ class Client implements RenderStreamClient {
           layout !== undefined
             ? new OffscreenCanvas(1, 1)
             : document.createElement("canvas");
-        const probe = probeCanvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
+        const probe = probeCanvas.getContext("webgl2", this.contextAttributes);
         probe?.getExtension("WEBGL_lose_context")?.loseContext();
         if (probe === null)
           throw new NoWebgl2("this browser gives no WebGL2 context");
@@ -1035,7 +1050,7 @@ class Client implements RenderStreamClient {
     this.core.setBackingScale(this.backingScale);
     this.ext?.bind(this.core);
     // This can precede the session's executor: create its context with the same attributes.
-    const gl = canvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
+    const gl = canvas.getContext("webgl2", this.contextAttributes);
     if (layout !== undefined && gl === null) {
       this.core.dispose();
       this.core = null;
@@ -1084,6 +1099,7 @@ class Client implements RenderStreamClient {
       },
       onStatus: (s) => this.status(s),
       clock,
+      canvasContext: gl,
       canvas: () => {
         if (layout !== undefined) {
           const { css, dprMilli } = layout();

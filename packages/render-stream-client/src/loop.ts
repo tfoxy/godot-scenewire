@@ -126,6 +126,9 @@ export type RenderStreamStatus =
   | { kind: "ended" };
 
 export interface RenderStreamStats {
+  /** Whether the stream canvas has a desynchronized context. `stats()` reports false before
+   * context creation. Optional so consumer stats literals remain compatible. */
+  lowLatencyCanvas?: boolean;
   /** Cached static roots and lifecycle totals; absent on older wasm. Read on demand. */
   staticCache?: import("./core").StaticCacheStats;
   /** Selected preset, or null when using the credit knobs directly. The pacing fields through
@@ -383,6 +386,8 @@ export interface LoopOptions {
   onStatus: (s: RenderStreamStatus) => void;
   onHintsChanged?(): void;
   canvas: () => HelloCanvas;
+  /** Read the attributes granted by the browser when reporting stats. */
+  canvasContext?: Pick<WebGL2RenderingContext, "getContextAttributes"> | null;
   clock: LoopClock;
   connectTimeoutMs?: number;
   /** A resource GET with no progress (no response, no body bytes) for this long fails
@@ -884,6 +889,8 @@ export class StreamLoop {
         ? (this.starvation?.share ?? null)
         : null,
       draws: this.drawSerial,
+      lowLatencyCanvas:
+        this.o.canvasContext?.getContextAttributes()?.desynchronized ?? false,
       applied: this.applied,
       appliesPerSec: perSec,
       creditRttMsP50: p50,
