@@ -1,5 +1,13 @@
 import { CONTEXT_ATTRIBUTES, EMPTY_STATS, pageClock } from "./client";
 import type { RenderStreamBackingInfo } from "./core";
+import {
+  type Affine2D,
+  IDENTITY,
+  type ItemQuery,
+  mulAffine,
+  queryEpoch,
+  type RenderStreamExtension,
+} from "./extensions";
 import type { HintEntry } from "./hints";
 import { CORE_LOAD_TIMEOUT_MS, loadCore } from "./loader";
 import type { PacingObserver, RenderStreamStatus } from "./loop";
@@ -11,7 +19,11 @@ import {
   POINTER_TARGET_SOURCE,
   type PointerTargetSource,
 } from "./pointer-targets";
-import { publishFrame, SplitExtensionHost } from "./split-extension";
+import {
+  type PublishFrame,
+  publishFrame,
+  SplitExtensionHost,
+} from "./split-extension";
 import {
   type Command,
   type Event,
@@ -60,6 +72,46 @@ function sameBacking(
 
 const OBSERVATION_FLUSH_MS = 100;
 const STATS_INTERVAL_MS = 250;
+const ANNOTATION_OBSERVER_ID = "scenewire.annotationObserver";
+
+function candidateParents(candidates: readonly number[], query: ItemQuery) {
+  const parents = new Map<number, number | null>();
+  for (const candidate of candidates) {
+    let id: number | null = candidate;
+    while (id !== null && !parents.has(id)) {
+      const parent = query.parent(id);
+      parents.set(id, parent);
+      id = parent;
+    }
+  }
+  return parents;
+}
+
+function sameParents(
+  previous: ReadonlyMap<number, number | null>,
+  current: ReadonlyMap<number, number | null>,
+): boolean {
+  if (previous.size !== current.size) return false;
+  for (const [id, parent] of current) {
+    if (previous.get(id) !== parent) return false;
+  }
+  return true;
+}
+
+function pointerTargetTransform(frame: PublishFrame, id: number): Affine2D {
+  return mulAffine(frame.effective(id), frame.query.transform(id) ?? IDENTITY);
+}
+
+function samePointerTargetTransforms(
+  frame: PublishFrame,
+  transforms: ReadonlyMap<number, Affine2D>,
+): boolean {
+  for (const [id, previous] of transforms) {
+    const current = pointerTargetTransform(frame, id);
+    if (current.some((value, index) => value !== previous[index])) return false;
+  }
+  return true;
+}
 
 /** Serve one receiver and one transferred canvas in this dedicated worker. */
 export function startRenderStreamWorker<I>(
@@ -73,7 +125,11 @@ export function startRenderStreamWorker<I>(
   let lastDrawState: DrawState | undefined;
   let split: SplitExtensionHost | undefined;
   let extensionSource: PointerTargetSource | undefined;
-  let candidates: number[] | undefined;
+  let candidates: number[] = [];
+  let annotationsDirty = false;
+  let checkedEpoch: number | null = null;
+  let annotatedParents = new Map<number, number | null>();
+  let pointerTargetTransforms: Map<number, Affine2D> | undefined;
   let closed = false;
   let conn = 0;
   let tMs = 0;
@@ -190,6 +246,36 @@ export function startRenderStreamWorker<I>(
     );
   }
 
+  function annotateChanged(host: SplitExtensionHost, frame: PublishFrame) {
+    // The epoch includes item changes outside the candidate ancestry.
+    const epoch = queryEpoch(frame.query);
+    // Extension overrides can move a pointer target without advancing the epoch, so the
+    // recorded targets are compared on every draw.
+    const targetsMoved =
+      pointerTargetTransforms !== undefined &&
+      pointerTargetTransforms.size !== 0 &&
+      !samePointerTargetTransforms(frame, pointerTargetTransforms);
+    if (
+      !annotationsDirty &&
+      !targetsMoved &&
+      epoch !== null &&
+      epoch === checkedEpoch
+    )
+      return;
+    checkedEpoch = epoch;
+    const parents = candidateParents(candidates, frame.query);
+    if (
+      !annotationsDirty &&
+      !targetsMoved &&
+      sameParents(annotatedParents, parents)
+    )
+      return;
+    annotationsDirty = false;
+    annotatedParents = parents;
+    pointerTargetTransforms?.clear();
+    return host.annotate(candidates, frame, parents);
+  }
+
   const observer: PacingObserver = {
     onPresent(draw) {
       if (batch.draw) {
@@ -205,13 +291,15 @@ export function startRenderStreamWorker<I>(
       if (hits) batch.pick = client?.pickSnapshot() ?? undefined;
       if (split && extensionSource) {
         const annotate = hits && split.hasAnnotators;
-        if (annotate && batch.pick) candidates = pickCandidates(batch.pick);
+        if (annotate && batch.pick) {
+          candidates = pickCandidates(batch.pick);
+          annotationsDirty = true;
+        }
         if (annotate || split.hasPublishers) {
           const frame = publishFrame(extensionSource, draw.newestSeq, draw.tMs);
           if (frame) {
             if (split.hasPublishers) batch.published = split.publish(frame);
-            if (annotate && candidates)
-              batch.annotations = split.annotate(candidates, frame);
+            if (annotate) batch.annotations = annotateChanged(split, frame);
           }
         }
       }
@@ -237,7 +325,11 @@ export function startRenderStreamWorker<I>(
       lastDrawState = undefined;
       backingInfo = null;
       hints = undefined;
-      candidates = undefined;
+      candidates = [];
+      annotationsDirty = true;
+      checkedEpoch = null;
+      annotatedParents.clear();
+      pointerTargetTransforms?.clear();
     }
     const final = status.kind === "ended" || status.kind === "failed";
     const send = () => {
@@ -338,22 +430,43 @@ export function startRenderStreamWorker<I>(
     }
     try {
       const { extensions, pointerTargets } = setup(command.init as I);
+      if (extensions.some(({ id }) => id === ANNOTATION_OBSERVER_ID))
+        throw new TypeError(
+          `render-stream worker extension id "${ANNOTATION_OBSERVER_ID}" is reserved`,
+        );
+      const invalidateAnnotations = () => {
+        annotationsDirty = true;
+      };
+      const annotationObserver: RenderStreamExtension = {
+        id: ANNOTATION_OBSERVER_ID,
+        onItemMeta: invalidateAnnotations,
+        onItemsRemoved: invalidateAnnotations,
+      };
       if (pointerTargets) {
         if (extensions.some(({ id }) => id === POINTER_TARGET_ANNOTATION))
           throw new TypeError(
             `render-stream worker extension id "${POINTER_TARGET_ANNOTATION}" is reserved`,
           );
+        const transforms = new Map<number, Affine2D>();
+        pointerTargetTransforms = transforms;
         split = new SplitExtensionHost([
           ...extensions,
           {
             id: POINTER_TARGET_ANNOTATION,
-            annotateHit: (hit, query, frame) =>
-              describePointerTarget(
+            annotateHit(hit, query, frame) {
+              const target = describePointerTarget(
                 hit,
                 query,
                 frame.effective,
                 pointerTargets.climb,
-              ),
+              );
+              if (target && !transforms.has(target.key))
+                transforms.set(
+                  target.key,
+                  pointerTargetTransform(frame, target.key),
+                );
+              return target;
+            },
           },
         ]);
       } else if (extensions.length > 0) {
@@ -387,7 +500,7 @@ export function startRenderStreamWorker<I>(
             : undefined,
         },
         loaded,
-        extensions,
+        [...extensions, annotationObserver],
       );
       if (split?.hasPublishers || split?.hasAnnotators)
         extensionSource = client[POINTER_TARGET_SOURCE]();
@@ -464,7 +577,7 @@ export function startRenderStreamWorker<I>(
         client?.wake?.();
         break;
       case "control":
-        split?.control(data.ext, data.msg);
+        if (split?.control(data.ext, data.msg)) annotationsDirty = true;
         break;
       case "test":
         client?.testContext(data.op);

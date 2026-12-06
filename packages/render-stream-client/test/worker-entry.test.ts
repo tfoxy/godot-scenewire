@@ -3,7 +3,7 @@
 import { MessageChannel, type MessagePort } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTEXT_ATTRIBUTES, EMPTY_STATS, pageClock } from "../src/client";
-import { IDENTITY, type ItemQuery } from "../src/extensions";
+import { BATCH_QUERY, IDENTITY, type ItemQuery } from "../src/extensions";
 import { HintTable } from "../src/hints";
 import { loadCore } from "../src/loader";
 import {
@@ -12,8 +12,11 @@ import {
 } from "../src/offscreen-client";
 import {
   coreItemQuery,
+  POINTER_TARGET_ANNOTATION,
   POINTER_TARGET_SOURCE,
+  type PointerTargetAnnotation,
   type PointerTargetSource,
+  pointerTargetAt,
 } from "../src/pointer-targets";
 import type { SplitExtension } from "../src/worker-entry";
 import { startRenderStreamWorker } from "../src/worker-entry";
@@ -55,6 +58,11 @@ const ports: MessagePort[] = [];
 const setup = vi.fn<RenderStreamWorkerSetup<unknown>>(() => ({
   extensions: [],
 }));
+const annotationObserver = {
+  id: "scenewire.annotationObserver",
+  onItemMeta: expect.any(Function),
+  onItemsRemoved: expect.any(Function),
+};
 let now: number;
 let host: ReturnType<typeof makeClient>;
 let clientOptions: OffscreenClientOptions;
@@ -291,7 +299,7 @@ describe("worker receiver handshake over MessageChannel", () => {
         latProbe: true,
       }),
       loaded,
-      [],
+      [annotationObserver],
     );
     expect(setup).toHaveBeenCalledWith(init.init);
     expect(clientOptions.onHeldFrame).toBeUndefined();
@@ -507,7 +515,10 @@ it("runs split hooks on the worker and isolates each uncloneable hook", async ()
   setup.mockReturnValue({ extensions });
   const p = pair();
   await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
-  expect(vi.mocked(createOffscreenClient).mock.calls[0][2]).toEqual(extensions);
+  expect(vi.mocked(createOffscreenClient).mock.calls[0][2]).toEqual([
+    ...extensions,
+    annotationObserver,
+  ]);
   const parent = host[POINTER_TARGET_SOURCE]().query().parent;
   host.pickSnapshot.mockReturnValueOnce({
     order: "drawn",
@@ -537,7 +548,7 @@ it("runs split hooks on the worker and isolates each uncloneable hook", async ()
       ],
     },
   });
-  expect(parent).toHaveBeenCalledTimes(1);
+  expect(parent.mock.calls.filter(([id]) => id === 100)).toHaveLength(1);
   expect(annotateHit.mock.calls.map(([id]) => id)).toEqual([21, 22, 25]);
 
   p.send({ k: "control", ext: "card", msg: "updated" });
@@ -551,7 +562,7 @@ it("runs split hooks on the worker and isolates each uncloneable hook", async ()
   expect(next).not.toHaveProperty("published");
   expect(next).not.toHaveProperty("pick");
   expect(next).not.toHaveProperty("annotations.other");
-  expect(parent).toHaveBeenCalledTimes(2);
+  expect(parent.mock.calls.filter(([id]) => id === 100)).toHaveLength(2);
   expect(error).toHaveBeenCalledTimes(2);
   expect(otherPublish).toHaveBeenCalledTimes(2);
   const otherCalls = otherAnnotate.mock.calls.length;
@@ -560,6 +571,161 @@ it("runs split hooks on the worker and isolates each uncloneable hook", async ()
   expect(otherPublish).toHaveBeenCalledTimes(2);
   expect(otherAnnotate).toHaveBeenCalledTimes(otherCalls);
   expect(error).toHaveBeenCalledTimes(2);
+});
+
+describe("worker hit annotation updates", () => {
+  const annotateHit = vi.fn<NonNullable<SplitExtension["annotateHit"]>>();
+  const publish = vi.fn<NonNullable<SplitExtension["publish"]>>();
+  const onControl = vi.fn();
+  let p: ReturnType<typeof pair>;
+
+  function changedPick(ratio = 1) {
+    const u32 = Uint32Array.from(drawnProxy.u32);
+    new DataView(u32.buffer).setFloat64(4, ratio, true);
+    host.pickSnapshot.mockReturnValueOnce({
+      order: "drawn",
+      ratio: [ratio, 1],
+      u32,
+      f32: Float32Array.from(drawnProxy.f32),
+    });
+  }
+
+  async function draw(tMs: number) {
+    clientOptions.pacingObserver?.onPresent?.({ seqs: [], newestSeq: 7, tMs });
+    const frame = await p.receive();
+    expect(frame?.k).toBe("frame");
+    if (frame?.k !== "frame") throw new Error("expected worker frame");
+    return frame;
+  }
+
+  function receiverExtensions() {
+    return vi.mocked(createOffscreenClient).mock.calls[0][2] ?? [];
+  }
+
+  beforeEach(async () => {
+    annotateHit.mockImplementation((item) => (item === 21 ? "initial" : null));
+    publish.mockReturnValueOnce("first publication");
+    setup.mockReturnValue({
+      extensions: [{ id: "card", annotateHit, publish, onControl }],
+    });
+    p = pair();
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    host.pickSnapshot.mockReturnValue(null);
+    clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
+    expect(await p.receive()).toMatchObject({ k: "status" });
+    changedPick();
+    const first = await draw(1);
+    expect(first).toHaveProperty("pick");
+    expect(first.annotations).toEqual({ card: [[21, "initial"]] });
+    expect(first.published).toEqual({ card: "first publication" });
+    annotateHit.mockClear();
+  });
+
+  it("skips annotations on an unchanged draw and still publishes", async () => {
+    publish.mockReturnValueOnce("later publication");
+    const frame = await draw(2);
+    expect(annotateHit).not.toHaveBeenCalled();
+    expect(frame).not.toHaveProperty("annotations");
+    expect(frame.published).toEqual({ card: "later publication" });
+  });
+
+  it.each([
+    "pick",
+    "metadata",
+    "removal",
+    "control",
+  ] as const)("annotates exactly one draw after a %s update", async (trigger) => {
+    const observer = receiverExtensions().at(-1);
+    annotateHit.mockImplementation((item) => (item === 22 ? "updated" : null));
+    switch (trigger) {
+      case "pick":
+        changedPick(2);
+        break;
+      case "metadata":
+        expect(observer?.onItemMeta).toBeTypeOf("function");
+        observer?.onItemMeta?.({ form: "delta", items: [] });
+        break;
+      case "removal":
+        expect(observer?.onItemsRemoved).toBeTypeOf("function");
+        observer?.onItemsRemoved?.(Uint32Array.of(100));
+        break;
+      case "control":
+        p.send({ k: "control", ext: "card", msg: "updated" });
+        await vi.waitFor(() => expect(onControl).toHaveBeenCalledOnce());
+        break;
+    }
+    expect(annotateHit).not.toHaveBeenCalled();
+    const next = await draw(2);
+    expect(next.annotations).toEqual({ card: [[22, "updated"]] });
+    if (trigger === "pick") expect(next).toHaveProperty("pick");
+    else expect(next).not.toHaveProperty("pick");
+    expect(annotateHit.mock.calls.map(([id]) => id)).toEqual([21, 22, 25]);
+
+    annotateHit.mockClear();
+    expect(await draw(3)).not.toHaveProperty("annotations");
+    expect(annotateHit).not.toHaveBeenCalled();
+  });
+
+  it("posts an empty annotation map when a pass clears the last hit", async () => {
+    annotateHit.mockReturnValue(null);
+    p.send({ k: "control", ext: "card", msg: "clear" });
+    await vi.waitFor(() => expect(onControl).toHaveBeenCalledOnce());
+    expect((await draw(2)).annotations).toEqual({});
+    expect(annotateHit).toHaveBeenCalledTimes(3);
+    expect(await draw(3)).not.toHaveProperty("annotations");
+  });
+
+  it.each([
+    { hasPick: true },
+    { hasPick: false },
+  ])("refreshes only the first draw after reconnect with pick available = $hasPick", async ({
+    hasPick,
+  }) => {
+    clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
+    expect(await p.receive()).toMatchObject({ k: "status" });
+    if (hasPick) changedPick(); // The core starts the connection with an empty cache.
+    const first = await draw(2);
+    expect(first.conn).toBe(2);
+    expect(first.annotations).toEqual(
+      hasPick ? { card: [[21, "initial"]] } : {},
+    );
+    if (hasPick)
+      expect(first.pick?.u32).toEqual(Uint32Array.from(drawnProxy.u32));
+    else expect(first).not.toHaveProperty("pick");
+    expect(annotateHit).toHaveBeenCalledTimes(hasPick ? 3 : 0);
+
+    annotateHit.mockClear();
+    const second = await draw(3);
+    expect(second).not.toHaveProperty("pick");
+    expect(second).not.toHaveProperty("annotations");
+    expect(annotateHit).not.toHaveBeenCalled();
+  });
+
+  it("keeps the annotation observer out of publications, annotations and control", async () => {
+    expect(receiverExtensions().at(-1)).toEqual(annotationObserver);
+    p.send({ k: "control", ext: annotationObserver.id, msg: "ignored" });
+    p.send({ k: "wake" });
+    await vi.waitFor(() => expect(host.wake).toHaveBeenCalledOnce());
+    const frame = await draw(2);
+    expect(frame).not.toHaveProperty("published");
+    expect(frame).not.toHaveProperty("annotations");
+    expect(annotateHit).not.toHaveBeenCalled();
+    expect(onControl).not.toHaveBeenCalled();
+  });
+});
+
+it("rejects a setup extension using the reserved annotation observer id", async () => {
+  setup.mockReturnValue({ extensions: [{ id: annotationObserver.id }] });
+  const p = pair();
+  p.send(init);
+  expect(await p.receive()).toMatchObject({ k: "ready" });
+  p.send({ k: "canvas", canvas: adopted });
+  p.send({ k: "dispose" });
+  expect(await p.receive()).toMatchObject({
+    k: "status",
+    status: { kind: "failed", detail: expect.stringContaining("is reserved") },
+  });
+  expect(createOffscreenClient).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -621,6 +787,246 @@ it.each([
   });
   if (mode === "custom")
     expect(climb.mock.calls.map(([hit]) => hit)).toEqual([21, 22, 25]);
+});
+
+it.each([
+  { scenario: "after a reparent", advanceEpoch: true, reparent: true },
+  { scenario: "at the same epoch", advanceEpoch: false, reparent: false },
+  {
+    scenario: "at a new epoch with the same chains",
+    advanceEpoch: true,
+    reparent: false,
+  },
+  {
+    scenario: "after a reparent without an epoch",
+    advanceEpoch: null,
+    reparent: true,
+  },
+])("checks worker pointer target ancestry $scenario", async ({
+  advanceEpoch,
+  reparent,
+}) => {
+  const query = host[POINTER_TARGET_SOURCE]().query();
+  let epoch = 1;
+  let parent = 100;
+  if (advanceEpoch !== null) {
+    Object.assign(query, {
+      [BATCH_QUERY]: {
+        epoch: () => epoch,
+        rows: vi.fn(),
+        visibleMany: vi.fn(),
+      },
+    });
+  }
+  query.parent.mockImplementation((id) =>
+    id === 21 ? parent : id === 22 ? 100 : null,
+  );
+  const climb = vi.fn(
+    (hit: number, current: ItemQuery) => current.parent(hit) ?? undefined,
+  );
+  setup.mockReturnValue({ extensions: [], pointerTargets: { climb } });
+  const p = pair();
+  await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+  expect(await p.receive()).toEqual({ k: "pointer-targets" });
+  host.pickSnapshot.mockReturnValue(null).mockReturnValueOnce({
+    order: "drawn",
+    ratio: [1, 1],
+    u32: Uint32Array.from(drawnProxy.u32),
+    f32: Float32Array.from(drawnProxy.f32),
+  });
+  const present = (tMs: number) =>
+    clientOptions.pacingObserver?.onPresent?.({ seqs: [], newestSeq: 7, tMs });
+  const target = (key: number) => ({
+    annotations: {
+      [POINTER_TARGET_ANNOTATION]: expect.arrayContaining([
+        [21, expect.objectContaining({ key })],
+      ]),
+    },
+  });
+  present(1);
+  expect(await p.receive()).toMatchObject(target(100));
+
+  climb.mockClear();
+  query.parent.mockClear();
+  if (reparent) parent = 200;
+  if (advanceEpoch) epoch++;
+  present(2);
+  const next = await p.receive();
+  expect(next).not.toHaveProperty("pick");
+  if (reparent) {
+    expect(next).toMatchObject(target(200));
+    expect(climb).toHaveBeenCalledTimes(3);
+  } else {
+    expect(next).not.toHaveProperty("annotations");
+    expect(climb).not.toHaveBeenCalled();
+  }
+  if (advanceEpoch === false) {
+    expect(query.parent).not.toHaveBeenCalled();
+  } else {
+    const walked = reparent ? [21, 200, 22, 100, 25] : [21, 100, 22, 25];
+    expect(query.parent.mock.calls.map(([id]) => id)).toEqual(walked);
+  }
+
+  climb.mockClear();
+  query.parent.mockClear();
+  present(3);
+  expect(await p.receive()).not.toHaveProperty("annotations");
+  expect(climb).not.toHaveBeenCalled();
+  if (advanceEpoch !== null) expect(query.parent).not.toHaveBeenCalled();
+});
+
+describe("worker annotation inputs outside the pick snapshot", () => {
+  let epoch: number;
+  let p: ReturnType<typeof pair>;
+  let source: ReturnType<
+    ReturnType<typeof makeClient>[typeof POINTER_TARGET_SOURCE]
+  >;
+
+  beforeEach(() => {
+    epoch = 1;
+    source = host[POINTER_TARGET_SOURCE]();
+    Object.assign(source.query(), {
+      [BATCH_QUERY]: {
+        epoch: () => epoch,
+        rows: vi.fn(),
+        visibleMany: vi.fn(),
+      },
+    });
+    host.pickSnapshot.mockReturnValue(null).mockReturnValueOnce({
+      order: "drawn",
+      ratio: [1, 1],
+      u32: Uint32Array.from(drawnProxy.u32),
+      f32: Float32Array.from(drawnProxy.f32),
+    });
+    p = pair();
+  });
+
+  async function draw(tMs: number) {
+    clientOptions.pacingObserver?.onPresent?.({ seqs: [], newestSeq: 7, tMs });
+    const frame = await p.receive();
+    if (frame?.k !== "frame") throw new Error("expected worker frame");
+    return frame;
+  }
+
+  it("detects a reparent in the shared tail of a deep ancestor chain", async () => {
+    let root = 999;
+    const query = source.query();
+    query.parent.mockImplementation((id) => {
+      if (id === 21) return 1000;
+      if (id === 22) return 1254;
+      if (id >= 1000 && id < 1255) return id + 1;
+      return id === 1255 ? root : null;
+    });
+    const annotateHit = vi.fn<NonNullable<SplitExtension["annotateHit"]>>(
+      (item, current) => {
+        if (item !== 22) return null;
+        const parent = current.parent(item);
+        const grandparent = parent === null ? null : current.parent(parent);
+        return grandparent === null ? null : current.parent(grandparent);
+      },
+    );
+    setup.mockReturnValue({ extensions: [{ id: "tail", annotateHit }] });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect((await draw(1)).annotations).toEqual({ tail: [[22, 999]] });
+
+    root = 888;
+    epoch++;
+    const next = await draw(2);
+    expect(next).not.toHaveProperty("pick");
+    expect(next.annotations).toEqual({ tail: [[22, 888]] });
+  });
+
+  it.each([
+    { scenario: "moves a target with a compensated child", moves: true },
+    { scenario: "keeps the transform and ancestry", moves: false },
+  ])("checks target transforms when the scene $scenario", async ({ moves }) => {
+    let targetX = 0;
+    const query = source.query();
+    query.parent.mockImplementation((id) => (id === 21 ? 100 : null));
+    query.transform.mockImplementation((id) =>
+      id === 100 ? [1, 0, 0, 1, targetX, 0] : null,
+    );
+    const climb = vi.fn((item: number, current: ItemQuery) =>
+      item === 21 ? current.parent(item) : null,
+    );
+    setup.mockReturnValue({ extensions: [], pointerTargets: { climb } });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    function localX(frame: Awaited<ReturnType<typeof draw>>) {
+      const hit = frame.annotations?.[POINTER_TARGET_ANNOTATION]?.[0];
+      expect(hit?.[0]).toBe(21);
+      return pointerTargetAt(
+        hit?.[1] as PointerTargetAnnotation,
+        { x: 24, y: 13 },
+        frame.seq,
+      ).local.x;
+    }
+    expect(localX(await draw(1))).toBe(24);
+
+    climb.mockClear();
+    query.transform.mockClear();
+    source.effective.mockClear();
+    if (moves) {
+      // The child's opposite parent-space translation preserves the pick geometry.
+      targetX += 20;
+    }
+    epoch++;
+    const next = await draw(2);
+    expect(next).not.toHaveProperty("pick");
+    if (moves) {
+      expect(localX(next)).toBe(4);
+      expect(climb).toHaveBeenCalledTimes(3);
+    } else {
+      expect(next).not.toHaveProperty("annotations");
+      expect(climb).not.toHaveBeenCalled();
+      expect(query.transform.mock.calls).toEqual([[100]]);
+      expect(source.effective.mock.calls).toEqual([[100]]);
+    }
+
+    query.parent.mockClear();
+    query.transform.mockClear();
+    source.effective.mockClear();
+    expect(await draw(3)).not.toHaveProperty("annotations");
+    // A held epoch skips the ancestry walk; recorded targets are still compared.
+    expect(query.parent).not.toHaveBeenCalled();
+    expect(query.transform.mock.calls).toEqual([[100]]);
+    expect(source.effective.mock.calls).toEqual([[100]]);
+  });
+
+  it("refreshes a pointer target moved only by an extension override at a held epoch", async () => {
+    let overrideX = 0;
+    const query = source.query();
+    query.parent.mockImplementation((id) => (id === 21 ? 100 : null));
+    query.transform.mockImplementation((id) =>
+      id === 100 ? [1, 0, 0, 1, 0, 0] : null,
+    );
+    source.effective.mockImplementation((id) =>
+      id === 100 ? [1, 0, 0, 1, overrideX, 0] : IDENTITY,
+    );
+    const climb = vi.fn((item: number, current: ItemQuery) =>
+      item === 21 ? current.parent(item) : null,
+    );
+    setup.mockReturnValue({ extensions: [], pointerTargets: { climb } });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    function localX(frame: Awaited<ReturnType<typeof draw>>) {
+      const hit = frame.annotations?.[POINTER_TARGET_ANNOTATION]?.[0];
+      expect(hit?.[0]).toBe(21);
+      return pointerTargetAt(
+        hit?.[1] as PointerTargetAnnotation,
+        { x: 24, y: 13 },
+        frame.seq,
+      ).local.x;
+    }
+    expect(localX(await draw(1))).toBe(24);
+
+    // A compensated child override keeps the pick geometry; overrides leave the epoch alone.
+    overrideX = 20;
+    const next = await draw(2);
+    expect(next).not.toHaveProperty("pick");
+    expect(localX(next)).toBe(4);
+    expect(await draw(3)).not.toHaveProperty("annotations");
+  });
 });
 
 it("forwards test context commands to the adopted canvas receiver", async () => {

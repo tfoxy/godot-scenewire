@@ -79,12 +79,19 @@ export class SplitExtensionHost {
     return changed.length === 0 ? undefined : Object.fromEntries(changed);
   }
 
-  annotate(items: readonly number[], frame: PublishFrame): HitAnnotations {
+  annotate(
+    items: readonly number[],
+    frame: PublishFrame,
+    ancestors: ReadonlyMap<number, number | null>,
+  ): HitAnnotations {
+    // Keep other parent lookups out of the ancestry used for invalidation.
     const parents = new Map<number, number | null>();
     const base = frame.query;
     const query: ItemQuery = {
       ...base,
       parent(id) {
+        const ancestor = ancestors.get(id);
+        if (ancestor !== undefined) return ancestor;
         const cached = parents.get(id);
         if (cached !== undefined) return cached;
         const parent = base.parent(id);
@@ -126,12 +133,15 @@ export class SplitExtensionHost {
     }
   }
 
-  control(id: string, message: unknown): void {
+  control(id: string, message: unknown): boolean {
     try {
-      this.byId.get(id)?.onControl?.(message);
+      const ext = this.byId.get(id);
+      if (!ext?.onControl) return false;
+      ext.onControl(message);
     } catch (error) {
       this.warn(id, "onControl", error);
     }
+    return true;
   }
 
   private clone<T>(id: string, hook: Hook, value: T): T | undefined {
@@ -191,7 +201,9 @@ export function mainSplitAdapter(
       );
       return frame ? host.annotateLive(id, item, frame) : null;
     },
-    control: (id: string, message: unknown) => host.control(id, message),
+    control(id: string, message: unknown): void {
+      host.control(id, message);
+    },
     reset: () => {
       lastDraw = undefined;
     },

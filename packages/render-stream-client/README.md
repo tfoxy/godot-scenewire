@@ -108,8 +108,15 @@ the receiver draws. Three optional hooks let the page exchange data with the ext
   value arrives and returns an unsubscribe function.
 - `annotateHit(item, query, frame)` supplies a structured-cloneable value for a pick candidate.
   Return `null` to omit it. Read it synchronously with `client.hitAnnotation(id, item)`, which
-  returns `null` when there is no annotation. Worker picking is on by default and can be disabled
-  with `hits: false`.
+  returns `null` when there is no annotation. The worker refreshes annotations on the first draw
+  of a connection, on a change to the pick snapshot (the candidates' drawn geometry and hit
+  filtering) or a candidate's ancestor chain, and on the next draw after an item metadata
+  batch, item removal, or control message delivered to an extension. The built-in
+  pointer-target annotation also triggers a refresh when its target's transform changes.
+  Annotations should depend only on these inputs and on extension state changed by `onControl`
+  or the item hooks. An annotation based on another query answer, such as another item's
+  transform or rect or a subtree rect, can stay stale until one of these inputs changes.
+  Worker picking is on by default and can be disabled with `hits: false`.
 - `onControl(message)` receives the structured-cloneable message sent by
   `client.control(id, message)`. Call `session.requestRedraw()` from the extension if the message
   changes what it draws.
