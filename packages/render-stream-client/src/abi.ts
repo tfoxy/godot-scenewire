@@ -201,6 +201,8 @@ export interface GswRs {
   flipbook_tick?(localUs: number, picture: boolean): number;
   tween_diagnostics_json?(): string;
   query_display_transform?(id: number): number;
+  /** The item parent id, or -1 when there is no item parent or no item. */
+  query_parent?(id: number): number;
   /** 1 when the item's row was written at `query_item_ptr()` (14 f64), 0 for no such item. */
   query_item(id: number): number;
   query_item_ptr(): number;

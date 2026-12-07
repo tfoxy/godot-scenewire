@@ -1068,7 +1068,7 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
   };
   const unknown = [-1, ...new Array(ROW - 1).fill(0)];
 
-  function queryHarness() {
+  function queryHarness(growOn?: "query_ids" | "items_visible") {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 });
     const instances: FakeQueryCore[] = [];
     class FakeQueryCore {
@@ -1097,6 +1097,7 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
         return rows[id] ? rows[id][1] : 2;
       }
       query_ids() {
+        if (growOn === "query_ids") memory.grow(1);
         return 2048;
       }
       query_items(n: number) {
@@ -1106,6 +1107,7 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
         return 4096;
       }
       items_visible(n: number) {
+        if (growOn === "items_visible") memory.grow(1);
         const ids = new Uint32Array(memory.buffer, 2048, n);
         const out = new Uint8Array(memory.buffer, 4096, n);
         for (let k = 0; k < n; k++) out[k] = rows[ids[k]] ? rows[ids[k]][1] : 2;
@@ -1137,6 +1139,28 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     core.dispose();
   });
 
+  it("prefers the parent export and can read the item row on older wasm", () => {
+    const { core, instances } = queryHarness();
+    expect([
+      core.queryParent(6),
+      core.queryParent(5),
+      core.queryParent(99),
+    ]).toEqual([5, null, null]);
+    expect(instances[0].itemCalls).toBe(3);
+
+    const query = vi.fn((id: number) => (id === 6 ? 0xffffffff : -1));
+    Object.assign(instances[0], { query_parent: query });
+    expect([
+      core.queryParent(6),
+      core.queryParent(5),
+      core.queryParent(99),
+    ]).toEqual([0xffffffff, null, null]);
+    expect(query.mock.calls).toEqual([[6], [5], [99]]);
+    expect(instances[0].itemCalls).toBe(3);
+    core.dispose();
+    expect(core.queryParent(6)).toBeNull();
+  });
+
   it("answers visibility and batches without the per-item query", () => {
     const { core, instances, memory } = queryHarness();
     expect(core.itemVisible(5)).toBe(true);
@@ -1157,6 +1181,25 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     core.queryItems([5], out);
     expect([...out.subarray(0, ROW)]).toEqual(unknown);
     expect(core.itemVisible(5)).toBe(false);
+  });
+
+  it("reads batch rows when query_ids grows WASM memory", () => {
+    const { core } = queryHarness("query_ids");
+    const out = new Float64Array(3 * ROW);
+    core.queryItems([6, 99, 5], out);
+    expect([...out]).toEqual([...rows[6], ...unknown, ...rows[5]]);
+    core.dispose();
+  });
+
+  it.each([
+    "query_ids",
+    "items_visible",
+  ] as const)("reads batch visibility when %s grows WASM memory", (growOn) => {
+    const { core } = queryHarness(growOn);
+    const out = new Uint8Array(3);
+    core.itemsVisible([6, 99, 5], out);
+    expect([...out]).toEqual([0, 0, 1]);
+    core.dispose();
   });
 
   it("moves the epoch with the instance's and past it on a new instance", () => {

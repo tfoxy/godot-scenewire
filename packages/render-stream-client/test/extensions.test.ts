@@ -21,6 +21,7 @@ import {
   type RenderStreamExtension,
 } from "../src/extensions";
 import { clientHello } from "../src/hello";
+import { coreItemQuery } from "../src/pointer-targets";
 import { ENDPOINT, FakeCore, harness, msg, session, tx } from "./fakes";
 
 const E13 = { ...ENDPOINT, protocol: 13 as const };
@@ -1329,6 +1330,35 @@ describe("render-stream client item queries (I1/I2)", () => {
       hitTest: q.hitTest,
     };
   }
+
+  it("prefers the parent query and can fall back to the item row", () => {
+    const core = new ExtCore();
+    const queryItem = vi.spyOn(core, "queryItem");
+    const queryParent = vi.fn((id: number) => (id === 3 ? 2 : null));
+    const host = new ExtensionHost([]);
+    host.bind(core);
+    const bare = coreItemQuery(() => core);
+    for (const query of [host.query, bare]) {
+      expect([query.parent(3), query.parent(1), query.parent(99)]).toEqual([
+        2,
+        null,
+        null,
+      ]);
+    }
+    expect(queryItem.mock.calls).toEqual([[3], [1], [99], [3], [1], [99]]);
+
+    queryItem.mockClear();
+    Object.assign(core, { queryParent });
+    for (const query of [host.query, bare]) {
+      expect([query.parent(3), query.parent(1), query.parent(99)]).toEqual([
+        2,
+        null,
+        null,
+      ]);
+    }
+    expect(queryItem).not.toHaveBeenCalled();
+    expect(queryParent.mock.calls).toEqual([[3], [1], [99], [3], [1], [99]]);
+  });
 
   it("visible reads the core's visibility walk, not the item query", () => {
     let queries = 0;

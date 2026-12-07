@@ -673,6 +673,21 @@ fn queries_read_the_game_state() {
     assert!(b.query_item(&s, 99).is_none());
 }
 
+#[test]
+fn query_parent_matches_the_item_row() {
+    let s = base();
+    let mut a = applier();
+    a.apply(&s, &full_delta(&s), &PayloadStore::default());
+    for &id in s.items.keys() {
+        assert_eq!(
+            a.query_parent(&s, id),
+            a.query_item(&s, id).map(|f| f.parent),
+            "item {id}"
+        );
+    }
+    assert_eq!(a.query_parent(&s, 99), None);
+}
+
 // ------------------------------------------------------------------------- I1: cheap visibility
 
 /// `item_visible` is `query_item`'s `visible`, item by item, unknown ids None.

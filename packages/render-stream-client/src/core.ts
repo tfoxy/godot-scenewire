@@ -1357,6 +1357,13 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     return v;
   }
 
+  queryParent(id: number): number | null {
+    const g = this.instance;
+    if (!g) return null;
+    const parent = g.query_parent ? g.query_parent(id) : this.queryItem(id)[0];
+    return parent >= 0 ? parent : null;
+  }
+
   itemVisible(id: number): boolean {
     return this.instance !== null && this.instance.item_visible(id) === 1;
   }
@@ -1369,7 +1376,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       return;
     }
     if (n === 0) return;
-    new Uint32Array(this.memory.buffer, g.query_ids(n), n).set(ids);
+    const idsPtr = g.query_ids(n);
+    new Uint32Array(this.memory.buffer, idsPtr, n).set(ids);
     const p = g.query_items(n);
     out.set(new Float64Array(this.memory.buffer, p, n * ITEM_ROW_STRIDE));
   }
@@ -1381,8 +1389,10 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       out.fill(0, 0, n);
       return;
     }
-    new Uint32Array(this.memory.buffer, g.query_ids(n), n).set(ids);
-    const v = new Uint8Array(this.memory.buffer, g.items_visible(n), n);
+    const idsPtr = g.query_ids(n);
+    new Uint32Array(this.memory.buffer, idsPtr, n).set(ids);
+    const visibilityPtr = g.items_visible(n);
+    const v = new Uint8Array(this.memory.buffer, visibilityPtr, n);
     for (let k = 0; k < n; k++) out[k] = v[k] === 1 ? 1 : 0;
   }
 

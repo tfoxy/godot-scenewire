@@ -5,9 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTEXT_ATTRIBUTES, EMPTY_STATS, pageClock } from "../src/client";
 import {
   BATCH_QUERY,
+  type ExtensionCore,
   ExtensionHost,
   IDENTITY,
+  ITEM_ROW_STRIDE,
   type ItemQuery,
+  queryItemRows,
 } from "../src/extensions";
 import { HintTable } from "../src/hints";
 import { loadCore } from "../src/loader";
@@ -876,6 +879,8 @@ it.each([
     expect(query.parent).not.toHaveBeenCalled();
   } else {
     const walked = reparent ? [21, 200, 22, 100, 25] : [21, 100, 22, 25];
+    // Without a batch query, row reads also ask for each recorded target's parent.
+    if (advanceEpoch === null) walked.push(100, 25);
     expect(query.parent.mock.calls.map(([id]) => id)).toEqual(walked);
   }
 
@@ -888,6 +893,8 @@ it.each([
 });
 
 describe("worker annotation inputs outside the pick snapshot", () => {
+  const batchRows =
+    vi.fn<(ids: ArrayLike<number>, out: Float64Array) => void>();
   let epoch: number;
   let p: ReturnType<typeof pair>;
   let source: ReturnType<
@@ -897,10 +904,15 @@ describe("worker annotation inputs outside the pick snapshot", () => {
   beforeEach(() => {
     epoch = 1;
     source = host[POINTER_TARGET_SOURCE]();
-    Object.assign(source.query(), {
+    const query = source.query();
+    const publicQuery = { ...query };
+    batchRows.mockImplementation((ids, out) =>
+      queryItemRows(publicQuery, ids, out),
+    );
+    Object.assign(query, {
       [BATCH_QUERY]: {
         epoch: () => epoch,
-        rows: vi.fn(),
+        rows: batchRows,
         visibleMany: vi.fn(),
       },
     });
@@ -936,6 +948,117 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     );
     return extensions.overrides;
   }
+
+  it("batches all recorded target transforms on refresh and reuses them on held draws", async () => {
+    let x = 10;
+    const row = (id: number) =>
+      id === 21
+        ? [-1, 1, 1, 1, 0, 0, 1, x, 0, 0, 0, 0, 0, 0]
+        : [-1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const core = {
+      queryItem: vi.fn((id: number) => (id === 21 ? row(id) : [])),
+      queryItems: vi.fn((ids: ArrayLike<number>, out: Float64Array) => {
+        for (let k = 0; k < ids.length; k++) {
+          out.set(row(ids[k]), k * ITEM_ROW_STRIDE);
+        }
+      }),
+      queryParent: () => null,
+      queryEpoch: () => epoch,
+      itemMetaJson: () => "",
+      setLogRemoved: vi.fn(),
+      takeRemoved: () => new Uint32Array(0),
+      setOverrides: vi.fn(),
+      refreshOverrides: () => 0,
+      itemVisible: () => false,
+      itemsVisible: vi.fn(),
+      queryControlRect: () => [],
+      querySubtreeRect: () => [],
+      queryChildren: () => new Uint32Array(0),
+      hitTest: () => null,
+      setHitFilters: vi.fn(),
+      setPickOrder: vi.fn(),
+    } satisfies ExtensionCore;
+    const extensions = new ExtensionHost([]);
+    extensions.bind(core);
+    Object.assign(source.query(), extensions.query);
+
+    const climb = (id: number) => (id === 21 || id === 22 ? id : null);
+    setup.mockReturnValue({ extensions: [], pointerTargets: { climb } });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    expect(await draw(1)).toHaveProperty("annotations");
+    core.queryItem.mockClear();
+
+    x = 20;
+    epoch++;
+    const refreshed = await draw(2);
+    expect(refreshed.annotations?.[POINTER_TARGET_ANNOTATION]).toMatchObject([
+      [21, { inv: [1, -0, -0, 1, -20, -0] }],
+      [22, { inv: [1, -0, -0, 1, -0, -0] }],
+    ]);
+    expect(core.queryItems).toHaveBeenCalledExactlyOnceWith(
+      [21, 22],
+      expect.any(Float64Array),
+    );
+    expect(core.queryItem).not.toHaveBeenCalled();
+    const scratch = core.queryItems.mock.calls[0][1];
+
+    core.queryItems.mockClear();
+    expect(await draw(3)).not.toHaveProperty("annotations");
+    expect(core.queryItems).not.toHaveBeenCalled();
+    expect(core.queryItem).not.toHaveBeenCalled();
+
+    epoch++;
+    expect(await draw(4)).not.toHaveProperty("annotations");
+    expect(core.queryItems).toHaveBeenCalledTimes(1);
+    expect(core.queryItems.mock.calls[0][1]).toBe(scratch);
+    expect(core.queryItem).not.toHaveBeenCalled();
+    expect(host.pickSnapshot).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([
+    "epoch",
+    "pick snapshot",
+  ] as const)("retries a failed target transform batch after a changed %s", async (changed) => {
+    let x = 10;
+    source.query().transform.mockImplementation(() => [1, 0, 0, 1, x, 0]);
+    setup.mockReturnValue({
+      extensions: [],
+      pointerTargets: { climb: (id) => (id === 21 ? id : null) },
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    expect(await draw(1)).toHaveProperty("annotations");
+
+    x = 20;
+    if (changed === "epoch") epoch++;
+    else
+      host.pickSnapshot.mockReturnValueOnce({
+        order: "drawn",
+        ratio: [1, 1],
+        u32: Uint32Array.from(drawnProxy.u32),
+        f32: Float32Array.from(drawnProxy.f32),
+      });
+    batchRows.mockImplementationOnce(() => {
+      throw new Error("target query failed");
+    });
+    await expect(draw(2)).rejects.toThrow("target query failed");
+
+    // The loop catches the observer error. The next draw flushes the failed one first.
+    const failed = await draw(3);
+    expect(failed.tMs).toBe(2);
+    expect(failed).not.toHaveProperty("annotations");
+    expect(await p.receive()).toMatchObject({
+      k: "frame",
+      tMs: 3,
+      annotations: {
+        [POINTER_TARGET_ANNOTATION]: [[21, { inv: [1, -0, -0, 1, -20, -0] }]],
+      },
+    });
+    expect(batchRows).toHaveBeenCalledTimes(2);
+    expect(await draw(4)).not.toHaveProperty("annotations");
+    expect(batchRows).toHaveBeenCalledTimes(2);
+  });
 
   it("detects a reparent in the shared tail of a deep ancestor chain", async () => {
     let root = 999;

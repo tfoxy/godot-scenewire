@@ -367,6 +367,8 @@ export interface ExtensionCore {
   /** `[parent, visible, has_xform, xform x6, has_rect, rect x4]`, or empty. The answer may be
    * the core's one scratch row. Read it before the next `queryItem` or `queryDisplayedTransform`. */
   queryItem(id: number): ArrayLike<number>;
+  /** `queryItem`'s parent slot, or null for no item parent or no item. */
+  queryParent?(id: number): number | null;
   /** The shared base for `displayedTransform` and `setGlobal`, before extension transforms. */
   queryDisplayedTransform?(id: number): Affine2D | null;
   /** `queryItem`'s `visible` from the ancestor walk alone (false for no such item). */
@@ -777,6 +779,7 @@ export class ExtensionHost {
     this.drawers = exts.filter((e) => e.beforeDraw !== undefined);
     const query: ItemQuery & RawItemQuery & BatchItemQuery = {
       parent: (id) => {
+        if (this.core?.queryParent) return this.core.queryParent(id);
         const f = this.item(id);
         return f.length > 0 && f[0] >= 0 ? f[0] : null;
       },

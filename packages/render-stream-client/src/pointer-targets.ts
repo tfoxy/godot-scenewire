@@ -126,6 +126,7 @@ export function coreItemQuery(
   core: () => Pick<
     ExtensionCore,
     | "queryItem"
+    | "queryParent"
     | "queryDisplayedTransform"
     | "itemVisible"
     | "queryChildren"
@@ -137,8 +138,10 @@ export function coreItemQuery(
   const item = (id: number): ArrayLike<number> => core()?.queryItem(id) ?? [];
   const query: ItemQuery = {
     parent: (id) => {
-      const f = item(id);
-      return f.length > 0 && f[0] >= 0 ? f[0] : null;
+      const current = core();
+      if (current?.queryParent) return current.queryParent(id);
+      const f = current?.queryItem(id);
+      return f && f.length > 0 && f[0] >= 0 ? f[0] : null;
     },
     children: (id) => core()?.queryChildren(id) ?? new Uint32Array(0),
     transform: (id) => {

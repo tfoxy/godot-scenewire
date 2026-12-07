@@ -4554,6 +4554,17 @@ impl GswRs {
         u32::from(write_row(a, v.state(), id, &mut self.query.item, ratio))
     }
 
+    /// The item parent id in the newest accepted state, or -1 if there is no item parent,
+    /// no such item, or no state.
+    pub fn query_parent(&self, id: u32) -> f64 {
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
+            return -1.0;
+        };
+        a.query_parent(v.state(), id)
+            .flatten()
+            .map_or(-1.0, f64::from)
+    }
+
     /// Internal extension composition base: tweens included, extension overrides excluded.
     /// Reuses the item scratch row, without changing public host query semantics or epochs.
     pub fn query_display_transform(&mut self, id: u32) -> u32 {
@@ -6085,8 +6096,36 @@ mod ablation_tests {
     }
 
     #[test]
+    fn query_parent() {
+        use fixture_core::validate::{Options, Validator};
+        use fixture_core::wire;
+
+        std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
+        let mut g = super::GswRs::new_without_canvas("{}").unwrap();
+        assert_eq!(g.query_parent(11), -1.0);
+
+        let data = include_bytes!("../../../protocol/golden-17/full.rs17");
+        let spans = wire::split_records(data, 17).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(17)).unwrap();
+        // Sequence 9 has item 11 under item 10. The next transaction removes item 11.
+        for span in &spans[1..=9] {
+            v.accept(span.bytes(data), span.offset).unwrap();
+        }
+        g.validator = Some(v);
+        g.applier = Some(Applier::new(viewport()));
+
+        let epoch = g.query_epoch();
+        assert_eq!(g.query_parent(11), 10.0);
+        assert_eq!(g.query_parent(10), -1.0);
+        assert_eq!(g.query_parent(u32::MAX), -1.0);
+        assert_eq!(g.query_epoch(), epoch);
+    }
+
+    #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_backing_picks_and_queries_stay_in_presentation_pixels() {
+        // The Node WASM runner calls exported regressions directly.
+        query_parent();
         let mut it = item(1, ON_ROOT, rect_cmds([8.0, 4.0, 32.0, 16.0], [1.0; 4]));
         it.custom_rect = true;
         it.custom_rect_rect = [8.0, 4.0, 32.0, 16.0];

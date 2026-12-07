@@ -3,9 +3,11 @@ import type { RenderStreamBackingInfo } from "./core";
 import {
   type Affine2D,
   IDENTITY,
+  ITEM_ROW_STRIDE,
   type ItemQuery,
   mulAffine,
   queryEpoch,
+  queryItemRows,
   type RenderStreamExtension,
 } from "./extensions";
 import type { HintEntry } from "./hints";
@@ -136,6 +138,7 @@ export function startRenderStreamWorker<I>(
   // A target's query transform T is valid while both the epoch and pick snapshot hold.
   // The snapshot carries the backing ratio, which can change T at a held epoch.
   const targetQueryTransforms = new Map<number, Affine2D>();
+  let targetQueryRows: Float64Array | undefined;
   let pointerTargetTransforms: Map<number, Affine2D> | undefined;
   let recordedTargetHasNaN = false;
   let closed = false;
@@ -275,16 +278,14 @@ export function startRenderStreamWorker<I>(
     const refreshQuery =
       pickChanged || epoch === null || epoch !== checkedEpoch;
     if (refreshQuery) targetQueryTransforms.clear();
-    checkedEpoch = epoch;
 
-    let parentsChanged = false;
-    if (refreshQuery) {
-      const parents = candidateParents(candidates, frame.query);
-      parentsChanged =
-        !annotationsDirty && !sameParents(checkedParents, parents);
-      checkedParents = parents;
-      checkedCandidates = candidates;
-    }
+    const parents = refreshQuery
+      ? candidateParents(candidates, frame.query)
+      : checkedParents;
+    const parentsChanged =
+      refreshQuery &&
+      !annotationsDirty &&
+      !sameParents(checkedParents, parents);
 
     // A NaN in the recorded transform always compares unequal, even on a held epoch.
     let targetsMoved = recordedTargetHasNaN;
@@ -294,8 +295,29 @@ export function startRenderStreamWorker<I>(
         pointerTargetTransforms.size !== 0 &&
         (refreshQuery || revision !== comparedRevision)
       ) {
+        if (refreshQuery || targetQueryTransforms.size === 0) {
+          const ids = [...pointerTargetTransforms.keys()];
+          const rows = queryItemRows(frame.query, ids, targetQueryRows);
+          targetQueryRows = rows;
+          for (let k = 0; k < ids.length; k++) {
+            const b = k * ITEM_ROW_STRIDE;
+            targetQueryTransforms.set(
+              ids[k],
+              rows[b + 2] === 0
+                ? IDENTITY
+                : [
+                    rows[b + 3],
+                    rows[b + 4],
+                    rows[b + 5],
+                    rows[b + 6],
+                    rows[b + 7],
+                    rows[b + 8],
+                  ],
+            );
+          }
+        }
         const effective = source.memoizedEffective((id) => {
-          const parent = checkedParents.get(id);
+          const parent = parents.get(id);
           return parent === undefined ? frame.query.parent(id) : parent;
         });
         targetsMoved = !samePointerTargetTransforms(
@@ -308,6 +330,12 @@ export function startRenderStreamWorker<I>(
       comparedRevision = revision;
     }
 
+    // Keep the previous inputs until comparison succeeds so a failed batch is retried.
+    if (refreshQuery) {
+      checkedEpoch = epoch;
+      checkedCandidates = candidates;
+      checkedParents = parents;
+    }
     if (!annotationsDirty && !targetsMoved && !parentsChanged) return;
     annotationsDirty = false;
     recordedTargetHasNaN = false;

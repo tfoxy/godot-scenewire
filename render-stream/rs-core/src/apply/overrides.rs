@@ -65,10 +65,11 @@ pub fn check_hit_filters(ids: &[u32], filters: &[u8]) -> Result<(), String> {
 
 /// The item parent of `id` in the state (None at a canvas or for an unknown id).
 pub(super) fn parent_item(state: &ResolvedState, id: Id) -> Option<Id> {
-    state
-        .items
-        .get(&id)
-        .and_then(|it| it.parent)
+    state.items.get(&id).and_then(item_parent)
+}
+
+fn item_parent(item: &Item) -> Option<Id> {
+    item.parent
         .filter(|p| p.kind == ParentKind::Item)
         .map(|p| p.id)
 }
@@ -968,14 +969,16 @@ impl Applier {
         self.items_epoch
     }
 
+    /// The item's parent as reported by [`Applier::query_item`], from a single lookup.
+    /// `None` means the item is absent, and `Some(None)` means it has no item parent.
+    pub fn query_parent(&self, state: &ResolvedState, id: Id) -> Option<Option<Id>> {
+        state.items.get(&id).map(item_parent)
+    }
+
     /// The game's facts of item `id` (none of the table's overrides), or None when the state
     /// holds no such item.
     pub fn query_item(&self, state: &ResolvedState, id: Id) -> Option<ItemFacts> {
-        let it = state.items.get(&id)?;
-        let parent = it
-            .parent
-            .filter(|p| p.kind == ParentKind::Item)
-            .map(|p| p.id);
+        let parent = item_parent(state.items.get(&id)?);
         let chain = self.game_xforms(state, id);
         let rect = chain.and_then(|(_, draw, _)| self.own_rect(id, &draw));
         Some(ItemFacts {
