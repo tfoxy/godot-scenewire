@@ -65,7 +65,7 @@ import {
 import {
   coreItemQuery,
   POINTER_TARGET_SOURCE,
-  type PointerTargetSource,
+  type WorkerPointerTargetSource,
 } from "./pointer-targets";
 import { scheduleTranspilerWarmup } from "./programs";
 import {
@@ -921,7 +921,7 @@ class Client implements RenderStreamClient {
   }
 
   /** IN12: what `pointerTargetResolver` reads, on demand (pointer-targets.ts). */
-  [POINTER_TARGET_SOURCE](): PointerTargetSource {
+  [POINTER_TARGET_SOURCE](): WorkerPointerTargetSource {
     let bare: ItemQuery | null = null;
     return {
       cssToPresentation: (x, y) => this.cssToPresentation(x, y),
@@ -932,6 +932,9 @@ class Client implements RenderStreamClient {
         return bare;
       },
       effective: (id) => this.ext?.overrides.effective(id) ?? IDENTITY,
+      overridesRevision: () => this.ext?.overridesRevision() ?? 0,
+      memoizedEffective: (parent) =>
+        this.ext?.memoizedEffective(parent) ?? (() => IDENTITY),
       drawnSeq: () => this.loop?.drawnSeq ?? null,
     };
   }

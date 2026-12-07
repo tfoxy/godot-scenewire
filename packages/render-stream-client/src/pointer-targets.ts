@@ -76,6 +76,11 @@ export interface PointerTargetSource {
   drawnSeq(): number | null;
 }
 
+export interface WorkerPointerTargetSource extends PointerTargetSource {
+  overridesRevision(): number;
+  memoizedEffective(parent: ItemQuery["parent"]): (id: number) => Affine2D;
+}
+
 /** Internal (not in the barrel): the client's `PointerTargetSource`. */
 export const POINTER_TARGET_SOURCE: unique symbol = Symbol(
   "render-stream pointer target source",
@@ -202,20 +207,24 @@ function identityOf(
   return out;
 }
 
-/** The part of a target shared by every point that hits this item. */
-export function describePointerTarget(
+export function pointerTargetKey(
   hit: number,
   query: ItemQuery,
-  effective: (id: number) => Affine2D,
   climb: PointerTargetResolverOptions["climb"],
-): PointerTargetAnnotation | null {
-  let key = climb?.(hit, query);
-  if (key === undefined) key = defaultClimb(hit, query);
-  if (key === null) return null;
-  const xf = mulAffine(effective(key), query.transform(key) ?? IDENTITY);
+): number | null {
+  const key = climb?.(hit, query);
+  return key === undefined ? defaultClimb(hit, query) : key;
+}
+
+/** The part of a target shared by every point that hits this item. */
+export function describePointerTarget(
+  key: number,
+  query: ItemQuery,
+  transform: Affine2D,
+): PointerTargetAnnotation {
   return {
     key,
-    inv: invertAffine(xf),
+    inv: invertAffine(transform),
     identity: identityOf(key, query.meta(key)),
   };
 }
@@ -246,8 +255,14 @@ export function resolverFor(
     if (drawn === null) return null;
     const hit = query.hitTest(drawn.x, drawn.y);
     if (hit === null) return null;
-    const target = describePointerTarget(hit, query, effective, climb);
-    return target && pointerTargetAt(target, drawn, source.drawnSeq());
+    const key = pointerTargetKey(hit, query, climb);
+    if (key === null) return null;
+    const xf = mulAffine(effective(key), query.transform(key) ?? IDENTITY);
+    return pointerTargetAt(
+      describePointerTarget(key, query, xf),
+      drawn,
+      source.drawnSeq(),
+    );
   };
 }
 

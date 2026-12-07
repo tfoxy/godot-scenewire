@@ -17,7 +17,8 @@ import {
   describePointerTarget,
   POINTER_TARGET_ANNOTATION,
   POINTER_TARGET_SOURCE,
-  type PointerTargetSource,
+  pointerTargetKey,
+  type WorkerPointerTargetSource,
 } from "./pointer-targets";
 import {
   type PublishFrame,
@@ -98,19 +99,20 @@ function sameParents(
   return true;
 }
 
-function pointerTargetTransform(frame: PublishFrame, id: number): Affine2D {
-  return mulAffine(frame.effective(id), frame.query.transform(id) ?? IDENTITY);
-}
-
 function samePointerTargetTransforms(
-  frame: PublishFrame,
   transforms: ReadonlyMap<number, Affine2D>,
+  transform: (id: number) => Affine2D,
+  compareAll: boolean,
 ): boolean {
+  let same = true;
   for (const [id, previous] of transforms) {
-    const current = pointerTargetTransform(frame, id);
-    if (current.some((value, index) => value !== previous[index])) return false;
+    const current = transform(id);
+    if (current.some((value, index) => value !== previous[index])) {
+      if (!compareAll) return false;
+      same = false;
+    }
   }
-  return true;
+  return same;
 }
 
 /** Serve one receiver and one transferred canvas in this dedicated worker. */
@@ -124,12 +126,18 @@ export function startRenderStreamWorker<I>(
   let client: Client | undefined;
   let lastDrawState: DrawState | undefined;
   let split: SplitExtensionHost | undefined;
-  let extensionSource: PointerTargetSource | undefined;
+  let extensionSource: WorkerPointerTargetSource | undefined;
   let candidates: number[] = [];
   let annotationsDirty = false;
   let checkedEpoch: number | null = null;
-  let annotatedParents = new Map<number, number | null>();
+  let checkedCandidates = candidates;
+  let checkedParents = new Map<number, number | null>();
+  let comparedRevision: number | null = null;
+  // A target's query transform T is valid while both the epoch and pick snapshot hold.
+  // The snapshot carries the backing ratio, which can change T at a held epoch.
+  const targetQueryTransforms = new Map<number, Affine2D>();
   let pointerTargetTransforms: Map<number, Affine2D> | undefined;
+  let recordedTargetHasNaN = false;
   let closed = false;
   let conn = 0;
   let tMs = 0;
@@ -246,34 +254,68 @@ export function startRenderStreamWorker<I>(
     );
   }
 
-  function annotateChanged(host: SplitExtensionHost, frame: PublishFrame) {
+  function targetQueryTransform(query: ItemQuery, id: number): Affine2D {
+    let xf = targetQueryTransforms.get(id);
+    if (xf === undefined) {
+      xf = query.transform(id) ?? IDENTITY;
+      targetQueryTransforms.set(id, xf);
+    }
+    return xf;
+  }
+
+  function annotateChanged(
+    host: SplitExtensionHost,
+    frame: PublishFrame,
+    source: WorkerPointerTargetSource,
+  ) {
     // The epoch includes item changes outside the candidate ancestry.
     const epoch = queryEpoch(frame.query);
-    // Extension overrides can move a pointer target without advancing the epoch, so the
-    // recorded targets are compared on every draw.
-    const targetsMoved =
-      pointerTargetTransforms !== undefined &&
-      pointerTargetTransforms.size !== 0 &&
-      !samePointerTargetTransforms(frame, pointerTargetTransforms);
-    if (
-      !annotationsDirty &&
-      !targetsMoved &&
-      epoch !== null &&
-      epoch === checkedEpoch
-    )
-      return;
+    // A changed pick snapshot replaces the candidate array even if its ids match.
+    const pickChanged = candidates !== checkedCandidates;
+    const refreshQuery =
+      pickChanged || epoch === null || epoch !== checkedEpoch;
+    if (refreshQuery) targetQueryTransforms.clear();
     checkedEpoch = epoch;
-    const parents = candidateParents(candidates, frame.query);
-    if (
-      !annotationsDirty &&
-      !targetsMoved &&
-      sameParents(annotatedParents, parents)
-    )
-      return;
+
+    let parentsChanged = false;
+    if (refreshQuery) {
+      const parents = candidateParents(candidates, frame.query);
+      parentsChanged =
+        !annotationsDirty && !sameParents(checkedParents, parents);
+      checkedParents = parents;
+      checkedCandidates = candidates;
+    }
+
+    // A NaN in the recorded transform always compares unequal, even on a held epoch.
+    let targetsMoved = recordedTargetHasNaN;
+    if (pointerTargetTransforms) {
+      const revision = source.overridesRevision();
+      if (
+        pointerTargetTransforms.size !== 0 &&
+        (refreshQuery || revision !== comparedRevision)
+      ) {
+        const effective = source.memoizedEffective((id) => {
+          const parent = checkedParents.get(id);
+          return parent === undefined ? frame.query.parent(id) : parent;
+        });
+        targetsMoved = !samePointerTargetTransforms(
+          pointerTargetTransforms,
+          (id) =>
+            mulAffine(effective(id), targetQueryTransform(frame.query, id)),
+          pickChanged,
+        );
+      }
+      comparedRevision = revision;
+    }
+
+    if (!annotationsDirty && !targetsMoved && !parentsChanged) return;
     annotationsDirty = false;
-    annotatedParents = parents;
+    recordedTargetHasNaN = false;
     pointerTargetTransforms?.clear();
-    return host.annotate(candidates, frame, parents);
+    const annotations = host.annotate(candidates, frame, checkedParents);
+    for (const id of targetQueryTransforms.keys())
+      if (!pointerTargetTransforms?.has(id)) targetQueryTransforms.delete(id);
+    return annotations;
   }
 
   const observer: PacingObserver = {
@@ -299,7 +341,12 @@ export function startRenderStreamWorker<I>(
           const frame = publishFrame(extensionSource, draw.newestSeq, draw.tMs);
           if (frame) {
             if (split.hasPublishers) batch.published = split.publish(frame);
-            if (annotate) batch.annotations = annotateChanged(split, frame);
+            if (annotate)
+              batch.annotations = annotateChanged(
+                split,
+                frame,
+                extensionSource,
+              );
           }
         }
       }
@@ -328,8 +375,12 @@ export function startRenderStreamWorker<I>(
       candidates = [];
       annotationsDirty = true;
       checkedEpoch = null;
-      annotatedParents.clear();
+      checkedCandidates = candidates;
+      checkedParents.clear();
+      comparedRevision = null;
+      targetQueryTransforms.clear();
       pointerTargetTransforms?.clear();
+      recordedTargetHasNaN = false;
     }
     const final = status.kind === "ended" || status.kind === "failed";
     const send = () => {
@@ -454,17 +505,17 @@ export function startRenderStreamWorker<I>(
           {
             id: POINTER_TARGET_ANNOTATION,
             annotateHit(hit, query, frame) {
-              const target = describePointerTarget(
-                hit,
-                query,
-                frame.effective,
-                pointerTargets.climb,
+              const key = pointerTargetKey(hit, query, pointerTargets.climb);
+              if (key === null) return null;
+              const transform = mulAffine(
+                frame.effective(key),
+                targetQueryTransform(query, key),
               );
-              if (target && !transforms.has(target.key))
-                transforms.set(
-                  target.key,
-                  pointerTargetTransform(frame, target.key),
-                );
+              const target = describePointerTarget(key, query, transform);
+              if (!transforms.has(key)) {
+                transforms.set(key, transform);
+                recordedTargetHasNaN ||= transform.some(Number.isNaN);
+              }
               return target;
             },
           },

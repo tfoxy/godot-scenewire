@@ -1,6 +1,6 @@
 // The extension API over the loop, against a scripted core.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CoreMessage } from "../src/core";
 import {
   type Affine2D,
@@ -8,6 +8,7 @@ import {
   type ExtensionFrame,
   ExtensionHost,
   type ExtensionSession,
+  IDENTITY,
   ITEM_ROW_STRIDE,
   type ItemMetaBatch,
   type ItemQuery,
@@ -502,6 +503,73 @@ describe("render-stream client extensions (TAG2)", () => {
     expect(() => o.translate(1, Number.NaN, 0)).toThrow(/non-finite/);
     o.clearAll();
     expect(o.size).toBe(0);
+  });
+
+  it("memoizes shared override ancestry with the table's exact multiplication order", () => {
+    const ext = new ExtensionHost([]);
+    const parents = new Map([
+      [5, 4],
+      [4, 2],
+      [3, 2],
+      [2, 1],
+    ]);
+    const parent = (id: number) => parents.get(id) ?? null;
+    vi.spyOn(ext.query, "parent").mockImplementation(parent);
+    ext.overrides.set(1, { transform: [0.3, 0, 0, 1, 8, 2] });
+    ext.overrides.set(2, { transform: [0.2, 0, 0, 1, -3, 4] });
+    ext.overrides.set(3, { transform: [0.1, 0, 0, 1, 5, 6] });
+
+    // Read the shared suffix first so the next target exposes reassociation.
+    const lookup = vi.fn(parent);
+    const effective = ext.memoizedEffective(lookup);
+    for (const target of [4, 5, 3])
+      expect(effective(target)).toEqual(ext.overrides.effective(target));
+    expect(lookup.mock.calls.flat()).toEqual([4, 2, 1, 5, 3]);
+  });
+
+  it("keeps the override walk limit when a cached suffix would exceed it", () => {
+    const ext = new ExtensionHost([]);
+    const limit = 1 << 16;
+    const parent = (id: number) => (id < limit ? id + 1 : null);
+    vi.spyOn(ext.query, "parent").mockImplementation(parent);
+    ext.overrides.translate(limit, 10, 20);
+    const effective = ext.memoizedEffective(parent);
+    expect(effective(1)).toEqual(ext.overrides.effective(1));
+    expect(effective(0)).toEqual(IDENTITY);
+    expect(effective(0)).toEqual(ext.overrides.effective(0));
+  });
+
+  it("advances the override revision only for actual removals when dropping items", () => {
+    const core = new ExtCore();
+    const ext = new ExtensionHost([{ id: "x", onItemsRemoved() {} }]);
+    ext.bind(core);
+    ext.overrides.translate(2, 10, 20);
+    const beforeDrop = ext.overridesRevision();
+    core.removed = [3];
+    ext.applied();
+    expect(ext.overridesRevision()).toBe(beforeDrop);
+    core.removed = [2];
+    ext.applied();
+    expect(ext.overridesRevision()).toBe(beforeDrop + 1);
+    expect(ext.overrides.get(2)).toBeNull();
+  });
+
+  it("advances the override revision when a session reset or disposal clears entries", () => {
+    const core = new ExtCore();
+    const ext = new ExtensionHost([]);
+    ext.bind(core);
+    ext.overrides.translate(2, 10, 20);
+    const beforeSession = ext.overridesRevision();
+    ext.beginSession("new-session", "stream");
+    expect(ext.overridesRevision()).toBe(beforeSession + 1);
+    ext.beforeDraw(null, 0);
+    expect(core.tables).toEqual([]);
+
+    ext.overrides.translate(2, 10, 20);
+    const beforeDispose = ext.overridesRevision();
+    ext.dispose();
+    expect(ext.overridesRevision()).toBe(beforeDispose + 1);
+    expect(ext.overrides.size).toBe(0);
   });
 
   it("setGlobal falls back to the host transform only when the display query is absent", () => {

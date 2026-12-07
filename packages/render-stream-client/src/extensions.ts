@@ -473,8 +473,9 @@ const finite = (a: readonly number[]): boolean => {
 };
 
 class Table implements OverrideTable {
-  readonly entries = new Map<number, Entry>();
+  private readonly entries = new Map<number, Entry>();
   dirty = false;
+  revision = 0;
   /** The module whose `beforeDraw` runs now (null outside one). */
   writer: string | null = null;
   /** The last module that changed each id; null (no tracking) unless two or more modules draw. */
@@ -508,7 +509,12 @@ class Table implements OverrideTable {
       return;
     if (this.owners !== null) this.own(id);
     this.entries.set(id, e);
+    this.markDirty();
+  }
+
+  markDirty(): void {
     this.dirty = true;
+    this.revision++;
   }
 
   /** Single ownership per id: the first time a module changes an id another module changed. */
@@ -525,11 +531,6 @@ class Table implements OverrideTable {
     console.warn(
       `render-stream override: modules "${prev}" and "${w}" both write item ${id}; the table keeps one entry per item, so the later write replaces the earlier one`,
     );
-  }
-
-  /** The table emptied (a session, a dispose): ownership starts over. */
-  resetOwners(): void {
-    this.owners?.clear();
   }
 
   set(id: number, o: OverrideValues): void {
@@ -626,23 +627,72 @@ class Table implements OverrideTable {
     return e;
   }
 
+  /** One compare over a stable table and parent query. */
+  memoizedEffective(parent: ItemQuery["parent"]): (id: number) => Affine2D {
+    if (this.entries.size === 0) return () => IDENTITY;
+    const walkLimit = 1 << 16; // Match effective's walk guard.
+    const parents = new Map<number, number | null>();
+    const suffixes = new Map<number, { transform: Affine2D; depth: number }>();
+    return (id) => {
+      let e = IDENTITY;
+      let cur: number | null = id;
+      let depth = 0;
+      const prefix: number[] = [];
+      while (cur !== null && depth < walkLimit) {
+        // Reuse a product only before the first override. Reassociating after
+        // one has been applied can round differently from the nearest-first fold.
+        if (e === IDENTITY) {
+          const suffix = suffixes.get(cur);
+          if (suffix && suffix.depth <= walkLimit - depth) {
+            e = suffix.transform;
+            depth += suffix.depth;
+            cur = null;
+            break;
+          }
+          prefix.push(cur);
+        }
+        const o = this.entries.get(cur);
+        if (o) e = mulAffine(e, o.xform);
+        let next = parents.get(cur);
+        if (next === undefined) {
+          next = parent(cur);
+          parents.set(cur, next);
+        }
+        cur = next;
+        depth++;
+      }
+      // A truncated or cyclic walk cannot supply a complete suffix.
+      if (cur === null) {
+        for (const [index, ancestor] of prefix.entries())
+          suffixes.set(ancestor, { transform: e, depth: depth - index });
+      }
+      return e;
+    };
+  }
+
   clear(id: number): void {
     if (!this.entries.has(id)) return;
     if (this.owners !== null) this.own(id);
     this.entries.delete(id);
-    this.dirty = true;
+    this.markDirty();
   }
 
   clearAll(): void {
     if (this.entries.size > 0) this.dirty = true;
+    this.reset();
+  }
+
+  /** A lifecycle reset clears the table without requesting a copy to the core. */
+  reset(): void {
+    if (this.entries.size > 0) this.revision++;
     this.entries.clear();
-    this.resetOwners();
+    this.owners?.clear();
   }
 
   /** Removed items leave without a copy (the core dropped them at the same apply). */
   drop(ids: Uint32Array): void {
     for (const id of ids) {
-      this.entries.delete(id);
+      if (this.entries.delete(id)) this.revision++;
       this.owners?.delete(id);
     }
   }
@@ -811,10 +861,18 @@ export class ExtensionHost {
     return this.table;
   }
 
+  overridesRevision(): number {
+    return this.table.revision;
+  }
+
+  memoizedEffective(parent: ItemQuery["parent"]): (id: number) => Affine2D {
+    return this.table.memoizedEffective(parent);
+  }
+
   /** A fresh core instance (a client's one, after load). */
   bind(core: ExtensionCore): void {
     this.core = core;
-    if (this.table.size > 0) this.table.dirty = true;
+    if (this.table.size > 0) this.table.markDirty();
     this.epochBase = this.epochLast + 1;
     this.epochLast = this.epochBase;
     if (this.listensRemoved) core.setLogRemoved(true);
@@ -901,8 +959,7 @@ export class ExtensionHost {
     this.grant = null;
     this.strings = [];
     this.metas.clear();
-    this.table.entries.clear();
-    this.table.resetOwners();
+    this.table.reset();
     this.table.dirty = false;
     this.redrawWanted = false;
     if (this.hitFilters.size > 0 || this.hostHitFilters.size > 0) {
@@ -1088,8 +1145,7 @@ export class ExtensionHost {
     this.metas.clear();
     this.hitFilters.clear();
     this.hostHitFilters.clear();
-    this.table.entries.clear();
-    this.table.resetOwners();
+    this.table.reset();
   }
 
   private call(f: () => void): void {
