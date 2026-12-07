@@ -2173,7 +2173,7 @@ export class StreamLoop {
     if (this.pending !== null) forget(this.pending.item);
     for (const q of this.queue) forget(q);
     if (replacements.length === 0) {
-      this.programsSettled();
+      this.programsSettled(true);
       return;
     }
     const fetcher = this.needFetcher(seq, replacements[0]);
