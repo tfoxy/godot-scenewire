@@ -291,10 +291,11 @@ run_one() {
 		crate="$(field crate)"
 		cmd="cargo test --offline --release"
 		# web/gsw-rs is wasm-only (its executor is cfg(target_arch = "wasm32")) and has no host-runnable
-		# test: check the target it ships on, then test the native canvas-items crate it links.
+		# test: check the target it ships on, run its tests in Node's WASM runtime (test-tweens.sh; the
+		# leg already holds the shared quiet lock), then test the native canvas-items crate it links.
 		case "$crate" in
 		*/web/gsw-rs)
-			cmd="cargo check --offline --release --target wasm32-unknown-unknown --all-targets && cd '$REPO_ROOT/packages/canvas-rs/rust-prototype' && cargo test --offline --release --features canvas-items --lib"
+			cmd="cargo check --offline --release --target wasm32-unknown-unknown --all-targets && RS_TWEEN_TEST_LOCKED=1 bash test-tweens.sh '$dir/run' && cd '$REPO_ROOT/packages/canvas-rs/rust-prototype' && cargo test --offline --release --features canvas-items --lib"
 			;;
 		esac
 		launch "$dir" -- bash "$Q" shared --label "validate:cargo:$(basename "$crate")" -- \

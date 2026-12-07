@@ -5,8 +5,9 @@ import { join, resolve } from "node:path";
 
 const out = resolve(process.argv[2]);
 const glue = readFileSync(join(out, "tween_tests.js"), "utf8");
-// The libtest entry point cannot report through WASM stdio. Initialize bindgen's
-// externrefs, then invoke the exported Rust assertions individually instead.
+// The libtest entry point cannot report through WASM stdio, so a failure there names no test. This
+// named run initializes bindgen's externrefs and invokes the exported Rust assertions individually
+// for reporting; test-tweens.sh also runs the libtest entry point for completeness.
 const start = "wasm.__wbindgen_start();";
 assert.equal(glue.split(start).length, 2, "expected one bindgen startup call");
 const callable = glue.replace(
