@@ -62,7 +62,7 @@ $GODOT_HEAD_INCLUDE
 	let wasmMemory = null;
 	const keep = (result) => {
 		const instance = result && (result.instance || result);
-		const exports = instance && instance.exports;
+		const exports = instance?.exports;
 		if (exports) {
 			for (const value of Object.values(exports)) {
 				if (value instanceof WebAssembly.Memory) {
@@ -75,8 +75,8 @@ $GODOT_HEAD_INCLUDE
 	// G7xw: the dlink main module (`Web (rust core)`) imports its memory (env.memory, shared with
 	// the side modules) instead of exporting it.
 	const imported = (imports) => {
-		const env = imports && imports.env;
-		const memory = env && env.memory;
+		const env = imports?.env;
+		const memory = env?.memory;
 		if (!wasmMemory && memory instanceof WebAssembly.Memory) {
 			wasmMemory = memory;
 		}
@@ -119,10 +119,10 @@ $GODOT_HEAD_INCLUDE
 		try {
 			n = Number(sessionStorage.getItem("rs-context-lost-count") || "0") + 1;
 			sessionStorage.setItem("rs-context-lost-count", String(n));
-		} catch (e) {
+		} catch {
 			// no sessionStorage: every stub is the first
 		}
-		const evidence = (parsed.env || {}).RS_RECEIVER_EVIDENCE_URL;
+		const evidence = parsed.env?.RS_RECEIVER_EVIDENCE_URL;
 		const nav = performance.getEntriesByType("navigation")[0];
 		const last = shell.lines.length > 0 ? shell.lines[shell.lines.length - 1].line : null;
 		const body = JSON.stringify({
@@ -194,7 +194,7 @@ $GODOT_HEAD_INCLUDE
 		performance.mark("rs-start-game-end");
 	}, (err) => {
 		performance.mark("rs-start-game-failed");
-		shell.error = String(err && err.message ? err.message : err);
+		shell.error = String(err?.message ? err.message : err);
 		console.error(`[shell] ${shell.error}`);
 	});
 })());

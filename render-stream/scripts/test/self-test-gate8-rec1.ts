@@ -30,7 +30,7 @@ function expect(ok: boolean, what: string): void {
 }
 
 interface Tree {
-  report: Record<string, any> | null;
+  report: Record<string, unknown> | null;
   recording: Buffer | null;
   tap: Buffer | null;
   markers: string[];
@@ -169,7 +169,7 @@ async function main() {
   await bad(
     "validate failed",
     rp,
-    (t) => (t.report!.checks[0].passed = false),
+    (t) => ((t.report!.checks as { passed: boolean }[])[0].passed = false),
     /rs-core-check/,
   );
   await bad("report missing", rp, (t) => (t.report = null), /did not run/);

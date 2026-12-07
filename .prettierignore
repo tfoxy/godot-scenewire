@@ -3,6 +3,7 @@
 .claude/
 .vscode/
 .godot/
+.pytest_cache/
 
 node_modules/
 pnpm-lock.yaml

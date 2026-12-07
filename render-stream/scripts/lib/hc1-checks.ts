@@ -25,8 +25,56 @@ const add = (id: string, problems: string[], ok: string): void => {
     detail: problems.length === 0 ? ok : problems.join("; "),
   });
 };
-const json = (path: string): any =>
-  existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : null;
+// The evidence files the legs write, as far as these checks read them. Every field is optional:
+// a leg that never wrote one is a failed check, not a crash.
+interface ViewerFirstTx {
+  frame: number;
+  seq: number;
+  hashes: number;
+  statuses: Record<string, number>;
+  bad_sha: number;
+}
+interface HcShadow {
+  enabled?: boolean;
+  checked: number;
+  mismatches: number;
+  first?: string;
+}
+interface CountersJson {
+  hook_log_lines_formatted?: number;
+  frames_armed?: number;
+  mesh_hashes?: {
+    mirror_surfaces: number;
+    mirror_dynamic_surfaces: number;
+    hook_region_rehashes: number;
+    mirror_payload_copies: number;
+  };
+  hc_shadow?: HcShadow;
+  hc_tables?: { dirty_marks_dropped?: number };
+}
+interface PerfJson {
+  histograms?: { snapshot_us?: { count?: number } };
+}
+interface ViewerJson {
+  first_tx?: ViewerFirstTx;
+}
+interface ResultJson {
+  stream?: {
+    gate8?: {
+      content_version?: { digests: number; rerecords_kept: number };
+      mesh_dynamic?: {
+        meshes_dynamic: number;
+        promotions: number;
+        content_changes: number;
+      };
+    };
+  };
+}
+interface ScaleReportJson {
+  redraws_varied?: number;
+}
+const json = <T = unknown>(path: string): T | null =>
+  existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : null;
 const lines = (path: string): string[] =>
   existsSync(path)
     ? readFileSync(path, "utf8")
@@ -34,10 +82,11 @@ const lines = (path: string): string[] =>
         .filter((l) => l !== "")
     : [];
 const counters = (leg: string) =>
-  json(join(out, leg, "evidence", "counters.json"));
-const perf = (leg: string) => json(join(out, leg, "evidence", "perf.json"));
+  json<CountersJson>(join(out, leg, "evidence", "counters.json"));
+const perf = (leg: string) =>
+  json<PerfJson>(join(out, leg, "evidence", "perf.json"));
 const viewer = (leg: string) =>
-  json(join(out, leg, "viewer", "null-receiver.json"));
+  json<ViewerJson>(join(out, leg, "viewer", "null-receiver.json"));
 const snapshots = (leg: string): number =>
   perf(leg)?.histograms?.snapshot_us?.count ?? -1;
 const tapTransactions = (leg: string) => {
@@ -145,9 +194,7 @@ function lateJoin(
       );
     if (first.hashes < 10)
       problems.push(`${leg}: only ${first.hashes} payloads to fetch`);
-    const bad = Object.entries(first.statuses as Record<string, number>).filter(
-      ([k]) => k !== "200",
-    );
+    const bad = Object.entries(first.statuses).filter(([k]) => k !== "200");
     if (bad.length > 0)
       problems.push(`${leg}: GET statuses ${JSON.stringify(first.statuses)}`);
     if (first.bad_sha > 0)
@@ -222,7 +269,7 @@ function rrTrace(leg: string): RrTx[] | null {
   const cv = new Map<number, number>();
   const txs: RrTx[] = [];
   for (let i = 1; i < split.records.length; i++) {
-    const meta = decodeRecord(split.records[i], 11).record?.meta as any;
+    const meta = decodeRecord(split.records[i], 11).record?.meta;
     if (meta?.type !== "transaction") continue;
     const full = meta.encoding === "full";
     if (full) cv.clear();
@@ -249,11 +296,10 @@ const rrSkipped = (leg: string): boolean =>
   existsSync(join(out, leg, "skipped-by-tier.txt"));
 // result.json stream.gate8.content_version (entry.cpp, /11 file streams).
 const cvCounters = (leg: string) =>
-  json(join(out, leg, "evidence", "result.json"))?.stream?.gate8
-    ?.content_version as
-    | { digests: number; rerecords_kept: number }
-    | undefined;
-const scaleReport = (leg: string) => json(join(out, leg, "scale-report.json"));
+  json<ResultJson>(join(out, leg, "evidence", "result.json"))?.stream?.gate8
+    ?.content_version;
+const scaleReport = (leg: string) =>
+  json<ScaleReportJson>(join(out, leg, "scale-report.json"));
 // Patches after the first two (the fixture's setup lands in the first full and its follow-up).
 const steady = (txs: RrTx[]): RrTx[] => txs.filter((t) => !t.full).slice(2);
 
@@ -348,20 +394,10 @@ for (const [id, leg, fn] of [
 
 // HC3: lazy mesh surfaces. counters.json mesh_hashes (hooks.cpp) and
 // result.json stream.gate8.mesh_dynamic (entry.cpp, /11 streams).
-const meshHashes = (leg: string) =>
-  counters(leg)?.mesh_hashes as
-    | {
-        mirror_surfaces: number;
-        mirror_dynamic_surfaces: number;
-        hook_region_rehashes: number;
-        mirror_payload_copies: number;
-      }
-    | undefined;
+const meshHashes = (leg: string) => counters(leg)?.mesh_hashes;
 const meshDynamic = (leg: string) =>
-  json(join(out, leg, "evidence", "result.json"))?.stream?.gate8
-    ?.mesh_dynamic as
-    | { meshes_dynamic: number; promotions: number; content_changes: number }
-    | undefined;
+  json<ResultJson>(join(out, leg, "evidence", "result.json"))?.stream?.gate8
+    ?.mesh_dynamic;
 // dyn-hash-log-off: a /11 host with its hook log off never hashes a dynamic surface (nothing reads
 // the hash), while its meshes are dynamic and change; the hook-log-on twin hashes them.
 {
@@ -438,9 +474,7 @@ function lateDynV8(leg: string): string[] {
     );
   if (first.hashes < 10)
     problems.push(`${leg}: only ${first.hashes} payloads to fetch`);
-  const bad = Object.entries(first.statuses as Record<string, number>).filter(
-    ([k]) => k !== "200",
-  );
+  const bad = Object.entries(first.statuses).filter(([k]) => k !== "200");
   if (bad.length > 0)
     problems.push(`${leg}: GET statuses ${JSON.stringify(first.statuses)}`);
   if (first.bad_sha > 0)
@@ -448,7 +482,7 @@ function lateDynV8(leg: string): string[] {
   let surfaces = 0;
   let notSha = 0;
   for (const t of tapTransactions(leg)) {
-    for (const m of (t.meta as any).meshes ?? []) {
+    for (const m of t.meta.meshes ?? []) {
       for (const s of m.surfaces ?? []) {
         surfaces++;
         if (typeof s.hash !== "string" || !/^[0-9a-f]{64}$/.test(s.hash))
@@ -493,7 +527,7 @@ if (!rrSkipped("sabotage-dyn-hash-unread")) {
 // HC4a: the shadow oracle agrees with the persistent tables on honest legs,
 // and the two sabotages are caught by the oracle and by the gates' own checks.
 const shadowOf = (dir: string) =>
-  json(join(dir, "evidence", "counters.json"))?.hc_shadow;
+  json<CountersJson>(join(dir, "evidence", "counters.json"))?.hc_shadow;
 {
   const problems: string[] = [];
   const seen: string[] = [];
@@ -549,7 +583,7 @@ if (!rrSkipped("sabotage-hc-skip-dirty-oracle")) {
   const ended = lines(
     join(out, "sabotage-hc-skip-dirty-oracle", "stdout.log"),
   ).some((l) => l.includes("stream: hc-shadow-mismatch"));
-  const ok = dropped > 0 && s?.mismatches > 0 && ended;
+  const ok = dropped > 0 && (s?.mismatches ?? 0) > 0 && ended;
   add(
     "sabotage-hc-skip-dirty-oracle-caught",
     ok
@@ -581,7 +615,8 @@ if (!rrSkipped("sabotage-hc-stale-derived-oracle")) {
     ),
   );
   const ok =
-    s?.mismatches > 0 &&
+    s !== undefined &&
+    s.mismatches > 0 &&
     typeof s.first === "string" &&
     s.first.startsWith("unsupported id ");
   add(
@@ -621,7 +656,8 @@ if (!rrSkipped("sabotage-hc-skip-dirty-texture-oracle")) {
     join(out, "sabotage-hc-skip-dirty-texture-oracle", "gate", "capture"),
   );
   const ok =
-    s?.mismatches > 0 &&
+    s !== undefined &&
+    s.mismatches > 0 &&
     typeof s.first === "string" &&
     s.first.startsWith("textures id ");
   add(

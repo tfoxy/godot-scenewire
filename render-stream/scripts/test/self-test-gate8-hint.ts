@@ -511,7 +511,7 @@ const passing = (p: Record<string, string[]>) =>
   const checkIntegrator = (
     probe: ProbeLine[],
     evidence = host,
-    recording = integrator,
+    recording: RecordingFacts = integrator,
   ) => predIntegrator(recording, facts, probe, stats, ex, lateHash, evidence);
   expect(
     checkIntegrator(gets).length === 0,

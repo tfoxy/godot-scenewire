@@ -91,7 +91,65 @@ const counters = (o: Record<string, unknown> = {}) => ({
   },
   ...o,
 });
-const rep = (o: Record<string, unknown> = {}): Record<string, any> => ({
+type Pt = [number, number];
+// The shapes the fabricated client-ext reports take, mirroring the fields lib/gate8-tag2-checks.ts
+// reads. Optional and nullable fields are the ones a sabotage deletes or nulls.
+interface ProbeCase {
+  name: string;
+  missing?: boolean;
+  slot?: number;
+  item?: number;
+  overridden?: boolean;
+  game?: Pt;
+  drawn?: Pt;
+  got?: {
+    item: number | null;
+    itemSlot: string | null;
+    itemPath?: string | null;
+    point: Pt;
+    drawn?: Pt;
+  } | null;
+  cssToPresentation?: Pt | null;
+  hitTest?: number | null;
+}
+interface Probe {
+  presentation: Pt;
+  css: Pt;
+  scale: number;
+  cases: ProbeCase[];
+  vacated: {
+    missing?: boolean;
+    game?: Pt;
+    got?: { item: number | null; itemSlot: string | null; point: Pt } | null;
+  };
+  letterbox: {
+    name: string;
+    inBox: boolean;
+    cssToPresentation: unknown;
+    clientToGame: unknown;
+  }[];
+  corners: {
+    a: { x: number; y: number } | null;
+    b: { x: number; y: number } | null;
+  };
+  overlay: {
+    got: { x: number; y: number; w: number; h: number } | null;
+    want: { x: number; y: number; w: number; h: number } | null;
+  };
+}
+interface LegReport {
+  ended?: boolean;
+  first_frame?: boolean;
+  statuses?: unknown[];
+  counters?: ReturnType<typeof counters>;
+  probe?: Probe | null;
+  mounts?: {
+    extension: string;
+    renderer_rss_mib: number;
+    overrides?: number;
+  }[];
+}
+const rep = (o: LegReport = {}): LegReport => ({
   ended: true,
   first_frame: true,
   statuses: [],
@@ -110,7 +168,7 @@ const animCounters = () =>
     },
   });
 
-function probe(): Record<string, any> {
+function probe(): Probe {
   const mk = (
     name: string,
     slot: number,
@@ -193,7 +251,7 @@ function probe(): Record<string, any> {
 }
 
 interface Tree {
-  reports: Record<string, Record<string, any> | null>;
+  reports: Record<string, LegReport | null>;
   shots: Record<string, Img | null>;
   markers: Record<string, string>;
 }
@@ -234,7 +292,7 @@ function good(): Tree {
     t.shots[`sabotage-${s}`] = wrongMoved;
   }
   const sabProbe = probe();
-  for (const c of sabProbe.cases) if (c.overridden) c.got.point = c.drawn; // returned unmapped
+  for (const c of sabProbe.cases) if (c.overridden) c.got!.point = c.drawn!; // returned unmapped
   t.reports["sabotage-inverse-skip"] = rep({ probe: sabProbe });
   t.shots["sabotage-inverse-skip"] = baseShot();
   t.reports["sabotage-override-no-damage"] = rep({ counters: animCounters() });
@@ -725,7 +783,7 @@ async function main() {
   await bad(
     "two mounts",
     ds,
-    (t) => t.reports.dispose!.mounts.pop(),
+    (t) => t.reports.dispose!.mounts!.pop(),
     /2 mounts/,
   );
   await bad(
@@ -743,20 +801,20 @@ async function main() {
   await bad(
     "rss beyond 15 %",
     ds,
-    (t) => (t.reports.dispose!.mounts[2].renderer_rss_mib = 116),
+    (t) => (t.reports.dispose!.mounts![2].renderer_rss_mib = 116),
     /15 %/,
   );
   await bad(
     "a mount sets no override",
     ds,
-    (t) => (t.reports.dispose!.mounts[1].overrides = 0),
+    (t) => (t.reports.dispose!.mounts![1].overrides = 0),
     /no override/,
   );
 
   // pointer-map
   const pm = "pointer-map";
-  const both = (f: (p: any, t: Tree, leg: string) => void) => (t: Tree) =>
-    f(t.reports.inp!.probe, t, "inp");
+  const both = (f: (p: Probe, t: Tree, leg: string) => void) => (t: Tree) =>
+    f(t.reports.inp!.probe!, t, "inp");
   await bad("no probe", pm, (t) => delete t.reports.inp!.probe, /no probe/);
   await bad(
     "report missing",
@@ -787,7 +845,7 @@ async function main() {
   await bad(
     "wrong item hit",
     pm,
-    both((p) => (p.cases[0].got.item = 99)),
+    both((p) => (p.cases[0].got!.item = 99)),
     /hit item/,
   );
   await bad(
@@ -805,7 +863,7 @@ async function main() {
   await bad(
     "game point unmapped",
     pm,
-    both((p) => (p.cases[0].got.point = p.cases[0].drawn)),
+    both((p) => (p.cases[0].got!.point = p.cases[0].drawn!)),
     /game point/,
   );
   await bad(
@@ -830,7 +888,7 @@ async function main() {
   await bad(
     "vacated still hits card 1",
     pm,
-    both((p) => (p.vacated.got.itemSlot = "1")),
+    both((p) => (p.vacated.got!.itemSlot = "1")),
     /still hits card 1/,
   );
   await bad(
@@ -885,7 +943,7 @@ async function main() {
   await bad(
     "overlay off",
     lb,
-    both((p) => (p.overlay.got.w = 99)),
+    both((p) => (p.overlay.got!.w = 99)),
     /presentationToCss/,
   );
 

@@ -38,6 +38,9 @@ import {
   aggregate,
   type DeviceRow,
   deviceRowSummary,
+  type OmittedDeviceRow,
+  type RenderStreamReport,
+  type ReportDist,
   type ReportRepeat,
   validate,
 } from "../lib/render-stream-report";
@@ -236,7 +239,7 @@ function report(
   kind: Kind,
   rows: DeviceRow[] = [],
   omitted: unknown[] = [],
-): Record<string, unknown> {
+): RenderStreamReport {
   const reps = [0, 0, 0, 0, 0].map(
     () => repeat(kind) as unknown as ReportRepeat,
   );
@@ -329,7 +332,7 @@ function report(
     ],
     optimizations: null,
     device_rows: rows,
-    omitted_device_rows: omitted,
+    omitted_device_rows: omitted as OmittedDeviceRow[],
   };
 }
 
@@ -354,7 +357,7 @@ expect(
   validate(report("web-export"), { repeats: 5 }).join("; "),
 );
 {
-  const r = clone(report("gsw-canvas")) as any;
+  const r = clone(report("gsw-canvas"));
   delete r.provenance.env;
   expect(
     "report/2 sabotage: no provenance.env",
@@ -362,15 +365,19 @@ expect(
   );
 }
 {
-  const r = clone(report("native")) as any;
-  r.provenance.receiver.browser = { product: "x" };
+  const r = clone(report("native"));
+  r.provenance.receiver.browser = {
+    product: "x",
+  } as unknown as NonNullable<
+    RenderStreamReport["provenance"]["receiver"]["browser"]
+  >;
   expect(
     "report/2 sabotage: native with a browser block",
     has(validate(r, { repeats: 5 }), /native receiver has browser: null/),
   );
 }
 {
-  const r = clone(report("web-export")) as any;
+  const r = clone(report("web-export"));
   r.provenance.timing.receiver_clock = "Time.get_ticks_usec";
   expect(
     "report/2 sabotage: browser with the engine clock",
@@ -378,9 +385,9 @@ expect(
   );
 }
 {
-  const r = clone(report("web-export")) as any;
+  const r = clone(report("web-export"));
   for (const s of r.scenarios[0].repeats)
-    s.stages.recv_gpu_complete_us = distOf("measured", 5);
+    s.stages.recv_gpu_complete_us = distOf("measured", 5) as ReportDist;
   expect(
     "report/2 sabotage: gpu_complete measured on the web export",
     has(
@@ -390,7 +397,7 @@ expect(
   );
 }
 {
-  const r = clone(report("gsw-canvas")) as any;
+  const r = clone(report("gsw-canvas"));
   r.scenarios[0].repeats[0].rates.presented = {
     value: 59,
     unit: "1/s",
@@ -404,7 +411,7 @@ expect(
   );
 }
 {
-  const r = clone(report("gsw-canvas")) as any;
+  const r = clone(report("gsw-canvas"));
   delete r.scenarios[0].repeats[2].stages.recv_hold_us;
   expect(
     "report/2 sabotage: missing /2 stage",
@@ -418,7 +425,7 @@ expect(
         build: { bundle_sha256: "b".repeat(64), source: "x" },
       }),
     ]),
-  ) as any;
+  );
   expect(
     "report/2 sabotage: device row from another bundle",
     has(validate(r, { repeats: 5 }), /stale-build/),
@@ -426,7 +433,7 @@ expect(
 }
 {
   const bad = row("pace", 1);
-  (bad.env as any).device = null;
+  bad.env.device = null;
   expect(
     "report/2 sabotage: device row without env.device",
     has(
@@ -437,7 +444,7 @@ expect(
 }
 {
   const bad = row("pace", 1);
-  (bad.repeats[0] as any).invalid = { reason: "rAF gap 289 ms" };
+  bad.repeats[0].invalid = { reason: "rAF gap 289 ms" };
   // summary still counts it as valid: it was averaged in
   expect(
     "report/2 sabotage: invalid repeat averaged in",
@@ -456,15 +463,15 @@ expect(
   );
 }
 {
-  const r = clone(report("gsw-canvas")) as any;
-  r.schema = "render-stream-report/3";
+  const r = clone(report("gsw-canvas"));
+  r.schema = "render-stream-report/3" as RenderStreamReport["schema"];
   expect(
     "report/2 sabotage: unknown schema",
     has(validate(r, { repeats: 5 }), /bad-schema/),
   );
 }
 {
-  const r = clone(report("gsw-canvas")) as any;
+  const r = clone(report("gsw-canvas"));
   r.schema = "render-stream-report/1";
   delete r.device_rows;
   delete r.omitted_device_rows;
@@ -477,7 +484,7 @@ expect(
       "recv_hold_us",
       "recv_preflight_us",
     ])
-      delete s.stages[k];
+      delete s.stages[k as keyof typeof s.stages];
   r.scenarios[0].aggregate = aggregate(r.scenarios[0].repeats);
   expect(
     "report/1 still validates (validate accepts both)",
@@ -580,7 +587,7 @@ expect(
   );
   const rep = (rows: DeviceRow[], omitted: unknown[] = []) =>
     ({
-      provenance: (report("gsw-canvas") as any).provenance,
+      provenance: report("gsw-canvas").provenance,
       device_rows: rows,
       omitted_device_rows: omitted,
     }) as never;
@@ -812,8 +819,8 @@ try {
     "loadDeviceRows: one row, device g31, env.device from the legs",
     loaded.rows.length === 1 &&
       lr.device_id === "g31" &&
-      (lr.env.device as any)?.model === "moto g31" &&
-      (lr.env.device as any)?.viewport === "828x330@2.625",
+      lr.env.device?.model === "moto g31" &&
+      lr.env.device?.viewport === "828x330@2.625",
     JSON.stringify(loaded.rows.map((r) => r.env)),
   );
   expect(
