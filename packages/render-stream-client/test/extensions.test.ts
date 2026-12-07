@@ -15,6 +15,7 @@ import {
   invertAffine,
   mergeWants,
   mulAffine,
+  mulAffineInto,
   queryEpoch,
   queryItemRows,
   queryVisibleMany,
@@ -526,6 +527,160 @@ describe("render-stream client extensions (TAG2)", () => {
     for (const target of [4, 5, 3])
       expect(effective(target)).toEqual(ext.overrides.effective(target));
     expect(lookup.mock.calls.flat()).toEqual([4, 2, 1, 5, 3]);
+  });
+
+  it("writes the exact affine product into reusable storage", () => {
+    let seed = 1337;
+    function next() {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    }
+    function component() {
+      return (next() - 0.5) * 2 ** Math.floor(next() * 2047 - 1023);
+    }
+    function transform(): Affine2D {
+      return [
+        component(),
+        component(),
+        component(),
+        component(),
+        component(),
+        component(),
+      ];
+    }
+    const edges: Affine2D[] = [
+      IDENTITY,
+      [0, -0, 0, -0, -0, 0],
+      [-0, -0, -0, -0, -0, -0],
+      [NaN, 1, 2, 3, 4, 5],
+      [
+        Number.MAX_VALUE,
+        -Number.MAX_VALUE,
+        Number.MIN_VALUE,
+        Infinity,
+        -Infinity,
+        1,
+      ],
+    ];
+    const out: [...Affine2D] = [0, 0, 0, 0, 0, 0];
+    for (const a of edges) {
+      for (const b of edges) {
+        mulAffineInto(out, a, b);
+        expect(out).toEqual(mulAffine(a, b));
+      }
+    }
+    for (let n = 0; n < 500; n++) {
+      const a = transform();
+      const b = transform();
+      mulAffineInto(out, a, b);
+      expect(out).toEqual(mulAffine(a, b));
+    }
+  });
+
+  it("resets a reusable effective memo and folds past cached ancestors with overrides", () => {
+    const ext = new ExtensionHost([]);
+    const parents = new Map([
+      [7, 6],
+      [6, 4],
+      [5, 4],
+      [4, 3],
+      [3, 2],
+      [2, 1],
+    ]);
+    const parent = vi.fn((id: number) => parents.get(id) ?? null);
+    vi.spyOn(ext.query, "parent").mockImplementation(parent);
+    ext.overrides.set(1, { transform: [0.3, 0, 0, 1, 8, 2] });
+    ext.overrides.set(3, { transform: [0.2, 0, 0, 1, -3, 4] });
+    ext.overrides.set(7, { transform: [0.1, 0, 0, 1, 5, 6] });
+    const memo = ext.createEffectiveMemo(parent);
+
+    function check(targets: number[]) {
+      const previous = ext.memoizedEffective((id) => parents.get(id) ?? null);
+      const expected = targets.map((id) => ext.overrides.effective(id));
+      parent.mockClear();
+      for (const [index, id] of targets.entries()) {
+        expect(memo.effective(id)).toEqual(previous(id));
+        expect(memo.effective(id)).toEqual(expected[index]);
+      }
+    }
+    check([4, 5, 6, 7]);
+    expect(parent.mock.calls.flat()).toEqual([4, 3, 2, 1, 5, 6, 7]);
+
+    parents.set(6, 1);
+    ext.overrides.clear(7);
+    ext.overrides.translate(6, 12, 9);
+    memo.reset();
+    check([7, 4, 6, 5]);
+    expect(parent.mock.calls.flat()).toEqual([7, 6, 1, 4, 3, 2, 5]);
+  });
+
+  it("rereads cached parents and override products after reset", () => {
+    const ext = new ExtensionHost([]);
+    let parentId = 2;
+    const parent = vi.fn((id: number) => (id === 1 ? parentId : null));
+    const memo = ext.createEffectiveMemo(parent);
+    ext.overrides.translate(2, 10, 0);
+    ext.overrides.translate(3, 20, 0);
+    expect(memo.effective(1)[4]).toBe(10);
+    expect(memo.effective(3)[4]).toBe(20);
+
+    parentId = 3;
+    ext.overrides.translate(3, 30, 0);
+    parent.mockClear();
+    memo.reset();
+    expect(memo.effective(1)[4]).toBe(30);
+    expect(memo.effective(3)[4]).toBe(30);
+    expect(parent.mock.calls).toEqual([[1], [3]]);
+  });
+
+  it("evicts memo storage after ID churn and still computes the same products", () => {
+    const ext = new ExtensionHost([]);
+    const memo = ext.createEffectiveMemo((id) => (id === 0 ? null : 0));
+    ext.overrides.translate(0, 4, 0);
+    const walkLimit = 1 << 16;
+    // Inspect storage because eviction itself has no observable effect on results.
+    const slotCount = () =>
+      (Reflect.get(memo, "slots") as ReadonlyMap<number, number>).size;
+    for (let id = 1; id <= walkLimit; id++) {
+      if (id === walkLimit) {
+        memo.reset();
+        expect(slotCount()).toBe(walkLimit);
+      }
+      if (memo.effective(id)[4] !== 4)
+        throw new Error(`wrong product for ${id}`);
+    }
+    expect(slotCount()).toBe(walkLimit + 1);
+    memo.reset();
+    expect(slotCount()).toBe(0);
+    expect(memo.effective(walkLimit)[4]).toBe(4);
+    expect(memo.effective(1)[4]).toBe(4);
+  });
+
+  it("reuses packed override buffers at the same size and sends exact lengths after shrinking", () => {
+    const ext = new ExtensionHost([]);
+    const core = new ExtCore();
+    const setOverrides = vi.spyOn(core, "setOverrides");
+    // A draw hook is unnecessary when the test changes the table directly.
+    ext.bind(core);
+    ext.overrides.translate(1, 10, 20);
+    ext.overrides.translate(2, 30, 40);
+    ext.beforeDraw(1, 10);
+    ext.overrides.translate(1, 50, 60);
+    ext.beforeDraw(2, 20);
+    expect(setOverrides.mock.calls[1][0]).toBe(setOverrides.mock.calls[0][0]);
+    expect(setOverrides.mock.calls[1][1]).toBe(setOverrides.mock.calls[0][1]);
+    expect(core.tables[0].vals.slice(4, 6)).toEqual([10, 20]);
+    expect(core.tables[1].vals.slice(4, 6)).toEqual([50, 60]);
+
+    // A JavaScript caller can supply fewer components than the tuple type.
+    ext.overrides.set(1, { transform: [1, 0, 0, 1] as unknown as Affine2D });
+    ext.beforeDraw(3, 30);
+    expect(core.tables[2].vals.slice(4, 6)).toEqual([0, 0]);
+
+    ext.overrides.clear(1);
+    ext.beforeDraw(4, 40);
+    expect(core.tables[3].ids).toEqual([2]);
+    expect(core.tables[3].vals).toEqual(core.tables[0].vals.slice(16));
   });
 
   it("keeps the override walk limit when a cached suffix would exceed it", () => {

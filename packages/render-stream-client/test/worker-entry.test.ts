@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CONTEXT_ATTRIBUTES, EMPTY_STATS, pageClock } from "../src/client";
 import {
   BATCH_QUERY,
+  type BatchItemQuery,
   type ExtensionCore,
   ExtensionHost,
   IDENTITY,
@@ -934,6 +935,7 @@ describe("worker annotation inputs outside the pick snapshot", () => {
 
   function useOverrides() {
     const extensions = new ExtensionHost([]);
+    const query = source.query();
     vi.spyOn(extensions.query, "parent").mockImplementation(
       source.query().parent,
     );
@@ -946,6 +948,13 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     source.memoizedEffective.mockImplementation((parent) =>
       extensions.memoizedEffective(parent),
     );
+    Object.assign(query, {
+      [BATCH_QUERY]: {
+        ...(query as BatchItemQuery)[BATCH_QUERY],
+        createEffectiveMemo: (parent: ItemQuery["parent"]) =>
+          extensions.createEffectiveMemo(parent),
+      },
+    });
     return extensions.overrides;
   }
 
@@ -1088,6 +1097,76 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     expect(next.annotations).toEqual({ tail: [[22, 888]] });
   });
 
+  it("detects a parent-only change after an identical ancestry refresh", async () => {
+    let parent = 100;
+    const query = source.query();
+    query.parent.mockImplementation((id) => (id === 21 ? parent : null));
+    const retained: ItemQuery[] = [];
+    setup.mockReturnValue({
+      extensions: [
+        {
+          id: "parent",
+          annotateHit(item, current) {
+            if (item !== 21) return null;
+            retained.push(current);
+            return current.parent(item);
+          },
+        },
+      ],
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect((await draw(1)).annotations).toEqual({ parent: [[21, 100]] });
+
+    epoch++;
+    expect(await draw(2)).not.toHaveProperty("annotations");
+    parent = 200;
+    epoch++;
+    expect((await draw(3)).annotations).toEqual({ parent: [[21, 200]] });
+    expect(retained[0].parent(21)).toBe(100);
+    expect(retained[1].parent(21)).toBe(200);
+
+    epoch++;
+    expect(await draw(4)).not.toHaveProperty("annotations");
+
+    parent = 300;
+    clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
+    expect(await p.receive()).toMatchObject({ k: "status" });
+    expect(retained[0].parent(21)).toBe(100);
+    expect(retained[1].parent(21)).toBe(200);
+  });
+
+  it("retries the ancestry comparison after a throw with identical target transforms", async () => {
+    let parent = 100;
+    const query = source.query();
+    query.parent.mockImplementation((id) => (id === 21 ? parent : null));
+    setup.mockReturnValue({
+      extensions: [],
+      pointerTargets: { climb: (id) => (id === 21 ? id : null) },
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    const first = await draw(1);
+    expect(first).toHaveProperty("annotations");
+
+    parent = 200;
+    epoch++;
+    batchRows.mockImplementationOnce(() => {
+      throw new Error("target query failed after the parent walk");
+    });
+    await expect(draw(2)).rejects.toThrow(
+      "target query failed after the parent walk",
+    );
+    expect(await draw(3)).toMatchObject({ tMs: 2 });
+    expect(await p.receive()).toMatchObject({
+      tMs: 3,
+      annotations: first.annotations,
+    });
+
+    batchRows.mockClear();
+    expect(await draw(4)).not.toHaveProperty("annotations");
+    expect(batchRows).not.toHaveBeenCalled();
+  });
+
   it.each([
     { scenario: "moves a target with a compensated child", moves: true },
     { scenario: "keeps the transform and ancestry", moves: false },
@@ -1183,6 +1262,38 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     expect(await draw(3)).not.toHaveProperty("annotations");
   });
 
+  it("compares again at a held epoch after a target loses its query transform", async () => {
+    const overrides = useOverrides();
+    const query = source.query();
+    query.transform.mockReturnValue([1, 0, 0, 1, 8, 0]);
+    setup.mockReturnValue({
+      extensions: [],
+      pointerTargets: { climb: (id) => (id === 21 ? id : null) },
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    const annotations = (x: number) => ({
+      annotations: {
+        [POINTER_TARGET_ANNOTATION]: [[21, { inv: [1, -0, -0, 1, x, -0] }]],
+      },
+    });
+    expect(await draw(1)).toMatchObject(annotations(-8));
+
+    query.transform.mockReturnValue(null);
+    epoch++;
+    expect(await draw(2)).toMatchObject(annotations(-0));
+    query.transform.mockClear();
+    overrides.translate(21, 13, 0);
+    expect(await draw(3)).toMatchObject(annotations(-13));
+    expect(query.transform).not.toHaveBeenCalled();
+
+    query.transform.mockReturnValue([1, 0, 0, 1, 5, 0]);
+    epoch++;
+    expect(await draw(4)).toMatchObject(annotations(-18));
+    expect(IDENTITY).toEqual([1, 0, 0, 1, 0, 0]);
+    expect(source.memoizedEffective).not.toHaveBeenCalled();
+  });
+
   it("refreshes pointer target inverses when the pick backing ratio changes at a held epoch", async () => {
     let ratio = 1;
     const query = source.query();
@@ -1252,6 +1363,24 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     const next = await draw(2);
     expect(next).not.toHaveProperty("pick");
     expect(next).toHaveProperty("annotations");
+  });
+
+  it("compares a recorded NaN as moved on a new epoch with the same parents", async () => {
+    useOverrides().translate(21, 1, 0);
+    source.query().transform.mockReturnValue([1, 0, 0, 1, NaN, 0]);
+    setup.mockReturnValue({
+      extensions: [],
+      pointerTargets: { climb: (id) => (id === 21 ? id : null) },
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect(await p.receive()).toEqual({ k: "pointer-targets" });
+    expect(await draw(1)).toHaveProperty("annotations");
+
+    epoch++;
+    const next = await draw(2);
+    expect(next).not.toHaveProperty("pick");
+    expect(next).toHaveProperty("annotations");
+    expect(await draw(3)).toHaveProperty("annotations");
   });
 
   it("refreshes a pointer target after a reparent above it at a new epoch", async () => {

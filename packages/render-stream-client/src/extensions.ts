@@ -264,14 +264,15 @@ export interface RawItemQuery {
   readonly [RAW_ITEM]?: (id: number) => ArrayLike<number>;
 }
 
-/** Internal: a query's batched reads (the extension host's), behind `queryVisibleMany`,
- * `queryItemRows` and `queryEpoch`. A query without them is read through the public calls. */
+/** Internal: the extension host's batched reads and effective transform memo.
+ * A query without these capabilities is read through the public calls. */
 export const BATCH_QUERY: unique symbol = Symbol("render-stream batch query");
 export interface BatchItemQuery {
   readonly [BATCH_QUERY]?: {
     visibleMany(ids: ArrayLike<number>, out: Uint8Array): void;
     rows(ids: ArrayLike<number>, out: Float64Array): void;
     epoch(): number;
+    createEffectiveMemo?(parent: ItemQuery["parent"]): EffectiveTransformMemo;
   };
 }
 
@@ -359,7 +360,7 @@ export interface ExtensionCore {
   takeRemoved(): Uint32Array;
   /** The whole table: ids and 16 floats each (6 affine, 4 modulate, 1 visible,
    * 1 hold and raise (0 live, 1 frozen, 2 cached, plus 4 when raised),
-   * 4 clip outsets in left/top/right/bottom order). */
+   * 4 clip outsets in left/top/right/bottom order). Copy any data retained past the call. */
   setOverrides(ids: Uint32Array, vals: Float32Array): void;
   invalidateStatic?(id: number): boolean;
   /** Compose a changed table now (0 clean, 1 deferred to the pending apply, 2 moved, 3 walked). */
@@ -418,6 +419,26 @@ export function mulAffine(a: Affine2D, b: Affine2D): Affine2D {
   ];
 }
 
+/** Write `a · b` into caller-owned storage with the same operation order as mulAffine. */
+export function mulAffineInto(
+  out: [...Affine2D],
+  a: Affine2D,
+  b: Affine2D,
+): void {
+  const x0 = a[0] * b[0] + a[2] * b[1];
+  const x1 = a[1] * b[0] + a[3] * b[1];
+  const y0 = a[0] * b[2] + a[2] * b[3];
+  const y1 = a[1] * b[2] + a[3] * b[3];
+  const tx = a[0] * b[4] + a[2] * b[5] + a[4];
+  const ty = a[1] * b[4] + a[3] * b[5] + a[5];
+  out[0] = x0;
+  out[1] = x1;
+  out[2] = y0;
+  out[3] = y1;
+  out[4] = tx;
+  out[5] = ty;
+}
+
 export function invertAffine(t: Affine2D): Affine2D {
   const det = t[0] * t[3] - t[1] * t[2];
   const i = det === 0 ? 0 : 1 / det;
@@ -474,8 +495,100 @@ const finite = (a: readonly number[]): boolean => {
   return true;
 };
 
+const OVERRIDE_WALK_LIMIT = 1 << 16;
+// Keep space for one full walk across comparisons, even if the IDs keep changing.
+const EFFECTIVE_MEMO_SLOT_CAP = OVERRIDE_WALK_LIMIT;
+
+/** Internal scratch for comparisons over a stable table and parent query. */
+export class EffectiveTransformMemo {
+  private readonly slots = new Map<number, number>();
+  private readonly parents: (number | null)[] = [];
+  private readonly parentGenerations: number[] = [];
+  private readonly suffixTransforms: Affine2D[] = [];
+  private readonly suffixDepths: number[] = [];
+  private readonly suffixGenerations: number[] = [];
+  private readonly prefix: number[] = [];
+  private generation = 0;
+
+  constructor(
+    private readonly entries: ReadonlyMap<number, Entry>,
+    private readonly parent: ItemQuery["parent"],
+  ) {}
+
+  reset(): void {
+    this.generation++;
+    if (this.slots.size <= EFFECTIVE_MEMO_SLOT_CAP) return;
+    this.slots.clear();
+    this.parents.length = 0;
+    this.parentGenerations.length = 0;
+    this.suffixTransforms.length = 0;
+    this.suffixDepths.length = 0;
+    this.suffixGenerations.length = 0;
+    this.prefix.length = 0;
+  }
+
+  readonly effective = (id: number): Affine2D => {
+    let e = IDENTITY;
+    if (this.entries.size === 0) return e;
+    let cur: number | null = id;
+    let depth = 0;
+    const parent = this.parent;
+    const {
+      slots,
+      parents,
+      parentGenerations,
+      suffixTransforms,
+      suffixDepths,
+      suffixGenerations,
+      prefix,
+    } = this;
+    const generation = this.generation;
+    let prefixLength = 0;
+    while (cur !== null && depth < OVERRIDE_WALK_LIMIT) {
+      let slot = slots.get(cur);
+      if (slot === undefined) {
+        slot = slots.size;
+        slots.set(cur, slot);
+      }
+      // Reuse a product only before the first override. Reassociating after
+      // one has been applied can round differently from the nearest-first fold.
+      if (e === IDENTITY) {
+        if (
+          suffixGenerations[slot] === generation &&
+          suffixDepths[slot] <= OVERRIDE_WALK_LIMIT - depth
+        ) {
+          e = suffixTransforms[slot];
+          depth += suffixDepths[slot];
+          cur = null;
+          break;
+        }
+        prefix[prefixLength++] = slot;
+      }
+      const o = this.entries.get(cur);
+      if (o) e = mulAffine(e, o.xform);
+      if (parentGenerations[slot] !== generation) {
+        parents[slot] = parent(cur);
+        parentGenerations[slot] = generation;
+      }
+      cur = parents[slot];
+      depth++;
+    }
+    // A truncated or cyclic walk cannot supply a complete suffix.
+    if (cur === null) {
+      for (let index = 0; index < prefixLength; index++) {
+        const slot = prefix[index];
+        suffixTransforms[slot] = e;
+        suffixDepths[slot] = depth - index;
+        suffixGenerations[slot] = generation;
+      }
+    }
+    return e;
+  };
+}
+
 class Table implements OverrideTable {
   private readonly entries = new Map<number, Entry>();
+  private packed: [Uint32Array, Float32Array] | undefined;
   dirty = false;
   revision = 0;
   /** The module whose `beforeDraw` runs now (null outside one). */
@@ -621,7 +734,7 @@ class Table implements OverrideTable {
     let e: Affine2D = IDENTITY;
     if (this.entries.size === 0) return e;
     let cur: number | null = id;
-    for (let guard = 0; cur !== null && guard < 1 << 16; guard++) {
+    for (let guard = 0; cur !== null && guard < OVERRIDE_WALK_LIMIT; guard++) {
       const o = this.entries.get(cur);
       if (o) e = mulAffine(e, o.xform);
       cur = this.query.parent(cur);
@@ -632,44 +745,11 @@ class Table implements OverrideTable {
   /** One compare over a stable table and parent query. */
   memoizedEffective(parent: ItemQuery["parent"]): (id: number) => Affine2D {
     if (this.entries.size === 0) return () => IDENTITY;
-    const walkLimit = 1 << 16; // Match effective's walk guard.
-    const parents = new Map<number, number | null>();
-    const suffixes = new Map<number, { transform: Affine2D; depth: number }>();
-    return (id) => {
-      let e = IDENTITY;
-      let cur: number | null = id;
-      let depth = 0;
-      const prefix: number[] = [];
-      while (cur !== null && depth < walkLimit) {
-        // Reuse a product only before the first override. Reassociating after
-        // one has been applied can round differently from the nearest-first fold.
-        if (e === IDENTITY) {
-          const suffix = suffixes.get(cur);
-          if (suffix && suffix.depth <= walkLimit - depth) {
-            e = suffix.transform;
-            depth += suffix.depth;
-            cur = null;
-            break;
-          }
-          prefix.push(cur);
-        }
-        const o = this.entries.get(cur);
-        if (o) e = mulAffine(e, o.xform);
-        let next = parents.get(cur);
-        if (next === undefined) {
-          next = parent(cur);
-          parents.set(cur, next);
-        }
-        cur = next;
-        depth++;
-      }
-      // A truncated or cyclic walk cannot supply a complete suffix.
-      if (cur === null) {
-        for (const [index, ancestor] of prefix.entries())
-          suffixes.set(ancestor, { transform: e, depth: depth - index });
-      }
-      return e;
-    };
+    return this.createEffectiveMemo(parent).effective;
+  }
+
+  createEffectiveMemo(parent: ItemQuery["parent"]): EffectiveTransformMemo {
+    return new EffectiveTransformMemo(this.entries, parent);
   }
 
   clear(id: number): void {
@@ -700,8 +780,14 @@ class Table implements OverrideTable {
   }
 
   pack(): [Uint32Array, Float32Array] {
-    const ids = new Uint32Array(this.entries.size);
-    const vals = new Float32Array(this.entries.size * 16);
+    const size = this.entries.size;
+    if (this.packed === undefined || this.packed[0].length !== size) {
+      this.packed = [new Uint32Array(size), new Float32Array(size * 16)];
+    } else {
+      // Preserve the zero padding of a fresh buffer for short arrays from JavaScript callers.
+      this.packed[1].fill(0);
+    }
+    const [ids, vals] = this.packed;
     let k = 0;
     for (const [id, e] of this.entries) {
       ids[k] = id;
@@ -713,7 +799,7 @@ class Table implements OverrideTable {
       vals.set(e.clipOutset, k * 16 + 12);
       k++;
     }
-    return [ids, vals];
+    return this.packed;
   }
 }
 
@@ -835,6 +921,7 @@ export class ExtensionHost {
           this.epochLast = e;
           return e;
         },
+        createEffectiveMemo: (parent) => this.createEffectiveMemo(parent),
       },
     };
     this.query = query;
@@ -870,6 +957,10 @@ export class ExtensionHost {
 
   memoizedEffective(parent: ItemQuery["parent"]): (id: number) => Affine2D {
     return this.table.memoizedEffective(parent);
+  }
+
+  createEffectiveMemo(parent: ItemQuery["parent"]): EffectiveTransformMemo {
+    return this.table.createEffectiveMemo(parent);
   }
 
   /** A fresh core instance (a client's one, after load). */

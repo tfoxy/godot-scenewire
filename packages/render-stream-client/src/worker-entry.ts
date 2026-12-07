@@ -2,10 +2,14 @@ import { EMPTY_STATS, pageClock, webglContextAttributes } from "./client";
 import type { RenderStreamBackingInfo } from "./core";
 import {
   type Affine2D,
+  BATCH_QUERY,
+  type BatchItemQuery,
+  type EffectiveTransformMemo,
   IDENTITY,
   ITEM_ROW_STRIDE,
   type ItemQuery,
   mulAffine,
+  mulAffineInto,
   queryEpoch,
   queryItemRows,
   type RenderStreamExtension,
@@ -77,17 +81,20 @@ const OBSERVATION_FLUSH_MS = 100;
 const STATS_INTERVAL_MS = 250;
 const ANNOTATION_OBSERVER_ID = "scenewire.annotationObserver";
 
-function candidateParents(candidates: readonly number[], query: ItemQuery) {
-  const parents = new Map<number, number | null>();
-  for (const candidate of candidates) {
-    let id: number | null = candidate;
-    while (id !== null && !parents.has(id)) {
+function candidateParents(
+  candidates: readonly number[],
+  query: ItemQuery,
+  out: Map<number, number | null>,
+): void {
+  out.clear();
+  for (let i = 0; i < candidates.length; i++) {
+    let id: number | null = candidates[i];
+    while (id !== null && !out.has(id)) {
       const parent = query.parent(id);
-      parents.set(id, parent);
+      out.set(id, parent);
       id = parent;
     }
   }
-  return parents;
 }
 
 function sameParents(
@@ -95,26 +102,15 @@ function sameParents(
   current: ReadonlyMap<number, number | null>,
 ): boolean {
   if (previous.size !== current.size) return false;
-  for (const [id, parent] of current) {
-    if (previous.get(id) !== parent) return false;
+  for (const id of current.keys()) {
+    if (previous.get(id) !== current.get(id)) return false;
   }
   return true;
 }
 
-function samePointerTargetTransforms(
-  transforms: ReadonlyMap<number, Affine2D>,
-  transform: (id: number) => Affine2D,
-  compareAll: boolean,
-): boolean {
-  let same = true;
-  for (const [id, previous] of transforms) {
-    const current = transform(id);
-    if (current.some((value, index) => value !== previous[index])) {
-      if (!compareAll) return false;
-      same = false;
-    }
-  }
-  return same;
+function sameTransform(a: Affine2D, b: Affine2D): boolean {
+  for (let i = 0; i < 6; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /** Serve one receiver and one transferred canvas in this dedicated worker. */
@@ -134,13 +130,25 @@ export function startRenderStreamWorker<I>(
   let checkedEpoch: number | null = null;
   let checkedCandidates = candidates;
   let checkedParents = new Map<number, number | null>();
+  let spareParents = new Map<number, number | null>();
+  let checkedParentsHandedOut = false;
   let comparedRevision: number | null = null;
   // A target's query transform T is valid while both the epoch and pick snapshot hold.
   // The snapshot carries the backing ratio, which can change T at a held epoch.
-  const targetQueryTransforms = new Map<number, Affine2D>();
+  const targetQueryTransforms = new Map<number, [...Affine2D]>();
   let targetQueryRows: Float64Array | undefined;
+  // Keep the recorded targets in insertion order for both the batch and the compare.
+  const targetIds: number[] = [];
+  const targetProduct: [...Affine2D] = [0, 0, 0, 0, 0, 0];
   let pointerTargetTransforms: Map<number, Affine2D> | undefined;
   let recordedTargetHasNaN = false;
+  let compareQuery: ItemQuery | undefined;
+  let compareParents = checkedParents;
+  let effectiveMemo: EffectiveTransformMemo | undefined;
+  const compareParent = (id: number) => {
+    const parent = compareParents.get(id);
+    return parent === undefined ? (compareQuery?.parent(id) ?? null) : parent;
+  };
   let closed = false;
   let conn = 0;
   let tMs = 0;
@@ -260,7 +268,7 @@ export function startRenderStreamWorker<I>(
   function targetQueryTransform(query: ItemQuery, id: number): Affine2D {
     let xf = targetQueryTransforms.get(id);
     if (xf === undefined) {
-      xf = query.transform(id) ?? IDENTITY;
+      xf = [...(query.transform(id) ?? IDENTITY)];
       targetQueryTransforms.set(id, xf);
     }
     return xf;
@@ -277,11 +285,8 @@ export function startRenderStreamWorker<I>(
     const pickChanged = candidates !== checkedCandidates;
     const refreshQuery =
       pickChanged || epoch === null || epoch !== checkedEpoch;
-    if (refreshQuery) targetQueryTransforms.clear();
-
-    const parents = refreshQuery
-      ? candidateParents(candidates, frame.query)
-      : checkedParents;
+    const parents = refreshQuery ? spareParents : checkedParents;
+    if (refreshQuery) candidateParents(candidates, frame.query, parents);
     const parentsChanged =
       refreshQuery &&
       !annotationsDirty &&
@@ -292,40 +297,50 @@ export function startRenderStreamWorker<I>(
     if (pointerTargetTransforms) {
       const revision = source.overridesRevision();
       if (
-        pointerTargetTransforms.size !== 0 &&
+        targetIds.length !== 0 &&
         (refreshQuery || revision !== comparedRevision)
       ) {
         if (refreshQuery || targetQueryTransforms.size === 0) {
-          const ids = [...pointerTargetTransforms.keys()];
-          const rows = queryItemRows(frame.query, ids, targetQueryRows);
+          const rows = queryItemRows(frame.query, targetIds, targetQueryRows);
           targetQueryRows = rows;
-          for (let k = 0; k < ids.length; k++) {
+          for (let k = 0; k < targetIds.length; k++) {
+            const id = targetIds[k];
             const b = k * ITEM_ROW_STRIDE;
-            targetQueryTransforms.set(
-              ids[k],
-              rows[b + 2] === 0
-                ? IDENTITY
-                : [
-                    rows[b + 3],
-                    rows[b + 4],
-                    rows[b + 5],
-                    rows[b + 6],
-                    rows[b + 7],
-                    rows[b + 8],
-                  ],
-            );
+            let xf = targetQueryTransforms.get(id);
+            if (xf === undefined) {
+              xf = [0, 0, 0, 0, 0, 0];
+              targetQueryTransforms.set(id, xf);
+            }
+            const hasTransform = rows[b + 2] !== 0;
+            for (let i = 0; i < 6; i++)
+              xf[i] = hasTransform ? rows[b + 3 + i] : IDENTITY[i];
           }
         }
-        const effective = source.memoizedEffective((id) => {
-          const parent = parents.get(id);
-          return parent === undefined ? frame.query.parent(id) : parent;
-        });
-        targetsMoved = !samePointerTargetTransforms(
-          pointerTargetTransforms,
-          (id) =>
-            mulAffine(effective(id), targetQueryTransform(frame.query, id)),
-          pickChanged,
-        );
+        if (compareQuery !== frame.query) {
+          effectiveMemo = (frame.query as BatchItemQuery)[
+            BATCH_QUERY
+          ]?.createEffectiveMemo?.(compareParent);
+          compareQuery = frame.query;
+        }
+        compareParents = parents;
+        effectiveMemo?.reset();
+        const effective =
+          effectiveMemo?.effective ?? source.memoizedEffective(compareParent);
+        targetsMoved = false;
+        for (let k = 0; k < targetIds.length; k++) {
+          const id = targetIds[k];
+          // Each id was recorded alongside its product.
+          const previous = pointerTargetTransforms.get(id) as Affine2D;
+          mulAffineInto(
+            targetProduct,
+            effective(id),
+            targetQueryTransform(frame.query, id),
+          );
+          if (!sameTransform(targetProduct, previous)) {
+            targetsMoved = true;
+            if (!pickChanged) break;
+          }
+        }
       }
       comparedRevision = revision;
     }
@@ -334,12 +349,17 @@ export function startRenderStreamWorker<I>(
     if (refreshQuery) {
       checkedEpoch = epoch;
       checkedCandidates = candidates;
+      spareParents = checkedParentsHandedOut ? new Map() : checkedParents;
       checkedParents = parents;
+      checkedParentsHandedOut = false;
     }
     if (!annotationsDirty && !targetsMoved && !parentsChanged) return;
     annotationsDirty = false;
     recordedTargetHasNaN = false;
+    targetIds.length = 0;
     pointerTargetTransforms?.clear();
+    // An annotator can retain its query, so this map must stay stable.
+    checkedParentsHandedOut = true;
     const annotations = host.annotate(candidates, frame, checkedParents);
     for (const id of targetQueryTransforms.keys())
       if (!pointerTargetTransforms?.has(id)) targetQueryTransforms.delete(id);
@@ -404,11 +424,17 @@ export function startRenderStreamWorker<I>(
       annotationsDirty = true;
       checkedEpoch = null;
       checkedCandidates = candidates;
-      checkedParents.clear();
+      if (checkedParentsHandedOut) checkedParents = new Map();
+      else checkedParents.clear();
+      checkedParentsHandedOut = false;
+      spareParents.clear();
+      compareParents = checkedParents;
       comparedRevision = null;
       targetQueryTransforms.clear();
+      targetIds.length = 0;
       pointerTargetTransforms?.clear();
       recordedTargetHasNaN = false;
+      effectiveMemo?.reset();
     }
     const final = status.kind === "ended" || status.kind === "failed";
     const send = () => {
@@ -542,6 +568,7 @@ export function startRenderStreamWorker<I>(
               const target = describePointerTarget(key, query, transform);
               if (!transforms.has(key)) {
                 transforms.set(key, transform);
+                targetIds.push(key);
                 recordedTargetHasNaN ||= transform.some(Number.isNaN);
               }
               return target;
