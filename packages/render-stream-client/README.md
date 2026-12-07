@@ -15,6 +15,11 @@ drawing again. An unfinished draw can defer presentation for up to four consecut
 callbacks while the client continues processing transactions. `client.stats().lowLatencyGateSkips`
 counts the callbacks skipped by this gate while it is enabled.
 
+Call `client.noteLocalInput?.()` for every local pointer, keyboard or gamepad event you send to
+the host. The GPU gate lets frames through for 300 ms after the latest call so the host's response
+can draw promptly. `client.stats().lowLatencyGateInputBypasses` counts callbacks that would
+otherwise have been skipped.
+
 `clientTweens: true` opts into local playback of announced Godot tweens (protocol 17 or later).
 `loadingPlaceholder: "none"` omits draws whose CanvasTexture diffuse or named material sampler
 has a pending image payload, until that payload arrives. The default, `"white"`, preserves the

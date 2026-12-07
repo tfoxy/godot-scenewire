@@ -317,6 +317,9 @@ export interface RenderStreamClient {
    * period starts over. Cheap enough to call on every input event; nothing under `off`. Always
    * there on a created client (optional as `setFrameCap`). */
   wake?(): void;
+  /** Call for each local input sent to the host. When the low-latency canvas is active,
+   * its GPU draw gate lets presentation through for 300 ms after the latest call. */
+  noteLocalInput?(): void;
   /** Warm and hold GPU emitters, or restart them in live mode. Always present on created clients;
    * optional so existing consumer test doubles remain compatible. */
   setStaticParticles?(on: boolean): void;
@@ -626,6 +629,7 @@ class Client implements RenderStreamClient {
   readonly contextAttributes: WebGLContextAttributes;
   private readonly latProbe: LatProbe | null;
   private loop: StreamLoop | null = null;
+  private pendingLocalInputAt: number | undefined;
   private core: WasmStreamCore | null = null;
   private loading: Promise<void> | null = null;
   /** Aborts receiver startup in flight (dispose). */
@@ -805,6 +809,11 @@ class Client implements RenderStreamClient {
 
   wake(): void {
     if (this.frameCap !== "off") this.loop?.wake();
+  }
+
+  noteLocalInput(): void {
+    if (this.loop) this.loop.noteLocalInput();
+    else if (!this.disposed) this.pendingLocalInputAt = this.scope.clock.now();
   }
 
   /** Input listeners on the canvas's document exactly while the cap is `automatic`. */
@@ -1170,6 +1179,10 @@ class Client implements RenderStreamClient {
         };
       },
     });
+    if (this.pendingLocalInputAt !== undefined) {
+      this.loop.noteLocalInput(this.pendingLocalInputAt);
+      this.pendingLocalInputAt = undefined;
+    }
     this.loading = null;
     this.loop.connect();
   }

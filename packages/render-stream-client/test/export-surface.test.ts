@@ -96,6 +96,15 @@ describe("RenderStreamStats", () => {
     >().toEqualTypeOf<number | undefined>();
   });
 
+  it("exposes optional local input notification and gate bypass stats", () => {
+    expectTypeOf<client.RenderStreamClient["noteLocalInput"]>().toEqualTypeOf<
+      (() => void) | undefined
+    >();
+    expectTypeOf<
+      client.RenderStreamStats["lowLatencyGateInputBypasses"]
+    >().toEqualTypeOf<number | undefined>();
+  });
+
   it("pins saver pacing and its optional stats on the existing public types", () => {
     const pacing: client.RenderStreamPacing = "saver";
     const stats: Pick<

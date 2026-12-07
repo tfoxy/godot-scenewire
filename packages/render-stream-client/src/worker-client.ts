@@ -518,6 +518,13 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     else this.onInput();
   }
 
+  noteLocalInput(): void {
+    if (this.disposed) return;
+    if (this.main) this.main.noteLocalInput?.();
+    else if (this.thread === "worker" && this.plain.lowLatencyCanvas === true)
+      this.post({ k: "noteLocalInput" });
+  }
+
   stats(): Readonly<RenderStreamStats> {
     return (
       this.main?.stats() ??

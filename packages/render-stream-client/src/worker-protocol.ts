@@ -88,6 +88,7 @@ export type Command =
   | ({ k: "layout" } & Layout)
   | { k: "visible"; visible: boolean }
   | { k: "wake" }
+  | { k: "noteLocalInput" }
   | { k: "control"; ext: string; msg: unknown }
   | { k: "test"; op: TestContextOp }
   | { k: "dispose" };

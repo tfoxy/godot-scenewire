@@ -136,6 +136,7 @@ function mainStub(options: RenderStreamClientOptions) {
     dispose: vi.fn(),
     recording: () => null,
     hints: () => [],
+    noteLocalInput: vi.fn(),
   } satisfies ReturnType<typeof createRenderStreamClient>;
 }
 
@@ -439,6 +440,29 @@ it.each([
   if (init.k === "init") expect(init.options).toEqual(options);
 });
 
+it.each([
+  true,
+  false,
+])("posts local input without a page timestamp only when lowLatencyCanvas is enabled (%s)", async (lowLatencyCanvas) => {
+  const { client, fake } = launch({ lowLatencyCanvas });
+  client.connect();
+  await fake.event(ready());
+  const before = fake.commands.length;
+  client.noteLocalInput?.();
+  expect(fake.commands.slice(before)).toEqual(
+    lowLatencyCanvas ? [{ k: "noteLocalInput" }] : [],
+  );
+});
+
+it("forwards local input to the main-thread receiver in main mode", () => {
+  const { client } = launch({ receiverThread: "main", lowLatencyCanvas: true });
+  client.connect();
+  client.noteLocalInput?.();
+  expect(
+    vi.mocked(createRenderStreamClient).mock.results[0]?.value.noteLocalInput,
+  ).toHaveBeenCalledOnce();
+});
+
 it("posts absolute core and endpoint URLs from the owning document", async () => {
   const owner = document.implementation.createHTMLDocument();
   vi.spyOn(owner, "URL", "get").mockReturnValue(
@@ -630,6 +654,7 @@ it("merges latest frame geometry, preserves optional copies and translates obser
       draws: 7,
       lowLatencyCanvas: true,
       lowLatencyGateSkips: 2,
+      lowLatencyGateInputBypasses: 1,
     },
     hints: [hint],
     slots: [{ k: 2, t: 27, missed: true, stale: false }],
@@ -663,6 +688,7 @@ it("merges latest frame geometry, preserves optional copies and translates obser
     draws: 7,
     lowLatencyCanvas: true,
     lowLatencyGateSkips: 2,
+    lowLatencyGateInputBypasses: 1,
   });
   expect(client.hints()).toEqual([hint]);
   expect(Object.isFrozen(client.hints())).toBe(true);

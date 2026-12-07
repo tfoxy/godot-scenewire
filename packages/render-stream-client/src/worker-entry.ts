@@ -576,6 +576,9 @@ export function startRenderStreamWorker<I>(
       case "wake":
         client?.wake?.();
         break;
+      case "noteLocalInput":
+        client?.noteLocalInput?.();
+        break;
       case "control":
         if (split?.control(data.ext, data.msg)) annotationsDirty = true;
         break;

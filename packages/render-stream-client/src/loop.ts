@@ -132,6 +132,8 @@ export interface RenderStreamStats {
   lowLatencyCanvas?: boolean;
   /** Frame callbacks skipped by the GPU draw gate across connections. Present when enabled. */
   lowLatencyGateSkips?: number;
+  /** Frame callbacks the GPU gate let through after local input. Present when enabled. */
+  lowLatencyGateInputBypasses?: number;
   /** Cached static roots and lifecycle totals; absent on older wasm. Read on demand. */
   staticCache?: import("./core").StaticCacheStats;
   /** Selected preset, or null when using the credit knobs directly. The pacing fields through
@@ -460,6 +462,7 @@ export const DEFAULT_RESOURCE_HOLD_MS = 0;
 /** Backoff before reconnect attempt n (1-based): 1, 2, 4, 8 s, then 10 s. */
 export const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 10000] as const;
 const CLOSE_WAIT_MS = 2000;
+const INPUT_UNGATED_MS = 300;
 const RTT_SAMPLES = 64;
 const APPLY_RING = 256;
 
@@ -615,6 +618,8 @@ export class StreamLoop {
   private newerDrawFence: WebGLSync | null = null;
   private consecutiveGateSkips = 0;
   private lowLatencyGateSkips = 0;
+  private lowLatencyGateInputBypasses = 0;
+  private lastLocalInputAt = -Infinity;
   private saver: SaverPacer | null = null;
 
   private creditStage: CreditStage;
@@ -777,6 +782,10 @@ export class StreamLoop {
     this.cap.activity(this.o.clock.now(), "input");
   }
 
+  noteLocalInput(at = this.o.clock.now()): void {
+    this.lastLocalInputAt = at;
+  }
+
   setPacing(pacing: RenderStreamPacing): void {
     if (this.phase === "disposed") return;
     if (this.pacing === pacing && !this.fellBack) {
@@ -918,7 +927,10 @@ export class StreamLoop {
       lowLatencyCanvas:
         this.o.canvasContext?.getContextAttributes()?.desynchronized ?? false,
       ...(this.lowLatencyGl !== null
-        ? { lowLatencyGateSkips: this.lowLatencyGateSkips }
+        ? {
+            lowLatencyGateSkips: this.lowLatencyGateSkips,
+            lowLatencyGateInputBypasses: this.lowLatencyGateInputBypasses,
+          }
         : {}),
       applied: this.applied,
       appliesPerSec: perSec,
@@ -1614,7 +1626,7 @@ export class StreamLoop {
         present = true;
       }
       if (this.lowLatencyGl !== null) {
-        gated = this.skipGpuDraw(this.lowLatencyGl, present);
+        gated = this.skipGpuDraw(this.lowLatencyGl, present, now);
         if (gated) present = false;
       }
     }
@@ -1711,7 +1723,11 @@ export class StreamLoop {
     return saverPresent && this.cap.present(now);
   }
 
-  private skipGpuDraw(gl: CanvasContext, present: boolean): boolean {
+  private skipGpuDraw(
+    gl: CanvasContext,
+    present: boolean,
+    now: number,
+  ): boolean {
     // A callback skipped by pacing leaves the gate's skip count intact.
     if (!present) return false;
     const older = this.olderDrawFence;
@@ -1724,9 +1740,14 @@ export class StreamLoop {
       older !== null &&
       gl.getSyncParameter(older, gl.SYNC_STATUS) !== gl.SIGNALED
     ) {
-      this.consecutiveGateSkips++;
-      this.lowLatencyGateSkips++;
-      return true;
+      // Leave time for the host's response to arrive on the stream.
+      if (now - this.lastLocalInputAt < INPUT_UNGATED_MS) {
+        this.lowLatencyGateInputBypasses++;
+      } else {
+        this.consecutiveGateSkips++;
+        this.lowLatencyGateSkips++;
+        return true;
+      }
     }
     this.consecutiveGateSkips = 0;
     return false;

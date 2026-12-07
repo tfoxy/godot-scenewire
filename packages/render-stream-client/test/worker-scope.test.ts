@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { STAT_FIELDS } from "../src/abi";
 import { CONTEXT_ATTRIBUTES } from "../src/client";
 import { loadCore } from "../src/loader";
-import type { RenderStreamStatus } from "../src/loop";
+import { type RenderStreamStatus, StreamLoop } from "../src/loop";
 import {
   createOffscreenClient,
   type Layout,
@@ -405,6 +405,13 @@ it.each([
         }),
       }),
     );
+    const noteLocalInput = vi.spyOn(StreamLoop.prototype, "noteLocalInput");
+    try {
+      send({ k: "noteLocalInput" });
+      expect(noteLocalInput.mock.calls).toEqual([[]]);
+    } finally {
+      noteLocalInput.mockRestore();
+    }
   } finally {
     send({ k: "dispose" });
   }

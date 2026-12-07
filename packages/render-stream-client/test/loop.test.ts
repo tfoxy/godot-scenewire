@@ -56,6 +56,11 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, { ...WAIT, canvasContext: gl, lowLatencyGate });
     const t = h.last();
     const draw = vi.spyOn(h.core, "draw");
+    if (!lowLatencyGate) {
+      const before = h.loop.stats();
+      h.loop.noteLocalInput();
+      expect(h.loop.stats()).toEqual(before);
+    }
     for (const seq of [1, 2, 3]) {
       t.on.message(tx(seq));
       h.clock.frame();
@@ -89,7 +94,83 @@ describe("low-latency canvas draw gate", () => {
       expect(gl.flush).not.toHaveBeenCalled();
       expect(gl.getSyncParameter).not.toHaveBeenCalled();
       expect(gl.deleteSync).not.toHaveBeenCalled();
+      expect(h.loop.stats().lowLatencyGateInputBypasses).toBeUndefined();
     }
+  });
+
+  it("bypasses unsignalled fences for 300 ms after input and resets the skip count", () => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyGate: true,
+    });
+    for (const seq of [1, 2, 3]) {
+      h.last().on.message(tx(seq));
+      h.clock.frame(16);
+    }
+    expect(h.loop.stats()).toMatchObject({
+      draws: 2,
+      lowLatencyGateSkips: 1,
+      lowLatencyGateInputBypasses: 0,
+    });
+
+    h.loop.noteLocalInput();
+    h.clock.frame(299);
+    expect(h.loop.stats()).toMatchObject({
+      draws: 3,
+      lowLatencyGateSkips: 1,
+      lowLatencyGateInputBypasses: 1,
+    });
+    expect(h.last().acks().at(-1)).toBe("submitted 3");
+
+    h.last().on.message(tx(4));
+    h.clock.frame(1);
+    for (let i = 0; i < 3; i++) h.clock.frame();
+    expect(h.loop.stats()).toMatchObject({
+      draws: 3,
+      lowLatencyGateSkips: 5,
+      lowLatencyGateInputBypasses: 1,
+    });
+    h.clock.frame();
+    expect(h.last().acks().at(-1)).toBe("submitted 4");
+  });
+
+  it("extends the bypass with repeated input and counts only callbacks that would skip", () => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyGate: true,
+    });
+    h.loop.noteLocalInput();
+    for (const seq of [1, 2]) {
+      h.last().on.message(tx(seq));
+      h.clock.frame(100);
+    }
+    gl.getSyncParameter.mockReturnValueOnce(gl.SIGNALED);
+    h.last().on.message(tx(3));
+    h.clock.frame(50);
+    expect(h.loop.stats()).toMatchObject({
+      draws: 3,
+      lowLatencyGateInputBypasses: 0,
+    });
+
+    h.loop.noteLocalInput();
+    h.last().on.message(tx(4));
+    h.clock.frame(299);
+    expect(h.loop.stats()).toMatchObject({
+      draws: 4,
+      lowLatencyGateSkips: 0,
+      lowLatencyGateInputBypasses: 1,
+    });
+    h.last().on.message(tx(5));
+    h.clock.frame(1);
+    expect(h.loop.stats()).toMatchObject({
+      draws: 4,
+      lowLatencyGateSkips: 1,
+      lowLatencyGateInputBypasses: 1,
+    });
   });
 
   it("draws after four consecutive gated callbacks and can gate again", () => {
