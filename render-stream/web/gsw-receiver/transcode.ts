@@ -130,6 +130,7 @@ export class KtxStager {
     hash: string,
     bytes: Uint8Array,
     seq: number | null,
+    current?: () => boolean,
   ): Promise<KtxOutcome> {
     const g = this.g;
     const result = await stageKtx(
@@ -143,6 +144,7 @@ export class KtxStager {
         g.stage_transcoded(this.write(t.data), hash, t.format) < 0
           ? g.error()
           : null,
+      current,
     );
     if (result.kind === "failed")
       return this.fail(hash, bytes.length, seq, result.error);

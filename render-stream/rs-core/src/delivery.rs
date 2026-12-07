@@ -84,6 +84,8 @@ pub struct DeliveryPrefs {
     /// Godot's KTX2 loader (the web export): with `bc_aligned_only`, D3 then skips such a
     /// texture's `uastc` variant whenever `gpu_formats` states a BC family.
     pub transcoder_aligns: bool,
+    /// Maximum uploadable side for compressed variants. Decoded textures can be resized.
+    pub max_texture_side: Option<i64>,
 }
 
 impl Default for DeliveryPrefs {
@@ -95,6 +97,7 @@ impl Default for DeliveryPrefs {
             refused: Vec::new(),
             bc_aligned_only: false,
             transcoder_aligns: false,
+            max_texture_side: None,
         }
     }
 }
@@ -157,6 +160,7 @@ impl DeliveryPrefs {
             refused: Vec::new(),
             bc_aligned_only: false,
             transcoder_aligns: false,
+            max_texture_side: None,
         })
     }
 
@@ -243,6 +247,12 @@ impl DeliveryPrefs {
             encoding: "decoded",
             format: None,
         };
+        if self
+            .max_texture_side
+            .is_some_and(|max| t.width > max || t.height > max)
+        {
+            return Some(decoded);
+        }
         for e in &self.encodings {
             match &**e {
                 "decoded" => return Some(decoded),
@@ -372,6 +382,48 @@ mod tests {
         assert_eq!(block.select_hint(&odd), Some((h.hash, "decoded", 64)));
         block.refuse(Hash([2; 32]));
         assert_eq!(block.select_hint(&h), Some((h.hash, "decoded", 64)));
+    }
+
+    #[test]
+    fn compressed_variants_and_hints_respect_max_texture_side() {
+        for (encoding, variant) in [("uastc", uastc(3)), ("block", block("ASTC_4x4", 2))] {
+            let mut prefs = DeliveryPrefs::parse("block,uastc,decoded", "astc").unwrap();
+            for (width, height, limit, expected) in [
+                (5380, 1320, None, encoding),
+                (5380, 1320, Some(4096), "decoded"),
+                (1320, 5380, Some(4096), "decoded"),
+                (4096, 4096, Some(4096), encoding),
+            ] {
+                prefs.max_texture_side = limit;
+                let mut t = tex(vec![variant.clone()]);
+                t.width = width;
+                t.height = height;
+                let h = crate::meta::ResourceHint {
+                    hash: t.hash.unwrap(),
+                    format: "RGBA8".into(),
+                    source_format: None,
+                    width,
+                    height,
+                    mipmaps: false,
+                    payload_bytes: 64,
+                    variants: t.variants.clone(),
+                    path: None,
+                    cause: crate::meta::HintCause::Create,
+                    priority: 0,
+                };
+                assert_eq!(
+                    prefs.select(&t).unwrap().encoding,
+                    expected,
+                    "{width}x{height}"
+                );
+                let hint = if expected == "decoded" {
+                    (h.hash, "decoded", 64)
+                } else {
+                    (variant.hash, encoding, variant.payload_bytes)
+                };
+                assert_eq!(prefs.select_hint(&h), Some(hint), "{width}x{height}");
+            }
+        }
     }
 
     #[test]

@@ -198,6 +198,8 @@ pub enum ExecError {
     /// The executor's objects are new (creation, or a restored context): the list must carry
     /// `dirty.all`, and every texture it draws must be queued again.
     NeedsFullUpload,
+    /// Compressed texels cannot be resized in place. The applier can replace the variant.
+    OversizedCompressedTexture { max_side: u32 },
     /// The list (or the call) is malformed; nothing was drawn.
     Invalid(String),
 }
@@ -208,6 +210,9 @@ impl std::fmt::Display for ExecError {
             ExecError::Lost => f.write_str("WebGL2 context lost"),
             ExecError::NeedsFullUpload => {
                 f.write_str("context (re)created: send dirty.all and re-queue textures")
+            }
+            ExecError::OversizedCompressedTexture { max_side } => {
+                write!(f, "compressed texture exceeds MAX_TEXTURE_SIZE ({max_side})")
             }
             ExecError::Invalid(message) => f.write_str(message),
         }
@@ -2251,6 +2256,7 @@ impl CanvasItemsExecutor {
             self.item_shaders.forget_context();
             self.cache = Cache::default();
             self.gl = Gl::new(glow::Context::from_webgl2_context(self.context.clone()));
+            self.max_side = unsafe { self.gl.raw.get_parameter_i32(glow::MAX_TEXTURE_SIZE) } as u32;
             self.preparation = ObjectPreparation::default();
             return match self.finish_prepare() {
                 Ok(()) => {
@@ -2404,7 +2410,14 @@ impl CanvasItemsExecutor {
             }
             self.validate(pass.list)?;
         }
-        self.validate(root)?;
+        match self.validate(root) {
+            // On restore the applier must enqueue every resident texture even if some uploads
+            // in this frame already exceed the restored context's limit.
+            Err(ExecError::OversizedCompressedTexture { .. }) if stats.restored == 1 => {
+                return Err(ExecError::NeedsFullUpload);
+            }
+            result => result?,
+        }
         self.gl.calls.set(0);
         self.gl.use_programs.set(0);
         self.frames += 1;
@@ -2853,11 +2866,15 @@ impl CanvasItemsExecutor {
                     if id == WHITE_TEXTURE {
                         return Err(ExecError::Invalid("texture id 0 is the white texel".into()));
                     }
-                    if width == 0 || height == 0 || width > self.max_side || height > self.max_side
-                    {
+                    if width == 0 || height == 0 {
                         return Err(ExecError::Invalid(format!(
                             "texture {id}: size {width}x{height}"
                         )));
+                    }
+                    if width > self.max_side || height > self.max_side {
+                        return Err(ExecError::OversizedCompressedTexture {
+                            max_side: self.max_side,
+                        });
                     }
                     if u64::from(len) != format.level_bytes(width, height) {
                         return Err(ExecError::Invalid(format!(

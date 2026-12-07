@@ -18,6 +18,7 @@
 // The harness reads `window.__rsShell` (the web export shell's contract, gate7-web-legs.ts): the
 // printed lines, the exit, a page error, and whether the WebGL context was lost.
 
+import { takeUploadFallback } from "../../../packages/render-stream-client/src/abi";
 import { GswParticles } from "../../../packages/render-stream-client/src/particles";
 import {
   ProgramError,
@@ -38,6 +39,7 @@ import {
   nowUs,
   ReplayFailure,
   type SessionMeta,
+  setTextureLimit,
   setUpCanvas,
   shell,
   statsReader,
@@ -275,6 +277,7 @@ async function run(): Promise<void> {
     if (recordCount < 0) throw failWith(null, g.error());
     // G7g: the window the leg presents into (the native leg's --resolution, else 640x360).
     if (cfg.canvas) g.set_window(cfg.canvas[0], cfg.canvas[1]);
+    setTextureLimit(g, canvas);
     if (g.start() < 0) {
       const err = g.error();
       throw failWith(
@@ -487,7 +490,41 @@ async function run(): Promise<void> {
       particles.step(g, mem);
       if (g.apply() < 0) throw failWith(seq, g.error());
       const c = nowUs();
-      if (g.draw() < 0) throw failWith(seq, g.error());
+      let drawn = g.draw();
+      while (drawn > 0) {
+        const replacements = takeUploadFallback(g)?.replacements ?? [];
+        if (replacements.length === 0) break;
+        for (const hash of replacements) {
+          const fetchRefused = g.check_fetch(hash);
+          if (fetchRefused !== "")
+            throw new ReplayFailure(seq, "inline-fetch-zero", fetchRefused);
+          let got: Awaited<ReturnType<StoreFetcher["fetch"]>>;
+          try {
+            got = await fetcher.fetch(seq, hash, 0);
+          } catch (e) {
+            if (e instanceof SourceError)
+              throw new ReplayFailure(seq, e.reason, e.message);
+            throw e;
+          }
+          shellTx.fetched++;
+          shellTx.fetched_bytes += got.bytes.length;
+          shellTx.fetch_us += got.us;
+          perf.fetchUs.push(got.us);
+          const pp = g.alloc_payload(got.bytes.length);
+          new Uint8Array(mem.buffer, pp, got.bytes.length).set(got.bytes);
+          if (
+            g.stage_payload(got.bytes.length, hash) < 0 ||
+            g.restore_take(hash) < 0
+          )
+            throw failWith(seq, g.error());
+          fetcher.verified(hash);
+        }
+        await nextFrame();
+        rafCount++;
+        if (g.revisit() === 0) break;
+        drawn = g.draw();
+      }
+      if (drawn < 0) throw failWith(seq, g.error());
       const d = nowUs();
       fenceDrawEnd = performance.now();
       const totalUs = decodeUs + provideUs + programUs + (d - b);

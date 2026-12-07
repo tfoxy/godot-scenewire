@@ -266,6 +266,10 @@ client can use it. Once the worker starts, the client offers `block,uastc,decode
 newly available variants on contexts with neither BPTC nor S3TC and otherwise keeps the resident
 variant. If a verified UASTC payload fails to transcode, the client refuses that variant for the
 session and fetches the decoded replacement for each texture that still uses it.
+Both client modes use the adopted WebGL2 context's maximum texture side to select a payload.
+When either side exceeds the limit, the receiver fetches the decoded payload and scales it
+for upload. If the executor encounters an oversized compressed upload, the receiver refuses the
+variant for the session and fetches its decoded replacement while the stream continues.
 
 The client core build uses Emscripten 4.0.11 for the transcoder. Point `EMSDK_DIR` at an SDK with
 that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.

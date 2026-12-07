@@ -387,3 +387,41 @@ fn a_refused_transcode_is_never_selected_again() {
         decoded
     );
 }
+
+#[test]
+fn oversized_compressed_uploads_refetch_the_decoded_texture() {
+    let (mut state, complete, decoded, uastc) = uastc_scene();
+    let block = Hash([43; 32]);
+    state.textures.get_mut(&5).unwrap().variants.push(TextureVariant {
+        encoding: VariantEncoding::Block,
+        opacity: None,
+        hash: block,
+        payload_bytes: 64,
+        format: Some("ASTC_4x4".into()),
+        params: None,
+    });
+    let mut store = PayloadStore::default();
+    arrive_uastc(&mut store, uastc);
+    arrive_uastc(&mut store, block);
+    for first in ["block,uastc,decoded", "uastc,block,decoded"] {
+        let mut a = applier();
+        a.delivery = crate::delivery::DeliveryPrefs::parse(first, "astc").unwrap();
+        let delta = full_delta_tex(&state);
+        a.apply(&state, &delta, &store);
+        let compressed = if first.starts_with("block") { block } else { uastc };
+        assert_eq!(a.resident[&5].hash, Some(compressed));
+
+        let (refused, replacements) = a.refuse_oversized_uploads(&state, &store, 4);
+        assert_eq!(refused, [uastc, block]);
+        assert_eq!(replacements, [decoded]);
+        assert!(!a.resident.contains_key(&5));
+        assert!(!a.list.texture_ops.iter().any(|op| {
+            matches!(op, gsw_canvas_draw_list::TextureOp::UploadCompressed { .. })
+        }));
+        assert_eq!(a.delivery.select(&state.textures[&5]).unwrap().hash, decoded);
+        assert!(a.is_deferred(&decoded));
+        assert!(a.revisit(&state, &complete));
+        assert_eq!(a.resident[&5].hash, Some(decoded));
+        assert!(!a.is_deferred(&decoded));
+    }
+}

@@ -2,8 +2,11 @@
 // Run from the repo root with the output of the client's build-web.sh:
 // RS_RECEIVER_GPU_FORMAT_MASK=s3tc,bptc,rgtc pnpm exec tsx --conditions=development \
 //   render-stream/web/client-check/uastc.ts <core directory> <evidence directory>
+// Run with RS_RECEIVER_MAX_TEXTURE_SIDE=8 to check 16x16 decoded and 4x4 UASTC.
+// Add RS_RECEIVER_TEST_UPLOAD_REFUSAL=1 to simulate a missing limit in the client probe.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { EventEmitter, once } from "node:events";
 import {
   copyFile,
   mkdir,
@@ -35,6 +38,7 @@ declare global {
   interface Window {
     __rsc: ClientCheckPage;
     compressedUploads: Upload[];
+    decodedUploads: Upload[];
   }
 }
 
@@ -97,19 +101,44 @@ async function main(coreDir: string, dir: string): Promise<void> {
     fetch: "http",
     http_path: "/resources/",
   });
+  const maxSide = Number(process.env.RS_RECEIVER_MAX_TEXTURE_SIDE ?? 0);
+  const testRefusal = process.env.RS_RECEIVER_TEST_UPLOAD_REFUSAL === "1";
+  assert.ok(!testRefusal || maxSide === 8);
+  assert.ok(maxSide === 0 || maxSide === 8, "use 8 with these fixtures");
+  if (maxSide > 0) {
+    // Keep the render target inside the emulated context limit too.
+    const size = [8, 8];
+    Object.assign(session.viewport, {
+      logical_size: size,
+      presentation_size: size,
+      host_window_size: size,
+    });
+  }
   const first = meta[1].meta;
-  // Draw the golden's mipmapped 16x16 texture in the first snapshot's existing textured item.
+  // Draw the two golden textures using the snapshot's existing textured items.
   const texture = meta[8].meta.textures.find(
     (t: { id: number }) => t.id === 11,
   );
-  const uastc = texture.variants.find(
-    (v: { encoding: string }) => v.encoding === "uastc",
-  ).hash;
-  first.textures[0] = { ...texture, id: first.textures[0].id };
+  const small = meta[8].meta.textures.find((t: { id: number }) => t.id === 7);
+  const uastcHash = (t: typeof texture): string =>
+    t.variants.find((v: { encoding: string }) => v.encoding === "uastc").hash;
+  const uastc = uastcHash(texture);
+  const smallUastc = uastcHash(small);
+  first.textures[0] = { ...texture, id: 1 };
+  if (maxSide > 0) first.textures[4] = { ...small, id: 5 };
+  const sessionRecord = withMeta(records[0].bytes, session);
+  if (maxSide > 0) {
+    let block = 12 + sessionRecord.readUInt32LE(4); // First block length.
+    for (let i = 0; i < 2; i++) block += 4 + sessionRecord.readUInt32LE(block);
+    const hostVisibleRect = block + 4;
+    sessionRecord.writeFloatLE(maxSide, hostVisibleRect + 8);
+    sessionRecord.writeFloatLE(maxSide, hostVisibleRect + 12);
+  }
   const messages = [
-    Buffer.concat([wire.subarray(0, 8), withMeta(records[0].bytes, session)]),
+    Buffer.concat([wire.subarray(0, 8), sessionRecord]),
     withMeta(records[1].bytes, first),
   ];
+  const next = withMeta(records[1].bytes, { ...first, seq: 2, frame: 2 });
 
   const mask = (
     process.env.RS_RECEIVER_GPU_FORMAT_MASK ?? "s3tc,bptc,rgtc"
@@ -145,54 +174,92 @@ async function main(coreDir: string, dir: string): Promise<void> {
       const page = await browser.newPage();
       const hello: { texture_encodings: string; gpu_formats: string }[] = [];
       const acks: { seq: number; stage: string }[] = [];
+      const submitted = new EventEmitter();
+      let advance: (() => void) | undefined;
       page.on("console", (m) => {
         if (m.type() === "error") console.error(m.text());
       });
       page.on("pageerror", (error) => console.error(error));
-      await page.addInitScript((extensions) => {
-        const proto = WebGL2RenderingContext.prototype;
-        const supported = proto.getSupportedExtensions;
-        const getExtension = proto.getExtension;
-        proto.getSupportedExtensions = function () {
-          return (
-            supported.call(this)?.filter((ext) => !extensions.includes(ext)) ??
-            null
-          );
-        };
-        const upload = proto.compressedTexImage2D;
-        window.compressedUploads = [];
-        Object.assign(proto, {
-          getExtension(this: WebGL2RenderingContext, name: string) {
-            return extensions.includes(name)
-              ? null
-              : Reflect.apply(getExtension, this, [name]);
-          },
-          compressedTexImage2D(
-            this: WebGL2RenderingContext,
-            ...args: Parameters<typeof upload>
-          ) {
-            Reflect.apply(upload, this, args);
-            const [, level, format, width, height, , source] = args;
-            window.compressedUploads.push({
-              level,
-              format,
-              width,
-              height,
-              bytes: source.byteLength,
-              error: this.getError(),
-            });
-          },
-        });
-      }, maskedExtensions);
+      await page.addInitScript(
+        ({ extensions, maxSide, testRefusal }) => {
+          const proto = WebGL2RenderingContext.prototype;
+          const supported = proto.getSupportedExtensions;
+          const getExtension = proto.getExtension;
+          const getParameter = proto.getParameter;
+          const decodedUpload = proto.texImage2D;
+          let readLimit = false;
+          proto.getSupportedExtensions = function () {
+            return (
+              supported
+                .call(this)
+                ?.filter((ext) => !extensions.includes(ext)) ?? null
+            );
+          };
+          const upload = proto.compressedTexImage2D;
+          window.compressedUploads = [];
+          window.decodedUploads = [];
+          Object.assign(proto, {
+            getParameter(this: WebGL2RenderingContext, parameter: number) {
+              if (maxSide > 0 && parameter === this.MAX_TEXTURE_SIZE) {
+                // The product reads this before the executor. For refusal, its first probe sees
+                // the real (larger) limit and the executor sees the emulated small limit.
+                if (!testRefusal || readLimit) return maxSide;
+                readLimit = true;
+              }
+              return Reflect.apply(getParameter, this, [parameter]);
+            },
+            texImage2D(this: WebGL2RenderingContext, ...args: unknown[]) {
+              Reflect.apply(decodedUpload, this, args);
+              const [, level, format, width, height, , , , source] = args;
+              if (ArrayBuffer.isView(source)) {
+                window.decodedUploads.push({
+                  level: Number(level),
+                  format: Number(format),
+                  width: Number(width),
+                  height: Number(height),
+                  bytes: source.byteLength,
+                  error: this.getError(),
+                });
+              }
+            },
+            getExtension(this: WebGL2RenderingContext, name: string) {
+              return extensions.includes(name)
+                ? null
+                : Reflect.apply(getExtension, this, [name]);
+            },
+            compressedTexImage2D(
+              this: WebGL2RenderingContext,
+              ...args: Parameters<typeof upload>
+            ) {
+              Reflect.apply(upload, this, args);
+              const [, level, format, width, height, , source] = args;
+              window.compressedUploads.push({
+                level,
+                format,
+                width,
+                height,
+                bytes: source.byteLength,
+                error: this.getError(),
+              });
+            },
+          });
+        },
+        { extensions: maskedExtensions, maxSide, testRefusal },
+      );
       const url = `${origin.replace("http:", "ws:")}/render-stream`;
       await page.routeWebSocket(url, (ws) => {
+        advance = () => ws.send(next);
         ws.onMessage((text) => {
           const control = JSON.parse(String(text));
           if (control.type === "hello") {
             hello.push(control);
             for (const message of messages) ws.send(message);
           }
-          if (control.type === "ack") acks.push(control);
+          if (control.type === "ack") {
+            acks.push(control);
+            if (control.stage === "submitted")
+              submitted.emit(String(control.seq));
+          }
         });
       });
       await page.goto(origin);
@@ -212,27 +279,51 @@ async function main(coreDir: string, dir: string): Promise<void> {
       );
       const received = await page
         .waitForFunction(
-          () =>
+          (maxSide) =>
             window.__rsc.statuses.some((status) => status.kind === "failed") ||
             (window.compressedUploads.length > 0 &&
+              (maxSide === 0 ||
+                window.decodedUploads.some(
+                  (u) => u.width === 8 && u.height === 8 && u.bytes === 256,
+                )) &&
               window.__rsc.statuses.some(
                 (status) => status.kind === "streaming" && status.firstFrame,
               )),
-          undefined,
+          maxSide,
           { timeout: 15_000 },
         )
         .then(
           () => true,
           () => false,
         );
+      if (
+        maxSide > 0 &&
+        received &&
+        !(await page.evaluate(() =>
+          window.__rsc.statuses.some((status) => status.kind === "failed"),
+        ))
+      ) {
+        // Require another submitted frame after the replacement has reached WebGL.
+        assert.ok(advance);
+        const drewNext = once(submitted, "2", {
+          signal: AbortSignal.timeout(15_000),
+        });
+        advance();
+        await drewNext.catch(() => {}); // Keep the report even if the ack never arrives.
+      }
       const report = {
         mask,
+        maxSide,
+        testRefusal,
         hello,
         acks,
         uastcGets: server.getHits(`/resources/${uastc}`).get,
         decodedGets: server.getHits(`/resources/${texture.hash}`).get,
+        smallUastcGets: server.getHits(`/resources/${smallUastc}`).get,
+        smallDecodedGets: server.getHits(`/resources/${small.hash}`).get,
         ...(await page.evaluate(() => ({
           uploads: window.compressedUploads,
+          decodedUploads: window.decodedUploads,
           statuses: window.__rsc.statuses,
         }))),
       };
@@ -246,15 +337,38 @@ async function main(coreDir: string, dir: string): Promise<void> {
       const families = hello[0].gpu_formats.split(",");
       assert.ok(!families.some((f) => ["s3tc", "bptc", "rgtc"].includes(f)));
       assert.ok(families.includes("astc") || families.includes("etc2"));
-      assert.equal(report.uastcGets, 1);
-      assert.equal(report.decodedGets, 0);
+      assert.equal(report.uastcGets, maxSide === 0 || testRefusal ? 1 : 0);
+      assert.equal(report.decodedGets, maxSide > 0 ? 1 : 0);
+      if (maxSide > 0) {
+        assert.equal(report.smallUastcGets, 1);
+        assert.equal(report.smallDecodedGets, 0);
+        assert.ok(
+          report.acks.some((ack) => ack.seq === 2 && ack.stage === "submitted"),
+        );
+        assert.ok(
+          report.decodedUploads.some(
+            (u) =>
+              u.width === 8 &&
+              u.height === 8 &&
+              u.bytes === 256 &&
+              u.error === 0,
+          ),
+          JSON.stringify(report.decodedUploads),
+        );
+        assert.ok(
+          report.uploads.every(
+            (u) => u.width <= maxSide && u.height <= maxSide,
+          ),
+        );
+      }
+      const compressedSide = maxSide === 0 ? 16 : 4;
       const formats = families.includes("astc") ? [0x93b0] : [0x9274, 0x9278];
       assert.ok(
         report.uploads.some(
           ({ level, width, height, format, error }) =>
             level === 0 &&
-            width === 16 &&
-            height === 16 &&
+            width === compressedSide &&
+            height === compressedSide &&
             formats.includes(format) &&
             error === 0,
         ),

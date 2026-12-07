@@ -67,6 +67,7 @@
 // and the received tap is `received.rs8`. Everything else is the /7 client above (G8kp's /9 adds
 // the delivery hello keys).
 
+import { takeUploadFallback } from "../../../packages/render-stream-client/src/abi";
 import {
   type FetchResult,
   LiveFetcher,
@@ -96,6 +97,7 @@ import {
   log,
   ReplayFailure,
   type SessionMeta,
+  setTextureLimit,
   shell,
   statsReader,
   viewportReport,
@@ -374,10 +376,12 @@ class LiveReceiver {
   private ctxState: "ok" | "lost" | "restoring" = "ok";
   private ctxLoss: ContextLoss | null = null;
   private restoreFetcher: LiveFetcher | null = null;
+  private uploadFallbackFetcher: LiveFetcher | null = null;
+  private refusedUploads = new Set<string>();
   private restoreWant: string[] | null = null;
   private readonly restoreBodies = new Map<string, FetchResult>();
   private makeFetcher:
-    | ((onBody: (r: FetchResult) => void) => LiveFetcher)
+    | ((onBody: (r: FetchResult) => void, transaction?: boolean) => LiveFetcher)
     | null = null;
   private acksWhileHidden = 0;
   /** Transactions applied on the current connection (a reconnect's fresh session has none). */
@@ -745,6 +749,7 @@ class LiveReceiver {
     }
     if (!this.sessionSeen) {
       this.particles = new GswParticles();
+      setTextureLimit(g, this.canvas);
       if (g.live_session(len, this.cfg.liveProtocol) < 0)
         throw failWith(null, g.error());
       if (this.cfg.liveProtocol >= 9) {
@@ -943,15 +948,24 @@ class LiveReceiver {
         token,
         this.sabotage.has("ignore-cache"),
       );
-      this.makeFetcher = (onBody) =>
+      const refused = this.refusedUploads;
+      this.makeFetcher = (onBody, transaction) =>
         new LiveFetcher(
           request,
           httpPath,
           this.L.fetchTimeoutMs,
           this.cfg.fetchDelayMs,
           onBody,
+          transaction
+            ? {
+                // During loss, the restore redraw can still refuse a failed request. Keep the
+                // rest of the queue intact and let noteFetch judge it once the redraw finishes.
+                stopOnError: (hash) =>
+                  this.ctxState === "ok" && !refused.has(hash),
+              }
+            : undefined,
         );
-      this.fetcher = this.makeFetcher((r) => this.stageFetched(r));
+      this.fetcher = this.makeFetcher((r) => this.stageFetched(r), true);
     }
     log(
       `session ${session.session_id} stream ${session.stream?.stream_id} (${session.stream?.transport}, ${session.stream?.encoding}) applied, credit window ${this.report.creditWindow}`,
@@ -1145,6 +1159,8 @@ class LiveReceiver {
     if (this.ctxState !== "ok") {
       this.stepContext();
       if (this.finished) return;
+    } else if (this.uploadFallbackFetcher !== null) {
+      this.stepUploadFallback();
     } else if (this.pending !== null) {
       // The pending transaction's fetches; it is applied in the callback they complete in.
       this.advancePending();
@@ -1157,6 +1173,7 @@ class LiveReceiver {
     }
     if (
       this.ctxState === "ok" &&
+      this.uploadFallbackFetcher === null &&
       this.endSeen &&
       this.queue.length === 0 &&
       this.pending === null
@@ -1454,7 +1471,8 @@ class LiveReceiver {
   private stageFetched(r: FetchResult): void | Promise<void> {
     const g = this.g;
     const mem = this.mem;
-    if (!g || !mem || !r.data) return;
+    const refused = this.refusedUploads;
+    if (!g || !mem || !r.data || refused.has(r.hash)) return;
     const t0 = performance.now();
     // G8kb: a KTX2 (uastc) body is verified, transcoded in the worker and staged; the fetcher
     // hands the result back once that settled. A failed transcode is a fallback, not a refusal.
@@ -1463,11 +1481,13 @@ class LiveReceiver {
         this.pending?.requester.get(r.hash) ??
         this.pending?.item.entry.seq ??
         null;
-      return this.ktx.stage(r.hash, r.data, seq).then((o) => {
-        r.stage_error = o.error;
-        r.transcode_fallback = o.fallback;
-        r.verify_us = (performance.now() - t0) * 1000;
-      });
+      return this.ktx
+        .stage(r.hash, r.data, seq, () => !refused.has(r.hash))
+        .then((o) => {
+          r.stage_error = o.error;
+          r.transcode_fallback = o.fallback;
+          r.verify_us = (performance.now() - t0) * 1000;
+        });
     }
     const ptr = g.alloc_payload(r.data.length);
     new Uint8Array(mem.buffer, ptr, r.data.length).set(r.data);
@@ -1513,6 +1533,7 @@ class LiveReceiver {
 
   /** One completed GET, logged as receiver.gd `_poll_fetches` logs it. */
   private noteFetch(p: Pending, r: FetchResult): void {
+    if (this.refusedUploads.has(r.hash)) return;
     const entry = p.item.entry;
     // G7q: the seq the GET was made for (an older one folded into `entry` at window 2).
     const forSeq = p.requester.get(r.hash) ?? entry.seq;
@@ -1553,6 +1574,80 @@ class LiveReceiver {
     p.tx.fetched++;
     p.tx.fetched_bytes += r.bytes;
     this.fetchedHashes.add(r.hash);
+  }
+
+  private drawWithUploadFallback(seq: number): number {
+    const g = this.g as GswRs;
+    const result = g.draw();
+    if (result <= 0) return result;
+    const fallback = takeUploadFallback(g);
+    if (fallback === undefined) return result;
+    const { refused, replacements } = fallback;
+    const pending = this.pending;
+    for (const hash of refused) {
+      this.refusedUploads.add(hash);
+      this.fetcher?.unqueue(hash);
+      pending?.requester.delete(hash);
+      pending?.kinds.delete(hash);
+      pending?.bodies.delete(hash);
+      pending?.logged.delete(hash);
+      g.drop_staged(hash);
+    }
+    const keep = ({ hash }: Queued["needed"][number]) =>
+      !this.refusedUploads.has(hash);
+    if (pending !== null)
+      pending.item.needed = pending.item.needed.filter(keep);
+    for (const item of this.queue) item.needed = item.needed.filter(keep);
+    if (replacements.length === 0) return result;
+    if (this.makeFetcher === null)
+      throw new ReplayFailure(
+        seq,
+        "resource-unavailable",
+        `no HTTP fetch for ${replacements[0]}`,
+      );
+    this.checkFetches(seq, replacements);
+    if (this.uploadFallbackFetcher === null) {
+      this.uploadFallbackFetcher = this.makeFetcher((r) =>
+        this.stageFetched(r),
+      );
+      this.uploadFallbackFetcher.start(replacements);
+    } else {
+      this.uploadFallbackFetcher.extend(replacements);
+    }
+    return result;
+  }
+
+  private stepUploadFallback(): void {
+    const g = this.g as GswRs;
+    const seq = this.lastAppliedSeq;
+    const { results, finished } = (
+      this.uploadFallbackFetcher as LiveFetcher
+    ).poll();
+    for (const r of results) {
+      if (r.error !== "") throw failWith(seq, r.error);
+      if (r.stage_error || g.restore_take(r.hash) < 0)
+        throw failWith(seq, r.stage_error || g.error());
+      this.fetchedHashes.add(r.hash);
+      if (this.keepLog)
+        this.fetchLog.push({
+          stream: this.connIndex,
+          seq,
+          hash: r.hash,
+          source: "http",
+          status: r.status,
+          bytes: r.bytes,
+          start_us: r.start_us,
+          end_us: r.end_us,
+          verified: true,
+          delay_us: r.delay_us,
+          headers: r.headers,
+          kind: "texture",
+        });
+    }
+    if (!finished) return;
+    this.uploadFallbackFetcher = null;
+    if (g.revisit() > 0 && this.drawWithUploadFallback(seq) < 0)
+      throw failWith(seq, g.error());
   }
 
   /** The pending transaction, every payload in: apply, ack applied, dump, draw, shot, stall,
@@ -1644,8 +1739,8 @@ class LiveReceiver {
     // G7v `dev-gpu-headroom`: RS_RECEIVER_DRAW_REPEAT draws the same frame N times; each draw
     // clears and fills the stage target and blits it, so only the last one is seen.
     for (let r = 1; r < this.L.drawRepeat; r++)
-      if (g.draw() < 0) throw failWith(seq, g.error());
-    if (g.draw() < 0) throw failWith(seq, g.error());
+      if (this.drawWithUploadFallback(seq) < 0) throw failWith(seq, g.error());
+    if (this.drawWithUploadFallback(seq) < 0) throw failWith(seq, g.error());
     const d1 = performance.now();
     this.fenceDrawEnd = d1;
     this.drawnRafs++;
@@ -2056,7 +2151,7 @@ class LiveReceiver {
     }
     // The redraw: the last applied list, no transaction (lib.rs `draw` sees the restored context).
     const d0 = performance.now();
-    if (g.draw() < 0) {
+    if (this.drawWithUploadFallback(this.lastAppliedSeq) < 0) {
       const err = g.error();
       if (/lost/i.test(err)) {
         // Lost again between the restore event and this callback: keep holding.
@@ -2224,6 +2319,9 @@ class LiveReceiver {
         : `${base}-${this.connIndex}`;
     this.taps.push({ path, chunks: [], bytes: 0, stored: 0 });
     this.fetcher?.cancel();
+    this.uploadFallbackFetcher?.cancel();
+    this.uploadFallbackFetcher = null;
+    this.refusedUploads = new Set();
     this.pending = null;
     this.queue = [];
     this.coalesced = [];

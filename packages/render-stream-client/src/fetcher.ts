@@ -116,6 +116,8 @@ export interface LiveFetcherOptions {
    * `settle`: a `missing` or `temporary` GET is handed back on its own and the rest go on; a
    * `fatal` one still stops the queue. */
   failures?: "stop" | "settle";
+  /** Allow a consumer that suspends delivery to decide a failed GET's relevance after resuming. */
+  stopOnError?: (hash: string) => boolean;
   /** Client retries use its loop clock and live demand/hint eligibility. Absent: settle as before. */
   retry?: {
     now: () => number;
@@ -224,6 +226,7 @@ export class LiveFetcher {
   private readonly aborts = new Set<AbortController>();
   private readonly maxInFlight: number;
   private readonly settleFailures: boolean;
+  private readonly stopOnError: LiveFetcherOptions["stopOnError"];
   private readonly abortOnCancel: boolean;
   private readonly stager: LiveFetcherOptions["stager"];
   private readonly wholeBody: LiveFetcherOptions["wholeBody"];
@@ -249,6 +252,7 @@ export class LiveFetcher {
   ) {
     this.maxInFlight = Math.max(1, Math.floor(options.maxInFlight ?? 1));
     this.settleFailures = options.failures === "settle";
+    this.stopOnError = options.stopOnError;
     this.abortOnCancel = options.abortOnCancel === true;
     this.stager = options.stager ?? null;
     this.retry = options.retry;
@@ -535,7 +539,9 @@ export class LiveFetcher {
       }
       if (
         error !== "" &&
-        (entry.background || (this.settleFailures && outcome !== "fatal"))
+        (entry.background ||
+          (this.settleFailures && outcome !== "fatal") ||
+          this.stopOnError?.(hash) === false)
       ) {
         // Settled on its own: the queue goes on, the other GETs keep going.
       } else if (error !== "") {

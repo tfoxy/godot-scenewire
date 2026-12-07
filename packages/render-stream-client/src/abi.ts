@@ -2,11 +2,26 @@
 // `--target web`): the surface the client and the harness receiver (web/gsw-receiver/) drive, its
 // accept codes and its stats block. The ABI has one owner; the harness imports it from here.
 
+export interface UploadFallback {
+  refused: string[];
+  replacements: string[];
+}
+
+export function takeUploadFallback(core: GswRs): UploadFallback | undefined {
+  const payloads = core.take_upload_fallback?.();
+  if (!payloads) return undefined;
+  const [refused, replacements] = payloads.split("\n");
+  const hashes = (line: string) => line.match(/.{64}/g) ?? [];
+  return { refused: hashes(refused), replacements: hashes(replacements) };
+}
+
 /** The wasm-bindgen surface of `rs-gsw-wasm` (web/gsw-rs/src/lib.rs). */
 export interface GswRs {
   alloc_recording(len: number): number;
   load(len: number): number;
   start(): number;
+  /** Compressed texture selection limit from the adopted context. Zero clears it. */
+  set_max_texture_side?(side: number): void;
   /** Context-only preparation before a session; absent on older cores. */
   prepare_executor?(): number;
   /** One builtin per existing frame tick: 0 done, 1 more, -1 error. */
@@ -45,7 +60,10 @@ export interface GswRs {
   transcode_failed_current?(hash: string): string;
   payload_verify_json(): string;
   apply(): number;
+  /** 1 when uploads were refused, 0 on a normal draw, -1 on an error. */
   draw(): number;
+  /** Two lines of consecutive 64-character hashes: refused, then missing replacements. */
+  take_upload_fallback?(): string;
   lat_gpu_hooks?(start: () => void, end: () => void): void;
   lat_take?(): Float64Array;
   /** GLJ: `{arena, shared}`, the texture bytes the last draw took from the draw list's byte arena

@@ -62,6 +62,8 @@ describe("createRenderStreamClient", () => {
     const loseContext = vi.fn();
     const getContext = vi.spyOn(canvas, "getContext").mockReturnValue({
       getContextAttributes: () => actual,
+      MAX_TEXTURE_SIZE: 0x0d33,
+      getParameter: () => 4096,
       getSupportedExtensions: () => [],
       getExtension: () => ({ loseContext }),
     } as unknown as WebGL2RenderingContext);

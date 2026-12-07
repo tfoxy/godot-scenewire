@@ -23,6 +23,8 @@ import {
   MOTION_FIELDS,
   STAT_FIELDS,
   statsWords,
+  takeUploadFallback,
+  type UploadFallback,
 } from "./abi";
 import type { RenderStreamProtocol } from "./endpoint";
 import {
@@ -301,6 +303,7 @@ export interface StreamCore {
    * while not measuring. The returned object may be reused by the next call. */
   motion?(): CoreMotion | null;
   draw(seq: number): void;
+  takeUploadFallback?(): UploadFallback | undefined;
   /** The redraw after a context restore; "lost" when the context was lost again. */
   redraw(seq: number): "ok" | "lost";
   /** Resident payloads the store no longer holds (to refetch before the redraw). */
@@ -438,6 +441,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private instance: GswRs | null = null;
   private executorError: string | null = null;
   private sessionStarted = false;
+  private uploadFallbackPending = false;
   private logRemoved = false;
   /** Snapshot of the last successful table copy; re-sent only when an instance is replaced. */
   private overrideTable: [Uint32Array, Float32Array] | null = null;
@@ -500,6 +504,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   /** `queryEpoch` = base + the instance's epoch; a new instance starts past the last answer. */
   private epochBase = 1;
   private epochLast = 1;
+  private maxTextureSide: number | undefined;
   private disposed = false;
   /** The decoded bytes of the last `receive`, only when `copyDecoded` asked. */
   private decoded: Uint8Array | null = null;
@@ -585,6 +590,8 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         if (this.motionOn) next.set_motion?.(true);
         next.set_damage_redraw?.(this.damageRedraw);
         next.set_cover_tiles?.(this.coverTiles);
+        if (this.maxTextureSide !== undefined)
+          next.set_max_texture_side?.(this.maxTextureSide);
         next.set_release_uploaded(this.releaseUploaded);
         next.set_backing_scale?.(this.backingScale);
         next.set_async_programs?.(true);
@@ -605,6 +612,11 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         ? new this.mod.LiveCoding(this.liveCoding, this.inboundBytes)
         : null;
     this.lastAcceptedSeq = 0;
+  }
+
+  setMaxTextureSide(side: number): void {
+    this.maxTextureSide = side;
+    this.g.set_max_texture_side?.(side);
   }
 
   prepareExecutor(): void {
@@ -1165,15 +1177,27 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
 
   draw(seq: number): void {
     if (this.particles.expire(this.g, this.memory)) this.g.reapply?.();
-    if (this.g.draw() < 0) throw failWith(seq, this.g.error());
+    const result = this.g.draw();
+    if (result < 0) throw failWith(seq, this.g.error());
+    this.uploadFallbackPending ||= result > 0;
   }
 
   redraw(seq: number): "ok" | "lost" {
     if (this.particles.expire(this.g, this.memory)) this.g.reapply?.();
-    if (this.g.draw() >= 0) return "ok";
+    const result = this.g.draw();
+    if (result >= 0) {
+      this.uploadFallbackPending ||= result > 0;
+      return "ok";
+    }
     const err = this.g.error();
     if (/lost/i.test(err)) return "lost";
     throw failWith(seq, err);
+  }
+
+  takeUploadFallback(): UploadFallback | undefined {
+    if (!this.uploadFallbackPending) return undefined;
+    this.uploadFallbackPending = false;
+    return takeUploadFallback(this.g);
   }
 
   restoreMissing(): string[] {
@@ -1182,6 +1206,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   }
 
   reset(keepPayloads: boolean): void {
+    this.uploadFallbackPending = false;
     this.resetParticles();
     this.instance?.live_reset(keepPayloads);
     this.overrideTable = null;

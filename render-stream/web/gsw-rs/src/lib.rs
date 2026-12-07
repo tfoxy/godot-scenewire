@@ -546,6 +546,8 @@ struct Opts {
     /// G8kb (D6): `RS_RECEIVER_VARIANT_POLICY=keep|upgrade`; None is this receiver's default
     /// (upgrade where the context has neither bptc nor s3tc, the phone class, else keep).
     variant_policy: Option<bool>,
+    /// The context limit supplied by a caller before the session starts.
+    max_texture_side: Option<i64>,
     /// W11c (G7kh's rule on the wasm side): `RS_RECEIVER_LOG=summary` keeps no per-transaction
     /// evidence (no applied.json rows, mesh rows or parameter log), only running totals, so a
     /// long live run's wasm heap is bounded by the state.
@@ -1278,6 +1280,8 @@ pub struct GswRs {
     /// G7o2: payloads verified and decoded when they arrived, not yet provided.
     stage: PayloadStage,
     verify: VerifyCounts,
+    /// Payloads refused at upload, and their missing decoded replacements, for the shell.
+    upload_fallback: String,
     /// G8kb: KTX2 payloads `stage_ktx2` verified (hash and shape) and handed to the shell's
     /// transcoder worker: (width, height, mipmaps, KTX2 bytes, hash-checked). Only these may be
     /// staged by `stage_transcoded`.
@@ -1597,6 +1601,7 @@ impl GswRs {
             stage: PayloadStage::default(),
             verify: VerifyCounts::default(),
             ktx2_verified: HashMap::new(),
+            upload_fallback: String::new(),
             needed: Vec::new(),
             needed_bytes: Vec::new(),
             provide_cursor: 0,
@@ -1706,6 +1711,12 @@ impl GswRs {
     /// First mismatching target, RGBA8 top down; retained even after later frames execute.
     pub fn damage_oracle_shot(&self, shadow: bool) -> *const u8 {
         self.oracle.as_ref().map_or(std::ptr::null(), |o| o.shot(shadow))
+    }
+
+    /// The caller supplies its context's compressed upload limit before starting a session.
+    /// Zero leaves delivery selection unconstrained.
+    pub fn set_max_texture_side(&mut self, side: u32) {
+        self.opts.max_texture_side = (side > 0).then_some(i64::from(side));
     }
 
     /// Toggle retained damage planning; the next enabled frame redraws in full.
@@ -2291,6 +2302,7 @@ impl GswRs {
         self.stage.clear();
         self.streams.clear();
         self.ktx2_verified.clear();
+        self.upload_fallback.clear();
         self.verify = VerifyCounts::default();
         self.needed.clear();
         self.needed_flipbook_count = 0;
@@ -2517,6 +2529,7 @@ impl GswRs {
         // webglFamilies), so such a texture's uastc variant stays.
         applier.delivery.bc_aligned_only = true;
         applier.delivery.transcoder_aligns = true;
+        applier.delivery.max_texture_side = self.opts.max_texture_side;
         applier.stream_version = self.version;
         self.delivery = DeliveryReport {
             texture_encodings: encodings,
@@ -3021,6 +3034,7 @@ impl GswRs {
                 applier.inherit_pending_texture_ops(&mut old);
             }
         }
+        applier.delivery.max_texture_side = self.opts.max_texture_side;
         // J1: a link still settling registers with this applier when it does.
         for (_, hash, _) in &self.linking {
             applier.mark_linking(*hash);
@@ -3106,6 +3120,7 @@ impl GswRs {
         self.stage.clear();
         self.streams.clear();
         self.ktx2_verified.clear();
+        self.upload_fallback.clear();
         self.needed.clear();
         self.provide_cursor = 0;
         self.accepted.clear();
@@ -4074,13 +4089,19 @@ impl GswRs {
         ]
     }
 
-    /// Step 4: texture ops, dirty uploads, draws, blit.
+    /// Step 4: texture ops, dirty uploads, draws, blit. 1 when upload refusal changed the
+    /// fetches the shell should make (`take_upload_fallback`), 0 otherwise, -1 on an error.
     pub fn draw(&mut self) -> i32 {
         if self.lat_gpu.is_some() {
             self.draw_inner::<true>()
         } else {
             self.draw_inner::<false>()
         }
+    }
+
+    /// After draw returned 1, take the refused and missing replacement hashes.
+    pub fn take_upload_fallback(&mut self) -> String {
+        std::mem::take(&mut self.upload_fallback)
     }
 
     fn draw_inner<const LAT: bool>(&mut self) -> i32 {
@@ -4155,6 +4176,30 @@ impl GswRs {
         } else {
             self.last_restore_draw = false;
         }
+        let mut fallback = None;
+        if let (Err(ExecError::OversizedCompressedTexture { max_side }), Some(v)) =
+            (&result, self.validator.as_ref())
+        {
+            // GL validated the whole frame before issuing any uploads. Retry the retained list
+            // after removing the rejected uploads and re-lowering their draws and dependents.
+            let (refused, mut replacements) =
+                a.refuse_oversized_uploads(v.state(), &self.payloads, *max_side);
+            replacements.retain(|hash| !self.payloads.has_pixels(hash));
+            fallback = Some((refused, replacements));
+            a.revisit(v.state(), &self.payloads);
+            a.settle_cover();
+            self.stats.set_expected(a);
+            self.stats.emitted_draws = a.stats.emitted_draws;
+            self.stats.draws = a.stats.emitted_draws;
+            self.last_upload_bytes = a.list.queued_texture_bytes();
+            expected = expected_calls(a);
+            result = execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+            if LAT {
+                for (total, part) in self.lat_exec.iter_mut().zip(x.lat_take()) {
+                    *total += part;
+                }
+            }
+        }
         if LAT {
             if let Some((_, end)) = &self.lat_gpu {
                 let _ = end.call0(&JsValue::NULL);
@@ -4216,6 +4261,16 @@ impl GswRs {
                 }
                 prof::add(prof::EXECUTE, t);
                 self.release_step(OPACITY_RESOLVE_SLICE_PX as u32);
+                if let Some((refused, replacements)) = fallback.filter(|(r, _)| !r.is_empty()) {
+                    for &hash in &refused {
+                        self.remove_needed(hash);
+                    }
+                    let encode = |hashes: Vec<Hash>| -> String {
+                        hashes.into_iter().map(|hash| hash.to_hex()).collect()
+                    };
+                    self.upload_fallback = format!("{}\n{}", encode(refused), encode(replacements));
+                    return 1;
+                }
                 0
             }
             Err(e) => {

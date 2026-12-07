@@ -48,7 +48,11 @@ class WorkerCanvas extends EventTarget {
   getContext = vi.fn<
     () => Pick<
       WebGL2RenderingContext,
-      "getSupportedExtensions" | "getExtension" | "getContextAttributes"
+      | "getSupportedExtensions"
+      | "getExtension"
+      | "getContextAttributes"
+      | "MAX_TEXTURE_SIZE"
+      | "getParameter"
     > | null
   >(() => null);
 }
@@ -77,6 +81,7 @@ afterEach(() => {
 function mockCore(
   construct: (canvas: OffscreenCanvas, options: string) => void,
   free = vi.fn(),
+  setMaxTextureSide = vi.fn(),
 ) {
   const { glueModule } = scriptedEnv();
   const mod = glueModule.default();
@@ -85,6 +90,7 @@ function mockCore(
       super();
       construct(canvas, options);
     }
+    set_max_texture_side = setMaxTextureSide;
     transcode_failed_current() {
       return "";
     }
@@ -226,10 +232,13 @@ it.each(
 
   const { workerInit, postMessage, terminate } = scriptTextureWorker();
   const build = vi.fn();
-  mockCore(build);
+  const setMaxTextureSide = vi.fn();
+  mockCore(build, vi.fn(), setMaxTextureSide);
   const canvas = new WorkerCanvas(900, 600);
   canvas.getContext.mockReturnValue({
     getContextAttributes: () => ({ desynchronized: lowLatencyCanvas }),
+    MAX_TEXTURE_SIZE: 0x0d33,
+    getParameter: () => 4096,
     getSupportedExtensions: () => ["WEBGL_compressed_texture_etc"],
     getExtension: () => null,
   });
@@ -274,6 +283,7 @@ it.each(
     expect(build).toHaveBeenCalledWith(canvas, expect.any(String));
     const startOptions = JSON.parse(build.mock.calls[0][1]);
     expect(startOptions.texture_encodings).toBe(encodings);
+    expect(setMaxTextureSide).toHaveBeenCalledExactlyOnceWith(4096);
     expect(startOptions.variant_policy).toBe(
       startup === "ready" ? "upgrade" : undefined,
     );
@@ -334,6 +344,8 @@ it.each([
         getContextAttributes: () => ({
           desynchronized: width === 1 ? lowLatencyCanvas : actual,
         }),
+        MAX_TEXTURE_SIZE: 0x0d33,
+        getParameter: () => 4096,
         getSupportedExtensions: () => [],
         getExtension: () => null,
       });
@@ -491,6 +503,8 @@ it.each([
   };
   const gl = {
     getContextAttributes: () => ({ desynchronized: lowLatencyCanvas }),
+    MAX_TEXTURE_SIZE: 0x0d33,
+    getParameter: () => 4096,
     getSupportedExtensions: () => ["WEBGL_compressed_texture_etc"],
     getExtension: () => glExtension,
     SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
@@ -569,6 +583,8 @@ it.each([
     // Keep the extension acquired before loss so the test can restore the context.
     canvas.getContext.mockReturnValue({
       getContextAttributes: () => null,
+      MAX_TEXTURE_SIZE: 0x0d33,
+      getParameter: () => 4096,
       getSupportedExtensions: () => [],
       getExtension: () => null,
     });

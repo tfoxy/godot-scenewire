@@ -103,7 +103,9 @@ async function play(
   const apply = vi.fn(() => 0);
   const fallback = vi.fn((_hash: string) => decoded);
   const base = scriptedEnv().glueModule.default();
+  const setMaxTextureSide = vi.fn();
   class Core extends base.GswRs {
+    set_max_texture_side = setMaxTextureSide;
     rx = () => 0;
     alloc_payload = () => 1024;
     particles_sync = () => "";
@@ -160,7 +162,11 @@ async function play(
   };
   vi.mocked(loadCore).mockResolvedValue(loaded);
   const canvas = document.createElement("canvas");
+  const maxTextureSize = 0x0d33;
+  const getParameter = vi.fn(() => 4096);
   vi.spyOn(canvas, "getContext").mockReturnValue({
+    MAX_TEXTURE_SIZE: maxTextureSize,
+    getParameter,
     getSupportedExtensions: () => ["WEBGL_compressed_texture_etc"],
     getExtension: () => null,
   } as unknown as WebGL2RenderingContext);
@@ -193,6 +199,8 @@ async function play(
   try {
     client.connect();
     await vi.waitFor(() => expect(socket).toBeDefined());
+    expect(getParameter).toHaveBeenCalledExactlyOnceWith(maxTextureSize);
+    expect(setMaxTextureSide).toHaveBeenCalledExactlyOnceWith(4096);
     socket.onopen?.();
     send(0); // session
     send(1); // this transaction needs UASTC

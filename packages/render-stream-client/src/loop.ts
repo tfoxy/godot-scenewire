@@ -2053,17 +2053,31 @@ export class StreamLoop {
 
   /** Replace the failed variant in both the shell and the core's unprovided/deferred work. */
   private fetchTranscodeFallback(hash: string, seq: number): void {
+    const replacements = this.o.core.transcodeFailed?.(hash) ?? [];
+    this.fetchTextureFallback([hash], replacements, seq);
+  }
+
+  private fetchTextureFallback(
+    refused: string[],
+    replacements: string[],
+    seq: number,
+  ): void {
     const core = this.o.core;
-    const replacements = core.transcodeFailed?.(hash) ?? [];
-    this.deferred.delete(hash);
-    this.cold.forget(hash);
-    this.pending?.requester.delete(hash);
+    for (const hash of refused) {
+      this.deferred.delete(hash);
+      this.cold.forget(hash);
+      this.pending?.requester.delete(hash);
+    }
     const forget = (q: Queued) => {
-      q.needed = q.needed.filter((n) => n.hash !== hash);
+      q.needed = q.needed.filter((n) => !refused.includes(n.hash));
     };
     if (this.pending !== null) forget(this.pending.item);
     for (const q of this.queue) forget(q);
-    const fetcher = this.needFetcher(seq, hash);
+    if (replacements.length === 0) {
+      this.programsSettled();
+      return;
+    }
+    const fetcher = this.needFetcher(seq, replacements[0]);
     const misses: string[] = [];
     for (const h of replacements) {
       if (this.unavailable.has(h)) continue;
@@ -2598,6 +2612,7 @@ export class StreamLoop {
       this.tickFlipbooks(this.o.clock.now(), true);
     const seq = this.lastAppliedSeq;
     if (this.ext) this.ext.beforeDraw(seq, this.o.clock.now());
+    this.revisitDraw = false;
     this.drawCore(seq);
     // The first successful draw makes its returned credit eligible for the trial. Keep the
     // first-frame notification after the submitted acks, as on every other connection.
@@ -2606,7 +2621,6 @@ export class StreamLoop {
     this.drawnSeq = seq;
     const now = this.o.clock.now();
     this.ackUndrawnSubmitted(now);
-    this.revisitDraw = false;
     if (this.creditStage !== "applied") this.lastCreditAt = now;
     this.attempt = 0;
     if (firstFrame) {
@@ -2670,6 +2684,9 @@ export class StreamLoop {
   }
 
   private didDraw(seq: number): void {
+    const fallback = this.o.core.takeUploadFallback?.();
+    if (fallback !== undefined)
+      this.fetchTextureFallback(fallback.refused, fallback.replacements, seq);
     const gl = this.lowLatencyGl;
     if (gl !== null) {
       // One draw can still be in flight. Wait only when the draw before it is unfinished.

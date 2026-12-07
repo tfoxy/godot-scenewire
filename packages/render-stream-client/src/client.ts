@@ -1127,6 +1127,9 @@ class Client implements RenderStreamClient {
       this.core = null;
       throw new NoWebgl2("this browser gives no WebGL2 context");
     }
+    const maxTextureSide = gl?.getParameter(gl.MAX_TEXTURE_SIZE);
+    if (Number.isSafeInteger(maxTextureSide) && maxTextureSide > 0)
+      this.core.setMaxTextureSide(maxTextureSide);
     if (lat) lat.bindGl(gl);
     const gpuFormats =
       textureGpuFormats ??

@@ -3,9 +3,13 @@
 // the failure type, the module loader and the session's viewport report (receiver.gd
 // `_begin_session`/`_adopt_presentation` as GSW draws them).
 
+import type {
+  GswRs,
+  GswRsModule,
+} from "../../../packages/render-stream-client/src/abi";
 // MIR-1: the wasm ABI (GswRs, GswRsModule, LiveCoding, ACCEPT_*, STAT_FIELDS, statsReader) is
 // the client package's (packages/render-stream-client/src/abi.ts), re-exported here.
-import type { GswRsModule } from "../../../packages/render-stream-client/src/abi";
+import { CONTEXT_ATTRIBUTES } from "../../../packages/render-stream-client/src/client";
 import type { ReceiverConfig } from "./config";
 
 export {
@@ -82,6 +86,13 @@ export function finish(code: number): void {
 }
 
 /** The canvas, with Q5 "Context loss" kept restorable and the shell's `css-opacity` sabotage. */
+export function setTextureLimit(core: GswRs, canvas: HTMLCanvasElement): void {
+  if (!core.set_max_texture_side) return;
+  const gl = canvas.getContext("webgl2", CONTEXT_ATTRIBUTES);
+  const side = gl?.getParameter(gl.MAX_TEXTURE_SIZE);
+  if (Number.isSafeInteger(side) && side > 0) core.set_max_texture_side(side);
+}
+
 export function setUpCanvas(cfg: ReceiverConfig): HTMLCanvasElement {
   const canvas = document.getElementById("frame") as HTMLCanvasElement;
   if (cfg.shellSabotage === "css-opacity") canvas.style.opacity = "0.99";

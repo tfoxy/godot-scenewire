@@ -2524,19 +2524,76 @@ impl Applier {
     /// when the transaction that requested it has already applied. Return the replacement hashes
     /// of named textures that still need an upload so the caller can fetch missing bodies.
     pub fn refuse_transcode(&mut self, state: &ResolvedState, hash: Hash) -> Vec<Hash> {
-        self.deferred.remove(&hash);
+        self.refuse_variants(state, &[hash])
+    }
+
+    /// Drop compressed uploads the context cannot take. Only the latest upload for each
+    /// texture represents its residency: an earlier folded upload can have been superseded.
+    /// Every compressed variant for an affected image has the same dimensions.
+    pub fn refuse_oversized_uploads(
+        &mut self,
+        state: &ResolvedState,
+        store: &PayloadStore,
+        max_side: u32,
+    ) -> (Vec<Hash>, Vec<Hash>) {
+        let oversized = |width, height| width > max_side || height > max_side;
+        let mut failed = Vec::new();
+        self.list.texture_ops.retain(|op| {
+            let gsw_canvas_draw_list::TextureOp::UploadCompressed { id, width, height, .. } = *op else {
+                return true;
+            };
+            if !oversized(width, height) {
+                return true;
+            }
+            if let Some(hash) = self.resident.get(&id).and_then(|r| r.hash).filter(|hash| {
+                store.textures.get(hash).is_some_and(|px| {
+                    px.compressed.is_some() && oversized(px.width, px.height)
+                })
+            }) {
+                failed.push(hash);
+            }
+            false
+        });
+        failed.sort_unstable();
+        failed.dedup();
+
+        let mut refused = failed.clone();
+        let max = i64::from(max_side);
+        for t in state.textures.values() {
+            if (t.width > max || t.height > max)
+                && t.variants.iter().any(|v| failed.contains(&v.hash))
+            {
+                refused.extend(t.variants.iter().map(|v| v.hash));
+            }
+        }
+        refused.sort_unstable();
+        refused.dedup();
+
+        for hash in failed {
+            self.restore_unavailable(hash);
+        }
+        let replacements = self.refuse_variants(state, &refused);
+        (refused, replacements)
+    }
+
+    fn refuse_variants(&mut self, state: &ResolvedState, hashes: &[Hash]) -> Vec<Hash> {
+        if hashes.is_empty() {
+            return Vec::new();
+        }
         let affected: Vec<_> = state
             .textures
             .values()
             .filter(|t| {
                 self.texture_named(t.id)
-                    && self
-                        .delivery
-                        .select(t)
-                        .is_some_and(|sel| sel.hash == hash && sel.encoding == "uastc")
+                    && self.delivery.select(t).is_some_and(|sel| {
+                        sel.encoding != "decoded" && hashes.contains(&sel.hash)
+                    })
             })
             .collect();
-        self.delivery.refuse(hash);
+        for &hash in hashes {
+            self.deferred.remove(&hash);
+            self.delivery.refuse(hash);
+        }
 
         let mut replacements = Vec::new();
         for t in affected {
