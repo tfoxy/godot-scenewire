@@ -336,7 +336,8 @@ it.each([
   [false, false],
   [true, true],
   [true, false],
-] as const)("uses the worker init option %s and reports the adopted canvas's actual setting %s", async (lowLatencyCanvas, actual) => {
+  [false, false, true],
+] as const)("reports stats in the worker for lowLatencyCanvas=%s, actual=%s, measureGpuLag=%s", async (lowLatencyCanvas, actual, measureGpuLag?: boolean) => {
   class GlCanvas extends WorkerCanvas {
     constructor(width: number, height: number) {
       super(width, height);
@@ -381,7 +382,7 @@ it.each([
       v: 1,
       core,
       endpoint,
-      options: { lowLatencyCanvas },
+      options: { lowLatencyCanvas, measureGpuLag },
       layout: { css: [300, 150], dprMilli: 1000 },
       latProbe: false,
       observe: { pacing: false, slots: false, hits: false },
@@ -414,15 +415,36 @@ it.each([
         stats: expect.objectContaining({
           lowLatencyCanvas: actual,
           ...(actual ? { lowLatencyGateSkips: 0 } : {}),
+          ...(actual || measureGpuLag
+            ? {
+                lowLatencyFenceLag: { p50: 0, p95: 0, max: 0, n: 0 },
+                lowLatencyFenceDropped: 0,
+              }
+            : {}),
         }),
       }),
+    );
+    const connected = postMessage.mock.calls[2]?.[0];
+    if (connected?.k === "status" && !actual) {
+      expect(connected.stats).not.toHaveProperty("lowLatencyGateSkips");
+      if (!measureGpuLag) {
+        expect(connected.stats).not.toHaveProperty("lowLatencyFenceLag");
+        expect(connected.stats).not.toHaveProperty("lowLatencyFenceDropped");
+      }
+    }
+    const setLowLatencyGate = vi.spyOn(
+      StreamLoop.prototype,
+      "setLowLatencyGate",
     );
     const noteLocalInput = vi.spyOn(StreamLoop.prototype, "noteLocalInput");
     try {
       send({ k: "noteLocalInput" });
       expect(noteLocalInput.mock.calls).toEqual([[]]);
+      send({ k: "set", key: "setLowLatencyGate", value: [false] });
+      expect(setLowLatencyGate).toHaveBeenCalledExactlyOnceWith(false);
     } finally {
       noteLocalInput.mockRestore();
+      setLowLatencyGate.mockRestore();
     }
   } finally {
     send({ k: "dispose" });

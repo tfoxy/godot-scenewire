@@ -55,7 +55,9 @@ describe("createRenderStreamClient", () => {
     [false, { desynchronized: true }],
     [true, { desynchronized: true }],
     [true, {}],
-  ] as const)("requests lowLatencyCanvas=%s and reports the granted attributes %j", async (lowLatencyCanvas, actual: WebGLContextAttributes | null) => {
+    [false, { desynchronized: false }, true],
+    [true, { desynchronized: false }, true],
+  ] as const)("reports the canvas and fence stats for lowLatencyCanvas=%s, attributes=%j, measureGpuLag=%s", async (lowLatencyCanvas, actual: WebGLContextAttributes | null, measureGpuLag?: boolean) => {
     vi.useFakeTimers();
     loader.env = scriptedEnv().env;
     const canvas = document.createElement("canvas");
@@ -77,11 +79,14 @@ describe("createRenderStreamClient", () => {
       core: freshCore(),
       endpoint,
       transport,
+      ...(measureGpuLag === undefined ? {} : { measureGpuLag }),
       ...(lowLatencyCanvas === undefined ? {} : { lowLatencyCanvas }),
     });
     try {
       expect(client.stats().lowLatencyCanvas).toBe(false);
       expect(client.stats().lowLatencyGateSkips).toBeUndefined();
+      expect(client.stats()).not.toHaveProperty("lowLatencyFenceLag");
+      expect(client.stats()).not.toHaveProperty("lowLatencyFenceDropped");
       expect(getContext).not.toHaveBeenCalled();
       client.connect();
       await vi.advanceTimersByTimeAsync(0);
@@ -89,9 +94,21 @@ describe("createRenderStreamClient", () => {
       expect(client.stats().lowLatencyCanvas).toBe(
         actual?.desynchronized ?? false,
       );
-      expect(client.stats().lowLatencyGateSkips).toBe(
-        lowLatencyCanvas && actual?.desynchronized === true ? 0 : undefined,
-      );
+      const active = lowLatencyCanvas && actual?.desynchronized === true;
+      const stats = client.stats();
+      expect(stats.lowLatencyGateSkips).toBe(active ? 0 : undefined);
+      if (active || measureGpuLag) {
+        expect(stats.lowLatencyFenceLag).toEqual({
+          p50: 0,
+          p95: 0,
+          max: 0,
+          n: 0,
+        });
+        expect(stats.lowLatencyFenceDropped).toBe(0);
+      } else {
+        expect(stats).not.toHaveProperty("lowLatencyFenceLag");
+        expect(stats).not.toHaveProperty("lowLatencyFenceDropped");
+      }
       expect(getContext).toHaveBeenCalledOnce();
       expect(getContext).toHaveBeenCalledBefore(transport);
       client.dispose();

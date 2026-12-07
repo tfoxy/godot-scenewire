@@ -32,13 +32,16 @@ const WAIT: Pick<LoopOptions, "creditStage" | "applyOn" | "resourceHoldMs"> = {
   resourceHoldMs: Infinity,
 };
 
-function fakeFenceContext() {
+function fakeFenceContext(desynchronized = true) {
+  let nextFence = 0;
   return {
-    getContextAttributes: () => ({ desynchronized: true }),
+    getContextAttributes: () => ({ desynchronized }),
     SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
     SYNC_STATUS: 0x9114,
     SIGNALED: 0x9119,
-    fenceSync: vi.fn<(_: number, flags: number) => WebGLSync>(() => ({})),
+    fenceSync: vi.fn<(_: number, flags: number) => WebGLSync>(() => ({
+      id: nextFence++,
+    })),
     getSyncParameter: vi.fn<(sync: WebGLSync, pname: number) => number>(
       () => 0x9118, // UNSIGNALED
     ),
@@ -51,12 +54,12 @@ describe("low-latency canvas draw gate", () => {
   it.each([
     false,
     true,
-  ])("waits for the older fence only with the gate enabled (%s)", (lowLatencyGate) => {
-    const gl = fakeFenceContext();
-    const h = streaming(2, { ...WAIT, canvasContext: gl, lowLatencyGate });
+  ])("waits for the older fence only with a low-latency canvas (%s)", (lowLatencyCanvas) => {
+    const gl = fakeFenceContext(lowLatencyCanvas);
+    const h = streaming(2, { ...WAIT, canvasContext: gl, lowLatencyCanvas });
     const t = h.last();
     const draw = vi.spyOn(h.core, "draw");
-    if (!lowLatencyGate) {
+    if (!lowLatencyCanvas) {
       const before = h.loop.stats();
       h.loop.noteLocalInput();
       expect(h.loop.stats()).toEqual(before);
@@ -65,13 +68,16 @@ describe("low-latency canvas draw gate", () => {
       t.on.message(tx(seq));
       h.clock.frame();
     }
-    if (lowLatencyGate) {
-      const firstFence = gl.fenceSync.mock.results[0]?.value;
-      expect(draw.mock.calls).toEqual([[1], [2]]);
-      expect(gl.getSyncParameter).toHaveBeenCalledExactlyOnceWith(
-        firstFence,
-        gl.SYNC_STATUS,
+    if (lowLatencyCanvas) {
+      const [firstFence, secondFence] = gl.fenceSync.mock.results.map(
+        (result) => result.value,
       );
+      expect(draw.mock.calls).toEqual([[1], [2]]);
+      expect(gl.getSyncParameter.mock.calls).toEqual([
+        [firstFence, gl.SYNC_STATUS],
+        [firstFence, gl.SYNC_STATUS],
+        [secondFence, gl.SYNC_STATUS],
+      ]);
       expect(t.acks().slice(-2)).toEqual(["received 3", "applied 3"]);
       gl.getSyncParameter.mockImplementation((sync) =>
         sync === firstFence ? gl.SIGNALED : 0x9118,
@@ -95,7 +101,46 @@ describe("low-latency canvas draw gate", () => {
       expect(gl.getSyncParameter).not.toHaveBeenCalled();
       expect(gl.deleteSync).not.toHaveBeenCalled();
       expect(h.loop.stats().lowLatencyGateInputBypasses).toBeUndefined();
+      expect(h.loop.stats()).not.toHaveProperty("lowLatencyFenceLag");
+      expect(h.loop.stats()).not.toHaveProperty("lowLatencyFenceDropped");
     }
+  });
+
+  it("fences every presenting draw with the gate off and switches without reconnecting", () => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyCanvas: true,
+      lowLatencyGate: false,
+    });
+    const t = h.last();
+    h.loop.noteLocalInput();
+    for (const seq of [1, 2, 3, 4]) {
+      t.on.message(tx(seq));
+      h.clock.frame();
+    }
+    expect(h.loop.stats()).toMatchObject({
+      draws: 4,
+      lowLatencyGateSkips: 0,
+      lowLatencyGateInputBypasses: 0,
+    });
+    expect(gl.fenceSync).toHaveBeenCalledTimes(4);
+
+    h.loop.setLowLatencyGate(true);
+    t.on.message(tx(5));
+    h.clock.frame(300);
+    expect(h.loop.stats()).toMatchObject({ draws: 4, lowLatencyGateSkips: 1 });
+    h.loop.setLowLatencyGate(false);
+    h.clock.frame();
+    expect(h.loop.stats()).toMatchObject({
+      draws: 5,
+      lowLatencyGateSkips: 1,
+      lowLatencyGateInputBypasses: 0,
+    });
+    expect(gl.fenceSync).toHaveBeenCalledTimes(5);
+    expect(t.acks().at(-1)).toBe("submitted 5");
+    expect(h.transports).toEqual([t]);
   });
 
   it("bypasses unsignalled fences for 300 ms after input and resets the skip count", () => {
@@ -103,7 +148,7 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, {
       ...WAIT,
       canvasContext: gl,
-      lowLatencyGate: true,
+      lowLatencyCanvas: true,
     });
     for (const seq of [1, 2, 3]) {
       h.last().on.message(tx(seq));
@@ -141,7 +186,7 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, {
       ...WAIT,
       canvasContext: gl,
-      lowLatencyGate: true,
+      lowLatencyCanvas: true,
     });
     h.loop.noteLocalInput();
     for (const seq of [1, 2]) {
@@ -178,7 +223,7 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, {
       ...WAIT,
       canvasContext: gl,
-      lowLatencyGate: true,
+      lowLatencyCanvas: true,
     });
     expect(h.loop.stats().lowLatencyGateSkips).toBe(0);
     for (const seq of [1, 2]) {
@@ -194,7 +239,6 @@ describe("low-latency canvas draw gate", () => {
     h.last().on.message(tx(4));
     h.clock.frame();
     expect(h.loop.stats()).toMatchObject({ draws: 3, lowLatencyGateSkips: 5 });
-    expect(gl.getSyncParameter).toHaveBeenCalledTimes(5);
   });
 
   it.each([
@@ -205,7 +249,7 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, {
       ...WAIT,
       canvasContext: gl,
-      lowLatencyGate: true,
+      lowLatencyCanvas: true,
       ...(mode === "automatic"
         ? { frameCap: "automatic" }
         : { pacing: "saver" }),
@@ -241,7 +285,7 @@ describe("low-latency canvas draw gate", () => {
       {
         ...WAIT,
         canvasContext: gl,
-        lowLatencyGate: true,
+        lowLatencyCanvas: true,
         frameCap: "automatic",
         loadingPreviews: { page: 64, region: 32 },
       },
@@ -275,7 +319,7 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, {
       ...WAIT,
       canvasContext: gl,
-      lowLatencyGate: true,
+      lowLatencyCanvas: true,
       ...(mode === "hold" ? { holdAtSeq: 3 } : { snapshotOnEnd: true }),
       onHeldDraw,
     });
@@ -289,9 +333,18 @@ describe("low-latency canvas draw gate", () => {
     const seq = mode === "end" ? 2 : 3;
     expect(h.core.calls.at(-1)).toBe(`draw ${seq}`);
     expect(onHeldDraw).toHaveBeenCalledExactlyOnceWith(seq, seq);
-    expect(gl.getSyncParameter).not.toHaveBeenCalled();
+    expect(h.loop.stats().lowLatencyGateSkips).toBe(0);
     expect(gl.fenceSync).toHaveBeenCalledTimes(3);
     expect(gl.flush).toHaveBeenCalledTimes(3);
+
+    gl.getSyncParameter.mockReturnValue(gl.SIGNALED);
+    h.clock.frame();
+    expect(h.loop.stats().lowLatencyFenceLag).toEqual({
+      p50: 2,
+      p95: 3,
+      max: 3,
+      n: 3,
+    });
   });
 
   it("drops stale fences on context loss and fences the restore redraw", () => {
@@ -299,43 +352,53 @@ describe("low-latency canvas draw gate", () => {
     const h = streaming(2, {
       ...WAIT,
       canvasContext: gl,
-      lowLatencyGate: true,
+      lowLatencyCanvas: true,
     });
     const t = h.last();
     for (const seq of [1, 2]) {
       t.on.message(tx(seq));
       h.clock.frame();
     }
+    gl.getSyncParameter.mockClear();
     h.loop.contextLost();
     t.on.message(tx(3));
     h.clock.frame();
     expect(gl.fenceSync).toHaveBeenCalledTimes(2);
+    expect(gl.getSyncParameter).not.toHaveBeenCalled();
+    expect(gl.deleteSync).not.toHaveBeenCalled();
     h.loop.contextRestored();
     h.clock.frame();
     expect(h.core.calls.at(-1)).toBe("redraw 2");
     h.clock.frame();
     expect(h.core.calls.at(-1)).toBe("draw 3");
     expect(gl.fenceSync).toHaveBeenCalledTimes(4);
-    expect(gl.getSyncParameter).not.toHaveBeenCalled();
-    t.on.message(tx(4));
-    h.clock.frame();
-    expect(h.loop.stats().draws).toBe(4);
+    const [restored, next] = gl.fenceSync.mock.results
+      .slice(2)
+      .map((result) => result.value);
     expect(gl.getSyncParameter).toHaveBeenCalledExactlyOnceWith(
-      gl.fenceSync.mock.results[2].value,
+      restored,
       gl.SYNC_STATUS,
     );
-    h.loop.dispose();
-    expect(gl.deleteSync.mock.calls).toEqual([
-      [gl.fenceSync.mock.results[2].value],
-      [gl.fenceSync.mock.results[3].value],
+    t.on.message(tx(4));
+    h.clock.frame();
+    expect(h.loop.stats()).toMatchObject({
+      draws: 4,
+      lowLatencyFenceDropped: 0,
+      lowLatencyFenceLag: { n: 0 },
+    });
+    expect(gl.getSyncParameter.mock.calls.slice(1)).toEqual([
+      [restored, gl.SYNC_STATUS],
+      [next, gl.SYNC_STATUS],
     ]);
+    h.loop.dispose();
+    expect(gl.deleteSync.mock.calls).toEqual([[restored], [next]]);
   });
 
   it("excludes a GPU-gated callback from the balanced starvation trial", () => {
     const gl = fakeFenceContext();
     const h = harness(
       2,
-      { pacing: "balanced", canvasContext: gl, lowLatencyGate: true },
+      { pacing: "balanced", canvasContext: gl, lowLatencyCanvas: true },
       undefined,
       { ...ENDPOINT, protocol: 18 },
     );
@@ -348,9 +411,159 @@ describe("low-latency canvas draw gate", () => {
       h.clock.frame();
     }
     h.clock.frame();
-    expect(gl.getSyncParameter).toHaveBeenCalledOnce();
+    expect(h.loop.stats().lowLatencyGateSkips).toBe(1);
     t.on.message(tx(3));
     expect(h.loop.stats().starvedCycleShare).toBe(0);
+  });
+});
+
+describe("GPU fence lag", () => {
+  it.each([
+    false,
+    true,
+  ])("draws through unsignalled fences on a normal canvas (measureGpuLag=%s)", (measureGpuLag) => {
+    const gl = fakeFenceContext(false);
+    const h = streaming(2, { ...WAIT, canvasContext: gl, measureGpuLag });
+    for (const seq of [1, 2, 3]) {
+      h.last().on.message(tx(seq));
+      h.clock.frame();
+    }
+    const pending = h.loop.stats();
+    expect(pending.draws).toBe(3);
+    expect(pending).not.toHaveProperty("lowLatencyGateSkips");
+    expect(pending).not.toHaveProperty("lowLatencyGateInputBypasses");
+
+    gl.getSyncParameter.mockReturnValue(gl.SIGNALED);
+    h.clock.frame();
+    const stats = h.loop.stats();
+    if (measureGpuLag) {
+      expect(gl.fenceSync).toHaveBeenCalledTimes(3);
+      expect(gl.flush).toHaveBeenCalledTimes(3);
+      expect(gl.deleteSync).toHaveBeenCalledTimes(3);
+      expect(stats).toMatchObject({
+        lowLatencyFenceLag: { p50: 2, p95: 3, max: 3, n: 3 },
+        lowLatencyFenceDropped: 0,
+      });
+    } else {
+      expect(gl.fenceSync).not.toHaveBeenCalled();
+      expect(gl.flush).not.toHaveBeenCalled();
+      expect(gl.getSyncParameter).not.toHaveBeenCalled();
+      expect(gl.deleteSync).not.toHaveBeenCalled();
+      expect(stats).not.toHaveProperty("lowLatencyFenceLag");
+      expect(stats).not.toHaveProperty("lowLatencyFenceDropped");
+    }
+  });
+
+  it.each([
+    true,
+    false,
+  ])("observes pending fences on callbacks without draws (gate=%s)", (lowLatencyGate) => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyCanvas: true,
+      lowLatencyGate,
+    });
+    expect(h.loop.stats().lowLatencyFenceLag).toEqual({
+      p50: 0,
+      p95: 0,
+      max: 0,
+      n: 0,
+    });
+    for (const seq of [1, 2]) {
+      h.last().on.message(tx(seq));
+      h.clock.frame();
+    }
+    h.clock.frame();
+    gl.getSyncParameter.mockReturnValue(gl.SIGNALED);
+    h.clock.frame();
+
+    const fences = gl.fenceSync.mock.results.map((result) => result.value);
+    expect(gl.getSyncParameter.mock.calls.slice(-2)).toEqual(
+      fences.map((fence) => [fence, gl.SYNC_STATUS]),
+    );
+    expect(gl.deleteSync.mock.calls).toEqual(fences.map((fence) => [fence]));
+    expect(h.loop.stats()).toMatchObject({
+      draws: 2,
+      lowLatencyFenceLag: { p50: 2, p95: 3, max: 3, n: 2 },
+      lowLatencyFenceDropped: 0,
+    });
+  });
+
+  it("reports nearest-rank percentiles over the latest 120 draws", () => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyCanvas: true,
+      lowLatencyGate: false,
+    });
+    const draw = (seq: number) => {
+      h.last().on.message(tx(seq));
+      h.clock.frame();
+    };
+    for (let seq = 1; seq <= 124; seq++) {
+      gl.getSyncParameter.mockReturnValue(0x9118);
+      draw(seq);
+      const lag = seq <= 5 ? 8 : seq <= 117 ? 1 : seq <= 123 ? 2 : 3;
+      for (let i = 1; i < lag; i++) h.clock.frame();
+      gl.getSyncParameter.mockReturnValue(gl.SIGNALED);
+      h.clock.frame();
+    }
+    expect(h.loop.stats().lowLatencyFenceLag).toEqual({
+      p50: 1,
+      p95: 2,
+      max: 8,
+      n: 120,
+    });
+
+    draw(125);
+    expect(h.loop.stats().lowLatencyFenceLag).toEqual({
+      p50: 1,
+      p95: 2,
+      max: 3,
+      n: 119,
+    });
+    h.clock.frame();
+    expect(h.loop.stats().lowLatencyFenceLag).toEqual({
+      p50: 1,
+      p95: 2,
+      max: 3,
+      n: 120,
+    });
+  });
+
+  it("drops the oldest outstanding fences at capacity", () => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyCanvas: true,
+      lowLatencyGate: false,
+    });
+    for (let seq = 1; seq <= 6; seq++) {
+      h.last().on.message(tx(seq));
+      h.clock.frame();
+    }
+    const fences = gl.fenceSync.mock.results.map((result) => result.value);
+    expect(gl.deleteSync.mock.calls).toEqual(
+      fences.slice(0, 2).map((fence) => [fence]),
+    );
+    expect(h.loop.stats()).toMatchObject({
+      lowLatencyFenceLag: { p50: 0, p95: 0, max: 0, n: 0 },
+      lowLatencyFenceDropped: 2,
+    });
+    gl.getSyncParameter.mockClear().mockReturnValue(gl.SIGNALED);
+    h.clock.frame();
+    expect(gl.getSyncParameter.mock.calls).toEqual(
+      fences.slice(2).map((fence) => [fence, gl.SYNC_STATUS]),
+    );
+    expect(gl.deleteSync.mock.calls).toEqual(fences.map((fence) => [fence]));
+    expect(h.loop.stats()).toMatchObject({
+      lowLatencyFenceLag: { p50: 2, p95: 4, max: 4, n: 4 },
+      lowLatencyFenceDropped: 2,
+    });
   });
 });
 

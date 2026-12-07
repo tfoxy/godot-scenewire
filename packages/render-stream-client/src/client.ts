@@ -111,6 +111,10 @@ export interface RenderStreamClientOptions {
   /** Request a desynchronized WebGL2 context (Chrome's low-latency canvas) at the canvas's
    * first getContext. Fixed for the canvas's lifetime. Default false. */
   lowLatencyCanvas?: boolean;
+  /** Gate draws on GPU fences when the low-latency canvas is granted. Default true. */
+  lowLatencyGate?: boolean;
+  /** Measure GPU fence lag on a normal WebGL2 canvas. Default false. */
+  measureGpuLag?: boolean;
   core: RenderStreamCore;
   endpoint: RenderStreamEndpoint;
   /** @internal Hold the first accepted sequence at or above this value. */
@@ -322,6 +326,8 @@ export interface RenderStreamClient {
   /** Call for each local input sent to the host. When the low-latency canvas is active,
    * its GPU draw gate lets presentation through for 300 ms after the latest call. */
   noteLocalInput?(): void;
+  /** Toggle the GPU draw gate without reconnecting or changing the canvas context. */
+  setLowLatencyGate?(on: boolean): void;
   /** Warm and hold GPU emitters, or restart them in live mode. Always present on created clients;
    * optional so existing consumer test doubles remain compatible. */
   setStaticParticles?(on: boolean): void;
@@ -500,6 +506,8 @@ export function validateClientOptions(options: ClientOptions) {
     options.loadingPlaceholder,
     options.loadingPreview,
   );
+  checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? true);
+  checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
@@ -634,6 +642,7 @@ class Client implements RenderStreamClient {
   readonly contextAttributes: WebGLContextAttributes;
   private readonly latProbe: LatProbe | null;
   private loop: StreamLoop | null = null;
+  private lowLatencyGate: boolean;
   private pendingLocalInputAt: number | undefined;
   private core: WasmStreamCore | null = null;
   private loading: Promise<void> | null = null;
@@ -700,6 +709,7 @@ class Client implements RenderStreamClient {
     private readonly recorder: RenderStreamRecorder | null,
   ) {
     this.contextAttributes = webglContextAttributes(o.lowLatencyCanvas);
+    this.lowLatencyGate = o.lowLatencyGate ?? true;
     if (scope.document === null) this.latProbe = scope.latProbe;
     else this.latProbe = latProbeEnabled() ? new LatProbe() : null;
     this.carrierFactory =
@@ -819,6 +829,13 @@ class Client implements RenderStreamClient {
   noteLocalInput(): void {
     if (this.loop) this.loop.noteLocalInput();
     else if (!this.disposed) this.pendingLocalInputAt = this.scope.clock.now();
+  }
+
+  setLowLatencyGate(on: boolean): void {
+    checkBooleanSetting("lowLatencyGate", on);
+    if (this.disposed) return;
+    this.lowLatencyGate = on;
+    this.loop?.setLowLatencyGate(on);
   }
 
   /** Input listeners on the canvas's document exactly while the cap is `automatic`. */
@@ -1178,7 +1195,9 @@ class Client implements RenderStreamClient {
       onStatus: (s) => this.status(s),
       clock,
       canvasContext: gl,
-      lowLatencyGate:
+      lowLatencyGate: this.lowLatencyGate,
+      measureGpuLag: this.o.measureGpuLag === true,
+      lowLatencyCanvas:
         this.contextAttributes.desynchronized === true &&
         gl?.getContextAttributes()?.desynchronized === true,
       canvas: () => {

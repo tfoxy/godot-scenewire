@@ -96,6 +96,15 @@ describe("RenderStreamStats", () => {
     >().toEqualTypeOf<number | undefined>();
   });
 
+  it("exposes the optional low-latency gate setting and setter", () => {
+    expectTypeOf<
+      client.RenderStreamClientOptions["lowLatencyGate"]
+    >().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<
+      client.RenderStreamClient["setLowLatencyGate"]
+    >().toEqualTypeOf<((on: boolean) => void) | undefined>();
+  });
+
   it("exposes optional local input notification and gate bypass stats", () => {
     expectTypeOf<client.RenderStreamClient["noteLocalInput"]>().toEqualTypeOf<
       (() => void) | undefined

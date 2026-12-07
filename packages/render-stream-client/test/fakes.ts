@@ -381,7 +381,9 @@ export function harness(
     | "holdAtSeq"
     | "onHeldDraw"
     | "snapshotOnEnd"
+    | "lowLatencyCanvas"
     | "lowLatencyGate"
+    | "measureGpuLag"
     | "canvasContext"
   > = {},
   core: FakeCore = new FakeCore(),

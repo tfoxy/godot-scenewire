@@ -615,6 +615,9 @@ export function startRenderStreamWorker<I>(
           case "setCoverTiles":
             client.setCoverTiles?.(...data.value);
             break;
+          case "setLowLatencyGate":
+            client.setLowLatencyGate?.(...data.value);
+            break;
           case "setBackingScale":
             client.setBackingScale?.(...data.value);
             break;

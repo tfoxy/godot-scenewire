@@ -494,13 +494,23 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     this.setBoolean("coverTiles", "setCoverTiles", value);
   }
 
+  setLowLatencyGate(on: boolean): void {
+    this.setBoolean("lowLatencyGate", "setLowLatencyGate", on);
+  }
+
   private setBoolean(
-    key: "staticParticles" | "staticShaders" | "damageRedraw" | "coverTiles",
+    key:
+      | "staticParticles"
+      | "staticShaders"
+      | "damageRedraw"
+      | "coverTiles"
+      | "lowLatencyGate",
     method:
       | "setStaticParticles"
       | "setStaticShaders"
       | "setDamageRedraw"
-      | "setCoverTiles",
+      | "setCoverTiles"
+      | "setLowLatencyGate",
     value: boolean,
   ): void {
     if (this.main) {

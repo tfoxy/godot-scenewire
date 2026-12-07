@@ -454,6 +454,30 @@ it.each([
   );
 });
 
+it("posts the fence options and queues a gate change during worker startup", async () => {
+  const { client, fake } = launch({
+    lowLatencyCanvas: true,
+    lowLatencyGate: false,
+    measureGpuLag: true,
+  });
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    options: {
+      lowLatencyCanvas: true,
+      lowLatencyGate: false,
+      measureGpuLag: true,
+    },
+  });
+  client.setLowLatencyGate?.(true);
+  await fake.event(ready());
+  expect(fake.commands).toContainEqual({
+    k: "set",
+    key: "setLowLatencyGate",
+    value: [true],
+  });
+});
+
 it("forwards local input to the main-thread receiver in main mode", () => {
   const { client } = launch({ receiverThread: "main", lowLatencyCanvas: true });
   client.connect();
@@ -655,6 +679,8 @@ it("merges latest frame geometry, preserves optional copies and translates obser
       lowLatencyCanvas: true,
       lowLatencyGateSkips: 2,
       lowLatencyGateInputBypasses: 1,
+      lowLatencyFenceLag: { p50: 2, p95: 3, max: 4, n: 5 },
+      lowLatencyFenceDropped: 6,
     },
     hints: [hint],
     slots: [{ k: 2, t: 27, missed: true, stale: false }],
@@ -689,6 +715,8 @@ it("merges latest frame geometry, preserves optional copies and translates obser
     lowLatencyCanvas: true,
     lowLatencyGateSkips: 2,
     lowLatencyGateInputBypasses: 1,
+    lowLatencyFenceLag: { p50: 2, p95: 3, max: 4, n: 5 },
+    lowLatencyFenceDropped: 6,
   });
   expect(client.hints()).toEqual([hint]);
   expect(Object.isFrozen(client.hints())).toBe(true);
