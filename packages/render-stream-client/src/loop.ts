@@ -727,7 +727,7 @@ export class StreamLoop {
       (o.lowLatencyCanvas || o.measureGpuLag) && o.canvasContext
         ? new DrawFences(o.canvasContext)
         : null;
-    this.lowLatencyGate = o.lowLatencyGate ?? true;
+    this.lowLatencyGate = o.lowLatencyGate ?? false;
     this.pacing = o.pacing ?? null;
     if (this.pacing === "saver")
       this.saver = new SaverPacer(o.clock, o.pacingObserver?.onSlot);

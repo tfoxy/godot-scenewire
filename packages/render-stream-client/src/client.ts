@@ -111,7 +111,7 @@ export interface RenderStreamClientOptions {
   /** Request a desynchronized WebGL2 context (Chrome's low-latency canvas) at the canvas's
    * first getContext. Fixed for the canvas's lifetime. Default false. */
   lowLatencyCanvas?: boolean;
-  /** Gate draws on GPU fences when the low-latency canvas is granted. Default true. */
+  /** Gate draws on GPU fences when the low-latency canvas is granted. Default false. */
   lowLatencyGate?: boolean;
   /** Measure GPU fence lag on a normal WebGL2 canvas. Default false. */
   measureGpuLag?: boolean;
@@ -323,8 +323,8 @@ export interface RenderStreamClient {
    * period starts over. Cheap enough to call on every input event; nothing under `off`. Always
    * there on a created client (optional as `setFrameCap`). */
   wake?(): void;
-  /** Call for each local input sent to the host. When the low-latency canvas is active,
-   * its GPU draw gate lets presentation through for 300 ms after the latest call. */
+  /** With the GPU draw gate enabled, call for each local input sent to the host to let
+   * presentation through the gate for 300 ms after the latest call. */
   noteLocalInput?(): void;
   /** Toggle the GPU draw gate without reconnecting or changing the canvas context. */
   setLowLatencyGate?(on: boolean): void;
@@ -506,7 +506,7 @@ export function validateClientOptions(options: ClientOptions) {
     options.loadingPlaceholder,
     options.loadingPreview,
   );
-  checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? true);
+  checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? false);
   checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
@@ -709,7 +709,7 @@ class Client implements RenderStreamClient {
     private readonly recorder: RenderStreamRecorder | null,
   ) {
     this.contextAttributes = webglContextAttributes(o.lowLatencyCanvas);
-    this.lowLatencyGate = o.lowLatencyGate ?? true;
+    this.lowLatencyGate = o.lowLatencyGate ?? false;
     if (scope.document === null) this.latProbe = scope.latProbe;
     else this.latProbe = latProbeEnabled() ? new LatProbe() : null;
     this.carrierFactory =

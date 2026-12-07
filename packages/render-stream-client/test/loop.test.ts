@@ -51,12 +51,43 @@ function fakeFenceContext(desynchronized = true) {
 }
 
 describe("low-latency canvas draw gate", () => {
+  it("draws on every presenting callback and measures fence lag by default", () => {
+    const gl = fakeFenceContext();
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyCanvas: true,
+    });
+    const draw = vi.spyOn(h.core, "draw");
+    for (const seq of [1, 2, 3, 4]) {
+      h.last().on.message(tx(seq));
+      h.clock.frame();
+    }
+    expect(draw.mock.calls).toEqual([[1], [2], [3], [4]]);
+    expect(h.loop.stats().lowLatencyGateSkips).toBe(0);
+    expect(gl.fenceSync).toHaveBeenCalledTimes(4);
+
+    gl.getSyncParameter.mockReturnValue(gl.SIGNALED);
+    h.clock.frame();
+    expect(h.loop.stats().lowLatencyFenceLag).toEqual({
+      p50: 2,
+      p95: 4,
+      max: 4,
+      n: 4,
+    });
+  });
+
   it.each([
     false,
     true,
   ])("waits for the older fence only with a low-latency canvas (%s)", (lowLatencyCanvas) => {
     const gl = fakeFenceContext(lowLatencyCanvas);
-    const h = streaming(2, { ...WAIT, canvasContext: gl, lowLatencyCanvas });
+    const h = streaming(2, {
+      ...WAIT,
+      canvasContext: gl,
+      lowLatencyCanvas,
+      lowLatencyGate: true,
+    });
     const t = h.last();
     const draw = vi.spyOn(h.core, "draw");
     if (!lowLatencyCanvas) {
@@ -149,6 +180,7 @@ describe("low-latency canvas draw gate", () => {
       ...WAIT,
       canvasContext: gl,
       lowLatencyCanvas: true,
+      lowLatencyGate: true,
     });
     for (const seq of [1, 2, 3]) {
       h.last().on.message(tx(seq));
@@ -187,6 +219,7 @@ describe("low-latency canvas draw gate", () => {
       ...WAIT,
       canvasContext: gl,
       lowLatencyCanvas: true,
+      lowLatencyGate: true,
     });
     h.loop.noteLocalInput();
     for (const seq of [1, 2]) {
@@ -224,6 +257,7 @@ describe("low-latency canvas draw gate", () => {
       ...WAIT,
       canvasContext: gl,
       lowLatencyCanvas: true,
+      lowLatencyGate: true,
     });
     expect(h.loop.stats().lowLatencyGateSkips).toBe(0);
     for (const seq of [1, 2]) {
@@ -250,6 +284,7 @@ describe("low-latency canvas draw gate", () => {
       ...WAIT,
       canvasContext: gl,
       lowLatencyCanvas: true,
+      lowLatencyGate: true,
       ...(mode === "automatic"
         ? { frameCap: "automatic" }
         : { pacing: "saver" }),
@@ -286,6 +321,7 @@ describe("low-latency canvas draw gate", () => {
         ...WAIT,
         canvasContext: gl,
         lowLatencyCanvas: true,
+        lowLatencyGate: true,
         frameCap: "automatic",
         loadingPreviews: { page: 64, region: 32 },
       },
@@ -320,6 +356,7 @@ describe("low-latency canvas draw gate", () => {
       ...WAIT,
       canvasContext: gl,
       lowLatencyCanvas: true,
+      lowLatencyGate: true,
       ...(mode === "hold" ? { holdAtSeq: 3 } : { snapshotOnEnd: true }),
       onHeldDraw,
     });
@@ -353,6 +390,7 @@ describe("low-latency canvas draw gate", () => {
       ...WAIT,
       canvasContext: gl,
       lowLatencyCanvas: true,
+      lowLatencyGate: true,
     });
     const t = h.last();
     for (const seq of [1, 2]) {
@@ -398,7 +436,12 @@ describe("low-latency canvas draw gate", () => {
     const gl = fakeFenceContext();
     const h = harness(
       2,
-      { pacing: "balanced", canvasContext: gl, lowLatencyCanvas: true },
+      {
+        pacing: "balanced",
+        canvasContext: gl,
+        lowLatencyCanvas: true,
+        lowLatencyGate: true,
+      },
       undefined,
       { ...ENDPOINT, protocol: 18 },
     );

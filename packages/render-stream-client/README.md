@@ -12,17 +12,17 @@ the setting for the stream canvas and is `false` before the context exists.
 On a granted canvas, supported cores upload each changed item texture once per frame so queued
 draws can keep reading the previous texture storage.
 
-When the browser grants the request, the default `lowLatencyGate: true` checks the GPU fence
-from two draws ago before drawing again. An unfinished draw can defer presentation for up to
-four consecutive frame callbacks while the client continues processing transactions.
-`client.stats().lowLatencyGateSkips` counts callbacks skipped by the gate. Set
-`lowLatencyGate: false` or call `client.setLowLatencyGate?.(false)` to keep the low-latency
-canvas and draw on every presenting callback. The setter takes effect without reconnecting.
+With a granted low-latency canvas, the client draws on every presenting callback by default
+(`lowLatencyGate: false`). Set `lowLatencyGate: true` or call `client.setLowLatencyGate?.(true)`
+to opt into checking the GPU fence from two draws ago before drawing again. An unfinished draw
+can defer presentation for up to four consecutive frame callbacks while the client continues
+processing transactions. `client.stats().lowLatencyGateSkips` counts callbacks skipped by the
+gate. The setter takes effect without reconnecting.
 
-Call `client.noteLocalInput?.()` for every local pointer, keyboard or gamepad event you send to
-the host. The GPU gate lets frames through for 300 ms after the latest call so the host's response
-can draw promptly. `client.stats().lowLatencyGateInputBypasses` counts callbacks that would
-otherwise have been skipped.
+If you enable the gate, you can call `client.noteLocalInput?.()` for each local pointer, keyboard
+or gamepad event you send to the host. The GPU gate lets frames through for 300 ms after the
+latest call so the host's response can draw promptly. `client.stats().lowLatencyGateInputBypasses`
+counts callbacks that would otherwise have been skipped.
 
 With the low-latency canvas granted, the client fences every draw in either gate setting.
 `client.stats().lowLatencyFenceLag` gives the p50, p95 and maximum number of frame callbacks
