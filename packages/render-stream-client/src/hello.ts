@@ -26,17 +26,26 @@ export function gpuFormatsOf(
   return out.length > 0 ? out.join(",") : "none";
 }
 
-/** The client's texture_encodings offer for a context's gpu_formats (render-stream-9.md D3):
- * `block,decoded` when the context states any block family, so a host that holds the game's own
- * block bytes in a matching format sends those (a quarter to a half of the GPU memory, no CPU
- * decode); `decoded` when it states none (`none`). `decoded` is always the fallback. Never
- * `uastc`: the client carries no KTX2 transcoder (it never stages a KTX2), and GSW states only
- * encodings it can transcode. The core's `texture_encodings` start option is `block,decoded`
- * (the hello's superset; with no family stated the core selects nothing but `decoded`). */
-export function clientTextureEncodings(gpuFormats: string): string {
+const TRANSCODER_ENCODINGS = "block,uastc,decoded";
+
+/** Prefer the game's own blocks where available. A ready transcoder can also take UASTC.
+ * `decoded` is always the fallback. */
+export function clientTextureEncodings(
+  gpuFormats: string,
+  textureTranscoderReady = false,
+): string {
+  if (textureTranscoderReady) return TRANSCODER_ENCODINGS;
   return gpuFormats !== "" && gpuFormats !== "none"
     ? "block,decoded"
     : "decoded";
+}
+
+/** Match the wasm receiver's default for a late variant of the same content version. */
+export function textureVariantPolicy(gpuFormats: string): "keep" | "upgrade" {
+  const families = gpuFormats.split(",");
+  return families.includes("bptc") || families.includes("s3tc")
+    ? "keep"
+    : "upgrade";
 }
 
 /** The /9 hello: the /7 hello's keys in their order under protocol render-stream/9, then
@@ -146,6 +155,7 @@ export function coreStartOptions(
   backingScale = 1,
   loadingPlaceholder: "white" | "none" | "preview" = "white",
   loadingPreviews?: LoadingPreviewRequest,
+  variantPolicy?: ReturnType<typeof textureVariantPolicy>,
 ): string {
   const previews =
     loadingPlaceholder === "preview"
@@ -155,7 +165,9 @@ export function coreStartOptions(
     digest: "none",
     sabotage: [],
     format: transparentClear ? "rgba8" : "rgb10a2",
-    texture_encodings: "block,decoded",
+    texture_encodings:
+      variantPolicy === undefined ? "block,decoded" : TRANSCODER_ENCODINGS,
+    ...(variantPolicy === undefined ? {} : { variant_policy: variantPolicy }),
     live_protocol: protocol,
     ...(previews !== undefined
       ? { loading_previews: previewRequest(protocol, previews) }
@@ -189,6 +201,8 @@ export interface ClientHelloFacts {
   dprMilli: number;
   /** gpuFormatsOf the canvas's own context (`none` when empty). */
   gpuFormats: string;
+  /** The opted-in KTX2 transcoder worker has initialized. */
+  textureTranscoderReady?: boolean;
   /** The extensions' merged `item_meta` request (/13 or /14); absent or null: no key, the pure
    * hello byte for byte. */
   itemMeta?: {
@@ -244,8 +258,7 @@ function hasV2(itemMeta: ClientHelloFacts["itemMeta"]): boolean {
 
 /** The client's /11 through /15 hello (/15's is /14's): the GSW receiver's keys in their order (golden-11/12's control
  * hello), `receiver_kind` `gsw-canvas` (the same executor), credit stage `submitted`, texture
- * encodings `block,decoded` or `decoded` (clientTextureEncodings; no `uastc` until the client
- * carries the KTX2 transcoder), no manifest, and the
+ * encodings (clientTextureEncodings), no manifest, and the
  * `zstd-base,zstd` live coding offer last. */
 export function clientHello(
   f: ClientHelloFacts,
@@ -277,7 +290,7 @@ export function clientHello(
       presentation_css_h: f.css[1],
       dpr_milli: f.dprMilli,
     },
-    clientTextureEncodings(f.gpuFormats),
+    clientTextureEncodings(f.gpuFormats, f.textureTranscoderReady),
     f.gpuFormats,
     `render-stream/${f.protocol}` as const,
     CLIENT_LIVE_CODING,

@@ -468,7 +468,6 @@ impl Applier {
         }
         self.resident.retain(|&id, r| {
             if r.kind == crate::state::TextureKind::Image && !root.resident.contains_key(&id) {
-                self.kept.remove(&id);
                 // The root already freed the shared GPU object. Invalidate this
                 // pass's bindings without issuing a duplicate free.
                 self.restore_resized.push(id);
@@ -487,7 +486,6 @@ impl Applier {
                 continue;
             }
             self.resident.insert(id, r.clone());
-            self.kept.remove(&id);
             if let Some(&[w, h]) = root.list.texture_sizes.get(&id) {
                 self.list.set_texture_size(id, w, h);
             }
@@ -496,6 +494,9 @@ impl Applier {
             self.restore_resized.push(id);
             changed = true;
         }
+        // Passes share the root's image bindings, including the current payload it
+        // keeps resident while an equal-version UASTC upgrade is deferred.
+        self.kept.clone_from(&root.kept);
         if changed {
             self.opacity_changed();
         }

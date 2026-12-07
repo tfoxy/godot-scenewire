@@ -81,6 +81,34 @@ function workerBody(n = 4, status = 200): ResourceResponse {
 afterEach(() => vi.useRealTimers());
 
 describe("worker wire slots and staging backlog", () => {
+  it("stages ordinary bodies while a KTX2 transcodes and ignores the result after cancel", async () => {
+    let resolveTranscode: () => void = () => {};
+    const stage = vi.fn();
+    const { f, complete, drain, finished } = setup(
+      { wholeBody: (hash) => hash === "ktx2" },
+      async (result, current) => {
+        expect(result.data).toEqual(new Uint8Array(4).fill(7));
+        await new Promise<void>((resolve) => {
+          resolveTranscode = resolve;
+        });
+        if (current()) stage();
+      },
+    );
+    f.start(["ktx2", "decoded"]);
+    f.poll();
+    complete("ktx2");
+    complete("decoded");
+    await drain();
+    expect(finished).toEqual(["decoded"]);
+    expect(f.poll().results.map((r) => r.hash)).toEqual(["decoded"]);
+    expect(f.active("ktx2")).toBe(true);
+    f.cancel();
+    resolveTranscode();
+    await drain();
+    expect(stage).not.toHaveBeenCalled();
+    expect(f.poll().results).toEqual([]);
+  });
+
   it("keeps refilling four wire slots without polling or a buffered body count limit", async () => {
     const { f, gets, writes, complete, drain } = setup();
     const hashes = Array.from({ length: 14 }, (_, i) => String(i));

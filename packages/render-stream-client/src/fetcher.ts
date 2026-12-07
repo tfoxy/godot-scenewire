@@ -86,6 +86,8 @@ export interface FetchResult {
   /** The body was a KTX2 whose transcode failed (`delivery-transcode-failed`): the variant
    * is refused and wasm's needed set recomputed; the caller fetches the fallback. */
   transcode_fallback?: boolean;
+  /** Product client: a verified KTX2 whose worker transcode failed. */
+  transcodeFailure?: string;
   /** The body was staged as it arrived (the stager's verdict is `stage_error`). */
   streamed?: boolean;
   /** The complete worker body stopped being wanted before staging and was released. */
@@ -131,6 +133,8 @@ export interface LiveFetcherOptions {
         workerDigest?: string,
       ) => StagingStream)
     | null;
+  /** KTX2 bodies need whole-file verification even with a streaming stager. */
+  wholeBody?: (hash: string) => boolean;
   /** Streamed bytes written between two yielded tasks (default 256 KiB: a short task
    * even on a phone). */
   sliceBytes?: number;
@@ -188,6 +192,7 @@ interface BufferedBody {
   result: FetchResult;
   body: ArrayBuffer | null;
   sizeHint: number;
+  wholeBody: boolean;
   started: boolean;
   current: () => boolean;
   settle: (error: string, outcome: FetchOutcome) => void;
@@ -221,6 +226,7 @@ export class LiveFetcher {
   private readonly settleFailures: boolean;
   private readonly abortOnCancel: boolean;
   private readonly stager: LiveFetcherOptions["stager"];
+  private readonly wholeBody: LiveFetcherOptions["wholeBody"];
   private readonly sliceBytes: number;
   private readonly yieldTask: () => Promise<void>;
 
@@ -233,7 +239,11 @@ export class LiveFetcher {
      * may return a promise (a KTX2's transcode in the worker); the result is handed back when
      * it settles, while the next GET goes out meanwhile. */
     private readonly onBody:
-      | ((r: FetchResult) => void | Promise<void>)
+      | ((
+          r: FetchResult,
+          current: () => boolean,
+          wholeBody: boolean,
+        ) => void | Promise<void>)
       | null = null,
     options: LiveFetcherOptions = {},
   ) {
@@ -243,6 +253,7 @@ export class LiveFetcher {
     this.stager = options.stager ?? null;
     this.retry = options.retry;
     this.wanted = options.wanted;
+    this.wholeBody = options.wholeBody;
     this.sliceBytes = Math.max(1, options.sliceBytes ?? DEFAULT_SLICE_BYTES);
     this.yieldTask = options.yieldTask ?? yieldTask;
   }
@@ -451,6 +462,7 @@ export class LiveFetcher {
 
   private issue(hash: string, background = false, attempt = 0): void {
     const gen = this.generation;
+    const wholeBody = this.wholeBody?.(hash) === true;
     this.delayUntil = -1;
     const r: FetchResult = {
       hash,
@@ -537,13 +549,18 @@ export class LiveFetcher {
           other.abort.abort();
         }
       } else if (this.onBody && !r.streamed && !handledBody) {
-        const pending = this.onBody(r);
+        const active = () => gen === this.generation && !this.failed;
+        const pending = this.onBody(r, active, wholeBody);
         if (pending instanceof Promise) {
           this.staging.add(hash);
-          void pending.finally(() => {
+          const finish = () => {
             if (gen !== this.generation) return;
             this.staging.delete(hash);
-            this.done.push(r);
+            if (active()) this.done.push(r);
+          };
+          void pending.then(finish, (e) => {
+            r.stage_error = `resource-payload: ${String(e)}`;
+            finish();
           });
           return;
         }
@@ -617,6 +634,7 @@ export class LiveFetcher {
             body,
             sizeHint: res.sizeHint ?? 0,
             workerDigest: res.workerDigest,
+            wholeBody,
             started: false,
             current,
             settle,
@@ -628,7 +646,7 @@ export class LiveFetcher {
           this.stageBuffered();
           return;
         }
-        if (stream !== null && this.stager) {
+        if (stream !== null && this.stager && !wholeBody) {
           if (
             !(await this.streamInto(
               r,
@@ -678,6 +696,7 @@ export class LiveFetcher {
           if (this.stageRun !== run) return;
           let job: BufferedBody | undefined;
           for (const candidate of this.buffered.values()) {
+            if (candidate.started) continue;
             if (
               !job ||
               (job.entry.background && !candidate.entry.background) ||
@@ -688,17 +707,19 @@ export class LiveFetcher {
           }
           if (!job) break;
           job.started = true;
-          try {
-            if (this.stager) {
+          // The transcoder owns the async work while the body keeps its reservation.
+          // Other ready bodies can still stage during the worker round trip.
+          if (job.wholeBody) {
+            void this.stageWholeBody(job);
+          } else if (!this.stager) {
+            await this.stageWholeBody(job);
+          } else {
+            try {
               if (!(await this.bufferInto(job))) continue;
-            } else {
-              job.result.data = new Uint8Array(job.body as ArrayBuffer);
-              await this.onBody?.(job.result);
-              // Whole-body consumers may keep the data in the result, as before.
+              job.settle("", "ok");
+            } catch (error) {
+              job.fail(error);
             }
-            job.settle("", "ok");
-          } catch (error) {
-            job.fail(error);
           }
           if (this.stageRun === run && this.buffered.size > 0)
             await this.yieldTask();
@@ -707,6 +728,17 @@ export class LiveFetcher {
         if (this.stageRun === run) this.stageRun = null;
       }
     })();
+  }
+
+  private async stageWholeBody(job: BufferedBody): Promise<void> {
+    job.result.data = new Uint8Array(job.body as ArrayBuffer);
+    try {
+      await this.onBody?.(job.result, job.current, job.wholeBody);
+    } catch (error) {
+      job.fail(error);
+      return;
+    }
+    job.settle("", "ok");
   }
 
   private async bufferInto(job: BufferedBody): Promise<boolean> {

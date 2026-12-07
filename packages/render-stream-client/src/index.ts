@@ -100,6 +100,7 @@ export {
   type SpreadShape,
   spreadDelta,
 } from "./spread";
+export type { TextureTranscoderOptions } from "./texture-transcoder";
 export {
   isAndroidPage,
   type RenderStreamCarrier,

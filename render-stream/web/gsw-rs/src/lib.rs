@@ -2272,6 +2272,7 @@ impl GswRs {
         self.summary_dispose = (0, 0, 0);
         self.stage.clear();
         self.streams.clear();
+        self.ktx2_verified.clear();
         self.verify = VerifyCounts::default();
         self.needed.clear();
         self.accepted.clear();
@@ -3061,6 +3062,7 @@ impl GswRs {
         self.retention.clear();
         self.stage.clear();
         self.streams.clear();
+        self.ktx2_verified.clear();
         self.needed.clear();
         self.provide_cursor = 0;
         self.accepted.clear();
@@ -3468,6 +3470,50 @@ impl GswRs {
         self.compute_needed()
     }
 
+    /// Refuse a failed transcode for this session. Replace it in deferred work using the
+    /// currently accepted texture entries, and return missing replacement hashes as consecutive
+    /// 64-character hex names. A replacement already in the store is picked up by the next apply
+    /// or revisit. The remainder of a pending transaction's provide order is preserved.
+    pub fn transcode_failed_current(
+        &mut self,
+        hash_hex: &str,
+    ) -> Result<String, wasm_bindgen::JsError> {
+        let hash = Hash::from_hex(hash_hex)
+            .ok_or_else(|| wasm_bindgen::JsError::new("transcode_failed_current: bad hash"))?;
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
+            return Err(wasm_bindgen::JsError::new(
+                "transcode_failed_current before start",
+            ));
+        };
+        self.ktx2_verified.remove(&hash);
+        let replacements = a.refuse_transcode(v.state(), hash);
+        self.remove_needed(hash);
+        Ok(replacements
+            .into_iter()
+            .filter(|h| !self.payloads.has_pixels(h))
+            .map(|h| h.to_hex())
+            .collect())
+    }
+
+    fn remove_needed(&mut self, hash: Hash) -> bool {
+        let from = self.provide_cursor.min(self.needed.len());
+        let Some(i) = self.needed[from..]
+            .iter()
+            .position(|h| *h == hash)
+            .map(|i| from + i)
+        else {
+            return false;
+        };
+        self.needed.remove(i);
+        if i < self.needed_kinds.len() {
+            self.needed_kinds.remove(i);
+        }
+        if (i + 1) * 32 <= self.needed_bytes.len() {
+            self.needed_bytes.drain(i * 32..(i + 1) * 32);
+        }
+        true
+    }
+
     /// A live client stops waiting for the needed payload `hash_hex`, still being fetched: it
     /// leaves the needed set, the apply goes ahead without it, and what draws it is skipped (never
     /// drawn from the entry's older payload) until it reaches the store (`restore_take`), when
@@ -3480,27 +3526,15 @@ impl GswRs {
             self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
             return -1;
         };
-        let Some(a) = self.applier.as_mut() else {
+        if self.applier.is_none() {
             self.error = "defer before start".into();
             return -1;
-        };
-        let from = self.provide_cursor.min(self.needed.len());
-        let Some(i) = self.needed[from..]
-            .iter()
-            .position(|h| *h == hash)
-            .map(|i| from + i)
-        else {
+        }
+        if !self.remove_needed(hash) {
             self.error = format!("resource-defer: payload {hash_hex} is not needed");
             return -1;
-        };
-        self.needed.remove(i);
-        if i < self.needed_kinds.len() {
-            self.needed_kinds.remove(i);
         }
-        if (i + 1) * 32 <= self.needed_bytes.len() {
-            self.needed_bytes.drain(i * 32..(i + 1) * 32);
-        }
-        a.defer(hash);
+        self.applier.as_mut().unwrap().defer(hash);
         0
     }
 

@@ -36,6 +36,7 @@ import {
   gpuFormatsOf,
   type LoadingPreviewRequest,
   loadingPreviewRequest,
+  textureVariantPolicy,
 } from "./hello";
 import type { HintEntry } from "./hints";
 import { LatProbe, latProbeEnabled } from "./lat-probe";
@@ -73,6 +74,10 @@ import {
   type Recording,
   type RenderStreamRecorder,
 } from "./recorder";
+import {
+  startTextureTranscoder,
+  type TextureTranscoderOptions,
+} from "./texture-transcoder";
 import {
   carrierTransport,
   type RenderStreamCarrier,
@@ -128,6 +133,9 @@ export interface RenderStreamClientOptions {
   /** Fetch WebSocket resources in a dedicated worker (default true). False keeps HTTP reads
    * on the main thread. Ignored by WebTransport and custom transport factories. */
   fetchInWorker?: boolean;
+  /** Offer UASTC texture variants once the KTX2 transcoder worker is ready. If startup
+   * fails or exceeds coreLoadTimeoutMs, connect with the default texture offer. */
+  textureTranscoder?: TextureTranscoderOptions;
   /** Product modules, composed in this order. Default
    * `[]`: the pure client (no `item_meta` hello key, nothing loaded, one branch per frame). An
    * extension that `wants` identities needs protocol 13 or 14; v2 wants upgrade /13 to /14. */
@@ -620,8 +628,11 @@ class Client implements RenderStreamClient {
   private loop: StreamLoop | null = null;
   private core: WasmStreamCore | null = null;
   private loading: Promise<void> | null = null;
-  /** Aborts the core load in flight (dispose). */
+  /** Aborts receiver startup in flight (dispose). */
   private loadAbort: AbortController | null = null;
+  private textureTranscoder: Awaited<
+    ReturnType<typeof startTextureTranscoder>
+  > = null;
   /** One factory per client: the sticky fallback and the WebTransport cache live in it. */
   private readonly carrierFactory: RenderStreamTransportFactory;
   private disposed = false;
@@ -822,6 +833,8 @@ class Client implements RenderStreamClient {
     this.loading = this.load().catch((e: unknown) => {
       this.loading = null;
       this.loadAbort = null;
+      this.textureTranscoder?.terminate();
+      this.textureTranscoder = null;
       if (this.disposed) return;
       const reason = e instanceof NoWebgl2 ? "no-webgl2" : "core-load-failed";
       this.status({
@@ -916,6 +929,8 @@ class Client implements RenderStreamClient {
     this.listenVisibility();
     this.loadAbort?.abort();
     this.loadAbort = null;
+    this.textureTranscoder?.terminate();
+    this.textureTranscoder = null;
     const canvas = this.scope.canvas;
     this.loop?.dispose();
     this.loop = null;
@@ -949,9 +964,33 @@ class Client implements RenderStreamClient {
         timeoutMs: this.coreLoadTimeoutMs,
         signal: abort.signal,
       }));
-    this.loadAbort = null;
     if (this.disposed) return;
+    if (
+      this.o.textureTranscoder !== undefined &&
+      typeof mod.GswRs.prototype.transcode_failed_current === "function"
+    ) {
+      const transcoder = await startTextureTranscoder(
+        this.o.textureTranscoder,
+        this.pageCanvas?.ownerDocument.baseURI ?? globalThis.location.href,
+        abort.signal,
+        this.coreLoadTimeoutMs,
+      );
+      if (this.disposed) {
+        transcoder?.terminate();
+        return;
+      }
+      this.textureTranscoder = transcoder;
+    }
+    this.loadAbort = null;
     const { canvas, layout, clock } = this.scope;
+    // The opt-in policy is part of the core constructor's options.
+    const textureGl = this.textureTranscoder
+      ? canvas.getContext("webgl2", this.contextAttributes)
+      : undefined;
+    const textureGpuFormats =
+      textureGl === undefined
+        ? undefined
+        : gpuFormatsOf(textureGl?.getSupportedExtensions() ?? [], null);
     const protocol = clientProtocol(
       this.endpoint.protocol,
       this.ext?.request,
@@ -988,6 +1027,9 @@ class Client implements RenderStreamClient {
               this.o.loadingPlaceholder,
               this.o.loadingPreview,
             ),
+            textureGpuFormats === undefined
+              ? undefined
+              : textureVariantPolicy(textureGpuFormats),
           ),
         );
       } catch (e) {
@@ -1050,14 +1092,19 @@ class Client implements RenderStreamClient {
     this.core.setBackingScale(this.backingScale);
     this.ext?.bind(this.core);
     // This can precede the session's executor: create its context with the same attributes.
-    const gl = canvas.getContext("webgl2", this.contextAttributes);
+    const gl =
+      textureGl === undefined
+        ? canvas.getContext("webgl2", this.contextAttributes)
+        : textureGl;
     if (layout !== undefined && gl === null) {
       this.core.dispose();
       this.core = null;
       throw new NoWebgl2("this browser gives no WebGL2 context");
     }
     if (lat) lat.bindGl(gl);
-    const gpuFormats = gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
+    const gpuFormats =
+      textureGpuFormats ??
+      gpuFormatsOf(gl?.getSupportedExtensions() ?? [], null);
     // The transferred canvas dispatches context events in its owning worker.
     canvas.addEventListener("webglcontextlost", this.onLost);
     canvas.addEventListener("webglcontextrestored", this.onRestored);
@@ -1084,6 +1131,7 @@ class Client implements RenderStreamClient {
       resourceHints: this.o.resourceHints === true,
       onHintsChanged: this.scope.onHintsChanged,
       clientTweens: this.o.clientTweens === true,
+      textureTranscoder: this.textureTranscoder ?? undefined,
       loadingPreviews: loadingPreviewRequest(
         this.endpoint.protocol,
         this.o.loadingPlaceholder,

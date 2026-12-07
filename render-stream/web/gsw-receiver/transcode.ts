@@ -16,7 +16,8 @@
 // variant for the session and recomputes the needed set, so D3 falls through to `decoded` (always
 // servable), which the caller then fetches. Each one is a `delivery_fallbacks[]` row.
 
-import { BasisTranscoder, type Transcoded } from "../basis-transcoder/client";
+import { BasisTranscoder } from "../basis-transcoder/client";
+import { stageKtx } from "../basis-transcoder/staging";
 import type { GswRs } from "./common";
 
 /** Godot's Image.Format value of each upload name, as applied.json `transcodes[].format` carries
@@ -131,23 +132,27 @@ export class KtxStager {
     seq: number | null,
   ): Promise<KtxOutcome> {
     const g = this.g;
-    if (g.stage_ktx2(this.write(bytes), hash) < 0)
-      return { error: g.error(), fallback: false, code: 0 };
-    let t: Transcoded;
-    try {
-      if (this.opts.fault === "fail")
-        throw new Error("RS_RECEIVER_TRANSCODE_FAULT=fail (test fault)");
-      t = await pageTranscoder().transcode(bytes, this.families());
-    } catch (e) {
-      return this.fail(
-        hash,
-        bytes.length,
-        seq,
-        e instanceof Error ? e.message : String(e),
-      );
-    }
-    if (g.stage_transcoded(this.write(t.data), hash, t.format) < 0)
-      return this.fail(hash, bytes.length, seq, g.error());
+    const result = await stageKtx(
+      () => (g.stage_ktx2(this.write(bytes), hash) < 0 ? g.error() : null),
+      async () => {
+        if (this.opts.fault === "fail")
+          throw new Error("RS_RECEIVER_TRANSCODE_FAULT=fail (test fault)");
+        return pageTranscoder().transcode(bytes, this.families());
+      },
+      (t) =>
+        g.stage_transcoded(this.write(t.data), hash, t.format) < 0
+          ? g.error()
+          : null,
+    );
+    if (result.kind === "failed")
+      return this.fail(hash, bytes.length, seq, result.error);
+    if (result.kind !== "staged")
+      return {
+        error: result.kind === "invalid" ? result.error : null,
+        fallback: false,
+        code: 0,
+      };
+    const t = result.texture;
     let sha: string | null = null;
     if (this.opts.log) sha = hex(await crypto.subtle.digest("SHA-256", t.data));
     this.transcodes.push({

@@ -36,7 +36,7 @@ Recording RecordKind RecorderOptions RenderStreamRecorder
 PointerTargetResolverOptions RenderStreamPointerTarget RenderStreamPointerTargetResolver
 ColdPayload ResourceDiagnostic ResourceDiagnostics ResourceUnavailableReason
 HintEntry HintLead HintState ResourceHintRecord ResourceHintVariant
-RenderStreamFrameCap RenderStreamFrameCapBounds RenderStreamPacing StaticCacheStats
+RenderStreamFrameCap RenderStreamFrameCapBounds RenderStreamPacing StaticCacheStats TextureTranscoderOptions
 `
   .trim()
   .split(/\s+/);

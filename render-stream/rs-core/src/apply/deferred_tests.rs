@@ -1,7 +1,6 @@
 //! A live client's deferred payloads (`Applier::defer`): the transaction applies without them,
-//! what draws them is skipped (never drawn from the entry's older payload), and once they reach
-//! the store a revisit (no transaction) or the next transaction's apply draws them. The oracle
-//! is a fresh applier that had every payload from the start.
+//! what draws them is skipped unless a UASTC upgrade can keep a resident payload of the same
+//! version. Once they reach the store, a revisit or the next transaction's apply draws them.
 
 use super::override_tests::{applier, full_delta, full_delta_tex, mesh_scene, tex_scene, C1, C2};
 use super::*;
@@ -163,4 +162,228 @@ fn the_next_transaction_absorbs_an_arrived_payload() {
     );
     // C1 draws the texture: the item itself was never upserted again.
     assert!(b.items.contains_key(&C1));
+}
+
+fn add_uastc(state: &mut ResolvedState) -> Hash {
+    let uastc = Hash([42; 32]);
+    let texture = state.textures.get_mut(&5).unwrap();
+    texture.variants.push(TextureVariant {
+        encoding: VariantEncoding::Uastc,
+        opacity: None,
+        hash: uastc,
+        payload_bytes: 100,
+        format: None,
+        params: None,
+    });
+    uastc
+}
+
+fn uastc_scene() -> (ResolvedState, PayloadStore, Hash, Hash) {
+    let (mut state, store, decoded) = tex_scene();
+    let uastc = add_uastc(&mut state);
+    (state, store, decoded, uastc)
+}
+
+fn upgrade_applier() -> Applier {
+    let mut a = applier();
+    a.delivery = crate::delivery::DeliveryPrefs::parse("block,uastc,decoded", "etc2,astc").unwrap();
+    a.delivery.upgrade = true;
+    a
+}
+
+fn defer_upgrade(a: &mut Applier, state: &ResolvedState, store: &PayloadStore, uastc: Hash) {
+    let delta = TxDelta {
+        seq: 2,
+        textures_upserted: vec![5],
+        ..TxDelta::default()
+    };
+    a.prepare(state, &delta);
+    let mut needed = Vec::new();
+    a.needed(state, &delta, store, &mut needed);
+    assert_eq!(needed, [uastc]);
+    a.defer(uastc);
+    a.apply(state, &delta, store);
+}
+
+fn arrive_uastc(store: &mut PayloadStore, uastc: Hash) {
+    let blocks = [0; 64];
+    let pixels = payloads::texture_transcoded("ASTC_4x4", 8, 8, false, &blocks).unwrap();
+    store.insert(uastc, payloads::Decoded::Texture(pixels));
+}
+
+#[test]
+fn deferred_uastc_upgrade_keeps_drawing_until_the_variant_arrives() {
+    let (mut state, mut store, decoded) = tex_scene();
+    let mut a = upgrade_applier();
+    a.apply(&state, &full_delta_tex(&state), &store);
+    let draws = a.list.draws.len();
+    let uastc = add_uastc(&mut state);
+    defer_upgrade(&mut a, &state, &store, uastc);
+
+    assert_eq!(a.list.draws.len(), draws);
+    assert_eq!(a.resident[&5].hash, Some(decoded));
+    assert_eq!(a.stats.texture_frees, 0);
+    arrive_uastc(&mut store, uastc);
+    assert!(a.revisit(&state, &store));
+    assert_eq!(a.list.draws.len(), draws);
+    assert_eq!(a.resident[&5].hash, Some(uastc));
+    assert!(!a.referenced_payload_hashes().contains(&decoded));
+}
+
+#[test]
+fn deferred_uastc_upgrade_keeps_drawing_in_a_surface() {
+    let (textures, mut store, decoded) = tex_scene();
+    let mut state = super::surface_tests::scene();
+    state.textures.insert(5, textures.textures[&5].clone());
+    state.items.get_mut(&20).unwrap().commands = textures.items[&C1].commands.clone();
+    let mut a = upgrade_applier();
+    a.stream_version = 16;
+    a.apply(&state, &full_delta_tex(&state), &store);
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    let draws = pass.list.draws.len();
+    assert!(draws > 0);
+    let uastc = add_uastc(&mut state);
+    defer_upgrade(&mut a, &state, &store, uastc);
+
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!(pass.list.draws.len(), draws);
+    assert_eq!(pass.resident[&5].hash, Some(decoded));
+    assert_eq!(a.stats.texture_frees, 0);
+    // Re-lower the surface item while the upgrade is still in flight.
+    let item = state.items.get_mut(&20).unwrap();
+    item.content_version += 1;
+    let Command::TextureRectRegion { rect, .. } = &mut item.commands.list[0] else {
+        unreachable!();
+    };
+    rect[0] += 1.0;
+    let delta = TxDelta {
+        seq: 3,
+        items_upserted: vec![20],
+        items_commands: vec![20],
+        ..TxDelta::default()
+    };
+    a.apply(&state, &delta, &store);
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!(pass.list.draws.len(), draws);
+
+    arrive_uastc(&mut store, uastc);
+    assert!(a.revisit(&state, &store));
+    let pass = a.surfaces.as_ref().unwrap().applier(5).unwrap();
+    assert_eq!(pass.list.draws.len(), draws);
+    assert_eq!(pass.resident[&5].hash, Some(uastc));
+}
+
+#[test]
+fn deferred_uastc_update_frees_the_previous_version() {
+    let (mut state, store, _) = tex_scene();
+    let mut a = upgrade_applier();
+    a.apply(&state, &full_delta_tex(&state), &store);
+    let draws = a.list.draws.len();
+    let uastc = add_uastc(&mut state);
+    let texture = state.textures.get_mut(&5).unwrap();
+    texture.version += 1;
+    texture.hash = Some(Hash([43; 32]));
+    defer_upgrade(&mut a, &state, &store, uastc);
+
+    assert_eq!(a.list.draws.len(), draws - 1);
+    assert!(!a.resident.contains_key(&5));
+    assert_eq!(a.stats.texture_frees, 1);
+}
+
+#[test]
+fn refused_uastc_requests_no_replacement_for_resident_decoded_pixels() {
+    let (mut state, mut store, decoded) = tex_scene();
+    let decoded_pixels = store.textures.remove(&decoded).unwrap();
+    store.insert(
+        decoded,
+        payloads::Decoded::Texture(payloads::TexturePixels {
+            refetchable: true,
+            ..decoded_pixels
+        }),
+    );
+    let mut a = upgrade_applier();
+    a.apply(&state, &full_delta_tex(&state), &store);
+    let draws = a.list.draws.len();
+    assert!(store.release_pixels(&decoded));
+    let uastc = add_uastc(&mut state);
+    defer_upgrade(&mut a, &state, &store, uastc);
+
+    assert_eq!(a.kept.get(&5), Some(&decoded));
+    assert!(a.refuse_transcode(&state, uastc).is_empty());
+    assert!(a.reapply(&state, &store));
+    assert_eq!(a.list.draws.len(), draws);
+    assert_eq!(a.resident[&5].hash, Some(decoded));
+    assert!(!a.kept.contains_key(&5));
+    assert_eq!(a.deferred_len(), 0);
+}
+
+#[test]
+fn refused_uastc_requests_no_replacement_until_the_texture_is_named() {
+    let (mut state, _, decoded, uastc) = uastc_scene();
+    let commands = std::mem::take(&mut state.items.get_mut(&C1).unwrap().commands);
+    let mut a = upgrade_applier();
+    let store = PayloadStore::default();
+    a.apply(&state, &full_delta_tex(&state), &store);
+    assert!(!a.texture_named(5));
+    assert!(a.refuse_transcode(&state, uastc).is_empty());
+    assert_eq!(a.deferred_len(), 0);
+
+    state.items.get_mut(&C1).unwrap().commands = commands;
+    let delta = TxDelta {
+        seq: 2,
+        items_upserted: vec![C1],
+        items_commands: vec![C1],
+        ..TxDelta::default()
+    };
+    a.prepare(&state, &delta);
+    let mut needed = Vec::new();
+    a.needed(&state, &delta, &store, &mut needed);
+    assert_eq!(needed, [decoded]);
+}
+
+#[test]
+fn transcode_failure_replaces_the_current_deferred_texture() {
+    let (state, store, decoded, uastc) = uastc_scene();
+    let mut a = applier();
+    a.delivery = crate::delivery::DeliveryPrefs::parse("block,uastc,decoded", "astc").unwrap();
+    a.defer(uastc);
+    a.apply(&state, &full_delta_tex(&state), &PayloadStore::default());
+
+    assert_eq!(a.refuse_transcode(&state, uastc), vec![decoded]);
+    assert!(!a.is_deferred(&uastc));
+    assert!(a.is_deferred(&decoded));
+    assert!(a.revisit(&state, &store));
+    assert!(a.referenced_payload_hashes().contains(&decoded));
+}
+
+#[test]
+fn late_transcode_failure_of_a_superseded_texture_fetches_nothing() {
+    let (mut state, _, _, uastc) = uastc_scene();
+    let mut a = applier();
+    a.delivery = crate::delivery::DeliveryPrefs::parse("uastc,decoded", "astc").unwrap();
+    a.defer(uastc);
+    a.apply(&state, &full_delta_tex(&state), &PayloadStore::default());
+    let texture = state.textures.get_mut(&5).unwrap();
+    texture.variants.clear();
+    texture.version += 1;
+    texture.hash = Some(Hash([43; 32]));
+
+    assert!(a.refuse_transcode(&state, uastc).is_empty());
+    assert_eq!(a.deferred_len(), 0);
+}
+
+#[test]
+fn a_refused_transcode_is_never_selected_again() {
+    let (state, _, decoded, uastc) = uastc_scene();
+    let mut a = applier();
+    a.delivery = crate::delivery::DeliveryPrefs::parse("uastc,decoded", "astc").unwrap();
+    assert_eq!(a.delivery.select(&state.textures[&5]).unwrap().hash, uastc);
+
+    let mut empty = state.clone();
+    empty.textures.clear();
+    a.refuse_transcode(&empty, uastc);
+    assert_eq!(
+        a.delivery.select(&state.textures[&5]).unwrap().hash,
+        decoded
+    );
 }

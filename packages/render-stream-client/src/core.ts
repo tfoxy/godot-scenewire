@@ -3,6 +3,11 @@
 // `StreamCore`; `WasmStreamCore` is the one thin adapter that touches wasm memory. It is the
 // harness receiver's (web/gsw-receiver/live.ts) wasm calls, in its order, minus every evidence read.
 
+import type { BasisTranscoder } from "../../../render-stream/web/basis-transcoder/client";
+import {
+  type KtxStage,
+  stageKtx,
+} from "../../../render-stream/web/basis-transcoder/staging";
 import {
   ACCEPT_END,
   ACCEPT_HELD,
@@ -198,6 +203,15 @@ export interface StreamCore {
   stage(hash: string, bytes: Uint8Array, sample?: StagingSample): string | null;
   stagingStats?(): StagingStats;
   staticCacheStats?(): StaticCacheStats | undefined;
+  isKtx2?(hash: string): boolean;
+  stageKtx2?(
+    hash: string,
+    bytes: Uint8Array,
+    transcoder: BasisTranscoder,
+    current: () => boolean,
+    sample?: StagingSample,
+  ): Promise<KtxStage>;
+  transcodeFailed?(hash: string): string[];
   /** A fetched body staged as it arrives, each chunk hashed when written, with no copy of
    * the whole body; `sizeHint` (its `Content-Length`, 0 when unknown) sizes the buffer only.
    * `workerDigest` is only for exclusively owned bytes hashed before worker transfer; the
@@ -786,6 +800,60 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     sample.finishMs += performance.now() - t;
     this.recordStaging(hash, sample, result >= 0);
     return result < 0 ? this.g.error() : null;
+  }
+
+  isKtx2(hash: string): boolean {
+    return this.g.is_ktx2(hash);
+  }
+
+  async stageKtx2(
+    hash: string,
+    bytes: Uint8Array,
+    transcoder: BasisTranscoder,
+    current: () => boolean,
+    sample = stagingSample(),
+  ): Promise<KtxStage> {
+    const g = this.g;
+    if (!g.is_ktx2(hash)) return { kind: "discarded" };
+    sample.digestPath = "wasm";
+    sample.bytesIn += bytes.length;
+    const write = (data: Uint8Array) => {
+      const ptr = g.alloc_payload(data.length);
+      const start = performance.now();
+      new Uint8Array(this.memory.buffer, ptr, data.length).set(data);
+      sample.copyMs += performance.now() - start;
+      return data.length;
+    };
+    const result = await stageKtx(
+      () => {
+        const len = write(bytes);
+        const start = performance.now();
+        const rc = g.stage_ktx2(len, hash);
+        sample.finishMs += performance.now() - start;
+        return rc < 0 ? g.error() : null;
+      },
+      () => {
+        const { gpu_formats } = JSON.parse(g.delivery_json()) as {
+          gpu_formats: string;
+        };
+        return transcoder.transcode(bytes, gpu_formats.split(","));
+      },
+      (t) => {
+        const len = write(t.data);
+        const start = performance.now();
+        const rc = g.stage_transcoded(len, hash, t.format);
+        sample.finishMs += performance.now() - start;
+        return rc < 0 ? g.error() : null;
+      },
+      () => current() && this.instance === g,
+    );
+    if (result.kind !== "discarded" && current() && this.instance === g)
+      this.recordStaging(hash, sample, result.kind === "staged");
+    return result;
+  }
+
+  transcodeFailed(hash: string): string[] {
+    return this.g.transcode_failed_current?.(hash).match(/.{64}/g) ?? [];
   }
 
   stageStream(

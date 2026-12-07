@@ -9,6 +9,7 @@ import {
   clientProtocol,
   clientTextureEncodings,
   coreStartOptions,
+  textureVariantPolicy,
 } from "../src/hello";
 
 const golden = (v: 11 | 12) =>
@@ -135,7 +136,7 @@ describe("clientHello", () => {
     ["bptc", "block,decoded"],
     ["none", "decoded"],
     ["", "decoded"],
-  ])("offers %s as texture_encodings %s, never uastc (F2)", (gpuFormats, enc) => {
+  ])("offers texture_encodings %s → %s by default", (gpuFormats, enc) => {
     const hello = clientHello({
       protocol: 13,
       creditWindow: 2,
@@ -146,8 +147,33 @@ describe("clientHello", () => {
       gpuFormats,
     });
     expect(hello.texture_encodings).toBe(enc);
-    expect(hello.texture_encodings).not.toContain("uastc");
     expect(clientTextureEncodings(gpuFormats)).toBe(enc);
+  });
+
+  it.each([
+    ["s3tc,bptc,rgtc", "keep"],
+    ["bptc,astc", "keep"],
+    ["s3tc,etc2", "keep"],
+    ["etc2,astc", "upgrade"],
+    ["rgtc", "upgrade"],
+    ["none", "upgrade"],
+  ])("offers uastc with %s after startup and uses %s", (gpuFormats, policy) => {
+    const hello = clientHello({
+      protocol: 13,
+      creditWindow: 2,
+      token: null,
+      backing: [640, 360],
+      css: [640, 360],
+      dprMilli: 1000,
+      gpuFormats,
+      textureTranscoderReady: true,
+    });
+    expect(hello).toMatchObject({
+      texture_encodings: "block,uastc,decoded",
+      gpu_formats: gpuFormats,
+    });
+    expect(textureVariantPolicy(gpuFormats)).toBe(policy);
+    expect(hello).not.toHaveProperty("variant_policy");
   });
 
   it("offers render-stream/13 with /12's hello under the /13 protocol (W13c)", () => {
@@ -186,6 +212,12 @@ describe("clientHello", () => {
         JSON.stringify(clientHello({ ...facts, itemMeta: mergeWants([]) })),
       ),
     ).toEqual(encoded(pure));
+    expect(JSON.stringify(clientHello({ ...facts, gpuFormats: "bptc" }))).toBe(
+      pure.replace(
+        '"texture_encodings":"decoded","gpu_formats":"none"',
+        '"texture_encodings":"block,decoded","gpu_formats":"bptc"',
+      ),
+    );
     expect(
       encoded(
         JSON.stringify(

@@ -8,6 +8,7 @@ import {
   type RenderStreamCore,
   type RenderStreamEndpoint,
   type RenderStreamStatus,
+  type TextureTranscoderOptions,
 } from "../../../packages/render-stream-client/src/index";
 
 interface Mounted {
@@ -35,6 +36,7 @@ const api = {
     applyOn?: "frame" | "message";
     /** VS4: the client's `viewports` option (undefined: the package's default, on). */
     viewports?: boolean;
+    textureTranscoder?: TextureTranscoderOptions;
   }) {
     if (mounted) throw new Error("already mounted");
     const mount = ++mounts;
@@ -49,6 +51,7 @@ const api = {
       creditStage: o.creditStage,
       applyOn: o.applyOn,
       viewports: o.viewports,
+      textureTranscoder: o.textureTranscoder,
       onStatus: (s) => {
         statuses.push({ ...s, t: performance.now(), mount });
         if (s.kind === "connecting" && heapAtStart[mount] === undefined) {
@@ -80,5 +83,7 @@ const api = {
     return mounted ? { ...mounted.client.stats() } : null;
   },
 };
+
+export type ClientCheckPage = typeof api;
 
 (window as unknown as { __rsc: typeof api }).__rsc = api;

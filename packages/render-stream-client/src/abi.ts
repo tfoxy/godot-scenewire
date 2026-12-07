@@ -39,6 +39,9 @@ export interface GswRs {
   stage_ktx2(len: number, hash: string): number;
   stage_transcoded(len: number, hash: string, format: string): number;
   transcode_failed(hash: string): number;
+  /** Refuse the variant and defer its replacements in the current state. Returns only missing
+   * replacement hashes (consecutive 64-character hex names). */
+  transcode_failed_current?(hash: string): string;
   payload_verify_json(): string;
   apply(): number;
   draw(): number;

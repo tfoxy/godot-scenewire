@@ -834,14 +834,12 @@ pub struct Applier {
     pub delivery: crate::delivery::DeliveryPrefs,
     /// G8kp: the stream's wire version; `uploads[]` name D3's encoding from /9 only.
     pub stream_version: u8,
-    /// G8kb (D6): textures `keep` holds on a resident payload D3 no longer chooses (a variant
-    /// appeared at the entry's version), and that payload's hash: what they draw from.
+    /// The resident hash to draw while keeping the current version's payload under `keep`
+    /// or while an equal-version UASTC upgrade is deferred.
     kept: HashMap<Id, Hash, payloads::HashBuild>,
-    /// Payloads a live client chose not to wait for ([`Applier::defer`]): what needs them is not
-    /// drawn (a texture or mesh entry selecting one is not resident, never its older payload)
-    /// until the payload reaches the store and [`Applier::absorb_deferred`] re-syncs it. Empty
-    /// unless a client defers, and then only the residency syncs' missing-payload branches and
-    /// the material resolution (a deferred shader's users) read it.
+    /// Payloads a live client chose not to wait for ([`Applier::defer`]). A texture with no
+    /// usable resident payload, or a mesh or shader that needs one, skips its draws until
+    /// the payload reaches the store and [`Applier::absorb_deferred`] re-syncs it.
     deferred: HashSet<Hash, payloads::HashBuild>,
     /// Custom shader code hashes whose program the adapter is still linking
     /// ([`Applier::mark_linking`]): not pending, and what their materials draw is omitted, as for
@@ -1064,7 +1062,7 @@ struct TableView<'a> {
     meshes: &'a meshes::MeshResidency,
     /// G8kp: D3's choice decides which payload the store must hold for a texture to draw.
     delivery: &'a crate::delivery::DeliveryPrefs,
-    /// G8kb (D6): textures `keep` holds on a payload D3 no longer chooses, and that payload.
+    /// Images drawing a resident payload instead of the newly selected variant.
     kept: &'a HashMap<Id, Hash, payloads::HashBuild>,
     loading_placeholder: LoadingPlaceholder,
     previews: &'a loading_previews::GpuPreviews,
@@ -2479,14 +2477,53 @@ impl Applier {
     }
 
     /// A live client stops waiting for `hash`, which is still being fetched: the transaction
-    /// applies without it. A texture or mesh entry selecting it stays not resident meanwhile (its
-    /// older payload is freed, never drawn in its place), so what draws it is skipped and
-    /// everything else draws. Deferred shader code (pending, or unavailable) is a distinct state
+    /// applies without it. A texture or mesh entry selecting it stays not resident meanwhile,
+    /// except that a UASTC upgrade can keep a texture's resident payload of the same version.
+    /// Deferred shader code (pending, or unavailable) is a distinct state
     /// from a refused program: a material whose shader has no program and deferred code draws
     /// nothing of its own, never shaderless or as its builtin (`material_unswapped`), until the
     /// code arrives and compiles ([`Applier::pending_shaders_held`]).
     pub fn defer(&mut self, hash: Hash) {
         self.deferred.insert(hash);
+    }
+
+    /// Refuse a failed transcode and defer its replacements in the current texture state, even
+    /// when the transaction that requested it has already applied. Return the replacement hashes
+    /// of named textures that still need an upload so the caller can fetch missing bodies.
+    pub fn refuse_transcode(&mut self, state: &ResolvedState, hash: Hash) -> Vec<Hash> {
+        self.deferred.remove(&hash);
+        let affected: Vec<_> = state
+            .textures
+            .values()
+            .filter(|t| {
+                self.texture_named(t.id)
+                    && self
+                        .delivery
+                        .select(t)
+                        .is_some_and(|sel| sel.hash == hash && sel.encoding == "uastc")
+            })
+            .collect();
+        self.delivery.refuse(hash);
+
+        let mut replacements = Vec::new();
+        for t in affected {
+            let Some(sel) = self.delivery.select(t) else {
+                continue;
+            };
+            if self
+                .resident
+                .get(&t.id)
+                .is_some_and(|r| r.hash == Some(sel.hash))
+            {
+                self.kept.remove(&t.id);
+                continue;
+            }
+            self.deferred.insert(sel.hash);
+            replacements.push(sel.hash);
+        }
+        replacements.sort_unstable_by_key(|h| h.0);
+        replacements.dedup();
+        replacements
     }
 
     /// Drops every deferred hash `named` rejects (the newest accepted state names it no longer):
@@ -2810,8 +2847,23 @@ impl Applier {
                         continue;
                     }
                     let Some(px) = payloads.textures.get(&hash).filter(|_| payloads.has_pixels(&hash)) else {
-                        // A deferred payload: the entry's older payload is not drawn in its place.
                         if self.deferred.contains(&hash) {
+                            // An upgraded encoding can arrive after the current content was drawn.
+                            if sel.encoding == "uastc" {
+                                let current = old
+                                    .as_ref()
+                                    .filter(|r| {
+                                        r.kind == TextureKind::Image && r.version == t.version
+                                    })
+                                    .and_then(|r| r.hash)
+                                    .filter(|h| {
+                                        t.hash == Some(*h) || t.variants.iter().any(|v| v.hash == *h)
+                                    });
+                                if let Some(h) = current {
+                                    self.kept.insert(id, h);
+                                    continue;
+                                }
+                            }
                             let gpu = old.as_ref().is_some_and(|r| {
                                 matches!(r.kind, TextureKind::Image | TextureKind::Placeholder)
                             });

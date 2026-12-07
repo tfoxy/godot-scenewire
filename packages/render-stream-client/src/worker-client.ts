@@ -62,6 +62,7 @@ import {
   resolverFor,
 } from "./pointer-targets";
 import { mainSplitAdapter, type PublishedValues } from "./split-extension";
+import { textureTranscoderUrls } from "./texture-transcoder";
 import {
   type Command,
   type FrameSnapshot,
@@ -347,6 +348,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       worker.onerror = this.onWorkerError;
       worker.onmessageerror = this.onWorkerError;
       const observer = this.options.pacingObserver;
+      const { textureTranscoder } = this.plain;
       this.sentEndpoint = this.absolute;
       this.sentLayout = this.layout();
       worker.postMessage({
@@ -354,7 +356,16 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
         v: WORKER_PROTOCOL_VERSION,
         core: absoluteCore(this.options.core, this.document.URL),
         endpoint: this.absolute,
-        options: this.plain,
+        options:
+          textureTranscoder === undefined
+            ? this.plain
+            : {
+                ...this.plain,
+                textureTranscoder: textureTranscoderUrls(
+                  textureTranscoder,
+                  this.document.baseURI,
+                ),
+              },
         layout: this.sentLayout,
         latProbe: this.probe,
         observe: {

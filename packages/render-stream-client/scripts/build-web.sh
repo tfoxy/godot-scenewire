@@ -7,9 +7,11 @@
 #   rs_gsw_wasm_bg.wasm     the module
 #   rs_gsw_wasm_client.js   wasm-bindgen's glue wrapped in a factory (glue-factory.mjs): serve it by
 #                           URL as the client's `core.glueUrl`, never bundle it
+#   basis_transcoder.wasm   the opt-in texture transcoder module
+#   basis-worker.js         the module worker that loads the transcoder
 #   build.json              schema render-stream-client-core/1: rs_core_build (`sha=<HEAD 12>[-dirty]`,
 #                           build-rs-core.sh's rule), rs_core_tree (core-tree.sh), wasm_sha256,
-#                           wasm_bytes, wasm_bindgen, glue, wasm
+#                           wasm_bytes, wasm_bindgen, glue, wasm and transcoder artifact metadata
 #
 # Nothing here is committed. The build holds the machine-wide quiet lock shared when the repo's
 # render-stream lock script is present (it pauses while a timing leg runs).
@@ -49,8 +51,12 @@ trap 'rm -rf "$STAGE"' EXIT
 "$WASM_BINDGEN" --target web --out-name rs_gsw_wasm --out-dir "$STAGE" \
 	"${WASM}/target/wasm32-unknown-unknown/release/rs_gsw_wasm.wasm"
 node "${HERE}/glue-factory.mjs" "${STAGE}/rs_gsw_wasm.js" "${STAGE}/rs_gsw_wasm_client.js"
-mv "${STAGE}/rs_gsw_wasm_bg.wasm" "${OUT}/rs_gsw_wasm_bg.wasm"
-mv "${STAGE}/rs_gsw_wasm_client.js" "${OUT}/rs_gsw_wasm_client.js"
+basis_dir="$(bash "${ROOT}/render-stream/scripts/build-basis-transcoder.sh")"
+basis_digest="$(basename "$basis_dir")"
+cp "${basis_dir}/basis_transcoder.wasm" "${STAGE}/basis_transcoder.wasm"
+"${ROOT}/node_modules/.bin/esbuild" "${ROOT}/render-stream/web/basis-transcoder/worker.ts" \
+	--bundle --platform=browser --format=esm --target=es2022 --outfile="${STAGE}/basis-worker.js"
+mv "${STAGE}/"{rs_gsw_wasm_bg.wasm,rs_gsw_wasm_client.js,basis_transcoder.wasm,basis-worker.js} "${OUT}/"
 wasm_sha="$(sha256sum "${OUT}/rs_gsw_wasm_bg.wasm" | cut -d' ' -f1)"
 wasm_bytes="$(stat -c %s "${OUT}/rs_gsw_wasm_bg.wasm")"
 cat >"${OUT}/build.json" <<JSON
@@ -62,7 +68,10 @@ cat >"${OUT}/build.json" <<JSON
   "wasm_bytes": ${wasm_bytes},
   "wasm_bindgen": "0.2.129",
   "glue": "rs_gsw_wasm_client.js",
-  "wasm": "rs_gsw_wasm_bg.wasm"
+  "wasm": "rs_gsw_wasm_bg.wasm",
+  "basis_wasm": "basis_transcoder.wasm",
+  "basis_worker": "basis-worker.js",
+  "basis_input_digest": "${basis_digest}"
 }
 JSON
 cat "${OUT}/build.json"

@@ -69,20 +69,24 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
 function mockCore(
-  construct: (canvas: OffscreenCanvas) => void,
+  construct: (canvas: OffscreenCanvas, options: string) => void,
   free = vi.fn(),
 ) {
   const { glueModule } = scriptedEnv();
   const mod = glueModule.default();
   class Core extends mod.GswRs {
-    constructor(canvas: OffscreenCanvas) {
+    constructor(canvas: OffscreenCanvas, options: string) {
       super();
-      construct(canvas);
+      construct(canvas, options);
+    }
+    transcode_failed_current() {
+      return "";
     }
     override free() {
       free();
@@ -162,7 +166,7 @@ it("frees the constructed core when the adopted canvas has no WebGL2", async () 
       reason: "no-webgl2",
       detail: "this browser gives no WebGL2 context",
     });
-    expect(construct).toHaveBeenCalledWith(canvas);
+    expect(construct).toHaveBeenCalledWith(canvas, expect.any(String));
     expect(free).toHaveBeenCalledOnce();
     expect(socket).not.toHaveBeenCalled();
   } finally {
@@ -171,10 +175,35 @@ it("frees the constructed core when the adopted canvas has no WebGL2", async () 
   expect(free).toHaveBeenCalledOnce();
 });
 
-it.each([
-  false,
-  true,
-])("connects without a page and reads current layout for each hello (lowLatencyCanvas=%s)", async (lowLatencyCanvas) => {
+function scriptTextureWorker() {
+  const workerInit = Promise.withResolvers<TextureWorker>();
+  const postMessage = vi.fn();
+  const terminate = vi.fn();
+  class TextureWorker {
+    onmessage: ((message: { data: unknown }) => void) | null = null;
+    readonly postMessage = (message: unknown) => {
+      postMessage(message);
+      workerInit.resolve(this);
+    };
+    readonly terminate = terminate;
+  }
+  vi.stubGlobal("Worker", TextureWorker);
+  return { workerInit, postMessage, terminate };
+}
+
+const textureStartupCases = [false, true].flatMap((lowLatencyCanvas) =>
+  (["disabled", "ready", "error", "timeout"] as const).map((startup) => ({
+    lowLatencyCanvas,
+    startup,
+  })),
+);
+
+it.each(
+  textureStartupCases,
+)("negotiates each hello in a worker (lowLatencyCanvas=$lowLatencyCanvas, transcoder=$startup)", async ({
+  lowLatencyCanvas,
+  startup,
+}) => {
   const sockets: Socket[] = [];
   class Socket {
     static readonly OPEN = 1;
@@ -195,30 +224,59 @@ it.each([
   vi.stubGlobal("requestAnimationFrame", requestFrame);
   vi.stubGlobal("cancelAnimationFrame", cancelFrame);
 
+  const { workerInit, postMessage, terminate } = scriptTextureWorker();
   const build = vi.fn();
   mockCore(build);
   const canvas = new WorkerCanvas(900, 600);
   canvas.getContext.mockReturnValue({
-    getContextAttributes: () => null,
-    getSupportedExtensions: () => [],
+    getContextAttributes: () => ({ desynchronized: lowLatencyCanvas }),
+    getSupportedExtensions: () => ["WEBGL_compressed_texture_etc"],
     getExtension: () => null,
   });
   let layout: Layout = { css: [420, 280], dprMilli: 1250 };
   const readLayout = vi.fn(() => layout);
+  const coreLoadTimeoutMs = 100;
+  if (startup === "timeout") vi.useFakeTimers();
   const client = createOffscreenClient({
     canvas: canvas as unknown as OffscreenCanvas,
     core,
+    coreLoadTimeoutMs,
     endpoint,
     lowLatencyCanvas,
     carrier: "websocket",
     pacing: "saver",
     frameCap: "automatic",
     layout: readLayout,
+    ...(startup === "disabled"
+      ? {}
+      : { textureTranscoder: { wasmUrl: "/basis_transcoder.wasm" } }),
   });
   try {
     client.connect();
+    if (startup !== "disabled") {
+      const worker = await workerInit.promise;
+      expect(postMessage).toHaveBeenCalledWith({
+        type: "init",
+        wasmUrl: "https://example.test/basis_transcoder.wasm",
+      });
+      expect(sockets).toHaveLength(0);
+      if (startup === "timeout") {
+        await vi.advanceTimersByTimeAsync(coreLoadTimeoutMs);
+        // A late reply cannot enable the option once startup has timed out.
+        worker.onmessage?.({ data: { type: "ready" } });
+      } else {
+        worker.onmessage?.({ data: { type: startup } });
+      }
+    }
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
-    expect(build).toHaveBeenCalledWith(canvas);
+    const encodings =
+      startup === "ready" ? "block,uastc,decoded" : "block,decoded";
+    expect(build).toHaveBeenCalledWith(canvas, expect.any(String));
+    const startOptions = JSON.parse(build.mock.calls[0][1]);
+    expect(startOptions.texture_encodings).toBe(encodings);
+    expect(startOptions.variant_policy).toBe(
+      startup === "ready" ? "upgrade" : undefined,
+    );
     expect(requestFrame).toHaveBeenCalledOnce();
     expect(readLayout).not.toHaveBeenCalled();
     sockets[0].onopen?.();
@@ -228,6 +286,7 @@ it.each([
       dpr_milli: 1250,
       presentation_backing_w: 900,
       presentation_backing_h: 600,
+      texture_encodings: encodings,
     });
 
     layout = { css: [360, 240], dprMilli: 2000 };
@@ -239,6 +298,7 @@ it.each([
       presentation_css_w: 360,
       presentation_css_h: 240,
       dpr_milli: 2000,
+      texture_encodings: encodings,
       presentation_backing_w: 900,
       presentation_backing_h: 600,
     });
@@ -246,9 +306,11 @@ it.each([
     expect(canvas.getContext).toHaveBeenCalledOnce();
     client.testContext("lose-context");
     client.testContext("restore-context");
+    expect(postMessage).toHaveBeenCalledTimes(startup === "disabled" ? 0 : 1);
   } finally {
     client.dispose();
   }
+  expect(terminate).toHaveBeenCalledTimes(startup === "disabled" ? 0 : 1);
   expect(cancelFrame).toHaveBeenCalledWith(42);
   const attributes = lowLatencyCanvas
     ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
@@ -348,7 +410,11 @@ it.each([
   }
 });
 
-it("applies offscreen overrides and holds draws until context restore", async () => {
+it.each([
+  [false, false],
+  [false, true],
+  [true, true],
+] as const)("holds offscreen draws until context restore (lowLatencyCanvas=%s, transcoder=%s)", async (lowLatencyCanvas, transcode) => {
   const sockets: Socket[] = [];
   class Socket {
     static readonly OPEN = 1;
@@ -371,6 +437,7 @@ it("applies offscreen overrides and holds draws until context restore", async ()
     return 1;
   });
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const { workerInit, terminate } = scriptTextureWorker();
   const memory = new WebAssembly.Memory({ initial: 1 });
   const statsOffset = 1024;
   const stats = new Uint32Array(memory.buffer, statsOffset, STAT_FIELDS.length);
@@ -391,6 +458,9 @@ it("applies offscreen overrides and holds draws until context restore", async ()
     restore_missing() {
       return "";
     }
+    transcode_failed_current() {
+      return "";
+    }
     session_meta() {
       return JSON.stringify({
         session_id: "session",
@@ -406,22 +476,21 @@ it("applies offscreen overrides and holds draws until context restore", async ()
     }
   }
   const canvas = new WorkerCanvas(300, 150);
-  canvas.getContext.mockReturnValue({
-    getContextAttributes: () => null,
-    getSupportedExtensions: () => [],
-    getExtension: () => null,
-  });
   const lost = new Event("webglcontextlost", { cancelable: true });
   const restored = new Event("webglcontextrestored");
   const glExtension = {
     loseContext: vi.fn(() => canvas.dispatchEvent(lost)),
     restoreContext: vi.fn(() => canvas.dispatchEvent(restored)),
   };
-  canvas.getContext.mockReturnValue({
-    getContextAttributes: () => null,
-    getSupportedExtensions: () => [],
+  const gl = {
+    getContextAttributes: () => ({ desynchronized: lowLatencyCanvas }),
+    getSupportedExtensions: () => ["WEBGL_compressed_texture_etc"],
     getExtension: () => glExtension,
-  });
+    SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+    fenceSync: vi.fn(() => null),
+    flush: vi.fn(),
+  };
+  canvas.getContext.mockReturnValue(gl);
   const removeListener = vi.spyOn(canvas, "removeEventListener");
   const extension: SplitExtension = {
     id: "shift",
@@ -436,9 +505,13 @@ it("applies offscreen overrides and holds draws until context restore", async ()
       core,
       endpoint,
       carrier: "websocket",
+      lowLatencyCanvas,
       applyOn: "frame",
       onStatus,
       layout: () => ({ css: [300, 150], dprMilli: 1000 }),
+      ...(transcode
+        ? { textureTranscoder: { wasmUrl: "/basis_transcoder.wasm" } }
+        : {}),
     },
     {
       mod: { ...mod, GswRs, LiveCoding } as unknown as Awaited<
@@ -450,9 +523,16 @@ it("applies offscreen overrides and holds draws until context restore", async ()
   );
   try {
     client.connect();
+    if (transcode) {
+      const worker = await workerInit.promise;
+      worker.onmessage?.({ data: { type: "ready" } });
+    }
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
     const socket = sockets[0];
     socket.onopen?.();
+    expect(JSON.parse(socket.send.mock.calls[0][0]).texture_encodings).toBe(
+      transcode ? "block,uastc,decoded" : "block,decoded",
+    );
     socket.onmessage?.({ data: Uint8Array.of(1).buffer });
     socket.onmessage?.({ data: Uint8Array.of(2).buffer });
     frame?.(performance.now());
@@ -493,9 +573,12 @@ it("applies offscreen overrides and holds draws until context restore", async ()
       kind: "streaming",
       firstFrame: true,
     });
+    expect(gl.fenceSync).toHaveBeenCalledTimes(lowLatencyCanvas ? 2 : 0);
+    expect(terminate).not.toHaveBeenCalled();
   } finally {
     client.dispose();
   }
+  expect(terminate).toHaveBeenCalledTimes(transcode ? 1 : 0);
   expect(removeListener).toHaveBeenCalledWith(
     "webglcontextlost",
     expect.any(Function),

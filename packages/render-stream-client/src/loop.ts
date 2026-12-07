@@ -63,6 +63,7 @@
 // is unavailable: what drew it leaves residency and is re-lowered (a revisit, or the apply of the
 // transaction waiting), and the rest draws.
 
+import type { BasisTranscoder } from "../../../render-stream/web/basis-transcoder/client";
 import { type AckStage, AckWriter } from "./ack";
 import { type ColdPayload, ColdTracker } from "./cold";
 import type {
@@ -409,6 +410,7 @@ export interface LoopOptions {
   /** Keep resource hints in a table (`hints`) and prefetch while idle. Default false. */
   resourceHints?: boolean;
   clientTweens?: boolean;
+  textureTranscoder?: BasisTranscoder;
   loadingPreviews?: LoadingPreviewRequest;
   /** Hint GETs at once, default 2; clamped below the fetch cap to reserve a demand slot. */
   prefetchMaxInFlight?: number;
@@ -1097,6 +1099,7 @@ export class StreamLoop {
           css: c.css,
           dprMilli: c.dprMilli,
           gpuFormats: c.gpuFormats,
+          textureTranscoderReady: this.o.textureTranscoder !== undefined,
           itemMeta: this.ext?.request ?? null,
           clientTweens: this.o.clientTweens,
         },
@@ -1415,11 +1418,15 @@ export class StreamLoop {
           httpPath,
           this.o.fetchTimeoutMs ?? 10000,
           0,
-          (r) => this.stageFetched(r),
+          (r, current, wholeBody) => this.stageFetched(r, current, wholeBody),
           // An unavailable payload's GET settles on its own: the others keep going.
           {
             maxInFlight: FETCH_PARALLEL,
             stager,
+            wholeBody:
+              this.o.textureTranscoder === undefined || restore
+                ? undefined
+                : (hash) => this.o.core.isKtx2?.(hash) === true,
             wanted: (hash, background) => {
               if (restore) return this.restoreWant?.includes(hash) === true;
               if (this.wanted(hash) || this.isNamed(hash)) return true;
@@ -1850,7 +1857,8 @@ export class StreamLoop {
         !p.bodies.has(n.hash) &&
         !this.unavailable.has(n.hash) &&
         !(fetcher?.has(n.hash) ?? false) &&
-        (this.prefetch === null || !this.o.core.isStaged(n.hash)),
+        ((this.prefetch === null && this.o.textureTranscoder === undefined) ||
+          !this.o.core.isStaged(n.hash)),
     );
     for (const n of misses)
       p.requester.set(n.hash, { seq: next.seq, kind: n.kind });
@@ -1915,7 +1923,8 @@ export class StreamLoop {
       .filter(
         (h) =>
           !this.unavailable.has(h) &&
-          (this.prefetch === null || !this.o.core.isStaged(h)),
+          ((this.prefetch === null && this.o.textureTranscoder === undefined) ||
+            !this.o.core.isStaged(h)),
       );
     if (misses.length > 0) {
       const fetcher = this.needFetcher(item.seq, misses[0]);
@@ -1945,14 +1954,72 @@ export class StreamLoop {
   }
 
   /** A 200 body in its fetch completion (between frames): verified and decoded by wasm. */
-  private stageFetched(r: FetchResult): void {
+  private stageFetched(
+    r: FetchResult,
+    current: () => boolean,
+    wholeBody: boolean,
+  ): void | Promise<void> {
     if (this.phase === "disposed" || r.data === null) return;
     // The recorder keeps the fetched body (before wasm takes ownership and it is dropped).
-    this.recorder?.resource(r.hash, r.data);
+    const bytes = r.data;
+    this.recorder?.resource(r.hash, bytes);
     const t0 = this.o.clock.now();
-    r.stage_error = this.o.core.stage(r.hash, r.data, r.staging);
+    const transcoder = this.o.textureTranscoder;
+    if (wholeBody && transcoder !== undefined && this.o.core.stageKtx2) {
+      r.data = null;
+      return this.o.core
+        .stageKtx2(r.hash, bytes, transcoder, current, r.staging)
+        .then((result) => {
+          if (!current()) return;
+          if (result.kind === "invalid") r.stage_error = result.error;
+          if (result.kind === "failed")
+            r.transcodeFailure = `delivery-transcode-failed: ${result.error}`;
+          if (result.kind === "discarded") r.discarded = true;
+          else this.cold.staged(r.hash, this.o.clock.now() - t0);
+        });
+    }
+    r.stage_error = this.o.core.stage(r.hash, bytes, r.staging);
     this.cold.staged(r.hash, this.o.clock.now() - t0);
     r.data = null; // in wasm now
+  }
+
+  /** Replace the failed variant in both the shell and the core's unprovided/deferred work. */
+  private fetchTranscodeFallback(hash: string, seq: number): void {
+    const core = this.o.core;
+    const replacements = core.transcodeFailed?.(hash) ?? [];
+    this.deferred.delete(hash);
+    this.cold.forget(hash);
+    this.pending?.requester.delete(hash);
+    const forget = (q: Queued) => {
+      q.needed = q.needed.filter((n) => n.hash !== hash);
+    };
+    if (this.pending !== null) forget(this.pending.item);
+    for (const q of this.queue) forget(q);
+    const fetcher = this.needFetcher(seq, hash);
+    const misses: string[] = [];
+    for (const h of replacements) {
+      if (this.unavailable.has(h)) continue;
+      const kind = core.isKtx2?.(h) ? 3 : 0;
+      if (core.isStaged(h) && !fetcher.has(h)) {
+        const pending = this.pending;
+        if (pending?.item.needed.some((n) => n.hash === h)) {
+          pending.bodies.set(h, null);
+          continue;
+        }
+        if (!this.queue.some((q) => q.needed.some((n) => n.hash === h))) {
+          const error = core.takeStaged(h);
+          if (error !== null) throw refusal(seq, error);
+          this.cold.inStore(h);
+          continue;
+        }
+      }
+      this.deferred.set(h, { seq, kind });
+      this.cold.referenced(seq, [{ hash: h, kind }]);
+      misses.push(h);
+    }
+    this.checkFetches(seq, misses);
+    fetcher.extend(misses);
+    this.programsSettled(); // The replacement may already be in the store.
   }
 
   /** The pending transaction's fetches (polled); all in (or unavailable), or the hold over, every
@@ -1961,8 +2028,8 @@ export class StreamLoop {
     const p = this.pending as Pending;
     const core = this.o.core;
     const seq = p.item.seq;
-    // A hint may have staged these before the transaction existed (or between callbacks).
-    if (this.prefetch !== null)
+    // A hint or variant fallback may have staged these before the transaction took them.
+    if (this.prefetch !== null || this.o.textureTranscoder !== undefined)
       for (const n of p.item.needed)
         if (!p.bodies.has(n.hash) && core.isStaged(n.hash))
           p.bodies.set(n.hash, null);
@@ -1979,6 +2046,10 @@ export class StreamLoop {
         if (this.prefetchResult(r)) continue;
         const t = p.requester.get(r.hash) ?? deferred.get(r.hash);
         if (!this.settle(r, t?.seq ?? seq, t?.kind ?? -1)) continue;
+        if (r.transcodeFailure !== undefined) {
+          this.fetchTranscodeFallback(r.hash, t?.seq ?? seq);
+          continue;
+        }
         p.bodies.set(r.hash, r.stage_error ?? null);
         this.cold.fetched(r);
       }
@@ -2082,6 +2153,10 @@ export class StreamLoop {
       const t = this.deferred.get(r.hash);
       const forSeq = t?.seq ?? this.lastAppliedSeq;
       if (!this.settle(r, forSeq, t?.kind ?? -1)) continue;
+      if (r.transcodeFailure !== undefined) {
+        this.fetchTranscodeFallback(r.hash, forSeq);
+        continue;
+      }
       if (r.stage_error) throw refusal(forSeq, r.stage_error);
       if (t === undefined && !this.isNamed(r.hash)) {
         core.dropStaged(r.hash);
@@ -2136,7 +2211,8 @@ export class StreamLoop {
       )
         continue;
       const selected = this.o.core.hintSelect?.(h.hash);
-      if (!selected) continue; // An older wasm has no selector: hints stay advisory only.
+      // KTX2 verification needs the texture shape from an accepted transaction.
+      if (!selected || selected.encoding === "uastc") continue;
       if (p.active.has(selected.hash)) {
         f.prefetch(selected.hash); // A due retry uses its existing slot and byte reservation.
         continue;

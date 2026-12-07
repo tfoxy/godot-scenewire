@@ -256,6 +256,20 @@ After the last completion, call `disarm` with `{"linger_ms": 0}` and wait for `d
 quitting. With `GRC_TEXTURE_ENCODE_DRAIN=1`, disarm completes after the encode pool has drained.
 Godot also emits `disarmed` after the capture frame callback returns. The script uses the same signals.
 
+#### Integrator: UASTC in the product client
+
+Set `GRC_TEXTURE_DELIVERY=basis-uastc` on the host and pass
+`textureTranscoder: { wasmUrl: "/core/basis_transcoder.wasm" }` when creating the browser client.
+Serve `basis_transcoder.wasm` and `basis-worker.js` from the client core build output on the page's
+origin. The worker URL defaults to the file beside the transcoder wasm. Both the main-thread and receiver-worker
+client can use it. Once the worker starts, the client offers `block,uastc,decoded`. It upgrades to
+newly available variants on contexts with neither BPTC nor S3TC and otherwise keeps the resident
+variant. If a verified UASTC payload fails to transcode, the client refuses that variant for the
+session and fetches the decoded replacement for each texture that still uses it.
+
+The client core build uses Emscripten 4.0.11 for the transcoder. Point `EMSDK_DIR` at an SDK with
+that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
+
 ### Live listener and carriers
 
 | Variable | Effect |

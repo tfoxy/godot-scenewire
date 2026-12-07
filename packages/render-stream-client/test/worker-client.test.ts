@@ -240,6 +240,23 @@ function captureTimers() {
   return { callbacks, start };
 }
 
+it("resolves transcoder URLs before posting them to the receiver worker", () => {
+  const { client, fake } = launch({
+    textureTranscoder: { wasmUrl: "./textures/basis_transcoder.wasm" },
+  });
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    options: {
+      textureTranscoder: {
+        wasmUrl: new URL("./textures/basis_transcoder.wasm", document.baseURI)
+          .href,
+        workerUrl: new URL("./textures/basis-worker.js", document.baseURI).href,
+      },
+    },
+  });
+});
+
 it("delivers the held frame without posting its callback to the worker", async () => {
   const onHeldFrame = vi.fn<NonNullable<Setup["onHeldFrame"]>>();
   const { client, fake } = launch({ snapshotOnEnd: true, onHeldFrame });

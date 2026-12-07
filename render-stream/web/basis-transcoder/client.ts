@@ -51,38 +51,57 @@ export class BasisTranscoder {
   private nextId = 1;
   private readonly waiting = new Map<
     number,
-    { resolve: (r: TranscodeReply) => void; t0: number }
+    { resolve: (r: TranscodeReply) => void; reject: (e: Error) => void }
   >();
+  private failure: TranscodeError | null = null;
+  private rejectReady!: (error: Error) => void;
   readonly ready: Promise<number>;
 
   /** `workerUrl` and `wasmUrl` are the bundle's basis-worker.js and basis_transcoder.wasm. */
   constructor(workerUrl: string, wasmUrl: string) {
     this.worker = new Worker(workerUrl, { type: "module" });
     this.ready = new Promise<number>((resolve, reject) => {
+      this.rejectReady = reject;
       this.worker.onmessage = (ev: MessageEvent): void => {
         const msg = ev.data as {
           type: string;
           init_ms?: number;
           error?: string;
         };
-        if (msg.type === "ready") {
+        if (msg?.type === "ready") {
           this.worker.onmessage = (e: MessageEvent): void =>
             this.reply(e.data as TranscodeReply);
           resolve(msg.init_ms ?? 0);
-        } else
-          reject(
-            new TranscodeError(
-              `basis transcoder worker: ${msg.error ?? msg.type}`,
-            ),
-          );
+        } else this.fail(msg?.error ?? "unexpected initialization reply");
       };
-      this.worker.onerror = (ev: ErrorEvent): void =>
-        reject(new TranscodeError(`basis transcoder worker: ${ev.message}`));
     });
-    this.worker.postMessage({ type: "init", wasmUrl });
+    this.worker.onerror = (ev: ErrorEvent): void => this.fail(ev.message);
+    this.worker.onmessageerror = () => this.fail("could not read a reply");
+    try {
+      this.worker.postMessage({ type: "init", wasmUrl });
+    } catch (e) {
+      this.fail(String(e));
+    }
+  }
+
+  private fail(detail: string): void {
+    if (this.failure !== null) return;
+    this.failure = new TranscodeError(`basis transcoder worker: ${detail}`);
+    this.worker.onmessage =
+      this.worker.onerror =
+      this.worker.onmessageerror =
+        null;
+    this.worker.terminate();
+    this.rejectReady(this.failure);
+    for (const w of this.waiting.values()) w.reject(this.failure);
+    this.waiting.clear();
   }
 
   private reply(r: TranscodeReply): void {
+    if (r?.type !== "result") {
+      this.fail("unexpected reply");
+      return;
+    }
     const w = this.waiting.get(r.id);
     if (!w) return;
     this.waiting.delete(r.id);
@@ -97,16 +116,26 @@ export class BasisTranscoder {
     families: readonly string[],
   ): Promise<Transcoded> {
     await this.ready;
+    if (this.failure !== null) throw this.failure;
     families = webglFamilies(bytes, families);
     const id = this.nextId++;
     const copy = bytes.slice().buffer;
     const t0 = performance.now();
-    const r = await new Promise<TranscodeReply>((resolve) => {
-      this.waiting.set(id, { resolve, t0 });
-      this.worker.postMessage(
-        { type: "transcode", id, bytes: copy, families: familyBits(families) },
-        [copy],
-      );
+    const r = await new Promise<TranscodeReply>((resolve, reject) => {
+      this.waiting.set(id, { resolve, reject });
+      try {
+        this.worker.postMessage(
+          {
+            type: "transcode",
+            id,
+            bytes: copy,
+            families: familyBits(families),
+          },
+          [copy],
+        );
+      } catch (e) {
+        this.fail(String(e));
+      }
     });
     const roundTripMs = performance.now() - t0;
     if (!r.ok || !r.data)
@@ -130,14 +159,6 @@ export class BasisTranscoder {
   }
 
   terminate(): void {
-    this.worker.terminate();
-    for (const w of this.waiting.values())
-      w.resolve({
-        type: "result",
-        id: 0,
-        ok: false,
-        error: "the transcoder was terminated",
-      });
-    this.waiting.clear();
+    this.fail("the transcoder was terminated");
   }
 }
