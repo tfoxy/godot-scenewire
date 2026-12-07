@@ -12,6 +12,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function stubFrameTiming() {
+  const timing = {
+    now: vi.fn(() => 1),
+    timeOrigin: 123,
+    mark: vi.fn(),
+    clearMarks: vi.fn(),
+  };
+  vi.stubGlobal("performance", timing);
+  return timing;
+}
+
 function gpuMock(results: number[]) {
   let next = 0;
   const ready = new Set<number>();
@@ -280,24 +291,49 @@ describe("latency probe", () => {
     expect(p.drain().frames).toMatchObject([{ frame: 1, gpu_ms: 5 }]);
     expect(p.drain().frames).toEqual([]);
   });
-  it("clears the probe's User Timing marks and preserves page marks", () => {
-    const pageMark = "consumer:keep";
-    performance.mark(pageMark);
-    try {
-      const p = new LatProbe(() => 1);
-      for (let i = 0; i < 256; i++) {
-        p.beginFrame();
-        p.endFrame();
-      }
-      expect(performance.getEntriesByName(pageMark, "mark")).toHaveLength(1);
-      expect(
-        performance
-          .getEntriesByType("mark")
-          .filter(({ name }) => name.startsWith("lat:f")),
-      ).toEqual([]);
-    } finally {
-      performance.clearMarks(pageMark);
+  it("emits ordered frame marks without clearing them below the default cap", () => {
+    const { mark, clearMarks } = stubFrameTiming();
+    const p = new LatProbe();
+    const expectedMarks: string[][] = [];
+    for (let serial = 1; serial <= 300; serial++) {
+      p.beginFrame();
+      p.endFrame();
+      expectedMarks.push([`lat:f${serial}:s`], [`lat:f${serial}:e`]);
     }
+    expect(mark.mock.calls).toEqual(expectedMarks);
+    expect(clearMarks).not.toHaveBeenCalled();
+  });
+  it("clears only the oldest frame's two marks per endFrame past the cap", () => {
+    const { clearMarks } = stubFrameTiming();
+    const p = new LatProbe(() => 1, { markRetainFrames: 2 });
+    for (let serial = 1; serial <= 2; serial++) {
+      p.beginFrame();
+      p.endFrame();
+      expect(clearMarks).not.toHaveBeenCalled();
+    }
+    p.drain();
+    expect(clearMarks).not.toHaveBeenCalled();
+
+    for (let oldest = 1; oldest <= 3; oldest++) {
+      clearMarks.mockClear();
+      p.beginFrame();
+      expect(clearMarks).not.toHaveBeenCalled();
+      p.endFrame();
+      expect(clearMarks.mock.calls).toEqual([
+        [`lat:f${oldest}:s`],
+        [`lat:f${oldest}:e`],
+      ]);
+      p.drain();
+      expect(clearMarks).toHaveBeenCalledTimes(2);
+    }
+  });
+  it("ends no frame when none has begun", () => {
+    const { now, mark, clearMarks } = stubFrameTiming();
+    const p = new LatProbe();
+    p.endFrame();
+    expect(now).not.toHaveBeenCalled();
+    expect(mark).not.toHaveBeenCalled();
+    expect(clearMarks).not.toHaveBeenCalled();
   });
 });
 

@@ -90,7 +90,7 @@ export function latProbeEnabled(): boolean {
     return false;
   }
 }
-const MARK_BATCH = 256;
+const MARK_RETAIN_FRAMES = 131_072;
 export const LAT_MESSAGE_CAPACITY = 8192;
 export const LAT_FRAME_CAPACITY = 4096;
 
@@ -100,12 +100,18 @@ export class LatProbe {
   message: LatMessage | null = null;
   frame: LatFrame | null = null;
   private serial = 0;
+  private oldestMarkSerial = 1;
+  private readonly markRetainFrames: number;
   private gl: WebGL2RenderingContext | null = null;
   private ext: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null =
     null;
   private pending: { query: WebGLQuery; row: LatFrame }[] = [];
   private active: WebGLQuery | null = null;
-  constructor(private readonly now = () => performance.now()) {
+  constructor(
+    private readonly now = () => performance.now(),
+    options: { markRetainFrames?: number } = {},
+  ) {
+    this.markRetainFrames = options.markRetainFrames ?? MARK_RETAIN_FRAMES;
     if (typeof window === "undefined") return;
     const g = window as typeof window & {
       __latProbe?: () => LatRows;
@@ -203,11 +209,13 @@ export class LatProbe {
     f.t_task_end = this.now();
     performance.mark(`lat:f${f.frame}:e`);
     if (f.t_draw1 !== null) this.frames.push(f);
-    if (f.frame % MARK_BATCH === 0) {
-      for (let n = f.frame - MARK_BATCH + 1; n <= f.frame; n++) {
-        performance.clearMarks(`lat:f${n}:s`);
-        performance.clearMarks(`lat:f${n}:e`);
-      }
+    // Marks are cheap to add, but a named clear scans the whole buffer.
+    // Defer cleanup until the cap bounds memory, then pay for two scans per frame.
+    if (f.frame - this.oldestMarkSerial >= this.markRetainFrames) {
+      const oldest = this.oldestMarkSerial;
+      performance.clearMarks(`lat:f${oldest}:s`);
+      performance.clearMarks(`lat:f${oldest}:e`);
+      this.oldestMarkSerial++;
     }
     this.frame = null;
   }
