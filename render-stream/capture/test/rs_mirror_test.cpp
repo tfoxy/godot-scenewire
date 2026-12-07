@@ -24,6 +24,7 @@
 
 #include "rs2_codec.h"
 #include "rs2_diff.h"
+#include "rs_flipbooks.h"
 #include "rs_mesh_payload.h"
 #include "rs_registry.h"
 #include "rs_mirror.h"
@@ -187,6 +188,260 @@ void test_ids_and_recycled_rid() {
   s = m.snapshot(3, 3).state;
   check(canvas(s, 2) == nullptr && canvas(s, 3) != nullptr, "a recycled canvas RID gets id 3");
   check(s.failures.empty(), "no failure from any of that");
+}
+
+void test_flipbook_idle_redraw() {
+  namespace books = grc::rs::flipbooks;
+  for (int scenario = 0; scenario < 6; ++scenario) {
+    const bool ungranted_snapshot = scenario == 1;
+    const bool later_change = scenario == 2;
+    const bool leave = scenario == 3;
+    const bool redraw_after_binding = scenario == 4;
+    const bool first_draw_after_binding = scenario == 5;
+    Mirror m;
+    bind_root(&m);
+    Mirror::V11Options content_versions;
+    content_versions.enabled = true;
+    m.set_v11(content_versions);
+    m.canvas_item_create(100, 1);
+    m.set_parent(100, kRootCanvas, 1);
+    m.texture_2d_placeholder_create(200, 1);
+    if (!first_draw_after_binding) m.add_texture_rect(100, kRect, 200, false, kRed, false, 1);
+    if (ungranted_snapshot) m.snapshot(1, 1);
+
+    books::Host host;
+    int frame_texture = 0;
+    const books::Request request{1, 100, {}, 12, true, {{&frame_texture}}};
+    const auto target = [&](std::uint64_t rid, books::Target &out) -> std::string {
+      return m.flipbook_target(rid, &out) && out.item ? "" : "invalid-target";
+    };
+    const auto alive = [](const books::Source &) { return true; };
+    if (leave) host.grant(2);
+    host.begin(request, 1000, target, [](const books::FrameRequest &, books::Source &out) -> std::string {
+      out = {200, {0, 0, 16, 16}, 16, 16, 200};
+      return {};
+    }, alive);
+    if (leave) host.leave(2);
+    if (!redraw_after_binding && !first_draw_after_binding) {
+      m.clear(100, 1);
+      m.add_texture_rect(100, kRect, 200, false, ungranted_snapshot || leave ? kGreen : kRed, false, 1);
+    }
+    host.bind_pending(1001, target);
+    check(!host.needs_binding(), "the idle host binds a begin just once");
+    if (ungranted_snapshot) m.snapshot(2, 1);
+    if (later_change || redraw_after_binding || first_draw_after_binding) {
+      m.clear(100, 2);
+      m.add_texture_rect(100, kRect, 200, false, later_change ? kGreen : kRed, false, 2);
+    }
+    host.grant(1);
+    const auto capture = m.snapshot(3, 3);
+    const auto book_frame = host.sample(capture, 3000,
+        [&](std::uint64_t rid) { return m.flipbook_texture_id(rid); },
+        [](const books::Source &) { return books::ImageRead{}; }, alive);
+    const auto events = book_frame ? host.take(1, *book_frame, true) : std::vector<books::Event>{};
+    check(book_frame && events.size() == (later_change ? 0u : 1u),
+          later_change ? "a later idle redraw with changed commands retires the retained book"
+                       : "an idle begin survives identical redraw or a change in its own frame");
+    if (first_draw_after_binding) {
+      check(events.size() == 1 && events[0].frames[0].destination == kRect,
+            "a begin before the first draw takes its destination when that draw is captured");
+    }
+  }
+}
+
+void test_flipbook_source_lifetime() {
+  namespace books = grc::rs::flipbooks;
+  Mirror m;
+  bind_root(&m);
+  m.texture_2d_placeholder_create(200, 1);
+  const auto create = [&](std::uint64_t rid) {
+    m.canvas_item_create(rid, 1);
+    m.set_parent(rid, kRootCanvas, 1);
+    m.add_texture_rect(rid, kRect, 200, false, kRed, false, 1);
+  };
+  const auto resolve_target = [&](std::uint64_t rid, books::Target &out) -> std::string {
+    return m.flipbook_target(rid, &out) && out.item ? "" : "invalid-target";
+  };
+  const auto resolve_source = [](const books::FrameRequest &, books::Source &out) -> std::string {
+    out = {201, {0, 0, 16, 16}, 16, 16, 201};
+    return {};
+  };
+  bool source_exists = true;
+  const auto alive = [&](const books::Source &) { return source_exists; };
+  const auto fixed_texture = [&](std::uint64_t rid) { return m.flipbook_texture_id(rid); };
+  int reads = 0;
+  const auto read = [&](const books::Source &) {
+    ++reads;
+    return books::ImageRead{};
+  };
+  create(100);
+  for (bool granted : {false, true}) {
+    books::Host host;
+    if (granted) host.grant(1);
+    int texture = 0;
+    const books::Request request{1, 100, {}, 12, true, {{&texture}}};
+    source_exists = true;
+    host.begin(request, 1000, resolve_target, resolve_source, alive);
+    if (granted) {
+      const auto frame = host.sample(m.snapshot(1, 1), 1001, fixed_texture, read, alive);
+      check(frame && host.take(1, *frame, true).size() == 1, "live source is announced");
+      // Also leave a queued replacement when the shared frame source is freed.
+      host.begin(request, 2000, resolve_target, resolve_source, alive);
+    } else {
+      host.bind_pending(1001, resolve_target);
+    }
+    const auto before = reads;
+    source_exists = false;
+    if (granted) {
+      const auto frame = host.sample(m.snapshot(2, 2), 2001, fixed_texture, read, alive);
+      const auto events = frame ? host.take(1, *frame, false) : std::vector<books::Event>{};
+      check(events.size() == 1 && events.front().cancel && events.front().id == 1,
+            "losing a live and pending source emits only the cancel");
+    } else {
+      host.cancel(999, resolve_target, alive);
+    }
+    check(std::get<std::int64_t>(host.state().at("live_flipbooks").data) == 0 &&
+              std::get<std::int64_t>(host.state().at("retired").data) == 1 && reads == before,
+          "a dead page retires without reading its image");
+  }
+
+  books::Host idle;
+  source_exists = true;
+  int texture = 0;
+  for (std::uint64_t rid = 300; rid < 800; ++rid) {
+    create(rid);
+    idle.begin({static_cast<std::int64_t>(rid), rid, {}, 12, true, {{&texture}}}, 3000,
+               resolve_target, resolve_source, alive);
+    m.free_rid(rid, 1);
+  }
+  check(std::get<std::int64_t>(idle.state().at("live_flipbooks").data) == 1 &&
+            std::get<std::int64_t>(idle.state().at("retired").data) == 499,
+        "removed items are swept on later idle begins");
+  idle.bind_pending(3001, resolve_target);
+  check(std::get<std::int64_t>(idle.state().at("live_flipbooks").data) == 0,
+        "binding retires an item removed before the end of its own capture frame");
+}
+
+void test_flipbook_replacement_cancels_previous_id() {
+  namespace books = grc::rs::flipbooks;
+  enum class Replacement { FreedSource, CoalescedContent, StillLive };
+  const auto run = [](Replacement replacement, const std::string &scenario) {
+    Mirror m;
+    bind_root(&m);
+    Mirror::V11Options content_versions;
+    content_versions.enabled = true;
+    m.set_v11(content_versions);
+    m.canvas_item_create(100, 1);
+    m.set_parent(100, kRootCanvas, 1);
+    m.texture_2d_placeholder_create(200, 1);
+    const auto draw = [&](const Color4 &color, std::uint64_t frame) {
+      m.clear(100, frame);
+      m.add_texture_rect(100, kRect, 200, false, color, false, frame);
+    };
+    draw(kRed, 1);
+
+    books::Host host;
+    host.grant(1);
+    std::uint64_t old_page = 201, new_page = 202;
+    bool new_page_alive = true;
+    const auto target = [&](std::uint64_t rid, books::Target &out) -> std::string {
+      return m.flipbook_target(rid, &out) && out.item ? "" : "invalid-target";
+    };
+    const auto source = [](const books::FrameRequest &frame, books::Source &out) -> std::string {
+      const auto rid = *static_cast<std::uint64_t *>(frame.texture);
+      out = {rid, {0, 0, 16, 16}, 16, 16, rid};
+      return {};
+    };
+    const auto alive = [&](const books::Source &frame) { return frame.rid != new_page || new_page_alive; };
+    const auto sample = [&](std::uint64_t frame) {
+      return host.sample(m.snapshot(frame, frame), frame * 1000,
+          [&](std::uint64_t rid) { return m.flipbook_texture_id(rid); },
+          [](const books::Source &) { return books::ImageRead{}; }, alive);
+    };
+    host.begin({7, 100, {}, 12, true, {{&old_page}}}, 1000, target, source, alive);
+    const auto first = sample(1);
+    const auto initial = first ? host.take(1, *first, true) : std::vector<books::Event>{};
+    check(initial.size() == 1 && initial[0].id == 7 && !initial[0].cancel, scenario + ": viewer receives begin 7");
+
+    if (replacement == Replacement::CoalescedContent) draw(kGreen, 2);
+    host.begin({8, 100, {}, 12, true, {{&new_page}}}, 2000, target, source, alive);
+    if (replacement == Replacement::FreedSource) new_page_alive = false;
+    if (replacement == Replacement::CoalescedContent) {
+      // Capture binds book 8 to the green draw while the viewer is waiting for credit.
+      const auto missed = sample(2);
+      check(missed && missed->live.size() == 1 && missed->live.front().id == 8,
+            scenario + ": the skipped frame binds book 8");
+      draw(kRed, 3);
+    }
+    const auto next = sample(3);
+    const auto events = next ? host.take(1, *next, false) : std::vector<books::Event>{};
+    const bool cancels_replacement = replacement != Replacement::StillLive;
+    check(events.size() == 2 && events[0].id == 7 && events[0].cancel &&
+              events[1].id == 8 && events[1].cancel == cancels_replacement,
+          scenario + (cancels_replacement ? ": expected cancel 7 then cancel 8" : ": expected cancel 7 then begin 8"));
+  };
+
+  run(Replacement::FreedSource, "replacement source freed");
+  run(Replacement::CoalescedContent, "replacement content coalesced");
+  run(Replacement::StillLive, "replacement stays live");
+}
+
+void test_flipbook_atlas_regions() {
+  namespace books = grc::rs::flipbooks;
+  Rect4 out;
+  std::optional<Rect4> destination;
+  const auto source_rect = [&](const std::vector<books::AtlasRegion> &layers) {
+    destination.reset();
+    return books::frame_rects(32, 16, layers, out, destination);
+  };
+  check(source_rect({}).empty() && out == Rect4{0, 0, 32, 16} && !destination,
+        "plain flip-book frames use the whole page and leave the destination to binding");
+  const books::AtlasRegion inner{{10, 8, 4, 4}, {}};
+  const books::AtlasRegion outer{{2, 0, 2, 2}, {}};
+  check(source_rect({inner}).empty() && out == Rect4{10, 8, 4, 4},
+        "single atlas frames use the regional source");
+  check(source_rect({{{0, 0, 0, 4}, {1, 0, 1, 0}}}).empty() &&
+            out == Rect4{0, 0, 32, 4}, "single atlases preserve whole-axis and margin handling");
+  check(source_rect({inner, outer}).empty() && out == Rect4{12, 8, 2, 2},
+        "contained nested atlas frames accumulate offsets");
+  auto inset = inner;
+  inset.margin = {1, 0, 1, 0};
+  check(source_rect({inset, outer}) == "unsupported-nested-atlas",
+        "nested atlas frames with an inner margin are rejected");
+  auto clipped = outer;
+  clipped.region[2] = 3;
+  check(source_rect({inner, clipped}) == "unsupported-nested-atlas",
+        "nested atlas frames requiring clipping are rejected");
+
+  const auto draw_rect = [&](Rect4 rect, const std::vector<books::AtlasRegion> &layers,
+                             Rect4 expected_source, Rect4 expected_destination) {
+    destination = rect;
+    return books::frame_rects(32, 16, layers, out, destination).empty() &&
+           out == expected_source && destination == expected_destination;
+  };
+  check(draw_rect({2, 3, 32, 16}, {}, {0, 0, 32, 16}, {2, 3, 32, 16}),
+        "an explicit plain frame keeps its requested destination");
+  check(draw_rect({2, 3, 4, 4}, {inner}, {10, 8, 4, 4}, {2, 3, 4, 4}) &&
+            draw_rect({2, 3, 4, 4}, {{{6, 8, 4, 4}, {}}}, {6, 8, 4, 4}, {2, 3, 4, 4}),
+        "equal untrimmed frame sizes keep the same destination");
+  check(draw_rect({20, 30, 20, 24}, {{{1, 2, 7, 8}, {2, 1, 3, 4}}},
+                  {1, 2, 7, 8}, {24, 32, 14, 16}) &&
+            draw_rect({20, 30, 20, 24}, {{{2, 3, 8, 6}, {1, 4, 2, 6}}},
+                      {2, 3, 8, 6}, {22, 38, 16, 12}),
+        "trimmed frames scale and offset within a shared logical size");
+  check(draw_rect({20, 30, 10, 12}, {{{1, 2, 7, 8}, {2, 1, 3, 4}}},
+                  {1, 2, 7, 8}, {22, 31, 7, 8}) &&
+            draw_rect({20, 30, 4, 4}, {inner}, {10, 8, 4, 4}, {20, 30, 4, 4}),
+        "frames with different logical sizes keep distinct destinations");
+  check(draw_rect({20, 30, 20, 30}, {{{1, 2, 7, 8}, {2, -1, 3, 2}}},
+                  {1, 3, 7, 7}, {24, 30, 14, 21}),
+        "the atlas region clips the shifted logical source and scales the surviving portion");
+  check(draw_rect({2, 3, 6, 4}, {inner, outer}, {12, 8, 2, 2}, {2, 3, 6, 4}),
+        "an explicit contained nested atlas maps through both layers");
+  destination = Rect4{0, 0, 2, 2};
+  check(books::frame_rects(32, 16, {{{0, 0, 2, 2}, {-3, 0, 0, 0}}},
+                          out, destination) == "invalid-frame",
+        "an empty clipped atlas region is rejected");
 }
 
 void test_append_on_same_parent() {
@@ -1501,6 +1756,60 @@ void test_v15_size_override_and_hint_watch() {
   check(warm.has_hash && warm.hash == dc.hash && warm.width == 4 && warm.format == "RGBA8" &&
             bodies.empty(),
         "ok_image_entry carries the copy's shape (" + warm.format + ")");
+}
+
+void test_flipbook_supplemental_update() {
+  namespace books = grc::rs::flipbooks;
+  Mirror m;
+  bind_root(&m);
+  m.canvas_item_create(100, 1);
+  m.set_parent(100, kRootCanvas, 1);
+  m.texture_2d_placeholder_create(200, 1);
+  m.add_texture_rect(100, kRect, 200, false, kRed, false, 1);
+  grc::rs::PayloadPtr original, updated;
+  const auto a = rgba8_copy(4, 4, fill(4, 4, 1), &original);
+  const auto b = rgba8_copy(4, 4, fill(4, 4, 2), &updated);
+  books::Host host;
+  host.grant(1);
+  int reads = 0, texture = 0;
+  host.begin({1, 100, {}, 12, true, {{&texture}}}, 1000,
+      [&](std::uint64_t rid, books::Target &out) -> std::string {
+        return m.flipbook_target(rid, &out) && out.item ? "" : "invalid-target";
+      }, [](const books::FrameRequest &, books::Source &out) -> std::string {
+        out = {201, {0, 0, 4, 4}, 4, 4, 201};
+        return {};
+      }, [](const books::Source &) { return true; });
+  const auto publish = [&](std::uint64_t frame) {
+    auto captured = m.snapshot(frame, frame);
+    captured.flipbook_grant_epoch = host.grant_epoch();
+    captured.flipbooks = host.sample(captured, frame * 2000,
+        [&](std::uint64_t rid) { return m.flipbook_texture_id(rid); },
+        [&](const books::Source &) {
+          ++reads;
+          return books::ImageRead{Mirror::flipbook_image(a, original, 4, 4, 1, false), {}};
+        }, [](const books::Source &) { return true; });
+    return host.project(captured);
+  };
+  const auto first = publish(1);
+  check(first && first->flipbooks && first->flipbooks->live.size() == 1,
+        "supplemental page is published before the mirror knows its RID");
+  if (!first || !first->flipbooks || first->flipbooks->live.empty()) return;
+  const auto id = first->flipbooks->live.front().frames.front().texture;
+  const auto *before = first->state.textures.find(id);
+  check(before && before->hash == a.hash, "the first supplemental entry names its initial pixels");
+
+  // The first update adopts a pre-arm texture with the update's pixels.
+  m.texture_adopt(201, b, updated, grc::rs2::AdoptedContent::Current, 2);
+  m.texture_2d_update(201, b, updated, 0, 2);
+  const auto second = publish(2);
+  const auto *after = second ? second->state.textures.find(id) : nullptr;
+  check(before && after && after->version > before->version && after->hash == b.hash &&
+            second->payloads.count(b.hash) && second->flipbooks->live.front().frames.front().texture == id &&
+            reads == 1, "the ordinary update replaces supplemental pixels under the announced ID");
+  const auto third = publish(3);
+  const auto *stable = third ? third->state.textures.find(id) : nullptr;
+  check(after && stable && stable->version == after->version && reads == 1,
+        "an unchanged adopted image does not gain another version or read");
 }
 
 void test_texture_ids_versions_and_payloads() {
@@ -5642,6 +5951,11 @@ int main() {
   test_fresh_session();
   test_ids_and_recycled_rid();
   test_append_on_same_parent();
+  test_flipbook_idle_redraw();
+  test_flipbook_source_lifetime();
+  test_flipbook_replacement_cancels_previous_id();
+  test_flipbook_atlas_regions();
+  test_flipbook_supplemental_update();
   test_free_canvas_and_item();
   test_content_versions();
   test_setters();

@@ -15,6 +15,7 @@ export interface GswRs {
   needed_count(): number;
   needed_ptr(): number;
   needed_kinds_ptr(): number;
+  needed_flipbook_count?(): number;
   alloc_payload(len: number): number;
   provide(len: number): number;
   /** Verify and decode a payload on arrival / provide the next needed one from there. */
@@ -179,6 +180,7 @@ export interface GswRs {
   static_cache_json?(): string;
   tweens_active?(): boolean;
   tween_tick?(localUs: number, picture: boolean): number;
+  flipbook_tick?(localUs: number, picture: boolean): number;
   tween_diagnostics_json?(): string;
   query_display_transform?(id: number): number;
   /** 1 when the item's row was written at `query_item_ptr()` (14 f64), 0 for no such item. */
@@ -248,6 +250,7 @@ export const ACCEPT_RESOURCE_HINT = 6;
 export const ACCEPT_RESOURCE_UNHINT = 7;
 /** A /21 loading preview, retained by rs-core without drawing or credit. */
 export const ACCEPT_LOADING_PREVIEW = 9;
+export const ACCEPT_FLIPBOOK = 10;
 
 /** lib.rs `Stats`, `#[repr(C)]`, all u32, in this order. */
 export const STAT_FIELDS = [

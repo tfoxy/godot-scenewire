@@ -302,6 +302,10 @@ class ServedResources : public live::ResourceSource {
   // P3-CAP: the bytes of the retained hashes none of `known` holds -- payload_union_bytes()'s
   // share of this set, without copying it.
   std::uint64_t retained_bytes_beyond(const std::vector<const PayloadMap *> &known) const;
+  // Recount an over-budget publication after its supplemental textures have left the view.
+  std::uint64_t recount_after_flipbooks(const std::vector<const PayloadMap *> &known,
+      const std::vector<const PayloadMap *> &bases, std::uint64_t retained_bytes,
+      std::uint64_t limit, std::uint64_t frame, bool publishing_extras);
   struct Totals {
     std::uint64_t pinned = 0;            // pin events
     std::uint64_t retired = 0;           // retire events

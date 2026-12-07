@@ -192,6 +192,8 @@ export interface RenderStreamClientOptions {
   resourceHints?: boolean;
   /** Play announced Godot tweens locally. Opt-in, approximate parity; requires /17 or later. /19 also grants material parameters; select a /19 endpoint explicitly. Default false. */
   clientTweens?: boolean;
+  /** Play announced texture flip-books locally. Requires an explicit /22 endpoint. Default false. */
+  clientFlipbooks?: boolean;
   /** Pending named texture payloads draw white by default. "none" omits affected draws until
    * their payload arrives. "preview" draws /21 loading previews when available, otherwise omits
    * the draw. Unset and freed texture fallbacks keep drawing. */
@@ -498,6 +500,7 @@ export function validateClientOptions(options: ClientOptions) {
     options.loadingPlaceholder,
     options.loadingPreview,
   );
+  checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
   clientProtocol(
@@ -505,6 +508,7 @@ export function validateClientOptions(options: ClientOptions) {
     ext?.request,
     resourceHints,
     options.clientTweens,
+    options.clientFlipbooks,
   );
   if (typeof (options.viewports ?? true) !== "boolean")
     throw new TypeError("render-stream client: viewports must be a boolean");
@@ -575,6 +579,7 @@ export function validateClientEndpoint(
     request,
     options.resourceHints,
     options.clientTweens,
+    options.clientFlipbooks,
   );
   if (
     options.creditWindow !== undefined &&
@@ -1005,6 +1010,7 @@ class Client implements RenderStreamClient {
       this.ext?.request,
       this.o.resourceHints,
       this.o.clientTweens,
+      this.o.clientFlipbooks,
     );
     const lat = this.latProbe;
     if (lat) {
@@ -1039,6 +1045,7 @@ class Client implements RenderStreamClient {
             textureGpuFormats === undefined
               ? undefined
               : textureVariantPolicy(textureGpuFormats),
+            this.o.clientFlipbooks,
           ),
         );
       } catch (e) {
@@ -1053,6 +1060,13 @@ class Client implements RenderStreamClient {
         throw new CoreLoadError(`the core refused the canvas: ${String(e)}`);
       }
       try {
+        if (
+          this.o.clientFlipbooks &&
+          (!g.flipbook_tick || !g.needed_flipbook_count)
+        )
+          throw new CoreLoadError(
+            "clientFlipbooks requires a flip-book capable wasm core",
+          );
         if (lat) {
           if (!g.lat_take || !g.lat_gpu_hooks || !mod.prof_take)
             throw new CoreLoadError(
@@ -1141,6 +1155,7 @@ class Client implements RenderStreamClient {
       onHintsChanged: this.scope.onHintsChanged,
       clientTweens: this.o.clientTweens === true,
       textureTranscoder: this.textureTranscoder ?? undefined,
+      clientFlipbooks: this.o.clientFlipbooks === true,
       loadingPreviews: loadingPreviewRequest(
         this.endpoint.protocol,
         this.o.loadingPlaceholder,

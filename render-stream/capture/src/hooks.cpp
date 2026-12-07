@@ -7123,6 +7123,13 @@ bool hooks_adopt_texture(uint64_t rid, void *image_object, rs2::AdoptedContent c
                             facts.format, facts.data_size, decoded);
 }
 
+rs::PayloadCopy hooks_flipbook_texture_copy(void *image_object, rs::PayloadPtr *bytes,
+                                            rs::TextureJobPtr *job) {
+  if (!image_object) return {};
+  Ref image{image_object};
+  return copy_payload(read_image(&image), &image, bytes, job);
+}
+
 bool hooks_warm_texture(void *image_object, rs::WarmBody *out) {
   if (image_object == nullptr) return false;
   Ref image{image_object};

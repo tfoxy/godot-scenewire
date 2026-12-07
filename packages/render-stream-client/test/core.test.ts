@@ -151,6 +151,48 @@ function harness(
 
 const bytes = new Uint8Array([1, 2, 3]).buffer;
 
+describe("WasmStreamCore flip-books", () => {
+  it.each([
+    false,
+    true,
+  ])("reads the optional payload suffix with grant %s", (grant) => {
+    const { core, instances, memory } = harness();
+    core.beginConnection(22);
+    const g = instances[1];
+    const suffix = vi.fn(() => 1);
+    const tick = vi.fn(() => 7);
+    Object.assign(g, {
+      session_meta: () =>
+        JSON.stringify(grant ? { client_flipbooks: true } : {}),
+      needed_count: () => 2,
+      needed_ptr: () => 1024,
+      needed_kinds_ptr: () => 1088,
+      needed_flipbook_count: suffix,
+      flipbook_tick: tick,
+    });
+    new Uint8Array(memory.buffer, 1024, 32).fill(0xaa);
+    new Uint8Array(memory.buffer, 1056, 32).fill(0xbb);
+    new Uint8Array(memory.buffer, 1088, 2).set([0, 3]);
+    core.receive(bytes, false);
+    g.code = ACCEPT_NEEDS_PAYLOADS;
+    expect(core.receive(bytes, true)).toMatchObject({
+      needed: [
+        { hash: "aa".repeat(32), kind: 0 },
+        {
+          hash: "bb".repeat(32),
+          kind: 3,
+          ...(grant ? { flipbookOnly: true } : {}),
+        },
+      ],
+    });
+    expect(suffix).toHaveBeenCalledTimes(grant ? 1 : 0);
+    if (grant) {
+      expect(core.flipbookTick(1.25, true)).toBe(7);
+      expect(tick).toHaveBeenCalledWith(1250, true);
+    }
+  });
+});
+
 describe("WasmStreamCore cached static subtrees", () => {
   it("keeps hold modes on legacy wasm and resends raise to supporting wasm", () => {
     const { core, instances } = harness();

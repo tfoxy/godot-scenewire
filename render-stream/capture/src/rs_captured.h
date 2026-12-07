@@ -145,8 +145,16 @@ struct PendingTexture {
   std::shared_ptr<TextureJob> job;
 };
 
+namespace flipbooks { struct Frame; }
+
 struct Captured {
   std::shared_ptr<const tweens::Frame> tweens;  // Main-thread poses and Godot frame time.
+  std::optional<std::uint64_t> flipbook_time_us;
+  std::uint64_t flipbook_grant_epoch = 0;
+  std::shared_ptr<const flipbooks::Frame> flipbooks;
+  // A separate view for granted live connections. It holds extra texture entries and bodies.
+  std::shared_ptr<const Captured> flipbook_view;
+  std::shared_ptr<const rs2::Snapshot> flipbook_unprojected_state;
   rs2::Snapshot state;
   // Exactly the hashes payload_refs(state) names: the `ok` image entries in `state.textures`,
   // the surfaces of the `ok` entries in `state.meshes` and the `ok` payload-source shaders in

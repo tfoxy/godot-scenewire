@@ -300,6 +300,7 @@ pub fn replay_every_with_programs(
             }
             Accepted::End
             | Accepted::Tween
+            | Accepted::Flipbook
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

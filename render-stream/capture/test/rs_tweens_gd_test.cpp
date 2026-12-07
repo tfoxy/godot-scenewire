@@ -15,7 +15,7 @@ struct Variant {
 };
 using Dict = std::map<std::string, Variant>;
 using Array = std::vector<Variant>;
-GDExtensionClassMethodInfo begin_method{};
+GDExtensionClassMethodInfo begin_method{}, flipbook_begin{}, flipbook_cancel{};
 bool vector3_bound = false, vector4_bound = false;
 const char *name(const void *p) { return *static_cast<const char *const *>(p); }
 void destroy(void *) {}
@@ -61,6 +61,8 @@ GDExtensionInterfaceFunctionPtr proc(const char *symbol) {
   BIND("classdb_register_extension_class4", [](void *, const void *, const void *, const GDExtensionClassCreationInfo4 *) {});
   BIND("classdb_register_extension_class_method", [](void *, const void *, const GDExtensionClassMethodInfo *m) {
     if (!std::strcmp(name(m->name), "tween_begin")) begin_method = *m;
+    if (!std::strcmp(name(m->name), "flipbook_begin")) flipbook_begin = *m;
+    if (!std::strcmp(name(m->name), "flipbook_cancel")) flipbook_cancel = *m;
   });
   BIND("classdb_register_extension_class_signal", [](void *, const void *, const void *, const GDExtensionPropertyInfo *, GDExtensionInt) {});
   BIND("classdb_unregister_extension_class", [](void *, const void *) {});
@@ -100,18 +102,23 @@ int main() {
   int checks = 0, failures = 0;
   const auto check = [&](bool ok, const char *what) {
     ++checks;
-    if (!ok) { ++failures; std::printf("FAIL tween bridge: %s\n", what); }
+    if (!ok) { ++failures; std::printf("FAIL capture animation bridge: %s\n", what); }
   };
   g_iface.library = &begin_method;
   g_iface.get_proc_address = proc;
   g_iface.variant_destroy = destroy;
   g_iface.get_variant_from_type_constructor = [](Type t) -> GDExtensionVariantFromTypeConstructorFunc {
-    return t == GDEXTENSION_VARIANT_TYPE_DICTIONARY ? from<GDEXTENSION_VARIANT_TYPE_DICTIONARY> : from<GDEXTENSION_VARIANT_TYPE_NIL>;
+    if (t == GDEXTENSION_VARIANT_TYPE_DICTIONARY) return from<GDEXTENSION_VARIANT_TYPE_DICTIONARY>;
+    if (t == GDEXTENSION_VARIANT_TYPE_INT) return from<GDEXTENSION_VARIANT_TYPE_INT>;
+    return from<GDEXTENSION_VARIANT_TYPE_NIL>;
   };
   g_iface.get_variant_to_type_constructor = [](Type t) -> GDExtensionTypeFromVariantConstructorFunc {
+    if (t == GDEXTENSION_VARIANT_TYPE_RECT2) return to<grc::Rect2>;
     if (t == GDEXTENSION_VARIANT_TYPE_VECTOR3) { vector3_bound = true; return to<grc::Vector3>; }
     if (t == GDEXTENSION_VARIANT_TYPE_VECTOR4) { vector4_bound = true; return to<grc::Vector4>; }
     if (t == GDEXTENSION_VARIANT_TYPE_INT) return to<std::int64_t>;
+    if (t == GDEXTENSION_VARIANT_TYPE_FLOAT) return to<double>;
+    if (t == GDEXTENSION_VARIANT_TYPE_BOOL) return to<GDExtensionBool>;
     return to_handle;
   };
   g_iface.variant_get_ptr_destructor = [](Type) { return destroy; };
@@ -128,11 +135,18 @@ int main() {
   g_iface.global_get_singleton = [](const void *) -> void * { return &begin_method; };
   g_iface.classdb_get_method_bind = [](const void *, const void *, GDExtensionInt) -> const void * { return &begin_method; };
   tweens::Value decoded;
-  bool enabled = true;
+  bool enabled = true, flipbook_enabled = true;
+  std::optional<flipbooks::Request> book;
+  std::optional<std::int64_t> stopped;
+  unsigned book_calls = 0;
   std::string why;
   check(capture::gd_capture_register({}, false, &why,
     [&](const std::string &method, const tweens::Value &v) { check(method == "tween_begin", "begin method dispatched"); decoded = v; },
-    [&] { return enabled; }), "capture API registers");
+    [&] { return enabled; }, [&](const std::optional<flipbooks::Request> &value) {
+      book = value;
+      ++book_calls;
+    }, [&](std::optional<std::int64_t> id) { stopped = id; },
+    [&] { return flipbook_enabled; }), "capture API registers");
   check(vector3_bound && vector4_bound, "Vector3 and Vector4 native conversions available to announced endpoints");
   // Keep the red regression diagnostic instead of calling a missing function pointer.
   if (vector3_bound && vector4_bound) {
@@ -161,6 +175,49 @@ int main() {
     decoded = {};
     begin_method.call_func(begin_method.method_userdata, nullptr, args, 1, &result, &error);
     check(std::holds_alternative<std::monostate>(decoded.data), "disabled tween bridge skips decoding and dispatch");
+  }
+  const bool bound = flipbook_begin.call_func && flipbook_begin.ptrcall_func && flipbook_cancel.ptrcall_func;
+  check(bound, "capture registers flip-book begin and cancel");
+  if (bound) {
+    const std::int64_t id = -93, object = 123, start = 456;
+    const double fps = 12.5;
+    const GDExtensionBool loop = true;
+    int texture = 0;
+    const grc::Rect2 rect{{3, 4}, {5, 6}};
+    const Dict explicit_frame{{"texture", {GDEXTENSION_VARIANT_TYPE_OBJECT, &texture}},
+                              {"rect", {GDEXTENSION_VARIANT_TYPE_RECT2, &rect}}};
+    const Array frames{{GDEXTENSION_VARIANT_TYPE_OBJECT, &texture},
+                       {GDEXTENSION_VARIANT_TYPE_DICTIONARY, &explicit_frame}};
+    Dict options{{"flipbook_id", {GDEXTENSION_VARIANT_TYPE_INT, &id}},
+                 {"object_id", {GDEXTENSION_VARIANT_TYPE_INT, &object}},
+                 {"frames", {GDEXTENSION_VARIANT_TYPE_ARRAY, &frames}},
+                 {"fps", {GDEXTENSION_VARIANT_TYPE_FLOAT, &fps}},
+                 {"started_usec", {GDEXTENSION_VARIANT_TYPE_INT, &start}},
+                 {"loop", {GDEXTENSION_VARIANT_TYPE_BOOL, &loop}}};
+    const Variant input{GDEXTENSION_VARIANT_TYPE_DICTIONARY, &options};
+    const void *args[]{&input};
+    Variant result;
+    GDExtensionCallError error{};
+    flipbook_begin.call_func(flipbook_begin.method_userdata, nullptr, args, 1, &result, &error);
+    check(error.error == GDEXTENSION_CALL_OK && book && book->id == id && book->object == 123 &&
+          book->started_us == 456 && book->fps == fps && book->loop && book->frames.size() == 2 &&
+          book->frames[0].texture == &texture && !book->frames[0].destination &&
+          book->frames[1].texture == &texture && book->frames[1].destination == rs2::Rect4{3, 4, 5, 6},
+          "flip-book varcall passes the frame and typed options");
+    options.erase("started_usec");
+    const void *native_args[]{&options};
+    flipbook_begin.ptrcall_func(flipbook_begin.method_userdata, nullptr, native_args, nullptr);
+    check(book && !book->started_us, "flip-book ptrcall preserves an omitted start");
+    options.erase("frames");
+    flipbook_begin.ptrcall_func(flipbook_begin.method_userdata, nullptr, native_args, nullptr);
+    check(!book && book_calls == 3, "malformed options reach the flip-book rejection path");
+    flipbook_enabled = false;
+    flipbook_begin.ptrcall_func(flipbook_begin.method_userdata, nullptr, native_args, nullptr);
+    check(book_calls == 3, "disabled flip-book API skips dispatch");
+    flipbook_enabled = true;
+    const void *cancel_args[]{&id};
+    flipbook_cancel.ptrcall_func(flipbook_cancel.method_userdata, nullptr, cancel_args, nullptr);
+    check(stopped == id, "flip-book cancel ptrcall preserves the signed id");
   }
   capture::gd_capture_unregister();
   std::printf("rs_tweens_gd: %d checks, %d failures\n", checks, failures);

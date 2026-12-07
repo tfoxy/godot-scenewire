@@ -1469,6 +1469,7 @@ pub struct Session {
     pub client_tweens: bool,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
+    pub client_flipbooks: bool,
     pub clear_color: [f32; 4],
     pub root_canvas_xform: [f32; 6],
     pub host_visible_rect: [f32; 4],
@@ -1705,6 +1706,11 @@ fn check_session(
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "loading_previews");
     }
+    let client_flipbooks = version >= 22 && ck.has_key(meta, "client_flipbooks");
+    if client_flipbooks {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "client_flipbooks");
+    }
     let Some(f) = ck.fields(meta, &keys) else {
         return Err(ck.schema("session has the wrong top-level keys or order"));
     };
@@ -1724,6 +1730,9 @@ fn check_session(
             .ok_or_else(|| ck.schema("invalid loading_previews region"))? as u32;
         Some(PreviewGrant { page, region })
     } else { None };
+    if client_flipbooks && ck.boolean(at("client_flipbooks")) != Some(true) {
+        return Err(ck.schema("client_flipbooks must be true"));
+    }
     let expected_protocol = format!("render-stream/{version}");
     if ck.string(at("protocol")) != Some(expected_protocol.as_bytes()) {
         return Err(ck.schema(format!("unknown protocol {}", lossy(ck, at("protocol")))));
@@ -2124,6 +2133,7 @@ fn check_session(
         unknown_item_skip: skip_declared,
         client_tweens,
         loading_previews,
+        client_flipbooks,
         viewports,
         clear_color: [0.0; 4],
         root_canvas_xform: [0.0; 6],
@@ -4933,6 +4943,7 @@ fn check_loading_preview(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) 
 #[derive(Debug)]
 pub enum Decoded {
     Tween(Box<crate::tweens::Record>),
+    Flipbook(Box<crate::flipbooks::Record>),
     Session(Box<Session>),
     Transaction,
     Resource(ResourceMeta),
@@ -5065,7 +5076,8 @@ pub fn decode_record_with(
             Decoded::Resource(_) => "payload".to_string(),
             Decoded::LoadingPreview(_) => "rgba8".to_string(),
             Decoded::Tween(_) => "tween_f32".to_string(),
-            Decoded::End(_)
+            Decoded::Flipbook(_)
+            | Decoded::End(_)
             | Decoded::ItemMeta(_)
             | Decoded::ResourceHint(_)
             | Decoded::ResourceUnhint(_) => "?".to_string(),
@@ -5128,6 +5140,10 @@ fn check_meta(
         }
         Some(b"resource") => Decoded::Resource(check_resource(&mut ck, meta, descs)?),
         Some(b"loading_preview") if version >= 21 => Decoded::LoadingPreview(check_loading_preview(&mut ck, meta, descs)?),
+        Some(b"flipbook") if version >= 22 => {
+            descs.clear();
+            Decoded::Flipbook(Box::new(crate::flipbooks::check_record(&mut ck, meta)?))
+        }
         Some(b"end") => Decoded::End(check_end(&mut ck, meta, descs)?),
         Some(b"item_meta") if version >= 13 => Decoded::ItemMeta(Box::new(
             crate::item_meta::check_record(&mut ck, meta, version, descs)?,

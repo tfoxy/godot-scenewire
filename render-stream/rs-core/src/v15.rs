@@ -66,7 +66,7 @@ pub fn to14_from15(data15: &[u8]) -> Result<Vec<u8>, Error> {
                     None => out.extend_from_slice(rec),
                 }
             }
-            Accepted::Resource { .. } | Accepted::Tween | Accepted::ItemMeta => {
+            Accepted::Resource { .. } | Accepted::Tween | Accepted::Flipbook | Accepted::ItemMeta => {
                 out.extend_from_slice(rec)
             }
         }

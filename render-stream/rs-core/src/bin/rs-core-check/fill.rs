@@ -202,6 +202,7 @@ pub(crate) fn replay(
                 }
                 Accepted::End
                 | Accepted::Tween
+                | Accepted::Flipbook
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

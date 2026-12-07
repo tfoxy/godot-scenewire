@@ -21,6 +21,7 @@
 pub mod ablation;
 mod cover;
 pub mod dynamic;
+mod flipbook;
 pub mod geom;
 pub mod lower;
 mod loading_previews;
@@ -802,6 +803,7 @@ pub struct Applier {
     /// Bitmap text diagnostics, opt-in; never enabled by normal clients.
     census_text: bool,
     pub tweens: crate::tweens::Playback,
+    flipbooks: Option<Box<flipbook::Flipbooks>>,
     pub list: DrawList,
     /// Client-owned TIME pin; absent keeps the carried clock. No TIME reader still uses 0.
     pub pinned_shader_time: Option<f32>,
@@ -1661,6 +1663,7 @@ impl Applier {
             preview_gpu: Default::default(),
             census_text: false,
             tweens: Default::default(),
+            flipbooks: None,
             list: DrawList::new(target),
             pinned_shader_time: None,
             policy: RenderPolicy::default(),
@@ -2230,8 +2233,28 @@ impl Applier {
     ) -> (Lowered, TexSizes, Vec<(Id, i64)>) {
         let t = prof::start();
         let spare = std::mem::take(&mut self.spare);
-        let mut lowered =
-            lower::lower_reusing(&it.commands, tables, self.sabotage.lower, spare.lowered);
+        let selected = self.flipbooks.as_ref().and_then(|books| books.selected(it));
+        let mut lowered = match selected {
+            Some((command, frame))
+                if flipbook::frame_resident(tables.state, &self.resident, frame.texture) =>
+            {
+                lower::lower_flipbook(
+                    &it.commands,
+                    tables,
+                    self.sabotage.lower,
+                    spare.lowered,
+                    command,
+                    frame,
+                )
+            }
+            _ => lower::lower_reusing(&it.commands, tables, self.sabotage.lower, spare.lowered),
+        };
+        // The selected page is a dependency even when the original command is the fallback.
+        if let Some((_, frame)) = selected {
+            if !lowered.texture_deps.contains(&frame.texture) {
+                lowered.texture_deps.push(frame.texture);
+            }
+        }
         // Availability and UV scale depend on a canvas texture's diffuse and a proxy's target.
         // Keep those dependencies before payloads exist, following a diffuse proxy one hop just
         // as TableView::drawable does, so image arrivals re-lower the named items.
@@ -2485,6 +2508,16 @@ impl Applier {
     /// code arrives and compiles ([`Applier::pending_shaders_held`]).
     pub fn defer(&mut self, hash: Hash) {
         self.deferred.insert(hash);
+        if let Some(books) = &mut self.flipbooks {
+            books.deferred.remove(&hash);
+        }
+    }
+
+    /// The payload is only named by flip-book frames. A later ordinary need may promote it.
+    pub fn defer_flipbook(&mut self, hash: Hash) {
+        if self.deferred.insert(hash) {
+            self.flipbooks.get_or_insert_with(Default::default).deferred.insert(hash);
+        }
     }
 
     /// Refuse a failed transcode and defer its replacements in the current texture state, even
@@ -2532,6 +2565,9 @@ impl Applier {
     pub fn prune_deferred(&mut self, named: impl Fn(&Hash) -> bool) -> usize {
         let before = self.deferred.len();
         self.deferred.retain(|h| named(h));
+        if let Some(books) = &mut self.flipbooks {
+            books.deferred.retain(|h| self.deferred.contains(h));
+        }
         before - self.deferred.len()
     }
 
@@ -2546,7 +2582,7 @@ impl Applier {
     /// [`Applier::revisit`] when no transaction is prepared, else that transaction's own apply.
     /// Returns how many textures left residency.
     pub fn restore_unavailable(&mut self, hash: Hash) -> usize {
-        self.deferred.insert(hash);
+        self.defer(hash);
         let ids: Vec<Id> = self
             .resident
             .iter()
@@ -2604,6 +2640,16 @@ impl Applier {
         for h in &arrived {
             self.deferred.remove(h);
         }
+        if let Some(books) = &mut self.flipbooks {
+            let selected: Vec<_> = books
+                .selected_payloads(state, &self.delivery)
+                .filter_map(|(id, h)| arrived.contains(&h).then_some(id))
+                .collect();
+            books.dirty.extend(selected);
+            for hash in &arrived {
+                books.deferred.remove(hash);
+            }
+        }
         self.surfaces_rebuild = true;
         for (id, t) in &state.textures {
             if self
@@ -2618,30 +2664,29 @@ impl Applier {
     }
 
     /// Whether a conditional revisit has pending resource or program work.
-    pub fn needs_revisit(&self, store: &PayloadStore) -> bool {
+    pub fn needs_revisit(&self, state: &ResolvedState, store: &PayloadStore) -> bool {
         (self.loading_placeholder == LoadingPlaceholder::Preview
             && self.preview_applied_revision != self.loading_preview_revision)
             || !self.restore_resized.is_empty()
             || self.programs_dirty
-            || self.deferred.iter().any(|h| store.has_body(h))
+            || match self.flipbooks.as_ref().filter(|b| !b.deferred.is_empty()) {
+                None => self.deferred.iter().any(|h| store.has_body(h)),
+                Some(books) => {
+                    self.deferred
+                        .iter()
+                        .any(|h| !books.deferred.contains(h) && store.has_body(h))
+                        || books.selected_payloads(state, &self.delivery).any(|(_, h)| {
+                            books.deferred.contains(&h) && store.has_body(&h)
+                        })
+                }
+            }
     }
 
-    /// With no transaction waiting: the deferred payloads that reached `store` since the last
-    /// apply are made resident and what draws them is drawn, by an apply of an empty delta over
-    /// the same state. Also after [`Applier::restore_unavailable`], to re-lower what drew the
-    /// textures it took out, and after a [`Applier::set_program`] (a link that settled draws what
-    /// its materials omitted). False (nothing applied) when none of these happened, or while a
-    /// transaction is prepared (its own apply absorbs them).
+    /// With no transaction waiting: make arrived payloads resident and re-lower their users
+    /// through an empty delta. Off-screen flip-book frames can stay in the store until the next
+    /// apply. Also revisits unavailable textures and newly linked programs.
     pub fn revisit(&mut self, state: &ResolvedState, store: &PayloadStore) -> bool {
-        if !(self.loading_placeholder == LoadingPlaceholder::Preview
-            && self.preview_applied_revision != self.loading_preview_revision)
-            && self.restore_resized.is_empty()
-            && !self.programs_dirty
-            && !self.deferred.iter().any(|h| store.has_body(h))
-        {
-            return false;
-        }
-        self.reapply(state, store)
+        self.needs_revisit(state, store) && self.reapply(state, store)
     }
 
     /// With no transaction waiting: an apply of an empty delta over the same state, whatever
@@ -2708,6 +2753,11 @@ impl Applier {
                 self.surface_aliases.remove(&id);
                 self.account.freed += 1;
                 resized.push(id);
+            }
+        }
+        if let Some(books) = &mut self.flipbooks {
+            if std::mem::take(&mut books.textures_dirty) {
+                self.pending.extend(&books.textures);
             }
         }
         let pending = std::mem::take(&mut self.pending);
@@ -3524,7 +3574,11 @@ impl Applier {
         // White retains size-only dependency invalidation.
         let dep_texture_changed = self.loading_placeholder != LoadingPlaceholder::White
             && (!delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty());
-        if !resized.is_empty() || dep_mesh_changed || dep_texture_changed {
+        let book_dirty = self
+            .flipbooks
+            .as_mut()
+            .map_or_else(Vec::new, |books| std::mem::take(&mut books.dirty));
+        if !resized.is_empty() || dep_mesh_changed || dep_texture_changed || !book_dirty.is_empty() {
             let serial = self.serial;
             self.deps.maybe_rebuild(&self.items);
             // PH2: the dependents of what changed (`DepIndex`), else (the oracle) every item; each
@@ -3580,7 +3634,7 @@ impl Applier {
             } else {
                 listed
             };
-            let stale: Vec<Id> = listed
+            let mut stale: Vec<Id> = listed
                 .filter(|(_, rec)| rec.lowered_at != serial)
                 .filter(|(_, rec)| {
                     rec.tex_sizes.iter().any(|(t, s)| {
@@ -3607,6 +3661,15 @@ impl Applier {
                 })
                 .map(|(id, _)| *id)
                 .collect();
+            if !book_dirty.is_empty() {
+                stale.extend(book_dirty.into_iter().filter(|id| {
+                    items.get(id).is_some_and(|rec| rec.lowered_at != serial)
+                        && !(hold_frozen && self.frozen.contains_key(id))
+                        && !(static_active && self.static_holds(*id))
+                }));
+                stale.sort_unstable();
+                stale.dedup();
+            }
             for id in stale {
                 let Some(it) = state.items.get(&id) else {
                     continue;

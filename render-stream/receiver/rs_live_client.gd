@@ -69,7 +69,7 @@ var _descriptor_hello: String = ""
 var peer: WebSocketPeer = null
 var url: String = ""
 var inbound_buffer_bytes: int = 0
-## 6 through 19: the subprotocol offered and the hello sent (RS_RECEIVER_PROTOCOL).
+## 6 through 22: the subprotocol offered and the hello sent (RS_RECEIVER_PROTOCOL).
 var version: int = 6
 
 
@@ -285,7 +285,7 @@ func connect_descriptor(d: Dictionary) -> Error:
 	descriptor = result
 	version = RsWire.as_int(descriptor["protocol"])
 	if version < 16:
-		last_error = "connect_descriptor requires protocol 16..19"
+		last_error = "connect_descriptor requires protocol 16..22"
 		return ERR_INVALID_PARAMETER
 	resource_base = str(descriptor["resourceBase"])
 	var presentation: Array = descriptor.get("presentation", [640, 360])

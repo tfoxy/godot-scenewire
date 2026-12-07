@@ -6,7 +6,7 @@
 //!   rs-core-check transcode --roundtrip <recording.rs12>...
 //!   rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]
 //!   rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]
-//!   rs-core-check validate <recording>... [--version 2..17] [--recover]
+//!   rs-core-check validate <recording>... [--version 2..22] [--recover]
 //!                          [--item-meta-asked <request json>|none] [--item-meta-dump <path>]
 //!   rs-core-check apply-bench <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
@@ -25,7 +25,7 @@
 //!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]
 //!   rs-core-check motion <recording> [--store <dir>] [--why]
 //!
-//! `goldens` runs golden-2 ... golden-19 (exits non-zero on any failing check). `transcode` (W13a,
+//! `goldens` runs golden-2 ... golden-22 (exits non-zero on any failing check). `transcode` (W13a,
 //! render-stream-13.md "Forms and transcode") converts a /12 recording to /13 or back, refusing an
 //! invalid input with the decoder's error code. ID3 (render-stream-14.md "Tools"): `--to 13` of a
 //! /14 recording drops its item_meta v2 columns and grant names (and the records and re-stamped
@@ -104,7 +104,7 @@ static GLOBAL: Counting = Counting;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  rs-core-check goldens [--dir <protocol dir>] [--only <2..19>] [--sabotage skip-payload-hash|early-prune|no-predict-reset]\n  \
+        "usage:\n  rs-core-check goldens [--dir <protocol dir>] [--only <2..22>] [--sabotage skip-payload-hash|early-prune|no-predict-reset]\n  \
          rs-core-check transcode --to 12|13|14|16|18 [--stale] [--zr-sabotage overrun|short-run] <in> <out>\n  \
          rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
@@ -112,7 +112,7 @@ fn usage() -> ExitCode {
          rs-core-check apply-bench <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--programs synthetic]\n  \
          rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
          rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]\n  \
-         rs-core-check validate <recording>... [--version 2..17] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
+         rs-core-check validate <recording>... [--version 2..22] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
          rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]\n  \
          rs-core-check client-diff <recording>... [--store <dir>] [--sabotage ph2-skip-body-digest|ph2-skip-dep-texture|ph2-park-stale|ph2-skip-material-textures]\n  \
          rs-core-check draw-skip-diff <recording>... [--store <dir>] [--every N] [--sabotage ph3-drop-pending]\n  \
@@ -351,6 +351,7 @@ fn record_type(r: &Accepted) -> &'static str {
         Accepted::End => "end",
         Accepted::ItemMeta => "item_meta",
         Accepted::Tween => "tween",
+        Accepted::Flipbook => "flipbook",
         Accepted::ResourceHint { .. } => "resource_hint",
         Accepted::ResourceUnhint { .. } => "resource_unhint",
         Accepted::LoadingPreview { .. } => "loading_preview",
@@ -986,6 +987,7 @@ fn cmd_pick_bench(args: &Args) -> ExitCode {
                 }
                 Accepted::End
                 | Accepted::Tween
+                | Accepted::Flipbook
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -1189,6 +1191,7 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                 }
                 Accepted::End
                 | Accepted::Tween
+                | Accepted::Flipbook
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -1589,6 +1592,7 @@ fn cmd_walk_diff(args: &Args) -> ExitCode {
                     }
                     Accepted::End
                     | Accepted::Tween
+                    | Accepted::Flipbook
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }
@@ -1909,6 +1913,7 @@ fn cmd_material_diff(args: &Args) -> ExitCode {
                     }
                     Accepted::End
                     | Accepted::Tween
+                    | Accepted::Flipbook
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }
@@ -2170,6 +2175,7 @@ fn cmd_client_diff(args: &Args) -> ExitCode {
                     }
                     Accepted::End
                     | Accepted::Tween
+                    | Accepted::Flipbook
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }
@@ -2482,6 +2488,7 @@ fn cmd_scissors(args: &Args) -> ExitCode {
                 }
                 Accepted::End
                 | Accepted::Tween
+                | Accepted::Flipbook
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -2573,6 +2580,7 @@ fn cmd_lowered(args: &Args) -> ExitCode {
                 }
                 Accepted::End
                 | Accepted::Tween
+                | Accepted::Flipbook
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -3196,6 +3204,7 @@ fn cmd_draw_skip_diff(args: &Args) -> ExitCode {
                     }
                     Accepted::End
                     | Accepted::Tween
+                    | Accepted::Flipbook
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }

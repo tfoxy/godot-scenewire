@@ -228,6 +228,7 @@
 #include "rs_carrier_gd.h"
 #include "rs_capture_gd.h"
 #include "rs_tweens_host.h"
+#include "rs_flipbooks_host.h"
 #include "rs_carrier_set.h"
 #include "rs_net_module.h"
 #include "rs_expose.h"
@@ -470,6 +471,7 @@ struct Live {
   // G2c2: what the server serves over HTTP. Declared before `server`, which holds a pointer to
   // it, so it outlives the server.
   std::unique_ptr<rs::ServedResources> served;
+  bool served_flipbook_extras = false;
   std::unique_ptr<audio::AudioResources> audio_resources;
   // wss on `ws`, from the net module, when GRC_LIVE_TLS_CERT/KEY are
   // set. Declared before `carriers`, whose `ws` server holds a pointer to it.
@@ -1017,7 +1019,8 @@ std::string result_json() {
   if (g_stream.gate8.speaks_v8()) {
     json.key("gate8").object_begin();
     json.field("file_stream_version", static_cast<int64_t>(
-                   g_stream.gate8.speaks_v19()   ? 19
+                   g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? 22
+                   : g_stream.gate8.speaks_v19()   ? 19
                    : g_stream.gate8.speaks_v18()   ? 18
                    : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? 17
                    : g_stream.gate8.speaks_v16() ? 16
@@ -3365,7 +3368,8 @@ void stream_start() {
   // ID3: GRC_STREAM_VERSION=14 selects /14 (render-stream-14.md): /13 plus item_meta v2.
   // GRC_STREAM_VERSION=15 selects /15 (render-stream-15.md): /14 plus hints and size_override.
   // VS2: GRC_STREAM_VERSION=16 selects /16 (render-stream-16.md): /15 plus viewport surfaces.
-  session.version = g_stream.gate8.file_version == rs2::ProtocolVersion::V21 ? rs2::ProtocolVersion::V21
+  session.version = g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? rs2::ProtocolVersion::V22
+                  : g_stream.gate8.file_version == rs2::ProtocolVersion::V21 ? rs2::ProtocolVersion::V21
                   : g_stream.gate8.file_version == rs2::ProtocolVersion::V20 ? rs2::ProtocolVersion::V20
                     : g_stream.gate8.speaks_v19() ? rs2::ProtocolVersion::V19
                     : g_stream.gate8.speaks_v18()   ? rs2::ProtocolVersion::V18
@@ -3913,7 +3917,7 @@ void stream_start() {
                                                    rs2::kSubprotocolV11, rs2::kSubprotocolV12,
                                                    rs2::kSubprotocolV13, rs2::kSubprotocolV14,
                                                    rs2::kSubprotocolV15, rs2::kSubprotocolV16,
-                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20, rs2::kSubprotocolV21};
+                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20, rs2::kSubprotocolV21, rs2::kSubprotocolV22};
     {
       // ID3: the list itself, for the pure-path check (identical without a v2 grant).
       std::string names;
@@ -5546,6 +5550,9 @@ void stream_publish(uint64_t frame) {
   if (g_live.hub && g_live.hub->tweens().on()) {
     g_live.hub->tweens().observe_materials(rs::tweens::ticks_usec(),rs::tweens::resolve_material);
   }
+  if (g_live.hub && !g_live.hub->has_flipbook_viewer() && g_live.hub->flipbooks().needs_binding()) {
+    g_live.hub->flipbooks().bind_pending(rs::tweens::ticks_usec(), rs::flipbooks::resolve_target);
+  }
   if (g_stream.publisher == nullptr && !live_wants && !serving) {
     // Credit and publish pacing must not move an omitted start to the next send.
     if (g_live.hub && g_live.hub->tweens().on()) {
@@ -5575,6 +5582,14 @@ void stream_publish(uint64_t frame) {
   if (g_live.hub && g_live.hub->tweens().on()) {
     snapshot.tweens = std::make_shared<const rs::tweens::Frame>(
         g_live.hub->tweens().snapshot(rs::tweens::ticks_usec(),rs::tweens::resolve_node,rs::tweens::resolve_material));
+  }
+  if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
+    snapshot.flipbook_time_us = snapshot.tweens ? snapshot.tweens->t_us : rs::tweens::ticks_usec();
+    auto &flipbooks = g_live.hub->flipbooks();
+    snapshot.flipbook_grant_epoch = flipbooks.grant_epoch();
+    snapshot.flipbooks = flipbooks.sample(snapshot, *snapshot.flipbook_time_us,
+                                         rs::flipbooks::texture_id, rs::flipbooks::read_image,
+                                         rs::flipbooks::source_alive);
   }
   if (g_meta.grant != 0) {
     item_meta_frame(frame);  // TAG1: off, one branch; on, the frame's new items
@@ -5631,12 +5646,16 @@ void stream_publish(uint64_t frame) {
     publish_epoch = ready.epoch;
     snapshot_ns = ready.snapshot_ns;
   }
+  if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
+    snapshot.flipbook_view = g_live.hub->flipbooks().project(snapshot);
+  }
   // The retained payloads -- the mirror's current ones, those the previous
   // publication still pins and (G2c2) those still servable over HTTP -- stay within
   // GRC_RESOURCE_BUDGET_BYTES.
   {
     // P3-CAP: the union's bytes without copying the maps into one (payload_union_bytes).
-    std::vector<const rs::PayloadMap *> retained = {&snapshot.payloads};
+    const auto &payloads = snapshot.flipbook_view ? snapshot.flipbook_view->payloads : snapshot.payloads;
+    std::vector<const rs::PayloadMap *> retained = {&payloads};
     if (g_stream.publisher != nullptr && g_stream.publisher->last_published() != nullptr) {
       retained.push_back(&g_stream.publisher->last_published()->payloads);
     }
@@ -5650,6 +5669,25 @@ void stream_publish(uint64_t frame) {
     }
     if (serving) {
       retained_bytes += g_live.served->retained_bytes_beyond(retained);
+      if (g_live.served_flipbook_extras && retained_bytes > g_stream.budget_bytes) {
+        const bool publishing_extras = snapshot.flipbook_view && snapshot.flipbooks &&
+                                      !snapshot.flipbooks->extras.empty();
+        retained_bytes = g_live.served->recount_after_flipbooks(retained, g_live.hub->base_payloads(),
+            retained_bytes, g_stream.budget_bytes, publish_frame, publishing_extras);
+      }
+    }
+    if (retained_bytes > g_stream.budget_bytes && snapshot.flipbook_view) {
+      // Supplemental textures must not cause the ordinary stream to hit the shared budget.
+      retained.front() = &snapshot.payloads;
+      g_live.hub->close_flipbook_viewers(publish_frame);
+      snapshot.flipbook_view.reset();
+      snapshot.flipbooks.reset();
+      retained_bytes = rs::payload_union_bytes(retained);
+      if (serving) {
+        g_live.served->retire(snapshot.payloads, g_live.hub->base_payloads(), publish_frame, nullptr);
+        g_live.served_flipbook_extras = false;
+        retained_bytes += g_live.served->retained_bytes_beyond(retained);
+      }
     }
     g_stream.retained_bytes_max = std::max(g_stream.retained_bytes_max, retained_bytes);
     if (retained_bytes > g_stream.budget_bytes) {
@@ -5712,13 +5750,21 @@ void stream_publish(uint64_t frame) {
       }
       // Phase 1: everything the hub may send now is servable before it goes out.
       std::vector<const rs::PayloadMap *> sendable = g_live.hub->held_payloads();
-      sendable.insert(sendable.begin(), &published->payloads);
+      const auto &payloads = published->flipbook_view ? published->flipbook_view->payloads : published->payloads;
+      if (published->flipbook_view && published->flipbooks && !published->flipbooks->extras.empty()) {
+        g_live.served_flipbook_extras = true;
+      }
+      sendable.insert(sendable.begin(), &payloads);
       g_live.served->pin(sendable, frame, serve_events);
     }
     g_live.hub->on_frame_shared(frame, monotonic_ns(), shared, publish_epoch, snapshot_ns);
     if (serving && !pin_late) {
       // Phase 2: retained := current ∪ every connection's base; the rest is retired.
-      g_live.served->retire(published->payloads, g_live.hub->base_payloads(), frame, serve_events);
+      const bool retire_extras = g_live.served_flipbook_extras && !g_live.hub->has_flipbook_viewer();
+      const auto &payloads = !retire_extras && published->flipbook_view
+          ? published->flipbook_view->payloads : published->payloads;
+      g_live.served->retire(payloads, g_live.hub->base_payloads(), frame, serve_events);
+      if (retire_extras) g_live.served_flipbook_extras = false;
       if (g_hc_shadow && g_hc_shadow_budget.empty()) {
         g_hc_shadow_budget = g_live.served->shadow_failure();  // HC4b: serving's own oracle
       }
@@ -7337,6 +7383,8 @@ cap::Value::Object api_state() {
   }
   if (g_live.hub) snapshot["client_tweens"] =
       g_live.hub->tweens().state(g_stream.gate8.file_version >= rs2::ProtocolVersion::V19);
+  if (g_live.hub && g_stream.gate8.file_version >= rs2::ProtocolVersion::V22)
+    snapshot["client_flipbooks"] = g_live.hub->flipbooks().state();
   if (g_live.hub && g_stream.gate8.file_version >= rs2::ProtocolVersion::V21) {
     const auto &p = g_live.hub->preview_counters();
     cap::Value::Array times;
@@ -7931,6 +7979,20 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
         }, []() {
           return std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub &&
                  g_live.hub->tweens().on();
+        }, [](const std::optional<rs::flipbooks::Request> &request) {
+          auto &books = g_live.hub->flipbooks();
+          if (!request) {
+            books.retire_idle(rs::flipbooks::resolve_target, rs::flipbooks::source_alive);
+            books.reject_begin("invalid-record");
+          } else {
+            books.begin(*request, rs::tweens::ticks_usec(), rs::flipbooks::resolve_target,
+                        rs::flipbooks::resolve_source, rs::flipbooks::source_alive);
+          }
+        }, [](std::optional<std::int64_t> id) {
+          g_live.hub->flipbooks().cancel(id, rs::flipbooks::resolve_target, rs::flipbooks::source_alive);
+        }, []() {
+          return std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub &&
+                 g_stream.gate8.file_version >= rs2::ProtocolVersion::V22;
         })) {
       log_line("capture class: " + why);
     }

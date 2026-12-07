@@ -183,6 +183,9 @@ void hooks_set_shader_time_carried(bool carried);
 bool hooks_adopt_texture(uint64_t rid, void *image_object, rs2::AdoptedContent content,
                          const char *source, bool *decoded);
 // Prepare a body at the arm without publishing it; adoption still happens at first reference.
+// Build the same body/worker job as a captured image without registering a mirror entry.
+rs::PayloadCopy hooks_flipbook_texture_copy(void *image_object, rs::PayloadPtr *bytes,
+                                            rs::TextureJobPtr *job);
 bool hooks_warm_texture(void *image_object, rs::WarmBody *out);
 bool hooks_adopt_texture_warm(uint64_t rid, rs::WarmBody body, rs2::AdoptedContent content,
                               const char *source, bool *decoded);

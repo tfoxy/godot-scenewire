@@ -11,7 +11,7 @@
 // the host's tap from the same full (the capture's live tap holds the uncoded messages too).
 //
 // Bounding. A full transaction re-establishes the whole state, so the records before it are
-// dropped (all but those since the transaction before it: the full's own `tween`/`item_meta`, which go
+// dropped (all but those since the transaction before it: the full's own `flipbook`, `tween` and `item_meta` records, which go
 // immediately before it, and inline payloads) and the ring restarts at the full (drop-oldest at the only place a drop is safe: a
 // delta depends on every record before it, so dropping a delta would make the recording
 // unplayable). Between fulls the ring grows with the stream; `maxBytes` caps it and, once
@@ -33,6 +33,7 @@ export type RecordKind =
   | "resource"
   | "item_meta"
   | "tween"
+  | "flipbook"
   | "end";
 
 export interface RecorderOptions {
@@ -54,7 +55,7 @@ export interface Recording {
   /** Fetched resource bodies by hex SHA-256, so a later replay can apply without the host. A
    * snapshot: later fetches do not change an exported map. */
   resources: ReadonlyMap<string, Uint8Array>;
-  /** Records captured (transactions + resources + item_meta + tween + end). */
+  /** Records captured (transactions + resources + item_meta + tween + flipbook + end). */
   records: number;
   /** The seq of the last full the recording starts at (0: the session). */
   fullSeq: number;
@@ -95,8 +96,8 @@ export function createRecorder(
   let records: Uint8Array[] = [];
   /** How many of `records`' last entries arrived after the last transaction. */
   let sinceTx = 0;
-  // A tween prefix becomes exportable only with its associated transaction.
-  let pendingTweenAt: number | null = null;
+  // An animation prefix becomes exportable only with its associated transaction.
+  let pendingAnimationAt: number | null = null;
   /** While stopped: the non-transaction records since the last transaction (the next full's). */
   let preamble: Uint8Array[] = [];
   let preambleBytes = 0;
@@ -124,7 +125,7 @@ export function createRecorder(
       sessionBytes = bytes;
       records = [];
       sinceTx = 0;
-      pendingTweenAt = null;
+      pendingAnimationAt = null;
       preamble = [];
       preambleBytes = 0;
       recordsBytes = 0;
@@ -171,7 +172,7 @@ export function createRecorder(
         preamble = [];
         preambleBytes = 0;
         sinceTx = 0;
-        pendingTweenAt = null;
+        pendingAnimationAt = null;
         return;
       }
       if (overflow) {
@@ -211,8 +212,9 @@ export function createRecorder(
         }
         return;
       }
-      if (kind === "tween") pendingTweenAt = records.length;
-      if (isTx) pendingTweenAt = null;
+      if (kind === "flipbook" || kind === "tween")
+        pendingAnimationAt ??= records.length;
+      if (isTx) pendingAnimationAt = null;
       records.push(bytes);
       recordsBytes += bytes.byteLength;
       recordsCount++;
@@ -242,7 +244,9 @@ export function createRecorder(
           overflow,
         };
       const exportRecords =
-        pendingTweenAt === null ? records : records.slice(0, pendingTweenAt);
+        pendingAnimationAt === null
+          ? records
+          : records.slice(0, pendingAnimationAt);
       const total =
         sessionBytes.byteLength +
         exportRecords.reduce((n, r) => n + r.byteLength, 0);

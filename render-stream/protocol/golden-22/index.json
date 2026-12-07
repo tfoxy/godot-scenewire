@@ -1,0 +1,210 @@
+{
+  "schema": "render-stream-22-golden-index/1",
+  "protocol": "render-stream/22",
+  "valid": [
+    {
+      "file": "begin-cancel.rs22",
+      "sha256": "fd6d1adbbcd44f9231922909fc3a7a80ff8750997dc6c5ed14e2c992a7fb6612"
+    },
+    {
+      "file": "coexist.rs22",
+      "sha256": "5c8f022811b56f774f6e9ec36a4e7a72b3cf49aba2902abc4164dfe637442345"
+    },
+    {
+      "file": "no-request.rs22",
+      "sha256": "38bc5018bd96a4bd0c1a9d2a8b41536a8d37fe4ae791e366e1e52da05fa9fe21"
+    },
+    {
+      "file": "full-capacity.rs22",
+      "sha256": "bd23bd68b74d529b776517780126274be7d97b2c5b6fea0d5729428af0406e32"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid/ungranted.rs22",
+      "sha256": "cc0ebbb78491019c62729d97dfd934a0834d2e16a32acd1b220e505a0676fd98",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/ungranted-time.rs22",
+      "sha256": "579c9097766e00f6d4e0ff931b9cc7aaf78d3e0f163f266f5c6bd23f3bb40cf4",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/grant-false.rs22",
+      "sha256": "d00dcf8868dfa54da92b61ff609440e12fdd7354f79f84396f4d494146f00d1e",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/grant-order.rs22",
+      "sha256": "c31f82d7902528bdde213b6d1ad8a81c5370818bd4df3d7f4541b2a0e3e541f1",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-id.rs22",
+      "sha256": "acdd539435b1809df6dd67499236df28d5d514776fb0f423bc2109aa09866f58",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-loop.rs22",
+      "sha256": "db3b93eb8f7c654e6071c5d1041c6cf0a809d4377319dc8d3e77cc84edadd24b",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-op.rs22",
+      "sha256": "4a740e92956d0dd67e34b8d93776aa6e88e4072704cf7d576e6a4cacff2da481",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/unexpected-block.rs22",
+      "sha256": "aec3a215abc0cd508674823a3b39e7fd6d9efc4009ea491626e5fee35267180f",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-cancel.rs22",
+      "sha256": "4378afd87ecdcb98cb75c862741db0c25bbe0995cdcc32b5b53ab9271933f186",
+      "error": "meta-schema",
+      "version": 22
+    },
+    {
+      "file": "invalid/missing-time.rs22",
+      "sha256": "373cad71aff870b6a6de741e25263118a8004bec4e22ba3955ad803ded6d67d5",
+      "error": "flipbook-association",
+      "version": 22
+    },
+    {
+      "file": "invalid/mismatch.rs22",
+      "sha256": "deb104614c68ae0e19bf5d2d6f165d422fd08a1cd50816f671b746035c5007b6",
+      "error": "flipbook-association",
+      "version": 22
+    },
+    {
+      "file": "invalid/orphan.rs22",
+      "sha256": "a9be038dc9088ab2d6219c22cf2a3e4f66ffc688b0ec6e25b462f04115ddb2ff",
+      "error": "flipbook-association",
+      "version": 22
+    },
+    {
+      "file": "invalid/duplicate-record.rs22",
+      "sha256": "49a389b89a8bf3ef942d0602d48772d3a568fb17bbd618ad1da7677781634d93",
+      "error": "flipbook-association",
+      "version": 22
+    },
+    {
+      "file": "invalid/interposed.rs22",
+      "sha256": "107eecf80f491026a433e163a9f6fbe8920bdf40b71d3bdeae75998952336718",
+      "error": "flipbook-association",
+      "version": 22
+    },
+    {
+      "file": "invalid/future-begin.rs22",
+      "sha256": "9b7695bd15c0f380b32368adc271c8d130c0fc7ca392454aafd37f1bdf0d22ac",
+      "error": "flipbook-time",
+      "version": 22
+    },
+    {
+      "file": "invalid/decreasing-time.rs22",
+      "sha256": "beecb433b8399789941c72b80b27a03c186baf16449ca38febbc7d78fd5bfd31",
+      "error": "flipbook-time",
+      "version": 22
+    },
+    {
+      "file": "invalid/too-many.rs22",
+      "sha256": "e88379cf8786589b2f36c7936982d499f51944fea99b0bd3d60103fede19ff52",
+      "error": "flipbook-frames",
+      "version": 22
+    },
+    {
+      "file": "invalid/no-frames.rs22",
+      "sha256": "925218aca350315591f20d8ad902e98023d2a5b7ca31844dc6cb20d342e81d7d",
+      "error": "flipbook-frames",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-tuple.rs22",
+      "sha256": "05e81e6c56af0d5b0b23458cb8aab425ae9068f989e0fa996c179391771e73d0",
+      "error": "flipbook-frames",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-rect.rs22",
+      "sha256": "ed03992ee6cc9ee094a1918860560750104d21a630a73c651eb7286bafb5e0dd",
+      "error": "flipbook-frames",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-destination-size.rs22",
+      "sha256": "7491b1ac4db055b19f6594d2dbfc2d45cb057ed4c0635f8515cf2258ce5c9778",
+      "error": "flipbook-frames",
+      "version": 22
+    },
+    {
+      "file": "invalid/bad-destination-coordinate.rs22",
+      "sha256": "d99aff065c1e8c837a20a7131bb0c044185d4fee811a3a54042f0dceebc2b8d2",
+      "error": "flipbook-frames",
+      "version": 22
+    },
+    {
+      "file": "invalid/fps-high.rs22",
+      "sha256": "ce95ec4485acf4d8d9e3448ae4b7e79e34398393e94bdf891f9764a1c3cfd4c2",
+      "error": "flipbook-fps",
+      "version": 22
+    },
+    {
+      "file": "invalid/fps-zero.rs22",
+      "sha256": "18a425858b28f6cde213804b9f9b7164b8e34371051526e330a2ee631d186dbb",
+      "error": "flipbook-fps",
+      "version": 22
+    },
+    {
+      "file": "invalid/missing-item.rs22",
+      "sha256": "5fa9d631bbb7bf90fdf68b41c079f82ff3630d101ea6b3bf5efedd7eaa7656ed",
+      "error": "flipbook-target",
+      "version": 22
+    },
+    {
+      "file": "invalid/command-range.rs22",
+      "sha256": "9fc9efb5db2bce62efba1a20e634de5c1447687f27e1ba0b88823cb9f66b7049",
+      "error": "flipbook-target",
+      "version": 22
+    },
+    {
+      "file": "invalid/wrong-command.rs22",
+      "sha256": "aa82d483e01140c142802e88d36c20772581be382a0a05877c9bd669adff9827",
+      "error": "flipbook-target",
+      "version": 22
+    },
+    {
+      "file": "invalid/missing-texture.rs22",
+      "sha256": "4d4b8b0a813fdb4ca20afbbe1bf796dd8ec3a7a49bf44efa28466b56677b1e8c",
+      "error": "flipbook-texture",
+      "version": 22
+    },
+    {
+      "file": "invalid/duplicate-id.rs22",
+      "sha256": "2e7619374e2f8bb957b1528454ab7bb52fefd8676428a7258feeacf56b1adbd0",
+      "error": "flipbook-id",
+      "version": 22
+    },
+    {
+      "file": "invalid/record-below22.rs21",
+      "sha256": "6dab2d9a64243566d34d1a3546740fa7cd54d92607e710da947b635fcbe3971d",
+      "error": "meta-schema",
+      "version": 21
+    },
+    {
+      "file": "invalid/grant-below22.rs21",
+      "sha256": "2f57c71266557fba4905b7b9772efffc814a54d4d26c5f997b405a1c9f455d4f",
+      "error": "meta-schema",
+      "version": 21
+    }
+  ]
+}

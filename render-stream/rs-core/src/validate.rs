@@ -112,6 +112,8 @@ pub enum Accepted {
     /// it describes is accepted, which then updates [`Validator::item_meta`]. Nothing to apply.
     ItemMeta,
     Tween,
+    /// /22 events, awaiting their associated transaction.
+    Flipbook,
     /// /15: a `resource_hint` for `hash`, now in [`Validator::hints`] ([`Validator::hint`] reads
     /// it). Advisory: nothing to apply.
     ResourceHint { hash: Hash },
@@ -820,6 +822,7 @@ pub struct Validator {
     tween_error: Option<Error>,
     tween_registry: crate::tweens::Registry,
     tween_time: Option<i64>,
+    flipbooks: Option<Box<crate::flipbooks::Validation>>,
     // ---- /15 (render-stream-15.md "Resource hints"); empty below /15.
     /// The hints in effect: hinted and not unhinted since.
     hints: HashMap<Hash, Box<ResourceHint>>,
@@ -1889,6 +1892,7 @@ impl Validator {
                     Decoded::ResourceUnhint(_) => "resource_unhint",
                     Decoded::Session(_) => "session",
                     Decoded::Tween(_) => "tween",
+                    Decoded::Flipbook(_) => "flipbook",
                     Decoded::LoadingPreview(_) => "loading_preview",
                 };
                 return Err(Error::new(
@@ -1950,6 +1954,8 @@ impl Validator {
             DigestPolicy::Deferred | DigestPolicy::Never => None,
         };
         let version = opts.version;
+        let flipbooks = session.client_flipbooks
+            .then(|| Box::new(crate::flipbooks::Validation::new()));
         Ok(Validator {
             opts,
             no_prune: false,
@@ -2017,6 +2023,7 @@ impl Validator {
             tween_error: None,
             tween_registry: Default::default(),
             tween_time: None,
+            flipbooks,
             hints: HashMap::new(),
             hints_fresh: Vec::new(),
             viewports_on: session_viewports_on,
@@ -2069,9 +2076,20 @@ impl Validator {
         self.tween_error = None;
         self.tween_ready = None;
         self.tween_registry = Default::default();
+        if let Some(flipbooks) = &mut self.flipbooks {
+            flipbooks.reset();
+        }
     }
     pub fn tween_record(&self) -> Option<&crate::tweens::Record> {
         self.tween_ready.as_deref()
+    }
+    /// Events associated with the last accepted transaction.
+    pub fn flipbook_record(&self) -> Option<&crate::flipbooks::Record> {
+        self.flipbooks.as_ref()?.ready.as_deref()
+    }
+    /// Surviving announcements in the newest accepted host state, including folded transactions.
+    pub fn flipbook_begins(&self) -> impl Iterator<Item = &std::sync::Arc<crate::flipbooks::Begin>> {
+        self.flipbooks.iter().flat_map(|books| books.begins())
     }
     pub fn tween_time(&self) -> Option<i64> {
         self.tween_time
@@ -2303,6 +2321,9 @@ impl Validator {
         self.tween_error = None;
         self.tween_ready = None;
         self.tween_registry = Default::default();
+        if let Some(flipbooks) = &mut self.flipbooks {
+            flipbooks.reset();
+        }
     }
 
     /// W11d: whether a transport skip awaits its full transaction.
@@ -2314,6 +2335,8 @@ impl Validator {
     pub fn finish(&self) -> Result<(), Error> {
         if self.tween_pending.is_some() {
             Err(Error::new("tween-association", "orphan tween at end of input"))
+        } else if self.flipbooks.as_ref().is_some_and(|f| f.pending.is_some()) {
+            Err(Error::new("flipbook-association", "orphan flipbook at end of input"))
         } else if self.end_seen {
             Ok(())
         } else {
@@ -2345,6 +2368,12 @@ impl Validator {
         if !self.session.client_tweens && record.get(8..).is_some_and(|m|m.starts_with(b"{\"type\":\"tween\"")) {
             return Err(Error::new("meta-schema","tween without grant"));
         }
+        if self.opts.version >= 22
+            && self.flipbooks.is_none()
+            && record.get(8..).is_some_and(|m| m.starts_with(b"{\"type\":\"flipbook\""))
+        {
+            return Err(Error::new("meta-schema", "flipbook without grant"));
+        }
         let t = prof::start();
         let decoded = meta::decode_record(
             record,
@@ -2369,6 +2398,11 @@ impl Validator {
             }
             other => other?,
         };
+        if self.flipbooks.as_ref().is_some_and(|f| f.pending.is_some())
+            && !matches!(decoded, Decoded::Transaction | Decoded::ItemMeta(_) | Decoded::Tween(_))
+        {
+            return Err(Error::new("flipbook-association", "orphan or interposed flipbook record"));
+        }
         if self.tween_pending.is_some()
             && !matches!(decoded, Decoded::Transaction | Decoded::ItemMeta(_))
         {
@@ -2422,6 +2456,18 @@ impl Validator {
                 let hash = p.hash;
                 self.preview = Some(p);
                 Accepted::LoadingPreview { hash }
+            }
+            Decoded::Flipbook(r) => {
+                let Some(flipbooks) = &mut self.flipbooks else {
+                    return Err(Error::new("meta-schema", "flipbook without grant"));
+                };
+                if self.item_meta_pending.is_some() {
+                    return Err(Error::new("flipbook-association", "flipbook follows item_meta"));
+                }
+                self.bytes_total += record.len() as u64;
+                self.max_record_bytes = self.max_record_bytes.max(record.len() as u64);
+                flipbooks.pending = Some(r);
+                Accepted::Flipbook
             }
             Decoded::Tween(r) => {
                 self.item_meta_orphan(offset, "a tween record")?;
@@ -2796,7 +2842,19 @@ impl Validator {
         if self.session.client_tweens && self.tx.t_us.is_none() {
             return Err(Error::new("tween-association", "granted transaction missing t_us"));
         }
-        if !self.session.client_tweens && self.tx.t_us.is_some() {
+        if let Some(flipbooks) = &self.flipbooks {
+            let time = self.tx.t_us.ok_or_else(|| {
+                Error::new("flipbook-association", "granted transaction missing t_us")
+            })?;
+            if flipbooks.pending.as_ref()
+                .is_some_and(|r| r.seq != self.tx.seq || r.frame != self.tx.frame || r.time != time)
+            {
+                return Err(Error::new("flipbook-association", "flipbook transaction mismatch"));
+            }
+            if self.tween_time.is_some_and(|old| time < old) {
+                return Err(Error::new("flipbook-time", "decreasing t_us"));
+            }
+        } else if !self.session.client_tweens && self.tx.t_us.is_some() {
             return Err(Error::new("meta-schema", "t_us requires a tween grant"));
         }
         if let Some(time) = self.tx.t_us {
@@ -2876,7 +2934,7 @@ impl Validator {
             }
         }
         let registry = if result.is_ok() {
-            if let Some(time) = self.tx.t_us {
+            if let Some(time) = self.tx.t_us.filter(|_| self.session.client_tweens) {
                 match self.tween_registry.transaction(
                     time,
                     self.tween_pending.as_deref(),
@@ -2894,6 +2952,11 @@ impl Validator {
         } else {
             None
         };
+        if result.is_ok() {
+            if let Some(flipbooks) = &mut self.flipbooks {
+                result = flipbooks.transaction(&self.state, self.tx.is_full());
+            }
+        }
         if let Err(e) = result {
             self.rollback();
             return Err(e);

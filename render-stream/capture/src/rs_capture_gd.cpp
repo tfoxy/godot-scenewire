@@ -13,6 +13,8 @@ constexpr auto kString = GDEXTENSION_VARIANT_TYPE_STRING;
 constexpr auto kArray = GDEXTENSION_VARIANT_TYPE_ARRAY;
 constexpr auto kBool = GDEXTENSION_VARIANT_TYPE_BOOL;
 constexpr auto kFloat = GDEXTENSION_VARIANT_TYPE_FLOAT;
+constexpr auto kObject = GDEXTENSION_VARIANT_TYPE_OBJECT;
+constexpr auto kRect2 = GDEXTENSION_VARIANT_TYPE_RECT2;
 constexpr auto kCallable = GDEXTENSION_VARIANT_TYPE_CALLABLE;
 // Engine and Object method hashes from Godot 4.5.1's extension API dump.
 constexpr std::int64_t kRegisterSingleton = 965313290LL;
@@ -43,6 +45,9 @@ struct Fns {
 Invoke g_invoke;
 TweenInvoke g_tween_invoke;
 TweenEnabled g_tween_enabled;
+FlipbookBegin g_flipbook_begin;
+FlipbookCancel g_flipbook_cancel;
+std::function<bool()> g_flipbook_enabled;
 bool g_registered = false;
 GDExtensionObjectPtr g_object = nullptr;
 struct Var {
@@ -148,13 +153,129 @@ tweens::Value tween_value(GDExtensionConstVariantPtr v, int depth = 0) {
   }
   return {};
 }
-struct Method { const char *name; bool state; bool tween = false; bool cancel = false; };
+std::optional<flipbooks::FrameRequest> read_flipbook_frame(GDExtensionConstVariantPtr value) {
+  flipbooks::FrameRequest frame;
+  if (f.type(value) == kObject) {
+    f.to[kObject](&frame.texture, const_cast<void *>(value));
+  } else if (f.type(value) == kDictionary) {
+    Var it;
+    GDExtensionBool valid = false;
+    for (bool more = f.iter_init(value, &it.v, &valid); more && valid;
+         more = f.iter_next(value, &it.v, &valid)) {
+      Var key, arg;
+      f.iter_get(value, &it.v, &key.v, &valid);
+      if (!valid || f.type(&key.v) != kString) return {};
+      const auto name = read_string(&key.v);
+      f.get(value, &key.v, &arg.v, &valid);
+      if (!valid) return {};
+      if (name == "texture" && f.type(&arg.v) == kObject) {
+        f.to[kObject](&frame.texture, &arg.v);
+      } else if (name == "rect" && f.type(&arg.v) == kRect2) {
+        grc::Rect2 rect{};
+        f.to[kRect2](&rect, &arg.v);
+        frame.destination = rs2::Rect4{rect.position.x, rect.position.y, rect.size.x, rect.size.y};
+      } else {
+        return {};
+      }
+    }
+    if (!valid || !frame.destination) return {};
+  }
+  if (!frame.texture) return {};
+  return frame;
+}
+
+std::optional<flipbooks::Request> read_flipbook(GDExtensionConstVariantPtr value) {
+  if (!value || f.type(value) != kDictionary) return {};
+  flipbooks::Request request;
+  unsigned fields = 0;
+  Var it;
+  GDExtensionBool valid = false;
+  for (bool more = f.iter_init(value, &it.v, &valid); more && valid;
+       more = f.iter_next(value, &it.v, &valid)) {
+    Var key, arg;
+    f.iter_get(value, &it.v, &key.v, &valid);
+    if (!valid || f.type(&key.v) != kString) return {};
+    const auto name = read_string(&key.v);
+    f.get(value, &key.v, &arg.v, &valid);
+    if (!valid) return {};
+    const auto type = f.type(&arg.v);
+    if (name == "flipbook_id" && type == kInt) {
+      f.to[kInt](&request.id, &arg.v);
+      fields |= 1;
+    } else if (name == "object_id" && type == kInt) {
+      std::int64_t object = 0;
+      f.to[kInt](&object, &arg.v);
+      request.object = static_cast<std::uint64_t>(object);
+      fields |= 2;
+    } else if (name == "fps" && (type == kFloat || type == kInt)) {
+      if (type == kFloat) f.to[kFloat](&request.fps, &arg.v);
+      else {
+        std::int64_t fps = 0;
+        f.to[kInt](&fps, &arg.v);
+        request.fps = static_cast<double>(fps);
+      }
+      fields |= 4;
+    } else if (name == "loop" && type == kBool) {
+      GDExtensionBool loop = false;
+      f.to[kBool](&loop, &arg.v);
+      request.loop = loop;
+      fields |= 8;
+    } else if (name == "started_usec" && type == kInt) {
+      std::int64_t start = 0;
+      f.to[kInt](&start, &arg.v);
+      if (start < 0) return {};
+      request.started_us = static_cast<std::uint64_t>(start);
+    } else if (name == "frames" && type == kArray) {
+      Var index;
+      for (bool next = f.iter_init(&arg.v, &index.v, &valid); next && valid;
+           next = f.iter_next(&arg.v, &index.v, &valid)) {
+        if (request.frames.size() == flipbooks::kMaxFrames) return {};
+        Var frame;
+        f.iter_get(&arg.v, &index.v, &frame.v, &valid);
+        if (!valid) return {};
+        auto parsed = read_flipbook_frame(&frame.v);
+        if (!parsed) return {};
+        request.frames.push_back(*parsed);
+      }
+      if (!valid) return {};
+      fields |= 16;
+    } else {
+      return {};
+    }
+  }
+  if (!valid || fields != 31) return {};
+  return request;
+}
+void invoke_flipbook(bool cancel, GDExtensionConstVariantPtr value) {
+  if (cancel && g_flipbook_cancel) {
+    std::optional<std::int64_t> id;
+    if (value && f.type(value) == kInt) f.to[kInt](&id.emplace(), const_cast<void *>(value));
+    g_flipbook_cancel(id);
+  } else if (!cancel && g_flipbook_begin) {
+    g_flipbook_begin(read_flipbook(value));
+  }
+}
+struct Method {
+  const char *name;
+  bool state;
+  bool tween = false;
+  bool cancel = false;
+  bool flipbook = false;
+};
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
-                    {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true}};
+                    {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
+                    {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true}};
 void call(void *data, GDExtensionClassInstancePtr,
           const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
           GDExtensionVariantPtr ret, GDExtensionCallError *error) {
   auto &m = *static_cast<Method *>(data);
+  if (m.flipbook) {
+    error->error = GDEXTENSION_CALL_OK;
+    GDExtensionCallError e{};
+    f.construct(GDEXTENSION_VARIANT_TYPE_NIL, ret, nullptr, 0, &e);
+    if (g_flipbook_enabled && g_flipbook_enabled()) invoke_flipbook(m.cancel, argc == 1 ? args[0] : nullptr);
+    return;
+  }
   if (m.tween) {
     error->error = GDEXTENSION_CALL_OK;
     GDExtensionCallError e{};
@@ -177,6 +298,13 @@ void call(void *data, GDExtensionClassInstancePtr,
 void ptrcall(void *data, GDExtensionClassInstancePtr,
              const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
   auto &m = *static_cast<Method *>(data);
+  if (m.flipbook) {
+    if (!g_flipbook_enabled || !g_flipbook_enabled()) return;
+    Var value;
+    f.from[m.cancel ? kInt : kDictionary](&value.v, const_cast<void *>(args[0]));
+    invoke_flipbook(m.cancel, &value.v);
+    return;
+  }
   if (m.tween) {
     if (!g_tween_enabled || !g_tween_enabled() || !g_tween_invoke) return;
     Var value;
@@ -225,7 +353,9 @@ void emit_deferred(void *, const GDExtensionConstVariantPtr *args, GDExtensionIn
 }
 }  // namespace
 bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
-                         TweenInvoke tween_invoke, TweenEnabled tween_enabled) {
+                         TweenInvoke tween_invoke, TweenEnabled tween_enabled,
+                         FlipbookBegin flipbook_begin, FlipbookCancel flipbook_cancel,
+                         std::function<bool()> flipbook_enabled) {
   if (g_registered) return true;
   if (!g_iface.get_proc_address || !g_iface.library ||
       !g_iface.variant_destroy || !g_iface.get_variant_from_type_constructor ||
@@ -253,7 +383,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
   resolve("variant_call", &f.call, &missing);
   resolve("string_new_with_utf8_chars_and_len2", &f.string_new, &missing);
   if (!missing.empty()) { *why = "capture-class-unavailable: " + missing; return false; }
-  for (auto t : {kInt, kBool, kFloat, kString, kDictionary, GDEXTENSION_VARIANT_TYPE_OBJECT,
+  for (auto t : {kInt, kBool, kFloat, kString, kDictionary, kObject, kRect2,
                  GDEXTENSION_VARIANT_TYPE_STRING_NAME, GDEXTENSION_VARIANT_TYPE_VECTOR2,
                  GDEXTENSION_VARIANT_TYPE_VECTOR3, GDEXTENSION_VARIANT_TYPE_VECTOR4,
                  GDEXTENSION_VARIANT_TYPE_COLOR}) {
@@ -281,23 +411,26 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
   g_invoke = std::move(invoke);
   g_tween_invoke = std::move(tween_invoke);
   g_tween_enabled = std::move(tween_enabled);
+  g_flipbook_begin = std::move(flipbook_begin);
+  g_flipbook_cancel = std::move(flipbook_cancel);
+  g_flipbook_enabled = std::move(flipbook_enabled);
   StringName cls(kClass), parent("Object");
   GDExtensionClassCreationInfo4 ci{};
   ci.is_exposed = true; ci.create_instance_func = create; ci.free_instance_func = free_instance;
   f.register_class(g_iface.library, cls.ptr(), parent.ptr(), &ci);
   for (auto &m : methods) {
-    StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? "tween_id" : "options");
+    StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.flipbook ? "flipbook_id" : "tween_id") : "options");
     GDExtensionClassMethodInfo mi{};
     mi.name = const_cast<void *>(name.ptr()); mi.method_userdata = &m;
     mi.call_func = call; mi.ptrcall_func = ptrcall; mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
-    mi.has_return_value = !m.tween; mi.return_value_info = &result.info;
+    mi.has_return_value = !m.tween && !m.flipbook; mi.return_value_info = &result.info;
     mi.return_value_metadata = m.state ? GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE : GDEXTENSION_METHOD_ARGUMENT_METADATA_INT_IS_INT64;
     GDExtensionClassMethodArgumentMetadata meta = GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE;
     Var default_arg; write(Value::Object{}, &default_arg.v);
     GDExtensionVariantPtr defaults[] = {&default_arg.v};
     if (!m.state) {
       mi.argument_count = 1; mi.arguments_info = &arg.info; mi.arguments_metadata = &meta;
-      mi.default_argument_count = m.tween ? 0 : 1; mi.default_arguments = defaults;
+      mi.default_argument_count = m.tween || m.flipbook ? 0 : 1; mi.default_arguments = defaults;
     }
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }
@@ -357,5 +490,6 @@ void gd_capture_unregister() {
   }
   f.unregister_class(g_iface.library, cls.ptr()); g_registered = false; g_invoke = {};
   g_tween_invoke = {}; g_tween_enabled = {};
+  g_flipbook_begin = {}; g_flipbook_cancel = {}; g_flipbook_enabled = {};
 }
 }  // namespace grc::rs::capture

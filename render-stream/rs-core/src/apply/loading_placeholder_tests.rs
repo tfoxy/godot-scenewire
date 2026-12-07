@@ -967,7 +967,7 @@ fn loading_preview_arrival_replacement_and_drop_invalidate_cover() {
             assert_eq!(a.assembled_draws().len(), 1);
             a.list.consumed();
             page_preview(&mut a, alpha);
-            assert!(a.needs_revisit(&store));
+            assert!(a.needs_revisit(&s, &store));
             assert!(a.revisit(&s, &store));
             a.settle_cover();
             assert_eq!(a.assembled_draws().len(), 2);

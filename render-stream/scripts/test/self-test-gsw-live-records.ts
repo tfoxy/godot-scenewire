@@ -60,6 +60,10 @@ check(
   "loading_preview is not skipped",
 );
 check(
+  liveRecordKind(abi.ACCEPT_FLIPBOOK) === "skip",
+  "flipbook is not skipped",
+);
+check(
   liveRecordKind(abi.ACCEPT_RESOURCE) === "resource",
   "a resource record is not a resource",
 );
@@ -73,6 +77,7 @@ check(liveRecordKind(unknown) === null, `unknown code ${unknown} has a kind`);
 for (const [name, code] of codes) {
   const skipped =
     code === abi.ACCEPT_ITEM_META ||
+    code === abi.ACCEPT_FLIPBOOK ||
     code === abi.ACCEPT_RESOURCE_HINT ||
     code === abi.ACCEPT_RESOURCE_UNHINT ||
     code === abi.ACCEPT_LOADING_PREVIEW;
@@ -84,6 +89,7 @@ for (const [name, code] of codes) {
 const fileFrames = [
   abi.ACCEPT_TRANSACTION,
   abi.ACCEPT_LOADING_PREVIEW,
+  abi.ACCEPT_FLIPBOOK,
   abi.ACCEPT_TRANSACTION,
 ].filter((code) => !fileRecordSkipped(code));
 check(

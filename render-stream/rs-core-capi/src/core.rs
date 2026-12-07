@@ -56,7 +56,7 @@ pub const VERSION: u8 = 6;
 /// `texture_set_size_override`; the live hello offers .15 under RS_RECEIVER_PROTOCOL=15.
 /// /16–/19 retain the native planner: viewport/proxy samples are counted unsupported,
 /// resource hints and announced tweens are accepted without client-side evaluation.
-pub const VERSIONS: [u8; 14] = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+pub const VERSIONS: [u8; 17] = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
 pub const KIND_ERROR: i32 = 0;
 pub const KIND_RESOURCE: i32 = 1;
@@ -78,6 +78,7 @@ pub const KIND_ITEM_META: i32 = 6;
 pub const KIND_HINT: i32 = 7;
 /// Recorded announced tweens are validated but never evaluated by the native receiver.
 pub const KIND_TWEEN: i32 = 8;
+pub const KIND_FLIPBOOK: i32 = 9;
 
 /// W13d (as GSW's W13c `peek_transaction`): a transaction record's `seq` and whether it is full,
 /// read from its meta's canonical prefix (`{"type":"transaction","seq":N,"frame":N,"encoding":"…"`,
@@ -354,7 +355,7 @@ impl Core {
         if !VERSIONS.contains(&version) {
             let e = Error::new(
                 "bad-magic",
-                format!("the receiver core speaks render-stream/6 to /19, not /{version}"),
+                format!("the receiver core speaks render-stream/6 to /22, not /{version}"),
             );
             self.write_failure(&[], offset, &e);
             return KIND_ERROR;
@@ -605,6 +606,12 @@ impl Core {
         v.str(&digest);
         v.key("meta");
         match accepted {
+            Accepted::Flipbook => {
+                kind = KIND_FLIPBOOK;
+                v.dict(1);
+                v.key("type");
+                v.str("flipbook");
+            }
             Accepted::Tween => {
                 kind = KIND_TWEEN;
                 v.dict(1);
@@ -702,6 +709,7 @@ impl Core {
             KIND_ITEM_META => "item_meta",
             KIND_HINT => "hint",
             KIND_TWEEN => "tween",
+            KIND_FLIPBOOK => "flipbook",
             _ => "transaction",
         });
         kind

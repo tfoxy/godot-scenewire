@@ -203,6 +203,8 @@ struct ShaderCodeInput {
   PayloadPtr bytes;
 };
 
+namespace flipbooks { struct Target; struct Image; }
+
 class Mirror {
  public:
   Mirror();
@@ -917,6 +919,11 @@ class Mirror {
     const auto *item = peek_item(rid);
     return item && item->published ? item->state.id : 0;
   }
+
+  bool flipbook_target(std::uint64_t rid, flipbooks::Target *target) const;
+  std::uint32_t flipbook_texture_id(std::uint64_t rid) const;
+  static flipbooks::Image flipbook_image(const PayloadCopy &, PayloadPtr, std::int32_t width,
+                                         std::int32_t height, std::uint64_t version, bool pending);
 
   // Read hook values without marking resource tables dirty. Opt in to unpublished entries
   // only for API validation; Material::published still gates snapshot association.

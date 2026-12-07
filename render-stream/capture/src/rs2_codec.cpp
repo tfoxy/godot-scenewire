@@ -1021,6 +1021,9 @@ std::vector<std::uint8_t> magic() {
 }
 
 std::vector<std::uint8_t> magic(ProtocolVersion version) {
+  if (version == ProtocolVersion::V22) {
+    return std::vector<std::uint8_t>(kMagicV22.begin(), kMagicV22.end());
+  }
   if (version == ProtocolVersion::V21) {
     return std::vector<std::uint8_t>(kMagicV21.begin(), kMagicV21.end());
   }
@@ -1084,6 +1087,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   std::string m;
   m += "{\"type\":\"session\",\"protocol\":";
   const char *protocol =
+      session.version == ProtocolVersion::V22 ? kProtocolV22 :
       session.version == ProtocolVersion::V21 ? kProtocolV21 :
       session.version == ProtocolVersion::V20 ? kProtocolV20 :
       session.version == ProtocolVersion::V19 ? kProtocolV19 :
@@ -1374,6 +1378,9 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   }
   if (session.version >= ProtocolVersion::V21 && session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
+  }
+  if (session.version == ProtocolVersion::V22 && session.client_flipbooks) {
+    m += ",\"client_flipbooks\":true";
   }
   m += ",";
   append_blocks_descriptor(m, {{"clear_color", "f32", 4},

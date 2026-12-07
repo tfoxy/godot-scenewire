@@ -1,5 +1,7 @@
 #include "rs_mirror.h"
 
+#include "rs_command_digest.h"
+#include "rs_flipbooks.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_release.h"
 #include "rs_texture_worker.h"
@@ -1794,6 +1796,44 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
   return out;
 }
 
+flipbooks::Image Mirror::flipbook_image(const PayloadCopy &copy, PayloadPtr bytes,
+                                        std::int32_t width, std::int32_t height,
+                                        std::uint64_t version, bool pending) {
+  Texture texture;
+  texture.origin = Origin::Adopted;
+  texture.adopted_content = AdoptedContent::Current;
+  texture.version = version;
+  texture.copy = copy;
+  if (width > 0 && height > 0 && width <= 65535 && height <= 65535) {
+    texture.override_w = static_cast<std::uint16_t>(width);
+    texture.override_h = static_cast<std::uint16_t>(height);
+  }
+  take_copy(copy, std::move(bytes), &texture.status, &texture.has_reason, &texture.reason, &texture.bytes);
+  if (pending) {
+    texture.reason = TextureReason::DeliveryPending;
+  }
+  flipbooks::Image image;
+  image.entry = wire_entry(texture);
+  if (texture.bytes) {
+    image.payloads.set(texture.copy.hash, texture.bytes);
+    for (const auto &variant : image.entry.variants) {
+      if (variant.hash == copy.block_hash && copy.block_bytes) {
+        image.payloads.set(variant.hash, copy.block_bytes);
+      }
+      if (variant.opacity_hash == copy.opacity_hash && copy.opacity_bytes) {
+        image.payloads.set(variant.opacity_hash, copy.opacity_bytes);
+      }
+    }
+  }
+  return image;
+}
+
+std::uint32_t Mirror::flipbook_texture_id(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = texture_by_rid_.find(rid);
+  return it == texture_by_rid_.end() ? 0 : it->second;
+}
+
 void Mirror::add_texture_rect(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
                               bool tile, const Color4 &modulate, bool transpose,
                               std::uint64_t frame) {
@@ -2380,45 +2420,6 @@ void Mirror::retire_mesh(std::uint32_t id) {
 
 namespace {
 
-// W11b (render-stream-11.md "Mesh entry"): a GRM1 payload without its 8-byte magic, its u32le
-// meta length and its meta -- the 40 geometry bytes, then the vertex, attribute, skin and index
-// bytes. Empty when `payload` is too short to hold its own header (never for a hook's payload).
-// W11b (render-stream-11.md "Stable `content_version`"): an item's stable content_version, the
-// first 53 bits of the SHA-256 of its encoded command list (JSON, then the f32 and i32 blocks,
-// each length-prefixed), never 0. 53 bits keep it an exact JSON number in every decoder; a
-// collision between two lists one item holds at a base and a target is a 2^-53 event.
-std::uint64_t command_list_digest(const std::vector<Command> &commands) {
-  std::string json;
-  std::vector<float> f32;
-  std::vector<std::int32_t> i32;
-  encode_command_list(commands, &json, &f32, &i32);
-  Sha256 sha;
-  const auto put_len = [&sha](std::uint64_t n) {
-    std::uint8_t b[8];
-    for (int k = 0; k < 8; ++k) {
-      b[k] = static_cast<std::uint8_t>(n >> (8 * k));
-    }
-    sha.update(b, sizeof(b));
-  };
-  put_len(json.size());
-  sha.update(json.data(), json.size());
-  put_len(f32.size());
-  if (!f32.empty()) {
-    sha.update(f32.data(), f32.size() * sizeof(float));  // the host is little-endian (abi.h)
-  }
-  put_len(i32.size());
-  if (!i32.empty()) {
-    sha.update(i32.data(), i32.size() * sizeof(std::int32_t));
-  }
-  const std::array<std::uint8_t, 32> digest = sha.finish();
-  std::uint64_t v = 0;
-  for (int k = 0; k < 7; ++k) {
-    v |= static_cast<std::uint64_t>(digest[static_cast<std::size_t>(k)]) << (8 * k);
-  }
-  v &= (std::uint64_t{1} << 53) - 1;
-  return v == 0 ? 1 : v;
-}
-
 // HC2 sabotage `rerecord-stale` (V11Options): a re-record counts as identical when its commands
 // have the published list's kinds, so a list that differs in one float keeps the stale list.
 bool same_command_kinds(const std::vector<Command> &a, const std::vector<Command> &b) {
@@ -2433,6 +2434,9 @@ bool same_command_kinds(const std::vector<Command> &a, const std::vector<Command
   return true;
 }
 
+// W11b (render-stream-11.md "Mesh entry"): a GRM1 payload without its 8-byte magic, its u32le
+// meta length and its meta -- the 40 geometry bytes, then the vertex, attribute, skin and index
+// bytes. Empty when `payload` is too short to hold its own header (never for a hook's payload).
 std::shared_ptr<const std::vector<std::uint8_t>> mesh_body(const PayloadBytes &payload) {
   if (payload.size() < 12) {
     return std::make_shared<const std::vector<std::uint8_t>>();
@@ -6352,6 +6356,23 @@ void Mirror::stamp_cv_fresh(const Item &item, ItemState *state) const {
   } else if (mm_options_.enabled && lower_multimesh_commands(now.vector(), &lowered)) {
     state->content_version_below_v11 = command_list_digest(lowered);
   }
+}
+
+bool Mirror::flipbook_target(std::uint64_t rid, flipbooks::Target *target) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto *item = peek_item(rid);
+  if (!item) return false;
+  if (item->state.commands.empty()) {
+    // During creation the commands can arrive after the host calls the API.
+    target->item = item->state.id;
+    return true;
+  }
+  const auto command = flipbooks::command_index(item->state);
+  if (!command) return true;
+  auto state = item->state;
+  stamp_cv_fresh(*item, &state);
+  *target = {state.id, *command, state.content_version, state.commands[*command].rect};
+  return true;
 }
 
 void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublished *out) {

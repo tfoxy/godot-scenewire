@@ -287,14 +287,14 @@ fn apply_waiting(a: &mut Applier, s: &ResolvedState, d: &TxDelta, store: &Payloa
     );
     a.apply(s, d, store);
     assert!(a.is_deferred(&h));
-    assert!(!a.needs_revisit(store));
+    assert!(!a.needs_revisit(s, store));
     assert!(!a.revisit(s, store));
 }
 
 fn refetch(a: &mut Applier, s: &ResolvedState, store: &mut PayloadStore, h: Hash, want: Hash) {
     let (_, fetched, _) = scene();
     store.insert(h, payloads::Decoded::Texture(fetched.textures[&h].clone()));
-    assert!(a.needs_revisit(store));
+    assert!(a.needs_revisit(s, store));
     assert!(a.revisit(s, store));
     assert!(!a.is_deferred(&h));
     assert_eq!(a.paint_digest(), want);

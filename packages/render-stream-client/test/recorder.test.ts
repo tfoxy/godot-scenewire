@@ -34,6 +34,19 @@ describe("render-stream client recorder (REC1)", () => {
     );
   });
 
+  it("exports flip-book and tween records with their associated transaction", () => {
+    const r = createRecorder();
+    r.session(bytes("S"));
+    r.record(bytes("F"), "flipbook", false, 0);
+    r.record(bytes("T"), "tween", false, 0);
+    r.record(bytes("M"), "item_meta", false, 0);
+    const exported = () =>
+      new TextDecoder().decode(r.export().bytes ?? undefined);
+    expect(exported()).toBe("S");
+    r.record(bytes("TX"), "transaction", true, 1);
+    expect(exported()).toBe("SFTMTX");
+  });
+
   it("restarts the ring at a full transaction (drop-oldest at the full)", () => {
     const r = createRecorder();
     r.session(bytes("S"));

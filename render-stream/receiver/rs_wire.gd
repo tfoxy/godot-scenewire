@@ -34,6 +34,9 @@ const MAGIC_HEX_BY_VERSION: Dictionary[int, String] = {
 	17: "475253480d0a1a0a",
 	18: "475253490d0a1a0a",
 	19: "4752534a0d0a1a0a",
+	20: "4752534b0d0a1a0a",
+	21: "4752534c0d0a1a0a",
+	22: "4752534d0d0a1a0a",
 }
 const MAGIC_V7_HEX: String = "475253370d0a1a0a"
 ## G8t: render-stream/8 files (gate 8 recordings, render-stream-8.md) replay at /8.

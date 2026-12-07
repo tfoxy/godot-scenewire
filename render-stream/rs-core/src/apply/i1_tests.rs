@@ -93,6 +93,7 @@ fn run(path: &str, version: u8) -> (usize, usize, usize) {
             }
             Accepted::End
             | Accepted::Tween
+            | Accepted::Flipbook
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

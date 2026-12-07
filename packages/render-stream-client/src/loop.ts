@@ -72,7 +72,13 @@ import type {
   SessionMeta,
   StreamCore,
 } from "./core";
-import { failWith, StreamFailure } from "./core";
+import {
+  FLIPBOOK_ANIMATING,
+  FLIPBOOK_CHANGED,
+  FLIPBOOK_VISIBLE,
+  failWith,
+  StreamFailure,
+} from "./core";
 import { type RenderStreamEndpoint, sameEndpoint } from "./endpoint";
 import type { ExtensionHost } from "./extensions";
 import { type FetchResult, LiveFetcher } from "./fetcher";
@@ -413,6 +419,7 @@ export interface LoopOptions {
   resourceHints?: boolean;
   clientTweens?: boolean;
   textureTranscoder?: BasisTranscoder;
+  clientFlipbooks?: boolean;
   loadingPreviews?: LoadingPreviewRequest;
   /** Hint GETs at once, default 2; clamped below the fetch cap to reserve a demand slot. */
   prefetchMaxInFlight?: number;
@@ -465,11 +472,14 @@ const CLOSE_WAIT_MS = 2000;
 const INPUT_UNGATED_MS = 300;
 const RTT_SAMPLES = 64;
 const APPLY_RING = 256;
+const INLINE_PREVIEW = 1;
+const INLINE_FLIPBOOK = 2;
 
 /** A payload the loop tracks: the seq that first needed it (a failure's seq) and its kind. */
 interface Tracked {
   seq: number;
   kind: number;
+  flipbookOnly?: true;
 }
 
 interface Queued {
@@ -595,7 +605,7 @@ export class StreamLoop {
   };
   /** A revisit drew deferred payloads in: the callback draws once with no transaction. */
   private revisitDraw = false;
-  private previewChanged = false;
+  private inlineChanges = 0;
   /** Applier runs so far (J1: a callback with none may settle particle bursts). */
   private applierRuns = 0;
   /** Missed payloads, first reference to first draw. */
@@ -885,6 +895,9 @@ export class StreamLoop {
   private drawSerial = 0;
   private releaseDrain = false;
   private tweenWaitPaused = false;
+  private flipbookRecordPending = false;
+  private flipbookPicturePending = false;
+  private flipbookStatus = 0;
   private tweenPayloadPauses = 0;
 
   stats(): RenderStreamStats {
@@ -1114,6 +1127,7 @@ export class StreamLoop {
           textureTranscoderReady: this.o.textureTranscoder !== undefined,
           itemMeta: this.ext?.request ?? null,
           clientTweens: this.o.clientTweens,
+          clientFlipbooks: this.o.clientFlipbooks,
         },
         this.o.loadingPreviews,
       ),
@@ -1149,6 +1163,7 @@ export class StreamLoop {
       this.ext?.request,
       this.hints !== null,
       this.o.clientTweens,
+      this.o.clientFlipbooks,
     );
   }
 
@@ -1234,7 +1249,11 @@ export class StreamLoop {
       else if (m.kind === "transaction")
         rec.record(bytes, "transaction", m.full, m.seq);
       else if (m.kind === "resource") rec.record(bytes, "resource", false, 0);
-      else if (m.kind === "item_meta" || m.kind === "tween")
+      else if (
+        m.kind === "item_meta" ||
+        m.kind === "tween" ||
+        m.kind === "flipbook"
+      )
         rec.record(bytes, m.kind, false, 0);
       else if (m.kind === "end") rec.record(bytes, "end", false, 0);
       // Hints are not recorded: advisory, a recording replays as the same frames without them.
@@ -1245,16 +1264,24 @@ export class StreamLoop {
         if (this.ext) this.ext.itemMeta();
         return;
       case "loading_preview":
-        if (this.o.loadingPreviews !== undefined) this.previewChanged = true;
+        if (this.o.loadingPreviews !== undefined)
+          this.inlineChanges |= INLINE_PREVIEW;
+        return;
+      case "flipbook":
+        this.flipbookRecordPending = this.o.clientFlipbooks === true;
         return;
       case "tween":
       case "held":
+        return;
       case "resource":
+        if (this.flipbookStatus & FLIPBOOK_VISIBLE)
+          this.inlineChanges |= INLINE_FLIPBOOK;
         return;
       case "coding-resync":
         // W11t: the decoder skips based transactions until the full one, which a rebuilt
         // applier applies (the applier is delta-driven); the full may jump the seq.
         this.rebuildDue = true;
+        this.resetFlipbooks();
         this.o.core.transportSkip();
         this.send({
           type: "resync",
@@ -1290,6 +1317,10 @@ export class StreamLoop {
       case "unhint":
         this.hints?.unhint(m.hash);
         return;
+    }
+    if (this.flipbookRecordPending) {
+      this.flipbookPicturePending = true;
+      this.flipbookRecordPending = false;
     }
     if (this.ext) this.ext.transaction();
     if (this.hints !== null && this.hints.size > 0)
@@ -1602,9 +1633,10 @@ export class StreamLoop {
       )
         this.pollDeferred();
       if (this.prefetch !== null) this.prefetchIdle();
-      if (linked || this.previewChanged) {
-        this.previewChanged = false;
-        this.programsSettled();
+      if (linked || this.inlineChanges) {
+        const forceDue = linked || (this.inlineChanges & INLINE_PREVIEW) !== 0;
+        this.inlineChanges = 0;
+        this.programsSettled(forceDue);
       }
       // J1: with no applier run in this callback and none waiting, particle bursts still in
       // progress continue (a host that went idle right after the join still converges), and one
@@ -1647,7 +1679,15 @@ export class StreamLoop {
       // A context loss in the middle of a payload wait does not start another wait.
       if (!this.acceptedUntaken()) this.tweenWaitPaused = false;
     }
-    if (this.ctx === "ok" && present) {
+    const flipbookChanged =
+      (this.flipbookStatus & FLIPBOOK_ANIMATING) !== 0 &&
+      this.ctx === "ok" &&
+      this.drawSerial === drawsBefore &&
+      this.undrawn.length === 0 &&
+      !this.revisitDraw &&
+      !this.acceptedUntaken() &&
+      this.tickFlipbooks(now, false);
+    if (this.ctx === "ok" && (present || flipbookChanged)) {
       if (this.undrawn.length > 0) {
         // The transactions applied before one accepted and not yet taken (waiting for its
         // payloads, or queued through a context loss) run with it: the core's prepared state
@@ -1656,11 +1696,11 @@ export class StreamLoop {
           this.drawApplied();
       } else if (this.revisitDraw) this.drawRevisit(now);
       else if (
-        this.o.clientTweens &&
-        this.o.core.tweensActive?.() === true &&
+        (flipbookChanged ||
+          (this.o.clientTweens && this.o.core.tweensActive?.() === true)) &&
         this.drawSerial === drawsBefore
       )
-        this.tweenRedraw(now);
+        this.animationRedraw(now, flipbookChanged);
       else if (this.ext) this.extensionRedraw(now);
     }
     if (this.drawSerial > drawsBefore)
@@ -1821,7 +1861,8 @@ export class StreamLoop {
     this.cold.reset();
     this.hints?.clear();
     this.clearPrefetch();
-    this.previewChanged = false;
+    this.inlineChanges = 0;
+    this.resetFlipbooks();
     this.revisitDraw = false;
     this.undrawn.length = 0;
     this.applyDue = null;
@@ -1879,7 +1920,8 @@ export class StreamLoop {
         !this.unavailable.has(n.hash) &&
         !(fetcher?.has(n.hash) ?? false) &&
         ((this.prefetch === null && this.o.textureTranscoder === undefined) ||
-          !this.o.core.isStaged(n.hash)),
+          !this.o.core.isStaged(n.hash)) &&
+        (!n.flipbookOnly || this.canRequestFlipbook(n.hash)),
     );
     for (const n of misses)
       p.requester.set(n.hash, { seq: next.seq, kind: n.kind });
@@ -1940,13 +1982,14 @@ export class StreamLoop {
     // An unavailable payload is not fetched again while it stays named; a GET already queued or
     // in flight (a deferred payload's, a folded one's) is not asked twice.
     const misses = item.needed
-      .map((n) => n.hash)
       .filter(
-        (h) =>
-          !this.unavailable.has(h) &&
+        (n) =>
+          !this.unavailable.has(n.hash) &&
           ((this.prefetch === null && this.o.textureTranscoder === undefined) ||
-            !this.o.core.isStaged(h)),
-      );
+            !this.o.core.isStaged(n.hash)) &&
+          (!n.flipbookOnly || this.canRequestFlipbook(n.hash)),
+      )
+      .map((n) => n.hash);
     if (misses.length > 0) {
       const fetcher = this.needFetcher(item.seq, misses[0]);
       this.checkFetches(item.seq, misses);
@@ -1954,6 +1997,10 @@ export class StreamLoop {
     }
     this.advancePending();
     if (this.pending?.stage === "ready") this.applyReady(draw);
+  }
+
+  private canRequestFlipbook(hash: string): boolean {
+    return this.fetcher !== null && this.o.core.checkFetch(hash) === "";
   }
 
   private needFetcher(seq: number, hash: string): LiveFetcher {
@@ -2040,7 +2087,7 @@ export class StreamLoop {
     }
     this.checkFetches(seq, misses);
     fetcher.extend(misses);
-    this.programsSettled(); // The replacement may already be in the store.
+    this.programsSettled(true); // The replacement may already be in the store.
   }
 
   /** The pending transaction's fetches (polled); all in (or unavailable), or the hold over, every
@@ -2056,12 +2103,32 @@ export class StreamLoop {
           p.bodies.set(n.hash, null);
     const deferred = this.deferred;
     const unavailable = this.unavailable;
+    if (this.o.clientFlipbooks) {
+      for (const n of p.item.needed) {
+        if (!n.flipbookOnly) {
+          if (deferred.get(n.hash)?.flipbookOnly) deferred.delete(n.hash);
+        } else if (core.isStaged(n.hash)) {
+          p.bodies.set(n.hash, null);
+        } else if (
+          !deferred.has(n.hash) &&
+          !unavailable.has(n.hash) &&
+          this.fetcher?.has(n.hash)
+        ) {
+          deferred.set(n.hash, {
+            seq: p.requester.get(n.hash)?.seq ?? seq,
+            kind: n.kind,
+            flipbookOnly: true,
+          });
+        }
+      }
+    }
     /** Missing, not deferred already (a deferred one is not waited for again) and not
      * unavailable. */
     const waiting = (h: string): boolean =>
       !p.bodies.has(h) && !deferred.has(h) && !unavailable.has(h);
     const outstanding = (): boolean =>
-      p.item.needed.some((n) => waiting(n.hash)) || this.folding();
+      p.item.needed.some((n) => !n.flipbookOnly && waiting(n.hash)) ||
+      this.folding();
     if (outstanding() && this.fetcher !== null) {
       for (const r of this.fetcher.poll().results) {
         if (this.prefetchResult(r)) continue;
@@ -2081,7 +2148,7 @@ export class StreamLoop {
         // The hold is over: what is still missing is deferred (shader code too: its materials'
         // draws are omitted until it arrives and compiles).
         for (const n of p.item.needed)
-          if (waiting(n.hash))
+          if (!n.flipbookOnly && waiting(n.hash))
             deferred.set(n.hash, {
               seq: p.requester.get(n.hash)?.seq ?? seq,
               kind: n.kind,
@@ -2091,7 +2158,7 @@ export class StreamLoop {
     for (const n of p.item.needed) {
       if (
         !p.bodies.has(n.hash) &&
-        (deferred.has(n.hash) || unavailable.has(n.hash))
+        (n.flipbookOnly || deferred.has(n.hash) || unavailable.has(n.hash))
       ) {
         const err = core.deferPayload(n.hash);
         if (err !== null)
@@ -2169,6 +2236,7 @@ export class StreamLoop {
     if (f === null) return;
     const core = this.o.core;
     let arrived = false;
+    let ordinaryArrived = false;
     for (const r of f.poll().results) {
       if (this.prefetchResult(r)) continue;
       const t = this.deferred.get(r.hash);
@@ -2190,12 +2258,17 @@ export class StreamLoop {
       }
       this.cold.fetched(r);
       this.cold.inStore(r.hash);
-      if (this.deferred.delete(r.hash)) arrived = true;
+      if (this.deferred.delete(r.hash)) {
+        arrived = true;
+        if (!t?.flipbookOnly) ordinaryArrived = true;
+      }
     }
     // With a run due, that run takes them in (the core's revisit declines while prepared).
     if (
       arrived &&
-      (this.applyDue !== null || core.revisit(this.lastAppliedSeq))
+      (this.applyDue === null
+        ? core.revisit(this.lastAppliedSeq)
+        : ordinaryArrived)
     )
       this.revisitDraw = true;
   }
@@ -2285,12 +2358,14 @@ export class StreamLoop {
     p.spent = 0;
   }
 
-  /** A program link or preview arrived since the last draw. A run due takes it in (the core's revisit
-   * declines while a transaction is prepared, and finds nothing left after an apply took it);
-   * otherwise a revisit readies the materials it omitted for the next draw. */
-  private programsSettled(): void {
-    if (this.applyDue !== null || this.o.core.revisit(this.lastAppliedSeq))
-      this.revisitDraw = true;
+  /** An inline frame payload joins a due apply at its next presentation slot. With no due
+   * apply, the core decides whether the payload changes the current picture. */
+  private programsSettled(forceDue: boolean): void {
+    const draws =
+      this.applyDue === null
+        ? this.o.core.revisit(this.lastAppliedSeq)
+        : forceDue;
+    if (draws) this.revisitDraw = true;
   }
 
   // ----------------------------------------------------------------------- unavailable payloads
@@ -2435,6 +2510,8 @@ export class StreamLoop {
   private drawRevisit(now: number): void {
     this.revisitDraw = false;
     if (this.o.clientTweens) this.o.core.tweenTick?.(now, false);
+    if (this.flipbookStatus & FLIPBOOK_ANIMATING)
+      this.tickFlipbooks(now, false);
     if (this.ext) this.ext.beforeDraw(null, now);
     this.drawCore(this.lastAppliedSeq);
   }
@@ -2513,6 +2590,12 @@ export class StreamLoop {
     this.flushApply();
     if (this.o.clientTweens && !this.acceptedUntaken())
       this.o.core.tweenTick?.(this.o.clock.now(), true);
+    if (
+      this.o.clientFlipbooks &&
+      this.flipbookPictureDue() &&
+      !this.acceptedUntaken()
+    )
+      this.tickFlipbooks(this.o.clock.now(), true);
     const seq = this.lastAppliedSeq;
     if (this.ext) this.ext.beforeDraw(seq, this.o.clock.now());
     this.drawCore(seq);
@@ -2534,12 +2617,33 @@ export class StreamLoop {
   /** An extension asked to draw again with no
    * transaction: `beforeDraw` (seq null), the table composed, one draw. Acks nothing, asks no
    * credit. */
-  private tweenRedraw(now: number): void {
+  private animationRedraw(now: number, flipbookChanged: boolean): void {
     if (this.acceptedUntaken() || this.connApplied === 0) return;
-    if (this.o.core.tweenTick?.(now, false)) {
+    const tweenChanged =
+      this.o.clientTweens && this.o.core.tweenTick?.(now, false);
+    if (tweenChanged || flipbookChanged) {
       if (this.ext) this.ext.beforeDraw(null, now);
       this.drawCore(this.lastAppliedSeq);
     }
+  }
+
+  private flipbookPictureDue(): boolean {
+    return (
+      this.flipbookPicturePending ||
+      (this.flipbookStatus & FLIPBOOK_VISIBLE) !== 0
+    );
+  }
+
+  private tickFlipbooks(now: number, picture: boolean): boolean {
+    if (picture) this.flipbookPicturePending = false;
+    this.flipbookStatus = this.o.core.flipbookTick?.(now, picture) ?? 0;
+    return (this.flipbookStatus & FLIPBOOK_CHANGED) !== 0;
+  }
+
+  private resetFlipbooks(): void {
+    this.flipbookStatus = 0;
+    this.flipbookRecordPending = false;
+    this.flipbookPicturePending = false;
   }
 
   private extensionRedraw(now: number): void {
@@ -2677,6 +2781,12 @@ export class StreamLoop {
     const redrawAt = this.o.clock.now();
     if (this.o.clientTweens && !this.acceptedUntaken())
       core.tweenTick?.(redrawAt, true);
+    if (
+      this.o.clientFlipbooks &&
+      this.flipbookPictureDue() &&
+      !this.acceptedUntaken()
+    )
+      this.tickFlipbooks(redrawAt, true);
     if (core.redraw(this.lastAppliedSeq) === "lost") {
       this.ctx = "lost";
       this.restoreWant = null;

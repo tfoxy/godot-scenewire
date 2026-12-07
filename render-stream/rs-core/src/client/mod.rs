@@ -35,9 +35,9 @@ impl HelloParams {
     #[cold]
     pub fn encode(&self) -> Result<String, String> {
         let f = &self.facts;
-        let version = json_integer(&f["protocol"], 21).unwrap_or(0);
-        if !(16..=21).contains(&version) {
-            return Err("render-stream client: protocol must be in 16..21".into());
+        let version = json_integer(&f["protocol"], u64::from(crate::wire::LATEST)).unwrap_or(0);
+        if !(16..=u64::from(crate::wire::LATEST)).contains(&version) {
+            return Err("render-stream client: protocol must be in 16..22".into());
         }
         let max = if version >= 18 { 8 } else { 2 };
         let window = json_integer(&f["creditWindow"], max).unwrap_or(0);
@@ -140,14 +140,20 @@ impl HelloParams {
             }
             out["loading_previews"] = request.clone();
         }
+        if f["clientFlipbooks"] == true {
+            if version < 22 {
+                return Err("render-stream client: clientFlipbooks needs protocol 22".into());
+            }
+            out["client_flipbooks"] = true.into();
+        }
         Ok(out.to_string())
     }
 }
 
 #[cold]
 pub fn subprotocol(version: u64) -> Result<String, String> {
-    if !(16..=21).contains(&version) {
-        return Err("render-stream client: protocol must be in 16..21".into());
+    if !(16..=u64::from(crate::wire::LATEST)).contains(&version) {
+        return Err("render-stream client: protocol must be in 16..22".into());
     }
     Ok(format!("render-stream.{version}"))
 }
@@ -225,10 +231,10 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     if !e.get("token").is_some_and(|v| v.is_null() || hex64(v)) {
         return Err(fail("token must be 64 lowercase hex or null"));
     }
-    let version = json_integer(&value["protocol"], 21).unwrap_or(0);
-    if !(11..=21).contains(&version) {
+    let version = json_integer(&value["protocol"], u64::from(crate::wire::LATEST)).unwrap_or(0);
+    if !(11..=u64::from(crate::wire::LATEST)).contains(&version) {
         return Err(fail(&format!(
-            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 or 21 (got {})",
+            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22 (got {})",
             e.get("protocol")
                 .map_or("undefined".into(), Value::to_string)
         )));
@@ -410,7 +416,7 @@ mod tests {
 
     #[test]
     fn hello_integral_floats_encode_as_integers() {
-        for version in 16..=21 {
+        for version in 16..=u64::from(crate::wire::LATEST) {
             let facts = json!({
                 "protocol": version as f64,
                 "creditWindow": 2.0,
@@ -434,6 +440,38 @@ mod tests {
                 assert_eq!(out[key].as_u64(), Some(expected), "{version}: {key}");
             }
         }
+    }
+
+    #[test]
+    fn hello_flipbooks_requires_protocol_22_and_is_last() {
+        let mut params = HelloParams {
+            facts: json!({
+                "protocol": 22,
+                "creditWindow": 2,
+                "token": null,
+                "backing": [640, 360],
+                "css": [320, 180],
+                "dprMilli": 2000,
+                "loadingPreviews": {"page": 32, "region": 16},
+                "clientFlipbooks": true,
+            }),
+        };
+        let requested = params.encode().unwrap();
+        assert!(requested.ends_with(
+            r#","loading_previews":{"page":32,"region":16},"client_flipbooks":true}"#
+        ));
+        params.facts["protocol"] = 21.into();
+        assert_eq!(
+            params.encode().unwrap_err(),
+            "render-stream client: clientFlipbooks needs protocol 22"
+        );
+        params.facts["clientFlipbooks"] = false.into();
+        let older = params.encode().unwrap();
+        params.facts["protocol"] = 22.into();
+        assert_eq!(
+            params.encode().unwrap(),
+            older.replacen("render-stream/21", "render-stream/22", 1)
+        );
     }
 
     #[test]

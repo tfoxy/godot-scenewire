@@ -470,7 +470,8 @@ std::size_t stage_index(AckStage stage) { return static_cast<std::size_t>(stage)
 
 // The hello `protocol` string of a version (render-stream-N.md "Live transport").
 const char *protocol_string(ProtocolVersion version) {
-  return version == ProtocolVersion::V21 ? kProtocolV21
+  return version == ProtocolVersion::V22 ? kProtocolV22
+       : version == ProtocolVersion::V21 ? kProtocolV21
        : version == ProtocolVersion::V20 ? kProtocolV20
          : version == ProtocolVersion::V19 ? kProtocolV19
          : version == ProtocolVersion::V18   ? kProtocolV18
@@ -602,8 +603,18 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   for (const auto &field : fields) {
     if (message.type == ControlType::Hello && version >= ProtocolVersion::V21 && field.first == "loading_previews") {
       if (!field.second.preview_grant) return fail("loading_previews requires sizes");
-      if (fields.back().first != "loading_previews") return fail("loading_previews must be last");
+      const bool before_flipbooks = version == ProtocolVersion::V22 && fields.back().first == "client_flipbooks" &&
+                                    fields[fields.size() - 2].first == "loading_previews";
+      if (fields.back().first != "loading_previews" && !before_flipbooks) {
+        return fail("loading_previews must be last");
+      }
       message.loading_previews = field.second.preview_grant;
+      continue;
+    }
+    if (message.type == ControlType::Hello && version == ProtocolVersion::V22 && field.first == "client_flipbooks") {
+      if (!field.second.is_bool || field.second.number != 1) return fail("client_flipbooks must be true");
+      if (fields.back().first != "client_flipbooks") return fail("client_flipbooks must be last");
+      message.client_flipbooks = true;
       continue;
     }
     if (message.type == ControlType::Hello && is_v17_or_later(version) &&
@@ -904,6 +915,7 @@ struct Hub::Conn {
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;
   std::optional<PreviewGrant> loading_previews;
+  std::uint64_t flipbook_grant_epoch = 0;
   std::map<std::string, std::set<PreviewRegion>> previews_sent;
   std::set<PreviewKey> previews_pending;
   std::set<std::string> preview_names;
@@ -1142,6 +1154,7 @@ struct Hub::Job {
   std::vector<std::pair<std::string, std::uint32_t>> given;
   TxMeta meta;
   rs::tweens::Record tweens;
+  std::vector<rs::flipbooks::Event> flipbooks;
   bool full = false;
   std::shared_ptr<const rs::Captured> tx_base;  // null for a full transaction
   // TAG1: the connection's grant (null: no records), and the identities the main thread resolved
@@ -1600,6 +1613,7 @@ void Hub::close_files(Conn &c) {
 }
 
 void Hub::release_closed(Conn &c) {
+  if (c.flipbook_grant_epoch) flipbooks_.leave(c.s.connection);
   if (c.loading_previews) {
     --preview_viewers_;
     ++preview_demand_epoch_;
@@ -1663,6 +1677,17 @@ void Hub::error_close(Conn &c, const std::string &reason, const std::string &det
   host_close(c, code, reason);
 }
 
+void Hub::close_flipbook_viewers(std::uint64_t frame) {
+  sync();
+  for (auto &entry : conns_) {
+    auto &c = *entry.second;
+    if (c.state != State::Closed && c.flipbook_grant_epoch) {
+      error_close(c, "resource-budget-exceeded", "flip-book textures exceed the retained resource budget",
+                  1011, frame, monotonic_ns());
+    }
+  }
+}
+
 void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
   sync();
   frame_ = frame;
@@ -1690,7 +1715,8 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       // ID3: render-stream.14 -> /14 (render-stream-14.md), listed only under a v2 grant.
       // render-stream.15 -> /15 (render-stream-15.md), listed only under GRC_STREAM_VERSION=15.
       // VS2: render-stream.16 -> /16 (render-stream-16.md), listed only under GRC_STREAM_VERSION=16.
-      c.version = event.subprotocol == kSubprotocolV21 ? ProtocolVersion::V21
+      c.version = event.subprotocol == kSubprotocolV22 ? ProtocolVersion::V22
+                : event.subprotocol == kSubprotocolV21 ? ProtocolVersion::V21
                 : event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
                   : event.subprotocol == kSubprotocolV19 ? ProtocolVersion::V19
                   : event.subprotocol == kSubprotocolV18   ? ProtocolVersion::V18
@@ -1717,7 +1743,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       }
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
-        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
+        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V22 ? ".rs22" : c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
         c.log = grc::rs::open_file(path_join(config_.tap_dir, "live-" + n + ".jsonl"), "wb");
         // P3-SP: the stream copy is one frame's messages per flush (flush_taps), so a buffer
         // that holds them keeps it to about one write per frame.
@@ -1908,6 +1934,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       }
       c.client_tweens = message.client_tweens;
       c.loading_previews = message.loading_previews;
+      if (message.client_flipbooks) c.flipbook_grant_epoch = flipbooks_.grant(c.s.connection);
       if (c.loading_previews) { ++preview_viewers_; ++preview_demand_epoch_; }
       if (c.client_tweens) tweens_.grant(c.s.connection, c.version);
       c.hello_received = true;
@@ -2281,6 +2308,8 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   if (c.client_tweens && snapshot.tweens) {
     meta.t_us = snapshot.tweens->t_us;
     job.tweens = tweens_.take(c.s.connection, *snapshot.tweens);
+  } else if (c.flipbook_grant_epoch) {
+    meta.t_us = snapshot.flipbook_time_us;
   }
   meta.base_seq = c.base_seq;
   // PM1 sabotage perturb-instance: a function of the frame, so lockstep viewers still share.
@@ -2291,6 +2320,10 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
                       frame >= config_.perturb_seed_frame;
   const bool full = !c.has_base || c.resync;
   job.full = full;
+  if (c.flipbook_grant_epoch && (snapshot.flipbooks || full)) {
+    static const rs::flipbooks::Frame empty;
+    job.flipbooks = flipbooks_.take(c.s.connection, snapshot.flipbooks ? *snapshot.flipbooks : empty, full);
+  }
   job.tx_base = full ? nullptr : c.base;
   const bool drop = !first && config_.drop_message_frame != 0 && !drop_done_ &&
                     frame >= config_.drop_message_frame;
@@ -2588,8 +2621,12 @@ const rs::PreviewDemand &Hub::preview_demand() {
       };
       if (std::none_of(candidates.begin(), candidates.end(), same_source)) candidates.push_back(source);
     };
+    // Preview readback resolves mirror ids. A grant may project different texture ids
+    // onto the wire, while the hashes and resources of ordinary textures still match.
+    const auto *state = c.base ? (c.base->flipbook_unprojected_state
+        ? c.base->flipbook_unprojected_state.get() : &c.base->state) : nullptr;
     std::map<std::uint32_t, rs::PreviewSource> sources;
-    if (c.base) for (const auto &t : c.base->state.textures) {
+    if (state) for (const auto &t : state->textures) {
       if (t.kind != TextureKind::Image || t.status != TextureStatus::Ok || !t.has_hash ||
           t.width <= 0 || t.height <= 0 || t.payload_bytes <= c.session.resources.inline_max_bytes) continue;
       const auto body = c.base->payloads.find(t.hash);
@@ -2605,8 +2642,8 @@ const rs::PreviewDemand &Hub::preview_demand() {
       add(source, std::nullopt);
     }
     std::map<std::uint32_t, const TextureEntry *> textures;
-    if (c.loading_previews->region && c.base) for (const auto &t : c.base->state.textures) textures[t.id] = &t;
-    if (c.loading_previews->region && c.base) for (const auto &item : c.base->state.items) {
+    if (c.loading_previews->region && state) for (const auto &t : state->textures) textures[t.id] = &t;
+    if (c.loading_previews->region && state) for (const auto &item : state->items) {
       for (const auto &cmd : item.commands) {
         if (!cmd.has_tex || (cmd.kind != CommandKind::AddTextureRectRegion &&
             cmd.kind != CommandKind::AddMsdfTextureRectRegion && cmd.kind != CommandKind::AddNinePatch)) continue;
@@ -2956,6 +2993,20 @@ void Hub::run_job(Job &job) {
   }
   const TxMeta &meta = job.meta;
   const bool full = job.full;
+  if (!job.flipbooks.empty()) {
+    const auto bytes = rs::flipbooks::encode(job.flipbooks, meta.seq, meta.frame, *meta.t_us);
+    if (bytes.size() > job.max_message_bytes) {
+      job.error = true;
+      job.error_detail = "flipbook record exceeds message cap";
+      transport_->send_text(f.id, encode_error("message-too-large", job.error_detail));
+      return;
+    }
+    std::shared_ptr<const std::vector<std::uint8_t>> wire;
+    if (coded) wire = coded_plain(&o.coded_shared, &o.coding_ns, bytes, "");
+    form_deliver(job, bytes, job.send, wire.get());
+    o.record_bytes_total += bytes.size();
+    o.max_record_bytes = std::max<std::uint64_t>(o.max_record_bytes, bytes.size());
+  }
   if (!job.tweens.empty()) {
     const auto bytes = rs::tweens::encode(job.tweens,meta.seq,meta.frame,*meta.t_us);
     if (bytes.size() > job.max_message_bytes) {
@@ -3112,7 +3163,10 @@ void Hub::complete(Job &job) {
     return;  // its memo (job.retired) is released with the job, on this thread
   }
   Conn &c = *job.conn;
-  if (!job.error && job.send) tweens_.sent(job.tweens);
+  if (!job.error && job.send) {
+    tweens_.sent(job.tweens);
+    if (!job.flipbooks.empty()) flipbooks_.sent(job.full);
+  }
   const Counters &o = job.out;
   const std::uint64_t frame_saved = frame_;
   frame_ = job.frame;  // the close line of an error names the job's frame, as a sync send did
@@ -3341,9 +3395,14 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     }
     // A held snapshot may predate this viewer's grant. Wait for its original capture
     // timestamp before sending either a granted session or any associated transaction.
-    if (c.client_tweens && snapshot != nullptr && snapshot->tweens == nullptr) {
+    if (snapshot != nullptr &&
+        ((c.client_tweens && snapshot->tweens == nullptr) ||
+         (c.flipbook_grant_epoch && (!snapshot->flipbook_time_us ||
+                                    snapshot->flipbook_grant_epoch < c.flipbook_grant_epoch)))) {
       continue;
     }
+    const auto &target = c.flipbook_grant_epoch && snapshot && snapshot->flipbook_view
+        ? snapshot->flipbook_view : snapshot;
     c.period_ns = c.next_period(now_ns);
     c.callback_seen = true;
     c.callback_ns = now_ns;
@@ -3364,6 +3423,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         c.session = template_;
         c.session.client_tweens = c.client_tweens;
         c.session.loading_previews = c.loading_previews;
+        c.session.client_flipbooks = c.flipbook_grant_epoch != 0;
         // G7n: the connection's own version (render-stream.7 -> /7: the GRS7 magic, the /7
         // protocol string and publication.credit_window, the grant).
         c.session.version = c.version;
@@ -3432,7 +3492,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
           c.keep_carried = std::make_unique<RecordPlanner>(c.version, policy, true);
         }
         ++c.s.frames_offered;
-        send_transaction(c, snapshot, frame, now_ns, epoch, snapshot_ns, true, now_ns);
+        send_transaction(c, target, frame, now_ns, epoch, snapshot_ns, true, now_ns);
         // G6r: this very first send starts the connection's rate schedule (its tick 0); it is
         // never itself rate-gated (there is nothing to compare "due" against until now).
         advance_schedule(c, now_ns);
@@ -3508,7 +3568,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
             send_transaction(c, held, frame, now_ns, epoch, snapshot_ns, false, c.stale_held_ns,
                              c.stale_held_frame);
           } else {
-            send_transaction(c, snapshot, frame, now_ns, epoch, snapshot_ns, false, now_ns);
+            send_transaction(c, target, frame, now_ns, epoch, snapshot_ns, false, now_ns);
           }
           advance_schedule(c, now_ns);
           if (rate_limited && c.s.sent > sent_before) {
@@ -3539,7 +3599,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
           note_pending_age(c, frame, now_ns);
           if (config_.stale_coalesce_frame != 0 && frame >= config_.stale_coalesce_frame &&
               c.stale == nullptr && snapshot != nullptr) {
-            c.stale = snapshot;
+            c.stale = target;
             c.stale_ns = now_ns;
             c.stale_frame = frame;
           }
@@ -3842,6 +3902,21 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
     json.key("compute_us").array_begin();
     for (auto us : preview_counters_.compute_us) json.integer(static_cast<std::int64_t>(us));
     json.array_end();
+    json.object_end();
+  }
+  if (template_.version >= ProtocolVersion::V22) {
+    json.key("client_flipbooks").object_begin();
+    for (const auto &field : flipbooks_.state()) {
+      if (const auto *n = std::get_if<std::int64_t>(&field.second.data)) {
+        json.field(field.first, *n);
+      } else if (const auto *drops = std::get_if<rs::capture::Value::Object>(&field.second.data)) {
+        json.key(field.first).object_begin();
+        for (const auto &reason : *drops) {
+          json.field(reason.first, std::get<std::int64_t>(reason.second.data));
+        }
+        json.object_end();
+      }
+    }
     json.object_end();
   }
   json.key("connections").array_begin();

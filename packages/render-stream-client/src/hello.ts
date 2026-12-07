@@ -71,7 +71,8 @@ export function helloV9(
     | "render-stream/18"
     | "render-stream/19"
     | "render-stream/20"
-    | "render-stream/21" = "render-stream/9",
+    | "render-stream/21"
+    | "render-stream/22" = "render-stream/9",
   liveCoding = "",
 ): Record<string, unknown> {
   return {
@@ -156,6 +157,7 @@ export function coreStartOptions(
   loadingPlaceholder: "white" | "none" | "preview" = "white",
   loadingPreviews?: LoadingPreviewRequest,
   variantPolicy?: ReturnType<typeof textureVariantPolicy>,
+  clientFlipbooks = false,
 ): string {
   const previews =
     loadingPlaceholder === "preview"
@@ -179,6 +181,7 @@ export function coreStartOptions(
     ...(transparentClear ? { transparent_clear: true } : {}),
     ...(damageRedraw ? { damage_redraw: true } : {}),
     ...(clientTweens ? { client_tweens: true } : {}),
+    ...(clientFlipbooks ? { client_flipbooks: true } : {}),
     ...(coverTiles ? {} : { coverTiles: false }),
     ...(backingScale === 1 ? {} : { backing: String(backingScale) }),
     ...(loadingPlaceholder !== "white"
@@ -190,6 +193,7 @@ export function coreStartOptions(
 /** What the client's hello states about itself. */
 export interface ClientHelloFacts {
   clientTweens?: boolean;
+  clientFlipbooks?: boolean;
   protocol: RenderStreamProtocol;
   creditWindow: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   /** The credit stage; default `submitted`. */
@@ -227,7 +231,12 @@ export function clientProtocol(
   itemMeta: ClientHelloFacts["itemMeta"],
   resourceHints = false,
   clientTweens = false,
+  clientFlipbooks = false,
 ): RenderStreamProtocol {
+  if (clientFlipbooks && protocol !== 22)
+    throw new TypeError(
+      "render-stream client: clientFlipbooks needs protocol 22",
+    );
   if (clientTweens && protocol < 17)
     throw new TypeError(
       "render-stream client: clientTweens needs protocol 17 or later",
@@ -321,5 +330,12 @@ export function clientHello(
   }
   if (loadingPreviews !== undefined)
     hello.loading_previews = previewRequest(f.protocol, loadingPreviews);
+  if (f.clientFlipbooks) {
+    if (f.protocol !== 22)
+      throw new TypeError(
+        "render-stream client: clientFlipbooks needs protocol 22",
+      );
+    hello.client_flipbooks = true;
+  }
   return hello;
 }

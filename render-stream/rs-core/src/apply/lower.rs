@@ -970,7 +970,30 @@ pub fn lower_reusing(
     commands: &Commands,
     tables: &dyn Tables,
     sab: LowerSabotage,
+    spare: Lowered,
+) -> Lowered {
+    lower_commands(commands, tables, sab, spare, |_| None)
+}
+
+pub(super) fn lower_flipbook(
+    commands: &Commands,
+    tables: &dyn Tables,
+    sab: LowerSabotage,
+    spare: Lowered,
+    command: usize,
+    frame: &crate::flipbooks::Frame,
+) -> Lowered {
+    lower_commands(commands, tables, sab, spare, |index| {
+        (index == command).then_some(frame)
+    })
+}
+
+fn lower_commands<'a>(
+    commands: &Commands,
+    tables: &dyn Tables,
+    sab: LowerSabotage,
     mut spare: Lowered,
+    frame_at: impl Fn(usize) -> Option<&'a crate::flipbooks::Frame>,
 ) -> Lowered {
     spare.verts.clear();
     spare.idx.clear();
@@ -991,7 +1014,7 @@ pub fn lower_reusing(
         tables,
         tex_memo: None,
     };
-    for cmd in &commands.list {
+    for (index, cmd) in commands.list.iter().enumerate() {
         match cmd {
             Command::SetTransform { transform } => {
                 // TYPE_TRANSFORM replaces (never composes) the draw transform for later commands.
@@ -1134,7 +1157,9 @@ pub fn lower_reusing(
                 rect,
                 modulate,
             } => {
-                let Some((texref, px)) = b.uv_scale(*tex) else {
+                let frame = frame_at(index);
+                let texture = frame.map_or(*tex, |frame| Some(frame.texture));
+                let Some((texref, px)) = b.uv_scale(texture) else {
                     let mut r = [rect[0], rect[1], rect[2].abs(), rect[3].abs()];
                     if *transpose {
                         r.swap(2, 3);
@@ -1146,9 +1171,9 @@ pub fn lower_reusing(
                 // canvas_item_add_texture_rect (renderer_canvas_cull.cpp:1513-1542): flips from
                 // negative sizes, tile = a region of the rect's own size with repeat forced,
                 // transpose swaps the rect size.
-                let mut r = *rect;
-                let flip_h = r[2] < 0.0;
-                let flip_v = r[3] < 0.0;
+                let mut r = frame.map_or(*rect, |frame| frame.destination);
+                let flip_h = rect[2] < 0.0;
+                let flip_v = rect[3] < 0.0;
                 r[2] = r[2].abs();
                 r[3] = r[3].abs();
                 if *transpose {
@@ -1159,7 +1184,10 @@ pub fn lower_reusing(
                 if texref == TexRef::White {
                     b.quad(r, [0.0, 0.0, 1.0, 1.0], false, *modulate);
                 } else {
-                    let mut src = if *tile {
+                    let mut src = if let Some(frame) = frame {
+                        let [x, y, w, h] = frame.source;
+                        [x * px[0], y * px[1], w * px[0], h * px[1]]
+                    } else if *tile {
                         [0.0, 0.0, rect[2].abs() * px[0], rect[3].abs() * px[1]]
                     } else {
                         [0.0, 0.0, 1.0, 1.0]
@@ -1182,14 +1210,32 @@ pub fn lower_reusing(
                 src,
                 modulate,
             } => {
+                let frame = frame_at(index);
+                let source = frame.map_or(*src, |frame| {
+                    let [x, y, w, h] = frame.source;
+                    [
+                        x,
+                        y,
+                        if src[2] < 0.0 { -w } else { w },
+                        if src[3] < 0.0 { -h } else { h },
+                    ]
+                });
                 region(
                     &mut b,
                     Region {
-                        tex: *tex,
+                        tex: frame.map_or(*tex, |frame| Some(frame.texture)),
                         transpose: *transpose,
                         clip_uv: *clip_uv,
-                        rect: *rect,
-                        src: *src,
+                        rect: frame.map_or(*rect, |frame| {
+                            let [x, y, w, h] = frame.destination;
+                            [
+                                x,
+                                y,
+                                if rect[2] < 0.0 { -w } else { w },
+                                if rect[3] < 0.0 { -h } else { h },
+                            ]
+                        }),
+                        src: source,
                         modulate: *modulate,
                         msdf: None,
                     },

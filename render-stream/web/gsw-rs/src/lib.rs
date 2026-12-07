@@ -163,6 +163,7 @@ pub const ACCEPT_ITEM_META: i32 = 5;
 /// hint table: nothing to apply, nothing to ack, not a transaction. `hint_json` reads it.
 pub const ACCEPT_TWEEN: i32 = 8;
 pub const ACCEPT_LOADING_PREVIEW: i32 = 9;
+pub const ACCEPT_FLIPBOOK: i32 = 10;
 pub const ACCEPT_RESOURCE_HINT: i32 = 6;
 /// A /15 `resource_unhint` record: the hash left the hint table. `hint_json` reads it.
 pub const ACCEPT_RESOURCE_UNHINT: i32 = 7;
@@ -588,6 +589,7 @@ struct Opts {
     no_viewports: bool,
     client_tweens: bool,
     loading_previews: Option<render_stream_core::meta::PreviewGrant>,
+    client_flipbooks: bool,
     loading_placeholder: render_stream_core::apply::LoadingPlaceholder,
     /// Client-only root clear override; neither the session nor offscreen surfaces change.
     transparent_clear: bool,
@@ -815,6 +817,13 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.summary_log = json.contains("\"log\":\"summary\"");
     o.client_tweens = json.contains("\"client_tweens\":true");
     for (key, value) in object_fields(json)? {
+        if key == "client_flipbooks" {
+            if value != "true" {
+                return Err("meta-schema: client_flipbooks must be true".into());
+            }
+            o.client_flipbooks = true;
+            continue;
+        }
         if key == "loading_previews" {
             let sizes = object_fields(value).map_err(|_| "meta-schema: loading_previews requires sizes")?;
             if sizes.len() != 2 || sizes[0].0 != "page" || sizes[1].0 != "region" {
@@ -838,7 +847,9 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
     o.no_group_sink = json.contains("\"groupSink\":false");
     o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
-    o.live_protocol = if json.contains("\"live_protocol\":21") {
+    o.live_protocol = if json.contains("\"live_protocol\":22") {
+        22
+    } else if json.contains("\"live_protocol\":21") {
         21
     } else if json.contains("\"live_protocol\":20") {
         20
@@ -867,8 +878,11 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     } else {
         0
     };
+    if o.client_flipbooks && o.live_protocol != 22 {
+        return Err("meta-schema: client_flipbooks requires protocol 22".into());
+    }
     if o.loading_placeholder == render_stream_core::apply::LoadingPlaceholder::Preview
-        && (o.live_protocol != 21 || o.loading_previews.is_none()) {
+        && (o.live_protocol < 21 || o.loading_previews.is_none()) {
         return Err("loading_placeholder: preview requires protocol 21 and loading_previews".into());
     }
     o.transcoder = json.contains("\"transcoder\":true");
@@ -1307,6 +1321,7 @@ pub struct GswRs {
     error: String,
     /// Kind per needed hash (0 texture GRT1, 1 mesh GRM1, 2 shader GRP1), parallel to `needed`.
     needed_kinds: Vec<u8>,
+    needed_flipbook_count: usize,
     /// The accepted-record index of the last accepted transaction (its digest slot).
     last_tx_record: usize,
     /// applied.json evidence, accumulated per applied transaction and serialized off the frame
@@ -1363,6 +1378,7 @@ pub struct GswRs {
     /// `set_motion`: measure each accepted transaction's motion (off by default).
     tween_records: Vec<render_stream_core::tweens::Record>,
     tween_picture: bool,
+    flipbook_picture: bool,
     motion_on: bool,
     motion: MotionFacts,
 }
@@ -1606,6 +1622,7 @@ impl GswRs {
             shot_buf: Vec::new(),
             error: String::new(),
             needed_kinds: Vec::new(),
+            needed_flipbook_count: 0,
             last_tx_record: 0,
             evidence: Vec::new(),
             unsupported_out: Vec::new(),
@@ -1635,6 +1652,7 @@ impl GswRs {
             last_upload_bytes: (0, 0),
             tween_records: Vec::new(),
             tween_picture: false,
+            flipbook_picture: false,
             motion_on: false,
             motion: MotionFacts::default(),
         })
@@ -2275,6 +2293,8 @@ impl GswRs {
         self.ktx2_verified.clear();
         self.verify = VerifyCounts::default();
         self.needed.clear();
+        self.needed_flipbook_count = 0;
+        self.flipbook_picture = false;
         self.accepted.clear();
         self.digested = 0;
         self.first_tx = true;
@@ -2351,6 +2371,9 @@ impl GswRs {
         if self.opts.loading_previews != s.loading_previews {
             return Err("meta-schema: loading_previews grant differs from request".into());
         }
+        if self.live && self.opts.client_flipbooks != s.client_flipbooks {
+            return Err("meta-schema: client_flipbooks grant differs from request".into());
+        }
         let vp = &s.viewport;
         let size = vp.presentation_size.unwrap_or(vp.logical_size);
         let pres = [size[0].max(1) as u32, size[1].max(1) as u32];
@@ -2409,6 +2432,8 @@ impl GswRs {
         self.presentation_viewport = Some(viewport);
         self.presentation_overrides = (Vec::new(), Vec::new());
         self.transaction_pending = false;
+        self.flipbook_picture = false;
+        self.needed_flipbook_count = 0;
         if let Some(scale) = self.opts.backing {
             viewport = backing_viewport(viewport, scale);
             self.presentation.target = [viewport.width, viewport.height];
@@ -2595,6 +2620,7 @@ impl GswRs {
             Accepted::End => ACCEPT_END,
             Accepted::ItemMeta => ACCEPT_ITEM_META,
             Accepted::Tween => ACCEPT_TWEEN,
+            Accepted::Flipbook => ACCEPT_FLIPBOOK,
             Accepted::ResourceHint { .. } => ACCEPT_RESOURCE_HINT,
             Accepted::ResourceUnhint { .. } => ACCEPT_RESOURCE_UNHINT,
             Accepted::LoadingPreview { .. } => ACCEPT_LOADING_PREVIEW,
@@ -2712,6 +2738,10 @@ impl GswRs {
                     };
                 }
                 a.prepare(st, v.delta());
+                if v.session().client_flipbooks {
+                    a.prepare_flipbooks(st, v.flipbook_begins());
+                    self.flipbook_picture = true;
+                }
                 self.compute_needed()
             }
         }
@@ -2734,6 +2764,11 @@ impl GswRs {
         if !maps.is_empty() {
             // An optional map dropped while disabled can remain carried and cannot be fetched.
             self.needed.retain(|h| !maps.contains(h) || v.check_fetch(h).is_ok());
+        }
+        if v.session().client_flipbooks {
+            let required = self.needed.len();
+            a.append_flipbook_payloads(st, &self.payloads, &mut self.needed);
+            self.needed_flipbook_count = self.needed.len() - required;
         }
         self.provide_cursor = 0;
         self.stats.needed = self.needed.len() as u32;
@@ -2937,8 +2972,10 @@ impl GswRs {
         // A resync ends old playback before accepting its new full and announcements.
         self.tween_records.clear();
         self.tween_picture = false;
+        self.flipbook_picture = false;
         if let Some(a) = self.applier.as_mut() {
             a.reset_tweens_for_resync();
+            a.reset_flipbooks_for_resync();
         }
         if let Some(v) = self.validator.as_mut() {
             v.transport_skip();
@@ -2975,6 +3012,7 @@ impl GswRs {
             // Supersession folds accepted records in call order and preserves the timeline.
             // transport_skip already reset playback and frozen poses for a coding resync.
             applier.tweens = std::mem::take(&mut old.tweens);
+            applier.inherit_flipbooks(&mut old);
             if !self.opts.rebuild_reupload {
                 applier.inherit_residency(old);
             } else {
@@ -2991,6 +3029,9 @@ impl GswRs {
             applier.mark_linking(*hash);
         }
         applier.prepare(v.state(), v.delta());
+        if v.session().client_flipbooks {
+            applier.prepare_flipbooks(v.state(), v.flipbook_begins());
+        }
         self.query.gen += 1;
         // render-stream/16: a fresh applier holds no surface pass; the old ones' GL objects go.
         if let Some(x) = self.executor.as_mut() {
@@ -3044,6 +3085,8 @@ impl GswRs {
     pub fn live_reset(&mut self, keep_payloads: bool) -> i32 {
         self.tween_records.clear();
         self.tween_picture = false;
+        self.flipbook_picture = false;
+        self.needed_flipbook_count = 0;
         self.validator = None;
         self.pick_snapshot = PickSnapshotCache::default();
         self.query.gen += 1;
@@ -3110,6 +3153,11 @@ impl GswRs {
     /// 2 shader code (GRP1, `.grp`), 3 KTX2 (`.ktx2`), 4 opacity map (GOM1, `.gom1`).
     pub fn needed_kinds_ptr(&self) -> *const u8 {
         self.needed_kinds.as_ptr()
+    }
+
+    /// Trailing needed hashes used only by flip-book frames can be deferred immediately.
+    pub fn needed_flipbook_count(&self) -> usize {
+        self.needed_flipbook_count
     }
 
     /// Enable GOM1 proofs for original block textures and fetch their map bodies. Default off.
@@ -3495,15 +3543,16 @@ impl GswRs {
             .collect())
     }
 
-    fn remove_needed(&mut self, hash: Hash) -> bool {
+    fn remove_needed(&mut self, hash: Hash) -> Option<bool> {
         let from = self.provide_cursor.min(self.needed.len());
-        let Some(i) = self.needed[from..]
+        let i = self.needed[from..]
             .iter()
             .position(|h| *h == hash)
-            .map(|i| from + i)
-        else {
-            return false;
-        };
+            .map(|i| from + i)?;
+        let flipbook_only = i >= self.needed.len() - self.needed_flipbook_count;
+        if flipbook_only {
+            self.needed_flipbook_count -= 1;
+        }
         self.needed.remove(i);
         if i < self.needed_kinds.len() {
             self.needed_kinds.remove(i);
@@ -3511,7 +3560,7 @@ impl GswRs {
         if (i + 1) * 32 <= self.needed_bytes.len() {
             self.needed_bytes.drain(i * 32..(i + 1) * 32);
         }
-        true
+        Some(flipbook_only)
     }
 
     /// A live client stops waiting for the needed payload `hash_hex`, still being fetched: it
@@ -3530,11 +3579,16 @@ impl GswRs {
             self.error = "defer before start".into();
             return -1;
         }
-        if !self.remove_needed(hash) {
+        let Some(flipbook_only) = self.remove_needed(hash) else {
             self.error = format!("resource-defer: payload {hash_hex} is not needed");
             return -1;
+        };
+        let a = self.applier.as_mut().unwrap();
+        if flipbook_only {
+            a.defer_flipbook(hash);
+        } else {
+            a.defer(hash);
         }
-        self.applier.as_mut().unwrap().defer(hash);
         0
     }
 
@@ -4319,6 +4373,41 @@ impl GswRs {
         self.stats.set_expected(a);
         i32::from(active || a.tweens.active())
     }
+    /// Bit 0 requests a draw of a changed selection. Bit 1 asks for further clock samples.
+    /// Bit 2 indicates a selection still bound to the displayed picture.
+    pub fn flipbook_tick(&mut self, local_us: f64, picture: bool) -> i32 {
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
+            return 0;
+        };
+        if !v.session().client_flipbooks {
+            return 0;
+        }
+        if self.transaction_pending {
+            return (i32::from(a.flipbooks_animating()) << 1) | (i32::from(a.flipbooks_visible()) << 2);
+        }
+        let state = v.state();
+        let changed = if picture && std::mem::take(&mut self.flipbook_picture) {
+            v.tween_time().is_some_and(|time| {
+                a.flipbook_picture(state, time, local_us, v.flipbook_begins())
+            })
+        } else {
+            a.sample_flipbooks(local_us)
+        };
+        if changed {
+            if let Some(ablation) = self.opts.ablation.as_mut() {
+                render_stream_core::apply::ablation::revisit_web(
+                    ablation, state, &self.payloads, a, true,
+                );
+            } else {
+                a.reapply(state, &self.payloads);
+            }
+            self.stats.set_expected(a);
+        }
+        i32::from(changed)
+            | (i32::from(a.flipbooks_animating()) << 1)
+            | (i32::from(a.flipbooks_visible()) << 2)
+    }
+
     pub fn tween_diagnostics_json(&self) -> String {
         let Some(a) = self.applier.as_ref() else {
             return "{}".into();
@@ -5259,6 +5348,8 @@ impl GswRs {
 
 #[cfg(test)]
 mod tween_tests;
+#[cfg(test)]
+mod flipbook_tests;
 #[cfg(test)]
 mod opacity_tests;
 #[cfg(test)]

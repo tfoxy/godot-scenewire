@@ -898,6 +898,7 @@ impl SurfaceSet {
                 pass.applier.refresh_overrides(state, payloads);
             } else {
                 pass.applier.inherit_image_residency(root);
+                pass.applier.inherit_flipbook_display(root);
                 let d = pass.pending.take().unwrap_or_else(|| delta.clone());
                 pass.applier.apply(state, &d, payloads);
             }

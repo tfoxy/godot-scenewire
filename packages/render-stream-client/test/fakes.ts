@@ -376,6 +376,7 @@ export function harness(
     | "prefetchBudgetBytes"
     | "frameCap"
     | "clientTweens"
+    | "clientFlipbooks"
     | "loadingPreviews"
     | "holdAtSeq"
     | "onHeldDraw"

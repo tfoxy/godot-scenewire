@@ -26,6 +26,7 @@
 #include <thread>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "report.h"
@@ -34,11 +35,13 @@
 #include "rs2_diff.h"
 #include "rs2_golden_states.h"
 #include "rs2_snapshot.h"
+#include "rs_command_digest.h"
 #include "rs_http_coding.h"
 #include "rs_live.h"
 #include "rs_publish.h"
 #include "rs_payload_rest.h"
 #include "rs_resource_store.h"
+#include "rs_sha256.h"
 
 namespace {
 
@@ -4894,6 +4897,359 @@ void test_preview_current_candidate() {
   check(!sent.empty() && has(meta_at(sent.back().bytes,0),"loading_preview"),"current peer receives preview while old peer stays stalled");
 }
 
+void test_flipbook_negotiation() {
+  auto hello = [](int version, const char *grants) {
+    std::string h = hello7("null", 2);
+    h.replace(h.find("render-stream/7"), 15, "render-stream/" + std::to_string(version));
+    h.pop_back();
+    return h + R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")" + grants + "}";
+  };
+  const char *both = R"(,"loading_previews":{"page":64,"region":32},"client_flipbooks":true)";
+  ControlMessage parsed;
+  std::string why;
+  check(parse_control(hello(22, both), &parsed, &why, ProtocolVersion::V22) &&
+            parsed.client_flipbooks && parsed.loading_previews,
+        "/22 grants flip-books after loading previews");
+  check(!parse_control(hello(21, R"(,"client_flipbooks":true)"), &parsed, &why, ProtocolVersion::V21),
+        "/21 rejects the flip-book request");
+  for (const char *bad : {R"(,"client_flipbooks":false)", R"(,"client_flipbooks":1)",
+                          R"(,"client_flipbooks":"true")",
+                          R"(,"client_flipbooks":true,"loading_previews":{"page":64,"region":32})"}) {
+    check(!parse_control(hello(22, bad), &parsed, &why, ProtocolVersion::V22),
+          "/22 rejects malformed or misplaced flip-book requests");
+  }
+  Session tmpl = template_v6();
+  tmpl.version = ProtocolVersion::V22;
+  tmpl.resources.inline_max_bytes = 0;
+  tmpl.resources.delivery = Delivery::OutOfBand;
+  FakeTransport transport;
+  LiveConfig cfg;
+  Hub hub(&transport, cfg, tmpl);
+  hub.on_event(opened_with(1, kSubprotocolV22), 0);
+  hub.on_event(text(1, hello(22, both)), 0);
+  hub.on_event(opened_with(2, kSubprotocolV22), 0);
+  hub.on_event(text(2, hello(22, "")), 0);
+  hub.on_event(opened_with(3, kSubprotocolV21), 0);
+  hub.on_event(text(3, hello(21, "")), 0);
+  check(hub.has_flipbook_viewer(), "a flip-book grant activates the capture clock");
+
+  auto snapshot = captured_v6();
+  snapshot.state.version = ProtocolVersion::V22;
+  hub.on_frame(1, 16000000, &snapshot, 1, 1000);
+  hub.sync();
+  check(of_conn(transport, Sent::Binary, 1).empty(),
+        "a granted viewer waits for a timestamped snapshot");
+  const auto off = of_conn(transport, Sent::Binary, 2);
+  const auto old = of_conn(transport, Sent::Binary, 3);
+  check(off.size() == 2 && old.size() == 2 && off[1].bytes == old[1].bytes,
+        "an ungranted /22 transaction is byte identical to /21");
+
+  snapshot.flipbook_time_us = 24000;
+  snapshot.flipbook_grant_epoch = hub.flipbooks().grant_epoch();
+  hub.on_frame(2, 32000000, &snapshot, 2, 1000);
+  hub.sync();
+  const auto on = of_conn(transport, Sent::Binary, 1);
+  check(on.size() == 2 && has(meta_at(on[0].bytes, 8),
+        R"("loading_previews":{"page":64,"region":32},"client_flipbooks":true,"blocks")") &&
+        has(meta_at(on[1].bytes, 0), R"("t_us":24000)"),
+        "a /22 session echoes both grants and timestamps its transaction");
+  hub.on_event(closed(1, 1000), 2);
+  check(!hub.has_flipbook_viewer(), "closing the last grant deactivates the capture clock");
+}
+
+std::string flipbook_hello(int version, bool grant) {
+  std::string h = hello7("null", 1);
+  h.replace(h.find("render-stream/7"), 15, "render-stream/" + std::to_string(version));
+  h.pop_back();
+  h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
+  if (grant) h += R"(,"client_flipbooks":true)";
+  return h + "}";
+}
+
+void test_flipbook_number_spelling() {
+  namespace books = grc::rs::flipbooks;
+  books::Event event;
+  event.id = 1;
+  event.item = 1;
+  event.frames = {{1, {0, 0, 16, 16}, {0, 0, 16, 16}}};
+  // Use the double-valued field to test the encoder independently of the host's fps limit.
+  const std::pair<double, const char *> cases[] = {
+      {15, "15"}, {0.3, "0.3"}, {1e21, "1e+21"}, {1e-7, "1e-7"}, {123.456, "123.456"}};
+  for (const auto &[value, spelling] : cases) {
+    event.fps = value;
+    const auto meta = meta_at(books::encode({event}, 1, 1, 1), 0);
+    check(has(meta, std::string(R"("fps":)") + spelling + ','),
+          std::string("flip-book encoder spells ") + spelling + " in " + meta);
+  }
+}
+
+void test_flipbook_retention() {
+  namespace books = grc::rs::flipbooks;
+  using grc::rs::PayloadBytes;
+  const auto image = [](std::uint8_t red) {
+    std::vector<std::uint8_t> pixels(16 * 16 * 4, 255);
+    for (std::size_t i = 0; i < pixels.size(); i += 4) pixels[i] = red;
+    auto bytes = grc::rs::encode_payload(5, 16, 16, false, pixels.data(), pixels.size());
+    const auto hash = grc::sha256_hex(bytes.data(), bytes.size());
+    books::Image image;
+    image.entry = golden::texture_a(1, hash);
+    image.entry.payload_bytes = bytes.size();
+    image.payloads.set(hash, std::make_shared<PayloadBytes>(std::move(bytes)));
+    return image;
+  };
+  const auto base = image(30);
+  const auto extra = image(180);
+  auto snapshot = captured_v6();
+  snapshot.state.version = ProtocolVersion::V22;
+  snapshot.state.canvases = {golden::root_canvas({1})};
+  auto initial = golden::item1_v1();
+  initial.content_version = grc::rs::command_list_digest(initial.commands.vector());
+  snapshot.state.items = {initial};
+  snapshot.state.textures = {base.entry};
+  snapshot.state.unsupported.clear();
+  snapshot.payloads = base.payloads;
+
+  Session tmpl = make_template(Delivery::Inline);
+  tmpl.version = ProtocolVersion::V22;
+  tmpl.viewport.presentation_size = tmpl.viewport.logical_size;
+  tmpl.resources.inline_max_bytes = 1 << 20;
+  tmpl.resources.max_payload_bytes = tmpl.resources.inline_max_bytes;
+  FakeTransport transport;
+  FakeTransport baseline_transport;
+  Hub hub(&transport, LiveConfig(), tmpl);
+  Hub baseline(&baseline_transport, LiveConfig(), tmpl);
+  auto &host = hub.flipbooks();
+  unsigned texture_reads = 0, id_lookups = 0;
+  const auto find_texture = [&](std::uint64_t rid) -> std::uint32_t {
+    ++id_lookups;
+    return rid == 10 ? 1 : 0;
+  };
+  const auto read = [&](const books::Source &) {
+    ++texture_reads;
+    return books::ImageRead{extra, {}};
+  };
+  const auto resolve_target = [&](std::uint64_t object, books::Target &out) -> std::string {
+    if (object != 123) return "unresolved-object";
+    const auto &item = snapshot.state.items.front();
+    out = {item.id, 0, item.content_version, item.commands[0].rect};
+    return {};
+  };
+  int atlas = 0, plain = 0;
+  const auto alive = [](const books::Source &) { return true; };
+  const auto resolve_source = [&](const books::FrameRequest &frame, books::Source &out) -> std::string {
+    if (frame.texture == &plain) {
+      out = {10, {0, 0, 16, 16}, 16, 16, {}};
+    } else if (frame.texture == &atlas) {
+      out = {20, {1.25f, 2, 7, 8}, 16, 16, {}, Rect4{0x1p-24f, -0x1p-24f, 16, 16}};
+    } else {
+      return "invalid-frame";
+    }
+    return {};
+  };
+  const auto open = [&](unsigned conn, int version, bool grant) {
+    hub.on_event(opened_with(conn, version == 22 ? kSubprotocolV22 : kSubprotocolV21), 0);
+    hub.on_event(text(conn, flipbook_hello(version, grant)), 0);
+  };
+  const auto frame = [&](std::uint64_t number) {
+    Captured captured = snapshot;
+    if (!hub.has_flipbook_viewer()) {
+      host.bind_pending(number * 1000, resolve_target);
+    } else {
+      captured.flipbook_time_us = number * 1000;
+      captured.flipbook_grant_epoch = host.grant_epoch();
+      captured.flipbooks = host.sample(captured, *captured.flipbook_time_us, find_texture, read, alive);
+      captured.flipbook_view = host.project(captured);
+    }
+    hub.on_frame(number, number * 16000000, &captured, number, 1000);
+    hub.sync();
+    baseline.on_frame(number, number * 16000000, &snapshot, number, 1000);
+    baseline.sync();
+  };
+  const auto wire = [&](unsigned conn) { return of_conn(transport, Sent::Binary, conn); };
+  const auto meta = [&](unsigned conn, std::size_t i) {
+    auto messages = wire(conn);
+    return i < messages.size() ? meta_at(messages[i].bytes, i == 0 ? 8 : 0) : std::string{};
+  };
+  const auto credit_connection = [&](Hub &server, unsigned connection) {
+    for (const auto &s : server.summaries()) if (s.connection == connection) {
+      server.on_event(text(connection, ack(s.stream_id, s.sent, "submitted")), s.sent);
+    }
+  };
+  const auto credit = [&](unsigned connection) {
+    credit_connection(hub, connection);
+    if (connection <= 2) credit_connection(baseline, connection);
+  };
+  const auto counter = [&](const char *name) {
+    return std::get<std::int64_t>(host.state().at(name).data);
+  };
+  books::Request request{93, 123, 123, 0x1p-24, true, {{&plain}, {&atlas}}};
+  auto invalid = request;
+  invalid.fps = 121;
+  host.begin(invalid, 300, resolve_target, resolve_source, alive);
+  invalid = request;
+  invalid.frames = {{nullptr}};
+  host.begin(invalid, 300, resolve_target, resolve_source, alive);
+  check(counter("begins_dropped") == 2, "flip-book API reports rejected options");
+  host.begin(request, 300, resolve_target, resolve_source, alive);
+  request.id = 94;
+  host.begin(request, 300, resolve_target, resolve_source, alive);
+  host.cancel(94, resolve_target, alive);
+  request.id = 93;
+  host.begin(request, 300, resolve_target, resolve_source, alive);
+  open(1, 21, false);
+  open(2, 22, false);
+  baseline.on_event(opened_with(1, kSubprotocolV21), 0);
+  baseline.on_event(text(1, flipbook_hello(21, false)), 0);
+  baseline.on_event(opened_with(2, kSubprotocolV22), 0);
+  baseline.on_event(text(2, flipbook_hello(22, false)), 0);
+  frame(1);
+  check(!hub.has_flipbook_viewer() && !host.sample(snapshot, 1000, find_texture, read, alive) &&
+            !id_lookups && !texture_reads && counter("snapshots_sampled") == 0 &&
+            counter("records_sent") == 0 && counter("live_flipbooks") == 1,
+        "no-grant frames do no flip-book sampling or texture work even after a begin");
+  const auto v21 = wire(1);
+  const auto ungranted = wire(2);
+  check(v21.size() == 3 && ungranted.size() == v21.size() &&
+            ungranted[1].bytes == v21[1].bytes && ungranted[2].bytes == v21[2].bytes,
+        "before a grant, /21 and ungranted /22 carry the ordinary resource and transaction only");
+
+  open(3, 22, true);
+  credit(1);
+  credit(2);
+  frame(2);
+  const auto on = wire(3);
+  const auto joined_flipbook = meta(3, 3);
+  const char *frame_rows = R"("frames":[[1,0,0,16,16,0,0,16,16],)"
+                           R"([2,1.25,2,7,8,5.960464477539063e-8,-5.960464477539063e-8,16,16]])";
+  check(has(joined_flipbook, R"("fps":5.960464477539063e-8,)"),
+        "flip-book fps uses the shortest spelling of 2^-24 in " + joined_flipbook);
+  check(has(joined_flipbook, frame_rows),
+        "flip-book destinations use the shortest spellings of +2^-24 and -2^-24 in " + joined_flipbook);
+  check(on.size() == 5 && has(meta(3, 2), R"("type":"resource")") &&
+            has(meta(3, 2), extra.entry.hash) &&
+            has(joined_flipbook, R"("begin_us":123)") && has(joined_flipbook, R"("loop":true)") &&
+            has(meta(3, 4), R"("encoding":"full")") && !has(joined_flipbook, R"("flipbook_id":"94")") && texture_reads == 1,
+        "granted late join receives the retained begin and ordinary inline resource for an undrawn atlas");
+  check(!has(meta(1, 3), extra.entry.hash) && !has(meta(2, 3), extra.entry.hash) &&
+            wire(1).size() == 4 && wire(2).size() == 4 && wire(1)[3].bytes == wire(2)[3].bytes,
+        "concurrent ungranted streams carry no extra table entries, resources or flip-book records");
+
+  const auto stream_id = hub.summaries().at(2).stream_id;
+  hub.on_event(text(3, resync(stream_id, 1)), 2);
+  frame(3);
+  check(wire(3).size() == 7 && has(meta(3, 5), R"("begin_us":123)") &&
+            has(meta(3, 5), R"("t_us":3000)") && has(meta(3, 6), R"("encoding":"full")") &&
+            texture_reads == 1 && counter("replays_sent") == 2,
+        "resync replays the original begin without another texture copy");
+
+  auto later = image(100);
+  later.entry.id = 2;
+  snapshot.state.textures.set(later.entry);
+  for (const auto &payload : later.payloads) snapshot.payloads.set(payload.first, payload.second);
+  request.started_us.reset();
+  host.begin(request, 3500, resolve_target, resolve_source, alive);
+  auto item = snapshot.state.items.front();
+  auto command = item.commands.front();
+  command.tex = 2;
+  item.commands = {command};
+  item.content_version = grc::rs::command_list_digest(item.commands.vector());
+  snapshot.state.items.set(item);
+  credit(1);
+  credit(2);
+  credit(3);
+  frame(4);
+  check(has(meta(1, 4), later.entry.hash) && has(meta(1, 5), R"("textures":[{"id":2)") &&
+            wire(1).size() == 6 && wire(2).size() == 6 &&
+            wire(1)[4].bytes == wire(2)[4].bytes && wire(1)[5].bytes == wire(2)[5].bytes,
+        "the ordinary texture allocated after the atlas has the original id and wire bytes for ungranted viewers");
+  const auto ordinary = wire(2);
+  const auto untouched = of_conn(baseline_transport, Sent::Binary, 2);
+  check(ordinary.size() == untouched.size() && !ordinary.empty() &&
+            std::equal(ordinary.begin() + 1, ordinary.end(), untouched.begin() + 1,
+                       [](const Sent &a, const Sent &b) { return a.bytes == b.bytes; }),
+        "ungranted records after the session match a host that never registered any flip-book");
+  check(has(meta(3, 8), R"("begin_us":4000)") &&
+            has(meta(3, 8), frame_rows) &&
+            has(meta(3, 9), R"("textures":[{"id":3)") &&
+            counter("live_flipbooks") == 1,
+        "new ordinary textures stay monotonic on the granted stream, and a replacement binds to the new command");
+
+  host.cancel(93, resolve_target, alive);
+  open(4, 22, true);
+  credit(3);
+  frame(5);
+  check(has(meta(3, 10), R"("events":[{"op":"cancel","flipbook_id":"93"}])") &&
+            !has(meta(4, 2), extra.entry.hash) && wire(4).size() == 4 &&
+            has(meta(4, 3), R"("encoding":"full")") && counter("live_flipbooks") == 0,
+        "cancel emits to the existing viewer and leaves no record or resource for the next join");
+
+  hub.finish(EndReason::Shutdown, 5, 5 * 16000000);
+  hub.sync();
+  std::ofstream tap("rs22-host-flipbook.rs22", std::ios::binary);
+  for (const auto &message : wire(3)) {
+    tap.write(reinterpret_cast<const char *>(message.bytes.data()), message.bytes.size());
+  }
+  check(tap.good(), "write the capture-emitted /22 replay fixture");
+
+  books::Host idle;
+  bool first_present = true;
+  const auto resolve_idle_target = [&](std::uint64_t object, books::Target &target) -> std::string {
+    if (object == 123 && !first_present) return "unresolved-object";
+    const auto &draw = snapshot.state.items.front();
+    target = {object == 123 ? 1u : 2u, 0, draw.content_version, draw.commands[0].rect};
+    return {};
+  };
+  idle.begin(request, 5000, resolve_idle_target, resolve_source, alive);
+  request.object = 124;
+  idle.begin(request, 5000, resolve_idle_target, resolve_source, alive);
+  first_present = false;
+  idle.begin(request, 5000, resolve_idle_target, resolve_source, alive);
+  const auto idle_state = idle.state();
+  check(std::get<std::int64_t>(idle_state.at("begins_accepted").data) == 2 &&
+            std::get<std::int64_t>(idle_state.at("begins_dropped").data) == 1 &&
+            std::get<std::int64_t>(idle_state.at("retired").data) == 1 &&
+            std::get<std::int64_t>(idle_state.at("snapshots_sampled").data) == 0,
+        "a live id is rejected on another item until the previous object retires without a grant");
+}
+
+void test_flipbook_budget_after_last_grant() {
+  Session tmpl = make_template(Delivery::Inline);
+  tmpl.version = ProtocolVersion::V22;
+  tmpl.viewport.presentation_size = tmpl.viewport.logical_size;
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), tmpl);
+  hub.on_event(opened_with(1, kSubprotocolV22), 0);
+  hub.on_event(text(1, flipbook_hello(22, false)), 0);
+  hub.on_event(opened_with(2, kSubprotocolV22), 0);
+  hub.on_event(text(2, flipbook_hello(22, true)), 0);
+  check(hub.has_flipbook_viewer(), "a granted connection is present for the extra payload");
+
+  grc::rs::ServedResources served;
+  grc::rs::PayloadMap ordinary, extras;
+  const auto payload = [](std::size_t bytes) {
+    return std::make_shared<grc::rs::PayloadBytes>(std::vector<std::uint8_t>(bytes));
+  };
+  const std::string ordinary_hash(64, 'a'), extra_hash(64, 'b'), growth_hash(64, 'c');
+  ordinary.set(ordinary_hash, payload(70));
+  extras.set(extra_hash, payload(20));
+  served.pin({&ordinary, &extras}, 1, nullptr);
+  hub.on_event(closed(2, 1000), 1);
+  check(!hub.has_flipbook_viewer() && hub.has_viewer(), "only the ungranted viewer remains");
+
+  ordinary.set(growth_hash, payload(15));
+  const std::vector<const grc::rs::PayloadMap *> retained{&ordinary};
+  const auto bytes = grc::rs::payload_union_bytes(retained) + served.retained_bytes_beyond(retained);
+  check(bytes == 105 &&
+            served.recount_after_flipbooks(retained, hub.base_payloads(), bytes, 100, 2, true) == 105,
+        "a publication with new extras keeps the original accounting");
+  const auto recounted = served.recount_after_flipbooks(retained, hub.base_payloads(), bytes, 100, 2, false);
+  if (recounted > 100) hub.finish(EndReason::Shutdown, 2, 32'000'000);
+  hub.sync();
+  check(recounted == 85 && hub.has_viewer() &&
+            served.retained_hashes() == std::set{ordinary_hash, growth_hash},
+        "retiring the departed viewer's extra payload keeps the ungranted viewer within budget");
+}
+
 void test_loading_previews() {
   auto hello = [](int version, const char *grant) {
     std::string h = hello7("null", 2);
@@ -5115,6 +5471,10 @@ int main(int argc, char **argv) {
   test_preview_demand();
   test_preview_current_candidate();
   test_loading_previews();
+  test_flipbook_negotiation();
+  test_flipbook_number_spelling();
+  test_flipbook_retention();
+  test_flipbook_budget_after_last_grant();
   test_loading_preview_regions();
   test_loading_preview_credit_starvation();
   test_client_tweens();

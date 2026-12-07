@@ -676,6 +676,15 @@ std::set<std::string> ServedResources::retained_hashes() const {
   return out;
 }
 
+std::uint64_t ServedResources::recount_after_flipbooks(const std::vector<const PayloadMap *> &known,
+    const std::vector<const PayloadMap *> &bases, std::uint64_t retained_bytes,
+    std::uint64_t limit, std::uint64_t frame, bool publishing_extras) {
+  if (retained_bytes <= limit || publishing_extras) return retained_bytes;
+  // The last granted connection may have left since these bodies were pinned.
+  retire(*known.front(), bases, frame, nullptr);
+  return payload_union_bytes(known) + retained_bytes_beyond(known);
+}
+
 std::uint64_t ServedResources::retained_bytes_beyond(
     const std::vector<const PayloadMap *> &known) const {
   std::lock_guard<std::mutex> lock(mutex_);

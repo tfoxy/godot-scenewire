@@ -9,6 +9,7 @@
 
 import {
   ACCEPT_END,
+  ACCEPT_FLIPBOOK,
   ACCEPT_HELD,
   ACCEPT_ITEM_META,
   ACCEPT_LOADING_PREVIEW,
@@ -23,6 +24,7 @@ import {
 export function fileRecordSkipped(code: number): boolean {
   return (
     code === ACCEPT_ITEM_META ||
+    code === ACCEPT_FLIPBOOK ||
     code === ACCEPT_LOADING_PREVIEW ||
     code === ACCEPT_RESOURCE_HINT ||
     code === ACCEPT_RESOURCE_UNHINT
@@ -37,7 +39,7 @@ export type LiveRecordKind =
   | "end"
   /** Nothing to apply and nothing to ack: a /13 patch held for a resync's full, an `item_meta`
    * record (this receiver never asks for one), and a /15 `resource_hint` or `resource_unhint`
-   * (advisory; this receiver keeps no hint table), or a /21 loading preview. */
+   * (advisory; this receiver keeps no hint table), a loading preview or a flip-book. */
   | "skip";
 
 /** The kind of a non-negative `live_accept` code, or null for a code this receiver does not know. */
@@ -52,6 +54,7 @@ export function liveRecordKind(code: number): LiveRecordKind | null {
       return "end";
     case ACCEPT_HELD:
     case ACCEPT_ITEM_META:
+    case ACCEPT_FLIPBOOK:
     case ACCEPT_LOADING_PREVIEW:
     case ACCEPT_RESOURCE_HINT:
     case ACCEPT_RESOURCE_UNHINT:

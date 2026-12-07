@@ -2300,7 +2300,7 @@ pub fn revisit_web(
     applier: &mut Applier,
     always: bool,
 ) -> bool {
-    if applier.prepared || (!always && !applier.needs_revisit(payloads)) {
+    if applier.prepared || (!always && !applier.needs_revisit(state, payloads)) {
         return false;
     }
     let empty = TxDelta {

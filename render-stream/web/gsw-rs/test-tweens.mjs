@@ -29,6 +29,9 @@ const names = [
   "regression_backing_picks_and_queries_stay_in_presentation_pixels",
   "regression_backing_scale_validation_and_default_identity",
   "regression_ff_preserves_no_execute_sabotage",
+  "regression_flipbook_payload_redraw_requires_a_selected_or_captured_texture",
+  "regression_flipbook_samples_only_the_applied_picture_and_honors_cancel",
+  "regression_flipbook_ungranted_picture_never_schedules_a_tick",
   "regression_frozen_tween_survives_supersession_rebuild",
   "regression_loading_preview_after_predict_failure",
   "regression_loading_preview_after_transport_skip",
@@ -77,6 +80,9 @@ assert.deepEqual(
   "update the expected regression exports when adding or removing a test",
 );
 for (const name of names) assert.equal(typeof tests[name], "function", name);
+const selected = process.argv.slice(3);
+for (const name of selected)
+  assert.ok(names.includes(name), `unknown test ${name}`);
 const browserOnly = new Map([
   [
     "regression_resync_delivers_frees",
@@ -86,7 +92,7 @@ const browserOnly = new Map([
 let passed = 0;
 let failed = 0;
 let skipped = 0;
-for (const name of names) {
+for (const name of selected.length === 0 ? names : selected) {
   const reason = browserOnly.get(name);
   if (reason) {
     skipped++;

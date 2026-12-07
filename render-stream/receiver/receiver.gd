@@ -705,7 +705,7 @@ func _ready() -> void:
 		_wire_version = 8
 		var receiver_block_v8: Dictionary = _report["receiver"]
 		receiver_block_v8["protocol"] = "render-stream/8"
-	for version: int in [16, 17, 18, 19]:
+	for version: int in [16, 17, 18, 19, 20, 21, 22]:
 		if _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_HEX_BY_VERSION[version]:
 			_wire_version = version
 			var receiver_block: Dictionary = _report["receiver"]
@@ -1561,7 +1561,7 @@ func _process(_delta: float) -> void:
 			# identities for client extensions; the core
 			# holds the record for its transaction. Nothing to apply.
 			pass
-		"tween":
+		"tween", "flipbook":
 			pass  # Native clients never request evaluation.
 		"hint":
 			# A /15 resource_hint or resource_unhint: advisory (render-stream-15.md "Resource
@@ -1990,8 +1990,8 @@ func _parse_wire_env() -> bool:
 	var protocol_text: String = str(_client.version) if _client != null and not _client.descriptor.is_empty() else RsConfig.get_env("RS_RECEIVER_PROTOCOL").strip_edges()
 	if protocol_text == "":
 		protocol_text = "7" if RsConfig.is_web() else "6"
-	if not ["6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19"].has(protocol_text):
-		_log("error: RS_RECEIVER_PROTOCOL must be a version from 6 through 19 (got %s)" % JSON.stringify(protocol_text))
+	if not ["6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22"].has(protocol_text):
+		_log("error: RS_RECEIVER_PROTOCOL must be a version from 6 through 22 (got %s)" % JSON.stringify(protocol_text))
 		return false
 	if RsConfig.is_web() and not ["7", "8", "9", "10", "11", "12", "13"].has(protocol_text):
 		_log("error: a web receiver speaks only render-stream/7, /8, (G8ku) /9, (CG1) /10, (W11e) /11, (PM5) /12 or (W13d) /13 (RS_RECEIVER_PROTOCOL %s)" % protocol_text)

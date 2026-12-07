@@ -179,6 +179,7 @@
 #include "rs13_predict.h"
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
+#include "rs_flipbooks.h"
 #include "rs_texture_preview_demand.h"
 #include "rs_carried.h"
 #include "rs_hints.h"
@@ -239,6 +240,7 @@ struct ControlMessage {
   // asks for. Absent: not asked (the hello is byte for byte a no-extension client's).
   bool client_tweens = false;
   std::optional<PreviewGrant> loading_previews;
+  bool client_flipbooks = false;
   bool has_item_meta = false;
   rs::item_meta::Request item_meta;
   // ack, resync
@@ -343,6 +345,7 @@ inline constexpr const char *kSubprotocolV17 = "render-stream.17";
 // /18 retains /16 grammar and widens only the credit-window range.
 inline constexpr const char *kSubprotocolV20 = "render-stream.20";
 inline constexpr const char *kSubprotocolV21 = "render-stream.21";
+inline constexpr const char *kSubprotocolV22 = "render-stream.22";
 inline constexpr const char *kSubprotocolV19 = "render-stream.19";
 inline constexpr const char *kSubprotocolV18 = "render-stream.18";
 
@@ -670,6 +673,8 @@ class Hub {
   std::vector<PreviewGrant> preview_grants() const;
   std::size_t retained_preview_count() const;
   bool has_preview_viewer() const;
+  bool has_flipbook_viewer() const { return flipbooks_.on(); }
+  rs::flipbooks::Host &flipbooks() { return flipbooks_; }
   // Tag distinct producer reductions with their granted maximum; zero serves any fitting grant.
   bool offer_preview(const std::string &hash, PreviewRegion region, std::uint32_t width, std::uint32_t height,
                      const std::vector<std::uint8_t> &rgba, std::uint32_t granted_size = 0);
@@ -781,6 +786,7 @@ class Hub {
   // that is not closed (its base), and of every stale-coalesce copy a connection may still send.
   std::vector<const rs::PayloadMap *> base_payloads() const;
   std::vector<const rs::PayloadMap *> held_payloads() const;
+  void close_flipbook_viewers(std::uint64_t frame);
   // G2c2: one resource GET the server answered. It is attributed to the connection streaming at
   // the time (one receiver at a time), counted in its summary and logged as an `http-get` event
   // line in its live log. Returns that connection's number, or 0 when none was streaming.
@@ -871,6 +877,7 @@ class Hub {
                                 bool lower = false);
 
   rs::tweens::Host tweens_;
+  rs::flipbooks::Host flipbooks_;
   LiveTransport *transport_;
   LiveConfig config_;
   std::function<void(const ConnEvent &)> observer_;

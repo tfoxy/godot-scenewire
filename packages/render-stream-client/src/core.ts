@@ -10,6 +10,7 @@ import {
 } from "../../../render-stream/web/basis-transcoder/staging";
 import {
   ACCEPT_END,
+  ACCEPT_FLIPBOOK,
   ACCEPT_HELD,
   ACCEPT_ITEM_META,
   ACCEPT_LOADING_PREVIEW,
@@ -126,7 +127,14 @@ export interface PickSnapshot {
 export interface Needed {
   hash: string;
   kind: number;
+  /** Used only by flip-book frames, so this payload never holds a picture. */
+  flipbookOnly?: true;
 }
+
+// flipbook_tick's result flags; mirrors the wasm binding.
+export const FLIPBOOK_CHANGED = 1;
+export const FLIPBOOK_ANIMATING = 2;
+export const FLIPBOOK_VISIBLE = 4;
 
 /** What one binary message was. */
 export type CoreMessage =
@@ -146,6 +154,7 @@ export type CoreMessage =
   | { kind: "item_meta" }
   | { kind: "tween" }
   | { kind: "loading_preview" }
+  | { kind: "flipbook" }
   /** W11t: a based message that did not decode: ask the host for a `coding` resync. */
   | { kind: "coding-resync"; seq: number; error: string }
   /** A /15 `resource_hint` (render-stream-15.md): advisory, nothing to apply, no ack. `held`:
@@ -157,6 +166,7 @@ export type CoreMessage =
 
 /** The session record's parts the loop reads (`GswRs.session_meta`). */
 export interface SessionMeta {
+  client_flipbooks?: true;
   session_id?: string;
   stream?: { stream_id?: string };
   viewport?: {
@@ -276,6 +286,7 @@ export interface StreamCore {
   getBackingScale?(): RenderStreamBackingInfo | null;
   tweensActive?(): boolean;
   tweenTick?(nowMs: number, picture: boolean): boolean;
+  flipbookTick?(nowMs: number, picture: boolean): number;
   tweenDiagnostics?(): Record<string, number>;
   apply(seq: number): void;
   /** What the last `apply` did to the draw list, read after it (`RenderStreamStats`). The
@@ -492,6 +503,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private disposed = false;
   /** The decoded bytes of the last `receive`, only when `copyDecoded` asked. */
   private decoded: Uint8Array | null = null;
+  private clientFlipbooksGranted = false;
 
   constructor(
     private readonly mod: GswRsModule,
@@ -523,6 +535,9 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   }
   tweenTick(nowMs: number, picture: boolean): boolean {
     return (this.g.tween_tick?.(nowMs * 1000, picture) ?? 0) > 0;
+  }
+  flipbookTick(nowMs: number, picture: boolean): number {
+    return this.g.flipbook_tick?.(nowMs * 1000, picture) ?? 0;
   }
   tweenDiagnostics(): Record<string, number> {
     return JSON.parse(this.g.tween_diagnostics_json?.() ?? "{}");
@@ -654,7 +669,9 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         if (this.writeOverrides(ids, vals) < 0) throw failWith(null, g.error());
         this.overrideResend = false;
       }
-      return { kind: "session", meta: JSON.parse(g.session_meta()) };
+      const meta: SessionMeta = JSON.parse(g.session_meta());
+      this.clientFlipbooksGranted = meta.client_flipbooks === true;
+      return { kind: "session", meta };
     }
     const code = g.live_accept(len);
     if (code < 0) {
@@ -680,6 +697,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       // W13c: a patch dropped while a predict-check resync awaits its full.
       if (code === ACCEPT_HELD) return { kind: "held" };
       if (code === 8) return { kind: "tween" };
+      if (code === ACCEPT_FLIPBOOK) return { kind: "flipbook" };
       if (code === ACCEPT_LOADING_PREVIEW) return { kind: "loading_preview" };
       if (code === ACCEPT_ITEM_META) return { kind: "item_meta" };
       return this.hintMessage(code === ACCEPT_RESOURCE_HINT);
@@ -1172,6 +1190,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.transactionPending = false;
     this.backingScaleDirty = false;
     this.lastAcceptedSeq = 0;
+    this.clientFlipbooksGranted = false;
   }
 
   heapBytes(): number {
@@ -1481,10 +1500,19 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     const hashes = new Uint8Array(this.memory.buffer, g.needed_ptr(), 32 * n);
     const kinds = new Uint8Array(this.memory.buffer, g.needed_kinds_ptr(), n);
     const out: Needed[] = [];
-    for (let k = 0; k < n; k++)
+    const required =
+      n -
+      (this.clientFlipbooksGranted ? (g.needed_flipbook_count?.() ?? 0) : 0);
+    for (let k = 0; k < required; k++)
       out.push({
         hash: hex(hashes.subarray(32 * k, 32 * k + 32)),
         kind: kinds[k],
+      });
+    for (let k = required; k < n; k++)
+      out.push({
+        hash: hex(hashes.subarray(32 * k, 32 * k + 32)),
+        kind: kinds[k],
+        flipbookOnly: true,
       });
     return out;
   }
