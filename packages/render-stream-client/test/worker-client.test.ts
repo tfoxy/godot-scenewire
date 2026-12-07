@@ -608,7 +608,12 @@ it("merges latest frame geometry, preserves optional copies and translates obser
   await fake.event({
     ...firstFrame,
     backingInfo,
-    stats: { ...EMPTY_STATS, draws: 7, lowLatencyCanvas: true },
+    stats: {
+      ...EMPTY_STATS,
+      draws: 7,
+      lowLatencyCanvas: true,
+      lowLatencyGateSkips: 2,
+    },
     hints: [hint],
     slots: [{ k: 2, t: 27, missed: true, stale: false }],
     arrivals: [{ seq: 4, frame: 2, arrivalMs: 24, tUs: 4321 }],
@@ -637,7 +642,11 @@ it("merges latest frame geometry, preserves optional copies and translates obser
   });
   expect(width).not.toHaveBeenCalled();
   expect(height).not.toHaveBeenCalled();
-  expect(client.stats()).toMatchObject({ draws: 7, lowLatencyCanvas: true });
+  expect(client.stats()).toMatchObject({
+    draws: 7,
+    lowLatencyCanvas: true,
+    lowLatencyGateSkips: 2,
+  });
   expect(client.hints()).toEqual([hint]);
   expect(Object.isFrozen(client.hints())).toBe(true);
   expect(client.getBackingScale?.()).toEqual(backingInfo);

@@ -129,6 +129,8 @@ export interface RenderStreamStats {
   /** Whether the stream canvas has a desynchronized context. `stats()` reports false before
    * context creation. Optional so consumer stats literals remain compatible. */
   lowLatencyCanvas?: boolean;
+  /** Frame callbacks skipped by the GPU draw gate across connections. Present when enabled. */
+  lowLatencyGateSkips?: number;
   /** Cached static roots and lifecycle totals; absent on older wasm. Read on demand. */
   staticCache?: import("./core").StaticCacheStats;
   /** Selected preset, or null when using the credit knobs directly. The pacing fields through
@@ -386,8 +388,9 @@ export interface LoopOptions {
   onStatus: (s: RenderStreamStatus) => void;
   onHintsChanged?(): void;
   canvas: () => HelloCanvas;
-  /** Read the attributes granted by the browser when reporting stats. */
-  canvasContext?: Pick<WebGL2RenderingContext, "getContextAttributes"> | null;
+  /** The executor's context, for stats and the optional desynchronized draw gate. */
+  canvasContext?: CanvasContext | null;
+  lowLatencyGate?: boolean;
   clock: LoopClock;
   connectTimeoutMs?: number;
   /** A resource GET with no progress (no response, no body bytes) for this long fails
@@ -416,6 +419,18 @@ export interface LoopOptions {
   /** What still counts as ambient under the cap (frame-cap.ts defaults). */
   frameCapBounds?: RenderStreamFrameCapBounds;
 }
+
+type CanvasContext = Pick<
+  WebGL2RenderingContext,
+  | "getContextAttributes"
+  | "fenceSync"
+  | "flush"
+  | "getSyncParameter"
+  | "deleteSync"
+  | "SYNC_GPU_COMMANDS_COMPLETE"
+  | "SYNC_STATUS"
+  | "SIGNALED"
+>;
 
 /** The ack the host's credit waits on (render-stream-1.md hello `credit_stage`). */
 export type CreditStage = "submitted" | "applied";
@@ -593,6 +608,11 @@ export class StreamLoop {
   } | null;
   /** The idle frame cap; under `off` one branch per frame callback and nothing measured. */
   private readonly cap: FrameCap;
+  private readonly lowLatencyGl: CanvasContext | null;
+  private olderDrawFence: WebGLSync | null = null;
+  private newerDrawFence: WebGLSync | null = null;
+  private consecutiveGateSkips = 0;
+  private lowLatencyGateSkips = 0;
   private saver: SaverPacer | null = null;
 
   private creditStage: CreditStage;
@@ -605,6 +625,7 @@ export class StreamLoop {
 
   constructor(private readonly o: LoopOptions) {
     this.endpoint = o.endpoint;
+    this.lowLatencyGl = o.lowLatencyGate ? (o.canvasContext ?? null) : null;
     this.pacing = o.pacing ?? null;
     if (this.pacing === "saver")
       this.saver = new SaverPacer(o.clock, o.pacingObserver?.onSlot);
@@ -831,6 +852,8 @@ export class StreamLoop {
   contextLost(): void {
     if (this.phase === "disposed") return;
     this.ctx = "lost";
+    // The lost context invalidates its sync objects.
+    this.dropDrawFences();
     this.o.core.pauseParticles?.(true);
     this.restoreFetcher?.abort();
     this.restoreFetcher = null;
@@ -842,6 +865,7 @@ export class StreamLoop {
   contextRestored(): void {
     if (this.phase === "disposed" || this.ctx === "ok") return;
     this.ctx = "restoring";
+    this.dropDrawFences();
     this.resetSaver();
     this.o.core.pauseParticles?.(false);
     this.cap.activity(this.o.clock.now(), "restore");
@@ -891,6 +915,9 @@ export class StreamLoop {
       draws: this.drawSerial,
       lowLatencyCanvas:
         this.o.canvasContext?.getContextAttributes()?.desynchronized ?? false,
+      ...(this.lowLatencyGl !== null
+        ? { lowLatencyGateSkips: this.lowLatencyGateSkips }
+        : {}),
       applied: this.applied,
       appliesPerSec: perSec,
       creditRttMsP50: p50,
@@ -977,6 +1004,12 @@ export class StreamLoop {
   /** Stops the loop and closes the connection (1000); the caller frees the core. Idempotent. */
   dispose(): void {
     if (this.phase === "disposed") return;
+    const gl = this.lowLatencyGl;
+    if (gl !== null) {
+      if (this.olderDrawFence !== null) gl.deleteSync(this.olderDrawFence);
+      if (this.newerDrawFence !== null) gl.deleteSync(this.newerDrawFence);
+      this.dropDrawFences();
+    }
     this.teardown(1000, "dispose");
     this.restoreFetcher?.abort();
     this.restoreFetcher = null;
@@ -1521,6 +1554,7 @@ export class StreamLoop {
     }
     // The idle cap: whether this callback presents. A skipped one still applies and acks.
     let present = true;
+    let gated = false;
     if (this.ctx !== "ok") {
       this.stepContext();
     } else {
@@ -1533,11 +1567,14 @@ export class StreamLoop {
       // applier run, which draws their materials.
       const linked = this.o.core.pollPrograms?.() === true;
       const runs = this.applierRuns;
+      // With the GPU gate, submit the draw after payload arrivals and end-of-stream handling
+      // have set the final presentation decision.
+      const drawNow = present && this.lowLatencyGl === null;
       if (this.pending !== null) {
         this.advancePending();
-        if (this.pending?.stage === "ready") this.applyReady(present);
+        if (this.pending?.stage === "ready") this.applyReady(drawNow);
       } else if (this.queue.length > 0) {
-        this.takeQueued(present);
+        this.takeQueued(drawNow);
       }
       if (
         this.pending === null &&
@@ -1563,16 +1600,20 @@ export class StreamLoop {
         this.o.core.settleParticles?.(this.lastAppliedSeq) === true
       )
         this.revisitDraw = true;
-      // A payload that just arrived is a real change: drawn in this callback. So is the end: a
-      // skipped callback that sees it would drain without ever drawing (or acking `submitted`)
-      // the last applied state.
+      // A payload arrival wakes the idle cap. Ending and held streams must present to draw
+      // the last applied state and acknowledge it as `submitted` before draining.
       if (!present && (this.revisitDraw || this.endSeen || this.holding)) {
         this.cap.activity(now, this.revisitDraw ? "payload" : "end");
         present = true;
       }
+      if (this.lowLatencyGl !== null) {
+        gated = this.skipGpuDraw(this.lowLatencyGl, present);
+        if (gated) present = false;
+      }
     }
     this.skipPayloadCycle();
-    if (cycleWasOpen && this.pacingTrial())
+    // Exclude GPU-gated callbacks from the balanced trial's starvation evidence.
+    if (cycleWasOpen && !gated && this.pacingTrial())
       this.starvation?.frame(this.ctx === "ok" && present);
     if (this.o.clientTweens) {
       const paused =
@@ -1661,6 +1702,32 @@ export class StreamLoop {
     if (this.cap.mode === "off") return saverPresent;
     if (this.ext?.wantsRedraw) this.cap.activity(now, "extension");
     return saverPresent && this.cap.present(now);
+  }
+
+  private skipGpuDraw(gl: CanvasContext, present: boolean): boolean {
+    // A callback skipped by pacing leaves the gate's skip count intact.
+    if (!present) return false;
+    const older = this.olderDrawFence;
+    if (
+      // Ending and held streams must drain, including any readback in this callback.
+      !this.endSeen &&
+      !this.holding &&
+      // Allow progress even if fence status is slow to update.
+      this.consecutiveGateSkips < 4 &&
+      older !== null &&
+      gl.getSyncParameter(older, gl.SYNC_STATUS) !== gl.SIGNALED
+    ) {
+      this.consecutiveGateSkips++;
+      this.lowLatencyGateSkips++;
+      return true;
+    }
+    this.consecutiveGateSkips = 0;
+    return false;
+  }
+
+  private dropDrawFences(): void {
+    this.olderDrawFence = this.newerDrawFence = null;
+    this.consecutiveGateSkips = 0;
   }
 
   private connectFailed(conn: Connection): void {
@@ -2123,7 +2190,7 @@ export class StreamLoop {
 
   /** A program link or preview arrived since the last draw. A run due takes it in (the core's revisit
    * declines while a transaction is prepared, and finds nothing left after an apply took it);
-   * otherwise a revisit draws the materials it omitted. Either way this callback draws. */
+   * otherwise a revisit readies the materials it omitted for the next draw. */
   private programsSettled(): void {
     if (this.applyDue !== null || this.o.core.revisit(this.lastAppliedSeq))
       this.revisitDraw = true;
@@ -2392,19 +2459,29 @@ export class StreamLoop {
   private drawCore(seq: number): void {
     if (!this.cold.pending) {
       this.o.core.draw(seq);
-      this.releaseDrain = this.makeFetcher !== null;
-      this.drawSerial++;
-      this.notifyPresent(seq);
-      this.sampleDamage(this.o.clock.now());
+      this.didDraw(seq);
       return;
     }
     const start = this.o.clock.now();
     this.o.core.draw(seq);
+    this.didDraw(seq);
+    this.cold.drew(start);
+  }
+
+  private didDraw(seq: number): void {
+    const gl = this.lowLatencyGl;
+    if (gl !== null) {
+      // One draw can still be in flight. Wait only when the draw before it is unfinished.
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (this.olderDrawFence !== null) gl.deleteSync(this.olderDrawFence);
+      this.olderDrawFence = this.newerDrawFence;
+      this.newerDrawFence = fence;
+    }
     this.releaseDrain = this.makeFetcher !== null;
     this.drawSerial++;
     this.notifyPresent(seq);
     this.sampleDamage(this.o.clock.now());
-    this.cold.drew(start);
   }
 
   private notifyPresent(seq: number): void {
@@ -2508,10 +2585,7 @@ export class StreamLoop {
       this.restoreWant = null;
       return;
     }
-    this.releaseDrain = this.makeFetcher !== null;
-    this.drawSerial++;
-    this.notifyPresent(this.lastAppliedSeq);
-    this.sampleDamage(this.o.clock.now());
+    this.didDraw(this.lastAppliedSeq);
     if (this.cold.pending) this.cold.drew(redrawAt);
     this.restoreWant = null;
     this.ctx = "ok";

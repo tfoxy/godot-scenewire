@@ -380,6 +380,8 @@ export function harness(
     | "holdAtSeq"
     | "onHeldDraw"
     | "snapshotOnEnd"
+    | "lowLatencyGate"
+    | "canvasContext"
   > = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,

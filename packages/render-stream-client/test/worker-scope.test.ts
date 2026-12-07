@@ -337,7 +337,10 @@ it.each([
       3,
       expect.objectContaining({
         k: "status",
-        stats: expect.objectContaining({ lowLatencyCanvas: actual }),
+        stats: expect.objectContaining({
+          lowLatencyCanvas: actual,
+          ...(actual ? { lowLatencyGateSkips: 0 } : {}),
+        }),
       }),
     );
   } finally {

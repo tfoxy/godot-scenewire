@@ -10,6 +10,11 @@ the canvas's lifetime, so use a fresh canvas to change the request. The option a
 thread and in the worker. `client.stats().lowLatencyCanvas` reports whether the browser granted
 the setting for the stream canvas and is `false` before the context exists.
 
+When the browser grants the request, the client checks a GPU fence from two draws ago before
+drawing again. An unfinished draw can defer presentation for up to four consecutive frame
+callbacks while the client continues processing transactions. `client.stats().lowLatencyGateSkips`
+counts the callbacks skipped by this gate while it is enabled.
+
 `clientTweens: true` opts into local playback of announced Godot tweens (protocol 17 or later).
 `loadingPlaceholder: "none"` omits draws whose CanvasTexture diffuse or named material sampler
 has a pending image payload, until that payload arrives. The default, `"white"`, preserves the

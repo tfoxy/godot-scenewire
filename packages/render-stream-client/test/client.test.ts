@@ -52,6 +52,7 @@ describe("createRenderStreamClient", () => {
   it.each([
     [undefined, null],
     [false, { desynchronized: false }],
+    [false, { desynchronized: true }],
     [true, { desynchronized: true }],
     [true, {}],
   ] as const)("requests lowLatencyCanvas=%s and reports the granted attributes %j", async (lowLatencyCanvas, actual: WebGLContextAttributes | null) => {
@@ -78,12 +79,16 @@ describe("createRenderStreamClient", () => {
     });
     try {
       expect(client.stats().lowLatencyCanvas).toBe(false);
+      expect(client.stats().lowLatencyGateSkips).toBeUndefined();
       expect(getContext).not.toHaveBeenCalled();
       client.connect();
       await vi.advanceTimersByTimeAsync(0);
       expect(transport).toHaveBeenCalledOnce();
       expect(client.stats().lowLatencyCanvas).toBe(
         actual?.desynchronized ?? false,
+      );
+      expect(client.stats().lowLatencyGateSkips).toBe(
+        lowLatencyCanvas && actual?.desynchronized === true ? 0 : undefined,
       );
       expect(getContext).toHaveBeenCalledOnce();
       expect(getContext).toHaveBeenCalledBefore(transport);

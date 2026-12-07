@@ -91,6 +91,9 @@ describe("RenderStreamStats", () => {
     expectTypeOf<client.RenderStreamStats["lowLatencyCanvas"]>().toEqualTypeOf<
       boolean | undefined
     >();
+    expectTypeOf<
+      client.RenderStreamStats["lowLatencyGateSkips"]
+    >().toEqualTypeOf<number | undefined>();
   });
 
   it("pins saver pacing and its optional stats on the existing public types", () => {

@@ -1100,6 +1100,9 @@ class Client implements RenderStreamClient {
       onStatus: (s) => this.status(s),
       clock,
       canvasContext: gl,
+      lowLatencyGate:
+        this.contextAttributes.desynchronized === true &&
+        gl?.getContextAttributes()?.desynchronized === true,
       canvas: () => {
         if (layout !== undefined) {
           const { css, dprMilli } = layout();
