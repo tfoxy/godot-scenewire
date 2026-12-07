@@ -59,7 +59,12 @@ describe("createRenderStreamClient", () => {
     [true, { desynchronized: false }, true],
   ] as const)("reports the canvas and fence stats for lowLatencyCanvas=%s, attributes=%j, measureGpuLag=%s", async (lowLatencyCanvas, actual: WebGLContextAttributes | null, measureGpuLag?: boolean) => {
     vi.useFakeTimers();
-    loader.env = scriptedEnv().env;
+    const { env, glueModule } = scriptedEnv();
+    loader.env = env;
+    const setRespecifyItems = vi.fn();
+    Object.assign(glueModule.default().GswRs.prototype, {
+      set_respecify_items: setRespecifyItems,
+    });
     const canvas = document.createElement("canvas");
     const loseContext = vi.fn();
     const getContext = vi.spyOn(canvas, "getContext").mockReturnValue({
@@ -111,6 +116,13 @@ describe("createRenderStreamClient", () => {
       }
       expect(getContext).toHaveBeenCalledOnce();
       expect(getContext).toHaveBeenCalledBefore(transport);
+      const granted = actual?.desynchronized === true;
+      expect(setRespecifyItems.mock.calls).toEqual(granted ? [[true]] : []);
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(setRespecifyItems.mock.calls).toEqual(
+        granted ? [[true], [true]] : [],
+      );
       client.dispose();
       const attributes = lowLatencyCanvas
         ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }

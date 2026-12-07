@@ -9,6 +9,8 @@ on the first WebGL2 context request. The default is `false`. The browser sets th
 the canvas's lifetime, so use a fresh canvas to change the request. The option applies on the main
 thread and in the worker. `client.stats().lowLatencyCanvas` reports whether the browser granted
 the setting for the stream canvas and is `false` before the context exists.
+On a granted canvas, supported cores upload each changed item texture once per frame so queued
+draws can keep reading the previous texture storage.
 
 When the browser grants the request, the default `lowLatencyGate: true` checks the GPU fence
 from two draws ago before drawing again. An unfinished draw can defer presentation for up to

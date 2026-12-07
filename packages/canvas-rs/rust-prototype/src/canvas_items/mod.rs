@@ -6,10 +6,11 @@
 //!
 //! 1. the list's [`TextureOp`](gsw_canvas_draw_list::TextureOp)s, in order: `texImage2D` of straight
 //!    RGBA8 straight from a view of `texture_bytes` or of a shared payload, or a delete;
-//! 2. the dirty uploads, each straight from a view of the list's own memory: item rows
-//!    (`texSubImage2D` into an RGBA32F data texture, three texels per item, [`ITEMS_PER_ROW`] items
-//!    per texture row), vertex and index ranges (`bufferSubData`). `dirty.all`, a grown array or a
-//!    restored context uploads everything;
+//! 2. the dirty uploads: item rows (`texSubImage2D` into an RGBA32F data texture, three texels
+//!    per item, [`ITEMS_PER_ROW`] items per texture row), vertex and index ranges
+//!    (`bufferSubData`). With [`ExecOptions::respecify_items`], item changes instead trigger one
+//!    `texImage2D` per affected texture. `dirty.all`, a grown array or a restored context uploads
+//!    everything;
 //! 3. a clear of the offscreen target (`list.target`: RGB10_A2 or RGBA8) to the PREMULTIPLIED
 //!    `target.clear` (the list's clear colour is straight, the target holds premultiplied colour);
 //! 4. every [`Draw`] in order, merging only ADJACENT draws that
@@ -47,6 +48,8 @@ mod group_depth;
 mod program_poll;
 #[cfg(any(target_arch = "wasm32", test))]
 mod item_shaders;
+#[cfg(any(target_arch = "wasm32", test))]
+mod item_upload;
 #[cfg(target_arch = "wasm32")]
 pub use gl::{gpu_families, CanvasItemsExecutor, ContextState, ExecError, FenceState};
 #[cfg(all(target_arch = "wasm32", feature = "canvas-items-test"))]
@@ -210,6 +213,8 @@ pub struct ExecOptions {
     pub damage: bool,
     /// Planner thresholds when damage is enabled; Off preserves the legacy thresholds.
     pub damage_preset: gsw_canvas_draw_list::policy::DamagePreset,
+    /// Re-specify each changed item texture to let queued draws keep reading its old storage.
+    pub respecify_items: bool,
     pub sabotage: Option<Sabotage>,
     /// Draw the target the way Godot's GLES3 renderer draws a 2D render target: design y up the
     /// GL window (row 0 at the bottom is design row 0), through `screen_transform` exactly as
@@ -234,6 +239,7 @@ impl Default for ExecOptions {
             batching: batching::DEFAULT,
             damage: false,
             damage_preset: gsw_canvas_draw_list::policy::DamagePreset::Off,
+            respecify_items: false,
             sabotage: None,
             godot_orientation: false,
             tiny_viewport: false,
@@ -271,12 +277,12 @@ pub struct ExecStats {
     pub texture_uploads: u32,
     pub texture_upload_bytes: u32,
     pub texture_frees: u32,
-    /// Item rows (one per item) uploaded, and their bytes (48 each).
+    /// Item records uploaded (including padding for a full re-specification), and their bytes.
     pub item_rows: u32,
     pub item_bytes: u32,
     pub vertex_bytes: u32,
     pub index_bytes: u32,
-    /// `texSubImage2D` / `bufferSubData` calls for the above.
+    /// Data uploads for items, vertices, indices, instances and slots.
     pub upload_calls: u32,
     /// GL state changes the state cache let through.
     pub scissor_changes: u32,
@@ -322,6 +328,8 @@ pub struct ExecStats {
     pub use_programs: u32,
     /// Planned merges undone to isolate premultiplied target COPY draws.
     pub copy_splits: u32,
+    /// Full item texture uploads through `texImage2D` (excludes empty allocations).
+    pub item_respecifications: u32,
 }
 
 impl ExecStats {
@@ -352,7 +360,8 @@ impl ExecStats {
                 "\"textureBinds\":{},\"samplerBinds\":{},\"glCalls\":{},\"restored\":{},",
                 "\"fenceIssued\":{},\"programBinds\":{},\"bindingUploads\":{},",
                 "\"screenCopies\":{},\"screenMipmaps\":{},\"depthTiles\":{},\"depthTested\":{},\"plannedCalls\":{},\"damageMode\":{},\"damageReason\":{},",
-                "\"damageRegions\":{},\"damagePermille\":{},\"damageChanged\":{},\"damageUs\":{},\"damageCalls\":{},\"damageOpsSkipped\":{},\"slotCalls\":{},\"slotBytes\":{},\"slotFallbacks\":{},\"usePrograms\":{},\"copySplits\":{}}}"
+                "\"damageRegions\":{},\"damagePermille\":{},\"damageChanged\":{},\"damageUs\":{},\"damageCalls\":{},\"damageOpsSkipped\":{},\"slotCalls\":{},\"slotBytes\":{},\"slotFallbacks\":{},\"usePrograms\":{},\"copySplits\":{},",
+                "\"itemRespecifications\":{}}}"
             ),
             self.draws,
             self.draw_calls,
@@ -394,7 +403,7 @@ impl ExecStats {
             self.slot_fallbacks,
             self.use_programs,
             self.copy_splits,
-
+            self.item_respecifications,
         )
     }
 }
@@ -1349,17 +1358,21 @@ mod tests {
             slot_fallbacks: 17,
             use_programs: 18,
             copy_splits: 19,
+            item_respecifications: 20,
             ..ExecStats::default()
         };
         // The word block is read by position: a new field goes last and bumps WORDS.
-        assert_eq!(ExecStats::WORDS, 40);
+        assert_eq!(ExecStats::WORDS, 41);
         assert_eq!(stats.as_words()[23], 7);
         assert_eq!(stats.as_words()[0], 3);
         assert_eq!(stats.as_words()[19], 1);
         assert_eq!(stats.as_words()[21], 5);
-        assert_eq!(&stats.as_words()[25..], &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19]);
+        assert_eq!(
+            &stats.as_words()[25..],
+            &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+        );
         assert!(stats.to_json().starts_with("{\"draws\":3,"));
-        assert!(stats.to_json().ends_with("\"copySplits\":19}"));
+        assert!(stats.to_json().ends_with("\"copySplits\":19,\"itemRespecifications\":20}"));
     }
 
     #[test]

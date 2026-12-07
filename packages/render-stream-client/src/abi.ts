@@ -76,6 +76,7 @@ export interface GswRs {
    * before it has neither method, and the client then reads no motion facts. */
   set_motion?(on: boolean): void;
   set_damage_redraw?(on: boolean): void;
+  set_respecify_items?(on: boolean): void;
   set_cover_tiles?(on: boolean): void;
   set_release_uploaded(on: boolean): void;
   release_step(budgetPx: number): number;

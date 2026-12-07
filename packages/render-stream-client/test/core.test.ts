@@ -39,6 +39,7 @@ function harness(
     override_raise_supported?: () => boolean;
     readonly set_async_programs = vi.fn();
     readonly set_damage_redraw = vi.fn();
+    set_respecify_items: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_release_uploaded = vi.fn();
     set_cover_tiles: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_backing_scale = vi.fn();
@@ -858,6 +859,27 @@ describe("WasmStreamCore damage redraw", () => {
     expect(instances[1].set_damage_redraw).toHaveBeenLastCalledWith(true);
     core.setDamageRedraw(false);
     expect(instances[1].set_damage_redraw).toHaveBeenLastCalledWith(false);
+    core.dispose();
+  });
+});
+
+describe("WasmStreamCore item texture uploads", () => {
+  it("reapplies a granted context setting when the wasm instance is replaced", () => {
+    const { core, instances } = harness();
+    expect(instances[0].set_respecify_items).not.toHaveBeenCalled();
+    core.beginConnection(14);
+    expect(instances[1].set_respecify_items).not.toHaveBeenCalled();
+
+    core.enableItemRespecification();
+    expect(instances[1].set_respecify_items).toHaveBeenCalledExactlyOnceWith(
+      true,
+    );
+    core.beginConnection(12);
+    expect(instances[2].set_respecify_items).toHaveBeenCalledExactlyOnceWith(
+      true,
+    );
+    instances[2].set_respecify_items = undefined;
+    expect(() => core.enableItemRespecification()).not.toThrow();
     core.dispose();
   });
 });

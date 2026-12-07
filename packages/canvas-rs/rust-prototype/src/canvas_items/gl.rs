@@ -20,11 +20,12 @@ use super::{
     FIRST_SAMPLER_UNIT, ITEM_TEXELS, ITEMS_PER_ROW, MAX_PROGRAM_SAMPLERS, Sabotage, blend_state,
     downscale_factor, downscale_rgba8, downscale_texels_nearest, downscaled_size, gl_enum,
     gl_scissor, gl_scissor_y_up, godot_screen_transform, item_program_fragment,
-    item_program_vertex, item_rows_for, item_upload_rects, msdf_fragment, plan_calls,
+    item_program_vertex, item_rows_for, msdf_fragment, plan_calls,
     SurfacePass, drawable, call_bounds, effective_scissor, partial_back_work,
     group_depth::{GroupDepth, depth_ndc},
     program_poll::{link_ready, poll_links},
     item_shaders::{ItemShaders, LinkShaders, ShaderApi},
+    item_upload::{ItemUpload, upload_items},
 };
 use crate::present::{
     ContextAttributes,
@@ -34,7 +35,7 @@ use glow::HasContext;
 use gsw_canvas_draw_list::{
     ANISOTROPY_TEXTURE, BLACK_TEXTURE, BUILTIN_PROGRAM, Blend, CompressedFormat,
     DepthTile, DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE, DRAW_INSTANCED, DRAW_MSDF, DRAW_SCISSOR,
-    DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED, Draw, DrawList, Format, Instance, NORMAL_TEXTURE,
+    DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED, Draw, DrawList, Format, Instance, Item, NORMAL_TEXTURE,
     ROOT_SURFACE, SCREEN_TEXTURE, Sampler, ScreenOp, ScreenOpKind, TRANSPARENT_TEXTURE, Target, TextureOp,
     UniformValue, Vertex, WHITE_TEXTURE, default_texture_texel, premultiplies,
 };
@@ -573,7 +574,7 @@ impl ListObjects {
     /// A list's arrays (VAO, vertex, index and instance buffers, the item texture), no target.
     /// Leaves ARRAY_BUFFER, the vertex array and the active unit changed (the caller forgets
     /// them in its [`Cache`]), and the item texture bound on [`UNIT_ITEMS`].
-    fn create(gl: &glow::Context) -> Result<ListObjects, String> {
+    fn create(gl: &glow::Context, respecify_items: bool) -> Result<ListObjects, String> {
         let build = ObjectBuild::new(gl);
         let gl = &build;
         unsafe {
@@ -624,7 +625,13 @@ impl ListObjects {
             ] {
                 gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
             }
-            allocate_items(gl, 1);
+            // The first full upload also allocates storage in re-specification mode.
+            let item_rows = if respecify_items {
+                0
+            } else {
+                specify_items(gl, 1, None);
+                1
+            };
             let objects = ListObjects {
                 vertex_array,
                 vertex_buffer,
@@ -637,7 +644,7 @@ impl ListObjects {
                 index_capacity: INITIAL_INDICES,
                 instance_capacity: INITIAL_INSTANCES,
                 item_texture,
-                item_rows: 1,
+                item_rows,
                 target: None,
                 screen: None,
                 needs_full: true,
@@ -1492,14 +1499,14 @@ struct ObjectPreparation {
 }
 
 impl ObjectPreparation {
-    fn step(&mut self, gl: &glow::Context) -> Result<Option<Objects>, String> {
+    fn step(&mut self, gl: &glow::Context, respecify_items: bool) -> Result<Option<Objects>, String> {
         if let Some(e) = &self.error { return Err(e.clone()); }
-        let result = self.step_inner(gl);
+        let result = self.step_inner(gl, respecify_items);
         if let Err(e) = &result { self.error = Some(e.clone()); }
         result
     }
 
-    fn step_inner(&mut self, gl: &glow::Context) -> Result<Option<Objects>, String> {
+    fn step_inner(&mut self, gl: &glow::Context, respecify_items: bool) -> Result<Option<Objects>, String> {
         unsafe {
             if self.ordinary.is_none() {
                 let program = compile(gl, VERT, FRAG)?;
@@ -1560,7 +1567,10 @@ impl ObjectPreparation {
             );
             gl.use_program(None);
             self.present = Some(present_program);
-            let objects = Objects::create(gl, self.ordinary.as_ref().unwrap(), self.msdf.as_ref().unwrap(), present_program)?;
+            let objects = Objects::create(
+                gl, self.ordinary.as_ref().unwrap(), self.msdf.as_ref().unwrap(),
+                present_program, respecify_items,
+            )?;
             self.ordinary = None;
             self.msdf = None;
             self.present = None;
@@ -1582,7 +1592,13 @@ impl ObjectPreparation {
 
 impl Objects {
     /// Finish object construction after all three builtin programs have settled.
-    fn create(gl: &glow::Context, ordinary: &OrdinaryProgram, msdf: &MsdfProgram, present_program: glow::Program) -> Result<Objects, String> {
+    fn create(
+        gl: &glow::Context,
+        ordinary: &OrdinaryProgram,
+        msdf: &MsdfProgram,
+        present_program: glow::Program,
+        respecify_items: bool,
+    ) -> Result<Objects, String> {
         let OrdinaryProgram { program, u_projection, u_godot_screen, u_screen, u_premultiply, u_texel_premultiply, u_depth } = ordinary;
         let build = ObjectBuild::new(gl);
         let gl = &build;
@@ -1604,7 +1620,7 @@ impl Objects {
             gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, 12, 0);
             gl.bind_vertex_array(None);
 
-            build.held.borrow_mut().list = Some(ListObjects::create(gl)?);
+            build.held.borrow_mut().list = Some(ListObjects::create(gl, respecify_items)?);
 
             let white = gl.create_texture()?;
             gl.active_texture(glow::TEXTURE0 + UNIT_DRAW);
@@ -1738,8 +1754,8 @@ fn identity_instance(gl: &glow::Context) {
     }
 }
 
-/// (Re)specify the bound item texture as `rows` rows of RGBA32F (contents undefined).
-fn allocate_items(gl: &glow::Context, rows: u32) {
+/// (Re)specify the bound item texture as `rows` rows of RGBA32F.
+fn specify_items(gl: &glow::Context, rows: u32, bytes: Option<&[u8]>) {
     unsafe {
         gl.tex_image_2d(
             glow::TEXTURE_2D,
@@ -1750,7 +1766,7 @@ fn allocate_items(gl: &glow::Context, rows: u32) {
             0,
             glow::RGBA,
             glow::FLOAT,
-            glow::PixelUnpackData::Slice(None),
+            glow::PixelUnpackData::Slice(bytes),
         );
     }
 }
@@ -1823,6 +1839,7 @@ pub struct CanvasItemsExecutor {
     program_revisions: HashMap<u32, u32>,
     objects: Option<Objects>,
     preparation: ObjectPreparation,
+    item_upload_scratch: Vec<Item>,
     cache: Cache,
     textures: HashMap<u32, glow::Texture>,
     texture_sizes: HashMap<u32, [u32; 2]>,
@@ -1906,6 +1923,7 @@ impl CanvasItemsExecutor {
             program_revisions: HashMap::new(),
             objects: None,
             preparation: ObjectPreparation::default(),
+            item_upload_scratch: Vec::new(),
             cache: Cache::default(),
             textures: HashMap::new(),
             texture_sizes: HashMap::new(),
@@ -1948,7 +1966,7 @@ impl CanvasItemsExecutor {
             self.cache = Cache::default();
         }
         if self.is_prepared() { return Ok(true); }
-        let prepared = self.preparation.step(&self.gl.raw);
+        let prepared = self.preparation.step(&self.gl.raw, self.options.respecify_items);
         // Loss during a slice can surface as a link or allocation error; restore must retry it.
         if self.context.is_context_lost() {
             self.loss.mark_lost();
@@ -2591,7 +2609,7 @@ impl CanvasItemsExecutor {
         let next = match objects.parked.remove(&surface) {
             Some(l) => l,
             None => {
-                let made = ListObjects::create(&self.gl.raw);
+                let made = ListObjects::create(&self.gl.raw, self.options.respecify_items);
                 // `create` changed bindings the cache tracks.
                 self.cache.vertex_array = None;
                 self.cache.array_buffer = None;
@@ -3318,47 +3336,34 @@ impl CanvasItemsExecutor {
         let gl = &self.gl;
         let cache = &mut self.cache;
 
-        // Item rows: unit 1 always holds the item texture.
-        let rows = item_rows_for(list.items.len());
-        let mut items_all = all;
-        if rows > objects.list.item_rows {
-            let grown = rows.next_power_of_two();
-            set_active_unit(gl, cache, UNIT_ITEMS);
-            allocate_items(gl.c(), grown);
-            objects.list.item_rows = grown;
-            items_all = true;
-        }
-        let mut upload_items = |start: u32, end: u32, stats: &mut ExecStats| {
-            let end = end.min(list.items.len() as u32);
-            for rect in item_upload_rects(start, end) {
+        // Unit 1 holds the active list's item texture.
+        upload_items(
+            list,
+            all,
+            &mut objects.list.item_rows,
+            self.options,
+            &mut self.item_upload_scratch,
+            stats,
+            |upload| {
                 set_active_unit(gl, cache, UNIT_ITEMS);
-                let items = &list.items[rect.first as usize..(rect.first + rect.count) as usize];
-                let bytes: &[u8] = bytemuck::cast_slice(items);
-                unsafe {
-                    gl.c().tex_sub_image_2d(
-                        glow::TEXTURE_2D,
-                        0,
-                        rect.x as i32,
-                        rect.y as i32,
-                        rect.width as i32,
-                        rect.height as i32,
-                        glow::RGBA,
-                        glow::FLOAT,
-                        glow::PixelUnpackData::Slice(Some(bytes)),
-                    );
+                match upload {
+                    ItemUpload::Image { rows, bytes } => specify_items(gl.c(), rows, bytes),
+                    ItemUpload::SubImage { rect, bytes } => unsafe {
+                        gl.c().tex_sub_image_2d(
+                            glow::TEXTURE_2D,
+                            0,
+                            rect.x as i32,
+                            rect.y as i32,
+                            rect.width as i32,
+                            rect.height as i32,
+                            glow::RGBA,
+                            glow::FLOAT,
+                            glow::PixelUnpackData::Slice(Some(bytes)),
+                        );
+                    },
                 }
-                stats.item_rows += rect.count;
-                stats.item_bytes += bytes.len() as u32;
-                stats.upload_calls += 1;
-            }
-        };
-        if items_all {
-            upload_items(0, list.items.len() as u32, stats);
-        } else if self.options.sabotage != Some(Sabotage::StaleItemRow) {
-            for &(start, end) in list.dirty.items.as_slice() {
-                upload_items(start, end, stats);
-            }
-        }
+            },
+        );
 
         // Vertices: ARRAY_BUFFER is not vertex-array state.
         let mut vertices_all = all;

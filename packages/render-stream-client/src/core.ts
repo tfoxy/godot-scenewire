@@ -182,6 +182,8 @@ export interface SessionMeta {
 export interface StreamCore {
   /** A fresh connection: a fresh live-coding decoder (W11c: one per connection). */
   beginConnection(protocol: RenderStreamProtocol): void;
+  /** Use full item texture uploads on a granted desynchronized context. */
+  enableItemRespecification?(): void;
   /** Prepare the context after opening transport; older cores do this at the session. */
   prepareExecutor?(): void;
   /** One preparation slice; true once done. Draw synchronously finishes any remainder. */
@@ -467,6 +469,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private staticShaders = false;
   private staticShadersDirty = false;
   private damageRedraw = false;
+  private respecifyItems = false;
   private coverTiles = true;
   private backingScale = 1;
   private backingScaleDirty = false;
@@ -589,6 +592,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         if (this.logRemoved) next.set_log_removed(true);
         if (this.motionOn) next.set_motion?.(true);
         next.set_damage_redraw?.(this.damageRedraw);
+        if (this.respecifyItems) next.set_respecify_items?.(true);
         next.set_cover_tiles?.(this.coverTiles);
         if (this.maxTextureSide !== undefined)
           next.set_max_texture_side?.(this.maxTextureSide);
@@ -1128,6 +1132,11 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   setDamageRedraw(on: boolean): void {
     this.damageRedraw = on;
     this.instance?.set_damage_redraw?.(on);
+  }
+
+  enableItemRespecification(): void {
+    this.respecifyItems = true;
+    this.instance?.set_respecify_items?.(true);
   }
 
   setStaticParticles(on: boolean): void {

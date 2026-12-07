@@ -722,6 +722,7 @@ export class StreamLoop {
 
   constructor(private readonly o: LoopOptions) {
     this.endpoint = o.endpoint;
+    this.configureItemUploads();
     this.drawFences =
       (o.lowLatencyCanvas || o.measureGpuLag) && o.canvasContext
         ? new DrawFences(o.canvasContext)
@@ -973,8 +974,14 @@ export class StreamLoop {
     this.restoreFailed.clear();
   }
 
+  private configureItemUploads(): void {
+    if (this.o.canvasContext?.getContextAttributes()?.desynchronized === true)
+      this.o.core.enableItemRespecification?.();
+  }
+
   contextRestored(): void {
     if (this.phase === "disposed" || this.ctx === "ok") return;
+    this.configureItemUploads();
     this.ctx = "restoring";
     this.dropDrawFences();
     this.resetSaver();

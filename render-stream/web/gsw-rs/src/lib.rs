@@ -1739,6 +1739,16 @@ impl GswRs {
         }
     }
 
+    /// Re-specify changed item textures to avoid waiting for draws using their old storage.
+    pub fn set_respecify_items(&mut self, on: bool) {
+        self.opts.exec.respecify_items = on;
+        if let Some(x) = self.executor.as_mut() {
+            let mut options = x.options();
+            options.respecify_items = on;
+            x.set_options(options);
+        }
+    }
+
     /// Per-scene depth tiles, retained across starts and live rebuilds (default on).
     pub fn set_cover_tiles(&mut self, on: bool) {
         self.opts.no_cover_tiles = !on;
@@ -6355,6 +6365,21 @@ mod policy_tests {
     #[wasm_bindgen]
     pub fn regression_policy_options() {
         nested_policy_and_legacy_damage_share_state();
+    }
+
+    #[wasm_bindgen]
+    pub fn item_respecification_reaches_executor(canvas: JsValue) {
+        let mut g = GswRs::new(canvas, "{}").unwrap();
+        assert!(!g.opts.exec.respecify_items);
+
+        g.set_respecify_items(true);
+        assert_eq!(g.prepare_executor(), 0, "{}", g.error);
+        assert!(g.executor.as_ref().unwrap().options().respecify_items);
+
+        g.set_respecify_items(false);
+        assert!(!g.executor.as_ref().unwrap().options().respecify_items);
+        g.set_respecify_items(true);
+        assert!(g.executor.as_ref().unwrap().options().respecify_items);
     }
 
     #[wasm_bindgen]

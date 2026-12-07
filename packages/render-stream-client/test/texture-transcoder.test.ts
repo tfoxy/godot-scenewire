@@ -166,6 +166,7 @@ async function play(
   const getParameter = vi.fn(() => 4096);
   vi.spyOn(canvas, "getContext").mockReturnValue({
     MAX_TEXTURE_SIZE: maxTextureSize,
+    getContextAttributes: () => ({ desynchronized: false }),
     getParameter,
     getSupportedExtensions: () => ["WEBGL_compressed_texture_etc"],
     getExtension: () => null,
