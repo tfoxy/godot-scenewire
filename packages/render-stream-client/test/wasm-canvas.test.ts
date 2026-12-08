@@ -8,13 +8,18 @@ const wasmDir =
   process.env.GSW_TEST_WASM_DIR ??
   join(process.cwd(), "artifacts/render-stream/rs-core/latest/gsw-rs");
 const gluePath = join(wasmDir, "rs_gsw_wasm.js");
+const wasmPath = join(wasmDir, "rs_gsw_wasm_bg.wasm");
 
-it.skipIf(!process.env.GSW_TEST_WASM_DIR && !existsSync(gluePath))(
+// The local build is optional, so a missing or partial one (glue without its binary) skips the test.
+// An explicit GSW_TEST_WASM_DIR always runs it.
+const built = existsSync(gluePath) && existsSync(wasmPath);
+
+it.skipIf(!process.env.GSW_TEST_WASM_DIR && !built)(
   "constructs GswRs with a same-origin iframe's canvas",
   async () => {
     const glueUrl = pathToFileURL(gluePath).href;
     const glue: GswRsModule = await import(/* @vite-ignore */ glueUrl);
-    const wasm = readFileSync(join(wasmDir, "rs_gsw_wasm_bg.wasm"));
+    const wasm = readFileSync(wasmPath);
     await glue.default({ module_or_path: new Uint8Array(wasm) });
     const iframe = document.createElement("iframe");
     document.body.append(iframe);
