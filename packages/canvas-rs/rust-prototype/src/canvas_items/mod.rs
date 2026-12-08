@@ -50,8 +50,6 @@ mod program_poll;
 mod item_shaders;
 #[cfg(any(target_arch = "wasm32", test))]
 mod item_upload;
-#[cfg(any(target_arch = "wasm32", test))]
-mod buffer_upload;
 #[cfg(target_arch = "wasm32")]
 pub use gl::{gpu_families, CanvasItemsExecutor, ContextState, ExecError, FenceState};
 #[cfg(all(target_arch = "wasm32", feature = "canvas-items-test"))]
@@ -221,11 +219,6 @@ pub struct ExecOptions {
     pub damage_limits: Option<gsw_canvas_draw_list::damage::PlanLimits>,
     /// Re-specify each changed item texture to let queued draws keep reading its old storage.
     pub respecify_items: bool,
-    /// QA: before a frame's uploads into the vertex, index, instance or slot buffer, re-specify
-    /// that buffer's store (orphan it) and upload its whole used range, so the driver can give
-    /// the frame fresh storage instead of waiting for queued draws that read the old store. The
-    /// buffers end up with the same bytes, so pixels are unchanged.
-    pub orphan_buffers: bool,
     pub sabotage: Option<Sabotage>,
     /// Draw the target the way Godot's GLES3 renderer draws a 2D render target: design y up the
     /// GL window (row 0 at the bottom is design row 0), through `screen_transform` exactly as
@@ -252,7 +245,6 @@ impl Default for ExecOptions {
             damage_preset: gsw_canvas_draw_list::policy::DamagePreset::Off,
             damage_limits: None,
             respecify_items: false,
-            orphan_buffers: false,
             sabotage: None,
             godot_orientation: false,
             tiny_viewport: false,

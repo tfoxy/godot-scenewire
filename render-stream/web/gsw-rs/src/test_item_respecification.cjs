@@ -29,5 +29,3 @@ tests.item_respecification_reaches_executor(new Canvas());
 console.log("PASS item_respecification_reaches_executor");
 tests.damage_limits_reach_executor(new Canvas());
 console.log("PASS damage_limits_reach_executor");
-tests.orphan_buffers_reach_executor(new Canvas());
-console.log("PASS orphan_buffers_reach_executor");

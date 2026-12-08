@@ -50,67 +50,6 @@ const core = {
 
 describe("createRenderStreamClient", () => {
   it.each([
-    [undefined, true],
-    [false, true],
-    [true, false],
-    [true, true],
-  ] as const)("orphanBuffers=%s reaches the core only on a granted desynchronized canvas (granted=%s)", async (orphanBuffers, granted) => {
-    vi.useFakeTimers();
-    const { env, glueModule } = scriptedEnv();
-    loader.env = env;
-    const setOrphanBuffers = vi.fn();
-    const setRespecifyItems = vi.fn();
-    Object.assign(glueModule.default().GswRs.prototype, {
-      set_orphan_buffers: setOrphanBuffers,
-      set_respecify_items: setRespecifyItems,
-    });
-    const canvas = document.createElement("canvas");
-    vi.spyOn(canvas, "getContext").mockReturnValue({
-      getContextAttributes: () => ({ desynchronized: granted }),
-      MAX_TEXTURE_SIZE: 0x0d33,
-      getParameter: () => 4096,
-      getSupportedExtensions: () => [],
-      getExtension: () => ({ loseContext: vi.fn() }),
-    } as unknown as WebGL2RenderingContext);
-    const client = createRenderStreamClient({
-      canvas,
-      core: freshCore(),
-      endpoint,
-      transport: () => ({
-        send() {},
-        close() {},
-        fetchResource: () => stall<never>(),
-      }),
-      lowLatencyCanvas: true,
-      ...(orphanBuffers === undefined ? {} : { orphanBuffers }),
-    });
-    try {
-      client.connect();
-      await vi.advanceTimersByTimeAsync(0);
-      const on = orphanBuffers === true && granted;
-      expect(setOrphanBuffers.mock.calls).toEqual(on ? [[true]] : []);
-      expect(setRespecifyItems.mock.calls).toEqual(granted ? [[true]] : []);
-      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
-      canvas.dispatchEvent(new Event("webglcontextrestored"));
-      expect(setOrphanBuffers.mock.calls).toEqual(on ? [[true], [true]] : []);
-    } finally {
-      client.dispose();
-      vi.useRealTimers();
-    }
-  });
-
-  it("rejects a non-boolean orphanBuffers", () => {
-    expect(() =>
-      createRenderStreamClient({
-        canvas: document.createElement("canvas"),
-        core: freshCore(),
-        endpoint,
-        orphanBuffers: "yes" as never,
-      }),
-    ).toThrow(/orphanBuffers must be a boolean/);
-  });
-
-  it.each([
     [undefined, null],
     [false, { desynchronized: false }],
     [false, { desynchronized: true }],

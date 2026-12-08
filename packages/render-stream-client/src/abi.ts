@@ -90,8 +90,6 @@ export interface GswRs {
     callsMax?: number,
   ): void;
   set_respecify_items?(on: boolean): void;
-  /** QA: orphan the vertex, index, instance and slot buffers before uploads. */
-  set_orphan_buffers?(on: boolean): void;
   set_cover_tiles?(on: boolean): void;
   set_release_uploaded(on: boolean): void;
   release_step(budgetPx: number): number;

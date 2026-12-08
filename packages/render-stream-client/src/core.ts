@@ -202,8 +202,6 @@ export interface StreamCore {
   beginConnection(protocol: RenderStreamProtocol): void;
   /** Use full item texture uploads on a granted desynchronized context. */
   enableItemRespecification?(): void;
-  /** Orphan the executor's buffers before uploads (QA, granted desynchronized context). */
-  enableBufferOrphaning?(): void;
   /** Prepare the context after opening transport; older cores do this at the session. */
   prepareExecutor?(): void;
   /** One preparation slice; true once done. Draw synchronously finishes any remainder. */
@@ -609,7 +607,6 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private damageRedraw = false;
   private damageLimits: CoreDamageLimits | null = null;
   private respecifyItems = false;
-  private orphanBuffers = false;
   private coverTiles = true;
   private backingScale = 1;
   private backingScaleDirty = false;
@@ -741,7 +738,6 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         next.set_damage_redraw?.(this.damageRedraw);
         if (this.damageLimits) applyDamageLimits(next, this.damageLimits);
         if (this.respecifyItems) next.set_respecify_items?.(true);
-        if (this.orphanBuffers) next.set_orphan_buffers?.(true);
         next.set_cover_tiles?.(this.coverTiles);
         if (this.maxTextureSide !== undefined)
           next.set_max_texture_side?.(this.maxTextureSide);
@@ -1309,11 +1305,6 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   enableItemRespecification(): void {
     this.respecifyItems = true;
     this.instance?.set_respecify_items?.(true);
-  }
-
-  enableBufferOrphaning(): void {
-    this.orphanBuffers = true;
-    this.instance?.set_orphan_buffers?.(true);
   }
 
   setStaticParticles(on: boolean): void {

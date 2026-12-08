@@ -47,7 +47,6 @@ function harness(
       | ((regionsMax?: number, areaMax?: number, callsMax?: number) => void)
       | undefined = vi.fn();
     set_respecify_items: ((on: boolean) => void) | undefined = vi.fn();
-    set_orphan_buffers: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_release_uploaded = vi.fn();
     set_cover_tiles: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_backing_scale = vi.fn();
@@ -1023,23 +1022,6 @@ describe("WasmStreamCore item texture uploads", () => {
     );
     instances[2].set_respecify_items = undefined;
     expect(() => core.enableItemRespecification()).not.toThrow();
-    core.dispose();
-  });
-
-  it("enables buffer orphaning once and reapplies it when the wasm instance is replaced", () => {
-    const { core, instances } = harness();
-    core.beginConnection(14);
-    expect(instances[1].set_orphan_buffers).not.toHaveBeenCalled();
-    core.enableBufferOrphaning();
-    expect(instances[1].set_orphan_buffers).toHaveBeenCalledExactlyOnceWith(
-      true,
-    );
-    core.beginConnection(12);
-    expect(instances[2].set_orphan_buffers).toHaveBeenCalledExactlyOnceWith(
-      true,
-    );
-    instances[2].set_orphan_buffers = undefined;
-    expect(() => core.enableBufferOrphaning()).not.toThrow();
     core.dispose();
   });
 });

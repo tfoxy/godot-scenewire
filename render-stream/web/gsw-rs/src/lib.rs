@@ -1849,18 +1849,6 @@ impl GswRs {
         }
     }
 
-    /// QA: orphan the vertex, index, instance and slot buffers before a frame's uploads into
-    /// them and upload their whole used range (`ExecOptions::orphan_buffers`). Default off;
-    /// pixels are unchanged.
-    pub fn set_orphan_buffers(&mut self, on: bool) {
-        self.opts.exec.orphan_buffers = on;
-        if let Some(x) = self.executor.as_mut() {
-            let mut options = x.options();
-            options.orphan_buffers = on;
-            x.set_options(options);
-        }
-    }
-
     /// Per-scene depth tiles, retained across starts and live rebuilds (default on).
     pub fn set_cover_tiles(&mut self, on: bool) {
         self.opts.no_cover_tiles = !on;
@@ -6735,18 +6723,6 @@ mod policy_tests {
         assert_eq!(options.damage_limits.unwrap().area_max, Some(0.3));
         g.set_damage_limits(None, None, None).unwrap();
         assert_eq!(g.executor.as_ref().unwrap().options().damage_limits, None);
-    }
-
-    #[wasm_bindgen]
-    pub fn orphan_buffers_reach_executor(canvas: JsValue) {
-        let mut g = GswRs::new(canvas, "{}").unwrap();
-        assert!(!g.opts.exec.orphan_buffers);
-        g.set_orphan_buffers(true);
-        assert_eq!(g.prepare_executor(), 0, "{}", g.error);
-        assert!(g.executor.as_ref().unwrap().options().orphan_buffers);
-        g.set_orphan_buffers(false);
-        assert!(!g.executor.as_ref().unwrap().options().orphan_buffers);
-        assert!(!g.opts.exec.orphan_buffers);
     }
 
     #[test]

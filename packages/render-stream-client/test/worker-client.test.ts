@@ -509,21 +509,6 @@ it("posts damage limits in worker init, validates the setter and queues it durin
   });
 });
 
-it("posts orphanBuffers in worker init and rejects a non-boolean before starting a worker", () => {
-  const { client, fake } = launch({
-    lowLatencyCanvas: true,
-    orphanBuffers: true,
-  });
-  client.connect();
-  expect(fake.commands[0]).toMatchObject({
-    k: "init",
-    options: { lowLatencyCanvas: true, orphanBuffers: true },
-  });
-  expect(() => launch({ orphanBuffers: 1 as unknown as boolean })).toThrow(
-    /orphanBuffers must be a boolean/,
-  );
-});
-
 it("rejects invalid damage limits before starting a worker", () => {
   expect(() => launch({ damageLimits: { callsMax: 0 } })).toThrow(
     /callsMax must be positive, Infinity or null/,

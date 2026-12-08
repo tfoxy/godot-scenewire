@@ -123,12 +123,6 @@ describe("RenderStreamStats", () => {
     >().toEqualTypeOf<((on: boolean) => void) | undefined>();
   });
 
-  it("exposes the optional buffer orphaning option", () => {
-    expectTypeOf<
-      client.RenderStreamClientOptions["orphanBuffers"]
-    >().toEqualTypeOf<boolean | undefined>();
-  });
-
   it("exposes the optional damage limits override and setter", () => {
     expectTypeOf<
       client.RenderStreamClientOptions["damageLimits"]

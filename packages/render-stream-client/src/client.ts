@@ -119,11 +119,6 @@ export interface RenderStreamClientOptions {
   lowLatencyGate?: boolean;
   /** Measure GPU fence lag on a normal WebGL2 canvas. Default false. */
   measureGpuLag?: boolean;
-  /** QA: on a granted low-latency canvas, orphan the vertex, index, instance and slot buffers
-   * before each frame's uploads into them (and upload their whole used range), so the GPU
-   * process need not wait for queued frames that read the old stores. Pixels are unchanged.
-   * Ignored on a normal canvas. Fixed for the client's lifetime. Default false. */
-  orphanBuffers?: boolean;
   core: RenderStreamCore;
   endpoint: RenderStreamEndpoint;
   /** @internal Hold the first accepted sequence at or above this value. */
@@ -524,7 +519,6 @@ export function validateClientOptions(options: ClientOptions) {
   );
   checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? false);
   checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
-  checkBooleanSetting("orphanBuffers", options.orphanBuffers ?? false);
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
@@ -1225,7 +1219,6 @@ class Client implements RenderStreamClient {
       canvasContext: gl,
       lowLatencyGate: this.lowLatencyGate,
       measureGpuLag: this.o.measureGpuLag === true,
-      orphanBuffers: this.o.orphanBuffers === true,
       lowLatencyCanvas:
         this.contextAttributes.desynchronized === true &&
         gl?.getContextAttributes()?.desynchronized === true,
