@@ -1090,7 +1090,13 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
   };
   const unknown = [-1, ...new Array(ROW - 1).fill(0)];
 
-  function queryHarness(growOn?: "query_ids" | "items_visible") {
+  function queryHarness(
+    growOn?:
+      | "query_ids"
+      | "items_visible"
+      | "query_ancestry"
+      | "query_ancestry_ptr",
+  ) {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 });
     const instances: FakeQueryCore[] = [];
     class FakeQueryCore {
@@ -1126,6 +1132,20 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
         const ids = new Uint32Array(memory.buffer, 2048, n);
         const out = new Float64Array(memory.buffer, 4096, n * ROW);
         for (let k = 0; k < n; k++) out.set(rows[ids[k]] ?? unknown, k * ROW);
+        return 4096;
+      }
+      query_ancestry(n: number) {
+        if (growOn === "query_ancestry") memory.grow(1);
+        expect([...new Uint32Array(memory.buffer, 2048, n)]).toEqual([
+          6, 0xffffffff, 5,
+        ]);
+        new Float64Array(memory.buffer, 4096, 6).set([
+          6, 5, 5, -1, 0xffffffff, -1,
+        ]);
+        return 3;
+      }
+      query_ancestry_ptr() {
+        if (growOn === "query_ancestry_ptr") memory.grow(1);
         return 4096;
       }
       items_visible(n: number) {
@@ -1210,6 +1230,42 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     const out = new Float64Array(3 * ROW);
     core.queryItems([6, 99, 5], out);
     expect([...out]).toEqual([...rows[6], ...unknown, ...rows[5]]);
+    core.dispose();
+  });
+
+  it.each([
+    "query_ids",
+    "query_ancestry",
+    "query_ancestry_ptr",
+  ] as const)("reads ancestry pairs when %s grows WASM memory", (growOn) => {
+    const { core, instances } = queryHarness(growOn);
+    const out = new Map<number, number | null>([[77, 88]]);
+    expect(core.queryAncestry([6, 0xffffffff, 5], out)).toBe(true);
+    expect([...out]).toEqual([
+      [6, 5],
+      [5, null],
+      [0xffffffff, null],
+    ]);
+    expect(instances[0].itemCalls).toBe(0);
+    core.dispose();
+  });
+
+  it("answers ancestry with no state and reports an incomplete ABI as unavailable", () => {
+    const { core, instances } = queryHarness();
+    const out = new Map<number, number | null>([[77, 88]]);
+    const query = vi.spyOn(instances[0], "query_ancestry").mockReturnValue(0);
+    expect(core.queryAncestry([6, 5, 6], out)).toBe(true);
+    expect([...out]).toEqual([
+      [6, null],
+      [5, null],
+    ]);
+    expect(core.queryAncestry([], out)).toBe(true);
+    expect(out.size).toBe(0);
+    expect(query).toHaveBeenCalledExactlyOnceWith(3);
+
+    Object.assign(instances[0], { query_ancestry_ptr: undefined });
+    expect(core.queryAncestry([6, 5], out)).toBe(false);
+    expect(query).toHaveBeenCalledTimes(1);
     core.dispose();
   });
 

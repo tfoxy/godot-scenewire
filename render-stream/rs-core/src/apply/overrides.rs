@@ -980,6 +980,33 @@ impl Applier {
         state.items.get(&id).map(item_parent)
     }
 
+    /// Replace `out` with the parent edges reached from `ids`, in first-visit order.
+    /// Include unknown ids with no parent. As in the browser receiver, cap each walk
+    /// at 65,536 edges and stop earlier when it reaches a root or a visited id.
+    pub fn query_ancestry(
+        &self,
+        state: &ResolvedState,
+        ids: &[Id],
+        out: &mut Vec<(Id, Option<Id>)>,
+    ) {
+        const WALK_LIMIT: usize = 1 << 16;
+        let mut seen = self.ancestry_seen.lock().unwrap();
+        seen.clear();
+        out.clear();
+        for &id in ids {
+            let mut cur = id;
+            for _ in 0..WALK_LIMIT {
+                if !seen.insert(cur) {
+                    break;
+                }
+                let parent = self.query_parent(state, cur).flatten();
+                out.push((cur, parent));
+                let Some(parent) = parent else { break };
+                cur = parent;
+            }
+        }
+    }
+
     /// The game's facts of item `id` (none of the table's overrides), or None when the state
     /// holds no such item.
     pub fn query_item(&self, state: &ResolvedState, id: Id) -> Option<ItemFacts> {

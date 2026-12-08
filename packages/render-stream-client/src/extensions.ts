@@ -264,10 +264,16 @@ export interface RawItemQuery {
   readonly [RAW_ITEM]?: (id: number) => ArrayLike<number>;
 }
 
+/** Internal ancestry query shared by the extension host and the bare client query. */
+export const QUERY_ANCESTRY: unique symbol = Symbol("render-stream ancestry");
+export interface ItemAncestryQuery {
+  readonly [QUERY_ANCESTRY]?: NonNullable<ExtensionCore["queryAncestry"]>;
+}
+
 /** Internal: the extension host's batched reads and effective transform memo.
  * A query without these capabilities is read through the public calls. */
 export const BATCH_QUERY: unique symbol = Symbol("render-stream batch query");
-export interface BatchItemQuery {
+export interface BatchItemQuery extends ItemAncestryQuery {
   readonly [BATCH_QUERY]?: {
     visibleMany(ids: ArrayLike<number>, out: Uint8Array): void;
     rows(ids: ArrayLike<number>, out: Float64Array): void;
@@ -370,6 +376,12 @@ export interface ExtensionCore {
   queryItem(id: number): ArrayLike<number>;
   /** `queryItem`'s parent slot, or null for no item parent or no item. */
   queryParent?(id: number): number | null;
+  /** Replaces `out` with the candidates' parent edges in first-visit order.
+   * False when the core cannot batch the walk. */
+  queryAncestry?(
+    ids: ArrayLike<number>,
+    out: Map<number, number | null>,
+  ): boolean;
   /** The shared base for `displayedTransform` and `setGlobal`, before extension transforms. */
   queryDisplayedTransform?(id: number): Affine2D | null;
   /** `queryItem`'s `visible` from the ancestor walk alone (false for no such item). */
@@ -495,9 +507,9 @@ const finite = (a: readonly number[]): boolean => {
   return true;
 };
 
-const OVERRIDE_WALK_LIMIT = 1 << 16;
+export const ITEM_WALK_LIMIT = 1 << 16;
 // Keep space for one full walk across comparisons, even if the IDs keep changing.
-const EFFECTIVE_MEMO_SLOT_CAP = OVERRIDE_WALK_LIMIT;
+const EFFECTIVE_MEMO_SLOT_CAP = ITEM_WALK_LIMIT;
 
 /** Internal scratch for comparisons over a stable table and parent query. */
 export class EffectiveTransformMemo {
@@ -544,7 +556,7 @@ export class EffectiveTransformMemo {
     } = this;
     const generation = this.generation;
     let prefixLength = 0;
-    while (cur !== null && depth < OVERRIDE_WALK_LIMIT) {
+    while (cur !== null && depth < ITEM_WALK_LIMIT) {
       let slot = slots.get(cur);
       if (slot === undefined) {
         slot = slots.size;
@@ -555,7 +567,7 @@ export class EffectiveTransformMemo {
       if (e === IDENTITY) {
         if (
           suffixGenerations[slot] === generation &&
-          suffixDepths[slot] <= OVERRIDE_WALK_LIMIT - depth
+          suffixDepths[slot] <= ITEM_WALK_LIMIT - depth
         ) {
           e = suffixTransforms[slot];
           depth += suffixDepths[slot];
@@ -734,7 +746,7 @@ class Table implements OverrideTable {
     let e: Affine2D = IDENTITY;
     if (this.entries.size === 0) return e;
     let cur: number | null = id;
-    for (let guard = 0; cur !== null && guard < OVERRIDE_WALK_LIMIT; guard++) {
+    for (let guard = 0; cur !== null && guard < ITEM_WALK_LIMIT; guard++) {
       const o = this.entries.get(cur);
       if (o) e = mulAffine(e, o.xform);
       cur = this.query.parent(cur);
@@ -903,6 +915,8 @@ export class ExtensionHost {
         return this.core?.hitTest(x, y) ?? null;
       },
       [RAW_ITEM]: (id) => this.item(id),
+      [QUERY_ANCESTRY]: (ids, out) =>
+        this.core?.queryAncestry?.(ids, out) ?? false,
       [BATCH_QUERY]: {
         visibleMany: (ids, out) => {
           if (this.core === null) out.fill(0, 0, ids.length);

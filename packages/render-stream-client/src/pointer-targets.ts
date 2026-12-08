@@ -25,12 +25,15 @@ import {
   type Affine2D,
   type ExtensionCore,
   IDENTITY,
+  ITEM_WALK_LIMIT,
+  type ItemAncestryQuery,
   type ItemMeta,
   type ItemMetaField,
   type ItemQuery,
   invertAffine,
   mulAffine,
   type Point,
+  QUERY_ANCESTRY,
   type RenderStreamExtension,
 } from "./extensions";
 
@@ -127,6 +130,7 @@ export function coreItemQuery(
     ExtensionCore,
     | "queryItem"
     | "queryParent"
+    | "queryAncestry"
     | "queryDisplayedTransform"
     | "itemVisible"
     | "queryChildren"
@@ -136,13 +140,14 @@ export function coreItemQuery(
   > | null,
 ): ItemQuery {
   const item = (id: number): ArrayLike<number> => core()?.queryItem(id) ?? [];
-  const query: ItemQuery = {
+  const query: ItemQuery & ItemAncestryQuery = {
     parent: (id) => {
       const current = core();
       if (current?.queryParent) return current.queryParent(id);
       const f = current?.queryItem(id);
       return f && f.length > 0 && f[0] >= 0 ? f[0] : null;
     },
+    [QUERY_ANCESTRY]: (ids, out) => core()?.queryAncestry?.(ids, out) ?? false,
     children: (id) => core()?.queryChildren(id) ?? new Uint32Array(0),
     transform: (id) => {
       const f = item(id);
@@ -182,7 +187,7 @@ export function coreItemQuery(
 /** The default climb: the first item up from `hit` that names a node, else `hit`. */
 function defaultClimb(hit: number, query: ItemQuery): number {
   let cur: number | null = hit;
-  for (let guard = 0; cur !== null && guard < 1 << 16; guard++) {
+  for (let guard = 0; cur !== null && guard < ITEM_WALK_LIMIT; guard++) {
     if (query.meta(cur)?.node === true) return cur;
     cur = query.parent(cur);
   }

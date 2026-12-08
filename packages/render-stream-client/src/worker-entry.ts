@@ -7,9 +7,12 @@ import {
   type EffectiveTransformMemo,
   IDENTITY,
   ITEM_ROW_STRIDE,
+  ITEM_WALK_LIMIT,
+  type ItemAncestryQuery,
   type ItemQuery,
   mulAffine,
   mulAffineInto,
+  QUERY_ANCESTRY,
   queryEpoch,
   queryItemRows,
   type RenderStreamExtension,
@@ -86,10 +89,15 @@ function candidateParents(
   query: ItemQuery,
   out: Map<number, number | null>,
 ): void {
+  if ((query as ItemAncestryQuery)[QUERY_ANCESTRY]?.(candidates, out)) return;
   out.clear();
   for (let i = 0; i < candidates.length; i++) {
     let id: number | null = candidates[i];
-    while (id !== null && !out.has(id)) {
+    for (
+      let depth = 0;
+      id !== null && depth < ITEM_WALK_LIMIT && !out.has(id);
+      depth++
+    ) {
       const parent = query.parent(id);
       out.set(id, parent);
       id = parent;

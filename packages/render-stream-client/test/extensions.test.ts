@@ -10,12 +10,14 @@ import {
   type ExtensionSession,
   IDENTITY,
   ITEM_ROW_STRIDE,
+  type ItemAncestryQuery,
   type ItemMetaBatch,
   type ItemQuery,
   invertAffine,
   mergeWants,
   mulAffine,
   mulAffineInto,
+  QUERY_ANCESTRY,
   queryEpoch,
   queryItemRows,
   queryVisibleMany,
@@ -1513,6 +1515,22 @@ describe("render-stream client item queries (I1/I2)", () => {
     }
     expect(queryItem).not.toHaveBeenCalled();
     expect(queryParent.mock.calls).toEqual([[3], [1], [99], [3], [1], [99]]);
+  });
+
+  it("forwards ancestry queries to the currently bound core", () => {
+    const core = new ExtCore();
+    const host = new ExtensionHost([]);
+    const query = host.query as ItemAncestryQuery;
+    const ids = [3, 99];
+    const out = new Map<number, number | null>();
+    expect(query[QUERY_ANCESTRY]?.(ids, out)).toBe(false);
+    const queryAncestry = vi.fn(() => true);
+    Object.assign(core, { queryAncestry });
+    host.bind(core);
+    expect(query[QUERY_ANCESTRY]?.(ids, out)).toBe(true);
+    expect(queryAncestry).toHaveBeenCalledExactlyOnceWith(ids, out);
+    host.bind(null);
+    expect(query[QUERY_ANCESTRY]?.(ids, out)).toBe(false);
   });
 
   it("visible reads the core's visibility walk, not the item query", () => {

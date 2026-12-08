@@ -688,6 +688,56 @@ fn query_parent_matches_the_item_row() {
     assert_eq!(a.query_parent(&s, 99), None);
 }
 
+#[test]
+fn query_ancestry_matches_parent_walks_in_first_visit_order() {
+    let s = base();
+    let a = applier();
+    let ids = [C2, C1, 99, G, Q, C2];
+    let mut expected = Vec::new();
+    let mut seen = HashSet::new();
+    for id in ids {
+        let mut cur = Some(id);
+        while let Some(id) = cur.filter(|id| seen.insert(*id)) {
+            cur = a.query_parent(&s, id).flatten();
+            expected.push((id, cur));
+        }
+    }
+    let mut out = Vec::new();
+    a.query_ancestry(&s, &ids, &mut out);
+    assert_eq!(out, expected);
+    assert_eq!(
+        out,
+        [
+            (C2, Some(P)),
+            (P, Some(G)),
+            (G, None),
+            (C1, Some(P)),
+            (99, None),
+            (Q, None),
+        ]
+    );
+    a.query_ancestry(&s, &[G], &mut out);
+    assert_eq!(out, [(G, None)]);
+}
+
+#[test]
+fn query_ancestry_limits_each_walk_and_stops_at_a_seen_id() {
+    let a = applier();
+    let mut s = ResolvedState::empty(13);
+    let last = (1 << 16) + 1;
+    for id in 1..last {
+        s.items.insert(id, item(id, in_item(id + 1), vec![], None));
+    }
+    s.items.insert(last, item(last, in_item(1), vec![], None));
+    let mut out = Vec::new();
+    a.query_ancestry(&s, &[1], &mut out);
+    assert_eq!(out.len(), 1 << 16);
+    assert_eq!(out.last(), Some(&(last - 1, Some(last))));
+    a.query_ancestry(&s, &[1, last], &mut out);
+    assert_eq!(out.len(), last as usize);
+    assert_eq!(out.last(), Some(&(last, Some(1))));
+}
+
 // ------------------------------------------------------------------------- I1: cheap visibility
 
 /// `item_visible` is `query_item`'s `visible`, item by item, unknown ids None.

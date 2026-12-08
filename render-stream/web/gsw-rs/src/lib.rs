@@ -1207,6 +1207,8 @@ struct QueryScratch {
     ids: Vec<u32>,
     rows: Vec<f64>,
     vis: Vec<u8>,
+    ancestry: Vec<(Id, Option<Id>)>,
+    ancestry_pairs: Vec<f64>,
     /// Bumped whenever the validator or the applier is replaced (each starts its epoch at 0).
     gen: u64,
     /// `(gen, validator epoch, applier epoch)` when `epoch` last moved.
@@ -4604,11 +4606,34 @@ impl GswRs {
         }
     }
 
-    /// I1: room for a batch of `n` ids, written by the caller before `query_items` or
-    /// `items_visible` (`n` u32 at the returned address, valid until memory grows).
+    /// Room for a batch of `n` ids, written by the caller before an item batch query
+    /// (`n` u32 at the returned address, valid until memory grows).
     pub fn query_ids(&mut self, n: usize) -> *mut u32 {
         self.query.ids.resize(n, 0);
         self.query.ids.as_mut_ptr()
+    }
+
+    /// Walk the ancestry of the first `n` batch ids. Returns the number of pairs written
+    /// at `query_ancestry_ptr`, or zero when there is no state.
+    pub fn query_ancestry(&mut self, n: usize) -> usize {
+        let q = &mut self.query;
+        q.ancestry_pairs.clear();
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_ref()) else {
+            return 0;
+        };
+        a.query_ancestry(v.state(), &q.ids[..n.min(q.ids.len())], &mut q.ancestry);
+        q.ancestry_pairs.extend(
+            q.ancestry
+                .iter()
+                .flat_map(|&(id, parent)| [f64::from(id), parent.map_or(-1.0, f64::from)]),
+        );
+        q.ancestry.len()
+    }
+
+    /// Address of the `[id, parent]` f64 pairs in first-visit order, with -1 for no
+    /// parent. Read before the next ancestry query using the current memory buffer.
+    pub fn query_ancestry_ptr(&self) -> *const f64 {
+        self.query.ancestry_pairs.as_ptr()
     }
 
     /// I1: `query_item` for each of the first `n` batch ids, row after row ([`QUERY_ROW`] floats
@@ -6132,10 +6157,43 @@ mod ablation_tests {
     }
 
     #[test]
+    fn query_ancestry() {
+        use fixture_core::validate::{Options, Validator};
+        use fixture_core::wire;
+
+        let mut g = super::GswRs::new_without_canvas("{}").unwrap();
+        let ids = [11, u32::MAX, 10];
+        g.query_ids(ids.len());
+        g.query.ids.copy_from_slice(&ids);
+        assert_eq!(g.query_ancestry(ids.len()), 0);
+
+        let data = include_bytes!("../../../protocol/golden-17/full.rs17");
+        let spans = wire::split_records(data, 17).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(17)).unwrap();
+        for span in &spans[1..=9] {
+            v.accept(span.bytes(data), span.offset).unwrap();
+        }
+        g.validator = Some(v);
+        g.applier = Some(Applier::new(viewport()));
+
+        assert_eq!(g.query_ancestry(ids.len()), 3);
+        assert_eq!(g.query_ancestry_ptr(), g.query.ancestry_pairs.as_ptr());
+        assert_eq!(
+            g.query.ancestry_pairs,
+            [11.0, 10.0, 10.0, -1.0, f64::from(u32::MAX), -1.0]
+        );
+        assert_eq!(g.query_ancestry(1), 2);
+        assert_eq!(g.query.ancestry_pairs, [11.0, 10.0, 10.0, -1.0]);
+        g.validator = None;
+        assert_eq!(g.query_ancestry(ids.len()), 0);
+    }
+
+    #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_backing_picks_and_queries_stay_in_presentation_pixels() {
         // The Node WASM runner calls exported regressions directly.
         query_parent();
+        query_ancestry();
         let mut it = item(1, ON_ROOT, rect_cmds([8.0, 4.0, 32.0, 16.0], [1.0; 4]));
         it.custom_rect = true;
         it.custom_rect_rect = [8.0, 4.0, 32.0, 16.0];

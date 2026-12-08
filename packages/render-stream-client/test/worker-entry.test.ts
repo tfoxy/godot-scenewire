@@ -27,6 +27,7 @@ import {
   type PointerTargetSource,
   pointerTargetAt,
 } from "../src/pointer-targets";
+import { SplitExtensionHost } from "../src/split-extension";
 import type { SplitExtension } from "../src/worker-entry";
 import { startRenderStreamWorker } from "../src/worker-entry";
 import type {
@@ -1095,6 +1096,89 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     const next = await draw(2);
     expect(next).not.toHaveProperty("pick");
     expect(next.annotations).toEqual({ tail: [[22, 888]] });
+  });
+
+  it.each([
+    "batch",
+    "fallback",
+  ] as const)("uses the same ancestry map and annotations with the %s query", async (mode) => {
+    let root = 200;
+    const parent = (id: number) =>
+      id === 21 || id === 22 ? 100 : id === 100 ? root : null;
+    const queryParent = vi.fn(parent);
+    const queryAncestry = vi.fn(
+      (ids: ArrayLike<number>, out: Map<number, number | null>) => {
+        expect(Array.from(ids)).toEqual([21, 22, 25]);
+        out.clear();
+        out
+          .set(21, 100)
+          .set(100, root)
+          .set(root, null)
+          .set(22, 100)
+          .set(25, null);
+        return true;
+      },
+    );
+    Object.assign(
+      source.query(),
+      coreItemQuery(() => ({
+        queryItem: () => [],
+        queryParent,
+        queryAncestry: mode === "batch" ? queryAncestry : undefined,
+        itemVisible: () => false,
+        queryChildren: () => new Uint32Array(0),
+        queryControlRect: () => [],
+        querySubtreeRect: () => [],
+        hitTest: () => null,
+      })),
+    );
+    const annotate = vi.spyOn(SplitExtensionHost.prototype, "annotate");
+    setup.mockReturnValue({
+      extensions: [
+        {
+          id: "parents",
+          annotateHit(id, query) {
+            const p = query.parent(id);
+            return [p, p === null ? null : query.parent(p)];
+          },
+        },
+      ],
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    const first = await draw(1);
+    root = 300;
+    epoch++;
+    const refreshed = await draw(2);
+    for (const [k, [drawn, ancestor]] of (
+      [
+        [first, 200],
+        [refreshed, 300],
+      ] as const
+    ).entries()) {
+      expect([...annotate.mock.calls[k][2]]).toEqual([
+        [21, 100],
+        [100, ancestor],
+        [ancestor, null],
+        [22, 100],
+        [25, null],
+      ]);
+      expect(drawn.annotations).toEqual({
+        parents: [
+          [21, [100, ancestor]],
+          [22, [100, ancestor]],
+          [25, [null, null]],
+        ],
+      });
+    }
+    if (mode === "batch") {
+      expect(queryAncestry).toHaveBeenCalledTimes(2);
+      expect(queryParent).not.toHaveBeenCalled();
+    } else {
+      expect(queryAncestry).not.toHaveBeenCalled();
+      expect(queryParent.mock.calls.flat()).toEqual([
+        21, 100, 200, 22, 25, 21, 100, 300, 22, 25,
+      ]);
+    }
   });
 
   it("detects a parent-only change after an identical ancestry refresh", async () => {

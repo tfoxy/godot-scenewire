@@ -204,6 +204,10 @@ export interface GswRs {
   query_display_transform?(id: number): number;
   /** The item parent id, or -1 when there is no item parent or no item. */
   query_parent?(id: number): number;
+  /** Walk the ancestry of the first `n` batch ids and return the number of pairs. */
+  query_ancestry?(n: number): number;
+  /** Address of the ancestry's f64 pairs (`[id, parent]`, -1 for no parent). */
+  query_ancestry_ptr?(): number;
   /** 1 when the item's row was written at `query_item_ptr()` (14 f64), 0 for no such item. */
   query_item(id: number): number;
   query_item_ptr(): number;

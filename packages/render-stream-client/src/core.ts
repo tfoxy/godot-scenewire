@@ -1373,6 +1373,32 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     return parent >= 0 ? parent : null;
   }
 
+  queryAncestry(
+    ids: ArrayLike<number>,
+    out: Map<number, number | null>,
+  ): boolean {
+    const g = this.instance;
+    if (!g?.query_ancestry || !g.query_ancestry_ptr) return false;
+    out.clear();
+    const n = ids.length;
+    if (n === 0) return true;
+    const idsPtr = g.query_ids(n);
+    new Uint32Array(this.memory.buffer, idsPtr, n).set(ids);
+    const count = g.query_ancestry(n);
+    if (count === 0) {
+      // Without state, each candidate's parent query would return null.
+      for (let i = 0; i < n; i++) out.set(ids[i], null);
+      return true;
+    }
+    const pairsPtr = g.query_ancestry_ptr();
+    const pairs = new Float64Array(this.memory.buffer, pairsPtr, count * 2);
+    for (let i = 0; i < pairs.length; i += 2) {
+      const parent = pairs[i + 1];
+      out.set(pairs[i], parent >= 0 ? parent : null);
+    }
+    return true;
+  }
+
   itemVisible(id: number): boolean {
     return this.instance !== null && this.instance.item_visible(id) === 1;
   }

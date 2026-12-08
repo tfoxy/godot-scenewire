@@ -985,6 +985,8 @@ pub struct Applier {
     pub ov_sabotage: overrides::OverrideSabotage,
     /// TAG2 `onItemsRemoved`: the removed ids, logged only while an extension listens.
     removed_log: Option<Vec<Id>>,
+    /// Reused by the read-only ancestry query, with the same hasher as the item map.
+    ancestry_seen: std::sync::Mutex<HashSet<Id, BuildHasherDefault<crate::validate::IdHasher>>>,
     /// HIT1: the client's mouse filters ([`overrides::HIT_INPUT`] / [`overrides::HIT_IGNORE`]
     /// per item, as its extensions know them). Read by `pick` only.
     hit_filters: IdMap<u8>,
@@ -1752,6 +1754,7 @@ impl Applier {
             ov_walk: false,
             ov_sabotage: overrides::OverrideSabotage::default(),
             removed_log: None,
+            ancestry_seen: Default::default(),
             hit_filters: IdMap::default(),
             pick_order: overrides::PickOrder::Drawn,
             in_apply: false,
