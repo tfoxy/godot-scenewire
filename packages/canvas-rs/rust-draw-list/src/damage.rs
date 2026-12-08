@@ -39,20 +39,33 @@ impl<F: DamageFacts> CoverFacts for BoundsFacts<'_, F> {
     }
 }
 
+/// Partial-plan thresholds. A plan over `area_max` or `calls_max` becomes a full redraw, and one with
+/// more than `regions_max` regions is merged into fewer; the damage itself is conservative either
+/// way, so the thresholds choose a frame's cost, never its pixels.
 #[derive(Clone, Debug)]
 pub struct PlanOptions {
+    /// Damage grid cell size, in device pixels.
     pub cell: u32,
+    /// Most regions a partial plan keeps; more are merged into fewer, larger ones.
     pub regions_max: usize,
+    /// Largest partial area, as a fraction of the target.
     pub area_max: f32,
+    /// Largest per-region replay count, as a fraction of the admitted draws. A non-finite value
+    /// turns the limit off.
     pub calls_max: f32,
 }
 impl Default for PlanOptions {
+    /// Four regions and no call limit. Replaying the draws that touch a few small regions is
+    /// cheaper than a full-target redraw on tiled GPUs. A call limit rejected small partial plans whose draws span several regions,
+    /// and so turned cheap frames into full ones; a finite `calls_max` override still applies it.
+    /// Four regions bound the per-region replay overhead; further changes merge into larger
+    /// regions, which the area limit still caps.
     fn default() -> Self {
         Self {
             cell: 32,
-            regions_max: 8,
+            regions_max: 4,
             area_max: 0.5,
-            calls_max: 0.75,
+            calls_max: f32::INFINITY,
         }
     }
 }
@@ -309,8 +322,9 @@ impl Planner {
             stats.region_count = regions.len();
             if area as f64 > f64::from(opts.area_max) * target_area as f64 {
                 Plan::Full(FullReason::Area)
-            } else if stats.replayed_draws as f64
-                > f64::from(opts.calls_max) * stats.admitted_draws as f64
+            } else if opts.calls_max.is_finite()
+                && stats.replayed_draws as f64
+                    > f64::from(opts.calls_max) * stats.admitted_draws as f64
             {
                 Plan::Full(FullReason::Calls)
             } else {

@@ -483,12 +483,12 @@ export function checkBackingScale(scale: number): void {
 /** QA override of the damage planner's partial-plan limits, for comparing them on a device.
  * Each omitted field keeps the damage preset's value; pixels are the same under any limits. */
 export interface RenderStreamDamageLimits {
-  /** Most regions a partial redraw merges into: an integer in 1..64 (preset 8). */
+  /** Most regions a partial redraw merges into: an integer in 1..64 (preset 4). */
   regionsMax?: number;
   /** Largest partial redraw, as a fraction of the target's pixels: finite and positive. */
   areaMax?: number;
   /** Largest replayed draw count (a draw counts once per region it meets) per admitted draw:
-   * finite and positive, or `null` / `Infinity` for no limit. */
+   * finite and positive, or `null` / `Infinity` for no limit (the presets set none). */
   callsMax?: number | null;
 }
 

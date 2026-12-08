@@ -214,7 +214,7 @@ pub struct ExecOptions {
     pub batching: u32,
     /// Plan and execute retained damage, including partial redraws.
     pub damage: bool,
-    /// Planner thresholds when damage is enabled; Off preserves the legacy thresholds.
+    /// Planner thresholds when damage is enabled; Off uses the planner's default thresholds.
     pub damage_preset: gsw_canvas_draw_list::policy::DamagePreset,
     /// QA override of the preset's partial-plan limits (`None`: the preset's own). Lets a tester
     /// compare limits on a device; pixels are the same under any limits.

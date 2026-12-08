@@ -121,8 +121,8 @@ fn limits_validate_their_ranges() {
     }
 }
 
-/// Two small changes in diagonal cells: under the default limits each replays only itself, so two of
-/// two admitted draws replay (over `calls_max` 0.75) and the partial plan is rejected.
+/// Two small changes in diagonal cells: each replays only itself, so two of two admitted draws
+/// replay across two regions.
 fn two_far_changes(preset: crate::policy::DamagePreset) -> (DrawList, Facts, CheckedPlanner) {
     let mut l = list();
     quad(&mut l, [8., 8., 8., 8.]);
@@ -142,31 +142,34 @@ fn two_far_changes(preset: crate::policy::DamagePreset) -> (DrawList, Facts, Che
 }
 
 #[test]
-fn limits_override_turns_a_calls_fallback_into_a_partial_and_merges_regions() {
+fn defaults_keep_a_multi_region_partial_that_a_calls_limit_rejects() {
     use crate::policy::DamagePreset;
     let (l, f, mut p) = two_far_changes(DamagePreset::Static);
     let preset = PlanOptions::preset(DamagePreset::Static);
+    assert_eq!(preset.regions_max, 4);
+    assert!(!preset.calls_max.is_finite());
     let (plan, stats) = p.plan(&l, &f, &preset);
-    assert_eq!(plan, Plan::Full(FullReason::Calls));
-    assert_eq!(stats.fallback_replayed_draws, 2);
-    let (unset, _) = p.plan(&l, &f, &preset.clone().with_limits(None));
-    assert_eq!(unset, Plan::Full(FullReason::Calls));
-
-    let calls_off = PlanLimits::new(None, None, Some(f32::INFINITY)).unwrap();
-    let (plan, stats) = p.plan(&l, &f, &preset.clone().with_limits(Some(calls_off)));
     assert_eq!(partial(plan), vec![[0, 0, 32, 32], [32, 32, 32, 32]]);
     assert_eq!((stats.region_count, stats.replayed_draws), (2, 2));
+    let (unset, _) = p.plan(&l, &f, &preset.clone().with_limits(None));
+    assert_eq!(partial(unset), vec![[0, 0, 32, 32], [32, 32, 32, 32]]);
 
-    let one_region = PlanLimits::new(Some(1), None, Some(f32::INFINITY)).unwrap();
-    let (plan, stats) = p.plan(&l, &f, &preset.clone().with_limits(Some(one_region)));
-    assert_eq!(partial(plan), vec![[0, 0, 64, 64]]);
-    assert_eq!(stats.region_count, 1);
-    // Merging alone keeps the default calls limit, which still rejects the plan.
-    let merged = PlanLimits::new(Some(1), None, None).unwrap();
+    // A finite calls limit still applies when an override sets one.
+    let calls = PlanLimits::new(None, None, Some(0.75)).unwrap();
+    let (plan, stats) = p.plan(&l, &f, &preset.clone().with_limits(Some(calls)));
+    assert_eq!(plan, Plan::Full(FullReason::Calls));
+    assert_eq!(stats.fallback_replayed_draws, 2);
+    // One merged region still replays both of the two admitted draws, over the limit.
+    let merged = PlanLimits::new(Some(1), None, Some(0.75)).unwrap();
     assert_eq!(
-        p.plan(&l, &f, &preset.with_limits(Some(merged))).0,
+        p.plan(&l, &f, &preset.clone().with_limits(Some(merged))).0,
         Plan::Full(FullReason::Calls)
     );
+
+    let one_region = PlanLimits::new(Some(1), None, None).unwrap();
+    let (plan, stats) = p.plan(&l, &f, &preset.with_limits(Some(one_region)));
+    assert_eq!(partial(plan), vec![[0, 0, 64, 64]]);
+    assert_eq!(stats.region_count, 1);
 }
 
 #[test]
