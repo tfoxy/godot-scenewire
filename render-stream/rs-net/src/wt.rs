@@ -971,10 +971,13 @@ async fn dispatch(shared: Arc<Shared>, conn: Arc<Conn>, mut send: SendStream, mu
     }
 }
 
+/// The message bodies' ranges within the input and the bytes they consumed.
+type ParsedFrames = (Vec<std::ops::Range<usize>>, usize);
+
 /// Splits `buf` into complete client-to-host messages (Q4.3: text only, within
 /// max_inbound_text, valid UTF-8). Returns the bodies' ranges and the bytes consumed, or the close
 /// a violation calls for.
-fn parse_client_frames(shared: &Shared, buf: &[u8]) -> Result<(Vec<std::ops::Range<usize>>, usize), (u16, &'static str)> {
+fn parse_client_frames(shared: &Shared, buf: &[u8]) -> Result<ParsedFrames, (u16, &'static str)> {
     let mut out = Vec::new();
     let mut at = 0;
     while buf.len() - at >= 5 {

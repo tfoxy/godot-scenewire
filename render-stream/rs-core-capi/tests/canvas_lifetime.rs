@@ -68,8 +68,8 @@ impl Lifetime {
                     || x == Op::TextureReplaceWithPlaceholder as u32 =>
                 {
                     let h = args[0] & ((1 << 29) - 1);
-                    assert_eq!(
-                        self.live[&h], false,
+                    assert!(
+                        !self.live[&h],
                         "TextureReplace targets CanvasTexture h{h}"
                     );
                     if x == Op::TextureReplaceWithImage as u32 {

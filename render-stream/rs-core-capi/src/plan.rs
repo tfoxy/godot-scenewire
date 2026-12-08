@@ -3362,7 +3362,7 @@ impl Planner {
                 n += 1;
             }
             if last.as_ref().map(|l| l.trails) != Some(e.trails)
-                || !lf.is_some_and(|l| l.trail_length.to_bits() == f.trail_length.to_bits())
+                || lf.is_none_or(|l| l.trail_length.to_bits() != f.trail_length.to_bits())
             {
                 // RD rejects these lengths even when trails are disabled. Keep the observed
                 // state as the diff baseline, but do not send a setter the renderer ignores.
@@ -4086,6 +4086,9 @@ impl Planner {
         }
     }
 
+    // One applier step over the resolved state and the run's sinks: grouping them would only add a
+    // per-item struct on the hot path.
+    #[allow(clippy::too_many_arguments)]
     fn apply_item(
         &mut self,
         st: &ResolvedState,
@@ -4418,7 +4421,7 @@ impl Planner {
         m.status != EntryStatus::Ok
             || shader.status != EntryStatus::Ok
             || !self.materials.contains_key(&mid)
-            || !self.shaders.get(&sid).is_some_and(|x| x.hash.is_some())
+            || self.shaders.get(&sid).is_none_or(|x| x.hash.is_none())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5062,6 +5065,8 @@ fn int_dict(v: &mut Vt, entries: &[(&str, i64)]) {
 
 /// apply_state()'s return Dictionary, in its key order. `item_calls` and `param_calls` (test
 /// instrumentation of rs_applier.gd) are empty here.
+// The stats Dictionary's inputs, one per counter group, written in its key order.
+#[allow(clippy::too_many_arguments)]
 fn write_stats(
     v: &mut Vt,
     c: &Counters,
@@ -5444,6 +5449,7 @@ mod tests {
 mod psv_tests;
 
 #[cfg(test)]
-#[allow(dead_code, unused_imports)]
+// The shared fixture file (included by plan_skip_tests.rs) is used in part and owned by rs-core.
+#[allow(dead_code, unused_imports, clippy::unnecessary_cast)]
 #[path = "plan_skip_tests.rs"]
 mod skip_tests;

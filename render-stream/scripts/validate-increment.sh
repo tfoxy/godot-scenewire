@@ -290,6 +290,13 @@ run_one() {
 		local crate cmd
 		crate="$(field crate)"
 		cmd="cargo test --offline --release"
+		# The standalone crates are held strict-clippy clean (every target, warnings denied), so lint drift
+		# fails the leg that already builds them. rs-core, gsw-rs and rust-prototype are not in this list yet.
+		case "$crate" in
+		*/rs-net | */rs-core-capi | */decode-proto-rs | */rust-draw-list)
+			cmd="cargo clippy --offline --all-targets -- -D warnings && $cmd"
+			;;
+		esac
 		# web/gsw-rs is wasm-only (its executor is cfg(target_arch = "wasm32")) and has no host-runnable
 		# test: check the target it ships on, run its tests in Node's WASM runtime (test-tweens.sh; the
 		# leg already holds the shared quiet lock), then test the native canvas-items crate it links.

@@ -79,6 +79,8 @@ impl NativeAblation {
 }
 
 #[cfg(test)]
+// The shared fixture file included below is used in part and owned by rs-core.
+#[allow(unused_imports, clippy::unnecessary_cast)]
 mod tests {
     use super::*;
     use render_stream_core as fixture_core;

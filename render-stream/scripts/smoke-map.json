@@ -47,7 +47,8 @@
       "render-stream/rs-core-capi",
       "render-stream/web/gsw-rs",
       "render-stream/decode-proto-rs",
-      "render-stream/rs-net"
+      "render-stream/rs-net",
+      "packages/canvas-rs/rust-draw-list"
     ],
     "opt_in": ["libcxx-control"],
     "other": [
@@ -1102,6 +1103,11 @@
       "why": "TAG-D's item-creation census (results/p3/tag-d.md): reads a kept recording's transaction metas by hand through wire-budget.py's reader, not a validate-increment target",
       "paths": ["render-stream/scripts/item-census.py"],
       "reach": ["pure"]
+    },
+    {
+      "why": "the draw-list crate: its unit tests and its strict clippy run",
+      "paths": ["packages/canvas-rs/rust-draw-list/**"],
+      "reach": ["cargo:packages/canvas-rs/rust-draw-list"]
     },
     {
       "why": "the legacy decoder prototype crate",

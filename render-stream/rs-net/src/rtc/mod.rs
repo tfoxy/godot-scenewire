@@ -332,9 +332,7 @@ impl Peer {
                 json!({"event":"channel-rejected", "channel":format!("{:?}", data.id), "reason":"message exceeds outbound limit", "bytes":data.data.len()}),
             );
         }
-        let Some(channel) = self.channels.get_mut(&data.id) else {
-            return None;
-        };
+        let channel = self.channels.get_mut(&data.id)?;
         if channel.first {
             channel.first = false;
             if !data.binary {

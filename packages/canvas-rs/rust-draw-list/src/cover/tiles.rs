@@ -932,7 +932,7 @@ impl TileWalk {
         // Memos no run asked for in a while go.
         self.serial += 1;
         let serial = self.serial;
-        if serial % 16 == 0 {
+        if serial.is_multiple_of(16) {
             self.memo.retain(|_, (seen, _)| *seen + KEEP >= serial);
         }
         let end = window_end(list);

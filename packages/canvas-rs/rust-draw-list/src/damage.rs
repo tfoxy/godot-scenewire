@@ -235,11 +235,7 @@ impl Planner {
                 .sum();
             let area: i64 = regions.iter().map(|r| PxRect::xywh(*r).area()).sum();
             let target_area = u64::from(list.target.width) * u64::from(list.target.height);
-            stats.area_permille = if target_area == 0 {
-                0
-            } else {
-                (area as u64 * 1000 / target_area) as u32
-            };
+            stats.area_permille = (area as u64 * 1000).checked_div(target_area).unwrap_or(0) as u32;
             stats.region_count = regions.len();
             if area as f64 > f64::from(opts.area_max) * target_area as f64 {
                 Plan::Full(FullReason::Area)

@@ -234,8 +234,7 @@ unsafe extern "C" fn wt_info(self_: *mut c_void, out: *mut GrcNetWtInfoV1) -> c_
         if (*out).abi_version != GRC_NET_MODULE_ABI_VERSION || want < std::mem::size_of::<GrcNetWtInfoV1>() {
             return 0;
         }
-        let mut info = GrcNetWtInfoV1::default();
-        info.size = (*out).size;
+        let mut info = GrcNetWtInfoV1 { size: (*out).size, ..Default::default() };
         let guard = c.running.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(r) = guard.as_ref() {
             fill_c_array(&mut info.address, &r.info.address);

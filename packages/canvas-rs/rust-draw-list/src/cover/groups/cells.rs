@@ -215,7 +215,7 @@ impl Cells {
                 rects: rects.clone(),
             },
         );
-        (!rects.is_empty()).then(|| GroupCells {
+        (!rects.is_empty()).then_some(GroupCells {
             draws: g.first..g.composite.start,
             rects,
         })

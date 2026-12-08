@@ -53,7 +53,7 @@ struct Fake {
     /// Every admission the carrier asked for: (local, None) is admit(), (local, Some(sp)) is
     /// admit_subprotocol().
     admits: Mutex<Vec<(u32, Option<String>)>>,
-    resources: HashMap<String, (Arc<Vec<u8>>, Option<Arc<Vec<u8>>>)>,
+    resources: HashMap<String, Resource>,
     /// Bodies held zstd at rest, by hash (beside their identity in `resources`).
     zstd: HashMap<String, Arc<Vec<u8>>>,
     /// Every lookup()/lookup_coded() call: (hash, coding, by lookup_coded).
@@ -65,6 +65,11 @@ struct Fake {
     clock_us: std::sync::atomic::AtomicU64,
 }
 
+/// A body by hash: the identity bytes and, when the resource is held coded, its coded sibling.
+type Resource = (Arc<Vec<u8>>, Option<Arc<Vec<u8>>>);
+
+/// Keeps a buffer's bytes alive while the carrier reads them through `GrcBuf.data`; the payload is
+/// never read back from Rust, so the field lint is silenced.
 enum Owner {
     Msg(#[allow(dead_code)] Vec<u8>),
     Body(#[allow(dead_code)] Arc<Vec<u8>>),
@@ -1342,7 +1347,7 @@ fn credit_loop(o: LoopOpts) -> Result<f64, String> {
     let result = loop {
         let got = texts(&h);
         // hello + 3 per message; credit returns with each message's first ack.
-        let credited = if got == 0 { 0 } else { ((got - 1) + 2) / 3 } as u32;
+        let credited = if got == 0 { 0 } else { (got - 1).div_ceil(3) } as u32;
         if sent >= total && got == 1 + 3 * u64::from(total) {
             break Ok(started.elapsed().as_secs_f64());
         }

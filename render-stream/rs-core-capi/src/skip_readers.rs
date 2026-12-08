@@ -229,6 +229,9 @@ impl CoverFacts for Tables<'_> {
 
 impl SkipReaders {
     pub fn considered(&self) -> usize { self.readers.len() }
+    // The per-frame inputs the planner already holds as separate borrows; a bundle struct would only
+    // rename them.
+    #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, st: &ResolvedState, touched: &Touched, full: bool,
         payloads: &Payloads, hashes: &dyn Fn(Id) -> Option<Hash>,
         mesh: &dyn Fn(Id) -> Option<MeshProof>, viewport: [i32; 4], cull_mask: u32)
@@ -260,9 +263,10 @@ impl SkipReaders {
             let changed = self.admit(id, local);
             candidate_set_changed |= changed;
             let old = self.kinds.get(&id);
-            if local || changed || old.is_some() || it.is_some_and(|it|
-                it.copy_to_backbuffer.is_some() || occlusion::local_reader_candidate(st, it)) {
-                if changed || it.map(ItemKind::of) != old.copied() { dirty.insert(id); }
+            if (local || changed || old.is_some() || it.is_some_and(|it|
+                it.copy_to_backbuffer.is_some() || occlusion::local_reader_candidate(st, it)))
+                && (changed || it.map(ItemKind::of) != old.copied()) {
+                dirty.insert(id);
             }
         }
         let mut reader_set_changed = full;
@@ -577,6 +581,8 @@ impl SkipReaders {
         self.candidates.get(&id)?.bounds
     }
 
+    // Same inputs as `update`, plus the item under proof.
+    #[allow(clippy::too_many_arguments)]
     fn prove(&mut self, st: &ResolvedState, o: Id,
         payloads: &Payloads, hashes: &dyn Fn(Id) -> Option<Hash>,
         mesh: &dyn Fn(Id) -> Option<MeshProof>, viewport: [i32; 4], cull_mask: u32) -> Vec<PxRect>
@@ -584,7 +590,7 @@ impl SkipReaders {
         let d = &self.deps[&o];
         for tex in &d.textures {
             if let Some(h) = hashes(*tex) {
-                if !self.opacity.contains_key(&h) {
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.opacity.entry(h) {
                     if let Some(bytes) = payloads.provided.get(&h) {
                         let table = render_stream_core::payload::decode_texture_v(bytes, payloads.version)
                             .ok().filter(|t| t.format == "RGBA8")
@@ -593,7 +599,7 @@ impl SkipReaders {
                                 { self.opacity_builds += 1; }
                                 Opacity::from_rgba8(t.width as u32, t.height as u32, t.data)
                             });
-                        self.opacity.insert(h, table);
+                        slot.insert(table);
                     }
                 }
             }
@@ -703,7 +709,9 @@ fn subtree_covered(st: &ResolvedState, r: Id, o: Id, claim: PxRect, viewport: [i
 }
 
 #[cfg(test)]
-#[allow(dead_code, unused_imports)]
+// The shared fixture file is included whole by several crates: each includer uses a subset and
+// the file itself belongs to rs-core.
+#[allow(dead_code, unused_imports, clippy::unnecessary_cast)]
 mod local_tests {
     use super::*;
     use render_stream_core as fixture_core;

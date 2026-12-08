@@ -175,7 +175,7 @@ runs:
       env:
         RUST_VERSION: ${{ inputs.rust-version }}
       run: |
-        rustup toolchain install "$RUST_VERSION" --profile minimal
+        rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
         rustup default "$RUST_VERSION"
         rustc --version
 

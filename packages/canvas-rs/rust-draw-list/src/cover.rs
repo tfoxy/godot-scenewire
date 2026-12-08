@@ -1510,7 +1510,7 @@ fn cover_rect(
             // barycentric weights below come out exactly 1 and 0, so its texture coordinates
             // are the corners' own.
             if a2.is_finite()
-                && p.iter().all(|q| inside(q))
+                && p.iter().all(&inside)
                 && vs
                     .iter()
                     .all(|v| v.uv[0].is_finite() && v.uv[1].is_finite())
@@ -2246,11 +2246,9 @@ impl CoverWalk {
         let mut live_mips = false;
         let mut reader_after = false;
         // Where in `sets` each set stands as it is now (None: changed since last recorded).
-        let (mut full_at, mut rgb_at, mut live_at): (
-            Option<(u32, u32)>,
-            Option<(u32, u32)>,
-            Option<(u32, u32)>,
-        ) = (None, None, None);
+        let mut full_at: Option<(u32, u32)> = None;
+        let mut rgb_at: Option<(u32, u32)> = None;
+        let mut live_at: Option<(u32, u32)> = None;
         fn record(
             sets: &mut Vec<PxRect>,
             at: &mut Option<(u32, u32)>,

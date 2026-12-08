@@ -162,7 +162,7 @@ impl MergeWalk {
                 let mut hoist = true;
                 while end < groups.len() && openings[end].is_some() {
                     let next_hoist = hoist && can_extend(list, groups, &openings, i, end, facts);
-                    if !next_hoist && !(sink && can_sink(list, groups, &openings, i, end, facts)) {
+                    if !(next_hoist || (sink && can_sink(list, groups, &openings, i, end, facts))) {
                         break;
                     }
                     hoist = next_hoist;

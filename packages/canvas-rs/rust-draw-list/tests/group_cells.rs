@@ -322,7 +322,7 @@ fn prediction_subtracts_only_back_buffer_fragments() {
 
 #[test]
 fn transformed_dead_cells_never_cover_a_positive_bilinear_sample() {
-    let positive = |x: u32, y: u32| (x < 8 && y < 8) || (x >= 72 && y >= 80 && y < 88);
+    let positive = |x: u32, y: u32| (x < 8 && y < 8) || (x >= 72 && (80..88).contains(&y));
     for sampler in [Sampler::CLAMP, Sampler::REPEAT, Sampler::MIRROR] {
         for transform in [
             [1., 0., 0., 1., 0., 0.],

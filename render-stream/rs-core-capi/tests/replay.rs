@@ -46,8 +46,11 @@ fn needed(core: &mut Core) -> (Vec<String>, Vec<String>) {
     )
 }
 
+/// One apply's call batch: the command words and the byte arena they index.
+type CallBatch = (Vec<u32>, Vec<u8>);
+
 /// Replays `name` applying after every transaction; returns every call batch (words, arena).
-fn replay(name: &str, full_scan: bool, sabotage: &str) -> Vec<(Vec<u32>, Vec<u8>)> {
+fn replay(name: &str, full_scan: bool, sabotage: &str) -> Vec<CallBatch> {
     replay_at(&golden().join(name), 6, full_scan, sabotage)
 }
 
@@ -57,7 +60,7 @@ fn replay_at(
     version: u8,
     full_scan: bool,
     sabotage: &str,
-) -> Vec<(Vec<u32>, Vec<u8>)> {
+) -> Vec<CallBatch> {
     let data = std::fs::read(path).unwrap();
     replay_data(path, &data, version, full_scan, sabotage)
 }
@@ -69,7 +72,7 @@ fn replay_data(
     version: u8,
     full_scan: bool,
     sabotage: &str,
-) -> Vec<(Vec<u32>, Vec<u8>)> {
+) -> Vec<CallBatch> {
     replay_data_policy(path, data, version, full_scan, sabotage, 0)
 }
 
@@ -80,7 +83,7 @@ fn replay_data_policy(
     full_scan: bool,
     sabotage: &str,
     policy: i32,
-) -> Vec<(Vec<u32>, Vec<u8>)> {
+) -> Vec<CallBatch> {
     replay_data_options(path, data, version, full_scan, sabotage, policy, false).0
 }
 
@@ -92,7 +95,7 @@ fn replay_data_options(
     sabotage: &str,
     policy: i32,
     summary: bool,
-) -> (Vec<(Vec<u32>, Vec<u8>)>, Vec<Vec<u8>>) {
+) -> (Vec<CallBatch>, Vec<Vec<u8>>) {
     let name = path.display().to_string();
     let data = data.to_vec();
     // A golden directory's own payloads when it has them (golden-9, golden-10), else golden-6's.
@@ -193,7 +196,7 @@ fn replay_counting(
     version: u8,
     full_scan: bool,
     sabotage: &str,
-) -> (Vec<(Vec<u32>, Vec<u8>)>, (i64, i64)) {
+) -> (Vec<CallBatch>, (i64, i64)) {
     STAT_TOTALS.with(|t| *t.borrow_mut() = Some((0, 0)));
     let batches = replay_at(path, version, full_scan, sabotage);
     let totals = STAT_TOTALS.with(|t| t.borrow_mut().take().unwrap());
@@ -992,7 +995,7 @@ fn predict_check_holds_patches_until_the_full() {
                     // no-predict-reset: the stream never recovers, so the end record's count is
                     // refused; the honest run never gets here.
                     assert!(
-                        sabotage != "" && mentions(&core.vt.out, "end-count-mismatch"),
+                        !sabotage.is_empty() && mentions(&core.vt.out, "end-count-mismatch"),
                         "{}",
                         String::from_utf8_lossy(&core.vt.out)
                     );
