@@ -96,6 +96,24 @@ describe("RenderStreamStats", () => {
     >().toEqualTypeOf<number | undefined>();
   });
 
+  it("exposes optional damage reason counts and per-frame damage samples", () => {
+    expectTypeOf<
+      client.RenderStreamStats["damageReasonCounts"]
+    >().toEqualTypeOf<Readonly<Record<number, number>> | undefined>();
+    type Frame = NonNullable<client.RenderStreamStats["damageFrames"]>[number];
+    expectTypeOf<Frame>().toEqualTypeOf<{
+      t: number;
+      mode: number;
+      reason: number;
+      permille: number;
+      regions: number;
+      drawCalls: number;
+      screenCopies: number;
+      surfacePasses: number;
+      trigger: readonly [kind: number, id: number, detail: number];
+    }>();
+  });
+
   it("exposes the optional low-latency gate setting and setter", () => {
     expectTypeOf<
       client.RenderStreamClientOptions["lowLatencyGate"]

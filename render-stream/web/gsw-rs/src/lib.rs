@@ -446,6 +446,18 @@ fn peek_transaction(record: &[u8]) -> Option<(u64, bool)> {
     Some((seq, rest.starts_with(b"full\"")))
 }
 
+/// A drawn reader's wire item id from its item row: only while the `(generation, items epoch)`
+/// pair saved with the draw is still current (a freed row goes to the next new item, and a
+/// replaced applier starts its rows over); `None` otherwise or for an absent row (`u32::MAX`).
+fn trigger_item(
+    drawn: (u64, u64),
+    now: (u64, u64),
+    row: u32,
+    lookup: impl FnOnce(u32) -> Option<Id>,
+) -> Option<Id> {
+    (drawn == now && row != u32::MAX).then(|| lookup(row)).flatten()
+}
+
 /// The stats block (`web/bench/bench-rs.ts` `STAT_FIELDS`, same order).
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -501,6 +513,17 @@ pub struct Stats {
     pub slot_bytes: u32,
     pub slot_fallbacks: u32,
     pub use_programs: u32,
+    /// The last successful execution's `ExecStats::damage_reason` (0 unless the frame was Full:
+    /// planner reason index + 1, executor invalidations from 100), back-buffer copies and clears,
+    /// and surface passes drawn before the root. Its issued calls are `executed_calls`.
+    pub damage_reason: u32,
+    pub screen_copies: u32,
+    pub surface_passes: u32,
+    /// What made that execution Full (`ExecStats::damage_trigger_kind`, the
+    /// `canvas_items::damage_trigger` kinds), its id and detail words; zero for other frames.
+    pub damage_trigger_kind: u32,
+    pub damage_trigger_id: u32,
+    pub damage_trigger_detail: u32,
 }
 
 impl Stats {
@@ -1346,6 +1369,9 @@ pub struct GswRs {
     digested: usize,
     stats: Stats,
     last_exec: ExecStats,
+    /// `(query.gen, applier items_epoch)` when `last_exec` was taken: a reader's item row maps
+    /// to the drawn item only while both are unchanged.
+    last_exec_items: (u64, u64),
     lat_gpu: Option<(js_sys::Function, js_sys::Function)>,
     lat_exec: [f64; 4],
     /// Opt-in inventory of the last successful draw, retained after list consumption.
@@ -1663,6 +1689,7 @@ impl GswRs {
             digested: 0,
             stats: Stats::default(),
             last_exec: ExecStats::default(),
+            last_exec_items: (0, 0),
             lat_gpu: None,
             lat_exec: [0.0; 4],
             last_group_passes: String::new(),
@@ -4366,10 +4393,17 @@ impl GswRs {
                 );
                 self.deferred_frees.clear();
                 self.last_exec = es;
+                self.last_exec_items = (self.query.gen, a.items_epoch());
                 self.stats.damage_mode = es.damage_mode;
                 self.stats.damage_us = es.damage_us;
                 self.stats.damage_permille = es.damage_permille;
                 self.stats.damage_regions = es.damage_regions;
+                self.stats.damage_reason = es.damage_reason;
+                self.stats.screen_copies = es.screen_copies;
+                self.stats.surface_passes = es.surface_passes;
+                self.stats.damage_trigger_kind = es.damage_trigger_kind;
+                self.stats.damage_trigger_id = es.damage_trigger_id;
+                self.stats.damage_trigger_detail = es.damage_trigger_detail;
                 self.stats.executed_calls = es.draw_calls;
                 self.stats.merged_draws = es.draws_merged;
                 self.stats.texture_uploads = es.texture_uploads;
@@ -5475,6 +5509,54 @@ impl GswRs {
         }
     }
 
+    /// The last execution's full-redraw trigger (evidence only): its kind, id and detail words, the
+    /// wire item id of a reader draw's item row (null once an item was freed or the applier was
+    /// replaced since that draw, because a freed row is reused by the next new item), and
+    /// the planner's reader triggers (count, and the first eight with their draw index, screen-op
+    /// index, binding slot and device-pixel bounds).
+    fn damage_trigger_json(&self) -> String {
+        use scenewire_canvas::canvas_items::damage_trigger::READER_DRAW;
+        let es = &self.last_exec;
+        let item = (es.damage_trigger_kind == READER_DRAW)
+            .then_some(self.applier.as_ref())
+            .flatten()
+            .and_then(|a| {
+                trigger_item(
+                    self.last_exec_items,
+                    (self.query.gen, a.items_epoch()),
+                    es.damage_trigger_detail,
+                    |row| render_stream_core::apply::lower::census_item_rows(a).get(&row).copied(),
+                )
+            });
+        let triggers = self.executor.as_ref().map(|x| x.damage_triggers()).unwrap_or(&[]);
+        let opt = |v: Option<String>| v.unwrap_or_else(|| "null".into());
+        let first: Vec<String> = triggers
+            .iter()
+            .take(8)
+            .map(|t| {
+                format!(
+                    "{{\"draw\":{},\"op\":{},\"program_slot\":{},\"bounds\":[{},{},{},{}]}}",
+                    t.draw,
+                    opt(t.op.map(|o| o.to_string())),
+                    opt(t.program_slot.map(|p| p.to_string())),
+                    t.bounds[0],
+                    t.bounds[1],
+                    t.bounds[2],
+                    t.bounds[3]
+                )
+            })
+            .collect();
+        format!(
+            "{{\"kind\":{},\"id\":{},\"detail\":{},\"item\":{},\"triggers\":{},\"first\":[{}]}}",
+            es.damage_trigger_kind,
+            es.damage_trigger_id,
+            es.damage_trigger_detail,
+            opt(item.map(|i| i.to_string())),
+            triggers.len(),
+            first.join(",")
+        )
+    }
+
     /// The run's evidence (off the frame path): totals, the typed shortcuts, the wire's unsupported
     /// set, the digests, the last frame's executor counters.
     pub fn evidence_json(&self) -> String {
@@ -5535,6 +5617,9 @@ impl GswRs {
             out.push_str(&format!(",\"group_passes\":[{}]", self.last_group_passes));
         }
         out.push_str(&format!(",\"last_exec\":{}", self.last_exec.to_json()));
+        if self.last_exec.damage_trigger_kind != 0 {
+            out.push_str(&format!(",\"damage_trigger\":{}", self.damage_trigger_json()));
+        }
         if self.version >= 11 {
             let w = &self.w11;
             let d = &self.payloads.dynamic;
@@ -6486,6 +6571,23 @@ mod ablation_tests {
         assert!(selector.json().contains("\"first_item_ids\":[3,4,10]"));
         assert!(super::parse_options(r#"{"ablate":"plain:noop"}"#).is_err());
         assert!(super::parse_options("{}").unwrap().ablation.is_none());
+    }
+}
+
+#[cfg(test)]
+mod trigger_item_tests {
+    use super::trigger_item;
+
+    #[test]
+    fn trigger_item_resolves_only_while_the_drawn_items_are_current() {
+        let lookup = |row: u32| (row == 4).then_some(77);
+        assert_eq!(trigger_item((2, 9), (2, 9), 4, lookup), Some(77));
+        assert_eq!(trigger_item((2, 9), (2, 9), 5, lookup), None);
+        // An item freed since the draw (epoch moved), or a replaced applier (generation moved).
+        assert_eq!(trigger_item((2, 9), (2, 10), 4, lookup), None);
+        assert_eq!(trigger_item((2, 9), (3, 0), 4, lookup), None);
+        assert_eq!(trigger_item((2, 9), (3, 9), 4, lookup), None);
+        assert_eq!(trigger_item((2, 9), (2, 9), u32::MAX, |_| Some(1)), None);
     }
 }
 

@@ -122,6 +122,11 @@ pub struct PlanStats {
     pub history_reads: usize,
     /// Triggers for the returned ScreenReader/HistoryRead reason, empty for other plans.
     pub full_triggers: Vec<FullTrigger>,
+    /// For an Area or Calls fallback, the rejected partial plan's damaged area (permille of the
+    /// target) and replayed draws, which the full plan's `area_permille` and `replayed_draws`
+    /// overwrite; zero for every other plan.
+    pub fallback_area_permille: u32,
+    pub fallback_replayed_draws: usize,
 }
 
 #[derive(Default)]
@@ -254,6 +259,10 @@ impl Planner {
                 }
             }
         };
+        if matches!(plan, Plan::Full(FullReason::Area | FullReason::Calls)) {
+            stats.fallback_area_permille = stats.area_permille;
+            stats.fallback_replayed_draws = stats.replayed_draws;
+        }
         if matches!(plan, Plan::Full(_)) {
             stats.area_permille = 1000;
             stats.region_count = 1;

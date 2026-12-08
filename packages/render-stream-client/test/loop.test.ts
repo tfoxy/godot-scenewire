@@ -1658,6 +1658,157 @@ describe("rolling damage diagnostics", () => {
     h.loop.dispose();
   });
 
+  it("counts full reasons over the window and keeps the newest frames in order", () => {
+    const h = streaming();
+    const d = {
+      mode: 1,
+      us: 0,
+      permille: 1000,
+      regions: 1,
+      reason: 0,
+      drawCalls: 0,
+      screenCopies: 0,
+      surfacePasses: 0,
+      triggerKind: 0,
+      triggerId: 0,
+      triggerDetail: 0,
+    };
+    Object.assign(h.core, { damageStats: () => d });
+    expect(h.loop.stats()).toMatchObject({
+      damageReasonCounts: {},
+      damageFrames: [],
+    });
+    const plan: [mode: number, reason: number, permille: number][] = [
+      [1, 1, 1000],
+      [2, 0, 40],
+      [1, 100, 1000],
+      [1, 4, 1000],
+      [3, 0, 0],
+      [1, 100, 1000],
+    ];
+    const t0 = h.clock.t;
+    plan.forEach(([mode, reason, permille], k) => {
+      Object.assign(d, {
+        mode,
+        reason,
+        permille,
+        regions: mode === 2 ? 2 : mode === 1 ? 1 : 0,
+        drawCalls: 10 + k,
+        screenCopies: reason === 4 ? 3 : 0,
+        surfacePasses: reason === 100 ? 2 : 0,
+        // Surface passes name their first surface; a reader names its draw and item row.
+        triggerKind: reason === 100 ? 1 : reason === 4 ? 3 : 0,
+        triggerId: reason === 100 ? 70 + k : reason === 4 ? 5 : 0,
+        triggerDetail: reason === 100 ? 2 : reason === 4 ? 9 : 0,
+      });
+      h.last().on.message(tx(k + 1));
+      h.clock.frame();
+    });
+    const stats = h.loop.stats();
+    expect(stats.damageModeCounts).toEqual([0, 4, 1, 1]);
+    expect(stats.damageReasonCounts).toEqual({ 1: 1, 4: 1, 100: 2 });
+    expect(stats.damageFrames?.map((f) => [f.mode, f.reason])).toEqual(
+      plan.map(([mode, reason]) => [mode, reason]),
+    );
+    expect(stats.damageFrames?.[1]).toEqual({
+      t: stats.damageFrames?.[1].t,
+      mode: 2,
+      reason: 0,
+      permille: 40,
+      regions: 2,
+      drawCalls: 11,
+      screenCopies: 0,
+      surfacePasses: 0,
+      trigger: [0, 0, 0],
+    });
+    expect(stats.damageFrames?.[3]).toMatchObject({
+      screenCopies: 3,
+      trigger: [3, 5, 9],
+    });
+    expect(stats.damageFrames?.map((f) => f.trigger)).toEqual([
+      [0, 0, 0],
+      [0, 0, 0],
+      [1, 72, 2],
+      [3, 5, 9],
+      [0, 0, 0],
+      [1, 75, 2],
+    ]);
+    expect(stats.damageFrames?.[5]).toMatchObject({ surfacePasses: 2 });
+    const times = stats.damageFrames?.map((f) => f.t) ?? [];
+    expect(times[0]).toBeGreaterThan(t0);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    // The histogram follows the one-second window; the frames do not.
+    h.clock.t += 1001;
+    expect(h.loop.stats()).toMatchObject({ damageReasonCounts: {} });
+    expect(h.loop.stats().damageFrames).toHaveLength(plan.length);
+    h.loop.dispose();
+  });
+
+  it("samples a draw before its present observer runs, at the present's time", () => {
+    const seen: { tMs: number; last: number | undefined; n: number }[] = [];
+    let h: ReturnType<typeof streaming> | undefined;
+    h = streaming(2, {
+      creditStage: "submitted",
+      applyOn: "frame",
+      pacingObserver: {
+        onPresent({ tMs }) {
+          const frames = h?.loop.stats().damageFrames ?? [];
+          seen.push({ tMs, last: frames.at(-1)?.t, n: frames.length });
+          // A slow observer must not move the draw's sample.
+          if (h) h.clock.t += 5;
+        },
+      },
+    });
+    Object.assign(h.core, {
+      damageStats: () => ({ mode: 1, us: 0, permille: 1000, regions: 1 }),
+    });
+    for (let seq = 1; seq <= 3; seq++) {
+      h.last().on.message(tx(seq));
+      h.clock.frame();
+    }
+    expect(seen).toHaveLength(3);
+    seen.forEach((s, i) => {
+      expect(s.n).toBe(i + 1);
+      expect(s.last).toBe(s.tMs);
+    });
+    expect(h.loop.stats().damageFrames?.map((f) => f.t)).toEqual(
+      seen.map((s) => s.tMs),
+    );
+    h.loop.dispose();
+  });
+
+  it("wraps the frame list at 128 entries, oldest first", () => {
+    const h = streaming();
+    const d = {
+      mode: 1,
+      us: 0,
+      permille: 1000,
+      regions: 1,
+      reason: 2,
+      drawCalls: 0,
+    };
+    Object.assign(h.core, { damageStats: () => d });
+    for (let seq = 1; seq <= 300; seq++) {
+      d.drawCalls = seq;
+      h.last().on.message(tx(seq));
+      h.clock.frame(1);
+    }
+    const stats = h.loop.stats();
+    const calls = stats.damageFrames?.map((f) => f.drawCalls);
+    expect(calls).toHaveLength(128);
+    expect(calls?.[0]).toBe(173);
+    expect(calls?.[127]).toBe(300);
+    expect(calls).toEqual(Array.from({ length: 128 }, (_, i) => 173 + i));
+    // A core without the newer counters reports zeros.
+    expect(stats.damageFrames?.[0]).toMatchObject({
+      screenCopies: 0,
+      surfacePasses: 0,
+      trigger: [0, 0, 0],
+    });
+    expect(stats.damageReasonCounts).toEqual({ 2: 256 });
+    h.loop.dispose();
+  });
+
   it("keeps a bounded ring when more than 256 draws fit the window", () => {
     const h = streaming();
     Object.assign(h.core, {

@@ -21,7 +21,7 @@ use super::{
     downscale_factor, downscale_rgba8, downscale_texels_nearest, downscaled_size, gl_enum,
     gl_scissor, gl_scissor_y_up, godot_screen_transform, item_program_fragment,
     item_program_vertex, item_rows_for, msdf_fragment, plan_calls,
-    SurfacePass, drawable, call_bounds, effective_scissor, partial_back_work,
+    SurfacePass, drawable, call_bounds, effective_scissor, partial_back_work, damage_trigger,
     group_depth::{GroupDepth, depth_ndc},
     program_poll::{link_ready, poll_links},
     item_shaders::{ItemShaders, LinkShaders, ShaderApi},
@@ -39,7 +39,7 @@ use gsw_canvas_draw_list::{
     ROOT_SURFACE, SCREEN_TEXTURE, Sampler, ScreenOp, ScreenOpKind, TRANSPARENT_TEXTURE, Target, TextureOp,
     UniformValue, Vertex, WHITE_TEXTURE, default_texture_texel, premultiplies,
 };
-use gsw_canvas_draw_list::{damage::{DamageFacts, Plan, PlanOptions, Planner}, cover::ProgramFacts};
+use gsw_canvas_draw_list::{damage::{DamageFacts, FullTrigger, Plan, PlanOptions, Planner}, cover::ProgramFacts};
 #[path = "slots.rs"]
 mod slots;
 use slots::{SlotPrograms, SlotPlan, SLOT_UNITS};
@@ -1832,6 +1832,11 @@ pub struct CanvasItemsExecutor {
     options: ExecOptions,
     planner: Planner,
     damage_reason: u32,
+    /// The `damage_trigger` words a surface free recorded with its reason-100 invalidation.
+    freed_trigger: [u32; 3],
+    /// The last planned frame's reader triggers (`PlanStats::full_triggers`, moved, not copied),
+    /// empty unless it fell back for a screen reader or history read.
+    damage_triggers: Vec<FullTrigger>,
     // Start, first issue start, last issue end, and blit duration in milliseconds, then issue count.
     lat: [f64; 5],
     damage_history_reads: u32,
@@ -1917,6 +1922,8 @@ impl CanvasItemsExecutor {
             options,
             planner: Planner::new(),
             damage_reason: if options.damage { 105 } else { 0 },
+            freed_trigger: [0; 3],
+            damage_triggers: Vec::new(),
             lat: [0.0; 5],
             damage_history_reads: 0,
             texture_revisions: HashMap::new(),
@@ -2211,6 +2218,12 @@ impl CanvasItemsExecutor {
         self.options
     }
 
+    /// The last planned frame's screen-reader or history-read triggers, first one first (empty
+    /// unless that frame fell back for one). For diagnostics; `ExecStats` carries the first.
+    pub fn damage_triggers(&self) -> &[FullTrigger] {
+        &self.damage_triggers
+    }
+
     pub fn set_options(&mut self, options: ExecOptions) {
         if self.options.damage != options.damage || self.options.damage_preset != options.damage_preset {
             self.planner.invalidate();
@@ -2380,6 +2393,7 @@ impl CanvasItemsExecutor {
         } else if self.options.damage {
             self.planner.commit();
             self.damage_reason = 0;
+            self.freed_trigger = [0; 3];
         }
         result
     }
@@ -2446,6 +2460,7 @@ impl CanvasItemsExecutor {
         if !freed.is_empty() {
             self.free_surfaces(freed);
         }
+        stats.surface_passes = surfaces.len() as u32;
         for pass in surfaces {
             stats.draws += pass.list.draws.len() as u32;
             let result = self.activate(pass.list.target.surface).and_then(|()| {
@@ -2476,7 +2491,7 @@ impl CanvasItemsExecutor {
                 programs: &self.programs, texture_revisions: &self.texture_revisions,
                 program_revisions: &self.program_revisions,
             };
-            let (plan, planned) = self.planner.plan(root, &facts, &PlanOptions::preset(self.options.damage_preset));
+            let (plan, mut planned) = self.planner.plan(root, &facts, &PlanOptions::preset(self.options.damage_preset));
             self.damage_history_reads = planned.history_reads as u32;
             stats.damage_us = ((performance_now() - started) * 1000.0) as u32;
             stats.damage_regions = planned.region_count as u32;
@@ -2489,6 +2504,17 @@ impl CanvasItemsExecutor {
                 Plan::Full(r) => if reason != 0 { reason } else { r as u32 + 1 },
                 _ => 0,
             };
+            let first_pass = surfaces.first().map_or(0, |p| p.list.target.surface);
+            let row = |d: usize| {
+                root.draws.get(d)
+                    .and_then(|draw| root.indices.get(draw.first_index as usize))
+                    .and_then(|&v| root.vertices.get(v as usize))
+                    .map_or(u32::MAX, |v| v.item)
+            };
+            [stats.damage_trigger_kind, stats.damage_trigger_id, stats.damage_trigger_detail] =
+                damage_trigger(&plan, reason, [first_pass, surfaces.len() as u32], self.freed_trigger, &planned, row);
+            // Diagnostics only (`damage_triggers()`): the planner already built this list.
+            self.damage_triggers = std::mem::take(&mut planned.full_triggers);
             if let Plan::Partial { regions, back_regions } = &plan {
                 partial = Some((regions.clone(), back_regions.clone()));
             }
@@ -2639,11 +2665,17 @@ impl CanvasItemsExecutor {
         };
         let mut any = false;
         let mut target_deleted = false;
+        let mut first_target = 0;
+        let mut targets = 0;
         for surface in freed {
             if *surface == ROOT_SURFACE || *surface == objects.active {
                 continue;
             }
             if let Some(l) = objects.parked.remove(surface) {
+                if l.target.is_some() {
+                    if !target_deleted { first_target = *surface; }
+                    targets += 1;
+                }
                 target_deleted |= l.target.is_some();
                 l.delete(&self.gl.raw);
                 any = true;
@@ -2657,6 +2689,7 @@ impl CanvasItemsExecutor {
             // Root aliases now sample transparent, even if the root draw list is unchanged.
             self.planner.invalidate();
             self.damage_reason = 100;
+            self.freed_trigger = [super::damage_trigger::SURFACE_FREED, first_target, targets];
         }
     }
 

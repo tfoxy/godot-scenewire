@@ -664,6 +664,17 @@ it("merges latest frame geometry, preserves optional copies and translates obser
   const allTimes = Object.fromEntries(
     LAT_TIME_FIELDS.map((name, i) => [name, i]),
   );
+  const damageFrame = {
+    t: 21,
+    mode: 1,
+    reason: 100,
+    permille: 1000,
+    regions: 1,
+    drawCalls: 40,
+    screenCopies: 0,
+    surfacePasses: 2,
+    trigger: [1, 7, 2],
+  };
   const latFrame = {
     ...allTimes,
     gpu_ms: 2,
@@ -681,6 +692,8 @@ it("merges latest frame geometry, preserves optional copies and translates obser
       lowLatencyGateInputBypasses: 1,
       lowLatencyFenceLag: { p50: 2, p95: 3, max: 4, n: 5 },
       lowLatencyFenceDropped: 6,
+      damageReasonCounts: { 4: 2, 100: 1 },
+      damageFrames: [damageFrame],
     },
     hints: [hint],
     slots: [{ k: 2, t: 27, missed: true, stale: false }],
@@ -717,6 +730,8 @@ it("merges latest frame geometry, preserves optional copies and translates obser
     lowLatencyGateInputBypasses: 1,
     lowLatencyFenceLag: { p50: 2, p95: 3, max: 4, n: 5 },
     lowLatencyFenceDropped: 6,
+    damageReasonCounts: { 4: 2, 100: 1 },
+    damageFrames: [damageFrame],
   });
   expect(client.hints()).toEqual([hint]);
   expect(Object.isFrozen(client.hints())).toBe(true);

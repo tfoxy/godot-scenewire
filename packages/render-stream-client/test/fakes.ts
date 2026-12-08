@@ -385,6 +385,7 @@ export function harness(
     | "lowLatencyGate"
     | "measureGpuLag"
     | "canvasContext"
+    | "pacingObserver"
   > = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,

@@ -330,6 +330,82 @@ pub struct ExecStats {
     pub copy_splits: u32,
     /// Full item texture uploads through `texImage2D` (excludes empty allocations).
     pub item_respecifications: u32,
+    /// Surface passes (viewport targets) this call drew before the root. Any pass makes the root
+    /// a full redraw (`damage_reason` 100), so this says how many caused it.
+    pub surface_passes: u32,
+    /// What made a Full frame full, beside `damage_reason`: a [`damage_trigger`] kind and its id
+    /// and detail words (all zero for other frames).
+    pub damage_trigger_kind: u32,
+    pub damage_trigger_id: u32,
+    pub damage_trigger_detail: u32,
+}
+
+/// [`ExecStats::damage_trigger_kind`] values, with what `damage_trigger_id` and
+/// `damage_trigger_detail` hold for each.
+pub mod damage_trigger {
+    /// Not a full frame, or a full reason with no further detail (first frame, invalidated,
+    /// dirty-all upload, context restore, target reallocation, an option change).
+    pub const NONE: u32 = 0;
+    /// Reason 100, surface passes drew this frame: the first pass's surface id, the pass count.
+    pub const SURFACE_PASS: u32 = 1;
+    /// Reason 100, surface targets were freed (root aliases of them now sample transparent): the
+    /// first freed surface id, the freed target count.
+    pub const SURFACE_FREED: u32 = 2;
+    /// Planner reason 4 (screen reader) or 5 (history read), a draw reads the back buffer: the
+    /// first such draw's index in the root list, its item row (`Vertex::item`, `u32::MAX` when the
+    /// draw has no vertex).
+    pub const READER_DRAW: u32 = 3;
+    /// Planner reason 5, a mipmap screen operation reads history: its `screen_ops` index, the draw
+    /// it precedes.
+    pub const SCREEN_OP: u32 = 4;
+    /// Planner reason 6: the rejected partial plan's damaged area (permille of the target), its
+    /// replayed draws.
+    pub const AREA: u32 = 5;
+    /// Planner reason 7: replayed draws per 1000 admitted draws, the replayed draws.
+    pub const CALLS: u32 = 6;
+}
+
+/// The `[kind, id, detail]` words for a planned root frame ([`damage_trigger`]). `reason` is the
+/// executor invalidation in force (0 for none), `passes` the frame's first surface id and pass
+/// count, `freed` the words a surface free recorded with its invalidation, and `row` a draw's item
+/// row. Reads facts the plan already holds; it never changes the plan.
+pub fn damage_trigger(
+    plan: &gsw_canvas_draw_list::damage::Plan,
+    reason: u32,
+    passes: [u32; 2],
+    freed: [u32; 3],
+    planned: &gsw_canvas_draw_list::damage::PlanStats,
+    row: impl Fn(usize) -> u32,
+) -> [u32; 3] {
+    use damage_trigger::*;
+    use gsw_canvas_draw_list::damage::{FullReason, Plan};
+    let Plan::Full(full) = plan else {
+        return [NONE; 3];
+    };
+    match (reason, full) {
+        (100, _) if passes[1] != 0 => [SURFACE_PASS, passes[0], passes[1]],
+        (100, _) if freed[0] == SURFACE_FREED => freed,
+        (1.., _) => [NONE; 3],
+        (0, FullReason::ScreenReader | FullReason::HistoryRead) => {
+            planned.full_triggers.first().map_or([NONE; 3], |t| match t.op {
+                Some(op) => [SCREEN_OP, op as u32, t.draw as u32],
+                None => [READER_DRAW, t.draw as u32, row(t.draw)],
+            })
+        }
+        (0, FullReason::Area) => [
+            AREA,
+            planned.fallback_area_permille,
+            planned.fallback_replayed_draws as u32,
+        ],
+        (0, FullReason::Calls) => {
+            let replayed = planned.fallback_replayed_draws as u64;
+            let per_mille = (replayed * 1000)
+                .checked_div(planned.admitted_draws as u64)
+                .unwrap_or(0);
+            [CALLS, per_mille.min(u64::from(u32::MAX)) as u32, replayed as u32]
+        }
+        (0, _) => [NONE; 3],
+    }
 }
 
 impl ExecStats {
@@ -361,7 +437,8 @@ impl ExecStats {
                 "\"fenceIssued\":{},\"programBinds\":{},\"bindingUploads\":{},",
                 "\"screenCopies\":{},\"screenMipmaps\":{},\"depthTiles\":{},\"depthTested\":{},\"plannedCalls\":{},\"damageMode\":{},\"damageReason\":{},",
                 "\"damageRegions\":{},\"damagePermille\":{},\"damageChanged\":{},\"damageUs\":{},\"damageCalls\":{},\"damageOpsSkipped\":{},\"slotCalls\":{},\"slotBytes\":{},\"slotFallbacks\":{},\"usePrograms\":{},\"copySplits\":{},",
-                "\"itemRespecifications\":{}}}"
+                "\"itemRespecifications\":{},\"surfacePasses\":{},\"damageTriggerKind\":{},",
+                "\"damageTriggerId\":{},\"damageTriggerDetail\":{}}}"
             ),
             self.draws,
             self.draw_calls,
@@ -404,6 +481,10 @@ impl ExecStats {
             self.use_programs,
             self.copy_splits,
             self.item_respecifications,
+            self.surface_passes,
+            self.damage_trigger_kind,
+            self.damage_trigger_id,
+            self.damage_trigger_detail,
         )
     }
 }
@@ -1337,6 +1418,49 @@ mod tests {
     }
 
     #[test]
+    fn damage_trigger_names_what_made_a_frame_full() {
+        use super::damage_trigger::*;
+        use gsw_canvas_draw_list::damage::{FullReason, FullTrigger, Plan, PlanStats};
+        let full = |r| Plan::Full(r);
+        let none = PlanStats::default();
+        let row = |d: usize| d as u32 + 40;
+        // Executor invalidations: passes win over a free; other reasons carry no detail.
+        let freed = [SURFACE_FREED, 7, 2];
+        let t = |plan: &Plan, reason, passes, freed, planned: &PlanStats| {
+            super::damage_trigger(plan, reason, passes, freed, planned, row)
+        };
+        let inv = full(FullReason::Invalidated);
+        assert_eq!(t(&inv, 100, [5, 3], freed, &none), [SURFACE_PASS, 5, 3]);
+        assert_eq!(t(&inv, 100, [0, 0], freed, &none), freed);
+        assert_eq!(t(&inv, 100, [0, 0], [NONE; 3], &none), [NONE; 3]);
+        assert_eq!(t(&inv, 102, [0, 0], freed, &none), [NONE; 3]);
+        assert_eq!(t(&full(FullReason::First), 0, [0, 0], [NONE; 3], &none), [NONE; 3]);
+        // Readers: the first trigger, a draw with its item row or a screen operation.
+        let reader = |draw, op| FullTrigger { draw, op, program_slot: None, bounds: [0; 4] };
+        let triggers = PlanStats {
+            full_triggers: vec![reader(9, None), reader(12, Some(1))],
+            ..PlanStats::default()
+        };
+        let sr = full(FullReason::ScreenReader);
+        assert_eq!(t(&sr, 0, [0, 0], [NONE; 3], &triggers), [READER_DRAW, 9, 49]);
+        let mips = PlanStats { full_triggers: vec![reader(12, Some(1))], ..PlanStats::default() };
+        let hr = full(FullReason::HistoryRead);
+        assert_eq!(t(&hr, 0, [0, 0], [NONE; 3], &mips), [SCREEN_OP, 1, 12]);
+        assert_eq!(t(&hr, 0, [0, 0], [NONE; 3], &none), [NONE; 3]);
+        // Thresholds: the rejected partial plan's measurement.
+        let measured = PlanStats {
+            fallback_area_permille: 562,
+            fallback_replayed_draws: 30,
+            admitted_draws: 40,
+            ..PlanStats::default()
+        };
+        assert_eq!(t(&full(FullReason::Area), 0, [0, 0], [NONE; 3], &measured), [AREA, 562, 30]);
+        assert_eq!(t(&full(FullReason::Calls), 0, [0, 0], [NONE; 3], &measured), [CALLS, 750, 30]);
+        // Partial and skipped frames have no trigger.
+        assert_eq!(t(&Plan::Skip, 100, [5, 3], freed, &triggers), [NONE; 3]);
+    }
+
+    #[test]
     fn stats_are_a_flat_word_block() {
         let stats = ExecStats {
             draws: 3,
@@ -1359,20 +1483,24 @@ mod tests {
             use_programs: 18,
             copy_splits: 19,
             item_respecifications: 20,
+            surface_passes: 21,
+            damage_trigger_kind: 22,
+            damage_trigger_id: 23,
+            damage_trigger_detail: 24,
             ..ExecStats::default()
         };
         // The word block is read by position: a new field goes last and bumps WORDS.
-        assert_eq!(ExecStats::WORDS, 41);
+        assert_eq!(ExecStats::WORDS, 45);
         assert_eq!(stats.as_words()[23], 7);
         assert_eq!(stats.as_words()[0], 3);
         assert_eq!(stats.as_words()[19], 1);
         assert_eq!(stats.as_words()[21], 5);
         assert_eq!(
             &stats.as_words()[25..],
-            &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+            &[9, 11, 2, 4, 6, 80, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
         );
         assert!(stats.to_json().starts_with("{\"draws\":3,"));
-        assert!(stats.to_json().ends_with("\"copySplits\":19,\"itemRespecifications\":20}"));
+        assert!(stats.to_json().ends_with("\"surfacePasses\":21,\"damageTriggerKind\":22,\"damageTriggerId\":23,\"damageTriggerDetail\":24}"));
     }
 
     #[test]

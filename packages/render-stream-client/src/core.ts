@@ -345,6 +345,17 @@ export interface CoreDamageStats {
   us: number;
   permille: number;
   regions: number;
+  /** Full-redraw reason code (`RenderStreamStats.damageReasonCounts`), 0 unless Full; absent or 0
+   * from a core without it. */
+  reason?: number;
+  /** Calls issued, back-buffer copies and clears, and surface passes drawn before the root. */
+  drawCalls?: number;
+  screenCopies?: number;
+  surfacePasses?: number;
+  /** What made a full frame full (`RenderStreamStats.damageFrames` `trigger`): kind, id, detail. */
+  triggerKind?: number;
+  triggerId?: number;
+  triggerDetail?: number;
 }
 
 /** `StreamCore.applyStats`: the core's apply diagnostics (lib.rs `Stats`). */
@@ -424,6 +435,13 @@ const STAT_DAMAGE_MODE = STAT_FIELDS.indexOf("damage_mode");
 const STAT_DAMAGE_US = STAT_FIELDS.indexOf("damage_us");
 const STAT_DAMAGE_PERMILLE = STAT_FIELDS.indexOf("damage_permille");
 const STAT_DAMAGE_REGIONS = STAT_FIELDS.indexOf("damage_regions");
+const STAT_EXECUTED_CALLS = STAT_FIELDS.indexOf("executed_calls");
+const STAT_DAMAGE_REASON = STAT_FIELDS.indexOf("damage_reason");
+const STAT_SCREEN_COPIES = STAT_FIELDS.indexOf("screen_copies");
+const STAT_SURFACE_PASSES = STAT_FIELDS.indexOf("surface_passes");
+const STAT_TRIGGER_KIND = STAT_FIELDS.indexOf("damage_trigger_kind");
+const STAT_TRIGGER_ID = STAT_FIELDS.indexOf("damage_trigger_id");
+const STAT_TRIGGER_DETAIL = STAT_FIELDS.indexOf("damage_trigger_detail");
 const MOTION_SEQ = MOTION_FIELDS.indexOf("seq");
 const MOTION_CHANGES = MOTION_FIELDS.indexOf("changes");
 const MOTION_MAX_PX = MOTION_FIELDS.indexOf("max_px");
@@ -511,6 +529,13 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     us: 0,
     permille: 0,
     regions: 0,
+    reason: 0,
+    drawCalls: 0,
+    screenCopies: 0,
+    surfacePasses: 0,
+    triggerKind: 0,
+    triggerId: 0,
+    triggerDetail: 0,
   };
   private readonly applied: CoreApplyStats = {
     structural: false,
@@ -1588,6 +1613,14 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     out.us = st[STAT_DAMAGE_US];
     out.permille = st[STAT_DAMAGE_PERMILLE];
     out.regions = st[STAT_DAMAGE_REGIONS];
+    out.drawCalls = st[STAT_EXECUTED_CALLS];
+    // An older core's shorter block lacks these: report 0.
+    out.reason = st[STAT_DAMAGE_REASON] ?? 0;
+    out.screenCopies = st[STAT_SCREEN_COPIES] ?? 0;
+    out.surfacePasses = st[STAT_SURFACE_PASSES] ?? 0;
+    out.triggerKind = st[STAT_TRIGGER_KIND] ?? 0;
+    out.triggerId = st[STAT_TRIGGER_ID] ?? 0;
+    out.triggerDetail = st[STAT_TRIGGER_DETAIL] ?? 0;
     return out;
   }
 

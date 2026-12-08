@@ -1231,6 +1231,62 @@ fn full_fallback_reports_reader_and_mipmap_triggers() {
 }
 
 #[test]
+fn full_fallbacks_record_their_trigger_detail() {
+    // ScreenReader and HistoryRead name the reader that forced them; nothing was measured.
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    bind(&mut l, 0);
+    op(&mut l, 0, ScreenOpKind::Clear, [0; 4]);
+    let f = screen_facts();
+    let mut p = seed(&l, &f);
+    l.items[0].modulate[0] = 0.5;
+    l.dirty.items.add(0, 1);
+    let (plan, stats) = p.plan(&l, &f, &opts());
+    assert_eq!(plan, Plan::Full(FullReason::ScreenReader));
+    assert_eq!(
+        stats.full_triggers.first().map(|t| (t.draw, t.op, t.program_slot)),
+        Some((0, None, Some(0)))
+    );
+    assert_eq!((stats.fallback_area_permille, stats.fallback_replayed_draws), (0, 0));
+    l.screen_ops.clear();
+    let (plan, stats) = p.plan(&l, &f, &opts());
+    assert_eq!(plan, Plan::Full(FullReason::HistoryRead));
+    assert_eq!(stats.full_triggers.first().map(|t| (t.draw, t.op)), Some((0, None)));
+    assert_eq!((stats.fallback_area_permille, stats.fallback_replayed_draws), (0, 0));
+
+    // Area and Calls keep the rejected partial plan's measurement; the full plan reports 1000.
+    let mut l = list();
+    quad(&mut l, [0., 0., 96., 96.]);
+    let f = Facts::default();
+    let mut p = seed(&l, &f);
+    l.items[0].modulate[0] = 0.5;
+    l.dirty.items.add(0, 1);
+    let area = PlanOptions { area_max: 0.5, ..opts() };
+    let (plan, stats) = p.plan(&l, &f, &area);
+    assert_eq!(plan, Plan::Full(FullReason::Area));
+    assert!(stats.full_triggers.is_empty());
+    assert_eq!(stats.fallback_area_permille, 96 * 96 * 1000 / (128 * 128));
+    assert_eq!(stats.fallback_replayed_draws, 1);
+    assert_eq!((stats.area_permille, stats.region_count), (1000, 1));
+
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    let mut p = seed(&l, &f);
+    l.items[0].modulate[0] = 0.5;
+    l.dirty.items.add(0, 1);
+    let calls = PlanOptions { calls_max: 0.75, ..opts() };
+    let (plan, stats) = p.plan(&l, &f, &calls);
+    assert_eq!(plan, Plan::Full(FullReason::Calls));
+    assert_eq!(stats.fallback_area_permille, 8 * 8 * 1000 / (128 * 128));
+    assert_eq!((stats.fallback_replayed_draws, stats.admitted_draws), (1, 1));
+
+    // A partial plan reports no fallback measurement.
+    let (plan, stats) = p.plan(&l, &f, &opts());
+    assert_eq!(partial(plan), vec![[8, 8, 8, 8]]);
+    assert_eq!((stats.fallback_area_permille, stats.fallback_replayed_draws), (0, 0));
+}
+
+#[test]
 fn partial_fill_counts_operations_once_across_multiple_regions() {
     use crate::fill::{self, Class, FillOptions};
     let mut l = list();

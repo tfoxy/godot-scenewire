@@ -1767,14 +1767,57 @@ describe("damage diagnostics", () => {
       st[STAT_FIELDS.indexOf("damage_us")] = us;
       st[STAT_FIELDS.indexOf("damage_permille")] = 256;
       st[STAT_FIELDS.indexOf("damage_regions")] = 8;
+      st[STAT_FIELDS.indexOf("executed_calls")] = 31;
+      st[STAT_FIELDS.indexOf("damage_reason")] = 4;
+      st[STAT_FIELDS.indexOf("screen_copies")] = 2;
+      st[STAT_FIELDS.indexOf("surface_passes")] = 1;
+      st[STAT_FIELDS.indexOf("damage_trigger_kind")] = 3;
+      st[STAT_FIELDS.indexOf("damage_trigger_id")] = 17;
+      st[STAT_FIELDS.indexOf("damage_trigger_detail")] = 42;
     };
     write(120);
     const first = core.damageStats();
-    expect(first).toEqual({ mode: 2, us: 120, permille: 256, regions: 8 });
+    expect(first).toEqual({
+      mode: 2,
+      us: 120,
+      permille: 256,
+      regions: 8,
+      reason: 4,
+      drawCalls: 31,
+      screenCopies: 2,
+      surfacePasses: 1,
+      triggerKind: 3,
+      triggerId: 17,
+      triggerDetail: 42,
+    });
     memory.grow(1);
     write(80);
     expect(core.damageStats()).toBe(first);
     expect(first?.us).toBe(80);
+  });
+
+  it("reports zero reason counters from a core whose block ends at use_programs", () => {
+    const { core, memory, instances } = harness();
+    core.beginConnection(12);
+    const g = instances[0];
+    const words = STAT_FIELDS.indexOf("use_programs") + 1;
+    g.stats_len = () => words * 4;
+    // The words after the old block belong to another allocation.
+    const st = new Uint32Array(memory.buffer, g.ptr, STAT_FIELDS.length);
+    st[STAT_FIELDS.indexOf("damage_mode")] = 1;
+    st[STAT_FIELDS.indexOf("damage_reason")] = 77;
+    st[STAT_FIELDS.indexOf("screen_copies")] = 77;
+    st[STAT_FIELDS.indexOf("surface_passes")] = 77;
+    st[STAT_FIELDS.indexOf("damage_trigger_kind")] = 77;
+    expect(core.damageStats()).toMatchObject({
+      mode: 1,
+      reason: 0,
+      screenCopies: 0,
+      surfacePasses: 0,
+      triggerKind: 0,
+      triggerId: 0,
+      triggerDetail: 0,
+    });
   });
 });
 

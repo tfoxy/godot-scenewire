@@ -184,6 +184,42 @@ export interface RenderStreamStats {
   damageUsP50?: number | null;
   damagePermilleP50?: number | null;
   damageRegionsP50?: number | null;
+  /** Full draws in the same window by reason code (keys present only for reasons seen):
+   * 1 first frame, 2 invalidated, 3 dirty-all upload, 4 a changed region reaches a screen reader,
+   * 5 a reader or mipmap reads history, 6 damaged area over the limit, 7 replayed calls over the
+   * limit; executor invalidations: 100 a surface pass drew (or a surface target was freed), 101
+   * context restored, 102 root target reallocated, 103 orientation, 104 sabotage, 105 damage
+   * option, 106 batching option. */
+  damageReasonCounts?: Readonly<Record<number, number>>;
+  /** The newest draws (up to DAMAGE_FRAMES = 128), oldest first, one entry per successful draw:
+   * `t` is the loop clock at the draw (ms, the drawing thread's `performance.now()`), `mode` as in
+   * `damageModeCounts`, `reason` as in `damageReasonCounts` (0 unless full), damaged `permille`
+   * and `regions`, issued `drawCalls`, back-buffer `screenCopies` (copies and clears) and
+   * `surfacePasses` drawn before the root. A full draw also names what made it full, as
+   * `[kind, id, detail]` in `trigger` (all 0 otherwise):
+   * 0 no detail (first frame, invalidated, dirty-all, context restored, target reallocated, an
+   *   option changed);
+   * 1 surface passes drew (reason 100): first pass's surface id, pass count;
+   * 2 surface targets freed (reason 100): first freed surface id, freed target count;
+   * 3 a draw reads the back buffer (reason 4 or 5): its root draw index, its item row
+   *   (0xffffffff when the draw has no vertex);
+   * 4 a mipmap screen operation reads history (reason 5): its screen-op index, the draw it
+   *   precedes;
+   * 5 area over the limit (reason 6): the rejected partial plan's damaged permille, its replayed
+   *   draws;
+   * 6 calls over the limit (reason 7): replayed draws per 1000 admitted, the replayed draws.
+   * Built only when stats() is called. */
+  damageFrames?: readonly {
+    t: number;
+    mode: number;
+    reason: number;
+    permille: number;
+    regions: number;
+    drawCalls: number;
+    screenCopies: number;
+    surfacePasses: number;
+    trigger: readonly [kind: number, id: number, detail: number];
+  }[];
   /** Main-thread payload staging totals and per-payload maxima, by decoded kind. */
   staging?: StagingStats;
   /** Transactions applied (folded ones included) by this client, over all its connections. */
@@ -556,6 +592,8 @@ const CLOSE_WAIT_MS = 2000;
 const INPUT_UNGATED_MS = 300;
 const RTT_SAMPLES = 64;
 const APPLY_RING = 256;
+/** `RenderStreamStats.damageFrames` length: the newest entries of the APPLY_RING damage ring. */
+const DAMAGE_FRAMES = 128;
 const INLINE_PREVIEW = 1;
 const INLINE_FLIPBOOK = 2;
 
@@ -664,6 +702,12 @@ export class StreamLoop {
   private readonly damageUs = new Uint32Array(APPLY_RING);
   private readonly damagePermille = new Uint32Array(APPLY_RING);
   private readonly damageRegions = new Uint32Array(APPLY_RING);
+  private readonly damageReasons = new Uint32Array(APPLY_RING);
+  private readonly damageDrawCalls = new Uint32Array(APPLY_RING);
+  private readonly damageScreenCopies = new Uint32Array(APPLY_RING);
+  private readonly damageSurfacePasses = new Uint32Array(APPLY_RING);
+  /** Trigger kind, id and detail per sample, three words each. */
+  private readonly damageTriggers = new Uint32Array(APPLY_RING * 3);
   private damageCount = 0;
   private readonly applyTimes = new Float64Array(APPLY_RING);
   private applyCount = 0;
@@ -1094,10 +1138,18 @@ export class StreamLoop {
     this.damageUs[i] = d.us;
     this.damagePermille[i] = d.permille;
     this.damageRegions[i] = d.regions;
+    this.damageReasons[i] = d.reason ?? 0;
+    this.damageDrawCalls[i] = d.drawCalls ?? 0;
+    this.damageScreenCopies[i] = d.screenCopies ?? 0;
+    this.damageSurfacePasses[i] = d.surfacePasses ?? 0;
+    this.damageTriggers[i * 3] = d.triggerKind ?? 0;
+    this.damageTriggers[i * 3 + 1] = d.triggerId ?? 0;
+    this.damageTriggers[i * 3 + 2] = d.triggerDetail ?? 0;
   }
 
   private damageStats(now: number): Partial<RenderStreamStats> {
     const counts: [number, number, number, number] = [0, 0, 0, 0];
+    const reasons: Record<number, number> = {};
     const us: number[] = [],
       permille: number[] = [],
       regions: number[] = [];
@@ -1105,9 +1157,31 @@ export class StreamLoop {
       if (now - this.damageTimes[i] > 1000) continue;
       const mode = this.damageModes[i];
       if (mode <= 3) counts[mode]++;
+      const reason = this.damageReasons[i];
+      if (reason !== 0) reasons[reason] = (reasons[reason] ?? 0) + 1;
       us.push(this.damageUs[i]);
       permille.push(this.damagePermille[i]);
       regions.push(this.damageRegions[i]);
+    }
+    const frames: NonNullable<RenderStreamStats["damageFrames"]>[number][] = [];
+    const n = Math.min(this.damageCount, DAMAGE_FRAMES);
+    for (let k = this.damageCount - n; k < this.damageCount; k++) {
+      const i = k % APPLY_RING;
+      frames.push({
+        t: this.damageTimes[i],
+        mode: this.damageModes[i],
+        reason: this.damageReasons[i],
+        permille: this.damagePermille[i],
+        regions: this.damageRegions[i],
+        drawCalls: this.damageDrawCalls[i],
+        screenCopies: this.damageScreenCopies[i],
+        surfacePasses: this.damageSurfacePasses[i],
+        trigger: [
+          this.damageTriggers[i * 3],
+          this.damageTriggers[i * 3 + 1],
+          this.damageTriggers[i * 3 + 2],
+        ],
+      });
     }
     const median = (v: number[]): number | null => {
       if (v.length === 0) return null;
@@ -1119,6 +1193,8 @@ export class StreamLoop {
       damageUsP50: median(us),
       damagePermilleP50: median(permille),
       damageRegionsP50: median(regions),
+      damageReasonCounts: reasons,
+      damageFrames: frames,
     };
   }
 
@@ -2802,8 +2878,10 @@ export class StreamLoop {
     this.drawFences?.add(this.drawSerial);
     this.releaseDrain = this.makeFetcher !== null;
     this.drawSerial++;
-    this.notifyPresent(seq);
+    // Before the present observer runs: its callback may read stats(), and the sample's time must
+    // be the draw's, not the callback's end.
     this.sampleDamage(this.o.clock.now());
+    this.notifyPresent(seq);
   }
 
   private notifyPresent(seq: number): void {

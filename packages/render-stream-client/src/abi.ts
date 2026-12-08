@@ -329,6 +329,15 @@ export const STAT_FIELDS = [
   "slot_bytes",
   "slot_fallbacks",
   "use_programs",
+  // The last successful execution's full-redraw reason (0 unless Full), back-buffer copies and
+  // clears, and surface passes drawn before the root.
+  "damage_reason",
+  "screen_copies",
+  "surface_passes",
+  // What made that execution full: a canvas_items `damage_trigger` kind, its id and detail.
+  "damage_trigger_kind",
+  "damage_trigger_id",
+  "damage_trigger_detail",
 ] as const;
 export type StatName = (typeof STAT_FIELDS)[number];
 
