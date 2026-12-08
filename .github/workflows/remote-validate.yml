@@ -183,8 +183,9 @@ jobs:
           godot: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' || matrix.id == 'windows' }}
           templates: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' || matrix.id == 'windows' }}
           # every gate 7 run: the web receiver (web-rust), and the gsw bundle's KTX2
-          # transcoder wasm (build-basis-transcoder.sh)
-          emsdk: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
+          # transcoder wasm (build-basis-transcoder.sh); windows builds that transcoder through
+          # build-web.sh for its live bundle
+          emsdk: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' || matrix.id == 'windows' }}
           rust-nightly: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
           # cargo-gsw-rs checks the crate for wasm32 and runs its tests in Node (test-tweens.sh, wasm-bindgen)
           wasm-bindgen: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'cargo-gsw-rs' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' || matrix.id == 'windows' }}
@@ -562,6 +563,9 @@ jobs:
           templates: "true"
           capture-build: "true"
           wasm-bindgen: "true"
+          # mlive-bundle.py builds the client core, whose build-web.sh also builds the KTX2
+          # transcoder wasm with emscripten
+          emsdk: "true"
 
       - name: Prepare stock macOS template and imported capture fixtures
         run: |
