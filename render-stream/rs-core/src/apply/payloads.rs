@@ -43,7 +43,7 @@ pub struct TexturePixels {
     pub format: String,
     pub mipmaps: bool,
     pub data_len: usize,
-    /// True only for an HTTP body staged in this session.
+    /// The source body can be refetched by hash and decoded or transcoded again.
     pub refetchable: bool,
     /// Metadata remains after a successful GPU upload releases the CPU pixels.
     pub released: bool,
@@ -1424,7 +1424,7 @@ impl PayloadStage {
         }
     }
 
-    /// Mark only bodies received by the HTTP staging entry points, never library/transcodes.
+    /// Mark pixels whose source body can be fetched again by hash.
     pub fn mark_refetchable(&mut self, hash: &Hash) {
         if let Some(Staged { decoded: Decoded::Texture(px), .. }) = self.staged.get_mut(hash) {
             px.refetchable = true;

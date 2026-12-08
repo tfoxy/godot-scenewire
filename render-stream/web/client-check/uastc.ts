@@ -4,6 +4,7 @@
 //   render-stream/web/client-check/uastc.ts <core directory> <evidence directory>
 // Run with RS_RECEIVER_MAX_TEXTURE_SIDE=8 to check 16x16 decoded and 4x4 UASTC.
 // Add RS_RECEIVER_TEST_UPLOAD_REFUSAL=1 to simulate a missing limit in the client probe.
+// Set RS_RECEIVER_TEST_RESTORE=1 to check both sequential and overlapping KTX2 restores.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -31,6 +32,7 @@ interface Upload {
   width: number;
   height: number;
   bytes: number;
+  blocks?: number[];
   error: number;
 }
 
@@ -38,7 +40,10 @@ declare global {
   interface Window {
     __rsc: ClientCheckPage;
     compressedUploads: Upload[];
+    compressedUploadTextures: (WebGLTexture | null)[];
     decodedUploads: Upload[];
+    acceptDuringRestore: () => void;
+    restoreStagedAtUploads: number | null;
   }
 }
 
@@ -60,9 +65,15 @@ function withMeta(record: Uint8Array, meta: object): Buffer {
   ]);
 }
 
-async function main(coreDir: string, dir: string): Promise<void> {
+async function main(
+  coreDir: string,
+  dir: string,
+  restore: "sequential" | "overlap" | null,
+): Promise<void> {
   const out = resolve(dir);
   const staticRoot = join(out, "static");
+  const testRestore = restore !== null;
+  const overlap = restore === "overlap";
   await mkdir(join(staticRoot, "core"), { recursive: true });
   await writeFile(join(staticRoot, "favicon.ico"), "");
   for (const file of [
@@ -73,6 +84,25 @@ async function main(coreDir: string, dir: string): Promise<void> {
     "basis_transcoder.wasm",
   ])
     await copyFile(join(coreDir, file), join(staticRoot, "core", file));
+  if (overlap) {
+    await writeFile(
+      join(staticRoot, "core", "restore-overlap.js"),
+      `export { RENDER_STREAM_CLIENT_GLUE } from "./rs_gsw_wasm_client.js";
+import createGlue from "./rs_gsw_wasm_client.js";
+export default function () {
+  const glue = createGlue();
+  const proto = glue.GswRs.prototype;
+  const stage = proto.stage_restore_transcoded;
+  proto.stage_restore_transcoded = function (...args) {
+    const result = stage.apply(this, args);
+    if (result === 0) window.acceptDuringRestore();
+    return result;
+  };
+  return glue;
+}
+`,
+    );
+  }
   await copyFile(
     join(import.meta.dirname, "index.html"),
     join(staticRoot, "index.html"),
@@ -103,6 +133,7 @@ async function main(coreDir: string, dir: string): Promise<void> {
   });
   const maxSide = Number(process.env.RS_RECEIVER_MAX_TEXTURE_SIDE ?? 0);
   const testRefusal = process.env.RS_RECEIVER_TEST_UPLOAD_REFUSAL === "1";
+  assert.ok(!testRestore || maxSide === 0, "use the 16x16 fixture for restore");
   assert.ok(!testRefusal || maxSide === 8);
   assert.ok(maxSide === 0 || maxSide === 8, "use 8 with these fixtures");
   if (maxSide > 0) {
@@ -138,7 +169,20 @@ async function main(coreDir: string, dir: string): Promise<void> {
     Buffer.concat([wire.subarray(0, 8), sessionRecord]),
     withMeta(records[1].bytes, first),
   ];
-  const next = withMeta(records[1].bytes, { ...first, seq: 2, frame: 2 });
+  const nextTextures = first.textures.slice();
+  // The second transaction needs the same KTX2 for a different texture ID.
+  if (testRestore)
+    nextTextures[4] = {
+      ...texture,
+      id: 5,
+      version: first.textures[4].version + 1,
+    };
+  const next = withMeta(records[1].bytes, {
+    ...first,
+    textures: nextTextures,
+    seq: 2,
+    frame: 2,
+  });
 
   const mask = (
     process.env.RS_RECEIVER_GPU_FORMAT_MASK ?? "s3tc,bptc,rgtc"
@@ -172,6 +216,14 @@ async function main(coreDir: string, dir: string): Promise<void> {
     });
     try {
       const page = await browser.newPage();
+      let uastcRequests = 0;
+      page.on("request", (request) => {
+        if (
+          request.method() === "GET" &&
+          request.url() === `${origin}/resources/${uastc}`
+        )
+          uastcRequests++;
+      });
       const hello: { texture_encodings: string; gpu_formats: string }[] = [];
       const acks: { seq: number; stage: string }[] = [];
       const submitted = new EventEmitter();
@@ -181,7 +233,7 @@ async function main(coreDir: string, dir: string): Promise<void> {
       });
       page.on("pageerror", (error) => console.error(error));
       await page.addInitScript(
-        ({ extensions, maxSide, testRefusal }) => {
+        ({ extensions, maxSide, testRefusal, testRestore }) => {
           const proto = WebGL2RenderingContext.prototype;
           const supported = proto.getSupportedExtensions;
           const getExtension = proto.getExtension;
@@ -197,7 +249,9 @@ async function main(coreDir: string, dir: string): Promise<void> {
           };
           const upload = proto.compressedTexImage2D;
           window.compressedUploads = [];
+          window.compressedUploadTextures = [];
           window.decodedUploads = [];
+          window.restoreStagedAtUploads = null;
           Object.assign(proto, {
             getParameter(this: WebGL2RenderingContext, parameter: number) {
               if (maxSide > 0 && parameter === this.MAX_TEXTURE_SIZE) {
@@ -233,18 +287,31 @@ async function main(coreDir: string, dir: string): Promise<void> {
             ) {
               Reflect.apply(upload, this, args);
               const [, level, format, width, height, , source] = args;
+              if (testRestore)
+                window.compressedUploadTextures.push(
+                  getParameter.call(this, this.TEXTURE_BINDING_2D),
+                );
               window.compressedUploads.push({
                 level,
                 format,
                 width,
                 height,
                 bytes: source.byteLength,
+                ...(testRestore && {
+                  blocks: Array.from(
+                    new Uint8Array(
+                      source.buffer,
+                      source.byteOffset,
+                      source.byteLength,
+                    ),
+                  ),
+                }),
                 error: this.getError(),
               });
             },
           });
         },
-        { extensions: maskedExtensions, maxSide, testRefusal },
+        { extensions: maskedExtensions, maxSide, testRefusal, testRestore },
       );
       const url = `${origin.replace("http:", "ws:")}/render-stream`;
       await page.routeWebSocket(url, (ws) => {
@@ -264,18 +331,39 @@ async function main(coreDir: string, dir: string): Promise<void> {
       });
       await page.goto(origin);
       await page.waitForFunction(() => window.__rsc?.ready);
+      if (overlap) {
+        // Deliver through the socket handler as soon as the new pixels reach the
+        // store, while the loop is still restoring and before it can draw.
+        await page.evaluate((bytes) => {
+          window.WebSocket = class extends window.WebSocket {
+            constructor(url: string | URL, protocols?: string | string[]) {
+              super(url, protocols);
+              window.acceptDuringRestore = () => {
+                window.restoreStagedAtUploads = window.compressedUploads.length;
+                this.dispatchEvent(
+                  new MessageEvent("message", {
+                    data: Uint8Array.from(bytes).buffer,
+                  }),
+                );
+              };
+            }
+          };
+        }, Array.from(next));
+      }
       await page.evaluate(
-        ({ url, origin }) =>
+        ({ url, origin, overlap }) =>
           window.__rsc.mount({
             endpoint: { url, resourceBase: origin, protocol: 11, token: null },
             core: {
-              glueUrl: "/core/rs_gsw_wasm_client.js",
+              glueUrl: overlap
+                ? "/core/restore-overlap.js"
+                : "/core/rs_gsw_wasm_client.js",
               wasmUrl: "/core/rs_gsw_wasm_bg.wasm",
             },
             textureTranscoder: { wasmUrl: "/core/basis_transcoder.wasm" },
             creditWindow: 1,
           }),
-        { url, origin },
+        { url, origin, overlap },
       );
       const received = await page
         .waitForFunction(
@@ -311,12 +399,64 @@ async function main(coreDir: string, dir: string): Promise<void> {
         advance();
         await drewNext.catch(() => {}); // Keep the report even if the ack never arrives.
       }
+      const state = () =>
+        page.evaluate(() => {
+          const stats = window.__rsc.stats();
+          return {
+            draws: stats?.draws ?? 0,
+            heapBytes: stats?.heapBytes ?? 0,
+            residency: stats?.residency ?? null,
+            uploads: window.compressedUploads.length,
+          };
+        });
+      const initial = await state();
+      if (testRestore && received) {
+        assert.ok(await page.evaluate(() => window.__rsc.loseAndRestore(200)));
+        await page.waitForFunction(
+          ({ draws, uploads }) =>
+            window.__rsc.statuses.some((status) => status.kind === "failed") ||
+            ((window.__rsc.stats()?.draws ?? 0) > draws &&
+              window.compressedUploads.length > uploads),
+          { draws: initial.draws, uploads: initial.uploads },
+          { timeout: 15_000 },
+        );
+      }
+      const restored = testRestore ? await state() : null;
+      if (restored !== null && received) {
+        const drewNext = acks.some(
+          (ack) => ack.seq === 2 && ack.stage === "submitted",
+        )
+          ? Promise.resolve()
+          : once(submitted, "2", { signal: AbortSignal.timeout(15_000) });
+        if (!overlap) {
+          assert.ok(advance);
+          advance();
+        }
+        await drewNext.catch(() => {}); // Write evidence even on failure.
+        // A submitted frame can defer a texture while its transcode is in flight.
+        // Wait for the upload, which may happen on a later draw without an ack.
+        await page
+          .waitForFunction(
+            () =>
+              window.compressedUploads.length >= 3 ||
+              window.__rsc.statuses.some((status) => status.kind === "failed"),
+            undefined,
+            { timeout: 15_000 },
+          )
+          .catch(() => {}); // Write evidence even if the upload never arrives.
+      }
       const report = {
         mask,
         maxSide,
         testRefusal,
+        testRestore,
+        restore,
+        initial,
+        restored,
+        final: await state(),
         hello,
         acks,
+        uastcRequests,
         uastcGets: server.getHits(`/resources/${uastc}`).get,
         decodedGets: server.getHits(`/resources/${texture.hash}`).get,
         smallUastcGets: server.getHits(`/resources/${smallUastc}`).get,
@@ -324,6 +464,10 @@ async function main(coreDir: string, dir: string): Promise<void> {
         ...(await page.evaluate(() => ({
           uploads: window.compressedUploads,
           decodedUploads: window.decodedUploads,
+          restoreStagedAtUploads: window.restoreStagedAtUploads,
+          restoredTextureCount: new Set(
+            window.compressedUploadTextures.slice(1),
+          ).size,
           statuses: window.__rsc.statuses,
         }))),
       };
@@ -337,7 +481,42 @@ async function main(coreDir: string, dir: string): Promise<void> {
       const families = hello[0].gpu_formats.split(",");
       assert.ok(!families.some((f) => ["s3tc", "bptc", "rgtc"].includes(f)));
       assert.ok(families.includes("astc") || families.includes("etc2"));
-      assert.equal(report.uastcGets, maxSide === 0 || testRefusal ? 1 : 0);
+      assert.equal(
+        report.uastcRequests,
+        overlap ? 2 : testRestore ? 3 : maxSide === 0 || testRefusal ? 1 : 0,
+      );
+      if (!testRestore)
+        assert.equal(report.uastcGets, maxSide === 0 || testRefusal ? 1 : 0);
+      if (restored !== null) {
+        assert.ok(
+          acks.some((ack) => ack.seq === 2 && ack.stage === "submitted"),
+        );
+        assert.equal(initial.uploads, 1);
+        assert.equal(report.uploads.length, 3);
+        assert.equal(report.restoredTextureCount, 2);
+        assert.deepEqual(
+          report.uploads[1],
+          report.uploads[0],
+          "restored GPU upload",
+        );
+        assert.deepEqual(
+          report.uploads[2],
+          report.uploads[0],
+          "new texture's upload",
+        );
+        assert.equal(initial.residency?.blockTextureBytes, 0);
+        assert.equal(report.final.residency?.blockTextureBytes, 0);
+        if (overlap) {
+          assert.equal(report.restoreStagedAtUploads, 1);
+        } else {
+          assert.equal(restored.uploads, 2);
+          assert.equal(restored.residency?.bytes, initial.residency?.bytes);
+          assert.equal(
+            restored.residency?.glTextureBytes,
+            initial.residency?.glTextureBytes,
+          );
+        }
+      }
       assert.equal(report.decodedGets, maxSide > 0 ? 1 : 0);
       if (maxSide > 0) {
         assert.equal(report.smallUastcGets, 1);
@@ -387,4 +566,6 @@ async function main(coreDir: string, dir: string): Promise<void> {
 const [core, evidence] = process.argv.slice(2);
 if (!core || !evidence)
   throw new Error("usage: uastc.ts <core directory> <evidence directory>");
-await main(core, evidence);
+const testRestore = process.env.RS_RECEIVER_TEST_RESTORE === "1";
+await main(core, evidence, testRestore ? "sequential" : null);
+if (testRestore) await main(core, join(evidence, "overlap"), "overlap");

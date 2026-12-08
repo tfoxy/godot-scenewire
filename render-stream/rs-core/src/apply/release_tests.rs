@@ -129,6 +129,117 @@ fn restore_refetch_and_inherited_residency_match_unreleased_paint() {
     assert_eq!(rebuilt.paint_digest(), want);
 }
 
+const RESTORE_KTX2: &[u8] = include_bytes!("../../../protocol/golden-9/payloads/ktx2-16x16-mips.ktx2");
+
+fn uastc_pixels() -> payloads::TexturePixels {
+    payloads::texture_transcoded("ETC2_RGBA8", 16, 16, true, &[0; 368]).unwrap()
+}
+
+fn uastc_scene() -> (ResolvedState, PayloadStore, Applier, Hash) {
+    let (mut s, mut store, _) = scene();
+    let hash = crate::wire::sha256(RESTORE_KTX2);
+    let t = s.textures.get_mut(&5).unwrap();
+    t.width = 16;
+    t.height = 16;
+    t.mipmaps = true;
+    t.variants.push(TextureVariant {
+        encoding: VariantEncoding::Uastc,
+        hash,
+        opacity: None,
+        payload_bytes: RESTORE_KTX2.len() as i64,
+        format: None,
+        params: None,
+    });
+    store.insert(hash, payloads::Decoded::Texture(uastc_pixels()));
+    let mut a = applier();
+    a.delivery.encodings = vec!["uastc".into(), "decoded".into()];
+    a.delivery.gpu_formats = vec!["etc2".into()];
+    (s, store, a, hash)
+}
+
+#[test]
+fn restore_ktx2_checks_the_resident_source() {
+    let (mut s, store, mut a, hash) = uastc_scene();
+    assert!(a.restore_ktx2_shape(hash).is_none(), "the variant has not been uploaded");
+    a.apply(&s, &full_delta_tex(&s), &store);
+    a.list.consumed();
+
+    // Accept a new version of this texture without applying it. Restore still draws the previous
+    // payload; even the previous texture dimensions have disappeared from the accepted state.
+    let t = s.textures.get_mut(&5).unwrap();
+    t.width = 8;
+    t.height = 8;
+    t.mipmaps = false;
+    t.version += 1;
+    t.variants.clear();
+    let decoded = t.hash.unwrap();
+    a.prepare(&s, &TxDelta {
+        textures_upserted: vec![5],
+        ..Default::default()
+    });
+
+    let (w, h, mips) = a.restore_ktx2_shape(hash).expect("resident UASTC source");
+    assert!(payloads::verify_ktx2(RESTORE_KTX2, &hash, true, w, h, mips).is_ok());
+    assert!(a.restore_ktx2_shape(decoded).is_none());
+
+    let mut corrupt = RESTORE_KTX2.to_vec();
+    corrupt[0] ^= 1;
+    assert_eq!(
+        payloads::verify_ktx2(&corrupt, &hash, true, w, h, mips).unwrap_err().code,
+        "resource-hash",
+    );
+    let wrong_shape = include_bytes!("../../../protocol/golden-9/payloads/ktx2-4x4.ktx2");
+    let wrong_hash = crate::wire::sha256(wrong_shape);
+    assert!(a.restore_ktx2_shape(wrong_hash).is_none());
+    assert_eq!(
+        payloads::verify_ktx2(wrong_shape, &wrong_hash, true, w, h, mips).unwrap_err().code,
+        "ktx2-shape",
+    );
+}
+
+#[test]
+fn released_transcode_requires_ktx2_again_for_a_new_upload() {
+    let (s, mut store, mut a, hash) = uastc_scene();
+    // These pixels came from a KTX2 that can be fetched again.
+    let pixels = store.textures.get_mut(&hash).unwrap();
+    pixels.refetchable = true;
+    let upload = std::sync::Arc::downgrade(pixels.compressed.as_ref().unwrap());
+    let delta = full_delta_tex(&s);
+    a.apply(&s, &delta, &store);
+    let paint = a.paint_digest();
+    let bytes = store.total_bytes();
+    assert!(a.uploaded_hashes.contains(&hash));
+    a.list.consumed();
+
+    assert!(store.release_pixels(&hash));
+    assert_eq!(store.total_bytes(), bytes - 256);
+    assert!(store.has(&hash) && !store.has_pixels(&hash));
+    assert!(store.textures[&hash].compressed.is_none());
+    assert!(upload.upgrade().is_none());
+    assert_eq!(a.restore_missing(&store), vec![hash]);
+
+    let mut fresh_gpu = applier();
+    fresh_gpu.delivery = a.delivery.clone();
+    fresh_gpu.prepare(&s, &delta);
+    let mut needed = Vec::new();
+    fresh_gpu.needed(&s, &delta, &store, &mut needed);
+    assert_eq!(needed, vec![hash]);
+    let (w, h, mips) = a.restore_ktx2_shape(hash).unwrap();
+    payloads::verify_ktx2(RESTORE_KTX2, &hash, true, w, h, mips).unwrap();
+
+    store.insert(hash, payloads::Decoded::Texture(uastc_pixels()));
+    a.uploaded_hashes.clear();
+    a.context_restored(&store);
+    assert_eq!(a.paint_digest(), paint);
+    assert!(a.uploaded_hashes.contains(&hash));
+    assert!(a.list.texture_ops.iter().any(|op| match *op {
+        gsw_canvas_draw_list::TextureOp::UploadCompressed {
+            id: 5, bytes, len, ..
+        } => a.list.texture_data(bytes, len as usize) == Some(&[0; 256][..]),
+        _ => false,
+    }));
+}
+
 #[test]
 fn inline_carried_and_curves_keep_pixels() {
     let (_, mut store, h) = scene();

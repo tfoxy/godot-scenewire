@@ -2059,6 +2059,15 @@ impl Applier {
         out
     }
 
+    /// The source geometry of a resident UASTC payload. The transcode preserves its dimensions
+    /// and mipmap flag. The last accepted texture table may already refer to a different payload.
+    pub fn restore_ktx2_shape(&self, hash: Hash) -> Option<(i64, i64, bool)> {
+        self.resident
+            .values()
+            .find(|r| r.uastc && r.hash == Some(hash))
+            .map(|r| (i64::from(r.width), i64::from(r.height), r.mipmaps))
+    }
+
     /// After `context_restored`, the first live surface sampling a later restore pass.
     /// Such a redraw cannot reconstruct the previous-frame pixels that normal replay samples.
     pub fn restore_forward_sampler(&self) -> Option<Id> {
@@ -2425,6 +2434,36 @@ impl Applier {
         self.pending.iter().copied()
     }
 
+    fn texture_upload_hash(&self, state: &ResolvedState, id: &Id) -> Option<Hash> {
+        let t = state.textures.get(id)?;
+        let sel = self.delivery.select(t)?;
+        let resident = self.resident.get(id);
+        let same = resident.is_some_and(|r| r.hash == Some(sel.hash));
+        // Under keep, a payload of this entry's version can stay resident.
+        let kept = !same && resident.is_some_and(|r| kept_hash(&self.delivery, r, t).is_some());
+        (!kept && (!same || self.sabotage.reupload)).then_some(sel.hash)
+    }
+
+    /// Selected hashes that the prepared transaction would upload if their pixels are available,
+    /// including textures named by its flip-book frames.
+    pub fn prepared_texture_uploads<'a>(
+        &'a self,
+        state: &'a ResolvedState,
+    ) -> impl Iterator<Item = Hash> + 'a {
+        let flipbook_textures = self
+            .flipbooks
+            .as_ref()
+            .filter(|books| self.prepared && books.textures_dirty)
+            .into_iter()
+            .flat_map(|books| &books.textures);
+        self.prepared
+            .then_some(&self.pending)
+            .into_iter()
+            .flatten()
+            .chain(flipbook_textures)
+            .filter_map(move |id| self.texture_upload_hash(state, id))
+    }
+
     /// The payload hashes this transaction needs that `store` does not hold, in the native
     /// receiver's order (shaders of named materials, meshes, then named textures by id): Q14c's
     /// needed set. Call after [`Applier::prepare`].
@@ -2472,20 +2511,9 @@ impl Applier {
                 }
             }
         }
-        for id in &self.pending {
-            if let Some(t) = state.textures.get(id) {
-                // G8kp: D3's choice (the base hash unless a usable variant wins); G8kb (D6):
-                // nothing under `keep` while a payload of the entry's version is resident.
-                if let Some(sel) = self.delivery.select(t) {
-                    let kept = self.resident.get(id).is_some_and(|r| {
-                        r.hash != Some(sel.hash) && kept_hash(&self.delivery, r, t).is_some()
-                    });
-                    let same = self.resident.get(id).is_some_and(|r| r.hash == Some(sel.hash));
-                    if !kept && (!same || self.sabotage.reupload)
-                        && !store.has_pixels(&sel.hash) && !out.contains(&sel.hash) {
-                        out.push(sel.hash);
-                    }
-                }
+        for hash in self.pending.iter().filter_map(|id| self.texture_upload_hash(state, id)) {
+            if !store.has_pixels(&hash) && !out.contains(&hash) {
+                out.push(hash);
             }
         }
         if store.opacity_maps_enabled() {
@@ -2844,6 +2872,7 @@ impl Applier {
                         width: 0,
                         height: 0,
                         mipmaps: false,
+                        uastc: false,
                         version: t.version,
                         opacity: None,
                     };
@@ -2887,6 +2916,7 @@ impl Applier {
                             width: 0,
                             height: 0,
                             mipmaps: false,
+                            uastc: false,
                             version: t.version,
                             opacity: None,
                         },
@@ -2910,6 +2940,7 @@ impl Applier {
                             width: 0,
                             height: 0,
                             mipmaps: false,
+                            uastc: false,
                             version: t.version,
                             opacity: None,
                         },
@@ -3022,6 +3053,7 @@ impl Applier {
                             width: px.width,
                             height: px.height,
                             mipmaps: px.mipmaps,
+                            uastc: sel.encoding == "uastc",
                             version: t.version,
                             opacity: px.opacity.clone(),
                         },

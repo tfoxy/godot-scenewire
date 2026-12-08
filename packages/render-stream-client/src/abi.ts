@@ -54,6 +54,12 @@ export interface GswRs {
   is_ktx2(hash: string): boolean;
   stage_ktx2(len: number, hash: string): number;
   stage_transcoded(len: number, hash: string, format: string): number;
+  /** Stage a transcode of a KTX2 fetched over the session's resource path. */
+  stage_http_transcoded?(len: number, hash: string, format: string): number;
+  /** A resident KTX2 can outlive the accepted texture entry during context restore. */
+  is_restore_ktx2?(hash: string): boolean;
+  stage_restore_ktx2?(len: number, hash: string): number;
+  stage_restore_transcoded?(len: number, hash: string, format: string): number;
   transcode_failed(hash: string): number;
   /** Refuse the variant and defer its replacements in the current state. Returns only missing
    * replacement hashes (consecutive 64-character hex names). */

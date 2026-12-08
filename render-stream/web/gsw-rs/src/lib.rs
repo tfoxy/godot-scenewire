@@ -40,7 +40,7 @@ use render_stream_core::apply::material_residency::MaterialCounts;
 use render_stream_core::apply::overrides::{
     check_hit_filters, OverrideSabotage, PickOrder, Refresh,
 };
-use render_stream_core::apply::payloads::{PayloadStage, PayloadStore, PayloadStream};
+use render_stream_core::apply::payloads::{Decoded, PayloadStage, PayloadStore, PayloadStream};
 use render_stream_core::apply::pick_snapshot::{PickSnapshot, PickSnapshotCache};
 use render_stream_core::apply::programs::{ProgramEntry, ProgramInfo};
 use render_stream_core::apply::residency::TextureAccount;
@@ -60,17 +60,38 @@ use wasm_bindgen::{JsCast, prelude::*};
 /// Resolve cursors refer to revisions in the store; the queue owns no pixel allocation.
 type ReleaseQueue = VecDeque<(Hash, u64, usize)>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TranscodeArrival {
+    Replay,
+    Http,
+    Restore,
+}
+
 fn surface_resident(a: &Applier, hash: &Hash) -> bool {
     a.surfaces
         .as_ref()
         .is_some_and(|set| set.resident_texture_hashes().any(|h| h == *hash))
 }
 
-fn queue_uploaded(queue: &mut ReleaseQueue, store: &mut PayloadStore, a: &mut Applier, on: bool) {
+fn prepared_uploads(a: &Applier, accepted: Option<&ResolvedState>) -> HashSet<Hash> {
+    accepted
+        .into_iter()
+        .flat_map(|state| a.prepared_texture_uploads(state))
+        .collect()
+}
+
+fn queue_uploaded(
+    queue: &mut ReleaseQueue,
+    store: &mut PayloadStore,
+    a: &mut Applier,
+    accepted: Option<&ResolvedState>,
+    on: bool,
+) {
     let uploaded = std::mem::take(&mut a.uploaded_hashes);
-    if !on || a.sabotage.reupload {
+    if !on || a.sabotage.reupload || uploaded.is_empty() {
         return;
     }
+    let protected = prepared_uploads(a, accepted);
     for hash in uploaded {
         let Some(px) = store.textures.get(&hash) else {
             continue;
@@ -81,6 +102,11 @@ fn queue_uploaded(queue: &mut ReleaseQueue, store: &mut PayloadStore, a: &mut Ap
             || px.floats.is_some()
             || surface_resident(a, &hash)
         {
+            continue;
+        }
+        if protected.contains(&hash) {
+            // Retry on the next draw even if the pending transaction drops this upload.
+            a.uploaded_hashes.insert(hash);
             continue;
         }
         let Some(opacity) = &px.opacity else {
@@ -106,11 +132,20 @@ fn drain_releases(
     queue: &mut ReleaseQueue,
     store: &mut PayloadStore,
     a: &Applier,
+    accepted: Option<&ResolvedState>,
     on: bool,
     budget_px: u64,
 ) -> usize {
+    if queue.is_empty() {
+        return 0;
+    }
+    let protected = prepared_uploads(a, accepted);
     let mut spent = 0;
-    while let Some(&mut (hash, revision, ref mut cursor)) = queue.front_mut() {
+    // Visit each queued revision at most once, leaving protected entries for a later slice.
+    for _ in 0..queue.len() {
+        let Some(&mut (hash, revision, ref mut cursor)) = queue.front_mut() else {
+            break;
+        };
         let Some(px) = store.textures.get(&hash) else {
             queue.pop_front();
             continue;
@@ -121,6 +156,10 @@ fn drain_releases(
             || px.opacity.as_ref().map(|o| o.id()) != Some(revision)
         {
             queue.pop_front();
+            continue;
+        }
+        if protected.contains(&hash) {
+            queue.rotate_left(1);
             continue;
         }
         let (visited, done) = px
@@ -1288,8 +1327,9 @@ pub struct GswRs {
     upload_fallback: String,
     /// G8kb: KTX2 payloads `stage_ktx2` verified (hash and shape) and handed to the shell's
     /// transcoder worker: (width, height, mipmaps, KTX2 bytes, hash-checked). Only these may be
-    /// staged by `stage_transcoded`.
-    ktx2_verified: HashMap<Hash, (u32, u32, bool, usize, bool)>,
+    /// staged by `stage_transcoded`. Restore and transaction fetches can verify the same hash
+    /// independently.
+    ktx2_verified: HashMap<(Hash, bool), (u32, u32, bool, usize, bool)>,
     needed: Vec<Hash>,
     needed_bytes: Vec<u8>,
     provide_cursor: usize,
@@ -3220,8 +3260,14 @@ impl GswRs {
             return self.opacity_resolve.len() as i32;
         }
         let t = prof::start();
-        let pending = drain_releases(&mut self.opacity_resolve, &mut self.payloads, a,
-            self.release_uploaded, u64::from(budget_px));
+        let pending = drain_releases(
+            &mut self.opacity_resolve,
+            &mut self.payloads,
+            a,
+            self.validator.as_ref().map(Validator::state),
+            self.release_uploaded,
+            u64::from(budget_px),
+        );
         prof::add(prof::RELEASE_STEP, t);
         pending as i32
     }
@@ -3437,30 +3483,56 @@ impl GswRs {
         uastc_hashes(v.state()).contains(&h)
     }
 
+    /// Whether a context-restore hash identifies a resident UASTC texture.
+    pub fn is_restore_ktx2(&self, hash_hex: &str) -> bool {
+        Hash::from_hex(hash_hex).is_some_and(|hash| self.restore_ktx2_shape(hash).is_some())
+    }
+
+    /// Verify a refetched KTX2 against the source used by the resident upload.
+    pub fn stage_restore_ktx2(&mut self, len: usize, hash_hex: &str) -> i32 {
+        self.stage_ktx2_with(len, hash_hex, true)
+    }
+
     /// step 1 of a KTX2 payload's arrival. Verify the
     /// bytes just written through `alloc_payload` (SHA-256 against `hash_hex`, then rs-core's KTX2
     /// header and shape checks against the entry listing it) before the shell posts them to its
     /// transcoder worker; nothing is staged yet. A mismatch is refused here (`resource-hash`), as
     /// `stage_payload` refuses one, so a perturbed KTX2 is never transcoded.
     pub fn stage_ktx2(&mut self, len: usize, hash_hex: &str) -> i32 {
+        self.stage_ktx2_with(len, hash_hex, false)
+    }
+
+    fn restore_ktx2_shape(&self, hash: Hash) -> Option<(i64, i64, bool)> {
+        self.applier.as_ref()?.restore_ktx2_shape(hash)
+    }
+
+    fn stage_ktx2_with(&mut self, len: usize, hash_hex: &str, restore: bool) -> i32 {
         let result = (|| {
             let Some(hash) = Hash::from_hex(hash_hex) else {
                 self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
                 return -1;
             };
-            let shape = self.validator.as_ref().and_then(|v| {
-                v.state().textures.values().find_map(|t| {
-                    t.variants
-                        .iter()
-                        .any(|x| x.hash == hash && x.encoding == VariantEncoding::Uastc)
-                        .then_some((t.width, t.height, t.mipmaps))
+            let shape = if restore {
+                self.restore_ktx2_shape(hash)
+            } else {
+                self.validator.as_ref().and_then(|v| {
+                    v.state().textures.values().find_map(|t| {
+                        t.variants
+                            .iter()
+                            .any(|x| x.hash == hash && x.encoding == VariantEncoding::Uastc)
+                            .then_some((t.width, t.height, t.mipmaps))
+                    })
                 })
-            });
+            };
             let Some((w, h, mips)) = shape else {
                 self.verify.refused += 1;
-                self.error = format!(
-                    "resource-payload: {hash_hex} is not a uastc variant of the accepted state"
-                );
+                let source = if restore {
+                    "resident textures"
+                } else {
+                    "accepted state"
+                };
+                self.error =
+                    format!("resource-payload: {hash_hex} is not a uastc variant of the {source}");
                 return -1;
             };
             let verify = !self.opts.skip_payload_hash;
@@ -3474,7 +3546,7 @@ impl GswRs {
             ) {
                 Ok(()) => {
                     self.ktx2_verified
-                        .insert(hash, (w as u32, h as u32, mips, len, verify));
+                        .insert((hash, restore), (w as u32, h as u32, mips, len, verify));
                     0
                 }
                 Err(e) => {
@@ -3493,12 +3565,36 @@ impl GswRs {
     /// name (a block format this context uploads, or `RGBA8`). Only a KTX2 `stage_ktx2` verified
     /// may be staged; `provide_staged` then moves it to the store like any staged payload.
     pub fn stage_transcoded(&mut self, len: usize, hash_hex: &str, format: &str) -> i32 {
+        self.stage_transcoded_with(len, hash_hex, format, TranscodeArrival::Replay)
+    }
+
+    /// Stage a transcode whose source KTX2 can be fetched again by its hash.
+    pub fn stage_http_transcoded(&mut self, len: usize, hash_hex: &str, format: &str) -> i32 {
+        self.stage_transcoded_with(len, hash_hex, format, TranscodeArrival::Http)
+    }
+
+    /// Restore a verified KTX2 into the store. A transaction can be fetching the same hash, so
+    /// leave its staged body available for `provide_staged`.
+    pub fn stage_restore_transcoded(&mut self, len: usize, hash_hex: &str, format: &str) -> i32 {
+        self.stage_transcoded_with(len, hash_hex, format, TranscodeArrival::Restore)
+    }
+
+    fn stage_transcoded_with(
+        &mut self,
+        len: usize,
+        hash_hex: &str,
+        format: &str,
+        arrival: TranscodeArrival,
+    ) -> i32 {
+        let restore = arrival == TranscodeArrival::Restore;
         let result = (|| {
             let Some(hash) = Hash::from_hex(hash_hex) else {
                 self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
                 return -1;
             };
-            let Some((w, h, mips, ktx2_len, verified)) = self.ktx2_verified.remove(&hash) else {
+            let Some((w, h, mips, ktx2_len, verified)) =
+                self.ktx2_verified.remove(&(hash, restore))
+            else {
                 self.error = format!(
                     "resource-unverified: KTX2 {hash_hex} was transcoded without being verified"
                 );
@@ -3511,13 +3607,14 @@ impl GswRs {
                 mips,
                 &self.payload_buf[..len],
             ) {
-                Ok(px) => {
-                    self.stage.put(
-                        hash,
-                        render_stream_core::apply::payloads::Decoded::Texture(px),
-                        ktx2_len,
-                        verified,
-                    );
+                Ok(mut px) => {
+                    px.refetchable = arrival != TranscodeArrival::Replay;
+                    let decoded = Decoded::Texture(px);
+                    if restore {
+                        self.insert_restored(hash, decoded, ktx2_len);
+                    } else {
+                        self.stage.put(hash, decoded, ktx2_len, verified);
+                    }
                     self.verify.staged += 1;
                     0
                 }
@@ -3542,7 +3639,7 @@ impl GswRs {
             self.error = format!("resource-unavailable: {hash_hex:?} is not a sha256 hex name");
             return -1;
         };
-        self.ktx2_verified.remove(&hash);
+        self.ktx2_verified.remove(&(hash, false));
         let Some(a) = self.applier.as_mut() else {
             self.error = "transcode_failed before start".into();
             return -1;
@@ -3566,7 +3663,7 @@ impl GswRs {
                 "transcode_failed_current before start",
             ));
         };
-        self.ktx2_verified.remove(&hash);
+        self.ktx2_verified.remove(&(hash, false));
         let replacements = a.refuse_transcode(v.state(), hash);
         self.remove_needed(hash);
         Ok(replacements
@@ -3709,6 +3806,7 @@ impl GswRs {
             self.error = "restore_unavailable before start".into();
             return -1;
         };
+        self.ktx2_verified.remove(&(hash, true));
         a.restore_unavailable(hash) as i32
     }
 
@@ -4259,7 +4357,13 @@ impl GswRs {
                     a,
                     self.opts.group_pass_inventory.then_some(&mut self.last_group_passes),
                 );
-                queue_uploaded(&mut self.opacity_resolve, &mut self.payloads, a, self.release_uploaded);
+                queue_uploaded(
+                    &mut self.opacity_resolve,
+                    &mut self.payloads,
+                    a,
+                    self.validator.as_ref().map(Validator::state),
+                    self.release_uploaded,
+                );
                 self.deferred_frees.clear();
                 self.last_exec = es;
                 self.stats.damage_mode = es.damage_mode;
@@ -4838,8 +4942,8 @@ impl GswRs {
     }
 
     /// G7u (D14, D29): the resident textures' payload hashes the store no longer holds, sorted
-    /// hex, comma-separated: a context restore refetches each (`stage_payload` as it arrives,
-    /// then `restore_take`) before the restore `draw`, which re-uploads only what the store holds.
+    /// hex, comma-separated. A context restore refetches each before the restore `draw`, which
+    /// re-uploads only what the store holds.
     pub fn restore_missing(&self) -> String {
         self.applier
             .as_ref()
@@ -4865,11 +4969,15 @@ impl GswRs {
                 format!("resource-unverified: payload {hash_hex} was not verified before use");
             return -1;
         };
-        self.payloads.insert(hash, s.decoded);
+        self.insert_restored(hash, s.decoded, s.bytes);
+        0
+    }
+
+    fn insert_restored(&mut self, hash: Hash, decoded: Decoded, bytes: usize) {
+        self.payloads.insert(hash, decoded);
         self.note_quantized(&hash);
         self.totals.provided += 1;
-        self.totals.provided_bytes += s.bytes as u64;
-        0
+        self.totals.provided_bytes += bytes as u64;
     }
 
     /// G7u `live.context_loss` facts, one JSON object: what is resident (the applier's textures

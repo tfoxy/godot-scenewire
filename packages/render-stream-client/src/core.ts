@@ -235,13 +235,14 @@ export interface StreamCore {
   stage(hash: string, bytes: Uint8Array, sample?: StagingSample): string | null;
   stagingStats?(): StagingStats;
   staticCacheStats?(): StaticCacheStats | undefined;
-  isKtx2?(hash: string): boolean;
+  isKtx2?(hash: string, restore?: boolean): boolean;
   stageKtx2?(
     hash: string,
     bytes: Uint8Array,
     transcoder: BasisTranscoder,
     current: () => boolean,
     sample?: StagingSample,
+    restore?: boolean,
   ): Promise<KtxStage>;
   transcodeFailed?(hash: string): string[];
   /** A fetched body staged as it arrives, each chunk hashed when written, with no copy of
@@ -855,8 +856,10 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     return result < 0 ? this.g.error() : null;
   }
 
-  isKtx2(hash: string): boolean {
-    return this.g.is_ktx2(hash);
+  isKtx2(hash: string, restore = false): boolean {
+    return restore
+      ? this.g.is_restore_ktx2?.(hash) === true
+      : this.g.is_ktx2(hash);
   }
 
   async stageKtx2(
@@ -865,9 +868,15 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     transcoder: BasisTranscoder,
     current: () => boolean,
     sample = stagingSample(),
+    restore = false,
   ): Promise<KtxStage> {
     const g = this.g;
-    if (!g.is_ktx2(hash)) return { kind: "discarded" };
+    const verify = restore ? g.stage_restore_ktx2 : g.stage_ktx2;
+    const stage = restore
+      ? g.stage_restore_transcoded
+      : (g.stage_http_transcoded ?? g.stage_transcoded);
+    if (!verify || !stage || !this.isKtx2(hash, restore))
+      return { kind: "discarded" };
     sample.digestPath = "wasm";
     sample.bytesIn += bytes.length;
     const write = (data: Uint8Array) => {
@@ -881,7 +890,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       () => {
         const len = write(bytes);
         const start = performance.now();
-        const rc = g.stage_ktx2(len, hash);
+        const rc = verify.call(g, len, hash);
         sample.finishMs += performance.now() - start;
         return rc < 0 ? g.error() : null;
       },
@@ -894,14 +903,24 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       (t) => {
         const len = write(t.data);
         const start = performance.now();
-        const rc = g.stage_transcoded(len, hash, t.format);
+        const rc = stage.call(g, len, hash, t.format);
         sample.finishMs += performance.now() - start;
         return rc < 0 ? g.error() : null;
       },
       () => current() && this.instance === g,
     );
-    if (result.kind !== "discarded" && current() && this.instance === g)
-      this.recordStaging(hash, sample, result.kind === "staged");
+    if (result.kind !== "discarded" && current() && this.instance === g) {
+      if (restore && result.kind === "staged") {
+        // Restore provides the texture immediately, bypassing the transaction staging table.
+        sample.bytesOut = result.texture.level0Bytes;
+        this.staging.record(
+          result.texture.format === "RGBA8" ? "rgba8Texture" : "otherTexture",
+          sample,
+        );
+      } else {
+        this.recordStaging(hash, sample, result.kind === "staged");
+      }
+    }
     return result;
   }
 

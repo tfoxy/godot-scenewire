@@ -1563,15 +1563,16 @@ export class StreamLoop {
           httpPath,
           this.o.fetchTimeoutMs ?? 10000,
           0,
-          (r, current, wholeBody) => this.stageFetched(r, current, wholeBody),
+          (r, current, wholeBody) =>
+            this.stageFetched(r, current, wholeBody, restore),
           // An unavailable payload's GET settles on its own: the others keep going.
           {
             maxInFlight: FETCH_PARALLEL,
             stager,
             wholeBody:
-              this.o.textureTranscoder === undefined || restore
+              this.o.textureTranscoder === undefined
                 ? undefined
-                : (hash) => this.o.core.isKtx2?.(hash) === true,
+                : (hash) => this.o.core.isKtx2?.(hash, restore) === true,
             wanted: (hash, background) => {
               if (restore) return this.restoreWant?.includes(hash) === true;
               if (this.wanted(hash) || this.isNamed(hash)) return true;
@@ -2136,6 +2137,7 @@ export class StreamLoop {
     r: FetchResult,
     current: () => boolean,
     wholeBody: boolean,
+    restore: boolean,
   ): void | Promise<void> {
     if (this.phase === "disposed" || r.data === null) return;
     // The recorder keeps the fetched body (before wasm takes ownership and it is dropped).
@@ -2146,7 +2148,7 @@ export class StreamLoop {
     if (wholeBody && transcoder !== undefined && this.o.core.stageKtx2) {
       r.data = null;
       return this.o.core
-        .stageKtx2(r.hash, bytes, transcoder, current, r.staging)
+        .stageKtx2(r.hash, bytes, transcoder, current, r.staging, restore)
         .then((result) => {
           if (!current()) return;
           if (result.kind === "invalid") r.stage_error = result.error;
@@ -2857,10 +2859,16 @@ export class StreamLoop {
           continue;
         }
         if (r.stage_error) throw refusal(seq, r.stage_error);
+        if (r.transcodeFailure || r.discarded) {
+          const error =
+            r.transcodeFailure ?? "context restore: transcode discarded";
+          this.restoreFailed.set(r.hash, { ...r, error, outcome: "temporary" });
+        }
         this.restoreBodies.set(r.hash, null);
       }
       if (this.restoreWant.some((h) => !this.restoreBodies.has(h))) return;
       for (const h of this.restoreWant) {
+        const ktx2 = core.isKtx2?.(h, true) === true;
         const failed = this.restoreFailed.get(h);
         if (failed !== undefined) {
           const err = core.restoreUnavailable(h);
@@ -2868,7 +2876,7 @@ export class StreamLoop {
           this.markUnavailable(
             h,
             seq,
-            0,
+            ktx2 ? 3 : 0,
             failed.outcome === "missing" ? "missing" : "temporary",
             failed.status,
             failed.error,
@@ -2877,8 +2885,12 @@ export class StreamLoop {
           relower = true;
           continue;
         }
-        const err = core.takeStaged(h);
-        if (err !== null) throw new StreamFailure(seq, "resource-invalid", err);
+        // The KTX2 arrival already put its transcode in the store.
+        if (!ktx2) {
+          const err = core.takeStaged(h);
+          if (err !== null)
+            throw new StreamFailure(seq, "resource-invalid", err);
+        }
       }
       this.restoreFetcher = null;
       this.restoreBodies.clear();
