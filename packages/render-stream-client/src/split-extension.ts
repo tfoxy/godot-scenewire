@@ -1,5 +1,6 @@
 import type { Affine2D, ItemQuery, RenderStreamExtension } from "./extensions";
 import type { PacingObserver } from "./loop";
+import type { ParentEdgesView } from "./parent-edges";
 import type { PointerTargetSource } from "./pointer-targets";
 
 export interface PublishFrame {
@@ -82,7 +83,7 @@ export class SplitExtensionHost {
   annotate(
     items: readonly number[],
     frame: PublishFrame,
-    ancestors: ReadonlyMap<number, number | null>,
+    ancestors: ParentEdgesView,
   ): HitAnnotations {
     // Keep other parent lookups out of the ancestry used for invalidation.
     const parents = new Map<number, number | null>();

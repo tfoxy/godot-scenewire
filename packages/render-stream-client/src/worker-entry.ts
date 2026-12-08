@@ -21,6 +21,7 @@ import type { HintEntry } from "./hints";
 import { CORE_LOAD_TIMEOUT_MS, loadCore } from "./loader";
 import type { PacingObserver, RenderStreamStatus } from "./loop";
 import { createOffscreenClient } from "./offscreen-client";
+import { ParentEdges, type ParentEdgesView } from "./parent-edges";
 import { pickCandidates } from "./pick-walk";
 import {
   describePointerTarget,
@@ -87,10 +88,10 @@ const ANNOTATION_OBSERVER_ID = "scenewire.annotationObserver";
 function candidateParents(
   candidates: readonly number[],
   query: ItemQuery,
-  out: Map<number, number | null>,
+  out: ParentEdges,
 ): void {
   if ((query as ItemAncestryQuery)[QUERY_ANCESTRY]?.(candidates, out)) return;
-  out.clear();
+  out.begin();
   for (let i = 0; i < candidates.length; i++) {
     let id: number | null = candidates[i];
     for (
@@ -106,11 +107,13 @@ function candidateParents(
 }
 
 function sameParents(
-  previous: ReadonlyMap<number, number | null>,
-  current: ReadonlyMap<number, number | null>,
+  previous: ParentEdgesView,
+  current: ParentEdgesView,
 ): boolean {
-  if (previous.size !== current.size) return false;
-  for (const id of current.keys()) {
+  const size = current.size;
+  if (previous.size !== size) return false;
+  for (let i = 0; i < size; i++) {
+    const id = current.keyAt(i);
     if (previous.get(id) !== current.get(id)) return false;
   }
   return true;
@@ -137,8 +140,8 @@ export function startRenderStreamWorker<I>(
   let annotationsDirty = false;
   let checkedEpoch: number | null = null;
   let checkedCandidates = candidates;
-  let checkedParents = new Map<number, number | null>();
-  let spareParents = new Map<number, number | null>();
+  let checkedParents = new ParentEdges();
+  let spareParents = new ParentEdges();
   let checkedParentsHandedOut = false;
   let comparedRevision: number | null = null;
   // A target's query transform T is valid while both the epoch and pick snapshot hold.
@@ -357,7 +360,9 @@ export function startRenderStreamWorker<I>(
     if (refreshQuery) {
       checkedEpoch = epoch;
       checkedCandidates = candidates;
-      spareParents = checkedParentsHandedOut ? new Map() : checkedParents;
+      spareParents = checkedParentsHandedOut
+        ? new ParentEdges()
+        : checkedParents;
       checkedParents = parents;
       checkedParentsHandedOut = false;
     }
@@ -366,7 +371,7 @@ export function startRenderStreamWorker<I>(
     recordedTargetHasNaN = false;
     targetIds.length = 0;
     pointerTargetTransforms?.clear();
-    // An annotator can retain its query, so this map must stay stable.
+    // An annotator can retain its query, so these edges must stay stable.
     checkedParentsHandedOut = true;
     const annotations = host.annotate(candidates, frame, checkedParents);
     for (const id of targetQueryTransforms.keys())
@@ -432,10 +437,10 @@ export function startRenderStreamWorker<I>(
       annotationsDirty = true;
       checkedEpoch = null;
       checkedCandidates = candidates;
-      if (checkedParentsHandedOut) checkedParents = new Map();
-      else checkedParents.clear();
+      if (checkedParentsHandedOut) checkedParents = new ParentEdges();
+      else checkedParents.begin();
       checkedParentsHandedOut = false;
-      spareParents.clear();
+      spareParents.begin();
       compareParents = checkedParents;
       comparedRevision = null;
       targetQueryTransforms.clear();

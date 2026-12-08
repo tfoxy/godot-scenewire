@@ -19,6 +19,7 @@ import {
   createOffscreenClient,
   type OffscreenClientOptions,
 } from "../src/offscreen-client";
+import type { ParentEdges } from "../src/parent-edges";
 import {
   coreItemQuery,
   POINTER_TARGET_ANNOTATION,
@@ -1111,24 +1112,21 @@ describe("worker annotation inputs outside the pick snapshot", () => {
   it.each([
     "batch",
     "fallback",
-  ] as const)("uses the same ancestry map and annotations with the %s query", async (mode) => {
+  ] as const)("uses the same parent edges and annotations with the %s query", async (mode) => {
     let root = 200;
     const parent = (id: number) =>
       id === 21 || id === 22 ? 100 : id === 100 ? root : null;
     const queryParent = vi.fn(parent);
-    const queryAncestry = vi.fn(
-      (ids: ArrayLike<number>, out: Map<number, number | null>) => {
-        expect(Array.from(ids)).toEqual([21, 22, 25]);
-        out.clear();
-        out
-          .set(21, 100)
-          .set(100, root)
-          .set(root, null)
-          .set(22, 100)
-          .set(25, null);
-        return true;
-      },
-    );
+    const queryAncestry = vi.fn((ids: ArrayLike<number>, out: ParentEdges) => {
+      expect(Array.from(ids)).toEqual([21, 22, 25]);
+      out.begin();
+      out.set(21, 100);
+      out.set(100, root);
+      out.set(root, null);
+      out.set(22, 100);
+      out.set(25, null);
+      return true;
+    });
     Object.assign(
       source.query(),
       coreItemQuery(() => ({
@@ -1189,6 +1187,36 @@ describe("worker annotation inputs outside the pick snapshot", () => {
         21, 100, 200, 22, 25, 21, 100, 300, 22, 25,
       ]);
     }
+  });
+
+  it("keeps handed-out parent edges across changed epochs", async () => {
+    let parent = 100;
+    source
+      .query()
+      .parent.mockImplementation((id) => (id === 21 ? parent : null));
+    const annotate = vi.spyOn(SplitExtensionHost.prototype, "annotate");
+    setup.mockReturnValue({
+      extensions: [
+        {
+          id: "parents",
+          annotateHit: (id, query) => query.parent(id),
+        },
+      ],
+    });
+    await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
+    expect((await draw(1)).annotations).toEqual({ parents: [[21, 100]] });
+    const firstEdges = annotate.mock.calls[0][2];
+
+    parent = 200;
+    epoch++;
+    expect((await draw(2)).annotations).toEqual({ parents: [[21, 200]] });
+
+    parent = 300;
+    epoch++;
+    expect((await draw(3)).annotations).toEqual({ parents: [[21, 300]] });
+    expect(firstEdges.get(21)).toBe(100);
+    expect(firstEdges.get(100)).toBeNull();
+    expect(firstEdges.has(300)).toBe(false);
   });
 
   it("detects a parent-only change after an identical ancestry refresh", async () => {

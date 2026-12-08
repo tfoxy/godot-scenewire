@@ -24,6 +24,7 @@ import {
   type RenderStreamExtension,
 } from "../src/extensions";
 import { clientHello } from "../src/hello";
+import { ParentEdges } from "../src/parent-edges";
 import { coreItemQuery } from "../src/pointer-targets";
 import { ENDPOINT, FakeCore, harness, msg, session, tx } from "./fakes";
 
@@ -1522,7 +1523,7 @@ describe("render-stream client item queries (I1/I2)", () => {
     const host = new ExtensionHost([]);
     const query = host.query as ItemAncestryQuery;
     const ids = [3, 99];
-    const out = new Map<number, number | null>();
+    const out = new ParentEdges();
     expect(query[QUERY_ANCESTRY]?.(ids, out)).toBe(false);
     const queryAncestry = vi.fn(() => true);
     Object.assign(core, { queryAncestry });

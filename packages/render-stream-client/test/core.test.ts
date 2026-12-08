@@ -17,6 +17,7 @@ import {
 } from "../src/core";
 import type { RenderStreamProtocol } from "../src/endpoint";
 import { coreStartOptions } from "../src/hello";
+import { ParentEdges } from "../src/parent-edges";
 import type { ParticleBurstPacing } from "../src/particles";
 import { flush, harness as loopHarness, msg, session, tx } from "./fakes";
 import { programHost } from "./program-host";
@@ -1381,7 +1382,9 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     "query_ancestry_ptr",
   ] as const)("reads ancestry pairs when %s grows WASM memory", (growOn) => {
     const { core, instances } = queryHarness(growOn);
-    const out = new Map<number, number | null>([[77, 88]]);
+    const out = new ParentEdges();
+    out.begin();
+    out.set(77, 88);
     expect(core.queryAncestry([6, 0xffffffff, 5], out)).toBe(true);
     expect([...out]).toEqual([
       [6, 5],
@@ -1394,13 +1397,16 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
 
   it("answers ancestry with no state and reports an incomplete ABI as unavailable", () => {
     const { core, instances } = queryHarness();
-    const out = new Map<number, number | null>([[77, 88]]);
+    const out = new ParentEdges();
+    out.begin();
+    out.set(77, 88);
     const query = vi.spyOn(instances[0], "query_ancestry").mockReturnValue(0);
     expect(core.queryAncestry([6, 5, 6], out)).toBe(true);
     expect([...out]).toEqual([
       [6, null],
       [5, null],
     ]);
+    expect(out.has(77)).toBe(false);
     expect(core.queryAncestry([], out)).toBe(true);
     expect(out.size).toBe(0);
     expect(query).toHaveBeenCalledExactlyOnceWith(3);

@@ -33,6 +33,7 @@ import {
   OVERRIDE_RAISE_FLAG,
 } from "./extensions";
 import type { ResourceHintRecord } from "./hints";
+import type { ParentEdges } from "./parent-edges";
 import {
   CLIENT_PARTICLE_PACING,
   GswParticles,
@@ -1556,13 +1557,10 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     return parent >= 0 ? parent : null;
   }
 
-  queryAncestry(
-    ids: ArrayLike<number>,
-    out: Map<number, number | null>,
-  ): boolean {
+  queryAncestry(ids: ArrayLike<number>, out: ParentEdges): boolean {
     const g = this.instance;
     if (!g?.query_ancestry || !g.query_ancestry_ptr) return false;
-    out.clear();
+    out.begin();
     const n = ids.length;
     if (n === 0) return true;
     const idsPtr = g.query_ids(n);

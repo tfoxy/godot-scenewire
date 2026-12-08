@@ -7,6 +7,8 @@
 // `ExtensionHost`, the hello has no `item_meta` key, and the loop's one `if (this.ext)` per frame
 // is false.
 
+import type { ParentEdges } from "./parent-edges";
+
 /** Godot's `Transform2D` columns: x axis (a, b), y axis (c, d), origin (e, f). A point maps to
  * `(a·x + c·y + e, b·x + d·y + f)`. Presentation pixels, y down. */
 export type Affine2D = readonly [
@@ -378,10 +380,7 @@ export interface ExtensionCore {
   queryParent?(id: number): number | null;
   /** Replaces `out` with the candidates' parent edges in first-visit order.
    * False when the core cannot batch the walk. */
-  queryAncestry?(
-    ids: ArrayLike<number>,
-    out: Map<number, number | null>,
-  ): boolean;
+  queryAncestry?(ids: ArrayLike<number>, out: ParentEdges): boolean;
   /** The shared base for `displayedTransform` and `setGlobal`, before extension transforms. */
   queryDisplayedTransform?(id: number): Affine2D | null;
   /** `queryItem`'s `visible` from the ancestor walk alone (false for no such item). */
