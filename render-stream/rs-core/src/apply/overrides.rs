@@ -670,17 +670,22 @@ impl Applier {
     /// has no state) only records the change. Membership persists across applies, so a frozen
     /// subtree whose root has left the state stays held until it is unfrozen. A member whose state
     /// entry is gone but whose record is held stays while its root is still frozen (the state has
-    /// no parent chain for it to be found again).
+    /// no parent chain for it to be found again). Under `frozen-still-applies` the host changes
+    /// reach the frozen subtree, so its membership follows the state and re-syncs on every call.
     pub fn sync_frozen(&mut self, state: &ResolvedState) {
         let mut unfreeze = !std::mem::take(&mut self.unfrozen).is_empty();
-        if !self.frozen_dirty && !unfreeze {
+        // A child the host moves away from a frozen root then leaves the set and follows client
+        // tweens, as it would on an unfrozen applier.
+        let follow_host = self.ov_sabotage.frozen_still_applies && !self.frozen.is_empty();
+        if !self.frozen_dirty && !unfreeze && !follow_host {
             return;
         }
         self.frozen_dirty = false;
         self.frozen_res_dirty = true;
         // A prepared state is accepted but has not been painted. Freeze the applied tree and
         // its local display instead; the accepted state may have removed or reparented members.
-        let applied = self.prepared && !self.first;
+        // The sabotage follows the state instead.
+        let applied = self.prepared && !self.first && !self.ov_sabotage.frozen_still_applies;
         let old = std::mem::take(&mut self.frozen);
         let roots: Vec<Id> =
             self.overrides

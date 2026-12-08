@@ -1239,6 +1239,256 @@ fn frozen_prepared_membership_uses_applied_children() {
     }
 }
 
+/// `set_overrides` followed directly by `apply` (no refresh between) captures the freeze at that
+/// apply's membership sync. It should capture the painted tree, not the transaction's state.
+#[test]
+#[ignore = "known gap: set_overrides then apply with no refresh captures the accepted state; a fix needs the drawn child edges recorded at apply time"]
+fn frozen_unrefreshed_apply_captures_the_painted_state() {
+    let store = PayloadStore::default();
+    for change in ["xform", "removed", "reparented"] {
+        let original = base();
+        let mut changed = original.clone();
+        let mut delta = TxDelta {
+            seq: 2,
+            items_upserted: vec![C1],
+            ..TxDelta::default()
+        };
+        match change {
+            "xform" => changed.items.get_mut(&C1).unwrap().xform[4] += 40.0,
+            "removed" => {
+                changed.items.get_mut(&P).unwrap().children = vec![C2];
+                changed.items.remove(&C1);
+                delta.items_upserted = vec![P];
+                delta.items_removed = vec![C1];
+            }
+            _ => {
+                changed.items.get_mut(&P).unwrap().children = vec![C2];
+                changed.items.get_mut(&C1).unwrap().parent = Some(in_item(G));
+                changed.items.get_mut(&G).unwrap().children.push(C1);
+                delta.items_upserted = vec![G, P, C1];
+            }
+        }
+        let unchanged = TxDelta {
+            seq: 2,
+            ..TxDelta::default()
+        };
+        let (ids, vals) = frozen_table(P);
+        let mut actual = applier();
+        let mut oracle = applier();
+        for (ap, state, tx) in [
+            (&mut actual, &changed, &delta),
+            (&mut oracle, &original, &unchanged),
+        ] {
+            ap.apply(&original, &full_delta(&original), &store);
+            ap.set_overrides(&ids, &vals).unwrap();
+            ap.apply(state, tx, &store);
+        }
+        for id in [P, C1, C2] {
+            assert_eq!(actual.frozen.get(&id), Some(&P), "member {id}, change={change}");
+            assert_eq!(
+                actual.frozen_display.get(&id),
+                Some(&crate::tweens::Display::host(&original.items[&id])),
+                "member {id} display, change={change}"
+            );
+        }
+        // A live member the host moves out is drawn under its new live parent (live edges come
+        // from the host); only its held record and display are checked here.
+        if change == "reparented" {
+            continue;
+        }
+        assert_eq!(
+            actual.paint_digest(),
+            oracle.paint_digest(),
+            "the unrefreshed freeze took the host change, change={change}"
+        );
+        for scaled in [false, true] {
+            let mut vp = *oracle.viewport();
+            if scaled {
+                vp.width /= 2;
+                vp.height /= 2;
+                vp.global_xform = [0.5, 0.0, 0.0, 0.5, 0.0, 0.0];
+            }
+            actual.set_viewport(vp);
+            oracle.set_viewport(vp);
+            assert!(actual.reapply(&changed, &store));
+            assert!(oracle.reapply(&original, &store));
+            assert_eq!(
+                actual.paint_digest(),
+                oracle.paint_digest(),
+                "rewalk after the unrefreshed freeze, change={change}, scaled={scaled}"
+            );
+        }
+    }
+}
+
+/// A table of hold rows: `(id, mode)`, mode 1 frozen, 2 cached (identity, white, visible).
+fn hold_rows(rows: &[(Id, f32)]) -> (Vec<u32>, Vec<f32>) {
+    let mut ids = Vec::new();
+    let mut vals = Vec::new();
+    for &(id, mode) in rows {
+        let (i, mut v) = frozen_table(id);
+        v[11] = mode;
+        ids.extend(i);
+        vals.extend(v);
+    }
+    (ids, vals)
+}
+
+/// A child the host moved out of a frozen subtree is drawn by the host's edges, outside it.
+/// Freezing an ancestor of its old parent later must not hold it again, whatever table changes
+/// come between and whether or not a refresh composes the last one. Row e keeps an unbaked
+/// cached root in the table, which re-syncs the membership at every apply.
+#[test]
+fn a_child_moved_out_of_a_freeze_is_not_held_by_a_later_ancestor_freeze() {
+    for row in ["a", "b", "c", "d", "e"] {
+        let store = PayloadStore::default();
+        let mut s = base();
+        let mut b = applier();
+        b.apply(&s, &full_delta(&s), &store);
+        let cached: &[(Id, f32)] = if row == "e" { &[(Q, 2.0)] } else { &[] };
+        let table = |b: &mut Applier, frozen: &[Id]| {
+            let mut rows: Vec<(Id, f32)> = frozen.iter().map(|&id| (id, 1.0)).collect();
+            rows.extend_from_slice(cached);
+            let (ids, vals) = hold_rows(&rows);
+            b.set_overrides(&ids, &vals).unwrap();
+        };
+        table(&mut b, &[P]);
+        b.refresh_overrides(&s, &store);
+
+        // The host moves C1 from P to the canvas.
+        s.items.get_mut(&P).unwrap().children = vec![C2];
+        s.items.get_mut(&C1).unwrap().parent = Some(Parent {
+            kind: ParentKind::Canvas,
+            id: CANVAS,
+        });
+        s.canvases.get_mut(&CANVAS).unwrap().items.push(C1);
+        b.apply(
+            &s,
+            &TxDelta { seq: 2, items_upserted: vec![C1, P], canvases_upserted: vec![CANVAS], ..TxDelta::default() },
+            &store,
+        );
+
+        match row {
+            "a" | "e" => {
+                table(&mut b, &[G]);
+                b.refresh_overrides(&s, &store);
+            }
+            "b" => {
+                table(&mut b, &[]);
+                b.refresh_overrides(&s, &store);
+                table(&mut b, &[G]);
+                b.refresh_overrides(&s, &store);
+            }
+            "c" => {
+                table(&mut b, &[G, P]);
+                b.refresh_overrides(&s, &store);
+                table(&mut b, &[G]);
+                b.refresh_overrides(&s, &store);
+            }
+            _ => table(&mut b, &[G]),
+        }
+        s.items.get_mut(&C1).unwrap().xform[4] = 42.0;
+        b.apply(&s, &TxDelta { seq: 3, items_upserted: vec![C1], ..TxDelta::default() }, &store);
+        assert!(!b.frozen.contains_key(&C1), "row {row}: the moved-out child is held");
+        assert_eq!(b.hit_test(4., 6.), None, "row {row}: the child drew at its old pose");
+        assert_eq!(b.hit_test(44., 6.), Some(C1), "row {row}: the host move did not draw");
+    }
+}
+
+/// Moves the painted Q from the canvas under `parent`, a member of a frozen subtree: the host's
+/// upsert is held, so Q keeps its record.
+fn move_q_under(b: &mut Applier, s: &mut ResolvedState, store: &PayloadStore, parent: Id, seq: i64) {
+    s.canvases.get_mut(&CANVAS).unwrap().items = vec![G];
+    s.items.get_mut(&Q).unwrap().parent = Some(in_item(parent));
+    s.items.get_mut(&parent).unwrap().children.push(Q);
+    let mut ups = vec![parent, Q];
+    ups.sort_unstable();
+    b.apply(
+        s,
+        &TxDelta { seq, items_upserted: ups, canvases_upserted: vec![CANVAS], ..TxDelta::default() },
+        store,
+    );
+}
+
+/// The host removes Q (no upsert of Q first); a held member keeps its record.
+fn remove_q(b: &mut Applier, s: &mut ResolvedState, store: &PayloadStore, parent: Id, seq: i64) {
+    s.items.remove(&Q);
+    s.items.get_mut(&parent).unwrap().children.retain(|id| *id != Q);
+    b.apply(
+        s,
+        &TxDelta { seq, items_upserted: vec![parent], items_removed: vec![Q], ..TxDelta::default() },
+        store,
+    );
+}
+
+fn set_frozen(b: &mut Applier, roots: &[Id]) {
+    let mut all_ids = Vec::new();
+    let mut all_vals = Vec::new();
+    for &id in roots {
+        let (i, v) = frozen_table(id);
+        all_ids.extend(i);
+        all_vals.extend(v);
+    }
+    b.set_overrides(&all_ids, &all_vals).unwrap();
+}
+
+/// An item the host placed under a frozen root while it was frozen stays held when a refresh
+/// re-syncs the membership from the painted records for another root's freeze: the frozen root's
+/// held record does not list it, its host parent chain does.
+#[test]
+fn a_moved_in_member_stays_held_when_another_root_freezes() {
+    for then in ["removed", "moved"] {
+        let store = PayloadStore::default();
+        let mut s = base();
+        let mut b = applier();
+        b.apply(&s, &full_delta(&s), &store);
+        freeze(&mut b, &s, &store, &[P], 2);
+        move_q_under(&mut b, &mut s, &store, P, 3);
+        assert_eq!(b.frozen.get(&Q), Some(&P), "{then}: the moved-in item is not held");
+        let before = b.paint_digest();
+        set_frozen(&mut b, &[P, C2]);
+        b.refresh_overrides(&s, &store);
+        assert_eq!(b.frozen.get(&Q), Some(&P), "{then}: the re-sync dropped the held item");
+        if then == "removed" {
+            b.log_removed(true);
+            remove_q(&mut b, &mut s, &store, P, 4);
+            assert!(b.items.contains_key(&Q), "the held record was dropped by the removal");
+            assert!(b.take_removed().is_empty(), "the held item reached the removal log");
+        } else {
+            s.items.get_mut(&Q).unwrap().xform[4] += 20.0;
+            b.apply(&s, &TxDelta { seq: 4, items_upserted: vec![Q], ..TxDelta::default() }, &store);
+            let mut vp = *b.viewport();
+            vp.width /= 2;
+            b.set_viewport(vp);
+            assert!(b.reapply(&s, &store));
+            vp.width *= 2;
+            b.set_viewport(vp);
+            assert!(b.reapply(&s, &store));
+            assert_eq!(b.paint_digest(), before, "the host move showed after the re-sync");
+        }
+    }
+}
+
+/// Unfreezing a nested root keeps what the host placed under it held by the still-frozen
+/// outer root.
+#[test]
+fn a_moved_in_member_stays_held_when_its_nested_root_unfreezes() {
+    let store = PayloadStore::default();
+    let mut s = base();
+    let mut b = applier();
+    b.apply(&s, &full_delta(&s), &store);
+    freeze(&mut b, &s, &store, &[P, C2], 2);
+    move_q_under(&mut b, &mut s, &store, C2, 3);
+    assert!(b.frozen.contains_key(&Q), "the moved-in item is not held");
+    set_frozen(&mut b, &[P]);
+    b.refresh_overrides(&s, &store);
+    assert_eq!(b.frozen.get(&Q), Some(&P), "the nested unfreeze dropped the held item");
+    b.log_removed(true);
+    remove_q(&mut b, &mut s, &store, C2, 4);
+    assert!(b.items.contains_key(&Q), "the held record was dropped by the removal");
+    assert!(b.take_removed().is_empty(), "the held item reached the removal log");
+}
+
 #[test]
 fn frozen_host_removal_matches_unchanged_oracle_after_rewalk() {
     let store = PayloadStore::default();

@@ -890,6 +890,70 @@ fn regression_frozen_still_applies_bypasses_frozen_and_tween_display() {
     }
 }
 
+/// Under `frozen-still-applies` the frozen subtree follows the host tree: a child the host moves
+/// away from a deleted frozen root leaves the frozen set and follows a client tween, painting
+/// what an unfrozen applier paints.
+#[test]
+fn regression_frozen_still_applies_releases_a_child_moved_from_a_deleted_root() {
+    use super::override_tests::{full_delta, in_item, C2};
+    let mut s = base();
+    let store = PayloadStore::default();
+    let mut sabotaged = applier();
+    sabotaged.ov_sabotage.frozen_still_applies = true;
+    let mut unfrozen = applier();
+    for ap in [&mut sabotaged, &mut unfrozen] {
+        ap.apply(&s, &full_delta(&s), &store);
+    }
+    let frozen = [
+        1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0.,
+    ];
+    sabotaged.set_overrides(&[P], &frozen).unwrap();
+    sabotaged.refresh_overrides(&s, &store);
+    assert_eq!(sabotaged.frozen.get(&C1), Some(&P));
+
+    // The host deletes P (and C2) and moves C1 under G in one transaction.
+    s.items.remove(&P);
+    s.items.remove(&C2);
+    s.items.get_mut(&G).unwrap().children = vec![C1];
+    s.items.get_mut(&C1).unwrap().parent = Some(in_item(G));
+    let tx = TxDelta {
+        seq: 2,
+        items_upserted: vec![G, C1],
+        items_removed: vec![P, C2],
+        ..TxDelta::default()
+    };
+    for ap in [&mut sabotaged, &mut unfrozen] {
+        ap.apply(&s, &tx, &store);
+    }
+    assert_eq!(sabotaged.paint_digest(), unfrozen.paint_digest());
+    assert!(
+        !sabotaged.frozen.contains_key(&C1),
+        "the moved child stayed in the frozen set"
+    );
+
+    let mut tween = begin(1, 1, "position:x", vec![102.], 0, 1_000_000);
+    tween.item = C1;
+    let mut r = record(vec![Event::Begin(tween)]);
+    r.poses[0].item = C1;
+    r.poses[0].values[0] = 2.;
+    r.poses[0].values[1] = 3.;
+    for ap in [&mut sabotaged, &mut unfrozen] {
+        ap.tween_tick(&s, &store, 0., Some((0, std::slice::from_ref(&r))));
+        ap.tween_tick(&s, &store, 500_000., None);
+    }
+    assert_eq!(unfrozen.display_local(C1, &s.items[&C1]).xform[4], 52.);
+    assert_eq!(
+        sabotaged.display_local(C1, &s.items[&C1]).xform[4],
+        52.,
+        "the moved child ignored the client tween"
+    );
+    assert_eq!(
+        sabotaged.paint_digest(),
+        unfrozen.paint_digest(),
+        "the sabotaged freeze must paint the tweened child like an unfrozen applier"
+    );
+}
+
 #[test]
 fn regression_frozen_tween_holds_ticks_and_forced_walk_until_unfreeze() {
     use super::override_tests::Q;
