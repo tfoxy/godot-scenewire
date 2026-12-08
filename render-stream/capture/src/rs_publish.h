@@ -41,6 +41,9 @@
 #include "rs_resource_store.h"
 
 namespace grc {
+namespace rs::hints {
+struct Diff;
+}
 namespace rs2 {
 
 // Where published record bytes go. The sequencing a caller must follow is one or more write()
@@ -228,14 +231,11 @@ class Publisher {
     meta_batches_.push_back(std::move(batch));
   }
 
-  // render-stream-15.md "Resource hints": encoded hint and unhint records, written to both sinks
-  // after the next publication's transaction (they wait for one when the hold-back skipped this
-  // frame). Counted in each sink's bytes_total and max_record_bytes only.
-  void add_hint_records(std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> records) {
-    for (auto &record : records) {
-      pending_hints_.push_back(std::move(record));
-    }
-  }
+  // Write newly hinted payloads to the store before queuing the hint and unhint records. Both sinks
+  // write those records after the next publication's transaction and count them only toward
+  // bytes_total and max_record_bytes.
+  void add_hint_records(rs::hints::Diff diff, std::uint64_t frame,
+                        const std::function<void(rs::ResourceStore::Put, const std::string &)> &on_put);
 
   // Writes the magic and a session record to each sink (one flush per sink). Each sink's session
   // is `tmpl` (same session_id) with its own fresh stream_id, transport file, connection null,

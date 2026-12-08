@@ -66,4 +66,9 @@ EncodeResult encode_uastc_ktx2(const Level *levels, size_t level_count,
 bool transcode_rgba8(const grc::rs::PageBytes &ktx2, uint32_t level, std::vector<uint8_t> *rgba,
                      uint32_t *width, uint32_t *height);
 
+// A GOM1 proof of level-0 alpha for the linear LDR ASTC 4x4 transcode of this UASTC KTX2.
+// An invalid or unsupported transcode returns an empty body.
+grc::rs::PageBytes uastc_astc_opacity(const grc::rs::PageBytes &ktx2,
+                                     uint32_t width, uint32_t height);
+
 } // namespace rs::basis

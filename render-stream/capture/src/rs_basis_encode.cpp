@@ -1,10 +1,13 @@
 #include "rs_basis_encode.h"
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 
 #include "encoder/basisu_comp.h"
 #include "transcoder/basisu_transcoder.h"
+#include "transcoder/basisu_astc_helpers.h"
+#include "rs_opacity.h"
 
 namespace rs::basis {
 
@@ -46,6 +49,51 @@ bool transcode_rgba8(const grc::rs::PageBytes &ktx2, uint32_t level, std::vector
 				basist::transcoder_texture_format::cTFRGBA32);
 	} catch (const std::exception &) {
 		return false;
+	}
+}
+
+grc::rs::PageBytes uastc_astc_opacity(const grc::rs::PageBytes &ktx2,
+                                     uint32_t width, uint32_t height) {
+	init();
+	try {
+		basist::ktx2_transcoder t;
+		if (ktx2.size() > std::numeric_limits<uint32_t>::max() ||
+				!t.init(ktx2.data(), uint32_t(ktx2.size())) || !t.is_uastc() ||
+				t.get_dfd_transfer_func() != basist::KTX2_KHR_DF_TRANSFER_LINEAR ||
+				t.get_width() != width || t.get_height() != height || !t.start_transcoding()) {
+			return {};
+		}
+		basist::ktx2_image_level_info info;
+		if (!t.get_image_level_info(info, 0, 0, 0)) return {};
+		const uint32_t cols = info.m_num_blocks_x, rows = info.m_num_blocks_y;
+		grc::rs::PageBytes blocks(size_t(cols) * rows * 16);
+		if (!t.transcode_image_level(0, 0, 0, blocks.data(), info.m_total_blocks,
+				basist::transcoder_texture_format::cTFASTC_4x4_RGBA)) return {};
+		grc::rs::PageBytes alpha(size_t(width) * height);
+		for (uint32_t by = 0; by < rows; ++by) {
+			for (uint32_t bx = 0; bx < cols; ++bx) {
+				astc_helpers::log_astc_block block;
+				uint16_t rgba[64];
+				if (!astc_helpers::unpack_block(blocks.data() + (size_t(by) * cols + bx) * 16,
+						block, 4, 4) ||
+						!astc_helpers::decode_block(block, rgba, 4, 4, astc_helpers::cDecodeModeHDR16)) {
+					return {};
+				}
+				for (uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
+					for (uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
+						const uint16_t a = rgba[(y * 4 + x) * 4 + 3];
+						// For UASTC LDR endpoints this decoder rounds toward zero after
+						// interpolation. Only UNORM16 0xFFFF decodes to half-float 1.0.
+						alpha[(size_t(by * 4 + y) * width) + bx * 4 + x] =
+								a == 0x3C00 ? 255 : a == 0 ? 0 : 1;
+					}
+				}
+			}
+		}
+		return grc::rs::encode_opacity<grc::rs::PageBytes>(
+				width, height, alpha.data(), alpha.size(), 1, 0);
+	} catch (const std::exception &) {
+		return {};
 	}
 }
 

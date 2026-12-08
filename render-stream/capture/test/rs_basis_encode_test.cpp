@@ -15,6 +15,8 @@
 #include <vector>
 
 #include "rs_basis_encode.h"
+#include "encoder/3rdparty/android_astc_decomp.h"
+#include "transcoder/basisu_transcoder.h"
 
 namespace {
 
@@ -59,6 +61,8 @@ Img make(uint32_t w, uint32_t h, int kind) {
 			} else if (kind == 2) {
 				A = r < 0.4 ? 255 * (1.0 - r / 0.4 * 0.5) : (r < 0.45 ? 128 : 0);
 				if (A == 0) R = G = B = 0;
+			} else if (kind == 3) {
+				A = x % 4 == 0 ? 255 : 255 - lcg(seed) % 10;
 			}
 			auto cl = [](double v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v + 0.5); };
 			p[0] = cl(R); p[1] = cl(G); p[2] = cl(B); p[3] = cl(A);
@@ -152,7 +156,67 @@ const Case kCases[] = {
 	{"one1x1", 1, 1, 0, false, 40},
 	{"tall4x130", 4, 130, 2, true, 28},
 	{"smooth256x256", 256, 256, 0, true, 36},
+	{"near-opaque53x39", 53, 39, 3, false, 30},
 };
+
+void check_astc_opacity(const char *name, const grc::rs::PageBytes &ktx2,
+		uint32_t width, uint32_t height, bool opaque, bool near_opaque) {
+	const auto start = std::chrono::steady_clock::now();
+	const auto map = rs::basis::uastc_astc_opacity(ktx2, width, height);
+	const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+	CHECK(map.size() >= 18 && map[16] == 2, "%s: valid GOM1 header", name);
+	if (map.size() < 18) return;
+
+	basist::ktx2_transcoder t;
+	const uint32_t cols = (width + 3) / 4, rows = (height + 3) / 4;
+	std::vector<uint8_t> blocks(size_t(cols) * rows * 16);
+	if (!t.init(ktx2.data(), uint32_t(ktx2.size())) || !t.start_transcoding() ||
+			!t.transcode_image_level(0, 0, 0, blocks.data(), cols * rows,
+					basist::transcoder_texture_format::cTFASTC_4x4_RGBA)) {
+		CHECK(false, "%s: reference ASTC transcode", name);
+		return;
+	}
+
+	const size_t groups_x = (cols + 7) / 8, groups_y = (rows + 7) / 8;
+	std::vector<uint64_t> masks(groups_x * groups_y);
+	size_t mask_offset = 18 + (masks.size() + 3) / 4;
+	for (size_t i = 0; map[17] == 0 && i < masks.size(); ++i) {
+		const auto group = (map.at(18 + i / 4) >> (2 * (i % 4))) & 3;
+		if (group == 1) masks[i] = UINT64_MAX;
+		if (group == 3) {
+			for (unsigned b = 0; b < 8; ++b) masks[i] |= uint64_t(map.at(mask_offset++)) << (8 * b);
+		}
+	}
+	size_t proved = 0, near = 0;
+	for (uint32_t by = 0; by < rows; ++by) {
+		for (uint32_t bx = 0; bx < cols; ++bx) {
+			float rgba[64];
+			const auto *block = blocks.data() + (size_t(by) * cols + bx) * 16;
+			if (!basisu_astc::astc::decompress_hdr(rgba, block, 4, 4)) {
+				CHECK(false, "%s: reference linear decode at %u,%u", name, bx, by);
+				return;
+			}
+			const bool proof = map[17] == 1 || (map[17] == 0 &&
+					(masks[by / 8 * groups_x + bx / 8] & (uint64_t(1) << (by % 8 * 8 + bx % 8))));
+			bool exact = true;
+			for (uint32_t y = 0; y < 4 && by * 4 + y < height; ++y) {
+				for (uint32_t x = 0; x < 4 && bx * 4 + x < width; ++x) {
+					const float alpha = rgba[(y * 4 + x) * 4 + 3];
+					exact &= alpha == 1.f;
+					proved += proof;
+					near += alpha < 1.f && alpha > 0.99f;
+				}
+			}
+			CHECK(proof == exact, "%s: GOM1 proof differs from exact ASTC alpha at %u,%u", name, bx, by);
+		}
+	}
+	CHECK(!opaque || (map[17] == 1 && proved == size_t(width) * height),
+			"%s: opaque texture must be proven in full", name);
+	CHECK(!near_opaque || (near > 0 && proved < size_t(width) * height),
+			"%s: near-opaque texels must stay unproven", name);
+	std::printf("%s ASTC proof: %.2f ms/Mpx, %zu map bytes, %zu/%zu texels proved, %zu near-opaque texels\n",
+			name, ns / (double(width) * height), map.size(), proved, size_t(width) * height, near);
+}
 
 } // namespace
 
@@ -191,6 +255,7 @@ int main(int argc, char **argv) {
 		std::printf("%-14s %ux%u levels=%zu ktx2=%zu bytes encode=%.1f ms\n", c.name, c.w, c.h, chains.back().size(), r.ktx2.size(), ms);
 		if (!r.ok) continue;
 		validate(c.name, r.ktx2, chains.back());
+		check_astc_opacity(c.name, r.ktx2, c.w, c.h, c.kind < 2, c.kind == 3);
 		if (man) {
 			FILE *f = std::fopen((emit + "/" + c.name + ".ktx2").c_str(), "wb");
 			std::fwrite(r.ktx2.data(), 1, r.ktx2.size(), f);

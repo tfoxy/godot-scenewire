@@ -12,6 +12,7 @@
 #include "report.h"
 #include "rs2_codec.h"
 #include "rs2_diff.h"
+#include "rs_hints.h"
 #include "rs_payload_rest.h"
 #include "rs_records.h"
 
@@ -477,6 +478,43 @@ Publisher::Publisher(RecordSink *full, RecordSink *patch, SabotageConfig sabotag
   }
 }
 
+void Publisher::add_hint_records(
+    rs::hints::Diff diff, std::uint64_t frame,
+    const std::function<void(rs::ResourceStore::Put, const std::string &)> &on_put) {
+  for (const rs::hints::Entry *entry : diff.hinted) {
+    if (entry->body == nullptr) {
+      continue;  // hint-unknown-hash has no body
+    }
+    TextureEntry shape;
+    shape.hash = entry->hint.hash;
+    shape.format = entry->hint.format;
+    shape.width = entry->hint.width;
+    shape.height = entry->hint.height;
+    shape.mipmaps = entry->hint.mipmaps;
+    std::string error;
+    if (!store_->has(shape.hash)) {
+      const auto put = store_->put(shape, entry->body, frame, &error);
+      on_put(put, error);
+    }
+    for (const auto &body : entry->variant_bodies) {
+      for (const TextureVariant &variant : entry->hint.variants) {
+        if (variant.hash == body.first && !store_->has(variant.hash)) {
+          const auto put = store_->put_variant(shape, variant, body.second, frame, &error);
+          on_put(put, error);
+        } else if (stamp_version_ >= ProtocolVersion::V23 &&
+                   variant.encoding == VariantEncoding::Uastc &&
+                   variant.opacity_hash == body.first && !store_->has(variant.opacity_hash)) {
+          const auto put = store_->put_opacity(variant.opacity_hash, body.second, frame, &error);
+          on_put(put, error);
+        }
+      }
+    }
+  }
+  for (auto &record : diff.records) {
+    pending_hints_.push_back(std::move(record));
+  }
+}
+
 bool Publisher::start(const Session &tmpl) {
   if (lanes_[0].sink == nullptr && lanes_[1].sink == nullptr) {
     return false;
@@ -804,6 +842,24 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
       continue;
     }
     for (const rs2::TextureVariant &variant : entry.variants) {
+      if (stamp_version_ >= ProtocolVersion::V23 && variant.encoding == rs2::VariantEncoding::Uastc &&
+          !variant.opacity_hash.empty() && !store_->has(variant.opacity_hash)) {
+        const auto map = published.payloads.find(variant.opacity_hash);
+        if (map == published.payloads.end() || map->second == nullptr) {
+          error_ = "resource-store-failed: no payload for opacity hash " + variant.opacity_hash;
+          return false;
+        }
+        std::string why;
+        const auto put = store_->put_opacity(variant.opacity_hash, map->second, frame, &why);
+        if (events_ && put != rs::ResourceStore::Put::Present) {
+          events_("store", variant.opacity_hash, map->second->identity_size(),
+                  put == rs::ResourceStore::Put::Stored, frame);
+        }
+        if (put == rs::ResourceStore::Put::Failed) {
+          error_ = "resource-store-failed: " + why;
+          return false;
+        }
+      }
       // G8kp's `block` (`<hash>.grt`) and G8ku's `uastc` (`<hash>.ktx2`, render-stream-9.md "KTX2
       // payload"); etc1s is G8ke's.
       if ((variant.encoding != rs2::VariantEncoding::Block &&

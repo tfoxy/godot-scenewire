@@ -1019,7 +1019,8 @@ std::string result_json() {
   if (g_stream.gate8.speaks_v8()) {
     json.key("gate8").object_begin();
     json.field("file_stream_version", static_cast<int64_t>(
-                   g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? 22
+                   g_stream.gate8.file_version == rs2::ProtocolVersion::V23 ? 23
+                   : g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? 22
                    : g_stream.gate8.speaks_v19()   ? 19
                    : g_stream.gate8.speaks_v18()   ? 18
                    : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? 17
@@ -2772,6 +2773,8 @@ void stream_start() {
       }
       return;
     }
+    g_stream.basis_config.astc_opacity =
+        prepare_only || (opacity_maps && gate8.file_version >= rs2::ProtocolVersion::V23);
     rs::texture_delivery_set_basis(g_stream.basis, g_stream.basis_config);
     // VS2 (viewport-surfaces-design.md D3): a bad GRC_VIEWPORTS / GRC_VIEWPORT_SABOTAGE (read at
     // load) refuses the stream here, like every other GRC_* value.
@@ -3368,9 +3371,7 @@ void stream_start() {
   // ID3: GRC_STREAM_VERSION=14 selects /14 (render-stream-14.md): /13 plus item_meta v2.
   // GRC_STREAM_VERSION=15 selects /15 (render-stream-15.md): /14 plus hints and size_override.
   // VS2: GRC_STREAM_VERSION=16 selects /16 (render-stream-16.md): /15 plus viewport surfaces.
-  session.version = g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? rs2::ProtocolVersion::V22
-                  : g_stream.gate8.file_version == rs2::ProtocolVersion::V21 ? rs2::ProtocolVersion::V21
-                  : g_stream.gate8.file_version == rs2::ProtocolVersion::V20 ? rs2::ProtocolVersion::V20
+  session.version = g_stream.gate8.file_version >= rs2::ProtocolVersion::V20 ? g_stream.gate8.file_version
                     : g_stream.gate8.speaks_v19() ? rs2::ProtocolVersion::V19
                     : g_stream.gate8.speaks_v18()   ? rs2::ProtocolVersion::V18
                     : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? rs2::ProtocolVersion::V17
@@ -3917,7 +3918,7 @@ void stream_start() {
                                                    rs2::kSubprotocolV11, rs2::kSubprotocolV12,
                                                    rs2::kSubprotocolV13, rs2::kSubprotocolV14,
                                                    rs2::kSubprotocolV15, rs2::kSubprotocolV16,
-                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20, rs2::kSubprotocolV21, rs2::kSubprotocolV22};
+                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20, rs2::kSubprotocolV21, rs2::kSubprotocolV22, rs2::kSubprotocolV23};
     {
       // ID3: the list itself, for the pure-path check (identical without a v2 grant).
       std::string names;
@@ -5250,40 +5251,20 @@ void hints_file(uint64_t frame) {
   for (const rs::hints::Entry *entry : d.hinted) {
     ++g_hints.file_hints;
     hints_log(frame, "file", false, entry->hint.hash, entry->hint.cause, entry->hint.priority);
-    if (entry->body == nullptr) {
-      continue;  // hint-unknown-hash: nothing to store
-    }
-    rs2::TextureEntry shape;
-    shape.hash = entry->hint.hash;
-    shape.format = entry->hint.format;
-    shape.width = entry->hint.width;
-    shape.height = entry->hint.height;
-    shape.mipmaps = entry->hint.mipmaps;
-    std::string error;
-    const auto count = [&error](rs::ResourceStore::Put put) {
-      if (put == rs::ResourceStore::Put::Stored) {
-        ++g_hints.store_writes;
-      } else if (put == rs::ResourceStore::Put::Failed) {
-        ++g_hints.store_failures;
-        log_line("hints: store write failed: " + error);
-      }
-    };
-    if (!g_stream.store->has(shape.hash)) {
-      count(g_stream.store->put(shape, entry->body, frame, &error));
-    }
-    for (const auto &body : entry->variant_bodies) {
-      for (const rs2::TextureVariant &variant : entry->hint.variants) {
-        if (variant.hash == body.first && !g_stream.store->has(variant.hash)) {
-          count(g_stream.store->put_variant(shape, variant, body.second, frame, &error));
-        }
-      }
-    }
   }
   for (const std::string &hash : d.unhinted) {
     ++g_hints.file_unhints;
     hints_log(frame, "file", true, hash, rs2::HintCause::Create, 0);
   }
-  g_stream.publisher->add_hint_records(std::move(d.records));
+  g_stream.publisher->add_hint_records(std::move(d), frame,
+      [](rs::ResourceStore::Put put, const std::string &error) {
+        if (put == rs::ResourceStore::Put::Stored) {
+          ++g_hints.store_writes;
+        } else if (put == rs::ResourceStore::Put::Failed) {
+          ++g_hints.store_failures;
+          log_line("hints: store write failed: " + error);
+        }
+      });
 }
 
 void hints_add_warm(rs::WarmHint &warm, rs2::HintCause cause,

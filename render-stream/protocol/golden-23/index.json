@@ -1,0 +1,18 @@
+{
+  "schema": "render-stream-23-golden-index/1",
+  "protocol": "render-stream/23",
+  "valid": [
+    {
+      "file": "uastc-opacity.rs23",
+      "sha256": "ea32efaae6e1fa1b362442e3f9f922eda1d3672379305b6ac67239a75064a4eb"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid/uastc-opacity.rs22",
+      "sha256": "44d4f35cf3cae3f19ffc501d8ac7e47ad47c289c96176689c769241cf8f0bc1a",
+      "version": 22,
+      "error": "meta-schema"
+    }
+  ]
+}

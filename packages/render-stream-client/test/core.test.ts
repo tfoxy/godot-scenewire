@@ -152,6 +152,51 @@ function harness(
 
 const bytes = new Uint8Array([1, 2, 3]).buffer;
 
+describe("WasmStreamCore diagnostics", () => {
+  it("passes the core's cover and released payload diagnostics through loop stats", () => {
+    const { core, instances } = harness();
+    const h = loopHarness();
+    Object.assign(h.core, {
+      coverStats: () => core.coverStats(),
+      residency: () => core.residency(),
+    });
+    expect(h.loop.stats().cover).toBeUndefined();
+    core.beginConnection(12);
+    Object.assign(instances[0], {
+      cover_json: () =>
+        JSON.stringify({
+          culled_draws: 3,
+          culled_tiles: 9,
+          tile_hidden_pixels: 4096,
+          drawn_ops: 2,
+        }),
+      residency_json: () =>
+        JSON.stringify({
+          entries: 2,
+          bytes: 64,
+          gl_texture_bytes: 1024,
+          pinned_bytes: 48,
+          released_textures: 1,
+          released_texture_bytes: 512,
+          released_total: 7,
+        }),
+    });
+    expect(h.loop.stats()).toMatchObject({
+      cover: {
+        culledDraws: 3,
+        culledTiles: 9,
+        tileHiddenPixels: 4096,
+        drawnOps: 2,
+      },
+      residency: {
+        releasedTextures: 1,
+        releasedTextureBytes: 512,
+        releasedTotal: 7,
+      },
+    });
+  });
+});
+
 describe("WasmStreamCore flip-books", () => {
   it.each([
     false,

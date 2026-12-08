@@ -97,7 +97,8 @@ struct Entry {
   PayloadPtr body;
   std::vector<std::pair<std::string, PayloadPtr>> variant_bodies;
   std::shared_ptr<const std::vector<std::uint8_t>> record;
-  std::shared_ptr<const std::vector<std::uint8_t>> record20;  // the encoded resource_hint
+  std::shared_ptr<const std::vector<std::uint8_t>> record20;  // includes block opacity
+  std::shared_ptr<const std::vector<std::uint8_t>> record23;  // also includes UASTC opacity
   bool in_state = false;  // the current captured state names `hint.hash`
   bool admitted = false;  // within the budget: hinted
   bool removed = false;   // freed, changed or disarmed: unhinted wherever it was sent

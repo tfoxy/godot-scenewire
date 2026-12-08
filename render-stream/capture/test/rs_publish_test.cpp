@@ -43,8 +43,10 @@
 #include "test_paths.h"
 #include "rs2_golden_states.h"
 #include "rs2_snapshot.h"
+#include "rs_hints.h"
 #include "rs_mesh_payload.h"
 #include "rs_mirror.h"
+#include "rs_opacity.h"
 #include "rs_shader_payload.h"
 #include "rs_publish.h"
 #include "rs_file_writer.h"
@@ -932,6 +934,89 @@ void test_tmp_dir_cleanup() {
 
 std::string sha_of(const std::vector<std::uint8_t> &bytes) {
   return grc::sha256_hex(bytes.data(), bytes.size());
+}
+
+void test_uastc_hint_file_store() {
+  struct HintSink : MemoryRecordSink {
+    std::string map_path;
+    std::vector<std::uint8_t> map_at_hint;
+
+    bool write(const std::vector<std::uint8_t> &bytes) override {
+      if (contains(bytes, "\"type\":\"resource_hint\"")) {
+        map_at_hint = read_bytes(map_path);
+      }
+      return MemoryRecordSink::write(bytes);
+    }
+  };
+
+  const std::string fixtures = std::string(GRC_GOLDEN2_DIR) + "/../golden-9/payloads/";
+  const auto decoded = read_bytes(fixtures + "dec.grt");
+  const auto ktx2 = read_bytes(fixtures + "ktx2-4x4.ktx2");
+  check(!decoded.empty() && !ktx2.empty(), "read /9 texture fixtures");
+  const std::vector<std::uint8_t> rgba(4 * 4 * 4, 255);
+  const auto opacity = grc::rs::encode_opacity(4, 4, rgba.data(), rgba.size(), 4, 3);
+
+  TextureVariant variant;
+  variant.encoding = VariantEncoding::Uastc;
+  variant.hash = sha_of(ktx2);
+  variant.payload_bytes = ktx2.size();
+  variant.has_params = true;
+  variant.params = "basisu-1.60/uastc-l1/zstd6/linear";
+  variant.opacity_hash = sha_of(opacity);
+  variant.opacity_payload_bytes = opacity.size();
+
+  const auto payload = [](const std::vector<std::uint8_t> &bytes) {
+    return std::make_shared<grc::rs::PayloadBytes>(bytes.begin(), bytes.end());
+  };
+  grc::rs::hints::Entry entry;
+  entry.hint.hash = sha_of(decoded);
+  entry.hint.format = "RGBA8";
+  entry.hint.width = 4;
+  entry.hint.height = 4;
+  entry.hint.payload_bytes = decoded.size();
+  entry.hint.variants = {variant};
+  entry.body = payload(decoded);
+  entry.variant_bodies = {{variant.hash, payload(ktx2)}, {variant.opacity_hash, payload(opacity)}};
+
+  for (ProtocolVersion version : {ProtocolVersion::V22, ProtocolVersion::V23}) {
+    const bool has_opacity = version == ProtocolVersion::V23;
+    const std::string dir = tmp_dir(has_opacity ? "uastc-hint-23" : "uastc-hint-22");
+    grc::rs::FileWriter writer;
+    grc::rs::ResourceStore store;
+    std::string error;
+    check(store.open(dir, &error), "open hint store: " + error);
+    store.set_writer(&writer);
+    HintSink full;
+    full.map_path = dir + "/sha256/" + variant.opacity_hash + ".gom1";
+    full.open("memory://full");
+    Publisher publisher(&full, nullptr, SabotageConfig(), golden_policy(), &store);
+    publisher.set_former(&writer);
+    Session session = make_template();
+    session.version = version;
+    check(publisher.start(session), "start UASTC file hint recording");
+
+    entry.hint.wire_version = version;
+    const auto record =
+        std::make_shared<const std::vector<std::uint8_t>>(encode_resource_hint(entry.hint));
+    grc::rs::hints::Diff diff;
+    diff.records.push_back(record);
+    diff.hinted.push_back(&entry);
+    publisher.add_hint_records(std::move(diff), 1,
+        [](grc::rs::ResourceStore::Put put, const std::string &why) {
+          check(put == grc::rs::ResourceStore::Put::Stored, "store hinted body: " + why);
+        });
+    check(publisher.publish(Captured(), 1, 0), "publish a frame without the hinted texture");
+    check(writer.drain(&error), "write the hinted bodies and records: " + error);
+    check(read_bytes(dir + "/sha256/" + entry.hint.hash + ".grt") == decoded &&
+              read_bytes(dir + "/sha256/" + variant.hash + ".ktx2") == ktx2,
+          "both versions store the decoded and UASTC bodies");
+    check(has_opacity ? full.map_at_hint == opacity : full.map_at_hint.empty(),
+          "the file sink can read the UASTC opacity body when it writes the /23 hint only");
+    const auto hint = nth_write(full, 3);
+    check(hint == *record && contains(hint, variant.opacity_hash) == has_opacity,
+          "published file hint references the stored map only at /23");
+    publisher.finish(EndReason::Shutdown);
+  }
 }
 
 // The record types of a sink's writes after magic and session: 'r' resource, 't' transaction.
@@ -2091,6 +2176,7 @@ int main() {
   test_start_v4();
   test_resources_info();
   test_store_directory();
+  test_uastc_hint_file_store();
   test_inline_records();
   test_mesh_payloads();
   test_start_v5();

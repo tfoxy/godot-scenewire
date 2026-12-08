@@ -196,7 +196,7 @@ export interface RenderStreamClientOptions {
   resourceHints?: boolean;
   /** Play announced Godot tweens locally. Opt-in, approximate parity; requires /17 or later. /19 also grants material parameters; select a /19 endpoint explicitly. Default false. */
   clientTweens?: boolean;
-  /** Play announced texture flip-books locally. Requires an explicit /22 endpoint. Default false. */
+  /** Play announced texture flip-books locally. Requires a /22 or later endpoint. Default false. */
   clientFlipbooks?: boolean;
   /** Pending named texture payloads draw white by default. "none" omits affected draws until
    * their payload arrives. "preview" draws /21 loading previews when available, otherwise omits

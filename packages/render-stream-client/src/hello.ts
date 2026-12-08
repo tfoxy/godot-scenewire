@@ -72,7 +72,8 @@ export function helloV9(
     | "render-stream/19"
     | "render-stream/20"
     | "render-stream/21"
-    | "render-stream/22" = "render-stream/9",
+    | "render-stream/22"
+    | "render-stream/23" = "render-stream/9",
   liveCoding = "",
 ): Record<string, unknown> {
   return {
@@ -169,7 +170,9 @@ export function coreStartOptions(
     format: transparentClear ? "rgba8" : "rgb10a2",
     texture_encodings:
       variantPolicy === undefined ? "block,decoded" : TRANSCODER_ENCODINGS,
-    ...(variantPolicy === undefined ? {} : { variant_policy: variantPolicy }),
+    ...(variantPolicy === undefined
+      ? {}
+      : { transcoder: true, variant_policy: variantPolicy }),
     live_protocol: protocol,
     ...(previews !== undefined
       ? { loading_previews: previewRequest(protocol, previews) }
@@ -233,9 +236,9 @@ export function clientProtocol(
   clientTweens = false,
   clientFlipbooks = false,
 ): RenderStreamProtocol {
-  if (clientFlipbooks && protocol !== 22)
+  if (clientFlipbooks && protocol < 22)
     throw new TypeError(
-      "render-stream client: clientFlipbooks needs protocol 22",
+      "render-stream client: clientFlipbooks needs protocol 22 or later",
     );
   if (clientTweens && protocol < 17)
     throw new TypeError(
@@ -331,9 +334,9 @@ export function clientHello(
   if (loadingPreviews !== undefined)
     hello.loading_previews = previewRequest(f.protocol, loadingPreviews);
   if (f.clientFlipbooks) {
-    if (f.protocol !== 22)
+    if (f.protocol < 22)
       throw new TypeError(
-        "render-stream client: clientFlipbooks needs protocol 22",
+        "render-stream client: clientFlipbooks needs protocol 22 or later",
       );
     hello.client_flipbooks = true;
   }

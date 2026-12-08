@@ -164,6 +164,7 @@ export interface GswRs {
   restore_json(): string;
   // Live mode's residency and budget.
   residency_json(): string;
+  cover_json?(): string;
   /** W11c: "" when a GET of the hash is allowed, else the `inline-fetch-zero` refusal. */
   check_fetch(hash: string): string;
   // PM6b: /12 GPU particles (particles.ts).

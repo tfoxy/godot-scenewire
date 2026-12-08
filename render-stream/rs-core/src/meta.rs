@@ -2792,8 +2792,15 @@ fn check_variants(ck: &mut Ck, v: Value, what: &str, version: u8) -> Result<Vec<
             ));
         };
         let opacity = if has_opacity {
-            if encoding != VariantEncoding::Block {
-                return Err(err(ck, "opacity is only legal on block variants"));
+            if encoding != VariantEncoding::Block
+                && !(version >= 23 && encoding == VariantEncoding::Uastc)
+            {
+                let detail = if version >= 23 {
+                    "opacity is only legal on block and uastc variants"
+                } else {
+                    "opacity is only legal on block variants"
+                };
+                return Err(err(ck, detail));
             }
             let value = ck.fields(v.at(5), &["hash", "payload_bytes"])
                 .and_then(|f| Some((ck.hash(f.at(0))?, ck.int_ge(f.at(1), 1)? as u64)));
@@ -5218,6 +5225,27 @@ mod stretch_visible_tests {
 #[cfg(test)]
 mod opacity_schema_tests {
     use super::*;
+
+    #[test]
+    fn uastc_opacity_requires_version_twenty_three() {
+        for encoding in ["uastc", "etc1s"] {
+            let json = format!(
+                r#"[{{"encoding":"{encoding}","hash":"{}","payload_bytes":30,"format":null,"params":"basisu-1.60/uastc-l1/zstd6/linear","opacity":{{"hash":"{}","payload_bytes":18}}}}]"#,
+                "11".repeat(32),
+                "22".repeat(32),
+            );
+            let doc = Doc::parse(json.as_bytes()).ok().unwrap();
+            for version in [19, 20, 22, 23] {
+                let mut ck = Ck::new(&doc, 0);
+                let result = check_variants(&mut ck, doc.root(), "test", version);
+                if version == 23 && encoding == "uastc" {
+                    assert_eq!(result.unwrap()[0].opacity, Some((Hash([0x22; 32]), 18)));
+                } else {
+                    assert_eq!(result.unwrap_err().code, "meta-schema");
+                }
+            }
+        }
+    }
 
     #[test]
     fn opacity_variant_is_accepted_at_twenty() {

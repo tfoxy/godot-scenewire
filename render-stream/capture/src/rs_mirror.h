@@ -1323,6 +1323,7 @@ class Mirror {
     std::string uastc_hash;
     std::string uastc_params;
     PayloadPtr uastc_bytes;
+    OpacityPayload uastc_opacity;
     BasisResult basis_result = BasisResult::Pending;
     // Canvas fields (kind == Canvas only).
     bool has_diffuse = false;

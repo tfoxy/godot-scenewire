@@ -160,6 +160,59 @@ mod tests {
         validate_recording(&gone, Options::new(15)).expect("unhinted before the transaction");
     }
 
+    #[test]
+    fn uastc_hint_opacity_must_agree_with_the_transaction() {
+        let data = golden("golden-23/uastc-opacity.rs23");
+        let spans = wire::split_records(&data, 23).unwrap();
+        let session = spans[0];
+        let resource = spans[1];
+        let tx = spans[2];
+        let tx_bytes = tx.bytes(&data);
+        let meta_len = wire::le_u32(tx_bytes, 4) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&tx_bytes[8..8 + meta_len]).unwrap();
+        let texture = &meta["textures"][0];
+        assert_eq!(texture["variants"][0]["encoding"], "uastc");
+        assert!(texture["variants"][0]["opacity"].is_object());
+        let mut hint = serde_json::json!({
+            "type": "resource_hint",
+            "hash": texture["hash"],
+            "kind": "texture",
+            "format": texture["format"],
+            "source_format": texture["source_format"],
+            "width": texture["width"],
+            "height": texture["height"],
+            "mipmaps": texture["mipmaps"],
+            "payload_bytes": texture["payload_bytes"],
+            "variants": texture["variants"],
+            "path": null,
+            "cause": "warm",
+            "priority": 0,
+            "blocks": [],
+        });
+        let accept = |hint: &serde_json::Value| {
+            let mut validator =
+                Validator::new(session.bytes(&data), session.offset, Options::new(23)).unwrap();
+            let record = record(&hint.to_string());
+            assert!(matches!(
+                validator.accept(&record, resource.offset).unwrap(),
+                Accepted::ResourceHint { .. }
+            ));
+            validator
+                .accept(resource.bytes(&data), resource.offset + record.len())
+                .unwrap();
+            validator.accept(tx_bytes, tx.offset + record.len())
+        };
+        assert!(matches!(accept(&hint).unwrap(), Accepted::Transaction));
+        hint["variants"][0]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("opacity");
+        let Err(error) = accept(&hint) else {
+            panic!("a UASTC hint without the transaction's opacity reference was accepted");
+        };
+        assert_eq!(error.code, "hint-meta", "{error}");
+    }
+
     /// golden-15's hints lane transcodes to its `hints.rs14` twin byte for byte, which validates at
     /// /14; `--to 13` (through /14) validates at /13; a re-stamped golden-14 lane goes back to
     /// itself.

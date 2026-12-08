@@ -96,6 +96,8 @@ class ResourceStore {
   Put put_variant(const rs2::TextureEntry &entry, const rs2::TextureVariant &variant,
                   const PayloadPtr &payload, std::uint64_t frame, std::string *error);
   // Stores a complete GRM1 payload whose SHA-256 is `surface.hash` (G5e), as put() does.
+  Put put_opacity(const std::string &hash, const PayloadPtr &payload,
+                  std::uint64_t frame, std::string *error);
   Put put_mesh(const rs2::MeshSurface &surface, const PayloadPtr &payload, std::uint64_t frame,
                std::string *error);
   // Stores a complete GRP1 payload whose SHA-256 is `shader.hash` (G55d, render-stream-5.md

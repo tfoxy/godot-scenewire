@@ -655,8 +655,25 @@ impl PayloadStore {
         self.opacity_maps
     }
 
-    /// Bind only original block variants. Construct on first staging need and share by map hash;
-    /// unused map bodies need no table, and the cover walk never decodes wire bytes.
+    /// Would the selected variant use a map? Before transcode, ASTC support lets the fetch
+    /// run alongside the KTX2. Once staged, the format of the actual pixels is authoritative.
+    pub(super) fn may_use_opacity_map(
+        &self,
+        variant: &crate::state::TextureVariant,
+        astc_available: bool,
+    ) -> bool {
+        use crate::state::VariantEncoding;
+        match variant.encoding {
+            VariantEncoding::Block => true,
+            VariantEncoding::Uastc => self.textures.get(&variant.hash).map_or(astc_available, |px| {
+                px.format == "ASTC_4x4"
+            }),
+            _ => false,
+        }
+    }
+
+    /// Bind original block maps and UASTC maps for ASTC 4x4 pixels. Build tables on first
+    /// use and share them by map hash.
     pub fn prepare_opacity_maps(&mut self, state: &crate::state::ResolvedState) {
         use crate::state::{EntryStatus, TextureKind, VariantEncoding};
         use gsw_canvas_draw_list::opacity::Opacity;
@@ -665,8 +682,24 @@ impl PayloadStore {
         for t in state.textures.values().filter(|t| {
             t.kind == TextureKind::Image && t.status == EntryStatus::Ok
         }) {
-            for v in t.variants.iter().filter(|v| v.encoding == VariantEncoding::Block) {
-                let map = v.opacity.map(|(h, _)| h);
+            for v in &t.variants {
+                let map_hash = v.opacity.map(|(h, _)| h);
+                let map = match v.encoding {
+                    VariantEncoding::Block => map_hash,
+                    VariantEncoding::Uastc => {
+                        let Some(px) = self.textures.get_mut(&v.hash) else { continue; };
+                        if px.format == "ASTC_4x4" {
+                            map_hash
+                        } else {
+                            if px.format == "RGBA8" && map_hash.is_some() {
+                                // A proof-bearing UASTC variant is eligible only as ASTC.
+                                px.opacity = None;
+                            }
+                            None
+                        }
+                    }
+                    _ => continue,
+                };
                 bindings.entry(v.hash).and_modify(|old| {
                     // Conflicting bindings cannot assign a proof to shared payload pixels.
                     if *old != map { *old = None; }
@@ -703,14 +736,14 @@ impl PayloadStore {
         }
     }
 
-    /// Map bodies of referenced original block payloads share their residency protection.
+    /// Map bodies usable by referenced payloads share their residency protection.
     pub fn protect_opacity_maps(
         &self, state: &crate::state::ResolvedState, referenced: &mut HashSet<Hash>,
     ) {
         if !self.opacity_maps { return; }
         for t in state.textures.values() {
             for v in &t.variants {
-                if v.encoding == crate::state::VariantEncoding::Block && referenced.contains(&v.hash) {
+                if referenced.contains(&v.hash) && self.may_use_opacity_map(v, false) {
                     if let Some((hash, _)) = v.opacity { referenced.insert(hash); }
                 }
             }

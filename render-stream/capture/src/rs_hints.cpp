@@ -109,7 +109,20 @@ std::shared_ptr<Entry> make_entry(Source source, std::uint64_t priority) {
     entry->hint.wire_version = rs2::ProtocolVersion::V20;
     entry->record20 = std::make_shared<const std::vector<std::uint8_t>>(
         rs2::encode_resource_hint(entry->hint));
-  } else entry->record20 = entry->record;
+  } else {
+    entry->record20 = entry->record;
+  }
+  const bool uastc_opacity = maps && std::any_of(entry->hint.variants.begin(), entry->hint.variants.end(),
+      [](const rs2::TextureVariant &v) {
+        return v.encoding == rs2::VariantEncoding::Uastc && !v.opacity_hash.empty();
+      });
+  if (uastc_opacity) {
+    entry->hint.wire_version = rs2::ProtocolVersion::V23;
+    entry->record23 = std::make_shared<const std::vector<std::uint8_t>>(
+        rs2::encode_resource_hint(entry->hint));
+  } else {
+    entry->record23 = entry->record20;
+  }
   return entry;
 }
 
@@ -284,7 +297,13 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     if (!entry->admitted || entry->in_state || sent->hinted.count(entry->hint.hash) != 0) {
       continue;
     }
-    out->records.push_back(version >= rs2::ProtocolVersion::V20 ? entry->record20 : entry->record);
+    if (version >= rs2::ProtocolVersion::V23) {
+      out->records.push_back(entry->record23);
+    } else if (version >= rs2::ProtocolVersion::V20) {
+      out->records.push_back(entry->record20);
+    } else {
+      out->records.push_back(entry->record);
+    }
     out->hinted.push_back(entry);
     sent->hinted[entry->hint.hash] = Sent::Hinted{frame, false};
   }

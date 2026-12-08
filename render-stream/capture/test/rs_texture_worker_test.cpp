@@ -126,6 +126,7 @@ void test_basis_lookup_only() {
   check(seed.outcome().ok && texture_cache().stats().entries == 1, "encode one warm cache entry");
 
   BasisConfig config;
+  config.astc_opacity = true;
   config.encode_workers = 0;
   config.min_px = 1;
   texture_delivery_set_basis(true, config);
@@ -169,13 +170,28 @@ void test_basis_lookup_only() {
               warm_state.variants.front().hash == seed.outcome().hash &&
               payload != frame.payloads.end() && *payload->second == *seed.outcome().ktx2,
           "warm texture offers decoded and the verified UASTC variant");
+    const auto &opacity = submitted[0]->outcome().opacity;
+    check(opacity.body != nullptr && opacity.payload_bytes >= 18 &&
+              warm_state.variants.size() == 1 && !opacity.hash.empty() &&
+              warm_state.variants.front().opacity_hash == opacity.hash &&
+              warm_state.variants.front().opacity_payload_bytes == opacity.payload_bytes &&
+              frame.payloads.count(opacity.hash) == 1,
+          "a previously prepared UASTC entry gains an opacity map on lookup");
+    const auto before = texture_cache().stats();
+    BasisJob cached(1, 1, warm.hash, warm_bytes, "RGBA8", 8, 8, false, warm.source_key);
+    run_basis_job(&cached, config);
+    const auto after = texture_cache().stats();
+    check(cached.outcome().cache == "hit" && cached.outcome().opacity.hash == opacity.hash &&
+              cached.outcome().opacity.body != nullptr && after.hits == before.hits + 2 &&
+              after.puts == before.puts,
+          "warm lookup reads both KTX2 and GOM1 from the cache");
     check(cold_state.hash == cold.hash && cold_state.variants.size() == 1 &&
               cold_state.variants.front().encoding == grc::rs2::VariantEncoding::Block,
           "cold texture offers decoded and block");
   }
   const auto stats = texture_delivery_basis_stats();
   check(stats.cache_hits == 1 && stats.encodes_run == 0 && stats.uastc_failed == 0 &&
-            texture_cache().stats().entries == 1,
+            texture_cache().stats().entries == 2,
         "lookup-only records one hit, zero encodes, and no error on a miss");
   texture_encode_pool().stop();
   texture_delivery_set_basis(false, BasisConfig());

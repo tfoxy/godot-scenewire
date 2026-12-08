@@ -346,6 +346,7 @@ inline constexpr const char *kSubprotocolV17 = "render-stream.17";
 inline constexpr const char *kSubprotocolV20 = "render-stream.20";
 inline constexpr const char *kSubprotocolV21 = "render-stream.21";
 inline constexpr const char *kSubprotocolV22 = "render-stream.22";
+inline constexpr const char *kSubprotocolV23 = "render-stream.23";
 inline constexpr const char *kSubprotocolV19 = "render-stream.19";
 inline constexpr const char *kSubprotocolV18 = "render-stream.18";
 

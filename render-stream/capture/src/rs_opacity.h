@@ -9,11 +9,12 @@
 namespace grc::rs {
 // GOM1 level-0 proof, cell_log2=2. Other channels and lower mip levels are irrelevant.
 // An absent alpha channel is exactly opaque. Invalid input produces no proof.
-inline std::vector<std::uint8_t> encode_opacity(std::uint32_t width, std::uint32_t height,
+template <typename Bytes = std::vector<std::uint8_t>>
+inline Bytes encode_opacity(std::uint32_t width, std::uint32_t height,
     const std::uint8_t *pixels, std::size_t bytes, unsigned stride, int alpha) {
   if (!width || !height || !pixels || !stride || alpha >= static_cast<int>(stride) ||
       static_cast<std::uint64_t>(width) * height > bytes / stride) return {};
-  std::vector<std::uint8_t> out{'G', 'O', 'M', '1', 13, 10, 26, 10};
+  Bytes out{'G', 'O', 'M', '1', 13, 10, 26, 10};
   for (auto n : {width, height})
     for (unsigned i = 0; i < 4; ++i) out.push_back(n >> (8 * i));
   out.push_back(2);

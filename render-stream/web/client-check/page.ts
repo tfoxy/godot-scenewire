@@ -37,6 +37,7 @@ const api = {
     /** VS4: the client's `viewports` option (undefined: the package's default, on). */
     viewports?: boolean;
     textureTranscoder?: TextureTranscoderOptions;
+    resourceHoldMs?: number;
   }) {
     if (mounted) throw new Error("already mounted");
     const mount = ++mounts;
@@ -52,6 +53,7 @@ const api = {
       applyOn: o.applyOn,
       viewports: o.viewports,
       textureTranscoder: o.textureTranscoder,
+      resourceHoldMs: o.resourceHoldMs,
       onStatus: (s) => {
         statuses.push({ ...s, t: performance.now(), mount });
         if (s.kind === "connecting" && heapAtStart[mount] === undefined) {

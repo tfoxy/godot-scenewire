@@ -236,12 +236,45 @@ void test_matches_golden_inline_rs2() {
   check_against_golden("inline.rs2", all);
 }
 
+void test_uastc_opacity_wire_version() {
+  Transaction transaction = full_txn(golden::state(1));
+  transaction.textures = {golden::texture_a(1, golden::kHashA1)};
+  auto &variant = transaction.textures.front().variants.emplace_back();
+  variant.encoding = VariantEncoding::Uastc;
+  variant.hash = std::string(64, '1');
+  variant.payload_bytes = 128;
+  variant.has_params = true;
+  variant.params = "basisu-1.60/uastc-l1/zstd6/linear";
+  ResourceHint hint;
+  hint.variants = {variant};
+
+  transaction.version = ProtocolVersion::V22;
+  hint.wire_version = ProtocolVersion::V22;
+  const auto previous_transaction = encode_transaction(transaction);
+  const auto previous_hint = encode_resource_hint(hint);
+  variant.opacity_hash = std::string(64, '2');
+  variant.opacity_payload_bytes = 18;
+  hint.variants = {variant};
+
+  check(encode_transaction(transaction) == previous_transaction, "/22 transaction omits UASTC opacity");
+  check(encode_resource_hint(hint) == previous_hint, "/22 hint omits UASTC opacity");
+  transaction.version = ProtocolVersion::V23;
+  hint.wire_version = ProtocolVersion::V23;
+  const std::string expected = ",\"opacity\":{\"hash\":\"" + variant.opacity_hash + "\",\"payload_bytes\":18}";
+  const auto has_reference = [&](const std::vector<std::uint8_t> &record) {
+    return std::search(record.begin(), record.end(), expected.begin(), expected.end()) != record.end();
+  };
+  check(has_reference(encode_transaction(transaction)), "/23 transaction carries UASTC opacity");
+  check(has_reference(encode_resource_hint(hint)), "/23 hint carries UASTC opacity");
+}
+
 }  // namespace
 
 int main() {
   test_matches_golden_full_rs2();
   test_matches_golden_patch_rs2();
   test_matches_golden_inline_rs2();
+  test_uastc_opacity_wire_version();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d check(s) failed\n", g_failures);
     return 1;

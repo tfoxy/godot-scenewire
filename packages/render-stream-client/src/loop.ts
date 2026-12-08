@@ -68,6 +68,7 @@ import { type AckStage, AckWriter } from "./ack";
 import { type ColdPayload, ColdTracker } from "./cold";
 import type {
   Needed,
+  RenderStreamCoverStats,
   RenderStreamResidency,
   SessionMeta,
   StreamCore,
@@ -196,6 +197,8 @@ export interface RenderStreamStats {
   heapBytes: number;
   /** Live store contents, sampled only when stats() is called. */
   residency?: RenderStreamResidency;
+  /** Culling of the current root draw list, sampled only when stats() is called. */
+  cover?: RenderStreamCoverStats;
   /** Custom shader counters for the current wasm instance (kept across reconnects). Defined
    * includes links still pending; refused includes transpile and compile failures. */
   programs?: Readonly<ProgramCounts>;
@@ -1053,6 +1056,7 @@ export class StreamLoop {
       creditRttMsP50: p50,
       heapBytes: this.o.core.heapBytes(),
       residency: this.o.core.residency?.(),
+      cover: this.o.core.coverStats?.(),
       staging: this.o.core.stagingStats?.(),
       staticCache: this.o.core.staticCacheStats?.(),
       programs: this.o.core.programCounts?.(),

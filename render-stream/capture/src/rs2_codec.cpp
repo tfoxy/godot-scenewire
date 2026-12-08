@@ -357,7 +357,8 @@ void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<floa
   out += "]}";
 }
 
-void append_texture_variants(std::string &out, const std::vector<TextureVariant> &variants, bool v20) {
+void append_texture_variants(std::string &out, const std::vector<TextureVariant> &variants,
+                             ProtocolVersion version) {
   out += ",\"variants\":[";
   for (std::size_t i = 0; i < variants.size(); ++i) {
     const TextureVariant &v = variants[i];
@@ -371,7 +372,10 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
     append_json_optional_string(out, v.has_format, v.format);
     out += ",\"params\":";
     append_json_optional_string(out, v.has_params, v.params);
-    if (v20 && v.encoding == VariantEncoding::Block && !v.opacity_hash.empty()) {
+    const bool opacity_allowed =
+        (v.encoding == VariantEncoding::Block && version >= ProtocolVersion::V20) ||
+        (v.encoding == VariantEncoding::Uastc && version >= ProtocolVersion::V23);
+    if (opacity_allowed && !v.opacity_hash.empty()) {
       out += ",\"opacity\":{\"hash\":";
       append_json_string(out, v.opacity_hash);
       out += ",\"payload_bytes\":";
@@ -384,7 +388,7 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
 }
 
 void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool v9, bool v15,
-                          bool v16, bool v20) {
+                          bool v16, ProtocolVersion version) {
   out += "{\"id\":";
   append_json_int(out, t.id);
   if (v8) {
@@ -426,7 +430,7 @@ void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool
   append_json_int(out, t.payload_bytes);
   if (v9) {
     // render-stream-9.md "Texture entries": variants, right after payload_bytes.
-    append_texture_variants(out, t.variants, v20);
+    append_texture_variants(out, t.variants, version);
   }
   if (v15 && t.size_override_w != 0) {
     // render-stream-15.md "Size override": optional, after variants and before canvas.
@@ -1021,6 +1025,9 @@ std::vector<std::uint8_t> magic() {
 }
 
 std::vector<std::uint8_t> magic(ProtocolVersion version) {
+  if (version == ProtocolVersion::V23) {
+    return std::vector<std::uint8_t>(kMagicV23.begin(), kMagicV23.end());
+  }
   if (version == ProtocolVersion::V22) {
     return std::vector<std::uint8_t>(kMagicV22.begin(), kMagicV22.end());
   }
@@ -1087,6 +1094,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   std::string m;
   m += "{\"type\":\"session\",\"protocol\":";
   const char *protocol =
+      session.version == ProtocolVersion::V23 ? kProtocolV23 :
       session.version == ProtocolVersion::V22 ? kProtocolV22 :
       session.version == ProtocolVersion::V21 ? kProtocolV21 :
       session.version == ProtocolVersion::V20 ? kProtocolV20 :
@@ -1379,7 +1387,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.version >= ProtocolVersion::V21 && session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
   }
-  if (session.version == ProtocolVersion::V22 && session.client_flipbooks) {
+  if (session.version >= ProtocolVersion::V22 && session.client_flipbooks) {
     m += ",\"client_flipbooks\":true";
   }
   m += ",";
@@ -1681,7 +1689,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     append_texture_entry(m, transaction.textures[i], v8, v9,
                          is_v15_or_later(transaction.version),
-                         is_v16(transaction.version), transaction.version >= ProtocolVersion::V20);
+                         is_v16(transaction.version), transaction.version);
   }
   m += "]";
 
@@ -2081,7 +2089,7 @@ std::vector<std::uint8_t> encode_resource_hint(const ResourceHint &hint) {
   append_json_bool(m, hint.mipmaps);
   m += ",\"payload_bytes\":";
   append_json_int(m, hint.payload_bytes);
-  append_texture_variants(m, hint.variants, hint.wire_version >= ProtocolVersion::V20);
+  append_texture_variants(m, hint.variants, hint.wire_version);
   m += ",\"path\":";
   append_json_optional_string(m, hint.has_path, hint.path);
   m += ",\"cause\":";

@@ -2494,7 +2494,7 @@ impl Applier {
                 let hash = self.resident.get(id).and_then(|r| kept_hash(&self.delivery, r, t))
                     .or_else(|| self.delivery.select(t).map(|s| s.hash));
                 if let Some(v) = t.variants.iter().find(|v| {
-                    v.encoding == crate::state::VariantEncoding::Block && Some(v.hash) == hash
+                    Some(v.hash) == hash && store.may_use_opacity_map(v, self.delivery.has_family("astc"))
                 }) {
                     if let Some((map, _)) = v.opacity { push(map, out); }
                 }

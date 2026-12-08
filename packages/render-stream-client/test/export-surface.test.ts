@@ -26,7 +26,7 @@ ITEM_ROW_STRIDE queryEpoch queryItemRows queryVisibleMany
   .split(/\s+/);
 
 const TYPE_EXPORTS = `
-RenderStreamClient RenderStreamClientOptions RenderStreamBackingInfo RenderStreamResidency RenderStreamExtension RenderStreamEndpoint
+RenderStreamClient RenderStreamClientOptions RenderStreamBackingInfo RenderStreamCoverStats RenderStreamResidency RenderStreamExtension RenderStreamEndpoint
 RenderStreamProtocol ClientHelloFacts CoreBuild RenderStreamCore RenderStreamFailureReason
 RenderStreamStats RenderStreamStatus RenderStreamTransport RenderStreamTransportEvents
 RenderStreamTransportFactory RenderStreamCarrier ApplyOn CreditStage Affine2D ExtensionFrame ExtensionSession ItemMeta

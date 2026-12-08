@@ -134,7 +134,7 @@ Set before the capture's GDExtension loads.
 | `GRC_CALIBRATION` | The calibration record for the exact engine binary. The hooks install only when it matches. |
 | `GRC_MODE` | `validate` (default: check the seam, publish nothing), `arm` (hook and stream now), `standby` (load attached and wait for an arm), or `detached` (load with lean descriptor tracking; call `attach()` before `arm()`). |
 | `GRC_EVIDENCE_DIR` | Where the capture writes `result.json` and its `evidence/` files. |
-| `GRC_STREAM_VERSION` | Wire version of the sinks (default `6`; `6`, `8` to `18`). Later versions are opt-in. Up to `15` the live listener offers the chosen version first and older ones after it; `18` lists `.18`, `.17`, then `.16`; `17` lists `.17` then `.16`; `16` lists only `.16`. Each connection uses its selected subprotocol's version. `15` adds resource hints and the texture size override ([render-stream-15.md](render-stream-15.md)); `16` adds viewport surfaces ([render-stream-16.md](render-stream-16.md)); `17` adds client tweens ([render-stream-17.md](render-stream-17.md)); `18` widens the credit window to 1..8 ([render-stream-18.md](render-stream-18.md)). |
+| `GRC_STREAM_VERSION` | Wire version of the sinks (default `6`; `6`, `8` to `23`). Later versions are opt-in. Up to `15` the live listener offers the chosen version first and older ones after it; `18` lists `.18`, `.17`, then `.16`; `17` lists `.17` then `.16`; `16` lists only `.16`. Each connection uses its selected subprotocol's version. `15` adds resource hints and the texture size override ([render-stream-15.md](render-stream-15.md)); `16` adds viewport surfaces ([render-stream-16.md](render-stream-16.md)); `17` adds client tweens ([render-stream-17.md](render-stream-17.md)); `18` widens the credit window to 1..8 ([render-stream-18.md](render-stream-18.md)). |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. On, the capture mirrors non-root viewports (a `SubViewport`, a `SubViewportContainer`, an embedded window) and a `GRC_STREAM_VERSION=16`, `17` or `18` stream carries them; the session says `"viewports":"on"`, or `"unavailable"` when the calibration record lacks a hook of the viewport family (the behaviour is then the off one). `off` keeps the typed `non-root-viewport` behaviour of earlier versions and sends an empty viewport table. A client's `viewports: false` option is the receiver-side switch; the stream is the same either way, so the host needs no restart to try either. |
 | `GRC_RESOURCE_HINTS` | On `/15` or later, `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
 | `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
@@ -147,6 +147,7 @@ Set before the capture's GDExtension loads.
 | `GRC_RESOURCE_MAX_PAYLOAD_BYTES`, `GRC_RESOURCE_BUDGET_BYTES` | Per-payload ceiling and the host resource store's budget. |
 | `GRC_RESOURCE_INLINE_MAX_BYTES` | Live: payloads up to this size ride the connection as resource records ahead of their transaction instead of being fetched by GET (default 0, off). Worth setting for content that creates many small payloads per frame, such as skeletal meshes. |
 | `GRC_RESOURCE_HINT_BUDGET_BYTES` | `GRC_STREAM_VERSION=15` only: the at-rest bytes (coded body, its gzip sibling once made, variant bodies) of hinted payloads the current state does not name yet (default 268435456, 256 MiB). Hints past it, in priority order, are not sent (or are unhinted). Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
+| `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block variants from /20 and for UASTC variants from [render-stream/23](render-stream-23.md). UASTC maps prove opacity for the ASTC 4x4 transcode. Default `off`. |
 | `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry (off by default; needs `/8` or later). |
 | `GRC_SHADER_POLICY` | `source` (default) serves game shader code to receivers; `params` and `exclude` do not. |
 | `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names; `/14` adds identity columns). |
@@ -196,7 +197,7 @@ Delivery variants and the host cache (`/9`):
 | -------- | ------ |
 | `GRC_HTTP_ENCODING` | `zstd,gzip` (default), a single `zstd` or `gzip`, either order of the two, or `off`: the content codings of payload GETs, most preferred first, negotiated per request (a request that takes neither gets identity bytes). The first is how texture bodies are held at rest. With a second one, each coded texture a live listener serves is also coded in it once, on background threads after publication (for the default pair, a parallel level-3 deflate on up to four threads), and kept beside the first (two small coded bodies, never an identity copy); a request that takes only the second coding while that copy is being made is answered at once with a chunked response that follows the encode, and gets identity bytes only when the copy cannot be made. Browsers send `zstd` only to loopback and https origins, and a plain-http LAN page sends `gzip, deflate`, so the default serves such a page gzip. Before the default listed both codings, that page got identity bytes. |
 | `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only) or `basis-uastc` (adds a KTX2 UASTC variant). `decoded` is always offered. Needs `GRC_STREAM_VERSION=9` or later. |
-| `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
+| `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. UASTC preparation also derives its opacity maps. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
 | `GRC_TEXTURE_ENCODE_WORKERS` | UASTC encode pool size, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached UASTC variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
 | `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | Encoder level (part of the cache key) and the smallest texture that gets a Basis variant. |
 | `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persistent cache for decoded payloads and KTX2 files with an optional LRU byte budget. Must be outside any git repository. The cache keys files by source, encoding and encoder parameters and verifies them before serving. Later sessions reuse those payloads and hashes while they remain cached. |
@@ -209,6 +210,9 @@ When several processes encode the same cold texture at once, the first write det
 cached payload. Other processes use that payload if it is still available and verifies. Set
 `GRC_TEXTURE_CACHE_ENCODINGS=uastc` in every process sharing a UASTC-only cache. The CLI accepts
 the same allowlist as `--cache-encodings uastc`.
+To persist /23 UASTC opacity maps with that allowlist, use `uastc,opacity` in both the prepare
+and streaming processes. A cache entry prepared without a map gains one on its first lookup
+with `GRC_OPACITY_MAPS=on` on a /23 host. The cached KTX2 can be reused as is.
 
 `scripts/prepare-textures.sh --cache <dir> (--project <dir> | --images <dir> | --list <file>)`
 warms that cache before any session, headless on the pinned template, computing the same source
@@ -226,7 +230,7 @@ GRC_STREAM_VERSION=9
 GRC_TEXTURE_PREPARE_ONLY=1
 GRC_TEXTURE_DECODE=engine
 GRC_TEXTURE_CACHE_DIR=/absolute/shared/texture-cache
-GRC_TEXTURE_CACHE_ENCODINGS=uastc
+GRC_TEXTURE_CACHE_ENCODINGS=uastc,opacity
 GRC_TEXTURE_DELIVERY=basis-uastc
 GRC_TEXTURE_ENCODE_DRAIN=1
 ```

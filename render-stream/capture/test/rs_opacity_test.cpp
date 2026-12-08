@@ -33,6 +33,53 @@ std::vector<std::uint8_t> image(unsigned w, unsigned h) {
   }
   return rgba;
 }
+
+void test_uastc_hint_version(const std::string &hash, std::size_t map_size) {
+  TextureVariant variant;
+  variant.encoding = VariantEncoding::Uastc;
+  variant.hash = std::string(64, 'b');
+  variant.payload_bytes = 128;
+  variant.has_params = true;
+  variant.params = "basisu-1.60/uastc-l1/zstd6/linear";
+  variant.opacity_hash = hash;
+  variant.opacity_payload_bytes = map_size;
+
+  hints::Table table;
+  hints::Source source;
+  source.hint.hash = std::string(64, 'c');
+  source.hint.payload_bytes = 19000;
+  source.hint.variants = {variant};
+  check(table.add(std::move(source)), "UASTC hint table add");
+  table.walk();
+  const auto record_for = [&](ProtocolVersion version) {
+    hints::Sent sent;
+    hints::Diff d;
+    hints::diff(table, &sent, 1, hints::Sabotage::None, 8, &d, version);
+    check(d.records.size() == 1, "UASTC hint table emits one record");
+    return *d.records.front();
+  };
+  const auto hint20 = record_for(ProtocolVersion::V20);
+  const std::string ref = ",\"opacity\":{\"hash\":\"" + hash + "\",\"payload_bytes\":" +
+                          std::to_string(map_size) + "}";
+  const auto has_reference = [&](const std::vector<std::uint8_t> &record) {
+    return std::search(record.begin(), record.end(), ref.begin(), ref.end()) != record.end();
+  };
+  const std::string opacity_key = "\"opacity\":";
+  check(std::search(hint20.begin(), hint20.end(), opacity_key.begin(), opacity_key.end()) == hint20.end() &&
+            record_for(ProtocolVersion::V22) == hint20,
+        "/20 and /22 hints are byte-identical and omit UASTC opacity");
+
+  TextureEntry texture;
+  texture.id = 1;
+  texture.variants = {variant};
+  Transaction tx;
+  tx.version = ProtocolVersion::V23;
+  tx.textures = {texture};
+  check(has_reference(encode_transaction(tx)), "/23 transaction carries UASTC opacity");
+  check(has_reference(record_for(ProtocolVersion::V23)),
+        "/23 hint carries the transaction's UASTC opacity reference");
+}
+
 int main(int argc, char **argv) {
   if (argc == 3 && std::string(argv[1]) == "--write") {
     auto rgba = image(67, 71);
@@ -106,11 +153,15 @@ int main(int argc, char **argv) {
   hints::Table table; hints::Source src; src.hint.variants = hint.variants;
   src.hint.hash = t.hash; src.hint.payload_bytes = 1;
   check(table.add(std::move(src)), "hint table add"); table.walk();
-  hints::Sent sent19, sent20; hints::Diff d19, d20;
+  hints::Sent sent19, sent20, sent23; hints::Diff d19, d20, d23;
   hints::diff(table, &sent19, 1, hints::Sabotage::None, 8, &d19, ProtocolVersion::V19);
   hints::diff(table, &sent20, 1, hints::Sabotage::None, 8, &d20, ProtocolVersion::V20);
   check(d19.records.size() == 1 && d20.records.size() == 1 && *d19.records[0] != *d20.records[0],
       "hint table chooses connection version");
+  hints::diff(table, &sent23, 1, hints::Sabotage::None, 8, &d23, ProtocolVersion::V23);
+  check(d23.records.size() == 1 && *d23.records[0] == *d20.records[0],
+        "/23 preserves /20 block-only hints byte for byte");
+  test_uastc_hint_version(hash, map.size());
   Snapshot snapshot; snapshot.textures.push_back(tx.textures[0]);
   const auto names = payload_names(snapshot);
   check(names.size() == 3 && names[2].hash == hash, "map follows variant in names");

@@ -344,22 +344,28 @@
     "error": "render-stream endpoint: token must be 64 lowercase hex or null"
   },
   {
+    "name": "descriptor-protocol23",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":23},\"origin\":\"https://h/\"}",
+    "output": "{\"url\":\"wss://h/rs\",\"resourceBase\":\"https://h\",\"token\":null,\"protocol\":23}"
+  },
+  {
     "name": "invalid-protocol10",
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":10},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22 (got 10)"
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got 10)"
   },
   {
-    "name": "invalid-protocol22",
+    "name": "invalid-protocol24",
     "op": "resolve_descriptor",
-    "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":23},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22 (got 23)"
+    "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":24},\"origin\":\"https://h/\"}",
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got 24)"
   },
   {
     "name": "invalid-protocol-string",
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":\"12\"},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21 or 22 (got \"12\")"
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got \"12\")"
   },
   {
     "name": "invalid-presentation0",

@@ -1070,6 +1070,61 @@ fn block_map_mixed_matches_rgba_cells_and_254_fails_closed() {
 }
 
 #[test]
+fn uastc_map_matches_decoded_cover_only_on_astc() {
+    let body = map_body(1, 0);
+    let hash = crate::wire::sha256(&body);
+    let mut s = block_map_scene(hash, body.len());
+    let v = &mut s.textures.get_mut(&5).unwrap().variants[0];
+    v.encoding = VariantEncoding::Uastc;
+    v.format = None;
+    let mut p = PayloadStore::default();
+    p.set_opacity_maps(true);
+    let decoded = payloads::texture_rgba8("RGBA8", 16, 16, &[255; 1024]).unwrap();
+    p.textures.insert(Hash([8; 32]), decoded.clone());
+    let mut a = Applier::new(viewport());
+    a.stream_version = 23;
+    a.set_cover_min_area(0);
+    let expected = a.apply(&s, &full_delta(&s), &p).covered_draws;
+    assert_eq!(expected, 1);
+
+    let variant = Hash([9; 32]);
+    for (family, format, size) in [
+        ("astc", "ASTC_4x4", 256),
+        ("etc2", "ETC2_RGBA8", 256),
+        ("astc", "ETC2_RGBA8", 256),
+        ("none", "RGBA8", 1024),
+    ] {
+        let astc = format == "ASTC_4x4";
+        let mut a = Applier::new(viewport());
+        a.stream_version = 23;
+        a.set_cover_min_area(0);
+        a.delivery = crate::delivery::DeliveryPrefs::parse("uastc,decoded", family).unwrap();
+        let delta = full_delta(&s);
+        a.prepare(&s, &delta);
+        let mut needed = Vec::new();
+        p.textures.remove(&variant);
+        a.needed(&s, &delta, &p, &mut needed);
+        assert_eq!(needed, if family == "astc" { vec![variant, hash] } else { vec![variant] });
+
+        p.textures.insert(
+            variant,
+            payloads::texture_transcoded(format, 16, 16, false, &vec![255; size]).unwrap(),
+        );
+        a.needed(&s, &delta, &p, &mut needed);
+        assert_eq!(needed, if astc { vec![hash] } else { vec![] });
+        p.provide(&body, &hash, 23, true).unwrap();
+        p.prepare_opacity_maps(&s);
+        let table = p.textures[&variant].opacity.as_ref();
+        assert_eq!(table.is_some(), astc, "{format}");
+        if let Some(table) = table {
+            assert_eq!(table.all(), decoded.opacity.as_ref().unwrap().all());
+        }
+        assert_eq!(a.apply(&s, &delta, &p).covered_draws, if astc { expected } else { 0 });
+        p.release(&hash);
+    }
+}
+
+#[test]
 fn block_map_late_replacement_mismatch_and_disable_refresh_resident() {
     let opaque = map_body(1, 0);
     let opaque_hash = crate::wire::sha256(&opaque);

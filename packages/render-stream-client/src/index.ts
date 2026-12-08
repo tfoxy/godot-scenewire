@@ -10,6 +10,7 @@ export {
 export type { ColdPayload } from "./cold";
 export type {
   RenderStreamBackingInfo,
+  RenderStreamCoverStats,
   RenderStreamResidency,
   StaticCacheStats,
 } from "./core";

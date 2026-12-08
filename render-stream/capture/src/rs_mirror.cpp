@@ -1472,6 +1472,7 @@ void Mirror::reset_basis(Texture *texture) {
   texture->uastc_hash.clear();
   texture->uastc_params.clear();
   texture->uastc_bytes.reset();
+  texture->uastc_opacity = {};
   texture->basis_result = BasisResult::Pending;
 }
 
@@ -1627,6 +1628,7 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
     texture.uastc_hash = outcome.hash;
     texture.uastc_params = outcome.params;
     texture.uastc_bytes = outcome.ktx2;
+    texture.uastc_opacity = outcome.opacity;
     if (outcome.store_failed) {
       texture.basis_result = BasisResult::StoreFailed;
     } else {
@@ -1786,6 +1788,8 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
     // G8ku: the lazy uastc variant, once attached (service_basis).
     request.uastc_hash = texture.uastc_hash;
     request.uastc_params = texture.uastc_params;
+    request.uastc_opacity_hash = texture.uastc_opacity.hash;
+    request.uastc_opacity_payload_bytes = texture.uastc_opacity.payload_bytes;
     request.uastc_payload_bytes =
         texture.uastc_bytes != nullptr ? static_cast<std::uint64_t>(texture.uastc_bytes->size()) : 0;
     out.variants = texture_variants(request);
@@ -4312,15 +4316,17 @@ namespace {
 // The variant bodies the mirror holds for `entry`'s variants (block and uastc).
 void variant_bodies_of(const rs2::TextureEntry &entry, const PayloadCopy &copy,
                        const std::string &uastc_hash, const PayloadPtr &uastc_bytes,
-                       std::vector<std::pair<std::string, PayloadPtr>> *out) {
+                       const OpacityPayload &uastc_opacity, auto &&add) {
   for (const rs2::TextureVariant &variant : entry.variants) {
     if (!copy.block_hash.empty() && variant.hash == copy.block_hash &&
         copy.block_bytes != nullptr) {
-      out->emplace_back(variant.hash, copy.block_bytes);
+      add(variant.hash, copy.block_bytes);
       if (!variant.opacity_hash.empty() && copy.opacity_bytes != nullptr)
-        out->emplace_back(variant.opacity_hash, copy.opacity_bytes);
+        add(variant.opacity_hash, copy.opacity_bytes);
     } else if (!uastc_hash.empty() && variant.hash == uastc_hash && uastc_bytes != nullptr) {
-      out->emplace_back(variant.hash, uastc_bytes);
+      add(variant.hash, uastc_bytes);
+      if (!variant.opacity_hash.empty() && uastc_opacity.body != nullptr)
+        add(variant.opacity_hash, uastc_opacity.body);
     }
   }
 }
@@ -4369,7 +4375,9 @@ void Mirror::poll_hint_sources(std::vector<HintSource> *out) {
     source.entry = wire_entry(settled);
     source.body = settled.bytes;
     variant_bodies_of(source.entry, settled.copy, settled.uastc_hash, settled.uastc_bytes,
-                      &source.variant_bodies);
+                      settled.uastc_opacity, [&](const auto &hash, const auto &body) {
+                        source.variant_bodies.emplace_back(hash, body);
+                      });
     out->push_back(std::move(source));
   }
   hint_watched_.resize(keep);
@@ -4403,7 +4411,9 @@ rs2::TextureEntry Mirror::ok_image_entry(const PayloadCopy &copy,
   texture.copy = copy;
   rs2::TextureEntry entry = wire_entry(texture);
   if (bodies != nullptr) {
-    variant_bodies_of(entry, copy, std::string(), nullptr, bodies);
+    variant_bodies_of(entry, copy, {}, nullptr, {}, [&](const auto &hash, const auto &body) {
+      bodies->emplace_back(hash, body);
+    });
   }
   return entry;
 }
@@ -4707,6 +4717,7 @@ void Mirror::copy_texture_content(Texture *t, const Texture *b) {
   t->uastc_hash = b->uastc_hash;
   t->uastc_params = b->uastc_params;
   t->uastc_bytes = b->uastc_bytes;
+  t->uastc_opacity = b->uastc_opacity;
   t->basis_result = b->basis_result;
   t->override_w = b->override_w;  // GLES3's texture_replace copies the whole struct
   t->override_h = b->override_h;
@@ -6894,15 +6905,11 @@ void Mirror::full_walk_resources(FullWalk *out) const {
       if (texture.kind == TextureKind::Image && texture.status == TextureStatus::Ok &&
           texture.bytes != nullptr) {
         out->payloads.emplace(texture.copy.hash, texture.bytes);
-        for (const rs2::TextureVariant &variant : out->textures.back().variants) {
-          if (variant.hash == texture.copy.block_hash && texture.copy.block_bytes != nullptr) {
-            out->payloads.emplace(variant.hash, texture.copy.block_bytes);
-            if (!variant.opacity_hash.empty() && texture.copy.opacity_bytes != nullptr)
-              out->payloads.emplace(variant.opacity_hash, texture.copy.opacity_bytes);
-          } else if (variant.hash == texture.uastc_hash && texture.uastc_bytes != nullptr) {
-            out->payloads.emplace(variant.hash, texture.uastc_bytes);
-          }
-        }
+        variant_bodies_of(out->textures.back(), texture.copy, texture.uastc_hash,
+                          texture.uastc_bytes, texture.uastc_opacity,
+                          [&](const auto &hash, const auto &body) {
+                            out->payloads.emplace(hash, body);
+                          });
       } else if (texture.job != nullptr && texture.kind == TextureKind::Image &&
                  texture.status == TextureStatus::Ok) {
         out->jobs.push_back(entry.first);
@@ -7320,15 +7327,10 @@ void Mirror::res_publish_resources(
         share.payloads.emplace_back(texture.copy.hash, texture.bytes);
         // G8kp: every variant the entry lists travels in the same content-addressed map (store,
         // HTTP), never as an inline record (rs_captured.h variant_refs).
-        for (const rs2::TextureVariant &variant : entry.variants) {
-          if (variant.hash == texture.copy.block_hash && texture.copy.block_bytes != nullptr) {
-            share.payloads.emplace_back(variant.hash, texture.copy.block_bytes);
-            if (!variant.opacity_hash.empty() && texture.copy.opacity_bytes != nullptr)
-              share.payloads.emplace_back(variant.opacity_hash, texture.copy.opacity_bytes);
-          } else if (variant.hash == texture.uastc_hash && texture.uastc_bytes != nullptr) {
-            share.payloads.emplace_back(variant.hash, texture.uastc_bytes);  // G8ku: a KTX2
-          }
-        }
+        variant_bodies_of(entry, texture.copy, texture.uastc_hash, texture.uastc_bytes,
+                          texture.uastc_opacity, [&](const auto &hash, const auto &body) {
+                            share.payloads.emplace_back(hash, body);
+                          });
       } else if (texture.job != nullptr && texture.kind == TextureKind::Image &&
                  texture.status == TextureStatus::Ok) {
         jobs->emplace_back(id, texture.job);

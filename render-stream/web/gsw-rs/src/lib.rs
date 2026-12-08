@@ -849,7 +849,9 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
     o.no_group_sink = json.contains("\"groupSink\":false");
     o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
-    o.live_protocol = if json.contains("\"live_protocol\":22") {
+    o.live_protocol = if json.contains("\"live_protocol\":23") {
+        23
+    } else if json.contains("\"live_protocol\":22") {
         22
     } else if json.contains("\"live_protocol\":21") {
         21
@@ -880,8 +882,8 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     } else {
         0
     };
-    if o.client_flipbooks && o.live_protocol != 22 {
-        return Err("meta-schema: client_flipbooks requires protocol 22".into());
+    if o.client_flipbooks && o.live_protocol < 22 {
+        return Err("meta-schema: client_flipbooks requires protocol 22 or later".into());
     }
     if o.loading_placeholder == render_stream_core::apply::LoadingPlaceholder::Preview
         && (o.live_protocol < 21 || o.loading_previews.is_none()) {
@@ -1577,6 +1579,10 @@ fn cast_canvas(canvas: JsValue) -> Result<GlCanvas, JsValue> {
 impl GswRs {
     fn new_with_canvas(canvas: GlCanvas, options: &str) -> Result<Self, JsValue> {
         let opts = parse_options(options).map_err(|e| JsValue::from_str(&e))?;
+        let mut payloads = PayloadStore::default();
+        if opts.transcoder {
+            payloads.set_opacity_maps(true);
+        }
         Ok(GswRs {
             canvas,
             opts,
@@ -1596,7 +1602,7 @@ impl GswRs {
             executor: None,
             oracle: None,
             delivery: DeliveryReport::default(),
-            payloads: PayloadStore::default(),
+            payloads,
             retention: Retention::default(),
             w11: W11Totals::default(),
             summary_dispose: (0, 0, 0),
@@ -3187,7 +3193,7 @@ impl GswRs {
         self.needed_flipbook_count
     }
 
-    /// Enable GOM1 proofs for original block textures and fetch their map bodies. Default off.
+    /// Enable GOM1 proofs and fetch map bodies. Enabled by default with a transcoder.
     pub fn set_opacity_maps(&mut self, on: bool) {
         self.payloads.set_opacity_maps(on);
     }
@@ -3735,6 +3741,20 @@ impl GswRs {
             self.verify.unverified_used += 1;
         }
         0
+    }
+
+    /// On-demand cover diagnostics for the root list.
+    pub fn cover_json(&self) -> String {
+        let Some(a) = &self.applier else {
+            return String::new();
+        };
+        format!(
+            "{{\"culled_draws\":{},\"culled_tiles\":{},\"tile_hidden_pixels\":{},\"drawn_ops\":{}}}",
+            a.stats.covered_draws,
+            a.list.depth_tiles.len(),
+            a.stats.tile_hidden_px,
+            a.list.draws.len(),
+        )
     }
 
     /// G7k (Q10 soak): residency, one JSON object. `entries`/`bytes` are the `PayloadStore`'s own

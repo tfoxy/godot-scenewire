@@ -210,84 +210,67 @@ inline constexpr const char *kProtocolV21 = "render-stream/21";
 
 inline constexpr std::array<std::uint8_t, 8> kMagicV22 = {0x47, 0x52, 0x53, 0x4D, 0x0D, 0x0A, 0x1A, 0x0A};
 inline constexpr const char *kProtocolV22 = "render-stream/22";
+inline constexpr std::array<std::uint8_t, 8> kMagicV23 = {0x47, 0x52, 0x53, 0x4E, 0x0D, 0x0A, 0x1A, 0x0A};
+inline constexpr const char *kProtocolV23 = "render-stream/23";
 
 enum class ProtocolVersion : std::uint8_t {
-  V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22
+  V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23
 };
 
 // True for /7 to /11, the versions whose live transport is the /7 one (token hello, credit
 // window, CORS). /8 is /7 plus render-stream-8.md's list, /9 is /8 plus render-stream-9.md's and
 // /10 is /9 plus render-stream-10.md's, so every "V7" cascade means "V7 or later".
 inline constexpr bool is_v7_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V7 || v == ProtocolVersion::V8 || v == ProtocolVersion::V9 ||
-         v == ProtocolVersion::V10 || v == ProtocolVersion::V11 || v == ProtocolVersion::V12 ||
-         v == ProtocolVersion::V13 ||
-         v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V7;
 }
 
 // True for /8 to /11: the versions that carry render-stream-8.md's keys.
 inline constexpr bool is_v8_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V8 || v == ProtocolVersion::V9 || v == ProtocolVersion::V10 ||
-         v == ProtocolVersion::V11 || v == ProtocolVersion::V12 || v == ProtocolVersion::V13 ||
-         v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V8;
 }
 
 // True for /9 to /11: the versions that carry render-stream-9.md's keys.
 inline constexpr bool is_v9_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V9 || v == ProtocolVersion::V10 || v == ProtocolVersion::V11 ||
-         v == ProtocolVersion::V12 || v == ProtocolVersion::V13 ||
-         v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V9;
 }
 
 // True for /10 and /11: the versions that carry render-stream-10.md's keys.
 inline constexpr bool is_v10_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V10 || v == ProtocolVersion::V11 || v == ProtocolVersion::V12 ||
-         v == ProtocolVersion::V13 ||
-         v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V10;
 }
 
 // True for /11 and /12: the versions that carry render-stream-11.md's keys (PM5: every "/11"
 // cascade means "/11 or later").
 inline constexpr bool is_v11_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V11 || v == ProtocolVersion::V12 || v == ProtocolVersion::V13 ||
-         v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V11;
 }
 
 // True for /12: the versions that carry render-stream-12.md's keys.
 inline constexpr bool is_v12_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V12 || v == ProtocolVersion::V13 ||
-         v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V12;
 }
 
 // ID3: /13 to /16, the versions whose transactions are predicted (rs13_predict.h) and whose
 // hello may carry `item_meta`.
 inline constexpr bool is_v13_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V13 || v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V13;
 }
 
 // /14 to /16: the versions whose item_meta may carry the v2 fields (render-stream-14.md).
 inline constexpr bool is_v14_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V14 || v == ProtocolVersion::V15 ||
-         v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V14;
 }
 
 // /15 and /16: the versions that carry render-stream-15.md's keys (`size_override`).
 inline constexpr bool is_v15_or_later(ProtocolVersion v) {
-  return v == ProtocolVersion::V15 || v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22;
+  return v >= ProtocolVersion::V15;
 }
 
 // /16 or later (render-stream-16.md): the viewport table, `viewport_f32` and the two texture kinds.
-inline constexpr bool is_v16(ProtocolVersion v) { return v == ProtocolVersion::V16 || v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22; }
+inline constexpr bool is_v16(ProtocolVersion v) { return v >= ProtocolVersion::V16; }
 
-inline constexpr bool is_v17_or_later(ProtocolVersion v) { return v == ProtocolVersion::V17 || v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22; }
-inline constexpr bool is_v18_or_later(ProtocolVersion v) { return v == ProtocolVersion::V18 || v == ProtocolVersion::V19 || v == ProtocolVersion::V20 || v == ProtocolVersion::V21 || v == ProtocolVersion::V22; }
+inline constexpr bool is_v17_or_later(ProtocolVersion v) { return v >= ProtocolVersion::V17; }
+inline constexpr bool is_v18_or_later(ProtocolVersion v) { return v >= ProtocolVersion::V18; }
 
 // Floats per entry in the transaction blocks (render-stream-2.md "Transaction record"). Item and
 // canvas float layouts are unchanged from /1; texture entries carry no floats at all.
@@ -1909,7 +1892,7 @@ struct TextureVariant {
   std::string format;
   bool has_params = false;  // basis variants only
   std::string params;       // the params_id
-  std::string opacity_hash;  // /20 block variant only; empty when no map was computed
+  std::string opacity_hash;  // /20 block or /23 uastc; empty when no map was computed
   std::uint64_t opacity_payload_bytes = 0;
 };
 

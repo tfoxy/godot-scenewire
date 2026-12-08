@@ -201,6 +201,8 @@ std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request)
     uastc.has_format = false;
     uastc.has_params = true;
     uastc.params = request.uastc_params;
+    uastc.opacity_hash = request.uastc_opacity_hash;
+    uastc.opacity_payload_bytes = request.uastc_opacity_payload_bytes;
     out.push_back(std::move(uastc));
   }
   return out;

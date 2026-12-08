@@ -100,6 +100,12 @@ ResourceStore::Put ResourceStore::put_variant(const rs2::TextureEntry &entry,
   return put_bytes(variant.hash, ".grt", fields, payload, frame, error);
 }
 
+ResourceStore::Put ResourceStore::put_opacity(const std::string &hash,
+                                                const PayloadPtr &payload,
+                                                std::uint64_t frame, std::string *error) {
+  return put_bytes(hash, ".gom1", ",\"type\":\"texture-opacity\"", payload, frame, error);
+}
+
 ResourceStore::Put ResourceStore::put_mesh(const rs2::MeshSurface &surface,
                                            const PayloadPtr &payload,
                                            std::uint64_t frame, std::string *error) {

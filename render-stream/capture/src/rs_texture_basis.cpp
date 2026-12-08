@@ -19,6 +19,24 @@ std::uint64_t now_ns() {
                                         std::chrono::steady_clock::now().time_since_epoch())
                                         .count());
 }
+// Cache the proof by the verified KTX2 hash, independently of the encode's source key.
+OpacityPayload basis_opacity(const PageBytes &ktx2, const std::string &hash,
+                             std::uint32_t width, std::uint32_t height) {
+  TextureCache &cache = texture_cache();
+  const CacheKey key{hash, "opacity", "basisu-1.60/astc4x4-linear/gom1/cell2"};
+  PageBytes map;
+  OpacityPayload out;
+  if (cache.get(key, &map, &out.hash) != CacheResult::Hit) {
+    map = ::rs::basis::uastc_astc_opacity(ktx2, width, height);
+    if (map.empty()) return {};
+    out.hash = sha256_hex(map.data(), map.size());
+    cache.put(key, out.hash, map.data(), map.size(), "gom1");
+  }
+  out.payload_bytes = map.size();
+  out.body = std::make_shared<const PayloadBytes>(std::move(map));
+  code_at_rest(&out.body);
+  return out;
+}
 }  // namespace
 
 TextureWorkerPool &texture_encode_pool() {
@@ -42,6 +60,9 @@ void run_basis_job(BasisJob *job, const BasisConfig &config) {
       out.cache = "hit";
       out.hash = hash;
       out.params = key.params;
+      if (config.astc_opacity && !config.fault_perturb) {
+        out.opacity = basis_opacity(bytes, hash, job->width(), job->height());
+      }
       if (config.fault_perturb && !bytes.empty()) {
         bytes.back() ^= 0x01;  // perturb-ktx2 applies to served bytes too, never to the cache
       }
@@ -108,6 +129,9 @@ void run_basis_job(BasisJob *job, const BasisConfig &config) {
         out.store_failed = true;
       }
     }
+  }
+  if (config.astc_opacity && !config.fault_perturb && !config.fault_corrupt) {
+    out.opacity = basis_opacity(r.ktx2, out.hash, job->width(), job->height());
   }
   if (config.fault_perturb && !r.ktx2.empty()) {
     r.ktx2.back() ^= 0x01;  // perturb-ktx2: after hashing, so the bytes no longer match the hash

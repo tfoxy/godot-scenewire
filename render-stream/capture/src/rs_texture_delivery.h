@@ -77,6 +77,12 @@ bool parse_opacity_maps(const char *value, bool *on, std::string *error);
 void texture_opacity_set_enabled(bool on);
 bool texture_opacity_enabled();
 
+struct OpacityPayload {
+  std::string hash;
+  std::uint64_t payload_bytes = 0;
+  PayloadPtr body;
+};
+
 struct BlockVariant {
   std::string opacity_hash;
   std::uint64_t opacity_payload_bytes = 0;
@@ -112,6 +118,7 @@ constexpr int kMaxEncodeWorkers = 64;
 
 // The Basis knobs, parsed once at stream start under a /9 basis-uastc stream.
 struct BasisConfig {
+  bool astc_opacity = false;  // derive the ASTC proof for /23 or warm it during prepare
   int uastc_level = kDefaultUastcLevel;  // GRC_TEXTURE_UASTC_LEVEL 0..4
   std::int64_t min_px = 16384;   // GRC_TEXTURE_BASIS_MIN_PX (D12(c), default 128x128)
   int encode_workers = 2;        // GRC_TEXTURE_ENCODE_WORKERS 0..64 (0: cache lookup only)
@@ -179,6 +186,7 @@ class BasisJob {
     std::string hash;    // SHA-256 of the KTX2 bytes (before any fault)
     std::string params;  // the encoder's params_id
     PayloadPtr ktx2;  // never coded at rest (KTX2 is zstd-supercompressed already)
+    OpacityPayload opacity;
     std::uint64_t encode_ns = 0;
     std::uint64_t hash_ns = 0;
     // G8kc's cache (D8): "hit" (served from a verified file, no encode), "miss" or "corrupt"
@@ -273,6 +281,8 @@ struct VariantRequest {
   std::uint64_t version = 1;  // the entry's content version (D6)
   BlockVariant block;         // G8kp: the hooked bytes as a block GRT1 (empty hash: none)
   // G8ku: the finished lazy encode of this version's decoded payload (empty hash: none yet).
+  std::string uastc_opacity_hash;
+  std::uint64_t uastc_opacity_payload_bytes = 0;
   std::string uastc_hash;
   std::uint64_t uastc_payload_bytes = 0;
   std::string uastc_params;

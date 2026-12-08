@@ -85,6 +85,24 @@ export interface RenderStreamResidency {
   decodedTextureBytes?: number;
   blockTextureBytes?: number;
   halfTextureBytes?: number;
+  /** Texture entries whose CPU pixels have been released. */
+  releasedTextures?: number;
+  /** Level-0 bytes of those released pixels. */
+  releasedTextureBytes?: number;
+  /** Cumulative payload drops under the stream's release rule. */
+  releasedTotal?: number;
+}
+
+/** Cover results for the current root draw list, sampled on demand. */
+export interface RenderStreamCoverStats {
+  /** Draws removed by the cover walk, including draws that change no pixels. */
+  culledDraws: number;
+  /** Depth tile rectangles emitted to reject fragments from earlier draws. */
+  culledTiles: number;
+  /** Pixels of depth-tested draw bounds hidden by the tile rectangles. */
+  tileHiddenPixels: number;
+  /** Draw operations retained after culling, before merging GPU calls. */
+  drawnOps: number;
 }
 
 /** A hint selected with the same delivery preferences as a demand payload. */
@@ -315,6 +333,7 @@ export interface StreamCore {
   heapBytes(): number;
   /** Called only by stats(), never by the frame or staging path. */
   residency?(): RenderStreamResidency | undefined;
+  coverStats?(): RenderStreamCoverStats | undefined;
   /** Custom shader counters, absent on cores that do not report them. */
   programCounts?(): Readonly<ProgramCounts>;
   dispose(): void;
@@ -1243,6 +1262,21 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       decodedTextureBytes: r.decoded_texture_bytes,
       blockTextureBytes: r.block_texture_bytes,
       halfTextureBytes: r.half_texture_bytes,
+      releasedTextures: r.released_textures,
+      releasedTextureBytes: r.released_texture_bytes,
+      releasedTotal: r.released_total,
+    };
+  }
+
+  coverStats(): RenderStreamCoverStats | undefined {
+    const json = this.instance?.cover_json?.();
+    if (!json) return undefined;
+    const r = JSON.parse(json);
+    return {
+      culledDraws: r.culled_draws,
+      culledTiles: r.culled_tiles,
+      tileHiddenPixels: r.tile_hidden_pixels,
+      drawnOps: r.drawn_ops,
     };
   }
 

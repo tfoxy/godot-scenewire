@@ -470,7 +470,8 @@ std::size_t stage_index(AckStage stage) { return static_cast<std::size_t>(stage)
 
 // The hello `protocol` string of a version (render-stream-N.md "Live transport").
 const char *protocol_string(ProtocolVersion version) {
-  return version == ProtocolVersion::V22 ? kProtocolV22
+  return version == ProtocolVersion::V23 ? kProtocolV23
+       : version == ProtocolVersion::V22 ? kProtocolV22
        : version == ProtocolVersion::V21 ? kProtocolV21
        : version == ProtocolVersion::V20 ? kProtocolV20
          : version == ProtocolVersion::V19 ? kProtocolV19
@@ -603,7 +604,7 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   for (const auto &field : fields) {
     if (message.type == ControlType::Hello && version >= ProtocolVersion::V21 && field.first == "loading_previews") {
       if (!field.second.preview_grant) return fail("loading_previews requires sizes");
-      const bool before_flipbooks = version == ProtocolVersion::V22 && fields.back().first == "client_flipbooks" &&
+      const bool before_flipbooks = version >= ProtocolVersion::V22 && fields.back().first == "client_flipbooks" &&
                                     fields[fields.size() - 2].first == "loading_previews";
       if (fields.back().first != "loading_previews" && !before_flipbooks) {
         return fail("loading_previews must be last");
@@ -611,7 +612,7 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
       message.loading_previews = field.second.preview_grant;
       continue;
     }
-    if (message.type == ControlType::Hello && version == ProtocolVersion::V22 && field.first == "client_flipbooks") {
+    if (message.type == ControlType::Hello && version >= ProtocolVersion::V22 && field.first == "client_flipbooks") {
       if (!field.second.is_bool || field.second.number != 1) return fail("client_flipbooks must be true");
       if (fields.back().first != "client_flipbooks") return fail("client_flipbooks must be last");
       message.client_flipbooks = true;
@@ -1715,7 +1716,8 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       // ID3: render-stream.14 -> /14 (render-stream-14.md), listed only under a v2 grant.
       // render-stream.15 -> /15 (render-stream-15.md), listed only under GRC_STREAM_VERSION=15.
       // VS2: render-stream.16 -> /16 (render-stream-16.md), listed only under GRC_STREAM_VERSION=16.
-      c.version = event.subprotocol == kSubprotocolV22 ? ProtocolVersion::V22
+      c.version = event.subprotocol == kSubprotocolV23 ? ProtocolVersion::V23
+                : event.subprotocol == kSubprotocolV22 ? ProtocolVersion::V22
                 : event.subprotocol == kSubprotocolV21 ? ProtocolVersion::V21
                 : event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
                   : event.subprotocol == kSubprotocolV19 ? ProtocolVersion::V19
@@ -1743,7 +1745,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       }
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
-        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V22 ? ".rs22" : c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
+        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V23 ? ".rs23" : c.version == ProtocolVersion::V22 ? ".rs22" : c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
         c.log = grc::rs::open_file(path_join(config_.tap_dir, "live-" + n + ".jsonl"), "wb");
         // P3-SP: the stream copy is one frame's messages per flush (flush_taps), so a buffer
         // that holds them keeps it to about one write per frame.

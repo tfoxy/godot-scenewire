@@ -757,9 +757,15 @@ int main() {
       "render-stream.22", "render-stream.21", "render-stream.20", "render-stream.19",
       "render-stream.18", "render-stream.17", "render-stream.16"},
       "/22 offers /21's list after /22");
-    check(!parse("23", nullptr, nullptr, nullptr, &policy, &error) &&
-              error.find("20, 21 or 22") != std::string::npos,
-          "GRC_STREAM_VERSION=23 is invalid, and the error lists 22");
+    check(grc::rs::parse_gate8_policy("23", nullptr, nullptr, nullptr, &policy, &error),
+          "GRC_STREAM_VERSION=23 parses");
+    check(grc::rs::gate8_live_subprotocols(policy) == std::vector<std::string>{
+      "render-stream.23", "render-stream.22", "render-stream.21", "render-stream.20",
+      "render-stream.19", "render-stream.18", "render-stream.17", "render-stream.16"},
+      "/23 offers /22's list after /23");
+    check(!parse("24", nullptr, nullptr, nullptr, &policy, &error) &&
+              error.find("21, 22 or 23") != std::string::npos,
+          "GRC_STREAM_VERSION=24 is invalid, and the error lists 23");
   }
   test_v11_policy();
   test_delivery_seam();
