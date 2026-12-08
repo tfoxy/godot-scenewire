@@ -76,7 +76,8 @@ export const setup: RenderStreamWorkerSetup<{ publishFrameSeq: boolean }> = (
 ```
 
 In your dedicated worker module, call `startRenderStreamWorker(setup)` once. The helper handles
-startup, canvas adoption and the receiver lifecycle.
+startup, canvas adoption and the receiver lifecycle. Extensions that run in the worker can import
+`queryEpoch` from the same entry, which avoids the main entry's DOM code.
 
 ```ts
 // stream-worker.ts

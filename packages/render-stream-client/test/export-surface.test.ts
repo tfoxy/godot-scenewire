@@ -222,7 +222,10 @@ openTrack RenderStreamTrackError TRACK_PROTOCOL TRACK_SUBPROTOCOL trackDispositi
 describe("@scenewire/render-stream-client worker export surfaces", () => {
   it("publishes the opt-in facade and worker entry as separate subpaths", () => {
     expect(Object.keys(worker)).toEqual(["createRenderStreamWorkerClient"]);
-    expect(Object.keys(workerEntry)).toEqual(["startRenderStreamWorker"]);
+    expect(Object.keys(workerEntry)).toEqual([
+      "queryEpoch",
+      "startRenderStreamWorker",
+    ]);
     expect(parseBarrelExports(workerSource).types.sort()).toEqual([
       "PublishFrame",
       "RenderStreamFallbackReason",
