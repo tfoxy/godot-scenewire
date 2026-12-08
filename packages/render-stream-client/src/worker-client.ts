@@ -18,8 +18,10 @@ import {
 } from "./client";
 import {
   checkBackingScale,
+  checkDamageLimits,
   type PickSnapshot,
   type RenderStreamBackingInfo,
+  type RenderStreamDamageLimits,
 } from "./core";
 import {
   type RenderStreamEndpoint,
@@ -479,6 +481,19 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     if (this.disposed) return;
     this.plain.backingScale = scale;
     this.set({ k: "set", key: "setBackingScale", value: [scale] });
+  }
+
+  setDamageLimits(limits: RenderStreamDamageLimits | null): void {
+    if (this.main) {
+      this.main.setDamageLimits?.(limits);
+      return;
+    }
+    checkDamageLimits(limits);
+    if (this.disposed) return;
+    // A copy: the caller may mutate its object before a pending worker adopts the options.
+    const value = limits === null ? null : { ...limits };
+    this.plain.damageLimits = value;
+    this.set({ k: "set", key: "setDamageLimits", value: [value] });
   }
 
   setStaticParticles(value: boolean): void {

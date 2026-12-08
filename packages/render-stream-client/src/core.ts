@@ -202,6 +202,8 @@ export interface StreamCore {
   beginConnection(protocol: RenderStreamProtocol): void;
   /** Use full item texture uploads on a granted desynchronized context. */
   enableItemRespecification?(): void;
+  /** Orphan the executor's buffers before uploads (QA, granted desynchronized context). */
+  enableBufferOrphaning?(): void;
   /** Prepare the context after opening transport; older cores do this at the session. */
   prepareExecutor?(): void;
   /** One preparation slice; true once done. Draw synchronously finishes any remainder. */
@@ -301,6 +303,8 @@ export interface StreamCore {
   setStaticShaders?(on: boolean): void;
   setDrawBatching?(mask: number): void;
   setDamageRedraw?(on: boolean): void;
+  /** QA override of the damage planner's limits (null: the preset's own). */
+  setDamageLimits?(limits: CoreDamageLimits | null): void;
   setCoverTiles?(on: boolean): void;
   setReleaseUploaded?(on: boolean): void;
   /** Drain uploaded texture opacity work; returns the number of entries still pending. */
@@ -476,6 +480,102 @@ export function checkBackingScale(scale: number): void {
     );
 }
 
+/** QA override of the damage planner's partial-plan limits, for comparing them on a device.
+ * Each omitted field keeps the damage preset's value; pixels are the same under any limits. */
+export interface RenderStreamDamageLimits {
+  /** Most regions a partial redraw merges into: an integer in 1..64 (preset 8). */
+  regionsMax?: number;
+  /** Largest partial redraw, as a fraction of the target's pixels: finite and positive. */
+  areaMax?: number;
+  /** Largest replayed draw count (a draw counts once per region it meets) per admitted draw:
+   * finite and positive, or `null` / `Infinity` for no limit. */
+  callsMax?: number | null;
+}
+
+/** Validated damage limits; `callsMax` Infinity is no limit. Null: no override. */
+export interface CoreDamageLimits {
+  readonly regionsMax?: number;
+  readonly areaMax?: number;
+  readonly callsMax?: number;
+}
+
+const DAMAGE_LIMIT_KEYS = new Set(["regionsMax", "areaMax", "callsMax"]);
+
+/** All three undefined clear the core's override. */
+function applyDamageLimits(
+  g: Pick<GswRs, "set_damage_limits">,
+  limits: CoreDamageLimits | null,
+): void {
+  g.set_damage_limits?.(limits?.regionsMax, limits?.areaMax, limits?.callsMax);
+}
+
+/** Validate a `damageLimits` value; null, undefined and `{}` all mean no override. */
+export function checkDamageLimits(value: unknown): CoreDamageLimits | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value))
+    throw new TypeError(
+      "render-stream client: damageLimits must be an object or null",
+    );
+  for (const key of Object.keys(value))
+    if (!DAMAGE_LIMIT_KEYS.has(key))
+      throw new TypeError(
+        `render-stream client: damageLimits has no field ${JSON.stringify(key)}`,
+      );
+  const { regionsMax, areaMax, callsMax } = value as RenderStreamDamageLimits;
+  if (
+    regionsMax !== undefined &&
+    (typeof regionsMax !== "number" ||
+      !Number.isInteger(regionsMax) ||
+      regionsMax < 1 ||
+      regionsMax > 64)
+  )
+    throw new TypeError(
+      "render-stream client: damageLimits.regionsMax must be an integer in 1..64",
+    );
+  // The wasm setter takes f32 thresholds: also reject values that round to 0 or Infinity there.
+  if (
+    areaMax !== undefined &&
+    (typeof areaMax !== "number" ||
+      !Number.isFinite(areaMax) ||
+      areaMax <= 0 ||
+      !Number.isFinite(Math.fround(areaMax)) ||
+      Math.fround(areaMax) <= 0)
+  )
+    throw new TypeError(
+      "render-stream client: damageLimits.areaMax must be finite and positive",
+    );
+  if (
+    callsMax !== undefined &&
+    callsMax !== null &&
+    (typeof callsMax !== "number" ||
+      Number.isNaN(callsMax) ||
+      callsMax <= 0 ||
+      Math.fround(callsMax) <= 0)
+  )
+    throw new TypeError(
+      "render-stream client: damageLimits.callsMax must be positive, Infinity or null",
+    );
+  const limits: { regionsMax?: number; areaMax?: number; callsMax?: number } =
+    {};
+  if (regionsMax !== undefined) limits.regionsMax = regionsMax;
+  if (areaMax !== undefined) limits.areaMax = areaMax;
+  if (callsMax !== undefined)
+    limits.callsMax = callsMax === null ? Number.POSITIVE_INFINITY : callsMax;
+  return Object.keys(limits).length === 0 ? null : limits;
+}
+
+/** Same override: both absent, or the same validated fields. */
+export function sameDamageLimits(
+  a: CoreDamageLimits | null,
+  b: CoreDamageLimits | null,
+): boolean {
+  return (
+    a?.regionsMax === b?.regionsMax &&
+    a?.areaMax === b?.areaMax &&
+    a?.callsMax === b?.callsMax
+  );
+}
+
 /** `StreamCore` over a replaceable `GswRs` instance and its module memory. */
 export class WasmStreamCore implements StreamCore, ExtensionCore {
   private instance: GswRs | null = null;
@@ -507,7 +607,9 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
   private staticShaders = false;
   private staticShadersDirty = false;
   private damageRedraw = false;
+  private damageLimits: CoreDamageLimits | null = null;
   private respecifyItems = false;
+  private orphanBuffers = false;
   private coverTiles = true;
   private backingScale = 1;
   private backingScaleDirty = false;
@@ -637,7 +739,9 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
         if (this.logRemoved) next.set_log_removed(true);
         if (this.motionOn) next.set_motion?.(true);
         next.set_damage_redraw?.(this.damageRedraw);
+        if (this.damageLimits) applyDamageLimits(next, this.damageLimits);
         if (this.respecifyItems) next.set_respecify_items?.(true);
+        if (this.orphanBuffers) next.set_orphan_buffers?.(true);
         next.set_cover_tiles?.(this.coverTiles);
         if (this.maxTextureSide !== undefined)
           next.set_max_texture_side?.(this.maxTextureSide);
@@ -1197,9 +1301,19 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.instance?.set_damage_redraw?.(on);
   }
 
+  setDamageLimits(limits: CoreDamageLimits | null): void {
+    this.damageLimits = limits;
+    if (this.instance) applyDamageLimits(this.instance, limits);
+  }
+
   enableItemRespecification(): void {
     this.respecifyItems = true;
     this.instance?.set_respecify_items?.(true);
+  }
+
+  enableBufferOrphaning(): void {
+    this.orphanBuffers = true;
+    this.instance?.set_orphan_buffers?.(true);
   }
 
   setStaticParticles(on: boolean): void {

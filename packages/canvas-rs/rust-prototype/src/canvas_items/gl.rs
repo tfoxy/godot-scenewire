@@ -26,6 +26,7 @@ use super::{
     program_poll::{link_ready, poll_links},
     item_shaders::{ItemShaders, LinkShaders, ShaderApi},
     item_upload::{ItemUpload, upload_items},
+    buffer_upload::plan_buffer_uploads,
 };
 use crate::present::{
     ContextAttributes,
@@ -2243,7 +2244,10 @@ impl CanvasItemsExecutor {
     }
 
     pub fn set_options(&mut self, options: ExecOptions) {
-        if self.options.damage != options.damage || self.options.damage_preset != options.damage_preset {
+        if self.options.damage != options.damage
+            || self.options.damage_preset != options.damage_preset
+            || self.options.damage_limits != options.damage_limits
+        {
             self.planner.invalidate();
             self.damage_reason = 105;
         }
@@ -2509,7 +2513,9 @@ impl CanvasItemsExecutor {
                 programs: &self.programs, texture_revisions: &self.texture_revisions,
                 program_revisions: &self.program_revisions,
             };
-            let (plan, mut planned) = self.planner.plan(root, &facts, &PlanOptions::preset(self.options.damage_preset));
+            let plan_options = PlanOptions::preset(self.options.damage_preset)
+                .with_limits(self.options.damage_limits);
+            let (plan, mut planned) = self.planner.plan(root, &facts, &plan_options);
             self.damage_history_reads = planned.history_reads as u32;
             stats.damage_us = ((performance_now() - started) * 1000.0) as u32;
             stats.damage_regions = planned.region_count as u32;
@@ -3417,7 +3423,9 @@ impl CanvasItemsExecutor {
         );
 
         // Vertices: ARRAY_BUFFER is not vertex-array state.
+        let orphan_buffers = self.options.orphan_buffers;
         let mut vertices_all = all;
+        let mut vertices_grown = false;
         if list.vertices.len() > objects.list.vertex_capacity {
             objects.list.vertex_capacity = list.vertices.len().next_power_of_two();
             bind_array_buffer(gl, cache, objects.list.vertex_buffer);
@@ -3429,18 +3437,26 @@ impl CanvasItemsExecutor {
                 );
             }
             vertices_all = true;
+            vertices_grown = true;
         }
-        let vertex_ranges = if vertices_all {
-            vec![(0, list.vertices.len() as u32)]
-        } else {
-            list.dirty.vertices.as_slice().to_vec()
-        };
-        for (start, end) in vertex_ranges {
-            let end = (end as usize).min(list.vertices.len());
-            let start = start as usize;
-            if start >= end {
-                continue;
+        let plan = plan_buffer_uploads(
+            list.vertices.len(),
+            list.dirty.vertices.as_slice().iter().map(|&(a, b)| a as usize..b as usize),
+            vertices_all,
+            vertices_grown,
+            orphan_buffers,
+        );
+        if plan.orphan {
+            bind_array_buffer(gl, cache, objects.list.vertex_buffer);
+            unsafe {
+                gl.c().buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    (objects.list.vertex_capacity * VERTEX_BYTES) as i32,
+                    glow::DYNAMIC_DRAW,
+                );
             }
+        }
+        for std::ops::Range { start, end } in plan.ranges {
             bind_array_buffer(gl, cache, objects.list.vertex_buffer);
             let bytes: &[u8] = bytemuck::cast_slice(&list.vertices[start..end]);
             unsafe {
@@ -3456,6 +3472,7 @@ impl CanvasItemsExecutor {
 
         // Indices: ELEMENT_ARRAY_BUFFER is the vertex array's, so bind that first.
         let mut indices_all = all;
+        let mut indices_grown = false;
         if list.indices.len() > objects.list.index_capacity {
             objects.list.index_capacity = list.indices.len().next_power_of_two();
             bind_vertex_array(gl, cache, objects.list.vertex_array);
@@ -3467,18 +3484,26 @@ impl CanvasItemsExecutor {
                 );
             }
             indices_all = true;
+            indices_grown = true;
         }
-        let index_ranges = if indices_all {
-            vec![(0, list.indices.len() as u32)]
-        } else {
-            list.dirty.indices.as_slice().to_vec()
-        };
-        for (start, end) in index_ranges {
-            let end = (end as usize).min(list.indices.len());
-            let start = start as usize;
-            if start >= end {
-                continue;
+        let plan = plan_buffer_uploads(
+            list.indices.len(),
+            list.dirty.indices.as_slice().iter().map(|&(a, b)| a as usize..b as usize),
+            indices_all,
+            indices_grown,
+            orphan_buffers,
+        );
+        if plan.orphan {
+            bind_vertex_array(gl, cache, objects.list.vertex_array);
+            unsafe {
+                gl.c().buffer_data_size(
+                    glow::ELEMENT_ARRAY_BUFFER,
+                    (objects.list.index_capacity * 4) as i32,
+                    glow::DYNAMIC_DRAW,
+                );
             }
+        }
+        for std::ops::Range { start, end } in plan.ranges {
             bind_vertex_array(gl, cache, objects.list.vertex_array);
             let bytes: &[u8] = bytemuck::cast_slice(&list.indices[start..end]);
             unsafe {
@@ -3494,6 +3519,7 @@ impl CanvasItemsExecutor {
 
         // Instances (ARRAY_BUFFER, like the vertices).
         let mut instances_all = all;
+        let mut instances_grown = false;
         if list.instances.len() > objects.list.instance_capacity {
             objects.list.instance_capacity = list.instances.len().next_power_of_two();
             bind_array_buffer(gl, cache, objects.list.instance_buffer);
@@ -3505,18 +3531,26 @@ impl CanvasItemsExecutor {
                 );
             }
             instances_all = true;
+            instances_grown = true;
         }
-        let instance_ranges = if instances_all {
-            vec![(0, list.instances.len() as u32)]
-        } else {
-            list.dirty.instances.as_slice().to_vec()
-        };
-        for (start, end) in instance_ranges {
-            let end = (end as usize).min(list.instances.len());
-            let start = start as usize;
-            if start >= end {
-                continue;
+        let plan = plan_buffer_uploads(
+            list.instances.len(),
+            list.dirty.instances.as_slice().iter().map(|&(a, b)| a as usize..b as usize),
+            instances_all,
+            instances_grown,
+            orphan_buffers,
+        );
+        if plan.orphan {
+            bind_array_buffer(gl, cache, objects.list.instance_buffer);
+            unsafe {
+                gl.c().buffer_data_size(
+                    glow::ARRAY_BUFFER,
+                    (objects.list.instance_capacity * INSTANCE_BYTES) as i32,
+                    glow::DYNAMIC_DRAW,
+                );
             }
+        }
+        for std::ops::Range { start, end } in plan.ranges {
             bind_array_buffer(gl, cache, objects.list.instance_buffer);
             let bytes: &[u8] = bytemuck::cast_slice(&list.instances[start..end]);
             unsafe {
@@ -3531,7 +3565,8 @@ impl CanvasItemsExecutor {
         }
     }
 
-    /// Upload only the changed slot byte ranges into this list's lazily allocated buffer.
+    /// Upload only the changed slot byte ranges into this list's lazily allocated buffer (all of
+    /// them after an orphan, see `ExecOptions::orphan_buffers`).
     fn upload_slots(&mut self, stats: &mut ExecStats) {
         let Some(o) = self.objects.as_mut() else { return; };
         let l = &mut o.list;
@@ -3545,14 +3580,22 @@ impl CanvasItemsExecutor {
         }
         let (buffer, capacity) = l.slot_buffer.as_mut().unwrap();
         bind_array_buffer(gl, &mut self.cache, *buffer);
-        if *capacity < l.slot_plan.stream.len() {
+        let grown = *capacity < l.slot_plan.stream.len();
+        if grown {
             *capacity = l.slot_plan.stream.len().next_power_of_two();
             unsafe { gl.c().buffer_data_size(glow::ARRAY_BUFFER, *capacity as i32, glow::DYNAMIC_DRAW); }
-            l.slot_plan.dirty.clear();
-            l.slot_plan.dirty.push(0..l.slot_plan.stream.len());
         }
-        for range in l.slot_plan.dirty.drain(..) {
-            if range.is_empty() { continue; }
+        let plan = plan_buffer_uploads(
+            l.slot_plan.stream.len(),
+            l.slot_plan.dirty.drain(..),
+            grown,
+            grown,
+            self.options.orphan_buffers,
+        );
+        if plan.orphan {
+            unsafe { gl.c().buffer_data_size(glow::ARRAY_BUFFER, *capacity as i32, glow::DYNAMIC_DRAW); }
+        }
+        for range in plan.ranges {
             unsafe { gl.c().buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, range.start as i32, &l.slot_plan.stream[range.clone()]); }
             stats.slot_bytes += range.len() as u32; stats.upload_calls += 1;
         }

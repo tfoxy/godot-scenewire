@@ -108,6 +108,7 @@ function makeClient() {
     setFrameCap: vi.fn(),
     setDrawBatching: vi.fn(),
     setDamageRedraw: vi.fn(),
+    setDamageLimits: vi.fn(),
     setStaticParticles: vi.fn(),
     setStaticShaders: vi.fn(),
     setCoverTiles: vi.fn(),
@@ -329,6 +330,11 @@ describe("worker receiver handshake over MessageChannel", () => {
       value: ["automatic", { motionPx: 3 }],
     });
     p.send({ k: "wake" });
+    p.send({
+      k: "set",
+      key: "setDamageLimits",
+      value: [{ regionsMax: 2, callsMax: null }],
+    });
     p.send({ k: "endpoint", endpoint: { ...init.endpoint, protocol: 19 } });
     p.send({ k: "connect" });
     p.send({ k: "dispose" });
@@ -337,6 +343,10 @@ describe("worker receiver handshake over MessageChannel", () => {
     expect(host.setVisible).toHaveBeenCalledWith(true);
     expect(host.setFrameCap).toHaveBeenCalledWith("automatic", { motionPx: 3 });
     expect(host.wake).toHaveBeenCalledOnce();
+    expect(host.setDamageLimits).toHaveBeenCalledExactlyOnceWith({
+      regionsMax: 2,
+      callsMax: null,
+    });
     expect(host.setEndpoint).toHaveBeenCalledWith({
       ...init.endpoint,
       protocol: 19,

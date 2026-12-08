@@ -69,6 +69,123 @@ fn presets_preserve_legacy_options_and_limit_stepped_area() {
 }
 
 #[test]
+fn unset_limits_keep_every_preset_exactly() {
+    use crate::policy::DamagePreset;
+    for preset in [
+        DamagePreset::Off,
+        DamagePreset::Static,
+        DamagePreset::Stepped,
+    ] {
+        let base = PlanOptions::preset(preset);
+        for limits in [None, Some(PlanLimits::default())] {
+            let options = base.clone().with_limits(limits);
+            assert_eq!(options.cell, base.cell);
+            assert_eq!(options.regions_max, base.regions_max);
+            assert_eq!(options.area_max.to_bits(), base.area_max.to_bits());
+            assert_eq!(options.calls_max.to_bits(), base.calls_max.to_bits());
+        }
+        let partial = base.clone().with_limits(Some(PlanLimits {
+            calls_max: Some(f32::INFINITY),
+            ..PlanLimits::default()
+        }));
+        assert_eq!(partial.regions_max, base.regions_max);
+        assert_eq!(partial.area_max.to_bits(), base.area_max.to_bits());
+        assert_eq!(partial.calls_max, f32::INFINITY);
+    }
+    assert!(PlanLimits::default().is_unset());
+}
+
+#[test]
+fn limits_validate_their_ranges() {
+    assert!(PlanLimits::new(None, None, None).unwrap().is_unset());
+    let off = PlanLimits::new(Some(1), Some(0.3), Some(f32::INFINITY)).unwrap();
+    assert_eq!(off.regions_max, Some(1));
+    assert_eq!(off.calls_max, Some(f32::INFINITY));
+    assert!(PlanLimits::new(Some(LIMITS_REGIONS_MAX), Some(2.0), Some(0.5)).is_ok());
+    for (regions, area, calls) in [
+        (Some(0), None, None),
+        (Some(LIMITS_REGIONS_MAX + 1), None, None),
+        (None, Some(0.0), None),
+        (None, Some(-0.1), None),
+        (None, Some(f32::NAN), None),
+        (None, Some(f32::INFINITY), None),
+        (None, None, Some(0.0)),
+        (None, None, Some(-1.0)),
+        (None, None, Some(f32::NAN)),
+        (None, None, Some(f32::NEG_INFINITY)),
+    ] {
+        assert!(
+            PlanLimits::new(regions, area, calls).is_err(),
+            "{regions:?} {area:?} {calls:?}"
+        );
+    }
+}
+
+/// Two small changes in diagonal cells: under the default limits each replays only itself, so two of
+/// two admitted draws replay (over `calls_max` 0.75) and the partial plan is rejected.
+fn two_far_changes(preset: crate::policy::DamagePreset) -> (DrawList, Facts, CheckedPlanner) {
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    quad(&mut l, [40., 40., 8., 8.]);
+    let f = Facts::default();
+    let mut p = CheckedPlanner(Planner::new());
+    assert_eq!(
+        p.plan(&l, &f, &PlanOptions::preset(preset)).0,
+        Plan::Full(FullReason::First)
+    );
+    p.commit();
+    l.dirty.items.add(0, l.items.len() as u32);
+    for row in &mut l.items {
+        row.modulate[0] = 0.5;
+    }
+    (l, f, p)
+}
+
+#[test]
+fn limits_override_turns_a_calls_fallback_into_a_partial_and_merges_regions() {
+    use crate::policy::DamagePreset;
+    let (l, f, mut p) = two_far_changes(DamagePreset::Static);
+    let preset = PlanOptions::preset(DamagePreset::Static);
+    let (plan, stats) = p.plan(&l, &f, &preset);
+    assert_eq!(plan, Plan::Full(FullReason::Calls));
+    assert_eq!(stats.fallback_replayed_draws, 2);
+    let (unset, _) = p.plan(&l, &f, &preset.clone().with_limits(None));
+    assert_eq!(unset, Plan::Full(FullReason::Calls));
+
+    let calls_off = PlanLimits::new(None, None, Some(f32::INFINITY)).unwrap();
+    let (plan, stats) = p.plan(&l, &f, &preset.clone().with_limits(Some(calls_off)));
+    assert_eq!(partial(plan), vec![[0, 0, 32, 32], [32, 32, 32, 32]]);
+    assert_eq!((stats.region_count, stats.replayed_draws), (2, 2));
+
+    let one_region = PlanLimits::new(Some(1), None, Some(f32::INFINITY)).unwrap();
+    let (plan, stats) = p.plan(&l, &f, &preset.clone().with_limits(Some(one_region)));
+    assert_eq!(partial(plan), vec![[0, 0, 64, 64]]);
+    assert_eq!(stats.region_count, 1);
+    // Merging alone keeps the default calls limit, which still rejects the plan.
+    let merged = PlanLimits::new(Some(1), None, None).unwrap();
+    assert_eq!(
+        p.plan(&l, &f, &preset.with_limits(Some(merged))).0,
+        Plan::Full(FullReason::Calls)
+    );
+}
+
+#[test]
+fn limits_override_raises_the_stepped_area_limit() {
+    use crate::policy::DamagePreset;
+    let (l, f, mut p) = two_far_changes(DamagePreset::Stepped);
+    let preset = PlanOptions::preset(DamagePreset::Stepped);
+    // Two 32 px cells of a 128 px square target are 125 permille, over Stepped's 120.
+    let (plan, stats) = p.plan(&l, &f, &preset);
+    assert_eq!(plan, Plan::Full(FullReason::Area));
+    assert_eq!(stats.fallback_area_permille, 125);
+    let limits = PlanLimits::new(None, Some(0.2), Some(f32::INFINITY)).unwrap();
+    assert_eq!(
+        partial(p.plan(&l, &f, &preset.with_limits(Some(limits))).0).len(),
+        2
+    );
+}
+
+#[test]
 fn stepped_preset_holds_time_and_limits_large_step_damage() {
     use crate::policy::DamagePreset;
     let mut l = list();

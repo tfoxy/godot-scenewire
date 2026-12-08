@@ -675,6 +675,9 @@ export function startRenderStreamWorker<I>(
           case "setDamageRedraw":
             client.setDamageRedraw?.(...data.value);
             break;
+          case "setDamageLimits":
+            client.setDamageLimits?.(...data.value);
+            break;
           case "setCoverTiles":
             client.setCoverTiles?.(...data.value);
             break;

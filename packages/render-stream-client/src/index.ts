@@ -11,6 +11,7 @@ export type { ColdPayload } from "./cold";
 export type {
   RenderStreamBackingInfo,
   RenderStreamCoverStats,
+  RenderStreamDamageLimits,
   RenderStreamResidency,
   StaticCacheStats,
 } from "./core";

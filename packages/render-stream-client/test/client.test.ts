@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCEPT_END } from "../src/abi";
 import { CONTEXT_ATTRIBUTES } from "../src/client";
-import { WasmStreamCore } from "../src/core";
+import { type RenderStreamDamageLimits, WasmStreamCore } from "../src/core";
 import type { RenderStreamProtocol } from "../src/endpoint";
 import type { RenderStreamExtension } from "../src/extensions";
 import {
@@ -49,6 +49,67 @@ const core = {
 };
 
 describe("createRenderStreamClient", () => {
+  it.each([
+    [undefined, true],
+    [false, true],
+    [true, false],
+    [true, true],
+  ] as const)("orphanBuffers=%s reaches the core only on a granted desynchronized canvas (granted=%s)", async (orphanBuffers, granted) => {
+    vi.useFakeTimers();
+    const { env, glueModule } = scriptedEnv();
+    loader.env = env;
+    const setOrphanBuffers = vi.fn();
+    const setRespecifyItems = vi.fn();
+    Object.assign(glueModule.default().GswRs.prototype, {
+      set_orphan_buffers: setOrphanBuffers,
+      set_respecify_items: setRespecifyItems,
+    });
+    const canvas = document.createElement("canvas");
+    vi.spyOn(canvas, "getContext").mockReturnValue({
+      getContextAttributes: () => ({ desynchronized: granted }),
+      MAX_TEXTURE_SIZE: 0x0d33,
+      getParameter: () => 4096,
+      getSupportedExtensions: () => [],
+      getExtension: () => ({ loseContext: vi.fn() }),
+    } as unknown as WebGL2RenderingContext);
+    const client = createRenderStreamClient({
+      canvas,
+      core: freshCore(),
+      endpoint,
+      transport: () => ({
+        send() {},
+        close() {},
+        fetchResource: () => stall<never>(),
+      }),
+      lowLatencyCanvas: true,
+      ...(orphanBuffers === undefined ? {} : { orphanBuffers }),
+    });
+    try {
+      client.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      const on = orphanBuffers === true && granted;
+      expect(setOrphanBuffers.mock.calls).toEqual(on ? [[true]] : []);
+      expect(setRespecifyItems.mock.calls).toEqual(granted ? [[true]] : []);
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(setOrphanBuffers.mock.calls).toEqual(on ? [[true], [true]] : []);
+    } finally {
+      client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects a non-boolean orphanBuffers", () => {
+    expect(() =>
+      createRenderStreamClient({
+        canvas: document.createElement("canvas"),
+        core: freshCore(),
+        endpoint,
+        orphanBuffers: "yes" as never,
+      }),
+    ).toThrow(/orphanBuffers must be a boolean/);
+  });
+
   it.each([
     [undefined, null],
     [false, { desynchronized: false }],
@@ -557,6 +618,7 @@ describe("endpoint protocol changes", () => {
     backingScale?: number,
     loadingPlaceholder?: "white" | "none" | "preview",
     loadingPreview?: { page?: 16 | 32 | 64; region?: 0 | 16 | 32 },
+    damageLimits?: RenderStreamDamageLimits | null,
   ) {
     vi.useFakeTimers();
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -575,6 +637,7 @@ describe("endpoint protocol changes", () => {
       readonly free = vi.fn();
       readonly set_window = vi.fn();
       readonly set_cover_tiles = vi.fn();
+      readonly set_damage_limits = vi.fn();
       private backingScale = 1;
       readonly set_backing_scale = vi.fn((scale: number) => {
         this.backingScale = scale;
@@ -674,6 +737,7 @@ describe("endpoint protocol changes", () => {
       ...(staticParticles !== undefined ? { staticParticles } : {}),
       ...(staticShaders !== undefined ? { staticShaders } : {}),
       ...(damageRedraw !== undefined ? { damageRedraw } : {}),
+      ...(damageLimits !== undefined ? { damageLimits } : {}),
       ...(drawBatching !== undefined ? { drawBatching } : {}),
       ...(coverTiles !== undefined ? { coverTiles } : {}),
       ...(backingScale !== undefined ? { backingScale } : {}),
@@ -1255,6 +1319,79 @@ describe("endpoint protocol changes", () => {
           "no" as never,
         ),
       ).toThrow(/coverTiles must be a boolean/);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it("damageLimits stays unset by default, validates and reaches creation and runtime", async () => {
+    const set = vi.spyOn(WasmStreamCore.prototype, "setDamageLimits");
+    const at = (
+      damageLimits: RenderStreamDamageLimits | null | undefined,
+    ): ReturnType<typeof mount> =>
+      mount(
+        13,
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        damageLimits,
+      );
+    try {
+      for (const unset of [undefined, null, {}]) {
+        const plain = at(unset);
+        plain.c.connect();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(set).not.toHaveBeenCalled();
+        expect(plain.instances[0].set_damage_limits).not.toHaveBeenCalled();
+        plain.c.dispose();
+      }
+
+      const h = at({ callsMax: null });
+      h.c.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(set).toHaveBeenLastCalledWith({
+        callsMax: Number.POSITIVE_INFINITY,
+      });
+      const g = h.instances[0];
+      expect(g.set_damage_limits).toHaveBeenLastCalledWith(
+        undefined,
+        undefined,
+        Number.POSITIVE_INFINITY,
+      );
+      h.c.setDamageLimits?.({ regionsMax: 1, areaMax: 0.3, callsMax: 2 });
+      expect(g.set_damage_limits).toHaveBeenLastCalledWith(1, 0.3, 2);
+      const calls = set.mock.calls.length;
+      h.c.setDamageLimits?.({ callsMax: 2, areaMax: 0.3, regionsMax: 1 });
+      expect(set).toHaveBeenCalledTimes(calls);
+      expect(() => h.c.setDamageLimits?.({ regionsMax: 65 })).toThrow(
+        TypeError,
+      );
+      expect(() => h.c.setDamageLimits?.({ callsMax: 0 })).toThrow(
+        /callsMax must be positive, Infinity or null/,
+      );
+      expect(g.set_damage_limits).toHaveBeenLastCalledWith(1, 0.3, 2);
+      h.c.setDamageLimits?.(null);
+      expect(g.set_damage_limits).toHaveBeenLastCalledWith(
+        undefined,
+        undefined,
+        undefined,
+      );
+      h.c.dispose();
+      const disposed = set.mock.calls.length;
+      h.c.setDamageLimits?.({ regionsMax: 2 });
+      expect(set).toHaveBeenCalledTimes(disposed);
+      expect(() => at({ regionsMax: 0 })).toThrow(
+        /regionsMax must be an integer in 1\.\.64/,
+      );
     } finally {
       set.mockRestore();
     }

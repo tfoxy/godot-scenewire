@@ -24,6 +24,7 @@ mod static_stats;
 #[cfg(test)]
 mod static_tests;
 use gsw_canvas_draw_list::policy::{DamagePreset, RenderPolicy, ShaderTime};
+use gsw_canvas_draw_list::damage::PlanLimits;
 #[cfg(test)]
 use gsw_canvas_draw_list::policy::ExecCaps;
 use program_hold::HeldPrograms;
@@ -1814,12 +1815,48 @@ impl GswRs {
         }
     }
 
+    /// QA override of the damage preset's partial-plan limits, for comparing them on a device.
+    /// Each argument left undefined keeps the preset's value, and all three undefined clear the
+    /// override; `calls_max` Infinity turns the replay-count limit off. The override survives
+    /// preset and policy changes. A change makes the next planned frame redraw in full. Throws
+    /// for `regions_max` outside 1..=64, a non-finite or non-positive `area_max`, or a
+    /// non-positive `calls_max`, keeping the previous override.
+    pub fn set_damage_limits(
+        &mut self,
+        regions_max: Option<u32>,
+        area_max: Option<f32>,
+        calls_max: Option<f32>,
+    ) -> Result<(), JsValue> {
+        let limits = PlanLimits::new(regions_max.map(|n| n as usize), area_max, calls_max)
+            .map_err(|e| JsValue::from_str(&e))?;
+        let limits = (!limits.is_unset()).then_some(limits);
+        self.opts.exec.damage_limits = limits;
+        if let Some(x) = self.executor.as_mut() {
+            let mut options = x.options();
+            options.damage_limits = limits;
+            x.set_options(options);
+        }
+        Ok(())
+    }
+
     /// Re-specify changed item textures to avoid waiting for draws using their old storage.
     pub fn set_respecify_items(&mut self, on: bool) {
         self.opts.exec.respecify_items = on;
         if let Some(x) = self.executor.as_mut() {
             let mut options = x.options();
             options.respecify_items = on;
+            x.set_options(options);
+        }
+    }
+
+    /// QA: orphan the vertex, index, instance and slot buffers before a frame's uploads into
+    /// them and upload their whole used range (`ExecOptions::orphan_buffers`). Default off;
+    /// pixels are unchanged.
+    pub fn set_orphan_buffers(&mut self, on: bool) {
+        self.opts.exec.orphan_buffers = on;
+        if let Some(x) = self.executor.as_mut() {
+            let mut options = x.options();
+            options.orphan_buffers = on;
             x.set_options(options);
         }
     }
@@ -6677,6 +6714,73 @@ mod policy_tests {
         assert!(!g.executor.as_ref().unwrap().options().respecify_items);
         g.set_respecify_items(true);
         assert!(g.executor.as_ref().unwrap().options().respecify_items);
+    }
+
+    #[wasm_bindgen]
+    pub fn damage_limits_reach_executor(canvas: JsValue) {
+        let mut g = GswRs::new(canvas, r#"{"policy":{"damage":"stepped"}}"#).unwrap();
+        g.set_damage_limits(Some(2), None, Some(f32::INFINITY)).unwrap();
+        assert_eq!(g.prepare_executor(), 0, "{}", g.error);
+        let limits = g.executor.as_ref().unwrap().options().damage_limits.unwrap();
+        assert_eq!(limits.regions_max, Some(2));
+        assert_eq!(limits.calls_max, Some(f32::INFINITY));
+
+        g.set_damage_limits(None, Some(0.3), None).unwrap();
+        let options = g.executor.as_ref().unwrap().options();
+        assert_eq!(options.damage_limits.unwrap().area_max, Some(0.3));
+        assert_eq!(options.damage_preset, DamagePreset::Stepped);
+        g.set_damage_redraw(false);
+        g.set_damage_redraw(true);
+        let options = g.executor.as_ref().unwrap().options();
+        assert_eq!(options.damage_limits.unwrap().area_max, Some(0.3));
+        g.set_damage_limits(None, None, None).unwrap();
+        assert_eq!(g.executor.as_ref().unwrap().options().damage_limits, None);
+    }
+
+    #[wasm_bindgen]
+    pub fn orphan_buffers_reach_executor(canvas: JsValue) {
+        let mut g = GswRs::new(canvas, "{}").unwrap();
+        assert!(!g.opts.exec.orphan_buffers);
+        g.set_orphan_buffers(true);
+        assert_eq!(g.prepare_executor(), 0, "{}", g.error);
+        assert!(g.executor.as_ref().unwrap().options().orphan_buffers);
+        g.set_orphan_buffers(false);
+        assert!(!g.executor.as_ref().unwrap().options().orphan_buffers);
+        assert!(!g.opts.exec.orphan_buffers);
+    }
+
+    #[test]
+    fn damage_limits_setter_validates_clears_and_survives_policy_changes() {
+        let mut g = GswRs::new_without_canvas("{}").unwrap();
+        assert_eq!(g.opts.exec.damage_limits, None);
+        g.set_damage_limits(Some(1), Some(0.25), Some(f32::INFINITY)).unwrap();
+        let set = g.opts.exec.damage_limits;
+        assert_eq!(
+            set,
+            Some(PlanLimits {
+                regions_max: Some(1),
+                area_max: Some(0.25),
+                calls_max: Some(f32::INFINITY),
+            })
+        );
+        for (regions, area, calls) in [
+            (Some(0), None, None),
+            (Some(65), None, None),
+            (None, Some(0.0), None),
+            (None, Some(f32::NAN), None),
+            (None, Some(f32::INFINITY), None),
+            (None, None, Some(-1.0)),
+            (None, None, Some(f32::NAN)),
+        ] {
+            assert!(g.set_damage_limits(regions, area, calls).is_err());
+            assert_eq!(g.opts.exec.damage_limits, set);
+        }
+        g.set_damage_redraw(true);
+        g.set_policy(r#"{"damage":"stepped"}"#).unwrap();
+        assert_eq!(g.opts.exec.damage_preset, DamagePreset::Stepped);
+        assert_eq!(g.opts.exec.damage_limits, set);
+        g.set_damage_limits(None, None, None).unwrap();
+        assert_eq!(g.opts.exec.damage_limits, None);
     }
 
     #[wasm_bindgen]

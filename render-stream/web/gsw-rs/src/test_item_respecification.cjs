@@ -24,5 +24,10 @@ class Canvas extends EventTarget {
   }
 }
 
-require(process.argv[2]).item_respecification_reaches_executor(new Canvas());
+const tests = require(process.argv[2]);
+tests.item_respecification_reaches_executor(new Canvas());
 console.log("PASS item_respecification_reaches_executor");
+tests.damage_limits_reach_executor(new Canvas());
+console.log("PASS damage_limits_reach_executor");
+tests.orphan_buffers_reach_executor(new Canvas());
+console.log("PASS orphan_buffers_reach_executor");

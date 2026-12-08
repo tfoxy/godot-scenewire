@@ -137,6 +137,7 @@ function mainStub(options: RenderStreamClientOptions) {
     recording: () => null,
     hints: () => [],
     noteLocalInput: vi.fn(),
+    setDamageLimits: vi.fn(),
   } satisfies ReturnType<typeof createRenderStreamClient>;
 }
 
@@ -476,6 +477,65 @@ it("posts the fence options and queues a gate change during worker startup", asy
     key: "setLowLatencyGate",
     value: [true],
   });
+});
+
+it("posts damage limits in worker init, validates the setter and queues it during startup", async () => {
+  const { client, fake } = launch({ damageLimits: { callsMax: null } });
+  expect(() => client.setDamageLimits?.({ regionsMax: 0 })).toThrow(
+    /regionsMax must be an integer in 1\.\.64/,
+  );
+  expect(() =>
+    client.setDamageLimits?.({ areaMax: Number.POSITIVE_INFINITY }),
+  ).toThrow(TypeError);
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    options: { damageLimits: { callsMax: null } },
+  });
+  const limits = { regionsMax: 1, areaMax: 0.3 };
+  client.setDamageLimits?.(limits);
+  limits.regionsMax = 9;
+  await fake.event(ready());
+  expect(fake.commands).toContainEqual({
+    k: "set",
+    key: "setDamageLimits",
+    value: [{ regionsMax: 1, areaMax: 0.3 }],
+  });
+  client.setDamageLimits?.(null);
+  expect(fake.commands.at(-1)).toEqual({
+    k: "set",
+    key: "setDamageLimits",
+    value: [null],
+  });
+});
+
+it("posts orphanBuffers in worker init and rejects a non-boolean before starting a worker", () => {
+  const { client, fake } = launch({
+    lowLatencyCanvas: true,
+    orphanBuffers: true,
+  });
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({
+    k: "init",
+    options: { lowLatencyCanvas: true, orphanBuffers: true },
+  });
+  expect(() => launch({ orphanBuffers: 1 as unknown as boolean })).toThrow(
+    /orphanBuffers must be a boolean/,
+  );
+});
+
+it("rejects invalid damage limits before starting a worker", () => {
+  expect(() => launch({ damageLimits: { callsMax: 0 } })).toThrow(
+    /callsMax must be positive, Infinity or null/,
+  );
+});
+
+it("forwards damage limits to the main-thread receiver in main mode", () => {
+  const { client } = launch({ receiverThread: "main" });
+  client.setDamageLimits?.({ regionsMax: 4 });
+  expect(
+    vi.mocked(createRenderStreamClient).mock.results[0]?.value.setDamageLimits,
+  ).toHaveBeenCalledExactlyOnceWith({ regionsMax: 4 });
 });
 
 it("forwards local input to the main-thread receiver in main mode", () => {

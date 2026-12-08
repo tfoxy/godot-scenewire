@@ -3,9 +3,13 @@
 
 import type { GswRs } from "./abi";
 import {
+  type CoreDamageLimits,
   checkBackingScale,
+  checkDamageLimits,
   type RenderStreamBackingInfo,
+  type RenderStreamDamageLimits,
   StreamFailure,
+  sameDamageLimits,
   WasmStreamCore,
 } from "./core";
 import {
@@ -115,6 +119,11 @@ export interface RenderStreamClientOptions {
   lowLatencyGate?: boolean;
   /** Measure GPU fence lag on a normal WebGL2 canvas. Default false. */
   measureGpuLag?: boolean;
+  /** QA: on a granted low-latency canvas, orphan the vertex, index, instance and slot buffers
+   * before each frame's uploads into them (and upload their whole used range), so the GPU
+   * process need not wait for queued frames that read the old stores. Pixels are unchanged.
+   * Ignored on a normal canvas. Fixed for the client's lifetime. Default false. */
+  orphanBuffers?: boolean;
   core: RenderStreamCore;
   endpoint: RenderStreamEndpoint;
   /** @internal Hold the first accepted sequence at or above this value. */
@@ -247,6 +256,10 @@ export interface RenderStreamClientOptions {
   drawBatching?: boolean | number;
   /** Retain unchanged canvas frames. Defaults to false. */
   damageRedraw?: boolean;
+  /** QA: override the damage planner's partial-plan limits while `damageRedraw` (or a damage
+   * policy) is on. Omitted fields keep the preset's values; omitted or null keeps the presets
+   * exactly. Change with `setDamageLimits`. */
+  damageLimits?: RenderStreamDamageLimits | null;
   /** Use the cover walk's depth tiles. Defaults to true; switch per scene with `setCoverTiles`. */
   coverTiles?: boolean;
   /** Fraction of presentation pixels used for the canvas backing, in (0, 1]. Defaults to 1. */
@@ -335,6 +348,9 @@ export interface RenderStreamClient {
   setStaticShaders?(on: boolean): void;
   setDrawBatching?(value: boolean | number): void;
   setDamageRedraw?(on: boolean): void;
+  /** QA: replace the damage limits override (null or `{}` clears it); a change redraws the next
+   * frame in full. */
+  setDamageLimits?(limits: RenderStreamDamageLimits | null): void;
   /** Switch depth tiles per scene without changing pixels. */
   setCoverTiles?(on: boolean): void;
   /** Change the canvas backing scale in (0, 1]; a rare settings change costing one full redraw. */
@@ -508,6 +524,7 @@ export function validateClientOptions(options: ClientOptions) {
   );
   checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? false);
   checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
+  checkBooleanSetting("orphanBuffers", options.orphanBuffers ?? false);
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
@@ -532,6 +549,7 @@ export function validateClientOptions(options: ClientOptions) {
     );
   if (typeof (options.damageRedraw ?? false) !== "boolean")
     throw new TypeError("render-stream client: damageRedraw must be a boolean");
+  checkDamageLimits(options.damageLimits);
   if (typeof (options.staticParticles ?? false) !== "boolean")
     throw new TypeError(
       "render-stream client: staticParticles must be a boolean",
@@ -669,6 +687,7 @@ class Client implements RenderStreamClient {
   private drawBatching: number | undefined;
   private staticShaders: boolean;
   private damageRedraw: boolean;
+  private damageLimits: CoreDamageLimits | null;
   private coverTiles: boolean;
   private backingScale: number;
   /** Its bounds (the loop's, once there is one). */
@@ -724,6 +743,7 @@ class Client implements RenderStreamClient {
         : drawBatchingMask(o.drawBatching);
     this.staticShaders = o.staticShaders ?? false;
     this.damageRedraw = o.damageRedraw ?? false;
+    this.damageLimits = checkDamageLimits(o.damageLimits);
     this.coverTiles = o.coverTiles ?? true;
     this.backingScale = o.backingScale ?? 1;
     this.frameCapBounds = o.frameCapBounds;
@@ -812,6 +832,13 @@ class Client implements RenderStreamClient {
     if (this.disposed || this.damageRedraw === on) return;
     this.damageRedraw = on;
     this.core?.setDamageRedraw(on);
+  }
+
+  setDamageLimits(limits: RenderStreamDamageLimits | null): void {
+    const next = checkDamageLimits(limits);
+    if (this.disposed || sameDamageLimits(this.damageLimits, next)) return;
+    this.damageLimits = next;
+    this.core?.setDamageLimits(next);
   }
 
   setStaticParticles(on: boolean): void {
@@ -1131,6 +1158,7 @@ class Client implements RenderStreamClient {
     if (this.drawBatching !== undefined)
       this.core.setDrawBatching(this.drawBatching);
     this.core.setDamageRedraw(this.damageRedraw);
+    if (this.damageLimits) this.core.setDamageLimits(this.damageLimits);
     this.core.setCoverTiles(this.coverTiles);
     this.core.setBackingScale(this.backingScale);
     this.ext?.bind(this.core);
@@ -1197,6 +1225,7 @@ class Client implements RenderStreamClient {
       canvasContext: gl,
       lowLatencyGate: this.lowLatencyGate,
       measureGpuLag: this.o.measureGpuLag === true,
+      orphanBuffers: this.o.orphanBuffers === true,
       lowLatencyCanvas:
         this.contextAttributes.desynchronized === true &&
         gl?.getContextAttributes()?.desynchronized === true,

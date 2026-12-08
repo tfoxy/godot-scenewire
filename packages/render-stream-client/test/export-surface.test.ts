@@ -26,7 +26,7 @@ ITEM_ROW_STRIDE queryEpoch queryItemRows queryVisibleMany
   .split(/\s+/);
 
 const TYPE_EXPORTS = `
-RenderStreamClient RenderStreamClientOptions RenderStreamBackingInfo RenderStreamCoverStats RenderStreamResidency RenderStreamExtension RenderStreamEndpoint
+RenderStreamClient RenderStreamClientOptions RenderStreamBackingInfo RenderStreamCoverStats RenderStreamDamageLimits RenderStreamResidency RenderStreamExtension RenderStreamEndpoint
 RenderStreamProtocol ClientHelloFacts CoreBuild RenderStreamCore RenderStreamFailureReason
 RenderStreamStats RenderStreamStatus RenderStreamTransport RenderStreamTransportEvents
 RenderStreamTransportFactory RenderStreamCarrier ApplyOn CreditStage Affine2D ExtensionFrame ExtensionSession ItemMeta
@@ -121,6 +121,26 @@ describe("RenderStreamStats", () => {
     expectTypeOf<
       client.RenderStreamClient["setLowLatencyGate"]
     >().toEqualTypeOf<((on: boolean) => void) | undefined>();
+  });
+
+  it("exposes the optional buffer orphaning option", () => {
+    expectTypeOf<
+      client.RenderStreamClientOptions["orphanBuffers"]
+    >().toEqualTypeOf<boolean | undefined>();
+  });
+
+  it("exposes the optional damage limits override and setter", () => {
+    expectTypeOf<
+      client.RenderStreamClientOptions["damageLimits"]
+    >().toEqualTypeOf<client.RenderStreamDamageLimits | null | undefined>();
+    expectTypeOf<client.RenderStreamDamageLimits>().toEqualTypeOf<{
+      regionsMax?: number;
+      areaMax?: number;
+      callsMax?: number | null;
+    }>();
+    expectTypeOf<client.RenderStreamClient["setDamageLimits"]>().toEqualTypeOf<
+      ((limits: client.RenderStreamDamageLimits | null) => void) | undefined
+    >();
   });
 
   it("exposes optional local input notification and gate bypass stats", () => {

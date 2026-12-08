@@ -447,6 +447,8 @@ export interface LoopOptions {
   lowLatencyCanvas?: boolean;
   lowLatencyGate?: boolean;
   measureGpuLag?: boolean;
+  /** Orphan the executor's buffers before uploads, on a desynchronized context only. */
+  orphanBuffers?: boolean;
   clock: LoopClock;
   connectTimeoutMs?: number;
   /** A resource GET with no progress (no response, no body bytes) for this long fails
@@ -1022,8 +1024,10 @@ export class StreamLoop {
   }
 
   private configureItemUploads(): void {
-    if (this.o.canvasContext?.getContextAttributes()?.desynchronized === true)
-      this.o.core.enableItemRespecification?.();
+    if (this.o.canvasContext?.getContextAttributes()?.desynchronized !== true)
+      return;
+    this.o.core.enableItemRespecification?.();
+    if (this.o.orphanBuffers) this.o.core.enableBufferOrphaning?.();
   }
 
   contextRestored(): void {

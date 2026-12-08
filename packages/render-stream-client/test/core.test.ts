@@ -10,7 +10,11 @@ import {
   STAT_FIELDS,
   statsReader,
 } from "../src/abi";
-import { WasmStreamCore } from "../src/core";
+import {
+  checkDamageLimits,
+  sameDamageLimits,
+  WasmStreamCore,
+} from "../src/core";
 import type { RenderStreamProtocol } from "../src/endpoint";
 import { coreStartOptions } from "../src/hello";
 import type { ParticleBurstPacing } from "../src/particles";
@@ -39,7 +43,11 @@ function harness(
     override_raise_supported?: () => boolean;
     readonly set_async_programs = vi.fn();
     readonly set_damage_redraw = vi.fn();
+    set_damage_limits:
+      | ((regionsMax?: number, areaMax?: number, callsMax?: number) => void)
+      | undefined = vi.fn();
     set_respecify_items: ((on: boolean) => void) | undefined = vi.fn();
+    set_orphan_buffers: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_release_uploaded = vi.fn();
     set_cover_tiles: ((on: boolean) => void) | undefined = vi.fn();
     readonly set_backing_scale = vi.fn();
@@ -908,6 +916,96 @@ describe("WasmStreamCore damage redraw", () => {
   });
 });
 
+describe("damage limits override", () => {
+  it("normalizes valid limits and treats null, undefined and {} as no override", () => {
+    expect(checkDamageLimits(undefined)).toBeNull();
+    expect(checkDamageLimits(null)).toBeNull();
+    expect(checkDamageLimits({})).toBeNull();
+    expect(checkDamageLimits({ callsMax: null })).toEqual({
+      callsMax: Number.POSITIVE_INFINITY,
+    });
+    expect(
+      checkDamageLimits({
+        regionsMax: 64,
+        areaMax: 0.3,
+        callsMax: Number.POSITIVE_INFINITY,
+      }),
+    ).toEqual({
+      regionsMax: 64,
+      areaMax: 0.3,
+      callsMax: Number.POSITIVE_INFINITY,
+    });
+    expect(checkDamageLimits({ regionsMax: 1, callsMax: 2 })).toEqual({
+      regionsMax: 1,
+      callsMax: 2,
+    });
+    expect(sameDamageLimits(null, checkDamageLimits({}))).toBe(true);
+    expect(
+      sameDamageLimits(
+        checkDamageLimits({ callsMax: null }),
+        checkDamageLimits({ callsMax: Number.POSITIVE_INFINITY }),
+      ),
+    ).toBe(true);
+    expect(sameDamageLimits(null, { regionsMax: 2 })).toBe(false);
+  });
+
+  it.each([
+    [1, /must be an object or null/],
+    [[1], /must be an object or null/],
+    [{ regions: 2 }, /has no field "regions"/],
+    [{ regionsMax: 0 }, /regionsMax must be an integer in 1\.\.64/],
+    [{ regionsMax: 65 }, /regionsMax must be an integer in 1\.\.64/],
+    [{ regionsMax: 1.5 }, /regionsMax must be an integer in 1\.\.64/],
+    [{ regionsMax: "2" }, /regionsMax must be an integer in 1\.\.64/],
+    [{ areaMax: 0 }, /areaMax must be finite and positive/],
+    [{ areaMax: Number.MAX_VALUE }, /areaMax must be finite and positive/],
+    [{ areaMax: 1e-50 }, /areaMax must be finite and positive/],
+    [{ areaMax: Number.NaN }, /areaMax must be finite and positive/],
+    [
+      { areaMax: Number.POSITIVE_INFINITY },
+      /areaMax must be finite and positive/,
+    ],
+    [{ callsMax: 0 }, /callsMax must be positive, Infinity or null/],
+    [{ callsMax: -1 }, /callsMax must be positive, Infinity or null/],
+    [{ callsMax: 1e-50 }, /callsMax must be positive, Infinity or null/],
+    [{ callsMax: Number.NaN }, /callsMax must be positive, Infinity or null/],
+    [{ callsMax: "off" }, /callsMax must be positive, Infinity or null/],
+  ])("rejects %j with a TypeError", (value, message) => {
+    expect(() => checkDamageLimits(value)).toThrow(TypeError);
+    expect(() => checkDamageLimits(value)).toThrow(message);
+  });
+
+  it("forwards limits to wasm, clears them and reapplies them after a protocol rebuild", () => {
+    const { core, instances } = harness();
+    expect(instances[0].set_damage_limits).not.toHaveBeenCalled();
+    core.beginConnection(14);
+    expect(instances[1].set_damage_limits).not.toHaveBeenCalled();
+    core.setDamageLimits({ regionsMax: 1, callsMax: Number.POSITIVE_INFINITY });
+    expect(instances[1].set_damage_limits).toHaveBeenLastCalledWith(
+      1,
+      undefined,
+      Number.POSITIVE_INFINITY,
+    );
+    core.beginConnection(13);
+    expect(instances[2].set_damage_limits).toHaveBeenLastCalledWith(
+      1,
+      undefined,
+      Number.POSITIVE_INFINITY,
+    );
+    core.setDamageLimits(null);
+    expect(instances[2].set_damage_limits).toHaveBeenLastCalledWith(
+      undefined,
+      undefined,
+      undefined,
+    );
+    core.beginConnection(14);
+    expect(instances[3].set_damage_limits).not.toHaveBeenCalled();
+    instances[3].set_damage_limits = undefined;
+    expect(() => core.setDamageLimits({ areaMax: 0.2 })).not.toThrow();
+    core.dispose();
+  });
+});
+
 describe("WasmStreamCore item texture uploads", () => {
   it("reapplies a granted context setting when the wasm instance is replaced", () => {
     const { core, instances } = harness();
@@ -925,6 +1023,23 @@ describe("WasmStreamCore item texture uploads", () => {
     );
     instances[2].set_respecify_items = undefined;
     expect(() => core.enableItemRespecification()).not.toThrow();
+    core.dispose();
+  });
+
+  it("enables buffer orphaning once and reapplies it when the wasm instance is replaced", () => {
+    const { core, instances } = harness();
+    core.beginConnection(14);
+    expect(instances[1].set_orphan_buffers).not.toHaveBeenCalled();
+    core.enableBufferOrphaning();
+    expect(instances[1].set_orphan_buffers).toHaveBeenCalledExactlyOnceWith(
+      true,
+    );
+    core.beginConnection(12);
+    expect(instances[2].set_orphan_buffers).toHaveBeenCalledExactlyOnceWith(
+      true,
+    );
+    instances[2].set_orphan_buffers = undefined;
+    expect(() => core.enableBufferOrphaning()).not.toThrow();
     core.dispose();
   });
 });

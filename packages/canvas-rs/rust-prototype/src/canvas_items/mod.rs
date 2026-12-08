@@ -50,6 +50,8 @@ mod program_poll;
 mod item_shaders;
 #[cfg(any(target_arch = "wasm32", test))]
 mod item_upload;
+#[cfg(any(target_arch = "wasm32", test))]
+mod buffer_upload;
 #[cfg(target_arch = "wasm32")]
 pub use gl::{gpu_families, CanvasItemsExecutor, ContextState, ExecError, FenceState};
 #[cfg(all(target_arch = "wasm32", feature = "canvas-items-test"))]
@@ -205,7 +207,8 @@ pub struct SurfacePass<'a> {
     pub clear: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// PartialEq only: `damage_limits` holds f32 thresholds.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExecOptions {
     /// Opt-in draw batching bits: SLOTS=1; bits 2, 4 and 8 are reserved.
     pub batching: u32,
@@ -213,8 +216,16 @@ pub struct ExecOptions {
     pub damage: bool,
     /// Planner thresholds when damage is enabled; Off preserves the legacy thresholds.
     pub damage_preset: gsw_canvas_draw_list::policy::DamagePreset,
+    /// QA override of the preset's partial-plan limits (`None`: the preset's own). Lets a tester
+    /// compare limits on a device; pixels are the same under any limits.
+    pub damage_limits: Option<gsw_canvas_draw_list::damage::PlanLimits>,
     /// Re-specify each changed item texture to let queued draws keep reading its old storage.
     pub respecify_items: bool,
+    /// QA: before a frame's uploads into the vertex, index, instance or slot buffer, re-specify
+    /// that buffer's store (orphan it) and upload its whole used range, so the driver can give
+    /// the frame fresh storage instead of waiting for queued draws that read the old store. The
+    /// buffers end up with the same bytes, so pixels are unchanged.
+    pub orphan_buffers: bool,
     pub sabotage: Option<Sabotage>,
     /// Draw the target the way Godot's GLES3 renderer draws a 2D render target: design y up the
     /// GL window (row 0 at the bottom is design row 0), through `screen_transform` exactly as
@@ -239,7 +250,9 @@ impl Default for ExecOptions {
             batching: batching::DEFAULT,
             damage: false,
             damage_preset: gsw_canvas_draw_list::policy::DamagePreset::Off,
+            damage_limits: None,
             respecify_items: false,
+            orphan_buffers: false,
             sabotage: None,
             godot_orientation: false,
             tiny_viewport: false,

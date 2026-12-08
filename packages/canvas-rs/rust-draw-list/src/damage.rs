@@ -69,6 +69,71 @@ impl PlanOptions {
         }
         options
     }
+
+    /// These options with `limits`' set fields replacing their thresholds; `None` keeps them.
+    pub fn with_limits(mut self, limits: Option<PlanLimits>) -> Self {
+        if let Some(limits) = limits {
+            if let Some(regions_max) = limits.regions_max {
+                self.regions_max = regions_max;
+            }
+            if let Some(area_max) = limits.area_max {
+                self.area_max = area_max;
+            }
+            if let Some(calls_max) = limits.calls_max {
+                self.calls_max = calls_max;
+            }
+        }
+        self
+    }
+}
+
+/// Largest `regions_max` a [`PlanLimits`] override accepts.
+pub const LIMITS_REGIONS_MAX: usize = 64;
+
+/// A QA override of a preset's partial-plan limits, applied by [`PlanOptions::with_limits`] so a
+/// tester can compare limits on a device without changing the presets. Each unset field keeps the
+/// preset's value; the cell size is not overridable. The limits only choose between a partial
+/// plan and a full redraw, and how far the partial's regions merge; the damage itself stays
+/// conservative either way, so an override changes the cost of a frame, never its pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PlanLimits {
+    pub regions_max: Option<usize>,
+    pub area_max: Option<f32>,
+    /// `f32::INFINITY` turns the replay-count limit off.
+    pub calls_max: Option<f32>,
+}
+
+impl PlanLimits {
+    /// Validated limits: `regions_max` in `1..=LIMITS_REGIONS_MAX`, `area_max` finite and
+    /// positive, `calls_max` positive (finite, or infinite for off).
+    pub fn new(
+        regions_max: Option<usize>,
+        area_max: Option<f32>,
+        calls_max: Option<f32>,
+    ) -> Result<Self, String> {
+        if regions_max.is_some_and(|n| !(1..=LIMITS_REGIONS_MAX).contains(&n)) {
+            return Err(format!(
+                "damage limits: regions_max must be an integer in 1..={LIMITS_REGIONS_MAX}"
+            ));
+        }
+        if area_max.is_some_and(|a| !a.is_finite() || a <= 0.0) {
+            return Err("damage limits: area_max must be finite and positive".into());
+        }
+        // +inf is the documented "off".
+        if calls_max.is_some_and(|c| c.is_nan() || c <= 0.0) {
+            return Err("damage limits: calls_max must be positive or infinite (off)".into());
+        }
+        Ok(Self {
+            regions_max,
+            area_max,
+            calls_max,
+        })
+    }
+
+    /// No field set: the preset applies unchanged.
+    pub fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
