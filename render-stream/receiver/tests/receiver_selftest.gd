@@ -202,7 +202,11 @@ func _row_log_rows(count: int) -> Array[Dictionary]:
 
 
 func _row_log_json(report: Dictionary) -> String:
-	var path: String = "user://receiver_selftest_row_log.json"
+	# Runners that run self-tests side by side give each its own file (RS_SELFTEST_ROW_LOG); a shared
+	# user:// path would let concurrent runs overwrite one another's log mid-check.
+	var path: String = OS.get_environment("RS_SELFTEST_ROW_LOG").strip_edges()
+	if path == "":
+		path = "user://receiver_selftest_row_log.json"
 	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
 	RsRowLog.write_report_json(file, report)
 	file.close()

@@ -183,7 +183,7 @@ done
 # resource records, so it needs no store; it still gets a fresh cache).
 # ---------------------------------------------------------------------------------------------
 echo "run-gate0: receiver-typecheck"
-LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR")
+LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR" RS_SELFTEST_ROW_LOG="$OUT/receiver-typecheck/selftest/row-log.json")
 run_headless "$OUT/receiver-typecheck/selftest" none -- \
 	mise exec -- godot --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 MINIMAL_DIR="$OUT/receiver-typecheck/minimal"

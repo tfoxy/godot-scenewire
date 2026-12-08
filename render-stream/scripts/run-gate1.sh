@@ -301,7 +301,7 @@ run_g1a() {
 	# warnings are live) runs the receiver self-test (receiver_selftest.gd, G7gd), then one headless
 	# replay of golden-6/inline.rs6 (inline resource records: no store, a fresh cache).
 	echo "run-gate1: receiver-typecheck"
-	LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR")
+	LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR" RS_SELFTEST_ROW_LOG="$OUT/receiver-typecheck/selftest/row-log.json")
 	run_headless "$OUT/receiver-typecheck/selftest" none -- \
 		mise exec -- godot --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 	local minimal_dir="$OUT/receiver-typecheck/minimal"
