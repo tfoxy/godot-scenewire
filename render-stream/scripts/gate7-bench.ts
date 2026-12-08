@@ -22,6 +22,8 @@
 //   gate7-bench.ts --interleave gsw-rs-base,gsw-rs --rs-build-base <dir> ...  # G7o2: before/after
 //       [--windows a-b,c-d --arms-json <file> --extra-query 'k=v&...']
 //       [--static-root <id>[,<id>]] # cache through overrides at the first window frame
+//       [--ablate <selector>] # the page's shared ablation selector, e.g. drop:noop,plain:shader:*
+//       [--backing <scale>]  # scale in (0, 1]; canvas backing scale (CSS stretched); the fill-proportional share
 //       [--trace-seconds N] # Trace before replay through page done, split on measured-window marks
 //       [--trace-compression gzip|none] # CDP stream compression (default gzip)
 //       [--warm-frames N] # Rust replay: warm N frames per window before measuring (needs ff=1)
@@ -170,6 +172,10 @@ interface Args {
   armsJson: string | undefined;
   extraQuery: string | undefined;
   staticRoot: string | undefined;
+  /** The Rust page's `ablate=` selector (shared ablation); unset leaves the URL untouched. */
+  ablate: string | undefined;
+  /** The Rust page's `backing=` canvas backing scale in (0, 1]; unset leaves the URL untouched. */
+  backing: number | undefined;
   missing: "fail" | "skip";
   /** G7x: Rust-arm sabotages (drop-draws, stale-item-row, digest-skip, skip-payload-hash). */
   rsSabotage: string[];
@@ -223,6 +229,8 @@ export function parseArgs(argv: string[]): Args {
     armsJson: undefined,
     extraQuery: undefined,
     staticRoot: undefined,
+    ablate: undefined,
+    backing: undefined,
     missing: "fail",
     webBundleBase: undefined,
     rsBuild: join(
@@ -340,6 +348,19 @@ export function parseArgs(argv: string[]): Args {
       case "--extra-query":
         a.extraQuery = v();
         break;
+      case "--ablate":
+        a.ablate = v();
+        break;
+      case "--backing": {
+        const raw = v();
+        const backing = raw.trim() === "" ? Number.NaN : Number(raw);
+        if (!Number.isFinite(backing) || backing <= 0 || backing > 1)
+          throw new HarnessUsageError(
+            `--backing must be a number greater than 0 and at most 1 (got ${raw})`,
+          );
+        a.backing = backing;
+        break;
+      }
       case "--from":
         a.fromSeq = Number(v());
         break;
@@ -550,11 +571,13 @@ export function parseArgs(argv: string[]): Args {
     (a.windows !== undefined ||
       a.armsJson !== undefined ||
       a.extraQuery !== undefined ||
-      a.staticRoot !== undefined) &&
+      a.staticRoot !== undefined ||
+      a.ablate !== undefined ||
+      a.backing !== undefined) &&
     (!usesRustArm(a) || a.interleave.includes("gsw-ts"))
   )
     throw new HarnessUsageError(
-      "--windows/--arms-json/--extra-query/--static-root need Rust bench arms",
+      "--windows/--arms-json/--extra-query/--static-root/--ablate/--backing need Rust bench arms",
     );
   if (a.interleave.length > 0 && (query.has("windows") || query.has("arms")))
     throw new HarnessUsageError(
@@ -961,6 +984,8 @@ export function pageUrl(
   if (args.windows !== undefined) q.set("windows", args.windows);
   if (args.armsJson !== undefined) q.set("arms", args.armsJson);
   if (args.staticRoot !== undefined) q.set("static-root", args.staticRoot);
+  if (args.ablate !== undefined) q.set("ablate", args.ablate);
+  if (args.backing !== undefined) q.set("backing", String(args.backing));
   const url = `${origin}/rs.html?${q.toString()}${args.extraQuery ? `&${args.extraQuery}` : ""}`;
   return repeats > 0 && args.traceSeconds > 0 ? `${url}&trace-ready=1` : url;
 }

@@ -494,6 +494,46 @@ describe("truncated GL warm pass host options", () => {
     ).toThrow(/static-root.*Rust/);
   });
 
+  it("forwards ablate and backing only when requested", () => {
+    const url = (argv: string[]) =>
+      new URL(
+        pageUrl(
+          parseArgs([...base, ...argv]),
+          "http://bench",
+          "nonce",
+          input,
+          "gsw-rs",
+          0,
+          2,
+        ),
+      );
+    const plain = url([]);
+    expect(plain.searchParams.has("ablate")).toBe(false);
+    expect(plain.searchParams.has("backing")).toBe(false);
+    const both = url([
+      "--ablate",
+      "drop:noop,plain:shader:*",
+      "--backing",
+      "0.71",
+    ]);
+    expect(both.searchParams.get("ablate")).toBe("drop:noop,plain:shader:*");
+    expect(both.searchParams.get("backing")).toBe("0.71");
+    // Unset options leave the URL byte-identical to the one without them.
+    const withoutBoth = new URL(both);
+    withoutBoth.searchParams.delete("ablate");
+    withoutBoth.searchParams.delete("backing");
+    expect(withoutBoth.href).toBe(plain.href);
+    expect(url(["--backing", "1"]).searchParams.get("backing")).toBe("1");
+    for (const bad of ["0", "1.5", "-0.1", "abc", ""])
+      expect(() => parseArgs([...base, "--backing", bad])).toThrow(/backing/);
+    expect(() =>
+      parseArgs([...base, "--arm", "gsw-ts", "--ablate", "drop:noop"]),
+    ).toThrow(/ablate.*Rust/);
+    expect(() =>
+      parseArgs([...base, "--arm", "gsw-ts", "--backing", "0.5"]),
+    ).toThrow(/backing.*Rust/);
+  });
+
   it("adds warm to the Rust page URL only when requested", () => {
     const args = parseArgs([...base, "--extra-query", "ff=1"]);
     const url = (options: typeof args) =>
