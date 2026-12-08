@@ -728,6 +728,7 @@ impl gsw_canvas_draw_list::damage::DamageFacts for FillDamageFacts<'_> {
             .map_or(ProgramFacts::UNKNOWN, |p| ProgramFacts {
                 reads_screen: p.screen.is_some(),
                 vertex_stage: p.vertex,
+                vertex_moves: p.vertex_moves,
                 alpha: p.alpha,
             })
     }
@@ -1471,6 +1472,7 @@ mod tests {
             gsw_canvas_draw_list::cover::ProgramFacts {
                 reads_screen: false,
                 vertex_stage: false,
+                vertex_moves: true,
                 alpha: None,
             }
         }

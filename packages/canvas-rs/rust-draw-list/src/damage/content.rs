@@ -10,6 +10,8 @@ pub(super) struct Content {
     pub(super) hash: Hash,
     bounds: PxRect,
     clip: PxRect,
+    /// A program draw's item rows for `program_place` (None: builtin, instanced, or unreadable).
+    rows: Option<Vec<([f32; 6], [f64; 2])>>,
 }
 #[derive(Default)]
 pub(super) struct ContentCache {
@@ -85,8 +87,10 @@ impl ContentCache {
         }
     }
 }
-// Program readiness and vertex-stage facts can change without a list upload. Cache only the
-// geometry bounds, then select the conservative clip for a vertex program each frame.
+// Program readiness, vertex-stage facts and bindings can change without a list upload. Cache only
+// the geometry bounds (and the rows a placement proof reads), then select the conservative clip
+// for a vertex program each frame unless its code keeps positions and its current binding proves
+// the placement.
 struct GeometryFacts;
 impl CoverFacts for GeometryFacts {
     fn opacity(&self, _: u32) -> Option<&crate::opacity::Opacity> {
@@ -96,13 +100,24 @@ impl CoverFacts for GeometryFacts {
         ProgramFacts {
             reads_screen: false,
             vertex_stage: false,
+            vertex_moves: true,
             alpha: None,
         }
     }
 }
 impl Content {
-    pub fn bounds(&self, facts: &impl DamageFacts) -> PxRect {
-        if self.draw.program != 0 && facts.program(self.draw.program - 1).vertex_stage {
+    pub fn bounds(&self, list: &DrawList, facts: &impl DamageFacts) -> PxRect {
+        if self.draw.program == 0 {
+            return self.bounds;
+        }
+        let slot = self.draw.program - 1;
+        let p = facts.program(slot);
+        let keeps = !p.vertex_moves
+            && self
+                .rows
+                .as_deref()
+                .is_some_and(|r| cover::program_place::places(list, slot, r));
+        if p.vertex_stage && !keeps {
             self.clip
         } else {
             self.bounds
@@ -193,6 +208,9 @@ impl Content {
             items,
             hash: h,
             bounds: cover::draw_bounds(list, d, &GeometryFacts),
+            rows: (draw.program != 0)
+                .then(|| cover::program_place::rows(list, &draw))
+                .flatten(),
             clip: if draw.flags & DRAW_SCISSOR != 0 {
                 PxRect::xywh(draw.scissor).intersect(&PxRect::xywh([
                     0,

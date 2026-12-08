@@ -83,6 +83,11 @@ pub struct ProgramInfo {
     pub vertex: bool,
     /// P3-TM: the code reads `TIME`, which the executor sets from the list's shader time.
     pub time: bool,
+    /// The vertex stage may place a vertex somewhere other than where the builtin program places
+    /// it (`item.xform · pos`): true unless [`vertex_keeps_positions`] proves otherwise from the
+    /// code (by [`ProgramInfo::with_code`]; the transpiler's metadata does not carry it). Only
+    /// meaningful with [`ProgramInfo::vertex`].
+    pub vertex_moves: bool,
     /// The uniform the program's final alpha is a multiple of ([`alpha_uniform`], resolved
     /// against `uniforms` by [`ProgramInfo::with_code`]): a draw with it is a no-op where its
     /// binding holds 0 there (`gsw_canvas_draw_list::cover::noop`). None: not provable, or not
@@ -93,8 +98,10 @@ pub struct ProgramInfo {
 impl ProgramInfo {
     /// This program with the facts its Godot `code` proves (the code the adapter transpiled):
     /// [`ProgramInfo::alpha`], when [`alpha_uniform`] names a float uniform this program declares
-    /// (not an array) with the component it reads.
+    /// (not an array) with the component it reads; [`ProgramInfo::vertex_moves`] false when its
+    /// vertex stage is a `vertex()` that [`vertex_keeps_positions`] proves leaves positions alone.
     pub fn with_code(mut self, code: &str) -> ProgramInfo {
+        self.vertex_moves = !(self.vertex && vertex_keeps_positions(code));
         self.alpha = alpha_uniform(code).and_then(|a| {
             let (k, u) = self
                 .uniforms
@@ -237,6 +244,7 @@ impl ProgramInfo {
             screen,
             vertex,
             time,
+            vertex_moves: true,
             alpha: None,
         })
     }
@@ -928,6 +936,54 @@ fn tokens(code: &str) -> Option<Vec<Tok<'_>>> {
     Some(out)
 }
 
+/// Whether a `canvas_item` shader's vertex stage provably places every vertex where the builtin
+/// program does: the code defines `void vertex()` at its top level and never names `VERTEX`,
+/// `POINT_SIZE` or `skip_vertex_transform`, anywhere outside comments, and holds no preprocessor
+/// line or string ([`tokens`] refuses both, so no macro can spell those names in).
+///
+/// Godot 4.5.1's `canvas_item` vertex built-ins writable by code are `VERTEX`, `UV`, `COLOR` and
+/// `POINT_SIZE` (servers/rendering/shader_types.cpp:266-280; `MODEL_MATRIX`, `CANVAS_MATRIX`,
+/// `SCREEN_MATRIX` and the rest are constants). `UV` and `COLOR` change what a fragment reads, not
+/// where it is; `POINT_SIZE` only sizes point primitives, refused anyway. Any mention of `VERTEX`
+/// counts, in any function (a helper taking it `inout` included), so the vertex stage hands the
+/// position on as it received it. Without `skip_vertex_transform` the executor's wrapper then
+/// computes `canvas · (canvas⁻¹ · final) · pos`, or with `world_vertex_coords` the same product
+/// applied before `vertex()` instead of after: the builtin's `final · pos` up to float rounding,
+/// which the draw-list bounds account for (`gsw_canvas_draw_list::cover::draw_bounds`).
+/// Comments are stripped, so a comment naming `VERTEX` proves nothing either way.
+pub fn vertex_keeps_positions(code: &str) -> bool {
+    let Some(t) = tokens(code) else {
+        return false;
+    };
+    if t.iter().any(|x| {
+        matches!(
+            x,
+            Tok::Word("VERTEX" | "POINT_SIZE" | "skip_vertex_transform")
+        )
+    }) {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut stages = 0;
+    for (i, x) in t.iter().enumerate() {
+        match x {
+            Tok::Punct("{") => depth += 1,
+            Tok::Punct("}") => depth -= 1,
+            Tok::Word("vertex")
+                if depth == 0
+                    && i.checked_sub(1).map(|k| t[k]) == Some(Tok::Word("void"))
+                    && t.get(i + 1) == Some(&Tok::Punct("("))
+                    && t.get(i + 2) == Some(&Tok::Punct(")"))
+                    && t.get(i + 3) == Some(&Tok::Punct("{")) =>
+            {
+                stages += 1;
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && stages == 1
+}
+
 /// The type names a uniform the fact can read may have, with their component counts.
 fn float_components(ty: &str) -> Option<u8> {
     match ty {
@@ -1600,5 +1656,53 @@ mod tests {
             "shader_type canvas_item;\nuniform float other;\nvoid fragment() { COLOR.a = other; }",
         );
         assert_eq!(b.alpha, None);
+    }
+
+    /// A tint shader whose vertex() only hands COLOR and UV on through varyings keeps positions;
+    /// every way of reaching the position, or of hiding one, moves.
+    #[test]
+    fn vertex_keeps_positions_only_when_the_code_proves_it() {
+        use super::vertex_keeps_positions as keeps;
+        let tint = "shader_type canvas_item;\nrender_mode blend_mix;\nuniform vec4 tint : source_color = vec4(1.0);\nvarying vec4 modulate_color;\nvarying vec2 local_uv;\nvoid vertex() {\n\tmodulate_color = COLOR;\n\tlocal_uv = UV * 2.0;\n}\nvoid fragment() {\n\tCOLOR = texture(TEXTURE, UV) * modulate_color * tint;\n}\n";
+        assert!(keeps(tint));
+        // world_vertex_coords moves where the model matrix applies, not the result.
+        assert!(keeps(&tint.replace("blend_mix", "blend_mix, world_vertex_coords")));
+        // UV and COLOR written in vertex() are not positions.
+        assert!(keeps("shader_type canvas_item;\nvoid vertex() { UV = vec2(1.0) - UV; COLOR.a = 0.5; }"));
+        // A comment naming VERTEX is stripped, like every comment.
+        assert!(keeps(&tint.replace("void vertex() {", "void vertex() { // VERTEX stays\n/* VERTEX += 1.0; */")));
+        let moving = |body: &str| tint.replace("\tmodulate_color = COLOR;", body);
+        assert!(!keeps(&moving("VERTEX += vec2(4.0, 0.0);")));
+        assert!(!keeps(&moving("VERTEX = (MODEL_MATRIX * vec4(VERTEX, 0.0, 1.0)).xy;")));
+        assert!(!keeps(&moving("modulate_color = vec4(VERTEX, 0.0, 1.0);")));
+        assert!(!keeps(&moving("POINT_SIZE = 4.0;")));
+        // Through a helper: any mention anywhere counts.
+        assert!(!keeps(&tint.replace("void vertex() {", "void nudge(inout vec2 v) { v.x += 1.0; }\nvoid vertex() {\n\tnudge(VERTEX);")));
+        assert!(!keeps(&tint.replace("blend_mix", "blend_mix, skip_vertex_transform")));
+        // A preprocessor line could spell anything; a string is not code the tokens can read.
+        assert!(!keeps(&format!("#define V VERTEX\n{tint}")));
+        assert!(!keeps(&tint.replace("render_mode blend_mix;", "#include \"res://a.gdshaderinc\"")));
+        // No vertex() (skip_vertex_transform alone, or none at all), or two.
+        assert!(!keeps("shader_type canvas_item;\nvoid fragment() { COLOR = vec4(1.0); }"));
+        assert!(!keeps(&format!("{tint}\nvoid vertex() {{ }}")));
+        // vertex() nested in braces is not the stage function; unbalanced code proves nothing.
+        assert!(!keeps("shader_type canvas_item;\nstruct S { void vertex() { } };"));
+        assert!(!keeps(&format!("{tint}}}")));
+        assert!(!keeps("shader_type canvas_item;\nvoid vertex() { /* open"));
+    }
+
+    /// The fact reaches ProgramInfo through with_code, and only for a program with a vertex stage.
+    #[test]
+    fn with_code_proves_vertex_moves_only_for_a_vertex_stage() {
+        let meta = |vertex: bool| {
+            format!(r#"{{"blend":"mix","lightMode":"normal","uniforms":[],"samplers":[],"vertexStage":{vertex}}}"#)
+        };
+        let keeps = "shader_type canvas_item;\nvarying vec4 c;\nvoid vertex() { c = COLOR; }\nvoid fragment() { COLOR = c; }";
+        let info = ProgramInfo::from_meta_json(1, &meta(true)).unwrap();
+        assert!(info.vertex && info.vertex_moves);
+        assert!(!info.clone().with_code(keeps).vertex_moves);
+        assert!(info.with_code(&keeps.replace("c = COLOR;", "c = COLOR; VERTEX.y += 1.0;")).vertex_moves);
+        let plain = ProgramInfo::from_meta_json(1, &meta(false)).unwrap();
+        assert!(plain.with_code(keeps).vertex_moves);
     }
 }

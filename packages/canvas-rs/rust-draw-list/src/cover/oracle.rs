@@ -416,8 +416,10 @@ pub fn provenance(list: &DrawList, facts: &impl CoverFacts) -> Provenance {
             // Nothing it makes changes a pixel (whatever it reads).
             continue;
         }
-        let vertex_stage =
-            draw.program != BUILTIN_PROGRAM && facts.program(draw.program - 1).vertex_stage;
+        // A vertex stage may put fragments anywhere in the scissor, unless its code keeps
+        // positions and the binding proves the executor's placement (`program_place`): then its
+        // triangles are rasterized like any other non-cover draw's.
+        let vertex_stage = draw.program != BUILTIN_PROGRAM && super::moves(list, d, facts);
         let tris = triangles(list, d, &silent_tris);
         // The pixels any triangle may touch, within the scissor and the target (computed here, not
         // with the walk's bounds, so the two stay independent).

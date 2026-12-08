@@ -66,9 +66,11 @@ impl Geometry {
     ) -> Option<PxRect> {
         let mut at = 0;
         let mut same = self.rect.is_some();
-        for d in list.draws.get(range)? {
+        for (k, d) in list.draws.get(range.clone())?.iter().enumerate() {
+            // A program whose vertex stage keeps positions is bounded by its geometry, re-proved
+            // against its binding every call (the binding is not part of the memo's inputs).
             if d.flags & DRAW_INSTANCED != 0
-                || (d.program != BUILTIN_PROGRAM && facts.program(d.program - 1).vertex_stage)
+                || (d.program != BUILTIN_PROGRAM && super::moves(list, range.start + k, facts))
             {
                 self.rect = None;
                 return None;

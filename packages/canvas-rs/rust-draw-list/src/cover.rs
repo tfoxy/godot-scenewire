@@ -113,6 +113,10 @@ pub struct ProgramFacts {
     pub reads_screen: bool,
     /// It has its own vertex stage, so its fragments may land anywhere in its scissor.
     pub vertex_stage: bool,
+    /// That vertex stage may move a vertex off the builtin's position: true unless the program's
+    /// code proves it hands every position on unchanged ([`draw_bounds`] then bounds its draws by
+    /// their geometry, `program_place`). Only meaningful with `vertex_stage`.
+    pub vertex_moves: bool,
     /// Its final `COLOR.a` is this uniform's value times something finite, on every path: a draw
     /// with it is a no-op wherever its binding holds 0 there ([`noop`]). None: not provable.
     pub alpha: Option<AlphaUniform>,
@@ -123,6 +127,7 @@ impl ProgramFacts {
     pub const UNKNOWN: ProgramFacts = ProgramFacts {
         reads_screen: true,
         vertex_stage: true,
+        vertex_moves: true,
         alpha: None,
     };
 }
@@ -526,16 +531,27 @@ fn clip_rect(list: &DrawList, draw: &Draw) -> PxRect {
     }
 }
 
+/// Whether program draw `d` may put a fragment outside its geometry's bounds: its program has a
+/// vertex stage that is not proved to keep positions, or the binding's canvas pair does not prove
+/// the executor's placement within [`PROGRAM_SLACK`].
+pub(crate) fn moves(list: &DrawList, d: usize, facts: &impl CoverFacts) -> bool {
+    let slot = list.draws[d].program - 1;
+    let p = facts.program(slot);
+    p.vertex_stage && (p.vertex_moves || !program_place::draw_places(list, d, slot))
+}
+
 /// The pixels draw `d` can touch: its triangles' screen bounds grown by [`MARGIN`], as the pixels
 /// whose centres they hold, within its scissor and the target. A program with its own vertex
-/// stage may put fragments anywhere in its scissor.
+/// stage may put fragments anywhere in its scissor, unless its code keeps positions
+/// ([`ProgramFacts::vertex_moves`]) and its binding's canvas pair proves the executor places them
+/// within [`PROGRAM_SLACK`] of the builtin's (`program_place`).
 pub fn draw_bounds(list: &DrawList, d: usize, facts: &impl CoverFacts) -> PxRect {
     let draw = &list.draws[d];
     let clip = clip_rect(list, draw);
     if clip.is_empty() {
         return PxRect::EMPTY;
     }
-    if draw.program != BUILTIN_PROGRAM && facts.program(draw.program - 1).vertex_stage {
+    if draw.program != BUILTIN_PROGRAM && moves(list, d, facts) {
         return clip;
     }
     let range = index_range(list, draw);
@@ -2489,7 +2505,9 @@ impl CoverWalk {
 
 pub mod groups;
 pub mod oracle;
+pub(crate) mod program_place;
 pub mod tiles;
+pub use program_place::{CANVAS_INVERSE_UNIFORM, CANVAS_MATRIX_UNIFORM, PROGRAM_SLACK};
 
 #[cfg(test)]
 mod tests;

@@ -119,7 +119,7 @@ fn ready(a: &mut Applier, s: &ResolvedState) {
         program:7, blend:BlendMode::Mix, light:LightMode::Normal,
         uniforms: vec![programs::UniformDecl { name:"threshold".into(),kind:programs::UniformKind::Float,
             components:1,array:None,instance:false,unset:vec![0.] }],
-        samplers:vec![],screen:None,vertex:false,time:false,alpha:None,
+        samplers:vec![],screen:None,vertex:false,time:false,vertex_moves:true,alpha:None,
     }.with_code("shader_type canvas_item; uniform float threshold; void fragment(){COLOR.a = threshold;}")));
 }
 fn uniform(a: &Applier, material: Id) -> f32 {

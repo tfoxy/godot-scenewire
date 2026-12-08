@@ -200,6 +200,7 @@ impl CoverFacts for Facts<'_> {
                 ProgramEntry::Ready(p) => ProgramFacts {
                     reads_screen: p.screen.is_some(),
                     vertex_stage: p.vertex,
+                    vertex_moves: p.vertex_moves,
                     alpha: p.alpha,
                 },
                 _ => ProgramFacts::UNKNOWN,

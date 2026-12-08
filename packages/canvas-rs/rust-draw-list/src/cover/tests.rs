@@ -455,6 +455,7 @@ fn a_custom_program_never_covers_and_a_scissor_cuts_the_claim() {
     facts.programs.push(ProgramFacts {
         reads_screen: false,
         vertex_stage: false,
+        vertex_moves: true,
         alpha: None,
     });
     let mut l = L::new(true);
@@ -486,6 +487,7 @@ fn a_screen_copy_and_its_mips_go_only_with_every_reader() {
     facts.programs.push(ProgramFacts {
         reads_screen: true,
         vertex_stage: false,
+        vertex_moves: true,
         alpha: None,
     });
     let binding = Binding {
@@ -755,6 +757,7 @@ fn an_incremental_walk_answers_as_a_walk_that_remembers_nothing() {
     facts.programs.push(ProgramFacts {
         reads_screen: true,
         vertex_stage: false,
+        vertex_moves: true,
         alpha: Some(AlphaUniform {
             uniform: 0,
             component: 0,
@@ -1046,6 +1049,7 @@ fn threshold_facts(reads_screen: bool) -> Facts {
     facts.programs.push(ProgramFacts {
         reads_screen,
         vertex_stage: false,
+        vertex_moves: true,
         alpha: Some(AlphaUniform {
             uniform: 0,
             component: 0,
@@ -1866,6 +1870,7 @@ fn binding_range_proofs_use_the_same_blend_rules_and_recheck_without_dirt() {
             ProgramFacts {
                 reads_screen: false,
                 vertex_stage: false,
+                vertex_moves: true,
                 alpha: None,
             }
         }
@@ -1925,4 +1930,51 @@ fn binding_range_proofs_use_the_same_blend_rules_and_recheck_without_dirt() {
             assert_eq!(w.keep_draw, [!drops]);
         }
     }
+}
+
+#[test]
+fn a_keeps_positions_program_under_a_cover_goes_with_its_geometry() {
+    let mat = |m: [f32; 6]| {
+        vec![m[0], m[1], 0.0, 0.0, m[2], m[3], 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, m[4], m[5], 0.0, 1.0]
+    };
+    let build = || {
+        let mut l = L::new(true);
+        l.list.bindings.push(Binding {
+            program: 1,
+            post_modulate: [1.0; 4],
+            uniforms: vec![
+                Uniform {
+                    name: CANVAS_MATRIX_UNIFORM.into(),
+                    value: UniformValue::Float(mat([0.5, 0.0, 0.0, 0.5, 2.0, 1.0])),
+                },
+                Uniform {
+                    name: CANVAS_INVERSE_UNIFORM.into(),
+                    value: UniformValue::Float(mat([2.0, 0.0, 0.0, 2.0, -4.0, -2.0])),
+                },
+            ],
+            samplers: Vec::new(),
+        });
+        let p = l.rect([10.0, 10.0, 30.0, 30.0], Blend::Mix, 0.5);
+        l.list.draws[p].program = 1;
+        l.list.draws[p].flags &= !DRAW_UNTEXTURED;
+        l.rect([0.0, 0.0, 40.0, 50.0], Blend::Mix, 1.0);
+        l
+    };
+    let facts = |moves: bool| Facts {
+        programs: vec![ProgramFacts {
+            reads_screen: false,
+            vertex_stage: true,
+            vertex_moves: moves,
+            alpha: None,
+        }],
+        ..Facts::default()
+    };
+    // Proved: its geometry lies under the cover, so it goes (and the oracle agrees).
+    assert_eq!(walk(&build(), &facts(false)).0, [false, true]);
+    // Not proved: it may touch its whole scissor, beyond the cover.
+    assert_eq!(walk(&build(), &facts(true)).0, [true, true]);
+    // Proved code, but no canvas pair on the binding: kept.
+    let mut l = build();
+    l.list.bindings[0].uniforms.clear();
+    assert_eq!(walk(&l, &facts(false)).0, [true, true]);
 }

@@ -381,7 +381,7 @@ fn recording_claims_and_order_match_the_full_walk() {
                         light: builtin.map_or(LightMode::Normal, |b| b.light_mode),
                         uniforms: Vec::new(), samplers: Vec::new(),
                         screen: shader.uses.contains(&ShaderUse::ScreenTexture).then_some(false),
-                        vertex: true, time: false, alpha: None,
+                        vertex: true, time: false, vertex_moves: true, alpha: None,
                     }));
                 }
                 a.apply(v.state(), v.delta(), &payloads);

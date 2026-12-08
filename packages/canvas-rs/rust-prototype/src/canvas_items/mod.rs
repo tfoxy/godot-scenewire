@@ -677,9 +677,9 @@ void main() {{
     )
 }
 
-/// The uniform names [`item_program_vertex`] reads from a binding.
-pub const CANVAS_MATRIX_UNIFORM: &str = "gsw_canvas_matrix";
-pub const CANVAS_INVERSE_UNIFORM: &str = "gsw_canvas_inverse";
+/// The uniform names [`item_program_vertex`] reads from a binding (the draw list's, which proves
+/// placements from their values).
+pub use gsw_canvas_draw_list::cover::{CANVAS_INVERSE_UNIFORM, CANVAS_MATRIX_UNIFORM};
 
 /// Texture units: 0 the draw's texture, 1 the item rows, 2 the target (present only); an item-space
 /// program's own samplers take units [`FIRST_SAMPLER_UNIT`] and up, at most

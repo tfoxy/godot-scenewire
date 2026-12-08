@@ -2048,6 +2048,15 @@ impl GswRs {
                 o.executor.define_program_with_vertex(id, glsl, vertex)
             }
         });
+        // What the code proves of its vertex stage, which the executors hold only as GLSL: the
+        // damage planner bounds a keeps-positions program's draws by their geometry.
+        let keeps = info.vertex && !info.vertex_moves;
+        if primary.is_ok() {
+            x.set_vertex_keeps_positions(id, keeps);
+        }
+        if let (Some(o), Some(Ok(()))) = (self.oracle.as_mut(), shadow.as_ref()) {
+            o.executor.set_vertex_keeps_positions(id, keeps);
+        }
         // A shared refusal follows the primary's typed refusal path, as in poll_programs.
         if primary.is_ok() {
             if let Some(Err(log)) = shadow {

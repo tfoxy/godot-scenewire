@@ -116,6 +116,7 @@ impl CoverFacts for Facts<'_> {
             Some(ProgramEntry::Ready(info)) => ProgramFacts {
                 reads_screen: info.screen.is_some(),
                 vertex_stage: info.vertex,
+                vertex_moves: info.vertex_moves,
                 alpha: info.alpha,
             },
             _ => ProgramFacts::UNKNOWN,

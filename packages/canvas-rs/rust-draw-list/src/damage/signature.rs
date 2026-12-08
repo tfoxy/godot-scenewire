@@ -99,6 +99,7 @@ fn naive_draw_hash(list: &DrawList, d: usize, facts: &impl DamageFacts) -> Hash 
         let p = facts.program(slot);
         h.word(u64::from(p.reads_screen));
         h.word(u64::from(p.vertex_stage));
+        h.word(u64::from(p.vertex_moves));
         h.word(u64::from(facts.program_revision(slot)));
         if let Some(b) = list.bindings.get(slot as usize) {
             h.word(1);
@@ -145,6 +146,7 @@ fn draw_hash(list: &DrawList, d: usize, facts: &impl DamageFacts, mut h: Hash) -
         let p = facts.program(slot);
         h.word(u64::from(p.reads_screen));
         h.word(u64::from(p.vertex_stage));
+        h.word(u64::from(p.vertex_moves));
         h.word(u64::from(facts.program_revision(slot)));
         if let Some(b) = list.bindings.get(slot as usize) {
             h.word(1);
@@ -195,7 +197,7 @@ pub(super) fn snapshot(
         .map(|d| {
             cache.as_ref().map_or_else(
                 || cover::draw_bounds(list, d, &BoundsFacts(facts)),
-                |c| c.draws[d].bounds(facts),
+                |c| c.draws[d].bounds(list, facts),
             )
         })
         .collect();

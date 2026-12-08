@@ -421,6 +421,7 @@ mod tests {
                 ProgramFacts {
                     reads_screen: self.0,
                     vertex_stage: false,
+                    vertex_moves: true,
                     ..ProgramFacts::UNKNOWN
                 }
             }
@@ -453,6 +454,7 @@ mod tests {
             fn program(&self, _: u32) -> ProgramFacts {
                 ProgramFacts {
                     vertex_stage: false,
+                    vertex_moves: true,
                     ..ProgramFacts::UNKNOWN
                 }
             }

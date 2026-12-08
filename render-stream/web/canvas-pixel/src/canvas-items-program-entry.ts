@@ -16,10 +16,16 @@
 
 import { transpileGodotItemShader } from "../../../../packages/render-stream-client/src/godot/shaders/index";
 import { encodePdl1 } from "./canvas-items-cases";
-import { programCaseByName } from "./canvas-items-program-cases";
+import {
+  programCaseByName,
+  programDamageCaseByName,
+} from "./canvas-items-program-cases";
 
 interface RustHarness {
   load(pdl: Uint8Array): void;
+  update(pdl: Uint8Array): void;
+  set_damage(on: boolean): void;
+  set_vertex_keeps_positions(id: number, keeps: boolean): boolean;
   upload_texture(
     id: number,
     width: number,
@@ -72,6 +78,26 @@ export interface ProgramCaseResult {
 }
 
 export type ProgramMode = "sync" | "async" | "async-loss" | "async-loss-poll";
+
+/** One frame of `runDamage`: the damage-on executor's plan and how its target compares with the
+ *  damage-off executor's full redraw of the same frame. */
+export interface DamageFrame {
+  damageMode: number;
+  damageReason: number;
+  damagePermille: number;
+  damageRegions: number;
+  /** Target bytes that differ from the full redraw's. */
+  diffBytes: number;
+  firstDiff: string;
+}
+
+export interface ProgramDamageResult {
+  frames: DamageFrame[];
+  defineErrors: Record<number, string>;
+  keepsRegistered: boolean[];
+  glError: number;
+  renderer: string;
+}
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -226,6 +252,105 @@ async function run(
   }
 }
 
+/** Draws every frame of damage case `name` twice: with partial redraws on (frames after the first
+ *  sent as `update`, so only changed items are dirty) and off (each frame loaded and drawn whole),
+ *  comparing the targets byte for byte. `keeps`: tell the damage-on executor the case's
+ *  keeps-positions programs (otherwise it plans them as it does any vertex stage). */
+async function runDamage(
+  name: string,
+  godot = false,
+  keeps = true,
+): Promise<ProgramDamageResult> {
+  const spec = programDamageCaseByName(name);
+  const module = await rustModule();
+  const make = (damage: boolean) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = spec.items.width;
+    canvas.height = spec.items.height;
+    document.body.append(canvas);
+    const harness = module.CanvasItemsTestHarness.with_options(
+      canvas,
+      "",
+      godot,
+    );
+    harness.set_damage(damage);
+    for (const t of spec.items.textures)
+      harness.upload_texture(t.id, t.width, t.height, t.rgba);
+    return { canvas, harness };
+  };
+  const on = make(true);
+  const off = make(false);
+  try {
+    const defineErrors: Record<number, string> = {};
+    for (const p of spec.programs) {
+      const t = transpileGodotItemShader(p.code ?? "");
+      for (const h of [on.harness, off.harness]) {
+        try {
+          if (t.vertexGlsl) h.define_program_vertex(p.id, t.glsl, t.vertexGlsl);
+          else h.define_program(p.id, t.glsl);
+        } catch (e) {
+          defineErrors[p.id] = String(e);
+        }
+      }
+    }
+    const keepsRegistered = keeps
+      ? spec.keeps.map((id) => on.harness.set_vertex_keeps_positions(id, true))
+      : [];
+    const bind = (h: RustHarness) => {
+      for (const b of spec.bindings) {
+        const { slot, ...binding } = b;
+        h.set_binding(slot, JSON.stringify(binding));
+      }
+    };
+    const frames: DamageFrame[] = [];
+    for (let f = 0; f < spec.items.frames.length; f++) {
+      const pdl = encodePdl1(spec.items, f);
+      if (f === 0) on.harness.load(pdl);
+      else on.harness.update(pdl);
+      bind(on.harness);
+      const stats = JSON.parse(on.harness.execute()) as Record<string, number>;
+      const partial = on.harness.read_target();
+      off.harness.load(pdl);
+      bind(off.harness);
+      off.harness.execute();
+      const full = off.harness.read_target();
+      let diffBytes = 0;
+      let firstDiff = "";
+      for (let i = 0; i < Math.max(partial.length, full.length); i++)
+        if (partial[i] !== full[i]) {
+          if (diffBytes === 0) {
+            const p = Math.floor(i / 4);
+            firstDiff = `(${p % spec.items.width},${Math.floor(p / spec.items.width)}) partial ${partial.slice(p * 4, p * 4 + 4).join(",")} full ${full.slice(p * 4, p * 4 + 4).join(",")}`;
+          }
+          diffBytes++;
+        }
+      frames.push({
+        damageMode: stats.damageMode,
+        damageReason: stats.damageReason,
+        damagePermille: stats.damagePermille,
+        damageRegions: stats.damageRegions,
+        diffBytes,
+        firstDiff,
+      });
+    }
+    const gl = on.canvas.getContext("webgl2");
+    const info = gl?.getExtension("WEBGL_debug_renderer_info");
+    return {
+      frames,
+      defineErrors,
+      keepsRegistered,
+      glError: on.harness.gl_error() || off.harness.gl_error(),
+      renderer:
+        info && gl ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : "",
+    };
+  } finally {
+    for (const x of [on, off]) {
+      x.harness.free();
+      x.canvas.remove();
+    }
+  }
+}
+
 declare global {
   interface Window {
     __gswCanvasItemsPrograms: {
@@ -234,8 +359,13 @@ declare global {
         godot?: boolean,
         mode?: ProgramMode,
       ): Promise<ProgramCaseResult>;
+      runDamage(
+        name: string,
+        godot?: boolean,
+        keeps?: boolean,
+      ): Promise<ProgramDamageResult>;
     };
   }
 }
 
-window.__gswCanvasItemsPrograms = { run };
+window.__gswCanvasItemsPrograms = { run, runDamage };

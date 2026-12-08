@@ -392,6 +392,9 @@ struct ItemProgram {
     module: String,
     /// The vertex module, for a program with its own vertex stage.
     vertex: Option<String>,
+    /// The program's code proves its vertex stage hands every position on unchanged
+    /// ([`CanvasItemsExecutor::set_vertex_keeps_positions`]); false until told.
+    keeps_positions: bool,
     compiled: Option<CompiledItem>,
     /// A link issued by [`CanvasItemsExecutor::begin_program`] whose status is not read yet
     /// (`compiled` is `None` meanwhile, so its draws are skipped).
@@ -1809,6 +1812,7 @@ impl DamageFacts for FrameFacts<'_> {
         ProgramFacts {
             reads_screen: self.list.bindings[slot as usize].samplers.iter().any(|s| s.texture == SCREEN_TEXTURE),
             vertex_stage: p.vertex.is_some(),
+            vertex_moves: !p.keeps_positions,
             alpha: None,
         }
     }
@@ -2035,6 +2039,7 @@ impl CanvasItemsExecutor {
             ItemProgram {
                 module: module.to_string(),
                 vertex: vertex.map(str::to_string),
+                keeps_positions: false,
                 compiled: Some(compiled),
                 pending: None,
             },
@@ -2042,6 +2047,18 @@ impl CanvasItemsExecutor {
             self.delete_item(old);
         }
         Ok(())
+    }
+
+    /// Record whether program `id`'s Godot code proves its vertex stage hands every position on
+    /// unchanged (a receiver's `ProgramInfo::vertex_moves` false; the executor holds only GLSL).
+    /// The damage planner then bounds its draws by their geometry wherever their binding's canvas
+    /// pair proves the placement (`gsw_canvas_draw_list::cover::draw_bounds`), instead of by their
+    /// whole scissor. Defining the id again clears it. Returns false for an unknown id.
+    pub fn set_vertex_keeps_positions(&mut self, id: u32, keeps: bool) -> bool {
+        self.programs
+            .get_mut(&id)
+            .map(|p| p.keeps_positions = keeps)
+            .is_some()
     }
 
     /// [`define_program_with_vertex`](Self::define_program_with_vertex) without waiting for the
@@ -2078,6 +2095,7 @@ impl CanvasItemsExecutor {
             ItemProgram {
                 module: module.to_string(),
                 vertex: vertex.map(str::to_string),
+                keeps_positions: false,
                 compiled: None,
                 pending: Some(PendingLink {
                     program,

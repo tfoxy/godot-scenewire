@@ -998,3 +998,203 @@ export function programCaseByName(name: string): ProgramCase {
   if (!c) throw new Error(`no program case ${name}`);
   return c;
 }
+
+// ---- damage: a program whose vertex stage keeps positions, moving between frames ----------
+
+/** A multi-frame case for the damage pass: the same list drawn with partial redraws on and off
+ *  must give byte-identical targets on every frame. No hand model: the full redraw is the
+ *  reference. */
+export interface ProgramDamageCase {
+  name: string;
+  /** Frames after the first change only items. */
+  items: ItemsCase;
+  programs: ProgramSpec[];
+  bindings: BindingSpec[];
+  /** Programs whose code keeps positions (a receiver proves it from the code,
+   *  `ProgramInfo::vertex_moves`; the test executor is told). */
+  keeps: number[];
+}
+
+/** A tint shader whose `vertex()` only hands the vertex colour on through a varying. */
+const KEEP_TINT = server(`shader_type canvas_item;
+uniform vec4 tint = vec4(1.0);
+varying vec4 modulate_color;
+void vertex() {
+	modulate_color = COLOR;
+}
+void fragment() {
+	COLOR = texture(TEXTURE, UV) * modulate_color * tint;
+}
+`);
+
+type Affine = readonly [number, number, number, number, number, number];
+
+/** `a · b` for 2x3 affines (Godot columns), each product and sum rounded to f32 as an applier's
+ *  float32 `Transform2D` composes them. */
+const compose = (a: Affine, b: Affine): Affine => [
+  f32(f32(a[0] * b[0]) + f32(a[2] * b[1])),
+  f32(f32(a[1] * b[0]) + f32(a[3] * b[1])),
+  f32(f32(a[0] * b[2]) + f32(a[2] * b[3])),
+  f32(f32(a[1] * b[2]) + f32(a[3] * b[3])),
+  f32(f32(f32(a[0] * b[4]) + f32(a[2] * b[5])) + a[4]),
+  f32(f32(f32(a[1] * b[4]) + f32(a[3] * b[5])) + a[5]),
+];
+
+/** Godot's float32 `affine_inverse`. */
+const inverseOf = (m: Affine): Affine => {
+  const det = f32(f32(m[0] * m[3]) - f32(m[1] * m[2]));
+  const idet = f32(1 / det);
+  const a = f32(m[3] * idet);
+  const b = f32(-m[1] * idet);
+  const c = f32(-m[2] * idet);
+  const d = f32(m[0] * idet);
+  return [
+    a,
+    b,
+    c,
+    d,
+    f32(-f32(f32(a * m[4]) + f32(c * m[5]))),
+    f32(-f32(f32(b * m[4]) + f32(d * m[5]))),
+  ];
+};
+
+/** Column-major `mat4` of a 2x3 affine. */
+const mat4Of = (m: Affine): number[] => [
+  m[0],
+  m[1],
+  0,
+  0,
+  m[2],
+  m[3],
+  0,
+  0,
+  0,
+  0,
+  1,
+  0,
+  m[4],
+  m[5],
+  0,
+  1,
+];
+
+/** A card-like quad drawn with KEEP_TINT under a scaled canvas moves (sub-pixel steps, then a
+ *  rotation) over builtin draws, with a translucent builtin quad over its path and a second,
+ *  stationary KEEP_TINT draw: every partial frame must equal the full redraw. */
+function vertexKeepsDamageCase(): ProgramDamageCase {
+  const W = 160;
+  const H = 128;
+  const canvas: Affine = [0.75, 0, 0, 0.75, 3.5, 1.25];
+  const model = (x: number, y: number, turn = 0): Affine => {
+    const c = Math.cos(turn) * 1.25;
+    const s = Math.sin(turn) * 1.25;
+    return [f32(c), f32(s), f32(-s), f32(c), f32(x), f32(y)];
+  };
+  const meshes = [
+    at(0, 0, 40, 40, {
+      item: 0,
+      colors: [
+        [0.9, 0.3, 0.2, 1],
+        [0.2, 0.8, 0.3, 1],
+        [0.1, 0.3, 0.9, 1],
+        [0.8, 0.8, 0.2, 1],
+      ],
+    }),
+    at(0, 0, 16, 24, {
+      item: 1,
+      program: 1,
+      texture: 2,
+      colors: [
+        [1, 0.5, 0.5, 1],
+        [0.5, 1, 0.5, 1],
+        [0.5, 0.5, 1, 1],
+        [1, 1, 1, 1],
+      ],
+    }),
+    at(0, 0, 16, 16, { item: 2, program: 2, texture: 2 }),
+    at(40, 20, 48, 24, {
+      item: 3,
+      colors: [
+        [1, 1, 1, 0.5],
+        [1, 1, 1, 0.5],
+        [1, 1, 1, 0.5],
+        [1, 1, 1, 0.5],
+      ],
+    }),
+    // Static draws away from the path, so a partial frame replays few of the list's draws.
+    ...Array.from({ length: 8 }, (_, k) =>
+      at(4 + k * 19, 104, 14, 14, {
+        item: 4 + k,
+        colors: [
+          [0.1 * k, 0.4, 0.6, 1],
+          [0.1 * k, 0.4, 0.6, 1],
+          [0.7, 0.2, 0.1 * k, 1],
+          [0.7, 0.2, 0.1 * k, 1],
+        ],
+      }),
+    ),
+  ];
+  const frame = (card: Affine) => [
+    { xform: [1, 0, 0, 1, 112, 60] as const, modulate: WHITE },
+    { xform: compose(canvas, card), modulate: [1, 0.9, 0.8, 1] as Rgba },
+    {
+      xform: compose(canvas, model(140, 24)),
+      modulate: WHITE,
+    },
+    { xform: IDENTITY, modulate: WHITE },
+    ...Array.from({ length: 8 }, () => ({ xform: IDENTITY, modulate: WHITE })),
+  ];
+  const items: ItemsCase = {
+    name: "programVertexKeepsDamage",
+    width: W,
+    height: H,
+    // RGBA8 so the 8-bit readback is the target itself (a 10-bit target would be rounded).
+    format: "rgba8",
+    opaque: true,
+    clear: CLEAR,
+    textures: [QUADRANTS],
+    meshes,
+    frames: [
+      frame(model(20, 20)),
+      frame(model(23.3, 21.7)),
+      frame(model(27.6, 22.25)),
+      frame(model(33.1, 30.5, 0.3)),
+      frame(model(52.9, 31.4, 0.35)),
+    ],
+  };
+  const pair = [
+    { name: "gsw_canvas_matrix", float: mat4Of(canvas) },
+    { name: "gsw_canvas_inverse", float: mat4Of(inverseOf(canvas)) },
+  ];
+  return {
+    name: "programVertexKeepsDamage",
+    items,
+    programs: [
+      { id: 1, code: KEEP_TINT },
+      { id: 2, code: KEEP_TINT },
+    ],
+    bindings: [
+      {
+        slot: 0,
+        program: 1,
+        uniforms: [{ name: "tint", float: [1, 0.85, 0.7, 1] }, ...pair],
+      },
+      {
+        slot: 1,
+        program: 2,
+        uniforms: [{ name: "tint", float: [0.6, 0.7, 1, 1] }, ...pair],
+      },
+    ],
+    keeps: [1, 2],
+  };
+}
+
+export function buildProgramDamageCases(): ProgramDamageCase[] {
+  return [vertexKeepsDamageCase()];
+}
+
+export function programDamageCaseByName(name: string): ProgramDamageCase {
+  const c = buildProgramDamageCases().find((x) => x.name === name);
+  if (!c) throw new Error(`no program damage case ${name}`);
+  return c;
+}

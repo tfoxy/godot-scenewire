@@ -270,6 +270,12 @@ impl CanvasItemsTestHarness {
         self.executor.begin_program(id, module, vertex).map_err(js)
     }
 
+    /// [`CanvasItemsExecutor::set_vertex_keeps_positions`]: program `id`'s code is proved to keep
+    /// positions (a receiver's `ProgramInfo::vertex_moves` false). False for an unknown id.
+    pub fn set_vertex_keeps_positions(&mut self, id: u32, keeps: bool) -> bool {
+        self.executor.set_vertex_keeps_positions(id, keeps)
+    }
+
     /// [`CanvasItemsExecutor::poll_programs`] as JSON: `[[id, null | "<log>"], ..]`.
     pub fn poll_programs(&mut self) -> String {
         let done = self.executor.poll_programs();

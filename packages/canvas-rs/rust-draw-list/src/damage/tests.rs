@@ -21,6 +21,7 @@ impl DamageFacts for Facts {
             .unwrap_or(ProgramFacts {
                 reads_screen: false,
                 vertex_stage: false,
+                vertex_moves: true,
                 alpha: None,
             })
     }
@@ -588,6 +589,7 @@ fn vertex_stage_bounds_use_the_scissor() {
         programs: vec![ProgramFacts {
             reads_screen: false,
             vertex_stage: true,
+            vertex_moves: true,
             alpha: None,
         }],
         ..Facts::default()
@@ -731,6 +733,7 @@ fn item_screen_reader_intersection_is_full_otherwise_partial() {
             programs: vec![ProgramFacts {
                 reads_screen: true,
                 vertex_stage: false,
+                vertex_moves: true,
                 alpha: None,
             }],
             ..Facts::default()
@@ -843,6 +846,7 @@ fn union_fallback_rechecks_screen_readers() {
         programs: vec![ProgramFacts {
             reads_screen: true,
             vertex_stage: false,
+            vertex_moves: true,
             alpha: None,
         }],
         ..Facts::default()
@@ -1006,6 +1010,7 @@ fn mipmap_input_signature_survives_a_level_zero_clear() {
         programs: vec![ProgramFacts {
             reads_screen: true,
             vertex_stage: false,
+            vertex_moves: true,
             alpha: None,
         }],
         ..Facts::default()
@@ -1024,6 +1029,7 @@ fn screen_facts() -> Facts {
         programs: vec![ProgramFacts {
             reads_screen: true,
             vertex_stage: false,
+            vertex_moves: true,
             alpha: None,
         }],
         ..Facts::default()
@@ -1697,5 +1703,124 @@ fn cache_accumulated_dirty_and_bounds_match_naive() {
     assert_eq!(
         p.draw_bounds(0),
         cover::draw_bounds(&l, 0, &BoundsFacts(&f))
+    );
+}
+
+/// A column-major `mat4` of a 2x3 affine (Godot columns).
+fn mat4(m: [f32; 6]) -> Vec<f32> {
+    vec![
+        m[0], m[1], 0., 0., m[2], m[3], 0., 0., 0., 0., 1., 0., m[4], m[5], 0., 1.,
+    ]
+}
+/// Binds draw `d` to a program with its own vertex stage whose binding carries the canvas pair
+/// an applier sets: canvas `[0.75, 0, 0, 0.75, 3.5, 1.25]` and its f32 inverse.
+fn bind_vertex(l: &mut DrawList, d: usize) {
+    bind(l, d);
+    let c: [f32; 6] = [0.75, 0., 0., 0.75, 3.5, 1.25];
+    let i = 1. / c[0];
+    let inv = [i, 0., 0., i, -(i * c[4]), -(i * c[5])];
+    let b = l.bindings.last_mut().unwrap();
+    b.uniforms.push(Uniform {
+        name: cover::CANVAS_MATRIX_UNIFORM.into(),
+        value: UniformValue::Float(mat4(c)),
+    });
+    b.uniforms.push(Uniform {
+        name: cover::CANVAS_INVERSE_UNIFORM.into(),
+        value: UniformValue::Float(mat4(inv)),
+    });
+}
+fn vertex_facts(moves: bool) -> Facts {
+    Facts {
+        programs: vec![ProgramFacts {
+            reads_screen: false,
+            vertex_stage: true,
+            vertex_moves: moves,
+            alpha: None,
+        }],
+        ..Facts::default()
+    }
+}
+/// The plan after draw 0's item moves 16 px right, from the cached and the naive planner (which
+/// must agree).
+fn moved_plan(l: &mut DrawList, f: &Facts) -> Plan {
+    let mut p = Planner::new();
+    let mut naive = Planner::new();
+    p.plan(l, f, &opts());
+    naive.plan_naive(l, f, &opts());
+    p.commit();
+    naive.commit();
+    l.consumed();
+    l.items[0].xform[4] += 16.;
+    l.dirty.items.add(0, 1);
+    let plan = p.plan(l, f, &opts()).0;
+    assert_eq!(plan, naive.plan_naive(l, f, &opts()).0);
+    plan
+}
+#[test]
+fn a_moving_keeps_positions_program_damages_its_geometry() {
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    quad(&mut l, [96., 96., 8., 8.]);
+    bind_vertex(&mut l, 0);
+    let regions = partial(moved_plan(&mut l, &vertex_facts(false)));
+    assert!(covers(&regions, [8, 8, 8, 8]), "{regions:?}");
+    assert!(covers(&regions, [24, 8, 8, 8]), "{regions:?}");
+    assert!(!covers(&regions, [96, 96, 1, 1]), "{regions:?}");
+    let area: i32 = regions.iter().map(|r| r[2] * r[3]).sum();
+    assert!(area <= 3 * 8 * 8 * 2, "{regions:?}");
+}
+#[test]
+fn a_moving_vertex_program_still_damages_its_scissor() {
+    let full = vec![[0, 0, 128, 128]];
+    // Not proved to keep positions.
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    bind_vertex(&mut l, 0);
+    assert_eq!(partial(moved_plan(&mut l, &vertex_facts(true))), full);
+    // Proved, but the binding carries no canvas pair: the executor's is unknown.
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    bind(&mut l, 0);
+    assert_eq!(partial(moved_plan(&mut l, &vertex_facts(false))), full);
+    // Proved, but the inverse is not the canvas's: the placement is off by more than the slack.
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    bind_vertex(&mut l, 0);
+    if let UniformValue::Float(m) = &mut l.bindings[0].uniforms[1].value {
+        m[12] += 0.25;
+    }
+    assert_eq!(partial(moved_plan(&mut l, &vertex_facts(false))), full);
+}
+#[test]
+fn a_canvas_pair_change_alone_reproves_the_cached_bounds() {
+    let mut l = list();
+    quad(&mut l, [8., 8., 8., 8.]);
+    bind_vertex(&mut l, 0);
+    let f = vertex_facts(false);
+    let mut p = Planner::new();
+    p.plan(&l, &f, &opts());
+    p.commit();
+    l.consumed();
+    // Only the binding changes (no dirty range): the cached geometry no longer applies.
+    if let UniformValue::Float(m) = &mut l.bindings[0].uniforms[1].value {
+        m[12] += 0.25;
+    }
+    assert_eq!(partial(p.plan(&l, &f, &opts()).0), vec![[0, 0, 128, 128]]);
+    assert_eq!(p.draw_bounds(0), PxRect::xywh([0, 0, 128, 128]));
+}
+#[test]
+fn keeps_positions_bounds_are_the_builtin_bounds_unless_instanced() {
+    let mut l = list();
+    quad(&mut l, [8.25, 8., 8., 8.5]);
+    quad(&mut l, [8.25, 8., 8., 8.5]);
+    bind_vertex(&mut l, 0);
+    let f = vertex_facts(false);
+    let builtin = cover::draw_bounds(&l, 1, &BoundsFacts(&f));
+    assert_eq!(builtin, PxRect::xywh([8, 8, 8, 9]));
+    assert_eq!(cover::draw_bounds(&l, 0, &BoundsFacts(&f)), builtin);
+    l.draws[0].flags |= DRAW_INSTANCED;
+    assert_eq!(
+        cover::draw_bounds(&l, 0, &BoundsFacts(&f)),
+        PxRect::xywh([0, 0, 128, 128])
     );
 }

@@ -435,6 +435,7 @@ mod tests {
             ProgramFacts {
                 reads_screen: slot == 1,
                 vertex_stage: true,
+                vertex_moves: true,
                 alpha: None,
             }
         }

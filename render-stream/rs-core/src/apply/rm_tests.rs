@@ -174,6 +174,7 @@ fn ready() -> ProgramEntry {
         screen: None,
         vertex: false,
         time: false,
+        vertex_moves: true,
         alpha: None,
     })
 }

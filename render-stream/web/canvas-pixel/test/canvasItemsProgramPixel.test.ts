@@ -24,6 +24,11 @@
 // cases also lose the context while their links are pending: nothing settles while lost, the
 // restore recompiles them, and the re-sent frame meets the same expectations.
 //
+// Damage: a program whose vertex stage keeps positions moves between frames. With partial redraws
+// on, every frame after the first must plan a partial redraw bounded by the draws' geometry and
+// leave the target byte-identical to a full redraw of the same frame; told nothing about the
+// program, the same frames plan full redraws (their vertex stage's damage is the whole target).
+//
 // Artifacts (never committed): `artifacts/canvas-items-pixel/program-<case>[-godot|-async|-loss].png`.
 
 import { execFileSync } from "node:child_process";
@@ -34,9 +39,13 @@ import { type Browser, chromium, type Page } from "@playwright/test";
 import * as esbuild from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import sharp from "../../../../packages/browser-harness/src/sharp";
-import { buildProgramCases } from "../src/canvas-items-program-cases";
+import {
+  buildProgramCases,
+  buildProgramDamageCases,
+} from "../src/canvas-items-program-cases";
 import type {
   ProgramCaseResult,
+  ProgramDamageResult,
   ProgramMode,
 } from "../src/canvas-items-program-entry";
 
@@ -54,6 +63,7 @@ const BUILD = join(
 );
 const ENABLED = process.env.GSW_CANVAS_ITEMS_PIXEL === "1";
 const CASES = buildProgramCases();
+const DAMAGE_CASES = buildProgramDamageCases();
 
 let browser: Browser;
 let page: Page;
@@ -260,6 +270,61 @@ describe.skipIf(!ENABLED)(
       expect(result.linking?.stateWhileLost).toBe("lost");
       const once = Object.fromEntries(spec.programs.map((p) => [p.id, 1]));
       expect(result.linking?.reports).toEqual(once);
+    }, 120000);
+
+    async function damage(
+      name: string,
+      orientation: string,
+      keeps: boolean,
+    ): Promise<ProgramDamageResult> {
+      const result: ProgramDamageResult = await page.evaluate(
+        ([n, g, k]) => window.__gswCanvasItemsPrograms.runDamage(n, g, k),
+        [name, orientation === "godot", keeps] as const,
+      );
+      expect(result.renderer).toMatch(/ANGLE/);
+      expect(result.renderer).not.toMatch(/swiftshader|llvmpipe/i);
+      expect(result.glError, `${name}: gl.getError()`).toBe(0);
+      expect(result.defineErrors).toEqual({});
+      result.frames.forEach((f, i) => {
+        console.log(
+          `canvas-items program damage ${name} (${orientation}, keeps ${keeps}) frame ${i}: mode ${f.damageMode} reason ${f.damageReason} permille ${f.damagePermille} regions ${f.damageRegions} diff bytes ${f.diffBytes} ${f.firstDiff}`,
+        );
+      });
+      // Every frame, partial or full, matches the full redraw byte for byte.
+      expect(result.frames.map((f) => [f.diffBytes, f.firstDiff])).toEqual(
+        result.frames.map(() => [0, ""]),
+      );
+      // The first frame is always full (FullReason::First).
+      expect(result.frames[0].damageMode).toBe(1);
+      return result;
+    }
+
+    it.each(
+      DAMAGE_CASES.flatMap((c) => [
+        [c.name, "y-down"],
+        [c.name, "godot"],
+      ]),
+    )(
+      "%s (%s, damage on): every moved frame plans partial and equals the full redraw",
+      async (name, orientation) => {
+        const result = await damage(name, orientation, true);
+        expect(result.keepsRegistered.every(Boolean)).toBe(true);
+        const moved = result.frames.slice(1);
+        expect(moved.map((f) => f.damageMode)).toEqual(moved.map(() => 2));
+        for (const f of moved) expect(f.damagePermille).toBeLessThan(500);
+      },
+      120000,
+    );
+
+    it.each(
+      DAMAGE_CASES.map((c) => [c.name]),
+    )("%s (damage on, vertex stage not proved to keep positions): every moved frame plans full by area", async (name) => {
+      const result = await damage(name, "godot", false);
+      const moved = result.frames.slice(1);
+      // Damage mode 1 (Full), reason 6 (FullReason::Area): the scissor bound is the target.
+      expect(moved.map((f) => [f.damageMode, f.damageReason])).toEqual(
+        moved.map(() => [1, 6]),
+      );
     }, 120000);
   },
 );
