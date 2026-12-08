@@ -32,6 +32,11 @@
       "types": "./dist/worker-client.d.ts",
       "import": "./dist/worker-client.js"
     },
+    "./extensions": {
+      "development": "./src/extensions-entry.ts",
+      "types": "./dist/extensions-entry.d.ts",
+      "import": "./dist/extensions-entry.js"
+    },
     "./worker-entry": {
       "development": "./src/worker-entry.ts",
       "types": "./dist/worker-entry.d.ts",

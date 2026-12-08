@@ -76,8 +76,10 @@ export const setup: RenderStreamWorkerSetup<{ publishFrameSeq: boolean }> = (
 ```
 
 In your dedicated worker module, call `startRenderStreamWorker(setup)` once. The helper handles
-startup, canvas adoption and the receiver lifecycle. Extensions that run in the worker can import
-`queryEpoch` from the same entry, which avoids the main entry's DOM code.
+startup, canvas adoption and the receiver lifecycle.
+
+Extensions that run in the worker can import helpers such as `queryEpoch` and `queryItemRows`
+from `@scenewire/render-stream-client/extensions`. That subpath carries no DOM or client code.
 
 ```ts
 // stream-worker.ts

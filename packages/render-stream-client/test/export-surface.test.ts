@@ -1,6 +1,8 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import { parseBarrelExports } from "../../../scripts/parse-barrel-exports";
 import manifest from "../package.json";
+import * as extensionsEntry from "../src/extensions-entry";
+import extensionsEntrySource from "../src/extensions-entry.ts?raw";
 import * as client from "../src/index";
 import indexSource from "../src/index.ts?raw";
 import trackSource from "../src/track.ts?raw";
@@ -222,10 +224,7 @@ openTrack RenderStreamTrackError TRACK_PROTOCOL TRACK_SUBPROTOCOL trackDispositi
 describe("@scenewire/render-stream-client worker export surfaces", () => {
   it("publishes the opt-in facade and worker entry as separate subpaths", () => {
     expect(Object.keys(worker)).toEqual(["createRenderStreamWorkerClient"]);
-    expect(Object.keys(workerEntry)).toEqual([
-      "queryEpoch",
-      "startRenderStreamWorker",
-    ]);
+    expect(Object.keys(workerEntry)).toEqual(["startRenderStreamWorker"]);
     expect(parseBarrelExports(workerSource).types.sort()).toEqual([
       "PublishFrame",
       "RenderStreamFallbackReason",
@@ -277,5 +276,33 @@ describe("@scenewire/render-stream-client/tracks export surface", () => {
       (m) => m[1],
     );
     expect(imports.sort()).toEqual(["./endpoint", "./transport"]);
+  });
+});
+
+describe("@scenewire/render-stream-client/extensions export surface", () => {
+  it("re-exports the main entry's extension helpers and nothing that reaches the client", () => {
+    const values = parseBarrelExports(extensionsEntrySource).values.sort();
+    expect(Object.keys(extensionsEntry).sort()).toEqual(values);
+    expect(values).toEqual([
+      "ITEM_ROW_STRIDE",
+      "invertAffine",
+      "mulAffine",
+      "queryEpoch",
+      "queryItemRows",
+      "queryVisibleMany",
+    ]);
+    for (const name of values) expect(VALUE_EXPORTS).toContain(name);
+    for (const name of parseBarrelExports(extensionsEntrySource).types)
+      expect(TYPE_EXPORTS).toContain(name);
+    // Worker bundles take this subpath to stay free of DOM and client code.
+    const specifiers = [
+      ...extensionsEntrySource.matchAll(/from\s+"([^"]+)"/g),
+    ].map((m) => m[1]);
+    expect(specifiers).toEqual(["./extensions"]);
+    expect(manifest.exports["./extensions"]).toEqual({
+      development: "./src/extensions-entry.ts",
+      types: "./dist/extensions-entry.d.ts",
+      import: "./dist/extensions-entry.js",
+    });
   });
 });

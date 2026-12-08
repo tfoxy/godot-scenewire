@@ -7,6 +7,7 @@ export default defineConfig({
     "src/webtransport.ts",
     "src/worker-client.ts",
     "src/worker-entry.ts",
+    "src/extensions-entry.ts",
   ],
   format: ["esm"],
   dts: true,

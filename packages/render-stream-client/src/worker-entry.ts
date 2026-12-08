@@ -44,8 +44,6 @@ import {
   WORKER_PROTOCOL_VERSION,
 } from "./worker-protocol";
 
-// Worker-safe: extensions that run in the worker read the query epoch without the DOM entry.
-export { queryEpoch } from "./extensions";
 export type { PublishFrame, SplitExtension } from "./split-extension";
 export type { RenderStreamWorkerSetup } from "./worker-protocol";
 
