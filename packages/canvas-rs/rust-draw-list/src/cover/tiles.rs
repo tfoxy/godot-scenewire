@@ -47,7 +47,9 @@
 //! hiding a listed draw are emitted
 //! (others reject nothing), merged into rectangles.
 //!
-//! **Cost.** An owner's tiles are kept across runs while its state, topology, texture
+//! **Cost.** The memo key uses the owner's texture, index count, indexed texture coordinates,
+//! and item row. Identical draws from different items would otherwise evict each other's memos
+//! every run. An owner's tiles are kept across runs while its state, topology, texture
 //! coordinates, colour alphas, rows and texture's opacity table are equal, no triangle's
 //! orientation flipped, and every vertex is placed within its slack (per axis) of where it was
 //! classified: every point of a triangle then moved by less than the slack (a convex combination
@@ -59,7 +61,9 @@
 //! up to [`MAX_DRIFT`], for an owner classified again soon after its last classification (a
 //! wobbling mesh), at a small cost in cells, and halves for one that held eight times as long. An
 //! owner that moves past its memo in consecutive runs (animated) claims nothing until it holds
-//! still for a few runs: cells found for a frame it leaves at once would hide nothing.
+//! still for a few runs: cells found for a frame it leaves at once would hide nothing. Re-placing
+//! a backed-off owner refreshes only its positions and triangle signs when the draw state,
+//! topology, attributes, opacity table and first index at each local position still match.
 
 use super::{
     clip_poly, clip_rect, cover_state_of, draw_bounds, far, index_range, local_of, local_tris,
@@ -67,10 +71,12 @@ use super::{
     PxRect, Scratch, MARGIN,
 };
 use crate::{
-    Blend, DepthDraw, DepthTile, Draw, DrawList, ScreenOpKind, BUILTIN_PROGRAM, DRAW_GROUP_CLIP,
-    DRAW_GROUP_COMPOSITE, DRAW_MSDF, DRAW_SCREEN_OPS, DRAW_TO_BACK_BUFFER, DRAW_UNTEXTURED,
-    MAX_DEPTH_LEVEL, WHITE_TEXTURE,
+    Blend, DepthDraw, DepthTile, Draw, DrawList, ScreenOpKind, Vertex, BUILTIN_PROGRAM,
+    DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE, DRAW_MSDF, DRAW_SCREEN_OPS, DRAW_TO_BACK_BUFFER,
+    DRAW_UNTEXTURED, MAX_DEPTH_LEVEL, WHITE_TEXTURE,
 };
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// The grid's cell edge in target pixels.
 pub const TILE: i32 = 32;
@@ -105,6 +111,8 @@ struct OwnerMemo {
     rel: Vec<u32>,
     /// Per index: its vertex's texture coordinate and colour alpha bits, and its row.
     attrs: Vec<[u32; 4]>,
+    /// Per index, sampled at placement time only when attribute diagnostics are enabled.
+    diagnostic_rows: Vec<Option<RowBits>>,
     /// Per index: its vertex placed by its row when classified.
     placed: Vec<[f64; 2]>,
     /// Per index: the first index whose vertex had a bit-identical local position. The boundary
@@ -127,11 +135,12 @@ struct OwnerMemo {
     still: u32,
 }
 
-/// The memo key of owner `e`: its texture, index count and every indexed texture coordinate,
-/// hashed. Two owners alike share a memo, which [`OwnerMemo::holds`] tells apart (costing a
-/// classification, never a wrong cell).
-fn owner_key(list: &DrawList, e: usize) -> u64 {
+/// The memo key of owner `e`: its texture, index count, every indexed texture coordinate, and
+/// the first indexed vertex's item row, hashed. [`OwnerMemo::holds`] validates every hit.
+fn owner_key(list: &DrawList, e: usize) -> Option<u64> {
     let d = &list.draws[e];
+    let indices = &list.indices[index_range(list, d)];
+    let item = list.vertices.get(*indices.first()? as usize)?.item;
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     let mut mix = |v: u32| {
         h ^= u64::from(v);
@@ -139,13 +148,14 @@ fn owner_key(list: &DrawList, e: usize) -> u64 {
     };
     mix(d.texture);
     mix(d.index_count);
-    for &i in &list.indices[index_range(list, d)] {
+    for &i in indices {
         if let Some(v) = list.vertices.get(i as usize) {
             mix(v.uv[0].to_bits());
             mix(v.uv[1].to_bits());
         }
     }
-    h
+    mix(item);
+    Some(h)
 }
 
 /// Draw `d`'s state with its first index cleared.
@@ -158,6 +168,53 @@ fn state_of(d: &Draw) -> Draw {
 
 fn opacity_of(list: &DrawList, e: usize, facts: &impl CoverFacts) -> u64 {
     facts.opacity(list.draws[e].texture).map_or(0, |o| o.id())
+}
+
+fn attrs_of(v: &Vertex) -> [u32; 4] {
+    [
+        v.uv[0].to_bits(),
+        v.uv[1].to_bits(),
+        v.color[3].to_bits(),
+        v.item,
+    ]
+}
+
+type RowBits = ([u32; 6], [u32; 4]);
+
+fn row_bits(list: &DrawList, item: u32) -> Option<RowBits> {
+    list.items
+        .get(item as usize)
+        .map(|row| (row.xform.map(f32::to_bits), row.modulate.map(f32::to_bits)))
+}
+
+/// Possible differences at the first vertex with changed attributes. Counts may overlap.
+pub const HOLD_ATTRIBUTE_REASONS: [&str; 4] = ["uv", "alpha", "item", "item_same_row"];
+
+#[derive(Default)]
+struct U64Hasher(u64);
+
+impl Hasher for U64Hasher {
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("this hasher only accepts u64 keys");
+    }
+
+    fn write_u64(&mut self, key: u64) {
+        // Mix both axes into the bucket bits even when local coordinates are integral.
+        let mixed = (key ^ (key >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+        self.0 = mixed ^ (mixed >> 33);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+type U64Map<V> = HashMap<u64, V, BuildHasherDefault<U64Hasher>>;
+type Twins = U64Map<u32>;
+
+fn first_at(twins: &mut Twins, pos: [f32; 2], k: u32) -> u32 {
+    let bits = (u64::from(pos[0].to_bits()) << 32) | u64::from(pos[1].to_bits());
+    *twins.entry(bits).or_insert(k)
 }
 
 /// The placed position of every index of draw `e`, by its vertex's row (None: a missing vertex,
@@ -195,6 +252,45 @@ fn signs_of(placed: &[[f64; 2]]) -> impl Iterator<Item = i8> + '_ {
     })
 }
 
+#[repr(usize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldFailure {
+    State,
+    Length,
+    Opacity,
+    Topology,
+    Attributes,
+    Twin,
+    MissingVertex,
+    MissingRow,
+    Far,
+    Drift,
+    Modulate,
+    Sign,
+}
+
+impl HoldFailure {
+    fn is_positional(self) -> bool {
+        matches!(self, Self::Drift | Self::Modulate | Self::Sign)
+    }
+}
+
+/// Reasons a tile memo can fail its reuse check, in histogram order.
+pub const HOLD_FAILURE_REASONS: [&str; HoldFailure::Sign as usize + 1] = [
+    "state",
+    "length",
+    "opacity",
+    "topology",
+    "attributes",
+    "twin",
+    "missing_vertex",
+    "missing_row",
+    "far",
+    "drift",
+    "modulate",
+    "sign",
+];
+
 impl OwnerMemo {
     fn of(
         list: &DrawList,
@@ -203,11 +299,13 @@ impl OwnerMemo {
         cells: Vec<u32>,
         misses: u32,
         (drift, born): (f64, u64),
+        twins: &mut Twins,
     ) -> Option<OwnerMemo> {
         let mut m = OwnerMemo {
             draw: Draw::default(),
             rel: Vec::new(),
             attrs: Vec::new(),
+            diagnostic_rows: Vec::new(),
             placed: Vec::new(),
             twin: Vec::new(),
             signs: Vec::new(),
@@ -219,12 +317,18 @@ impl OwnerMemo {
             born,
             still: 0,
         };
-        m.refill(list, e, facts).then_some(m)
+        m.refill(list, e, facts, twins).then_some(m)
     }
 
     /// Takes draw `e` as `list` has it now (its cells, slack and counters untouched). False: a
     /// missing vertex or a term past [`super::FAR`].
-    fn refill(&mut self, list: &DrawList, e: usize, facts: &impl CoverFacts) -> bool {
+    fn refill(
+        &mut self,
+        list: &DrawList,
+        e: usize,
+        facts: &impl CoverFacts,
+        twins: &mut Twins,
+    ) -> bool {
         let draw = &list.draws[e];
         let indices = &list.indices[index_range(list, draw)];
         let min = indices.iter().copied().min().unwrap_or(0);
@@ -235,66 +339,73 @@ impl OwnerMemo {
         self.rel.clear();
         self.rel.extend(indices.iter().map(|i| i - min));
         self.attrs.clear();
-        self.attrs.extend(indices.iter().map(|&i| {
-            let v = &list.vertices[i as usize];
-            [
-                v.uv[0].to_bits(),
-                v.uv[1].to_bits(),
-                v.color[3].to_bits(),
-                v.item,
-            ]
-        }));
+        self.attrs.extend(
+            indices
+                .iter()
+                .map(|&i| attrs_of(&list.vertices[i as usize])),
+        );
         self.twin.clear();
-        let mut first: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
+        twins.clear();
         for (k, &i) in indices.iter().enumerate() {
-            let p = list.vertices[i as usize].pos;
-            let key = (u64::from(p[0].to_bits()) << 32) | u64::from(p[1].to_bits());
-            self.twin.push(*first.entry(key).or_insert(k as u32));
+            self.twin
+                .push(first_at(twins, list.vertices[i as usize].pos, k as u32));
         }
-        self.signs.clear();
-        self.signs.extend(signs_of(&self.placed));
+        self.refresh_signs();
         self.opacity = opacity_of(list, e, facts);
         true
     }
 
-    /// Whether the memo's cells still hold for draw `e` as `list` has it: the same state,
-    /// topology, texture coordinates, colour alphas and rows, the texture's same opacity table,
-    /// every vertex placed within its slack of where it was (per axis, strictly), no triangle's
-    /// orientation changed, and (cells claimed) the row's modulate still opaque.
-    fn holds(&self, list: &DrawList, e: usize, facts: &impl CoverFacts) -> bool {
+    fn capture_diagnostic_rows(&mut self, list: &DrawList) {
+        self.diagnostic_rows.clear();
+        self.diagnostic_rows
+            .extend(self.attrs.iter().map(|attrs| row_bits(list, attrs[3])));
+    }
+
+    fn count_attribute_failure(
+        &self,
+        list: &DrawList,
+        k: usize,
+        attrs: [u32; 4],
+        counts: &mut [u32; HOLD_ATTRIBUTE_REASONS.len()],
+    ) {
+        let old = self.attrs[k];
+        counts[0] += u32::from(attrs[..2] != old[..2]);
+        counts[1] += u32::from(attrs[2] != old[2]);
+        if attrs[3] != old[3] {
+            counts[2] += 1;
+            if let Some(Some(old_row)) = self.diagnostic_rows.get(k) {
+                counts[3] += u32::from(row_bits(list, attrs[3]).as_ref() == Some(old_row));
+            }
+        }
+    }
+
+    fn refresh_signs(&mut self) {
+        self.signs.clear();
+        self.signs.extend(signs_of(&self.placed));
+    }
+
+    /// After a positional miss, draw state compares equal and index count and opacity match. Check
+    /// the remaining inputs while placing the vertices. A full refill follows any failure.
+    fn reposition(&mut self, list: &DrawList, e: usize, twins: &mut Twins) -> bool {
         let draw = &list.draws[e];
-        let indices = &list.indices[index_range(list, draw)];
-        if state_of(draw) != self.draw
-            || indices.len() != self.rel.len()
-            || opacity_of(list, e, facts) != self.opacity
-        {
+        // Draw equality treats both signs of zero alike. A refill takes the incoming bits.
+        if draw.msdf.map(f32::to_bits) != self.draw.msdf.map(f32::to_bits) {
             return false;
         }
+        let indices = &list.indices[index_range(list, draw)];
         let min = indices.iter().copied().min().unwrap_or(0);
-        let mut sign_at = 0usize;
-        let mut tri = [[0.0f64; 2]; 3];
+        twins.clear();
+        self.placed.clear();
         for (k, &i) in indices.iter().enumerate() {
             let Some(v) = list.vertices.get(i as usize) else {
                 return false;
             };
-            if i - min != self.rel[k]
-                || [
-                    v.uv[0].to_bits(),
-                    v.uv[1].to_bits(),
-                    v.color[3].to_bits(),
-                    v.item,
-                ] != self.attrs[k]
-            {
+            if i - min != self.rel[k] || attrs_of(v) != self.attrs[k] {
                 return false;
             }
-            let twin = self.twin[k] as usize;
-            if twin != k {
-                let Some(t) = list.vertices.get(indices[twin] as usize) else {
-                    return false;
-                };
-                if t.pos.map(f32::to_bits) != v.pos.map(f32::to_bits) {
-                    return false;
-                }
+            // holds() checks old twins stay together. A refill also notices new coincidences.
+            if first_at(twins, v.pos, k as u32) != self.twin[k] {
+                return false;
             }
             let Some(row) = list.items.get(v.item as usize) else {
                 return false;
@@ -302,17 +413,77 @@ impl OwnerMemo {
             if far(&row.xform, None, v.pos) {
                 return false;
             }
+            self.placed.push(place(&row.xform, None, v.pos));
+        }
+        self.refresh_signs();
+        true
+    }
+
+    /// Whether the memo's cells still hold for draw `e` as `list` has it: the same state,
+    /// topology, texture coordinates, colour alphas and rows, the texture's same opacity table,
+    /// every vertex placed within its slack of where it was (per axis, strictly), no triangle's
+    /// orientation changed, and (cells claimed) the row's modulate still opaque.
+    fn holds(
+        &self,
+        list: &DrawList,
+        e: usize,
+        facts: &impl CoverFacts,
+        attribute_failures: Option<&mut [u32; HOLD_ATTRIBUTE_REASONS.len()]>,
+    ) -> Result<(), HoldFailure> {
+        let draw = &list.draws[e];
+        let indices = &list.indices[index_range(list, draw)];
+        if state_of(draw) != self.draw {
+            return Err(HoldFailure::State);
+        }
+        if indices.len() != self.rel.len() {
+            return Err(HoldFailure::Length);
+        }
+        if opacity_of(list, e, facts) != self.opacity {
+            return Err(HoldFailure::Opacity);
+        }
+        let min = indices.iter().copied().min().unwrap_or(0);
+        let mut sign_at = 0usize;
+        let mut tri = [[0.0f64; 2]; 3];
+        for (k, &i) in indices.iter().enumerate() {
+            let Some(v) = list.vertices.get(i as usize) else {
+                return Err(HoldFailure::MissingVertex);
+            };
+            if i - min != self.rel[k] {
+                return Err(HoldFailure::Topology);
+            }
+            let attrs = attrs_of(v);
+            if attrs != self.attrs[k] {
+                if let Some(counts) = attribute_failures {
+                    self.count_attribute_failure(list, k, attrs, counts);
+                }
+                return Err(HoldFailure::Attributes);
+            }
+            let twin = self.twin[k] as usize;
+            if twin != k {
+                let Some(t) = list.vertices.get(indices[twin] as usize) else {
+                    return Err(HoldFailure::MissingVertex);
+                };
+                if t.pos.map(f32::to_bits) != v.pos.map(f32::to_bits) {
+                    return Err(HoldFailure::Twin);
+                }
+            }
+            let Some(row) = list.items.get(v.item as usize) else {
+                return Err(HoldFailure::MissingRow);
+            };
+            if far(&row.xform, None, v.pos) {
+                return Err(HoldFailure::Far);
+            }
             let p = place(&row.xform, None, v.pos);
             let q = self.placed[k];
             if !((p[0] - q[0]).abs() < self.drift && (p[1] - q[1]).abs() < self.drift) {
-                return false;
+                return Err(HoldFailure::Drift);
             }
             if self.valid
                 && !self.cells.is_empty()
                 && draw.blend != Blend::Disabled as u32
                 && !super::opaque_alpha(row.modulate[3])
             {
-                return false;
+                return Err(HoldFailure::Modulate);
             }
             tri[k % 3] = p;
             if k % 3 == 2 {
@@ -320,12 +491,12 @@ impl OwnerMemo {
                 if sign != self.signs[sign_at]
                     || (sign == 0 && self.valid && !self.cells.is_empty())
                 {
-                    return false;
+                    return Err(HoldFailure::Sign);
                 }
                 sign_at += 1;
             }
         }
-        true
+        Ok(())
     }
 }
 
@@ -348,11 +519,23 @@ pub struct TileWalk {
     pub hidden_px: u64,
     /// Owners classified afresh by the last run (the rest reused their memo).
     pub classified: u32,
-    /// Per owner, by [`owner_key`] (its texture, index count and texture coordinates, which
-    /// survive a re-assembly and a whole-draw walk's compaction, while its position and index range
-    /// move): what its last classification found, and the run that last
-    /// asked (memos not asked for [`KEEP`] runs are dropped).
-    memo: std::collections::HashMap<u64, (u64, OwnerMemo)>,
+    /// Owners considered for a memo by the last run, including owners that claimed no tiles.
+    pub considered: u32,
+    /// Owners re-placed after two or more misses, new memos built, and existing memos that held.
+    pub replaced: u32,
+    pub fresh: u32,
+    pub kept: u32,
+    /// First failed check for each memo that did not hold, in [HOLD_FAILURE_REASONS] order.
+    pub hold_failures: [u32; HOLD_FAILURE_REASONS.len()],
+    /// Attribute differences in [HOLD_ATTRIBUTE_REASONS] order.
+    pub attribute_failures: [u32; HOLD_ATTRIBUTE_REASONS.len()],
+    diagnose_attributes: bool,
+    /// Per owner, by [`owner_key`] (texture, index count, texture coordinates, and item row,
+    /// which survive reassembly and whole-draw compaction): what its last classification found,
+    /// and the run that last asked (memos not asked for [`KEEP`] runs are dropped).
+    /// Draw decisions use keyed lookups in paint order. Only expiry iterates this map.
+    memo: U64Map<(u64, OwnerMemo)>,
+    twins: Twins,
     serial: u64,
     memo_key: (u32, u32, bool, u32, u32),
     scratch: Scratch,
@@ -400,7 +583,15 @@ impl Default for TileWalk {
             tested: 0,
             hidden_px: 0,
             classified: 0,
-            memo: std::collections::HashMap::new(),
+            considered: 0,
+            replaced: 0,
+            fresh: 0,
+            kept: 0,
+            hold_failures: [0; HOLD_FAILURE_REASONS.len()],
+            diagnose_attributes: false,
+            attribute_failures: [0; HOLD_ATTRIBUTE_REASONS.len()],
+            memo: U64Map::default(),
+            twins: Twins::default(),
             serial: 0,
             memo_key: (0, 0, false, 0, 0),
             scratch: Scratch::default(),
@@ -514,6 +705,12 @@ fn probe_inside(screen: &[[[f64; 2]; 3]], r: [f64; 4]) -> Option<bool> {
 }
 
 impl TileWalk {
+    /// Capture row bits when placing memos and break down attribute failures for diagnostics.
+    /// Enable before the first walk to compare against every memo's original row.
+    pub fn diagnose_attributes(&mut self) {
+        self.diagnose_attributes = true;
+    }
+
     /// Forget every owner's memo (the next run classifies afresh).
     pub fn forget(&mut self) {
         self.memo.clear();
@@ -845,24 +1042,38 @@ impl TileWalk {
         union: &PxRect,
         key: u64,
     ) -> bool {
+        self.considered += 1;
         let serial = self.serial;
-        let (misses, last) = match self.memo.get_mut(&key) {
-            Some((seen, m)) if m.holds(list, e, facts) => {
-                *seen = serial;
-                if m.valid {
-                    m.misses = 0;
-                    return true;
-                }
-                m.still += 1;
-                if m.still < STILL {
-                    return false;
-                }
-                (0, Some((m.drift, m.born)))
+        let (misses, last, reposition) = match self.memo.get_mut(&key) {
+            Some((seen, m)) => {
+                let attribute_failures = self
+                    .diagnose_attributes
+                    .then_some(&mut self.attribute_failures);
+                let (misses, reposition) = match m.holds(list, e, facts, attribute_failures) {
+                    Ok(()) => {
+                        self.kept += 1;
+                        *seen = serial;
+                        if m.valid {
+                            m.misses = 0;
+                            return true;
+                        }
+                        m.still += 1;
+                        if m.still < STILL {
+                            return false;
+                        }
+                        (0, false)
+                    }
+                    Err(reason) => {
+                        self.hold_failures[reason as usize] += 1;
+                        (m.misses + 1, reason.is_positional())
+                    }
+                };
+                (misses, Some((m.drift, m.born)), reposition)
             }
-            Some((_, m)) => (m.misses + 1, Some((m.drift, m.born))),
-            None => (0, None),
+            None => (0, None, false),
         };
         if misses > 1 {
+            self.replaced += 1;
             // Re-placed where it now is, its cells void.
             let refilled = self.memo.get_mut(&key).is_some_and(|(seen, m)| {
                 *seen = serial;
@@ -870,7 +1081,12 @@ impl TileWalk {
                 m.valid = false;
                 m.still = 0;
                 m.cells.clear();
-                m.refill(list, e, facts)
+                let refilled = (reposition && m.reposition(list, e, &mut self.twins))
+                    || m.refill(list, e, facts, &mut self.twins);
+                if refilled && self.diagnose_attributes {
+                    m.capture_diagnostic_rows(list);
+                }
+                refilled
             });
             if !refilled {
                 self.memo.remove(&key);
@@ -890,10 +1106,22 @@ impl TileWalk {
             self.classify(list, e, facts, drift, &mut cells);
             self.classified += 1;
         }
-        let memo = OwnerMemo::of(list, e, facts, cells.clone(), misses, (drift, serial));
+        let memo = OwnerMemo::of(
+            list,
+            e,
+            facts,
+            cells.clone(),
+            misses,
+            (drift, serial),
+            &mut self.twins,
+        );
         self.cells = cells;
         match memo {
-            Some(m) => {
+            Some(mut m) => {
+                self.fresh += 1;
+                if self.diagnose_attributes {
+                    m.capture_diagnostic_rows(list);
+                }
                 self.memo.insert(key, (serial, m));
                 true
             }
@@ -915,6 +1143,12 @@ impl TileWalk {
         self.tested = 0;
         self.hidden_px = 0;
         self.classified = 0;
+        self.considered = 0;
+        self.replaced = 0;
+        self.fresh = 0;
+        self.kept = 0;
+        self.hold_failures.fill(0);
+        self.attribute_failures.fill(0);
         let key = (
             list.target.width,
             list.target.height,
@@ -1004,7 +1238,9 @@ impl TileWalk {
                 continue;
             }
             // (Only an owner over some testable draw before it is classified.)
-            let key = owner_key(list, e);
+            let Some(key) = owner_key(list, e) else {
+                continue;
+            };
             if !self.owner_cells(list, e, facts, &union, key) {
                 continue;
             }
@@ -1289,3 +1525,6 @@ impl TileWalk {
         true
     }
 }
+
+#[cfg(test)]
+mod tests;

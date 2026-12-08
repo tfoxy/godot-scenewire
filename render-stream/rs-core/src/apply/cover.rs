@@ -407,6 +407,22 @@ impl Applier {
         self.stats.tile_tested = tiles.tested;
         self.stats.tile_hidden_px = tiles.hidden_px.min(u64::from(u32::MAX)) as u32;
         self.stats.tile_classified = tiles.classified;
+        self.stats.tile_runs += 1;
+        self.stats.tile_considered += tiles.considered;
+        self.stats.tile_replaced += tiles.replaced;
+        self.stats.tile_fresh += tiles.fresh;
+        self.stats.tile_kept += tiles.kept;
+        for (total, n) in self.stats.tile_hold_failures.iter_mut().zip(tiles.hold_failures) {
+            *total += n;
+        }
+        for (total, n) in self
+            .stats
+            .tile_attribute_failures
+            .iter_mut()
+            .zip(tiles.attribute_failures)
+        {
+            *total += n;
+        }
         let changed = self.list.depth_tiles != tiles.tiles || self.list.depth_draws != tiles.draws;
         if changed {
             self.list.depth_tiles.clone_from(&tiles.tiles);
@@ -469,6 +485,15 @@ impl Applier {
         }
         // The whole-draw walk runs even with tiles off; neither its replay/classification
         // memos nor `shown` reads depth tables or the tile setting. None needs forgetting.
+    }
+
+    /// Track which attributes changed when a tile memo failed to hold. Enable before applying
+    /// the first frame to capture each memo's original transform and modulate.
+    pub fn diagnose_cover_tile_attributes(&mut self) {
+        self.cover
+            .tiles
+            .get_or_insert_with(Default::default)
+            .diagnose_attributes();
     }
 
     /// The smallest hidden area, in target pixels, worth a depth test

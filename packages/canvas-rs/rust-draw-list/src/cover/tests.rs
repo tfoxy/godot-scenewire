@@ -1655,6 +1655,43 @@ fn a_mesh_cover_claims_cells_across_its_interior_edges() {
 }
 
 #[test]
+fn identical_cover_draws_on_distinct_rows_keep_their_tiles() {
+    let mut l = L::sized(256, 96, true);
+    l.rect([0.0, 0.0, 256.0, 96.0], Blend::Mix, 0.5);
+    let mut owners = [0; 2];
+    for (i, owner) in owners.iter_mut().enumerate() {
+        let mut xform = ID;
+        xform[4] = i as f32 * 128.0;
+        *owner = l.grid(
+            xform,
+            [16.0, 16.0, 112.0, 80.0],
+            1,
+            1,
+            [0.0, 0.0, 1.0, 1.0],
+            WHITE_TEXTURE,
+            Blend::Mix,
+            1.0,
+        ) as u32;
+    }
+    let facts = Facts::default();
+    let mut t = tiles_walk(1);
+    tile_again(&mut l, &facts, &mut t);
+    assert_eq!(t.owners, owners);
+
+    for _ in 0..8 {
+        tile_again(&mut l, &facts, &mut t);
+        assert_eq!(
+            (t.kept, t.replaced, t.fresh, t.covers),
+            (2, 0, 0, 2),
+            "kept, replaced, fresh, covers"
+        );
+        assert_eq!(t.owners, owners);
+        assert!(t.tiles.iter().any(|tile| tile.level == 1));
+        assert!(t.tiles.iter().any(|tile| tile.level == 2));
+    }
+}
+
+#[test]
 fn an_owner_drifting_less_than_the_slack_keeps_its_tiles_without_a_new_classification() {
     // Every step checks the tiled list against the plain one (`tile_again`).
     let (mut l, f) = backdrop_and_framed_cover(true);

@@ -760,6 +760,8 @@ fn cover_tiles_switch_matches_fresh_replay() {
         if step == 1 || step == 3 {
             assert!(a.list.dirty.draws, "a switch must reach the executor");
             assert!(a.settle_cover(), "a switch must settle without an apply");
+            assert_eq!(a.list.depth_tiles.is_empty(), !on);
+            assert_eq!(a.list.depth_draws.is_empty(), !on);
         }
         let dirt = a.list.dirty.draws;
         a.set_cover_tiles(on);
@@ -770,16 +772,24 @@ fn cover_tiles_switch_matches_fresh_replay() {
         let delta = if step == 0 { full_delta(&s) } else {
             TxDelta { items_upserted: vec![4], ..TxDelta::default() }
         };
-        states.push((s.clone(), delta.clone()));
         a.apply(&s, &delta, &store);
         a.settle_cover();
         let mut fresh = make();
-        fresh.set_cover_tiles(on);
+        // The tile memo starts empty on re-enable. Replay earlier applies with tiles off.
+        fresh.set_cover_tiles(on && states.is_empty());
         for (state, delta) in &states {
             fresh.list.consumed();
             fresh.apply(state, delta, &store);
             fresh.settle_cover();
         }
+        fresh.list.consumed();
+        fresh.set_cover_tiles(on);
+        if step > 0 && on {
+            fresh.settle_cover();
+        }
+        fresh.apply(&s, &delta, &store);
+        fresh.settle_cover();
+        states.push((s.clone(), delta));
         assert_eq!(a.list.depth_tiles, fresh.list.depth_tiles, "step {step}");
         assert_eq!(a.list.depth_draws, fresh.list.depth_draws, "step {step}");
         if step == 0 {

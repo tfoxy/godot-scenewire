@@ -7,6 +7,7 @@
 //! dirty-range order. The merge check also compares variants within each apply.
 
 use super::{fill_cmd, list_digest, static_roots, usage, Args};
+use gsw_canvas_draw_list::cover::tiles::{HOLD_ATTRIBUTE_REASONS, HOLD_FAILURE_REASONS};
 use render_stream_core::apply::{
     geom, overrides::Refresh, payloads::PayloadStore, retention::Retention, Applier, Viewport,
 };
@@ -102,6 +103,7 @@ struct ReplayOptions<'a> {
     /// missed) instead of failing the replay. Both sides of a digest comparison must use the same mode.
     missing_skip: bool,
     tiles_off: bool,
+    tile_memo_stats: bool,
     tiles_schedule: usize,
     ablate: &'a str,
     #[cfg(test)]
@@ -167,6 +169,9 @@ fn replay(
     a.set_deferred_cover(options.deferred_cover);
     let mut tiles_on = !options.tiles_off;
     a.set_cover_tiles(tiles_on);
+    if options.tile_memo_stats {
+        a.diagnose_cover_tile_attributes();
+    }
     a.ov_sabotage.settle_skips_refresh = options.settle_skips_refresh;
     a.set_group_scissor(group_scissor);
     a.set_group_merge(group_merge != "off");
@@ -197,6 +202,12 @@ fn replay(
     let mut geometry_mismatches = 0u64;
     let mut refreshes = [0usize; 4];
     let mut early_settles = 0usize;
+    let (mut tile_runs, mut tile_owners, mut tile_replaced, mut tile_fresh, mut tile_kept) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
+    let mut tile_tested = 0u64;
+    let mut tile_hidden_px = 0u64;
+    let mut tile_hold_failures = [0u64; HOLD_FAILURE_REASONS.len()];
+    let mut tile_attribute_failures = [0u64; HOLD_ATTRIBUTE_REASONS.len()];
     let mut apply = |a: &mut Applier,
                      v: &Validator,
                      payloads: &mut PayloadStore,
@@ -256,6 +267,24 @@ fn replay(
             refreshes[match r { Refresh::Clean => 0, Refresh::Moved => 1, Refresh::Walked => 2, Refresh::Deferred => 3 }] += 1;
         }
         a.settle_cover();
+        if options.tile_memo_stats {
+            tile_runs += u64::from(a.stats.tile_runs);
+            tile_owners += u64::from(a.stats.tile_considered);
+            tile_replaced += u64::from(a.stats.tile_replaced);
+            tile_fresh += u64::from(a.stats.tile_fresh);
+            tile_kept += u64::from(a.stats.tile_kept);
+            tile_tested += u64::from(a.stats.tile_tested);
+            tile_hidden_px += u64::from(a.stats.tile_hidden_px);
+            for (total, n) in tile_hold_failures.iter_mut().zip(a.stats.tile_hold_failures) {
+                *total += u64::from(n);
+            }
+            for (total, n) in tile_attribute_failures
+                .iter_mut()
+                .zip(a.stats.tile_attribute_failures)
+            {
+                *total += u64::from(n);
+            }
+        }
         if options.recheck_every > 0 && applies % options.recheck_every == 0 && !a.cover_recheck() {
             return Err(Error::new("cover-recheck", format!("mismatch at seq {} (apply {applies})", v.state().seq)));
         }
@@ -336,6 +365,34 @@ fn replay(
         eprintln!("overrides: Clean={} Moved={} Walked={} Deferred={}", refreshes[0], refreshes[1], refreshes[2], refreshes[3]);
     }
     eprintln!("apply: applies={applies} texture_uploads={texture_uploads}");
+    if options.tile_memo_stats {
+        let per_run = |n| (tile_runs != 0).then(|| n as f64 / tile_runs as f64);
+        let per_apply = |n| (applies != 0).then(|| n as f64 / applies as f64);
+        let failures: serde_json::Map<String, serde_json::Value> = HOLD_FAILURE_REASONS
+            .iter()
+            .zip(tile_hold_failures)
+            .map(|(reason, n)| (reason.to_string(), serde_json::json!(n)))
+            .collect();
+        let attribute_failures: serde_json::Map<String, serde_json::Value> = HOLD_ATTRIBUTE_REASONS
+            .iter()
+            .zip(tile_attribute_failures)
+            .map(|(reason, n)| (reason.to_string(), serde_json::json!(n)))
+            .collect();
+        eprintln!(
+            "cover tiles: {}",
+            serde_json::json!({
+                "runs": tile_runs,
+                "owners_per_run": per_run(tile_owners),
+                "replaced_per_run": per_run(tile_replaced),
+                "fresh_per_run": per_run(tile_fresh),
+                "kept_per_run": per_run(tile_kept),
+                "tile_tested_per_apply": per_apply(tile_tested),
+                "tile_hidden_px_per_apply": per_apply(tile_hidden_px),
+                "hold_failures": failures,
+                "attribute_failures": attribute_failures,
+            }),
+        );
+    }
     if !options.static_roots.is_empty() {
         eprintln!("static_cache: {}", static_roots::report(&a, options.static_roots));
     }
@@ -433,7 +490,7 @@ fn cmd_impl(args: &Args, compare: bool) -> ExitCode {
         };
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         let rows = replay(
-            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { static_roots: &roots, conservative_programs: args.get("programs") == Some("conservative"), deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
+            &data, every, synthetic, args.get("group-scissor") != Some("off"), group_merge, args.get("group-cells") == Some("omit"), ReplayOptions { static_roots: &roots, conservative_programs: args.get("programs") == Some("conservative"), deferred_cover, settle_skips_refresh, overrides, digest, recheck_every, missing_skip, tiles_off, tile_memo_stats: args.get("tile-memo-stats").is_some(), tiles_schedule, time_hz, ablate: args.get("ablate").unwrap_or(""), compare_spec: if compare { args.get("spec").unwrap_or("") } else { "" }, ..ReplayOptions::default() }, &mut read,
         )?;
         if group_merge == "verify" {
             eprintln!(

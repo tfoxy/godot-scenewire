@@ -11,7 +11,7 @@
 //!   rs-core-check apply-bench <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
 //!   rs-core-check profile <recording> --store <dir> [--repeats N] [--digest inline|deferred] [--clock time|allocs] [--apply-every N] [--programs synthetic]
-//!   rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
+//!   rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tile-memo-stats] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
 //!                              [--group-merge on|off|undo|verify] (undo hashes the unpermuted list)
 //!   rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]
 //!   rs-core-check walk-diff <recording>... [--store <dir>] [--digests <file>] [--cover 1 [--cover-every N]] [--cover-lists <file>] [--max-texture-side N]
@@ -110,7 +110,7 @@ fn usage() -> ExitCode {
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
          rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]\n  \
          rs-core-check apply-bench <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--programs synthetic]\n  \
-         rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
+         rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tile-memo-stats] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
          rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]\n  \
          rs-core-check validate <recording>... [--version 2..22] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
          rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]\n  \
@@ -145,6 +145,7 @@ impl Args {
                     || name == "roundtrip"
                     || name == "baseline"
                     || name == "why"
+                    || name == "tile-memo-stats"
                     || name == "pin-time"
                     || (name == "damage" && raw.get(i + 1).is_none_or(|v| v.starts_with("--")))
                     || name == "damage-compare-naive"

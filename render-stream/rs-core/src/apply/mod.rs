@@ -326,6 +326,15 @@ pub struct ApplyStats {
     pub tile_hidden_px: u32,
     /// Owners the tile half classified afresh (the rest kept what an earlier apply found).
     pub tile_classified: u32,
+    /// Tile memo diagnostics over the tile walks since the current apply began.
+    pub tile_runs: u32,
+    pub tile_considered: u32,
+    pub tile_replaced: u32,
+    pub tile_fresh: u32,
+    pub tile_kept: u32,
+    pub tile_hold_failures: [u32; gsw_canvas_draw_list::cover::tiles::HOLD_FAILURE_REASONS.len()],
+    pub tile_attribute_failures:
+        [u32; gsw_canvas_draw_list::cover::tiles::HOLD_ATTRIBUTE_REASONS.len()],
 }
 
 #[derive(Clone, PartialEq, Debug)]
