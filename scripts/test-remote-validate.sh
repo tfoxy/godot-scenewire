@@ -575,7 +575,7 @@ try:
     import yaml
 except ImportError:
     sys.exit(0)
-for f in glob.glob(sys.argv[1] + "/.github/workflows/remote-*.yml") + [sys.argv[1] + "/.github/actions/rs-setup/action.yml"]:
+for f in glob.glob(sys.argv[1] + "/.github/workflows/*.yml") + [sys.argv[1] + "/.github/actions/rs-setup/action.yml"]:
     yaml.safe_load(open(f))
 PY
 check "libcxx setup, flags, artifacts and watchdog are explicit" python3 - "$ROOT" <<'PYTEST'
@@ -701,7 +701,7 @@ with tempfile.TemporaryDirectory() as tmp:
                             text=True, capture_output=True, check=True)
     assert result.stdout.splitlines() == ["target", "add", "--toolchain", "1.95.0", "x86_64-pc-windows-gnullvm"]
 PYTEST
-check "every action is pinned to a full commit sha" bash -c "! grep -hE '^\s*-?\s*uses: ' '$ROOT'/.github/workflows/remote-*.yml '$ROOT'/.github/actions/rs-setup/action.yml | grep -v '\./' | grep -vE 'uses: [^@]+@[0-9a-f]{40} # v'"
+check "every action is pinned to a full commit sha" bash -c "! grep -hE '^\s*-?\s*uses: ' '$ROOT'/.github/workflows/*.yml '$ROOT'/.github/actions/rs-setup/action.yml | grep -v '\./' | grep -vE 'uses: [^@]+@[0-9a-f]{40} # v'"
 check "run branches only restore caches: the setup action saves behind inputs.save and nothing else saves" bash -c \
 	"! grep -qE 'uses: actions/cache@' '$ROOT'/.github/actions/rs-setup/action.yml '$ROOT'/.github/workflows/remote-*.yml \
 	&& [ \"\$(grep -c 'actions/cache/save@' '$ROOT/.github/actions/rs-setup/action.yml')\" = \"\$(grep -c \"inputs.save == 'true'\" '$ROOT/.github/actions/rs-setup/action.yml')\" ] \
@@ -746,7 +746,7 @@ check "trim walker finds the real file, follows no symlink, and terminates" bash
 check "the old glob form does loop or double-count here (the test is meaningful)" bash -c "n=\$(timeout 20 python3 -I -c \"import glob,sys; print(len(glob.glob(sys.argv[1]+'/**/stdout.log', recursive=True)))\" '$sym/run'); [ \"\${n:-99}\" -gt 1 ]"
 if command -v actionlint >/dev/null 2>&1; then AL=actionlint; elif mise exec actionlint@latest -- actionlint -version >/dev/null 2>&1; then AL="mise exec actionlint@latest -- actionlint"; else AL=""; fi
 if [ -n "$AL" ]; then
-	check "actionlint is clean" bash -c "cd '$ROOT' && $AL .github/workflows/remote-validate.yml .github/workflows/remote-run-janitor.yml .github/workflows/remote-cache-seed.yml"
+	check "actionlint is clean" bash -c "cd '$ROOT' && $AL .github/workflows/remote-validate.yml .github/workflows/remote-run-janitor.yml .github/workflows/remote-cache-seed.yml .github/workflows/native-release.yml"
 else
 	echo "note: actionlint unavailable, skipped"
 fi

@@ -690,7 +690,7 @@
       "exclusive": true
     },
     {
-      "why": "Windows toolchain, imports gate and bundle runner: pure self-tests and the Windows bundle only",
+      "why": "Windows toolchain, imports and version-resource gates, bundle runner and release packaging: pure self-tests and the Windows bundle only",
       "paths": [
         "render-stream/capture/cmake/llvm-mingw-x86_64.cmake",
         "render-stream/capture/cmake/windows.cmake",
@@ -699,6 +699,15 @@
         "render-stream/capture/test/calib_pe_self_test.cpp",
         "render-stream/scripts/lib/llvm-mingw.sh",
         "render-stream/scripts/w-imports.py",
+        "render-stream/scripts/w-version.py",
+        "render-stream/scripts/test/test-w-version.py",
+        "render-stream/scripts/build-windows-release.sh",
+        "render-stream/scripts/lib/windows-release-pack.py",
+        "render-stream/scripts/test/test-windows-release-pack.py",
+        "render-stream/scripts/third-party-licenses.py",
+        "render-stream/scripts/test/test-third-party-licenses.py",
+        "render-stream/rs-net/licenses/**",
+        "render-stream/capture/cmake/windows-version.*",
         "render-stream/scripts/lib/w-run.py",
         "render-stream/scripts/fetch-cft-windows.py",
         "render-stream/scripts/lib/wlive-probe.html",

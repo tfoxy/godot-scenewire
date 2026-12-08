@@ -1,0 +1,38 @@
+{
+  "schema": "render-stream-license-overrides/1",
+  "doc": "Upstream licence texts for crates linked into the net module whose published packages ship no licence file. scripts/third-party-licenses.py uses these, checks each sha256, and fails for any linked crate that has neither a licence file nor an entry here.",
+  "crates": {
+    "wtransport 0.7.2": "wtransport",
+    "wtransport-proto 0.7.2": "wtransport",
+    "is 0.12.0": "str0m",
+    "str0m-proto 0.8.0": "str0m",
+    "httlib-huffman 0.3.4": "httlib-rs"
+  },
+  "sources": {
+    "wtransport": {
+      "repository": "https://github.com/BiagioFesta/wtransport",
+      "commit": "d022a6ad5f6260cb526e06d8ca42d09516ce6440",
+      "ref": "tag 0.7.2",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "2cd08fe6d90701192ea4a85e103a5e298c006975e8c4f4cd44decfde290837ca"
+      }
+    },
+    "str0m": {
+      "repository": "https://github.com/algesten/str0m",
+      "commit": "5f2183ce7c67117cd1960dfeb11bed11fc188b66",
+      "ref": "tag 0.25.0 (the release that publishes is 0.12.0 and str0m-proto 0.8.0 from crates/)",
+      "files": {
+        "LICENSE-MIT.txt": "5b460f37be48ac4cf2181596181cc6cae432fc2caae05944873f380730829a4b"
+      }
+    },
+    "httlib-rs": {
+      "repository": "https://github.com/xpepermint/httlib-rs",
+      "commit": "b7e958aa0f7e0a9a10d8b31f1a782863e85542f8",
+      "ref": "the commit that set huffman/Cargo.toml to 0.3.4 (the repository has no tags)",
+      "files": {
+        "LICENSE": "e9c2aae5b318871e726b787374b6acc637e4ea002301e938c620d14b437fb0fe"
+      }
+    }
+  }
+}

@@ -214,6 +214,10 @@ for command in commands:
     if result.returncode:
         sys.exit(result.returncode)
 PYIMPORTS
+	# The shipped DLLs, as staged (after stripping): one product name and the package.json version.
+	python3 -I "$HERE/w-version.py" --package-json "$HERE/../../package.json" --json "$B/w-version.json" \
+		"$B/bundle/bin/render_stream_capture.dll" "$B/bundle/bin/grc_fmod.dll" \
+		"$B/bundle/rs-net/render_stream_net.dll" "$B/bundle/bin/render_stream_net.dll"
 	python3 -I - "$B/bundle" <<'PYCOUNT'
 import json, sys
 from pathlib import Path

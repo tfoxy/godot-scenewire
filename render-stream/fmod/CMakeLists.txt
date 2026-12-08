@@ -12,6 +12,10 @@ target_link_libraries(grc_fmod PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 set_target_properties(grc_fmod PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 if(WIN32)
   set_target_properties(grc_fmod PROPERTIES PREFIX "")
+  # Shipped beside the capture DLL; it carries the same product version resource.
+  enable_language(RC)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../capture/cmake/windows-version.cmake")
+  grc_windows_version(grc_fmod grc_fmod.dll "Scenewire FMOD audio host module")
 endif()
 if(MINGW)
   # The bundle is self-contained; only Windows system DLLs may be imported.

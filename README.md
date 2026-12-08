@@ -22,6 +22,10 @@ mise exec -- pnpm build
 
 The capture extension, receiver builds and integration checks have their own entry points. See [Render-stream](render-stream/README.md) for prerequisites and build commands.
 
+## Downloads
+
+Windows builds of the capture extension and its optional modules are published on [GitHub releases](https://github.com/tfoxy/godot-scenewire/releases). Releases made before code signing is enabled are unsigned; each package's `manifest.json` says which. See the [Code signing policy](docs/code-signing.md) for what is signed and how to check it.
+
 ## Docs
 
 - [Architecture](docs/architecture.md)
@@ -29,6 +33,7 @@ The capture extension, receiver builds and integration checks have their own ent
 - [Input protocol (`gsw-input/1`)](docs/input.md)
 - [Build and validation scripts](render-stream/scripts/README.md)
 - [Commits and releases](docs/commit-and-release.md)
+- [Code signing policy](docs/code-signing.md)
 
 ## Contributing
 

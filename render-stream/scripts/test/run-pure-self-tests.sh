@@ -70,6 +70,15 @@ CMDS+=("python3 '$SCRIPT_DIR/lib/test-capture-memory-report.py'")
 # FMOD edits must keep both native bundle build/load checks in the plan.
 NAMES+=("self-test-fmod-bundle")
 CMDS+=("python3 '$SCRIPT_DIR/test/test-fmod-bundle.py'")
+# The Windows DLL version-resource check, on synthetic PE files.
+NAMES+=("self-test-w-version")
+CMDS+=("python3 '$SCRIPT_DIR/test/test-w-version.py'")
+# The Windows release packer (checksums, manifest, signing state), on a synthetic stage.
+NAMES+=("self-test-windows-release-pack")
+CMDS+=("python3 '$SCRIPT_DIR/test/test-windows-release-pack.py'")
+# The release's third-party licence collection (crate lookups and refusals), without cargo.
+NAMES+=("self-test-third-party-licenses")
+CMDS+=("python3 '$SCRIPT_DIR/test/test-third-party-licenses.py'")
 # The CanvasTexture probe checker's control branches, judged on synthetic evidence.
 NAMES+=("self-test-canvas-textures-checker")
 CMDS+=("python3 '$SCRIPT_DIR/test/self-test-canvas-textures-checker.py'")

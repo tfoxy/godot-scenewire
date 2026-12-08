@@ -1,0 +1,179 @@
+# Builds the Windows release DLLs from source and publishes them as a draft GitHub Release.
+#
+# - Tag push v<version>: build, check, sign through SignPath when the repository variables are
+#   set, package, and create a DRAFT release with the package attached. The tag must equal "v"
+#   plus package.json's version. A maintainer reviews and publishes the draft.
+# - workflow_dispatch: a dry run that builds and uploads the package as a workflow artifact and
+#   creates no release. Its `sign` input submits that build for signing too (for checking the
+#   signing setup).
+#
+# The files are built only by render-stream/scripts/build-windows-release.sh and never changed
+# after that: signing operates on the staged files, and lib/windows-release-pack.py then adds
+# manifest.json and SHA256SUMS and zips them.
+name: native-release
+run-name: native-release ${{ github.ref_name }}
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Submit the dry-run build for signing (needs the SignPath variables)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # build-capture.sh and build-windows-release.sh default to /snap/bin/cmake
+  CMAKE: cmake
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="$(python3 -I -c 'import json; print(json.load(open("package.json"))["version"])')"
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$version" ]; then
+            echo "::error::tag $REF_NAME does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          # a private lock directory, as in remote-validate.yml
+          echo "RS_QUIET_LOCK_DIR=$RUNNER_TEMP/quiet-lock" >>"$GITHUB_ENV"
+
+      - uses: ./.github/actions/rs-setup
+        with:
+          llvm-mingw: "true"
+
+      - name: Build and stage
+        run: bash render-stream/scripts/build-windows-release.sh --out "$RUNNER_TEMP/stage"
+
+      # The unsigned files, as staged: the signing request's input, and the dry run's result.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: scenewire-windows-x86_64-${{ steps.version.outputs.version }}-unsigned
+          path: ${{ runner.temp }}/stage
+          if-no-files-found: error
+          retention-days: 30
+
+  # The repository's allowed-actions setting must include signpath/github-action-submit-signing-request.
+  sign:
+    needs: build
+    if: >-
+      vars.SIGNPATH_ORGANIZATION_ID != '' &&
+      ((github.event_name == 'push' && github.ref_type == 'tag') ||
+       (github.event_name == 'workflow_dispatch' && inputs.sign))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      # SignPath reads the job details and downloads the unsigned artifact with this token.
+      actions: read
+    steps:
+      - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          # release signing waits for a maintainer's approval in SignPath
+          wait-for-completion-timeout-in-seconds: 3000
+          output-artifact-directory: ${{ runner.temp }}/signed
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenewire-windows-x86_64-${{ needs.build.outputs.version }}-signed
+          path: ${{ runner.temp }}/signed
+          if-no-files-found: error
+          retention-days: 30
+
+  package:
+    needs: [build, sign]
+    # after the build, whether signing ran (success) or was skipped; never after a failed signing
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      SIGNED: ${{ needs.sign.result == 'success' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            package.json
+            render-stream/scripts/w-version.py
+            render-stream/scripts/lib/windows-release-pack.py
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scenewire-windows-x86_64-${{ env.VERSION }}-${{ env.SIGNED == 'true' && 'signed' || 'unsigned' }}
+          path: ${{ runner.temp }}/stage
+
+      - name: Package
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          signed=()
+          [ "$SIGNED" != true ] || signed=(--signed)
+          python3 -I render-stream/scripts/lib/windows-release-pack.py --stage "$RUNNER_TEMP/stage" \
+            --out "$RUNNER_TEMP/package" --git-sha "$GIT_SHA" "${signed[@]}"
+          cat "$RUNNER_TEMP/stage/SHA256SUMS"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenewire-windows-x86_64-${{ env.VERSION }}-package
+          path: ${{ runner.temp }}/package/scenewire-windows-x86_64-${{ env.VERSION }}.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: [build, package]
+    # tag pushes only: a dispatch is a dry run even when started on a tag
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && needs.package.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scenewire-windows-x86_64-${{ env.VERSION }}-package
+          path: ${{ runner.temp }}/package
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag --title "Scenewire $VERSION" \
+            --notes "Windows x86-64 DLLs built from $TAG by the native-release workflow. See CHANGELOG.md." \
+            "$RUNNER_TEMP/package/scenewire-windows-x86_64-$VERSION.zip"

@@ -98,7 +98,9 @@ after changing the check itself.
    Run `scripts/changelog-section.sh x.y.z` to check that the section can be extracted.
 3. Commit the changelog and any release metadata. Maintainers create and push annotated tags.
 
-Scenewire consumers build from source. Tags mark source releases.
+Scenewire consumers build from source. Tags mark source releases. A `v*` tag also runs the native release
+workflow, which builds the Windows DLLs from source and attaches them to a draft GitHub release; see
+[Code signing policy](code-signing.md).
 
 Branch and tag pushes require an explicit request. The documented remote-validation workflow
 may push its temporary validation refs and stage its workflow as part of validation.

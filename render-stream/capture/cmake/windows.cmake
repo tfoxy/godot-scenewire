@@ -8,6 +8,10 @@ if(NOT GRC_IS_LLVM_MINGW)
   message(FATAL_ERROR "render_stream_capture: not llvm-mingw")
 endif()
 
+# Version resources for the shipped DLLs (cmake/windows-version.cmake).
+enable_language(RC)
+include(${CMAKE_CURRENT_LIST_DIR}/windows-version.cmake)
+
 # The pinned libc++ uses Win32 threads and needs no winpthread library.
 add_library(Threads::Threads INTERFACE IMPORTED)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
