@@ -75,8 +75,9 @@ use crate::{
     DRAW_GROUP_CLIP, DRAW_GROUP_COMPOSITE, DRAW_MSDF, DRAW_SCREEN_OPS, DRAW_TO_BACK_BUFFER,
     DRAW_UNTEXTURED, MAX_DEPTH_LEVEL, WHITE_TEXTURE,
 };
+use crate::integer_hash::IntegerHasher;
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::BuildHasherDefault;
 
 /// The grid's cell edge in target pixels.
 pub const TILE: i32 = 32;
@@ -190,26 +191,7 @@ fn row_bits(list: &DrawList, item: u32) -> Option<RowBits> {
 /// Possible differences at the first vertex with changed attributes. Counts may overlap.
 pub const HOLD_ATTRIBUTE_REASONS: [&str; 4] = ["uv", "alpha", "item", "item_same_row"];
 
-#[derive(Default)]
-struct U64Hasher(u64);
-
-impl Hasher for U64Hasher {
-    fn write(&mut self, _: &[u8]) {
-        unreachable!("this hasher only accepts u64 keys");
-    }
-
-    fn write_u64(&mut self, key: u64) {
-        // Mix both axes into the bucket bits even when local coordinates are integral.
-        let mixed = (key ^ (key >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
-        self.0 = mixed ^ (mixed >> 33);
-    }
-
-    fn finish(&self) -> u64 {
-        self.0
-    }
-}
-
-type U64Map<V> = HashMap<u64, V, BuildHasherDefault<U64Hasher>>;
+type U64Map<V> = HashMap<u64, V, BuildHasherDefault<IntegerHasher>>;
 type Twins = U64Map<u32>;
 
 fn first_at(twins: &mut Twins, pos: [f32; 2], k: u32) -> u32 {

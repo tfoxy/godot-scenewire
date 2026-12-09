@@ -21,7 +21,7 @@ pub(super) struct StaticRender {
 }
 
 pub(super) struct BakedRoot {
-    members: HashSet<Id>,
+    members: IntegerIdSet,
     environment: InheritedEnvironment,
     pub attached: bool,
     target: Target,
@@ -299,12 +299,12 @@ impl Applier {
 
     fn static_resources(
         &self,
-        members: &HashSet<Id>,
+        members: &IntegerIdSet,
         state: &ResolvedState,
         store: &PayloadStore,
     ) -> Vec<ResourceWatch> {
-        let mut textures = HashSet::new();
-        let mut meshes = HashSet::new();
+        let mut textures = IntegerIdSet::default();
+        let mut meshes = IntegerIdSet::default();
         for id in members {
             if let Some(rec) = self.items.get(id) {
                 textures.extend(rec.lowered.texture_deps.iter().copied());
@@ -337,7 +337,7 @@ impl Applier {
             .any(|b| b.members.contains(&id))
     }
 
-    pub(super) fn static_textures(&self, out: &mut HashSet<Id>) {
+    pub(super) fn static_textures<S: std::hash::BuildHasher>(&self, out: &mut HashSet<Id, S>) {
         for bake in self.static_render.bakes.values() {
             for watch in &bake.resources {
                 if let ResourceWatch::Texture { id, .. } = watch {
@@ -486,7 +486,7 @@ impl Applier {
         roots.sort_unstable();
         let mut changed = false;
         for root in roots {
-            let mut members = HashSet::new();
+            let mut members = IntegerIdSet::default();
             let mut stack = vec![root];
             while let Some(id) = stack.pop() {
                 if members.insert(id) {

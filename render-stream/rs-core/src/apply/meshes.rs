@@ -122,7 +122,7 @@ impl MeshResidency {
         items: &[Id],
         removed: &[Id],
         first: bool,
-        keep: &std::collections::HashSet<Id>,
+        keep: &std::collections::HashSet<Id, impl std::hash::BuildHasher>,
         payloads: &PayloadStore,
         deferred: &std::collections::HashSet<Hash, super::payloads::HashBuild>,
     ) {

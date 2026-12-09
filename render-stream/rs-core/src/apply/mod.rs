@@ -72,6 +72,8 @@ use std::hash::BuildHasherDefault;
 /// per cent of a walk); nothing depends on their iteration order. G7o3: the mesh residency and
 /// the texture names too.
 pub(crate) type IdMap<V> = HashMap<Id, V, BuildHasherDefault<crate::validate::IdHasher>>;
+type IntegerBuild = BuildHasherDefault<gsw_canvas_draw_list::integer_hash::IntegerHasher>;
+type IntegerIdSet = HashSet<Id, IntegerBuild>;
 
 /// The root viewport as the applier draws it.
 #[derive(Clone, Copy, Debug)]
@@ -807,6 +809,7 @@ pub struct Applier {
     pub loading_placeholder: LoadingPlaceholder,
     loading_previews: HashMap<(Hash, Option<crate::meta::PreviewRegion>), std::sync::Arc<crate::meta::LoadingPreview>>,
     loading_preview_revision: u64,
+    loading_previews_pruned_at: Option<u64>,
     preview_applied_revision: u64,
     preview_gpu: loading_previews::GpuPreviews,
     /// Bitmap text diagnostics, opt-in; never enabled by normal clients.
@@ -1012,7 +1015,7 @@ pub struct Applier {
     frozen_display: IdMap<crate::tweens::Display>,
     /// FRZ-HOOK: the texture and mesh ids the held records draw from (`frozen_resources`), cached
     /// until the membership or a held record changes (`frozen_res_dirty`).
-    frozen_res: (std::collections::HashSet<Id>, std::collections::HashSet<Id>),
+    frozen_res: (IntegerIdSet, IntegerIdSet),
     frozen_res_dirty: bool,
     /// FRZ-HOOK: the table's `frozen` flags changed since the membership was last synced.
     frozen_dirty: bool,
@@ -1626,10 +1629,13 @@ impl Applier {
     }
 
     /// Call after accepting a preview, transaction or unhint, even before the next draw.
+    /// The same validator tracks name removals for the lifetime of this preview store.
     pub fn accept_loading_previews(&mut self, v: &crate::validate::Validator, accepted: crate::validate::Accepted) {
         if let crate::validate::Accepted::LoadingPreview { .. } = accepted {
             let p = v.loading_preview().expect("accepted preview");
             self.loading_previews.insert((p.hash, p.region), std::sync::Arc::new(p.clone()));
+            // Check the new entry on the next prune even if the validator removed no names.
+            self.loading_previews_pruned_at = None;
             self.loading_preview_revision = self.loading_preview_revision.wrapping_add(1);
         }
         if matches!(accepted, crate::validate::Accepted::Transaction | crate::validate::Accepted::ResourceUnhint { .. }) {
@@ -1642,10 +1648,16 @@ impl Applier {
     pub fn inherit_loading_previews(&mut self, old: &mut Applier, v: &crate::validate::Validator) {
         self.loading_previews = std::mem::take(&mut old.loading_previews);
         self.loading_preview_revision = old.loading_preview_revision;
+        self.loading_previews_pruned_at = None;
         self.prune_loading_previews(v);
     }
 
     fn prune_loading_previews(&mut self, v: &crate::validate::Validator) {
+        let removals = v.preview_name_removals();
+        if self.loading_previews_pruned_at == Some(removals) {
+            return;
+        }
+        self.loading_previews_pruned_at = Some(removals);
         if !self.loading_previews.is_empty() {
             let before = self.loading_previews.len();
             self.loading_previews.retain(|(h, _), _| v.preview_named(h));
@@ -1670,6 +1682,7 @@ impl Applier {
             loading_placeholder: LoadingPlaceholder::default(),
             loading_previews: HashMap::new(),
             loading_preview_revision: 0,
+            loading_previews_pruned_at: None,
             preview_applied_revision: 0,
             preview_gpu: Default::default(),
             census_text: false,
@@ -2811,7 +2824,7 @@ impl Applier {
         state: &ResolvedState,
         delta: &TxDelta,
         payloads: &PayloadStore,
-        keep: &std::collections::HashSet<Id>,
+        keep: &IntegerIdSet,
     ) -> Vec<Id> {
         use residency::{Resident, Upload};
         let mut resized = Vec::new();
@@ -6013,6 +6026,8 @@ mod rm_tests;
 mod pick_tree_tests;
 #[cfg(test)]
 mod gap2_rx_tests;
+#[cfg(test)]
+mod loading_preview_tests;
 #[cfg(test)]
 mod size_override_tests;
 #[cfg(test)]

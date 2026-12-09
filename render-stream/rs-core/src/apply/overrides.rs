@@ -11,10 +11,10 @@
 //! `OV = false` instance of `cull` / `move_rec`, which is the code before TAG2.
 
 use super::geom::{self, Rect, Xform};
-use super::{Applier, IdMap, LoadingPlaceholder, Why};
+use super::{Applier, IdMap, IntegerIdSet, LoadingPlaceholder, Why};
 use crate::apply::payloads::PayloadStore;
 use crate::state::{Canvas, Commands, Id, Item, Origin, Parent, ParentKind, ResolvedState, TxDelta};
-use std::ops::ControlFlow;
+use std::{collections::HashSet, hash::BuildHasher, ops::ControlFlow};
 
 /// Walk-only views of removed frozen records. Commands remain in their lowered records;
 /// the walk needs only the held structure and display, including the original parent edge.
@@ -867,8 +867,14 @@ impl Applier {
     pub fn compute_frozen_resources(
         &self,
     ) -> (std::collections::HashSet<Id>, std::collections::HashSet<Id>) {
-        let mut tex = std::collections::HashSet::new();
-        let mut mesh = std::collections::HashSet::new();
+        self.collect_frozen_resources()
+    }
+
+    fn collect_frozen_resources<S: BuildHasher + Default>(
+        &self,
+    ) -> (HashSet<Id, S>, HashSet<Id, S>) {
+        let mut tex = HashSet::default();
+        let mut mesh = HashSet::default();
         for id in self.frozen.keys() {
             if let Some(rec) = self.items.get(id) {
                 tex.extend(rec.tex_sizes.iter().map(|(t, _)| *t));
@@ -885,9 +891,9 @@ impl Applier {
     /// record changes.
     pub(super) fn frozen_resources(
         &mut self,
-    ) -> &(std::collections::HashSet<Id>, std::collections::HashSet<Id>) {
+    ) -> &(IntegerIdSet, IntegerIdSet) {
         if std::mem::take(&mut self.frozen_res_dirty) {
-            self.frozen_res = self.compute_frozen_resources();
+            self.frozen_res = self.collect_frozen_resources();
         }
         &self.frozen_res
     }

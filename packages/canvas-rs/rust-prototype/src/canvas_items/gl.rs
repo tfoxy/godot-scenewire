@@ -45,6 +45,7 @@ mod slots;
 use slots::{SlotPrograms, SlotPlan, SLOT_UNITS};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::ops::ControlFlow;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -1774,14 +1775,18 @@ fn specify_items(gl: &glow::Context, rows: u32, bytes: Option<&[u8]>) {
     }
 }
 
+// The executor only accesses these id maps by key. Texture/program destruction and parked-list
+// traversal also issue GL calls, so their tables keep their existing hasher.
+type IdMap<V> = HashMap<u32, V, BuildHasherDefault<gsw_canvas_draw_list::integer_hash::IntegerHasher>>;
+
 /// Admission and shader facts shared by full call planning and damage snapshots.
 struct FrameFacts<'a> {
     list: &'a DrawList,
     textures: &'a HashMap<u32, glow::Texture>,
-    aliases: &'a HashMap<u32, u32>,
+    aliases: &'a IdMap<u32>,
     programs: &'a HashMap<u32, ItemProgram>,
-    texture_revisions: &'a HashMap<u32, u32>,
-    program_revisions: &'a HashMap<u32, u32>,
+    texture_revisions: &'a IdMap<u32>,
+    program_revisions: &'a IdMap<u32>,
 }
 impl FrameFacts<'_> {
     fn known_texture(&self, id: u32) -> bool {
@@ -1844,17 +1849,17 @@ pub struct CanvasItemsExecutor {
     // Start, first issue start, last issue end, and blit duration in milliseconds, then issue count.
     lat: [f64; 5],
     damage_history_reads: u32,
-    texture_revisions: HashMap<u32, u32>,
-    program_revisions: HashMap<u32, u32>,
+    texture_revisions: IdMap<u32>,
+    program_revisions: IdMap<u32>,
     objects: Option<Objects>,
     preparation: ObjectPreparation,
     item_upload_scratch: Vec<Item>,
     cache: Cache,
     textures: HashMap<u32, glow::Texture>,
-    texture_sizes: HashMap<u32, [u32; 2]>,
+    texture_sizes: IdMap<[u32; 2]>,
     /// [`TextureOp::Surface`] aliases: texture id to the surface whose colour texture it
     /// samples.
-    surface_aliases: HashMap<u32, u32>,
+    surface_aliases: IdMap<u32>,
     /// Explicit full-target COPY aliases; normal viewport texture draws are unaffected.
     surface_copies: std::collections::HashSet<u32>,
     /// A surface pass bound its own texture on [`UNIT_TARGET`] (where the RGB10_A2 blit reads
@@ -1930,15 +1935,15 @@ impl CanvasItemsExecutor {
             damage_triggers: Vec::new(),
             lat: [0.0; 5],
             damage_history_reads: 0,
-            texture_revisions: HashMap::new(),
-            program_revisions: HashMap::new(),
+            texture_revisions: IdMap::default(),
+            program_revisions: IdMap::default(),
             objects: None,
             preparation: ObjectPreparation::default(),
             item_upload_scratch: Vec::new(),
             cache: Cache::default(),
             textures: HashMap::new(),
-            texture_sizes: HashMap::new(),
-            surface_aliases: HashMap::new(),
+            texture_sizes: IdMap::default(),
+            surface_aliases: IdMap::default(),
             surface_copies: std::collections::HashSet::new(),
             target_unit_stale: false,
             calls: Vec::new(),
@@ -4378,7 +4383,7 @@ impl Drop for CanvasItemsExecutor {
 /// itself). None for an id that is neither.
 fn lookup_texture(
     textures: &HashMap<u32, glow::Texture>,
-    aliases: &HashMap<u32, u32>,
+    aliases: &IdMap<u32>,
     objects: &Objects,
     id: u32,
 ) -> Option<glow::Texture> {

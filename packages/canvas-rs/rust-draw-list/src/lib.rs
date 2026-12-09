@@ -32,6 +32,7 @@
 //!
 //! No render-stream concept (wire ids, sessions, records) belongs here.
 
+pub mod integer_hash;
 pub mod policy;
 pub use policy::{DamagePreset, ExecCaps, RenderPolicy, ShaderTime};
 

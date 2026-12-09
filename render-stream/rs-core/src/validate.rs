@@ -547,6 +547,8 @@ impl Carried {
 struct NameRc {
     all: i64,
     required: i64,
+    /// How many ok images name this hash as their decoded payload.
+    preview_images: i64,
 }
 
 /// One /11 dynamic mesh surface's body in the last accepted transaction record: bytes
@@ -559,19 +561,18 @@ pub struct BodyRef {
     pub len: usize,
 }
 
-/// Calls `f(hash, required)` for each name a table entry contributes to names(S): an `ok` image
-/// texture's hash (required when inline-sized) and each variant's (never required).
-fn texture_names(t: &Texture, inline_max: i64, f: &mut impl FnMut(Hash, bool)) {
+/// Calls `f(hash, required, decoded_image)` for each name an ok image contributes to names(S).
+fn texture_names(t: &Texture, inline_max: i64, f: &mut impl FnMut(Hash, bool, bool)) {
     if t.kind != TextureKind::Image || t.status != EntryStatus::Ok {
         return;
     }
     if let Some(h) = t.hash {
-        f(h, t.payload_bytes <= inline_max);
+        f(h, t.payload_bytes <= inline_max, true);
     }
     for v in &t.variants {
-        f(v.hash, false);
+        f(v.hash, false, false);
         if let Some((hash, _)) = v.opacity {
-            f(hash, false);
+            f(hash, false, false);
         }
     }
 }
@@ -611,7 +612,7 @@ pub fn names_in_table_order(st: &ResolvedState) -> Vec<Hash> {
         }
     };
     for t in st.textures.values() {
-        texture_names(t, 0, &mut add);
+        texture_names(t, 0, &mut |hash, required, _| add(hash, required));
     }
     for m in st.meshes.values() {
         mesh_names(m, 0, &mut add);
@@ -723,6 +724,7 @@ pub struct Validator {
     skipped_tx: i64,
     session: Session,
     preview: Option<meta::LoadingPreview>,
+    preview_name_removals: u64,
     snap_declared: bool,
     state: ResolvedState,
     delta: TxDelta,
@@ -1964,6 +1966,7 @@ impl Validator {
             skipped_tx: 0,
             session,
             preview: None,
+            preview_name_removals: 0,
             snap_declared,
             state: ResolvedState::empty(version),
             delta: TxDelta::default(),
@@ -2039,8 +2042,21 @@ impl Validator {
 
     /// An ok image entry or active hint names the decoded hash. Variants do not count.
     pub fn preview_named(&self, hash: &Hash) -> bool {
-        self.hints.contains_key(hash) || self.state.textures.values().any(|t|
-            t.kind == TextureKind::Image && t.status == EntryStatus::Ok && t.hash.as_ref() == Some(hash))
+        self.hints.contains_key(hash)
+            || if self.opts.version >= 11 {
+                self.names.get(hash).is_some_and(|n| n.preview_images > 0)
+            } else {
+                self.state.textures.values().any(|t| {
+                    t.kind == TextureKind::Image
+                        && t.status == EntryStatus::Ok
+                        && t.hash.as_ref() == Some(hash)
+                })
+            }
+    }
+
+    /// Advances when a decoded image hash loses its last image and hint name.
+    pub(crate) fn preview_name_removals(&self) -> u64 {
+        self.preview_name_removals
     }
 
     pub fn hint(&self, hash: &Hash) -> Option<&ResourceHint> {
@@ -2662,6 +2678,9 @@ impl Validator {
                     hash.to_hex()
                 ),
             ));
+        }
+        if !self.preview_named(&hash) {
+            self.preview_name_removals += 1;
         }
         self.hints_fresh.retain(|h| *h != hash);
         self.bytes_total += record.len() as u64;
@@ -5307,9 +5326,12 @@ impl Validator {
         let delta = &mut self.names_delta;
         delta.clear();
         let st = &self.state;
-        let mut add = |h: Hash, required: bool, by: i64| {
+        let mut add = |h: Hash, required: bool, decoded_image: bool, by: i64| {
             let e = delta.entry(h).or_default();
             e.all += by;
+            if decoded_image {
+                e.preview_images += by;
+            }
             if required {
                 e.required += by;
             }
@@ -5319,19 +5341,19 @@ impl Validator {
             match u {
                 Undo::Texture(id, prev) => {
                     if let Some(p) = prev {
-                        texture_names(p, inline_max, &mut |h, r| add(h, r, -1));
+                        texture_names(p, inline_max, &mut |h, r, image| add(h, r, image, -1));
                     }
                     ids[0].push(*id);
                 }
                 Undo::Mesh(id, prev) => {
                     if let Some(p) = prev {
-                        mesh_names(p, inline_max, &mut |h, r| add(h, r, -1));
+                        mesh_names(p, inline_max, &mut |h, r| add(h, r, false, -1));
                     }
                     ids[1].push(*id);
                 }
                 Undo::Shader(id, prev) => {
                     if let Some(p) = prev {
-                        shader_names(p, inline_max, &mut |h, r| add(h, r, -1));
+                        shader_names(p, inline_max, &mut |h, r| add(h, r, false, -1));
                     }
                     ids[2].push(*id);
                 }
@@ -5343,17 +5365,17 @@ impl Validator {
         }
         for id in &ids[0] {
             if let Some(t) = st.textures.get(id) {
-                texture_names(t, inline_max, &mut |h, r| add(h, r, 1));
+                texture_names(t, inline_max, &mut |h, r, image| add(h, r, image, 1));
             }
         }
         for id in &ids[1] {
             if let Some(m) = st.meshes.get(id) {
-                mesh_names(m, inline_max, &mut |h, r| add(h, r, 1));
+                mesh_names(m, inline_max, &mut |h, r| add(h, r, false, 1));
             }
         }
         for id in &ids[2] {
             if let Some(s) = st.shaders.get(id) {
-                shader_names(s, inline_max, &mut |h, r| add(h, r, 1));
+                shader_names(s, inline_max, &mut |h, r| add(h, r, false, 1));
             }
         }
         // W11d: the records before a transport skip named skipped states (transport_skip).
@@ -5380,12 +5402,17 @@ impl Validator {
     fn commit_names(&mut self) {
         self.since_tx.clear();
         for (h, d) in self.names_delta.drain() {
-            if d.all == 0 && d.required == 0 {
+            if d.all == 0 && d.required == 0 && d.preview_images == 0 {
                 continue;
             }
             let e = self.names.entry(h).or_default();
             e.all += d.all;
             e.required += d.required;
+            let previews_before = e.preview_images;
+            e.preview_images += d.preview_images;
+            if previews_before > 0 && e.preview_images == 0 && !self.hints.contains_key(&h) {
+                self.preview_name_removals += 1;
+            }
             if e.all <= 0 {
                 self.names.remove(&h);
                 self.released.push(h);
