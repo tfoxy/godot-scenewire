@@ -58,8 +58,6 @@ render-stream/capture/build/
 render-stream/capture/build-windows/
 render-stream/capture/build-libcxx/
 
-# Android shell spike: staged projects, native libraries, APKs and downloadable script packs.
-render-stream/android-shell/build/
 
 # Android signing credentials never belong in the public tree.
 *.keystore

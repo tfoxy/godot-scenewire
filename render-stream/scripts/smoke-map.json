@@ -1497,18 +1497,6 @@
       "reach": ["pure", "g7x:*"]
     },
     {
-      "why": "Android/Windows script-pack shell spike and its build/serve scripts: android-shell/check-desktop.sh and check-device.sh are its own acceptance; no gate leg or package test runs them",
-      "paths": [
-        "render-stream/android-shell/**",
-        "render-stream/scripts/build-android-shell.sh",
-        "render-stream/scripts/build-windows-shell.sh",
-        "render-stream/scripts/fetch-android-template.sh",
-        "render-stream/scripts/serve-android-pack.py"
-      ],
-      "reach": ["none"],
-      "exclusive": true
-    },
-    {
       "why": "repo metadata and maintenance tooling: no gate leg or package test runs them (agent config, hooks, changelog, public-tree and worktree tools have separate scripts/test-* self-tests); .gitignore changes tracking, not execution",
       "paths": [
         ".gitignore",

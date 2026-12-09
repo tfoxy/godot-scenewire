@@ -328,149 +328,17 @@ mismatch diagnostics still compare the physical window with the host and may be 
 when fitting to a different size; they do not prevent drawing. Stream stretch mode `viewport`
 remains unsupported as before.
 
-## Windows script-pack shell
+## Native shell app
 
-Cross-build the x86_64 shell and native receiver DLL on Linux:
-
-```bash
-render-stream/scripts/build-windows-shell.sh
-```
-
-This uses the existing, verified llvm-mingw toolchain and installed Rust
-`x86_64-pc-windows-gnullvm` target, with offline Cargo dependencies. The template fetcher
-reuses the digest-pinned official non-mono Godot 4.5.1 Windows release template, downloading
-only that official archive if needed. `GRC_WINDOWS_TEMPLATE` overrides its cached path.
-The adapter statically links libc++ and libunwind; no compiler runtime DLLs are required.
-The build checks its sole `rs_core_ext_init` export and Windows system imports.
-Rebuild after receiver or core changes to refresh the copied scripts and DLL.
-
-Copy `android-shell/build/windows/shell.exe`, `shell.pck` and `rs_core_ext.dll` together
-to Windows. `build.json` records the template, shell, PCK and adapter SHA-256 digests,
-Godot version, renderer, driver and D3D12 variant status. Staged projects, logs and the
-native-code-free demo pack stay under the ignored Windows build directory, separate
-from Android outputs. Serve its demo pack from Linux with:
+The script-pack shell that loads client packs on Android and Windows lives in its own
+repository, [godot-couch-client](https://github.com/tfoxy/godot-couch-client). It stages this
+directory's receiver scripts and the native adapter at build time. The adapter builds stay here:
 
 ```bash
-python3 render-stream/scripts/serve-android-pack.py \
-  --directory render-stream/android-shell/build/windows --host 0.0.0.0 --port 8765
+render-stream/scripts/build-rs-core-ext.sh           # Linux (desktop checks)
+render-stream/scripts/build-rs-core-ext-android.sh   # arm64-v8a, installed NDK, static libc++
+render-stream/scripts/build-rs-core-ext-windows.sh   # x86_64, llvm-mingw, static libc++
 ```
 
-On Windows, use a reachable pack server address (for example its Tailscale IP) after `--`:
-
-```powershell
-.\shell.exe -- --pack-base=http://100.64.0.1:8765
-```
-
-The shell's existing `--pack-base` argument controls the manifest and pack URLs on every
-platform; it defaults to loopback for Android's port reverse. A downloaded client pack
-owns its host connection arguments. Receiver-based client packs can accept ordinary environment
-variables or `--rs-env=NAME=VALUE` after `--`, including `RS_RECEIVER_MODE=live`,
-`RS_RECEIVER_URL=ws://<host>:<port>/<route>` and `RS_RECEIVER_ALLOW_LAN=1` for a non-loopback
-host. The bundled demo remains a recording replay. Packs do not replace the shell's engine settings.
-
-Windows overrides select Forward+ with Vulkan and borderless fullscreen at the current
-monitor's native desktop size, including a 1920×1080 panel at 125% scaling. Godot's
-`--windowed` engine argument can override fullscreen for diagnostics. Android keeps its
-Mobile renderer and frame pacing settings.
-
-For the unscored D3D12 variant, pass Godot's engine argument before `--`:
-
-```powershell
-.\shell.exe --rendering-driver d3d12 -- --pack-base=http://100.64.0.1:8765
-```
-
-The official template includes D3D12 code, but its archive supplies no Agility SDK DLLs.
-This build bundles none and downloads no SDK. Godot first tries the Agility SDK in
-`x86_64/` under the working directory (then the working directory itself), and can fall back
-to the system D3D12 loader. Driver/device support must be checked on Windows; D3D12
-availability and performance have not been validated by the Linux cross-build.
-
-## Android script-pack shell spike
-
-This shell is a spike, kept so packs can be tried on a phone. It will move to its own app
-repository and be removed from here; the receiver and the arm64 adapter build stay in GSW.
-
-`../android-shell/` is a small non-mono Godot 4.5.1 shell (`dev.gsw.shellspike`, arm64-v8a,
-Mobile Vulkan, with Android frame pacing disabled for comparable A/B runs). The APK carries
-the native adapter; a downloaded pack carries only
-GDScript, a scene and an inline-resource golden recording. The shell never calls `RsCore`.
-The exporter stages an Android-only `ext/` descriptor inside the shell without `.gdignore`,
-so the APK registers the library before the downloaded pack instantiates the receiver core.
-For desktop play, the build restores the receiver's full descriptor and removes the editor's
-extension autoload list; the pack loads the adapter through `RsRustApplier.load_core`.
-Preloading this adapter inside the desktop editor crashes on editor shutdown. The Android-only
-staging descriptor avoids that preload; import/export logs consequently report no matching
-Linux library. The Android preset is non-runnable to keep editor device polling disabled.
-
-From the repository root:
-
-```bash
-render-stream/scripts/build-rs-core-ext.sh
-render-stream/scripts/build-rs-core-ext-android.sh
-render-stream/scripts/build-android-shell.sh
-render-stream/android-shell/check-desktop.sh
-```
-
-The Android build uses the installed NDK (`ANDROID_NDK_HOME` can override its path), Rust's
-`aarch64-linux-android` target and static libc++. The template fetcher verifies the official
-non-mono archive and its Android files by sha256. The shell build uses the non-mono editor
-from `mise where godot@4.5.1-stable` and no Gradle build. It exports the official release
-template by default; `build-android-shell.sh --debug` selects the debuggable debug template.
-Both modes default to the editor's debug keystore. To use another debug key, set
-`GODOT_ANDROID_KEYSTORE_DEBUG_PATH`,
-`GODOT_ANDROID_KEYSTORE_DEBUG_USER` and `GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD`. To sign a
-release with your own key, set all three `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`,
-`GODOT_ANDROID_KEYSTORE_RELEASE_USER` and `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD` instead.
-Keep keystores outside the source tree; credentials are passed in the environment, never stored
-in the tracked preset. The fallback debug credentials are copied only into the ignored staging
-preset. `build/build.json` records the mode, template path and sha256, APK sha256
-and engine sha256; the build checks that the packaged engine bytes match the selected template.
-It writes `../android-shell/build/shell.apk`, `client-pack/manifest.json`, a sha256-named PCK,
-staged projects and import/export logs. All are ignored. The build checks the APK's actual
-`lib/arm64-v8a/librs_core_ext.so` bytes and checks the PCK contains no native library.
-
-To serve a build, run `render-stream/scripts/serve-android-pack.py` from the repo
-root. The default base is `http://127.0.0.1:8765`; `--pack-base=<base>` after Godot's `--`
-overrides it. The shell fetches `/client-pack/manifest.json` (`packVersion`, `sha256`, `entry`),
-then `/client-pack/<sha256>.pck`, verifies with `HashingContext`, and caches the verified bytes
-at `user://packs/<sha256>/pack.pck`. Cached bytes are hashed again before loading. A mismatch
-from the server logs `[shell] refused: sha256 mismatch; pack not loaded` and exits with code 1.
-The server's `--bad-sha` option exercises that refusal with a real PCK body under a false hash.
-
-The demo's receiver scripts are copied unchanged from this directory on every build. It replays
-`protocol/golden-8/inline.rs8` (17 records, 6 transactions, resources included), and prints
-`[pack-demo] digest=<hex> records=17`. The digest is sha256 of the receiver's final `state_json`
-UTF-8 bytes, with no trailing newline. The demo supplies defaults through the copied `RsConfig`
-argument map; ordinary environment or `--rs-env=NAME=VALUE` settings take precedence. Its
-`_quit` override keeps the final frame visible; `--pack-quit` exits after replay, and
-`--pack-shot=<absolute-path>` saves the rendered viewport before exiting when combined with it
-(window letterbox bars are outside that texture).
-The demo's receiver node enables `fit_presentation` and draws its 640×360 recording directly
-in the shell window with uniform scaling and centered letterbox bars. Its input and replay
-viewport use host presentation coordinates, without a SubViewport pass.
-
-The desktop runner compares the digest and engine error lines against the standalone GL receiver
-under the same rendered gamescope setup. Shell rendering explicitly uses Vulkan Mobile and
-checks the engine banner, overriding the shared launcher's OpenGL default. It proves bad-hash
-refusal and cache behavior, and saves a private-gamescope replay to
-`artifacts/p0a/desktop-replay.png`, with logs and `desktop-summary.json` alongside it. A second
-render at 960×600 checks the 640×360 replay viewport. It uses `gamescopectl screenshot` on the
-private runner's socket to save the full window, including bars, as `desktop-letterbox.png`,
-and keeps the viewport readback as `desktop-letterbox-viewport.png`. This
-establishes parity with the receiver, including any engine errors from the chosen recording;
-it does not assert that every recorded mesh is valid.
-
-For an attached, leased device, set `ANDROID_SERIAL` and run:
-
-```bash
-render-stream/android-shell/check-device.sh
-```
-
-The device checker starts the pack server on port 8765 and uses only `scripts/phone-leg.sh`.
-It installs the APK, clears app data for the first replay, and sets up the port reverse. It
-checks the device digest against `desktop-summary.json`, refuses a bad-hash manifest, then
-reuses the verified cache without downloading the pack again. Logs show the download, hash
-verification, pack mount and `RsCore` creation by the pack. The replay screenshot is
-`artifacts/p0a/device/device-replay.png`; the two other legs have their own log directories,
-and `device-summary.json` reports all three checks. The wrapper force-stops the app and removes
-the reverse after every leg; the checker stops its server on exit. Device evidence is ignored.
+Each build checks that the library exports only `rs_core_ext_init` and links only system
+libraries. Rebuild them after receiver or core changes, before building the shell.
