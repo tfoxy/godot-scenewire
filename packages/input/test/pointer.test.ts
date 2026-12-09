@@ -1,14 +1,9 @@
 // createPointerCapture (native mode; mouse mode is pointerMouse.test.ts) and objectFitMapper against
 // docs/input.md "Pointer": jsdom elements and synthetic PointerEvent/WheelEvent, a fake frame clock
-// and a fake clock.
+// and a fake clock. Import the local pointer entry so the filtered package test also exercises
+// this checkout when Vitest resolves its config to the shared checkout.
 
-import {
-  createPointerCapture,
-  objectFitMapper,
-  type PointerCaptureOptions,
-  type PointerMap,
-} from "@scenewire/input/pointer";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createInputSession,
   encodeInputMessage,
@@ -16,6 +11,12 @@ import {
   MouseButton,
   parseInputMessage,
 } from "../src/index";
+import {
+  createPointerCapture,
+  objectFitMapper,
+  type PointerCaptureOptions,
+  type PointerMap,
+} from "../src/pointer";
 
 /** Letterboxed: client x < 10 is a bar; otherwise host px = (client - [10, 0]) * 2. */
 const letterbox: PointerMap = (x, y) =>
@@ -33,8 +34,10 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-function harness(options: Partial<PointerCaptureOptions> = {}) {
-  const stage = document.createElement("div");
+function harness(
+  options: Partial<PointerCaptureOptions> = {},
+  stage = document.createElement("div"),
+) {
   document.body.append(stage);
   const captured: number[] = [];
   const pointerCapture = (id: number) => captured.push(id);
@@ -582,6 +585,163 @@ describe("pointer capture: motion", () => {
     capture.flush();
     expect(records).toEqual([{ event: "mouse_motion", position: [20, 0] }]);
     capture.dispose();
+  });
+});
+
+describe("pointer capture: raw updates", () => {
+  function motionHarness(
+    options: Partial<PointerCaptureOptions> = {},
+    supported = true,
+  ) {
+    const stage = document.createElement("div");
+    const addListener = vi.spyOn(stage, "addEventListener");
+    const removeListener = vi.spyOn(stage, "removeEventListener");
+    Object.defineProperty(stage, "ownerDocument", {
+      value: { defaultView: supported ? { onpointerrawupdate: null } : {} },
+    });
+    const h = harness(options, stage);
+    // dispatchEvent always delivers an untrusted event. Invoke the captured listener to model
+    // the browser's trusted pointermove for the same sample.
+    function trustedMove(init: Extra, extra: Extra = {}) {
+      const listener = addListener.mock.calls.find(
+        ([type]) => type === "pointermove",
+      )?.[1];
+      if (typeof listener !== "function") throw new Error("no move listener");
+      listener({
+        type: "pointermove",
+        pointerId: 1,
+        pointerType: "mouse",
+        isTrusted: true,
+        ...init,
+        ...extra,
+      } as PointerEvent);
+    }
+    return { ...h, addListener, removeListener, trustedMove };
+  }
+
+  it("keeps the same records by default, explicitly off, and on without support", () => {
+    function run(options: Partial<PointerCaptureOptions>, supported: boolean) {
+      const h = motionHarness(options, supported);
+      h.trustedMove(down(20, 5, -1, 0));
+      h.trustedMove(down(23, 7, -1, 0));
+      h.fire("pointerrawupdate", down(30, 9, -1, 0));
+      h.frame();
+      expect(h.addListener.mock.calls.map(([type]) => type)).not.toContain(
+        "pointerrawupdate",
+      );
+      return h.take();
+    }
+    const defaults = run({}, true);
+    expect(defaults).toEqual([
+      { event: "mouse_motion", position: [26, 14], relative: [6, 4] },
+    ]);
+    expect(run({ rawUpdates: false }, true)).toEqual(defaults);
+    expect(run({ rawUpdates: true }, false)).toEqual(defaults);
+  });
+
+  it("schedules raw motion once, drops its trusted move, and accepts synthetic moves", () => {
+    const h = motionHarness({ rawUpdates: true, pointerLock: true });
+    h.fire("pointerdown", down(20, 5));
+    h.take();
+    h.doc.pointerLockElement = h.stage;
+    const move = down(20, 5, -1, 1);
+    const delta = { movementX: 3, movementY: -1 };
+    h.fire("pointerrawupdate", move, delta);
+    expect(h.frames).toHaveLength(1);
+    expect(h.records).toEqual([]);
+    h.trustedMove(move, delta);
+    h.frame();
+    expect(h.take()).toEqual([
+      {
+        event: "mouse_motion",
+        position: [20, 10],
+        relative: [6, -2],
+        button_mask: 1,
+      },
+    ]);
+    h.fire("pointermove", move, { movementX: 2, movementY: 0 });
+    h.frame();
+    expect(h.take()).toEqual([
+      {
+        event: "mouse_motion",
+        position: [20, 10],
+        relative: [4, 0],
+        button_mask: 1,
+      },
+    ]);
+  });
+
+  it("diffs button changes on raw updates like regular moves", () => {
+    function chord(rawUpdates: boolean) {
+      const h = motionHarness({ rawUpdates });
+      h.fire("pointerdown", down(20, 5));
+      h.take();
+      const type = rawUpdates ? "pointerrawupdate" : "pointermove";
+      h.fire(type, down(20, 5, 2, 3));
+      h.fire(type, down(20, 5, 2, 1));
+      h.frame();
+      return h.take();
+    }
+    const moves = chord(false);
+    expect(moves).toMatchObject([
+      { event: "mouse_button", button_index: MouseButton.RIGHT, pressed: true },
+      {
+        event: "mouse_button",
+        button_index: MouseButton.RIGHT,
+        pressed: false,
+      },
+    ]);
+    expect(chord(true)).toEqual(moves);
+  });
+
+  it("matches the regular touch drag records", () => {
+    function drag(rawUpdates: boolean) {
+      const h = motionHarness({ rawUpdates });
+      const type = rawUpdates ? "pointerrawupdate" : "pointermove";
+      const touch = (x: number, buttons = 1) => ({
+        ...down(x, 5, -1, buttons),
+        pointerType: "touch",
+      });
+      h.fire("pointerdown", touch(20));
+      h.fire(type, touch(21));
+      h.fire(type, touch(23));
+      h.frame();
+      h.fire("pointerup", touch(23, 0));
+      return h.take();
+    }
+    const moves = drag(false);
+    expect(moves).toEqual([
+      { event: "screen_touch", position: [20, 10], pressed: true },
+      { event: "screen_drag", position: [26, 10], relative: [6, 0] },
+      { event: "screen_touch", position: [26, 10], pressed: false },
+    ]);
+    expect(drag(true)).toEqual(moves);
+  });
+
+  it("uses coalesced samples when present and the raw event when the list is empty", () => {
+    const h = motionHarness({ rawUpdates: true, coalescedEvents: true });
+    const type = "pointerrawupdate";
+    const samples = [20, 21].map((x) => h.make(type, down(x, 5, -1, 0)));
+    h.fire(type, down(21, 5, -1, 0), { getCoalescedEvents: () => samples });
+    h.fire(type, down(23, 5, -1, 0), { getCoalescedEvents: () => [] });
+    expect(h.take()).toEqual([
+      { event: "mouse_motion", position: [20, 10] },
+      { event: "mouse_motion", position: [22, 10], relative: [2, 0] },
+      { event: "mouse_motion", position: [26, 10], relative: [4, 0] },
+    ]);
+  });
+
+  it("removes the raw listener on dispose", () => {
+    const h = motionHarness({ rawUpdates: true });
+    const registration = h.addListener.mock.calls.find(
+      ([type]) => type === "pointerrawupdate",
+    );
+    expect(registration).toBeDefined();
+    h.capture.dispose();
+    expect(h.removeListener).toHaveBeenCalledWith(
+      "pointerrawupdate",
+      registration?.[1],
+    );
   });
 });
 

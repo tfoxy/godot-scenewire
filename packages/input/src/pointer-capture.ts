@@ -238,6 +238,12 @@ export interface PointerCaptureOptions {
    * animation frame (default false; for high-rate drawing).
    */
   coalescedEvents?: boolean;
+  /**
+   * Use `pointerrawupdate` for motion when exposed by the stage's window (or the global
+   * environment if the stage has no window). This event requires a secure context.
+   * Falls back silently to `pointermove` when unavailable (default false).
+   */
+  rawUpdates?: boolean;
   /** Frame scheduler for motion coalescing (default `requestAnimationFrame`; none: no coalescing). */
   requestAnimationFrame?: (callback: (time: number) => void) => number;
   cancelAnimationFrame?: (handle: number) => void;
@@ -480,6 +486,13 @@ export function createPointerCapture(
   const pinch = options.pinch ?? "drop";
   const pointerLock = options.pointerLock ?? false;
   const everySample = options.coalescedEvents ?? false;
+  const rawUpdates =
+    options.rawUpdates === true &&
+    "onpointerrawupdate" in
+      ((stage as { ownerDocument?: { defaultView?: object | null } | null })
+        .ownerDocument?.defaultView ??
+        g.window ??
+        g);
   const focusStage = options.focus ?? true;
   const raf =
     options.requestAnimationFrame ??
@@ -1193,6 +1206,14 @@ export function createPointerCapture(
     diffButtons(event, mousePoint(event));
   }
 
+  function onSyntheticPointerMove(raw: {
+    type: string;
+    isTrusted?: boolean;
+  }): void {
+    // The browser already delivered trusted motion as raw updates.
+    if (raw.isTrusted !== true) onPointerMove(raw);
+  }
+
   function onPointerUp(raw: { type: string }): void {
     const event = raw as PointerEventLike;
     if (disposed) return;
@@ -1395,12 +1416,13 @@ export function createPointerCapture(
 
   const stageListeners: [string, Listener][] = [
     ["pointerdown", onPointerDown],
-    ["pointermove", onPointerMove],
+    ["pointermove", rawUpdates ? onSyntheticPointerMove : onPointerMove],
     ["pointerup", onPointerUp],
     ["pointercancel", onPointerCancel],
     ["lostpointercapture", onLostCapture],
     ["auxclick", onAuxClick],
   ];
+  if (rawUpdates) stageListeners.push(["pointerrawupdate", onPointerMove]);
   if (contextMenu) stageListeners.push(["contextmenu", onContextMenu]);
   for (const [type, listener] of stageListeners)
     stage.addEventListener(type, listener);

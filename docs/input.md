@@ -727,6 +727,12 @@ record carries target fields), `"press"` or `"all"` with a `resolveTarget` (see
   pinching out).
 - `pointerLock` (default off) requests the lock on a press; `coalescedEvents` (default off) sends
   every `getCoalescedEvents()` sample as its own record instead of one per animation frame.
+
+  Set `rawUpdates: true` to use `pointerrawupdate` for browser-generated motion. Chrome can
+  dispatch these events before its frame-aligned `pointermove`, and exposes them only in secure
+  contexts. Synthetic `pointermove` events still work, and capture keeps its usual flush scheduler.
+  By default and wherever raw updates are unavailable, motion uses `pointermove`.
+
 - `enabled()` gates presses, wheel and hover, never releases; `refresh()` releases when it turns
   false. A `lostpointercapture` while a pointer still holds a button or touch cancels it.
 - `heldState()` returns one `pointer` scope: the last mouse position as `mouse_motion`, then the
