@@ -18,7 +18,7 @@ GUARD="$REPO/scripts/claude-guard-bash.sh"
 
 pass=0; fail=0
 
-verdict() { # verdict <cmd> [cwd] [claude|codex]
+verdict() { # verdict <cmd> [cwd] [claude|codex|agents]
   local cmd="$1" cwd="${2:-$REPO}" harness="${3:-claude}" out
   if [ "$harness" = codex ]; then
     # Codex runs the hook in the session cwd, which is routinely a subdirectory.
@@ -30,21 +30,27 @@ verdict() { # verdict <cmd> [cwd] [claude|codex]
               permission_mode:"default",tool_use_id:"call_1",
               tool_input:{command:$c}}' \
           | env -u CLAUDE_PROJECT_DIR bash "$GUARD")"
+  elif [ "$harness" = agents ]; then
+    out="$(jq -n --arg c "$cmd" --arg d "$cwd" \
+            '{hookEventName:"PreToolUse",cwd:$d,
+              toolCall:{id:"call_1",name:"run_command",args:{CommandLine:$c}}}' \
+          | env -u CLAUDE_PROJECT_DIR bash "$GUARD")"
   else
     out="$(jq -n --arg c "$cmd" --arg d "$cwd" \
             '{hook_event_name:"PreToolUse",tool_name:"Bash",cwd:$d,tool_input:{command:$c}}' \
           | bash "$GUARD")"
   fi
-  if   printf '%s' "$out" | grep -q '"permissionDecision":[[:space:]]*"deny"'; then echo deny
+  if   printf '%s' "$out" | grep -qE '"(permissionDecision|decision)":[[:space:]]*"deny"'; then echo deny
   elif printf '%s' "$out" | grep -q 'additionalContext'; then echo warn
   else echo allow; fi
 }
 
-expect() { # expect <want> <cmd> [cwd] [codex-want]  — asserted under BOTH harnesses
+expect() { # expect <want> <cmd> [cwd] [codex-want]  — asserted under ALL three harnesses
   local want="$1" cmd="$2" cwd="${3:-$REPO}" codex_want="${4:-$1}" got harness w
-  for harness in claude codex; do
+  for harness in claude codex agents; do
     w="$want"
     [ "$harness" = codex ] && w="$codex_want"
+    [ "$harness" = agents ] && [ "$w" = warn ] && w=allow
     got="$(verdict "$cmd" "$cwd" "$harness")"
     if [ "$got" = "$w" ]; then pass=$((pass+1)); else
       fail=$((fail+1)); printf 'FAIL  [%s] want=%-5s got=%-5s  %s\n' "$harness" "$w" "$got" "$cmd" >&2
@@ -153,7 +159,7 @@ expected_deny_re='xvfb-run.*(test:(webgpu-composite|webgl-composite|canvas-pixel
 harvested=0; flagged=0
 while IFS= read -r line; do
   harvested=$((harvested+1))
-  for harness in claude codex; do
+  for harness in claude codex agents; do
     if [ "$(verdict "$line" "$REPO" "$harness")" = deny ] \
        && ! printf '%s' "$line" | grep -Eq "$expected_deny_re"; then
       flagged=$((flagged+1))
@@ -167,7 +173,7 @@ done < <(
   | sort -u
 )
 fail=$((fail+flagged))
-echo "  replayed $harvested documented command lines under 2 harnesses, $flagged false positives"
+echo "  replayed $harvested documented command lines under 3 harnesses, $flagged false positives"
 
 echo
 if [ "$fail" -eq 0 ]; then echo "guard self-test: $pass checks passed, 0 failures"
