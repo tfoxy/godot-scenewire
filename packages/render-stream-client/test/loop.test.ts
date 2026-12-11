@@ -930,6 +930,92 @@ describe("render-stream client loop", () => {
     expect(h.clock.pendingFrames()).toBe(0);
   });
 
+  it("re-hellos on consecutive presentation closes without backoff or status regression", () => {
+    const h = streaming();
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    const streamingStatuses = h.statuses.slice();
+    expect(streamingStatuses.at(-1)).toEqual({
+      kind: "streaming",
+      firstFrame: true,
+    });
+
+    h.last().on.close(4000, "presentation");
+    expect(h.transports).toHaveLength(2);
+    expect(h.core.calls.filter((call) => call.startsWith("reset"))).toEqual([
+      "reset true",
+    ]);
+    // The replacement can itself close before receiving a session.
+    h.last().on.open();
+    h.last().on.close(4000, "presentation");
+    expect(h.transports).toHaveLength(3);
+    expect(h.clock.t).toBe(16.7);
+    const last = h.last();
+    last.on.open();
+    last.on.message(session());
+    expect(h.statuses).toEqual(streamingStatuses);
+    last.on.message(tx(1));
+    h.clock.frame();
+    expect(h.statuses.slice(streamingStatuses.length)).toEqual([
+      { kind: "streaming", firstFrame: true },
+    ]);
+    expect(last.acks()).toContain("submitted 1");
+    expect(last.gets).toHaveLength(0);
+
+    last.on.close(4000, "another reason");
+    h.clock.frame();
+    expect(h.statuses.at(-1)).toEqual({
+      kind: "reconnecting",
+      attempt: 1,
+      inMs: RECONNECT_BACKOFF_MS[0],
+    });
+  });
+
+  it("warm-resets before opening a presentation replacement even without a session", () => {
+    const h = harness();
+    h.loop.connect();
+    h.last().on.close(4000, "presentation");
+    expect(h.transports).toHaveLength(2);
+    expect(h.core.calls.slice(-3)).toEqual(["begin", "reset true", "begin"]);
+    h.last().on.open();
+    h.last().on.message(session());
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    expect(h.core.calls.at(-1)).toBe("draw 1");
+  });
+
+  it("waits for the first replacement transaction when a program finishes linking", () => {
+    const onPresentation = vi.fn();
+    const h = streaming(2, { onPresentation });
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    h.core.calls.length = 0;
+
+    h.last().on.close(4000, "presentation");
+    h.last().on.open();
+    h.last().on.message(
+      msg({
+        kind: "session",
+        meta: {
+          session_id: "replacement",
+          viewport: { presentation_size: [800, 450] },
+        },
+      }),
+    );
+    h.core.settles = [true];
+    h.clock.frame();
+    expect(h.core.calls).toEqual(["reset true", "begin"]);
+    expect(onPresentation).not.toHaveBeenCalled();
+
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    expect(h.core.calls.at(-1)).toBe("draw 1");
+    expect(onPresentation).toHaveBeenCalledExactlyOnceWith(
+      [800, 450],
+      "replacement",
+    );
+  });
+
   it("a host error text is failed host-error with its reason and detail", () => {
     const h = streaming();
     h.last().on.message(
@@ -1238,6 +1324,54 @@ describe("render-stream client loop", () => {
     h.clock.frame();
     expect(h.core.calls).toContain("take aa");
     expect(h.core.calls.at(-1)).toBe("redraw 1");
+  });
+
+  it.each([
+    { code: 4000, restoreBeforeSession: false },
+    { code: 1006, restoreBeforeSession: false },
+    { code: 4000, restoreBeforeSession: true },
+  ])("restores pixels before the first apply (close $code, restore before session $restoreBeforeSession)", async ({
+    code,
+    restoreBeforeSession,
+  }) => {
+    const h = streaming(2, WAIT);
+    h.core.releaseOnDraw = ["aa"];
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    h.loop.contextLost();
+    h.last().on.close(code, code === 4000 ? "presentation" : "");
+    if (code === 1006) {
+      h.clock.frame();
+      h.clock.advance(RECONNECT_BACKOFF_MS[0]);
+    }
+    const replacement = h.last();
+    replacement.on.open();
+    if (restoreBeforeSession) h.loop.contextRestored();
+    h.clock.frame();
+    expect(replacement.gets).toHaveLength(0);
+    expect(h.statuses.at(-1)?.kind).not.toBe("failed");
+    expect(h.core.calls).toContain("reset true");
+
+    replacement.on.message(session());
+    // A session adopted after the loss starts with fresh residency and names
+    // the missing hash in its first transaction.
+    replacement.on.message(tx(2, restoreBeforeSession ? ["aa"] : [], true));
+    if (!restoreBeforeSession) h.loop.contextRestored();
+    h.clock.frame();
+    expect(replacement.gets).toHaveLength(1);
+    expect(replacement.gets[0].path).toContain("aa");
+    expect(h.core.calls).not.toContain("apply 2");
+    replacement.gets[0].resolve(200);
+    await flush();
+    h.clock.frame();
+    h.clock.frame();
+
+    expect(h.core.calls).not.toContain("redraw 2");
+    expect(h.core.calls.slice(-3)).toEqual([
+      restoreBeforeSession ? "provide" : "take aa",
+      "apply 2",
+      "draw 2",
+    ]);
   });
 
   it("re-lowers when released HTTP pixels are unavailable during restore", async () => {

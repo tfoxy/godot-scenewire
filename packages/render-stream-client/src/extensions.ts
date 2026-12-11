@@ -59,6 +59,8 @@ export interface ItemMetaGrant {
 export interface ExtensionSession {
   readonly sessionId: string;
   readonly streamId: string;
+  /** The session's presentation size in host pixels, when supplied by the host. */
+  readonly presentation: readonly [number, number] | null;
   /** The grant, or null when the host refused (no record before the first full transaction) or
    * no extension asked. */
   readonly itemMeta: ItemMetaGrant | null;
@@ -836,7 +838,10 @@ export class ExtensionHost {
   private strings: string[] = [];
   private readonly metas = new Map<number, ItemMeta>();
   private readonly groupArrays = new Map<number, readonly string[]>();
-  private session: { sessionId: string; streamId: string } | null = null;
+  private session: Pick<
+    ExtensionSession,
+    "sessionId" | "streamId" | "presentation"
+  > | null = null;
   private announced = false;
   private redrawWanted = false;
   private readonly table: Table;
@@ -1060,8 +1065,12 @@ export class ExtensionHost {
   }
 
   /** A session record: a fresh table on both sides (ids are per session). */
-  beginSession(sessionId: string, streamId: string): void {
-    this.session = { sessionId, streamId };
+  beginSession(
+    sessionId: string,
+    streamId: string,
+    presentation: ExtensionSession["presentation"] = null,
+  ): void {
+    this.session = { sessionId, streamId, presentation };
     this.announced = false;
     this.grant = null;
     this.strings = [];
@@ -1088,6 +1097,7 @@ export class ExtensionHost {
     const s: ExtensionSession = {
       sessionId: this.session?.sessionId ?? "",
       streamId: this.session?.streamId ?? "",
+      presentation: this.session?.presentation ?? null,
       itemMeta: grant,
       requestRedraw: () => {
         this.redrawWanted = true;

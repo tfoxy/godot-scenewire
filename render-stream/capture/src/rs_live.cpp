@@ -2076,6 +2076,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
 }
 
 bool Hub::wants_snapshot(std::uint64_t frame, std::uint64_t now_ns) const {
+  if (presentation_changing_) return false;
   const bool ignore_credit =
       config_.ignore_credit_frame != 0 && frame >= config_.ignore_credit_frame;
   const bool stale_coalesce =
@@ -3315,6 +3316,23 @@ void Hub::submit_batch() {
   }
 }
 
+void Hub::begin_presentation_change() {
+  sync();
+  presentation_changing_ = true;
+}
+
+void Hub::set_session_template(Session session, std::uint64_t frame) {
+  sync();
+  frame_ = frame;
+  for (auto &entry : conns_) {
+    Conn &c = *entry.second;
+    // AwaitHello has not received a session, even if its hello has already been accepted.
+    if (c.state == State::Streaming) host_close(c, 4000, "presentation");
+  }
+  template_ = std::move(session);
+  presentation_changing_ = false;
+}
+
 void Hub::sync() {
   if (former_ == nullptr) {
     return;
@@ -3388,6 +3406,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
   sync();  // HC5: the previous callback's jobs, completed before anything here reads a connection
   frame_ = frame;
   backlog_sent_frames_ = 0;
+  if (presentation_changing_) return;
   carried_.maintain();
   frame_targets_.clear();
   for (auto &entry : conns_) {

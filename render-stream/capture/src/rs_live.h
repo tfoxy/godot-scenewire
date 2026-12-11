@@ -658,6 +658,11 @@ class Hub {
   // state calls it first; entry.cpp also calls it at the top of each frame callback.
   void sync();
 
+  // Hold frame publication and new sessions until the root has finished relayout.
+  void begin_presentation_change();
+  const Session &session_template() const { return template_; }
+  void set_session_template(Session session, std::uint64_t frame);
+
   // True when on_frame needs a snapshot at callback `frame`/`now_ns`: a connection holds a
   // received hello, or is streaming with credit and (under rate control, G6r) a tick due at
   // `now_ns` (or, under the G1d sabotages, would send without credit or keep a stale copy).
@@ -892,6 +897,7 @@ class Hub {
   std::uint32_t next_connection_ = 1;
   bool drop_done_ = false;
   bool finished_ = false;
+  bool presentation_changing_ = false;
   std::uint64_t backlog_sent_frames_ = 0;  // LF1: backlog_sent_frames()
   std::string finish_reason_;
   std::uint64_t frame_ = 0;  // the frame callback being processed (for log lines)

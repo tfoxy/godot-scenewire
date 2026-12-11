@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <variant>
@@ -43,6 +44,10 @@ struct DisarmOptions {
   std::int64_t linger_ms = 1500;
 };
 
+struct PresentationOptions {
+  std::optional<std::int32_t> width, height;
+};
+
 // All state transitions are main-thread only. Off-main methods touch only last_refusal, under
 // the leaf mutex. Validation of setting values belongs to entry.cpp's existing policy parsers.
 class Api {
@@ -60,6 +65,10 @@ class Api {
   Attachment attachment() const { return attachment_; }
   int arm(const Value::Object &options = {}, const Validator &validate = {});
   int disarm(const Value::Object &options = {});
+  using Present = std::function<bool(const PresentationOptions &, std::string *)>;
+  int set_presentation(const Value::Object &options, const Present &present,
+                       bool recording_active = false);
+  void presentation_changed(std::string root_size, std::string session_id);
   Value::Object state(std::uint64_t frame = 0, Value::Object registry = {}) const;
   std::string last_refusal() const;
   bool called() const { return called_.load(std::memory_order_relaxed); }

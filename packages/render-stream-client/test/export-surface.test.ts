@@ -17,7 +17,7 @@ import workerEntrySource from "../src/worker-entry.ts?raw";
 // both runtime and erased type exports are pinned.
 const VALUE_EXPORTS = `
 createRenderStreamClient RenderStreamEndpointError validateEndpoint clientHello CoreLoadError
-RECONNECT_BACKOFF_MS RESOURCE_LOG_MAX webSocketTransport
+RECONNECT_BACKOFF_MS RESOURCE_LOG_MAX RS_CLOSE_PRESENTATION RS_CLOSE_PRESENTATION_REASON webSocketTransport
 FRAME_CAP_QUIET_MS IDLE_ANIMATION_COLOR_STEP_MAX IDLE_ANIMATION_MAX_PX IDLE_COLOR_STEP_MAX IDLE_MOTION_MAX_PX
 webTransportAvailable isAndroidPage invertAffine mulAffine createRecorder
 computeSpreadItem containerHAlignFactor createSpreadExtension fieldDx rootSpreadContext spreadDelta

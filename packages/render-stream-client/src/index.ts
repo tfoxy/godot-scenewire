@@ -72,6 +72,8 @@ export {
   type ResourceDiagnostic,
   type ResourceDiagnostics,
   type ResourceUnavailableReason,
+  RS_CLOSE_PRESENTATION,
+  RS_CLOSE_PRESENTATION_REASON,
 } from "./loop";
 export type { RenderStreamPacing } from "./pacing";
 export {

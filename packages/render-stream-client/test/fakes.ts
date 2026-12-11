@@ -386,6 +386,7 @@ export function harness(
     | "measureGpuLag"
     | "canvasContext"
     | "pacingObserver"
+    | "onPresentation"
   > = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,

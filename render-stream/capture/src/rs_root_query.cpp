@@ -41,8 +41,10 @@ constexpr int64_t kViewportGetFinalTransform = 3814499831LL;     // Viewport.get
 // the same dump. Evidence only in G2a; G2b2 makes them the transaction scalars.
 constexpr int64_t kViewportGetDefaultTextureFilter = 896601198LL;   // -> Viewport.DefaultCanvasItemTextureFilter
 constexpr int64_t kViewportGetDefaultTextureRepeat = 4049774160LL;  // -> Viewport.DefaultCanvasItemTextureRepeat
-// The one write (GRC_ROOT_SIZE=enforce-min-size only).
+// Root Window setters share the Vector2i -> void method hash.
 constexpr int64_t kWindowSetMinSize = 1130785943LL;              // Window.set_min_size(Vector2i) -> void
+constexpr int64_t kWindowSetSize = 1130785943LL;                 // Window.set_size(Vector2i) -> void
+constexpr int64_t kEngineGetProcessFrames = 3905245786LL;       // Engine.get_process_frames() -> int
 constexpr int64_t kWindowGetMinSize = 3690982128LL;              // Window.get_min_size() -> Vector2i
 // Gate 6, from the same dump (extension_api.json of 4.5.1-stable).
 constexpr int64_t kViewportGetOversampling = 1740695150LL;       // Viewport.get_oversampling() -> float (double on ptrcall)
@@ -338,6 +340,32 @@ bool root_set_min_size(const RootInfo &info, std::int32_t width, std::int32_t he
   return true;
 }
 
+bool root_resize_available(const RootInfo &info, std::string *detail) {
+  if (g_root_finalized || info.window == nullptr) {
+    *detail = "no root Window";
+    return false;
+  }
+  if (!g_iface.object_method_bind_ptrcall ||
+      !method_bind("Window", "set_min_size", kWindowSetMinSize) ||
+      !method_bind("Window", "set_size", kWindowSetSize)) {
+    *detail = "root Window size setters unavailable";
+    return false;
+  }
+  return true;
+}
+
+void root_set_size(const RootInfo &info, std::int32_t width, std::int32_t height) {
+  call_void_vector2i(method_bind("Window", "set_size", kWindowSetSize), info.window,
+                    width, height);
+}
+
+std::int64_t root_process_frame() {
+  std::int64_t frame = -1;
+  call_int_getter(method_bind("Engine", "get_process_frames", kEngineGetProcessFrames),
+                  singleton_object("Engine"), &frame);
+  return frame;
+}
+
 bool root_get_min_size(void *window, std::int32_t out[2]) {
   if (g_root_finalized || window == nullptr) return false;
   std::fprintf(stderr, "[grc] root-call: get-min-size\n");
@@ -384,30 +412,6 @@ const char *content_scale_stretch_name(std::int64_t stretch) {
   case 1: return "integer";
   }
   return "unknown";
-}
-
-bool stretch_from_window(const RootInfo &info, rs2::Stretch *out) {
-  bool ok = true;
-  switch (info.content_scale_mode) {
-  case 0: out->mode = rs2::StretchMode::Disabled; break;
-  case 1: out->mode = rs2::StretchMode::CanvasItems; break;
-  case 2: out->mode = rs2::StretchMode::Viewport; break;
-  default: ok = false; break;
-  }
-  switch (info.content_scale_aspect) {
-  case 0: out->aspect = rs2::StretchAspect::Ignore; break;
-  case 1: out->aspect = rs2::StretchAspect::Keep; break;
-  case 2: out->aspect = rs2::StretchAspect::KeepWidth; break;
-  case 3: out->aspect = rs2::StretchAspect::KeepHeight; break;
-  case 4: out->aspect = rs2::StretchAspect::Expand; break;
-  default: ok = false; break;
-  }
-  switch (info.content_scale_stretch) {
-  case 0: out->scale_mode = rs2::ScaleMode::Fractional; break;
-  case 1: out->scale_mode = rs2::ScaleMode::Integer; break;
-  default: ok = false; break;
-  }
-  return ok;
 }
 
 void root_query_apply(const RootInfo &info) {

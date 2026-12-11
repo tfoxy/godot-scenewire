@@ -4966,6 +4966,111 @@ std::string flipbook_hello(int version, bool grant) {
   return h + "}";
 }
 
+void test_presentation_transition() {
+  namespace hints = grc::rs::hints;
+  Session session = template_v6();
+  session.version = ProtocolVersion::V22;
+  session.viewport.logical_size = {640, 360};
+  session.viewport.presentation_size = session.viewport.logical_size;
+  session.viewport.host_window_size = session.viewport.presentation_size;
+  session.viewport.root_size_policy = RootSizePolicy::Presentation;
+  session.viewport.stretch.mode = StretchMode::CanvasItems;
+
+  hints::Table table;
+  hints::Source source;
+  source.rid = 1001;
+  source.hint.hash = kH1;
+  source.hint.format = "RGBA8";
+  source.hint.width = 4;
+  source.hint.height = 4;
+  source.hint.cause = HintCause::Warm;
+  source.body = grt1(1, 64);
+  source.hint.payload_bytes = grc::rs::identity_of(source.body, grc::rs::InflateSite::Get)->size();
+  table.add(std::move(source));
+  table.walk();
+
+  LockedTransport transport;
+  LiveConfig config;
+  config.formation_wait = false;
+  Hub hub(&transport, config, session);
+  hub.set_hints(&table, hints::Sabotage::None);
+  const auto sinks = [&] {
+    std::vector<const hints::Sent *> out;
+    hub.hint_sinks(&out);
+    return out;
+  };
+  std::string granted_hello = flipbook_hello(22, true);
+  granted_hello.insert(granted_hello.find(R"(,"client_flipbooks")"), R"(,"client_tweens":true)");
+  hub.on_event(opened_with(1, kSubprotocolV22), 0);
+  hub.on_event(text(1, granted_hello), 0);
+  auto snapshot = captured_v6();
+  snapshot.state.version = ProtocolVersion::V22;
+  snapshot.tweens = std::make_shared<const grc::rs::tweens::Frame>();
+  snapshot.flipbook_time_us = 16000;
+  snapshot.flipbook_grant_epoch = hub.flipbooks().grant_epoch();
+  hub.on_frame(1, 16000000, &snapshot, 1, 0);
+  hub.begin_presentation_change();
+  check(hub.summaries()[0].transactions == 1,
+        "presentation hold drains outstanding formation");
+  const auto initial_sinks = sinks();
+  check(hub.tweens().on() && hub.has_flipbook_viewer() &&
+            initial_sinks.size() == 1 && initial_sinks.front()->contains(kH1),
+        "old connection has tween, flipbook and hint state");
+  const auto first = hub.summaries().front();
+  const auto old_messages = of_conn(transport, Sent::Binary, 1);
+  const auto session_id_field = [](const std::string &id) { return "\"session_id\":\"" + id + '"'; };
+  check(!old_messages.empty() && has(meta_at(old_messages[0].bytes, 8), session_id_field(session.session_id)),
+        "original connection receives the original session ID");
+  hub.on_event(text(1, ack(first.stream_id, 1, "submitted")), 2);
+  hub.on_event(opened_with(2, kSubprotocolV22), 2);
+  hub.on_event(text(2, flipbook_hello(22, false)), 2);
+  check(!hub.wants_snapshot(2, 32000000), "presentation hold suppresses snapshot demand");
+  hub.on_frame(2, 32000000, &snapshot, 2, 0);
+  hub.sync();
+  check(of_conn(transport, Sent::Binary, 1).size() == old_messages.size() &&
+            of_conn(transport, Sent::Binary, 2).empty(),
+        "presentation hold suppresses old transactions and the waiting session");
+
+  session.viewport.presentation_size = {800, 450};
+  session.viewport.host_window_size = session.viewport.presentation_size;
+  const std::string replacement_session_id = generate_id();
+  session.session_id = replacement_session_id;
+  hub.set_session_template(session, 3);
+  const auto closes = transport.of(Sent::Close);
+  check(closes.size() == 1 && closes[0].conn == 1 && closes[0].code == 4000 &&
+            closes[0].text == "presentation",
+        "presentation closes streaming viewers with 4000 presentation");
+  check(!hub.summaries().front().end_sent &&
+            of_conn(transport, Sent::Binary, 1).size() == old_messages.size(),
+        "presentation closes without an end record");
+  const auto held_sinks = sinks();
+  check(!hub.tweens().on() && !hub.has_flipbook_viewer() &&
+            held_sinks.size() == 1 && held_sinks.front()->hinted.empty(),
+        "presentation close releases old grants and hint state");
+
+  hub.on_event(opened_with(3, kSubprotocolV22), 3);
+  hub.on_event(text(3, flipbook_hello(22, false)), 3);
+  check(hub.wants_snapshot(3, 48000000), "template swap restores snapshot demand");
+  auto resized_snapshot = snapshot;
+  resized_snapshot.state.default_texture_filter = Filter::Linear;
+  hub.on_frame(3, 48000000, &resized_snapshot, 3, 0);
+  hub.sync();
+  for (const auto conn : {2u, 3u}) {
+    const auto sent = of_conn(transport, Sent::Binary, conn);
+    check(!sent.empty() && has(meta_at(sent[0].bytes, 8), session_id_field(replacement_session_id)),
+          "held and reconnected clients receive the replacement session ID");
+    check(sent.size() >= 2 &&
+              has(meta_at(sent[0].bytes, 8), R"("presentation_size":[800,450])") &&
+              has(meta_at(sent[1].bytes, 0), R"("seq":1)") &&
+              has(meta_at(sent[1].bytes, 0), R"("base_seq":null)") &&
+              has(meta_at(sent[1].bytes, 0), R"("default_texture_filter":"linear")"),
+          "held and reconnected clients receive the replacement session and a fresh full seq 1");
+  }
+  const auto new_sinks = sinks();
+  check(new_sinks.size() == 2 && new_sinks[0]->contains(kH1) && new_sinks[1]->contains(kH1),
+        "both connections receive a fresh resource hint");
+}
+
 void test_flipbook_number_spelling() {
   namespace books = grc::rs::flipbooks;
   books::Event event;
@@ -5472,6 +5577,7 @@ int main(int argc, char **argv) {
   test_preview_current_candidate();
   test_loading_previews();
   test_flipbook_negotiation();
+  test_presentation_transition();
   test_flipbook_number_spelling();
   test_flipbook_retention();
   test_flipbook_budget_after_last_grant();

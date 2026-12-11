@@ -1344,8 +1344,12 @@ void test_degenerate_host_size_first() {
   m.set_degenerate_host_size(false);
   check(m.snapshot(3, 51).state.unsupported.size() == 1, "off removes it");
   m.set_degenerate_host_size(true);
+  s = m.snapshot(4, 52).state;
+  check(s.unsupported.size() == 2 &&
+            s.unsupported[0].reason == UnsupportedReason::DegenerateHostSize,
+        "a later change can restore degenerate-host-size as the first entry");
   m.reset();
-  check(m.snapshot(4, 52).state.unsupported.empty(), "reset() clears it");
+  check(m.snapshot(5, 53).state.unsupported.empty(), "reset() clears it");
 }
 
 void test_root_size_enforce_failed() {
@@ -3779,7 +3783,14 @@ void test_canvas_session_entries() {
     check(s.unsupported[4].reason == UnsupportedReason::GlobalCanvasTransform,
           "then global-canvas-transform while it differs");
   }
+  const Xform resized{0.5f, 0, 0, 0.5f, 8, 4};
+  m.set_global_canvas_reference(resized);
+  check(m.snapshot(3, 3).state.unsupported.size() == 4,
+        "rebasing clears global-canvas-transform and preserves sticky entries");
   m.viewport_set_global_canvas_transform(kRootViewport, {0.5f, 0, 0, 0.5f, 0, 0}, 3);
+  check(m.snapshot(3, 3).state.unsupported.size() == 5,
+        "global-canvas-transform compares later changes with the refreshed reference");
+  m.viewport_set_global_canvas_transform(kRootViewport, resized, 3);
   m.set_snap_2d(true, true);
   s = m.snapshot(3, 3).state;
   check(s.unsupported.size() == 4 &&

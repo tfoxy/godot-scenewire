@@ -125,6 +125,7 @@ function makeClient() {
       () =>
         ({
           presentation: [640, 400],
+          sessionId: "initial",
           backing: [320, 200],
           seq: 7,
         }) as ReturnType<
@@ -361,6 +362,7 @@ describe("worker receiver handshake over MessageChannel", () => {
 it("snapshots draws after accounting, batching observers and sampling stats every 250 ms", async () => {
   const p = pair();
   await adopt(p);
+  clientOptions.onSession?.(false);
   clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
   expect(await p.receive()).toMatchObject({ k: "status", stats: EMPTY_STATS });
   const observer = clientOptions.pacingObserver;
@@ -379,6 +381,7 @@ it("snapshots draws after accounting, batching observers and sampling stats ever
     seq: 7,
     tMs: 249,
     presentation: [640, 400],
+    sessionId: "initial",
     backing: [320, 200],
     backingInfo: host.getBackingScale(),
     hints: [],
@@ -398,10 +401,12 @@ it("snapshots draws after accounting, batching observers and sampling stats ever
   expect(frame).not.toHaveProperty("hints");
   expect(host.pickSnapshot).not.toHaveBeenCalled();
 
+  clientOptions.onSession?.(false);
   clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
   expect(await p.receive()).toMatchObject({ k: "status" });
   host.readDrawState.mockReturnValue({
     seq: null,
+    sessionId: null,
     presentation: [640, 400],
     backing: [320, 200],
   });
@@ -418,6 +423,56 @@ it("snapshots draws after accounting, batching observers and sampling stats ever
   expect(await p.receive()).toMatchObject({
     k: "disposed",
     stats: { draws: 2 },
+  });
+});
+
+it("keeps the drawn geometry and session ID in worker snapshots until a new frame presents", async () => {
+  const p = pair();
+  await adopt(p);
+  const observer = clientOptions.pacingObserver;
+  clientOptions.onSession?.(false);
+  observer?.onPresent?.({ seqs: [7], newestSeq: 7, tMs: 10 });
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    conn: 1,
+    seq: 7,
+    sessionId: "initial",
+    presentation: [640, 400],
+  });
+
+  clientOptions.onSession?.(true);
+  host.readDrawState.mockReturnValue({
+    seq: null,
+    sessionId: null,
+    presentation: [480, 640],
+    backing: [240, 320],
+  });
+  observer?.onTransaction?.({ seq: 1, frame: 11, arrivalMs: 11 });
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    conn: 1,
+    seq: 7,
+    sessionId: "initial",
+    presentation: [640, 400],
+    backing: [320, 200],
+    arrivals: [{ seq: 1 }],
+  });
+
+  host.readDrawState.mockReturnValue({
+    seq: null,
+    sessionId: "replacement",
+    presentation: [480, 640],
+    backing: [240, 320],
+  });
+  observer?.onPresent?.({ seqs: [1], newestSeq: 1, tMs: 12 });
+  host.readDrawState.mockReturnValue({ ...host.readDrawState(), seq: 1 });
+  expect(await p.receive()).toMatchObject({
+    k: "frame",
+    conn: 2,
+    seq: 1,
+    sessionId: "replacement",
+    presentation: [480, 640],
+    backing: [240, 320],
   });
 });
 
@@ -447,6 +502,7 @@ it("posts each draw's sequence and geometry when two presents share a task", asy
   pacingObserver?.onPresent?.({ seqs: [1], newestSeq: 1, tMs: 8 });
   host.readDrawState.mockReturnValue({
     seq: 1,
+    sessionId: "initial",
     presentation: [480, 320],
     backing: [240, 160],
   });
@@ -639,6 +695,7 @@ describe("worker hit annotation updates", () => {
     p = pair();
     await adopt(p, { ...init, observe: { ...init.observe, hits: true } });
     host.pickSnapshot.mockReturnValue(null);
+    clientOptions.onSession?.(false);
     clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
     expect(await p.receive()).toMatchObject({ k: "status" });
     changedPick();
@@ -709,6 +766,7 @@ describe("worker hit annotation updates", () => {
   ])("refreshes only the first draw after reconnect with pick available = $hasPick", async ({
     hasPick,
   }) => {
+    clientOptions.onSession?.(false);
     clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
     expect(await p.receive()).toMatchObject({ k: "status" });
     if (hasPick) changedPick(); // The core starts the connection with an empty cache.
@@ -1251,6 +1309,7 @@ describe("worker annotation inputs outside the pick snapshot", () => {
     expect(await draw(4)).not.toHaveProperty("annotations");
 
     parent = 300;
+    clientOptions.onSession?.(false);
     clientOptions.onStatus?.({ kind: "streaming", firstFrame: false });
     expect(await p.receive()).toMatchObject({ k: "status" });
     expect(retained[0].parent(21)).toBe(100);

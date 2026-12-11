@@ -25,6 +25,7 @@ export type OffscreenClientOptions = Omit<
     layout(): Layout;
     latProbe?: boolean;
     onHintsChanged?(): void;
+    onSession?(keepStreaming: boolean): void;
   };
 
 /** A worker receives page layout from its owner and owns the canvas backing. */
@@ -63,6 +64,7 @@ export function createOffscreenClient(
       document: null,
       latProbe,
       onHintsChanged: options.onHintsChanged,
+      onSession: options.onSession,
       takeLoadedCore: () => {
         const core = loadedCore;
         loadedCore = undefined;

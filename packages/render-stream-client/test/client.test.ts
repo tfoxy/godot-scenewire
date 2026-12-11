@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ACCEPT_END } from "../src/abi";
+import { ACCEPT_END, STAT_FIELDS } from "../src/abi";
 import { CONTEXT_ATTRIBUTES } from "../src/client";
 import { type RenderStreamDamageLimits, WasmStreamCore } from "../src/core";
 import type { RenderStreamProtocol } from "../src/endpoint";
@@ -600,6 +600,8 @@ describe("endpoint protocol changes", () => {
         if (!keep) this.payloads.clear();
       });
       readonly live_accept = vi.fn(() => 0);
+      readonly particles_sync = () => "";
+      readonly take_removed = () => new Uint32Array();
       readonly to_game = vi.fn((x: number, y: number) => [7, x, y]);
       readonly hit_test = vi.fn(() => -1);
       constructor(
@@ -638,6 +640,7 @@ describe("endpoint protocol changes", () => {
       >;
     loader.env = s.env;
     const statuses: RenderStreamStatus[] = [];
+    const onPresentation = vi.fn();
     const connections: {
       events: RenderStreamTransportEvents;
       sub: string;
@@ -685,6 +688,7 @@ describe("endpoint protocol changes", () => {
       ...(viewports !== undefined ? { viewports } : {}),
       ...(transparentClear !== undefined ? { transparentClear } : {}),
       onStatus: (st) => statuses.push(st),
+      onPresentation,
     });
     function open() {
       const conn = connections.at(-1);
@@ -693,18 +697,153 @@ describe("endpoint protocol changes", () => {
       conn.events.message(new Uint8Array([1]).buffer);
       return conn;
     }
+    function draw(conn: ReturnType<typeof open>) {
+      const stats = new Uint32Array(memory.buffer, 0, STAT_FIELDS.length);
+      stats[STAT_FIELDS.indexOf("seq")] = 1;
+      conn.events.message(new Uint8Array([1]).buffer);
+      vi.advanceTimersToNextFrame();
+    }
     return {
       c,
       canvas,
       instances,
       connections,
       statuses,
+      onPresentation,
+      memory,
       open,
+      draw,
       refuseBuild: (on: boolean) => {
         refuse = on;
       },
     };
   }
+
+  it("updates extension geometry before draw and reports each drawn session's presentation", async () => {
+    const geometry: unknown[] = [];
+    let designWidth: number | undefined;
+    const h = mount(12, [
+      {
+        id: "geometry",
+        onSession(session) {
+          geometry.push([session.sessionId, session.presentation]);
+          designWidth = session.presentation?.[0];
+        },
+        beforeDraw() {
+          geometry.push(designWidth);
+        },
+      },
+    ]);
+    h.canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 150);
+    h.c.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = h.open();
+    const g = h.instances[0];
+    const stats = new Uint32Array(h.memory.buffer, 0, STAT_FIELDS.length);
+    stats[STAT_FIELDS.indexOf("seq")] = 1;
+    const record = new Uint8Array([1]).buffer;
+    expect(h.onPresentation).not.toHaveBeenCalled();
+    expect(h.c.toGame(150, 75)).toBeNull();
+    first.events.message(record);
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+    expect(h.onPresentation.mock.calls, JSON.stringify(h.statuses)).toEqual([
+      [[300, 150], "s"],
+    ]);
+    expect(geometry).toEqual([["s", [300, 150]], 300]);
+    expect(h.c.cssToPresentation(150, 75)).toEqual({ x: 150, y: 75 });
+    expect(h.c.clientToGame(150, 75)?.item).toBe(7);
+
+    first.events.close(4000, "presentation");
+    expect(h.c.toGame(150, 75)).toBeNull();
+    expect(h.c.clientToGame(150, 75)).toBeNull();
+    const sessionMeta = vi.spyOn(g, "session_meta").mockReturnValue(
+      JSON.stringify({
+        session_id: "undrawn",
+        viewport: { presentation_size: [900, 600] },
+      }),
+    );
+    const undrawn = h.open();
+    undrawn.events.message(record);
+    expect(h.c.clientToGame(150, 75)).toBeNull();
+    undrawn.events.close(4000, "presentation");
+    sessionMeta.mockReturnValue(
+      JSON.stringify({
+        session_id: "same-size",
+        viewport: { logical_size: [300, 150] },
+      }),
+    );
+    const sameSize = h.open();
+    sameSize.events.message(record);
+    expect(h.onPresentation).toHaveBeenCalledOnce();
+    expect(h.c.clientToGame(150, 75)).toBeNull();
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+    expect(h.onPresentation).toHaveBeenLastCalledWith([300, 150], "same-size");
+    expect(h.c.clientToGame(150, 75)?.item).toBe(7);
+
+    sameSize.events.close(4000, "presentation");
+    sessionMeta.mockReturnValue(
+      JSON.stringify({
+        session_id: "resized",
+        viewport: { presentation_size: [900, 600], logical_size: [300, 150] },
+      }),
+    );
+    const replacement = h.open();
+    expect(h.onPresentation).toHaveBeenCalledTimes(2);
+    expect(h.c.cssToPresentation(150, 75)).toEqual({ x: 150, y: 75 });
+    replacement.events.message(record);
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+    expect(h.onPresentation.mock.calls).toEqual([
+      [[300, 150], "s"],
+      [[300, 150], "same-size"],
+      [[900, 600], "resized"],
+    ]);
+    expect(geometry).toEqual([
+      ["s", [300, 150]],
+      300,
+      ["undrawn", [900, 600]],
+      ["same-size", [300, 150]],
+      300,
+      ["resized", [900, 600]],
+      900,
+    ]);
+    expect(h.c.cssToPresentation(150, 75)).toEqual({ x: 450, y: 300 });
+
+    replacement.events.close(4000, "presentation");
+    h.open().events.message(record);
+    vi.advanceTimersToNextFrame();
+    await Promise.resolve();
+    expect(h.onPresentation).toHaveBeenCalledTimes(3);
+    h.c.dispose();
+  });
+
+  it("waits for the replacement draw before resolving a pointer target", async () => {
+    const beforeDraw = vi.fn(() => resolveTarget(150, 75));
+    const h = mount(12, [{ id: "pick", beforeDraw }]);
+    const resolveTarget = pointerTargetResolver(h.c);
+    h.canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 150);
+    h.c.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = h.open();
+    const g = h.instances[0];
+    h.draw(first);
+    g.hit_test.mockReturnValue(7);
+    expect(resolveTarget(150, 75)?.key).toBe(7);
+    g.hit_test.mockClear();
+
+    first.events.close(4000, "presentation");
+    const replacement = h.open();
+    const beforeTransaction = resolveTarget(150, 75);
+    h.draw(replacement);
+    expect(beforeDraw).toHaveBeenCalledTimes(2);
+    expect(beforeDraw).toHaveLastReturnedWith(null);
+    expect(beforeTransaction).toBeNull();
+    expect(g.hit_test).not.toHaveBeenCalled();
+    expect(resolveTarget(150, 75)?.key).toBe(7);
+    h.c.dispose();
+  });
 
   it.each([
     [12, 13, false, [12, 13]],
@@ -1072,6 +1211,7 @@ describe("endpoint protocol changes", () => {
       h.c.setBackingScale?.(0.25);
       expect(g.set_backing_scale).toHaveBeenCalledTimes(before + 1);
       expect(wake).toHaveBeenCalledTimes(1);
+      h.draw(h.open());
       expect(h.c.toGame(240, 120)).toEqual({
         item: 7,
         point: { x: 240, y: 120 },
@@ -1663,7 +1803,8 @@ describe("endpoint protocol changes", () => {
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
     const conn = h.open();
-    expect(h.c.clientToGame(1, 1)?.item).toBe(7);
+    h.draw(conn);
+    expect(h.c.clientToGame(1, 1)?.item, JSON.stringify(h.statuses)).toBe(7);
     conn.events.message(new Uint8Array([2]).buffer);
     const probe = vi
       .spyOn(HTMLCanvasElement.prototype, "getContext")
@@ -1697,7 +1838,7 @@ describe("endpoint protocol changes", () => {
         sub: "render-stream.13",
         builtFor: 13,
       });
-      h.open();
+      h.draw(h.open());
       expect(h.c.clientToGame(1, 1)?.item).toBe(7);
       expect(h.instances[1].to_game).toHaveBeenCalledWith(1, 1);
       expect(pointerTargetResolver(h.c)(1, 1)).toBeNull();

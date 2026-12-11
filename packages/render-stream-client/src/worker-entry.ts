@@ -162,6 +162,7 @@ export function startRenderStreamWorker<I>(
   };
   let closed = false;
   let conn = 0;
+  let drawnConn = 0;
   let tMs = 0;
   let statsAt = -Infinity;
   let backingInfo: RenderStreamBackingInfo | null = null;
@@ -221,9 +222,15 @@ export function startRenderStreamWorker<I>(
     if (draw) {
       tMs = draw.tMs;
       lastDrawState = observed.state;
+      drawnConn = conn;
     }
     const state = lastDrawState ?? client.readDrawState();
-    const next: FrameSnapshot = { k: "frame", conn, tMs, ...state };
+    const next: FrameSnapshot = {
+      k: "frame",
+      conn: lastDrawState ? drawnConn : conn,
+      tMs,
+      ...state,
+    };
     if (draw && init?.observe.pacing)
       next.present = { seqs: draw.seqs, newestSeq: draw.newestSeq };
     if (arrivals) next.arrivals = arrivals;
@@ -425,30 +432,33 @@ export function startRenderStreamWorker<I>(
     },
   };
 
-  function status(status: RenderStreamStatus) {
-    if (status.kind === "streaming" && !status.firstFrame) {
-      if (batch.draw || batch.order.length) snapshot(takeBatch());
-      conn++;
+  function beginSession(keepStreaming: boolean) {
+    if (batch.draw || batch.order.length) snapshot(takeBatch());
+    conn++;
+    if (!keepStreaming) {
       tMs = 0;
       lastDrawState = undefined;
-      backingInfo = null;
-      hints = undefined;
-      candidates = [];
-      annotationsDirty = true;
-      checkedEpoch = null;
-      checkedCandidates = candidates;
-      if (checkedParentsHandedOut) checkedParents = new ParentEdges();
-      else checkedParents.begin();
-      checkedParentsHandedOut = false;
-      spareParents.begin();
-      compareParents = checkedParents;
-      comparedRevision = null;
-      targetQueryTransforms.clear();
-      targetIds.length = 0;
-      pointerTargetTransforms?.clear();
-      recordedTargetHasNaN = false;
-      effectiveMemo?.reset();
     }
+    backingInfo = null;
+    hints = undefined;
+    candidates = [];
+    annotationsDirty = true;
+    checkedEpoch = null;
+    checkedCandidates = candidates;
+    if (checkedParentsHandedOut) checkedParents = new ParentEdges();
+    else checkedParents.begin();
+    checkedParentsHandedOut = false;
+    spareParents.begin();
+    compareParents = checkedParents;
+    comparedRevision = null;
+    targetQueryTransforms.clear();
+    targetIds.length = 0;
+    pointerTargetTransforms?.clear();
+    recordedTargetHasNaN = false;
+    effectiveMemo?.reset();
+  }
+
+  function status(status: RenderStreamStatus) {
     const final = status.kind === "ended" || status.kind === "failed";
     const send = () => {
       if (closed || !client) return;
@@ -601,6 +611,7 @@ export function startRenderStreamWorker<I>(
           latProbe: command.latProbe,
           pacingObserver: observer,
           onStatus: status,
+          onSession: beginSession,
           onHintsChanged: command.options.resourceHints
             ? hintsChanged
             : undefined,

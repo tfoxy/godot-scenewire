@@ -26,6 +26,32 @@ host that streams must not:
 `Texture2D.get_image()` and `is_pixel_opaque()` on a released texture see the placeholder, as they
 would under any evictor.
 
+## Changing the live presentation
+
+Call `RenderStreamCapture.set_presentation(options: Dictionary) -> int` on the Godot main thread
+while capture is armed. The dictionary accepts integer `width` and `height` values from 1 to 16384.
+Both are required under `GRC_ROOT_SIZE=presentation:<W>x<H>`. With stretch disabled, the requested
+size must equal the logical size. Under `enforce-min-size`, supply both dimensions and match the
+logical size. Under `observe`, dimensions are optional and capture reads the logical size from the
+root window's content scale after relayout. Unknown options are rejected. With `GRC_STREAM_OUT` or
+`GRC_STREAM_PATCH_OUT` active, the call returns a nonzero code and sets `last_refusal` to
+`recording-active`.
+
+In presentation mode, an accepted resize updates the window minimum and then its size before the
+method returns. In observe mode, the caller can update `Window.content_scale_size` in the same
+iteration. At the next capture frame after relayout, capture reads the new geometry and signals
+`presentation_changed(info)`. The dictionary contains `root_size` in `WxH` format and `session_id`,
+as in `armed(info)`. The root size also appears in `state()`. Requests made before the refresh
+coalesce to the latest one. In presentation mode, a request for the active size with no refresh
+pending queues the signal with the current session ID and keeps connections open. Disarming
+cancels a pending refresh.
+
+During the refresh, capture holds new hellos and pauses frame publication. When the new session
+header is ready, it closes existing view connections with WebSocket or WebTransport close code
+`4000` and reason `presentation`, without an end record. The replacement header has a fresh
+session ID matching `presentation_changed(info)`. Held hellos and reconnecting viewers receive
+that header followed by a full transaction starting at sequence 1.
+
 ## Resident attachment lifecycle
 
 `Engine.get_singleton("RenderStreamCapture")` exposes `attach(options: Dictionary = {}) -> int`,
@@ -178,8 +204,9 @@ are expected and harmless for this recipe: the receiver still draws. Glyph raste
 StyleBoxFlat AA follow the host's stretch (window/logical), so fidelity follows the host window's
 resolution. Resizing the window while armed keeps capture and drawing going at W×H without
 re-arming, provided the logical size and aspect stay fixed. Godot updates its stretch and font
-oversampling; session geometry remains the arm-time evidence. The resize can also report
-`global-canvas-transform` without refusing or ending the stream.
+oversampling. The existing session retains its recorded geometry and may report
+`global-canvas-transform`. To refresh the session geometry, use
+[`set_presentation`](#changing-the-live-presentation).
 
 ### Textures
 
@@ -296,7 +323,7 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 | `GRC_LIVE_WT_LISTEN`, `GRC_LIVE_WT_CERT` | WebTransport's listen address (same syntax and loopback rule as `GRC_LIVE_LISTEN`) and certificate (`self`, a hash-pinned self-signed one, or `tls`, the pair above). |
 | `GRC_LIVE_NET_MODULE` | Path of the net module when it is not beside the capture library. |
 | `GRC_LIVE_TRACKS` | Opt-in tracks beside the view connection (for example the input track carrying `gsw-input/1`, `docs/input.md`). Ignored without `GRC_LIVE_LISTEN`. |
-| `GRC_LIVE_TAP_DIR` | Keep a copy of the uncoded live messages here, as a valid recording. |
+| `GRC_LIVE_TAP_DIR` | Keep a copy of the uncoded live messages here. A tap closed for a presentation change ends without an end record. |
 
 ## Receivers
 

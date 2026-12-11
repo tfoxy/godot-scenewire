@@ -210,6 +210,10 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     FrameSnapshot,
     "conn" | "seq" | "tMs" | "presentation" | "backing"
   > | null = null;
+  private reportedPresentation: {
+    size: [number, number];
+    sessionId: string;
+  } | null = null;
   private backing: [number, number] = [0, 0];
   private pick: PickSnapshot | null = null;
   private backingInfo: RenderStreamBackingInfo | null = null;
@@ -228,6 +232,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       recorder,
       pacingObserver: _observer,
       onStatus: _status,
+      onPresentation: _presentation,
       onHeldFrame: _heldFrame,
       receiverThread,
       hits: _hits,
@@ -677,6 +682,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       recorder,
       pacingObserver: adapter.pacingObserver,
       onStatus: (status) => this.status(status),
+      onPresentation: this.options.onPresentation,
       onHeldFrame: this.options.onHeldFrame,
     });
     this.mainSplit = adapter;
@@ -1030,7 +1036,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
 
   private merge(frame: FrameSnapshot): void {
     this.wakePending = false;
-    const { conn, seq, presentation, backing } = frame;
+    const { conn, seq, presentation, backing, sessionId = "" } = frame;
     const tMs = frame.tMs + this.offset;
     if (conn !== this.frame?.conn) {
       if (conn !== this.latestHintsConn) this.latestHints = NO_HINTS;
@@ -1051,6 +1057,18 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
         this.annotations.set(id, new Map(hits));
     }
     if (frame.published) this.mergePublications(frame.published);
+    if (
+      presentation !== null &&
+      sessionId !== null &&
+      (sessionId !== this.reportedPresentation?.sessionId ||
+        presentation[0] !== this.reportedPresentation.size[0] ||
+        presentation[1] !== this.reportedPresentation.size[1])
+    ) {
+      this.reportedPresentation = { size: presentation, sessionId };
+      this.notify(() =>
+        this.options.onPresentation?.([...presentation], sessionId),
+      );
+    }
 
     const observer = this.options.pacingObserver;
     if (!observer) return;

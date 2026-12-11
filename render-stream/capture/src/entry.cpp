@@ -192,6 +192,7 @@
 #include <sstream>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -749,6 +750,17 @@ uint64_t read_rss_bytes() { return rs::rss_bytes(); }
 
 // GRC_ROOT_SIZE, read at arm.
 using rs2::RootSizePolicy;
+
+struct PresentationRequest {
+  std::array<std::int32_t, 2> size;
+  std::uint64_t capture_frame;
+  std::int64_t process_frame;
+};
+struct PresentationState {
+  RootSizePolicy policy = RootSizePolicy::Observe;
+  std::array<std::int32_t, 2> size{};
+  std::optional<PresentationRequest> pending;
+} g_presentation;
 
 // GRC_SHADER_POLICY, read at arm: unset or empty is `source`.
 bool parse_shader_policy(const char *value, rs2::ShaderPolicy *out) {
@@ -2570,6 +2582,22 @@ void rearm_record_min_size(void *window, const int32_t set[2]) {
   g_rearm.min_set[1] = set[1];
 }
 
+void fill_capture_session_viewport(rs2::Session &session, const rs::RootInfo &root, RootSizePolicy policy,
+                                   const int32_t presentation_size[2],
+                                   rs2::HostSizeStatus host_status) {
+  if (!rs::fill_session_viewport(session, root, policy, presentation_size, host_status)) {
+    log_line("root size: content scale enum out of range (mode=" +
+             std::to_string(root.content_scale_mode) +
+             " aspect=" + std::to_string(root.content_scale_aspect) +
+             " stretch=" + std::to_string(root.content_scale_stretch) + ")");
+  }
+}
+
+void rebase_mirror_viewport(const rs::RootInfo &root) {
+  rs::mirror_instance().set_snap_2d(root.snap_2d_transforms, root.snap_2d_vertices);
+  rs::mirror_instance().set_global_canvas_reference(root.final_transform);
+}
+
 void stream_start() {
   g_stream.arm_t0_ns = monotonic_ns();
   if (g_hints.log != nullptr) {
@@ -3806,41 +3834,15 @@ void stream_start() {
   }
   // render-stream-1.md "Session record": `viewport` and the blocks, all read
   // after the root-size policy.
-  session.viewport.canvas_cull_mask = root.canvas_cull_mask;
-  session.viewport.root_canvas = rs2::kRootCanvasId;
-  session.viewport.logical_size = {root.logical_size[0], root.logical_size[1]};
-  g_api_arm.root_size = std::to_string(presentation_size[0]) + "x" +
-                        std::to_string(presentation_size[1]);
-  if (!rs::stretch_from_window(root, &session.viewport.stretch)) {
-    log_line("root size: content scale enum out of range (mode=" +
-             std::to_string(root.content_scale_mode) +
-             " aspect=" + std::to_string(root.content_scale_aspect) +
-             " stretch=" + std::to_string(root.content_scale_stretch) + ")");
-  }
-  session.viewport.root_size_policy = policy;
-  session.viewport.presentation_size = {presentation_size[0], presentation_size[1]};
-  session.viewport.host_size_status = host_status;
-  session.viewport.host_window_size = {root.window_size[0], root.window_size[1]};
-  // G6b (Q3a, D17): the oversampling and snap settings the host evaluates with, read after the
-  // policy. A failed read leaves a non-positive oversampling, which the root query already failed
-  // on; the wire must stay positive, so fall back to 1 then.
-  session.viewport.font_oversampling = root.font_oversampling > 0.0f ? root.font_oversampling : 1.0f;
-  session.viewport.snap_2d.transforms = root.snap_2d_transforms;
-  session.viewport.snap_2d.vertices = root.snap_2d_vertices;
-  rs::mirror_instance().set_snap_2d(root.snap_2d_transforms, root.snap_2d_vertices);
-  // Q3b: viewport_set_global_canvas_transform is compared with the arm-time stretch x global
-  // transform, the session's host_final_xform.
-  rs::mirror_instance().set_global_canvas_reference(root.final_transform);
+  fill_capture_session_viewport(session, root, policy, presentation_size, host_status);
+  g_presentation = {policy, session.viewport.presentation_size, std::nullopt};
+  g_api_arm.root_size = size_text(presentation_size);
+  rebase_mirror_viewport(root);
   log_line("viewport: presentation=" + size_text(presentation_size) + " oversampling=" +
            std::to_string(root.font_oversampling) + " snap_2d=" +
            (root.snap_2d_transforms ? "T" : "-") + (root.snap_2d_vertices ? "V" : "-") +
            " stretch_transform=[" + std::to_string(root.stretch_transform[0]) + "," +
            std::to_string(root.stretch_transform[3]) + "]");
-  session.clear_color = root.clear_color;
-  session.root_canvas_xform = root.canvas_xform;
-  session.host_visible_rect = root.visible_rect;
-  session.host_final_xform = root.final_transform;
-  session.content_scale_factor = static_cast<float>(root.content_scale_factor);
 
   if (files) {
     g_stream.publisher = std::make_unique<rs2::Publisher>(
@@ -5448,6 +5450,12 @@ void stream_publish(uint64_t frame) {
   if (g_stream.status != "open") {
     return;
   }
+  if (g_presentation.pending) {
+    // Keep processing carrier events during relayout without capturing intermediate geometry.
+    resources_drain();
+    live_drain(frame);
+    return;
+  }
   ++g_api_arm.published;
   static const bool hc_knob = [] {
     const char *v = grc::rs::env("GRC_HC_SABOTAGE");
@@ -6597,6 +6605,7 @@ void restore_unarmed(const char *phase) {
 }
 
 bool disarm_hooks(const char *phase) {
+  g_presentation.pending.reset();
   if (!g_state.armed) {
     restore_unarmed(phase);
     return false;
@@ -7589,6 +7598,100 @@ int api_prepare_texture(const cap::Value::Object &options) {
   return 0;
 }
 
+bool api_request_presentation(const cap::PresentationOptions &options, std::string *detail) {
+  const RootSizePolicy policy = g_presentation.policy;
+  const std::array<std::int32_t, 2> size{options.width.value_or(0), options.height.value_or(0)};
+  rs::RootInfo root;
+  if (policy != RootSizePolicy::Observe) {
+    if (!options.width || !options.height) {
+      *detail = "width and height are required under the active root size policy";
+      return false;
+    }
+    root = rs::root_query_run();
+    if (!root.ok) {
+      *detail = root.failed_step;
+      return false;
+    }
+    if ((policy == RootSizePolicy::EnforceMinSize || root.content_scale_mode == 0) &&
+        (size[0] != root.logical_size[0] || size[1] != root.logical_size[1])) {
+      *detail = "presentation must equal the logical size under the active root settings";
+      return false;
+    }
+  }
+
+  if (policy == RootSizePolicy::Presentation) {
+    if (!g_presentation.pending && size == g_presentation.size) {
+      g_api->presentation_changed(g_api_arm.root_size, g_api_arm.session_id);
+      return true;
+    }
+    if (!rs::root_resize_available(root, detail)) return false;
+  }
+
+  if (!g_presentation.pending && g_live.hub) g_live.hub->begin_presentation_change();
+  g_presentation.pending = PresentationRequest{size, g_state.frames_total, rs::root_process_frame()};
+  if (policy == RootSizePolicy::Presentation) {
+    // Save our new minimum before Godot can synchronously run a size_changed handler.
+    // Keep the original pre-arm minimum for disarm.
+    g_rearm.min_set[0] = size[0];
+    g_rearm.min_set[1] = size[1];
+    rs::root_set_min_size(root, size[0], size[1], detail);
+    // A size_changed handler may have synchronously accepted a newer request. Use its size
+    // after set_min_size, and reapply it if it superseded us inside set_size.
+    while (g_presentation.pending && !g_api->disarm_pending()) {
+      const auto target = g_presentation.pending->size;
+      rs::root_set_size(root, target[0], target[1]);
+      if (!g_presentation.pending || target == g_presentation.pending->size) break;
+    }
+  }
+  return true;
+}
+
+void api_presentation_point(std::uint64_t frame) {
+  if (!g_presentation.pending || g_api->disarm_pending() ||
+      g_api->phase() != cap::State::Armed) return;
+  const PresentationRequest request = *g_presentation.pending;
+  // A request can come from frame_pre_draw after Godot has flushed deferred layout work.
+  // Wait for the next process iteration's capture callback in that case too.
+  if (frame <= request.capture_frame ||
+      (request.process_frame >= 0 && rs::root_process_frame() == request.process_frame)) return;
+  g_presentation.pending.reset();
+
+  const rs::RootInfo root = rs::root_query_run();
+  if (!root.ok) {
+    log_line("presentation: root query failed (" + root.failed_step + ")");
+    g_stream.reason = "root-query-failed: " + root.failed_step;
+    stream_finish(rs2::EndReason::Shutdown);
+    return;
+  }
+  const RootSizePolicy policy = g_presentation.policy;
+  const auto size = policy == RootSizePolicy::Presentation
+      ? request.size : std::array<std::int32_t, 2>{root.logical_size[0], root.logical_size[1]};
+  if (policy == RootSizePolicy::Presentation && root.content_scale_mode == 0 &&
+      (size[0] != root.logical_size[0] || size[1] != root.logical_size[1])) {
+    g_stream.reason = "root-size-invalid: presentation differs from logical size under disabled stretch";
+    log_line("presentation: " + g_stream.reason);
+    stream_finish(rs2::EndReason::Shutdown);
+    return;
+  }
+  const rs2::HostSizeStatus host_status = rs::host_size_status(root, size.data());
+  rs::mirror_set_root(root.viewport_rid, root.canvas_rid, root.canvas_xform);
+  rs::mirror_set_degenerate_host_size(host_status != rs2::HostSizeStatus::Match);
+  rebase_mirror_viewport(root);
+  // Held captures and the hint budget's cached payload set belong to the old geometry.
+  g_stream.holdback.clear();
+  g_hints.in_state = rs::PayloadMap();
+  g_presentation.size = size;
+  g_api_arm.root_size = size_text(size.data());
+  if (g_live.hub) {
+    rs2::Session session = g_live.hub->session_template();
+    g_api_arm.session_id = rs2::generate_id();
+    session.session_id = g_api_arm.session_id;
+    fill_capture_session_viewport(session, root, policy, size.data(), host_status);
+    g_live.hub->set_session_template(std::move(session), frame);
+  }
+  g_api->presentation_changed(g_api_arm.root_size, g_api_arm.session_id);
+}
+
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options) {
   if (method == "prepare_texture") return api_prepare_texture(options);
   if (method == "state" && std::this_thread::get_id() == g_api_main) test_memory_snapshot();
@@ -7597,7 +7700,11 @@ cap::Value api_invoke(const std::string &method, const cap::Value::Object &optio
   else if (method == "detach") result = g_api->detach(options, attachment_detach);
   else if (method == "attach") result = g_api->attach(options, attachment_attach);
   else if (method == "arm") result = g_api->arm(options, api_validate);
-  else result = g_api->disarm(options);
+  else if (method == "set_presentation") {
+    const bool main = std::this_thread::get_id() == g_api_main;
+    result = g_api->set_presentation(options, api_request_presentation,
+                                     main && (!g_stream.path.empty() || !g_stream.patch_path.empty()));
+  } else result = g_api->disarm(options);
   if (std::this_thread::get_id() == g_api_main) {
     g_state.api_pending_arm = g_api->arm_pending();
     g_state.requests_queued_on_identity = g_api->requests_queued_on_identity();
@@ -7756,6 +7863,7 @@ void on_frame() {
       g_viewports.node_route_bound += rs::resolve_unresolved_proxies(g_state.frames_total);
       hooks_set_log_frame(0);
     }
+    api_presentation_point(g_state.frames_total);
     stream_publish(g_state.frames_total);
     if (g_stream.status == "closed" && g_api->phase() == cap::State::Armed) {
       g_api->stream_ended(g_stream.reason);

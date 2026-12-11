@@ -7662,9 +7662,8 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     ref.reason = UnsupportedReason::DegenerateHostSize;
     out.unsupported.push_back(std::move(ref));
   }
-  // G6b (render-stream-6.md "Session-level unsupported reasons"): snap-2d is an arm-time
-  // constant, so it is observed at session start, right after degenerate-host-size. One entry,
-  // named after the transforms setter when that flag is set, else the vertices setter.
+  // The session header fixes snap-2d for the stream. List it right after degenerate-host-size.
+  // Name the transforms setter when that flag is set, otherwise the vertices setter.
   if (snap_transforms_ || snap_vertices_) {
     UnsupportedRef ref;
     ref.op = snap_transforms_ ? "viewport_set_snap_2d_transforms_to_pixel"
@@ -7676,7 +7675,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   out.unsupported.insert(out.unsupported.end(), session_unsupported_.begin(),
                          session_unsupported_.end());
   // The two per-snapshot conditions follow the sticky entries: the global canvas transform
-  // while it differs bitwise from the arm-time reference, then a stacking tie between two
+  // while it differs bitwise from the session reference, then a stacking tie between two
   // attached canvases (the renderer would order them by RID, rv.h:125-130).
   if (std::memcmp(global_current_.data(), global_reference_.data(),
                   sizeof(float) * global_current_.size()) != 0) {

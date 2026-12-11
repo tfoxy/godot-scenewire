@@ -126,8 +126,8 @@ export type RenderStreamFailureReason =
 
 export type RenderStreamStatus =
   | { kind: "connecting" }
-  /** The connection's session arrived (`firstFrame` false), then its first transaction drew
-   * (`firstFrame` true): once each per connection. */
+  /** A session arrived (`firstFrame` false) or drew its first frame (`firstFrame` true).
+   * A presentation re-hello with a picture already on screen skips the loading status. */
   | { kind: "streaming"; firstFrame: boolean }
   | { kind: "reconnecting"; attempt: number; inMs: number }
   | { kind: "failed"; reason: RenderStreamFailureReason; detail: string }
@@ -458,8 +458,12 @@ export interface LoopOptions {
   resourceHoldMs?: number;
   /** The extension list's runtime; null (the pure client) costs one branch per frame. */
   ext?: ExtensionHost | null;
-  /** The session record, once per session (the client keeps its presentation size). */
-  onSession?: (session: SessionMeta) => void;
+  /** The session arrived. `keepStreaming` means the current picture stays on screen. */
+  onSession?: (
+    keepStreaming: boolean,
+    presentation: [number, number] | null,
+  ) => void;
+  onPresentation?: (size: [number, number], sessionId: string) => void;
   /** The recorder (null: the pure client copies nothing). */
   recorder?: RenderStreamRecorder | null;
   /** Keep resource hints in a table (`hints`) and prefetch while idle. Default false. */
@@ -586,6 +590,8 @@ export const MESSAGE_APPLY_MAX_UNDRAWN = 2;
  * loading is not drawn and everything else is; it pops in once it arrives. */
 export const DEFAULT_RESOURCE_HOLD_MS = 0;
 
+export const RS_CLOSE_PRESENTATION = 4000;
+export const RS_CLOSE_PRESENTATION_REASON = "presentation";
 /** Backoff before reconnect attempt n (1-based): 1, 2, 4, 8 s, then 10 s. */
 export const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 10000] as const;
 const CLOSE_WAIT_MS = 2000;
@@ -640,6 +646,10 @@ interface Connection {
   opened: boolean;
   closeInfo: { code: number; reason: string } | null;
   sessionSeen: boolean;
+  sessionId: string;
+  keepStreaming: boolean;
+  drawn: boolean;
+  presentation: [number, number] | null;
   streamId: string;
   credit: ReturnType<typeof resolvePacing>;
 }
@@ -994,9 +1004,11 @@ export class StreamLoop {
   /** Keep the retry count: only an actual draw resets failures' backoff. */
   private quietRehello(reason: string): void {
     const prev = this.conn;
-    const inherit = prev !== null && (prev.opened || prev.rehello);
-    this.teardown(1000, reason);
-    this.open(inherit);
+    const presentation = reason === RS_CLOSE_PRESENTATION_REASON;
+    const inherit =
+      presentation || (prev !== null && (prev.opened || prev.rehello));
+    this.teardown(1000, reason, presentation);
+    this.open(inherit, presentation && this.drawSerial > 0);
   }
 
   private resolveCredit() {
@@ -1014,6 +1026,10 @@ export class StreamLoop {
     // The lost context invalidates its sync objects.
     this.dropDrawFences();
     this.o.core.pauseParticles?.(true);
+    this.clearContextRestore();
+  }
+
+  private clearContextRestore(): void {
     this.restoreFetcher?.abort();
     this.restoreFetcher = null;
     this.restoreWant = null;
@@ -1216,8 +1232,6 @@ export class StreamLoop {
     if (this.phase === "disposed") return;
     this.drawFences?.dispose();
     this.teardown(1000, "dispose");
-    this.restoreFetcher?.abort();
-    this.restoreFetcher = null;
     this.phase = "disposed";
     this.o.core.pauseParticles?.(true);
     this.stopFrames();
@@ -1227,12 +1241,17 @@ export class StreamLoop {
     return this.phase;
   }
 
+  /** The active session's ID once its applier has drawn. */
+  get drawnSessionId(): string | null {
+    return this.conn?.drawn ? this.conn.sessionId : null;
+  }
+
   // ----------------------------------------------------------------------- connection
 
   private executorPreparing = false;
   private executorNeedsBegin = false;
 
-  private open(rehello = false): void {
+  private open(rehello = false, keepStreaming = false): void {
     this.starvation?.reset();
     this.resetSaver();
     const core = this.o.core;
@@ -1244,6 +1263,10 @@ export class StreamLoop {
       opened: false,
       closeInfo: null,
       sessionSeen: false,
+      sessionId: "",
+      keepStreaming,
+      drawn: false,
+      presentation: null,
       streamId: "",
       credit: this.resolveCredit(),
     };
@@ -1273,7 +1296,12 @@ export class StreamLoop {
           messageTimestamp: this.o.latProbe !== undefined,
           message: (d, eventTime) => this.onMessage(conn, d, eventTime),
           close: (code, reason) => {
-            if (conn === this.conn) conn.closeInfo = { code, reason };
+            if (conn !== this.conn) return;
+            conn.closeInfo = { code, reason };
+            // A transport factory can report a close before it returns. The frame
+            // callback handles that case once the connection is fully installed.
+            if (conn.transport !== null)
+              this.rehelloPresentation(conn.closeInfo);
           },
         },
       );
@@ -1591,15 +1619,19 @@ export class StreamLoop {
   private beginSession(conn: Connection, session: SessionMeta): void {
     this.starvation?.reset();
     this.tweenWaitPaused = false;
+    conn.sessionId = session.session_id ?? "";
     conn.streamId = session.stream?.stream_id ?? "";
     // The pin rule ends with the connection; a new one re-sends the hints still in effect.
     this.hints?.clear();
     this.clearPrefetch();
-    this.o.onSession?.(session);
+    conn.presentation =
+      session.viewport?.presentation_size ??
+      session.viewport?.logical_size ??
+      null;
+    this.o.onSession?.(conn.keepStreaming, conn.presentation);
     this.drawnSeq = null;
     this.cap.activity(this.o.clock.now(), "session");
-    if (this.ext)
-      this.ext.beginSession(session.session_id ?? "", conn.streamId);
+    this.ext?.beginSession(conn.sessionId, conn.streamId, conn.presentation);
     this.grantedWindow = session.publication?.credit_window ?? 1;
     const res = session.resources ?? {};
     const fetchKind = res.fetch ?? "none";
@@ -1690,7 +1722,8 @@ export class StreamLoop {
       this.fetcher = this.makeFetcher();
     }
     this.o.core.setReleaseUploaded?.(this.makeFetcher !== null);
-    this.status({ kind: "streaming", firstFrame: false });
+    if (!conn.keepStreaming)
+      this.status({ kind: "streaming", firstFrame: false });
   }
 
   // ----------------------------------------------------------------------- frames
@@ -1774,6 +1807,8 @@ export class StreamLoop {
       )
         fences.poll(this.drawSerial);
     }
+    if (conn.closeInfo !== null && this.rehelloPresentation(conn.closeInfo))
+      return;
     switch (this.phase) {
       case "connecting":
         if (conn.closeInfo !== null || now > this.deadline)
@@ -1985,6 +2020,22 @@ export class StreamLoop {
     this.consecutiveGateSkips = 0;
   }
 
+  private rehelloPresentation({
+    code,
+    reason,
+  }: NonNullable<Connection["closeInfo"]>): boolean {
+    if (
+      code !== RS_CLOSE_PRESENTATION ||
+      reason !== RS_CLOSE_PRESENTATION_REASON ||
+      this.endSeen ||
+      this.holding ||
+      (this.phase !== "connecting" && this.phase !== "streaming")
+    )
+      return false;
+    this.quietRehello(reason);
+    return true;
+  }
+
   private connectFailed(conn: Connection): void {
     const c = conn.closeInfo;
     // Authentication failures are terminal even during a quiet re-hello.
@@ -2025,7 +2076,11 @@ export class StreamLoop {
 
   /** Closes the current connection and drops its unapplied state; the core starts a fresh
    * session on the next one (payloads kept). */
-  private teardown(code: number, reason: string): void {
+  private teardown(
+    code: number,
+    reason: string,
+    resetBeforeSession = false,
+  ): void {
     this.executorPreparing = false;
     this.executorNeedsBegin = false;
     const conn = this.conn;
@@ -2036,6 +2091,7 @@ export class StreamLoop {
     this.fetcher?.abort();
     this.fetcher = null;
     this.makeFetcher = null;
+    this.clearContextRestore();
     this.releaseDrain = false;
     this.pending = null;
     this.queue = [];
@@ -2057,7 +2113,7 @@ export class StreamLoop {
     this.holding = false;
     this.rebuildDue = false;
     this.lastCreditAt = null;
-    if (conn?.sessionSeen) {
+    if (conn?.sessionSeen || resetBeforeSession) {
       this.o.core.reset(true);
       this.connApplied = 0;
     }
@@ -2563,6 +2619,7 @@ export class StreamLoop {
   /** An inline frame payload joins a due apply at its next presentation slot. With no due
    * apply, the core decides whether the payload changes the current picture. */
   private programsSettled(forceDue: boolean): void {
+    if (this.connApplied === 0) return;
     const draws =
       this.applyDue === null
         ? this.o.core.revisit(this.lastAppliedSeq)
@@ -2878,6 +2935,12 @@ export class StreamLoop {
     this.drawFences?.add(this.drawSerial);
     this.releaseDrain = this.makeFetcher !== null;
     this.drawSerial++;
+    const conn = this.conn;
+    if (conn && !conn.drawn) {
+      conn.drawn = true;
+      if (conn.presentation)
+        this.o.onPresentation?.(conn.presentation, conn.sessionId);
+    }
     // Before the present observer runs: its callback may read stats(), and the sample's time must
     // be the draw's, not the callback's end.
     this.sampleDamage(this.o.clock.now());
@@ -2907,11 +2970,13 @@ export class StreamLoop {
    * transaction's apply. */
   private stepContext(): void {
     if (this.ctx !== "restoring") return;
-    const core = this.o.core;
-    if (this.connApplied === 0) {
+    if (!this.conn?.sessionSeen) {
+      // Resume executor preparation while waiting for the session. The core
+      // will discard stale residency when it adopts the session.
       this.ctx = "ok";
       return;
     }
+    const core = this.o.core;
     if (this.restoreWant === null) {
       this.restoreWant = core.restoreMissing();
       if (this.restoreWant.length > 0) {
@@ -2973,6 +3038,12 @@ export class StreamLoop {
       this.restoreFetcher = null;
       this.restoreBodies.clear();
       this.restoreFailed.clear();
+    }
+    // The first apply and draw will use the recovered textures.
+    if (this.connApplied === 0) {
+      this.restoreWant = null;
+      this.ctx = "ok";
+      return;
     }
     // Nothing accepted and unapplied: a revisit re-lowers what the unavailable payloads drew.
     // With a run due, that run re-lowers them.

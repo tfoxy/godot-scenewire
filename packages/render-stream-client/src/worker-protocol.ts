@@ -47,6 +47,7 @@ export type PlainOptions = Omit<
   | "recorder"
   | "pacingObserver"
   | "onStatus"
+  | "onPresentation"
   | "onHeldFrame"
 >;
 
@@ -121,6 +122,8 @@ export interface FrameSnapshot {
   k: "frame";
   conn: number;
   seq: number | null;
+  /** The session that drew this presentation, when its size is known. Older workers omit it. */
+  sessionId?: string | null;
   tMs: number;
   presentation: [number, number] | null;
   backing: [number, number];

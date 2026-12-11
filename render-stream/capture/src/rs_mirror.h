@@ -857,7 +857,7 @@ class Mirror {
                                     std::int32_t layer, std::int32_t sublayer,
                                     std::uint64_t frame);
   // viewport_set_global_canvas_transform: the root's current global canvas transform. While it
-  // differs bitwise from the arm-time reference (set_global_canvas_reference) every snapshot
+  // differs bitwise from the session reference (set_global_canvas_reference) every snapshot
   // carries {op: viewport_set_global_canvas_transform, item: null, reason:
   // global-canvas-transform}.
   void viewport_set_global_canvas_transform(std::uint64_t viewport, const rs2::Xform &xform,

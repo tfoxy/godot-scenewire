@@ -51,6 +51,7 @@ const firstFrame: FrameSnapshot = {
   k: "frame",
   conn: 1,
   seq: 4,
+  sessionId: "initial",
   tMs: 28,
   presentation: [1000, 500],
   backing: [200, 100],
@@ -661,6 +662,40 @@ it("validates setters locally and forwards layout, DPR, visibility and coalesced
   canvas.ownerDocument.dispatchEvent(new Event("visibilitychange"));
   expect(fake.commands.at(-1)).toEqual({ k: "dispose" });
   await fake.event({ k: "disposed", stats: EMPTY_STATS });
+});
+
+it("reports the worker's drawn presentation after updating pointer layout", async () => {
+  const onPresentation = vi.fn(() => client.cssToPresentation(50, 50));
+  const { client, fake } = launch({ onPresentation });
+  client.connect();
+  expect(fake.commands.at(0)).toMatchObject({ k: "init" });
+  await fake.event(ready());
+  expect(fake.commands.find(({ k }) => k === "canvas")).toBeDefined();
+  await fake.event({ ...firstFrame, seq: null, sessionId: null });
+  expect(onPresentation).not.toHaveBeenCalled();
+  await fake.event(firstFrame);
+  expect(onPresentation).toHaveBeenLastCalledWith([1000, 500], "initial");
+  expect(onPresentation).toHaveLastReturnedWith({ x: 500, y: 250 });
+  await fake.event({ ...firstFrame, seq: 5 });
+  expect(onPresentation).toHaveBeenCalledOnce();
+  await fake.event({
+    ...firstFrame,
+    conn: 3,
+    seq: 1,
+    sessionId: "same-size",
+  });
+  expect(onPresentation).toHaveBeenCalledTimes(2);
+  expect(onPresentation).toHaveBeenLastCalledWith([1000, 500], "same-size");
+  await fake.event({
+    ...firstFrame,
+    conn: 4,
+    seq: 1,
+    sessionId: "resized",
+    presentation: [300, 900],
+    backing: [100, 300],
+  });
+  expect(onPresentation).toHaveBeenLastCalledWith([300, 900], "resized");
+  expect(onPresentation).toHaveLastReturnedWith({ x: 150, y: 450 });
 });
 
 it("merges latest frame geometry, preserves optional copies and translates observer and latency clocks", async () => {

@@ -27,6 +27,7 @@
 #include "rs2_diff.h"
 #include "rs2_golden_states.h"
 #include "rs2_snapshot.h"
+#include "rs_root_query.h"
 
 #ifndef GRC_GOLDEN6_DIR
 #error "GRC_GOLDEN6_DIR must be defined by CMakeLists.txt"
@@ -466,6 +467,62 @@ void test_matches_golden_patch_rs6() {
   check_against_golden("patch.rs6", all);
 }
 
+void test_refilled_session_viewport() {
+  namespace root = grc::rs;
+  Session session = golden::golden_session_v6(Encoding::Full, golden::kFullStreamId,
+                                              golden::kFullSessionId, Delivery::OutOfBand);
+  Session expected = session;
+  root::RootInfo after;
+  after.canvas_cull_mask = 7;
+  after.logical_size[0] = 1920;
+  after.logical_size[1] = 1080;
+  after.content_scale_mode = 1;
+  after.content_scale_aspect = 4;
+  after.content_scale_stretch = 1;
+  after.window_size[0] = 2520;
+  after.window_size[1] = 1080;
+  after.visible_rect = {0.0f, 0.0f, 2520.0f, 1080.0f};
+  after.final_transform = {1.0f, 0.0f, 0.0f, 1.0f, 12.0f, 34.0f};
+  after.canvas_xform = {1.0f, 0.0f, 0.0f, 1.0f, -8.0f, -4.0f};
+  after.font_oversampling = 1.25f;
+  after.snap_2d_transforms = true;
+  after.content_scale_factor = 2.0;
+  after.clear_color = {0.25f, 0.5f, 0.75f, 1.0f};
+
+  expected.viewport.canvas_cull_mask = 7;
+  expected.viewport.logical_size = {1920, 1080};
+  expected.viewport.stretch = {StretchMode::CanvasItems, StretchAspect::Expand, ScaleMode::Integer};
+  expected.viewport.root_size_policy = RootSizePolicy::Presentation;
+  expected.viewport.presentation_size = {2520, 1080};
+  expected.viewport.host_size_status = HostSizeStatus::Match;
+  expected.viewport.host_window_size = {2520, 1080};
+  expected.viewport.font_oversampling = 1.25f;
+  expected.viewport.snap_2d = {true, false};
+  expected.host_visible_rect = {0, 0, 2520, 1080};
+  expected.host_final_xform = {1, 0, 0, 1, 12, 34};
+  expected.root_canvas_xform = {1, 0, 0, 1, -8, -4};
+  expected.content_scale_factor = 2;
+  expected.clear_color = {0.25f, 0.5f, 0.75f, 1};
+
+  check(root::fill_session_viewport(session, after, RootSizePolicy::Presentation, after.window_size,
+                                    root::host_size_status(after, after.window_size)) &&
+            encode_session(session) == encode_session(expected),
+        "relayout refills all session viewport fields and blocks for a matching presentation");
+
+  after.snap_2d_transforms = false;
+  after.snap_2d_vertices = true;
+  after.font_oversampling = 0.0f;
+  expected.viewport.root_size_policy = RootSizePolicy::Observe;
+  expected.viewport.presentation_size = {1920, 1080};
+  expected.viewport.host_size_status = HostSizeStatus::DegenerateVisible;
+  expected.viewport.snap_2d = {false, true};
+  expected.viewport.font_oversampling = 1.0f;
+  check(root::fill_session_viewport(session, after, RootSizePolicy::Observe, after.logical_size,
+                                    root::host_size_status(after, after.logical_size)) &&
+            encode_session(session) == encode_session(expected),
+        "refilled observe session encodes the new settings and degenerate visible size");
+}
+
 void test_matches_golden_inline_rs6() {
   const Session session = golden::golden_session_v6(Encoding::Full, std::string(32, '3'),
                                                       "22222222222222222222222222222222",
@@ -574,6 +631,7 @@ void test_diff_patch_round_trip() {
 }  // namespace
 
 int main() {
+  test_refilled_session_viewport();
   test_matches_golden_full_rs6();
   test_matches_golden_patch_rs6();
   test_matches_golden_inline_rs6();

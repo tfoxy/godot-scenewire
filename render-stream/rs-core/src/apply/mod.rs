@@ -1646,10 +1646,14 @@ impl Applier {
     /// Carry advisory CPU pixels across a rebuild, independently of GPU residency.
     /// Prune against current names because the old applier may predate accepted transactions.
     pub fn inherit_loading_previews(&mut self, old: &mut Applier, v: &crate::validate::Validator) {
+        self.carry_loading_previews(old);
+        self.prune_loading_previews(v);
+    }
+
+    fn carry_loading_previews(&mut self, old: &mut Applier) {
         self.loading_previews = std::mem::take(&mut old.loading_previews);
         self.loading_preview_revision = old.loading_preview_revision;
         self.loading_previews_pruned_at = None;
-        self.prune_loading_previews(v);
     }
 
     fn prune_loading_previews(&mut self, v: &crate::validate::Validator) {
@@ -2390,6 +2394,38 @@ impl Applier {
         self.map_opacity_active = old.map_opacity_active;
     }
 
+    /// Carry GPU residency and advisory previews into a fresh live session. The first
+    /// transaction reconciles them with the new names, which the session header cannot supply.
+    pub fn inherit_session_residency(&mut self, mut old: Self) {
+        self.carry_loading_previews(&mut old);
+        old.retire_session_aliases();
+        let stream_version = self.stream_version;
+        let mut delivery = std::mem::take(&mut self.delivery);
+        delivery.refused.append(&mut old.delivery.refused);
+        self.inherit_residency(old);
+        self.delivery = delivery;
+        self.stream_version = stream_version;
+    }
+
+    /// Surface targets belong to the old session and their texture aliases must be recreated.
+    fn retire_session_aliases(&mut self) {
+        for id in self.surface_aliases.keys().copied().chain(
+            self.static_render.bakes.values().map(|bake| bake.texture),
+        ) {
+            self.resident.remove(&id);
+            self.list.free_texture(id);
+        }
+    }
+
+    /// Ids whose GPU textures or aliases need retirement when residency is discarded. Pending
+    /// frees can still name executor textures that already left the applier's size table.
+    pub fn into_session_texture_ids(mut self) -> impl Iterator<Item = Id> {
+        self.retire_session_aliases();
+        self.list.texture_sizes.into_keys().chain(
+            self.list.texture_ops.into_iter().map(|op| op.id()),
+        )
+    }
+
     /// Carry an old applier's unconsumed texture operations into a fresh applier, even when
     /// residency is deliberately rebuilt. The executor still owns textures named by queued
     /// frees and logical size changes. Move both payload stores with the queue so arena offsets
@@ -2847,10 +2883,11 @@ impl Applier {
             if keep.contains(&id) {
                 continue;
             }
-            let is_gone = state
-                .textures
-                .get(&id)
-                .is_none_or(|t| t.status == EntryStatus::Freed);
+            let is_gone = state.textures.get(&id).is_none_or(|t| {
+                t.status == EntryStatus::Freed
+                    || (self.first
+                        && (t.status != EntryStatus::Ok || self.resident[&id].kind != t.kind))
+            });
             if !is_gone {
                 continue;
             }

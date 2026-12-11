@@ -1,10 +1,10 @@
-// Arm-time root viewport query (render-stream-0.md
+// Root viewport query (render-stream-0.md
 // "Root adoption"). Version-neutral: it fills render-stream/2
 // (rs2_snapshot.h) values.
 //
 // The root viewport and its canvas exist before the capture library loads, so
 // their RIDs and state cannot be observed through the hooks. They are read back
-// once, right after the vptr store, through read-only ClassDB method binds
+// at arm and after a presentation change through read-only ClassDB method binds
 // (ptrcall), never through a RenderingServer slot:
 //
 //   1. Engine.get_main_loop()            -> SceneTree (checked with object_cast_to)
@@ -89,8 +89,7 @@ struct RootInfo {
   bool snap_2d_vertices = false;
   rs2::Xform stretch_transform = {0, 0, 0, 0, 0, 0};
 
-  // The root Window object (not owned; valid on the main thread at arm). Only
-  // root_enforce_min_size uses it.
+  // The root Window object, borrowed for main-thread resize calls.
   void *window = nullptr;
 };
 
@@ -174,9 +173,56 @@ const char *content_scale_stretch_name(std::int64_t stretch);
 // 1 keep / 2 keep_width / 3 keep_height / 4 expand; content_scale_stretch
 // 0 fractional / 1 integer. Returns false (leaving the RS-default value in
 // place for that field) when a value is outside its enum.
-bool stretch_from_window(const RootInfo &info, rs2::Stretch *out);
+inline bool stretch_from_window(const RootInfo &info, rs2::Stretch *out) {
+  bool ok = true;
+  switch (info.content_scale_mode) {
+  case 0: out->mode = rs2::StretchMode::Disabled; break;
+  case 1: out->mode = rs2::StretchMode::CanvasItems; break;
+  case 2: out->mode = rs2::StretchMode::Viewport; break;
+  default: ok = false; break;
+  }
+  switch (info.content_scale_aspect) {
+  case 0: out->aspect = rs2::StretchAspect::Ignore; break;
+  case 1: out->aspect = rs2::StretchAspect::Keep; break;
+  case 2: out->aspect = rs2::StretchAspect::KeepWidth; break;
+  case 3: out->aspect = rs2::StretchAspect::KeepHeight; break;
+  case 4: out->aspect = rs2::StretchAspect::Expand; break;
+  default: ok = false; break;
+  }
+  switch (info.content_scale_stretch) {
+  case 0: out->scale_mode = rs2::ScaleMode::Fractional; break;
+  case 1: out->scale_mode = rs2::ScaleMode::Integer; break;
+  default: ok = false; break;
+  }
+  return ok;
+}
 
-// Runs the read-only queries (1-12). Main thread, after the engine singletons
+// Fill the geometry and render settings carried in each session header.
+inline bool fill_session_viewport(rs2::Session &session, const RootInfo &root,
+                                  rs2::RootSizePolicy policy, const std::int32_t presentation[2],
+                                  rs2::HostSizeStatus host_status) {
+  auto &viewport = session.viewport;
+  viewport.canvas_cull_mask = root.canvas_cull_mask;
+  viewport.root_canvas = rs2::kRootCanvasId;
+  viewport.logical_size = {root.logical_size[0], root.logical_size[1]};
+  viewport.stretch = {};
+  const bool stretch_ok = stretch_from_window(root, &viewport.stretch);
+  viewport.root_size_policy = policy;
+  viewport.presentation_size = {presentation[0], presentation[1]};
+  viewport.host_size_status = host_status;
+  viewport.host_window_size = {root.window_size[0], root.window_size[1]};
+  // Keep the header valid if the oversampling query failed.
+  viewport.font_oversampling = root.font_oversampling > 0.0f ? root.font_oversampling : 1.0f;
+  viewport.snap_2d = {root.snap_2d_transforms, root.snap_2d_vertices};
+  session.clear_color = root.clear_color;
+  session.root_canvas_xform = root.canvas_xform;
+  session.host_visible_rect = root.visible_rect;
+  session.host_final_xform = root.final_transform;
+  session.content_scale_factor = static_cast<float>(root.content_scale_factor);
+  return stretch_ok;
+}
+
+// Runs the read-only queries on the main thread, after the engine singletons
 // and the SceneTree exist (the library arms inside the fixture autoload's
 // _enter_tree, which satisfies both).
 RootInfo root_query_run();
@@ -193,6 +239,13 @@ bool root_enforce_min_size(const RootInfo &info, std::string *detail);
 // of a W x H window. Same contract as root_enforce_min_size.
 bool root_set_min_size(const RootInfo &info, std::int32_t width, std::int32_t height,
                        std::string *detail);
+
+// Check both setters before starting a resize. Write the minimum first so a shrink is allowed.
+bool root_resize_available(const RootInfo &info, std::string *detail);
+void root_set_size(const RootInfo &info, std::int32_t width, std::int32_t height);
+
+// The process-frame index stays constant through the end-of-frame capture callback.
+std::int64_t root_process_frame();
 
 // LS3: Window.get_min_size on the root window, read at the arm so the disarm can restore it, and
 // Window.set_min_size(W, H) with no validation (the restore writes back whatever was there,

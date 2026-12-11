@@ -88,32 +88,103 @@ await withQuietLock(
         ["cached_copy_cases", "browser_static_copy_pixels", 64],
         ["reset_copy_cases", "browser_static_reset_clears_copies", 1],
         ["loading_preview_cases", "browser_loading_preview_pixels", 12],
+        ["live_presentation_reset", "browser_live_presentation_reset", 1],
+        [
+          "live_reset_pending_releases",
+          "browser_live_reset_pending_releases",
+          1,
+        ],
+        [
+          "context_loss_before_session_released",
+          "BrowserLiveResetContextLoss",
+          1,
+          { release: true, afterAccept: false },
+        ],
+        [
+          "context_loss_before_session_kept",
+          "BrowserLiveResetContextLoss",
+          1,
+          { release: false, afterAccept: false },
+        ],
+        [
+          "context_loss_after_accept_released",
+          "BrowserLiveResetContextLoss",
+          1,
+          { release: true, afterAccept: true },
+        ],
+        [
+          "context_loss_after_accept_kept",
+          "BrowserLiveResetContextLoss",
+          1,
+          { release: false, afterAccept: true },
+        ],
       ] as const;
       const report: Record<string, number> = {
         passed: 0,
         failed: 0,
         skipped: 0,
       };
-      for (const [label, name, expected] of cases) {
+      for (const [label, name, expected, contextLoss] of cases) {
         // A Rust panic aborts its wasm instance; reload for an independent regression result.
         await page.reload();
         try {
-          const result = await page.evaluate(async (name) => {
-            const moduleUrl = "/static_tests.js";
-            const tests = await import(moduleUrl);
-            await tests.default();
-            return tests[name](
-              document.getElementById("target"),
-              document.createElement("canvas"),
-            );
-          }, name);
+          const result = await page.evaluate(
+            async ({ name, contextLoss }) => {
+              const moduleUrl = "/static_tests.js";
+              const tests = await import(moduleUrl);
+              await tests.default();
+              const canvas = document.querySelector("canvas");
+              if (!canvas) throw new Error("missing target canvas");
+              if (!contextLoss)
+                return tests[name](canvas, document.createElement("canvas"));
+
+              const { release, afterAccept } = contextLoss;
+              const regression = new tests[name](canvas, release);
+              const ext = canvas
+                .getContext("webgl2")
+                ?.getExtension("WEBGL_lose_context");
+              if (!ext) throw new Error("missing WEBGL_lose_context");
+              if (afterAccept) {
+                regression.reset();
+                regression.accept_replacement();
+              }
+              const contextEvents = {
+                waitFor(event: string) {
+                  return new Promise<void>((resolve, reject) => {
+                    const signal = AbortSignal.timeout(10000);
+                    signal.addEventListener(
+                      "abort",
+                      () => reject(new Error(`timed out waiting for ${event}`)),
+                      { once: true },
+                    );
+                    canvas.addEventListener(event, () => resolve(), {
+                      once: true,
+                      signal,
+                    });
+                  });
+                },
+              };
+              const lost = contextEvents.waitFor("webglcontextlost");
+              ext.loseContext();
+              await lost;
+              if (!afterAccept) regression.reset();
+              // Let the loss event finish dispatching and commit preventDefault before restoring.
+              await new Promise((resolve) => setTimeout(resolve, 0));
+              const restored = contextEvents.waitFor("webglcontextrestored");
+              ext.restoreContext();
+              await restored;
+              regression.check_restored(afterAccept);
+              regression.free();
+            },
+            { name, contextLoss },
+          );
           assert.equal(result ?? 1, expected);
           report[label] = expected;
           report.passed += expected;
-          console.log(`PASS ${name}: ${expected} cases`);
+          console.log(`PASS ${label}: ${expected} cases`);
         } catch (error) {
           report.failed++;
-          console.error(`FAIL ${name}: ${error}`);
+          console.error(`FAIL ${label}: ${error}`);
         }
       }
       writeFileSync(

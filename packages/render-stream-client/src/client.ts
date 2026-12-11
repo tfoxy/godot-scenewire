@@ -265,6 +265,8 @@ export interface RenderStreamClientOptions {
    * unbounded). Change them at runtime with `setFrameCap(mode, bounds)`. */
   frameCapBounds?: RenderStreamFrameCapBounds;
   onStatus?: (s: RenderStreamStatus) => void;
+  /** The first drawn frame for a changed presentation size or session ID. Size is in host pixels. */
+  onPresentation?: (presentation: [number, number], sessionId: string) => void;
 }
 
 /** A point in the game's input space (the host window's px) and the item drawn there. */
@@ -304,9 +306,9 @@ export interface RenderStreamClient {
   /** A presentation-space point as the game sees it: the topmost drawn item under it, and
    * the point through the inverse of that item's effective override (so a tap on a raised card
    * is where the game has the card). With no item under it the point is unchanged and `item` is
-   * null. Null before the core is up. */
+   * null. Returns null while the active session awaits its first draw. */
   toGame(x: number, y: number): GamePoint | null;
-  /** `cssToPresentation` then `toGame`: null on a letterbox bar. */
+  /** `cssToPresentation` then `toGame`, returning null on a letterbox bar or before a draw. */
   clientToGame(clientX: number, clientY: number): GamePoint | null;
   /** Stops the frame loop, closes the connection (1000), aborts a core load and in-flight GETs,
    * frees every wasm-bindgen object, loses the WebGL context and drops the instance. Idempotent. */
@@ -388,6 +390,7 @@ type ClientScope =
       clock: LoopClock;
       document?: undefined;
       onHintsChanged?: undefined;
+      onSession?: undefined;
     }
   | {
       canvas: OffscreenCanvas;
@@ -396,6 +399,7 @@ type ClientScope =
       document: null;
       latProbe: LatProbe | null;
       onHintsChanged?(): void;
+      onSession?(keepStreaming: boolean): void;
       takeLoadedCore?(): Awaited<ReturnType<typeof loadCore>> | undefined;
     };
 
@@ -666,8 +670,10 @@ class Client implements RenderStreamClient {
   /** One factory per client: the sticky fallback and the WebTransport cache live in it. */
   private readonly carrierFactory: RenderStreamTransportFactory;
   private disposed = false;
-  /** The session's presentation size (null before its record). */
+  /** The last drawn presentation stays in use while the next session starts. */
   private presentation: [number, number] | null = null;
+  private presentationSessionId: string | null = null;
+  private sessionPresentation: [number, number] | null = null;
   private readonly onLost = (e: Event) => {
     // Keep the context restorable; the loop holds until the restore.
     e.preventDefault();
@@ -798,6 +804,10 @@ class Client implements RenderStreamClient {
     const { canvas } = this.scope;
     return {
       seq: this.loop?.drawnSeq ?? null,
+      sessionId:
+        this.sessionPresentation === null
+          ? null
+          : (this.loop?.drawnSessionId ?? null),
       presentation: this.presentation,
       backing: [canvas.width, canvas.height] as [number, number],
     };
@@ -913,11 +923,12 @@ class Client implements RenderStreamClient {
   }
 
   cssToPresentation(clientX: number, clientY: number): Point | null {
-    if (this.disposed || this.presentation === null) return null;
+    const presentation = this.presentation ?? this.sessionPresentation;
+    if (this.disposed || presentation === null) return null;
     const canvas = this.pageCanvas;
     if (canvas === null) return null;
     return clientToPresentation(
-      readLayout(canvas, this.presentation),
+      readLayout(canvas, presentation),
       clientX,
       clientY,
     );
@@ -929,12 +940,17 @@ class Client implements RenderStreamClient {
       throw new TypeError(
         "render-stream client: CSS coordinates require a page canvas",
       );
-    const l = readLayout(canvas, this.presentation);
+    const l = readLayout(canvas, this.presentation ?? this.sessionPresentation);
     return presentationToClient(l, r);
   }
 
   toGame(x: number, y: number): GamePoint | null {
-    if (this.disposed || this.core === null) return null;
+    if (
+      this.disposed ||
+      this.core === null ||
+      this.loop?.drawnSessionId == null
+    )
+      return null;
     this.ext?.flushHitFilters();
     const m = this.core.toGame(x, y);
     if (m.length !== 3) return null;
@@ -964,7 +980,12 @@ class Client implements RenderStreamClient {
     return {
       cssToPresentation: (x, y) => this.cssToPresentation(x, y),
       query: () => {
-        if (this.disposed || this.core === null) return null;
+        if (
+          this.disposed ||
+          this.core === null ||
+          this.loop?.drawnSessionId == null
+        )
+          return null;
         if (this.ext) return this.ext.query;
         bare ??= coreItemQuery(() => this.core);
         return bare;
@@ -998,6 +1019,28 @@ class Client implements RenderStreamClient {
       .getContext("webgl2", this.contextAttributes)
       ?.getExtension("WEBGL_lose_context")
       ?.loseContext();
+  }
+
+  private present(size: [number, number], sessionId: string): void {
+    if (
+      this.presentationSessionId === sessionId &&
+      this.presentation?.[0] === size[0] &&
+      this.presentation[1] === size[1]
+    )
+      return;
+    this.presentation = size;
+    this.presentationSessionId = sessionId;
+    const notify = this.o.onPresentation;
+    if (!notify) return;
+    // Let the draw finish its accounting before calling consumer code.
+    queueMicrotask(() => {
+      if (this.disposed) return;
+      try {
+        notify([...size], sessionId);
+      } catch {
+        // A product callback cannot fail the stream.
+      }
+    });
   }
 
   private status(s: RenderStreamStatus): void {
@@ -1210,10 +1253,11 @@ class Client implements RenderStreamClient {
       prefetchBudgetBytes: this.o.prefetchBudgetBytes,
       frameCap: this.frameCap,
       frameCapBounds: this.frameCapBounds,
-      onSession: (m) => {
-        const v = m.viewport;
-        this.presentation = v?.presentation_size ?? v?.logical_size ?? null;
+      onSession: (keepStreaming, presentation) => {
+        this.sessionPresentation = presentation;
+        this.scope.onSession?.(keepStreaming);
       },
+      onPresentation: (size, sessionId) => this.present(size, sessionId),
       onStatus: (s) => this.status(s),
       clock,
       canvasContext: gl,

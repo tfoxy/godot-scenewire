@@ -82,6 +82,69 @@ void test_refusals() {
     worker.join();
   }
 }
+void test_presentation() {
+  Api api;
+  int requests = 0;
+  const auto present = [&](const grc::rs::capture::PresentationOptions &size, std::string *) {
+    ++requests;
+    if (size.width == 1 && size.height == 16384) api.presentation_changed("1x16384", "new-session");
+    return true;
+  };
+  const Value::Object valid{{"width", 1}, {"height", 16384}};
+  for (State state : {State::Loading, State::Standby, State::Arming, State::Ended,
+                      State::Disarming, State::Refused}) {
+    api.loaded(state);
+    check(api.set_presentation(valid, present) != 0 && requests == 0 && !api.any(),
+          "only armed capture can change presentation");
+  }
+  api.armed({{"root_size", "640x360"}, {"session_id", "old-session"}}, false);
+  std::thread worker([&] {
+    check(api.set_presentation(valid, present) != 0 && api.last_refusal() == "not-main-thread",
+          "presentation requires the main thread");
+  });
+  worker.join();
+  check(api.set_presentation(valid, present, true) == 44 &&
+            api.last_refusal() == "recording-active" && requests == 0 && !api.any(),
+        "presentation refuses active file recording without invoking the resize backend");
+
+  for (const auto &invalid : std::vector<Value::Object>{
+      {{"width", 0}}, {{"height", -1}}, {{"height", 16385}}, {{"width", std::int64_t(1) << 32}},
+      {{"width", 1.0}}, {{"height", "1"}}, {{"width", true}}, {{"depth", 1}}}) {
+    check(api.set_presentation(invalid, present) == 31 &&
+              api.last_refusal() == "presentation-config-invalid",
+          "presentation rejects invalid options");
+  }
+  // Clear any signals emitted by an erroneous request before checking the accepted request.
+  api.take_signals();
+  requests = 0;
+  check(api.set_presentation(valid, present) == 0 && requests == 1,
+        "armed capture accepts both dimension limits");
+  const auto signals = api.take_signals();
+  const auto *info = signals.size() == 1 && signals[0].name == "presentation_changed" &&
+                             signals[0].args.size() == 1
+      ? std::get_if<Value::Object>(&signals[0].args[0].data) : nullptr;
+  check(info && info->count("root_size") &&
+            std::get<std::string>(info->at("root_size").data) == "1x16384" &&
+            std::get<std::string>(api.state().at("root_size").data) == "1x16384",
+        "presentation signal and state expose the same root size");
+  check(info && info->count("session_id") &&
+            std::get<std::string>(info->at("session_id").data) == "new-session",
+        "presentation signal carries the replacement session ID");
+  check(api.set_presentation({}, [](const auto &size, auto *) {
+    return !size.width && !size.height;
+  }) == 0, "presentation forwards omitted dimensions to the root policy");
+  check(api.set_presentation({}, [](const auto &, auto *detail) {
+    *detail = "width and height are required";
+    return false;
+  }) == 31 && api.detail() == "width and height are required", "root policy may refuse options");
+
+  api.schedule_disarm({});
+  check(api.set_presentation(valid, present) != 0, "presentation refuses pending disarm");
+  api.loaded(State::Armed);
+  api.shutdown({});
+  check(api.set_presentation(valid, present) != 0 && api.last_refusal() == "capture-shutdown",
+        "presentation refuses shutdown");
+}
 void test_lifecycle() {
   Api api;
   check(!api.called() && !api.can_arm() && api.phase() == State::Loading, "initial loading");
@@ -442,6 +505,7 @@ void test_teardown() {
 }
 }
 int main() {
+  test_presentation();
   test_env_disarm();
   test_refusals();
   test_lifecycle();

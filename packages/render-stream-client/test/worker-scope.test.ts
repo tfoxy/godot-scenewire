@@ -535,9 +535,15 @@ it.each([
   };
   canvas.getContext.mockReturnValue(gl);
   const removeListener = vi.spyOn(canvas, "removeEventListener");
+  const designWidths: (number | undefined)[] = [];
+  let designWidth: number | undefined;
   const extension: SplitExtension = {
     id: "shift",
+    onSession(session) {
+      designWidth = session.presentation?.[0];
+    },
     beforeDraw({ overrides }) {
+      designWidths.push(designWidth);
       overrides.translate(21, 8, 2);
     },
   };
@@ -578,13 +584,19 @@ it.each([
     );
     socket.onmessage?.({ data: Uint8Array.of(1).buffer });
     socket.onmessage?.({ data: Uint8Array.of(2).buffer });
+    expect(client.readDrawState().sessionId).toBeNull();
     frame?.(performance.now());
+    expect(client.readDrawState()).toMatchObject({
+      sessionId: "session",
+      presentation: [300, 150],
+    });
     expect(onStatus.mock.calls.map(([status]) => status)).toEqual([
       { kind: "connecting" },
       { kind: "connecting" },
       { kind: "streaming", firstFrame: false },
       { kind: "streaming", firstFrame: true },
     ]);
+    expect(designWidths).toEqual([300]);
     expect(setOverrides).toHaveBeenCalledOnce();
     const [ids, values] = setOverrides.mock.calls[0];
     expect([...ids]).toEqual([21]);

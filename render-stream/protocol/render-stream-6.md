@@ -95,7 +95,7 @@ object). Every other key and value is exactly as render-stream-5.md's `viewport`
 - `font_oversampling` is `Viewport.get_oversampling()` (a float32, always positive) -- the ONLY
   JSON-embedded float this wire carries (see "As built" for its canonical decimal form).
 - `snap_2d` carries the root's `snap_2d_transforms_to_pixel`/`_vertices_to_pixel` project settings,
-  read once at arm; a runtime change to either stays `unobserved`
+  read when capture prepares a session header. Changes between headers stay `unobserved`
   (`viewport_set_snap_2d_transforms_to_pixel`/`_vertices_to_pixel` are unhooked).
 
 New invariant, `viewport-entry`: `presentation_size` must equal `logical_size` unless
@@ -169,12 +169,12 @@ still sorts before every item-level one):
   -- like `canvas-light` at /5, forward-only: well-formedness (the `op` is one of the two/one
   spellings above) is all a decoder can check, since neither call's argument travels on the wire.
 - `global-canvas-transform` is NOT sticky: it is present only in a transaction where the live
-  global canvas transform differs (bitwise float32) from the session's arm-time
-  `host_final_xform`, and absent once it matches again. Like `canvas-repeat`, this is forward-only
-  -- the live transform itself is never wire-visible, only the session's one arm-time snapshot.
+  global canvas transform differs (bitwise float32) from the session's
+  `host_final_xform`, and absent once it matches again. Like `canvas-repeat`, this is forward-only.
+  The wire carries the transform sampled for the session header.
 - `snap-2d`: present in every transaction of a session whose `viewport.snap_2d.transforms` or
   `.vertices` is `true` (a session-level constant, not a per-frame condition: the snap setters are
-  unhooked, so only the arm-time value is ever known), and absent from every transaction of a
+  unhooked, so the header supplies the value), and absent from every transaction of a
   session where both are `false`. New invariant (`unsupported-mismatch`, extended): checked against
   `session.viewport.snap_2d` for the whole stream, both ways.
 

@@ -263,7 +263,7 @@ struct Method {
   bool flipbook = false;
 };
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
-                    {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
+                    {"set_presentation", false}, {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
                     {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true}};
 void call(void *data, GDExtensionClassInstancePtr,
           const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
@@ -435,7 +435,7 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }
   for (const char *signal : {"armed", "disarmed", "arm_failed", "stream_ended", "client_connected", "client_left",
-                             "texture_prepare_done"}) {
+                             "texture_prepare_done", "presentation_changed"}) {
     StringName name(signal);
     bool client = std::strncmp(signal, "client_", 7) == 0;
     bool reason = std::strcmp(signal, "arm_failed") == 0 || std::strcmp(signal, "stream_ended") == 0;
@@ -462,7 +462,8 @@ void gd_capture_emit(const Signal &signal) {
   if (signal.args.size() > 1) write(signal.args[1], &b.v);
   GDExtensionCallError e{};
   const auto argc = signal.args.size() + 1;
-  if (signal.name == "texture_prepare_done" || signal.name == "disarmed") {
+  if (signal.name == "texture_prepare_done" || signal.name == "disarmed" ||
+      signal.name == "presentation_changed") {
     // Awaiters can resume inline and submit work or release RIDs. Let Godot emit after
     // the capture frame callback returns, even for connections without CONNECT_DEFERRED.
     alignas(8) std::uint8_t callable[16];

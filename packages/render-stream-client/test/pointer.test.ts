@@ -11,6 +11,7 @@ import {
   presentationToClient,
   readLayout,
 } from "../src/pointer";
+import { harness, msg, tx } from "./fakes";
 
 const layout = (o: Partial<PictureLayout> & { box: PictureLayout["box"] }) =>
   ({
@@ -182,6 +183,66 @@ describe("picture layout", () => {
     expect(l.backing).toEqual([1920, 1080]);
     expect(l.box.x).toBe(10);
     expect(l.box.y).toBe(20);
+    canvas.remove();
+  });
+
+  it("keeps pointer mapping on the drawn frame until a new aspect presents", () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 300;
+    canvas.height = 150;
+    canvas.style.objectFit = "contain";
+    Object.defineProperties(canvas, {
+      clientWidth: { value: 300 },
+      clientHeight: { value: 300 },
+    });
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300);
+    document.body.append(canvas);
+    const drawn: PictureLayout[] = [];
+    const h = harness(2, {
+      onPresentation(size) {
+        drawn.push(readLayout(canvas, size, [size[0] / 2, size[1] / 2]));
+      },
+    });
+    const beginSession = (size: [number, number]) => {
+      h.last().on.open();
+      h.last().on.message(
+        msg({
+          kind: "session",
+          meta: { viewport: { presentation_size: size } },
+        }),
+      );
+    };
+    h.loop.connect();
+    beginSession([600, 300]);
+    expect(drawn).toHaveLength(0);
+    h.last().on.message(tx(1));
+    h.clock.frame();
+    expect(drawn).toHaveLength(1);
+    const [landscape] = drawn;
+    expect(clientToPresentation(landscape, 150, 50)).toBeNull();
+    expect(clientToPresentation(landscape, 100, 150)).toEqual({
+      x: 200,
+      y: 150,
+    });
+
+    h.last().on.close(4000, "presentation");
+    beginSession([300, 600]);
+    h.last().on.message(tx(1));
+    expect(drawn).toHaveLength(1);
+    h.clock.frame();
+    expect(drawn).toHaveLength(2);
+    const portrait = drawn[1];
+    expect(clientToPresentation(portrait, 150, 50)).toEqual({ x: 150, y: 100 });
+    expect(clientToPresentation(portrait, 50, 150)).toBeNull();
+    expect(
+      presentationToClient(portrait, { x: 0, y: 0, w: 300, h: 600 }),
+    ).toEqual({
+      x: 75,
+      y: 0,
+      w: 150,
+      h: 300,
+    });
+    h.loop.dispose();
     canvas.remove();
   });
 });

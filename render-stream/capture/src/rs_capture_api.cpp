@@ -157,6 +157,42 @@ int Api::disarm(const Value::Object &options) {
   }
   return 0;
 }
+int Api::set_presentation(const Value::Object &options, const Present &present,
+                          bool recording_active) {
+  if (std::this_thread::get_id() != main_) return refuse(2, "not-main-thread");
+  if (shutting_down_) return refuse(2, "capture-shutdown");
+  called_.store(true, std::memory_order_relaxed);
+  if (pending_disarm_ || state_ == State::Arming || state_ == State::Disarming)
+    return refuse(44, "busy");
+  if (state_ != State::Armed) return refuse(3, "not-armed");
+  if (recording_active) return refuse(44, "recording-active");
+
+  PresentationOptions size;
+  for (const auto &[key, value] : options) {
+    if (key != "width" && key != "height") {
+      detail_ = "unknown presentation option";
+      return refuse(31, "presentation-config-invalid");
+    }
+    const auto *dimension = std::get_if<std::int64_t>(&value.data);
+    if (!dimension || *dimension < 1 || *dimension > 16384) {
+      detail_ = key + " must be an int from 1 to 16384";
+      return refuse(31, "presentation-config-invalid");
+    }
+    (key == "width" ? size.width : size.height) = static_cast<std::int32_t>(*dimension);
+  }
+  // The capture backend supplies the active root policy.
+  if (!present) return refuse(2, "presentation-unavailable");
+  if (!present(size, &detail_)) return refuse(31, "presentation-config-invalid");
+  return 0;
+}
+
+void Api::presentation_changed(std::string root_size, std::string session_id) {
+  info_["root_size"] = root_size;
+  if (!session_id.empty()) info_["session_id"] = session_id;
+  queue({"presentation_changed", {Value::Object{{"root_size", std::move(root_size)},
+                                                {"session_id", std::move(session_id)}}}});
+}
+
 Value::Object Api::state(std::uint64_t frame, Value::Object registry) const {
   if (std::this_thread::get_id() != main_) return {{"error", "not-main-thread"}};
   called_.store(true, std::memory_order_relaxed);
