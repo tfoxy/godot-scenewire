@@ -135,7 +135,7 @@ func _verify() -> void:
 					}, "", false))
 					if cancelled:
 						print("verified Godot AtlasTexture flip-book begin, cancel and page release")
-						quit()
+						await _verify_rearm_audio(capture)
 						return
 					if frame_texture != 0:
 						var tables: Dictionary = meta.get("state", meta)
@@ -155,6 +155,63 @@ func _verify() -> void:
 						frame_texture = 0
 		await process_frame
 	_fail("live connection closed before the cancellation")
+
+
+func _verify_rearm_audio(capture: Object) -> void:
+	var token_path := OS.get_environment("GRC_EVIDENCE_DIR").path_join("live-track-audio-token")
+	var first_credential := FileAccess.get_file_as_string(token_path).strip_edges()
+	if first_credential.is_empty():
+		_fail("arm 1 did not publish a root audio credential")
+		return
+	if capture.call("disarm", {"linger_ms": 0}) != OK:
+		_fail("could not disarm capture")
+		return
+	await Signal(capture, "disarmed")
+	capture.connect("arm_failed", func(reason: String) -> void: _fail("arm 2 failed: " + reason),
+		CONNECT_ONE_SHOT)
+	if capture.call("arm", {}) != OK:
+		_fail("could not request arm 2")
+		return
+	var info: Dictionary = await Signal(capture, "armed")
+	if info.get("arm_index") != 2:
+		_fail("expected arm 2, got %s" % info.get("arm_index"))
+		return
+	# Read at the signal, as a consumer does when the new listener is announced.
+	var credential := FileAccess.get_file_as_string(token_path).strip_edges()
+	if credential.is_empty():
+		_fail("arm 2 did not publish a root audio credential")
+		return
+
+	var track := WebSocketPeer.new()
+	track.supported_protocols = PackedStringArray(["render-stream-audio.1"])
+	if track.connect_to_url("ws://%s/render-stream" % info["listen"]) != OK:
+		_fail("could not connect to the arm 2 audio track")
+		return
+	while track.get_ready_state() == WebSocketPeer.STATE_CONNECTING:
+		await process_frame
+		track.poll()
+	var hello := {
+		"type": "track-hello", "protocol": "render-stream-audio/1", "kind": "audio",
+		"formats": ["gsw-audio/1"], "credential": credential,
+	}
+	if track.get_ready_state() != WebSocketPeer.STATE_OPEN or track.send_text(JSON.stringify(hello)) != OK:
+		_fail("could not send the arm 2 audio hello")
+		return
+	while track.get_ready_state() == WebSocketPeer.STATE_OPEN:
+		await process_frame
+		track.poll()
+		if track.get_available_packet_count() > 0:
+			var reply: Dictionary = JSON.parse_string(track.get_packet().get_string_from_utf8())
+			if reply.get("type") != "track-ready" or reply.get("kind") != "audio":
+				_fail("arm 2 audio hello with root credential got %s" % reply)
+				return
+			if credential == first_credential:
+				_fail("arm 2 reused the arm 1 audio credential")
+				return
+			print("verified audio track using the root credential on arm 2")
+			quit()
+			return
+	_fail("arm 2 audio track closed before its reply: %s" % track.get_close_reason())
 
 
 func _fail(message: String) -> void:
