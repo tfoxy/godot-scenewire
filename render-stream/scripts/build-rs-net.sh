@@ -8,7 +8,7 @@
 # nothing else. Also builds the wtransport probe client rs-net/target/release/rs-net-probe (scripts/test/self-test-wt-interop.ts)
 # and, unless --no-test, runs the crate's tests (a wtransport client against an in-crate fake host).
 #
-# Usage: render-stream/scripts/build-rs-net.sh [--target linux|windows|macos] [--no-test]
+# Usage: render-stream/scripts/build-rs-net.sh [--target linux|windows|macos] [--no-test] [--no-dev-paths]
 # Windows cross-builds the DLL and test executables (never runs them on the Linux host), writing
 # capture/build-windows/rs-net/rs-net-build.json with their paths and the DLL's exports/imports.
 # --target windows --manifest-template FILE also installs the test executables and merges them
@@ -35,6 +35,7 @@ NET="${RS}/rs-net"
 OUT="${RS}/capture/build"
 
 test=1
+dev_paths=1
 target=linux
 manifest_template=""
 if [ "${1:-}" = --target ]; then
@@ -43,19 +44,32 @@ if [ "${1:-}" = --target ]; then
   shift 2
 fi
 if [ "$target" = windows ] && [ "${1:-}" = --manifest-template ]; then
-  [ "$#" -eq 2 ] || { echo 'build-rs-net: --manifest-template requires a file' >&2; exit 2; }
+  [ "$#" -ge 2 ] || { echo 'build-rs-net: --manifest-template requires a file' >&2; exit 2; }
   manifest_template="$2"
   shift 2
 fi
-if [ "$#" -gt 1 ] || [[ "$target" != linux && "$target" != windows && "$target" != macos ]]; then
-  echo "usage: $0 [--target linux|windows|macos] [--no-test]" >&2
+usage() {
+  echo "usage: $0 [--target linux|windows|macos] [--no-test] [--no-dev-paths]" >&2
   exit 2
+}
+[[ "$target" = linux || "$target" = windows || "$target" = macos ]] || usage
+for arg in "$@"; do
+  case "$arg" in
+    --no-test) test=0 ;;
+    --no-dev-paths) dev_paths=0 ;;
+    *) usage ;;
+  esac
+done
+cargo_features=(--features rtc)
+if [ "$dev_paths" = 0 ]; then
+  cargo_features+=(--no-default-features)
 fi
-case "${1:-}" in
-  --no-test) test=0 ;;
-  "") ;;
-  *) echo "usage: $0 [--target linux|windows|macos] [--no-test]" >&2; exit 2 ;;
-esac
+
+scan_dev_paths() {
+  if [ "$dev_paths" = 0 ]; then
+    bash "$HERE/check-dev-paths-strings.sh" --kind net "$1"
+  fi
+}
 
 if [ "$target" = macos ]; then
   if [ "$(uname -s)" != Darwin ]; then
@@ -63,13 +77,15 @@ if [ "$target" = macos ]; then
     exit 2
   fi
   OUT="$RS/capture/build/macos/bundle"
+  [ "$dev_paths" = 1 ] || OUT="$RS/capture/build/macos/no-dev-paths/bundle"
   mkdir -p "$OUT"
   sdk="$(xcrun --show-sdk-path)"
   for triple in aarch64-apple-darwin x86_64-apple-darwin; do
     minimum=10.15
     [ "$triple" != aarch64-apple-darwin ] || minimum=11.0
     SDKROOT="$sdk" MACOSX_DEPLOYMENT_TARGET="$minimum" \
-      cargo build --offline --locked --release --features rtc --target "$triple" --manifest-path "$NET/Cargo.toml"
+      cargo build --offline --locked --release "${cargo_features[@]}" --target "$triple" --manifest-path "$NET/Cargo.toml"
+    scan_dev_paths "$NET/target/$triple/release/librender_stream_net.dylib"
   done
   case "$(uname -m)" in
     arm64) host_triple=aarch64-apple-darwin; minimum=11.0 ;;
@@ -78,7 +94,7 @@ if [ "$target" = macos ]; then
   esac
   if [ "$test" = 1 ]; then
     SDKROOT="$sdk" MACOSX_DEPLOYMENT_TARGET="$minimum" \
-      cargo test --offline --locked --release --features rtc --target "$host_triple" --manifest-path "$NET/Cargo.toml"
+      cargo test --offline --locked --release "${cargo_features[@]}" --target "$host_triple" --manifest-path "$NET/Cargo.toml"
   fi
   install_tmp="$(mktemp "$OUT/librender_stream_net.dylib.XXXXXX")"
   trap 'rm -f "${install_tmp}"' EXIT
@@ -88,6 +104,7 @@ if [ "$target" = macos ]; then
   install_name_tool -id '@rpath/librender_stream_net.dylib' "$install_tmp"
   codesign -s - --force "$install_tmp"
   python3 -I "$HERE/m-net-check.py" --json "$OUT/rs-net-check.json" "$install_tmp"
+  scan_dev_paths "$install_tmp"
   mv -f "$install_tmp" "$OUT/librender_stream_net.dylib"
   # The probe runs natively on each matrix runner; only the module is distributed universally.
   cp "$NET/target/$host_triple/release/rs-net-probe" "$OUT/rs-net-probe"
@@ -134,8 +151,8 @@ if [ "$target" = windows ]; then
   # Keep the cross flags local to this invocation. -static also covers llvm-mingw's unwind and
   # compiler runtime; the PE import gate below proves that no runtime DLL escaped the link.
   export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_RUSTFLAGS='-C target-feature=+crt-static -C link-arg=-static'
-  cargo build --offline --locked --release --features rtc --target "$triple" --manifest-path "$NET/Cargo.toml"
-  cargo test --offline --locked --release --features rtc --no-run --target "$triple" \
+  cargo build --offline --locked --release "${cargo_features[@]}" --target "$triple" --manifest-path "$NET/Cargo.toml"
+  cargo test --offline --locked --release "${cargo_features[@]}" --no-run --target "$triple" \
     --manifest-path "$NET/Cargo.toml" --message-format=json >"$OUT/test-artifacts.jsonl"
   lib="$NET/target/$triple/release/render_stream_net.dll"
   install_tmp="$(mktemp "$OUT/render_stream_net.dll.XXXXXX")"
@@ -144,6 +161,7 @@ if [ "$target" = windows ]; then
   "$LLVM_MINGW_ROOT/bin/llvm-strip" --strip-all -o "$install_tmp" "$lib"
   python3 -I "$HERE/w-imports.py" --objdump "$LLVM_MINGW_ROOT/bin/llvm-objdump" \
     --expect-exports grc_net_module_v1,grc_net_rtc_v1,grc_net_tls_v1 --json "$OUT/w-imports.json" "$install_tmp"
+  scan_dev_paths "$install_tmp"
   mv -f "$install_tmp" "$OUT/render_stream_net.dll"
   llvm_mingw_record "$OUT/toolchain.json"
   python3 -I - "$OUT" "$triple" "$(rustc --version)" "$(cargo --version)" "$manifest_template" \
@@ -193,9 +211,9 @@ PYWINDOWS
   exit 0
 fi
 
-cargo build --offline --locked --release --features rtc --manifest-path "${NET}/Cargo.toml"
+cargo build --offline --locked --release "${cargo_features[@]}" --manifest-path "${NET}/Cargo.toml"
 if [ "${test}" = 1 ]; then
-  cargo test --offline --locked --release --features rtc --manifest-path "${NET}/Cargo.toml"
+  cargo test --offline --locked --release "${cargo_features[@]}" --manifest-path "${NET}/Cargo.toml"
 fi
 
 lib="${NET}/target/release/librender_stream_net.so"
@@ -217,6 +235,7 @@ mkdir -p "${OUT}"
 install_tmp="$(mktemp "${OUT}/librender_stream_net.so.XXXXXX")"
 trap 'rm -f "${install_tmp}"' EXIT
 cp "${lib}" "${install_tmp}"
+scan_dev_paths "$install_tmp"
 mv -f "${install_tmp}" "${OUT}/librender_stream_net.so"
 
 cat >"${OUT}/rs-net-build.json" <<JSON

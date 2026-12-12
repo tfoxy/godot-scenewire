@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Configure, build and unit-test the gate -1 capture library.
 #
-# Usage: render-stream/scripts/build-capture.sh [--target linux|windows|linux-libcxx|macos] [cmake build type]
+# Usage: render-stream/scripts/build-capture.sh [--target linux|windows|linux-libcxx|macos] [--no-dev-paths] [cmake build type]
 set -euo pipefail
 
 # Measurement isolation: the build holds the machine-wide quiet lock SHARED (lib/quiet.sh), so it
@@ -18,14 +18,30 @@ if [ "${1:-}" = --target ]; then
 	TARGET="$2"
 	shift 2
 fi
-if [ "$#" -gt 1 ] || [[ "${1:-}" = --* ]] || [[ "$TARGET" != linux && "$TARGET" != windows && "$TARGET" != linux-libcxx && "$TARGET" != macos ]]; then
-	echo 'usage: build-capture.sh [--target linux|windows|linux-libcxx|macos] [cmake build type]' >&2
+DEV_PATHS=ON
+BUILD_TYPE=
+for arg in "$@"; do
+	case "$arg" in
+	--no-dev-paths) DEV_PATHS=OFF ;;
+	--*) BUILD_TYPE=invalid; break ;;
+	*) [ -z "$BUILD_TYPE" ] || { BUILD_TYPE=invalid; break; }
+	   BUILD_TYPE="$arg" ;;
+	esac
+done
+if [ "$BUILD_TYPE" = invalid ] || [[ "$TARGET" != linux && "$TARGET" != windows && "$TARGET" != linux-libcxx && "$TARGET" != macos ]]; then
+	echo 'usage: build-capture.sh [--target linux|windows|linux-libcxx|macos] [--no-dev-paths] [cmake build type]' >&2
 	exit 2
 fi
-BUILD_TYPE="${1:-RelWithDebInfo}"
+BUILD_TYPE="${BUILD_TYPE:-RelWithDebInfo}"
 CMAKE="${CMAKE:-/snap/bin/cmake}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CAPTURE="$(cd "${HERE}/../capture" && pwd)"
+
+scan_dev_paths() {
+	if [ "$DEV_PATHS" = OFF ]; then
+		bash "$HERE/check-dev-paths-strings.sh" --kind capture "$1"
+	fi
+}
 
 if [ "$TARGET" = macos ]; then
 	if [ "$(uname -s)" != Darwin ]; then
@@ -36,6 +52,7 @@ if [ "$TARGET" = macos ]; then
 	# The Linux default above is intentionally unchanged.
 	[ "$CMAKE" != /snap/bin/cmake ] || CMAKE=cmake
 	B="$CAPTURE/build/macos"
+	[ "$DEV_PATHS" = ON ] || B="$B/no-dev-paths"
 	JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}"
 	for arch in arm64 x86_64; do
 		minimum=10.15
@@ -44,7 +61,7 @@ if [ "$TARGET" = macos ]; then
 			-DCMAKE_C_COMPILER="$(xcrun --find clang)" \
 			-DCMAKE_CXX_COMPILER="$(xcrun --find clang++)" \
 			-DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
-			-DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+			-DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
 		"${CMAKE}" --build "$B/$arch" -j"$JOBS" -- -k
 	done
 	# Run the native slice only: an Intel runner cannot execute arm64, and a Rosetta run on an
@@ -70,11 +87,14 @@ PYCTEST
 	# Hosted native runners can stall timing-sensitive tests. Keep the bounds and expose
 	# both attempts in m-run's reports; Linux and Windows retain their existing invocations.
 	ctest --test-dir "$B/bundle" --repeat until-pass:2 --output-on-failure --output-junit "$B/bundle/ctest.xml"
+	scan_dev_paths "$B/arm64/librender_stream_capture.dylib"
+	scan_dev_paths "$B/x86_64/librender_stream_capture.dylib"
 	lipo -create "$B/arm64/librender_stream_capture.dylib" \
 		"$B/x86_64/librender_stream_capture.dylib" -output "$B/bundle/librender_stream_capture.dylib"
 	lipo "$B/bundle/librender_stream_capture.dylib" -verify_arch arm64 x86_64
 	codesign -s - --force "$B/bundle/librender_stream_capture.dylib"
 	codesign --verify --strict "$B/bundle/librender_stream_capture.dylib"
+	scan_dev_paths "$B/bundle/librender_stream_capture.dylib"
 	bash "$HERE/build-fmod-bundle.sh" --target macos --out "$B/bundle"
 	cp "$B/$native_arch/render_stream_capture.gdextension" "$B/bundle/"
 	{
@@ -95,8 +115,9 @@ if [ "$TARGET" = linux-libcxx ]; then
 	B="$CAPTURE/build-libcxx"
 	"${CMAKE}" -S "$CAPTURE" -B "$B" \
 		-DCMAKE_TOOLCHAIN_FILE="$CAPTURE/cmake/clang-libcxx-linux.cmake" \
-		-DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+		-DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
 	"${CMAKE}" --build "$B" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+	scan_dev_paths "$B/librender_stream_capture.so"
 	(cd "$B" && ctest --output-on-failure)
 	exit 0
 fi
@@ -108,7 +129,7 @@ if [ "$TARGET" = windows ]; then
 	"${CMAKE}" -S "$CAPTURE" -B "$B" \
 		-DCMAKE_TOOLCHAIN_FILE="$CAPTURE/cmake/llvm-mingw-x86_64.cmake" \
 		-DGRC_LLVM_MINGW_ROOT="$LLVM_MINGW_ROOT" \
-		-DCMAKE_BUILD_TYPE="$BUILD_TYPE"
+		-DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
 	"${CMAKE}" --build "$B" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 	bash "$HERE/build-fmod-bundle.sh" --target windows --out "$B/bin"
 	rm -rf "$B/bundle"
@@ -218,6 +239,7 @@ PYIMPORTS
 	python3 -I "$HERE/w-version.py" --package-json "$HERE/../../package.json" --json "$B/w-version.json" \
 		"$B/bundle/bin/render_stream_capture.dll" "$B/bundle/bin/grc_fmod.dll" \
 		"$B/bundle/rs-net/render_stream_net.dll" "$B/bundle/bin/render_stream_net.dll"
+	scan_dev_paths "$B/bundle/bin/render_stream_capture.dll"
 	python3 -I - "$B/bundle" <<'PYCOUNT'
 import json, sys
 from pathlib import Path
@@ -229,8 +251,9 @@ PYCOUNT
 	exit 0
 fi
 
-"${CMAKE}" -S "${CAPTURE}" -B "${CAPTURE}/build" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}"
+"${CMAKE}" -S "${CAPTURE}" -B "${CAPTURE}/build" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
 "${CMAKE}" --build "${CAPTURE}/build" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+scan_dev_paths "${CAPTURE}/build/librender_stream_capture.so"
 (cd "${CAPTURE}/build" && ctest --output-on-failure)
 # G8sha: which SHA-256 path this CPU dispatches to (payload hashes are bit-identical on both).
 "${CAPTURE}/build/rs_sha256_bench" --which

@@ -1,3 +1,4 @@
+#include "rs_dev_paths.h"
 // rs_tracks: TrackHub (rs_tracks.h).
 #include "rs_tracks.h"
 
@@ -224,6 +225,7 @@ std::string json_quoted(const std::string &value) {
   return out;
 }
 
+#if SCENEWIRE_DEV_PATHS
 std::string quoted_list(const std::vector<std::string> &values) {
   std::string out = "[";
   for (std::size_t i = 0; i < values.size(); ++i) {
@@ -233,6 +235,8 @@ std::string quoted_list(const std::vector<std::string> &values) {
   out.push_back(']');
   return out;
 }
+
+#endif
 
 // The first entry of `preferred` (the client's order) that `offered` (the receiver's) lists.
 std::string negotiate(const std::vector<std::string> &preferred, const std::vector<std::string> &offered) {
@@ -442,12 +446,14 @@ struct TrackHub::Conn {
   TrackReceiver *receiver = nullptr;
   std::uint64_t messages_in = 0;
   std::uint64_t bytes_in = 0;
+#if SCENEWIRE_DEV_PATHS
   // The tap (GRC_LIVE_TAP_DIR): its hello line waits for the source or the refusal.
   std::FILE *tap = nullptr;
   std::string tap_hello;
   std::uint64_t tap_second_ns = 0;
   std::uint64_t tap_messages = 0;
   std::uint64_t tap_bytes = 0;
+#endif
 };
 
 // This receiver is owned by the capture; it is never exposed to script bind().
@@ -469,12 +475,16 @@ TrackHub::TrackHub(TrackConfig config, rs2::LiveTransport &transport, Log log)
     audio_receiver_ = std::make_unique<AudioReceiver>();
     receivers_[kKindAudio] = audio_receiver_.get();
   }
+#if SCENEWIRE_DEV_PATHS
   if (!config_.tap_dir.empty()) make_directories(config_.tap_dir);
+#endif
 }
 
 TrackHub::~TrackHub() {
   stop_audio();
+#if SCENEWIRE_DEV_PATHS
   for (auto &entry : conns_) close_tap(*entry.second);
+#endif
 }
 
 std::int64_t TrackHub::wall_now_s() const {
@@ -540,6 +550,7 @@ bool TrackHub::text_out(Conn &c, std::string text) {
   return ok;
 }
 
+#if SCENEWIRE_DEV_PATHS
 void TrackHub::tap(Conn &c, const std::string &line) {
   if (config_.tap_dir.empty()) return;
   if (c.tap == nullptr) {
@@ -577,6 +588,7 @@ void TrackHub::close_tap(Conn &c) {
   }
 }
 
+#endif
 std::string TrackHub::error_json(const std::string &reason, const std::string &detail) {
   return "{\"type\":\"track-error\",\"reason\":" + json_quoted(reason) + ",\"detail\":" + json_quoted(detail) + "}";
 }
@@ -622,10 +634,12 @@ void TrackHub::on_event(const live::Event &e, std::uint64_t now_ns) {
         const std::string key = "peer-" + std::to_string(e.code);
         KindStats *s = stats(c->info.kind);
         if (s != nullptr) ++s->closes[key];
+#if SCENEWIRE_DEV_PATHS
         tap_counts(*c, true);
         tap(*c, "{\"event\":\"close\",\"by\":\"peer\",\"code\":" + std::to_string(e.code) +
                     ",\"reason\":" + json_quoted(e.reason) + ",\"messages\":" +
                     std::to_string(c->messages_in) + "}");
+#endif
         log_("live: track close source=" + std::to_string(c->info.source) + " code=" +
              std::to_string(e.code) + " reason=" + (e.reason.empty() ? key : e.reason) +
              " messages=" + std::to_string(c->messages_in));
@@ -635,8 +649,10 @@ void TrackHub::on_event(const live::Event &e, std::uint64_t now_ns) {
         }
         changed_ = true;
       }
+#if SCENEWIRE_DEV_PATHS
       Conn *again = find(e.conn);
       if (again != nullptr) close_tap(*again);
+#endif
       if (c->audio) { audio_drain(); audio_->removed(e.conn); changed_ = true; }
       conns_.erase(e.conn);
       return;
@@ -667,6 +683,7 @@ void TrackHub::on_hello(Conn &c, const std::string &text, std::uint64_t now_ns) 
   c.info.view = hello.view;
   c.info.carrier = c.carrier;
   c.info.origin = c.origin;
+#if SCENEWIRE_DEV_PATHS
   if (!config_.tap_dir.empty()) {
     // The hello with its credential redacted (Q9): never secret material in a tap.
     std::string line = "{\"event\":\"hello\",\"kind\":" + json_quoted(hello.kind) +
@@ -680,6 +697,7 @@ void TrackHub::on_hello(Conn &c, const std::string &text, std::uint64_t now_ns) 
                        ",\"carrier\":" + json_quoted(c.carrier) + "}";
     c.tap_hello = std::move(line);
   }
+#endif
   // 2. The grant (GRC_LIVE_TRACKS).
   const bool granted = (c.audio || hello.kind != kKindAudio) &&
       std::find(config_.kinds.begin(), config_.kinds.end(), hello.kind) != config_.kinds.end();
@@ -756,11 +774,13 @@ void TrackHub::on_hello(Conn &c, const std::string &text, std::uint64_t now_ns) 
       (c.audio ? ",\"audio\":{\"clock_us\":" + std::to_string(now_ns_ / 1000) +
           audio_->ready(c.conn) : "") + "}";
   text_out(c, ready);
+#if SCENEWIRE_DEV_PATHS
   c.tap_second_ns = c.last_rx_ns;
   tap(c, "{\"event\":\"ready\",\"source\":" + std::to_string(c.info.source) + ",\"format\":" +
              json_quoted(format) + ",\"down_format\":" +
              (down_format.empty() ? std::string("null") : json_quoted(down_format)) +
              (config_.caps == CapsMode::Hmac ? ",\"subject\":" + json_quoted(c.info.subject) : std::string()) + "}");
+#endif
   KindStats *s = stats(c.info.kind);
   if (s != nullptr) ++s->opened;
   changed_ = true;
@@ -797,8 +817,10 @@ void TrackHub::on_payload(Conn &c, const live::Event &e, std::uint64_t now_ns) {
   if (e.text.empty()) return;  // T10: a keepalive, never delivered
   ++c.messages_in;
   c.bytes_in += e.text.size();
+#if SCENEWIRE_DEV_PATHS
   ++c.tap_messages;
   c.tap_bytes += e.text.size();
+#endif
   KindStats *s = stats(c.info.kind);
   if (s != nullptr) {
     ++s->messages_in;
@@ -822,10 +844,12 @@ void TrackHub::refuse(Conn &c, std::uint16_t code, const std::string &reason, co
   count_refused(c.info.kind, key);
   log_("live: track refused reason=" + reason + " detail=" + (detail.empty() ? "-" : detail) +
        " carrier=" + c.carrier);
+#if SCENEWIRE_DEV_PATHS
   if (!config_.tap_dir.empty()) {
     tap(c, "{\"event\":\"error\",\"reason\":" + json_quoted(reason) + ",\"detail\":" + json_quoted(detail) +
                ",\"code\":" + std::to_string(code) + "}");
   }
+#endif
   c.phase = Conn::Phase::Closing;
   text_out(c, error_json(reason, detail));
   transport_close(c, code, reason);
@@ -853,9 +877,11 @@ void TrackHub::host_close(std::uint32_t conn, std::uint16_t code, const std::str
   }
   KindStats *s = stats(c->info.kind);
   if (s != nullptr) ++s->closes[reason];
+#if SCENEWIRE_DEV_PATHS
   tap_counts(*c, true);
   tap(*c, "{\"event\":\"close\",\"by\":\"host\",\"code\":" + std::to_string(code) +
               ",\"reason\":" + json_quoted(reason) + ",\"messages\":" + std::to_string(c->messages_in) + "}");
+#endif
   log_("live: track close source=" + std::to_string(c->info.source) + " code=" + std::to_string(code) +
        " reason=" + reason + " messages=" + std::to_string(c->messages_in));
   c->phase = Conn::Phase::Closing;
@@ -920,10 +946,12 @@ void TrackHub::tick(std::uint64_t now_ns) {
     if (now_ns >= c->last_tx_ns + keepalive_ns) {
       text_out(*c, std::string());  // T10: the host's keepalive
     }
+#if SCENEWIRE_DEV_PATHS
     if (now_ns >= c->tap_second_ns + kNsPerS) {
       tap_counts(*c, false);
       c->tap_second_ns = now_ns;
     }
+#endif
   }
 }
 

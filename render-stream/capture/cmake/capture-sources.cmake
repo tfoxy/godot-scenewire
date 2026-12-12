@@ -2,7 +2,6 @@ set(GRC_CAPTURE_SOURCES
   src/audio_driver_probe.cpp
   src/audio_driver_hook.cpp
   src/audio_driver_log.cpp
-  src/audio_driver_sample_test.cpp
   src/audio_driver_sample.cpp
   src/audio_driver_assets.cpp
   src/rs_platform_posix.cpp
@@ -34,7 +33,6 @@ set(GRC_CAPTURE_SOURCES
   src/rs_reload.cpp
   src/rs_warm.cpp
   src/rs_gate8_policy.cpp
-  src/rs_histogram.cpp
   src/rs_live.cpp
   src/rs_tweens.cpp
   src/rs_tweens_host.cpp
@@ -77,3 +75,10 @@ set(GRC_CAPTURE_SOURCES
   src/rs_ws.cpp
   src/vtable.cpp
 )
+
+if(SCENEWIRE_DEV_PATHS)
+  list(APPEND GRC_CAPTURE_SOURCES
+    src/audio_driver_sample_test.cpp
+    src/rs_histogram.cpp
+  )
+endif()

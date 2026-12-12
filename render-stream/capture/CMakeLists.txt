@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 project(render_stream_capture LANGUAGES C CXX)
 
+option(SCENEWIRE_DEV_PATHS "Include development diagnostics and evidence writers" ON)
+
 # A RenderingServer capture
 # seam for an unmodified official Godot template, using the vendored
 # GDExtension C interface and the platform C/C++ runtime.
@@ -299,6 +301,7 @@ if(NOT GRC_WINDOWS)
 endif()
 list(APPEND GRC_CAPTURE_SOURCES src/rs_texture_preview.cpp src/rs_texture_preview_producer.cpp)
 add_library(render_stream_capture SHARED ${GRC_CAPTURE_SOURCES})
+target_compile_definitions(render_stream_capture PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_include_directories(render_stream_capture PRIVATE src vendor ${GRC_INJECT_GEN})
 add_dependencies(render_stream_capture grc_inject_script)
 target_link_libraries(render_stream_capture PRIVATE grc_warnings grc_codecs grc_basisu grc_platform)
@@ -945,6 +948,7 @@ target_link_libraries(rs_texture_worker_test PRIVATE grc_warnings grc_codecs grc
 grc_add_test(NAME rs_texture_worker COMMAND rs_texture_worker_test)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+if(SCENEWIRE_DEV_PATHS)
 grc_add_test(NAME rs_texture_prepare COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_texture_prepare_test.sh
   ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
@@ -953,6 +957,8 @@ grc_add_test(NAME rs_flipbooks_godot COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_flipbooks_godot_test.sh
   ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
 set_tests_properties(rs_flipbooks_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
+set_tests_properties(rs_texture_prepare rs_flipbooks_godot PROPERTIES LABELS dev-paths)
+endif()
 endif()
 
 # the arm-time adoption pass: a born-armed hook sequence and the
@@ -1048,6 +1054,7 @@ grc_add_test(NAME rs_registry COMMAND rs_registry_test)
 # Exercise real lean proxy thunks and registry retention without exporting capture internals.
 if(NOT GRC_WINDOWS)
 add_executable(rs_lean_proxy_test test/rs_lean_proxy_test.cpp ${GRC_CAPTURE_SOURCES})
+target_compile_definitions(rs_lean_proxy_test PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_include_directories(rs_lean_proxy_test PRIVATE src vendor ${GRC_INJECT_GEN})
 add_dependencies(rs_lean_proxy_test grc_inject_script)
 target_link_libraries(rs_lean_proxy_test PRIVATE grc_warnings grc_codecs grc_basisu grc_platform
@@ -1387,16 +1394,16 @@ target_link_libraries(rs_audio_slab_test PRIVATE grc_warnings grc_platform Threa
 grc_add_test(NAME rs_audio_slab COMMAND rs_audio_slab_test)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+if(SCENEWIRE_DEV_PATHS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 grc_add_test(NAME rs_audio_samples COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test/self-test-audio-samples.sh)
-set_tests_properties(rs_audio_samples PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(rs_audio_samples PROPERTIES SKIP_RETURN_CODE 77 LABELS dev-paths)
 endif()
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+if(SCENEWIRE_DEV_PATHS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 grc_add_test(NAME rs_audio_clock_gd COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test/self-test-audio-clock.sh)
-set_tests_properties(rs_audio_clock_gd PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(rs_audio_clock_gd PROPERTIES SKIP_RETURN_CODE 77 LABELS dev-paths)
 endif()
 
 add_executable(rs_audio_assets_test test/rs_audio_assets_test.cpp src/rs_audio_assets.cpp src/rs_audio_slab.cpp
@@ -1405,10 +1412,10 @@ target_include_directories(rs_audio_assets_test PRIVATE src)
 target_link_libraries(rs_audio_assets_test PRIVATE grc_warnings grc_platform Threads::Threads)
 grc_add_test(NAME rs_audio_assets COMMAND rs_audio_assets_test)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+if(SCENEWIRE_DEV_PATHS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
 grc_add_test(NAME rs_audio_assets_gd COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/test/self-test-audio-assets.sh)
-set_tests_properties(rs_audio_assets_gd PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(rs_audio_assets_gd PROPERTIES SKIP_RETURN_CODE 77 LABELS dev-paths)
 endif()
 
 # GOM1 capture producer and optional exact engine decoder checks from a local Godot checkout.

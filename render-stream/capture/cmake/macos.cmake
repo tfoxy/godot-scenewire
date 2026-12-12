@@ -139,6 +139,7 @@ function(grc_macos_engine_free_tests)
   list(APPEND GRC_CAPTURE_SOURCES src/calib_fingerprint_darwin.cpp src/calib_live.cpp
     src/calib_derive.cpp src/macho_image.cpp src/pe_image.cpp)
   add_library(render_stream_capture SHARED ${GRC_CAPTURE_SOURCES})
+  target_compile_definitions(render_stream_capture PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
   target_include_directories(render_stream_capture PRIVATE src vendor ${GRC_INJECT_GEN})
   add_dependencies(render_stream_capture grc_inject_script)
   target_link_libraries(render_stream_capture PRIVATE grc_warnings grc_codecs grc_basisu grc_platform)

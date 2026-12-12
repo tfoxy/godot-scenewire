@@ -118,7 +118,9 @@ def run_swap(check, repo, out, runtime_bundle):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", choices=("capture", "swap"), default="capture")
+    parser.add_argument("--suite", choices=("capture", "swap", "dev-paths-off"), default="capture")
+    parser.add_argument("--include-dev-paths-off", action="store_true",
+                        help="include results from a preceding dev-paths-off stage")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--label", required=True)
@@ -132,6 +134,32 @@ def main():
     bundle = build / "bundle"
     checks, counts, net = [], None, None
     retries = []
+    off_report = out / "dev-paths-off.json"
+    off_capture = "m-capture-dev-paths-off"
+    off_net = "m-net-dev-paths-off"
+    if args.suite == "dev-paths-off":
+        off_checks = [
+            run_check(off_capture, ["bash", str(scripts / "build-capture.sh"),
+                      "--target", "macos", "--no-dev-paths"], repo, out, timeout_s=1800),
+            run_check(off_net, ["bash", str(scripts / "build-rs-net.sh"),
+                      "--target", "macos", "--no-dev-paths", "--no-test"], repo, out, timeout_s=1800),
+        ]
+        write_json(off_report, off_checks)
+        return int(any(result["rc"] for result in off_checks))
+
+    off_wall = 0
+    if args.include_dev_paths_off:
+        try:
+            off_checks = json.loads(off_report.read_text(encoding="utf-8"))
+            if [result["name"] for result in off_checks] != [off_capture, off_net]:
+                raise ValueError("expected the OFF capture and net build results")
+            off_wall = sum(result["wall_s"] for result in off_checks)
+            checks.extend(off_checks)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            name = "m-dev-paths-off-report"
+            (out / "logs" / (name + ".log")).write_text(f"m-run: {exc}\n", encoding="utf-8")
+            checks.append({"name": name, "rc": 1, "wall_s": 0})
+
 
     def check(name, argv, **kwargs):
         nonlocal retries
@@ -241,7 +269,7 @@ def main():
         print(f"gate M: m-swap {groups['m-swap']['passed']}/{groups['m-swap']['total']}", flush=True)
     failing = [r["name"] for r in checks if r["rc"]]
     rc = int(bool(failing))
-    wall = round(time.monotonic() - start, 3)
+    wall = round(time.monotonic() - start + off_wall, 3)
     write_json(out / "m-run.json", {"schema": "render-stream-m-run/1", "platform": platform.platform(),
                "arch": platform.machine(), "ctest": counts, "ctest_retries": retries,
                "net": net, "checks": checks, "groups": groups, "wall_s": wall, "rc": rc})

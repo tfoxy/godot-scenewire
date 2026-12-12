@@ -1,3 +1,4 @@
+#include "rs_dev_paths.h"
 #include "audio_driver_probe.h"
 #include "audio_driver_log.h"
 #include "audio_driver_sample.h"
@@ -68,8 +69,10 @@ class Live final : public CalibMemoryReader {
 };
 #endif
 }  // namespace
-void initialize(const std::string &evidence_dir) {
+void initialize([[maybe_unused]] const std::string &evidence_dir) {
+#if SCENEWIRE_DEV_PATHS
   sample_bench_configure();
+#endif
   const char *mode=rs::env("GRC_AUDIO");
   const char *grant_env = rs::env("GRC_LIVE_TRACKS");
   const std::string grants = "," + std::string(grant_env ? grant_env : "") + ",";
@@ -81,7 +84,11 @@ void initialize(const std::string &evidence_dir) {
   [[maybe_unused]] const char *path=rs::env("GRC_AUDIO_ABI_TABLE");
   Probe probe; Abi abi; std::string error, bound, engine_version, engine_path;
   bool ok=false, engine_unverified=false;
-  if (std::string(mode)!="probe" && std::string(mode)!="log" && std::string(mode)!="sample") error="unsupported GRC_AUDIO mode";
+  if (std::string_view(mode)!="probe" && std::string_view(mode)!="sample"
+#if SCENEWIRE_DEV_PATHS
+      && std::string_view(mode)!="log"
+#endif
+  ) error="unsupported GRC_AUDIO mode";
   else if (std::string(mode)=="sample" && !granted) error="audio-not-granted";
 #if defined(__linux__) && defined(__x86_64__)
   // Extension-list loading can precede both SceneTree and AudioServer singleton registration.
@@ -127,7 +134,9 @@ void initialize(const std::string &evidence_dir) {
 #else
   else error="audio seam supports Linux x86-64 only";
 #endif
+#if SCENEWIRE_DEV_PATHS
   if (ok && std::string(mode)=="log") ok=start_log(probe,abi,evidence_dir,&error);
+#endif
   if (ok && std::string(mode)=="sample") ok=start_sample(probe,abi,&error);
   if (!ok && std::string(mode)=="sample") {
     const char *reason=bound != "Dummy" && !bound.empty() ? "unavailable:not-dummy"
@@ -142,8 +151,15 @@ void initialize(const std::string &evidence_dir) {
   for (size_t i=0;i<abi.slots.size();++i) j.field(abi.slots[i].name,int64_t(i));
   j.object_end().object_end();
   const auto report=j.take();
+#if SCENEWIRE_DEV_PATHS
   if (!evidence_dir.empty()) write_file(path_join(evidence_dir,"audio-probe.json"),report);
+#endif
   std::fprintf(stdout,"[grc-audio] %s",report.c_str()); std::fflush(stdout);
 }
-void shutdown() { stop_sample(); stop_log(); }
+void shutdown() {
+  stop_sample();
+#if SCENEWIRE_DEV_PATHS
+  stop_log();
+#endif
+}
 }  // namespace grc::audio

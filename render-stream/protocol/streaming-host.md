@@ -153,13 +153,20 @@ retain resource updates that the dummy renderer cannot return.
 
 Set before the capture's GDExtension loads.
 
+Development diagnostics are enabled in the default build. To build without diagnostic evidence,
+taps, latency tracing, or perf histograms, pass `--no-dev-paths` to both
+`render-stream/scripts/build-capture.sh` and `render-stream/scripts/build-rs-net.sh`. The equivalent
+build settings are CMake `SCENEWIRE_DEV_PATHS=OFF` and Rust's `--no-default-features` (keep any
+transport features the build needs). These builds still use `GRC_EVIDENCE_DIR` for credentials,
+the WebTransport certificate fingerprint, and derived calibration.
+
 ### Arming and the stream
 
 | Variable | Effect |
 | -------- | ------ |
 | `GRC_CALIBRATION` | The calibration record for the exact engine binary. The hooks install only when it matches. |
 | `GRC_MODE` | `validate` (default: check the seam, publish nothing), `arm` (hook and stream now), `standby` (load attached and wait for an arm), or `detached` (load with lean descriptor tracking; call `attach()` before `arm()`). |
-| `GRC_EVIDENCE_DIR` | Where the capture writes `result.json` and its `evidence/` files. |
+| `GRC_EVIDENCE_DIR` | Directory for host credentials, derived calibration, and diagnostic evidence such as `result.json` in development builds. |
 | `GRC_STREAM_VERSION` | Wire version of the sinks (default `6`; `6`, `8` to `23`). Later versions are opt-in. Up to `15` the live listener offers the chosen version first and older ones after it; `18` lists `.18`, `.17`, then `.16`; `17` lists `.17` then `.16`; `16` lists only `.16`. Each connection uses its selected subprotocol's version. `15` adds resource hints and the texture size override ([render-stream-15.md](render-stream-15.md)); `16` adds viewport surfaces ([render-stream-16.md](render-stream-16.md)); `17` adds client tweens ([render-stream-17.md](render-stream-17.md)); `18` widens the credit window to 1..8 ([render-stream-18.md](render-stream-18.md)). |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. On, the capture mirrors non-root viewports (a `SubViewport`, a `SubViewportContainer`, an embedded window) and a `GRC_STREAM_VERSION=16`, `17` or `18` stream carries them; the session says `"viewports":"on"`, or `"unavailable"` when the calibration record lacks a hook of the viewport family (the behaviour is then the off one). `off` keeps the typed `non-root-viewport` behaviour of earlier versions and sends an empty viewport table. A client's `viewports: false` option is the receiver-side switch; the stream is the same either way, so the host needs no restart to try either. |
 | `GRC_RESOURCE_HINTS` | On `/15` or later, `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
@@ -177,7 +184,7 @@ Set before the capture's GDExtension loads.
 | `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry (off by default; needs `/8` or later). |
 | `GRC_SHADER_POLICY` | `source` (default) serves game shader code to receivers; `params` and `exclude` do not. |
 | `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names; `/14` adds identity columns). |
-| `GRC_PERF_TIMELINE_MAX_BYTES` | Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
+| `GRC_PERF_TIMELINE_MAX_BYTES` | Development builds only. Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
 
 Integrator mode hints eligible listed textures that already exist when the stream arms, using the
 late-arm warm pass.
@@ -186,7 +193,7 @@ consumes its ready body and before a transaction names the texture. A texture th
 window is fetched on its first draw. For example, a threaded load can assign the texture's final
 path too late to hint it.
 
-In `result.json`, `stream.gate8.hints` reports `integrator_listed` (distinct paths after parsing),
+In development builds, `result.json` → `stream.gate8.hints` reports `integrator_listed` (distinct paths after parsing),
 `sources_integrator` (matching pristine sources before delivery and budget checks), and
 `integrator_missing` (listed paths with no matching source during this arm). Without
 `GRC_ADOPT=arm`, the registry is off and every listed path is reported missing. The host also logs
@@ -323,7 +330,7 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 | `GRC_LIVE_WT_LISTEN`, `GRC_LIVE_WT_CERT` | WebTransport's listen address (same syntax and loopback rule as `GRC_LIVE_LISTEN`) and certificate (`self`, a hash-pinned self-signed one, or `tls`, the pair above). |
 | `GRC_LIVE_NET_MODULE` | Path of the net module when it is not beside the capture library. |
 | `GRC_LIVE_TRACKS` | Opt-in tracks beside the view connection (for example the input track carrying `gsw-input/1`, `docs/input.md`). Ignored without `GRC_LIVE_LISTEN`. |
-| `GRC_LIVE_TAP_DIR` | Keep a copy of the uncoded live messages here. A tap closed for a presentation change ends without an end record. |
+| `GRC_LIVE_TAP_DIR` | Development builds only. Keep a copy of the uncoded live messages here. A tap closed for a presentation change ends without an end record. |
 
 ## Receivers
 

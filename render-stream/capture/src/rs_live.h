@@ -183,7 +183,10 @@
 #include "rs_texture_preview_demand.h"
 #include "rs_carried.h"
 #include "rs_hints.h"
+#include "rs_dev_paths.h"
+#if SCENEWIRE_DEV_PATHS
 #include "rs_histogram.h"
+#endif
 #include "rs_item_meta.h"
 #include "rs_live_coding.h"
 
@@ -719,6 +722,7 @@ class Hub {
   // The hinted sets of the open /15 connections (the hint pins, rs::hints::pinned()).
   void hint_sinks(std::vector<const rs::hints::Sent *> *out) const;
   // One hint the last frame callbacks sent, for the evidence log (drained by the caller).
+#if SCENEWIRE_DEV_PATHS
   struct HintEvent {
     std::uint32_t connection = 0;
     std::uint64_t frame = 0;
@@ -728,6 +732,7 @@ class Hub {
     std::uint64_t priority = 0;
   };
   std::vector<HintEvent> take_hint_events() { return std::move(hint_events_); }
+#endif
   std::uint64_t hints_sent() const { return hints_sent_; }
   std::uint64_t unhints_sent() const { return unhints_sent_; }
 
@@ -775,6 +780,7 @@ class Hub {
   std::string summary_json(const ServingSummary *resources = nullptr) const;
   std::size_t connections() const { return conns_.size(); }
 
+#if SCENEWIRE_DEV_PATHS
   // Cross-connection histograms for perf.json: the diff and encode costs measured in
   // send_transaction(), and the credit round trip and host-clock staleness (index 1 = applied,
   // index 2 = submitted; index 0 is never populated -- received is never a credit stage).
@@ -787,6 +793,7 @@ class Hub {
   const Histogram &staleness_histogram(AckStage stage) const {
     return staleness_hist_[static_cast<std::size_t>(stage)];
   }
+#endif
 
   // Pins: the payloads of the last transaction sent on every connection
   // that is not closed (its base), and of every stale-coalesce copy a connection may still send.
@@ -813,8 +820,10 @@ class Hub {
                    std::uint16_t code, std::uint64_t frame, std::uint64_t t_ns);
   void host_close(Conn &c, std::uint16_t code, const std::string &reason);
   void release_closed(Conn &c);
+#if SCENEWIRE_DEV_PATHS
   // P3-SP: every open tap and live log, flushed at the end of each frame callback and of finish().
   void flush_taps();
+#endif
   // `message` is the uncoded message (what the tap holds); on a coded connection (W11t) `wire` is
   // what is sent instead.
   bool deliver(Conn &c, const std::vector<std::uint8_t> &message, bool send,
@@ -837,9 +846,14 @@ class Hub {
                         std::uint64_t snapshot_ns, bool first, std::uint64_t capture_ns,
                         std::uint64_t stale_from = 0);
   void note_pending_age(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
+  std::uint64_t sample_queued_bytes(Conn &c);
+#if SCENEWIRE_DEV_PATHS
   void log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool credit_before,
                  const std::string &sent_json);
+#endif
+#if SCENEWIRE_DEV_PATHS
   void log_line(Conn &c, const std::string &line);
+#endif
   void close_files(Conn &c);
 
   // Returns true when `now_ns` is at or past a connection's next due tick (G6r); always true
@@ -888,11 +902,13 @@ class Hub {
   LiveConfig config_;
   std::function<void(const ConnEvent &)> observer_;
   Session template_;
+#if SCENEWIRE_DEV_PATHS
   Histogram diff_hist_;
   Histogram encode_hist_;
   Histogram enqueue_hist_;
   Histogram credit_rtt_hist_[3];
   Histogram staleness_hist_[3];
+#endif
   std::map<std::uint32_t, std::unique_ptr<Conn>> conns_;  // by transport connection id
   std::uint32_t next_connection_ = 1;
   bool drop_done_ = false;
@@ -929,7 +945,9 @@ class Hub {
   rs::PreviewDemand preview_demand_;
   const rs::hints::Table *hints_ = nullptr;
   rs::hints::Sabotage hint_sabotage_ = rs::hints::Sabotage::None;
+#if SCENEWIRE_DEV_PATHS
   std::vector<HintEvent> hint_events_;
+#endif
   std::uint64_t hints_sent_ = 0;
   std::uint64_t unhints_sent_ = 0;
   // TAG1: the job's item_meta record (null when a delta would be empty), and its coded bytes.

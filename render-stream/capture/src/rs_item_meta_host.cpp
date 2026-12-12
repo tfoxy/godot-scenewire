@@ -1,3 +1,4 @@
+#include "rs_dev_paths.h"
 #include "rs_item_meta_host.h"
 
 #include <algorithm>
@@ -266,12 +267,14 @@ std::shared_ptr<const Batch> Host::pass(const Mirror &mirror, std::uint64_t fram
     }
     ++stats_.resolved;
     ++made;
+#if SCENEWIRE_DEV_PATHS
     if (log_ != nullptr) {
       std::fprintf(log_, "{\"id\":%u,\"rid\":\"%llu\",\"stamp\":%llu,\"node\":%s,\"copy\":%s}\n",
                    static_cast<unsigned>(entry.id), static_cast<unsigned long long>(rid),
                    static_cast<unsigned long long>(frame), entry.node ? "true" : "false",
                    old != by_rid_.end() && old->second.id != w.id ? "true" : "false");
     }
+#endif
     auto restamped = batch->entries.rend();
     if (w.reentry && old != by_rid_.end() && old->second.id == entry.id &&
         old->second.stamp == frame) {
@@ -299,9 +302,11 @@ std::shared_ptr<const Batch> Host::pass(const Mirror &mirror, std::uint64_t fram
     by_rid_prune_at_ = std::max<std::size_t>(4096, by_rid_.size() * 2);
     tag_prune_map();
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_ != nullptr && made > 0) {
     std::fflush(log_);
   }
+#endif
   const std::uint64_t ns = now_ns() - t0;
   if (!batch->entries.empty() || items > 0) {
     ++stats_.passes;
@@ -364,6 +369,7 @@ bool Host::restamp(const Mirror &mirror, std::uint64_t rid, std::int32_t value,
   entry.mouse_filter = value;
   entry.stamp = frame;
   it->second = entry;
+#if SCENEWIRE_DEV_PATHS
   if (log_ != nullptr) {
     std::fprintf(log_,
                  "{\"id\":%u,\"rid\":\"%llu\",\"stamp\":%llu,\"node\":true,\"copy\":false,"
@@ -371,6 +377,7 @@ bool Host::restamp(const Mirror &mirror, std::uint64_t rid, std::int32_t value,
                  static_cast<unsigned>(entry.id), static_cast<unsigned long long>(rid),
                  static_cast<unsigned long long>(frame), static_cast<int>(value));
   }
+#endif
   batch->entries.push_back(std::move(entry));
   ++stats_.restamps;
   return true;

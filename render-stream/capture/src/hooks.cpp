@@ -1,3 +1,4 @@
+#include "rs_dev_paths.h"
 #include "rs_opacity.h"
 #include "rs_hook_admission.h"
 #include "rs_platform.h"
@@ -576,15 +577,19 @@ void adopt_size_override(uint64_t rid);
 // /11's add_multimesh command (multimesh_hooks_planned()).
 bool g_multimesh_hooked = false;
 // PM1 (`mm-hook-census`): per hook id, the multimesh calls the mirror saw, accepted and changed.
+#if SCENEWIRE_DEV_PATHS
 std::atomic<uint64_t> g_mm_seen[kHookCount];
 std::atomic<uint64_t> g_mm_accepted[kHookCount];
 std::atomic<uint64_t> g_mm_changed[kHookCount];
+#endif
 // PM5: all 33 particles hooks are planned (GRC_STREAM_VERSION=12), so canvas_item_add_particles
 // records /12's add_particles command (hooks_particles_planned()); and the census counters.
 bool g_particles_hooked = false;
+#if SCENEWIRE_DEV_PATHS
 std::atomic<uint64_t> g_pt_seen[kHookCount];
 std::atomic<uint64_t> g_pt_accepted[kHookCount];
 std::atomic<uint64_t> g_pt_changed[kHookCount];
+#endif
 std::vector<std::string> g_planned_names;
 std::vector<std::string> g_omitted_names;
 // VS2 (family `viewport`): GRC_VIEWPORTS!=off (set before hooks_plan; off: the twenty hooks are
@@ -902,7 +907,11 @@ std::mutex g_mutex;
 // them. They fill counters.json `captured`; validation runners set `on` and assert
 // counters.json `validation_log`. Functional state the arm uses (g_mesh_buffers, registry paths)
 // is not gated. Set once at SCENE initialisation, before the vtable is patched.
+#if SCENEWIRE_DEV_PATHS
 bool g_validation_logs = false;
+#else
+constexpr bool g_validation_logs = false;
+#endif
 
 // Records `entry` (under g_mutex): bumps an identical entry, or appends a new
 // one while there is room, or counts it as dropped.
@@ -2129,6 +2138,7 @@ std::atomic<uint32_t> g_test_materialize_delay_ms{0};
 // an arm that the negative test deliberately released. The release generation is per load.
 std::mutex g_test_reader_mutex;
 uint64_t g_test_released_generation = 0;
+#if SCENEWIRE_DEV_PATHS
 std::map<uint64_t, uint64_t> g_test_readers_after_release;
 
 void test_reader_evidence() {  // g_test_reader_mutex held
@@ -2150,19 +2160,24 @@ void test_reader_evidence() {  // g_test_reader_mutex held
   if (dir != nullptr) write_file(path_join(dir, "reader-after-release.json"), json.take());
 }
 
+#endif
 bool test_reader_delay(uint32_t ms, std::unique_lock<std::mutex> *guard) {
   if (ms == 0) return true;
   *guard = std::unique_lock<std::mutex>(g_test_reader_mutex);
   const uint64_t admitted_generation = g_test_released_generation;
+#if SCENEWIRE_DEV_PATHS
   const char *dir = grc::rs::env("GRC_EVIDENCE_DIR");
   if (dir != nullptr) write_file(path_join(dir, "reader-delay-arm-" +
       std::to_string(admitted_generation + 1) + ".json"), "{\"pending\":true}");
+#endif
   guard->unlock();
   std::this_thread::sleep_for(std::chrono::milliseconds(ms));
   guard->lock();
   if (admitted_generation == g_test_released_generation) return true;
+#if SCENEWIRE_DEV_PATHS
   ++g_test_readers_after_release[admitted_generation + 1];
   test_reader_evidence();
+#endif
   return false;
 }
 
@@ -2793,11 +2808,13 @@ RID hook_texture_2d_create(void *self, const Ref *image) {
   if (admission_probe && std::this_thread::get_id() != g_main_thread) {
     const bool armed = (mirror_bits & rs::kMirrorStreaming) != 0;
     if (standby && armed) g_test_uncounted_accesses.fetch_add(1, std::memory_order_relaxed);
+#if SCENEWIRE_DEV_PATHS
     const char *dir = grc::rs::env("GRC_EVIDENCE_DIR");
     if (dir != nullptr) write_file(path_join(dir, "admission-texture-hot.json"),
         std::string("{\"raw_streaming\":") +
         ((raw_mirror_bits & rs::kMirrorStreaming) != 0 ? "true" : "false") +
         ",\"streaming\":" + (armed ? "true" : "false") + "}");
+#endif
   }
   if ((htr & rs::kReleaseActive) != 0) {
     rs::ReleaseInputs in;
@@ -2981,7 +2998,8 @@ void hook_free(void *self, RID rid) {
       // value out again. (The mirror applies omit-op `free` itself.)
       if (g_multimesh_hooked && mirror().knows_multimesh(rid.id)) {
         // PM1 rule 2: a multimesh's free moves its version (rule 12's free line).
-        const rs::Mirror::MultimeshCall r = mirror().multimesh_free(rid.id, current_frame());
+        [[maybe_unused]] const rs::Mirror::MultimeshCall r = mirror().multimesh_free(rid.id, current_frame());
+#if SCENEWIRE_DEV_PATHS
         g_mm_seen[kFree].fetch_add(1, std::memory_order_relaxed);
         if (r.accepted && !r.omitted) {
           g_mm_accepted[kFree].fetch_add(1, std::memory_order_relaxed);
@@ -2991,9 +3009,11 @@ void hook_free(void *self, RID rid) {
         }
         resources().multimesh_call(tap_context(), "free", rid.id, r.id, r.accepted, r.version,
                                    rs::MultimeshArgs(), r.omitted);
+#endif
       } else if (g_particles_hooked && mirror().knows_particles(rid.id)) {
         // PM5: an emitter's free moves its version (the `free` line).
-        const rs::Mirror::ParticlesCall r = mirror().particles_free(rid.id, current_frame());
+        [[maybe_unused]] const rs::Mirror::ParticlesCall r = mirror().particles_free(rid.id, current_frame());
+#if SCENEWIRE_DEV_PATHS
         g_pt_seen[kFree].fetch_add(1, std::memory_order_relaxed);
         if (r.accepted && !r.omitted) {
           g_pt_accepted[kFree].fetch_add(1, std::memory_order_relaxed);
@@ -3003,6 +3023,7 @@ void hook_free(void *self, RID rid) {
         }
         resources().particles_call(tap_context(), "free", rid.id, r.id, r.accepted, r.version,
                                    rs::MultimeshArgs(), r.omitted);
+#endif
       } else {
         mirror().free_rid(rid.id, current_frame());
       }
@@ -3317,9 +3338,11 @@ void hook_set_material(void *self, RID item, RID material) {
   // Logged for the material census alongside calibrator 8's own taps;
   // the mirror keeps it as the item's `material` field.
   // HC6: the log keeps no registry for this call, so with its lines off there is nothing to do.
+#if SCENEWIRE_DEV_PATHS
   if (log_active() && resources().wants_lines()) {
     resources().canvas_item_set_material(tap_context(), item.id, material.id);
   }
+#endif
   original<FnSetMaterial>(kSetMaterial)(self, item, material);
 }
 
@@ -4721,6 +4744,7 @@ void hook_draw(void *self, bool swap_buffers, double frame_step) {
 // counts every call (`counts`) and, under `captured.multimesh`, how many the mirror saw, accepted
 // and changed (`mm-hook-census`).
 
+#if SCENEWIRE_DEV_PATHS
 const char *hook_name(HookId id);
 
 void mm_record(HookId id, uint64_t rid, const rs::Mirror::MultimeshCall &r,
@@ -4737,6 +4761,7 @@ void mm_record(HookId id, uint64_t rid, const rs::Mirror::MultimeshCall &r,
 }
 
 bool mm_logging() { return log_active(); }
+#endif
 
 RID hook_multimesh_create(void *self) {
   OffmainGuard inflight;
@@ -4747,10 +4772,12 @@ RID hook_multimesh_create(void *self) {
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return result;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r = mirror().multimesh_create(result.id, current_frame());
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r = mirror().multimesh_create(result.id, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshCreate, result.id, r, rs::MultimeshArgs());
     }
+#endif
   }
   return result;
 }
@@ -4768,8 +4795,9 @@ void hook_multimesh_allocate_data(void *self, RID multimesh, int instances, int3
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r = mirror().multimesh_allocate_data(
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r = mirror().multimesh_allocate_data(
         multimesh.id, instances, format, colors, custom, indirect, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshAllocateData, multimesh.id, r,
                 rs::MultimeshArgs()
@@ -4779,6 +4807,7 @@ void hook_multimesh_allocate_data(void *self, RID multimesh, int instances, int3
                     .boolean("custom", custom)
                     .boolean("indirect", indirect));
     }
+#endif
   }
 }
 
@@ -4794,11 +4823,13 @@ void hook_multimesh_set_mesh(void *self, RID multimesh, RID mesh) {
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_set_mesh(multimesh.id, mesh.id, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetMesh, multimesh.id, r, rs::MultimeshArgs().rid("mesh", mesh.id));
     }
+#endif
   }
 }
 
@@ -4820,12 +4851,14 @@ void hook_multimesh_instance_set_transform(void *self, RID multimesh, int index,
                                      b[6], b[7], b[8], transform->origin.z};
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_instance_set_transform(multimesh.id, index, t, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshInstanceSetTransform, multimesh.id, r,
                 rs::MultimeshArgs().i64("index", index).floats("transform", t.data(), t.size()));
     }
+#endif
   }
 }
 
@@ -4843,12 +4876,14 @@ void hook_multimesh_instance_set_transform_2d(void *self, RID multimesh, int ind
     const rs2::Xform t = to_xform(*transform);
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_instance_set_transform_2d(multimesh.id, index, t, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshInstanceSetTransform2d, multimesh.id, r,
                 rs::MultimeshArgs().i64("index", index).floats("transform", t.data(), t.size()));
     }
+#endif
   }
 }
 
@@ -4864,12 +4899,14 @@ void hook_multimesh_instance_set_color(void *self, RID multimesh, int index, con
     const rs2::Color4 c = to_color(*color);
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_instance_set_color(multimesh.id, index, c, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshInstanceSetColor, multimesh.id, r,
                 rs::MultimeshArgs().i64("index", index).floats("color", c.data(), c.size()));
     }
+#endif
   }
 }
 
@@ -4886,12 +4923,14 @@ void hook_multimesh_instance_set_custom_data(void *self, RID multimesh, int inde
     const rs2::Color4 c = to_color(*color);
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_instance_set_custom_data(multimesh.id, index, c, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshInstanceSetCustomData, multimesh.id, r,
                 rs::MultimeshArgs().i64("index", index).floats("color", c.data(), c.size()));
     }
+#endif
   }
 }
 
@@ -4910,12 +4949,14 @@ void hook_multimesh_set_custom_aabb(void *self, RID multimesh, const AABB *aabb)
                                     aabb->size.x,     aabb->size.y,     aabb->size.z};
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_set_custom_aabb(multimesh.id, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetCustomAabb, multimesh.id, r,
                 rs::MultimeshArgs().floats("aabb", a.data(), a.size()));
     }
+#endif
   }
 }
 
@@ -4935,12 +4976,14 @@ void hook_multimesh_set_buffer(void *self, RID multimesh, const Vector<float> *b
     const std::size_t count = static_cast<std::size_t>(n > 0 ? n : 0);
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_set_buffer(multimesh.id, data, count, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetBuffer, multimesh.id, r,
                 rs::MultimeshArgs().buffer("floats", "sha256", data, count));
     }
+#endif
   }
 }
 
@@ -4959,19 +5002,23 @@ void hook_multimesh_set_buffer_interpolated(void *self, RID multimesh, const Vec
     const int64_t n = curr != nullptr ? curr->size() : 0;
     const int64_t pn = prev != nullptr ? prev->size() : 0;
     const float *data = curr != nullptr ? curr->ptr() : nullptr;
+#if SCENEWIRE_DEV_PATHS
     const float *prev_data = prev != nullptr ? prev->ptr() : nullptr;
+#endif
     const std::size_t count = static_cast<std::size_t>(n > 0 ? n : 0);
     const std::size_t prev_count = static_cast<std::size_t>(pn > 0 ? pn : 0);
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r = mirror().multimesh_set_buffer_interpolated(
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r = mirror().multimesh_set_buffer_interpolated(
         multimesh.id, data, count, prev_count, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetBufferInterpolated, multimesh.id, r,
                 rs::MultimeshArgs()
                     .buffer("floats", "sha256", data, count)
                     .buffer("prev_floats", "prev_sha256", prev_data, prev_count));
     }
+#endif
   }
 }
 
@@ -4983,12 +5030,14 @@ void hook_multimesh_set_physics_interpolated(void *self, RID multimesh, bool int
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_set_physics_interpolated(multimesh.id, interpolated, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetPhysicsInterpolated, multimesh.id, r,
                 rs::MultimeshArgs().boolean("interpolated", interpolated));
     }
+#endif
   }
 }
 
@@ -5003,12 +5052,14 @@ void hook_multimesh_set_visible_instances(void *self, RID multimesh, int visible
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::MultimeshCall r =
+    [[maybe_unused]] const rs::Mirror::MultimeshCall r =
         mirror().multimesh_set_visible_instances(multimesh.id, visible, current_frame());
+#if SCENEWIRE_DEV_PATHS
     if (mm_logging()) {
       mm_record(kMultimeshSetVisibleInstances, multimesh.id, r,
                 rs::MultimeshArgs().i64("visible", visible));
     }
+#endif
   }
 }
 
@@ -5029,6 +5080,7 @@ std::array<float, 12> xform3_floats(const Transform3D &t) {
           t.origin.z};
 }
 
+#if SCENEWIRE_DEV_PATHS
 void pt_record(HookId id, uint64_t rid, const rs::Mirror::ParticlesCall &r,
                const rs::MultimeshArgs &args, const char *call = nullptr) {
   g_pt_seen[id].fetch_add(1, std::memory_order_relaxed);
@@ -5043,6 +5095,7 @@ void pt_record(HookId id, uint64_t rid, const rs::Mirror::ParticlesCall &r,
                                r.accepted, r.version, args, r.omitted);
   }
 }
+#endif
 
 // a particles setter the mirror taps, recorded in the
 // registry's form (RegistryParticlesOp), armed or not. Only when registry_on(). The float slots are
@@ -5086,8 +5139,15 @@ void registry_particles(uint64_t rid, PtOp op, const rs::Mirror::ParticlesArgs &
 }
 
 // One setter: forward, then the registry (LAR5), the mirror and the log line.
-void pt_tap(HookId id, RID particles, PtOp op, const rs::Mirror::ParticlesArgs &args,
-            const rs::MultimeshArgs &log_args) {
+#if SCENEWIRE_DEV_PATHS
+#define GRC_PARTICLES_LOG_ARGS(...) , __VA_ARGS__
+#else
+#define GRC_PARTICLES_LOG_ARGS(...)
+#endif
+
+void pt_tap([[maybe_unused]] HookId id, RID particles, PtOp op,
+            const rs::Mirror::ParticlesArgs &args
+                GRC_PARTICLES_LOG_ARGS(const rs::MultimeshArgs &log_args)) {
   if (rs::registry_on()) {
     registry_particles(particles.id, op, args);
   }
@@ -5096,9 +5156,11 @@ void pt_tap(HookId id, RID particles, PtOp op, const rs::Mirror::ParticlesArgs &
   }
   std::lock_guard<std::mutex> order(g_texture_order);
   if (!streaming()) return;  // LS3: re-checked under the order lock
-  const rs::Mirror::ParticlesCall r = mirror().particles_call(particles.id, op, args,
+  [[maybe_unused]] const rs::Mirror::ParticlesCall r = mirror().particles_call(particles.id, op, args,
                                                               current_frame());
+#if SCENEWIRE_DEV_PATHS
   pt_record(id, particles.id, r, log_args);
+#endif
 }
 
 rs::Mirror::ParticlesArgs pt_int(int64_t v) {
@@ -5125,8 +5187,10 @@ RID hook_particles_create(void *self) {
   if (streaming()) {
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return result;  // LS3: re-checked under the order lock
-    const rs::Mirror::ParticlesCall r = mirror().particles_create(result.id, current_frame());
+    [[maybe_unused]] const rs::Mirror::ParticlesCall r = mirror().particles_create(result.id, current_frame());
+#if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesCreate, result.id, r, rs::MultimeshArgs());
+#endif
   }
   return result;
 }
@@ -5136,8 +5200,8 @@ void hook_particles_set_mode(void *self, RID p, int32_t mode) {
 
   bump(kParticlesSetMode);
   original<FnRidEnum>(kParticlesSetMode)(self, p, mode);
-  pt_tap(kParticlesSetMode, p, PtOp::SetMode, pt_int(mode),
-         rs::MultimeshArgs().i64("mode", mode));
+  pt_tap(kParticlesSetMode, p, PtOp::SetMode, pt_int(mode)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("mode", mode)));
 }
 
 void hook_particles_set_emitting(void *self, RID p, bool enable) {
@@ -5145,8 +5209,8 @@ void hook_particles_set_emitting(void *self, RID p, bool enable) {
 
   bump(kParticlesSetEmitting);
   original<FnRidBool>(kParticlesSetEmitting)(self, p, enable);
-  pt_tap(kParticlesSetEmitting, p, PtOp::SetEmitting, pt_int(enable ? 1 : 0),
-         rs::MultimeshArgs().boolean("enable", enable));
+  pt_tap(kParticlesSetEmitting, p, PtOp::SetEmitting, pt_int(enable ? 1 : 0)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().boolean("enable", enable)));
 }
 
 void hook_particles_set_amount(void *self, RID p, int amount) {
@@ -5154,8 +5218,8 @@ void hook_particles_set_amount(void *self, RID p, int amount) {
 
   bump(kParticlesSetAmount);
   original<FnRidInt>(kParticlesSetAmount)(self, p, amount);
-  pt_tap(kParticlesSetAmount, p, PtOp::SetAmount, pt_int(amount),
-         rs::MultimeshArgs().i64("amount", amount));
+  pt_tap(kParticlesSetAmount, p, PtOp::SetAmount, pt_int(amount)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("amount", amount)));
 }
 
 void hook_particles_set_amount_ratio(void *self, RID p, float ratio) {
@@ -5163,8 +5227,8 @@ void hook_particles_set_amount_ratio(void *self, RID p, float ratio) {
 
   bump(kParticlesSetAmountRatio);
   original<FnRidFloat>(kParticlesSetAmountRatio)(self, p, ratio);
-  pt_tap(kParticlesSetAmountRatio, p, PtOp::SetAmountRatio, pt_floats(&ratio, 1),
-         rs::MultimeshArgs().f32("amount_ratio", ratio));
+  pt_tap(kParticlesSetAmountRatio, p, PtOp::SetAmountRatio, pt_floats(&ratio, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("amount_ratio", ratio)));
 }
 
 void hook_particles_set_lifetime(void *self, RID p, double lifetime) {
@@ -5173,8 +5237,8 @@ void hook_particles_set_lifetime(void *self, RID p, double lifetime) {
   bump(kParticlesSetLifetime);
   original<FnRidDouble>(kParticlesSetLifetime)(self, p, lifetime);
   const float f = static_cast<float>(lifetime);  // the wire's float32 rounding (to nearest)
-  pt_tap(kParticlesSetLifetime, p, PtOp::SetLifetime, pt_floats(&f, 1),
-         rs::MultimeshArgs().f32("lifetime", f));
+  pt_tap(kParticlesSetLifetime, p, PtOp::SetLifetime, pt_floats(&f, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("lifetime", f)));
 }
 
 void hook_particles_set_one_shot(void *self, RID p, bool one_shot) {
@@ -5182,8 +5246,8 @@ void hook_particles_set_one_shot(void *self, RID p, bool one_shot) {
 
   bump(kParticlesSetOneShot);
   original<FnRidBool>(kParticlesSetOneShot)(self, p, one_shot);
-  pt_tap(kParticlesSetOneShot, p, PtOp::SetOneShot, pt_int(one_shot ? 1 : 0),
-         rs::MultimeshArgs().boolean("one_shot", one_shot));
+  pt_tap(kParticlesSetOneShot, p, PtOp::SetOneShot, pt_int(one_shot ? 1 : 0)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().boolean("one_shot", one_shot)));
 }
 
 void hook_particles_set_pre_process_time(void *self, RID p, double time) {
@@ -5192,8 +5256,8 @@ void hook_particles_set_pre_process_time(void *self, RID p, double time) {
   bump(kParticlesSetPreProcessTime);
   original<FnRidDouble>(kParticlesSetPreProcessTime)(self, p, time);
   const float f = static_cast<float>(time);
-  pt_tap(kParticlesSetPreProcessTime, p, PtOp::SetPreProcessTime, pt_floats(&f, 1),
-         rs::MultimeshArgs().f32("time", f));
+  pt_tap(kParticlesSetPreProcessTime, p, PtOp::SetPreProcessTime, pt_floats(&f, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("time", f)));
 }
 
 void hook_particles_request_process_time(void *self, RID p, float time) {
@@ -5201,8 +5265,8 @@ void hook_particles_request_process_time(void *self, RID p, float time) {
 
   bump(kParticlesRequestProcessTime);
   original<FnRidFloat>(kParticlesRequestProcessTime)(self, p, time);
-  pt_tap(kParticlesRequestProcessTime, p, PtOp::RequestProcessTime, pt_floats(&time, 1),
-         rs::MultimeshArgs().f32("request_process_time", time));
+  pt_tap(kParticlesRequestProcessTime, p, PtOp::RequestProcessTime, pt_floats(&time, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("request_process_time", time)));
 }
 
 void hook_particles_set_explosiveness_ratio(void *self, RID p, float ratio) {
@@ -5210,8 +5274,8 @@ void hook_particles_set_explosiveness_ratio(void *self, RID p, float ratio) {
 
   bump(kParticlesSetExplosivenessRatio);
   original<FnRidFloat>(kParticlesSetExplosivenessRatio)(self, p, ratio);
-  pt_tap(kParticlesSetExplosivenessRatio, p, PtOp::SetExplosivenessRatio, pt_floats(&ratio, 1),
-         rs::MultimeshArgs().f32("ratio", ratio));
+  pt_tap(kParticlesSetExplosivenessRatio, p, PtOp::SetExplosivenessRatio, pt_floats(&ratio, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("ratio", ratio)));
 }
 
 void hook_particles_set_randomness_ratio(void *self, RID p, float ratio) {
@@ -5219,8 +5283,8 @@ void hook_particles_set_randomness_ratio(void *self, RID p, float ratio) {
 
   bump(kParticlesSetRandomnessRatio);
   original<FnRidFloat>(kParticlesSetRandomnessRatio)(self, p, ratio);
-  pt_tap(kParticlesSetRandomnessRatio, p, PtOp::SetRandomnessRatio, pt_floats(&ratio, 1),
-         rs::MultimeshArgs().f32("ratio", ratio));
+  pt_tap(kParticlesSetRandomnessRatio, p, PtOp::SetRandomnessRatio, pt_floats(&ratio, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("ratio", ratio)));
 }
 
 void hook_particles_set_custom_aabb(void *self, RID p, const AABB *aabb) {
@@ -5231,8 +5295,8 @@ void hook_particles_set_custom_aabb(void *self, RID p, const AABB *aabb) {
   if (aabb != nullptr) {
     const float a[6] = {aabb->position.x, aabb->position.y, aabb->position.z,
                         aabb->size.x,     aabb->size.y,     aabb->size.z};
-    pt_tap(kParticlesSetCustomAabb, p, PtOp::SetCustomAabb, pt_floats(a, 6),
-           rs::MultimeshArgs().floats("aabb", a, 6));
+    pt_tap(kParticlesSetCustomAabb, p, PtOp::SetCustomAabb, pt_floats(a, 6)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().floats("aabb", a, 6)));
   }
 }
 
@@ -5242,8 +5306,8 @@ void hook_particles_set_speed_scale(void *self, RID p, double scale) {
   bump(kParticlesSetSpeedScale);
   original<FnRidDouble>(kParticlesSetSpeedScale)(self, p, scale);
   const float f = static_cast<float>(scale);
-  pt_tap(kParticlesSetSpeedScale, p, PtOp::SetSpeedScale, pt_floats(&f, 1),
-         rs::MultimeshArgs().f32("scale", f));
+  pt_tap(kParticlesSetSpeedScale, p, PtOp::SetSpeedScale, pt_floats(&f, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("scale", f)));
 }
 
 void hook_particles_set_use_local_coordinates(void *self, RID p, bool enable) {
@@ -5252,7 +5316,8 @@ void hook_particles_set_use_local_coordinates(void *self, RID p, bool enable) {
   bump(kParticlesSetUseLocalCoordinates);
   original<FnRidBool>(kParticlesSetUseLocalCoordinates)(self, p, enable);
   pt_tap(kParticlesSetUseLocalCoordinates, p, PtOp::SetUseLocalCoordinates,
-         pt_int(enable ? 1 : 0), rs::MultimeshArgs().boolean("enable", enable));
+         pt_int(enable ? 1 : 0)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().boolean("enable", enable)));
 }
 
 void hook_particles_set_process_material(void *self, RID p, RID material) {
@@ -5274,10 +5339,12 @@ void hook_particles_set_process_material(void *self, RID p, RID material) {
     }
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::ParticlesCall r =
+    [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetProcessMaterial, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesSetProcessMaterial, p.id, r,
               rs::MultimeshArgs().id("material", r.ref_id).rid("material_rid", material.id));
+#endif
   }
 }
 
@@ -5286,8 +5353,8 @@ void hook_particles_set_fixed_fps(void *self, RID p, int fps) {
 
   bump(kParticlesSetFixedFps);
   original<FnRidInt>(kParticlesSetFixedFps)(self, p, fps);
-  pt_tap(kParticlesSetFixedFps, p, PtOp::SetFixedFps, pt_int(fps),
-         rs::MultimeshArgs().i64("fps", fps));
+  pt_tap(kParticlesSetFixedFps, p, PtOp::SetFixedFps, pt_int(fps)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("fps", fps)));
 }
 
 void hook_particles_set_interpolate(void *self, RID p, bool enable) {
@@ -5295,8 +5362,8 @@ void hook_particles_set_interpolate(void *self, RID p, bool enable) {
 
   bump(kParticlesSetInterpolate);
   original<FnRidBool>(kParticlesSetInterpolate)(self, p, enable);
-  pt_tap(kParticlesSetInterpolate, p, PtOp::SetInterpolate, pt_int(enable ? 1 : 0),
-         rs::MultimeshArgs().boolean("enable", enable));
+  pt_tap(kParticlesSetInterpolate, p, PtOp::SetInterpolate, pt_int(enable ? 1 : 0)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().boolean("enable", enable)));
 }
 
 void hook_particles_set_fractional_delta(void *self, RID p, bool enable) {
@@ -5304,8 +5371,8 @@ void hook_particles_set_fractional_delta(void *self, RID p, bool enable) {
 
   bump(kParticlesSetFractionalDelta);
   original<FnRidBool>(kParticlesSetFractionalDelta)(self, p, enable);
-  pt_tap(kParticlesSetFractionalDelta, p, PtOp::SetFractionalDelta, pt_int(enable ? 1 : 0),
-         rs::MultimeshArgs().boolean("enable", enable));
+  pt_tap(kParticlesSetFractionalDelta, p, PtOp::SetFractionalDelta, pt_int(enable ? 1 : 0)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().boolean("enable", enable)));
 }
 
 void hook_particles_set_collision_base_size(void *self, RID p, float size) {
@@ -5313,8 +5380,8 @@ void hook_particles_set_collision_base_size(void *self, RID p, float size) {
 
   bump(kParticlesSetCollisionBaseSize);
   original<FnRidFloat>(kParticlesSetCollisionBaseSize)(self, p, size);
-  pt_tap(kParticlesSetCollisionBaseSize, p, PtOp::SetCollisionBaseSize, pt_floats(&size, 1),
-         rs::MultimeshArgs().f32("size", size));
+  pt_tap(kParticlesSetCollisionBaseSize, p, PtOp::SetCollisionBaseSize, pt_floats(&size, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("size", size)));
 }
 
 void hook_particles_set_seed(void *self, RID p, uint32_t seed) {
@@ -5322,8 +5389,8 @@ void hook_particles_set_seed(void *self, RID p, uint32_t seed) {
 
   bump(kParticlesSetSeed);
   original<FnRidU32>(kParticlesSetSeed)(self, p, seed);
-  pt_tap(kParticlesSetSeed, p, PtOp::SetSeed, pt_int(seed),
-         rs::MultimeshArgs().i64("seed", seed));
+  pt_tap(kParticlesSetSeed, p, PtOp::SetSeed, pt_int(seed)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("seed", seed)));
 }
 
 void hook_particles_set_transform_align(void *self, RID p, int32_t align) {
@@ -5331,8 +5398,8 @@ void hook_particles_set_transform_align(void *self, RID p, int32_t align) {
 
   bump(kParticlesSetTransformAlign);
   original<FnRidEnum>(kParticlesSetTransformAlign)(self, p, align);
-  pt_tap(kParticlesSetTransformAlign, p, PtOp::SetTransformAlign, pt_int(align),
-         rs::MultimeshArgs().i64("transform_align", align));
+  pt_tap(kParticlesSetTransformAlign, p, PtOp::SetTransformAlign, pt_int(align)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("transform_align", align)));
 }
 
 void hook_particles_set_trails(void *self, RID p, bool enable, float length) {
@@ -5342,8 +5409,8 @@ void hook_particles_set_trails(void *self, RID p, bool enable, float length) {
   original<FnParticlesSetTrails>(kParticlesSetTrails)(self, p, enable, length);
   rs::Mirror::ParticlesArgs a = pt_floats(&length, 1);
   a.i = enable ? 1 : 0;
-  pt_tap(kParticlesSetTrails, p, PtOp::SetTrails, a,
-         rs::MultimeshArgs().boolean("enable", enable).f32("length_sec", length));
+  pt_tap(kParticlesSetTrails, p, PtOp::SetTrails, a
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().boolean("enable", enable).f32("length_sec", length)));
 }
 
 void hook_particles_set_trail_bind_poses(void *self, RID p, const Vector<Transform3D> *poses) {
@@ -5367,10 +5434,12 @@ void hook_particles_set_trail_bind_poses(void *self, RID p, const Vector<Transfo
     }
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::ParticlesCall r =
+    [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetTrailBindPoses, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesSetTrailBindPoses, p.id, r,
               rs::MultimeshArgs().floats("bind_poses", a.f.data(), a.f.size()));
+#endif
   }
 }
 
@@ -5379,8 +5448,8 @@ void hook_particles_request_process(void *self, RID p) {
 
   bump(kParticlesRequestProcess);
   original<FnRidOnly>(kParticlesRequestProcess)(self, p);
-  pt_tap(kParticlesRequestProcess, p, PtOp::RequestProcess, rs::Mirror::ParticlesArgs(),
-         rs::MultimeshArgs());
+  pt_tap(kParticlesRequestProcess, p, PtOp::RequestProcess, rs::Mirror::ParticlesArgs()
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs()));
 }
 
 void hook_particles_restart(void *self, RID p) {
@@ -5388,7 +5457,8 @@ void hook_particles_restart(void *self, RID p) {
 
   bump(kParticlesRestart);
   original<FnRidOnly>(kParticlesRestart)(self, p);
-  pt_tap(kParticlesRestart, p, PtOp::Restart, rs::Mirror::ParticlesArgs(), rs::MultimeshArgs());
+  pt_tap(kParticlesRestart, p, PtOp::Restart, rs::Mirror::ParticlesArgs()
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs()));
 }
 
 void hook_particles_set_subemitter(void *self, RID p, RID sub) {
@@ -5405,12 +5475,14 @@ void hook_particles_set_subemitter(void *self, RID p, RID sub) {
     a.rid = sub.id;
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::ParticlesCall r =
+    [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetSubemitter, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesSetSubemitter, p.id, r,
               rs::MultimeshArgs()
                   .id("subemitter_particles", r.ref_id)
                   .rid("subemitter_particles_rid", sub.id));
+#endif
   }
 }
 
@@ -5432,8 +5504,9 @@ void hook_particles_emit(void *self, RID p, const Transform3D *transform, const 
     a.flags = flags;
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::ParticlesCall r =
+    [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::Emit, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesEmit, p.id, r,
               rs::MultimeshArgs()
                   .floats("transform", a.f.data(), 12)
@@ -5442,6 +5515,7 @@ void hook_particles_emit(void *self, RID p, const Transform3D *transform, const 
                   .floats("custom", a.f.data() + 19, 4)
                   .i64("emit_flags", flags)
                   .i64("restarts", static_cast<int64_t>(r.restarts)));
+#endif
   }
 }
 
@@ -5450,8 +5524,8 @@ void hook_particles_set_draw_order(void *self, RID p, int32_t order_value) {
 
   bump(kParticlesSetDrawOrder);
   original<FnRidEnum>(kParticlesSetDrawOrder)(self, p, order_value);
-  pt_tap(kParticlesSetDrawOrder, p, PtOp::SetDrawOrder, pt_int(order_value),
-         rs::MultimeshArgs().i64("order", order_value));
+  pt_tap(kParticlesSetDrawOrder, p, PtOp::SetDrawOrder, pt_int(order_value)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("order", order_value)));
 }
 
 void hook_particles_set_draw_passes(void *self, RID p, int count) {
@@ -5459,8 +5533,8 @@ void hook_particles_set_draw_passes(void *self, RID p, int count) {
 
   bump(kParticlesSetDrawPasses);
   original<FnRidInt>(kParticlesSetDrawPasses)(self, p, count);
-  pt_tap(kParticlesSetDrawPasses, p, PtOp::SetDrawPasses, pt_int(count),
-         rs::MultimeshArgs().i64("count", count));
+  pt_tap(kParticlesSetDrawPasses, p, PtOp::SetDrawPasses, pt_int(count)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().i64("count", count)));
 }
 
 void hook_particles_set_draw_pass_mesh(void *self, RID p, int pass, RID mesh) {
@@ -5479,10 +5553,12 @@ void hook_particles_set_draw_pass_mesh(void *self, RID p, int pass, RID mesh) {
     a.rid = mesh.id;
     std::lock_guard<std::mutex> order(g_texture_order);
     if (!streaming()) return;  // LS3: re-checked under the order lock
-    const rs::Mirror::ParticlesCall r =
+    [[maybe_unused]] const rs::Mirror::ParticlesCall r =
         mirror().particles_call(p.id, PtOp::SetDrawPassMesh, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
     pt_record(kParticlesSetDrawPassMesh, p.id, r,
               rs::MultimeshArgs().i64("pass", pass).id("mesh", r.ref_id).rid("mesh_rid", mesh.id));
+#endif
   }
 }
 
@@ -5493,8 +5569,8 @@ void hook_particles_set_emission_transform(void *self, RID p, const Transform3D 
   original<FnParticlesSetTransform3d>(kParticlesSetEmissionTransform)(self, p, transform);
   if (transform != nullptr) {
     const std::array<float, 12> t = xform3_floats(*transform);
-    pt_tap(kParticlesSetEmissionTransform, p, PtOp::SetEmissionTransform, pt_floats(t.data(), 12),
-           rs::MultimeshArgs().floats("transform", t.data(), 12));
+    pt_tap(kParticlesSetEmissionTransform, p, PtOp::SetEmissionTransform, pt_floats(t.data(), 12)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().floats("transform", t.data(), 12)));
   }
 }
 
@@ -5505,8 +5581,8 @@ void hook_particles_set_emitter_velocity(void *self, RID p, const Vector3 *veloc
   original<FnParticlesSetVector3>(kParticlesSetEmitterVelocity)(self, p, velocity);
   if (velocity != nullptr) {
     const float v[3] = {velocity->x, velocity->y, velocity->z};
-    pt_tap(kParticlesSetEmitterVelocity, p, PtOp::SetEmitterVelocity, pt_floats(v, 3),
-           rs::MultimeshArgs().floats("velocity", v, 3));
+    pt_tap(kParticlesSetEmitterVelocity, p, PtOp::SetEmitterVelocity, pt_floats(v, 3)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().floats("velocity", v, 3)));
   }
 }
 
@@ -5515,9 +5591,11 @@ void hook_particles_set_interp_to_end(void *self, RID p, float interp) {
 
   bump(kParticlesSetInterpToEnd);
   original<FnRidFloat>(kParticlesSetInterpToEnd)(self, p, interp);
-  pt_tap(kParticlesSetInterpToEnd, p, PtOp::SetInterpToEnd, pt_floats(&interp, 1),
-         rs::MultimeshArgs().f32("interp", interp));
+  pt_tap(kParticlesSetInterpToEnd, p, PtOp::SetInterpToEnd, pt_floats(&interp, 1)
+         GRC_PARTICLES_LOG_ARGS(rs::MultimeshArgs().f32("interp", interp)));
 }
+
+#undef GRC_PARTICLES_LOG_ARGS
 
 void hook_set_custom_rect(void *self, RID item, bool enabled, const Rect2 *rect) {
   OffmainGuard inflight;
@@ -6506,7 +6584,9 @@ const HookSpec kSpecs[] = {
     {kInstanceSetScenario, "instance_set_scenario", as_ptr(&AttachmentThunk<kInstanceSetScenario, &hook_instance_set_scenario>::call)},
 };
 
+#if SCENEWIRE_DEV_PATHS
 const char *hook_name(HookId id) { return kSpecs[id].name; }
+#endif
 static_assert(sizeof(kSpecs) / sizeof(kSpecs[0]) == kHookCount, "one spec per hook id");
 
 // --- JSON --------------------------------------------------------------------
@@ -6889,7 +6969,9 @@ void hooks_release_placeholder_drop() {
 
 bool hooks_image_payload_available() { return g_image_binds.payload_available; }
 
+#if SCENEWIRE_DEV_PATHS
 void hooks_set_validation_log(bool on) { g_validation_logs = on; }
+#endif
 
 bool hooks_validation_log() { return g_validation_logs; }
 
@@ -6912,8 +6994,10 @@ OffmainGuard::OffmainGuard(bool enabled, const char *test_site) {
     if (test_site != nullptr) {
       const char *dir = grc::rs::env("GRC_EVIDENCE_DIR");
       const std::string stem = std::string("admission-") + test_site;
+#if SCENEWIRE_DEV_PATHS
       if (dir != nullptr) write_file(path_join(dir, stem + ".json"),
           counted_ ? "{\"counted\":true}" : "{\"counted\":false}");
+#endif
       // The fixture releases this hold explicitly; the delay is a bounded fallback on failure.
       for (uint32_t elapsed = 0; elapsed < ms; ++elapsed) {
         if (dir != nullptr) {
@@ -6948,8 +7032,11 @@ std::unique_lock<std::mutex> hooks_test_arm_release() {
   if (g_test_inflight_delay_ms.load(std::memory_order_relaxed) == 0 &&
       g_test_materialize_delay_ms.load(std::memory_order_relaxed) == 0) return {};
   std::unique_lock<std::mutex> guard(g_test_reader_mutex);
-  g_test_readers_after_release[++g_test_released_generation] = 0;
+  ++g_test_released_generation;
+#if SCENEWIRE_DEV_PATHS
+  g_test_readers_after_release[g_test_released_generation] = 0;
   test_reader_evidence();
+#endif
   return guard;
 }
 int hooks_offmain_inflight() { return g_offmain_inflight.load(std::memory_order_seq_cst); }
@@ -7245,6 +7332,7 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt) {
     return false;
   }
   std::lock_guard<std::mutex> order(g_texture_order);
+#if SCENEWIRE_DEV_PATHS
   // The hook-log line reads only the scalars: the read-back buffer moves into the mirror.
   rs::Mirror::MultimeshAdopt facts;
   facts.instances = adopt.instances;
@@ -7254,11 +7342,13 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt) {
   facts.indirect = adopt.indirect;
   facts.visible = adopt.visible;
   facts.mesh = adopt.mesh;
+#endif
   const rs::Mirror::MultimeshCall r =
       mirror().multimesh_adopt(rid, std::move(adopt), current_frame());
   if (!r.known) {
     return false;
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     rs::MultimeshArgs args;
     args.i64("instances", static_cast<int64_t>(facts.instances));
@@ -7271,6 +7361,7 @@ bool hooks_adopt_multimesh(uint64_t rid, rs::Mirror::MultimeshAdopt adopt) {
     resources().multimesh_call(tap_context(), "multimesh_adopt", rid, r.id, r.accepted, r.version,
                                args, false);
   }
+#endif
   return true;
 }
 
@@ -7308,12 +7399,14 @@ bool hooks_adopt_particles(uint64_t rid, const rs::Mirror::ParticlesAdopt &adopt
   if (!r.known) {
     return false;
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     rs::MultimeshArgs args;
     args.i64("restarts", static_cast<int64_t>(r.restarts));
     resources().particles_call(tap_context(), "particles_adopt", rid, r.id, r.accepted, r.version,
                                args, false);
   }
+#endif
   return true;
 }
 
@@ -7326,13 +7419,15 @@ void hooks_adopt_particles_subemitter(uint64_t particles, uint64_t subemitter) {
   rs::Mirror::ParticlesArgs a;
   a.rid = subemitter;
   std::lock_guard<std::mutex> order(g_texture_order);
-  const rs::Mirror::ParticlesCall r =
+  [[maybe_unused]] const rs::Mirror::ParticlesCall r =
       mirror().particles_call(particles, PtOp::SetSubemitter, a, current_frame());
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().particles_call(tap_context(), "particles_adopt_subemitter", particles, r.id,
                                r.accepted, r.version,
                                rs::MultimeshArgs().id("subemitter", r.ref_id), false);
   }
+#endif
 }
 
 bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
@@ -7349,10 +7444,12 @@ bool hooks_adopt_shader(uint64_t rid, const std::string &code) {
     return false;
   }
   mirror().shader_adopt(rid, input, current_frame());
+#if SCENEWIRE_DEV_PATHS
   if (g_test_admission_delay_ms.load(std::memory_order_relaxed) != 0) {
     const char *dir = grc::rs::env("GRC_EVIDENCE_DIR");
     if (dir != nullptr) write_file(path_join(dir, "admission-adopted-code.txt"), code);
   }
+#endif
   resources().shader_create_from_code(tap_context(), rid, input.copy, false);
   return true;
 }
@@ -7479,6 +7576,7 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
   const bool multimesh_hooks_wanted = version_plan.multimesh;
   const bool particles_hooks_wanted = version_plan.particles;
   g_canvas_group_mode_invalid.store(0);
+#if SCENEWIRE_DEV_PATHS
   for (size_t i = 0; i < kHookCount; ++i) {
     g_mm_seen[i].store(0);
     g_mm_accepted[i].store(0);
@@ -7487,6 +7585,7 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     g_pt_accepted[i].store(0);
     g_pt_changed[i].store(0);
   }
+#endif
   g_hooks_total = kHookCount;
   for (const HookSpec &spec : kSpecs) {
     const int64_t index = calib.slot(spec.name);
@@ -7735,8 +7834,10 @@ void hooks_attachment_reset() {
   g_mesh_region_rehashes.store(0, std::memory_order_relaxed);
   g_hook_entries.store(0, std::memory_order_relaxed);
   for (auto &v : g_count) v.store(0, std::memory_order_relaxed);
+#if SCENEWIRE_DEV_PATHS
   for (auto *array : {g_mm_seen, g_mm_accepted, g_mm_changed, g_pt_seen, g_pt_accepted, g_pt_changed})
     for (size_t i = 0; i < kHookCount; ++i) array[i].store(0, std::memory_order_relaxed);
+#endif
   g_frame.store(1, std::memory_order_relaxed);
   g_log_frame.store(0, std::memory_order_relaxed);
   hooks_reset_texture_cache_notes();
@@ -7872,6 +7973,7 @@ std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed) {
     json.field("canvas_group_mode_invalid",
                static_cast<int64_t>(g_canvas_group_mode_invalid.load()));
   }
+#if SCENEWIRE_DEV_PATHS
   if (g_multimesh_hooked) {
     // PM1 (`mm-hook-census`): per multimesh hook (and free of a multimesh), the calls the mirror
     // saw while streaming, those it accepted (GLES3's checks) and those that moved the version.
@@ -7888,6 +7990,8 @@ std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed) {
     }
     json.object_end();
   }
+#endif
+#if SCENEWIRE_DEV_PATHS
   if (g_particles_hooked) {
     // PM5 (`pt-hook-census`): per particles hook (and free of an emitter), the calls the mirror
     // saw while streaming, those it accepted and those that moved the version.
@@ -7904,6 +8008,7 @@ std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed) {
     }
     json.object_end();
   }
+#endif
   if (g_path_hook_records && !g_omitted[kTextureSetPath]) {
     // G8kc: every texture_set_path call (the paths of the hook log), in call order.
     std::lock_guard<std::mutex> lock(g_cache_mutex);

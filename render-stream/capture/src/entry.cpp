@@ -224,7 +224,9 @@
 #include "rs_gate8_policy.h"
 #include "rs_texture_basis.h"
 #include "rs_texture_delivery.h"
+#if SCENEWIRE_DEV_PATHS
 #include "rs_histogram.h"
+#endif
 #include "rs_carrier_ext.h"
 #include "rs_carrier_gd.h"
 #include "rs_capture_gd.h"
@@ -286,9 +288,11 @@ struct State {
   // LS0: the deferred arm's wait is logged once, not once a frame (an fprintf, an fflush and a
   // write a frame, about 15 us on a standby seat).
   bool defer_logged = false;
+#if SCENEWIRE_DEV_PATHS
   // LS0: GRC_VALIDATION_LOG, read once at SCENE initialisation. A value that is neither `on` nor
   // `off` refuses at the first attempt, before the vtable is patched.
   std::string validation_log_error;
+#endif
   bool evidence_ready = false;
   // GRC_MODE=standby published the standby table and waits (until
   // LS2's arm()); every arm passes through standby first. GRC_STANDBY_FAULT is the test-only
@@ -369,7 +373,7 @@ struct State {
   std::string htr_reason;
 
   std::string evict_state = "off", evict_reason;
-  bool evict_rss_test = false;
+
   std::uint64_t evict_last_write = 0;
   bool evict_written = false;
 
@@ -417,7 +421,9 @@ struct Stream {
   rs::HoldBack holdback;
   bool workers_started = false;
   uint64_t texture_cache_max_bytes = 0;  // G8kc: GRC_TEXTURE_CACHE_MAX_BYTES (0: unbounded)
+#if SCENEWIRE_DEV_PATHS
   std::optional<rs::CacheStats> final_texture_cache_stats;
+#endif
   // G8ku: the /9 basis-uastc encode pool (rs_texture_basis.h) and its knobs.
   bool basis = false;
   bool encoders_started = false;
@@ -441,6 +447,7 @@ struct Stream {
   uint64_t budget_bytes = 512ull << 20;
   uint64_t retained_bytes_max = 0;
   uint64_t spurious_frame = 0;
+#if SCENEWIRE_DEV_PATHS
   // Gate 2 (G2a): evidence/resources.jsonl, the texture hook log
   // (rs_resource_log.h), written whenever a stream is enabled.
   std::FILE *resources_file = nullptr;
@@ -450,6 +457,7 @@ struct Stream {
   // written, so a long run's buffer never grows unbounded. Counters, counters.json and the
   // mirror are unaffected either way: they do not read resources.jsonl.
   bool hook_log_on = true;
+#endif
   // GRC_FREEZE_PARTICLES, read at arm. Empty/unset/off/0 = off (the
   // pure stream, byte-identical to today); on/1 marks the seat particle-frozen. It changes nothing
   // on the wire: it is recorded in host evidence (result.json) and gates the two FRZ-P sabotages.
@@ -540,7 +548,9 @@ struct ItemMetaState {
   rs::item_meta::Request file;  // the file sinks' grant (empty: no records in recordings)
   uint64_t hub_version = ~uint64_t{0};
   bool on = false;
+#if SCENEWIRE_DEV_PATHS
   std::FILE *log = nullptr;
+#endif
   rs::item_meta::Host host;
 };
 ItemMetaState g_meta;
@@ -583,7 +593,9 @@ struct HintState {
   rs::hints::Sent file_sent;  // both file sinks write the same records
   std::unordered_set<uint64_t> warm_offered;
   rs::PayloadMap in_state;  // the last published state's payloads
+#if SCENEWIRE_DEV_PATHS
   std::FILE *log = nullptr;  // GRC_EVIDENCE_DIR/hints.jsonl
+#endif
   // result.json gate8.hints
   uint64_t sources_create = 0;
   uint64_t sources_warm = 0;
@@ -593,8 +605,10 @@ struct HintState {
   uint64_t removed_freed = 0;
   uint64_t removed_changed = 0;
   uint64_t budget_drops = 0;
+#if SCENEWIRE_DEV_PATHS
   uint64_t file_hints = 0;
   uint64_t file_unhints = 0;
+#endif
   uint64_t store_writes = 0;
   uint64_t store_failures = 0;
   uint64_t table_peak = 0;
@@ -628,8 +642,7 @@ struct Rearm {
   std::vector<std::unique_ptr<live::NetTlsContext>> kept_tls;
   std::vector<std::unique_ptr<live::CarrierSet>> kept_carriers;
   std::vector<std::unique_ptr<rs2::Hub>> kept_hubs;
-  // The last release's accounting (evidence/arm-<k>/teardown.json and swap-cycle.jsonl).
-  std::string accounting;
+
   bool release_recorded = false;
 };
 Rearm g_rearm;
@@ -650,9 +663,11 @@ struct SwapCycle {
   uint64_t phase_frame = 0;    // frames_total when the current phase began
   bool idle_phase = true;
   bool requested = false;      // an arm or disarm was asked for and has not landed yet
+#if SCENEWIRE_DEV_PATHS
   int64_t phase_cpu_mark = -1;  // opaque main-thread CPU counter at the phase start
   uint64_t phase_callback_ns = 0;
   uint64_t phase_callbacks = 0;
+#endif
 };
 SwapCycle g_swap;
 
@@ -705,6 +720,7 @@ bool is_predict_sabotage(const std::string &kind) {
 // the largest inline threshold a live host accepts.
 constexpr uint64_t kLiveInlineMaxBytes = 1048576;
 
+#if SCENEWIRE_DEV_PATHS
 bool is_lower_hex64(const std::string &text) {
   if (text.size() != 64) {
     return false;
@@ -716,9 +732,11 @@ bool is_lower_hex64(const std::string &text) {
   }
   return true;
 }
+#endif
 
 Live g_live;
 
+#if SCENEWIRE_DEV_PATHS
 // Perf instrumentation: evidence/perf.json
 // (render-stream-capture-perf/1, written at disarm and shutdown) and evidence/perf-timeline.jsonl
 // (one line per second). Scoped to what capture/src/rs_live.cpp and entry.cpp can measure without
@@ -747,6 +765,7 @@ Perf g_perf;
 
 // Process resident set size in bytes, or zero when unreadable.
 uint64_t read_rss_bytes() { return rs::rss_bytes(); }
+#endif
 
 // GRC_ROOT_SIZE, read at arm.
 using rs2::RootSizePolicy;
@@ -852,6 +871,7 @@ bool parse_root_size_policy(const char *value, RootSizePolicy *out, int32_t pres
   return false;
 }
 
+#if SCENEWIRE_DEV_PATHS
 // Transactions written per sink (both sinks advance together).
 int64_t stream_transactions() {
   if (g_stream.publisher == nullptr) {
@@ -861,6 +881,7 @@ int64_t stream_transactions() {
   const rs2::Encoding encoding = full ? rs2::Encoding::Full : rs2::Encoding::Patch;
   return static_cast<int64_t>(g_stream.publisher->transactions(encoding));
 }
+#endif
 
 State g_state;
 bool g_frame_registered = true;
@@ -891,6 +912,7 @@ std::string generate_live_token() {
   return out;
 }
 
+#if SCENEWIRE_DEV_PATHS
 // Writes `text` to the evidence directory, or to stdout when there is none.
 void emit(const std::string &name, const std::string &text) {
   if (g_state.evidence_ready) {
@@ -1609,6 +1631,7 @@ std::string disarm_json() {
   json.object_end();
   return json.take();
 }
+#endif
 
 void collect_environment_description() {
   // Only read-only, well-identified ClassDB methods: never an unidentified slot.
@@ -1649,12 +1672,16 @@ struct ApiTeardown {
   uint64_t inflight_wait_start_ns = 0, inflight_wait_frames = 0;
   int inflight_max = 0;
   bool inflight_wait_timeout = false;
+#if SCENEWIRE_DEV_PATHS
   uint64_t first_frame = 0, last_frame = 0, callbacks = 0, max_callback_us = 0;
   struct Callback { uint64_t frame, us; std::string phase; };
   std::vector<Callback> top;
   std::string callback_phase;
+#endif
 } g_api_teardown;
+#if SCENEWIRE_DEV_PATHS
 void api_evidence();
+#endif
 void live_close_async_begin();
 
 cap::Value::Object api_arm_info() {
@@ -1679,6 +1706,21 @@ cap::Value::Object api_arm_info() {
           {"materials", std::int64_t(a.materials)}, {"lights", std::int64_t(a.lights)}}}};
 }
 
+// The derived record is reusable calibration data. Keep it at the load's evidence root.
+void write_derived_calibration() {
+  constexpr const char *name = "derived-calibration.json";
+  if (g_state.evidence_ready) {
+    const std::string path = path_join(g_rearm.evidence_root, name);
+    if (!write_file(path, g_state.derived_record)) {
+      log_line("could not write " + path);
+    }
+#if SCENEWIRE_DEV_PATHS
+  } else {
+    log_line(std::string("evidence ") + name + " " + g_state.derived_record);
+#endif
+  }
+}
+
 void decide(const std::string &status, const std::string &reason) {
   if (g_state.identity_ready_ms == 0 && g_identity_load_ns != 0) {
     g_state.identity_ready_ms = (rs::warm_now_ns() - g_identity_load_ns) / 1e6;
@@ -1696,10 +1738,14 @@ void decide(const std::string &status, const std::string &reason) {
   g_state.status = status;
   g_state.reason = reason;
   g_state.decided = true;
-  if (!g_state.derived_record.empty()) emit_load("derived-calibration.json", g_state.derived_record);
+  if (!g_state.derived_record.empty()) {
+    write_derived_calibration();
+  }
+#if SCENEWIRE_DEV_PATHS
   emit_load("calibration-check.json", calibration_check_json());
   emit_load("fingerprint.json", fingerprint_json());
   emit_load("result.json", result_json());
+#endif
   log_line("decision: " + status + (reason.empty() ? "" : " (" + reason + ")") +
            " vptr_written=" + (g_state.vptr_written ? "true" : "false"));
 }
@@ -1712,6 +1758,9 @@ uint64_t monotonic_ns() {
                                    .count());
 }
 
+bool env_non_negative(const char *name, uint64_t fallback, uint64_t *out);  // defined below
+
+#if SCENEWIRE_DEV_PATHS
 // --- perf instrumentation --------------------------
 
 // At arm: starts the clocks perf.json's deltas and perf-timeline.jsonl's seconds are measured
@@ -1722,8 +1771,6 @@ void perf_arm() {
   g_perf.timeline_last_second = -1;
   g_perf.main_thread_clock.arm();
 }
-
-bool env_non_negative(const char *name, uint64_t fallback, uint64_t *out);  // defined below
 
 // Writes one evidence/perf-timeline.jsonl line the first time this is called in a new whole
 // second since arm (so at most one line per second, however often the frame callback runs).
@@ -2012,9 +2059,11 @@ void resources_drain() {
   }
 }
 
+#endif
 // Starts the log for a stream that just opened: GRC_RESOURCE_* were validated
 // by the caller; the root viewport RID marks root-viewport filter calls.
 void resources_start(uint64_t root_viewport_rid) {
+#if SCENEWIRE_DEV_PATHS
   // GRC_HOOK_LOG=off (Q3d, G6r): the file is never opened, so resources.jsonl gets no per-call
   // lines; resources_drain() above still drains (and discards) the hooks' own buffer every
   // frame. The hooks themselves still run (payload copies, the mirror update, counters.json) --
@@ -2029,15 +2078,21 @@ void resources_start(uint64_t root_viewport_rid) {
   // HC1: no open file means nobody reads the lines (resources_drain() discards them): the log
   // keeps its registries but formats nothing.
   rs::resource_log().start(monotonic_ns(), root_viewport_rid, g_stream.resources_file != nullptr);
+#else
+  // The resource registry and its admission lifetime are needed without a file writer.
+  rs::resource_log().start(monotonic_ns(), root_viewport_rid, false);
+#endif
 }
 
 void resources_finish() {
   rs::resource_log().stop();
+#if SCENEWIRE_DEV_PATHS
   resources_drain();
   if (g_stream.resources_file != nullptr) {
     std::fclose(g_stream.resources_file);
     g_stream.resources_file = nullptr;
   }
+#endif
 }
 
 std::string size_text(const int32_t size[2]) {
@@ -2173,6 +2228,7 @@ void item_meta_configure() {
   v2.instance_of_root = sabotage == "instance-of-root";
   v2.leak_connections = sabotage == "leak-connections";
   g_meta.host.configure_v2(v2);
+#if SCENEWIRE_DEV_PATHS
   const std::string log_path = env_string("GRC_ITEM_META_LOG");
   if (g_meta.grant != 0 && !log_path.empty()) {
     std::FILE *log = grc::rs::open_file(log_path, "w");
@@ -2182,6 +2238,7 @@ void item_meta_configure() {
     }
     g_meta.host.set_log(log);
   }
+#endif
   if (g_meta.grant != 0) {
     log_line("item_meta: grant " + rs::item_meta::grant_env_string(g_meta.grant) +
              " budget_us " + std::to_string(g_meta.budget_us) +
@@ -2232,6 +2289,7 @@ bool parse_publish_fps(const char *value, uint64_t *period_ns, uint64_t *target_
   return true;
 }
 
+#if SCENEWIRE_DEV_PATHS
 std::string live_json() {
   JsonWriter json;
   json.object_begin();
@@ -2256,11 +2314,14 @@ std::string live_json() {
   json.object_end();
   return json.take();
 }
+#endif
 
 void live_decided(const std::string &status, const std::string &reason) {
   g_live.status = status;
   g_live.reason = reason;
+#if SCENEWIRE_DEV_PATHS
   emit("live.json", live_json());
+#endif
   log_line("live: " + status + (g_live.address.empty() ? std::string() : " " + g_live.address) +
            (g_live.port >= 0 ? ":" + std::to_string(g_live.port) : std::string()) +
            (reason.empty() ? std::string() : " (" + reason + ")"));
@@ -2352,6 +2413,7 @@ bool live_carriers_ok(std::string *why) {
   return g_live.net_module != nullptr;
 }
 
+#if SCENEWIRE_DEV_PATHS
 // evidence/live-carriers.json, beside live.json, whose shape it
 // leaves alone. Written at listen (or a failed start) and again at stop; never to the log.
 void emit_live_carriers() {
@@ -2406,6 +2468,7 @@ void refresh_live_tracks() {
     log_line("could not refresh " + path);
   }
 }
+#endif
 
 // GRC_LIVE_TRACKS and its knobs into g_live.track_config. True with
 // tracks off (the pure path) or a valid grant; false with *why the typed refusal.
@@ -2609,9 +2672,11 @@ void rebase_mirror_viewport(const rs::RootInfo &root) {
 
 void stream_start() {
   g_stream.arm_t0_ns = monotonic_ns();
+#if SCENEWIRE_DEV_PATHS
   if (g_hints.log != nullptr) {
     std::fclose(g_hints.log);
   }
+#endif
   g_hints = HintState();  // render-stream-15.md: every arm starts with an empty table
   // registration closes at the arm, whatever the
   // stream and live do next; a later grc_carrier_register returns -1 (`carrier-late`). Whatever
@@ -2977,6 +3042,7 @@ void stream_start() {
       return;
     }
   }
+#if SCENEWIRE_DEV_PATHS
   // GRC_HOOK_LOG (Q3d, G6r): on|off, default on.
   const std::string hook_log = env_string("GRC_HOOK_LOG");
   if (!hook_log.empty() && hook_log != "on" && hook_log != "off") {
@@ -2990,6 +3056,7 @@ void stream_start() {
     return;
   }
   g_stream.hook_log_on = hook_log != "off";
+#endif
   // presentation:<W>x<H> under stretch `disabled` with W x H other
   // than the logical size would change layout, so the stream refuses to publish
   // (root-size-invalid) before anything is opened. One read-only root query decides it.
@@ -3130,12 +3197,14 @@ void stream_start() {
   }
   if (live_ok) {
     std::string why;
+#if SCENEWIRE_DEV_PATHS
     const char *tap = grc::rs::env("GRC_LIVE_TAP_DIR");
     live_config.tap_dir = tap != nullptr ? std::string(tap) : std::string();
     if (!live_config.tap_dir.empty() && g_rearm.arm_index >= 2) {
       live_config.tap_dir = path_join(live_config.tap_dir,
                                       "arm-" + std::to_string(g_rearm.arm_index));
     }
+#endif
     const std::string auth_mode = env_string("GRC_LIVE_AUTH");
     if (!live::parse_expose(grc::rs::env("GRC_LIVE_EXPOSE"), &g_live.expose, &why)) {
       // expose-invalid.
@@ -3158,9 +3227,11 @@ void stream_start() {
                live_max_connections > 4) {
       live_ok = false;
       why = "invalid GRC_LIVE_MAX_CONNECTIONS (a decimal integer 1..4)";
+#if SCENEWIRE_DEV_PATHS
     } else if (!live_config.tap_dir.empty() && !rs::is_absolute_path(live_config.tap_dir)) {
       live_ok = false;
       why = "GRC_LIVE_TAP_DIR must be absolute";
+#endif
     } else if (g_stream.policy.inline_max_bytes > kLiveInlineMaxBytes) {
       // Inline records over live share the credit window with the
       // transaction, so the threshold is capped at 1 MiB; bigger payloads go over HTTP.
@@ -3634,7 +3705,9 @@ void stream_start() {
                   ? rs::AdoptMaterialSabotage::SkipParams
                   : rs::AdoptMaterialSabotage::None);
     const auto reload = rs::adopt_reload_at_arm();
+#if SCENEWIRE_DEV_PATHS
     emit("reload.json", rs::adopt_reload_json(g_rearm.arm_index, adopt_config.arm_frame));
+#endif
     log_line("reload: candidates=" + std::to_string(reload.candidates.total()) +
              " (released " + std::to_string(reload.candidates.released) + ", evicted " +
              std::to_string(reload.candidates.evicted) + ", residual " +
@@ -3643,7 +3716,9 @@ void stream_start() {
              " released_no_path=" + std::to_string(reload.refused.released_no_path) +
              " us=" + std::to_string(reload.reload_us));
     const auto warm = rs::adopt_warm_at_arm(g_stream.arm_t0_ns, rs::texture_workers_name(g_stream.workers));
+#if SCENEWIRE_DEV_PATHS
     emit("warm.json", rs::adopt_warm_json(g_rearm.arm_index, adopt_config.arm_frame));
+#endif
     log_line("warm: queued=" + std::to_string(warm.queued) + " (reload " +
              std::to_string(warm.from_reload) + ", registry " + std::to_string(warm.from_registry) +
              ", cache " + std::to_string(warm.from_cache) + ") jobs=" + std::to_string(warm.jobs) +
@@ -3663,7 +3738,9 @@ void stream_start() {
              (a.error.empty() ? std::string() : " error=" + a.error));
   }
   rs::RootInfo after = before;
+#if SCENEWIRE_DEV_PATHS
   bool enforce_called = false;
+#endif
   bool enforce_ok = true;
   std::string enforce_detail;
   // render-stream-6.md "Viewport": the declared presentation size -- the policy's W x H under
@@ -3674,7 +3751,9 @@ void stream_start() {
     presentation_size[1] = presentation_wh[1];
   }
   if (policy == RootSizePolicy::EnforceMinSize || policy == RootSizePolicy::Presentation) {
+#if SCENEWIRE_DEV_PATHS
     enforce_called = true;
+#endif
     if (!size_applied_early) {
       const int32_t set[2] = {policy == RootSizePolicy::Presentation ? presentation_wh[0]
                                                                      : before.logical_size[0],
@@ -3724,8 +3803,10 @@ void stream_start() {
     // library could not give.
     rs::mirror_fail_root_size_enforce(enforce_detail);
   }
+#if SCENEWIRE_DEV_PATHS
   emit("root.json", root_geometry_json(policy, before, after, host_status, enforce_called,
                                        enforce_ok, enforce_detail));
+#endif
   log_line(std::string("root size: policy=") + rs2::to_wire(policy) +
            " logical=" + size_text(after.logical_size) + " window " +
            size_text(before.window_size) + " -> " + size_text(after.window_size) + " visible " +
@@ -3816,14 +3897,18 @@ void stream_start() {
     mm.max_payload_bytes = g_stream.policy.max_payload_bytes;
     mm.stale_buffer_frame =
         sabotage.config.kind == rs2::SabotageKind::StaleBuffer ? sabotage.config.frame : 0;
+#if SCENEWIRE_DEV_PATHS
     mm.state_notes = mm.enabled;
+#endif
     rs::mirror_set_multimesh(mm);
     // PM5 (render-stream-12.md): the particles table and emit log, exactly when the session
     // declares add_particles; off below /12 and without the 33 hooks. /12 also carries a plain
     // Array material parameter's packed form (the process materials' param-type cause).
     rs::Mirror::ParticlesOptions pt;
     pt.enabled = g_stream.gate8.speaks_v12() && hooks_particles_planned();
+#if SCENEWIRE_DEV_PATHS
     pt.state_notes = pt.enabled;
+#endif
     pt.drop_restart_frame =
         sabotage.config.kind == rs2::SabotageKind::DropRestart ? sabotage.config.frame : 0;
     pt.drop_events_frame =
@@ -3861,6 +3946,7 @@ void stream_start() {
     if (!g_meta.file.empty() && g_stream.gate8.speaks_v13()) {
       g_stream.publisher->set_item_meta(g_meta.file);  // TAG1: GRC_ITEM_META_FILE (a /13 sink)
     }
+#if SCENEWIRE_DEV_PATHS
     g_stream.publisher->set_resource_events([](const char *op, const std::string &hash,
                                                uint64_t bytes, bool ok, uint64_t frame) {
       rs::TapContext ctx;
@@ -3869,6 +3955,7 @@ void stream_start() {
       ctx.main_thread = true;
       rs::resource_log().resource_event(ctx, op, hash, bytes, ok ? "ok" : "failed");
     });
+#endif
     // with the P3-CAP writer, the lanes' records and
     // transactions are formed on it too (GRC_HC_FORMATION=inline keeps them here).
     const char *formation = grc::rs::env("GRC_HC_FORMATION");
@@ -4078,7 +4165,9 @@ void stream_start() {
       if (!added) g_live.ws = nullptr;
     }
     if (g_live.carriers == nullptr || !g_live.carriers->start(&error)) {
+#if SCENEWIRE_DEV_PATHS
       emit_live_carriers();
+#endif
       g_live.carriers.reset();
       g_live.ws = nullptr;
       live_decided(error == "non-loopback" ? "refused" : "failed", error);
@@ -4116,7 +4205,9 @@ void stream_start() {
         rs::tracks::TrackConfig tc = g_live.track_config;
         tc.hello_timeout_ms = live_config.hello_timeout_ms;
         tc.max_message_bytes = server_config.max_inbound_text;
+#if SCENEWIRE_DEV_PATHS
         tc.tap_dir = live_config.tap_dir;
+#endif
         g_live.tracks = std::make_unique<rs::tracks::TrackHub>(
             std::move(tc), *g_live.carriers, [](const std::string &line) { log_line(line); });
         std::string kinds;
@@ -4130,8 +4221,10 @@ void stream_start() {
                       : std::string()));
       }
       live_decided("listening", std::string());
+#if SCENEWIRE_DEV_PATHS
       emit_live_carriers();
       refresh_live_tracks();
+#endif
       // TRK6: the built-in injector holds `input` before any script receiver can attach.
       if (!g_live.track_config.inject_mode.empty()) {
         std::string inject_why;
@@ -4164,6 +4257,10 @@ void stream_start() {
              (ms.node_map_connected ? "connected" : "unconnected") +
              " us=" + std::to_string(ms.arm_ns / 1000));
   }
+  const char *resources_path = "<off>";
+#if SCENEWIRE_DEV_PATHS
+  if (g_stream.resources_file != nullptr) resources_path = g_stream.resources_path.c_str();
+#endif
   const rs2::Publisher *publisher = g_stream.publisher.get();
   const auto stream_id = [publisher](rs2::Encoding encoding) {
     return publisher != nullptr && publisher->has_sink(encoding)
@@ -4182,8 +4279,7 @@ void stream_start() {
            " origins=" + std::to_string(g_live.allowed_origins.size()) +
            (g_live.listener_sabotage.empty() ? std::string()
                                              : " listener_sabotage=" + g_live.listener_sabotage) +
-           " sabotage=" + sabotage_text(sabotage.config) + " resources=" +
-           (g_stream.resources_file != nullptr ? g_stream.resources_path : std::string("<off>")));
+           " sabotage=" + sabotage_text(sabotage.config) + " resources=" + resources_path);
 }
 
 // Drains the server's events into the hub (frame callback, main thread).
@@ -4192,22 +4288,28 @@ void live_drain(uint64_t frame) {
     return;
   }
   g_live.hub->sync();  // HC5: the previous callback's formation jobs, completed first
+#if SCENEWIRE_DEV_PATHS
   bool connections_changed = false;
+#endif
   for (const live::Event &event : g_live.carriers->take_events()) {
+#if SCENEWIRE_DEV_PATHS
     if (event.kind == live::Event::Opened || event.kind == live::Event::Closed) connections_changed = true;
+#endif
     if (event.kind == live::Event::HttpGet && event.method == "OPTIONS") {
       // G7n: a CORS preflight the server answered (204), counted per host (and, with one
       // connection open, per connection) apart from GETs, and logged as an http-get hook-log line
       // with method OPTIONS.
       ++g_live.serving.preflights;
-      const uint32_t conn = g_live.hub->on_http_get(event.hash, event.http_status, 0, event.t_ns,
+      [[maybe_unused]] const uint32_t conn = g_live.hub->on_http_get(event.hash, event.http_status, 0, event.t_ns,
                                                     frame, /*preflight=*/true);
+#if SCENEWIRE_DEV_PATHS
       rs::TapContext ctx;
       ctx.frame = frame;
       ctx.t_ns = event.t_ns;
       ctx.main_thread = false;
       rs::resource_log().serve_event(ctx, "http-get", is_lower_hex64(event.hash) ? event.hash : "",
                                      0, nullptr, conn, event.http_status, false, "OPTIONS");
+#endif
       continue;
     }
     if (event.kind == live::Event::OriginRejected) {
@@ -4233,8 +4335,9 @@ void live_drain(uint64_t frame) {
       } else {
         ++g_live.serving.http_errors;
       }
-      const uint32_t conn =
+      [[maybe_unused]] const uint32_t conn =
           g_live.hub->on_http_get(event.hash, event.http_status, event.bytes, event.t_ns, frame);
+#if SCENEWIRE_DEV_PATHS
       rs::TapContext ctx;
       ctx.frame = frame;
       ctx.t_ns = event.t_ns;
@@ -4245,6 +4348,7 @@ void live_drain(uint64_t frame) {
                                          ? event.coding.c_str()
                                          : nullptr,
                                      event.coded_bytes);
+#endif
       continue;
     }
     if (event.kind == live::Event::AuthRejected) {
@@ -4263,10 +4367,14 @@ void live_drain(uint64_t frame) {
     }
     g_live.hub->on_event(rs2::to_live_event(event), frame);
   }
+#if SCENEWIRE_DEV_PATHS
   if (connections_changed) refresh_live_carriers();
+#endif
   if (g_live.tracks != nullptr) {
     g_live.tracks->tick(monotonic_ns());  // hello timeout, idle, the host's keepalives
+#if SCENEWIRE_DEV_PATHS
     if (g_live.tracks->take_changed()) refresh_live_tracks();
+#endif
   }
 }
 
@@ -4283,10 +4391,12 @@ void live_close_begin() {
 
 // Write the final carrier and connection evidence after all carrier stops have completed.
 void live_close_finish() {
+#if SCENEWIRE_DEV_PATHS
   if (g_live.carriers != nullptr) {
     emit_live_carriers();
   }
   refresh_live_tracks();
+#endif
   live::gd_tracks_detach();  // TRK2: the hub is never called again; queued closes still flush
   g_live.stopped = true;
   g_live.ending = false;
@@ -4323,11 +4433,13 @@ void live_close_finish() {
              std::to_string(totals.retained_max) +
              " retained_bytes_max=" + std::to_string(totals.retained_bytes_max));
   }
+#if SCENEWIRE_DEV_PATHS
   emit("live-summary.json",
        g_live.hub->summary_json(g_live.served != nullptr ? &g_live.serving : nullptr));
   if (g_meta.host.stats().ever_on) {
     emit("item-meta.json", g_meta.host.stats_json());  // TAG1: the host's resolution cost
   }
+#endif
   g_meta.host.set_union(rs::item_meta::Request(), 0);
   g_meta.on = false;
   for (const rs2::ConnectionSummary &s : g_live.hub->summaries()) {
@@ -4392,7 +4504,9 @@ void live_finish(rs2::EndReason reason, bool blocking) {
   if (g_live.tracks != nullptr) {
     // TRK1 (T13): tracks end with live, at once, and never hold the linger open.
     g_live.tracks->close_all(1001, "stream-ended");
+#if SCENEWIRE_DEV_PATHS
     refresh_live_tracks();
+#endif
   }
   g_live.hub->finish(reason, g_state.frames_total, monotonic_ns());
   g_live.ending = true;
@@ -4570,6 +4684,7 @@ void encoders_finish() {
   encoders_finish_end(dropped);
 }
 
+#if SCENEWIRE_DEV_PATHS
 // TDR (served-at-rest): evidence/at-rest.json at stream end, with an
 // evidence directory only. The coding and its counters (rs_payload_rest.h), and a census of what
 // the mirror and the served set hold: each distinct GRT1 body once, identity bytes held for coded
@@ -4655,6 +4770,7 @@ void emit_at_rest() {
   json.object_end();
   emit("at-rest.json", json.take());
 }
+#endif
 
 // The main-thread half of a stream's end: the workers and encoders (when the caller has not run
 // them yet), the at-rest census, the mirror, adoption, the hook log, item meta's watch and the
@@ -4665,17 +4781,23 @@ bool stream_finish_main(rs2::EndReason reason) {
   }
   workers_finish();
   encoders_finish();
+#if SCENEWIRE_DEV_PATHS
   emit_at_rest();  // TDR: before anything below lets a body go
+#endif
   if (rs::adopt_resources_active()) {
     rs::adopt_warm_finish();
+#if SCENEWIRE_DEV_PATHS
     emit("warm.json", rs::adopt_warm_json(g_rearm.arm_index, g_state.frames_total));
     emit("refusals.json", rs::adopt_refusals_json(g_rearm.arm_index, g_state.frames_total));
     emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
+#endif
   }
   rs::mirror_enable(false);
   if (rs::adopt_resources_active()) {
     rs::adopt_reload_finish();
+#if SCENEWIRE_DEV_PATHS
     emit("reload.json", rs::adopt_reload_json(g_rearm.arm_index, g_state.frames_total));
+#endif
   }
   rs::adopt_resources_end();  // G8r
   live_drain(g_state.frames_total);  // G2c2: GETs answered so far reach the hook log first
@@ -4983,6 +5105,7 @@ void live_hold_phase(uint64_t frame, uint64_t from, bool credit, uint64_t drain_
 // same published copy when a connection can take a transaction (one snapshot
 // copy per frame either way). Without file sinks the snapshot is taken only
 // when the hub wants one.
+#if SCENEWIRE_DEV_PATHS
 // PM1 (render-stream-11.md "As built (PM1)" rule 12): the mirror's notes of the multimeshes whose
 // version moved, as the hook log's `state` lines (each stamped with the frame of the snapshot that
 // took it). Taken at every publication so they never accumulate; written only with the log open.
@@ -5019,6 +5142,7 @@ void multimesh_states_log() {
     rs::resource_log().multimesh_state(ctx, state);
   }
 }
+#endif
 
 // HC1 test knob (see stream_publish): GRC_HC_SABOTAGE=pin-late, read at the first publish.
 bool g_hc_pin_late = false;
@@ -5027,6 +5151,7 @@ unsigned g_hc_pin_late_frames = 0;
 // does not count as a reader of dynamic mesh hashes (run-hc1.sh's late-join-v8-on-v11 catches it).
 bool g_hc_dyn_hash_unread = false;
 
+#if SCENEWIRE_DEV_PATHS
 // PM5 (render-stream-12.md "Hook log and counters"): the particles `state` lines, likewise.
 std::string particles_state_json(const rs2::ParticlesEntry &e) {
   rs::MultimeshArgs a;
@@ -5085,6 +5210,7 @@ void particles_states_log() {
                                        particles_state_json(note.entry));
   }
 }
+#endif
 
 // after the snapshot (so a new item's `published` says
 // whether this snapshot carries it), the union the granted viewers ask, then the items created
@@ -5154,6 +5280,7 @@ void hints_start() {
   if (!g_hints.on) {
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   if (g_state.evidence_ready) {
     const std::string path = path_join(g_state.evidence_dir, "hints.jsonl");
     g_hints.log = grc::rs::open_file(path, "w");
@@ -5161,6 +5288,7 @@ void hints_start() {
       log_line("hints: cannot open " + path);
     }
   }
+#endif
   log_line(std::string(integrator ? "hints: integrator budget=" : "hints: on budget=") +
            std::to_string(g_hints.budget) +
            (g_hints.sabotage == rs::hints::Sabotage::None
@@ -5168,6 +5296,7 @@ void hints_start() {
                 : std::string(" (sabotage ") + rs::hints::sabotage_name(g_hints.sabotage) + ")"));
 }
 
+#if SCENEWIRE_DEV_PATHS
 // One evidence line: {"frame","sink","op","hash"[,"cause","priority"]}; `sink` is "file" or
 // "live:<connection>".
 void hints_log(uint64_t frame, const std::string &sink, bool unhint, const std::string &hash,
@@ -5187,7 +5316,9 @@ void hints_log(uint64_t frame, const std::string &sink, bool unhint, const std::
   // A gate probe tails the file while the host runs (a GET for every hint as it goes out).
   std::fflush(g_hints.log);
 }
+#endif
 
+#if SCENEWIRE_DEV_PATHS
 void hints_drain_live() {
   if (g_live.hub == nullptr) {
     return;
@@ -5197,6 +5328,7 @@ void hints_drain_live() {
               e.priority);
   }
 }
+#endif
 
 bool hints_registry_path(uint64_t rid, rs::RegistryTextureRecord *record) {
   return rs::registry_on() && rs::registry_texture(rid, record) && record->path != nullptr;
@@ -5259,6 +5391,7 @@ void hints_file(uint64_t frame) {
   if (d.records.empty()) {
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   for (const rs::hints::Entry *entry : d.hinted) {
     ++g_hints.file_hints;
     hints_log(frame, "file", false, entry->hint.hash, entry->hint.cause, entry->hint.priority);
@@ -5267,6 +5400,7 @@ void hints_file(uint64_t frame) {
     ++g_hints.file_unhints;
     hints_log(frame, "file", true, hash, rs2::HintCause::Create, 0);
   }
+#endif
   g_stream.publisher->add_hint_records(std::move(d), frame,
       [](rs::ResourceStore::Put put, const std::string &error) {
         if (put == rs::ResourceStore::Put::Stored) {
@@ -5320,7 +5454,9 @@ void hints_frame(uint64_t frame) {
   if (!g_hints.on) {
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   hints_drain_live();  // the previous callback's live hints, dated with their own frame
+#endif
   // Sources: a create's payload at rest, a warm body at rest (zero copies, decodes or hashes).
   {
     const bool integrator = g_hints.mode == rs::ResourceHintMode::Integrator;
@@ -5437,7 +5573,9 @@ void hints_finish() {
   if (!g_hints.on) {
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   hints_drain_live();
+#endif
   g_hints.table.clear();
   g_hints.table.collect([](const std::string &) { return false; });
   if (g_live.hub != nullptr) {
@@ -5449,10 +5587,12 @@ void hints_finish() {
   rs::mirror_instance().set_hint_watch(false);
   g_hints.warm_offered.clear();
   g_hints.in_state = rs::PayloadMap();
+#if SCENEWIRE_DEV_PATHS
   if (g_hints.log != nullptr) {
     std::fclose(g_hints.log);
     g_hints.log = nullptr;
   }
+#endif
 }
 
 void stream_publish(uint64_t frame) {
@@ -5461,7 +5601,9 @@ void stream_publish(uint64_t frame) {
   }
   if (g_presentation.pending) {
     // Keep processing carrier events during relayout without capturing intermediate geometry.
+#if SCENEWIRE_DEV_PATHS
     resources_drain();
+#endif
     live_drain(frame);
     return;
   }
@@ -5477,6 +5619,7 @@ void stream_publish(uint64_t frame) {
     // spurious-texture-update: a version bump with identical bytes, and
     // its own hook-log line marked "sabotage":true, so the log and the stream still agree.
     const uint64_t rid = rs::mirror_instance().spurious_texture_update(frame);
+#if SCENEWIRE_DEV_PATHS
     if (rid != 0) {
       rs::TapContext ctx;
       ctx.frame = frame;
@@ -5484,10 +5627,13 @@ void stream_publish(uint64_t frame) {
       ctx.main_thread = true;
       rs::resource_log().spurious_update(ctx, rid);
     }
+#endif
     log_line("stream: spurious-texture-update at frame " + std::to_string(frame) + " rid=" +
              std::to_string(rid));
   }
+#if SCENEWIRE_DEV_PATHS
   resources_drain();
+#endif
   live_drain(frame);
   live_await_first_hello(frame);  // GRT3: off unless GRC_LIVE_AWAIT_HELLO_MS
   if (const uint64_t hold_from = live_hold_from(frame)) {  // LF1: off unless GRC_LIVE_HOLD_WINDOWS
@@ -5556,8 +5702,10 @@ void stream_publish(uint64_t frame) {
     if (g_live.hub && g_live.hub->tweens().on()) {
       g_live.hub->tweens().announce_frame(rs::tweens::ticks_usec());
     }
+#if SCENEWIRE_DEV_PATHS
     multimesh_states_log();
     particles_states_log();  // PM1: a free's last state, even without a snapshot
+#endif
     if (g_live.hub != nullptr) {
       g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
     }
@@ -5566,7 +5714,9 @@ void stream_publish(uint64_t frame) {
   // a /11 snapshot hashes its dynamic mesh surfaces only for a
   // reader of those hashes -- the hook log (its serve events name payloads) or a viewer below /11.
   rs::mirror_set_dynamic_hash_readers(
+#if SCENEWIRE_DEV_PATHS
       rs::resource_log().wants_lines() ||
+#endif
       (g_live.hub != nullptr && !g_hc_dyn_hash_unread && g_live.hub->has_connection_below_v11()));
   if (rs::adopt_stage_holds_publish()) {
     // The existing pending-delivery hold: an incomplete adoption never enters HoldBack, so
@@ -5606,11 +5756,13 @@ void stream_publish(uint64_t frame) {
       return;
     }
   }
+#if SCENEWIRE_DEV_PATHS
   multimesh_states_log();
   particles_states_log();  // PM1 rule 12: this frame's `state` lines
   if (g_state.evidence_ready) {
     g_perf.snapshot_us.add(snapshot_ns / 1000);  // Q3d snapshot_us (G6r)
   }
+#endif
   // the publication hold-back. A snapshot naming a texture
   // whose worker has not delivered its hash is held; the newest ready one is published, stamped
   // with its own frame for the file sinks, and the live hub gets it as this callback's state.
@@ -5732,11 +5884,15 @@ void stream_publish(uint64_t frame) {
       }
       published = shared.get();
     }
+#if SCENEWIRE_DEV_PATHS
     std::vector<rs::ServeEvent> events;
     // SERVED-MAP: a serve event is only a hook-log line, and building one spells its key back out.
     // With the log off (GRC_HOOK_LOG=off, HC1) nothing would read the events, so none is built.
     std::vector<rs::ServeEvent> *const serve_events =
         rs::resource_log().wants_lines() ? &events : nullptr;
+#else
+    constexpr std::vector<rs::ServeEvent> *serve_events = nullptr;
+#endif
     // HC1 sabotage `pin-late` (env GRC_HC_SABOTAGE, a test knob, never declared on the wire): the
     // first hello's snapshot is not pinned before the send -- no pin, no retire for the first 30
     // callbacks with a viewer -- so the first transaction names payloads that answer 404.
@@ -5766,6 +5922,7 @@ void stream_publish(uint64_t frame) {
       if (g_hc_shadow && g_hc_shadow_budget.empty()) {
         g_hc_shadow_budget = g_live.served->shadow_failure();  // HC4b: serving's own oracle
       }
+#if SCENEWIRE_DEV_PATHS
       rs::TapContext ctx;
       ctx.frame = frame;
       ctx.t_ns = monotonic_ns();
@@ -5773,6 +5930,7 @@ void stream_publish(uint64_t frame) {
       for (const rs::ServeEvent &e : events) {
         rs::resource_log().serve_event(ctx, e.op, e.hash, e.bytes, e.reason, 0, -1, e.sabotage);
       }
+#endif
     }
   }
 }
@@ -5803,11 +5961,15 @@ void api_arm_rollback(const std::string &reason) {
     encoders_finish();
     if (rs::adopt_resources_active()) {
       rs::adopt_warm_finish();
+#if SCENEWIRE_DEV_PATHS
       emit("warm.json", rs::adopt_warm_json(g_rearm.arm_index, g_state.frames_total));
       emit("refusals.json", rs::adopt_refusals_json(g_rearm.arm_index, g_state.frames_total));
       emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
+#endif
       rs::adopt_reload_finish();
+#if SCENEWIRE_DEV_PATHS
       emit("reload.json", rs::adopt_reload_json(g_rearm.arm_index, g_state.frames_total));
+#endif
       rs::adopt_resources_end();
     }
     rs::mirror_enable(false);
@@ -5853,9 +6015,11 @@ bool arm_prepare() {
         return false;
       }
     }
+#if SCENEWIRE_DEV_PATHS
     g_perf.frame_interval_us = Histogram();
     g_perf.frame_callback_us = Histogram();
     g_perf.snapshot_us = Histogram();
+#endif
   }
   const std::string suffix = k >= 2 ? ".arm-" + std::to_string(k) : std::string();
   g_stream.path = g_rearm.stream_out.empty() ? std::string() : g_rearm.stream_out + suffix;
@@ -5903,7 +6067,9 @@ void arm_now(const char *source) {
     api_arm_rollback("evidence-dir");
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   perf_arm();
+#endif
   stream_start();
   // API clients need a usable ws descriptor even when another carrier started successfully.
   const bool api_listener_ready = !api ||
@@ -5915,9 +6081,11 @@ void arm_now(const char *source) {
     api_arm_rollback(api_arm_failure());
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   if (g_state.evidence_ready) {
     touch_file(path_join(g_state.evidence_dir, "armed.marker"));
   }
+#endif
   decide("armed", std::string());
   g_api_arm.ms = double(monotonic_ns() - start_ns) / 1e6;
   g_api->armed(api_arm_info(), !api || g_api_fault != "api-early-armed");
@@ -5946,10 +6114,12 @@ bool attempt(const char *phase) {
   if (!deferred_retry) {
     log_line(std::string("attempting at ") + phase + " in mode " + g_state.mode);
   }
+#if SCENEWIRE_DEV_PATHS
   if (!g_state.validation_log_error.empty()) {
     refuse("invalid-validation-log");
     return true;
   }
+#endif
 
   // LATE-SPINE: the checks run once, before the vtable is patched; a deferred arm's later
   // attempts re-run the slot-mask/behaviour checks on the now-patched vtable and would refuse.
@@ -6285,7 +6455,9 @@ bool attempt(const char *phase) {
       g_state.ct_shim_state = "refused";
       g_state.ct_shim_reason = why;
       rs::canvas_texture_shim().configure(rs::CanvasTextureShimMode::Off, g_state.display_server);
+#if SCENEWIRE_DEV_PATHS
       emit_canvas_texture_shim();
+#endif
       refuse(why);
       return true;
     }
@@ -6342,7 +6514,9 @@ bool attempt(const char *phase) {
       g_state.checks.push_back({"headless_texture_release", false,
                                 "GRC_HEADLESS_TEXTURE_RELEASE=" + g_state.htr_env + " -> " +
                                     g_state.htr_reason});
+#if SCENEWIRE_DEV_PATHS
       emit_headless_texture_release();
+#endif
       refuse(g_state.htr_reason);
       return true;
     }
@@ -6408,12 +6582,16 @@ bool attempt(const char *phase) {
     }
     rs::texture_release_configure(
         (g_state.htr_state == "active" ? rs::kReleaseActive : 0u) |
+#if SCENEWIRE_DEV_PATHS
         (g_state.htr_env_set ? rs::kReleaseTimed : 0u) |
+#endif
         (g_state.htr_state == "active" &&
                  g_state.htr_fault == rs::TextureReleaseFault::IgnorePredicate
              ? rs::kReleaseFaultIgnorePredicate
              : 0u));
+#if SCENEWIRE_DEV_PATHS
     emit_headless_texture_release();
+#endif
     // PM5: configured before the vptr store, so the first hooked particles_create already sees it.
     rs::particles_shim().configure(g_state.pt_shim_mode);
     if (g_state.pt_shim_mode == rs::ParticlesShimMode::Synthesize) {
@@ -6493,8 +6671,12 @@ bool attempt(const char *phase) {
         g_state.evict_state = "active";
         g_state.evict_reason.clear();
       }
-      g_state.evict_rss_test = env_string("GRC_TEST_EVICT_RSS") == "1";
-      rs::evict_configure(g_state.evict_state == "active", g_state.evict_rss_test,
+#if SCENEWIRE_DEV_PATHS
+      const bool rss_test = env_string("GRC_TEST_EVICT_RSS") == "1";
+#else
+      constexpr bool rss_test = false;
+#endif
+      rs::evict_configure(g_state.evict_state == "active", rss_test,
                           g_state.evict_state, g_state.evict_reason);
       log_line("evict: " + g_state.evict_state +
                (g_state.evict_reason.empty() ? std::string() : " (" + g_state.evict_reason + ")"));
@@ -6548,11 +6730,12 @@ bool attempt(const char *phase) {
                   : std::string()) +
              ")");
   }
-  // A deferred arm re-enters here every frame until its defer frame: the evidence is written
-  // only by the call that attached, never once a frame.
-  if (g_state.mode != "detached" && !g_state.preserve_lean &&
-      rs::canvas_texture_resolver_attach(g_state.calib, g_state.fp)) {
-    emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
+  if (g_state.mode != "detached" && !g_state.preserve_lean) {
+    [[maybe_unused]] const bool attached = rs::canvas_texture_resolver_attach(g_state.calib, g_state.fp);
+#if SCENEWIRE_DEV_PATHS
+    // Only the call that attaches writes evidence, even when a deferred arm retries.
+    if (attached) emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
+#endif
   }
   if (g_state.mode == "standby" || g_state.mode == "detached") {
     // LS1: loaded, the standby table published, nothing streaming; LS2's arm() leaves this state.
@@ -6662,6 +6845,7 @@ void disarm_evidence() {
              " first_tick_frames_drawn=" + std::to_string(clock.start_drawn) +
              " draws_missed=" + std::to_string(rs::shader_clock_draws_missed()));
   }
+#if SCENEWIRE_DEV_PATHS
   emit("disarm.json", disarm_json());
   emit_load("counters.json", hooks_counters_json(g_state.frames_total, g_state.frames_armed));
   emit_registry();
@@ -6674,6 +6858,7 @@ void disarm_evidence() {
   emit_headless_texture_release();
   perf_finish();
   emit_load("result.json", result_json());
+#endif
 }
 
 void do_disarm(const char *phase) {
@@ -6687,13 +6872,16 @@ void live_close_async_begin() {
   live_close_begin();
   if (g_live.carriers != nullptr) g_live.carriers->stop_consumers();
   g_live.closing = true;
+#if SCENEWIRE_DEV_PATHS
   g_api_teardown.callback_phase = "carrier-stop";
+#endif
   g_api_teardown.carrier_pending = true;
   g_api_teardown.carriers.run([] {
     if (g_live.carriers != nullptr) g_live.carriers->stop_builtin();
   }, g_api_fault == "disarm-joins-on-main");
 }
 
+#if SCENEWIRE_DEV_PATHS
 // --- LS3: the capture's own threads and sockets, and the disarm's accounting -------------------
 
 // Threads named by the capture (rs-ws-io, grc-net-wt, grc-tex, grc-enc, grc-prev, grc-writer, grc-former,
@@ -6840,6 +7028,7 @@ void accounting_fields(JsonWriter *json) {
     json->field("net_module", g_live.net_module != nullptr);
   }
 }
+#endif
 
 // Q3's root min_size: put back what was there before the arm, if what the arm wrote is still set.
 void rearm_restore_min_size() {
@@ -6918,7 +7107,7 @@ void arm_release() {
   g_stream.store.reset();
   g_stream.writer.reset();
   g_stream.holdback = rs::HoldBack();
-  const auto htr_restore = rs::adopt_htr_restore(g_stream.adopt_fault, g_root_finalized);
+  [[maybe_unused]] const auto htr_restore = rs::adopt_htr_restore(g_stream.adopt_fault, g_root_finalized);
   // Every off-main mirror write still in flight lands before the mirror goes.
   if (!rearm_fault("skip-mirror-reset")) {
     rs::mirror_release();
@@ -6940,6 +7129,7 @@ void arm_release() {
   if (g_rearm.trim) {
     rs::heap_trim();  // GRC_TEST_TRIM_AT_DISARM (test only): RSS then reads what is held
   }
+#if SCENEWIRE_DEV_PATHS
   JsonWriter json;
   json.object_begin();
   json.field("schema", std::string("render-stream-teardown/1"));
@@ -6984,8 +7174,8 @@ void arm_release() {
   json.object_end();
   accounting_fields(&json);
   json.object_end();
-  g_rearm.accounting = json.take();
-  emit("teardown.json", g_rearm.accounting);
+  emit("teardown.json", json.take());
+#endif
   log_line("teardown: arm " + std::to_string(g_rearm.arm_index) + " released in " +
            std::to_string((monotonic_ns() - t0) / 1000) + " us (resource log " +
            std::to_string(log_freed) + ", mesh buffers " + std::to_string(mesh_freed) +
@@ -6995,20 +7185,26 @@ void arm_release() {
 
 void api_disarm_post() {
   g_api_teardown.active = false;
+#if SCENEWIRE_DEV_PATHS
   g_api_teardown.last_frame = g_state.frames_total;
+#endif
   g_live.close_async = false;
   g_state.standby = true;
   g_api->disarmed(g_api_arm.published);
+#if SCENEWIRE_DEV_PATHS
   api_evidence();
+#endif
   g_state.evidence_dir = g_rearm.evidence_root;  // standby's evidence is the load's
   if (g_swap.on) {
     ++g_swap.done;
     g_swap.requested = false;
     g_swap.idle_phase = true;
     g_swap.phase_frame = g_state.frames_total;
+#if SCENEWIRE_DEV_PATHS
     g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
     g_swap.phase_callback_ns = 0;
     g_swap.phase_callbacks = 0;
+#endif
   }
 }
 
@@ -7031,7 +7227,9 @@ void api_teardown_advance(bool blocking) {
       return;
     case TeardownStep::Workers:
       if (!t.pool_pending && g_stream.workers_started) {
+#if SCENEWIRE_DEV_PATHS
         t.callback_phase = "pool-wait";
+#endif
         t.pool_pending = true;
         rs::adopt_warm_cancel();
         t.pool.run([] { rs::texture_worker_pool().stop(); }, inline_joins);
@@ -7045,7 +7243,9 @@ void api_teardown_advance(bool blocking) {
       continue;
     case TeardownStep::Encoders:
       if (!t.encoders_pending && (g_stream.basis || siblings_started() || g_live.previews) && g_stream.status == "open") {
+#if SCENEWIRE_DEV_PATHS
         t.callback_phase = "encode-wait";
+#endif
         t.encoders_dropped = encoders_finish_begin();
         t.encoders_pending = true;
         t.pool.run([] { encoders_finish_wait(); }, inline_joins);
@@ -7058,7 +7258,9 @@ void api_teardown_advance(bool blocking) {
       t.step = TeardownStep::Finish;
       continue;
     case TeardownStep::Finish:
+#if SCENEWIRE_DEV_PATHS
       t.callback_phase = "stream-finish";
+#endif
       if (stream_finish_main(rs2::EndReason::Disarm) && g_stream.publisher != nullptr) {
         g_stream.status = "closing";
         t.sinks_pending = true;
@@ -7068,7 +7270,9 @@ void api_teardown_advance(bool blocking) {
       continue;
     case TeardownStep::Sinks:
       if (t.sinks_pending) {
+#if SCENEWIRE_DEV_PATHS
         t.callback_phase = "sinks-wait";
+#endif
         if (!teardown_ready(t.sinks, blocking)) return;
         t.sinks_pending = false;
         stream_finish_after_sinks(rs2::EndReason::Disarm);
@@ -7081,7 +7285,9 @@ void api_teardown_advance(bool blocking) {
       if (t.carrier_pending) {
         if (!teardown_ready(t.carriers, blocking)) return;
         t.carrier_pending = false;
+#if SCENEWIRE_DEV_PATHS
         t.callback_phase = "close-finish";
+#endif
         live_close_finish();
       }
       if (g_live.hub != nullptr && !g_live.stopped) {
@@ -7096,9 +7302,13 @@ void api_teardown_advance(bool blocking) {
       t.step = TeardownStep::Release;
       continue;
     case TeardownStep::Release:
+#if SCENEWIRE_DEV_PATHS
       t.callback_phase = "inflight-wait";
+#endif
       if (!inflight_ready(blocking)) return;
+#if SCENEWIRE_DEV_PATHS
       t.callback_phase = "release";
+#endif
       arm_release();
       t.step = TeardownStep::Idle;
       api_disarm_post();
@@ -7112,17 +7322,21 @@ void api_disarm_point(const char *phase) {
   g_api->disarm_point();
   ApiTeardown &t = g_api_teardown;
   t.active = true;
+#if SCENEWIRE_DEV_PATHS
   t.first_frame = g_state.frames_total;
   t.last_frame = 0;
   t.callbacks = 0;
   t.max_callback_us = 0;
   t.top.clear();
+#endif
   t.evidence_done = false;
   t.inflight_wait_start_ns = 0;
   t.inflight_wait_frames = 0;
   t.inflight_max = hooks_offmain_inflight();
   t.inflight_wait_timeout = false;
+#if SCENEWIRE_DEV_PATHS
   t.callback_phase = "disarm";
+#endif
   g_live.close_async = true;
   g_live.linger_ns = uint64_t(g_api->pending_disarm().linger_ms) * 1000000;
   disarm_hooks(phase);
@@ -7142,6 +7356,7 @@ void api_teardown_finish_blocking() {
   api_teardown_advance(true);
 }
 
+#if SCENEWIRE_DEV_PATHS
 // LS3 (D2): GRC_SWAP_CYCLE's driver and its per-phase samples (evidence/swap-cycle.jsonl, one line
 // at the end of every phase: the swap-cycle-* checks' input).
 void swap_cycle_sample(const char *phase) {
@@ -7194,13 +7409,16 @@ void swap_cycle_sample(const char *phase) {
     }
   }
 }
+#endif
 
 void swap_cycle_phase(bool idle) {
   g_swap.idle_phase = idle;
   g_swap.phase_frame = g_state.frames_total;
+#if SCENEWIRE_DEV_PATHS
   g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
   g_swap.phase_callback_ns = 0;
   g_swap.phase_callbacks = 0;
+#endif
 }
 
 void swap_cycle_armed() {
@@ -7211,22 +7429,28 @@ void swap_cycle_armed() {
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options);
 
 // End of every frame callback while GRC_SWAP_CYCLE runs (standby included).
-void swap_cycle_frame(uint64_t frame_start_ns) {
+void swap_cycle_frame([[maybe_unused]] uint64_t frame_start_ns) {
   if (g_state.frames_total == g_swap.phase_frame) {
+#if SCENEWIRE_DEV_PATHS
     // The callback the phase began in (an arm, or a disarm's release) is not the phase's: its
     // CPU and callback windows open at its end.
     g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
     g_swap.phase_callback_ns = 0;
     g_swap.phase_callbacks = 0;
+#endif
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   g_swap.phase_callback_ns += monotonic_ns() - frame_start_ns;
   ++g_swap.phase_callbacks;
+#endif
   if (g_swap.requested) return;
   const uint64_t in_phase = g_state.frames_total - g_swap.phase_frame;
   if (g_swap.idle_phase) {
     if (in_phase < g_swap.idle) return;
+#if SCENEWIRE_DEV_PATHS
     swap_cycle_sample("idle");
+#endif
     if (g_swap.done >= g_swap.cycles) {
       g_swap.on = false;  // every cycle ran; the capture stays in standby
       log_line("swap-cycle: " + std::to_string(g_swap.done) + " cycles done at frame " +
@@ -7251,7 +7475,9 @@ void swap_cycle_frame(uint64_t frame_start_ns) {
     return;
   }
   if (in_phase < g_swap.armed) return;
+#if SCENEWIRE_DEV_PATHS
   swap_cycle_sample("armed");
+#endif
   if (g_swap.control) {
     ++g_swap.done;
     swap_cycle_phase(true);
@@ -7294,13 +7520,16 @@ void swap_cycle_configure() {
   g_swap.idle = v[1];
   g_swap.cycles = v[2];
   g_swap.control = rest == "control";
+#if SCENEWIRE_DEV_PATHS
   g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
+#endif
   // A born capture starts armed (its first arm is the env's); a standby one starts idle.
   g_swap.idle_phase = g_state.mode != "arm" || g_swap.control;
   log_line("init: swap-cycle armed=" + std::to_string(v[0]) + " idle=" + std::to_string(v[1]) +
            " cycles=" + std::to_string(v[2]) + (g_swap.control ? " control" : ""));
 }
 
+#if SCENEWIRE_DEV_PATHS
 void api_callback_record(uint64_t start_ns) {
   if (g_api_teardown.first_frame == 0 ||
       (g_api_teardown.last_frame != 0 && g_state.frames_total > g_api_teardown.last_frame)) return;
@@ -7312,6 +7541,7 @@ void api_callback_record(uint64_t start_ns) {
                    [](const auto &a, const auto &b) { return a.us > b.us; });
   if (g_api_teardown.top.size() > 8) g_api_teardown.top.resize(8);
 }
+#endif
 
 // Validate only the per-arm values here. The existing stream parsers still own policy.
 bool api_validate(const rs::Settings &settings, std::string *detail) {
@@ -7398,6 +7628,7 @@ cap::Value::Object api_state() {
   }
   return snapshot;
 }
+#if SCENEWIRE_DEV_PATHS
 void api_json_value(JsonWriter &j, const cap::Value &v) {
   if (auto p = std::get_if<std::string>(&v.data)) j.string(*p);
   else if (auto p = std::get_if<std::int64_t>(&v.data)) j.integer(*p);
@@ -7435,6 +7666,7 @@ void api_evidence() {
   api_json_value(j, snapshot);
   emit_load("capture-api.json", j.take());
 }
+#endif
 void on_startup();
 void on_shutdown();
 void on_frame();
@@ -7480,26 +7712,34 @@ bool attachment_detach_free() {
   hooks_release_placeholder_drop();
   hooks_reset_texture_cache_notes();
   hooks_attachment_release();
+#if SCENEWIRE_DEV_PATHS
   g_meta.host.set_log(nullptr);
   if (g_meta.log != nullptr) std::fclose(g_meta.log);
   g_meta.log = nullptr;
   g_meta = ItemMetaState();
   perf_finish();
+#endif
   attachment_callbacks(false);
   return true;
 }
 
+#if SCENEWIRE_DEV_PATHS
 uint64_t g_detach_release_us = 0;
 uint64_t g_detach_release_count = 0;
+#endif
 bool attachment_detach() {
   return cap::detach_release(attachment_detach_free, [] {
     // Initial lean loading has never attached; leave the host allocator alone.
     // An explicit attach replaces this mode with standby before any arm.
     if (g_state.mode == "detached") return;
+#if SCENEWIRE_DEV_PATHS
     const uint64_t start = monotonic_ns();
+#endif
     rs::heap_trim();
+#if SCENEWIRE_DEV_PATHS
     g_detach_release_us = (monotonic_ns() - start) / 1000;
     ++g_detach_release_count;
+#endif
   });
 }
 
@@ -7535,7 +7775,9 @@ bool attachment_attach() {
   fresh.calibration_source = g_state.calibration_source;
   fresh.evidence_dir = g_rearm.evidence_root;
   fresh.evidence_ready = g_state.evidence_ready;
+#if SCENEWIRE_DEV_PATHS
   fresh.validation_log_error = g_state.validation_log_error;
+#endif
   fresh.mode = "standby";
   fresh.preserve_lean = true;
   fresh.disarm_after_frames = g_state.disarm_after_frames;
@@ -7550,7 +7792,9 @@ bool attachment_attach() {
   g_stream.patch_path = g_rearm.patch_out;
   g_meta.on = false;
   g_meta.configured = false;
+#if SCENEWIRE_DEV_PATHS
   g_perf = Perf();
+#endif
   g_hc_shadow_budget.clear();
   g_viewports.stream_live = false;
   g_viewports.node_route_calls = g_viewports.node_route_bound = 0;
@@ -7564,13 +7808,15 @@ bool attachment_attach() {
     return false;
   }
   hooks_attachment_open();
-  if (rs::canvas_texture_resolver_attach(g_state.calib, g_state.fp)) {
-    emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
-  }
+  [[maybe_unused]] const bool attached = rs::canvas_texture_resolver_attach(g_state.calib, g_state.fp);
+#if SCENEWIRE_DEV_PATHS
+  if (attached) emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
+#endif
   attachment_callbacks(true);
   return true;
 }
 
+#if SCENEWIRE_DEV_PATHS
 // Explicit state calls from the opt-in memory probe; no detached frame callback is installed.
 void test_memory_snapshot() {
   if (env_string("GRC_TEST_MEMORY_ACCOUNTING") != "1") return;
@@ -7590,6 +7836,7 @@ void test_memory_snapshot() {
   json.object_end();
   emit_load("memory-" + phase + ".json", json.take());
 }
+#endif
 
 int api_prepare_texture(const cap::Value::Object &options) {
   if (std::this_thread::get_id() != g_api_main) return 2;
@@ -7703,7 +7950,9 @@ void api_presentation_point(std::uint64_t frame) {
 
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options) {
   if (method == "prepare_texture") return api_prepare_texture(options);
+#if SCENEWIRE_DEV_PATHS
   if (method == "state" && std::this_thread::get_id() == g_api_main) test_memory_snapshot();
+#endif
   cap::Value result;
   if (method == "state") result = api_state();
   else if (method == "detach") result = g_api->detach(options, attachment_detach);
@@ -7730,21 +7979,26 @@ cap::Value api_invoke(const std::string &method, const cap::Value::Object &optio
       g_state.standby = true;
       decide("standby", std::string());
     }
+#if SCENEWIRE_DEV_PATHS
     api_evidence();
+#endif
   }
   return result;
 }
 void api_flush() {
   if (!g_api->any()) return;
   for (const auto &signal : g_api->take_signals()) cap::gd_capture_emit(signal);
+#if SCENEWIRE_DEV_PATHS
   api_evidence();
+#endif
 }
 
 void on_startup() { attempt("startup"); }
 
-void emit_hold(bool final) {
+void emit_hold([[maybe_unused]] bool final) {
   const auto gen = rs::registry_hold_generation();
   const auto stats = rs::registry_hold_stats();
+#if SCENEWIRE_DEV_PATHS
   std::vector<rs::HoldRecord> records;
   rs::registry_hold_records(&records, rs::kHoldRecordCap);
   const auto omitted = stats.live.entries > records.size() ? stats.live.entries - records.size() : 0;
@@ -7752,6 +8006,7 @@ void emit_hold(bool final) {
   rs::registry_hold_rings(&rings);
   emit_load("hold.json", rs::hold_json(stats, records, omitted, final, g_state.frames_total,
                                     g_state.hold_state, g_state.hold_reason, g_state.hold_fault, rings));
+#endif
   g_state.hold_written = true;
   g_state.hold_last_write = g_state.frames_total;
   g_state.hold_written_gen = gen;
@@ -7777,8 +8032,10 @@ void evict_frame() {
       g_state.frames_total - g_state.evict_last_write < rs::kEvictEvidenceEveryFrames)) return;
   auto &evict = rs::evict_stats();
   evict.queue = rs::evict_queue().counts();
+#if SCENEWIRE_DEV_PATHS
   emit_load("evict.json", rs::evict_json(evict, false, g_state.frames_total, read_rss_bytes(),
                                        rs::anon_reading()));
+#endif
   g_state.evict_written = true;
   g_state.evict_last_write = g_state.frames_total;
   log_line("evict: released=" + std::to_string(evict.released) +
@@ -7790,12 +8047,17 @@ void evict_frame() {
 
 void on_frame() {
   audio::sample_frame();
+#if SCENEWIRE_DEV_PATHS
   const uint64_t frame_start_ns = monotonic_ns();
+#else
+  constexpr uint64_t frame_start_ns = 0;
+#endif
   // P3-TM: the host's shader time follows every iteration from the first, armed or not.
   if (!rs::shader_clock_tick() && !g_state.shader_clock_logged) {
     g_state.shader_clock_logged = true;
     log_line("shader-clock: unavailable (" + rs::shader_clock().unavailable + ")");
   }
+#if SCENEWIRE_DEV_PATHS
   // frame_interval_us: measured only while armed, from one armed callback to the
   // next -- the unarmed/validate-mode callbacks before arming are not part of any measured arm
   // (the `unarmed` arm is "no extension at all", so this code does not even run for it).
@@ -7805,12 +8067,15 @@ void on_frame() {
     }
     g_perf.last_frame_ns = frame_start_ns;
   }
+#endif
   ++g_state.frames_total;
   if (g_state.identity_pending) return;
   // LAR0: a registry timeline row for the calls this iteration carried (label frames_total, set
   // by the previous callback's hooks_set_frame), when any changed it. Off: one relaxed load.
   if (rs::registry_on()) {
+#if SCENEWIRE_DEV_PATHS
     rs::registry_frame(g_state.frames_total);
+#endif
     if (rs::hold_active()) hold_frame();
   }
   if (rs::evict_pending()) evict_frame();
@@ -7825,8 +8090,10 @@ void on_frame() {
     if (g_swap.on) swap_cycle_frame(frame_start_ns);
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   g_api_teardown.callback_phase = g_api_teardown.pool_pending ? "pool-wait" :
       g_api_teardown.carrier_pending ? "carrier-wait" : "linger";
+#endif
   live_linger(false);  // after a disarm: the receivers' closes, then the server stop
   if (g_state.armed && g_stream.gate8.adopt) {
     // the queues this iteration's hooked calls filled drain
@@ -7834,7 +8101,9 @@ void on_frame() {
     // material and shader references, then PM5's process-material keying.
     rs::adopt_frame_drain();
     if (rs::adopt_warm_poll()) {
+#if SCENEWIRE_DEV_PATHS
       emit("warm.json", rs::adopt_warm_json(g_rearm.arm_index, g_state.frames_total));
+#endif
       const auto warm = rs::adopt_warm_stats();
       log_line("warm: complete ms=" + std::to_string(*warm.arm_to_warm_complete_ms) +
                " cache_bytes=" + std::to_string(warm.warm_cache_bytes) +
@@ -7893,12 +8162,14 @@ void on_frame() {
   }
   if (g_api->disarm_pending()) api_disarm_point("api");
   api_disarm_poll();
+#if SCENEWIRE_DEV_PATHS
   if (armed_at_start && g_state.evidence_ready) {
     const uint64_t now_ns = monotonic_ns();
     g_perf.frame_callback_us.add((now_ns - frame_start_ns) / 1000);  // Q3d frame_callback_us
     perf_timeline_tick(now_ns);
   }
   api_callback_record(frame_start_ns);
+#endif
   // CAR6 (rs_carrier_gd.h): the hub's calls to script carriers this iteration, delivered as
   // signals now, outside every hub call. One relaxed load when no RenderStreamCarrier registered.
   live::gd_carriers_flush();
@@ -7931,6 +8202,7 @@ void on_shutdown() {
     rs::texture_worker_pool().stop();  // G8kw: also when the stream never opened after the pool ran
     live_linger(true);  // a linger still running after a disarm ends here
     do_disarm("shutdown");
+#if SCENEWIRE_DEV_PATHS
     emit_load("counters.json", hooks_counters_json(g_state.frames_total, g_state.frames_armed));
     emit_registry();
     if (rs::texture_cache().enabled()) {
@@ -7938,11 +8210,14 @@ void on_shutdown() {
     }
     emit_canvas_texture_shim();
     emit_headless_texture_release();
+#endif
     if (g_state.htr_mode == rs::TextureReleaseMode::Always) {
       auto &evict = rs::evict_stats();
       evict.queue = rs::evict_queue().counts();
+#if SCENEWIRE_DEV_PATHS
       emit_load("evict.json", rs::evict_json(evict, true, g_state.frames_total, read_rss_bytes(),
                                            rs::anon_reading()));
+#endif
       log_line("evict: released=" + std::to_string(evict.released) +
                " bytes=" + std::to_string(evict.released_bytes) +
                " pending=" + std::to_string(evict.queue.pending) +
@@ -7950,7 +8225,9 @@ void on_shutdown() {
                " drain_us_max=" + std::to_string(evict.drain_us_max));
     }
     if (g_state.hold_configured) emit_hold(true);
+#if SCENEWIRE_DEV_PATHS
     emit_load("result.json", result_json());
+#endif
     rearm_kept_release();
     log_line("shutdown: frames_total=" + std::to_string(g_state.frames_total) +
              " frames_armed=" + std::to_string(g_state.frames_armed) + " intercepted=" +
@@ -8039,6 +8316,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
     }
   }
   swap_cycle_configure();
+#if SCENEWIRE_DEV_PATHS
   // GRC_VALIDATION_LOG=on|off, per load, default off. The
   // validation logs (hooks.cpp log_entry and its callers' pre-copies, the direct g_mutex sites and
   // read_image) feed counters.json `captured` and cost about 80 us a frame on capture-scale;
@@ -8060,6 +8338,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
       log_line("init: sabotage validation-log-ignored (the logs run whatever the knob says)");
     }
   }
+#endif
   hooks_set_main_thread();
   // CAR6: consumer carriers (rs_carrier_ext.h) and the RenderStreamCarrier class (rs_carrier_gd.h)
   // for engine-language consumers; neither changes anything until a consumer uses it.
@@ -8150,7 +8429,9 @@ void deinitialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   rs::adopt_materials_attachment_end();
   rs::adopt_process_reset();
   rs::registry_configure(false, rs::RegistryFault::None);
+#if SCENEWIRE_DEV_PATHS
   api_evidence();
+#endif
   cap::gd_capture_unregister();
   live::gd_carrier_class_unregister();
   live::gd_track_class_unregister();

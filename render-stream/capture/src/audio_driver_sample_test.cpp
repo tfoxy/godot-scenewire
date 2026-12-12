@@ -1,3 +1,6 @@
+#include "rs_dev_paths.h"
+
+#if SCENEWIRE_DEV_PATHS
 #include "audio_driver_sample_test.h"
 #include "rs_audio_slab.h"
 #include "rs_audio_assets.h"
@@ -70,3 +73,4 @@ void sample_test_end() {
   test.output.reset();
 }
 }
+#endif

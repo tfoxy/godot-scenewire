@@ -1,6 +1,8 @@
 #include "rs_live.h"
 
+#if SCENEWIRE_DEV_PATHS
 #include "rs_latency_probe.h"
+#endif
 
 #include "rs_platform.h"
 
@@ -1009,17 +1011,21 @@ struct Hub::Conn {
     std::uint64_t ns = 0;
     std::uint64_t frame = 0;
     unsigned acked = 0;  // bit per stage already timed
+#if SCENEWIRE_DEV_PATHS
     // G6r Q3c "Staleness": the frame callback's time the sent snapshot was captured at (equal to
     // `ns` except for a stale-coalesce send, which carries an earlier capture).
     std::uint64_t capture_ns = 0;
+#endif
   };
   std::map<std::uint64_t, Sent> sent_at;
   std::uint64_t acked_frame = 0;  // LF1: the newest frame an applied or submitted ack named
-  std::vector<std::uint64_t> latency[3];
   std::vector<std::uint64_t> credit_rtt;
+#if SCENEWIRE_DEV_PATHS
+  std::vector<std::uint64_t> latency[3];
   std::vector<std::uint64_t> credit_frames;
   std::FILE *tap = nullptr;
   std::FILE *log = nullptr;
+#endif
 };
 
 // P3-SP: a target's payload refs (payload_refs, table order) and, for each one at or under
@@ -1059,7 +1065,9 @@ struct Hub::SharedTx {
 // after a sync, when no job is outstanding).
 struct Hub::FormState {
   std::uint32_t id = 0;  // the transport connection id
+#if SCENEWIRE_DEV_PATHS
   std::FILE *tap = nullptr;
+#endif
   rs::live_coding::Coding coding = rs::live_coding::Coding::Off;
   // W11t: the uncoded message of the last transaction formed on this connection (sent or
   // dropped): the next patch's coding prefix.
@@ -1128,7 +1136,9 @@ struct Hub::Counters {
   std::uint64_t item_meta_bytes = 0;
   std::uint64_t item_meta_rows = 0;
   std::uint64_t item_meta_shared = 0;
+#if SCENEWIRE_DEV_PATHS
   std::vector<std::uint64_t> enqueue_us;  // Q3d enqueue_us samples, in send order
+#endif
 };
 
 // HC5: one connection's formation for one frame callback. The main thread fills the inputs and
@@ -1169,14 +1179,18 @@ struct Hub::Job {
   bool reorder = false;  // HC5 sabotage: the transaction goes out before its records
   // The frame line (log_frame), written when the job completes.
   bool frame_line = false;
+#if SCENEWIRE_DEV_PATHS
   bool credit_before = false;
+#endif
   bool drop = false;
   bool had_credit = false;
   std::uint64_t stale_from = 0;
   std::uint64_t snapshot_ns = 0;
   // Out (the runner).
   Counters out;
+#if SCENEWIRE_DEV_PATHS
   std::vector<std::string> lines;  // live-log event lines, in the order formed
+#endif
   bool planned = false;
   std::uint64_t inline_count = 0;
   bool error = false;  // message-too-large: the error text went out, nothing after it
@@ -1189,7 +1203,9 @@ struct Hub::Job {
   std::uint64_t diff_ns = 0;
   std::uint64_t encode_ns = 0;
   std::unique_ptr<Memo> retired;  // batch end: the callback's memo, released on the main thread
+#if SCENEWIRE_DEV_PATHS
   std::vector<std::FILE *> flush;  // batch end: the taps to flush
+#endif
 };
 
 // W11t: a transaction coded in this frame callback. Its coded bytes are a function of the uncoded
@@ -1486,7 +1502,9 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_coded_tx(
   Counters &o = job.out;
   const std::uint64_t seq = job.meta.seq;
   const std::uint64_t frame = job.frame;
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t now_ns = job.now_ns;
+#endif
   const std::shared_ptr<const std::vector<std::uint8_t>> base =
       f.coding == Coding::ZstdBase ? f.last_tx : nullptr;
   // The base this patch names: the last transaction formed on the connection (its seq).
@@ -1528,6 +1546,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_coded_tx(
       out = bad;
       wrong_prefix_done_ = true;
       o.wrong_prefix_seq = seq;
+#if SCENEWIRE_DEV_PATHS
       job.lines.push_back(Line()
                               .num("frame", frame)
                               .num("t_us", now_ns / 1000)
@@ -1536,6 +1555,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_coded_tx(
                               .num("seq", seq)
                               .num("base_seq", base_seq)
                               .take());
+#endif
     }
   }
   o.coding_ns = saturating_add(o.coding_ns, monotonic_ns() - t0);
@@ -1567,9 +1587,11 @@ Hub::Hub(LiveTransport *transport, LiveConfig config, Session session_template)
 Hub::~Hub() {
   former_.reset();  // HC5: runs what is queued, then joins the encode thread
   batch_.clear();
+#if SCENEWIRE_DEV_PATHS
   for (auto &entry : conns_) {
     close_files(*entry.second);
   }
+#endif
 }
 
 Hub::Conn *Hub::find(std::uint32_t conn_id) {
@@ -1577,6 +1599,7 @@ Hub::Conn *Hub::find(std::uint32_t conn_id) {
   return it == conns_.end() ? nullptr : it->second.get();
 }
 
+#if SCENEWIRE_DEV_PATHS
 void Hub::log_line(Conn &c, const std::string &line) {
   if (c.log == nullptr) {
     return;
@@ -1585,7 +1608,9 @@ void Hub::log_line(Conn &c, const std::string &line) {
   std::fputc('\n', c.log);
   // P3-SP: flushed once per frame callback (flush_taps), not per line.
 }
+#endif
 
+#if SCENEWIRE_DEV_PATHS
 void Hub::flush_taps() {
   for (auto &entry : conns_) {
     Conn &c = *entry.second;
@@ -1613,6 +1638,7 @@ void Hub::close_files(Conn &c) {
   }
 }
 
+#endif
 void Hub::release_closed(Conn &c) {
   if (c.flipbook_grant_epoch) flipbooks_.leave(c.s.connection);
   if (c.loading_previews) {
@@ -1644,6 +1670,7 @@ void Hub::host_close(Conn &c, std::uint16_t code, const std::string &reason) {
   c.s.close_code = code;
   c.s.closed_by = "host";
   c.s.close_reason = reason;
+#if SCENEWIRE_DEV_PATHS
   log_line(c, Line()
                   .num("frame", frame_)
                   .num("t_us", monotonic_ns() / 1000)
@@ -1652,7 +1679,10 @@ void Hub::host_close(Conn &c, std::uint16_t code, const std::string &reason) {
                   .str("reason", reason)
                   .str("closed_by", "host")
                   .take());
+#endif
+#if SCENEWIRE_DEV_PATHS
   close_files(c);
+#endif
   if (observer_) observer_(ConnEvent{ConnEvent::Left, c.s.connection, c.s.version,
       "", "", code, reason.empty() ? "closed-" + std::to_string(code) : reason});
 }
@@ -1663,9 +1693,11 @@ void Hub::protocol_error(Conn &c, const std::string &detail, std::uint64_t frame
 }
 
 void Hub::error_close(Conn &c, const std::string &reason, const std::string &detail,
-                      std::uint16_t code, std::uint64_t frame, std::uint64_t t_ns) {
+                      std::uint16_t code, [[maybe_unused]] std::uint64_t frame,
+                      [[maybe_unused]] std::uint64_t t_ns) {
   transport_->send_text(c.id, encode_error(reason, detail));
   c.s.error_sent = reason;
+#if SCENEWIRE_DEV_PATHS
   log_line(c, Line()
                   .num("frame", frame)
                   .num("t_us", t_ns / 1000)
@@ -1673,6 +1705,7 @@ void Hub::error_close(Conn &c, const std::string &reason, const std::string &det
                   .str("reason", reason)
                   .str("detail", detail)
                   .take());
+#endif
   // The close reason repeats the error's reason: a Godot client may never read a text message
   // that arrives together with the close frame (memory godot-websocketpeer-drops-msgs-with-close).
   host_close(c, code, reason);
@@ -1743,6 +1776,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
         c.s.token_checked = true;
         c.s.token_ok = true;
       }
+#if SCENEWIRE_DEV_PATHS
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
         c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V23 ? ".rs23" : c.version == ProtocolVersion::V22 ? ".rs22" : c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
@@ -1753,12 +1787,16 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
           std::setvbuf(c.tap, nullptr, _IOFBF, 1u << 20);
         }
       }
+#endif
       c.form = std::make_unique<FormState>();
       c.form->id = c.id;
+#if SCENEWIRE_DEV_PATHS
       c.form->tap = c.tap;
+#endif
       conns_[event.conn] = std::move(conn);
       if (observer_) observer_(ConnEvent{ConnEvent::Connected, c.s.connection, c.s.version,
           event.carrier, event.origin, 0, ""});
+#if SCENEWIRE_DEV_PATHS
       Line open;
       open.num("frame", frame)
           .num("t_us", event.t_ns / 1000)
@@ -1775,6 +1813,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
         open.str("carrier", event.carrier);
       }
       log_line(c, open.take());
+#endif
       return;
     }
     case LiveEvent::Text: {
@@ -1796,6 +1835,7 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       c->s.close_code = event.code;
       c->s.closed_by = "receiver";
       c->s.close_reason = event.reason;
+#if SCENEWIRE_DEV_PATHS
       log_line(*c, Line()
                        .num("frame", frame)
                        .num("t_us", event.t_ns / 1000)
@@ -1804,7 +1844,10 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
                        .str("reason", event.reason)
                        .str("closed_by", "receiver")
                        .take());
+#endif
+#if SCENEWIRE_DEV_PATHS
       close_files(*c);
+#endif
       if (observer_) observer_(ConnEvent{ConnEvent::Left, c->s.connection, c->s.version,
           "", "", event.code, event.reason.empty() ? "closed-" + std::to_string(event.code) : event.reason});
       return;
@@ -1840,6 +1883,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       c.s.credit_stage = to_wire(message.credit_stage);
       c.s.inbound_buffer_bytes = message.inbound_buffer_bytes;
       c.s.max_message_bytes = std::min(message.inbound_buffer_bytes, config_.max_message_bytes);
+#if SCENEWIRE_DEV_PATHS
       Line hello;
       hello.num("frame", frame)
           .num("t_us", event.t_ns / 1000)
@@ -1848,6 +1892,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
           .str("credit_stage", c.s.credit_stage)
           .num("inbound_buffer_bytes", message.inbound_buffer_bytes)
           .num("max_message_bytes", c.s.max_message_bytes);
+#endif
       bool refuse = false;
       if (is_v7_or_later(c.version)) {
         // render-stream-7.md "Hello": record every key but `token`.
@@ -1872,6 +1917,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
               message.has_token && live::constant_time_equals(message.token, config_.auth_token);
           refuse = !c.s.token_ok && !config_.token_ignored;
         }
+#if SCENEWIRE_DEV_PATHS
         hello.str("protocol", message.protocol)
             .str("receiver_kind", message.receiver_kind)
             .num("credit_window", message.credit_window)
@@ -1895,6 +1941,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         } else {
           hello.null("token_ok");
         }
+#endif
         if (is_v11_or_later(c.version)) {
           // W11t: the receiver offers, the host chooses (rs_live_coding.h negotiate).
           c.s.has_live_coding = message.has_live_coding;
@@ -1903,12 +1950,14 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                          ? rs::live_coding::negotiate(config_.live_coding, message.live_coding)
                          : rs::live_coding::Coding::Off;
           c.s.live_coding = rs::live_coding::to_token(c.coding);
+#if SCENEWIRE_DEV_PATHS
           if (message.has_live_coding) {
             hello.str("live_coding", message.live_coding);
           } else {
             hello.null("live_coding");
           }
           hello.str("live_coding_chosen", c.s.live_coding);
+#endif
         }
         if (message.has_item_meta) {
           // the operator's grant caps what is asked; an
@@ -1920,13 +1969,17 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
             c.meta_grant = std::make_shared<const rs::item_meta::Request>(c.s.item_meta_grant);
             ++item_meta_version_;
           }
+#if SCENEWIRE_DEV_PATHS
           hello.str("item_meta", rs::item_meta::grant_json(message.item_meta))
               .str("item_meta_grant", c.meta_grant != nullptr
                                           ? rs::item_meta::grant_json(c.s.item_meta_grant)
                                           : std::string("refused"));
+#endif
         }
       }
+#if SCENEWIRE_DEV_PATHS
       log_line(c, hello.take());
+#endif
       if (refuse) {
         // D3: nothing was sent before the hello, and nothing is sent after the refusal.
         error_close(c, "unauthorized",
@@ -1960,8 +2013,10 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         return;
       }
       std::string ignored;
+#if SCENEWIRE_DEV_PATHS
       bool credited = false;
       std::vector<std::uint64_t> discarded;  // G7q: the later slots a resync freed
+#endif
       const auto sent = c.sent_at.find(message.seq);
       if (message.stream_id != c.s.stream_id) {
         ignored = "stream-id";
@@ -1978,6 +2033,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
             const unsigned bit = 1u << stage_index(message.stage);
             if ((sent->second.acked & bit) == 0) {
               sent->second.acked |= bit;
+#if SCENEWIRE_DEV_PATHS
               c.latency[stage_index(message.stage)].push_back(
                   (event.t_ns - std::min(event.t_ns, sent->second.ns)) / 1000);
               // Q3d staleness_us[applied|submitted] (G6r): the host-clock age of what the
@@ -1987,6 +2043,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                 staleness_hist_[stage_index(message.stage)].add(
                     (event.t_ns - std::min(event.t_ns, sent->second.capture_ns)) / 1000);
               }
+#endif
             }
           }
         }
@@ -1997,7 +2054,9 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
           c.uncredited.erase(message.seq);
           const auto slot = std::find(c.window.begin(), c.window.end(), message.seq);
           if (slot != c.window.end()) {
+#if SCENEWIRE_DEV_PATHS
             credited = true;
+#endif
             if (is_ack) {
               c.window.erase(slot);
             } else {
@@ -2007,7 +2066,9 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
               for (auto later = slot + 1; later != c.window.end(); ++later) {
                 c.uncredited.erase(*later);
                 c.window_payloads.erase(*later);
+#if SCENEWIRE_DEV_PATHS
                 discarded.push_back(*later);
+#endif
               }
               c.window.erase(slot, c.window.end());
             }
@@ -2026,10 +2087,12 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
               c.srtt_ns = c.has_rtt ? c.srtt_ns + (sample - c.srtt_ns) / 8 : sample;
               c.has_rtt = true;
               c.credit_rtt.push_back(rtt_us);
+#if SCENEWIRE_DEV_PATHS
               c.credit_frames.push_back(frame - std::min(frame, sent->second.frame));
               // Q3d credit_rtt_us[stage] (G6r): keyed by this connection's own credit stage (a
               // resync answers the credit too, with no ack `stage` of its own to key by).
               credit_rtt_hist_[stage_index(c.credit_stage)].add(rtt_us);
+#endif
             }
             c.credit = c.window.size() < c.effective_window();
           } else {
@@ -2045,6 +2108,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       if (!ignored.empty()) {
         ++c.s.acks_ignored;
       }
+#if SCENEWIRE_DEV_PATHS
       Line line;
       line.num("frame", frame)
           .num("t_us", event.t_ns / 1000)
@@ -2070,6 +2134,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         line.str("ignored", ignored);
       }
       log_line(c, line.take());
+#endif
       return;
     }
   }
@@ -2175,11 +2240,13 @@ void Hub::note_pending_age(Conn &c, std::uint64_t frame, std::uint64_t now_ns) {
 
 bool Hub::deliver(Conn &c, const std::vector<std::uint8_t> &message, bool send,
                   const std::vector<std::uint8_t> *wire) {
+#if SCENEWIRE_DEV_PATHS
   if (c.tap != nullptr) {
     // P3-SP: flushed once per frame callback (flush_taps), not per message. W11t: the tap holds
     // the uncoded message, so it stays a valid stream on a coded connection.
     std::fwrite(message.data(), 1, message.size(), c.tap);
   }
+#endif
   c.s.max_message_sent = std::max<std::uint64_t>(c.s.max_message_sent, message.size());
   if (!send) {
     return true;
@@ -2191,10 +2258,14 @@ bool Hub::deliver(Conn &c, const std::vector<std::uint8_t> &message, bool send,
     c.s.coded_wire_bytes += wire->size();
   }
   c.s.bytes_sent += out.size();
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t t0 = monotonic_ns();
   const bool ok = transport_->send_binary(c.id, out);
   enqueue_hist_.add((monotonic_ns() - t0) / 1000);  // Q3d enqueue_us (G6r)
   return ok;
+#else
+  return transport_->send_binary(c.id, out);
+#endif
 }
 
 bool Hub::tick_due(const Conn &c, std::uint64_t now_ns) const {
@@ -2244,7 +2315,7 @@ Hub::Job &Hub::batch_job(Conn &c) {
 
 void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &target,
                            std::uint64_t frame, std::uint64_t now_ns, std::uint64_t epoch,
-                           std::uint64_t snapshot_ns, bool first, std::uint64_t capture_ns,
+                           std::uint64_t snapshot_ns, bool first, [[maybe_unused]] std::uint64_t capture_ns,
                            std::uint64_t stale_from) {
   const rs::Captured &snapshot = *target;
   Job &job = batch_job(c);
@@ -2376,7 +2447,11 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
     }
     c.credit = c.window.size() < c.effective_window();
     c.uncredited.insert(seq);
+#if SCENEWIRE_DEV_PATHS
     c.sent_at[seq] = Conn::Sent{now_ns, frame, 0, capture_ns};
+#else
+    c.sent_at[seq] = Conn::Sent{now_ns, frame};
+#endif
     c.s.max_in_flight = std::max<std::uint64_t>(c.s.max_in_flight, c.uncredited.size());
   }
 }
@@ -2439,6 +2514,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_predicted(
       sabotaged = true;
       predict_stale_done_ = true;
       o.predict_stale_seq = meta.seq;
+#if SCENEWIRE_DEV_PATHS
       job.lines.push_back(Line()
                               .num("frame", job.frame)
                               .num("t_us", job.now_ns / 1000)
@@ -2451,6 +2527,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_predicted(
                               .num("seq", meta.seq)
                               .num("base_seq", meta.base_seq)
                               .take());
+#endif
     }
   }
   if (!sabotaged) {
@@ -2474,10 +2551,12 @@ bool Hub::form_deliver(Job &job, const std::vector<std::uint8_t> &message, bool 
                        const std::vector<std::uint8_t> *wire) {
   FormState &f = *job.form;
   Counters &o = job.out;
+#if SCENEWIRE_DEV_PATHS
   if (f.tap != nullptr) {
     // The tap holds the uncoded message (W11t), flushed at the callback's batch end.
     std::fwrite(message.data(), 1, message.size(), f.tap);
   }
+#endif
   o.max_message_sent = std::max<std::uint64_t>(o.max_message_sent, message.size());
   if (!send) {
     return true;
@@ -2489,10 +2568,14 @@ bool Hub::form_deliver(Job &job, const std::vector<std::uint8_t> &message, bool 
     o.coded_wire_bytes += wire->size();
   }
   o.bytes_sent += out.size();
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t t0 = monotonic_ns();
   const bool ok = transport_->send_binary(f.id, out);
   o.enqueue_us.push_back((monotonic_ns() - t0) / 1000);  // Q3d enqueue_us (G6r)
   return ok;
+#else
+  return transport_->send_binary(f.id, out);
+#endif
 }
 
 void Hub::form_item_meta(Job &job, bool full,
@@ -2888,9 +2971,11 @@ void Hub::run_job(Job &job) {
     }
     job.retired = std::move(memo_);
     memo_ = std::make_unique<Memo>();
+#if SCENEWIRE_DEV_PATHS
     for (std::FILE *tap : job.flush) {
       std::fflush(tap);
     }
+#endif
     return;
   }
   for (const auto &batch : job.meta_batches) {
@@ -2913,8 +2998,10 @@ void Hub::run_job(Job &job) {
     return;
   }
   const rs::Captured &snapshot = *job.target;
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t frame = job.frame;
   const std::uint64_t now_ns = job.now_ns;
+#endif
   std::vector<std::pair<const std::string *, std::uint32_t>> to_send;  // (hash, CarriedIndex id)
   if (job.plan_v11) {
     const V11Records &records = v11_records(job.record_base, job.target, job.lower);
@@ -2942,6 +3029,7 @@ void Hub::run_job(Job &job) {
     o.resource_bytes += r.payload_size;
     o.record_bytes_total += r.bytes->size();
     o.max_record_bytes = std::max<std::uint64_t>(o.max_record_bytes, r.bytes->size());
+#if SCENEWIRE_DEV_PATHS
     job.lines.push_back(Line()
                             .num("frame", frame)
                             .num("t_us", now_ns / 1000)
@@ -2949,6 +3037,7 @@ void Hub::run_job(Job &job) {
                             .str("hash", *r.hash)
                             .num("bytes", r.payload_size)
                             .take());
+#endif
   };
   for (const auto &send : to_send) {
     const std::string &hash = *send.first;
@@ -3123,12 +3212,14 @@ void Hub::run_job(Job &job) {
   }
   const auto deliver_transaction = [&](const std::vector<std::uint8_t> &message,
                                        const std::vector<std::uint8_t> *coded_message) {
+#if SCENEWIRE_DEV_PATHS
     if (std::FILE *file = latency_probe::trace_file()) {
       const latency_probe::Transaction tx{meta.seq, meta.frame};
       latency_probe::trace(file, "formed", f.id, tx, job.now_ns);
       const latency_probe::SendingTransaction sending(tx);
       return form_deliver(job, message, job.send, coded_message);
     }
+#endif
     return form_deliver(job, message, job.send, coded_message);
   };
   if (meta_in_shared) {
@@ -3141,14 +3232,20 @@ void Hub::run_job(Job &job) {
       joined_wire = coded_plain(&o.coded_shared, &o.coding_ns, joined, "");
     }
     deliver_transaction(joined, joined_wire.get());
-  } else if (!deliver_transaction(bytes, wire.get())) {
-    job.lines.push_back(Line()
-                            .num("frame", frame)
-                            .num("t_us", now_ns / 1000)
-                            .str("event", "error")
-                            .str("reason", "send-failed")
-                            .str("detail", "the transport refused seq " + std::to_string(meta.seq))
-                            .take());
+  } else {
+#if SCENEWIRE_DEV_PATHS
+    if (!deliver_transaction(bytes, wire.get())) {
+      job.lines.push_back(Line()
+                              .num("frame", frame)
+                              .num("t_us", now_ns / 1000)
+                              .str("event", "error")
+                              .str("reason", "send-failed")
+                              .str("detail", "the transport refused seq " + std::to_string(meta.seq))
+                              .take());
+    }
+#else
+    deliver_transaction(bytes, wire.get());
+#endif
   }
   for (const Held &r : held) {
     deliver_record(r);  // reorder: after the transaction that names them
@@ -3208,15 +3305,19 @@ void Hub::complete(Job &job) {
   c.stats.resource_bytes += o.resource_bytes;
   c.stats.bytes_total += o.record_bytes_total;
   c.stats.max_record_bytes = std::max(c.stats.max_record_bytes, o.max_record_bytes);
+#if SCENEWIRE_DEV_PATHS
   for (const std::uint64_t us : o.enqueue_us) {
     enqueue_hist_.add(us);
   }
+#endif
   if (job.planned) {
     c.carried_count = job.inline_count;
   }
+#if SCENEWIRE_DEV_PATHS
   for (const std::string &line : job.lines) {
     log_line(c, line);
   }
+#endif
   if (job.error) {
     // message-too-large: the job sent the error text after what it had delivered and nothing
     // more; the send it was formed for never happened.
@@ -3234,6 +3335,7 @@ void Hub::complete(Job &job) {
       }
     }
     c.s.error_sent = job.error_reason;
+#if SCENEWIRE_DEV_PATHS
     log_line(c, Line()
                     .num("frame", job.frame)
                     .num("t_us", job.now_ns / 1000)
@@ -3241,6 +3343,7 @@ void Hub::complete(Job &job) {
                     .str("reason", job.error_reason)
                     .str("detail", job.error_detail)
                     .take());
+#endif
     host_close(c, job.error_reason == "protocol" ? 1011 : 1009, job.error_reason);
     frame_ = frame_saved;
     return;
@@ -3259,14 +3362,17 @@ void Hub::complete(Job &job) {
     c.stats.encode_ns_total = saturating_add(c.stats.encode_ns_total, job.encode_ns);
     c.stats.diff_ns_total = saturating_add(c.stats.diff_ns_total, job.diff_ns);
     c.stats.snapshot_ns_total = saturating_add(c.stats.snapshot_ns_total, job.snapshot_ns);
+#if SCENEWIRE_DEV_PATHS
     // Q3d encode_us / diff_us (G6r): the same costs, also sampled into the cross-connection
     // histograms perf.json reports distributions from.
     encode_hist_.add(job.encode_ns / 1000);
     if (!job.full) {
       diff_hist_.add(job.diff_ns / 1000);
     }
+#endif
   }
   if (job.frame_line && c.state != State::Closed) {
+#if SCENEWIRE_DEV_PATHS
     Line sent;
     sent.num("seq", job.meta.seq)
         .str("encoding", job.full ? "full" : "patch")
@@ -3278,6 +3384,9 @@ void Hub::complete(Job &job) {
       sent.num("stale_from", job.stale_from);
     }
     log_frame(c, job.frame, job.now_ns, job.credit_before, sent.take());
+#else
+    sample_queued_bytes(c);
+#endif
   }
   frame_ = frame_saved;
 }
@@ -3290,9 +3399,11 @@ void Hub::submit_batch() {
   end->batch_end = true;
   for (const auto &job : batch_) {
     job->conn->job = nullptr;
+#if SCENEWIRE_DEV_PATHS
     if (job->form != nullptr && job->form->tap != nullptr) {
       end->flush.push_back(job->form->tap);
     }
+#endif
   }
   if (!meta_batches_.empty()) {
     batch_.front()->meta_batches = std::move(meta_batches_);  // TAG1: before any record
@@ -3345,19 +3456,27 @@ void Hub::sync() {
     complete(*job);
   }
   done.clear();  // the memo's snapshots and the jobs' inputs are released here, on this thread
+#if SCENEWIRE_DEV_PATHS
   for (auto &entry : conns_) {
     Conn &c = *entry.second;
     if (c.log != nullptr) {
       std::fflush(c.log);
     }
   }
+#endif
 }
 
-void Hub::log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool credit_before,
-                    const std::string &sent_json) {
+std::uint64_t Hub::sample_queued_bytes(Conn &c) {
   const std::uint64_t queued = transport_->queued_bytes(c.id);
   c.s.max_queued_bytes =
       std::max({c.s.max_queued_bytes, queued, transport_->max_queued_bytes(c.id)});
+  return queued;
+}
+
+#if SCENEWIRE_DEV_PATHS
+void Hub::log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool credit_before,
+                    const std::string &sent_json) {
+  const std::uint64_t queued = sample_queued_bytes(c);
   Line line;
   line.num("frame", frame)
       .num("t_us", now_ns / 1000)
@@ -3389,6 +3508,7 @@ void Hub::log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool cre
       .raw("sent", sent_json);
   log_line(c, line.take());
 }
+#endif
 
 void Hub::on_frame(std::uint64_t frame, std::uint64_t now_ns, const rs::Captured *snapshot,
                    std::uint64_t epoch, std::uint64_t snapshot_ns) {
@@ -3430,7 +3550,9 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     if (c.state == State::Streaming && c.window_slots > 2) {
       c.credit = c.window.size() < c.effective_window();
     }
+#if SCENEWIRE_DEV_PATHS
     const bool credit_before = c.credit;
+#endif
     if (c.state == State::AwaitHello) {
       if (c.hello_received) {
         if (snapshot == nullptr) {
@@ -3523,6 +3645,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
             "no hello within " + std::to_string(config_.hello_timeout_ms) + " ms";
         transport_->send_text(c.id, encode_error("hello-timeout", detail));
         c.s.error_sent = "hello-timeout";
+#if SCENEWIRE_DEV_PATHS
         log_line(c, Line()
                         .num("frame", frame)
                         .num("t_us", now_ns / 1000)
@@ -3530,6 +3653,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
                         .str("reason", "hello-timeout")
                         .str("detail", detail)
                         .take());
+#endif
         host_close(c, 1002, "hello-timeout");
         continue;
       }
@@ -3644,8 +3768,10 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
           job.max_message_bytes = c.s.max_message_bytes;
         }
         job.hints = std::move(d.records);
+        unhints_sent_ += d.unhinted.size();
+        hints_sent_ += d.hinted.size();
+#if SCENEWIRE_DEV_PATHS
         for (const std::string &hash : d.unhinted) {
-          ++unhints_sent_;
           HintEvent e;
           e.connection = c.s.connection;
           e.frame = frame;
@@ -3654,7 +3780,6 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
           hint_events_.push_back(std::move(e));
         }
         for (const rs::hints::Entry *entry : d.hinted) {
-          ++hints_sent_;
           HintEvent e;
           e.connection = c.s.connection;
           e.frame = frame;
@@ -3663,6 +3788,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
           e.priority = entry->hint.priority;
           hint_events_.push_back(std::move(e));
         }
+#endif
       }
     }
     if (c.loading_previews && c.state == State::Streaming && c.s.sent > 0) {
@@ -3672,14 +3798,21 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       // HC5: the frame line names the transaction's bytes; it is written when the job completes
       // (complete(): unless the job ended the connection with message-too-large).
       c.job->frame_line = true;
+#if SCENEWIRE_DEV_PATHS
       c.job->credit_before = credit_before;
+#endif
     } else {
+#if SCENEWIRE_DEV_PATHS
       log_frame(c, frame, now_ns, credit_before, "null");
+#else
+      sample_queued_bytes(c);
+#endif
     }
   }
   if (!previews_.empty()) prune_previews(snapshot.get());
   frame_targets_.clear();  // P3-SP: the shared work holds snapshots; it lives for one callback
   submit_batch();
+#if SCENEWIRE_DEV_PATHS
   // HC5: the live logs are flushed here (and at each sync), the taps by the jobs' batch end.
   for (auto &entry : conns_) {
     Conn &c = *entry.second;
@@ -3687,9 +3820,10 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
       std::fflush(c.log);
     }
   }
+#endif
 }
 
-void Hub::finish(EndReason reason, std::uint64_t frame, std::uint64_t now_ns) {
+void Hub::finish(EndReason reason, std::uint64_t frame, [[maybe_unused]] std::uint64_t now_ns) {
   if (finished_) {
     return;
   }
@@ -3712,6 +3846,7 @@ void Hub::finish(EndReason reason, std::uint64_t frame, std::uint64_t now_ns) {
       }
       deliver(c, bytes, true, wire.get());
       c.s.end_sent = true;
+#if SCENEWIRE_DEV_PATHS
       log_line(c, Line()
                       .num("frame", frame)
                       .num("t_us", now_ns / 1000)
@@ -3720,6 +3855,7 @@ void Hub::finish(EndReason reason, std::uint64_t frame, std::uint64_t now_ns) {
                       .num("transactions", end.transactions)
                       .num("bytes", bytes.size())
                       .take());
+#endif
     }
     c.s.max_queued_bytes = std::max(c.s.max_queued_bytes, transport_->max_queued_bytes(c.id));
     if (c.state == State::AwaitHello) {
@@ -3728,7 +3864,9 @@ void Hub::finish(EndReason reason, std::uint64_t frame, std::uint64_t now_ns) {
   }
   finished_ = true;
   finish_reason_ = to_wire(reason);
+#if SCENEWIRE_DEV_PATHS
   flush_taps();
+#endif
 }
 
 Hub::HoldView Hub::hold_view(std::uint64_t from, std::uint64_t now_ns) const {
@@ -3779,14 +3917,16 @@ std::vector<ConnectionSummary> Hub::summaries() const {
     s.carried_size = c.carried_count;
     s.w_eff = c.effective_window();
     s.srtt_us = static_cast<std::uint64_t>(c.srtt_ns / 1000);
+    s.credit_rtt_us = latency_stats(c.credit_rtt);
+#if SCENEWIRE_DEV_PATHS
     for (std::size_t i = 0; i < 3; ++i) {
       s.ack_latency_us[i] = latency_stats(c.latency[i]);
     }
-    s.credit_rtt_us = latency_stats(c.credit_rtt);
     s.credit_rtt_frames = latency_stats(c.credit_frames);
     s.credit_rtt_count = c.credit_rtt.size();
     for (const std::uint64_t v : c.credit_rtt) s.credit_rtt_sum_us += v;
     for (const std::uint64_t v : c.credit_frames) s.credit_rtt_frames_sum += v;
+#endif
     out.push_back(std::move(s));
   }
   std::sort(out.begin(), out.end(), [](const ConnectionSummary &a, const ConnectionSummary &b) {
@@ -3851,8 +3991,9 @@ std::vector<const rs::PayloadMap *> Hub::held_payloads() const {
   return out;
 }
 
-std::uint32_t Hub::on_http_get(const std::string &hash, std::uint16_t status, std::uint64_t bytes,
-                               std::uint64_t t_ns, std::uint64_t frame, bool preflight) {
+std::uint32_t Hub::on_http_get([[maybe_unused]] const std::string &hash, std::uint16_t status,
+                              std::uint64_t bytes, [[maybe_unused]] std::uint64_t t_ns,
+                              [[maybe_unused]] std::uint64_t frame, bool preflight) {
   sync();
   // With one receiver, the GET is its own (max_clients 1, today's default). With more than one
   // open connection (GRC_LIVE_MAX_CONNECTIONS > 1, G6r/D13), which receiver asked for it is
@@ -3883,6 +4024,7 @@ std::uint32_t Hub::on_http_get(const std::string &hash, std::uint16_t status, st
       ++c.s.http_errors;
     }
   }
+#if SCENEWIRE_DEV_PATHS
   log_line(c, Line()
                   .num("frame", frame)
                   .num("t_us", t_ns / 1000)
@@ -3891,6 +4033,7 @@ std::uint32_t Hub::on_http_get(const std::string &hash, std::uint16_t status, st
                   .num("status", status)
                   .num("bytes", bytes)
                   .take());
+#endif
   return c.s.connection;
 }
 

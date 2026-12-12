@@ -1,3 +1,4 @@
+#include "rs_dev_paths.h"
 #include "audio_driver_sample.h"
 #include "audio_driver_assets.h"
 #include "audio_driver_sample_test.h"
@@ -26,7 +27,10 @@ constexpr size_t stream_member = 312, offset_member = 328, pitch_member = 332,
 ShadowVtable shadow;
 void *original[38]{};
 VoiceClock playback_clock;
-constexpr unsigned frame_voices = 1, frame_probe = 2, frame_bench = 4;
+constexpr unsigned frame_voices = 1, frame_probe = 2;
+#if SCENEWIRE_DEV_PATHS
+constexpr unsigned frame_bench = 4;
+#endif
 std::atomic<unsigned> frame_work{0};
 thread_local bool probing = false;
 bool probe_waiting = false, stop_validated = false, sabotage_no_end = false;
@@ -257,8 +261,13 @@ void finish_stop_probe() {
   probing = true;
   if (probe_player) g_iface.object_destroy(probe_player);
   probe_player = nullptr;
-  if (probe_callable_made && !rs::env("GRC_AUDIO_TEST_BENCH_VOICES")) g_iface.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_CALLABLE)(probe_callable);
-  probe_callable_made = rs::env("GRC_AUDIO_TEST_BENCH_VOICES") != nullptr; probe_waiting = false; probing = false;
+#if SCENEWIRE_DEV_PATHS
+  const bool keep_callable = rs::env("GRC_AUDIO_TEST_BENCH_VOICES") != nullptr;
+#else
+  constexpr bool keep_callable = false;
+#endif
+  if (probe_callable_made && !keep_callable) g_iface.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_CALLABLE)(probe_callable);
+  probe_callable_made = keep_callable; probe_waiting = false; probing = false;
   std::fprintf(stdout, "[grc-audio-stop] validated=%d finished=%d\n", stop_validated, probe_finished);
 }
 
@@ -312,7 +321,9 @@ bool start_sample(const Probe &probe, const Abi &abi, std::string *error) {
   sabotage_no_end = rs::env("GRC_AUDIO_TEST_NO_END") && std::string_view(rs::env("GRC_AUDIO_TEST_NO_END")) == "audio-no-end";
   if (!begin_stop_probe()) { finish_stop_probe(); stop_sample(); *error = "no-stop-entry"; return false; }
   sample_assets_begin();
+#if SCENEWIRE_DEV_PATHS
   sample_test_begin();
+#endif
   return true;
 }
 void sample_frame_check(unsigned work) {
@@ -333,6 +344,7 @@ void sample_frame_check(unsigned work) {
     g_iface.ref_set_object(&ended.retained, nullptr);
   }
 }
+#if SCENEWIRE_DEV_PATHS
 namespace {
 struct ClockBench {
   bool started = false, validate = false;
@@ -412,10 +424,12 @@ void bench_write() {
 }
 }
 void sample_bench_configure() { bench_setup(); }
+#endif
 void sample_frame() {
   // Empty playback: one relaxed load, no timer, heap, or test-state access.
   const auto work = frame_work.load(std::memory_order_relaxed);
   if (!work) return;
+#if SCENEWIRE_DEV_PATHS
   if (!(work & frame_bench)) { sample_frame_check(work); return; }
   auto &bench = *clock_bench;
   if (!bench.started) { sample_frame_check(frame_work.load(std::memory_order_relaxed)); bench_players(); bench.started = true; }
@@ -444,16 +458,23 @@ void sample_frame() {
   frame_work.fetch_and(~(frame_bench | frame_voices), std::memory_order_relaxed);
   for (auto &player : bench.players) if (player) { g_iface.object_destroy(player); player = nullptr; }
   g_iface.ref_set_object(&bench.wav_ref, nullptr);
+#else
+  sample_frame_check(work);
+#endif
 }
 
 void stop_sample() {
+#if SCENEWIRE_DEV_PATHS
   sample_test_end();
+#endif
   sample_assets_end();
+#if SCENEWIRE_DEV_PATHS
   if (clock_bench) {
     for (auto &player : clock_bench->players) if (player && !g_root_finalized) g_iface.object_destroy(player);
     if (clock_bench->wav_ref) g_iface.ref_set_object(&clock_bench->wav_ref, nullptr);
     clock_bench.reset();
   }
+#endif
   if (probe_callable_made && !probe_player) {
     g_iface.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_CALLABLE)(probe_callable); probe_callable_made = false;
   }
@@ -473,6 +494,8 @@ namespace grc::audio {
 bool start_sample(const Probe &, const Abi &, std::string *error) { *error = "audio sample capture supports Linux x86-64 only"; return false; }
 void stop_sample() {}
 void sample_frame() {}
+#if SCENEWIRE_DEV_PATHS
 void sample_bench_configure() {}
+#endif
 }
 #endif

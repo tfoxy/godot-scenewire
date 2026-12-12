@@ -1,3 +1,4 @@
+#include "rs_dev_paths.h"
 #if defined(_WIN32)
 #error "the POSIX platform layer cannot be built for Windows"
 #endif
@@ -431,6 +432,7 @@ std::optional<HeapStats> heap_stats() {
   return HeapStats{heap.uordblks, heap.fordblks, heap.hblkhd, heap.arena, heap.keepcost};
 }
 bool heap_trim() { return malloc_trim(0) != 0; }
+#if SCENEWIRE_DEV_PATHS
 bool dump_memory_info(const std::string &prefix) {
   File maps(open_file("/proc/self/smaps", "r"));
   File dump(open_file(prefix + ".smaps", "w"));
@@ -456,4 +458,5 @@ bool dump_memory_info(const std::string &prefix) {
   return false;
 }
 
+#endif
 } // namespace grc::rs

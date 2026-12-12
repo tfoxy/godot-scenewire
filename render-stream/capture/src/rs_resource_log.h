@@ -155,6 +155,7 @@
 #ifndef GRC_RS_RESOURCE_LOG_H
 #define GRC_RS_RESOURCE_LOG_H
 
+#include "rs_dev_paths.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -334,7 +335,13 @@ class ResourceLog {
   bool active() const { return active_.load(std::memory_order_seq_cst); }
   // True while lines are kept (lock-free): a caller that builds an argument only for a line (the
   // multimesh buffer digest) skips it when this is false.
-  bool wants_lines() const { return keep_lines_.load(std::memory_order_relaxed); }
+  bool wants_lines() const {
+#if SCENEWIRE_DEV_PATHS
+    return keep_lines_.load(std::memory_order_relaxed);
+#else
+    return false;
+#endif
+  }
   // HC1 `hook-log-off-formats-nothing`: lines formatted since start() (counters.json).
   std::uint64_t lines_formatted() const { return formatted_.load(std::memory_order_relaxed); }
 
@@ -597,9 +604,14 @@ class ResourceLog {
 
   // Formats `line` into the buffer, or (G8kw) holds it behind a pending `job` or behind an
   // earlier held line. Caller holds the mutex.
+#if SCENEWIRE_DEV_PATHS
   void emit(const Line &line, const std::shared_ptr<TextureJob> &job = nullptr);
   void emit_text(const std::string &text);  // PM1: a preformatted line, in log order
   void format(std::string *out, const Line &line) const;
+#else
+  // Registry updates share the line's facts. OFF builds discard the diagnostic copy.
+  static void emit(const Line &, const std::shared_ptr<TextureJob> & = {}) {}
+#endif
   // G8kw: a finished job's hash moves into the registry entry. Caller holds the mutex.
   static void settle(Entry *entry);
   struct Deferred;  // a held line (rs_resource_log.cpp)
@@ -678,7 +690,9 @@ class ResourceLog {
   std::map<std::uint64_t, ShaderEntry> shader_by_rid_;
   std::uint64_t next_material_id_ = 1;
   std::map<std::uint64_t, MaterialEntry> material_by_rid_;
+#if SCENEWIRE_DEV_PATHS
   std::atomic<bool> keep_lines_{true};
+#endif
   mutable std::atomic<std::uint64_t> formatted_{0};
   std::string pending_;
   std::vector<std::shared_ptr<Deferred>> deferred_;  // G8kw, in log order

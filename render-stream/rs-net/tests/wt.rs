@@ -1923,7 +1923,9 @@ fn audio_abandoned_take_resets_releases_state_and_returns_stream_credit() {
         assert_eq!(stream.read(&mut [0]).await.unwrap(), None);
     });
     assert!(!h.events().iter().any(|e| matches!(e, Ev::Closed { .. })));
-    assert_eq!(lane_evidence(&mut h)["take_abandoned"], 3);
+    h.stop();
+    #[cfg(feature = "dev-paths")]
+    assert_eq!(lane_evidence(&h)["take_abandoned"], 3);
 }
 
 #[test]
@@ -1951,7 +1953,9 @@ fn sabotage_no_take_reset_exhausts_stream_credit() {
     });
     assert!(unsafe { (h.vt.queued_bytes)(h.vt.self_, local) } > 0, "later take remains queued");
     println!("sabotage: abandoned take retained the only media stream credit; later take stalled");
-    assert_eq!(lane_evidence(&mut h)["take_abandoned"], 0);
+    h.stop();
+    #[cfg(feature = "dev-paths")]
+    assert_eq!(lane_evidence(&h)["take_abandoned"], 0);
 }
 
 #[test]
@@ -2091,8 +2095,8 @@ fn audio_lanes_segment_at_eight_blocks_and_finish_partial_on_close() {
 }
 
 
-fn lane_evidence(h: &mut Harness) -> serde_json::Value {
-    h.stop();
+#[cfg(feature = "dev-paths")]
+fn lane_evidence(h: &Harness) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(h.evidence.0.join("wt-audio.json")).unwrap()).unwrap()
 }
 
@@ -2115,9 +2119,13 @@ fn audio_open_lane_expires_and_next_block_opens_a_fresh_segment() {
         let (_, mut fresh) = lane_header(&c).await;
         assert_eq!(read_block(&mut fresh).await, lane_block(3, 1));
     });
-    let evidence = lane_evidence(&mut h);
-    assert_eq!(evidence["reset_open"], 1);
-    assert_eq!(evidence["reset_unacked"], 0);
+    h.stop();
+    #[cfg(feature = "dev-paths")]
+    {
+        let evidence = lane_evidence(&h);
+        assert_eq!(evidence["reset_open"], 1);
+        assert_eq!(evidence["reset_unacked"], 0);
+    }
 }
 
 #[test]
@@ -2136,10 +2144,14 @@ fn audio_finished_acked_lane_never_expires() {
     // Wait for acknowledgement evidence, rather than relying on a guessed loopback RTT.
     wait_for("lane ACK", || h.fake.logs.lock().unwrap().iter().any(|l| l.contains("audio lane acked")));
     h.fake.clock_us.store(3000, Ordering::Release);
-    let evidence = lane_evidence(&mut h);
-    assert_eq!(evidence["reset_open"], 0);
-    assert_eq!(evidence["reset_unacked"], 0);
-    assert_eq!(evidence["acked"], 1);
+    h.stop();
+    #[cfg(feature = "dev-paths")]
+    {
+        let evidence = lane_evidence(&h);
+        assert_eq!(evidence["reset_open"], 0);
+        assert_eq!(evidence["reset_unacked"], 0);
+        assert_eq!(evidence["acked"], 1);
+    }
 }
 
 #[test]
@@ -2154,9 +2166,13 @@ fn audio_finished_unacked_lane_expires() {
     wait_for("lane FIN without ACK", || h.fake.logs.lock().unwrap().iter().any(|l| l.contains("audio lane fin")));
     h.fake.clock_us.store(3000, Ordering::Release);
     wait_for("unacked reset", || h.fake.logs.lock().unwrap().iter().any(|l| l.contains("stale lane=3 fin=true")));
-    let evidence = lane_evidence(&mut h);
-    assert_eq!(evidence["reset_open"], 0);
-    assert_eq!(evidence["reset_unacked"], 1);
+    h.stop();
+    #[cfg(feature = "dev-paths")]
+    {
+        let evidence = lane_evidence(&h);
+        assert_eq!(evidence["reset_open"], 0);
+        assert_eq!(evidence["reset_unacked"], 1);
+    }
     drop(c);
 }
 
@@ -2173,9 +2189,13 @@ fn audio_old_host_does_not_expire_lanes_or_read_clock_tail() {
         assert_eq!(read_block(&mut stream).await, lane_block(3, 0));
         assert!(tokio::time::timeout(Duration::from_millis(30), stream.read(&mut [0u8; 1])).await.is_err());
     });
-    let evidence = lane_evidence(&mut h);
-    assert_eq!(evidence["lane_reset"], "no-clock");
-    assert_eq!(evidence["reset_open"], 0);
+    h.stop();
+    #[cfg(feature = "dev-paths")]
+    {
+        let evidence = lane_evidence(&h);
+        assert_eq!(evidence["lane_reset"], "no-clock");
+        assert_eq!(evidence["reset_open"], 0);
+    }
 }
 
 fn wait_for(what: &str, mut predicate: impl FnMut() -> bool) {

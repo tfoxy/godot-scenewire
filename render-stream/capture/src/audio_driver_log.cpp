@@ -1,6 +1,10 @@
-#include "audio_driver_log.h"
+#include "rs_dev_paths.h"
+
 #include "audio_driver_sample.h"
 #include "iface.h"
+
+#if SCENEWIRE_DEV_PATHS
+#include "audio_driver_log.h"
 #include "report.h"
 #include "rs_file.h"
 #include "rs_variant.h"
@@ -12,6 +16,8 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#endif
+
 #if defined(__linux__) && defined(__x86_64__)
 #include <sys/uio.h>
 #include <unistd.h>
@@ -22,14 +28,7 @@ namespace {
 // audio_stream.h places stream first in AudioSample and AudioSamplePlayback.
 // Preflight verifies defaults on engine-constructed objects before publication;
 // every subsequent stream read also verifies its live RTTI and bound class name.
-constexpr size_t kStream=312, kSampleLoop=344, kOffset=328, kPitch=332, kVolumes=336, kBus=352;
-ShadowVtable shadow;
-void *original[38]={};
-std::mutex mutex;
-rs::File output;
-std::vector<Slot> slots;
-std::map<uint64_t,int32_t> stream_loops;
-bool logging=false;
+constexpr size_t kStream=312, kSampleLoop=344, kOffset=328, kPitch=332;
 GDExtensionMethodBindPtr get_class=nullptr, get_length=nullptr;
 
 template<class T> bool read(uint64_t a,T *out) {
@@ -37,6 +36,20 @@ template<class T> bool read(uint64_t a,T *out) {
   return process_vm_readv(getpid(),&local,1,&remote,1,0)==ssize_t(sizeof(T));
 }
 uint64_t address(const void *p) {return reinterpret_cast<uint64_t>(p);}
+bool class_is(void *p,const char *expected) {
+  std::string name;return p && call_string_getter(get_class,p,&name) && name==expected;
+}
+
+#if SCENEWIRE_DEV_PATHS
+constexpr size_t kVolumes=336, kBus=352;
+ShadowVtable shadow;
+void *original[38]={};
+std::mutex mutex;
+rs::File output;
+std::vector<Slot> slots;
+std::map<uint64_t,int32_t> stream_loops;
+bool logging=false;
+
 uint64_t id(void *p) {return p?g_iface.object_get_instance_id(p):0;}
 void write(JsonWriter &j) {
   auto s=j.object_end().take();
@@ -52,9 +65,6 @@ void refuse(JsonWriter &j,const char *reason) {
   j.field("refused",std::string(reason));
   bool was=false,restored=false;shadow.disarm(&was,&restored);
   j.field("restored",restored);logging=false;
-}
-bool class_is(void *p,const char *expected) {
-  std::string name;return p && call_string_getter(get_class,p,&name) && name==expected;
 }
 bool stream_class(void *p,std::string *name) {
   // Validate the raw member pointer before asking the GDExtension API to dereference it.
@@ -147,6 +157,8 @@ void move_bus(void *s,int a,int b) {event(31,nullptr,0,[&](JsonWriter &j){j.fiel
 void send(void *s,int bus,const void *name) {event(32,nullptr,0,[&](JsonWriter &j){j.field("bus_index",int64_t(bus)).field("send",rs::decode_string_name(name));});forward<32,void>(s,bus,name);}
 void volume(void *s,int bus,float v) {event(33,nullptr,0,[&](JsonWriter &j){j.field("bus_index",int64_t(bus)).key("volume_db").float32(v);});forward<33,void>(s,bus,v);}
 template<size_t I> void bus_bool(void *s,int bus,bool b) {event(I,nullptr,0,[&](JsonWriter &j){j.field("bus_index",int64_t(bus)).field("enabled",b);});forward<I,void>(s,bus,b);}
+#endif
+
 bool preflight(std::string *error) {
   if(!g_iface.classdb_construct_object2 || !g_iface.object_destroy || !g_iface.object_get_instance_id ||
      !g_iface.get_variant_from_type_constructor || !g_iface.variant_destroy || !g_iface.ref_get_object) {
@@ -189,6 +201,8 @@ bool set_default_sample() {
 }  // namespace
 bool sample_preflight(std::string *error) { return preflight(error); }
 bool sample_default() { return set_default_sample(); }
+
+#if SCENEWIRE_DEV_PATHS
 bool start_log(const Probe &probe,const Abi &abi,const std::string &dir,std::string *error) {
   if(dir.empty()) {*error="GRC_AUDIO=log requires GRC_EVIDENCE_DIR";return false;}
   uint64_t live=0;
@@ -219,8 +233,9 @@ void stop_log() {
   JsonWriter j;begin(j,"disarm");j.field("was_shadow",was).field("restored",restored);write(j);
   logging=false;output.reset();
 }
+#endif
 }  // namespace grc::audio
-#else
+#elif SCENEWIRE_DEV_PATHS
 namespace grc::audio {
 bool start_log(const Probe &,const Abi &,const std::string &,std::string *error) {*error="audio logging supports Linux x86-64 only";return false;}
 void stop_log() {}

@@ -124,6 +124,7 @@ pub struct Config {
     pub fault: Fault,
     /// GRC_NET_DEBUG_STATS_MS (diagnostic, CAR10): every so many ms each session logs its
     /// inbound live counters and QUIC statistics through the host log. 0 (default) is off.
+    #[cfg(feature = "dev-paths")]
     pub debug_stats_ms: u64,
 }
 
@@ -197,12 +198,25 @@ impl Config {
         let fault = Fault::parse(
             &host.config("net_fault").unwrap_or_else(|| std::env::var("GRC_NET_FAULT").unwrap_or_default()),
         )?;
+        #[cfg(feature = "dev-paths")]
         let debug_stats_ms = match host.config("debug_stats_ms").or_else(|| std::env::var("GRC_NET_DEBUG_STATS_MS").ok()) {
             None => 0,
             Some(v) if v.is_empty() => 0,
             Some(v) => v.parse::<u64>().map_err(|_| format!("carrier-config-invalid: GRC_NET_DEBUG_STATS_MS={v}"))?,
         };
-        Ok(Self { listen, path, subprotocols, track_subprotocols, max_inbound_text, max_queued_bytes, cert, evidence_dir, fault, debug_stats_ms })
+        Ok(Self {
+            listen,
+            path,
+            subprotocols,
+            track_subprotocols,
+            max_inbound_text,
+            max_queued_bytes,
+            cert,
+            evidence_dir,
+            fault,
+            #[cfg(feature = "dev-paths")]
+            debug_stats_ms,
+        })
     }
 }
 
@@ -233,9 +247,12 @@ pub struct Conn {
     live_taken: AtomicBool,
     live_tx: Mutex<Option<oneshot::Sender<SendStream>>>,
     /// Client-to-host live stream: bytes read and text messages handed to the host (CAR10).
+    #[cfg(feature = "dev-paths")]
     in_bytes: AtomicU64,
+    #[cfg(feature = "dev-paths")]
     in_texts: AtomicU64,
     /// Host-to-client live messages and take blocks written into quinn's send buffer.
+    #[cfg(feature = "dev-paths")]
     out_msgs: AtomicU64,
     /// CAR10: the order in which client-to-host texts reach the host (Q4.3a).
     uplink: Mutex<Uplink>,
@@ -339,7 +356,9 @@ struct Uplink {
     hello_seen: bool,
     next: u32,
     pending: std::collections::BTreeMap<u32, Vec<Vec<u8>>>,
+    #[cfg(feature = "dev-paths")]
     streams: u64,
+    #[cfg(feature = "dev-paths")]
     duplicates: u64,
 }
 
@@ -363,9 +382,13 @@ pub struct Shared {
     pub sessions_refused: AtomicU64,
     pub streams_refused: AtomicU64,
     pub datagrams_dropped: AtomicU64,
+    #[cfg(feature = "dev-paths")]
     reset_open: AtomicU64,
+    #[cfg(feature = "dev-paths")]
     reset_unacked: AtomicU64,
+    #[cfg(feature = "dev-paths")]
     lanes_acked: AtomicU64,
+    #[cfg(feature = "dev-paths")]
     take_abandoned: AtomicU64,
     rt: tokio::runtime::Handle,
     endpoint: Mutex<Option<Arc<Endpoint<Server>>>>,
@@ -655,9 +678,13 @@ impl Running {
             sessions_refused: AtomicU64::new(0),
             streams_refused: AtomicU64::new(0),
             datagrams_dropped: AtomicU64::new(0),
+            #[cfg(feature = "dev-paths")]
             reset_open: AtomicU64::new(0),
+            #[cfg(feature = "dev-paths")]
             reset_unacked: AtomicU64::new(0),
+            #[cfg(feature = "dev-paths")]
             lanes_acked: AtomicU64::new(0),
+            #[cfg(feature = "dev-paths")]
             take_abandoned: AtomicU64::new(0),
             rt: rt.handle().clone(),
             endpoint: Mutex::new(Some(endpoint.clone())),
@@ -703,6 +730,7 @@ impl Running {
             s.report_closed(&c, 1006, "carrier stopped");
         }
         s.conns.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        #[cfg(feature = "dev-paths")]
         if let Some(dir) = &s.cfg.evidence_dir {
             let evidence = serde_json::json!({
                 "lane_reset": if s.host.now_us().is_some() { "clock" } else { "no-clock" },
@@ -869,8 +897,11 @@ async fn run_session(shared: Arc<Shared>, incoming: IncomingSession) {
         closed_reported: AtomicBool::new(false),
         live_taken: AtomicBool::new(false),
         live_tx: Mutex::new(Some(live_tx)),
+        #[cfg(feature = "dev-paths")]
         in_bytes: AtomicU64::new(0),
+        #[cfg(feature = "dev-paths")]
         in_texts: AtomicU64::new(0),
+        #[cfg(feature = "dev-paths")]
         out_msgs: AtomicU64::new(0),
         uplink: Mutex::new(Uplink::default()),
     });
@@ -882,6 +913,7 @@ async fn run_session(shared: Arc<Shared>, incoming: IncomingSession) {
     let me = shared.clone();
     let c2 = conn.clone();
     shared.spawn_guarded(writer(me, c2, rx, live_rx));
+    #[cfg(feature = "dev-paths")]
     if shared.cfg.debug_stats_ms > 0 {
         let (s, c) = (shared.clone(), conn.clone());
         shared.rt.spawn(debug_stats(s, c));
@@ -1012,6 +1044,7 @@ fn deliver(shared: &Shared, conn: &Conn, batch: Option<u32>, texts: Vec<Vec<u8>>
         None => {
             for t in &texts {
                 shared.host.text(conn.local, t);
+                #[cfg(feature = "dev-paths")]
                 conn.in_texts.fetch_add(1, Ordering::AcqRel);
             }
             if !texts.is_empty() {
@@ -1019,9 +1052,15 @@ fn deliver(shared: &Shared, conn: &Conn, batch: Option<u32>, texts: Vec<Vec<u8>>
             }
         }
         Some(n) => {
-            up.streams += 1;
+            #[cfg(feature = "dev-paths")]
+            {
+                up.streams += 1;
+            }
             if n < up.next || up.pending.contains_key(&n) {
-                up.duplicates += 1; // a re-sent batch whose first copy arrived after all
+                #[cfg(feature = "dev-paths")]
+                {
+                    up.duplicates += 1; // a re-sent batch whose first copy arrived after all
+                }
                 return true;
             }
             if up.pending.len() >= MAX_UPLINK_PENDING {
@@ -1038,6 +1077,7 @@ fn deliver(shared: &Shared, conn: &Conn, batch: Option<u32>, texts: Vec<Vec<u8>>
             let Some(texts) = up.pending.remove(&next) else { break };
             for t in &texts {
                 shared.host.text(conn.local, t);
+                #[cfg(feature = "dev-paths")]
                 conn.in_texts.fetch_add(1, Ordering::AcqRel);
             }
             up.next = next.wrapping_add(1);
@@ -1055,6 +1095,7 @@ async fn live_reader(shared: Arc<Shared>, conn: Arc<Conn>, mut recv: RecvStream)
             Ok(Some(n)) => n,
             Ok(None) | Err(_) => return, // FIN (the client is closing) or the session ended
         };
+        #[cfg(feature = "dev-paths")]
         conn.in_bytes.fetch_add(n as u64, Ordering::AcqRel);
         buf.extend_from_slice(&chunk[..n]);
         let (bodies, used) = match parse_client_frames(&shared, &buf) {
@@ -1122,6 +1163,7 @@ async fn uplink_stream(shared: Arc<Shared>, conn: Arc<Conn>, mut recv: RecvStrea
         shared.close_conn(&conn, 1002, "uplink batch header truncated");
         return;
     }
+    #[cfg(feature = "dev-paths")]
     conn.in_bytes.fetch_add(buf.len() as u64, Ordering::AcqRel);
     let batch = u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]);
     let body = &buf[5..];
@@ -1194,6 +1236,7 @@ async fn writer(
                     if stream.write_all(&head).await.is_err() || stream.write_all(buf.bytes()).await.is_err() {
                         broken = true; // the session is ending; control() reports it
                     } else {
+                        #[cfg(feature = "dev-paths")]
                         conn.out_msgs.fetch_add(1, Ordering::AcqRel);
                     }
                 }
@@ -1228,6 +1271,7 @@ async fn take_writer(shared: Arc<Shared>, conn: Arc<Conn>, key: [u8; 16], abando
             while let Some(block) = rx.recv().await {
                 stream.write_all(&(block.buf.len() as u32).to_le_bytes()).await.ok()?;
                 stream.write_all(block.buf.bytes()).await.ok()?;
+                #[cfg(feature = "dev-paths")]
                 conn.out_msgs.fetch_add(1, Ordering::AcqRel);
                 if block.end {
                     // finish() sends FIN and waits for acknowledgement. Retain the task until then
@@ -1257,6 +1301,7 @@ async fn take_writer(shared: Arc<Shared>, conn: Arc<Conn>, key: [u8; 16], abando
     conn.takes_active.fetch_sub(1, Ordering::AcqRel);
     conn.takes_done.notify_one();
     if was_abandoned {
+        #[cfg(feature = "dev-paths")]
         shared.take_abandoned.fetch_add(1, Ordering::AcqRel);
         shared.host.log(GRC_LOG_INFO, "wt: audio take abandoned");
     }
@@ -1287,6 +1332,7 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
             while let Some(block) = rx.recv().await {
                 stream.write_all(&(block.buf.len() as u32).to_le_bytes()).await.ok()?;
                 stream.write_all(block.buf.bytes()).await.ok()?;
+                #[cfg(feature = "dev-paths")]
                 conn.out_msgs.fetch_add(1, Ordering::AcqRel);
                 if block.end { break; }
             }
@@ -1304,6 +1350,7 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
             biased;
             result = write => {
                 if result.is_some() {
+                    #[cfg(feature = "dev-paths")]
                     shared.lanes_acked.fetch_add(1, Ordering::AcqRel);
                     shared.host.log(GRC_LOG_INFO, "wt: audio lane acked");
                 }
@@ -1314,7 +1361,9 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
         };
         if stale {
             let _ = stream.reset(VarInt::try_from_u64(wt_error_to_h3(ERR_STALE)).unwrap());
+            #[cfg(feature = "dev-paths")]
             let counter = if fin { &shared.reset_unacked } else { &shared.reset_open };
+            #[cfg(feature = "dev-paths")]
             counter.fetch_add(1, Ordering::AcqRel);
             shared.host.log(GRC_LOG_INFO, &format!("wt: audio stale lane={lane} fin={fin}"));
         }
@@ -1325,6 +1374,7 @@ async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<
 }
 
 /// GRC_NET_DEBUG_STATS_MS: one line per period while the session lives.
+#[cfg(feature = "dev-paths")]
 async fn debug_stats(shared: Arc<Shared>, conn: Arc<Conn>) {
     let period = Duration::from_millis(shared.cfg.debug_stats_ms);
     while !conn.closed_reported.load(Ordering::Acquire) {

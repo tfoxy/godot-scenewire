@@ -1,7 +1,10 @@
+#include "rs_dev_paths.h"
 #include "rs_page_allocator.h"
 #include "rs_ws.h"
 
+#if SCENEWIRE_DEV_PATHS
 #include "rs_latency_probe.h"
+#endif
 #include "rs_platform.h"
 
 #include <algorithm>
@@ -673,11 +676,13 @@ class SendQueue {
 // Connection state (I/O thread only, guarded by Impl::mu).
 // ---------------------------------------------------------------------------
 
+#if SCENEWIRE_DEV_PATHS
 struct TracedTransaction {
   std::uint64_t end_offset;
   latency_probe::Transaction tx;
 };
 
+#endif
 struct Conn {
   rs::SocketHandle fd = rs::kInvalidSocket;
   std::uint32_t id = 0;
@@ -698,7 +703,9 @@ struct Conn {
   std::uint64_t sent_bytes = 0;
   std::uint64_t sent_messages = 0;
   // Only allocated by an opted-in transaction enqueue. Offsets count WebSocket bytes.
+#if SCENEWIRE_DEV_PATHS
   std::unique_ptr<std::deque<TracedTransaction>> traced_transactions;
+#endif
   std::uint64_t received_text = 0;
   // CAR4 (D12). peer_loopback: the peer's address is 127/8, ::1 or ::ffff:127/104. sniffed: the
   // first byte was judged (only with ServerConfig::tls). With `tls`, send_q still holds the
@@ -926,6 +933,7 @@ struct Server::Impl {
     }
   }
 
+#if SCENEWIRE_DEV_PATHS
   void trace_write(Conn &c, std::FILE *file, std::size_t n) {
     bool completed = false;
     if (c.traced_transactions) {
@@ -939,6 +947,7 @@ struct Server::Impl {
     if (!completed) latency_probe::trace(file, "write", c.id, {}, c.sent_bytes, n);
   }
 
+#endif
   // CAR4: the TLS half of try_flush. Sends pending ciphertext; when it is all on the socket,
   // encrypts the next kTlsChunk of plaintext (at most up to a segment's end) and goes on, until
   // the socket would block, both queues are empty, or this pass has encrypted kFlushSliceBytes.
@@ -951,6 +960,7 @@ struct Server::Impl {
         const std::ptrdiff_t n = rs::socket_send(c.fd, c.tls_out.data() + c.tls_out_off, c.tls_out.size() - c.tls_out_off);
         if (n > 0) {
           c.tls_out_off += static_cast<std::size_t>(n);
+#if SCENEWIRE_DEV_PATHS
           // The plaintext offset is on the socket only once its ciphertext has flushed.
           if (std::FILE *file = latency_probe::trace_file(); file && c.opened &&
               c.tls_out_off == c.tls_out.size() && c.traced_transactions &&
@@ -958,6 +968,7 @@ struct Server::Impl {
               c.traced_transactions->front().end_offset <= c.sent_bytes) {
             trace_write(c, file, static_cast<std::size_t>(n));
           }
+#endif
           continue;
         }
         if (n < 0 && (rs::last_socket_error().kind == rs::SockErr::WouldBlock)) return;
@@ -995,9 +1006,11 @@ struct Server::Impl {
       if (n > 0) {
         c.send_q.consume(static_cast<std::size_t>(n));
         c.sent_bytes += static_cast<std::uint64_t>(n);
+#if SCENEWIRE_DEV_PATHS
         if (std::FILE *file = latency_probe::trace_file(); file && c.opened) {
           trace_write(c, file, static_cast<std::size_t>(n));
         }
+#endif
         budget -= static_cast<std::size_t>(n);
         continue;
       }
@@ -1772,6 +1785,7 @@ struct Server::Impl {
       } else if (enqueue_raw(it->second, std::move(frame), /*bypass_limit=*/false)) {
         Conn &c = it->second;
         ++c.sent_messages;
+#if SCENEWIRE_DEV_PATHS
         if (std::FILE *file = latency_probe::trace_file()) {
           const std::uint64_t end_offset = c.sent_bytes + c.send_q.size();
           const auto tx = latency_probe::sending;
@@ -1783,6 +1797,7 @@ struct Server::Impl {
           }
           latency_probe::trace(file, "enqueue", id, tx, end_offset, c.sent_messages);
         }
+#endif
         ok = true;
       } else {
         begin_close(it->second, 1008, "queued bytes exceeded");

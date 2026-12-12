@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 #include "rs_mesh_payload.h"
 #include "rs_sha256.h"
@@ -12,6 +13,7 @@
 namespace grc {
 namespace rs {
 
+#if SCENEWIRE_DEV_PATHS
 namespace {
 
 // 9 significant digits round-trips an IEEE-754 float32 exactly (report.cpp's JsonWriter::
@@ -41,21 +43,27 @@ void append_string(std::string *out, const std::string &value) {
 }
 
 }  // namespace
+#endif
 
 // One line's values; std::nullopt-like "absent" is encoded by the has_* flags
 // and empty strings.
 struct ResourceLog::Line {
+#if SCENEWIRE_DEV_PATHS
+  using Text = std::string;  // A deferred line must own its strings.
+#else
+  using Text = std::string_view;  // No formatter or deferred reader holds these values.
+#endif
   std::uint64_t frame = 0;
   std::uint64_t t_ns = 0;
   bool main_thread = true;
-  std::string op;
+  Text op;
   std::uint64_t id = 0;  // 0 = null
   std::uint64_t by_id = 0;
   std::uint64_t rid = 0;  // 0 = null
   std::uint64_t version = 0;  // 0 = null
-  std::string kind;
-  std::string status;
-  std::string reason;
+  Text kind;
+  Text status;
+  Text reason;
   const PayloadCopy *payload = nullptr;  // image fields, when present
   std::uint64_t target = 0;
   bool has_target = false;
@@ -70,27 +78,27 @@ struct ResourceLog::Line {
   bool omitted = false;
   std::uint64_t conn = 0;  // 0 = null
   std::int64_t http_status = -1;  // -1 = null (G2c2: http-get lines)
-  std::string coding;  // G8kz: a 200 http-get line's content coding (trailing keys), "" otherwise
+  Text coding;  // G8kz: a 200 http-get line's content coding (trailing keys), "" otherwise
   std::uint64_t coded_bytes = 0;
-  std::string method;  // "OPTIONS" on a preflight's http-get line only (trailing key)
+  Text method;  // "OPTIONS" on a preflight's http-get line only (trailing key)
   // mesh fields, present only on a kind:"mesh" line. `format` and
   // `hash`/`copy_ns`/`hash_ns` share the texture columns above (never both present on one line);
   // everything below is new, trailing columns.
   const MeshSurfaceCopy *mesh_payload = nullptr;
   bool has_surface = false;
   std::int32_t surface = 0;
-  std::string buffer;    // "vertex" | "attribute" | "skin" | "index"
+  Text buffer;    // "vertex" | "attribute" | "skin" | "index"
   bool has_offset = false;
   std::int32_t offset = 0;
   bool has_bytes = false;
   std::int64_t bytes = 0;
-  std::string outcome;   // "applied" | "rejected" | "unknown"
+  Text outcome;   // "applied" | "rejected" | "unknown"
   // shader/material/item-material trailing columns. `hash`/
   // `payload_bytes`/`copy_ns`/`hash_ns` share the texture/mesh columns above through this
   // pointer, as a mesh line shares them through `mesh_payload`.
   const ShaderCopy *shader_copy = nullptr;
-  std::string param;       // the decoded StringName, present on a material/item-material line
-  std::string param_type;  // rs::DecodedParam::type
+  Text param;       // the decoded StringName, present on a material/item-material line
+  Text param_type;  // rs::DecodedParam::type
   bool has_n = false;
   std::int64_t n = 0;
   bool has_decode_ns = false;
@@ -108,8 +116,8 @@ struct ResourceLog::Line {
   float repeat_size[2] = {};
   std::int32_t repeat_times = 0;
   // G8r: trailing keys of an adopt line only ("" elsewhere).
-  std::string adopted_content;
-  std::string adopt_source;
+  Text adopted_content;
+  Text adopt_source;
 };
 
 // G8kw: a line held for a texture worker's hash (`job` set; `payload` is the line's own copy,
@@ -129,8 +137,9 @@ void ResourceLog::settle(Entry *entry) {
   entry->job.reset();
 }
 
+#if SCENEWIRE_DEV_PATHS
 void ResourceLog::emit(const Line &l, const std::shared_ptr<TextureJob> &job) {
-  if (!keep_lines_.load(std::memory_order_relaxed)) {
+  if (!wants_lines()) {
     return;  // HC1: nobody reads the line
   }
   const bool waits = job != nullptr && !job->done() && l.payload != nullptr;
@@ -447,15 +456,20 @@ void ResourceLog::format(std::string *out, const Line &l) const {
   o += "}\n";
 }
 
+#endif
+
 ResourceLog::Entry *ResourceLog::find(std::uint64_t rid) {
   auto it = by_rid_.find(rid);
   return it == by_rid_.end() ? nullptr : &it->second;
 }
 
-void ResourceLog::start(std::uint64_t t0_ns, std::uint64_t root_viewport_rid, bool keep_lines) {
+void ResourceLog::start(std::uint64_t t0_ns, std::uint64_t root_viewport_rid,
+                        [[maybe_unused]] bool keep_lines) {
   std::lock_guard<std::mutex> lock(mutex_);
   active_.store(true, std::memory_order_seq_cst);
+#if SCENEWIRE_DEV_PATHS
   keep_lines_.store(keep_lines, std::memory_order_relaxed);
+#endif
   formatted_.store(0, std::memory_order_relaxed);
   t0_ns_ = t0_ns;
   root_viewport_ = root_viewport_rid;
@@ -2137,6 +2151,7 @@ void ResourceLog::canvas_set_parent(const TapContext &ctx, std::uint64_t canvas,
   emit(line);
 }
 
+#if SCENEWIRE_DEV_PATHS
 // --- PM1: multimesh lines (rule 12) -----------------------------------------------------------
 
 namespace {
@@ -2264,7 +2279,7 @@ void ResourceLog::multimesh_call(const TapContext &ctx, const char *call, std::u
                                  std::uint64_t id, bool accepted, std::uint64_t version,
                                  const MultimeshArgs &args, bool omitted) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_ || !keep_lines_.load(std::memory_order_relaxed)) {
+  if (!active_ || !wants_lines()) {
     return;
   }
   std::string o = "{\"frame\":" + std::to_string(ctx.frame);
@@ -2294,7 +2309,7 @@ void ResourceLog::multimesh_call(const TapContext &ctx, const char *call, std::u
 
 void ResourceLog::multimesh_state(const TapContext &ctx, const MultimeshState &state) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_ || !keep_lines_.load(std::memory_order_relaxed)) {
+  if (!active_ || !wants_lines()) {
     return;
   }
   std::string o = "{\"frame\":" + std::to_string(state.frame);
@@ -2348,7 +2363,7 @@ void ResourceLog::particles_call(const TapContext &ctx, const char *call, std::u
                                  std::uint64_t id, bool accepted, std::uint64_t version,
                                  const MultimeshArgs &args, bool omitted) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_ || !keep_lines_.load(std::memory_order_relaxed)) {  // HC1
+  if (!active_ || !wants_lines()) {  // HC1
     return;
   }
   std::string o = "{\"frame\":" + std::to_string(ctx.frame);
@@ -2379,7 +2394,7 @@ void ResourceLog::particles_call(const TapContext &ctx, const char *call, std::u
 void ResourceLog::particles_state(const TapContext &ctx, std::uint64_t frame, std::uint64_t rid,
                                   std::uint64_t id, const std::string &entry_json) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!active_ || !keep_lines_.load(std::memory_order_relaxed)) {  // HC1
+  if (!active_ || !wants_lines()) {  // HC1
     return;
   }
   std::string o = "{\"frame\":" + std::to_string(frame);
@@ -2400,6 +2415,7 @@ void ResourceLog::particles_state(const TapContext &ctx, std::uint64_t frame, st
   o += "}\n";
   emit_text(o);
 }
+#endif
 
 std::uint64_t ResourceLog::texture_id(std::uint64_t rid) const {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -2425,6 +2441,7 @@ std::uint64_t ResourceLog::material_id(std::uint64_t rid) const {
   return it == material_by_rid_.end() ? 0 : it->second.id;
 }
 
+#if SCENEWIRE_DEV_PATHS
 std::string ResourceLog::take_lines() {
   std::lock_guard<std::mutex> lock(mutex_);
   std::string out;
@@ -2452,6 +2469,7 @@ std::size_t ResourceLog::deferred_lines() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return deferred_.size();
 }
+#endif
 
 std::uint64_t ResourceLog::update_unknown() const {
   std::lock_guard<std::mutex> lock(mutex_);

@@ -347,6 +347,7 @@
         "render-stream/capture/vendor/**",
         "render-stream/capture/render_stream_capture.gdextension.in",
         "render-stream/scripts/build-capture.sh",
+        "render-stream/scripts/check-dev-paths-strings.sh",
         "render-stream/scripts/lib/smoke-plan.py",
         "render-stream/scripts/lib/remote-matrix.py"
       ],
@@ -771,7 +772,8 @@
       "why": "The runtime net module and its build script reach the Linux loader, crate tests and pure self-tests, plus the cross-built Windows bundle, native macOS net tests and RTC interop",
       "paths": [
         "render-stream/rs-net/**",
-        "render-stream/scripts/build-rs-net.sh"
+        "render-stream/scripts/build-rs-net.sh",
+        "render-stream/scripts/check-dev-paths-strings.sh"
       ],
       "reach": [
         "capture-build",
@@ -848,7 +850,8 @@
         "mise.toml",
         "package.json",
         "pnpm-lock.yaml",
-        "render-stream/scripts/build-capture.sh"
+        "render-stream/scripts/build-capture.sh",
+        "render-stream/scripts/check-dev-paths-strings.sh"
       ],
       "reach": ["*"]
     },
