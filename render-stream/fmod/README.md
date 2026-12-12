@@ -1,6 +1,6 @@
 # Optional host FMOD module
 
-GSW does not include or license FMOD. This module only drives a host game's own
+Scenewire does not include or license FMOD. This module only drives a host game's own
 licensed FMOD inside that game's process, opt-in per title. Any other deployment
 needs its own licence determination. Before a release ships this module, maintainers
 must re-diff the FMOD EULA and FAQ against their archived copies.

@@ -24,7 +24,7 @@ The capture extension, receiver builds and integration checks have their own ent
 
 ## Downloads
 
-Windows builds of the capture extension and its optional modules are published on [GitHub releases](https://github.com/tfoxy/godot-scenewire/releases). Releases made before code signing is enabled are unsigned; each package's `manifest.json` says which. See the [Code signing policy](docs/code-signing.md) for what is signed and how to check it.
+Windows builds of the capture extension and its optional modules are published on [GitHub releases](https://github.com/tfoxy/godot-scenewire/releases). Code signing for these DLLs is provided free by [SignPath.io](https://about.signpath.io/), with a certificate by the [SignPath Foundation](https://signpath.org/). Releases made before code signing is enabled are unsigned; each package's `manifest.json` says which. See the [Code signing policy](docs/code-signing.md) for what is signed and how to check it.
 
 ## Docs
 
