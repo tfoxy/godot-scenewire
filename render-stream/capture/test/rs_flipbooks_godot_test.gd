@@ -6,9 +6,6 @@ var page: ImageTexture
 func _initialize() -> void:
 	# The first source exists before capture, so the grant must resolve its image itself.
 	page = _texture(Color.DARK_GREEN)
-	if GDExtensionManager.load_extension(OS.get_environment("GRC_EXTENSION")) != OK:
-		_fail("capture extension failed to load")
-		return
 	_verify.call_deferred()
 
 
@@ -19,6 +16,10 @@ func _texture(color: Color) -> ImageTexture:
 
 
 func _verify() -> void:
+	# The Dummy audio driver probe plays samples through nodes in the initialized tree.
+	if GDExtensionManager.load_extension(OS.get_environment("GRC_EXTENSION")) != OK:
+		_fail("capture extension failed to load")
+		return
 	var capture := Engine.get_singleton("RenderStreamCapture")
 	var live_path := OS.get_environment("GRC_EVIDENCE_DIR").path_join("live.json")
 	while not FileAccess.file_exists(live_path):
