@@ -14,7 +14,7 @@ once signing is enabled for the project:
 
 | File                        | What it is                                                                                                                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `render_stream_capture.dll` | The capture GDExtension. A Godot game loads it to stream its 2D canvas to receivers.                                                                                      |
+| `render_stream_capture.dll` | The capture GDExtension. A Godot game loads it to stream what it renders to receivers.                                                                                    |
 | `render_stream_net.dll`     | The optional network module the capture loads for WebTransport and WebRTC carriers.                                                                                       |
 | `grc_fmod.dll`              | The optional audio module. It renders sound for receivers through the FMOD libraries the host game has already loaded. It contains no FMOD code; see [NOTICE](../NOTICE). |
 
