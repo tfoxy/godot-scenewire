@@ -4,6 +4,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
+  GODOT_GPU_INSTANCE_FLOATS,
   GodotGpuEmitter,
   type GodotGpuEmitterConfig,
   staticWarmSeconds,
@@ -346,6 +347,317 @@ describe("GswParticles scratch upload", () => {
     // Without the memory, the scratch-capable core is fed by copy.
     b.step(scratch);
     expect(copies).toBe(1);
+  });
+});
+
+describe("GswParticles host-frame slices", () => {
+  const fixed = { ...emitter(1, 20), fixed_fps: 30 };
+  const ready = material(20, 1, false);
+
+  function timedHost(p = new GswParticles()) {
+    const messages: string[] = [];
+    let t = 0;
+    let taken: Float32Array | undefined;
+    const g: ParticlesHost = {
+      particles_sync: () => messages.shift() ?? "",
+      shader_time: () => t,
+      particles_set: (_id, data) => {
+        taken = data.slice();
+      },
+    };
+    return {
+      p,
+      g,
+      queue(emitters: (typeof fixed)[], materials: (typeof ready)[] = []) {
+        messages.push(JSON.stringify({ ids: [1], emitters, materials }));
+      },
+      step(time: number) {
+        t = time;
+        p.step(g);
+      },
+      sim(): GodotGpuEmitter {
+        const held = Reflect.get(p, "held") as Map<
+          number,
+          { sim: GodotGpuEmitter }
+        >;
+        return held.get(1)!.sim;
+      },
+      expectPacked(reference: GodotGpuEmitter) {
+        const expected = new Float32Array(
+          reference.config.amount * GODOT_GPU_INSTANCE_FLOATS,
+        );
+        reference.pack(expected);
+        expect(new Uint32Array(taken!.buffer)).toEqual(
+          new Uint32Array(expected.buffer),
+        );
+      },
+      expectVisible() {
+        expect(taken?.some((value) => value !== 0)).toBe(true);
+      },
+    };
+  }
+
+  function referenceSlices(
+    reference: GodotGpuEmitter,
+    n: number,
+    span: number,
+    endTime: number,
+  ) {
+    const delta = span / n;
+    for (let i = 1; i <= n; i++) {
+      reference.update(delta, i === n ? endTime : endTime - span + i * delta);
+    }
+  }
+
+  it("(a) advances a fixed-fps emitter through 3 s of quarter-second applies", () => {
+    const h = timedHost();
+    h.queue([fixed], [ready]);
+    for (let frame = 0; frame <= 12; frame++) h.step(frame / 4);
+    expect(h.sim().stats.steps).toBe(90);
+  });
+
+  it.each([
+    ["(b) variable-fps", 0, 1 / 4],
+    ["(c) short fixed-fps", 30, 1 / 16],
+  ] as const)("%s applies match one update per apply", (_name, fps, delta) => {
+    const h = timedHost();
+    h.queue([{ ...fixed, fixed_fps: fps }], [ready]);
+    h.step(0);
+    const reference = new GodotGpuEmitter(h.sim().config);
+    reference.update(0, 0);
+    for (let frame = 1; frame <= 12; frame++) {
+      const t = frame * delta;
+      h.step(t);
+      reference.update(delta, t);
+      h.expectPacked(reference);
+    }
+  });
+
+  it("(d) caps a 10 s gap at 20 slices ending at host shader time", () => {
+    const h = timedHost();
+    h.queue([fixed], [ready]);
+    h.step(0);
+    const reference = new GodotGpuEmitter(h.sim().config);
+    reference.update(0, 0);
+    const before = h.sim().stats.steps;
+    h.step(10);
+    referenceSlices(reference, 20, 2, 10);
+    expect(h.sim().shaderTime).toBe(10);
+    expect(h.sim().stats.steps - before).toBe(60);
+    h.expectPacked(reference);
+  });
+
+  it.each([
+    "active",
+    "settling",
+  ] as const)("uses the exact host slice times for a turbulent emitter (%s)", (state) => {
+    let clock = 0;
+    let tick = 3;
+    const h = timedHost(
+      state === "settling"
+        ? new GswParticles({ sliceMs: 3, now: () => (clock += tick) })
+        : new GswParticles(),
+    );
+    h.queue(
+      [
+        {
+          ...fixed,
+          f: { ...fixed.f, pre_process_time: 0.07, randomness: 1.1 },
+        },
+      ],
+      [
+        {
+          ...ready,
+          builtin: { ...ready.builtin, turbulence: true },
+          uniforms: {
+            turbulence_influence_min: 0.5,
+            turbulence_influence_max: 0.5,
+            turbulence_noise_speed: [1, 2, 3],
+          },
+        },
+      ],
+    );
+    h.step(0);
+    const sim = h.sim();
+    const runUpdate = vi.spyOn(
+      sim as unknown as { runUpdate(delta: number, time: number): void },
+      "runUpdate",
+    );
+    const reference = new GodotGpuEmitter(sim.config);
+    reference.update(0, 0);
+    expect(h.p.settling).toBe(state === "settling");
+
+    const endTime = 0.25;
+    const span = 0.25;
+    const delta = span / 3;
+    h.step(endTime);
+    if (state === "settling") {
+      expect(h.p.settling).toBe(true);
+      expect(runUpdate).not.toHaveBeenCalled();
+      tick = 1;
+      for (let chunk = 0; h.p.settling && chunk < 10; chunk++) h.p.settle(h.g);
+    }
+    expect(h.p.settling).toBe(false);
+    expect(runUpdate.mock.calls.map(([, time]) => time)).toEqual([
+      endTime - span + delta,
+      endTime - span + 2 * delta,
+      endTime,
+    ]);
+    referenceSlices(reference, 3, span, endTime);
+    h.expectPacked(reference);
+  });
+
+  describe.each([
+    [0.25, 0.25 / 3, 2],
+    [5, 0.1, 3],
+  ])("(e) fresh starts after a %s s gap", (gap, delta, steps) => {
+    it.each([
+      "created",
+      "restarted",
+      "emitting edge",
+    ] as const)("%s one-shot advances only one slice", (start) => {
+      const h = timedHost();
+      const shot = { ...fixed, one_shot: true };
+      const initial = { ...shot, emitting: start !== "emitting edge" };
+      h.queue(start === "created" ? [] : [initial], [ready]);
+      h.step(0);
+      const before = start === "created" ? 0 : h.sim().stats.steps;
+      const changed = {
+        ...shot,
+        version: 2,
+        restarts: start === "restarted" ? 1 : 0,
+      };
+      h.queue([changed]);
+      h.step(gap);
+      const config = h.sim().config;
+      const reference = new GodotGpuEmitter({
+        ...config,
+        emitting: initial.emitting,
+      });
+      if (start !== "created") {
+        reference.update(0, 0);
+        reference.configure(config);
+        if (start === "restarted") reference.restart();
+        reference.setEmitting(true);
+      }
+      reference.update(delta, gap);
+      expect(h.sim().stats.steps - before).toBe(steps);
+      h.expectVisible();
+      h.expectPacked(reference);
+    });
+  });
+
+  it("(e) a process request adds its burst to only the final slice", () => {
+    const h = timedHost();
+    h.queue([fixed], [ready]);
+    h.step(0);
+    const reference = new GodotGpuEmitter(h.sim().config);
+    reference.update(0, 0);
+    const changed = {
+      ...fixed,
+      version: 2,
+      process_requests: 1,
+      f: { ...fixed.f, request_process_time: 0.12 },
+    };
+    h.queue([changed]);
+    h.step(0.25);
+    reference.configure(h.sim().config);
+    reference.requestProcess(changed.f.request_process_time);
+    reference.update(0.25 / 3, 0.25);
+    expect(h.sim().stats.steps).toBe(reference.stats.steps);
+    h.expectPacked(reference);
+  });
+
+  it("(e) a suspended material arriving on a revisit starts with only the final slice", () => {
+    const h = timedHost();
+    h.queue([fixed], [material(20, 1, true)]);
+    h.step(0);
+    h.queue([], [material(20, 2, false)]);
+    h.p.syncOnly(h.g);
+    expect(h.sim().stats.steps).toBe(0);
+    const reference = new GodotGpuEmitter(h.sim().config);
+    h.step(0.25);
+    reference.update(0.25 / 3, 0.25);
+    expect(h.sim().stats.steps).toBe(reference.stats.steps);
+    h.expectPacked(reference);
+  });
+
+  it("(f) queues 0.25 s and 2 s applies across an expired burst deadline", () => {
+    let clock = 0;
+    let tick = 3;
+    const now = vi.fn(() => {
+      const current = clock;
+      clock += tick;
+      return current;
+    });
+    const h = timedHost(new GswParticles({ sliceMs: 3, now }));
+    h.queue(
+      [
+        {
+          ...fixed,
+          // Three conservative preprocess passes, one in each apply.
+          f: { ...fixed.f, pre_process_time: 0.07, randomness: 1.1 },
+        },
+      ],
+      [ready],
+    );
+    h.p.syncOnly(h.g);
+    const sim = h.sim();
+    const methods = sim as unknown as {
+      resumeBurst(): void;
+      runUpdate(delta: number, time: number): void;
+    };
+    const resumeBurst = vi.spyOn(methods, "resumeBurst");
+    const runUpdate = vi.spyOn(methods, "runUpdate");
+    const reference = new GodotGpuEmitter(sim.config);
+    reference.update(0, 0);
+    h.step(0);
+    expect(h.p.settling).toBe(true);
+    for (const t of [0.25, 2.25]) {
+      now.mockClear();
+      resumeBurst.mockClear();
+      runUpdate.mockClear();
+      h.step(t);
+      expect(resumeBurst).toHaveBeenCalledTimes(1);
+      expect(now).toHaveBeenCalledTimes(2); // Deadline setup, then one true answer.
+      expect(runUpdate).not.toHaveBeenCalled();
+      expect(h.p.settling).toBe(true);
+    }
+    tick = 1;
+    let chunks = 0;
+    let yieldedDuringReplay = false;
+    while (h.p.settling && chunks++ < 100) {
+      const before = runUpdate.mock.calls.length;
+      h.p.settle(h.g);
+      const replayed = runUpdate.mock.calls.length - before;
+      expect(replayed).toBeLessThanOrEqual(2);
+      yieldedDuringReplay ||= replayed > 0 && h.p.settling;
+    }
+    expect(yieldedDuringReplay).toBe(true);
+    expect(h.p.settling).toBe(false);
+    referenceSlices(reference, 3, 0.25, 0.25);
+    referenceSlices(reference, 20, 2, 2.25);
+    expect(sim.shaderTime).toBe(2.25);
+    expect(runUpdate).toHaveBeenCalledTimes(23);
+    expect(sim.stats.steps).toBe(reference.stats.steps);
+    h.expectPacked(reference);
+  });
+
+  it("(f) an active emitter catches up in one apply even with an expired deadline", () => {
+    let clock = 0;
+    const now = vi.fn(() => (clock += 3));
+    const h = timedHost(new GswParticles({ sliceMs: 3, now }));
+    h.queue([fixed], [ready]);
+    h.step(0);
+    const reference = new GodotGpuEmitter(h.sim().config);
+    reference.update(0, 0);
+    now.mockClear();
+    h.step(0.25);
+    referenceSlices(reference, 3, 0.25, 0.25);
+    expect(now).toHaveBeenCalledTimes(1); // Only deadline setup.
+    expect(h.p.settling).toBe(false);
+    expect(h.sim().shaderTime).toBe(0.25);
+    h.expectPacked(reference);
   });
 });
 

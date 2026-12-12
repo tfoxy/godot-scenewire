@@ -703,10 +703,19 @@ the capture or in the native and web receivers.
    request counter. A restart also re-asserts the wire's `emitting`, because
    `GPUParticles2D::restart()` calls `particles_set_emitting(true)` after `particles_restart`,
    and the mirror never sees that call when the value did not change.
-5. **The clock.** Each apply steps every emitter once, by the host's shader time delta since the
-   previous apply (the process shader `uses` `time`, so a /12 stream with an emitter carries
-   `shader_time`). A window-2 fold steps once by the fold's delta; a wrap steps 1/60 s; with no
-   shader time, 1/60 s. So the simulation follows the host's frames, not the browser's.
+5. **The clock.** Live particles advance by the host's shader time delta since the previous
+   apply, so their speed follows the host even when transactions are folded. The process shader
+   `uses` `time`, so a /12 stream with an emitter carries `shader_time`. The first finite sample
+   steps by zero. A wrap, reset or non-finite delta steps by 1/60 s, as does missing shader time.
+   Variable-fps emitters and deltas up to 0.1 s use one update. For a larger delta, fixed-fps
+   emitters split the most recent span of up to 2 s into `ceil(span / 0.1 s)` equal slices. Each
+   update uses the shader time at the end of its slice, with the last one using the current
+   host time. This keeps each update within the emitter's 0.1 s clamp.
+   An emitter created or recreated since the previous step, restarted, given a process request,
+   or switched from stopped to emitting receives only the final slice. Ordinary catch-up slices
+   run in the same apply. All emitters share the apply's pacing budget for bursts and replay.
+   A settling emitter queues its slice group and replays it in order, checking the budget
+   between slices and keeping any unfinished slices for later.
 6. **The draw.** `add_particles` lowers as GLES3's TYPE_PARTICLES: draw pass 0's mesh, surface
    by surface, `amount` instances from the shell's buffer (16 floats each, PM3's 2D multimesh
    layout with colours and custom data, half-rounded under gl_compatibility like a multimesh's),

@@ -987,7 +987,8 @@ const INIT_FLOATS = 21;
 /**
  * One emitter, as gl_compatibility's `ParticlesStorage` holds it. Configure with `configure`
  * (the setters), `restart` (`particles_restart`), `requestProcess` (`particles_request_process_time`),
- * then `update(frameDelta)` once per drawn frame and `pack` the instances.
+ * then `update(frameDelta)` for a single step or `updateSlices` for fixed-fps catch-up
+ * ending at the current shader time. Use `pack` to read the instances once settled.
  *
  * The per-particle pass allocates nothing: scratch vectors are the emitter's, the material is
  * resolved once per configuration, and each particle's spawn values (the generated shader
@@ -1001,13 +1002,15 @@ const INIT_FLOATS = 21;
  * (or from the start if it never restarts). START overwrites all modeled particle state, so
  * earlier lives cannot affect the final instances. TIME stays the update's shader time.
  *
- * Every burst may be spread over several `update` calls: given a `yieldNow` predicate,
+ * Every burst may be spread over several calls: given a `yieldNow` predicate,
  * planning stops between clock passes, skip-ahead shading between particle-passes, and the
  * full fallback between emitter passes once it answers true (after at least one work unit).
- * The emitter stays `settling` through the burst and any paced queue replay. Every call made
- * while settling (`configure`, `setEmitting`, `restart`, `requestProcess`, `update`) is queued and replayed in order once the burst is done, so the
- * emitter ends in exactly the state the same calls make without the predicate. A settling
- * emitter's particles are mid-burst: the caller draws nothing of it (not `pack`).
+ * The emitter stays `settling` through the burst and any paced queue replay. Setters, single
+ * updates and groups of slices queue in order while settling. Ordinary catch-up slices run
+ * together in one call. If a burst pauses, the remaining slices stay together in one queue
+ * entry. Bursts and replay use the caller's shared deadline, which replay checks between slices.
+ * Replay preserves the update sequence, so the settled state matches unpaced execution.
+ * The caller draws the emitter only after it settles.
  */
 export class GodotGpuEmitter {
   config: GodotGpuEmitterConfig;
@@ -1039,6 +1042,14 @@ export class GodotGpuEmitter {
   private replaying = false;
   private queued: (
     | { op: "update"; frameDelta: number; time: number | undefined }
+    | {
+        op: "slices";
+        next: number;
+        n: number;
+        sliceDelta: number;
+        startTime: number;
+        endTime: number;
+      }
     | { op: "configure"; config: GodotGpuEmitterConfig }
     | { op: "emitting"; on: boolean }
     | { op: "restart" }
@@ -1155,6 +1166,10 @@ export class GodotGpuEmitter {
     return this.burst !== null || this.queued.length > 0;
   }
 
+  get shaderTime(): number {
+    return this.time;
+  }
+
   /** gl_compatibility's `particles_is_inactive`: nothing is drawn. */
   get isInactive(): boolean {
     return !this.emitting && this.inactive;
@@ -1191,6 +1206,47 @@ export class GodotGpuEmitter {
     this.replay(replayOnly);
   }
 
+  /** Catch up one apply. Ordinary slices run together, while bursts and replay share the deadline. */
+  updateSlices(
+    n: number,
+    sliceDelta: number,
+    startTime: number,
+    endTime: number,
+    yieldNow?: () => boolean,
+  ): void {
+    const settling = this.settling;
+    const replayOnly = settling && this.burst === null;
+    this.yieldNow = yieldNow;
+    let next = 1;
+    if (!settling) {
+      while (next <= n && this.burst === null) {
+        this.runSlice(next, n, sliceDelta, startTime, endTime);
+        next++;
+      }
+    }
+    if (next <= n)
+      this.queued.push({
+        op: "slices",
+        next,
+        n,
+        sliceDelta,
+        startTime,
+        endTime,
+      });
+    if (settling && this.burst !== null) this.resumeBurst();
+    this.replay(replayOnly);
+  }
+
+  private runSlice(
+    i: number,
+    n: number,
+    sliceDelta: number,
+    startTime: number,
+    endTime: number,
+  ): void {
+    this.runUpdate(sliceDelta, i === n ? endTime : startTime + i * sliceDelta);
+  }
+
   /** Continue a burst in progress with no new step (no time passed: a frame with no update to
    * give), then replay what was queued once it is done. Nothing happens unless `settling`. */
   advance(yieldNow?: () => boolean): void {
@@ -1206,7 +1262,14 @@ export class GodotGpuEmitter {
     while (this.burst === null && this.queued.length > 0) {
       if (!allowOne && this.yieldNow?.() === true) break;
       allowOne = false;
-      const q = this.queued.shift() as (typeof this.queued)[number];
+      const q = this.queued[0];
+      if (q.op === "slices") {
+        this.runSlice(q.next, q.n, q.sliceDelta, q.startTime, q.endTime);
+        q.next++;
+        if (q.next > q.n) this.queued.shift();
+        continue;
+      }
+      this.queued.shift();
       this.replaying = true;
       try {
         if (q.op === "update")

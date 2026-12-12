@@ -7,8 +7,11 @@
 // time delta, and hands the packed instances back for the next `apply`, which draws them as an
 // instanced draw of the emitter's draw pass mesh (PM3's path).
 //
-// Called once per apply (`step`), after the transactions are accepted and before `apply`: a
-// window-2 fold steps once, by the fold's whole time delta.
+// After accepting transactions and before drawing, `step` uses the host's shader time delta.
+// For gaps over 0.1 s, fixed-fps emitters catch up over at most 2 s in equal slices of up to
+// 0.1 s ending at the current shader time. A new or recreated emitter, a restart, a process
+// request or an emitting false-to-true edge gets only the final slice. Variable-fps emitters
+// get one update per apply. All emitters share one pacing budget for bursts and queued replay.
 //
 // J1: with a burst pacing (the client's, `CLIENT_PARTICLE_PACING`), an emitter's burst (its
 // `pre_process_time` passes when it starts, a process request) is spread over frames: each `step`
@@ -117,6 +120,8 @@ interface Held {
   processRequests: number;
   emitting: boolean;
   seed: number;
+  /** A start edge has arrived since the last step. */
+  freshStart: boolean;
   /** The last upload was the inactive emitter's zeros (nothing to re-send). */
   zeros: boolean;
   warmPending: boolean;
@@ -141,6 +146,9 @@ export interface ParticlesEvidence {
 }
 
 const DEFAULT_FRAME = 1 / 60;
+// The fixed-fps simulator clamps an individual frame delta to this duration.
+const PARTICLE_MAX_SLICE_S = 0.1;
+const PARTICLE_CATCHUP_CAP_S = 2;
 
 /** How `step` spreads bursts: the slice (Infinity: a burst runs to its end in one step) and the
  * clock it is measured on. */
@@ -386,12 +394,18 @@ export class GswParticles {
       if (Number.isFinite(this.lastTime)) {
         dt = t - this.lastTime;
         // The host's TIME wraps at its rollover; a wrap or a reset steps one nominal frame.
-        if (!(dt >= 0)) dt = DEFAULT_FRAME;
+        if (!Number.isFinite(dt) || dt < 0) dt = DEFAULT_FRAME;
       } else dt = 0;
       this.lastTime = t;
     }
+    const span = Math.min(dt, PARTICLE_CATCHUP_CAP_S);
+    const n = Math.max(1, Math.ceil(span / PARTICLE_MAX_SLICE_S));
+    const sliceDelta = span / n;
+    const startTime = t - span;
     const yieldNow = this.slice();
     for (const [id, h] of this.held) {
+      const freshStart = h.freshStart;
+      h.freshStart = false;
       const sim = h.sim;
       if (
         !sim ||
@@ -408,7 +422,10 @@ export class GswParticles {
         } else sim.advance(yieldNow);
       } else {
         h.warmPending = false;
-        sim.update(dt, Number.isFinite(t) ? t : undefined, yieldNow);
+        if (!this.staticParticles && n > 1 && h.wire.fixed_fps > 0) {
+          if (freshStart) sim.update(sliceDelta, t, yieldNow);
+          else sim.updateSlices(n, sliceDelta, startTime, t, yieldNow);
+        } else sim.update(dt, Number.isFinite(t) ? t : undefined, yieldNow);
       }
       this.evidence.sim_steps += sim.stats.steps - before;
       if (sim.settling) {
@@ -663,6 +680,7 @@ export class GswParticles {
         processRequests: e.process_requests,
         emitting: e.emitting,
         seed: e.seed,
+        freshStart: false,
         zeros: false,
         warmPending: false,
         frozen: false,
@@ -680,9 +698,13 @@ export class GswParticles {
     // Track wire edges even while there is no simulation (suspended/missing material or
     // floats). A material-only arrival must retain the original one-shot burst window.
     const previous = h.wire;
-    if (e.restarts !== previous.restarts || (e.emitting && !previous.emitting))
+    if (
+      e.restarts !== previous.restarts ||
+      (e.emitting && !previous.emitting)
+    ) {
       h.firstEmitting = this.seconds();
-    else if (!e.emitting) h.firstEmitting = null;
+      h.freshStart = true;
+    } else if (!e.emitting) h.firstEmitting = null;
     h.wire = e;
     if (this.suspended(e.material)) {
       // Its old simulated output goes (the wasm dropped the buffer); the code's arrival makes a
@@ -729,6 +751,7 @@ export class GswParticles {
     }
     if (e.process_requests !== h.processRequests && e.f) {
       if (!this.staticParticles) h.sim.requestProcess(e.f.request_process_time);
+      h.freshStart = true;
       h.processRequests = e.process_requests;
       this.evidence.process_requests++;
     }
@@ -737,6 +760,7 @@ export class GswParticles {
 
   private make(h: Held, cfg: GodotGpuEmitterConfig, e: WireEmitter): void {
     const sim = this.resetSimulation(h, cfg);
+    h.freshStart = true;
     this.evidence.particles_created++;
     this.evidence.seed_sets++;
     // A new emitter restarts once when the host's ever did (PM6a rule 4); it adopts the request
