@@ -101,13 +101,81 @@ export const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
   desynchronized: false,
 };
 
-/** @internal Match the scoped client and the worker capability probe. */
+/** @internal Match the scoped client and the worker capability probe. An opaque low-latency
+ * request is honoured only without `transparentClear`, whose underlay needs canvas alpha. */
 export function webglContextAttributes(
   lowLatencyCanvas: boolean | undefined,
+  request?: LowLatencyContextRequest,
+  transparentClear?: boolean,
 ): WebGLContextAttributes {
-  return lowLatencyCanvas
-    ? { ...CONTEXT_ATTRIBUTES, desynchronized: true }
-    : CONTEXT_ATTRIBUTES;
+  if (!lowLatencyCanvas) return CONTEXT_ATTRIBUTES;
+  return request?.alpha === false && !transparentClear
+    ? { ...CONTEXT_ATTRIBUTES, desynchronized: true, alpha: false }
+    : { ...CONTEXT_ATTRIBUTES, desynchronized: true };
+}
+
+/** A different drawing buffer behind the low-latency canvas. A single-buffered canvas is scanned
+ * out while the GPU writes it, and the buffer the browser picks decides whether that shows as a
+ * clean tear or as corrupt tiles on some displays; another format can avoid the corrupt tiles. */
+export interface LowLatencyContextRequest {
+  /** `false` asks for an opaque canvas. Refused while `transparentClear` is on. */
+  alpha?: boolean;
+  /** Ask for this drawing-buffer format through WebGL2 `drawingBufferStorage`. */
+  drawingBuffer?: "rgba8" | "srgb8a8" | "rgba16f";
+}
+
+const DRAWING_BUFFER_FORMATS = {
+  rgba8: 0x8058,
+  srgb8a8: 0x8c43,
+  rgba16f: 0x881a,
+} as const;
+
+function drawingBufferFormatName(format: unknown): string | null {
+  if (typeof format !== "number") return null;
+  for (const [name, value] of Object.entries(DRAWING_BUFFER_FORMATS))
+    if (value === format) return name;
+  return `0x${format.toString(16)}`;
+}
+
+type DrawingBufferGl = WebGL2RenderingContext & {
+  drawingBufferStorage?: (
+    format: number,
+    width: number,
+    height: number,
+  ) => void;
+  drawingBufferFormat?: number;
+};
+
+/** Ask `gl` for the requested drawing buffer; returns why it was not applied, or null. */
+function applyDrawingBuffer(
+  gl: WebGL2RenderingContext,
+  drawingBuffer: NonNullable<LowLatencyContextRequest["drawingBuffer"]>,
+): string | null {
+  const dgl = gl as DrawingBufferGl;
+  if (typeof dgl.drawingBufferStorage !== "function")
+    return "drawingBufferStorage unsupported";
+  if (
+    drawingBuffer === "rgba16f" &&
+    gl.getExtension("EXT_color_buffer_half_float") === null &&
+    gl.getExtension("EXT_color_buffer_float") === null
+  )
+    return "rgba16f needs EXT_color_buffer_half_float or EXT_color_buffer_float";
+  const format = DRAWING_BUFFER_FORMATS[drawingBuffer];
+  try {
+    dgl.drawingBufferStorage(
+      format,
+      gl.drawingBufferWidth,
+      gl.drawingBufferHeight,
+    );
+  } catch (e) {
+    return `drawingBufferStorage threw: ${String(e)}`;
+  }
+  const error = gl.getError();
+  if (error !== gl.NO_ERROR)
+    return `drawingBufferStorage error 0x${error.toString(16)}`;
+  return dgl.drawingBufferFormat === format
+    ? null
+    : `drawingBufferStorage left ${drawingBufferFormatName(dgl.drawingBufferFormat)}`;
 }
 
 export interface RenderStreamClientOptions {
@@ -117,6 +185,9 @@ export interface RenderStreamClientOptions {
   lowLatencyCanvas?: boolean;
   /** Gate draws on GPU fences when the low-latency canvas is granted. Default false. */
   lowLatencyGate?: boolean;
+  /** Request another drawing buffer for the low-latency canvas. Fixed for the canvas's lifetime and
+   * ignored without `lowLatencyCanvas`; `stats().lowLatencyContext` reports what was granted. */
+  lowLatencyContext?: LowLatencyContextRequest;
   /** Measure GPU fence lag on a normal WebGL2 canvas. Default false. */
   measureGpuLag?: boolean;
   core: RenderStreamCore;
@@ -522,6 +593,7 @@ export function validateClientOptions(options: ClientOptions) {
     options.loadingPreview,
   );
   checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? false);
+  checkLowLatencyContext(options.lowLatencyContext);
   checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
@@ -615,6 +687,27 @@ export function validateClientEndpoint(
   return next;
 }
 
+function checkLowLatencyContext(
+  request: LowLatencyContextRequest | undefined,
+): void {
+  if (request === undefined) return;
+  if (typeof request !== "object" || request === null)
+    throw new TypeError(
+      "render-stream client: lowLatencyContext must be an object",
+    );
+  if (request.alpha !== undefined && typeof request.alpha !== "boolean")
+    throw new TypeError(
+      "render-stream client: lowLatencyContext.alpha must be a boolean",
+    );
+  if (
+    request.drawingBuffer !== undefined &&
+    !Object.hasOwn(DRAWING_BUFFER_FORMATS, request.drawingBuffer)
+  )
+    throw new TypeError(
+      'render-stream client: lowLatencyContext.drawingBuffer must be "rgba8", "srgb8a8" or "rgba16f"',
+    );
+}
+
 export const NO_HINTS: readonly HintEntry[] = Object.freeze([]);
 
 export const EMPTY_STATS: RenderStreamStats = Object.freeze({
@@ -656,6 +749,10 @@ export function preConnectStats(
 
 class Client implements RenderStreamClient {
   readonly contextAttributes: WebGLContextAttributes;
+  /** The page canvas's context once created, for the low-latency context report. */
+  private canvasGl: WebGL2RenderingContext | null = null;
+  /** Why a requested low-latency drawing buffer or alpha was not applied. */
+  private lowLatencyContextIssues: string[] = [];
   private readonly latProbe: LatProbe | null;
   private loop: StreamLoop | null = null;
   private lowLatencyGate: boolean;
@@ -679,7 +776,11 @@ class Client implements RenderStreamClient {
     e.preventDefault();
     this.loop?.contextLost();
   };
-  private readonly onRestored = () => this.loop?.contextRestored();
+  private readonly onRestored = () => {
+    // A restored context has a default drawing buffer again.
+    if (this.canvasGl) this.requestDrawingBuffer(this.canvasGl);
+    this.loop?.contextRestored();
+  };
   /** The frame cap in effect (the loop's, once there is one). */
   private pacing: RenderStreamPacing | null;
   private frameCap: RenderStreamFrameCap;
@@ -727,7 +828,19 @@ class Client implements RenderStreamClient {
     private readonly ext: ExtensionHost | null,
     private readonly recorder: RenderStreamRecorder | null,
   ) {
-    this.contextAttributes = webglContextAttributes(o.lowLatencyCanvas);
+    this.contextAttributes = webglContextAttributes(
+      o.lowLatencyCanvas,
+      o.lowLatencyContext,
+      o.transparentClear,
+    );
+    if (
+      o.lowLatencyCanvas &&
+      o.lowLatencyContext?.alpha === false &&
+      o.transparentClear
+    )
+      this.lowLatencyContextIssues.push(
+        "alpha:false refused: transparentClear needs alpha",
+      );
     this.lowLatencyGate = o.lowLatencyGate ?? false;
     if (scope.document === null) this.latProbe = scope.latProbe;
     else this.latProbe = latProbeEnabled() ? new LatProbe() : null;
@@ -916,10 +1029,36 @@ class Client implements RenderStreamClient {
 
   stats(): Readonly<RenderStreamStats> {
     if (this.disposed) return EMPTY_STATS;
-    return (
+    const stats =
       this.loop?.stats() ??
-      preConnectStats(this.pacing, this.o.creditStage, this.endpoint.protocol)
-    );
+      preConnectStats(this.pacing, this.o.creditStage, this.endpoint.protocol);
+    const report = this.lowLatencyContextReport();
+    return report === null ? stats : { ...stats, lowLatencyContext: report };
+  }
+
+  private requestDrawingBuffer(gl: WebGL2RenderingContext): void {
+    const drawingBuffer = this.o.lowLatencyContext?.drawingBuffer;
+    if (!this.o.lowLatencyCanvas || drawingBuffer === undefined) return;
+    const issue = applyDrawingBuffer(gl, drawingBuffer);
+    if (issue !== null) this.lowLatencyContextIssues.push(issue);
+  }
+
+  private lowLatencyContextReport():
+    | RenderStreamStats["lowLatencyContext"]
+    | null {
+    const request = this.o.lowLatencyContext;
+    if (!this.o.lowLatencyCanvas || request === undefined) return null;
+    const gl = this.canvasGl as DrawingBufferGl | null;
+    const attributes = gl?.getContextAttributes() ?? null;
+    return {
+      requested: { ...request },
+      desynchronized: attributes?.desynchronized ?? null,
+      alpha: attributes?.alpha ?? null,
+      drawingBufferFormat: drawingBufferFormatName(gl?.drawingBufferFormat),
+      drawingBufferSize:
+        gl === null ? null : [gl.drawingBufferWidth, gl.drawingBufferHeight],
+      issues: [...this.lowLatencyContextIssues],
+    };
   }
 
   cssToPresentation(clientX: number, clientY: number): Point | null {
@@ -1208,6 +1347,10 @@ class Client implements RenderStreamClient {
       this.core.dispose();
       this.core = null;
       throw new NoWebgl2("this browser gives no WebGL2 context");
+    }
+    if (gl) {
+      this.canvasGl = gl;
+      this.requestDrawingBuffer(gl);
     }
     const maxTextureSide = gl?.getParameter(gl.MAX_TEXTURE_SIZE);
     if (Number.isSafeInteger(maxTextureSide) && maxTextureSide > 0)

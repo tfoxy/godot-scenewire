@@ -1811,7 +1811,9 @@ describe("endpoint protocol changes", () => {
       .mockReturnValue(
         noWebgl
           ? null
-          : ({ getExtension: () => null } as unknown as WebGL2RenderingContext),
+          : ({
+              getExtension: () => null,
+            } as unknown as WebGL2RenderingContext),
       );
     try {
       h.refuseBuild(true);
@@ -1850,5 +1852,189 @@ describe("endpoint protocol changes", () => {
       probe.mockRestore();
       error.mockRestore();
     }
+  });
+});
+
+describe("lowLatencyContext", () => {
+  type Gl = {
+    attrs: WebGLContextAttributes;
+    format: number;
+    storage: ReturnType<typeof vi.fn> | undefined;
+    extensions: string[];
+  };
+  async function start(options: Record<string, unknown>, gl: Partial<Gl> = {}) {
+    vi.useFakeTimers();
+    const { env } = scriptedEnv();
+    loader.env = env;
+    const canvas = document.createElement("canvas");
+    const state: Gl = {
+      attrs: { desynchronized: true, alpha: true },
+      format: 0x8058,
+      storage: vi.fn((format: number) => {
+        state.format = format;
+      }),
+      extensions: [],
+      ...gl,
+    };
+    const context = {
+      getContextAttributes: () => state.attrs,
+      MAX_TEXTURE_SIZE: 0x0d33,
+      NO_ERROR: 0,
+      getError: () => 0,
+      getParameter: () => 4096,
+      getSupportedExtensions: () => [],
+      getExtension: (name: string) =>
+        name === "WEBGL_lose_context"
+          ? { loseContext() {} }
+          : state.extensions.includes(name)
+            ? {}
+            : null,
+      drawingBufferWidth: 640,
+      drawingBufferHeight: 360,
+      get drawingBufferFormat() {
+        return state.format;
+      },
+      ...(state.storage ? { drawingBufferStorage: state.storage } : {}),
+    };
+    const getContext = vi
+      .spyOn(canvas, "getContext")
+      .mockReturnValue(context as unknown as WebGL2RenderingContext);
+    const client = createRenderStreamClient({
+      canvas,
+      core: freshCore(),
+      endpoint,
+      transport: () => ({
+        send() {},
+        close() {},
+        fetchResource: () => stall<never>(),
+      }),
+      lowLatencyCanvas: true,
+      ...options,
+    } as Parameters<typeof createRenderStreamClient>[0]);
+    client.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    return { client, canvas, getContext, state };
+  }
+
+  it("asks for an opaque canvas and reports what was granted", async () => {
+    const { client, getContext } = await start(
+      { lowLatencyContext: { alpha: false } },
+      { attrs: { desynchronized: true, alpha: false } },
+    );
+    try {
+      expect(getContext.mock.calls[0]).toEqual([
+        "webgl2",
+        { ...CONTEXT_ATTRIBUTES, desynchronized: true, alpha: false },
+      ]);
+      expect(client.stats().lowLatencyContext).toEqual({
+        requested: { alpha: false },
+        desynchronized: true,
+        alpha: false,
+        drawingBufferFormat: "rgba8",
+        drawingBufferSize: [640, 360],
+        issues: [],
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("keeps alpha for transparentClear and says why", async () => {
+    const { client, getContext } = await start({
+      lowLatencyContext: { alpha: false },
+      transparentClear: true,
+    });
+    try {
+      expect(getContext.mock.calls[0]?.[1]).toEqual({
+        ...CONTEXT_ATTRIBUTES,
+        desynchronized: true,
+      });
+      expect(client.stats().lowLatencyContext?.issues).toEqual([
+        "alpha:false refused: transparentClear needs alpha",
+      ]);
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("requests the drawing buffer and requests it again after a context restore", async () => {
+    const { client, canvas, state } = await start(
+      { lowLatencyContext: { drawingBuffer: "rgba16f" } },
+      { extensions: ["EXT_color_buffer_half_float"] },
+    );
+    try {
+      expect(state.storage?.mock.calls).toEqual([[0x881a, 640, 360]]);
+      expect(client.stats().lowLatencyContext).toMatchObject({
+        drawingBufferFormat: "rgba16f",
+        issues: [],
+      });
+      state.format = 0x8058;
+      canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(state.storage?.mock.calls).toHaveLength(2);
+      expect(client.stats().lowLatencyContext?.drawingBufferFormat).toBe(
+        "rgba16f",
+      );
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each([
+    [
+      "rgba16f" as const,
+      { extensions: [] },
+      "rgba16f needs EXT_color_buffer_half_float or EXT_color_buffer_float",
+    ],
+    [
+      "srgb8a8" as const,
+      { storage: undefined },
+      "drawingBufferStorage unsupported",
+    ],
+    [
+      "srgb8a8" as const,
+      { storage: vi.fn() },
+      "drawingBufferStorage left rgba8",
+    ],
+  ])("records an unapplied %s request (%j)", async (drawingBuffer, gl, issue) => {
+    const { client } = await start(
+      { lowLatencyContext: { drawingBuffer } },
+      gl,
+    );
+    try {
+      expect(client.stats().lowLatencyContext).toMatchObject({
+        drawingBufferFormat: "rgba8",
+        issues: [issue],
+      });
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it("ignores the request without lowLatencyCanvas and rejects bad values", async () => {
+    const { client, getContext, state } = await start({
+      lowLatencyCanvas: false,
+      lowLatencyContext: { alpha: false, drawingBuffer: "rgba16f" },
+    });
+    try {
+      expect(getContext.mock.calls[0]?.[1]).toEqual(CONTEXT_ATTRIBUTES);
+      expect(state.storage).not.toHaveBeenCalled();
+      expect(client.stats()).not.toHaveProperty("lowLatencyContext");
+    } finally {
+      client.dispose();
+    }
+    for (const lowLatencyContext of [
+      { alpha: 0 },
+      { drawingBuffer: "rgb565" },
+      null,
+    ])
+      expect(() =>
+        createRenderStreamClient({
+          canvas: document.createElement("canvas"),
+          core,
+          endpoint,
+          lowLatencyContext,
+        } as unknown as Parameters<typeof createRenderStreamClient>[0]),
+      ).toThrow(/lowLatencyContext/);
   });
 });

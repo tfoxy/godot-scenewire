@@ -137,6 +137,18 @@ export interface RenderStreamStats {
   /** Whether the stream canvas has a desynchronized context. `stats()` reports false before
    * context creation. Optional so consumer stats literals remain compatible. */
   lowLatencyCanvas?: boolean;
+  /** What the canvas granted for a `lowLatencyContext` request. Present only with that request
+   * on a low-latency canvas. */
+  lowLatencyContext?: {
+    requested: { alpha?: boolean; drawingBuffer?: string };
+    desynchronized: boolean | null;
+    alpha: boolean | null;
+    /** The drawing buffer's format now (`rgba8`, `srgb8a8`, `rgba16f` or hex), read on demand. */
+    drawingBufferFormat: string | null;
+    drawingBufferSize: [number, number] | null;
+    /** Why part of the request was refused or unsupported. */
+    issues: string[];
+  };
   /** Frame callbacks skipped by the GPU draw gate across connections. Present with the low-latency canvas. */
   lowLatencyGateSkips?: number;
   /** Frame callbacks the GPU gate let through after local input. Present with the low-latency canvas. */

@@ -4,6 +4,7 @@
 export {
   createRenderStreamClient,
   type GamePoint,
+  type LowLatencyContextRequest,
   type RenderStreamClient,
   type RenderStreamClientOptions,
 } from "./client";
