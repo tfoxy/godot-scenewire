@@ -239,9 +239,12 @@ phase. /10 carries the host's value per transaction, so every receiver draws the
 - **The value** is the time GLES3 had when it drew the frame the transaction captures. The capture
   keeps the same sum: since P3-CK it adds each hooked `RenderingServer::draw`'s own `frame_step`
   (the step GLES3 adds), `fmod` by the project setting. Its frame callback, which runs after each
-  iteration's draw (main.cpp:4839), advances a host that has never drawn (headless: no draw path)
-  by the step the tree processed (`Node.get_process_delta_time()`) every iteration, the time a
-  rendered host drawing each iteration would have. Without the hook (P3-TM, or a record without
+  iteration's draw (main.cpp:4839), advances a host whose main loop has never drawn (headless: no
+  draw path; `Engine.get_frames_drawn()` still 0) by the step the tree processed
+  (`Node.get_process_delta_time()`) every iteration, the time a rendered host drawing each
+  iteration would have. A script's `force_draw` on such a host reaches the hook (its step, 0 by
+  default, is added) but does not make it a drawing host: the engine's count decides, not the
+  hook's. Without the hook (P3-TM, or a record without
   the slot) an iteration that drew (`Engine.get_frames_drawn()` moved) adds the tree's step, which
   is clamped after a stall (below). It starts at the extension's first frame callback: exact when
   the extension loads before the first iteration (every fixture, a mod loading it at startup); a

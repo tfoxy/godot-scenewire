@@ -12,6 +12,10 @@ bool missing_bind = false;
 int bind_lookups = 0;
 int getter_calls = 0;
 int engine = 0;
+// Off: no main loop yet (ticks return early). On: a loop and root, with these engine reads.
+bool loop_ready = false;
+int64_t frames_drawn = 0;
+double process_delta = 0.0;
 
 const char *name_at(const void *ptr) {
   const char *name = nullptr;
@@ -39,10 +43,18 @@ void fake_ptrcall(GDExtensionMethodBindPtr bind, GDExtensionObjectPtr,
   if (std::strcmp(name, "get_setting_with_override") == 0) {
     const double rollover = 5.0;
     std::memcpy(ret, &rollover, sizeof(rollover));
+  } else if (loop_ready && std::strcmp(name, "get_frames_drawn") == 0) {
+    std::memcpy(ret, &frames_drawn, sizeof(frames_drawn));
+  } else if (loop_ready && std::strcmp(name, "get_process_frames") == 0) {
+    const int64_t iterations = 1;
+    std::memcpy(ret, &iterations, sizeof(iterations));
+  } else if (loop_ready && std::strcmp(name, "get_process_delta_time") == 0) {
+    std::memcpy(ret, &process_delta, sizeof(process_delta));
   } else {
     ++getter_calls;
-    // No main loop yet. The draw hook can advance independently of the frame callback.
-    void *loop = nullptr;
+    // Without loop_ready: no main loop yet, and the draw hook can advance independently of the
+    // frame callback. With it: the loop, and then its root, are the fake engine object.
+    void *loop = loop_ready ? static_cast<void *>(&engine) : nullptr;
     std::memcpy(ret, &loop, sizeof(loop));
   }
 }
@@ -112,6 +124,26 @@ int main(int argc, char **argv) {
     check(clock.draws == 1 && clock.advanced == 1, "new attachment counts only its own draw");
   }
   check(bind_lookups == lookups, "reattachment retains process-cached resolution");
+
+  if (!missing_bind) {
+    // A headless host: the main loop never draws (frames_drawn stays 0), so every tick adds the
+    // tree's delta. A script's force_draw (step 0) reaches the hook but must not stop the clock.
+    shader_clock_reset_attachment();
+    loop_ready = true;
+    frames_drawn = 0;
+    process_delta = 0.25;
+    check(shader_clock_tick() && clock.total == 0.25, "headless tick adds the tree's delta");
+    shader_clock_draw(0.0);
+    check(clock.draws == 1 && clock.total == 0.25, "a force_draw with step 0 adds nothing");
+    check(shader_clock_tick() && clock.total == 0.5, "headless tick after a force_draw still advances");
+    check(shader_clock_tick() && clock.total == 0.75, "headless clock keeps advancing");
+
+    // Once the main loop draws, the hooked draws alone keep the sum.
+    frames_drawn = 1;
+    shader_clock_draw(0.125);
+    check(shader_clock_tick() && clock.total == 0.875, "a drawing host sums only its draws' steps");
+    check(shader_clock_tick() && clock.total == 0.875, "a drawing host's tick without a draw adds nothing");
+  }
   std::printf("rs_shader_clock_test%s: %d checks, %d failures\n",
               missing_bind ? " --unavailable" : "", checks, failures);
   return failures ? 1 : 0;

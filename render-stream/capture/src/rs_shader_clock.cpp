@@ -146,8 +146,11 @@ bool shader_clock_tick() {
     }
   }
   if (draw_source()) {
-    // P3-CK: the hooked draws keep the sum; only a host that has never drawn advances here.
-    if (drawn == 0 && g_clock.draws == 0) {
+    // P3-CK: the hooked draws keep the sum; only a host whose main loop has never drawn advances
+    // here. That is the engine's count, not the hook's: a script's force_draw reaches the hook
+    // without moving Engine.get_frames_drawn(), and a headless host that took one still never draws
+    // an iteration, so counting it would stop the clock for good.
+    if (drawn == 0) {
       g_clock.total = std::fmod(g_clock.total + delta, g_clock.rollover);
       ++g_clock.advanced;
     }

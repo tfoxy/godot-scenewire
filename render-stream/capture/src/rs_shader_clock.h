@@ -14,9 +14,11 @@
 // GLES3 by the stall's excess, for good. A script's `RenderingServer.force_draw(.., step)` reaches
 // the hook too.
 //
-// The frame callback (after each iteration's draw, main.cpp:4839) still ticks: a host that has never
-// drawn (headless: no draw path) adds the tree's delta (Node.get_process_delta_time) every
-// iteration, the time a rendered host drawing each iteration would have, as P3-TM did. Without the
+// The frame callback (after each iteration's draw, main.cpp:4839) still ticks: a host whose main
+// loop has never drawn (headless: no draw path; Engine.get_frames_drawn() still 0) adds the tree's
+// delta (Node.get_process_delta_time) every iteration, the time a rendered host drawing each
+// iteration would have, as P3-TM did. A script's force_draw on such a host reaches the hook (its
+// step, usually 0, is added) but does not count as drawing, since no iteration draws. Without the
 // draw hook (a record without the `draw` slot, or GRC_SHADER_CLOCK_FAULT=tree-delta) the tick is
 // P3-TM's whole clock: an iteration that drew (Engine.get_frames_drawn() moved) adds the tree's
 // delta, which equals the draw's step unless the iteration was clamped.
