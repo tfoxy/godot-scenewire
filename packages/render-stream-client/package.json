@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "private": true,
-  "description": "A lean live render-stream client: the GSW canvas receiver's product loop over the rs-gsw-wasm core.",
+  "description": "Browser client for Scenewire streams: plays a live render-stream session on a WebGL2 canvas over the shared Rust core compiled to WebAssembly.",
   "repository": {
     "type": "git",
     "url": "https://github.com/tfoxy/godot-scenewire"
