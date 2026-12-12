@@ -2513,7 +2513,17 @@ bool tracks_configure(std::string *why) {
 // the view token), instead. The other mode's files are removed, so a consumer that finds a file
 // finds the mode this run serves.
 bool tracks_write_credentials(const std::string &view_token, std::string *why) {
-  const std::string key_path = path_join(g_state.evidence_dir, "live-track-cap-key");
+  // Consumers read the current arm's track credentials from the stable evidence root.
+  const std::string &evidence_root = g_rearm.evidence_root;
+  const auto replace_credential = [](const std::string &path, const std::string &secret) {
+    const std::string tmp = path + ".tmp";
+    if (rs::tracks::write_secret_file(tmp, secret) && grc::rs::replace_file(tmp, path)) {
+      return true;
+    }
+    grc::rs::remove_file(tmp);
+    return false;
+  };
+  const std::string key_path = path_join(evidence_root, "live-track-cap-key");
   if (g_live.track_config.caps == rs::tracks::CapsMode::Hmac) {
     std::string key;
     for (int attempt = 0; attempt < 4 && (key.empty() || rs::tracks::caps::key_to_hex(key) == view_token);
@@ -2521,12 +2531,12 @@ bool tracks_write_credentials(const std::string &view_token, std::string *why) {
       key = rs::tracks::caps::generate_key();
     }
     if (key.empty() || rs::tracks::caps::key_to_hex(key) == view_token ||
-        !rs::tracks::write_secret_file(key_path, rs::tracks::caps::key_to_hex(key))) {
+        !replace_credential(key_path, rs::tracks::caps::key_to_hex(key))) {
       *why = "track-token-write-failed: " + key_path;
       return false;
     }
     for (const std::string &kind : g_live.track_config.kinds) {
-      grc::rs::remove_file(path_join(g_state.evidence_dir, "live-track-" + kind + "-token"));
+      grc::rs::remove_file(path_join(evidence_root, "live-track-" + kind + "-token"));
     }
     g_live.track_config.cap_key = key;
     g_live.track_config.view_token = view_token;
@@ -2538,9 +2548,8 @@ bool tracks_write_credentials(const std::string &view_token, std::string *why) {
     for (int attempt = 0; attempt < 4 && (credential.empty() || credential == view_token); ++attempt) {
       credential = rs::tracks::generate_credential();
     }
-    const std::string path = path_join(g_state.evidence_dir, "live-track-" + kind + "-token");
-    if (credential.empty() || credential == view_token ||
-        !rs::tracks::write_secret_file(path, credential)) {
+    const std::string path = path_join(evidence_root, "live-track-" + kind + "-token");
+    if (credential.empty() || credential == view_token || !replace_credential(path, credential)) {
       *why = "track-token-write-failed: " + path;
       return false;
     }
