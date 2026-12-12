@@ -3,17 +3,19 @@
 render-stream is an engine-side capture of Godot's 2D canvas. A GDExtension loaded into an
 **unmodified official Godot 4.5.1 release template** observes every `RenderingServer` canvas,
 texture, mesh, shader and material call the running game makes, mirrors the resulting canvas
-state, and publishes it as a versioned wire protocol (`render-stream/0` through `/14`). Receivers
+state, and publishes it as a versioned wire protocol (currently `render-stream/23`; every version's
+spec is in [`protocol/`](protocol/)). Receivers
 replay that stream onto their own renderer, live over WebSocket (or an opt-in carrier) or from a
 recording file:
 
 - the native receiver, a Godot project replaying onto its own `RenderingServer`;
 - the same project exported for the web (Godot's web template);
-- the GSW canvas receiver, a browser page over this toolkit's Rust/WebGL canvas executor.
+- the browser canvas receiver, a browser page over Scenewire's Rust/WebGL canvas executor
+  (`web/gsw-receiver/`).
 
 All three share one Rust core that decodes, validates and resolves the stream. The capture runs
 headless (no window, no GPU work on the host) and is the streaming backend of a real product
-(Slay the Spire 2, through CouchCoop). Downstream release builds take `capture/`, `rs-core/`,
+(STS2 Couch Co-op, a Slay the Spire 2 mod). Downstream release builds take `capture/`, `rs-core/`,
 `rs-net/`, `web/gsw-rs/`, `third_party/`, `scripts/build-rs-net.sh` and `scripts/lib/quiet.sh`
 from this tree, so keep those buildable on their own.
 
@@ -28,8 +30,8 @@ from this tree, so keep those buildable on their own.
 | `rs-net/`                     | `render-stream-net`, an optional runtime-loaded Rust module for the capture: WebTransport and TLS for the live listener (patched `wtransport` vendored under `rs-net/vendor/`).                                                                                                                                                                                                          |
 | `receiver/`                   | The native receiver (a Godot project with a GDExtension adapter over the core) and its web-export preset. See [receiver/README.md](receiver/README.md).                                                                                                                                                                                                                                  |
 | `web/gsw-rs/`                 | `rs-gsw-wasm`: the core and the canvas-items executor in one wasm module.                                                                                                                                                                                                                                                                                                                |
-| `web/gsw-receiver/`           | The GSW canvas receiver page (TypeScript over `rs-gsw-wasm`).                                                                                                                                                                                                                                                                                                                            |
-| `web/basis-transcoder/`       | The KTX2/Basis transcoder wasm and its Web Worker, for GSW's compressed texture variants.                                                                                                                                                                                                                                                                                                |
+| `web/gsw-receiver/`           | The browser canvas receiver page (TypeScript over `rs-gsw-wasm`).                                                                                                                                                                                                                                                                                                                        |
+| `web/basis-transcoder/`       | The KTX2/Basis transcoder wasm and its Web Worker, for the browser receiver's compressed texture variants.                                                                                                                                                                                                                                                                               |
 | `web/client-*/`, `web/bench/` | Browser check pages for the client package legs, and decode benches.                                                                                                                                                                                                                                                                                                                     |
 | `decode-proto-rs/`            | A small Rust decode prototype and its wasm bench.                                                                                                                                                                                                                                                                                                                                        |
 | `benches/`                    | Committed instruction-count baselines for the capture benches.                                                                                                                                                                                                                                                                                                                           |
@@ -96,7 +98,7 @@ bash $S/build-rs-net.sh [--no-test]
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bash $S/build-rs-net.sh --target macos
 
-# Shared Rust core: the rs-core-check CLI and the rs-gsw-wasm module for GSW,
+# Shared Rust core: the rs-core-check CLI and the rs-gsw-wasm module for the browser receiver,
 # into artifacts/render-stream/rs-core/<sha>/ (latest -> newest).
 bash $S/build-rs-core.sh [--native-only|--wasm-only]
 
@@ -109,10 +111,10 @@ bash $S/build-rs-core-ext.sh [--no-test]
 bash $S/build-rs-core-web.sh
 bash $S/build-web-receiver.sh --core rust [--out DIR] [--force]
 
-# GSW receiver bundle (page + esbuild bundle + rs-gsw-wasm), printed directory:
+# Browser canvas receiver bundle (page + esbuild bundle + rs-gsw-wasm), printed directory:
 mise exec -- pnpm exec tsx --conditions=development $S/gate7-tool.ts gsw-bundle --out <dir>
 
-# KTX2/Basis transcoder wasm for GSW:
+# KTX2/Basis transcoder wasm for the browser receiver:
 bash $S/build-basis-transcoder.sh
 ```
 
@@ -230,7 +232,7 @@ SHA-256 identity, respectively; neither changes the running template. Darwin val
 Passing and failing runtime evidence is retained under the job artifact's `m1/` directory.
 
 The two `macos-live` jobs use the native capture and net dylibs with the stock template,
-a separate imported tag-scene fixture and the GSW client core. Each uses Chrome for
+a separate imported tag-scene fixture and the browser client core. Each uses Chrome for
 Testing 148.0.7778.96 (`mac-arm64` or `mac-x64`) with SwiftShader and verifies the full
 browser version over CDP. `fetch-cft-macos.py` checks both the official zip and inner
 executable SHA-256 before extraction. A missing or mismatched pin fails closed.
