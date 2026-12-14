@@ -1,3 +1,14 @@
+set(GRC_MIRROR_SOURCES
+  src/rs_mirror.cpp
+  src/rs_mirror_textures.cpp
+  src/rs_mirror_meshes.cpp
+  src/rs_mirror_particles.cpp
+  src/rs_mirror_materials.cpp
+  src/rs_mirror_publish.cpp
+  src/rs_mirror_snapshot.cpp
+  src/rs_mirror_surfaces.cpp
+)
+
 set(GRC_CAPTURE_SOURCES
   src/audio_driver_probe.cpp
   src/audio_driver_hook.cpp
@@ -50,7 +61,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs_tracks_gd.cpp
   src/rs_item_meta.cpp
   src/rs_item_meta_host.cpp
-  src/rs_mirror.cpp
+  ${GRC_MIRROR_SOURCES}
   src/rs_texture_cache.cpp
   src/rs_texture_delivery.cpp
   src/rs_publish.cpp

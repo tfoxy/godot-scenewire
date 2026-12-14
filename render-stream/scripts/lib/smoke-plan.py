@@ -557,8 +557,9 @@ def self_test(m):
           == {"capture-build", "pure", "windows", "macos", "native:gate0@rust", "native:gate8@rust"})
     check("the cache's call sites (hooks.cpp, entry.cpp) next to it still reach everything",
           set(P("render-stream/capture/src/rs_texture_cache.cpp", "render-stream/capture/src/entry.cpp")["targets"]) == uni)
-    check("a shared capture file next to the delivery seam still reaches everything",
-          set(P("render-stream/capture/src/rs_texture_delivery.h", "render-stream/capture/src/rs_mirror.cpp")["targets"]) == uni)
+    check("the mirror texture source next to the delivery seam still reaches everything",
+          set(P("render-stream/capture/src/rs_texture_delivery.h",
+                "render-stream/capture/src/rs_mirror_textures.cpp")["targets"]) == uni)
     check("a shared capture file next to a seam still reaches everything",
           set(P("render-stream/capture/src/rs_adopt.cpp", "render-stream/capture/src/entry.cpp")["targets"]) == uni)
     g = P("render-stream/scripts/lib/gate5-checks.ts")

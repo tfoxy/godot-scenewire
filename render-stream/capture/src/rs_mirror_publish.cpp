@@ -1,0 +1,1212 @@
+#include "rs_mirror.h"
+
+#include "rs_command_digest.h"
+#include "rs_flipbooks.h"
+#include "rs_texture_delivery.h"
+#include "rs_texture_release.h"
+#include "rs_texture_worker.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <iterator>
+#include <map>
+#include <set>
+#include <cstring>
+#include <memory>
+#include <utility>
+
+#include "rs2_codec.h"
+#include "rs2_diff.h"
+#include "rs_sha256.h"
+#include "rs_shader_payload.h"
+#include "rs_records.h"
+#include "rs_texture_payload.h"
+#include "rs_mirror_internal.h"
+
+namespace grc {
+namespace rs {
+
+using namespace rs2;  // NOLINT: the wire types are the mirror's own types
+
+// --- publication ----------------------------------------------------------------
+
+namespace {
+
+// The RenderingServer method a supported command came from (the item-level entry's `op`).
+const char *rs_method_name(CommandKind kind) {
+  switch (kind) {
+    case CommandKind::AddRect: return "canvas_item_add_rect";
+    case CommandKind::AddTextureRect: return "canvas_item_add_texture_rect";
+    case CommandKind::AddTextureRectRegion: return "canvas_item_add_texture_rect_region";
+    case CommandKind::AddMsdfTextureRectRegion: return "canvas_item_add_msdf_texture_rect_region";
+    case CommandKind::AddLine: return "canvas_item_add_line";
+    case CommandKind::AddPolyline: return "canvas_item_add_polyline";
+    case CommandKind::AddMultiline: return "canvas_item_add_multiline";
+    case CommandKind::AddCircle: return "canvas_item_add_circle";
+    case CommandKind::AddPrimitive: return "canvas_item_add_primitive";
+    case CommandKind::AddPolygon: return "canvas_item_add_polygon";
+    case CommandKind::AddTriangleArray: return "canvas_item_add_triangle_array";
+    case CommandKind::AddNinePatch: return "canvas_item_add_nine_patch";
+    case CommandKind::AddMesh: return "canvas_item_add_mesh";
+    case CommandKind::AddSetTransform: return "canvas_item_add_set_transform";
+    case CommandKind::AddClipIgnore: return "canvas_item_add_clip_ignore";
+    case CommandKind::AddMultimesh: return "canvas_item_add_multimesh";
+    case CommandKind::AddParticles: return "canvas_item_add_particles";
+    case CommandKind::Unsupported: break;
+  }
+  return "";
+}
+
+// HC2 sabotage `rerecord-stale` (V11Options): a re-record counts as identical when its commands
+// have the published list's kinds, so a list that differs in one float keeps the stale list.
+bool same_command_kinds(const std::vector<Command> &a, const std::vector<Command> &b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].kind != b[i].kind) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+void Mirror::find_ties(const std::vector<std::uint32_t> &children,
+                       std::vector<UnsupportedRef> *out) const {
+  // render-stream-1.md "Invariant 9": group the container's children by
+  // draw_index; a group with at least two *drawing* members (non-empty
+  // commands or non-empty children) gets exactly one entry, at the smallest
+  // drawing id. The engine's order among equal indices depends on its sort
+  // history, which a receiver cannot reproduce.
+  if (children.size() < 2) {
+    return;  // P3-CAP: a tie needs two members
+  }
+  // P3-CAP: (draw_index, id) of the drawing children, sorted: a run of one index is a group, its
+  // first id the smallest -- the entries a std::map<index, (count, min id)> gave, in index order.
+  std::vector<std::pair<std::int32_t, std::uint32_t>> drawing;
+  drawing.reserve(children.size());
+  for (std::uint32_t child : children) {
+    const Item *found = items_.find(child);
+    if (found == nullptr) {
+      continue;
+    }
+    const ItemState &state = found->state;
+    if (state.commands.empty() && state.children.empty()) {
+      continue;  // not drawing
+    }
+    drawing.emplace_back(state.draw_index, state.id);
+  }
+  std::sort(drawing.begin(), drawing.end());
+  for (std::size_t i = 0; i < drawing.size();) {
+    std::size_t end = i + 1;
+    while (end < drawing.size() && drawing[end].first == drawing[i].first) {
+      ++end;
+    }
+    if (end - i >= 2) {
+      UnsupportedRef ref;
+      ref.op = "canvas_item_set_draw_index";
+      ref.has_item = true;
+      ref.item = drawing[i].second;
+      ref.reason = UnsupportedReason::DrawIndexTie;
+      out->push_back(std::move(ref));
+    }
+    i = end;
+  }
+}
+
+// --- the persistent published item and canvas state ---------------
+
+namespace {
+
+bool refs_equal(const std::vector<UnsupportedRef> &a, const std::vector<UnsupportedRef> &b) {
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (a[i].op != b[i].op || a[i].has_item != b[i].has_item || a[i].item != b[i].item ||
+        a[i].reason != b[i].reason) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The item-level order (render-stream-2.md "Item-level unsupported entries"): item id, then op,
+// then reason (byte order).
+bool item_level_before(const UnsupportedRef &a, const UnsupportedRef &b) {
+  if (a.item != b.item) {
+    return a.item < b.item;
+  }
+  if (a.op != b.op) {
+    return a.op < b.op;
+  }
+  return std::string(to_wire(a.reason)) < std::string(to_wire(b.reason));
+}
+
+UnsupportedRef tie_entry(std::uint32_t item) {
+  UnsupportedRef ref;
+  ref.op = "canvas_item_set_draw_index";
+  ref.has_item = true;
+  ref.item = item;
+  ref.reason = UnsupportedReason::DrawIndexTie;
+  return ref;
+}
+
+}  // namespace
+
+void Mirror::set_hc_shadow(bool on, ProtocolVersion version) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  hc_shadow_ = on;
+  hc_shadow_version_ = version;
+  hc_shadow_failure_.clear();
+  hc_shadow_have_prev_ = false;
+  hc_shadow_prev_ = Snapshot();
+  hc_shadow_prev_full_ = Snapshot();
+  hc_shadow_prev_captured_ = Captured();
+}
+
+std::string Mirror::hc_shadow_failure() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return hc_shadow_failure_;
+}
+
+bool Mirror::hc_shadow_enabled() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return hc_shadow_;
+}
+
+std::string Mirror::hc_sabotage() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return items_.skip_dirty_      ? "hc-skip-dirty"
+         : hc_stale_derived_      ? "hc-stale-derived"
+         : textures_.skip_dirty_  ? "hc-skip-dirty-texture"
+                                  : "";
+}
+
+void Mirror::set_default_hc_shadow(bool on) { g_default_hc_shadow.store(on); }
+
+std::uint64_t Mirror::hc_shadow_mismatches_total() { return g_hc_shadow_mismatches.load(); }
+
+void Mirror::set_inline_max(std::uint64_t inline_max_bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (inline_max_ != inline_max_bytes) {
+    inline_max_ = inline_max_bytes;
+    pub_valid_ = false;  // HC4b: the inline counts depend on it; rebuild
+  }
+}
+
+void Mirror::set_hc_sabotage_texture(bool skip_dirty_texture) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  textures_.skip_dirty_ = skip_dirty_texture;
+  textures_.skip_id_ = 0;
+}
+
+void Mirror::set_hc_sabotage(bool skip_dirty, bool stale_derived) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  items_.skip_dirty_ = skip_dirty;
+  hc_stale_derived_ = stale_derived;
+  hc_stale_derived_used_ = false;
+}
+
+bool Mirror::texture_entry_unsupported(std::uint32_t id) const {
+  // render-stream-2.md "Item-level unsupported entries": the command's own tex is unsupported (or
+  // G8kf delivery-pending), or (G2d) it names a canvas entry whose diffuse is. VS2
+  // (render-stream-16.md "Texture kinds"): each reference reads through an `ok` proxy, once.
+  const std::uint32_t tid = read_through(id);
+  const auto texture = textures_.all().find(tid);
+  if (texture == textures_.all().end()) {
+    return false;
+  }
+  if (texture->second.status == TextureStatus::Unsupported || pending_ids_.count(tid) != 0) {
+    return true;
+  }
+  if (texture->second.kind == TextureKind::Canvas && texture->second.has_diffuse) {
+    const std::uint32_t did = read_through(texture->second.diffuse_id);
+    const auto diffuse = textures_.all().find(did);
+    return diffuse != textures_.all().end() &&
+           (diffuse->second.status == TextureStatus::Unsupported || pending_ids_.count(did) != 0);
+  }
+  return false;
+}
+
+void Mirror::own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
+                         std::vector<UnsupportedRef> *out) const {
+  // One entry per distinct (op, reason) pair of the item: an unsupported command's name and
+  // reason, a texture draw naming an unsupported texture (unsupported-texture), an unsupported
+  // mesh, multimesh or emitter, a material (unsupported-state, unknown-material,
+  // unsupported-material), a param-type instance parameter, a skeleton.
+  const std::size_t begin = out->size();
+  const ItemState &state = item.state;
+  const auto add = [out, begin, &state](const std::string &op, UnsupportedReason reason) {
+    for (std::size_t i = begin; i < out->size(); ++i) {
+      const UnsupportedRef &ref = (*out)[i];
+      if (ref.has_item && ref.item == state.id && ref.op == op && ref.reason == reason) {
+        return;
+      }
+    }
+    UnsupportedRef ref;
+    ref.op = op;
+    ref.has_item = true;
+    ref.item = state.id;
+    ref.reason = reason;
+    out->push_back(std::move(ref));
+  };
+  for (const Command &command : state.commands) {
+    if (command.kind == CommandKind::Unsupported) {
+      UnsupportedReason reason = UnsupportedReason::UnsupportedOp;
+      if (command.unsupported_reason == UnsupportedCmdReason::UnknownTexture) {
+        reason = UnsupportedReason::UnknownTexture;
+      } else if (command.unsupported_reason == UnsupportedCmdReason::CanvasTextureHeadless) {
+        reason = UnsupportedReason::CanvasTextureHeadless;
+      } else if (command.unsupported_reason == UnsupportedCmdReason::SkinnedGeometry) {
+        reason = UnsupportedReason::SkinnedGeometry;  // render-stream-4.md, D16
+      } else if (command.unsupported_reason == UnsupportedCmdReason::UnknownMesh) {
+        reason = UnsupportedReason::UnknownMesh;
+      } else if (command.unsupported_reason == UnsupportedCmdReason::UnknownMultimesh) {
+        reason = UnsupportedReason::UnknownMultimesh;  // PM1 rule 7
+      } else if (command.unsupported_reason == UnsupportedCmdReason::UnknownParticles) {
+        reason = UnsupportedReason::UnknownParticles;  // PM5 "The command"
+      }
+      add(command.name, reason);
+    } else if (names_texture(command) && command.has_tex) {
+      if (texture_entry_unsupported(command.tex)) {
+        add(rs_method_name(command.kind), UnsupportedReason::UnsupportedTexture);
+      }
+    }
+    if (command.kind == CommandKind::AddMesh) {
+      // render-stream-4.md "Command": an add_mesh naming an `unsupported` mesh entry.
+      const auto mesh = meshes_.all().find(command.mesh);
+      if (mesh != meshes_.all().end() && mesh->second.status == MeshStatus::Unsupported) {
+        add("canvas_item_add_mesh", UnsupportedReason::UnsupportedMesh);
+      }
+    } else if (command.kind == CommandKind::AddMultimesh) {
+      // PM1 rule 7: an add_multimesh naming an `unsupported` multimesh entry (a tombstone is
+      // not unsupported).
+      const auto mm = multimeshes_.find(command.multimesh);
+      if (mm != multimeshes_.end() &&
+          wire_multimesh(mm->second).status == MultimeshStatus::Unsupported) {
+        add("canvas_item_add_multimesh", UnsupportedReason::UnsupportedMultimesh);
+      }
+    } else if (command.kind == CommandKind::AddParticles) {
+      // PM5: an add_particles naming an `unsupported` emitter (a tombstone adds none).
+      const auto pt = particles_.find(command.particles);
+      if (pt != particles_.end() &&
+          wire_particles(pt->second, false).status == ParticlesStatus::Unsupported) {
+        add("canvas_item_add_particles", UnsupportedReason::UnsupportedParticles);
+      }
+    }
+  }
+  // G55d (render-stream-5.md "Derived item-level entries"): at most one canvas_item_set_material
+  // entry per item -- an unknown material RID, else an unsupported effective material (D9) --
+  // and one canvas_item_set_instance_shader_parameter param-type entry.
+  if (item.unknown_material) {
+    add("canvas_item_set_material", UnsupportedReason::UnknownMaterial);
+  } else {
+    const std::uint32_t effective = effective_material(item);
+    if (effective != 0) {
+      // P3-CAP: once per material per snapshot (nothing it reads changes under the lock).
+      auto verdict = memo->find(effective);
+      if (verdict == memo->end()) {
+        verdict = memo->emplace(effective, material_unsupported(effective)).first;
+      }
+      if (verdict->second) {
+        add("canvas_item_set_material", UnsupportedReason::UnsupportedMaterial);
+      }
+    }
+  }
+  if (!item.instance_param_unsupported.empty()) {
+    add("canvas_item_set_instance_shader_parameter", UnsupportedReason::ParamType);
+  }
+  if (item.unsupported_skeleton) {
+    add("canvas_item_attach_skeleton", UnsupportedReason::UnsupportedState);
+  }
+}
+
+void Mirror::refresh_cv(Item *item) {
+  if (!v11_.enabled || v11_.cv_churn) {
+    return;
+  }
+  // The stable content_version, recomputed only when the item recorded something since
+  // (its counter moved). A re-record equal to the published list
+  // is not a change -- it publishes that very list (shared with the snapshots that hold it) and
+  // keeps its digest, with no encode and no SHA-256.
+  Item &held = *item;
+  if (held.cv_digest_set && held.cv_digest_of == held.state.content_version) {
+    return;
+  }
+  const SharedVector<Command> &now = held.state.commands;
+  const bool same =
+      held.cv_digest_set &&
+      (now.shares(held.cv_commands) ||
+       (v11_.rerecord_stale ? same_command_kinds(now.vector(), held.cv_commands.vector())
+                            : command_lists_equal_bits(now.vector(), held.cv_commands.vector())));
+  if (same) {
+    if (!now.shares(held.cv_commands)) {
+      held.spare_commands = std::move(held.state.commands);  // no snapshot holds it yet
+    }
+    held.state.commands = held.cv_commands;
+    ++stats_.cv_rerecords_kept;
+  } else {
+    held.cv_digest = command_list_digest(now.vector());
+    // PM1: what a connection below /11 sees of a list with multimesh commands (rs2_diff.h
+    // lower_multimesh): the digest of the lowered list, as before PM1.
+    held.cv_digest_below = 0;
+    held.cv_digest_below12 = 0;
+    std::vector<Command> lowered;
+    if (pt_options_.enabled) {
+      // PM5: /11's view (particles lowered) and /10's (both lowered).
+      if (lower_particles_commands(now.vector(), &lowered)) {
+        held.cv_digest_below12 = command_list_digest(lowered);
+      }
+      if (lower_v11_commands(now.vector(), &lowered)) {
+        held.cv_digest_below = command_list_digest(lowered);
+      }
+    } else if (mm_options_.enabled && lower_multimesh_commands(now.vector(), &lowered)) {
+      held.cv_digest_below = command_list_digest(lowered);
+    }
+    held.cv_commands = now;
+    ++stats_.cv_digests;
+  }
+  held.cv_digest_of = held.state.content_version;
+  held.cv_digest_set = true;
+}
+
+void Mirror::stamp_cv(const Item &item, ItemState *state) const {
+  if (v11_.enabled && !v11_.cv_churn) {
+    state->content_version = item.cv_digest;
+    state->content_version_below_v11 = item.cv_digest_below;
+    state->content_version_below_v12 = item.cv_digest_below12;
+  }
+}
+
+void Mirror::stamp_cv_fresh(const Item &item, ItemState *state) const {
+  if (!v11_.enabled || v11_.cv_churn) {
+    return;
+  }
+  if (item.cv_digest_set && item.cv_digest_of == item.state.content_version) {
+    stamp_cv(item, state);
+    return;
+  }
+  // refresh_cv's decision, computed without touching the item's cache.
+  const SharedVector<Command> &now = item.state.commands;
+  const bool same =
+      item.cv_digest_set &&
+      (now.shares(item.cv_commands) ||
+       (v11_.rerecord_stale ? same_command_kinds(now.vector(), item.cv_commands.vector())
+                            : command_lists_equal_bits(now.vector(), item.cv_commands.vector())));
+  if (same) {
+    state->commands = item.cv_commands;
+    stamp_cv(item, state);
+    return;
+  }
+  state->content_version = command_list_digest(now.vector());
+  state->content_version_below_v11 = 0;
+  state->content_version_below_v12 = 0;
+  std::vector<Command> lowered;
+  if (pt_options_.enabled) {
+    if (lower_particles_commands(now.vector(), &lowered)) {
+      state->content_version_below_v12 = command_list_digest(lowered);
+    }
+    if (lower_v11_commands(now.vector(), &lowered)) {
+      state->content_version_below_v11 = command_list_digest(lowered);
+    }
+  } else if (mm_options_.enabled && lower_multimesh_commands(now.vector(), &lowered)) {
+    state->content_version_below_v11 = command_list_digest(lowered);
+  }
+}
+
+bool Mirror::flipbook_target(std::uint64_t rid, flipbooks::Target *target) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto *item = peek_item(rid);
+  if (!item) return false;
+  if (item->state.commands.empty()) {
+    // During creation the commands can arrive after the host calls the API.
+    target->item = item->state.id;
+    return true;
+  }
+  const auto command = flipbooks::command_index(item->state);
+  if (!command) return true;
+  auto state = item->state;
+  stamp_cv_fresh(*item, &state);
+  *target = {state.id, *command, state.content_version, state.commands[*command].rect};
+  return true;
+}
+
+void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublished *out) {
+  ItemMap::Map &map = items_.unmarked();
+  const bool full = !pub_valid_ || items_.all_dirty_;
+  // 1. The items to visit: those marked since the last snapshot, those erased, and those entering
+  // or leaving a withheld subtree; every item when the whole table moved.
+  std::vector<std::uint32_t> visit;
+  if (full) {
+    ++stats_.hc_full_rebuilds;
+    pub_items_.clear();
+    pub_canvases_.clear();
+    pub_.clear();
+    item_ties_.clear();
+    canvas_ties_.clear();
+    tie_count_.clear();
+    level_.clear();
+    item_level_.clear();
+    mm_refs_.clear();
+    pt_refs_.clear();
+    mm_command_items_ = 0;
+    pt_command_items_ = 0;
+    material_users_.clear();
+    mm_verdicts_.clear();
+    pt_verdicts_.clear();
+    material_verdicts_.clear();
+    visit.reserve(map.size());
+    for (auto &entry : map) {
+      entry.second.dirty = false;
+      visit.push_back(entry.first);
+    }
+  } else {
+    visit.reserve(items_.dirty_.size() + items_.gone_.size());
+    for (std::uint32_t id : items_.dirty_) {
+      const auto it = map.find(id);
+      if (it != map.end()) {
+        it->second.dirty = false;
+      }
+      visit.push_back(id);
+    }
+    visit.insert(visit.end(), items_.gone_.begin(), items_.gone_.end());
+    if (withheld != withheld_prev_) {
+      std::set_symmetric_difference(withheld.begin(), withheld.end(), withheld_prev_.begin(),
+                                    withheld_prev_.end(), std::back_inserter(visit));
+    }
+    std::sort(visit.begin(), visit.end());
+    visit.erase(std::unique(visit.begin(), visit.end()), visit.end());
+  }
+  stats_.hc_dirty_marks_dropped = items_.dropped_;
+  items_.dirty_.clear();
+  items_.gone_.clear();
+  items_.all_dirty_ = false;
+  pub_valid_ = true;
+  if (withheld != withheld_prev_) {
+    withheld_prev_ = withheld;
+  }
+  stats_.hc_items_visited += visit.size();
+
+  const auto live = [&map, &withheld](std::uint32_t id) -> Item * {
+    const auto it = map.find(id);
+    return it != map.end() && withheld.count(id) == 0 ? &it->second : nullptr;
+  };
+  std::vector<std::uint32_t> derive;  // items whose own entries may have changed
+  std::set<std::uint32_t> tie_items;  // containers whose draw-index ties may have changed
+  std::set<std::uint32_t> tie_canvases;
+  const auto container = [&tie_items, &tie_canvases](const ParentRef &parent) {
+    if (parent.kind == ParentKind::Item) {
+      tie_items.insert(parent.id);
+    } else if (parent.kind == ParentKind::Canvas) {
+      tie_canvases.insert(parent.id);
+    }
+  };
+  const auto uncount = [this](PubItem *pub) {
+    if (!pub->counted) {
+      return;
+    }
+    for (std::uint32_t id : pub->multimeshes) {
+      const auto it = mm_refs_.find(id);
+      if (--it->second == 0) {
+        mm_refs_.erase(it);
+      }
+    }
+    for (std::uint32_t id : pub->particles) {
+      const auto it = pt_refs_.find(id);
+      if (--it->second == 0) {
+        pt_refs_.erase(it);
+      }
+    }
+    mm_command_items_ -= pub->multimesh_command ? 1 : 0;
+    pt_command_items_ -= pub->particles_command ? 1 : 0;
+    pub->multimeshes.clear();
+    pub->particles.clear();
+    pub->multimesh_command = false;
+    pub->particles_command = false;
+    pub->counted = false;
+  };
+
+  // 2. Each visited item: its published entry (republished only when it really differs), its
+  // references, and the containers and items whose derived parts it can move.
+  for (std::uint32_t id : visit) {
+    Item *item = live(id);
+    const auto found = pub_.find(id);
+    PubItem *pub = found != pub_.end() ? &found->second : nullptr;
+    const ItemState *old = pub_items_.find(id);
+    if (old != nullptr) {
+      container(old->parent);
+    }
+    tie_items.insert(id);
+    derive.push_back(id);
+    if (pub != nullptr) {
+      uncount(pub);
+    }
+    if (item == nullptr) {
+      if (old != nullptr) {
+        pub_items_.erase(id);
+        ++stats_.hc_items_republished;
+      }
+      continue;
+    }
+    if (pub == nullptr) {
+      pub = &pub_[id];
+    }
+    refresh_cv(item);
+    ItemState state = item->state;
+    stamp_cv(*item, &state);
+    container(state.parent);
+    if (old == nullptr || item_state_difference(*old, state) != nullptr) {
+      pub_items_.set(std::move(state));
+      ++stats_.hc_items_republished;
+    }
+    item->published = true;
+    for (const Command &command : item->state.commands) {
+      if (command.kind == CommandKind::AddMultimesh) {
+        pub->multimeshes.push_back(command.multimesh);
+        ++mm_refs_[command.multimesh];
+      } else if (command.kind == CommandKind::AddParticles) {
+        pub->particles.push_back(command.particles);
+        ++pt_refs_[command.particles];
+      }
+      if (command.kind == CommandKind::AddMultimesh ||
+          (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_multimesh")) {
+        pub->multimesh_command = true;
+      }
+      if (command.kind == CommandKind::AddParticles ||
+          (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_particles")) {
+        pub->particles_command = true;
+      }
+    }
+    mm_command_items_ += pub->multimesh_command ? 1 : 0;
+    pt_command_items_ += pub->particles_command ? 1 : 0;
+    pub->counted = true;
+    // D9: what decides the effective material of this item and of every descendant that uses its
+    // parent's material. When it moved, those descendants' entries are rederived too.
+    const ItemState &now = item->state;
+    const std::array<std::uint32_t, 5> key = {
+        now.has_material ? now.material + 1u : 0u, now.use_parent_material ? 1u : 0u,
+        static_cast<std::uint32_t>(now.parent.kind), now.parent.id,
+        item->unknown_material ? 1u : 0u};
+    if (!pub->has_material_key || pub->material_key != key) {
+      pub->has_material_key = true;
+      pub->material_key = key;
+      std::vector<std::uint32_t> stack(now.children.begin(), now.children.end());
+      for (std::size_t steps = 0; !stack.empty() && steps <= map.size(); ++steps) {
+        const std::uint32_t child = stack.back();
+        stack.pop_back();
+        const Item *c = items_.find(child);
+        if (c == nullptr || !c->state.use_parent_material) {
+          continue;
+        }
+        derive.push_back(child);
+        stack.insert(stack.end(), c->state.children.begin(), c->state.children.end());
+      }
+    }
+  }
+
+  // 3. The inputs other items' entries read. A texture or mesh turning unsupported (or back), or
+  // a referenced multimesh's, emitter's or effective material's verdict moving, rederives every
+  // item: rare, and cheaper than keeping reverse dependencies.
+  // HC4b: the snapshot compared the marked textures' and meshes' inputs before this call
+  // (hc_inputs_moved_), instead of a walk over both tables.
+  bool all = full || hc_inputs_moved_;
+  std::vector<std::uint32_t> derived;
+  const auto derive_list = [&]() {
+    derived = derive;
+    if (all) {
+      derived.reserve(derived.size() + map.size());
+      for (const auto &entry : map) {
+        derived.push_back(entry.first);
+      }
+    }
+    std::sort(derived.begin(), derived.end());
+    derived.erase(std::unique(derived.begin(), derived.end()), derived.end());
+  };
+  // Each rederived item's effective material, counted per material.
+  const auto count_materials = [&]() {
+    for (std::uint32_t id : derived) {
+      const Item *item = live(id);
+      const std::uint32_t effective =
+          item != nullptr && !item->unknown_material ? effective_material(*item) : 0;
+      auto found = pub_.find(id);
+      if (found == pub_.end()) {
+        if (effective == 0) {
+          continue;
+        }
+        found = pub_.emplace(id, PubItem()).first;
+      }
+      PubItem &pub = found->second;
+      if (pub.material == effective) {
+        continue;
+      }
+      if (pub.material != 0) {
+        const auto it = material_users_.find(pub.material);
+        if (--it->second == 0) {
+          material_users_.erase(it);
+        }
+      }
+      if (effective != 0) {
+        ++material_users_[effective];
+      }
+      pub.material = effective;
+    }
+  };
+  derive_list();
+  count_materials();
+  {
+    // Each referenced id's verdict, updated in place (no per-snapshot map); an id no longer
+    // referenced leaves its map.
+    bool moved = false;
+    const auto update = [&moved](std::map<std::uint32_t, bool> *verdicts,
+                                 const std::map<std::uint32_t, std::uint32_t> &refs,
+                                 const auto &verdict_of) {
+      for (const auto &entry : refs) {
+        const bool bad = verdict_of(entry.first);
+        const auto placed = verdicts->emplace(entry.first, bad);
+        if (!placed.second && placed.first->second != bad) {
+          moved = true;
+          placed.first->second = bad;
+        }
+      }
+      if (verdicts->size() != refs.size()) {
+        for (auto it = verdicts->begin(); it != verdicts->end();) {
+          it = refs.count(it->first) == 0 ? verdicts->erase(it) : std::next(it);
+        }
+      }
+    };
+    update(&mm_verdicts_, mm_refs_, [this](std::uint32_t id) {
+      const auto mm = multimeshes_.find(id);
+      return mm != multimeshes_.end() &&
+             wire_multimesh(mm->second).status == MultimeshStatus::Unsupported;
+    });
+    update(&pt_verdicts_, pt_refs_, [this](std::uint32_t id) {
+      const auto pt = particles_.find(id);
+      return pt != particles_.end() &&
+             wire_particles(pt->second, false).status == ParticlesStatus::Unsupported;
+    });
+    // HC4b: a material's verdict reads only the material, its shader and textures (and the
+    // pending set, which moves only with a visited texture), so it is recomputed only in a
+    // snapshot that visited one of them.
+    if (full || hc_verdict_inputs_moved_) {
+      update(&material_verdicts_, material_users_,
+             [this](std::uint32_t id) { return material_unsupported(id); });
+    } else if (!materials_.dirty_.empty() || !materials_.gone_.empty()) {
+      // Only materials moved: only their own verdicts can.
+      const auto one = [&](std::uint32_t id) {
+        const auto verdict = material_verdicts_.find(id);
+        if (material_users_.count(id) == 0) {
+          if (verdict != material_verdicts_.end()) {
+            material_verdicts_.erase(verdict);
+          }
+          return;
+        }
+        const bool bad = material_unsupported(id);
+        if (verdict == material_verdicts_.end()) {
+          material_verdicts_.emplace(id, bad);
+        } else if (verdict->second != bad) {
+          moved = true;
+          verdict->second = bad;
+        }
+      };
+      for (std::uint32_t id : materials_.dirty_) {
+        one(id);
+      }
+      for (std::uint32_t id : materials_.gone_) {
+        one(id);
+      }
+    }
+    if (moved && !all) {
+      all = true;
+      derive_list();
+      count_materials();
+    }
+  }
+  // own_entries' material verdicts: those of every effective material in use (an item rederived
+  // below names one of them; a miss is computed and kept until the next update prunes it).
+  std::map<std::uint32_t, bool> &memo = material_verdicts_;
+  if (all) {
+    ++stats_.hc_derived_all;
+  }
+
+  // 4. The own item-level entries of every rederived item.
+  std::vector<std::uint32_t> buckets;  // items whose list of entries may have changed
+  for (std::uint32_t id : derived) {
+    std::vector<UnsupportedRef> own;
+    if (const Item *item = live(id)) {
+      own_entries(*item, &memo, &own);
+    }
+    auto found = pub_.find(id);
+    if (found == pub_.end()) {
+      if (own.empty()) {
+        continue;
+      }
+      found = pub_.emplace(id, PubItem()).first;
+    }
+    if (refs_equal(found->second.own, own)) {
+      continue;
+    }
+    if (hc_stale_derived_ && !hc_stale_derived_used_) {
+      hc_stale_derived_used_ = true;  // hc-stale-derived: this item keeps its stale entries
+      continue;
+    }
+    found->second.own = std::move(own);
+    buckets.push_back(id);
+  }
+
+  // 5. Canvases (a handful: compared whole), then the draw-index ties of every container a
+  // visited item or a changed canvas can move (render-stream-1.md "Invariant 9").
+  for (const auto &entry : canvases_) {
+    const CanvasState *old = pub_canvases_.find(entry.first);
+    if (old == nullptr || canvas_state_difference(*old, entry.second.state) != nullptr) {
+      pub_canvases_.set(entry.second.state);
+      tie_canvases.insert(entry.first);
+    }
+  }
+  {
+    std::vector<std::uint32_t> removed;
+    for (const CanvasState &canvas : pub_canvases_) {
+      if (canvases_.count(canvas.id) == 0) {
+        removed.push_back(canvas.id);
+      }
+    }
+    for (std::uint32_t id : removed) {
+      pub_canvases_.erase(id);
+      tie_canvases.insert(id);
+    }
+  }
+  const auto retie = [this, &buckets](std::vector<std::uint32_t> *cached,
+                                      const std::vector<UnsupportedRef> &ties) {
+    std::vector<std::uint32_t> reps;
+    reps.reserve(ties.size());
+    for (const UnsupportedRef &ref : ties) {
+      reps.push_back(ref.item);
+    }
+    if (*cached == reps) {
+      return;
+    }
+    for (std::uint32_t rep : *cached) {
+      const auto it = tie_count_.find(rep);
+      if (--it->second == 0) {
+        tie_count_.erase(it);
+      }
+      buckets.push_back(rep);
+    }
+    for (std::uint32_t rep : reps) {
+      ++tie_count_[rep];
+      buckets.push_back(rep);
+    }
+    cached->swap(reps);
+  };
+  std::vector<UnsupportedRef> ties;
+  for (std::uint32_t id : tie_items) {
+    ties.clear();
+    if (const Item *item = live(id)) {
+      find_ties(item->state.children, &ties);
+    }
+    const auto found = item_ties_.find(id);
+    if (found == item_ties_.end() && ties.empty()) {
+      continue;
+    }
+    std::vector<std::uint32_t> &cached = found != item_ties_.end() ? found->second : item_ties_[id];
+    retie(&cached, ties);
+    if (cached.empty()) {
+      item_ties_.erase(id);
+    }
+  }
+  for (std::uint32_t id : tie_canvases) {
+    ties.clear();
+    const auto canvas = canvases_.find(id);
+    if (canvas != canvases_.end()) {
+      find_ties(canvas->second.state.items, &ties);
+    }
+    const auto found = canvas_ties_.find(id);
+    if (found == canvas_ties_.end() && ties.empty()) {
+      continue;
+    }
+    std::vector<std::uint32_t> &cached =
+        found != canvas_ties_.end() ? found->second : canvas_ties_[id];
+    retie(&cached, ties);
+    if (cached.empty()) {
+      canvas_ties_.erase(id);
+    }
+  }
+
+  // 6. Each item's entries (its own and the ties naming it, in item-level order), and the
+  // concatenation, rebuilt only when one of them changed.
+  std::sort(buckets.begin(), buckets.end());
+  buckets.erase(std::unique(buckets.begin(), buckets.end()), buckets.end());
+  bool level_changed = full;
+  for (std::uint32_t id : buckets) {
+    std::vector<UnsupportedRef> bucket;
+    const auto pub = pub_.find(id);
+    if (pub != pub_.end()) {
+      bucket = pub->second.own;
+    }
+    const auto count = tie_count_.find(id);
+    for (std::uint32_t k = 0; count != tie_count_.end() && k < count->second; ++k) {
+      bucket.push_back(tie_entry(id));
+    }
+    std::sort(bucket.begin(), bucket.end(), item_level_before);
+    const auto held = level_.find(id);
+    if (bucket.empty()) {
+      if (held != level_.end()) {
+        level_.erase(held);
+        level_changed = true;
+      }
+    } else if (held == level_.end() || !refs_equal(held->second, bucket)) {
+      level_[id] = std::move(bucket);
+      level_changed = true;
+    }
+  }
+  if (level_changed) {
+    item_level_.clear();
+    for (const auto &entry : level_) {
+      item_level_.insert(item_level_.end(), entry.second.begin(), entry.second.end());
+    }
+  }
+  // An erased item leaves nothing behind.
+  for (std::uint32_t id : visit) {
+    if (map.count(id) == 0) {
+      const auto pub = pub_.find(id);
+      if (pub != pub_.end() && pub->second.own.empty() && !pub->second.counted &&
+          pub->second.material == 0) {
+        pub_.erase(pub);
+      }
+    }
+  }
+
+  for (const auto &entry : mm_refs_) {
+    out->multimeshes.insert(out->multimeshes.end(), entry.first);
+  }
+  for (const auto &entry : pt_refs_) {
+    out->particles.insert(out->particles.end(), entry.first);
+  }
+  out->multimesh_commands = mm_options_.enabled && mm_command_items_ != 0;
+  out->particles_commands = pt_options_.enabled && pt_command_items_ != 0;
+}
+
+void Mirror::full_walk_items(const std::set<std::uint32_t> &withheld, FullWalk *out) const {
+  // The items walk as every snapshot ran it before HC4a (P3-CAP's single walk): the published
+  // items with their content_version, the item-level entries and draw-index ties sorted, the
+  // multimeshes and emitters the published items name and the lowering flags.
+  std::map<std::uint32_t, bool> memo;
+  out->items.reserve(items_.size());
+  for (const auto &entry : items_.all()) {
+    if (withheld.count(entry.first) != 0) {
+      continue;
+    }
+    const Item &item = entry.second;
+    ItemState state = item.state;
+    stamp_cv_fresh(item, &state);
+    own_entries(item, &memo, &out->item_level);
+    find_ties(item.state.children, &out->item_level);
+    for (const Command &command : state.commands) {
+      if (command.kind == CommandKind::AddMultimesh) {
+        out->refs.multimeshes.insert(command.multimesh);
+      } else if (command.kind == CommandKind::AddParticles) {
+        out->refs.particles.insert(command.particles);
+      }
+      if (pt_options_.enabled &&
+          (command.kind == CommandKind::AddParticles ||
+           (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_particles"))) {
+        out->refs.particles_commands = true;
+      }
+      if (mm_options_.enabled &&
+          (command.kind == CommandKind::AddMultimesh ||
+           (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_multimesh"))) {
+        out->refs.multimesh_commands = true;
+      }
+    }
+    out->items.push_back(std::move(state));
+  }
+  for (const auto &entry : canvases_) {
+    find_ties(entry.second.state.items, &out->item_level);
+    out->canvases.push_back(entry.second.state);
+  }
+  std::sort(out->item_level.begin(), out->item_level.end(), item_level_before);
+}
+
+void Mirror::full_walk_resources(FullWalk *out) const {
+  // The resource half of every snapshot as it was built before HC4b: every texture, mesh, shader
+  // and material entry rebuilt, the payload map filled in table order (the first entry naming a
+  // hash supplies its bytes), and the name index counted over the entries.
+  const auto count_name = [out](const std::string &hash, std::uint64_t bytes, bool variant) {
+    NameCount &count = out->names[hash];
+    if (count.main == 0 && count.variant == 0) {
+      count.payload_bytes = bytes;
+    }
+    ++(variant ? count.variant : count.main);
+  };
+  for (const auto &entry : textures_.all()) {
+    const Texture &texture = entry.second;
+    if (pending_ids_.count(entry.first) != 0) {
+      Texture shown = texture;
+      shown.status = TextureStatus::Unsupported;
+      shown.has_reason = true;
+      shown.reason = TextureReason::DeliveryPending;
+      out->textures.push_back(wire_entry(shown));
+    } else {
+      out->textures.push_back(wire_entry(texture));
+      if (texture.kind == TextureKind::Image && texture.status == TextureStatus::Ok &&
+          texture.bytes != nullptr) {
+        out->payloads.emplace(texture.copy.hash, texture.bytes);
+        variant_bodies_of(out->textures.back(), texture.copy, texture.uastc_hash,
+                          texture.uastc_bytes, texture.uastc_opacity,
+                          [&](const auto &hash, const auto &body) {
+                            out->payloads.emplace(hash, body);
+                          });
+      } else if (texture.job != nullptr && texture.kind == TextureKind::Image &&
+                 texture.status == TextureStatus::Ok) {
+        out->jobs.push_back(entry.first);
+      }
+    }
+    texture_entry_names(out->textures.back(), count_name);
+  }
+  for (const auto &entry : meshes_.all()) {
+    std::vector<std::pair<std::string, PayloadPtr>> pairs;
+    out->meshes.push_back(wire_mesh_peek(entry.second, &pairs));
+    for (auto &pair : pairs) {
+      out->payloads.emplace(pair.first, std::move(pair.second));
+    }
+    for (const MeshSurface &surface : out->meshes.back().surfaces) {
+      out->keyed_surfaces = out->keyed_surfaces || surface.hash_is_key;
+    }
+    mesh_entry_names(out->meshes.back(), count_name);
+  }
+  for (const auto &entry : shaders_.all()) {
+    const Shader &shader = entry.second;
+    ShaderEntry wire = wire_shader(shader);
+    if (carry_shader_time_ && wire.status == ShaderStatus::Ok &&
+        std::find(wire.uses.begin(), wire.uses.end(), ShaderUse::Time) != wire.uses.end()) {
+      out->time_read = true;
+    }
+    if (wire.status == ShaderStatus::Ok && wire.has_source &&
+        wire.source == ShaderSource::Payload && wire.has_hash && shader.bytes != nullptr) {
+      out->payloads.emplace(wire.hash, shader.bytes);
+    }
+    out->below_v12 = out->below_v12 || wire.below_v12 != nullptr;
+    shader_entry_names(wire, count_name);
+    out->shaders.push_back(std::move(wire));
+  }
+  for (const auto &entry : materials_.all()) {
+    out->materials.push_back(wire_material(entry.second));
+    out->below_v12 = out->below_v12 || out->materials.back().below_v12 != nullptr;
+  }
+}
+
+void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Captured *captured) {
+  Snapshot *out = &captured->state;
+  ++stats_.hc_shadow_checked;
+  std::string diff;
+  if (walk.withheld_differs) {
+    diff = "withheld: the items left out differ from the full walk's";
+  }
+  if (diff.empty() && walk.items.size() != out->items.size()) {
+    diff = "items: " + u64(out->items.size()) + " entries, the full walk " + u64(walk.items.size());
+  }
+  std::size_t i = 0;
+  for (auto it = out->items.begin(); diff.empty() && it != out->items.end(); ++it, ++i) {
+    if (it->id != walk.items[i].id) {
+      diff = "items id " + u64(it->id) + ": the full walk has id " + u64(walk.items[i].id) + " there";
+    } else if (const char *field = item_state_difference(walk.items[i], *it)) {
+      diff = "items id " + u64(it->id) + ": " + field;
+    }
+  }
+  if (diff.empty() && walk.canvases.size() != out->canvases.size()) {
+    diff = "canvases: " + u64(out->canvases.size()) + " entries, the full walk " +
+           u64(walk.canvases.size());
+  }
+  i = 0;
+  for (auto it = out->canvases.begin(); diff.empty() && it != out->canvases.end(); ++it, ++i) {
+    if (const char *field = canvas_state_difference(walk.canvases[i], *it)) {
+      diff = "canvases id " + u64(it->id) + ": " + field;
+    }
+  }
+  if (diff.empty() && !refs_equal(walk.item_level, item_level_)) {
+    std::size_t k = 0;
+    while (k < walk.item_level.size() && k < item_level_.size() &&
+           refs_equal({walk.item_level[k]}, {item_level_[k]})) {
+      ++k;
+    }
+    const UnsupportedRef &at = k < walk.item_level.size() ? walk.item_level[k] : item_level_[k];
+    diff = "unsupported id " + u64(at.item) + ": " + at.op + " (" + u64(item_level_.size()) +
+           " item-level entries, the full walk " + u64(walk.item_level.size()) + ")";
+  }
+  if (diff.empty() && walk.refs.multimeshes != refs.multimeshes) {
+    diff = "multimeshes: the items' references differ";
+  }
+  if (diff.empty() && walk.refs.particles != refs.particles) {
+    diff = "particles: the items' references differ";
+  }
+  if (diff.empty() && (walk.refs.multimesh_commands != refs.multimesh_commands ||
+                       walk.refs.particles_commands != refs.particles_commands)) {
+    diff = "flags: multimesh_commands/particles_commands differ";
+  }
+  // HC4b: the resource tables entry by entry, the payload map, the name index and the flags they
+  // derive.
+  const auto compare_table = [&diff](const char *name, const auto &table, const auto &walked,
+                                     const auto &difference) {
+    if (!diff.empty()) {
+      return;
+    }
+    if (walked.size() != table.size()) {
+      diff = std::string(name) + ": " + u64(table.size()) + " entries, the full walk " +
+             u64(walked.size());
+      return;
+    }
+    std::size_t k = 0;
+    for (auto it = table.begin(); it != table.end(); ++it, ++k) {
+      if (const char *field = difference(walked[k], *it)) {
+        diff = std::string(name) + " id " + u64(it->id) + ": " + field;
+        return;
+      }
+    }
+  };
+  compare_table("textures", out->textures, walk.textures, texture_entry_difference);
+  compare_table("meshes", out->meshes, walk.meshes, mesh_entry_difference);
+  compare_table("shaders", out->shaders, walk.shaders, shader_entry_difference);
+  compare_table("materials", out->materials, walk.materials, material_entry_difference);
+  if (diff.empty()) {
+    if (captured->payloads.size() != walk.payloads.size()) {
+      diff = "payloads: " + u64(captured->payloads.size()) + " hashes, the full walk " +
+             u64(walk.payloads.size());
+    } else {
+      auto w = walk.payloads.begin();
+      for (auto it = captured->payloads.begin(); it != captured->payloads.end(); ++it, ++w) {
+        const bool same_bytes =
+            it->second == w->second ||
+            (it->second != nullptr && w->second != nullptr && *it->second == *w->second);
+        if (it->first != w->first || !same_bytes) {
+          diff = "payloads hash " + it->first.substr(0, 16) + ": differs from the full walk's " +
+                 w->first.substr(0, 16);
+          break;
+        }
+      }
+    }
+  }
+  if (diff.empty() && captured->payloads.weight() != [&walk]() {
+        std::uint64_t total = 0;
+        for (const auto &entry : walk.payloads) {
+          total += entry.second != nullptr ? entry.second->held_bytes() : 0;
+        }
+        return total;
+      }()) {
+    diff = "payloads: the map's byte total differs from the full walk's";
+  }
+  if (diff.empty()) {
+    std::uint64_t inline_main = 0;
+    std::uint64_t inline_any = 0;
+    for (const auto &entry : walk.names) {
+      const NameCount &c = entry.second;
+      inline_main += c.main != 0 && c.payload_bytes <= inline_max_ ? 1 : 0;
+      inline_any += c.payload_bytes <= inline_max_ ? 1 : 0;
+      const NameIndex::value_type *found = captured->names.find_entry(entry.first);
+      if (found == nullptr || found->second.main != c.main ||
+          found->second.variant != c.variant || found->second.payload_bytes != c.payload_bytes) {
+        diff = "names hash " + entry.first.substr(0, 16) + ": the index counts differ";
+        break;
+      }
+    }
+    if (diff.empty() && captured->names.size() != walk.names.size()) {
+      diff = "names: " + u64(captured->names.size()) + " hashes, the full walk " +
+             u64(walk.names.size());
+    }
+    if (diff.empty() && (captured->inline_count != inline_main ||
+                         captured->inline_count_variants != inline_any)) {
+      diff = "names: the inline counts differ (" + u64(captured->inline_count) + ", the full walk " +
+             u64(inline_main) + ")";
+    }
+  }
+  if (diff.empty()) {
+    std::vector<std::uint32_t> jobs;
+    for (const PendingTexture &p : captured->pending) {
+      jobs.push_back(p.index < out->textures.size() ? out->textures[p.index].id : 0);
+    }
+    if (jobs != walk.jobs) {
+      diff = "pending: the textures a worker holds differ";
+    } else if (captured->keyed_surfaces != walk.keyed_surfaces) {
+      diff = "flags: keyed_surfaces differs";
+    } else if (out->shader_time.has_value() != walk.time_read) {
+      diff = "flags: shader_time differs";
+    } else if (out->particles_commands !=
+               (walk.refs.particles_commands || walk.below_v12)) {
+      diff = "flags: particles_commands (resources) differs";
+    }
+  }
+  // The full walk's snapshot: this one with its items, canvases and item-level entries replaced
+  // (fresh entries, so make_patch compares every one of them field by field).
+  Snapshot full = *out;
+  full.items = SharedTable<ItemState>(walk.items);
+  full.canvases = SharedTable<CanvasState>(walk.canvases);
+  full.textures = SharedTable<TextureEntry>(walk.textures);
+  full.meshes = SharedTable<MeshEntry>(walk.meshes);
+  full.shaders = SharedTable<ShaderEntry>(walk.shaders);
+  full.materials = SharedTable<MaterialEntry>(walk.materials);
+  full.unsupported.resize(out->unsupported.size() - item_level_.size());
+  full.unsupported.insert(full.unsupported.end(), walk.item_level.begin(), walk.item_level.end());
+  if (diff.empty()) {
+    TxMeta meta;
+    meta.version = hc_shadow_version_;
+    meta.seq = out->seq;
+    meta.frame = out->frame;
+    std::vector<std::uint8_t> a;
+    std::vector<std::uint8_t> b;
+    if (hc_shadow_have_prev_) {
+      meta.base_seq = hc_shadow_prev_.seq;
+      a = encode_transaction(make_patch(hc_shadow_prev_, *out, meta));
+      b = encode_transaction(make_patch(hc_shadow_prev_full_, full, meta));
+    } else {
+      a = encode_transaction(make_full(*out, meta));
+      b = encode_transaction(make_full(full, meta));
+    }
+    if (a != b) {
+      diff = "patch: the encoded transactions differ (" + u64(a.size()) + " bytes, the full walk's " +
+             u64(b.size()) + ")";
+    }
+  }
+  if (diff.empty()) {
+    // HC4b: the /11 record plan over the differing entries equals records_before's full walk,
+    // with and without texture variants.
+    for (const bool variants : {false, true}) {
+      InlinePolicy policy;
+      policy.inline_max_bytes = inline_max_;
+      policy.inline_variants = variants;
+      const Captured *base = hc_shadow_have_prev_ ? &hc_shadow_prev_captured_ : nullptr;
+      const RecordPlan plan = plan_v11_records(base, *captured, policy);
+      const std::vector<PayloadName> want =
+          records_before(base != nullptr ? &base->state : nullptr, *out, policy);
+      bool same = plan.records.size() == want.size() &&
+                  plan.inline_count == inline_names(*out, policy).size();
+      for (std::size_t k = 0; same && k < want.size(); ++k) {
+        same = plan.records[k].hash == want[k].hash &&
+               plan.records[k].payload_bytes == want[k].payload_bytes;
+      }
+      if (!same) {
+        diff = std::string("records: the plan over the differing entries differs from the full "
+                           "walk's (") +
+               u64(plan.records.size()) + " records, the full walk " + u64(want.size()) +
+               (variants ? ", with variants)" : ")");
+        break;
+      }
+    }
+  }
+  hc_shadow_prev_ = *out;
+  hc_shadow_prev_full_ = std::move(full);
+  hc_shadow_prev_captured_ = *captured;
+  hc_shadow_have_prev_ = true;
+  if (!diff.empty()) {
+    ++stats_.hc_shadow_mismatches;
+    g_hc_shadow_mismatches.fetch_add(1);
+    if (hc_shadow_failure_.empty()) {
+      hc_shadow_failure_ = diff + " at frame " + u64(out->frame);
+      log_line("hc-shadow-mismatch: " + hc_shadow_failure_);
+    }
+  }
+}
+
+}  // namespace rs
+}  // namespace grc

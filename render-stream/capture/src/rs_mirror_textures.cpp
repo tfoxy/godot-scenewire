@@ -1,0 +1,1321 @@
+#include "rs_mirror.h"
+
+#include "rs_command_digest.h"
+#include "rs_flipbooks.h"
+#include "rs_texture_delivery.h"
+#include "rs_texture_release.h"
+#include "rs_texture_worker.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <iterator>
+#include <map>
+#include <set>
+#include <cstring>
+#include <memory>
+#include <utility>
+
+#include "rs2_codec.h"
+#include "rs2_diff.h"
+#include "rs_sha256.h"
+#include "rs_shader_payload.h"
+#include "rs_records.h"
+#include "rs_texture_payload.h"
+#include "rs_mirror_internal.h"
+
+namespace grc {
+namespace rs {
+
+using namespace rs2;  // NOLINT: the wire types are the mirror's own types
+
+// --- textures (G2b2) ----------------------------------------------------------------
+
+namespace {
+
+bool reason_from_text(const std::string &text, TextureReason *out) {
+  static const std::pair<const char *, TextureReason> kReasons[] = {
+      {"unsupported-format", TextureReason::UnsupportedFormat},
+      {"payload-too-large", TextureReason::PayloadTooLarge},
+      {"payload-unavailable", TextureReason::PayloadUnavailable},
+      {"update-shape-mismatch", TextureReason::UpdateShapeMismatch},
+      {"layered-update", TextureReason::LayeredUpdate},
+      {"unknown-texture", TextureReason::UnknownTexture},
+      {"canvas-texture-channel", TextureReason::CanvasTextureChannel},
+  };
+  for (const auto &entry : kReasons) {
+    if (text == entry.first) {
+      *out = entry.second;
+      return true;
+    }
+  }
+  return false;
+}
+
+// The hook log's shape rule (rs_resource_log.cpp same_shape), so both registries accept and
+// refuse the same updates.
+bool same_shape(const PayloadCopy &a, const PayloadCopy &b) {
+  return a.format == b.format && a.width == b.width && a.height == b.height &&
+         a.mipmaps_known == b.mipmaps_known && a.mipmaps == b.mipmaps && a.format >= 0 &&
+         a.width >= 0 && a.height >= 0;
+}
+
+// The status and payload a copy gives an image texture.
+void take_copy(const PayloadCopy &copy, PayloadPtr bytes, TextureStatus *status, bool *has_reason,
+               TextureReason *reason, PayloadPtr *held, bool pending = false) {
+  if (copy.status == "ok" && (bytes != nullptr || pending)) {
+    *status = TextureStatus::Ok;
+    *has_reason = false;
+    *held = std::move(bytes);
+    return;
+  }
+  *status = TextureStatus::Unsupported;
+  *has_reason = true;
+  if (!reason_from_text(copy.reason, reason)) {
+    *reason = TextureReason::PayloadUnavailable;
+  }
+  held->reset();
+}
+
+}  // namespace
+
+bool Mirror::omits(const char *op, std::uint64_t frame) const {
+  if (!omit_armed_.load(std::memory_order_acquire)) {
+    return false;  // HC6: no omit-op sabotage this session; no lock
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  return omit_op_matches(op, frame);
+}
+
+Mirror::Texture *Mirror::find_texture(std::uint64_t rid) {
+  const auto it = texture_by_rid_.find(rid);
+  return it == texture_by_rid_.end() ? nullptr : textures_.mut(it->second);  // HC4b: marks
+}
+
+bool Mirror::texture_ref(std::uint64_t rid, bool *has_tex, std::uint32_t *tex) const {
+  if (rid == 0) {
+    *has_tex = false;
+    *tex = 0;
+    return true;
+  }
+  const auto it = texture_by_rid_.find(rid);
+  if (it == texture_by_rid_.end()) {
+    return false;
+  }
+  *has_tex = true;
+  *tex = it->second;
+  return true;
+}
+
+bool Mirror::texture_referenced(std::uint32_t id) const {
+  for (const auto &entry : items_.all()) {
+    for (const Command &command : entry.second.state.commands) {
+      if (names_texture(command) && command.has_tex && command.tex == id) {
+        return true;
+      }
+    }
+  }
+  // G55d: a material's rid parameter, an item's rid instance parameter and a shader's default
+  // texture also keep it (each names it by id on the wire).
+  for (const auto &entry : materials_) {
+    for (const auto &param : entry.second.params) {
+      if (param.second.ok && param.second.param.has_tex && param.second.param.tex == id) {
+        return true;
+      }
+    }
+  }
+  for (const auto &entry : items_.all()) {
+    for (const auto &param : entry.second.instance_params) {
+      if (param.second.has_tex && param.second.tex == id) {
+        return true;
+      }
+    }
+  }
+  for (const auto &entry : shaders_) {
+    for (const auto &ref : entry.second.default_textures) {
+      if (ref.second == id) {
+        return true;
+      }
+    }
+  }
+  // G2d: a canvas texture's diffuse channel also keeps its target alive (a
+  // freed image a CanvasTexture still names becomes a tombstone too).
+  for (const auto &entry : textures_) {
+    const Texture &texture = entry.second;
+    if (texture.kind == TextureKind::Canvas && texture.has_diffuse &&
+        texture.diffuse_id == id) {
+      return true;
+    }
+    // VS2 (VS1 decision 3): a proxy keeps its target, a freed one included, as a tombstone.
+    if (texture.kind == TextureKind::Proxy && texture.status != TextureStatus::Freed &&
+        texture.has_target && texture.target_id == id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Mirror::reset_basis(Texture *texture) {
+  texture->basis.reset();
+  texture->uastc_hash.clear();
+  texture->uastc_params.clear();
+  texture->uastc_bytes.reset();
+  texture->uastc_opacity = {};
+  texture->basis_result = BasisResult::Pending;
+}
+
+void Mirror::set_basis_submit(BasisSubmit submit) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  basis_submit_ = std::move(submit);
+}
+
+std::vector<BasisJobPtr> Mirror::basis_jobs() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<BasisJobPtr> out;
+  for (const auto &entry : textures_) {
+    if (entry.second.basis != nullptr && !entry.second.basis->done()) {
+      out.push_back(entry.second.basis);
+    }
+  }
+  return out;
+}
+
+bool Mirror::preview_current(std::uint32_t id, std::uint64_t rid, std::uint64_t version,
+                             const std::string &hash, std::uint64_t *current_version) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (rid) {
+    const auto found = texture_by_rid_.find(rid);
+    if (found == texture_by_rid_.end()) return false;
+    id = found->second;
+  }
+  const auto *texture = textures_.find(id);
+  if (!texture || texture->status != rs2::TextureStatus::Ok ||
+      texture->kind != rs2::TextureKind::Image || (version && texture->version != version)) return false;
+  const bool valid = texture->job ? texture->job->done() && !texture->job->mispredict() && texture->job->actual().hash == hash
+                                  : texture->copy.hash == hash;
+  if (valid && current_version) *current_version = texture->version;
+  return valid;
+}
+
+BasisResult Mirror::basis_prepare_result(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = texture_by_rid_.find(rid);
+  const auto *texture = found == texture_by_rid_.end() ? nullptr : textures_.find(found->second);
+  if (!texture || texture->kind != TextureKind::Image) {
+    return BasisResult::Unavailable;
+  }
+  if (texture->status == TextureStatus::Unsupported && texture->has_reason &&
+      texture->reason == TextureReason::UnsupportedFormat) {
+    return BasisResult::Format;
+  }
+  if (texture->status != TextureStatus::Ok) {
+    return BasisResult::Unavailable;
+  }
+  if (texture->job && texture->job->done() && texture->job->mispredict()) {
+    return BasisResult::Failed;
+  }
+  if (!texture->job && !texture->bytes) {
+    return BasisResult::Unavailable;
+  }
+  return texture->basis_result;
+}
+
+std::size_t Mirror::service_basis(bool attach, bool wait) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  if (!basis_submit_) {
+    return 0;
+  }
+  const BasisConfig config = texture_delivery_basis_config();
+  if (wait) {
+    // G8kf: the test knob's frame first waits for the texture workers too, so every image has its
+    // hash (and its encode queued) whatever the machine's speed.
+    for (auto &entry : textures_) {
+      if (entry.second.job != nullptr) {
+        entry.second.job->wait();
+      }
+    }
+  }
+  // 1. Start: every settled ok image whose current content has no Basis outcome yet (D12). HC4b:
+  // settling and recovering change only textures in tex_jobbed_, which every snapshot revisits;
+  // the attach below marks what it changes.
+  for (auto &entry : textures_.unmarked()) {
+    Texture &texture = entry.second;
+    settle(&texture);
+    if (resolve_pending(&texture)) {
+      ++epoch_;  // G8kf: the encode below is of the version the receivers will see
+    }
+    if (texture.kind != TextureKind::Image || texture.status != TextureStatus::Ok ||
+        texture.basis_result != BasisResult::Pending || texture.basis != nullptr ||
+        texture.bytes == nullptr || texture.job != nullptr) {
+      continue;
+    }
+    const char *format = image_format_name(texture.copy.format);
+    const std::string name = format != nullptr ? format : "";
+    const bool mipmaps = texture.copy.mipmaps_known && texture.copy.mipmaps;
+    const BasisResult decline = basis_decline(name, texture.copy.width, texture.copy.height,
+                                               texture.updated, config.min_px);
+    if (decline != BasisResult::Pending) {
+      texture.basis_result = decline;
+      texture_delivery_note_basis_decline(decline);
+      continue;
+    }
+    BasisJobPtr job = std::make_shared<BasisJob>(texture.id, texture.version, texture.copy.hash,
+                                                 texture.bytes, name, texture.copy.width,
+                                                 texture.copy.height, mipmaps,
+                                                 texture.copy.source_key);
+    if (!basis_submit_(job)) {
+      continue;  // the pool is not running: try again at the next callback
+    }
+    texture_delivery_note_basis_submit();
+    texture.basis = std::move(job);
+  }
+  // 2. Wait (outside the lock: hooks on other threads keep going; workers never take it).
+  if (wait) {
+    std::vector<BasisJobPtr> pending;
+    for (const auto &entry : textures_) {
+      if (entry.second.basis != nullptr) {
+        pending.push_back(entry.second.basis);
+      }
+    }
+    lock.unlock();
+    for (const BasisJobPtr &job : pending) {
+      job->wait();
+    }
+    lock.lock();
+  }
+  if (!attach) {
+    return 0;
+  }
+  // 3. Attach: a finished encode of the content the entry still has (D6: equal version).
+  std::size_t attached = 0;
+  for (auto &entry : textures_.unmarked()) {
+    Texture &texture = entry.second;
+    if (texture.basis == nullptr || !texture.basis->done()) {
+      continue;
+    }
+    const BasisJobPtr job = std::move(texture.basis);
+    texture.basis.reset();
+    const BasisJob::Outcome &outcome = job->outcome();
+    if (outcome.error == "abandoned") {
+      continue;
+    }
+    const bool current = texture.kind == TextureKind::Image &&
+                         texture.status == TextureStatus::Ok &&
+                         texture.version == job->version() &&
+                         texture.copy.hash == job->source_hash();
+    if (!current) {
+      texture_delivery_note_basis_result(false, true, *job);
+      continue;  // the content changed meanwhile and reset its Basis result
+    }
+    if (!outcome.ok || outcome.ktx2 == nullptr || outcome.hash == texture.copy.hash) {
+      texture.basis_result = outcome.lookup_miss ? BasisResult::CacheMiss : BasisResult::Failed;
+      texture_delivery_note_basis_result(false, false, *job);
+      continue;
+    }
+    textures_.mark(entry.first, &texture);  // HC4b: a new variant
+    texture.uastc_hash = outcome.hash;
+    texture.uastc_params = outcome.params;
+    texture.uastc_bytes = outcome.ktx2;
+    texture.uastc_opacity = outcome.opacity;
+    if (outcome.store_failed) {
+      texture.basis_result = BasisResult::StoreFailed;
+    } else {
+      texture.basis_result = outcome.cache == "hit" ? BasisResult::CacheHit : BasisResult::Encoded;
+    }
+    texture_delivery_note_basis_result(true, false, *job);
+    ++attached;
+  }
+  if (attached != 0) {
+    ++epoch_;
+  }
+  return attached;
+}
+
+namespace {
+// The size_override an image entry of this shape carries: the logical size when it differs from
+// the payload's (width, height), else none (render-stream-15.md "Size override").
+bool carried_override(std::uint16_t ow, std::uint16_t oh, std::int64_t width, std::int64_t height) {
+  return ow != 0 && (ow != width || oh != height);
+}
+}  // namespace
+
+void Mirror::settle(Texture *texture) {
+  // A mispredicted job stays pending, so the snapshot's resolve_captured() reports it.
+  if (texture->job == nullptr || !texture->job->done() || texture->job->mispredict()) {
+    return;
+  }
+  texture->job->fill(&texture->copy);
+  texture->bytes = texture->job->bytes();
+  texture->job.reset();
+}
+
+void Mirror::set_publish_pending(bool on) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  publish_pending_ = on;
+  pub_valid_ = false;  // HC4a: item-level entries read the pending set; rebuild
+}
+
+std::uint64_t Mirror::pending_published() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return pending_published_;
+}
+
+void Mirror::service_pending() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  bool moved = false;
+  // HC4b: a texture with a pending version is in tex_jobbed_ (the snapshot that carried it
+  // pending put it there), and every snapshot revisits those.
+  Mirror::ResMap<Texture>::Map &textures = textures_.unmarked();
+  for (std::uint32_t id : tex_jobbed_) {
+    const auto it = textures.find(id);
+    if (it == textures.end() || it->second.pending_version == 0) {
+      continue;
+    }
+    Texture &texture = it->second;
+    settle(&texture);
+    moved = resolve_pending(&texture) || moved;
+  }
+  if (moved) {
+    ++epoch_;
+  }
+}
+
+TextureEntry Mirror::wire_entry(const Texture &texture) {
+  TextureEntry out;
+  out.id = texture.id;
+  out.kind = texture.kind;
+  out.status = texture.status;
+  out.version = texture.version;
+  out.origin = texture.origin;  // G8r
+  out.adopted_content = texture.adopted_content;
+  if (texture.kind == TextureKind::Canvas) {
+    // render-stream-2.md "Texture" field table: a canvas entry carries no shape, but keeps its
+    // {diffuse, filter, repeat} (and reason, if unsupported) while status isn't freed.
+    if (texture.status != TextureStatus::Freed) {
+      out.has_canvas = true;
+      out.canvas.has_diffuse = texture.has_diffuse;
+      out.canvas.diffuse = texture.diffuse_id;
+      out.canvas.filter = texture.filter;
+      out.canvas.repeat = texture.repeat;
+      if (texture.status == TextureStatus::Unsupported) {
+        out.has_reason = texture.has_reason;
+        out.reason = texture.reason;
+      }
+    }
+    return out;
+  }
+  if (texture.kind == TextureKind::Viewport || texture.kind == TextureKind::Proxy) {
+    // render-stream-16.md "Texture kinds": no shape, hash, format, payload or variants; the kind
+    // key (a freed entry keeps its last value); an unsupported proxy's reason.
+    out.viewport = texture.kind == TextureKind::Viewport ? texture.viewport_id : 0;
+    out.has_target = texture.kind == TextureKind::Proxy && texture.has_target;
+    out.target = out.has_target ? texture.target_id : 0;
+    if (texture.status == TextureStatus::Unsupported) {
+      out.has_reason = texture.has_reason;
+      out.reason = texture.reason;
+    }
+    return out;
+  }
+  if (texture.status == TextureStatus::Freed || texture.kind != TextureKind::Image) {
+    // render-stream-2.md "Texture" field table: placeholders and tombstones carry no shape.
+    return out;
+  }
+  const PayloadCopy &copy = texture.copy;
+  const char *format = image_format_name(copy.format);
+  out.has_format = format != nullptr;
+  out.format = format != nullptr ? format : "";
+  out.width = static_cast<std::int32_t>(std::max<std::int64_t>(copy.width, 0));
+  out.height = static_cast<std::int32_t>(std::max<std::int64_t>(copy.height, 0));
+  out.mipmaps = copy.mipmaps_known && copy.mipmaps;
+  if (texture.status == TextureStatus::Ok) {
+    if (carried_override(texture.override_w, texture.override_h, out.width, out.height)) {
+      out.size_override_w = texture.override_w;  // render-stream-15.md (only a /15 mirror sets it)
+      out.size_override_h = texture.override_h;
+    }
+    out.has_hash = true;
+    out.hash = copy.hash;
+    // G8t (render-stream-8.md "Resource tables"): a host decode names its source format; the
+    // codec writes the key at /8 only, and D2 keeps a decode policy off every other version.
+    const char *source = copy.source_format >= 0 ? image_format_name(copy.source_format) : nullptr;
+    out.has_source_format = source != nullptr;
+    out.source_format = source != nullptr ? source : "";
+    out.payload_bytes = static_cast<std::uint64_t>(std::max<std::int64_t>(copy.payload_bytes, 0));
+    // G8k9 (render-stream-9.md "Texture entries"): the delivery seam's variants, written at /9
+    // only. The seam offers nothing yet, so every entry stays `decoded` alone.
+    VariantRequest request;
+    request.id = texture.id;
+    request.hash = copy.hash;
+    request.format = out.format;
+    request.width = out.width;
+    request.height = out.height;
+    request.mipmaps = out.mipmaps;
+    request.version = texture.version;
+    // G8kp: the hooked block bytes, when the hook kept them (a /9 passthrough stream).
+    request.block.opacity_hash = copy.opacity_hash;
+    request.block.opacity_payload_bytes = copy.opacity_payload_bytes;
+    request.block.hash = copy.block_hash;
+    request.block.format = copy.block_format;
+    request.block.payload_bytes =
+        static_cast<std::uint64_t>(std::max<std::int64_t>(copy.block_payload_bytes, 0));
+    // G8ku: the lazy uastc variant, once attached (service_basis).
+    request.uastc_hash = texture.uastc_hash;
+    request.uastc_params = texture.uastc_params;
+    request.uastc_opacity_hash = texture.uastc_opacity.hash;
+    request.uastc_opacity_payload_bytes = texture.uastc_opacity.payload_bytes;
+    request.uastc_payload_bytes =
+        texture.uastc_bytes != nullptr ? static_cast<std::uint64_t>(texture.uastc_bytes->size()) : 0;
+    out.variants = texture_variants(request);
+  } else {
+    out.has_reason = texture.has_reason;
+    out.reason = texture.reason;
+  }
+  return out;
+}
+
+flipbooks::Image Mirror::flipbook_image(const PayloadCopy &copy, PayloadPtr bytes,
+                                        std::int32_t width, std::int32_t height,
+                                        std::uint64_t version, bool pending) {
+  Texture texture;
+  texture.origin = Origin::Adopted;
+  texture.adopted_content = AdoptedContent::Current;
+  texture.version = version;
+  texture.copy = copy;
+  if (width > 0 && height > 0 && width <= 65535 && height <= 65535) {
+    texture.override_w = static_cast<std::uint16_t>(width);
+    texture.override_h = static_cast<std::uint16_t>(height);
+  }
+  take_copy(copy, std::move(bytes), &texture.status, &texture.has_reason, &texture.reason, &texture.bytes);
+  if (pending) {
+    texture.reason = TextureReason::DeliveryPending;
+  }
+  flipbooks::Image image;
+  image.entry = wire_entry(texture);
+  if (texture.bytes) {
+    image.payloads.set(texture.copy.hash, texture.bytes);
+    for (const auto &variant : image.entry.variants) {
+      if (variant.hash == copy.block_hash && copy.block_bytes) {
+        image.payloads.set(variant.hash, copy.block_bytes);
+      }
+      if (variant.opacity_hash == copy.opacity_hash && copy.opacity_bytes) {
+        image.payloads.set(variant.opacity_hash, copy.opacity_bytes);
+      }
+    }
+  }
+  return image;
+}
+
+std::uint32_t Mirror::flipbook_texture_id(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = texture_by_rid_.find(rid);
+  return it == texture_by_rid_.end() ? 0 : it->second;
+}
+
+void Mirror::add_texture_rect(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
+                              bool tile, const Color4 &modulate, bool transpose,
+                              std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_add_texture_rect";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  Item *item = item_for(rid, kOp, frame);
+  if (item == nullptr) {
+    return;
+  }
+  // HC6: built in place (nothing from here to the end of the call has a side effect).
+  Command *placed = emplace_command(item, frame);
+  if (placed == nullptr) {
+    return;
+  }
+  Command &command = *placed;
+  if (texture == 0 && canvas_texture_headless_) {
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::CanvasTextureHeadless;
+  } else if (!texture_ref(texture, &command.has_tex, &command.tex)) {
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::UnknownTexture;
+    note_command_recover(texture, *item, kOp, CommandKind::AddTextureRect,
+                         item->state.commands.size() - 1);
+  } else {
+    note_proxy_use(command.tex, item->rid);  // VS2: an unresolved proxy gains a consumer
+    command.kind = CommandKind::AddTextureRect;
+  }
+  command.tile = tile;
+  command.transpose = transpose;
+  command.rect = rect;
+  command.modulate = modulate;
+}
+
+void Mirror::add_texture_rect_region(std::uint64_t rid, const Rect4 &rect, std::uint64_t texture,
+                                     const Rect4 &src, const Color4 &modulate, bool transpose,
+                                     bool clip_uv, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_add_texture_rect_region";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  Item *item = item_for(rid, kOp, frame);
+  if (item == nullptr) {
+    return;
+  }
+  // HC6: built in place (nothing from here to the end of the call has a side effect).
+  Command *placed = emplace_command(item, frame);
+  if (placed == nullptr) {
+    return;
+  }
+  Command &command = *placed;
+  if (texture == 0 && canvas_texture_headless_) {
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::CanvasTextureHeadless;
+  } else if (!texture_ref(texture, &command.has_tex, &command.tex)) {
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::UnknownTexture;
+    note_command_recover(texture, *item, kOp, CommandKind::AddTextureRectRegion,
+                         item->state.commands.size() - 1);
+  } else {
+    note_proxy_use(command.tex, item->rid);  // VS2: an unresolved proxy gains a consumer
+    command.kind = CommandKind::AddTextureRectRegion;
+  }
+  command.transpose = transpose;
+  command.clip_uv = clip_uv;
+  command.rect = perturbed_glyph(rect, frame);
+  command.src = src;
+  command.modulate = modulate;
+}
+
+void Mirror::add_msdf_texture_rect_region(std::uint64_t rid, const Rect4 &rect,
+                                          std::uint64_t texture, const Rect4 &src,
+                                          const Color4 &modulate, std::int32_t outline_size,
+                                          float px_range, float scale, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_add_msdf_texture_rect_region";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  Item *item = item_for(rid, kOp, frame);
+  if (item == nullptr) {
+    return;
+  }
+  // HC6: built in place (nothing from here to the end of the call has a side effect).
+  Command *placed = emplace_command(item, frame);
+  if (placed == nullptr) {
+    return;
+  }
+  Command &command = *placed;
+  if (texture == 0 && canvas_texture_headless_) {
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::CanvasTextureHeadless;
+  } else if (!texture_ref(texture, &command.has_tex, &command.tex)) {
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::UnknownTexture;
+    note_command_recover(texture, *item, kOp, CommandKind::AddMsdfTextureRectRegion,
+                         item->state.commands.size() - 1);
+  } else {
+    note_proxy_use(command.tex, item->rid);  // VS2: an unresolved proxy gains a consumer
+    command.kind = CommandKind::AddMsdfTextureRectRegion;
+  }
+  command.rect = perturbed_glyph(rect, frame);
+  command.src = src;
+  command.modulate = modulate;
+  command.msdf_outline = outline_size;
+  command.msdf_px_range = px_range;
+  command.msdf_scale = scale;
+}
+
+Rect4 Mirror::perturbed_glyph(const Rect4 &rect, std::uint64_t frame) const {
+  Rect4 out = rect;
+  if (perturb_glyph_frame_ != 0 && frame >= perturb_glyph_frame_) {
+    out[0] += 0.25f;  // rect.x + 0.25, recorded only
+  }
+  return out;
+}
+
+// --- render-stream/4 immediate geometry (G5d) ----------------------------------------------
+
+Point2 Mirror::perturbed_vertex(const Point2 &point, std::uint64_t frame) const {
+  Point2 out = point;
+  if (perturb_vertex_frame_ != 0 && frame >= perturb_vertex_frame_) {
+    out[0] += 1.0f;  // First point's x + 1.0, recorded only
+  }
+  return out;
+}
+
+bool Mirror::geometry_texture(std::uint64_t texture, const char *op, const Item &item,
+                              Command *command) {
+  if (texture == 0 && canvas_texture_headless_ && canvas_texture_created_) {
+    // D11: on a headless host that has created a canvas texture, RID() may be that texture.
+    command->kind = CommandKind::Unsupported;
+    command->name = op;
+    command->unsupported_reason = UnsupportedCmdReason::CanvasTextureHeadless;
+    return false;
+  }
+  if (!texture_ref(texture, &command->has_tex, &command->tex)) {
+    note_command_recover(texture, item, op, command->kind, item.state.commands.size());
+    command->kind = CommandKind::Unsupported;
+    command->name = op;
+    command->unsupported_reason = UnsupportedCmdReason::UnknownTexture;
+    return false;
+  }
+  note_proxy_use(command->tex, item.rid);  // VS2: an unresolved proxy gains a consumer
+  return true;
+}
+
+void Mirror::add_line(std::uint64_t rid, const Point2 &from, const Point2 &to, const Color4 &color,
+                      float width, bool antialiased, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Item *item = geometry_item(rid, "canvas_item_add_line", frame);
+  if (item == nullptr) {
+    return;
+  }
+  Command command;
+  command.kind = CommandKind::AddLine;
+  command.antialiased = antialiased;
+  command.line_from = perturbed_vertex(from, frame);
+  command.line_to = to;
+  command.color = color;
+  command.width = width;
+  push_command(item, std::move(command), frame);
+}
+
+void Mirror::add_polyline(std::uint64_t rid, std::vector<Point2> points,
+                          std::vector<Color4> colors, float width, bool antialiased,
+                          bool multiline, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Item *item = geometry_item(
+      rid, multiline ? "canvas_item_add_multiline" : "canvas_item_add_polyline", frame);
+  if (item == nullptr) {
+    return;
+  }
+  Command command;
+  command.kind = multiline ? CommandKind::AddMultiline : CommandKind::AddPolyline;
+  command.antialiased = antialiased;
+  command.width = width;
+  command.points = std::move(points);
+  if (!command.points.empty()) {
+    command.points[0] = perturbed_vertex(command.points[0], frame);
+  }
+  command.colors = std::move(colors);
+  push_command(item, std::move(command), frame);
+}
+
+void Mirror::add_circle(std::uint64_t rid, const Point2 &position, float radius,
+                        const Color4 &color, bool antialiased, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Item *item = geometry_item(rid, "canvas_item_add_circle", frame);
+  if (item == nullptr) {
+    return;
+  }
+  Command command;
+  command.kind = CommandKind::AddCircle;
+  command.antialiased = antialiased;
+  command.circle_position = position;  // Q3c: add_circle is outside perturb-vertex's scope
+  command.circle_radius = radius;
+  command.color = color;
+  push_command(item, std::move(command), frame);
+}
+
+void Mirror::add_primitive(std::uint64_t rid, std::vector<Point2> points,
+                           std::vector<Color4> colors, std::vector<Point2> uvs,
+                           std::uint64_t texture, bool polygon, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const char *op = polygon ? "canvas_item_add_polygon" : "canvas_item_add_primitive";
+  Item *item = geometry_item(rid, op, frame);
+  if (item == nullptr) {
+    return;
+  }
+  Command command;
+  command.kind = polygon ? CommandKind::AddPolygon : CommandKind::AddPrimitive;
+  command.points = std::move(points);
+  if (!command.points.empty()) {
+    command.points[0] = perturbed_vertex(command.points[0], frame);
+  }
+  command.colors = std::move(colors);
+  command.uvs = std::move(uvs);
+  geometry_texture(texture, op, *item, &command);
+  push_command(item, std::move(command), frame);
+}
+
+void Mirror::add_triangle_array(std::uint64_t rid, std::vector<std::int32_t> indices,
+                                std::vector<Point2> points, std::vector<Color4> colors,
+                                std::vector<Point2> uvs, bool skinned, std::uint64_t texture,
+                                std::int32_t count, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_add_triangle_array";
+  Item *item = geometry_item(rid, kOp, frame);
+  if (item == nullptr) {
+    return;
+  }
+  Command command;
+  command.kind = CommandKind::AddTriangleArray;
+  if (skinned) {
+    // D16: bones or weights make it skinned geometry, typed, not copied.
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::SkinnedGeometry;
+  } else {
+    command.indices = std::move(indices);
+    command.points = std::move(points);
+    if (!command.points.empty()) {
+      command.points[0] = perturbed_vertex(command.points[0], frame);
+    }
+    command.colors = std::move(colors);
+    command.uvs = std::move(uvs);
+    command.triangle_count = count;
+  }
+  if (command.kind != CommandKind::Unsupported)
+    geometry_texture(texture, kOp, *item, &command);
+  push_command(item, std::move(command), frame);
+}
+
+void Mirror::add_nine_patch(std::uint64_t rid, const Rect4 &rect, const Rect4 &source,
+                            std::uint64_t texture, const Point2 &margin_tl,
+                            const Point2 &margin_br, std::int32_t x_axis, std::int32_t y_axis,
+                            bool draw_center, const Color4 &modulate, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_add_nine_patch";
+  Item *item = geometry_item(rid, kOp, frame);
+  if (item == nullptr) {
+    return;
+  }
+  static const AxisStretchMode kModes[] = {AxisStretchMode::Stretch, AxisStretchMode::Tile,
+                                           AxisStretchMode::TileFit};
+  Command command;
+  command.kind = CommandKind::AddNinePatch;
+  if (x_axis < 0 || x_axis > 2 || y_axis < 0 || y_axis > 2) {
+    // RenderingServer::NinePatchAxisMode has three values; anything else has no wire spelling.
+    command.kind = CommandKind::Unsupported;
+    command.name = kOp;
+    command.unsupported_reason = UnsupportedCmdReason::UnsupportedOp;
+  } else {
+    command.rect = rect;
+    command.src = source;
+    command.np_margin_tl = margin_tl;
+    command.np_margin_br = margin_br;
+    command.x_axis = kModes[x_axis];
+    command.y_axis = kModes[y_axis];
+    command.draw_center = draw_center;
+    command.modulate = modulate;
+  }
+  if (command.kind != CommandKind::Unsupported)
+    geometry_texture(texture, kOp, *item, &command);
+  push_command(item, std::move(command), frame);
+}
+
+void Mirror::add_set_transform(std::uint64_t rid, const Xform &transform, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Item *item = geometry_item(rid, "canvas_item_add_set_transform", frame);
+  if (item == nullptr) {
+    return;
+  }
+  // HC6: built in place (nothing from here to the end of the call has a side effect).
+  Command *placed = emplace_command(item, frame);
+  if (placed == nullptr) {
+    return;
+  }
+  Command &command = *placed;
+  command.kind = CommandKind::AddSetTransform;
+  command.transform = transform;
+}
+
+void Mirror::add_clip_ignore(std::uint64_t rid, bool ignore, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Item *item = geometry_item(rid, "canvas_item_add_clip_ignore", frame);
+  if (item == nullptr) {
+    return;
+  }
+  // HC6: built in place (nothing from here to the end of the call has a side effect).
+  Command *placed = emplace_command(item, frame);
+  if (placed == nullptr) {
+    return;
+  }
+  Command &command = *placed;
+  command.kind = CommandKind::AddClipIgnore;
+  command.clip_ignore = ignore;
+}
+
+void Mirror::set_texture_filter(std::uint64_t rid, std::int32_t filter, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_set_default_texture_filter";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  Item *item = item_for(rid, kOp, frame);
+  if (item == nullptr || filter < 0 ||
+      filter > static_cast<std::int32_t>(Filter::LinearMipmapsAnisotropic)) {
+    return;
+  }
+  item->state.texture_filter = static_cast<Filter>(filter);
+}
+
+void Mirror::set_texture_repeat(std::uint64_t rid, std::int32_t repeat, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "canvas_item_set_default_texture_repeat";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  Item *item = item_for(rid, kOp, frame);
+  if (item == nullptr || repeat < 0 || repeat > static_cast<std::int32_t>(Repeat::Mirror)) {
+    return;
+  }
+  item->state.texture_repeat = static_cast<Repeat>(repeat);
+}
+
+void Mirror::set_texture_defaults(Filter filter, Repeat repeat) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++epoch_;
+  if (filter != Filter::Default) {
+    default_filter_ = filter;
+  }
+  if (repeat != Repeat::Default) {
+    default_repeat_ = repeat;
+  }
+}
+
+void Mirror::viewport_set_texture_filter(std::uint64_t viewport, std::int32_t filter,
+                                         std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "viewport_set_default_canvas_item_texture_filter";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  ViewportRec *vp = nullptr;
+  const int where = handler_viewport(viewport, kOp, frame, &vp);
+  if (where != 0 && where != 1) {
+    return;
+  }
+  if (filter <= 0 || filter > static_cast<std::int32_t>(Filter::LinearMipmapsAnisotropic)) {
+    return;
+  }
+  (vp != nullptr ? vp->entry.default_texture_filter : default_filter_) = static_cast<Filter>(filter);
+}
+
+void Mirror::viewport_set_texture_repeat(std::uint64_t viewport, std::int32_t repeat,
+                                         std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  static const char kOp[] = "viewport_set_default_canvas_item_texture_repeat";
+  if (dropped(kOp, frame)) {
+    return;
+  }
+  ViewportRec *vp = nullptr;
+  const int where = handler_viewport(viewport, kOp, frame, &vp);
+  if (where != 0 && where != 1) {
+    return;
+  }
+  if (repeat <= 0 || repeat > static_cast<std::int32_t>(Repeat::Mirror)) {
+    return;
+  }
+  (vp != nullptr ? vp->entry.default_texture_repeat : default_repeat_) = static_cast<Repeat>(repeat);
+}
+
+void Mirror::texture_2d_create(std::uint64_t rid, const PayloadCopy &copy, PayloadPtr bytes,
+                               std::uint64_t frame, std::shared_ptr<TextureJob> job) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (rid == 0 || dropped_identity("texture_2d_create", frame)) {
+    return;
+  }
+  const auto stale = texture_by_rid_.find(rid);
+  if (stale != texture_by_rid_.end()) {
+    retire_texture(stale->second);  // a recycled RID value: the old id is gone
+  }
+  Texture texture;
+  texture.id = next_texture_id_++;
+  texture.rid = rid;
+  texture.kind = TextureKind::Image;
+  texture.version = 1;
+  texture.copy = copy;
+  take_copy(copy, std::move(bytes), &texture.status, &texture.has_reason, &texture.reason,
+            &texture.bytes, job != nullptr);
+  if (texture.status == TextureStatus::Ok && job != nullptr) {
+    texture.job = std::move(job);
+  }
+  if (hint_watch_ && texture.status == TextureStatus::Ok) {
+    hint_watched_.push_back({texture.id, texture.job, texture.bytes});
+  }
+  texture_by_rid_[rid] = texture.id;
+  textures_.emplace(texture.id, std::move(texture));
+}
+
+void Mirror::set_hint_watch(bool on) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  hint_watch_ = on;
+  hint_watched_.clear();
+}
+
+void Mirror::poll_hint_sources(std::vector<HintSource> *out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::size_t keep = 0;
+  for (std::size_t i = 0; i < hint_watched_.size(); ++i) {
+    HintWatch &w = hint_watched_[i];
+    const Texture *texture = std::as_const(textures_).find(w.id);
+    if (texture == nullptr || texture->rid == 0 || texture->kind != TextureKind::Image ||
+        texture->status != TextureStatus::Ok || texture->updated) {
+      continue;  // freed, retired, failed or updated: not the created content any more
+    }
+    // Still the created content: its own worker (pending or settled by a snapshot) or bytes.
+    bool same = false;
+    if (w.job != nullptr) {
+      same = texture->job == w.job ||
+             (w.job->done() && texture->job == nullptr && texture->bytes != nullptr &&
+              texture->bytes == w.job->bytes());
+    } else {
+      same = texture->job == nullptr && texture->bytes != nullptr && texture->bytes == w.bytes;
+    }
+    if (!same) {
+      continue;
+    }
+    if (w.job != nullptr && !w.job->done()) {
+      hint_watched_[keep++] = std::move(w);  // not at rest yet
+      continue;
+    }
+    if (w.job != nullptr && w.job->mispredict()) {
+      continue;
+    }
+    Texture settled = *texture;  // a copy: the table is left as it is
+    if (settled.job != nullptr) {
+      settled.job->fill(&settled.copy);
+      settled.bytes = settled.job->bytes();
+      settled.job.reset();
+    }
+    if (settled.bytes == nullptr) {
+      continue;
+    }
+    HintSource source;
+    source.rid = settled.rid;
+    source.entry = wire_entry(settled);
+    source.body = settled.bytes;
+    variant_bodies_of(source.entry, settled.copy, settled.uastc_hash, settled.uastc_bytes,
+                      settled.uastc_opacity, [&](const auto &hash, const auto &body) {
+                        source.variant_bodies.emplace_back(hash, body);
+                      });
+    out->push_back(std::move(source));
+  }
+  hint_watched_.resize(keep);
+}
+
+int Mirror::texture_hash(std::uint64_t rid, std::string *hash) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  hash->clear();
+  const auto it = texture_by_rid_.find(rid);
+  if (it == texture_by_rid_.end()) {
+    return 0;
+  }
+  const Texture *texture = textures_.find(it->second);
+  if (texture == nullptr || texture->kind != TextureKind::Image ||
+      texture->status != TextureStatus::Ok) {
+    return texture == nullptr ? 0 : 2;
+  }
+  if (texture->job == nullptr) {
+    *hash = texture->copy.hash;
+  } else if (texture->job->done() && !texture->job->mispredict()) {
+    *hash = texture->job->actual().hash;
+  }
+  return 1;
+}
+
+rs2::TextureEntry Mirror::ok_image_entry(const PayloadCopy &copy,
+                                         std::vector<std::pair<std::string, PayloadPtr>> *bodies) {
+  Texture texture;
+  texture.kind = TextureKind::Image;
+  texture.status = TextureStatus::Ok;
+  texture.copy = copy;
+  rs2::TextureEntry entry = wire_entry(texture);
+  if (bodies != nullptr) {
+    variant_bodies_of(entry, copy, {}, nullptr, {}, [&](const auto &hash, const auto &body) {
+      bodies->emplace_back(hash, body);
+    });
+  }
+  return entry;
+}
+
+RecoverInfo Mirror::texture_adopt(std::uint64_t rid, const PayloadCopy &copy, PayloadPtr bytes,
+                           AdoptedContent content, std::uint64_t frame,
+                           std::shared_ptr<TextureJob> job) {
+  (void)frame;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (rid == 0 || texture_by_rid_.count(rid) != 0) {
+    return {};  // adoption only ever names a RID the table does not hold
+  }
+  ++epoch_;
+  Texture texture;
+  texture.id = next_texture_id_++;
+  texture.rid = rid;
+  texture.kind = TextureKind::Image;
+  texture.version = 1;
+  texture.origin = Origin::Adopted;
+  texture.adopted_content = content == AdoptedContent::None ? AdoptedContent::Creation : content;
+  texture.copy = copy;
+  take_copy(copy, std::move(bytes), &texture.status, &texture.has_reason, &texture.reason,
+            &texture.bytes, job != nullptr);
+  if (texture.status == TextureStatus::Ok && job != nullptr) {
+    texture.job = std::move(job);
+  }
+  texture_by_rid_[rid] = texture.id;
+  const auto id = texture.id;
+  textures_.emplace(texture.id, std::move(texture));
+  if (!recover_index_.empty() || !staged_recover_index_.empty())
+    return resolve_recover_locked(rid, RecoverBy::Adopt);
+  return {id, 0, 0, false};
+}
+
+bool Mirror::knows_texture(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return texture_by_rid_.count(rid) != 0;
+}
+
+bool Mirror::knows_item(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return item_by_rid_.count(rid) != 0;
+}
+
+bool Mirror::knows_mesh(std::uint64_t rid) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return mesh_by_rid_.count(rid) != 0;
+}
+
+void Mirror::texture_2d_placeholder_create(std::uint64_t rid, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (rid == 0 || dropped_identity("texture_2d_placeholder_create", frame)) {
+    return;
+  }
+  const auto stale = texture_by_rid_.find(rid);
+  if (stale != texture_by_rid_.end()) {
+    retire_texture(stale->second);
+  }
+  Texture texture;
+  texture.id = next_texture_id_++;
+  texture.rid = rid;
+  texture.kind = TextureKind::Placeholder;
+  texture.status = TextureStatus::Ok;
+  texture.version = 1;
+  texture_by_rid_[rid] = texture.id;
+  textures_.emplace(texture.id, std::move(texture));
+}
+
+void Mirror::adopt_placeholder(std::uint64_t rid, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  (void)frame;
+  if (!viewports_live_ || rid == 0 || texture_by_rid_.count(rid) != 0) {
+    return;
+  }
+  ++epoch_;
+  Texture texture;
+  texture.id = next_texture_id_++;
+  texture.rid = rid;
+  texture.kind = TextureKind::Placeholder;
+  texture.status = TextureStatus::Ok;
+  texture.version = 1;
+  texture.origin = Origin::Adopted;
+  texture.adopted_content = AdoptedContent::Current;
+  texture_by_rid_[rid] = texture.id;
+  textures_.emplace(texture.id, std::move(texture));
+}
+
+void Mirror::texture_2d_update(std::uint64_t rid, const PayloadCopy &copy, PayloadPtr bytes,
+                               int layer, std::uint64_t frame, std::shared_ptr<TextureJob> job) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (omit_op_matches("texture_2d_update", frame)) {
+    ++stats_.dropped_omit_op;
+    return;
+  }
+  Texture *texture = find_texture(rid);
+  if (texture == nullptr) {
+    // An update to a texture the capture never saw created changes nothing the stream shows.
+    ++stats_.texture_update_unknown;
+    return;
+  }
+  if (texture->kind == TextureKind::Proxy) {
+    return;  // VS2: a proxy has no content of its own (the dummy and GLES3 keep the target's)
+  }
+  ++epoch_;
+  texture->version += 1;
+  // G8kw: the shape compared below is the hook's (predicted) one, never the worker's content, so
+  // a pending previous copy decides exactly as a finished one; its own job is superseded.
+  texture->job.reset();
+  // G8ku (D6, D12(a)): the content changed, so its variants reset, and an updated texture never
+  // gets a Basis variant again (an encode still running is discarded when it finishes).
+  reset_basis(texture);
+  texture->updated = true;
+  if (layer != 0) {
+    texture->status = TextureStatus::Unsupported;
+    texture->has_reason = true;
+    texture->reason = TextureReason::LayeredUpdate;
+    texture->bytes.reset();
+  } else if (texture->kind != TextureKind::Image || !same_shape(texture->copy, copy)) {
+    texture->status = TextureStatus::Unsupported;
+    texture->has_reason = true;
+    texture->reason = TextureReason::UpdateShapeMismatch;
+    texture->bytes.reset();
+  } else {
+    texture->copy = copy;
+    // G8r: an accepted update replaces the whole content (layer 0, same shape), so an adopted
+    // entry's bytes are the hooks' from here on.
+    if (texture->origin == Origin::Adopted) {
+      texture->adopted_content = AdoptedContent::Current;
+    }
+    take_copy(copy, std::move(bytes), &texture->status, &texture->has_reason, &texture->reason,
+              &texture->bytes, job != nullptr);
+    if (texture->status == TextureStatus::Ok && job != nullptr) {
+      texture->job = std::move(job);
+    }
+  }
+}
+
+void Mirror::copy_texture_content(Texture *t, const Texture *b) {
+  t->kind = b->kind;
+  t->status = b->status;
+  t->has_reason = b->has_reason;
+  t->reason = b->reason;
+  t->copy = b->copy;
+  t->bytes = b->bytes;
+  t->job = b->job;
+  // The content's pending encode and attached variants move with it.
+  t->updated = b->updated;
+  t->basis = b->basis;
+  t->uastc_hash = b->uastc_hash;
+  t->uastc_params = b->uastc_params;
+  t->uastc_bytes = b->uastc_bytes;
+  t->uastc_opacity = b->uastc_opacity;
+  t->basis_result = b->basis_result;
+  t->override_w = b->override_w;  // GLES3's texture_replace copies the whole struct
+  t->override_h = b->override_h;
+}
+
+void Mirror::texture_set_size_override(std::uint64_t rid, std::int32_t width,
+                                       std::int32_t height, std::uint64_t frame, bool bump) {
+  (void)frame;
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!v15_ || width < 1 || width > 16384 || height < 1 || height > 16384) {
+    return;
+  }
+  const auto it = texture_by_rid_.find(rid);
+  if (it == texture_by_rid_.end()) {
+    return;
+  }
+  const Texture *seen = std::as_const(textures_).find(it->second);
+  if (seen == nullptr || seen->kind != TextureKind::Image ||
+      (seen->override_w == width && seen->override_h == height)) {
+    return;
+  }
+  Texture *texture = textures_.mut(it->second);  // HC4b: marks
+  const bool before = carried_override(texture->override_w, texture->override_h,
+                                       texture->copy.width, texture->copy.height);
+  const std::uint16_t old_w = texture->override_w;
+  const std::uint16_t old_h = texture->override_h;
+  texture->override_w = static_cast<std::uint16_t>(width);
+  texture->override_h = static_cast<std::uint16_t>(height);
+  const bool after = carried_override(texture->override_w, texture->override_h,
+                                      texture->copy.width, texture->copy.height);
+  if (bump && (before != after ||
+               (after && (old_w != texture->override_w || old_h != texture->override_h)))) {
+    ++epoch_;
+    texture->version += 1;  // the entry's size_override changed
+  }
+}
+
+bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
+                                     std::uint64_t frame, RecoverInfo *out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (t_rid == b_rid || omit_op_matches("texture_replace", frame) ||
+      texture_by_rid_.count(t_rid) != 0) return false;
+  const Texture *b = find_texture(b_rid);
+  if (b == nullptr || b->kind == TextureKind::Proxy) return false;  // GLES3 refuses a proxy
+  Texture t;
+  t.id = next_texture_id_++;
+  t.rid = t_rid;
+  t.version = 1;
+  t.origin = Origin::Adopted;
+  t.adopted_content =
+      b->origin == Origin::Adopted ? b->adopted_content : AdoptedContent::Current;
+  copy_texture_content(&t, b);
+  ++epoch_;
+  const auto b_id = b->id;
+  texture_by_rid_[t_rid] = t.id;
+  const std::uint32_t t_id = t.id;
+  textures_.emplace(t.id, std::move(t));
+  for (auto &entry : textures_.unmarked()) {  // VS2: b's proxies now alias t (texture_storage.cpp)
+    Texture &proxy = entry.second;
+    if (proxy.kind == TextureKind::Proxy && proxy.status == TextureStatus::Ok &&
+        proxy.has_target && proxy.target_id == b_id) {
+      textures_.mark(entry.first, &proxy);
+      proxy.target_id = t_id;
+      ++proxy.version;
+    }
+  }
+  retire_texture(b_id);
+  *out = resolve_recover_locked(t_rid, RecoverBy::Replace);
+  return true;
+}
+
+void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint64_t frame) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (omit_op_matches("texture_replace", frame)) {
+    ++stats_.dropped_omit_op;
+    return;
+  }
+  if (t_rid == b_rid) {
+    return;  // a no-op in the engine (texture_storage.cpp:1402-1404)
+  }
+  Texture *t = find_texture(t_rid);
+  Texture *b = find_texture(b_rid);
+  if (t == nullptr && b == nullptr) {
+    return;
+  }
+  if ((t != nullptr && t->kind == TextureKind::Proxy) ||
+      (b != nullptr && b->kind == TextureKind::Proxy)) {
+    return;  // VS2: GLES3 refuses to replace a proxy or by a proxy (texture_storage.cpp)
+  }
+  ++epoch_;
+  if (t != nullptr) {
+    t->version += 1;
+    if (b != nullptr) {
+      copy_texture_content(t, b);
+      // G8r: t's content is now b's; an adopted t keeps origin and inherits b's trust.
+      if (t->origin == Origin::Adopted) {
+        t->adopted_content =
+            b->origin == Origin::Adopted ? b->adopted_content : AdoptedContent::Current;
+      }
+    } else {
+      t->status = TextureStatus::Unsupported;
+      t->has_reason = true;
+      t->reason = TextureReason::UnknownTexture;
+      t->bytes.reset();
+      t->job.reset();
+      reset_basis(t);
+    }
+  }
+  if (t != nullptr && b != nullptr) {
+    // VS2: the storage redirects b's proxies to t (texture_storage.cpp:1430-1432).
+    const std::uint32_t b_id = b->id;
+    const std::uint32_t t_id = t->id;
+    for (auto &entry : textures_.unmarked()) {
+      Texture &proxy = entry.second;
+      if (proxy.kind == TextureKind::Proxy && proxy.status == TextureStatus::Ok &&
+          proxy.has_target && proxy.target_id == b_id) {
+        textures_.mark(entry.first, &proxy);
+        proxy.target_id = t_id;
+        ++proxy.version;
+      }
+    }
+  }
+  if (b != nullptr) {
+    // The storage frees the by-texture itself (texture_storage.cpp:1434): its id leaves the
+    // table (or stays as a tombstone while a command still names it).
+    retire_texture(b->id);
+  }
+}
+
+// Retain pending commands' original arguments in the command list. A clear invalidates
+// positions from the previous recording.
+void Mirror::note_command_recover(std::uint64_t rid, const Item &item, const char *op,
+                                  CommandKind restore, std::size_t index) {
+  note_recover_locked(rid, {item.state.id, 1, op, index, item.command_generation, restore});
+}
+
+}  // namespace rs
+}  // namespace grc

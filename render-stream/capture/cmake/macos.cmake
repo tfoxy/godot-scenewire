@@ -134,7 +134,6 @@ function(grc_macos_engine_free_tests)
   set_tests_properties(calib_macho_self calib_macho_self_identity_sabotage PROPERTIES
     FIXTURES_REQUIRED macho_identity)
 
-  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/capture-sources.cmake)
   list(REMOVE_ITEM GRC_CAPTURE_SOURCES src/rs_platform_posix.cpp src/calib_fingerprint_posix.cpp)
   list(APPEND GRC_CAPTURE_SOURCES src/calib_fingerprint_darwin.cpp src/calib_live.cpp
     src/calib_derive.cpp src/macho_image.cpp src/pe_image.cpp)

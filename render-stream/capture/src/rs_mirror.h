@@ -1500,12 +1500,12 @@ class Mirror {
   // Identity taps: only omit-op applies. Advances the epoch when not dropped.
   void create_canvas(std::uint64_t rid, std::uint64_t frame, rs2::Origin origin);
   void create_item(std::uint64_t rid, std::uint64_t frame, rs2::Origin origin);
-  bool dropped_identity(const char *op, std::uint64_t frame);
+  inline bool dropped_identity(const char *op, std::uint64_t frame);
   // Mutation taps: omit-op, then omit-update. Advances the epoch when not dropped.
   bool dropped(const char *op, std::uint64_t frame);
-  bool omit_op_matches(const char *op, std::uint64_t frame) const;
+  inline bool omit_op_matches(const char *op, std::uint64_t frame) const;
   Item *find_item(std::uint64_t rid);  // HC4a: marks the item dirty
-  const Item *peek_item(std::uint64_t rid) const;  // HC4a: a read, no mark
+  inline const Item *peek_item(std::uint64_t rid) const;  // HC4a: a read, no mark
   bool find_target(std::uint64_t rid, Target *out) const;
   // Looks the item up for a mutating op: unknown -> unknown() (pre-existing-object, or counted
   // under Skip), an item untracked because of the cap -> silently ignored.
@@ -1541,14 +1541,14 @@ class Mirror {
   bool geometry_texture(std::uint64_t texture, const char *op, const Item &item,
                         rs2::Command *command);
   // Shared prologue of the /4 taps: the item to record into, or nullptr (dropped / unknown).
-  Item *geometry_item(std::uint64_t rid, const char *op, std::uint64_t frame);
+  inline Item *geometry_item(std::uint64_t rid, const char *op, std::uint64_t frame);
   // A texture argument as a command: tex id / null, or false for an unknown RID.
   bool texture_ref(std::uint64_t rid, bool *has_tex, std::uint32_t *tex) const;
   Texture *find_texture(std::uint64_t rid);
   bool texture_referenced(std::uint32_t id) const;
   // Takes `id` out of the table: a `freed` tombstone while a command names it,
   // gone otherwise.
-  void retire_texture(std::uint32_t id);
+  inline void retire_texture(std::uint32_t id);
   static rs2::TextureEntry wire_entry(const Texture &texture);
   // VS2 (mutex_ held). The live entry `vp` names for a new tap, or null: the root (ignored) or an
   // unknown RID (the unknown-RID rule, counted).
@@ -1568,7 +1568,7 @@ class Mirror {
   void note_proxy_use(std::uint32_t tex, std::uint64_t item) {
     if (!unresolved_untried_.empty() && unresolved_untried_.count(tex) != 0) queue_proxy_use(tex, item);
   }
-  void queue_proxy_use(std::uint32_t tex, std::uint64_t item);
+  inline void queue_proxy_use(std::uint32_t tex, std::uint64_t item);
   void queue_existing_consumers(std::uint32_t id);
   // Points proxy `t` (id `id`) at `target` (`ok`) or unresolved; true when the entry changed.
   bool point_proxy(std::uint32_t id, Texture *t, bool ok, std::uint32_t target);
@@ -1576,7 +1576,7 @@ class Mirror {
   // A new proxy entry for `proxy` (a recycled RID's old entry retired first).
   Texture *make_proxy(std::uint64_t proxy, rs2::Origin origin);
   // One hop through an `ok` proxy (render-stream-16.md "Derived unsupported-texture").
-  std::uint32_t read_through(std::uint32_t id) const;
+  inline std::uint32_t read_through(std::uint32_t id) const;
   // The generalized root-only handlers' viewport resolution: 0 the root, 1 a live entry (*out),
   // 2 not live (non-root-viewport recorded), 3 unknown (unknown-RID rule applied).
   int handler_viewport(std::uint64_t viewport, const char *op, std::uint64_t frame,
@@ -1585,7 +1585,7 @@ class Mirror {
   static void settle(Texture *texture);
   // G8kf: a texture a snapshot carried as `delivery-pending`, once its job is gone, takes its next
   // version (true when it did). Needs the lock.
-  static bool resolve_pending(Texture *texture);
+  static inline bool resolve_pending(Texture *texture);
   static void reset_basis(Texture *texture);  // G8ku: a content change drops the Basis state
   BasisSubmit basis_submit_;
   // Meshes (G5e).
@@ -1605,7 +1605,7 @@ class Mirror {
   // it as a dynamic surface's hash).
   const std::string &surface_hash(MeshSurf *surface, bool dynamic);
   // HC3: whether this snapshot computes the hashes of dynamic surfaces (set_dynamic_hash_readers).
-  bool dynamic_hashes_read() const;
+  inline bool dynamic_hashes_read() const;
   static void recompute_mesh_status(Mesh *mesh);
   bool mesh_referenced(std::uint32_t id) const;
   // Takes `id` out of the table: a `freed` tombstone while a command names it, gone otherwise.
@@ -1631,7 +1631,7 @@ class Mirror {
   static std::uint32_t multimesh_stride(const Multimesh &mm);
   bool multimesh_referenced(std::uint32_t id) const;
   // One accepted change of `mm` (version + 1, the epoch, the result).
-  void multimesh_moved(Multimesh *mm, MultimeshCall *out);
+  inline void multimesh_moved(Multimesh *mm, MultimeshCall *out);
   // The shadow's bytes changed at `frame`: the serial moves (stale-buffer aside).
   void multimesh_buffer_moved(Multimesh *mm, std::uint64_t frame);
   // A writable shadow, copied first when a published snapshot still shares it.
@@ -1645,7 +1645,7 @@ class Mirror {
   struct Particles;
   Particles *find_particles(std::uint64_t rid);
   bool particles_referenced(std::uint32_t id) const;
-  void particles_moved(Particles *p, ParticlesCall *out);
+  inline void particles_moved(Particles *p, ParticlesCall *out);
   rs2::ParticlesEntry wire_particles(const Particles &p, bool notes) const;
   void note_particles(const Particles &p, std::uint64_t frame);
   void retire_particles(Particles *p, std::uint64_t frame);
@@ -2209,6 +2209,18 @@ class Mirror {
   std::vector<rs2::UnsupportedRef> session_unsupported_;
   MirrorStats stats_;
 };
+
+inline const Mirror::Item *Mirror::peek_item(std::uint64_t rid) const {
+  const auto it = item_by_rid_.find(rid);
+  return it != item_by_rid_.end() ? it->second.item : nullptr;
+}
+
+inline void Mirror::queue_proxy_use(std::uint32_t tex, std::uint64_t item) {
+  const auto placed = proxy_uses_.emplace(tex, item);
+  if (!placed.second && placed.first->second == 0) {
+    placed.first->second = item;  // an item to search beats none
+  }
+}
 
 // --- process-wide mirror ------------------------------------------------------
 

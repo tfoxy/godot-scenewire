@@ -11,7 +11,7 @@ publishes it as render-stream records. Build it with `render-stream/scripts/buil
 | `entry.cpp`                                                                                                  | GDExtension entry point, the arming decision, stream start and stop, the per-frame callback, evidence files, live setup |
 | `hooks.cpp`, `vtable.*`, `iface.*`                                                                           | The recording hooks on the engine's rendering server, shadow vtables, the GDExtension C interface subset                |
 | `calib*.cpp`, `macho_image.*`, `pe_image.*`, `rs_canvas_texture_derive.*`                                    | Calibration records, process fingerprints and the live checks that gate any write into engine memory                    |
-| `rs_mirror.*`, `rs_registry.*`, `rs_adopt.*`, `rs_reload.*`, `rs_warm.*`, `rs_standby.*`                     | The retained canvas mirror, the late-arm resource registry, arm-time adoption of existing resources                     |
+| `rs_registry.*`, `rs_adopt.*`, `rs_reload.*`, `rs_warm.*`, `rs_standby.*`                                    | The late-arm resource registry and arm-time adoption of existing resources                                              |
 | `rs2_codec.*`, `rs2_diff.*`, `rs13_predict.*`, `rs_publish.*`, `rs_item_meta*.*`, `rs_gate8_policy.*`        | Wire encoding, diffing, record sinks, item metadata and the policy that selects the wire features                       |
 | `rs_texture_*.*`, `rs_basis_encode.*`, `rs_payload_rest.*`, `rs_hold.*`, `rs_evict.*`, `rs_resource_store.*` | Texture delivery, encoding, the cache, payloads at rest, the content-addressed store                                    |
 | `rs_live*.*`, `rs_ws.*`, `rs_http_coding.*`, `rs_expose.*`, `rs_carrier*.*`, `rs_net_module.*`               | Live delivery: credit windows, the WebSocket server, carriers, exposure policy                                          |
@@ -22,6 +22,22 @@ publishes it as render-stream records. Build it with `render-stream/scripts/buil
 
 `cmake/capture-sources.cmake` lists the library's sources. Tests that read a source file by path
 (`test/*-source-test.py`, `rs_detach_release`, `rs_standby`) name it in `CMakeLists.txt` or in the script.
+
+## The retained canvas mirror
+
+| Source                    | Owns                                                                                                  |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `rs_mirror.cpp`           | Session setup, process-wide mirror, canvas and item state, and basic drawing commands                 |
+| `rs_mirror_textures.cpp`  | Textures and proxies, textured drawing commands, texture filtering, texture adoption and placeholders |
+| `rs_mirror_meshes.cpp`    | Meshes, mesh surfaces and multimeshes                                                                 |
+| `rs_mirror_particles.cpp` | Particle emitters and particle commands                                                               |
+| `rs_mirror_materials.cpp` | Canvas textures, shaders, materials, and shader and material adoption                                 |
+| `rs_mirror_publish.cpp`   | Published item and canvas state, full walks and shadow comparisons                                    |
+| `rs_mirror_snapshot.cpp`  | Snapshot assembly, resource publication and resource recovery                                         |
+| `rs_mirror_surfaces.cpp`  | Viewport surfaces, render targets and viewport 3D state                                               |
+
+`rs_mirror_internal.h` defines the shared helpers and nine inline member functions used by the mirror sources.
+`rs_mirror.h` defines `peek_item` and `queue_proxy_use` inline so the wrappers in that header can call them.
 
 ## Finding an entry point
 
@@ -46,13 +62,13 @@ The big files are searched by symbol, not by line number. One narrow search find
 | A texture hook                                       | `texture_2d_create`                                  | `hooks.cpp`     |
 | Registry on resource creation                        | `registry_create`                                    | `hooks.cpp`     |
 | Live frame delivery                                  | `on_frame_shared`                                    | `rs_live.cpp`   |
-| The canvas mirror                                    | `Mirror::`                                           | `rs_mirror.cpp` |
+| Reset the canvas mirror                              | `Mirror::reset()`                                    | `rs_mirror.cpp` |
 | Arm-time adoption                                    | `adopt_resources_begin`                              | `rs_adopt.cpp`  |
 | Track hub                                            | `TrackHub::`                                         | `rs_tracks.cpp` |
 
 ## Reading this directory
 
-- `entry.cpp`, `hooks.cpp`, `rs_live.cpp`, `rs_mirror.cpp` and `rs_adopt.cpp` are thousands of lines. Search the
+- `entry.cpp`, `hooks.cpp`, `rs_live.cpp` and `rs_adopt.cpp` are thousands of lines. Search the
   symbol first (`rg -n -m1 <symbol> <file>`), then read that function's range, not the file.
 - For other searches use `rg -l` or `rg -c` first, name one file, and cap with `-m`.
 - Build output goes to a log; read its tail.

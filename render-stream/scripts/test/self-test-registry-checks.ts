@@ -13,7 +13,7 @@
 //   mise exec -- pnpm exec tsx --conditions=development \
 //     render-stream/scripts/test/self-test-registry-checks.ts
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -828,10 +828,16 @@ expect(
   const hooks = readFileSync(join(dir, "hooks.cpp"), "utf8");
   for (const gone of ["t_internal_shader", "t_internal_param_names"])
     expect(!hooks.includes(gone), `LAR4: hooks.cpp no longer contains ${gone}`);
-  const mirror = readFileSync(join(dir, "rs_mirror.cpp"), "utf8");
+  const mirror = readdirSync(dir)
+    .filter(
+      (name) =>
+        /^rs_mirror.*\.cpp$/.test(name) || name === "rs_mirror_internal.h",
+    )
+    .map((name) => readFileSync(join(dir, name), "utf8"))
+    .join("\n");
   expect(
     !mirror.includes("ppm_epoch_"),
-    "LAR4: rs_mirror.cpp no longer contains ppm_epoch_",
+    "LAR4: the mirror implementation no longer contains ppm_epoch_",
   );
 }
 
