@@ -665,6 +665,7 @@ jobs:
         with:
           ccache: "true"
           ccache-target: macos
+          rs-net-target: "true"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -678,6 +679,23 @@ jobs:
           python3 -I render-stream/scripts/lib/m-run.py --suite dev-paths-off --repo "$GITHUB_WORKSPACE" \
             --out "$RUNNER_TEMP/art" --label "macos-${{ matrix.arch }}"
 
+      - name: Count compile lines with development paths disabled
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          MACOS_BUILD_CHECKS: m-capture-dev-paths-off m-net-dev-paths-off
+        run: &macos_compile_counts |
+          read -r -a checks <<< "$MACOS_BUILD_CHECKS"
+          for check in "${checks[@]}"; do
+            log="$RUNNER_TEMP/art/logs/$check.log"
+            [ -f "$log" ] || continue
+            awk -v check="$check" '
+              /^[[:space:]]*\[[^]]+\][[:space:]]+Building [^ ]+ object / { cxx++ }
+              /^[[:space:]]*Compiling / { rust++ }
+              END { printf "macos-compile: %s cxx=%d rust=%d\n", check, cxx, rust }
+            ' "$log"
+          done
+
       - name: Native macOS capture, net and FMOD builds, tests and binary checks
         env:
           MACOS_ARCH: ${{ matrix.arch }}
@@ -686,6 +704,13 @@ jobs:
           python3 -I render-stream/scripts/lib/m-run.py --repo "$GITHUB_WORKSPACE" \
             --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
             --runtime-bundle "$RUNNER_TEMP/mruntime" --include-dev-paths-off
+
+      - name: Count macOS capture and net compile lines
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          MACOS_BUILD_CHECKS: m-build m-net-build
+        run: *macos_compile_counts
 
       - name: Capture compiler cache statistics
         if: ${{ !cancelled() && env.CCACHE_DIR != '' }}
@@ -747,6 +772,13 @@ jobs:
           python3 -I -B render-stream/scripts/lib/m-run.py --suite swap \
             --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
             --label "macos-swap-$MACOS_ARCH" --runtime-bundle "$RUNNER_TEMP/mruntime"
+
+      - name: Count macOS swap compile lines
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          MACOS_BUILD_CHECKS: m-build
+        run: *macos_compile_counts
 
       - name: Capture compiler cache statistics
         if: ${{ !cancelled() && env.CCACHE_DIR != '' }}

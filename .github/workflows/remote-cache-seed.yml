@@ -26,11 +26,13 @@ on:
       - packages/input/godot/addons/gsw_input/*.gd
       - render-stream/rs-core/**
       - render-stream/rs-core-capi/**
+      - render-stream/rs-net/**
       - packages/canvas-rs/rust-draw-list/**
       - packages/canvas-rs/rust-prototype/Cargo.lock
       - render-stream/receiver/ext/*.cpp
       - render-stream/receiver/ext/*.h
       - render-stream/scripts/build-rs-core-ext.sh
+      - render-stream/scripts/build-rs-net.sh
       - render-stream/scripts/build-web-receiver.sh
       - render-stream/scripts/run-gate0.sh
       - .github/actions/rs-setup/**
@@ -144,3 +146,4 @@ jobs:
           ccache: "true"
           ccache-target: macos
           ccache-seed: "true"
+          rs-net-target: "true"

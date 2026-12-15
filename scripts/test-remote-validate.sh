@@ -668,6 +668,86 @@ prepare = '\n'.join(s.get('run', '') for s in w['jobs']['macos-bundle']['steps']
 assert 'lib/mswap-bundle.py --target macos --out "$RUNNER_TEMP/mruntime"' in prepare
 assert 'scripts/m-swap-test.py' in prepare
 PYTEST
+check "macOS keeps the original job dependencies and m-run steps with compile counts" python3 - "$ROOT" <<'PYTEST'
+import pathlib, re, sys, yaml
+root = pathlib.Path(sys.argv[1])
+workflow = (root / '.github/workflows/remote-validate.yml').read_text()
+jobs = yaml.safe_load(workflow)['jobs']
+guard = 'render-stream/scripts/lib/macos-restore-guard.sh'
+assert not any(job.startswith('macos-build-') for job in jobs)
+assert 'macos-build-' not in workflow and 'macos-capture-' not in workflow
+assert guard not in workflow and not (root / guard).exists()
+assert guard not in (root / 'render-stream/scripts/smoke-map.json').read_text()
+for job_id, checks in (
+    ('macos', ['m-capture-dev-paths-off m-net-dev-paths-off', 'm-build m-net-build']),
+    ('macos-swap', ['m-build']),
+):
+    job = jobs[job_id]
+    assert job['needs'] == ['plan', 'macos-bundle']
+    steps = job['steps']
+    builds = [i for i, step in enumerate(steps) if 'lib/m-run.py' in step.get('run', '')]
+    assert len(builds) == len(checks)
+    for build, names in zip(builds, checks):
+        counts = steps[build + 1]
+        assert '!cancelled()' in counts['if'] and counts['continue-on-error'] is True
+        assert counts['env']['MACOS_BUILD_CHECKS'] == names
+        assert 'macos-compile:' in counts['run']
+
+# Preserve the original steps verbatim, including flags, failure handling and order.
+expected = r'''      - name: Build and scan macOS libraries with development paths disabled
+        # Keep the runtime checks independent. m-run includes the OFF verdict in the uploaded summary.
+        continue-on-error: true
+        run: |
+          python3 -I render-stream/scripts/lib/m-run.py --suite dev-paths-off --repo "$GITHUB_WORKSPACE" \
+            --out "$RUNNER_TEMP/art" --label "macos-${{ matrix.arch }}"
+
+      - name: Native macOS capture, net and FMOD builds, tests and binary checks
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I render-stream/scripts/lib/m-run.py --repo "$GITHUB_WORKSPACE" \
+            --out "$RUNNER_TEMP/art" --label "macos-$MACOS_ARCH" \
+            --runtime-bundle "$RUNNER_TEMP/mruntime" --include-dev-paths-off
+
+      - name: Native macOS swap cycles
+        env:
+          MACOS_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$MACOS_ARCH"
+          python3 -I -B render-stream/scripts/lib/m-run.py --suite swap \
+            --repo "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/art" \
+            --label "macos-swap-$MACOS_ARCH" --runtime-bundle "$RUNNER_TEMP/mruntime"
+
+'''
+macos = workflow.split('\n  macos:\n', 1)[1].split('\n  macos-live:\n', 1)[0]
+steps = re.findall(r'^      - .*?(?=^      - |\n  macos-swap:|\Z)', macos, re.M | re.S)
+assert ''.join(step for step in steps if 'lib/m-run.py' in step) == expected
+PYTEST
+check "macOS compile counts include Make, Ninja and Cargo compile lines" python3 - "$ROOT" "$TMP" <<'PYTEST'
+import os, pathlib, subprocess, sys, yaml
+root, temp = map(pathlib.Path, sys.argv[1:])
+jobs = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())['jobs']
+logs = temp / 'art/logs'
+logs.mkdir(parents=True)
+(logs / 'm-capture-dev-paths-off.log').write_text('[ 23%] Building CXX object off.o\n')
+(logs / 'm-build.log').write_text(
+    '[ 56%] Building CXX object a.o\n[2/4] Building C object b.o\n[3/4] Linking CXX executable test\n')
+(logs / 'm-net-build.log').write_text('   Compiling rs-net v0.1.0\n    Finished release\n')
+for job, expected in (
+    ('macos', [
+        ['macos-compile: m-capture-dev-paths-off cxx=1 rust=0'],
+        ['macos-compile: m-build cxx=2 rust=0', 'macos-compile: m-net-build cxx=0 rust=1'],
+    ]),
+    ('macos-swap', [['macos-compile: m-build cxx=2 rust=0']]),
+):
+    counts = [s for s in jobs[job]['steps'] if 'MACOS_BUILD_CHECKS' in s.get('env', {})]
+    assert len(counts) == len(expected)
+    for step, lines in zip(counts, expected):
+        env = dict(os.environ, RUNNER_TEMP=str(temp), **step['env'])
+        actual = subprocess.check_output(['bash', '-eo', 'pipefail', '-c', step['run']], env=env, text=True)
+        assert actual.splitlines() == lines, actual
+PYTEST
 check "Windows job runs only the bundle, with sparse checkout and no setup or build" python3 - "$ROOT/.github/workflows/remote-validate.yml" <<'PYTEST'
 import sys, yaml
 w = yaml.safe_load(open(sys.argv[1]))
@@ -747,12 +827,129 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result.stdout.splitlines() == ["target", "add", "--toolchain", "1.95.0", "x86_64-pc-windows-gnullvm"]
 PYTEST
 check "every action is pinned to a full commit sha" bash -c "! grep -hE '^\s*-?\s*uses: ' '$ROOT'/.github/workflows/*.yml '$ROOT'/.github/actions/rs-setup/action.yml | grep -v '\./' | grep -vE 'uses: [^@]+@[0-9a-f]{40} # v'"
-check "run branches only restore caches: the setup action saves behind inputs.save and nothing else saves" bash -c \
-	"! grep -qE 'uses: actions/cache@' '$ROOT'/.github/actions/rs-setup/action.yml '$ROOT'/.github/workflows/remote-*.yml \
-	&& [ \"\$(grep -c 'actions/cache/save@' '$ROOT/.github/actions/rs-setup/action.yml')\" = \"\$(grep -c \"inputs.save == 'true'\" '$ROOT/.github/actions/rs-setup/action.yml')\" ] \
-	&& ! grep -q 'save:' '$ROOT/.github/workflows/remote-validate.yml'"
+check "run branches only restore caches and setup saves are gated by inputs.save" python3 - "$ROOT" <<'PYTEST'
+import pathlib, sys, yaml
+root = pathlib.Path(sys.argv[1])
+setup = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())
+for step in setup['runs']['steps']:
+    action = step.get('uses', '')
+    assert not action.startswith('actions/cache@')
+    if action.startswith('actions/cache/save@'):
+        assert "inputs.save == 'true'" in step['if']
+for path in (root / '.github/workflows').glob('remote-*.yml'):
+    workflow = yaml.safe_load(path.read_text())
+    for job in workflow['jobs'].values():
+        for step in job['steps']:
+            assert not step.get('uses', '').startswith(('actions/cache@', 'actions/cache/save@'))
+            if path.name == 'remote-validate.yml':
+                assert 'save' not in step.get('with', {})
+PYTEST
 check "the seed workflow runs on main only, saves, and is cron plus dispatch" bash -c \
 	"grep -q \"github.ref == 'refs/heads/main'\" '$ROOT/.github/workflows/remote-cache-seed.yml' && grep -q 'save: \"true\"' '$ROOT/.github/workflows/remote-cache-seed.yml' && grep -q 'cron:' '$ROOT/.github/workflows/remote-cache-seed.yml' && ! grep -q pull_request '$ROOT/.github/workflows/remote-cache-seed.yml'"
+check "macOS restores rs-net target outputs by runner and only seeds them after both variants build" python3 - "$ROOT" <<'PYTEST'
+import pathlib, re, shlex, sys, yaml
+root = pathlib.Path(sys.argv[1])
+action = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())
+steps = action['runs']['steps']
+assert action['inputs']['rs-net-target']['default'] == 'false'
+image = next(s for s in steps if s.get('id') == 'image')
+restore = next(s for s in steps if s.get('id') == 'rsnet-target-cache')
+invalidate = next(s for s in steps if s.get('id') == 'invalidate-rsnet-target')
+warm = next(s for s in steps if s.get('id') == 'seed-rsnet-target')
+save = next(s for s in steps if s.get('with', {}).get('key') ==
+            '${{ steps.rsnet-target-cache.outputs.cache-primary-key }}')
+assert steps.index(image) < steps.index(restore) < steps.index(invalidate) < steps.index(warm) < steps.index(save)
+assert "inputs.rs-net-target == 'true'" in image['if']
+assert "runner.os == 'macOS'" in restore['if'] and "inputs.rs-net-target == 'true'" in restore['if']
+assert invalidate['if'] == (
+    "steps.rsnet-target-cache.outcome == 'success' && "
+    "steps.rsnet-target-cache.outputs.cache-matched-key != steps.rsnet-target-cache.outputs.cache-primary-key")
+prefix = 'rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-'
+assert restore['uses'].startswith('actions/cache/restore@')
+assert restore['with'] == {
+    'path': 'render-stream/rs-net/target',
+    'key': prefix + "${{ hashFiles('render-stream/rs-net/**') }}",
+    'restore-keys': prefix,
+}
+assert save['uses'].startswith('actions/cache/save@')
+assert save['with']['path'] == restore['with']['path']
+assert "inputs.save == 'true'" in warm['if'] and "inputs.save == 'true'" in save['if']
+assert "steps.seed-rsnet-target.outcome == 'success'" in save['if']
+mrun = (root / 'render-stream/scripts/lib/m-run.py').read_text()
+mrun_flags = re.findall(r'str\(scripts / "build-rs-net\.sh"\),\s*([^\]]+)\]', mrun)
+expected = [('--target', 'macos'), ('--target', 'macos', '--no-dev-paths', '--no-test')]
+assert {tuple(re.findall(r'"([^"]+)"', args)) for args in mrun_flags} == set(expected)
+assert [shlex.split(line) for line in warm['run'].splitlines()] == [
+    ['bash', 'render-stream/scripts/build-rs-net.sh', *flags] for flags in expected]
+workflow = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())
+setup = next(s['with'] for s in workflow['jobs']['macos']['steps'] if s.get('uses', '').endswith('/rs-setup'))
+assert setup['rs-net-target'] == 'true' and 'save' not in setup
+seed = yaml.safe_load((root / '.github/workflows/remote-cache-seed.yml').read_text())
+job = seed['jobs']['seed-macos']
+assert job['strategy']['matrix']['runner'] == ['macos-15', 'macos-15-intel']
+assert job['if'] == "github.ref == 'refs/heads/main'"
+setup = next(s['with'] for s in job['steps'] if s.get('uses', '').endswith('/rs-setup'))
+assert setup['rs-net-target'] == setup['save'] == 'true'
+assert 'render-stream/rs-net/**' in seed[True]['push']['paths']
+assert 'render-stream/scripts/build-rs-net.sh' in seed[True]['push']['paths']
+PYTEST
+if cargo --version >/dev/null 2>&1; then
+check "a partial rs-net target cache rebuilds failing checkout tests and local dependencies" python3 - "$ROOT" "$TMP" <<'PYTEST'
+import os, pathlib, re, subprocess, sys, yaml
+root, tmp = map(pathlib.Path, sys.argv[1:])
+steps = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())['runs']['steps']
+invalidate = next(step['run'] for step in steps if step.get('id') == 'invalidate-rsnet-target')
+workspace = tmp / 'rs-net-cache-workspace'
+net = workspace / 'render-stream/rs-net'
+dependency = net / 'vendor/probe-dep'
+
+for crate, name, deps in (
+    (net, 'probe-rs-net', '[dependencies]\nprobe-dep = {path = "vendor/probe-dep"}\n'),
+    (dependency, 'probe-dep', ''),
+):
+    (crate / 'src').mkdir(parents=True)
+    (crate / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n{deps}')
+net_src = net / 'src/lib.rs'
+dep_src = dependency / 'src/lib.rs'
+
+def write_sources(expected, actual):
+    net_src.write_text(f'#[test] fn checkout_source() {{ assert_eq!(probe_dep::value(), {expected}); }}\n')
+    dep_src.write_text(f'pub fn value() -> i32 {{ {actual} }}\n')
+
+target = net / 'target'
+env = dict(os.environ, CARGO_TARGET_DIR=str(target), CARGO_TERM_COLOR='never')
+host = re.search(r'^host: (\S+)$', subprocess.check_output(['cargo', '-vV'], text=True), re.M)[1]
+
+def cargo_test(*options):
+    return subprocess.run(['cargo', 'test', '-v', '--offline', '--release', '--target', host, *options],
+                          cwd=net, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+
+write_sources(expected=1, actual=1)
+seed = cargo_test()
+assert seed.returncode == 0 and '1 passed; 0 failed' in seed.stdout, seed.stdout
+archive = tmp / 'rs-net-seed-target'
+target.rename(archive)
+
+write_sources(expected=2, actual=3)
+old = 1600000000
+for source in (net_src, dep_src):
+    os.utime(source, (old, old))
+subprocess.run(['git', 'init', '-q', str(workspace)], check=True)
+subprocess.run(['git', 'add', 'render-stream/rs-net'], cwd=workspace, check=True)
+archive.rename(target)
+
+stale = cargo_test('--locked')
+assert stale.returncode == 0 and 'Fresh probe-rs-net' in stale.stdout, stale.stdout
+subprocess.run(['bash', '-eo', 'pipefail', '-c', invalidate], cwd=workspace, check=True)
+assert all(source.stat().st_mtime > old for source in (net_src, dep_src))
+checkout = cargo_test('--locked')
+assert checkout.returncode == 101 and '0 passed; 1 failed' in checkout.stdout, checkout.stdout
+assert re.search(r'left: 3\s+right: 2', checkout.stdout), checkout.stdout
+print('seed: 1 passed; stale restore without invalidation: Fresh, 1 passed; after invalidation: 1 failed (3 vs 2)')
+PYTEST
+else
+  echo "SKIP rs-net partial-cache fixture (cargo unavailable)"
+fi
 check "capture compiler caches restore by target and only save after the matching seed build" python3 - "$ROOT" "$TMP" <<'PYTEST'
 import os, pathlib, subprocess, sys, yaml
 root, tmp = map(pathlib.Path, sys.argv[1:])

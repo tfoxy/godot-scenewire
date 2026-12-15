@@ -13,6 +13,9 @@ inputs:
   rust-version:
     description: Rust toolchain for the cargo-* runs (matches the local stable)
     default: 1.95.0
+  rs-net-target:
+    description: Restore macOS rs-net Cargo build outputs for the runner architecture
+    default: "false"
   save:
     description: Save caches on a miss (only remote-cache-seed.yml on main sets this)
     default: "false"
@@ -259,12 +262,32 @@ runs:
 
     # ---- features ----------------------------------------------------------------------------------
 
-    # Native outputs link against the runner image's glibc. Their cache keys name the image.
+    # Native outputs depend on the runner image. Their cache keys name the image.
     - name: Runner image
       id: image
-      if: inputs.capture-build == 'true' || inputs.rs-core-ext == 'true' || inputs.ccache == 'true'
+      if: inputs.capture-build == 'true' || inputs.rs-core-ext == 'true' || inputs.ccache == 'true' || inputs.rs-net-target == 'true'
       shell: bash
       run: echo "os=${ImageOS:?ImageOS is unset on this runner}" >>"$GITHUB_OUTPUT"
+
+    # Build scripts, proc macros and crate tests are host-specific. The hash covers Cargo.lock
+    # and both checkout-local patches (vendor/str0m-rust-crypto and vendor/wtransport).
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: rsnet-target-cache
+      if: runner.os == 'macOS' && inputs.rs-net-target == 'true'
+      with:
+        path: render-stream/rs-net/target
+        key: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-${{ hashFiles('render-stream/rs-net/**') }}
+        restore-keys: rsnet-target-macOS-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ inputs.rust-version }}-
+
+    - name: Invalidate checkout sources after a non-exact rs-net cache restore
+      id: invalidate-rsnet-target
+      if: >-
+        steps.rsnet-target-cache.outcome == 'success' &&
+        steps.rsnet-target-cache.outputs.cache-matched-key != steps.rsnet-target-cache.outputs.cache-primary-key
+      shell: bash
+      # A prefix cache's dep-info can be newer than this checkout. Date every local crate
+      # after the restore so Cargo rebuilds its host and target units.
+      run: git ls-files -z -- render-stream/rs-net | xargs -0 touch
 
     - name: Install ccache
       id: ccache-config
@@ -636,6 +659,20 @@ runs:
       with:
         path: ${{ runner.temp }}/ccache-${{ inputs.ccache-target }}
         key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
+
+    - name: Seed macOS rs-net build outputs
+      id: seed-rsnet-target
+      if: inputs.save == 'true' && steps.rsnet-target-cache.outcome == 'success' && steps.rsnet-target-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        bash render-stream/scripts/build-rs-net.sh --target macos
+        bash render-stream/scripts/build-rs-net.sh --target macos --no-dev-paths --no-test
+
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.save == 'true' && steps.seed-rsnet-target.outcome == 'success'
+      with:
+        path: render-stream/rs-net/target
+        key: ${{ steps.rsnet-target-cache.outputs.cache-primary-key }}
 
     # rs-core-capi (Rust staticlib) + the C++ shim. Only the built library is cached; a hit skips the
     # build entirely (the cargo-rs-core-capi run owns the crate's tests, hence --no-test).
