@@ -212,9 +212,11 @@ inline constexpr std::array<std::uint8_t, 8> kMagicV22 = {0x47, 0x52, 0x53, 0x4D
 inline constexpr const char *kProtocolV22 = "render-stream/22";
 inline constexpr std::array<std::uint8_t, 8> kMagicV23 = {0x47, 0x52, 0x53, 0x4E, 0x0D, 0x0A, 0x1A, 0x0A};
 inline constexpr const char *kProtocolV23 = "render-stream/23";
+inline constexpr std::array<std::uint8_t, 8> kMagicV24 = {0x47, 0x52, 0x53, 0x4F, 0x0D, 0x0A, 0x1A, 0x0A};
+inline constexpr const char *kProtocolV24 = "render-stream/24";
 
 enum class ProtocolVersion : std::uint8_t {
-  V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23
+  V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24
 };
 
 // True for /7 to /11, the versions whose live transport is the /7 one (token hello, credit

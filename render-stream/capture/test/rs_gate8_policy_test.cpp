@@ -712,7 +712,7 @@ void test_hook_version_plan() {
           "/12 to /14 add the particles hooks");
   }
   // Every version from /15 on, including ones newer than this test, keeps all four families.
-  for (const char *v : {"15", "16", "17", "18", "19", "22", "25"}) {
+  for (const char *v : {"15", "16", "17", "18", "19", "22", "23", "24", "25"}) {
     plan = hook_version_plan(v);
     check(plan.backbuffer && plan.multimesh && plan.particles && plan.size_override,
           "/15 and every later version install all four conditional hook families");
@@ -763,9 +763,15 @@ int main() {
       "render-stream.23", "render-stream.22", "render-stream.21", "render-stream.20",
       "render-stream.19", "render-stream.18", "render-stream.17", "render-stream.16"},
       "/23 offers /22's list after /23");
-    check(!parse("24", nullptr, nullptr, nullptr, &policy, &error) &&
-              error.find("21, 22 or 23") != std::string::npos,
-          "GRC_STREAM_VERSION=24 is invalid, and the error lists 23");
+    check(grc::rs::parse_gate8_policy("24", nullptr, nullptr, nullptr, &policy, &error),
+          "GRC_STREAM_VERSION=24 parses");
+    check(grc::rs::gate8_live_subprotocols(policy) == std::vector<std::string>{
+      "render-stream.24", "render-stream.23", "render-stream.22", "render-stream.21",
+      "render-stream.20", "render-stream.19", "render-stream.18", "render-stream.17",
+      "render-stream.16"}, "/24 offers /23's list after /24");
+    check(!parse("25", nullptr, nullptr, nullptr, &policy, &error) &&
+              error.find("22, 23 or 24") != std::string::npos,
+          "GRC_STREAM_VERSION=25 is invalid, and the error lists 24");
   }
   test_v11_policy();
   test_delivery_seam();

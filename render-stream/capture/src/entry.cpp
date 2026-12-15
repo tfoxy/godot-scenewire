@@ -1053,7 +1053,8 @@ std::string result_json() {
   if (g_stream.gate8.speaks_v8()) {
     json.key("gate8").object_begin();
     json.field("file_stream_version", static_cast<int64_t>(
-                   g_stream.gate8.file_version == rs2::ProtocolVersion::V23 ? 23
+                   g_stream.gate8.file_version == rs2::ProtocolVersion::V24 ? 24
+                   : g_stream.gate8.file_version == rs2::ProtocolVersion::V23 ? 23
                    : g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? 22
                    : g_stream.gate8.speaks_v19()   ? 19
                    : g_stream.gate8.speaks_v18()   ? 18
@@ -4016,7 +4017,10 @@ void stream_start() {
                                                    rs2::kSubprotocolV11, rs2::kSubprotocolV12,
                                                    rs2::kSubprotocolV13, rs2::kSubprotocolV14,
                                                    rs2::kSubprotocolV15, rs2::kSubprotocolV16,
-                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18, rs2::kSubprotocolV19, rs2::kSubprotocolV20, rs2::kSubprotocolV21, rs2::kSubprotocolV22, rs2::kSubprotocolV23};
+                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18,
+                                                   rs2::kSubprotocolV19, rs2::kSubprotocolV20,
+                                                   rs2::kSubprotocolV21, rs2::kSubprotocolV22,
+                                                   rs2::kSubprotocolV23, rs2::kSubprotocolV24};
     {
       // ID3: the list itself, for the pure-path check (identical without a v2 grant).
       std::string names;

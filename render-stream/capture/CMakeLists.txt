@@ -811,6 +811,11 @@ target_compile_definitions(rs6_codec_test PRIVATE
   GRC_GOLDEN6_DIR="${GRC_DATA_PREFIX}protocol/golden-6")
 grc_add_test(NAME rs6_codec COMMAND rs6_codec_test)
 
+add_executable(rs24_equivalence_test test/rs24_equivalence_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
+target_include_directories(rs24_equivalence_test PRIVATE src test)
+target_link_libraries(rs24_equivalence_test PRIVATE grc_warnings)
+grc_add_test(NAME rs24_equivalence COMMAND rs24_equivalence_test)
+
 # Gate 7 (G7w): render-stream/7 is a live-transport-only protocol-version switch on the SAME /2
 # codec module (Session::version), proven byte-identical to protocol/golden-7/{rate,window2}.rs7
 # -- the publication.credit_window delta. No rs2_diff.cpp linkage needed:

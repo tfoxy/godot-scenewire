@@ -218,7 +218,8 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
       // ID3: render-stream.14 -> /14 (render-stream-14.md), listed only under a v2 grant.
       // render-stream.15 -> /15 (render-stream-15.md), listed only under GRC_STREAM_VERSION=15.
       // VS2: render-stream.16 -> /16 (render-stream-16.md), listed only under GRC_STREAM_VERSION=16.
-      c.version = event.subprotocol == kSubprotocolV23 ? ProtocolVersion::V23
+      c.version = event.subprotocol == kSubprotocolV24 ? ProtocolVersion::V24
+                : event.subprotocol == kSubprotocolV23 ? ProtocolVersion::V23
                 : event.subprotocol == kSubprotocolV22 ? ProtocolVersion::V22
                 : event.subprotocol == kSubprotocolV21 ? ProtocolVersion::V21
                 : event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
@@ -248,7 +249,14 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
 #if SCENEWIRE_DEV_PATHS
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
-        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + (c.version == ProtocolVersion::V23 ? ".rs23" : c.version == ProtocolVersion::V22 ? ".rs22" : c.version == ProtocolVersion::V21 ? ".rs21" : c.version == ProtocolVersion::V20 ? ".rs20" : c.version == ProtocolVersion::V19 ? ".rs19" : ".rs2")), "wb");
+        const char *suffix = c.version == ProtocolVersion::V24 ? ".rs24"
+                           : c.version == ProtocolVersion::V23 ? ".rs23"
+                           : c.version == ProtocolVersion::V22 ? ".rs22"
+                           : c.version == ProtocolVersion::V21 ? ".rs21"
+                           : c.version == ProtocolVersion::V20 ? ".rs20"
+                           : c.version == ProtocolVersion::V19 ? ".rs19"
+                                                               : ".rs2";
+        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + suffix), "wb");
         c.log = grc::rs::open_file(path_join(config_.tap_dir, "live-" + n + ".jsonl"), "wb");
         // P3-SP: the stream copy is one frame's messages per flush (flush_taps), so a buffer
         // that holds them keeps it to about one write per frame.

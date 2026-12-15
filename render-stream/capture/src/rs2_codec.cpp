@@ -1004,6 +1004,9 @@ std::vector<std::uint8_t> magic() {
 }
 
 std::vector<std::uint8_t> magic(ProtocolVersion version) {
+  if (version == ProtocolVersion::V24) {
+    return std::vector<std::uint8_t>(kMagicV24.begin(), kMagicV24.end());
+  }
   if (version == ProtocolVersion::V23) {
     return std::vector<std::uint8_t>(kMagicV23.begin(), kMagicV23.end());
   }
@@ -1073,6 +1076,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   std::string m;
   m += "{\"type\":\"session\",\"protocol\":";
   const char *protocol =
+      session.version == ProtocolVersion::V24 ? kProtocolV24 :
       session.version == ProtocolVersion::V23 ? kProtocolV23 :
       session.version == ProtocolVersion::V22 ? kProtocolV22 :
       session.version == ProtocolVersion::V21 ? kProtocolV21 :

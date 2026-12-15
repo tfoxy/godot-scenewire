@@ -378,7 +378,8 @@ namespace rs_live_impl {
 
 // The hello `protocol` string of a version (render-stream-N.md "Live transport").
 const char *protocol_string(ProtocolVersion version) {
-  return version == ProtocolVersion::V23 ? kProtocolV23
+  return version == ProtocolVersion::V24 ? kProtocolV24
+       : version == ProtocolVersion::V23 ? kProtocolV23
        : version == ProtocolVersion::V22 ? kProtocolV22
        : version == ProtocolVersion::V21 ? kProtocolV21
        : version == ProtocolVersion::V20 ? kProtocolV20

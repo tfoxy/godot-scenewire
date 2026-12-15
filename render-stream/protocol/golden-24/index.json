@@ -1,0 +1,40 @@
+{
+  "schema": "render-stream-24-golden-index/1",
+  "protocol": "render-stream/24",
+  "valid": [
+    {
+      "file": "uastc-opacity.rs24",
+      "sha256": "60c35df95210c06e901962bd522b89753eb9afd3744e90a2bf7f0d9cd765c0fc"
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid/v23-magic.rs24",
+      "sha256": "5bab4df72012afe30bb1d750e1066b677ed047851e441084a696c3f21e9498d4",
+      "version": 23,
+      "error": "bad-magic"
+    }
+  ],
+  "store": [
+    {
+      "file": "sha256/71b311777cc9812b1443591ca77bc8a8186b5269adc10fca7aff5c4818f9e510.grt",
+      "sha256": "71b311777cc9812b1443591ca77bc8a8186b5269adc10fca7aff5c4818f9e510"
+    },
+    {
+      "file": "sha256/75fbf2c59e1204746839864e287467d049762bfbefd43add6a4eb2b7a1bd2203.ktx2",
+      "sha256": "75fbf2c59e1204746839864e287467d049762bfbefd43add6a4eb2b7a1bd2203"
+    },
+    {
+      "file": "sha256/c515601ee375335e5568d8720162f6627c4dfa6bc716efd80f4fbd7994eae5c5.gom1",
+      "sha256": "c515601ee375335e5568d8720162f6627c4dfa6bc716efd80f4fbd7994eae5c5"
+    },
+    {
+      "file": "sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt",
+      "sha256": "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9"
+    },
+    {
+      "file": "sha256/010fa78f5252bba55d7f689e94974819078dbe444ca78233993e50f709184047.grt",
+      "sha256": "010fa78f5252bba55d7f689e94974819078dbe444ca78233993e50f709184047"
+    }
+  ]
+}

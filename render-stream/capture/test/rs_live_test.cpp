@@ -4760,6 +4760,33 @@ void test_v18_hello_range() {
   }
 }
 
+void test_v24_subprotocol_and_hello() {
+  FakeTransport transport;
+  Session session = template_v6();
+  session.version = ProtocolVersion::V23;
+  Hub hub(&transport, LiveConfig(), session);
+
+  hub.on_event(opened_with(1, "render-stream.24"), 0);
+  hub.on_event(text(1, tween_hello(false, 24)), 0);
+  frame_once(hub, 1);
+  hub.sync();
+
+  const auto summaries = hub.summaries();
+  check(summaries.size() == 1 && summaries[0].version == 24 &&
+            summaries[0].has_hello7 && summaries[0].error_sent.empty(),
+        "render-stream.24 selects V24 and accepts a render-stream/24 hello");
+  const auto binary = of_conn(transport, Sent::Binary, 1);
+  check(binary.size() == 2 && binary[0].bytes.size() >= 16 &&
+            has(meta_at(binary[0].bytes, 8), "\"protocol\":\"render-stream/24\""),
+        "the accepted /24 connection sends a /24 session and its first transaction");
+
+  hub.on_event(opened_with(2, "render-stream.24"), 0);
+  hub.on_event(text(2, tween_hello(false, 23)), 0);
+  const auto closed = of_conn(transport, Sent::Close, 2);
+  check(closed.size() == 1 && closed[0].code == 1002,
+        "render-stream.24 rejects a render-stream/23 hello");
+}
+
 void test_preview_demand() {
   auto hello = [](const char *grant) {
     std::string h = hello7("null", 2);
@@ -5601,6 +5628,7 @@ int main(int argc, char **argv) {
   test_preflight_attribution();
   test_control_parser();
   test_v18_hello_range();
+  test_v24_subprotocol_and_hello();
   test_v3_hub_and_control();
   test_v4_hub_and_control();
   test_v7_control_parser();
