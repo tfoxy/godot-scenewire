@@ -324,6 +324,7 @@ def refresh(table_path, run_ids):
                 timed_setup = True
         if timed_setup:
             setup_runs.append(int(rid))
+    old_table = {"setup_minutes": [list(pair) for pair in setup.items()]}
     table.setdefault("minutes", {}).update({k: round(statistics.median(v), 1) for k, v in sorted(seen.items())})
     provenance = table.setdefault("provenance", {})
     provenance["runs"] = [int(r) for r in run_ids]
@@ -334,9 +335,27 @@ def refresh(table_path, run_ids):
         table["setup_minutes"] = [list(pair) for pair in setup.items()]
         provenance["setup_minutes"] = "median completed rs-setup step minutes per job kind in setup_runs; other kinds retain their previous values"
         provenance["setup_runs"] = setup_runs
+        # A label the runs did not sample keeps its measured minutes, but those include its kind's setup
+        # as it was then: swap in the kind's new median so a faster (or slower) setup reaches every label.
+        adjusted = 0
+        for label, minutes in table["minutes"].items():
+            if label in seen:
+                continue
+            before, after = setup_minutes(old_table, label), setup_minutes(table, label)
+            if abs(before - after) >= 0.1:
+                table["minutes"][label] = round(max(after, minutes - before + after), 1)
+                adjusted += 1
+        if adjusted:
+            provenance["unobserved_adjustment"] = ("labels not sampled in setup_runs keep their measured minutes with "
+                                                   "their kind's old setup median replaced by the new one")
     with open(table_path, "w") as f:
         json.dump(table, f, indent=1)
         f.write("\n")
+    # The table is checked in: write it in the repo formatter's layout, or say how to.
+    biome = os.path.join(DEFAULT_REPO, "node_modules", ".bin", "biome")
+    if not (os.path.exists(biome) and subprocess.run([biome, "format", "--write", table_path],
+                                                     capture_output=True).returncode == 0):
+        print(f"remote-matrix: format {table_path} with `pnpm exec biome format --write` before committing")
     print(f"remote-matrix: {len(seen)} labels and {len(setup_seen)} setup kinds from runs {', '.join(run_ids)} -> {table_path}")
 
 
@@ -567,8 +586,8 @@ def self_test():
               == [["--paginate", "--slurp", f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs"] for rid in (123, 124)])
         with open(table_path) as f:
             refreshed = json.load(f)
-        check("refresh: replace observed medians and preserve unobserved labels",
-              refreshed["minutes"] == {"native-rust-gate1": 15, "native-rust-gate8": 57.3, "rtc": 8,
+        check("refresh: replace observed medians, keep unobserved labels with their kind's new setup (gate 8: 57.3 - 8 + 4)",
+              refreshed["minutes"] == {"native-rust-gate1": 15, "native-rust-gate8": 53.3, "rtc": 8,
                                        "capture-build": 8, "g7-gsw@g7-8": 1})
         check("refresh: median setup per kind includes leg shards and excludes failed setup",
               dict(refreshed["setup_minutes"]) == {"": 0.5, "native-": 4, "g7-": 11, "capture-build": 1.5})
