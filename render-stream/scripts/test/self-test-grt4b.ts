@@ -358,8 +358,10 @@ const structuredCloneSafe = (v: unknown): unknown => {
   const data = new Uint8Array(
     readFileSync(files.find((f) => f.endsWith("full.rs6")) ?? files[0]),
   );
-  const raw = splitRecords(data, wireVersionOf(data)).records[1];
-  const dec = () => decodeRecord(raw, wireVersionOf(data));
+  const version = wireVersionOf(data);
+  if (version === null) throw new Error("expected a known recording magic");
+  const raw = splitRecords(data, version).records[1];
+  const dec = () => decodeRecord(raw, version);
   const pair = (): [unknown, unknown] => [dec(), dec()];
   const inside = withRecordMemo(data, pair);
   const outside = pair();
@@ -370,6 +372,19 @@ const structuredCloneSafe = (v: unknown): unknown => {
       outside[0] !== outside[1] &&
       twice[0] === twice[1] &&
       twice[2] !== twice[0],
+  );
+  const unknown = Uint8Array.of(0x47, 0x52, 0x53, 0x5a, 13, 10, 26, 10);
+  const unknownVersion = wireVersionOf(unknown);
+  const framing = splitRecords(unknown, unknownVersion);
+  check(
+    "Unknown magic is reported consistently by framing, validation and the gate summary",
+    unknownVersion === null &&
+      framing.records.length === 0 &&
+      framing.errors[0]?.startsWith("bad-magic: unrecognized") &&
+      json(() => framing.errors) ===
+        json(() => validateRecording(unknown, unknownVersion)) &&
+      json(() => framing.errors) ===
+        json(() => summarizeRecording("unknown", unknown).errors),
   );
   // summarizeRecording drives the validator record by record: its errors are validateRecording's.
   const bad: string[] = [];

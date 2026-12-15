@@ -24,7 +24,7 @@
 //
 // render-stream/3 (../../protocol/render-stream-3.md, G4e1), render-stream/4
 // (../../protocol/render-stream-4.md, G5w) and render-stream/5 (../../protocol/render-stream-5.md,
-// G55w) are implemented IN THIS SAME FILE behind an explicit `version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19` parameter
+// G55w) are implemented IN THIS SAME FILE behind an explicit `version: WireVersion` parameter
 // on every exported entry point (splitRecords/decodeRecording/validateRecording/
 // resolveRecording), rather than forked render-stream-3.ts/-4.ts/-5.ts modules -- /3 is /2 plus
 // one draw command (add_msdf_texture_rect_region) and one sabotage kind (perturb-glyph), /4 is /3
@@ -602,6 +602,8 @@ export interface SessionMeta {
   viewports?: ViewportsMode;
   /** /17+: present only when the session grants announced client tweens. */
   client_tweens?: true;
+  loading_previews?: { page: 16 | 32 | 64; region: 0 | 16 | 32 };
+  client_flipbooks?: true;
   blocks: BlockDescriptor[];
 }
 
@@ -897,6 +899,7 @@ export interface TextureVariant {
   payload_bytes: number;
   format: string | null;
   params: string | null;
+  opacity?: { hash: string; payload_bytes: number };
 }
 
 /** render-stream-4.md "Mesh table": one mesh-table entry. `f` is null exactly for "freed". */
@@ -1224,6 +1227,45 @@ export interface ResourceUnhintMeta {
   blocks: BlockDescriptor[];
 }
 
+export interface LoadingPreviewMeta {
+  type: "loading_preview";
+  hash: string;
+  region: [number, number, number, number] | null;
+  width: number;
+  height: number;
+  blocks: BlockDescriptor[];
+}
+
+interface FlipbookBegin {
+  op: "begin";
+  flipbook_id: string;
+  item: number;
+  command: number;
+  begin_us: number;
+  fps: number;
+  loop: boolean;
+  frames: [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ][];
+}
+
+export interface FlipbookRecordMeta {
+  type: "flipbook";
+  seq: number;
+  frame: number;
+  t_us: number;
+  events: (FlipbookBegin | { op: "cancel"; flipbook_id: string })[];
+  blocks: [];
+}
+
 export type Rs2Meta =
   | SessionMeta
   | TransactionMeta
@@ -1232,7 +1274,9 @@ export type Rs2Meta =
   | ItemMetaRecordMeta
   | ResourceHintMeta
   | ResourceUnhintMeta
-  | TweenRecordMeta;
+  | TweenRecordMeta
+  | LoadingPreviewMeta
+  | FlipbookRecordMeta;
 
 // --------------------------------------------------------------------------------------- constants
 
@@ -1318,36 +1362,52 @@ export const MAGIC_V18 = new Uint8Array([
 export const MAGIC_V19 = new Uint8Array([
   0x47, 0x52, 0x53, 0x4a, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-/** G7l: the wire version of a live stream's bytes: 7 when they start with GRS7 (a /7 receiver's
- * received.rs7, or a /7 connection's host tap), 8 when they start with GRS8 (G8w), 9 for GRS9
- * (G8k9), 10 for GRSA (CG1), 11 for GRSB (W11a), 12 for GRSC (PM5), 13 for GRSD (W13d), 14 for GRSE
- * (ID3: a /14 file sink or a v2 viewer's tap), 15 for GRSF (a /15 file sink), 16 for GRSG (a /16
- * file sink), 17 for GRSH, 18 for GRSI, 19 for GRSJ, else 6 -- so every other
- * magic still meets the /6 decoder's own refusal, exactly as before. */
+export const MAGIC_V24 = new Uint8Array([
+  0x47, 0x52, 0x53, 0x4f, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+
+const WIRE_MAGICS = {
+  2: MAGIC,
+  3: MAGIC_V3,
+  4: MAGIC_V4,
+  5: MAGIC_V5,
+  6: MAGIC_V6,
+  7: MAGIC_V7,
+  8: MAGIC_V8,
+  9: MAGIC_V9,
+  10: MAGIC_V10,
+  11: MAGIC_V11,
+  12: MAGIC_V12,
+  13: MAGIC_V13,
+  14: MAGIC_V14,
+  15: MAGIC_V15,
+  16: MAGIC_V16,
+  17: MAGIC_V17,
+  18: MAGIC_V18,
+  19: MAGIC_V19,
+  24: MAGIC_V24,
+};
+
+export type WireVersion = keyof typeof WIRE_MAGICS;
+type PredictiveWireVersion = Exclude<
+  WireVersion,
+  2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12
+>;
+
+/** Identify a recording by its full magic, including the line-ending bytes. */
 export function wireVersionOf(
   data: Uint8Array | undefined,
-): 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 {
-  if (!data || data.length < MAGIC_V7.length) return 6;
-  const startsWith = (magic: Uint8Array) => {
-    for (let i = 0; i < magic.length; i++)
-      if (data[i] !== magic[i]) return false;
-    return true;
-  };
-  if (startsWith(MAGIC_V7)) return 7;
-  if (startsWith(MAGIC_V8)) return 8;
-  if (startsWith(MAGIC_V9)) return 9;
-  if (startsWith(MAGIC_V10)) return 10;
-  if (startsWith(MAGIC_V11)) return 11;
-  if (startsWith(MAGIC_V12)) return 12;
-  // W13d: every receiver accepts /13 now (GSW W13c, native and web W13d).
-  if (startsWith(MAGIC_V13)) return 13;
-  if (startsWith(MAGIC_V14)) return 14;
-  if (startsWith(MAGIC_V15)) return 15;
-  if (startsWith(MAGIC_V16)) return 16;
-  if (startsWith(MAGIC_V17)) return 17;
-  if (startsWith(MAGIC_V18)) return 18;
-  if (startsWith(MAGIC_V19)) return 19;
-  return 6;
+): WireVersion | null {
+  if (!data || data.length < MAGIC.length) return null;
+  const header = data.subarray(0, MAGIC.length);
+  for (const [version, magic] of Object.entries(WIRE_MAGICS)) {
+    if (bytesEqual(header, magic)) return Number(version) as WireVersion;
+  }
+  return null;
+}
+
+function unknownMagic(data: Uint8Array): string {
+  return `bad-magic: unrecognized recording magic ${toHex(data.subarray(0, MAGIC.length))}`;
 }
 /** render-stream-9.md "KTX2 payload": the 12-byte KTX2 file identifier (KTX 2.0 section 2.1). */
 export const KTX2_IDENTIFIER: Uint8Array = new Uint8Array([
@@ -1868,6 +1928,7 @@ export function viewportFloatCount(rows: number): number {
   return 6 + 6 * rows;
 }
 const VARIANT_KEYS = ["encoding", "hash", "payload_bytes", "format", "params"];
+const VARIANT_KEYS_WITH_OPACITY = [...VARIANT_KEYS, "opacity"];
 const VARIANT_ENCODINGS = ["block", "uastc", "etc1s"] as const;
 const TEXTURE_DELIVERY_KEYS = ["mode", "encoder"];
 // The variants each mode offers beside `decoded`.
@@ -2681,25 +2742,7 @@ function intPair(value: unknown): value is [number, number] {
 function checkResourcesSchema(
   resources: unknown,
   offset: number,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19,
+  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: resources ${detail}`,
@@ -2831,25 +2874,7 @@ function checkResourcesSchema(
 function checkSessionSchema(
   meta: Record<string, unknown>,
   offset: number,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19,
+  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: ${detail}`,
@@ -2908,10 +2933,30 @@ function checkSessionSchema(
   const hasClientTweens = version >= 17 && "client_tweens" in meta;
   if (hasClientTweens)
     expectedKeys = keysWith(expectedKeys, "viewports", "client_tweens");
+  const hasPreviews = version >= 21 && "loading_previews" in meta;
+  const hasFlipbooks = version >= 22 && "client_flipbooks" in meta;
+  expectedKeys.splice(
+    expectedKeys.length - 1,
+    0,
+    ...(hasPreviews ? ["loading_previews"] : []),
+    ...(hasFlipbooks ? ["client_flipbooks"] : []),
+  );
   if (!hasExactKeys(meta, expectedKeys))
     return err("session has the wrong top-level keys or order");
   if (hasClientTweens && meta.client_tweens !== true)
     return err('"client_tweens" must be true when present');
+  if (hasPreviews) {
+    const grant = meta.loading_previews;
+    if (
+      !isPlainObject(grant) ||
+      !hasExactKeys(grant, ["page", "region"]) ||
+      ![16, 32, 64].some((page) => page === grant.page) ||
+      ![0, 16, 32].some((region) => region === grant.region)
+    )
+      return err("invalid loading_previews grant");
+  }
+  if (hasFlipbooks && meta.client_flipbooks !== true)
+    return err("client_flipbooks must be true when present");
   if (version >= 16 && !isOneOf(meta.viewports, VIEWPORTS_MODES))
     return err(
       `"viewports" is ${JSON.stringify(meta.viewports)}, not "on", "off" or "unavailable"`,
@@ -3272,6 +3317,52 @@ function checkAdoptedContent(
   return [];
 }
 
+function variantsSchemaProblem(
+  variants: unknown,
+  version: number,
+): string | null {
+  if (!Array.isArray(variants)) return '"variants" is not an array';
+  for (const variant of variants) {
+    if (!isPlainObject(variant))
+      return 'has a "variants" entry with the wrong keys';
+    const hasOpacity = version >= 20 && "opacity" in variant;
+    if (
+      !hasExactKeys(
+        variant,
+        hasOpacity ? VARIANT_KEYS_WITH_OPACITY : VARIANT_KEYS,
+      )
+    )
+      return 'has a "variants" entry with the wrong keys';
+    if (!isOneOf(variant.encoding, VARIANT_ENCODINGS))
+      return 'has a variant with an invalid "encoding"';
+    if (!isLowerHex(variant.hash, 64))
+      return 'has a variant "hash" that is not 64 lowercase hex digits';
+    if (!isInt(variant.payload_bytes) || variant.payload_bytes < 0)
+      return 'has a variant "payload_bytes" that is not a non-negative integer';
+    if (!(variant.format === null || typeof variant.format === "string"))
+      return 'has a variant "format" that is neither null nor a string';
+    if (!(variant.params === null || typeof variant.params === "string"))
+      return 'has a variant "params" that is neither null nor a string';
+    if (hasOpacity) {
+      if (
+        variant.encoding !== "block" &&
+        !(version >= 23 && variant.encoding === "uastc")
+      )
+        return "has an opacity reference on an unsupported variant encoding";
+      const opacity = variant.opacity;
+      if (
+        !isPlainObject(opacity) ||
+        !hasExactKeys(opacity, ["hash", "payload_bytes"]) ||
+        !isLowerHex(opacity.hash, 64) ||
+        !isInt(opacity.payload_bytes) ||
+        opacity.payload_bytes < 1
+      )
+        return "has an invalid opacity reference";
+    }
+  }
+  return null;
+}
+
 function checkTextureEntrySchema(
   t: unknown,
   offset: number,
@@ -3369,31 +3460,8 @@ function checkTextureEntrySchema(
     return err('"payload_bytes" is not a non-negative integer');
   }
   if (version >= 9) {
-    // render-stream-9.md "Texture entries": variants is an array of five-key objects; the
-    // cross-entry rules (order, one per encoding, which entries may carry any) are delivery-entry.
-    if (!Array.isArray(t.variants)) return err('"variants" is not an array');
-    for (const v of t.variants) {
-      if (!isPlainObject(v) || !hasExactKeys(v, VARIANT_KEYS)) {
-        return err('has a "variants" entry with the wrong keys');
-      }
-      if (!isOneOf(v.encoding, VARIANT_ENCODINGS)) {
-        return err('has a variant with an invalid "encoding"');
-      }
-      if (!isLowerHex(v.hash, 64)) {
-        return err('has a variant "hash" that is not 64 lowercase hex digits');
-      }
-      if (!isInt(v.payload_bytes) || v.payload_bytes < 0) {
-        return err(
-          'has a variant "payload_bytes" that is not a non-negative integer',
-        );
-      }
-      if (!(v.format === null || typeof v.format === "string")) {
-        return err('has a variant "format" that is neither null nor a string');
-      }
-      if (!(v.params === null || typeof v.params === "string")) {
-        return err('has a variant "params" that is neither null nor a string');
-      }
-    }
+    const problem = variantsSchemaProblem(t.variants, version);
+    if (problem !== null) return err(problem);
   }
   if (hasOverride) {
     const so = t.size_override;
@@ -3796,25 +3864,7 @@ function checkParticlesEntrySchema(p: unknown): string | null {
 function checkTransactionSchema(
   meta: Record<string, unknown>,
   offset: number,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19,
+  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: ${detail}`,
@@ -4655,6 +4705,7 @@ const RESOURCE_UNHINT_KEYS = ["type", "hash", "blocks"];
 function checkResourceHintSchema(
   meta: Record<string, unknown>,
   offset: number,
+  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: ${detail}`,
@@ -4681,30 +4732,8 @@ function checkResourceHintSchema(
     return err('"mipmaps" is not a boolean');
   if (!isInt(meta.payload_bytes) || meta.payload_bytes < 1)
     return err('"payload_bytes" is not an integer >= 1');
-  if (!Array.isArray(meta.variants))
-    return err('resource_hint "variants" is not an array');
-  for (const v of meta.variants) {
-    if (!isPlainObject(v) || !hasExactKeys(v, VARIANT_KEYS))
-      return err('resource_hint has a "variants" entry with the wrong keys');
-    if (!isOneOf(v.encoding, VARIANT_ENCODINGS))
-      return err('resource_hint has a variant with an invalid "encoding"');
-    if (!isLowerHex(v.hash, 64))
-      return err(
-        'resource_hint has a variant "hash" that is not 64 lowercase hex digits',
-      );
-    if (!isInt(v.payload_bytes) || v.payload_bytes < 0)
-      return err(
-        'resource_hint has a variant "payload_bytes" that is not a non-negative integer',
-      );
-    if (!(v.format === null || typeof v.format === "string"))
-      return err(
-        'resource_hint has a variant "format" that is neither null nor a string',
-      );
-    if (!(v.params === null || typeof v.params === "string"))
-      return err(
-        'resource_hint has a variant "params" that is neither null nor a string',
-      );
-  }
+  const problem = variantsSchemaProblem(meta.variants, version);
+  if (problem !== null) return err(`resource_hint ${problem}`);
   // /9's order rule (sorted by encoding, at most one each) and a variant's payload_bytes >= 1.
   let previous = -1;
   for (const v of meta.variants as TextureVariant[]) {
@@ -4776,6 +4805,7 @@ export const ITEM_META_V2_FIELDS = ["instance_id", "mouse_filter"] as const;
 const ITEM_META_INSTANCE_ID = /^[1-9][0-9]{0,19}$/;
 /** The canonical meta's first bytes (`type` is the first key): the validator judges the ask and
  * an orphan from them before the record's own schema. */
+const FLIPBOOK_PREFIX = new TextEncoder().encode('{"type":"flipbook"');
 const TWEEN_PREFIX = new TextEncoder().encode('{"type":"tween"');
 const ITEM_META_PREFIX = new TextEncoder().encode('{"type":"item_meta",');
 
@@ -4979,6 +5009,26 @@ function checkItemMetaSchema(
  * null for an item with no node, else {<field>: string|null.., "groups": mask, "meta":
  * {<key>: string|null}} (groups and meta only when granted). ID3: `instance_id` is its inline
  * string or null and `mouse_filter` its int or null. */
+function applyItemMeta(
+  table: ItemMetaTable,
+  record: ItemMetaRecordMeta | null,
+  transaction: TransactionMeta,
+): void {
+  if (record !== null) {
+    if (record.form === "full") {
+      table.grant = record.grant;
+      table.strings = [...record.strings];
+      table.rows.clear();
+    } else {
+      table.strings.push(...record.strings);
+    }
+    for (const row of record.items)
+      table.rows.set(row[0] as number, row.length === 1 ? null : row.slice(1));
+  }
+  if (transaction.encoding !== "full")
+    for (const id of transaction.removed_items) table.rows.delete(id);
+}
+
 export function itemMetaRowJson(
   table: ItemMetaTable,
   row: ReadonlyArray<number | string | null> | null,
@@ -4997,43 +5047,152 @@ export function itemMetaRowJson(
   let k = g.fields.length;
   if (g.groups.length > 0) out.groups = row[k++] ?? null;
   if (g.meta_keys.length > 0) {
-    const m: Record<string, string | null> = {};
-    g.meta_keys.forEach((key, j) => {
-      m[key] = s(k + j);
-    });
-    out.meta = m;
+    out.meta = Object.fromEntries(g.meta_keys.map((key, j) => [key, s(k + j)]));
   }
   return out;
+}
+
+function checkLoadingPreviewSchema(meta: Record<string, unknown>): string[] {
+  if (
+    !hasExactKeys(meta, ["type", "hash", "region", "width", "height", "blocks"])
+  )
+    return ["meta-schema: loading_preview has the wrong keys or order"];
+  if (!isLowerHex(meta.hash, 64)) return ["meta-schema: invalid preview hash"];
+  if (meta.region !== null) {
+    if (
+      !Array.isArray(meta.region) ||
+      meta.region.length !== 4 ||
+      meta.region.some((n, i) => !isInt(n) || n < (i < 2 ? 0 : 1))
+    )
+      return ["meta-schema: invalid preview region"];
+    if (meta.region.some((n) => n > 0xffffffff))
+      return ["preview-region: region exceeds logical texture bounds"];
+  }
+  const { width, height, blocks } = meta;
+  if (
+    !isInt(width) ||
+    width < 1 ||
+    width > 64 ||
+    !isInt(height) ||
+    height < 1 ||
+    height > 64
+  )
+    return ["meta-schema: invalid preview dimensions"];
+  if (!Array.isArray(blocks) || blocks.length !== 1)
+    return ["meta-schema: preview requires one block"];
+  const block = blocks[0];
+  if (
+    !isPlainObject(block) ||
+    !hasExactKeys(block, ["name", "type", "count"]) ||
+    block.name !== "rgba8" ||
+    block.type !== "u8" ||
+    !isInt(block.count) ||
+    block.count < 0
+  )
+    return ["meta-schema: preview requires an rgba8 u8 block"];
+  if (block.count !== width * height * 4)
+    return ["preview-length: preview count differs from width*height*4"];
+  return [];
+}
+
+function checkFlipbookSchema(meta: Record<string, unknown>): string[] {
+  const integer = (n: unknown, min: number): n is number =>
+    isInt(n) && Number.isSafeInteger(n) && n >= min;
+  const id = (n: unknown): n is number => integer(n, 1) && n <= 0xffffffff;
+
+  if (!hasExactKeys(meta, ["type", "seq", "frame", "t_us", "events", "blocks"]))
+    return ["meta-schema: flipbook record has the wrong keys or order"];
+  if (
+    !integer(meta.seq, 1) ||
+    !integer(meta.frame, 1) ||
+    !integer(meta.t_us, 0)
+  )
+    return ["meta-schema: invalid flipbook seq, frame or time"];
+  if (!Array.isArray(meta.blocks) || meta.blocks.length !== 0)
+    return ["meta-schema: flipbook has no blocks"];
+  if (!Array.isArray(meta.events) || meta.events.length === 0)
+    return ["meta-schema: flipbook events must be a nonempty array"];
+
+  for (const event of meta.events) {
+    if (
+      !isPlainObject(event) ||
+      (event.op !== "begin" && event.op !== "cancel")
+    )
+      return ["meta-schema: invalid flipbook op"];
+    const keys =
+      event.op === "begin"
+        ? [
+            "op",
+            "flipbook_id",
+            "item",
+            "command",
+            "begin_us",
+            "fps",
+            "loop",
+            "frames",
+          ]
+        : ["op", "flipbook_id"];
+    if (!hasExactKeys(event, keys))
+      return ["meta-schema: flipbook event has the wrong keys or order"];
+    if (
+      typeof event.flipbook_id !== "string" ||
+      !/^(?:0|-?[1-9][0-9]{0,18})$/.test(event.flipbook_id) ||
+      BigInt.asIntN(64, BigInt(event.flipbook_id)).toString() !==
+        event.flipbook_id
+    )
+      return ["meta-schema: invalid flipbook_id"];
+    if (event.op === "cancel") continue;
+    if (!id(event.item)) return ["meta-schema: invalid flipbook item id"];
+    if (!integer(event.command, 0))
+      return ["flipbook-target: invalid command index"];
+    if (!integer(event.begin_us, 0))
+      return ["meta-schema: invalid flipbook begin_us"];
+    if (event.begin_us > meta.t_us)
+      return ["flipbook-time: begin_us follows its associated frame"];
+    if (typeof event.fps !== "number" || !(event.fps > 0 && event.fps <= 120))
+      return ["flipbook-fps: fps must be finite and in (0, 120]"];
+    if (typeof event.loop !== "boolean")
+      return ["meta-schema: flipbook loop must be boolean"];
+    if (
+      !Array.isArray(event.frames) ||
+      event.frames.length < 1 ||
+      event.frames.length > 64
+    )
+      return ["flipbook-frames: flipbook must have 1 to 64 frames"];
+    for (const row of event.frames) {
+      if (
+        !Array.isArray(row) ||
+        row.length !== 9 ||
+        !id(row[0]) ||
+        row
+          .slice(1)
+          .some(
+            (n, i) =>
+              typeof n !== "number" ||
+              !Number.isFinite(Math.fround(n)) ||
+              (i % 4 >= 2 && Math.fround(n) <= 0),
+          )
+      )
+        return ["flipbook-frames: invalid flipbook frame row or rectangle"];
+    }
+  }
+  return [];
 }
 
 function checkMetaSchema(
   meta: unknown,
   offset: number,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19,
+  version: WireVersion,
   metaText: string,
 ): string[] {
   if (!isPlainObject(meta))
     return [
       `meta-schema: record at offset ${offset}: meta is not a JSON object`,
     ];
+  if (meta.type === "loading_preview" && version >= 21)
+    return checkLoadingPreviewSchema(meta);
+  if (meta.type === "flipbook" && version >= 22)
+    return checkFlipbookSchema(meta);
   if (meta.type === "tween" && version >= 17)
     return checkTweenSchema(meta, version, metaText);
   if (meta.type === "session") return checkSessionSchema(meta, offset, version);
@@ -5044,7 +5203,7 @@ function checkMetaSchema(
   if (meta.type === "item_meta" && version >= 13)
     return checkItemMetaSchema(meta, offset, version);
   if (meta.type === "resource_hint" && version >= 15)
-    return checkResourceHintSchema(meta, offset);
+    return checkResourceHintSchema(meta, offset, version);
   if (meta.type === "resource_unhint" && version >= 15)
     return checkResourceUnhintSchema(meta, offset);
   return [
@@ -5062,65 +5221,13 @@ export interface RawRecord {
 
 export function splitRecords(
   data: Uint8Array,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19 = 6,
+  version: WireVersion | null = 6,
 ): {
   records: RawRecord[];
   errors: string[];
 } {
-  const expectedMagic =
-    version === 19
-      ? MAGIC_V19
-      : version === 18
-        ? MAGIC_V18
-        : version === 17
-          ? MAGIC_V17
-          : version === 16
-            ? MAGIC_V16
-            : version === 15
-              ? MAGIC_V15
-              : version === 14
-                ? MAGIC_V14
-                : version === 13
-                  ? MAGIC_V13
-                  : version === 12
-                    ? MAGIC_V12
-                    : version === 11
-                      ? MAGIC_V11
-                      : version === 10
-                        ? MAGIC_V10
-                        : version === 9
-                          ? MAGIC_V9
-                          : version === 8
-                            ? MAGIC_V8
-                            : version === 7
-                              ? MAGIC_V7
-                              : version === 6
-                                ? MAGIC_V6
-                                : version === 5
-                                  ? MAGIC_V5
-                                  : version === 4
-                                    ? MAGIC_V4
-                                    : version === 3
-                                      ? MAGIC_V3
-                                      : MAGIC;
+  if (version === null) return { records: [], errors: [unknownMagic(data)] };
+  const expectedMagic = WIRE_MAGICS[version];
   if (
     data.length < expectedMagic.length ||
     !bytesEqual(data.subarray(0, expectedMagic.length), expectedMagic)
@@ -5221,25 +5328,7 @@ export function withRecordMemo<T>(
 
 export function decodeRecord(
   raw: RawRecord,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19 = 6,
+  version: WireVersion = 6,
   opts?: DecodeRecordOptions,
 ): DecodeRecordResult {
   const memo = recordMemo;
@@ -5258,25 +5347,7 @@ export function decodeRecord(
 
 function decodeRecordOnce(
   raw: RawRecord,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19,
+  version: WireVersion,
   opts?: DecodeRecordOptions,
 ): DecodeRecordResult {
   const view = new DataView(
@@ -5459,58 +5530,20 @@ function decodeRecordOnce(
 
 export function decodeRecording(
   data: Uint8Array,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19 = 6,
+  version: WireVersion | null = 6,
 ): {
-  schema:
-    | "render-stream-2-decoded/1"
-    | "render-stream-3-decoded/1"
-    | "render-stream-4-decoded/1"
-    | "render-stream-5-decoded/1"
-    | "render-stream-6-decoded/1"
-    | "render-stream-7-decoded/1"
-    | "render-stream-8-decoded/1"
-    | "render-stream-9-decoded/1"
-    | "render-stream-10-decoded/1"
-    | "render-stream-11-decoded/1"
-    | "render-stream-12-decoded/1"
-    | "render-stream-13-decoded/1"
-    | "render-stream-14-decoded/1"
-    | "render-stream-15-decoded/1"
-    | "render-stream-16-decoded/1"
-    | "render-stream-17-decoded/1"
-    | "render-stream-18-decoded/1"
-    | "render-stream-19-decoded/1";
+  schema: `render-stream-${WireVersion}-decoded/1`;
   magic: string;
   records: DecodedRecord[];
 } {
+  if (version === null) throw new Error(unknownMagic(data));
   const split = splitRecords(data, version);
   if (split.errors.length > 0) throw new Error(split.errors[0]);
   // render-stream-13.md "Forms and transcode": /13's decoded form is /12's over the reconstructed
   // blocks, each record's sha256 still the /13 record's own.
   const plain =
     version >= 13
-      ? rs13PlainRecords(
-          split.records,
-          version as 13 | 14 | 15 | 16 | 17 | 18 | 19,
-        )
+      ? rs13PlainRecords(split.records, version as PredictiveWireVersion)
       : split.records;
   const records: DecodedRecord[] = [];
   for (let r = 0; r < split.records.length; r++) {
@@ -5532,80 +5565,9 @@ export function decodeRecording(
           },
     );
   }
-  const magic =
-    version === 19
-      ? MAGIC_V19
-      : version === 18
-        ? MAGIC_V18
-        : version === 17
-          ? MAGIC_V17
-          : version === 16
-            ? MAGIC_V16
-            : version === 15
-              ? MAGIC_V15
-              : version === 14
-                ? MAGIC_V14
-                : version === 13
-                  ? MAGIC_V13
-                  : version === 12
-                    ? MAGIC_V12
-                    : version === 11
-                      ? MAGIC_V11
-                      : version === 10
-                        ? MAGIC_V10
-                        : version === 9
-                          ? MAGIC_V9
-                          : version === 8
-                            ? MAGIC_V8
-                            : version === 7
-                              ? MAGIC_V7
-                              : version === 6
-                                ? MAGIC_V6
-                                : version === 5
-                                  ? MAGIC_V5
-                                  : version === 4
-                                    ? MAGIC_V4
-                                    : version === 3
-                                      ? MAGIC_V3
-                                      : MAGIC;
   return {
-    schema:
-      version === 19
-        ? "render-stream-19-decoded/1"
-        : version === 18
-          ? "render-stream-18-decoded/1"
-          : version === 17
-            ? "render-stream-17-decoded/1"
-            : version === 16
-              ? "render-stream-16-decoded/1"
-              : version === 15
-                ? "render-stream-15-decoded/1"
-                : version === 14
-                  ? "render-stream-14-decoded/1"
-                  : version === 13
-                    ? "render-stream-13-decoded/1"
-                    : version === 12
-                      ? "render-stream-12-decoded/1"
-                      : version === 11
-                        ? "render-stream-11-decoded/1"
-                        : version === 10
-                          ? "render-stream-10-decoded/1"
-                          : version === 9
-                            ? "render-stream-9-decoded/1"
-                            : version === 8
-                              ? "render-stream-8-decoded/1"
-                              : version === 7
-                                ? "render-stream-7-decoded/1"
-                                : version === 6
-                                  ? "render-stream-6-decoded/1"
-                                  : version === 5
-                                    ? "render-stream-5-decoded/1"
-                                    : version === 4
-                                      ? "render-stream-4-decoded/1"
-                                      : version === 3
-                                        ? "render-stream-3-decoded/1"
-                                        : "render-stream-2-decoded/1",
-    magic: toHex(magic),
+    schema: `render-stream-${version}-decoded/1`,
+    magic: toHex(WIRE_MAGICS[version]),
     records,
   };
 }
@@ -6959,7 +6921,7 @@ export function createRs13Unpredictor(
  * blocks in the /13 framing); throws the first decode, meta or predict-check error. */
 export function rs13PlainRecords(
   records: RawRecord[],
-  version: 13 | 14 | 15 | 16 | 17 | 18 | 19 = 13,
+  version: PredictiveWireVersion = 13,
 ): RawRecord[] {
   const unpredictor = createRs13Unpredictor();
   return records.map((raw) => {
@@ -6977,6 +6939,69 @@ export function rs13PlainRecords(
 }
 
 // --------------------------------------------------------------------------------------- texture payload
+
+const GOM1_MAGIC = new Uint8Array([
+  0x47, 0x4f, 0x4d, 0x31, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+
+/** Validate a GOM1 body and return the physical dimensions it covers. */
+export function decodeOpacityPayload(bytes: Uint8Array): {
+  width: number;
+  height: number;
+} {
+  if (!bytesEqual(bytes.subarray(0, 8), GOM1_MAGIC))
+    throw new Error("opacity-magic: expected GOM1");
+  if (bytes.length < 18) throw new Error("opacity-length: incomplete header");
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(8, true);
+  const height = view.getUint32(12, true);
+  if (width === 0 || height === 0)
+    throw new Error("opacity-dimensions: zero width or height");
+  const cellLog2 = bytes[16];
+  const flags = bytes[17];
+  if (cellLog2 > 3) throw new Error("opacity-cell: invalid cell size");
+  if (flags > 2) throw new Error("opacity-flags: invalid whole-map flags");
+  if (flags !== 0) {
+    if (bytes.length !== 18)
+      throw new Error("opacity-length: unexpected whole-map body");
+    return { width, height };
+  }
+
+  const columns = Math.ceil(width / 32);
+  const blocks = columns * Math.ceil(height / 32);
+  const classesEnd = 18 + Math.ceil(blocks / 4);
+  if (classesEnd > bytes.length)
+    throw new Error("opacity-length: short class table");
+  const blockClass = (i: number) =>
+    (bytes[18 + Math.floor(i / 4)] >> (2 * (i % 4))) & 3;
+  const side = 32 >> cellLog2;
+  const maskBytes = (side * side) / 8;
+  let mixed = 0;
+  for (let i = 0; i < blocks; i++) if (blockClass(i) === 3) mixed++;
+  if (classesEnd + mixed * maskBytes !== bytes.length)
+    throw new Error("opacity-length: invalid mask table size");
+  if (blocks % 4 !== 0 && bytes[classesEnd - 1] >> (2 * (blocks % 4)) !== 0)
+    throw new Error("opacity-padding: nonzero class padding");
+
+  let offset = classesEnd;
+  for (let i = 0; i < blocks; i++) {
+    if (blockClass(i) !== 3) continue;
+    const x = (i % columns) * 32;
+    const y = Math.floor(i / columns) * 32;
+    if (x + 32 > width || y + 32 > height) {
+      for (let bit = 0; bit < side * side; bit++) {
+        if (
+          (bytes[offset + Math.floor(bit / 8)] & (1 << (bit % 8))) !== 0 &&
+          (x + ((bit % side) << cellLog2) >= width ||
+            y + (Math.floor(bit / side) << cellLog2) >= height)
+        )
+          throw new Error("opacity-padding: nonzero cell outside the texture");
+      }
+    }
+    offset += maskBytes;
+  }
+  return { width, height };
+}
 
 export interface DecodedTexturePayload {
   format: string;
@@ -9843,7 +9868,10 @@ function hintMetaError(
     for (const v of t.variants ?? []) {
       const hv = h.variants.find((x) => x.encoding === v.encoding);
       if (hv !== undefined)
-        differs ||= hv.hash !== v.hash || hv.payload_bytes !== v.payload_bytes;
+        differs ||=
+          hv.hash !== v.hash ||
+          hv.payload_bytes !== v.payload_bytes ||
+          !jsonBitEqual(hv.opacity, v.opacity);
     }
     if (differs)
       return `hint-meta: ${where}: texture ${t.id} with hinted hash ${h.hash} disagrees with its resource_hint`;
@@ -9932,7 +9960,10 @@ export function resolvedStateNames(state: ResolvedState): Set<string> {
   for (const t of state.textures.values()) {
     if (t.kind !== "image" || t.status !== "ok" || t.hash === null) continue;
     names.add(t.hash);
-    for (const v of t.variants ?? []) names.add(v.hash);
+    for (const v of t.variants ?? []) {
+      names.add(v.hash);
+      if (v.opacity !== undefined) names.add(v.opacity.hash);
+    }
   }
   for (const m of state.meshes.values()) {
     if (m.status !== "ok") continue;
@@ -10782,25 +10813,7 @@ export function setValidatorPhaseTimer(
 
 export function createRecordingValidator(
   records: RawRecord[],
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19 = 6,
+  version: WireVersion = 6,
   options?: RecordingValidatorOptions,
 ): RecordingValidator {
   const recordDigest = options?.recordDigest ?? "inline";
@@ -10912,6 +10925,11 @@ export function createRecordingValidator(
   let prevSeq = 0;
   let prevFrame = -Infinity;
   let prevTweenTime: number | undefined;
+  let flipbookPending: FlipbookRecordMeta | null = null;
+  let liveFlipbooks = new Map<
+    string,
+    { begin: FlipbookBegin; contentVersion: number }
+  >();
   let tweenPending: TweenRecordMeta | null = null;
   let tweenError: string[] | null = null;
   let tweenRegistry = new TweenRegistry();
@@ -10941,6 +10959,10 @@ export function createRecordingValidator(
   // repeatedly (e.g. once per golden vector) and must not leak state between calls.
   const resourcePayloadShapes = new Map<string, DecodedTexturePayload>();
   const resourcePayloadLengths = new Map<string, number>();
+  const opacityShapes = new Map<
+    string,
+    { width: number; height: number; length: number }
+  >();
   const ktx2Shapes = new Map<string, DecodedKtx2Payload>();
   const ktx2Lengths = new Map<string, number>();
   const meshPayloadShapes = new Map<string, DecodedMeshPayload>();
@@ -11011,6 +11033,12 @@ export function createRecordingValidator(
       TWEEN_PREFIX.every((x, k) => records[i].bytes[8 + k] === x);
     if (isTween && !sessionMeta.client_tweens)
       return ["meta-schema: tween without grant"];
+    if (
+      version >= 22 &&
+      !sessionMeta.client_flipbooks &&
+      FLIPBOOK_PREFIX.every((x, k) => records[i].bytes[8 + k] === x)
+    )
+      return ["meta-schema: flipbook without grant"];
     let decoded = decodeRecord(records[i], version, { recordDigest });
     let pendingError: string[] | null = null;
     if (
@@ -11044,6 +11072,13 @@ export function createRecordingValidator(
       if (timer) timer.decode_us += timer.now() - decodeT0;
       return [decoded.errors[0]];
     }
+    if (
+      flipbookPending !== null &&
+      decoded.record.meta.type !== "transaction" &&
+      decoded.record.meta.type !== "item_meta" &&
+      decoded.record.meta.type !== "tween"
+    )
+      return ["flipbook-association: orphan or interposed flipbook record"];
     if (
       tweenPending !== null &&
       decoded.record.meta.type !== "transaction" &&
@@ -11101,6 +11136,55 @@ export function createRecordingValidator(
     else digests.set(i, decoded.record.sha256);
     const meta = decoded.record.meta;
     const offset = records[i].offset;
+
+    if (meta.type === "flipbook") {
+      if (!sessionMeta.client_flipbooks)
+        return ["meta-schema: flipbook without grant"];
+      if (imPending !== null)
+        return ["flipbook-association: flipbook follows item_meta"];
+      flipbookPending = meta;
+      bytesTotal += decoded.record.byte_length;
+      maxRecordBytes = Math.max(maxRecordBytes, decoded.record.byte_length);
+      return undefined;
+    }
+
+    if (meta.type === "loading_preview") {
+      const orphan = imOrphan(offset, "a loading_preview record");
+      if (orphan) return orphan;
+      const grant = sessionMeta.loading_previews;
+      if (!grant) return ["meta-schema: loading_preview without grant"];
+      const hint = hints.get(meta.hash);
+      const named = [...state.textures.values()].filter(
+        (t) => t.kind === "image" && t.status === "ok" && t.hash === meta.hash,
+      );
+      if (!hint && named.length === 0)
+        return ["preview-unknown: preview hash is neither named nor hinted"];
+      if (
+        sessionMeta.resources.delivery === "inline" ||
+        (hint && hint.payload_bytes <= inlineMaxBytes) ||
+        named.some((t) => t.payload_bytes <= inlineMaxBytes)
+      )
+        return ["preview-inline: preview payload travels inline"];
+      if (
+        Math.max(meta.width, meta.height) >
+        (meta.region ? grant.region : grant.page)
+      )
+        return ["preview-size: preview exceeds granted maximum"];
+      if (meta.region) {
+        const [x, y, width, height] = meta.region;
+        const sizes =
+          named.length > 0
+            ? named.map((t) => t.size_override ?? [t.width, t.height])
+            : hint
+              ? [[hint.width, hint.height]]
+              : [];
+        if (sizes.some(([w, h]) => x + width > w || y + height > h))
+          return ["preview-region: preview region outside logical texture"];
+      }
+      bytesTotal += decoded.record.byte_length;
+      maxRecordBytes = Math.max(maxRecordBytes, decoded.record.byte_length);
+      return undefined;
+    }
 
     if (meta.type === "tween") {
       const orphan = imOrphan(offset, "a tween record");
@@ -11222,7 +11306,19 @@ export function createRecordingValidator(
       const isShaderPayload =
         isV5 && bytesEqual(rawPayload.subarray(0, 8), GRP1_MAGIC);
       const isKtx2 = isV9 && isKtx2Payload(rawPayload);
-      if (isKtx2) {
+      if (version >= 20 && bytesEqual(rawPayload.subarray(0, 8), GOM1_MAGIC)) {
+        let shape: ReturnType<typeof decodeOpacityPayload>;
+        try {
+          shape = decodeOpacityPayload(rawPayload);
+        } catch (error) {
+          return [(error as Error).message];
+        }
+        if (block.sha256 !== meta.hash)
+          return [
+            `resource-hash: record at offset ${offset}: opacity sha256 disagrees with declared hash ${meta.hash}`,
+          ];
+        opacityShapes.set(meta.hash, { ...shape, length: block.u8_bytes });
+      } else if (isKtx2) {
         // render-stream-9.md "KTX2 payload": header, level index and DFD (ktx2-header); the
         // entry-dependent half runs once a variant names the hash (ktx2-shape).
         let decodedKtx2: DecodedKtx2Payload;
@@ -11313,7 +11409,20 @@ export function createRecordingValidator(
         return [
           `tween-association: record at offset ${offset}: granted transaction missing t_us`,
         ];
-      if (!sessionMeta.client_tweens && meta.t_us !== undefined)
+      if (sessionMeta.client_flipbooks) {
+        if (
+          meta.t_us === undefined ||
+          (flipbookPending !== null &&
+            (flipbookPending.seq !== meta.seq ||
+              flipbookPending.frame !== meta.frame ||
+              flipbookPending.t_us !== meta.t_us))
+        )
+          return [
+            "flipbook-association: flipbook transaction time or picture mismatch",
+          ];
+        if (prevTweenTime !== undefined && meta.t_us < prevTweenTime)
+          return ["flipbook-time: decreasing t_us"];
+      } else if (!sessionMeta.client_tweens && meta.t_us !== undefined)
         return [
           `meta-schema: record at offset ${offset}: t_us requires a tween grant`,
         ];
@@ -11839,6 +11948,19 @@ export function createRecordingValidator(
       for (const t of sortedResolvedTextures(nextState)) {
         if (t.kind !== "image" || t.status !== "ok" || t.hash === null)
           continue;
+        for (const { opacity } of t.variants ?? []) {
+          if (opacity === undefined || !carriedHashes.has(opacity.hash))
+            continue;
+          const shape = opacityShapes.get(opacity.hash);
+          if (
+            shape?.width !== t.width ||
+            shape.height !== t.height ||
+            shape.length !== opacity.payload_bytes
+          )
+            return [
+              `resource-payload: record at offset ${offset}: texture ${t.id} opacity map has the wrong shape or length`,
+            ];
+        }
         if (t.payload_bytes > inlineMaxBytes) continue;
         if (!carriedHashes.has(t.hash)) {
           return [
@@ -11847,15 +11969,16 @@ export function createRecordingValidator(
         }
         const shape = resourcePayloadShapes.get(t.hash);
         if (
-          shape !== undefined &&
-          (shape.format !== t.format ||
-            shape.width !== t.width ||
-            shape.height !== t.height ||
-            shape.mipmaps !== t.mipmaps ||
-            (resourcePayloadLengths.get(t.hash) ?? -1) !== t.payload_bytes)
+          opacityShapes.has(t.hash) ||
+          (shape !== undefined &&
+            (shape.format !== t.format ||
+              shape.width !== t.width ||
+              shape.height !== t.height ||
+              shape.mipmaps !== t.mipmaps ||
+              (resourcePayloadLengths.get(t.hash) ?? -1) !== t.payload_bytes))
         ) {
           return [
-            `resource-payload: record at offset ${offset}: the resource for hash ${t.hash} decodes as ${shape.format} ${shape.width}x${shape.height}, texture ${t.id} declares ${t.format} ${t.width}x${t.height}`,
+            `resource-payload: record at offset ${offset}: the resource for hash ${t.hash} decodes as ${shape?.format ?? "GOM1"} ${shape?.width ?? "?"}x${shape?.height ?? "?"}, texture ${t.id} declares ${t.format} ${t.width}x${t.height}`,
           ];
         }
         // render-stream-9.md: a variant's payload, when this stream carries it, has the entry's
@@ -12060,26 +12183,63 @@ export function createRecordingValidator(
           ? tweenRegistry
           : tweenRegistry.transaction(meta.t_us, tweenPending, nextState);
       if (typeof nextTweens === "string") return [nextTweens];
+      if (sessionMeta.client_flipbooks) {
+        const next = new Map<
+          string,
+          { begin: FlipbookBegin; contentVersion: number }
+        >();
+        if (meta.encoding !== "full") {
+          for (const [id, live] of liveFlipbooks) {
+            if (
+              nextState.items.get(live.begin.item)?.content_version ===
+              live.contentVersion
+            )
+              next.set(id, live);
+          }
+        }
+        const missingTexture = (begin: FlipbookBegin) =>
+          begin.frames.find(
+            ([texture]) => !nextState.textures.has(texture),
+          )?.[0];
+        for (const event of flipbookPending?.events ?? []) {
+          if (event.op === "cancel") {
+            next.delete(event.flipbook_id);
+            continue;
+          }
+          const item = nextState.items.get(event.item);
+          const command = item?.commands[event.command]?.op;
+          if (
+            !item ||
+            (command !== "add_texture_rect" &&
+              command !== "add_texture_rect_region")
+          )
+            return ["flipbook-target: flipbook target is not a texture rect"];
+          const texture = missingTexture(event);
+          if (texture !== undefined)
+            return [`flipbook-texture: texture ${texture} missing`];
+          const existing = next.get(event.flipbook_id);
+          if (existing && existing.begin.item !== event.item)
+            return ["flipbook-id: live flipbook ID belongs to another item"];
+          for (const [id, live] of next)
+            if (live.begin.item === event.item) next.delete(id);
+          next.set(event.flipbook_id, {
+            begin: event,
+            contentVersion: item.content_version,
+          });
+        }
+        for (const { begin } of next.values()) {
+          const texture = missingTexture(begin);
+          if (texture !== undefined)
+            return [`flipbook-texture: texture ${texture} missing`];
+        }
+        liveFlipbooks = next;
+        flipbookPending = null;
+      }
       tweenRegistry = nextTweens;
       tweenPending = null;
       tweenError = null;
-      if (imPending !== null) {
-        if (imPending.form === "full") {
-          imTable.grant = imPending.grant;
-          imTable.strings = [...imPending.strings];
-          imTable.rows.clear();
-        } else {
-          imTable.strings.push(...imPending.strings);
-        }
-        for (const row of imPending.items)
-          imTable.rows.set(
-            row[0] as number,
-            row.length === 1 ? null : row.slice(1),
-          );
-        imPending = null;
-      }
-      if (imTable.rows.size > 0 && meta.encoding !== "full")
-        for (const id of meta.removed_items) imTable.rows.delete(id);
+      applyItemMeta(imTable, imPending, meta);
+      imPending = null;
       // Wire entries and nextState stage the histories until all scene/tween checks succeed.
       // Each table's ids were checked for duplicates before its version checks.
       for (const t of meta.textures) lastSeenTexture.set(t.id, t);
@@ -12171,12 +12331,15 @@ export function createRecordingValidator(
   return {
     errors: null,
     accept,
-    finish: () =>
-      tweenPending !== null
-        ? ["tween-association: orphan tween at end of input"]
-        : endSeen
-          ? []
-          : ["recording-incomplete: the recording ends without an end record"],
+    finish: () => {
+      if (tweenPending !== null)
+        return ["tween-association: orphan tween at end of input"];
+      if (flipbookPending !== null)
+        return ["flipbook-association: orphan flipbook at end of input"];
+      return endSeen
+        ? []
+        : ["recording-incomplete: the recording ends without an end record"];
+    },
     digestPending: () => Array.from(pendingDigest).sort((a, b) => a - b),
     itemMeta: () => imTable,
     itemMetaPending: () => imPending,
@@ -12212,7 +12375,7 @@ export function createRecordingValidator(
 /** Record-only golden check: decode_version, then the index's optional association. */
 export function validateTweenRecord(
   raw: RawRecord,
-  version: 17 | 18 | 19,
+  version: 17 | 18 | 19 | 24,
   options?: {
     association?: { seq: number; frame: number; t_us: number };
     grant?: boolean;
@@ -12241,27 +12404,10 @@ export function validateTweenRecord(
 /** Whole-file validation: `createRecordingValidator` over every record of `data`, in order. */
 export function validateRecording(
   data: Uint8Array,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19 = 6,
+  version: WireVersion | null = 6,
   options?: RecordingValidatorOptions,
 ): string[] {
+  if (version === null) return [unknownMagic(data)];
   const split = splitRecords(data, version);
   if (split.errors.length > 0) return [split.errors[0]];
   const validator = createRecordingValidator(split.records, version, options);
@@ -12538,6 +12684,14 @@ export interface ResolvedTransaction {
   seq: number;
   frame: number;
   encoding: Encoding;
+  t_us?: number;
+  flipbook?: FlipbookRecordMeta["events"];
+  tween?: Pick<TweenRecordMeta, "events" | "poses"> & { values: number[] };
+  item_meta?: {
+    grant: ItemMetaRequest;
+    items: Record<string, Record<string, unknown> | null>;
+  };
+
   state: {
     status: TransactionStatus;
     failures: TransactionMeta["failures"];
@@ -12577,25 +12731,7 @@ export interface ResolvedResource {
 }
 
 export interface ResolvedRecording {
-  schema:
-    | "render-stream-2-resolved/1"
-    | "render-stream-3-resolved/1"
-    | "render-stream-4-resolved/1"
-    | "render-stream-5-resolved/1"
-    | "render-stream-6-resolved/1"
-    | "render-stream-7-resolved/1"
-    | "render-stream-8-resolved/1"
-    | "render-stream-9-resolved/1"
-    | "render-stream-10-resolved/1"
-    | "render-stream-11-resolved/1"
-    | "render-stream-12-resolved/1"
-    | "render-stream-13-resolved/1"
-    | "render-stream-14-resolved/1"
-    | "render-stream-15-resolved/1"
-    | "render-stream-16-resolved/1"
-    | "render-stream-17-resolved/1"
-    | "render-stream-18-resolved/1"
-    | "render-stream-19-resolved/1";
+  schema: `render-stream-${WireVersion}-resolved/1`;
   session_id: string;
   stream_id: string;
   transactions: ResolvedTransaction[];
@@ -12604,29 +12740,12 @@ export interface ResolvedRecording {
 
 export function resolveRecording(
   data: Uint8Array,
-  version:
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11
-    | 12
-    | 13
-    | 14
-    | 15
-    | 16
-    | 17
-    | 18
-    | 19 = 6,
+  version: WireVersion | null = 6,
 ): ResolvedRecording {
+  if (version === null) throw new Error(unknownMagic(data));
   const decoded = decodeRecording(data, version);
   const sessionRecord = decoded.records[0];
-  if (sessionRecord.meta.type !== "session")
+  if (sessionRecord?.meta.type !== "session")
     throw new Error("missing-session: the first record is not a session");
   const sessionMeta = sessionRecord.meta;
   const isV11 = version === 11 || version === 12 || version >= 13;
@@ -12635,7 +12754,7 @@ export function resolveRecording(
   const raws = isV11 ? splitRecords(data, version).records : [];
   const plainRaws =
     version >= 13
-      ? rs13PlainRecords(raws, version as 13 | 14 | 15 | 16 | 17 | 18 | 19)
+      ? rs13PlainRecords(raws, version as PredictiveWireVersion)
       : raws;
 
   let state = emptyResolvedState();
@@ -12644,6 +12763,10 @@ export function resolveRecording(
   const pendingResources: ResolvedResource[] = [];
   const lastItems = new Map<number, ResolvedItem>();
   let unsupported: TransactionMeta["unsupported"] = [];
+  const itemMeta: ItemMetaTable = { grant: null, strings: [], rows: new Map() };
+  let pendingItemMeta: ItemMetaRecordMeta | null = null;
+  let pendingFlipbook: ResolvedTransaction["flipbook"];
+  let pendingTween: ResolvedTransaction["tween"];
   for (let i = 1; i < decoded.records.length; i++) {
     const record = decoded.records[i];
     const meta = record.meta;
@@ -12652,6 +12775,17 @@ export function resolveRecording(
       resources.push(entry);
       if (isV11) pendingResources.push(entry);
       continue;
+    }
+    if (version === 24) {
+      if (meta.type === "item_meta") pendingItemMeta = meta;
+      if (meta.type === "flipbook") pendingFlipbook = meta.events;
+      if (meta.type === "tween") {
+        pendingTween = {
+          events: meta.events,
+          poses: meta.poses,
+          values: (record.blocks[0] as number[] | undefined) ?? [],
+        };
+      }
     }
     if (meta.type !== "transaction") continue;
     for (const entry of pendingResources.splice(0)) entry.before_seq = meta.seq;
@@ -12664,10 +12798,28 @@ export function resolveRecording(
     );
     // render-stream-11.md "Patched unsupported": a patch's null resolves to the base's list.
     if (meta.unsupported !== null) unsupported = meta.unsupported;
+    if (version === 24) applyItemMeta(itemMeta, pendingItemMeta, meta);
     transactions.push({
       seq: meta.seq,
       frame: meta.frame,
       encoding: meta.encoding,
+      ...(version === 24 && meta.t_us !== undefined ? { t_us: meta.t_us } : {}),
+      ...(pendingFlipbook === undefined ? {} : { flipbook: pendingFlipbook }),
+      ...(pendingTween === undefined ? {} : { tween: pendingTween }),
+      ...(itemMeta.grant === null
+        ? {}
+        : {
+            item_meta: {
+              grant: itemMeta.grant,
+              items: Object.fromEntries(
+                [...itemMeta.rows].map(([id, row]) => [
+                  id,
+                  itemMetaRowJson(itemMeta, row),
+                ]),
+              ),
+            },
+          }),
+
       state: {
         status: meta.status,
         failures: meta.failures,
@@ -12703,44 +12855,12 @@ export function resolveRecording(
           : {}),
       },
     });
+    pendingItemMeta = null;
+    pendingFlipbook = undefined;
+    pendingTween = undefined;
   }
   return {
-    schema:
-      version === 19
-        ? "render-stream-19-resolved/1"
-        : version === 18
-          ? "render-stream-18-resolved/1"
-          : version === 17
-            ? "render-stream-17-resolved/1"
-            : version === 16
-              ? "render-stream-16-resolved/1"
-              : version === 15
-                ? "render-stream-15-resolved/1"
-                : version === 14
-                  ? "render-stream-14-resolved/1"
-                  : version === 13
-                    ? "render-stream-13-resolved/1"
-                    : version === 12
-                      ? "render-stream-12-resolved/1"
-                      : version === 11
-                        ? "render-stream-11-resolved/1"
-                        : version === 10
-                          ? "render-stream-10-resolved/1"
-                          : version === 9
-                            ? "render-stream-9-resolved/1"
-                            : version === 8
-                              ? "render-stream-8-resolved/1"
-                              : version === 7
-                                ? "render-stream-7-resolved/1"
-                                : version === 6
-                                  ? "render-stream-6-resolved/1"
-                                  : version === 5
-                                    ? "render-stream-5-resolved/1"
-                                    : version === 4
-                                      ? "render-stream-4-resolved/1"
-                                      : version === 3
-                                        ? "render-stream-3-resolved/1"
-                                        : "render-stream-2-resolved/1",
+    schema: `render-stream-${version}-resolved/1`,
     session_id: sessionMeta.session_id,
     stream_id: sessionMeta.stream.stream_id,
     transactions,

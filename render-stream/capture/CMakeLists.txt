@@ -747,6 +747,18 @@ foreach(name full patch inline)
       ${name} ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 
+# The /24 fixtures are pinned by the Python generator and regenerated here.
+function(grc_add_golden24_coding_test name recording mode)
+  grc_add_test(NAME rs_live_coding_golden24_${name}
+    COMMAND sh -c "\"$1\" encode \"$2/$3.rs24\" \"$5/$4.24.coded\" --coding \"$6\" >/dev/null && cmp \"$5/$4.24.coded\" \"$2/coding/$4.coded\""
+      sh $<TARGET_FILE:rs_live_coding_tool> ${GRC_DATA_PREFIX}protocol/golden-24
+      ${recording} ${name} ${CMAKE_CURRENT_BINARY_DIR} ${mode})
+endfunction()
+foreach(name full patch inline)
+  grc_add_golden24_coding_test(${name} scene-${name} zstd-base)
+endforeach()
+grc_add_golden24_coding_test(patch-plain scene-patch zstd)
+
 else()
   grc_linux_only("rs_live_coding_tool" "Golden comparisons require sh and cmp.")
 endif()

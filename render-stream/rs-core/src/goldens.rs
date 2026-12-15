@@ -51,12 +51,17 @@
 //! resolved to its own file, resources `[]`. The viewport and proxy `invalid` vectors fail with
 //! their listed codes.
 
+//! golden-24 compares associated metadata with the resolved companions and resolves external
+//! references against the content-addressed replay store. It also exercises the indexed standalone
+//! records, payloads, control metadata and codec vectors.
+
 use crate::canon;
 use crate::item_meta::{self, ItemMetaAsk, ItemMetaDump, ItemMetaRequest};
 use crate::payload;
 use crate::validate::{validate_recording, Accepted, DigestPolicy, Options, Validator};
 use crate::wire::{self, Error};
 use serde_json::{json, Value as J};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Reads a file by a path relative to the protocol directory (`golden-6/full.rs6`).
 pub type ReadFn<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
@@ -149,13 +154,8 @@ pub fn deep_equal(a: &J, b: &J) -> bool {
 /// Resolves a whole recording through the validator: `{schema, transactions: [{seq, frame,
 /// state}]}` (the excepted fields stripped) and the resource list.
 pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Result<(J, J), Error> {
-    let records = wire::split_records(data, version)?;
-    let first = records
-        .first()
-        .ok_or_else(|| Error::new("missing-session", "the recording has no records"))?;
-    let mut v = Validator::new(
-        first.bytes(data),
-        first.offset,
+    resolve_with_options(
+        data,
         Options {
             version,
             digest: DigestPolicy::Deferred,
@@ -164,11 +164,22 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
             no_predict_reset: opts.no_predict_reset,
             item_meta: Default::default(),
         },
-    )?;
+    )
+}
+
+fn resolve_with_options(data: &[u8], opts: Options) -> Result<(J, J), Error> {
+    let version = opts.version;
+    let records = wire::split_records(data, version)?;
+    let first = records
+        .first()
+        .ok_or_else(|| Error::new("missing-session", "the recording has no records"))?;
+    let mut v = Validator::new(first.bytes(data), first.offset, opts)?;
     let mut transactions = Vec::new();
     let mut resources: Vec<J> = Vec::new();
     // /11: the resources awaiting their transaction's seq (`before_seq`).
     let mut pending = 0usize;
+    let mut pending_tween = None;
+    let mut pending_flipbook = None;
     let mut buf = Vec::new();
     for (i, r) in records.iter().enumerate().skip(1) {
         match v.accept(r.bytes(data), r.offset)? {
@@ -178,7 +189,16 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
                 canon::write_state(&mut buf, st);
                 let state: J =
                     serde_json::from_slice(&buf).map_err(|e| Error::new("canon", e.to_string()))?;
-                transactions.push(json!({"seq": st.seq, "frame": st.frame, "state": state}));
+                let mut transaction = json!({"seq": st.seq, "frame": st.frame, "state": state});
+                if version == 24 {
+                    resolve_v24_metadata(
+                        &v,
+                        pending_tween.take(),
+                        pending_flipbook.take(),
+                        &mut transaction,
+                    )?;
+                }
+                transactions.push(transaction);
                 if version >= 11 {
                     for res in &mut resources[pending..] {
                         res["before_seq"] = json!(st.seq);
@@ -190,6 +210,12 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
                 let bytes = v.inline_payload(&hash).map(|p| p.len()).unwrap_or(0);
                 resources.push(json!({"hash": hash.to_hex(), "bytes": bytes, "record_index": i}));
             }
+            Accepted::Tween if version == 24 => {
+                pending_tween = Some(canon::decoded_record(r.bytes(data), r.offset, version)?);
+            }
+            Accepted::Flipbook if version == 24 => {
+                pending_flipbook = Some(canon::decoded_record(r.bytes(data), r.offset, version)?);
+            }
             Accepted::End
             | Accepted::Tween
             | Accepted::Flipbook
@@ -199,10 +225,73 @@ pub fn resolve_recording(data: &[u8], version: u8, opts: GoldenOptions) -> Resul
             | Accepted::LoadingPreview { .. } => {}
         }
     }
+    if version == 24 {
+        v.finish()?;
+    }
     Ok((
         json!({"schema": format!("render-stream-{version}-resolved/1"), "transactions": transactions}),
         J::Array(resources),
     ))
+}
+
+fn resolve_v24_metadata(
+    v: &Validator,
+    tween: Option<J>,
+    flipbook: Option<J>,
+    transaction: &mut J,
+) -> Result<(), Error> {
+    if let Some(time) = v.tween_time() {
+        transaction["t_us"] = json!(time);
+    }
+    match (v.tween_record(), tween) {
+        (Some(associated), Some(record))
+            if record["meta"]["seq"] == associated.seq
+                && record["meta"]["frame"] == associated.frame
+                && record["meta"]["t_us"] == associated.time =>
+        {
+            // The companion uses wire offsets and the original float arena. Read those
+            // from the decoded side record once the validator has associated it.
+            transaction["tween"] = json!({
+                "events": record["meta"]["events"],
+                "poses": record["meta"]["poses"],
+                "values": record["blocks"].get(0).cloned().unwrap_or_else(|| json!([])),
+            });
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Error::new(
+                "tween-association",
+                "resolved tween differs from the accepted side record",
+            ))
+        }
+    }
+    match (v.flipbook_record(), flipbook) {
+        (Some(associated), Some(record))
+            if record["meta"]["seq"] == associated.seq
+                && record["meta"]["frame"] == associated.frame
+                && record["meta"]["t_us"] == associated.time =>
+        {
+            // Preserve the wire rectangle coordinates before conversion to f32.
+            transaction["flipbook"] = record["meta"]["events"].clone();
+        }
+        (None, None) => {}
+        _ => {
+            return Err(Error::new(
+                "flipbook-association",
+                "resolved flipbook differs from the accepted side record",
+            ))
+        }
+    }
+    let table = v.item_meta();
+    if let Some(grant) = &table.grant {
+        let items: serde_json::Map<_, _> = table
+            .rows
+            .iter()
+            .map(|(id, row)| (id.to_string(), table.row_json(row)))
+            .collect();
+        transaction["item_meta"] = json!({"grant": grant.to_json(), "items": items});
+    }
+    Ok(())
 }
 
 impl Suite<'_> {
@@ -930,40 +1019,7 @@ impl Suite<'_> {
             .map(|z| s(z, "file"))
             .unwrap_or_default();
         match self.json(&zr_file) {
-            Some(cases) => {
-                let hex = |v: &J, k: &str| {
-                    let t = s(v, k);
-                    (0..t.len() / 2)
-                        .map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).unwrap_or(0))
-                        .collect::<Vec<u8>>()
-                };
-                let (mut bad, mut n) = (Vec::new(), 0);
-                for c in cases.get("valid").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                    let (plain, coded) = (hex(&c, "plain"), hex(&c, "coded"));
-                    let mut enc = Vec::new();
-                    crate::predict::zr_encode(&plain, crate::predict::ZrSabotage::None, &mut enc);
-                    let mut dec = Vec::new();
-                    let r = crate::predict::zr_decode(&coded, plain.len() as u64, &mut dec, &|| "case".into());
-                    if enc != coded || r.is_err() || dec != plain {
-                        bad.push(s(&c, "coded"));
-                    }
-                    n += 1;
-                }
-                for c in cases.get("invalid").and_then(|x| x.as_array()).cloned().unwrap_or_default() {
-                    let len = c.get("length").and_then(|x| x.as_u64()).unwrap_or(0);
-                    let mut dec = Vec::new();
-                    let r = crate::predict::zr_decode(&hex(&c, "coded"), len, &mut dec, &|| "case".into());
-                    if r.err().map(|e| e.code) != Some(c.get("code").and_then(|x| x.as_str()).unwrap_or("")) {
-                        bad.push(s(&c, "coded"));
-                    }
-                    n += 1;
-                }
-                self.ok(
-                    bad.is_empty() && n > 0,
-                    format!("{zr_file}: the {n} token cases encode and decode as listed"),
-                    bad.join(", "),
-                );
-            }
+            Some(cases) => self.check_zero_runs(&zr_file, &cases),
             None => self.ok(false, "the suite has zero-runs.json", "missing"),
         }
         // Sabotage no-predict-reset (decoder): each listed file fails predict-check at its seq.
@@ -1345,6 +1401,404 @@ pub fn carried_trace(data: &[u8], opts: Options) -> Result<Vec<CarriedStep>, Err
     Ok(out)
 }
 
+/// Payloads named in metadata but supplied by the replay store. Visit wire records in
+/// order, including advisory records, so the list preserves first use.
+fn replay_references(decoded: &J) -> Vec<(&str, u64)> {
+    fn visit<'a>(value: &'a J, add: &mut impl FnMut(&'a str, u64)) {
+        match value {
+            J::Object(fields) => {
+                if let (Some(hash), Some(bytes)) =
+                    (value["hash"].as_str(), value["payload_bytes"].as_u64())
+                {
+                    add(hash, bytes);
+                }
+                for child in fields.values() {
+                    visit(child, add);
+                }
+            }
+            J::Array(values) => {
+                for child in values {
+                    visit(child, add);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let records = decoded["records"].as_array().unwrap();
+    let carried: BTreeSet<_> = records
+        .iter()
+        .filter(|r| r["meta"]["type"] == "resource")
+        .filter_map(|r| r["meta"]["hash"].as_str())
+        .collect();
+    let mut references = Vec::new();
+    for record in records {
+        visit(&record["meta"], &mut |hash, bytes| {
+            if !carried.contains(hash) {
+                references.push((hash, bytes));
+            }
+        });
+    }
+    references
+}
+
+fn golden_hex(value: &J) -> Vec<u8> {
+    let text = value.as_str().unwrap();
+    assert_eq!(text.len() % 2, 0, "odd-length golden hex");
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn payload_check(parser: &str, data: &[u8], version: u8) -> Result<(), Error> {
+    match parser {
+        "gom1" => payload::decode_opacity(data)
+            .map(|_| ())
+            .map_err(Into::into),
+        "grm" => payload::decode_mesh(data).map(|_| ()),
+        "grp" => payload::decode_shader(data).map(|_| ()),
+        "grt" => payload::decode_texture_v(data, version).map(|_| ()),
+        "ktx2" => payload::decode_ktx2(data).map(|_| ()),
+        _ => Err(Error::new(
+            "golden-index",
+            format!("unknown payload parser {parser}"),
+        )),
+    }
+}
+
+fn coded_matches(data: &[u8], recording: &[u8], mode: &str, version: u8) -> Result<(), Error> {
+    use crate::coding::{split_messages, LiveDecoder, Outcome};
+    let messages = split_messages(data)?;
+    let records = wire::split_records(recording, version)?;
+    if messages.len() != records.len() {
+        return Err(Error::new(
+            "golden-coding",
+            format!("{} messages for {} records", messages.len(), records.len()),
+        ));
+    }
+    let mut decoder = LiveDecoder::new(true, 1 << 24);
+    for (i, (message, span)) in messages.iter().zip(records.iter()).enumerate() {
+        let expected = if i == 0 {
+            &recording[..span.offset + span.byte_length]
+        } else {
+            span.bytes(recording)
+        };
+        if decoder.decode(message)? != Outcome::Decoded || decoder.output() != expected {
+            return Err(Error::new("golden-coding", format!("message {i} differs")));
+        }
+    }
+    if !matches!(mode, "zstd-base" | "zstd") || (mode == "zstd" && decoder.stats.prefixed != 0) {
+        return Err(Error::new(
+            "golden-coding",
+            format!("unexpected coding for {mode}"),
+        ));
+    }
+    Ok(())
+}
+
+impl Suite<'_> {
+    fn indexed_bytes(&mut self, entry: &J) -> Option<Vec<u8>> {
+        let file = entry["file"].as_str().unwrap();
+        let data = self.bytes(file);
+        let digest = data.as_ref().map(|bytes| wire::sha256(bytes).to_hex());
+        let detail = match &digest {
+            Some(digest) => format!("expected {}, got {digest}", entry["sha256"]),
+            None => "file missing".to_string(),
+        };
+        self.ok(
+            digest.as_deref() == entry["sha256"].as_str() && digest.is_some(),
+            format!("{file} SHA-256"),
+            detail,
+        );
+        data
+    }
+
+    fn indexed_json(&mut self, entry: &J) -> Option<J> {
+        let result = serde_json::from_slice(&self.indexed_bytes(entry)?);
+        match result {
+            Ok(value) => Some(value),
+            Err(e) => {
+                self.ok(
+                    false,
+                    format!("{} is readable JSON", entry["file"]),
+                    e.to_string(),
+                );
+                None
+            }
+        }
+    }
+
+    fn run_v24(&mut self, index: &J) {
+        let mut store = BTreeMap::new();
+        for entry in index["store"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            let Some(data) = self.indexed_bytes(entry) else {
+                continue;
+            };
+            let digest = wire::sha256(&data).to_hex();
+            let (name, parser) = file.rsplit_once('.').unwrap_or((file, ""));
+            if name.strip_prefix("sha256/") != Some(digest.as_str()) {
+                self.ok(false, format!("{file} is stored under its digest"), digest);
+                continue;
+            }
+            let result = payload_check(parser, &data, self.version);
+            if result.is_ok() {
+                store.insert(digest, data.len() as u64);
+            }
+            self.ok(
+                result.is_ok(),
+                format!("{file} decodes as {parser}"),
+                result.err().map_or_else(String::new, |e| e.to_string()),
+            );
+        }
+        for entry in index["valid"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            let Some(data) = self.indexed_bytes(entry) else {
+                continue;
+            };
+            let mut opts = self.opts();
+            if let Some(request) = entry.get("item_meta_asked") {
+                let asked = ItemMetaRequest::from_json(request);
+                match asked {
+                    Ok(asked) => opts.item_meta = ItemMetaAsk::Asked(asked),
+                    Err(e) => self.ok(false, format!("{file} item metadata request"), e),
+                }
+            }
+            let result = validate_recording(&data, opts.clone());
+            self.ok(
+                result.is_ok(),
+                format!("{file} validates"),
+                result.err().map_or_else(String::new, |e| e.to_string()),
+            );
+            let expected = self.indexed_json(&entry["decoded"]);
+            match canon::decoded_recording(&data, self.version) {
+                Ok(decoded) => {
+                    if let Some(expected) = expected {
+                        self.ok(
+                            deep_equal(&decoded, &expected),
+                            format!("{file} matches its decoded companion"),
+                            "",
+                        );
+                    }
+                    self.check_replay_store(file, &decoded, &entry["store"], &store);
+                }
+                Err(e) => self.ok(false, format!("{file} decodes"), e.to_string()),
+            }
+            let expected = self.indexed_json(&entry["resolved"]);
+            match resolve_with_options(&data, opts) {
+                Ok((resolved, _)) => {
+                    if let Some(expected) = expected {
+                        self.ok(
+                            deep_equal(&resolved, &expected),
+                            format!("{file} matches its resolved companion"),
+                            "",
+                        );
+                    }
+                }
+                Err(e) => self.ok(false, format!("{file} resolves"), e.to_string()),
+            }
+        }
+        for group in ["invalid", "contextual_invalid"] {
+            for entry in index[group].as_array().unwrap() {
+                let file = entry["file"].as_str().unwrap();
+                let Some(data) = self.indexed_bytes(entry) else {
+                    continue;
+                };
+                let mut opts = self.opts();
+                if group == "contextual_invalid" {
+                    self.ok(
+                        entry["item_meta_asked"] == "none",
+                        format!("{file} item metadata request"),
+                        "",
+                    );
+                    opts.item_meta = ItemMetaAsk::NotAsked;
+                }
+                let code = entry["error"].as_str().unwrap();
+                // Decode every vector at /24, including the recording stamped with /23 magic.
+                let result = validate_recording(&data, opts);
+                self.ok(
+                    result.as_ref().is_err_and(|e| e.code == code),
+                    format!("{file} rejects with {code}"),
+                    result
+                        .err()
+                        .map_or_else(|| "accepted".into(), |e| e.to_string()),
+                );
+            }
+        }
+        self.run_v24_standalone(index);
+    }
+
+    fn check_replay_store(
+        &mut self,
+        file: &str,
+        decoded: &J,
+        expected: &J,
+        store: &BTreeMap<String, u64>,
+    ) {
+        let references = replay_references(decoded);
+        let mut seen = BTreeSet::new();
+        let ordered: Vec<_> = references
+            .iter()
+            .map(|&(hash, _)| hash)
+            .filter(|&hash| seen.insert(hash))
+            .collect();
+        self.ok(
+            json!(ordered) == *expected,
+            format!("{file} matches its indexed store references"),
+            "",
+        );
+        let missing: BTreeSet<_> = references
+            .into_iter()
+            .filter(|(hash, bytes)| store.get(*hash) != Some(bytes))
+            .collect();
+        self.ok(
+            missing.is_empty(),
+            format!("{file} resolves its store references"),
+            format!("missing payload or wrong length: {missing:?}"),
+        );
+    }
+
+    fn check_zero_runs(&mut self, file: &str, cases: &J) {
+        use crate::predict::{zr_decode, zr_encode, ZrSabotage};
+        for case in cases["valid"].as_array().unwrap() {
+            let (plain, coded) = (golden_hex(&case["plain"]), golden_hex(&case["coded"]));
+            let (mut encoded, mut decoded) = (Vec::new(), Vec::new());
+            zr_encode(&plain, ZrSabotage::None, &mut encoded);
+            let result = zr_decode(&coded, plain.len() as u64, &mut decoded, &|| "case".into());
+            self.ok(
+                encoded == coded && result.is_ok() && decoded == plain,
+                format!("{file} {} round-trips", case["coded"]),
+                result.err().map_or_else(String::new, |e| e.to_string()),
+            );
+        }
+        for case in cases["invalid"].as_array().unwrap() {
+            let code = case["code"].as_str().unwrap();
+            let result = zr_decode(
+                &golden_hex(&case["coded"]),
+                case["length"].as_u64().unwrap(),
+                &mut Vec::new(),
+                &|| "case".into(),
+            );
+            self.ok(
+                result.as_ref().is_err_and(|e| e.code == code),
+                format!("{file} {} rejects with {code}", case["coded"]),
+                result
+                    .err()
+                    .map_or_else(|| "accepted".into(), |e| e.to_string()),
+            );
+        }
+    }
+
+    fn run_v24_standalone(&mut self, index: &J) {
+        for entry in index["payload_invalid"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            let Some(data) = self.indexed_bytes(entry) else {
+                continue;
+            };
+            let code = entry["error"].as_str().unwrap();
+            let result = payload_check(entry["parser"].as_str().unwrap(), &data, self.version);
+            self.ok(
+                result.as_ref().is_err_and(|e| e.code == code),
+                format!("{file} rejects with {code}"),
+                result
+                    .err()
+                    .map_or_else(|| "accepted".into(), |e| e.to_string()),
+            );
+        }
+        for entry in index["records"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            let Some(data) = self.indexed_bytes(entry) else {
+                continue;
+            };
+            match canon::decoded_record(&data, 0, self.version) {
+                Ok(record) => {
+                    let meta = &record["meta"];
+                    let decoded = json!({"meta": meta, "blocks": record["blocks"]});
+                    self.ok(
+                        meta["type"] == entry["type"]
+                            && ["seq", "frame", "t_us"]
+                                .iter()
+                                .all(|key| meta[key] == entry["association"][key])
+                            && deep_equal(&decoded, &entry["decoded"]),
+                        format!("{file} matches its decoded record and association"),
+                        "",
+                    );
+                }
+                Err(e) => self.ok(false, format!("{file} decodes"), e.to_string()),
+            }
+        }
+        for group in ["valid", "invalid"] {
+            for entry in index["control"][group].as_array().unwrap() {
+                // Capture owns hello and transport control acceptance. Check the indexed
+                // metadata here without implementing a second transport parser.
+                let Some(control) = self.indexed_json(entry) else {
+                    continue;
+                };
+                let parser = if control["type"] == "hello" {
+                    "hello"
+                } else {
+                    "control"
+                };
+                let accepted = group == "valid";
+                self.ok(
+                    control["type"].is_string()
+                        && entry["parser"] == parser
+                        && entry["accepted"] == accepted
+                        && (!accepted
+                            || parser != "hello"
+                            || control["protocol"] == index["protocol"]),
+                    format!("{} matches its control metadata", entry["file"]),
+                    "",
+                );
+            }
+        }
+        for entry in index["dynamic"].as_array().unwrap() {
+            self.indexed_bytes(entry);
+        }
+        if let Some(cases) = self.indexed_json(&index["predictor"]) {
+            self.check_zero_runs(index["predictor"]["file"].as_str().unwrap(), &cases);
+        }
+        if let Some(cases) = self.indexed_json(&index["quantization"]) {
+            for case in cases["vectors"].as_array().unwrap() {
+                let format = case["format"].as_str().unwrap();
+                let width = case["width"].as_u64().unwrap() as u32;
+                let height = case["height"].as_u64().unwrap() as u32;
+                let bytes = golden_hex(&case["data_hex"]);
+                let result = crate::apply::payloads::texture_rgba8(format, width, height, &bytes);
+                self.ok(
+                    result
+                        .as_ref()
+                        .is_ok_and(|pixels| wire::hex(&pixels.rgba) == case["rgba_hex"]),
+                    format!(
+                        "float-quantize.json {} matches its RGBA8 bytes",
+                        case["name"]
+                    ),
+                    result.err().unwrap_or_default(),
+                );
+            }
+        }
+        for entry in index["coding"].as_array().unwrap() {
+            let file = entry["file"].as_str().unwrap();
+            let Some(data) = self.indexed_bytes(entry) else {
+                continue;
+            };
+            let recording = entry["recording"].as_str().unwrap();
+            let result = self
+                .bytes(recording)
+                .ok_or_else(|| Error::new("golden-coding", format!("{recording} missing")))
+                .and_then(|bytes| {
+                    coded_matches(&data, &bytes, entry["mode"].as_str().unwrap(), self.version)
+                });
+            self.ok(
+                result.is_ok(),
+                format!("{file} decodes to {recording}"),
+                result.err().map_or_else(String::new, |e| e.to_string()),
+            );
+        }
+    }
+}
+
 /// Runs one golden directory (`golden-<version>`), reading `golden-<version>/...` through `read`.
 pub fn run_golden(version: u8, read: ReadFn, opts: GoldenOptions) -> Vec<Check> {
     let dir = format!("golden-{version}");
@@ -1357,6 +1811,7 @@ pub fn run_golden(version: u8, read: ReadFn, opts: GoldenOptions) -> Vec<Check> 
         checks: Vec::new(),
     };
     match suite.json("index.json") {
+        Some(index) if version == 24 => suite.run_v24(&index),
         Some(index) if version >= 21 => {
             for kind in ["valid", "invalid"] {
                 for entry in index[kind].as_array().into_iter().flatten() {

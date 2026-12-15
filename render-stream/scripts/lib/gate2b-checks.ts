@@ -243,7 +243,6 @@ export async function loadResolved(path: string): Promise<Resolved> {
   }
   const { createHash } = await import("node:crypto");
   const sha256 = createHash("sha256").update(data).digest("hex");
-  // G7l: a /7 live stream reads as /7 (wireVersionOf), every other magic as /6, as before.
   // GRT4b: validate, resolve and the metas loop share one decode of each record (3 reads).
   const bytes = data;
   const { errors, recording, metas, resources } = withRecordMemo(
@@ -259,6 +258,7 @@ export async function loadResolved(path: string): Promise<Resolved> {
       }
       const metas: Array<Record<string, unknown>> = [];
       const resources = new Map<string, Uint8Array>();
+      if (version === null) return { errors, recording, metas, resources };
       for (const raw of splitRecords(bytes, version).records) {
         const { record } = decodeRecord(raw, version);
         if (!record) break;

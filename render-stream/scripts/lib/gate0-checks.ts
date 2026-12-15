@@ -787,8 +787,6 @@ function summarizeRecordingOnce(
       transactions: [],
     };
   }
-  // G7l: a /7 live stream (a browser receiver's received.rs7, its host tap or a replay copy) is
-  // read as /7; every other magic as /6, which refuses all but GRS6 exactly as before.
   const version = wireVersionOf(data);
   const summary: RecordingSummary = {
     path,
@@ -799,6 +797,12 @@ function summarizeRecordingOnce(
     transactions: [],
   };
   const split = splitRecords(data, version);
+  if (version === null) {
+    summary.errors = split.errors;
+    if (process.env.RS_PHASE_LOG)
+      phaseHeartbeat("judge/recording-decode", "end", path);
+    return summary;
+  }
   // validateRecording(data, version), driven record by record ahead of this loop (GRT4b): the
   // same validator, the same records, the same first error.
   let errors: string[] | null =
@@ -822,7 +826,10 @@ function summarizeRecordingOnce(
   let plain = split.records;
   if (version >= 13 && errors === null) {
     try {
-      plain = rs13PlainRecords(split.records, version as 13 | 14 | 15 | 16);
+      plain = rs13PlainRecords(
+        split.records,
+        version as Parameters<typeof rs13PlainRecords>[1],
+      );
     } catch {
       plain = split.records;
     }
@@ -1138,14 +1145,15 @@ export function corruptTransactionMeta(
   data: Uint8Array,
   seq: number,
 ): Uint8Array {
-  const split = splitRecords(data);
-  if (split.errors.length > 0) {
+  const version = wireVersionOf(data);
+  const split = splitRecords(data, version);
+  if (version === null || split.errors.length > 0) {
     throw new Error(
       `cannot corrupt a recording that does not frame: ${split.errors.join("; ")}`,
     );
   }
   for (const raw of split.records) {
-    const { record } = decodeRecord(raw);
+    const { record } = decodeRecord(raw, version);
     const meta = record?.meta as unknown as
       | { type?: string; seq?: number }
       | undefined;

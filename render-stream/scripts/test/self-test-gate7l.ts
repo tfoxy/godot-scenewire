@@ -224,10 +224,10 @@ const rs6 = new Uint8Array(
   readFileSync(join(PROTOCOL, "golden-6", "inline.rs6")),
 );
 expect(
-  "wireVersionOf: GRS7 -> 7, GRS6 -> 6, short -> 6",
+  "wireVersionOf: GRS7 -> 7, GRS6 -> 6, short -> unknown",
   wireVersionOf(rs7) === 7 &&
     wireVersionOf(rs6) === 6 &&
-    wireVersionOf(rs7.subarray(0, 4)) === 6,
+    wireVersionOf(rs7.subarray(0, 4)) === null,
 );
 const s7 = summarizeRecording("rate.rs7", rs7);
 const s6 = summarizeRecording("inline.rs6", rs6);

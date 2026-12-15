@@ -1,5 +1,5 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
-// Self-test for the render-stream/2 through /19 TypeScript decoder/validator/resolver
+// Self-test for the render-stream/2 through /24 TypeScript decoder/validator/resolver
 // (lib/render-stream-2.ts) against the golden vectors they share with the C++ codec/diff and the
 // Rust core (until G7gd also a GDScript decoder) (protocol/golden-2/, render-stream-2.md; protocol/golden-3/,
 // render-stream-3.md; protocol/golden-4/, render-stream-4.md; protocol/golden-5/,
@@ -95,6 +95,7 @@ import {
   checkKtx2Shape,
   createRecordingValidator,
   decodeKtx2Payload,
+  decodeOpacityPayload,
   decodeRecord,
   decodeRecording,
   decodeRs13,
@@ -837,6 +838,118 @@ async function runTweenSuite(version: 17 | 18 | 19): Promise<void> {
   }
 }
 
+interface Golden24Index {
+  valid: {
+    file: string;
+    decoded: { file: string };
+    resolved: { file: string };
+    item_meta_asked?: ItemMetaRequest;
+  }[];
+  records: {
+    file: string;
+    association: { seq: number; frame: number; t_us: number };
+    decoded: { meta: unknown; blocks: unknown };
+  }[];
+  payload_invalid: {
+    file: string;
+    parser: "gom1" | "grm" | "grp" | "grt";
+    error: string;
+  }[];
+  invalid: { file: string; error: string }[];
+  contextual_invalid: {
+    file: string;
+    error: string;
+    item_meta_asked: "none";
+  }[];
+}
+
+async function runGolden24(): Promise<void> {
+  const dir = resolve(SCRIPT_DIR, "../../protocol/golden-24");
+  const readJson = async (file: string) =>
+    JSON.parse(await readFile(join(dir, file), "utf8"));
+  const index: Golden24Index = await readJson("index.json");
+  for (const entry of index.valid) {
+    const bytes = await readBytes(dir, entry.file);
+    const errors = validateRecording(bytes, 24, {
+      itemMeta: entry.item_meta_asked,
+    });
+    ok(
+      errors.length === 0,
+      `/24 ${entry.file} validates (${errors.join(", ")})`,
+    );
+    try {
+      const decoded = decodeRecording(bytes, 24);
+      const expectedDecoded = await readJson(entry.decoded.file);
+      ok(
+        isDeepStrictEqual(JSON.parse(JSON.stringify(decoded)), expectedDecoded),
+        `/24 ${entry.file} matches its decoded companion`,
+      );
+      const { schema, transactions } = resolveRecording(bytes, 24);
+      const resolved = {
+        schema,
+        transactions: transactions.map(
+          ({ encoding: _, ...transaction }) => transaction,
+        ),
+      };
+      const expectedResolved = await readJson(entry.resolved.file);
+      ok(
+        isDeepStrictEqual(
+          JSON.parse(JSON.stringify(resolved)),
+          expectedResolved,
+        ),
+        `/24 ${entry.file} matches its resolved companion`,
+      );
+    } catch (error) {
+      ok(false, `/24 ${entry.file} decodes and resolves (${String(error)})`);
+    }
+  }
+
+  for (const entry of [...index.invalid, ...index.contextual_invalid]) {
+    const bytes = await readBytes(dir, entry.file);
+    const options = "item_meta_asked" in entry ? { itemMeta: null } : undefined;
+    const errors = validateRecording(bytes, 24, options);
+    ok(
+      errors.length === 1 && errors[0].split(":", 1)[0] === entry.error,
+      `/24 ${entry.file} rejects with ${entry.error} (got ${errors.join(", ") || "accepted"})`,
+    );
+  }
+  for (const entry of index.records) {
+    const bytes = await readBytes(dir, entry.file);
+    const raw = { bytes, offset: 0, byte_length: bytes.length };
+    const errors = validateTweenRecord(raw, 24, entry);
+    const { record } = decodeRecord(raw, 24);
+    ok(
+      errors.length === 0 &&
+        record !== undefined &&
+        isDeepStrictEqual(
+          { meta: record.meta, blocks: record.blocks },
+          entry.decoded,
+        ),
+      `/24 ${entry.file} validates and matches its decoded record (${errors.join(", ")})`,
+    );
+  }
+
+  const payloadDecoders = {
+    gom1: decodeOpacityPayload,
+    grm: decodeMeshPayload,
+    grp: decodeShaderPayload,
+    grt: (bytes: Uint8Array) => decodeTexturePayload(bytes, 24),
+  };
+  for (const entry of index.payload_invalid) {
+    const bytes = await readBytes(dir, entry.file);
+    let error: string | undefined;
+    try {
+      payloadDecoders[entry.parser](bytes);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    ok(
+      error?.split(":", 1)[0] === entry.error,
+      `/24 ${entry.file} rejects with ${entry.error} (got ${error ?? "accepted"})`,
+    );
+  }
+}
+
 async function main(): Promise<void> {
   await runSuite(GOLDEN2_DIR, 2);
   await runSuite(GOLDEN3_DIR, 3);
@@ -919,7 +1032,7 @@ async function main(): Promise<void> {
     wireVersionOf(full8) === 8 &&
       wireVersionOf(rate7) === 7 &&
       wireVersionOf(full6) === 6,
-    "wireVersionOf() reads GRS8 as 8, GRS7 as 7 and every other magic as 6",
+    "wireVersionOf() reads GRS8 as 8, GRS7 as 7 and GRS6 as 6",
   );
   await version8Cases(full8, rate7);
 
@@ -1075,6 +1188,7 @@ async function main(): Promise<void> {
   await runTweenSuite(17);
   await runTweenSuite(18);
   await runTweenSuite(19);
+  await runGolden24();
 
   unknownItemCases();
   await helloCases();

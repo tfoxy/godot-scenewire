@@ -135,7 +135,7 @@ export interface FirstDraw {
 
 /** One file leg's recording, read in record order. */
 export interface RecordingFacts {
-  version: number;
+  version: number | null;
   errors: string[];
   hints: HintSeen[];
   unhints: { hash: string; record: number }[];

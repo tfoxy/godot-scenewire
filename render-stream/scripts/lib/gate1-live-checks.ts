@@ -498,13 +498,15 @@ export function largestCreditWindow(
   creditWindow = 1,
 ): number | null {
   if (!tapBytes) return null;
-  const { records } = splitRecords(tapBytes, wireVersionOf(tapBytes));
+  const version = wireVersionOf(tapBytes);
+  if (version === null) return null;
+  const { records } = splitRecords(tapBytes, version);
   if (records.length === 0) return null;
   const windows: number[] = [];
   let window = 8;
   for (const raw of records) {
     window += raw.byte_length;
-    const type = decodeRecord(raw, wireVersionOf(tapBytes)).record?.meta.type;
+    const type = decodeRecord(raw, version).record?.meta.type;
     if (type === "transaction" || type === "end") {
       windows.push(window);
       window = 0;

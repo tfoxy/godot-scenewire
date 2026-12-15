@@ -30,6 +30,7 @@ import {
   statesEqual,
   validateRecording,
 } from "../lib/render-stream-1";
+import { MAGIC_V6, wireVersionOf } from "../lib/render-stream-2";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const GOLDEN_DIR = resolve(SCRIPT_DIR, "../../protocol/golden-1");
@@ -78,6 +79,12 @@ function stripExcepted(resolved: ReturnType<typeof resolveRecording>): unknown {
 }
 
 async function main(): Promise<void> {
+  const magic24 = Buffer.from("4752534f0d0a1a0a", "hex");
+  const unknown = Buffer.from("4752535a0d0a1a0a", "hex");
+  ok(wireVersionOf(MAGIC_V6) === 6, "GRS6 identifies /6");
+  ok(wireVersionOf(magic24) === 24, "GRSO identifies /24");
+  ok(wireVersionOf(unknown) === null, "unknown magic has no wire version");
+
   const index = JSON.parse(
     await readFile(join(GOLDEN_DIR, "index.json"), "utf8"),
   ) as GoldenIndex;

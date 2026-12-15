@@ -1,0 +1,12 @@
+etc1s-4x4.ktx2 is 315 bytes.
+SHA-256 00daa048177b2053e20b7d9ba9cd4d361c8d71ed7818ebc9ac6a2b56e559e8c5
+
+The vendored Basis Universal encoder in render-stream/third_party/basis_universal
+at Scenewire b707e539b emitted this KTX2 using the grc_basisu static library.
+For pixel index i in row-major order from 0 through 15, the RGBA channels are
+19 + 13i, 255 - 11i, (7 + 17i) modulo 256, and 255.
+
+The encode used ETC1S quality 128, default ETC1S compression settings,
+linear transfer, one 4x4 level, no mip generation, one job-pool thread,
+and returned the encoded bytes from get_output_ktx2_file(). The vendored
+ktx2_transcoder accepted the 4x4 ETC1S image and decoded all 16 RGBA texels.
