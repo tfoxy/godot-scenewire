@@ -198,6 +198,12 @@
     "output": "{\"type\":\"hello\",\"protocol\":\"render-stream/19\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\"}"
   },
   {
+    "name": "hello-24-none",
+    "op": "client_hello",
+    "input": "{\"protocol\":24,\"creditWindow\":2,\"token\":null,\"backing\":[640,360],\"css\":[640,360],\"dprMilli\":1000,\"gpuFormats\":\"none\"}",
+    "output": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\"}"
+  },
+  {
     "name": "hello-19-s3tc,bptc,rgtc",
     "op": "client_hello",
     "input": "{\"protocol\":19,\"creditWindow\":2,\"token\":null,\"backing\":[640,360],\"css\":[640,360],\"dprMilli\":1000,\"gpuFormats\":\"s3tc,bptc,rgtc\"}",
@@ -220,6 +226,12 @@
     "op": "subprotocol",
     "input": "19",
     "output": "render-stream.19"
+  },
+  {
+    "name": "protocol-24",
+    "op": "subprotocol",
+    "input": "24",
+    "output": "render-stream.24"
   },
   {
     "name": "window-19-0",
@@ -350,22 +362,28 @@
     "output": "{\"url\":\"wss://h/rs\",\"resourceBase\":\"https://h\",\"token\":null,\"protocol\":23}"
   },
   {
+    "name": "descriptor-protocol24",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24},\"origin\":\"https://h/\"}",
+    "output": "{\"url\":\"wss://h/rs\",\"resourceBase\":\"https://h\",\"token\":null,\"protocol\":24}"
+  },
+  {
     "name": "invalid-protocol10",
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":10},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got 10)"
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 or 24 (got 10)"
   },
   {
-    "name": "invalid-protocol24",
+    "name": "invalid-protocol25",
     "op": "resolve_descriptor",
-    "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":24},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got 24)"
+    "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":25},\"origin\":\"https://h/\"}",
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 or 24 (got 25)"
   },
   {
     "name": "invalid-protocol-string",
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"ws://127.0.0.1:13831/render-stream\",\"resourceBase\":\"http://127.0.0.1:13831\",\"token\":null,\"protocol\":\"12\"},\"origin\":\"https://h/\"}",
-    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got \"12\")"
+    "error": "render-stream endpoint: protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 or 24 (got \"12\")"
   },
   {
     "name": "invalid-presentation0",

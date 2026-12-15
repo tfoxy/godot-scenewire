@@ -4,7 +4,11 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type AckStage, AckWriter } from "../src/ack";
 import { validateEndpoint, webSocketUrl } from "../src/endpoint";
-import { type ClientHelloFacts, clientHello } from "../src/hello";
+import {
+  type ClientHelloFacts,
+  clientHello,
+  clientProtocol,
+} from "../src/hello";
 import { StreamLoop } from "../src/loop";
 
 interface Vector {
@@ -54,7 +58,7 @@ function run(v: Vector): string {
     case "client_hello":
       return JSON.stringify(clientHello(p as ClientHelloFacts));
     case "subprotocol":
-      return `render-stream.${p}`;
+      return `render-stream.${clientProtocol(p, undefined)}`;
     case "resolve_descriptor": {
       const e = validateEndpoint(p.descriptor);
       return JSON.stringify({

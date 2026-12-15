@@ -234,7 +234,7 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     let version = json_integer(&value["protocol"], u64::from(crate::wire::LATEST)).unwrap_or(0);
     if !(11..=u64::from(crate::wire::LATEST)).contains(&version) {
         return Err(fail(&format!(
-            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22 or 23 (got {})",
+            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 or 24 (got {})",
             e.get("protocol")
                 .map_or("undefined".into(), Value::to_string)
         )));

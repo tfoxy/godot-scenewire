@@ -912,39 +912,9 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
     o.no_group_sink = json.contains("\"groupSink\":false");
     o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
-    o.live_protocol = if json.contains("\"live_protocol\":23") {
-        23
-    } else if json.contains("\"live_protocol\":22") {
-        22
-    } else if json.contains("\"live_protocol\":21") {
-        21
-    } else if json.contains("\"live_protocol\":20") {
-        20
-    } else if json.contains("\"live_protocol\":19") {
-        19
-    } else if json.contains("\"live_protocol\":18") {
-        18
-    } else if json.contains("\"live_protocol\":17") {
-        17
-    } else if json.contains("\"live_protocol\":16") {
-        16
-    } else if json.contains("\"live_protocol\":15") {
-        15
-    } else if json.contains("\"live_protocol\":14") {
-        14
-    } else if json.contains("\"live_protocol\":13") {
-        13
-    } else if json.contains("\"live_protocol\":12") {
-        12
-    } else if json.contains("\"live_protocol\":11") {
-        11
-    } else if json.contains("\"live_protocol\":10") {
-        10
-    } else if json.contains("\"live_protocol\":9") {
-        9
-    } else {
-        0
-    };
+    o.live_protocol = find_number(json, "live_protocol")
+        .filter(|p| (9..=u64::from(wire::LATEST)).contains(p))
+        .unwrap_or(0) as u8;
     if o.client_flipbooks && o.live_protocol < 22 {
         return Err("meta-schema: client_flipbooks requires protocol 22 or later".into());
     }
@@ -2996,17 +2966,13 @@ impl GswRs {
         self.rx.as_ptr()
     }
 
-    /// A connection's first message, `len` bytes in `rx`: the magic of `version` (7, or G8g's 8:
-    /// render-stream/8's live transport is /7's with /8's tables) followed by exactly the session
-    /// record (render-stream-2.md "Live transport"). Starts the session as `start` does.
+    /// A connection's first message, `len` bytes in `rx`: the magic of the offered `version`
+    /// followed by exactly the session record. Starts the session as `start` does.
     /// 0, or -1 (`error`: `bad-magic`, `truncated`, `live-framing`, or the session's own codes).
     pub fn live_session(&mut self, len: usize, version: u8) -> i32 {
         self.live = true;
-        // G8kp: a receiver that offered render-stream.9 (RS_RECEIVER_PROTOCOL=9, `live_protocol`
-        // in the options) speaks /9 only, CG1: one that offered render-stream.10 /10 only; G8g: 7
-        // or 8 otherwise (the page passes the version it offered).
-        // W11c: one that offered render-stream.11 /11 only.
-        // PM5: one that offered render-stream.12 /12 only.
+        // Explicit live options name the one version offered on the transport. Legacy /7 and /8
+        // clients pass the offered version here without setting live_protocol.
         let ok = match self.opts.live_protocol {
             0 => version == 7 || version == 8,
             p => version == p,

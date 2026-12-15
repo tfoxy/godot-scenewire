@@ -159,6 +159,19 @@ pub fn protocol20_options_session_and_apply() {
     assert_eq!(transactions, 1);
 }
 
+#[wasm_bindgen]
+pub fn protocol15_and_24_open_live_sessions(canvas: JsValue) {
+    let older = include_bytes!("../../../protocol/golden-15/full.rs15").as_slice();
+    let latest = include_bytes!("../../../protocol/golden-24/uastc-opacity.rs24").as_slice();
+    for (version, data) in [(15, older), (24, latest)] {
+        let spans = wire::split_records(data, version).unwrap();
+        let options = format!(r#"{{"live_protocol":{version}}}"#);
+        let mut g = GswRs::new(canvas.clone(), &options).unwrap();
+        g.rx = data[..spans[1].offset].to_vec();
+        assert_eq!(g.live_session(g.rx.len(), version), 0, "{}", g.error());
+    }
+}
+
 #[test]
 #[wasm_bindgen]
 pub fn protocol21_preview_request_requires_grant_and_retains_record() {

@@ -35,7 +35,7 @@ impl std::error::Error for Error {}
 pub const MAGIC_LEN: usize = 8;
 
 /// The newest render-stream version this crate decodes.
-pub const LATEST: u8 = 23;
+pub const LATEST: u8 = 24;
 
 /// `render-stream/<version>`.
 pub fn protocol(version: u8) -> String {
@@ -456,7 +456,9 @@ mod tests {
         assert_eq!(version_of_magic(&magic(22)), Some(22));
         assert_eq!(magic(23), *b"GRSN\r\n\x1a\n");
         assert_eq!(version_of_magic(&magic(23)), Some(23));
-        assert_eq!(version_of_magic(&magic(24)), None);
+        assert_eq!(magic(24), *b"GRSO\r\n\x1a\n");
+        assert_eq!(version_of_magic(&magic(24)), Some(24));
+        assert_eq!(version_of_magic(&magic(25)), None);
         assert_eq!(version_of_magic(&magic(19)), Some(19));
         assert_eq!(version_of_magic(b"GRSH\r\n\x1a\n"), Some(17));
         assert_eq!(version_of_magic(b"GRSI\r\n\x1a\n"), Some(18));

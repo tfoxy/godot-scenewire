@@ -5,7 +5,7 @@
 # keeps up.
 #
 #   bash render-stream/scripts/bench-live-scale.sh --extension EXT --receiver KIND
-#     [--window 1..8] [--protocol 8|9|10|11|12|13|14|15|16|18|23] [--bundle DIR] [--out DIR] [--frames N] [--binary PATH]
+#     [--window 1..8] [--protocol 8|9|10|11|12|13|14|15|16|18|23|24] [--bundle DIR] [--out DIR] [--frames N] [--binary PATH]
 #     [--calibration PATH] [--min-rate R] [--max-credit-rtt-ms MS] [--viewers N] [--perf]
 #     [--max-fps N (host-only, default 60)] [--rx-cmd CMD] [-- NAME=value ...]
 #
@@ -30,8 +30,8 @@
 # Rust-core web export bundle), or null (P3-SP: lib/null-receiver.ts, a WebSocket client that decodes
 # nothing and acks every transaction on arrival, so the leg measures the host's own cost per viewer
 # with every viewer caught up and no receiver competing for the machine; at --protocol 11 it sends
-# the /11 hello offering live_coding, so the host codes as in the product, HC; at --protocol 23, the
-# newest, it sends the browser client's own hello with client tweens on), or host-only (MIR-1:
+# the /11 hello offering live_coding, so the host codes as in the product, HC; at --protocol 23,
+# it sends the browser client's own hello with client tweens on), or host-only (MIR-1:
 # no receiver of the harness's; the host listens with the page origin allowed, and whatever
 # connects -- an external page, or `--rx-cmd CMD`, run with bash in the receiver's place with
 # RS_BENCH_WS_URL, RS_BENCH_HTTP_ORIGIN, RS_BENCH_PAGE_PORT, RS_BENCH_RX_DIR, RS_BENCH_PROTOCOL,
@@ -96,9 +96,9 @@ done
 case "$KIND" in native | gsw | web | null | host-only) ;; *) echo "bench-live-scale: --receiver native|gsw|web|null|host-only" >&2 && exit 2 ;; esac
 [ -z "$RX_CMD" ] || [ "$KIND" = host-only ] || { echo "bench-live-scale: --rx-cmd needs --receiver host-only" >&2; exit 2; }
 case "$WINDOW" in 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;; *) echo "bench-live-scale: --window 1..8" >&2 && exit 2 ;; esac
-case "$PROTOCOL" in 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 23) ;; *) echo "bench-live-scale: --protocol 8|9|10|11|12|13|14|15|16|18|23" >&2 && exit 2 ;; esac
+case "$PROTOCOL" in 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 23 | 24) ;; *) echo "bench-live-scale: --protocol 8|9|10|11|12|13|14|15|16|18|23|24" >&2 && exit 2 ;; esac
 [ "$PROTOCOL" -ge 18 ] || [ "$WINDOW" -le 2 ] || { echo "bench-live-scale: below /18 --window 1|2" >&2; exit 2; }
-# The null receiver speaks /8, /11 and /23 (the newest, as the browser client does).
+# The null receiver speaks /8, /11 and /23.
 [ "$KIND" != null ] || [[ "$PROTOCOL" =~ ^(8|11|23)$ ]] || { echo "bench-live-scale: --receiver null speaks --protocol 8|11|23" >&2; exit 2; }
 case "$VIEWERS" in 1 | 2 | 3 | 4) ;; *) echo "bench-live-scale: --viewers 1..4" >&2 && exit 2 ;; esac
 case "$KIND" in native | null | host-only) ;; *) [ -d "$BUNDLE" ] || { echo "bench-live-scale: --receiver $KIND needs --bundle DIR" >&2; exit 2; } ;; esac

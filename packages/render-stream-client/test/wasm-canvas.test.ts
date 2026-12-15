@@ -3,11 +3,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import type { GswRsModule } from "../src/abi";
+import { coreStartOptions } from "../src/hello";
 
 const wasmDir =
   process.env.GSW_TEST_WASM_DIR ??
   join(process.cwd(), "artifacts/render-stream/rs-core/latest/gsw-rs");
-const gluePath = join(wasmDir, "rs_gsw_wasm.js");
+const factoryPath = join(wasmDir, "rs_gsw_wasm_client.js");
+const usesFactory = existsSync(factoryPath);
+const gluePath = usesFactory ? factoryPath : join(wasmDir, "rs_gsw_wasm.js");
 const wasmPath = join(wasmDir, "rs_gsw_wasm_bg.wasm");
 
 // The local build is optional, so a missing or partial one (glue without its binary) skips the test.
@@ -15,10 +18,11 @@ const wasmPath = join(wasmDir, "rs_gsw_wasm_bg.wasm");
 const built = existsSync(gluePath) && existsSync(wasmPath);
 
 it.skipIf(!process.env.GSW_TEST_WASM_DIR && !built)(
-  "constructs GswRs with a same-origin iframe's canvas",
+  "constructs a /24 core with a same-origin iframe's canvas",
   async () => {
     const glueUrl = pathToFileURL(gluePath).href;
-    const glue: GswRsModule = await import(/* @vite-ignore */ glueUrl);
+    const loaded = await import(/* @vite-ignore */ glueUrl);
+    const glue: GswRsModule = usesFactory ? loaded.default() : loaded;
     const wasm = readFileSync(wasmPath);
     await glue.default({ module_or_path: new Uint8Array(wasm) });
     const iframe = document.createElement("iframe");
@@ -26,7 +30,7 @@ it.skipIf(!process.env.GSW_TEST_WASM_DIR && !built)(
     try {
       const canvas = iframe.contentDocument!.createElement("canvas");
       expect(canvas instanceof HTMLCanvasElement).toBe(false);
-      const core = new glue.GswRs(canvas, "{}");
+      const core = new glue.GswRs(canvas, coreStartOptions(24));
       try {
         const first = core.pick_snapshot!();
         expect(first[1]).toBe(5);

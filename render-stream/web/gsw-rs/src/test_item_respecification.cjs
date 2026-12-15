@@ -29,3 +29,5 @@ tests.item_respecification_reaches_executor(new Canvas());
 console.log("PASS item_respecification_reaches_executor");
 tests.damage_limits_reach_executor(new Canvas());
 console.log("PASS damage_limits_reach_executor");
+tests.protocol15_and_24_open_live_sessions(new Canvas());
+console.log("PASS protocol15_and_24_open_live_sessions");

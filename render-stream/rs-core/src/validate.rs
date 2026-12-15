@@ -67,7 +67,7 @@ pub enum DigestPolicy {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Options {
-    /// The protocol version, 2 to 13.
+    /// The protocol version, 2 to [`wire::LATEST`].
     pub version: u8,
     pub digest: DigestPolicy,
     /// Verify a resource record's payload against its declared hash (`resource-hash`). `false` is

@@ -5235,10 +5235,10 @@ mod opacity_schema_tests {
                 "22".repeat(32),
             );
             let doc = Doc::parse(json.as_bytes()).ok().unwrap();
-            for version in [19, 20, 22, 23] {
+            for version in [19, 20, 22, 23, 24] {
                 let mut ck = Ck::new(&doc, 0);
                 let result = check_variants(&mut ck, doc.root(), "test", version);
-                if version == 23 && encoding == "uastc" {
+                if version >= 23 && encoding == "uastc" {
                     assert_eq!(result.unwrap()[0].opacity, Some((Hash([0x22; 32]), 18)));
                 } else {
                     assert_eq!(result.unwrap_err().code, "meta-schema");

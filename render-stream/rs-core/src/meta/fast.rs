@@ -1336,6 +1336,7 @@ mod tests {
                 "rate",
                 "hints",
                 "viewports",
+                "uastc-opacity",
             ] {
                 if let Ok(data) = std::fs::read(dir.join(format!("{f}.rs{v}"))) {
                     hits += equivalent(&data, v);

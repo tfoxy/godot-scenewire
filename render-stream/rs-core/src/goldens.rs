@@ -1363,12 +1363,26 @@ pub fn run_golden(version: u8, read: ReadFn, opts: GoldenOptions) -> Vec<Check> 
                     let file = entry["file"].as_str().unwrap();
                     let Some(data) = suite.bytes(file) else { suite.ok(false, file, "missing"); continue; };
                     suite.ok(wire::sha256(&data).to_hex() == entry["sha256"], format!("{file} hash"), "SHA-256");
-                    let v = entry["version"].as_u64().unwrap_or(u64::from(version)) as u8;
+                    let error = entry["error"].as_str();
+                    // A bad-magic vector names the version stamped on the file. Decode it as
+                    // the suite's version to check that the foreign magic is refused.
+                    let v = if error == Some("bad-magic") {
+                        version
+                    } else {
+                        entry["version"].as_u64().unwrap_or(u64::from(version)) as u8
+                    };
                     let result = validate_recording(&data, Options::new(v));
                     suite.ok(if kind == "valid" { result.is_ok() } else {
-                        result.as_ref().is_err_and(|e| Some(e.code) == entry["error"].as_str())
+                        result.as_ref().is_err_and(|e| Some(e.code) == error)
                     }, file, format!("{result:?}"));
                 }
+            }
+            for entry in index["store"].as_array().into_iter().flatten() {
+                let file = entry["file"].as_str().unwrap();
+                let ok = suite.bytes(file).is_some_and(|data| {
+                    wire::sha256(&data).to_hex() == entry["sha256"]
+                });
+                suite.ok(ok, format!("{file} hash"), "SHA-256");
             }
         }
         Some(index) if version == 20 => {

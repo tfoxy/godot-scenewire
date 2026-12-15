@@ -1601,12 +1601,11 @@ describe("WasmStreamCore resource hints (render-stream/15)", () => {
     core.dispose();
   });
 
-  it("keeps the ACCEPT codes and live_protocol 15 in step with lib.rs", () => {
+  it("keeps the resource hint ACCEPT codes in step with lib.rs", () => {
     const code = (name: string) =>
       Number(new RegExp(`pub const ${name}: i32 = (\\d+);`).exec(libRs)?.[1]);
     expect(code("ACCEPT_RESOURCE_HINT")).toBe(ACCEPT_RESOURCE_HINT);
     expect(code("ACCEPT_RESOURCE_UNHINT")).toBe(ACCEPT_RESOURCE_UNHINT);
-    expect(libRs).toContain('json.contains("\\"live_protocol\\":15")');
   });
 });
 

@@ -73,7 +73,8 @@ export function helloV9(
     | "render-stream/20"
     | "render-stream/21"
     | "render-stream/22"
-    | "render-stream/23" = "render-stream/9",
+    | "render-stream/23"
+    | "render-stream/24" = "render-stream/9",
   liveCoding = "",
 ): Record<string, unknown> {
   return {
