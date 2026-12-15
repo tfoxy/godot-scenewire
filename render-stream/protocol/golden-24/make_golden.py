@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the /24 UASTC opacity recording, its replay store and its bad-magic vector."""
+"""Build the /24 UASTC opacity recordings, replay store and bad-magic vector."""
 
 import argparse
 import hashlib
@@ -26,6 +26,44 @@ def record(meta, blocks=()):
     return struct.pack("<I", len(body)) + body
 
 
+def recording_body(session, transaction, payloads):
+    records = [session]
+    for payload in payloads:
+        size = len(payload)
+        records.append(record(
+            dict(type="resource", hash=sha256(payload), bytes=size,
+                 blocks=[dict(name="payload", type="u8", count=size)]),
+            [payload],
+        ))
+    records.append(transaction)
+    end = record(dict(
+        type="end", transactions=1, reason="shutdown",
+        stats=dict(bytes_total=len(MAGIC) + sum(map(len, records)), encode_ns_total=250000,
+                   snapshot_ns_total=40000, diff_ns_total=12345,
+                   max_record_bytes=max(map(len, records)), full_transactions=1,
+                   patch_transactions=0, resource_records=len(payloads),
+                   resource_bytes=sum(map(len, payloads))),
+        blocks=[],
+    ))
+    return b"".join(records) + end
+
+
+def check_inline_resources(recording, store):
+    # Variants and opacity maps are optional inline, so core validation alone
+    # would also accept a recording that omits them.
+    offset = len(MAGIC)
+    hashes = []
+    while offset < len(recording):
+        record_len, meta_len = struct.unpack_from("<II", recording, offset)
+        meta_start = offset + 8
+        meta = json.loads(recording[meta_start:meta_start + meta_len])
+        if meta["type"] == "resource":
+            hashes.append(meta["hash"])
+        offset += 4 + record_len
+    if len(hashes) != 5 or hashes != [entry["sha256"] for entry in store]:
+        raise SystemExit("golden-24: inline.rs24 must carry all five store payloads in order")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="check the tracked bytes")
@@ -41,11 +79,14 @@ def main():
             path.write_bytes(data)
         return {"file": name, "sha256": sha256(data)}
 
+    stored_payloads = {}
+
     def store_entry(ref, suffix, generated=None):
         name = f"sha256/{ref['hash']}.{suffix}"
         data = (HERE / name).read_bytes() if generated is None else generated
         if len(data) != ref["payload_bytes"] or sha256(data) != ref["hash"]:
             raise SystemExit(f"golden-24: {name} does not match the recording's reference")
+        stored_payloads.setdefault(ref["hash"], data)
         if generated is not None:
             return output(name, generated)
         return {"file": name, "sha256": ref["hash"]}
@@ -54,7 +95,8 @@ def main():
     scene = json.loads((HERE / "scene.json").read_text(encoding="ascii"))
     session = scene["session"]
     transaction = scene["transaction"]
-    session_record = record(session["meta"], [bytes.fromhex(b) for b in session["blocks"]])
+    session_blocks = [bytes.fromhex(b) for b in session["blocks"]]
+    session_record = record(session["meta"], session_blocks)
     tx_record = record(transaction["meta"], [bytes.fromhex(b) for b in transaction["blocks"]])
 
     store = []
@@ -65,25 +107,24 @@ def main():
             store.append(store_entry(variant, "ktx2"))
             store.append(store_entry(variant["opacity"], "gom1", OPACITY))
 
-    opacity_record = record(
-        dict(type="resource", hash=sha256(OPACITY), bytes=len(OPACITY),
-             blocks=[dict(name="payload", type="u8", count=len(OPACITY))]),
-        [OPACITY],
+    body = recording_body(session_record, tx_record, [OPACITY])
+
+    resources = session["meta"]["resources"]
+    inline_resources = resources | dict(
+        delivery="inline", inline_max_bytes=resources["max_payload_bytes"], fetch="none",
     )
-    records = (session_record, opacity_record, tx_record)
-    end = record(dict(
-        type="end", transactions=1, reason="shutdown",
-        stats=dict(bytes_total=len(MAGIC) + sum(map(len, records)), encode_ns_total=250000,
-                   snapshot_ns_total=40000, diff_ns_total=12345,
-                   max_record_bytes=max(map(len, records)), full_transactions=1,
-                   patch_transactions=0, resource_records=1, resource_bytes=len(OPACITY)),
-        blocks=[],
-    ))
-    body = b"".join(records) + end
+    inline_session = record(session["meta"] | dict(resources=inline_resources), session_blocks)
+    inline = MAGIC + recording_body(inline_session, tx_record, list(stored_payloads.values()))
+    if args.check:
+        check_inline_resources(inline, store)
+
     index = dict(
         schema="render-stream-24-golden-index/1",
         protocol="render-stream/24",
-        valid=[output("uastc-opacity.rs24", MAGIC + body)],
+        valid=[
+            output("uastc-opacity.rs24", MAGIC + body),
+            output("inline.rs24", inline),
+        ],
         invalid=[output("invalid/v23-magic.rs24", PREVIOUS_MAGIC + body)
                  | dict(version=23, error="bad-magic")],
         store=store,

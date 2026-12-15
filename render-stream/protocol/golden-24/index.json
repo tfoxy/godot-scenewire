@@ -5,6 +5,10 @@
     {
       "file": "uastc-opacity.rs24",
       "sha256": "60c35df95210c06e901962bd522b89753eb9afd3744e90a2bf7f0d9cd765c0fc"
+    },
+    {
+      "file": "inline.rs24",
+      "sha256": "6dd4911d3ca1ae56a31b3552bbf3848500b7862a05436d5f5ebf22c2683060b9"
     }
   ],
   "invalid": [
