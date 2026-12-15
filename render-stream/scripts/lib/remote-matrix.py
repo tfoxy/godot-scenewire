@@ -4,7 +4,7 @@
   remote-matrix.py --runs JSON [--run-groups JSON] [--determinism 3,1] [--pure-shards 6]
                    [--max-parallel 16] [--leg-shards auto|off|force] [--tier smoke|full] [--table FILE] [--repo DIR]
                    [--github-output FILE] [--explain]
-  remote-matrix.py --refresh RUN_ID... [--table FILE]     rewrite the table's minutes from finished runs
+  remote-matrix.py [--table FILE] --refresh RUN_ID...     update job and setup minutes from finished runs
   remote-matrix.py --self-test
 
 Prints {"include": [...], "shards": {id: jobs}, "max_parallel": P, "estimate": {...}} (or appends
@@ -12,6 +12,7 @@ matrix=, shards= and max_parallel= to --github-output). Three things happen here
 
 1. Expansion, as the workflow always did: a gate 7 run of several groups is one job per group
    (<id>@<group>), `pure` is --pure-shards jobs (RS_PURE_SHARD k/n), --determinism repeats each job.
+   Windows and macOS run outside the validate matrix. The merge still expects all of their summaries.
 2. Leg shards: a run the table's `leg_shards` names (native gate 8, g7-8 on gsw and web-rust) can be
    split into k jobs by gate 8 group, each running `--legs` of one part (RS_VALIDATE_LEGS). A part
    written ["*"] takes every group of the runner's own list (read from the runner script) that no
@@ -19,11 +20,11 @@ matrix=, shards= and max_parallel= to --github-output). Three things happen here
    first to keep expected validate minutes within WATCHDOG_SHARE (0.6) of each job's watchdog:
    a job over that share must take the smallest safe k, even if makespan grows. Above that minimum,
    simulation on --max-parallel slots chooses a shorter makespan when it saves more than a minute.
-   Every shard repeats its job's setup
-   (8-11 min on a hosted runner), so sharding is a loss when the run is throughput-bound and a win when a long job is the critical
-   path: a scoped run gets shards, a busy full tier shards when needed for watchdog safety. `off` never
-   shards, `force` takes each run's largest k. Determinism mode and the smoke tier never shard (a
-   smoke job runs a few representative legs, which a part of the groups may not hold).
+   Every shard repeats its job's setup, so sharding can cost time when all slots are busy and save time
+   when one long job determines the finish. A busy tier still shards when needed for watchdog safety.
+   `off` disables sharding and `force` takes each eligible run's largest k. Determinism mode disables
+   sharding. Smoke shards only native gate 8. Each browser g7-8 job selects a representative receiver
+   leg in smoke, so sharding it would select additional legs.
    If no listed partition fits the watchdog share, auto reports an error rather than an unsafe plan.
 3. Order: GitHub starts a matrix's jobs in `include` order as max-parallel slots free up, i.e. list
    scheduling, so `include` is sorted by expected minutes, longest first (LPT). Expected minutes come
@@ -62,8 +63,17 @@ def expected_minutes(table, label):
     return float(prefix_lookup(table.get("fallback_minutes", []), label, 5.0))
 
 
+def setup_kind(setup, label):
+    run = re.sub(r"-(?:\d+of\d+|det\d+x\d+)$", "", label).split("@", 1)[0]
+    if run in setup:
+        return run
+    # Family keys such as native- and g7- pool related runs. Other keys are run IDs.
+    return prefix_lookup(((key, key) for key in setup if key.endswith("-")), run, run)
+
+
 def setup_minutes(table, label):
-    return float(prefix_lookup(table.get("setup_minutes", []), label, 0.0))
+    setup = dict(table.get("setup_minutes", []))
+    return float(setup.get(setup_kind(setup, label), setup.get("", 0.0)))
 
 
 def watchdog(table, est, label):
@@ -143,6 +153,10 @@ def sim(jobs, slots):
     return makespan(sorted((j["est"] for j in jobs), reverse=True), slots)
 
 
+def uses_capture_tree(run_id):
+    return run_id in ("pure", "libcxx-control", "windows") or run_id.startswith(("native-", "g7"))
+
+
 def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16, leg_shards="auto",
            table=None, repo=DEFAULT_REPO, warn=None, tier="full"):
     warn = warn or (lambda m: print(f"::warning::remote-matrix: {m}", file=sys.stderr))
@@ -151,11 +165,11 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
     det = list(determinism)
     jobs = []  # one per matrix entry, before leg shards: {"base": label, "entry": {...}, "est": m}
     for i in runs:
-        # macOS is a separate native matrix in the workflow, never an Ubuntu job or a repeat.
-        if i == "macos":
+        # These runs have their own build and platform jobs outside the validate matrix.
+        if i in ("macos", "windows"):
             continue
         gs = rg.get(i) or [""]
-        if i in ("windows", "rtc"):
+        if i == "rtc":
             jobs.append({"base": i, "est": expected_minutes(table, i),
                          "entry": {"id": i, "shard": "", "legs": "", "label": i}})
         elif det:
@@ -179,8 +193,14 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
             jobs.append({"base": i, "est": expected_minutes(table, i),
                          "entry": {"id": i, "shard": "", "legs": "", "label": i}})
     # leg shards: grow k where it pays (auto), all the way (force), never (off, determinism)
-    opts = {} if det or leg_shards == "off" or tier != "full" else {
-        n: o for n, j in enumerate(jobs) for o in [shard_options(table, j["base"], repo, warn)] if len(o) > 1}
+    opts = {}
+    if not det and leg_shards != "off":
+        for n, job in enumerate(jobs):
+            label = job["base"]
+            if tier == "full" or (tier == "smoke" and label == "native-rust-gate8"):
+                options = shard_options(table, label, repo, warn)
+                if len(options) > 1:
+                    opts[n] = options
     choice = {n: 1 for n in opts}
 
     def with_choice(ch):
@@ -234,12 +254,13 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
     include, shards = [], {}
     for j in final:
         e = dict(j["entry"])
+        e["capture_build"] = uses_capture_tree(e["id"])
         e["watchdog"] = watchdog(table, j["est"], j["base"])
         e["est_min"] = j["est"]
         include.append(e)
         shards[e["id"]] = shards.get(e["id"], 0) + 1
     if "windows" in runs:
-        shards["windows"] = shards.get("windows", 1) + 4
+        shards["windows"] = 5  # Ubuntu bundle, Windows tests/live/swap, Ubuntu equivalence
     if "macos" in runs:
         shards["macos"] = 7  # two native, two live, two swap slices and the Ubuntu equivalence judge
     if "rtc" in runs:
@@ -248,38 +269,75 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
     est = {"makespan_min": round(sim(final, max_parallel), 1), "job_minutes": round(sum(j["est"] for j in final), 1),
            "longest_min": round(max([j["est"] for j in final] + [0]), 1), "max_parallel": max_parallel,
            "leg_shards": {jobs[n]["base"]: k for n, k in choice.items()}}
+    if "windows" in runs:
+        bundle, win, live, swap, equiv = (expected_minutes(table, label) for label in
+                                         ("windows", "windows-win", "windows-live", "windows-swap", "windows-equiv"))
+        # All three hosted legs wait for the bundle. Only the file judge also waits for win.
+        est["windows"] = {"job_minutes": round(bundle + win + live + swap + equiv, 1),
+                          "makespan_min": round(bundle + max(live, swap, win + equiv), 1),
+                          "watchdog": watchdog(table, bundle, "windows")}
     return {"include": include, "shards": shards, "max_parallel": max_parallel, "estimate": est}
 
 
 # --------------------------------------------------------------------------------- --refresh
 
 def refresh(table_path, run_ids):
-    """Rewrite `minutes` (median job minutes per label) and `provenance` from finished runs (gh api)."""
+    """Merge observed job and rs-setup medians into the timing table."""
     import statistics
     import subprocess
     from datetime import datetime
 
-    def t(x):
-        return datetime.fromisoformat(x.replace("Z", "+00:00"))
+    def duration(entry):
+        start, end = entry.get("started_at"), entry.get("completed_at")
+        if start and end:
+            start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+            end = datetime.fromisoformat(end.replace("Z", "+00:00"))
+            return (end - start).total_seconds() / 60
+        return None
 
-    seen = {}
+    with open(table_path) as f:
+        table = json.load(f)
+    setup = dict(table.get("setup_minutes", []))
+    seen, setup_seen, setup_runs = {}, {}, []
     for rid in run_ids:
-        out = subprocess.check_output(["gh", "api", "--paginate", f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs",
-                                       "--jq", ".jobs[] | [.name, .conclusion, .started_at, .completed_at] | @tsv"], text=True)
-        for line in out.splitlines():
-            name, concl, s, c = line.split("\t")
-            if concl not in ("success", "failure") or not c or name in ("plan", "merge", "cleanup", "determinism"):
+        pages = json.loads(subprocess.check_output(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs"], text=True))
+        timed_setup = False
+        for job in (job for page in pages for job in page["jobs"]):
+            name = job["name"]
+            if job["conclusion"] not in ("success", "failure") or name in ("plan", "merge", "cleanup", "determinism"):
                 continue
-            if re.search(r"-\d+of\d+$", name) and not name.startswith("pure-"):
-                continue  # a leg shard's minutes are not its job's
-            seen.setdefault(name, []).append((t(c) - t(s)).total_seconds() / 60)
-    table = json.load(open(table_path))
-    table["minutes"] = {k: round(statistics.median(v), 1) for k, v in sorted(seen.items())}
-    table["provenance"]["runs"] = [int(r) for r in run_ids]
-    table["provenance"]["jobs_seen"] = {k: len(v) for k, v in sorted(seen.items())}
-    json.dump(table, open(table_path, "w"), indent=1)
-    open(table_path, "a").write("\n")
-    print(f"remote-matrix: {len(seen)} labels from runs {', '.join(run_ids)} -> {table_path}")
+            minutes = duration(job)
+            if minutes is None:
+                continue
+            # Leg shards repeat the same setup, but their total cannot update the whole job's estimate.
+            if name.startswith("pure-") or not re.search(r"-\d+of\d+$", name):
+                seen.setdefault(name, []).append(minutes)
+            for step in job.get("steps") or []:
+                if step["name"] not in ("rs-setup", "Run ./.github/actions/rs-setup") or step["conclusion"] != "success":
+                    continue
+                minutes = duration(step)
+                if minutes is None:
+                    continue
+                kind = setup_kind(setup, name)
+                setup_seen.setdefault(kind, []).append(minutes)
+                timed_setup = True
+        if timed_setup:
+            setup_runs.append(int(rid))
+    table.setdefault("minutes", {}).update({k: round(statistics.median(v), 1) for k, v in sorted(seen.items())})
+    provenance = table.setdefault("provenance", {})
+    provenance["runs"] = [int(r) for r in run_ids]
+    provenance["statistic"] = "median job minutes (setup included) for labels observed in the named runs; other labels retain their previous values"
+    provenance["jobs_seen"] = {k: len(v) for k, v in sorted(seen.items())}
+    if setup_seen:
+        setup.update({k: round(statistics.median(v), 1) for k, v in sorted(setup_seen.items())})
+        table["setup_minutes"] = [list(pair) for pair in setup.items()]
+        provenance["setup_minutes"] = "median completed rs-setup step minutes per job kind in setup_runs; other kinds retain their previous values"
+        provenance["setup_runs"] = setup_runs
+    with open(table_path, "w") as f:
+        json.dump(table, f, indent=1)
+        f.write("\n")
+    print(f"remote-matrix: {len(seen)} labels and {len(setup_seen)} setup kinds from runs {', '.join(run_ids)} -> {table_path}")
 
 
 # --------------------------------------------------------------------------------- --self-test
@@ -288,6 +346,7 @@ def self_test():
     import fnmatch
     import importlib.util
     import tempfile
+    from unittest.mock import patch
     fails = []
 
     def check(name, ok):
@@ -303,11 +362,15 @@ def self_test():
         check(f"macos: no matrix Ubuntu job and seven expected shards, determinism={det}",
               mac["include"] == [] and mac["shards"] == {"macos": 7})
         win = expand(["windows"], determinism=det)
-        check(f"windows: one build job and five expected shards, determinism={det}",
-              len(win["include"]) == 1 and win["shards"] == {"windows": 5}
-              and all(win["include"][0].get(k) == v for k, v in
-                      {"id": "windows", "shard": "", "legs": "", "label": "windows"}.items())
-              and "repeat" not in win["include"][0])
+        check(f"windows: no validate matrix job and five expected shards, determinism={det}",
+              win["include"] == [] and win["shards"] == {"windows": 5})
+    windows_table = {"minutes": {"windows": 20, "windows-win": 4, "windows-equiv": 5,
+                                 "windows-live": 2, "windows-swap": 8, "native-rust-gate1": 10}}
+    mixed = expand(["windows", "native-rust-gate1"], max_parallel=1, table=windows_table)
+    check("Windows cost and watchdog come from the table without taking a validate slot",
+          [e["id"] for e in mixed["include"]] == ["native-rust-gate1"]
+          and mixed["estimate"]["job_minutes"] == mixed["estimate"]["makespan_min"] == 10
+          and mixed["estimate"]["windows"] == {"job_minutes": 39, "makespan_min": 29, "watchdog": "40"})
     real = json.load(open(DEFAULT_TABLE))
     warns = []
     w = warns.append
@@ -358,6 +421,28 @@ def self_test():
     check("full-tier gate 8 shard watchdogs cover at least 1.5x expected validate minutes",
           all(float(e["watchdog"]) >= 1.5 * (e["est_min"] - setup_minutes(real, e["id"]))
               and float(e["watchdog"]) <= WATCHDOG_MAX for e in gate8))
+
+    smoke_groups = {label: ["g7-8"] for label in ("g7-gsw", "g7-web-rust", "g7live-gsw", "g7live-web-rust")}
+    smoke_runs = ["native-rust-gate8", *smoke_groups]
+    for mode in ("auto", "force", "off"):
+        smoke = expand(smoke_runs, smoke_groups, tier="smoke", leg_shards=mode)
+        native = [e for e in smoke["include"] if e["id"] == "native-rust-gate8"]
+        browser = [e for e in smoke["include"] if e["id"] in smoke_groups]
+        check(f"smoke {mode}: only native gate 8 can leg-shard",
+              set(smoke["shards"]) == (set() if mode == "off" else {"native-rust-gate8"})
+              and (len(native) == 1 and not native[0]["legs"] if mode == "off"
+                   else len(native) > 1 and all(e["legs"] for e in native)))
+        check(f"smoke {mode}: each g7-8 browser job retains one representative-leg job",
+              sorted(e["id"] for e in browser) == sorted(smoke_groups)
+              and all(e["group"] == "g7-8" and not e["legs"] for e in browser))
+    smoke = expand(["native-rust-gate8"], tier="smoke", leg_shards="auto", max_parallel=1)
+    check("smoke auto: watchdog safety still requires shards with only one slot",
+          smoke["shards"].get("native-rust-gate8", 1) > 1
+          and all((e["est_min"] - setup_minutes(real, e["id"])) <= WATCHDOG_SHARE * float(e["watchdog"])
+                  for e in smoke["include"]))
+    smoke = expand(smoke_runs, smoke_groups, tier="smoke", leg_shards="force", determinism=[3, 1])
+    check("smoke determinism: force still never leg-shards",
+          len(smoke["include"]) == 2 * len(smoke_runs) and all(not e["legs"] for e in smoke["include"]))
 
     with tempfile.TemporaryDirectory() as d:
         os.makedirs(os.path.join(d, "s"))
@@ -422,7 +507,8 @@ def self_test():
         r = ex(["long"] + busy, max_parallel=4, leg_shards="force")
         check("force: the largest valid k regardless", r["shards"] == {"long": 3})
         r = ex(["long", "mid"], max_parallel=10, leg_shards="force", tier="smoke")
-        check("the smoke tier never leg-shards, even forced", r["shards"] == {} and r["include"][0]["label"] == "long")
+        check("smoke force cannot leg-shard another job even if it has partitions",
+              r["shards"] == {} and r["include"][0]["label"] == "long")
         r = ex(["g7-x", "pure"], run_groups={"g7-x": ["g7-0", "g7-8"]}, pure_shards=2, max_parallel=10)
         check("gate 7 groups and pure shards expand as before; unknown g7 group falls back to g7- minutes",
               [e["label"] for e in r["include"]] == ["g7-x@g7-8", "g7-x@g7-0", "pure-1of2", "pure-2of2"]
@@ -443,6 +529,55 @@ def self_test():
               and resolve_partition([["ga"], ["ga", "*"]], ["ga", "gb"], []) is None)
         check("resolve_partition: an empty part is refused", resolve_partition([["ga", "gb"], ["*"]], ["ga", "gb"], []) is None)
         check("makespan: list scheduling", makespan([5, 4, 3, 3], 2) == 8 and makespan([], 3) == 0)
+
+        table_path = os.path.join(d, "timings.json")
+        with open(table_path, "w") as f:
+            json.dump({"minutes": {"native-rust-gate1": 42, "native-rust-gate8": 57.3, "rtc": 8},
+                       "setup_minutes": [["", 0.5], ["native-", 8], ["g7-", 11]], "provenance": {}}, f)
+        # Jobs API fixture with only fields used by refresh and timestamps chosen for known medians.
+        jobs_fixture = """[
+          {"jobs": [
+            {"name": "native-rust-gate1", "conclusion": "success", "started_at": "2026-01-01T00:00:00Z",
+             "completed_at": "2026-01-01T00:08:00Z", "steps": [
+              {"name": "Run ./.github/actions/rs-setup", "conclusion": "success",
+               "started_at": "2026-01-01T00:01:00Z", "completed_at": "2026-01-01T00:03:00Z"}]},
+            {"name": "native-rust-gate8-1of2", "conclusion": "success", "started_at": "2026-01-01T00:00:00Z",
+             "completed_at": "2026-01-01T00:19:00Z", "steps": [
+              {"name": "Run ./.github/actions/rs-setup", "conclusion": "success",
+               "started_at": "2026-01-01T00:01:00Z", "completed_at": "2026-01-01T00:05:00Z"}]}
+          ]}, {"jobs": [
+            {"name": "native-rust-gate1", "conclusion": "failure", "started_at": "2026-01-01T00:00:00Z",
+             "completed_at": "2026-01-01T00:22:00Z", "steps": [
+              {"name": "rs-setup", "conclusion": "success",
+               "started_at": "2026-01-01T00:01:00Z", "completed_at": "2026-01-01T00:13:00Z"}]},
+            {"name": "capture-build", "conclusion": "success", "started_at": "2026-01-01T00:00:00Z",
+             "completed_at": "2026-01-01T00:08:00Z", "steps": [
+              {"name": "Run ./.github/actions/rs-setup", "conclusion": "success",
+               "started_at": "2026-01-01T00:03:00Z", "completed_at": "2026-01-01T00:04:30Z"}]},
+            {"name": "g7-gsw@g7-8", "conclusion": "failure", "started_at": "2026-01-01T00:00:00Z",
+             "completed_at": "2026-01-01T00:01:00Z", "steps": [
+              {"name": "Run ./.github/actions/rs-setup", "conclusion": "failure",
+               "started_at": "2026-01-01T00:00:30Z", "completed_at": "2026-01-01T00:01:00Z"}]}
+          ]}
+        ]"""
+        with patch("subprocess.check_output", side_effect=[jobs_fixture, '[{"jobs": []}]']) as api:
+            rc = main(["--table", table_path, "--refresh", "123", "124"])
+        check("refresh: the CLI requests all pages of both runs",
+              rc == 0 and [call.args[0][2:] for call in api.call_args_list]
+              == [["--paginate", "--slurp", f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs"] for rid in (123, 124)])
+        with open(table_path) as f:
+            refreshed = json.load(f)
+        check("refresh: replace observed medians and preserve unobserved labels",
+              refreshed["minutes"] == {"native-rust-gate1": 15, "native-rust-gate8": 57.3, "rtc": 8,
+                                       "capture-build": 8, "g7-gsw@g7-8": 1})
+        check("refresh: median setup per kind includes leg shards and excludes failed setup",
+              dict(refreshed["setup_minutes"]) == {"": 0.5, "native-": 4, "g7-": 11, "capture-build": 1.5})
+        check("refresh: an exact setup kind does not become a prefix for other runs",
+              setup_minutes(refreshed, "capture-build-other") == 0.5)
+        check("refresh: provenance records queried runs, contributing setup runs and job sample counts",
+              refreshed["provenance"]["runs"] == [123, 124]
+              and refreshed["provenance"]["setup_runs"] == [123]
+              and refreshed["provenance"]["jobs_seen"]["native-rust-gate1"] == 2)
     print(f"remote-matrix self-test: {'FAIL' if fails else 'PASS'} ({len(fails)} failing)")
     return 1 if fails else 0
 
@@ -467,7 +602,8 @@ def main(argv):
         return 0
     if a["--leg-shards"] not in ("auto", "off", "force"):
         sys.exit(f"remote-matrix: --leg-shards wants auto, off or force, got {a['--leg-shards']}")
-    r = expand(json.loads(a["--runs"]), json.loads(a["--run-groups"] or "{}"),
+    runs = json.loads(a["--runs"])
+    r = expand(runs, json.loads(a["--run-groups"] or "{}"),
                [int(x) for x in a["--determinism"].split(",") if x.strip()], int(a["--pure-shards"]),
                int(a["--max-parallel"]), a["--leg-shards"], json.load(open(a["--table"])), a["--repo"], tier=a["--tier"])
     if a["--github-output"]:
@@ -475,14 +611,21 @@ def main(argv):
             f.write("matrix=" + json.dumps(r["include"]) + "\n")
             f.write("shards=" + json.dumps(r["shards"]) + "\n")
             f.write("max_parallel=" + str(r["max_parallel"]) + "\n")
+            f.write("capture_needed=" + json.dumps(any(i == "macos" or uses_capture_tree(i) for i in runs)) + "\n")
+            f.write("windows_watchdog=" + r["estimate"].get("windows", {}).get("watchdog", "") + "\n")
     if "--explain" in flags:
         e = r["estimate"]
-        jobs_label = "Ubuntu jobs" if "macos" in r["shards"] else "jobs"
-        print(f"remote-matrix: {len(r['include'])} {jobs_label}, {e['job_minutes']} job-min, est. makespan {e['makespan_min']} min "
+        count = len(r["include"])
+        jobs_label = "matrix job" if "macos" in r["shards"] or "windows" in e else "job"
+        print(f"remote-matrix: {count} {jobs_label}{'' if count == 1 else 's'}, {e['job_minutes']} job-min, est. makespan {e['makespan_min']} min "
               f"on {e['max_parallel']} slots, longest job {e['longest_min']} min"
               + (", leg shards " + ", ".join(f"{k} x{v}" for k, v in e["leg_shards"].items()) if e["leg_shards"] else ""))
         if "macos" in r["shards"]:
             print("  macos: Ubuntu macos-bundle prepares imports and Linux references; two native m-1/m-file jobs (macos-15/arm64, macos-15-intel/x86_64), two macos-live jobs and two macos-swap jobs (same native runners), and Ubuntu macos-equiv; durations not yet measured")
+        if "windows" in e:
+            win = e["windows"]
+            print(f"  windows: 5 jobs outside the matrix, {win['job_minutes']} job-min, "
+                  f"est. makespan {win['makespan_min']} min from bundle through the dependent jobs")
         for x in r["include"]:
             print(f"  {x['est_min']:5.1f}  {x['label']}" + (f"  (--legs {x['legs']})" if x["legs"] else ""))
     elif not a["--github-output"]:

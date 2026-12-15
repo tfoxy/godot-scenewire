@@ -2,9 +2,8 @@
 # A cache saved on a run branch is readable only by that branch, while main's caches are readable
 # by every branch, so every cache is saved here, on main, and the run branches only restore.
 # Weekly, on demand (gh workflow run remote-cache-seed.yml --ref main), and on every push to main
-# that changes a cache key's inputs: the capture build key is an exact hash, so after a capture
-# change every run job rebuilt it (~6 min each) until the next weekly seed. The paths below are the
-# hashFiles() and pin inputs of rs-setup's keys; keep them in step with action.yml.
+# that changes a cache's inputs. The paths below include the hashFiles() and pin inputs of
+# rs-setup's keys and the sources built to warm the compiler caches.
 name: remote-cache-seed
 # neutral title: a push-triggered run would otherwise be titled with the head commit message
 run-name: remote-cache-seed
@@ -20,7 +19,9 @@ on:
       - render-stream/*/Cargo.lock
       - render-stream/web/*/Cargo.lock
       - render-stream/capture/**
+      - render-stream/fmod/**
       - render-stream/scripts/build-capture.sh
+      - render-stream/scripts/build-fmod-bundle.sh
       - render-stream/scripts/lib/llvm-mingw.sh
       - packages/input/godot/addons/gsw_input/*.gd
       - render-stream/rs-core/**
@@ -41,6 +42,9 @@ permissions:
 concurrency:
   group: remote-cache-seed
   cancel-in-progress: false
+
+env:
+  CMAKE: cmake
 
 jobs:
   seed:
@@ -68,7 +72,9 @@ jobs:
           fonts: "true"
           apt: "true"
           capture-build: "true"
-          llvm-mingw: "true"
+          ccache: "true"
+          ccache-target: linux
+          ccache-seed: "true"
           rs-core-ext: "true"
 
       - name: Report
@@ -76,3 +82,61 @@ jobs:
           echo "seed setup: $(( $(date +%s) - SETUP_T0 )) s"
           du -sh ~/.cache/godot-render-stream/* "$HOME"/.cargo/registry render-stream/capture/build \
             render-stream/receiver/ext/build 2>/dev/null
+
+  seed-libcxx:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rs-setup
+        with:
+          save: "true"
+          libcxx: "true"
+          ccache: "true"
+          ccache-target: linux-libcxx
+          ccache-seed: "true"
+
+  seed-windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rs-setup
+        with:
+          save: "true"
+          godot: "true"
+          templates: "true"
+          emsdk: "true"
+          wasm-bindgen: "true"
+          llvm-mingw: "true"
+          ccache: "true"
+          ccache-target: windows
+          ccache-seed: "true"
+
+  seed-macos:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rs-setup
+        with:
+          save: "true"
+          ccache: "true"
+          ccache-target: macos
+          ccache-seed: "true"

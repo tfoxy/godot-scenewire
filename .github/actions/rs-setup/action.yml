@@ -49,6 +49,21 @@ inputs:
   capture-build:
     description: Restore (or build) the capture library build tree that the pure self-tests need (rs_ws_echo)
     default: "false"
+  capture-artifact:
+    description: Try this run's Linux capture tree artifact when the exact tree cache misses
+    default: "false"
+  ccache:
+    description: Restore a compiler cache and enable CMake's ccache launchers
+    default: "false"
+  ccache-artifact:
+    description: Try this run's Linux compiler cache before the seed for a from-scratch capture build
+    default: "false"
+  ccache-target:
+    description: Compiler cache target (linux, linux-libcxx, windows, or macos)
+    default: linux
+  ccache-seed:
+    description: Warm the target's compiler cache before saving it in the seed workflow
+    default: "false"
   chromium:
     description: >-
       Playwright's Chromium (the repo's pinned @playwright/test version) installed on the runner,
@@ -244,6 +259,95 @@ runs:
 
     # ---- features ----------------------------------------------------------------------------------
 
+    # Native outputs link against the runner image's glibc. Their cache keys name the image.
+    - name: Runner image
+      id: image
+      if: inputs.capture-build == 'true' || inputs.rs-core-ext == 'true' || inputs.ccache == 'true'
+      shell: bash
+      run: echo "os=${ImageOS:?ImageOS is unset on this runner}" >>"$GITHUB_OUTPUT"
+
+    - name: Install ccache
+      id: ccache-config
+      if: inputs.ccache == 'true'
+      shell: bash
+      env:
+        TARGET: ${{ inputs.ccache-target }}
+        RUNNER_IMAGE: ${{ steps.image.outputs.os }}
+        LLVM_MINGW_SHA256: ${{ steps.llvm-mingw-pin.outputs.sha256 }}
+      run: |
+        prefix="ccache-$TARGET-$RUNNER_OS-$RUNNER_IMAGE-"
+        # The llvm-mingw wrapper bytes can stay the same across compiler releases.
+        if [ "$TARGET" = windows ]; then
+          prefix+="${LLVM_MINGW_SHA256:?Windows compiler cache requires the llvm-mingw pin}-"
+        fi
+        echo "prefix=$prefix" >>"$GITHUB_OUTPUT"
+        case "$RUNNER_OS" in
+          Linux)
+            sudo apt-get install -y --no-install-recommends ccache || {
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ccache
+            }
+            ;;
+          macOS)
+            dir="$(mktemp -d "$RUNNER_TEMP/ccache-download.XXXXXX")"
+            trap 'rm -rf "$dir"' EXIT
+            archive="$dir/ccache.tar.gz"
+            curl -fsSL --retry 3 -o "$archive" \
+              https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz
+            echo "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  $archive" | shasum -a 256 -c -
+            tar -xzf "$archive" -C "$dir"
+            binary="$(find "$dir" -type f -name ccache)"
+            arch="$(uname -m)"
+            archs="$(lipo -archs "$binary")"
+            case " $archs " in
+              *" $arch "*) ;;
+              *) echo "::error::ccache needs $arch, archive contains $archs"; exit 1 ;;
+            esac
+            mkdir -p "$RUNNER_TEMP/ccache-bin"
+            install -m 0755 "$binary" "$RUNNER_TEMP/ccache-bin/ccache"
+            "$RUNNER_TEMP/ccache-bin/ccache" --version
+            echo "$RUNNER_TEMP/ccache-bin" >>"$GITHUB_PATH"
+            ;;
+        esac
+        # Each target has its own 2 GB budget under RUNNER_TEMP. Hash the compiler content so
+        # installing the same compiler in a new job can reuse the cache.
+        {
+          echo "CCACHE_DIR=$RUNNER_TEMP/ccache-$TARGET"
+          echo "CCACHE_MAXSIZE=2G"
+          echo "CCACHE_COMPILERCHECK=content"
+          echo "CMAKE_C_COMPILER_LAUNCHER=ccache"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
+        } >>"$GITHUB_ENV"
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      id: download-capture-ccache
+      if: inputs.ccache == 'true' && inputs.ccache-artifact == 'true' && inputs.ccache-target == 'linux' && inputs.capture-build != 'true'
+      continue-on-error: true
+      with:
+        name: capture-ccache
+        path: ${{ runner.temp }}/capture-ccache-artifact
+
+    - name: Unpack capture compiler cache
+      id: capture-ccache
+      if: steps.download-capture-ccache.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      run: |
+        dir="$RUNNER_TEMP/capture-ccache-artifact"
+        trap 'rm -rf "$dir"' EXIT
+        tar -xf "$dir/capture-ccache.tar" -C "$dir"
+        mv -T "$dir/ccache-linux" "$CCACHE_DIR"
+
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: ccache-cache
+      if: inputs.ccache == 'true' && steps.capture-ccache.outcome != 'success'
+      with:
+        path: ${{ runner.temp }}/ccache-${{ inputs.ccache-target }}
+        key: ${{ steps.ccache-config.outputs.prefix }}${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        # Intel and Apple Silicon can share ImageOS. Prefer the seed built with the host's clang.
+        restore-keys: |
+          ${{ steps.ccache-config.outputs.prefix }}${{ runner.arch }}-
+          ${{ steps.ccache-config.outputs.prefix }}
+
     - name: apt tools
       if: inputs.apt == 'true'
       shell: bash
@@ -431,14 +535,6 @@ runs:
       shell: bash
       run: find render-stream/capture -path '*/build' -prune -o -type f -exec touch -d 2000-01-01 {} +
 
-    # Locally built native outputs link against the runner image's glibc, so their keys name the image:
-    # a seed on a newer image must never hand its binaries to jobs on an older one.
-    - name: Runner image
-      id: image
-      if: inputs.capture-build == 'true' || inputs.rs-core-ext == 'true'
-      shell: bash
-      run: echo "os=${ImageOS:?ImageOS is unset on this runner}" >>"$GITHUB_OUTPUT"
-
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: capture-cache
       if: inputs.capture-build == 'true'
@@ -448,16 +544,98 @@ runs:
         # name: a build restored under another name points Godot at a missing file.
         key: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ github.repository }}-${{ hashFiles('render-stream/capture/**', 'render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
 
-    - name: Capture build
-      if: inputs.capture-build == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
+    - name: Start capture tree transfer clock
+      id: capture-tree-clock
+      if: inputs.capture-build == 'true' && inputs.capture-artifact == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: CMAKE=cmake bash render-stream/scripts/build-capture.sh
+      run: echo "start_s=$(date +%s)" >>"$GITHUB_OUTPUT"
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      id: download-capture-tree
+      if: steps.capture-tree-clock.outcome == 'success'
+      continue-on-error: true
+      with:
+        name: capture-tree
+        path: ${{ runner.temp }}/capture-tree-artifact
+
+    - name: Unpack capture tree
+      id: capture-tree
+      if: steps.download-capture-tree.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      env:
+        CAPTURE_TREE_START_S: ${{ steps.capture-tree-clock.outputs.start_s }}
+      run: |
+        dir="$RUNNER_TEMP/capture-tree-artifact"
+        trap 'rm -rf "$dir"' EXIT
+        tar --zstd -xf "$dir/capture-tree.tar.zst" -C "$dir"
+        mv -T "$dir/build" render-stream/capture/build
+        echo "capture-tree: download_unpack_s=$(($(date +%s) - CAPTURE_TREE_START_S))"
+
+    # The libc++ and Windows jobs can build a Linux tree during setup before compiling their own target.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: >-
+        inputs.ccache == 'true' && inputs.ccache-target != 'linux' && inputs.capture-build == 'true' &&
+        steps.capture-cache.outputs.cache-hit != 'true' && steps.capture-tree.outcome != 'success'
+      with:
+        path: ${{ runner.temp }}/ccache-linux
+        key: ccache-linux-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ccache-linux-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
+    - name: Capture build
+      if: >-
+        inputs.capture-build == 'true' && steps.capture-cache.outputs.cache-hit != 'true' &&
+        steps.capture-tree.outcome != 'success'
+      shell: bash
+      run: |
+        if [ -n "${CCACHE_DIR:-}" ]; then
+          export CCACHE_DIR="$RUNNER_TEMP/ccache-linux"
+        fi
+        # CTest's own percentage counts skipped tests alongside passes.
+        CMAKE=cmake bash render-stream/scripts/build-capture.sh 2>&1 | awk '
+          { print; fflush() }
+          /^[[:space:]]*[0-9]+\/[0-9]+ Test +#[0-9]+:.* sec[[:space:]]*$/ {
+            if ($0 ~ /\*\*\*Skipped[[:space:]]/) skipped++
+            else if ($0 ~ /[[:space:]]Passed[[:space:]]/) passed++
+            else failed++
+          }
+          END {
+            if (passed + skipped + failed)
+              printf "capture-ctest: passed=%d skipped=%d failed=%d\n", passed, skipped, failed
+            else
+              print "capture-ctest: no test results"
+          }'
+        if [ -n "${CCACHE_DIR:-}" ]; then ccache -s; fi
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.capture-build == 'true' && inputs.save == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
       with:
         path: render-stream/capture/build
         key: ${{ steps.capture-cache.outputs.cache-primary-key }}
+
+    # Linux normally warms ccache during the capture build above. Bootstrap it if an exact tree
+    # predates the compiler cache. Other targets build only in the seed job or their validation run.
+    - name: Seed capture compiler cache
+      if: >-
+        inputs.ccache == 'true' && inputs.ccache-seed == 'true' &&
+        (inputs.ccache-target != 'linux' ||
+        (steps.capture-cache.outputs.cache-hit == 'true' && steps.ccache-cache.outputs.cache-matched-key == ''))
+      shell: bash
+      env:
+        TARGET: ${{ inputs.ccache-target }}
+      run: |
+        if [ "$TARGET" = linux ]; then rm -rf render-stream/capture/build; fi
+        bash render-stream/scripts/build-capture.sh --target "$TARGET"
+        if [ "$TARGET" = macos ]; then
+          bash render-stream/scripts/build-capture.sh --target macos --no-dev-paths
+        fi
+        ccache -s
+
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.ccache == 'true' && inputs.save == 'true' && steps.ccache-cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/ccache-${{ inputs.ccache-target }}
+        key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
     # rs-core-capi (Rust staticlib) + the C++ shim. Only the built library is cached; a hit skips the
     # build entirely (the cargo-rs-core-capi run owns the crate's tests, hence --no-test).
