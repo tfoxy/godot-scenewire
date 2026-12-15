@@ -9,6 +9,13 @@ set(GRC_MIRROR_SOURCES
   src/rs_mirror_surfaces.cpp
 )
 
+set(GRC_LIVE_SOURCES
+  src/rs_live.cpp
+  src/rs_live_connections.cpp
+  src/rs_live_formation.cpp
+  src/rs_live_frame.cpp
+)
+
 set(GRC_CAPTURE_SOURCES
   src/audio_driver_probe.cpp
   src/audio_driver_hook.cpp
@@ -44,7 +51,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs_reload.cpp
   src/rs_warm.cpp
   src/rs_gate8_policy.cpp
-  src/rs_live.cpp
+  ${GRC_LIVE_SOURCES}
   src/rs_tweens.cpp
   src/rs_tweens_host.cpp
   src/rs_flipbooks.cpp

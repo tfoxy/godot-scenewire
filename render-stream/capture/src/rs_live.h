@@ -846,20 +846,20 @@ class Hub {
                         std::uint64_t snapshot_ns, bool first, std::uint64_t capture_ns,
                         std::uint64_t stale_from = 0);
   void note_pending_age(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
-  std::uint64_t sample_queued_bytes(Conn &c);
+  inline std::uint64_t sample_queued_bytes(Conn &c);
 #if SCENEWIRE_DEV_PATHS
   void log_frame(Conn &c, std::uint64_t frame, std::uint64_t now_ns, bool credit_before,
                  const std::string &sent_json);
 #endif
 #if SCENEWIRE_DEV_PATHS
-  void log_line(Conn &c, const std::string &line);
+  inline void log_line(Conn &c, const std::string &line);
 #endif
   void close_files(Conn &c);
 
   // Returns true when `now_ns` is at or past a connection's next due tick (G6r); always true
   // with no explicit period or /18 draw cap, or before its schedule has
   // started (its very first send, right after the hello, is never rate-gated).
-  bool tick_due(const Conn &c, std::uint64_t now_ns) const;
+  inline bool tick_due(const Conn &c, std::uint64_t now_ns) const;
   // Starts (first send) or advances (every later send) a connection's schedule after it sends at
   // `now_ns`. An uncapped connection only records its last publication time.
   void advance_schedule(Conn &c, std::uint64_t now_ns);

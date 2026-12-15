@@ -39,36 +39,47 @@ publishes it as render-stream records. Build it with `render-stream/scripts/buil
 `rs_mirror_internal.h` defines the shared helpers and nine inline member functions used by the mirror sources.
 `rs_mirror.h` defines `peek_item` and `queue_proxy_use` inline so the wrappers in that header can call them.
 
+## The live hub
+
+| Source                    | Owns                                                                                                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `rs_live.cpp`             | Compact JSON line messages, the control-message parser and `parse_control`, the transport adapter, latency statistics, and formation defaults                      |
+| `rs_live_connections.cpp` | Hub construction, connection lookup and close, `on_event`, `handle_text`, viewer queries, delivery and send schedules, and HTTP resource requests                  |
+| `rs_live_formation.cpp`   | Transaction coding memos, `send_transaction`, the `form_*` steps, previews, hints, `run_job`, `complete`, and `submit_batch`                                       |
+| `rs_live_frame.cpp`       | Presentation and session template changes, `sync`, frame logs, `on_frame` and `on_frame_shared`, `finish`, hold and payload views, summaries, and the latency file |
+
+`rs_live_internal.h` holds Hub's nested types, the shared JSON-line helpers, and three inline member definitions.
+
 ## Finding an entry point
 
 The big files are searched by symbol, not by line number. One narrow search finds the definition:
 `rg -n -m1 'void stream_start(' src/entry.cpp`.
 
-| To change                                            | Symbol                                               | File            |
-| ---------------------------------------------------- | ---------------------------------------------------- | --------------- |
-| Whether and how the capture arms                     | `attempt(const char *phase)`                         | `entry.cpp`     |
-| Per-frame work                                       | `on_frame()`                                         | `entry.cpp`     |
-| What a stream turns on (policies, workers, carriers) | `stream_start()`                                     | `entry.cpp`     |
-| Evidence files                                       | `emit(`, `emit_at_rest()`                            | `entry.cpp`     |
-| Perf counters and timeline                           | `perf_arm()`                                         | `entry.cpp`     |
-| Live listeners, drain, close                         | `live_drain(`, `live_close_begin()`, `live_finish(`  | `entry.cpp`     |
-| Track credentials and tracks                         | `tracks_write_credentials(`, `refresh_live_tracks()` | `entry.cpp`     |
-| Item metadata grant                                  | `item_meta_configure()`                              | `entry.cpp`     |
-| Resource hints                                       | `hints_start()`                                      | `entry.cpp`     |
-| Texture preparation                                  | `texture_prepare_emit(`                              | `entry.cpp`     |
-| Re-arm and release                                   | `rearm_kept_release()`                               | `entry.cpp`     |
-| Teardown                                             | `deinitialize(`                                      | `entry.cpp`     |
-| Which engine functions are hooked                    | `kSpecs`                                             | `hooks.cpp`     |
-| A texture hook                                       | `texture_2d_create`                                  | `hooks.cpp`     |
-| Registry on resource creation                        | `registry_create`                                    | `hooks.cpp`     |
-| Live frame delivery                                  | `on_frame_shared`                                    | `rs_live.cpp`   |
-| Reset the canvas mirror                              | `Mirror::reset()`                                    | `rs_mirror.cpp` |
-| Arm-time adoption                                    | `adopt_resources_begin`                              | `rs_adopt.cpp`  |
-| Track hub                                            | `TrackHub::`                                         | `rs_tracks.cpp` |
+| To change                                            | Symbol                                               | File                |
+| ---------------------------------------------------- | ---------------------------------------------------- | ------------------- |
+| Whether and how the capture arms                     | `attempt(const char *phase)`                         | `entry.cpp`         |
+| Per-frame work                                       | `on_frame()`                                         | `entry.cpp`         |
+| What a stream turns on (policies, workers, carriers) | `stream_start()`                                     | `entry.cpp`         |
+| Evidence files                                       | `emit(`, `emit_at_rest()`                            | `entry.cpp`         |
+| Perf counters and timeline                           | `perf_arm()`                                         | `entry.cpp`         |
+| Live listeners, drain, close                         | `live_drain(`, `live_close_begin()`, `live_finish(`  | `entry.cpp`         |
+| Track credentials and tracks                         | `tracks_write_credentials(`, `refresh_live_tracks()` | `entry.cpp`         |
+| Item metadata grant                                  | `item_meta_configure()`                              | `entry.cpp`         |
+| Resource hints                                       | `hints_start()`                                      | `entry.cpp`         |
+| Texture preparation                                  | `texture_prepare_emit(`                              | `entry.cpp`         |
+| Re-arm and release                                   | `rearm_kept_release()`                               | `entry.cpp`         |
+| Teardown                                             | `deinitialize(`                                      | `entry.cpp`         |
+| Which engine functions are hooked                    | `kSpecs`                                             | `hooks.cpp`         |
+| A texture hook                                       | `texture_2d_create`                                  | `hooks.cpp`         |
+| Registry on resource creation                        | `registry_create`                                    | `hooks.cpp`         |
+| Live frame delivery                                  | `on_frame_shared`                                    | `rs_live_frame.cpp` |
+| Reset the canvas mirror                              | `Mirror::reset()`                                    | `rs_mirror.cpp`     |
+| Arm-time adoption                                    | `adopt_resources_begin`                              | `rs_adopt.cpp`      |
+| Track hub                                            | `TrackHub::`                                         | `rs_tracks.cpp`     |
 
 ## Reading this directory
 
-- `entry.cpp`, `hooks.cpp`, `rs_live.cpp` and `rs_adopt.cpp` are thousands of lines. Search the
+- `entry.cpp`, `hooks.cpp` and `rs_adopt.cpp` are thousands of lines. Search the
   symbol first (`rg -n -m1 <symbol> <file>`), then read that function's range, not the file.
 - For other searches use `rg -l` or `rg -c` first, name one file, and cap with `-m`.
 - Build output goes to a log; read its tail.

@@ -599,7 +599,7 @@ add_executable(rs_live_test
   src/rs2_diff.cpp
   src/rs_canvas_texture_shim.cpp
   src/rs_histogram.cpp
-  src/rs_live.cpp
+  ${GRC_LIVE_SOURCES}
   src/rs_flipbooks.cpp
   src/rs_texture_preview.cpp
   src/rs_tweens.cpp
@@ -646,7 +646,7 @@ add_executable(rs_live_window_test
   src/rs2_diff.cpp
   src/rs_canvas_texture_shim.cpp
   src/rs_histogram.cpp
-  src/rs_live.cpp
+  ${GRC_LIVE_SOURCES}
   src/rs_flipbooks.cpp
   src/rs_texture_preview.cpp
   src/rs_tweens.cpp
@@ -688,7 +688,7 @@ add_executable(rs_live_host
   src/rs2_diff.cpp
   src/rs_canvas_texture_shim.cpp
   src/rs_histogram.cpp
-  src/rs_live.cpp
+  ${GRC_LIVE_SOURCES}
   src/rs_flipbooks.cpp
   src/rs_texture_preview.cpp
   src/rs_tweens.cpp
