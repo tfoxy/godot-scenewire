@@ -85,6 +85,9 @@ jobs:
 
   seed-libcxx:
     if: github.ref == 'refs/heads/main'
+    # The libc++ CTest runs scripts that read the default Linux tree (rs_basis_roundtrip runs
+    # capture/build/rs_basis_encode_test), as the libcxx-control run has it: restore the tree `seed` saved.
+    needs: seed
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -96,6 +99,7 @@ jobs:
         with:
           save: "true"
           libcxx: "true"
+          capture-build: "true"
           ccache: "true"
           ccache-target: linux-libcxx
           ccache-seed: "true"

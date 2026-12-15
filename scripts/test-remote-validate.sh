@@ -578,6 +578,15 @@ except ImportError:
 for f in glob.glob(sys.argv[1] + "/.github/workflows/*.yml") + [sys.argv[1] + "/.github/actions/rs-setup/action.yml"]:
     yaml.safe_load(open(f))
 PY
+check "the libc++ seed restores the default Linux tree its CTest reads" python3 - "$ROOT" <<'PYTEST'
+import sys, yaml
+from pathlib import Path
+job = yaml.safe_load((Path(sys.argv[1]) / '.github/workflows/remote-cache-seed.yml').read_text())['jobs']['seed-libcxx']
+assert job['needs'] == 'seed'
+setup = next(s for s in job['steps'] if s.get('uses', '').endswith('rs-setup'))['with']
+assert setup['capture-build'] == 'true' and setup['libcxx'] == 'true'
+PYTEST
+
 check "libcxx setup, flags, artifacts and watchdog are explicit" python3 - "$ROOT" <<'PYTEST'
 import importlib.util, json, pathlib, sys, yaml
 root = pathlib.Path(sys.argv[1])
