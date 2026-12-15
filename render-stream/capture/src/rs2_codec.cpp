@@ -1,8 +1,8 @@
 #include "rs2_codec.h"
 
+#include "rs_json_number.h"
+
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <tuple>
@@ -171,32 +171,11 @@ void append_json_int(std::string &out, T value) {
 
 void append_json_bool(std::string &out, bool value) { out += value ? "true" : "false"; }
 
-// render-stream-6.md "As built": the ONLY JSON-embedded float this wire carries
-// (`viewport.font_oversampling`) -- every other float lives in a block (render-stream-0.md
-// "Floats never appear in JSON"). Canonical form is the shortest fixed-point decimal (never
-// scientific notation) that round-trips to the exact float64 widening of `value`, matching
-// JavaScript's own `Number::toString` for this magnitude range (no trailing ".0" on a whole
-// number) -- the TypeScript decoder's generic meta-noncanonical check re-serialises with
-// `JSON.stringify`, so this encoder must already produce what that would. Python's
-// `make_golden.py` implements the identical search (`_json_float()`).
+// Spell the exact binary64 widening as ECMAScript Number::toString would. One portable
+// formatter on every platform: floating-point std::to_chars needs macOS 13.3 and, linked
+// statically into the Windows DLL, pulls in libc++'s formatting tables.
 void append_json_float(std::string &out, float value) {
-  const double widened = static_cast<double>(value);
-  char buf[64];
-  for (int precision = 0; precision <= 17; ++precision) {
-    std::snprintf(buf, sizeof(buf), "%.*f", precision, widened);
-    if (std::strtod(buf, nullptr) == widened) {
-      break;
-    }
-  }
-  std::string s(buf);
-  if (s.find('.') != std::string::npos) {
-    std::size_t last_nonzero = s.find_last_not_of('0');
-    if (s[last_nonzero] == '.') {
-      --last_nonzero;
-    }
-    s.erase(last_nonzero + 1);
-  }
-  out += s;
+  rs::append_ecmascript_number_portable(out, static_cast<double>(value));
 }
 
 void append_json_string_array(std::string &out, const std::vector<std::string> &values) {

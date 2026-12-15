@@ -211,8 +211,9 @@ inline bool fill_session_viewport(rs2::Session &session, const RootInfo &root,
   viewport.presentation_size = {presentation[0], presentation[1]};
   viewport.host_size_status = host_status;
   viewport.host_window_size = {root.window_size[0], root.window_size[1]};
-  // Keep the header valid if the oversampling query failed.
-  viewport.font_oversampling = root.font_oversampling > 0.0f ? root.font_oversampling : 1.0f;
+  // Use 1.0 when the oversampling query does not return a finite positive value.
+  const float oversampling = root.font_oversampling;
+  viewport.font_oversampling = std::isfinite(oversampling) && oversampling > 0.0f ? oversampling : 1.0f;
   viewport.snap_2d = {root.snap_2d_transforms, root.snap_2d_vertices};
   session.clear_color = root.clear_color;
   session.root_canvas_xform = root.canvas_xform;

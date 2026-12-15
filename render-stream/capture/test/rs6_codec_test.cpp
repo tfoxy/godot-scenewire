@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -467,6 +468,35 @@ void test_matches_golden_patch_rs6() {
   check_against_golden("patch.rs6", all);
 }
 
+void test_session_oversampling_number_spelling() {
+  // Expected values from JavaScript String(Math.fround(input)).
+  constexpr struct {
+    float input;
+    const char *expected;
+  } cases[] = {
+      {1e-8f, "9.99999993922529e-9"},
+      {1.5e-7f, "1.500000053056283e-7"},
+      {1e-6f, "9.999999974752427e-7"},
+      {1.0000001e-6f, "0.0000010000001111620804"},
+      {0.5f, "0.5"},
+      {2.0f, "2"},
+      {1e20f, "100000002004087730000"},
+      {1e21f, "1.0000000200408773e+21"},
+      {1e22f, "9.999999778196308e+21"},
+      {1.1f, "1.100000023841858"},
+      {0.0f, "0"},
+  };
+  Session session = golden::golden_session_v6(Encoding::Full, golden::kFullStreamId,
+                                              golden::kFullSessionId, Delivery::OutOfBand);
+  for (const auto &test : cases) {
+    session.viewport.font_oversampling = test.input;
+    const auto encoded = encode_session(session);
+    const std::string record(encoded.begin(), encoded.end());
+    const std::string field = std::string("\"font_oversampling\":") + test.expected;
+    check(record.find(field + ',') != std::string::npos, field.c_str());
+  }
+}
+
 void test_refilled_session_viewport() {
   namespace root = grc::rs;
   Session session = golden::golden_session_v6(Encoding::Full, golden::kFullStreamId,
@@ -511,16 +541,21 @@ void test_refilled_session_viewport() {
 
   after.snap_2d_transforms = false;
   after.snap_2d_vertices = true;
-  after.font_oversampling = 0.0f;
   expected.viewport.root_size_policy = RootSizePolicy::Observe;
   expected.viewport.presentation_size = {1920, 1080};
   expected.viewport.host_size_status = HostSizeStatus::DegenerateVisible;
   expected.viewport.snap_2d = {false, true};
   expected.viewport.font_oversampling = 1.0f;
-  check(root::fill_session_viewport(session, after, RootSizePolicy::Observe, after.logical_size,
-                                    root::host_size_status(after, after.logical_size)) &&
-            encode_session(session) == encode_session(expected),
-        "refilled observe session encodes the new settings and degenerate visible size");
+  for (const float oversampling : {0.0f, std::numeric_limits<float>::infinity(),
+                                   std::numeric_limits<float>::quiet_NaN()}) {
+    after.font_oversampling = oversampling;
+    const std::string message = "refilled observe session encodes the new settings with oversampling " +
+        std::to_string(oversampling) + " falling back to 1.0";
+    check(root::fill_session_viewport(session, after, RootSizePolicy::Observe, after.logical_size,
+                                      root::host_size_status(after, after.logical_size)) &&
+              encode_session(session) == encode_session(expected),
+          message.c_str());
+  }
 }
 
 void test_matches_golden_inline_rs6() {
@@ -631,6 +666,7 @@ void test_diff_patch_round_trip() {
 }  // namespace
 
 int main() {
+  test_session_oversampling_number_spelling();
   test_refilled_session_viewport();
   test_matches_golden_full_rs6();
   test_matches_golden_patch_rs6();

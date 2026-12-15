@@ -2,11 +2,10 @@
 
 #include "rs_command_digest.h"
 #include "rs2_diff.h"
+#include "rs_json_number.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <set>
 
@@ -28,79 +27,6 @@ Event cancel_event(std::int64_t id) {
   event.id = id;
   event.cancel = true;
   return event;
-}
-
-int roundtrip_neighbour(char *buf, int length, int precision, double value) {
-  const char *e = std::find(buf, buf + length, 'e');
-  const int exponent = std::atoi(e + 1);
-  std::int64_t significand = 0;
-  for (const char *digit = buf; digit != e; ++digit) {
-    if (*digit != '.') significand = significand * 10 + (*digit - '0');
-  }
-  for (int step : {1, -1}) {
-    const auto neighbour = significand + step;
-    if (neighbour == 0) continue;
-    auto candidate = std::to_string(neighbour);
-    const int shift = static_cast<int>(candidate.size()) - (precision + 1);
-    if (shift > 0) candidate.pop_back();  // A carry adds a trailing zero.
-    if (candidate.size() > 1) candidate.insert(1, 1, '.');
-    candidate += 'e';
-    candidate += std::to_string(exponent + shift);
-    if (std::strtod(candidate.c_str(), nullptr) == value) {
-      return static_cast<int>(candidate.copy(buf, candidate.size()));
-    }
-  }
-  return 0;
-}
-
-// /22 uses the JSON number spelling of ECMAScript. Start with a shortest round-trippable
-// scientific spelling and use fixed point in the range where JSON.stringify does.
-void number(std::string &out, double value) {
-  if (value == 0) {
-    out += '0';
-    return;
-  }
-  if (value < 0) {
-    out += '-';
-    value = -value;
-  }
-  // The fewest significant digits that read back as `value`. Floating-point std::to_chars
-  // needs macOS 13.3, above the capture's deployment target.
-  char buf[32];
-  int length = 0;
-  for (int precision = 0; precision <= 16; ++precision) {
-    length = std::snprintf(buf, sizeof(buf), "%.*e", precision, value);
-    if (std::strtod(buf, nullptr) == value) break;
-    // At a power of two, unequal double spacing can put only a neighbouring decimal
-    // of this precision inside the round-trip interval.
-    if (const int neighbour_length = roundtrip_neighbour(buf, length, precision, value)) {
-      length = neighbour_length;
-      break;
-    }
-  }
-  const char *start = buf, *end = buf + length;
-  const char *e = std::find(start, end, 'e');
-  const int exponent = std::stoi(std::string(e + 1, end));
-  if (exponent < -6 || exponent >= 21) {
-    out.append(start, e + 1);
-    if (exponent >= 0) out += '+';
-    out += std::to_string(exponent);
-    return;
-  }
-  std::string digits(start, e);
-  if (digits.size() > 1) digits.erase(1, 1);
-  const int point = exponent + 1;
-  if (point <= 0) {
-    out += "0.";
-    out.append(static_cast<std::size_t>(-point), '0');
-    out += digits;
-  } else if (static_cast<std::size_t>(point) >= digits.size()) {
-    out += digits;
-    out.append(static_cast<std::size_t>(point) - digits.size(), '0');
-  } else {
-    digits.insert(static_cast<std::size_t>(point), 1, '.');
-    out += digits;
-  }
 }
 
 void u32(std::vector<std::uint8_t> &out, std::uint32_t value) {
@@ -574,7 +500,7 @@ std::vector<std::uint8_t> encode(const std::vector<Event> &events, std::uint64_t
       json += ",\"item\":" + std::to_string(event.item) +
               ",\"command\":" + std::to_string(event.command) +
               ",\"begin_us\":" + std::to_string(event.begin_us) + ",\"fps\":";
-      number(json, event.fps);
+      append_ecmascript_number_portable(json, event.fps);
       json += event.loop ? ",\"loop\":true,\"frames\":[" : ",\"loop\":false,\"frames\":[";
       for (std::size_t f = 0; f < event.frames.size(); ++f) {
         if (f) json += ',';
@@ -582,7 +508,7 @@ std::vector<std::uint8_t> encode(const std::vector<Event> &events, std::uint64_t
         for (const auto &rect : {event.frames[f].source, event.frames[f].destination}) {
           for (float value : rect) {
             json += ',';
-            number(json, value);
+            append_ecmascript_number_portable(json, value);
           }
         }
         json += ']';
