@@ -8,7 +8,7 @@
 // messages (session, resource and end records: one zstd frame, no dictionary) are decompressed.
 //
 //   tsx --conditions=development null-receiver.ts --url ws://127.0.0.1:<port>/render-stream
-//     --out <dir> [--window 1|2] [--protocol 8|11] [--offer zstd-base,zstd|""] [--timeout-s S]
+//     --out <dir> [--window 1|2, 1..8 at /23] [--protocol 8|11|23] [--offer zstd-base,zstd|""] [--timeout-s S]
 //     [--delay-ms N] [--fetch-first http://127.0.0.1:<port>]
 //
 // HC1: --delay-ms connects N ms late (a viewer joining a running host). --fetch-first (protocol 8
@@ -23,6 +23,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { clientHello } from "../../../packages/render-stream-client/src/hello";
 
 function arg(name: string, fallback?: string): string {
   const i = process.argv.indexOf(name);
@@ -45,8 +46,8 @@ if (
   protocol !== "8"
 )
   throw new Error("null-receiver: --fetch-first needs --protocol 8");
-if (protocol !== "8" && protocol !== "11")
-  throw new Error("null-receiver: --protocol 8|11");
+if (protocol !== "8" && protocol !== "11" && protocol !== "23")
+  throw new Error("null-receiver: --protocol 8|11|23");
 // render-stream-11.md "Transport: base-prefix zstd": a coded transaction's envelope (a zstd
 // skippable frame: u32le magic, u32le 16, u64le seq, u64le base_seq) and a plain zstd frame.
 const ENVELOPE_MAGIC = 0x184d2a5b;
@@ -101,6 +102,25 @@ const timer = setTimeout(() => finish(1), timeoutS * 1000);
 timer.unref();
 
 ws.addEventListener("open", () => {
+  if (protocol === "23") {
+    // The newest version, spoken as the browser client speaks it, with client tweens on (STS2 Couch's
+    // default): the same hello keys and coding offer, built by the client's own code.
+    ws.send(
+      JSON.stringify(
+        clientHello({
+          protocol: 23,
+          creditWindow: window as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
+          token: null,
+          backing: [1920, 1080],
+          css: [1920, 1080],
+          dprMilli: 1000,
+          gpuFormats: "none",
+          clientTweens: true,
+        }),
+      ),
+    );
+    return;
+  }
   const hello: Record<string, unknown> = {
     type: "hello",
     protocol: `render-stream/${protocol}`,
