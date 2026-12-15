@@ -56,7 +56,9 @@ pub const VERSION: u8 = 6;
 /// `texture_set_size_override`; the live hello offers .15 under RS_RECEIVER_PROTOCOL=15.
 /// /16–/19 retain the native planner: viewport/proxy samples are counted unsupported,
 /// resource hints and announced tweens are accepted without client-side evaluation.
-pub const VERSIONS: [u8; 17] = [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+pub const VERSIONS: [u8; 18] = [
+    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24,
+];
 
 pub const KIND_ERROR: i32 = 0;
 pub const KIND_RESOURCE: i32 = 1;
@@ -355,7 +357,7 @@ impl Core {
         if !VERSIONS.contains(&version) {
             let e = Error::new(
                 "bad-magic",
-                format!("the receiver core speaks render-stream/6 to /22, not /{version}"),
+                format!("the receiver core supports render-stream/6 through /22 and /24 (got /{version})"),
             );
             self.write_failure(&[], offset, &e);
             return KIND_ERROR;

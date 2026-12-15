@@ -7,9 +7,8 @@ extends SceneTree
 ##   1. every glue script at res:// loads and compiles (a parse error or a typed-GDScript warning,
 ##      which project.godot levels as an error, fails the load and prints a script diagnostic the
 ##      checker also greps for);
-##   2. RsWire.split_records() frames every valid golden recording exactly as its *.decoded.json
-##      lists the records (offset, byte_length), for golden-2 to golden-19 (PM5 adds golden-11's
-##      GRSB and golden-12's GRSC);
+##   2. RsWire.split_records() frames the recordings in golden-2 through golden-19 and golden-24,
+##      with record offsets and lengths checked against *.decoded.json where available;
 ##   3. every golden invalid/ vector whose index.json code is a framing code (bad-magic, truncated,
 ##      record-length) fails framing with that code;
 ##   4. (G8kz) RsResourceFetcher decodes a zstd and a gzip Content-Encoding body (frames made by
@@ -25,8 +24,8 @@ extends SceneTree
 ## tests) and the TypeScript checker decoder's (scripts/test/self-test-rs*.ts); G7gd removed the
 ## GDScript codec self-test (codec2_selftest.gd) with the GDScript decoder.
 ##
-## RS_SELFTEST_GOLDEN_DIR names golden-2 (default <receiver>/../protocol/golden-2); golden-3 to
-## golden-19 are its siblings. Prints "[receiver-selftest] ok" and quits 0, or prints each failure
+## RS_SELFTEST_GOLDEN_DIR names golden-2 (default <receiver>/../protocol/golden-2); the other
+## golden directories are its siblings. Prints "[receiver-selftest] ok" and quits 0, or prints each failure
 ## and quits 1.
 
 const FRAMING_CODES: Array[String] = ["bad-magic", "truncated", "record-length"]
@@ -67,7 +66,7 @@ func _run_checks() -> void:
 	if golden2 == "":
 		golden2 = ProjectSettings.globalize_path("res://").path_join("../protocol/golden-2").simplify_path()
 	var root: String = golden2.get_base_dir()
-	for version: int in [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]:
+	for version: int in range(2, 20) + [24]:
 		var dir: String = golden2 if version == 2 else root.path_join("golden-%d" % version)
 		_check_golden(dir, version)
 	if _failures.is_empty():
@@ -556,13 +555,13 @@ func _check_tapped() -> void:
 func _check_json_descriptor() -> void:
 	var client := RsLiveClient.new()
 	client.origin = "http://127.0.0.1:5190"
-	var descriptor: Dictionary = JSON.parse_string('{"url":"/rs","resourceBase":"","token":null,"protocol":19,"presentation":[640,360]}')
+	var descriptor: Dictionary = JSON.parse_string('{"url":"/rs","resourceBase":"","token":null,"protocol":24,"presentation":[640,360]}')
 	_checked += 1
 	if typeof(descriptor["protocol"]) != TYPE_FLOAT:
 		_fail("JSON descriptor fixture must exercise Godot FLOAT numbers")
 	var result: Error = client.connect_descriptor(descriptor)
 	_checked += 1
-	if result != OK or client.descriptor != JSON.parse_string('{"url":"ws://127.0.0.1:5190/rs","resourceBase":"http://127.0.0.1:5190","token":null,"protocol":19,"presentation":[640,360]}'):
+	if result != OK or client.descriptor != JSON.parse_string('{"url":"ws://127.0.0.1:5190/rs","resourceBase":"http://127.0.0.1:5190","token":null,"protocol":24,"presentation":[640,360]}'):
 		_fail("JSON-parsed descriptor failed to resolve: " + client.last_error)
 	_checked += 1
 	var hello: Variant = JSON.parse_string(client._descriptor_hello)
@@ -570,10 +569,16 @@ func _check_json_descriptor() -> void:
 		_fail("JSON-parsed descriptor failed to construct hello")
 		return
 	var hello_dict: Dictionary = hello
-	if hello_dict.get("protocol") != "render-stream/19" or hello_dict.get("credit_window") != 2:
+	if hello_dict.get("protocol") != "render-stream/24" or hello_dict.get("credit_window") != 2:
 		_fail("JSON-parsed descriptor failed to construct hello")
 	if client.peer != null:
 		client.peer.close()
+	descriptor["protocol"] = 23
+	_checked += 1
+	if client.connect_descriptor(descriptor) != ERR_INVALID_PARAMETER:
+		_fail("native descriptor accepted protocol 23")
+		if client.peer != null:
+			client.peer.close()
 
 
 class InputView extends "res://receiver.gd":
@@ -973,7 +978,7 @@ func _check_live_hello_versions() -> void:
 		OS.unset_environment(key)
 	var view := InputView.new()
 	var client: RsLiveClient = view.live_client()
-	for version: int in range(6, 20):
+	for version: int in range(6, 23) + [24]:
 		OS.set_environment("RS_RECEIVER_PROTOCOL", str(version))
 		_checked += 1
 		if not view._parse_wire_env():

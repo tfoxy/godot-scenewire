@@ -115,6 +115,8 @@ fn replay_data_options(
         g12_payloads()
     } else if own.is_dir() {
         payloads_in(&own)
+    } else if version == 24 {
+        payloads_in(&path.with_file_name("sha256"))
     } else {
         payloads()
     };
@@ -152,7 +154,7 @@ fn replay_data_options(
         for h in hashes {
             let bytes = store
                 .get(&Hash::from_hex(&h).unwrap())
-                .unwrap_or_else(|| panic!("{name}: payload {h} is not in golden-6/payloads"));
+                .unwrap_or_else(|| panic!("{name}: payload {h} is missing from the replay store"));
             core.provide(&h, bytes).unwrap();
         }
         for h in library {
@@ -172,6 +174,16 @@ fn replay_data_options(
     core.dispose();
     batches.push((core.ops.words.clone(), core.ops.arena.clone()));
     (batches, stats)
+}
+
+#[test]
+fn opens_and_applies_golden_24() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/uastc-opacity.rs24");
+    let data = std::fs::read(&path).unwrap();
+    let (batches, stats) = replay_data_options(&path, &data, 24, false, "", 0, false);
+    assert_eq!(stats.len(), 1, "expected one applied transaction");
+    assert!(!batches[1].0.is_empty(), "expected rendering commands");
 }
 
 thread_local! {
