@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Launch and judge portable live capture legs against the existing client checker (stdlib)."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import importlib.util
 import json
@@ -237,13 +238,14 @@ def launch(config_path, config, leg, repo):
     binary = base / config['template']
     if hashlib.sha256(binary.read_bytes()).hexdigest() != config['template_sha256']:
         raise ValueError('template sha256 differs from pin')
-    with tempfile.TemporaryDirectory(prefix='wlive-cft-') as temp:
+    with ExitStack() as cleanup:
         browser = None
         if os.name == 'nt':
             spec = importlib.util.spec_from_file_location('cft', base / 'fetch-cft-windows.py')
             cft = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(cft)
-            browser = cft.fetch(Path(temp))
+            browser_dir = cleanup.enter_context(cft.temporary_browser_directory())
+            browser = cft.fetch(browser_dir)
             cft.probe(browser, base / 'wlive-probe.html', directory)
             write_json(directory / 'cft-pins.json', {'zip_sha256': cft.EXPECTED_ZIP_SHA256,
                        'exe_sha256': cft.EXPECTED_EXE_SHA256, 'version': cft.VERSION})

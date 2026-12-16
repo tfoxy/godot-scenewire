@@ -164,6 +164,7 @@ try {
       "-I",
       "-c",
       `import contextlib, html, io, json, pathlib, runpy, struct, subprocess, sys, tempfile
+from types import SimpleNamespace
 m = runpy.run_path(sys.argv[1])
 good = {"userAgent": "Mozilla/5.0 HeadlessChrome/148.0.0.0 Safari/537.36",
         "webTransport": "function", "renderer": "none", "canvasPixel": [17, 34, 51, 255]}
@@ -266,11 +267,12 @@ with tempfile.TemporaryDirectory() as scratch:
         def close(self):
             pass
     real_popen = subprocess.Popen
-    saved = {key: namespace[key] for key in ("CDP", "process_snapshot", "stop_chrome")}
+    saved = {key: namespace[key] for key in ("CDP", "process_snapshot", "stop_chrome", "WindowsChromeJob")}
     subprocess.Popen = FakeProcess
     namespace["CDP"] = FakeCDP
-    namespace["process_snapshot"] = lambda proc, evidence: snapshots.append(evidence.name)
-    namespace["stop_chrome"] = lambda proc, evidence: stops.append(evidence.name)
+    namespace["WindowsChromeJob"] = lambda: SimpleNamespace(attach=lambda proc: None, close=lambda: None)
+    namespace["process_snapshot"] = lambda proc, evidence, deadline: snapshots.append(evidence.name)
+    namespace["stop_chrome"] = lambda proc, deadline, job, facts: stops.append(deadline)
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             m["probe"](exe, root / "page with spaces.html", root)
@@ -291,7 +293,7 @@ with tempfile.TemporaryDirectory() as scratch:
                         and (evidence / "profile-chrome_debug.log").read_text() == "profile diagnostics"])
         results.append(["probe-first-output-and-wall-time", launch["first_output_s"] is not None
                         and 0 <= launch["first_output_s"] <= launch["wall_s"]])
-        results.append(["probe-stops-at-first-success", len(calls) == 1 and stops == ["cdp-swiftshader"]
+        results.append(["probe-stops-at-first-success", len(calls) == 1 and len(stops) == 1
                         and json.loads((root / "probe-result.json").read_text())["variant"] == "cdp-swiftshader"])
         for mode, expected in (("exit", "Chrome exit 7"), ("timeout", "synthetic timeout"),
                                ("version", "wrong CDP full version"), ("dom", "Expecting value")):
@@ -323,7 +325,7 @@ with tempfile.TemporaryDirectory() as scratch:
                             and "selected variant: cdp-disable-gpu" in text.getvalue()])
         finally:
             namespace["probe_variant"] = original_variant
-        # Windows failure diagnostics precede taskkill /T /F, and the parent is reaped.
+        # Windows failure diagnostics precede job shutdown, and the launcher is reaped.
         command_log = []
         real_run = subprocess.run
         old_name = namespace["os"].name
@@ -332,12 +334,19 @@ with tempfile.TemporaryDirectory() as scratch:
             pid = 42
             def wait(self, timeout):
                 command_log.append(["wait", timeout])
+        class Job:
+            def terminate(self, deadline):
+                command_log.append(["terminate", deadline])
         try:
             namespace["os"].name = "nt"
-            saved["process_snapshot"](Child(), root)
-            saved["stop_chrome"](Child(), root)
-            results.append(["probe-windows-tree-before-kill", command_log == [
-                ["tasklist", "/v"], ["taskkill", "/PID", "42", "/T", "/F"], ["wait", 5]]])
+            deadline = namespace["time"].monotonic() + 5
+            saved["process_snapshot"](Child(), root, deadline)
+            shutdown = {}
+            saved["stop_chrome"](Child(), deadline, Job(), shutdown)
+            results.append(["probe-windows-tree-before-kill", len(command_log) == 3
+                            and command_log[:2] == [["tasklist", "/v"], ["terminate", deadline]]
+                            and command_log[2][0] == "wait" and 0 <= command_log[2][1] <= 5
+                            and shutdown == {"tree_exit_confirmed": True, "launcher_reaped": True}])
         finally:
             namespace["os"].name = old_name
             subprocess.run = real_run

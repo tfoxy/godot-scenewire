@@ -75,8 +75,9 @@ try {
       "-I",
       "-c",
       `
-import contextlib, errno, importlib.util, io, json, shutil, subprocess, sys
+import contextlib, errno, hashlib, importlib.util, io, json, os, shutil, stat, subprocess, sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 spec = importlib.util.spec_from_file_location('driver', sys.argv[1])
 driver = importlib.util.module_from_spec(spec)
@@ -280,6 +281,270 @@ results.append(['Chrome probe reaches CDP after a transient port-file access den
                 probe_with_denied_port('transient-port-denial', False)])
 results.append(['Chrome probe times out within the existing deadline on persistent port-file access denial',
                 probe_with_denied_port('persistent-port-denial', True)])
+
+def probe_profile_cleanup(name, *, profile_lock=None, bad_probe=False, tree_timeout=False,
+                          launcher_timeout=False, late_reply=False, entrypoint=None):
+    artifact = base / name
+    if entrypoint == 'live':
+        binary = base / 'host'
+        binary.write_bytes(b'host template')
+        config_path = base / 'wlive.json'
+        put(config_path, {'template': binary.name, 'template_sha256': hashlib.sha256(binary.read_bytes()).hexdigest()})
+    else:
+        artifact.mkdir()
+    profiles = []
+    removals = []
+    waits = []
+    shutdown_budgets = []
+    browser_dirs = []
+    executable_removals = []
+    permission_resets = []
+    denied_unlinks = []
+    job = Mock()
+    child_running = False
+    now = 0
+    rmtree = shutil.rmtree
+    unlink = os.unlink
+    chmod = os.chmod
+    read_only_entry = Path('Default/read-only-entry')
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def sharing_violation(path):
+        exc = PermissionError(errno.EACCES, 'simulated sharing violation', path)
+        exc.winerror = 32
+        return exc
+
+    def start_chrome(argv, **kwargs):
+        nonlocal child_running
+        profile = Path(next(arg.split('=', 1)[1] for arg in argv if arg.startswith('--user-data-dir=')))
+        profiles.append(profile)
+        (profile / 'DevToolsActivePort').write_text(port_contents, encoding='utf-8')
+        if profile_lock in ('read-only', 'access-denied'):
+            entry = profile / read_only_entry
+            entry.parent.mkdir()
+            entry.touch()
+            chmod(entry, stat.S_IREAD)
+        child_running = True
+        proc = Mock(pid=42, stdin=io.BytesIO())
+        proc.poll.return_value = None
+        def wait(timeout):
+            waits.append(timeout)
+            if launcher_timeout:
+                raise cft.subprocess.TimeoutExpired('Chrome launcher', timeout)
+        proc.wait.side_effect = wait
+        return proc
+
+    def stop_tree(deadline):
+        nonlocal child_running, now
+        shutdown_budgets.append(deadline - now)
+        if tree_timeout:
+            now = deadline
+            raise TimeoutError('Chrome process tree did not exit')
+        if late_reply:
+            now += 11
+        now += 0.25
+        child_running = False
+
+    def remove_tree(path, *args, **kwargs):
+        path = Path(path)
+        removals.append((path, child_running, now))
+        if (child_running or profile_lock == 'persistent'
+                or (profile_lock == 'transient' and len(removals) == 1)):
+            raise sharing_violation(path / 'Default/Cache/Cache_Data/sqldb0')
+        return rmtree(path, *args, **kwargs)
+
+    def unlink_entry(path, *, dir_fd=None):
+        if Path(path).name == read_only_entry.name:
+            writable = bool(os.stat(path, dir_fd=dir_fd).st_mode & stat.S_IWRITE)
+            if not writable or profile_lock == 'access-denied':
+                denied_unlinks.append(writable)
+                exc = PermissionError(errno.EACCES, 'simulated access denied', path)
+                exc.winerror = 5
+                raise exc
+        unlink(path, dir_fd=dir_fd)
+
+    def clear_read_only(path, mode):
+        path = Path(path)
+        permission_resets.append((path, mode))
+        # Windows chmod changes the read-only attribute and preserves other permissions.
+        chmod(path, path.stat().st_mode | (mode & stat.S_IWRITE))
+
+    class BrowserDirectory:
+        def __init__(self, *, prefix):
+            self.name = cft.tempfile.mkdtemp(prefix=prefix)
+
+        def __enter__(self):
+            return self.name
+
+        def __exit__(self, *exc):
+            self.cleanup()
+
+        def cleanup(self):
+            path = Path(self.name)
+            executable_removals.append(path)
+            if child_running:
+                raise sharing_violation(path)
+            rmtree(path)
+
+    def judge(dom, version):
+        if bad_probe and len(profiles) == 1:
+            raise ValueError('probe pixel mismatch')
+        return original_judge(dom, version)
+
+    def fetch(browser_dir):
+        browser_dirs.append(browser_dir)
+        exe = browser_dir / 'chrome.exe'
+        exe.touch()
+        return exe
+
+    original_judge = cft.judge_probe
+    dom = '<pre id="probe">' + json.dumps({
+        'userAgent': f'Chrome/{cft.VERSION}',
+        'webTransport': 'function',
+        'canvasPixel': [17, 34, 51, 255],
+    }) + '</pre>'
+    replies = {
+        'Browser.getVersion': {'product': f'Chrome/{cft.VERSION}'},
+        'Target.createTarget': {'targetId': 'target'},
+        'Target.attachToTarget': {'sessionId': 'session'},
+        'Runtime.evaluate': {'result': {'value': dom}},
+    }
+    cdp = Mock()
+    def cdp_call(method, *args):
+        nonlocal now
+        if late_reply and len(profiles) == 1 and method == 'Page.navigate':
+            now = 60
+        if late_reply and len(profiles) == 1 and method == 'Runtime.evaluate':
+            now = min(80, cdp.deadline)
+            if now >= cdp.deadline:
+                raise TimeoutError('CDP step timed out')
+        return replies.get(method, {})
+    cdp.call.side_effect = cdp_call
+    job.terminate.side_effect = stop_tree
+    windows = SimpleNamespace(name='nt', environ=os.environ, sep=os.sep,
+                              chmod=clear_read_only, unlink=unlink_entry, rmdir=os.rmdir)
+    with (
+        patch.object(cft, 'os', windows),
+        patch.object(cft, 'time', Mock(monotonic=lambda: now, sleep=advance)),
+        patch.object(cft.subprocess, 'Popen', side_effect=start_chrome),
+        patch.object(cft.subprocess, 'run', return_value=Mock(returncode=0)),
+        patch.object(cft, 'WindowsChromeJob', return_value=job, create=True),
+        patch.object(cft, 'CDP', return_value=cdp),
+        patch.object(cft, 'judge_probe', side_effect=judge),
+        patch.object(cft, 'fetch', side_effect=fetch),
+        patch.object(cft, 'executable_version', return_value=cft.VERSION),
+        patch.object(cft.tempfile, 'tempdir', str(base)),
+        patch.object(cft.tempfile, 'TemporaryDirectory', BrowserDirectory),
+        patch.object(os, 'unlink', unlink_entry),
+        patch.object(cft.shutil, 'rmtree', side_effect=remove_tree),
+        contextlib.redirect_stdout(io.StringIO()) as stdout,
+        contextlib.redirect_stderr(io.StringIO()) as stderr,
+    ):
+        if entrypoint == 'cli':
+            with patch.object(sys, 'argv', ['fetch-cft-windows.py', '--out', str(artifact),
+                                            '--probe', str(base / 'probe.html')]):
+                rc = cft.main()
+        elif entrypoint == 'live':
+            with (
+                patch.object(driver, 'os', windows),
+                patch.object(driver, 'importlib') as importer,
+                patch.object(driver.platform, 'platform', return_value='Windows'),
+                patch.dict(os.environ, W_RUN_ARTIFACT_DIR=str(artifact)),
+                patch.object(sys, 'argv', ['wlive-driver.py', '--config', str(config_path),
+                                           '--repo', str(base), '--leg', 'wss']),
+            ):
+                importer.util.module_from_spec.return_value = cft
+                rc = driver.main()
+        else:
+            try:
+                cft.probe(base / 'chrome.exe', base / 'probe.html', artifact, cft.VERSION)
+            except (OSError, ValueError, cft.subprocess.TimeoutExpired) as exc:
+                probe_error = str(exc)
+            else:
+                probe_error = ''
+    result = artifact / 'probe-result.json'
+    selected = json.loads(result.read_text())['variant'] if result.exists() else None
+    launch = json.loads((artifact / 'cdp-swiftshader' / 'launch.json').read_text())
+    shutdown_log = (f'wlive-probe cdp-swiftshader Chrome shutdown: '
+                    f'tree_exit_confirmed={str(not tree_timeout).lower()} '
+                    f'launcher_reaped={str(not (tree_timeout or launcher_timeout)).lower()}')
+    confirmed_status = shutdown_log in stdout.getvalue().splitlines()
+    if tree_timeout or launcher_timeout:
+        shutdown_error = 'Chrome process tree did not exit' if tree_timeout else 'Chrome launcher'
+        primary_error = 'probe pixel mismatch' if bad_probe else shutdown_error
+        if entrypoint:
+            for browser_dir in browser_dirs:
+                if browser_dir.exists():
+                    rmtree(browser_dir)
+            if (rc != 1 or executable_removals != browser_dirs or len(browser_dirs) != 1
+                    or 'wlive-probe browser cleanup:' not in stderr.getvalue()
+                    or 'simulated sharing violation' not in stderr.getvalue()):
+                return False
+            if entrypoint == 'live':
+                probe_error = next((line for line in stdout.getvalue().splitlines() if line.startswith('FAIL launch:')), '')
+            else:
+                probe_error = next((line for line in stderr.getvalue().splitlines() if line.startswith('fetch-cft-windows:')), '')
+        return (confirmed_status and not result.exists() and not launch['ok']
+                and len(profiles) == 1 and profiles[0].exists()
+                and not removals and bool(waits) == launcher_timeout
+                and shutdown_error in launch.get('cleanup_error', '')
+                and primary_error in launch.get('error', '') and primary_error in probe_error)
+    if late_reply:
+        return (confirmed_status and selected == 'cdp-swiftshader' and launch['ok'] and len(profiles) == 1
+                and cdp.deadline == 90 and shutdown_budgets == [15] and waits == [3.75] and now == 91.25)
+    if bad_probe:
+        return (confirmed_status and selected == 'cdp-disable-gpu' and not launch['ok'] and len(set(profiles)) == 2
+                and all(not alive for _, alive, _ in removals)
+                and 'probe pixel mismatch' in launch['error']
+                and 'simulated sharing violation' in launch.get('cleanup_error', ''))
+    if profile_lock == 'access-denied':
+        return (confirmed_status and not result.exists() and not launch['ok'] and len(profiles) == 2
+                and all((profile / read_only_entry).exists() for profile in profiles)
+                and 'simulated access denied' in launch.get('cleanup_error', '')
+                and 'all probe variants failed' in probe_error)
+    if (not confirmed_status or selected != 'cdp-swiftshader' or not launch['ok'] or len(profiles) != 1
+            or any(path != profiles[0] or alive for path, alive, _ in removals)):
+        return False
+    if profile_lock == 'persistent':
+        return (len(removals) > 1 and now == 15 and removals[-1][2] < 15
+                and profiles[0].exists() and 'simulated sharing violation' in launch.get('cleanup_error', ''))
+    if profile_lock == 'transient':
+        return (len(removals) == 2 and 0.25 < removals[-1][2] < 15
+                and not profiles[0].exists() and 'cleanup_error' not in launch)
+    if profile_lock == 'read-only':
+        entry = profiles[0] / read_only_entry
+        return (denied_unlinks == [False]
+                and permission_resets == [(entry.parent, stat.S_IWRITE), (entry, stat.S_IWRITE)]
+                and not profiles[0].exists() and 'cleanup_error' not in launch)
+    return len(removals) == 1 and not profiles[0].exists() and 'cleanup_error' not in launch
+
+results.append(['Chrome waits for a surviving child before removing the profile',
+                probe_profile_cleanup('profile-child-exit')])
+results.append(['Chrome retries a transient profile sharing violation after shutdown',
+                probe_profile_cleanup('profile-transient-lock', profile_lock='transient')])
+results.append(['Chrome keeps SwiftShader selected after removing a read-only profile entry',
+                probe_profile_cleanup('profile-read-only', profile_lock='read-only')])
+results.append(['Chrome fails the probe when a profile entry stays undeletable',
+                probe_profile_cleanup('profile-access-denied', profile_lock='access-denied')])
+results.append(['Chrome logs a persistent profile sharing violation at the deadline and keeps the verdict',
+                probe_profile_cleanup('profile-locked', profile_lock='persistent')])
+results.append(['Chrome keeps the original probe failure when profile removal hits a sharing violation',
+                probe_profile_cleanup('profile-bad-probe', profile_lock='persistent', bad_probe=True)])
+results.append(['Chrome fails the attempt and preserves the profile when its process tree times out',
+                probe_profile_cleanup('profile-tree-timeout', tree_timeout=True)])
+results.append(['Chrome fails the attempt when the launcher cannot be reaped',
+                probe_profile_cleanup('profile-launcher-timeout', launcher_timeout=True)])
+results.append(['Chrome preserves the DOM failure when its process tree also times out',
+                probe_profile_cleanup('profile-bad-probe-tree-timeout', bad_probe=True, tree_timeout=True)])
+results.append(['Chrome accepts a CDP reply at 80 s and keeps a bounded shutdown budget',
+                probe_profile_cleanup('profile-shutdown-budget', late_reply=True)])
+results.append(['Chrome CLI fails without publishing success when a surviving child locks the executable',
+                probe_profile_cleanup('profile-cli-tree-timeout', tree_timeout=True, entrypoint='cli')])
+results.append(['Live driver keeps the Chrome shutdown verdict when executable cleanup fails',
+                probe_profile_cleanup('profile-live-tree-timeout', tree_timeout=True, entrypoint='live')])
 
 driver.shutil.which = lambda _: None
 if driver.os.name != 'nt':

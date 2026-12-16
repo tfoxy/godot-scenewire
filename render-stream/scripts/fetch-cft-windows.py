@@ -2,6 +2,9 @@
 """Fetch digest-pinned Chrome for Testing for Windows; optionally run its DOM probe."""
 import argparse
 import base64
+from contextlib import contextmanager
+import ctypes
+from ctypes import wintypes
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -11,6 +14,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -268,159 +272,344 @@ class CDP:
         self.sock.close()
 
 
-def process_snapshot(proc, evidence):
+def process_snapshot(proc, evidence, deadline):
     # tasklist /v includes window titles (including crash dialogs) for all Chrome children.
     argv = (["tasklist", "/v"] if os.name == "nt"
             else ["ps", "-eo", "pid,ppid,stat,args"])
     with (evidence / "process-tree.log").open("wb") as dest:
-        dest.write(f"Chrome root PID: {proc.pid}\n".encode())
+        dest.write(f"Chrome launch root PID: {proc.pid}\n".encode())
         dest.flush()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
         try:
-            subprocess.run(argv, stdout=dest, stderr=subprocess.STDOUT, timeout=10, check=False)
+            subprocess.run(argv, stdout=dest, stderr=subprocess.STDOUT, timeout=min(10, remaining), check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             dest.write(str(exc).encode())
 
 
-def stop_chrome(proc, evidence):
-    if os.name == "nt":
-        # Always target the whole tree, including when the root has already crashed.
-        with (evidence / "taskkill.log").open("wb") as dest:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                           stdout=dest, stderr=subprocess.STDOUT, timeout=10, check=False)
+class WindowsChromeJob:
+    class Accounting(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
+    class CompletionPort(ctypes.Structure):
+        _fields_ = [("CompletionKey", ctypes.c_void_p), ("CompletionPort", wintypes.HANDLE)]
+
+    def __init__(self):
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle, dword, ptr, boolean = wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.BOOL
+        # Declare pointer-sized arguments explicitly for Win64.
+        signatures = [
+            ("CreateJobObjectW", handle, ptr, wintypes.LPCWSTR),
+            ("CreateIoCompletionPort", handle, handle, handle, ctypes.c_size_t, dword),
+            ("SetInformationJobObject", boolean, handle, ctypes.c_int, ptr, dword),
+            ("AssignProcessToJobObject", boolean, handle, handle),
+            ("OpenProcess", handle, dword, boolean, dword),
+            ("TerminateJobObject", boolean, handle, wintypes.UINT),
+            ("QueryInformationJobObject", boolean, handle, ctypes.c_int, ptr, dword, ptr),
+            ("GetQueuedCompletionStatus", boolean, handle, ptr, ptr, ptr, dword),
+            ("CloseHandle", boolean, handle),
+        ]
+        for name, result, *args in signatures:
+            function = getattr(kernel, name)
+            function.restype = result
+            function.argtypes = args
+        self.kernel = kernel
+        self.job = self.check(kernel.CreateJobObjectW(None, None))
+        self.port = None
+        try:
+            self.port = self.check(kernel.CreateIoCompletionPort(handle(-1), None, 0, 1))
+            association = self.CompletionPort(1, self.port)
+            job_object_associate_completion_port = 7
+            self.check(kernel.SetInformationJobObject(self.job, job_object_associate_completion_port,
+                                                       ctypes.byref(association), ctypes.sizeof(association)))
+        except OSError:
+            self.close()
+            raise
+
+    @staticmethod
+    def check(result):
+        if not result:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result
+
+    def attach(self, proc):
+        # The launcher blocks on stdin until it belongs to the job. Chrome and its
+        # descendants then inherit membership, even if the browser process exits early.
+        with proc.stdin as gate:
+            process_set_quota_and_terminate = 0x0100 | 0x0001
+            process = self.check(self.kernel.OpenProcess(process_set_quota_and_terminate, False, proc.pid))
+            try:
+                self.check(self.kernel.AssignProcessToJobObject(self.job, process))
+            finally:
+                self.kernel.CloseHandle(process)
+            gate.write(b"1")
+
+    def terminate(self, deadline):
+        self.check(self.kernel.TerminateJobObject(self.job, 1))
+        info = self.Accounting()
+        message, key, overlapped = wintypes.DWORD(), ctypes.c_size_t(), ctypes.c_void_p()
+        job_object_basic_accounting = 1
+        wait_timeout = 258
+        while True:
+            self.check(self.kernel.QueryInformationJobObject(self.job, job_object_basic_accounting,
+                                                             ctypes.byref(info), ctypes.sizeof(info), None))
+            if not info.ActiveProcesses:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Chrome process tree did not exit before the cleanup deadline")
+            completed = self.kernel.GetQueuedCompletionStatus(self.port, ctypes.byref(message), ctypes.byref(key),
+                                                              ctypes.byref(overlapped), int(remaining * 1000) + 1)
+            if not completed and ctypes.get_last_error() != wait_timeout:
+                self.check(completed)
+
+    def close(self):
+        self.kernel.CloseHandle(self.job)
+        if self.port:
+            self.kernel.CloseHandle(self.port)
+
+
+def stop_chrome(proc, deadline, job, facts):
+    if job:
+        job.terminate(deadline)
+        facts["tree_exit_confirmed"] = True
     else:
+        deadline = min(deadline, time.monotonic() + 5)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-    proc.wait(timeout=5)
+    proc.wait(timeout=max(0, deadline - time.monotonic()))
+    facts["launcher_reaped"] = True
+
+
+class ChromeShutdownError(OSError):
+    pass
+
+
+@contextmanager
+def temporary_browser_directory():
+    # Keep the browser out of uploaded diagnostics and preserve a failed shutdown verdict.
+    browser_dir = tempfile.TemporaryDirectory(prefix="wlive-cft-")
+    shutdown_failed = False
+    try:
+        yield Path(browser_dir.name)
+    except ChromeShutdownError:
+        shutdown_failed = True
+        raise
+    finally:
+        try:
+            browser_dir.cleanup()
+        except OSError as exc:
+            if not shutdown_failed:
+                raise
+            print(f"wlive-probe browser cleanup: {exc}", file=sys.stderr, flush=True)
+
+
+def cleanup_profile(profile, evidence, deadline, facts):
+    def remove_read_only_entry(remove, path, exc_info):
+        error = exc_info[1]
+        if (not isinstance(error, PermissionError) or getattr(error, "winerror", None) != 5
+                or remove not in (os.unlink, os.rmdir)):
+            raise error
+        # Restore TemporaryDirectory's permission reset for read-only profile entries.
+        entry = Path(path)
+        if entry != profile:
+            os.chmod(entry.parent, stat.S_IWRITE)
+        os.chmod(entry, stat.S_IWRITE)
+        remove(path)
+
+    try:
+        # Preserve crash/driver diagnostics before removing the isolated profile.
+        for log in profile.rglob("chrome_debug.log"):
+            shutil.copyfile(log, evidence / ("profile-" + str(log.relative_to(profile)).replace(os.sep, "_")))
+    finally:
+        while True:
+            try:
+                shutil.rmtree(profile, onerror=remove_read_only_entry)
+                break
+            except PermissionError as exc:
+                if not facts["tree_exit_confirmed"] or getattr(exc, "winerror", None) != 32:
+                    raise
+                # Windows can still deny deletion after the job is empty and the launcher exited.
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(0.1, remaining))
+                    if time.monotonic() < deadline:
+                        continue
+                facts["cleanup_error"] = str(exc)
+                facts["cleanup_profile"] = str(profile)
+                break
 
 
 def probe_variant(exe, page, out, variant, args, full_version):
     evidence = out / variant
     evidence.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    # A whole attempt is bounded as well as every CDP step; leave room in w-run's 300 s timeout.
     attempt_deadline = started + 90
-    facts = {"variant": variant, "first_output_s": None, "wall_s": None, "ok": False}
+    facts = {"variant": variant, "first_output_s": None, "wall_s": None, "ok": False,
+             "tree_exit_confirmed": False, "launcher_reaped": False}
+    validated = False
+    probe_error = None
     stop_monitor = threading.Event()
     proc = None
+    job = None
     cdp = None
+    step = "launch"
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
-    with tempfile.TemporaryDirectory(prefix=".cft-profile-", dir=out) as profile:
-        argv = [str(exe), *args, f"--user-data-dir={profile}", "--remote-debugging-port=0", "about:blank"]
+    profile = Path(tempfile.mkdtemp(prefix=".cft-profile-", dir=out))
+    argv = [str(exe), *args, f"--user-data-dir={profile}", "--remote-debugging-port=0", "about:blank"]
+    stdout = evidence / "chrome-stdout.log"
+    stderr = evidence / "chrome-stderr.log"
+
+    def monitor():
+        while True:
+            if any(p.exists() and p.stat().st_size for p in (stdout, stderr)):
+                facts["first_output_s"] = round(time.monotonic() - started, 3)
+                return
+            if stop_monitor.wait(0.01):
+                return
+
+    thread = threading.Thread(target=monitor, daemon=True)
+    try:
         (evidence / "argv.json").write_text(json.dumps(argv), encoding="utf-8")
         print("wlive-probe argv: " + json.dumps(argv), flush=True)
-        stdout = evidence / "chrome-stdout.log"
-        stderr = evidence / "chrome-stderr.log"
+        with stdout.open("wb") as output, stderr.open("wb") as errors:
+            thread.start()
+            launch_argv = argv
+            if os.name == "nt":
+                job = WindowsChromeJob()
+                launcher = (
+                    "import subprocess, sys\n"
+                    "if sys.stdin.buffer.read(1) != b'1':\n"
+                    "    sys.exit(1)\n"
+                    "sys.exit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL))\n"
+                )
+                launch_argv = [sys.executable, "-I", "-c", launcher, *argv]
+            proc = subprocess.Popen(launch_argv, env=env, stdout=output, stderr=errors,
+                                    stdin=subprocess.PIPE if job else None,
+                                    start_new_session=os.name != "nt")
+            facts["pid"] = proc.pid
+            if job:
+                job.attach(proc)
 
-        def monitor():
+            def alive():
+                rc = proc.poll()
+                if rc is not None:
+                    raise ValueError(f"Chrome exit {rc}")
+
+            def deadline():
+                return min(attempt_deadline, time.monotonic() + 30)
+
+            step = "DevToolsActivePort"
+            limit = deadline()
+            port_file = profile / "DevToolsActivePort"
             while True:
-                if any(p.exists() and p.stat().st_size for p in (stdout, stderr)):
-                    facts["first_output_s"] = round(time.monotonic() - started, 3)
-                    return
-                if stop_monitor.wait(0.01):
-                    return
-
-        thread = threading.Thread(target=monitor, daemon=True)
-        try:
-            with stdout.open("wb") as output, stderr.open("wb") as errors:
-                thread.start()
-                proc = subprocess.Popen(argv, env=env, stdout=output, stderr=errors,
-                                        start_new_session=os.name != "nt")
-                facts["pid"] = proc.pid
-
-                def alive():
-                    rc = proc.poll()
-                    if rc is not None:
-                        raise ValueError(f"Chrome exit {rc}")
-
-                def deadline():
-                    return min(attempt_deadline, time.monotonic() + 30)
-
-                step = "DevToolsActivePort"
-                limit = deadline()
-                port_file = Path(profile) / "DevToolsActivePort"
-                while True:
-                    alive()
-                    if time.monotonic() >= limit:
-                        raise TimeoutError(f"{step} timed out after 30 s")
-                    try:
-                        lines = port_file.read_text(encoding="utf-8").splitlines()
-                    except (FileNotFoundError, PermissionError):
-                        # Chrome can still hold the file open while publishing the endpoint.
-                        pass
-                    else:
-                        if len(lines) >= 2 and lines[0].isdigit() and lines[1].startswith("/devtools/browser/"):
-                            break
-                    time.sleep(0.05)
-                (evidence / "DevToolsActivePort").write_text("\n".join(lines), encoding="utf-8")
-                step = "CDP connect"
-                cdp = CDP(f"ws://127.0.0.1:{lines[0]}{lines[1]}", deadline())
-
-                def call(method, params=None, session=None):
-                    nonlocal step
-                    step = method
-                    alive()
-                    cdp.deadline = deadline()
-                    return cdp.call(method, params, session)
-
-                version = call("Browser.getVersion")
-                (evidence / "browser-version.json").write_text(json.dumps(version), encoding="utf-8")
-                print("wlive-probe CDP product: " + str(version.get("product")), flush=True)
-                if version.get("product") != f"Chrome/{VERSION}":
-                    raise ValueError(f"wrong CDP full version: {version.get('product')}")
-                target = call("Target.createTarget", {"url": "about:blank"})["targetId"]
-                session = call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
-                call("Page.enable", session=session)
-                navigation = call("Page.navigate", {"url": page.resolve().as_uri()}, session)
-                if navigation.get("errorText"):
-                    raise ValueError(f"probe navigation: {navigation['errorText']}")
-                step = "probe DOM marker"
-                cdp.deadline = deadline()
-                expression = "document.querySelector('pre#probe')?.textContent ? document.documentElement.outerHTML : ''"
-                while True:
-                    alive()
-                    result = cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, session)
-                    if result.get("exceptionDetails"):
-                        raise ValueError(f"probe evaluation: {result['exceptionDetails']}")
-                    dom = result.get("result", {}).get("value", "")
-                    if dom:
-                        break
-                    cdp.remaining()
-                    time.sleep(0.05)
-                (evidence / "probe.html").write_text(dom, encoding="utf-8")
-                judge_probe(dom, full_version)
                 alive()
-                facts["ok"] = True
-        except (OSError, ValueError, KeyError) as exc:
-            facts["error"] = f"{step if proc else 'launch'}: {exc}"
-            facts["timed_out"] = isinstance(exc, TimeoutError)
-            if proc:
-                process_snapshot(proc, evidence)
-            raise
-        finally:
-            if cdp:
-                cdp.close()
+                if time.monotonic() >= limit:
+                    raise TimeoutError(f"{step} timed out after 30 s")
+                try:
+                    lines = port_file.read_text(encoding="utf-8").splitlines()
+                except (FileNotFoundError, PermissionError):
+                    # Chrome can still hold the file open while publishing the endpoint.
+                    pass
+                else:
+                    if len(lines) >= 2 and lines[0].isdigit() and lines[1].startswith("/devtools/browser/"):
+                        break
+                time.sleep(0.05)
+            (evidence / "DevToolsActivePort").write_text("\n".join(lines), encoding="utf-8")
+            step = "CDP connect"
+            cdp = CDP(f"ws://127.0.0.1:{lines[0]}{lines[1]}", deadline())
+
+            def call(method, params=None, session=None):
+                nonlocal step
+                step = method
+                alive()
+                cdp.deadline = deadline()
+                return cdp.call(method, params, session)
+
+            version = call("Browser.getVersion")
+            (evidence / "browser-version.json").write_text(json.dumps(version), encoding="utf-8")
+            print("wlive-probe CDP product: " + str(version.get("product")), flush=True)
+            if version.get("product") != f"Chrome/{VERSION}":
+                raise ValueError(f"wrong CDP full version: {version.get('product')}")
+            target = call("Target.createTarget", {"url": "about:blank"})["targetId"]
+            session = call("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
+            call("Page.enable", session=session)
+            navigation = call("Page.navigate", {"url": page.resolve().as_uri()}, session)
+            if navigation.get("errorText"):
+                raise ValueError(f"probe navigation: {navigation['errorText']}")
+            step = "probe DOM marker"
+            cdp.deadline = deadline()
+            expression = "document.querySelector('pre#probe')?.textContent ? document.documentElement.outerHTML : ''"
+            while True:
+                alive()
+                result = cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True}, session)
+                if result.get("exceptionDetails"):
+                    raise ValueError(f"probe evaluation: {result['exceptionDetails']}")
+                dom = result.get("result", {}).get("value", "")
+                if dom:
+                    break
+                cdp.remaining()
+                time.sleep(0.05)
+            (evidence / "probe.html").write_text(dom, encoding="utf-8")
+            judge_probe(dom, full_version)
+            alive()
+            validated = True
+    except (OSError, ValueError, KeyError) as exc:
+        probe_error = exc
+        facts["error"] = f"{step}: {exc}"
+        facts["timed_out"] = isinstance(exc, TimeoutError)
+        if proc:
+            process_snapshot(proc, evidence, attempt_deadline)
+        raise
+    finally:
+        stopped = False
+        # Give teardown its own budget so CDP retains the full attempt deadline.
+        cleanup_deadline = time.monotonic() + 15
+        try:
             try:
                 if proc:
-                    stop_chrome(proc, evidence)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                facts["ok"] = False
-                facts["teardown_error"] = str(exc)
-                raise
+                    stop_chrome(proc, cleanup_deadline, job, facts)
             finally:
-                # Preserve crash/driver diagnostics before the isolated profile is removed.
-                for log in Path(profile).rglob("chrome_debug.log"):
-                    shutil.copyfile(log, evidence / ("profile-" + str(log.relative_to(profile)).replace(os.sep, "_")))
-                stop_monitor.set()
-                if thread.ident is not None:
-                    thread.join(timeout=1)
-                # Very short processes may exit before the monitoring thread is scheduled.
-                if facts["first_output_s"] is None and any(p.exists() and p.stat().st_size for p in (stdout, stderr)):
-                    facts["first_output_s"] = round(time.monotonic() - started, 3)
-                facts["wall_s"] = round(time.monotonic() - started, 3)
-                (evidence / "launch.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
-                print("wlive-probe launch: " + json.dumps(facts, sort_keys=True), flush=True)
+                if job:
+                    job.close()
+                if cdp:
+                    cdp.close()
+                print(f"wlive-probe {variant} Chrome shutdown: "
+                      f"tree_exit_confirmed={json.dumps(facts['tree_exit_confirmed'])} "
+                      f"launcher_reaped={json.dumps(facts['launcher_reaped'])}", flush=True)
+            stopped = True
+            cleanup_profile(profile, evidence, cleanup_deadline, facts)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            facts["cleanup_error"] = str(exc)
+            facts["cleanup_profile"] = str(profile)
+            if probe_error is None:
+                phase = "profile cleanup" if stopped else "Chrome shutdown"
+                facts["error"] = f"{phase}: {exc}"
+                facts["timed_out"] = isinstance(exc, (TimeoutError, subprocess.TimeoutExpired))
+            if not stopped:
+                raise ChromeShutdownError(facts["error"]) from (probe_error or exc)
+            if probe_error is None:
+                raise
+        else:
+            facts["ok"] = validated
+        finally:
+            stop_monitor.set()
+            if thread.ident is not None:
+                thread.join(timeout=1)
+            # Very short processes may exit before the monitoring thread is scheduled.
+            if facts["first_output_s"] is None and any(p.exists() and p.stat().st_size for p in (stdout, stderr)):
+                facts["first_output_s"] = round(time.monotonic() - started, 3)
+            facts["wall_s"] = round(time.monotonic() - started, 3)
+            (evidence / "launch.json").write_text(json.dumps(facts, indent=2), encoding="utf-8")
+            print("wlive-probe launch: " + json.dumps(facts, sort_keys=True), flush=True)
 
 
 def probe(exe, page, out, full_version=None):
@@ -440,6 +629,9 @@ def probe(exe, page, out, full_version=None):
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             failures.append(f"{variant}: {exc}")
             print(f"wlive-probe variant failed: {failures[-1]}", flush=True)
+            if isinstance(exc, ChromeShutdownError):
+                # A surviving Chrome process can still hold the shared browser files open.
+                raise
         else:
             (out / "probe-result.json").write_text(json.dumps({"variant": variant, "ok": True}), encoding="utf-8")
             print(f"wlive-probe selected variant: {variant}", flush=True)
@@ -459,9 +651,8 @@ def main():
     try:
         if args.probe:
             out.mkdir(parents=True, exist_ok=True)
-            # Keep the downloaded browser out of the uploaded diagnostics, even on failure.
-            with tempfile.TemporaryDirectory(prefix="wlive-cft-") as browser_dir:
-                exe = fetch(Path(browser_dir))
+            with temporary_browser_directory() as browser_dir:
+                exe = fetch(browser_dir)
                 probe(exe, args.probe, out)
         else:
             fetch(out)
