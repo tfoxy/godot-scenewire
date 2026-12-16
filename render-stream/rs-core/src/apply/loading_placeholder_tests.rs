@@ -444,7 +444,86 @@ fn loading_none_canvas_transition_pending_to_freed_or_removed() {
 }
 
 #[test]
-fn loading_none_canvas_repoint_pending_to_pending_then_arrive() {
+fn freeing_pending_texture_keeps_frozen_commands_until_unfreeze() {
+    let store = PayloadStore::default();
+    let paint = |a: &Applier| {
+        a.list
+            .draws
+            .iter()
+            .map(|draw| {
+                let vertex = a.list.indices[draw.first_index as usize] as usize;
+                (draw.texture, a.list.vertices[vertex].pos[0])
+            })
+            .collect::<Vec<_>>()
+    };
+    let background = (WHITE_TEXTURE, 2.);
+    for host_moves in [true, false] {
+        let mut s = scene(false);
+        let commands = |x| {
+            vec![Command::TextureRect {
+                tex: Some(5),
+                tile: false,
+                transpose: false,
+                rect: [x, 0., 8., 8.],
+                modulate: [1.; 4],
+            }]
+        };
+        s.items.get_mut(&2).unwrap().commands.list = commands(16.);
+        let mut a = Applier::new(viewport());
+        a.apply(&s, &full_delta(&s), &store);
+        assert_eq!(paint(&a), [background]);
+        a.list.consumed();
+        a.set_overrides(
+            &[2],
+            &[
+                1., 0., 0., 1., 0., 0., 1., 1., 1., 1., 1., 1., 0., 0., 0., 0.,
+            ],
+        )
+        .unwrap();
+        a.refresh_overrides(&s, &store);
+
+        let mut delta = TxDelta::default();
+        if host_moves {
+            let it = s.items.get_mut(&2).unwrap();
+            it.commands.list = commands(32.);
+            it.content_version += 1;
+            delta.items_upserted.push(2);
+            delta.items_commands.push(2);
+        }
+        a.apply(&s, &delta, &store);
+        assert_eq!(paint(&a), [background]);
+        a.list.consumed();
+
+        let texture = s.textures.get_mut(&5).unwrap();
+        texture.status = EntryStatus::Freed;
+        texture.version += 1;
+        let delta = TxDelta {
+            textures_upserted: vec![5],
+            ..TxDelta::default()
+        };
+        a.apply(&s, &delta, &store);
+        let expected = if host_moves {
+            vec![background]
+        } else {
+            vec![background, (WHITE_TEXTURE, 16.)]
+        };
+        assert_eq!(
+            paint(&a),
+            expected,
+            "free while frozen, host_moves={host_moves}"
+        );
+        a.list.consumed();
+
+        a.set_overrides(&[], &[]).unwrap();
+        a.refresh_overrides(&s, &store);
+        a.apply(&s, &TxDelta::default(), &store);
+        let x = if host_moves { 32. } else { 16. };
+        assert_eq!(paint(&a), [background, (WHITE_TEXTURE, x)]);
+    }
+}
+
+#[test]
+fn loading_texture_repoint_pending_to_pending_then_arrive() {
     const HASH2: Hash = Hash([89; 32]);
     for placeholder in [LoadingPlaceholder::None, LoadingPlaceholder::White] {
         for proxy in [false, true] {
@@ -504,6 +583,11 @@ fn loading_none_canvas_repoint_pending_to_pending_then_arrive() {
                             incremental.stats.covered_draws,
                             u32::from(pending_draws == 2)
                         );
+                        assert!(
+                            incremental.items[&2].tex_draws.iter().any(|(id, _)| *id == 8),
+                            "new target dependency: placeholder={placeholder:?}, proxy={proxy}, scan={scan}",
+                        );
+                        assert!(incremental.deps.tex[&8].contains(&2));
                         incremental.list.consumed();
 
                         let mut rgba = vec![255; 1024];
@@ -528,6 +612,7 @@ fn loading_none_canvas_repoint_pending_to_pending_then_arrive() {
                             incremental.assembled_draws().len(), 2,
                             "arrival: placeholder={placeholder:?}, proxy={proxy}, scan={scan}, deferred={deferred}, alpha={alpha}",
                         );
+                        assert_eq!(incremental.assembled_draws()[1].texture, 8);
                         assert_eq!(incremental.assembled_draws(), fresh.assembled_draws());
                         assert_eq!(incremental.stats.covered_draws, fresh.stats.covered_draws);
                         assert_eq!(incremental.list.draws, fresh.list.draws);
@@ -775,7 +860,7 @@ fn loading_none_local_reassembly_rewrites_shifted_instances() {
 }
 
 #[test]
-fn loading_white_does_not_track_pending_bindings_or_relower_texture_upserts() {
+fn loading_white_reuses_draws_when_texture_edits_add_no_dependency() {
     for sampler in [false, true] {
         let mut s = if sampler {
             sampler_scene(Some(6), false)
@@ -797,8 +882,7 @@ fn loading_white_does_not_track_pending_bindings_or_relower_texture_upserts() {
         );
         a.list.consumed();
 
-        // No resident size changed. Main queues these texture dependencies for a later
-        // residency pass instead of inspecting or re-lowering them now.
+        // Both edits keep the draw white and add no dependency to the existing lowering.
         for (step, diffuse) in [None, Some(5)].into_iter().enumerate() {
             s.textures
                 .get_mut(&6)
@@ -825,7 +909,6 @@ fn loading_white_does_not_track_pending_bindings_or_relower_texture_upserts() {
             assert_eq!(a.binding_refreshes, step as u32 + 2);
             assert_eq!(a.stats.emitted_draws, if sampler { 2 } else { 1 });
             assert_eq!(a.stats.covered_draws, u32::from(!sampler));
-            assert!(a.deps.pending_tex.contains(&6));
             assert_eq!(a.binding_pending.capacity(), 0);
             a.list.consumed();
         }

@@ -448,8 +448,8 @@ const fn refused(reads_screen: bool) -> MaterialEff {
     }
 }
 
-/// The texture sizes a lowering read (id, drawable size and mipmaps).
-type TexSizes = Vec<(Id, Option<(u32, u32, bool)>)>;
+/// A lowering's texture dependencies and the draw state it used for each.
+type TexDraws = Vec<(Id, lower::TexDraw)>;
 
 /// PH2: the dependency pass's reverse index. An item is listed under every texture and mesh its
 /// lowering read when the lowering was installed (and in `instanced` when it read a multimesh or
@@ -465,18 +465,14 @@ struct DepIndex {
     instanced: Vec<Id>,
     /// Listings made since the last rebuild.
     entries: usize,
-    /// Textures upserted or removed by transactions whose dependency pass did not run (no
-    /// texture resized and no mesh, multimesh or particles changed): the full scan would have
-    /// compared their sizes at the next pass that runs, so the index pass does too.
-    pending_tex: Vec<Id>,
 }
 
 impl DepIndex {
     /// List `id` under each dependency of `new` that `old` (its previous lowering) did not read.
-    fn note(&mut self, id: Id, old: Option<&ItemRec>, new: (&Lowered, &TexSizes, &[(Id, i64)])) {
-        let (lowered, tex_sizes, mesh_versions) = new;
-        for (t, _) in tex_sizes {
-            if !old.is_some_and(|o| o.tex_sizes.iter().any(|(u, _)| u == t)) {
+    fn note(&mut self, id: Id, old: Option<&ItemRec>, new: (&Lowered, &TexDraws, &[(Id, i64)])) {
+        let (lowered, tex_draws, mesh_versions) = new;
+        for (t, _) in tex_draws {
+            if !old.is_some_and(|o| o.tex_draws.iter().any(|(u, _)| u == t)) {
                 self.tex.entry(*t).or_default().push(id);
                 self.entries += 1;
             }
@@ -507,7 +503,7 @@ impl DepIndex {
         ids.sort_unstable();
         for id in ids {
             let rec = &items[&id];
-            self.note(id, None, (&rec.lowered, &rec.tex_sizes, &rec.mesh_versions));
+            self.note(id, None, (&rec.lowered, &rec.tex_draws, &rec.mesh_versions));
         }
     }
 }
@@ -524,8 +520,8 @@ struct ItemRec {
     xform: [f32; 6],
     modulate: [f32; 4],
     self_modulate: [f32; 4],
-    /// Texture sizes and mesh versions the lowering used.
-    tex_sizes: TexSizes,
+    /// Texture draw states and mesh versions the lowering used.
+    tex_draws: TexDraws,
     mesh_versions: Vec<(Id, i64)>,
     // The last walk's results.
     /// The walk (`Applier::walk_serial`) that last visited the item: it is visited when that is
@@ -790,7 +786,7 @@ struct CullPose {
 #[derive(Default)]
 struct Spare {
     lowered: Lowered,
-    tex_sizes: TexSizes,
+    tex_draws: TexDraws,
     mesh_versions: Vec<(Id, i64)>,
 }
 
@@ -1147,6 +1143,26 @@ fn proxy_hop(state: &ResolvedState, t: Id) -> Id {
         }
         _ => t,
     }
+}
+
+/// The indirect dependencies of a canvas texture or proxy, following a single proxy hop.
+/// A named target remains a dependency across changes to its kind or drawability.
+fn texture_links(state: &ResolvedState, id: Id) -> [Option<Id>; 2] {
+    let Some(texture) = state.textures.get(&id) else {
+        return [None, None];
+    };
+    let (diffuse, sampled) = match (texture.status, texture.kind) {
+        (EntryStatus::Ok, TextureKind::Canvas) => {
+            let diffuse = texture.canvas.as_ref().and_then(|c| c.diffuse);
+            (diffuse, diffuse.and_then(|id| state.textures.get(&id)))
+        }
+        (EntryStatus::Ok, TextureKind::Proxy) => (None, Some(texture)),
+        _ => return [None, None],
+    };
+    let target = sampled
+        .filter(|t| t.kind == TextureKind::Proxy && t.status == EntryStatus::Ok)
+        .and_then(|t| t.target);
+    [diffuse, target]
 }
 
 /// Resolve only a named image payload, preserving unset, freed and unsupported whites.
@@ -2268,7 +2284,7 @@ impl Applier {
         &mut self,
         it: &Item,
         tables: &TableView<'_>,
-    ) -> (Lowered, TexSizes, Vec<(Id, i64)>) {
+    ) -> (Lowered, TexDraws, Vec<(Id, i64)>) {
         let t = prof::start();
         let spare = std::mem::take(&mut self.spare);
         let selected = self.flipbooks.as_ref().and_then(|books| books.selected(it));
@@ -2294,40 +2310,15 @@ impl Applier {
             }
         }
         // Availability and UV scale depend on a canvas texture's diffuse and a proxy's target.
-        // Keep those dependencies before payloads exist, following a diffuse proxy one hop just
-        // as TableView::drawable does, so image arrivals re-lower the named items.
+        // Keep those dependencies before payloads exist so image arrivals re-lower their users.
         if !self.sabotage.canvas_texture_deps_dropped {
             for i in 0..lowered.texture_deps.len() {
-                let Some(texture) = tables
-                    .state
-                    .textures
-                    .get(&lowered.texture_deps[i])
-                    .filter(|t| t.status == EntryStatus::Ok)
-                else {
-                    continue;
-                };
-                let Some(sampled) = (match texture.kind {
-                    TextureKind::Canvas => texture.canvas.as_ref().and_then(|c| c.diffuse),
-                    TextureKind::Proxy => Some(texture.id),
-                    _ => None,
-                }) else {
-                    continue;
-                };
-                if !lowered.texture_deps.contains(&sampled) {
-                    lowered.texture_deps.push(sampled);
-                }
-                if let Some(target) = tables
-                    .state
-                    .textures
-                    .get(&sampled)
-                    .filter(|t| t.kind == TextureKind::Proxy && t.status == EntryStatus::Ok)
-                    .and_then(|t| t.target)
-                    .and_then(|id| tables.state.textures.get(&id))
-                    .filter(|t| !matches!(t.kind, TextureKind::Proxy | TextureKind::Canvas))
-                    .map(|t| t.id)
+                for dep in texture_links(tables.state, lowered.texture_deps[i])
+                    .into_iter()
+                    .flatten()
                 {
-                    if !lowered.texture_deps.contains(&target) {
-                        lowered.texture_deps.push(target);
+                    if !lowered.texture_deps.contains(&dep) {
+                        lowered.texture_deps.push(dep);
                     }
                 }
             }
@@ -2338,13 +2329,13 @@ impl Applier {
         }
         self.multimesh_commands += u64::from(lowered.multimesh_drawn);
         self.particles_commands += u64::from(lowered.particles_drawn);
-        let mut tex_sizes = spare.tex_sizes;
-        tex_sizes.clear();
-        tex_sizes.extend(
+        let mut tex_draws = spare.tex_draws;
+        tex_draws.clear();
+        tex_draws.extend(
             lowered
                 .texture_deps
                 .iter()
-                .map(|id| (*id, lower::Tables::texture_size(tables, *id))),
+                .map(|id| (*id, lower::Tables::texture_draw(tables, *id))),
         );
         let mut mesh_versions = spare.mesh_versions;
         mesh_versions.clear();
@@ -2354,7 +2345,7 @@ impl Applier {
                 tables.state.meshes.get(id).map(|m| m.version).unwrap_or(-1),
             )
         }));
-        (lowered, tex_sizes, mesh_versions)
+        (lowered, tex_draws, mesh_versions)
     }
 
     /// G7o3: install a re-lowering in `rec`, keeping the replaced buffers as the next spare.
@@ -2362,11 +2353,11 @@ impl Applier {
         spare: &mut Spare,
         rec: &mut ItemRec,
         lowered: Lowered,
-        tex_sizes: TexSizes,
+        tex_draws: TexDraws,
         mesh_versions: Vec<(Id, i64)>,
     ) {
         spare.lowered = std::mem::replace(&mut rec.lowered, lowered);
-        spare.tex_sizes = std::mem::replace(&mut rec.tex_sizes, tex_sizes);
+        spare.tex_draws = std::mem::replace(&mut rec.tex_draws, tex_draws);
         spare.mesh_versions = std::mem::replace(&mut rec.mesh_versions, mesh_versions);
     }
 
@@ -3590,7 +3581,7 @@ impl Applier {
             }
             // G7o3: one record lookup per item (two when its content is re-lowered).
             let Some(rec) = self.items.get_mut(&id) else {
-                let (lowered, tex_sizes, mesh_versions) = self.lower_item(it, &tables);
+                let (lowered, tex_draws, mesh_versions) = self.lower_item(it, &tables);
                 self.stats.relowered += 1;
                 let row = self.alloc_row();
                 let mut rec = ItemRec {
@@ -3604,7 +3595,7 @@ impl Applier {
                     xform: it.xform,
                     modulate: it.modulate,
                     self_modulate: it.self_modulate,
-                    tex_sizes,
+                    tex_draws,
                     mesh_versions,
                     walked: 0,
                     final_xform: geom::IDENTITY,
@@ -3624,7 +3615,7 @@ impl Applier {
                 };
                 Self::place_vertices(&mut self.list, &mut rec, &mut self.vertex_holes);
                 self.deps
-                    .note(id, None, (&rec.lowered, &rec.tex_sizes, &rec.mesh_versions));
+                    .note(id, None, (&rec.lowered, &rec.tex_draws, &rec.mesh_versions));
                 self.items.insert(id, rec);
                 self.items_epoch += 1;
                 self.stats.created += 1;
@@ -3666,7 +3657,7 @@ impl Applier {
                 }
                 if content_changed {
                     self.count_commands(it);
-                    let (lowered, tex_sizes, mesh_versions) = self.lower_item(it, &tables);
+                    let (lowered, tex_draws, mesh_versions) = self.lower_item(it, &tables);
                     self.stats.relowered += 1;
                     let rec = self.items.get_mut(&id).unwrap();
                     if content_needs_walk(&self.viewport, self.walk_serial, it, rec, &lowered) {
@@ -3688,8 +3679,8 @@ impl Applier {
                     let same = lowered.same_shape(&rec.lowered);
                     rec.lowered_at = self.serial;
                     self.deps
-                        .note(id, Some(rec), (&lowered, &tex_sizes, &mesh_versions));
-                    Self::install_lowering(&mut self.spare, rec, lowered, tex_sizes, mesh_versions);
+                        .note(id, Some(rec), (&lowered, &tex_draws, &mesh_versions));
+                    Self::install_lowering(&mut self.spare, rec, lowered, tex_draws, mesh_versions);
                     self.items_epoch += 1;
                     rec.content_version = it.content_version;
                     let moved_range =
@@ -3708,8 +3699,8 @@ impl Applier {
         prof::sub(prof::CLASSIFY, prof::get(prof::LOWER) - lower0);
         let t = prof::start();
         let lower0 = prof::get(prof::LOWER);
-        // Dependencies: texture sizes and mesh versions an existing lowering used, and the meshes
-        // whose resident geometry changed.
+        // Dependencies: texture draw states and mesh versions an existing lowering used, and
+        // meshes whose resident geometry changed.
         let dep_mesh_changed = !delta.meshes_upserted.is_empty()
             || !delta.meshes_removed.is_empty()
             || !mesh_res.changed.is_empty()
@@ -3720,16 +3711,19 @@ impl Applier {
             || payloads.particles.membership != self.pt_membership;
         let membership_changed = payloads.particles.membership != self.pt_membership;
         self.pt_membership = payloads.particles.membership;
-        // None also re-lowers texture-table changes with no resident size change: pending
-        // diffuse/white transitions and repoints whose new dependency is still pending.
-        // White retains size-only dependency invalidation.
-        let dep_texture_changed = self.loading_placeholder != LoadingPlaceholder::White
-            && (!delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty());
+        // A texture-table change can turn a skipped draw white without changing residency.
+        let dep_texture_changed =
+            !delta.textures_upserted.is_empty() || !delta.textures_removed.is_empty();
+        // Loading substitutes can also change through diffuse or proxy repoints.
+        let refresh_loading_deps =
+            dep_texture_changed && self.loading_placeholder != LoadingPlaceholder::White;
         let book_dirty = self
             .flipbooks
             .as_mut()
             .map_or_else(Vec::new, |books| std::mem::take(&mut books.dirty));
-        if !resized.is_empty() || dep_mesh_changed || dep_texture_changed || !book_dirty.is_empty() {
+        let follow_texture_links = !self.sabotage.canvas_texture_deps_dropped;
+        if dep_texture_changed || !resized.is_empty() || dep_mesh_changed || !book_dirty.is_empty()
+        {
             let serial = self.serial;
             self.deps.maybe_rebuild(&self.items);
             // PH2: the dependents of what changed (`DepIndex`), else (the oracle) every item; each
@@ -3742,14 +3736,12 @@ impl Applier {
                         .iter()
                         .chain(&delta.textures_upserted)
                         .chain(&delta.textures_removed)
-                        .chain(&d.pending_tex)
                     {
                         if let Some(users) = d.tex.get(t) {
                             c.extend_from_slice(users);
                         }
                     }
                 }
-                d.pending_tex.clear();
                 for m in delta
                     .meshes_upserted
                     .iter()
@@ -3788,14 +3780,20 @@ impl Applier {
             let mut stale: Vec<Id> = listed
                 .filter(|(_, rec)| rec.lowered_at != serial)
                 .filter(|(_, rec)| {
-                    rec.tex_sizes.iter().any(|(t, s)| {
-                        resized.contains(t)
-                            || lower::Tables::texture_size(&tables, *t) != *s
-                            // None must refresh availability and diffuse/proxy dependencies even
-                            // when the old and new drawable sizes are both absent.
-                            || (dep_texture_changed
-                                && (delta.textures_upserted.contains(t)
-                                    || delta.textures_removed.contains(t)))
+                    rec.tex_draws.iter().any(|(t, draw)| {
+                        if resized.contains(t) || lower::Tables::texture_draw(&tables, *t) != *draw {
+                            return true;
+                        }
+                        if delta.textures_upserted.binary_search(t).is_ok() {
+                            // A repoint can preserve drawability. Install the new dependencies now
+                            // so the next change to the sampled texture reaches this item.
+                            return refresh_loading_deps
+                                || (follow_texture_links
+                                    && texture_links(state, *t).into_iter().flatten().any(
+                                        |dep| !rec.tex_draws.iter().any(|(id, _)| *id == dep),
+                                    ));
+                        }
+                        refresh_loading_deps && delta.textures_removed.contains(t)
                     }) || rec.mesh_versions.iter().any(|(m, v)| {
                         state.meshes.get(m).map(|e| e.version).unwrap_or(-1) != *v
                             || mesh_res.changed.contains(m)
@@ -3825,11 +3823,15 @@ impl Applier {
                 let Some(it) = state.items.get(&id) else {
                     continue;
                 };
-                // FRZ-HOOK: a held record re-lowered here draws other resources.
                 if frozen && self.frozen.contains_key(&id) {
+                    // Refresh resources only while the host still has the held commands.
+                    // Unfreeze reconciles any newer commands.
+                    if hold_frozen && it.content_version != self.items[&id].content_version {
+                        continue;
+                    }
                     self.frozen_res_dirty = true;
                 }
-                let (lowered, tex_sizes, mesh_versions) = self.lower_item(it, &tables);
+                let (lowered, tex_draws, mesh_versions) = self.lower_item(it, &tables);
                 self.stats.relowered += 1;
                 // G7o2: a dependency's new geometry or texel size re-lowers like a content change
                 // (in place when the shape holds, else re-assembled); only what the walk reads
@@ -3853,8 +3855,8 @@ impl Applier {
                 let same = lowered.same_shape(&rec.lowered);
                 rec.lowered_at = self.serial;
                 self.deps
-                    .note(id, Some(rec), (&lowered, &tex_sizes, &mesh_versions));
-                Self::install_lowering(&mut self.spare, rec, lowered, tex_sizes, mesh_versions);
+                    .note(id, Some(rec), (&lowered, &tex_draws, &mesh_versions));
+                Self::install_lowering(&mut self.spare, rec, lowered, tex_draws, mesh_versions);
                 self.items_epoch += 1;
                 let moved_range = Self::place_vertices(&mut self.list, rec, &mut self.vertex_holes);
                 Self::sync_row_flags(&mut self.list, rec, self.walk_serial, &mut self.stats);
@@ -3864,17 +3866,7 @@ impl Applier {
                     why |= Why::CONTENT_SHAPE;
                 }
             }
-        } else if !self.always_scan_dependencies {
-            // PH2: kept for the next pass that runs (`DepIndex::pending_tex`).
-            let d = &mut self.deps;
-            d.pending_tex.extend(&delta.textures_upserted);
-            d.pending_tex.extend(&delta.textures_removed);
-            if d.pending_tex.len() > 4096 {
-                d.pending_tex.sort_unstable();
-                d.pending_tex.dedup();
-            }
         }
-
         self.preview_gpu = previews;
         prof::add(prof::DEPENDENCY, t);
         prof::sub(prof::DEPENDENCY, prof::get(prof::LOWER) - lower0);

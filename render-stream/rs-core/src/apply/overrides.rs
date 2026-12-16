@@ -877,7 +877,7 @@ impl Applier {
         let mut mesh = HashSet::default();
         for id in self.frozen.keys() {
             if let Some(rec) = self.items.get(id) {
-                tex.extend(rec.tex_sizes.iter().map(|(t, _)| *t));
+                tex.extend(rec.tex_draws.iter().map(|(t, _)| *t));
                 mesh.extend(rec.mesh_versions.iter().map(|(m, _)| *m));
             }
         }
