@@ -275,7 +275,6 @@ export function itemStates(o: ModelOptions = {}): Record<Name, ItemState>[] {
       if (call.op === "clear") {
         it.commands = [];
         if (!o.clearKeepsClip) it.clip = false;
-        it.cv++;
       } else if (call.op === "clip") it.clip = call.value;
       else if (call.op === "custom_rect") {
         it.custom = call.enabled;
@@ -290,8 +289,13 @@ export function itemStates(o: ModelOptions = {}): Record<Name, ItemState>[] {
             aa: false,
           },
         ];
-        it.cv++;
       }
+    }
+    const previous = out.at(-1);
+    for (const name of NAMES) {
+      const prior = previous?.[name].commands ?? [];
+      const item = st[name];
+      if (JSON.stringify(prior) !== JSON.stringify(item.commands)) item.cv++;
     }
     out.push(JSON.parse(JSON.stringify(st)));
   }

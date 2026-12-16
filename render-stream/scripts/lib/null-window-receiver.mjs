@@ -4,7 +4,7 @@
 // Every ack gets a distinct monotonic t_us, so this synthetic receiver never signals draw coalescing.
 //
 // node null-window-receiver.mjs --url ws://127.0.0.1:PORT/render-stream
-//   --origin http://127.0.0.1:13832 --out DIR [--protocol 16|18] [--window 1..8]
+//   --origin http://127.0.0.1:13832 --out DIR [--protocol 24] [--window 1..8]
 //   [--token-file FILE | --token TOKEN] [--timeout-s 120]
 // Exits 0 only after end; refusal, early close, host error and timeout exit 1.
 
@@ -33,23 +33,17 @@ const token = tokenFile
   : arg("--token", "") || null;
 const out = arg("--out");
 const timeoutS = Number(arg("--timeout-s", "120"));
-const protocol = Number(arg("--protocol", "18"));
-const window = Number(arg("--window", protocol === 18 ? "8" : "2"));
+const protocol = Number(arg("--protocol", "24"));
+const window = Number(arg("--window", "8"));
 const stage = "submitted";
-if (
-  ![16, 18].includes(protocol) ||
-  !Number.isInteger(window) ||
-  window < 1 ||
-  window > (protocol === 18 ? 8 : 2)
-)
-  throw new Error(
-    "null-window-receiver: --protocol 16|18, --window 1..2 below /18, else 1..8",
-  );
+if (protocol !== 24 || !Number.isInteger(window) || window < 1 || window > 8)
+  throw new Error("null-window-receiver: --protocol 24, --window 1..8");
 if (url.protocol !== "ws:" || !Number.isFinite(timeoutS) || timeoutS <= 0)
   throw new Error(
     "null-window-receiver: ws:// URL and positive --timeout-s required",
   );
 mkdirSync(out, { recursive: true });
+const STREAM_MAGIC = Buffer.from("GRSO\r\n\x1a\n");
 const ENVELOPE_MAGIC = 0x184d2a5b,
   ZSTD_MAGIC = 0xfd2fb528;
 const t0 = performance.now();
@@ -312,7 +306,15 @@ function onMessage(op, payload) {
       bytes = new Uint8Array(zstdDecompressSync(Buffer.from(bytes)));
   }
   if (streamId === "") {
-    const s = recordMeta(bytes, 8);
+    if (!STREAM_MAGIC.every((byte, index) => byte === bytes[index])) {
+      finish("bad-magic");
+      return;
+    }
+    const s = recordMeta(bytes, STREAM_MAGIC.length);
+    if (s.type !== "session" || s.protocol !== "render-stream/24") {
+      finish("bad-session");
+      return;
+    }
     streamId = s.stream?.stream_id ?? "";
     log({ ev: "session", stream_id: streamId, protocol: s.protocol });
     return;

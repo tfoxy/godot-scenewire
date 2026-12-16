@@ -113,7 +113,7 @@ try {
   // Recordings preserve host t_us and tween records byte-for-byte, without the wire coding envelope.
   for (const [i, label] of ["enabled", "disabled"].entries()) {
     writeFileSync(
-      join(out, `${label}.rs19`),
+      join(out, `${label}.rs24`),
       Buffer.from(result.recordings[i]),
     );
     const trace = result.traces[label as "enabled" | "disabled"];

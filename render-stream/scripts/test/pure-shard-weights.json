@@ -1,13 +1,6 @@
 {
   "weights": {
     "self-test-calibrate": 5.0,
-    "golden-1": 0.1,
-    "golden-2": 0.1,
-    "golden-3": 0.1,
-    "golden-4": 0.2,
-    "golden-5": 0.2,
-    "golden-6": 0.2,
-    "golden-7": 0.1,
     "self-test-browser-decoder": 10.6,
     "self-test-checker": 3.0,
     "self-test-checker-diff-dir": 1.7,

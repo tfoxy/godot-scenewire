@@ -673,8 +673,8 @@ export interface ShaderTableView {
 /** Pure (render-stream/5, G55d): the base capture classifies `success` with no unsupported entry
  * at all; the refused variant (`refusedItems` non-empty) classifies `unsupported`, its only
  * unsupported op canvas_item_set_material, every entry item-level `unsupported-material`, naming at
- * every settle frame exactly the refused items (TIME, screen texture, SDF, global uniform and
- * spatial: their effective material names an unsupported shader, render-stream-5.md "Derived
+ * every settle frame exactly the refused items (SDF, global uniform and spatial: their effective
+ * material names an unsupported shader, render-stream-5.md "Derived
  * item-level entries"). In both, every shader-table entry (wire ids ascending paired with
  * `shader_order`) is `ok` where `shader_scan` predicts no reason and `unsupported` with exactly the
  * predicted reason otherwise (shader-time, shader-screen-texture, shader-sdf,
@@ -1540,7 +1540,7 @@ export async function runGate55c(
     ),
     check(
       "leg-class-capture-refused",
-      "the capture-refused leg classifies as unsupported on render-stream/5: its only entries are item-level canvas_item_set_material / unsupported-material on exactly the four refused items (TM, SD, GU, SP) at every settle frame, and its four refused shaders are unsupported with exactly shader-time, shader-sdf, shader-global-uniform and shader-mode (every other shader ok, the screen-texture one included since P3-ST)",
+      "the protocol 24 capture-refused leg classifies as unsupported: the only entries are item-level canvas_item_set_material / unsupported-material on SD, GU and SP at every settle frame, with shader-sdf, shader-global-uniform and shader-mode on their shaders. TIME and screen texture both draw",
       refusedTyped.problems,
       `${refusedCapture.result_class}: ${refusedTyped.ops.join(", ")} typed (${Object.keys(expected.variants.refused.refused_items).join(",")})`,
       refusedCapture.artifacts,
@@ -1607,7 +1607,7 @@ export async function runGate55c(
     ),
     check(
       "shader-scan",
-      "every shader code line in the hook log classifies as expected.json shader_scan (D11): the refused variant's time, sdf, global and spatial shaders carry exactly shader-time, shader-sdf, shader-global-uniform and shader-mode with their uses, the screen shader uses screen_texture and is ok (P3-ST), inst uses instance_uniform, every other fixture shader is ok with no uses",
+      "every shader code line in the hook log matches the predicted uses and status: time and screen_texture are supported, sdf, global_uniform and spatial are refused with their respective reasons, and inst uses instance_uniform",
       [
         ...scan.problems.map((p) => `capture-shader: ${p}`),
         ...refusedScan.problems.map((p) => `capture-refused: ${p}`),

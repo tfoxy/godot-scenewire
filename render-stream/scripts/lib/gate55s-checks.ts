@@ -7,13 +7,13 @@
 //
 // Pure over an evidence directory written by run-gate55.sh's run_g55s (<out>/screen/):
 //   import/{fixture,receiver}/          editor --import passes
-//   capture/                            headless capture, render-stream/8 full and patch sinks,
+//   capture/                            headless capture, render-stream/24 full and patch sinks,
 //                                       store/, steps.jsonl
 //   reference/, reference-repeat/       rendered fixture: shots/step-<k>.png
 //   receiver/, receiver-patch/          rendered receivers on the full and patch sinks:
 //                                       shot-seqs.txt, shots/seq-<n>.png
 //   sabotage-receiver-copy-per-reader/  RS_RECEIVER_SABOTAGE=screen-copy-per-reader
-//   client-run/                         production client on /11, shots/step-<k>.png per leg
+//   client-run/                         production client on /24, shots/step-<k>.png per leg
 //
 // Checks: the capture carries every screen shader `ok` (P3-ST: no longer `shader-screen-texture`)
 // with its GRP1 payload in the store and no unsupported entry; the reference repeats exactly and
@@ -54,7 +54,7 @@ function texel(x: number, y: number, transposed: boolean): Rgb {
   return [u * 8, v * 8, checker ? 204 : 51];
 }
 
-/** RT: the screen reader the capture refuses (TIME), which receivers drop. */
+/** RT: a screen reader that also uses TIME. */
 const RT_RECT: Rect = [16, 120, 24, 24];
 
 /** fixture geometry at a step (gate55_screen.gd `_ready` / `_apply_step`). */
@@ -83,9 +83,7 @@ const swizzle = (c: Rgb): Rgb => [c[1], c[2], c[0]];
 
 /**
  * The hand model at pixel (x, y): `null` inside RE (the engine's blur), `rf` marks the
- * SCREEN_UV reader (compared within 1). `receiver`: a receiver's picture, where the refused
- * reader RT is dropped and the back buffer shows; else
- * the reference's, where RT inverts it. `perReader` models the screen-copy-per-reader sabotage
+ * SCREEN_UV reader (compared within 1). `perReader` models the screen-copy-per-reader sabotage
  * (a fresh copy before every reader).
  */
 export function g55sModel(
@@ -93,7 +91,6 @@ export function g55sModel(
   x: number,
   y: number,
   perReader = false,
-  receiver = false,
 ): { rgb: Rgb; tolerance: number } | null {
   const L = g55sLayout(step);
   const base = (px: number, py: number): Rgb => {
@@ -112,8 +109,7 @@ export function g55sModel(
   const final0 = (px: number, py: number): Rgb | "re" | "rf" => {
     if (inRect(px, py, L.re)) return "re";
     if (inRect(px, py, L.rf)) return "rf";
-    if (inRect(px, py, L.rt))
-      return receiver ? base(px, py) : invert(base(px, py));
+    if (inRect(px, py, L.rt)) return invert(base(px, py));
     if (inRect(px, py, L.rb)) return swizzle(copyForRb(px, py));
     if (inRect(px, py, L.ra)) return invert(base(px, py));
     return base(px, py);
@@ -167,7 +163,6 @@ function diffShots(
   b: Shot,
   loose: Rect | null = null,
   tolerance = 0,
-  skip: Rect | null = null,
 ): { count: number; bbox: Rect | null; pixels: number[]; looseMax: number } {
   let looseMax = 0;
   let count = 0;
@@ -178,7 +173,6 @@ function diffShots(
   const pixels: number[] = [];
   for (let y = 0; y < a.height; y++)
     for (let x = 0; x < a.width; x++) {
-      if (skip !== null && inRect(x, y, skip)) continue;
       const i = (y * a.width + x) * 4;
       const delta = Math.max(
         Math.abs(a.data[i] - b.data[i]),
@@ -209,15 +203,12 @@ function modelMisses(
   s: Shot,
   step: number,
   perReader: boolean,
-  receiver = false,
-  only: Rect | null = null,
 ): { count: number; first: string[] } {
   let count = 0;
   const first: string[] = [];
   for (let y = 0; y < s.height; y++)
     for (let x = 0; x < s.width; x++) {
-      if (only !== null && !inRect(x, y, only)) continue;
-      const m = g55sModel(step, x, y, perReader, receiver);
+      const m = g55sModel(step, x, y, perReader);
       if (m === null) continue;
       const i = (y * s.width + x) * 4;
       const got = [s.data[i], s.data[i + 1], s.data[i + 2]];
@@ -303,52 +294,27 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
     let detail = "";
     try {
       const bytes = new Uint8Array(await readFile(join(cap, "recording.rs2")));
-      const rec = resolveRecording(bytes, 8);
+      const rec = resolveRecording(bytes, 24);
       const txs = rec.transactions;
       if (txs.length === 0) problems.push("no transactions");
       const last = txs[txs.length - 1];
       const shaders = last?.state.shaders ?? [];
-      const allScreen = shaders.filter((s) =>
-        s.uses.includes("screen_texture"),
-      );
-      // RT's shader reads TIME too: refused shader-time, never shader-screen-texture.
-      const refused = allScreen.filter((s) => s.status !== "ok");
-      const screen = allScreen.filter((s) => s.status === "ok");
-      if (
-        refused.length !== 1 ||
-        refused[0].reason !== "shader-time" ||
-        !refused[0].uses.includes("time")
-      )
-        problems.push(
-          `refused screen shaders ${JSON.stringify(refused.map((s) => [s.id, s.reason]))}, want one shader-time`,
-        );
-      const materials0 = last?.state.materials ?? [];
-      const rtItems = (last?.state.items ?? [])
-        .filter((it) => {
-          const m = materials0.find((mm) => mm.id === it.material);
-          return m !== undefined && refused.some((r) => r.id === m.shader);
-        })
-        .map((it) => it.id);
-      if (rtItems.length !== 1)
-        problems.push(`items naming the refused shader: ${rtItems}`);
+      const screen = shaders.filter((s) => s.uses.includes("screen_texture"));
+      const timed = screen.filter((s) => s.uses.includes("time"));
+      if (timed.length !== 1)
+        problems.push(`${timed.length} screen shaders use TIME, want 1`);
       for (const t of txs) {
         if (t.state.status !== "ok")
           problems.push(`seq ${t.seq}: status ${t.state.status}`);
-        const u = t.state.unsupported;
-        if (
-          u.length !== 1 ||
-          u[0].op !== "canvas_item_set_material" ||
-          u[0].reason !== "unsupported-material" ||
-          u[0].item !== rtItems[0]
-        )
+        if (t.state.unsupported.length !== 0)
           problems.push(
-            `seq ${t.seq}: unsupported ${JSON.stringify(u.slice(0, 3))}, want RT's unsupported-material only`,
+            `seq ${t.seq}: unsupported ${JSON.stringify(t.state.unsupported.slice(0, 3))}`,
           );
+        if (t.state.shader_time === undefined)
+          problems.push(`seq ${t.seq}: shader_time missing`);
       }
-      if (screen.length !== 4)
-        problems.push(
-          `${screen.length} ok screen-reading shaders on the wire, want 4`,
-        );
+      if (screen.length !== 5)
+        problems.push(`${screen.length} screen shaders on the wire, want 5`);
       for (const s of screen) {
         if (s.status !== "ok" || s.reason !== null)
           problems.push(
@@ -365,18 +331,18 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
         const m = materials.find((mm) => mm.id === it.material);
         return m !== undefined && m.shader !== null && screenIds.has(m.shader);
       });
-      if (readers.length !== 6)
+      if (readers.length !== 7)
         problems.push(
-          `${readers.length} items name a screen-reading material, want 6`,
+          `${readers.length} items name a screen-reading material, want 7`,
         );
-      detail = `${txs.length} transactions ok, each typing only RT (item ${rtItems[0]}) unsupported-material; ${screen.length} screen shaders ok with their GRP1 in the store and RT's refused shader-time; ${readers.length} reader items`;
+      detail = `${txs.length} transactions ok, with shader_time; ${screen.length} screen shaders ok with their GRP1 in the store; ${readers.length} reader items`;
     } catch (e) {
       problems.push(`recording: ${(e as Error).message}`);
     }
     checks.push(
       check(
         "g55s-capture-screen-shaders-ok",
-        "the capture carries every hint_screen_texture shader as ok (uses screen_texture, GRP1 payload in the store) and types only RT, whose shader also reads TIME (shader-time; derived unsupported-material), unsupported (gate5_5-design.md D11 as amended by P3-ST)",
+        "the capture carries every hint_screen_texture shader as ok with a GRP1 payload, including the shader that uses TIME",
         problems,
         detail,
         [rel(cap)],
@@ -384,8 +350,8 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
     );
     legs["screen/capture"] = {
       group: "g55s",
-      expected_class: "unsupported",
-      result_class: problems.length === 0 ? "unsupported" : "capture-failure",
+      expected_class: "success",
+      result_class: problems.length === 0 ? "success" : "capture-failure",
       reasons: problems.slice(0, 5),
       exit_code: code,
       artifacts: [rel(cap)],
@@ -463,32 +429,18 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
         pixels[leg].push(-1);
         continue;
       }
-      const d = diffShots(
-        r,
-        s,
-        RE_RECT,
-        browser ? 1 : 0,
-        browser ? null : RT_RECT,
-      );
+      const d = diffShots(r, s, RE_RECT, browser ? 1 : 0);
       reMax = Math.max(reMax, d.looseMax);
       pixels[leg].push(d.count);
       if (d.count > 0)
         problems.push(
           `step ${k}: ${d.count} px differ in ${JSON.stringify(d.bbox)}`,
         );
-      if (!browser) {
-        // /8 refuses RT, leaving the back buffer in its place.
-        const rt = modelMisses(s, k, false, true, RT_RECT);
-        if (rt.count > 0)
-          problems.push(
-            `step ${k}: RT drawn (${rt.count} px are not the back buffer: ${rt.first.join("; ")})`,
-          );
-      }
     }
     checks.push(
       check(
         `g55s-${leg.replace("client-run/", "")}-equals-reference`,
-        `${leg}: every settle shot equals the reference exactly (RGB, budget 0), ${browser ? "with mipmapped RE within 1" : "with RT showing the back buffer because /8 refuses its shader"}`,
+        `${leg}: every settle shot equals the reference exactly (RGB, budget 0)${browser ? ", with mipmapped RE within 1" : ""}`,
         problems,
         `${G55S_STEPS} steps exact${browser ? ` outside RE; RE within ${reMax}` : ""}`,
         [rel(dir)],
@@ -526,19 +478,13 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
         problems.push(`step ${k}: missing shot`);
         continue;
       }
-      const d = diffShots(
-        r,
-        s,
-        RE_RECT,
-        browser ? 1 : 0,
-        browser ? null : RT_RECT,
-      );
+      const d = diffShots(r, s, RE_RECT, browser ? 1 : 0);
       pixels[leg].push(d.count);
       const lc = g55sLayout(k).lc;
       const outside = d.pixels.filter(
         (p) => !inRect(p % WIDTH, Math.floor(p / WIDTH), lc),
       ).length;
-      const model = modelMisses(s, k, true, !browser);
+      const model = modelMisses(s, k, true);
       // (RE is outside the model; a browser leg's RE is judged within 1 by diffShots above.)
       if (d.count === lc[2] * lc[3] && outside === 0 && model.count === 0)
         caught++;

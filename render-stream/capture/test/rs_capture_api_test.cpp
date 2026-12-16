@@ -53,7 +53,7 @@ void test_refusals() {
   Api api;
   api.loaded(State::Standby);
   for (const auto &options : std::vector<Value::Object>{
-      {{"GRC_STREAM_VERSION", "9"}}, {{"unknown", "1"}},
+      {{"GRC_STREAM_VERSION", "24"}}, {{"unknown", "1"}},
       {{"GRC_LIVE_MAX_CONNECTIONS", Value::Array{2}}}, {{"GRC_ROOT_SIZE", true}}})
     refusal(api, true, 31, "arm-config-invalid", options);
   bool validated = false;

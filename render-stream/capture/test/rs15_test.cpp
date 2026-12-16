@@ -1,8 +1,8 @@
-// Unit tests for render-stream/15 on the host (protocol/render-stream-15.md):
+// Unit tests for render-stream/24 on the host (protocol/render-stream-15.md):
 //
-// - the codec: the GRSF magic and protocol string; resource_hint / resource_unhint bytes in the
-//   spec's key order; a texture entry's size_override (after variants, before canvas, /15 only);
-//   a /15 transaction with no override is /14's byte for byte (plain and predicted);
+// - the codec: the GRSO magic and protocol string; resource_hint / resource_unhint bytes in the
+//   spec's key order; a texture entry's size_override (after variants, before canvas, /24 only);
+//   a /24 transaction with no override is /14's byte for byte (plain and predicted);
 // - the hint table (src/rs_hints.{h,cpp}): priority order, the budget walk (a strict priority
 //   prefix; in-state entries free), the per-sink diff (unhints first, the per-frame bound, a late
 //   sink after its first transaction gets the table in priority order), unhint on removal and on a
@@ -77,14 +77,14 @@ rs2::ResourceHint sample_hint() {
 }
 
 void test_codec() {
-  const std::vector<std::uint8_t> magic = rs2::magic(rs2::ProtocolVersion::V15);
-  check(magic == std::vector<std::uint8_t>({0x47, 0x52, 0x53, 0x46, 0x0D, 0x0A, 0x1A, 0x0A}),
-        "the /15 magic is GRSF");
+  const std::vector<std::uint8_t> magic = rs2::magic(rs2::ProtocolVersion::V24);
+  check(magic == std::vector<std::uint8_t>({0x47, 0x52, 0x53, 0x4F, 0x0D, 0x0A, 0x1A, 0x0A}),
+        "the /24 magic is GRSO");
   rs2::Session session;
-  session.version = rs2::ProtocolVersion::V15;
-  check(text_of(rs2::encode_session(session)).find("\"protocol\":\"render-stream/15\"") !=
+  session.version = rs2::ProtocolVersion::V24;
+  check(text_of(rs2::encode_session(session)).find("\"protocol\":\"render-stream/24\"") !=
             std::string::npos,
-        "the /15 session names render-stream/15");
+        "the /24 session names render-stream/24");
 
   const std::string hint = json_of(rs2::encode_resource_hint(sample_hint()));
   const std::string want =
@@ -116,7 +116,7 @@ void test_codec() {
   }
   check(causes, "the cause enum's spelling order");
 
-  // size_override: /15 only, right after variants and before canvas.
+  // size_override is encoded after variants and before canvas.
   rs2::TextureEntry t;
   t.id = 1;
   t.has_hash = true;
@@ -130,28 +130,13 @@ void test_codec() {
   tx.seq = 1;
   tx.frame = 1;
   tx.textures.push_back(t);
-  tx.version = rs2::ProtocolVersion::V14;
-  const std::vector<std::uint8_t> v14 = rs2::encode_transaction(tx);
-  tx.version = rs2::ProtocolVersion::V15;
-  const std::vector<std::uint8_t> v15 = rs2::encode_transaction(tx);
-  check(v14 == v15, "a /15 transaction with no size_override is /14's byte for byte");
-  {
-    rs13::Predictor p14;
-    rs13::Predictor p15;
-    tx.version = rs2::ProtocolVersion::V14;
-    const auto a = rs13::encode_transaction(tx, &p14);
-    tx.version = rs2::ProtocolVersion::V15;
-    const auto b = rs13::encode_transaction(tx, &p15);
-    check(a == b, "the predicted /15 transaction with no size_override is /14's byte for byte");
-  }
+  tx.version = rs2::ProtocolVersion::V24;
   tx.textures[0].size_override_w = 3366;
   tx.textures[0].size_override_h = 2048;
   const std::string with = text_of(rs2::encode_transaction(tx));
   check(with.find("\"variants\":[],\"size_override\":[3366,2048],\"canvas\":null") !=
             std::string::npos,
-        "size_override sits after variants and before canvas at /15");
-  tx.version = rs2::ProtocolVersion::V14;
-  check(rs2::encode_transaction(tx) == v14, "below /15 size_override is never written");
+        "size_override sits after variants and before canvas at /24");
 }
 
 hints::Source source(char c, std::size_t bytes, std::uint64_t rid = 1) {

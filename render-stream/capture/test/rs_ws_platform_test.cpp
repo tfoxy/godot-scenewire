@@ -119,7 +119,7 @@ bool send_request(SocketHandle fd) {
       "GET /render-stream HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
       "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
       "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
-      "Sec-WebSocket-Protocol: render-stream.1\r\n\r\n";
+      "Sec-WebSocket-Protocol: render-stream.24\r\n\r\n";
   std::size_t offset = 0;
   while (offset < request.size()) {
     const auto n = socket_send(fd, request.data() + offset, request.size() - offset);
@@ -131,6 +131,7 @@ bool send_request(SocketHandle fd) {
 bool rearm_rebind(WinBind candidate) {
   grc::live::ServerConfig config;
   config.max_clients = 2;
+  config.subprotocols = {"render-stream.24"};
   std::array<SocketHandle, 2> clients{kInvalidSocket, kInvalidSocket};
   auto server = make_server(candidate);
   std::string error;

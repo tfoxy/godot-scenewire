@@ -2,12 +2,12 @@
 // headless texture release, GRC_HEADLESS_TEXTURE_RELEASE=on or always. run-gate8.sh run_g8htr writes every
 // leg under g8htr/:
 //
-//   tex-default, tex-off, tex-on       gate8-tex at /8 with GRC_TEXTURE_DECODE=engine: unset, off, on
+//   tex-default, tex-off, tex-on       gate8-tex at /24 with GRC_TEXTURE_DECODE=engine: unset, off, on
 //   tex-workers-on                     on, GRC_TEXTURE_WORKERS=2 (held-back workers)
 //   tex-refused-on                     on, GRC_TEXTURE_DECODE=off set explicitly since TDE (the block formats refused)
 //   tex-budget-on                      on, a resource budget that ends the stream before step 1
 //   invalid                            GRC_HEADLESS_TEXTURE_RELEASE=maybe
-//   tex-passthrough-{off,on}           /9 GRC_TEXTURE_DELIVERY=passthrough
+//   tex-passthrough-{off,on}           /24 GRC_TEXTURE_DELIVERY=passthrough
 //   adopt-{born,late,deferred}-{off,on} gate8-adopt (G8a's born, late, LAR0's deferred arms)
 //   tex-deferred-{off,on}              gate8-tex armed at frame 6 (GRC_ARM_DEFER_FRAMES=5), adopted
 //   sabotage-ignore-predicate          tex-deferred-on with GRC_HEADLESS_TEXTURE_RELEASE_FAULT
@@ -672,7 +672,7 @@ export async function runG8htr(
         problems.push(
           "tex-default wrote evidence/headless-texture-release.json",
         );
-      for (const f of ["recording.rs8", "recording-patch.rs8"]) {
+      for (const f of ["recording.rs24", "recording-patch.rs24"]) {
         const c = cmpRec(join(cap("tex-default"), f), join(cap("tex-off"), f));
         if (!c.identical)
           problems.push(`tex-default/${f} differs from tex-off: ${c.detail}`);
@@ -690,23 +690,23 @@ export async function runG8htr(
 
   // --- htr-stream-identical ---------------------------------------------------------------
   const pairs: [string, string, string[]][] = [
-    ["tex-off", "tex-on", ["recording.rs8", "recording-patch.rs8"]],
+    ["tex-off", "tex-on", ["recording.rs24", "recording-patch.rs24"]],
     [
       "tex-passthrough-off",
       "tex-passthrough-on",
-      ["recording.rs9", "recording-patch.rs9"],
+      ["recording.rs24", "recording-patch.rs24"],
     ],
     [
       "tex-deferred-off",
       "tex-deferred-on",
-      ["recording.rs8", "recording-patch.rs8"],
+      ["recording.rs24", "recording-patch.rs24"],
     ],
     ...["born", "late", "deferred"].map(
       (a) =>
         [
           `adopt-${a}-off`,
           `adopt-${a}-on`,
-          ["recording.rs8", "recording-patch.rs8"],
+          ["recording.rs24", "recording-patch.rs24"],
         ] as [string, string, string[]],
     ),
   ];
@@ -728,7 +728,7 @@ export async function runG8htr(
     checks.push(
       check(
         "htr-stream-identical",
-        "every on leg's sinks equal its off twin's record for record (cmp-rec.ts: session ids and end-record timings aside): tex, /9 passthrough, the gate8-tex deferred arm and gate8-adopt born, late and deferred",
+        "every on leg's sinks equal its off twin's record for record (cmp-rec.ts: session ids and end-record timings aside): tex, /24 passthrough, the gate8-tex deferred arm and gate8-adopt born, late and deferred",
         problems,
         `${compared} recordings identical`,
       ),
@@ -869,8 +869,8 @@ export async function runG8htr(
     let problems: string[] | null = null;
     if (ran("tex-off/capture") && ran("tex-workers-on/capture")) {
       problems = [];
-      const a = await loadRecording(cap("tex-off"));
-      const b = await loadRecording(cap("tex-workers-on"));
+      const a = await loadRecording(cap("tex-off"), 24);
+      const b = await loadRecording(cap("tex-workers-on"), 24);
       if (!a.rec || !b.rec) problems.push(a.error ?? b.error ?? "no recording");
       else
         problems.push(
@@ -959,9 +959,9 @@ export async function runG8htr(
     };
     if (ADOPT_LEGS.every((l) => ran(`${l}/capture`))) {
       problems = [];
-      const born = await loadRecording(cap("adopt-born-on"));
+      const born = await loadRecording(cap("adopt-born-on"), 24);
       for (const a of ["late", "deferred"]) {
-        const late = await loadRecording(cap(`adopt-${a}-on`));
+        const late = await loadRecording(cap(`adopt-${a}-on`), 24);
         if (!born.rec || !late.rec) {
           problems.push(born.error ?? late.error ?? "no recording");
           continue;
@@ -1070,26 +1070,26 @@ export async function runG8htr(
   }
 
   // --- htr-census-1x1 ---------------------------------------------------------------------
-  const censusLegs: [string, 8 | 9][] = [
-    ["tex-off", 8],
-    ["tex-on", 8],
-    ["tex-always", 8],
-    ["tex-refused-always", 8],
-    ["tex-workers-on", 8],
-    ["tex-passthrough-on", 9],
-    ["tex-deferred-on", 8],
-    ["adopt-born-on", 8],
-    ["adopt-late-on", 8],
-    ["adopt-deferred-on", 8],
+  const censusLegs = [
+    "tex-off",
+    "tex-on",
+    "tex-always",
+    "tex-refused-always",
+    "tex-workers-on",
+    "tex-passthrough-on",
+    "tex-deferred-on",
+    "adopt-born-on",
+    "adopt-late-on",
+    "adopt-deferred-on",
   ];
   {
     let problems: string[] | null = [];
-    for (const [leg, v] of censusLegs) {
+    for (const leg of censusLegs) {
       if (!ran(`${leg}/capture`)) {
         problems = null;
         break;
       }
-      const r = await loadRecording(cap(leg), v);
+      const r = await loadRecording(cap(leg), 24);
       if (!r.rec) {
         problems.push(`${leg}: ${r.error}`);
         continue;
@@ -1118,14 +1118,14 @@ export async function runG8htr(
     const leg = "sabotage-ignore-predicate";
     if (ran(`${leg}/capture`) && ran("tex-deferred-off/capture")) {
       problems = [];
-      const r = await loadRecording(cap(leg));
+      const r = await loadRecording(cap(leg), 24);
       const c = r.rec ? census1x1(r.rec) : null;
       if (c) report.census[leg] = c;
       if (!c || c.transactions === 0)
         problems.push("htr-census-1x1 did not fail");
       const ids = cmpRec(
-        join(cap(leg), "recording.rs8"),
-        join(cap("tex-deferred-off"), "recording.rs8"),
+        join(cap(leg), "recording.rs24"),
+        join(cap("tex-deferred-off"), "recording.rs24"),
       );
       if (ids.identical) problems.push("htr-stream-identical did not fail");
       const s = await stats(leg);
@@ -1341,8 +1341,8 @@ export async function runG8htr(
   {
     let detail = "evidence missing";
     if (ran("tex-on/capture") && ran("tex-passthrough-on/capture")) {
-      const a = await loadRecording(cap("tex-on"));
-      const b = await loadRecording(cap("tex-passthrough-on"), 9);
+      const a = await loadRecording(cap("tex-on"), 24);
+      const b = await loadRecording(cap("tex-passthrough-on"), 24);
       const vram = (t: { status: string; source_format?: string | null }) =>
         t.status === "ok" && VRAM_FORMATS.has(t.source_format ?? "");
       const last = (r?: ResolvedRecording) =>
@@ -1431,8 +1431,8 @@ export async function runG8htr(
     const ready = ran("tex-always/capture") && ran("tex-on/capture");
     const cmp = ready
       ? cmpRec(
-          join(cap("tex-always"), "recording.rs8"),
-          join(cap("tex-on"), "recording.rs8"),
+          join(cap("tex-always"), "recording.rs24"),
+          join(cap("tex-on"), "recording.rs24"),
         )
       : null;
     addEvict(
@@ -1454,8 +1454,8 @@ export async function runG8htr(
       ran("tex-refused-always/capture") && ran("tex-refused-adopt-on/capture");
     const cmp = ready
       ? cmpRec(
-          join(cap("tex-refused-always"), "recording.rs8"),
-          join(cap("tex-refused-adopt-on"), "recording.rs8"),
+          join(cap("tex-refused-always"), "recording.rs24"),
+          join(cap("tex-refused-adopt-on"), "recording.rs24"),
         )
       : null;
     addEvict(

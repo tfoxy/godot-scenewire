@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Exercise the /22 capture API with the same Godot release binary used by capture calibration.
+# Exercise the flip-book capture API with the same Godot release binary used by capture calibration.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 binary="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
@@ -17,7 +17,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u GRC_LIVE_TRACK_CAPS \
 	GRC_MODE=arm GRC_EXTENSION="$extension" GRC_CALIBRATION="$here/../../calibration/godot-4.5.1-stable-linux-release.json" \
 	GRC_EVIDENCE_DIR="$work/evidence" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TRACKS=audio \
 	GRC_AUDIO=sample GRC_AUDIO_ABI_TABLE="$here/../../calibration/abi/godot-4.5.1-audio-driver.json" \
-	GRC_STREAM_VERSION=22 GRC_HOOK_LOG=off \
+	GRC_STREAM_VERSION=24 GRC_HOOK_LOG=off \
 	timeout 30 "$binary" --headless --path "$work" --script "$here/rs_flipbooks_godot_test.gd" > "$work/godot.log" 2>&1 || {
 		cat "$work/godot.log"
 		exit 1

@@ -185,7 +185,7 @@ function minimalReport(repeats: unknown[]): unknown {
         rendering_method: "gl_compatibility",
         adapter: {},
       },
-      protocol: "render-stream/6",
+      protocol: "render-stream/24",
       host: { logical_cpus: 1, ram_bytes: 1 },
       display: { compositor: "gamescope" },
       timing: { hook_log: "off" },

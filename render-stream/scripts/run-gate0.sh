@@ -33,8 +33,7 @@ REPO_ROOT="$(cd "$EXPERIMENT_DIR/.." && pwd)"
 FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate0"
 RECEIVER_DIR="$EXPERIMENT_DIR/receiver"
 GOLDEN_DIR="$EXPERIMENT_DIR/protocol/golden-24"
-# The typecheck replay uses golden-6's inline vector.
-GOLDEN6_DIR="$EXPERIMENT_DIR/protocol/golden-6"
+TYPECHECK_RECORDING="$GOLDEN_DIR/inline.rs24"
 
 # shellcheck source=lib/gamescope.sh
 source "$SCRIPT_DIR/lib/gamescope.sh"
@@ -178,7 +177,7 @@ done
 # ---------------------------------------------------------------------------------------------
 # receiver-typecheck: the mise editor (a debug build, so GDScript warnings are live) runs the
 # receiver self-test (receiver_selftest.gd: every glue script compiles, golden-24 framing;
-# G7gd removed the GDScript codec self-test), then one headless replay of golden-6/inline.rs6 (inline
+# G7gd removed the GDScript codec self-test), then one headless replay of golden-24/inline.rs24 (inline
 # resource records, so it needs no store; it still gets a fresh cache).
 # ---------------------------------------------------------------------------------------------
 echo "run-gate0: receiver-typecheck"
@@ -186,9 +185,9 @@ LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR" RS_SELFTEST_ROW_LOG="$OUT/receiver
 run_headless "$OUT/receiver-typecheck/selftest" none -- \
 	mise exec -- godot --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 MINIMAL_DIR="$OUT/receiver-typecheck/minimal"
-prepare_recording "$GOLDEN6_DIR/inline.rs6" "$MINIMAL_DIR"
+RECORDING_NAME=recording.rs24 prepare_recording "$TYPECHECK_RECORDING" "$MINIMAL_DIR"
 LEG_ENV=(
-	RS_RECEIVER_RECORDING="$MINIMAL_DIR/$RECORDING_NAME" RS_RECEIVER_OUT="$MINIMAL_DIR/applied.json"
+	RS_RECEIVER_RECORDING="$MINIMAL_DIR/recording.rs24" RS_RECEIVER_OUT="$MINIMAL_DIR/applied.json"
 	RS_RECEIVER_CACHE_DIR="$MINIMAL_DIR/cache"
 )
 run_headless "$MINIMAL_DIR" none -- mise exec -- godot --headless --path "$RECEIVER_DIR"

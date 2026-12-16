@@ -1,7 +1,7 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
 // Self-test for gate 8's g8rec1 checks (lib/gate8-rec1-checks.ts, runG8rec1): a fabricated g8rec1 tree
-// (live/page/client-record.json, live/page/recording.rs13, live/host/tap/stream-1.rs2) on which all four
+// (live/page/client-record.json, live/page/recording.rs24, live/host/tap/stream-1.rs24) on which all four
 // checks pass, then mutations that must fail each (recorder-streamed, recording-replays,
 // recording-equals-tap, page-is-package-only), the missing-report case (must fail, not throw), the
 // runner's `skipped.txt` ("host not listening", a gating failure) against the tier/remote markers
@@ -61,8 +61,8 @@ function run(t: Tree) {
   };
   if (t.report !== null)
     put("page/client-record.json", JSON.stringify(t.report));
-  if (t.recording !== null) put("page/recording.rs13", t.recording);
-  if (t.tap !== null) put("host/tap/stream-1.rs2", t.tap);
+  if (t.recording !== null) put("page/recording.rs24", t.recording);
+  if (t.tap !== null) put("host/tap/stream-1.rs24", t.tap);
   for (const m of t.markers) put(m, "host not listening\n");
   return runG8rec1(root).finally(() => removeSelfTestTempDir(root));
 }
@@ -192,7 +192,7 @@ async function main() {
     "recording missing",
     eq,
     (t) => (t.recording = null),
-    /recording.rs13 is missing/,
+    /recording.rs24 is missing/,
   );
   await bad("tap missing", eq, (t) => (t.tap = null), /tap .* missing/);
   await bad(

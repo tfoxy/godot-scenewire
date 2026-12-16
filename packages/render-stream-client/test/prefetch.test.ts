@@ -8,7 +8,7 @@ const endpoint = {
   url: "ws://127.0.0.1:1/render-stream",
   resourceBase: "http://127.0.0.1:1",
   token: null,
-  protocol: 16,
+  protocol: 24,
 } as const;
 class HintCore extends FakeCore {
   selections = new Map<string, HintSelection>();

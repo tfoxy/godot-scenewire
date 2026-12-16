@@ -1026,7 +1026,7 @@ void test_hc4a_shadow_sabotages() {
   // hc-skip-dirty: every 16th mark lost, so some item's change never reaches its entry.
   {
     Mirror m;
-    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V8);
+    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
     m.set_hc_sabotage(true, false);
     build_hc4a_scene(&m);
     Xform moved = kRootXform;
@@ -1046,7 +1046,7 @@ void test_hc4a_shadow_sabotages() {
   // hc-stale-derived: one item keeps its stale item-level entries.
   {
     Mirror m;
-    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V8);
+    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
     m.set_hc_sabotage(false, true);
     build_hc4a_scene(&m);
     m.snapshot(1, 1);
@@ -1060,7 +1060,7 @@ void test_hc4a_shadow_sabotages() {
   // The honest twin: the same drive with the oracle on finds nothing.
   {
     Mirror m;
-    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V8);
+    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
     build_hc4a_scene(&m);
     Xform moved = kRootXform;
     for (uint64_t frame = 2; frame < 6; ++frame) {
@@ -1655,7 +1655,7 @@ void test_hc4b_resource_tables() {
 void test_hc4b_skip_dirty_texture() {
   // hc-skip-dirty-texture: the first published texture marked loses its marks; the oracle sees it.
   Mirror m;
-  m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V11);
+  m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
   m.set_hc_sabotage_texture(true);
   bind_root(&m);
   grc::rs::PayloadPtr a_bytes;
@@ -2324,7 +2324,6 @@ void test_geometry_taps() {
   m.add_set_transform(100, {1, 0, 0, 1, 0, 0}, 1);
   grc::rs::Captured c = m.snapshot(1, 1);
   const Snapshot &s = c.state;
-  check(s.version == grc::rs2::ProtocolVersion::V6, "snapshots are stamped render-stream/6");
   const auto *it = item(s, 1);
   check(it != nullptr && it->commands.size() == 10 && it->content_version == 10,
         "ten taps, ten commands, ten content_version bumps");
@@ -2374,7 +2373,6 @@ void test_geometry_taps() {
             m.snapshot(2, 2).state.textures[0].status == grc::rs2::TextureStatus::Freed,
         "a /4 op naming a freed texture keeps its tombstone");
   const grc::rs2::Transaction full = grc::rs2::make_full(s);
-  check(full.version == grc::rs2::ProtocolVersion::V6, "make_full carries the V6 stamp");
 
   // Skinned triangle arrays and out-of-range axis modes are typed refusals.
   Mirror k;
@@ -2833,7 +2831,6 @@ void test_mesh_add_mesh_and_tombstones() {
         "recreation: the new id arrives and the old tombstone leaves in the same snapshot");
   // The patch between them carries the mesh change: removed 1, entry 3.
   const grc::rs2::Transaction patch = grc::rs2::make_patch(m.snapshot(2, 2).state, cap.state);
-  check(patch.version == grc::rs2::ProtocolVersion::V6, "snapshots are V6");
   m.free_rid(0x500, 4);
   m.mesh_set_custom_aabb(0x500, {1, 1, 0, 1, 1, 0}, 4);
   cap = m.snapshot(4, 4);
@@ -3468,7 +3465,7 @@ void test_material_unresolved_shader_defaults() {
   for (bool adopted : {false, true}) {
     Mirror m;
     bind_root(&m);
-    m.set_hc_shadow(true, ProtocolVersion::V12);
+    m.set_hc_shadow(true, ProtocolVersion::V24);
     m.set_recover(true, true, true);
     // The adopter stages missing texture RIDs before binding defaults; these are scheduling
     // dependencies, rather than the owner-deduplicated diagnostic refusal notes.
@@ -3563,11 +3560,11 @@ void test_material_unresolved_shader_defaults() {
   }
 }
 
-void test_material_unresolved_defaults_below_v12() {
+void test_material_unresolved_default() {
   using namespace grc::rs2;
   Mirror m;
   bind_root(&m);
-  m.set_hc_shadow(true, ProtocolVersion::V12);
+  m.set_hc_shadow(true, ProtocolVersion::V24);
   Mirror::ParticlesOptions options;
   options.enabled = true;
   options.param_arrays = true;
@@ -3587,25 +3584,18 @@ void test_material_unresolved_defaults_below_v12() {
   auto before = m.snapshot(1, 1).state;
   const auto *mat = material(before, 1);
   check(mat && mat->status == MaterialStatus::Unsupported && mat->has_reason &&
-            mat->reason == MaterialReason::UnknownTexture && mat->below_v12 &&
-            mat->below_v12->status == MaterialStatus::Unsupported && mat->below_v12->has_reason &&
-            mat->below_v12->reason == MaterialReason::UnknownTexture,
-        "unresolved default status and reason survive the below-/12 material form");
+            mat->reason == MaterialReason::UnknownTexture,
+        "an unresolved default reports unknown-texture");
   m.shader_set_default_texture_parameter(0x800, "paints", 0, 0, 2);
   auto after = m.snapshot(2, 2).state;
   mat = material(after, 1);
-  check(mat && mat->status == MaterialStatus::Ok && !mat->has_reason && mat->below_v12 &&
-            mat->below_v12->status == MaterialStatus::Unsupported &&
-            mat->below_v12->reason == MaterialReason::ParamType,
-        "cleared default restores each protocol version's own parameter verdict");
-  for (auto version : {ProtocolVersion::V5, ProtocolVersion::V11, ProtocolVersion::V12}) {
-    before.version = after.version = version;
-    check(encode_transaction(make_full(resolve(before, make_patch(before, after)))) ==
-              encode_transaction(make_full(after)),
-          "unresolved default full/patch equality holds at /5, /11 and /12");
-  }
-  check(m.stats().hc_shadow_mismatches == 0,
-        "below-/12 unresolved default cached material equals full walk");
+  check(mat && mat->status == MaterialStatus::Ok && !mat->has_reason,
+        "clearing the unresolved default restores the material");
+  before.version = after.version = ProtocolVersion::V24;
+  check(encode_transaction(make_full(resolve(before, make_patch(before, after)))) ==
+            encode_transaction(make_full(after)),
+        "an unresolved default and its removal agree in full and patch encoding");
+  check(m.stats().hc_shadow_mismatches == 0, "the cached material equals the full walk");
 }
 
 void test_material_items_and_derived_entries() {
@@ -4095,8 +4085,8 @@ void test_hc3_lazy_mesh_surfaces() {
   {
     Snapshot base = s3.state;
     Snapshot cur = s4.state;
-    base.version = grc::rs2::ProtocolVersion::V11;
-    cur.version = grc::rs2::ProtocolVersion::V11;
+    base.version = grc::rs2::ProtocolVersion::V24;
+    cur.version = grc::rs2::ProtocolVersion::V24;
     check(grc::rs2::make_patch(base, cur).meshes.empty() &&
               grc::rs2::make_patch(cur, base).meshes.empty(),
           "HC3: a keyed and a hashed snapshot of the same content patch nothing at /11");
@@ -4104,7 +4094,7 @@ void test_hc3_lazy_mesh_surfaces() {
     const grc::rs::MeshRegionWrite wa = vertex_write(a);
     m.mesh_surface_update_region(0x500, "mesh_surface_update_vertex_region", 0, true, &wa, 6);
     Snapshot moved = m.snapshot(6, 6).state;
-    moved.version = grc::rs2::ProtocolVersion::V11;
+    moved.version = grc::rs2::ProtocolVersion::V24;
     check(grc::rs2::make_patch(cur, moved).meshes.size() == 1,
           "HC3: a changed dynamic mesh is patched against a hashed base");
   }
@@ -4629,11 +4619,11 @@ void test_multimesh_stale_buffer_and_patch() {
   Mirror m;
   mm_scene(&m, mm_options(1u << 20, 3));
   grc::rs::Captured b = m.snapshot(1, 1);
-  b.state.version = grc::rs2::ProtocolVersion::V11;
+  b.state.version = grc::rs2::ProtocolVersion::V24;
   const std::vector<float> f2 = ramp(32, 2.0f);
   m.multimesh_set_buffer(0x700, f2.data(), f2.size(), 2);
   grc::rs::Captured t = m.snapshot(2, 2);
-  t.state.version = grc::rs2::ProtocolVersion::V11;
+  t.state.version = grc::rs2::ProtocolVersion::V24;
   grc::rs2::Transaction p = grc::rs2::make_patch(b.state, t.state);
   check(p.multimeshes.size() == 1 && p.multimesh_buffers_held.empty(),
         "before the frame a buffer change writes its floats");
@@ -4643,47 +4633,10 @@ void test_multimesh_stale_buffer_and_patch() {
   const std::vector<float> f3 = ramp(32, 3.0f);
   m.multimesh_set_buffer(0x700, f3.data(), f3.size(), 3);
   grc::rs::Captured t3 = m.snapshot(3, 3);
-  t3.state.version = grc::rs2::ProtocolVersion::V11;
+  t3.state.version = grc::rs2::ProtocolVersion::V24;
   p = grc::rs2::make_patch(t.state, t3.state);
   check(p.multimeshes.size() == 1 && p.multimesh_buffers_held.size() == 1,
         "stale-buffer: the entry moves (version) but its buffer_f stays null");
-}
-
-// Rule 7 below /11: a /10 connection of a /11 host sees exactly what it saw before PM1 (the
-// hooks' unsupported-op command, its entry, its content_version, no table).
-void test_multimesh_lowered_below_v11() {
-  Mirror with;
-  mm_scene(&with);
-  with.multimesh_allocate_data(0x700, 2, 1, false, false, false, 1);  // unsupported: 3d
-  with.add_multimesh(100, 0x888, 0, 1);                                // unknown
-  Mirror without;
-  bind_root(&without);
-  without.set_v11(v11_options(grc::rs2::MeshDynamicMode::Auto));
-  without.canvas_item_create(100, 1);
-  without.mesh_create(0x500, 1);
-  without.add_unsupported(100, "canvas_item_add_multimesh", 1);
-  without.add_unsupported(100, "canvas_item_add_multimesh", 1);
-  Snapshot a = with.snapshot(1, 1).state;
-  Snapshot b = without.snapshot(1, 1).state;
-  check(item(a, 1)->content_version != item(b, 1)->content_version &&
-            item(a, 1)->content_version_below_v11 == item(b, 1)->content_version,
-        "the /11 digest differs; the below-/11 digest is the pre-PM1 one");
-  a.version = b.version = grc::rs2::ProtocolVersion::V10;
-  check(grc::rs2::encode_transaction(grc::rs2::make_full(a)) ==
-            grc::rs2::encode_transaction(grc::rs2::make_full(b)),
-        "a /10 full transaction of a /11 host with multimeshes is the pre-PM1 one");
-  Snapshot a0 = a;
-  Snapshot b0 = b;
-  with.clear(100, 2);
-  with.add_rect(100, kRect, kRed, false, 2);
-  without.clear(100, 2);
-  without.add_rect(100, kRect, kRed, false, 2);
-  Snapshot a2 = with.snapshot(2, 2).state;
-  Snapshot b2 = without.snapshot(2, 2).state;
-  a2.version = b2.version = grc::rs2::ProtocolVersion::V10;
-  check(grc::rs2::encode_transaction(grc::rs2::make_patch(a0, a2)) ==
-            grc::rs2::encode_transaction(grc::rs2::make_patch(b0, b2)),
-        "and so is a /10 patch");
 }
 
 // HC1, LAR3: the pending queue (Mirror::take_pending_material_refs, which replaced G8m's epoch).
@@ -5014,7 +4967,7 @@ void test_particles_reasons_and_publication() {
   m.clear(101, 4);
   Snapshot s4 = m.snapshot(4, 4).state;
   check(pt_entry(s4, 2) == nullptr, "a tombstone nothing names leaves");
-  s3.version = s4.version = grc::rs2::ProtocolVersion::V12;
+  s3.version = s4.version = grc::rs2::ProtocolVersion::V24;
   const grc::rs2::Transaction p = grc::rs2::make_patch(s3, s4);
   check(p.removed_particles == std::vector<uint32_t>({2}), "removed_particles [2]");
 }
@@ -5034,7 +4987,7 @@ void test_particles_emits_and_drop_restart() {
   const auto r = m.particles_call(0x900, PtOp::Emit, emit, 3);
   check(r.restarts == 1, "the hook log's emit carries the host's true restarts");
   Snapshot s3 = m.snapshot(3, 3).state;
-  s1.version = s2.version = s3.version = grc::rs2::ProtocolVersion::V12;
+  s1.version = s2.version = s3.version = grc::rs2::ProtocolVersion::V24;
   check(grc::rs2::make_full(s2).particle_emits.size() == 2 &&
             grc::rs2::make_full(s3).particle_emits.size() == 1,
         "a full lists its own frame's emits");
@@ -5061,8 +5014,8 @@ void test_particles_emits_and_drop_restart() {
   check(held == grc::rs2::kParticleEmitTail, "the emit tail holds exactly the last 4,096 emits");
 }
 
-// The particle_process_material builtin, its /11 lowering, and a plain Array parameter's form.
-void test_particles_builtin_and_lowering() {
+// The particle_process_material builtin and the wire form of an Array parameter.
+void test_particles_builtin_and_array() {
   using grc::rs2::ShaderStatus;
   Mirror m;
   pt_scene(&m);
@@ -5091,9 +5044,8 @@ void test_particles_builtin_and_lowering() {
   check(before.shaders[0].status == ShaderStatus::Unsupported && !before.shaders[0].has_ppm,
         "unkeyed: shader-mode");
   check(before.materials[0].status == grc::rs2::MaterialStatus::Ok &&
-            before.materials[0].params.size() == 1 && before.materials[0].below_v12 != nullptr &&
-            before.materials[0].below_v12->status == grc::rs2::MaterialStatus::Unsupported,
-        "/12 carries the Array as packed int32; below /12 it stays param-type");
+            before.materials[0].params.size() == 1,
+        "the plain Array is a supported material parameter");
   grc::rs2::BuiltinParticleProcessMaterial key;
   key.emission_shape = 3;
   key.textures = 1u << 8;
@@ -5101,42 +5053,16 @@ void test_particles_builtin_and_lowering() {
   check(m.ppm_candidates().empty(), "a keyed shader is no candidate");
   Snapshot s = m.snapshot(2, 2).state;
   const auto &sh = s.shaders[0];
-  check(sh.status == ShaderStatus::Ok && sh.has_ppm && sh.ppm == key && sh.below_v12 != nullptr &&
-            sh.below_v12->status == ShaderStatus::Unsupported && !sh.below_v12->has_ppm,
-        "keyed: ok at /12, shader-mode below /12");
+  check(sh.status == ShaderStatus::Ok && sh.has_ppm && sh.ppm == key,
+        "the resolved process material has a builtin shader key");
   check(m.stats().ppm_resolved == 1, "counted");
-  Snapshot v11 = s;
-  v11.version = grc::rs2::ProtocolVersion::V11;
-  const grc::rs2::Transaction t = grc::rs2::make_full(v11);
-  check(t.particles.empty() && !t.shaders[0].has_ppm &&
-            t.shaders[0].status == ShaderStatus::Unsupported &&
-            t.materials[0].status == grc::rs2::MaterialStatus::Unsupported,
-        "a /11 viewer of a /12 host: shader-mode, param-type, no particles");
-  // Byte identity of the /11 view with a mirror that never had particles.
-  Mirror without;
-  bind_root(&without);
-  without.set_v11(v11_options(grc::rs2::MeshDynamicMode::Auto));
-  without.set_multimesh(mm_options());
-  without.canvas_item_create(100, 1);
-  without.mesh_create(0x500, 1);
-  without.add_unsupported(100, "canvas_item_add_particles", 1);
-  Mirror with;
-  pt_scene(&with);
-  Snapshot a = with.snapshot(1, 1).state;
-  Snapshot b = without.snapshot(1, 1).state;
-  check(item(a, 1)->content_version != item(b, 1)->content_version &&
-            item(a, 1)->content_version_below_v12 == item(b, 1)->content_version &&
-            item(a, 1)->content_version_below_v11 == item(b, 1)->content_version,
-        "the /12 digest differs; the /11 and /10 digests are the pre-PM5 one");
-  a.version = b.version = grc::rs2::ProtocolVersion::V11;
-  check(grc::rs2::encode_transaction(grc::rs2::make_full(a)) ==
-            grc::rs2::encode_transaction(grc::rs2::make_full(b)),
-        "a /11 full transaction of a /12 host is the pre-PM5 one");
-  a.version = b.version = grc::rs2::ProtocolVersion::V10;
-  check(grc::rs2::encode_transaction(grc::rs2::make_full(a)) ==
-            grc::rs2::encode_transaction(grc::rs2::make_full(b)),
-        "and so is a /10 one");
-  // Disabled (below /12): add_particles stays /11's unsupported-op command.
+  s.version = grc::rs2::ProtocolVersion::V24;
+  const grc::rs2::Transaction t = grc::rs2::make_full(s);
+  check(!t.particles.empty() && t.shaders[0].has_ppm &&
+            t.shaders[0].status == ShaderStatus::Ok &&
+            t.materials[0].status == grc::rs2::MaterialStatus::Ok,
+        "the full transaction carries the particles, builtin shader and material");
+  // Disabled particle capture still marks the drawing command unsupported.
   Mirror off;
   bind_root(&off);
   off.canvas_item_create(100, 1);
@@ -5944,7 +5870,7 @@ int main() {
   test_particles_adopt();
   test_particles_reasons_and_publication();
   test_particles_emits_and_drop_restart();
-  test_particles_builtin_and_lowering();
+  test_particles_builtin_and_array();
   test_ppm_unknown_candidates();
   test_ppm_resolve_candidates();
   test_ppm_queue();
@@ -5952,7 +5878,6 @@ int main() {
   test_multimesh_reasons();
   test_multimesh_publication_and_free();
   test_multimesh_stale_buffer_and_patch();
-  test_multimesh_lowered_below_v11();
   test_v11_mesh_classification();
   test_v11_mesh_modes();
   test_v11_stable_content_version();
@@ -6030,7 +5955,7 @@ int main() {
   test_material_params();
   test_material_params_shared();
   test_material_unresolved_shader_defaults();
-  test_material_unresolved_defaults_below_v12();
+  test_material_unresolved_default();
   test_material_items_and_derived_entries();
   test_canvas_modulate_and_light();
   test_canvas_layers();

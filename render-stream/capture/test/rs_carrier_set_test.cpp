@@ -150,7 +150,7 @@ struct Fake {
   int admit_sp(std::uint32_t local, const std::string &sp) {
     return host->admit_subprotocol(host->host, local, sp.data(), sp.size());
   }
-  void opened(std::uint32_t local, const std::string &sp = "render-stream.13",
+  void opened(std::uint32_t local, const std::string &sp = "render-stream.24",
               const std::string &origin = "") {
     open.insert(local);
     host->opened(host->host, local, sp.data(), sp.size(), origin.data(), origin.size());
@@ -553,7 +553,7 @@ SocketHandle connect_upgrade(std::uint16_t port, int *status) {
   const std::string req =
       "GET /render-stream HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
       "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
-      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: render-stream.1\r\n\r\n";
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: render-stream.24\r\n\r\n";
   if (grc::rs::socket_send(fd, req.data(), req.size()) != static_cast<std::ptrdiff_t>(req.size())) {
     *status = -1;
   }
@@ -579,6 +579,7 @@ void test_ws_shares_admission() {
   CarrierSet set(1, CarrierServices());
   grc::live::ServerConfig config;
   config.max_clients = 4;  // ignored: the set's total (1) decides
+  config.subprotocols = {"render-stream.24"};
   auto ws = std::make_unique<grc::live::WsCarrier>(config, nullptr, 500);
   grc::live::WsCarrier *wsp = ws.get();
   std::string error;
@@ -625,7 +626,7 @@ void test_ws_shares_admission() {
 
 using grc::live::AdmissionPool;
 
-const std::string kViewSp = "render-stream.13";
+const std::string kViewSp = "render-stream.24";
 const std::string kTrackSp = "render-stream-track.1";
 
 CarrierServices track_services() {
@@ -664,14 +665,14 @@ void test_two_pools() {
         "pools: tracks off -> track cap 0, view unchanged");
 
   AdmissionPool pool = AdmissionPool::View;
-  const std::map<std::string, std::string> cfg = {{"subprotocols", "render-stream.13,render-stream.7"},
+  const std::map<std::string, std::string> cfg = {{"subprotocols", "test-view,render-stream.24"},
                                                   {"track_subprotocols", kTrackSp}};
-  check(grc::live::subprotocol_pool(cfg, "render-stream.7", &pool) && pool == AdmissionPool::View,
+  check(grc::live::subprotocol_pool(cfg, "render-stream.24", &pool) && pool == AdmissionPool::View,
         "subprotocol_pool: second view entry");
   check(grc::live::subprotocol_pool(cfg, kTrackSp, &pool) && pool == AdmissionPool::Track,
         "subprotocol_pool: track");
   check(!grc::live::subprotocol_pool(cfg, "render-stream", &pool) &&
-            !grc::live::subprotocol_pool(cfg, "render-stream.1", &pool) &&
+            !grc::live::subprotocol_pool(cfg, "render-stream.25", &pool) &&
             !grc::live::subprotocol_pool(cfg, "", &pool) && !grc::live::subprotocol_pool(cfg, "nope.1", &pool),
         "subprotocol_pool: prefixes, empty and unknown are in neither list");
   check(!grc::live::subprotocol_pool({{"subprotocols", kViewSp}}, kTrackSp, &pool),

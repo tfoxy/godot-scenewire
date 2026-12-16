@@ -33,10 +33,10 @@ function ok(cond: boolean, what: string): void {
   if (!cond) failed++;
 }
 
-function hello7(): string {
+function viewHello(): string {
   return JSON.stringify({
     type: "hello",
-    protocol: "render-stream/7",
+    protocol: "render-stream/24",
     receiver: "carrier-ext",
     receiver_kind: "gsw-canvas",
     credit_stage: "submitted",
@@ -49,6 +49,8 @@ function hello7(): string {
     presentation_css_w: 640,
     presentation_css_h: 360,
     dpr_milli: 1000,
+    texture_encodings: "decoded",
+    gpu_formats: "rgba8",
   });
 }
 
@@ -117,12 +119,12 @@ interface WsResult {
 function wsClient(port: number): Promise<WsResult> {
   const ws = new WebSocket(
     `ws://127.0.0.1:${port}/render-stream`,
-    "render-stream.7",
+    "render-stream.24",
   );
   ws.binaryType = "arraybuffer";
   const messages: Uint8Array[] = [];
   return new Promise<WsResult>((res) => {
-    ws.onopen = () => ws.send(hello7());
+    ws.onopen = () => ws.send(viewHello());
     ws.onmessage = (e) => {
       if (typeof e.data !== "string")
         messages.push(new Uint8Array(e.data as ArrayBuffer));
@@ -145,7 +147,7 @@ function upgradeStatus(port: number): Promise<number> {
         Upgrade: "websocket",
         "Sec-WebSocket-Version": "13",
         "Sec-WebSocket-Key": Buffer.from("carrier-ext-key!").toString("base64"),
-        "Sec-WebSocket-Protocol": "render-stream.7",
+        "Sec-WebSocket-Protocol": "render-stream.24",
       },
     });
     req.on("response", (r) => {
@@ -173,7 +175,7 @@ function tapByCarrier(dir: string): Map<string, Buffer> {
       if (!line.includes('"open"')) continue;
       const rec = JSON.parse(line) as { carrier?: string };
       if (rec.carrier) {
-        const s = join(tap, `stream-${m[1]}.rs2`);
+        const s = join(tap, `stream-${m[1]}.rs24`);
         out.set(rec.carrier, existsSync(s) ? readFileSync(s) : Buffer.alloc(0));
       }
     }

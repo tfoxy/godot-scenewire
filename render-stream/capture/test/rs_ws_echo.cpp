@@ -111,6 +111,7 @@ class TestResourceSource : public grc::live::ResourceSource {
 
 int main(int argc, char **argv) {
   grc::live::ServerConfig config;
+  config.subprotocols = {"render-stream.24"};
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     auto value_of = [&](const char *flag) -> const char * {

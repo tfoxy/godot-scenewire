@@ -31,7 +31,6 @@ function harness(
 ) {
   const memory = new WebAssembly.Memory({ initial: 1 });
   const instances: FakeGswRs[] = [];
-  let throws = false;
   class FakeGswRs {
     readonly options: { live_protocol: number };
     readonly ptr: number;
@@ -70,7 +69,6 @@ function harness(
       protocol === this.options.live_protocol ? 0 : -1,
     );
     constructor(_canvas: HTMLCanvasElement, options: string) {
-      if (throws) throw new Error("build failed");
       this.options = JSON.parse(options);
       this.ptr = 256 + instances.length * 256;
       const stats = new Uint32Array(
@@ -141,7 +139,7 @@ function harness(
     mod,
     memory,
     build,
-    12,
+    24,
     "zstd",
     16777216,
     pacing,
@@ -152,9 +150,6 @@ function harness(
     instances,
     build,
     coding,
-    failBuild: (on: boolean) => {
-      throws = on;
-    },
   };
 }
 
@@ -169,7 +164,7 @@ describe("WasmStreamCore diagnostics", () => {
       residency: () => core.residency(),
     });
     expect(h.loop.stats().cover).toBeUndefined();
-    core.beginConnection(12);
+    core.beginConnection(24);
     Object.assign(instances[0], {
       cover_json: () =>
         JSON.stringify({
@@ -211,8 +206,8 @@ describe("WasmStreamCore flip-books", () => {
     true,
   ])("reads the optional payload suffix with grant %s", (grant) => {
     const { core, instances, memory } = harness();
-    core.beginConnection(22);
-    const g = instances[1];
+    core.beginConnection(24);
+    const g = instances[0];
     const suffix = vi.fn(() => 1);
     const tick = vi.fn(() => 7);
     Object.assign(g, {
@@ -248,70 +243,33 @@ describe("WasmStreamCore flip-books", () => {
 });
 
 describe("WasmStreamCore cached static subtrees", () => {
-  it("keeps hold modes on legacy wasm and resends raise to supporting wasm", () => {
+  it.each([
+    true,
+    false,
+  ])("forwards override modes with raise support %s", (supportsRaise) => {
     const { core, instances } = harness();
+    if (supportsRaise) instances[0].override_raise_supported = () => true;
     core.receive(bytes, false);
-    const ids = new Uint32Array([2, 3, 4]);
     const vals = new Float32Array(48);
     vals[11] = 4;
     vals[27] = 5;
     vals[43] = 6;
-    core.setOverrides(ids, vals);
+    core.setOverrides(new Uint32Array([2, 3, 4]), vals);
     const modes = (v: Float32Array) => [v[11], v[27], v[43]];
-    expect(modes(instances[0].set_overrides.mock.calls[0][1])).toEqual([
-      0, 1, 2,
-    ]);
+    expect(modes(instances[0].set_overrides.mock.calls[0][1])).toEqual(
+      supportsRaise ? [4, 5, 6] : [0, 1, 2],
+    );
     expect(modes(vals)).toEqual([4, 5, 6]);
-
-    core.beginConnection(14);
-    instances[1].override_raise_supported = () => true;
-    core.receive(bytes, false);
-    expect(modes(instances[1].set_overrides.mock.calls[0][1])).toEqual([
-      4, 5, 6,
-    ]);
-
-    core.beginConnection(15);
-    core.receive(bytes, false);
-    expect(modes(instances[2].set_overrides.mock.calls[0][1])).toEqual([
-      0, 1, 2,
-    ]);
   });
 
-  it("re-sends a snapshot of the override table after a protocol swap", () => {
+  it("keeps override settings across same-protocol reconnects", () => {
     const { core, instances } = harness();
     core.receive(bytes, false);
-    const ids = new Uint32Array([2, 3]);
-    const vals = new Float32Array(32);
-    vals[11] = 2;
-    vals[27] = 1;
-    core.setOverrides(ids, vals);
-    ids.fill(0);
-    vals.fill(0);
-    core.beginConnection(14);
-    expect(instances[1].set_overrides).not.toHaveBeenCalled();
-    core.receive(bytes, false);
-    const [sentIds, sentVals] = instances[1].set_overrides.mock.calls[0];
-    expect([...sentIds]).toEqual([2, 3]);
-    expect(sentVals[11]).toBe(2);
-    expect(sentVals[27]).toBe(1);
-    core.beginConnection(14); // A URL-only reconnect keeps its instance and table.
-    expect(instances[1].set_overrides).toHaveBeenCalledTimes(1);
-    core.setOverrides(new Uint32Array(0), new Float32Array(0));
-    core.beginConnection(15);
-    core.receive(bytes, false);
-    expect(instances[2].set_overrides).not.toHaveBeenCalled();
-  });
-
-  it("does no override copy on an empty swap and forgets the table on reset", () => {
-    const { core, instances } = harness();
-    core.beginConnection(14);
-    core.receive(bytes, false);
-    expect(instances[1].set_overrides).not.toHaveBeenCalled();
     core.setOverrides(new Uint32Array([2]), new Float32Array(16));
-    core.reset(true);
-    core.beginConnection(15);
+    core.beginConnection(24);
     core.receive(bytes, false);
-    expect(instances[2].set_overrides).not.toHaveBeenCalled();
+    expect(instances[0].set_overrides).toHaveBeenCalledTimes(1);
+    expect(instances).toHaveLength(1);
   });
 
   it("adapts optional invalidation and diagnostics only when requested", () => {
@@ -351,7 +309,8 @@ describe("WasmStreamCore cached static subtrees", () => {
     Object.assign(h.core, { staticCacheStats: () => core.staticCacheStats() });
     expect(h.loop.stats().staticCache).toEqual(report);
     expect(stats).toHaveBeenCalledTimes(2);
-    core.beginConnection(14); // Old wasm after a replacement has neither optional export.
+    Reflect.deleteProperty(instances[0], "invalidate_static");
+    Reflect.deleteProperty(instances[0], "static_cache_json");
     expect(core.invalidateStatic(2)).toBe(false);
     expect(core.staticCacheStats()).toBeUndefined();
     expect(h.loop.stats().staticCache).toBeUndefined();
@@ -407,7 +366,7 @@ describe("WasmStreamCore executor preparation", () => {
     expect(core.residency()?.decodedTextureBytes).toBeUndefined();
   });
 
-  it("adapts stage return codes and uses the current instance after protocol replacement", () => {
+  it("adapts stage return codes with and without the optional exports", () => {
     const { core, instances } = harness();
     const begin = vi.fn(() => 0);
     const step = vi.fn().mockReturnValueOnce(1).mockReturnValue(0);
@@ -419,8 +378,8 @@ describe("WasmStreamCore executor preparation", () => {
     expect(begin).toHaveBeenCalledTimes(1);
     expect(core.prepareStep()).toBe(false);
     expect(core.prepareStep()).toBe(true);
-    core.beginConnection(14);
-    expect(instances[0].free).toHaveBeenCalledTimes(1);
+    Reflect.deleteProperty(instances[0], "prepare_executor");
+    Reflect.deleteProperty(instances[0], "prepare_step");
     core.prepareExecutor();
     expect(core.prepareStep()).toBe(true); // Older wasm has neither export.
     expect(step).toHaveBeenCalledTimes(2);
@@ -471,10 +430,9 @@ describe("WasmStreamCore program links (J1)", () => {
   it("turns the background link on for every instance it builds", () => {
     const { core, instances } = harness();
     expect(instances[0].set_async_programs).toHaveBeenCalledWith(true);
-    core.beginConnection(14);
-    expect(instances[1].set_async_programs).toHaveBeenCalledWith(true);
     expect(libRs).toContain("pub fn set_async_programs(");
     expect(libRs).toContain("pub fn poll_programs(");
+    core.dispose();
   });
 
   it("answers whether a link settled (ready or failed)", () => {
@@ -489,7 +447,7 @@ describe("WasmStreamCore program links (J1)", () => {
     expect(instances[0].poll_programs).toHaveBeenCalledTimes(4);
   });
 
-  it("exposes program counters through stats and resets them with a new wasm instance", () => {
+  it("exposes program counters across reconnect and redefinition", () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     const { core, instances } = harness();
     const h = loopHarness();
@@ -525,15 +483,6 @@ describe("WasmStreamCore program links (J1)", () => {
         identical_glsl: 1,
       });
       expect(snapshot?.defined).toBe(2);
-      core.beginConnection(14);
-      attach(1);
-      core.revisit(3);
-      expect(h.loop.stats().programs).toEqual({
-        defined: 1,
-        refused: 0,
-        library_reads: 0,
-        identical_glsl: 0,
-      });
     } finally {
       h.loop.dispose();
       core.dispose();
@@ -822,8 +771,6 @@ describe("WasmStreamCore backing scale", () => {
     expect(instances[0].set_backing_scale).toHaveBeenCalledTimes(calls);
     expect(core.settleParticles(1)).toBe(true);
     expect(core.settleParticles(1)).toBe(false);
-    core.beginConnection(14);
-    expect(instances[1].set_backing_scale).toHaveBeenLastCalledWith(0.5);
     for (const invalid of [0, -1, 2, NaN, Infinity]) {
       expect(() => core.setBackingScale(invalid)).toThrow(TypeError);
     }
@@ -876,42 +823,36 @@ describe("WasmStreamCore backing scale", () => {
 });
 
 describe("WasmStreamCore uploaded pixel release", () => {
-  it("forwards the setting and preserves it across instance recreation", () => {
+  it("forwards the setting", () => {
     const { core, instances } = harness();
     core.setReleaseUploaded(true);
     expect(instances[0].set_release_uploaded).toHaveBeenLastCalledWith(true);
-    core.beginConnection(13);
-    expect(instances[1].set_release_uploaded).toHaveBeenLastCalledWith(true);
     core.setReleaseUploaded(false);
-    expect(instances[1].set_release_uploaded).toHaveBeenLastCalledWith(false);
+    expect(instances[0].set_release_uploaded).toHaveBeenLastCalledWith(false);
   });
 });
 
 describe("WasmStreamCore cover tiles", () => {
-  it("forwards toggles and preserves them across instance recreation", () => {
+  it("forwards toggles", () => {
     const { core, instances } = harness();
     expect(instances[0].options).not.toHaveProperty("coverTiles");
     core.setCoverTiles(false);
     expect(instances[0].set_cover_tiles).toHaveBeenLastCalledWith(false);
-    core.beginConnection(14);
-    expect(instances[1].set_cover_tiles).toHaveBeenLastCalledWith(false);
     core.setCoverTiles(true);
-    expect(instances[1].set_cover_tiles).toHaveBeenLastCalledWith(true);
-    instances[1].set_cover_tiles = undefined;
+    expect(instances[0].set_cover_tiles).toHaveBeenLastCalledWith(true);
+    instances[0].set_cover_tiles = undefined;
     expect(() => core.setCoverTiles(false)).not.toThrow();
     core.dispose();
   });
 });
 
 describe("WasmStreamCore damage redraw", () => {
-  it("forwards toggles to wasm and retains the option after a protocol rebuild", () => {
+  it("forwards toggles to wasm", () => {
     const { core, instances } = harness();
     core.setDamageRedraw(true);
     expect(instances[0].set_damage_redraw).toHaveBeenLastCalledWith(true);
-    core.beginConnection(14);
-    expect(instances[1].set_damage_redraw).toHaveBeenLastCalledWith(true);
     core.setDamageRedraw(false);
-    expect(instances[1].set_damage_redraw).toHaveBeenLastCalledWith(false);
+    expect(instances[0].set_damage_redraw).toHaveBeenLastCalledWith(false);
     core.dispose();
   });
 });
@@ -975,62 +916,46 @@ describe("damage limits override", () => {
     expect(() => checkDamageLimits(value)).toThrow(message);
   });
 
-  it("forwards limits to wasm, clears them and reapplies them after a protocol rebuild", () => {
+  it("forwards limits to wasm, clears them", () => {
     const { core, instances } = harness();
     expect(instances[0].set_damage_limits).not.toHaveBeenCalled();
-    core.beginConnection(14);
-    expect(instances[1].set_damage_limits).not.toHaveBeenCalled();
     core.setDamageLimits({ regionsMax: 1, callsMax: Number.POSITIVE_INFINITY });
-    expect(instances[1].set_damage_limits).toHaveBeenLastCalledWith(
-      1,
-      undefined,
-      Number.POSITIVE_INFINITY,
-    );
-    core.beginConnection(13);
-    expect(instances[2].set_damage_limits).toHaveBeenLastCalledWith(
+    expect(instances[0].set_damage_limits).toHaveBeenLastCalledWith(
       1,
       undefined,
       Number.POSITIVE_INFINITY,
     );
     core.setDamageLimits(null);
-    expect(instances[2].set_damage_limits).toHaveBeenLastCalledWith(
+    expect(instances[0].set_damage_limits).toHaveBeenLastCalledWith(
       undefined,
       undefined,
       undefined,
     );
-    core.beginConnection(14);
-    expect(instances[3].set_damage_limits).not.toHaveBeenCalled();
-    instances[3].set_damage_limits = undefined;
+    instances[0].set_damage_limits = undefined;
     expect(() => core.setDamageLimits({ areaMax: 0.2 })).not.toThrow();
     core.dispose();
   });
 });
 
 describe("WasmStreamCore item texture uploads", () => {
-  it("reapplies a granted context setting when the wasm instance is replaced", () => {
+  it("forwards a granted context setting to wasm", () => {
     const { core, instances } = harness();
     expect(instances[0].set_respecify_items).not.toHaveBeenCalled();
-    core.beginConnection(14);
-    expect(instances[1].set_respecify_items).not.toHaveBeenCalled();
 
     core.enableItemRespecification();
-    expect(instances[1].set_respecify_items).toHaveBeenCalledExactlyOnceWith(
+    expect(instances[0].set_respecify_items).toHaveBeenCalledExactlyOnceWith(
       true,
     );
-    core.beginConnection(12);
-    expect(instances[2].set_respecify_items).toHaveBeenCalledExactlyOnceWith(
-      true,
-    );
-    instances[2].set_respecify_items = undefined;
+    instances[0].set_respecify_items = undefined;
     expect(() => core.enableItemRespecification()).not.toThrow();
     core.dispose();
   });
 });
 
 describe("WasmStreamCore motion facts", () => {
-  it("reads the facts block only while measuring, and keeps the measure across instances", () => {
+  it("reads the facts block while measuring", () => {
     const { core, memory, instances } = harness();
-    core.beginConnection(12);
+    core.beginConnection(24);
     expect(core.motion()).toBeNull();
     expect(core.setMotion(true)).toBe(true);
     expect(instances[0].set_motion).toHaveBeenCalledWith(true);
@@ -1043,11 +968,8 @@ describe("WasmStreamCore motion facts", () => {
       maxPx: 0.25,
       colorStep: 0.5,
     });
-    // A rebuilt instance (another protocol) measures from the start.
-    core.beginConnection(14);
-    expect(instances[1].set_motion).toHaveBeenCalledWith(true);
     expect(core.setMotion(false)).toBe(true);
-    expect(instances[1].set_motion).toHaveBeenLastCalledWith(false);
+    expect(instances[0].set_motion).toHaveBeenLastCalledWith(false);
     expect(core.motion()).toBeNull();
     // MOTION_FIELDS is lib.rs `MotionFacts`, field for field (`#[repr(C)]`).
     const block = /pub struct MotionFacts \{([^}]*)\}/.exec(libRs)?.[1] ?? "";
@@ -1069,7 +991,7 @@ describe("WasmStreamCore motion facts", () => {
 
   it("reads the animation measures when the block holds them, and only then", () => {
     const { core, memory, instances } = harness(true, true);
-    core.beginConnection(12);
+    core.beginConnection(24);
     core.setMotion(true);
     const at = instances[0].ptr + 128;
     new Uint32Array(memory.buffer, at, 2).set([7, 0]);
@@ -1085,7 +1007,7 @@ describe("WasmStreamCore motion facts", () => {
     core.dispose();
     // A core whose block ends after `color_step` reports no animation measures.
     const old = harness(true, false);
-    old.core.beginConnection(12);
+    old.core.beginConnection(24);
     old.core.setMotion(true);
     const o = old.instances[0].ptr + 128;
     new Float32Array(old.memory.buffer, o + 16, 2).set([40, 0.75]);
@@ -1095,7 +1017,7 @@ describe("WasmStreamCore motion facts", () => {
 
   it("answers that a core built without the measure cannot measure", () => {
     const { core } = harness(false);
-    core.beginConnection(12);
+    core.beginConnection(24);
     expect(core.setMotion(true)).toBe(false);
     expect(core.motion()).toBeNull();
     core.dispose();
@@ -1105,36 +1027,30 @@ describe("WasmStreamCore motion facts", () => {
 describe("WasmStreamCore session protocol", () => {
   it("keeps the instance and its payloads on the same protocol", () => {
     const { core, instances, build, coding } = harness();
-    core.beginConnection(12);
-    core.beginConnection(12);
+    core.beginConnection(24);
+    core.beginConnection(24);
     expect(build).toHaveBeenCalledTimes(1);
     expect(instances[0].free).not.toHaveBeenCalled();
     expect(coding[0].free).toHaveBeenCalledTimes(1);
     core.dispose();
   });
 
-  it("frees once and builds once for a different protocol, validating the new session", () => {
-    const { core, instances, build, coding } = harness();
-    core.beginConnection(12);
-    core.setLogRemoved(true);
-    core.beginConnection(14);
-    expect(build.mock.calls).toEqual([[12], [14]]);
-    expect(instances.map((g) => g.options.live_protocol)).toEqual([12, 14]);
-    expect(instances[0].free).toHaveBeenCalledTimes(1);
-    expect(coding[0].free).toHaveBeenCalledTimes(1);
-    expect(instances[1].set_log_removed).toHaveBeenCalledWith(true);
-    expect(core.receive(bytes, false)).toEqual({
+  it("validates the current session and reports a session error", () => {
+    const { core, instances } = harness();
+    core.beginConnection(24);
+    instances[0].live_session.mockReturnValueOnce(-1);
+    expect(() => core.receive(bytes, false)).toThrow("wrong protocol");
+    expect(core.receive(bytes, false)).toMatchObject({
       kind: "session",
-      meta: { protocol: "render-stream/14" },
+      meta: { protocol: "render-stream/24" },
     });
-    expect(instances[1].live_session).toHaveBeenCalledWith(3, 14);
+    expect(instances[0].live_session).toHaveBeenLastCalledWith(3, 24);
     core.dispose();
-    expect(instances.map((g) => g.free.mock.calls.length)).toEqual([1, 1]);
   });
 
   it("reads the last apply's walk facts from the stats block", () => {
     const { core, memory, instances } = harness();
-    core.beginConnection(12);
+    core.beginConnection(24);
     const stats = new Uint32Array(
       memory.buffer,
       instances[0].ptr,
@@ -1167,49 +1083,6 @@ describe("WasmStreamCore session protocol", () => {
     expect(fields).toEqual([...STAT_FIELDS]);
     expect(block.match(/^\s*pub /gm)).toHaveLength(STAT_FIELDS.length);
     core.dispose();
-  });
-
-  it("drops the old stats view and decoded bytes when rebuilding", () => {
-    const { core } = harness();
-    core.beginConnection(12);
-    expect(core.receive(bytes, true, true)).toMatchObject({ seq: 1 });
-    expect(core.takeDecoded()).toEqual(new Uint8Array(bytes));
-    core.beginConnection(13);
-    expect(core.takeDecoded()).toBeNull();
-    expect(core.receive(bytes, true)).toMatchObject({ seq: 2 });
-    core.dispose();
-  });
-
-  it("leaves a throwing build rebuildable without using or freeing the old instance again", () => {
-    const { core, instances, build, coding, failBuild } = harness();
-    core.beginConnection(12);
-    failBuild(true);
-    expect(() => core.beginConnection(13)).toThrow("build failed");
-    expect(instances[0].free).toHaveBeenCalledTimes(1);
-    expect(coding[0].free).toHaveBeenCalledTimes(1);
-    core.reset(true);
-    expect(instances[0].live_reset).not.toHaveBeenCalled();
-    expect(core.queryItem(7)).toHaveLength(0);
-    expect(core.itemVisible(7)).toBe(false);
-    expect(core.queryControlRect(7)).toEqual([]);
-    expect(core.querySubtreeRect(7)).toEqual([]);
-    expect(core.queryChildren(7)).toEqual(new Uint32Array(0));
-    expect(core.hitTest(1, 1)).toBeNull();
-    expect(core.toGame(1, 1)).toEqual([]);
-    expect(() =>
-      core.setHitFilters(new Uint32Array([7]), new Uint8Array([1])),
-    ).not.toThrow();
-    expect(() => core.setPickOrder("tree")).not.toThrow();
-    expect(() => core.receive(bytes, false)).toThrow();
-    failBuild(false);
-    core.beginConnection(13);
-    expect(build.mock.calls).toEqual([[12], [13], [13]]);
-    expect(core.receive(bytes, false)).toMatchObject({
-      meta: { protocol: "render-stream/13" },
-    });
-    core.dispose();
-    core.dispose();
-    expect(instances.map((g) => g.free.mock.calls.length)).toEqual([1, 1]);
   });
 });
 
@@ -1304,7 +1177,7 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     }
     const mod = { GswRs: FakeQueryCore } as unknown as GswRsModule;
     const build = vi.fn(() => new FakeQueryCore() as unknown as GswRs);
-    const core = new WasmStreamCore(mod, memory, build, 12, "", 0);
+    const core = new WasmStreamCore(mod, memory, build, 24, "", 0);
     return { core, memory, instances };
   }
 
@@ -1428,21 +1301,14 @@ describe("WasmStreamCore item queries (I1/I2)", () => {
     core.dispose();
   });
 
-  it("moves the epoch with the instance's and past it on a new instance", () => {
+  it("moves the query epoch with wasm and advances it on disposal", () => {
     const { core, instances } = queryHarness();
-    const e0 = core.queryEpoch();
-    expect(core.queryEpoch()).toBe(e0);
+    const initial = core.queryEpoch();
+    expect(core.queryEpoch()).toBe(initial);
     instances[0].epoch = 3;
-    const e1 = core.queryEpoch();
-    expect(e1).toBe(e0 + 3);
-    core.beginConnection(13); // a new instance, its epoch 0 again
-    expect(instances).toHaveLength(2);
-    const e2 = core.queryEpoch();
-    expect(e2).toBeGreaterThan(e1);
-    instances[1].epoch = 1;
-    expect(core.queryEpoch()).toBe(e2 + 1);
+    expect(core.queryEpoch()).toBe(initial + 3);
     core.dispose();
-    expect(core.queryEpoch()).toBeGreaterThan(e2 + 1);
+    expect(core.queryEpoch()).toBeGreaterThan(initial + 3);
   });
 });
 
@@ -1501,7 +1367,7 @@ describe("WasmStreamCore unavailable payloads", () => {
   });
 });
 
-describe("WasmStreamCore resource hints (render-stream/15)", () => {
+describe("WasmStreamCore resource hints", () => {
   const h1 = "a".repeat(64);
   const h2 = "b".repeat(64);
   const vh = "c".repeat(64);
@@ -1526,8 +1392,8 @@ describe("WasmStreamCore resource hints (render-stream/15)", () => {
 
   it("maps ACCEPT_RESOURCE_HINT to a hint message with the core's held/named bits", () => {
     const { core, instances } = harness();
-    core.beginConnection(15);
-    const g = instances[1];
+    core.beginConnection(24);
+    const g = instances[0];
     g.code = 6;
     g.meta = JSON.stringify(hintMeta);
     g.state = 2;
@@ -1562,8 +1428,8 @@ describe("WasmStreamCore resource hints (render-stream/15)", () => {
 
   it("maps ACCEPT_RESOURCE_UNHINT to an unhint without asking the hint state", () => {
     const { core, instances } = harness();
-    core.beginConnection(15);
-    const g = instances[1];
+    core.beginConnection(24);
+    const g = instances[0];
     g.code = 7;
     g.meta = JSON.stringify({ type: "resource_unhint", hash: h2, blocks: [] });
     expect(core.receive(bytes, true)).toEqual({ kind: "unhint", hash: h2 });
@@ -1573,9 +1439,9 @@ describe("WasmStreamCore resource hints (render-stream/15)", () => {
 
   it("selects through the optional wasm export and tolerates an older core", () => {
     const { core, instances } = harness();
-    core.beginConnection(15);
+    core.beginConnection(24);
     expect(core.hintSelect).toBeUndefined();
-    const g = instances[1] as (typeof instances)[number] & {
+    const g = instances[0] as (typeof instances)[number] & {
       hint_select?: (hash: string) => string;
     };
     g.hint_select = vi.fn(() =>
@@ -1594,9 +1460,9 @@ describe("WasmStreamCore resource hints (render-stream/15)", () => {
 
   it("splits hint_refs into hashes", () => {
     const { core, instances } = harness();
-    core.beginConnection(15);
+    core.beginConnection(24);
     expect(core.hintRefs()).toEqual([]);
-    instances[1].refs = h1 + h2;
+    instances[0].refs = h1 + h2;
     expect(core.hintRefs()).toEqual([h1, h2]);
     core.dispose();
   });
@@ -1799,14 +1665,12 @@ describe("WasmStreamCore idle particle lifecycle", () => {
     "dispose",
     "reset",
     "session",
-    "rebuild",
   ])("cancels before %s releases the simulation", (action) => {
     const h = settling();
     const late = [...h.tasks][0];
     if (action === "dispose") h.core.dispose();
     else if (action === "reset") h.core.reset(true);
-    else if (action === "session") h.core.receive(bytes, false);
-    else h.core.beginConnection(14);
+    else h.core.receive(bytes, false);
     expect(h.tasks.size).toBe(0);
     late();
     expect(h.uploads).toHaveBeenCalledOnce();
@@ -1837,7 +1701,7 @@ describe("damage diagnostics", () => {
     36 * 4,
   ])("omits incomplete damage samples with a stats byte length of %s", (len) => {
     const { core, memory, instances } = harness();
-    core.beginConnection(12);
+    core.beginConnection(24);
     const g = instances[0];
     g.stats_len = len === undefined ? undefined : () => len;
     // An older core owns only the 33-word prefix. The adjacent allocation is nonzero.
@@ -1858,7 +1722,7 @@ describe("damage diagnostics", () => {
 
   it("reads the successful draw's fields without allocating another result", () => {
     const { core, memory, instances } = harness();
-    core.beginConnection(12);
+    core.beginConnection(24);
     const write = (us: number) => {
       const st = new Uint32Array(
         memory.buffer,
@@ -1900,7 +1764,7 @@ describe("damage diagnostics", () => {
 
   it("reports zero reason counters from a core whose block ends at use_programs", () => {
     const { core, memory, instances } = harness();
-    core.beginConnection(12);
+    core.beginConnection(24);
     const g = instances[0];
     const words = STAT_FIELDS.indexOf("use_programs") + 1;
     g.stats_len = () => words * 4;

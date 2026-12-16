@@ -118,10 +118,7 @@ try {
   );
   writeFileSync(join(a.dir, "decoded.rs"), bytes);
   const frameBySeq = new Map<number, number>();
-  for (const r of splitRecords(
-    bytes,
-    a.mode === "pure" || a.mode === "tag1" ? 13 : 14,
-  ).records) {
+  for (const r of splitRecords(bytes, 24).records) {
     const n = new DataView(r.bytes.buffer, r.bytes.byteOffset).getUint32(
       4,
       true,

@@ -119,7 +119,7 @@ export async function runG8ctsp(
       const res = adoptionResources(await result(leg));
       problems = adoptProblems(
         res,
-        await loadRecording(dir(leg), 8),
+        await loadRecording(dir(leg), 24),
         expected,
         await validateSinkProblems(dir(leg)),
       );
@@ -149,7 +149,7 @@ export async function runG8ctsp(
       problems = ["late/capture did not run"];
     } else {
       const r = adoptNamedProblems(
-        (await loadRecording(dir(leg), 8)).rec,
+        (await loadRecording(dir(leg), 24)).rec,
         expected.canvas_count,
       );
       problems = r.problems;
@@ -174,7 +174,7 @@ export async function runG8ctsp(
     } else {
       problems = faultProblems(
         adoptionResources(await result(leg)),
-        await loadRecording(dir(leg), 8),
+        await loadRecording(dir(leg), 24),
         await validateSinkProblems(dir(leg)),
       );
     }
@@ -188,7 +188,7 @@ export async function runG8ctsp(
   }
 
   // --- the receiver side: the adopted diffuse is resident and drawn --------------------------------
-  const cap = await loadRecording(dir("late/capture"), 8);
+  const cap = await loadRecording(dir("late/capture"), 24);
   const diffuses = cap.rec ? adoptedDiffuses(cap.rec) : [];
   report.diffuses = diffuses.length > 0 ? diffuses : null;
 

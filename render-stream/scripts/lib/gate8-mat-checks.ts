@@ -520,7 +520,8 @@ export async function runG8m(
     );
   }
 
-  const load = async (leg: string) => loadRecording(join(root, leg, "capture"));
+  const load = async (leg: string) =>
+    loadRecording(join(root, leg, "capture"), 24);
   const born = await load("born");
   const late = await load("late");
   const deferred = await load("deferred");
@@ -553,7 +554,7 @@ export async function runG8m(
     return ["main", "rel", "spare"].includes(shader) ? "adopted" : null;
   };
 
-  // --- g8m-wire: both recordings validate at /8, late declares adoption --------------------
+  // --- g8m-wire: both recordings validate at /24, late declares adoption --------------------
   {
     const problems: string[] = [];
     for (const [name, r] of [["born", born], ...adopted] as const) {
@@ -561,9 +562,9 @@ export async function runG8m(
         problems.push(r.error ?? `${name}: no recording`);
         continue;
       }
-      const errors = validateRecording(r.bytes, 8);
+      const errors = validateRecording(r.bytes, 24);
       if (errors.length > 0)
-        problems.push(`${name}: invalid /8 recording: ${errors[0]}`);
+        problems.push(`${name}: invalid /24 recording: ${errors[0]}`);
     }
     if (born.rec)
       for (const t of born.rec.transactions)
@@ -596,7 +597,7 @@ export async function runG8m(
     checks.push(
       check(
         "g8m-wire",
-        "the born, late and (LAR3) deferred /8 recordings validate; born publishes no adopted shader or material; in the late and deferred captures no transaction carries an unknown-material or unsupported-material entry or a material that is not ok (every pre-arm reference resolved before its transaction)",
+        "the born, late and (LAR3) deferred /24 recordings validate; born publishes no adopted shader or material; in the late and deferred captures no transaction carries an unknown-material or unsupported-material entry or a material that is not ok (every pre-arm reference resolved before its transaction)",
         born.bytes || late.bytes ? problems : null,
       ),
     );
@@ -801,9 +802,9 @@ export async function runG8m(
           ?.shaders_include_refused;
       if (n !== 1) problems.push(`shaders_include_refused ${n}, expected 1`);
       if (fault.bytes) {
-        const errors = validateRecording(fault.bytes, 8);
+        const errors = validateRecording(fault.bytes, 24);
         if (errors.length > 0)
-          problems.push(`invalid /8 recording: ${errors[0]}`);
+          problems.push(`invalid /24 recording: ${errors[0]}`);
       }
       const rect = expected.include_refused.rect;
       for (const cp of expected.checkpoints) {
@@ -828,7 +829,7 @@ export async function runG8m(
     checks.push(
       check(
         "adopt-include-refused",
-        `with GRC_ADOPT_FAULT=no-include-path (the temporary Shader gets no path, D11 as written) the relative #include cannot resolve: ${expected.include_refused.item}'s shader publishes adopted, unsupported / shader-adopt-include with no code, the item carries unsupported-material, every other material equals the late capture's, the recording validates at /8, and the receiver differs from the reference only inside ${expected.include_refused.item} (drawn without its material)`,
+        `with GRC_ADOPT_FAULT=no-include-path (the temporary Shader gets no path, D11 as written) the relative #include cannot resolve: ${expected.include_refused.item}'s shader publishes adopted, unsupported / shader-adopt-include with no code, the item carries unsupported-material, every other material equals the late capture's, the recording validates at /24, and the receiver differs from the reference only inside ${expected.include_refused.item} (drawn without its material)`,
         problems,
       ),
     );

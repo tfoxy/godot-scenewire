@@ -413,9 +413,9 @@ export function evaluateLoweringPredictions(
   const after = settle(3)?.meta.items.find((i) => i.id === l2);
   if (!before || !after) problems.push("L2 missing at steps 2/3");
   else {
-    if (!(after.content_version > before.content_version))
+    if (after.content_version !== before.content_version)
       problems.push(
-        `L2 content_version ${before.content_version} -> ${after.content_version}: expected a redraw at step 3`,
+        `L2 content_version ${before.content_version} -> ${after.content_version}: expected a stable command digest at step 3`,
       );
     if (JSON.stringify(after.commands) !== JSON.stringify(before.commands))
       problems.push("L2's commands differ across step 3 (antialiased = true)");

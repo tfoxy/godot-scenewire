@@ -305,7 +305,7 @@ async function buildProvenance(
       hooks_planned: Object.keys(calibration?.slots ?? {}).length,
     },
     receiver,
-    protocol: "render-stream/7",
+    protocol: "render-stream/24",
     display: {
       compositor: "gamescope",
       version: gamescopeVersion(),

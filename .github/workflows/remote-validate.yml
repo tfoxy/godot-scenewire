@@ -476,7 +476,7 @@ jobs:
             # find -P (the default) lists symlinks without following them.
             ( cd "$run/run" 2>/dev/null &&
               timeout 120 find . -type f \( -name applied.json -o -name live-summary.json \
-                -o -name stdout.log -o -name stderr.log -o -name steps.jsonl -o -name live.json -o -name 'recording*.rs9' -o -name result.json \) \
+                -o -name stdout.log -o -name stderr.log -o -name steps.jsonl -o -name live.json -o -name 'recording*.rs24' -o -name result.json \) \
                 -size -300k -print 2>/dev/null | head -600 |
                 timeout 120 cpio -pdm --quiet "$ev/legs" 2>/dev/null )
           done

@@ -18,9 +18,9 @@
 # warm, replay, stall, reconnect and animate legs, and the unpin, drop-resource and live
 # wrong-hash sabotages), g2d (G2d: CanvasTexture -- per-command filter/repeat, the canvas-normal
 # variant and its omit-op sabotage on a rendered host, and the typed headless refusal) and g2e
-# (G2e: bearer-token authorization on the WebSocket upgrade and on every resource GET -- a
+# (G2e: bearer-token authorization on the WebSocket hello and on every resource GET -- a
 # live-auth leg with tokens, a receiver that sends none, and a receiver whose resource GETs carry
-# the wrong token while its upgrade carries the right one). g2b, g2c and g2d need g2a's captures and
+# the wrong token while its hello carries the right one). g2b, g2c and g2d need g2a's captures and
 # reference, and g2d also needs g2b's, so each only runs together with the groups it needs; g2e
 # needs none of them (three fresh live hosts of its own).
 #
@@ -279,7 +279,7 @@ run_reference() {
 	if [ "$armed" = "1" ]; then
 		mkdir -p "$dir/evidence"
 		LEG_ENV+=(
-			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_VALIDATION_LOG=on
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24 GRC_VALIDATION_LOG=on
 			GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 			GRC_RESOURCE_STORE_DIR="$dir/store"
 		)
@@ -364,7 +364,7 @@ run_g2a() {
 	g2_capture "$OUT/capture" "$CAPTURE_QUIT_FRAME" capture
 
 	echo "run-gate2: capture-unsupported (RS_FIXTURE_VARIANT=unsupported)"
-	g2_capture "$OUT/capture-unsupported" "" none RS_FIXTURE_VARIANT=unsupported
+	g2_capture "$OUT/capture-unsupported" "" none RS_FIXTURE_VARIANT=unsupported GRC_RESOURCE_FORMATS=L8,LA8,R8,RG8,RGB8,RGBA8
 
 	# Rendered legs: one private gamescope for all of them.
 	echo "run-gate2: bringing up private gamescope for rendered legs"
@@ -393,7 +393,7 @@ start_live_host() {
 	shift
 	mkdir -p "$dir/evidence" "$dir/tap"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_VALIDATION_LOG=on
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24 GRC_VALIDATION_LOG=on
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_STREAM_PATCH_OUT="$dir/$PATCH_RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$dir/store"
 		GRC_ROOT_SIZE=enforce-min-size GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$dir/tap"
@@ -469,7 +469,7 @@ run_g2b() {
 		echo "the live host is not listening (see live-inline/host/evidence/live.json)" >"$OUT/live-inline/receiver/skipped.txt"
 	else
 		LEG_ENV=(
-			RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
+			RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 			RS_RECEIVER_OUT="$OUT/live-inline/receiver/applied.json"
 			RS_RECEIVER_CACHE_DIR="$OUT/live-inline/receiver/cache" RS_RECEIVER_CREDIT_STAGE=applied
 		)
@@ -544,7 +544,7 @@ g2c_receiver() {
 		return 0
 	fi
 	LEG_ENV=(
-		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
+		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache" "$@"
 	)
 	if [ "$kind" = "headless" ]; then
@@ -649,9 +649,9 @@ run_g2c() {
 # own (the live timeline, S=300, N=60, quit 971, as g2c's), each with GRC_LIVE_AUTH=token so it
 # generates and writes evidence/live-token: live-auth's receiver gets it
 # (RS_RECEIVER_TOKEN_FILE), sabotage-no-token's gets none at all, and
-# sabotage-bad-http-token's gets it for the WebSocket upgrade but a deliberately wrong one for
+# sabotage-bad-http-token's gets it for the WebSocket hello but a deliberately wrong one for
 # every resource GET (RS_RECEIVER_SABOTAGE=wrong-http-token). The sabotage receivers fail fast
-# (the upgrade itself is refused, or the very first texture fetch is), so both run headless;
+# (the hello itself is refused, or the very first texture fetch is), so both run headless;
 # only live-auth needs the gamescope compositor.
 run_g2e() {
 	echo "run-gate2: sabotage-no-token (the receiver sends none)"
@@ -660,7 +660,7 @@ run_g2e() {
 	finish_bg "$OUT/sabotage-no-token/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
 	LIVE_HOST_PID=""
 
-	echo "run-gate2: sabotage-bad-http-token (correct on the upgrade, wrong on every GET)"
+	echo "run-gate2: sabotage-bad-http-token (correct on hello, wrong on every GET)"
 	start_live_host "$OUT/sabotage-bad-http-token/host" GRC_LIVE_AUTH=token
 	g2c_receiver "$OUT/sabotage-bad-http-token" headless \
 		RS_RECEIVER_TOKEN_FILE="$OUT/sabotage-bad-http-token/host/evidence/live-token" \
@@ -721,7 +721,7 @@ g2_capture_rendered() {
 	shift
 	mkdir -p "$dir/evidence" "$dir/store" "$dir/shots"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_VALIDATION_LOG=on
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24 GRC_VALIDATION_LOG=on
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_RESOURCE_STORE_DIR="$dir/store" GRC_ROOT_SIZE=enforce-min-size
 		RS_FIXTURE_TEXTURE_LOG="$dir/textures.jsonl" RS_FIXTURE_STEP_LOG="$dir/steps.jsonl"
@@ -746,7 +746,7 @@ run_g2d() {
 	f11="$(step_frame 11)"
 
 	echo "run-gate2: canvas-headless (RS_FIXTURE_VARIANT=canvas, headless capture host)"
-	g2_capture "$OUT/canvas-headless/capture" "" none RS_FIXTURE_VARIANT=canvas
+	g2_capture "$OUT/canvas-headless/capture" "" none RS_FIXTURE_VARIANT=canvas GRC_HEADLESS_CANVAS_TEXTURE=off
 	echo "run-gate2: canvas-headless receiver (headless)"
 	g2_receiver "$OUT/canvas-headless/capture" "$OUT/canvas-headless/receiver" headless
 

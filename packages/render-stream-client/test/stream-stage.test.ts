@@ -423,7 +423,7 @@ describe("webSocketTransport.fetchResource body stream", () => {
         url: "ws://127.0.0.1:1/s",
         resourceBase: "http://127.0.0.1:1",
       } as never,
-      "render-stream/12",
+      "render-stream/24",
       { open() {}, message() {}, close() {} },
     );
     return { t, fetch };

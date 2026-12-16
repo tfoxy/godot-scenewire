@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Pure self-test of lib/wire-budget.py: its record reader, category split,
-# churn counters, /11 approximation, delta and quantization arithmetic on a synthetic /10 recording
-# with a payload store, and WB-D's proto13: the /13 prototype's numeric modes
-# and its round trips. The zstd rows need Python 3.14's compression.zstd: under mise's Python they
-# run, under an older python3 they are skipped (and say so). Launches nothing.
+# churn counters, message-size estimates, delta and quantization arithmetic on a
+# protocol 24 fixture, and BIN-D's zero-run and metadata round trips. The zstd rows
+# run under Python 3.14 and report a skip under older Python versions.
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PY=(python3)

@@ -13,8 +13,8 @@
 //   - free: a viewport's texture retired with it, children orphaned, canvases leaving rows;
 //   - the derived item-level unsupported-texture through an `ok` proxy;
 //   - adoption;
-//   - the snapshots encoded at /16 (make_full / make_patch through the /13 predictor), resolved
-//     back, and (RS_MIRROR_VP_OUT=<path>) written as a .rs16 recording for the TS / Rust validators.
+//   - the snapshots encoded at /24 (make_full / make_patch through the /13 predictor), resolved
+//     back, and (RS_MIRROR_VP_OUT=<path>) written as a .rs24 recording for the TS / Rust validators.
 // RS_MIRROR_TEST_SHADOW=1 runs every case with the HC4a/HC4b shadow oracle on.
 
 #include <cstdint>
@@ -844,9 +844,9 @@ void test_adoption() {
 
 // --- the wire -----------------------------------------------------------------------------------
 
-grc::rs2::Session session16(bool adoption) {
+grc::rs2::Session viewport_session(bool adoption) {
   grc::rs2::Session s;
-  s.version = grc::rs2::ProtocolVersion::V16;
+  s.version = grc::rs2::ProtocolVersion::V24;
   s.session_id = std::string(32, '1');
   s.stream.stream_id = std::string(32, '2');
   s.stream.encoding = grc::rs2::Encoding::Patch;
@@ -948,12 +948,12 @@ void test_wire_roundtrip(const char *out_path) {
 
   grc::rs13::Predictor predictor;
   std::vector<std::vector<std::uint8_t>> records;
-  records.push_back(grc::rs2::magic(grc::rs2::ProtocolVersion::V16));
-  records.push_back(grc::rs2::encode_session(session16(true)));
+  records.push_back(grc::rs2::magic(grc::rs2::ProtocolVersion::V24));
+  records.push_back(grc::rs2::encode_session(viewport_session(true)));
   Snapshot resolved;
   for (std::size_t i = 0; i < snaps.size(); ++i) {
     grc::rs2::TxMeta meta;
-    meta.version = grc::rs2::ProtocolVersion::V16;
+    meta.version = grc::rs2::ProtocolVersion::V24;
     meta.seq = snaps[i].seq;
     meta.frame = snaps[i].frame;
     grc::rs2::Transaction txn;

@@ -86,7 +86,7 @@ REGIONS = {
     "SH": [104, 112, 192, 192],
     "Marker": [584, 8, 632, 56],
 }
-# Variant `refused` (Q6c): four refused shaders and a spatial one, each on its own item.
+# Variant `refused`: five shaders, each on its own item.
 REFUSED_REGIONS = {
     "TM": [192, 112, 280, 192],
     "SC": [280, 112, 368, 192],
@@ -95,9 +95,8 @@ REFUSED_REGIONS = {
     "SP": [16, 208, 104, 288],
 }
 REFUSED_SHADERS = {"TM": "time", "SC": "screen", "SD": "sdf", "GU": "global", "SP": "spatial"}
-# P3-ST (as amended): the screen-texture shader is no longer refused, so SC
-# draws with its material on every receiver; the capture types the other four.
-CAPTURE_REFUSED = {k: v for k, v in REFUSED_SHADERS.items() if v != "screen"}
+# The screen and TIME shaders are supported. Keep the three typed refusal cases.
+CAPTURE_REFUSED = {k: v for k, v in REFUSED_SHADERS.items() if v not in {"screen", "time"}}
 
 # Wire item ids: canvas_item_create order in gate55_shader.gd _ready.
 CREATION_ORDER = ["TI", "PA", "I1", "I2", "TY", "PH", "RM", "SH", "Marker"]
@@ -162,7 +161,7 @@ SHADER_SCAN = {
     "phase": {"mode": "canvas_item", "uses": [], "reason": None},
     "sh_a": {"mode": "canvas_item", "uses": [], "reason": None},
     "sh_b": {"mode": "canvas_item", "uses": [], "reason": None},
-    "time": {"mode": "canvas_item", "uses": ["time"], "reason": "shader-time"},
+    "time": {"mode": "canvas_item", "uses": ["time"], "reason": None},
     "screen": {"mode": "canvas_item", "uses": ["screen_texture"], "reason": None},
     "sdf": {"mode": "canvas_item", "uses": ["sdf"], "reason": "shader-sdf"},
     "global": {"mode": "canvas_item", "uses": ["global_uniform"], "reason": "shader-global-uniform"},
@@ -600,8 +599,8 @@ def build_variant(variant, op_lists):
 
 def receiver_view(variant, op_lists, view, without_material):
     """G55e: per step, what a receiver draws when it draws the items in `without_material` with no
-    material at all (receiver-refused: the capture's four refused items, whose material it never
-    creates -- SC's screen-texture shader is supported since P3-ST;
+    material at all (receiver-refused: the capture's three refused items, whose material it never
+    creates;
     receiver-params-nolib: every item, since no withheld shader compiles without the library and a
     material with no shader draws as none). Op lists are shared with the variant's own where the
     content is the same, else named `<view>/<item>@<step>`."""

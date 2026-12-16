@@ -47,7 +47,7 @@ struct Fixture {
     material.id = 7; material.shader = 3; material.shader_version = 1; material.supported = true;
     grc::rs2::Param p; p.name="threshold"; p.type=grc::rs2::VariantType::Float; p.floats={1};
     material.params[p.name] = p;
-    h.grant(1,grc::rs2::ProtocolVersion::V19);
+    h.grant(1,grc::rs2::ProtocolVersion::V24);
   }
   void start(Value v = begin()) { h.begin(v,1000,node,resolve); }
   Frame frame(std::uint64_t t = 2000) { return h.snapshot(t,node,resolve); }
@@ -58,7 +58,7 @@ void run() {
   using grc::rs2::VariantType;
   // Two viewers can select different saved pictures after a replacement's parameter vanishes.
   {
-    Fixture race; race.h.grant(2,ProtocolVersion::V19);
+    Fixture race; race.h.grant(2,ProtocolVersion::V24);
     const auto p=race.material.params.at("threshold"); auto q=p; q.name="other"; race.material.params[q.name]=q;
     race.start(begin(1,{step(),step("shader_parameter/other")}));
     const auto initial=race.frame(2000); race.h.take(1,initial); race.h.take(2,initial);
@@ -183,7 +183,7 @@ void run() {
   }
   // A replacement can lose its baseline before association. Delivered owners must still
   // retire before their ID is reused, including viewers coalesced across the invalidation.
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19); t.h.grant(3,ProtocolVersion::V19);
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24); t.h.grant(3,ProtocolVersion::V24);
     const auto original=t.material;
     auto announce=[&](int id, std::int64_t now) {
       auto s=step(); s["duration_ms"]=20000;
@@ -218,7 +218,7 @@ void run() {
   // A partially superseded owner must retire if its replacement loses transferred claims.
   for (bool partial : {false,true}) for (int invalidation=0;invalidation<3;++invalidation)
     for (bool unsent_first : {false,true}) {
-    Fixture t; t.h.grant(2,ProtocolVersion::V19); t.h.grant(3,ProtocolVersion::V19);
+    Fixture t; t.h.grant(2,ProtocolVersion::V24); t.h.grant(3,ProtocolVersion::V24);
     for (const char *name : {"p","q","r"}) {
       auto p=t.material.params.at("threshold"); p.name=name; t.material.params[name]=p;
     }
@@ -240,7 +240,7 @@ void run() {
         "A delivered to active and coalesced viewers");
     }
     // Viewer 3 still has an unsent A; viewer 4 joined after A and must never replay it.
-    t.h.grant(4,ProtocolVersion::V19);
+    t.h.grant(4,ProtocolVersion::V24);
     if (partial) announce(b,{"p","q"},3000); else announce(b,{"p"},3000);
     const char *lost=partial ? "q" : "p";
     if (invalidation==0) t.material.params.erase(lost);
@@ -283,7 +283,7 @@ void run() {
   // Transfer history must outlive an unsent replacement, and a delivered successor
   // must complete the transfer instead of cancelling the intact partial owner.
   for (int scenario=0;scenario<4;++scenario) for (bool unsent_first : {false,true}) {
-    Fixture t; t.h.grant(2,ProtocolVersion::V19); t.h.grant(3,ProtocolVersion::V19);
+    Fixture t; t.h.grant(2,ProtocolVersion::V24); t.h.grant(3,ProtocolVersion::V24);
     for (const char *name : {"p","q"}) {
       auto p=t.material.params.at("threshold"); p.name=name; t.material.params[name]=p;
     }
@@ -319,7 +319,7 @@ void run() {
     announce(1,{step("shader_parameter/p"),step("shader_parameter/q")},1000);
     auto first=t.frame(2000);
     for (auto viewer : {1u,2u}) apply(viewer,t.h.take(viewer,first));
-    t.h.grant(4,ProtocolVersion::V19);
+    t.h.grant(4,ProtocolVersion::V24);
     announce(2,{step("shader_parameter/p")},3000);
     if (scenario==0) t.h.cancel(2,3100);
     else {
@@ -366,7 +366,7 @@ void run() {
   }
   // Delivery state is per viewer: the active viewer received B's transfer, but
   // the coalesced viewer still requires cancel(A) if B is later suppressed.
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19);
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24);
     auto q=t.material.params.at("threshold"); q.name="q"; t.material.params["q"]=q;
     t.start(begin(1,{step(),step("shader_parameter/q")})); auto first=t.frame();
     for (auto viewer : {1u,2u}) t.h.take(viewer,first);
@@ -410,7 +410,7 @@ void run() {
   // Timing suppression also keeps the unsent begin's transfer history. A surviving
   // sibling step does not carry the claim that overflow removed.
   for (bool partial : {false,true}) {
-    Fixture t; t.h.grant(2,ProtocolVersion::V19);
+    Fixture t; t.h.grant(2,ProtocolVersion::V24);
     for (const char *name : {"p","q","r"}) {
       auto p=t.material.params.at("threshold"); p.name=name; t.material.params[name]=p;
     }
@@ -450,7 +450,7 @@ void run() {
       stat(t.h,"owned_material_components")==1,"delivered B then cancel releases p while A keeps q");
   }
   // Reuse a replacement ID repeatedly before take: ancestry is keyed by generation.
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19);
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24);
     auto q=t.material.params.at("threshold"); q.name="q"; t.material.params["q"]=q;
     t.start(begin(1,{step(),step("shader_parameter/q")})); auto first=t.frame();
     for (auto viewer : {1u,2u}) t.h.take(viewer,first);
@@ -465,14 +465,14 @@ void run() {
       stat(t.h,"owned_material_components")==0,"reused unsent generations leave no host claims");
   }
   // Pending baseline recheck uses the saved picture, prunes once globally and suppresses unsent cancels.
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19); t.start();
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24); t.start();
     auto saved=t.frame(); t.material.params.clear();
     auto r1=t.h.take(1,saved);
     check(r1.events.size()==1,"encoder uses immutable snapshot rather than changed live params");
     t.h.observe_materials(3000,t.resolve); auto r2=t.h.take(1,t.frame(4000));
     check(r2.events.size()==1 && r2.events[0].cancel,"host changed target sends cancel to delivered viewer");
   }
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19); t.start(); t.material.params.clear(); auto frame=t.frame();
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24); t.start(); t.material.params.clear(); auto frame=t.frame();
     check(t.h.take(1,frame).empty() && t.h.take(2,frame).empty() &&
       drop(t.h,"material-baseline-changed")==1 && stat(t.h,"live_material_tweens")==0,"pending invalidation counted once, no orphan cancel");
   }
@@ -498,7 +498,7 @@ void run() {
       !record.events[1].cancel && drop(t.h,"material-target-changed")==1 && stat(t.h,"material_tweens_retired")==1,
       "transient invalidation queues cancel before reused ID begin");
   }
-  { Fixture t; t.start(); t.take(); t.h.grant(2,ProtocolVersion::V19); t.h.resync(1);
+  { Fixture t; t.start(); t.take(); t.h.grant(2,ProtocolVersion::V24); t.h.resync(1);
     check(t.take(3000).empty() && t.h.take(2,t.frame(3000)).empty(),"late join and resync never replay material begins");
     t.h.cancel(1,4000); auto frame=t.frame(5000);
     check(t.h.take(1,frame).empty() && t.h.take(2,frame).empty(),"late/resynced viewers receive no unknown cancel");
@@ -508,17 +508,17 @@ void run() {
   { Fixture t; t.start(); t.take(); check(t.take(2001000).empty() && stat(t.h,"live_material_tweens")==0,"natural completion releases material claims"); }
   // Only viewers that still know an announcement justify per-frame material observation.
   for (bool resync : {false,true}) {
-    Fixture t; t.h.grant(2,ProtocolVersion::V18); t.start(); t.take();
+    Fixture t; t.start(); t.take();
     if (resync) t.h.resync(1); else t.h.leave(1);
     const auto reads=t.reads;
     t.h.observe_materials(3000,t.resolve); auto frame=t.frame(4000);
     check(t.reads==reads && stat(t.h,"live_material_tweens")==0 &&
       stat(t.h,"owned_material_components")==0,"last material observer leave/resync releases claims and reads");
-    check(t.h.take(1,frame).empty() && t.h.take(2,frame).empty(),"cleanup never queues unknown cancels");
-    t.h.grant(1,ProtocolVersion::V19); t.start();
+    check(t.h.take(1,frame).empty(),"cleanup never queues unknown cancels");
+    t.h.grant(1,ProtocolVersion::V24); t.start();
     check(drop(t.h,"duplicate-id")==0 && t.take(5000).events.size()==1,"cleanup releases tween ID for reuse");
   }
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19); t.start(); t.take(); t.h.resync(1);
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24); t.start(); t.take(); t.h.resync(1);
     t.h.observe_materials(3000,t.resolve);
     check(stat(t.h,"live_material_tweens")==1,"pending material viewer retains observer after another resyncs");
     t.material.params.clear(); t.h.observe_materials(4000,t.resolve); t.material.params["threshold"]={};
@@ -526,7 +526,7 @@ void run() {
     check(record.empty(),"invalid unsent begin and its cancel suppressed for remaining viewer");
   }
   // A pruned pending generation must neither erase a reused ID nor leak its cancel.
-  { Fixture t; t.h.grant(2,ProtocolVersion::V19); t.start(); t.h.cancel(1,1500);
+  { Fixture t; t.h.grant(2,ProtocolVersion::V24); t.start(); t.h.cancel(1,1500);
     t.material.params["threshold"].type=VariantType::Vector2;
     t.material.params["threshold"].floats={1,2};
     t.h.begin(begin(1,{step("shader_parameter/threshold",Vector2{3,4})}),2000,t.node,t.resolve);
@@ -536,20 +536,6 @@ void run() {
       "pending invalid generation suppresses only its own cancel before reused ID");
     check(drop(t.h,"material-baseline-changed")==1 && stat(t.h,"live_material_tweens")==1,
       "pending generation invalidation counted once without retiring newer ID");
-  }
-  // Version filtering happens at announcement, before any queue/encoding or parameter reads for old-only grants.
-  { Fixture t; t.h.grant(2,ProtocolVersion::V18); t.h.grant(3,ProtocolVersion::V17); t.h.grant(4,ProtocolVersion::V16);
-    t.start(); auto frame=t.frame();
-    check(t.h.take(2,frame).empty() && t.h.take(3,frame).empty() && t.h.take(4,frame).empty(),"material events absent from older queues");
-    t.h.cancel(1,3000);frame=t.frame(4000);
-    check(t.h.take(2,frame).empty() && t.h.take(3,frame).empty(),"older viewers have no unknown material cancels");
-    const auto state=t.h.state(); const auto &counts=std::get<grc::rs::capture::Value::Object>(state.at("material_events_filtered_by_version").data);
-    check(std::get<std::int64_t>(counts.at("render-stream/18").data)==2 &&
-      std::get<std::int64_t>(counts.at("render-stream/17").data)==2 && counts.size()==2,"exact filtering counts exclude ungranted /16");
-  }
-  { Fixture t; t.h.leave(1);t.h.grant(2,ProtocolVersion::V18);t.start();
-    check(t.reads==0 && drop(t.h,"material-version")==1 && stat(t.h,"live_tweens")==0,"old-only grant rejects before param reads or live claims");
-    t.h.cancel(1,3000);check(drop(t.h,"unknown-cancel")==1,"rejected material never owns an ID");
   }
 }
 }

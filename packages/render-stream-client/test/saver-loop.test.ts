@@ -18,7 +18,6 @@ import {
 
 function setup(
   pacing?: RenderStreamPacing,
-  protocol: 17 | 18 | 19 = 18,
   options: Partial<LoopOptions> = {},
 ) {
   const clock = new FakeClock();
@@ -28,7 +27,7 @@ function setup(
   const loop = new StreamLoop({
     core,
     clock,
-    endpoint: { ...ENDPOINT, protocol },
+    endpoint: ENDPOINT,
     pacing,
     transport: (_e, sub, on) => {
       const t = new FakeTransport(sub, on);
@@ -49,7 +48,7 @@ function setup(
 }
 
 function streaming(options: Partial<LoopOptions> = {}) {
-  const h = setup("saver", 18, options);
+  const h = setup("saver", options);
   h.loop.connect();
   h.last().on.open();
   h.last().on.message(session(8));
@@ -70,19 +69,17 @@ const NULL_SAVER = {
 };
 
 describe("saver loop integration", () => {
-  it.each([
-    17, 18, 19,
-  ] as const)("uses fidelity credit on /%i without a starvation trial", (protocol) => {
-    expect(resolvePacing("saver", protocol, false)).toEqual(
-      resolvePacing("fidelity", protocol, false),
+  it("uses fidelity credit without a starvation trial", () => {
+    expect(resolvePacing("saver", 24, false)).toEqual(
+      resolvePacing("fidelity", 24, false),
     );
-    expect(resolvePacing("saver", protocol, true)).toEqual(
-      resolvePacing("saver", protocol, false),
+    expect(resolvePacing("saver", 24, true)).toEqual(
+      resolvePacing("saver", 24, false),
     );
-    const h = setup("saver", protocol);
+    const h = setup("saver");
     h.loop.connect();
     h.last().on.open();
-    const f = setup("fidelity", protocol);
+    const f = setup("fidelity");
     f.loop.connect();
     f.last().on.open();
     expect(h.last().texts[0]).toBe(f.last().texts[0]);
@@ -215,7 +212,7 @@ describe("saver loop integration", () => {
     else if (trigger === "context restore") {
       h.loop.contextLost();
       h.loop.contextRestored();
-    } else h.loop.setEndpoint({ ...ENDPOINT, protocol: 18, token: "new" });
+    } else h.loop.setEndpoint({ ...ENDPOINT, token: "new" });
     expect(h.loop.stats()).toMatchObject({
       saverDivisor: 1,
       saverDisplayHz: null,

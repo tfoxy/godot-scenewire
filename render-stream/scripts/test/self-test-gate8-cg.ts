@@ -39,7 +39,6 @@ import {
   exactProblems,
   type G8cgExpected,
   hookCountProblems,
-  itemKeyProblems,
   modelProblems,
   type PatchTransaction,
   patternRgb,
@@ -298,40 +297,23 @@ async function main(): Promise<void> {
   // 4. sessions, item keys, counters
   {
     const m = [e.hooks.canvas_group_mode, e.hooks.copy_to_backbuffer];
-    const v10 = {
-      protocol: "render-stream/10",
+    const session = {
+      protocol: "render-stream/24",
       capture: { hooks_planned: [...m, "x"], hooks_omitted: [] },
       features: { unobserved: ["y"] },
     };
-    const v9 = {
-      protocol: "render-stream/9",
-      capture: { hooks_planned: ["x"], hooks_omitted: [] },
-      features: { unobserved: ["y", ...m] },
-    };
-    assert(sessionProblems(v10, 10, m).length === 0, "a /10 session passes");
-    assert(sessionProblems(v9, 9, m).length === 0, "a /9 session passes");
-    assert(sessionProblems(v9, 10, m).length > 0, "a /9 session fails as /10");
     assert(
-      sessionProblems({ ...v10, features: { unobserved: [m[0]] } }, 10, m)
+      sessionProblems(session, m).length === 0,
+      "a protocol 24 session passes",
+    );
+    assert(
+      sessionProblems({ ...session, protocol: "invalid" }, m).length > 0,
+      "an unexpected protocol fails",
+    );
+    assert(
+      sessionProblems({ ...session, features: { unobserved: [m[0]] } }, m)
         .length > 0,
-      "a hooked method left unobserved at /10 fails",
-    );
-    assert(
-      sessionProblems(
-        { ...v9, capture: { hooks_planned: [m[1]], hooks_omitted: [] } },
-        9,
-        m,
-      ).length > 0,
-      "a hook planned below /10 fails",
-    );
-    assert(
-      itemKeyProblems([{ frame: 3, items: [{ id: 1 }] }]).length === 0,
-      "/9 items without keys pass",
-    );
-    assert(
-      itemKeyProblems([{ frame: 3, items: [{ id: 1, canvas_group: null }] }])
-        .length > 0,
-      "a /10 key below /10 fails",
+      "a hooked method left unobserved fails",
     );
     const counts = {
       [m[0]]: e.hooks.canvas_group_mode_calls,

@@ -41,10 +41,10 @@
 // correct token does upgrade. The same three cases over `fetch` for a
 // resource GET: 401, 401, 200 byte-exact.
 //
-// Also (G7n "Checks", render-stream/7; test/rs-ws-g7n.ts has the details), against
+// Also (test/rs-ws-g7n.ts), against
 // capture/build/rs_live_host (the production rs_ws listener and rs_live hub around a fixed scene;
-// RS_LIVE_HOST_BINARY overrides): /6 and /7 on one listener at once, each stream validating as its
-// own version; then, on a bearer host with an Origin allowlist, the /7 hello token (`unauthorized`
+// RS_LIVE_HOST_BINARY overrides): two protocol 24 viewers with distinct credit windows on one
+// listener; then, on a bearer host with an Origin allowlist, the hello token (`unauthorized`
 // close 1008 with its reason), 403 for a foreign origin on the upgrade, GET and OPTIONS, CORS on
 // GET, the exact preflight, and the host's evidence. Every listener sabotage (token-ignored,
 // accept-any-origin, no-cors) must fail exactly its predicted checks.
@@ -172,7 +172,7 @@ function rawUpgradeProbe(
       Upgrade: "websocket",
       "Sec-WebSocket-Version": "13",
       "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
-      "Sec-WebSocket-Protocol": "render-stream.1",
+      "Sec-WebSocket-Protocol": "render-stream.24",
     };
     if (authorization !== undefined) headers.Authorization = authorization;
     const req = httpRequest(
@@ -283,7 +283,7 @@ async function main(): Promise<void> {
   const { child, port } = await startEcho(BINARY);
   try {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/render-stream`, [
-      "render-stream.1",
+      "render-stream.24",
     ]);
     ws.binaryType = "arraybuffer";
 
@@ -295,7 +295,7 @@ async function main(): Promise<void> {
     ]);
     ok(openEvent.type === "open", "connection opens");
     ok(
-      ws.protocol === "render-stream.1",
+      ws.protocol === "render-stream.24",
       `subprotocol negotiated (got "${ws.protocol}")`,
     );
 

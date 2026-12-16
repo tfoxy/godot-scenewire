@@ -441,19 +441,21 @@ function captureCases(expected: Gate55ShaderExpected): void {
       .problems,
     "unsupported-state",
   );
-  const okTime = clone(refusedTables);
+  const refusedTime = clone(refusedTables);
   const timeIdx = refused.shader_order.indexOf("time");
-  for (const t of okTime)
+  for (const t of refusedTime)
     t.shaders = t.shaders.map((x, k) =>
-      k === timeIdx ? { ...x, status: "ok", reason: null } : x,
+      k === timeIdx
+        ? { ...x, status: "unsupported", reason: "shader-time" }
+        : x,
     );
   fails(
-    "leg-class-capture-refused (the TIME shader carried ok)",
+    "leg-class-capture-refused (the supported TIME shader was refused)",
     evaluateShaderCapture5(
       refused,
       refusedItems,
       syntheticCapture(refused, refusedItems),
-      okTime,
+      refusedTime,
     ).problems,
     "shader time",
   );
@@ -683,15 +685,11 @@ function hookLogCases(expected: Gate55ShaderExpected): void {
   passes("shader-scan", evaluateShaderScan(expected, log).problems);
   const dropped = clone(refusedLog);
   const time = dropped.find(
-    (l) => l.op === "shader_create_from_code" && l.reason === "shader-time",
+    (l) => l.op === "shader_create_from_code" && l.uses?.includes("time"),
   );
-  if (time) {
-    time.reason = null;
-    time.status = "ok";
-    time.uses = [];
-  }
+  if (time) time.uses = [];
   fails(
-    "shader-scan (TIME not refused)",
+    "shader-scan (TIME use omitted)",
     evaluateShaderScan(refused, dropped).problems,
     "time",
   );

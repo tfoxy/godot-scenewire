@@ -98,37 +98,35 @@ void test_late_version_plans() {
   for (const char *name : {"multimesh_set_physics_interpolated", "particles_emit"}) {
     calib.slots.emplace_back(name, static_cast<int64_t>(calib.slots.size()));
   }
-  for (const char *version : {"17", "18"}) {
 #ifdef _WIN32
-    _putenv_s("GRC_STREAM_VERSION", version);
+  _putenv_s("GRC_STREAM_VERSION", "24");
 #else
-    setenv("GRC_STREAM_VERSION", version, 1);
+  setenv("GRC_STREAM_VERSION", "24", 1);
 #endif
-    HookPlan plan;
-    hooks_plan(calib, &plan);
-    expect(hooks_multimesh_planned() && hooks_particles_planned(),
-           "late stream version plans both complete hook families");
-    expect(plan.replacements.size() == 45, "all 12 multimesh and 33 particle hooks planned");
-    for (const auto &slot : calib.slots) {
-      const SlotReplacement *replacement = nullptr;
-      for (const auto &candidate : plan.replacements) {
-        if (candidate.index == static_cast<size_t>(slot.second)) replacement = &candidate;
-      }
-      const std::string label = std::string("/") + version + " " + slot.first;
-      expect(replacement && replacement->hook, (label + " has an armed hook").c_str());
-      expect(replacement && replacement->standby == rs::standby_hook(slot.first),
-             (label + " keeps its standby plan").c_str());
-      // Lean keeps descriptors, while payload/instance mutations stay with the engine.
-      const bool lean = slot.first == "multimesh_create" ||
-                        slot.first == "multimesh_allocate_data" ||
-                        slot.first == "multimesh_set_mesh" ||
-                        (slot.first.find("particles_") == 0 &&
-                         slot.first != "particles_emit" && slot.first != "particles_restart" &&
-                         slot.first != "particles_request_process" &&
-                         slot.first != "particles_request_process_time");
-      expect(replacement && (replacement->lean_hook != nullptr) == lean,
-             (label + " keeps its lean descriptor plan").c_str());
+  HookPlan plan;
+  hooks_plan(calib, &plan);
+  expect(hooks_multimesh_planned() && hooks_particles_planned(),
+         "late stream version plans both complete hook families");
+  expect(plan.replacements.size() == 45, "all 12 multimesh and 33 particle hooks planned");
+  for (const auto &slot : calib.slots) {
+    const SlotReplacement *replacement = nullptr;
+    for (const auto &candidate : plan.replacements) {
+      if (candidate.index == static_cast<size_t>(slot.second)) replacement = &candidate;
     }
+    const std::string label = slot.first;
+    expect(replacement && replacement->hook, (label + " has an armed hook").c_str());
+    expect(replacement && replacement->standby == rs::standby_hook(slot.first),
+           (label + " keeps its standby plan").c_str());
+    // Lean keeps descriptors, while payload/instance mutations stay with the engine.
+    const bool lean = slot.first == "multimesh_create" ||
+                      slot.first == "multimesh_allocate_data" ||
+                      slot.first == "multimesh_set_mesh" ||
+                      (slot.first.find("particles_") == 0 &&
+                       slot.first != "particles_emit" && slot.first != "particles_restart" &&
+                       slot.first != "particles_request_process" &&
+                       slot.first != "particles_request_process_time");
+    expect(replacement && (replacement->lean_hook != nullptr) == lean,
+           (label + " keeps its lean descriptor plan").c_str());
   }
 }
 }  // namespace
@@ -144,9 +142,9 @@ int main() {
   registry_configure(false, RegistryFault::None);
   test_late_version_plans();
 #ifdef _WIN32
-  _putenv_s("GRC_STREAM_VERSION", "16");
+  _putenv_s("GRC_STREAM_VERSION", "24");
 #else
-  setenv("GRC_STREAM_VERSION", "16", 1);
+  setenv("GRC_STREAM_VERSION", "24", 1);
 #endif
   Calibration calib;
   calib.slots = {{"texture_proxy_create", 1}, {"texture_proxy_update", 2},

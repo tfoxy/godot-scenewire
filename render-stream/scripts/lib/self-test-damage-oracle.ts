@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { build } from "esbuild";
 import { records } from "../../web/bench/oracle";
+import { MAGIC_V24 } from "./render-stream-2";
 
 const originalFetch = globalThis.fetch;
-const magic = new Uint8Array([71, 82, 83, 71, 13, 10, 26, 10]);
+const magic = MAGIC_V24;
 const record = new Uint8Array([3, 0, 0, 0, 10, 20, 30]);
 const bytes = new Uint8Array([...magic, ...record, ...record]);
 let cancelled = false;
@@ -45,6 +46,10 @@ try {
   }
   serve(new Uint8Array([40, 181, 47, 253, 0, 0, 0, 0]), 1);
   await assert.rejects(collect, /invalid magic/);
+  const old = bytes.slice();
+  old[3] = 0x4e;
+  serve(old, 1);
+  await assert.rejects(collect, /invalid magic/);
   serve(bytes.slice(0, -1), 1);
   await assert.rejects(collect, /truncated recording/);
   serve(bytes.slice(0, 9), 2);
@@ -56,7 +61,7 @@ try {
   assert.equal(cancelled, true);
   globalThis.fetch = async () => new Response(null, { status: 404 });
   await assert.rejects(collect, /HTTP 404/);
-  console.log("damage-oracle stream: 8 passed, 0 failed");
+  console.log("damage-oracle stream: 9 passed, 0 failed");
 } finally {
   globalThis.fetch = originalFetch;
 }
@@ -105,6 +110,9 @@ async function replay(complete: boolean, windowStop = false) {
   const evidence = new Map<string, string>();
   const pageWindow: { __bench?: { state: string } } = {};
   class Host {
+    constructor(_canvas: HTMLCanvasElement, options: string) {
+      assert.equal(JSON.parse(options).live_protocol, 24);
+    }
     rx() {
       return 0;
     }
@@ -215,7 +223,7 @@ try {
   console.log("damage-oracle intentional window stop: passed");
   await assert.rejects(() => replay(false), /recording-incomplete/);
   console.log("damage-oracle record-aligned incomplete recording: passed");
-  console.log("damage-oracle self-test: 11 passed, 0 failed");
+  console.log("damage-oracle self-test: 12 passed, 0 failed");
 } finally {
   for (const [i, name] of globals.entries()) {
     const descriptor = saved[i];

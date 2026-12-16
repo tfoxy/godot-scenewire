@@ -199,7 +199,7 @@ export async function mmClientChecks(fixture: string): Promise<G8aCheck[]> {
     out.push(
       check(
         "mm-client-band",
-        "PM3: the client draws /11 multimesh instanced (2D transforms, GLES3's half-float colours and custom data, INSTANCE_CUSTOM, visible_instances, the custom AABB): every shot of the honest legs is the unarmed reference within channel 1, outside the known-gap cells",
+        "PM3: the client draws /24 multimesh instanced (2D transforms, GLES3's half-float colours and custom data, INSTANCE_CUSTOM, visible_instances, the custom AABB): every shot of the honest legs is the unarmed reference within channel 1, outside the known-gap cells",
         problems,
         `${n} shots within channel 1 of the reference; known-gap cells skipped: ${gaps}`,
       ),
@@ -340,7 +340,7 @@ export async function mmClientChecks(fixture: string): Promise<G8aCheck[]> {
     out.push(
       check(
         "mm-client-catches-ignore-identity-transform",
-        "UIT: the receiver sabotage ignore-identity-transform (every /11 use_identity_transform ignored, as every receiver drew before UIT) fails mm-client-band in the identity cells at every shot, and nowhere but those and their spill cells",
+        "UIT: the receiver sabotage ignore-identity-transform (every use_identity_transform ignored, as every receiver drew before UIT) fails mm-client-band in the identity cells at every shot, and nowhere but those and their spill cells",
         problems,
         `caught at ${caught} of ${pairs.length} shots (${pairs.map((p) => cells(p.other)).join("; ")})`,
       ),

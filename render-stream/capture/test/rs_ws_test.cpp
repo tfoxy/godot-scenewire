@@ -25,7 +25,7 @@
 //     upgrade and on a resource GET both -> 401 (an AuthRejected event for the former, an
 //     HttpGet 401 event for the latter), a correct token succeeds on both, and no auth_token
 //     configured leaves every request unauthenticated-but-accepted as before G2e.
-//   - The subprotocol choice (render-stream.7 preferred), the
+//   - The subprotocol choice (render-stream.24 preferred), the
 //     /7 upgrade without a bearer header while /6 keeps it, the Origin allowlist (403 and one
 //     OriginRejected event on the upgrade, GET and OPTIONS; exact matching), CORS headers on an
 //     allowed GET (200, 404, 401), the exact 204 preflight for any hash, the accept-any-origin and
@@ -298,8 +298,14 @@ struct Handshake {
   std::string raw;
 };
 
+grc::live::ServerConfig test_server_config() {
+  grc::live::ServerConfig config;
+  config.subprotocols = {"render-stream.24"};
+  return config;
+}
+
 Handshake do_handshake(SocketHandle fd, const std::string &key, const std::string &path = "/render-stream",
-                        const std::string &subprotocol_header = "render-stream.1",
+                        const std::string &subprotocol_header = "render-stream.24",
                         const std::vector<std::pair<std::string, std::string>> &extra_headers = {}) {
   const std::string req = http_request(key, path, subprotocol_header, extra_headers);
   grc::rs::socket_send(fd, req.data(), req.size());
@@ -527,7 +533,7 @@ void test_sha1_vectors() {
 
 void test_handshake_accept_key_rfc_vector() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
 
@@ -537,7 +543,7 @@ void test_handshake_accept_key_rfc_vector() {
   check(hs.status == 101, "RFC vector handshake status 101");
   check(hs.raw.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos,
         "RFC 6455 ssec 1.3 accept key: got " + hs.raw);
-  check(hs.raw.find("Sec-WebSocket-Protocol: render-stream.1") != std::string::npos, "subprotocol echoed");
+  check(hs.raw.find("Sec-WebSocket-Protocol: render-stream.24") != std::string::npos, "subprotocol echoed");
   check(expect_opened(server) != 0, "Opened event after a good handshake");
   grc::rs::socket_close(fd);
   server.stop(1000);
@@ -545,7 +551,7 @@ void test_handshake_accept_key_rfc_vector() {
 
 void test_masked_text_roundtrip() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -564,7 +570,7 @@ void test_masked_text_roundtrip() {
 
 void test_frame_header_length_classes() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -591,7 +597,7 @@ void test_frame_header_length_classes() {
 
 void test_ping_pong() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -610,7 +616,7 @@ void test_ping_pong() {
 
 void test_close_handshake() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -668,7 +674,7 @@ void pause_one_millisecond() {
 
 void test_close_while_client_sends() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "linger WS server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -745,7 +751,7 @@ void test_http_close_with_trailing_bytes(bool reject) {
   const auto body = pattern_bytes(16384, 7);
   source.set(hash, body);
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   const std::string label = reject ? "linger HTTP reject 404" : "linger HTTP 200";
   check(server.start(config, &source, &error), label + " server starts: " + error);
@@ -769,11 +775,11 @@ void test_linger_releases_slots_and_stop() {
   // before the linger expires, and the old connection must already be absent from the API.
   for (bool track : {false, true}) {
     grc::live::Server server;
-    grc::live::ServerConfig config;
+    auto config = test_server_config();
     config.max_clients = 1;
     config.max_tracks = 1;
     config.track_subprotocols = {"render-stream-track.1"};
-    const std::string protocol = track ? "render-stream-track.1" : "render-stream.1";
+    const std::string protocol = track ? "render-stream-track.1" : "render-stream.24";
     std::string error;
     check(server.start(config, nullptr, &error), "linger slot server starts: " + error);
     const SocketHandle fd = connect_loopback(server.port());
@@ -809,7 +815,7 @@ void test_linger_releases_slots_and_stop() {
   const std::string hash = make_hash('b');
   source.set(hash, {1, 2, 3});
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.max_http_clients = 1;
   std::string error;
   check(server.start(config, &source, &error), "linger HTTP slot server starts: " + error);
@@ -837,7 +843,7 @@ void test_linger_deadline_and_admission() {
   } admission;
   for (int timeout : {2000, 120}) {
     grc::live::Server server;
-    grc::live::ServerConfig config;
+    auto config = test_server_config();
     config.admission = &admission;
     std::string error;
     check(server.start(config, nullptr, &error), "linger deadline server starts: " + error);
@@ -871,7 +877,7 @@ void test_linger_flood(bool stop_now) {
   } admission;
   const std::string label = stop_now ? "linger flood stop(0)" : "linger flood deadline";
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.admission = &admission;
   std::string error;
   check(server.start(config, nullptr, &error), label + " server starts: " + error);
@@ -967,7 +973,7 @@ void test_linger() {
 
 void test_fragmentation_rejected() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -986,7 +992,7 @@ void test_fragmentation_rejected() {
 
 void test_binary_inbound_rejected() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1005,7 +1011,7 @@ void test_binary_inbound_rejected() {
 
 void test_unmasked_inbound_rejected() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1024,7 +1030,7 @@ void test_unmasked_inbound_rejected() {
 
 void test_text_too_long() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.max_inbound_text = 16;
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
@@ -1044,7 +1050,7 @@ void test_text_too_long() {
 
 void test_wrong_path_404() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1057,7 +1063,7 @@ void test_wrong_path_404() {
 
 void test_missing_subprotocol_400() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1069,7 +1075,7 @@ void test_missing_subprotocol_400() {
 
 void test_malformed_request_400() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1084,7 +1090,7 @@ void test_malformed_request_400() {
 
 void test_max_clients_503() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.max_clients = 1;
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
@@ -1105,14 +1111,14 @@ void test_max_clients_503() {
 
 void test_non_loopback_refused() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.host = "0.0.0.0";
   std::string error;
   check(!server.start(config, nullptr, &error), "non-loopback host refuses to start");
   check(error == "non-loopback", "non-loopback error reason, got '" + error + "'");
 
   grc::live::Server server2;
-  grc::live::ServerConfig config2;
+  auto config2 = test_server_config();
   config2.host = "example.com";
   std::string error2;
   check(!server2.start(config2, nullptr, &error2), "a hostname refuses to start");
@@ -1121,7 +1127,7 @@ void test_non_loopback_refused() {
 
 void test_queued_bytes_safety_net() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.max_queued_bytes = 1024;
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
@@ -1141,7 +1147,7 @@ void test_queued_bytes_safety_net() {
 
 void test_stats_track_sent_bytes() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1161,7 +1167,7 @@ void test_stats_track_sent_bytes() {
 
 void test_large_binary_4mib() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1181,7 +1187,7 @@ void test_large_binary_4mib() {
 
 void test_stop_closes_open_connections() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1207,7 +1213,7 @@ void test_http_get_sizes_byte_exact() {
   for (std::size_t i = 0; i < 4; ++i) source.set(hashes[i], pattern_bytes(sizes[i], static_cast<std::uint8_t>(i)));
 
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
 
@@ -1236,7 +1242,7 @@ void test_http_get_sizes_byte_exact() {
 void test_http_404_unknown_hash() {
   FakeResourceSource source;
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1251,7 +1257,7 @@ void test_http_404_unknown_hash() {
 
 void test_http_400_malformed_hash() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
 
@@ -1282,7 +1288,7 @@ void test_http_405_wrong_method() {
   const std::string hash = make_hash('4');
   source.set(hash, pattern_bytes(16, 7));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
@@ -1335,7 +1341,7 @@ void test_http_content_coding() {
   source.set(tiny, pattern_bytes(40, 3));  // random-ish: never smaller coded
 
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.codings = {grc::live::Coding::Zstd};
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
@@ -1525,7 +1531,7 @@ void test_http_dual_coding_sibling() {
   check(pool.size() == 1, "dual: a re-pin queues nothing");
 
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.codings = {Coding::Zstd, Coding::Gzip};
   std::string error;
   check(server.start(config, &served, &error), "dual server starts: " + error);
@@ -1887,7 +1893,7 @@ void test_http_follow_stream() {
   source.set(hash, identity);
   source.stream = std::make_shared<grc::rs::BodyStream>();
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.codings = {Coding::Zstd, Coding::Gzip};
   std::string error;
   check(server.start(config, &source, &error), "follow server starts: " + error);
@@ -2043,7 +2049,7 @@ void test_http_gzip_and_off_and_sabotage() {
   source.set(hash, identity);
   {
     grc::live::Server server;
-    grc::live::ServerConfig config;
+    auto config = test_server_config();
     config.codings = {grc::live::Coding::Gzip};
     std::string error;
     check(server.start(config, &source, &error), "gzip server starts: " + error);
@@ -2064,7 +2070,7 @@ void test_http_gzip_and_off_and_sabotage() {
   }
   {
     grc::live::Server server;  // codings empty: today's bytes exactly, even for a client that asks
-    grc::live::ServerConfig config;
+    auto config = test_server_config();
     std::string error;
     check(server.start(config, &source, &error), "off server starts: " + error);
     const SocketHandle fd = connect_loopback(server.port());
@@ -2079,7 +2085,7 @@ void test_http_gzip_and_off_and_sabotage() {
   }
   {
     grc::live::Server server;
-    grc::live::ServerConfig config;
+    auto config = test_server_config();
     config.codings = {grc::live::Coding::Zstd};
     config.corrupt_coded_body = true;
     std::string error;
@@ -2102,7 +2108,7 @@ void test_http_if_none_match_304() {
   const std::string hash = make_hash('5');
   source.set(hash, pattern_bytes(256, 9));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
 
@@ -2129,7 +2135,7 @@ void test_http_keep_alive_two_requests_one_connection() {
   source.set(hash_a, pattern_bytes(32, 1));
   source.set(hash_b, pattern_bytes(48, 2));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
 
@@ -2154,7 +2160,7 @@ void test_http_connection_close_honoured() {
   const std::string hash = make_hash('8');
   source.set(hash, pattern_bytes(16, 3));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
 
@@ -2176,7 +2182,7 @@ void test_http_max_http_clients_503() {
   const std::string hash = make_hash('9');
   source.set(hash, pattern_bytes(8, 4));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.max_http_clients = 2;
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
@@ -2207,7 +2213,7 @@ void test_http_coexists_with_websocket() {
   const std::string hash = make_hash('a');
   source.set(hash, pattern_bytes(128, 5));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
 
@@ -2253,7 +2259,7 @@ void test_http_big_body_keeps_websocket_live() {
   source.set(hash, pattern_bytes(kBody, 9));
   const auto expected = source.lookup(hash);
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
 
@@ -2342,7 +2348,7 @@ void test_constant_time_equals() {
 
 void test_ws_auth_missing_token_401() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.auth_token = "s3cr3t-token";
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
@@ -2358,12 +2364,12 @@ void test_ws_auth_missing_token_401() {
 
 void test_ws_auth_wrong_token_401() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.auth_token = "s3cr3t-token";
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
-  const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.1",
+  const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                      {{"Authorization", "Bearer wrong-token"}});
   check(hs.status == 401, "wrong bearer token -> 401, got " + std::to_string(hs.status));
   check(wait_events(server, 1, 2000).size() == 1, "wrong token also pushes exactly one event");
@@ -2373,12 +2379,12 @@ void test_ws_auth_wrong_token_401() {
 
 void test_ws_auth_correct_token_101() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.auth_token = "s3cr3t-token";
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
   const SocketHandle fd = connect_loopback(server.port());
-  const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.1",
+  const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                      {{"Authorization", "Bearer s3cr3t-token"}});
   check(hs.status == 101, "correct bearer token -> 101, got " + std::to_string(hs.status));
   check(expect_opened(server) != 0, "Opened event after a correctly authorized handshake");
@@ -2390,7 +2396,7 @@ void test_ws_auth_disabled_by_default() {
   // ServerConfig::auth_token defaults to empty: every handshake above this test already proves
   // this, but a dedicated check makes the default explicit for G2e.
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   check(config.auth_token.empty(), "ServerConfig::auth_token defaults to empty");
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
@@ -2406,7 +2412,7 @@ void test_http_get_auth_missing_token_401() {
   const std::string hash = make_hash('b');
   source.set(hash, pattern_bytes(16, 11));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.auth_token = "s3cr3t-token";
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
@@ -2429,7 +2435,7 @@ void test_http_get_auth_wrong_token_401() {
   const std::string hash = make_hash('c');
   source.set(hash, pattern_bytes(16, 12));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.auth_token = "s3cr3t-token";
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
@@ -2448,7 +2454,7 @@ void test_http_get_auth_correct_token_200() {
   const std::string hash = make_hash('d');
   source.set(hash, pattern_bytes(16, 13));
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.auth_token = "s3cr3t-token";
   std::string error;
   check(server.start(config, &source, &error), "server starts: " + error);
@@ -2498,7 +2504,7 @@ void test_no_mprotect_imports() {
 }
 
 // ---------------------------------------------------------------------------
-// two subprotocols, the /7 upgrade without a bearer
+// two subprotocols, the protocol 24 upgrade without a bearer
 // header, the Origin allowlist (403 on every route), CORS on GET, the preflight, and the
 // no-cors / accept-any-origin sabotage switches.
 
@@ -2506,9 +2512,9 @@ const char *const kOrigin = "http://127.0.0.1:5173";
 const char *const kForeign = "http://evil.example:80";
 
 grc::live::ServerConfig g7n_config() {
-  grc::live::ServerConfig config;
-  config.subprotocols = {"render-stream.7", "render-stream.6"};
-  config.hello_token_subprotocols = {"render-stream.7"};
+  auto config = test_server_config();
+  config.subprotocols = {"render-stream.24", "test-bearer"};
+  config.hello_token_subprotocols = {"render-stream.24"};
   config.allowed_origins = {kOrigin};
   config.max_clients = 4;
   return config;
@@ -2542,10 +2548,10 @@ void test_g7n_subprotocol_choice() {
     const char *chosen;
   };
   const Case cases[] = {
-      {"render-stream.6, render-stream.7", 101, "render-stream.7"},
-      {"render-stream.7", 101, "render-stream.7"},
-      {"render-stream.6", 401, ""},  // /6 keeps the bearer check on its upgrade
-      {"render-stream.5", 400, ""},
+      {"test-bearer, render-stream.24", 101, "render-stream.24"},
+      {"render-stream.24", 101, "render-stream.24"},
+      {"test-bearer", 401, ""},  // The fixture protocol uses upgrade authentication.
+      {"unrecognized-protocol", 400, ""},
   };
   for (const Case &k : cases) {
     const SocketHandle fd = connect_loopback(server.port());
@@ -2571,21 +2577,21 @@ void test_g7n_subprotocol_choice() {
             std::string("Opened reports subprotocol ") + k.chosen + " and no origin");
     } else if (k.status == 401) {
       check(events.size() == 1 && events[0].kind == grc::live::Event::AuthRejected,
-            "the /6 401 is an AuthRejected event");
+            "the upgrade-auth 401 is an AuthRejected event");
     }
     grc::rs::socket_close(fd);
   }
   {
-    // /6 with the right bearer header still upgrades, and is reported as /6.
+    // The alternate protocol upgrades when the bearer header is present.
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.6",
+    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "test-bearer",
                                        {{"Authorization", "Bearer s3cr3t-token"}});
-    check(hs.status == 101, "/6 with the right bearer header -> 101");
+    check(hs.status == 101, "upgrade with the right bearer header -> 101");
     bool reported = false;
     for (const auto &e : wait_events(server, 1, 2000)) {
-      reported = reported || (e.kind == grc::live::Event::Opened && e.subprotocol == "render-stream.6");
+      reported = reported || (e.kind == grc::live::Event::Opened && e.subprotocol == "test-bearer");
     }
-    check(reported, "reported as render-stream.6");
+    check(reported, "reported as test-bearer");
     grc::rs::socket_close(fd);
   }
   server.stop(1000);
@@ -2597,7 +2603,7 @@ void test_g7n_origin_on_upgrade() {
   check(server.start(g7n_config(), nullptr, &error), "server starts: " + error);
   {
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                        {{"Origin", kForeign}});
     check(hs.status == 403, "a foreign Origin's upgrade -> 403, got " + std::to_string(hs.status));
     const auto events = wait_events(server, 1, 2000);
@@ -2609,7 +2615,7 @@ void test_g7n_origin_on_upgrade() {
   }
   {
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                        {{"Origin", kOrigin}});
     check(hs.status == 101, "an allowed Origin's upgrade -> 101");
     check(hs.raw.find("Access-Control") == std::string::npos, "the 101 is unchanged (no CORS header)");
@@ -2622,7 +2628,7 @@ void test_g7n_origin_on_upgrade() {
     // Origin is compared exactly: a trailing slash or another port is foreign.
     for (const char *near_origin : {"http://127.0.0.1:5173/", "http://127.0.0.1:5174", "HTTP://127.0.0.1:5173", "null"}) {
       const SocketHandle fd = connect_loopback(server.port());
-      const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+      const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                          {{"Origin", near_origin}});
       check(hs.status == 403, std::string("near-miss origin '") + near_origin + "' -> 403");
       wait_events(server, 1, 1000);
@@ -2718,7 +2724,7 @@ void test_g7n_sabotage_switches() {
     check(r.ok && r.status == 200 && header_or(r, "access-control-allow-origin") == kForeign,
           "accept-any-origin: a foreign GET is 200 with ACAO <foreign>");
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                        {{"Origin", kForeign}});
     check(hs.status == 101, "accept-any-origin: a foreign upgrade is 101");
     grc::rs::socket_close(fd);
@@ -2829,7 +2835,7 @@ bool wait_kind(grc::live::Server &server, grc::live::Event::Kind kind, grc::live
 
 void test_trk1_track_upgrade_off() {
   grc::live::Server server;
-  grc::live::ServerConfig config;  // default: no track_subprotocols
+  auto config = test_server_config();  // default: no track_subprotocols
   check(config.track_subprotocols.empty() && config.max_tracks == 0, "trk1 off: defaults");
   std::string error;
   check(server.start(config, nullptr, &error), "server starts: " + error);
@@ -2849,7 +2855,7 @@ void test_trk1_track_upgrade_off() {
 
 void test_trk1_track_upgrade_on() {
   grc::live::Server server;
-  grc::live::ServerConfig config;
+  auto config = test_server_config();
   config.track_subprotocols = {kTrackSp};
   config.max_tracks = 1;
   config.max_clients = 1;
@@ -2883,14 +2889,14 @@ void test_trk1_track_upgrade_on() {
   grc::rs::socket_close(t2);
   // ...while a view upgrade (with the token) still succeeds: the pools are independent.
   const SocketHandle v1 = connect_loopback(server.port());
-  const Handshake hv = do_handshake(v1, "CCCCCCCCCCCCCCCCCCCCCA==", "/render-stream", "render-stream.1", {bearer});
+  const Handshake hv = do_handshake(v1, "CCCCCCCCCCCCCCCCCCCCCA==", "/render-stream", "render-stream.24", {bearer});
   check(hv.status == 101, "trk1 on: view upgrade beside a track -> 101, got " + std::to_string(hv.status));
-  check(wait_kind(server, grc::live::Event::Opened, &opened) && opened.subprotocol == "render-stream.1",
+  check(wait_kind(server, grc::live::Event::Opened, &opened) && opened.subprotocol == "render-stream.24",
         "trk1 on: the view Opened");
   // And with the view pool full, a view upgrade is 503 while the track stays.
   {
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "DDDDDDDDDDDDDDDDDDDDDA==", "/render-stream", "render-stream.1", {bearer});
+    const Handshake hs = do_handshake(fd, "DDDDDDDDDDDDDDDDDDDDDA==", "/render-stream", "render-stream.24", {bearer});
     check(hs.status == 503, "trk1 on: second view upgrade -> 503, got " + std::to_string(hs.status));
     grc::rs::socket_close(fd);
   }
@@ -2898,12 +2904,12 @@ void test_trk1_track_upgrade_on() {
   check(wait_kind(server, grc::live::Event::Closed), "trk1 on: view Closed");
 
   // A client offering both gets the view subprotocol, in either offer order (and is bearer-checked).
-  for (const char *offer : {"render-stream.1, render-stream-track.1", "render-stream-track.1, render-stream.1"}) {
+  for (const char *offer : {"render-stream.24, render-stream-track.1", "render-stream-track.1, render-stream.24"}) {
     const SocketHandle fd = connect_loopback(server.port());
     const Handshake hs = do_handshake(fd, "EEEEEEEEEEEEEEEEEEEEEA==", "/render-stream", offer, {bearer});
-    check(hs.status == 101 && hs.raw.find("Sec-WebSocket-Protocol: render-stream.1\r\n") != std::string::npos,
+    check(hs.status == 101 && hs.raw.find("Sec-WebSocket-Protocol: render-stream.24\r\n") != std::string::npos,
           std::string("trk1 on: offering '") + offer + "' gets the view subprotocol, got " + hs.raw);
-    check(wait_kind(server, grc::live::Event::Opened, &opened) && opened.subprotocol == "render-stream.1",
+    check(wait_kind(server, grc::live::Event::Opened, &opened) && opened.subprotocol == "render-stream.24",
           std::string("trk1 on: '") + offer + "' Opened as view");
     grc::rs::socket_close(fd);
     check(wait_kind(server, grc::live::Event::Closed), "trk1 on: closed between offers");
@@ -2911,7 +2917,7 @@ void test_trk1_track_upgrade_on() {
   {
     // Offering both without a token: it is a view upgrade, so 401.
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "FFFFFFFFFFFFFFFFFFFFFA==", "/render-stream", "render-stream.1, render-stream-track.1");
+    const Handshake hs = do_handshake(fd, "FFFFFFFFFFFFFFFFFFFFFA==", "/render-stream", "render-stream.24, render-stream-track.1");
     check(hs.status == 401, "trk1 on: both offered without the token -> 401, got " + std::to_string(hs.status));
     grc::rs::socket_close(fd);
   }
@@ -2965,13 +2971,13 @@ void test_lan_bind() {
     const SocketHandle fd = connect_ipv4(host, server.port());
     check(fd != kInvalidSocket, "connects to 0.0.0.0's listener through " + host);
     if (fd == kInvalidSocket) continue;
-    const Handshake ok = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+    const Handshake ok = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                        {{"Origin", kOrigin}});
     check(ok.status == 101, "an allowed Origin's upgrade through " + host + " -> 101, got " + std::to_string(ok.status));
     wait_events(server, 1, 2000);
     grc::rs::socket_close(fd);
     const SocketHandle fd2 = connect_ipv4(host, server.port());
-    const Handshake bad = do_handshake(fd2, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+    const Handshake bad = do_handshake(fd2, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                         {{"Origin", kForeign}});
     check(bad.status == 403, "a foreign Origin through " + host + " -> 403, got " + std::to_string(bad.status));
     wait_events(server, 1, 2000);
@@ -3018,7 +3024,7 @@ void test_malformed_inputs_on_lan_listener() {
   check(server.start(config, nullptr, &error), "malformed-input server starts: " + error);
   const auto upgraded = [&]() {
     const SocketHandle fd = connect_loopback(server.port());
-    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7",
+    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24",
                                        {{"Origin", kOrigin}});
     if (hs.status != 101) {
       grc::rs::socket_close(fd);
@@ -3399,14 +3405,14 @@ void test_wss_upgrade_frames_and_stop(const TestPki &pki, grc::live::TlsContext 
   }
   check(c->alpn == "http/1.1", "ALPN picks http/1.1 (got '" + c->alpn + "')");
   check(c->version == TLS1_3_VERSION, "TLS 1.3");
-  check(c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader)),
+  check(c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader)),
         "upgrade request over TLS");
   const HttpResponse up = tls_read_http_response(*c);
   check(up.status == 101, "the upgrade over TLS gets 101 (got " + std::to_string(up.status) + ")");
   check(header_or(up, "sec-websocket-accept") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "the accept key over TLS");
   const auto opened = wait_events(server, 1, 2000);
-  check(!opened.empty() && opened[0].kind == grc::live::Event::Opened && opened[0].subprotocol == "render-stream.7",
-        "Opened, render-stream.7");
+  check(!opened.empty() && opened[0].kind == grc::live::Event::Opened && opened[0].subprotocol == "render-stream.24",
+        "Opened, render-stream.24");
   const std::uint32_t conn = opened.empty() ? 0 : opened[0].conn;
   const auto text = client_frame(0x1, std::vector<std::uint8_t>{'h', 'i', ' ', 't', 'l', 's'});
   check(c->send(text.data(), text.size()), "a masked text frame over TLS");
@@ -3445,7 +3451,7 @@ void test_wss_close_while_client_sends(const TestPki &pki, grc::live::TlsContext
     server.stop(0);
     return;
   }
-  check(c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader)),
+  check(c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader)),
         "linger WSS upgrade request");
   check(tls_read_http_response(*c).status == 101, "linger WSS upgrade");
   const std::uint32_t conn = expect_opened(server);
@@ -3586,7 +3592,7 @@ void test_wss_resources(const TestPki &pki, grc::live::TlsContext *ctx) {
   check(plain_get.ok && plain_get.status == 200 && plain_get.body == *source.lookup(b),
         "plaintext GET from loopback on the TLS port: 200");
   const SocketHandle fd = connect_loopback(server.port());
-  const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader);
+  const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader);
   check(hs.status == 101, "plaintext upgrade from loopback on the TLS port: 101");
   grc::rs::socket_close(fd);
   const grc::live::Server::TlsStats ts = server.tls_stats();
@@ -3614,7 +3620,7 @@ void test_wss_tls_required_off_loopback(const TestPki &pki, grc::live::TlsContex
   // Plaintext GET and upgrade through the LAN address: 403 "tls-required", then the TCP close.
   for (const std::string &req :
        {plain_http_request("GET", "/resources/sha256/" + b),
-        http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader)}) {
+        http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader)}) {
     const SocketHandle fd = connect_ipv4(lan, server.port());
     grc::rs::socket_send(fd, req.data(), req.size());
     const HttpResponse r = read_http_response(fd);
@@ -3673,7 +3679,7 @@ void test_wss_lan_plaintext(const TestPki &pki, grc::live::TlsContext *ctx) {
   // Plaintext upgrade through the LAN address: 101, an Opened event, text in.
   {
     const SocketHandle fd = connect_ipv4(lan, server.port());
-    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader);
+    const Handshake hs = do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader);
     check(hs.status == 101, "lan_plaintext: plaintext upgrade from " + lan + " is 101 (got " +
                                 std::to_string(hs.status) + ")");
     const auto frame = client_text("hello");
@@ -3731,7 +3737,7 @@ void test_wss_bad_records(const TestPki &pki, grc::live::TlsContext *ctx) {
     // session fails, the hub sees Closed 1006 "tls error".
     auto c = tls_connect(connect_loopback(server.port()), pki);
     check(c->ok, "handshake");
-    c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader));
+    c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader));
     check(tls_read_http_response(*c).status == 101, "upgrade");
     const std::uint32_t conn = expect_opened(server);
     check(conn != 0, "opened");
@@ -3779,10 +3785,10 @@ void tls_bench(const TestPki &pki, grc::live::TlsContext *ctx) {
       SocketHandle fd = connect_loopback(server.port());
       if (tls == 1) {
         c = tls_connect(fd, pki);
-        c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader));
+        c->send(http_request("dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader));
         tls_read_http_response(*c);
       } else {
-        do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.7", kOriginHeader);
+        do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==", "/render-stream", "render-stream.24", kOriginHeader);
       }
       const std::uint32_t conn = expect_opened(server);
       const std::vector<std::uint8_t> msg = pattern_bytes(size, 1);

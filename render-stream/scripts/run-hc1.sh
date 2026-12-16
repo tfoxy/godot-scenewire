@@ -8,24 +8,21 @@
 #   late-join-served               a viewer joining a running host gets the full state a file sink
 #                                  recorded and every GET it makes answers 200
 #   sabotage-pin-late              (pin-late: no pin before the first transaction) 404s fail the above
-# HC2's legs (/11 file sinks, RS_SCALE_REDRAWS=40 of the 60 drawing items):
+# HC2's legs (file sinks, RS_SCALE_REDRAWS=40 of the 60 drawing items):
 #   cv-stable-on-rerecord          identical re-records keep their content_version and stay out of
 #                                  every patch; result.json: one digest per item, none after
 #   rerecord-unequal-patched       RS_SCALE_REDRAW_VARY=8: the 8 re-records a frame that differ in one
 #                                  float are patched with their new list under a new content_version
 #   sabotage-rerecord-stale        (GRC_HC_SABOTAGE=rerecord-stale) fails rerecord-unequal-patched
 #   sabotage-cv-churn              (GRC_SABOTAGE=cv-churn) fails cv-stable-on-rerecord
-# HC3's legs (/11, mesh churn: 10 of the 20 meshes take
+# HC3's legs (mesh churn: 10 of the 20 meshes take
 # region updates every frame, so they turn dynamic):
-#   dyn-hash-log-off               a hook-log-off /11 file leg's counters.json mesh_hashes shows no
+#   dyn-hash-log-off               a hook-log-off file leg's counters.json mesh_hashes shows no
 #                                  SHA-256 over a dynamic surface (mirror or hook) while meshes are
 #                                  dynamic and change; its hook-log-on twin shows them (not vacuous)
-#   dyn-wire-log-independent       the two legs' /11 recordings (full and patch) are cmp-rec-equal
-#   late-join-v8-on-v11            a /8 viewer joining a /11 host (log off) gets real SHA-256s for
-#                                  every mesh surface in every transaction, and every GET answers 200
-#                                  with a body that hashes to its name
-#   sabotage-dyn-hash-unread       (GRC_HC_SABOTAGE=dyn-hash-unread: the /8 viewer is not counted as
-#                                  a hash reader) fails late-join-v8-on-v11
+#   dyn-wire-log-independent       the two legs' recordings (full and patch) are cmp-rec-equal
+#   late-join-served-dynamic     a late viewer gets the same state as the file sink with logging off
+#   late-join-dynamic-mesh-bodies its first full transaction carries dynamic surface bodies
 # HC4a's (the
 # persistent item and canvas tables and their shadow oracle, GRC_HC_SHADOW=1):
 #   shadow-oracle-agrees           rr-vary and dyn-off run with the oracle on: every snapshot of
@@ -108,12 +105,12 @@ leg() {
 	local -a env=(HOME="$HOME" PATH="$PATH" RS_FIXTURE_ARM=born RS_FIXTURE_QUIT_FRAME="$frames" RS_SCALE_WARMUP=30
 		RS_SCALE_REPORT="$dir/scale-report.json" "${SMALL[@]}" "${scene[@]}"
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=8 GRC_TEXTURE_DECODE=engine
+		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine
 		GRC_TEXTURE_WORKERS=sync GRC_ROOT_SIZE=presentation:1920x1080 GRC_HOOK_LOG="$hook"
 		GRC_RESOURCE_INLINE_MAX_BYTES=256 GRC_RESOURCE_STORE_DIR="$dir/store")
 	# HC4a: the shadow oracle under HC_SHADOW=1 (lib/gamescope.sh gs_strip_env_args)
 	if [ "${HC_SHADOW:-}" = 1 ]; then env+=(GRC_HC_SHADOW=1); fi
-	if [ "$sink" = 1 ]; then env+=(GRC_STREAM_OUT="$dir/recording-full.rs8"); fi
+	if [ "$sink" = 1 ]; then env+=(GRC_STREAM_OUT="$dir/recording-full.rs24"); fi
 	if [ "$viewer" != x ]; then env+=(GRC_LIVE_LISTEN="127.0.0.1:$PORT"); fi
 	[ "$viewer" = 1 ] && env+=(GRC_LIVE_TAP_DIR="$dir/tap")
 	[ "${#extra[@]}" -gt 0 ] && env+=("${extra[@]}")
@@ -124,8 +121,8 @@ leg() {
 	local rx_pid=""
 	if [ "$viewer" = 1 ]; then
 		(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/lib/null-receiver.ts" \
-			--url "ws://127.0.0.1:$PORT/render-stream" --out "$dir/viewer" --protocol 8 --window 1 \
-			--delay-ms "$DELAY_MS" --fetch-first "http://127.0.0.1:$PORT" --timeout-s 60 \
+			--url "ws://127.0.0.1:$PORT/render-stream" --out "$dir/viewer" --protocol 24 --window 1 \
+			--delay-ms "$DELAY_MS" --offer "" --fetch-first "http://127.0.0.1:$PORT" --timeout-s 60 \
 			>"$dir/viewer/stdout.log" 2>&1) &
 		rx_pid=$!
 	fi
@@ -140,10 +137,10 @@ leg idle 120 0 0 on "${STATIC[@]}"
 leg late-static "$FRAMES" 1 0 on "${STATIC[@]}"
 leg late-static-off "$FRAMES" 1 0 off "${STATIC[@]}"
 leg late-churn "$FRAMES" 1 1 on "${CHURN[@]}"
-# HC2: /11 file sinks (full and patch), no listener.
+# HC2: file sinks (full and patch), no listener.
 RR=(RS_SCALE_REDRAWS=40)
 RR_FRAMES=150
-rr_sinks() { echo "GRC_STREAM_VERSION=11 GRC_STREAM_OUT=$OUT/$1/recording.rs11 GRC_STREAM_PATCH_OUT=$OUT/$1/recording-patch.rs11"; }
+rr_sinks() { echo "GRC_STREAM_VERSION=24 GRC_STREAM_OUT=$OUT/$1/recording.rs24 GRC_STREAM_PATCH_OUT=$OUT/$1/recording-patch.rs24"; }
 # shellcheck disable=SC2046 # word-split on purpose: three VAR=value words
 leg rr-same "$RR_FRAMES" x 0 off "${STATIC[@]}" "${RR[@]}" -- $(rr_sinks rr-same)
 # shellcheck disable=SC2046
@@ -163,9 +160,9 @@ else
 	leg sabotage-rr-cv-churn "$RR_FRAMES" x 0 off "${STATIC[@]}" "${RR[@]}" -- \
 		$(rr_sinks sabotage-rr-cv-churn) GRC_SABOTAGE=cv-churn
 fi
-# HC3: /11 file sinks with mesh churn, hook log off and on; a /8 viewer on a /11 host.
+# HC3: file sinks with mesh churn, hook log off and on, followed by a late join.
 DYN_FRAMES=150
-dyn_sinks() { echo "GRC_STREAM_VERSION=11 GRC_STREAM_OUT=$OUT/$1/recording.rs11 GRC_STREAM_PATCH_OUT=$OUT/$1/recording-patch.rs11"; }
+dyn_sinks() { echo "GRC_STREAM_VERSION=24 GRC_STREAM_OUT=$OUT/$1/recording.rs24 GRC_STREAM_PATCH_OUT=$OUT/$1/recording-patch.rs24"; }
 # shellcheck disable=SC2046
 leg dyn-off "$DYN_FRAMES" x 0 off "${CHURN[@]}" -- $(dyn_sinks dyn-off) GRC_HC_SHADOW=1
 # shellcheck disable=SC2046
@@ -173,15 +170,7 @@ leg dyn-on "$DYN_FRAMES" x 0 on "${CHURN[@]}" -- $(dyn_sinks dyn-on)
 mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/cmp-rec.ts" --tree "$OUT/dyn-off" "$OUT/dyn-on" \
 	>"$OUT/dyn-cmp.txt" 2>&1
 echo "$?" >"$OUT/dyn-cmp.exit"
-# shellcheck disable=SC2046
-leg late-dyn-v8 "$FRAMES" 1 0 off "${CHURN[@]}" -- GRC_STREAM_VERSION=11 GRC_STREAM_OUT="$OUT/late-dyn-v8/recording.rs11"
-if [ "${RS_SABOTAGE_TIER:-run}" = skip ]; then
-	mkdir -p "$OUT/sabotage-dyn-hash-unread"
-	echo "skipped-by-tier: RS_SABOTAGE_TIER=skip" >"$OUT/sabotage-dyn-hash-unread/skipped-by-tier.txt"
-else
-	leg sabotage-dyn-hash-unread "$FRAMES" 1 0 off "${CHURN[@]}" -- GRC_STREAM_VERSION=11 \
-		GRC_STREAM_OUT="$OUT/sabotage-dyn-hash-unread/recording.rs11" GRC_HC_SABOTAGE=dyn-hash-unread
-fi
+leg late-dyn "$FRAMES" 1 1 off "${CHURN[@]}"
 
 # HC4a: the sabotages, caught by the shadow oracle and by the gates' own checks. A nested gate run
 # gets the sabotage through HC_SABOTAGE (lib/gamescope.sh), its own sabotage legs skipped, and the

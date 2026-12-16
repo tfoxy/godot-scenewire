@@ -19,7 +19,7 @@ import {
   scaleMirrorFileProblems,
   scaleMirrorProblems,
 } from "../lib/gate8-scale-checks";
-import { MAGIC_V13 } from "../lib/render-stream-2";
+import { MAGIC_V24 } from "../lib/render-stream-2";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -37,7 +37,7 @@ function stream(reason?: string): Uint8Array {
   rec.writeUInt32LE(4 + meta.length, 0);
   rec.writeUInt32LE(meta.length, 4);
   meta.copy(rec, 8);
-  return Buffer.concat([MAGIC_V13, rec]);
+  return Buffer.concat([MAGIC_V24, rec]);
 }
 assert.deepEqual(scaleMirrorProblems(stream()), []);
 assert.match(
@@ -45,7 +45,7 @@ assert.match(
   /mirror-capacity/,
 );
 assert.deepEqual(scaleMirrorProblems(stream("pre-existing-object")), []);
-assert.ok(scaleMirrorProblems(MAGIC_V13).length > 0);
+assert.ok(scaleMirrorProblems(MAGIC_V24).length > 0);
 const burst = Array.from({ length: 1700 }, (_, i) => ({
   slot: String(2000 + i),
   stamps: [502],
@@ -75,11 +75,11 @@ try {
     stream(),
     stream("mirror-capacity"),
     stream("pre-existing-object"),
-    MAGIC_V13,
+    MAGIC_V24,
     Buffer.from("bad magic"),
     new Uint8Array(),
     Buffer.concat([stream("mirror-capacity"), Buffer.from([1, 2, 3])]),
-    Buffer.concat([MAGIC_V13, Buffer.from([100, 0, 0, 0])]),
+    Buffer.concat([MAGIC_V24, Buffer.from([100, 0, 0, 0])]),
   ];
   // Resource payloads are skipped; metadata and prefixes straddle tiny reads.
   const payload = Buffer.alloc(257, 0xff);
@@ -91,7 +91,7 @@ try {
   withPayload.writeUInt32LE(withPayload.readUInt32LE(8) + payload.length, 8);
   samples.push(withPayload);
   for (const [i, data] of samples.entries()) {
-    const path = join(root, `sample-${i}.rs13`);
+    const path = join(root, `sample-${i}.rs24`);
     writeFileSync(path, data);
     for (const requireTransactions of [true, false]) {
       const old = scaleMirrorProblems(data);
@@ -121,12 +121,12 @@ try {
       );
   }
   // A sparse resource record proves that payload size never becomes a read/allocation size.
-  const sparse = join(root, "large.rs13");
+  const sparse = join(root, "large.rs24");
   const fd = openSync(sparse, "w");
   try {
     const meta = Buffer.from(JSON.stringify({ type: "resource" }));
     const header = Buffer.alloc(16 + meta.length);
-    header.set(MAGIC_V13);
+    header.set(MAGIC_V24);
     header.writeUInt32LE(0x80000000, 8);
     header.writeUInt32LE(meta.length, 12);
     header.set(meta, 16);
@@ -140,12 +140,12 @@ try {
   assert.deepEqual(scaleMirrorFileProblems(sparse), []);
   const arms = join(root, "arms");
   mkdirSync(arms);
-  writeFileSync(join(arms, "recording.rs8"), stream());
-  writeFileSync(join(arms, "recording.rs8.arm-2"), stream("mirror-capacity"));
-  writeFileSync(join(arms, "recording.rs8.arm-3"), stream("mirror-capacity"));
+  writeFileSync(join(arms, "recording.rs24"), stream());
+  writeFileSync(join(arms, "recording.rs24.arm-2"), stream("mirror-capacity"));
+  writeFileSync(join(arms, "recording.rs24.arm-3"), stream("mirror-capacity"));
   assert.deepEqual(captureMirrorProblems(arms), [
-    "recording.rs8.arm-2: frame 1: mirror-capacity: full",
-    "recording.rs8.arm-3: frame 1: mirror-capacity: full",
+    "recording.rs24.arm-2: frame 1: mirror-capacity: full",
+    "recording.rs24.arm-3: frame 1: mirror-capacity: full",
   ]);
   rmSync(arms, { recursive: true });
   const host = join(root, "g8id14", "tag-burst", "host");
@@ -154,31 +154,31 @@ try {
     join(host, "argv.txt"),
     "/binary\n--path\n/w/fixtures/capture-scale\n",
   );
-  writeFileSync(join(host, "recording.rs13"), stream());
+  writeFileSync(join(host, "recording.rs24"), stream());
   assert.equal(runScaleMirrorChecks(root)[0].passed, true);
-  writeFileSync(join(host, "recording.rs13"), stream("mirror-capacity"));
+  writeFileSync(join(host, "recording.rs24"), stream("mirror-capacity"));
   assert.equal(runScaleMirrorChecks(root)[0].passed, false);
-  rmSync(join(host, "recording.rs13"));
+  rmSync(join(host, "recording.rs24"));
   assert.equal(runScaleMirrorChecks(root)[0].passed, false);
-  writeFileSync(join(host, "recording.rs13"), stream());
+  writeFileSync(join(host, "recording.rs24"), stream());
   const tap = join(host, "tap");
   mkdirSync(tap);
-  writeFileSync(join(tap, "stream-1.rs2"), "");
+  writeFileSync(join(tap, "stream-1.rs24"), "");
   assert.equal(runScaleMirrorChecks(root)[0].passed, true);
-  writeFileSync(join(tap, "stream-2.rs2"), MAGIC_V13);
+  writeFileSync(join(tap, "stream-2.rs24"), MAGIC_V24);
   assert.equal(runScaleMirrorChecks(root)[0].passed, true);
-  writeFileSync(join(tap, "stream-3.rs2"), "bad magic");
+  writeFileSync(join(tap, "stream-3.rs24"), "bad magic");
   const badMagic = runScaleMirrorChecks(root)[0];
   assert.equal(badMagic.passed, false);
   assert.ok(typeof badMagic.detail === "string");
-  assert.match(badMagic.detail, /stream-3\.rs2: bad-magic/);
-  rmSync(join(tap, "stream-3.rs2"));
-  rmSync(join(tap, "stream-2.rs2"));
-  rmSync(join(host, "recording.rs13"));
+  assert.match(badMagic.detail, /stream-3\.rs24: bad-magic/);
+  rmSync(join(tap, "stream-3.rs24"));
+  rmSync(join(tap, "stream-2.rs24"));
+  rmSync(join(host, "recording.rs24"));
   assert.equal(runScaleMirrorChecks(root)[0].passed, false);
-  writeFileSync(join(tap, "stream-1.rs2"), stream());
+  writeFileSync(join(tap, "stream-1.rs24"), stream());
   assert.equal(runScaleMirrorChecks(root)[0].passed, true);
-  writeFileSync(join(tap, "stream-1.rs2"), stream("mirror-capacity"));
+  writeFileSync(join(tap, "stream-1.rs24"), stream("mirror-capacity"));
   assert.equal(runScaleMirrorChecks(root)[0].passed, false);
   rmSync(join(root, "g8id14"), { recursive: true });
 

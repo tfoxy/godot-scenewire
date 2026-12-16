@@ -896,8 +896,7 @@
         {"kind": "commands", "item": "Marker", "count": 1},
         {"kind": "commands", "item": "RC", "count": 0},
         {"kind": "commands", "item": "RCF", "count": 1},
-        {"kind": "content_unchanged", "items": ["A", "AF", "S1", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 2},
-        {"kind": "version", "items": ["B"], "cmp": "gt", "step": 2},
+        {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 2},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },
@@ -1092,8 +1091,7 @@
         {"kind": "commands", "item": "Marker", "count": 1},
         {"kind": "commands", "item": "RC", "count": 0},
         {"kind": "commands", "item": "RCF", "count": 1},
-        {"kind": "content_unchanged", "items": ["AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 3},
-        {"kind": "version", "items": ["A"], "cmp": "gt", "step": 3},
+        {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 3},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },
@@ -1312,8 +1310,8 @@
         {"kind": "commands", "item": "Marker", "count": 1},
         {"kind": "commands", "item": "RC", "count": 0},
         {"kind": "commands", "item": "RCF", "count": 1},
-        {"kind": "content_unchanged", "items": ["AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 4},
-        {"kind": "version", "items": ["A", "D"], "cmp": "gt", "step": 4},
+        {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 4},
+        {"kind": "version", "items": ["D"], "cmp": "ne", "step": 4},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },
@@ -1510,7 +1508,7 @@
         {"kind": "commands", "item": "RC", "count": 1},
         {"kind": "commands", "item": "RCF", "count": 1},
         {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RCF"], "step": 5},
-        {"kind": "version", "items": ["RC"], "cmp": "gt", "step": 5},
+        {"kind": "version", "items": ["RC"], "cmp": "ne", "step": 5},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },
@@ -1730,8 +1728,7 @@
         {"kind": "commands", "item": "Marker", "count": 1},
         {"kind": "commands", "item": "RC", "count": 1},
         {"kind": "commands", "item": "RCF", "count": 1},
-        {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RCF"], "step": 6},
-        {"kind": "version", "items": ["RC"], "cmp": "gt", "step": 6},
+        {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RC", "RCF"], "step": 6},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },
@@ -1926,7 +1923,7 @@
         {"kind": "commands", "item": "RC", "count": 0},
         {"kind": "commands", "item": "RCF", "count": 1},
         {"kind": "content_unchanged", "items": ["A", "AF", "S1", "B", "BF", "N", "NF", "C", "CF", "BZ", "D", "DF", "CU", "AN", "ANF", "RCF"], "step": 7},
-        {"kind": "version", "items": ["RC"], "cmp": "gt", "step": 7},
+        {"kind": "version", "items": ["RC"], "cmp": "ne", "step": 7},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },
@@ -2186,8 +2183,6 @@
     },
     "sabotage-receiver-clip-before-clear": {
       "steps": [
-        3,
-        4,
         5,
         6,
         7,

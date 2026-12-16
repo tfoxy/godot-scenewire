@@ -36,8 +36,8 @@
 //                                                     shots/step-<k>.png, steps.jsonl
 //   <leg>/host/     a live host on G55f's timeline: recording.rs2, recording-patch.rs2, store/,
 //                   steps.jsonl, evidence/{result,live,live-summary}.json,
-//                   evidence/resources.jsonl, tap/stream-1.rs2, tap/live-1.jsonl
-//   <leg>/receiver/ its live receiver: applied.json, received.rs2, cache/, shots/seq-<n>.png
+//                   evidence/resources.jsonl, tap/stream-1.rs24, tap/live-1.jsonl
+//   <leg>/receiver/ its live receiver: applied.json, received.rs24, cache/, shots/seq-<n>.png
 // Legs: live-shader, live-shader-warm (receiver on live-shader's cache, mode warm),
 // live-shader-stall (RS_RECEIVER_STALL=1:2000 after step 1), sabotage-shader-stale-coalesce (the
 // same stall, host GRC_SABOTAGE=stale-coalesce from step 1's frame).
@@ -256,9 +256,9 @@ export async function loadG55fLeg(
   const host = await loadHost(join(legDir, "host"));
   const receiverDir = join(legDir, "receiver");
   // loadHost (gate2c-checks.ts) loads the host's own evidence only; the receiver's copy of each
-  // connection's stream (received.rs2, received-<n>.rs2) is this leg's, not the host's.
+  // connection's stream (received.rs24, received-<n>.rs2) is this leg's, not the host's.
   for (const c of host.connections) {
-    const name = receivedFileName(receiverDir, c.n);
+    const name = receivedFileName(c.n);
     const r = await loadResolved(join(receiverDir, name));
     c.received = r.present ? r : null;
   }
@@ -572,7 +572,7 @@ export async function classifyG55fLeg(
       fire("capture-failure", `resources.jsonl ${host.hook.problem}`);
     for (const c of host.connections) {
       if (!c.tap.present)
-        fire("capture-failure", `tap/stream-${c.n}.rs2 missing`);
+        fire("capture-failure", `tap/stream-${c.n}.rs24 missing`);
     }
   }
   // 2. unsupported
@@ -697,10 +697,7 @@ export function checkLiveTapEqualsReceivedShader(evals: Evals): G2bCheck {
     problems,
     notes.join(", "),
     G55F_LEGS.map((l) =>
-      join(
-        evals.get(l.leg)?.e.receiverDir ?? l.leg,
-        receivedFileName(evals.get(l.leg)?.e.receiverDir ?? l.leg),
-      ),
+      join(evals.get(l.leg)?.e.receiverDir ?? l.leg, receivedFileName()),
     ),
   );
 }

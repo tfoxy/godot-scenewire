@@ -28,7 +28,7 @@ import { ParentEdges } from "../src/parent-edges";
 import { coreItemQuery } from "../src/pointer-targets";
 import { ENDPOINT, FakeCore, harness, msg, session, tx } from "./fakes";
 
-const E13 = { ...ENDPOINT, protocol: 13 as const };
+const EXTENSION_ENDPOINT = { ...ENDPOINT, protocol: 24 as const };
 
 /** A scripted core with the extension calls: records carry their JSON, queries a small tree
  * (1 > 2 > 3, item 2 at (10, 20)). */
@@ -155,7 +155,7 @@ function setup(exts: RenderStreamExtension[]) {
     2,
     { creditStage: "applied", applyOn: "frame", ext },
     core,
-    E13,
+    EXTENSION_ENDPOINT,
   );
   h.loop.connect();
   h.last().on.open();
@@ -166,7 +166,7 @@ function setup(exts: RenderStreamExtension[]) {
 describe("render-stream client extensions (TAG2)", () => {
   it("the hello is the pure hello without a request, and carries the merged one last", () => {
     const facts = {
-      protocol: 13 as const,
+      protocol: 24 as const,
       creditWindow: 2 as const,
       token: null,
       backing: [640, 360] as [number, number],
@@ -206,26 +206,23 @@ describe("render-stream client extensions (TAG2)", () => {
       groups: ["g"],
       meta_keys: [],
     });
-    expect(() =>
-      clientHello({ ...facts, protocol: 12, itemMeta: merged }),
-    ).toThrow(/13/);
   });
 
   it.each([
-    [[], "render-stream.13", []],
+    [[], "render-stream.24", []],
     [
       [{ id: "tag1", wants: { fields: ["path"] } }],
-      "render-stream.13",
+      "render-stream.24",
       ["path"],
     ],
     [
       [{ id: "v2", wants: { fields: ["instance_id"] } }],
-      "render-stream.14",
+      "render-stream.24",
       ["instance_id"],
     ],
     [
       [{ id: "v2", wants: { fields: ["mouse_filter"] } }],
-      "render-stream.14",
+      "render-stream.24",
       ["mouse_filter"],
     ],
     [
@@ -235,10 +232,10 @@ describe("render-stream client extensions (TAG2)", () => {
           wants: { fields: ["mouse_filter", "path", "instance_id", "class"] },
         },
       ],
-      "render-stream.14",
+      "render-stream.24",
       ["class", "path", "instance_id", "mouse_filter"],
     ],
-  ] as const)("offers one protocol for extensions %j", (extensions, offer, fields) => {
+  ] as const)("offers protocol 24 for extensions %j", (extensions, offer, fields) => {
     const h = setup([...extensions]);
     expect(h.last().subprotocol).toBe(offer);
     expect(h.last().sent[0].protocol).toBe(offer.replace(".", "/"));
@@ -254,12 +251,15 @@ describe("render-stream client extensions (TAG2)", () => {
     h.loop.dispose();
   });
 
-  it("offers an explicit /14 endpoint even without wants", () => {
-    const h = harness(2, {}, new FakeCore(), { ...E13, protocol: 14 });
+  it("offers a protocol 24 endpoint even without wants", () => {
+    const h = harness(2, {}, new FakeCore(), {
+      ...EXTENSION_ENDPOINT,
+      protocol: 24,
+    });
     h.loop.connect();
     h.last().on.open();
-    expect(h.last().subprotocol).toBe("render-stream.14");
-    expect(h.last().sent[0].protocol).toBe("render-stream/14");
+    expect(h.last().subprotocol).toBe("render-stream.24");
+    expect(h.last().sent[0].protocol).toBe("render-stream/24");
     h.last().on.message(session());
     h.last().on.message(tx(1));
     h.clock.frame();

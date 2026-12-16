@@ -2,8 +2,8 @@
 // the client recorder. run-gate8.sh run_g8rec1 runs one live leg (`live/`): a headless
 // fixtures/tag-scene host at /13 with a live tap, and scripts/client-record-check.ts driving
 // web/client-record-check/ (the client package with the recorder on). The driver exports the
-// recording to `live/page/recording.rs13`, replays it through rs-core-check, and writes
-// `live/page/client-record.json`; the host's tap is `live/host/tap/stream-1.rs2`.
+// recording to `live/page/recording.rs24`, replays it through rs-core-check, and writes
+// `live/page/client-record.json`; the host's tap is `live/host/tap/stream-1.rs24`.
 //
 //   recorder-streamed      the leg streamed to the end and produced a recording
 //   recording-replays      the export replays through rs-core-check (validate: ok)
@@ -114,13 +114,13 @@ export async function runG8rec1(g: string): Promise<G8aCheck[]> {
 
   // Byte equality with the host's tap.
   {
-    const rec = join(pageDir, "recording.rs13");
-    const tap = join(g, leg, "host", "tap", "stream-1.rs2");
+    const rec = join(pageDir, "recording.rs24");
+    const tap = join(g, leg, "host", "tap", "stream-1.rs24");
     const problems: string[] = [];
     let detail = "";
-    if (!existsSync(rec)) problems.push("recording.rs13 is missing");
+    if (!existsSync(rec)) problems.push("recording.rs24 is missing");
     if (!existsSync(tap))
-      problems.push("the host's tap (stream-1.rs2) is missing");
+      problems.push("the host's tap (stream-1.rs24) is missing");
     if (problems.length === 0) {
       const a = readFileSync(rec);
       const b = readFileSync(tap);

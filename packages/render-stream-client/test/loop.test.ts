@@ -326,7 +326,7 @@ describe("low-latency canvas draw gate", () => {
         loadingPreviews: { page: 64, region: 32 },
       },
       undefined,
-      { ...ENDPOINT, protocol: 21 },
+      { ...ENDPOINT, protocol: 24 },
     );
     h.loop.connect();
     const t = h.last();
@@ -443,7 +443,7 @@ describe("low-latency canvas draw gate", () => {
         lowLatencyGate: true,
       },
       undefined,
-      { ...ENDPOINT, protocol: 18 },
+      { ...ENDPOINT, protocol: 24 },
     );
     h.loop.connect();
     const t = h.last();
@@ -646,7 +646,7 @@ describe("render-stream client loop", () => {
       undefined,
       {
         ...ENDPOINT,
-        protocol: 18,
+        protocol: 24,
       },
     );
     h.loop.connect();
@@ -701,7 +701,7 @@ describe("render-stream client loop", () => {
         loadingPreviews: { page: 64, region: 32 },
       },
       undefined,
-      { ...ENDPOINT, protocol: 21 },
+      { ...ENDPOINT, protocol: 24 },
     );
     h.loop.connect();
     h.last().on.open();
@@ -748,10 +748,10 @@ describe("render-stream client loop", () => {
   it("sends the hello on open and credits only from the frame loop", () => {
     const h = streaming();
     const t = h.last();
-    expect(t.subprotocol).toBe("render-stream.12");
+    expect(t.subprotocol).toBe("render-stream.24");
     expect(t.sent[0]).toMatchObject({
       type: "hello",
-      protocol: "render-stream/12",
+      protocol: "render-stream/24",
       receiver_kind: "gsw-canvas",
       credit_stage: "submitted",
       credit_window: 2,
@@ -804,7 +804,7 @@ describe("render-stream client loop", () => {
     });
   });
 
-  it("stats() carries the last apply's viewport surface counts (render-stream/16), 0 without them", () => {
+  it("stats() carries the last apply's viewport surface counts, 0 without them", () => {
     const h = streaming(2);
     const t = h.last();
     const zero = {
@@ -1060,7 +1060,7 @@ describe("render-stream client loop", () => {
       url: "ws://h/x",
       resourceBase: "",
       token: null,
-      protocol: 12,
+      protocol: 24,
     });
     b.loop.connect();
     expect(b.transports).toHaveLength(2);

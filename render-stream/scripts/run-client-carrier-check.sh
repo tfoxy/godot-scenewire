@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CAR5 live leg: one headless tag-scene capture at /13 with GRC_LIVE_CARRIERS=ws,wt and a live tap,
+# CAR5 live leg: one headless tag-scene capture at /24 with GRC_LIVE_CARRIERS=ws,wt and a live tap,
 # and scripts/client-carrier-check.ts driving the client package against it over both carriers
 # (see that file for the legs and checks). Needs build-capture.sh and build-rs-net.sh first.
 #
@@ -80,8 +80,10 @@ if [ "$WSS" = 1 ]; then
 	CHECK_ARGS+=(--legs wss --wss "wss://127.0.0.1:$PORT/render-stream" --wss-spki "$WSS_SPKI")
 fi
 run() {
+	# The recorder exports replay records. Keep advisory hints off for byte equality with the tap.
 	env GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm \
-		GRC_EVIDENCE_DIR="$HOST/evidence" GRC_STREAM_VERSION=13 GRC_ROOT_SIZE="presentation:640x360" \
+		GRC_EVIDENCE_DIR="$HOST/evidence" GRC_STREAM_VERSION=24 GRC_ROOT_SIZE="presentation:640x360" \
+		GRC_RESOURCE_HINTS=off \
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME="$QUIT" \
 		RS_FIXTURE_TAG_START=60 GRC_LIVE_LISTEN="127.0.0.1:$PORT" GRC_LIVE_CARRIERS="$CARRIERS" \
 		GRC_LIVE_AUTH=token GRC_LIVE_TAP_DIR="$HOST/tap" GRC_LIVE_MAX_CONNECTIONS="$MAX_CONNECTIONS" \

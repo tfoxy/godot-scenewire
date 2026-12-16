@@ -113,7 +113,7 @@ const client = createRenderStreamClient({
     url: params.get("ws") ?? "",
     resourceBase: params.get("http") ?? "",
     token: null,
-    protocol: 13,
+    protocol: 24,
     presentation: [640, 360],
   },
   core: {

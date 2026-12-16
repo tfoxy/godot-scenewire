@@ -80,14 +80,14 @@ run_leg() (
   local credit=(--pacing "$preset")
   case "$preset" in w[1-8]) credit=(--credit-stage submitted --window "${preset#w}") ;; esac
   local rx=(mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-device-check.ts"
-    --core "$CORE" --device "$DEVICE" --protocol 18 "${credit[@]}"
+    --core "$CORE" --device "$DEVICE" --protocol 24 "${credit[@]}"
     --gpu-load-hz "$load" --gpu-load-mode "$LOAD_MODE" --one-way-ms "$delay" --main-s "$MAIN_S" --remounts 0 --attrib-s 0)
   printf -v rx_cmd '%q ' "${rx[@]}"
   rx_cmd+='--dir "$RS_BENCH_RX_DIR" --port "$RS_BENCH_PAGE_PORT" --ws "$RS_BENCH_WS_URL" --http "$RS_BENCH_HTTP_ORIGIN" --token-file "$RS_BENCH_TOKEN_FILE"'
   local publish_env=()
   [ -z "$publish_fps" ] || publish_env=("GRC_PUBLISH_FPS=$publish_fps")
   local bench=(env "ANDROID_SERIAL=$SERIAL" bash "$SCRIPT_DIR/bench-live-scale.sh"
-    --extension "$EXTENSION" --receiver host-only --protocol 18 --window 8 --max-fps "$host_fps"
+    --extension "$EXTENSION" --receiver host-only --protocol 24 --window 8 --max-fps "$host_fps"
     --frames "$frames" --out "$dir" --rx-cmd "$rx_cmd" -- GRC_LIVE_AUTH=token GRC_LIVE_CREDIT_WINDOW_MAX=8 "${publish_env[@]}" "${SCENE_ENV[@]}")
   if [ "$DRY" = 1 ]; then
     printf '# arm=%s load=%s one-way=%s host-fps=%s publish-fps=%s\n' "$arm" "$load" "$delay" "$host_fps" "${publish_fps:-none}"

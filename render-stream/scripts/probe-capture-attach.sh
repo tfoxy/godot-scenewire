@@ -86,9 +86,9 @@ if [ "$SHADER_FIXTURE" = 1 ]; then
 	gs_start 640 360 "$OUT/gamescope-shaders"
 	mkdir -p "$OUT/shaders/evidence"
 	LEG_ENV=(GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=detached
-		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip GRC_STREAM_VERSION=8 GRC_VALIDATION_LOG=off
+		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip GRC_STREAM_VERSION=24 GRC_VALIDATION_LOG=off
 		GRC_EVIDENCE_DIR="$OUT/shaders/evidence" RS_SHADER_PROBE_OUT="$OUT/shaders"
-		GRC_STREAM_OUT="$OUT/shaders/recording.rs8" GRC_RESOURCE_STORE_DIR="$OUT/shaders/store"
+		GRC_STREAM_OUT="$OUT/shaders/recording.rs24" GRC_RESOURCE_STORE_DIR="$OUT/shaders/store"
 		RS_FIXTURE_QUIT_FRAME=600 XDG_DATA_HOME="$OUT/shaders/xdg-data")
 	RENDERED_EXTRA_ARGS=(--max-fps 60 --rendering-method "$RENDERING_METHOD")
 	if [ "$RENDERING_METHOD" = forward_plus ]; then
@@ -186,13 +186,13 @@ PYSEED
 		if [ "$mode" != reference ]; then
 			LEG_ENV+=(GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION"
 				GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip GRC_VALIDATION_LOG=off
-				GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=12)
+				GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24)
 			if [ "$mode" = standby ]; then
 				LEG_ENV+=(GRC_MODE=standby)
 			else
 				if [ "$CENSUS_ONLY" = 1 ]; then LEG_ENV+=(GRC_MODE=detached); else LEG_ENV+=(GRC_MODE=arm); fi
 				LEG_ENV+=(RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12
-					GRC_STREAM_OUT="$dir/recording.rs12" GRC_RESOURCE_STORE_DIR="$dir/store")
+					GRC_STREAM_OUT="$dir/recording.rs24" GRC_RESOURCE_STORE_DIR="$dir/store")
 			fi
 		fi
 		RENDERED_EXTRA_ARGS=(--max-fps 60)
@@ -218,8 +218,8 @@ PYRESULT
 		GS_RUN_DIR=""
 		continue
 	fi
-	RECORDING_NAME=recording.rs12
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	RECORDING_NAME=recording.rs24
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_STATE=1
 	RENDERED_EXTRA_ARGS=(--max-fps 60)
 	run_rendered_receiver "$OUT/$group/capture" "$OUT/$group/receiver"

@@ -16,8 +16,8 @@
 //    render-stream-receiver-applied/5; PNGs synthesized from the timeline), then one perturbation
 //    per failure mode. Each scenario runs the real runGate0 and asserts the verdict of the checks
 //    and leg classes it targets.
-// 3. Helpers the runner uses: corruptTransactionMeta reproduces golden-24/invalid/corrupt-meta.rs24 from
-//    golden-24/draw-patch.rs24 byte for byte (render-stream/6 since G6b, /5 from G55d, /4 from G5d, /3 from G4e2) and finds its target by seq when resource records precede
+// 3. Helpers the runner uses: corruptTransactionMeta reproduces golden-6/corrupt-meta.rs6 from
+//    golden-6/patch.rs6 byte for byte (render-stream/6 since G6b, /5 from G55d, /4 from G5d, /3 from G4e2) and finds its target by seq when resource records precede
 //    it; summarizeRecording skips resource records; joinSettleSeqs fails on a missing frame.
 //
 // Exits non-zero if any assertion fails.
@@ -72,6 +72,8 @@ import {
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXPERIMENT_DIR = resolve(SCRIPT_DIR, "../..");
+// render-stream/6 since G6b (/5 from G55d, /4 from G5d, /3 from G4e2): the receiver replays golden-6, and the
+// checkers decode /5.
 const GOLDEN_DIR = join(EXPERIMENT_DIR, "protocol", "golden-24");
 
 let assertions = 0;
@@ -550,12 +552,13 @@ async function writeReceiverProcess(
   bytes: Buffer,
   shotSeqs: number[],
   rendered: boolean,
+  recordingName = "recording.rs2",
 ): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "recording.rs2"), bytes);
+  await writeFile(join(dir, recordingName), bytes);
   await writeJson(
     join(dir, "applied.json"),
-    appliedFor(join(dir, "recording.rs2"), bytes, shotSeqs, join(dir, "shots")),
+    appliedFor(join(dir, recordingName), bytes, shotSeqs, join(dir, "shots")),
   );
   await writeProcess(
     dir,
@@ -576,7 +579,7 @@ async function writeReceiverProcess(
           projects.receiverProjectDir,
         ],
     [
-      `RS_RECEIVER_RECORDING=${join(dir, "recording.rs2")}`,
+      `RS_RECEIVER_RECORDING=${join(dir, recordingName)}`,
       `RS_RECEIVER_OUT=${join(dir, "applied.json")}`,
     ],
     "[receiver] ok\n",
@@ -633,8 +636,17 @@ async function buildGoodTree(out: string, projects: Projects): Promise<void> {
     0,
   );
   const minimalDir = join(out, "receiver-typecheck", "minimal");
-  const minimal = await readFile(join(GOLDEN_DIR, "draw-inline.rs24"));
-  await writeReceiverProcess(minimalDir, projects, minimal, [], false);
+  const minimal = await readFile(
+    join(EXPERIMENT_DIR, "protocol", "golden-24", "inline.rs24"),
+  );
+  await writeReceiverProcess(
+    minimalDir,
+    projects,
+    minimal,
+    [],
+    false,
+    "recording.rs24",
+  );
   const minimalApplied = await readJsonFile<Record<string, unknown>>(
     join(minimalDir, "applied.json"),
   );
@@ -1041,15 +1053,9 @@ const scenarios: Scenario[] = [
         encodeRecording({
           quit: 400,
           resources: {
-            hash: "sha256",
-            payloads: ["render-stream-mesh/1", "render-stream-texture/1"],
             delivery: "inline",
             inline_max_bytes: 67108864,
-            max_payload_bytes: 67108864,
-            permitted_formats: ["L8", "LA8", "R8", "RG8", "RGB8", "RGBA8"],
             fetch: "none",
-            http_path: null,
-            auth: "none",
           },
         }),
       ),
@@ -1283,6 +1289,12 @@ const scenarios: Scenario[] = [
         join(out, "receiver-typecheck", "selftest", "exit-code.txt"),
         "1\n",
       ),
+    checks: { "receiver-typed-clean": false },
+  },
+  {
+    name: "missing the /24 replay recording fails receiver-typed-clean",
+    mutate: (out) =>
+      rm(join(out, "receiver-typecheck", "minimal", "recording.rs24")),
     checks: { "receiver-typed-clean": false },
   },
   {
@@ -2145,8 +2157,8 @@ async function helperCases(): Promise<void> {
   const rec = new Uint8Array(encodeRecording({ quit: 52 }));
   assert(
     "a fabricated 52-frame recording (the hue strip in every table, out-of-band) validates",
-    validateRecording(rec).length === 0,
-    validateRecording(rec).join(" | "),
+    validateRecording(rec, 24).length === 0,
+    validateRecording(rec, 24).join(" | "),
   );
   assert(
     "the hue strip's payload is the whole 800x6 RGBA8 GRT1 payload (19312 bytes)",
@@ -2166,11 +2178,11 @@ async function helperCases(): Promise<void> {
   const inlineSummary = summarizeRecording("inline", inline);
   assert(
     "an inline fabricated recording (one resource record before seq 1) validates and summarizes to seqs 1..52",
-    validateRecording(inline).length === 0 &&
+    validateRecording(inline, 24).length === 0 &&
       inlineSummary.transactions.length === 52 &&
       inlineSummary.transactions.every((t, i) => t.meta.seq === i + 1) &&
       inlineSummary.end?.stats?.resource_records === 1,
-    validateRecording(inline).join(" | "),
+    validateRecording(inline, 24).join(" | "),
   );
   const inlineBroken = corruptTransactionMeta(inline, 3);
   const target = (inlineTx.get(3)?.offset ?? -1) + 8;
@@ -2179,15 +2191,15 @@ async function helperCases(): Promise<void> {
     inlineBroken[target] === 0x00 &&
       inline[target] !== 0x00 &&
       inlineBroken.every((b, i) => i === target || b === inline[i]) &&
-      validateRecording(inlineBroken).some((e) =>
+      validateRecording(inlineBroken, 24).some((e) =>
         e.startsWith(`meta-json: record at offset ${inlineTx.get(3)?.offset}`),
       ),
-    validateRecording(inlineBroken).join(" | "),
+    validateRecording(inlineBroken, 24).join(" | "),
   );
   const broken = corruptTransactionMeta(rec, 3);
   assert(
     "corruptTransactionMeta(seq 3) yields meta-json",
-    validateRecording(broken).some((e) => e.startsWith("meta-json")),
+    validateRecording(broken, 24).some((e) => e.startsWith("meta-json")),
   );
   let threw = false;
   try {

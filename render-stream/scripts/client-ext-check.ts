@@ -252,7 +252,7 @@ export default function () {
             url: a.ws,
             resourceBase: a.http,
             token: null,
-            protocol: 13,
+            protocol: 24,
             presentation: [W, H],
           },
           core: {

@@ -23,13 +23,13 @@ const EP: RenderStreamEndpoint = {
   url: "ws://127.0.0.1:1/render-stream",
   resourceBase: "http://127.0.0.1:1",
   token: TOKEN,
-  protocol: 13,
+  protocol: 24,
   webTransport: {
     url: "https://127.0.0.1:4433/render-stream",
     certificateHashes: [HASH],
   },
 };
-const SUB = "render-stream.13";
+const SUB = "render-stream.24";
 
 interface Rec {
   events: string[];
@@ -87,7 +87,7 @@ describe("webTransportTransport: session", () => {
     createWebTransportTransport()(EP, SUB, r.on);
     const wt = wtOf();
     expect(wt.url).toBe(
-      "https://127.0.0.1:4433/render-stream?protocol=render-stream.13",
+      "https://127.0.0.1:4433/render-stream?protocol=render-stream.24",
     );
     expect(wt.options.allowPooling).toBe(false);
     expect(wt.options.protocols).toBeUndefined();
@@ -112,7 +112,7 @@ describe("webTransportTransport: session", () => {
     });
     createWebTransportTransport()(e, SUB, rec().on);
     expect(wtOf().url).toBe(
-      "https://h.example:4433/render-stream?x=1&protocol=render-stream.13",
+      "https://h.example:4433/render-stream?x=1&protocol=render-stream.24",
     );
     expect(wtOf().options.serverCertificateHashes).toBeUndefined();
   });
@@ -122,7 +122,7 @@ describe("webTransportTransport: session", () => {
     createWebTransportTransport({ negotiate: true })(EP, SUB, r.on);
     const wt = wtOf();
     expect(wt.options.protocols).toEqual([SUB]);
-    wt.protocol = "render-stream.12";
+    wt.protocol = "unrecognized";
     wt.establish();
     await flush();
     expect(r.events).toEqual(["close"]);

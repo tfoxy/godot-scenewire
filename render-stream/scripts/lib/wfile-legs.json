@@ -185,10 +185,9 @@
       "path": "capture",
       "fixture": "gate8-tex",
       "quit": null,
-      "sinks": ["recording.rs8", "recording-patch.rs8"],
+      "sinks": ["recording.rs24", "recording-patch.rs24"],
       "store": true,
       "env": [
-        "GRC_STREAM_VERSION=8",
         "GRC_TEXTURE_DECODE=engine",
         "RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"
       ]
@@ -198,19 +197,16 @@
       "path": "decode-default/capture",
       "fixture": "gate8-tex",
       "quit": null,
-      "sinks": ["recording.rs8", "recording-patch.rs8"],
+      "sinks": ["recording.rs24", "recording-patch.rs24"],
       "store": true,
-      "env": [
-        "GRC_STREAM_VERSION=8",
-        "RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"
-      ]
+      "env": ["RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"]
     },
     {
       "gate": "gate8",
       "path": "decode-off/capture",
       "fixture": "gate8-tex",
       "quit": null,
-      "sinks": ["recording.rs2", "recording-patch.rs2"],
+      "sinks": ["recording.rs24", "recording-patch.rs24"],
       "store": true,
       "env": [
         "GRC_TEXTURE_DECODE=off",
@@ -219,23 +215,14 @@
     },
     {
       "gate": "gate8",
-      "path": "decode-default/plain-v6/capture",
-      "fixture": "gate8-tex",
-      "quit": null,
-      "sinks": ["recording.rs2", "recording-patch.rs2"],
-      "store": true,
-      "env": ["RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"]
-    },
-    {
-      "gate": "gate8",
       "path": "sabotage-perturb-decode/capture",
       "fixture": "gate8-tex",
       "quit": null,
-      "sinks": ["recording.rs8", "recording-patch.rs8"],
+      "sinks": ["recording.rs24", "recording-patch.rs24"],
       "store": true,
       "env": [
-        "GRC_STREAM_VERSION=8",
         "GRC_TEXTURE_DECODE=engine",
+        "GRC_TEXTURE_DELIVERY=rgba",
         "GRC_SABOTAGE=perturb-decode",
         "GRC_SABOTAGE_FRAME=11",
         "RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"
@@ -243,27 +230,14 @@
     },
     {
       "gate": "gate8",
-      "path": "delivery9/capture",
+      "path": "delivery-rgba/capture",
       "fixture": "gate8-tex",
       "quit": null,
-      "sinks": ["recording.rs9", "recording-patch.rs9"],
+      "sinks": ["recording.rs24", "recording-patch.rs24"],
       "store": true,
       "env": [
-        "GRC_STREAM_VERSION=9",
         "GRC_TEXTURE_DECODE=engine",
         "GRC_TEXTURE_DELIVERY=rgba",
-        "RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"
-      ]
-    },
-    {
-      "gate": "gate8",
-      "path": "delivery9/default/capture",
-      "fixture": "gate8-tex",
-      "quit": null,
-      "sinks": ["recording.rs9", "recording-patch.rs9"],
-      "store": true,
-      "env": [
-        "GRC_STREAM_VERSION=9",
         "RS_FIXTURE_TEXTURE_LOG={leg}/textures.jsonl"
       ]
     }

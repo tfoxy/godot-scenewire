@@ -368,7 +368,7 @@ run_g7p() {
 	g6p_provenance_input
 	printf '{"kind":"native","credit_window":%s,"scenarios":"%s"}\n' "$window" "$G7P_LIST" >"$G6P/g7p.json"
 	G6P_RECEIVER_EXTRA_ENV=()
-	[ "$window" = 1 ] && G6P_RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=7 RS_RECEIVER_CREDIT_WINDOW=1)
+	[ "$window" = 1 ] && G6P_RECEIVER_EXTRA_ENV=(RS_RECEIVER_CREDIT_WINDOW=1)
 
 	local id
 	if g7p_wanted scene-rate-15 || g7p_wanted scene-rate-30 || g7p_wanted scene-rate-60 ||

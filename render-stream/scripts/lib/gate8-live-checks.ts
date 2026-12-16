@@ -1,13 +1,13 @@
 // Gate 8's live group g8l: one live leg per fixture
-// at render-stream/8 plus D14's reverse-proxy leg (run-gate8.sh "g8l"). Every check reads only
+// at render-stream/24 plus D14's reverse-proxy leg (run-gate8.sh "g8l"). Every check reads only
 // g8l/<fixture>/ (host/, receiver/, replay/, proxy/).
 //
 //   g8l-<f>-host     the host published (stream not refused), listened, and its one connection
-//                    spoke render-stream/8
-//   g8l-<f>-live     the live receiver negotiated render-stream/8, applied every transaction it
+//                    spoke render-stream/24
+//   g8l-<f>-live     the live receiver negotiated render-stream/24, applied every transaction it
 //                    received without a failure, read the end record and shot its final state
-//   g8l-<f>-states   every transaction of the received tap (received.rs8, decoded at /8) resolves
-//                    to the state the host's /8 file sink holds at that transaction's frame, and
+//   g8l-<f>-states   every transaction of the received tap (received.rs24, decoded at /24) resolves
+//                    to the state the host's /24 file sink holds at that transaction's frame, and
 //                    the last one is the sink's final state (receiver-independent: a coalesced live
 //                    stream still ends where the file does)
 //   live-replay-equals-live-g8l-<f>  the live receiver's final shot equals the same receiver's
@@ -17,11 +17,11 @@
 //                    receiver's, so g8l's host is the scene the file legs judged against the
 //                    reference
 //   g8l-basis-delivery  G8kb: the basis leg (gate8-basis at
-//                    render-stream/9 under basis-uastc, the receiver at RS_RECEIVER_PROTOCOL=9 with
-//                    `upgrade`): the live /9 hello stated uastc in texture_encodings, the receiver
+//                    render-stream/24 under basis-uastc, the receiver at RS_RECEIVER_PROTOCOL=24 with
+//                    `upgrade`): the live /24 hello offers decoded delivery and the receiver
 //                    fetched at least one uastc variant over HTTP, transcoded every one it fetched
 //                    without a failure, and uploaded them (uploads[] encoding uastc). The basis leg's
-//                    host, live, states and live-replay checks read .rs9 at /9.
+//                    host, live, states and live-replay checks read .rs24 at /24.
 //   g8l-proxy-fronted  D14: the proxy leg's receiver connected to the proxy's port, not the host's;
 //                    the proxy forwarded exactly one WebSocket upgrade (101) and every GET the
 //                    receiver made (each answered 200), the host saw them with the proxy's
@@ -65,17 +65,6 @@ export const G8L_FIXTURES = [
   "basis",
 ] as const;
 export type G8lFixture = (typeof G8L_FIXTURES)[number];
-
-/** G8kb: the wire version a fixture's live leg speaks (run-gate8.sh g8l_spec G8L_VERSION). */
-export const G8L_VERSION: Record<G8lFixture, 8 | 9> = {
-  tex: 8,
-  float: 8,
-  adopt: 8,
-  size: 8,
-  mat: 8,
-  proxy: 8,
-  basis: 9,
-};
 
 /** The file group whose honest full-sink receiver shows the same scene (replay-equals-file). G8kb:
  * the basis leg has none (g8ku's receivers attach the variants at a wait frame, the live host does
@@ -125,12 +114,10 @@ interface LiveSummary {
     version?: number;
     subprotocol?: string;
     gets?: number;
-    /** /9 hellos (G8kp): what the receiver stated. */
-    texture_encodings?: string | null;
   }>;
 }
 
-/** G8kb: what g8l-basis-delivery reads of a /9 receiver's applied.json. */
+/** G8kb: what g8l-basis-delivery reads of a /24 receiver's applied.json. */
 interface BasisApplied {
   receiver?: { texture_delivery?: { texture_encodings?: string } };
   uploads?: Array<{ hash?: string | null; encoding?: string | null }>;
@@ -199,13 +186,12 @@ async function pixelDiff(
 
 async function loadTap(
   dir: string,
-  version: 8 | 9,
+  version: 24,
 ): Promise<{ rec?: ResolvedRecording; error?: string }> {
   const path = join(dir, `received.rs${version}`);
   if (!existsSync(path)) return { error: `${path} missing` };
   const bytes = new Uint8Array(await readFile(path));
-  if (wireVersionOf(bytes) !== version)
-    return { error: `${path} is not GRS${version}` };
+  if (wireVersionOf(bytes) !== version) return { error: `${path} is not GRSO` };
   try {
     return { rec: resolveRecording(bytes, version) };
   } catch (e) {
@@ -387,9 +373,9 @@ export async function extCarrierBytes(
   let tap: Buffer | null = null;
   let peer: Buffer | null = null;
   try {
-    tap = await readFile(join(tapDir, `stream-${n}.rs2`));
+    tap = await readFile(join(tapDir, `stream-${n}.rs24`));
   } catch {
-    problems.push(`tap stream-${n}.rs2 missing`);
+    problems.push(`tap stream-${n}.rs24 missing`);
   }
   try {
     peer = await readFile(join(host, "peer", "received.bin"));
@@ -397,7 +383,7 @@ export async function extCarrierBytes(
     problems.push("peer/received.bin missing");
   }
   if (tap && peer) {
-    if (tap.length === 0) problems.push(`tap stream-${n}.rs2 is empty`);
+    if (tap.length === 0) problems.push(`tap stream-${n}.rs24 is empty`);
     if (!tap.equals(peer))
       problems.push(
         `the peer kept ${peer.length} bytes, the hub's tap of connection ${n} holds ${tap.length} (not identical)`,
@@ -439,7 +425,7 @@ export async function runG8l(
   const finalShot = (dir: string) => join(dir, "shots", "final.png");
 
   for (const f of G8L_FIXTURES) {
-    const v = G8L_VERSION[f];
+    const v = 24;
     const leg = join(out, "g8l", f);
     // G8kb: a fixture the runner declared not applicable to this receiver (run-gate8.sh: the web
     // export's basis leg) has no checks; the reason is in the report.
@@ -609,7 +595,7 @@ export async function runG8l(
       );
     }
 
-    // G8kb: the basis leg delivers uastc over the live /9 transport
+    // G8kb: the basis leg delivers uastc over the live /24 transport
     if (f === "basis") {
       const problems: string[] = [];
       const applied = await readJson<BasisApplied>(
@@ -627,11 +613,27 @@ export async function runG8l(
         problems.push(
           `texture_encodings ${JSON.stringify(stated)} lacks uastc`,
         );
-      for (const c of conns)
-        if (!(c.texture_encodings ?? "").split(",").includes("uastc"))
+      // The native /24 hello advertises its initial decoded delivery. The
+      // applier can upgrade that texture to UASTC once the variant arrives.
+      if (conns.length !== 1)
+        problems.push(`expected one live connection, got ${conns.length}`);
+      for (const c of conns) {
+        const hellos = jsonl<{
+          event: string;
+          protocol?: string;
+          texture_encodings?: string;
+        }>(
+          await readText(join(host, "tap", `live-${c.connection}.jsonl`)),
+        ).filter((event) => event.event === "hello");
+        if (
+          hellos.length !== 1 ||
+          hellos[0].protocol !== "render-stream/24" ||
+          !hellos[0].texture_encodings?.split(",").includes("decoded")
+        )
           problems.push(
-            `host saw connection ${c.connection}'s hello texture_encodings ${JSON.stringify(c.texture_encodings)}`,
+            `connection ${c.connection} did not send one /24 hello offering decoded delivery`,
           );
+      }
       const uastc = (applied?.uploads ?? []).filter(
         (u) => u.encoding === "uastc",
       );
@@ -648,7 +650,7 @@ export async function runG8l(
       checks.push(
         check(
           "g8l-basis-delivery",
-          "G8kb (texture-delivery-design.md Q3, Q6): at render-stream/9 under basis-uastc, the live receiver's hello states uastc, and it fetches, transcodes (without a failure) and uploads the lazy uastc variants over the live transport",
+          "G8kb (texture-delivery-design.md Q3, Q6): at render-stream/24 under basis-uastc, the live receiver starts from decoded delivery and fetches, transcodes and uploads the lazy uastc variants over the live transport",
           missingReceiver || missingHost ? null : problems,
           `${uastc.length} uastc uploads, ${transcodes.length} transcodes (${[...new Set(transcodes.map((t) => t.format_name ?? t.format))].join(",")})`,
         ),
@@ -851,8 +853,8 @@ export async function runG8l(
         else problems.push(...failuresOf(applied));
         const code = await exitCode(receiver);
         if (code !== "0") problems.push(`receiver exit ${code ?? "missing"}`);
-        const lanTap = await loadTap(receiver, 8);
-        const texTap = await loadTap(join(out, "g8l", "tex", "receiver"), 8);
+        const lanTap = await loadTap(receiver, 24);
+        const texTap = await loadTap(join(out, "g8l", "tex", "receiver"), 24);
         if (lanTap.error) problems.push(`lan tap: ${lanTap.error}`);
         if (texTap.error) problems.push(`tex tap: ${texTap.error}`);
         // A live receiver's transaction count depends on coalescing (credit timing), so the
@@ -962,8 +964,8 @@ export async function runG8l(
         else problems.push(...failuresOf(applied));
         const code = await exitCode(receiver);
         if (code !== "0") problems.push(`receiver exit ${code ?? "missing"}`);
-        const wssTap = await loadTap(receiver, 8);
-        const texTap = await loadTap(join(out, "g8l", "tex", "receiver"), 8);
+        const wssTap = await loadTap(receiver, 24);
+        const texTap = await loadTap(join(out, "g8l", "tex", "receiver"), 24);
         if (wssTap.error) problems.push(`wss tap: ${wssTap.error}`);
         if (texTap.error) problems.push(`tex tap: ${texTap.error}`);
         if (wssTap.rec && wssTap.rec.transactions.length === 0)

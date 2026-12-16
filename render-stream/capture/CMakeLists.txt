@@ -657,7 +657,6 @@ target_compile_definitions(rs_live_window_test PRIVATE
   GRC_WINDOW1_TRANSCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/test/golden/live-window1-transcripts.txt"
   GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_live_window_test_tmp")
 grc_add_test(NAME rs_live_window COMMAND rs_live_window_test)
-grc_add_test(NAME rs18_availability COMMAND rs_live_window_test --availability-only)
 grc_add_test(NAME rs_live_window_thread COMMAND rs_live_window_test --formation=thread)
 set_tests_properties(rs_live_window rs_live_window_thread PROPERTIES RESOURCE_LOCK rs_live_window_tmp)
 
@@ -755,25 +754,21 @@ target_include_directories(rs24_equivalence_test PRIVATE src test)
 target_link_libraries(rs24_equivalence_test PRIVATE grc_warnings)
 grc_add_test(NAME rs24_equivalence COMMAND rs24_equivalence_test)
 
-# render-stream/15 on the host: the hint records, size_override and the hint table.
+# The hint records, size_override and the hint table.
 add_executable(rs15_test test/rs15_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs13_predict.cpp src/rs_hints.cpp)
 target_include_directories(rs15_test PRIVATE src test)
 target_link_libraries(rs15_test PRIVATE grc_warnings grc_codecs)
 grc_add_test(NAME rs15 COMMAND rs15_test)
 
-# render-stream/16 on the host: the viewport table, viewport_f32, the viewport / proxy texture kinds
-# and the session's viewports key, written through the /13 predictor.
+# The viewport table, viewport_f32, viewport and proxy texture kinds, and the session's viewport mode.
 add_executable(rs16_test test/rs16_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs13_predict.cpp)
 target_include_directories(rs16_test PRIVATE src test)
 target_link_libraries(rs16_test PRIVATE grc_warnings grc_codecs)
 grc_add_test(NAME rs16 COMMAND rs16_test)
-# /18 shares /16 transaction bytes and widens only the live credit grant.
-grc_add_test(NAME rs18 COMMAND rs16_test --18)
 
-# Gate 8 (G8w): the GRC_STREAM_VERSION / GRC_ADOPT / GRC_TEXTURE_DECODE parsing, the D2 refusal and
-# the live listener's subprotocol offer, plus the two empty seams.
+# Capture policy parsing, the live protocol 24 offer, and the texture delivery and decode seams.
 add_executable(rs_gate8_policy_test
   test/rs_gate8_policy_test.cpp src/rs_gate8_policy.cpp
   src/rs_texture_decode.cpp src/rs_texture_delivery.cpp src/iface.cpp)

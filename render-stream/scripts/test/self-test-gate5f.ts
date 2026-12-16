@@ -251,6 +251,11 @@ const tx = (frame: number, state: unknown) => ({
     "checkWarmHostNoGetsMesh: every cached payload hit, nothing fetched",
   );
   assertCheck(
+    await run(warm(["A", "B", "H"], [], 0, 5)),
+    true,
+    "checkWarmHostNoGetsMesh: named hashes can be looked up again after retirement",
+  );
+  assertCheck(
     await run(warm(["A", "H"], [], 0, 1)),
     true,
     "checkWarmHostNoGetsMesh: a phase-locked wire naming a subset hits only that subset",

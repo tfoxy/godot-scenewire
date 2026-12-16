@@ -23,7 +23,7 @@
 // 5. deriveMaterialKey: every expected cell key round-trips through code built the way
 //    _update_shader builds it (low-end: sub_emitter underivable; not: derived); golden-24's
 //    shader-ppm payload derives its decoded builtin; a wrong shape fails builtinDiffs.
-// 6. ptBuiltinProblems, ptV11Problems, ptCurveProblems, ptNoShimProblems, ptShimDistinctProblems,
+// 6. ptBuiltinProblems, ptCurveProblems, ptNoShimProblems, ptShimDistinctProblems,
 //    replayedParticleCommands, receiverUndrawn, ptPumpProblems' control half on hand-built traces.
 // 7. PM6a's receiver helpers (lib/gate8-pt-receiver-checks.ts): ptShots' order, ptInk on a
 //    synthetic image, ptPremiseProblems/ptLifecycleProblems/ptCoverageProblems' verdicts,
@@ -61,7 +61,6 @@ import {
   ptPumpProblems,
   ptShimDistinctProblems,
   ptTraceFromTransactions,
-  ptV11Problems,
   ptWireProblems,
   ptWireTotals,
   receiverUndrawn,
@@ -1074,7 +1073,7 @@ async function main(): Promise<void> {
         status: "ok",
       } as unknown as ResolvedParticles);
     }
-    const t = traceOf(12, [tx(1, 90, { shaders, materials, table })]);
+    const t = traceOf(24, [tx(1, 90, { shaders, materials, table })]);
     const ok = ptBuiltinProblems(
       t,
       honest.lines,
@@ -1097,7 +1096,7 @@ async function main(): Promise<void> {
       },
     });
     const bad = ptBuiltinProblems(
-      traceOf(12, [tx(1, 90, { shaders: sh2, materials, table })]),
+      traceOf(24, [tx(1, 90, { shaders: sh2, materials, table })]),
       honest.lines,
       expected,
       (h) => codes.get(h) ?? null,
@@ -1116,71 +1115,12 @@ async function main(): Promise<void> {
     } as unknown as ResolvedShader);
     expect(
       ptBuiltinProblems(
-        traceOf(12, [tx(1, 90, { shaders: sh3, materials, table })]),
+        traceOf(24, [tx(1, 90, { shaders: sh3, materials, table })]),
         honest.lines,
         expected,
         (h) => codes.get(h) ?? null,
       ).problems.length > 0,
       "ptBuiltinProblems: an unkeyed particles shader fails",
-    );
-
-    // pt-v11
-    const v11ok = traceOf(11, [
-      tx(1, 1, {
-        items: new Map([
-          [
-            1,
-            {
-              content_version: 1,
-              add_particles: 0,
-              unsupported: { "unsupported-op": 2 },
-            },
-          ],
-        ]),
-        shaders: new Map([
-          [
-            1,
-            {
-              id: 1,
-              mode: "particles",
-              status: "unsupported",
-              reason: "shader-mode",
-              builtin: null,
-            } as unknown as ResolvedShader,
-          ],
-        ]),
-      }),
-    ]);
-    expect(
-      ptV11Problems(v11ok, []).length === 0,
-      "ptV11Problems: an honest /11 trace passes",
-      ptV11Problems(v11ok, []),
-    );
-    expect(
-      ptV11Problems(traceOf(11, [tx(1, 1, { has_keys: true })]), []).length > 0,
-      "ptV11Problems: a particles key fails",
-    );
-    expect(
-      ptV11Problems(v11ok, honest.lines.slice(0, 1)).length > 0,
-      "ptV11Problems: a particles hook line fails",
-    );
-    const v11bad = traceOf(11, [
-      tx(1, 1, {
-        items: new Map([
-          [
-            1,
-            {
-              content_version: 1,
-              add_particles: 0,
-              unsupported: { "unknown-particles": 1 },
-            },
-          ],
-        ]),
-      }),
-    ]);
-    expect(
-      ptV11Problems(v11bad, []).some((p) => p.includes("unknown-particles")),
-      "ptV11Problems: a non-op reason fails",
     );
 
     // pt-curve-textures
@@ -1226,7 +1166,7 @@ async function main(): Promise<void> {
     const curveShaders = new Map([
       [3, { id: 3, mode: "particles" } as unknown as ResolvedShader],
     ]);
-    const t12 = traceOf(12, [
+    const t12 = traceOf(24, [
       tx(1, 1, {
         textures: new Map([
           [1, tex(1, "ok", "RGBF", null)],
@@ -1241,7 +1181,7 @@ async function main(): Promise<void> {
       "ptCurveProblems: /12 float textures pass",
       ptCurveProblems(t12, expected, 2),
     );
-    const t12bad = traceOf(12, [
+    const t12bad = traceOf(24, [
       tx(1, 1, {
         textures: new Map([
           [1, tex(1, "unsupported", null, "unsupported-format")],
@@ -1256,27 +1196,8 @@ async function main(): Promise<void> {
       "ptCurveProblems: an unsupported or non-float /12 texture fails",
       ptCurveProblems(t12bad, expected, 2),
     );
-    const t11 = traceOf(11, [
-      tx(1, 1, {
-        textures: new Map([
-          [1, tex(1, "unsupported", null, "unsupported-format")],
-        ]),
-      }),
-    ]);
-    expect(
-      ptCurveProblems(t11, expected, 2).problems.length === 0,
-      "ptCurveProblems: /11 unsupported-format passes",
-    );
-    const t11bad = traceOf(11, [
-      tx(1, 1, { textures: new Map([[1, tex(1, "ok", "RGBF", null)]]) }),
-    ]);
-    expect(
-      ptCurveProblems(t11bad, expected, 2).problems.length > 0,
-      "ptCurveProblems: an ok /11 curve fails",
-    );
-
     // pt-shim
-    const noShim = traceOf(12, [
+    const noShim = traceOf(24, [
       tx(1, 1, {
         items: new Map([
           [
@@ -1296,7 +1217,7 @@ async function main(): Promise<void> {
     );
     expect(
       ptNoShimProblems(
-        traceOf(12, [
+        traceOf(24, [
           tx(1, 1, { table: new Map([[1, {} as ResolvedParticles]]) }),
         ]),
       ).length > 0,
@@ -1324,7 +1245,7 @@ async function main(): Promise<void> {
       [1, { content_version: 2, add_particles: 2, unsupported: {} }],
       [2, { content_version: 1, add_particles: 1, unsupported: {} }],
     ]);
-    const rt = traceOf(12, [
+    const rt = traceOf(24, [
       tx(1, 1, { items: items1 }),
       tx(2, 2, { items: items1 }),
       tx(3, 3, { items: items2 }),
@@ -1508,7 +1429,7 @@ async function main(): Promise<void> {
       ({ id, status, restarts }) as unknown as ResolvedParticles;
     const emit = { particles: 1 } as unknown as PtTx["emits"][number];
     const wt = ptWireTotals(
-      traceOf(12, [
+      traceOf(24, [
         tx(1, 1, {
           table: new Map([
             [1, entry(1, "ok", 1)],
@@ -2396,7 +2317,7 @@ async function main(): Promise<void> {
         root,
         {
           validate: async (path) =>
-            path.endsWith("recording-patch.rs12")
+            path.endsWith("recording-patch.rs24")
               ? null
               : (["ok", "ok"] as [string, string]),
         },
@@ -2407,7 +2328,7 @@ async function main(): Promise<void> {
       expect(
         pv !== undefined &&
           !pv.passed &&
-          /recording-patch\.rs12: missing/.test(pv.detail ?? ""),
+          /recording-patch\.rs24: missing/.test(pv.detail ?? ""),
         "ptc-validate: one sink missing fails and names it",
         pv?.detail,
       );
@@ -2423,10 +2344,10 @@ async function main(): Promise<void> {
         "ptc-validate: both sinks present passes",
       );
 
-      // w11: keep-carried-caught judges both sinks; only recording.rs11 exists.
+      // w11: keep-carried-caught judges both sinks; only recording.rs24 exists.
       put("g8w11/scene/sabotage-keep-carried/capture/exit-code.txt", "0\n");
       put(
-        "g8w11/scene/sabotage-keep-carried/capture/recording.rs11",
+        "g8w11/scene/sabotage-keep-carried/capture/recording.rs24",
         "not a recording",
       );
       const w = await runG8w11(root);
@@ -2434,7 +2355,7 @@ async function main(): Promise<void> {
       expect(
         kc !== undefined &&
           !kc.passed &&
-          /recording-patch\.rs11: missing/.test(kc.detail ?? ""),
+          /recording-patch\.rs24: missing/.test(kc.detail ?? ""),
         "keep-carried-caught: a missing sink is named, not skipped",
         kc?.detail,
       );

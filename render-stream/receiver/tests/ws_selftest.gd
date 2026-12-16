@@ -7,10 +7,9 @@ extends SceneTree
 ##     mise exec -- godot --headless \
 ##     --path render-stream/receiver --script res://tests/ws_selftest.gd
 ##
-## rs_ws_echo's tiny test protocol (not part of render-stream/1): a text
-## message that is all ASCII digits requests a binary push of that many
-## bytes, deterministic as byte[i] = i % 256; anything else is echoed back
-## as text verbatim.
+## rs_ws_echo defines its own test messages. A text message of ASCII digits
+## requests a binary push of that many bytes with byte[i] = i % 256. The
+## server echoes any other text verbatim.
 ##
 ## Two connections to the plain (RS_WS_ECHO_PORT) instance, run one after the
 ## other as a per-frame state machine (connecting and receiving a
@@ -32,7 +31,7 @@ extends SceneTree
 ##
 ## Prints "[ws-selftest] ok" and quits 0, or prints each failure and quits 1.
 
-const SUBPROTOCOL: String = "render-stream.1"
+const SUBPROTOCOL: String = "render-stream.24"
 const PATH: String = "/render-stream"
 const LARGE_INBOUND_BUFFER: int = 16 * 1024 * 1024
 const BIG_PUSH_BYTES: int = 8 * 1024 * 1024

@@ -239,7 +239,7 @@ export async function runG8c(
     checks.push(
       check(
         "g8c-legs",
-        "every g8c leg that ran (the imports, the rendered reference, the /8 capture on the rendered host and both receivers; HSD: the two headless /12 captures and their receivers) exits 0",
+        "every g8c leg that ran (the imports, the rendered reference, the /24 capture on the rendered host and both receivers; HSD: the two headless /24 captures and their receivers) exits 0",
         problems,
         `${legDirs.filter(ran).length} legs`,
       ),
@@ -247,7 +247,7 @@ export async function runG8c(
   }
 
   // --- ct-premise ---------------------------------------------------------------------------
-  const cap = await loadRecording(join(root, "capture"));
+  const cap = await loadRecording(join(root, "capture"), 24);
   let diffuses: number[] = [];
   {
     let problems: string[] | null = null;
@@ -451,7 +451,7 @@ export async function runG8c(
     checks.push(
       check(
         "ct-headless-seat",
-        "HSD: the same fixture captured on a HEADLESS host at /12 with the headless defaults (the streaming seat's shape) arms the canvas-texture shim by itself (result.json canvas_texture_shim: default, armed, one private RID per canvas texture), and the native receiver on its full and patch sinks equals the receiver of the rendered host's capture pixel for pixel at every checkpoint",
+        "HSD: the same fixture captured on a HEADLESS host at /24 with the headless defaults (the streaming seat's shape) arms the canvas-texture shim by itself (result.json canvas_texture_shim: default, armed, one private RID per canvas texture), and the native receiver on its full and patch sinks equals the receiver of the rendered host's capture pixel for pixel at every checkpoint",
         problems,
         `${headlessReceivers.length} receivers x ${expected.checkpoints.length} checkpoints`,
       ),
@@ -505,7 +505,7 @@ export async function runG8c(
     checks.push(
       check(
         "ct-headless-off",
-        "HSD's control (the pre-HSD streaming seat): the headless /12 capture with GRC_HEADLESS_CANVAS_TEXTURE=off (and the particles shim and pump off) leaves the shim off, every canvas texture is RID() and every draw through one is refused canvas-texture-headless, so every cell stays the clear colour on the receiver -- what ct-headless-seat must not equal",
+        "HSD's control (the pre-HSD streaming seat): the headless /24 capture with GRC_HEADLESS_CANVAS_TEXTURE=off (and the particles shim and pump off) leaves the shim off, every canvas texture is RID() and every draw through one is refused canvas-texture-headless, so every cell stays the clear colour on the receiver -- what ct-headless-seat must not equal",
         problems,
       ),
     );

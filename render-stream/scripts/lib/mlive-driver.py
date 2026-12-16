@@ -76,10 +76,10 @@ def evaluate(directory, leg, config):
                   and ws.get('cert_sha256') == leaf, json.dumps(ws))
             check(prefix + 'openssl', obs.get('openssl_ok') is True, obs.get('openssl', 'missing'))
         # Check actual files against every page, not only the checker's aggregate boolean.
-        taps = list((run / 'host/tap').glob('stream-*.rs2'))
+        taps = list((run / 'host/tap').glob('stream-*.rs24'))
         matches = []
         for name in expected:
-            recording = run / f'page/recording-{name}.rs13'
+            recording = run / f'page/recording-{name}.rs24'
             carrier = 'wt' if name == 'auto' else 'ws'
             matches.append(recording.is_file() and recording.stat().st_size > 8 and any(
                 p.read_bytes() == recording.read_bytes() and
@@ -135,8 +135,10 @@ def run_invocation(base, config, repo, directory, invocation, browser):
         page_port = pick_port()
     observation = {'ports': {'live_tcp_udp': port, 'page_tcp': page_port}, 'listened': False}
     print('mlive ports: ' + json.dumps(observation['ports']), flush=True)
+    # The browser recorder exports replay records. Keep advisory hints out of its tap comparison.
     env.update(GRC_EXTENSION=str(base / config['extension']), GRC_CALIBRATION=str(base / config['record']),
-               GRC_MODE='arm', GRC_EVIDENCE_DIR=str(evidence), GRC_STREAM_VERSION='13',
+               GRC_MODE='arm', GRC_EVIDENCE_DIR=str(evidence), GRC_STREAM_VERSION='24',
+               GRC_RESOURCE_HINTS='off',
                GRC_ROOT_SIZE='presentation:640x360', GRC_ADOPT='arm', GRC_UNKNOWN_ITEM='skip',
                RS_FIXTURE_ARM='late', RS_FIXTURE_QUIT_FRAME='1500', RS_FIXTURE_TAG_START='60',
                GRC_LIVE_LISTEN=f'127.0.0.1:{port}', GRC_LIVE_CARRIERS='ws' if invocation == 'wss' else 'ws,wt',
@@ -202,7 +204,7 @@ def run_invocation(base, config, repo, directory, invocation, browser):
             try:
                 process.wait(timeout=120)
             except subprocess.TimeoutExpired:
-                observation.update(terminated_after_drain=True, tap_before_termination=any(tap.glob('stream-*.rs2')))
+                observation.update(terminated_after_drain=True, tap_before_termination=any(tap.glob('stream-*.rs24')))
                 process.terminate()
                 process.wait(timeout=10)
             observation.update(drain_s=round(time.monotonic() - start, 3), exit_code=process.returncode)

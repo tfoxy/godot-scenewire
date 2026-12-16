@@ -2015,7 +2015,7 @@ async function main(): Promise<void> {
       good,
       "live-received-short",
       async (out) => {
-        const path = join(out, "live", "receiver", "received.rs2");
+        const path = join(out, "live", "receiver", "received.rs24");
         const bytes = await readFile(path);
         await writeBytes(path, bytes.subarray(0, bytes.length - 10));
       },
@@ -2043,8 +2043,11 @@ async function main(): Promise<void> {
           connection: 1,
           resources: HTTP_RESOURCES,
         });
-        await writeBytes(join(out, "live", "host", "tap", "stream-1.rs2"), tap);
-        await writeBytes(join(out, "live", "receiver", "received.rs2"), tap);
+        await writeBytes(
+          join(out, "live", "host", "tap", "stream-1.rs24"),
+          tap,
+        );
+        await writeBytes(join(out, "live", "receiver", "received.rs24"), tap);
       },
       ["live-resolves-to-recording", "leg-class-live"],
     );
@@ -2535,12 +2538,19 @@ async function main(): Promise<void> {
     await scenario(
       root,
       good,
-      "g2e-upgrade-not-refused",
+      "g2e-hello-rejection-missing",
       async (out) => {
-        // The receiver still reports live-connect-failed, but the host never logged the 401.
-        await writeText(
-          join(out, "sabotage-no-token", "host", "stdout.log"),
-          "[fixture] gate2 ready\n",
+        await editJson<{ connections: unknown[] }>(
+          join(
+            out,
+            "sabotage-no-token",
+            "host",
+            "evidence",
+            "live-summary.json",
+          ),
+          (summary) => {
+            summary.connections = [];
+          },
         );
       },
       ["auth-required"],

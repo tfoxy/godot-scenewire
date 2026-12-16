@@ -14,9 +14,9 @@
 //                     live,live-summary}.json, evidence/resources.jsonl (with the serving lines
 //                     pin / retire / http-get), tap/stream-<n>.rs2, tap/live-<n>.jsonl
 //   <leg>/receiver/   its live receiver: applied.json (render-stream-receiver-applied/3, fetches
-//                     with source http), received.rs2 (received-2.rs2 after a reconnect), cache/,
+//                     with source http), received.rs24 (received-2.rs24 after a reconnect), cache/,
 //                     shots/seq-<n>.png (stream-2-seq-<n>.png), state/
-//   live-replay/      a rendered file-mode receiver on live/receiver/received.rs2 with
+//   live-replay/      a rendered file-mode receiver on live/receiver/received.rs24 with
 //                     live/receiver/cache as its store
 // Legs: live, live-warm (its receiver uses live/receiver/cache, mode warm), live-headless,
 // live-stall, live-reconnect, live-animate (RS_FIXTURE_VARIANT=animate), sabotage-unpin,
@@ -350,7 +350,7 @@ export async function loadHost(dir: string): Promise<G2cHost> {
     connections.push({
       n,
       host,
-      tap: await loadResolved(join(dir, "tap", `stream-${n}.rs2`)),
+      tap: await loadResolved(join(dir, "tap", `stream-${n}.rs24`)),
       summary: host.summary?.connections?.find((c) => c.connection === n),
       received: null,
     });
@@ -399,7 +399,7 @@ export async function loadG2cLeg(
     replayed = await loadResolved(join(receiverDir, "recording.rs2"));
   } else {
     for (const c of host.connections) {
-      const name = receivedFileName(receiverDir, c.n);
+      const name = receivedFileName(c.n);
       const r = await loadResolved(join(receiverDir, name));
       c.received = r.present ? r : null;
     }
@@ -1082,9 +1082,9 @@ export async function classifyG2cLeg(
       for (const c of host.connections) {
         const errs = tapErrors(c.host);
         if (!c.tap.present)
-          fire("capture-failure", `tap/stream-${c.n}.rs2 missing`);
+          fire("capture-failure", `tap/stream-${c.n}.rs24 missing`);
         else if (errs.length > 0)
-          fire("capture-failure", `tap/stream-${c.n}.rs2 invalid: ${errs[0]}`);
+          fire("capture-failure", `tap/stream-${c.n}.rs24 invalid: ${errs[0]}`);
       }
   }
   // 2. unsupported
@@ -1140,7 +1140,7 @@ export async function classifyG2cLeg(
           !c.received ||
           !(await isPrefix(
             c.received.path,
-            join(host.dir, "tap", `stream-${c.n}.rs2`),
+            join(host.dir, "tap", `stream-${c.n}.rs24`),
           ))
         )
           fire(
@@ -1333,7 +1333,7 @@ export function checkLiveTapEqualsReceived(evals: Evals): G2bCheck {
     notes.join(", "),
     G2C_GOOD.map((l) => {
       const d = evals.get(l)?.e.receiverDir ?? l;
-      return join(d, receivedFileName(d));
+      return join(d, receivedFileName());
     }),
   );
 }
@@ -1562,7 +1562,7 @@ export async function checkLiveReplayEqualsLive(
   }
   return check(
     "live-replay-equals-live",
-    "a file-mode receiver replaying the live receiver's received.rs2, with the live receiver's cache as its store, applies the same seqs with the same record hashes, fetches the same payloads, and its shots and state dumps at the live shots' seqs are identical (live/recording equivalence for textures)",
+    "a file-mode receiver replaying the live receiver's received.rs24, with the live receiver's cache as its store, applies the same seqs with the same record hashes, fetches the same payloads, and its shots and state dumps at the live shots' seqs are identical (live/recording equivalence for textures)",
     problems,
     `${stepShots(live?.e.applied).size} shots and state dumps identical, ${live?.e.applied?.resources_summary?.distinct_fetched ?? 0} payloads from the cache`,
     evidence,

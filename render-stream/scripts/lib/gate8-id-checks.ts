@@ -158,7 +158,7 @@ export function mismatches(
 
 /** Join a named item through item_meta strings, without consulting engine RID maps. */
 export function poolIdFromStream(data: Uint8Array): number {
-  const split = splitRecords(data, 13);
+  const split = splitRecords(data, 24);
   if (split.errors.length > 0) throw new Error(split.errors[0]);
   const strings: string[] = [];
   const names = new Map<number, string>();
@@ -353,7 +353,7 @@ export async function runG8id(g: string): Promise<G8aCheck[]> {
       try {
         const poolId = poolIdFromStream(
           new Uint8Array(
-            readFileSync(join(legDir("pick"), "host", "tap", "stream-1.rs2")),
+            readFileSync(join(legDir("pick"), "host", "tap", "stream-1.rs24")),
           ),
         );
         const rows = readFileSync(

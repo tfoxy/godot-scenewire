@@ -1,6 +1,6 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
-// Self-test for gate 8's g8vl checks (lib/gate8-vl-checks.ts, VS4: render-stream/16 live to a
+// Self-test for gate 8's g8vl checks (lib/gate8-vl-checks.ts, VS4: render-stream/24 live to a
 // browser receiver, the client's `viewports` option) on synthetic evidence: the run, surface-counter
 // and shot judgements of vp-live and vp-client-off (each passes on honest evidence and fails on every
 // sabotage it names: a leg that did not run, the wrong protocol, a missing end record, a client that
@@ -79,7 +79,7 @@ if (!ref || !off)
 // --- runProblems ----------------------------------------------------------------------------------
 const goodApplied = {
   schema: "render-stream-client-check/1",
-  subprotocol: "render-stream.16",
+  subprotocol: "render-stream.24",
   ended: true,
   first_frame: true,
 };
@@ -109,9 +109,9 @@ expect(
   some(
     runProblems("on", "0", "0", {
       ...goodApplied,
-      subprotocol: "render-stream.13",
+      subprotocol: "render-stream.invalid",
     }),
-    /expected render-stream\.16/,
+    /expected render-stream\.24/,
   ),
   "runProblems: the wrong protocol",
 );
@@ -450,7 +450,7 @@ try {
   );
   // sabotage: the on leg spoke /13
   await writeLeg(g, "client-off", offShot, offS);
-  await writeLeg(g, "on", onShot, onS, { protocol: "render-stream.13" });
+  await writeLeg(g, "on", onShot, onS, { protocol: "render-stream.invalid" });
   const wrong = await runG8vl(tmp, ex);
   expect(
     wrong.checks.find((c) => c.id === "vp-live")?.passed === false,

@@ -122,8 +122,8 @@ fn main() {
         ("wt_listen", listen.clone()),
         ("expose", if listen.starts_with("127.") { "loopback".to_string() } else { "lan".to_string() }),
         ("path", "/render-stream".to_string()),
-        ("subprotocols", "render-stream.13".to_string()),
-        ("hello_token_subprotocols", "render-stream.13".to_string()),
+        ("subprotocols", "render-stream.24".to_string()),
+        ("hello_token_subprotocols", "render-stream.24".to_string()),
         ("debug_stats_ms", stats_ms.to_string()),
     ] {
         config.insert(k.to_string(), CString::new(v).unwrap());

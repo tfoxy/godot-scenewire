@@ -207,7 +207,7 @@ function sessionViewport(
   rec: { bytes?: Uint8Array } | undefined,
 ): SessionViewport | undefined {
   if (!rec?.bytes) return undefined;
-  const decoded = decodeRecording(rec.bytes, 8) as unknown as {
+  const decoded = decodeRecording(rec.bytes, 24) as unknown as {
     records: { meta: { viewport?: SessionViewport } }[];
   };
   return decoded.records[0]?.meta.viewport;
@@ -286,9 +286,9 @@ export async function runG8h(
     );
   }
 
-  const born = await loadRecording(join(root, "born/capture"));
-  const late = await loadRecording(join(root, "late/capture"));
-  const observe = await loadRecording(join(root, "late-observe/capture"));
+  const born = await loadRecording(join(root, "born/capture"), 24);
+  const late = await loadRecording(join(root, "late/capture"), 24);
+  const observe = await loadRecording(join(root, "late-observe/capture"), 24);
 
   // --- late-size-match -------------------------------------------------------------------
   {
@@ -489,7 +489,7 @@ export async function runG8h(
   {
     const dir = join(root, "sabotage-size-before-adopt");
     let problems: string[] | null = null;
-    const cap = await loadRecording(join(dir, "capture"));
+    const cap = await loadRecording(join(dir, "capture"), 24);
     if (
       cap.rec &&
       born.rec &&
@@ -533,6 +533,7 @@ export async function runG8h(
     );
     const strict = await loadRecording(
       join(root, "sabotage-size-before-adopt-strict/capture"),
+      24,
     );
     let sp: string[] | null = null;
     if (strict.rec) {

@@ -408,9 +408,9 @@ export async function writeLiveLeg(
       );
       received = cut;
     }
-    await writeBytes(join(hostDir, "tap", `stream-${c.n}.rs2`), tap);
+    await writeBytes(join(hostDir, "tap", `stream-${c.n}.rs24`), tap);
     await writeBytes(
-      join(receiverDir, c.n === 1 ? "received.rs2" : `received-${c.n}.rs2`),
+      join(receiverDir, c.n === 1 ? "received.rs24" : `received-${c.n}.rs24`),
       received,
     );
     // The resource traffic: gate2b's simulation over the transactions this connection read; a
@@ -548,7 +548,7 @@ export async function writeLiveLeg(
       connection: c.n,
       received_path: join(
         receiverDir,
-        c.n === 1 ? "received.rs2" : `received-${c.n}.rs2`,
+        c.n === 1 ? "received.rs24" : `received-${c.n}.rs24`,
       ),
       received_sha256: sha256Hex(received),
       received_bytes: received.length,
@@ -560,6 +560,8 @@ export async function writeLiveLeg(
     const myGets = fetches.filter((x) => x.conn === c.n);
     connSummaries.push({
       connection: c.n,
+      version: 24,
+      token_ok: true,
       stream_id: streamId,
       receiver: "gate1-receiver",
       credit_stage: spec.rendered ? "submitted" : "applied",
@@ -956,8 +958,8 @@ export function g2eToken(leg: string): string {
 }
 
 /** The g2e legs (G2e, lib/gate2e-checks.ts): three live hosts with GRC_LIVE_AUTH=token, each with
- * its evidence/live-token. live-auth is live with the token; sabotage-no-token's upgrade is
- * refused (a "401 unauthorized upgrade" host line, no connection, the receiver fails
+ * its evidence/live-token. live-auth is live with the token; sabotage-no-token's hello is
+ * refused (the host records an unauthorized close before publication; the receiver fails
  * live-connect-failed); sabotage-bad-http-token's first GET (A0, seq 1) answers 401 and the
  * receiver fails resource-unavailable. */
 export async function buildG2eTree(
@@ -1055,14 +1057,24 @@ export async function buildG2eTree(
     conns: [],
     rendered: false,
   });
-  await writeText(
-    join(noToken.hostDir, "stdout.log"),
-    "[fixture] gate2 ready\n[grc] live: 401 unauthorized upgrade (missing or wrong bearer token)\n",
-  );
+  const summaryPath = join(noToken.hostDir, "evidence", "live-summary.json");
+  const summary = JSON.parse(await readFile(summaryPath, "utf8"));
+  await writeJson(summaryPath, {
+    ...summary,
+    connections: [
+      {
+        version: 24,
+        token_ok: false,
+        close_code: 1008,
+        close_reason: "unauthorized",
+        sent: 0,
+      },
+    ],
+  });
   await writeText(join(noToken.receiverDir, "exit-code.txt"), "3\n");
   await writeText(
     join(noToken.receiverDir, "stdout.log"),
-    "[receiver] replay-failure: seq <null> live-connect-failed: the upgrade was refused\n",
+    "[receiver] replay-failure: seq <null> live-connect-failed: unauthorized hello\n",
   );
   const appliedPath = join(noToken.receiverDir, "applied.json");
   const applied = JSON.parse(await readFile(appliedPath, "utf8")) as Record<
@@ -1075,7 +1087,7 @@ export async function buildG2eTree(
     failure: {
       seq: null,
       reason: "live-connect-failed",
-      detail: "the WebSocket upgrade never reached STATE_OPEN (HTTP 401)",
+      detail: "unauthorized: the host closed with 1008 before any session",
     },
     end_seen: false,
   });

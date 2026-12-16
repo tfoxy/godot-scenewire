@@ -31,7 +31,7 @@ async function replay(input: {
   document.body.append(canvas);
   const g = new mod.GswRs(
     canvas,
-    coreStartOptions(12, true, input.transparentClear),
+    coreStartOptions(24, true, input.transparentClear),
   );
   const check = (code: number) => {
     if (code < 0) throw new Error(g.error());

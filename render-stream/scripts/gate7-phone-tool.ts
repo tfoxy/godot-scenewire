@@ -63,17 +63,21 @@ export const BENCH_INPUT_FILES: {
   },
 ];
 
-function countTransactions(path: string): number | null {
+function countTransactions(path: string): number {
   const data = new Uint8Array(readFileSync(path));
-  for (const version of [6, 5, 4] as const) {
-    const split = splitRecords(data, version);
-    if (split.errors.length > 0) continue;
-    let n = 0;
-    for (const raw of split.records)
-      if (decodeRecord(raw, version).record?.meta.type === "transaction") n++;
-    return n;
+  const split = splitRecords(data, 24);
+  if (split.errors.length > 0) {
+    throw new Error(`${path}: ${split.errors[0]}`);
   }
-  return null;
+  let transactions = 0;
+  for (const raw of split.records) {
+    const decoded = decodeRecord(raw, 24);
+    if (decoded.record === undefined) {
+      throw new Error(`${path}: ${decoded.errors[0]}`);
+    }
+    if (decoded.record.meta.type === "transaction") transactions++;
+  }
+  return transactions;
 }
 
 async function main(): Promise<void> {

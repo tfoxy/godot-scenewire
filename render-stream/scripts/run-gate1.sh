@@ -29,9 +29,7 @@ REPO_ROOT="$(cd "$EXPERIMENT_DIR/.." && pwd)"
 FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate1"
 RECEIVER_DIR="$EXPERIMENT_DIR/receiver"
 GOLDEN_DIR="$EXPERIMENT_DIR/protocol/golden-24"
-# G6b: the receiver speaks render-stream/6, so the typecheck replay is golden-6's inline vector
-# (golden-5's from G55d, golden-4's from G5d, golden-3's from G4e2).
-GOLDEN6_DIR="$EXPERIMENT_DIR/protocol/golden-6"
+TYPECHECK_RECORDING="$GOLDEN_DIR/inline.rs24"
 
 # shellcheck source=lib/gamescope.sh
 source "$SCRIPT_DIR/lib/gamescope.sh"
@@ -299,15 +297,15 @@ run_g1a() {
 
 	# receiver-typecheck (support, for receiver-typed-clean): the mise editor (debug, so GDScript
 	# warnings are live) runs the receiver self-test (receiver_selftest.gd, G7gd), then one headless
-	# replay of golden-6/inline.rs6 (inline resource records: no store, a fresh cache).
+	# replay of golden-24/inline.rs24 (inline resource records: no store, a fresh cache).
 	echo "run-gate1: receiver-typecheck"
 	LEG_ENV=(RS_SELFTEST_GOLDEN_DIR="$GOLDEN_DIR" RS_SELFTEST_ROW_LOG="$OUT/receiver-typecheck/selftest/row-log.json")
 	run_headless "$OUT/receiver-typecheck/selftest" none -- \
 		mise exec -- godot --headless --path "$RECEIVER_DIR" --script res://tests/receiver_selftest.gd
 	local minimal_dir="$OUT/receiver-typecheck/minimal"
-	prepare_recording "$GOLDEN6_DIR/inline.rs6" "$minimal_dir"
+	RECORDING_NAME=recording.rs24 prepare_recording "$TYPECHECK_RECORDING" "$minimal_dir"
 	LEG_ENV=(
-		RS_RECEIVER_RECORDING="$minimal_dir/$RECORDING_NAME" RS_RECEIVER_OUT="$minimal_dir/applied.json"
+		RS_RECEIVER_RECORDING="$minimal_dir/recording.rs24" RS_RECEIVER_OUT="$minimal_dir/applied.json"
 		RS_RECEIVER_CACHE_DIR="$minimal_dir/cache"
 	)
 	run_headless "$minimal_dir" none -- mise exec -- godot --headless --path "$RECEIVER_DIR"
@@ -456,7 +454,7 @@ start_live_host() {
 	shift
 	mkdir -p "$dir/evidence" "$dir/tap"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_STREAM_PATCH_OUT="$dir/$PATCH_RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$dir/store"
 		GRC_ROOT_SIZE=enforce-min-size GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$dir/tap"
@@ -499,7 +497,7 @@ live_receiver() {
 		return 0
 	fi
 	LEG_ENV=(
-		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
+		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache"
 	)
 	if [ "${#LIVE_RECEIVER_ENV[@]}" -gt 0 ]; then
@@ -533,7 +531,7 @@ run_g1c() {
 	live_receiver "$OUT/live" rendered
 	finish_live_host "$OUT/live/host"
 
-	# received.rs2 names no texture a command draws: no store, a
+	# received.rs24 names no texture a command draws: no store, a
 	# fresh cache.
 	echo "run-gate1: live-replay (rendered file-mode receiver on live/receiver/$LIVE_RECEIVED_NAME)"
 	if prepare_recording "$OUT/live/receiver/$LIVE_RECEIVED_NAME" "$OUT/live-replay" &&
@@ -597,7 +595,7 @@ killed_receiver() {
 		return 0
 	fi
 	LEG_ENV=(
-		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
+		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache"
 	)
 	start_headless_bg "$dir" -- "$BINARY" --headless --max-fps 60 --path "$RECEIVER_DIR"

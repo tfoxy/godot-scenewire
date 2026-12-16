@@ -11,7 +11,7 @@ const host = process.argv[2]
   ? resolve(process.argv[2])
   : fileURLToPath(new URL("../build/rs_live_host", import.meta.url));
 const token = "a".repeat(64);
-const subprotocol = "render-stream.16";
+const subprotocol = "render-stream.24";
 const transactionCount = 8;
 
 async function withHost(directory, tracePath, check) {
@@ -69,7 +69,7 @@ async function connect(port, helloToken, onMessage, onClose) {
         }
       }
       ws.addEventListener("error", (event) =>
-        reject(new Error(event.message || "/16 WebSocket connection failed")),
+        reject(new Error(event.message || "/24 WebSocket connection failed")),
       );
       ws.addEventListener("open", () =>
         handle(() => {
@@ -77,7 +77,7 @@ async function connect(port, helloToken, onMessage, onClose) {
           ws.send(
             JSON.stringify({
               type: "hello",
-              protocol: "render-stream/16",
+              protocol: "render-stream/24",
               receiver: "latency-trace-test",
               receiver_kind: "gsw-canvas",
               credit_stage: "submitted",
@@ -140,7 +140,14 @@ function receiveTransactions(port) {
     const record = JSON.parse(
       bytes.toString("utf8", 8, 8 + bytes.readUInt32LE(4)),
     );
-    if (record.type === "session") streamId = record.stream.stream_id;
+    if (record.type === "session") {
+      assert.equal(
+        Buffer.from(data).subarray(0, 8).toString("hex"),
+        "4752534f0d0a1a0a",
+      );
+      assert.equal(record.protocol, "render-stream/24");
+      streamId = record.stream.stream_id;
+    }
     if (record.type !== "transaction") return;
     transactions.push({ seq: record.seq, frame: record.frame });
     if (transactions.length === transactionCount) {
@@ -171,7 +178,7 @@ try {
   });
   assert.deepEqual(await readdir(directory), []);
   console.log(
-    `Gate unset: /16 upgraded without Authorization, wrong hello token closed with 1008, ${untraced.length} transactions, no trace file`,
+    `Gate unset: /24 upgraded without Authorization, wrong hello token closed with 1008, ${untraced.length} transactions, no trace file`,
   );
 
   const tracePath = join(directory, "trace.jsonl");

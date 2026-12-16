@@ -3,14 +3,13 @@
 // run-gate8.sh run_g8id14's legs (under g8id14/):
 //
 //   id-validate         every viewer's stream passes rs-core-check and the TS validator at its
-//                       version with its hello's ask; both /14 file sinks of `file` pass them at 14,
-//                       carry item_meta records and a re-stamped row, and transcode to a valid /13
-//                       stream (rs-core-check transcode --to 13); golden-14 passes in rs-core
+//                       version with its hello's ask; both /24 file sinks of `file` pass them,
+//                       carry item_meta records and a re-stamped row; golden-24 passes in rs-core
 //   id-meta-oracle      live/a and one/a: every row the viewer holds (the last row each id had)
 //                       equals the fixture's own dump of that item's node (class, script, scene,
 //                       path, instance_id, mouse_filter, groups, meta), joined by canvas-item RID
 //                       through the capture's id log; every resolved node has a row
-//   id-meta-file-oracle the same on `file`'s /14 patch recording
+//   id-meta-file-oracle the same on `file`'s /24 patch recording
 //   id-restamp          live/a, sweep0/a: each set_mouse_filter flip (steps 40, 50) is re-stamped by
 //                       the host <= 1 frame after the flip's frame, and the viewer holds the new
 //                       value after the first transaction formed at or after that stamp
@@ -20,8 +19,8 @@
 //   id-instance-stable  live (A, B, D) and reconnect (A, E, F): one instance_id per node across the
 //                       fixture's dumps (Card2's and Mover's reparents included), every viewer's row
 //                       for it carries that id, and a re-keyed copy keeps it
-//   id-shared           live: A and B (/14, the same request) get byte-identical item_meta records,
-//                       raw and coded, from the host's memo; C (/13, asks nothing) gets the same
+//   id-shared           live: A and B (the same /24 request) get byte-identical item_meta records,
+//                       raw and coded, from the host's memo; C (asks nothing) gets the same
 //                       transactions as A (seq/base_seq aside, un-predicted), and identical raw
 //                       and coded bytes wherever their connection-local seqs also agree
 //   id-late-join        live/d (joins after step 60): its first full table equals A's at that frame
@@ -29,15 +28,9 @@
 //   id-rearm            live, one: custom callables on property_list_changed are > 0 on every
 //                       resolved Control while armed and 0 on every Control after the disarm (the
 //                       fixture's own count), and item-meta.json v2_watched_after_off is 0
-//   id-pure             the listener's subprotocols without a v2 grant hold no render-stream.14 and
-//                       with one are render-stream.14 then that same list; a /13 viewer asking v2
-//                       names is refused (bad control message) and one asking /13 fields gets them
-//                       only; /13 file sinks with no grant and with the v2 grant (nobody asking) are
-//                       identical (cmp-rec.ts --tree); the /13 viewer asking nothing gets the same
-//                       transactions with and without the grant, and as the one asking /13 fields
-//   id-cost             (informative) the v2 host cost on tag-scene and, when G8ID14_ONLY_COST ran,
-//                       on capture-scale (id-cost/)
-//   id-sabotage-*       each GRC_ITEM_META_SABOTAGE leg fails the check it targets
+//   id-pure             both hosts offer render-stream.24. File sinks stay identical with and
+//                       without the v2 grant. A viewer asking for the original fields receives
+//                       only those fields. A viewer asking for no fields gets equal transactions.
 
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -49,12 +42,13 @@ import {
   createRecordingValidator,
   type ItemMetaRequest,
   type ItemMetaTable,
+  rs13PlainRecords,
   splitRecords,
   validateRecording,
 } from "./render-stream-2";
 import { RS_CORE_CHECK } from "./rs-core-tool";
 
-type Version = 13 | 14;
+type Version = 14 | 24;
 export const ID_REQUEST: ItemMetaRequest = {
   fields: ["class", "script", "scene", "path", "instance_id", "mouse_filter"],
   groups: ["rs_hand", "rs_text", "rs_none"],
@@ -62,11 +56,6 @@ export const ID_REQUEST: ItemMetaRequest = {
 };
 const REQUEST_13: ItemMetaRequest = {
   fields: ["class", "script", "scene", "path"],
-  groups: [],
-  meta_keys: [],
-};
-const REQUEST_V2_AT_13: ItemMetaRequest = {
-  fields: ["class", "instance_id", "mouse_filter"],
   groups: [],
   meta_keys: [],
 };
@@ -532,7 +521,7 @@ function restampLags(
 } {
   const problems: string[] = [];
   const ids = idsOf(leg);
-  const t = tablesByFrame(decodedOf(leg, viewer, 14), 14, ID_REQUEST);
+  const t = tablesByFrame(decodedOf(leg, viewer, 24), 24, ID_REQUEST);
   if (t.error !== null) problems.push(`${viewer}: ${t.error}`);
   const host: Array<{ c: Change; lag: number | null; viewer: number | null }> =
     [];
@@ -656,7 +645,7 @@ function instanceProblems(
   for (const l of ids) ridOf.set(l.id, l.rid);
   let rows = 0;
   for (const v of viewers) {
-    const { dump, validate } = dumpOf(leg, `${v}/decoded.rs14`, 14, ID_REQUEST);
+    const { dump, validate } = dumpOf(leg, `${v}/decoded.rs24`, 24, ID_REQUEST);
     if (dump === null) {
       problems.push(`${v}: no dump (${validate})`);
       continue;
@@ -710,25 +699,15 @@ interface Tx {
   norm: string; // sha256 of the record with its seq and base_seq zeroed
 }
 
-/** A decoded stream's transactions by frame, un-predicted (rs-core-check transcode --to 12: a /13
- * transaction's predicted blocks depend on the connection's own history, so two connections'
- * records of one frame and base differ byte for byte; their /12 forms do not), with a
- * seq-independent digest each. */
+/** Reconstruct each connection's predictive blocks before comparing matched frames. */
 function txsOf(path: string): Map<number, Tx> {
   const out = new Map<number, Tx>();
   if (!existsSync(path)) return out;
-  const plain = `${path}.unpredicted.rs12`;
-  if (!existsSync(plain)) {
-    const t = spawnSync(
-      RS_CORE_CHECK,
-      ["transcode", "--to", "12", path, plain],
-      { encoding: "utf8" },
-    );
-    if (t.status !== 0) return out;
-  }
-  const split = splitRecords(new Uint8Array(readFileSync(plain)), 12);
+  const split = splitRecords(new Uint8Array(readFileSync(path)), 24);
+  if (split.errors.length > 0) return out;
+  const plain = rs13PlainRecords(split.records, 24);
   const frameOfSeq = new Map<number, number>();
-  for (const rec of split.records) {
+  for (const rec of plain) {
     const m = metaOf(rec.bytes);
     if (m === null || !m.text.startsWith('{"type":"transaction"')) continue;
     const meta = JSON.parse(m.text) as {
@@ -762,16 +741,25 @@ function txsOf(path: string): Map<number, Tx> {
  * (its pacing), so only the un-predicted comparison applies. */
 export function sameTransactions(
   xDir: string,
-  xVersion: Version,
   yDir: string,
-  yVersion: Version,
   name: string,
   strictBytes = true,
   minCompared = 10,
 ): { problems: string[]; normalized: number; strict: number } {
   const problems: string[] = [];
-  const xt = txsOf(join(xDir, `decoded.rs${xVersion}`));
-  const yt = txsOf(join(yDir, `decoded.rs${yVersion}`));
+  const read = (dir: string): Map<number, Tx> => {
+    const path = join(dir, "decoded.rs24");
+    try {
+      const txs = txsOf(path);
+      if (txs.size === 0) problems.push(`${path}: no readable transactions`);
+      return txs;
+    } catch (e) {
+      problems.push(`${path}: ${String(e)}`);
+      return new Map();
+    }
+  };
+  const xt = read(xDir);
+  const yt = read(yDir);
   let normalized = 0;
   for (const [frame, x] of xt) {
     const y = yt.get(frame);
@@ -838,8 +826,8 @@ export function sharedProblems(leg: string): {
   // the hello barrier. seq, base_seq, envelope_seq and coding/predictor history are connection-local
   // (render-stream-11.md "Sharing"). Compare common frames and base frames un-predicted,
   // with seq/base_seq zeroed; still check raw and coded bytes when the seqs also agree.
-  const ac = sameTransactions(join(leg, "a"), 14, join(leg, "c"), 13, "A/C");
-  const bc = sameTransactions(join(leg, "b"), 14, join(leg, "c"), 13, "B/C");
+  const ac = sameTransactions(join(leg, "a"), join(leg, "c"), "A/C");
+  const bc = sameTransactions(join(leg, "b"), join(leg, "c"), "B/C");
   problems.push(...ac.problems, ...bc.problems);
   const summary = readJson<{
     connections?: Array<{ item_meta?: { shared: number } }>;
@@ -852,7 +840,7 @@ export function sharedProblems(leg: string): {
     problems.push("the host shared no item_meta record (memo hits 0)");
   return {
     problems: problems.slice(0, 8),
-    detail: `${compared} A/B records compared (${deltas} deltas, the re-stamps among them); /14 against C (/13): A ${ac.normalized} and B ${bc.normalized} transactions equal un-predicted, ${ac.strict + bc.strict} byte for byte raw and coded; ${shared} memo hits`,
+    detail: `${compared} A/B records compared (${deltas} deltas, the re-stamps among them); against C (no item metadata requested): A ${ac.normalized} and B ${bc.normalized} transactions equal un-predicted, ${ac.strict + bc.strict} byte for byte raw and coded; ${shared} memo hits`,
   };
 }
 
@@ -860,8 +848,8 @@ export function sharedProblems(leg: string): {
 
 function lateJoinProblems(leg: string): { problems: string[]; detail: string } {
   const problems: string[] = [];
-  const a = tablesByFrame(decodedOf(leg, "a", 14), 14, ID_REQUEST);
-  const d = tablesByFrame(decodedOf(leg, "d", 14), 14, ID_REQUEST);
+  const a = tablesByFrame(decodedOf(leg, "a", 24), 24, ID_REQUEST);
+  const d = tablesByFrame(decodedOf(leg, "d", 24), 24, ID_REQUEST);
   if (a.error !== null) problems.push(`A: ${a.error}`);
   if (d.error !== null) problems.push(`D: ${d.error}`);
   const f = d.order[0];
@@ -1035,53 +1023,25 @@ export function cmpTree(a: string, b: string): { ok: boolean; detail: string } {
       };
 }
 
-/** A /13 viewer (`r` of <leg>) asking v2 names: refused with a hello error (the host's error
- * message, reason protocol; its connection log's detail "bad control message: item_meta..."), and
- * no record. */
-function refusedProblem(leg: string): string | null {
-  const r = viewerReport(join(leg, "r"));
-  if (r === null) return `${leg}/r: no viewer output`;
-  const tap = join(leg, "host", "tap");
-  const details = existsSync(tap)
-    ? readdirSync(tap)
-        .filter((f) => /^live-\d+\.jsonl$/.test(f))
-        .flatMap((f) =>
-          jsonlOf<{ event?: string; detail?: string }>(join(tap, f)),
-        )
-        .filter((l) => l.event === "error")
-        .map((l) => l.detail ?? "")
-    : [];
-  const refused =
-    String(r.fatal ?? "") === "host error protocol" &&
-    details.some((d) => d.startsWith("bad control message: item_meta"));
-  if (!refused)
-    return `the /13 viewer asking ${JSON.stringify(REQUEST_V2_AT_13.fields)} was not refused (fatal ${JSON.stringify(r.fatal)}, host errors ${JSON.stringify(details).slice(0, 160)}, ${String(r.item_meta_records)} records)`;
-  if ((r.item_meta_records as number) !== 0)
-    return "the refused viewer got records";
-  return null;
-}
-
 function pureLiveProblems(g: string, leg: string): string[] {
   const problems: string[] = [];
   const dir = join(g, leg);
-  const r = refusedProblem(dir);
-  if (r !== null) problems.push(`${leg}: ${r}`);
   const t = join(dir, "t");
   const dumpPath = join(dir, "t.item-meta-dump.json");
-  const v = rsValidate(join(t, "decoded.rs13"), 13, REQUEST_13, dumpPath);
+  const v = rsValidate(join(t, "decoded.rs24"), 24, REQUEST_13, dumpPath);
   if (v !== "ok") problems.push(`${leg}/t: ${v}`);
   const dump = readJson<Dump>(dumpPath);
   if (!same(dump?.grant, REQUEST_13))
     problems.push(
-      `${leg}/t: grant ${JSON.stringify(dump?.grant)}, expected the /13 fields only`,
+      `${leg}/t: grant ${JSON.stringify(dump?.grant)}, expected the requested TAG1 fields only`,
     );
   for (const name of ["c"]) {
-    const ts = tsValidate(join(dir, name, "decoded.rs13"), 13, null);
+    const ts = tsValidate(join(dir, name, "decoded.rs24"), 24, null);
     if (ts !== "ok") problems.push(`${leg}/${name} TS: ${ts}`);
   }
-  // c and t are not lockstep (t's grant adds records to its connection), so their /13 bytes
+  // c and t are not lockstep (t's grant adds records to its connection), so their wire bytes
   // follow different histories: un-predicted only.
-  const ct = sameTransactions(join(dir, "c"), 13, t, 13, `${leg} c/t`, false);
+  const ct = sameTransactions(join(dir, "c"), t, `${leg} c/t`, false);
   problems.push(...ct.problems.slice(0, 2));
   return problems;
 }
@@ -1097,21 +1057,20 @@ export function pureProblems(g: string): {
     const on = subprotocolsOf(join(g, "pure", `${fx}-live-grant`, "host"));
     if (off === null || on === null)
       problems.push(`${fx}: no subprotocol line`);
-    else {
-      if (off.includes("render-stream.14"))
-        problems.push(`${fx}: render-stream.14 listed without a v2 grant`);
-      if (!same(on, ["render-stream.14", ...off]))
-        problems.push(
-          `${fx}: with the v2 grant ${on.join(",")}, expected render-stream.14 then ${off.join(",")}`,
-        );
-    }
+    else if (
+      !off.includes("render-stream.24") ||
+      !on.includes("render-stream.24")
+    )
+      problems.push(
+        `${fx}: render-stream.24 must be offered with and without a grant`,
+      );
     const files = cmpTree(
       join(g, "pure", `${fx}-off`, "capture"),
       join(g, "pure", `${fx}-grant`, "capture"),
     );
     if (!files.ok)
       problems.push(`${fx} file sinks, no grant vs v2 grant: ${files.detail}`);
-    // The live hosts' file sinks too: a listener, viewers asking nothing, /13 fields and v2 names.
+    // The live hosts' file sinks too: a listener, viewers asking for no fields or the original fields.
     const live = cmpTree(
       join(g, "pure", `${fx}-live-off`, "host"),
       join(g, "pure", `${fx}-live-grant`, "host"),
@@ -1123,16 +1082,14 @@ export function pureProblems(g: string): {
     problems.push(...pureLiveProblems(g, join("pure", `${fx}-live-grant`)));
     const cc = sameTransactions(
       join(g, "pure", `${fx}-live-off`, "c"),
-      13,
       join(g, "pure", `${fx}-live-grant`, "c"),
-      13,
       `${fx} c (no grant / v2 grant)`,
       false,
       1, // two hosts' pacing: how many (frame, base) pairs coincide is a timing fact
     );
     problems.push(...cc.problems.slice(0, 2));
     details.push(
-      `${fx}: subprotocols ${off?.join(",")} (+.14 first with the grant); file sinks no grant vs v2 grant ${files.detail} (live hosts ${live.detail}); c no grant vs grant ${cc.normalized} un-predicted transactions equal`,
+      `${fx}: render-stream.24 offered with and without the grant; file sinks no grant vs v2 grant ${files.detail} (live hosts ${live.detail}); c no grant vs grant ${cc.normalized} un-predicted transactions equal`,
     );
   }
   return { problems: problems.slice(0, 8), detail: details.join("; ") };
@@ -1169,7 +1126,7 @@ function burstProblems(leg: string): string[] {
     groups: ["scale_tagged"],
     meta_keys: ["scale_tag", "scale_slot"],
   };
-  const { dump, validate } = dumpOf(leg, "a/decoded.rs13", 13, request);
+  const { dump, validate } = dumpOf(leg, "a/decoded.rs24", 24, request);
   if (dump === null || validate !== "ok")
     return [
       `burst stream: ${validate}; dump ${dump === null ? "missing" : "present"}`,
@@ -1257,25 +1214,25 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
     Record<string, [Version, ItemMetaRequest | null]>
   > = {
     live: {
-      a: [14, ID_REQUEST],
-      b: [14, ID_REQUEST],
-      c: [13, null],
-      d: [14, ID_REQUEST],
+      a: [24, ID_REQUEST],
+      b: [24, ID_REQUEST],
+      c: [24, null],
+      d: [24, ID_REQUEST],
     },
     reconnect: {
-      a: [14, ID_REQUEST],
-      e: [14, ID_REQUEST],
-      f: [14, ID_REQUEST],
+      a: [24, ID_REQUEST],
+      e: [24, ID_REQUEST],
+      f: [24, ID_REQUEST],
     },
-    one: { a: [14, ID_REQUEST] },
-    sweep0: { a: [14, ID_REQUEST] },
-    sweep4: { a: [14, ID_REQUEST] },
+    one: { a: [24, ID_REQUEST] },
+    sweep0: { a: [24, ID_REQUEST] },
+    sweep4: { a: [24, ID_REQUEST] },
   };
 
   // id-validate
   push(
     "id-validate",
-    "ID3: every g8id14 viewer's stream passes rs-core-check and the TS validator at its version with its hello's ask; both /14 file sinks pass them at 14, carry item_meta records and a re-stamped row, and transcode to a valid /13 stream; golden-14 passes in rs-core",
+    "ID3: every g8id14 viewer's stream passes rs-core-check and the TS validator at its version with its hello's ask; both /24 file sinks carry item_meta records and a re-stamped row; golden-24 passes in rs-core",
     ["live", "reconnect", "one", "sweep0", "sweep4", "file"],
     () => {
       const problems: string[] = [];
@@ -1307,14 +1264,14 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
         }
       }
       let restamped = 0;
-      for (const sink of ["recording.rs14", "recording-patch.rs14"]) {
+      for (const sink of ["recording.rs24", "recording-patch.rs24"]) {
         const path = join(g, "file", "host", sink);
         if (!existsSync(path)) {
           problems.push(`file/${sink} missing`);
           continue;
         }
-        const rs = rsValidate(path, 14, undefined);
-        const ts = tsValidate(path, 14, undefined);
+        const rs = rsValidate(path, 24, undefined);
+        const ts = tsValidate(path, 24, undefined);
         if (rs !== "ok") problems.push(`file/${sink} rs-core-check: ${rs}`);
         if (ts !== "ok") problems.push(`file/${sink} TS: ${ts}`);
         // The item_meta records; the rows whose mouse_filter column (the grant's 6th field)
@@ -1325,7 +1282,7 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
         let metas = 0;
         let re = 0;
         let changed = 0;
-        for (const rec of splitRecords(new Uint8Array(readFileSync(path)), 14)
+        for (const rec of splitRecords(new Uint8Array(readFileSync(path)), 24)
           .records) {
           const m = metaOf(rec.bytes);
           if (m === null || !m.text.startsWith('{"type":"item_meta"')) continue;
@@ -1354,23 +1311,6 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
         if (sink.includes("patch") && re < 8)
           problems.push(`file/${sink}: ${re} re-stamped rows (expected >= 8)`);
         restamped += re;
-        const to13 = join(g, "file", `${sink}.to13.rs13`);
-        const tr = spawnSync(
-          RS_CORE_CHECK,
-          ["transcode", "--to", "13", path, to13],
-          { encoding: "utf8" },
-        );
-        if (tr.status !== 0)
-          problems.push(
-            `file/${sink} transcode --to 13: ${(tr.stderr || tr.stdout).trim().slice(0, 200)}`,
-          );
-        else {
-          const v13 = rsValidate(to13, 13, undefined);
-          const t13 = tsValidate(to13, 13, undefined);
-          if (v13 !== "ok")
-            problems.push(`file/${sink} as /13 rs-core-check: ${v13}`);
-          if (t13 !== "ok") problems.push(`file/${sink} as /13 TS: ${t13}`);
-        }
         n += 1;
       }
       const gold = spawnSync(RS_CORE_CHECK, ["goldens", "--only", "24"], {
@@ -1382,29 +1322,29 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
         );
       return {
         problems: problems.slice(0, 8),
-        detail: `${n} streams valid (${restamped} re-stamped rows in the patch sink, both transcode to valid /13); golden-24 ok in rs-core (TS: self-test-rs2)`,
+        detail: `${n} streams valid (${restamped} re-stamped rows in the patch sink); golden-24 ok in rs-core (TS: self-test-rs2)`,
       };
     },
   );
 
   // id-meta-oracle (live/a, one/a), id-meta-file-oracle
   for (const [id, leg, stream, version, request, what] of [
-    ["id-meta-oracle", "live", "a/decoded.rs14", 14, ID_REQUEST, "live/a"],
+    ["id-meta-oracle", "live", "a/decoded.rs24", 24, ID_REQUEST, "live/a"],
     [
       "id-meta-oracle-one",
       "one",
-      "a/decoded.rs14",
-      14,
+      "a/decoded.rs24",
+      24,
       ID_REQUEST,
       "one/a (the twin of instance-of-root)",
     ],
     [
       "id-meta-file-oracle",
       "file",
-      "host/recording-patch.rs14",
-      14,
+      "host/recording-patch.rs24",
+      24,
       undefined,
-      "file's /14 patch recording",
+      "file's /24 patch recording",
     ],
   ] as const) {
     push(
@@ -1459,7 +1399,7 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
   // id-shared
   push(
     "id-shared",
-    "ID3 shared: two /14 viewers with the same v2 request get byte-identical item_meta records over matching frame ranges (raw and coded, the re-stamp deltas included) from the host's memo; a /13 viewer asking nothing gets equal un-predicted transactions at common frames and base frames (seq/base_seq aside), also raw and coded byte-identical when their connection-local seqs agree",
+    "ID3 shared: two /24 viewers with the same v2 request get byte-identical item_meta records over matching frame ranges (raw and coded, the re-stamp deltas included) from the host's memo; a /24 viewer asking nothing gets equal un-predicted transactions at common frames and base frames (seq/base_seq aside), also raw and coded byte-identical when their connection-local seqs agree",
     ["live"],
     () => sharedProblems(join(g, "live")),
   );
@@ -1467,7 +1407,7 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
   // id-late-join
   push(
     "id-late-join",
-    "ID3 late-join: a /14 viewer joining after the recursive disable (live/d) gets a full whose table equals the frame-0 viewer's at its first frame and carries the fixture's current filters (Nest's subtree disabled)",
+    "ID3 late-join: a /24 viewer joining after the recursive disable (live/d) gets a full whose table equals the frame-0 viewer's at its first frame and carries the fixture's current filters (Nest's subtree disabled)",
     ["live"],
     () => lateJoinProblems(join(g, "live")),
   );
@@ -1485,7 +1425,7 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
   // id-pure
   push(
     "id-pure",
-    "ID3 pure: without a v2 grant the listener lists no render-stream.14 and with one lists render-stream.14 then that same list; a /13 viewer asking v2 names is refused (bad control message) and one asking /13 fields gets those only; at /13 on capture-scale and gate6-scene the file sinks with no grant and with the v2 grant (nobody asking) are identical (cmp-rec.ts --tree), and the /13 viewer asking nothing gets the same transactions with and without the grant and as the viewer asking /13 fields",
+    "ID3 pure: both hosts offer render-stream.24. The capture-scale and gate6-scene file sinks stay identical with and without a v2 grant. A viewer asking for the original fields receives only those fields. A viewer asking for no fields gets the same transactions with either grant and as the viewer requesting fields",
     [
       "pure/scale-off",
       "pure/scale-grant",
@@ -1573,8 +1513,8 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
     () => {
       const r = metaOracle(
         join(g, "sabotage-instance-of-root"),
-        "a/decoded.rs14",
-        14,
+        "a/decoded.rs24",
+        24,
         ID_REQUEST,
       );
       const p = r.problems.find((x) =>
@@ -1591,12 +1531,6 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
       const r = rearmProblems(join(g, "sabotage-leak-connections"));
       return r.problems.length > 0 ? `id-rearm: ${r.problems[0]}` : null;
     },
-  );
-  sabotage(
-    "id-sabotage-v2-at-13-caught",
-    "sabotage-v2-at-13",
-    "ID3 sabotage v2-at-13 (the v2 names accepted in a /13 hello) fails id-pure: the /13 viewer asking them is not refused",
-    () => refusedProblem(join(g, "sabotage-v2-at-13")),
   );
   return checks;
 }

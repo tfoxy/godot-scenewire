@@ -282,14 +282,12 @@ def apply_calls(items, calls, omit=None):
         if op == "canvas_item_clear":
             it["cmds"] = []
             it["clip"] = False
-            it["cv"] += 1
         elif op == "canvas_item_set_clip":
             it["clip"] = arg
         elif op == "canvas_item_set_custom_rect":
             it["custom"], it["custom_rect"] = arg[0], list(arg[1])
         elif op == "canvas_item_add_rect":
             it["cmds"].append((list(arg[0]), list(arg[1])))
-            it["cv"] += 1
         else:
             raise ValueError(op)
 
@@ -300,6 +298,10 @@ def wire_states(root=VIEWPORT, omit=None, omit_from_step=None):
     out = []
     for step in range(LAST_STEP + 1):
         apply_calls(items, calls_at(step, root), omit if omit_from_step is not None and step >= omit_from_step else None)
+        previous = out[-1] if out else {}
+        for name, item in items.items():
+            if item["cmds"] != previous.get(name, {}).get("cmds", []):
+                item["cv"] += 1
         out.append(copy.deepcopy(items))
     return out
 
@@ -574,10 +576,10 @@ def invariants(step, states):
     if step >= 1:
         prev = states[step - 1]
         same = [n for n in CREATION_ORDER if n != "Marker" and st[n]["cv"] == prev[n]["cv"]]
-        bumped = [n for n in CREATION_ORDER if n != "Marker" and st[n]["cv"] != prev[n]["cv"]]
+        changed = [n for n in CREATION_ORDER if n != "Marker" and st[n]["cv"] != prev[n]["cv"]]
         inv.append({"kind": "content_unchanged", "items": same, "step": step - 1})
-        if bumped:
-            inv.append({"kind": "version", "items": bumped, "cmp": "gt", "step": step - 1})
+        if changed:
+            inv.append({"kind": "version", "items": changed, "cmp": "ne", "step": step - 1})
     _, canvas = scene_at(step)
     inv.append({"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, *canvas]})
     return inv

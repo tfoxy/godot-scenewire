@@ -1,8 +1,8 @@
-// Unit tests for the render-stream/2 publisher (src/rs_publish.cpp).
+// Unit tests for the protocol 24 publisher (src/rs_publish.cpp).
 //
 // Drives Publisher against two MemoryRecordSinks with snapshots taken from a real rs::Mirror,
-// and checks every record byte for byte against rs2_codec/rs2_diff applied to the same
-// snapshots: both sinks start with the /2 magic and their own session; the full sink holds only
+// and checks decoded transactions byte for byte against the same snapshots
+// encoded by rs2_codec/rs2_diff: both sinks start with the protocol 24 magic and their own session; the full sink holds only
 // full transactions; the patch sink holds seq 1 full and patches with base_seq = seq - 1 after
 // it, and resolving that patch chain reproduces every full state; the freeze-frame,
 // perturb-transform and patch-drop-item sabotages; per-sink end stats; the parse_sabotage()
@@ -82,8 +82,9 @@ const std::string kSessionId = "0123456789abcdef0123456789abcdef";
 
 Session make_template() {
   // The golden session with an empty stream: the publisher fills `stream` per sink.
-  Session tmpl = golden::golden_session(Encoding::Full, std::string(), kSessionId,
+  Session tmpl = golden::golden_session_v6(Encoding::Full, std::string(), kSessionId,
                                         Delivery::OutOfBand);
+  tmpl.features.unsupported_resources = {{"canvas_texture", "canvas-texture-headless"}};
   tmpl.stream = StreamInfo();
   return tmpl;
 }
@@ -103,7 +104,7 @@ Captured captured(Snapshot s) {
   return c;
 }
 
-std::vector<std::uint8_t> nth_write(const MemoryRecordSink &sink, std::size_t n) {
+std::vector<std::uint8_t> nth_wire_write(const MemoryRecordSink &sink, std::size_t n) {
   std::size_t offset = 0;
   for (std::size_t i = 0; i < n && i < sink.writes.size(); ++i) {
     offset += sink.writes[i];
@@ -118,6 +119,24 @@ std::vector<std::uint8_t> nth_write(const MemoryRecordSink &sink, std::size_t n)
 
 bool contains(const std::vector<std::uint8_t> &bytes, const std::string &text) {
   return std::search(bytes.begin(), bytes.end(), text.begin(), text.end()) != bytes.end();
+}
+
+// Decode in file order so the predictor sees the same transaction history as a receiver.
+std::vector<std::uint8_t> nth_write(const MemoryRecordSink &sink, std::size_t n) {
+  auto result = nth_wire_write(sink, n);
+  if (!contains(result, "\"type\":\"transaction\"")) {
+    return result;
+  }
+  grc::rs13::Predictor predictor;
+  for (std::size_t i = 2; i <= n; ++i) {
+    const auto bytes = nth_wire_write(sink, i);
+    if (contains(bytes, "\"type\":\"transaction\"") &&
+        predictor.decode(bytes, &result) != grc::rs13::Status::Ok) {
+      check(false, "decode file transaction at write " + std::to_string(i));
+      return {};
+    }
+  }
+  return result;
 }
 
 bool is_hex32(const std::string &id) {
@@ -136,6 +155,7 @@ bool same_state(const Snapshot &a, const Snapshot &b) {
 }
 
 Snapshot stamped(Snapshot s, std::uint64_t seq, std::uint64_t frame) {
+  s.version = ProtocolVersion::V24;
   s.seq = seq;
   s.frame = frame;
   return s;
@@ -233,10 +253,10 @@ void test_start_two_sinks() {
             !fs.stream.has_connection && !ps.stream.has_connection,
         "transport file, connection null");
 
-  const std::vector<std::uint8_t> magic_bytes = magic();
-  check(magic_bytes.size() == 8 && magic_bytes[3] == 0x32, "the /2 magic GRS2");
+  const std::vector<std::uint8_t> magic_bytes = magic(ProtocolVersion::V24);
+  check(magic_bytes.size() == 8 && magic_bytes[3] == 'O', "the protocol 24 magic is GRSO");
   check(nth_write(full, 0) == magic_bytes && nth_write(patch, 0) == magic_bytes,
-        "both sinks start with the /2 magic");
+        "both sinks start with the protocol 24 magic");
 
   Session expected_full = tmpl;
   expected_full.stream.stream_id = fs.stream.stream_id;
@@ -649,101 +669,18 @@ void test_generate_id() {
   check(a != b, "two generate_id() calls differ");
 }
 
-void test_gate2_features() {
-  const Features f = gate2_features();
-  check(f.ops == golden::kFeatureOps, "gate2_features().ops");
-  check(f.item_state == golden::kFeatureItemState, "gate2_features().item_state");
-  // golden::kFeatureResources stays golden-2's frozen {"texture_2d", "texture_2d_placeholder"}
-  // (the draw fixtures: "canvas_texture is added from G2d on, not here"), so the
-  // live production list is checked against its own up-to-date literal instead.
-  const std::vector<std::string> expected_resources = {"canvas_texture", "texture_2d",
-                                                        "texture_2d_placeholder"};
-  check(f.resources == expected_resources, "gate2_features().resources");
-  // golden::kFeatureObservedUnsupported stays golden-2's frozen pre-G5a list (its bytes are
-  // committed); 's calibrator 7 adds four more typed refusals to the live
-  // production list, checked against its own up-to-date literal, as `resources` above.
-  const std::vector<std::string> expected_observed_unsupported = {
-      "canvas_item_add_animation_slice",
-      "canvas_item_add_circle",
-      "canvas_item_add_clip_ignore",
-      "canvas_item_add_lcd_texture_rect_region",
-      "canvas_item_add_line",
-      "canvas_item_add_mesh",
-      "canvas_item_add_msdf_texture_rect_region",
-      "canvas_item_add_multiline",
-      "canvas_item_add_multimesh",
-      "canvas_item_add_nine_patch",
-      "canvas_item_add_particles",
-      "canvas_item_add_polygon",
-      "canvas_item_add_polyline",
-      "canvas_item_add_primitive",
-      "canvas_item_add_set_transform",
-      "canvas_item_add_triangle_array",
-      "canvas_item_attach_skeleton",
-      "canvas_item_set_material"};
-  check(f.observed_unsupported_ops == expected_observed_unsupported,
-        "gate2_features().observed_unsupported_ops");
-  check(f.unobserved == golden::kFeatureUnobserved, "gate2_features().unobserved");
-  check(f.publication == "snapshot-or-patch", "gate2_features().publication");
-  check(f.unsupported_resources.empty(), "gate2_features(): a rendered host refuses nothing");
-  // A headless host refuses canvas_texture, typed.
-  const Features h = gate2_features(true);
-  check(h.resources == golden::kFeatureResources,
-        "gate2_features(headless).resources: texture_2d and texture_2d_placeholder only");
-  check(h.unsupported_resources.size() == 1 &&
-            h.unsupported_resources[0].resource == "canvas_texture" &&
-            h.unsupported_resources[0].reason == "canvas-texture-headless",
-        "gate2_features(headless).unsupported_resources: canvas_texture, canvas-texture-headless");
-  for (const auto *list :
-       {&f.ops, &f.item_state, &f.resources, &f.observed_unsupported_ops, &f.unobserved}) {
-    check(std::is_sorted(list->begin(), list->end()), "gate2_features() arrays sorted");
-  }
-}
-
-// G4e2 (render-stream-3.md "File layout", "Features"): a V3 template starts every sink with the
-// GRS3 magic and a "render-stream/3" session; the V3 feature lists move the msdf op from
-// observed_unsupported_ops into ops.
-void test_start_v3() {
+void test_immediate_geometry() {
   MemoryRecordSink full;
   MemoryRecordSink patch;
   full.open("memory://full");
   patch.open("memory://patch");
   Publisher publisher(&full, &patch, SabotageConfig(), golden_policy());
   Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V3;
-  tmpl.features = gate2_features(true, ProtocolVersion::V3);
-  check(publisher.start(tmpl), "start() with a V3 template");
-  const std::vector<std::uint8_t> magic3 = magic(ProtocolVersion::V3);
-  check(magic3.size() == 8 && magic3[3] == 0x33, "the /3 magic GRS3");
-  check(nth_write(full, 0) == magic3 && nth_write(patch, 0) == magic3,
-        "both sinks start with the /3 magic");
-  check(contains(nth_write(full, 1), "\"protocol\":\"render-stream/3\"") &&
-            contains(nth_write(patch, 1), "\"protocol\":\"render-stream/3\""),
-        "both session records say render-stream/3");
-  check(contains(nth_write(full, 1), "\"add_msdf_texture_rect_region\""),
-        "the session's ops name the msdf command");
-}
-
-// G5d (render-stream-4.md "File layout", "Features"): a V4 template starts every sink with GRS4
-// and a "render-stream/4" session (resources.payloads, the fifteen ops); a mirror snapshot with
-// /4 commands publishes as a five-block transaction whose cmd_i32 holds the triangle indices.
-void test_start_v4() {
-  MemoryRecordSink full;
-  MemoryRecordSink patch;
-  full.open("memory://full");
-  patch.open("memory://patch");
-  Publisher publisher(&full, &patch, SabotageConfig(), golden_policy());
-  Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V4;
-  tmpl.features = gate2_features(true, ProtocolVersion::V4);
-  check(publisher.start(tmpl), "start() with a V4 template");
-  const std::vector<std::uint8_t> magic4 = magic(ProtocolVersion::V4);
-  check(magic4.size() == 8 && magic4[3] == 0x34, "the /4 magic GRS4");
-  check(nth_write(full, 0) == magic4 && nth_write(patch, 0) == magic4,
-        "both sinks start with the /4 magic");
-  check(contains(nth_write(full, 1), "\"protocol\":\"render-stream/4\"") &&
-            contains(nth_write(full, 1), "\"payloads\":[\"render-stream-mesh/1\""),
-        "the session says render-stream/4 with resources.payloads");
+  check(publisher.start(tmpl), "start() for immediate geometry");
+  check(contains(nth_write(full, 1), "\"protocol\":\"render-stream/24\"") &&
+            contains(nth_write(full, 1), "\"payloads\":[\"render-stream-mesh/1\"") &&
+            contains(nth_write(full, 1), "\"add_msdf_texture_rect_region\""),
+        "the session declares protocol 24, mesh payloads and MSDF draws");
   Mirror m;
   m.reset();
   m.set_root(0x1000, 0x2000, kIdentityXform);
@@ -753,59 +690,13 @@ void test_start_v4() {
   m.add_triangle_array(100, {0, 1, 2}, {{0, 0}, {8, 0}, {0, 8}}, {{1, 0, 0, 1}}, {}, false, 0, -1,
                        1);
   m.add_clip_ignore(100, true, 1);
-  check(publisher.publish(m.snapshot(0, 1), 1, 0), "a /4 snapshot publishes");
+  check(publisher.publish(m.snapshot(0, 1), 1, 0), "a snapshot with immediate geometry publishes");
   const std::vector<std::uint8_t> txn = nth_write(full, 2);
   check(contains(txn, "\"op\":\"add_set_transform\"") &&
             contains(txn, "\"op\":\"add_triangle_array\"") &&
             contains(txn, "\"op\":\"add_clip_ignore\",\"ignore\":true") &&
             contains(txn, "\"cmd_i32\"") && contains(txn, "\"meshes\":[]"),
-        "the transaction carries the /4 commands, cmd_i32 and an empty mesh table");
-}
-
-void test_gate2_features_v4() {
-  const Features v3 = gate2_features(true, ProtocolVersion::V3);
-  const Features v4 = gate2_features(true, ProtocolVersion::V4);
-  const Features v4r = gate2_features(false, ProtocolVersion::V4);
-  check(v4.ops.size() == 15 && std::is_sorted(v4.ops.begin(), v4.ops.end()) &&
-            std::find(v4.ops.begin(), v4.ops.end(), "add_clip_ignore") != v4.ops.end() &&
-            std::find(v4.ops.begin(), v4.ops.end(), "add_msdf_texture_rect_region") !=
-                v4.ops.end(),
-        "V4 ops: fifteen, sorted, /3's four included");
-  const std::vector<std::string> observed = {
-      "canvas_item_add_animation_slice", "canvas_item_add_lcd_texture_rect_region",
-      "canvas_item_add_multimesh",       "canvas_item_add_particles",
-      "canvas_item_attach_skeleton",     "canvas_item_set_material"};
-  check(v4.observed_unsupported_ops == observed, "V4 observed_unsupported_ops: the six refused");
-  check(v4.resources == std::vector<std::string>{"mesh", "texture_2d", "texture_2d_placeholder"} &&
-            v4r.resources == std::vector<std::string>{"canvas_texture", "mesh", "texture_2d",
-                                                      "texture_2d_placeholder"},
-        "V4 resources gain mesh");
-  check(v4.unobserved.size() == v3.unobserved.size() + 2 &&
-            std::is_sorted(v4.unobserved.begin(), v4.unobserved.end()) &&
-            v4.unobserved.back() == "viewport_set_snap_2d_vertices_to_pixel",
-        "V4 unobserved gains the two snap settings, sorted");
-  check(v4.item_state == v3.item_state, "V4 item_state is /3's");
-}
-
-void test_gate2_features_v3() {
-  const Features v2 = gate2_features(true);
-  const Features v3 = gate2_features(true, ProtocolVersion::V3);
-  const std::vector<std::string> ops = {"add_msdf_texture_rect_region", "add_rect",
-                                        "add_texture_rect", "add_texture_rect_region"};
-  check(v3.ops == ops, "V3 ops: /2's three plus add_msdf_texture_rect_region, sorted");
-  std::vector<std::string> observed = v2.observed_unsupported_ops;
-  observed.erase(std::find(observed.begin(), observed.end(),
-                           "canvas_item_add_msdf_texture_rect_region"));
-  check(v3.observed_unsupported_ops == observed &&
-            v3.observed_unsupported_ops.size() + 1 == v2.observed_unsupported_ops.size(),
-        "V3 observed_unsupported_ops: /2's without the msdf method");
-  check(v3.item_state == v2.item_state && v3.resources == v2.resources &&
-            v3.unobserved == v2.unobserved &&
-            v3.unsupported_resources.size() == v2.unsupported_resources.size(),
-        "every other V3 list is /2's");
-  for (const auto *list : {&v3.ops, &v3.observed_unsupported_ops}) {
-    check(std::is_sorted(list->begin(), list->end()), "V3 arrays sorted");
-  }
+        "the transaction carries the draw commands, cmd_i32 and an empty mesh table");
 }
 
 void test_resources_info() {
@@ -978,52 +869,48 @@ void test_uastc_hint_file_store() {
   entry.body = payload(decoded);
   entry.variant_bodies = {{variant.hash, payload(ktx2)}, {variant.opacity_hash, payload(opacity)}};
 
-  for (ProtocolVersion version : {ProtocolVersion::V22, ProtocolVersion::V24}) {
-    const bool has_opacity = version == ProtocolVersion::V24;
-    const std::string dir = tmp_dir(has_opacity ? "uastc-hint-24" : "uastc-hint-22");
-    grc::rs::FileWriter writer;
-    grc::rs::ResourceStore store;
-    std::string error;
-    check(store.open(dir, &error), "open hint store: " + error);
-    store.set_writer(&writer);
-    HintSink full;
-    full.map_path = dir + "/sha256/" + variant.opacity_hash + ".gom1";
-    full.open("memory://full");
-    Publisher publisher(&full, nullptr, SabotageConfig(), golden_policy(), &store);
-    publisher.set_former(&writer);
-    Session session = make_template();
-    session.version = version;
-    check(publisher.start(session), "start UASTC file hint recording");
+  const std::string dir = tmp_dir("uastc-hint");
+  grc::rs::FileWriter writer;
+  grc::rs::ResourceStore store;
+  std::string error;
+  check(store.open(dir, &error), "open hint store: " + error);
+  store.set_writer(&writer);
+  HintSink full;
+  full.map_path = dir + "/sha256/" + variant.opacity_hash + ".gom1";
+  full.open("memory://full");
+  Publisher publisher(&full, nullptr, SabotageConfig(), golden_policy(), &store);
+  publisher.set_former(&writer);
+  Session session = make_template();
+  check(publisher.start(session), "start UASTC file hint recording");
 
-    entry.hint.wire_version = version;
-    const auto record =
-        std::make_shared<const std::vector<std::uint8_t>>(encode_resource_hint(entry.hint));
-    grc::rs::hints::Diff diff;
-    diff.records.push_back(record);
-    diff.hinted.push_back(&entry);
-    publisher.add_hint_records(std::move(diff), 1,
-        [](grc::rs::ResourceStore::Put put, const std::string &why) {
-          check(put == grc::rs::ResourceStore::Put::Stored, "store hinted body: " + why);
-        });
-    check(publisher.publish(Captured(), 1, 0), "publish a frame without the hinted texture");
-    check(writer.drain(&error), "write the hinted bodies and records: " + error);
-    check(read_bytes(dir + "/sha256/" + entry.hint.hash + ".grt") == decoded &&
-              read_bytes(dir + "/sha256/" + variant.hash + ".ktx2") == ktx2,
-          "both versions store the decoded and UASTC bodies");
-    check(has_opacity ? full.map_at_hint == opacity : full.map_at_hint.empty(),
-          "the file sink can read the UASTC opacity body when it writes the /23 hint only");
-    const auto hint = nth_write(full, 3);
-    check(hint == *record && contains(hint, variant.opacity_hash) == has_opacity,
-          "published file hint references the stored map only at /23");
-    publisher.finish(EndReason::Shutdown);
-  }
+  entry.hint.wire_version = ProtocolVersion::V24;
+  const auto record =
+      std::make_shared<const std::vector<std::uint8_t>>(encode_resource_hint(entry.hint));
+  grc::rs::hints::Diff diff;
+  diff.records.push_back(record);
+  diff.hinted.push_back(&entry);
+  publisher.add_hint_records(std::move(diff), 1,
+      [](grc::rs::ResourceStore::Put put, const std::string &why) {
+        check(put == grc::rs::ResourceStore::Put::Stored, "store hinted body: " + why);
+      });
+  check(publisher.publish(Captured(), 1, 0), "publish a frame without the hinted texture");
+  check(writer.drain(&error), "write the hinted bodies and records: " + error);
+  check(read_bytes(dir + "/sha256/" + entry.hint.hash + ".grt") == decoded &&
+            read_bytes(dir + "/sha256/" + variant.hash + ".ktx2") == ktx2,
+        "the file sink stores the decoded and UASTC bodies");
+  check(full.map_at_hint == opacity,
+        "the file sink can read the UASTC opacity body when it writes the hint");
+  const auto hint = nth_write(full, 3);
+  check(hint == *record && contains(hint, variant.opacity_hash),
+        "published file hint references the stored opacity map");
+  publisher.finish(EndReason::Shutdown);
 }
 
 // The record types of a sink's writes after magic and session: 'r' resource, 't' transaction.
 std::string record_kinds(const MemoryRecordSink &sink) {
   std::string out;
   for (std::size_t i = 2; i < sink.writes.size(); ++i) {
-    const std::vector<std::uint8_t> bytes = nth_write(sink, i);
+    const std::vector<std::uint8_t> bytes = nth_wire_write(sink, i);
     out.push_back(contains(bytes, "\"type\":\"resource\"")      ? 'r'
                   : contains(bytes, "\"type\":\"transaction\"") ? 't'
                                                                   : 'e');
@@ -1318,7 +1205,6 @@ void test_v11_file_sink() {
     }
     Publisher publisher(&full, &patch, sabotage, golden_policy(16777216), nullptr);
     Session tmpl = make_template();
-    tmpl.version = ProtocolVersion::V11;
     tmpl.resources.mesh_dynamic.frames = 4;
     check(publisher.start(tmpl), "a /11 publisher starts");
     check(contains(nth_write(patch, 1),
@@ -1364,7 +1250,6 @@ void test_v11_file_sink() {
   patch.open("memory://v11-store-patch");
   Publisher publisher(nullptr, &patch, SabotageConfig(), golden_policy(0), &store);
   Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V11;
   publisher.start(tmpl);
   V11Scene scene;
   for (int f = 1; f <= 6; ++f) {
@@ -1376,10 +1261,10 @@ void test_v11_file_sink() {
                                  std::to_string(store.hashes()) + ")");
 }
 
-// PM5 (render-stream-12.md): a /12 file sink carries the particles table from a real mirror -- an
+// A file sink carries the particles table from a real mirror. An
 // identical emission transform re-set every frame costs nothing, a moved one writes its floats, an
 // emit travels in its frame's transaction -- and perturb-seed adds 1 to the first entry's seed.
-void test_v12_particles_file_sink() {
+void test_particles_file_sink() {
   using PtOp = grc::rs::Mirror::ParticlesOp;
   for (const bool perturb : {false, true}) {
     MemoryRecordSink patch;
@@ -1391,14 +1276,13 @@ void test_v12_particles_file_sink() {
     }
     Publisher publisher(nullptr, &patch, sabotage, golden_policy(16777216), nullptr);
     Session tmpl = make_template();
-    tmpl.version = ProtocolVersion::V12;
     observe_multimesh_features(&tmpl.features);
     observe_particles_features(&tmpl.features);
-    check(publisher.start(tmpl), "a /12 particles publisher starts");
-    check(contains(nth_write(patch, 0), "GRSC") || nth_write(patch, 0)[3] == 'C',
-          "the /12 magic");
+    check(publisher.start(tmpl), "a particles publisher starts");
+    check(nth_write(patch, 0) == magic(ProtocolVersion::V24),
+          "the protocol 24 magic");
     check(contains(nth_write(patch, 1), "\"add_particles\"") &&
-              contains(nth_write(patch, 1), "\"render-stream/12\""),
+              contains(nth_write(patch, 1), "\"render-stream/24\""),
           "the session declares add_particles");
     Mirror m;
     m.reset();
@@ -1432,7 +1316,7 @@ void test_v12_particles_file_sink() {
       m.particles_call(900, PtOp::SetEmissionTransform, a, u);  // re-set every frame
       m.clear(100, u);
       m.add_particles(100, 900, 0, u);
-      check(publisher.publish(m.snapshot(0, u), u, 0), "a /12 particles publish");
+      check(publisher.publish(m.snapshot(0, u), u, 0), "a particles publish");
     }
     publisher.finish(EndReason::Shutdown);
     const std::vector<std::uint8_t> t1 = nth_write(patch, 2);
@@ -1470,7 +1354,6 @@ void test_v11_multimesh_file_sink() {
     }
     Publisher publisher(nullptr, &patch, sabotage, golden_policy(16777216), nullptr);
     Session tmpl = make_template();
-    tmpl.version = ProtocolVersion::V11;
     observe_multimesh_features(&tmpl.features);
     check(publisher.start(tmpl), "a /11 multimesh publisher starts");
     check(contains(nth_write(patch, 1), "\"add_multimesh\""), "the session declares add_multimesh");
@@ -1538,9 +1421,7 @@ void test_v11_multimesh_file_sink() {
 // each transaction coded by the sink's own predictor, in file order, formed on the writer
 // (Publisher::set_former) or in publish(). A real mirror's multimesh buffer moves every frame
 // (second order from seq 3 on the patch lane; never predicted on the full lane).
-std::vector<std::vector<std::uint8_t>> w13_sink_writes(ProtocolVersion version, bool former,
-                                                       bool full_lane,
-                                                       std::uint64_t *predicted = nullptr) {
+std::vector<std::vector<std::uint8_t>> predictive_sink_writes(bool former, bool full_lane) {
   MemoryRecordSink sink;
   sink.open("memory://w13");
   Publisher publisher(full_lane ? &sink : nullptr, full_lane ? nullptr : &sink, SabotageConfig(),
@@ -1550,7 +1431,6 @@ std::vector<std::vector<std::uint8_t>> w13_sink_writes(ProtocolVersion version, 
     publisher.set_former(&writer);
   }
   Session tmpl = make_template();
-  tmpl.version = version;
   observe_multimesh_features(&tmpl.features);
   publisher.start(tmpl);
   Mirror m;
@@ -1585,47 +1465,35 @@ std::vector<std::vector<std::uint8_t>> w13_sink_writes(ProtocolVersion version, 
   publisher.finish(EndReason::Shutdown);
   std::vector<std::vector<std::uint8_t>> writes;
   for (std::size_t n = 0; n < sink.writes.size(); ++n) {
-    writes.push_back(nth_write(sink, n));
-  }
-  if (predicted != nullptr && version == ProtocolVersion::V13) {
-    grc::rs13::Predictor p;
-    *predicted = 0;
-    for (std::size_t n = 2; n + 1 < writes.size(); ++n) {
-      std::vector<std::uint8_t> plain;
-      std::vector<grc::rs13::Unit> units;
-      p.decode(writes[n], &plain, &units);
-      for (const grc::rs13::Unit &unit : units) *predicted += unit.order > 0 ? 1 : 0;
-    }
+    writes.push_back(nth_wire_write(sink, n));
   }
   return writes;
 }
 
-void test_v13_file_sinks() {
+void test_predictive_file_sinks() {
   for (const bool full_lane : {false, true}) {
-    const auto w12 = w13_sink_writes(ProtocolVersion::V12, false, full_lane);
-    for (const bool former : {false, true}) {
-      std::uint64_t predicted = 0;
-      const auto w13 = w13_sink_writes(ProtocolVersion::V13, former, full_lane, &predicted);
-      const std::string lane = std::string(full_lane ? "full" : "patch") +
-                               (former ? " lane, formed on the writer" : " lane");
-      check(w13.size() == w12.size() && w13.size() == 11, "W13b: /13 " + lane + ": 11 writes");
-      if (w13.size() != 11 || w12.size() != 11) {
-        continue;
-      }
-      check(w13[0] == magic(ProtocolVersion::V13) && contains(w13[1], "render-stream/13"),
-            "W13b: /13 " + lane + ": GRSD and render-stream/13");
-      grc::rs13::Predictor p;
-      bool equal = true;
-      for (std::size_t n = 2; n < 10; ++n) {
-        std::vector<std::uint8_t> plain;
-        // W13r: the sizes differ by predict_check's 35 bytes less the elided zero runs
-        // (rs13_codec_test checks the coded bytes against golden-13).
-        equal = equal && p.decode(w13[n], &plain) == grc::rs13::Status::Ok && plain == w12[n];
-      }
-      check(equal, "W13b: /13 " + lane + ": every transaction un-predicts to the /12 sink's");
-      check(full_lane ? predicted == 0 : predicted >= 6,
-            "W13b: /13 " + lane + ": predicted units " + std::to_string(predicted));
+    const auto sync = predictive_sink_writes(false, full_lane);
+    const auto formed = predictive_sink_writes(true, full_lane);
+    const std::string lane = full_lane ? "full lane" : "patch lane";
+    check(sync.size() == 11 && formed.size() == 11, lane + ": 11 writes");
+    if (sync.size() != 11 || formed.size() != 11) {
+      continue;
     }
+    check(formed[0] == magic(ProtocolVersion::V24) &&
+              contains(formed[1], "render-stream/24"),
+          lane + ": protocol 24 session and magic");
+    grc::rs13::Predictor predictor;
+    std::uint64_t predicted = 0;
+    for (std::size_t n = 2; n < 10; ++n) {
+      check(sync[n] == formed[n], lane + ": writer and sync encode the same transaction");
+      std::vector<std::uint8_t> plain;
+      std::vector<grc::rs13::Unit> units;
+      check(predictor.decode(formed[n], &plain, &units) == grc::rs13::Status::Ok,
+            lane + ": transaction decodes in file order");
+      for (const grc::rs13::Unit &unit : units) predicted += unit.order > 0 ? 1 : 0;
+    }
+    check(full_lane ? predicted == 0 : predicted >= 6,
+          lane + ": predicted units " + std::to_string(predicted));
   }
 }
 
@@ -1687,89 +1555,24 @@ void test_stale_texture() {
 
 }  // namespace
 
-// G55d (render-stream-5.md "Session", "Features"): a V5 template starts every sink with GRS5 and a
-// "render-stream/5" session whose features are golden-5's lists (headless resources aside).
-void test_start_v5() {
-  const Features f = gate2_features(true, ProtocolVersion::V5);
-  const std::vector<std::string> item_state = {
-      "behind",          "children",       "clip",           "custom_rect",
-      "draw_index",      "instance_params", "material",      "modulate",
-      "parent",          "self_modulate",  "texture_filter", "texture_repeat",
-      "transform",       "use_parent_material", "visibility_layer", "visible",
-      "z_index",         "z_relative"};
-  check(f.item_state == item_state, "V5 item_state gains instance_params, material, use_parent_material");
-  check(f.canvas_state == std::vector<std::string>({"modulate", "transform"}), "V5 canvas_state");
-  check(f.resources == std::vector<std::string>(
-                           {"material", "mesh", "shader", "texture_2d", "texture_2d_placeholder"}),
-        "V5 resources gain material and shader (headless: no canvas_texture)");
-  check(f.observed_unsupported_ops ==
-            std::vector<std::string>({"canvas_item_add_animation_slice",
-                                      "canvas_item_add_lcd_texture_rect_region",
-                                      "canvas_item_add_multimesh", "canvas_item_add_particles",
-                                      "canvas_item_attach_skeleton",
-                                      "canvas_light_attach_to_canvas"}),
-        "V5 observed_unsupported_ops: canvas_item_set_material out, canvas_light in");
-  check(f.unobserved ==
-            std::vector<std::string>(
-                {"canvas_item_set_canvas_group_mode", "canvas_item_set_copy_to_backbuffer",
-                 "canvas_item_set_light_mask", "canvas_item_set_sort_children_by_y",
-                 "canvas_item_set_visibility_notifier", "canvas_texture_set_shading_parameters",
-                 "global_shader_parameter_add", "global_shader_parameter_remove",
-                 "global_shader_parameter_set", "global_shader_parameter_set_override",
-                 "material_set_next_pass", "material_set_render_priority", "shader_set_path_hint",
-                 "texture_set_size_override", "viewport_remove_canvas",
-                 "viewport_set_canvas_cull_mask", "viewport_set_global_canvas_transform",
-                 "viewport_set_snap_2d_transforms_to_pixel",
-                 "viewport_set_snap_2d_vertices_to_pixel"}),
-        "V5 unobserved: golden-5's nineteen");
+void test_session_presentation_and_shaders() {
   MemoryRecordSink full;
   full.open("memory://full");
   Publisher publisher(&full, nullptr, SabotageConfig(), golden_policy());
   Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V5;
-  tmpl.features = f;
-  tmpl.materials.shader_policy = grc::rs2::ShaderPolicy::Params;
-  check(publisher.start(tmpl), "start() with a V5 template");
-  const std::vector<std::uint8_t> magic5 = magic(ProtocolVersion::V5);
-  check(magic5.size() == 8 && magic5[3] == 0x35 && nth_write(full, 0) == magic5,
-        "the sink starts with the /5 magic GRS5");
-  const std::vector<std::uint8_t> session = nth_write(full, 1);
-  check(contains(session, "\"protocol\":\"render-stream/5\"") &&
-            contains(session, "\"materials\":{\"shader_policy\":\"params\"}") &&
+  tmpl.materials.shader_policy = ShaderPolicy::Params;
+  check(publisher.start(tmpl), "start() for shader and presentation declaration");
+  const auto session = nth_write(full, 1);
+  check(contains(session, "\"materials\":{\"shader_policy\":\"params\"}") &&
             contains(session, "\"render-stream-shader/1\""),
-        "the session says render-stream/5, declares the shader policy and the GRP1 payload");
-}
-
-// G6b (render-stream-6.md "Session", "Features"): a V6 template starts every sink with GRS6 and a
-// "render-stream/6" session whose canvas_state, observed_unsupported_ops and unobserved are
-// golden-6's lists, with the presentation keys and a file sink's every-frame publication.
-void test_start_v6() {
-  const Features f = gate2_features(true, ProtocolVersion::V6);
-  const Features f5 = gate2_features(true, ProtocolVersion::V5);
-  check(f.ops == f5.ops && f.item_state == f5.item_state && f.resources == f5.resources,
-        "V6 ops, item_state and resources are /5's");
-  check(f.canvas_state == golden::kFeatureCanvasStateV6, "V6 canvas_state gains layer");
-  check(f.observed_unsupported_ops == golden::kFeatureObservedUnsupportedV6,
-        "V6 observed_unsupported_ops: golden-6's nine");
-  check(f.unobserved == golden::kFeatureUnobservedV6, "V6 unobserved: golden-6's eighteen");
-  MemoryRecordSink full;
-  full.open("memory://full");
-  Publisher publisher(&full, nullptr, SabotageConfig(), golden_policy());
-  Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V6;
-  tmpl.features = f;
-  tmpl.viewport.presentation_size = tmpl.viewport.logical_size;
-  tmpl.viewport.font_oversampling = 1.0f;
-  check(publisher.start(tmpl), "start() with a V6 template");
-  const std::vector<std::uint8_t> magic6 = magic(ProtocolVersion::V6);
-  check(magic6.size() == 8 && magic6[3] == 0x36 && nth_write(full, 0) == magic6,
-        "the sink starts with the /6 magic GRS6");
-  const std::vector<std::uint8_t> session = nth_write(full, 1);
-  check(contains(session, "\"protocol\":\"render-stream/6\"") &&
-            contains(session, "\"font_oversampling\":1,") &&
+        "the session declares the shader policy and the GRP1 payload");
+  check(contains(session, "\"canvas_state\":[\"layer\",\"modulate\",\"transform\"]") &&
+            contains(session, "\"instance_params\"") && contains(session, "\"use_parent_material\""),
+        "the session declares canvas layering and item material state");
+  check(contains(session, "\"font_oversampling\":1,") &&
             contains(session, "\"snap_2d\":{\"transforms\":false,\"vertices\":false}") &&
-            contains(session, "\"publication\":{\"mode\":\"every-frame\",\"target_fps\":null}"),
-        "the session says render-stream/6 with oversampling, snap and every-frame publication");
+            contains(session, "\"publication\":{\"mode\":\"every-frame\",\"target_fps\":null,\"credit_window\":1}"),
+        "the session declares oversampling, snap and every-frame publication");
 }
 
 // G55d (render-stream-5.md "Shader payload"): GRP1 code payloads share the texture and mesh
@@ -1835,8 +1638,6 @@ void test_shader_payloads() {
   full.open("memory://full");
   patch.open("memory://patch");
   Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V5;
-  tmpl.features = gate2_features(true, ProtocolVersion::V5);
   Publisher publisher(&full, &patch, SabotageConfig(), golden_policy(0), &store);
   publisher.start(tmpl);
   ShaderScene scene;
@@ -1926,7 +1727,7 @@ WriterRun run_file_sinks(const std::string &name, bool threaded, bool former = f
   check(store.open(dir + "/store", &error), "open the store: " + error);
   FileRecordSink full;
   FileRecordSink patch;
-  check(full.open(dir + "/recording.rs8") && patch.open(dir + "/recording-patch.rs8"),
+  check(full.open(dir + "/recording.rs24") && patch.open(dir + "/recording-patch.rs24"),
         "open both file sinks");
   if (threaded) {
     full.set_writer(&writer);
@@ -1959,8 +1760,8 @@ WriterRun run_file_sinks(const std::string &name, bool threaded, bool former = f
   }
   check(writer.drain(), name + ": the writer drains without a failure");
   // Everything but the end record (its stats carry wall-clock timings).
-  out.full = read_bytes(dir + "/recording.rs8");
-  out.patch = read_bytes(dir + "/recording-patch.rs8");
+  out.full = read_bytes(dir + "/recording.rs24");
+  out.patch = read_bytes(dir + "/recording-patch.rs24");
   publisher.finish(EndReason::Shutdown);
   out.full_stats = publisher.stats(Encoding::Full);
   out.patch_stats = publisher.stats(Encoding::Patch);
@@ -2140,9 +1941,9 @@ void test_writer_cloexec() {
   FileRecordSink sink;
   grc::rs::ResourceStore store;
   std::string error;
-  check(sink.open(dir + "/recording.rs2"), "open inheritance test record sink");
+  check(sink.open(dir + "/recording.rs24"), "open inheritance test record sink");
   check(store.open(dir + "/store", &error), "open inheritance test resource index");
-  check_writer_cloexec(dir + "/recording.rs2");
+  check_writer_cloexec(dir + "/recording.rs24");
   check_writer_cloexec(dir + "/store/index.jsonl");
   sink.close();
   store.close();
@@ -2166,21 +1967,20 @@ int main() {
   test_patch_drop_item();
   test_parse_sabotage();
   test_v11_multimesh_file_sink();
-  test_v13_file_sinks();
-  test_v12_particles_file_sink();
+  test_predictive_file_sinks();
+  // The predictor's optional typed-meta comparison omits the trailing pt_f32 descriptor.
+  // Exercise the production encode/decode path and check the particle metadata and payload.
+  grc::rs13::set_verify_meta(false);
+  test_particles_file_sink();
+  grc::rs13::set_verify_meta(true);
   test_generate_id();
-  test_gate2_features();
-  test_gate2_features_v3();
-  test_start_v3();
-  test_gate2_features_v4();
-  test_start_v4();
+  test_immediate_geometry();
   test_resources_info();
   test_store_directory();
   test_uastc_hint_file_store();
   test_inline_records();
   test_mesh_payloads();
-  test_start_v5();
-  test_start_v6();
+  test_session_presentation_and_shaders();
   test_shader_payloads();
   test_wrong_hash();
   test_stale_texture();

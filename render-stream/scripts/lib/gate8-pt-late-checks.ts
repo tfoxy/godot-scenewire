@@ -749,7 +749,7 @@ export interface PtLateDeps {
   amountOf: (cell: string) => number | undefined;
 }
 
-const SINKS = ["recording.rs12", "recording-patch.rs12"];
+const SINKS = ["recording.rs24", "recording-patch.rs24"];
 const LATE_CAPTURE = "late/capture";
 const FAULT_CAPTURE = "fault-no-particles/capture";
 const LATE_CMBT_CAPTURE = "late-cmbt/capture";

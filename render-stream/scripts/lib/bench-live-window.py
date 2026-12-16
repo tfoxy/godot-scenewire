@@ -72,7 +72,7 @@ def self_test():
     for frames, expected_s in ((60, 31), (3600, 90), (7200, 150)):
         timeout_s = receiver_timeout_s(frames)
         argv = null_receiver_argv("ws://127.0.0.1:1/render-stream",
-                                 "http://127.0.0.1:13832", Path("rx"), 18, 8, "", timeout_s)
+                                 "http://127.0.0.1:13832", Path("rx"), 24, 8, "", timeout_s)
         assert float(argv[argv.index("--timeout-s") + 1]) == expected_s
     print("bench-live-window: 8 passed, 0 failed")
 
@@ -109,7 +109,7 @@ def main():
     ap.add_argument("--receiver", choices=["host-only", "null"], required=True)
     ap.add_argument("--rx-cmd")
     ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--protocol", type=int, choices=[16, 18], default=18)
+    ap.add_argument("--protocol", type=int, choices=[24], default=24)
     ap.add_argument("--window", type=int, choices=range(1, 9), default=8)
     ap.add_argument("--frames", type=int, default=3600)
     ap.add_argument("--items", type=int, default=1024)
@@ -121,8 +121,6 @@ def main():
     ap.add_argument("--min-rate", type=float, default=15)
     ap.add_argument("--max-credit-rtt-ms", type=float, default=100)
     a = ap.parse_args()
-    if a.protocol < 18 and a.window > 2:
-        ap.error("below /18 --window must be 1 or 2")
     if not a.engine_free.is_file() or not os.access(a.engine_free, os.X_OK):
         ap.error("--engine-free must name a built rs_live_host executable")
     if a.receiver == "host-only" and (not a.rx_cmd or "--core " not in a.rx_cmd):

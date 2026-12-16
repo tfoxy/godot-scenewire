@@ -134,11 +134,12 @@ var _viewer_on: bool = false
 var _viewer: WebSocketPeer = null
 var _viewer_hello: bool = false
 var _cpu_ns: PackedInt64Array = PackedInt64Array()
-const _VIEWER_SUBPROTOCOL: String = "render-stream.8"
-const _VIEWER_HELLO: Dictionary = {"type": "hello", "protocol": "render-stream/8", "receiver": "scale-viewer",
+const _VIEWER_SUBPROTOCOL: String = "render-stream.24"
+const _VIEWER_HELLO: Dictionary = {"type": "hello", "protocol": "render-stream/24", "receiver": "scale-viewer",
 	"receiver_kind": "gsw-canvas", "credit_stage": "submitted", "credit_window": 1, "inbound_buffer_bytes": 16777216,
 	"token": null, "manifest_sha256": null, "presentation_backing_w": 1920, "presentation_backing_h": 1080,
-	"presentation_css_w": 1920, "presentation_css_h": 1080, "dpr_milli": 1000}
+	"presentation_css_w": 1920, "presentation_css_h": 1080, "dpr_milli": 1000,
+	"texture_encodings": "decoded", "gpu_formats": "none"}
 const SECTIONS: Array[String] = ["movers", "redraws", "mesh_updates", "params", "churn"]
 var _section_us: PackedInt64Array = PackedInt64Array([0, 0, 0, 0, 0])
 var _section_frames: int = 0

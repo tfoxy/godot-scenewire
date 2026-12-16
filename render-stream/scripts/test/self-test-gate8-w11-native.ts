@@ -87,16 +87,13 @@ const records = async (name: string) =>
       planned.has(leg),
       `${leg} is planned by gate8-w11-tool.ts native-plan`,
     );
-  assert(
-    planned.size === W11_LEGS.length,
-    "one native leg per GSW leg, no two alike",
-  );
+  assert(planned.size === W11_LEGS.length, "no two native legs share a path");
   assert(
     nativeLeg({
       leg: "x",
       capture: "scene/off/capture",
       sink: "s",
-      version: 11,
+      version: 24,
       frames: "scene",
       sabotage: "no-prune",
     }) === "scene/off/sabotage-no-prune/receiver",

@@ -5,12 +5,12 @@
 # keeps up.
 #
 #   bash render-stream/scripts/bench-live-scale.sh --extension EXT --receiver KIND
-#     [--window 1..8] [--protocol 8|9|10|11|12|13|14|15|16|18|23|24] [--out DIR] [--frames N] [--binary PATH]
+#     [--window 1..8] [--protocol 24] [--out DIR] [--frames N] [--binary PATH]
 #     [--calibration PATH] [--min-rate R] [--max-credit-rtt-ms MS] [--viewers N] [--perf]
 #     [--max-fps N (host-only, default 60)] [--rx-cmd CMD] [-- NAME=value ...]
 #
 # Engine-free: put --engine-free /abs/path/capture/build/rs_live_host FIRST, then
-# --receiver host-only|null --protocol 16|18 --window 1..8 --out DIR [--rx-cmd CMD].
+# --receiver host-only|null --protocol 24 --window 1..8 --out DIR [--rx-cmd CMD].
 # Additional options: --items 1024 --frames 3600 --delay-ms 24 --page-port 13832.
 # --receiver null uses arrival acks, no core. --token-auth enables hello tokens.
 # --direct --delay-ms 0 bypasses the proxy.
@@ -28,9 +28,8 @@
 # KIND is native (receiver/ rendered in a private headless gamescope, lib/gamescope.sh), null
 # (P3-SP: lib/null-receiver.ts, a WebSocket client that decodes
 # nothing and acks every transaction on arrival, so the leg measures the host's own cost per viewer
-# with every viewer caught up and no receiver competing for the machine; at --protocol 11 it sends
-# the /11 hello offering live_coding, so the host codes as in the product, HC; at --protocol 23,
-# it sends the browser client's own hello with client tweens on), or host-only (MIR-1:
+# with every viewer caught up and no receiver competing for the machine; it sends the browser
+# client's hello with client tweens on), or host-only (MIR-1:
 # no receiver of the harness's; the host listens with the page origin allowed, and whatever
 # connects -- an external page, or `--rx-cmd CMD`, run with bash in the receiver's place with
 # RS_BENCH_WS_URL, RS_BENCH_HTTP_ORIGIN, RS_BENCH_PAGE_PORT, RS_BENCH_RX_DIR, RS_BENCH_PROTOCOL,
@@ -61,7 +60,7 @@ if [ "${1:-}" = --engine-free ]; then
 	exec python3 "$SCRIPT_DIR/lib/bench-live-window.py" "$@"
 fi
 
-EXTENSION="" OUT="" KIND="" WINDOW=2 PROTOCOL=8 FRAMES=1200 RX_CMD=""
+EXTENSION="" OUT="" KIND="" WINDOW=2 PROTOCOL=24 FRAMES=1200 RX_CMD=""
 BINARY="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 CALIBRATION="$EXPERIMENT_DIR/calibration/godot-4.5.1-stable-linux-release.json"
 MIN_RATE=15 MAX_RTT_MS=100 VIEWERS=1 PERF=0 MAX_FPS=60
@@ -94,10 +93,7 @@ done
 case "$KIND" in native | null | host-only) ;; *) echo "bench-live-scale: --receiver native|null|host-only" >&2 && exit 2 ;; esac
 [ -z "$RX_CMD" ] || [ "$KIND" = host-only ] || { echo "bench-live-scale: --rx-cmd needs --receiver host-only" >&2; exit 2; }
 case "$WINDOW" in 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;; *) echo "bench-live-scale: --window 1..8" >&2 && exit 2 ;; esac
-case "$PROTOCOL" in 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 23 | 24) ;; *) echo "bench-live-scale: --protocol 8|9|10|11|12|13|14|15|16|18|23|24" >&2 && exit 2 ;; esac
-[ "$PROTOCOL" -ge 18 ] || [ "$WINDOW" -le 2 ] || { echo "bench-live-scale: below /18 --window 1|2" >&2; exit 2; }
-# The null receiver speaks /8, /11 and /23.
-[ "$KIND" != null ] || [[ "$PROTOCOL" =~ ^(8|11|23)$ ]] || { echo "bench-live-scale: --receiver null speaks --protocol 8|11|23" >&2; exit 2; }
+[ "$PROTOCOL" = 24 ] || { echo "bench-live-scale: --protocol must be 24" >&2; exit 2; }
 case "$VIEWERS" in 1 | 2 | 3 | 4) ;; *) echo "bench-live-scale: --viewers 1..4" >&2 && exit 2 ;; esac
 [ -x "$BINARY" ] || { echo "bench-live-scale: no template at $BINARY" >&2; exit 2; }
 [ -f "$CALIBRATION" ] || { echo "bench-live-scale: no calibration at $CALIBRATION" >&2; exit 2; }
@@ -153,7 +149,7 @@ if [ -z "${RS_BENCH_LIVE_INSIDE:-}" ]; then
 		--viewers "$VIEWERS" $([ "$PERF" = 1 ] && echo --perf) ${RX_CMD:+--rx-cmd "$RX_CMD"} -- ${EXTRA[@]+"${EXTRA[@]}"}
 	if [ "${RS_BENCH_KEEP:-0}" != 1 ]; then
 		for rx in "${RX_NAMES[@]}"; do
-			rm -rf "$OUT/$rx/cache" "$OUT/$rx/received.rs8" "$OUT/$rx/received.rs9" "$OUT/$rx/received.rs10" "$OUT/$rx/received.rs11"
+			rm -rf "$OUT/$rx/cache" "$OUT/$rx/received.rs24"
 		done
 		rm -rf "$OUT"/host/tap/stream-* "$OUT/host/evidence/resources.jsonl"
 	fi

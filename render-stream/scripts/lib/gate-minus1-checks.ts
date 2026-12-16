@@ -13,7 +13,12 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { compareRgbaBuffers } from "../../../packages/browser-harness/src/image-diff";
 import sharp from "../../../packages/browser-harness/src/sharp";
-import { engineCall, loadResourceLog } from "./gate2-checks";
+import {
+  engineCall,
+  parseJsonl,
+  type ResourceLine,
+  validateResourceLine,
+} from "./gate2-checks";
 import { assertValidationLog } from "./validation-log";
 
 export type CriterionStatus = "pass" | "fail" | "unavailable";
@@ -1823,7 +1828,16 @@ export async function checkCanvasHookLog(
     'evidence/resources.jsonl\'s six calibrator-9 kind:"canvas" lines (viewport_remove_canvas, viewport_set_global_canvas_transform, viewport_set_canvas_stacking, canvas_set_item_mirroring, canvas_set_item_repeat, canvas_set_parent) each carry at least one call with the constants spike.gd passed, on the one gate -1 leg with a file sink open ("headless-stream")';
   const legDir = join(outDir, "headless-stream");
   const evidence = join(legDir, "evidence", "resources.jsonl");
-  const { lines, problem } = await loadResourceLog(legDir);
+  const { lines, problem } = parseJsonl<ResourceLine>(
+    await readTextOrUndefined(evidence),
+    (value) =>
+      value &&
+      typeof value === "object" &&
+      "kind" in value &&
+      value.kind !== "canvas"
+        ? null
+        : validateResourceLine(value),
+  );
   if (problem) {
     return verdict(
       id,

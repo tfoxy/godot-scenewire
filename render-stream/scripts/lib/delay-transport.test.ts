@@ -56,9 +56,9 @@ function setup() {
       url: "ws://localhost",
       resourceBase: "http://localhost",
       token: null,
-      protocol: 18,
+      protocol: 24,
     },
-    "render-stream/18",
+    "render-stream/24",
     {
       open: () => {
         opens++;

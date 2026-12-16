@@ -249,7 +249,7 @@ export function meshLogDivergence(
           wire.every((h, i) => l.hashes[i] === "?" || l.hashes[i] === h);
         if (!same)
           problems.push(
-            `${where}: mesh ${e.id} surfaces [${wire.map((h) => h.slice(0, 12)).join(",")}], the hook log [${l.hashes.map((h) => h.slice(0, 12)).join(",")}]`,
+            `${where}: mesh ${e.id} surfaces [${wire.map((h) => h?.slice(0, 12) ?? "dynamic").join(",")}], the hook log [${l.hashes.map((h) => h.slice(0, 12)).join(",")}]`,
           );
       }
     }
@@ -333,7 +333,7 @@ export function evaluateWireHashParity(
             e?.status === "ok" ? e.surfaces.map((x) => x.hash) : null;
           if (JSON.stringify(wire) !== JSON.stringify(hashes))
             problems.push(
-              `${where}: wire ${JSON.stringify(wire?.map((h) => h.slice(0, 12)) ?? e?.status ?? "absent")} != oracle ${JSON.stringify(hashes.map((h) => h.slice(0, 12)))}`,
+              `${where}: wire ${JSON.stringify(wire?.map((h) => h?.slice(0, 12) ?? "dynamic") ?? e?.status ?? "absent")} != oracle ${JSON.stringify(hashes.map((h) => h.slice(0, 12)))}`,
             );
           else compared += hashes.length;
         } else if (e && !(want.status === "freed" && e.status === "freed"))

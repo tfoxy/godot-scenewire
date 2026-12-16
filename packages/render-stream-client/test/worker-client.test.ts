@@ -43,7 +43,7 @@ const endpoint = {
   url: "./stream",
   resourceBase: "./images",
   token: null,
-  protocol: 18 as const,
+  protocol: 24 as const,
   webTransport: { url: "https://wt.example.test/stream" },
 };
 const offscreen = { width: 300, height: 150 };

@@ -35,6 +35,7 @@ import {
   createRs13Unpredictor,
   decodeRecord,
   emptyResolvedState,
+  MAGIC_V24,
   type ResolvedState,
   type ResolvedTransaction,
   rawRecordBlock,
@@ -63,8 +64,6 @@ const OUT_DIR = join(
   REPO_ROOT,
   "artifacts/render-stream/gate7/g7x/self-test-rs-core",
 );
-
-type Version = 2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
 
 interface NativeLine {
   index?: number;
@@ -131,28 +130,14 @@ function locateCli(explicit: string | null): string {
   return path;
 }
 
-function versionOf(data: Uint8Array): Version | null {
-  const head = [0x47, 0x52, 0x53];
-  if (data.length < 8 || head.some((b, i) => data[i] !== b)) return null;
-  return versionOfMagicByte(data[3]);
-}
-
-// Gate 7 diffs the file captures through /16. /7 was a live-only version.
-function versionOfMagicByte(byte: number): Version | null {
-  const v =
-    byte >= 0x30 && byte <= 0x39
-      ? byte - 0x30
-      : byte >= 0x41 && byte <= 0x47
-        ? byte - 0x41 + 10
-        : -1;
-  return (v >= 2 && v <= 6) || (v >= 8 && v <= 16) ? (v as Version) : null;
+function hasProtocol24Magic(data: Uint8Array): boolean {
+  return MAGIC_V24.every((byte, i) => data[i] === byte);
 }
 
 // One element of resolveRecording(data, version).transactions, built exactly as it builds it.
 function resolvedTransaction(
   meta: Parameters<typeof applyTransaction>[1],
   state: ResolvedState,
-  version: Version,
   blocks: number[][],
   unsupported: ResolvedTransaction["state"]["unsupported"],
 ): ResolvedTransaction {
@@ -175,13 +160,9 @@ function resolvedTransaction(
       canvases: sortedResolvedCanvases(state),
       items: sortedResolvedItems(state),
       textures: sortedResolvedTextures(state),
-      ...(version >= 4 ? { meshes: sortedResolvedMeshes(state) } : {}),
-      ...(version >= 5
-        ? {
-            shaders: sortedResolvedShaders(state),
-            materials: sortedResolvedMaterials(state),
-          }
-        : {}),
+      meshes: sortedResolvedMeshes(state),
+      shaders: sortedResolvedShaders(state),
+      materials: sortedResolvedMaterials(state),
       ...(state.multimeshes.size
         ? { multimeshes: sortedResolvedMultimeshes(state) }
         : {}),
@@ -195,7 +176,7 @@ function resolvedTransaction(
   };
 }
 
-// Self-test-rs2.ts's unknownItemCases, judged by both decoders.
+// Both decoders must enforce the session policy for unknown-item accounting.
 function unknownItemCases(cli: string): void {
   const account = (calls: number) => ({
     unknown_rids: 1,
@@ -211,17 +192,23 @@ function unknownItemCases(cli: string): void {
       ...(has ? { unknown_items: account(i + 4) } : {}),
     }));
   const opts = { encoding: "patch" as const, hooksPlanned: [] };
-  const cases: Array<[string, Buffer]> = [
+  const cases: Array<[string, string, Buffer]> = [
     [
       "skip-session",
+      "ok",
       encodeRs2Recording(states([true, true]), {
         ...opts,
         unknownItemPolicy: "skip",
       }),
     ],
-    ["strict-with-account", encodeRs2Recording(states([true, true]), opts)],
+    [
+      "strict-with-account",
+      "meta-schema",
+      encodeRs2Recording(states([true, true]), opts),
+    ],
     [
       "skip-without-account",
+      "meta-schema",
       encodeRs2Recording(states([true, false]), {
         ...opts,
         unknownItemPolicy: "skip",
@@ -229,6 +216,7 @@ function unknownItemCases(cli: string): void {
     ],
     [
       "policy-strict",
+      "meta-schema",
       encodeRs2Recording(states([true]), {
         ...opts,
         unknownItemPolicy: "strict" as "skip",
@@ -237,12 +225,12 @@ function unknownItemCases(cli: string): void {
   ];
   const dir = join(OUT_DIR, "unknown-items");
   mkdirSync(dir, { recursive: true });
-  const files = cases.map(([name, bytes]) => {
-    const file = join(dir, `${name}.rs6`);
+  const files = cases.map(([name, , bytes]) => {
+    const file = join(dir, `${name}.rs24`);
     writeFileSync(file, bytes);
     return file;
   });
-  const run = spawnSync(cli, ["validate", "--version", "6", ...files], {
+  const run = spawnSync(cli, ["validate", "--version", "24", ...files], {
     encoding: "utf8",
   });
   const native = new Map(
@@ -254,14 +242,14 @@ function unknownItemCases(cli: string): void {
         return [file, code] as const;
       }),
   );
-  cases.forEach(([name, bytes], i) => {
-    const errors = validateRecording(new Uint8Array(bytes), 6);
+  cases.forEach(([name, expected, bytes], i) => {
+    const errors = validateRecording(new Uint8Array(bytes), 24);
     const ts = errors.length === 0 ? "ok" : errors[0].split(":")[0];
     const rust = native.get(files[i]);
     expect(
-      `unknown items: ${name} is "${ts}" in both decoders`,
-      rust === ts,
-      `rust ${rust ?? "(none)"}`,
+      `unknown items: ${name} is "${expected}" in both decoders`,
+      rust === expected && ts === expected,
+      `TypeScript ${ts}, Rust ${rust ?? "(none)"}`,
     );
   });
 }
@@ -283,14 +271,11 @@ function checkInput(
   nativeLines: NativeLine[],
 ): void {
   const data = new Uint8Array(readFileSync(recording));
-  const version = versionOf(data);
-  if (version === null) {
-    expect(
-      `${name}: recording has a render-stream/2..6 or /8../16 magic`,
-      false,
-    );
+  if (!hasProtocol24Magic(data)) {
+    expect(`${name}: recording has protocol 24 magic`, false);
     return;
   }
+  const version = 24;
   const split = splitRecords(data, version);
   if (split.errors.length > 0) {
     expect(`${name}: splitRecords`, false, split.errors[0]);
@@ -318,7 +303,7 @@ function checkInput(
 
   let state = emptyResolvedState();
   let unsupported: ResolvedTransaction["state"]["unsupported"] = [];
-  const unpredictor = version >= 13 ? createRs13Unpredictor() : null;
+  const unpredictor = createRs13Unpredictor();
   let transactions = 0;
   let mismatches = 0;
   let recordMismatches = 0;
@@ -360,37 +345,33 @@ function checkInput(
     }
     const meta = decoded.record.meta;
     if (meta.type !== "transaction") continue;
-    let raw = records[i];
-    let blocks = decoded.record.blocks as number[][];
-    if (unpredictor) {
-      const plain = unpredictor.transaction(raw, meta);
-      if ("error" in plain) {
-        expect(`${name}: reconstruct record ${i}`, false, plain.error);
-        break;
-      }
-      raw = plain.raw;
-      const resolved = decodeRecord(raw, version, { recordDigest: "deferred" });
-      if (!resolved.record) {
-        expect(
-          `${name}: decode reconstructed record ${i}`,
-          false,
-          resolved.errors[0],
-        );
-        break;
-      }
-      blocks = resolved.record.blocks as number[][];
+    const plain = unpredictor.transaction(records[i], meta);
+    if ("error" in plain) {
+      expect(`${name}: reconstruct record ${i}`, false, plain.error);
+      break;
     }
+    const { raw } = plain;
+    const resolved = decodeRecord(raw, version, { recordDigest: "deferred" });
+    if (!resolved.record) {
+      expect(
+        `${name}: decode reconstructed record ${i}`,
+        false,
+        resolved.errors[0],
+      );
+      break;
+    }
+    const blocks = resolved.record.blocks as number[][];
     state = applyTransaction(
       state,
       meta,
       blocks,
-      version >= 11 ? rawRecordBlock(raw, 7) : undefined,
-      version >= 11 ? rawRecordBlock(raw, 8) : undefined,
+      rawRecordBlock(raw, 7),
+      rawRecordBlock(raw, 8),
     );
     if (meta.unsupported !== null) unsupported = meta.unsupported;
     transactions++;
     const text = JSON.stringify(
-      resolvedTransaction(meta, state, version, blocks, unsupported),
+      resolvedTransaction(meta, state, blocks, unsupported),
     );
     const stateSha = sha256Hex(text);
     const unsupportedEqual =
@@ -447,26 +428,18 @@ function checkInput(
   );
 }
 
-// Accept the restored gates' file versions and reject unrecognized recording headers.
 function magicCases(): void {
-  const magic = (b3: number, head = [0x47, 0x52, 0x53]) =>
-    new Uint8Array([...head, b3, 0x0d, 0x0a, 0x1a, 0x0a]);
-  const cases: [string, Uint8Array, number | null][] = [
-    ["GRS6", magic(0x36), 6],
-    ["GRS8 (screen, vertex)", magic(0x38), 8],
-    ["GRSA (time)", magic(0x41), 10],
-    ["GRSG (viewports)", magic(0x47), 16],
-    ["GRS7 (live-transport-only)", magic(0x37), null],
-    ["GRSZ", magic(0x5a), null],
-    ["garbage magic", magic(0x36, [0x00, 0x01, 0x02]), null],
-    ["truncated", new Uint8Array([0x47, 0x52, 0x53, 0x38]), null],
-  ];
-  for (const [name, bytes, want] of cases)
-    expect(
-      `magic: ${name} is ${want === null ? "refused" : `/${want}`}`,
-      versionOf(bytes) === want,
-      `got ${versionOf(bytes)}`,
-    );
+  const wrongVersion = MAGIC_V24.slice();
+  wrongVersion[3] = 0x5a;
+  const wrongSuffix = MAGIC_V24.slice();
+  wrongSuffix[7] = 0;
+  expect("magic: GRSO accepted", hasProtocol24Magic(MAGIC_V24));
+  expect("magic: wrong version refused", !hasProtocol24Magic(wrongVersion));
+  expect("magic: bad suffix refused", !hasProtocol24Magic(wrongSuffix));
+  expect(
+    "magic: truncated header refused",
+    !hasProtocol24Magic(MAGIC_V24.subarray(0, 4)),
+  );
 }
 
 function main(): void {

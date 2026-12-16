@@ -19,7 +19,7 @@
 //                            least one more happened while disarmed. `tex` is fixtures/gate8-tex
 //                            with GRC_HEADLESS_TEXTURE_RELEASE unset: its non-VRAM cell (the
 //                            lossless `control` column) and the host-decoded VRAM cells.
-//   id-rearm-instance-stable `id/`: fixtures/tag-scene's V2 host through two swap cycles, a /14
+//   id-rearm-instance-stable `id/`: fixtures/tag-scene's V2 host through two swap cycles, a /24
 //                            viewer asking the v2 fields in each arm. One instance_id per node
 //                            across the fixture's dumps (both arms), each arm's viewer rows carry
 //                            it (rows joined to RIDs through that arm's lines of the capture's id
@@ -239,11 +239,11 @@ interface LoadedRecording {
   error?: string;
 }
 
-function loadRec(path: string, version: 8 | 11 = 8): LoadedRecording {
+function loadRec(path: string, version: 24 = 24): LoadedRecording {
   if (!existsSync(path)) return { error: `${path} missing` };
   const bytes = new Uint8Array(readFileSync(path));
   if (wireVersionOf(bytes) !== version)
-    return { bytes, error: `${path} is not GRS${version}` };
+    return { bytes, error: `${path} is not GRSO` };
   const errors = validateRecording(bytes, version);
   if (errors.length > 0)
     return {
@@ -303,9 +303,9 @@ function rearmEquivalence(
     fx === "adopt"
       ? "LS3 rearm-equivalence on fixtures/gate8-adopt: run B (armed at K1, a live viewer in arm 1, disarmed by GRC_SWAP_CYCLE, re-armed at K2 on the same port after the fixture changed while disarmed) and run A (armed once at K2) validate; both adoptions are dated K2; B's arm-2 state equals A's at every frame from K2 under D15's exceptions only (ids, versions, origin; draw-index values and hidden items' draw-derived state as g8a), with no residue, no resource exception, equal unsupported and failure lists and equal texture and mesh tables by content; arm 1 had one connection that received transactions; arm 2 listened on arm 1's port; arm 1 covers a fixture step and another happened while disarmed"
       : fx === "tex-evict"
-        ? "The /11 HTR pair with GRC_HEADLESS_TEXTURE_RELEASE=always is equivalent under D15, and run B evicts before K2"
+        ? "The /24 HTR pair with GRC_HEADLESS_TEXTURE_RELEASE=always is equivalent under D15, and run B evicts before K2"
         : fx === "tex-htr"
-          ? "The /11 HTR pair is equivalent under D15, and run B evicts before K2"
+          ? "The /24 HTR pair is equivalent under D15, and run B evicts before K2"
           : "LS3 rearm-equivalence on fixtures/gate8-tex (GRC_HEADLESS_TEXTURE_RELEASE unset: the lossless `control` cells and the host-decoded VRAM cells; every step-1 texture created while disarmed): as rearm-equivalence-adopt";
   if (
     !existsSync(join(b, "exit-code.txt")) ||
@@ -327,10 +327,10 @@ function rearmEquivalence(
     const code = readFileSync(join(d, "exit-code.txt"), "utf8").trim();
     if (code !== "0") problems.push(`${d.slice(g.length + 1)} exit ${code}`);
   }
-  const version = fx === "tex-htr" || fx === "tex-evict" ? 11 : 8;
-  const arm1 = loadRec(join(b, "recording.rs8"), version);
-  const arm2 = loadRec(join(b, "recording.rs8.arm-2"), version);
-  const once = loadRec(join(a, "recording.rs8"), version);
+  const version = 24;
+  const arm1 = loadRec(join(b, "recording.rs24"), version);
+  const arm2 = loadRec(join(b, "recording.rs24.arm-2"), version);
+  const once = loadRec(join(a, "recording.rs24"), version);
   for (const [name, r] of [
     ["rearm arm 1", arm1],
     ["rearm arm 2", arm2],
@@ -763,7 +763,7 @@ function idRound(g: string): {
   const leg = join(g, "id");
   const host = join(leg, "host");
   const instanceCriterion =
-    "LS3/ID3 id-rearm-instance-stable: on fixtures/tag-scene's V2 host through two swap cycles (a /14 viewer asking the v2 fields in each arm), the fixture dumps one instance_id per node across both arms; every row of each arm's viewer carries that node's id (rows joined to RIDs through that arm's lines of the capture's id log); a node held by both arms' viewers has the same id in both; a held Control re-enters in each arm with changed metadata, one refreshed identity and one filter connection";
+    "LS3/ID3 id-rearm-instance-stable: on fixtures/tag-scene's V2 host through two swap cycles (a /24 viewer asking the v2 fields in each arm), the fixture dumps one instance_id per node across both arms; every row of each arm's viewer carries that node's id (rows joined to RIDs through that arm's lines of the capture's id log); a node held by both arms' viewers has the same id in both; a held Control re-enters in each arm with changed metadata, one refreshed identity and one filter connection";
   const disarmCriterion =
     "LS3/ID3 id-rearm-disarm: while each arm is armed every Control it resolved has >= 1 custom callable on property_list_changed (the fixture's own count); after each disarm no Control keeps one; each arm's item-meta.json (evidence/, evidence/arm-2/) has v2_watched_after_off 0 and each arm's teardown.json item_meta filter_watches 0 and host_held 0";
   if (!existsSync(join(host, "exit-code.txt")))
@@ -786,16 +786,16 @@ function idRound(g: string): {
   const dumps: (Dump | null)[] = [];
   const validates: string[] = [];
   for (const v of ["arm1", "arm2"]) {
-    if (!existsSync(join(leg, v, "decoded.rs14"))) {
+    if (!existsSync(join(leg, v, "decoded.rs24"))) {
       const why = existsSync(join(leg, v, "skipped.txt"))
         ? readFileSync(join(leg, v, "skipped.txt"), "utf8").trim()
-        : "no decoded.rs14";
+        : "no decoded.rs24";
       pre.push(`${v}: ${why}`);
       dumps.push(null);
       validates.push("missing");
       continue;
     }
-    const { dump, validate } = dumpOf(leg, `${v}/decoded.rs14`, 14, ID_REQUEST);
+    const { dump, validate } = dumpOf(leg, `${v}/decoded.rs24`, 24, ID_REQUEST);
     if (validate !== "ok") pre.push(`${v}: rs-core-check ${validate}`);
     dumps.push(dump);
     validates.push(validate);
@@ -1079,9 +1079,9 @@ function textureReloadChecks(g: string): G8aCheck[] {
       join(
         root,
         leg.startsWith("tex-warm/") ? leg : `tex-htr/${leg}`,
-        `recording.rs8${second ? ".arm-2" : ""}`,
+        `recording.rs24${second ? ".arm-2" : ""}`,
       ),
-      11,
+      24,
     );
   const probe = (leg: string) =>
     jsonlOf<TextureEvent>(
@@ -1263,8 +1263,8 @@ function textureEvictChecks(g: string): G8aCheck[] {
   };
   const rec = (leg: string, arm = 1) =>
     loadRec(
-      join(root, leg, `recording.rs8${arm === 1 ? "" : `.arm-${arm}`}`),
-      11,
+      join(root, leg, `recording.rs24${arm === 1 ? "" : `.arm-${arm}`}`),
+      24,
     ).rec ?? null;
   const rb = reload("rearm", 2),
     ra = reload("once");
@@ -2175,7 +2175,7 @@ function floatHoldChecks(g: string): {
       loaded.set(
         key,
         loadRec(
-          join(capture(leg), `recording.rs8${arm === 1 ? "" : `.arm-${arm}`}`),
+          join(capture(leg), `recording.rs24${arm === 1 ? "" : `.arm-${arm}`}`),
         ),
       );
     return loaded.get(key)!;
@@ -2780,7 +2780,7 @@ function floatRecoverChecks(g: string): {
       cache.set(
         key,
         loadRec(
-          join(capture(leg), `recording.rs8${arm === 1 ? "" : `.arm-${arm}`}`),
+          join(capture(leg), `recording.rs24${arm === 1 ? "" : `.arm-${arm}`}`),
         ),
       );
     return cache.get(key)!;

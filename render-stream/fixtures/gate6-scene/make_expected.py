@@ -1034,18 +1034,15 @@ def build():
                 "class": refused["class"],
                 "shots": refused["shots"],
                 "steps": refused["steps"],
-                # what /6 types for the refused variant (Q6d, G6b), op/reason pairs: the HUD is
-                # supported, and the follow_viewport layer adds canvas-follow-viewport
+                # Unsupported operations for the refused variant, including the follow-viewport layer.
                 "unsupported": sorted([
                     ["canvas_item_add_lcd_texture_rect_region", "unsupported-op"],
-                    ["canvas_item_add_multimesh", "unsupported-op"],
-                    ["canvas_item_set_material", "unsupported-material"],
                     ["canvas_light_attach_to_canvas", "canvas-light"],
                     ["canvas_set_parent", "canvas-follow-viewport"],
                 ]),
             }
         },
-        # what /6 types for the default scene (G6b): nothing; the HUD layer is supported
+        # The default scene has no unsupported operations.
         "unsupported": [],
         "predictions": predictions(),
     }

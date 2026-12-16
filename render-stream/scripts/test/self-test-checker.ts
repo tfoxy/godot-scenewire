@@ -31,7 +31,6 @@ import {
   checkValidateAndRefusals,
   type ExpectedWithDrawPaths,
 } from "../lib/gate-minus1-checks";
-import { GATE0_HOOKS } from "../lib/gate0-checks";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -552,7 +551,7 @@ async function buildGoodEvidence(
       {
         name: "hook_plan",
         ok: true,
-        detail: `8 of 42 hooks named by the record; omitted (record predates them): ${expected.optional_hooks.join(",")}`,
+        detail: `8 of ${8 + expected.optional_hooks.length} hooks named by the record; omitted (record predates them): ${expected.optional_hooks.join(",")}`,
       },
     ],
   });
@@ -1061,26 +1060,13 @@ const scenarios: Scenario[] = [
     },
   },
   {
-    name: "an older record omitting every current optional hook passes the older-record criterion",
+    name: "an older record listing every omitted hook in reverse order passes the older-record criterion",
     build: async (dir, expected) => {
       await buildGoodEvidence(dir, expected);
       const oldDir = join(dir, "old-record", "evidence");
       const counters = await readCounters(join(oldDir, "counters.json"));
-      const planned = counters.hooks_planned as string[];
-      // Use the current capture contract independently of the spike expectation.
-      const omitted = GATE0_HOOKS.filter((name) => !planned.includes(name));
-      counters.hooks_omitted = omitted;
-      for (const name of omitted) counters.counts[name] = null;
+      counters.hooks_omitted = [...expected.optional_hooks].reverse();
       await writeJson(join(oldDir, "counters.json"), counters);
-      await writeJson(join(oldDir, "calibration-check.json"), {
-        checks: [
-          {
-            name: "hook_plan",
-            ok: true,
-            detail: `${planned.length} of ${GATE0_HOOKS.length} hooks named by the record; omitted (record predates them): ${omitted.join(",")}`,
-          },
-        ],
-      });
     },
     run: async (dir, expected) => [await checkOlderRecord(dir, expected)],
     expect: { "older-record-loads": "pass" },
@@ -1135,6 +1121,17 @@ const scenarios: Scenario[] = [
     build: async (dir, expected) => {
       const c9 = expected.canvas9;
       const lines = [
+        JSON.stringify({
+          frame: 1,
+          t_us: 0,
+          thread: "main",
+          kind: "multimesh",
+          call: "free",
+          rid: "2003",
+          id: 1,
+          accepted: true,
+          version: 1,
+        }),
         canvasLine("viewport_remove_canvas", "2001", { target: "2000" }),
         canvasLine("viewport_set_global_canvas_transform", "2000", {
           transform: c9.global_transform,

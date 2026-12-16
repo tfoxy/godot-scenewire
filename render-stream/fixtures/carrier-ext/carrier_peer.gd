@@ -89,6 +89,8 @@ func _on_started() -> void:
 		"presentation_css_w": 640,
 		"presentation_css_h": 360,
 		"dpr_milli": 1000,
+		"texture_encodings": "decoded",
+		"gpu_formats": "none",
 	}
 	_carrier.call("text", 1, JSON.stringify(hello, "", false))
 	# Live has started: a registration now is carrier-late.

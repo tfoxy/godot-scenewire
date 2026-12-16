@@ -126,7 +126,7 @@ async function main(): Promise<void> {
     }));
     report.page = facts;
     log(`page ${JSON.stringify(facts)}`);
-    const url = `https://${LAN}:${host.port}/render-stream?protocol=render-stream.13`;
+    const url = `https://${LAN}:${host.port}/render-stream?protocol=render-stream.24`;
     await p.evaluate(
       ([u, c, o]) =>
         (

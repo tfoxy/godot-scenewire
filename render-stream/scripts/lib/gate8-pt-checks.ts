@@ -1,10 +1,10 @@
 // Gate 8 g8pt checks (PM5, protocol/render-stream-12.md "Fixture and checks (gate 8 group g8pt)";
 // the fixture is fixtures/gate8-pt, its predictions expected.json). PM5 is the capture side of
-// /12's GPU particles: every leg but `receiver` is a capture judged against its own hook log
+// /24's GPU particles: every leg but `receiver` is a capture judged against its own hook log
 // (render-stream-12.md "Hook log and counters", evidence/resources.jsonl, kind "particles").
 //
 //   g8pt-legs                   every leg that ran exited 0
-//   pt-validate                 every honest recording (the /12 rendered capture and the headless
+//   pt-validate                 every honest recording (the /24 rendered capture and the headless
 //                               shim capture, the /11 control, the headless and pump legs; both
 //                               sinks) passes the TypeScript validator and rs-core-check
 //   pt-sabotage-validate-<kind> both validators accept the sabotage's patch recording
@@ -27,14 +27,14 @@
 //                               unsupported/unsupported-op, the process-material shaders
 //                               unsupported/shader-mode, no particles hook line
 //   pt-curve-textures           F_CURVES's curve and gradient textures (64x1) are ok float
-//                               textures at /12 and never ok at /11 (unsupported-format)
+//                               textures at /24
 //   pt-shim                     headless without the shim: no particles entry, every
 //                               add_particles unknown-particles; with it: distinct emitter rids and
 //                               ids, the census and pt-wire hold
 //   pt-pump                     gate8-mm headless with the pump: the drawn CPUParticles2D cells and
 //                               I_PREDRAW set a buffer every frame (the rendered census); without
 //                               it they never do
-//   pt-receiver                 the native receiver (RS_RECEIVER_PROTOCOL=12) accepts the /12
+//   pt-receiver                 the native receiver (RS_RECEIVER_PROTOCOL=24) accepts the /24
 //                               stream and (PM6a) leaves no add_particles undrawn; the pre-PM6
 //                               planner (receiver sabotage undrawn-particles) types exactly the
 //                               add_particles commands of the items it replayed particles-undrawn
@@ -92,6 +92,7 @@ import {
   type ResolvedState,
   type ResolvedTexture,
   rawRecordBlock,
+  rs13PlainRecords,
   splitRecords,
   type TransactionMeta,
   type TransactionParticleEmitFloats,
@@ -727,7 +728,7 @@ function itemSummary(it: ResolvedItem): {
 /** The trace over decoded transactions, resolved through render-stream-2.ts's applyTransaction. */
 export function ptTraceFromTransactions(
   inputs: readonly PtTxInput[],
-  version = 12,
+  version = 24,
 ): PtTrace {
   const out: PtTrace = { version, txs: [], errors: [] };
   let state: ResolvedState = emptyResolvedState();
@@ -768,17 +769,25 @@ export function ptTraceFromTransactions(
   return out;
 }
 
-/** The trace of a recording's bytes at `version` (11 or 12). */
-export function tracePtRecording(
-  data: Uint8Array,
-  version: 11 | 12 = 12,
-): PtTrace {
+/** The trace of a recording's bytes at /24. */
+export function tracePtRecording(data: Uint8Array, version: 24 = 24): PtTrace {
   return withRecordMemo(data, () => {
     const split = splitRecords(data, version);
     const inputs: PtTxInput[] = [];
-    const errors = [...split.errors];
-    for (let i = 1; i < split.records.length; i++) {
-      const raw = split.records[i];
+    if (split.errors.length > 0)
+      return { ...ptTraceFromTransactions([], version), errors: split.errors };
+    let plain: ReturnType<typeof rs13PlainRecords>;
+    try {
+      plain = rs13PlainRecords(split.records, version);
+    } catch (error) {
+      return {
+        ...ptTraceFromTransactions([], version),
+        errors: [String(error)],
+      };
+    }
+    const errors: string[] = [];
+    for (let i = 1; i < plain.length; i++) {
+      const raw = plain[i];
       const d = decodeRecord(raw, version);
       const rec = d.record;
       if (!rec) {
@@ -1257,56 +1266,8 @@ export function ptBuiltinProblems(
 
 // --------------------------------------------------------------------- pt-v11, curves, shim
 
-/** pt-v11: the /11 control's trace and hook log. */
-export function ptV11Problems(
-  trace: PtTrace,
-  lines: readonly PtLine[],
-): string[] {
-  const problems: string[] = [];
-  const keyed = trace.txs.filter((t) => t.has_keys);
-  if (keyed.length > 0)
-    problems.push(
-      `${keyed.length} transaction(s) carry a particles key (first seq ${keyed[0].seq})`,
-    );
-  let add = 0;
-  const reasons: Record<string, number> = {};
-  for (const t of trace.txs)
-    for (const it of t.items.values()) {
-      add += it.add_particles;
-      for (const [r, n] of Object.entries(it.unsupported))
-        reasons[r] = (reasons[r] ?? 0) + n;
-    }
-  if (add > 0) problems.push(`${add} add_particles command(s)`);
-  if (Object.keys(reasons).length === 0)
-    problems.push(
-      "no unsupported canvas_item_add_particles command (proves nothing)",
-    );
-  for (const [r, n] of Object.entries(reasons))
-    if (r !== "unsupported-op")
-      problems.push(`${n} canvas_item_add_particles command(s) typed ${r}`);
-  const shaders = new Map<number, ResolvedShader>();
-  for (const t of trace.txs)
-    for (const s of t.shaders.values())
-      if (s.mode === "particles") shaders.set(s.id, s);
-  for (const s of shaders.values())
-    if (
-      s.status !== "unsupported" ||
-      s.reason !== "shader-mode" ||
-      s.builtin !== null
-    )
-      problems.push(
-        `shader ${s.id}: particles mode ${s.status}/${s.reason ?? "-"}, builtin ${s.builtin ? s.builtin.kind : "null"} (expected unsupported/shader-mode)`,
-      );
-  if (lines.length > 0)
-    problems.push(
-      `${lines.length} particles hook line(s): /11 installs no particles hook`,
-    );
-  return problems;
-}
-
-/** pt-curve-textures: the 64x1 textures (F_CURVES's curve and gradient) of a trace. At /12 there
- * are exactly `count` of them, ok float textures, named by a particles-mode shader's material;
- * at /11 none is ok. */
+/** pt-curve-textures: the 64x1 textures (F_CURVES's curve and gradient) of a trace. At /24 there
+ * are exactly `count` of them, ok float textures, named by a particles-mode shader's material. */
 export function ptCurveProblems(
   trace: PtTrace,
   expected: G8ptExpected,
@@ -1321,47 +1282,35 @@ export function ptCurveProblems(
   const seen = [...found.values()].map(
     (x) => `${x.id}:${x.status}/${x.reason ?? x.format}`,
   );
-  if (trace.version >= 12) {
-    if (found.size !== count)
-      problems.push(
-        `${found.size} ${ft.width}x${ft.height} texture(s), expected ${count}`,
-      );
-    for (const x of found.values()) {
-      if (x.status !== "ok")
-        problems.push(`texture ${x.id}: ${x.status}/${x.reason}`);
-      else if (!ft.formats.includes(x.format ?? ""))
-        problems.push(
-          `texture ${x.id}: format ${x.format}, not a float format`,
-        );
-    }
-    const last = trace.txs.at(-1);
-    const named = new Set<number>();
-    for (const m of last?.materials.values() ?? []) {
-      const s = m.shader === null ? undefined : last?.shaders.get(m.shader);
-      if (s?.mode !== "particles") continue;
-      for (const p of m.params)
-        if (
-          p.value &&
-          typeof p.value === "object" &&
-          !Array.isArray(p.value) &&
-          "tex" in p.value
-        )
-          named.add(p.value.tex);
-    }
-    for (const x of found.values())
-      if (!named.has(x.id))
-        problems.push(
-          `texture ${x.id} is named by no process material at the last transaction`,
-        );
-  } else {
-    for (const x of found.values())
-      if (x.status === "ok")
-        problems.push(`texture ${x.id} is ok at /${trace.version}`);
-      else if (x.reason !== "unsupported-format")
-        problems.push(
-          `texture ${x.id}: ${x.status}/${x.reason} (expected unsupported-format)`,
-        );
+  if (found.size !== count)
+    problems.push(
+      `${found.size} ${ft.width}x${ft.height} texture(s), expected ${count}`,
+    );
+  for (const x of found.values()) {
+    if (x.status !== "ok")
+      problems.push(`texture ${x.id}: ${x.status}/${x.reason}`);
+    else if (!ft.formats.includes(x.format ?? ""))
+      problems.push(`texture ${x.id}: format ${x.format}, not a float format`);
   }
+  const last = trace.txs.at(-1);
+  const named = new Set<number>();
+  for (const m of last?.materials.values() ?? []) {
+    const s = m.shader === null ? undefined : last?.shaders.get(m.shader);
+    if (s?.mode !== "particles") continue;
+    for (const p of m.params)
+      if (
+        p.value &&
+        typeof p.value === "object" &&
+        !Array.isArray(p.value) &&
+        "tex" in p.value
+      )
+        named.add(p.value.tex);
+  }
+  for (const x of found.values())
+    if (!named.has(x.id))
+      problems.push(
+        `texture ${x.id} is named by no process material at the last transaction`,
+      );
   return { problems, seen };
 }
 
@@ -1570,12 +1519,10 @@ export function ptPumpProblems(
 // --------------------------------------------------------------------------------- the runner
 
 export const PT_SABOTAGES = ["perturb-seed", "drop-restart"] as const;
-const SINKS_12 = ["recording.rs12", "recording-patch.rs12"];
-const SINKS_11 = ["recording.rs11", "recording-patch.rs11"];
+const SINKS = ["recording.rs24", "recording-patch.rs24"];
 const LEGS = [
   "import/fixture",
   "capture",
-  "capture-v11",
   ...PT_SABOTAGES.map((s) => `sabotage-${s}/capture`),
   "headless/capture",
   "headless-shim/capture",
@@ -1623,7 +1570,7 @@ async function bytesOf(path: string): Promise<Uint8Array | null> {
 }
 async function validateBoth(
   path: string,
-  version: 11 | 12,
+  version: 24,
 ): Promise<[string, string] | null> {
   const data = await bytesOf(path);
   if (!data) return null;
@@ -1666,7 +1613,7 @@ export async function runG8pt(
   const hookText = (leg: string) =>
     readText(join(dir(leg), "evidence", "resources.jsonl"));
   const hookLog = async (leg: string) => parsePtLog(await hookText(leg));
-  const trace = async (leg: string, sink: string, version: 11 | 12) => {
+  const trace = async (leg: string, sink: string, version: 24) => {
     const data = await bytesOf(join(dir(leg), sink));
     return data ? tracePtRecording(data, version) : null;
   };
@@ -1698,12 +1645,11 @@ export async function runG8pt(
     const problems: string[] = [];
     let any = false;
     for (const [leg, version, sinks] of [
-      ["capture", 12, SINKS_12],
-      ["headless/capture", 12, SINKS_12],
-      ["headless-shim/capture", 12, SINKS_12],
-      ["headless-pump/capture", 12, SINKS_12],
-      ["headless-nopump/capture", 12, SINKS_12],
-      ["capture-v11", 11, SINKS_11],
+      ["capture", 24, SINKS],
+      ["headless/capture", 24, SINKS],
+      ["headless-shim/capture", 24, SINKS],
+      ["headless-pump/capture", 24, SINKS],
+      ["headless-nopump/capture", 24, SINKS],
     ] as const) {
       if (legSkipped(leg)) continue;
       for (const sink of sinks) {
@@ -1720,7 +1666,7 @@ export async function runG8pt(
     checks.push(
       check(
         "pt-validate",
-        "PM5: every honest g8pt recording (/12 rendered, headless, shim and pump legs, the /11 control; both sinks) passes the TypeScript validator and rs-core-check",
+        "PM5: every honest g8pt recording (/24 rendered, headless, shim and pump legs; both sinks) passes the TypeScript validator and rs-core-check",
         any ? problems : null,
       ),
     );
@@ -1750,8 +1696,8 @@ export async function runG8pt(
     if (legSkipped(leg)) continue;
     const lines = await hookLog(leg);
     const traces = new Map<string, PtTrace>();
-    for (const sink of SINKS_12) {
-      const t = await trace(leg, sink, 12);
+    for (const sink of SINKS) {
+      const t = await trace(leg, sink, 24);
       if (!t) {
         wire.push(`${leg}/${sink}: missing`);
         continue;
@@ -1759,7 +1705,7 @@ export async function runG8pt(
       anyHonest = true;
       traces.set(sink, t);
     }
-    const fullTrace = traces.get(SINKS_12[0]) ?? traces.get(SINKS_12[1]);
+    const fullTrace = traces.get(SINKS[0]) ?? traces.get(SINKS[1]);
     const lastFrame = fullTrace?.txs.at(-1)?.frame ?? Number.POSITIVE_INFINITY;
     for (const p of ptCensusProblems(lines, expected, lastFrame))
       census.push(`${leg}: ${p}`);
@@ -1803,7 +1749,7 @@ export async function runG8pt(
   checks.push({
     id: "pt-bytes",
     criterion:
-      "PM5 (informational): pt_f32 bytes per transaction (mean, max) and per frame, per honest /12 leg and sink",
+      "PM5 (informational): pt_f32 bytes per transaction (mean, max) and per frame, per honest /24 leg and sink",
     passed: true,
     status: anyHonest ? "pass" : "not-run",
     detail: bytesDetail.join("; ") || "no honest recording",
@@ -1823,7 +1769,7 @@ export async function runG8pt(
         ),
       );
     else {
-      const t = await trace(leg, SINKS_12[0], 12);
+      const t = await trace(leg, SINKS[0], 24);
       const r = t
         ? ptBuiltinProblems(t, await hookLog(leg), expected, store(leg))
         : null;
@@ -1838,39 +1784,12 @@ export async function runG8pt(
     }
   }
 
-  // pt-v11
-  {
-    const leg = "capture-v11";
-    if (legSkipped(leg))
-      checks.push(
-        notRun(
-          "pt-v11",
-          "PM5: the /11 control carries no particles",
-          leg,
-          "skipped",
-        ),
-      );
-    else {
-      const t = await trace(leg, SINKS_11[0], 11);
-      checks.push(
-        check(
-          "pt-v11",
-          "PM5: the /11 control has no particles key, every add_particles lowered to unsupported/unsupported-op, process-material shaders unsupported/shader-mode, no particles hook line",
-          t ? ptV11Problems(t, await hookLog(leg)) : null,
-        ),
-      );
-    }
-  }
-
   // pt-curve-textures
   {
     const problems: string[] = [];
     const seen: string[] = [];
     let ok = true;
-    for (const [leg, version, sink] of [
-      ["capture", 12, SINKS_12[0]],
-      ["capture-v11", 11, SINKS_11[0]],
-    ] as const) {
+    for (const [leg, version, sink] of [["capture", 24, SINKS[0]]] as const) {
       if (legSkipped(leg)) continue;
       const t = await trace(leg, sink, version);
       if (!t) {
@@ -1888,7 +1807,7 @@ export async function runG8pt(
     checks.push(
       check(
         "pt-curve-textures",
-        "PM5: F_CURVES's curve and gradient textures (64x1) are ok float textures named by its process material at /12, and never ok at /11 (unsupported-format)",
+        "PM5: F_CURVES's curve and gradient textures (64x1) are ok float textures named by its process material at /24,",
         ok ? problems : null,
         seen.join("; "),
       ),
@@ -1911,7 +1830,7 @@ export async function runG8pt(
         ),
       );
     else {
-      const t = await trace(a, SINKS_12[0], 12);
+      const t = await trace(a, SINKS[0], 24);
       if (!t) ran = false;
       else for (const p of ptNoShimProblems(t)) problems.push(`${a}: ${p}`);
       for (const p of ptShimDistinctProblems(await hookLog(b), expected))
@@ -1927,7 +1846,7 @@ export async function runG8pt(
       checks.push(
         check(
           "pt-shim",
-          "PM5: headless with GRC_HEADLESS_PARTICLES=off no emitter is keyed (no particles entry, every add_particles unknown-particles); with the headless /12 default (HSD: synthesize) every emitter has its own rid and id, and pt-hook-census and pt-wire hold",
+          "PM5: headless with GRC_HEADLESS_PARTICLES=off no emitter is keyed (no particles entry, every add_particles unknown-particles); with the headless /24 default (HSD: synthesize) every emitter has its own rid and id, and pt-hook-census and pt-wire hold",
           ran ? problems : null,
         ),
       );
@@ -1943,7 +1862,7 @@ export async function runG8pt(
         notRun("pt-pump", "PM5: the pre-draw pump", `${a}, ${b}`, "skipped"),
       );
     else {
-      const t = await trace(a, SINKS_12[0], 12);
+      const t = await trace(a, SINKS[0], 24);
       const r = ptPumpProblems(
         await hookText(a),
         await hookText(b),
@@ -1957,7 +1876,7 @@ export async function runG8pt(
       checks.push(
         check(
           "pt-pump",
-          "PM5: on gate8-mm headless with the /12 default pump (HSD: GRC_PREDRAW_PUMP resolves to 1) the multimesh census is the rendered host's (C_FLIP, D_GLOBAL and I_PREDRAW set a buffer every frame); with GRC_PREDRAW_PUMP=0 they never do",
+          "PM5: on gate8-mm headless with the /24 default pump (HSD: GRC_PREDRAW_PUMP resolves to 1) the multimesh census is the rendered host's (C_FLIP, D_GLOBAL and I_PREDRAW set a buffer every frame); with GRC_PREDRAW_PUMP=0 they never do",
           problems,
         ),
       );
@@ -1982,7 +1901,7 @@ export async function runG8pt(
       checks.push(
         notRun(
           "pt-receiver",
-          "PM5: the native receiver accepts /12",
+          "PM5: the native receiver accepts /24",
           leg,
           "skipped",
         ),
@@ -1990,7 +1909,7 @@ export async function runG8pt(
     else {
       const problems: string[] = [];
       const applied = await appliedOf(leg);
-      const t = await trace("capture", SINKS_12[0], 12);
+      const t = await trace("capture", SINKS[0], 24);
       const want = t ? replayedParticleCommands(t) : null;
       let detail: string | undefined;
       if (!applied) problems.push("no applied.json");
@@ -2000,7 +1919,7 @@ export async function runG8pt(
         const protocol = (
           applied.receiver as Record<string, unknown> | undefined
         )?.protocol;
-        if (protocol !== "render-stream/12")
+        if (protocol !== "render-stream/24")
           problems.push(`receiver protocol ${String(protocol)}`);
         const u = receiverUndrawn(
           applied,
@@ -2020,7 +1939,7 @@ export async function runG8pt(
         );
         if (!a) problems.push(`${pre}: no applied.json`);
         else if (want === null)
-          problems.push("no /12 capture to count against");
+          problems.push("no /24 capture to count against");
         else if (u.count !== want)
           problems.push(
             `${pre}: ${u.count} particles-undrawn (${u.source}), ${want} add_particles in the replayed items`,
@@ -2033,7 +1952,7 @@ export async function runG8pt(
       checks.push(
         check(
           "pt-receiver",
-          "PM5/PM6a: the native receiver (RS_RECEIVER_PROTOCOL=12) accepts the /12 capture (status ok) and leaves no add_particles undrawn; the pre-PM6 planner types every replayed one particles-undrawn",
+          "PM5/PM6a: the native receiver (RS_RECEIVER_PROTOCOL=24) accepts the /24 capture (status ok) and leaves no add_particles undrawn; the pre-PM6 planner types every replayed one particles-undrawn",
           problems,
           detail,
         ),
@@ -2043,7 +1962,7 @@ export async function runG8pt(
 
   // PM6a: the receivers' pixels and replay counts (gate8-pt-receiver-checks.ts)
   {
-    const t = await trace("capture", SINKS_12[0], 12);
+    const t = await trace("capture", SINKS[0], 24);
     const receivers: Record<string, unknown> = {};
     report.legs.receivers = receivers;
     await runG8ptReceivers(
@@ -2069,8 +1988,8 @@ export async function runG8pt(
       let any = false;
       for (const leg of ["frzp/capture", "frzp-grant/capture"]) {
         if (legSkipped(leg)) continue;
-        for (const sink of SINKS_12) {
-          const v = await validateBoth(join(dir(leg), sink), 12);
+        for (const sink of SINKS) {
+          const v = await validateBoth(join(dir(leg), sink), 24);
           if (!v) {
             problems.push(`${leg}/${sink}: missing`);
             continue;
@@ -2083,7 +2002,7 @@ export async function runG8pt(
       checks.push(
         check(
           "frzp-validate",
-          "FRZ-P: the frozen and grant-only /12 captures pass the TypeScript validator and rs-core-check",
+          "FRZ-P: the frozen and grant-only /24 captures pass the TypeScript validator and rs-core-check",
           any ? problems : null,
         ),
       );
@@ -2130,8 +2049,8 @@ export async function runG8pt(
       const x = await bytesOf(join(dir(a), sink));
       const y = await bytesOf(join(dir(b), sink));
       if (!x || !y) return null;
-      const sx = splitRecords(x, 12);
-      const sy = splitRecords(y, 12);
+      const sx = splitRecords(x, 24);
+      const sy = splitRecords(y, 24);
       if (
         sx.errors.length > 0 ||
         sy.errors.length > 0 ||
@@ -2141,7 +2060,7 @@ export async function runG8pt(
       for (let i = 0; i < sx.records.length; i++) {
         const type =
           (
-            decodeRecord(sx.records[i], 12).record?.meta as
+            decodeRecord(sx.records[i], 24).record?.meta as
               | { type?: string }
               | undefined
           )?.type ?? "?";
@@ -2158,7 +2077,7 @@ export async function runG8pt(
       let any = false;
       if (!legSkipped("frzp-grant/capture") && !legSkipped("capture")) {
         any = true;
-        for (const sink of SINKS_12) {
+        for (const sink of SINKS) {
           const eq = await wireSame("frzp-grant/capture", "capture", sink);
           if (eq === null) problems.push(`${sink}: missing`);
           else if (!eq)
@@ -2189,7 +2108,7 @@ export async function runG8pt(
         );
       } else if (!legSkipped("frzp/capture")) {
         const diffs: string[] = [];
-        for (const sink of SINKS_12) {
+        for (const sink of SINKS) {
           const eq = await wireSame(leg, "frzp/capture", sink);
           if (eq === null) diffs.push(`${sink}: missing`);
           else if (eq) diffs.push(`${sink}: equal (sabotage went unseen)`);
@@ -2227,9 +2146,9 @@ export async function runG8pt(
       expected.late,
       expected.late_shader,
       {
-        validate: (path) => validateBoth(path, 12),
+        validate: (path) => validateBoth(path, 24),
         trace: async (leg, sink) => {
-          const t = await trace(leg, sink, 12);
+          const t = await trace(leg, sink, 24);
           if (!t) return null;
           // LAR4: the trace carries a shader's hash, not its code; mark each shader whose stored
           // code holds LATE-PPM's `// Synthetic` marker (the placeholder) for pt-registry-real-shader.
@@ -2267,7 +2186,7 @@ export async function runG8pt(
     report.legs.ptc = ptc;
     await runG8ptPtc(
       g,
-      { validate: (path) => validateBoth(path, 12) },
+      { validate: (path) => validateBoth(path, 24) },
       checks,
       ptc,
     );
@@ -2284,11 +2203,11 @@ export async function runG8pt(
       checks.push(notRun(cid, `PM5: pt-wire fails on ${leg}`, leg, why));
       continue;
     }
-    const v = await validateBoth(join(dir(leg), SINKS_12[1]), 12);
-    const vf = await validateBoth(join(dir(leg), SINKS_12[0]), 12);
+    const v = await validateBoth(join(dir(leg), SINKS[1]), 24);
+    const vf = await validateBoth(join(dir(leg), SINKS[0]), 24);
     const vp: string[] = [];
-    if (v && v[0] !== "ok") vp.push(`${SINKS_12[1]}: TS ${v[0]}`);
-    if (v && v[1] !== "ok") vp.push(`${SINKS_12[1]}: rs-core ${v[1]}`);
+    if (v && v[0] !== "ok") vp.push(`${SINKS[1]}: TS ${v[0]}`);
+    if (v && v[1] !== "ok") vp.push(`${SINKS[1]}: rs-core ${v[1]}`);
     const fullNote = vf
       ? `full sink: TS ${vf[0] === "ok" ? "ok" : vf[0].split(":")[0]}, rs-core ${vf[1] === "ok" ? "ok" : vf[1].split(":")[0]}`
       : "full sink missing";
@@ -2300,7 +2219,7 @@ export async function runG8pt(
     );
     if (!vc.passed && v) vc.detail = `${vc.detail ?? ""}; ${fullNote}`;
     checks.push(vc);
-    const t = await trace(leg, SINKS_12[1], 12);
+    const t = await trace(leg, SINKS[1], 24);
     if (!t) {
       checks.push(check(cid, `PM5: pt-wire fails on ${leg}`, null));
       continue;

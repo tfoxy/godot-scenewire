@@ -53,11 +53,11 @@ def leg_env(base, config, directory, leg):
         'GRC_EXTENSION': str(base / config['extension']),
         'GRC_CALIBRATION': str(base / config['record']), 'GRC_MODE': 'arm',
         'GRC_EVIDENCE_DIR': str(directory / 'evidence'),
-        'GRC_STREAM_OUT': str(directory / 'recording.rs8'),
+        'GRC_STREAM_OUT': str(directory / 'recording.rs24'),
         'RS_FIXTURE_STEP_LOG': str(directory / 'steps.jsonl'), 'GRC_VALIDATION_LOG': 'on',
         'GRC_RESOURCE_STORE_DIR': str(directory / 'store'), 'RS_FIXTURE_QUIT_FRAME': quit,
         'GRC_MIRROR_MAX_ITEMS': '32768', 'GRC_MIRROR_MAX_COMMANDS': '16384',
-        'RS_FIXTURE_ARM': 'born', 'GRC_STREAM_VERSION': '12', 'GRC_UNKNOWN_ITEM': 'skip',
+        'RS_FIXTURE_ARM': 'born', 'GRC_STREAM_VERSION': '24', 'GRC_UNKNOWN_ITEM': 'skip',
         'GRC_ROOT_SIZE': 'presentation:1920x1080', 'RS_SCALE_REDRAWS': '170',
         'RS_SCALE_REDRAW_VARY': '11', 'RS_SCALE_RESOURCE_CHURN': '16',
         'RS_SCALE_CPU_REPORT': '1', 'RS_SCALE_WARMUP': '300',
@@ -243,7 +243,7 @@ def run_leg(base, config, directory, leg, repo, label='wswap'):
         subprocess.run([pnpm, 'exec', 'tsx', '--conditions=development',
                         str(repo / 'render-stream/scripts/lib/gate8-scale-checks.ts'),
                         '--capture', str(run)], cwd=repo, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=60)
-    for path in list(run.glob('recording.rs8*')) + list(run.glob('store*')) + list((run / 'evidence').rglob('resources.jsonl')):
+    for path in list(run.glob('recording.rs24*')) + list(run.glob('store*')) + list((run / 'evidence').rglob('resources.jsonl')):
         if path.is_dir():
             shutil.rmtree(path)
         else:

@@ -82,40 +82,40 @@ async function main(): Promise<void> {
         enabled: particles,
         name: "g8pt/ptc",
         capture: "capture",
-        protocol: 12,
+        protocol: 24,
       },
       {
         enabled: screen,
         name: "screen",
-        capture: "client-capture",
-        protocol: 11,
+        capture: "capture",
+        protocol: 24,
       },
-      { enabled: multimesh, name: "g8mm", capture: "capture", protocol: 11 },
+      { enabled: multimesh, name: "g8mm", capture: "capture", protocol: 24 },
       {
         enabled: canvasGroup,
         name: "g8cg",
-        capture: "client-capture",
-        protocol: 11,
+        capture: "capture",
+        protocol: 24,
       },
       {
         enabled: floatTextures,
         name: "g8f",
-        capture: "client-capture",
-        protocol: 11,
+        capture: "capture",
+        protocol: 24,
       },
       {
         enabled: viewports,
         name: "g8vp",
         capture: "born/capture",
-        protocol: 16,
+        protocol: 24,
       },
     ] as const
   ).filter(({ enabled }) => enabled);
   assert.ok(fixtures.length <= 1, "choose at most one replay fixture");
   const selected = fixtures[0] ?? {
     name: "g8kp",
-    capture: "client-capture",
-    protocol: 11 as const,
+    capture: "capture",
+    protocol: 24 as const,
   };
   const { protocol } = selected;
   const fixture = join(resolve(values.source), selected.name);
@@ -188,7 +188,7 @@ export default function () {
   const sabotageEnabled = process.env.RS_SABOTAGE_TIER !== "skip";
   const captures = [capture];
   if (multimesh && sabotageEnabled) captures.push(perturbed);
-  if (canvasGroup) captures.push(join(fixture, "client-late-capture"));
+  if (canvasGroup) captures.push(join(fixture, "late/capture"));
   if (floatTextures) captures.push(join(fixture, "client-plain-capture"));
   if (viewports)
     for (const leg of ["born-rendered", "late", "late-rendered"])
@@ -251,7 +251,7 @@ export default function () {
         ? [
             ["client", false, ""],
             ["client-patch", false, ""],
-            ["client-late", false, "", "client-late-capture"],
+            ["client-late", false, "", "late/capture"],
             ["sabotage-drop-canvas-group", false, "drop-canvas-group"],
             ["sabotage-full-backbuffer-copy", false, "full-backbuffer-copy"],
           ]
@@ -382,7 +382,7 @@ export default function () {
             }: {
               url: string;
               origin: string;
-              protocol: 11 | 12 | 16;
+              protocol: 24;
             }) => {
               (window as unknown as { __rsc: ClientCheckPage }).__rsc.mount({
                 endpoint: {
@@ -412,7 +412,7 @@ export default function () {
               : capture;
           const sink =
             leg === "client-patch" || damaged ? "recording-patch" : "recording";
-          const path = join(captureDir, `${sink}.rs${protocol}`);
+          const path = join(captureDir, `${sink}.rs${screen ? 2 : protocol}`);
           const recording = await readFile(path);
           const { records } = decodeRecording(recording, protocol);
           const steps = parseStepLog(

@@ -1,8 +1,8 @@
 // Gate 8 group g8ku (G8ku, `basis-uastc`): the checks over the evidence run-gate8.sh's g8ku legs write. Pure functions of the
 // evidence tree (fixtures/gate8-basis/expected.json names what each texture must get).
 //
-//   g8ku/capture/                       /9 basis-uastc, GRC_TEXTURE_ENCODE_WAIT_FRAME=12: recording.rs9,
-//                                       recording-patch.rs9, store (<hash>.grt and <hash>.ktx2), evidence/
+//   g8ku/capture/                       /24 basis-uastc, GRC_TEXTURE_ENCODE_WAIT_FRAME=12: recording.rs24,
+//                                       recording-patch.rs24, store (<hash>.grt and <hash>.ktx2), evidence/
 //   g8ku/workers/capture/               the same at GRC_TEXTURE_WORKERS=2
 //   g8ku/sabotage-perturb-ktx2/{capture,receiver}/
 //                                       one KTX2 byte flipped after hashing; the receiver must refuse
@@ -19,7 +19,7 @@
 //   g8ku/reference-oracle-hw/           the same, drawing the oracle's transcoded blocks (GPU-sampled)
 //   g8ku/receiver/ g8ku/receiver-upgrade/
 //                                       the native receiver, D6 keep and upgrade
-//   g8ku/live/{host,receiver}/          a /9 basis-uastc live host (no wait knob) and the receiver;
+//   g8ku/live/{host,receiver}/          a /24 basis-uastc live host (no wait knob) and the receiver;
 //                                       live/host/ktx2-get.* is one KTX2 GET with Accept-Encoding: zstd
 //                                       beside g8ku/, linking g8ku/ alone)
 
@@ -27,6 +27,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { parseJsonl } from "./gate6c-checks";
 import {
   check,
   diffShots,
@@ -109,6 +110,7 @@ interface Applied {
     encoding?: string;
     seq?: number;
   }>;
+  fetches?: Array<{ hash: string; source: string; verified: boolean }>;
   transcodes?: TranscodeRow[];
   variant_fallbacks?: Array<{ stream: number; seq: number; hash: string }>;
   receiver?: {
@@ -243,14 +245,14 @@ export async function runG8ku(
       return undefined;
     }
     const bytes = new Uint8Array(await readFile(path));
-    if (wireVersionOf(bytes) !== 9)
-      problems.push(`${name} does not start with GRS9`);
-    const errors = validateRecording(bytes, 9);
+    if (wireVersionOf(bytes) !== 24)
+      problems.push(`${name} does not start with GRSO`);
+    const errors = validateRecording(bytes, 24);
     if (errors.length > 0) {
-      problems.push(`${name} invalid at /9: ${errors[0]}`);
+      problems.push(`${name} invalid at /24: ${errors[0]}`);
       return undefined;
     }
-    const session = decodeRecording(bytes, 9).records[0].meta as unknown as {
+    const session = decodeRecording(bytes, 24).records[0].meta as unknown as {
       resources: {
         texture_delivery?: { mode: string; encoder: string | null };
       };
@@ -260,20 +262,20 @@ export async function runG8ku(
       problems.push(
         `${name} declares ${JSON.stringify(d)}, not {"mode":"basis-uastc","encoder":"${expected.encoder}"}`,
       );
-    return resolveRecording(bytes, 9);
+    return resolveRecording(bytes, 24);
   };
   const lastState = (rec: ResolvedRecording) =>
     rec.transactions[rec.transactions.length - 1].state;
   const idNames = new Map<number, string>();
 
-  // --- basis-capture: the /9 basis-uastc session and its counters ----------------------------
+  // --- basis-capture: the /24 basis-uastc session and its counters ----------------------------
   let rec: ResolvedRecording | undefined;
   {
     const problems: string[] = [];
     if (legs.capture.exit_code !== "0")
       problems.push(`capture exit ${legs.capture.exit_code}`);
-    rec = await readRec(legDirs.capture, "recording.rs9", problems);
-    await readRec(legDirs.capture, "recording-patch.rs9", problems);
+    rec = await readRec(legDirs.capture, "recording.rs24", problems);
+    await readRec(legDirs.capture, "recording-patch.rs24", problems);
     const result = await readJson<{
       stream?: {
         gate8?: {
@@ -309,7 +311,7 @@ export async function runG8ku(
     checks.push(
       check(
         "basis-capture",
-        "G8ku: a /9 capture under GRC_TEXTURE_DELIVERY=basis-uastc validates (full and patch sinks), declares {mode basis-uastc, encoder basisu-1.60}, and counts one uastc variant per D12-eligible texture and the typed declines (updated, format, small) in stream.gate8.delivery_stats",
+        "G8ku: a /24 capture under GRC_TEXTURE_DELIVERY=basis-uastc validates (full and patch sinks), declares {mode basis-uastc, encoder basisu-1.60}, and counts one uastc variant per D12-eligible texture and the typed declines (updated, format, small) in stream.gate8.delivery_stats",
         ran("capture") ? problems : null,
         stats
           ? `uastc_built ${stats.uastc_built}, ${stats.uastc_bytes} B, encode ${stats.encode_us_total} us total (max ${stats.encode_us_max} us) over ${stats.encode_px_total} px`
@@ -494,17 +496,17 @@ export async function runG8ku(
       if (fin && fin.version < 2)
         problems.push(`${label} updated: final version ${fin.version}`);
     };
-    await lazy(legDirs.capture, "recording.rs9", true, "capture");
-    await lazy(legDirs.capture, "recording-patch.rs9", true, "capture-patch");
+    await lazy(legDirs.capture, "recording.rs24", true, "capture");
+    await lazy(legDirs.capture, "recording-patch.rs24", true, "capture-patch");
     if (ran("workers/capture"))
-      await lazy(legDirs["workers/capture"], "recording.rs9", true, "workers");
+      await lazy(legDirs["workers/capture"], "recording.rs24", true, "workers");
     if (ran("live/host"))
-      await lazy(legDirs["live/host"], "recording.rs9", false, "live");
+      await lazy(legDirs["live/host"], "recording.rs24", false, "live");
     // The workers capture's encodes are the synchronous capture's (the encoder is deterministic).
     if (rec && ran("workers/capture")) {
       const w = await readRec(
         legDirs["workers/capture"],
-        "recording.rs9",
+        "recording.rs24",
         problems,
       );
       if (w) {
@@ -753,7 +755,7 @@ export async function runG8ku(
           );
           continue;
         }
-        const p = decodeTexturePayload(new Uint8Array(await readFile(grt)), 9);
+        const p = decodeTexturePayload(new Uint8Array(await readFile(grt)), 24);
         const src = level0Rgba(p.format, p.width, p.height, p.data);
         const got = new Uint8Array(await readFile(dec)).subarray(
           0,
@@ -829,23 +831,32 @@ export async function runG8ku(
     );
   }
 
-  // --- delivery-live: the /9 hello with uastc, natural-timing variants, uastc uploads ----------------
+  // --- delivery-live: the /24 hello with uastc, natural-timing variants, uastc uploads ----------------
   {
     const problems: string[] = [];
+    const host = legDirs["live/host"];
     const summary = await readJson<{
-      connections?: Array<{
-        version?: number;
-        texture_encodings?: string | null;
-        gpu_formats?: string | null;
-      }>;
-    }>(join(legDirs["live/host"], "evidence", "live-summary.json"));
-    const c = summary?.connections?.[0];
-    if (!c) problems.push("live-summary.json has no connection");
+      connections?: Array<{ connection: number; version: number }>;
+    }>(join(host, "evidence", "live-summary.json"));
+    const connections = summary?.connections ?? [];
+    const [c] = connections;
+    if (connections.length !== 1)
+      problems.push(`expected one live connection, got ${connections.length}`);
     else {
-      if (c.version !== 9) problems.push(`the connection is /${c.version}`);
-      if (!(c.texture_encodings ?? "").split(",").includes("uastc"))
+      if (c.version !== 24) problems.push(`the connection is /${c.version}`);
+      const hellos = parseJsonl<{
+        event: string;
+        protocol?: string;
+        texture_encodings?: string;
+      }>(
+        await readText(join(host, "tap", `live-${c.connection}.jsonl`)),
+      ).filter((entry) => entry.event === "hello");
+      const [hello] = hellos;
+      if (hellos.length !== 1 || hello.protocol !== "render-stream/24")
+        problems.push("the host tap must contain one protocol 24 hello");
+      else if (!hello.texture_encodings?.split(",").includes("uastc"))
         problems.push(
-          `the hello states texture_encodings ${c.texture_encodings}`,
+          `the hello states texture_encodings ${hello.texture_encodings}`,
         );
     }
     const a = applied["live/receiver"];
@@ -853,15 +864,27 @@ export async function runG8ku(
       problems.push(`live receiver status ${a?.status} ${failureText(a)}`);
     const uastcUploads = (a?.uploads ?? []).filter(
       (u) => u.encoding === "uastc",
-    ).length;
-    if (uastcUploads === 0)
+    );
+    if (uastcUploads.length === 0)
       problems.push("the live receiver uploaded no uastc variant");
+    for (const upload of uastcUploads) {
+      if (
+        !a?.fetches?.some(
+          (f) => f.hash === upload.hash && f.source === "http" && f.verified,
+        )
+      )
+        problems.push(`uastc upload ${upload.hash} has no verified HTTP fetch`);
+      if (!a?.transcodes?.some((t) => t.hash === upload.hash && t.ok))
+        problems.push(
+          `uastc upload ${upload.hash} has no successful transcode`,
+        );
+    }
     checks.push(
       check(
         "delivery-live",
-        "G8ku: a /9 basis-uastc live host (encodes on its pool, no wait knob) and the native receiver at RS_RECEIVER_PROTOCOL=9: the hello states uastc, the receiver fetches uastc variants over HTTP and transcodes them",
+        "G8ku: a /24 basis-uastc live host (encodes on its pool, no wait knob) and the native receiver at RS_RECEIVER_PROTOCOL=24: the hello states uastc, the receiver fetches uastc variants over HTTP and transcodes them",
         ran("live/host") && ran("live/receiver") ? problems : null,
-        `${uastcUploads} uastc uploads; transcode us ${JSON.stringify((a?.transcodes ?? []).map((t) => t.transcode_us))}`,
+        `${uastcUploads.length} uastc uploads; transcode us ${JSON.stringify((a?.transcodes ?? []).map((t) => t.transcode_us))}`,
         "g8ku/live",
       ),
     );
@@ -873,8 +896,8 @@ export async function runG8ku(
     const l = "pending/capture";
     if (legs[l].exit_code !== "0")
       problems.push(`${l} exit ${legs[l].exit_code}`);
-    const pr = await readRec(legDirs[l], "recording.rs9", problems);
-    await readRec(legDirs[l], "recording-patch.rs9", problems);
+    const pr = await readRec(legDirs[l], "recording.rs24", problems);
+    await readRec(legDirs[l], "recording-patch.rs24", problems);
     const result = await readJson<{
       stream?: {
         gate8?: {

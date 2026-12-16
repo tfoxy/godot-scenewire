@@ -1,4 +1,4 @@
-// ID4: the public client's host-fed picks, runtime restamps and unchanged /13 offers/hellos.
+// ID4: the public client's host-fed picks, runtime restamps and /24 hello bytes.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type G8aCheck, skipped } from "./gate8-adopt-checks";
@@ -92,9 +92,9 @@ export function restampProblems(
   return problems;
 }
 
-// Fixed /13 wire bytes. Keep independent of clientHello so serializer changes cannot bless themselves.
+// Fixed /24 wire bytes. Keep independent of clientHello so serializer changes cannot bless themselves.
 export const PURE_HELLO =
-  '{"type":"hello","protocol":"render-stream/13","receiver":"gsw-render-stream-client","receiver_kind":"gsw-canvas","credit_stage":"submitted","credit_window":2,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"decoded","gpu_formats":"none","live_coding":"zstd-base,zstd"}';
+  '{"type":"hello","protocol":"render-stream/24","receiver":"gsw-render-stream-client","receiver_kind":"gsw-canvas","credit_stage":"submitted","credit_window":8,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"decoded","gpu_formats":"none","live_coding":"zstd-base,zstd"}';
 /** F2: the hello a context with `gpuFormats` sends: the pinned bytes with gpu_formats filled in and
  * texture_encodings `block,decoded` once any family is stated (`decoded` for `none`). Written out
  * here, not taken from the client, like the bytes themselves. */
@@ -118,6 +118,8 @@ export async function runG8id2(g: string): Promise<G8aCheck[]> {
     if (!r) problems.push(`${leg}: no client-id2.json`);
     else {
       if (!r.provenance?.ok) problems.push(`${leg}: browser provenance failed`);
+      if (r.offers.length !== 1 || r.offers[0] !== "render-stream.24")
+        problems.push(`${leg}: expected a single /24 offer`);
       if (!r.statuses.some((s) => s.kind === "streaming" && s.firstFrame))
         problems.push(`${leg}: no first frame`);
       if (!r.statuses.some((s) => s.kind === "ended"))
@@ -167,12 +169,8 @@ export async function runG8id2(g: string): Promise<G8aCheck[]> {
       const o = lines<PickOracle>(join(g, "pick/host/pick-oracle.json"))[0];
       if (r.statements !== 0)
         p.push("consumer statements used in host-only pick");
-      if (
-        r.offers.length !== 1 ||
-        r.offers[0] !== "render-stream.14" ||
-        !r.grant?.fields.includes("mouse_filter")
-      )
-        p.push("no /14 mouse_filter session");
+      if (!r.grant?.fields.includes("mouse_filter"))
+        p.push("no mouse_filter grant");
       if (
         !o ||
         !r.pick ||
@@ -198,12 +196,8 @@ export async function runG8id2(g: string): Promise<G8aCheck[]> {
       lines<OracleLine>(join(g, leg, "host/oracle.jsonl")),
     );
     if (r.statements < 1) p.push("no conflicting consumer STOP statement");
-    if (
-      r.offers.length !== 1 ||
-      r.offers[0] !== "render-stream.14" ||
-      !r.grant?.fields.includes("mouse_filter")
-    )
-      p.push("no /14 mouse_filter session");
+    if (!r.grant?.fields.includes("mouse_filter"))
+      p.push("no mouse_filter grant");
     return p;
   };
   run(
@@ -215,26 +209,22 @@ export async function runG8id2(g: string): Promise<G8aCheck[]> {
   run(
     "hello-pure",
     "pure",
-    "extensions: [] connects at /13 with byte-identical hello",
+    "The /24 hello with no extensions matches the expected bytes",
     (r) =>
-      r.offers.length === 1 &&
-      r.offers[0] === "render-stream.13" &&
       r.hellos.length === 1 &&
       r.hellos[0] === helloFor(PURE_HELLO, r.gpuFormats)
         ? []
-        : ["pure offer or hello bytes changed"],
+        : ["pure hello bytes changed"],
   );
   run(
     "hello-tag1",
     "tag1",
-    "TAG1-only wants connect at /13 with byte-identical hello",
+    "The /24 hello with TAG1-only wants matches the expected bytes",
     (r) =>
-      r.offers.length === 1 &&
-      r.offers[0] === "render-stream.13" &&
       r.hellos.length === 1 &&
       r.hellos[0] === helloFor(TAG1_HELLO, r.gpuFormats)
         ? []
-        : ["TAG1 offer or hello bytes changed"],
+        : ["TAG1 hello bytes changed"],
   );
   run(
     "sabotage-ignore-host-filter-caught",

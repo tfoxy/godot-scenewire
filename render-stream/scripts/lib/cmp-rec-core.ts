@@ -1,17 +1,14 @@
 import { readFileSync, statSync } from "node:fs";
-import { decodeRecording } from "./render-stream-2";
+import { decodeRecording, wireVersionOf } from "./render-stream-2";
 
-type Version = 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
-function versionOf(path: string, data: Uint8Array): Version {
-  // Magic "GRS" + one hex digit (render-stream-10.md "File layout"): byte 3. File names do not
-  // say: a /6 stream is written to `.rs2` by the older runners.
-  const v = Number.parseInt(String.fromCharCode(data[3] ?? 0), 16);
-  if (!Number.isNaN(v) && v >= 2 && v <= 11) return v as Version;
-  const ext = /\.rs(\d+)$/.exec(path);
-  if (ext) return Number(ext[1]) as Version;
-  throw new Error(`${path}: cannot tell the version`);
+function versionOf(path: string, data: Uint8Array) {
+  // Some gate runners keep the historical .rs2 filename for newer recordings.
+  const version = wireVersionOf(data);
+  if (version === null)
+    throw new Error(`${path}: unrecognized recording magic`);
+  return version;
 }
 
 function diffPaths(a: Json, b: Json, path: string, out: string[]): void {

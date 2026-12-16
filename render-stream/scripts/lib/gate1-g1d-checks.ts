@@ -7,7 +7,7 @@
 //   <leg>/host/       evidence/{result,live,live-summary}.json, recording.rs2,
 //                     recording-patch.rs2, store/, steps.jsonl, tap/stream-<n>.rs2,
 //                     tap/live-<n>.jsonl (n = 1, and 2 after a reconnect)
-//   <leg>/receiver/   applied.json (mode live), received.rs2 (connection 1), received-2.rs2
+//   <leg>/receiver/   applied.json (mode live), received.rs24 (connection 1), received-2.rs24
 //                     (connection 2), shots/seq-<n>.png and shots/stream-2-seq-<n>.png, env.txt
 //                     (RS_RECEIVER_SHOT_WINDOWS and the G1d option the runner passed)
 //   live-receiver-killed/receiver/killed.json   the runner's SIGKILL record (support leg)
@@ -133,9 +133,9 @@ export function stallFrames(ms: number, fps: number): number {
 export const MIN_FRAME_SHARE = 0.8;
 export const MAX_INTERVAL_FACTOR = 1.25;
 
-/** received.rs2 for connection 1, received-<n>.rs2 after a reconnect. */
+/** received.rs24 for connection 1, received-<n>.rs2 after a reconnect. */
 export function receivedName(n: number): string {
-  return n === 1 ? RECEIVED_NAME : `received-${n}.rs2`;
+  return n === 1 ? RECEIVED_NAME : `received-${n}.rs24`;
 }
 
 /** shots/seq-<seq>.png for connection 1, shots/stream-<n>-seq-<seq>.png after a reconnect. */
@@ -252,7 +252,7 @@ export interface G1dLegEvaluation {
   /** one per host connection, connection 1 first */
   hosts: LiveHostEvidence[];
   applied: AppliedLive | undefined;
-  /** one per receiver stream (received.rs2, received-2.rs2, ...) */
+  /** one per receiver stream (received.rs24, received-2.rs24, ...) */
   received: RecordingSummary[];
   shots: G1dShot[];
   windows: ShotWindow[];
@@ -454,9 +454,7 @@ export async function evaluateG1dLeg(
   );
   const received: RecordingSummary[] = [];
   for (let n = 1; n <= streamCount; n++)
-    received.push(
-      await loadRecording(join(receiverDir, receivedFileName(receiverDir, n))),
-    );
+    received.push(await loadRecording(join(receiverDir, receivedFileName(n))));
   const env = parseEnvTxt(
     await readTextOrUndefined(join(receiverDir, "env.txt")),
   );

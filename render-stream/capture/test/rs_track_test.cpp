@@ -379,7 +379,7 @@ void test_claims() {
   e.conn = 1;
   e.subprotocol = tr::kTrackSubprotocolV1;
   check(h.hub->claims(e), "claims: track Opened");
-  e.subprotocol = "render-stream.13";
+  e.subprotocol = "render-stream.24";
   check(!h.hub->claims(e), "claims: view Opened not claimed");
   e.subprotocol = "";
   check(!h.hub->claims(e), "claims: empty subprotocol not claimed");

@@ -262,7 +262,7 @@ run("recording missing on Windows", "missing", (c) => {
   rmSync(join(c.windows, "b/gate1/capture/recording.rs2"));
 });
 run("extra Windows recording", "missing", (c) => {
-  put(join(c.windows, "a/gate2/extra/recording.rs8"), "extra");
+  put(join(c.windows, "a/gate2/extra/recording.rs24"), "extra");
 });
 run(
   "empty expected set",

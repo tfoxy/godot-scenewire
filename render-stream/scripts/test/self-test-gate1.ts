@@ -87,7 +87,6 @@ import { inShard, isFirstShard } from "./shard";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXPERIMENT_DIR = resolve(SCRIPT_DIR, "../..");
-const GOLDEN_DIR = join(EXPERIMENT_DIR, "protocol", "golden-24");
 
 let assertions = 0;
 let failures = 0;
@@ -257,6 +256,13 @@ function redraw(item: MItem, rects: number[][]): void {
   item.version += 1 + rects.length;
 }
 
+function changeDrawCommands(item: MItem): void {
+  const rects = item.rects.map((rect) => [...rect]);
+  if (rects.length > 0) rects[0][4] = rects[0][4] === 0 ? 1 : 0;
+  else rects.push([0, 0, 1, 1, ...W]);
+  redraw(item, rects);
+}
+
 function applyStep(state: MState, step: number, opts: ModelOptions): void {
   const g = (id: number): MItem => state.items.get(id) as MItem;
   switch (step) {
@@ -287,7 +293,7 @@ function applyStep(state: MState, step: number, opts: ModelOptions): void {
       g(1).xform = [1, 0, 0, 1, 80, 96];
       g(2).xform = [0, 1, -1, 0, 160, 0];
       redraw(g(8), [[0, 0, 48, 48, ...c(0.8, 0.8, 0)]]);
-      if (opts.redrawP2) redraw(g(1), g(1).rects);
+      if (opts.redrawP2) changeDrawCommands(g(1));
       break;
     case 3:
       if (opts.tie) {
@@ -306,7 +312,6 @@ function applyStep(state: MState, step: number, opts: ModelOptions): void {
       g(7).children = [8, 5];
       g(5).parent = { kind: "item", id: 7 };
       g(5).draw_index = 1;
-      redraw(g(5), g(5).rects);
       break;
     case 6:
       g(9).visible = false;
@@ -316,8 +321,6 @@ function applyStep(state: MState, step: number, opts: ModelOptions): void {
     case 7:
       g(9).visible = true;
       g(10).visible = true;
-      redraw(g(9), g(9).rects);
-      redraw(g(10), g(10).rects);
       g(10).layer = 0;
       redraw(g(11), []);
       break;
@@ -358,7 +361,6 @@ function applyStep(state: MState, step: number, opts: ModelOptions): void {
         rects: [[0, 0, 32, 32, ...c(0.2, 0.4, 1)]],
       });
       g(15).parent = { kind: "canvas", id: 1 };
-      redraw(g(15), g(15).rects);
       state.canvasItems = [...state.canvasItems, 21, 15];
       // add_child resets the sort index: every top-level item is raised again in tree order.
       [1, 4, 7, 9, 11, 16, 17, 20, 21, 15].forEach((id, i) => {
@@ -368,13 +370,12 @@ function applyStep(state: MState, step: number, opts: ModelOptions): void {
       g(7).children = [5, 8];
       g(5).draw_index = 0;
       g(8).draw_index = 1;
-      redraw(g(8), g(8).rects);
       break;
     }
     case 10:
       if (!opts.noCanvasShift) state.canvasXform = [1, 0, 0, 1, 8, 4];
       if (opts.redrawAtShift) {
-        for (const item of state.items.values()) redraw(item, item.rects);
+        for (const item of state.items.values()) changeDrawCommands(item);
       }
       break;
     case 11:
@@ -1145,9 +1146,11 @@ async function buildGoodTree(out: string, projects: Projects): Promise<void> {
     0,
   );
   const minimalDir = join(out, "receiver-typecheck", "minimal");
-  const minimal = await readFile(join(GOLDEN_DIR, "draw-inline.rs24"));
+  const minimal = await readFile(
+    join(EXPERIMENT_DIR, "protocol", "golden-24", "inline.rs24"),
+  );
   await mkdir(minimalDir, { recursive: true });
-  await writeFile(join(minimalDir, "recording.rs2"), minimal);
+  await writeFile(join(minimalDir, "recording.rs24"), minimal);
   await writeJson(join(minimalDir, "applied.json"), {
     schema: "render-stream-receiver-applied/6",
     status: "ok",
@@ -1595,6 +1598,7 @@ function liveSummary(
       {
         connection: 1,
         stream_id: LIVE_STREAM,
+        version: 24,
         receiver: "gate1-receiver",
         credit_stage: opts.rendered ? "submitted" : "applied",
         inbound_buffer_bytes: 16777216,
@@ -1675,7 +1679,7 @@ async function writeLiveHost(
     liveSummary(files, opts),
   );
   await mkdir(join(dir, "tap"), { recursive: true });
-  await writeFile(join(dir, "tap", "stream-1.rs2"), files.tap);
+  await writeFile(join(dir, "tap", "stream-1.rs24"), files.tap);
   await writeText(
     join(dir, "tap", "live-1.jsonl"),
     `${liveLogLines(files, opts).join("\n")}\n`,
@@ -1705,7 +1709,7 @@ function liveApplied(
     schema: "render-stream-receiver-applied/6",
     mode: "live",
     recording: {
-      path: join(dir, "received.rs2"),
+      path: join(dir, "received.rs24"),
       sha256: summary.sha256,
       bytes: files.received.length,
     },
@@ -1714,7 +1718,7 @@ function liveApplied(
       {
         stream_id: LIVE_STREAM,
         connection: 1,
-        received_path: join(dir, "received.rs2"),
+        received_path: join(dir, "received.rs24"),
         received_sha256: summary.sha256,
         received_bytes: files.received.length,
         end_seen: !failed,
@@ -1796,7 +1800,7 @@ async function writeLiveReceiver(
     ? liveShots(files.sends, files.failSeq)
     : new Map<number, number>();
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, "received.rs2"), files.received);
+  await writeFile(join(dir, "received.rs24"), files.received);
   await writeJson(
     join(dir, "applied.json"),
     liveApplied(dir, files, opts, shots),
@@ -1833,7 +1837,7 @@ async function writeLiveReceiver(
       "RS_RECEIVER_MODE=live",
       `RS_RECEIVER_URL=ws://127.0.0.1:${LIVE_PORT}/render-stream`,
     ],
-    `[receiver] connected to ws://127.0.0.1:${LIVE_PORT}/render-stream (subprotocol render-stream.6); hello sent\n[receiver] ok\n`,
+    `[receiver] connected to ws://127.0.0.1:${LIVE_PORT}/render-stream (subprotocol render-stream.24); hello sent\n[receiver] ok\n`,
     files.failSeq !== undefined ? 3 : 0,
   );
   if (!opts.rendered) await writeLiveTrace(dirname(dir), projects);
@@ -1851,7 +1855,7 @@ async function writeLiveTrace(
     join(dir, "strace.txt"),
     [
       `42 10:00:00.000000 openat(AT_FDCWD, "${projects.receiverProjectDir}/project.godot", O_RDONLY|O_CLOEXEC) = 3`,
-      `42 10:00:00.200000 openat(AT_FDCWD, "${join(dir, "received.rs2")}", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0644) = 5`,
+      `42 10:00:00.200000 openat(AT_FDCWD, "${join(dir, "received.rs24")}", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0644) = 5`,
       "",
     ].join("\n"),
   );
@@ -1861,7 +1865,7 @@ async function writeLiveTrace(
   );
 }
 
-/** live-replay: a file-mode receiver on live/receiver/received.rs2 at the live shots' seqs. */
+/** live-replay: a file-mode receiver on live/receiver/received.rs24 at the live shots' seqs. */
 async function writeLiveReplay(
   out: string,
   projects: Projects,
@@ -2534,7 +2538,7 @@ async function writeG1dLeg(
   await mkdir(recvDir, { recursive: true });
   for (const [i, c] of conns.entries()) {
     await writeFile(
-      join(hostDir, "tap", `stream-${c.connection}.rs2`),
+      join(hostDir, "tap", `stream-${c.connection}.rs24`),
       streams[i].tap,
     );
     await writeText(
@@ -2549,7 +2553,7 @@ async function writeG1dLeg(
   let us = 5_000_000;
   for (const [i, c] of conns.entries()) {
     const name =
-      c.connection === 1 ? "received.rs2" : `received-${c.connection}.rs2`;
+      c.connection === 1 ? "received.rs24" : `received-${c.connection}.rs24`;
     await writeFile(join(recvDir, name), streams[i].received);
     const summary = summarizeRecording(
       name,
@@ -2625,7 +2629,7 @@ async function writeG1dLeg(
       connection: c.connection,
       received_path: join(
         recvDir,
-        i === 0 ? "received.rs2" : `received-${c.connection}.rs2`,
+        i === 0 ? "received.rs24" : `received-${c.connection}.rs24`,
       ),
       received_sha256: summarizeRecording(
         "r",
@@ -2710,7 +2714,7 @@ async function writeG1dLeg(
       "60",
     ],
     env,
-    `[receiver] connected to ws://127.0.0.1:${LIVE_PORT}/render-stream as connection 1 (subprotocol render-stream.6); hello sent\n[receiver] ok\n`,
+    `[receiver] connected to ws://127.0.0.1:${LIVE_PORT}/render-stream as connection 1 (subprotocol render-stream.24); hello sent\n[receiver] ok\n`,
     0,
   );
 }
@@ -2770,7 +2774,7 @@ async function writeKilledLeg(
     connections: [summary],
   });
   await mkdir(join(hostDir, "tap"), { recursive: true });
-  await writeFile(join(hostDir, "tap", "stream-1.rs2"), tap);
+  await writeFile(join(hostDir, "tap", "stream-1.rs24"), tap);
   await writeText(
     join(hostDir, "tap", "live-1.jsonl"),
     `${c.lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
@@ -2796,7 +2800,7 @@ async function writeKilledLeg(
       "RS_RECEIVER_MODE=live",
       `RS_RECEIVER_URL=ws://127.0.0.1:${LIVE_PORT}/render-stream`,
     ],
-    `[receiver] connected to ws://127.0.0.1:${LIVE_PORT}/render-stream as connection 1 (subprotocol render-stream.6); hello sent\n`,
+    `[receiver] connected to ws://127.0.0.1:${LIVE_PORT}/render-stream as connection 1 (subprotocol render-stream.24); hello sent\n`,
     137,
   );
 }
@@ -3049,7 +3053,7 @@ const liveScenarios: Scenario[] = [
     mutate: async (out) => {
       const tap = new Uint8Array(
         await readFile(
-          join(out, "live-headless", "host", "tap", "stream-1.rs2"),
+          join(out, "live-headless", "host", "tap", "stream-1.rs24"),
         ),
       );
       const first = transactionRecords(tap).get(1) as {
@@ -3203,9 +3207,9 @@ const liveScenarios: Scenario[] = [
   {
     name: "g1c: a received stream cut before its end record fails live-decodes",
     mutate: async (out) => {
-      const path = join(out, "live-headless", "receiver", "received.rs2");
+      const path = join(out, "live-headless", "receiver", "received.rs24");
       const bytes = new Uint8Array(await readFile(path));
-      const split = splitRecords(bytes);
+      const split = splitRecords(bytes, 24);
       const end = split.records[split.records.length - 1];
       await writeFile(path, bytes.subarray(0, end.offset));
     },
@@ -3684,6 +3688,12 @@ const scenarios: Scenario[] = [
     checks: { "receiver-typed-clean": false },
   },
   {
+    name: "missing the /24 replay recording fails receiver-typed-clean",
+    mutate: (out) =>
+      rm(join(out, "receiver-typecheck", "minimal", "recording.rs24")),
+    checks: { "receiver-typed-clean": false },
+  },
+  {
     name: "a golden replay that misses an unsupported entry fails receiver-typed-clean",
     mutate: (out) =>
       editJson<{ unsupported: unknown[] }>(
@@ -4087,7 +4097,7 @@ const g1dScenarios: Scenario[] = [
   {
     name: "g1d: a first connection the receiver read past the host's tap is replay-failure",
     mutate: async (out) => {
-      const path = join(out, "live-reconnect", "receiver", "received.rs2");
+      const path = join(out, "live-reconnect", "receiver", "received.rs24");
       const bytes = await readFile(path);
       bytes[bytes.length - 1] ^= 0x01;
       await writeFile(path, bytes);
@@ -4259,6 +4269,7 @@ async function runScenarios(): Promise<void> {
         new Uint8Array(
           await readFile(join(root, "template", "out", "capture", name)),
         ),
+        24,
       );
       assert(
         `the fabricated capture ${name} validates`,

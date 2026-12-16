@@ -147,7 +147,7 @@ expect(
   "adopt: an empty recording fails",
 );
 expect(
-  adoptProblems(RES, OKREC, EXPECTED, ["recording.rs8: missing"]).length > 0,
+  adoptProblems(RES, OKREC, EXPECTED, ["recording.rs24: missing"]).length > 0,
   "adopt: a sink problem fails",
 );
 expect(

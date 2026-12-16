@@ -339,7 +339,7 @@ run_reference() {
 	if [ "$armed" = "1" ]; then
 		mkdir -p "$dir/evidence"
 		LEG_ENV+=(
-			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 			GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 			GRC_RESOURCE_STORE_DIR="$dir/store"
 		)
@@ -643,7 +643,7 @@ start_live_shader_host() {
 	shift
 	mkdir -p "$dir/evidence" "$dir/tap"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_STREAM_PATCH_OUT="$dir/$PATCH_RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$dir/store"
 		GRC_ROOT_SIZE=enforce-min-size GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$dir/tap"
@@ -691,7 +691,7 @@ g55f_receiver() {
 		return 0
 	fi
 	LEG_ENV=(
-		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
+		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache" "$@"
 	)
 	if [ "$kind" = "headless" ]; then
@@ -807,7 +807,7 @@ run_g55s() {
 
 	echo "run-gate55: g55s: capture-screen"
 	CAPTURE_FIXTURE_DIR="$SCREEN_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=8)
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=24)
 	run_capture "$D/capture" "" none
 
 	echo "run-gate55: bringing up private gamescope for g55s rendered legs"
@@ -829,11 +829,6 @@ run_g55s() {
 	gs_teardown "$OUT/gamescope-g55s"
 	GS_RUN_DIR=""
 
-	# Capture the same steps on the client's wire without changing the native /8 legs.
-	local RECORDING_NAME=recording.rs11 PATCH_RECORDING_NAME=recording-patch.rs11
-	CAPTURE_FIXTURE_DIR="$SCREEN_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=11)
-	run_capture "$D/client-capture" "" none
 	echo "run-gate55: g55s production client (full, patch, copy-per-reader sabotage)"
 	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
 		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --screen) \
@@ -863,7 +858,7 @@ run_g55v() {
 
 	echo "run-gate55: g55v: capture-vertex"
 	CAPTURE_FIXTURE_DIR="$VERTEX_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=8)
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=24)
 	run_capture "$D/capture" "" none
 
 	echo "run-gate55: bringing up private gamescope for g55v rendered legs"
@@ -909,7 +904,7 @@ run_g55t() {
 
 	echo "run-gate55: g55t: capture-time"
 	CAPTURE_FIXTURE_DIR="$TIME_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=10
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=24
 		"GRC_RESOURCE_FORMATS=$G55T_FORMATS")
 	CAPTURE_EXTRA_ARGS=(--fixed-fps 60)
 	run_capture "$D/capture" "" none
@@ -936,7 +931,7 @@ run_g55t() {
 	# P3-CK: the stall variant in real
 	# time, captured by the rendered host itself (armed, /10, its own shots are the reference),
 	# so the host's GLES3 TIME after a clamped iteration is what its shots show.
-	local -a stall_env=(GRC_STREAM_VERSION=10 "GRC_RESOURCE_FORMATS=$G55T_FORMATS")
+	local -a stall_env=(GRC_STREAM_VERSION=24 "GRC_RESOURCE_FORMATS=$G55T_FORMATS")
 	echo "run-gate55: g55t: stall-host (armed, real time, RS_FIXTURE_VARIANT=stall)"
 	REFERENCE_FIXTURE_DIR="$TIME_FIXTURE_DIR"
 	REFERENCE_VARIANT=stall

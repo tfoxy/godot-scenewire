@@ -184,7 +184,7 @@ run_headless_leg() {
 	# resources_start, called only from the stream-open path, not merely on arm). No other
 	# headless leg sets this; only the canvas-hook-log criterion reads this leg's evidence.
 	if [ "$want_stream" = "1" ]; then
-		cmd+=(GRC_STREAM_OUT="$leg_dir/recording.rs2" GRC_RESOURCE_STORE_DIR="$leg_dir/store")
+		cmd+=(GRC_STREAM_VERSION=24 GRC_STREAM_OUT="$leg_dir/recording.rs2" GRC_RESOURCE_STORE_DIR="$leg_dir/store")
 	fi
 
 	{
@@ -196,6 +196,7 @@ run_headless_leg() {
 		echo "GRC_EVIDENCE_DIR=$evidence_dir"
 		echo "GRC_CALIBRATION=${calibration_path:-<unset>}"
 		echo "GRC_DISARM_AFTER_FRAMES=${disarm_frames:-<unset>}"
+		echo "GRC_STREAM_VERSION=$([ "$want_stream" = "1" ] && echo 24 || echo "<unset>")"
 		echo "GRC_STREAM_OUT=$([ "$want_stream" = "1" ] && echo "$leg_dir/recording.rs2" || echo "<unset>")"
 	} >"$leg_dir/invocation.txt"
 

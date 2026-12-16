@@ -72,7 +72,7 @@ func _verify() -> void:
 	await process_frame
 
 	var ws := WebSocketPeer.new()
-	ws.supported_protocols = PackedStringArray(["render-stream.22"])
+	ws.supported_protocols = PackedStringArray(["render-stream.24"])
 	if ws.connect_to_url("ws://127.0.0.1:%d/render-stream" % live["port"]) != OK:
 		_fail("could not open live connection")
 		return
@@ -80,7 +80,7 @@ func _verify() -> void:
 		await process_frame
 		ws.poll()
 	var hello := {
-		"type": "hello", "protocol": "render-stream/22", "receiver": "browser",
+		"type": "hello", "protocol": "render-stream/24", "receiver": "browser",
 		"receiver_kind": "gsw-canvas", "credit_stage": "submitted", "credit_window": 2,
 		"inbound_buffer_bytes": 16777216, "token": null, "manifest_sha256": "e".repeat(64),
 		"presentation_backing_w": 640, "presentation_backing_h": 360,
@@ -89,7 +89,7 @@ func _verify() -> void:
 	}
 	if ws.get_ready_state() != WebSocketPeer.STATE_OPEN or ws.send_text(
 		JSON.stringify(hello, "", false)) != OK:
-		_fail("could not send /22 hello")
+		_fail("could not send protocol 24 hello")
 		return
 
 	var stream_id := ""
@@ -99,7 +99,7 @@ func _verify() -> void:
 		ws.poll()
 		while ws.get_available_packet_count() > 0:
 			var packet := ws.get_packet()
-			var offset := 8 if packet.slice(0, 4).get_string_from_ascii() == "GRSM" else 0
+			var offset := 8 if packet.slice(0, 4).get_string_from_ascii() == "GRSO" else 0
 			var meta_len := packet.decode_u32(offset + 4)
 			var meta: Dictionary = JSON.parse_string(
 				packet.slice(offset + 8, offset + 8 + meta_len).get_string_from_utf8())

@@ -42,7 +42,7 @@ function report(mode: string) {
     gpuFormats: "none",
     provenance: { ok: true },
     statuses: [{ kind: "streaming", firstFrame: true }, { kind: "ended" }],
-    offers: [pure ? "render-stream.13" : "render-stream.14"],
+    offers: ["render-stream.24"],
     hellos: [mode === "tag1" ? TAG1_HELLO : PURE_HELLO],
     grant: pure ? null : { fields: ["mouse_filter", "instance_id"] },
     statements: mode === "restamp" || mode === "sabotage" ? 1 : 0,
@@ -131,7 +131,7 @@ await fails("hello-pure", (d) => {
   d.pure.hellos[0] += " ";
 });
 await fails("hello-pure", (d) => {
-  d.pure.offers[0] = "render-stream.14";
+  d.pure.offers.push(d.pure.offers[0]);
 });
 await fails("hello-tag1", (d) => {
   d.tag1.hellos[0] = PURE_HELLO;

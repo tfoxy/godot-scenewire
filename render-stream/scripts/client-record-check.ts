@@ -134,7 +134,7 @@ async function main(): Promise<number> {
       url: a.ws,
       resourceBase: a.http,
       token: null,
-      protocol: 13,
+      protocol: 24,
       presentation: [PRES[0], PRES[1]] as [number, number],
     };
     const core = {
@@ -220,7 +220,7 @@ async function main(): Promise<number> {
     };
     if (rec?.bytes !== null && rec?.bytes !== undefined) {
       const bytes = Buffer.from(rec.bytes, "base64");
-      const recPath = join(dir, "recording.rs13");
+      const recPath = join(dir, "recording.rs24");
       writeFileSync(recPath, bytes);
       report.recording_bytes = bytes.length;
       report.recording_sha256 = execFileSync("sha256sum", [recPath], {

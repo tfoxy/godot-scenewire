@@ -116,7 +116,7 @@ g6c_start_host() {
 	done
 	mkdir -p "$dir/evidence"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_ROOT_SIZE=enforce-min-size GRC_LIVE_LISTEN=127.0.0.1:0
 		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl"
 	)
@@ -160,7 +160,7 @@ g6c_start_receiver() {
 		return 0
 	fi
 	LEG_ENV=(
-		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream"
+		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache"
 		RS_RECEIVER_PERF_OUT="$dir/perf.json" RS_RECEIVER_SHOT_FINAL=1
 	)
@@ -168,9 +168,8 @@ g6c_start_receiver() {
 		LEG_ENV+=("${extra_env[@]}")
 	fi
 	if [ "$GATE7_CREDIT_WINDOW" = 2 ] && [ "$native" != 1 ]; then
-		# G7q: a native receiver at credit window 2 speaks /7 (render-stream/6 has no window);
-		# dual-native's receiver-b (G6C_RECEIVER_NATIVE=1) stays /6 at window 1.
-		LEG_ENV+=(RS_RECEIVER_PROTOCOL=7 RS_RECEIVER_CREDIT_WINDOW=2)
+		# The dual-native receiver-b control keeps a single credit.
+		LEG_ENV+=(RS_RECEIVER_CREDIT_WINDOW=2)
 		# G7z: run-gate7.sh --manifest-hello (Q11 manifest-matches-hello).
 		[ -n "${GATE7_MANIFEST_SHA256_NATIVE:-}" ] && LEG_ENV+=(RS_RECEIVER_MANIFEST_SHA256="$GATE7_MANIFEST_SHA256_NATIVE")
 	fi

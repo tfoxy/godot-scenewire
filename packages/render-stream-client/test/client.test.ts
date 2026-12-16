@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACCEPT_END, STAT_FIELDS } from "../src/abi";
 import { CONTEXT_ATTRIBUTES } from "../src/client";
 import { type RenderStreamDamageLimits, WasmStreamCore } from "../src/core";
-import type { RenderStreamProtocol } from "../src/endpoint";
 import type { RenderStreamExtension } from "../src/extensions";
 import {
   createRenderStreamClient,
@@ -41,7 +40,7 @@ const endpoint = {
   url: "ws://127.0.0.1:1/render-stream",
   resourceBase: "",
   token: null,
-  protocol: 12 as const,
+  protocol: 24 as const,
 };
 const core = {
   glueUrl: "/core/rs_gsw_wasm_client.js",
@@ -197,7 +196,7 @@ describe("createRenderStreamClient", () => {
     }
     const client = createRenderStreamClient({
       ...options,
-      endpoint: { ...endpoint, protocol: 18 },
+      endpoint,
       pacing: "balanced",
     });
     expect(client.stats()).toMatchObject({
@@ -211,25 +210,18 @@ describe("createRenderStreamClient", () => {
     expect(() => client.setPacing!("bad" as never)).toThrow(TypeError);
     client.setPacing!("fidelity");
     expect(client.stats().creditStage).toBe("applied");
-    expect(() =>
-      client.setEndpoint({ ...endpoint, protocol: 17 }),
-    ).not.toThrow();
     client.dispose();
   });
 
-  it("accepts /18 windows 1..8 and rejects invalid windows or an explicit large downgrade", () => {
+  it("accepts windows from 1 to 8 and rejects invalid windows", () => {
     const canvas = document.createElement("canvas");
     for (const creditWindow of [1, 2, 3, 4, 5, 6, 7, 8] as const) {
       const client = createRenderStreamClient({
         canvas,
         core,
-        endpoint: { ...endpoint, protocol: 18 },
+        endpoint,
         creditWindow,
       });
-      if (creditWindow > 2)
-        expect(() => client.setEndpoint({ ...endpoint, protocol: 16 })).toThrow(
-          /creditWindow/,
-        );
       client.dispose();
     }
     for (const creditWindow of [0, 9, 1.5, NaN, Infinity])
@@ -237,7 +229,7 @@ describe("createRenderStreamClient", () => {
         createRenderStreamClient({
           canvas,
           core,
-          endpoint: { ...endpoint, protocol: 18 },
+          endpoint,
           creditWindow: creditWindow as never,
         }),
       ).toThrow(/creditWindow/);
@@ -245,15 +237,6 @@ describe("createRenderStreamClient", () => {
 
   it("refuses bad extensions (TAG2), a bad credit window and a bad descriptor", () => {
     const canvas = document.createElement("canvas");
-    // An extension that wants identities needs /13; ids are unique and non-empty.
-    expect(() =>
-      createRenderStreamClient({
-        canvas,
-        core,
-        endpoint,
-        extensions: [{ id: "x", wants: { groups: ["g"] } }],
-      }),
-    ).toThrow(/protocol 13/);
     expect(() =>
       createRenderStreamClient({
         canvas,
@@ -273,14 +256,14 @@ describe("createRenderStreamClient", () => {
         canvas,
         core,
         endpoint,
-        creditWindow: 3 as never,
+        creditWindow: 9 as never,
       }),
     ).toThrow(/creditWindow/);
     expect(() =>
       createRenderStreamClient({
         canvas,
         core,
-        endpoint: { ...endpoint, protocol: 9 as never },
+        endpoint: { ...endpoint, protocol: 25 as never },
       }),
     ).toThrow(RenderStreamEndpointError);
     expect(() =>
@@ -321,21 +304,6 @@ describe("createRenderStreamClient", () => {
         endpoint,
         [option]: value,
       }).dispose();
-  });
-
-  it.each([
-    11, 12,
-  ] as const)("refuses v2 wants on /%i at construction", (protocol) => {
-    for (const field of ["instance_id", "mouse_filter"] as const) {
-      expect(() =>
-        createRenderStreamClient({
-          canvas: document.createElement("canvas"),
-          core,
-          endpoint: { ...endpoint, protocol },
-          extensions: [{ id: "v2", wants: { fields: [field] } }],
-        }),
-      ).toThrow(TypeError);
-    }
   });
 
   it("dispose is idempotent, before or after connect, and silences the client", async () => {
@@ -518,7 +486,7 @@ describe("createRenderStreamClient", () => {
       await vi.advanceTimersByTimeAsync(MS - 1);
       expect(s.counts).toEqual({ glues: 1, cores: 1 });
       expect(connects).toEqual([
-        "ws://127.0.0.1:1/render-stream render-stream.12",
+        "ws://127.0.0.1:1/render-stream render-stream.24",
       ]);
       // Past the core deadline nothing fails: the connect deadline is the loop's now.
       await vi.advanceTimersByTimeAsync(2);
@@ -542,9 +510,8 @@ describe("createRenderStreamClient", () => {
   });
 });
 
-describe("endpoint protocol changes", () => {
+describe("endpoint changes and rendering options", () => {
   function mount(
-    protocol: RenderStreamProtocol,
     extensions: RenderStreamExtension[] = [],
     resourceHints?: boolean,
     viewports?: boolean,
@@ -564,7 +531,6 @@ describe("endpoint protocol changes", () => {
     const s = scriptedEnv({ init: async () => ({ memory }) });
     const base = s.glueModule.default();
     const instances: GswRs[] = [];
-    let refuse = false;
     class GswRs extends base.GswRs {
       readonly options: {
         live_protocol: number;
@@ -609,7 +575,6 @@ describe("endpoint protocol changes", () => {
         options: string,
       ) {
         super();
-        if (refuse) throw new Error("rebuild refused");
         this.options = JSON.parse(options);
         instances.push(this);
       }
@@ -671,7 +636,7 @@ describe("endpoint protocol changes", () => {
     const c = createRenderStreamClient({
       canvas,
       core: freshCore(),
-      endpoint: { ...endpoint, protocol },
+      endpoint,
       extensions,
       transport,
       applyOn: "frame",
@@ -713,16 +678,13 @@ describe("endpoint protocol changes", () => {
       memory,
       open,
       draw,
-      refuseBuild: (on: boolean) => {
-        refuse = on;
-      },
     };
   }
 
   it("updates extension geometry before draw and reports each drawn session's presentation", async () => {
     const geometry: unknown[] = [];
     let designWidth: number | undefined;
-    const h = mount(12, [
+    const h = mount([
       {
         id: "geometry",
         onSession(session) {
@@ -821,7 +783,7 @@ describe("endpoint protocol changes", () => {
 
   it("waits for the replacement draw before resolving a pointer target", async () => {
     const beforeDraw = vi.fn(() => resolveTarget(150, 75));
-    const h = mount(12, [{ id: "pick", beforeDraw }]);
+    const h = mount([{ id: "pick", beforeDraw }]);
     const resolveTarget = pointerTargetResolver(h.c);
     h.canvas.getBoundingClientRect = () => new DOMRect(0, 0, 300, 150);
     h.c.connect();
@@ -846,91 +808,40 @@ describe("endpoint protocol changes", () => {
   });
 
   it.each([
-    [12, 13, false, [12, 13]],
-    [13, 14, false, [13, 14]],
-    [13, 14, true, [14]],
-    [14, 13, false, [14, 13]],
-    [16, 18, false, [16, 18]],
-    [18, 16, false, [18, 16]],
-  ] as const)("switches /%i to /%i (v2 wants: %s) at the connection boundary", async (from, to, wants, built) => {
-    const h = mount(
-      from,
-      wants ? [{ id: "v2", wants: { fields: ["instance_id"] } }] : [],
-    );
-    h.c.connect();
-    await vi.advanceTimersByTimeAsync(0);
-    h.open();
-    h.instances[0].payloads.add("resident");
-    h.c.setEndpoint({ ...endpoint, protocol: to, presentation: [900, 600] });
-    expect(h.instances.map((g) => g.options.live_protocol)).toEqual(built);
-    expect(h.connections.at(-1)).toMatchObject({
-      sub: `render-stream.${to}`,
-      builtFor: to,
-    });
-    const conn = h.open();
-    expect(JSON.parse(conn.send.mock.calls[0][0])).toMatchObject({
-      protocol: `render-stream/${to}`,
-      credit_window: to >= 18 ? 8 : 2,
-    });
-    expect(h.instances[0].free).toHaveBeenCalledTimes(built.length - 1);
-    expect(h.instances.every((g) => g.canvas === h.canvas)).toBe(true);
-    if (built.length > 1) {
-      expect(h.instances[1].set_window).toHaveBeenCalledWith(900, 600);
-      expect(h.instances[1].payloads.size).toBe(0);
-    } else expect(h.instances[0].payloads.has("resident")).toBe(true);
-    h.c.dispose();
-  });
-
-  it.each([
-    [13, undefined, 13],
-    [15, undefined, 13],
-    [15, false, 13],
-    [13, true, 15],
-    [14, true, 15],
-    [15, true, 15],
-    [16, undefined, 16],
-    [16, false, 16],
-    [16, true, 16],
-    [18, undefined, 18],
-    [18, false, 18],
-    [18, true, 18],
-  ] as const)("endpoint /%i with resourceHints %s offers, builds and says /%i", async (protocol, hints, spoken) => {
-    const h = mount(protocol, [], hints);
+    undefined,
+    false,
+    true,
+  ])("reports resource hints when enabled (%s)", async (hints) => {
+    const h = mount([], hints);
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.connections[0]).toMatchObject({
-      sub: `render-stream.${spoken}`,
-      builtFor: spoken,
+      sub: "render-stream.24",
+      builtFor: 24,
     });
     const conn = h.open();
     expect(JSON.parse(conn.send.mock.calls[0][0]).protocol).toBe(
-      `render-stream/${spoken}`,
+      "render-stream/24",
     );
-    expect(JSON.parse(conn.send.mock.calls[0][0]).credit_window).toBe(
-      spoken >= 18 ? 8 : 2,
-    );
+    expect(JSON.parse(conn.send.mock.calls[0][0]).credit_window).toBe(8);
     expect(h.c.hints()).toEqual([]);
     const st = h.c.stats();
     expect("hintsReceived" in st).toBe(hints === true);
     h.c.dispose();
   });
 
-  it("offers exactly render-stream.16 to a /16 endpoint, v2 wants and hints included", async () => {
-    const h = mount(
-      16,
-      [{ id: "v2", wants: { fields: ["instance_id"] } }],
-      true,
-    );
+  it("offers protocol 24 with v2 wants and resource hints", async () => {
+    const h = mount([{ id: "v2", wants: { fields: ["instance_id"] } }], true);
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.connections).toHaveLength(1);
     expect(h.connections[0]).toMatchObject({
-      sub: "render-stream.16",
-      builtFor: 16,
+      sub: "render-stream.24",
+      builtFor: 24,
     });
     const conn = h.open();
     const hello = JSON.parse(conn.send.mock.calls[0][0]);
-    expect(hello.protocol).toBe("render-stream/16");
+    expect(hello.protocol).toBe("render-stream/24");
     expect(hello.item_meta.fields).toEqual(["instance_id"]);
     expect("hintsReceived" in h.c.stats()).toBe(true);
     h.c.dispose();
@@ -942,43 +853,39 @@ describe("endpoint protocol changes", () => {
       [true, undefined],
       [false, false],
     ] as const) {
-      const h = mount(16, [], undefined, option);
+      const h = mount([], undefined, option);
       h.c.connect();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.instances[0].options.viewports).toBe(built);
       // The offer and the hello are the same either way.
-      expect(h.connections[0].sub).toBe("render-stream.16");
+      expect(h.connections[0].sub).toBe("render-stream.24");
       expect(JSON.parse(h.open().send.mock.calls[0][0]).protocol).toBe(
-        "render-stream/16",
+        "render-stream/24",
       );
       h.c.dispose();
     }
-    expect(() => mount(16, [], undefined, "no" as never)).toThrow(
+    expect(() => mount([], undefined, "no" as never)).toThrow(
       /viewports must be a boolean/,
     );
   });
 
-  it("passes transparentClear only when enabled, including after a protocol rebuild", async () => {
+  it("passes transparentClear only when enabled", async () => {
     let defaultHello: unknown;
     for (const option of [undefined, false, true]) {
-      const h = mount(13, [], undefined, undefined, undefined, option);
+      const h = mount([], undefined, undefined, undefined, option);
       h.c.connect();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.instances[0].options.transparent_clear).toBe(
         option ? true : undefined,
       );
-      expect(h.connections[0].sub).toBe("render-stream.13");
+      expect(h.connections[0].sub).toBe("render-stream.24");
       const hello = JSON.parse(h.open().send.mock.calls[0][0]);
       if (option === undefined) defaultHello = hello;
       else expect(hello).toEqual(defaultHello);
-      h.c.setEndpoint({ ...endpoint, protocol: 16 });
-      expect(h.instances[1].options.transparent_clear).toBe(
-        option ? true : undefined,
-      );
       h.c.dispose();
     }
     expect(() =>
-      mount(13, [], undefined, undefined, undefined, "yes" as never),
+      mount([], undefined, undefined, undefined, "yes" as never),
     ).toThrow(/transparentClear must be a boolean/);
   });
 
@@ -987,7 +894,6 @@ describe("endpoint protocol changes", () => {
     try {
       for (const value of [undefined, false, true, 0, 1, 15, 0xffff_ffff]) {
         const h = mount(
-          13,
           [],
           undefined,
           undefined,
@@ -1002,14 +908,6 @@ describe("endpoint protocol changes", () => {
         if (value === undefined) {
           expect(set).not.toHaveBeenCalled();
           expect(h.instances[0].set_draw_batching).not.toHaveBeenCalled();
-          h.c.setEndpoint({ ...endpoint, protocol: 14 });
-          expect(set).not.toHaveBeenCalled();
-          expect(h.instances[1].set_draw_batching).not.toHaveBeenCalled();
-          // Explicit false must override an unknown executor default, then survive rebuilding.
-          h.c.setDrawBatching?.(false);
-          expect(h.instances[1].set_draw_batching).toHaveBeenLastCalledWith(0);
-          h.c.setEndpoint(endpoint);
-          expect(h.instances[2].set_draw_batching).toHaveBeenLastCalledWith(0);
         } else {
           expect(h.instances[0].set_draw_batching).toHaveBeenLastCalledWith(
             typeof value === "number" ? value : value ? 1 : 0,
@@ -1029,7 +927,6 @@ describe("endpoint protocol changes", () => {
       for (const bad of [-1, 1.5, NaN, Infinity, 0x1_0000_0000, "yes"]) {
         expect(() =>
           mount(
-            13,
             [],
             undefined,
             undefined,
@@ -1046,7 +943,7 @@ describe("endpoint protocol changes", () => {
     }
   });
 
-  it("drawBatching survives replacement, retries frame settling and supports older glue", async () => {
+  it("drawBatching retries frame settling and supports older glue", async () => {
     const cores: WasmStreamCore[] = [];
     const original = WasmStreamCore.prototype.setDrawBatching;
     const set = vi
@@ -1056,7 +953,7 @@ describe("endpoint protocol changes", () => {
         original.call(this, mask);
       });
     try {
-      const h = mount(13);
+      const h = mount();
       h.c.setDrawBatching?.(true);
       h.c.connect();
       await vi.advanceTimersByTimeAsync(0);
@@ -1069,9 +966,8 @@ describe("endpoint protocol changes", () => {
       expect(core.settleParticles(1)).toBe(true);
       expect(core.settleParticles(1)).toBe(false);
       h.c.setDrawBatching?.(15);
-      h.c.setEndpoint({ ...endpoint, protocol: 14 });
-      expect(h.instances[1].set_draw_batching).toHaveBeenLastCalledWith(15);
-      h.instances[1].set_draw_batching = undefined;
+      expect(g.set_draw_batching).toHaveBeenLastCalledWith(15);
+      g.set_draw_batching = undefined;
       expect(() => h.c.setDrawBatching?.(false)).not.toThrow();
       expect(() => h.c.setDrawBatching?.(-1)).toThrow(/drawBatching/);
       h.c.dispose();
@@ -1084,7 +980,7 @@ describe("endpoint protocol changes", () => {
     const set = vi.spyOn(WasmStreamCore.prototype, "setStaticShaders");
     try {
       for (const on of [undefined, false, true]) {
-        const h = mount(13, [], undefined, undefined, undefined, undefined, on);
+        const h = mount([], undefined, undefined, undefined, undefined, on);
         h.c.connect();
         await vi.advanceTimersByTimeAsync(0);
         expect(set).toHaveBeenLastCalledWith(on ?? false);
@@ -1109,38 +1005,24 @@ describe("endpoint protocol changes", () => {
         expect(set).toHaveBeenCalledTimes(calls);
       }
       expect(() =>
-        mount(
-          13,
-          [],
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          "no" as never,
-        ),
+        mount([], undefined, undefined, undefined, undefined, "no" as never),
       ).toThrow(/staticShaders must be a boolean/);
     } finally {
       set.mockRestore();
     }
   });
 
-  it("staticShaders persists before connection and through replacement wasm instances", async () => {
-    const h = mount(13);
+  it("staticShaders stores the requested setting before connection", async () => {
+    const h = mount();
     h.c.setStaticShaders?.(true);
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
     expect(h.instances[0].set_static_shaders).toHaveBeenLastCalledWith(true);
-    h.c.setEndpoint({ ...endpoint, protocol: 14 });
-    expect(h.instances).toHaveLength(2);
-    expect(h.instances[1].set_static_shaders).toHaveBeenLastCalledWith(true);
-    h.c.setStaticShaders?.(false);
-    h.c.setEndpoint({ ...endpoint, protocol: 13 });
-    expect(h.instances[2].set_static_shaders).toHaveBeenLastCalledWith(false);
     h.c.dispose();
   });
 
   it("reapplies shader toggles on frame settling, retries pending work, and tolerates older glue", async () => {
-    const h = mount(13);
+    const h = mount();
     const settle = WasmStreamCore.prototype.settleParticles;
     const apply = WasmStreamCore.prototype.apply;
     const cores: WasmStreamCore[] = [];
@@ -1172,10 +1054,9 @@ describe("endpoint protocol changes", () => {
     set.mockRestore();
   });
 
-  it("backing scale validates, dedupes, wakes and survives creation and rebuilds", async () => {
+  it("backing scale validates, dedupes, wakes and applies before connection", async () => {
     const make = (scale?: number) =>
       mount(
-        13,
         [],
         undefined,
         undefined,
@@ -1223,12 +1104,6 @@ describe("endpoint protocol changes", () => {
           TypeError,
         );
       }
-      h.c.setEndpoint({ ...endpoint, protocol: 14 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(h.instances.at(-1)?.options.backing).toBe("0.25");
-      expect(h.instances.at(-1)?.set_backing_scale).toHaveBeenLastCalledWith(
-        0.25,
-      );
       h.c.dispose();
       expect(h.c.getBackingScale?.()).toBeNull();
       const calls = h.instances.at(-1)?.set_backing_scale.mock.calls.length;
@@ -1248,10 +1123,9 @@ describe("endpoint protocol changes", () => {
     }
   });
 
-  it("loadingPlaceholder validates and reaches core creation and protocol rebuilds", async () => {
+  it("loadingPlaceholder validates and reaches core creation", async () => {
     const make = (value?: "white" | "none") =>
       mount(
-        13,
         [],
         undefined,
         undefined,
@@ -1280,19 +1154,13 @@ describe("endpoint protocol changes", () => {
       expect(JSON.parse(conn.send.mock.calls[0][0])).not.toHaveProperty(
         "loadingPlaceholder",
       );
-      h.c.setEndpoint({ ...endpoint, protocol: 14 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(h.instances.at(-1)?.options.loading_placeholder).toBe(
-        value === "none" ? "none" : undefined,
-      );
       h.c.dispose();
     }
   });
 
-  it("preview requests its sizes in the hello and core and rejects protocol downgrades", async () => {
+  it("preview requests its sizes in the hello and core", async () => {
     for (const sizes of [undefined, {}, { page: 16, region: 0 }] as const) {
       const h = mount(
-        21,
         [],
         undefined,
         undefined,
@@ -1315,35 +1183,15 @@ describe("endpoint protocol changes", () => {
       expect(JSON.parse(conn.send.mock.calls[0][0]).loading_previews).toEqual(
         expected,
       );
-      expect(() => h.c.setEndpoint({ ...endpoint, protocol: 20 })).toThrow(
-        /protocol 21/,
-      );
       h.c.dispose();
     }
-    expect(() =>
-      mount(
-        20,
-        [],
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        "preview",
-      ),
-    ).toThrow(/protocol 21/);
   });
 
-  it("coverTiles validates, dedupes, wakes and persists before creation and rebuilds", async () => {
+  it("coverTiles validates, dedupes, wakes and persists before creation", async () => {
     const set = vi.spyOn(WasmStreamCore.prototype, "setCoverTiles");
     try {
       for (const initial of [undefined, false, true]) {
         const h = mount(
-          13,
           [],
           undefined,
           undefined,
@@ -1373,12 +1221,6 @@ describe("endpoint protocol changes", () => {
         expect(wake).toHaveBeenCalledTimes(1);
         expect(() => h.c.setCoverTiles?.("yes" as never)).toThrow(TypeError);
         h.c.setCoverTiles?.(false);
-        h.c.setEndpoint({ ...endpoint, protocol: 14 });
-        await vi.advanceTimersByTimeAsync(0);
-        expect(h.instances.at(-1)?.options.coverTiles).toBe(false);
-        expect(h.instances.at(-1)?.set_cover_tiles).toHaveBeenLastCalledWith(
-          false,
-        );
         h.c.dispose();
         const disposedCalls = set.mock.calls.length;
         h.c.setCoverTiles?.(true);
@@ -1386,7 +1228,6 @@ describe("endpoint protocol changes", () => {
       }
       expect(() =>
         mount(
-          13,
           [],
           undefined,
           undefined,
@@ -1409,7 +1250,6 @@ describe("endpoint protocol changes", () => {
       damageLimits: RenderStreamDamageLimits | null | undefined,
     ): ReturnType<typeof mount> =>
       mount(
-        13,
         [],
         undefined,
         undefined,
@@ -1476,12 +1316,11 @@ describe("endpoint protocol changes", () => {
     }
   });
 
-  it("damageRedraw validates and reaches creation, runtime and protocol rebuilds", async () => {
+  it("damageRedraw validates and reaches creation, runtime", async () => {
     const set = vi.spyOn(WasmStreamCore.prototype, "setDamageRedraw");
     try {
       for (const on of [undefined, false, true]) {
         const h = mount(
-          13,
           [],
           undefined,
           undefined,
@@ -1498,7 +1337,6 @@ describe("endpoint protocol changes", () => {
         );
         h.c.setDamageRedraw?.(true);
         expect(set).toHaveBeenLastCalledWith(true);
-        h.c.setEndpoint({ ...endpoint, protocol: 14 });
         h.c.setDamageRedraw?.(false);
         expect(set).toHaveBeenLastCalledWith(false);
         expect(() => h.c.setDamageRedraw?.("yes" as never)).toThrow(
@@ -1511,7 +1349,6 @@ describe("endpoint protocol changes", () => {
       }
       expect(() =>
         mount(
-          13,
           [],
           undefined,
           undefined,
@@ -1526,18 +1363,17 @@ describe("endpoint protocol changes", () => {
     }
   });
 
-  it("staticParticles reaches the core at creation, runtime, and after a protocol rebuild", async () => {
+  it("staticParticles reaches the core at creation, runtime", async () => {
     const set = vi.spyOn(WasmStreamCore.prototype, "setStaticParticles");
     try {
       for (const on of [undefined, false, true]) {
-        const h = mount(13, [], undefined, undefined, on);
+        const h = mount([], undefined, undefined, on);
         h.c.connect();
         await vi.advanceTimersByTimeAsync(0);
         expect(set).toHaveBeenLastCalledWith(on ?? false);
         expect(typeof h.c.setStaticParticles).toBe("function");
         h.c.setStaticParticles?.(true);
         expect(set).toHaveBeenLastCalledWith(true);
-        h.c.setEndpoint({ ...endpoint, protocol: 14 });
         h.c.setStaticParticles?.(false);
         expect(set).toHaveBeenLastCalledWith(false);
         h.c.dispose();
@@ -1545,7 +1381,7 @@ describe("endpoint protocol changes", () => {
         h.c.setStaticParticles?.(true);
         expect(set).toHaveBeenCalledTimes(calls);
       }
-      expect(() => mount(13, [], undefined, undefined, "no" as never)).toThrow(
+      expect(() => mount([], undefined, undefined, "no" as never)).toThrow(
         /staticParticles must be a boolean/,
       );
     } finally {
@@ -1556,7 +1392,7 @@ describe("endpoint protocol changes", () => {
   it("resets saver on visible, removes the listener on preset change and disposal", async () => {
     const reset = vi.spyOn(StreamLoop.prototype, "resetSaver");
     try {
-      const h = mount(18);
+      const h = mount();
       h.c.setPacing!("saver");
       h.c.connect();
       await vi.advanceTimersByTimeAsync(0);
@@ -1583,7 +1419,7 @@ describe("endpoint protocol changes", () => {
   });
 
   it("stores pacing before core load, then changes the live hello without rebuilding wasm", async () => {
-    const h = mount(18);
+    const h = mount();
     h.c.setPacing!("balanced");
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
@@ -1634,7 +1470,7 @@ describe("endpoint protocol changes", () => {
     const wake = vi.spyOn(StreamLoop.prototype, "wake");
     const setCap = vi.spyOn(StreamLoop.prototype, "setFrameCap");
     try {
-      const h = mount(13);
+      const h = mount();
       h.c.connect();
       await vi.advanceTimersByTimeAsync(0);
       h.open();
@@ -1678,40 +1514,14 @@ describe("endpoint protocol changes", () => {
     }
   });
 
-  it("leaves the 13 to 15 hints offers alone and switches /15 to /16 at the connection boundary", async () => {
-    const h = mount(15, [], true);
-    h.c.connect();
-    await vi.advanceTimersByTimeAsync(0);
-    h.open();
-    h.c.setEndpoint({ ...endpoint, protocol: 16 });
-    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([15, 16]);
-    expect(h.connections.at(-1)).toMatchObject({
-      sub: "render-stream.16",
-      builtFor: 16,
-    });
-    h.c.dispose();
-  });
-
-  it("refuses resourceHints below protocol 13, at creation and on setEndpoint", async () => {
-    expect(() => mount(12, [], true)).toThrow(
-      /resourceHints needs protocol 13/,
-    );
-    const h = mount(13, [], true);
-    expect(() => h.c.setEndpoint({ ...endpoint, protocol: 12 })).toThrow(
-      /resourceHints needs protocol 13/,
-    );
-    h.c.dispose();
-  });
-
   it("keeps the core and payloads for URL-only changes and a transport backoff reconnect", async () => {
-    const h = mount(13);
+    const h = mount();
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
     h.open();
     h.instances[0].payloads.add("resident");
     h.c.setEndpoint({
       ...endpoint,
-      protocol: 13,
       url: "ws://127.0.0.1:2/render-stream",
     });
     const conn = h.open();
@@ -1727,7 +1537,7 @@ describe("endpoint protocol changes", () => {
     expect(h.connections).toHaveLength(3);
     expect(
       h.connections.every(
-        (c) => c.builtFor === 13 && c.sub === "render-stream.13",
+        (c) => c.builtFor === 24 && c.sub === "render-stream.24",
       ),
     ).toBe(true);
     expect(h.instances).toHaveLength(1);
@@ -1737,23 +1547,23 @@ describe("endpoint protocol changes", () => {
     h.c.dispose();
   });
 
-  it("defers an idle client's new protocol until connect", async () => {
-    const h = mount(12);
-    h.c.setEndpoint({ ...endpoint, protocol: 13 });
+  it("defers an idle client's new URL until connect", async () => {
+    const h = mount();
+    h.c.setEndpoint({ ...endpoint, url: "ws://127.0.0.1:2/render-stream" });
     expect(h.instances).toHaveLength(0);
     expect(h.connections).toHaveLength(0);
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
-    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([13]);
+    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([24]);
     expect(h.connections[0]).toMatchObject({
-      sub: "render-stream.13",
-      builtFor: 13,
+      sub: "render-stream.24",
+      builtFor: 24,
     });
     h.c.dispose();
   });
 
-  it("defers an ended client's new protocol while keeping its live core until connect", async () => {
-    const h = mount(12);
+  it("defers an ended client's new URL while keeping its live core until connect", async () => {
+    const h = mount();
     h.c.connect();
     await vi.advanceTimersByTimeAsync(0);
     const conn = h.open();
@@ -1764,94 +1574,19 @@ describe("endpoint protocol changes", () => {
     conn.events.close(1000, "end seen");
     await vi.advanceTimersByTimeAsync(20);
     expect(h.statuses.at(-1)).toEqual({ kind: "ended" });
-    h.c.setEndpoint({ ...endpoint, protocol: 13 });
-    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([12]);
+    h.c.setEndpoint({ ...endpoint, url: "ws://127.0.0.1:2/render-stream" });
+    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([24]);
     expect(h.instances[0].free).not.toHaveBeenCalled();
     expect(h.connections).toHaveLength(1);
     h.c.connect();
-    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([12, 13]);
-    expect(h.instances[0].free).toHaveBeenCalledTimes(1);
+    expect(h.instances.map((g) => g.options.live_protocol)).toEqual([24]);
+    expect(h.instances[0].free).not.toHaveBeenCalled();
     expect(h.connections.at(-1)).toMatchObject({
-      sub: "render-stream.13",
-      builtFor: 13,
+      sub: "render-stream.24",
+      builtFor: 24,
     });
     h.open();
     h.c.dispose();
-  });
-
-  it.each([
-    [false, false],
-    [false, true],
-    [true, false],
-    [true, true],
-  ])("stops after a rebuild failure (no WebGL2: %s, extension: %s), and connect can retry", async (noWebgl, extension) => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const h = mount(
-      12,
-      extension
-        ? [
-            {
-              id: "filters",
-              onSession: (s) => {
-                s.mouseFilter(7, "stop");
-                s.pickOrder("tree");
-              },
-            },
-          ]
-        : [],
-    );
-    h.c.connect();
-    await vi.advanceTimersByTimeAsync(0);
-    const conn = h.open();
-    h.draw(conn);
-    expect(h.c.clientToGame(1, 1)?.item, JSON.stringify(h.statuses)).toBe(7);
-    conn.events.message(new Uint8Array([2]).buffer);
-    const probe = vi
-      .spyOn(HTMLCanvasElement.prototype, "getContext")
-      .mockReturnValue(
-        noWebgl
-          ? null
-          : ({
-              getExtension: () => null,
-            } as unknown as WebGL2RenderingContext),
-      );
-    try {
-      h.refuseBuild(true);
-      expect(() =>
-        h.c.setEndpoint({ ...endpoint, protocol: 13 }),
-      ).not.toThrow();
-      expect(h.statuses.at(-1)).toMatchObject({
-        kind: "failed",
-        reason: noWebgl ? "no-webgl2" : "core-load-failed",
-      });
-      expect(h.instances[0].free).toHaveBeenCalledTimes(1);
-      expect(h.connections).toHaveLength(1);
-      expect(h.c.toGame(1, 1)).toBeNull();
-      expect(h.c.clientToGame(1, 1)).toBeNull();
-      expect(pointerTargetResolver(h.c)(1, 1)).toBeNull();
-      expect(error).not.toHaveBeenCalled();
-      expect(vi.getTimerCount()).toBe(0);
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(h.connections).toHaveLength(1);
-      h.refuseBuild(false);
-      h.c.connect();
-      expect(h.instances.map((g) => g.options.live_protocol)).toEqual([12, 13]);
-      expect(h.connections.at(-1)).toMatchObject({
-        sub: "render-stream.13",
-        builtFor: 13,
-      });
-      h.draw(h.open());
-      expect(h.c.clientToGame(1, 1)?.item).toBe(7);
-      expect(h.instances[1].to_game).toHaveBeenCalledWith(1, 1);
-      expect(pointerTargetResolver(h.c)(1, 1)).toBeNull();
-      expect(h.instances[1].hit_test).toHaveBeenCalledWith(1, 1);
-      expect(error).not.toHaveBeenCalled();
-      h.c.dispose();
-      expect(h.instances.map((g) => g.free.mock.calls.length)).toEqual([1, 1]);
-    } finally {
-      probe.mockRestore();
-      error.mockRestore();
-    }
   });
 });
 

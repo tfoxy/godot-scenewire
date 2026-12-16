@@ -88,7 +88,7 @@ const LEGS = [
   "fault-no-resources/capture",
   "sabotage-registry-queue-drop/capture",
 ];
-const SINKS = ["recording.rs12", "recording-patch.rs12"] as const;
+const SINKS = ["recording.rs24", "recording-patch.rs24"] as const;
 
 export interface CaptureResult {
   rendering_method?: string;
@@ -231,13 +231,13 @@ async function loadResRecording(
     return { error: `${SINKS[0]} missing` };
   }
   try {
-    return { rec: resolveRecording(data, 12) };
+    return { rec: resolveRecording(data, 24) };
   } catch (e) {
     return { error: `${SINKS[0]}: ${(e as Error).message}` };
   }
 }
 
-/** Both /12 sinks validated through the TypeScript validator. */
+/** Both /24 sinks validated through the TypeScript validator. */
 async function validateSinkProblems(legDir: string): Promise<string[]> {
   const problems: string[] = [];
   for (const sink of SINKS) {
@@ -248,7 +248,7 @@ async function validateSinkProblems(legDir: string): Promise<string[]> {
       problems.push(`${sink}: missing`);
       continue;
     }
-    const errors = validateRecording(data, 12);
+    const errors = validateRecording(data, 24);
     if (errors.length > 0) problems.push(`${sink}: ${errors[0].slice(0, 240)}`);
   }
   return problems;

@@ -1,20 +1,18 @@
 // Credit window tests for the live hub (src/rs_live.cpp).
 //
-//
 // 1. Window-1 identity. Seeded scenarios drive the hub at credit window 1 through a modelled
 //    receiver (acks at every stage with random delays and stalls, stale and foreign acks,
-//    resyncs, inline and out-of-band payloads, rate control, two connections, /6 and /7, and the
+//    resyncs, inline and out-of-band payloads, rate control, two connections, and the
 //    drop-message, ignore-credit and stale-coalesce sabotages), and write a transcript of every
 //    observable output: each message the transport was handed (record metas and body digests),
 //    each close, the pins after every frame, the live logs and taps, and the live summary. Stream
 //    ids are random and the end record carries wall-clock encode costs, so both are normalized;
-//    nothing else is. The transcripts' sha256 are pinned in test/golden/live-window1-transcripts
-//    .txt, recorded from the hub before G7q: window 1 is byte for byte what it was.
+//    nothing else is. test/golden/live-window1-transcripts.txt pins the protocol 24 transcripts.
 //    GRC_WRITE_TRANSCRIPTS=1 prints the current digests instead of comparing (to record them).
-// 2. Window 2 (G7q): the grant, two in flight, the window's credit per seq, a resync of the
+// 2. Window 2: the grant, two in flight, the window's credit per seq, a resync of the
 //    earlier seq discarding the later one, pins over every in-flight transaction, the receiver
 //    applying both in one frame, and the window-overrun sabotage.
-// 3. /18 windows 4 and 8: pinned seeded transcripts, RTT adaptation at several host cadences,
+// 3. Windows 4 and 8: pinned seeded transcripts, RTT adaptation at several host cadences,
 //    shrinkage below the outstanding count, stale repetition and both LF1 hold phases.
 // Driven through a fake transport: no socket, no engine.
 
@@ -119,7 +117,8 @@ std::vector<Record> records_from(const std::vector<std::uint8_t> &b, std::size_t
 }
 
 bool starts_with_magic(const std::vector<std::uint8_t> &b) {
-  return b.size() >= 8 && b[0] == 'G' && b[1] == 'R' && b[2] == 'S';
+  static const auto expected = magic(ProtocolVersion::V24);
+  return b.size() >= expected.size() && std::equal(expected.begin(), expected.end(), b.begin());
 }
 
 std::vector<Record> message_records(const std::vector<std::uint8_t> &b) {
@@ -180,40 +179,25 @@ std::string resync(const std::string &stream_id, std::uint64_t seq) {
          std::to_string(seq) + R"(,"reason":"test"})";
 }
 
-std::string hello(int version, const char *stage, int window) {
-  if (version >= 16) {
-    return std::string(R"({"type":"hello","protocol":"render-stream/)") +
-           std::to_string(version) +
-           R"(","receiver":"gate12-native","receiver_kind":"native","credit_stage":")" +
-           stage + R"(","credit_window":)" + std::to_string(window) +
-           R"(,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"})";
-  }
-  if (version == 7) {
-    return std::string(
-               R"({"type":"hello","protocol":"render-stream/7","receiver":"model","receiver_kind":"gsw-canvas","credit_stage":")") +
-           stage + R"(","credit_window":)" + std::to_string(window) +
-           R"(,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000})";
-  }
-  return std::string(R"({"type":"hello","protocol":"render-stream/)") + std::to_string(version) +
-         R"(","receiver":"model","credit_stage":")" + stage +
-         R"(","inbound_buffer_bytes":16777216})";
+std::string hello(const char *stage, int window) {
+  return std::string(R"({"type":"hello","protocol":"render-stream/24","receiver":"native","receiver_kind":"native","credit_stage":")") +
+         stage + R"(","credit_window":)" + std::to_string(window) +
+         R"(,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"})";
 }
 
-Session make_template(ProtocolVersion version, Delivery delivery) {
+Session make_template(Delivery delivery) {
   Session tmpl = golden::golden_session(Encoding::Full, std::string(), golden::kFullSessionId,
                                         delivery);
   tmpl.stream = StreamInfo();
-  tmpl.version = version;
+  tmpl.version = ProtocolVersion::V24;
   return tmpl;
 }
 
-// Golden state `n` (1..8) at `version`, with payload bytes for its ok image textures when
-// `payloads` (any bytes: the hub packages them, it never decodes them).
-Captured state_at(int n, ProtocolVersion version, bool payloads) {
+// Golden state n (1..8), optionally with bodies for its available image textures.
+Captured state_at(int n, bool payloads) {
   Captured c;
-  // Keep the original triangle count in the pinned legacy window transcripts.
-  c.state = golden::state(n, version == ProtocolVersion::V24 ? 1 : 3);
-  c.state.version = version;
+  c.state = golden::state(n);
+  c.state.version = ProtocolVersion::V24;
   if (payloads) {
     for (const TextureEntry &t : c.state.textures) {
       if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok && t.has_hash) {
@@ -243,9 +227,8 @@ constexpr std::uint64_t kHostPeriodNs = 16666667ULL;
 // ----------------------------------------------------------------- the modelled receiver
 
 struct ConnSpec {
-  int version = 2;          // the hello's protocol version (7: a render-stream.7 connection)
   const char *stage = "submitted";
-  int window = 1;           // /7 only: the hello's credit_window
+  int window = 1;
   std::uint64_t open_frame = 1;
   std::uint64_t hello_frame = 2;  // 0: never sends a hello
   std::uint64_t close_frame = 0;  // the receiver closes at this frame (0: at the end)
@@ -262,7 +245,6 @@ struct Scenario {
   std::string name;
   std::uint64_t seed = 1;
   LiveConfig config = window1_config();
-  ProtocolVersion template_version = ProtocolVersion::V2;
   Delivery delivery = Delivery::OutOfBand;
   bool payloads = false;
   int frames = 240;
@@ -341,10 +323,10 @@ void run_scenario(const Scenario &sc, Outcome *out) {
   config.tap_dir = std::string(GRC_TEST_TMP_DIR) + "/window/" + sc.name;
   std::remove((config.tap_dir + "/live-1.jsonl").c_str());
   std::remove((config.tap_dir + "/live-2.jsonl").c_str());
-  std::remove((config.tap_dir + "/stream-1.rs2").c_str());
-  std::remove((config.tap_dir + "/stream-2.rs2").c_str());
+  std::remove((config.tap_dir + "/stream-1.rs24").c_str());
+  std::remove((config.tap_dir + "/stream-2.rs24").c_str());
   FakeTransport &transport = out->transport;
-  Hub hub(&transport, config, make_template(sc.template_version, sc.delivery));
+  Hub hub(&transport, config, make_template(sc.delivery));
   Lcg rng(sc.seed);
   std::vector<ModelConn> conns;
   for (std::size_t i = 0; i < sc.conns.size(); ++i) {
@@ -386,11 +368,7 @@ void run_scenario(const Scenario &sc, Outcome *out) {
         continue;
       }
       if (frame == m.spec.open_frame) {
-        const char *subprotocol = m.spec.version == 18 ? kSubprotocolV18
-                                  : m.spec.version == 17 ? kSubprotocolV17
-                                  : m.spec.version == 16 ? kSubprotocolV16
-                                  : m.spec.version == 7 ? kSubprotocolV7 : "";
-        hub.on_event(opened(m.id, subprotocol, now - 1000), frame);
+        hub.on_event(opened(m.id, kSubprotocolV24, now - 1000), frame);
         for (const ConnectionSummary &s : hub.summaries()) {
           if (s.connection == static_cast<std::uint32_t>(&m - conns.data() + 1)) {
             m.sid = s.stream_id;
@@ -399,7 +377,7 @@ void run_scenario(const Scenario &sc, Outcome *out) {
         sids[static_cast<std::size_t>(&m - conns.data())] = m.sid;
       }
       if (m.spec.hello_frame != 0 && frame == m.spec.hello_frame) {
-        hub.on_event(text(m.id, hello(m.spec.version, m.spec.stage, m.spec.window), now - 900),
+        hub.on_event(text(m.id, hello(m.spec.stage, m.spec.window), now - 900),
                      frame);
       }
       const auto range = m.due.equal_range(frame);
@@ -419,7 +397,7 @@ void run_scenario(const Scenario &sc, Outcome *out) {
       state_n = 1 + static_cast<int>(rng.below(8));
       ++epoch;
     }
-    const Captured snapshot = state_at(state_n, sc.template_version, sc.payloads);
+    const Captured snapshot = state_at(state_n, sc.payloads);
     const bool wants = hub.wants_snapshot(frame, now);
     hub.on_frame(frame, now, wants ? &snapshot : nullptr, epoch, 1000);
     tr << "F " << frame << " wants " << (wants ? 1 : 0) << " base " << pins_line(hub.base_payloads())
@@ -485,7 +463,7 @@ void run_scenario(const Scenario &sc, Outcome *out) {
   for (std::size_t i = 1; i <= conns.size(); ++i) {
     const std::string n = std::to_string(i);
     tr << "L " << n << "\n" << scrub(read_file(config.tap_dir + "/live-" + n + ".jsonl"), sids);
-    const std::string tap = read_file(config.tap_dir + "/stream-" + n + ".rs2");
+    const std::string tap = read_file(config.tap_dir + "/stream-" + n + ".rs24");
     const std::vector<std::uint8_t> tap_bytes(tap.begin(), tap.end());
     tr << "R " << n << "\n";
     for (const Record &r : message_records(tap_bytes)) {
@@ -589,37 +567,31 @@ std::vector<Scenario> window1_scenarios() {
     out.push_back(s);
   }
   {
-    // /6 and /7 on one hub, each at window 1: the /7 one asks for 2 under an explicit
-    // GRC_LIVE_CREDIT_WINDOW_MAX=1 (granted 1), and a second /7 asks for 1.
+    // Both viewers get window 1 when one asks for 1 and the other asks for 2.
     Scenario s;
-    s.name = "v6-v7-window1";
+    s.name = "two-viewers-window1";
     s.seed = 19;
-    s.template_version = ProtocolVersion::V6;
     s.config.publish_period_ns = 1000000000ULL / 60;
     s.config.publish_target_fps = 60;
-    ConnSpec six;
-    six.version = 6;
-    ConnSpec seven;
-    seven.version = 7;
-    seven.window = 2;
-    seven.open_frame = 5;
-    seven.hello_frame = 6;
-    s.conns = {six, seven};
+    ConnSpec first;
+    ConnSpec second;
+    second.window = 2;
+    second.open_frame = 5;
+    second.hello_frame = 6;
+    s.conns = {first, second};
     s.stale_odds = 11;
     s.resync_odds = 41;
     out.push_back(s);
   }
   {
     Scenario s;
-    s.name = "v7-max2-asks1";
+    s.name = "max2-asks1";
     s.seed = 20;
-    s.template_version = ProtocolVersion::V6;
     s.config.credit_window_max = 2;
     s.payloads = true;
-    ConnSpec seven;
-    seven.version = 7;
-    seven.window = 1;
-    s.conns = {seven};
+    ConnSpec second;
+    second.window = 1;
+    s.conns = {second};
     s.max_delay = 3;
     s.resync_odds = 23;
     out.push_back(s);
@@ -671,7 +643,7 @@ void test_window1_transcripts() {
 
 // ----------------------------------------------------------------- window 2 (G7q)
 
-// A /7 hub with GRC_LIVE_CREDIT_WINDOW_MAX=2 and one connection asking for `window`.
+// A hub with GRC_LIVE_CREDIT_WINDOW_MAX=2 and one connection asking for `window`.
 struct W2Rig {
   FakeTransport transport;
   Hub hub;
@@ -681,9 +653,9 @@ struct W2Rig {
   std::string sid;
   explicit W2Rig(int window, LiveConfig config = LiveConfig(), const char *stage = "submitted")
       : hub(&transport, with_max2(std::move(config)),
-            make_template(ProtocolVersion::V6, Delivery::OutOfBand)) {
-    hub.on_event(opened(1, kSubprotocolV7, 0), 0);
-    hub.on_event(text(1, hello(7, stage, window), 0), 0);
+            make_template(Delivery::OutOfBand)) {
+    hub.on_event(opened(1, kSubprotocolV24, 0), 0);
+    hub.on_event(text(1, hello(stage, window), 0), 0);
     sid = hub.summaries().at(0).stream_id;
   }
   static LiveConfig with_max2(LiveConfig config) {
@@ -694,7 +666,7 @@ struct W2Rig {
   void step(int n) {
     ++frame;
     ++epoch;
-    const Captured snapshot = state_at(n, ProtocolVersion::V6, payloads);
+    const Captured snapshot = state_at(n, payloads);
     const std::uint64_t now = frame * kHostPeriodNs;
     hub.on_frame(frame, now, hub.wants_snapshot(frame, now) ? &snapshot : nullptr, epoch, 1000);
   }
@@ -842,7 +814,7 @@ void test_window2_pins_every_in_flight() {
   // States with different ok image payloads: the pins are the union over the two in flight.
   const auto hashes = [](int n) {
     std::set<std::string> out;
-    for (const auto &entry : state_at(n, ProtocolVersion::V6, true).payloads) {
+    for (const auto &entry : state_at(n, true).payloads) {
       out.insert(entry.first);
     }
     return out;
@@ -972,15 +944,11 @@ void test_window2_stale_coalesce_held() {
 
 // Seeded receiver runs: the outstanding count stays within the grant, every patch bases on
 // the previous send, and resyncs and stalls preserve the pinned transcript.
-void test_window_model(int version, int window) {
+void test_window_model(int window) {
   for (std::uint64_t seed = 31; seed < 37; ++seed) {
     Scenario s;
-    s.name = (version == 16 || version == 17 ? "v" + std::to_string(version) + "-" : "") +
-             "w" + std::to_string(window) + "-model-" + std::to_string(seed);
+    s.name = "w" + std::to_string(window) + "-model-" + std::to_string(seed);
     s.seed = seed;
-    s.template_version = version == 18 ? ProtocolVersion::V18
-                         : version == 17 ? ProtocolVersion::V17
-                         : version == 16 ? ProtocolVersion::V16 : ProtocolVersion::V6;
     s.config.credit_window_max = window;
     if (seed % 2 == 0) {
       s.config.publish_period_ns = 1000000000ULL / 60;
@@ -988,7 +956,6 @@ void test_window_model(int version, int window) {
     }
     s.payloads = seed % 3 == 0;
     ConnSpec c;
-    c.version = version;
     c.window = window;
     c.stage = seed % 3 == 1 ? "applied" : "submitted";
     s.conns = {c};
@@ -1044,11 +1011,11 @@ void test_current_window_hellos() {
     FakeTransport transport;
     LiveConfig config;
     config.credit_window_max = window;
-    Hub hub(&transport, config, make_template(ProtocolVersion::V24, Delivery::OutOfBand));
+    Hub hub(&transport, config, make_template(Delivery::OutOfBand));
     hub.on_event(opened(1, "render-stream.24", 0), 0);
     hub.on_event(text(1, hello, 0), 0);
     const auto step = [&](int frame) {
-      auto snapshot = state_at(1 + frame % 8, ProtocolVersion::V24, false);
+      auto snapshot = state_at(1 + frame % 8, false);
       // The window-8 hello requests tweens, so use a snapshot captured with the grant.
       snapshot.tweens = std::make_shared<const grc::rs::tweens::Frame>();
       const auto now = frame * kHostPeriodNs;
@@ -1083,27 +1050,24 @@ void test_current_window_hellos() {
   }
 }
 
-// /18 rig: exact host-clock event times, independent of wall time or the receiver's t_us.
+// Adaptive credit rig: exact host-clock event times, independent of wall time or the receiver's t_us.
 struct WideRig {
   FakeTransport transport;
   Hub hub;
   std::uint64_t frame = 0;
   std::uint64_t now = 0;
   std::string sid;
-  explicit WideRig(int window, LiveConfig config = LiveConfig(), int version = 18,
+  explicit WideRig(int window, LiveConfig config = LiveConfig(),
                    const char *stage = "submitted")
-      : hub(&transport, std::move(config),
-            make_template(version == 19 ? ProtocolVersion::V19 : version == 18 ? ProtocolVersion::V18
-                          : version == 17 ? ProtocolVersion::V17 : ProtocolVersion::V16,
-                          Delivery::OutOfBand)) {
-    hub.on_event(opened(1, version == 19 ? "render-stream.19" : version == 18 ? kSubprotocolV18 : version == 17 ? kSubprotocolV17 : kSubprotocolV16, 0), 0);
-    hub.on_event(text(1, hello(version, stage, window), 0), 0);
+      : hub(&transport, std::move(config), make_template(Delivery::OutOfBand)) {
+    hub.on_event(opened(1, kSubprotocolV24, 0), 0);
+    hub.on_event(text(1, hello(stage, window), 0), 0);
     sid = hub.summaries().at(0).stream_id;
   }
   void step(std::uint64_t interval = kHostPeriodNs) {
     now += interval;
     ++frame;
-    const Captured snapshot = state_at(1 + static_cast<int>(frame % 8), ProtocolVersion::V18, false);
+    const Captured snapshot = state_at(1 + static_cast<int>(frame % 8), false);
     hub.on_frame(frame, now, hub.wants_snapshot(frame, now) ? &snapshot : nullptr, frame, 0);
   }
   void credit(std::uint64_t seq, std::uint64_t at) {
@@ -1112,80 +1076,9 @@ struct WideRig {
   ConnectionSummary summary() const { return hub.summaries().at(0); }
 };
 
-void test_v18_availability(int host_version = 18) {
-  grc::rs::Gate8Policy policy;
-  std::string error;
-  check(grc::rs::parse_gate8_policy(host_version == 19 ? "19" : "18", nullptr, nullptr, nullptr, &policy, &error),
-        "availability: selected host policy parses");
-  const auto protocols = grc::rs::gate8_live_subprotocols(policy);
-  const auto expected = host_version == 19
-      ? std::vector<std::string>{"render-stream.19", kSubprotocolV18, kSubprotocolV17, kSubprotocolV16}
-      : std::vector<std::string>{kSubprotocolV18, kSubprotocolV17, kSubprotocolV16};
-  check(protocols == expected,
-        "availability: selected host offers exact descending version range");
-  FakeTransport transport;
-  LiveConfig config;
-  config.credit_window_max = 8;
-  Hub hub(&transport, config, make_template(policy.file_version, Delivery::OutOfBand));
-  for (int version : {17, 16}) {
-    const std::string protocol = "render-stream." + std::to_string(version);
-    const bool offered = std::find(protocols.begin(), protocols.end(), protocol) != protocols.end();
-    check(offered, "availability: /" + std::to_string(version) + " client can select its protocol");
-    if (!offered) continue;
-    const auto id = static_cast<std::uint32_t>(version);
-    hub.on_event(opened(id, protocol, 0), 0);
-    hub.on_event(text(id, hello(version, "submitted", 2), 0), 0);
-    // A /18-enabled host still refuses the widened range on older connections.
-    hub.on_event(opened(id + 100, protocol, 0), 0);
-    hub.on_event(text(id + 100, hello(version, "submitted", 3), 0), 0);
-  }
-  check(hub.summaries().size() == 4, "availability: both older clients reach the /18 host");
-  std::map<std::uint64_t, std::uint64_t> acked;
-  for (std::uint64_t frame = 1; frame <= 180; ++frame) {
-    const auto now = frame * kHostPeriodNs;
-    const Captured snapshot = state_at(1 + static_cast<int>(frame % 8), ProtocolVersion::V18, false);
-    hub.on_frame(frame, now, &snapshot, frame, 0);
-    if (frame % 2 == 0) {
-      for (const auto &s : hub.summaries()) {
-        if (!s.error_sent.empty()) continue;
-        // Two sequences share each draw timestamp, enough to trigger /18 pacing.
-        while (acked[s.connection] < s.sent) {
-          hub.on_event(text(static_cast<std::uint32_t>(s.version), ack(s.stream_id, ++acked[s.connection],
-                           "submitted", 1000000 + now / 1000), now + 1), frame);
-        }
-      }
-    }
-  }
-  for (const auto &s : hub.summaries()) {
-    if (!s.error_sent.empty()) {
-      check(s.error_sent == "protocol" && s.sent == 0,
-            "availability: older hello window 3 is refused before sending");
-      continue;
-    }
-    check(s.error_sent.empty() && s.credit_window == 2 && s.max_in_flight == 2,
-          "availability: older hello is accepted with at most two in flight");
-    check(s.sent == 180,
-          "availability: older client draws never pace the /18-enabled host");
-    const auto first = std::find_if(transport.sent.begin(), transport.sent.end(), [&](const Sent &sent) {
-      return sent.kind == Sent::Binary && sent.conn == static_cast<std::uint32_t>(s.version);
-    });
-    check(first != transport.sent.end(), "availability: older client receives a session");
-    if (first != transport.sent.end()) {
-      const auto records = message_records(first->bytes);
-      check(!records.empty() && has(records.front().meta,
-                "\"protocol\":\"render-stream/" + std::to_string(s.version) + "\"") &&
-                has(records.front().meta, "\"credit_window\":2"),
-            "availability: session uses the client's version and grant");
-    }
-  }
-  check(!has(hub.summary_json(), "\"pace_period_us\"") &&
-            !has(hub.summary_json(), "\"coalesced_share\""),
-        "availability: older connections retain their telemetry shape");
-}
-
-void test_wide_window_adapts_and_sustains(int version = 18) {
+void test_wide_window_adapts_and_sustains() {
   for (int grant : {4, 8}) {
-    WideRig rig(grant, LiveConfig(), version);
+    WideRig rig(grant);
     rig.step();
     rig.step();
     rig.step();
@@ -1329,7 +1222,7 @@ void test_wide_window_hold_and_sabotages() {
 void test_slow_draws_bound_in_flight_and_host_sends() {
   for (const unsigned hz : {20, 30}) {
     for (const std::uint64_t phase : {1ULL, 8188028ULL, 16000000ULL}) {
-      WideRig rig(8, LiveConfig(), 18, "applied");
+      WideRig rig(8, LiveConfig(), "applied");
       std::uint64_t applied = 0, submitted = 0, received = 0;
       std::uint64_t coalesced_draws = 0;
       std::uint64_t next_draw = phase;
@@ -1431,12 +1324,6 @@ void test_backlog_sent_frames() {
 }
 
 int main(int argc, char **argv) {
-  if (argc == 2 && std::string(argv[1]) == "--availability-only") {
-    test_v18_availability();
-    test_v18_availability(19);
-    std::printf("rs18_availability: %d checks, %d failures\n", g_checks, g_failures);
-    return g_failures == 0 ? 0 : 1;
-  }
   // HC5: `--formation=thread` runs every hub here through the encode thread (each frame callback
   // waiting for its own jobs, so the fake transport is read as before): the same checks hold.
   for (int i = 1; i < argc; ++i) {
@@ -1448,7 +1335,6 @@ int main(int argc, char **argv) {
   grc::make_directories(std::string(GRC_TEST_TMP_DIR) + "/w2");
   test_slow_draws_bound_in_flight_and_host_sends();
   test_wide_window_adapts_and_sustains();
-  test_wide_window_adapts_and_sustains(19);
   test_wide_window_measures_callback_period();
   test_wide_stale_coalesce_repeats();
   test_wide_window_caps_and_shrinks();
@@ -1458,11 +1344,9 @@ int main(int argc, char **argv) {
   test_window2_resync_earlier_seq();
   test_window2_pins_every_in_flight();
   test_window_overrun_sabotage();
-  test_window_model(7, 2);
-  test_window_model(16, 2);
-  test_window_model(17, 2);
-  test_window_model(18, 4);
-  test_window_model(18, 8);
+  test_window_model(2);
+  test_window_model(4);
+  test_window_model(8);
   test_current_window_hellos();
   test_window2_stale_coalesce_held();
   test_hold_view();

@@ -34,8 +34,8 @@
 //                                                shots/step-<k>.png, steps.jsonl
 //   <leg>/host/     a live host on G5f's timeline: recording.rs2, recording-patch.rs2, store/,
 //                   steps.jsonl, evidence/{result,live,live-summary}.json,
-//                   evidence/resources.jsonl, tap/stream-1.rs2, tap/live-1.jsonl
-//   <leg>/receiver/ its live receiver: applied.json, received.rs2, cache/, shots/seq-<n>.png
+//                   evidence/resources.jsonl, tap/stream-1.rs24, tap/live-1.jsonl
+//   <leg>/receiver/ its live receiver: applied.json, received.rs24, cache/, shots/seq-<n>.png
 // Legs: live-mesh, live-mesh-warm (receiver on live-mesh's cache, mode warm), live-mesh-stall
 // (RS_RECEIVER_STALL=1:2000 after step 1), sabotage-mesh-stale-coalesce (the same stall, host
 // GRC_SABOTAGE=stale-coalesce from step 1's frame).
@@ -254,9 +254,9 @@ export async function loadG5fLeg(
   const host = await loadHost(join(legDir, "host"));
   const receiverDir = join(legDir, "receiver");
   // loadHost (gate2c-checks.ts) loads the host's own evidence only; the receiver's copy of each
-  // connection's stream (received.rs2, received-<n>.rs2) is this leg's, not the host's.
+  // connection's stream (received.rs24, received-<n>.rs2) is this leg's, not the host's.
   for (const c of host.connections) {
-    const name = receivedFileName(receiverDir, c.n);
+    const name = receivedFileName(c.n);
     const r = await loadResolved(join(receiverDir, name));
     c.received = r.present ? r : null;
   }
@@ -571,7 +571,7 @@ export async function classifyG5fLeg(
       fire("capture-failure", `resources.jsonl ${host.hook.problem}`);
     for (const c of host.connections) {
       if (!c.tap.present)
-        fire("capture-failure", `tap/stream-${c.n}.rs2 missing`);
+        fire("capture-failure", `tap/stream-${c.n}.rs24 missing`);
     }
   }
   // 2. unsupported
@@ -696,10 +696,7 @@ export function checkLiveTapEqualsReceivedMesh(evals: Evals): G2bCheck {
     problems,
     notes.join(", "),
     G5F_LEGS.map((l) =>
-      join(
-        evals.get(l.leg)?.e.receiverDir ?? l.leg,
-        receivedFileName(evals.get(l.leg)?.e.receiverDir ?? l.leg),
-      ),
+      join(evals.get(l.leg)?.e.receiverDir ?? l.leg, receivedFileName()),
     ),
   );
 }
@@ -1132,7 +1129,7 @@ export async function checkWarmHostNoGetsMesh(evals: Evals): Promise<G2bCheck> {
     problems.push("live-mesh-warm or live-mesh not evaluated");
   else {
     const w = warmCacheReport(live, warm);
-    detail = `${w.gets} GETs, ${w.hits} cache hits = ${w.cachedNamed} payloads its wire named that live-mesh's cache holds${w.uncachedNamed.length > 0 ? ` (${w.uncachedNamed.length} named, not cached: ${w.uncachedNamed.map((h) => h.slice(0, 12)).join(",")})` : ""}, shots equal reference-live's`;
+    detail = `${w.gets} GETs, ${w.hits} cache hits for ${w.cachedNamed} previously cached hashes named on the wire${w.uncachedNamed.length > 0 ? ` (${w.uncachedNamed.length} named, not cached: ${w.uncachedNamed.map((h) => h.slice(0, 12)).join(",")})` : ""}, shots equal reference-live's`;
     if (warm.e.applied?.cache?.mode === "http-cache") {
       // G7l: a browser receiver's cache is the cold leg's profile's HTTP cache, which it fetches through: it fetches every payload its wire names, and the host
       // must have answered a GET for exactly the ones live-mesh never fetched.
@@ -1170,7 +1167,8 @@ export async function checkWarmHostNoGetsMesh(evals: Evals): Promise<G2bCheck> {
           problems.push(
             `the warm receiver fetched ${h.slice(0, 12)}, which ${w.liveCache.has(h) ? "live-mesh's cache already holds" : "its own wire never named"}`,
           );
-      if (w.hits !== w.cachedNamed)
+      // /24 can look up a cached payload again after retiring its last live use.
+      if (w.hits === null || w.hits < w.cachedNamed)
         problems.push(
           `${w.hits} cache hits, but its wire named ${w.cachedNamed} payloads live-mesh's cache holds (live-mesh fetched ${w.liveCache.size})`,
         );
@@ -1190,7 +1188,7 @@ export async function checkWarmHostNoGetsMesh(evals: Evals): Promise<G2bCheck> {
   }
   return check(
     "warm-host-no-gets",
-    "live-mesh-warm (a new host and a new receiver on live-mesh's cache, mode warm): the receiver hits its cache once per payload its own wire names that live-mesh fetched, and fetches (and the host answers a GET for) only payloads its wire names that live-mesh never fetched -- none on a quiet machine, where both legs' wires carry every DF frame; under load each leg's wire carries a different subset of DF's per-frame surfaces -- and its shot per step equals reference-live exactly (as live-mesh's does)",
+    "live-mesh-warm (a new host and a new receiver on live-mesh's cache, mode warm): the receiver serves its previously cached payloads from cache, and fetches (and the host answers a GET for) only payloads its wire names that live-mesh never fetched -- none on a quiet machine, where both legs' wires carry every DF frame; under load each leg's wire carries a different subset of DF's per-frame surfaces -- and its shot per step equals reference-live exactly (as live-mesh's does)",
     problems,
     detail,
     [join(host?.dir ?? "live-mesh-warm", "evidence", "resources.jsonl")],

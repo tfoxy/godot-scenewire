@@ -1717,8 +1717,8 @@ export async function runGate6a(
       check(
         `leg-class-${leg.leg}`,
         want.length > 0
-          ? `the ${leg.leg} leg classifies unsupported with exactly ${want.map((w) => w.join("/")).join(", ")} on render-stream/6 (the HUD layer is supported; the follow_viewport layer is canvas-follow-viewport): armed, stream closed, both sinks valid and equivalent, host size match, no capture failure`
-          : `the ${leg.leg} leg classifies success on render-stream/6 (the HUD's CanvasLayer is carried: no extra-canvas, no stacking tie, no unsupported entry at all): armed, stream closed, both sinks valid and equivalent, host size match, no capture failure`,
+          ? `the ${leg.leg} leg classifies unsupported with exactly ${want.map((w) => w.join("/")).join(", ")} on render-stream/24 (the HUD layer is supported; the follow_viewport layer is canvas-follow-viewport): armed, stream closed, both sinks valid and equivalent, host size match, no capture failure`
+          : `the ${leg.leg} leg classifies success on render-stream/24 (the HUD's CanvasLayer is carried: no extra-canvas, no stacking tie, no unsupported entry at all): armed, stream closed, both sinks valid and equivalent, host size match, no capture failure`,
         problems,
         `${ev.result_class}: ${pairs.join(", ") || "nothing typed"}`,
         ev.artifacts,
@@ -2154,8 +2154,8 @@ export async function runGate6a(
       check(
         `leg-class-${leg.leg}`,
         leg.pixel === "pixel-mismatch"
-          ? `the ${leg.leg} leg classifies ${wantedClass(want, true)} (the capture's /6 reasons, if any, also in applied.json, and no receiver-typed entry) and, ${where} (HU included since G6b), differs from the reference at exactly expected.json predictions["${leg.prediction}"]'s regions per shot`
-          : `the ${leg.leg} leg (rendered receiver on ${leg.capture}/${leg.sink}) classifies ${wantedClass(want)} (the capture's /6 reasons, if any, also in applied.json, and no receiver-typed entry), applied every seq, and ${where} (HU included since G6b) every shot equals the reference`,
+          ? `the ${leg.leg} leg classifies ${wantedClass(want, true)} (the capture's unsupported reasons, if any, also in applied.json, and no receiver-typed entry) and, ${where} (HU included since G6b), differs from the reference at exactly expected.json predictions["${leg.prediction}"]'s regions per shot`
+          : `the ${leg.leg} leg (rendered receiver on ${leg.capture}/${leg.sink}) classifies ${wantedClass(want)} (the capture's unsupported reasons, if any, also in applied.json, and no receiver-typed entry), applied every seq, and ${where} (HU included since G6b) every shot equals the reference`,
         problems.slice(0, 8),
         `${cls.result_class}, pixels ${pv.verdict}`,
         [join(dir, "applied.json"), join(dir, "shots")],

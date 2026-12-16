@@ -49,6 +49,7 @@ import {
   type ResolvedTransaction,
   rawRecordBlock,
   resolveRecording,
+  rs13PlainRecords,
   splitRecords,
   validateRecording,
   withRecordMemo,
@@ -62,7 +63,7 @@ export const HONEST_LEGS = [
   "scene/off/capture",
   "mesh/capture",
 ];
-const SINKS = ["recording.rs11", "recording-patch.rs11"];
+const SINKS = ["recording.rs24", "recording-patch.rs24"];
 
 const GRM1_MAGIC = Uint8Array.from([
   0x47, 0x52, 0x4d, 0x31, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -141,11 +142,9 @@ export interface DynamicTrace {
   items_patched: number[];
 }
 
-export function traceDynamic(
-  data: Uint8Array,
-  version: 11 | 12 = 11,
-): DynamicTrace {
-  const split = splitRecords(data, version);
+export function traceDynamic(data: Uint8Array): DynamicTrace {
+  const split = splitRecords(data, 24);
+  const plain = rs13PlainRecords(split.records, 24);
   const held = new Map<number, string[]>();
   const out: DynamicTrace = {
     txs: [],
@@ -154,8 +153,8 @@ export function traceDynamic(
     items_patched: [],
   };
   for (let i = 1; i < split.records.length; i++) {
-    const raw = split.records[i];
-    const meta = decodeRecord(raw, version).record?.meta as WireTx | undefined;
+    const raw = plain[i];
+    const meta = decodeRecord(raw, 24).record?.meta as WireTx | undefined;
     if (meta?.type !== "transaction") continue;
     const full = meta.encoding === "full";
     if (full) held.clear();
@@ -428,7 +427,7 @@ export function resendOnReturn(
 function rsCoreValidate(path: string): string {
   if (!existsSync(RS_CORE_CHECK))
     return `missing ${RS_CORE_CHECK} (build-rs-core.sh)`;
-  const r = spawnSync(RS_CORE_CHECK, ["validate", path, "--version", "11"], {
+  const r = spawnSync(RS_CORE_CHECK, ["validate", path, "--version", "24"], {
     encoding: "utf8",
   });
   const line = (r.stdout ?? "").trim().split("\n").at(-1) ?? "";
@@ -450,7 +449,7 @@ async function bytesOf(path: string): Promise<Uint8Array | null> {
 async function validateBoth(path: string): Promise<[string, string] | null> {
   const data = await bytesOf(path);
   if (!data) return null;
-  const ts = validateRecording(data, 11);
+  const ts = validateRecording(data, 24);
   return [ts.length === 0 ? "ok" : ts[0].slice(0, 240), rsCoreValidate(path)];
 }
 
@@ -487,7 +486,7 @@ export async function runG8w11(
     checks.push(
       check(
         "w11-validate",
-        "W11b: every honest /11 recording passes the TypeScript validator and rs-core-check (carried set, resource-unnamed, mesh-dynamic, content-version-stable, patched unsupported)",
+        "W11b: every honest /24 recording passes the TypeScript validator and rs-core-check (carried set, resource-unnamed, mesh-dynamic, content-version-stable, patched unsupported)",
         any ? problems : null,
       ),
     );
@@ -497,7 +496,7 @@ export async function runG8w11(
     [
       "cv-churn-caught",
       "scale/sabotage-cv-churn/capture",
-      ["recording-patch.rs11"],
+      ["recording-patch.rs24"],
       "content-version-stable",
     ],
     [
@@ -568,7 +567,7 @@ export async function runG8w11(
             dynWire.push(`${leg}/${sink}: ${p}`);
         for (const p of dynClassifyProblems(trace, lines, mode, 4))
           dynClassify.push(`${leg}/${sink}: ${p}`);
-        const rec = resolveRecording(data, 11);
+        const rec = resolveRecording(data, 24);
         for (const p of carriedEqualsNamesProblems(rec, 4096))
           carried.push(`${leg}/${sink}: ${p}`);
         (report.legs as Record<string, unknown>)[`${leg}/${sink}`] = {
@@ -622,7 +621,7 @@ export async function runG8w11(
     const lines = jsonl<ResourceLine>(
       await readText(join(legDir(leg), "evidence", "resources.jsonl")),
     );
-    const data = await bytesOf(join(legDir(leg), "recording-patch.rs11"));
+    const data = await bytesOf(join(legDir(leg), "recording-patch.rs24"));
     if (!data) {
       checks.push(check(id, `W11b: dyn-wire fails on ${leg}`, null));
       continue;
@@ -643,7 +642,7 @@ export async function runG8w11(
     const leg = "scene/off/capture";
     const data = legSkipped(leg)
       ? null
-      : await bytesOf(join(legDir(leg), "recording-patch.rs11"));
+      : await bytesOf(join(legDir(leg), "recording-patch.rs24"));
     if (!data)
       checks.push(
         check(
@@ -653,7 +652,7 @@ export async function runG8w11(
         ),
       );
     else {
-      const r = resendOnReturn(resolveRecording(data, 11), 4096);
+      const r = resendOnReturn(resolveRecording(data, 24), 4096);
       checks.push(
         check(
           "resend-on-return",
@@ -667,11 +666,11 @@ export async function runG8w11(
 
   // cv-stable
   {
-    const honest = traces.get("scale/capture/recording-patch.rs11");
+    const honest = traces.get("scale/capture/recording-patch.rs24");
     const leg = "scale/sabotage-cv-churn/capture";
     const churnData = legSkipped(leg)
       ? null
-      : await bytesOf(join(legDir(leg), "recording-patch.rs11"));
+      : await bytesOf(join(legDir(leg), "recording-patch.rs24"));
     if (!honest || !churnData) {
       checks.push(
         check(

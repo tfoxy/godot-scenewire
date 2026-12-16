@@ -29,6 +29,8 @@ import {
   emptyResolvedState,
   type RawRecord,
   type ResolvedState,
+  rawRecordBlock,
+  rs13PlainRecords,
   setHashImpl,
   splitRecords,
   type TransactionMeta,
@@ -81,6 +83,7 @@ interface Stages {
 
 function stageOne(
   raw: RawRecord,
+  plain: RawRecord,
   state: ResolvedState,
 ): { t: Stages; next: ResolvedState } {
   const view = new DataView(
@@ -116,30 +119,38 @@ function stageOne(
     const len = view.getUint32(pos, true);
     pos += 4;
     const out: number[] = [];
-    if (d.type === "f32")
+    if (d.type === "f32" && len === d.count * 4)
       for (let f = 0; f < d.count; f++)
         out.push(view.getFloat32(pos + f * 4, true));
-    else if (d.type === "i32")
+    else if (d.type === "i32" && len === d.count * 4)
       for (let f = 0; f < d.count; f++)
         out.push(view.getInt32(pos + f * 4, true));
-    else if (d.type === "f64")
+    else if (d.type === "f64" && len === d.count * 8)
       for (let f = 0; f < d.count; f++)
         out.push(view.getFloat64(pos + f * 8, true));
+    else hashOf(raw.bytes.subarray(pos, pos + len));
     blocks.push(out);
     pos += len;
   }
   const blocks_us = (performance.now() - t0) * 1000;
 
   t0 = performance.now();
-  const decoded = decodeRecord(raw, 6);
+  const decoded = decodeRecord(raw, 24);
   const decode_record = (performance.now() - t0) * 1000;
   if (decoded.record === undefined) throw new Error(decoded.errors[0]);
 
+  const plainDecoded = decodeRecord(plain, 24, { recordDigest: "deferred" });
+  if (plainDecoded.record === undefined)
+    throw new Error(plainDecoded.errors[0]);
+  const meshBytes = rawRecordBlock(plain, 7);
+  const multimeshBytes = rawRecordBlock(plain, 8);
   t0 = performance.now();
   const next = applyTransaction(
     state,
-    decoded.record.meta as TransactionMeta,
-    decoded.record.blocks as number[][],
+    plainDecoded.record.meta as TransactionMeta,
+    plainDecoded.record.blocks as number[][],
+    meshBytes,
+    multimeshBytes,
   );
   const apply_transaction = (performance.now() - t0) * 1000;
   return {
@@ -161,11 +172,15 @@ let hashOf: (bytes: Uint8Array) => string = sha256Hex;
 function profile(data: Uint8Array, repeats: number, hash: "pure" | "node") {
   hashOf = hash === "pure" ? sha256Hex : nodeSha256;
   setHashImpl(hashOf);
-  const split = splitRecords(data, 6);
+  const split = splitRecords(data, 24);
+  if (split.errors.length > 0) throw new Error(split.errors[0]);
   const txs = split.records.filter((r) => {
-    const d = decodeRecord(r, 6);
-    return d.record?.meta.type === "transaction";
+    const decoded = decodeRecord(r, 24);
+    if (decoded.record === undefined) throw new Error(decoded.errors[0]);
+    return decoded.record.meta.type === "transaction";
   });
+  // The apply-only stage consumes the reconstructed blocks that the resolver sees.
+  const plainTransactions = rs13PlainRecords(txs, 24);
   const keys: (keyof Stages)[] = [
     "record_sha256",
     "meta_ascii",
@@ -182,11 +197,11 @@ function profile(data: Uint8Array, repeats: number, hash: "pure" | "node") {
   for (let r = 0; r <= repeats; r++) {
     let state = emptyResolvedState();
     for (let i = 0; i < txs.length; i++) {
-      const { t, next } = stageOne(txs[i], state);
+      const { t, next } = stageOne(txs[i], plainTransactions[i], state);
       state = next;
       if (r > 0) for (const k of keys) samples[k][i].push(t[k]);
     }
-    const validator = createRecordingValidator(split.records, 6);
+    const validator = createRecordingValidator(split.records, 24);
     if (validator.errors) throw new Error(validator.errors[0]);
     for (let i = 1; i < split.records.length; i++) {
       const t0 = performance.now();

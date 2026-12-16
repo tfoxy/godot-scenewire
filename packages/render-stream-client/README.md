@@ -441,18 +441,17 @@ the cap or kept it awake (`input`, `session`, `payload`, `motion`, `colour`, `re
 the cap never engages on a scene that looks idle, it names what the scene keeps changing.
 Under saver, `cappedFrames` and `skippedFrames` count saver-eligible slots rather than all callbacks.
 
-## Viewport surfaces (render-stream/16)
+## Viewport surfaces
 
-An endpoint with `protocol: 16` makes the client offer exactly `render-stream.16`: a /16 host lists
-nothing else, so there is no fallback and no upgrade rule, and the endpoint must name the version the
-host runs (`GRC_STREAM_VERSION=16`). A /16 stream carries the host's non-root viewports (a
-`SubViewport` shown through a `ViewportTexture`, a `SubViewportContainer`, an embedded window), and
-the client draws each into its own surface.
+For a host running with `GRC_STREAM_VERSION=24`, set `protocol: 24` on the endpoint. The client
+offers `render-stream.24`. The stream carries the host's non-root viewports, such as an embedded
+window or a `SubViewport` shown through a `ViewportTexture` or `SubViewportContainer`. The client
+draws each into its own surface.
 
-| Option          | Default | Effect                                                                                                                                                                                                                                                                          |
-| --------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `viewports`     | `true`  | `false` builds no surface pass: the viewport table is still applied, every viewport texture draws transparent, and `stats().surfacesSkipped` counts what the frame reached and did not build. The wire is the same, so the host needs no restart. Below /16 it changes nothing. |
-| `resourceHints` | `false` | Enables the hint table, idle prefetch and hint stats (see below). At /16 it does not change the offer; the host's `GRC_RESOURCE_HINTS` decides whether it sends any. Below /16 it offers `render-stream.15`, as before.                                                         |
+| Option          | Default | Effect                                                                                                                                                            |
+| --------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `viewports`     | `true`  | With `false`, the client still applies the viewport table, draws viewport textures as transparent, and counts the affected surfaces in `stats().surfacesSkipped`. |
+| `resourceHints` | `false` | Enables the hint table, idle prefetch and hint stats. The host's `GRC_RESOURCE_HINTS` controls whether it sends hints.                                            |
 
 The host's own switch is `GRC_VIEWPORTS=on|off` (default on), documented with the other `GRC_*`
 variables in `render-stream/protocol/streaming-host.md`. `stats()` reports

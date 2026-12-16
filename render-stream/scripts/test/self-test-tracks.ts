@@ -219,7 +219,7 @@ async function viewSession(
 ): Promise<{ binary: number; close: Closed | null }> {
   const ws = new WebSocket(
     `ws://127.0.0.1:${port}/render-stream`,
-    "render-stream.7",
+    "render-stream.24",
   );
   ws.binaryType = "arraybuffer";
   let binary = 0;
@@ -229,7 +229,7 @@ async function viewSession(
       ws.send(
         JSON.stringify({
           type: "hello",
-          protocol: "render-stream/7",
+          protocol: "render-stream/24",
           receiver: "self-test-tracks",
           receiver_kind: "gsw-canvas",
           credit_stage: "submitted",
@@ -242,6 +242,8 @@ async function viewSession(
           presentation_css_w: 640,
           presentation_css_h: 360,
           dpr_milli: 1000,
+          texture_encodings: "decoded",
+          gpu_formats: "rgba8",
         }),
       );
     ws.onmessage = (e) => {

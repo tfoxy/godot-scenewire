@@ -1,12 +1,11 @@
-// Gate 2 group g2e (G2e): bearer-token authorization on the WebSocket upgrade and on every
+// Gate 2 group g2e (G2e): bearer-token authorization on the WebSocket hello and on every
 // resource GET. Three legs, each a fresh live host (the live
 // timeline, S = 300, N = 60, quit 971, as g2c's) plus one live receiver:
 //   live-auth                 GRC_LIVE_AUTH=token; the receiver gets the host's own
 //                             evidence/live-token (RS_RECEIVER_TOKEN_FILE) -> success
 //   sabotage-no-token         same host; the receiver sends no token at all -> replay-failure
-//                             (live-connect-failed: the upgrade never reaches STATE_OPEN, HTTP
-//                             401 on the host side)
-//   sabotage-bad-http-token   same host; the receiver's WebSocket upgrade uses the correct
+//                             (live-connect-failed: close 1008 before publication)
+//   sabotage-bad-http-token   same host; the receiver's WebSocket hello uses the correct
 //                             token but every resource GET uses a deliberately wrong one
 //                             (RS_RECEIVER_SABOTAGE=wrong-http-token) -> replay-failure
 //                             (resource-unavailable: every GET answers HTTP 401)
@@ -20,7 +19,7 @@
 //
 // Evidence layout under <out>/ for g2e (run-gate2.sh "run_g2e"):
 //   <leg>/host/       a live host as g2c's, plus evidence/live-token (mode 0600) and, for the
-//                     sabotage legs, a "401 unauthorized upgrade" line in stdout.log
+//                     sabotage legs, an unauthorized hello in evidence/live-summary.json
 //                     (sabotage-no-token) or an http-get 401 line in evidence/resources.jsonl
 //                     (sabotage-bad-http-token)
 //   <leg>/receiver/   its live receiver: applied.json, stdout.log (headless, credit stage
@@ -30,7 +29,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { readTextOrUndefined, skippedLegProblem } from "./gate-minus1-checks";
+import {
+  readJson,
+  readTextOrUndefined,
+  skippedLegProblem,
+} from "./gate-minus1-checks";
 import { readExitCode } from "./gate0-checks";
 import type { Gate2Expected } from "./gate2-expected";
 import {
@@ -210,24 +213,28 @@ export function checkG2eLegClass(
 // ---------------------------------------------------------------------------------------------
 
 interface HostAuthEvidence {
-  wsAuthRejected401s: number;
+  connections: {
+    version?: number;
+    token_ok?: boolean;
+    close_code?: number;
+    close_reason?: string;
+    sent?: number;
+  }[];
   httpGet401s: number;
 }
 
-/** Counts, for one leg's host: "401 unauthorized upgrade" lines in stdout.log (entry.cpp's
- * live_drain() logs rs_ws's AuthRejected event there, never into resources.jsonl) and http-get
- * lines with http_status 401 in evidence/resources.jsonl (the existing hook-log path, unchanged
- * for G2e). */
+/** Read WebSocket hello outcomes and count HTTP 401s for one leg. */
 async function hostAuthEvidence(
   outDir: string,
   leg: string,
 ): Promise<HostAuthEvidence> {
   const hostDir = join(outDir, leg, "host");
-  const stdoutLog =
-    (await readTextOrUndefined(join(hostDir, "stdout.log"))) ?? "";
-  const wsAuthRejected401s = (
-    stdoutLog.match(/401 unauthorized upgrade/g) ?? []
-  ).length;
+  const summary = await readJson<Pick<HostAuthEvidence, "connections">>(
+    join(hostDir, "evidence", "live-summary.json"),
+  );
+  const connections = Array.isArray(summary?.connections)
+    ? summary.connections
+    : [];
   const hookText = await readTextOrUndefined(
     join(hostDir, "evidence", "resources.jsonl"),
   );
@@ -241,20 +248,13 @@ async function hostAuthEvidence(
       // A malformed hook-log line is recordings-decode's problem, not this check's.
     }
   }
-  return { wsAuthRejected401s, httpGet401s };
+  return { connections, httpGet401s };
 }
 
-/** D12/G2e "Checks": the host log shows 401s exactly for the sabotage requests -- an upgrade
- * rejection for sabotage-no-token, a resource-GET rejection for sabotage-bad-http-token -- and
- * none at all for live-auth. */
+/** A missing hello token closes before publication. A bad HTTP token fails at the resource GET. */
 export async function checkAuthRequired(outDir: string): Promise<G2bCheck> {
   const problems: string[] = [];
   const notes: string[] = [];
-  const expectUpgrade401: Record<string, boolean> = {
-    "live-auth": false,
-    "sabotage-no-token": true,
-    "sabotage-bad-http-token": false,
-  };
   const expectGet401: Record<string, boolean> = {
     "live-auth": false,
     "sabotage-no-token": false,
@@ -262,17 +262,28 @@ export async function checkAuthRequired(outDir: string): Promise<G2bCheck> {
   };
   for (const { leg } of G2E_LEGS) {
     const e = await hostAuthEvidence(outDir, leg);
+    const [connection] = e.connections;
+    const rejectHello = leg === "sabotage-no-token";
     notes.push(
-      `${leg}: upgrade-401 ${e.wsAuthRejected401s}, GET-401 ${e.httpGet401s}`,
+      `${leg}: hello token ${connection?.token_ok}, close ${connection?.close_code}, GET-401 ${e.httpGet401s}`,
     );
-    if (expectUpgrade401[leg] && e.wsAuthRejected401s < 1)
+    if (e.connections.length !== 1 || connection.version !== 24)
       problems.push(
-        `${leg}: expected a 401 upgrade rejection in the host log, found none`,
+        `${leg}: expected one protocol 24 connection, found ${e.connections.length} (version ${connection?.version})`,
       );
-    if (!expectUpgrade401[leg] && e.wsAuthRejected401s > 0)
-      problems.push(
-        `${leg}: expected no 401 upgrade rejection, host log shows ${e.wsAuthRejected401s}`,
-      );
+    if (rejectHello) {
+      if (
+        connection?.token_ok !== false ||
+        connection.close_code !== 1008 ||
+        connection.close_reason !== "unauthorized" ||
+        connection.sent !== 0
+      )
+        problems.push(
+          `${leg}: expected an unauthorized hello closed with 1008 before publishing`,
+        );
+    } else if (connection?.token_ok !== true) {
+      problems.push(`${leg}: expected the host to accept the hello token`);
+    }
     if (expectGet401[leg] && e.httpGet401s < 1)
       problems.push(
         `${leg}: expected a 401 resource GET in the hook log, found none`,
@@ -284,10 +295,13 @@ export async function checkAuthRequired(outDir: string): Promise<G2bCheck> {
   }
   return check(
     "auth-required",
-    "the host log shows 401s exactly for the sabotage requests (an upgrade rejection for sabotage-no-token, a resource GET rejection for sabotage-bad-http-token) and none for live-auth",
+    "the host rejects an unauthorized hello before publishing and returns HTTP 401 for the bad resource token",
     problems,
     notes.join("; "),
-    G2E_LEGS.map((l) => join(outDir, l.leg, "host", "stdout.log")),
+    G2E_LEGS.flatMap(({ leg }) => [
+      join(outDir, leg, "host", "evidence", "live-summary.json"),
+      join(outDir, leg, "host", "evidence", "resources.jsonl"),
+    ]),
   );
 }
 

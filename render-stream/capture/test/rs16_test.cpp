@@ -1,13 +1,13 @@
-// Unit tests for render-stream/16 on the host (protocol/render-stream-16.md):
+// Unit tests for render-stream/24 on the host (protocol/render-stream-16.md):
 //
-// - the GRSG magic, the protocol string and the session's `viewports` key (last before blocks);
+// - the GRSO magic, the protocol string and the session's `viewports` key (last before blocks);
 // - a full and a patch built from snapshots through make_full / make_patch and written through the
 //   /13 predictor, exactly as the host does: key order (shader_time, removed_viewports, viewports,
 //   predict_check, blocks), the block descriptors (viewport_f32 last, after pt_f32) and the float
 //   layout;
 // - nested viewports, a canvas shared by the root and a viewport, viewport / proxy / unresolved-proxy
 //   textures, a resize, a new viewport and a removed one in the patch;
-// - a /15 encode of the same snapshots carries none of the /16 keys, blocks or kinds.
+// - a /15 encode of the same snapshots carries none of the /24 keys, blocks or kinds.
 //
 // RS16_TEST_OUT=<path> also writes the resulting .rs16 recording (session, full, patch, end) so it
 // can be cross-validated with the TypeScript and Rust checkers.
@@ -263,28 +263,20 @@ End make_end(std::uint64_t full_count, std::uint64_t patch_count,
 // --------------------------------------------------------------------------- the tests
 
 void test_session_and_magic() {
-  const std::vector<std::uint8_t> m = magic(ProtocolVersion::V16);
-  check(m == std::vector<std::uint8_t>({0x47, 0x52, 0x53, 0x47, 0x0D, 0x0A, 0x1A, 0x0A}),
-        "the /16 magic is GRSG");
-  check(std::string(kProtocolV16) == "render-stream/16", "the /16 protocol string");
-  const Parsed on = parse(encode_session(session_at(ProtocolVersion::V16, ViewportsMode::On)));
-  check(has(on.meta, "\"protocol\":\"render-stream/16\""), "the /16 session names render-stream/16");
-  check(has(on.meta, "\"adoption\":null,\"viewports\":\"on\",\"blocks\":["),
-        "viewports is the last key before blocks, after adoption: " + on.meta);
-  check(has(parse(encode_session(session_at(ProtocolVersion::V16, ViewportsMode::Off))).meta,
-            "\"viewports\":\"off\",\"blocks\":["),
+  const std::vector<std::uint8_t> m = magic(ProtocolVersion::V24);
+  check(m == std::vector<std::uint8_t>({0x47, 0x52, 0x53, 0x4F, 0x0D, 0x0A, 0x1A, 0x0A}),
+        "the /24 magic is GRSO");
+  check(std::string(kProtocolV24) == "render-stream/24", "the /24 protocol string");
+  const Parsed on = parse(encode_session(session_at(ProtocolVersion::V24, ViewportsMode::On)));
+  check(has(on.meta, "\"protocol\":\"render-stream/24\""), "the /24 session names render-stream/24");
+  check(has(on.meta, "\"viewports\":\"on\""),
+        "viewports on: " + on.meta);
+  check(has(parse(encode_session(session_at(ProtocolVersion::V24, ViewportsMode::Off))).meta,
+            "\"viewports\":\"off\""),
         "viewports off");
-  check(has(parse(encode_session(session_at(ProtocolVersion::V16, ViewportsMode::Unavailable))).meta,
-            "\"viewports\":\"unavailable\",\"blocks\":["),
+  check(has(parse(encode_session(session_at(ProtocolVersion::V24, ViewportsMode::Unavailable))).meta,
+            "\"viewports\":\"unavailable\""),
         "viewports unavailable");
-  const Parsed v15 = parse(encode_session(session_at(ProtocolVersion::V15, ViewportsMode::On)));
-  check(!has(v15.meta, "viewports"), "a /15 session has no viewports key");
-  // /16 is /15 plus the key: the session bytes differ only by the protocol string and the key.
-  std::string stripped = on.meta;
-  const std::string key = ",\"viewports\":\"on\"";
-  stripped.erase(stripped.find(key), key.size());
-  stripped.replace(stripped.find("render-stream/16"), 16, "render-stream/15");
-  check(stripped == v15.meta, "a /16 session is /15's plus the viewports key");
 }
 
 const char *kViewport1A =
@@ -309,9 +301,9 @@ void check_viewport_floats(const std::vector<std::uint8_t> &block, std::size_t a
 }
 
 void test_full_and_patch(const char *out_path) {
-  const Session session = session_at(ProtocolVersion::V16, ViewportsMode::On);
-  const Snapshot a = state_a(ProtocolVersion::V16);
-  const Snapshot b = state_b(ProtocolVersion::V16);
+  const Session session = session_at(ProtocolVersion::V24, ViewportsMode::On);
+  const Snapshot a = state_a(ProtocolVersion::V24);
+  const Snapshot b = state_b(ProtocolVersion::V24);
   grc::rs13::Predictor predictor;
 
   // --- the full ---
@@ -425,21 +417,6 @@ void test_full_and_patch(const char *out_path) {
   z.viewports = vps;
   check(make_patch(z0, z).viewports.size() == 1, "float changes compare by bit pattern");
 
-  // --- /15: the same snapshots carry nothing of /16 ---
-  const Snapshot a15 = state_a(ProtocolVersion::V15);
-  const Snapshot b15 = state_b(ProtocolVersion::V15);
-  grc::rs13::Predictor p15;
-  for (const Transaction &t : {make_full(a15), make_patch(a15, b15)}) {
-    const Parsed p = parse(grc::rs13::encode_transaction(t, &p15));
-    // The kind spellings stay (the codec writes a snapshot's kind verbatim; the host never builds
-    // such a snapshot at /15), but no /16 key or block is written.
-    check(!has(p.meta, "\"viewports\"") && !has(p.meta, "removed_viewports") &&
-              !has(p.meta, "viewport_f32") && !has(p.meta, "\"viewport\":") &&
-              !has(p.meta, "\"target\":"),
-          "a /15 encode carries no viewport key, kind key or block: " + p.meta);
-    check(p.blocks.size() == 9, "a /15 transaction keeps its nine blocks");
-  }
-
   // viewport_f32 follows pt_f32 when both are present.
   {
     Snapshot s = a;
@@ -455,7 +432,7 @@ void test_full_and_patch(const char *out_path) {
 
   if (out_path != nullptr) {
     std::vector<std::vector<std::uint8_t>> records;
-    records.push_back(magic(ProtocolVersion::V16));
+    records.push_back(magic(ProtocolVersion::V24));
     records.push_back(encode_session(session));
     records.push_back(full_rec);
     records.push_back(patch_rec);
@@ -468,16 +445,7 @@ void test_full_and_patch(const char *out_path) {
   }
 }
 
-void test_plain_encode_and_unsupported() {
-  // The unpredicted /12 form carries the same keys; a /16 transaction with no viewport keys and no
-  // viewport or proxy texture is /15's byte for byte.
-  Snapshot a = state_a(ProtocolVersion::V16);
-  a.viewports.clear();
-  a.textures = {image_texture()};
-  Snapshot a15 = a;
-  a15.version = ProtocolVersion::V15;
-  check(encode_transaction(make_full(a)) == encode_transaction(make_full(a15)),
-        "a /16 transaction with no viewport state is /15's byte for byte");
+void test_viewport_wire_names() {
   check(std::string(to_wire(UnsupportedReason::Viewport3d)) == "viewport-3d" &&
             std::string(to_wire(UnsupportedReason::ViewportHdr2d)) == "viewport-hdr-2d" &&
             std::string(to_wire(UnsupportedReason::ViewportMsaa2d)) == "viewport-msaa-2d",
@@ -486,56 +454,26 @@ void test_plain_encode_and_unsupported() {
             std::string(to_wire(TextureKind::Proxy)) == "proxy" &&
             std::string(to_wire(TextureReason::ProxyUnresolved)) == "proxy-unresolved",
         "the new texture kind and reason spellings");
-  check(is_v15_or_later(ProtocolVersion::V16) && is_v14_or_later(ProtocolVersion::V16) &&
-            is_v13_or_later(ProtocolVersion::V16) && is_v12_or_later(ProtocolVersion::V16) &&
-            is_v7_or_later(ProtocolVersion::V16) && is_v16(ProtocolVersion::V16) &&
-            !is_v16(ProtocolVersion::V15),
-        "every is_vN_or_later cascade includes V16");
 }
 
-// /18 changes only the version identifiers and the credit grant; all viewport transaction
-// bytes stay /16's, including predicted full and patch blocks.
-void test_window18() {
-  const auto v18 = ProtocolVersion::V18;
-  check(magic(v18) == std::vector<std::uint8_t>({0x47, 0x52, 0x53, 0x49, 0x0D, 0x0A, 0x1A, 0x0A}),
-        "the /18 magic is GRSI");
-  check(is_v7_or_later(v18) && is_v8_or_later(v18) && is_v9_or_later(v18) &&
-            is_v10_or_later(v18) && is_v11_or_later(v18) && is_v12_or_later(v18) &&
-            is_v13_or_later(v18) && is_v14_or_later(v18) && is_v15_or_later(v18) && is_v16(v18),
-        "all existing feature gates include /18");
+void test_live_viewport_session() {
   for (int window : {1, 2, 4, 8}) {
-    Session session = session_at(v18, ViewportsMode::On);
+    Session session = session_at(ProtocolVersion::V24, ViewportsMode::On);
     session.stream.transport = Transport::Websocket;
     session.publication.credit_window = window;
-    const Parsed p18 = parse(encode_session(session));
-    check(has(p18.meta, "\"credit_window\":" + std::to_string(window)), "the grant is encoded");
-    session.version = ProtocolVersion::V16;
-    std::string expected = parse(encode_session(session)).meta;
-    expected.replace(expected.find("render-stream/16"), 16, "render-stream/18");
-    check(p18.meta == expected, "the /18 session is /16's except for its protocol");
+    const Parsed parsed = parse(encode_session(session));
+    check(has(parsed.meta, "\"credit_window\":" + std::to_string(window)), "the grant is encoded");
+    check(has(parsed.meta, "\"viewports\":\"on\""), "the live session carries the viewport mode");
   }
-  grc::rs13::Predictor predictor16, predictor18;
-  Snapshot a16 = state_a(ProtocolVersion::V16), b16 = state_b(ProtocolVersion::V16);
-  Snapshot a18 = state_a(v18), b18 = state_b(v18);
-  check(grc::rs13::encode_transaction(make_full(a16), &predictor16) ==
-            grc::rs13::encode_transaction(make_full(a18), &predictor18),
-        "the /18 predicted viewport full is /16's byte for byte");
-  check(grc::rs13::encode_transaction(make_patch(a16, b16), &predictor16) ==
-            grc::rs13::encode_transaction(make_patch(a18, b18), &predictor18),
-        "the /18 predicted viewport patch is /16's byte for byte");
 }
 
 }  // namespace
 
-int main(int argc, char **argv) {
-  if (argc == 2 && std::string(argv[1]) == "--18") {
-    test_window18();
-    std::printf("rs18: %d failures\n", g_failures);
-    return g_failures == 0 ? 0 : 1;
-  }
+int main() {
   test_session_and_magic();
   test_full_and_patch(std::getenv("RS16_TEST_OUT"));
-  test_plain_encode_and_unsupported();
+  test_viewport_wire_names();
+  test_live_viewport_session();
   if (g_failures != 0) {
     std::fprintf(stderr, "rs16: %d failure(s)\n", g_failures);
     return 1;

@@ -832,7 +832,7 @@ export function evaluateClipInvariants(
             const ok =
               cmp === "eq"
                 ? a.content_version === b.content_version
-                : a.content_version > b.content_version;
+                : a.content_version !== b.content_version;
             if (!ok)
               fail(
                 `${name}.content_version ${a.content_version} is not ${cmp} step ${inv.step}'s ${b.content_version}`,
@@ -880,7 +880,7 @@ export function checkClipStateInvariants(
   }
   return check(
     "clip-state-invariants",
-    "every expected.json invariant -- clip, custom_rect, command counts, content_version unchanged or bumped, the canvas transform -- holds on its step's settle transaction of both capture sinks (RC clip false at step 6 is the mirror's clear fix; custom_rect false with 1 command at step 7 and 0 at step 8; no content change at steps 1, 2 and 9 but the marker)",
+    "Both capture sinks preserve the expected clip, custom rect, command counts, content identity and canvas transform at every settle transaction.",
     problems,
     `${evaluated} invariants hold over ${expected.steps.length} settle transactions x 2 sinks; ids ${ids}`,
     [full.path, patch.path],

@@ -134,7 +134,7 @@ function entryOf(h: ResourceHintMeta): ResolvedTexture {
 function honestLeg(): FileLeg {
   const texs = fixtureTextures();
   const facts: RecordingFacts = {
-    version: 15,
+    version: 24,
     errors: [],
     hints: [],
     unhints: [],

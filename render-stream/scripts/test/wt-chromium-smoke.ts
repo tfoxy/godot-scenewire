@@ -47,7 +47,7 @@ function ok(cond: boolean, what: string): void {
 
 const HELLO = JSON.stringify({
   type: "hello",
-  protocol: "render-stream/7",
+  protocol: "render-stream/24",
   receiver: "wt-chromium-smoke",
   receiver_kind: "gsw-canvas",
   credit_stage: "submitted",
@@ -60,6 +60,8 @@ const HELLO = JSON.stringify({
   presentation_css_w: 640,
   presentation_css_h: 360,
   dpr_milli: 1000,
+  texture_encodings: "decoded",
+  gpu_formats: "rgba8",
 });
 
 async function startHost(
@@ -182,7 +184,7 @@ function tapSha(dir: string): string | null {
     const m = /^live-(\d+)\.jsonl$/.exec(f);
     if (m && readFileSync(join(tap, f), "utf8").includes('"carrier":"wt"')) {
       return createHash("sha256")
-        .update(readFileSync(join(tap, `stream-${m[1]}.rs2`)))
+        .update(readFileSync(join(tap, `stream-${m[1]}.rs24`)))
         .digest("hex");
     }
   }
@@ -222,7 +224,7 @@ async function main(): Promise<void> {
         const page = await browser.newPage();
         await page.goto(pageUrl);
         const cert = leg === "honest" ? host.cert : "0".repeat(64);
-        const url = `https://127.0.0.1:${host.wtPort}/render-stream?protocol=render-stream.7`;
+        const url = `https://127.0.0.1:${host.wtPort}/render-stream?protocol=render-stream.24`;
         const t0 = Date.now();
         const early = await page.evaluate(
           ([u, c, h, p]) =>

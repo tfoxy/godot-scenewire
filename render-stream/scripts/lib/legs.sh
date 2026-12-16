@@ -185,7 +185,7 @@ else:
 
 # --------------------------------------------------------------------------------------------
 # G7l: browser receivers inside the gate's own runner.
-LIVE_RECEIVED_NAME="received.rs2"
+LIVE_RECEIVED_NAME="received.rs24"
 
 # leg_env_value <NAME>: prints NAME's value in LEG_ENV (the last one); fails when absent.
 leg_env_value() {
@@ -625,6 +625,9 @@ run_capture() {
 	fi
 	if [ "${#CAPTURE_EXTRA_ENV[@]}" -gt 0 ]; then
 		LEG_ENV+=("${CAPTURE_EXTRA_ENV[@]}")
+	fi
+	if ! leg_env_value GRC_STREAM_VERSION >/dev/null; then
+		LEG_ENV+=(GRC_STREAM_VERSION=24)
 	fi
 	local -a argv=("$BINARY" --headless --path "$fixture")
 	if [ "${#CAPTURE_EXTRA_ARGS[@]}" -gt 0 ]; then

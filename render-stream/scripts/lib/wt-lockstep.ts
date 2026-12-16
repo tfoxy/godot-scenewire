@@ -115,12 +115,12 @@ window.lockstep = (url, certHex, opts) => {
   };
   const factory = RSWT.createWebTransportTransport({ cacheBytes: 0, uplink: opts.uplink || "streams" });
   const t = factory(
-    { url: "ws://127.0.0.1:1/unused", resourceBase: null, token: null, protocol: "render-stream/13", webTransport: { url, certificateHashes: [certHex] } },
-    "render-stream.13",
+    { url: "ws://127.0.0.1:1/unused", resourceBase: null, token: null, protocol: "render-stream/24", webTransport: { url, certificateHashes: [certHex] } },
+    "render-stream.24",
     {
       open() {
         s.opened = true;
-        t.send(JSON.stringify({ type: "hello", protocol: "render-stream/13", credit_window: 2, credit_stage: "applied" }));
+        t.send(JSON.stringify({ type: "hello", protocol: "render-stream/24", credit_window: 2, credit_stage: "applied" }));
       },
       message(d) {
         if (typeof d === "string") return;

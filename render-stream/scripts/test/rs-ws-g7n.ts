@@ -1,5 +1,5 @@
 // G7n's interop checks, driven by self-test-rs-ws.ts:
-// the render-stream/7 live listener -- two subprotocols on one listener, the hello token, the
+// the render-stream/24 live listener -- two viewers on one listener, the hello token, the
 // Origin allowlist and CORS -- against a real host over loopback.
 //
 // Two hosts are supported, with the same checks:
@@ -16,13 +16,9 @@
 // GS_STRIP_VARS rule), and the capture host also without DISPLAY / WAYLAND_DISPLAY.
 //
 // Checks (named, so a sabotage's failing set is compared exactly):
-//   both-versions        a /6 and a /7 WebSocket open on one listener at once; offering both
-//                        subprotocols chooses /7; each stream validates as its own version (GRS6 /
-//                        GRS7, ending with its end record); the /7 session declares
-//                        publication.credit_window 2 for a hello asking 2 under
-//                        GRC_LIVE_CREDIT_WINDOW_MAX=2 (G7q); live-summary.json records both versions.
+//   concurrent-viewers   two /24 viewers receive valid streams with independent credit grants.
 // and, on a bearer host (GRC_LIVE_AUTH=token / --token) with an Origin allowlist:
-//   v7-upgrade-without-bearer, v6-upgrade-keeps-bearer, token-right, token-wrong, token-null,
+//   upgrade-without-bearer, token-right, token-wrong, token-null,
 //   origin-403-upgrade, origin-403-get, origin-403-options, origin-allowed-upgrade, cors-get,
 //   preflight-exact, origin-403-logged, preflight-counted, summary-versions, summary-token,
 //   summary-no-token, and on the capture host also live-json, wire-no-sabotage and
@@ -45,7 +41,11 @@ import { request as httpRequest } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateResourceLine } from "../lib/gate2-checks";
-import { decodeRecording, validateRecording } from "../lib/render-stream-2";
+import {
+  decodeRecording,
+  MAGIC_V24,
+  validateRecording,
+} from "../lib/render-stream-2";
 
 type Ok = (condition: boolean, what: string) => void;
 
@@ -173,6 +173,7 @@ async function startHost(spec: HostSpec, opts: HostOptions): Promise<Host> {
       GRC_EXTENSION: spec.paths.extension,
       GRC_CALIBRATION: spec.paths.calibration,
       GRC_MODE: "arm",
+      GRC_STREAM_VERSION: "24",
       GRC_EVIDENCE_DIR: evidence,
       GRC_ROOT_SIZE: "enforce-min-size",
       GRC_LIVE_LISTEN: "127.0.0.1:0",
@@ -263,20 +264,10 @@ async function startHost(spec: HostSpec, opts: HostOptions): Promise<Host> {
   };
 }
 
-function hello6(): string {
+function viewHello(token: string | null, creditWindow = 1): string {
   return JSON.stringify({
     type: "hello",
-    protocol: "render-stream/6",
-    receiver: "node-self-test",
-    credit_stage: "submitted",
-    inbound_buffer_bytes: 16777216,
-  });
-}
-
-function hello7(token: string | null, creditWindow = 1): string {
-  return JSON.stringify({
-    type: "hello",
-    protocol: "render-stream/7",
+    protocol: "render-stream/24",
     receiver: "node-self-test",
     receiver_kind: "gsw-canvas",
     credit_stage: "submitted",
@@ -289,6 +280,8 @@ function hello7(token: string | null, creditWindow = 1): string {
     presentation_css_w: 640,
     presentation_css_h: 360,
     dpr_milli: 1000,
+    texture_encodings: "decoded",
+    gpu_formats: "rgba8",
   });
 }
 
@@ -416,14 +409,12 @@ class WsClient {
   }
 }
 
-const MAGIC6 = [0x47, 0x52, 0x53, 0x36, 0x0d, 0x0a, 0x1a, 0x0a];
-const MAGIC7 = [0x47, 0x52, 0x53, 0x37, 0x0d, 0x0a, 0x1a, 0x0a];
-function startsWith(bytes: Uint8Array | undefined, magic: number[]): boolean {
+function startsWith(bytes: Uint8Array | undefined, magic: Uint8Array): boolean {
   return bytes !== undefined && magic.every((b, i) => bytes[i] === b);
 }
 
-/** "/6 and /7 on one listener at once", on a host with no token. */
-async function testBothVersions(
+/** Two concurrent viewers with different credit grants, on a host with no token. */
+async function testConcurrentViewers(
   spec: HostSpec,
   ok: Ok,
   tag: string,
@@ -433,77 +424,57 @@ async function testBothVersions(
     sabotage: null,
     creditWindowMax: 2,
     maxConnections: 2,
-    label: "both-versions",
+    label: "concurrent-viewers",
   });
   try {
-    const c6 = new WsClient(host.port, ["render-stream.6"]);
-    const c7 = new WsClient(host.port, ["render-stream.6", "render-stream.7"]);
-    const [o6, o7] = await Promise.all([c6.opened, c7.opened]);
-    ok(
-      o6 && o7,
-      `${tag} both-versions: a /6 and a /7 WebSocket are open on one listener at once`,
+    const windows = [1, 2];
+    const clients = windows.map(
+      () => new WsClient(host.port, ["render-stream.24"]),
     );
-    ok(
-      c6.ws.protocol === "render-stream.6" &&
-        c7.ws.protocol === "render-stream.7",
-      `${tag} both-versions: /6 alone -> ${c6.ws.protocol}, both offered -> ${c7.ws.protocol}`,
-    );
-    c6.ws.send(hello6());
-    c7.ws.send(hello7(null, 2));
-    await Promise.all([c6.waitBinary(2), c7.waitBinary(2)]);
-    ok(
-      c6.binary.length >= 2 && c7.binary.length >= 2,
-      `${tag} both-versions: each gets its session and seq 1 (${c6.binary.length}, ${c7.binary.length})`,
-    );
-    // Shutdown: the host sends each its end record and closes after the linger.
-    await host.stop();
-    await Promise.all([c6.closeAndWait(), c7.closeAndWait()]);
-    const b6 = c6.bytes();
-    const b7 = c7.bytes();
-    ok(
-      startsWith(b6, MAGIC6) && startsWith(b7, MAGIC7),
-      `${tag} both-versions: GRS6 on /6, GRS7 on /7`,
-    );
-    const e6 = validateRecording(b6, 6);
-    const e7 = validateRecording(b7, 7);
-    ok(
-      e6.length === 0,
-      `${tag} both-versions: the /6 bytes validate as render-stream/6 ${e6.join("; ")}`,
-    );
-    ok(
-      e7.length === 0,
-      `${tag} both-versions: the /7 bytes validate as render-stream/7 ${e7.join("; ")}`,
-    );
-    if (e6.length === 0 && e7.length === 0) {
-      const d6 = decodeRecording(b6, 6);
-      const d7 = decodeRecording(b7, 7);
-      const s7 = d7.records[0].meta as unknown as {
-        protocol: string;
-        publication: { credit_window: number };
-      };
-      const last = (d: typeof d7) =>
-        (d.records[d.records.length - 1].meta as unknown as { type: string })
-          .type;
+    await Promise.all(clients.map((c) => c.opened));
+    for (const [index, client] of clients.entries()) {
       ok(
-        s7.protocol === "render-stream/7" && s7.publication.credit_window === 2,
-        `${tag} both-versions: the /7 session declares credit_window ${s7.publication.credit_window} for a hello asking 2 (GRC_LIVE_CREDIT_WINDOW_MAX=2; granted 2 since G7q)`,
+        client.ws.protocol === "render-stream.24",
+        `${tag} viewer ${index + 1} negotiates /24`,
       );
+      client.ws.send(viewHello(null, windows[index]));
+    }
+    await Promise.all(clients.map((c) => c.waitBinary(2)));
+    await host.stop();
+    await Promise.all(clients.map((c) => c.closeAndWait()));
+    for (const [index, client] of clients.entries()) {
+      const bytes = client.bytes();
+      const errors = validateRecording(bytes, 24);
       ok(
-        last(d6) === "end" && last(d7) === "end",
-        `${tag} both-versions: both streams end with their end record`,
+        client.binary.length >= 2 && errors.length === 0,
+        `${tag} viewer ${index + 1} receives a valid /24 stream (${errors.join(", ")})`,
+      );
+      if (errors.length > 0) continue;
+      const { records } = decodeRecording(bytes, 24);
+      const session = records[0]?.meta;
+      ok(
+        session?.type === "session" &&
+          session.protocol === "render-stream/24" &&
+          session.publication?.credit_window === windows[index] &&
+          records.at(-1)?.meta.type === "end",
+        `${tag} viewer ${index + 1} gets credit ${windows[index]} and an end record`,
       );
     }
-    const summary = host.summary();
-    const versions = (summary?.connections ?? []).map((c) => c.version).sort();
-    const v7 = summary?.connections.find((c) => c.version === 7);
+    const connections = host.summary()?.connections ?? [];
     ok(
-      versions.join(",") === "6,7" &&
-        v7?.receiver_kind === "gsw-canvas" &&
-        v7?.credit_window === 2 &&
-        v7?.credit_window_requested === 2 &&
-        v7?.presentation_backing_w === 640 &&
-        v7?.token_ok === null,
-      `${tag} both-versions: live-summary.json versions [${versions}] and the /7 hello's fields`,
+      connections.length === windows.length &&
+        windows.every((window) =>
+          connections.some(
+            (connection) =>
+              connection.version === 24 &&
+              connection.receiver_kind === "gsw-canvas" &&
+              connection.credit_window === window &&
+              connection.credit_window_requested === window &&
+              connection.presentation_backing_w === 640 &&
+              connection.token_ok === null,
+          ),
+        ),
+      `${tag} live summary records both /24 viewers and their credit grants`,
     );
   } finally {
     await host.stop();
@@ -537,45 +508,33 @@ async function runBearerChecks(
   let preflights204 = 0;
   let sessionMeta: Record<string, unknown> | null = null;
   try {
-    // --- upgrades: /7 carries its token in the hello, /6 keeps the bearer header -------------
-    const up7 = await rawRequest(
+    // The upgrade carries no token. Authorization follows in the hello.
+    const upgrade = await rawRequest(
       host.port,
       "GET",
       "/render-stream",
-      upgradeHeaders("render-stream.7"),
+      upgradeHeaders("render-stream.24"),
     );
     add(
-      "v7-upgrade-without-bearer",
-      up7.upgraded && up7.status === 101,
-      `status ${up7.status}`,
-    );
-    const up6 = await rawRequest(
-      host.port,
-      "GET",
-      "/render-stream",
-      upgradeHeaders("render-stream.6"),
-    );
-    add(
-      "v6-upgrade-keeps-bearer",
-      !up6.upgraded && up6.status === 401,
-      `status ${up6.status}`,
+      "upgrade-without-bearer",
+      upgrade.upgraded && upgrade.status === 101,
+      `status ${upgrade.status}`,
     );
 
-    // --- the /7 hello token --------------------------------------------------------------------
-    const right = new WsClient(host.port, ["render-stream.7"]);
+    const right = new WsClient(host.port, ["render-stream.24"]);
     await right.opened;
-    right.ws.send(hello7(token));
+    right.ws.send(viewHello(token));
     await right.waitBinary(2);
     add(
       "token-right",
       right.binary.length >= 2 &&
-        startsWith(right.binary[0], MAGIC7) &&
+        startsWith(right.binary[0], MAGIC_V24) &&
         right.texts.length === 0,
       `${right.binary.length} binary, ${right.texts.length} text`,
     );
     if (right.binary.length > 0) {
       try {
-        const head = decodeRecording(right.binary[0], 7);
+        const head = decodeRecording(right.binary[0], 24);
         sessionMeta = head.records[0].meta as unknown as Record<
           string,
           unknown
@@ -589,9 +548,9 @@ async function runBearerChecks(
       ["token-wrong", "f".repeat(64)],
       ["token-null", null],
     ] as const) {
-      const c = new WsClient(host.port, ["render-stream.7"]);
+      const c = new WsClient(host.port, ["render-stream.24"]);
       await c.opened;
-      c.ws.send(hello7(wrong));
+      c.ws.send(viewHello(wrong));
       await c.waitBinary(2, 3000);
       const closed = await c.closeAndWait();
       const errors = c.texts.map(
@@ -614,7 +573,7 @@ async function runBearerChecks(
       host.port,
       "GET",
       "/render-stream",
-      upgradeHeaders("render-stream.7", { Origin: FOREIGN }),
+      upgradeHeaders("render-stream.24", { Origin: FOREIGN }),
     );
     add(
       "origin-403-upgrade",
@@ -637,7 +596,7 @@ async function runBearerChecks(
       host.port,
       "GET",
       "/render-stream",
-      upgradeHeaders("render-stream.7", { Origin: ORIGIN }),
+      upgradeHeaders("render-stream.24", { Origin: ORIGIN }),
     );
     add(
       "origin-allowed-upgrade",
@@ -708,7 +667,7 @@ async function runBearerChecks(
   add(
     "summary-versions",
     conns.length > 0 &&
-      conns.every((c) => c.version === 7) &&
+      conns.every((c) => c.version === 24) &&
       conns.some((c) => c.origin === ORIGIN) &&
       conns.some(
         (c) => c.token_ok === true && c.receiver_kind === "gsw-canvas",
@@ -802,7 +761,7 @@ export async function testG7n(spec: HostSpec, ok: Ok): Promise<void> {
       return;
     }
   }
-  await testBothVersions(spec, ok, tag);
+  await testConcurrentViewers(spec, ok, tag);
 
   for (const c of await runBearerChecks(spec, null))
     ok(c.pass, `${tag} ${c.name}: ${c.detail}`);

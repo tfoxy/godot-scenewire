@@ -9,9 +9,7 @@
 //                            but never called digest() for it (the `digest-skip` sabotage), and
 //                            clears once digest() is called.
 //
-// Usage (the four G7x bench recordings -- real captures, not
-// committed; copy them locally and verify their sha256 first, per that table, as G7o1's own run
-// did under this worktree's artifacts/render-stream/gate7/g7o1-inputs/):
+// Usage with a manifest of protocol 24 recordings:
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
 //     render-stream/scripts/test/self-test-record-digest.ts --inputs <inputs.json>
@@ -26,16 +24,9 @@ import { resolve } from "node:path";
 import {
   checkRecordDigestComplete,
   createRecordingValidator,
-  MAGIC,
-  MAGIC_V3,
-  MAGIC_V4,
-  MAGIC_V5,
-  MAGIC_V6,
   type RawRecord,
   splitRecords,
 } from "../lib/render-stream-2";
-
-type Version = 2 | 3 | 4 | 5 | 6;
 
 interface BenchInput {
   name: string;
@@ -58,20 +49,10 @@ function ok(condition: boolean, what: string): void {
   }
 }
 
-function versionOf(data: Uint8Array): Version {
-  const same = (m: Uint8Array) => m.every((b, i) => data[i] === b);
-  if (same(MAGIC_V6)) return 6;
-  if (same(MAGIC_V5)) return 5;
-  if (same(MAGIC_V4)) return 4;
-  if (same(MAGIC_V3)) return 3;
-  if (same(MAGIC)) return 2;
-  throw new Error("bad-magic: not a render-stream/2..6 recording");
-}
-
 async function checkInput(name: string, path: string): Promise<void> {
   const buf = await readFile(path);
   const data = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  const version = versionOf(data);
+  const version = 24;
   const split = splitRecords(data, version);
   ok(split.errors.length === 0, `${name}: splitRecords() has no errors`);
   const records: RawRecord[] = split.records;
@@ -183,7 +164,7 @@ async function main(): Promise<void> {
   if (i === -1 || args[i + 1] === undefined) {
     console.error(
       "self-test-record-digest: --inputs <render-stream-gate7-bench-inputs/1 json> is required " +
-        '(the four G7x bench recordings; see gate7-design.md "G7x" Inputs table)',
+        "(protocol 24 recordings)",
     );
     process.exitCode = 2;
     return;

@@ -17,7 +17,8 @@
 //
 // Exits non-zero if any assertion fails.
 
-import { readdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -30,8 +31,14 @@ import {
   rebuildGrm1,
   resendOnReturn,
 } from "../lib/gate8-w11-checks";
+import { runG8w11Coding } from "../lib/gate8-w11t-checks";
 import type { ResolvedRecording } from "../lib/render-stream-2";
 import { decodeMeshPayload } from "../lib/render-stream-mesh";
+
+import {
+  makeSelfTestTempDir,
+  removeSelfTestTempDir,
+} from "../lib/self-test-temp";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PROTOCOL = resolve(HERE, "..", "..", "protocol");
@@ -312,6 +319,89 @@ async function main(): Promise<void> {
     ).length > 0,
     "a stale body fails",
   );
+
+  // Check the live reader against a recording and its matching host tap.
+  const root = makeSelfTestTempDir(join(tmpdir(), "gate8-w11-coding-"));
+  try {
+    const live = join(root, "coding", "live");
+    const leg = join(root, "coding", "host-off");
+    const viewer = join(leg, "viewer-1");
+    const host = join(leg, "host");
+    const decoded = join(viewer, "decoded.rs24");
+    for (const dir of [live, viewer, join(host, "evidence"), join(host, "tap")])
+      await mkdir(dir, { recursive: true });
+    await writeFile(join(live, "skipped-by-tier.txt"), "self-test");
+    await writeFile(
+      join(host, "evidence", "live-summary.json"),
+      JSON.stringify({
+        connections: [{ connection: 1, stream_id: "test", version: 24 }],
+      }),
+    );
+    await writeFile(
+      join(viewer, "coding-receiver.json"),
+      JSON.stringify({
+        stream_id: "test",
+        version: 24,
+        offer: "zstd-base,zstd",
+        coding: { coded: false },
+        end: true,
+        fatal: null,
+        errors: [],
+      }),
+    );
+    const bytes = await readFile(join(PROTOCOL, "golden-24", "predict.rs24"));
+    await writeFile(decoded, bytes);
+    await writeFile(join(host, "tap", "stream-1.rs24"), bytes);
+    const helloLog = join(host, "tap", "live-1.jsonl");
+    await writeFile(
+      helloLog,
+      JSON.stringify({
+        event: "hello",
+        protocol: "render-stream/24",
+        live_coding: "zstd-base,zstd",
+        live_coding_chosen: "off",
+      }),
+    );
+    const checks = await runG8w11Coding(root);
+    expect(
+      checks.find((check) => check.id === "coding-lossless")?.passed === true,
+      "/24 viewer agrees with its host tap",
+    );
+    expect(
+      checks.find((check) => check.id === "coding-negotiated")?.passed === true,
+      "/24 negotiation uses the host hello log",
+    );
+    const runCheck = async (id: string) =>
+      (await runG8w11Coding(root)).find((check) => check.id === id);
+    await rm(helloLog);
+    expect(
+      (await runCheck("coding-negotiated"))?.passed === false,
+      "negotiation fails without the host hello log",
+    );
+    await rm(decoded);
+    const missing = await runCheck("coding-lossless");
+    expect(
+      missing?.passed === false &&
+        !!missing.detail?.includes("missing decoded stream"),
+      "live coding fails when an expected /24 recording is removed",
+    );
+    await rm(viewer, { recursive: true });
+    const missingViewer = await runCheck("coding-lossless");
+    expect(
+      missingViewer?.passed === false &&
+        !!missingViewer.detail?.includes("expected 1"),
+      "live coding fails when the viewer directory is missing",
+    );
+    await rm(join(live, "skipped-by-tier.txt"));
+    const missingLive = await runCheck("w13-equiv");
+    expect(
+      missingLive?.passed === false &&
+        !!missingLive.detail?.includes("expected 4"),
+      "live equivalence fails without its expected viewer recordings",
+    );
+  } finally {
+    removeSelfTestTempDir(root);
+  }
 
   console.log(
     `\nself-test-gate8-w11: ${assertions - failures}/${assertions} assertions passed`,

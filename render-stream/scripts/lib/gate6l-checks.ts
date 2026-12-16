@@ -23,7 +23,7 @@
 //   <leg>/host/       recording.rs2, recording-patch.rs2, store/, steps.jsonl, tap/stream-<n>.rs2,
 //                     tap/live-<n>.jsonl, evidence/{result,live,live-summary,perf}.json,
 //                     evidence/resources.jsonl
-//   <leg>/receiver/   applied.json, received.rs2 (received-2.rs2 after a reconnect), cache/,
+//   <leg>/receiver/   applied.json, received.rs24 (received-2.rs24 after a reconnect), cache/,
 //                     shots/seq-<n>.png (stream-2-seq-<n>.png), state/
 //   reference-live-frames/   shots/frame-<f>.png (and step-<k>.png), steps.jsonl
 //   reference-file/          shots/step-<k>.png (the animate variant on the file timeline)
@@ -330,7 +330,7 @@ export async function loadG6lLeg(
   // receiver's.
   for (const c of host.connections) {
     // G7l/G7g: a browser (/7) receiver writes received(-n).rs7.
-    const name = receivedFileName(receiverDir, c.n);
+    const name = receivedFileName(c.n);
     const r = await loadResolved(join(receiverDir, name));
     c.received = r.present ? r : null;
   }
@@ -1093,7 +1093,7 @@ export async function classifyG6lLeg(
       fire("capture-failure", `resources.jsonl ${host.hook.problem}`);
     for (const c of host.connections)
       if (!c.tap.present)
-        fire("capture-failure", `tap/stream-${c.n}.rs2 missing`);
+        fire("capture-failure", `tap/stream-${c.n}.rs24 missing`);
   }
   const pairs = new Set<string>();
   for (const c of host?.connections ?? [])
@@ -1937,7 +1937,7 @@ export function checkLiveTapEqualsReceived(evals: Evals): Gate6Check {
     evidenceOf(
       evals,
       G6L_LEGS.map((l) => l.leg),
-      "received.rs2",
+      "received.rs24",
     ),
   );
 }

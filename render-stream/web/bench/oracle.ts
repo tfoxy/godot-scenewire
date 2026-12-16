@@ -75,14 +75,13 @@ export async function* records(url: string): AsyncGenerator<Uint8Array> {
       magic[0] !== 71 ||
       magic[1] !== 82 ||
       magic[2] !== 83 ||
+      magic[3] !== 79 ||
       magic[4] !== 13 ||
       magic[5] !== 10 ||
       magic[6] !== 26 ||
       magic[7] !== 10
     )
-      throw new Error(
-        "recording: invalid magic (expected uncompressed GRS stream)",
-      );
+      throw new Error("recording: invalid magic (expected render-stream/24)");
     yield magic;
     while (true) {
       const prefix = await take(4, true);
@@ -148,7 +147,7 @@ export async function runOracle(loadedModule?: GswRsModule): Promise<void> {
   const first = await stream.next();
   if (!first.value) throw new Error("missing session");
   const magic = first.value;
-  const version = magic[3] <= 57 ? magic[3] - 48 : magic[3] - 65 + 10;
+  const version = 24;
   const canvas = document.getElementById("frame") as HTMLCanvasElement;
   const shadow = document.createElement("canvas");
   document.body.append(shadow);

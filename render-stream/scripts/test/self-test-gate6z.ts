@@ -10,7 +10,7 @@
 //     op-kind entry naming an unknown id throws.
 //  3. buildManifest/serializeManifest: deterministic (two calls serialize byte-identically) and
 //     entries are sorted by kind (Q8's listed order) then id.
-//  4. compareSessionToManifest: a session whose features lists exactly match the manifest's
+//  4. compareSessionToManifest: a protocol 24 session whose feature lists match the manifest and its updates's
 //     supported/typed-unsupported/unobserved names produces no problems; dropping one supported
 //     op from the session, or adding an extra typed-unsupported op, each produces exactly one.
 //  5. verifyManifestEvidence: passes when every gate6-cited evidence check appears as pass in
@@ -179,30 +179,47 @@ export function selfTestG6z(hooks: SelfTestHooks): void {
   // 4. compareSessionToManifest.
   const manifest = buildManifest();
   const honestFeatures = {
-    ops: manifest.entries
-      .filter((e) => e.kind === "op" && e.status === "supported")
-      .map((e) => e.id),
+    ops: [
+      ...manifest.entries
+        .filter((e) => e.kind === "op" && e.status === "supported")
+        .map((e) => e.id),
+      "add_multimesh",
+      "add_particles",
+    ],
     item_state: manifest.entries
       .filter((e) => e.kind === "item_state" && e.status === "supported")
       .map((e) => e.name),
     canvas_state: manifest.entries
       .filter((e) => e.kind === "canvas_state" && e.status === "supported")
       .map((e) => e.name),
-    resources: manifest.entries
-      .filter((e) => e.kind === "resource" && e.status === "supported")
-      .map((e) => e.name),
-    unsupported_resources: manifest.entries
-      .filter((e) => e.kind === "resource" && e.status === "typed-unsupported")
-      .map((e) => ({ resource: e.name, reason: e.reason as string })),
+    resources: [
+      ...manifest.entries
+        .filter((e) => e.kind === "resource" && e.status === "supported")
+        .map((e) => e.name),
+      "canvas_texture",
+      "multimesh",
+      "particles",
+    ],
+    unsupported_resources: [],
     observed_unsupported_ops: manifest.entries
       .filter((e) => e.kind === "op" && e.status === "typed-unsupported")
-      .map((e) => e.id),
+      .map((e) => e.id)
+      .filter(
+        (id) =>
+          id !== "canvas_item_add_multimesh" &&
+          id !== "canvas_item_add_particles",
+      ),
     unobserved: manifest.entries
       .filter((e) => e.kind === "op" && e.status === "unobserved")
-      .map((e) => e.id),
+      .map((e) => e.id)
+      .filter(
+        (id) =>
+          id !== "canvas_item_set_canvas_group_mode" &&
+          id !== "canvas_item_set_copy_to_backbuffer",
+      ),
   };
   passes(
-    "a session whose features lists exactly match the manifest produces no problems",
+    "a protocol 24 session whose feature lists match the manifest and its updates produces no problems",
     compareSessionToManifest("honest", honestFeatures, manifest),
   );
   fails(

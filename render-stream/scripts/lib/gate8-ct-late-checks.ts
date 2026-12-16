@@ -30,7 +30,7 @@
 // The judgements over resolved data are pure exported functions (adoptProblems, faultProblems,
 // registrySourceProblems, adoptNamedProblems, residualProblems, freeProblems,
 // diffuseUploadProblems, releaseProblems, regionInkProblems) that test/self-test-gate8-ct-late.ts
-// drives on synthetic ResolvedRecordings; the test encoder cannot emit /8 adopted canvas-texture
+// drives on synthetic ResolvedRecordings; the test encoder cannot emit /24 adopted canvas-texture
 // entries.
 
 import { existsSync } from "node:fs";
@@ -119,9 +119,9 @@ export function unknownTextureCount(rec: ResolvedRecording): number {
   return n;
 }
 
-const SINKS = ["recording.rs8", "recording-patch.rs8"] as const;
+const SINKS = ["recording.rs24", "recording-patch.rs24"] as const;
 
-/** Both /8 sinks of a capture validated through the TypeScript validator (a well-formed adopted
+/** Both /24 sinks of a capture validated through the TypeScript validator (a well-formed adopted
  * canvas-texture entry must carry adopted_content when origin is adopted). */
 export async function validateSinkProblems(legDir: string): Promise<string[]> {
   const problems: string[] = [];
@@ -133,7 +133,7 @@ export async function validateSinkProblems(legDir: string): Promise<string[]> {
       problems.push(`${sink}: missing`);
       continue;
     }
-    const errors = validateRecording(data, 8);
+    const errors = validateRecording(data, 24);
     if (errors.length > 0) problems.push(`${sink}: ${errors[0].slice(0, 240)}`);
   }
   return problems;
@@ -665,7 +665,7 @@ export async function runG8ctl(
       const res = adoptionResources(await result(leg));
       problems = adoptProblems(
         res,
-        await loadRecording(dir(leg), 8),
+        await loadRecording(dir(leg), 24),
         expected,
         await validateSinkProblems(dir(leg)),
       );
@@ -715,11 +715,11 @@ export async function runG8ctl(
     let detail: string | undefined;
     if (ran("deferred/capture") && ran("late/capture")) {
       const d = adoptNamedProblems(
-        (await loadRecording(dir("deferred/capture"), 8)).rec,
+        (await loadRecording(dir("deferred/capture"), 24)).rec,
         expected.canvas_count,
       );
       const l = adoptNamedProblems(
-        (await loadRecording(dir("late/capture"), 8)).rec,
+        (await loadRecording(dir("late/capture"), 24)).rec,
         expected.late?.canvas_residual ?? 1,
       );
       problems = [
@@ -749,7 +749,7 @@ export async function runG8ctl(
       const res = adoptionResources(await result(leg));
       problems = residualProblems(
         res,
-        await loadRecording(dir(leg), 8),
+        await loadRecording(dir(leg), 24),
         expected.late,
       );
       problems.push(...(await validateSinkProblems(dir(leg))));
@@ -774,7 +774,7 @@ export async function runG8ctl(
     if (ran(leg)) {
       problems = faultProblems(
         adoptionResources(await result(leg)),
-        await loadRecording(dir(leg), 8),
+        await loadRecording(dir(leg), 24),
         await validateSinkProblems(dir(leg)),
       );
     }
@@ -797,7 +797,7 @@ export async function runG8ctl(
       problems = [];
       const res = adoptionResources(await result(leg));
       const reg = await registry(leg);
-      const rec = await loadRecording(dir(leg), 8);
+      const rec = await loadRecording(dir(leg), 24);
       // The sabotage's own evidence must exist, or both checks would fail vacuously.
       if (!res) problems.push("no stream.gate8.adopt_stats.resources");
       if (reg?.fault !== "registry-off")
@@ -822,7 +822,7 @@ export async function runG8ctl(
   }
 
   // --- GAP2-RX: the receiver side ----------------------------------------------------------------
-  const cap = await loadRecording(dir("deferred/capture"), 8);
+  const cap = await loadRecording(dir("deferred/capture"), 24);
   const diffuses = cap.rec ? adoptedDiffuses(cap.rec) : [];
   report.diffuses = diffuses.length > 0 ? diffuses : null;
 

@@ -1,10 +1,10 @@
-// Gate 8 g8vl checks (VS4: render-stream/16 viewport surfaces served LIVE to a production browser
+// Gate 8 g8vl checks (VS4: render-stream/24 viewport surfaces served LIVE to a production browser
 // client, and its `viewports` option). run-gate8.sh --legs g8vl writes:
 //
-//   reference/capture   a rendered /16 file-sink capture of the born fixture: its own Godot shots
+//   reference/capture   a rendered /24 file-sink capture of the born fixture: its own Godot shots
 //                       (shots/step-<k>.png) and steps.jsonl, the same capture g8vp's born-rendered is
-//   on/host             a headless live host at /16 (GRC_STREAM_VERSION=16, res://born.tscn)
-//   on/receiver         the production client at /16 (render-stream.16 offered alone),
+//   on/host             a headless live host at /24 (GRC_STREAM_VERSION=24, res://born.tscn)
+//   on/receiver         the production client at /24 (render-stream.24 offered alone),
 //                       with viewports on. Writes final.png and client-check.json.
 //   client-off/{host,receiver}  the same with `viewports: false`
 //   sabotage-viewports-on     the client-off control with viewports enabled
@@ -15,7 +15,7 @@
 //                       bound by render-target RID), each with the same browser receiver
 //
 // Checks:
-//   vp-live        the on leg's host and receiver exited 0, the receiver spoke render-stream/16 to the
+//   vp-live        the on leg's host and receiver exited 0, the receiver spoke render-stream/24 to the
 //                  end record with every surface built (surfacesRendered > 0, surfacesSkipped 0),
 //                  its final shot equals the rendered Godot reference's last step shot within
 //                  fixtures/viewport-scene/expected.json's reference regions. The scene is static
@@ -141,9 +141,9 @@ export function runProblems(
     problems.push(`${leg}/receiver: no production client report`);
     return problems;
   }
-  if (client.subprotocol !== "render-stream.16")
+  if (client.subprotocol !== "render-stream.24")
     problems.push(
-      `${leg}/receiver: spoke ${client.subprotocol ?? "nothing"}, expected render-stream.16`,
+      `${leg}/receiver: spoke ${client.subprotocol ?? "nothing"}, expected render-stream.24`,
     );
   if (client.first_frame !== true)
     problems.push(`${leg}/receiver: no first frame rendered`);
@@ -328,7 +328,7 @@ export async function runG8vl(
     checks.push(
       check(
         spec.id,
-        `a /16 host served live (GRC_STREAM_VERSION=16, render-stream.16 the only subprotocol the receiver offers) from ${spec.what} to the production browser client: the host's stream.gate8.viewports and adopt_stats match expected.json's ${spec.account} account, the receiver spoke render-stream/16 to the end record with every viewport surface built, and its final shot matches the rendered Godot host's own last-step shot in every exact reference region (within ${ex.reference?.channel ?? "?"} channel step(s))`,
+        `a /24 host served live (GRC_STREAM_VERSION=24, render-stream.24 the only subprotocol the receiver offers) from ${spec.what} to the production browser client: the host's stream.gate8.viewports and adopt_stats match expected.json's ${spec.account} account, the receiver spoke render-stream/24 to the end record with every viewport surface built, and its final shot matches the rendered Godot host's own last-step shot in every exact reference region (within ${ex.reference?.channel ?? "?"} channel step(s))`,
         problems,
         detail,
       ),
@@ -494,7 +494,7 @@ export async function runG8vl(
         !client?.origin ||
         !live?.allowed_origins?.includes(client.origin) ||
         live.listener_sabotage !== "no-cors" ||
-        client.subprotocol !== "render-stream.16" ||
+        client.subprotocol !== "render-stream.24" ||
         on.client?.stats?.resources?.temporary !== 0 ||
         withheld.size === 0 ||
         l.recvExit !== "0" ||

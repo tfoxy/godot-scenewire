@@ -10,69 +10,53 @@ export interface W11NativeLeg {
   leg: string;
   capture: string;
   sink: string;
-  version: 10 | 11 | 12 | 13;
-  /** The leg whose frames this one's shots share (its own name for a /11 leg with a twin). */
+  version: 24;
+  /** The leg whose transaction frames determine this leg's shots. */
   frames: string;
   sabotage?: string;
-  /** A GSW-only leg (native-plan leaves it out). W13d planned W13c's /13 legs natively too. */
-  gswOnly?: true;
 }
 
 export const W11_LEGS: W11NativeLeg[] = [
   {
     leg: "scale",
     capture: "scale/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
-    frames: "scale",
-  },
-  {
-    leg: "scale-v10",
-    capture: "scale/v10/capture",
-    sink: "recording-patch.rs10",
-    version: 10,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scale",
   },
   {
     leg: "scale-off",
     capture: "scale/off/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scale",
   },
   {
     leg: "scene",
     capture: "scene/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
-    frames: "scene",
-  },
-  {
-    leg: "scene-v10",
-    capture: "scene/v10/capture",
-    sink: "recording-patch.rs10",
-    version: 10,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scene",
   },
   {
     leg: "scene-off",
     capture: "scene/off/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scene",
   },
   {
     leg: "mesh",
     capture: "mesh/capture",
-    sink: "recording.rs11",
-    version: 11,
+    sink: "recording.rs24",
+    version: 24,
     frames: "mesh",
   },
   {
-    leg: "mesh-v10",
-    capture: "mesh/v10/capture",
-    sink: "recording.rs10",
-    version: 10,
+    leg: "mesh-off",
+    capture: "mesh/off/capture",
+    sink: "recording.rs24",
+    version: 24,
     frames: "mesh",
   },
   {
@@ -80,109 +64,66 @@ export const W11_LEGS: W11NativeLeg[] = [
     // under a pixel, so a stale pose there leaves the shots unchanged.
     leg: "sabotage-stale-dynamic-rx/scene",
     capture: "scene/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scene",
     sabotage: "stale-dynamic-rx",
   },
   {
     leg: "sabotage-no-prune/scene-off",
     capture: "scene/off/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scene",
     sabotage: "no-prune",
   },
   {
     leg: "sabotage-evict-carried/scene-off",
     capture: "scene/off/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scene",
     sabotage: "evict-carried",
   },
   {
     leg: "sabotage-ignore-released/scale-off",
     capture: "scale/off/capture",
-    sink: "recording-patch.rs11",
-    version: 11,
+    sink: "recording-patch.rs24",
+    version: 24,
     frames: "scale",
     sabotage: "ignore-released",
   },
-  // W13c: /13 and the /12 twins (W13d: the native receiver's legs too).
   {
-    leg: "scale13",
-    capture: "scale13/capture",
-    sink: "recording-patch.rs13",
-    version: 13,
-    frames: "scale13",
-  },
-  {
-    leg: "scale13-v12",
-    capture: "scale13/v12/capture",
-    sink: "recording-patch.rs12",
-    version: 12,
-    frames: "scale13",
-  },
-  {
-    leg: "mesh13",
-    capture: "mesh13/capture",
-    sink: "recording.rs13",
-    version: 13,
-    frames: "mesh13",
-  },
-  {
-    leg: "mesh13-v12",
-    capture: "mesh13/v12/capture",
-    sink: "recording.rs12",
-    version: 12,
-    frames: "mesh13",
-  },
-  {
-    // gate5-mesh's full sink: every transaction full, its dynamic units carried across each one.
-    leg: "sabotage-no-predict-reset/mesh13",
-    capture: "mesh13/capture",
-    sink: "recording.rs13",
-    version: 13,
-    frames: "mesh13",
+    // The mesh full sink repeatedly resets prediction history.
+    leg: "sabotage-no-predict-reset/mesh",
+    capture: "mesh/capture",
+    sink: "recording.rs24",
+    version: 24,
+    frames: "mesh",
     sabotage: "no-predict-reset",
   },
 ];
 
-/** W13c (`--set pt13`): g8pt's headless /13 captures and their /12 twins, under <run>/g8pt. */
-export const W13_PT_LEGS: W11NativeLeg[] = [
+/** The native replays of g8pt's two headless feature captures. */
+const PARTICLE_LEGS: W11NativeLeg[] = [
   {
-    leg: "pump13",
-    capture: "headless-pump13/capture",
-    sink: "recording.rs13",
-    version: 13,
-    frames: "pump13",
-  },
-  {
-    leg: "pump13-v12",
+    leg: "pump",
     capture: "headless-pump/capture",
-    sink: "recording.rs12",
-    version: 12,
-    frames: "pump13",
+    sink: "recording.rs24",
+    version: 24,
+    frames: "pump",
   },
   {
-    leg: "shim13",
-    capture: "headless-shim13/capture",
-    sink: "recording.rs13",
-    version: 13,
-    frames: "shim13",
-  },
-  {
-    leg: "shim13-v12",
+    leg: "shim",
     capture: "headless-shim/capture",
-    sink: "recording.rs12",
-    version: 12,
-    frames: "shim13",
+    sink: "recording.rs24",
+    version: 24,
+    frames: "shim",
   },
 ];
-const PT13_FRAME_GROUPS: Record<string, string[]> = {
-  pump13: ["headless-pump13/capture", "headless-pump/capture"],
-  shim13: ["headless-shim13/capture", "headless-shim/capture"],
+const PARTICLE_FRAME_GROUPS = {
+  pump: ["headless-pump/capture"],
+  shim: ["headless-shim/capture"],
 };
 
 /** The frame groups: which captures' frames the shots must share (the /11 legs and the twin). */
@@ -195,12 +136,10 @@ export function nativeLeg(def: W11NativeLeg): string {
 }
 
 const FRAME_GROUPS: Record<string, string[]> = {
-  scale: ["scale/capture", "scale/v10/capture", "scale/off/capture"],
-  scene: ["scene/capture", "scene/v10/capture", "scene/off/capture"],
-  mesh: ["mesh/capture", "mesh/v10/capture"],
+  scale: ["scale/capture", "scale/off/capture"],
+  scene: ["scene/capture", "scene/off/capture"],
+  mesh: ["mesh/capture", "mesh/off/capture"],
   // W13c: the /13 legs, their /12 twins (and, for mesh13, the /11 mesh leg's frames).
-  scale13: ["scale13/capture", "scale13/v12/capture"],
-  mesh13: ["mesh13/capture", "mesh13/v12/capture", "mesh/capture"],
 };
 
 function flag(argv: string[], name: string, fallback?: string): string {
@@ -213,7 +152,7 @@ function flag(argv: string[], name: string, fallback?: string): string {
 /** frame -> seq of every transaction of a recording, and the session's canvas size. */
 function frameSeqs(
   path: string,
-  version: 10 | 11 | 12 | 13,
+  version: 24,
 ): {
   bySeq: Map<number, number>;
   canvas: [number, number];
@@ -253,19 +192,19 @@ async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv[0] !== "native-plan")
     throw new Error(
-      "usage: gate8-w11-tool.ts native-plan --source <gate 8 run> [--set pt13]",
+      "usage: gate8-w11-tool.ts native-plan --source <gate 8 run> [--set particles]",
     );
   const source = resolve(flag(argv, "--source"));
-  const pt13 = flag(argv, "--set", "w11") === "pt13";
-  const g = join(source, pt13 ? "g8pt" : "g8w11");
-  const legs = pt13 ? W13_PT_LEGS : W11_LEGS;
+  const particles = flag(argv, "--set", "w11") === "particles";
+  const g = join(source, particles ? "g8pt" : "g8w11");
+  const legs = particles ? PARTICLE_LEGS : W11_LEGS;
   const { recOf, groupFrames } = shotPlan(
     g,
     legs,
-    pt13 ? PT13_FRAME_GROUPS : FRAME_GROUPS,
+    particles ? PARTICLE_FRAME_GROUPS : FRAME_GROUPS,
   );
-  if (pt13) {
-    // pump13: g8mm's settle frames (and the frame before each), the frames its reference shot.
+  if (particles) {
+    // pump: g8mm's settle frames (and the frame before each), the frames its reference shot.
     const steps = join(source, "g8mm", "capture", "steps.jsonl");
     if (existsSync(steps)) {
       const settle = readFileSync(steps, "utf8")
@@ -275,13 +214,13 @@ async function main(): Promise<void> {
           const f = (JSON.parse(l) as { settle_frame: number }).settle_frame;
           return [f - 1, f];
         });
-      const maps = PT13_FRAME_GROUPS.pump13.flatMap((c) => {
+      const maps = PARTICLE_FRAME_GROUPS.pump.flatMap((c) => {
         const def = legs.find((l) => l.capture === c);
         const r = def ? recOf(def.capture, def.sink, def.version) : null;
         return r ? [r.bySeq] : [];
       });
       groupFrames.set(
-        "pump13",
+        "pump",
         settle.filter((f) => maps.length > 0 && maps.every((m) => m.has(f))),
       );
     }
@@ -292,7 +231,7 @@ async function main(): Promise<void> {
     legs,
     recOf,
     groupFrames,
-    pt13 ? "native-frames-pt13.json" : "native-frames.json",
+    particles ? "native-frames-particles.json" : "native-frames.json",
   );
 }
 
@@ -303,7 +242,7 @@ function shotPlan(
   groups: Record<string, string[]> = FRAME_GROUPS,
 ) {
   const recs = new Map<string, ReturnType<typeof frameSeqs>>();
-  const recOf = (capture: string, sink: string, version: 10 | 11 | 12 | 13) => {
+  const recOf = (capture: string, sink: string, version: 24) => {
     const key = `${capture}/${sink}`;
     if (!recs.has(key)) {
       const path = join(g, capture, sink);
@@ -337,7 +276,6 @@ async function nativePlan(
   const frames: Record<string, Record<string, number>> = {};
   const lines: string[] = [];
   for (const def of legs) {
-    if (def.gswOnly) continue;
     const r = recOf(def.capture, def.sink, def.version);
     const shot: Record<string, number> = {};
     for (const f of groupFrames.get(def.frames) ?? []) {

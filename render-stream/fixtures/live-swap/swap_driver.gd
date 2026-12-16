@@ -293,8 +293,8 @@ func _two_signal(a: Variant, b: Variant, event: String) -> void:
 			_connected2_frame = _frame
 		if _round == 1 and info.get("carrier") == "ws" and not _opened_script_peer:
 			_opened_script_peer = true
-			_carrier_result["opened"] = _carrier.call("opened", 1, "render-stream.8", "")
-			_carrier_result["third_opened"] = _carrier.call("opened", 2, "render-stream.8", "")
+			_carrier_result["opened"] = _carrier.call("opened", 1, "render-stream.24", "")
+			_carrier_result["third_opened"] = _carrier.call("opened", 2, "render-stream.24", "")
 			var late: Object = ClassDB.instantiate("RenderStreamCarrier")
 			_carrier_result["late_register"] = late.call("register", "gdlate")
 	elif event == "client_left" and b == "hello-timeout" and _round == 1:
@@ -341,7 +341,7 @@ func _process(_delta: float) -> void:
 			return
 	if _frame == 5 and _api != null:
 		_refusal("R1", "disarm", {}, true)
-		_refusal("R2", "arm", {"GRC_STREAM_VERSION": "9"})
+		_refusal("R2", "arm", {"GRC_STREAM_VERSION": "24"})
 		_refusal("R3", "arm", {"GRC_NOT_A_KNOB": "1"})
 		_refusal("R4", "arm", {"GRC_ROOT_SIZE": "banana"})
 		_refusal("R5", "arm", {"GRC_LIVE_MAX_CONNECTIONS": [2]})
@@ -362,7 +362,7 @@ func _process(_delta: float) -> void:
 		var state: Dictionary = _api.call("state")
 		if state.get("state") == "armed" and (_round == 1 or _armed2_frame >= 0):
 			_viewer = WebSocketPeer.new()
-			_viewer.supported_protocols = PackedStringArray(["render-stream.8"])
+			_viewer.supported_protocols = PackedStringArray(["render-stream.24"])
 			var listen: String = state.get("listen", "")
 			_rounds[_round - 1]["viewer_listen"] = listen
 			var code: Error = _viewer.connect_to_url("ws://" + listen + "/render-stream")
@@ -373,12 +373,13 @@ func _process(_delta: float) -> void:
 		if _viewer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 			if not _hello_sent:
 				_hello_sent = true
-				var hello: Dictionary = {"type": "hello", "protocol": "render-stream/8",
+				var hello: Dictionary = {"type": "hello", "protocol": "render-stream/24",
 					"receiver": "live-swap-viewer", "receiver_kind": "gsw-canvas",
 					"credit_stage": "submitted", "credit_window": 1, "inbound_buffer_bytes": 16777216,
 					"token": null, "manifest_sha256": null, "presentation_backing_w": 640,
 					"presentation_backing_h": 360, "presentation_css_w": 640,
-					"presentation_css_h": 360, "dpr_milli": 1000}
+					"presentation_css_h": 360, "dpr_milli": 1000,
+					"texture_encodings": "decoded", "gpu_formats": "none"}
 				_viewer.send_text(JSON.stringify(hello, "", false))
 			while _viewer.get_available_packet_count() > 0:
 				_viewer.get_packet()

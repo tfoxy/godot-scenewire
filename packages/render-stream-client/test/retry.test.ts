@@ -10,7 +10,7 @@ function setup(resourceHints = true, hold = 10000, creditWindow: 1 | 2 = 2) {
       applyOn: "frame",
     },
     new FakeCore(),
-    { ...ENDPOINT, protocol: 16 },
+    { ...ENDPOINT, protocol: 24 },
   );
   h.loop.connect();
   const t = h.last();

@@ -7,7 +7,7 @@
 #     [--mode file|live] [--frames N] [--binary PATH] [--calibration PATH]
 #     [--budget-callback-ms MS] [--min-fps-ratio R] [--perf] [-- NAME=value ...]
 #
-# Armed config (the C3 game leg's): GRC_STREAM_VERSION=8,
+# Armed config (the C3 game leg's): GRC_STREAM_VERSION=24,
 # GRC_ADOPT=arm, GRC_UNKNOWN_ITEM=skip, GRC_TEXTURE_DECODE=engine, GRC_TEXTURE_WORKERS=2,
 # GRC_ROOT_SIZE=presentation:1920x1080, raised caps and budget, an evidence directory, and either
 # a patch file sink plus a resource store (--mode file, the default) or a live listener with no
@@ -68,14 +68,14 @@ leg() {
 		RS_SCALE_REPORT="$dir/scale-report.json")
 	if [ "$armed" = 1 ]; then
 		env+=(GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-			GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=8 GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip
+			GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24 GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip
 			GRC_TEXTURE_DECODE=engine GRC_TEXTURE_WORKERS=2 GRC_ROOT_SIZE=presentation:1920x1080
 			GRC_MIRROR_MAX_ITEMS=32768 GRC_MIRROR_MAX_COMMANDS=16384
 			GRC_RESOURCE_MAX_PAYLOAD_BYTES=268435456 GRC_RESOURCE_BUDGET_BYTES=8589934592)
 		if [ "$MODE" = live ]; then
 			env+=(GRC_LIVE_LISTEN="127.0.0.1:$PORT")
 		else
-			env+=(GRC_STREAM_PATCH_OUT="$dir/recording-patch.rs8" GRC_RESOURCE_STORE_DIR="$dir/store")
+			env+=(GRC_STREAM_PATCH_OUT="$dir/recording-patch.rs24" GRC_RESOURCE_STORE_DIR="$dir/store")
 		fi
 	fi
 	if [ "${#EXTRA[@]}" -gt 0 ]; then
@@ -92,7 +92,7 @@ leg() {
 		python3 "$SCRIPT_DIR/lib/bench-capture-scale.py" run "$dir" -- \
 		env -i "${env[@]}" "${wrap[@]}" "$BINARY" --headless --max-fps 60 --path "$FIXTURE"
 	if [ "${RS_BENCH_KEEP:-0}" != 1 ]; then
-		rm -rf "$dir/store" "$dir/recording-patch.rs8" "$dir/evidence/resources.jsonl"
+		rm -rf "$dir/store" "$dir/recording-patch.rs24" "$dir/evidence/resources.jsonl"
 	fi
 }
 

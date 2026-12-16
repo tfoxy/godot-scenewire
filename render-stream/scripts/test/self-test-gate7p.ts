@@ -239,7 +239,7 @@ function report(
           : null,
         bundle: browser ? { sha256: BUNDLE, bytes: 10 } : null,
       },
-      protocol: "render-stream/7",
+      protocol: "render-stream/24",
       host: {
         cpu_model: "c",
         logical_cpus: 12,

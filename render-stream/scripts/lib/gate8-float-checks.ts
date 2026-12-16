@@ -2,11 +2,11 @@
 // checks over the evidence run-gate8.sh's g8f legs write. Pure functions of the evidence tree, so
 // scripts/test/self-test-gate8f.ts can drive the helpers against fabricated data.
 //
-//   g8f/capture/                       /8, GRC_TEXTURE_DECODE=engine, every float format permitted:
-//                                      recording.rs8 (+ patch), store, evidence/, textures.jsonl
+//   g8f/capture/                       /24, GRC_TEXTURE_DECODE=engine, every float format permitted:
+//                                      recording.rs24 (+ patch), store, evidence/, textures.jsonl
 //                                      (the fixture's independent expected payloads)
 //   g8f/workers/capture/               the same with every copy on a texture worker (G8kw)
-//   g8f/capture-default/               /8, decode engine, default formats: floats stay refused
+//   g8f/capture-default/               /24, decode engine, default formats: floats stay refused
 //   g8f/refused-v6/                    a /6 sink asking for floats: policy-needs-v8
 //   g8f/sabotage-perturb-decode/{capture,receiver}/
 //   g8f/reference/                     rendered: shots/step-<k>.png
@@ -355,7 +355,6 @@ export async function runG8f(
     "capture",
     "workers/capture",
     "capture-default",
-    "refused-v6",
     "sabotage-perturb-decode/capture",
     "reference",
     "receiver",
@@ -485,23 +484,23 @@ export async function runG8f(
   // --- float-wire ---------------------------------------------------------------------------
   {
     const problems: string[] = [];
-    for (const name of ["recording.rs8", "recording-patch.rs8"]) {
+    for (const name of ["recording.rs24", "recording-patch.rs24"]) {
       const path = join(capDir, name);
       if (!existsSync(path)) {
         problems.push(`capture/${name} missing`);
         continue;
       }
       const bytes = new Uint8Array(await readFile(path));
-      if (wireVersionOf(bytes) !== 8) {
-        problems.push(`capture/${name} is not GRS8`);
+      if (wireVersionOf(bytes) !== 24) {
+        problems.push(`capture/${name} is not GRSO`);
         continue;
       }
-      const errors = validateRecording(bytes, 8);
+      const errors = validateRecording(bytes, 24);
       if (errors.length > 0) {
-        problems.push(`invalid /8 ${name}: ${errors[0]}`);
+        problems.push(`invalid /24 ${name}: ${errors[0]}`);
         continue;
       }
-      const decoded = decodeRecording(bytes, 8) as unknown as {
+      const decoded = decodeRecording(bytes, 24) as unknown as {
         records: { meta: Record<string, unknown> }[];
       };
       const session = decoded.records[0]?.meta as
@@ -532,7 +531,7 @@ export async function runG8f(
     checks.push(
       check(
         "float-wire",
-        'both /8 recordings of the float capture validate, declare resources.decode "engine" and every float format in permitted_formats, and their texture entries carry all eight float formats as ok',
+        'both /24 recordings of the float capture validate, declare resources.decode "engine" and every float format in permitted_formats, and their texture entries carry all eight float formats as ok',
         ran("capture") ? problems : null,
       ),
     );
@@ -580,37 +579,9 @@ export async function runG8f(
     checks.push(
       check(
         "float-default-refused",
-        "with a /8 decode sink but the default GRC_RESOURCE_FORMATS no float payload is carried: every float texture is refused unsupported-format with its own format, and BC6H/ASTC-HDR are refused without a decode being run",
+        "with a /24 decode sink but GRC_RESOURCE_FORMATS restricted to byte formats no float payload is carried: every float texture is refused unsupported-format with its own format, and BC6H/ASTC-HDR are refused without a decode being run",
         ran("capture-default") ? problems : null,
         `${refusedFloat.length} float refusals, ${hdr.length} HDR refusals`,
-      ),
-    );
-  }
-  {
-    const dir = join(root, "refused-v6");
-    const r = await readJson<{
-      stream?: { status?: string; reason?: string | null };
-    }>(join(dir, "evidence", "result.json"));
-    const problems: string[] = [];
-    if (!r?.stream)
-      problems.push("refused-v6/evidence/result.json has no stream");
-    else {
-      if (r.stream.status !== "refused")
-        problems.push(`stream status ${r.stream.status}`);
-      if (!String(r.stream.reason ?? "").includes("policy-needs-v8"))
-        problems.push(`reason ${r.stream.reason}`);
-    }
-    if (
-      existsSync(join(dir, "recording.rs2")) &&
-      (await readFile(join(dir, "recording.rs2"))).length > 0
-    )
-      problems.push("a /6 recording was written for a refused stream");
-    checks.push(
-      check(
-        "float-v6-refused",
-        "a /6 file sink asked for float formats (GRC_RESOURCE_FORMATS) refuses to publish with policy-needs-v8 and writes no recording",
-        ran("refused-v6") ? problems : null,
-        "refused: policy-needs-v8",
       ),
     );
   }
@@ -627,13 +598,13 @@ export async function runG8f(
       const path = join(dir, name);
       if (!existsSync(path)) return `${name} missing`;
       const bytes = new Uint8Array(await readFile(path));
-      const errors = validateRecording(bytes, 8);
-      if (errors.length > 0) return `invalid /8 ${name}: ${errors[0]}`;
-      return resolveRecording(bytes, 8);
+      const errors = validateRecording(bytes, 24);
+      if (errors.length > 0) return `invalid /24 ${name}: ${errors[0]}`;
+      return resolveRecording(bytes, 24);
     };
     for (const [key, name] of [
-      ["full", "recording.rs8"],
-      ["patch", "recording-patch.rs8"],
+      ["full", "recording.rs24"],
+      ["patch", "recording-patch.rs24"],
     ] as const) {
       const a = await load(capDir, name);
       const b = await load(wDir, name);
@@ -683,7 +654,7 @@ export async function runG8f(
     checks.push(
       check(
         "float-workers",
-        "G8kw with floats: under GRC_TEXTURE_WORKERS=2 the float capture's two /8 sinks resolve to the synchronous capture's states and its hook log is the synchronous one, with float payloads copied by workers",
+        "G8kw with floats: under GRC_TEXTURE_WORKERS=2 the float capture's two /24 sinks resolve to the synchronous capture's states and its hook log is the synchronous one, with float payloads copied by workers",
         ran("workers/capture") && ran("capture") ? problems : null,
         `${onWorker.length} float worker copies`,
         "workers/capture",

@@ -130,10 +130,10 @@ export interface SessionWant {
   host_final_xform: number[];
 }
 
-/** Pure: the session of `recording` declares `want` exactly: protocol render-stream/6, the
+/** Pure: the session of `recording` declares `want` exactly: protocol render-stream/24, the
  * viewport (policy, presentation size, window, status `match`, oversampling, snap), the
  * host_visible_rect block at the logical size, the host_final_xform block (the stretch), and a
- * file sink's `publication` every-frame/null. */
+ * file sink's every-frame publication with no target FPS and a credit window of 1. */
 export function evaluateSessionDeclared(
   recording: Pick<RecordingSummary, "session" | "session_blocks" | "present">,
   want: SessionWant,
@@ -144,10 +144,14 @@ export function evaluateSessionDeclared(
     | {
         protocol?: string;
         viewport?: ViewportMeta6;
-        publication?: { mode?: string; target_fps?: number | null };
+        publication?: {
+          mode?: string;
+          target_fps?: number | null;
+          credit_window?: number;
+        };
       }
     | undefined;
-  if (s?.protocol !== "render-stream/6")
+  if (s?.protocol !== "render-stream/24")
     problems.push(`${want.label}: protocol ${s?.protocol}`);
   const v = s?.viewport;
   const got = {
@@ -175,11 +179,12 @@ export function evaluateSessionDeclared(
       `${want.label}: viewport ${JSON.stringify(got)} != ${JSON.stringify(wantView)}`,
     );
   if (
-    JSON.stringify(s?.publication) !==
-    JSON.stringify({ mode: "every-frame", target_fps: null })
+    s?.publication?.mode !== "every-frame" ||
+    s.publication.target_fps !== null ||
+    s.publication.credit_window !== 1
   )
     problems.push(
-      `${want.label}: publication ${JSON.stringify(s?.publication)}, expected every-frame/null`,
+      `${want.label}: publication ${JSON.stringify(s?.publication)}, expected every-frame/null with credit_window 1`,
     );
   const blocks = recording.session_blocks ?? [];
   const visible = blocks[2];
@@ -1028,7 +1033,7 @@ export async function runGate6b(
     checks.push(
       check(
         "presentation-declared",
-        "every /6 capture's session declares what its policy made the host evaluate: capture-hd-half (GRC_ROOT_SIZE=presentation:960x540) root_size_policy presentation, presentation_size and host_window_size 960x540, host_size_status match, font_oversampling 0.5, host_visible_rect the logical 1920x1080 and host_final_xform scale 0.5 (on both sinks and the inline capture); capture-hd-native and the hazard's capture enforce-min-size at 1920x1080 with oversampling 1 and the identity; capture-scene and capture-snap 640x360, oversampling 1, stretch disabled; snap_2d false except capture-snap's transforms; every file sink's publication every-frame/null",
+        "every protocol 24 capture's session declares what its policy made the host evaluate: capture-hd-half (GRC_ROOT_SIZE=presentation:960x540) root_size_policy presentation, presentation_size and host_window_size 960x540, host_size_status match, font_oversampling 0.5, host_visible_rect the logical 1920x1080 and host_final_xform scale 0.5 (on both sinks and the inline capture); capture-hd-native and the hazard's capture enforce-min-size at 1920x1080 with oversampling 1 and the identity; capture-scene and capture-snap 640x360, oversampling 1, stretch disabled; snap_2d false except capture-snap's transforms; every file sink declares every-frame publication with no target FPS and a credit window of 1",
         problems.slice(0, 10),
         `half: ${JSON.stringify((half.full.session as unknown as { viewport?: ViewportMeta6 } | undefined)?.viewport)}`,
         [

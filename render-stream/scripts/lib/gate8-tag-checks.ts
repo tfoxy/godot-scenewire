@@ -1,5 +1,5 @@
 // Gate 8 g8tag's checks: item
-// identity at /13 on fixtures/tag-scene, judged on run-gate8.sh run_g8tag's legs (under g8tag/):
+// identity at /24 on fixtures/tag-scene, judged on run-gate8.sh run_g8tag's legs (under g8tag/):
 //
 //   tag-validate         every viewer's decoded stream passes rs-core-check and the TypeScript
 //                        validator with the ask its hello made (--item-meta-asked), and both file
@@ -37,6 +37,7 @@ import {
   createRecordingValidator,
   type ItemMetaRequest,
   type ItemMetaTable,
+  rs13PlainRecords,
   splitRecords,
   validateRecording,
 } from "./render-stream-2";
@@ -114,7 +115,7 @@ function rsValidate(
   request: ItemMetaRequest | null | undefined,
   dump?: string,
 ): string {
-  const args = ["validate", path, "--version", "13"];
+  const args = ["validate", path, "--version", "24"];
   if (request !== undefined) args.push("--item-meta-asked", ask(request));
   if (dump !== undefined) args.push("--item-meta-dump", dump);
   const r = spawnSync(RS_CORE_CHECK, args, { encoding: "utf8" });
@@ -129,7 +130,7 @@ function tsValidate(
   request: ItemMetaRequest | null | undefined,
 ): string {
   try {
-    const errors = validateRecording(new Uint8Array(readFileSync(path)), 13, {
+    const errors = validateRecording(new Uint8Array(readFileSync(path)), 24, {
       itemMeta: request,
     });
     return errors.length === 0 ? "ok" : errors[0].slice(0, 200);
@@ -234,10 +235,10 @@ function tablesByFrame(
   let firstFrame: number | null = null;
   if (!existsSync(path))
     return { frames, firstFrame, error: `${path} missing` };
-  const split = splitRecords(new Uint8Array(readFileSync(path)), 13);
+  const split = splitRecords(new Uint8Array(readFileSync(path)), 24);
   if (split.errors.length > 0)
     return { frames, firstFrame, error: split.errors[0] };
-  const v = createRecordingValidator(split.records, 13, { itemMeta: request });
+  const v = createRecordingValidator(split.records, 24, { itemMeta: request });
   if (v.errors) return { frames, firstFrame, error: v.errors[0] };
   for (let i = 1; i < split.records.length; i++) {
     const errors = v.accept(i);
@@ -366,9 +367,9 @@ interface Tx {
 function txsOf(path: string): Map<number, Tx> {
   const out = new Map<number, Tx>();
   if (!existsSync(path)) return out;
-  const split = splitRecords(new Uint8Array(readFileSync(path)), 13);
+  const split = splitRecords(new Uint8Array(readFileSync(path)), 24);
   const frameOfSeq = new Map<number, number>();
-  for (const rec of split.records) {
+  for (const rec of rs13PlainRecords(split.records, 24)) {
     const view = new DataView(
       rec.bytes.buffer,
       rec.bytes.byteOffset,
@@ -437,14 +438,14 @@ export function sharedProblems(leg: string): {
   if (compared === 0)
     problems.push("A and B have no item_meta record over the same range");
   const ct = txByFrame(c);
-  const cTx = txsOf(join(leg, "c", "decoded.rs13"));
+  const cTx = txsOf(join(leg, "c", "decoded.rs24"));
   const counts: string[] = [];
   let strictTotal = 0;
   for (const [name, ls] of [
     ["A", a],
     ["B", b],
   ] as const) {
-    const xTx = txsOf(join(leg, name.toLowerCase(), "decoded.rs13"));
+    const xTx = txsOf(join(leg, name.toLowerCase(), "decoded.rs24"));
     let normalized = 0;
     for (const [frame, x] of xTx) {
       const y = cTx.get(frame);
@@ -504,8 +505,8 @@ function lateJoinProblems(
   leg: string,
   joiner: string,
 ): { problems: string[]; detail: string } {
-  const a = tablesByFrame(join(leg, "a", "decoded.rs13"), REQUEST);
-  const d = tablesByFrame(join(leg, joiner, "decoded.rs13"), REQUEST);
+  const a = tablesByFrame(join(leg, "a", "decoded.rs24"), REQUEST);
+  const d = tablesByFrame(join(leg, joiner, "decoded.rs24"), REQUEST);
   const problems: string[] = [];
   if (a.error !== null) problems.push(`A: ${a.error}`);
   if (d.error !== null) problems.push(`${joiner}: ${d.error}`);
@@ -538,9 +539,9 @@ function lateJoinProblems(
   };
 }
 
-/** The host's tap of a one-connection leg (GRC_LIVE_TAP_DIR: stream-1.rs2, whatever the version). */
+/** The host's tap of a one-connection leg (GRC_LIVE_TAP_DIR: stream-1.rs24). */
 function tapOf(leg: string): string {
-  return join(leg, "host", "tap", "stream-1.rs2");
+  return join(leg, "host", "tap", "stream-1.rs24");
 }
 
 function viewerReport(dir: string): Record<string, unknown> | null {
@@ -589,7 +590,7 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
         const path =
           leg === "resync"
             ? tapOf(join(g, leg))
-            : join(g, leg, v, "decoded.rs13");
+            : join(g, leg, v, "decoded.rs24");
         const report = viewerReport(join(g, leg, v));
         if (report === null || !existsSync(path)) {
           problems.push(`${leg}/${v}: no viewer output`);
@@ -615,7 +616,7 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
       }
     }
     if (!legSkipped(g, "file")) {
-      for (const sink of ["recording.rs13", "recording-patch.rs13"]) {
+      for (const sink of ["recording.rs24", "recording-patch.rs24"]) {
         const path = join(g, "file", "host", sink);
         if (!existsSync(path)) {
           problems.push(`file/${sink} missing`);
@@ -627,7 +628,7 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
         if (ts !== "ok") problems.push(`file/${sink} TS: ${ts}`);
         const recs = splitRecords(
           new Uint8Array(readFileSync(path)),
-          13,
+          24,
         ).records;
         const metas = recs.filter((r) =>
           new TextDecoder()
@@ -701,13 +702,13 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
   oracleCheck(
     "tag-meta-oracle",
     "live",
-    "a/decoded.rs13",
+    "a/decoded.rs24",
     "TAG1 meta-oracle: every row live/a holds equals the fixture's own identity dump of that item's node (class, script, instance scene, scene-relative path, group bits, meta), joined by canvas-item RID through the capture's id log; a no-node row names an item the fixture never dumped (the TileMapLayer quadrant); every resolved node has a row",
   );
   oracleCheck(
     "tag-meta-file-oracle",
     "file",
-    "host/recording-patch.rs13",
+    "host/recording-patch.rs24",
     "TAG1 file sinks: the patch recording's item_meta rows (GRC_ITEM_META_FILE*) equal the fixture's identity dump the same way",
   );
 
@@ -767,7 +768,7 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
     );
     const ids = jsonlOf<IdLine>(join(g, "live", "host", "ids.jsonl"));
     const dump = readJson<Dump>(
-      join(g, "live", "a-decoded.rs13.item-meta-dump.json"),
+      join(g, "live", "a-decoded.rs24.item-meta-dump.json"),
     );
     const problems: string[] = [];
     const copies = ids.filter((l) => l.copy);
@@ -826,7 +827,7 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
     const b = lines(join(g, "refused", "b"));
     const dumpPath = join(g, "refused", "b.item-meta-dump.json");
     const v = rsValidate(
-      join(g, "refused", "b", "decoded.rs13"),
+      join(g, "refused", "b", "decoded.rs24"),
       REQUEST,
       dumpPath,
     );
@@ -923,7 +924,7 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
     "sabotage-before-ready",
     "TAG1 sabotage meta-before-ready (identities read in node_added, before _ready) fails meta-oracle on the groups set in _ready",
     () => {
-      const r = oracleOf("sabotage-before-ready", "a/decoded.rs13");
+      const r = oracleOf("sabotage-before-ready", "a/decoded.rs24");
       const groups = r.problems.find((p) => /differs in [a-z,]*groups/.test(p));
       return groups !== undefined
         ? `meta-oracle: ${groups.slice(0, 200)}`
@@ -945,11 +946,11 @@ export async function runG8tag(g: string): Promise<G8aCheck[]> {
     "TAG1 sabotage meta-id-off-by-one (every row's id + 1) fails meta-oracle or the validator's item-meta-id",
     () => {
       const v = rsValidate(
-        join(g, "sabotage-id-off-by-one", "a", "decoded.rs13"),
+        join(g, "sabotage-id-off-by-one", "a", "decoded.rs24"),
         REQUEST,
       );
       if (v.startsWith("item-meta-id")) return v;
-      const r = oracleOf("sabotage-id-off-by-one", "a/decoded.rs13");
+      const r = oracleOf("sabotage-id-off-by-one", "a/decoded.rs24");
       return r.problems.length > 0
         ? `meta-oracle: ${r.problems[0].slice(0, 200)}`
         : null;

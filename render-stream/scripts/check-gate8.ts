@@ -68,8 +68,7 @@ import { runG8vl, type VlExpected } from "./lib/gate8-vl-checks";
 import { runG8vp, type VpExpected } from "./lib/gate8-vp-checks";
 import { runG8w11 } from "./lib/gate8-w11-checks";
 import { runG8w11cResync } from "./lib/gate8-w11-native-checks";
-import { fileEquiv } from "./lib/gate8-w13-checks";
-import { runG8pt13Native } from "./lib/gate8-w13-native-checks";
+import { runG8ptNative } from "./lib/gate8-w13-native-checks";
 import {
   isDeferredLeg,
   judgeResolveQueueOnly,
@@ -377,22 +376,10 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
     ) as G8mmExpected;
     const g8pt = await runG8pt(out, expected, mmExpected);
     checks.push(...g8pt.checks);
-    // W13b: g8pt's /13 headless twins (lib/gate8-w13-checks.ts fileEquiv).
-    const w13 = await fileEquiv(
-      join(out, "g8pt"),
-      [
-        ["headless-shim13/capture", "headless-shim/capture"],
-        ["headless-pump13/capture", "headless-pump/capture"],
-      ],
-      "-g8pt",
-      "gate8-pt headless-shim (particles) and gate8-mm headless-pump (multimesh)",
-    );
-    checks.push(...w13.checks);
     const mmPixels =
-      (mmExpected as { pixels?: Parameters<typeof runG8pt13Native>[1] })
-        .pixels ?? null;
-    // W13d: the native receiver at /13 on them (lib/gate8-w13-native-checks.ts).
-    checks.push(...(await runG8pt13Native(out, mmPixels)));
+      (mmExpected as { pixels?: Parameters<typeof runG8ptNative>[1] }).pixels ??
+      null;
+    checks.push(...(await runG8ptNative(out, mmPixels)));
     report.g8pt = g8pt.report;
   }
   if (run.includes("g8f")) {

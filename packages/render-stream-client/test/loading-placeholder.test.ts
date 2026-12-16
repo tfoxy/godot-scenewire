@@ -3,9 +3,9 @@ import { coreStartOptions, loadingPreviewRequest } from "../src/hello";
 
 describe("loading placeholder core options", () => {
   it("preserves default bytes with explicit white and configures none locally", () => {
-    const defaults = coreStartOptions(13);
+    const defaults = coreStartOptions(24);
     const white = coreStartOptions(
-      13,
+      24,
       true,
       false,
       false,
@@ -15,7 +15,7 @@ describe("loading placeholder core options", () => {
       "white",
     );
     const none = coreStartOptions(
-      13,
+      24,
       true,
       false,
       false,
@@ -26,7 +26,7 @@ describe("loading placeholder core options", () => {
     );
     expect(white).toBe(defaults);
     expect(defaults).toBe(
-      '{"digest":"none","sabotage":[],"format":"rgb10a2","texture_encodings":"block,decoded","live_protocol":13,"log":"summary"}',
+      '{"digest":"none","sabotage":[],"format":"rgb10a2","texture_encodings":"block,decoded","live_protocol":24,"log":"summary"}',
     );
     expect(JSON.parse(none)).toEqual({
       ...JSON.parse(defaults),
@@ -36,23 +36,22 @@ describe("loading placeholder core options", () => {
 });
 
 describe("loading previews", () => {
-  it("normalizes partial sizes and requires protocol 21", () => {
-    expect(loadingPreviewRequest(21, "preview")).toEqual({
+  it("normalizes partial sizes and passes the preview request to the core", () => {
+    expect(loadingPreviewRequest(24, "preview")).toEqual({
       page: 64,
       region: 32,
     });
-    expect(loadingPreviewRequest(21, "preview", { region: 0 })).toEqual({
+    expect(loadingPreviewRequest(24, "preview", { region: 0 })).toEqual({
       page: 64,
       region: 0,
     });
-    expect(loadingPreviewRequest(21, "preview", { page: 16 })).toEqual({
+    expect(loadingPreviewRequest(24, "preview", { page: 16 })).toEqual({
       page: 16,
       region: 32,
     });
-    expect(loadingPreviewRequest(13, "none")).toBeUndefined();
-    expect(() => loadingPreviewRequest(20, "preview")).toThrow(/protocol 21/);
+    expect(loadingPreviewRequest(24, "none")).toBeUndefined();
     const opts = JSON.parse(
-      coreStartOptions(21, true, false, false, false, true, 1, "preview"),
+      coreStartOptions(24, true, false, false, false, true, 1, "preview"),
     );
     expect(opts.loading_placeholder).toBe("preview");
     expect(opts.loading_previews).toEqual({ page: 64, region: 32 });
@@ -71,12 +70,12 @@ describe("loading previews", () => {
       { page: 16, extra: true },
     ]) {
       expect(() =>
-        loadingPreviewRequest(21, "preview", invalid as never),
+        loadingPreviewRequest(24, "preview", invalid as never),
       ).toThrow(/loadingPreview/);
     }
     for (const page of [16, 32, 64] as const)
       for (const region of [0, 16, 32] as const) {
-        expect(loadingPreviewRequest(21, "preview", { page, region })).toEqual({
+        expect(loadingPreviewRequest(24, "preview", { page, region })).toEqual({
           page,
           region,
         });

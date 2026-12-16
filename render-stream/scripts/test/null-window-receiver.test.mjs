@@ -90,8 +90,12 @@ async function run(protocol, window, mode = "success") {
             continue;
           }
           const session = Buffer.concat([
-            Buffer.from("RSTEST00"),
-            record({ type: "session", stream: { stream_id: "test-stream" } }),
+            Buffer.from("GRSO\r\n\x1a\n"),
+            record({
+              type: "session",
+              protocol: "render-stream/24",
+              stream: { stream_id: "test-stream" },
+            }),
           ]);
           // Two coded transactions in ONE TCP write must still have distinct submitted timestamps.
           const txs = [1, 2].map((seq) => {
@@ -147,10 +151,8 @@ async function run(protocol, window, mode = "success") {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-for (const [protocol, window] of [
-  [16, 2],
-  [18, 8],
-]) {
+for (const window of [2, 8]) {
+  const protocol = 24;
   test(`/${protocol} window ${window}: authenticated hello and distinct arrival acks`, async () => {
     const r = await run(protocol, window);
     assert.equal(r.code, 0, r.output);
@@ -179,12 +181,12 @@ for (const [protocol, window] of [
 }
 for (const mode of ["early-close", "error"]) {
   test(`${mode} exits unsuccessfully`, async () => {
-    assert.equal((await run(18, 8, mode)).code, 1);
+    assert.equal((await run(24, 8, mode)).code, 1);
   });
 }
-test("/16 rejects window 3 before connecting", async () => {
-  const r = await run(16, 3);
+test("/24 rejects window 9 before connecting", async () => {
+  const r = await run(24, 9);
   assert.notEqual(r.code, 0);
-  assert.match(r.output, /--window 1\.\.2 below \/18/);
+  assert.match(r.output, /--window 1\.\.8/);
   assert.equal(r.hello, undefined);
 });

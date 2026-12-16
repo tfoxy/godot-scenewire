@@ -18,7 +18,7 @@ trap 'if [ -n "${BG_PID:-}" ]; then kill "$BG_PID" 2>/dev/null || true; fi; if [
 rm -f "$OUT/control/start" "$OUT/control/quit" "$OUT/host/evidence/live.json" "$OUT/host/evidence/audio-fixture.json"
 page_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 LEG_ENV=(GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page_port" GRC_EXTENSION="$ROOT/render-stream/capture/build/render_stream_capture.gdextension"
- GRC_UNKNOWN_ITEM=skip GRC_CALIBRATION="$HERE/../calibration/godot-4.5.1-stable-linux-release.json" GRC_MODE=arm GRC_STREAM_VERSION=8
+ GRC_UNKNOWN_ITEM=skip GRC_CALIBRATION="$HERE/../calibration/godot-4.5.1-stable-linux-release.json" GRC_MODE=arm GRC_STREAM_VERSION=24
  GRC_AUDIO_ABI_TABLE="$HERE/../calibration/abi/godot-4.5.1-audio-driver.json" GRC_AUDIO=sample
  GRC_LIVE_AUDIO_NO_STORE_BUSES=Private
  GRC_LIVE_TRACKS=audio GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AUTH=token

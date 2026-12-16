@@ -217,7 +217,7 @@ void ledger(bool twice) {
   check(set.start(&error), "ledger: start");
   const std::uint32_t conn = grc::live::carrier_conn(2, 1);
   check(f.host->admit(f.host->host, 1) == 1, "ledger: admit");
-  f.host->opened(f.host->host, 1, "render-stream.7", 15, nullptr, 0);
+  f.host->opened(f.host->host, 1, "render-stream.24", 16, nullptr, 0);
   set.take_events();
   for (int i = 0; i < 3; ++i) set.send_binary(conn, std::vector<std::uint8_t>(100, 7));
   set.send_text(conn, "x");

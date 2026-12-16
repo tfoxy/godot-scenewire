@@ -1,5 +1,5 @@
 // Gate 8 g8cg checks (CG1, protocol/render-stream-10.md): clip_children, CanvasGroup and
-// BackBufferCopy carried as the /10 item keys `canvas_group` and `copy_to_backbuffer`, judged on
+// BackBufferCopy carried as the /24 item keys `canvas_group` and `copy_to_backbuffer`, judged on
 // fixtures/gate8-cg. The pure helpers (wireStateProblems, toggleProblems, sessionProblems,
 // itemKeyProblems, hookCountProblems, cellProblems, modelProblems, exactProblems) are exported so
 // scripts/test/self-test-gate8-cg.ts can drive them on synthetic input.
@@ -98,7 +98,7 @@ export interface G8cgReport {
 
 // ------------------------------------------------------------------------------------ the wire
 
-/** The /10 keys of an item as resolved (render-stream-10.md "Decoded and resolved forms"). */
+/** The /24 keys of an item as resolved (render-stream-10.md "Decoded and resolved forms"). */
 export interface CgItem {
   id: number;
   canvas_group?: Record<string, unknown> | null;
@@ -157,7 +157,7 @@ export function wireStateProblems(
   const copies: string[] = [];
   for (const it of items) {
     if (!("canvas_group" in it) || !("copy_to_backbuffer" in it)) {
-      problems.push(`item ${it.id} lacks a /10 key`);
+      problems.push(`item ${it.id} lacks a /24 key`);
       continue;
     }
     const commands = (it.commands ?? []).length > 0;
@@ -248,50 +248,24 @@ export interface CgSession {
   features?: { unobserved?: string[] };
 }
 
-/** cg-hooks (version 10) / cg-below-10 (9): render-stream-10.md "Features" and "Capture": a /10
- * session plans both hooks and drops both methods from features.unobserved; a /9 session neither
- * plans nor omits them and keeps both unobserved. */
+/** The protocol 24 capture observes both canvas-group methods. */
 export function sessionProblems(
   session: CgSession | undefined,
-  version: 9 | 10,
   methods: string[],
 ): string[] {
   if (!session) return ["no session record"];
   const problems: string[] = [];
   const planned = session.capture?.hooks_planned ?? [];
-  const omitted = session.capture?.hooks_omitted ?? [];
   const unobserved = session.features?.unobserved ?? [];
-  const want = `render-stream/${version}`;
-  if (session.protocol !== want)
-    problems.push(`protocol ${session.protocol}, expected ${want}`);
-  for (const m of methods) {
-    if (version === 10) {
-      if (!planned.includes(m))
-        problems.push(`${m} not in capture.hooks_planned`);
-      if (unobserved.includes(m))
-        problems.push(`${m} still in features.unobserved`);
-    } else {
-      if (planned.includes(m))
-        problems.push(`${m} in capture.hooks_planned below /10`);
-      if (omitted.includes(m))
-        problems.push(`${m} in capture.hooks_omitted below /10`);
-      if (!unobserved.includes(m))
-        problems.push(`${m} missing from features.unobserved below /10`);
-    }
+  if (session.protocol !== "render-stream/24")
+    problems.push(`protocol ${session.protocol}, expected render-stream/24`);
+  for (const method of methods) {
+    if (!planned.includes(method))
+      problems.push(`${method} not in capture.hooks_planned`);
+    if (unobserved.includes(method))
+      problems.push(`${method} still in features.unobserved`);
   }
   return problems;
-}
-
-/** cg-below-10: no item entry of a /9 stream carries either /10 key. */
-export function itemKeyProblems(
-  txs: { frame: number; items: object[] }[],
-): string[] {
-  const problems: string[] = [];
-  for (const t of txs)
-    for (const it of t.items)
-      if ("canvas_group" in it || "copy_to_backbuffer" in it)
-        problems.push(`frame ${t.frame}: an item carries a /10 key below /10`);
-  return [...new Set(problems)].slice(0, 10);
 }
 
 /** cg-hooks: counters.json counts every armed call of both methods (teardown may add up to
@@ -485,7 +459,7 @@ const SABOTAGE_CHECKS: Record<string, string> = {
 async function loadAt(
   dir: string,
   name: string,
-  version: 9 | 10,
+  version: 24,
 ): Promise<{
   rec?: ResolvedRecording;
   decoded?: ReturnType<typeof decodeRecording>;
@@ -538,12 +512,11 @@ export async function runG8cg(
   const root = join(out, "g8cg");
   const checks: G8aCheck[] = [];
   const nativeReceivers = ["receiver", "receiver-patch"];
-  const compared = ["receiver-v9", ...Object.keys(SABOTAGE_CHECKS)];
+  const compared = Object.keys(SABOTAGE_CHECKS);
   const legDirs = [
     "import/fixture",
     "import/receiver",
     "capture",
-    "capture-v9",
     "late/capture",
     "reference",
     "reference-repeat",
@@ -578,28 +551,27 @@ export async function runG8cg(
     checks.push(
       check(
         "g8cg-legs",
-        "every g8cg leg that ran (the imports, the /10, /9 and late captures, both references, the native receivers on the /10 full and patch sinks, the /9 and late captures, and both receiver sabotages) exits 0",
+        "every g8cg leg that ran (the imports, the /24 born and late captures, both references, the native receivers on the /24 full and patch sinks, the late receiver, and both receiver sabotages) exits 0",
         problems,
         `${legDirs.filter(ran).length} legs`,
       ),
     );
   }
 
-  const cap = await loadAt(join(root, "capture"), "recording.rs10", 10);
+  const cap = await loadAt(join(root, "capture"), "recording.rs24", 24);
   const capPatch = await loadAt(
     join(root, "capture"),
-    "recording-patch.rs10",
-    10,
+    "recording-patch.rs24",
+    24,
   );
-  const capV9 = await loadAt(join(root, "capture-v9"), "recording.rs9", 9);
-  const late = await loadAt(join(root, "late/capture"), "recording.rs10", 10);
+  const late = await loadAt(join(root, "late/capture"), "recording.rs24", 24);
 
   // --- cg-hooks -------------------------------------------------------------------------------
   {
     let problems: string[] | null = null;
     if (ran("capture")) {
       problems = cap.decoded
-        ? sessionProblems(sessionOf(cap.decoded), 10, methods)
+        ? sessionProblems(sessionOf(cap.decoded), methods)
         : [cap.error ?? "no recording"];
       problems.push(
         ...hookCountProblems(
@@ -614,34 +586,7 @@ export async function runG8cg(
     checks.push(
       check(
         "cg-hooks",
-        `the /10 capture plans both hooks (${methods.join(", ")}), drops both from features.unobserved, and its counters count every armed call (${expected.hooks.canvas_group_mode_calls} and ${expected.hooks.copy_to_backbuffer_calls}, up to ${expected.hooks.teardown_slack} more disabling calls at teardown) with none invalid`,
-        problems,
-      ),
-    );
-  }
-
-  // --- cg-below-10 ----------------------------------------------------------------------------
-  {
-    let problems: string[] | null = null;
-    if (ran("capture-v9")) {
-      problems = capV9.decoded
-        ? [
-            ...sessionProblems(sessionOf(capV9.decoded), 9, methods),
-            ...itemKeyProblems(transactionsOf(capV9.decoded)),
-          ]
-        : [capV9.error ?? "no recording"];
-      const counters = await readJson<{
-        hooks_planned?: string[];
-        counts?: Record<string, number>;
-      }>(join(root, "capture-v9", "evidence", "counters.json"));
-      for (const m of methods)
-        if ((counters?.hooks_planned ?? []).includes(m))
-          problems.push(`counters.json hooks_planned lists ${m} below /10`);
-    }
-    checks.push(
-      check(
-        "cg-below-10",
-        "a /9 capture of the same scene is the pre-/10 session (render-stream-10.md: the two hooks are not installed): neither method is planned or omitted, both stay in features.unobserved, and no item carries a /10 key",
+        `the /24 capture plans both hooks (${methods.join(", ")}), drops both from features.unobserved, and its counters count every armed call (${expected.hooks.canvas_group_mode_calls} and ${expected.hooks.copy_to_backbuffer_calls}, up to ${expected.hooks.teardown_slack} more disabling calls at teardown) with none invalid`,
         problems,
       ),
     );
@@ -686,7 +631,7 @@ export async function runG8cg(
     checks.push(
       check(
         "cg-wire",
-        "the /10 capture's full and patch sinks decode at version 10 (the TS decoder validates every record, backbuffer-offset included) and, at every checkpoint, the items carry exactly expected.json's canvas_group and copy_to_backbuffer states (null on every other item)",
+        "the /24 capture's full and patch sinks decode at version 24 (the TS decoder validates every record, backbuffer-offset included) and, at every checkpoint, the items carry exactly expected.json's canvas_group and copy_to_backbuffer states (null on every other item)",
         problems,
         Object.entries(report.wire)
           .map(
@@ -809,7 +754,7 @@ export async function runG8cg(
     checks.push(
       check(
         "cg-native-exact",
-        "the native receiver on the /10 full and patch sinks equals the unarmed reference exactly at every checkpoint (its own Godot does the grouping and the copies from the re-issued state)",
+        "the native receiver on the /24 full and patch sinks equals the unarmed reference exactly at every checkpoint (its own Godot does the grouping and the copies from the re-issued state)",
         problems,
       ),
     );
@@ -817,7 +762,7 @@ export async function runG8cg(
 
   // --- cg-negative-control, cg-sabotage-* ----------------------------------------------------
   for (const l of compared) {
-    const id = l === "receiver-v9" ? "cg-negative-control" : SABOTAGE_CHECKS[l];
+    const id = SABOTAGE_CHECKS[l];
     const removed = expected.removes[l] ?? [];
     let problems: string[] | null = null;
     if (ran(l) && ran("reference")) {
@@ -831,10 +776,7 @@ export async function runG8cg(
             ),
           );
     }
-    const what =
-      l === "receiver-v9"
-        ? "the /9 capture replayed (the pre-/10 picture: no group, no forced copy)"
-        : `the receiver sabotage ${l.split("/")[0].replace("sabotage-", "")}`;
+    const what = `the receiver sabotage ${l.split("/")[0].replace("sabotage-", "")}`;
     checks.push(
       check(
         id,
@@ -852,7 +794,7 @@ export async function runG8cg(
       if (!late.rec) problems.push(late.error ?? "no late recording");
       else {
         problems.push(
-          ...sessionProblems(sessionOf(late.decoded), 10, methods).map(
+          ...sessionProblems(sessionOf(late.decoded), methods).map(
             (p) => `late session: ${p}`,
           ),
         );
@@ -904,7 +846,7 @@ export async function runG8cg(
   return { checks, report };
 }
 
-/** Compare /11 production-client replay against the native /10 fixture shots. */
+/** Compare /11 production-client replay against the native /24 fixture shots. */
 export async function canvasGroupClientCheck(
   root: string,
   expected: G8cgExpected,

@@ -321,7 +321,7 @@ def sabotage_diff_self_test(m):
     cm = "render-stream/capture/CMakeLists.txt"
     src = "render-stream/capture/src/hooks.cpp"
     new = "render-stream/capture/src/new_thing.cpp"
-    golden = "render-stream/protocol/golden-99/session.json"
+    golden = "render-stream/protocol/golden-24/session.json"
     res = {}
     with tempfile.TemporaryDirectory() as d:
         g = lambda *a: subprocess.run(["git", "-C", d, *a], capture_output=True, text=True, check=True).stdout.strip()
@@ -472,7 +472,7 @@ def self_test(m):
     check("rs-core reaches the shared Gate 7 checks and the native Rust core",
           "g7:g7-3@native" in d["targets"] and "native:gate3@rust" in d["targets"])
     check("rs-core and the goldens reach bench-instr, a setup-phase run that is not timing (R4)",
-          "bench-instr" in d["targets"] and "bench-instr" in P("render-stream/protocol/golden-6/inline.rs6")["targets"]
+          "bench-instr" in d["targets"] and "bench-instr" in P("render-stream/protocol/golden-24/draw-patch.rs24")["targets"]
           and "bench-instr" not in P("render-stream/scripts/lib/quiet.sh")["targets"]
           and "bench-instr" not in timing_targets(m, uni)
           and {"id": "bench-instr", "kind": "bench-instr", "phase": "setup"} in d["runs"])
@@ -498,9 +498,12 @@ def self_test(m):
     seam = P("render-stream/capture/src/rs_adopt.cpp", "render-stream/capture/src/rs_texture_decode.h")
     check("the gate 8 seams reach the build, the pure tests, gate 0 and gate 8 only (G8w, G8a)",
           set(seam["targets"]) == {"capture-build", "pure", "macos", "native:gate0@rust", "native:gate8@rust"})
-    delivery = P("render-stream/capture/src/rs_texture_delivery.cpp", "render-stream/capture/test/rs9_codec_test.cpp")
+    delivery = P("render-stream/capture/src/rs_texture_delivery.cpp")
     check("the texture delivery seam reaches the build, the pure tests, gate 0 and gate 8 only (G8k9)",
           set(delivery["targets"]) == {"capture-build", "pure", "macos", "native:gate0@rust", "native:gate8@rust"})
+    for name in ("rs24_codec_test.cpp", "rs24_equivalence_test.cpp", "rs2_golden_states.h"):
+        check(f"{name} reaches the Linux and macOS capture tests and pure tests",
+              set(P("render-stream/capture/test/" + name)["targets"]) == {"capture-build", "pure", "macos"})
     cache = P("render-stream/capture/src/rs_texture_cache.cpp",
               "render-stream/scripts/prepare-textures.sh", "render-stream/scripts/prepare_textures.gd")
     check("the texture cache and the prepare step reach the build, the pure tests, gate 0 and gate 8 only (G8kc)",
@@ -535,6 +538,9 @@ def self_test(m):
     lifecycle_driver = P("render-stream/scripts/lib/client-lifecycle.ts")
     check("the client lifecycle driver reaches the pure checks and Gate 8",
           not lifecycle_driver["unmatched"] and set(lifecycle_driver["targets"]) == {"pure", "native:gate8@rust"})
+    size_control = P("render-stream/scripts/gate8-size-override-control.ts")
+    check("the Gate 8 size override control reaches its gate and the native replay",
+          not size_control["unmatched"] and set(size_control["targets"]) == {"pure", "native:gate8@rust", "g7:g7-8@native"})
     canvas = P("packages/canvas-rs/rust-prototype/src/lib.rs")
     check("rust-prototype changes select cargo-gsw-rs and its crate run",
           "cargo:render-stream/web/gsw-rs" in canvas["targets"] and

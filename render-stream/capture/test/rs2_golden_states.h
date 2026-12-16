@@ -118,30 +118,10 @@ inline const std::vector<std::string> kFeatureUnobserved = {
 
 inline const std::vector<std::string> kPermittedFormats = {"L8", "LA8", "R8", "RG8", "RGB8", "RGBA8"};
 
-// new at /3 (render-stream-3.md "Features"): kFeatureOps plus add_msdf_texture_rect_region, and
-// kFeatureObservedUnsupported without it, both re-sorted ascending by byte value.
-// canvas_item_add_clip_ignore (calibrator 6) stays refused at /3 too.
-inline const std::vector<std::string> kFeatureOpsV3 = {
-    "add_msdf_texture_rect_region", "add_rect", "add_texture_rect", "add_texture_rect_region"};
-
-inline const std::vector<std::string> kFeatureObservedUnsupportedV3 = {
-    "canvas_item_add_circle",
-    "canvas_item_add_clip_ignore",
-    "canvas_item_add_lcd_texture_rect_region",
-    "canvas_item_add_line",
-    "canvas_item_add_mesh",
-    "canvas_item_add_multimesh",
-    "canvas_item_add_nine_patch",
-    "canvas_item_add_polygon",
-    "canvas_item_add_polyline",
-    "canvas_item_add_primitive",
-    "canvas_item_add_set_transform",
-    "canvas_item_add_triangle_array",
-    "canvas_item_set_material"};
-
 inline Session golden_session(Encoding stream_encoding, const std::string &stream_id,
                                const std::string &session_id, Delivery delivery) {
   Session session;
+  session.version = ProtocolVersion::V24;
   session.session_id = session_id;
   session.stream.stream_id = stream_id;
   session.stream.has_connection = false;
@@ -191,52 +171,10 @@ inline Session golden_session(Encoding stream_encoding, const std::string &strea
   return session;
 }
 
-// new at /3 (G4e1): golden_session() with Session::version flipped to V3 and the two features
-// lists /3 changes (render-stream-3.md "Features").
-inline Session golden_session_v3(Encoding stream_encoding, const std::string &stream_id,
-                                  const std::string &session_id, Delivery delivery) {
-  Session session = golden_session(stream_encoding, stream_id, session_id, delivery);
-  session.version = ProtocolVersion::V3;
-  session.features.ops = kFeatureOpsV3;
-  session.features.observed_unsupported_ops = kFeatureObservedUnsupportedV3;
-  return session;
-}
-
-// new at /4 (G5w, render-stream-4.md "Features"): the fifteen ops, the six still-refused
-// calibrator-7 slots, "mesh" added to resources, and the two viewport snap settings added to
-// unobserved.
 inline const std::vector<std::string> kFeatureOpsV4 = {
     "add_circle", "add_clip_ignore", "add_line", "add_mesh", "add_msdf_texture_rect_region",
     "add_multiline", "add_nine_patch", "add_polygon", "add_polyline", "add_primitive", "add_rect",
     "add_set_transform", "add_texture_rect", "add_texture_rect_region", "add_triangle_array"};
-
-inline const std::vector<std::string> kFeatureObservedUnsupportedV4 = {
-    "canvas_item_add_animation_slice", "canvas_item_add_lcd_texture_rect_region",
-    "canvas_item_add_multimesh", "canvas_item_add_particles", "canvas_item_attach_skeleton",
-    "canvas_item_set_material"};
-
-inline const std::vector<std::string> kFeatureResourcesV4 = {"mesh", "texture_2d",
-                                                               "texture_2d_placeholder"};
-
-inline const std::vector<std::string> kFeatureUnobservedV4 = {
-    "canvas_item_set_canvas_group_mode", "canvas_item_set_instance_shader_parameter",
-    "canvas_item_set_light_mask", "canvas_item_set_sort_children_by_y",
-    "canvas_item_set_visibility_notifier", "canvas_set_modulate",
-    "canvas_texture_set_shading_parameters", "texture_set_size_override",
-    "viewport_remove_canvas", "viewport_set_canvas_cull_mask",
-    "viewport_set_global_canvas_transform", "viewport_set_snap_2d_transforms_to_pixel",
-    "viewport_set_snap_2d_vertices_to_pixel"};
-
-inline Session golden_session_v4(Encoding stream_encoding, const std::string &stream_id,
-                                  const std::string &session_id, Delivery delivery) {
-  Session session = golden_session(stream_encoding, stream_id, session_id, delivery);
-  session.version = ProtocolVersion::V4;
-  session.features.ops = kFeatureOpsV4;
-  session.features.resources = kFeatureResourcesV4;
-  session.features.observed_unsupported_ops = kFeatureObservedUnsupportedV4;
-  session.features.unobserved = kFeatureUnobservedV4;
-  return session;
-}
 
 // new at /5 (G55w, render-stream-5.md "Session"): the fifteen ops unchanged; item_state gains
 // instance_params/material/use_parent_material; a new canvas_state key; resources gains
@@ -293,7 +231,6 @@ inline const std::vector<std::string> kFeatureUnobservedV5 = {
 inline Session golden_session_v5(Encoding stream_encoding, const std::string &stream_id,
                                   const std::string &session_id, Delivery delivery) {
   Session session = golden_session(stream_encoding, stream_id, session_id, delivery);
-  session.version = ProtocolVersion::V5;
   session.capture.calibrator_version = 8;
   session.capture.hooks_planned = kHooksPlannedV5;
   session.features.ops = kFeatureOpsV4;
@@ -333,7 +270,6 @@ inline const std::vector<std::string> kFeatureUnobservedV6 = {
 inline Session golden_session_v6(Encoding stream_encoding, const std::string &stream_id,
                                   const std::string &session_id, Delivery delivery) {
   Session session = golden_session_v5(stream_encoding, stream_id, session_id, delivery);
-  session.version = ProtocolVersion::V6;
   session.features.canvas_state = kFeatureCanvasStateV6;
   session.features.observed_unsupported_ops = kFeatureObservedUnsupportedV6;
   session.features.unobserved = kFeatureUnobservedV6;
@@ -1304,6 +1240,7 @@ inline const std::vector<UnsupportedRef> kState19Unsupported = []() {
 
 inline Snapshot state(int n, int triangle_count = 1) {
   Snapshot s;
+  s.version = ProtocolVersion::V24;
   s.seq = static_cast<std::uint64_t>(n);
   s.frame = static_cast<std::uint64_t>(n);
   s.unsupported = kBaseUnsupported;
@@ -1363,7 +1300,6 @@ inline Snapshot state(int n, int triangle_count = 1) {
     break;
   case 8:
     // new at /4 (render-stream-4.md, G5w): state 7 plus item 7, one of every new immediate op.
-    s.version = ProtocolVersion::V4;
     s.unsupported = kState7Unsupported;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6, 7})};
     s.items = {item1_v2(), item2(), item3(), item4_v2(), item5(), item6_msdf(),
@@ -1375,7 +1311,6 @@ inline Snapshot state(int n, int triangle_count = 1) {
   case 9:
     // new at /4: mesh 1 (two surfaces) and mesh 2 (one surface) created; item 8 draws mesh 1,
     // textured.
-    s.version = ProtocolVersion::V4;
     s.unsupported = kState7Unsupported;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6, 7, 8})};
     s.items = {item1_v2(), item2(), item3(), item4_v2(), item5(), item6_msdf(),
@@ -1426,7 +1361,6 @@ inline Snapshot state(int n, int triangle_count = 1) {
     s = state(11);
     s.seq = 12;
     s.frame = 12;
-    s.version = ProtocolVersion::V5;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14})};
     s.canvases.mut(0).modulate = kCanvas12Modulate;
     s.items.push_back(item11_cim_material());
@@ -1500,7 +1434,6 @@ inline Snapshot state(int n, int triangle_count = 1) {
     s = state(15);
     s.seq = 16;
     s.frame = 16;
-    s.version = ProtocolVersion::V6;
     {
       CanvasState canvas2 = canvas_entry({18, 19}, true, kCanvas2Xform, kCanvas2Modulate, 1, 0);
       canvas2.id = 2;

@@ -109,8 +109,8 @@ def fixture():
         tap.mkdir()
         for i, name in enumerate(pages):
             data = ('recording-' + name).encode()
-            (run / f'page/recording-{name}.rs13').write_bytes(data)
-            (tap / f'stream-{i}.rs2').write_bytes(data)
+            (run / f'page/recording-{name}.rs24').write_bytes(data)
+            (tap / f'stream-{i}.rs24').write_bytes(data)
             (tap / f'live-{i}.jsonl').write_text(json.dumps(
                 {'carrier': 'wt' if name == 'auto' else 'ws'}, separators=(',', ':')))
 
@@ -136,7 +136,7 @@ for name in names['default']:
     for mutation in ('missing', 'different bytes', 'wrong carrier'):
         fixture()
         i = names['default'].index(name)
-        tap = judge / f'default/host/tap/stream-{i}.rs2'
+        tap = judge / f'default/host/tap/stream-{i}.rs24'
         if mutation == 'missing': tap.unlink()
         elif mutation == 'different bytes': tap.write_bytes(b'wrong bytes')
         else: tap.with_name(f'live-{i}.jsonl').write_text('{"carrier":"other"}')
@@ -160,7 +160,7 @@ for invocation in ('late', 'wss'):
         check(f'{invocation}: missing {missing} refused', failures() == [invocation + '/gating-checks'])
     for name in names[invocation]:
         fixture()
-        (judge / invocation / f'page/recording-{name}.rs13').write_bytes(b'wrong recording')
+        (judge / invocation / f'page/recording-{name}.rs24').write_bytes(b'wrong recording')
         check(f'{name}: different tap refused', failures() == [invocation + '/tap-files'])
     fixture()
     shutil.rmtree(judge / invocation)

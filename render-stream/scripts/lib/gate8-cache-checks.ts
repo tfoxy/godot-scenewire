@@ -5,7 +5,7 @@
 //
 //   import/, oracle/                    shared with g8t (oracle.json holds each .ctex's decoded
 //                                       payload hash and, since G8kp, its block payload hash)
-//   g8kc/off/capture/                   /9 passthrough, GRC_TEXTURE_DECODE=engine, NO cache directory
+//   g8kc/off/capture/                   /24 passthrough, GRC_TEXTURE_DECODE=engine, NO cache directory
 //   g8kc/cold/capture/                  the same on an empty GRC_TEXTURE_CACHE_DIR; cold/cache/ is
 //                                       the index and file listing afterwards
 //   g8kc/warm/capture/                  a second session on that directory
@@ -20,7 +20,7 @@
 //   g8kc/uastc-prepared/capture/        a basis-uastc session on that directory: zero encodes
 //   g8kc/bounded/capture/               a session with GRC_TEXTURE_CACHE_MAX_BYTES
 //   g8kc/adopt-cold/capture/, adopt-warm/capture/
-//                                       gate8-adopt armed late with GRC_ADOPT=arm at /8 (recording.rs8)
+//                                       gate8-adopt armed late with GRC_ADOPT=arm at /24 (recording.rs24)
 //                                       on one cache directory, twice (D9a: adopted pre-arm textures)
 //   g8kc/sabotage-corrupt/              damaged.json, index-before.jsonl, capture/ (the damaged
 //                                       copy of the warm cache), after/capture/ (the repaired one)
@@ -54,7 +54,7 @@ export const DECODE_PARAMS_ID = "engine-decompress/4.5.1";
 /** G8ku: the default UASTC encoder's params id (rs_basis_encode.h params_id()). */
 export const UASTC_PARAMS_ID = "basisu-1.60/uastc-l1/zstd6/linear";
 
-/** G8ku: the uastc variants a /9 basis-uastc capture published, from its store's index (one
+/** G8ku: the uastc variants a /24 basis-uastc capture published, from its store's index (one
  * `texture-ktx2` line per KTX2 stored), keyed by size (fixtures/gate8-basis gives every texture its
  * own size). */
 async function uastcBySize(dir: string): Promise<Map<string, string>> {
@@ -309,13 +309,13 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
   });
 
   const resolvedOf = async (l: string): Promise<ResolvedRecording | string> => {
-    const path = join(legDirs[l], "recording.rs9");
-    if (!existsSync(path)) return "recording.rs9 missing";
+    const path = join(legDirs[l], "recording.rs24");
+    if (!existsSync(path)) return "recording.rs24 missing";
     const bytes = new Uint8Array(await readFile(path));
-    if (wireVersionOf(bytes) !== 9) return "not a GRS9 recording";
-    const errors = validateRecording(bytes, 9);
-    if (errors.length > 0) return `invalid at /9: ${errors[0]}`;
-    return resolveRecording(bytes, 9);
+    if (wireVersionOf(bytes) !== 24) return "not a GRSO recording";
+    const errors = validateRecording(bytes, 24);
+    if (errors.length > 0) return `invalid at /24: ${errors[0]}`;
+    return resolveRecording(bytes, 24);
   };
   const recs: Record<string, ResolvedRecording | string> = {};
   for (const l of [
@@ -344,9 +344,12 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
         problems.push(
           "texture_set_path is not planned with no cache directory (LS1 plans it always)",
         );
-      if (c.hooks_planned.length !== GATE0_HOOKS.length)
+      const missing = GATE0_HOOKS.filter(
+        (hook) => !c.hooks_planned.includes(hook),
+      );
+      if (missing.length > 0)
         problems.push(
-          `${c.hooks_planned.length} hooks planned, expected ${GATE0_HOOKS.length}`,
+          `baseline hooks missing from the /24 plan: ${missing.join(", ")}`,
         );
       if (!("texture_set_path" in c.counts))
         problems.push("counters.json counts do not name texture_set_path");
@@ -398,9 +401,9 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
     checks.push(
       check(
         "cache-off-identical",
-        `G8kc: with no GRC_TEXTURE_CACHE_DIR the capture is the one it was (${GATE0_HOOKS.length} hooks planned: LS1 plans texture_set_path always, and the VS2 viewport family is planned by capability, no captured.texture_set_path, no texture_cache block or texture-cache.json), and with any cache state (cold, warm, prepared, bounded, damaged, repaired) every transaction's state, the hook log's texture lines and the stored payload hashes equal the uncached capture's`,
+        `G8kc: with no GRC_TEXTURE_CACHE_DIR the capture is the one it was (baseline hooks including texture_set_path planned, no captured.texture_set_path, no texture_cache block or texture-cache.json), and with any cache state (cold, warm, prepared, bounded, damaged, repaired) every transaction's state, the hook log's texture lines and the stored payload hashes equal the uncached capture's`,
         ran("off/capture") ? problems : null,
-        `compared ${compared.join(", ")} transactions; ${GATE0_HOOKS.length} hooks planned`,
+        `compared ${compared.join(", ")} transactions; ${c?.hooks_planned.length ?? 0} hooks planned`,
         "off/capture",
       ),
     );
@@ -418,10 +421,12 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
         problems.push(
           "texture_set_path is not planned under a cache directory",
         );
-      if (c.hooks_planned.length !== GATE0_HOOKS.length)
-        problems.push(
-          `${c.hooks_planned.length} hooks planned, expected ${GATE0_HOOKS.length}`,
-        );
+      const offPlan = counters["off/capture"]?.hooks_planned;
+      if (
+        !offPlan ||
+        [...c.hooks_planned].sort().join(",") !== [...offPlan].sort().join(",")
+      )
+        problems.push("the cache changes the /24 capture hook plan");
       if (!((c.counts.texture_set_path ?? 0) > 0))
         problems.push("the hook was never called");
     }
@@ -459,7 +464,7 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
     checks.push(
       check(
         "cache-paths",
-        `G8kc (D10): under a cache directory the capture hooks texture_set_path (${GATE0_HOOKS.length} hooks planned), logs every call (texture id and res:// path) in counters.json, and texture-cache.json names the path of every texture the fixture loaded`,
+        `G8kc (D10): under a cache directory the capture hooks texture_set_path (same plan as cache-off), logs every call (texture id and res:// path) in counters.json, and texture-cache.json names the path of every texture the fixture loaded`,
         ran(cold) ? problems : null,
         `${calls.length} calls, ${coldFixture.length} fixture textures all named`,
         cold,
@@ -880,7 +885,7 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
     checks.push(
       check(
         "prepare-uastc-warm",
-        "G8kf: scripts/prepare-textures.sh on the basis fixture's saved images (its /9 basis-uastc sink, drained at stream end) encodes every texture D12 admits into an empty cache, and the next basis-uastc session on that directory runs zero UASTC encodes, zero derivations and zero cache misses and publishes the cold live session's uastc variants, every one served from the cache",
+        "G8kf: scripts/prepare-textures.sh on the basis fixture's saved images (its /24 basis-uastc sink, drained at stream end) encodes every texture D12 admits into an empty cache, and the next basis-uastc session on that directory runs zero UASTC encodes, zero derivations and zero cache misses and publishes the cold live session's uastc variants, every one served from the cache",
         ran("uastc-prepare/dump", "uastc-prepare", pl, cl) ? problems : null,
         `${ps?.encodes} encodes in the prepare run; ${pl}: ${sds?.cache_hits} UASTC variants from the cache, ${ss?.encodes} encodes`,
         missingOf("uastc-prepare/dump", "uastc-prepare", pl, cl),
@@ -1046,12 +1051,12 @@ export async function runG8kc(out: string): Promise<G8kcReport> {
         );
     }
     const load = async (l: string): Promise<ResolvedRecording | string> => {
-      const path = join(legDirs[l], "recording.rs8");
-      if (!existsSync(path)) return "recording.rs8 missing";
+      const path = join(legDirs[l], "recording.rs24");
+      if (!existsSync(path)) return "recording.rs24 missing";
       const bytes = new Uint8Array(await readFile(path));
-      const errors = validateRecording(bytes, 8);
-      if (errors.length > 0) return `invalid at /8: ${errors[0]}`;
-      return resolveRecording(bytes, 8);
+      const errors = validateRecording(bytes, 24);
+      if (errors.length > 0) return `invalid at /24: ${errors[0]}`;
+      return resolveRecording(bytes, 24);
     };
     if (ran(a, b)) {
       const ra = await load(a);

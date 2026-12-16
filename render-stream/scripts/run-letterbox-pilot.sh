@@ -110,7 +110,7 @@ EOF
 		fi
 		if [ "$mode" = observe ]; then
 			LEG_ENV+=(GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_VALIDATION_LOG=on
-				GRC_ROOT_SIZE=observe GRC_STREAM_VERSION=13 GRC_EVIDENCE_DIR="$leg/evidence"
+				GRC_ROOT_SIZE=observe GRC_STREAM_VERSION=24 GRC_EVIDENCE_DIR="$leg/evidence"
 				GRC_STREAM_OUT="$leg/$RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$leg/store")
 		fi
 		(unset WAYLAND_DISPLAY; export DISPLAY="$GS_DISPLAY"; window_shot "$leg") >"$leg/window-shot.log" 2>&1 &
@@ -125,7 +125,7 @@ EOF
 	GS_RUN_DIR=""
 	if [ "$RESIZE_ONLY" = 0 ]; then
 		CAPTURE_FIXTURE_DIR="$project"
-		CAPTURE_EXTRA_ENV=(RS_FIXTURE_ARM=born GRC_STREAM_VERSION=13 GRC_ROOT_SIZE="presentation:$presentation"
+		CAPTURE_EXTRA_ENV=(RS_FIXTURE_ARM=born GRC_STREAM_VERSION=24 GRC_ROOT_SIZE="presentation:$presentation"
 			RS_FIXTURE_QUIT_FRAME=50)
 		run_capture "$dir/headless" "" none
 		[ "$(cat "$dir/headless/exit-code.txt")" = 0 ]
@@ -134,7 +134,7 @@ EOF
 	modes=(observe headless)
 	[ "$RESIZE_ONLY" = 0 ] || modes=(observe)
 	for mode in "${modes[@]}"; do
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=13)
+		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 		RECEIVER_STATE=1
 		RENDERED_EXTRA_ARGS=(--resolution "$presentation")
 		run_rendered_receiver "$dir/$mode" "$dir/$mode/receiver"

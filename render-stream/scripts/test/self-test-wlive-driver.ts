@@ -103,8 +103,8 @@ def fixture(leg):
         tap.mkdir()
         for i, name in enumerate(names, 1):
             data = ('recording-' + name).encode()
-            (run / f'page/recording-{name}.rs13').write_bytes(data)
-            (tap / f'stream-{i}.rs2').write_bytes(data)
+            (run / f'page/recording-{name}.rs24').write_bytes(data)
+            (tap / f'stream-{i}.rs24').write_bytes(data)
             (tap / f'live-{i}.jsonl').write_text(json.dumps({'carrier': 'wt' if name == 'auto' else 'ws'}, separators=(',', ':')))
 
 def failures(leg):
@@ -135,14 +135,14 @@ for name in ('missing tap', 'empty taps', 'wrong tap carrier', 'different tap by
     fixture('wss')
     tap = root / 'wss/host/tap'
     if name in ('missing tap', 'empty taps'):
-        (tap / 'stream-1.rs2').unlink()
+        (tap / 'stream-1.rs24').unlink()
     elif name == 'wrong tap carrier':
         (tap / 'live-1.jsonl').write_text('{"carrier":"wt"}')
     else:
-        (tap / 'stream-1.rs2').write_bytes(b'not the recording')
+        (tap / 'stream-1.rs24').write_bytes(b'not the recording')
     results.append([name, failures('wss') == ['wss/tap-files']])
 fixture('carriers')
-(root / 'late/host/tap/stream-1.rs2').unlink()
+(root / 'late/host/tap/stream-1.rs24').unlink()
 results.append(['late first ws tap required', failures('carriers') == ['late/tap-files']])
 fixture('wss')
 p = root / 'wss/host.json'; o = json.loads(p.read_text()); o.update(exit_code=1, terminated_after_drain=True, tap_before_termination=True, drain_s=120); put(p,o)

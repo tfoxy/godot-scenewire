@@ -25,7 +25,6 @@ import {
 
 function setup(
   pacing?: RenderStreamPacing,
-  protocol: 17 | 18 | 19 = 18,
   options: Partial<LoopOptions> = {},
 ) {
   const clock = new FakeClock();
@@ -35,7 +34,7 @@ function setup(
   const loop = new StreamLoop({
     core,
     clock,
-    endpoint: { ...ENDPOINT, protocol },
+    endpoint: ENDPOINT,
     pacing,
     transport: (_e, sub, on) => {
       const t = new FakeTransport(sub, on);
@@ -56,66 +55,64 @@ function setup(
 }
 
 describe("pacing presets", () => {
-  for (const protocol of [17, 18, 19] as const) {
-    for (const pacing of ["fidelity", "balanced"] as const) {
-      it(`${pacing} resolves the /${protocol} hello`, () => {
-        const expected = {
-          creditStage: pacing === "fidelity" ? "applied" : "submitted",
-          creditWindow: protocol >= 18 ? (pacing === "balanced" ? 3 : 8) : 2,
-        };
-        expect(resolvePacing(pacing, protocol, false)).toEqual(expected);
-        expect(resolvePacing("balanced", protocol, true)).toEqual(
-          resolvePacing("fidelity", protocol, false),
-        );
-        const h = setup(pacing, protocol);
-        h.loop.connect();
-        h.last().on.open();
-        expect(h.last().sent[0]).toMatchObject({
-          protocol: `render-stream/${protocol}`,
-          credit_stage: expected.creditStage,
-          credit_window: expected.creditWindow,
-        });
-        expect(h.loop.stats()).toMatchObject({
-          pacing,
-          pacingFallback: false,
-          creditStage: expected.creditStage,
-          creditWindowGranted: null,
-          starvedCycleShare: null,
-          draws: 0,
-        });
-        h.last().on.message(session(1));
-        h.last().on.message(tx(1));
-        h.clock.frame();
-        expect(h.loop.stats()).toMatchObject({
-          creditWindowGranted: 1,
-          draws: 1,
-        });
-        h.loop.dispose();
-      });
-    }
-    it(`preserves the default /${protocol} hello bytes`, () => {
-      const h = setup(undefined, protocol);
+  for (const pacing of ["fidelity", "balanced"] as const) {
+    it(`${pacing} resolves the /24 hello`, () => {
+      const expected = {
+        creditStage: pacing === "fidelity" ? "applied" : "submitted",
+        creditWindow: pacing === "balanced" ? 3 : 8,
+      };
+      expect(resolvePacing(pacing, 24, false)).toEqual(expected);
+      expect(resolvePacing("balanced", 24, true)).toEqual(
+        resolvePacing("fidelity", 24, false),
+      );
+      const h = setup(pacing);
       h.loop.connect();
       h.last().on.open();
-      expect(h.last().texts[0]).toBe(
-        JSON.stringify(
-          clientHello({
-            protocol,
-            creditWindow: protocol >= 18 ? 8 : 2,
-            creditStage: "applied",
-            token: null,
-            backing: [640, 360],
-            css: [640, 360],
-            dprMilli: 1000,
-            gpuFormats: "none",
-            itemMeta: null,
-          }),
-        ),
-      );
-      expect(h.loop.stats().pacing).toBeNull();
+      expect(h.last().sent[0]).toMatchObject({
+        protocol: `render-stream/24`,
+        credit_stage: expected.creditStage,
+        credit_window: expected.creditWindow,
+      });
+      expect(h.loop.stats()).toMatchObject({
+        pacing,
+        pacingFallback: false,
+        creditStage: expected.creditStage,
+        creditWindowGranted: null,
+        starvedCycleShare: null,
+        draws: 0,
+      });
+      h.last().on.message(session(1));
+      h.last().on.message(tx(1));
+      h.clock.frame();
+      expect(h.loop.stats()).toMatchObject({
+        creditWindowGranted: 1,
+        draws: 1,
+      });
       h.loop.dispose();
     });
   }
+  it(`preserves the default /24 hello bytes`, () => {
+    const h = setup(undefined);
+    h.loop.connect();
+    h.last().on.open();
+    expect(h.last().texts[0]).toBe(
+      JSON.stringify(
+        clientHello({
+          protocol: 24,
+          creditWindow: 8,
+          creditStage: "applied",
+          token: null,
+          backing: [640, 360],
+          css: [640, 360],
+          dprMilli: 1000,
+          gpuFormats: "none",
+          itemMeta: null,
+        }),
+      ),
+    );
+    expect(h.loop.stats().pacing).toBeNull();
+    h.loop.dispose();
+  });
 });
 
 function streaming(
@@ -123,7 +120,7 @@ function streaming(
   grant = 3,
   options: Partial<LoopOptions> = {},
 ) {
-  const h = setup(pacing, 18, options);
+  const h = setup(pacing, options);
   h.loop.connect();
   h.last().on.open();
   h.last().on.message(session(grant));
@@ -409,7 +406,7 @@ describe("balanced trial and quiet re-hello", () => {
     true,
   ])("keeps a failed initial/new-endpoint open terminal (changed endpoint: %s)", (changedEndpoint) => {
     const h = changedEndpoint ? streaming() : setup("balanced");
-    if (changedEndpoint) h.loop.setEndpoint({ ...ENDPOINT, protocol: 17 });
+    if (changedEndpoint) h.loop.setEndpoint({ ...ENDPOINT, token: "updated" });
     else h.loop.connect();
     h.last().on.close(1006, "cannot connect");
     h.clock.frame();
@@ -557,7 +554,7 @@ describe("balanced trial and quiet re-hello", () => {
   it("resets samples and the open cycle on a new connection/session", () => {
     const h = streaming();
     longRtt(h, 31);
-    h.loop.setEndpoint({ ...ENDPOINT, protocol: 18, token: "new" });
+    h.loop.setEndpoint({ ...ENDPOINT, token: "new" });
     h.last().on.open();
     h.last().on.message(session(1));
     expect(h.loop.stats().starvedCycleShare).toBeNull();
@@ -613,9 +610,9 @@ describe("balanced trial and quiet re-hello", () => {
     h.clock.frame();
     longRtt(h);
     expect(h.loop.stats().pacingFallback).toBe(true);
-    h.loop.setEndpoint({ ...ENDPOINT, protocol: 17 });
+    h.loop.setEndpoint({ ...ENDPOINT, token: "updated" });
     h.last().on.open();
-    expect(h.last().sent[0]).toMatchObject({ credit_window: 2 });
+    expect(h.last().sent[0]).toMatchObject({ credit_window: 3 });
     expect(h.loop.stats().pacingFallback).toBe(false);
     h.loop.dispose();
   });
@@ -699,23 +696,21 @@ describe("balanced trial and quiet re-hello", () => {
     expect(h.loop.stats().creditRttMsP50).toBeCloseTo(4);
     h.loop.dispose();
   });
-  it.each([
-    17, 19,
-  ] as const)("resolves fallback from /%i on each connection", (protocol) => {
-    const h = setup("balanced", protocol);
+  it("resolves fallback on each protocol 24 connection", () => {
+    const h = setup("balanced");
     h.loop.connect();
     h.last().on.open();
     expect(h.last().sent[0]).toMatchObject({
-      credit_window: protocol < 18 ? 2 : 3,
+      credit_window: 3,
       credit_stage: "submitted",
     });
-    h.last().on.message(session(protocol < 18 ? 2 : 3));
+    h.last().on.message(session(3));
     h.last().on.message(tx(1));
     h.clock.frame();
     longRtt(h);
     h.last().on.open();
     expect(h.last().sent[0]).toMatchObject({
-      credit_window: protocol < 18 ? 2 : 8,
+      credit_window: 8,
       credit_stage: "applied",
     });
     h.loop.setPacing("fidelity"); // clears fallback, same resolved hello

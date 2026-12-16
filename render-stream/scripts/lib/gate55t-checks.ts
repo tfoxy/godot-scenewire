@@ -289,7 +289,7 @@ export async function runGate55t(out: string): Promise<Gate55tResult> {
     let detail = "";
     try {
       const bytes = new Uint8Array(await readFile(join(cap, "recording.rs2")));
-      const rec = resolveRecording(bytes, 10);
+      const rec = resolveRecording(bytes, 24);
       const txs = rec.transactions;
       if (txs.length === 0) problems.push("no transactions");
       let timeMisses = 0;
@@ -337,7 +337,7 @@ export async function runGate55t(out: string): Promise<Gate55tResult> {
     checks.push(
       check(
         "g55t-capture-time-carried",
-        "the render-stream/10 capture carries every shader as ok (TIME a use, not shader-time; GRP1 payload in the store), types nothing unsupported, and every transaction's shader_time is GLES3's TIME at its frame (F steps of 1/60 at --fixed-fps 60), bit for bit",
+        "the render-stream/24 capture carries every shader as ok (TIME a use, not shader-time; GRP1 payload in the store), types nothing unsupported, and every transaction's shader_time is GLES3's TIME at its frame (F steps of 1/60 at --fixed-fps 60), bit for bit",
         problems,
         detail,
         [rel(cap)],
@@ -577,7 +577,7 @@ async function stallLeg(dir: string): Promise<StallLeg> {
   let byFrame = new Map<number, number | undefined>();
   try {
     const bytes = new Uint8Array(await readFile(join(dir, "recording.rs2")));
-    const rec = resolveRecording(bytes, 10);
+    const rec = resolveRecording(bytes, 24);
     for (const t of rec.transactions) {
       if (t.state.status !== "ok")
         problems.push(`seq ${t.seq}: status ${t.state.status}`);

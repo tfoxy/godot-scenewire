@@ -283,10 +283,11 @@ run_reference() {
 	if [ "$armed" = "1" ]; then
 		mkdir -p "$dir/evidence"
 		LEG_ENV+=(
-			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 			GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 			GRC_RESOURCE_STORE_DIR="$dir/store"
 		)
+		if [ "$project" = "$MESH_FIXTURE_DIR" ]; then LEG_ENV+=(GRC_MESH_DYNAMIC=off); fi
 	fi
 	run_rendered "$dir" "$project"
 }
@@ -339,7 +340,8 @@ run_g5c() {
 	# mesh table (success); evidence/resources.jsonl's mesh lines are the census and the hook hashes.
 	echo "run-gate5: capture-mesh"
 	CAPTURE_FIXTURE_DIR="$MESH_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size)
+	# The mesh oracle compares GRM1 payload hashes, including after vertex updates.
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_MESH_DYNAMIC=off)
 	run_capture "$M/capture" "$CAPTURE_QUIT_FRAME" capture
 
 	echo "run-gate5: bringing up private gamescope for g5c rendered legs"
@@ -371,6 +373,7 @@ g5_capture() {
 	local dir="$1"
 	shift
 	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size "$@")
+	if [ "$CAPTURE_FIXTURE_DIR" = "$MESH_FIXTURE_DIR" ]; then CAPTURE_EXTRA_ENV+=(GRC_MESH_DYNAMIC=off); fi
 	run_capture "$dir" "" none
 }
 
@@ -396,9 +399,9 @@ run_g5d() {
 		run_receiver_headless "$OUT/receiver-headless-trace" openat
 	fi
 
-	# D11: the canvas variant's headless capture (classified from its recording alone).
-	echo "run-gate5: capture-canvas (RS_FIXTURE_VARIANT=canvas)"
-	g5_capture "$OUT/capture-canvas" RS_FIXTURE_VARIANT=canvas
+	# Keep the unsupported-path control with the headless CanvasTexture shim disabled.
+	echo "run-gate5: capture-canvas (headless CanvasTexture shim off)"
+	g5_capture "$OUT/capture-canvas" RS_FIXTURE_VARIANT=canvas GRC_HEADLESS_CANVAS_TEXTURE=off
 
 	# Sabotage captures; predictions are fixtures/gate5/expected.json "predictions"
 	# (make_expected.py, never hand-edited).
@@ -459,7 +462,7 @@ run_g5e() {
 	echo "run-gate5: g5e: capture-inline (every payload inline, no store)"
 	CAPTURE_FIXTURE_DIR="$MESH_FIXTURE_DIR"
 	CAPTURE_STORE_DIR=none
-	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_RESOURCE_INLINE_MAX_BYTES=16777216
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_MESH_DYNAMIC=off GRC_RESOURCE_INLINE_MAX_BYTES=16777216
 		GRC_RESOURCE_MAX_PAYLOAD_BYTES=16777216)
 	run_capture "$M/capture-inline" "$CAPTURE_QUIT_FRAME" none
 
@@ -512,10 +515,11 @@ start_live_mesh_host() {
 	shift
 	mkdir -p "$dir/evidence" "$dir/tap"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_STREAM_PATCH_OUT="$dir/$PATCH_RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$dir/store"
 		GRC_ROOT_SIZE=enforce-min-size GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$dir/tap"
+		GRC_MESH_DYNAMIC=off
 		RS_FIXTURE_START_FRAME="$G5F_START_FRAME" RS_FIXTURE_STEP_FRAMES="$G5F_STEP_FRAMES"
 		RS_FIXTURE_QUIT_FRAME="$G5F_QUIT_FRAME" RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" "$@"
 	)
@@ -560,7 +564,7 @@ g5f_receiver() {
 		return 0
 	fi
 	LEG_ENV=(
-		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
+		RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1 RS_RECEIVER_LIVE_CODING=off RS_RECEIVER_URL="ws://127.0.0.1:$LIVE_PORT/render-stream"
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache" "$@"
 	)
 	if [ "$kind" = "headless" ]; then

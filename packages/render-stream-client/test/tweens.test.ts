@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { clientHello, clientProtocol, coreStartOptions } from "../src/hello";
+import { clientHello, coreStartOptions } from "../src/hello";
 import { createRecorder } from "../src/recorder";
 import { ENDPOINT, FakeCore, flush, harness, msg, session, tx } from "./fakes";
 import { godotEaseSample } from "./godot/numeric-easing";
@@ -25,7 +25,7 @@ class TweenCore extends FakeCore {
     };
   }
 }
-function streaming(protocol: 17 | 19 = 17) {
+function streaming() {
   const core = new TweenCore();
   const h = harness(
     2,
@@ -36,7 +36,7 @@ function streaming(protocol: 17 | 19 = 17) {
       resourceHoldMs: Infinity,
     },
     core,
-    { ...ENDPOINT, protocol },
+    ENDPOINT,
   );
   h.loop.connect();
   h.last().on.open();
@@ -48,8 +48,8 @@ function streaming(protocol: 17 | 19 = 17) {
 }
 
 describe("client tweens", () => {
-  it("surfaces material diagnostics and drives the same ACK-free loop at /19", () => {
-    const h = streaming(19);
+  it("surfaces material diagnostics and drives the ACK-free loop", () => {
+    const h = streaming();
     const acks = h.last().acks().slice();
     h.clock.frame();
     expect(h.loop.stats().clientTweens).toMatchObject({
@@ -89,7 +89,7 @@ describe("client tweens", () => {
   });
   it("negotiates only with the explicit option, retaining pure hello bytes", () => {
     const facts = {
-      protocol: 17 as const,
+      protocol: 24 as const,
       creditWindow: 2 as const,
       token: null,
       backing: [640, 360] as [number, number],
@@ -102,13 +102,12 @@ describe("client tweens", () => {
     expect(on).toEqual({ ...pure, client_tweens: true });
     expect(Object.keys(on).at(-1)).toBe("client_tweens");
     expect(pure).not.toHaveProperty("client_tweens");
-    expect(JSON.parse(coreStartOptions(17))).not.toHaveProperty(
+    expect(JSON.parse(coreStartOptions(24))).not.toHaveProperty(
       "client_tweens",
     );
     expect(
-      JSON.parse(coreStartOptions(17, true, false, false, true)),
+      JSON.parse(coreStartOptions(24, true, false, false, true)),
     ).toHaveProperty("client_tweens", true);
-    expect(() => clientProtocol(16, null, false, true)).toThrow("protocol 17");
   });
   it("redraws through network stalls, stops when idle, and sends no extra acknowledgments", () => {
     const h = streaming();
@@ -200,7 +199,7 @@ describe("client tweens", () => {
     const core = new TweenCore();
     const h = harness(2, { clientTweens: true, recorder: r }, core, {
       ...ENDPOINT,
-      protocol: 17,
+      protocol: 24,
     });
     h.loop.connect();
     h.last().on.open();

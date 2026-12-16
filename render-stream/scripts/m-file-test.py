@@ -154,7 +154,7 @@ class EquivalenceGate(unittest.TestCase):
         linux = self.directory / 'linux'
         capture = linux / 'a/gate8/capture'
         capture.mkdir(parents=True)
-        sinks = ['recording.rs8', 'recording-patch.rs8']
+        sinks = ['recording.rs24', 'recording-patch.rs24']
         for sink in sinks:
             (capture / sink).write_bytes(b'content')
             (negative / sink).write_bytes(b'changed')
@@ -212,7 +212,7 @@ class EquivalenceGate(unittest.TestCase):
         excluded = {row['path'] for row in table['excluded']}
         self.assertIn('gate8/workers/capture', excluded)
         self.assertIn('gate8/workers/sabotage-publish-before-ready/capture', excluded)
-        self.assertEqual(len(table['legs']), 22)
+        self.assertEqual(len(table['legs']), 20)
 
 
 if __name__ == '__main__':

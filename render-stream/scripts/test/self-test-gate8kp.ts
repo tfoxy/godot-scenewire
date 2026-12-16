@@ -8,7 +8,7 @@
 //    while stating no family (the ignore-format-mask sabotage), one that names a masked family,
 //    and one that never uploads a variant-offering texture each fail.
 // 3. clientBlockAgainstHw: decided pixels only; delta 1 is counted apart from beyond.
-// 4. hello.ts: gpu_formats from an extension list (order, mask, `none`) and the /9 hello's keys.
+// 4. hello.ts: gpu_formats from an extension list (order, mask, `none`) and the /24 hello's keys.
 // 5. G8kwh: predictD3 under WebGL's BC alignment rule (block and uastc, GSW's aligning transcoder),
 //    and the difference between native and WebGL capabilities.
 //
@@ -18,8 +18,8 @@
 // Exits non-zero if any assertion fails.
 
 import {
+  clientHello,
   gpuFormatsOf,
-  helloV9,
 } from "../../../packages/render-stream-client/src/hello";
 import {
   clientBlockAgainstHw,
@@ -255,20 +255,21 @@ const block = (format: string, c: string) => ({
     ) === "etc2,astc",
     "the g31's set",
   );
-  const h = helloV9(
-    {
-      type: "hello",
-      protocol: "render-stream/7",
-      receiver: "r",
-      dpr_milli: 1000,
-    },
-    "block,decoded",
-    "none",
-  );
+  const h = clientHello({
+    protocol: 24,
+    creditWindow: 2,
+    token: null,
+    backing: [640, 360],
+    css: [640, 360],
+    dprMilli: 1000,
+    gpuFormats: "s3tc",
+  });
   expect(
-    JSON.stringify(h) ===
-      '{"type":"hello","protocol":"render-stream/9","receiver":"r","dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"none"}',
-    `the /9 hello keeps /7's order and appends the two keys (${JSON.stringify(h)})`,
+    h.protocol === "render-stream/24" &&
+      JSON.stringify(h).endsWith(
+        ',"texture_encodings":"block,decoded","gpu_formats":"s3tc","live_coding":"zstd-base,zstd"}',
+      ),
+    `the /24 hello sends the texture delivery and coding keys in order (${JSON.stringify(h)})`,
   );
 }
 

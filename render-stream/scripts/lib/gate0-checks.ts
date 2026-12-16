@@ -92,18 +92,7 @@ export const PATCH_RECORDING_NAME = "recording-patch.rs2";
 /** The capture's out-of-band resource store (GRC_RESOURCE_STORE_DIR), next to its recordings. */
 export const STORE_DIR_NAME = "store";
 
-/** Every hook the committed calibration record installs, sorted by byte value
- * (render-stream-0.md, golden session): calibrator 3's 42, plus calibrator 4's
- * `canvas_item_set_draw_behind_parent` / `canvas_item_set_z_as_relative_to_parent`,
- * calibrator 5's eleven texture hooks, calibrator 6's
- * `canvas_item_add_clip_ignore`, calibrator 7's eight hooks,
- * calibrator 8's nine materials/canvas-shader hooks
- * and calibrator 9's six CanvasLayer/canvas-item hooks, `texture_set_path` (LS1) and the 20-hook
- * viewport family (VS2: texture proxies, viewport create/configure/get_texture and
- * `instance_set_scenario`, planned whenever GRC_VIEWPORTS is not off, at every stream version),
- * plus canvas-texture shading, material next-pass and render-priority setters --
- * the record is shared by gate -1, gate 0, gate 1, gate 2, gate 3, gate 4 and gate 5, so every one
- * of them plans all 103. */
+/** Hooks planned by the calibrated protocol 24 capture, sorted by byte value. */
 export const GATE0_HOOKS: readonly string[] = [
   "canvas_create",
   "canvas_item_add_animation_slice",
@@ -128,7 +117,9 @@ export const GATE0_HOOKS: readonly string[] = [
   "canvas_item_attach_skeleton",
   "canvas_item_clear",
   "canvas_item_create",
+  "canvas_item_set_canvas_group_mode",
   "canvas_item_set_clip",
+  "canvas_item_set_copy_to_backbuffer",
   "canvas_item_set_custom_rect",
   "canvas_item_set_default_texture_filter",
   "canvas_item_set_default_texture_repeat",
@@ -140,6 +131,7 @@ export const GATE0_HOOKS: readonly string[] = [
   "canvas_item_set_parent",
   "canvas_item_set_self_modulate",
   "canvas_item_set_transform",
+  "canvas_item_set_use_identity_transform",
   "canvas_item_set_use_parent_material",
   "canvas_item_set_visibility_layer",
   "canvas_item_set_visible",
@@ -155,6 +147,7 @@ export const GATE0_HOOKS: readonly string[] = [
   "canvas_texture_set_shading_parameters",
   "canvas_texture_set_texture_filter",
   "canvas_texture_set_texture_repeat",
+  "draw",
   "free",
   "instance_set_scenario",
   "material_create",
@@ -173,6 +166,51 @@ export const GATE0_HOOKS: readonly string[] = [
   "mesh_surface_update_index_region",
   "mesh_surface_update_skin_region",
   "mesh_surface_update_vertex_region",
+  "multimesh_allocate_data",
+  "multimesh_create",
+  "multimesh_instance_set_color",
+  "multimesh_instance_set_custom_data",
+  "multimesh_instance_set_transform",
+  "multimesh_instance_set_transform_2d",
+  "multimesh_set_buffer",
+  "multimesh_set_buffer_interpolated",
+  "multimesh_set_custom_aabb",
+  "multimesh_set_mesh",
+  "multimesh_set_physics_interpolated",
+  "multimesh_set_visible_instances",
+  "particles_create",
+  "particles_emit",
+  "particles_request_process",
+  "particles_request_process_time",
+  "particles_restart",
+  "particles_set_amount",
+  "particles_set_amount_ratio",
+  "particles_set_collision_base_size",
+  "particles_set_custom_aabb",
+  "particles_set_draw_order",
+  "particles_set_draw_pass_mesh",
+  "particles_set_draw_passes",
+  "particles_set_emission_transform",
+  "particles_set_emitter_velocity",
+  "particles_set_emitting",
+  "particles_set_explosiveness_ratio",
+  "particles_set_fixed_fps",
+  "particles_set_fractional_delta",
+  "particles_set_interp_to_end",
+  "particles_set_interpolate",
+  "particles_set_lifetime",
+  "particles_set_mode",
+  "particles_set_one_shot",
+  "particles_set_pre_process_time",
+  "particles_set_process_material",
+  "particles_set_randomness_ratio",
+  "particles_set_seed",
+  "particles_set_speed_scale",
+  "particles_set_subemitter",
+  "particles_set_trail_bind_poses",
+  "particles_set_trails",
+  "particles_set_transform_align",
+  "particles_set_use_local_coordinates",
   "shader_create",
   "shader_create_from_code",
   "shader_set_code",
@@ -183,8 +221,8 @@ export const GATE0_HOOKS: readonly string[] = [
   "texture_proxy_create",
   "texture_proxy_update",
   "texture_replace",
-  // LS1: planned always since LS1 (a standby slot).
   "texture_set_path",
+  "texture_set_size_override",
   "viewport_attach_camera",
   "viewport_attach_canvas",
   "viewport_create",
@@ -211,36 +249,7 @@ export const GATE0_HOOKS: readonly string[] = [
   "viewport_set_use_hdr_2d",
 ];
 
-/** Session `features` of a HEADLESS host at render-stream/4, exactly (render-stream-2.md "Session
- * record"; protocol/golden-2/make_golden.py FEATURE_*): /1's lists with the two texture-rect draws
- * captured (they leave observed_unsupported_ops for `ops`), calibrator 5's
- * `canvas_item_add_lcd_texture_rect_region` hooked (observed, unsupported), the default texture
- * filter/repeat hooked (they leave `unobserved` for `item_state`), the new `resources` key, and the
- * two texture calls nothing hooks yet added to `unobserved`. Since G2d a headless host refuses
- * canvas textures: `resources` omits `canvas_texture` and
- * `unsupported_resources` lists it with reason `canvas-texture-headless`; a rendered host
- * (RS2_FEATURES_RENDERED) lists it in `resources` and refuses nothing. Every stream, not only
- * gate 2's. Since G3d (calibrator 6): `observed_unsupported_ops` gains
- * `canvas_item_add_clip_ignore` and `unobserved` gains `canvas_item_set_visibility_notifier`.
- * Since G4e2 every capture speaks render-stream/3 (render-stream-3.md "Features"): `ops` gains
- * `add_msdf_texture_rect_region` and `observed_unsupported_ops` loses
- * `canvas_item_add_msdf_texture_rect_region`. The name keeps its /2 spelling, as the rs2 modules
- * do. Since G5a (calibrator 7):
- * `observed_unsupported_ops` also gains `canvas_item_add_animation_slice`,
- * `canvas_item_add_multiline`, `canvas_item_add_particles` and `canvas_item_attach_skeleton`.
- * Since G5d every capture speaks render-stream/4 (render-stream-4.md "Features"): fifteen `ops`
- * (the ten geometry and command-list ops plus `add_multiline` leave `observed_unsupported_ops`,
- * which keeps the six still-refused methods), `resources` gains `mesh`, and `unobserved` gains the
- * two snap-to-pixel viewport settings. Since G55d every capture speaks render-stream/5
- * (render-stream-5.md "Features"): `item_state` gains `instance_params`, `material` and
- * `use_parent_material`, the new `canvas_state` is `["modulate","transform"]`, `resources` gains
- * `material` and `shader`, `observed_unsupported_ops` swaps `canvas_item_set_material` for
- * `canvas_light_attach_to_canvas`, and `unobserved` loses the instance-parameter and
- * canvas-modulate setters and gains the contract's names. Since G6b every capture speaks
- * render-stream/6 (render-stream-6.md "Features"): `canvas_state` gains `layer`,
- * `observed_unsupported_ops` gains `canvas_set_item_mirroring`, `canvas_set_item_repeat` and
- * `canvas_set_parent`, and `unobserved` loses `viewport_remove_canvas` and
- * `viewport_set_global_canvas_transform` and gains `canvas_set_disable_scale`. */
+/** Feature manifest published by a protocol 24 capture. */
 export const RS2_FEATURES = {
   ops: [
     "add_circle",
@@ -249,7 +258,9 @@ export const RS2_FEATURES = {
     "add_mesh",
     "add_msdf_texture_rect_region",
     "add_multiline",
+    "add_multimesh",
     "add_nine_patch",
+    "add_particles",
     "add_polygon",
     "add_polyline",
     "add_primitive",
@@ -281,20 +292,19 @@ export const RS2_FEATURES = {
   ],
   canvas_state: ["layer", "modulate", "transform"],
   resources: [
+    "canvas_texture",
     "material",
     "mesh",
+    "multimesh",
+    "particles",
     "shader",
     "texture_2d",
     "texture_2d_placeholder",
   ],
-  unsupported_resources: [
-    { resource: "canvas_texture", reason: "canvas-texture-headless" },
-  ],
+  unsupported_resources: [],
   observed_unsupported_ops: [
     "canvas_item_add_animation_slice",
     "canvas_item_add_lcd_texture_rect_region",
-    "canvas_item_add_multimesh",
-    "canvas_item_add_particles",
     "canvas_item_attach_skeleton",
     "canvas_light_attach_to_canvas",
     "canvas_set_item_mirroring",
@@ -302,8 +312,6 @@ export const RS2_FEATURES = {
     "canvas_set_parent",
   ],
   unobserved: [
-    "canvas_item_set_canvas_group_mode",
-    "canvas_item_set_copy_to_backbuffer",
     "canvas_item_set_light_mask",
     "canvas_item_set_sort_children_by_y",
     "canvas_item_set_visibility_notifier",
@@ -324,24 +332,9 @@ export const RS2_FEATURES = {
   publication: "snapshot-or-patch",
 } as const;
 
-/** The session protocol every capture publishes since G6b (render-stream-6.md; render-stream/5
- * from G55d, render-stream/4 from G5d, render-stream/3 from G4e2). */
-export const WIRE_PROTOCOL = "render-stream/6";
+export const WIRE_PROTOCOL = "render-stream/24";
 
-/** The session `features` of a rendered (GPU-backed) host: RS2_FEATURES with `canvas_texture`
- * supported and nothing refused. */
-export const RS2_FEATURES_RENDERED = {
-  ...RS2_FEATURES,
-  resources: [
-    "canvas_texture",
-    "material",
-    "mesh",
-    "shader",
-    "texture_2d",
-    "texture_2d_placeholder",
-  ],
-  unsupported_resources: [],
-} as const;
+export const RS2_FEATURES_RENDERED = RS2_FEATURES;
 
 /** Session `resources` of a file capture: out-of-band through
  * the store directory, nothing inline, the gate 2 permitted formats. Since G5d (render-stream-4.md
@@ -356,10 +349,31 @@ export const FILE_RESOURCES = {
   delivery: "out-of-band",
   inline_max_bytes: 0,
   max_payload_bytes: 67108864,
-  permitted_formats: ["L8", "LA8", "R8", "RG8", "RGB8", "RGBA8"],
+  permitted_formats: [
+    "L8",
+    "LA8",
+    "R8",
+    "RF",
+    "RG8",
+    "RGB8",
+    "RGBA8",
+    "RGBAF",
+    "RGBF",
+    "RGF",
+  ],
   fetch: "directory",
   http_path: null,
   auth: "none",
+  decode: "engine",
+  texture_delivery: {
+    mode: "passthrough",
+    encoder: null,
+  },
+  mesh_dynamic: {
+    mode: "auto",
+    frames: 4,
+    max_bytes: 65536,
+  },
 } as const;
 
 /** Session `resources` of a live connection until G2c2: every payload
@@ -819,6 +833,7 @@ function summarizeRecordingOnce(
     }
   };
   let state: ResolvedState = emptyResolvedState();
+  let unsupported: WireUnsupported[] = [];
   const lastItems = new Map<number, ResolvedItem>();
   // Predictive recordings need reconstructed blocks before applying any transactions.
   // If reconstruction fails, the validator below supplies the recording errors.
@@ -843,6 +858,7 @@ function summarizeRecordingOnce(
       summary.session_blocks = record.blocks as number[][];
     } else if (meta.type === "transaction") {
       state = applyTransaction(state, meta, record.blocks as number[][]);
+      if (meta.unsupported !== null) unsupported = meta.unsupported;
       summary.transactions.push({
         meta: {
           type: "transaction",
@@ -852,7 +868,7 @@ function summarizeRecordingOnce(
           base_seq: meta.base_seq,
           status: meta.status,
           failures: arr<WireFailure>(meta.failures),
-          unsupported: arr<WireUnsupported>(meta.unsupported),
+          unsupported,
           ...(meta.unknown_items !== undefined
             ? { unknown_items: meta.unknown_items }
             : {}),
@@ -872,8 +888,9 @@ function summarizeRecordingOnce(
             : {}),
         },
         wire: meta,
-        bytes: record.byte_length,
-        sha256: record.sha256,
+        bytes: split.records[k].byte_length,
+        sha256:
+          version >= 13 ? sha256Hex(split.records[k].bytes) : record.sha256,
       });
     } else if (meta.type === "end") {
       summary.end = meta as EndMeta;
@@ -1878,7 +1895,7 @@ export function checkManifestPresent(recording: RecordingSummary): Gate0Check {
   }
   return check(
     "manifest-present",
-    "the capture session carries protocol render-stream/5, a full file stream, the exact /5 features, the file sinks' resources (out-of-band, directory fetch, the six permitted formats), engine.display_server headless, viewport.root_canvas 1, root_size_policy enforce-min-size with host_size_status match and a 640x360 logical and host window size, stretch applied by the receiver, and sabotage null",
+    "the capture session carries protocol 24, a full file stream, the published features and the out-of-band resource policy, engine.display_server headless, viewport.root_canvas 1, root_size_policy enforce-min-size with host_size_status match and a 640x360 logical and host window size, stretch applied by the receiver, and sabotage null",
     problems,
     "session manifest as specified",
     [recording.path],
@@ -2288,7 +2305,7 @@ export async function checkReceiverTypedClean(
   const selftestLog = join(selftestDir, "stdout.log");
   const minimalLog = join(minimalDir, "stdout.log");
   const minimalApplied = join(minimalDir, "applied.json");
-  const minimalRecording = join(minimalDir, RECORDING_NAME);
+  const minimalRecording = join(minimalDir, "recording.rs24");
   const bad = /SCRIPT ERROR|SCRIPT WARNING|Parse Error|Failed to load script/;
   const problems: string[] = [];
   for (const log of [selftestLog, minimalLog]) {
@@ -2310,7 +2327,8 @@ export async function checkReceiverTypedClean(
     problems.push(
       `minimal applied.json status=${JSON.stringify(applied?.status)}`,
     );
-  const golden = await loadRecording(minimalRecording);
+  const bytes = await readBytes(minimalRecording);
+  const golden = summarizeRecording(minimalRecording, bytes);
   const want = expectedReceiverUnsupported(golden);
   const got = arr<{
     seq?: number;
@@ -2323,7 +2341,11 @@ export async function checkReceiverTypedClean(
     name: u.name,
     reason: u.reason,
   }));
-  if (!golden.present) problems.push(`${minimalRecording} missing`);
+  if (!bytes) problems.push(`${minimalRecording} missing`);
+  else if (wireVersionOf(bytes) !== 24)
+    problems.push(`${minimalRecording} does not have render-stream/24 framing`);
+  if (golden.present && golden.errors.length > 0)
+    problems.push(`minimal recording: ${golden.errors[0]}`);
   if (want.length === 0)
     problems.push("the golden recording declares no unsupported entry");
   if (JSON.stringify(got) !== JSON.stringify(want))
@@ -2332,10 +2354,10 @@ export async function checkReceiverTypedClean(
     );
   return check(
     "receiver-typed-clean",
-    "receiver-typecheck logs have no SCRIPT ERROR / SCRIPT WARNING / Parse Error / Failed to load script; the selftest (receiver_selftest.gd) printed [receiver-selftest] ok and exited 0; the replay of golden-6/inline.rs6 (render-stream/6 since G6b; golden-5/inline.rs5 from G55d, golden-4/inline.rs4 from G5d, golden-3/inline.rs3 from G4e2) is ok and reports exactly the golden's unsupported entries, each at the seq it first appears",
+    "receiver-typecheck logs have no SCRIPT ERROR / SCRIPT WARNING / Parse Error / Failed to load script; the selftest (receiver_selftest.gd) printed [receiver-selftest] ok and exited 0; the replay of golden-24/inline.rs24 is ok and reports exactly the golden's unsupported entries, each at the seq it first appears",
     problems,
     `selftest ok, golden replay ok with ${want.length} unsupported entries, no script diagnostics`,
-    [selftestLog, minimalLog, minimalApplied],
+    [selftestLog, minimalLog, minimalApplied, minimalRecording],
   );
 }
 

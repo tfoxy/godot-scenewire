@@ -337,12 +337,12 @@ export function parseJsonl<T>(text: string | undefined): T[] {
   return out;
 }
 
-/** Each transaction record's byte length in a received live stream (render-stream/6). */
+/** Each transaction record's byte length in a received protocol 24 stream. */
 export function transactionRecordBytes(data: Uint8Array): number[] {
-  const { records } = splitRecords(data, 6);
+  const { records } = splitRecords(data, 24);
   const out: number[] = [];
   for (const raw of records) {
-    const decoded = decodeRecord(raw, 6);
+    const decoded = decodeRecord(raw, 24);
     if (decoded.record?.meta.type === "transaction") out.push(raw.byte_length);
   }
   return out;
@@ -360,7 +360,7 @@ export async function loadG6cLeg(
     let recordBytes: number[] = [];
     try {
       recordBytes = transactionRecordBytes(
-        new Uint8Array(await readFile(join(rdir, "received.rs2"))),
+        new Uint8Array(await readFile(join(rdir, "received.rs24"))),
       );
     } catch {
       recordBytes = [];
@@ -1454,7 +1454,7 @@ export function repeatOf(
       transaction: exactDist(
         r0?.record_bytes ?? [],
         "bytes",
-        r0 ? `${rel(r0.dir)}/received.rs2` : "",
+        r0 ? `${rel(r0.dir)}/received.rs24` : "",
       ),
       wire_bytes_per_s: conn?.bytes_per_s ?? 0,
       resource_bytes: summaryConn?.resource_bytes ?? 0,
@@ -1592,7 +1592,7 @@ export async function writeLegReport(
           api_version: r0?.perf?.adapter?.api_version ?? "",
         },
       },
-      protocol: "render-stream/6",
+      protocol: "render-stream/24",
       display: {
         compositor: "gamescope",
         version: gamescopeVersion(),

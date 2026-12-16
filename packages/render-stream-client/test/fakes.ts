@@ -357,7 +357,7 @@ export const ENDPOINT: RenderStreamEndpoint = {
   url: "ws://127.0.0.1:1/render-stream",
   resourceBase: "http://127.0.0.1:1",
   token: null,
-  protocol: 12,
+  protocol: 24,
 };
 
 export function harness(

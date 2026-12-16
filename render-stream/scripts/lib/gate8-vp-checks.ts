@@ -1,19 +1,19 @@
 // Gate 8 g8vp checks (render-stream-16.md viewport surfaces) on
 // fixtures/viewport-scene. run-gate8.sh run_g8vp writes, under g8vp/:
 //
-//   <leg>/capture     a file-sink capture: recording.rs16 (recording.rs15 for v15), its patch twin,
+//   <leg>/capture     a file-sink capture: recording.rs24, its patch twin,
 //                     the store, steps.jsonl, arm.jsonl (the loader's API arm log) and
 //                     evidence/result.json (stream.gate8.viewports, stream.gate8.adopt_stats)
 //
 // legs: born (headless, armed at birth), late (headless, GRC_MODE=standby, armed through the API at
-// frame K, GRC_ADOPT=arm), off (born with GRC_VIEWPORTS=off), v15 (born at GRC_STREAM_VERSION=15),
+// frame K, GRC_ADOPT=arm), off (born with GRC_VIEWPORTS=off),
 // born-rendered and late-rendered (the same on the private gamescope host), and the sabotages
 // sabotage-no-adjacency (born), sabotage-no-node-route and sabotage-wrong-order (late), each under
 // GRC_VIEWPORT_SABOTAGE.
 //
 // Checks:
-//   vp-validate     every honest leg's recordings validate at their version; /16 sessions say
-//                   viewports "on" (the off leg "off"), /15 carries no viewports key; no
+//   vp-validate     both sinks of every honest leg validate at /24; sessions say
+//                   viewports "on" (the off leg "off"); no
 //                   non-root-viewport entry under "on"; the late legs armed through the API at K
 //   vp-equivalence  late = born from the arm on (headless pair and rendered pair): items through
 //                   gate8-adopt-checks' canonical states, plus the viewport table compared
@@ -29,11 +29,11 @@
 //                   (the evidence is written at stream end, after the scene's teardown freed every
 //                   viewport, so `freed` is only bounded); on headless live legs no proxy-unresolved
 //                   entry in the final resolved state
-//   vp-off          the off leg: viewports "off", no /16 key, kind or reason anywhere,
-//                   non-root-viewport entries present, and every resolved state equal to v15's
+//   vp-off          the off leg: viewports "off", no viewport records or adjacency, and non-root-viewport
+//                   unsupported entries present
 //   vp-sabotage     each sabotage leg fails its target check and passes the checks named for it
 //   vp-reference    production client settle-step shots match the rendered capture by region;
-//                   the native receiver refuses /16 or produces shots
+//                   the native receiver completes replay with the expected settle-step shots
 //
 // The pure helpers (canonicalVpState, compareVpStates, vpEquivalence, accountProblems, offProblems,
 // sabotageProblems, ...) are exported so scripts/test/self-test-gate8-vp.ts drives them on
@@ -219,7 +219,7 @@ export function regionDiff(
   return rows;
 }
 
-/** Check the native receiver's refusal or completed replay for each /16 capture. */
+/** Check completed native replay for each /24 capture. */
 async function nativeReplayProblems(
   g: string,
 ): Promise<{ problems: string[] | null; rows: string[] }> {
@@ -234,14 +234,7 @@ async function nativeReplayProblems(
     const exit = (await readText(join(dir, "exit-code.txt")))?.trim();
     if (exit === undefined) return { problems: null, rows };
     if (exit !== "0") {
-      const applied = await readJson<{ status?: string; failure?: unknown }>(
-        join(dir, "applied.json"),
-      );
-      const refused =
-        applied?.status === "replay-failure" &&
-        JSON.stringify(applied.failure ?? {}).includes("bad-magic");
-      if (refused) rows.push(`${leg} (native: refuses /16)`);
-      else problems.push(`${leg}: exit ${exit}`);
+      problems.push(`${leg}: exit ${exit}`);
       continue;
     }
     const steps = await stepsOf(join(g, variant, "capture"));
@@ -366,36 +359,10 @@ export function excuseSubwindowResidue(
   return { root, excused };
 }
 
-/** render-stream-16.md's viewport family (the contract's 20 hooks): planned at /15 by capability,
- * never under GRC_VIEWPORTS=off, so vp-off's session comparison ignores exactly these names. */
-export const VIEWPORT_FAMILY = [
-  "texture_proxy_create",
-  "texture_proxy_update",
-  "viewport_create",
-  "viewport_set_size",
-  "viewport_set_active",
-  "viewport_set_parent_viewport",
-  "viewport_set_canvas_cull_mask",
-  "viewport_set_update_mode",
-  "viewport_set_clear_mode",
-  "viewport_get_texture",
-  "viewport_set_disable_3d",
-  "viewport_set_disable_2d",
-  "viewport_attach_camera",
-  "viewport_set_scenario",
-  "viewport_set_transparent_background",
-  "viewport_set_use_hdr_2d",
-  "viewport_set_snap_2d_transforms_to_pixel",
-  "viewport_set_snap_2d_vertices_to_pixel",
-  "viewport_set_msaa_2d",
-  "instance_set_scenario",
-] as const;
-
 export type VpLeg =
   | "born"
   | "late"
   | "off"
-  | "v15"
   | "born-rendered"
   | "late-rendered"
   | "sabotage-no-adjacency"
@@ -403,38 +370,32 @@ export type VpLeg =
   | "sabotage-wrong-order";
 
 export interface VpLegSpec {
-  version: 15 | 16;
   arm: "born" | "late";
   host: "headless" | "rendered";
-  /** the session's viewports key (null at /15). */
-  mode: "on" | "off" | null;
+  mode: "on" | "off";
   /** the honest leg whose expectations a sabotage leg is judged against. */
   base?: VpLeg;
 }
 
 export const VP_LEGS: Record<VpLeg, VpLegSpec> = {
-  born: { version: 16, arm: "born", host: "headless", mode: "on" },
-  late: { version: 16, arm: "late", host: "headless", mode: "on" },
-  off: { version: 16, arm: "born", host: "headless", mode: "off" },
-  v15: { version: 15, arm: "born", host: "headless", mode: null },
-  "born-rendered": { version: 16, arm: "born", host: "rendered", mode: "on" },
-  "late-rendered": { version: 16, arm: "late", host: "rendered", mode: "on" },
+  born: { arm: "born", host: "headless", mode: "on" },
+  late: { arm: "late", host: "headless", mode: "on" },
+  off: { arm: "born", host: "headless", mode: "off" },
+  "born-rendered": { arm: "born", host: "rendered", mode: "on" },
+  "late-rendered": { arm: "late", host: "rendered", mode: "on" },
   "sabotage-no-adjacency": {
-    version: 16,
     arm: "born",
     host: "headless",
     mode: "on",
     base: "born",
   },
   "sabotage-no-node-route": {
-    version: 16,
     arm: "late",
     host: "headless",
     mode: "on",
     base: "late",
   },
   "sabotage-wrong-order": {
-    version: 16,
     arm: "late",
     host: "headless",
     mode: "on",
@@ -445,7 +406,6 @@ export const HONEST_LEGS: VpLeg[] = [
   "born",
   "late",
   "off",
-  "v15",
   "born-rendered",
   "late-rendered",
 ];
@@ -870,11 +830,10 @@ export interface VpLegFacts {
   arm: ArmLine[];
 }
 
-const recordingName = (spec: VpLegSpec, patch = false) =>
-  `recording${patch ? "-patch" : ""}.rs${spec.version}`;
+const recordingName = (patch: boolean) =>
+  `recording${patch ? "-patch" : ""}.rs24`;
 
 export async function readLeg(g: string, leg: VpLeg): Promise<VpLegFacts> {
-  const spec = VP_LEGS[leg];
   const dir = join(g, leg, "capture");
   const exitText = await readText(join(dir, "exit-code.txt"));
   const facts: VpLegFacts = {
@@ -891,25 +850,25 @@ export async function readLeg(g: string, leg: VpLeg): Promise<VpLegFacts> {
   };
   if (!facts.ran) return facts;
   for (const patch of [false, true]) {
-    const p = join(dir, recordingName(spec, patch));
+    const p = join(dir, recordingName(patch));
     if (!existsSync(p)) {
-      if (!patch) facts.errors.push(`${recordingName(spec)} missing`);
+      facts.errors.push(`${recordingName(patch)} missing`);
       continue;
     }
     const bytes = new Uint8Array(readFileSync(p));
-    const tag = recordingName(spec, patch);
-    if (wireVersionOf(bytes) !== spec.version) {
-      facts.errors.push(`${tag} is not render-stream/${spec.version}`);
+    const tag = recordingName(patch);
+    if (wireVersionOf(bytes) !== 24) {
+      facts.errors.push(`${tag} is not render-stream/24`);
       continue;
     }
-    const errors = validateRecording(bytes, spec.version);
+    const errors = validateRecording(bytes, 24);
     if (errors.length > 0) {
       facts.errors.push(`${tag}: ${errors[0]}`);
       continue;
     }
     if (patch) continue;
     try {
-      const decoded = decodeRecording(bytes, spec.version);
+      const decoded = decodeRecording(bytes, 24);
       facts.session = decoded.records[0].meta as unknown as Record<
         string,
         unknown
@@ -917,7 +876,7 @@ export async function readLeg(g: string, leg: VpLeg): Promise<VpLegFacts> {
       facts.metas = decoded.records
         .filter((r) => r.meta.type === "transaction")
         .map((r) => r.meta as unknown as Record<string, unknown>);
-      facts.rec = resolveRecording(bytes, spec.version);
+      facts.rec = resolveRecording(bytes, 24);
     } catch (e) {
       facts.errors.push(`${tag}: ${(e as Error).message}`);
     }
@@ -937,12 +896,7 @@ export function validateProblems(
   for (const e of f.errors) problems.push(e);
   if (f.session) {
     const mode = f.session.viewports;
-    if (spec.mode === null) {
-      if ("viewports" in f.session)
-        problems.push(
-          `a /15 session carries viewports ${JSON.stringify(mode)}`,
-        );
-    } else if (mode !== spec.mode)
+    if (mode !== spec.mode)
       problems.push(
         `session viewports ${JSON.stringify(mode)}, want "${spec.mode}"`,
       );
@@ -1043,36 +997,11 @@ const V16_REASONS = new Set([
   "viewport-msaa-2d",
 ]);
 
-/** The session minus what /15 and /16-off may differ by: the protocol, the viewports key, the
- * session and stream ids, and the viewport family in hooks_planned/hooks_omitted. */
-export function sessionModuloVp(
-  s: Record<string, unknown> | null,
-): Record<string, unknown> | null {
-  if (!s) return null;
-  const c = JSON.parse(JSON.stringify(s)) as Record<string, unknown>;
-  delete c.protocol;
-  delete c.viewports;
-  delete c.session_id;
-  const stream = c.stream as Record<string, unknown> | undefined;
-  if (stream) delete stream.stream_id;
-  const capture = c.capture as Record<string, unknown> | undefined;
-  const family = new Set<string>(VIEWPORT_FAMILY);
-  if (capture)
-    for (const k of ["hooks_planned", "hooks_omitted"])
-      if (Array.isArray(capture[k]))
-        capture[k] = (capture[k] as string[]).filter((h) => !family.has(h));
-  return c;
-}
-
-/** vp-off's problems: the off leg against the v15 leg. */
-export function offProblems(off: VpLegFacts, v15: VpLegFacts): string[] {
-  if (!off.ran || !v15.ran)
-    return [
-      `${!off.ran ? "g8vp/off/capture" : "g8vp/v15/capture"} did not run`,
-    ];
+/** With viewport streaming off, only the root surface is published. */
+export function offProblems(off: VpLegFacts): string[] {
+  if (!off.ran) return ["g8vp/off/capture did not run"];
+  if (!off.rec) return ["off recording unreadable"];
   const problems: string[] = [];
-  if (!off.rec || !v15.rec)
-    return [`${!off.rec ? "off" : "v15"} recording unreadable`];
   if (off.session?.viewports !== "off")
     problems.push(
       `off session viewports ${JSON.stringify(off.session?.viewports)}`,
@@ -1098,38 +1027,7 @@ export function offProblems(off: VpLegFacts, v15: VpLegFacts): string[] {
       if (u.reason === "non-root-viewport" && u.item === null) nonRoot++;
     }
   }
-  if (nonRoot === 0)
-    problems.push("no session-level non-root-viewport entry (the /15 typing)");
-  const so = sessionModuloVp(off.session) ?? {};
-  const sv = sessionModuloVp(v15.session) ?? {};
-  if (!eq(so, sv)) {
-    const keys = new Set([...Object.keys(so), ...Object.keys(sv)]);
-    const diff = [...keys].filter((k) => !eq(so[k], sv[k]));
-    problems.push(
-      `session differs from v15's beyond protocol/viewports: ${diff.join(",")}`,
-    );
-  }
-  const framesOff = off.rec.transactions.map((t) => t.frame);
-  const framesV15 = v15.rec.transactions.map((t) => t.frame);
-  if (!eq(framesOff, framesV15))
-    problems.push(
-      `transaction frames differ (${framesOff.length} vs ${framesV15.length})`,
-    );
-  const first = Math.min(framesOff[0] ?? 0, framesV15[0] ?? 0);
-  const last = Math.max(framesOff.at(-1) ?? 0, framesV15.at(-1) ?? 0);
-  let differing = 0;
-  for (let f = first; f <= last; f++) {
-    const a = stateAt(off.rec, f);
-    const b = stateAt(v15.rec, f);
-    if (!a && !b) continue;
-    if (!eq(a?.state, b?.state)) {
-      differing++;
-      if (differing <= 3)
-        problems.push(`frame ${f}: the resolved state differs from v15's`);
-    }
-  }
-  if (differing > 3)
-    problems.push(`${differing} frames' resolved states differ from v15's`);
+  if (nonRoot === 0) problems.push("no session-level non-root-viewport entry");
   return problems;
 }
 
@@ -1224,13 +1122,13 @@ export async function runG8vp(
       const p = validate(leg);
       for (const x of p) problems.push(`${leg}: ${x}`);
       rows.push(
-        `${leg} ${facts[leg].rec?.transactions.length ?? 0} tx ${VP_LEGS[leg].mode ?? "/15"}`,
+        `${leg} ${facts[leg].rec?.transactions.length ?? 0} tx ${VP_LEGS[leg].mode}`,
       );
     }
     checks.push(
       check(
         "vp-validate",
-        'every honest g8vp leg (born, late, off, v15, born-rendered, late-rendered) exited 0 and its full and patch recordings validate with the TS oracle at their version (/16, v15 at /15); /16 sessions say viewports "on" (the off leg "off"), the /15 session has no viewports key, no non-root-viewport entry occurs under "on", and the late legs armed through RenderStreamCapture.arm() from standby at frame K (arm.jsonl: code 0, then the armed signal; first transaction at K..K+2)',
+        "every honest g8vp leg has valid /24 full and patch recordings; sessions carry the expected viewport mode and late arms start at K..K+2",
         problems,
         rows.join(", "),
       ),
@@ -1295,13 +1193,13 @@ export async function runG8vp(
 
   // --- vp-off ----------------------------------------------------------------------------------
   {
-    const problems = offProblems(facts.off, facts.v15);
+    const problems = offProblems(facts.off);
     checks.push(
       check(
         "vp-off",
-        "GRC_VIEWPORTS=off at /16: the session says viewports \"off\", no transaction carries viewports/removed_viewports, a viewport or proxy texture, proxy-unresolved or a viewport-* reason, session-level non-root-viewport entries are present (the /15 typing), and every frame's resolved state equals the v15 leg's (the session equal modulo protocol, viewports, ids and the viewport hook family)",
+        "GRC_VIEWPORTS=off publishes no viewport tables, viewport or proxy textures, or viewport-specific unsupported reasons, and accounts for non-root viewports as unsupported",
         problems,
-        `${facts.off.rec?.transactions.length ?? 0} transactions equal to v15's`,
+        `${facts.off.rec?.transactions.length ?? 0} transactions`,
       ),
     );
   }
@@ -1356,7 +1254,7 @@ export async function runG8vp(
     checks.push(
       check(
         "vp-reference",
-        "for each /16 capture, the production client matches Godot's shot by region at every settle step and the native receiver either reports bad-magic or completes the replay with settle-step shots",
+        "for each /24 capture, the production client matches Godot's shot by region at every settle step and the native receiver completes the replay with settle-step shots",
         [
           ...(native.problems ?? ["missing native replay evidence"]),
           ...client.problems,

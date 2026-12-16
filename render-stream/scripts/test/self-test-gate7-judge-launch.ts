@@ -91,7 +91,7 @@ try {
       "coding-validates",
       "coding-applies-as-off",
       "coding-smaller",
-      "coding-shared",
+      "w13-equiv",
       "coding-drop-base-caught",
       "coding-wrong-prefix-caught",
     ],

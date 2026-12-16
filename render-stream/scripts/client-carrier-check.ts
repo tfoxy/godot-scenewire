@@ -183,7 +183,7 @@ async function main(): Promise<number> {
     url: wss ? a.wss : a.ws,
     resourceBase: a.http,
     token: tok,
-    protocol: 13,
+    protocol: 24,
     presentation: [640, 360] as [number, number],
     ...(wss ? {} : { webTransport: { url: a.wt, certificateHashes: [hash] } }),
   });
@@ -472,7 +472,7 @@ async function main(): Promise<number> {
       recs[l.name] = rec ? Buffer.from(rec.bytes, "base64") : null;
       if (recs[l.name])
         writeFileSync(
-          join(dir, `recording-${l.name}.rs13`),
+          join(dir, `recording-${l.name}.rs24`),
           recs[l.name] as Buffer,
         );
       pngs[l.name] = await pages[i].locator("canvas").screenshot();
@@ -494,7 +494,7 @@ async function main(): Promise<number> {
     if (lateJoin) {
       const rec = recs["ws-late"];
       const txs = rec
-        ? decodeRecording(rec, 13).records.filter(
+        ? decodeRecording(rec, 24).records.filter(
             (r) => r.meta.type === "transaction",
           )
         : [];
@@ -527,7 +527,7 @@ async function main(): Promise<number> {
     // The host's tap: wait for the stream files to settle, then match each recording.
     await sleep(1500);
     const taps = readdirSync(a.tap)
-      .filter((f) => /^stream-\d+\.rs2$/.test(f))
+      .filter((f) => /^stream-\d+\.rs24$/.test(f))
       .map((f) => {
         const n = /\d+/.exec(f)?.[0] as string;
         const log = join(a.tap, `live-${n}.jsonl`);

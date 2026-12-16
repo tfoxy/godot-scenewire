@@ -168,26 +168,26 @@ describe("HintTable", () => {
 const hintMsg = (n: number, held = false, named = false) =>
   msg({ kind: "hint", hint: rec(n), held, named });
 
-const AT13 = {
+const HINT_ENDPOINT = {
   url: "ws://127.0.0.1:1/render-stream",
   resourceBase: "http://127.0.0.1:1",
   token: null,
-  protocol: 13,
+  protocol: 24,
 } as const;
 
 describe("the loop with resourceHints", () => {
-  it("offers render-stream.15 and states it in the hello", () => {
-    const h = harness(2, { resourceHints: true }, undefined, AT13);
+  it("offers render-stream.24 and states it in the hello", () => {
+    const h = harness(2, { resourceHints: true }, undefined, HINT_ENDPOINT);
     h.loop.connect();
-    expect(h.last().subprotocol).toBe("render-stream.15");
+    expect(h.last().subprotocol).toBe("render-stream.24");
     h.last().on.open();
-    expect(h.last().sent[0]).toMatchObject({ protocol: "render-stream/15" });
+    expect(h.last().sent[0]).toMatchObject({ protocol: "render-stream/24" });
   });
 
   it("without it: no hint stats, no table, no hintRefs call", () => {
     const h = harness(2, { applyOn: "frame" });
     h.loop.connect();
-    expect(h.last().subprotocol).toBe("render-stream.12");
+    expect(h.last().subprotocol).toBe("render-stream.24");
     h.last().on.open();
     h.last().on.message(session());
     h.last().on.message(tx(1));
@@ -203,7 +203,7 @@ describe("the loop with resourceHints", () => {
       2,
       { applyOn: "frame", resourceHints: true },
       undefined,
-      AT13,
+      HINT_ENDPOINT,
     );
     h.loop.connect();
     const t = h.last();

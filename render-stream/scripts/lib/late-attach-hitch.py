@@ -131,7 +131,7 @@ if args.mode == "shaders":
         for index, kind in enumerate(("first-arm", "rearm", "reattach"), 1):
             evidence = base / "evidence" / (f"arm-{index}" if index > 1 else "")
             result = json.loads((base / f"result-{index - 1}.json").read_text())
-            recording = "recording.rs8" + (f".arm-{index}" if index > 1 else "")
+            recording = "recording.rs24" + (f".arm-{index}" if index > 1 else "")
             assert Path(result["stream"]["path"]).name == recording, f"{path}: stale {kind} result"
             stats = result["stream"]["gate8"]["adopt_stats"]["material_adoption"]
             parts = ("get_code", "temp_setup", "temp_set_code", "temp_get_rid", "temp_free",

@@ -129,10 +129,19 @@ bool has(const std::string &meta, const std::string &needle) {
   return meta.find(needle) != std::string::npos;
 }
 
-const std::string kHelloSubmitted =
-    R"({"type":"hello","protocol":"render-stream/2","receiver":"t","credit_stage":"submitted","inbound_buffer_bytes":16777216})";
-const std::string kHelloApplied =
-    R"({"type":"hello","protocol":"render-stream/2","receiver":"t","credit_stage":"applied","inbound_buffer_bytes":16777216})";
+std::string hello24(const std::string &token = "null", int window = 1,
+                    const char *stage = "submitted", std::uint64_t inbound = 16777216,
+                    const char *receiver_kind = "native", const std::string &manifest = "null") {
+  return std::string(R"({"type":"hello","protocol":"render-stream/24","receiver":"t","receiver_kind":")") +
+         receiver_kind + R"(","credit_stage":")" + stage + R"(","credit_window":)" + std::to_string(window) +
+         R"(,"inbound_buffer_bytes":)" + std::to_string(inbound) +
+         R"(,"token":)" + token +
+         R"(,"manifest_sha256":)" + manifest +
+         R"(,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"decoded","gpu_formats":"rgba8"})";
+}
+
+const std::string kHelloSubmitted = hello24();
+const std::string kHelloApplied = hello24("null", 1, "applied");
 
 std::string ack(const std::string &stream_id, std::uint64_t seq, const char *stage) {
   return std::string(R"({"type":"ack","stream_id":")") + stream_id + R"(","seq":)" +
@@ -148,6 +157,8 @@ std::string resync(const std::string &stream_id, std::uint64_t seq) {
 Session make_template(Delivery delivery = Delivery::OutOfBand) {
   Session tmpl = golden::golden_session(Encoding::Full, std::string(), golden::kFullSessionId,
                                         delivery);
+  tmpl.version = ProtocolVersion::V24;
+  tmpl.viewport.presentation_size = tmpl.viewport.logical_size;
   tmpl.stream = StreamInfo();
   return tmpl;
 }
@@ -155,12 +166,14 @@ Session make_template(Delivery delivery = Delivery::OutOfBand) {
 Captured captured_state(int n) {
   Captured c;
   c.state = golden::state(n);
+  c.state.version = ProtocolVersion::V24;
   return c;
 }
 
 LiveEvent opened(std::uint32_t conn, std::uint64_t t_ns = 1000) {
   LiveEvent e;
   e.kind = LiveEvent::Opened;
+  e.subprotocol = kSubprotocolV24;
   e.conn = conn;
   e.t_ns = t_ns;
   return e;
@@ -229,9 +242,8 @@ std::vector<std::string> list_dir(const std::string &dir) {
 }
 
 // The live simulations set their own stage and presentation independently of file fixtures.
-std::string synthetic_block_hello(int version) {
-  return "{\"type\":\"hello\",\"protocol\":\"render-stream/" + std::to_string(version) +
-         R"(","receiver":"gate12-native","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"})";
+std::string synthetic_block_hello() {
+  return R"({"type":"hello","protocol":"render-stream/24","receiver":"gate12-native","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"})";
 }
 
 void test_control_parser() {
@@ -317,7 +329,7 @@ void test_control_parser() {
        "nested object"},
       {R"({"type":"ack","stream_id":")" + sid + R"(","seq":1,"stage":true,"t_us":1})", "boolean"},
       {R"({"type":"ack","stream_id":")" + sid + R"(","seq":1,"stage":null,"t_us":1})", "null"},
-      {R"({"type":"hello","protocol":"render-stream/2","receiver":"x","credit_stage":"received","inbound_buffer_bytes":1})",
+      {hello24("null", 1, "received", 1),
        "credit stage received"},
       {R"({"type":"ack","stream_id":")" + sid + R"(","seq":1,"stage":"received","t_us":9007199254740992})",
        "above 2^53-1"},
@@ -325,7 +337,7 @@ void test_control_parser() {
   for (const auto &entry : bad) {
     ControlMessage m;
     std::string error;
-    check(!parse_control(entry.first, &m, &error), "refused: " + entry.second);
+    check(!parse_control(entry.first, &m, &error, ProtocolVersion::V24), "refused: " + entry.second);
   }
   {
     const std::string e = encode_error("message-too-large", "seq 4 is \"big\"");
@@ -375,7 +387,7 @@ void test_hello_and_first_transaction() {
   const std::vector<Sent> bin = rig.transport.of(Sent::Binary);
   check(bin.size() == 2, "hello -> two binary messages (session, seq 1)");
   if (bin.size() == 2) {
-    const std::vector<std::uint8_t> m = magic();
+    const std::vector<std::uint8_t> m = magic(ProtocolVersion::V24);
     check(std::equal(m.begin(), m.end(), bin[0].bytes.begin()), "message 1 starts with the magic");
     const std::string session = meta_at(bin[0].bytes, 8);
     check(u32le(bin[0].bytes, 8) + 12 == bin[0].bytes.size(),
@@ -411,17 +423,17 @@ void test_null_hello_fields() {
     ControlMessage m;
     std::string error;
     check(parse_control(
-              R"({"type":"hello","protocol":"render-stream/7","receiver":"t","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":1,"token":null,"manifest_sha256":null,"presentation_backing_w":1,"presentation_backing_h":1,"presentation_css_w":1,"presentation_css_h":1,"dpr_milli":1})",
-              &m, &error, ProtocolVersion::V7),
-          "a minimal /7 hello with null token/manifest_sha256 parses: " + error);
+              R"({"type":"hello","protocol":"render-stream/24","receiver":"t","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":1,"token":null,"manifest_sha256":null,"presentation_backing_w":1,"presentation_backing_h":1,"presentation_css_w":1,"presentation_css_h":1,"dpr_milli":1,"texture_encodings":"decoded","gpu_formats":"rgba8"})",
+              &m, &error, ProtocolVersion::V24),
+          "a minimal /24 hello with null token/manifest_sha256 parses: " + error);
     check(!m.has_token && !m.has_manifest_sha256, "and both decode as absent");
   }
   // An invalid literal (bad null spelling) is refused, not silently accepted as some other type.
   {
     ControlMessage m;
     check(!parse_control(
-              R"({"type":"hello","protocol":"render-stream/7","receiver":"t","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":1,"token":nul,"manifest_sha256":null,"presentation_backing_w":1,"presentation_backing_h":1,"presentation_css_w":1,"presentation_css_h":1,"dpr_milli":1})",
-              &m, nullptr, ProtocolVersion::V7),
+              R"({"type":"hello","protocol":"render-stream/24","receiver":"t","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":1,"token":nul,"manifest_sha256":null,"presentation_backing_w":1,"presentation_backing_h":1,"presentation_css_w":1,"presentation_css_h":1,"dpr_milli":1,"texture_encodings":"decoded","gpu_formats":"rgba8"})",
+              &m, nullptr, ProtocolVersion::V24),
           "a bad null spelling (\"nul\") is refused");
   }
 }
@@ -525,7 +537,7 @@ void test_message_too_large() {
     rig.hub.on_event(opened(1), 0);
     rig.hub.on_event(
         text(1,
-             R"({"type":"hello","protocol":"render-stream/2","receiver":"t","credit_stage":"applied","inbound_buffer_bytes":64})"),
+             hello24("null", 1, "applied", 64)),
         0);
     rig.step(1);
     check(rig.transport.of(Sent::Binary).empty(), "a too-large session message is never sent");
@@ -606,7 +618,7 @@ void test_hello_timeout_and_protocol() {
 
 void test_drop_message_finish_and_log() {
   const std::string tap = std::string(GRC_TEST_TMP_DIR) + "/drop";
-  std::remove((tap + "/stream-1.rs2").c_str());
+  std::remove((tap + "/stream-1.rs24").c_str());
   std::remove((tap + "/live-1.jsonl").c_str());
   LiveConfig config;
   config.tap_dir = tap;
@@ -651,7 +663,7 @@ void test_drop_message_finish_and_log() {
 
   // The tap holds every formed message, the dropped seq 3 included, and is self-consistent:
   // the end record's bytes_total counts magic + session + four transactions.
-  const std::string tap_bytes = read_file(tap + "/stream-1.rs2");
+  const std::string tap_bytes = read_file(tap + "/stream-1.rs24");
   const std::vector<std::uint8_t> tapped(tap_bytes.begin(), tap_bytes.end());
   const std::vector<std::string> metas = stream_metas(tapped);
   check(metas.size() == 6, "tap: session, seqs 1-4, end (got " + std::to_string(metas.size()) +
@@ -781,12 +793,27 @@ std::vector<std::uint8_t> expected_patch(int base_n, std::uint64_t base_seq,
                                          std::uint64_t base_frame, int state_n,
                                          std::uint64_t seq, std::uint64_t frame) {
   Snapshot base = golden::state(base_n);
+  base.version = ProtocolVersion::V24;
   base.seq = base_seq;
   base.frame = base_frame;
   Snapshot cur = golden::state(state_n);
+  cur.version = ProtocolVersion::V24;
   cur.seq = seq;
   cur.frame = frame;
   return encode_transaction(make_patch(base, cur));
+}
+
+// Decode every transaction in file order before comparing patch state.
+std::vector<std::uint8_t> decoded_transaction(const std::vector<Sent> &messages,
+                                              std::size_t index) {
+  grc::rs13::Predictor predictor;
+  std::vector<std::uint8_t> plain;
+  for (std::size_t i = 1; i <= index; ++i) {
+    if (predictor.decode(messages[i].bytes, &plain) != grc::rs13::Status::Ok) {
+      return {};
+    }
+  }
+  return plain;
 }
 
 // G1d: a receiver that holds its credit (a stall). The host keeps taking frame callbacks; while
@@ -796,7 +823,7 @@ std::vector<std::uint8_t> expected_patch(int base_n, std::uint64_t base_seq,
 void test_stall_coalescing() {
   const std::string tap = std::string(GRC_TEST_TMP_DIR) + "/stall";
   grc::make_directories(tap);
-  std::remove((tap + "/stream-1.rs2").c_str());
+  std::remove((tap + "/stream-1.rs24").c_str());
   std::remove((tap + "/live-1.jsonl").c_str());
   LiveConfig config;
   config.tap_dir = tap;
@@ -834,7 +861,7 @@ void test_stall_coalescing() {
   std::vector<Sent> bin = rig.transport.of(Sent::Binary);
   check(bin.size() == 3, "one transaction after the credit");
   if (bin.size() == 3) {
-    check(bin[2].bytes == expected_patch(1, 1, 1, 4, 2, 8),
+    check(decoded_transaction(bin, 2) == expected_patch(1, 1, 1, 4, 2, 8),
           "seq 2 is the newest state (4) at frame 8, patched against the stalled seq 1");
   }
   s = rig.hub.summaries().at(0);
@@ -911,9 +938,9 @@ void test_stale_coalesce() {
   const std::vector<Sent> bin = rig.transport.of(Sent::Binary);
   check(bin.size() == 4, "session, seqs 1-3");
   if (bin.size() == 4) {
-    check(bin[2].bytes == expected_patch(1, 1, 1, 2, 2, 4),
+    check(decoded_transaction(bin, 2) == expected_patch(1, 1, 1, 2, 2, 4),
           "seq 2 carries frame 2's state, labelled frame 4");
-    check(bin[3].bytes == expected_patch(2, 2, 4, 4, 3, 5),
+    check(decoded_transaction(bin, 3) == expected_patch(2, 2, 4, 4, 3, 5),
           "seq 3 patches from the stale state to the newest");
   }
   const ConnectionSummary s = rig.hub.summaries().at(0);
@@ -1201,15 +1228,8 @@ void test_inline_resources() {
         "an oversize resource record closes 1009 (message-too-large)");
 }
 
-// `carried` is never pruned, even once a hash leaves the
-// connection's base -- render-stream-2.md's resource-duplicate rule ("each hash at most once" per
-// stream) makes a returning hash a correctness hazard, not a cache-efficiency question. Measured
-// the hard way: an earlier draft pruned `carried` to the base and re-sent a returning hash, which
-// broke the first real soak-inline run with resource-duplicate (MS's mesh surface recurs every 90
-// frames under its sine-wave motion). A single texture id (1) cycles between two hashes with no
-// second id keeping either one alive (unlike the golden states' "atwin", which is why
-// test_inline_resources() above never exercises this: kHashA1 stays reachable through id 2 the
-// whole time there).
+// Inline records are retained by the last sent state. A hash that leaves that state must
+// travel again before a transaction refers to it.
 void test_carried_bounded() {
   const std::string hash_a(64, 'a');
   const std::string hash_b(64, 'b');
@@ -1252,13 +1272,13 @@ void test_carried_bounded() {
   step(hash_b);  // seq 2 names B only: A leaves the base (nothing else names it).
   check(resource_records() == 2, "B is newly carried: " + std::to_string(resource_records()));
   ack_latest();
-  step(hash_a);  // seq 3 names A again, having left the base at seq 2: NOT re-carried (G6s).
-  check(resource_records() == 2,
-        "A, having left and returned, is not re-carried (resource-duplicate): " +
+  step(hash_a);  // seq 3 names A again after it has left the base.
+  check(resource_records() == 3,
+        "a returning A is carried again: " +
             std::to_string(resource_records()));
   ack_latest();
   step(hash_a);  // seq 4 still names A: still nothing new.
-  check(resource_records() == 2, "an unchanged A carries nothing new: " + std::to_string(resource_records()));
+  check(resource_records() == 3, "an unchanged A carries nothing new: " + std::to_string(resource_records()));
 }
 
 
@@ -1855,20 +1875,8 @@ void test_served_key() {
         "retirement events keep their key order and spelling: " + retired);
 }
 
-// ----------------------------------------------------------------- G7n: /6 and /7 per connection
 
 const std::string kToken = std::string(64, 'c');
-
-// A /7 hello (render-stream-7.md "Hello"); `token` is the JSON literal (a quoted string or null).
-std::string hello7(const std::string &token, int window = 1, const char *kind = "gsw-canvas") {
-  return std::string(R"({"type":"hello","protocol":"render-stream/7","receiver":"browser","receiver_kind":")") +
-         kind + R"(","credit_stage":"submitted","credit_window":)" + std::to_string(window) +
-         R"(,"inbound_buffer_bytes":16777216,"token":)" + token +
-         R"(,"manifest_sha256":")" + std::string(64, 'e') +
-         R"(","presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000})";
-}
-const std::string kHello6 =
-    R"({"type":"hello","protocol":"render-stream/6","receiver":"native","credit_stage":"submitted","inbound_buffer_bytes":16777216})";
 
 LiveEvent opened_with(std::uint32_t conn, const std::string &subprotocol,
                       const std::string &origin = std::string()) {
@@ -1878,20 +1886,8 @@ LiveEvent opened_with(std::uint32_t conn, const std::string &subprotocol,
   return e;
 }
 
-Session template_v6() {
-  Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V6;
-  return tmpl;
-}
-
-Captured captured_v6() {
-  Captured c = captured_state(1);
-  c.state.version = ProtocolVersion::V6;
-  return c;
-}
-
 void frame_once(Hub &hub, std::uint64_t frame) {
-  const Captured snapshot = captured_v6();
+  const Captured snapshot = captured_state(1);
   const std::uint64_t now = frame * 16000000ULL;
   hub.on_frame(frame, now, hub.wants_snapshot(frame, now) ? &snapshot : nullptr, 1, 1000);
 }
@@ -1906,253 +1902,63 @@ std::vector<Sent> of_conn(const FakeTransport &t, Sent::Kind kind, std::uint32_t
   return out;
 }
 
-// A /6 and a /7 connection on one hub,
-// served from one snapshot; each gets its own magic, protocol string and hello shape; a /7
-// connection's publication declares the grant (asked 2 under a maximum of 2: 2, since G7q).
-void test_v6_and_v7_on_one_hub() {
-  FakeTransport transport;
-  LiveConfig config;
-  config.credit_window_max = 2;  // the env allows 2, so a hello asking 2 is granted 2 (G7q)
-  Hub hub(&transport, config, template_v6());
-  hub.on_event(opened_with(1, "render-stream.6"), 0);
-  hub.on_event(opened_with(2, "render-stream.7", "http://127.0.0.1:5173"), 0);
-  hub.on_event(text(1, kHello6), 0);
-  hub.on_event(text(2, hello7("null", 2)), 0);
-  frame_once(hub, 1);
-  const std::vector<Sent> b6 = of_conn(transport, Sent::Binary, 1);
-  const std::vector<Sent> b7 = of_conn(transport, Sent::Binary, 2);
-  check(b6.size() == 2 && b7.size() == 2, "both connections got the session and seq 1");
-  if (b6.size() == 2 && b7.size() == 2) {
-    const std::vector<std::uint8_t> m6 = magic(ProtocolVersion::V6);
-    const std::vector<std::uint8_t> m7 = magic(ProtocolVersion::V7);
-    check(std::equal(m6.begin(), m6.end(), b6[0].bytes.begin()), "the /6 connection starts GRS6");
-    check(std::equal(m7.begin(), m7.end(), b7[0].bytes.begin()), "the /7 connection starts GRS7");
-    const std::string s6 = meta_at(b6[0].bytes, 8);
-    const std::string s7 = meta_at(b7[0].bytes, 8);
-    check(has(s6, "\"protocol\":\"render-stream/6\"") && !has(s6, "credit_window"),
-          "the /6 session is /6's, with no credit_window: " + s6.substr(0, 60));
-    check(has(s7, "\"protocol\":\"render-stream/7\"") &&
-              has(s7, "\"publication\":{\"mode\":\"every-frame\",\"target_fps\":null,\"credit_window\":2}"),
-          "the /7 session declares publication.credit_window 2 (asked 2, max 2, G7q)");
-    check(b6[1].bytes == b7[1].bytes,
-          "seq 1 is byte-identical on /6 and /7 (render-stream-7.md: records are /6's)");
-  }
-  const std::vector<ConnectionSummary> sums = hub.summaries();
-  check(sums.size() == 2 && sums[0].version == 6 && sums[1].version == 7, "versions 6 and 7");
-  if (sums.size() == 2) {
-    check(!sums[0].has_hello7 && sums[0].receiver_kind.empty() && sums[0].credit_window == 1 &&
-              sums[0].origin.empty() && !sums[0].token_checked,
-          "the /6 summary has no /7 hello, window 1, no origin, token not checked");
-    check(sums[1].has_hello7 && sums[1].receiver_kind == "gsw-canvas" &&
-              sums[1].credit_window_requested == 2 && sums[1].credit_window == 2 &&
-              sums[1].manifest_sha256 == std::string(64, 'e') &&
-              sums[1].presentation_backing_w == 640 && sums[1].dpr_milli == 1000 &&
-              sums[1].origin == "http://127.0.0.1:5173" && !sums[1].token_checked,
-          "the /7 summary records the hello, the grant and the origin");
-  }
-  const std::string json = hub.summary_json();
-  check(has(json, "\"version\": 7") && has(json, "\"receiver_kind\": \"gsw-canvas\"") &&
-            has(json, "\"credit_window_requested\": 2") &&
-            has(json, "\"origin\": \"http://127.0.0.1:5173\"") && has(json, "\"token_ok\": null") &&
-            has(json, "\"preflights\": 0") && has(json, "\"presentation_css_w\": 640"),
-        "live-summary.json carries the G7n per-connection fields");
-  // Each connection still wants its own hello: the other version's is a protocol error.
-  {
-    FakeTransport t2;
-    Hub h2(&t2, LiveConfig(), template_v6());
-    h2.on_event(opened_with(1, "render-stream.7"), 0);
-    h2.on_event(text(1, kHello6), 0);
-    h2.on_event(opened_with(2, "render-stream.6"), 0);
-    h2.on_event(text(2, hello7("null")), 0);
-    const std::vector<Sent> closes = t2.of(Sent::Close);
-    check(closes.size() == 2 && closes[0].code == 1002 && closes[1].code == 1002,
-          "a /6 hello on a /7 connection and a /7 hello on a /6 connection close 1002");
-    check(t2.of(Sent::Binary).empty(), "and nothing was streamed to either");
-  }
-  // A /7 hello asking for window 3 is a protocol error (parse_control's 1..2 range).
-  {
-    FakeTransport t3;
-    Hub h3(&t3, LiveConfig(), template_v6());
-    h3.on_event(opened_with(1, "render-stream.7"), 0);
-    h3.on_event(text(1, hello7("null", 3)), 0);
-    const std::vector<Sent> texts = t3.of(Sent::Text);
-    check(texts.size() == 1 && has(texts[0].text, "\"reason\":\"protocol\"") &&
-              t3.of(Sent::Close).size() == 1 && t3.of(Sent::Close)[0].code == 1002,
-          "credit_window 3 -> error protocol, close 1002");
-  }
-}
-
-// render-stream-8.md "Live transport": render-stream.8 makes a connection
-// /8 -- the GRS8 magic, the /8 session (adoption, resources.decode) and /7's hello shape under the
-// protocol string render-stream/8. A /6 connection on a /8-templated hub still speaks /6, and each
-// version's hello is a protocol error on the other's connection.
-void test_v8_connection() {
-  Session tmpl = template_v6();
-  tmpl.version = ProtocolVersion::V8;
-  tmpl.adoption.present = true;
-  tmpl.adoption.frame = 7;
-  tmpl.resources.decode = TextureDecode::Engine;
+void test_two_connection_grants() {
   FakeTransport transport;
   LiveConfig config;
   config.credit_window_max = 2;
-  Hub hub(&transport, config, tmpl);
-  hub.on_event(opened_with(1, "render-stream.6"), 0);
-  hub.on_event(opened_with(2, "render-stream.8", "http://127.0.0.1:5173"), 0);
-  hub.on_event(opened_with(3, "render-stream.7"), 0);
-  const auto hello8 = [](const std::string &token, int window) {
-    std::string text = hello7(token, window);
-    const std::string from = "render-stream/7";
-    text.replace(text.find(from), from.size(), "render-stream/8");
-    return text;
-  };
-  hub.on_event(text(1, kHello6), 0);
-  hub.on_event(text(2, hello8("null", 2)), 0);
-  hub.on_event(text(3, hello7("null", 1)), 0);
-  Captured snapshot = captured_v6();
-  hub.on_frame(1, 16000000ULL, hub.wants_snapshot(1, 16000000ULL) ? &snapshot : nullptr, 1, 1000);
-  const std::vector<Sent> b6 = of_conn(transport, Sent::Binary, 1);
-  const std::vector<Sent> b8 = of_conn(transport, Sent::Binary, 2);
-  const std::vector<Sent> b7 = of_conn(transport, Sent::Binary, 3);
-  check(b6.size() == 2 && b8.size() == 2 && b7.size() == 2, "all three versions got session + seq 1");
-  if (b6.size() == 2 && b8.size() == 2 && b7.size() == 2) {
-    const std::vector<std::uint8_t> m8 = magic(ProtocolVersion::V8);
-    check(std::equal(m8.begin(), m8.end(), b8[0].bytes.begin()), "the /8 connection starts GRS8");
-    const std::string s6 = meta_at(b6[0].bytes, 8);
-    const std::string s7 = meta_at(b7[0].bytes, 8);
-    const std::string s8 = meta_at(b8[0].bytes, 8);
-    check(has(s8, "\"protocol\":\"render-stream/8\"") &&
-              has(s8, "\"adoption\":{\"mode\":\"arm\",\"frame\":7}") &&
-              has(s8, "\"decode\":\"engine\"") &&
-              has(s8, "\"credit_window\":2"),
-          "the /8 session declares adoption, decode and the granted window: " + s8.substr(0, 60));
-    check(has(s6, "\"protocol\":\"render-stream/6\"") && !has(s6, "adoption") && !has(s6, "decode"),
-          "a /6 connection on a /8 template still speaks /6, with no /8 key");
-    check(has(s7, "\"protocol\":\"render-stream/7\"") && !has(s7, "adoption") && !has(s7, "decode"),
-          "a /7 connection on a /8 template still speaks /7, with no /8 key");
-    check(b8[1].bytes.size() > 8 && has(meta_at(b8[1].bytes, 0), "\"type\":\"transaction\""),
-          "the /8 connection's seq 1 is a transaction");
+  Hub hub(&transport, config, make_template());
+  hub.on_event(opened(1), 0);
+  hub.on_event(opened_with(2, kSubprotocolV24, "http://127.0.0.1:5173"), 0);
+  hub.on_event(text(1, hello24()), 0);
+  const std::string manifest(64, 'e');
+  hub.on_event(text(2, hello24("null", 2, "submitted", 16777216, "gsw-canvas", "\"" + manifest + "\"")), 0);
+  frame_once(hub, 1);
+  const auto first = of_conn(transport, Sent::Binary, 1);
+  const auto second = of_conn(transport, Sent::Binary, 2);
+  check(first.size() == 2 && second.size() == 2, "both connections got the session and seq 1");
+  if (first.size() == 2 && second.size() == 2) {
+    check(has(meta_at(first[0].bytes, 8), "\"credit_window\":1") &&
+              has(meta_at(second[0].bytes, 8), "\"credit_window\":2"),
+          "each session declares its granted window");
+    check(first[1].bytes == second[1].bytes, "both connections publish the same first transaction");
   }
-  const std::vector<ConnectionSummary> sums = hub.summaries();
-  check(sums.size() == 3 && sums[0].version == 6 && sums[1].version == 8 && sums[2].version == 7,
-        "versions 6, 8 and 7");
-  if (sums.size() == 3) {
-    check(sums[1].has_hello7 && sums[1].credit_window == 2 && sums[1].receiver_kind == "gsw-canvas",
-          "a /8 summary records /7's hello fields");
+  const auto sums = hub.summaries();
+  check(sums.size() == 2 && sums[0].version == 24 && sums[1].version == 24, "both negotiate /24");
+  if (sums.size() == 2) {
+    check(sums[0].has_hello7 && sums[0].receiver_kind == "native" && sums[0].credit_window == 1 &&
+              sums[0].origin.empty() && !sums[0].token_checked,
+          "the native summary records window 1 and no origin");
+    check(sums[1].has_hello7 && sums[1].receiver_kind == "gsw-canvas" &&
+              sums[1].manifest_sha256 == manifest && sums[1].credit_window_requested == 2 && sums[1].credit_window == 2 &&
+              sums[1].presentation_backing_w == 640 && sums[1].dpr_milli == 1000 &&
+              sums[1].origin == "http://127.0.0.1:5173" && !sums[1].token_checked,
+          "the browser summary records the hello, grant and origin");
   }
-  {
-    FakeTransport t2;
-    Hub h2(&t2, LiveConfig(), tmpl);
-    h2.on_event(opened_with(1, "render-stream.8"), 0);
-    h2.on_event(text(1, hello7("null")), 0);
-    const std::vector<Sent> closes = t2.of(Sent::Close);
-    check(closes.size() == 1 && closes[0].code == 1002 && t2.of(Sent::Binary).empty(),
-          "a /7 hello on a /8 connection closes 1002 with nothing streamed");
-  }
-  {
-    // A /8 hello is refused by the V7 parser, as a /7 hello is by the V8 parser.
-    ControlMessage m;
-    std::string h8 = hello7("null");
-    const std::string from = "render-stream/7";
-    h8.replace(h8.find(from), from.size(), "render-stream/8");
-    check(parse_control(h8, &m, nullptr, ProtocolVersion::V8) &&
-              m.protocol == "render-stream/8" && m.receiver_kind == "gsw-canvas",
-          "parse_control(V8) accepts a /8 hello");
-    check(!parse_control(h8, &m, nullptr, ProtocolVersion::V7), "parse_control(V7) refuses a /8 hello");
-    check(!parse_control(hello7("null"), &m, nullptr, ProtocolVersion::V8),
-          "parse_control(V8) refuses a /7 hello");
-  }
+  const std::string json = hub.summary_json();
+  check(has(json, "\"version\": 24") && has(json, "\"credit_window_requested\": 2") &&
+            has(json, "\"origin\": \"http://127.0.0.1:5173\"") && has(json, "\"token_ok\": null") &&
+            has(json, "\"preflights\": 0") && has(json, "\"presentation_css_w\": 640"),
+        "the live summary includes the connection fields");
 }
 
-// Delivery preferences and adoption persist through a live session and its first publication.
-void test_v9_connection() {
-  Session tmpl = template_v6();
-  tmpl.version = ProtocolVersion::V9;
+// Adoption, delivery and canvas-group state flow through the first live publication.
+void test_live_session_features() {
+  Session tmpl = make_template();
   tmpl.adoption.present = true;
   tmpl.adoption.frame = 7;
   tmpl.resources.decode = TextureDecode::Engine;
   tmpl.resources.texture_delivery.mode = "passthrough";
-  FakeTransport transport;
-  LiveConfig config;
-  config.credit_window_max = 2;
-  Hub hub(&transport, config, tmpl);
-  hub.on_event(opened_with(1, "render-stream.6"), 0);
-  hub.on_event(opened_with(2, "render-stream.9", "http://127.0.0.1:5173"), 0);
-  hub.on_event(opened_with(3, "render-stream.8"), 0);
-  hub.on_event(text(1, kHello6), 0);
-  hub.on_event(text(2, synthetic_block_hello(9)), 0);
-  const auto hello8 = [] {
-    std::string t = hello7("null", 1);
-    const std::string from = "render-stream/7";
-    t.replace(t.find(from), from.size(), "render-stream/8");
-    return t;
-  };
-  hub.on_event(text(3, hello8()), 0);
-  Captured snapshot = captured_v6();
-  hub.on_frame(1, 16000000ULL, hub.wants_snapshot(1, 16000000ULL) ? &snapshot : nullptr, 1, 1000);
-  const std::vector<Sent> b6 = of_conn(transport, Sent::Binary, 1);
-  const std::vector<Sent> b9 = of_conn(transport, Sent::Binary, 2);
-  const std::vector<Sent> b8 = of_conn(transport, Sent::Binary, 3);
-  check(b6.size() == 2 && b9.size() == 2 && b8.size() == 2, "all three versions got session + seq 1");
-  if (b6.size() == 2 && b9.size() == 2 && b8.size() == 2) {
-    const std::vector<std::uint8_t> m9 = magic(ProtocolVersion::V9);
-    check(std::equal(m9.begin(), m9.end(), b9[0].bytes.begin()), "the /9 connection starts GRS9");
-    const std::string s9 = meta_at(b9[0].bytes, 8);
-    const std::string s8 = meta_at(b8[0].bytes, 8);
-    check(has(s9, "\"protocol\":\"render-stream/9\"") &&
-              has(s9, "\"texture_delivery\":{\"mode\":\"passthrough\",\"encoder\":null}") &&
-              has(s9, "\"adoption\":{\"mode\":\"arm\",\"frame\":7}"),
-          "the /9 session declares texture_delivery: " + s9.substr(0, 60));
-    check(has(s8, "\"protocol\":\"render-stream/8\"") && !has(s8, "texture_delivery"),
-          "a /8 connection on a /9 template still speaks /8, with no /9 key");
-    check(!has(meta_at(b6[0].bytes, 8), "texture_delivery"), "a /6 connection has no /9 key");
-    check(has(meta_at(b9[1].bytes, 0), "\"variants\":[]"),
-          "a /9 texture entry carries an empty variants list");
-  }
-  const std::vector<ConnectionSummary> sums = hub.summaries();
-  check(sums.size() == 3 && sums[0].version == 6 && sums[1].version == 9 && sums[2].version == 8,
-        "versions 6, 9 and 8");
-  if (sums.size() == 3) {
-    check(sums[1].texture_encodings == "block,decoded" && sums[1].gpu_formats == "s3tc,bptc,rgtc",
-          "a /9 summary records the hello's delivery preferences");
-    check(sums[2].texture_encodings.empty(), "a /8 summary records none");
-  }
-  {
-    FakeTransport t2;
-    Hub h2(&t2, LiveConfig(), tmpl);
-    h2.on_event(opened_with(1, "render-stream.9"), 0);
-    h2.on_event(text(1, hello8()), 0);
-    const std::vector<Sent> closes = t2.of(Sent::Close);
-    check(closes.size() == 1 && closes[0].code == 1002 && t2.of(Sent::Binary).empty(),
-          "a /8 hello on a /9 connection closes 1002 with nothing streamed");
-  }
-}
-
-// Canvas group and backbuffer state flow through live publication.
-void test_v10_connection() {
-  const std::string hello10 = synthetic_block_hello(10);
-  const std::string hello9 = synthetic_block_hello(9);
-  Session tmpl = template_v6();
-  tmpl.version = ProtocolVersion::V10;
-  tmpl.features = gate2_features(false, ProtocolVersion::V6);
+  tmpl.features = gate2_features(false, ProtocolVersion::V24);
   tmpl.capture.hooks_planned.push_back("canvas_item_set_canvas_group_mode");
   tmpl.capture.hooks_planned.push_back("canvas_item_set_copy_to_backbuffer");
   observe_planned_backbuffer_setters(&tmpl.features, tmpl.capture.hooks_planned);
-  const auto listed = [](const Session &s, const char *name) {
-    return std::find(s.features.unobserved.begin(), s.features.unobserved.end(), name) !=
-           s.features.unobserved.end();
-  };
-  check(!listed(tmpl, "canvas_item_set_canvas_group_mode") &&
-            !listed(tmpl, "canvas_item_set_copy_to_backbuffer") &&
-            std::is_sorted(tmpl.features.unobserved.begin(), tmpl.features.unobserved.end()),
-        "a /10 template planning both hooks declares neither setter unobserved");
+  check(std::is_sorted(tmpl.features.unobserved.begin(), tmpl.features.unobserved.end()),
+        "the feature list remains sorted");
   FakeTransport transport;
-  LiveConfig config;
-  Hub hub(&transport, config, tmpl);
-  hub.on_event(opened_with(1, "render-stream.10"), 0);
-  hub.on_event(opened_with(2, "render-stream.9"), 0);
-  hub.on_event(text(1, hello10), 0);
-  hub.on_event(text(2, hello9), 0);
-  Captured snapshot = captured_v6();
+  Hub hub(&transport, LiveConfig(), tmpl);
+  hub.on_event(opened(1), 0);
+  hub.on_event(text(1, synthetic_block_hello()), 0);
+  Captured snapshot = captured_state(1);
   check(!snapshot.state.items.empty(), "the captured state has an item");
   if (!snapshot.state.items.empty()) {
     snapshot.state.items.mut(0).canvas_group.mode = CanvasGroupMode::ClipOnly;
@@ -2160,77 +1966,51 @@ void test_v10_connection() {
     snapshot.state.items.mut(0).copy_to_backbuffer = true;
   }
   hub.on_frame(1, 16000000ULL, hub.wants_snapshot(1, 16000000ULL) ? &snapshot : nullptr, 1, 1000);
-  const std::vector<Sent> b10 = of_conn(transport, Sent::Binary, 1);
-  const std::vector<Sent> b9 = of_conn(transport, Sent::Binary, 2);
-  check(b10.size() == 2 && b9.size() == 2, "both versions got session + seq 1");
-  if (b10.size() == 2 && b9.size() == 2) {
-    const std::vector<std::uint8_t> m10 = magic(ProtocolVersion::V10);
-    check(std::equal(m10.begin(), m10.end(), b10[0].bytes.begin()),
-          "the /10 connection starts GRSA");
-    const std::vector<std::uint8_t> m9 = magic(ProtocolVersion::V9);
-    check(std::equal(m9.begin(), m9.end(), b9[0].bytes.begin()), "the /9 connection starts GRS9");
-    const std::string s10 = meta_at(b10[0].bytes, 8);
-    const std::string s9 = meta_at(b9[0].bytes, 8);
-    check(has(s10, "\"protocol\":\"render-stream/10\"") && has(s10, "\"texture_delivery\":"),
-          "the /10 session: render-stream/10, /9's keys");
-    check(has(s9, "\"protocol\":\"render-stream/9\"") &&
-              has(s9, "\"unobserved\":[\"canvas_item_set_canvas_group_mode\",") &&
-              has(s9, "\"canvas_item_set_copy_to_backbuffer\""),
-          "a /9 connection on a /10 host still declares both setters unobserved");
-    const std::size_t unobserved10 = s10.find("\"unobserved\":");
-    check(unobserved10 != std::string::npos &&
-              s10.find("canvas_item_set_canvas_group_mode", unobserved10) == std::string::npos &&
-              s10.find("canvas_item_set_copy_to_backbuffer", unobserved10) == std::string::npos,
-          "the /10 session's unobserved list names neither setter");
-    const std::string t10 = meta_at(b10[1].bytes, 0);
-    const std::string t9 = meta_at(b9[1].bytes, 0);
-    check(has(t10, "\"canvas_group\":{\"mode\":\"clip_only\",\"fit_empty\":false,"
-                   "\"blur_mipmaps\":false,\"f\":0},\"copy_to_backbuffer\":{\"f\":2}") &&
-              has(t10, "\"name\":\"backbuffer_f32\",\"type\":\"f32\",\"count\":6}"),
-          "a /10 transaction carries the item's back-buffer state");
-    check(!has(t9, "canvas_group") && !has(t9, "backbuffer"),
-          "a /9 transaction on the same host carries none of it");
+  const auto binary = of_conn(transport, Sent::Binary, 1);
+  check(binary.size() == 2, "the connection got session and seq 1");
+  if (binary.size() == 2) {
+    const auto expected_magic = magic(ProtocolVersion::V24);
+    check(std::equal(expected_magic.begin(), expected_magic.end(), binary[0].bytes.begin()),
+          "the connection starts GRSO");
+    const std::string session = meta_at(binary[0].bytes, 8);
+    check(has(session, "\"protocol\":\"render-stream/24\"") &&
+              has(session, "\"decode\":\"engine\"") &&
+              has(session, "\"adoption\":{\"mode\":\"arm\",\"frame\":7}") &&
+              has(session, "\"texture_delivery\":{\"mode\":\"passthrough\",\"encoder\":null}"),
+          "the session declares adoption, decoding and delivery");
+    const std::size_t unobserved = session.find("\"unobserved\":");
+    check(unobserved != std::string::npos &&
+              session.find("canvas_item_set_canvas_group_mode", unobserved) == std::string::npos &&
+              session.find("canvas_item_set_copy_to_backbuffer", unobserved) == std::string::npos,
+          "the session includes both planned setters in its observed features");
+    const std::string transaction = meta_at(decoded_transaction(binary, 1), 0);
+    check(has(transaction, "\"variants\":[]"), "a texture entry carries an empty variants list");
+    check(has(transaction, "\"canvas_group\":{\"mode\":\"clip_only\",\"fit_empty\":false,"
+                           "\"blur_mipmaps\":false,\"f\":0},\"copy_to_backbuffer\":{\"f\":2}") &&
+              has(transaction, "\"name\":\"backbuffer_f32\",\"type\":\"f32\",\"count\":6}"),
+          "the transaction carries the item's backbuffer state");
   }
-  const std::vector<ConnectionSummary> sums = hub.summaries();
-  check(sums.size() == 2 && sums[0].version == 10 && sums[1].version == 9, "versions 10 and 9");
-  if (sums.size() == 2) {
-    check(!sums[0].texture_encodings.empty(), "a /10 summary records the hello's preferences");
-  }
-  {
-    FakeTransport t2;
-    Hub h2(&t2, LiveConfig(), tmpl);
-    h2.on_event(opened_with(1, "render-stream.10"), 0);
-    h2.on_event(text(1, hello9), 0);
-    const std::vector<Sent> closes = t2.of(Sent::Close);
-    check(closes.size() == 1 && closes[0].code == 1002 && t2.of(Sent::Binary).empty(),
-          "a /9 hello on a /10 connection closes 1002 with nothing streamed");
-  }
-  {
-    FakeTransport t3;
-    Hub h3(&t3, LiveConfig(), tmpl);
-    h3.on_event(opened_with(1, "render-stream.9"), 0);
-    h3.on_event(text(1, hello10), 0);
-    const std::vector<Sent> closes = t3.of(Sent::Close);
-    check(closes.size() == 1 && closes[0].code == 1002 && t3.of(Sent::Binary).empty(),
-          "a /10 hello on a /9 connection closes 1002 with nothing streamed");
-  }
+  const auto summaries = hub.summaries();
+  check(summaries.size() == 1 && summaries[0].texture_encodings == "block,decoded" &&
+            summaries[0].gpu_formats == "s3tc,bptc,rgtc",
+        "the summary records delivery preferences");
 }
 
 void test_viewer_count() {
   LiveConfig config;
   config.auth_token = kToken;
   Rig rig(config);
-  rig.hub.on_event(opened_with(1, "render-stream.7"), 0);
-  rig.hub.on_event(opened_with(2, "render-stream.7"), 0);
+  rig.hub.on_event(opened_with(1, kSubprotocolV24), 0);
+  rig.hub.on_event(opened_with(2, kSubprotocolV24), 0);
   const std::vector<ConnectionSummary> summaries = rig.hub.summaries();
   check(summaries.size() == 2 && !summaries[0].stream_id.empty() &&
             !summaries[1].stream_id.empty(),
         "both open connections have stream ids before any hello");
   check(rig.hub.viewer_count() == 0, "open connections without hellos are not viewers");
 
-  rig.hub.on_event(text(1, hello7("\"" + kToken + "\"")), rig.frame);
+  rig.hub.on_event(text(1, hello24("\"" + kToken + "\"")), rig.frame);
   check(rig.hub.viewer_count() == 1, "one accepted hello counts as one viewer before streaming");
-  rig.hub.on_event(text(2, hello7("null")), rig.frame);
+  rig.hub.on_event(text(2, hello24("null")), rig.frame);
   check(rig.hub.summaries().at(1).error_sent == "unauthorized",
         "the second hello is refused for its missing token");
   check(rig.hub.viewer_count() == 1, "a refused hello adds no viewer");
@@ -2241,20 +2021,20 @@ void test_viewer_count() {
   check(rig.hub.viewer_count() == 0, "closing the accepted viewer leaves no viewers");
 }
 
-// On a bearer session a /7 hello whose
+// On a bearer session a /24 hello whose
 // token is null or wrong is `error` unauthorized + close 1008 "unauthorized", with nothing sent
 // before or after; the right token streams. token-ignored lets the wrong one through but still
-// records token_ok false. A /6 connection on a bearer session passed the upgrade check.
-void test_v7_hello_token() {
+// records token_ok false.
+void test_hello_token() {
   for (const char *token : {"null", "\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\""}) {
     FakeTransport transport;
     LiveConfig config;
     config.auth_token = kToken;
-    Hub hub(&transport, config, template_v6());
-    hub.on_event(opened_with(4, "render-stream.7"), 0);
+    Hub hub(&transport, config, make_template());
+    hub.on_event(opened_with(4, kSubprotocolV24), 0);
     frame_once(hub, 1);
-    check(transport.sent.empty(), "a bearer /7 connection is sent nothing before its hello");
-    hub.on_event(text(4, hello7(token)), 0);
+    check(transport.sent.empty(), "a bearer /24 connection is sent nothing before its hello");
+    hub.on_event(text(4, hello24(token)), 0);
     frame_once(hub, 2);
     frame_once(hub, 3);
     const std::vector<Sent> texts = transport.of(Sent::Text);
@@ -2276,9 +2056,9 @@ void test_v7_hello_token() {
     LiveConfig config;
     config.auth_token = kToken;
     config.tap_dir = std::string(GRC_TEST_TMP_DIR) + "/g7n-token";
-    Hub hub(&transport, config, template_v6());
-    hub.on_event(opened_with(4, "render-stream.7"), 0);
-    hub.on_event(text(4, hello7("\"" + kToken + "\"")), 0);
+    Hub hub(&transport, config, make_template());
+    hub.on_event(opened_with(4, kSubprotocolV24), 0);
+    hub.on_event(text(4, hello24("\"" + kToken + "\"")), 0);
     frame_once(hub, 1);
     check(transport.of(Sent::Binary).size() == 2 && transport.of(Sent::Close).empty(),
           "the right token streams the session and seq 1");
@@ -2286,7 +2066,7 @@ void test_v7_hello_token() {
     hub.finish(EndReason::Shutdown, 2, 32000000ULL);
     hub.close_open(2);
     const std::string log = read_file(config.tap_dir + "/live-1.jsonl");
-    check(has(log, "\"token_ok\":true") && has(log, "\"receiver_kind\":\"gsw-canvas\"") &&
+    check(has(log, "\"token_ok\":true") && has(log, "\"receiver_kind\":\"native\"") &&
               has(log, "\"credit_window_granted\":1") && !has(log, kToken),
           "the hello line records every key but the token, plus token_ok");
   }
@@ -2295,9 +2075,9 @@ void test_v7_hello_token() {
     LiveConfig config;
     config.auth_token = kToken;
     config.token_ignored = true;
-    Hub hub(&transport, config, template_v6());
-    hub.on_event(opened_with(4, "render-stream.7"), 0);
-    hub.on_event(text(4, hello7("null")), 0);
+    Hub hub(&transport, config, make_template());
+    hub.on_event(opened_with(4, kSubprotocolV24), 0);
+    hub.on_event(text(4, hello24("null")), 0);
     frame_once(hub, 1);
     check(transport.of(Sent::Binary).size() == 2 && transport.of(Sent::Close).empty(),
           "token-ignored: a null token streams anyway");
@@ -2305,26 +2085,14 @@ void test_v7_hello_token() {
           "token-ignored still records token_ok false");
   }
   {
+    // No session auth: a /24 token is not checked at all (token_ok null), whatever it holds.
     FakeTransport transport;
-    LiveConfig config;
-    config.auth_token = kToken;
-    Hub hub(&transport, config, template_v6());
-    hub.on_event(opened_with(4, "render-stream.6"), 0);
-    hub.on_event(text(4, kHello6), 0);
-    frame_once(hub, 1);
-    check(transport.of(Sent::Binary).size() == 2, "a /6 connection on a bearer session streams");
-    check(hub.summaries().at(0).token_checked && hub.summaries().at(0).token_ok,
-          "a /6 connection's token_ok is the upgrade check it passed");
-  }
-  {
-    // No session auth: a /7 token is not checked at all (token_ok null), whatever it holds.
-    FakeTransport transport;
-    Hub hub(&transport, LiveConfig(), template_v6());
-    hub.on_event(opened_with(4, "render-stream.7"), 0);
-    hub.on_event(text(4, hello7("\"" + std::string(64, '1') + "\"")), 0);
+    Hub hub(&transport, LiveConfig(), make_template());
+    hub.on_event(opened_with(4, kSubprotocolV24), 0);
+    hub.on_event(text(4, hello24("\"" + std::string(64, '1') + "\"")), 0);
     frame_once(hub, 1);
     check(transport.of(Sent::Binary).size() == 2 && !hub.summaries().at(0).token_checked,
-          "no session auth: the /7 token is not checked");
+          "no session auth: the /24 token is not checked");
   }
 }
 
@@ -2333,9 +2101,9 @@ void test_preflight_attribution() {
   FakeTransport transport;
   LiveConfig config;
   config.tap_dir = std::string(GRC_TEST_TMP_DIR) + "/g7n-preflight";
-  Hub hub(&transport, config, template_v6());
-  hub.on_event(opened_with(1, "render-stream.7", "http://127.0.0.1:5173"), 0);
-  hub.on_event(text(1, hello7("null")), 0);
+  Hub hub(&transport, config, make_template());
+  hub.on_event(opened_with(1, kSubprotocolV24, "http://127.0.0.1:5173"), 0);
+  hub.on_event(text(1, hello24("null")), 0);
   frame_once(hub, 1);
   const std::string hash(64, 'a');
   check(hub.on_http_get(hash, 204, 0, 5000, 1, /*preflight=*/true) == 1, "attributed to conn 1");
@@ -2347,7 +2115,7 @@ void test_preflight_attribution() {
   hub.close_open(2);
   const std::string log = read_file(config.tap_dir + "/live-1.jsonl");
   check(has(log, "\"event\":\"preflight\"") && has(log, "\"event\":\"http-get\"") &&
-            has(log, "\"version\":7") && has(log, "\"origin\":\"http://127.0.0.1:5173\""),
+            has(log, "\"version\":24") && has(log, "\"origin\":\"http://127.0.0.1:5173\""),
         "the live log has a preflight line, an http-get line and the open line's version/origin");
 }
 
@@ -2364,7 +2132,7 @@ void test_records_from_base_and_target() {
   // A state naming textures 1..3 (by hash, '-' for none), a static mesh and a dynamic one.
   const auto state = [&](std::uint64_t seq, const std::string &textures, char mesh) {
     Snapshot s;
-    s.version = ProtocolVersion::V11;
+    s.version = ProtocolVersion::V24;
     s.seq = seq;
     s.frame = seq;
     for (std::size_t i = 0; i < textures.size(); ++i) {
@@ -2400,10 +2168,10 @@ void test_records_from_base_and_target() {
     }
     return out;
   };
-  // Replays one stream's records and transactions under /11's validator rules.
+  // Replays one stream's records and transactions under /24's validator rules.
   const auto replay = [&](const std::vector<Snapshot> &states, bool keep_carried,
                           std::vector<std::string> *last_records) {
-    RecordPlanner planner(ProtocolVersion::V11, policy, keep_carried);
+    RecordPlanner planner(ProtocolVersion::V24, policy, keep_carried);
     std::vector<std::string> carried;  // C, sorted
     bool ok = true;
     const Snapshot *prev = nullptr;
@@ -2443,7 +2211,7 @@ void test_records_from_base_and_target() {
   std::vector<std::string> r1;
   std::vector<std::string> r2;
   check(replay({state(1, "x--", 'm'), state(2, "xyz", 'p'), b, t}, false, &r1),
-        "W11a: a /11 stream through x, y, z replays clean with C = inline(S)");
+        "W11a: a /24 stream through x, y, z replays clean with C = inline(S)");
   check(replay({state(1, "--q", 'q'), b, t}, false, &r2),
         "W11a: a second history reaching the same B replays clean");
   check(r1 == r2 && r1 == hashes(records_before(&b, t, policy)),
@@ -2457,37 +2225,32 @@ void test_records_from_base_and_target() {
                                        state(3, "ab-", 'm')};
   std::vector<std::string> back;
   check(replay(leave, false, &back) && back == std::vector<std::string>{hash('a')},
-        "W11a: at /11 a returning hash is re-carried");
+        "W11a: at /24 a returning hash is re-carried");
   std::vector<std::string> kept;
   check(!replay(leave, true, &kept) && kept.empty(),
-        "W11a: under keep-carried it is not, and the /11 stream fails resource-missing");
-  RecordPlanner v10(ProtocolVersion::V10, policy);
-  v10.next(nullptr, leave[0]);
-  v10.next(&leave[0], leave[1]);
-  check(v10.next(&leave[1], leave[2]).empty(), "W11a: below /11 the planner keeps /10's set");
+        "W11a: under keep-carried it is not, and the /24 stream fails resource-missing");
 }
 
-// W11b (render-stream-11.md "Resource retention", "Multiple viewers"): /11 connections on one
+// W11b (render-stream-11.md "Resource retention", "Multiple viewers"): /24 connections on one
 // hub. Each connection's records are inline(T) \ inline(B), so a recurring hash is re-carried,
 // and a model receiver holding C (record: not in C, add; transaction: required(S) in C, records
 // named by S, then C <- C n names(S)) accepts every connection's stream (L1). Lockstep connections
 // still share their encodes, and each still gets the bytes it gets alone.
-std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run11(
+std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run(
     const std::vector<SpConn> &conns, bool keep_carried, std::vector<ConnectionSummary> *summaries) {
   FakeTransport transport;
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V11;
+  tmpl.version = ProtocolVersion::V24;
   LiveConfig config;
   config.keep_carried = keep_carried;
   Hub hub(&transport, config, tmpl);
-  const std::string hello11 =
-      synthetic_block_hello(11);
+  const std::string hello = synthetic_block_hello();
   std::map<std::uint32_t, std::uint32_t> number;
   for (std::uint64_t frame = 1; frame <= 40; ++frame) {
     for (std::uint32_t i = 0; i < conns.size(); ++i) {
       if (conns[i].open_frame == frame) {
-        hub.on_event(opened_with(i + 1, "render-stream.11"), frame);
-        hub.on_event(text(i + 1, hello11), frame);
+        hub.on_event(opened_with(i + 1, kSubprotocolV24), frame);
+        hub.on_event(text(i + 1, hello), frame);
         number[i + 1] = static_cast<std::uint32_t>(number.size() + 1);
       }
     }
@@ -2504,7 +2267,7 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run11(
       }
     }
     Captured c = sp_state(frame);
-    c.state.version = ProtocolVersion::V11;
+    c.state.version = ProtocolVersion::V24;
     hub.on_frame(frame, frame * 16000000ULL,
                  hub.wants_snapshot(frame, frame * 16000000ULL) ? &c : nullptr, frame, 0);
   }
@@ -2539,7 +2302,7 @@ std::string json_field(const std::string &meta, const std::string &key) {
 }
 
 // The model receiver over one connection's messages; `recarried` counts records of a hash the
-// connection carried before (legal at /11 only after the hash left C).
+// connection carried before (legal only after the hash left C).
 bool model_accepts(const std::vector<std::vector<std::uint8_t>> &messages, std::uint64_t inline_max,
                    std::size_t *recarried, std::string *why) {
   std::set<std::string> carried;
@@ -2588,60 +2351,59 @@ bool model_accepts(const std::vector<std::vector<std::uint8_t>> &messages, std::
   return true;
 }
 
-void test_v11_connections() {
+void test_connections() {
   const std::uint64_t inline_max = make_template(Delivery::Inline).resources.inline_max_bytes;
   const std::vector<SpConn> conns = {
       {1, 1, 0}, {1, 1, 0}, {3, 2, 0}, {3, 1, 17}, {1, 1, 17}};
   std::vector<ConnectionSummary> multi_summaries;
-  const auto multi = sp_run11(conns, false, &multi_summaries);
+  const auto multi = sp_run(conns, false, &multi_summaries);
   std::uint64_t shared = 0;
   for (const ConnectionSummary &cs : multi_summaries) {
     shared += cs.shared_sends;
-    check(cs.version == 11, "every connection negotiated /11");
+    check(cs.version == 24, "every connection negotiated /24");
   }
-  check(shared > 40, "W11b: lockstep /11 connections share their transactions: " +
+  check(shared > 40, "W11b: lockstep /24 connections share their transactions: " +
                          std::to_string(shared));
   std::size_t recarried_total = 0;
   for (std::uint32_t i = 0; i < conns.size(); ++i) {
     std::size_t recarried = 0;
     std::string why;
     check(model_accepts(multi.at(i + 1), inline_max, &recarried, &why),
-          "W11b: connection " + std::to_string(i + 1) + " passes the /11 carried-set rules " + why);
+          "W11b: connection " + std::to_string(i + 1) + " passes the /24 carried-set rules " + why);
     recarried_total += recarried;
     std::vector<ConnectionSummary> solo_summaries;
-    const auto solo = sp_run11({conns[i]}, false, &solo_summaries);
+    const auto solo = sp_run({conns[i]}, false, &solo_summaries);
     check(multi.at(i + 1) == solo.at(1),
-          "W11b: /11 connection " + std::to_string(i + 1) + " gets the bytes it gets alone");
+          "W11b: /24 connection " + std::to_string(i + 1) + " gets the bytes it gets alone");
   }
-  check(recarried_total > 0, "W11b: a recurring hash is re-carried at /11 (" +
+  check(recarried_total > 0, "W11b: a recurring hash is re-carried at /24 (" +
                                  std::to_string(recarried_total) + " records)");
-  // keep-carried (the host sabotage): /10's lifelong set on a /11 connection -- no hash goes twice,
-  // so the model receiver finds a returning hash missing.
-  const auto kept = sp_run11({{1, 1, 0}}, true, nullptr);
+  // With keep-carried, the host omits the returning hash and the receiver cannot apply it.
+  const auto kept = sp_run({{1, 1, 0}}, true, nullptr);
   std::size_t recarried = 0;
   std::string why;
   check(!model_accepts(kept.at(1), inline_max, &recarried, &why) &&
             why.find("resource-missing") == 0 && recarried == 0,
-        "W11b: keep-carried never re-carries, and the /11 receiver fails resource-missing (" + why +
+        "W11b: keep-carried never re-carries, and the /24 receiver fails resource-missing (" + why +
             ")");
 }
 
-// W11t (render-stream-11.md "As built (W11t)"): base-prefix zstd on /11 connections. Every binary
+// W11t (render-stream-11.md "As built (W11t)"): base-prefix zstd on /24 connections. Every binary
 // message of a connection whose hello offered `live_coding` (and whose host accepted) is coded:
 // decoding them in order, each based transaction against the uncoded message its envelope names,
 // gives exactly the messages an uncoded run sends; lockstep viewers share the coded bytes.
-std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run11_wire(
+std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run_wire(
     const std::vector<SpConn> &conns, const LiveConfig &config, const std::string &hello,
     std::vector<ConnectionSummary> *summaries) {
   FakeTransport transport;
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V11;
+  tmpl.version = ProtocolVersion::V24;
   Hub hub(&transport, config, tmpl);
   std::map<std::uint32_t, std::uint32_t> number;
   for (std::uint64_t frame = 1; frame <= 40; ++frame) {
     for (std::uint32_t i = 0; i < conns.size(); ++i) {
       if (conns[i].open_frame == frame) {
-        hub.on_event(opened_with(i + 1, "render-stream.11"), frame);
+        hub.on_event(opened_with(i + 1, kSubprotocolV24), frame);
         hub.on_event(text(i + 1, hello), frame);
         number[i + 1] = static_cast<std::uint32_t>(number.size() + 1);
       }
@@ -2659,7 +2421,7 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run11_wire(
       }
     }
     Captured c = sp_state(frame);
-    c.state.version = ProtocolVersion::V11;
+    c.state.version = ProtocolVersion::V24;
     hub.on_frame(frame, frame * 16000000ULL,
                  hub.wants_snapshot(frame, frame * 16000000ULL) ? &c : nullptr, frame, 0);
   }
@@ -2724,20 +2486,19 @@ std::string with_live_coding(const std::string &hello, const std::string &offer)
          hello.substr(brace + 1);
 }
 
-void test_v11_live_coding() {
+void test_live_coding() {
   using grc::rs::live_coding::Coding;
-  const std::string hello11 =
-      synthetic_block_hello(11);
-  const std::string offered = with_live_coding(hello11, "zstd-base,zstd");
-  // The parser: optional at /11 only, with its grammar.
+  const std::string hello = synthetic_block_hello();
+  const std::string offered = with_live_coding(hello, "zstd-base,zstd");
+  // The parser: optional, with its grammar.
   {
     ControlMessage m;
     std::string error;
-    check(parse_control(offered, &m, &error, ProtocolVersion::V11) && m.has_live_coding &&
+    check(parse_control(offered, &m, &error, ProtocolVersion::V24) && m.has_live_coding &&
               m.live_coding == "zstd-base,zstd",
-          "W11t: a /11 hello may offer live_coding " + error);
-    check(parse_control(hello11, &m, &error, ProtocolVersion::V11) && !m.has_live_coding,
-          "W11t: live_coding is optional at /11");
+          "W11t: a /24 hello may offer live_coding " + error);
+    check(parse_control(hello, &m, &error, ProtocolVersion::V24) && !m.has_live_coding,
+          "W11t: live_coding is optional at /24");
     check(parse_control(read_file(std::string(GRC_GOLDEN24_DIR) +
                                   "/control/valid/hello-live-coding.json"),
                         &m, &error, ProtocolVersion::V24) &&
@@ -2747,14 +2508,10 @@ void test_v11_live_coding() {
                                    "/control/invalid/hello-live-coding-grammar.json"),
                          &m, &error, ProtocolVersion::V24),
           "W11t: golden-24 control/invalid/hello-live-coding-grammar.json is refused");
-    check(!parse_control(with_live_coding(hello11, "Zstd"), &m, &error, ProtocolVersion::V11),
+    check(!parse_control(with_live_coding(hello, "Zstd"), &m, &error, ProtocolVersion::V24),
           "W11t: live_coding's grammar is [a-z0-9-] names");
-    check(!parse_control(with_live_coding(hello11, ""), &m, &error, ProtocolVersion::V11),
+    check(!parse_control(with_live_coding(hello, ""), &m, &error, ProtocolVersion::V24),
           "W11t: an empty live_coding is refused");
-    const std::string hello10 =
-        synthetic_block_hello(10);
-    check(!parse_control(with_live_coding(hello10, "zstd"), &m, &error, ProtocolVersion::V10),
-          "W11t: below /11 live_coding is an unknown key");
     check(grc::rs::live_coding::negotiate(Coding::ZstdBase, "zstd-base,zstd") == Coding::ZstdBase &&
               grc::rs::live_coding::negotiate(Coding::ZstdBase, "zstd") == Coding::Zstd &&
               grc::rs::live_coding::negotiate(Coding::Zstd, "zstd-base,zstd") == Coding::Zstd &&
@@ -2768,11 +2525,11 @@ void test_v11_live_coding() {
       {1, 1, 0}, {1, 1, 0}, {3, 2, 0}, {3, 1, 17}, {1, 1, 17}};
   LiveConfig off_config;
   std::vector<ConnectionSummary> off_summaries;
-  const auto plain = sp_run11_wire(conns, off_config, hello11, &off_summaries);
+  const auto plain = sp_run_wire(conns, off_config, hello, &off_summaries);
   LiveConfig config;
   config.live_coding = Coding::ZstdBase;
   std::vector<ConnectionSummary> summaries;
-  const auto wire = sp_run11_wire(conns, config, offered, &summaries);
+  const auto wire = sp_run_wire(conns, config, offered, &summaries);
   std::uint64_t shared = 0;
   for (std::uint32_t i = 0; i < conns.size(); ++i) {
     const ConnectionSummary &cs = summaries.at(i);
@@ -2804,7 +2561,7 @@ void test_v11_live_coding() {
   // A receiver that keeps no bases (offers zstd only): every frame is unprefixed.
   {
     std::vector<ConnectionSummary> z;
-    const auto zw = sp_run11_wire({{1, 1, 0}}, config, with_live_coding(hello11, "zstd"), &z);
+    const auto zw = sp_run_wire({{1, 1, 0}}, config, with_live_coding(hello, "zstd"), &z);
     std::vector<std::vector<std::uint8_t>> decoded;
     std::string why;
     std::uint64_t prefixed = 0;
@@ -2816,7 +2573,7 @@ void test_v11_live_coding() {
   {
     LiveConfig drop = config;
     drop.drop_message_frame = 12;
-    const auto dw = sp_run11_wire({{1, 1, 0}}, drop, offered, nullptr);
+    const auto dw = sp_run_wire({{1, 1, 0}}, drop, offered, nullptr);
     std::vector<std::vector<std::uint8_t>> decoded;
     std::string why;
     std::uint64_t prefixed = 0;
@@ -2828,8 +2585,8 @@ void test_v11_live_coding() {
     LiveConfig wrong = config;
     wrong.coding_wrong_prefix_frame = 12;
     std::vector<ConnectionSummary> ws;
-    const auto ww = sp_run11_wire({{1, 1, 0}}, wrong, offered, &ws);
-    const auto honest = sp_run11_wire({{1, 1, 0}}, config, offered, nullptr);
+    const auto ww = sp_run_wire({{1, 1, 0}}, wrong, offered, &ws);
+    const auto honest = sp_run_wire({{1, 1, 0}}, config, offered, nullptr);
     std::size_t bad = 0;
     std::map<std::uint64_t, std::vector<std::uint8_t>> bases;
     std::vector<std::vector<std::uint8_t>> ref;
@@ -2867,16 +2624,12 @@ void test_v11_live_coding() {
   }
 }
 
-// PM1 (render-stream-11.md "As built (PM1)" rules 3, 7 and 8): a multimesh's buffer_f is a
-// function of (B, T): two /11 connections at different bases each get the floats exactly when the
-// buffer serial moved between their own base and target; a repeated target (the stale-coalesce
-// shape) carries no multimesh entry at all; a /10 connection of the same host sees /10's
-// unsupported-op command, no table, and a session without add_multimesh.
+// Each viewer carries a multimesh buffer when its serial changes from that viewer's base.
 std::uint64_t pm1_serial(std::uint64_t frame) { return 1 + (frame >= 3) + (frame >= 6) + (frame >= 9); }
 
 std::shared_ptr<const Captured> pm1_state(std::uint64_t frame) {
   auto c = std::make_shared<Captured>(with_payloads(1));
-  c->state.version = ProtocolVersion::V11;
+  c->state.version = ProtocolVersion::V24;
   const std::uint64_t serial = pm1_serial(frame);
   MultimeshEntry mm;
   mm.id = 1;
@@ -2907,13 +2660,10 @@ std::int64_t json_int_after(const std::string &meta, const std::string &key, std
   return std::strtoll(meta.c_str() + v, nullptr, 10);
 }
 
-// PM5 (render-stream-12.md "The command", "Opt-in and version policy"): a /12 host serves a /12
-// connection the particles table, the emit list and add_particles, and a /11 connection of the
-// same host /11's lowering: no particles key, add_particles as unsupported-op, and a session
-// without add_particles.
+// Exercise live particles, including the draw command and emitted particles.
 std::shared_ptr<const Captured> pm5_state(std::uint64_t frame) {
   auto c = std::make_shared<Captured>(with_payloads(1));
-  c->state.version = ProtocolVersion::V12;
+  c->state.version = ProtocolVersion::V24;
   c->state.frame = frame;
   ParticlesEntry p;
   p.id = 1;
@@ -2943,82 +2693,55 @@ std::shared_ptr<const Captured> pm5_state(std::uint64_t frame) {
   return c;
 }
 
-void test_pm5_v11_viewer_of_v12_host() {
+void test_particle_emits() {
+  // The optional metadata cross-check does not model the particle float block.
+  // Decode the actual /24 wire below to check the production predictor path.
+  grc::rs13::set_verify_meta(false);
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V12;
+  tmpl.version = ProtocolVersion::V24;
   observe_multimesh_features(&tmpl.features);
   observe_particles_features(&tmpl.features);
   FakeTransport transport;
   Hub hub(&transport, LiveConfig(), tmpl);
-  const std::string hello12 =
-      synthetic_block_hello(12);
-  const std::string hello11 =
-      synthetic_block_hello(11);
-  hub.on_event(opened_with(1, "render-stream.12"), 0);
-  hub.on_event(opened_with(2, "render-stream.11"), 0);
-  hub.on_event(text(1, hello12), 0);
-  hub.on_event(text(2, hello11), 0);
+  hub.on_event(opened(1), 0);
+  hub.on_event(text(1, synthetic_block_hello()), 0);
   for (std::uint64_t frame = 1; frame <= 6; ++frame) {
-    const std::vector<ConnectionSummary> now = hub.summaries();
-    for (std::uint32_t conn = 1; conn <= 2; ++conn) {
-      const ConnectionSummary &cs = now.at(conn - 1);
-      if (cs.sent > 0) {
-        hub.on_event(text(conn, ack(cs.stream_id, cs.sent, "submitted")), frame);
-      }
+    const auto cs = hub.summaries().at(0);
+    if (cs.transactions > 0) {
+      hub.on_event(text(1, ack(cs.stream_id, cs.transactions, "submitted")), frame);
     }
     const std::uint64_t t = frame * 16000000ULL;
     hub.on_frame_shared(frame, t, hub.wants_snapshot(frame, t) ? pm5_state(frame) : nullptr,
                         frame, 0);
   }
-  const std::vector<Sent> b12 = of_conn(transport, Sent::Binary, 1);
-  check(b12.size() > 3, "PM5: the /12 connection streamed");
-  const std::string s12 = b12.empty() ? std::string() : meta_at(b12[0].bytes, 8);
-  check(s12.find("\"protocol\":\"render-stream/12\"") != std::string::npos &&
-            s12.find("\"add_particles\"") != std::string::npos,
-        "PM5: the /12 session declares add_particles");
+  grc::rs13::set_verify_meta(true);
+  const std::vector<Sent> binary = of_conn(transport, Sent::Binary, 1);
+  check(binary.size() > 3, "PM5: the /24 connection streamed");
+  const std::string session = binary.empty() ? std::string() : meta_at(binary[0].bytes, 8);
+  check(session.find("\"protocol\":\"render-stream/24\"") != std::string::npos &&
+            session.find("\"add_particles\"") != std::string::npos,
+        "PM5: the /24 session declares add_particles");
+  std::vector<std::vector<std::uint8_t>> messages;
+  for (const Sent &message : binary) messages.push_back(message.bytes);
+  grc::rs13::Predictor predictor;
   int with_emits = 0;
   int with_adds = 0;
-  for (std::size_t i = 1; i < b12.size(); ++i) {
-    const std::string meta = meta_at(b12[i].bytes, 0);
-    if (meta.find("\"type\":\"transaction\"") == std::string::npos) {
-      continue;
-    }
-    with_adds += meta.find("{\"op\":\"add_particles\",\"particles\":1,\"tex\":null}") !=
-                         std::string::npos
-                     ? 1
-                     : 0;
-    with_emits += meta.find("\"particle_emits\":[") != std::string::npos ? 1 : 0;
+  for (std::size_t i = 1; i < messages.size(); ++i) {
+    if (!has(meta_at(messages[i], 0), "\"type\":\"transaction\"")) continue;
+    std::vector<std::uint8_t> plain;
+    const auto status = predictor.decode(messages[i], &plain);
+    check(status == grc::rs13::Status::Ok, "PM5: the /24 transaction decodes");
+    if (status != grc::rs13::Status::Ok) continue;
+    const auto meta = meta_at(plain, 0);
+    with_adds += has(meta, R"({"op":"add_particles","particles":1,"tex":null})");
+    with_emits += has(meta, "\"particle_emits\":[") && has(meta, "\"name\":\"pt_f32\"");
   }
-  check(with_emits > 0, "PM5: /12 transactions carry the emit list");
-  check(with_adds > 0, "PM5: /12 carries add_particles");
-  const std::vector<Sent> b11 = of_conn(transport, Sent::Binary, 2);
-  check(b11.size() > 3, "PM5: the /11 connection streamed");
-  const std::string s11 = b11.empty() ? std::string() : meta_at(b11[0].bytes, 8);
-  check(s11.find("\"protocol\":\"render-stream/11\"") != std::string::npos &&
-            s11.find("\"add_particles\"") == std::string::npos &&
-            s11.find("\"canvas_item_add_particles\"") != std::string::npos &&
-            s11.find("\"add_multimesh\"") != std::string::npos,
-        "PM5: a /11 connection's session declares /11's features");
-  bool lowered = false;
-  for (std::size_t i = 1; i < b11.size(); ++i) {
-    const std::string meta = meta_at(b11[i].bytes, 0);
-    check(meta.find("\"particles\":[") == std::string::npos &&
-              meta.find("particle_emits") == std::string::npos &&
-              meta.find("pt_f32") == std::string::npos &&
-              meta.find("\"op\":\"add_particles\"") == std::string::npos,
-          "PM5: no particles key, block or command below /12");
-    lowered = lowered || meta.find("{\"op\":\"unsupported\",\"name\":\"canvas_item_add_particles\","
-                                   "\"reason\":\"unsupported-op\"}") != std::string::npos;
-  }
-  check(lowered, "PM5: the /11 connection sees add_particles as /11's unsupported-op");
+  check(with_emits > 0, "PM5: /24 transactions carry the emit list");
+  check(with_adds > 0, "PM5: /24 carries add_particles");
 }
 
-// W13b (render-stream-13.md "As built (W13b)"): /13 connections of a /13 host. Each connection
-// predicts its own mesh_u8/mesh_f32/mm_f32 against the last two transactions formed on it
-// (FormState's rs13::Predictor); lockstep connections share one coding (the memo keyed on the /12
-// transaction and an equal history); a connection whose history differs (a resync, a late join)
-// codes its own until its history is equal again; a /12 connection of the same host gets exactly
-// the /13 connections' transactions un-predicted.
+// Lockstep viewers can share predictions. A resync or late join forms its own prediction
+// until its history matches the other viewers again.
 std::vector<std::uint8_t> w13_body(float x) {
   std::vector<std::uint8_t> out;
   const auto f = [&out](float v) {
@@ -3036,7 +2759,7 @@ std::vector<std::uint8_t> w13_body(float x) {
 // AABB, and a two-instance multimesh whose buffer moves too: every unit kind, every order.
 std::shared_ptr<const Captured> w13_state(std::uint64_t frame) {
   auto c = std::make_shared<Captured>(with_payloads(1));
-  c->state.version = ProtocolVersion::V13;
+  c->state.version = ProtocolVersion::V24;
   c->state.frame = frame;
   const std::uint64_t pose = frame >= 20 && frame <= 22 ? 20 : frame;
   const float x = 1.0f + 0.25f * static_cast<float>(pose);
@@ -3076,12 +2799,11 @@ std::shared_ptr<const Captured> w13_state(std::uint64_t frame) {
 struct W13Conn {
   std::uint64_t open_frame;
   std::uint64_t resync_frame;  // 0: never
-  int version;                 // 12 or 13
   std::string offer;           // live_coding, "" for none
 };
 
-std::string hello_of(int version, const std::string &offer) {
-  const std::string hello = synthetic_block_hello(version);
+std::string offered_hello(const std::string &offer) {
+  const std::string hello = synthetic_block_hello();
   return offer.empty() ? hello : with_live_coding(hello, offer);
 }
 
@@ -3092,17 +2814,15 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> w13_run(
   const std::uint64_t released0 = grc::rs13::states_released_here();
   FakeTransport transport;
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V13;
+  tmpl.version = ProtocolVersion::V24;
   observe_multimesh_features(&tmpl.features);
   Hub hub(&transport, config, tmpl);
   std::map<std::uint32_t, std::uint32_t> number;
   for (std::uint64_t frame = 1; frame <= 40; ++frame) {
     for (std::uint32_t i = 0; i < conns.size(); ++i) {
       if (conns[i].open_frame == frame) {
-        hub.on_event(opened_with(i + 1, conns[i].version == 13 ? "render-stream.13"
-                                                               : "render-stream.12"),
-                     frame);
-        hub.on_event(text(i + 1, hello_of(conns[i].version, conns[i].offer)), frame);
+        hub.on_event(opened_with(i + 1, kSubprotocolV24), frame);
+        hub.on_event(text(i + 1, offered_hello(conns[i].offer)), frame);
         number[i + 1] = static_cast<std::uint32_t>(number.size() + 1);
       }
     }
@@ -3141,8 +2861,7 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> w13_run(
   return out;
 }
 
-// A /13 receiver over one connection's uncoded messages: each transaction un-predicted in order
-// (rs13::Predictor::decode). Returns the /12 messages (the session and end as they are), or false
+// Decode each predicted transaction in order, leaving other records intact. Return false
 // with the first failure; `orders` counts the predicted units by order.
 bool w13_decode(const std::vector<std::vector<std::uint8_t>> &messages,
                 std::vector<std::vector<std::uint8_t>> *out, std::string *why,
@@ -3194,9 +2913,8 @@ bool same_stream(const std::vector<std::vector<std::uint8_t>> &a,
   return true;
 }
 
-// render-stream-15.md "The pin rule": a /15 hello enables pins before its first frame, even
-// when no /15 connection is streaming yet (first viewer or reconnect).
-void test_v15_hint_pins_before_first_frame() {
+// An accepted hello enables pins before its first frame, including first viewer and reconnect.
+void test_hint_pins_before_first_frame() {
   namespace hints = grc::rs::hints;
   // Probe serving at send time, rather than after the callback has finished: the I/O thread
   // can deliver a hint and receive its GET before the next frame can install any missing pins.
@@ -3208,13 +2926,12 @@ void test_v15_hint_pins_before_first_frame() {
       if (has(bytes, "\"type\":\"resource_hint\"")) {
         ++hints_sent;
         check(served.lookup(kH1) != nullptr && served.lookup(kH2) != nullptr,
-              "V15 pins: body and variant are servable when the first hint is sent");
+              "hint pins: body and variant are servable when the first hint is sent");
       }
       return FakeTransport::send_binary(conn, std::move(message));
     }
   } transport;
   Session tmpl = make_template(Delivery::OutOfBand);
-  tmpl.version = ProtocolVersion::V15;
   observe_multimesh_features(&tmpl.features);
   Hub hub(&transport, LiveConfig(), tmpl);
   hints::Table table;
@@ -3253,89 +2970,40 @@ void test_v15_hint_pins_before_first_frame() {
     }
     transport.served.set_hinted(std::move(pins), {});
   };
-  const std::string hello15 = synthetic_block_hello(15);
-  hub.on_event(opened_with(1, "render-stream.13"), 0);
-  hub.on_event(text(1, hello_of(13, "")), 0);
-  check(sinks().empty(), "V15 pins: an accepted non-V15 hello has no hint sink");
+  const std::string hello = synthetic_block_hello();
   for (std::uint32_t conn : {2u, 3u}) {
     const std::string context = conn == 2 ? "first viewer" : "reconnect";
-    hub.on_event(opened_with(conn, "render-stream.15"), conn);
-    check(sinks().empty(), "V15 pins: " + context + " has no sink before hello");
+    hub.on_event(opened(conn), conn);
+    check(sinks().empty(), "hint pins: " + context + " has no sink before hello");
     pin();
-    check(transport.served.hinted() == 0, "V15 pins: no pins before hello");
-    hub.on_event(text(conn, hello15), conn);
+    check(transport.served.hinted() == 0, "hint pins: no pins before hello");
+    hub.on_event(text(conn, hello), conn);
     const auto ready = sinks();
     check(ready.size() == 1 && ready.front()->hinted.empty(),
-          "V15 pins: " + context + " has an empty sink after hello, before its first frame");
+          "hint pins: " + context + " has an empty sink after hello, before its first frame");
     pin();
     check(transport.served.hinted() == 2 && transport.served.retained() == 0,
-          "V15 pins: " + context + " pins warm body and variant outside captured state");
+          "hint pins: " + context + " pins warm body and variant outside captured state");
     hub.on_frame_shared(conn, conn * 16000000ULL, w13_state(conn), conn, 0);
     hub.sync();
     const auto streaming = sinks();
     check(streaming.size() == 1 && streaming == ready && streaming.front()->contains(kH1),
-          "V15 pins: " + context + " keeps the same sink after its first hint");
-    check(transport.hints_sent == conn - 1, "V15 pins: one hint on each viewer's first frame");
+          "hint pins: " + context + " keeps the same sink after its first hint");
+    check(transport.hints_sent == conn - 1, "hint pins: one hint on each viewer's first frame");
     hub.on_event(closed(conn, 1000), conn);
-    check(sinks().empty(), "V15 pins: closed viewer and streaming non-V15 have no hint sinks");
+    check(sinks().empty(), "hint pins: the closed viewer has no hint sink");
     pin();
-    check(transport.served.hinted() == 0, "V15 pins: last /15 departure releases hint pins");
+    check(transport.served.hinted() == 0, "hint pins: the last departure releases hint pins");
   }
   hub.finish(EndReason::Shutdown, 4, 4 * 16000000ULL);
 }
 
-// VS2 (render-stream-16.md "Who speaks /16"; viewport-surfaces-design.md D14): render-stream.16
-// selects /16 (hello `render-stream/16`), and a /16 connection gets hints like a /15 one.
-void test_v16_hints(int version = 16) {
+// The hub sends hints after a transaction in priority order, up to kPerFrame each callback,
+// and sends an unhint once an entry leaves.
+void test_hint_delivery() {
   namespace hints = grc::rs::hints;
   FakeTransport transport;
   Session tmpl = make_template(Delivery::OutOfBand);
-  tmpl.version = version == 18 ? ProtocolVersion::V18 : version == 17 ? ProtocolVersion::V17 : ProtocolVersion::V16;
-  observe_multimesh_features(&tmpl.features);
-  Hub hub(&transport, LiveConfig(), tmpl);
-  hints::Table table;
-  hints::Source src;
-  src.hint.hash = std::string(63, '0') + "7";
-  src.hint.format = "RGBA8";
-  src.hint.width = 4;
-  src.hint.height = 4;
-  src.hint.payload_bytes = 100;
-  src.rid = 7;
-  src.body = std::make_shared<grc::rs::PayloadBytes>(std::vector<std::uint8_t>(100, 1));
-  table.add(std::move(src));
-  table.walk();
-  hub.set_hints(&table, hints::Sabotage::None);
-  const std::string hello16 = synthetic_block_hello(version);
-  hub.on_event(opened_with(1, "render-stream." + std::to_string(version)), 1);
-  hub.on_event(text(1, hello16), 1);
-  std::vector<const hints::Sent *> sinks;
-  hub.hint_sinks(&sinks);
-  check(sinks.size() == 1, "an accepted /16 or /18 hello has a hint sink");
-  hub.on_frame_shared(1, 16000000ULL, w13_state(1), 1, 0);
-  hub.sync();
-  std::size_t hinted = 0;
-  for (const auto &e : hub.take_hint_events()) {
-    if (e.connection == 1 && !e.unhint) ++hinted;
-  }
-  check(hinted == 1, "the /16 or /18 connection is hinted with its first transaction");
-  bool session16 = false;
-  for (const Sent &x : transport.of(Sent::Binary)) {
-    const std::string b(x.bytes.begin(), x.bytes.end());
-    session16 = session16 || (!x.bytes.empty() && x.bytes[0] == 'G' &&
-                              b.find("render-stream/" + std::to_string(version)) != std::string::npos);
-  }
-  check(session16, "the session matches the selected /16 or /18 protocol");
-  hub.finish(EndReason::Shutdown, 2, 2 * 16000000ULL);
-}
-
-// render-stream-15.md "Resource hints" on the hub: a /15 connection gets the table's hints after
-// its first transaction, never ahead of a frame's transaction, at most kPerFrame a callback, in
-// priority order, with an unhint once an entry leaves; a /13 connection on the same hub gets none.
-void test_v15_hints() {
-  namespace hints = grc::rs::hints;
-  FakeTransport transport;
-  Session tmpl = make_template(Delivery::OutOfBand);
-  tmpl.version = ProtocolVersion::V15;
   observe_multimesh_features(&tmpl.features);
   Hub hub(&transport, LiveConfig(), tmpl);
   hints::Table table;
@@ -3354,11 +3022,9 @@ void test_v15_hints() {
   }
   table.walk();
   hub.set_hints(&table, hints::Sabotage::None);
-  const std::string hello15 = synthetic_block_hello(15);
-  hub.on_event(opened_with(1, "render-stream.15"), 1);
-  hub.on_event(text(1, hello15), 1);
-  hub.on_event(opened_with(2, "render-stream.13"), 1);
-  hub.on_event(text(2, hello_of(13, "")), 1);
+  const std::string hello = synthetic_block_hello();
+  hub.on_event(opened(1), 1);
+  hub.on_event(text(1, hello), 1);
   std::map<std::uint64_t, std::size_t> per_frame;
   std::vector<std::uint64_t> priorities;
   for (std::uint64_t frame = 1; frame <= 4; ++frame) {
@@ -3370,26 +3036,20 @@ void test_v15_hints() {
     hub.on_frame_shared(frame, t, w13_state(frame), frame, 0);  // no acks: one transaction
     hub.sync();
     for (const auto &e : hub.take_hint_events()) {
-      check(e.connection == 1, "V15: only the /15 connection is hinted");
       ++per_frame[e.frame];
       if (!e.unhint) priorities.push_back(e.priority);
     }
   }
   check(per_frame[1] == hints::kPerFrame && per_frame[2] == 6 && per_frame[3] == 1 &&
             per_frame.count(4) == 0,
-        "V15: 64 hints with the first transaction, the rest the next frame, an unhint later");
+        "hints: 64 hints with the first transaction, the rest the next frame, an unhint later");
   bool ordered = priorities.size() == 70;
   for (std::size_t i = 1; i < priorities.size(); ++i) {
     ordered = ordered && priorities[i - 1] < priorities[i];
   }
-  check(ordered, "V15: hints in priority order");
+  check(ordered, "hints: hints in priority order");
   std::vector<char> kinds;  // S session, H hint, U unhint, T anything else (transactions)
   for (const Sent &x : transport.of(Sent::Binary)) {
-    if (x.conn == 2) {
-      const std::string b(x.bytes.begin(), x.bytes.end());
-      check(b.find("resource_hint") == std::string::npos, "V15: the /13 connection gets no hint");
-      continue;
-    }
     const std::string b(x.bytes.begin(), x.bytes.end());
     kinds.push_back(!x.bytes.empty() && x.bytes[0] == 'G'                   ? 'S'
                     : b.find("\"type\":\"resource_hint\"") != std::string::npos   ? 'H'
@@ -3398,29 +3058,30 @@ void test_v15_hints() {
   }
   check(kinds.size() == 2 + 70 + 1 && kinds[0] == 'S' && kinds[1] == 'T' && kinds[2] == 'H' &&
             kinds.back() == 'U',
-        "V15: session, the first transaction, then its hints; the unhint alone later");
+        "hints: session, the first transaction, then its hints; the unhint alone later");
   hub.finish(EndReason::Shutdown, 5, 5 * 16000000ULL);
-  check(hub.hints_sent() == 70 && hub.unhints_sent() == 1, "V15: the hub counts hints and unhints");
+  check(hub.hints_sent() == 70 && hub.unhints_sent() == 1, "hints: the hub counts hints and unhints");
 }
 
 void test_w13_connections() {
-  // 1, 2: lockstep /13; 3: /12 in lockstep with them; 4: /13, resyncs at frame 17;
-  // 5: /13, joins at frame 3.
+  // Two lockstep viewers, one resyncing viewer and one late joiner.
   const std::vector<W13Conn> conns = {
-      {1, 0, 13, ""}, {1, 0, 13, ""}, {1, 0, 12, ""}, {1, 17, 13, ""}, {3, 0, 13, ""}};
+      {1, 0, ""}, {1, 0, ""}, {1, 17, ""}, {3, 0, ""}};
   std::vector<ConnectionSummary> sums;
   const auto wire = w13_run(conns, LiveConfig(), &sums);
-  check(sums.at(0).version == 13 && sums.at(2).version == 12, "W13b: /13 and /12 negotiated");
-  const std::string s13 = meta_at(wire.at(1).at(0), 8);
-  check(wire.at(1).at(0)[3] == 'D' && has(s13, "\"protocol\":\"render-stream/13\""),
-        "W13b: a /13 connection's session is GRSD, render-stream/13");
-  std::vector<std::vector<std::uint8_t>> plain12 = wire.at(3);
+  check(sums.size() == conns.size() &&
+            std::all_of(sums.begin(), sums.end(), [](const auto &cs) { return cs.version == 24; }),
+        "W13b: every viewer negotiated /24");
+  const auto &session = wire.at(1).at(0);
+  check(session.size() > 8 && std::equal(session.begin(), session.begin() + 4, "GRSO") &&
+            has(meta_at(session, 8), "\"protocol\":\"render-stream/24\""),
+        "W13b: the session carries /24 framing");
   std::array<std::uint64_t, 3> orders = {0, 0, 0};
-  for (std::uint32_t i : {1u, 2u, 4u, 5u}) {
+  for (std::uint32_t i : {1u, 2u, 3u, 4u}) {
     std::vector<std::vector<std::uint8_t>> decoded;
     std::string why;
     check(w13_decode(wire.at(i), &decoded, &why, i == 1 ? &orders : nullptr),
-          "W13b: /13 connection " + std::to_string(i) + " un-predicts in order " + why);
+          "W13b: /24 connection " + std::to_string(i) + " un-predicts in order " + why);
     const ConnectionSummary &cs = sums.at(i - 1);
     check(cs.predict_formed + cs.predict_shared == cs.transactions && cs.transactions > 30,
           "W13b: connection " + std::to_string(i) + " coded every transaction (" +
@@ -3429,38 +3090,27 @@ void test_w13_connections() {
     // W13r: plus predict_check's 35 bytes a transaction, less the zero runs the three predicted
     // blocks elide.
     check(cs.predict_bytes < cs.predict_plain_bytes + 35 * cs.transactions,
-          "W13r: /13 is /12 plus predict_check's 35 bytes a transaction, less its zero runs (" +
+          "W13r: prediction adds 35 bytes per transaction before zero-run savings (" +
               std::to_string(cs.predict_bytes) + " against " +
               std::to_string(cs.predict_plain_bytes + 35 * cs.transactions) + ")");
-    if (i == 1) {
-      // The /12 connection in lockstep: every message but the session and the end record equal.
-      bool same = decoded.size() == plain12.size();
-      for (std::size_t k = 1; same && k < decoded.size(); ++k) {
-        same = is_end(decoded[k]) ? is_end(plain12[k]) : decoded[k] == plain12[k];
-      }
-      check(same, "W13b: w13-equiv: the /13 connection's transactions un-predicted are the /12 "
-                  "connection's, message for message (" +
-                      std::to_string(decoded.size()) + " vs " + std::to_string(plain12.size()) +
-                      ")");
-    }
   }
   check(orders[1] > 0 && orders[2] > 20,
         "W13b: the stream predicts (first order " + std::to_string(orders[1]) +
             ", second order " + std::to_string(orders[2]) + ", raw " + std::to_string(orders[0]) +
             ")");
-  check(same_stream(wire.at(1), wire.at(2)), "W13b: lockstep /13 viewers get byte-equal messages");
+  check(same_stream(wire.at(1), wire.at(2)), "W13b: lockstep /24 viewers get byte-equal messages");
   check(sums.at(0).predict_formed == sums.at(0).transactions && sums.at(1).predict_formed == 0,
         "W13b: the first lockstep viewer codes, the second shares every coding (" +
             std::to_string(sums.at(1).predict_shared) + ")");
   // The resynced viewer codes its full and the patch after it itself (its H2 differs), then its
   // history equals the others' and it shares again.
-  check(sums.at(3).resyncs == 1 && sums.at(3).predict_formed == 2 &&
-            sums.at(3).predict_shared + 2 == sums.at(3).transactions,
+  check(sums.at(2).resyncs == 1 && sums.at(2).predict_formed == 2 &&
+            sums.at(2).predict_shared + 2 == sums.at(2).transactions,
         "W13b: after a resync a viewer forms its own coding (" +
-            std::to_string(sums.at(3).predict_formed) + " formed), then shares again");
-  check(sums.at(4).predict_formed == 2,
+            std::to_string(sums.at(2).predict_formed) + " formed), then shares again");
+  check(sums.at(3).predict_formed == 2,
         "W13b: a late joiner forms its full and first patch, then shares (" +
-            std::to_string(sums.at(4).predict_formed) + " formed)");
+            std::to_string(sums.at(3).predict_formed) + " formed)");
   // W13f: the coding connection's predictor refills the history state that left it instead of
   // allocating, although the memo and the lockstep viewers hold its last two states. Alone, it
   // allocates for its first three transactions only (the full, the patch after it, the first
@@ -3484,7 +3134,7 @@ void test_w13_connections() {
               std::to_string(sums.at(0).predict_formed) + " formed)");
   }
   {
-    // W13f: on the encode thread, the frame callbacks release no /13 history on the main thread
+    // W13f: on the encode thread, the frame callbacks release no /24 history on the main thread
     // (the memo's codings let go of theirs at the batch end, on the encode thread).
     LiveConfig threaded;
     threaded.formation = grc::rs2::Formation::Thread;
@@ -3495,39 +3145,39 @@ void test_w13_connections() {
     check(main_releases == 0 && ts.at(0).predict_formed > 30,
           "W13f: no prediction state is released on the main thread in a frame callback (" +
               std::to_string(main_releases) + ")");
-    for (std::uint32_t i : {1u, 2u, 4u, 5u}) {
+    for (std::uint32_t i : {1u, 2u, 3u, 4u}) {
       check(same_stream(tw.at(i), wire.at(i)),
-            "W13f: /13 connection " + std::to_string(i) + " gets the same bytes on the encode thread");
+            "W13f: /24 connection " + std::to_string(i) + " gets the same bytes on the encode thread");
     }
   }
-  // Alone, each /13 connection gets the bytes it gets beside the others.
-  for (std::uint32_t i : {1u, 4u, 5u}) {
+  // Alone, each /24 connection gets the bytes it gets beside the others.
+  for (std::uint32_t i : {1u, 3u, 4u}) {
     const auto solo = w13_run({conns[i - 1]}, LiveConfig(), nullptr);
     check(same_stream(solo.at(1), wire.at(i)),
-          "W13b: /13 connection " + std::to_string(i) + " gets the bytes it gets alone");
+          "W13b: /24 connection " + std::to_string(i) + " gets the bytes it gets alone");
   }
 
-  // W11t's coding over /13: lockstep coded viewers share the coded bytes, and decode to exactly
-  // the uncoded /13 messages.
+  // W11t's coding over /24: lockstep coded viewers share the coded bytes, and decode to exactly
+  // the uncoded /24 messages.
   {
     LiveConfig coded;
     coded.live_coding = grc::rs::live_coding::Coding::ZstdBase;
     std::vector<ConnectionSummary> cs;
-    const auto cw = w13_run({{1, 0, 13, "zstd-base,zstd"}, {1, 0, 13, "zstd-base,zstd"},
-                             {1, 17, 13, "zstd-base,zstd"}},
+    const auto cw = w13_run({{1, 0, "zstd-base,zstd"}, {1, 0, "zstd-base,zstd"},
+                             {1, 17, "zstd-base,zstd"}},
                             coded, &cs);
-    const auto uw = w13_run({{1, 0, 13, ""}, {1, 0, 13, ""}, {1, 17, 13, ""}}, LiveConfig(), nullptr);
+    const auto uw = w13_run({{1, 0, ""}, {1, 0, ""}, {1, 17, ""}}, LiveConfig(), nullptr);
     for (std::uint32_t i = 1; i <= 3; ++i) {
       std::vector<std::vector<std::uint8_t>> decoded;
       std::string why;
       std::uint64_t prefixed = 0;
       check(model_decode(cw.at(i), &decoded, &why, &prefixed) && prefixed > 0 &&
                 same_stream(decoded, uw.at(i)),
-            "W13b: coded /13 connection " + std::to_string(i) +
-                " decodes to the uncoded /13 messages " + why);
+            "W13b: coded /24 connection " + std::to_string(i) +
+                " decodes to the uncoded /24 messages " + why);
     }
     check(cs.at(1).coded_shared > 30 && cs.at(1).predict_shared > 30,
-          "W13b: lockstep coded /13 viewers share the coding and the coded bytes (" +
+          "W13b: lockstep coded /24 viewers share the coding and the coded bytes (" +
               std::to_string(cs.at(1).coded_shared) + ")");
   }
 
@@ -3537,8 +3187,8 @@ void test_w13_connections() {
     LiveConfig stale;
     stale.predict_stale_frame = 12;
     std::vector<ConnectionSummary> ss;
-    const auto sw = w13_run({{1, 0, 13, ""}}, stale, &ss);
-    const auto hw = w13_run({{1, 0, 13, ""}}, LiveConfig(), nullptr);
+    const auto sw = w13_run({{1, 0, ""}}, stale, &ss);
+    const auto hw = w13_run({{1, 0, ""}}, LiveConfig(), nullptr);
     std::size_t differ = 0;
     for (std::size_t k = 1; k < sw.at(1).size() && k < hw.at(1).size(); ++k) {
       differ += sw.at(1)[k] != hw.at(1)[k] && !is_end(sw.at(1)[k]) ? 1 : 0;
@@ -3557,28 +3207,22 @@ void test_w13_connections() {
 
 void test_pm1_multimesh_buffer_f() {
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V11;
+  tmpl.version = ProtocolVersion::V24;
   observe_multimesh_features(&tmpl.features);
   FakeTransport transport;
   Hub hub(&transport, LiveConfig(), tmpl);
-  const std::string hello11 =
-      synthetic_block_hello(11);
-  const std::string hello10 =
-      synthetic_block_hello(10);
-  hub.on_event(opened_with(1, "render-stream.11"), 0);
-  hub.on_event(opened_with(2, "render-stream.11"), 0);
-  hub.on_event(opened_with(3, "render-stream.10"), 0);
-  hub.on_event(text(1, hello11), 0);
-  hub.on_event(text(2, hello11), 0);
-  hub.on_event(text(3, hello10), 0);
+  for (std::uint32_t conn : {1u, 2u}) {
+    hub.on_event(opened(conn), 0);
+    hub.on_event(text(conn, synthetic_block_hello()), 0);
+  }
   std::shared_ptr<const Captured> state;
   for (std::uint64_t frame = 1; frame <= 14; ++frame) {
     const std::vector<ConnectionSummary> now = hub.summaries();
-    for (std::uint32_t conn = 1; conn <= 3; ++conn) {
+    for (std::uint32_t conn = 1; conn <= 2; ++conn) {
       const ConnectionSummary &cs = now.at(conn - 1);
       const std::uint64_t period = conn == 2 ? 3 : 1;
-      if (cs.sent > 0 && frame % period == 0) {
-        hub.on_event(text(conn, ack(cs.stream_id, cs.sent, "submitted")), frame);
+      if (cs.transactions > 0 && frame % period == 0) {
+        hub.on_event(text(conn, ack(cs.stream_id, cs.transactions, "submitted")), frame);
       }
     }
     if (frame != 7) {
@@ -3590,7 +3234,7 @@ void test_pm1_multimesh_buffer_f() {
   for (std::uint32_t conn = 1; conn <= 2; ++conn) {
     const std::vector<Sent> bin = of_conn(transport, Sent::Binary, conn);
     check(bin.size() > 3 && meta_at(bin[0].bytes, 8).find("\"add_multimesh\"") != std::string::npos,
-          "PM1: the /11 session declares add_multimesh");
+          "PM1: the /24 session declares add_multimesh");
     std::map<std::int64_t, std::int64_t> frame_of;  // seq -> frame
     int with_floats = 0;
     int held = 0;
@@ -3631,23 +3275,6 @@ void test_pm1_multimesh_buffer_f() {
     check(with_floats > 0 && held > 0, "PM1: conn " + std::to_string(conn) +
                                            " saw both a moved and a held serial");
   }
-  const std::vector<Sent> b10 = of_conn(transport, Sent::Binary, 3);
-  check(b10.size() > 3, "PM1: the /10 connection streamed");
-  const std::string s10 = b10.empty() ? std::string() : meta_at(b10[0].bytes, 8);
-  check(s10.find("\"add_multimesh\"") == std::string::npos &&
-            s10.find("\"multimesh\"") == std::string::npos &&
-            s10.find("\"canvas_item_add_multimesh\"") != std::string::npos,
-        "PM1: a /10 connection's session declares no multimesh (rule 8 undone)");
-  bool lowered = false;
-  for (std::size_t i = 1; i < b10.size(); ++i) {
-    const std::string meta = meta_at(b10[i].bytes, 0);
-    check(meta.find("\"multimeshes\"") == std::string::npos &&
-              meta.find("\"add_multimesh\"") == std::string::npos,
-          "PM1: no multimesh table or command below /11");
-    lowered = lowered || meta.find("{\"op\":\"unsupported\",\"name\":\"canvas_item_add_multimesh\","
-                                   "\"reason\":\"unsupported-op\"}") != std::string::npos;
-  }
-  check(lowered, "PM1: /10 sees the unsupported-op command");
 }
 
 // ----------------------------------------------------------------- HC5: the formation thread
@@ -3681,14 +3308,13 @@ struct Hc5Run {
   std::map<std::string, std::string> files;  // tap dir file -> contents (stream ids masked)
 };
 
-// A mixed hub at /11 with inline records: two lockstep zstd-base viewers (sharing transactions,
-// records and coded bytes), an uncoded /11 viewer acking every other frame with a resync, and a
-// /6 viewer (the main thread's CarriedIndex walk), over 40 callbacks plus finish.
+// Two lockstep zstd-base viewers share transactions, records and coded bytes. An uncoded
+// viewer resyncs and a late joiner uses the ordinary submitted-credit path.
 Hc5Run hc5_run(Formation formation, bool wait, const std::string &tap_dir,
                std::uint64_t reorder_frame = 0) {
   LockedTransport transport;
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V11;
+  tmpl.version = ProtocolVersion::V24;
   LiveConfig config;
   config.formation = formation;
   config.formation_wait = wait;
@@ -3696,24 +3322,19 @@ Hc5Run hc5_run(Formation formation, bool wait, const std::string &tap_dir,
   config.reorder_frame = reorder_frame;
   config.live_coding = grc::rs::live_coding::Coding::ZstdBase;
   Hub hub(&transport, config, tmpl);
-  const std::string hello11 =
-      synthetic_block_hello(11);
-  const std::string coded = with_live_coding(hello11, "zstd-base,zstd");
+  const std::string hello = synthetic_block_hello();
+  const std::string coded = with_live_coding(hello, "zstd-base,zstd");
   struct C {
-    const char *sub;
     std::string hello;
     std::uint64_t open_frame;
     std::uint64_t ack_period;
     std::uint64_t resync_frame;
   };
-  const std::vector<C> conns = {{"render-stream.11", coded, 1, 1, 0},
-                                {"render-stream.11", coded, 1, 1, 0},
-                                {"render-stream.11", hello11, 2, 2, 17},
-                                {"render-stream.6", kHello6, 3, 1, 0}};
+  const std::vector<C> conns = {{coded, 1, 1, 0}, {coded, 1, 1, 0}, {hello, 2, 2, 17}, {hello, 3, 1, 0}};
   for (std::uint64_t frame = 1; frame <= 40; ++frame) {
     for (std::uint32_t i = 0; i < conns.size(); ++i) {
       if (conns[i].open_frame == frame) {
-        hub.on_event(opened_with(i + 1, conns[i].sub), frame);
+        hub.on_event(opened(i + 1), frame);
         hub.on_event(text(i + 1, conns[i].hello), frame);
       }
     }
@@ -3731,7 +3352,7 @@ Hc5Run hc5_run(Formation formation, bool wait, const std::string &tap_dir,
       }
     }
     Captured c = sp_state(frame);
-    c.state.version = ProtocolVersion::V11;
+    c.state.version = ProtocolVersion::V24;
     hub.on_frame(frame, frame * 16000000ULL,
                  hub.wants_snapshot(frame, frame * 16000000ULL) ? &c : nullptr, frame, 0);
   }
@@ -3814,7 +3435,7 @@ std::uint64_t sum_of(const std::vector<ConnectionSummary> &all,
 }
 
 void test_hc5_formation_thread() {
-  const std::string root = std::string(GRC_TEST_TMP_DIR) + "/hc5";
+  const std::string root = std::string(GRC_TEST_TMP_DIR) + "/hc5-24";
   grc::make_directories(root + "/inline");
   grc::make_directories(root + "/thread");
   grc::make_directories(root + "/reorder");
@@ -3897,11 +3518,11 @@ void test_hc5_formation_thread() {
   }
   check(same && a.size() == 4, "HC5: every connection's summary counters equal the inline hub's");
   check(a.at(0).resource_records > 0 && a.at(3).resource_records > 0 && a.at(2).resyncs == 1,
-        "HC5: the run exercises /11 and /6 records and a resync");
+        "HC5: the run exercises records for a coded peer and a late joiner, and a resync");
   // reorder (HC5 sabotage): the transaction leaves before its records, which a receiver refuses
   // as resource-missing (the model receiver here; rs-core in run-hc1.sh's sabotage-reorder legs).
   const Hc5Run reordered = hc5_run(Formation::Thread, false, root + "/reorder", 1);
-  std::vector<std::vector<std::uint8_t>> plain;  // connection 3: /11, uncoded
+  std::vector<std::vector<std::uint8_t>> plain;  // connection 3: uncoded
   for (const std::vector<std::uint8_t> &m : reordered.binary.at(3)) {
     if (m.size() == 1) {
       continue;  // the magic + session message (zeroed)
@@ -3927,7 +3548,7 @@ void test_hc5_formation_thread() {
   }
   why.clear();
   check(model_accepts(honest, make_template(Delivery::Inline).resources.inline_max_bytes, &recarried, &why),
-        "HC5: the honest encode thread's /11 stream passes the receiver model " + why);
+        "HC5: the honest encode thread's stream passes the receiver model " + why);
 }
 
 void test_connection_observer() {
@@ -3943,10 +3564,10 @@ void test_connection_observer() {
   auto first = opened(7);
   first.carrier = "gdswap";
   first.origin = "https://example.test";
-  first.subprotocol = "render-stream.8";
+  first.subprotocol = kSubprotocolV24;
   rig.hub.on_event(first, 0);
   check(events.size() == 1 && events[0].kind == ConnEvent::Connected &&
-      events[0].connection == 1 && events[0].version == 8 && events[0].carrier == "gdswap" &&
+      events[0].connection == 1 && events[0].version == 24 && events[0].carrier == "gdswap" &&
       events[0].origin == first.origin, "observer: open uses public id, version, carrier and origin");
   rig.step(1, 60001000);
   check(events.size() == 2 && events[1].kind == ConnEvent::Left &&
@@ -3978,25 +3599,20 @@ void test_connection_observer() {
   rig.hub.set_observer({});
 }
 
-std::string tween_hello(bool request, int version = 17) {
-  std::string h = hello7("null");
-  h.replace(h.find("render-stream/7"), std::strlen("render-stream/7"),
-            "render-stream/" + std::to_string(version));
-  h.pop_back();
-  h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
-  if (request) h += R"(,"client_tweens":true)";
-  return h + '}';
+std::string tween_hello(bool request) {
+  if (!request) return kHelloSubmitted;
+  return kHelloSubmitted.substr(0, kHelloSubmitted.size() - 1) + R"(,"client_tweens":true})";
 }
 
 void test_tween_lifecycle() {
   using namespace grc::rs::tweens;
   FakeTransport transport;
   LiveConfig config;
-  config.tap_dir = std::string(GRC_TEST_TMP_DIR) + "/tweens";
-  auto tmpl = template_v6(); tmpl.version = ProtocolVersion::V17;
+  config.tap_dir = std::string(GRC_TEST_TMP_DIR) + "/tweens24";
+  const auto tmpl = make_template();
   Hub hub(&transport, config, tmpl);
   const auto open = [&](std::uint32_t id) {
-    hub.on_event(opened_with(id, kSubprotocolV17), 0);
+    hub.on_event(opened(id), 0);
     hub.on_event(text(id, tween_hello(true)), 0);
   };
   open(1);
@@ -4046,89 +3662,7 @@ void test_tween_lifecycle() {
   check(wire.size() == 3, "late granted peer gets no unknown cancel");
   hub.finish(EndReason::Shutdown, 7, 7000000);
   // The granted tap contains the uncoded session, tween records, transactions and end together.
-  const auto tapped = read_file(config.tap_dir + "/stream-2.rs2");
-  std::string live;
-  for (const auto &m : of_conn(transport, Sent::Binary, 2))
-    live.append(reinterpret_cast<const char *>(m.bytes.data()), m.bytes.size());
-  check(!tapped.empty() && tapped == live, "granted tap equals complete live stream bytes");
-  const std::vector<std::uint8_t> tap_bytes(tapped.begin(), tapped.end());
-  const auto metas = stream_metas(tap_bytes);
-  check(metas.size() == 9 && has(metas[1], "\"t_us\":3000") &&
-    has(metas[2], "\"op\":\"begin\"") && has(metas[7], "\"type\":\"transaction\""),
-    "granted tap preserves tween adjacency and timestamps");
-  if (!metas.empty()) {
-    std::uint64_t before_end = 8;
-    for (std::size_t at = 8; at + 4 < tap_bytes.size();) {
-      const auto next = at + 4 + u32le(tap_bytes, at);
-      if (next == tap_bytes.size()) { before_end = at; break; }
-      at = next;
-    }
-    check(has(metas.back(), "\"bytes_total\":" + std::to_string(before_end)),
-      "tap end counts tween bytes in bytes_total");
-    check(has(metas.back(), "\"transactions\":4") &&
-      has(metas.back(), "\"resource_records\":0"), "tween records do not count as transactions or resources");
-  }
-}
-
-void test_tween18_lifecycle(int version = 18) {
-  using namespace grc::rs::tweens;
-  FakeTransport transport;
-  LiveConfig config;
-  config.tap_dir = std::string(GRC_TEST_TMP_DIR) + "/tweens" + std::to_string(version);
-  auto tmpl = template_v6(); tmpl.version = version == 19 ? ProtocolVersion::V19 : ProtocolVersion::V18;
-  Hub hub(&transport, config, tmpl);
-  const auto open = [&](std::uint32_t id) {
-    hub.on_event(opened_with(id, version == 19 ? kSubprotocolV19 : kSubprotocolV18), 0);
-    hub.on_event(text(id, tween_hello(true, version)), 0);
-  };
-  open(1);
-  Pose pose; pose.item = 1;
-  Resolve resolve = [&](std::uint64_t, Pose *p) { *p = pose; return std::string(); };
-  const auto begin = [](int id) {
-    return Value::Object{{"tween_id", id}, {"object_id", 7}, {"steps", Value::Array{
-      Value::Object{{"property", "rotation"}, {"to", 2.0}, {"start_ms", 0},
-                    {"duration_ms", 1000}, {"trans", 0}, {"ease", 0}}}}};
-  };
-  const auto frame = [&](int n) {
-    auto snapshot = captured_state(1);
-    snapshot.tweens = std::make_shared<const Frame>(hub.tweens().snapshot(n * 1000, resolve));
-    hub.on_frame(n, n * 1000000ULL, &snapshot, n, 1000);
-  };
-  const auto credit = [&](std::uint32_t id) {
-    for (const auto &s : hub.summaries()) if (s.connection == id)
-      hub.on_event(text(id, ack(s.stream_id, s.transactions, "submitted")), 0);
-  };
-  hub.tweens().begin(begin(1), 1000, resolve);
-  frame(1);
-  // A resync must discard even unsent events; it does not replay an already active tween.
-  hub.tweens().begin(begin(2), 1500, resolve);
-  const auto sid = hub.summaries()[0].stream_id;
-  hub.on_event(text(1, resync(sid, 1)), 1);
-  frame(2);
-  auto wire = of_conn(transport, Sent::Binary, 1);
-  check(wire.size() == 4, "tween resync sends no pending begin or pose");
-  if (wire.size() == 4) check(has(meta_at(wire[3].bytes, 0), "\"encoding\":\"full\"") &&
-    has(meta_at(wire[3].bytes, 0), "\"t_us\":2000"), "tween resync full retains snapshot time");
-  hub.on_event(closed(1, 1000), 2);
-  open(2);
-  frame(3);
-  wire = of_conn(transport, Sent::Binary, 2);
-  check(wire.size() == 2, "reconnect mid-tween sends host state without old events");
-  hub.tweens().begin(begin(3), 3500, resolve);
-  credit(2); frame(4);
-  wire = of_conn(transport, Sent::Binary, 2);
-  check(wire.size() == 4 && has(meta_at(wire[2].bytes, 0), "\"tween_id\":\"3\""),
-    "new announcement after reconnect participates");
-  open(3);
-  credit(2); frame(5);
-  check(of_conn(transport, Sent::Binary, 3).size() == 2, "late granted peer gets no live tween pose");
-  hub.tweens().cancel(3, 5500);
-  credit(2); credit(3); frame(6);
-  wire = of_conn(transport, Sent::Binary, 3);
-  check(wire.size() == 3, "late granted peer gets no unknown cancel");
-  hub.finish(EndReason::Shutdown, 7, 7000000);
-  // The granted tap contains the uncoded session, tween records, transactions and end together.
-  const auto tapped = read_file(config.tap_dir + (version == 19 ? "/stream-2.rs19" : "/stream-2.rs2"));
+  const auto tapped = read_file(config.tap_dir + "/stream-2.rs24");
   std::string live;
   for (const auto &m : of_conn(transport, Sent::Binary, 2))
     live.append(reinterpret_cast<const char *>(m.bytes.data()), m.bytes.size());
@@ -4159,18 +3693,17 @@ void test_tween_peer_bytes() {
     const auto run = [&](bool peer, std::vector<ConnectionSummary> *sums) {
       FakeTransport transport;
       LiveConfig config; config.live_coding = coding;
-      auto tmpl = make_template(Delivery::Inline);
-      tmpl.version = peer ? ProtocolVersion::V17 : ProtocolVersion::V16;
+      const auto tmpl = make_template(Delivery::Inline);
       Hub hub(&transport, config, tmpl);
-      const auto hello = [&](bool request, int version) {
-        auto h = tween_hello(request, version);
+      const auto hello = [&](bool request) {
+        auto h = tween_hello(request);
         return coding == Coding::Off ? h : with_live_coding(h, "zstd-base,zstd");
       };
-      hub.on_event(opened_with(1, kSubprotocolV16), 0);
-      hub.on_event(text(1, hello(false, 16)), 0);
+      hub.on_event(opened(1), 0);
+      hub.on_event(text(1, hello(false)), 0);
       if (peer) {
-        hub.on_event(opened_with(2, kSubprotocolV17), 0);
-        hub.on_event(text(2, hello(true, 17)), 0);
+        hub.on_event(opened(2), 0);
+        hub.on_event(text(2, hello(true)), 0);
       }
       Pose pose; pose.item = 1;
       Resolve resolve = [&](std::uint64_t, Pose *p) { *p = pose; return std::string(); };
@@ -4200,7 +3733,7 @@ void test_tween_peer_bytes() {
     };
     const auto a = binary(baseline, 1), b = binary(peer, 1);
     check(a.size() > 5 && a.size() == b.size() && std::equal(a.begin() + 1, a.end(), b.begin() + 1),
-      "opt-out resources, transactions and live coding equal /16 baseline beside granted peer");
+      "opt-out resources, transactions and live coding equal the /24 baseline beside granted peer");
     const auto session = [](const std::vector<std::uint8_t> &bytes, const std::string &id) {
       std::string s(bytes.begin(), bytes.end());
       const auto at = s.find(id);
@@ -4234,7 +3767,7 @@ void test_tween_peer_bytes() {
   }
 }
 
-// Mixed versions share ordinary material motion, but only /19 owns material playback.
+// Granted peers play material tweens while the opted-out peer gets ordinary material updates.
 void test_material_tween_peers() {
   using namespace grc::rs::tweens;
   using grc::rs::live_coding::Coding;
@@ -4248,14 +3781,13 @@ void test_material_tween_peers() {
       Run out;
       FakeTransport transport;
       LiveConfig config; config.live_coding=coding;
-      config.tap_dir=std::string(GRC_TEST_TMP_DIR)+"/material-"+
+      config.tap_dir=std::string(GRC_TEST_TMP_DIR)+"/material-24-"+
         grc::rs::live_coding::to_token(coding)+(announce ? "-on" : "-off");
-      auto tmpl=make_template(Delivery::Inline); tmpl.version=ProtocolVersion::V19;
+      const auto tmpl = make_template(Delivery::Inline);
       Hub hub(&transport,config,tmpl);
-      const int versions[]={19,18,17,16,19};
-      for (std::uint32_t id=1;id<=5;++id) {
-        hub.on_event(opened_with(id,"render-stream."+std::to_string(versions[id-1])),0);
-        auto hello=tween_hello(id<=3,versions[id-1]);
+      for (std::uint32_t id=1;id<=3;++id) {
+        hub.on_event(opened(id),0);
+        auto hello=tween_hello(id <= 2);
         if (coding!=Coding::Off) hello=with_live_coding(hello,"zstd-base,zstd");
         hub.on_event(text(id,hello),0);
       }
@@ -4290,13 +3822,12 @@ void test_material_tween_peers() {
           if (announce) hub.tweens().cancel(10,4000);
         }
         if (n>1) for (const auto &cs : hub.summaries()) {
-          // /19 misses the short-lived type change while its credit is exhausted.
+          // Viewer 1 misses the short-lived type change while its credit is exhausted.
           if (!(announce && cs.connection==1 && n==2))
             hub.on_event(text(cs.connection,ack(cs.stream_id,cs.transactions,"submitted")),n);
         }
         material.params["threshold"].floats={1.0-static_cast<double>(n)/10};
         auto snapshot=with_payloads(n);
-        snapshot.state.version=ProtocolVersion::V19;
         ShaderEntry shader; shader.id=3; shader.has_mode=true;
         shader.has_source=true; shader.source=ShaderSource::Withheld;
         snapshot.state.shaders={shader};
@@ -4308,10 +3839,10 @@ void test_material_tween_peers() {
       out.sums=hub.summaries(); out.stats=hub.tweens().stats();
       check(has(hub.summary_json(),"\"material_begins_accepted\"") &&
         has(hub.summary_json(),"\"material_events_filtered_by_version\""),
-        "/19 host summary exposes material counters beside older viewer grants");
+        "host summary exposes material counters");
       const auto through_tx=transport.sent;
       hub.finish(EndReason::Shutdown,6,6000000);
-      for (std::uint32_t id=1;id<=5;++id) {
+      for (std::uint32_t id=1;id<=3;++id) {
         for (const auto &m : through_tx) if (m.conn==id && m.kind==Sent::Binary) out.wire[id].push_back(m.bytes);
         std::string error; std::uint64_t prefixed=0;
         if (coding==Coding::Off) out.plain[id]=out.wire[id];
@@ -4323,8 +3854,8 @@ void test_material_tween_peers() {
         else check(model_decode(all,&decoded,&error,&prefixed),"complete mixed tap stream decodes");
         std::string live;
         for (const auto &m : decoded) live.append(reinterpret_cast<const char *>(m.data()),m.size());
-        const auto tap=read_file(config.tap_dir+"/stream-"+std::to_string(id)+(versions[id-1]==19 ? ".rs19" : ".rs2"));
-        check(!tap.empty() && tap==live,"mixed tap equals complete uncoded live bytes for each version/grant");
+        const auto tap=read_file(config.tap_dir+"/stream-"+std::to_string(id)+".rs24");
+        check(!tap.empty() && tap==live,"mixed tap equals complete uncoded live bytes for each viewer");
       }
       return out;
     };
@@ -4332,54 +3863,33 @@ void test_material_tween_peers() {
     check(mixed.stats.material_begins_accepted==2 && mixed.stats.material_steps_accepted==2 &&
       mixed.stats.material_tweens_retired==1 && mixed.stats.cancels_dropped==0,
       "mixed Hub accepts reused ID after host invalidation without unknown cancels");
-    check(mixed.stats.material_events_filtered_by_version.size()==2 &&
-      mixed.stats.material_events_filtered_by_version.at("render-stream/18")==4 &&
-      mixed.stats.material_events_filtered_by_version.at("render-stream/17")==4,
-      "mixed Hub counts two material begins and two cancels per old grant, never opt-outs");
-    for (std::uint32_t id=2;id<=5;++id) {
-      auto expected=baseline.wire.at(id);
-      const auto &plain=baseline.plain.at(id);
-      int tweens=0;
-      for (std::size_t i=1;i<plain.size();++i) {
-        const auto metadata=meta_at(plain[i],0);
-        if (!has(metadata,"\"type\":\"tween\"")) continue;
-        ++tweens;
-        // /17–/18 retain global order: material order 2 is deliberately absent.
-        auto bytes=plain[i];
-        const std::string order="\"order\":2";
-        const auto found=std::search(bytes.begin(),bytes.end(),order.begin(),order.end());
-        if (found!=bytes.end()) *(found+static_cast<std::ptrdiff_t>(order.size()-1))='3';
-        if (coding==Coding::Off) expected[i]=bytes;
-        else check(grc::rs::live_coding::encode_plain(bytes.data(),bytes.size(),&expected[i]),"encode node-only baseline with order gap");
+    check(mixed.stats.material_events_filtered_by_version.empty(),
+          "no material events filtered by wire version");
+    const auto &expected = baseline.wire.at(3);
+    const auto &actual = mixed.wire.at(3);
+    check(expected.size() > 5 && expected.size() == actual.size() &&
+              std::equal(expected.begin() + 1, expected.end(), actual.begin() + 1),
+          "the opted-out peer's resources, material updates and coding match its baseline");
+    for (std::uint32_t id : {1u, 2u}) {
+      int material_begins = 0;
+      int material_cancels = 0;
+      int ordered_restarts = 0;
+      const auto &messages = mixed.plain.at(id);
+      for (std::size_t i = 1; i < messages.size(); ++i) {
+        const auto metadata = meta_at(messages[i], 0);
+        if (!has(metadata, "\"type\":\"tween\"")) continue;
+        check(i + 1 < messages.size() &&
+                  has(meta_at(messages[i + 1], 0), "\"type\":\"transaction\""),
+              "a material tween stays adjacent to its picture after coding");
+        material_begins += has(metadata, "\"material\":7");
+        material_cancels += has(metadata, R"("op":"cancel","tween_id":"10")");
+        if (has(metadata, "\"begin_us\":2000")) {
+          ordered_restarts += has(metadata, R"("events":[{"op":"cancel","tween_id":"10")");
+        }
       }
-      const auto &actual=mixed.wire.at(id);
-      check(expected.size()==actual.size() && expected.size()>5 &&
-        std::equal(expected.begin()+1,expected.end(),actual.begin()+1),
-        "older/opt-out resources, material updates, node records and coding equal node-only baseline with global gap");
-      check(tweens==(id<=3 ? 4 : 0),"only /17 and /18 granted old peers receive node records");
-      for (std::size_t i=1;i<mixed.plain.at(id).size();++i) {
-        const auto metadata=meta_at(mixed.plain.at(id)[i],0);
-        if (!has(metadata,"\"type\":\"tween\"")) continue;
-        check(!has(metadata,"\"material\"") && !has(metadata,"\"param\"") &&
-          !has(metadata,"\"tween_id\":\"10\""),"old record has no material keys, begins or unknown cancels");
-        check(has(metadata,"\"count\":18") || has(metadata,"\"count\":16"),
-          "old record contains only two node endpoints plus pose, or pose alone");
-      }
+      check(material_begins == 2 && material_cancels == 2 && ordered_restarts == 1,
+            "each granted peer receives both material generations and their ordered cancels");
     }
-    int material_begins=0,material_cancels=0;
-    const auto &messages=mixed.plain.at(1);
-    for (std::size_t i=1;i<messages.size();++i) {
-      const auto metadata=meta_at(messages[i],0);
-      if (!has(metadata,"\"type\":\"tween\"")) continue;
-      check(i+1<messages.size() && has(meta_at(messages[i+1],0),"\"type\":\"transaction\""),
-        "mixed /19 tween stays adjacent to its picture after coding");
-      if (has(metadata,"\"material\":7")) ++material_begins;
-      if (has(metadata,"\"op\":\"cancel\",\"tween_id\":\"10\"")) ++material_cancels;
-      if (has(metadata,"\"begin_us\":2000"))
-        check(has(metadata,"\"events\":[{\"op\":\"cancel\",\"tween_id\":\"10\""),
-          "coalesced /19 receives authoritative cancel before reused material begin");
-    }
-    check(material_begins==2 && material_cancels==2,"only /19 receives both material generations and cancels");
     for (const auto &cs : mixed.sums) check(cs.transactions==(cs.connection==1 ? 4u : 5u) && cs.error_sent.empty(),
       "mixed material events consume no extra credits or transactions");
   }
@@ -4387,42 +3897,30 @@ void test_material_tween_peers() {
 
 void test_client_tweens() {
   using namespace grc::rs::tweens;
-  const auto hello = [](bool request, int version = 17) {
-    std::string h = hello7("null");
-    h.replace(h.find("render-stream/7"),std::strlen("render-stream/7"),"render-stream/"+std::to_string(version));
-    h.pop_back();
-    h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
-    if (request) h += R"(,"client_tweens":true)";
-    return h + '}';
-  };
   ControlMessage control;
   std::string error;
-  check(parse_control(hello(true),&control,&error,ProtocolVersion::V17) && control.client_tweens,
-        "tween hello accepted at /17");
-  check(!parse_control(hello(true,16),&control,&error,ProtocolVersion::V16),
-        "tween hello rejected below /17");
+  check(parse_control(tween_hello(true),&control,&error,ProtocolVersion::V24) && control.client_tweens,
+        "tween hello accepted at /24");
   for (const char *bad : {"false","null","1","\"true\""}) {
-    auto h=hello(true); h.replace(h.find("true"),4,bad);
-    check(!parse_control(h,&control,&error,ProtocolVersion::V17),"tween request must be true boolean");
+    auto h=tween_hello(true); h.replace(h.find("true"),4,bad);
+    check(!parse_control(h,&control,&error,ProtocolVersion::V24),"tween request must be true boolean");
   }
   FakeTransport transport;
-  auto tmpl=template_v6(); tmpl.version=ProtocolVersion::V17;
+  const auto tmpl = make_template();
   LiveConfig config;
   Hub hub(&transport,config,tmpl);
-  hub.on_event(opened_with(1,kSubprotocolV17),0);
-  hub.on_event(opened_with(2,kSubprotocolV17),0);
-  hub.on_event(opened_with(3,kSubprotocolV16),0);
-  hub.on_event(text(1,hello(true)),0);
-  hub.on_event(text(2,hello(false)),0);
-  hub.on_event(text(3,hello(false,16)),0);
+  hub.on_event(opened(1),0);
+  hub.on_event(opened(2),0);
+  hub.on_event(text(1,tween_hello(true)),0);
+  hub.on_event(text(2,tween_hello(false)),0);
   check(hub.tweens().on(),"hello grants activate host API");
   {
     FakeTransport held_transport;
     Hub held_hub(&held_transport,config,tmpl);
-    held_hub.on_event(opened_with(1,kSubprotocolV17),0);
-    held_hub.on_event(opened_with(2,kSubprotocolV17),0);
-    held_hub.on_event(text(1,hello(true)),0);
-    held_hub.on_event(text(2,hello(false)),0);
+    held_hub.on_event(opened(1),0);
+    held_hub.on_event(opened(2),0);
+    held_hub.on_event(text(1,tween_hello(true)),0);
+    held_hub.on_event(text(2,tween_hello(false)),0);
     auto held=captured_state(1);
     held_hub.on_frame(1,99000000,&held,1,1000);
     check(of_conn(held_transport,Sent::Binary,1).empty(),
@@ -4448,15 +3946,13 @@ void test_client_tweens() {
   hub.on_frame(1,101000000,&snapshot,1,1000);
   auto on=of_conn(transport,Sent::Binary,1);
   auto off=of_conn(transport,Sent::Binary,2);
-  auto old=of_conn(transport,Sent::Binary,3);
-  check(on.size()==3 && off.size()==2 && old.size()==2,"grant adds only one associated record");
-  if (on.size()==3 && off.size()==2 && old.size()==2) {
+  check(on.size()==3 && off.size()==2,"grant adds only one associated record");
+  if (on.size()==3 && off.size()==2) {
     check(has(meta_at(on[0].bytes,8),"\"client_tweens\":true,\"blocks\":"),"session grants before blocks");
     check(!has(meta_at(off[0].bytes,8),"client_tweens"),"opt-out session omits grant");
     check(has(meta_at(on[1].bytes,0),"\"type\":\"tween\"") &&
       has(meta_at(on[1].bytes,0),"\"begin_us\":1000"),"late begin stays keyed to creation tick");
     check(has(meta_at(on[2].bytes,0),"\"frame\":1,\"t_us\":101000,\"encoding\":"),"transaction snapshot timestamp");
-    check(off[1].bytes==old[1].bytes,"opt-out /17 transaction identical to /16 including prediction");
   }
   // Hold credit on every connection. A cancel must survive until the next eligible picture.
   hub.tweens().cancel(42,102000);
@@ -4469,12 +3965,10 @@ void test_client_tweens() {
   hub.on_frame(3,104000000,&snapshot,3,1000);
   on=of_conn(transport,Sent::Binary,1);
   off=of_conn(transport,Sent::Binary,2);
-  old=of_conn(transport,Sent::Binary,3);
-  check(on.size()==5 && off.size()==3 && old.size()==3,"credit release sends retained cancel then transaction");
-  if(on.size()==5 && off.size()==3 && old.size()==3) {
+  check(on.size()==5 && off.size()==3,"credit release sends retained cancel then transaction");
+  if(on.size()==5 && off.size()==3) {
     check(has(meta_at(on[3].bytes,0),"\"op\":\"cancel\"") &&
       has(meta_at(on[3].bytes,0),"\"t_us\":104000"),"cancel uses actual selected snapshot timestamp");
-    check(off[2].bytes==old[2].bytes,"opt-out patch unchanged while peer plays tweens");
   }
   check(hub.tweens().stats().records_sent==2,"per-connection record send counters");
   hub.on_event(closed(1,1000),3);
@@ -4489,8 +3983,8 @@ void test_client_tweens() {
   paced_config.publish_period_ns=100000000;
   paced_config.publish_target_fps=10;
   Hub paced(&paced_transport,paced_config,tmpl);
-  paced.on_event(opened_with(1,kSubprotocolV17),0);
-  paced.on_event(text(1,hello(true)),0);
+  paced.on_event(opened(1),0);
+  paced.on_event(text(1,tween_hello(true)),0);
   snapshot.tweens=std::make_shared<const Frame>(paced.tweens().snapshot(200000,resolve));
   paced.on_frame(1,200000000,&snapshot,1,1000);
   const auto stream=paced.summaries()[0].stream_id;
@@ -4514,46 +4008,33 @@ void test_client_tweens() {
   paced.finish(EndReason::Shutdown,5,310000000);
 }
 
-void test_v18_hello_range() {
-  const auto source = synthetic_block_hello(12);
-  for (int version : {16, 17, 18, 19}) {
-    // Reuse the required /12 hello fields, without an optional tween request.
-    for (int window : {0, 1, 2, 3, 8, 9}) {
-      std::string hello = source;
-      hello.replace(hello.find("render-stream/12"), 16, "render-stream/" + std::to_string(version));
-      const auto p = hello.find_first_not_of(" ", hello.find("\"credit_window\":") +
-                                              std::strlen("\"credit_window\":"));
-      hello.replace(p, 1, std::to_string(window));
-      ControlMessage message;
-      std::string error;
-      const bool ok = parse_control(hello, &message, &error,
-          version == 19 ? ProtocolVersion::V19 : version == 18 ? ProtocolVersion::V18 : version == 17 ? ProtocolVersion::V17 : ProtocolVersion::V16);
-      check(ok == (window >= 1 && window <= (version >= 18 ? 8 : 2)),
-            "version-gated hello credit range: /" + std::to_string(version) + " window " + std::to_string(window));
-      Rig rig;
-      rig.hub.on_event(opened_with(1, version == 19 ? "render-stream.19" : version == 18 ? kSubprotocolV18 : version == 17 ? kSubprotocolV17 : kSubprotocolV16), 0);
-      rig.hub.on_event(text(1, hello), 0);
-      const auto summary = rig.hub.summaries().at(0);
-      if (ok) {
-        check(summary.credit_window == static_cast<std::uint64_t>(window) &&
-                  summary.error_sent.empty(), "hub grants the version-valid requested window");
-      } else {
-        const auto closes = rig.transport.of(Sent::Close);
-        check(summary.error_sent == "protocol" && closes.size() == 1 && closes[0].code == 1002,
-              "hub refuses the version-invalid window with protocol / close 1002");
-      }
+void test_hello_window_range() {
+  for (int window : {0, 1, 2, 3, 8, 9}) {
+    const auto hello = hello24("null", window);
+    ControlMessage message;
+    const bool ok = parse_control(hello, &message, nullptr, ProtocolVersion::V24);
+    check(ok == (window >= 1 && window <= 8), "hello credit range: window " + std::to_string(window));
+    Rig rig;
+    rig.hub.on_event(opened(1), 0);
+    rig.hub.on_event(text(1, hello), 0);
+    const auto summary = rig.hub.summaries().at(0);
+    if (ok) {
+      check(summary.credit_window == static_cast<std::uint64_t>(window) &&
+                summary.error_sent.empty(), "hub grants the valid requested window");
+    } else {
+      const auto closes = rig.transport.of(Sent::Close);
+      check(summary.error_sent == "protocol" && closes.size() == 1 && closes[0].code == 1002,
+            "hub refuses the invalid window with protocol / close 1002");
     }
   }
 }
 
 void test_v24_subprotocol_and_hello() {
   FakeTransport transport;
-  Session session = template_v6();
-  session.version = ProtocolVersion::V23;
-  Hub hub(&transport, LiveConfig(), session);
+  Hub hub(&transport, LiveConfig(), make_template());
 
   hub.on_event(opened_with(1, "render-stream.24"), 0);
-  hub.on_event(text(1, tween_hello(false, 24)), 0);
+  hub.on_event(text(1, tween_hello(false)), 0);
   frame_once(hub, 1);
   hub.sync();
 
@@ -4567,32 +4048,33 @@ void test_v24_subprotocol_and_hello() {
         "the accepted /24 connection sends a /24 session and its first transaction");
 
   hub.on_event(opened_with(2, "render-stream.24"), 0);
-  hub.on_event(text(2, tween_hello(false, 23)), 0);
+  auto future_hello = kHelloSubmitted;
+  future_hello.replace(future_hello.find("render-stream/24"), sizeof("render-stream/24") - 1,
+                       "render-stream/25");
+  hub.on_event(text(2, future_hello), 0);
   const auto closed = of_conn(transport, Sent::Close, 2);
   check(closed.size() == 1 && closed[0].code == 1002,
-        "render-stream.24 rejects a render-stream/23 hello");
+        "render-stream.24 rejects a render-stream/25 hello");
 }
 
 void test_preview_demand() {
   auto hello = [](const char *grant) {
-    std::string h = hello7("null", 2);
-    h.replace(h.find("render-stream/7"), 15, "render-stream/21");
+    std::string h = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
     h.pop_back();
-    h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
     if (grant) h += std::string(",\"loading_previews\":") + grant;
     return h + "}";
   };
-  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  Session tmpl = make_template();
   tmpl.resources.inline_max_bytes = 0; tmpl.resources.delivery = Delivery::OutOfBand;
   FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
   Hub hub(&transport, cfg, tmpl);
   check(hub.preview_demand_epoch() == 0 && hub.preview_demand().requests.empty(), "ungranted demand is empty");
-  hub.on_event(opened_with(1, kSubprotocolV21), 0);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
   hub.on_event(text(1, hello(R"({"page":64,"region":32})")), 0);
-  hub.on_event(opened_with(2, kSubprotocolV21), 0);
+  hub.on_event(opened_with(2, kSubprotocolV24), 0);
   hub.on_event(text(2, hello(R"({"page":16,"region":0})")), 0);
   check(hub.preview_demand().requests.empty(), "grant alone never starts unpublished preview work");
-  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  auto snapshot = captured_state(1);
   snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
   const std::string hash(64, 'e');
   std::vector<std::function<void()>> preview_jobs;
@@ -4654,22 +4136,21 @@ void test_preview_demand() {
 
   tmpl.resources.delivery = Delivery::Inline;
   FakeTransport inline_transport; Hub inline_hub(&inline_transport,cfg,tmpl);
-  inline_hub.on_event(opened_with(1,kSubprotocolV21),0);
+  inline_hub.on_event(opened_with(1,kSubprotocolV24),0);
   inline_hub.on_event(text(1,hello(R"({"page":64,"region":32})")),0);
   inline_hub.on_frame(10,160000000,&snapshot,1,1000); inline_hub.sync();
   check(inline_hub.preview_demand().requests.empty(), "inline delivery creates no producer work");
 }
 
 void test_preview_current_candidate() {
-  std::string hello = hello7("null", 1);
-  hello.replace(hello.find("render-stream/7"), 15, "render-stream/21");
+  std::string hello = hello24("null", 1, "submitted", 16777216, "gsw-canvas");
   hello.pop_back();
-  hello += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8","loading_previews":{"page":32,"region":0}})";
-  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  hello += R"(,"loading_previews":{"page":32,"region":0}})";
+  Session tmpl = make_template();
   tmpl.resources.delivery = Delivery::OutOfBand; tmpl.resources.inline_max_bytes = 0;
   FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 1;
   Hub hub(&transport,cfg,tmpl);
-  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  auto snapshot = captured_state(1);
   snapshot.state.textures.clear(); snapshot.state.items.clear(); snapshot.payloads.clear();
   const std::string hash(64,'d');
   TextureEntry texture; texture.id = 1; texture.has_hash = texture.has_format = true;
@@ -4680,11 +4161,11 @@ void test_preview_current_candidate() {
   snapshot.payloads[hash] = std::make_shared<grc::rs::PayloadBytes>(
       grc::rs::encode_payload(5,64,32,false,pixels.data(),pixels.size()));
   auto frame = [&](std::uint64_t n) { hub.on_frame(n,n*16000000,&snapshot,n,1000); hub.sync(); };
-  hub.on_event(opened_with(1,kSubprotocolV21),0); hub.on_event(text(1,hello),0);
+  hub.on_event(opened_with(1,kSubprotocolV24),0); hub.on_event(text(1,hello),0);
   frame(1);
   const auto stalled_count = of_conn(transport,Sent::Binary,1).size();
   snapshot.state.textures.clear(); texture.id = 2; snapshot.state.textures.push_back(texture);
-  hub.on_event(opened_with(2,kSubprotocolV21),1); hub.on_event(text(2,hello),1);
+  hub.on_event(opened_with(2,kSubprotocolV24),1); hub.on_event(text(2,hello),1);
   frame(2);
   check(of_conn(transport,Sent::Binary,1).size() == stalled_count,"first preview peer stays credit stalled on old source");
   std::vector<std::function<void()>> jobs;
@@ -4711,51 +4192,43 @@ void test_preview_current_candidate() {
 }
 
 void test_flipbook_negotiation() {
-  auto hello = [](int version, const char *grants) {
-    std::string h = hello7("null", 2);
-    h.replace(h.find("render-stream/7"), 15, "render-stream/" + std::to_string(version));
+  auto hello = [](const char *grants) {
+    std::string h = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
     h.pop_back();
-    return h + R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")" + grants + "}";
+    return h + grants + "}";
   };
   const char *both = R"(,"loading_previews":{"page":64,"region":32},"client_flipbooks":true)";
   ControlMessage parsed;
   std::string why;
-  check(parse_control(hello(22, both), &parsed, &why, ProtocolVersion::V22) &&
+  check(parse_control(hello(both), &parsed, &why, ProtocolVersion::V24) &&
             parsed.client_flipbooks && parsed.loading_previews,
-        "/22 grants flip-books after loading previews");
-  check(!parse_control(hello(21, R"(,"client_flipbooks":true)"), &parsed, &why, ProtocolVersion::V21),
-        "/21 rejects the flip-book request");
+        "/24 grants flip-books after loading previews");
   for (const char *bad : {R"(,"client_flipbooks":false)", R"(,"client_flipbooks":1)",
                           R"(,"client_flipbooks":"true")",
                           R"(,"client_flipbooks":true,"loading_previews":{"page":64,"region":32})"}) {
-    check(!parse_control(hello(22, bad), &parsed, &why, ProtocolVersion::V22),
-          "/22 rejects malformed or misplaced flip-book requests");
+    check(!parse_control(hello(bad), &parsed, &why, ProtocolVersion::V24),
+          "/24 rejects malformed or misplaced flip-book requests");
   }
-  Session tmpl = template_v6();
-  tmpl.version = ProtocolVersion::V22;
+  Session tmpl = make_template();
   tmpl.resources.inline_max_bytes = 0;
   tmpl.resources.delivery = Delivery::OutOfBand;
   FakeTransport transport;
   LiveConfig cfg;
   Hub hub(&transport, cfg, tmpl);
-  hub.on_event(opened_with(1, kSubprotocolV22), 0);
-  hub.on_event(text(1, hello(22, both)), 0);
-  hub.on_event(opened_with(2, kSubprotocolV22), 0);
-  hub.on_event(text(2, hello(22, "")), 0);
-  hub.on_event(opened_with(3, kSubprotocolV21), 0);
-  hub.on_event(text(3, hello(21, "")), 0);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
+  hub.on_event(text(1, hello(both)), 0);
+  hub.on_event(opened_with(2, kSubprotocolV24), 0);
+  hub.on_event(text(2, hello("")), 0);
   check(hub.has_flipbook_viewer(), "a flip-book grant activates the capture clock");
 
-  auto snapshot = captured_v6();
-  snapshot.state.version = ProtocolVersion::V22;
+  auto snapshot = captured_state(1);
   hub.on_frame(1, 16000000, &snapshot, 1, 1000);
   hub.sync();
   check(of_conn(transport, Sent::Binary, 1).empty(),
         "a granted viewer waits for a timestamped snapshot");
   const auto off = of_conn(transport, Sent::Binary, 2);
-  const auto old = of_conn(transport, Sent::Binary, 3);
-  check(off.size() == 2 && old.size() == 2 && off[1].bytes == old[1].bytes,
-        "an ungranted /22 transaction is byte identical to /21");
+  check(off.size() == 2 && !has(meta_at(off[1].bytes, 0), R"("t_us":)"),
+        "an ungranted viewer receives an ordinary transaction without a flip-book timestamp");
 
   snapshot.flipbook_time_us = 24000;
   snapshot.flipbook_grant_epoch = hub.flipbooks().grant_epoch();
@@ -4765,24 +4238,21 @@ void test_flipbook_negotiation() {
   check(on.size() == 2 && has(meta_at(on[0].bytes, 8),
         R"("loading_previews":{"page":64,"region":32},"client_flipbooks":true,"blocks")") &&
         has(meta_at(on[1].bytes, 0), R"("t_us":24000)"),
-        "a /22 session echoes both grants and timestamps its transaction");
+        "a /24 session echoes both grants and timestamps its transaction");
   hub.on_event(closed(1, 1000), 2);
   check(!hub.has_flipbook_viewer(), "closing the last grant deactivates the capture clock");
 }
 
-std::string flipbook_hello(int version, bool grant) {
-  std::string h = hello7("null", 1);
-  h.replace(h.find("render-stream/7"), 15, "render-stream/" + std::to_string(version));
+std::string flipbook_hello(bool grant) {
+  std::string h = hello24("null", 1, "submitted", 16777216, "gsw-canvas");
   h.pop_back();
-  h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
   if (grant) h += R"(,"client_flipbooks":true)";
   return h + "}";
 }
 
 void test_presentation_transition() {
   namespace hints = grc::rs::hints;
-  Session session = template_v6();
-  session.version = ProtocolVersion::V22;
+  Session session = make_template();
   session.viewport.logical_size = {640, 360};
   session.viewport.presentation_size = session.viewport.logical_size;
   session.viewport.host_window_size = session.viewport.presentation_size;
@@ -4812,12 +4282,11 @@ void test_presentation_transition() {
     hub.hint_sinks(&out);
     return out;
   };
-  std::string granted_hello = flipbook_hello(22, true);
+  std::string granted_hello = flipbook_hello(true);
   granted_hello.insert(granted_hello.find(R"(,"client_flipbooks")"), R"(,"client_tweens":true)");
-  hub.on_event(opened_with(1, kSubprotocolV22), 0);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
   hub.on_event(text(1, granted_hello), 0);
-  auto snapshot = captured_v6();
-  snapshot.state.version = ProtocolVersion::V22;
+  auto snapshot = captured_state(1);
   snapshot.tweens = std::make_shared<const grc::rs::tweens::Frame>();
   snapshot.flipbook_time_us = 16000;
   snapshot.flipbook_grant_epoch = hub.flipbooks().grant_epoch();
@@ -4835,8 +4304,8 @@ void test_presentation_transition() {
   check(!old_messages.empty() && has(meta_at(old_messages[0].bytes, 8), session_id_field(session.session_id)),
         "original connection receives the original session ID");
   hub.on_event(text(1, ack(first.stream_id, 1, "submitted")), 2);
-  hub.on_event(opened_with(2, kSubprotocolV22), 2);
-  hub.on_event(text(2, flipbook_hello(22, false)), 2);
+  hub.on_event(opened_with(2, kSubprotocolV24), 2);
+  hub.on_event(text(2, flipbook_hello(false)), 2);
   check(!hub.wants_snapshot(2, 32000000), "presentation hold suppresses snapshot demand");
   hub.on_frame(2, 32000000, &snapshot, 2, 0);
   hub.sync();
@@ -4861,8 +4330,8 @@ void test_presentation_transition() {
             held_sinks.size() == 1 && held_sinks.front()->hinted.empty(),
         "presentation close releases old grants and hint state");
 
-  hub.on_event(opened_with(3, kSubprotocolV22), 3);
-  hub.on_event(text(3, flipbook_hello(22, false)), 3);
+  hub.on_event(opened_with(3, kSubprotocolV24), 3);
+  hub.on_event(text(3, flipbook_hello(false)), 3);
   check(hub.wants_snapshot(3, 48000000), "template swap restores snapshot demand");
   auto resized_snapshot = snapshot;
   resized_snapshot.state.default_texture_filter = Filter::Linear;
@@ -4917,8 +4386,7 @@ void test_flipbook_retention() {
   };
   const auto base = image(30);
   const auto extra = image(180);
-  auto snapshot = captured_v6();
-  snapshot.state.version = ProtocolVersion::V22;
+  auto snapshot = captured_state(1);
   snapshot.state.canvases = {golden::root_canvas({1})};
   auto initial = golden::item1_v1();
   initial.content_version = grc::rs::command_list_digest(initial.commands.vector());
@@ -4928,7 +4396,7 @@ void test_flipbook_retention() {
   snapshot.payloads = base.payloads;
 
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V22;
+  tmpl.version = ProtocolVersion::V24;
   tmpl.viewport.presentation_size = tmpl.viewport.logical_size;
   tmpl.resources.inline_max_bytes = 1 << 20;
   tmpl.resources.max_payload_bytes = tmpl.resources.inline_max_bytes;
@@ -4964,9 +4432,9 @@ void test_flipbook_retention() {
     }
     return {};
   };
-  const auto open = [&](unsigned conn, int version, bool grant) {
-    hub.on_event(opened_with(conn, version == 22 ? kSubprotocolV22 : kSubprotocolV21), 0);
-    hub.on_event(text(conn, flipbook_hello(version, grant)), 0);
+  const auto open = [&](unsigned conn, bool grant) {
+    hub.on_event(opened_with(conn, kSubprotocolV24), 0);
+    hub.on_event(text(conn, flipbook_hello(grant)), 0);
   };
   const auto frame = [&](std::uint64_t number) {
     Captured captured = snapshot;
@@ -5014,24 +4482,24 @@ void test_flipbook_retention() {
   host.cancel(94, resolve_target, alive);
   request.id = 93;
   host.begin(request, 300, resolve_target, resolve_source, alive);
-  open(1, 21, false);
-  open(2, 22, false);
-  baseline.on_event(opened_with(1, kSubprotocolV21), 0);
-  baseline.on_event(text(1, flipbook_hello(21, false)), 0);
-  baseline.on_event(opened_with(2, kSubprotocolV22), 0);
-  baseline.on_event(text(2, flipbook_hello(22, false)), 0);
+  open(1, false);
+  open(2, false);
+  baseline.on_event(opened_with(1, kSubprotocolV24), 0);
+  baseline.on_event(text(1, flipbook_hello(false)), 0);
+  baseline.on_event(opened_with(2, kSubprotocolV24), 0);
+  baseline.on_event(text(2, flipbook_hello(false)), 0);
   frame(1);
   check(!hub.has_flipbook_viewer() && !host.sample(snapshot, 1000, find_texture, read, alive) &&
             !id_lookups && !texture_reads && counter("snapshots_sampled") == 0 &&
             counter("records_sent") == 0 && counter("live_flipbooks") == 1,
         "no-grant frames do no flip-book sampling or texture work even after a begin");
-  const auto v21 = wire(1);
+  const auto first_ungranted = wire(1);
   const auto ungranted = wire(2);
-  check(v21.size() == 3 && ungranted.size() == v21.size() &&
-            ungranted[1].bytes == v21[1].bytes && ungranted[2].bytes == v21[2].bytes,
-        "before a grant, /21 and ungranted /22 carry the ordinary resource and transaction only");
+  check(first_ungranted.size() == 3 && ungranted.size() == first_ungranted.size() &&
+            ungranted[1].bytes == first_ungranted[1].bytes && ungranted[2].bytes == first_ungranted[2].bytes,
+        "before a grant, both ungranted viewers receive the ordinary resource and transaction only");
 
-  open(3, 22, true);
+  open(3, true);
   credit(1);
   credit(2);
   frame(2);
@@ -5093,7 +4561,7 @@ void test_flipbook_retention() {
         "new ordinary textures stay monotonic on the granted stream, and a replacement binds to the new command");
 
   host.cancel(93, resolve_target, alive);
-  open(4, 22, true);
+  open(4, true);
   credit(3);
   frame(5);
   check(has(meta(3, 10), R"("events":[{"op":"cancel","flipbook_id":"93"}])") &&
@@ -5103,11 +4571,11 @@ void test_flipbook_retention() {
 
   hub.finish(EndReason::Shutdown, 5, 5 * 16000000);
   hub.sync();
-  std::ofstream tap("rs22-host-flipbook.rs22", std::ios::binary);
+  std::ofstream tap("rs24-host-flipbook.rs24", std::ios::binary);
   for (const auto &message : wire(3)) {
     tap.write(reinterpret_cast<const char *>(message.bytes.data()), message.bytes.size());
   }
-  check(tap.good(), "write the capture-emitted /22 replay fixture");
+  check(tap.good(), "write the capture-emitted /24 replay fixture");
 
   books::Host idle;
   bool first_present = true;
@@ -5132,14 +4600,14 @@ void test_flipbook_retention() {
 
 void test_flipbook_budget_after_last_grant() {
   Session tmpl = make_template(Delivery::Inline);
-  tmpl.version = ProtocolVersion::V22;
+  tmpl.version = ProtocolVersion::V24;
   tmpl.viewport.presentation_size = tmpl.viewport.logical_size;
   FakeTransport transport;
   Hub hub(&transport, LiveConfig(), tmpl);
-  hub.on_event(opened_with(1, kSubprotocolV22), 0);
-  hub.on_event(text(1, flipbook_hello(22, false)), 0);
-  hub.on_event(opened_with(2, kSubprotocolV22), 0);
-  hub.on_event(text(2, flipbook_hello(22, true)), 0);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
+  hub.on_event(text(1, flipbook_hello(false)), 0);
+  hub.on_event(opened_with(2, kSubprotocolV24), 0);
+  hub.on_event(text(2, flipbook_hello(true)), 0);
   check(hub.has_flipbook_viewer(), "a granted connection is present for the extra payload");
 
   grc::rs::ServedResources served;
@@ -5169,23 +4637,19 @@ void test_flipbook_budget_after_last_grant() {
 }
 
 void test_loading_previews() {
-  auto hello = [](int version, const char *grant) {
-    std::string h = hello7("null", 2);
-    h.replace(h.find("render-stream/7"), 15, "render-stream/" + std::to_string(version));
+  auto hello = [](const char *grant) {
+    std::string h = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
     h.pop_back();
-    h += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8")";
     if (grant != nullptr) h += std::string(",\"loading_previews\":") + grant;
     return h + "}";
   };
   ControlMessage parsed;
   std::string why;
-  check(parse_control(hello(21, R"({"page":64,"region":32})"), &parsed, &why, ProtocolVersion::V21) && parsed.loading_previews,
+  check(parse_control(hello(R"({"page":64,"region":32})"), &parsed, &why, ProtocolVersion::V24) && parsed.loading_previews,
         "preview size hello accepted: " + why);
   for (const char *bad : {"true", "false", "null", "1", "\"true\"", R"({"region":32,"page":64})", R"({"page":16,"region":64})", R"({"page":8,"region":16})", R"({"page":16,"region":0,"extra":0})", R"({"page":16,"region":0,"region":16})", R"({ "page":64,"region":32})", R"({"page":64, "region":32})", R"({"p\u0061ge":64,"region":32})"})
-    check(!parse_control(hello(21, bad), &parsed, &why, ProtocolVersion::V21), "invalid preview request refused");
-  check(!parse_control(hello(20, R"({"page":64,"region":32})"), &parsed, &why, ProtocolVersion::V20), "preview hello below21 refused");
-  Session tmpl = template_v6();
-  tmpl.version = ProtocolVersion::V21;
+    check(!parse_control(hello(bad), &parsed, &why, ProtocolVersion::V24), "invalid preview request refused");
+  Session tmpl = make_template();
   tmpl.resources.inline_max_bytes = 0;
   tmpl.resources.delivery = Delivery::OutOfBand;
   FakeTransport transport;
@@ -5194,13 +4658,12 @@ void test_loading_previews() {
   const std::string hash(64, 'a');
   const std::vector<std::uint8_t> rgba{1,2,3,4};
   check(!hub.offer_preview(hash, std::nullopt, 1, 1, rgba), "ungranted hub ignores offers");
-  hub.on_event(opened_with(1, kSubprotocolV21), 0);
-  hub.on_event(text(1, hello(21, R"({"page":64,"region":32})")), 0);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
+  hub.on_event(text(1, hello(R"({"page":64,"region":32})")), 0);
   check(hub.has_preview_viewer(), "hello creates preview viewer");
   check(hub.offer_preview(hash, std::nullopt, 1, 1, rgba), "granted offer accepted");
   check(!hub.offer_preview(hash, std::nullopt, 65, 1, rgba), "oversize offer refused");
-  auto snapshot = captured_v6();
-  snapshot.state.version = ProtocolVersion::V21;
+  auto snapshot = captured_state(1);
   for (auto t : snapshot.state.textures) if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok) {
     t.has_hash = true; t.hash = hash; t.payload_bytes = 4096;
     snapshot.state.textures.set(t);
@@ -5213,25 +4676,15 @@ void test_loading_previews() {
   check(has(meta_at(bin.front().bytes, 8), "\"loading_previews\":{\"page\":64,\"region\":32},\"blocks\""), "preview grant before blocks");
   frame(2);
   check(of_conn(transport, Sent::Binary, 1).size() == 4, "preview sent once despite more transactions");
-  hub.on_event(opened_with(2, kSubprotocolV21), 2);
-  hub.on_event(text(2, hello(21, R"({"page":64,"region":32})")), 2);
+  hub.on_event(opened_with(2, kSubprotocolV24), 2);
+  hub.on_event(text(2, hello(R"({"page":64,"region":32})")), 2);
   frame(3);
   check(of_conn(transport, Sent::Binary, 2).size() == 3, "late join replays applicable preview");
-  hub.on_event(opened_with(3, kSubprotocolV21), 3);
-  hub.on_event(text(3, hello(21, nullptr)), 3);
-  hub.on_event(opened_with(4, kSubprotocolV20), 3);
-  hub.on_event(text(4, hello(20, nullptr)), 3);
+  hub.on_event(opened_with(3, kSubprotocolV24), 3);
+  hub.on_event(text(3, hello(nullptr)), 3);
   frame(4);
   const auto off = of_conn(transport, Sent::Binary, 3);
   check(off.size() == 2 && !has(meta_at(off.front().bytes, 8), "loading_previews"), "ungranted peer gets no preview");
-  const auto old = of_conn(transport, Sent::Binary, 4);
-  check(old.size() == 2 && off.size() == 2 && old[1].bytes == off[1].bytes, "ungranted21 transaction equals20 bytes");
-  auto session21 = encode_session(tmpl);
-  tmpl.version = ProtocolVersion::V20;
-  auto session20 = encode_session(tmpl);
-  std::string normalized(session21.begin(), session21.end());
-  normalized.replace(normalized.find("render-stream/21"), 16, "render-stream/20");
-  check(normalized == std::string(session20.begin(), session20.end()), "ungranted21 session equals20 apart from version");
   check(hub.preview_counters().records_sent == 2, "preview sent counter excludes ungranted");
   check(hub.preview_grants().size() == 1 && hub.preview_grants()[0].page == 64 && hub.preview_grants()[0].region == 32,
         "producer sees distinct granted sizes");
@@ -5241,7 +4694,7 @@ void test_loading_previews() {
   snapshot.state.textures.clear();
   frame(5);
   for (unsigned i = 0; i < 5; ++i) {
-    auto t = captured_v6().state.textures.front();
+    auto t = captured_state(1).state.textures.front();
     t.id = i + 1; t.kind = TextureKind::Image; t.status = TextureStatus::Ok;
     t.has_hash = true; t.hash = std::string(63,'b') + "0123456789abcdef"[i]; t.payload_bytes = 4096;
     snapshot.state.textures.push_back(t);
@@ -5256,14 +4709,14 @@ void test_loading_previews() {
   check(hub.preview_counters().records_sent - before == 5,
         "bounded remainder sends next callback without credit");
   for (int mode = 0; mode < 3; ++mode) {
-    Session policy = template_v6(); policy.version = ProtocolVersion::V21;
+    Session policy = make_template();
     policy.resources.delivery = mode == 1 ? Delivery::Inline : Delivery::OutOfBand;
     policy.resources.inline_max_bytes = mode == 2 ? 4096 : 0;
     FakeTransport sink; Hub other(&sink, cfg, policy);
-    other.on_event(opened_with(1, kSubprotocolV21), 0);
-    other.on_event(text(1, hello(21, R"({"page":64,"region":32})")), 0);
+    other.on_event(opened_with(1, kSubprotocolV24), 0);
+    other.on_event(text(1, hello(R"({"page":64,"region":32})")), 0);
     other.offer_preview(hash, std::nullopt, 1, 1, rgba);
-    auto snap = captured_v6(); snap.state.version = ProtocolVersion::V21;
+    auto snap = captured_state(1); snap.state.version = ProtocolVersion::V24;
     for (auto t : snap.state.textures) if (t.kind == TextureKind::Image && t.status == TextureStatus::Ok) {
       t.has_hash = true; t.hash = mode == 0 ? std::string(64, 'd') : hash;
       t.payload_bytes = 4096; snap.state.textures.set(t);
@@ -5287,17 +4740,16 @@ void test_loading_previews() {
 }
 
 void test_loading_preview_credit_starvation() {
-  std::string hello = hello7("null", 2);
-  hello.replace(hello.find("render-stream/7"), 15, "render-stream/21");
+  std::string hello = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
   hello.pop_back();
-  hello += R"(,"texture_encodings":"decoded","gpu_formats":"rgba8","loading_previews":{"page":64,"region":32}})";
-  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  hello += R"(,"loading_previews":{"page":64,"region":32}})";
+  Session tmpl = make_template();
   tmpl.resources.delivery = Delivery::OutOfBand; tmpl.resources.inline_max_bytes = 0;
   FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
   Hub hub(&transport, cfg, tmpl);
-  hub.on_event(opened_with(1, kSubprotocolV21), 0);
+  hub.on_event(opened_with(1, kSubprotocolV24), 0);
   hub.on_event(text(1, hello), 0);
-  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  auto snapshot = captured_state(1);
   auto frame = [&](std::uint64_t n) { hub.on_frame(n, n*16000000, &snapshot, n, 1000); hub.sync(); };
   frame(1); frame(2);
   const auto before = of_conn(transport, Sent::Binary, 1).size();
@@ -5330,23 +4782,22 @@ void test_loading_preview_credit_starvation() {
 
 void test_loading_preview_regions() {
   auto hello = [](const char *sizes) {
-    std::string h = hello7("null", 2);
-    h.replace(h.find("render-stream/7"), 15, "render-stream/21");
+    std::string h = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
     h.pop_back();
-    return h + R"(,"texture_encodings":"decoded","gpu_formats":"rgba8","loading_previews":)" + sizes + "}";
+    return h + R"(,"loading_previews":)" + sizes + "}";
   };
-  Session tmpl = template_v6(); tmpl.version = ProtocolVersion::V21;
+  Session tmpl = make_template();
   tmpl.resources.delivery = Delivery::OutOfBand; tmpl.resources.inline_max_bytes = 0;
   FakeTransport transport; LiveConfig cfg; cfg.credit_window_max = 2;
   Hub hub(&transport,cfg,tmpl);
-  hub.on_event(opened_with(1,kSubprotocolV21),0);
+  hub.on_event(opened_with(1,kSubprotocolV24),0);
   hub.on_event(text(1,hello(R"({"page":16,"region":16})")),0);
-  hub.on_event(opened_with(2,kSubprotocolV21),0);
+  hub.on_event(opened_with(2,kSubprotocolV24),0);
   hub.on_event(text(2,hello(R"({"page":64,"region":0})")),0);
   const std::string hash(64,'e'); const std::vector<std::uint8_t> rgba{1,2,3,4};
-  auto snapshot = captured_v6(); snapshot.state.version = ProtocolVersion::V21;
+  auto snapshot = captured_state(1);
   snapshot.state.textures.clear();
-  auto t = captured_v6().state.textures.front();
+  auto t = captured_state(1).state.textures.front();
   t.kind = TextureKind::Image; t.status = TextureStatus::Ok; t.has_hash = true; t.hash = hash;
   t.width = 512; t.height = 2; t.payload_bytes = 4096; snapshot.state.textures.push_back(t);
   hub.offer_preview(hash,std::nullopt,1,1,rgba,16);
@@ -5398,22 +4849,18 @@ int main(int argc, char **argv) {
   test_loading_preview_credit_starvation();
   test_client_tweens();
   test_tween_lifecycle();
-  test_tween18_lifecycle();
-  test_tween18_lifecycle(19);
   test_tween_peer_bytes();
   test_material_tween_peers();
   test_connection_observer();
   test_pm1_multimesh_buffer_f();
-  test_pm5_v11_viewer_of_v12_host();
+  test_particle_emits();
   grc::make_directories(std::string(GRC_TEST_TMP_DIR) + "/drop");
-  test_v6_and_v7_on_one_hub();
-  test_v8_connection();
-  test_v9_connection();
-  test_v10_connection();
-  test_v7_hello_token();
+  test_two_connection_grants();
+  test_live_session_features();
+  test_hello_token();
   test_preflight_attribution();
   test_control_parser();
-  test_v18_hello_range();
+  test_hello_window_range();
   test_v24_subprotocol_and_hello();
   test_null_hello_fields();
   test_hello_and_first_transaction();
@@ -5441,14 +4888,12 @@ int main(int argc, char **argv) {
   test_rate_credit_blocked_and_no_burst();
   test_rate_two_connections();
   test_records_from_base_and_target();
-  test_v11_connections();
-  test_v11_live_coding();
+  test_connections();
+  test_live_coding();
   test_hc5_formation_thread();
   test_w13_connections();
-  test_v15_hint_pins_before_first_frame();
-  test_v16_hints();
-  test_v16_hints(18);
-  test_v15_hints();
+  test_hint_pins_before_first_frame();
+  test_hint_delivery();
   std::printf("rs_live_test: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

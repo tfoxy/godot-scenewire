@@ -164,7 +164,7 @@ async function main(): Promise<void> {
       );
       const p = await browser.newPage();
       await p.goto(pageUrl);
-      const url = `https://127.0.0.1:${proxy.port}/render-stream?protocol=render-stream.13`;
+      const url = `https://127.0.0.1:${proxy.port}/render-stream?protocol=render-stream.24`;
       await p.evaluate(
         ([u, c, o]) =>
           (

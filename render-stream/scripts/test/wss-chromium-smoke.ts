@@ -54,7 +54,7 @@ function ok(cond: boolean, what: string): void {
 
 const HELLO = JSON.stringify({
   type: "hello",
-  protocol: "render-stream/7",
+  protocol: "render-stream/24",
   receiver: "wss-chromium-smoke",
   receiver_kind: "gsw-canvas",
   credit_stage: "submitted",
@@ -67,6 +67,8 @@ const HELLO = JSON.stringify({
   presentation_css_w: 640,
   presentation_css_h: 360,
   dpr_milli: 1000,
+  texture_encodings: "decoded",
+  gpu_formats: "rgba8",
 });
 
 const PAGE = `<!doctype html><meta charset="utf-8"><title>wss smoke</title><script>
@@ -74,7 +76,7 @@ window.wsSmoke = (url, hello) => new Promise((done) => {
   const st = { url, opened: false, error: null, messages: 0, bytes: [], close: null, openMs: null };
   const t0 = performance.now();
   let ws;
-  try { ws = new WebSocket(url, "render-stream.7"); } catch (e) { st.error = String(e); done(st); return; }
+  try { ws = new WebSocket(url, "render-stream.24"); } catch (e) { st.error = String(e); done(st); return; }
   ws.binaryType = "arraybuffer";
   ws.onopen = () => { st.opened = true; st.openMs = performance.now() - t0; ws.send(hello); };
   ws.onmessage = (e) => { if (typeof e.data !== "string") { st.messages++; st.bytes.push(new Uint8Array(e.data)); } };
@@ -147,7 +149,7 @@ function tapShas(dir: string): string[] {
   const tap = join(dir, "tap");
   if (!existsSync(tap)) return [];
   return readdirSync(tap)
-    .filter((f) => /^stream-\d+\.rs2$/.test(f))
+    .filter((f) => /^stream-\d+\.rs24$/.test(f))
     .map((f) =>
       createHash("sha256")
         .update(readFileSync(join(tap, f)))

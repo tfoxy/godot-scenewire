@@ -68,7 +68,7 @@ function setup(
   vi.stubGlobal("fetch", fetch);
   const t = createWebSocketTransport({ createWorker, ...options })(
     { url: "ws://localhost/s", resourceBase },
-    "render-stream.13",
+    "render-stream.24",
     { open() {}, message() {}, close() {} },
   );
   const request = (signal = new AbortController().signal) =>

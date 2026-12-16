@@ -125,8 +125,8 @@ int main(int argc, char **argv) {
   CarrierServices services;
   services.config["wt_listen"] = "127.0.0.1:0";
   services.config["path"] = "/render-stream";
-  services.config["subprotocols"] = "render-stream.13,render-stream.7,render-stream.6";
-  services.config["hello_token_subprotocols"] = "render-stream.7,render-stream.13";
+  services.config["subprotocols"] = "render-stream.24";
+  services.config["hello_token_subprotocols"] = "render-stream.24";
   services.config["max_inbound_text"] = "4096";
   services.config["max_queued_bytes"] = "67108864";
   services.config["wt_cert"] = "self";

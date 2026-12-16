@@ -1299,7 +1299,7 @@ async function runG5d(
     ),
     check(
       "lowering-predictions",
-      "on the capture, Line2D is one triangle array of the predicted vertex/index/colour/UV counts and count -1, the dashed line one multiline of 16 points, the unfilled rect and circle closed polylines of 5 and 65 points, at every settle frame; L2's command is identical across step 3 although it redraws (Line2D.antialiased is unused)",
+      "on the capture, Line2D is one triangle array of the predicted vertex/index/colour/UV counts and count -1, the dashed line one multiline of 16 points, the unfilled rect and circle closed polylines of 5 and 65 points, at every settle frame; switching Line2D.antialiased at step 3 leaves L2's command and command digest unchanged",
       lowering.problems,
       Object.entries(lowering.measured)
         .map(([k, v]) => `${k}: ${v}`)

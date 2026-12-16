@@ -27,7 +27,7 @@ function setup(resourceHints = false) {
   });
   const h = harness(2, { applyOn: "frame", resourceHints }, new WorkerCore(), {
     ...ENDPOINT,
-    protocol: 16,
+    protocol: 24,
   });
   h.loop.connect();
   const t = h.last();

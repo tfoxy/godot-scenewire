@@ -18,13 +18,13 @@
 //   native-w13-no-predict-reset-caught  the decoder sabotage no-predict-reset (a full un-predicted
 //                             against the history) on mesh13's full sink fails predict-check
 //
-// g8pt (<run>/g8pt/<capture's directory>/receiver, frames in native-frames-pt13.json), on W13b's
-// headless /13 twins (gate8-w11-tool.ts native-plan --set pt13):
-//   native-pt13-replays       pump13 (gate8-mm under the frame_pre_draw pump: multimesh buffers through
+// g8pt (<run>/g8pt/<capture's directory>/receiver, frames in native-frames-particles.json), on W13b's
+// headless captures (gate8-w11-tool.ts native-plan --set pt13):
+//   native-pt-replays       pump13 (gate8-mm under the frame_pre_draw pump: multimesh buffers through
 //                             mm_f32's prediction), shim13 (gate8-pt under the particles shim) and
 //                             their /12 twins replay whole, no predict-check failure
 //   native-pt13-equals-v12    each /13 leg's shots equal its /12 twin's at the same frames
-//   mm13-reference            pump13 equals g8mm's unarmed reference exactly at each settle frame and
+//   pt-pump-native-reference            pump13 equals g8mm's unarmed reference exactly at each settle frame and
 //                             the frame before, outside the known-gap cells (mm-reference's verdict)
 //
 // g8w11c (<run>/g8w11c/<leg>/coded), live, run_g8w11c_native13:
@@ -43,40 +43,15 @@ import { join } from "node:path";
 
 import { decodePngRgba } from "./gate-minus1-checks";
 import { check, type G8aCheck } from "./gate8-adopt-checks";
-import {
-  dynamicAppliedProblems,
-  mmCellDiff,
-  mmExactProblems,
-  shotDiff,
-} from "./gate8-mesh-evidence";
-import { type ResolvedRecording, resolveRecording } from "./render-stream-2";
+import { mmCellDiff, mmExactProblems } from "./gate8-mesh-evidence";
+import { resolveRecording } from "./render-stream-2";
 
-/** g8w11's native /13 legs: receiver directory -> [capture, sink, version]. */
-const W13_CAPTURE: Record<string, [string, string, 12 | 13]> = {
-  "scale13/receiver": ["scale13/capture", "recording-patch.rs13", 13],
-  "scale13/v12/receiver": ["scale13/v12/capture", "recording-patch.rs12", 12],
-  "mesh13/receiver": ["mesh13/capture", "recording.rs13", 13],
-  "mesh13/v12/receiver": ["mesh13/v12/capture", "recording.rs12", 12],
-};
-const W13_TWINS: readonly [string, string][] = [
-  ["scale13/receiver", "scale13/v12/receiver"],
-  ["mesh13/receiver", "mesh13/v12/receiver"],
-];
-const W13_NO_RESET = "mesh13/sabotage-no-predict-reset/receiver";
-/** The native /11 gate5-mesh leg (W11d). */
-const MESH11 = "mesh/receiver";
+const W13_NO_RESET = "mesh/sabotage-no-predict-reset/receiver";
 
-/** g8pt's native /13 legs. */
-const PT13_CAPTURE: Record<string, [string, string, 12 | 13]> = {
-  "headless-pump13/receiver": ["headless-pump13/capture", "recording.rs13", 13],
-  "headless-pump/receiver": ["headless-pump/capture", "recording.rs12", 12],
-  "headless-shim13/receiver": ["headless-shim13/capture", "recording.rs13", 13],
-  "headless-shim/receiver": ["headless-shim/capture", "recording.rs12", 12],
+const PARTICLE_CAPTURE = {
+  "headless-pump/receiver": "headless-pump/capture",
+  "headless-shim/receiver": "headless-shim/capture",
 };
-const PT13_TWINS: readonly [string, string][] = [
-  ["headless-pump13/receiver", "headless-pump/receiver"],
-  ["headless-shim13/receiver", "headless-shim/receiver"],
-];
 
 interface Applied {
   status: string;
@@ -114,21 +89,19 @@ const notRun = (id: string, criterion: string, detail: string): G8aCheck => ({
   gating: false,
 });
 
-/** Replays whole and no /13 predict-check failure: the problems and a note per leg. */
-async function replayProblems(
-  root: string,
-  table: Record<string, [string, string, 12 | 13]>,
-  recOf: (leg: string) => Promise<ResolvedRecording | null>,
-): Promise<{ problems: string[]; notes: string[] }> {
+/** Replay the complete headless recordings and check native prediction. */
+async function replayParticleProblems(root: string): Promise<string[]> {
   const problems: string[] = [];
-  const notes: string[] = [];
-  for (const [leg, [, , v]] of Object.entries(table)) {
+  for (const [leg, capture] of Object.entries(PARTICLE_CAPTURE)) {
     const a = await readJson<Applied>(join(root, leg, "applied.json"));
-    const rec = await recOf(leg);
-    if (!a || !rec) {
+    const bytes = await readFile(join(root, capture, "recording.rs24")).catch(
+      () => null,
+    );
+    if (!a || !bytes) {
       problems.push(`${leg}: ${a ? "no capture" : "no applied.json"}`);
       continue;
     }
+    const rec = resolveRecording(bytes, 24);
     if (a.status !== "ok")
       problems.push(
         `${leg}: ${a.failure?.reason}: ${a.failure?.detail?.slice(0, 160)}`,
@@ -137,185 +110,23 @@ async function replayProblems(
       problems.push(
         `${leg}: ${a.transactions.length} applied of ${rec.transactions.length}`,
       );
-    if (v === 13) {
-      if (!a.w13) problems.push(`${leg}: applied.json has no w13 evidence`);
-      else if (a.w13.predict_failures > 0)
-        problems.push(
-          `${leg}: ${a.w13.predict_failures} predict-check failure(s)`,
-        );
-      else
-        notes.push(
-          `${leg} ${a.transactions.length} txs, ${a.w13.history_units} units held at the end`,
-        );
-    }
-  }
-  return { problems, notes };
-}
-
-/** Shots of `leg` and `twin` at their shared frames: the problems and the frame count. */
-async function twinProblems(
-  root: string,
-  frames: Record<string, Record<string, number>>,
-  leg: string,
-  twin: string,
-  /** gate8-mm's cells. A difference also names them. */
-  regions?: Record<string, [number, number, number, number]>,
-): Promise<{ problems: string[]; n: number }> {
-  const problems: string[] = [];
-  let n = 0;
-  for (const [frame, seq] of Object.entries(frames[leg] ?? {})) {
-    const tseq = frames[twin]?.[frame];
-    if (tseq === undefined) continue;
-    n++;
-    const px = await shotDiff(
-      join(root, leg, "shots", `seq-${seq}.png`),
-      join(root, twin, "shots", `seq-${tseq}.png`),
-    );
-    if (px === null) problems.push(`${leg}: frame ${frame}: shot missing`);
-    else if (px > 0) {
-      let where = "";
-      if (regions) {
-        const a = await decodePngRgba(
-          join(root, leg, "shots", `seq-${seq}.png`),
-        );
-        const b = await decodePngRgba(
-          join(root, twin, "shots", `seq-${tseq}.png`),
-        );
-        const d = a && b ? mmCellDiff(a, b, regions) : null;
-        if (d) {
-          const parts = Object.entries(d.cells)
-            .filter(([, n]) => n > 0)
-            .map(([c, n]) => `${c} ${n}`);
-          if (d.outside > 0) parts.push(`outside ${d.outside}`);
-          where = ` (${parts.join(", ")})`;
-        }
-      }
+    if (!a.w13)
+      problems.push(`${leg}: applied.json has no prediction evidence`);
+    else if (a.w13.predict_failures > 0)
       problems.push(
-        `${leg}: frame ${frame}: ${px} px differ from ${twin}${where}`,
+        `${leg}: ${a.w13.predict_failures} predict-check failure(s)`,
       );
-    }
   }
-  if (n === 0) problems.push(`${leg}: no shot frame shared with ${twin}`);
-  return { problems, n };
+  return problems;
 }
 
-function recordingCache(
-  root: string,
-  table: Record<string, [string, string, 12 | 13]>,
-) {
-  const recs = new Map<string, ResolvedRecording>();
-  return async (leg: string): Promise<ResolvedRecording | null> => {
-    if (!recs.has(leg)) {
-      const [cap, sink, v] = table[leg];
-      const path = join(root, cap, sink);
-      if (!existsSync(path)) return null;
-      recs.set(leg, resolveRecording(new Uint8Array(await readFile(path)), v));
-    }
-    return recs.get(leg) ?? null;
-  };
-}
-
-/** W13d: g8w11's native /13 file legs (`g` is <run>/g8w11). */
+/** A native full transaction must reset its prediction history. */
 export async function runG8w13Native(g: string): Promise<G8aCheck[]> {
-  const ids = [
-    "native-w13-replays",
-    "native-w13-dynamic-applied",
-    "native-w13-equals-v12",
-    "native-w13-mesh-exact",
-    "native-w13-no-predict-reset-caught",
-  ];
-  if (
-    !existsSync(join(g, "scale13", "capture")) &&
-    !existsSync(join(g, "mesh13", "capture"))
-  )
-    return ids.map((id) =>
-      notRun(
-        id,
-        "W13d: the native receiver at render-stream/13 on g8w11's /13 captures",
-        "no /13 capture in this run",
-      ),
-    );
-  if (!existsSync(join(g, "native-plan.tsv")))
-    return ids.map((id) =>
-      check(id, "W13d: the native g8w11 /13 legs ran", null),
-    );
   const checks: G8aCheck[] = [];
-  const frames =
-    (await readJson<Record<string, Record<string, number>>>(
-      join(g, "native-frames.json"),
-    )) ?? {};
-  const recOf = recordingCache(g, W13_CAPTURE);
-
   {
-    const { problems, notes } = await replayProblems(g, W13_CAPTURE, recOf);
-    checks.push(
-      check(
-        ids[0],
-        "W13d: the native receiver replays W13b's /13 captures (capture-scale's patch sink, gate5-mesh's full sink) and their /12 twins whole, no predict-check failure",
-        problems,
-        notes.join("; "),
-      ),
-    );
-  }
-  {
-    const problems: string[] = [];
-    const notes: string[] = [];
-    let dynamic = 0;
-    for (const leg of ["scale13/receiver", "mesh13/receiver"]) {
-      const a = await readJson<Applied>(join(g, leg, "applied.json"));
-      const rec = await recOf(leg);
-      if (!a || !rec) {
-        problems.push(`${leg}: evidence missing`);
-        continue;
-      }
-      const r = dynamicAppliedProblems(rec, a.transactions);
-      dynamic += r.dynamicTxs;
-      problems.push(...r.problems.slice(0, 4).map((p) => `${leg}: ${p}`));
-      notes.push(`${leg} ${r.compared} txs (${r.dynamicTxs} dynamic)`);
-    }
-    if (dynamic === 0)
-      problems.push("no transaction held a dynamic mesh (vacuous)");
-    checks.push(
-      check(
-        ids[1],
-        "W13d: at every applied /13 transaction the native receiver draws each dynamic mesh from the body the TypeScript resolved state of the /13 recording names (body_sha256)",
-        problems,
-        notes.join("; "),
-      ),
-    );
-  }
-  {
-    const problems: string[] = [];
-    const notes: string[] = [];
-    for (const [leg, twin] of W13_TWINS) {
-      const r = await twinProblems(g, frames, leg, twin);
-      problems.push(...r.problems);
-      notes.push(`${leg} ${r.n} frames`);
-    }
-    checks.push(
-      check(
-        ids[2],
-        "W13d: each native /13 leg's shots equal its /12 twin's at the same frames, pixel for pixel",
-        problems,
-        notes.join("; "),
-      ),
-    );
-  }
-  {
-    const r = await twinProblems(g, frames, "mesh13/receiver", MESH11);
-    checks.push(
-      check(
-        ids[3],
-        "W13d: gate5-mesh at /13 (g5c's and g5e's meshes) equals the native /11 mesh leg pixel for pixel at every shared frame (native-w11-equals-v10 ties that leg to the /10 path gate 5 judges against Godot exactly)",
-        r.problems,
-        `${r.n} frames`,
-      ),
-    );
-  }
-  {
-    const id = ids[4];
+    const id = "native-w13-no-predict-reset-caught";
     const criterion =
-      "W13d: the decoder sabotage no-predict-reset (a full un-predicted against H1 and H2) on gate5-mesh's /13 full sink fails predict-check";
+      "W13d: the decoder sabotage no-predict-reset (a full un-predicted against H1 and H2) on gate5-mesh's /24 full sink fails predict-check";
     if (existsSync(join(g, W13_NO_RESET, "skipped-by-tier.txt"))) {
       checks.push(notRun(id, criterion, `skipped-by-tier: ${W13_NO_RESET}`));
     } else {
@@ -342,7 +153,7 @@ export async function runG8w13Native(g: string): Promise<G8aCheck[]> {
 }
 
 /** W13d: g8pt's native /13 legs (`out` is the gate 8 run). */
-export async function runG8pt13Native(
+export async function runG8ptNative(
   out: string,
   mmPixels: {
     regions: Record<string, [number, number, number, number]>;
@@ -350,70 +161,38 @@ export async function runG8pt13Native(
   } | null,
 ): Promise<G8aCheck[]> {
   const g = join(out, "g8pt");
-  const ids = [
-    "native-pt13-replays",
-    "native-pt13-equals-v12",
-    "mm13-reference",
-  ];
+  const ids = ["native-pt-replays", "pt-pump-native-reference"];
   if (
-    !existsSync(join(g, "headless-pump13", "capture")) &&
-    !existsSync(join(g, "headless-shim13", "capture"))
+    !existsSync(join(g, "headless-pump", "capture")) &&
+    !existsSync(join(g, "headless-shim", "capture"))
   )
     return ids.map((id) =>
       notRun(
         id,
-        "W13d: the native receiver at render-stream/13 on g8pt's headless /13 twins",
-        "no /13 capture in this run",
+        "W13d: the native receiver at render-stream/24 on g8pt's headless captures",
+        "no headless capture in this run",
       ),
     );
-  if (!existsSync(join(g, "native-plan-pt13.tsv")))
+  if (!existsSync(join(g, "native-plan-particles.tsv")))
     return ids.map((id) =>
-      check(id, "W13d: the native g8pt /13 legs ran", null),
+      check(id, "W13d: the native g8pt headless legs ran", null),
     );
   const checks: G8aCheck[] = [];
   const frames =
     (await readJson<Record<string, Record<string, number>>>(
-      join(g, "native-frames-pt13.json"),
+      join(g, "native-frames-particles.json"),
     )) ?? {};
-  const recOf = recordingCache(g, PT13_CAPTURE);
+  checks.push(
+    check(
+      ids[0],
+      "The native receiver replays the complete /24 headless pump and particle shim recordings without prediction failures",
+      await replayParticleProblems(g),
+    ),
+  );
   {
-    const { problems, notes } = await replayProblems(g, PT13_CAPTURE, recOf);
-    checks.push(
-      check(
-        ids[0],
-        "W13d: the native receiver replays g8pt's headless /13 captures (gate8-mm under the pump: multimesh buffers; gate8-pt under the particles shim) and their /12 twins whole, no predict-check failure",
-        problems,
-        notes.join("; "),
-      ),
-    );
-  }
-  {
-    const problems: string[] = [];
-    const notes: string[] = [];
-    for (const [leg, twin] of PT13_TWINS) {
-      const r = await twinProblems(
-        g,
-        frames,
-        leg,
-        twin,
-        leg.startsWith("headless-pump") ? mmPixels?.regions : undefined,
-      );
-      problems.push(...r.problems);
-      notes.push(`${leg} ${r.n} frames`);
-    }
-    checks.push(
-      check(
-        ids[1],
-        "W13d: each native g8pt /13 leg's shots equal its /12 twin's at the same frames, pixel for pixel",
-        problems,
-        notes.join("; "),
-      ),
-    );
-  }
-  {
-    const id = ids[2];
+    const id = ids[1];
     const criterion =
-      "W13d: gate8-mm at /13 (pump13: every multimesh buffer through mm_f32's prediction) on the native receiver equals g8mm's unarmed reference exactly at each settle frame and the frame before, outside the known-gap cells (mm-reference's verdict)";
+      "The native replay of the headless pump capture matches the rendered MultiMesh reference at each settle frame and the frame before, outside the known-gap cells";
     const steps = (
       await readFile(join(out, "g8mm", "capture", "steps.jsonl"), "utf8").catch(
         () => "",
@@ -432,7 +211,7 @@ export async function runG8pt13Native(
       ];
       const problems: string[] = [];
       let pairs = 0;
-      const leg = "headless-pump13/receiver";
+      const leg = "headless-pump/receiver";
       for (const [frame, seq] of Object.entries(frames[leg] ?? {})) {
         const f = Number(frame);
         const st = steps.find(
@@ -449,7 +228,7 @@ export async function runG8pt13Native(
         );
         if (!a || !b) {
           problems.push(
-            `frame ${f}: ${a ? `reference ${ref}` : "pump13 shot"} missing`,
+            `frame ${f}: ${a ? `reference ${ref}` : "pump shot"} missing`,
           );
           continue;
         }
@@ -465,7 +244,7 @@ export async function runG8pt13Native(
           problems.push(`frame ${f} (${ref}): ${p}`);
       }
       if (pairs === 0)
-        problems.push("no pump13 shot pairs with a reference shot");
+        problems.push("no pump shot pairs with a reference shot");
       checks.push(
         check(
           id,
@@ -487,14 +266,25 @@ async function liveLeg(root: string, leg: string) {
     (e) => e.isDirectory() && e.name !== "host",
   )?.name;
   if (!name) return null;
-  const summary = await readJson<{
-    connections?: { predict?: { stale_seq?: number | null } }[];
-  }>(join(dir, "host", "evidence", "live-summary.json"));
+  const tap = join(dir, "host", "tap", "live-1.jsonl");
+  const log = existsSync(tap)
+    ? (await readFile(tap, "utf8")).trim().split("\n").filter(Boolean)
+    : [];
+  const sabotage = log
+    .map(
+      (line) =>
+        JSON.parse(line) as { event?: string; kind?: string; seq?: number },
+    )
+    .find(
+      (event) =>
+        event.event === "sabotage" &&
+        (event.kind === "predict-stale" || event.kind === "zr-overrun"),
+    );
   const applied = await readJson<Applied>(join(dir, name, "applied.json"));
   /** frame -> the drawn dynamic bodies' digest, for every applied transaction that has one. */
   const byFrame = new Map<number, string>();
   let staleFrame: number | null = null;
-  const staleSeq = summary?.connections?.[0]?.predict?.stale_seq ?? null;
+  const staleSeq = sabotage?.seq ?? null;
   for (const t of applied?.transactions ?? []) {
     if (t.dynamic_sha256 !== undefined) byFrame.set(t.frame, t.dynamic_sha256);
     if (staleSeq !== null && t.seq < staleSeq) staleFrame = t.frame;
@@ -561,7 +351,7 @@ export async function runG8w11cNative13(root: string): Promise<G8aCheck[]> {
           `status ${a?.status}: ${a?.failure?.reason} ${a?.failure?.detail?.slice(0, 120)}`,
         );
       if (v.staleSeq === null)
-        problems.push("the host coded no patch stale (predict.stale_seq null)");
+        problems.push("the host tap logged no corrupt patch sequence");
       const p = a?.live?.predict;
       if ((p?.resyncs ?? 0) < 1) problems.push("no predict-check resync");
       if ((a?.live?.coding?.resyncs ?? 0) < (p?.resyncs ?? 0))

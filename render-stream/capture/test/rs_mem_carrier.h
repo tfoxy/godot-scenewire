@@ -20,7 +20,7 @@ namespace test {
 struct MemCarrierOptions {
   std::string name = "mem";
   int connections = 1;
-  std::string subprotocol = "render-stream.7";
+  std::string subprotocol = "render-stream.24";
   std::string hello;  // the first text message on every connection
   std::string fault;  // "" | "double-release"
   std::string out_dir;

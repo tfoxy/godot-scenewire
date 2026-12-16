@@ -797,9 +797,8 @@ const TEX_IDS = new Map([
   ["TEX9", 3],
 ]);
 
-/** A /4 recording whose settle transactions carry exactly expected.json's calls as commands
- * (ids 2.. by creation order), the three textures, no unsupported entry, and every item's
- * content_version bumped at each of its redraws. */
+/** A protocol 24 recording whose settle transactions carry exactly expected.json's calls as
+ * commands (ids 2.. by creation order), the three textures and no unsupported entry. */
 function syntheticCapture(
   expected: Gate5Expected,
 ): Pick<Gate3CaptureEvaluation, "result_class" | "reasons" | "full"> {
@@ -816,8 +815,10 @@ function syntheticCapture(
     })),
   ];
   const transactions = expected.steps.map((s, k) => {
-    for (const name of s.redraws)
+    for (const name of s.redraws) {
+      if (s.step === 3 && name === "L2") continue;
       versions.set(name, (versions.get(name) ?? 0) + 2);
+    }
     const items = expected.creation_order.map((name, j) => ({
       id: j + 2,
       content_version: versions.get(name) ?? 0,
@@ -990,6 +991,15 @@ function geometryCommandCases(expected: Gate5Expected): void {
   passes(
     "lowering-predictions",
     evaluateLoweringPredictions(expected, good.full).problems,
+  );
+  const digest = clone(good.full);
+  digest.transactions[3].meta.items[
+    expected.creation_order.indexOf("L2")
+  ].content_version += 1;
+  fails(
+    "lowering-predictions (Line2D's command digest changes at step 3)",
+    evaluateLoweringPredictions(expected, digest).problems,
+    "expected a stable command digest",
   );
   const l2 = clone(good.full);
   commandAt<{ points: number[][] }>(expected, l2, 3, "L2", 0).points[0][0] = 9;

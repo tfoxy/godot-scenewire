@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { summarizeRecording } from "./gate0-checks";
 import { stateKey } from "./gate1-live-checks";
 import { runScaleMirrorChecks } from "./gate8-scale-checks";
-import { decodeRecord, splitRecords } from "./render-stream-2";
+import {
+  decodeRecord,
+  resolveRecording,
+  splitRecords,
+} from "./render-stream-2";
 
 const out = process.argv[2];
 if (!out) throw new Error("hc1-checks: pass the run-hc1.sh output directory");
@@ -89,19 +93,19 @@ const viewer = (leg: string) =>
   json<ViewerJson>(join(out, leg, "viewer", "null-receiver.json"));
 const snapshots = (leg: string): number =>
   perf(leg)?.histograms?.snapshot_us?.count ?? -1;
-const tapTransactions = (leg: string) => {
+const tapRecording = (leg: string) => {
   const dir = join(out, leg, "tap");
   const file = existsSync(dir)
-    ? readdirSync(dir).find((f) => /\.rs\d+$/.test(f))
+    ? readdirSync(dir).find((f) => /^stream-\d+\.rs24$/.test(f))
     : undefined;
-  if (!file) return [];
+  if (!file) return null;
   return summarizeRecording(
     join(dir, file),
     new Uint8Array(readFileSync(join(dir, file))),
-  ).transactions;
+  );
 };
 const sinkTransactions = (leg: string) => {
-  const file = join(out, leg, "recording-full.rs8");
+  const file = join(out, leg, "recording-full.rs24");
   return existsSync(file)
     ? summarizeRecording(file, new Uint8Array(readFileSync(file))).transactions
     : [];
@@ -176,7 +180,7 @@ function lateJoin(
   const first = v?.first_tx;
   if (!first) problems.push(`${leg}: the viewer received no transaction`);
   else {
-    const tap = tapTransactions(leg)[0];
+    const tap = tapRecording(leg)?.transactions[0];
     const sink = sinkTransactions(sinkLeg);
     const full = sameFrame
       ? sink.find((t) => t.meta.frame === first.frame)
@@ -225,13 +229,14 @@ lateJoin(
   false,
   false,
 );
-lateJoin(
-  "sabotage-pin-late-caught",
-  "sabotage-pin-late",
-  "ref-static",
-  false,
-  true,
-);
+if (!existsSync(join(out, "sabotage-pin-late", "skipped-by-tier.txt")))
+  lateJoin(
+    "sabotage-pin-late-caught",
+    "sabotage-pin-late",
+    "ref-static",
+    false,
+    true,
+  );
 
 // The hook-log-on legs' serve events: nothing is pinned before the viewer's first callback.
 {
@@ -253,7 +258,7 @@ lateJoin(
   );
 }
 
-// HC2: the /11 re-record legs. Each patch transaction's items, with
+// HC2: the re-record legs. Each patch transaction's items, with
 // whether they carry commands and their content_version against the last one published.
 interface RrTx {
   frame: number;
@@ -263,13 +268,13 @@ interface RrTx {
   cvMoved: number;
 }
 function rrTrace(leg: string): RrTx[] | null {
-  const file = join(out, leg, "recording-patch.rs11");
+  const file = join(out, leg, "recording-patch.rs24");
   if (!existsSync(file)) return null;
-  const split = splitRecords(new Uint8Array(readFileSync(file)), 11);
+  const split = splitRecords(new Uint8Array(readFileSync(file)), 24);
   const cv = new Map<number, number>();
   const txs: RrTx[] = [];
   for (let i = 1; i < split.records.length; i++) {
-    const meta = decodeRecord(split.records[i], 11).record?.meta;
+    const meta = decodeRecord(split.records[i], 24).record?.meta;
     if (meta?.type !== "transaction") continue;
     const full = meta.encoding === "full";
     if (full) cv.clear();
@@ -294,7 +299,7 @@ function rrTrace(leg: string): RrTx[] | null {
 }
 const rrSkipped = (leg: string): boolean =>
   existsSync(join(out, leg, "skipped-by-tier.txt"));
-// result.json stream.gate8.content_version (entry.cpp, /11 file streams).
+// result.json stream.gate8.content_version (entry.cpp).
 const cvCounters = (leg: string) =>
   json<ResultJson>(join(out, leg, "evidence", "result.json"))?.stream?.gate8
     ?.content_version;
@@ -309,7 +314,7 @@ function cvStable(leg: string): string[] {
   const problems: string[] = [];
   const txs = rrTrace(leg);
   const c = cvCounters(leg);
-  if (!txs) return [`${leg}: no recording-patch.rs11`];
+  if (!txs) return [`${leg}: no recording-patch.rs24`];
   const first = txs.find((t) => t.full);
   const patches = steady(txs);
   if (!first) problems.push(`${leg}: no full transaction`);
@@ -342,7 +347,7 @@ function rerecordUnequal(leg: string): string[] {
   const txs = rrTrace(leg);
   const c = cvCounters(leg);
   const varied = scaleReport(leg)?.redraws_varied;
-  if (!txs) return [`${leg}: no recording-patch.rs11`];
+  if (!txs) return [`${leg}: no recording-patch.rs24`];
   const first = txs.find((t) => t.full);
   const patches = steady(txs);
   if (patches.length < 100)
@@ -434,7 +439,7 @@ const meshDynamic = (leg: string) =>
     `dyn-off: 0 dynamic-surface hashes, 0 hook re-hashes, ${off?.mirror_payload_copies} COW copies over ${dOff?.content_changes} content changes; dyn-on: ${on?.mirror_dynamic_surfaces} dynamic-surface hashes, ${on?.hook_region_rehashes} hook re-hashes`,
   );
 }
-// dyn-wire-log-independent: the hook log does not move the /11 wire (cmp-rec --tree, run-hc1.sh).
+// dyn-wire-log-independent: the hook log does not change the wire (cmp-rec --tree, run-hc1.sh).
 {
   const problems: string[] = [];
   const rc = existsSync(join(out, "dyn-cmp.exit"))
@@ -457,70 +462,38 @@ const meshDynamic = (leg: string) =>
   add(
     "dyn-wire-log-independent",
     problems,
-    `${identical} /11 recordings identical with the hook log off and on`,
+    `${identical} protocol 24 recordings identical with the hook log off and on`,
   );
 }
-// late-join-v8-on-v11: a /8 viewer on a /11 host (hook log off) is a hash reader. Every mesh
-// surface of every transaction it was sent names a real SHA-256, and its first-transaction GETs
-// all answer 200 with bodies that hash to their names.
-function lateDynV8(leg: string): string[] {
-  const problems: string[] = [];
-  const first = viewer(leg)?.first_tx;
-  const h = meshHashes(leg);
-  if (!first) return [`${leg}: the viewer received no transaction`];
-  if (!(first.frame > 60))
-    problems.push(
-      `${leg}: the viewer joined at frame ${first.frame} (not late)`,
-    );
-  if (first.hashes < 10)
-    problems.push(`${leg}: only ${first.hashes} payloads to fetch`);
-  const bad = Object.entries(first.statuses).filter(([k]) => k !== "200");
-  if (bad.length > 0)
-    problems.push(`${leg}: GET statuses ${JSON.stringify(first.statuses)}`);
-  if (first.bad_sha > 0)
-    problems.push(`${leg}: ${first.bad_sha} bodies do not hash to their name`);
-  let surfaces = 0;
-  let notSha = 0;
-  for (const t of tapTransactions(leg)) {
-    for (const m of t.meta.meshes ?? []) {
-      for (const s of m.surfaces ?? []) {
-        surfaces++;
-        if (typeof s.hash !== "string" || !/^[0-9a-f]{64}$/.test(s.hash))
-          notSha++;
-      }
-    }
-  }
-  if (surfaces < 10)
-    problems.push(
-      `${leg}: only ${surfaces} mesh surfaces in the viewer's transactions`,
-    );
-  if (notSha > 0)
-    problems.push(
-      `${leg}: ${notSha} of ${surfaces} mesh surface hashes are not SHA-256s`,
-    );
-  if (!h || !(h.mirror_dynamic_surfaces > 0))
-    problems.push(
-      `${leg}: ${h?.mirror_dynamic_surfaces} dynamic-surface hashes (the /8 viewer reads them)`,
-    );
-  return problems;
-}
+// The log-off join also covers dynamic mesh bodies on their first full transaction.
+lateJoin("late-join-served-dynamic", "late-dyn", "late-dyn", true, false);
 {
-  const problems = lateDynV8("late-dyn-v8");
-  const first = viewer("late-dyn-v8")?.first_tx;
+  const recording = tapRecording("late-dyn");
+  const problems = recording?.errors.slice() ?? ["late-dyn: no recording"];
+  if (recording && recording.session?.protocol !== "render-stream/24")
+    problems.push("late-dyn: expected a render-stream/24 recording");
+  // Dynamic meshes carry their bodies in the raw byte block. Resolve that
+  // block alongside the metadata so each surface has its decoded body digest.
+  const first =
+    recording && problems.length === 0
+      ? resolveRecording(readFileSync(recording.path), 24).transactions[0]
+      : undefined;
+  const surfaces =
+    first?.state.meshes
+      ?.flatMap((mesh) => mesh.surfaces)
+      .filter((s) => s.hash === null) ?? [];
+  if (first?.encoding !== "full" || surfaces.length === 0)
+    problems.push(
+      "late-dyn: first full transaction carries no dynamic mesh surfaces",
+    );
+  if (surfaces.some((surface) => !surface.body_sha256))
+    problems.push("late-dyn: a dynamic mesh surface has no decoded body");
+  if (meshHashes("late-dyn")?.mirror_dynamic_surfaces !== 0)
+    problems.push("late-dyn: expected zero mirror hashes for dynamic surfaces");
   add(
-    "late-join-v8-on-v11",
+    "late-join-dynamic-mesh-bodies",
     problems,
-    `late-dyn-v8: joined at frame ${first?.frame}; every mesh surface hash a SHA-256; ${first?.hashes} GETs, statuses ${JSON.stringify(first?.statuses)}; ${meshHashes("late-dyn-v8")?.mirror_dynamic_surfaces} dynamic-surface hashes`,
-  );
-}
-if (!rrSkipped("sabotage-dyn-hash-unread")) {
-  const caught = lateDynV8("sabotage-dyn-hash-unread");
-  add(
-    "sabotage-dyn-hash-unread-caught",
-    caught.length > 0
-      ? []
-      : ["sabotage-dyn-hash-unread: the sabotage was not caught"],
-    `caught: ${caught[0] ?? ""}`,
+    `${surfaces.length} dynamic surfaces with decoded bodies in the first full transaction`,
   );
 }
 

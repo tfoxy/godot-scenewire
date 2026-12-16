@@ -534,7 +534,7 @@ export async function runG8ptPtc(
   {
     const problems: string[] = [];
     let any = false;
-    for (const sink of ["recording.rs12", "recording-patch.rs12"]) {
+    for (const sink of ["recording.rs24", "recording-patch.rs24"]) {
       const v = await deps.validate(join(dir(PTC_LEGS.capture), sink));
       if (!v) {
         problems.push(`${sink}: missing`);

@@ -2,10 +2,10 @@
 // rs_payload_rest.h): GRT1 texture bodies are zstd-coded where they are built, and the mirror and
 // the live served set hold only the coded body. run-gate8.sh run_g8tdr writes, under g8tdr/:
 //
-//   sync/capture, sync-off/capture             gate8-tex at /9, GRC_TEXTURE_DECODE=engine, the stock
+//   sync/capture, sync-off/capture             gate8-tex at /24, GRC_TEXTURE_DECODE=engine, the stock
 //                                              delivery, coded on the hook thread; the twin sets
 //                                              GRC_HTTP_ENCODING=off (nothing coded at rest)
-//   live/{host,viewer}                         a /11 live host, two texture workers, hook log on,
+//   live/{host,viewer}                         a /24 live host, two texture workers, hook log on,
 //                                              lib/null-receiver.ts as the viewer, and three curl
 //                                              GETs of the largest pinned texture
 //                                              (host/get-{zstd,identity,lan}.{headers,body}, get.hash);
@@ -531,7 +531,7 @@ export async function runG8tdr(
       // cmp-rec.ts: record for record identical but the session and stream ids and the end
       // record's encode timings, which differ between any two runs (it prints what it allowed)
       const recs: string[] = [];
-      for (const rel of ["recording.rs9", "recording-patch.rs9"]) {
+      for (const rel of ["recording.rs24", "recording-patch.rs24"]) {
         const c = cmpRec(join(a, rel), join(b, rel));
         if (!c.identical) problems.push(`${rel} differs (${c.detail})`);
         recs.push(rel);
@@ -585,7 +585,7 @@ export async function runG8tdr(
     checks.push(
       check(
         "at-rest-wire-identical",
-        "coding at rest is invisible on the wire and on disk: the /9 recordings (full and patch, record for record, bar the per-run session ids and timings) and the resource store (every file, index.jsonl included, byte for byte) are identical between the default (zstd at rest, coded on the hook thread, inflated for the store) and GRC_HTTP_ENCODING=off (nothing coded)",
+        "coding at rest is invisible on the wire and on disk: the /24 recordings (full and patch, record for record, bar the per-run session ids and timings) and the resource store (every file, index.jsonl included, byte for byte) are identical between the default (zstd at rest, coded on the hook thread, inflated for the store) and GRC_HTTP_ENCODING=off (nothing coded)",
         problems,
         detail,
       ),

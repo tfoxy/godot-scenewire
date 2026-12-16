@@ -6,7 +6,7 @@
 // a wrong sibling order, a proxy bound to the wrong viewport, a field, a created viewport's
 // once_seq, a viewport's items, an unresolved proxy, a missing viewport); vp-account on fabricated
 // result.json against expected.json (every honest leg passes; no-adjacency and no-node-route fail,
-// wrong-order passes); vp-off on fabricated off/v15 legs; vp-sabotage's judgement; vp-validate on
+// wrong-order passes); vp-off on fabricated off legs; vp-sabotage's judgement; vp-validate on
 // golden-24 vectors through the leg reader; and the group on an empty and on a partial
 // tree (every check fails where evidence is missing, nothing throws).
 //
@@ -18,7 +18,13 @@ import {
   removeSelfTestTempDir,
 } from "../lib/self-test-temp";
 import "../lib/node-hash";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -34,8 +40,6 @@ import {
   runG8vp,
   SUBWINDOW_RESIDUE_LAYER,
   sabotageProblems,
-  sessionModuloVp,
-  VIEWPORT_FAMILY,
   VP_EXCEPTIONS,
   VP_LEGS,
   VP_SABOTAGES,
@@ -782,27 +786,19 @@ function stripVp(s: State): State {
   };
 }
 function legFacts(
-  leg: "off" | "v15",
   states: [number, State][],
   over: Partial<VpLegFacts> = {},
 ): VpLegFacts {
   const rec = recording(states);
-  const family = [...VIEWPORT_FAMILY];
   return {
-    leg,
+    leg: "off",
     ran: true,
     exit_code: "0",
     errors: [],
     session: {
       type: "session",
-      protocol: leg === "off" ? "render-stream/16" : "render-stream/15",
-      session_id: leg === "off" ? "a".repeat(32) : "b".repeat(32),
-      stream: { stream_id: leg, transport: "file" },
-      capture: {
-        hooks_planned: ["canvas_create", ...(leg === "v15" ? family : [])],
-        hooks_omitted: [],
-      },
-      ...(leg === "off" ? { viewports: "off" } : {}),
+      protocol: "render-stream/24",
+      viewports: "off",
     },
     metas: rec.transactions.map((t) => ({
       type: "transaction",
@@ -819,107 +815,55 @@ function legFacts(
 {
   const s1 = stripVp(scene(BORN));
   const s2 = stripVp(scene({ ...BORN, rectA: [3, 3, 9, 9] }));
-  const off = legFacts("off", [
+  const off = legFacts([
     [1, s1],
     [5, s2],
   ]);
-  const v15 = legFacts("v15", [
-    [1, s1],
-    [5, s2],
-  ]);
-  const ok = offProblems(off, v15);
-  expect(ok.length === 0, `vp-off passes on equal off and v15 legs (${ok})`);
-  expect(
-    JSON.stringify(sessionModuloVp(off.session)) ===
-      JSON.stringify(sessionModuloVp(v15.session)),
-    "the sessions are equal modulo protocol, viewports, ids and the viewport hook family",
-  );
-  const withKey = offProblems(
-    {
-      ...off,
-      metas: [...off.metas, { type: "transaction", seq: 3, viewports: [] }],
-    },
-    v15,
-  );
+  const ok = offProblems(off);
+  expect(ok.length === 0, `vp-off passes on the off leg (${ok})`);
+  const withKey = offProblems({
+    ...off,
+    metas: [...off.metas, { type: "transaction", seq: 3, viewports: [] }],
+  });
   expect(
     some(withKey, /transaction key viewports/),
     "vp-off catches a viewports key",
   );
-  const withKind = offProblems(
-    {
-      ...off,
-      metas: [
-        ...off.metas,
-        { type: "transaction", seq: 4, textures: [{ kind: "proxy" }] },
-      ],
-    },
-    v15,
-  );
+  const withKind = offProblems({
+    ...off,
+    metas: [
+      ...off.metas,
+      { type: "transaction", seq: 4, textures: [{ kind: "proxy" }] },
+    ],
+  });
   expect(some(withKind, /a proxy texture/), "vp-off catches a proxy texture");
-  const withReason = offProblems(
-    {
-      ...off,
-      metas: [
-        {
-          type: "transaction",
-          seq: 1,
-          unsupported: [
-            { op: "viewport_attach_camera", item: null, reason: "viewport-3d" },
-          ],
-        },
-      ],
-    },
-    v15,
-  );
+  const withReason = offProblems({
+    ...off,
+    metas: [
+      {
+        type: "transaction",
+        seq: 1,
+        unsupported: [
+          { op: "viewport_attach_camera", item: null, reason: "viewport-3d" },
+        ],
+      },
+    ],
+  });
   expect(
     some(withReason, /unsupported viewport-3d/) &&
       some(withReason, /no session-level non-root-viewport/),
-    `vp-off catches a viewport-* reason and the missing /15 typing (${withReason})`,
+    `vp-off catches a viewport-* reason and the missing non-root viewport accounting (${withReason})`,
   );
-  const drift = offProblems(
-    legFacts("off", [
-      [1, s1],
-      [5, s1],
-    ]),
-    v15,
-  );
-  expect(
-    some(drift, /frame 5: the resolved state differs/),
-    `vp-off catches a resolved state that differs from v15's (${drift})`,
-  );
-  const sessionDrift = offProblems(
-    {
-      ...off,
-      session: {
-        ...(off.session ?? {}),
-        capture: {
-          hooks_planned: ["canvas_create", "mesh_create"],
-          hooks_omitted: [],
-        },
-      },
-    },
-    v15,
-  );
-  expect(
-    some(
-      sessionDrift,
-      /session differs from v15's beyond protocol\/viewports: capture/,
-    ),
-    `vp-off catches a session difference outside the viewport family (${sessionDrift})`,
-  );
-  const notOff = offProblems(
-    { ...off, session: { ...(off.session ?? {}), viewports: "on" } },
-    v15,
-  );
+  const notOff = offProblems({
+    ...off,
+    session: { ...(off.session ?? {}), viewports: "on" },
+  });
   expect(
     some(notOff, /off session viewports "on"/),
     "vp-off needs viewports off",
   );
   expect(
-    some(
-      offProblems({ ...off, ran: false }, v15),
-      /g8vp\/off\/capture did not run/,
-    ),
+    some(offProblems({ ...off, ran: false }), /g8vp\/off\/capture did not run/),
     "vp-off without the off leg fails",
   );
 }
@@ -961,26 +905,14 @@ function legFacts(
 
 // ------------------------------------------------------------------------------- the leg reader + vp-validate
 const tmp = makeSelfTestTempDir(join(tmpdir(), "self-test-gate8-vp-"));
-// The integration leg table follows the live producers. This fixture-only check
-// exercises the same reader and predicates on the pinned current protocol.
-const fixtureLegs = [
-  "born",
-  "late",
-  "born-rendered",
-  "late-rendered",
-  "off",
-] as const;
-const liveVersions = fixtureLegs.map((leg) => VP_LEGS[leg].version);
-for (const leg of fixtureLegs) Object.assign(VP_LEGS[leg], { version: 24 });
 try {
   const g = join(tmp, "g8vp");
-  const put = (leg: string, golden: string, arm?: object[]) => {
+  const put = (leg: string, golden: string, name: string, arm?: object[]) => {
     const dir = join(g, leg, "capture");
     mkdirSync(join(dir, "evidence"), { recursive: true });
-    copyFileSync(
-      join(EXPERIMENT_DIR, "protocol", "golden-24", golden),
-      join(dir, "recording.rs24"),
-    );
+    const source = join(EXPERIMENT_DIR, "protocol", golden);
+    copyFileSync(source, join(dir, name));
+    copyFileSync(source, join(dir, "recording-patch.rs24"));
     writeFileSync(join(dir, "exit-code.txt"), "0\n");
     if (arm)
       writeFileSync(
@@ -988,8 +920,8 @@ try {
         arm.map((a) => JSON.stringify(a)).join("\n"),
       );
   };
-  put("born", "viewports.rs24");
-  put("late", "viewports.rs24", [
+  put("born", "golden-24/viewports.rs24", "recording.rs24");
+  put("late", "golden-24/viewports.rs24", "recording.rs24", [
     {
       event: "arm-call",
       frame: 1,
@@ -999,8 +931,12 @@ try {
     },
     { event: "armed", frame: 1 },
   ]);
-  put("born-rendered", "invalid/proxy-target-dangling.rs24");
-  put("late-rendered", "viewports.rs24", [
+  put(
+    "born-rendered",
+    "golden-24/invalid/proxy-target-dangling.rs24",
+    "recording.rs24",
+  );
+  put("late-rendered", "golden-24/viewports.rs24", "recording.rs24", [
     { event: "arm-call", frame: 3, code: 2, state_before: "armed" },
   ]);
 
@@ -1009,6 +945,14 @@ try {
   expect(
     pb.length === 0 && (born.rec?.transactions.length ?? 0) > 0,
     `vp-validate passes golden-24/viewports.rs24 as a born leg (${pb})`,
+  );
+  unlinkSync(join(g, "born/capture/recording-patch.rs24"));
+  expect(
+    some(
+      validateProblems(await readLeg(g, "born"), VP_LEGS.born, 12),
+      /recording-patch.rs24 missing/,
+    ),
+    "vp-validate fails when the expected patch recording is removed",
   );
   const asOff = validateProblems(born, VP_LEGS.off, 12);
   expect(
@@ -1046,14 +990,6 @@ try {
     "a leg that did not run fails vp-validate",
   );
 
-  put("off", "scene-full.rs24");
-  const recordedOff = await readLeg(g, "off");
-  const offProblems = validateProblems(recordedOff, VP_LEGS.off, 12);
-  expect(
-    offProblems.length === 0 && (recordedOff.rec?.transactions.length ?? 0) > 0,
-    `vp-validate passes golden-24/scene-full.rs24 as an off leg (${offProblems})`,
-  );
-
   // the group on this partial tree and on an empty one: every check fails, nothing throws
   writeFileSync(
     join(tmp, "legs.json"),
@@ -1083,9 +1019,6 @@ try {
     removeSelfTestTempDir(empty);
   }
 } finally {
-  fixtureLegs.forEach((leg, index) => {
-    VP_LEGS[leg].version = liveVersions[index];
-  });
   removeSelfTestTempDir(tmp);
 }
 

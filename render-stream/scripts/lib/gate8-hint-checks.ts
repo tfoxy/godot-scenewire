@@ -1,15 +1,15 @@
 // Gate 8 g8hint checks (render-stream-15.md "Resource hints" and "Size override") on
 // fixtures/hint-scene, armed late with GRC_ADOPT=arm. run-gate8.sh run_g8hint writes, under g8hint/:
 //
-//   honest/capture                      /15 file sinks (recording.rs15, recording-patch.rs15, the
+//   honest/capture                      /24 file sinks (recording.rs24, recording-patch.rs24, the
 //                                       store) and evidence/{hints.jsonl,result.json}
 //   sabotage-<kind>/capture             the same with GRC_HINT_SABOTAGE=<kind>, one per kind
-//   live/host, live/receiver            a live /15 host (evidence/hints.jsonl, probe.jsonl: a GET
-//                                       per hint as it went out) and the native receiver at /15
-//   integrator/host, integrator/receiver  a live /15 allowlist run, with the host tap and GET probe
-//   v13/capture                         the same fixture at /13
+//   live/host, live/receiver            a live /24 host (evidence/hints.jsonl, probe.jsonl: a GET
+//                                       per hint as it went out) and the native receiver at /24
+//   integrator/host, integrator/receiver  a live /24 allowlist run, with the host tap and GET probe
+//   hints-off/capture                   the same fixture with hints disabled
 //   reference, honest/receiver,         rendered: the unarmed fixture's shots and the native
-//   v13/receiver                        receiver replaying the /15 and the /13 recording
+//   no-size-override/receiver             receiver replays with and without the size override
 //
 // Checks: hint-validate, hint-precedes, hint-servable, hint-meta, hint-path, hint-unhint,
 // hint-counters, hint-pure, s1-edge, and one sabotage-<kind> per GRC_HINT_SABOTAGE kind: its leg
@@ -319,7 +319,7 @@ export function predValidate(leg: FileLeg): string[] {
       p.push(`no ${label}`);
       continue;
     }
-    if (f.version !== 15) p.push(`${label} is /${f.version}, want /15`);
+    if (f.version !== 24) p.push(`${label} is /${f.version}, want /24`);
     if (f.errors.length > 0) p.push(`${label}: ${f.errors[0]}`);
     else if (f.hints.length === 0) p.push(`${label} holds no resource_hint`);
   }
@@ -643,8 +643,8 @@ export function predIntegrator(
   lateHash: string | null,
   host: IntegratorHostEvidence,
 ): string[] {
-  if (facts?.version !== 15 || facts.errors.length > 0)
-    return [`no valid /15 tap: ${facts?.errors[0] ?? "missing tap"}`];
+  if (facts?.version !== 24 || facts.errors.length > 0)
+    return [`no valid /24 tap: ${facts?.errors[0] ?? "missing tap"}`];
   const problems: string[] = [];
   const drawn = ["p1", "a1"];
   const freed = ["p3", "a3"];
@@ -771,7 +771,7 @@ export async function runG8hint(
     existsSync(join(g, rel, "exit-code.txt")) && skipped(join(g, rel)) === null;
 
   const honest = ran("honest/capture")
-    ? await readFileLeg(join(g, "honest/capture"), "rs15")
+    ? await readFileLeg(join(g, "honest/capture"), "rs24")
     : null;
   const liveLines = ran("live/host")
     ? jsonl<HintLine>(await readText(join(g, "live/host/evidence/hints.jsonl")))
@@ -794,11 +794,11 @@ export async function runG8hint(
   const f = honest?.facts;
   const criteria: Record<PredicateId, string> = {
     "hint-validate":
-      "the honest /15 recordings (full and patch sinks) validate with the TS oracle (scripts/lib/render-stream-2.ts at /15) and hold resource_hint records, the same hashes on both sinks",
+      "the honest /24 recordings (full and patch sinks) validate with the TS oracle (scripts/lib/render-stream-2.ts at /24) and hold resource_hint records, the same hashes on both sinks",
     "hint-precedes":
       "every texture step 1 draws first (pre-arm textures prepared by the late-arm warm pass and armed creates) was hinted before, and still hinted at, the first transaction whose commands draw it, in record order",
     "hint-servable":
-      "every hinted hash (and variant hash) was servable while hinted: the file sinks' store holds it, hashing to its name, stored no later than its hint's frame; on the live /15 host a GET at the moment its hint was logged answered 200 with bytes hashing to the name (a miss is allowed only after the host logged its unhint)",
+      "every hinted hash (and variant hash) was servable while hinted: the file sinks' store holds it, hashing to its name, stored no later than its hint's frame; on the live /24 host a GET at the moment its hint was logged answered 200 with bytes hashing to the name (a miss is allowed only after the host logged its unhint)",
     "hint-meta":
       "each hint's format, source_format, width, height, mipmaps, payload_bytes and variants equal the ok image entry the transactions later carry for its hash",
     "hint-path":
@@ -813,7 +813,7 @@ export async function runG8hint(
     let detail = "";
     if (f && problems && problems.length === 0) {
       if (id === "hint-validate")
-        detail = `${f.transactions} transactions, ${f.hints.length} hints, ${f.unhints.length} unhints, valid at /15`;
+        detail = `${f.transactions} transactions, ${f.hints.length} hints, ${f.unhints.length} unhints, valid at /24`;
       if (id === "hint-precedes")
         detail = f.first_draws
           .filter((d) => d.ever_hinted)
@@ -848,7 +848,7 @@ export async function runG8hint(
     ? Object.fromEntries(Object.entries(honestP).map(([k, v]) => [k, v.length]))
     : null;
 
-  // --- hint-live: the live host's own counters and the native /15 receiver ---------------------
+  // --- hint-live: the live host's own counters and the native /24 receiver ---------------------
   {
     let problems: string[] | null = null;
     let detail = "";
@@ -891,14 +891,14 @@ export async function runG8hint(
         failures?: unknown[];
       }>(join(g, "live/receiver/applied.json"));
       if (!applied) problems.push("no live/receiver/applied.json");
-      else if (applied.receiver?.protocol !== "render-stream/15")
+      else if (applied.receiver?.protocol !== "render-stream/24")
         problems.push(`live/receiver protocol ${applied.receiver?.protocol}`);
       detail = `${lh} live hints, ${lu} unhints, pinned_max ${r?.pinned_max}, sibling_at_hint ${r?.sibling_at_hint}; native receiver at ${applied?.receiver?.protocol} exit ${exit}`;
     }
     checks.push(
       check(
         "hint-live",
-        "the live /15 host hinted every warm and created texture on the native receiver's /15 connection (result.json live_hints/live_unhints equal its hints.jsonl, pinned_max > 0) and the native receiver at RS_RECEIVER_PROTOCOL=15 ran the stream to its end",
+        "the live /24 host hinted every warm and created texture on the native receiver's /24 connection (result.json live_hints/live_unhints equal its hints.jsonl, pinned_max > 0) and the native receiver at RS_RECEIVER_PROTOCOL=24 ran the stream to its end",
         problems,
         detail,
       ),
@@ -908,7 +908,7 @@ export async function runG8hint(
   {
     const host = join(g, "integrator/host");
     const connection = 1;
-    const tap = join(host, `tap/stream-${connection}.rs2`);
+    const tap = join(host, `tap/stream-${connection}.rs24`);
     const facts = existsSync(tap)
       ? readRecordingFacts(readFileSync(tap))
       : null;
@@ -949,27 +949,27 @@ export async function runG8hint(
     );
   }
 
-  // --- hint-pure: /13 carries none of it --------------------------------------------------------
+  // --- hint-pure: hints are disabled --------------------------------------------------------
   {
     let problems: string[] | null = null;
     let detail = "";
-    if (ran("v13/capture")) {
+    if (ran("hints-off/capture")) {
       problems = [];
-      const dir = join(g, "v13/capture");
-      const p = join(dir, "recording.rs13");
-      if (!existsSync(p)) problems.push("no recording.rs13");
+      const dir = join(g, "hints-off/capture");
+      const p = join(dir, "recording.rs24");
+      if (!existsSync(p)) problems.push("no recording.rs24");
       else {
         const bytes = new Uint8Array(readFileSync(p));
-        if (wireVersionOf(bytes) !== 13)
-          problems.push("recording.rs13 is not GRSD");
-        const errors = validateRecording(bytes, 13);
-        if (errors.length > 0) problems.push(`recording.rs13: ${errors[0]}`);
+        if (wireVersionOf(bytes) !== 24)
+          problems.push("recording.rs24 has the wrong magic");
+        const errors = validateRecording(bytes, 24);
+        if (errors.length > 0) problems.push(`recording.rs24: ${errors[0]}`);
         else {
           const types = new Set(
-            decodeRecording(bytes, 13).records.map((r) => r.meta.type),
+            decodeRecording(bytes, 24).records.map((r) => r.meta.type),
           );
           if (types.has("resource_hint") || types.has("resource_unhint"))
-            problems.push("a /13 recording holds hint records");
+            problems.push("a recording with hints off holds hint records");
         }
       }
       const r = (
@@ -977,15 +977,15 @@ export async function runG8hint(
           join(dir, "evidence/result.json"),
         )
       )?.stream?.gate8;
-      if (r?.hints?.on) problems.push("result.json hints on at /13");
+      if (r?.hints?.on) problems.push("result.json hints still on");
       if (existsSync(join(dir, "evidence/hints.jsonl")))
-        problems.push("a /13 capture wrote hints.jsonl");
-      detail = `/13 recording valid, no hint records, hints ${r?.hints ? `off (on=${r.hints.on})` : "absent"}`;
+        problems.push("the capture with hints off wrote hints.jsonl");
+      detail = `/24 recording valid, no hint records, hints ${r?.hints ? `off (on=${r.hints.on})` : "absent"}`;
     }
     checks.push(
       check(
         "hint-pure",
-        "the same fixture at /13 (GRC_STREAM_VERSION=13) validates at /13 with no hint record and no size_override, result.json's hints off and no hints.jsonl",
+        "the same fixture with GRC_RESOURCE_HINTS=off validates at /24, contains no hint records, and writes no hints.jsonl",
         problems,
         detail,
       ),
@@ -996,7 +996,7 @@ export async function runG8hint(
   {
     let problems: string[] | null = null;
     let detail = "";
-    const legs = ["reference", "honest/receiver", "v13/receiver"];
+    const legs = ["reference", "honest/receiver", "no-size-override/receiver"];
     if (legs.every(ran) && f) {
       problems = [];
       const rects = ex.edges.map((e) => e.rect);
@@ -1010,41 +1010,42 @@ export async function runG8hint(
         );
         if (!entry)
           problems.push(
-            `${e.name}: no ok image ${e.stored.join("x")} with size_override [${e.logical.join(",")}] in the /15 recording`,
+            `${e.name}: no ok image ${e.stored.join("x")} with size_override [${e.logical.join(",")}] in the /24 recording`,
           );
       }
       const rows: string[] = [];
       const numbers: Record<string, unknown> = {};
       for (const step of ex.s1.steps) {
-        const d15 = await edgeDiff(
+        const honestDiff = await edgeDiff(
           join(g, "reference"),
           join(g, "honest/receiver"),
           step,
           rects,
         );
-        const d13 = await edgeDiff(
+        const controlDiff = await edgeDiff(
           join(g, "reference"),
-          join(g, "v13/receiver"),
+          join(g, "no-size-override/receiver"),
           step,
           rects,
         );
-        numbers[`step${step}`] = { v15: d15, v13: d13 };
-        if (!d15.present)
-          problems.push(`step ${step}: /15 or reference shot missing`);
+        numbers[`step${step}`] = { honest: honestDiff, control: controlDiff };
+        if (!honestDiff.present)
+          problems.push(`step ${step}: /24 or reference shot missing`);
         else if (
-          d15.differing > ex.s1.budget_pixels ||
-          d15.differing_frame > ex.s1.budget_pixels
+          honestDiff.differing > ex.s1.budget_pixels ||
+          honestDiff.differing_frame > ex.s1.budget_pixels
         )
           problems.push(
-            `step ${step}: /15 differs from the reference in ${d15.differing} edge pixels (${d15.differing_frame} in the frame, max delta ${d15.max_delta}), budget ${ex.s1.budget_pixels}`,
+            `step ${step}: /24 differs from the reference in ${honestDiff.differing} edge pixels (${honestDiff.differing_frame} in the frame, max delta ${honestDiff.max_delta}), budget ${ex.s1.budget_pixels}`,
           );
-        if (!d13.present) problems.push(`step ${step}: /13 shot missing`);
-        else if (d13.differing < ex.s1.control_min_pixels)
+        if (!controlDiff.present)
+          problems.push(`step ${step}: size override control shot missing`);
+        else if (controlDiff.differing < ex.s1.control_min_pixels)
           problems.push(
-            `step ${step}: the /13 control differs in only ${d13.differing} edge pixels (want >= ${ex.s1.control_min_pixels}): the fixture does not exercise the size override`,
+            `step ${step}: the size override control differs in only ${controlDiff.differing} edge pixels (want >= ${ex.s1.control_min_pixels}): the fixture does not exercise the size override`,
           );
         rows.push(
-          `step ${step}: /15 ${d15.differing} edge px (${d15.differing_frame} frame), /13 ${d13.differing} edge px (${d13.differing_frame} frame, max delta ${d13.max_delta})`,
+          `step ${step}: /24 ${honestDiff.differing} edge px (${honestDiff.differing_frame} frame), control ${controlDiff.differing} edge px (${controlDiff.differing_frame} frame, max delta ${controlDiff.max_delta})`,
         );
       }
       report.s1 = numbers;
@@ -1053,7 +1054,7 @@ export async function runG8hint(
     checks.push(
       check(
         "s1-edge",
-        "the size override: the /15 recording carries each padded S3TC edge at its stored size with size_override = its logical size, and the native receiver replaying it matches the unarmed reference's shot exactly in the magnified edge rectangles (and the whole frame) at every step drawing them, while the same receiver on the /13 recording (no override: normalized by the stored size) differs there by at least control_min_pixels",
+        "the size override: the /24 recording carries each padded S3TC edge at its stored size with size_override = its logical size, and the native receiver replaying it matches the unarmed reference's shot exactly in the magnified edge rectangles (and the whole frame) at every step drawing them, while the same receiver on the control recording with the override removed differs there by at least control_min_pixels",
         problems,
         detail,
       ),
@@ -1068,7 +1069,7 @@ export async function runG8hint(
     let detail = "";
     if (ran(rel)) {
       problems = [];
-      const leg = await readFileLeg(join(g, rel), "rs15");
+      const leg = await readFileLeg(join(g, rel), "rs24");
       const preds = predicates(leg, kind, false);
       const failed = FILE_PREDICATES.filter((id) => preds[id].length > 0);
       const target = SABOTAGE_TARGET[kind];

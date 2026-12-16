@@ -23,19 +23,19 @@ import {
   LIVE_RESOURCES,
   RS2_FEATURES,
   RS2_FEATURES_RENDERED,
+  WIRE_PROTOCOL,
 } from "../lib/gate0-checks";
 import {
   decodeRecord,
+  encodeRs24PlainRecording,
+  MAGIC_V24,
   splitRecords,
   type TextureReason,
+  wireVersionOf,
 } from "../lib/render-stream-2";
 
-/** The wire magic of every synthetic recording: GRS6 since G6b (render-stream-6.md; GRS5 from
- * G55d, GRS4 from G5d, GRS3 from G4e2), what the capture publishes and the checkers decode by
- * default. */
-export const MAGIC2 = Buffer.from([
-  0x47, 0x52, 0x53, 0x36, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
+/** The wire magic of a protocol 24 recording. */
+export const MAGIC2 = Buffer.from(MAGIC_V24);
 export const GRT1_MAGIC = Buffer.from([
   0x47, 0x52, 0x54, 0x31, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
@@ -174,6 +174,7 @@ export interface TSessionOptions {
   /** a rendered (GPU-backed) host: engine.display_server X11 and RS2_FEATURES_RENDERED, which
    * lists canvas_texture as supported (default: a headless host, RS2_FEATURES) */
   rendered?: boolean;
+  headlessCanvasTextureOff?: boolean;
   /** : declare `unknown_item_policy: "skip"` after `sabotage` */
   unknownItemPolicy?: "skip";
 }
@@ -315,12 +316,9 @@ const blockSpecs = (names: string[], blocks: number[][]) =>
   names.map((name, i) => ({ name, type: "f32", count: blocks[i].length }));
 
 function sessionResources(opts: TSessionOptions): Record<string, unknown> {
-  return JSON.parse(
-    JSON.stringify(
-      opts.resources ??
-        (opts.transport === "websocket" ? LIVE_RESOURCES : FILE_RESOURCES),
-    ),
-  );
+  const defaults =
+    opts.transport === "websocket" ? LIVE_RESOURCES : FILE_RESOURCES;
+  return { ...defaults, ...opts.resources };
 }
 
 export function encodeSession(opts: TSessionOptions): Buffer {
@@ -334,7 +332,7 @@ export function encodeSession(opts: TSessionOptions): Buffer {
   return encodeRecord(
     {
       type: "session",
-      protocol: "render-stream/6",
+      protocol: WIRE_PROTOCOL,
       session_id: opts.sessionId ?? "0123456789abcdef0123456789abcdef",
       stream: {
         stream_id:
@@ -376,12 +374,22 @@ export function encodeSession(opts: TSessionOptions): Buffer {
       resources: sessionResources(opts),
       // render-stream-5.md "Session": the shader-source policy, right after resources.
       materials: { shader_policy: "source" },
-      features: JSON.parse(
-        JSON.stringify(opts.rendered ? RS2_FEATURES_RENDERED : RS2_FEATURES),
-      ),
+      features: opts.headlessCanvasTextureOff
+        ? {
+            ...RS2_FEATURES,
+            resources: RS2_FEATURES.resources.filter(
+              (r) => r !== "canvas_texture",
+            ),
+            unsupported_resources: [
+              { resource: "canvas_texture", reason: "canvas-texture-headless" },
+            ],
+          }
+        : opts.rendered
+          ? RS2_FEATURES_RENDERED
+          : RS2_FEATURES,
       // render-stream-6.md "Publication": every-frame / null (a file sink, or a live connection
       // with GRC_PUBLISH_FPS=uncapped).
-      publication: { mode: "every-frame", target_fps: null },
+      publication: { mode: "every-frame", target_fps: null, credit_window: 1 },
       sabotage:
         opts.sabotage == null
           ? null
@@ -393,6 +401,8 @@ export function encodeSession(opts: TSessionOptions): Buffer {
       ...(opts.unknownItemPolicy
         ? { unknown_item_policy: opts.unknownItemPolicy }
         : {}),
+      adoption: null,
+      viewports: "on",
       blocks: blockSpecs(
         [
           "clear_color",
@@ -459,16 +469,19 @@ function textureMeta(t: TTexture): Record<string, unknown> {
   return {
     id: t.id,
     origin: t.origin,
+    adopted_content: null,
     kind: t.kind,
     status: t.status,
     reason: t.reason,
     version: t.version,
     hash: t.hash,
     format: t.format,
+    source_format: null,
     width: t.width,
     height: t.height,
     mipmaps: t.mipmaps,
     payload_bytes: t.payload_bytes,
+    variants: [],
     canvas:
       t.canvas === null
         ? null
@@ -591,6 +604,8 @@ export function encodeTransaction(
       material: null,
       use_parent_material: false,
       instance_params: [],
+      canvas_group: null,
+      copy_to_backbuffer: null,
       content_version: it.content_version,
       commands,
     };
@@ -611,12 +626,15 @@ export function encodeTransaction(
   });
   // render-stream-5.md "Transaction blocks": six blocks, cmd_i32 (no synthetic command carries
   // ints), mesh_f32 (no synthetic mesh) and param_f64 (no synthetic material) empty.
-  const blocks: (number[] | Int32Array)[] = [
+  const blocks: (number[] | Int32Array | Buffer)[] = [
     itemF,
     canvasF,
     cmdF,
     new Int32Array(0),
     [],
+    [],
+    [],
+    Buffer.alloc(0),
     [],
   ];
   const failures = state.failures ?? [];
@@ -652,6 +670,9 @@ export function encodeTransaction(
         { name: "cmd_i32", type: "i32", count: 0 },
         { name: "mesh_f32", type: "f32", count: 0 },
         { name: "param_f64", type: "f64", count: 0 },
+        { name: "backbuffer_f32", type: "f32", count: 0 },
+        { name: "mesh_u8", type: "u8", count: 0 },
+        { name: "mm_f32", type: "f32", count: 0 },
       ],
     },
     blocks,
@@ -735,7 +756,9 @@ export function encodeRs2Recording(
       ),
     );
   }
-  return Buffer.concat([MAGIC2, ...records]);
+  return Buffer.from(
+    encodeRs24PlainRecording(Buffer.concat([MAGIC2, ...records])),
+  );
 }
 
 /** Where each transaction record of a recording sits (offset and length prefix included), by
@@ -744,8 +767,10 @@ export function transactionRecords(
   bytes: Uint8Array,
 ): Map<number, { offset: number; byte_length: number }> {
   const out = new Map<number, { offset: number; byte_length: number }>();
-  for (const raw of splitRecords(bytes).records) {
-    const meta = decodeRecord(raw).record?.meta;
+  const version = wireVersionOf(bytes);
+  if (version === null) return out;
+  for (const raw of splitRecords(bytes, version).records) {
+    const meta = decodeRecord(raw, version).record?.meta;
     if (meta?.type === "transaction")
       out.set(meta.seq, { offset: raw.offset, byte_length: raw.byte_length });
   }

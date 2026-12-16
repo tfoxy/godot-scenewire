@@ -131,13 +131,13 @@ check('run_capture conditional ABI env forwarding guarded', abi_words == ['GRC_A
 body = body[:abi_branch.start()] + body[abi_branch.end():]
 # Include the store, no patch, nonempty quit, and CAPTURE_EXTRA_ENV as run_g8sw_leg does.
 append = re.findall(r'LEG_ENV\+=\((.*?)\)', body, re.S)
-check('run_capture env append structure guarded', len(append) == 4 and [shlex.split(x)[0].split('=')[0] for x in append[:3]] == ['GRC_RESOURCE_STORE_DIR', 'GRC_STREAM_PATCH_OUT', 'RS_FIXTURE_QUIT_FRAME'] and shlex.split(append[3]) == ['$' + '{CAPTURE_EXTRA_ENV[@]}'])
+check('run_capture env append structure guarded', len(append) == 5 and [shlex.split(x)[0].split('=')[0] for x in append[:3]] == ['GRC_RESOURCE_STORE_DIR', 'GRC_STREAM_PATCH_OUT', 'RS_FIXTURE_QUIT_FRAME'] and shlex.split(append[3]) == ['$' + '{CAPTURE_EXTRA_ENV[@]}'] and shlex.split(append[4]) == ['GRC_STREAM_VERSION=24'])
 run_body = re.search(r'^run_g8sw_leg\(\) \{(.*?)^\}', runner, re.M | re.S)[1]
 extra_words = shlex.split(re.search(r'CAPTURE_EXTRA_ENV=\((.*?)\)', run_body, re.S)[1])
 base = Path('/bundle/wswap')
 run = Path('/output/g8sw/short/swap')
 config = {'target': 'linux', 'extension': '../w1/ext/capture.gdextension', 'record': '../w1/calibration/record.json'}
-variables = {'armed': '240', 'idle': '240', 'n': '3', 'EXTENSION': str(base / config['extension']), 'CALIBRATION': str(base / config['record']), 'dir': str(run), 'RECORDING_NAME': 'recording.rs8', 'store': str(run / 'store'), 'quit': str(d.quit_frames('swap'))}
+variables = {'armed': '240', 'idle': '240', 'n': '3', 'EXTENSION': str(base / config['extension']), 'CALIBRATION': str(base / config['record']), 'dir': str(run), 'RECORDING_NAME': 'recording.rs24', 'store': str(run / 'store'), 'quit': str(d.quit_frames('swap'))}
 def resolve(word):
     return re.sub(r'\$(\w+)|\$\{(\w+)\}', lambda m: variables[m[1] or m[2]], word)
 def capture_words():

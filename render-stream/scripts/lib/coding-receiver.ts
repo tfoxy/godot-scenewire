@@ -1,32 +1,16 @@
-// W11t (protocol/render-stream-11.md "As built (W11t)"): a /11 live viewer that decodes the live
-// coding in rs-core, through rs-gsw-wasm's `LiveCoding` (the same decoder GSW and the capi
-// receivers call), and applies nothing. It speaks the /11 hello, offering `live_coding` unless
-// --offer is empty, acks every transaction it decodes at all three stages on arrival (so every
-// viewer of a leg stays in lockstep with the host's frames), and answers a `coding` error on a
-// transaction with `resync` (reason `coding`), as every receiver must.
-//
-// W13b (render-stream-13.md "As built (W13b)"): --version 12 or 13 speaks that version's
-// subprotocol and hello instead. At /13 each decoded transaction is also un-predicted
-// (render-stream-2.ts createRs13Unpredictor: the three predicted blocks against this stream's
-// history, then predict-check), and a `predict-check` failure resyncs with reason `coding` too;
-// the patches that arrive before the full are dropped unacked, the history unchanged.
+// A render-stream/24 viewer that decodes live coding with the receiver's rs-core
+// decoder, without rendering. It acknowledges each accepted transaction and
+// requests a full transaction when coding or prediction fails. Patches arriving
+// before that full transaction are dropped without changing prediction history.
 //
 //   tsx --conditions=development coding-receiver.ts --url ws://127.0.0.1:<port>/render-stream
-//     --out <dir> [--offer zstd-base,zstd|zstd|""] [--window 1|2] [--version 11|12|13|14]
+//     --out <dir> [--offer zstd-base,zstd|zstd|""] [--window 1|2] [--version 24]
 //     [--build <rs-core build dir>] [--timeout-s S]
 //
-// ID3 (render-stream-14.md): --version 14 offers the subprotocol render-stream.14 (alone) and a
-// render-stream/14 hello, decoding as at /13; pair it with an --item-meta request naming
-// instance_id and/or mouse_filter (a client offers /14 only to ask for a v2 field). It writes
-// decoded.rs14.
-//
-// TAG1: --item-meta '<json request>' (/13 on) adds the
-// hello's optional `item_meta` key. An item_meta record is held until the transaction after it is
-// accepted, and dropped with it (a predict-check failure, a patch dropped awaiting the full), so
-// decoded.rs13 stays a stream rs-core-check validates with --item-meta-asked. --connect-delay-ms D
-// opens the connection D ms after start (a late joiner); --close-after-tx N closes after the N-th
-// accepted transaction (exit 0, report.closed_early) without waiting for the end record. Each
-// messages.jsonl line also carries the wire and decoded bytes' sha256 (meta-shared compares them).
+// --item-meta adds the requested metadata to the hello. A metadata record follows
+// the fate of its transaction, including when prediction fails. --connect-delay-ms
+// opens a late connection. --close-after-tx closes after that many accepted
+// transactions. messages.jsonl includes wire and decoded hashes for sharing checks.
 //
 // Writes <dir>/decoded.rs<version> (every message it decoded, in order: magic + session first, so
 // an honest leg's file is a recording equal to the host's tap), <dir>/messages.jsonl (one line per
@@ -57,14 +41,11 @@ const out = arg("--out");
 const offer = arg("--offer", "zstd-base,zstd");
 const window = Number(arg("--window", "2"));
 const timeoutS = Number(arg("--timeout-s", "120"));
-const version = Number(arg("--version", "11"));
-if (version !== 11 && version !== 12 && version !== 13 && version !== 14)
-  throw new Error(`coding-receiver: --version ${version} (11, 12, 13 or 14)`);
-// ID3: /14's transactions are /13's (predicted blocks included).
-const unpredictor = version >= 13 ? createRs13Unpredictor() : null;
+const version = Number(arg("--version", "24"));
+if (version !== 24)
+  throw new Error(`coding-receiver: expected --version 24, got ${version}`);
+const unpredictor = createRs13Unpredictor();
 const itemMeta = arg("--item-meta", "");
-if (itemMeta !== "" && version < 13)
-  throw new Error("coding-receiver: --item-meta needs --version 13 or 14");
 const connectDelayMs = Number(arg("--connect-delay-ms", "0"));
 const closeAfterTx = Number(arg("--close-after-tx", "0"));
 const sha = (b: Uint8Array): string =>
@@ -295,7 +276,7 @@ ws.addEventListener("message", (event: MessageEvent) => {
     if (heldMeta !== null) decoded.push(heldMeta); // an orphan: the validator says so
     heldMeta = null;
   }
-  if (meta.type === "transaction" && unpredictor !== null) {
+  if (meta.type === "transaction") {
     if (awaitingFull && meta.encoding !== "full") {
       // W13b: a patch after a predict-check resync predicts from a history this viewer never
       // accepted: dropped, never acked (its LiveCoding base chain is kept).
@@ -306,7 +287,7 @@ ws.addEventListener("message", (event: MessageEvent) => {
       return;
     }
     const raw = { offset: 0, byte_length: bytes.byteLength, bytes };
-    const rec = decodeRecord(raw, version === 14 ? 14 : 13, {
+    const rec = decodeRecord(raw, version, {
       recordDigest: "deferred",
     });
     const result =

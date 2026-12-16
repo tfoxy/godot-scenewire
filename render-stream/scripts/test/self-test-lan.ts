@@ -52,10 +52,10 @@ function lanAddress(): string | null {
   return null;
 }
 
-function hello7(token: string | null): string {
+function viewHello(token: string | null): string {
   return JSON.stringify({
     type: "hello",
-    protocol: "render-stream/7",
+    protocol: "render-stream/24",
     receiver: "lan-test",
     receiver_kind: "gsw-canvas",
     credit_stage: "submitted",
@@ -68,6 +68,8 @@ function hello7(token: string | null): string {
     presentation_css_w: 640,
     presentation_css_h: 360,
     dpr_milli: 1000,
+    texture_encodings: "decoded",
+    gpu_formats: "rgba8",
   });
 }
 
@@ -183,7 +185,7 @@ function wsClient(
 ): { opened: Promise<void>; done: Promise<WsResult> } {
   const ws = new WebSocket(
     `ws://${host}:${port}/render-stream`,
-    "render-stream.7",
+    "render-stream.24",
   );
   ws.binaryType = "arraybuffer";
   const messages: Uint8Array[] = [];
@@ -194,7 +196,7 @@ function wsClient(
   });
   const done = new Promise<WsResult>((res) => {
     ws.onopen = () => {
-      ws.send(hello7(token));
+      ws.send(viewHello(token));
       resolveOpen();
     };
     ws.onmessage = (e) => {
@@ -241,7 +243,7 @@ function upgradeStatus(
         Upgrade: "websocket",
         "Sec-WebSocket-Version": "13",
         "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
-        "Sec-WebSocket-Protocol": "render-stream.7",
+        "Sec-WebSocket-Protocol": "render-stream.24",
         Origin: origin,
       },
     });
@@ -269,13 +271,13 @@ function probe(
     PROBE,
     [
       "--url",
-      `https://${host}:${port}/render-stream?protocol=render-stream.7`,
+      `https://${host}:${port}/render-stream?protocol=render-stream.24`,
       "--cert-sha256",
       cert,
       "--out",
       out,
       "--hello",
-      hello7(token),
+      viewHello(token),
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -329,7 +331,7 @@ function tapsByCarrier(dir: string): Map<string, Buffer[]> {
       if (!line.includes('"open"')) continue;
       const rec = JSON.parse(line) as { carrier?: string };
       if (rec.carrier) {
-        const s = join(tap, `stream-${m[1]}.rs2`);
+        const s = join(tap, `stream-${m[1]}.rs24`);
         out.set(rec.carrier, [
           ...(out.get(rec.carrier) ?? []),
           existsSync(s) ? readFileSync(s) : Buffer.alloc(0),

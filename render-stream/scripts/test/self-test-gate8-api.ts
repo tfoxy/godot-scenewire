@@ -79,7 +79,7 @@ const driver = {
       {
         arm_frame: 10,
         root_size: "640x360",
-        stream_version: 8,
+        stream_version: 24,
         arm_index: 1,
         session_id: "session",
         listen: "127.0.0.1:1234",
@@ -89,11 +89,11 @@ const driver = {
     ]),
     signal("client_connected", 11, "armed", [
       1,
-      { carrier: "ws", version: 8, origin: "" },
+      { carrier: "ws", version: 24, origin: "" },
     ]),
     signal("client_connected", 12, "armed", [
       2,
-      { carrier: "gdswap", version: 8, origin: "" },
+      { carrier: "gdswap", version: 24, origin: "" },
     ]),
     signal("client_left", 42, "armed", [2, "hello-timeout"]),
     signal("disarm-returned", 75, "disarming", [0]),
@@ -106,7 +106,7 @@ const driver = {
       {
         arm_frame: 172,
         root_size: "640x360",
-        stream_version: 8,
+        stream_version: 24,
         arm_index: 2,
         session_id: "session2",
         listen: "127.0.0.1:5678",
@@ -116,7 +116,7 @@ const driver = {
     ]),
     signal("client_connected", 173, "armed", [
       1,
-      { carrier: "ws", version: 8, origin: "" },
+      { carrier: "ws", version: 24, origin: "" },
     ]),
     signal("disarm2-returned", 193, "disarming", [0]),
     signal("client_left", 212, "disarming", [1, "disarm"]),
@@ -445,7 +445,7 @@ function write(tree: Tree): void {
   rmSync(join(out, "g8l"), { recursive: true, force: true });
   const root = join(out, "g8l/api");
   for (const tap of ["tap", "tap/arm-2"])
-    for (const name of ["stream-1.rs2", "live-1.jsonl"])
+    for (const name of ["stream-1.rs24", "live-1.jsonl"])
       json(join(root, "host", tap, name), "tap bytes");
   json(join(root, "import/fixture/exit-code.txt"), 0);
   for (const [name, leg] of Object.entries(tree)) {
@@ -548,7 +548,7 @@ try {
   ] as [string, unknown][])
     await rejected(`evidence-dir.${path}`, value, "g8l-rearm-evidence-dir");
   for (const tap of ["tap", "tap/arm-2"]) {
-    for (const name of ["stream-1.rs2", "live-1.jsonl"]) {
+    for (const name of ["stream-1.rs24", "live-1.jsonl"]) {
       write(baseline);
       writeFileSync(join(out, "g8l/api/host", tap, name), "");
       assert.equal(

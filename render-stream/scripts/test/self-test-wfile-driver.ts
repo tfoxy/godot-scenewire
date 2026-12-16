@@ -22,7 +22,10 @@ mkdirSync(join(root, ".local"), { recursive: true });
 const scratch = makeSelfTestTempDir(join(root, ".local/wfile-judge-"));
 let passed = 0;
 let failed = 0;
-function recording(version: number, last = "end", first: unknown = "session") {
+const realRecording = readFileSync(
+  join(root, "render-stream/protocol/golden-24/inline.rs24"),
+);
+function recording(last = "end", first: unknown = "session") {
   function record(type: unknown) {
     const meta = Buffer.from(JSON.stringify({ type, blocks: [] }));
     const prefix = Buffer.alloc(8);
@@ -31,12 +34,12 @@ function recording(version: number, last = "end", first: unknown = "session") {
     return Buffer.concat([prefix, meta, Buffer.alloc(4)]);
   }
   return Buffer.concat([
-    Buffer.from(`GRS${version}\r\n\x1a\n`),
+    realRecording.subarray(0, 8),
     record(first),
     record(last),
   ]);
 }
-function sample(version: number) {
+function sample() {
   return {
     stdout: "[fixture] extension load status=OK\n[fixture] quitting frame=52\n",
     stderr: "",
@@ -46,22 +49,17 @@ function sample(version: number) {
       vptr_written: true,
       stream: { status: "closed" },
     } as unknown,
-    sink: recording(version),
+    sink: Buffer.from(realRecording),
     patch: true,
     store: true,
-    env: [`GRC_STREAM_VERSION=${version}`],
+    env: [] as string[],
     empty: false,
     second: false,
   };
 }
 type Sample = ReturnType<typeof sample>;
-function run(
-  name: string,
-  mutate?: (s: Sample) => void,
-  want: string[] = [],
-  version = 2,
-) {
-  const s = sample(version);
+function run(name: string, mutate?: (s: Sample) => void, want: string[] = []) {
+  const s = sample();
   mutate?.(s);
   const dir = makeSelfTestTempDir(join(scratch, "case-"));
   const leg = join(dir, "a/gate0/capture");
@@ -70,12 +68,8 @@ function run(
   writeFileSync(join(leg, "stderr.txt"), s.stderr);
   writeFileSync(join(leg, "exit-code.txt"), s.exit);
   writeFileSync(join(leg, "evidence/result.json"), JSON.stringify(s.result));
-  writeFileSync(join(leg, `recording.rs${version}`), s.sink);
-  if (s.patch)
-    writeFileSync(
-      join(leg, `recording-patch.rs${version}`),
-      recording(version),
-    );
+  writeFileSync(join(leg, `recording.rs24`), s.sink);
+  if (s.patch) writeFileSync(join(leg, `recording-patch.rs24`), realRecording);
   if (s.store) {
     mkdirSync(join(leg, "store"));
     writeFileSync(join(leg, "store/index.jsonl"), "");
@@ -87,7 +81,7 @@ function run(
       path: "capture",
       fixture: "gate0",
       quit: 52,
-      sinks: [`recording.rs${version}`, `recording-patch.rs${version}`],
+      sinks: [`recording.rs24`, `recording-patch.rs24`],
       store: true,
       env: s.env,
     },
@@ -128,8 +122,7 @@ function run(
   );
   if (!ok) console.log(result.stdout, result.stderr);
 }
-run("honest gate /2");
-run("honest gate /8", undefined, [], 8);
+run("honest protocol 24 golden recording");
 const mutations: [string, (s: Sample) => void, string][] = [
   [
     "exit 1",
@@ -197,28 +190,28 @@ const mutations: [string, (s: Sample) => void, string][] = [
     (s) => {
       s.patch = false;
     },
-    "sink-present:recording-patch.rs2",
+    "sink-present:recording-patch.rs24",
   ],
   [
     "bad magic",
     (s) => {
-      s.sink[0] = 0;
+      s.sink.write("GRSN", 0, "ascii");
     },
-    "framing:recording.rs2",
+    "framing:recording.rs24",
   ],
   [
     "truncated last",
     (s) => {
       s.sink = s.sink.subarray(0, -1);
     },
-    "framing:recording.rs2",
+    "framing:recording.rs24",
   ],
   [
     "last not end",
     (s) => {
-      s.sink = recording(2, "transaction");
+      s.sink = recording("transaction");
     },
-    "last-end:recording.rs2",
+    "last-end:recording.rs24",
   ],
   [
     "no store index",
@@ -253,17 +246,17 @@ run(
 run(
   "first not session",
   (s) => {
-    s.sink = recording(2, "end", "transaction");
+    s.sink = recording("end", "transaction");
   },
-  ["first-session:recording.rs2"],
+  ["first-session:recording.rs24"],
 );
 run(
   "malformed record type continues to later leg",
   (s) => {
-    s.sink = recording(2, "end", []);
+    s.sink = recording("end", []);
     s.second = true;
   },
-  ["framing:recording.rs2"],
+  ["framing:recording.rs24"],
 );
 run(
   "malformed evidence continues to later leg",
@@ -281,9 +274,7 @@ run(
   },
   ["stream-closed"],
 );
-run("last environment version wins", (s) => {
-  s.env.unshift("GRC_STREAM_VERSION=8");
-});
+
 // The anti-drift check compares ordered argv and the complete env-word multiset,
 // including duplicate words whose later value wins at launch.
 const runner = join(scratch, "runner");
@@ -291,13 +282,13 @@ const config = join(scratch, "runner-config.json");
 const capture = join(runner, "capture");
 mkdirSync(join(capture, "evidence"), { recursive: true });
 writeFileSync(join(capture, "evidence/result.json"), "{}");
-writeFileSync(join(capture, "recording.rs2"), "recording");
+writeFileSync(join(capture, "recording.rs24"), "recording");
 const leg = {
   gate: "gate0",
   path: "capture",
   fixture: "gate0",
   quit: 52,
-  sinks: ["recording.rs2"],
+  sinks: ["recording.rs24"],
   store: true,
   env: ["GRC_ROOT_SIZE=enforce-min-size", "GRC_RESOURCE_STORE_DIR={leg}/store"],
 };
@@ -316,9 +307,10 @@ const words = [
   "GRC_CALIBRATION=/runner/record",
   "GRC_MODE=arm",
   `GRC_EVIDENCE_DIR=${capture}/evidence`,
-  `GRC_STREAM_OUT=${capture}/recording.rs2`,
+  `GRC_STREAM_OUT=${capture}/recording.rs24`,
   `RS_FIXTURE_STEP_LOG=${capture}/steps.jsonl`,
   "GRC_VALIDATION_LOG=on",
+  "GRC_STREAM_VERSION=24",
   `GRC_RESOURCE_STORE_DIR=${capture}/store`,
   "RS_FIXTURE_QUIT_FRAME=52",
   "GRC_ROOT_SIZE=enforce-min-size",
@@ -381,12 +373,12 @@ drift(
 const extra = join(runner, "timing/capture");
 mkdirSync(join(extra, "evidence"), { recursive: true });
 writeFileSync(join(extra, "evidence/result.json"), "{}");
-writeFileSync(join(extra, "recording.rs2"), "recording");
+writeFileSync(join(extra, "recording.rs24"), "recording");
 drift("runner table exclusion", words, argv);
 const unlisted = join(runner, "workers-x/capture");
 mkdirSync(join(unlisted, "evidence"), { recursive: true });
 writeFileSync(join(unlisted, "evidence/result.json"), "{}");
-writeFileSync(join(unlisted, "recording.rs2"), "recording");
+writeFileSync(join(unlisted, "recording.rs24"), "recording");
 drift(
   "runner unlisted capture",
   words,
@@ -402,16 +394,14 @@ const template = join(launchRoot, "template");
 writeFileSync(
   template,
   `#!/usr/bin/env python3
-import json, os, pathlib, struct, sys
+import json, os, pathlib, sys
 env = {k: v for k, v in os.environ.items() if k.startswith(('GRC_', 'RS_'))}
 directory = pathlib.Path(env['GRC_EVIDENCE_DIR']).parent
 project = pathlib.Path(sys.argv[3])
 (directory / 'probe.json').write_text(json.dumps({'env': env, 'imported': (project / '.godot/imported').is_file(), 'display': os.environ.get('DISPLAY')}))
 if env.get('RS_FIXTURE_VARIANT') == 'fail':
     sys.exit(1)
-meta = lambda kind: json.dumps({'type': kind}).encode()
-record = lambda data: struct.pack('<II', 8 + len(data), len(data)) + data + struct.pack('<I', 0)
-pathlib.Path(env['GRC_STREAM_OUT']).write_bytes(b'GRS6\\r\\n\\x1a\\n' + record(meta('session')) + record(meta('end')))
+pathlib.Path(env['GRC_STREAM_OUT']).write_bytes(bytes.fromhex('${realRecording.toString("hex")}'))
 pathlib.Path(env['GRC_EVIDENCE_DIR'], 'result.json').write_text(json.dumps({'status': 'armed', 'vptr_written': True, 'stream': {'status': 'closed'}}))
 print('[fixture] extension load status=OK')
 print('[fixture] quitting frame=52')
@@ -484,6 +474,7 @@ const isolated =
   !probe.env.GRC_INHERITED &&
   !probe.env.RS_FIXTURE_START_FRAME &&
   probe.env.GRC_TEXTURE_DECODE === "off" &&
+  probe.env.GRC_STREAM_VERSION === "24" &&
   !existsSync(join(honestOut, "a/gate0/_project"));
 if (isolated) passed++;
 else failed++;

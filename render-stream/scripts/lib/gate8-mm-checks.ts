@@ -4,9 +4,8 @@
 // and the fixture's own frame log (mm-frames.jsonl). Receivers are PM2's.
 //
 //   g8mm-legs                   every leg that ran exited 0
-//   mm-validate                 every honest recording (the /11 rendered and headless captures, the
-//                               /10 control; both sinks) passes the TypeScript validator and
-//                               rs-core-check at its version
+//   mm-validate                 both sinks of every honest rendered and headless capture pass
+//                               the TypeScript validator and rs-core-check at /24
 //   mm-sabotage-validate-<kind> the sabotage recordings still pass both validators (a validator
 //                               cannot see the buffer serial or the host's floats)
 //   mm-hook-census              the hook log's multimesh calls per cell equal expected.json:
@@ -24,10 +23,8 @@
 //   mm-frame-pairing            for B_CUSTOM and I_PREDRAW, (instance 0's custom.x - the transaction
 //                               frame) is one constant across the leg and equals the hook log's
 //                               (value - call frame): a one-frame lag fails
-//   mm-v10                      the /10 control: no multimeshes key, every multimesh draw is
-//                               unsupported/unsupported-op, no multimesh hook line
 //   mm-bytes                    (informational) mm_f32 bytes per transaction (mean, max) and per
-//                               frame, per honest /11 leg and sink (also in the report)
+//                               frame, per honest /24 leg and sink (also in the report)
 //
 // PM2 (render-stream-11.md "As built (PM2)") adds the unarmed references and the native receiver
 // (rs-core-capi re-issues multimesh_create/allocate_data/set_mesh/set_buffer/
@@ -36,14 +33,13 @@
 //
 //   mm-premise                  the reference draws every cell at its drawn steps and nothing
 //                               else (G_HIDDEN, H_FREE after its free, outside every cell: the
-//                               background), and the /10 replay (no multimesh on the wire) differs
-//                               from it in exactly the drawn cells: the cells are multimesh pixels
+//                               background)
 //   mm-reference-repeat         two unarmed runs are identical at every shot (the particle cells
 //                               are deterministic: use_fixed_seed, --fixed-fps 60)
 //   mm-reference-moving         the reference has teeth: each moving cell differs between the
 //                               settle frame and the frame before, so a receiver one frame off
 //                               cannot pass mm-reference
-//   mm-reference                the native receiver on the /11 full and patch sinks equals the
+//   mm-reference                the native receiver on the /24 full and patch sinks equals the
 //                               unarmed reference exactly at every checkpoint, and drew every
 //                               add_multimesh (applied.json w11.multimesh)
 //   mm-state                    each receiver's state dump at the settle seqs equals the
@@ -89,6 +85,7 @@ import {
   type ResolvedState,
   rawRecordBlock,
   resolveRecording,
+  rs13PlainRecords,
   splitRecords,
   statesEqual,
   type TransactionMeta,
@@ -485,7 +482,6 @@ export interface MmTx {
   /** mm_f32's float count (block 8; 0 when absent). */
   mm_floats: number;
   /** whether the decoded meta carries `multimeshes` / `removed_multimeshes` */
-  has_keys: boolean;
   /** the resolved multimesh table after this transaction */
   table: Map<number, ResolvedMultimesh>;
   /** the buffer floats the receiver holds per ok multimesh (null when unknown) */
@@ -552,7 +548,6 @@ export function traceFromTransactions(inputs: readonly MmTxInput[]): MmTrace {
       frame: meta.frame,
       full,
       mm_floats: Array.isArray(mm) ? mm.length : 0,
-      has_keys: "multimeshes" in meta || "removed_multimeshes" in meta,
       table: new Map(state.multimeshes),
       floats,
     });
@@ -560,18 +555,22 @@ export function traceFromTransactions(inputs: readonly MmTxInput[]): MmTrace {
   return out;
 }
 
-/** The trace of a recording's bytes at `version` (10 or 11). */
-export function traceMultimeshRecording(
-  data: Uint8Array,
-  version: 10 | 11 = 11,
-): MmTrace {
+/** The trace of a recording's bytes with reconstructed transaction blocks. */
+export function traceMultimeshRecording(data: Uint8Array): MmTrace {
   return withRecordMemo(data, () => {
-    const split = splitRecords(data, version);
+    const split = splitRecords(data, 24);
     const inputs: MmTxInput[] = [];
     const errors = [...split.errors];
-    for (let i = 1; i < split.records.length; i++) {
-      const raw = split.records[i];
-      const d = decodeRecord(raw, version);
+    if (errors.length > 0) return { ...traceFromTransactions([]), errors };
+    let plain: ReturnType<typeof rs13PlainRecords>;
+    try {
+      plain = rs13PlainRecords(split.records, 24);
+    } catch (e) {
+      return { ...traceFromTransactions([]), errors: [String(e)] };
+    }
+    for (let i = 1; i < plain.length; i++) {
+      const raw = plain[i];
+      const d = decodeRecord(raw, 24);
       const rec = d.record;
       if (!rec) {
         errors.push(
@@ -584,8 +583,8 @@ export function traceMultimeshRecording(
       inputs.push({
         meta,
         blocks: rec.blocks,
-        meshU8: version === 11 ? rawRecordBlock(raw, 7) : undefined,
-        mmBytes: version === 11 ? rawRecordBlock(raw, 8) : undefined,
+        meshU8: rawRecordBlock(raw, 7),
+        mmBytes: rawRecordBlock(raw, 8),
       });
     }
     const t = traceFromTransactions(inputs);
@@ -838,37 +837,7 @@ export function framePairingProblems(
   return out;
 }
 
-// --------------------------------------------------------------------------------- mm-v10, bytes
-
-/** mm-v10: the /10 control's trace and hook log. */
-export function v10Problems(
-  trace: MmTrace,
-  lines: readonly MmLine[],
-): string[] {
-  const problems: string[] = [];
-  const keyed = trace.txs.filter((t) => t.has_keys);
-  if (keyed.length > 0)
-    problems.push(
-      `${keyed.length} transaction(s) carry multimeshes/removed_multimeshes (first seq ${keyed[0].seq})`,
-    );
-  if (trace.add_multimesh > 0)
-    problems.push(`${trace.add_multimesh} add_multimesh command(s)`);
-  const reasons = Object.entries(trace.unsupported_add_multimesh);
-  if (reasons.length === 0)
-    problems.push(
-      "no unsupported canvas_item_add_multimesh command (proves nothing)",
-    );
-  for (const [reason, n] of reasons)
-    if (reason !== "unsupported-op")
-      problems.push(
-        `${n} canvas_item_add_multimesh command(s) typed ${reason}`,
-      );
-  if (lines.length > 0)
-    problems.push(
-      `${lines.length} multimesh hook line(s): /10 plans no multimesh hook`,
-    );
-  return problems;
-}
+// ------------------------------------------------------------------------- multimesh block bytes
 
 export interface MmBytes {
   transactions: number;
@@ -915,26 +884,23 @@ const MM_DEFERRED_CAPTURES = [
   "sabotage-registry-mm-stride/capture",
   "headless-deferred/capture",
 ];
-const SINKS_11 = ["recording.rs11", "recording-patch.rs11"];
-const SINKS_10 = ["recording.rs10", "recording-patch.rs10"];
+const SINKS = ["recording.rs24", "recording-patch.rs24"];
 const HONEST: [string, LegKind][] = [
   ["capture", "rendered"],
   ["headless/capture", "headless"],
 ];
 /** UIT: the pre-UIT receiver (RS_RECEIVER_SABOTAGE=ignore-identity-transform) on the full sink. */
 export const MM_IGNORE_IDENTITY = "sabotage-ignore-identity-transform/receiver";
-/** PM2: the native receivers on the honest /11 sinks. */
+/** PM2: the native receivers on the honest /24 sinks. */
 const RECEIVERS = ["receiver", "receiver-patch"];
 const LEGS = [
   "import/fixture",
   "import/receiver",
   "capture",
-  "capture-v10",
   ...MM_SABOTAGES.map((s) => `sabotage-${s}/capture`),
   "headless/capture",
   "reference",
   "reference-repeat",
-  "receiver-v10",
   ...RECEIVERS,
   "sabotage-undrawn-multimesh/receiver",
   MM_IGNORE_IDENTITY,
@@ -1002,7 +968,7 @@ export function mmMissingProblems(
   return problems;
 }
 
-function rsCoreValidate(path: string, version: 10 | 11): string {
+function rsCoreValidate(path: string, version: 24): string {
   if (!existsSync(RS_CORE_CHECK))
     return `missing ${RS_CORE_CHECK} (build-rs-core.sh)`;
   const r = spawnSync(
@@ -1029,7 +995,7 @@ async function bytesOf(path: string): Promise<Uint8Array | null> {
 
 async function validateBoth(
   path: string,
-  version: 10 | 11,
+  version: 24,
 ): Promise<[string, string] | null> {
   const data = await bytesOf(path);
   if (!data) return null;
@@ -1104,23 +1070,22 @@ export async function runG8mm(
   // mm-validate
   {
     const problems: string[] = [];
-    let any = false;
+    let expected = false;
     for (const [leg, version, sinks] of [
-      ["capture", 11, SINKS_11],
-      ["headless/capture", 11, SINKS_11],
-      ["capture-v10", 10, SINKS_10],
+      ["capture", 24, SINKS],
+      ["headless/capture", 24, SINKS],
       // LAR2: the adoption sessions (registry-adopted multimeshes).
-      ["deferred/capture", 11, SINKS_11],
-      ["headless-deferred/capture", 11, SINKS_11],
+      ["deferred/capture", 24, SINKS],
+      ["headless-deferred/capture", 24, SINKS],
     ] as const) {
       if (legSkipped(leg)) continue;
+      expected = true;
       for (const sink of sinks) {
         const v = await validateBoth(join(dir(leg), sink), version);
         if (!v) {
           problems.push(`${leg}/${sink}: missing`);
           continue;
         }
-        any = true;
         if (v[0] !== "ok") problems.push(`${leg}/${sink}: TS ${v[0]}`);
         if (v[1] !== "ok") problems.push(`${leg}/${sink}: rs-core ${v[1]}`);
       }
@@ -1128,8 +1093,8 @@ export async function runG8mm(
     checks.push(
       check(
         "mm-validate",
-        "PM1: every honest g8mm recording (/11 rendered and headless, the /10 control, LAR2's rendered and headless deferred captures; both sinks) passes the TypeScript validator and rs-core-check",
-        any ? problems : null,
+        "PM1: every honest g8mm recording (/24 rendered and headless, LAR2's rendered and headless deferred captures; both sinks) passes the TypeScript validator and rs-core-check",
+        expected ? problems : null,
       ),
     );
   }
@@ -1147,16 +1112,16 @@ export async function runG8mm(
       await readText(join(dir(leg), "mm-frames.jsonl")),
     );
     const traces = new Map<string, MmTrace>();
-    for (const sink of SINKS_11) {
+    for (const sink of SINKS) {
       const data = await bytesOf(join(dir(leg), sink));
       if (!data) {
         wire.push(`${leg}/${sink}: missing`);
         continue;
       }
       anyHonest = true;
-      traces.set(sink, traceMultimeshRecording(data, 11));
+      traces.set(sink, traceMultimeshRecording(data));
     }
-    const fullTrace = traces.get(SINKS_11[0]) ?? traces.get(SINKS_11[1]);
+    const fullTrace = traces.get(SINKS[0]) ?? traces.get(SINKS[1]);
     const teardown = fullTrace?.txs.at(-1)?.frame ?? Number.POSITIVE_INFINITY;
     for (const p of censusProblems(lines, expected, kind, teardown))
       census.push(`${leg}: ${p}`);
@@ -1208,39 +1173,12 @@ export async function runG8mm(
   checks.push({
     id: "mm-bytes",
     criterion:
-      "PM1 (informational): mm_f32 bytes per transaction (mean, max) and per frame, per honest /11 leg and sink",
+      "PM1 (informational): mm_f32 bytes per transaction (mean, max) and per frame, per honest /24 leg and sink",
     passed: true,
     status: anyHonest ? "pass" : "not-run",
     detail: bytesDetail.join("; ") || "no honest recording",
     gating: false,
   });
-
-  // mm-v10
-  {
-    const leg = "capture-v10";
-    if (legSkipped(leg)) {
-      checks.push(
-        notRun(
-          "mm-v10",
-          "PM1: the /10 control carries no multimesh",
-          leg,
-          "skipped",
-        ),
-      );
-    } else {
-      const data = await bytesOf(join(dir(leg), SINKS_10[0]));
-      const problems = data
-        ? v10Problems(traceMultimeshRecording(data, 10), await hookLog(leg))
-        : null;
-      checks.push(
-        check(
-          "mm-v10",
-          "PM1: the /10 control has no multimeshes key, every multimesh draw is unsupported/unsupported-op, and no multimesh hook line",
-          problems,
-        ),
-      );
-    }
-  }
 
   // the sabotages: the validators accept them, mm-wire fails on them
   for (const s of MM_SABOTAGES) {
@@ -1256,11 +1194,11 @@ export async function runG8mm(
     // Judged on the patch sink, mm-wire's. On the full sink perturb-instance re-perturbs an
     // entry whose version does not move, which multimesh-version can see (every full transaction
     // carries the buffer): that verdict is recorded, not judged.
-    const v = await validateBoth(join(dir(leg), SINKS_11[1]), 11);
-    const vf = await validateBoth(join(dir(leg), SINKS_11[0]), 11);
+    const v = await validateBoth(join(dir(leg), SINKS[1]), 24);
+    const vf = await validateBoth(join(dir(leg), SINKS[0]), 24);
     const vp: string[] = [];
-    if (v && v[0] !== "ok") vp.push(`${SINKS_11[1]}: TS ${v[0]}`);
-    if (v && v[1] !== "ok") vp.push(`${SINKS_11[1]}: rs-core ${v[1]}`);
+    if (v && v[0] !== "ok") vp.push(`${SINKS[1]}: TS ${v[0]}`);
+    if (v && v[1] !== "ok") vp.push(`${SINKS[1]}: rs-core ${v[1]}`);
     const fullNote = vf
       ? `full sink: TS ${vf[0] === "ok" ? "ok" : vf[0].split(":")[0]}, rs-core ${vf[1] === "ok" ? "ok" : vf[1].split(":")[0]}`
       : "full sink missing";
@@ -1272,13 +1210,13 @@ export async function runG8mm(
     );
     if (!vc.passed && v) vc.detail = `${vc.detail ?? ""}; ${fullNote}`;
     checks.push(vc);
-    const data = await bytesOf(join(dir(leg), SINKS_11[1]));
+    const data = await bytesOf(join(dir(leg), SINKS[1]));
     if (!data) {
       checks.push(check(cid, `PM1: mm-wire fails on ${leg}`, null));
       continue;
     }
     const caught = mmWireProblems(
-      traceMultimeshRecording(data, 11),
+      traceMultimeshRecording(data),
       await hookLog(leg),
     );
     checks.push(
@@ -1664,8 +1602,7 @@ async function runG8mmLate(
     let t: MmTrace | null = null;
     try {
       t = traceMultimeshRecording(
-        new Uint8Array(await readFile(join(dir(leg), "recording.rs11"))),
-        11,
+        new Uint8Array(await readFile(join(dir(leg), "recording.rs24"))),
       );
     } catch {
       t = null;
@@ -1708,7 +1645,7 @@ async function runG8mmLate(
         detail = `adopted ${res.multimeshes} multimeshes (refused ${res.multimeshes_refused}): ${adopted.join(", ")}`;
       }
       const t = await trace(leg);
-      if (!t) problems.push("recording.rs11 missing or undecodable");
+      if (!t) problems.push("recording.rs24 missing or undecodable");
       else
         problems.push(...mmLateAdoptProblems(t, expected, adopted, freeFrame));
     }
@@ -1785,7 +1722,7 @@ async function runG8mmLate(
     if (problems.length === 0) {
       const a = await trace(leg);
       const b = await trace("capture");
-      if (!a || !b) problems.push("recording.rs11 missing or undecodable");
+      if (!a || !b) problems.push("recording.rs24 missing or undecodable");
       else {
         const r = mmRegistryExactProblems(b, a, expected, adopted, freeFrame);
         problems.push(...r.problems);
@@ -1806,7 +1743,7 @@ async function runG8mmLate(
     if (sp.length === 0) {
       const a = await trace(sab);
       const b = await trace("capture");
-      if (!a || !b) sp.push("recording.rs11 missing or undecodable");
+      if (!a || !b) sp.push("recording.rs24 missing or undecodable");
       else {
         const r = mmRegistryExactProblems(b, a, expected, adopted, freeFrame);
         for (const c of ["J_CUSTOM", "J_3D"])
@@ -1848,7 +1785,7 @@ async function runG8mmLate(
       }
       const a = await trace(leg);
       const b = await trace("headless/capture");
-      if (!a || !b) problems.push("recording.rs11 missing or undecodable");
+      if (!a || !b) problems.push("recording.rs24 missing or undecodable");
       else {
         const r = mmRegistryExactProblems(
           b,
@@ -1880,7 +1817,7 @@ async function runG8mmLate(
     let detail: string | undefined;
     if (problems.length === 0) {
       const t = await trace(leg);
-      if (!t) problems.push("recording.rs11 missing or undecodable");
+      if (!t) problems.push("recording.rs24 missing or undecodable");
       else {
         const f = mmLateFreedProblems(t, expected.late_free);
         problems.push(...f.problems);
@@ -1915,7 +1852,7 @@ async function runG8mmLate(
       problems.push(...mmLateResidualProblems(res, adopted.length));
       detail = `refused ${res?.multimeshes_refused ?? "?"}, preload-multimesh ${res?.refused_preload_multimesh ?? "?"}, adopted ${res?.multimeshes ?? "?"}`;
       const t = await trace(leg);
-      if (!t) problems.push("recording.rs11 missing or undecodable");
+      if (!t) problems.push("recording.rs24 missing or undecodable");
       else {
         const before = txBefore(t, freeFrame);
         if (!before) problems.push("no transaction before the late free");
@@ -1946,7 +1883,7 @@ async function runG8mmLate(
       else if ((res.multimeshes ?? 0) !== 0)
         problems.push(`adopted ${res.multimeshes} multimeshes under the fault`);
       const t = await trace(leg);
-      if (!t) problems.push("recording.rs11 missing or undecodable");
+      if (!t) problems.push("recording.rs24 missing or undecodable");
       else {
         const last = t.txs.at(-1);
         if (!last) problems.push("no transaction in the recording");
@@ -2099,18 +2036,11 @@ async function runG8mmReceivers(
           problems.push(`reference step ${step}: ${p}`);
       }
       pixelsReport.reference_ink = inkReport;
-      if (ran("receiver-v10")) {
-        for (const r of await diffs("receiver-v10"))
-          if (!r.d) problems.push(`receiver-v10 step ${r.step}: shot missing`);
-          else
-            for (const p of mmMissingProblems(r.d, px, r.step))
-              problems.push(`receiver-v10 step ${r.step}: ${p}`);
-      } else problems.push("receiver-v10 did not run");
     }
     checks.push(
       check(
         "mm-premise",
-        "PM2: the unarmed reference draws every cell at its drawn steps and nothing else (G_HIDDEN, H_FREE after its free and outside every cell are background), and the /10 replay (no multimesh on the wire) differs from it in exactly the drawn cells",
+        "PM2: the unarmed reference draws every cell at its drawn steps and nothing else (G_HIDDEN, H_FREE after its free and outside every cell are background)",
         problems,
       ),
     );
@@ -2213,7 +2143,7 @@ async function runG8mmReceivers(
     checks.push(
       check(
         "mm-reference",
-        `PM2: the native receiver on the /11 full and patch sinks equals the unarmed reference exactly at every checkpoint and the frame before each (its own Godot draws the re-issued multimeshes) in every cell${gapCells.length > 0 ? ` but the known gaps' (${gapCells.join(", ")})` : " (UIT closed PM2's identity-transform gap: D_GLOBAL and G_HIDDEN are judged too)"}, and drew every add_multimesh`,
+        `PM2: the native receiver on the /24 full and patch sinks equals the unarmed reference exactly at every checkpoint and the frame before each (its own Godot draws the re-issued multimeshes) in every cell${gapCells.length > 0 ? ` but the known gaps' (${gapCells.join(", ")})` : " (UIT closed PM2's identity-transform gap: D_GLOBAL and G_HIDDEN are judged too)"}, and drew every add_multimesh`,
         problems,
         drawn.join("; ") || undefined,
       ),
@@ -2229,14 +2159,14 @@ async function runG8mmReceivers(
         problems = null;
         break;
       }
-      // run_rendered_receiver copies either sink to <leg>/recording.rs11.
-      const sink = SINKS_11[0];
+      // run_rendered_receiver copies either sink to <leg>/recording.rs24.
+      const sink = SINKS[0];
       const data = await bytesOf(join(dir(leg), sink));
       if (!data) {
         problems.push(`${leg}: ${sink} missing`);
         continue;
       }
-      const resolved = resolveRecording(data, 11);
+      const resolved = resolveRecording(data, 24);
       for (const seqText of await legSeqs(leg)) {
         const seq = Number(seqText);
         const t = resolved.transactions.find((x) => x.seq === seq);
@@ -2264,7 +2194,7 @@ async function runG8mmReceivers(
     checks.push(
       check(
         "mm-state",
-        "PM2: each native receiver's state dump at the settle seqs equals the recording's resolved /11 state (multimeshes included)",
+        "PM2: each native receiver's state dump at the settle seqs equals the recording's resolved /24 state (multimeshes included)",
         problems,
         `${compared} dumps compared`,
       ),
@@ -2298,7 +2228,7 @@ async function runG8mmReceivers(
     const leg = MM_IGNORE_IDENTITY;
     const id = "mm-reference-catches-ignore-identity-transform";
     const it = px.identity_transform;
-    const crit = `UIT: the pre-UIT receiver (receiver sabotage ignore-identity-transform: every /11 use_identity_transform ignored) fails mm-reference: it differs from the reference in ${it?.cells.join(", ") ?? "the identity cells"} at every checkpoint, and in no cell but those and ${it?.spill.join(", ") ?? "their spill cells"}`;
+    const crit = `UIT: the pre-UIT receiver (receiver sabotage ignore-identity-transform: every /24 use_identity_transform ignored) fails mm-reference: it differs from the reference in ${it?.cells.join(", ") ?? "the identity cells"} at every checkpoint, and in no cell but those and ${it?.spill.join(", ") ?? "their spill cells"}`;
     const why = skipped(dir(leg));
     if (why) checks.push(notRun(id, crit, leg, why));
     else {
@@ -2412,10 +2342,10 @@ async function runG8mmReceivers(
         (l) => l.kind === "call" && l.call === "set_buffer",
       ).length;
       const gId = cells.idOfCell.get("G_HIDDEN") ?? null;
-      const data = await bytesOf(join(dir(leg), SINKS_11[1]));
+      const data = await bytesOf(join(dir(leg), SINKS[1]));
       if (data) {
         status = "pass";
-        const trace = traceMultimeshRecording(data, 11);
+        const trace = traceMultimeshRecording(data);
         const inTable =
           gId === null ? 0 : trace.txs.filter((t) => t.table.has(gId)).length;
         const all = mmBytes(trace);

@@ -286,7 +286,7 @@ expect(
   "1: an empty recording fails",
 );
 expect(
-  adopt(honestResult(), { error: "recording.rs12 missing" }).length > 0,
+  adopt(honestResult(), { error: "recording.rs24 missing" }).length > 0,
   "1: a missing recording fails",
 );
 expect(
@@ -329,7 +329,7 @@ expect(
   "1: a withheld item fails",
 );
 expect(
-  adopt(honestResult(), honestRec(), ["recording.rs12: missing"]).length > 0,
+  adopt(honestResult(), honestRec(), ["recording.rs24: missing"]).length > 0,
   "1: a sink validation problem fails",
 );
 
@@ -506,12 +506,12 @@ expect(
   "1b: a withheld item fails",
 );
 expect(
-  residual(lateResult(), { error: "recording.rs12 missing" }).problems.length >
+  residual(lateResult(), { error: "recording.rs24 missing" }).problems.length >
     0,
   "1b: a missing recording fails",
 );
 expect(
-  residual(lateResult(), honestRec(), ["recording.rs12: missing"]).problems
+  residual(lateResult(), honestRec(), ["recording.rs24: missing"]).problems
     .length > 0,
   "1b: a sink validation problem fails",
 );
@@ -559,7 +559,7 @@ expect(
 }
 expect(fault(faultResult(), rec([])).length > 0, "2: an empty recording fails");
 expect(
-  fault(faultResult(), { error: "recording.rs12 missing" }).length > 0,
+  fault(faultResult(), { error: "recording.rs24 missing" }).length > 0,
   "2: a missing recording fails",
 );
 expect(
@@ -596,7 +596,7 @@ expect(
   "2: no unknown-texture command (but 2 unknown RIDs) fails",
 );
 expect(
-  fault(faultResult(), faultRec(), ["recording-patch.rs12: missing"]).length >
+  fault(faultResult(), faultRec(), ["recording-patch.rs24: missing"]).length >
     0,
   "2: a sink validation problem fails",
 );

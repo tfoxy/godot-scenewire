@@ -1164,7 +1164,7 @@ export function simulateReceiver(
 }
 
 export interface ReceiverSpec {
-  /** the recording bytes the receiver read (written as its own copy, or received.rs2 live) */
+  /** the recording bytes the receiver read (written as its own copy, or received.rs24 live) */
   recording: Buffer;
   txs: Tx[];
   sim: Simulation;
@@ -1192,7 +1192,7 @@ export async function writeReceiver(
   spec: ReceiverSpec,
 ): Promise<void> {
   const live = spec.mode === "live";
-  const recPath = join(dir, live ? "received.rs2" : "recording.rs2");
+  const recPath = join(dir, live ? "received.rs24" : "recording.rs2");
   await mkdir(dir, { recursive: true });
   await writeFile(recPath, spec.recording);
   await writeProcess(dir, {
@@ -1405,6 +1405,7 @@ export async function writeCapture(
   const extra: Partial<RecordingEncodeOptions> = {
     sessionId: opts.sessionId,
     rendered: opts.rendered,
+    headlessCanvasTextureOff: model.options.canvas === "headless",
     ...(opts.inline ? { resources: INLINE_RESOURCES } : {}),
   };
   const full = encodeSink(model.states, "full", extra);
@@ -1977,7 +1978,7 @@ export async function buildTree(
     transport: "websocket",
     connection: 1,
   });
-  await writeBytes(join(hostDir, "tap", "stream-1.rs2"), stream);
+  await writeBytes(join(hostDir, "tap", "stream-1.rs24"), stream);
   const streamTx = transactionsOf(stream);
   // Every payload the host's tables name reaches the stream as one resource record.
   const records = armed.stores;

@@ -4,11 +4,10 @@
 //
 //   import/{sources,fixture,receiver}/   editor: make_sources.gd, --import (fixture, receiver)
 //   oracle/                              oracle.gd: oracle.json + <name>.<family>.grt1
-//   capture/                             /8, GRC_TEXTURE_DECODE=engine: recording.rs8, store,
+//   capture/                             /24, GRC_TEXTURE_DECODE=engine: recording.rs24, store,
 //                                        evidence/resources.jsonl, steps.jsonl, textures.jsonl
-//   decode-off/capture/                  default /6, GRC_TEXTURE_DECODE=off (explicit): today's refusals
-//   decode-default/capture/              TDE: /8, GRC_TEXTURE_DECODE unset: decodes like capture/
-//   decode-default/plain-v6/capture/     TDE: default /6, GRC_TEXTURE_DECODE unset: still refuses
+//   decode-off/capture/                  /24, GRC_TEXTURE_DECODE=off (explicit): today's refusals
+//   decode-default/capture/              TDE: /24, GRC_TEXTURE_DECODE unset: decodes like capture/
 //   sabotage-perturb-decode/{capture,receiver}/
 //   reference/ reference-hw/             rendered: shots/step-<k>.png
 //   receiver/ receiver-patch/            native receiver on capture/'s full and patch sinks
@@ -543,7 +542,6 @@ export async function runG8t(
     "capture",
     "decode-off/capture",
     "decode-default/capture",
-    "decode-default/plain-v6/capture",
     "sabotage-perturb-decode/capture",
     "reference",
     "reference-hw",
@@ -554,8 +552,7 @@ export async function runG8t(
     "decode-cost/capture",
     "workers/capture",
     "workers/sabotage-publish-before-ready/capture",
-    "delivery9/capture",
-    "delivery9/default/capture",
+    "delivery-rgba/capture",
     "decode-cost/capture-workers",
   ];
   const legs: G8tReport["legs"] = {};
@@ -697,19 +694,19 @@ export async function runG8t(
     );
   }
   {
-    // decode-wire: the /8 recording, its session's decode policy and the table entries
+    // decode-wire: the /24 recording, its session's decode policy and the table entries
     const problems: string[] = [];
-    const bytes = existsSync(join(capDir, "recording.rs8"))
-      ? new Uint8Array(await readFile(join(capDir, "recording.rs8")))
+    const bytes = existsSync(join(capDir, "recording.rs24"))
+      ? new Uint8Array(await readFile(join(capDir, "recording.rs24")))
       : undefined;
-    if (!bytes) problems.push("capture/recording.rs8 missing");
-    else if (wireVersionOf(bytes) !== 8)
-      problems.push("capture/recording.rs8 is not GRS8");
+    if (!bytes) problems.push("capture/recording.rs24 missing");
+    else if (wireVersionOf(bytes) !== 24)
+      problems.push("capture/recording.rs24 is not GRSO");
     else {
-      const errors = validateRecording(bytes, 8);
+      const errors = validateRecording(bytes, 24);
       if (errors.length > 0)
-        problems.push(`invalid /8 recording: ${errors[0]}`);
-      const decoded = decodeRecording(bytes, 8) as unknown as {
+        problems.push(`invalid /24 recording: ${errors[0]}`);
+      const decoded = decodeRecording(bytes, 24) as unknown as {
         records: { meta: Record<string, unknown> }[];
       };
       const session = decoded.records[0]?.meta as
@@ -752,7 +749,7 @@ export async function runG8t(
     checks.push(
       check(
         "decode-wire",
-        'the decode capture writes a valid render-stream/8 recording whose session declares resources.decode "engine" and whose texture entries carry the payload format and source_format the hook logged',
+        'the decode capture writes a valid render-stream/24 recording whose session declares resources.decode "engine" and whose texture entries carry the payload format and source_format the hook logged',
         capRan ? problems : null,
       ),
     );
@@ -761,19 +758,19 @@ export async function runG8t(
   // --- the decode-off control: today's refusals, exactly ----------------------------------
   // The refusal half of the TDE default: a /6 sink refuses every block-compressed texture. The leg
   // `decode-off` sets GRC_TEXTURE_DECODE=off explicitly (the pin must not depend on the default);
-  // `decode-default/plain-v6` leaves it unset, because a stream below /8 stays off.
-  const v6Refusals = async (leg: string, what: string) => {
+
+  const decodeRefusals = async (leg: string, what: string) => {
     const dir = join(out, ...leg.split("/"));
     const hook = await hookTextureCreates(dir);
     const pairs = pairTextures(await fixtureTextures(dir), hook);
     const problems: string[] = [];
     if (legs[leg].exit_code !== "0")
       problems.push(`${what} exit ${legs[leg].exit_code}`);
-    const bytes = existsSync(join(dir, "recording.rs2"))
-      ? new Uint8Array(await readFile(join(dir, "recording.rs2")))
+    const bytes = existsSync(join(dir, "recording.rs24"))
+      ? new Uint8Array(await readFile(join(dir, "recording.rs24")))
       : undefined;
-    if (!bytes || wireVersionOf(bytes) !== 6)
-      problems.push(`${leg}/recording.rs2 is not GRS6`);
+    if (!bytes || wireVersionOf(bytes) !== 24)
+      problems.push(`${leg}/recording.rs24 does not start with GRSO`);
     for (const p of pairs) {
       const ex = expectedFor(expected, p.fixture.name, p.fixture.family);
       if (!ex) continue;
@@ -804,11 +801,11 @@ export async function runG8t(
     return { problems, creates: pairs.length };
   };
   {
-    const r = await v6Refusals("decode-off/capture", "decode-off");
+    const r = await decodeRefusals("decode-off/capture", "decode-off");
     checks.push(
       check(
         "decode-off",
-        "with GRC_TEXTURE_DECODE=off (set explicitly since TDE, on the default /6 file sink) every block-compressed fixture texture is refused unsupported-format with its own format, no source_format and no decode time, exactly as before G8t",
+        "with GRC_TEXTURE_DECODE=off (set explicitly since TDE, on the /24 file sink) every block-compressed fixture texture is refused unsupported-format with its own format, no source_format and no decode time, exactly as before G8t",
         ran("decode-off/capture") ? r.problems : null,
         `${r.creates} creates`,
       ),
@@ -934,10 +931,11 @@ export async function runG8t(
     const path = join(dir, name);
     if (!existsSync(path)) return { error: `${name} missing` };
     const bytes = new Uint8Array(await readFile(path));
-    const errors = validateRecording(bytes, 8);
-    if (errors.length > 0) return { error: `invalid /8 ${name}: ${errors[0]}` };
+    const errors = validateRecording(bytes, 24);
+    if (errors.length > 0)
+      return { error: `invalid /24 ${name}: ${errors[0]}` };
     try {
-      return { rec: resolveRecording(bytes, 8) };
+      return { rec: resolveRecording(bytes, 24) };
     } catch (e) {
       return { error: `${name} does not resolve: ${(e as Error).message}` };
     }
@@ -962,8 +960,8 @@ export async function runG8t(
         `workers/capture exit ${legs["workers/capture"].exit_code}`,
       );
     for (const [key, name] of [
-      ["full", "recording.rs8"],
-      ["patch", "recording-patch.rs8"],
+      ["full", "recording.rs24"],
+      ["patch", "recording-patch.rs24"],
     ] as const) {
       const a = await resolved(capDir, name);
       const b = await resolved(workersDir, name);
@@ -995,7 +993,7 @@ export async function runG8t(
     checks.push(
       check(
         "worker-states-equal",
-        "G8kw: under GRC_TEXTURE_WORKERS=2 (every copy, decode and hash on a worker, each job delayed so publication must wait), both /8 sinks validate, every transaction equals the synchronous capture's transaction of the same frame state for state, held frames are only missing (never published early), and both end on the same frame and state",
+        "G8kw: under GRC_TEXTURE_WORKERS=2 (every copy, decode and hash on a worker, each job delayed so publication must wait), both /24 sinks validate, every transaction equals the synchronous capture's transaction of the same frame state for state, held frames are only missing (never published early), and both end on the same frame and state",
         ran("workers/capture") && ran("capture") ? problems : null,
         `full: ${cmp.full?.async_transactions}/${cmp.full?.sync_transactions} transactions, ${cmp.full?.held_frames.length} frames held; patch: ${cmp.patch?.async_transactions}/${cmp.patch?.sync_transactions}; ${stats?.jobs} jobs, ${stats?.held_callbacks} held callbacks, lag <= ${stats?.max_lag_frames} frames`,
         "workers/capture",
@@ -1056,8 +1054,8 @@ export async function runG8t(
       "capture",
     );
     const caught: string[] = [];
-    const a = await resolved(capDir, "recording.rs8");
-    const b = await resolved(dir, "recording.rs8");
+    const a = await resolved(capDir, "recording.rs24");
+    const b = await resolved(dir, "recording.rs24");
     if (b.error) caught.push(b.error);
     if (a.rec && b.rec)
       caught.push(...compareWorkerRecordings(a.rec, b.rec).problems);
@@ -1082,12 +1080,12 @@ export async function runG8t(
     );
   }
 
-  // --- G8k9: the /9 wire with an empty delivery seam ------
+  // --- G8k9: the /24 wire with an empty delivery seam ------
   {
-    const dir = join(out, "delivery9", "capture");
+    const dir = join(out, "delivery-rgba", "capture");
     const problems: string[] = [];
-    const exit = legs["delivery9/capture"].exit_code;
-    if (exit !== "0") problems.push(`delivery9/capture exit ${exit}`);
+    const exit = legs["delivery-rgba/capture"].exit_code;
+    if (exit !== "0") problems.push(`delivery-rgba/capture exit ${exit}`);
     let variantsSeen = 0;
     let texturesSeen = 0;
     const strip = (state: unknown): unknown => {
@@ -1100,31 +1098,28 @@ export async function runG8t(
         textures: s.textures.map(({ variants: _v, ...rest }) => rest),
       };
     };
-    for (const [name, base] of [
-      ["recording.rs9", "recording.rs8"],
-      ["recording-patch.rs9", "recording-patch.rs8"],
-    ] as const) {
+    for (const name of ["recording.rs24", "recording-patch.rs24"]) {
       const path = join(dir, name);
       if (!existsSync(path)) {
         problems.push(`${name} missing`);
         continue;
       }
       const bytes = new Uint8Array(await readFile(path));
-      if (wireVersionOf(bytes) !== 9)
-        problems.push(`${name} does not start with GRS9`);
-      const errors = validateRecording(bytes, 9);
+      if (wireVersionOf(bytes) !== 24)
+        problems.push(`${name} does not start with GRSO`);
+      const errors = validateRecording(bytes, 24);
       if (errors.length > 0) {
-        problems.push(`${name} invalid at /9: ${errors[0]}`);
+        problems.push(`${name} invalid at /24: ${errors[0]}`);
         continue;
       }
-      const rec = resolveRecording(bytes, 9);
-      const session = decodeRecording(bytes, 9).records[0].meta as unknown as {
+      const rec = resolveRecording(bytes, 24);
+      const session = decodeRecording(bytes, 24).records[0].meta as unknown as {
         protocol: string;
         resources: {
           texture_delivery?: { mode: string; encoder: string | null };
         };
       };
-      if (session.protocol !== "render-stream/9")
+      if (session.protocol !== "render-stream/24")
         problems.push(`${name} session protocol ${session.protocol}`);
       const declared = session.resources.texture_delivery;
       if (declared?.mode !== "rgba" || declared.encoder !== null)
@@ -1140,22 +1135,25 @@ export async function runG8t(
               `${name} seq ${t.seq}: texture ${tex.id} has no variants list`,
             );
         }
-      const reference = await resolved(capDir, base);
+      const reference = await resolved(capDir, name);
       if (reference.error || !reference.rec) {
         problems.push(`capture/${reference.error}`);
         continue;
       }
-      const stripped: ResolvedRecording = {
-        ...rec,
-        transactions: rec.transactions.map((t) => ({
+      const withoutVariants = (
+        recording: ResolvedRecording,
+      ): ResolvedRecording => ({
+        ...recording,
+        transactions: recording.transactions.map((t) => ({
           ...t,
           state: strip(t.state) as typeof t.state,
         })),
-      };
+      });
       problems.push(
-        ...compareWorkerRecordings(reference.rec, stripped).problems.map(
-          (p) => `${name}: ${p}`,
-        ),
+        ...compareWorkerRecordings(
+          withoutVariants(reference.rec),
+          withoutVariants(rec),
+        ).problems.map((p) => `${name}: ${p}`),
       );
     }
     if (variantsSeen > 0)
@@ -1166,7 +1164,7 @@ export async function runG8t(
         gate8?: { file_stream_version?: number; texture_delivery?: string };
       };
     }>(join(dir, "evidence", "result.json"));
-    if (r?.stream?.gate8?.file_stream_version !== 9)
+    if (r?.stream?.gate8?.file_stream_version !== 24)
       problems.push(
         `result.json file_stream_version ${r?.stream?.gate8?.file_stream_version}`,
       );
@@ -1176,24 +1174,24 @@ export async function runG8t(
       );
     checks.push(
       check(
-        "delivery-v9-wire",
-        "G8k9: a /9 file sink (GRC_STREAM_VERSION=9, GRC_TEXTURE_DELIVERY=rgba set explicitly since TDP: unset is passthrough, and G8kp refuses the Basis modes) writes full and patch recordings that start GRS9, validate at /9 with the independent TypeScript decoder, declare resources.texture_delivery {rgba, encoder null}, and carry `variants: []` on every texture entry, because rgba offers none; stripped of that key every transaction equals the /8 capture of the same frame state for state",
-        ran("delivery9/capture") && ran("capture") ? problems : null,
+        "delivery-rgba-wire",
+        "G8k9: a /24 file sink (GRC_STREAM_VERSION=24, GRC_TEXTURE_DELIVERY=rgba set explicitly since TDP: unset is passthrough, and G8kp refuses the Basis modes) writes full and patch recordings that start GRSO, validate at /24 with the independent TypeScript decoder, declare resources.texture_delivery {rgba, encoder null}, and carry `variants: []` on every texture entry, because rgba offers none; stripped of that key every transaction equals the passthrough capture of the same frame state for state",
+        ran("delivery-rgba/capture") && ran("capture") ? problems : null,
         `${texturesSeen} texture entries, none with a variant`,
-        "delivery9/capture",
+        "delivery-rgba/capture",
       ),
     );
   }
 
-  // --- TDE: GRC_TEXTURE_DECODE unset is engine on a /8+ stream, off below it ------------------
+  // --- TDE: GRC_TEXTURE_DECODE unset is engine on a /24+ stream, off below it ------------------
   // (fork F3; the pin test is capture/test/rs_gate8_policy_test.cpp)
   {
     const dir = join(out, "decode-default", "capture");
     const problems: string[] = [];
     const exit = legs["decode-default/capture"].exit_code;
     if (exit !== "0") problems.push(`decode-default/capture exit ${exit}`);
-    const d = await resolved(dir, "recording.rs8");
-    const c = await resolved(capDir, "recording.rs8");
+    const d = await resolved(dir, "recording.rs24");
+    const c = await resolved(capDir, "recording.rs24");
     if (d.error || !d.rec) problems.push(`decode-default/${d.error}`);
     if (c.error || !c.rec) problems.push(`capture/${c.error}`);
     let decodedOk = 0;
@@ -1208,9 +1206,9 @@ export async function runG8t(
       problems.push(
         "no decoded texture entry (ok with a source_format): the unset default did not decode",
       );
-    const path = join(dir, "recording.rs8");
+    const path = join(dir, "recording.rs24");
     if (existsSync(path)) {
-      const meta = decodeRecording(new Uint8Array(await readFile(path)), 8)
+      const meta = decodeRecording(new Uint8Array(await readFile(path)), 24)
         .records[0].meta as unknown as { resources?: { decode?: string } };
       if (meta.resources?.decode !== "engine")
         problems.push(`session resources.decode ${meta.resources?.decode}`);
@@ -1222,74 +1220,43 @@ export async function runG8t(
       problems.push(
         `result.json texture_decode ${r?.stream?.gate8?.texture_decode}`,
       );
-    // /9 with both defaults unset: the host decodes, so the block variant appears
-    const nine = join(out, "delivery9", "default", "capture", "recording.rs9");
-    let blocks = 0;
-    if (!existsSync(nine))
-      problems.push("delivery9/default/capture/recording.rs9 missing");
-    else {
-      const bytes = new Uint8Array(await readFile(nine));
-      const meta = decodeRecording(bytes, 9).records[0].meta as unknown as {
-        resources?: { decode?: string };
-      };
-      if (meta.resources?.decode !== "engine")
-        problems.push(`/9 session resources.decode ${meta.resources?.decode}`);
-      for (const t of resolveRecording(bytes, 9).transactions)
-        for (const tex of t.state.textures)
-          for (const v of tex.variants ?? [])
-            if (v.encoding === "block") blocks++;
-      if (blocks === 0)
-        problems.push(
-          "no block variant under the unset decode and delivery defaults",
-        );
-    }
-    // below /8 the unset variable stays off: the refusals are today's
-    const plain = await v6Refusals(
-      "decode-default/plain-v6/capture",
-      "plain-v6",
-    );
-    problems.push(...plain.problems.map((p) => `plain-v6: ${p}`));
+
     checks.push(
       check(
         "tex-decode-default",
-        "TDE: GRC_TEXTURE_DECODE unset on a /8 sink decodes the block-compressed fixture textures on the host (session resources.decode engine, result.json texture_decode engine, every transaction equal to the explicit-engine capture, ok entries with a source_format); on a /9 sink with GRC_TEXTURE_DELIVERY unset too the block variant appears; on the default /6 sink it stays off and every block texture is refused unsupported-format",
-        ran("decode-default/capture") &&
-          ran("decode-default/plain-v6/capture") &&
-          ran("delivery9/default/capture") &&
-          ran("capture")
-          ? problems
-          : null,
-        `${decodedOk} decoded entries, ${blocks} block variants; plain /6 refuses ${plain.creates} creates`,
+        "With GRC_TEXTURE_DECODE unset, the /24 session and host report engine decode. Every transaction equals the explicit engine capture, including decoded textures with a source format.",
+        ran("decode-default/capture") && ran("capture") ? problems : null,
+        `${decodedOk} decoded entries`,
         "decode-default/capture",
       ),
     );
   }
 
-  // --- TDP: GRC_TEXTURE_DELIVERY unset is passthrough at /9+ and declares nothing below -------
+  // --- TDP: GRC_TEXTURE_DELIVERY unset is passthrough at /24+ and declares nothing below -------
   // (the pin test is capture/test/rs_gate8_policy_test.cpp)
   {
-    const dir = join(out, "delivery9", "default", "capture");
+    const dir = join(out, "decode-default", "capture");
     const problems: string[] = [];
-    const exit = legs["delivery9/default/capture"].exit_code;
-    if (exit !== "0") problems.push(`delivery9/default/capture exit ${exit}`);
+    const exit = legs["decode-default/capture"].exit_code;
+    if (exit !== "0") problems.push(`decode-default/capture exit ${exit}`);
     let blocks = 0;
-    for (const name of ["recording.rs9", "recording-patch.rs9"]) {
+    for (const name of ["recording.rs24", "recording-patch.rs24"]) {
       const path = join(dir, name);
       if (!existsSync(path)) {
         problems.push(`${name} missing`);
         continue;
       }
       const bytes = new Uint8Array(await readFile(path));
-      if (wireVersionOf(bytes) !== 9) {
-        problems.push(`${name} does not start with GRS9`);
+      if (wireVersionOf(bytes) !== 24) {
+        problems.push(`${name} does not start with GRSO`);
         continue;
       }
-      const errors = validateRecording(bytes, 9);
+      const errors = validateRecording(bytes, 24);
       if (errors.length > 0) {
-        problems.push(`${name} invalid at /9: ${errors[0]}`);
+        problems.push(`${name} invalid at /24: ${errors[0]}`);
         continue;
       }
-      const decoded = decodeRecording(bytes, 9);
+      const decoded = decodeRecording(bytes, 24);
       const session = decoded.records[0].meta as unknown as {
         resources: {
           texture_delivery?: { mode: string; encoder: string | null };
@@ -1300,7 +1267,7 @@ export async function runG8t(
         problems.push(
           `${name} declares ${JSON.stringify(declared)}, not {"mode":"passthrough","encoder":null}`,
         );
-      for (const t of resolveRecording(bytes, 9).transactions)
+      for (const t of resolveRecording(bytes, 24).transactions)
         for (const tex of t.state.textures)
           for (const v of tex.variants ?? []) {
             if (v.encoding === "block") blocks++;
@@ -1319,28 +1286,14 @@ export async function runG8t(
       problems.push(
         `result.json texture_delivery ${r?.stream?.gate8?.texture_delivery}`,
       );
-    // Below /9 nothing is declared and nothing is offered: the /8 capture of the same fixture.
-    const low = join(out, "capture", "recording.rs8");
-    if (!existsSync(low)) problems.push("capture/recording.rs8 missing");
-    else {
-      const bytes = new Uint8Array(await readFile(low));
-      const meta = decodeRecording(bytes, 8).records[0].meta as unknown as {
-        resources: Record<string, unknown>;
-      };
-      if ("texture_delivery" in meta.resources)
-        problems.push("the /8 session declares texture_delivery");
-      for (const t of resolveRecording(bytes, 8).transactions)
-        for (const tex of t.state.textures)
-          if (tex.variants !== undefined)
-            problems.push(`/8 texture ${tex.id} carries variants`);
-    }
+
     checks.push(
       check(
         "tex-delivery-default",
-        "TDP: GRC_TEXTURE_DELIVERY unset declares passthrough at /9 (session, result.json, and a block variant offered for the block-compressed fixture textures) and nothing below /9 (the /8 session names no texture_delivery and no texture entry carries variants)",
-        ran("delivery9/default/capture") && ran("capture") ? problems : null,
-        `${blocks} block variants under the unset default; /8 declares nothing`,
-        "delivery9/default/capture",
+        "With GRC_TEXTURE_DELIVERY unset, the /24 session and host report passthrough, with block delivery variants offered for block-compressed textures.",
+        ran("decode-default/capture") ? problems : null,
+        `${blocks} block variants under the unset default`,
+        "decode-default/capture",
       ),
     );
   }

@@ -6,16 +6,16 @@
 // same way, as bench-live-scale.sh's host-only receiver:
 //
 //   RS_BENCH_PORT=<host port> RS_BENCH_PAGE_PORT=<page port> bash .../bench-live-scale.sh \
-//     --extension EXT --receiver host-only --protocol 12 --window 2 --frames N --out OUT \
+//     --extension EXT --receiver host-only --protocol 24 --window 2 --frames N --out OUT \
 //     --rx-cmd 'mise exec -- pnpm exec tsx --conditions=development \
 //       render-stream/scripts/client-device-check.ts --dir "$RS_BENCH_RX_DIR" \
 //       --port "$RS_BENCH_PAGE_PORT" --ws "$RS_BENCH_WS_URL" --http "$RS_BENCH_HTTP_ORIGIN" \
-//       --token-file "$RS_BENCH_TOKEN_FILE" --protocol 12 --window 2 --core <build-web.sh out> \
+//       --token-file "$RS_BENCH_TOKEN_FILE" --protocol 24 --window 2 --core <build-web.sh out> \
 //       [--device g31] [--main-s 180] [--remounts 3] [--cycle-s 20] [--attrib-s 10] [--backing-scale 1] \
 //       [--credit-stage submitted|applied] [--apply-on frame|message]' \
 //     -- GRC_LIVE_AUTH=token
 //
-// Pacing proof: --protocol 18|19 --pacing fidelity|balanced|saver --one-way-ms 0|24
+// Pacing proof: --protocol 24 --pacing fidelity|balanced|saver --one-way-ms 0|24
 //   --gpu-load-hz none|N --gpu-load-mode coupled|always (default coupled)
 //   --main-s 180 --remounts 0 --attrib-s 0 --core <prebuilt dir>.
 // --device desktop uses pinned local Chromium without adb. Phone-only conditions,
@@ -79,10 +79,7 @@ import {
   stopTracing,
   traceCategoriesFor,
 } from "../../packages/browser-harness/src/trace";
-import type {
-  RenderStreamClient,
-  RenderStreamEndpoint,
-} from "../../packages/render-stream-client/src/index";
+import type { RenderStreamClient } from "../../packages/render-stream-client/src/index";
 import { pacingTrial } from "../web/client-phone/pacing-trial";
 import type { PresentationTrace } from "../web/client-phone/presentation-trace";
 import {
@@ -153,11 +150,8 @@ function args(): Record<string, string> {
     )
       throw new Error(`client-device-check: --${key} must be positive`);
   }
-  if (
-    out.protocol !== undefined &&
-    ![11, 12, 18, 19].includes(Number(out.protocol))
-  )
-    throw new Error("client-device-check: --protocol 11|12|18|19");
+  if (out.protocol !== undefined && Number(out.protocol) !== 24)
+    throw new Error("client-device-check: --protocol must be 24");
   if (
     out.window !== undefined &&
     (!Number.isInteger(Number(out.window)) ||
@@ -318,7 +312,7 @@ async function main(): Promise<number> {
   const attribS = Number(a["attrib-s"] ?? 10);
   const backingScale = Number(a["backing-scale"] ?? 1);
   const tolerance = Number(a.tolerance ?? 0.15);
-  const protocol = Number(a.protocol ?? 12) as RenderStreamEndpoint["protocol"];
+  const protocol = 24 as const;
   const creditWindow = Number(a.window ?? 2) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
   const pacing = a.pacing as "fidelity" | "balanced" | "saver" | undefined;
   const oneWayMs = Number(a["one-way-ms"] ?? 0);

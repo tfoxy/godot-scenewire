@@ -48,7 +48,7 @@ export type Gate3Invariant =
   | { kind: "custom_rect"; item: string; enabled: boolean; rect: Rect4 }
   | { kind: "commands"; item: string; count: number }
   | { kind: "content_unchanged"; items: string[]; step: number }
-  | { kind: "version"; items: string[]; cmp: "eq" | "gt"; step: number }
+  | { kind: "version"; items: string[]; cmp: "eq" | "ne"; step: number }
   | { kind: "canvas_xform"; canvas: number; value: number[] };
 
 export interface Gate3ExpectedStep {

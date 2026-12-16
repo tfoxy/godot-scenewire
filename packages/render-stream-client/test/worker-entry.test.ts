@@ -51,7 +51,7 @@ const init: Extract<Command, { k: "init" }> = {
   endpoint: {
     url: "wss://page.test/live",
     resourceBase: "https://page.test",
-    protocol: 18,
+    protocol: 24,
     token: null,
   },
   options: { coreLoadTimeoutMs: 123, resourceHints: true },
@@ -337,7 +337,7 @@ describe("worker receiver handshake over MessageChannel", () => {
       key: "setDamageLimits",
       value: [{ regionsMax: 2, callsMax: null }],
     });
-    p.send({ k: "endpoint", endpoint: { ...init.endpoint, protocol: 19 } });
+    p.send({ k: "endpoint", endpoint: { ...init.endpoint, token: "updated" } });
     p.send({ k: "connect" });
     p.send({ k: "dispose" });
     expect(await p.receive()).toEqual({ k: "disposed", stats: EMPTY_STATS });
@@ -351,7 +351,7 @@ describe("worker receiver handshake over MessageChannel", () => {
     });
     expect(host.setEndpoint).toHaveBeenCalledWith({
       ...init.endpoint,
-      protocol: 19,
+      token: "updated",
     });
     expect(host.connect).toHaveBeenCalledOnce();
     expect(host.dispose).toHaveBeenCalledOnce();

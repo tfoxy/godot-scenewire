@@ -4,10 +4,10 @@
 //
 //   import/, oracle/                    shared with g8t; oracle/ also holds each .ctex's block
 //                                       bytes as <name>.<family>.block.grt1 (G8kp)
-//   g8kp/capture/                       /9, GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=passthrough:
-//                                       recording.rs9, recording-patch.rs9, store, evidence/
+//   g8kp/capture/                       /24, GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=passthrough:
+//                                       recording.rs24, recording-patch.rs24, store, evidence/
 //   g8kp/workers/capture/               the same at GRC_TEXTURE_WORKERS=2
-//   g8kp/refused-basis/capture/         GRC_TEXTURE_DELIVERY=basis-etc1s at /9: refused (G8ku)
+//   g8kp/refused-basis/capture/         GRC_TEXTURE_DELIVERY=basis-etc1s at /24: refused (G8ku)
 //   g8kp/reference/ g8kp/reference-hw/  rendered fixture: the oracle's decoded payloads / the .ctex
 //   g8kp/receiver{,-patch,-masked}/     the native receiver (masked: s3tc,bptc,rgtc)
 
@@ -17,6 +17,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { decodePngRgba } from "./gate-minus1-checks";
+import { parseJsonl } from "./gate6c-checks";
 import {
   fixtureTextures,
   type G8tCheck,
@@ -412,7 +413,6 @@ export async function runG8kp(
     receiver: g("receiver"),
     "receiver-patch": g("receiver-patch"),
     "receiver-masked": g("receiver-masked"),
-    "client-capture": g("client-capture"),
     client: g("client-run/client"),
     "client-masked": g("client-run/client-masked"),
     "sabotage-ignore-format-mask": g("client-run/sabotage-ignore-format-mask"),
@@ -457,14 +457,14 @@ export async function runG8kp(
       return undefined;
     }
     const bytes = new Uint8Array(await readFile(path));
-    if (wireVersionOf(bytes) !== 9)
-      problems.push(`${name} does not start with GRS9`);
-    const errors = validateRecording(bytes, 9);
+    if (wireVersionOf(bytes) !== 24)
+      problems.push(`${name} does not start with GRSO`);
+    const errors = validateRecording(bytes, 24);
     if (errors.length > 0) {
-      problems.push(`${name} invalid at /9: ${errors[0]}`);
+      problems.push(`${name} invalid at /24: ${errors[0]}`);
       return undefined;
     }
-    const session = decodeRecording(bytes, 9).records[0].meta as unknown as {
+    const session = decodeRecording(bytes, 24).records[0].meta as unknown as {
       resources: {
         texture_delivery?: { mode: string; encoder: string | null };
       };
@@ -474,15 +474,15 @@ export async function runG8kp(
       problems.push(
         `${name} declares ${JSON.stringify(d)}, not {"mode":"passthrough","encoder":null}`,
       );
-    return resolveRecording(bytes, 9);
+    return resolveRecording(bytes, 24);
   };
 
-  // --- delivery-capture: the /9 passthrough wire --------------------------------------------
+  // --- delivery-capture: the /24 passthrough wire --------------------------------------------
   {
     const problems: string[] = [];
     okExit("capture", problems);
-    recordings.full = await readRec(cap, "recording.rs9", problems);
-    recordings.patch = await readRec(cap, "recording-patch.rs9", problems);
+    recordings.full = await readRec(cap, "recording.rs24", problems);
+    recordings.patch = await readRec(cap, "recording-patch.rs24", problems);
     const r = await readJson<{
       stream?: {
         status?: string;
@@ -506,7 +506,7 @@ export async function runG8kp(
     checks.push(
       check(
         "delivery-capture",
-        "G8kp: a /9 capture under GRC_TEXTURE_DELIVERY=passthrough writes full and patch recordings that start GRS9, validate at /9 with the independent TypeScript validator (delivery-entry included), declare resources.texture_delivery {passthrough, encoder null}, and count the block payloads it built (stream.gate8.delivery_stats, none declined)",
+        "G8kp: a /24 capture under GRC_TEXTURE_DELIVERY=passthrough writes full and patch recordings that start GRSO, validate at /24 with the independent TypeScript validator (delivery-entry included), declare resources.texture_delivery {passthrough, encoder null}, and count the block payloads it built (stream.gate8.delivery_stats, none declined)",
         ran("capture") ? problems : null,
         `delivery_stats ${JSON.stringify(stats)}`,
         "g8kp/capture",
@@ -641,7 +641,7 @@ export async function runG8kp(
     okExit("workers/capture", problems);
     const rec = await readRec(
       legDirs["workers/capture"],
-      "recording.rs9",
+      "recording.rs24",
       problems,
     );
     let compared = 0;
@@ -699,9 +699,9 @@ export async function runG8kp(
       )
     )
       problems.push(`stream reason ${JSON.stringify(r?.stream?.reason)}`);
-    if (existsSync(join(legDirs["refused-basis/capture"], "recording.rs9"))) {
+    if (existsSync(join(legDirs["refused-basis/capture"], "recording.rs24"))) {
       const bytes = await readFile(
-        join(legDirs["refused-basis/capture"], "recording.rs9"),
+        join(legDirs["refused-basis/capture"], "recording.rs24"),
       );
       if (bytes.length > 8)
         problems.push(`a refused stream wrote ${bytes.length} recording bytes`);
@@ -709,7 +709,7 @@ export async function runG8kp(
     checks.push(
       check(
         "delivery-refused",
-        "G8kp: GRC_TEXTURE_DELIVERY=basis-etc1s at /9 refuses the stream with the typed reason texture-delivery-unimplemented (its encoder is G8ke's; basis-uastc is G8ku's, group g8ku), and writes no stream",
+        "G8kp: GRC_TEXTURE_DELIVERY=basis-etc1s at /24 refuses the stream with the typed reason texture-delivery-unimplemented (its encoder is G8ke's; basis-uastc is G8ku's, group g8ku), and writes no stream",
         ran("refused-basis/capture") ? problems : null,
         r?.stream?.reason,
         "g8kp/refused-basis/capture",
@@ -720,16 +720,6 @@ export async function runG8kp(
   // --- delivery-select: each receiver chose what D3 predicts --------------------------------
   const select: G8kpReport["select"] = {};
   const pixels: Record<string, unknown> = {};
-  const clientCapture = await readFile(
-    join(legDirs["client-capture"], "recording.rs11"),
-  ).catch(() => undefined);
-  const clientErrors = clientCapture
-    ? validateRecording(clientCapture, 11)
-    : ["recording.rs11 missing"];
-  const clientRecording =
-    clientCapture && clientErrors.length === 0
-      ? resolveRecording(clientCapture, 11)
-      : undefined;
   const selectOf = async (l: string, mask: readonly string[]) => {
     const applied = await readJson<{
       receiver?: { texture_delivery?: StatedDelivery };
@@ -739,13 +729,10 @@ export async function runG8kp(
       ? l === "receiver-patch"
         ? recordings.patch
         : recordings.full
-      : clientRecording;
+      : recordings.full;
     if (!applied || !rec)
       return {
-        problems: [
-          `${l}: applied.json or the recording missing`,
-          ...(rec ? [] : clientErrors),
-        ],
+        problems: [`${l}: applied.json or the recording missing`],
         block: 0,
         decoded: 0,
         blockFamilies: {},
@@ -805,7 +792,7 @@ export async function runG8kp(
   }
   {
     const l = "sabotage-ignore-format-mask";
-    const r = ran(l) && clientRecording ? await selectOf(l, MASK) : null;
+    const r = ran(l) && recordings.full ? await selectOf(l, MASK) : null;
     if (r) select[l] = { block: r.block, decoded: r.decoded, stated: r.stated };
     checks.push(
       check(
@@ -832,14 +819,15 @@ export async function runG8kp(
     );
   }
 
-  // --- delivery-live: the /9 hello and HTTP delivery of the chosen variants ----------------
+  // --- delivery-live: the /24 hello and HTTP delivery of the chosen variants ----------------
   {
     const problems: string[] = [];
     okExit("live/host", problems);
     okExit("live/receiver", problems);
+    const host = legDirs["live/host"];
     const summary = await readJson<{
-      connections?: Array<Record<string, unknown>>;
-    }>(join(legDirs["live/host"], "evidence", "live-summary.json"));
+      connections?: Array<{ connection: number; version: number }>;
+    }>(join(host, "evidence", "live-summary.json"));
     const applied = await readJson<{
       receiver?: { protocol?: string; texture_delivery?: StatedDelivery };
       uploads?: UploadRow[];
@@ -850,31 +838,42 @@ export async function runG8kp(
     let blocks = 0;
     if (!conn) problems.push("live-summary.json names no connection");
     else {
-      if (conn.version !== 9)
-        problems.push(`the connection speaks /${conn.version}, not /9`);
-      if (
-        conn.texture_encodings !== stated?.texture_encodings ||
-        conn.gpu_formats !== stated?.gpu_formats
-      )
+      if (conn.version !== 24)
+        problems.push(`the connection speaks /${conn.version}, not /24`);
+      const hellos = parseJsonl<
+        StatedDelivery & { event: string; protocol: string }
+      >(
+        await readText(join(host, "tap", `live-${conn.connection}.jsonl`)),
+      ).filter((entry) => entry.event === "hello");
+      const [hello] = hellos;
+      if (hellos.length !== 1 || hello.protocol !== "render-stream/24") {
         problems.push(
-          `the host recorded texture_encodings ${conn.texture_encodings} / gpu_formats ${conn.gpu_formats}, the receiver states ${stated?.texture_encodings} / ${stated?.gpu_formats}`,
+          `host tap has ${hellos.length} hello(s), expected one protocol 24 hello`,
         );
+      } else if (
+        hello.texture_encodings !== stated?.texture_encodings ||
+        hello.gpu_formats !== stated?.gpu_formats
+      ) {
+        problems.push(
+          `the host recorded texture_encodings ${hello.texture_encodings} / gpu_formats ${hello.gpu_formats}, the receiver states ${stated?.texture_encodings} / ${stated?.gpu_formats}`,
+        );
+      }
     }
-    if (applied?.receiver?.protocol !== "render-stream/9")
+    if (applied?.receiver?.protocol !== "render-stream/24")
       problems.push(`receiver protocol ${applied?.receiver?.protocol}`);
-    const received = join(legDirs["live/receiver"], "received.rs9");
-    if (!existsSync(received)) problems.push("received.rs9 missing");
+    const received = join(legDirs["live/receiver"], "received.rs24");
+    if (!existsSync(received)) problems.push("received.rs24 missing");
     else if (applied) {
       const bytes = new Uint8Array(await readFile(received));
-      const errors = validateRecording(bytes, 9);
+      const errors = validateRecording(bytes, 24);
       if (errors.length > 0)
-        problems.push(`received.rs9 invalid at /9: ${errors[0]}`);
+        problems.push(`received.rs24 invalid at /24: ${errors[0]}`);
       else {
         const r = deliverySelectProblems(
           "live/receiver",
           stated,
           applied.uploads ?? [],
-          resolveRecording(bytes, 9),
+          resolveRecording(bytes, 24),
           [],
         );
         problems.push(...r.problems);
@@ -894,7 +893,7 @@ export async function runG8kp(
     checks.push(
       check(
         "delivery-live",
-        "G8kp: a native receiver at RS_RECEIVER_PROTOCOL=9 offers render-stream.9 and its hello carries texture_encodings and gpu_formats (the host's live summary records exactly what the receiver states); over that connection it uploads D3's choice for every texture (received.rs9 validates at /9), fetching each `block` variant over HTTP like any payload",
+        "G8kp: the protocol 24 hello in the host tap matches the receiver's texture_encodings and gpu_formats, the receiver uploads D3's choice for every texture, and every block variant is fetched over HTTP",
         ran("live/host") && ran("live/receiver")
           ? [...new Set(problems)]
           : null,

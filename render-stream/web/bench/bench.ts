@@ -27,22 +27,16 @@ import {
   checkRecordDigestComplete,
   createRecordingValidator,
   decodeRecord,
-  MAGIC,
-  MAGIC_V3,
-  MAGIC_V4,
-  MAGIC_V5,
-  MAGIC_V6,
   type RawRecord,
   setHashImpl,
   setValidatorPhaseTimer,
   splitRecords,
   type ValidatorPhaseTimer,
+  wireVersionOf,
 } from "../../scripts/lib/render-stream-2";
 import { setHashImpl as setMeshHashImpl } from "../../scripts/lib/render-stream-mesh";
 import { setHashImpl as setShaderHashImpl } from "../../scripts/lib/render-stream-shader";
 import { sha256Hex } from "../../scripts/lib/sha256";
-
-type Version = 2 | 3 | 4 | 5 | 6;
 
 interface BenchState {
   state: "running" | "done" | "error";
@@ -85,16 +79,6 @@ async function putEvidence(nonce: string, name: string, body: unknown) {
     body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`PUT ${name}: ${res.status}`);
-}
-
-function versionOf(data: Uint8Array): Version {
-  const same = (m: Uint8Array) => m.every((b, i) => data[i] === b);
-  if (same(MAGIC_V6)) return 6;
-  if (same(MAGIC_V5)) return 5;
-  if (same(MAGIC_V4)) return 4;
-  if (same(MAGIC_V3)) return 3;
-  if (same(MAGIC)) return 2;
-  throw new Error("bad-magic: not a render-stream/2..6 recording");
 }
 
 /** The bench's watchdog evidence (browser-harness.ts `WatchdogSample`). */
@@ -182,7 +166,9 @@ async function runBench(): Promise<void> {
   const res = await fetch(input);
   if (!res.ok) throw new Error(`GET ${input}: ${res.status}`);
   const data = new Uint8Array(await res.arrayBuffer());
-  const version = versionOf(data);
+  const version = wireVersionOf(data);
+  if (version !== 24)
+    throw new Error("bad-magic: expected a render-stream/24 recording");
   const split = splitRecords(data, version);
   if (split.errors.length > 0) throw new Error(split.errors[0]);
   const records: RawRecord[] = split.records;

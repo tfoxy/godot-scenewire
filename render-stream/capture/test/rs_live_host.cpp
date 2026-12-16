@@ -1,9 +1,9 @@
 #include "rs_audio_reference.h"
 // Test-only live host for the Node interop self-test (scripts/test/self-test-rs-ws.ts).
 // Not linked into render_stream_capture. It wires the production
-// pieces exactly as entry.cpp does -- grc::live::Server (rs_ws) with both subprotocols and the
-// Origin allowlist, and grc::rs2::Hub (rs_live) with the /7 hello token check -- around a fixed
-// one-item scene instead of the mirror, so an independent client can drive /6 and /7 connections,
+// pieces exactly as entry.cpp does -- grc::live::Server (rs_ws) with the view subprotocol and the
+// Origin allowlist, and grc::rs2::Hub (rs_live) with its hello token check -- around a fixed
+// one-item scene instead of the mirror, so an independent client can drive /24 connections,
 // the hello token, the 403s and the CORS preflight end to end over real loopback sockets without
 // an engine.
 //
@@ -20,7 +20,7 @@
 //   GRC_LIVE_WT_LISTEN          CAR2: the same for `wt` (default 127.0.0.1 and --wt-port)
 // and from flags:
 //   --latency-bench-frames=N small /16 fixture with async formation at 60 Hz for N frames
-//   --benchmark=16|18 engine-free animated scene, anchored 60 Hz callbacks (default: old fixture)
+//   --benchmark=24 engine-free animated scene, anchored 60 Hz callbacks (default: old fixture)
 //   --items=N         benchmark rectangle count (default 1024)
 //   --frames=N        stop after N callbacks (default 0: until signal)
 //                     benchmark summaries also write PATH.timeline.jsonl once per second
@@ -29,8 +29,7 @@
 //   --audio-link      synthetic host through a queued in-process grc-audio-link/1
 //   --audio-link-relay-to-all test-only sabotage of per-client take routing
 //   --port=N          0 (default) binds an ephemeral port
-//   --token=VALUE     a bearer session: VALUE is required on /6 upgrades and on GETs, and in a
-//                     /7 hello's `token`
+//   --token=VALUE     a bearer session: VALUE is required on GETs and in the hello's `token`
 //   --max-clients=N   WebSocket admission limit (default 4)
 //   --summary=PATH    on SIGTERM/SIGINT, write the hub's live-summary.json (with the serving
 //                     totals) to PATH after the linger
@@ -200,7 +199,7 @@ class FixedSource : public grc::live::ResourceSource {
   std::unique_ptr<grc::rs::ServedResources> big_;
 };
 
-// golden-7's rate scene (one root canvas, one item, one add_rect), as a V6 snapshot.
+// A rate scene with one root canvas, one item, and one add_rect.
 grc::rs::Captured scene() {
   ItemState it;
   it.id = 1;
@@ -215,7 +214,7 @@ grc::rs::Captured scene() {
   rect.color = kWhite;
   it.commands = {rect};
   grc::rs::Captured out;
-  out.state.version = ProtocolVersion::V6;
+  out.state.version = ProtocolVersion::V24;
   out.state.canvases = {golden::root_canvas({1})};
   out.state.items = {it};
   return out;
@@ -347,7 +346,7 @@ int main(int argc, char **argv) {
   bool track_echo = false;
   std::string track_caps;
   unsigned long big_resource_mib = 0;
-  int benchmark = 0;
+  bool benchmark = false;
   bool latency_bench = false;
   unsigned long item_count = 1024;
   unsigned long frames = 0;
@@ -358,11 +357,11 @@ int main(int argc, char **argv) {
       return arg.rfind(flag, 0) == 0 && arg.size() > n && arg[n] == '=' ? arg.c_str() + n + 1 : nullptr;
     };
     if (const char *v = value_of("--benchmark")) {
-      if (std::string(v) != "16" && std::string(v) != "18") {
-        std::fprintf(stderr, "rs_live_host: --benchmark must be 16 or 18\n");
+      if (std::string(v) != "24") {
+        std::fprintf(stderr, "rs_live_host: --benchmark must be 24\n");
         return 2;
       }
-      benchmark = std::atoi(v);
+      benchmark = true;
     } else if (const char *v = value_of("--latency-bench-frames")) {
       char *end = nullptr;
       frames = std::strtoul(v, &end, 10);
@@ -622,16 +621,8 @@ int main(int argc, char **argv) {
     if (audio_granted) server_config.track_subprotocols.push_back(grc::rs::tracks::kAudioSubprotocolV1);
     server_config.max_tracks = max_tracks;
   }
-  server_config.subprotocols = {kSubprotocolV7, "render-stream.6"};
-  server_config.hello_token_subprotocols = {kSubprotocolV7};
-  if (benchmark != 0) {
-    const char *subprotocol = benchmark == 18 ? kSubprotocolV18 : kSubprotocolV16;
-    server_config.subprotocols = {subprotocol};
-    server_config.hello_token_subprotocols = {subprotocol};
-  } else if (latency_bench) {
-    server_config.subprotocols.insert(server_config.subprotocols.begin(), kSubprotocolV16);
-    server_config.hello_token_subprotocols.push_back(kSubprotocolV16);
-  }
+  server_config.subprotocols = {kSubprotocolV24};
+  server_config.hello_token_subprotocols = {kSubprotocolV24};
   server_config.auth_token = token;
   server_config.enforce_origins = sabotage != "accept-any-origin";
   server_config.cors_headers = sabotage != "no-cors";
@@ -657,15 +648,8 @@ int main(int argc, char **argv) {
   services.resources = &source;
   services.log = [](int, const std::string &line) { std::fprintf(stderr, "%s\n", line.c_str()); };
   services.config["path"] = server_config.path;
-  services.config["subprotocols"] = "render-stream.7,render-stream.6";
-  services.config["hello_token_subprotocols"] = "render-stream.7";
-  if (benchmark != 0) {
-    services.config["subprotocols"] = server_config.subprotocols.front();
-    services.config["hello_token_subprotocols"] = server_config.subprotocols.front();
-  } else if (latency_bench) {
-    services.config["subprotocols"] = "render-stream.16,render-stream.7,render-stream.6";
-    services.config["hello_token_subprotocols"] = "render-stream.7,render-stream.16";
-  }
+  services.config["subprotocols"] = kSubprotocolV24;
+  services.config["hello_token_subprotocols"] = kSubprotocolV24;
   services.config["max_inbound_text"] = std::to_string(server_config.max_inbound_text);
   services.config["max_queued_bytes"] = std::to_string(server_config.max_queued_bytes);
   services.config["wt_listen"] =
@@ -713,12 +697,13 @@ int main(int argc, char **argv) {
     o.connections = mem_connections;
     o.fault = mem_fault;
     o.out_dir = mem_out;
-    o.hello = std::string("{\"type\":\"hello\",\"protocol\":\"render-stream/7\",\"receiver\":\"mem-") + name +
+    o.hello = std::string("{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"mem-") + name +
               "\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":1,"
               "\"inbound_buffer_bytes\":16777216,\"token\":" +
               (token.empty() ? std::string("null") : "\"" + token + "\"") +
               ",\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,"
-              "\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000}";
+              "\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,"
+              "\"texture_encodings\":\"decoded\",\"gpu_formats\":\"rgba8\"}";
     return o;
   };
   const auto register_mem = [&](const std::string &label, const std::string &name) {
@@ -829,8 +814,8 @@ int main(int argc, char **argv) {
   const bool has_ws = transport.started(grc::live::kCarrierWs);
   if (any_ext) register_mem("late", "late");  // after live started: carrier-late, -1
   Session tmpl = golden::golden_session_v6(Encoding::Patch, std::string(), generate_id(), Delivery::OutOfBand);
-  if (benchmark != 0) {
-    tmpl.version = benchmark == 18 ? ProtocolVersion::V18 : ProtocolVersion::V16;
+  tmpl.version = ProtocolVersion::V24;
+  if (benchmark) {
     tmpl.viewport.logical_size = {1920, 1080};
     tmpl.viewport.presentation_size = {1920, 1080};
     tmpl.viewport.host_window_size = {1920, 1080};
@@ -913,8 +898,8 @@ int main(int argc, char **argv) {
     write_tracks_json();
   }
   grc::rs::Captured snapshot = scene();
-  if (benchmark != 0) {
-    snapshot.state.version = tmpl.version;
+  snapshot.state.version = tmpl.version;
+  if (benchmark) {
     const ItemState prototype = snapshot.state.items.front();
     snapshot.state.items.clear();
     CanvasState canvas = snapshot.state.canvases.front();
@@ -1022,14 +1007,14 @@ int main(int argc, char **argv) {
   };
   const auto start = std::chrono::steady_clock::now();
   std::uint64_t timeline_at = now_ns();
-  std::FILE *timeline = benchmark != 0 && !summary_path.empty()
+  std::FILE *timeline = benchmark && !summary_path.empty()
       ? std::fopen((summary_path + ".timeline.jsonl").c_str(), "wb") : nullptr;
   while (!g_stop && (frames == 0 || frame < frames)) {
     ++frame;
     drain();
     track_tick();
     const std::uint64_t now = now_ns();
-    if (benchmark != 0) {
+    if (benchmark) {
       // Every offered frame changes appearance, so a skipped send cannot hide behind an idle scene.
       for (std::uint32_t id = 1; id <= item_count; ++id) {
         ItemState item = *snapshot.state.items.find(id);
@@ -1038,7 +1023,7 @@ int main(int argc, char **argv) {
       }
     }
     hub.on_frame(frame, now, hub.wants_snapshot(frame, now) ? &snapshot : nullptr,
-                 benchmark != 0 ? frame : 1, 0);
+                 benchmark ? frame : 1, 0);
     if (timeline != nullptr && now >= timeline_at) {
       std::fprintf(timeline, "{\"frame\":%llu,\"t_us\":%llu,\"summary\":%s}\n",
                    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(now / 1000),
@@ -1046,7 +1031,7 @@ int main(int argc, char **argv) {
       std::fflush(timeline);
       timeline_at = now + 1000000000ull;
     }
-    if (benchmark != 0 || latency_bench) {
+    if (benchmark || latency_bench) {
       std::this_thread::sleep_until(start + std::chrono::nanoseconds(frame * 1000000000ull / 60));
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(16));

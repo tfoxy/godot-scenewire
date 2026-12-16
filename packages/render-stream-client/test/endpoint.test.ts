@@ -10,7 +10,7 @@ const ok = {
   url: "ws://127.0.0.1:13831/render-stream",
   resourceBase: "http://127.0.0.1:13831",
   token: null,
-  protocol: 12,
+  protocol: 24,
 };
 
 describe("validateEndpoint", () => {
@@ -31,10 +31,6 @@ describe("validateEndpoint", () => {
     ).toBe("/render-stream");
   });
 
-  it.each([17, 19, 20, 21, 22, 23, 24])("accepts protocol %i", (protocol) => {
-    expect(validateEndpoint({ ...ok, protocol }).protocol).toBe(protocol);
-  });
-
   it.each([
     ["not an object", null],
     ["unknown key", { ...ok, extra: 1 }],
@@ -43,9 +39,8 @@ describe("validateEndpoint", () => {
     ["trailing slash", { ...ok, resourceBase: "http://h/" }],
     ["uppercase token", { ...ok, token: "A".repeat(64) }],
     ["short token", { ...ok, token: "a".repeat(63) }],
-    ["protocol 10", { ...ok, protocol: 10 }],
     ["protocol 25", { ...ok, protocol: 25 }],
-    ["protocol string", { ...ok, protocol: "12" }],
+    ["protocol string", { ...ok, protocol: "24" }],
     ["presentation 0", { ...ok, presentation: [0, 1] }],
     ["presentation shape", { ...ok, presentation: [1] }],
   ])("refuses %s", (_why, value) => {
@@ -113,23 +108,12 @@ describe("validateEndpoint", () => {
     ).toBe(false);
   });
 
-  it("accepts render-stream/13 (W13c), opt-in beside the default 12", () => {
-    expect(validateEndpoint({ ...ok, protocol: 13 }).protocol).toBe(13);
-    expect(validateEndpoint({ ...ok, protocol: 14 }).protocol).toBe(14);
-    expect(validateEndpoint({ ...ok, protocol: 15 }).protocol).toBe(15);
-  });
-
-  it("accepts render-stream/16 (VS4)", () => {
-    expect(validateEndpoint({ ...ok, protocol: 16 }).protocol).toBe(16);
-    expect(validateEndpoint({ ...ok, protocol: 18 }).protocol).toBe(18);
-  });
-
   it("compares descriptors by value", () => {
     const a = validateEndpoint(ok);
     expect(sameEndpoint(a, validateEndpoint({ ...ok }))).toBe(true);
-    expect(sameEndpoint(a, validateEndpoint({ ...ok, protocol: 11 }))).toBe(
-      false,
-    );
+    expect(
+      sameEndpoint(a, validateEndpoint({ ...ok, token: "a".repeat(64) })),
+    ).toBe(false);
     expect(
       sameEndpoint(a, validateEndpoint({ ...ok, presentation: [2, 2] })),
     ).toBe(false);

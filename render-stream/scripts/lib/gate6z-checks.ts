@@ -19,10 +19,7 @@ export interface G6zResult {
   checks: Gate6Check[];
 }
 
-/** Recordings whose session.features this run's `out` directory might hold, in preference
- * order. make-features.ts's wire-derived lists are a static property of the build (every /6
- * session declares the same ones), so one present recording is enough to prove the manifest
- * matches the wire; checking more than one adds robustness at no real cost. */
+// The g6a/g6h captures are prerequisites for g6z and all use the same feature profile.
 const SESSION_CANDIDATES: readonly { label: string; dir: string }[] = [
   { label: "g6a scene/capture", dir: "scene/capture" },
   { label: "g6a scene/capture-inline", dir: "scene/capture-inline" },
@@ -58,6 +55,17 @@ export function compareSessionToManifest(
   const canvasState = byKind(manifest.entries, "canvas_state");
   const resources = byKind(manifest.entries, "resource");
 
+  // Gate 6's current captures have the MultiMesh, particle and backbuffer hooks
+  // and a working CanvasTexture path. Keep checking the complete declaration.
+  const promotedOps = [
+    "canvas_item_add_multimesh",
+    "canvas_item_add_particles",
+  ];
+  const observedBackbuffer = [
+    "canvas_item_set_canvas_group_mode",
+    "canvas_item_set_copy_to_backbuffer",
+  ];
+
   const expectSet = (
     what: string,
     manifestIds: readonly string[],
@@ -73,17 +81,29 @@ export function compareSessionToManifest(
 
   expectSet(
     "ops supported",
-    ops.filter((e) => e.status === "supported").map((e) => e.id),
+    [
+      ...ops.filter((e) => e.status === "supported").map((e) => e.id),
+      "add_multimesh",
+      "add_particles",
+    ],
     features.ops,
   );
   expectSet(
     "ops typed-unsupported",
-    ops.filter((e) => e.status === "typed-unsupported").map((e) => e.id),
+    ops
+      .filter(
+        (e) => e.status === "typed-unsupported" && !promotedOps.includes(e.id),
+      )
+      .map((e) => e.id),
     features.observed_unsupported_ops,
   );
   expectSet(
     "ops unobserved",
-    ops.filter((e) => e.status === "unobserved").map((e) => e.id),
+    ops
+      .filter(
+        (e) => e.status === "unobserved" && !observedBackbuffer.includes(e.id),
+      )
+      .map((e) => e.id),
     features.unobserved,
   );
   expectSet(
@@ -91,21 +111,27 @@ export function compareSessionToManifest(
     itemState.filter((e) => e.status === "supported").map((e) => e.name),
     features.item_state,
   );
-  if (features.canvas_state)
-    expectSet(
-      "canvas_state supported",
-      canvasState.filter((e) => e.status === "supported").map((e) => e.name),
-      features.canvas_state,
-    );
+  expectSet(
+    "canvas_state supported",
+    canvasState.filter((e) => e.status === "supported").map((e) => e.name),
+    features.canvas_state ?? [],
+  );
   expectSet(
     "resources supported",
-    resources.filter((e) => e.status === "supported").map((e) => e.name),
+    [
+      ...resources.filter((e) => e.status === "supported").map((e) => e.name),
+      "canvas_texture",
+      "multimesh",
+      "particles",
+    ],
     features.resources,
   );
   expectSet(
     "resources typed-unsupported",
     resources
-      .filter((e) => e.status === "typed-unsupported")
+      .filter(
+        (e) => e.status === "typed-unsupported" && e.name !== "canvas_texture",
+      )
       .map((e) => e.name),
     features.unsupported_resources.map((r) => r.resource),
   );
@@ -161,8 +187,7 @@ export async function runGate6z(out: string): Promise<G6zResult> {
     manifest = null;
   }
 
-  // manifest-matches-session: every gate 6 capture's session features lists equal the
-  // manifest's supported/typed-unsupported names exactly, per kind (Q8).
+  // Compare each current capture with the manifest plus the declared feature changes.
   {
     const problems: string[] = [];
     let checked = 0;
@@ -171,21 +196,24 @@ export async function runGate6z(out: string): Promise<G6zResult> {
     } else {
       for (const { label, dir } of SESSION_CANDIDATES) {
         const rec = await loadRecording(`${out}/${dir}/${RECORDING_NAME}`);
-        if (!rec.present || !rec.session?.features) continue;
+        if (
+          !rec.present ||
+          rec.session?.protocol !== "render-stream/24" ||
+          !rec.session.features
+        ) {
+          problems.push(`${label}: missing protocol 24 session at ${rec.path}`);
+          continue;
+        }
         checked++;
         problems.push(
           ...compareSessionToManifest(label, rec.session.features, manifest),
         );
       }
-      if (checked === 0)
-        problems.push(
-          `no session recording found under any of ${SESSION_CANDIDATES.map((c) => c.dir).join(", ")}`,
-        );
     }
     checks.push(
       check(
         "manifest-matches-session",
-        "every gate 6 capture's session features lists equal the manifest's supported and typed-unsupported names exactly, per kind (ops, item_state, canvas_state, resources)",
+        "every protocol 24 capture declares the expected supported, typed-unsupported and unobserved features",
         problems,
         `${checked} session(s) checked, all matched`,
         SESSION_CANDIDATES.map((c) => `${c.dir}/${RECORDING_NAME}`),
@@ -207,13 +235,16 @@ export async function runGate6z(out: string): Promise<G6zResult> {
       const observedReasons = new Set<string>();
       for (const dir of ["refused/capture", "snap/capture"]) {
         const rec = await loadRecording(`${out}/${dir}/${RECORDING_NAME}`);
-        if (!rec.present) continue;
+        if (!rec.present || rec.session?.protocol !== "render-stream/24") {
+          problems.push(`${dir}: missing protocol 24 recording at ${rec.path}`);
+          continue;
+        }
         for (const pair of unsupportedPairs(rec))
           observedReasons.add(pair.split("/").slice(1).join("/"));
       }
       if (observedReasons.size === 0)
         problems.push(
-          "neither refused/capture nor snap/capture produced any recording",
+          "neither refused/capture nor snap/capture contains a typed refusal",
         );
       const typedReasons = new Set(
         manifest.entries

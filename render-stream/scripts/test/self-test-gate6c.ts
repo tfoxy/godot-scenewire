@@ -14,6 +14,8 @@
 //  6. evaluateCreditRtt, evaluatePendingBounded, evaluateQueueBounded and legClass (a sabotage that
 //     sent without credit is delivery-violation, a failed receiver replay-failure).
 
+import { readFileSync } from "node:fs";
+
 import {
   bucketWidth,
   type ConnRates,
@@ -40,6 +42,7 @@ import {
   type StepEntry,
   separationClass,
   type TimelineLine,
+  transactionRecordBytes,
 } from "../lib/gate6c-checks";
 import type { SelfTestHooks } from "./self-test-gate6l";
 
@@ -153,6 +156,16 @@ function measure(
 
 export function selfTestGate6c(h: SelfTestHooks): void {
   const { assert, passes, fails } = h;
+
+  const recording = readFileSync(
+    new URL("../../protocol/golden-24/draw-full.rs24", import.meta.url),
+  );
+  const recordBytes = transactionRecordBytes(recording);
+  assert(
+    "g6c received bytes: protocol 24 counts every transaction",
+    recordBytes.length === 19 && recordBytes.every((bytes) => bytes > 0),
+    `${recordBytes.length} transactions`,
+  );
 
   // 1. Histograms.
   {

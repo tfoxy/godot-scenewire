@@ -15,6 +15,10 @@ import struct
 import sys
 
 
+STREAM_VERSION = 24
+STREAM_MAGIC = {24: b"GRSO\r\n\x1a\n"}
+
+
 def read_json(path, default=None):
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -56,15 +60,18 @@ def load_config(path):
         seen.add(key)
         if any(word.split("=", 1)[0] == "GRC_DISARM_AFTER_FRAMES" for word in leg["env"]):
             raise ValueError(f"{key}: GRC_DISARM_AFTER_FRAMES is forbidden")
+        if any(word.startswith("GRC_STREAM_VERSION=") and word != f"GRC_STREAM_VERSION={STREAM_VERSION}"
+               for word in leg["env"]):
+            raise ValueError(f"{key}: expected protocol {STREAM_VERSION}")
         if not leg["sinks"]:
             raise ValueError(f"{key}: empty sinks")
     config["legs"] = table
     return config
 
 
-def framing(path, version):
+def framing(path):
     data = path.read_bytes()
-    if data[:8] != f"GRS{version:x}\r\n\x1a\n".encode("ascii"):
+    if data[:8] != STREAM_MAGIC[STREAM_VERSION]:
         raise ValueError("bad-magic")
     pos, types, end = 8, [], None
     while pos < len(data):
@@ -115,15 +122,13 @@ def evaluate(directory, leg):
     check("armed", result.get("status") == "armed", str(result.get("status")))
     check("vptr-written", result.get("vptr_written") is True, str(result.get("vptr_written")))
     check("stream-closed", stream_status(result) == "closed", str(result.get("stream")))
-    # Older runners name default /6 sinks .rs2; the env selects the wire version.
-    version = next((int(w.split("=", 1)[1]) for w in reversed(leg["env"]) if w.startswith("GRC_STREAM_VERSION=")), 6)
     for sink in leg["sinks"]:
         path = directory / sink
         if not path.is_file():
             check("sink-present:" + sink, False, "missing sink")
             continue
         try:
-            info = framing(path, version)
+            info = framing(path)
         except (OSError, ValueError, struct.error, UnicodeError) as exc:
             check("framing:" + sink, False, str(exc))
             continue
@@ -172,6 +177,9 @@ def invocation(base, config, leg, directory, project, sabotage=False):
     for word in leg['env']:
         path = directory.as_posix() if word.startswith('RS_') else str(directory)
         words.append(word.replace('{leg}', path))
+    version_pin = f"GRC_STREAM_VERSION={STREAM_VERSION}"
+    if version_pin not in words:
+        words.append(version_pin)
     if sabotage:
         words.append('GRC_TEXTURE_DECODE=off')
     argv = [str((base / config['template']).resolve()), '--headless', '--path', str(project)]

@@ -3,7 +3,7 @@
 // with `ws` (rs_ws) and `wt` (the net module, librender_stream_net.so); a Node WebSocket client
 // and the wtransport probe (rs-net/target/release/rs-net-probe) each send a /7 hello and read
 // until the host shuts down. Within that one run:
-//   - each connection's received bytes equal the hub tap's stream-<n>.rs2 for it, byte for byte
+//   - each connection's received bytes equal the hub tap's stream-<n>.rs24 for it, byte for byte
 //     (the tap is carrier-blind, so this is the byte-identity witness across carriers);
 //   - both connections got the same number of messages, the session record first and the end
 //     record last, and the same close code (CLOSE_WEBTRANSPORT_SESSION maps 1:1, Q4.5);
@@ -50,10 +50,10 @@ function ok(cond: boolean, what: string): void {
   if (!cond) failed++;
 }
 
-function hello7(): string {
+function viewHello(): string {
   return JSON.stringify({
     type: "hello",
-    protocol: "render-stream/7",
+    protocol: "render-stream/24",
     receiver: "wt-interop",
     receiver_kind: "gsw-canvas",
     credit_stage: "submitted",
@@ -66,6 +66,8 @@ function hello7(): string {
     presentation_css_w: 640,
     presentation_css_h: 360,
     dpr_milli: 1000,
+    texture_encodings: "decoded",
+    gpu_formats: "rgba8",
   });
 }
 
@@ -145,7 +147,7 @@ function wsClient(port: number): {
 } {
   const ws = new WebSocket(
     `ws://127.0.0.1:${port}/render-stream`,
-    "render-stream.7",
+    "render-stream.24",
   );
   ws.binaryType = "arraybuffer";
   const messages: Uint8Array[] = [];
@@ -155,7 +157,7 @@ function wsClient(port: number): {
   });
   const done = new Promise<WsResult>((res) => {
     ws.onopen = () => {
-      ws.send(hello7());
+      ws.send(viewHello());
       resolveOpen();
     };
     ws.onmessage = (e) => {
@@ -195,9 +197,9 @@ function probe(
   cert = host.cert,
   args: string[] = [
     "--url",
-    `https://127.0.0.1:${host.wtPort}/render-stream?protocol=render-stream.7`,
+    `https://127.0.0.1:${host.wtPort}/render-stream?protocol=render-stream.24`,
     "--hello",
-    hello7(),
+    viewHello(),
     "--fetch",
     `/resources/sha256/${HASH}`,
     "--gzip",
@@ -249,7 +251,7 @@ function tapByCarrier(dir: string): Map<string, Buffer> {
         type?: string;
       };
       if (rec.carrier) {
-        const s = join(tap, `stream-${m[1]}.rs2`);
+        const s = join(tap, `stream-${m[1]}.rs24`);
         out.set(rec.carrier, existsSync(s) ? readFileSync(s) : Buffer.alloc(0));
       }
     }
@@ -418,9 +420,9 @@ async function trackLeg(): Promise<void> {
     // A view session beside the open track (separate pools, one carrier).
     const view = await probe(host, join(dir, "probe-view"), host.cert, [
       "--url",
-      `https://127.0.0.1:${host.wtPort}/render-stream?protocol=render-stream.7`,
+      `https://127.0.0.1:${host.wtPort}/render-stream?protocol=render-stream.24`,
       "--hello",
-      hello7(),
+      viewHello(),
       "--close-after-ms",
       "800",
     ]).done;

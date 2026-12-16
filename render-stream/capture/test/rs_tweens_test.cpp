@@ -97,10 +97,6 @@ void alias_tests() {
   check(!record({step("rotation_degrees",1e39)}).empty(),"degree conversion occurs in double before f32 check");
 }
 void run() {
-  using namespace grc::rs2;
-  const auto magic17 = magic(static_cast<ProtocolVersion>(15));
-  check(magic17[3] == 'H',"/17 has GRSH magic");
-  check(magic(ProtocolVersion::V19)[3] == 'J', "/19 has GRSJ magic");
   Pose pose; pose.item = 7;
   int lookups = 0;
   std::string resolution;

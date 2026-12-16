@@ -156,11 +156,11 @@ def self_test():
             reset("gate8")
             for label in ("gcc-a", "libcxx", "gcc-b"):
                 root = run / label / "gate8"
-                target = root / relative / "recording.rs8"
+                target = root / relative / "recording.rs24"
                 target.parent.mkdir(parents=True)
                 (root / "recording.rs2").rename(target)
             for name in ("gcc-repeat", "libcxx"):
-                row = {"a": str(run / "gcc-a/gate8" / relative / "recording.rs8"),
+                row = {"a": str(run / "gcc-a/gate8" / relative / "recording.rs24"),
                        "identical": name == "gcc-repeat", "differing": []}
                 (run / "comparisons/gate8" / f"{name}.json").write_text(
                     json.dumps([row]) + f"\ncmp-rec: {int(row['identical'])}/1 identical\n")

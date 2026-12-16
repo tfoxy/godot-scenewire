@@ -20,7 +20,7 @@
 //   receiver-inline/             rendered receiver on capture-inline/recording.rs2, no store
 //   receiver-headless-trace/     headless receiver under strace -e openat
 //   live-inline/host/, live-inline/receiver/   a live host (S=300, N=60) and a headless live
-//                                receiver: tap/stream-1.rs2, receiver/received.rs2
+//                                receiver: tap/stream-1.rs24, receiver/received.rs24
 //   unsupported-textures/receiver/             rendered receiver on capture-unsupported
 //   sabotage-<name>/capture/, sabotage-<name>/receiver/   (receiver-only sabotages: receiver/)
 
@@ -1481,10 +1481,8 @@ function sessionMeta(r: Resolved): Record<string, unknown> | null {
 
 const HEADLESS_REFUSAL = "canvas-texture-headless";
 
-/** : a headless host cannot allocate a CanvasTexture (the dummy
- * storage's canvas_texture_allocate returns RID(), servers/rendering/dummy/storage/
- * texture_storage.h:54), so it refuses them, typed. On canvas-headless (the `canvas` variant on a
- * headless capture host): the session declares canvas_texture in `unsupported_resources`
+/** On canvas-headless the CanvasTexture shim is off and the dummy renderer cannot allocate a
+ * CanvasTexture. The session declares canvas_texture in `unsupported_resources`
  * (canvas-texture-headless) and not in `resources`; every canvas_texture_* hook line is logged
  * `unsupported`/canvas-texture-headless with no id; no transaction carries a canvas texture entry;
  * from step 11 on exactly one item draws an `unsupported` command with reason
@@ -1581,7 +1579,7 @@ export function checkCanvasTextureHeadlessRefusal(
     );
   return check(
     "canvas-texture-headless-refused",
-    "a headless capture host refuses CanvasTexture, typed (protocol/canvas-texture-headless.md): canvas-headless's session lists canvas_texture under unsupported_resources (canvas-texture-headless) and not under resources, every canvas_texture_* hook line is unsupported/canvas-texture-headless with no id, no transaction has a canvas entry, from step 11 on exactly one item draws an unsupported canvas-texture-headless command (with its item-level entry) and none before, and the headless receiver skips and reports it; the rendered canvas-host declares canvas_texture supported",
+    "with the CanvasTexture shim off, the headless host declares and logs the typed refusal, publishes no canvas texture entry and marks the draw at step 11 unsupported. The headless receiver reports the skipped draw and the rendered host declares support",
     problems,
     `canvas-headless refuses ${ctLines.length} canvas_texture_* calls and SC's draw; canvas-host supports it`,
     [headless.hook.path, headless.full.path, host.full.path],
@@ -2038,10 +2036,10 @@ export async function loadLive(
   return {
     host,
     received: await loadResolved(
-      join(outDir, "live-inline", "receiver", "received.rs2"),
+      join(outDir, "live-inline", "receiver", "received.rs24"),
     ),
     tap: await loadResolved(
-      join(outDir, "live-inline", "host", "tap", "stream-1.rs2"),
+      join(outDir, "live-inline", "host", "tap", "stream-1.rs24"),
     ),
     receiver: await loadReceiver(
       outDir,
@@ -2076,9 +2074,9 @@ export function checkLiveInline(live: LiveEvidence): G2bCheck {
       `the live session declares ${JSON.stringify(session?.resources)}`,
     );
   if (live.received.errors.length > 0)
-    problems.push(`received.rs2: ${live.received.errors[0]}`);
+    problems.push(`received.rs24: ${live.received.errors[0]}`);
   if (!live.received.present || live.received.sha256 !== live.tap.sha256)
-    problems.push("received.rs2 differs from the host's tap");
+    problems.push("received.rs24 differs from the host's tap");
   if (live.received.resources.size === 0)
     problems.push("no resource record on the live stream");
   const okHashesLive = okHashes(live.received);
@@ -2109,7 +2107,7 @@ export function checkLiveInline(live: LiveEvidence): G2bCheck {
   }
   return check(
     "live-inline",
-    "the live connection declares delivery inline / fetch none / no http path (its host asks for inline delivery under the 1 MiB live cap), every ok hash it names arrives as a resource record before the transaction that needs it (validateRecording of received.rs2 is []), received.rs2 equals the host's tap byte for byte, the receiver fetches nothing, the host's summary counts the same resource records, and every live transaction resolves to the host recording's state at its frame",
+    "the live connection declares delivery inline / fetch none / no http path (its host asks for inline delivery under the 1 MiB live cap), every ok hash it names arrives as a resource record before the transaction that needs it (validateRecording of received.rs24 is []), received.rs24 equals the host's tap byte for byte, the receiver fetches nothing, the host's summary counts the same resource records, and every live transaction resolves to the host recording's state at its frame",
     problems,
     `${live.received.resources.size} resource records (${[...live.received.resources.values()].reduce((n, b) => n + b.length, 0)} B), ${matched} transactions equal to the host recording`,
     [
@@ -2273,9 +2271,9 @@ export function classifyLive(live: LiveEvidence): G2bClassification {
       `applied status ${a?.status} ${JSON.stringify(a?.failure ?? null)}`,
     );
   if (live.received.errors.length > 0)
-    fire("replay-failure", `received.rs2: ${live.received.errors[0]}`);
+    fire("replay-failure", `received.rs24: ${live.received.errors[0]}`);
   if (live.received.sha256 !== live.tap.sha256)
-    fire("delivery-violation", "received.rs2 differs from the host tap");
+    fire("delivery-violation", "received.rs24 differs from the host tap");
   if ((a?.fetches ?? []).length > 0)
     fire(
       "resource-violation",

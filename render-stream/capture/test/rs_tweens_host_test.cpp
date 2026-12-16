@@ -173,7 +173,7 @@ int tween_host_tests() {
   mirror.snapshot(2,2);
   check(mirror.stats().hc_resources_visited==before_stats.hc_resources_visited,
     "param snapshot accessor does not mark mirror dirty");
-  tweens::Host host; host.grant(1,grc::rs2::ProtocolVersion::V19);
+  tweens::Host host; host.grant(1,grc::rs2::ProtocolVersion::V24);
   const tweens::Value::Object announcement={{"tween_id",1},{"object_id",84},{"started_usec",1000},
     {"steps",tweens::Value::Array{tweens::Value::Object{{"property","shader_parameter/threshold"},{"to",0.0},
       {"start_ms",0},{"duration_ms",2000},{"trans",0},{"ease",0}}}}};
@@ -212,19 +212,19 @@ int tween_host_tests() {
   check(tweens::resolve_material(84,&material,true).empty() &&
     material.params.at("threshold").type==grc::rs2::VariantType::PackedFloat64Array,
     "material accessor retains resolved packed form of explicit Array");
-  tweens::Host arrays; arrays.grant(1,grc::rs2::ProtocolVersion::V19);
+  tweens::Host arrays; arrays.grant(1,grc::rs2::ProtocolVersion::V24);
   arrays.begin(announcement,1000,tweens::resolve_node,tweens::resolve_material);
   check(arrays.stats().drops_by_reason.count("material-param-type")==1 &&
     !arrays.stats().drops_by_reason.count("missing-material-param"),"plain Array rejects as param type rather than unset");
   // The complete transaction bytes, including material params and f64 payloads, stay equal.
   const auto capture=[&](bool announced) {
     setup();
-    tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V19);
+    tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V24);
     auto base=mirror.snapshot(1,1).state;
     if (announced) h.begin(announcement,1000,tweens::resolve_node,tweens::resolve_material);
     auto initial=h.snapshot(1000,tweens::resolve_node,tweens::resolve_material); h.take(1,initial);
     auto unchanged=mirror.snapshot(2,2).state;
-    grc::rs2::TxMeta meta; meta.version=grc::rs2::ProtocolVersion::V19; meta.seq=2;meta.frame=2;meta.base_seq=1;
+    grc::rs2::TxMeta meta; meta.version=grc::rs2::ProtocolVersion::V24; meta.seq=2;meta.frame=2;meta.base_seq=1;
     check(grc::rs2::make_patch(base,unchanged,meta).materials.empty(),"unchanged baseline omitted from patch");
     std::vector<std::vector<std::uint8_t>> bytes;
     for(int i=3;i<8;++i) {
@@ -246,7 +246,7 @@ int tween_host_tests() {
       {"start_ms",0},{"duration_ms",2000},{"trans",0},{"ease",0}}}}};
   setup(); mirror.snapshot(1,1);
   node.rid=102; mirror.canvas_item_create(102,2); mirror.set_parent(102,2,2);
-  tweens::Host ordered; ordered.grant(1,grc::rs2::ProtocolVersion::V19);
+  tweens::Host ordered; ordered.grant(1,grc::rs2::ProtocolVersion::V24);
   ordered.begin(node_announcement,1000,tweens::resolve_node,tweens::resolve_material);
   ordered.begin(announcement,1500,tweens::resolve_node,tweens::resolve_material);
   mirror.snapshot(2,2);
@@ -259,7 +259,7 @@ int tween_host_tests() {
     const auto &value=material_target ? announcement : node_announcement;
     const auto record_for=[&](bool published) {
       setup(); if (published) mirror.snapshot(1,1);
-      tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V19);
+      tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V24);
       h.begin(value,1000,tweens::resolve_node,tweens::resolve_material);
       node.position.x=47;
       mirror.snapshot(2,2);
@@ -273,11 +273,11 @@ int tween_host_tests() {
     if (!material_target) check(deferred.poses.size()==1 && deferred.poses[0].f[0]==47,
       "creation-frame node baseline sampled at publication snapshot");
     for (bool resync : {false,true}) {
-      setup(); tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V19);
+      setup(); tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V24);
       h.begin(value,1000,tweens::resolve_node,tweens::resolve_material);
       h.begin(value,1001,tweens::resolve_node,tweens::resolve_material);
       check(h.stats().drops_by_reason.count("duplicate-id")==1,"pending begin reserves its tween ID");
-      h.grant(2,grc::rs2::ProtocolVersion::V19);
+      h.grant(2,grc::rs2::ProtocolVersion::V24);
       if (resync) h.resync(1);
       mirror.snapshot(2,2);
       const auto f=h.snapshot(2000,tweens::resolve_node,tweens::resolve_material);
@@ -285,7 +285,7 @@ int tween_host_tests() {
       check(h.take(1,f).events.size()==(resync ? 0u : 1u),"resync clears pending publication eligibility");
     }
     for (int mode=0;mode<3;++mode) {
-      setup(); tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V19);
+      setup(); tweens::Host h; h.grant(1,grc::rs2::ProtocolVersion::V24);
       h.begin(value,1000,tweens::resolve_node,tweens::resolve_material);
       if (mode==0) alive=false;
       if (mode==2) h.cancel(material_target ? 1 : 2,1500);

@@ -66,7 +66,8 @@ function run(args: string[]) {
 }
 try {
   const a = fixture("a.rs24", "ignore");
-  const b = fixture("b.rs24", "expand");
+  // The portable file drivers still use this historical suffix for protocol 24.
+  const b = fixture("b.rs2", "expand");
   const different = fixture("different.rs24", "expand", 2);
   const hint = fixture("hint.rs24", "ignore", 1, true);
   const allowed = ["viewport.stretch.aspect"];

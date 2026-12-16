@@ -138,7 +138,7 @@ function sessionProblems(
     problems.push("arm point must be the next capture frame");
   if (
     session.root_size !== "640x360" ||
-    session.stream_version !== 8 ||
+    session.stream_version !== 24 ||
     session.arm_index !== armIndex ||
     typeof session.session_id !== "string" ||
     !session.session_id ||
@@ -927,7 +927,7 @@ export async function runApiChecks(out: string): Promise<G8aCheck[]> {
       [
         ...common,
         ...["tap", "tap/arm-2"].flatMap((tap) =>
-          ["stream-1.rs2", "live-1.jsonl"].flatMap((name) => {
+          ["stream-1.rs24", "live-1.jsonl"].flatMap((name) => {
             const path = join(dir, "host", tap, name);
             return existsSync(path) && readFileSync(path).length > 0
               ? []

@@ -60,7 +60,7 @@ export function selfTestGate6b(assert: Assert, hd: Gate6HdExpected): void {
 
   // 1. Sessions.
   const halfSession = {
-    protocol: "render-stream/6",
+    protocol: "render-stream/24",
     viewport: {
       logical_size: [1920, 1080],
       stretch: {
@@ -75,7 +75,7 @@ export function selfTestGate6b(assert: Assert, hd: Gate6HdExpected): void {
       font_oversampling: 0.5,
       snap_2d: { transforms: false, vertices: false },
     },
-    publication: { mode: "every-frame", target_fps: null },
+    publication: { mode: "every-frame", target_fps: null, credit_window: 1 },
   };
   const recording = (session: unknown, final = [0.5, 0, 0, 0.5, 0, 0]) =>
     ({
@@ -129,6 +129,15 @@ export function selfTestGate6b(assert: Assert, hd: Gate6HdExpected): void {
       "a rate publication on a file sink",
       evaluateSessionDeclared(recording(s), want),
       "publication",
+    );
+  }
+  {
+    const s = clone(halfSession);
+    s.publication.credit_window = 2;
+    fails(
+      "a live credit window on a file sink",
+      evaluateSessionDeclared(recording(s), want),
+      "credit_window 1",
     );
   }
   fails(

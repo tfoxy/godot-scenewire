@@ -1,13 +1,12 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
-// Exercise id-shared without Godot or a core build. The cached /12 transcodes below contain
-// only the transaction fields consumed by the comparator; this tests comparison, not validation.
+// Exercise id-shared using predictive records and independently scheduled viewers.
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sharedProblems } from "../lib/gate8-id14-checks";
-import { MAGIC_V12 } from "../lib/render-stream-2";
+import { MAGIC_V24, splitRecords } from "../lib/render-stream-2";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -15,12 +14,28 @@ import {
 
 const root = makeSelfTestTempDir(join(tmpdir(), "gate8-id14-"));
 let passed = 0;
-function record(meta: object, body = Buffer.from([42])): Buffer {
-  const json = Buffer.from(JSON.stringify(meta));
+const golden = readFileSync(
+  join(import.meta.dirname, "../../protocol/golden-24/predict.rs24"),
+);
+const template = Buffer.from(splitRecords(golden, 24).records[1].bytes);
+const metaLength = template.readUInt32LE(4);
+const meta = JSON.parse(template.toString("utf8", 8, 8 + metaLength));
+assert.equal(meta.encoding, "full");
+const blocks = template.subarray(8 + metaLength);
+
+function record(seq: number, frame: number, changed: boolean): Buffer {
+  const json = Buffer.from(
+    JSON.stringify({
+      ...meta,
+      seq,
+      frame,
+      default_texture_filter: changed ? "linear" : meta.default_texture_filter,
+    }),
+  );
   const header = Buffer.alloc(8);
-  header.writeUInt32LE(4 + json.length + body.length, 0);
+  header.writeUInt32LE(4 + json.length + blocks.length, 0);
   header.writeUInt32LE(json.length, 4);
-  return Buffer.concat([header, json, body]);
+  return Buffer.concat([header, json, blocks]);
 }
 
 function fixture(offsets: number[], mutation = ""): void {
@@ -32,17 +47,7 @@ function fixture(offsets: number[], mutation = ""): void {
     for (let n = 0; n < 12; n++) {
       const seq = n + 1 + (offsets[i] ?? 0);
       const changed = viewer === "b" && n === 5;
-      records.push(
-        record(
-          {
-            type: "transaction",
-            seq,
-            base_seq: n === 0 ? null : seq - 1,
-            frame: n + 100,
-          },
-          Buffer.from([changed && mutation === "payload" ? 43 : 42]),
-        ),
-      );
+      records.push(record(seq, n + 100, changed && mutation === "payload"));
       lines.push(
         {
           index: 2 * n,
@@ -64,11 +69,9 @@ function fixture(offsets: number[], mutation = ""): void {
         },
       );
     }
-    const path = join(dir, `decoded.rs${viewer === "c" ? 13 : 14}`);
-    writeFileSync(path, "cached transcode fixture");
     writeFileSync(
-      `${path}.unpredicted.rs12`,
-      Buffer.concat([MAGIC_V12, ...records]),
+      join(dir, "decoded.rs24"),
+      Buffer.concat([MAGIC_V24, ...records]),
     );
     writeFileSync(
       join(dir, "messages.jsonl"),
@@ -83,7 +86,7 @@ function fixture(offsets: number[], mutation = ""): void {
 }
 
 try {
-  // Each common frame/base has the same payload, but no /14 seq agrees with C's. Ack
+  // Each common frame/base has the same payload, but no A or B seq agrees with C's. Ack
   // scheduling may cause this offset even when the initial hellos passed the same barrier.
   fixture([0, 1, 2]);
   assert.deepEqual(sharedProblems(root).problems, []);
@@ -101,14 +104,20 @@ try {
     ["tx-coded", "coded bytes differ", [0, 0, 0]],
   ] as const) {
     fixture([...offsets], mutation);
-    assert(sharedProblems(root).problems.some((p) => p.includes(message)));
+    const { problems } = sharedProblems(root);
+    assert(
+      problems.some((p) => p.includes(message)),
+      problems.join("\n"),
+    );
     passed++;
   }
 
   fixture([0, 1, 2]);
-  const path = join(root, "c", "decoded.rs13.unpredicted.rs12");
-  writeFileSync(path, MAGIC_V12);
-  assert(sharedProblems(root).problems.some((p) => p.includes("only 0")));
+  const missing = join(root, "c", "decoded.rs24");
+  unlinkSync(missing);
+  const omitted = sharedProblems(root).problems;
+  assert(omitted.includes(`${missing}: no readable transactions`));
+  assert(omitted.some((problem) => problem.includes("only 0")));
   passed++;
 
   fixture([0, 1, 2]);

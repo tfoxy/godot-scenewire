@@ -266,6 +266,16 @@
       "reach": ["macos"]
     },
     {
+      "why": "Protocol 24 codec fixtures and the protocol 23/24 byte-equivalence test run through the capture build.",
+      "paths": [
+        "render-stream/capture/test/rs24_codec_test.cpp",
+        "render-stream/capture/test/rs24_equivalence_test.cpp",
+        "render-stream/capture/test/rs2_golden_states.h"
+      ],
+      "reach": ["capture-build", "pure"],
+      "exclusive": true
+    },
+    {
       "why": "Capture file-test helpers and their engine-free consumers run in ctest and the Windows manifest; production sources are mapped separately",
       "paths": [
         "render-stream/capture/test/test_paths.h",
@@ -460,14 +470,13 @@
       "reach": ["g7:g7-0@native"]
     },
     {
-      "why": "gate 8 opt-in seams (G8w): the adoption and texture-decode seams, the gate 8 policy parser and their ctests. Their call sites in entry.cpp and hooks.cpp are shared capture files and still reach '*'; a change confined to these files cannot move a /2-/7 run, so the build, the pure self-tests, the default gate 0 leg and gate 8 (whose g8t/g8a legs run these seams) are enough. G8a added native:gate8@* and rs_adopt_test.cpp; LAR0 added the late-arm registry (rs_registry.*, its ctest and bench), recorded by hooks.cpp and judged by g8a",
+      "why": "Gate 8 adoption, texture decode and late-arm registry policy and their capture tests. The call sites in entry.cpp and hooks.cpp retain full reach.",
       "paths": [
         "render-stream/capture/src/rs_adopt.*",
         "render-stream/capture/src/rs_texture_decode.*",
         "render-stream/capture/src/rs_gate8_policy.*",
         "render-stream/capture/test/rs_gate8_policy_test.cpp",
         "render-stream/capture/test/rs_adopt_test.cpp",
-        "render-stream/capture/test/rs8_codec_test.cpp",
         "render-stream/capture/src/rs_registry.*",
         "render-stream/capture/test/rs_registry_test.cpp",
         "render-stream/capture/test/rs_registry_bench.cpp"
@@ -485,17 +494,16 @@
       "exclusive": true
     },
     {
-      "why": "texture delivery seam, the lazy Basis encode jobs and the /9 codec test (G8k9, G8kp, G8ku; texture-delivery-design.md D1, D6, D12, Q5): the delivery policy, the variants it offers (block under passthrough and basis-uastc, uastc under basis-uastc), the D12 rules, the encode pool and job runner (rs_texture_basis), and rs9_codec_test. Every variant is off unless GRC_STREAM_VERSION=9 with a GRC_TEXTURE_DELIVERY mode other than rgba, which no run outside gate 8 sets, so a change confined to these files moves no /2-/8 run: the build (whose ctests drive them), the pure self-tests, the default gate 0 leg and gate 8 are enough. Their call sites in entry.cpp and rs_mirror.cpp are shared capture files and still reach '*'",
+      "why": "texture delivery policy, the block and UASTC variants, and the lazy Basis encode jobs. Gate 8 exercises passthrough and basis-uastc. Their call sites in entry.cpp and rs_mirror.cpp are shared capture files and still reach '*'",
       "paths": [
         "render-stream/capture/src/rs_texture_delivery.*",
-        "render-stream/capture/src/rs_texture_basis.*",
-        "render-stream/capture/test/rs9_codec_test.cpp"
+        "render-stream/capture/src/rs_texture_basis.*"
       ],
       "reach": ["capture-build", "pure", "native:gate0@*", "native:gate8@*"],
       "exclusive": true
     },
     {
-      "why": "the vendored basisu encoder and its wrapper (G8kv, texture-delivery-design.md D13, D15): only G8ku's encode jobs (rs_texture_basis, under a /9 basis-uastc stream) call rs_basis_encode, so a change confined to these files moves no other capture output. They are built into the capture library and driven by rs_basis_encode_test and the Godot-transcoder round trip (rs_basis_roundtrip), both ctests in the build, and by gate 8's g8ku legs: the build, the pure self-tests, the default gate 0 leg and gate 8 are enough. G8ku dropped capture/CMakeLists.txt from this rule (it now links rs_texture_basis into the capture, a shared file's reach) and added its level bench and the bench's PNG converter",
+      "why": "the vendored basisu encoder and its wrapper (G8kv, texture-delivery-design.md D13, D15): only G8ku's encode jobs (rs_texture_basis, under the protocol 24 basis-uastc delivery mode) call rs_basis_encode, so a change confined to these files moves no other capture output. They are built into the capture library and driven by rs_basis_encode_test and the Godot-transcoder round trip (rs_basis_roundtrip), both ctests in the build, and by gate 8's g8ku legs: the build, the pure self-tests, the default gate 0 leg and gate 8 are enough. G8ku dropped capture/CMakeLists.txt from this rule (it now links rs_texture_basis into the capture, a shared file's reach) and added its level bench and the bench's PNG converter",
       "paths": [
         "render-stream/third_party/basis_universal/**",
         "render-stream/capture/src/rs_basis_encode.*",
@@ -724,7 +732,7 @@
       "exclusive": true
     },
     {
-      "why": "render-stream-15.md resource hints, the host side: the hint table (rs_hints.*) and the /15 codec ctest (rs15_test.cpp). Off unless GRC_STREAM_VERSION=15, which only gate 8's g8hint group sets, so a change confined to these files moves no /2-/14 run: the build (whose ctests drive them), the pure self-tests and gate 8 (whose g8hint group runs them) are enough. Their call sites in entry.cpp, rs_live.cpp and rs_mirror.cpp are shared capture files and still reach '*'",
+      "why": "Host resource hints and their capture test. Gate 8 exercises hint delivery on protocol 24. The call sites in entry.cpp, rs_live.cpp and rs_mirror.cpp retain full reach.",
       "paths": [
         "render-stream/capture/src/rs_hints.*",
         "render-stream/capture/test/rs15_test.cpp"
@@ -1165,7 +1173,7 @@
       "reach": ["native:gate55@*", "g7:g7-55@*"]
     },
     {
-      "why": "ID4's host-fed item_meta v2 client picks, restamp precedence and /13 hello checks are exercised by gate 8 group g8id2 and its pure checker self-test",
+      "why": "ID4's host-fed item_meta v2 client picks, restamp precedence and the protocol hello are exercised by gate 8 group g8id2 and its pure checker self-test",
       "paths": [
         "packages/render-stream-client/scripts/id2-check/**",
         "render-stream/scripts/lib/gate8-id2-checks.ts",
@@ -1184,6 +1192,7 @@
         "render-stream/scripts/run-gate8.sh",
         "render-stream/scripts/check-gate8.ts",
         "render-stream/scripts/gate8-w11-tool.ts",
+        "render-stream/scripts/gate8-size-override-control.ts",
         "render-stream/scripts/lib/gate8-*",
         "render-stream/scripts/lib/reverse-proxy.ts",
         "render-stream/fixtures/gate8-*/**",

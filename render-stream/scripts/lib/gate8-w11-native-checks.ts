@@ -2,31 +2,31 @@
 // judged on the legs run-gate8.sh's run_g8w11_native writes under <run>/g8w11/<leg>/receiver
 // (gate8-w11-tool.ts native-plan: W11c's GSW legs' captures, shot frames and sabotages):
 //
-//   native-w11-replays        every honest leg (the /11 legs and their /10 twins) replays its
+//   native-w11-replays        every honest leg (the /24 legs and their /10 twins) replays its
 //                             whole recording: status ok, one applied transaction per recorded one
-//   native-dynamic-applied    at every applied /11 transaction the bodies the native receiver
+//   native-dynamic-applied    at every applied /24 transaction the bodies the native receiver
 //                             draws its dynamic meshes from (applied.json `dynamic_sha256`, GSW's
 //                             digest: per mesh id and surface, the held body's SHA-256) equal the
 //                             TypeScript validator's resolved state (`body_sha256`); none left
 //                             undrawn (`w11.dynamic_undrawn`)
-//   native-w11-equals-v10     each /11 leg's shots equal its /10 twin's at the same frames, pixel for
+//   native-w11-equals-mesh-off     each /24 leg's shots equal its non-dynamic control's at the same frames, pixel for
 //                             pixel; the `off` legs too, so a returning hash draws right
 //                             (resend-applied), and gate5-mesh's (`mesh`: g5c's and g5e's meshes at
-//                             /11 against the /10 path gate 5 judges against Godot)
+//                             /24 against the /10 path gate 5 judges against Godot)
 //   native-store-bounded      after every apply the receiver's memory cache (RsResourceCache) holds
-//                             at most |names(S)| + |C| + 2 entries, on every /11 leg, scale-off
+//                             at most |names(S)| + |C| + 2 entries, on every /24 leg, scale-off
 //                             included (every pose a new inline hash), and the rule released some
-//   native-inline-fetch-zero  no honest /11 leg read an inline-sized hash from the origin (the store
+//   native-inline-fetch-zero  no honest /24 leg read an inline-sized hash from the origin (the store
 //                             directory): the receiver asks Validator::check_fetch first
-//   records-per-tx            on capture-scale at /11 (auto) a warm transaction travels as about one
+//   records-per-tx            on capture-scale at /24 (auto) a warm transaction travels as about one
 //                             message: (records + transactions) / transactions after the first ten
-//                             is at most 1.1, against the /10 twin's pose records (informative)
+//                             is at most 1.1, against the non-dynamic control's pose records (informative)
 //   native-*-caught           the receiver sabotages, as W11c's: stale-dynamic-rx fails
-//                             native-dynamic-applied and the /10 equality; no-prune fails
+//                             native-dynamic-applied and the non-dynamic control's shots; no-prune fails
 //                             resource-duplicate; evict-carried fails inline-fetch-zero;
 //                             ignore-released fails native-store-bounded
-//   native-coding-lossless    live (coding/native: a capture-scale /11 host, one native receiver
-//                             offering zstd-base,zstd and one uncoded): each receiver's received.rs11
+//   native-coding-lossless    live (coding/native: a capture-scale /24 host, one native receiver
+//                             offering zstd-base,zstd and one uncoded): each receiver's received.rs24
 //                             (the decoded messages) is byte for byte the host's tap of its
 //                             connection, and the coded one was coded (prefixed messages, no error)
 //   native-coding-applies-as-off  live: at every transaction either receiver applied, the dynamic
@@ -39,7 +39,7 @@
 // Under gate 7's g7-8 GSW half the same checks judge GSW's replay of these legs (`@gsw`): the
 // store evidence is then GSW's (perf.json `gsw.w11`, W11c), which has the same keys.
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -56,18 +56,17 @@ import {
   type ResolvedRecording,
   resolveRecording,
   splitRecords,
+  wireVersionOf,
 } from "./render-stream-2";
 
-/** Native leg -> [capture, sink]; the /11 legs with their /10 twins. */
+/** Native leg -> [capture, sink]; the /24 captures and non-dynamic controls. */
 const CAPTURE: Record<string, [string, string]> = {
-  "scale/receiver": ["scale/capture", "recording-patch.rs11"],
-  "scale/off/receiver": ["scale/off/capture", "recording-patch.rs11"],
-  "scene/receiver": ["scene/capture", "recording-patch.rs11"],
-  "scene/off/receiver": ["scene/off/capture", "recording-patch.rs11"],
-  "mesh/receiver": ["mesh/capture", "recording.rs11"],
-  "scale/v10/receiver": ["scale/v10/capture", "recording-patch.rs10"],
-  "scene/v10/receiver": ["scene/v10/capture", "recording-patch.rs10"],
-  "mesh/v10/receiver": ["mesh/v10/capture", "recording.rs10"],
+  "scale/receiver": ["scale/capture", "recording-patch.rs24"],
+  "scale/off/receiver": ["scale/off/capture", "recording-patch.rs24"],
+  "scene/receiver": ["scene/capture", "recording-patch.rs24"],
+  "scene/off/receiver": ["scene/off/capture", "recording-patch.rs24"],
+  "mesh/receiver": ["mesh/capture", "recording.rs24"],
+  "mesh/off/receiver": ["mesh/off/capture", "recording.rs24"],
 };
 export const NATIVE_HONEST = [
   "scale/receiver",
@@ -75,13 +74,12 @@ export const NATIVE_HONEST = [
   "scene/receiver",
   "scene/off/receiver",
   "mesh/receiver",
+  "mesh/off/receiver",
 ];
 export const NATIVE_TWINS: readonly [string, string][] = [
-  ["scale/receiver", "scale/v10/receiver"],
-  ["scale/off/receiver", "scale/v10/receiver"],
-  ["scene/receiver", "scene/v10/receiver"],
-  ["scene/off/receiver", "scene/v10/receiver"],
-  ["mesh/receiver", "mesh/v10/receiver"],
+  ["scale/receiver", "scale/off/receiver"],
+  ["scene/receiver", "scene/off/receiver"],
+  ["mesh/receiver", "mesh/off/receiver"],
 ];
 export const NATIVE_SABOTAGE_LEGS = {
   staleDynamicRx: "scene/sabotage-stale-dynamic-rx/receiver",
@@ -89,7 +87,7 @@ export const NATIVE_SABOTAGE_LEGS = {
   evictCarried: "scene/off/sabotage-evict-carried/receiver",
   ignoreReleased: "scale/off/sabotage-ignore-released/receiver",
 } as const;
-/** records-per-tx's ceiling on capture-scale /11 (one message a transaction, plus static churn). */
+/** records-per-tx's ceiling on capture-scale /24 (one message a transaction, plus static churn). */
 export const RECORDS_PER_TX_MAX = 1.1;
 
 interface Applied {
@@ -183,7 +181,7 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
         leg,
         resolveRecording(
           new Uint8Array(await readFile(path)),
-          sink.endsWith(".rs11") ? 11 : 10,
+          sink.endsWith(".rs24") ? 24 : 10,
         ),
       );
     }
@@ -206,12 +204,7 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
 
   // native-w11-replays
   {
-    const legs = [
-      ...NATIVE_HONEST,
-      "scale/v10/receiver",
-      "scene/v10/receiver",
-      "mesh/v10/receiver",
-    ];
+    const legs = NATIVE_HONEST;
     const problems: string[] = [];
     for (const leg of legs) {
       const a = await applied(leg);
@@ -232,7 +225,7 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
     checks.push(
       check(
         "native-w11-replays",
-        "W11d: the native receiver replays every g8w11 capture (/11 and the /10 twins) whole: status ok, every transaction applied",
+        "W11d: the native receiver replays every g8w11 capture (including the non-dynamic controls) whole: status ok, every transaction applied",
         problems,
         `${legs.length} legs`,
       ),
@@ -272,14 +265,14 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
     checks.push(
       check(
         "native-dynamic-applied",
-        "W11d: at every applied /11 transaction the native receiver draws each dynamic mesh from the body the TypeScript resolved state names (body_sha256), none left undrawn",
+        "W11d: at every applied /24 transaction the native receiver draws each dynamic mesh from the body the TypeScript resolved state names (body_sha256), none left undrawn",
         problems,
         notes.join("; "),
       ),
     );
   }
 
-  // native-w11-equals-v10 (and its use by stale-dynamic-rx)
+  // native-w11-equals-mesh-off (and its use by stale-dynamic-rx)
   const twinDiff = async (leg: string, twin: string) => {
     const out: { frame: string; px: number | null }[] = [];
     const fl = frames[leg] ?? {};
@@ -312,8 +305,8 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
     }
     checks.push(
       check(
-        "native-w11-equals-v10",
-        "W11d: each native /11 leg's shots equal its /10 twin's at the same frames, pixel for pixel (resend-applied: the off legs' returning hashes; gate5-mesh's meshes at /11)",
+        "native-w11-equals-mesh-off",
+        "W11d: each native /24 leg's shots equal its non-dynamic control's at the same frames, pixel for pixel (resend-applied: the off legs' returning hashes; gate5-mesh's meshes at /24)",
         problems,
         notes.join("; "),
       ),
@@ -364,7 +357,7 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
     checks.push(
       check(
         "native-inline-fetch-zero",
-        "W11d: no honest native /11 leg read an inline-sized hash from the origin (the receiver asks Validator::check_fetch first)",
+        "W11d: no honest native /24 leg read an inline-sized hash from the origin (the receiver asks Validator::check_fetch first)",
         problems,
       ),
     );
@@ -372,31 +365,31 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
 
   // records-per-tx (capture-scale's recording; the twin's for contrast)
   {
-    const read = async (cap: string, sink: string, v: 10 | 11) => {
+    const read = async (cap: string, sink: string) => {
       const path = join(g, cap, sink);
       if (!existsSync(path)) return null;
       return messagesPerTransaction(
-        decodeRecording(new Uint8Array(await readFile(path)), v).records,
+        decodeRecording(new Uint8Array(await readFile(path)), 24).records,
       );
     };
-    const v11 = await read("scale/capture", "recording-patch.rs11", 11);
-    const v10 = await read("scale/v10/capture", "recording-patch.rs10", 10);
-    const problems: string[] | null = v11 === null ? null : [];
-    if (v11 && problems) {
-      if (v11.transactions === 0)
+    const dynamic = await read("scale/capture", "recording-patch.rs24");
+    const off = await read("scale/off/capture", "recording-patch.rs24");
+    const problems: string[] | null = dynamic === null ? null : [];
+    if (dynamic && problems) {
+      if (dynamic.transactions === 0)
         problems.push("no warm transaction (vacuous)");
-      else if (v11.perTx > RECORDS_PER_TX_MAX)
+      else if (dynamic.perTx > RECORDS_PER_TX_MAX)
         problems.push(
-          `${v11.perTx.toFixed(3)} messages a warm transaction (${v11.records} records)`,
+          `${dynamic.perTx.toFixed(3)} messages a warm transaction (${dynamic.records} records)`,
         );
     }
     checks.push(
       check(
         "records-per-tx",
-        `W11d: on capture-scale /11 a warm transaction is about one message: (records + transactions) / transactions <= ${RECORDS_PER_TX_MAX}`,
+        `W11d: on capture-scale /24 a warm transaction is about one message: (records + transactions) / transactions <= ${RECORDS_PER_TX_MAX}`,
         problems,
-        v11
-          ? `/11 ${v11.perTx.toFixed(3)} (${v11.records} records over ${v11.transactions} warm txs)${v10 ? `; /10 twin ${v10.perTx.toFixed(2)}` : ""}`
+        dynamic
+          ? `/24 ${dynamic.perTx.toFixed(3)} (${dynamic.records} records over ${dynamic.transactions} warm txs)${off ? `; mesh dynamic off ${off.perTx.toFixed(2)}` : ""}`
           : undefined,
       ),
     );
@@ -423,11 +416,11 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
   await sabotage(
     "native-stale-dynamic-rx-caught",
     S.staleDynamicRx,
-    "W11d: a native receiver that ignores dynamic bodies fails native-dynamic-applied and the /10 equality",
+    "W11d: a native receiver that ignores dynamic bodies fails native-dynamic-applied and the non-dynamic control's shots",
     async () => {
       const a = await applied(S.staleDynamicRx);
       const rec = await recOf("scene/receiver");
-      const d = await twinDiff(S.staleDynamicRx, "scene/v10/receiver");
+      const d = await twinDiff(S.staleDynamicRx, "scene/off/receiver");
       const out: string[] = [];
       if (
         !a ||
@@ -438,7 +431,7 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
           "native-dynamic-applied passed: the ignored bodies went unseen",
         );
       if (!d.some((x) => (x.px ?? 0) > 0))
-        out.push("every shot equals the /10 twin's");
+        out.push("every shot equals the non-dynamic control's");
       return out;
     },
   );
@@ -485,38 +478,27 @@ interface LiveApplied extends Applied {
   };
 }
 
-async function codingLegsOf(root: string, leg: string) {
+async function readNativeCoding(root: string, leg: string, name: string) {
   const dir = join(root, leg);
   const host = join(dir, "host");
   const summary = await readJson<{
     connections?: { connection: number; stream_id: string | null }[];
   }>(join(host, "evidence", "live-summary.json"));
-  if (!summary) return null;
-  const out: {
-    name: string;
-    applied: LiveApplied | null;
-    received: Uint8Array | null;
-    tap: Uint8Array | null;
-  }[] = [];
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    if (!e.isDirectory() || e.name === "host") continue;
-    const applied = await readJson<LiveApplied>(
-      join(dir, e.name, "applied.json"),
-    );
-    const sid = applied?.streams?.[0]?.stream_id ?? null;
-    const c = (summary.connections ?? []).find((x) => x.stream_id === sid);
-    const bytes = async (p: string) =>
-      existsSync(p) ? new Uint8Array(await readFile(p)) : null;
-    out.push({
-      name: e.name,
-      applied,
-      received: await bytes(join(dir, e.name, "received.rs11")),
-      tap: c
-        ? await bytes(join(host, "tap", `stream-${c.connection}.rs2`))
-        : null,
-    });
-  }
-  return out;
+  const applied = await readJson<LiveApplied>(join(dir, name, "applied.json"));
+  const sid = applied?.streams?.[0]?.stream_id;
+  const conn = sid
+    ? summary?.connections?.find((x) => x.stream_id === sid)
+    : null;
+  const readBytes = async (path: string) =>
+    existsSync(path) ? new Uint8Array(await readFile(path)) : null;
+  return {
+    name,
+    applied,
+    received: await readBytes(join(dir, name, "received.rs24")),
+    tap: conn
+      ? await readBytes(join(host, "tap", `stream-${conn.connection}.rs24`))
+      : null,
+  };
 }
 
 /**
@@ -543,32 +525,31 @@ async function resyncCheck(
       gating: false,
     };
   }
-  const legs = await codingLegsOf(root, leg);
-  const v = legs?.[0];
-  const problems: string[] | null = v ? [] : null;
-  if (v && problems) {
-    if (v.applied?.status !== "ok")
-      problems.push(
-        `status ${v.applied?.status}: ${v.applied?.failure?.reason} ${v.applied?.failure?.detail?.slice(0, 120)}`,
-      );
-    if ((v.applied?.live?.coding?.resyncs ?? 0) < 1)
-      problems.push("no coding resync");
-    if (v.received && v.tap) {
-      const tap = splitRecords(v.tap, 11).records.map((r) =>
-        Buffer.from(r.bytes).toString("latin1"),
-      );
-      let at = 0;
-      for (const r of splitRecords(v.received, 11).records) {
-        const b = Buffer.from(r.bytes).toString("latin1");
-        while (at < tap.length && tap[at] !== b) at++;
-        if (at === tap.length) {
-          problems.push(
-            "a received message is not in the host's tap (in order)",
-          );
-          break;
-        }
+  const v = await readNativeCoding(root, leg, "coded");
+  const problems: string[] = [];
+  if (v.applied?.status !== "ok")
+    problems.push(
+      `status ${v.applied?.status}: ${v.applied?.failure?.reason} ${v.applied?.failure?.detail?.slice(0, 120)}`,
+    );
+  if ((v.applied?.live?.coding?.resyncs ?? 0) < 1)
+    problems.push("no coding resync");
+  if (!v.received || !v.tap) problems.push("no received.rs24 or tap");
+  else if (wireVersionOf(v.received) !== 24 || wireVersionOf(v.tap) !== 24)
+    problems.push("expected /24 recording and tap");
+  else {
+    const tap = splitRecords(v.tap, 24).records.map((r) =>
+      Buffer.from(r.bytes).toString("latin1"),
+    );
+    let at = 0;
+    for (const r of splitRecords(v.received, 24).records) {
+      const b = Buffer.from(r.bytes).toString("latin1");
+      while (at < tap.length && tap[at] !== b) at++;
+      if (at === tap.length) {
+        problems.push("a received message is not in the host's tap (in order)");
+        break;
       }
-    } else problems.push("no received.rs11 or tap");
+      at++;
+    }
   }
   return check(
     id,
@@ -605,24 +586,27 @@ export async function runG8w11cResync(out: string): Promise<G8aCheck[]> {
 export async function runG8w11NativeCoding(g: string): Promise<G8aCheck[]> {
   const checks: G8aCheck[] = [];
   const root = join(g, "coding");
-  const legOf = (leg: string) => codingLegsOf(root, leg);
   const eq = (a: Uint8Array, b: Uint8Array) =>
     a.length === b.length && a.every((x, i) => x === b[i]);
-  const native = await legOf("native");
+  const native = await Promise.all(
+    ["coded", "off"].map((name) => readNativeCoding(root, "native", name)),
+  );
   {
-    const problems: string[] | null = native ? [] : null;
+    const problems: string[] = [];
     const notes: string[] = [];
-    for (const v of native ?? []) {
+    for (const v of native) {
       if (!v.applied || !v.received || !v.tap) {
-        problems?.push(`${v.name}: missing applied.json, received.rs11 or tap`);
+        problems.push(`${v.name}: missing applied.json, received.rs24 or tap`);
         continue;
       }
       if (v.applied.status !== "ok")
-        problems?.push(
+        problems.push(
           `${v.name}: ${v.applied.failure?.reason}: ${v.applied.failure?.detail?.slice(0, 120)}`,
         );
+      if (wireVersionOf(v.received) !== 24 || wireVersionOf(v.tap) !== 24)
+        problems.push(`${v.name}: expected /24 recording and tap`);
       if (!eq(v.received, v.tap))
-        problems?.push(
+        problems.push(
           `${v.name}: received ${v.received.length} B differs from the tap's ${v.tap.length} B`,
         );
       const conn = (v.applied.live?.coding?.connections ?? [])[0] as
@@ -640,40 +624,41 @@ export async function runG8w11NativeCoding(g: string): Promise<G8aCheck[]> {
           (conn.prefixed ?? 0) === 0 ||
           (conn.errors ?? 0) > 0
         )
-          problems?.push(`coded: coding stats ${JSON.stringify(conn ?? null)}`);
+          problems.push(`coded: coding stats ${JSON.stringify(conn ?? null)}`);
         else
           notes.push(
             `coded ${conn.coded_bytes} B on the wire for ${conn.decoded_bytes} B, ${conn.prefixed} prefixed`,
           );
       } else if (conn && conn.coded === true)
-        problems?.push(`${v.name}: coded, but it offered no coding`);
+        problems.push(`${v.name}: coded, but it offered no coding`);
     }
-    if (native && native.length < 2)
-      problems?.push(`${native.length} receiver(s), expected coded and off`);
     checks.push(
       check(
         "native-coding-lossless",
-        "W11d: a native receiver live at /11 decodes, byte for byte, the host's tap of its connection (coded under zstd-base,zstd, and uncoded)",
+        "W11d: a native receiver live at /24 decodes, byte for byte, the host's tap of its connection (coded under zstd-base,zstd, and uncoded)",
         problems,
         notes.join("; "),
       ),
     );
   }
   {
-    const problems: string[] | null = native ? [] : null;
+    const problems: string[] = [];
     const notes: string[] = [];
-    for (const v of native ?? []) {
-      if (!v.applied || !v.tap) continue;
-      const rec = resolveRecording(v.tap, 11);
+    for (const v of native) {
+      if (!v.applied || !v.tap || wireVersionOf(v.tap) !== 24) {
+        problems.push(`${v.name}: missing applied.json or /24 tap`);
+        continue;
+      }
+      const rec = resolveRecording(v.tap, 24);
       const drawn = v.applied.transactions.filter(
         (t) => t.dynamic_sha256 !== undefined,
       );
       const r = dynamicAppliedProblems(rec, drawn);
       if (r.compared === 0)
-        problems?.push(
+        problems.push(
           `${v.name}: no applied transaction carries dynamic_sha256`,
         );
-      problems?.push(...r.problems.slice(0, 4).map((p) => `${v.name}: ${p}`));
+      problems.push(...r.problems.slice(0, 4).map((p) => `${v.name}: ${p}`));
       notes.push(`${v.name} ${r.compared} applied txs`);
     }
     checks.push(

@@ -804,7 +804,7 @@ export function checkClipStateInvariantsX(
   }
   return check(
     "clip-state-invariants-xform",
-    "every gate3-xform expected.json invariant -- clip, custom_rect, command counts, content_version unchanged or bumped, the canvas transform -- holds on its settle transaction of both capture-xform sinks: no content change at steps 1, 3 and 4 but the marker, and RQ bumps at step 2 (its scale redraws it) with clip still true",
+    "Both capture sinks preserve the expected clip, custom rect, command counts, content identity and canvas transform. RQ's redraw at step 2 keeps the same commands and content identity.",
     problems,
     `${evaluated} invariants hold over ${expected.steps.length} settle transactions x 2 sinks`,
     [full.path, patch.path],

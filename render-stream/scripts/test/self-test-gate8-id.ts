@@ -23,7 +23,7 @@ import {
   poolTransitionProblem,
   runG8id,
 } from "../lib/gate8-id-checks";
-import { MAGIC_V13 } from "../lib/render-stream-2";
+import { MAGIC_V24 } from "../lib/render-stream-2";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -152,8 +152,8 @@ function write(root: string, tree: Tree): void {
     meta.copy(rec, 8);
     mkdirSync(join(d, "host", "tap"), { recursive: true });
     writeFileSync(
-      join(d, "host", "tap", "stream-1.rs2"),
-      Buffer.concat([MAGIC_V13, rec]),
+      join(d, "host", "tap", "stream-1.rs24"),
+      Buffer.concat([MAGIC_V24, rec]),
     );
     const rows = t.rows ?? [
       { id: 42, node: false, stamp: 182 },

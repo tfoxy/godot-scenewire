@@ -270,7 +270,7 @@ export async function runGate55v(out: string): Promise<Gate55vResult> {
     let detail = "";
     try {
       const bytes = new Uint8Array(await readFile(join(cap, "recording.rs2")));
-      const rec = resolveRecording(bytes, 8);
+      const rec = resolveRecording(bytes, 24);
       const txs = rec.transactions;
       if (txs.length === 0) problems.push("no transactions");
       for (const t of txs) {

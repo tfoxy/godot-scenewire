@@ -303,7 +303,7 @@ async function connect(label: Label) {
       url: `ws://127.0.0.1:${port}/render-stream`,
       resourceBase: `http://127.0.0.1:${port}`,
       token: null,
-      protocol: 19,
+      protocol: 24,
       presentation: [640, 360],
     },
     clientTweens: label === "enabled" && params.get("sabotage") !== "disabled",

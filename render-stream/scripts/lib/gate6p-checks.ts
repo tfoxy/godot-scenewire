@@ -478,7 +478,7 @@ async function buildTopLevel(matrixDir: string, setDir: string): Promise<void> {
           api_version: adapter.api_version ?? "",
         },
       },
-      protocol: "render-stream/6",
+      protocol: "render-stream/24",
       display: {
         compositor: "gamescope",
         version: gamescopeVersion(),

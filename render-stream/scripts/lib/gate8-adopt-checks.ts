@@ -650,13 +650,13 @@ export function skipped(dir: string): string | null {
 
 export async function loadRecording(
   dir: string,
-  version: 8 | 9 = 8,
+  version: 24 = 24,
 ): Promise<{ bytes?: Uint8Array; rec?: ResolvedRecording; error?: string }> {
   const path = join(dir, `recording.rs${version}`);
   if (!existsSync(path)) return { error: `${path} missing` };
   const bytes = new Uint8Array(await readFile(path));
   if (wireVersionOf(bytes) !== version)
-    return { bytes, error: `${path} is not GRS${version}` };
+    return { bytes, error: `${path} does not use render-stream/${version}` };
   try {
     return { bytes, rec: resolveRecording(bytes, version) };
   } catch (e) {
@@ -1079,8 +1079,8 @@ export async function runG8a(
     );
   }
 
-  const born = await loadRecording(join(root, "born/capture"));
-  const late = await loadRecording(join(root, "late/capture"));
+  const born = await loadRecording(join(root, "born/capture"), 24);
+  const late = await loadRecording(join(root, "late/capture"), 24);
   const bornResult = await readJson<CaptureResult>(
     join(root, "born/capture/evidence/result.json"),
   );
@@ -1099,10 +1099,10 @@ export async function runG8a(
         problems.push(r.error ?? `${name}: no recording`);
         continue;
       }
-      const errors = validateRecording(r.bytes, 8);
+      const errors = validateRecording(r.bytes, 24);
       if (errors.length > 0)
-        problems.push(`${name}: invalid /8 recording: ${errors[0]}`);
-      const decoded = decodeRecording(r.bytes, 8) as unknown as {
+        problems.push(`${name}: invalid /24 recording: ${errors[0]}`);
+      const decoded = decodeRecording(r.bytes, 24) as unknown as {
         records: { meta: Record<string, unknown> }[];
       };
       const adoption = decoded.records[0]?.meta.adoption as
@@ -1152,7 +1152,7 @@ export async function runG8a(
     checks.push(
       check(
         "adopt-wire",
-        `the born and late /8 recordings validate; born declares adoption null and carries no adopted origin; late declares {"mode":"arm","frame":${K}}, its first transaction is at frame ${K} and holds every adopted item and canvas, and nothing is adopted later`,
+        `the born and late /24 recordings validate; born declares adoption null and carries no adopted origin; late declares {"mode":"arm","frame":${K}}, its first transaction is at frame ${K} and holds every adopted item and canvas, and nothing is adopted later`,
         born.bytes || late.bytes ? problems : null,
       ),
     );
@@ -1194,7 +1194,7 @@ export async function runG8a(
   // Loaded at birth (the hooks see every create, the registry records them), armed at K by
   // GRC_ARM_DEFER_FRAMES: from K on it must equal born with only refused textures excepted.
   // Its adoption account matches late's apart from timings and texture-content sources.
-  const deferred = await loadRecording(join(root, "deferred/capture"));
+  const deferred = await loadRecording(join(root, "deferred/capture"), 24);
   const deferredResult = await readJson<CaptureResult>(
     join(root, "deferred/capture/evidence/result.json"),
   );
@@ -1202,10 +1202,10 @@ export async function runG8a(
     let problems: string[] | null = null;
     if (born.rec && deferred.rec && deferred.bytes) {
       problems = [];
-      const errors = validateRecording(deferred.bytes, 8);
+      const errors = validateRecording(deferred.bytes, 24);
       if (errors.length > 0)
-        problems.push(`invalid /8 recording: ${errors[0]}`);
-      const decoded = decodeRecording(deferred.bytes, 8) as unknown as {
+        problems.push(`invalid /24 recording: ${errors[0]}`);
+      const decoded = decodeRecording(deferred.bytes, 24) as unknown as {
         records: { meta: Record<string, unknown> }[];
       };
       const adoption = decoded.records[0]?.meta.adoption as
@@ -1656,7 +1656,7 @@ export async function runG8a(
 
   // --- adopt-noop-at-birth: GRC_ADOPT=arm on the born layout adopts nothing ------------------
   {
-    const ba = await loadRecording(join(root, "born-adopt/capture"));
+    const ba = await loadRecording(join(root, "born-adopt/capture"), 24);
     const baResult = await readJson<CaptureResult>(
       join(root, "born-adopt/capture/evidence/result.json"),
     );
@@ -1699,7 +1699,7 @@ export async function runG8a(
     if (bornResult?.stream?.gate8?.adopt !== "off")
       problems.push(`born: adopt ${bornResult?.stream?.gate8?.adopt}`);
     // strict: the residue's first post-arm call is the sticky pre-existing-object failure
-    const strict = await loadRecording(join(root, "late-strict/capture"));
+    const strict = await loadRecording(join(root, "late-strict/capture"), 24);
     const strictResult = await readJson<CaptureResult>(
       join(root, "late-strict/capture/evidence/result.json"),
     );
@@ -1768,7 +1768,7 @@ export async function runG8a(
         !(r.stream.reason ?? "").startsWith("adopt-thread:")
       )
         problems.push(`stream ${r.stream?.status} (${r.stream?.reason})`);
-      const rec = await loadRecording(join(root, "late-thread/capture"));
+      const rec = await loadRecording(join(root, "late-thread/capture"), 24);
       if (rec.rec && rec.rec.transactions.length > 0)
         problems.push(`${rec.rec.transactions.length} transactions published`);
     }
@@ -2063,7 +2063,7 @@ export async function runG8a(
   // --- adopt-resources-workers: G8kw's path ----------------------------------------------------
   {
     let problems: string[] | null = null;
-    const w = await loadRecording(join(root, "late-workers/capture"));
+    const w = await loadRecording(join(root, "late-workers/capture"), 24);
     const wr = await readJson<
       CaptureResult & { stream?: { texture_workers?: Record<string, number> } }
     >(join(root, "late-workers/capture/evidence/result.json"));
@@ -2110,7 +2110,7 @@ export async function runG8a(
   for (const f of FAULTS) {
     const dir = join(root, `fault-${f}`);
     let problems: string[] | null = null;
-    const cap = await loadRecording(join(dir, "capture"));
+    const cap = await loadRecording(join(dir, "capture"), 24);
     const rendered = (FAULTS_RENDERED as readonly string[]).includes(f);
     if (
       cap.rec &&
@@ -2179,7 +2179,7 @@ export async function runG8a(
   for (const s of SABOTAGES) {
     const dir = join(root, `sabotage-${s}`);
     let problems: string[] | null = null;
-    const cap = await loadRecording(join(dir, "capture"));
+    const cap = await loadRecording(join(dir, "capture"), 24);
     if (
       cap.rec &&
       born.rec &&

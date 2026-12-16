@@ -27,7 +27,7 @@ const endpoint = {
   url: "ws://example.test/render-stream",
   resourceBase: "https://example.test/resources",
   token: null,
-  protocol: 12 as const,
+  protocol: 24 as const,
 };
 
 class WorkerCanvas extends EventTarget {

@@ -22,9 +22,7 @@
 //    tombstone fails.
 // 5. mm-frame-pairing: a one-frame lag (the pre-draw buffer published a frame late, the hook log's
 //    state lines lagging with it, so mm-wire still passes) fails.
-// 6. v10Problems: an honest /10 trace passes; a multimeshes key, a non-op reason or a multimesh
-//    hook line fails.
-// 7. Resolved multimesh traces on golden-24's full and patch recordings: every transaction's resolved
+// 7. traceMultimeshRecording on golden-24's full and patch recordings: every transaction's resolved
 //    multimesh table (id, version, buffer_sha256) equals resolved.json's, and the held floats hash
 //    to the resolved digest.
 // 8. PM2's pixel helpers on synthetic 640x360 shots painted per expected.json's cell grid: the
@@ -38,7 +36,7 @@
 //
 // Exits non-zero if any assertion fails.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -73,10 +71,9 @@ import {
   parseMmLog,
   runG8mm,
   traceFromTransactions,
-  v10Problems,
+  traceMultimeshRecording,
 } from "../lib/gate8-mm-checks";
 import {
-  decodeRecording,
   multimeshBufferSha256,
   multimeshStride,
   type ResolvedMultimesh,
@@ -97,7 +94,7 @@ const EXPECTED_PATH = resolve(
   "gate8-mm",
   "expected.json",
 );
-const GOLDEN = resolve(HERE, "..", "..", "protocol", "golden-24");
+const GOLDEN_24 = resolve(HERE, "..", "..", "protocol", "golden-24");
 
 let assertions = 0;
 let failures = 0;
@@ -777,67 +774,10 @@ async function main(): Promise<void> {
     );
   }
 
-  // 6. v10Problems
-  {
-    const tx = (extra: Record<string, unknown>, reason = "unsupported-op") =>
-      ({
-        type: "transaction",
-        seq: 1,
-        frame: 1,
-        encoding: "full",
-        base_seq: null,
-        canvases: [],
-        textures: [],
-        removed_canvases: [],
-        removed_items: [],
-        removed_textures: [],
-        items: [
-          {
-            id: 1,
-            commands: [
-              { op: "unsupported", name: "canvas_item_add_multimesh", reason },
-            ],
-          },
-        ],
-        ...extra,
-      }) as unknown as TransactionMeta;
-    const blocks = [[], [], [], [], [], [], [], [], []];
-    const honest = traceFromTransactions([{ meta: tx({}), blocks }]);
-    expect(
-      v10Problems(honest, []).length === 0,
-      "v10: an honest /10 trace passes",
-      v10Problems(honest, []),
-    );
-    const keyed = traceFromTransactions([
-      { meta: tx({ removed_multimeshes: [1] }), blocks },
-    ]);
-    expect(
-      v10Problems(keyed, []).some((x) => x.includes("carry")),
-      "v10: a multimesh key fails",
-    );
-    const typed = traceFromTransactions([
-      { meta: tx({}, "unknown-multimesh"), blocks },
-    ]);
-    expect(
-      v10Problems(typed, []).some((x) => x.includes("unknown-multimesh")),
-      "v10: a non-op reason fails",
-    );
-    const line = parseMmLine({
-      kind: "multimesh",
-      call: "multimesh_create",
-      frame: 1,
-      rid: "1",
-    }) as MmLine;
-    expect(
-      v10Problems(honest, [line]).some((x) => x.includes("hook line")),
-      "v10: a multimesh hook line fails",
-    );
-  }
-
   // 7. golden-24's bytes
   {
     const resolved = JSON.parse(
-      await readFile(resolve(GOLDEN, "scene.resolved.json"), "utf8"),
+      await readFile(resolve(GOLDEN_24, "scene.resolved.json"), "utf8"),
     ) as {
       transactions: {
         seq: number;
@@ -864,14 +804,8 @@ async function main(): Promise<void> {
     );
     let withMm = 0;
     for (const name of ["scene-full.rs24", "scene-patch.rs24"]) {
-      const recording = decodeRecording(
-        new Uint8Array(await readFile(resolve(GOLDEN, name))),
-        24,
-      );
-      const trace = traceFromTransactions(
-        recording.records.flatMap(({ meta, blocks }) =>
-          meta.type === "transaction" ? [{ meta, blocks }] : [],
-        ),
+      const trace = traceMultimeshRecording(
+        new Uint8Array(await readFile(resolve(GOLDEN_24, name))),
       );
       expect(
         trace.errors.length === 0,
@@ -1073,7 +1007,6 @@ async function main(): Promise<void> {
         frame,
         full: true,
         mm_floats: 0,
-        has_keys: true,
         table: t,
         floats: new Map(),
       }) as MmTrace["txs"][number];
@@ -1425,8 +1358,32 @@ async function main(): Promise<void> {
           }),
         );
       }
+      const path = join(root, "g8mm", "deferred/capture", "recording.rs24");
+      writeFileSync(
+        path,
+        await readFile(resolve(GOLDEN_24, "scene-full.rs24")),
+      );
+      const validate = (await runG8mm(root, expected)).checks.find(
+        (check) => check.id === "mm-validate",
+      );
+      const deferredProblem = /(?<=: |; )deferred\/capture\/recording\.rs24:/;
+      expect(
+        validate?.detail != null && !deferredProblem.test(validate.detail),
+        "10: mm-validate reads the deferred /24 capture",
+        validate,
+      );
+
+      unlinkSync(path);
       const { checks } = await runG8mm(root, expected);
       const byId = (id: string) => checks.find((c) => c.id === id);
+      const missing = byId("mm-validate");
+      expect(
+        missing?.passed === false &&
+          missing.detail != null &&
+          deferredProblem.test(missing.detail),
+        "10: mm-validate fails when the deferred /24 capture is removed",
+        missing,
+      );
       for (const id of ["mm-late-adopt", "mm-late-free", "mm-late-fault"])
         expect(
           byId(id)?.passed === false,

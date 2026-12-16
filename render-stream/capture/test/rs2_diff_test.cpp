@@ -256,7 +256,7 @@ ItemState plain_item(std::uint32_t id, float x) {
 
 void test_make_patch_table_order() {
   Snapshot base;
-  base.version = ProtocolVersion::V8;
+  base.version = ProtocolVersion::V24;
   base.seq = 1;
   base.items = {plain_item(9, 0), plain_item(3, 0), plain_item(7, 1), plain_item(5, 0),
                 plain_item(7, 2)};  // id 7 twice: the second one is the base's
@@ -319,7 +319,7 @@ void test_shared_table() {
   check(!copy.find(5)->visible && t.find(5)->visible, "mutate_if copies what it changes");
 
   Snapshot base;
-  base.version = ProtocolVersion::V8;
+  base.version = ProtocolVersion::V24;
   base.seq = 1;
   base.items = t;
   Snapshot cur = base;
@@ -354,7 +354,7 @@ void test_shared_material_params() {
   check(m.params.size() == 1 && copy.params.size() == 2 && !copy.params.shares(m.params),
         "a push_back on a shared copy leaves the other holder untouched");
   Snapshot base;
-  base.version = ProtocolVersion::V8;
+  base.version = ProtocolVersion::V24;
   base.seq = 1;
   base.materials = {m};
   Snapshot cur = base;
@@ -452,7 +452,7 @@ void test_shared_command_lists() {
 
   // The diff never reads commands when content_version matches; resolve shares the base's list.
   Snapshot base;
-  base.version = ProtocolVersion::V8;
+  base.version = ProtocolVersion::V24;
   base.seq = 1;
   base.items = {item};
   Snapshot cur = base;

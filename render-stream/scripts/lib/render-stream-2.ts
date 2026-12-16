@@ -6761,13 +6761,27 @@ export function encodeRs13(
   data12: Uint8Array,
   opts: EncodeRs13Options = {},
 ): Uint8Array {
+  return encodePredictedRecording(data12, MAGIC_V12, MAGIC_V13, opts);
+}
+
+/** Encode prediction for a protocol 24 test recording assembled with plain blocks. */
+export function encodeRs24PlainRecording(data: Uint8Array): Uint8Array {
+  return encodePredictedRecording(data, MAGIC_V24, MAGIC_V24);
+}
+
+function encodePredictedRecording(
+  data: Uint8Array,
+  inputMagic: Uint8Array,
+  outputMagic: Uint8Array,
+  opts: EncodeRs13Options = {},
+): Uint8Array {
   const hist = new Rs13History();
   const out: Uint8Array[] = [];
   const seen: Uint8Array[] = [];
-  for (const rec of rs13FileRecords(data12, MAGIC_V12)) {
+  for (const rec of rs13FileRecords(data, inputMagic)) {
     const { metaBytes, blocks } = rs13ParseRecord(rec);
     const meta = JSON.parse(rs13Binary(metaBytes)) as Record<string, unknown>;
-    if (meta.type === "session") {
+    if (meta.type === "session" && inputMagic !== outputMagic) {
       out.push(
         rs13MakeRecord(
           rs13SwapProtocol(metaBytes, "render-stream/12", "render-stream/13"),
@@ -6802,7 +6816,7 @@ export function encodeRs13(
     }
     seen.push(rec);
   }
-  return rs13Concat([MAGIC_V13, ...out]);
+  return rs13Concat([outputMagic, ...out]);
 }
 
 export interface DecodeRs13Options {

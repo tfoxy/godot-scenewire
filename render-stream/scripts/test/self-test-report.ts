@@ -232,7 +232,7 @@ function makeHeadlessProvenance(): ReportProvenance {
       rendering_method: "gl_compatibility",
       adapter: { vendor: "", name: "", api_version: "" },
     },
-    protocol: "render-stream/6",
+    protocol: "render-stream/24",
     host: {
       cpu_model: "fake cpu",
       logical_cpus: 8,

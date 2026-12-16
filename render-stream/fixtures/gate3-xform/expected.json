@@ -636,8 +636,7 @@
         {"kind": "commands", "item": "FQF", "count": 1},
         {"kind": "commands", "item": "FQI", "count": 1},
         {"kind": "commands", "item": "Marker", "count": 1},
-        {"kind": "content_unchanged", "items": ["RP", "RQF", "RQI", "OA", "RP2", "RQ2", "RQ2F", "SP", "SQ", "SQF", "SR", "SRF", "FP", "FQ", "FQF", "FQI"], "step": 1},
-        {"kind": "version", "items": ["RQ"], "cmp": "gt", "step": 1},
+        {"kind": "content_unchanged", "items": ["RP", "RQ", "RQF", "RQI", "OA", "RP2", "RQ2", "RQ2F", "SP", "SQ", "SQF", "SR", "SRF", "FP", "FQ", "FQF", "FQI"], "step": 1},
         {"kind": "canvas_xform", "canvas": 1, "value": [1, 0, 0, 1, 0, 0]}
       ]
     },

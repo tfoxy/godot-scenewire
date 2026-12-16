@@ -5,11 +5,11 @@
 // Evidence layout under <out>/:
 //   live/host/                 the capture host: evidence/{result,live,live-summary,root}.json,
 //                              recording.rs2, recording-patch.rs2, store/, steps.jsonl,
-//                              tap/stream-1.rs2 (every binary message formed, in order),
+//                              tap/stream-1.rs24 (every binary message formed, in order),
 //                              tap/live-1.jsonl (one line per frame callback, plus event lines)
 //   live/receiver/             the rendered live receiver: applied.json (mode live),
-//                              received.rs2, shots/seq-<n>.png, state/seq-<n>.json
-//   live-replay/               a rendered file-mode receiver on live/receiver/received.rs2,
+//                              received.rs24, shots/seq-<n>.png, state/seq-<n>.json
+//   live-replay/               a rendered file-mode receiver on live/receiver/received.rs24,
 //                              shooting the live shots' seqs
 //
 // Since G2b2 the streams are render-stream/2 (subprotocol render-stream.2). Until G2c2 every live
@@ -36,7 +36,6 @@
 //                       state differs from the full recording at its frame (stale-state)
 //   pixel-mismatch      a step shot that differs from the reference
 
-import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -130,25 +129,18 @@ const RENDERED: Record<LiveHostLeg, boolean> = {
   "sabotage-drop-message": true,
 };
 
-export const TAP_NAME = "stream-1.rs2";
+export const TAP_NAME = "stream-1.rs24";
 export const LIVE_LOG_NAME = "live-1.jsonl";
 /** The tap and live log of connection `n` (G1d's reconnect makes a connection 2). */
-export const tapName = (n: number): string => `stream-${n}.rs2`;
+export const tapName = (n: number): string => `stream-${n}.rs24`;
 export const liveLogName = (n: number): string => `live-${n}.jsonl`;
-export const RECEIVED_NAME = "received.rs2";
+export const RECEIVED_NAME = "received.rs24";
 
-/** G7l: connection n's received tap in `dir`: received(-n).rs7 when a /7 (browser) receiver wrote
- * one there, else the /6 name received(-n).rs2 -- a native leg's evidence reads exactly as before. */
-export function receivedFileName(dir: string, n = 1): string {
-  const v7 = n === 1 ? "received.rs7" : `received-${n}.rs7`;
-  if (existsSync(join(dir, v7))) return v7;
-  return n === 1 ? RECEIVED_NAME : `received-${n}.rs2`;
+/** Connection n's raw received stream. */
+export function receivedFileName(n = 1): string {
+  return n === 1 ? RECEIVED_NAME : `received-${n}.rs24`;
 }
-/** The WebSocket subprotocol a receiver negotiates (render-stream-6.md "Live transport", since
- * G6b; render-stream.5 from G55d, render-stream.4 from G5d, render-stream.3 from G4e2). */
-export const SUBPROTOCOL = "render-stream.6";
-/** G7l: a browser receiver's subprotocol (render-stream-7.md). */
-export const SUBPROTOCOL_V7 = "render-stream.7";
+export const SUBPROTOCOL = "render-stream.24";
 /** Queued bytes may exceed the largest credit window by this much (class 4). */
 export const QUEUED_SLACK_BYTES = 4096;
 
@@ -615,7 +607,7 @@ export interface LiveLegEvaluation {
   classification: Gate1Classification;
   exit_code: number | null;
   artifacts: string[];
-  /** what the receiver consumed: received.rs2 (live legs) or its copy (live-replay) */
+  /** what the receiver consumed: received.rs24 (live legs) or its copy (live-replay) */
   received: RecordingSummary;
   applied: AppliedLive | undefined;
   /** shots by step: step -> seq (live legs: from applied.shots; live-replay: live's) */
@@ -730,7 +722,7 @@ export function processArtifacts(dirs: string[]): string[] {
     join(dir, "tap", TAP_NAME),
     join(dir, "tap", LIVE_LOG_NAME),
     join(dir, "applied.json"),
-    join(dir, receivedFileName(dir)),
+    join(dir, receivedFileName()),
     join(dir, "strace.txt"),
   ]);
 }
@@ -850,7 +842,7 @@ export async function evaluateLiveLeg(
   const received = await loadRecording(
     join(
       receiverDir,
-      leg === "live-replay" ? RECORDING_NAME : receivedFileName(receiverDir),
+      leg === "live-replay" ? RECORDING_NAME : receivedFileName(),
     ),
   );
   const frames = new Map(
@@ -1067,8 +1059,7 @@ export async function checkLiveHandshake(evals: Evals): Promise<Gate1Check> {
     evidence.push(log, join(e.host.dir, "evidence", "live-summary.json"));
     const text = (await readTextOrUndefined(log)) ?? "";
     const conns = e.host.summary?.connections ?? [];
-    // G7l: a browser receiver speaks render-stream/7 (the host's summary records the version).
-    const subprotocol = conns[0]?.version === 7 ? SUBPROTOCOL_V7 : SUBPROTOCOL;
+    const subprotocol = SUBPROTOCOL;
     if (!text.includes(`(subprotocol ${subprotocol})`))
       problems.push(
         `${leg}: the receiver did not report subprotocol ${subprotocol}`,
@@ -1080,6 +1071,10 @@ export async function checkLiveHandshake(evals: Evals): Promise<Gate1Check> {
       continue;
     }
     const c = conns[0];
+    if (c.version !== 24)
+      problems.push(
+        `${leg}: host connection version ${c.version}, expected 24`,
+      );
     const stage = RENDERED[leg] ? "submitted" : "applied";
     if (c.credit_stage !== stage)
       problems.push(
@@ -1104,7 +1099,7 @@ export async function checkLiveHandshake(evals: Evals): Promise<Gate1Check> {
   }
   return check(
     "live-handshake",
-    "live and live-headless: the receiver negotiated subprotocol render-stream.6 (render-stream.5 from G55d, render-stream.4 from G5d, render-stream.3 from G4e2, render-stream.2 before), the host logged its hello (credit stage submitted / applied, inbound buffer as configured), served exactly one connection with no error or refusal, sent the end record, and the receiver closed with 1000 after reading it",
+    "live and live-headless: the receiver negotiated subprotocol render-stream.24, the host logged its hello (credit stage submitted / applied, inbound buffer as configured), served exactly one connection with no error or refusal, sent the end record, and the receiver closed with 1000 after reading it",
     problems,
     "one connection each, hello, end record, closed by the receiver with 1000",
     evidence,
@@ -1142,7 +1137,7 @@ export function checkLiveTapEqualsReceived(evals: Evals): Gate1Check {
   }
   return check(
     "live-tap-equals-received",
-    "live and live-headless: the bytes the receiver wrote to received.rs2 are exactly the host's tap of connection 1 (same length, same sha256; resource records included), as applied.json streams[0] reports",
+    "live and live-headless: the bytes the receiver wrote to received.rs24 are exactly the host's tap of connection 1 (same length, same sha256; resource records included), as applied.json streams[0] reports",
     problems,
     ["live", "live-headless"]
       .map((l) => `${l} ${evals.get(l as G1cLeg)?.received.bytes ?? "?"} B`)
@@ -1163,7 +1158,7 @@ export function checkLiveDecodes(evals: Evals): Gate1Check {
   }
   return check(
     "live-decodes",
-    "validateRecording(received.rs2) is [] for live and live-headless (framing, meta, patch rules, invariants, resource records, end stats)",
+    "validateRecording(received.rs24) is [] for live and live-headless (framing, meta, patch rules, invariants, resource records, end stats)",
     problems,
     "both received streams validate",
     ["live", "live-headless"].map(
@@ -1347,7 +1342,7 @@ export async function checkLiveReplayEqualsLive(
   }
   return check(
     "live-replay-equals-live",
-    "a file-mode receiver replaying the live receiver's received.rs2 applies the same seqs with the same record hashes, and its shots and state dumps at the live shots' seqs are identical to the live receiver's",
+    "a file-mode receiver replaying the live receiver's received.rs24 applies the same seqs with the same record hashes, and its shots and state dumps at the live shots' seqs are identical to the live receiver's",
     problems,
     `${live?.stepShots.size ?? 0} shots and state dumps identical; ${arr(live?.applied?.transactions).length} transactions with identical hashes`,
     evidence,
@@ -1579,7 +1574,7 @@ export async function checkLiveReceiverNeverLoadedFixture(
   }
   return check(
     "receiver-never-loaded-fixture-live",
-    "the headless live receiver's trace opens nothing under fixtures/ and does open (writes) its received.rs2; argv passes --path <abs receiver>; no live receiver log has a [fixture] line",
+    "the headless live receiver's trace opens nothing under fixtures/ and does open (writes) its received.rs24; argv passes --path <abs receiver>; no live receiver log has a [fixture] line",
     problems,
     `0 fixture opens; ${logs.length} live receiver logs clean`,
     [stracePath, ...logs],

@@ -1,8 +1,13 @@
 // Compare the live client's final draw after a coding resync to an honest run.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { check, type G8aCheck } from "./gate8-adopt-checks";
-import { readJson, readText } from "./gate8-delivery-checks";
+import {
+  check,
+  type G8aCheck,
+  jsonl,
+  readJson,
+  readText,
+} from "./gate8-adopt-checks";
 import { shotDiff } from "./gate8-mesh-evidence";
 
 interface ClientReport {
@@ -20,7 +25,10 @@ interface ClientReport {
 }
 
 export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
-  const legOf = async (name: string) => {
+  const legOf = async (
+    name: string,
+    fault?: "predict-stale" | "zr-overrun",
+  ) => {
     const dir = join(root, name);
     const client = join(dir, "client");
     const report = await readJson<ClientReport>(
@@ -28,13 +36,17 @@ export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
     );
     const host = await readJson<{
       connections?: {
-        predict?: { stale_seq?: number };
         transactions?: number;
       }[];
     }>(join(dir, "host", "evidence", "live-summary.json"));
+    const events = fault
+      ? jsonl<{ event?: string; kind?: string; seq?: number }>(
+          await readText(join(dir, "host", "tap", "live-1.jsonl")),
+        ).filter((entry) => entry.event === "sabotage" && entry.kind === fault)
+      : [];
     return {
       report,
-      stale: host?.connections?.[0]?.predict?.stale_seq ?? null,
+      stale: events.length === 1 ? (events[0].seq ?? null) : null,
       last: host?.connections?.[0]?.transactions,
       shot: join(client, "final.png"),
       exit: (await readText(join(client, "exit-code.txt")))?.trim(),
@@ -55,13 +67,16 @@ export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
   ] as const) {
     const criterion = {
       complete:
-        "A client on render-stream/13 requests a coding resync for the bad patch, applies the final transaction and draws the honest leg's picture.",
+        "A client on render-stream/24 requests a coding resync for the bad patch, applies the final transaction and draws the honest leg's picture.",
       "zr-length":
         "The browser client rejects an overlong zero run at the corrupt transaction.",
       "stale-history":
         "Keeping stale prediction history after a coding resync prevents the client from completing the stream.",
     }[expected];
-    const current = await legOf(leg);
+    const current = await legOf(
+      leg,
+      expected === "zr-length" ? "zr-overrun" : "predict-stale",
+    );
     if (current.skipped) {
       checks.push({
         id,
@@ -92,6 +107,7 @@ export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
           detail?.startsWith(`transaction seq ${current.stale}:`),
       );
       if (
+        current.stale === null ||
         !rejected ||
         report?.ended ||
         report?.resyncs?.length !== 0 ||
@@ -102,7 +118,7 @@ export async function runG8w11cClient13(root: string): Promise<G8aCheck[]> {
     if (
       !report?.provenance?.ok ||
       !report.first_frame ||
-      report.subprotocol !== "render-stream.13"
+      report.subprotocol !== "render-stream.24"
     )
       problems.push(`${leg}: browser, subprotocol or first draw missing`);
     if (
@@ -187,11 +203,11 @@ export async function runG8w11cClientResidency(
       !report?.provenance?.ok ||
       !report.ended ||
       !report.first_frame ||
-      report.subprotocol !== "render-stream.11" ||
+      report.subprotocol !== "render-stream.24" ||
       host?.connections?.[0]?.transactions === undefined ||
       report.submitted_seq !== host.connections[0].transactions
     )
-      common.push(`${leg}: client did not finish the render-stream/11 run`);
+      common.push(`${leg}: client did not finish the render-stream/24 run`);
     if (!resync || !rebuild || rebuild.uploadsBefore <= 0)
       common.push(
         `${leg}: missing coding rebuild or texture uploads before it`,

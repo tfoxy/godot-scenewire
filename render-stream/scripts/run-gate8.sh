@@ -167,12 +167,11 @@
 #       `scale/off` (/11, GRC_MESH_DYNAMIC=off), the /10 twins `scale/v10`, `scene/v10` and
 #       `mesh/v10`. W11d adds the native receiver on those captures and sabotages, judged
 #       by lib/gate8-w11-native-checks.ts. `coding/native` runs a native receiver live at /11
-#       beside an uncoded one.
+#       beside an uncoded one. The Node viewers in `coding/live` exercise the coding offers at /24.
+#       The `coding/sabotage-predict-stale` viewer checks resync and recovery from a bad prediction.
 #       W13b adds /13 (render-stream-13.md "As built (W13b)"): `scale13/capture` (/13 file sinks;
 #       sabotage `scale13/sabotage-perturb-vertex`), `mesh13/capture`, their /12 twins
-#       `scale13/v12` and `mesh13/v12`, and the coding legs at /13 under `coding13/` (Node viewers
-#       un-predicting each transaction; `live` with a /12 viewer beside them; host sabotage
-#       `sabotage-predict-stale`), judged by lib/gate8-w13-checks.ts.
+#       `scale13/v12` and `mesh13/v12`, judged by lib/gate8-w13-checks.ts.
 #   g8tag (TAG1, : item identity, `item_meta` at /13,
 #       fixtures/tag-scene; every leg under g8tag/): the fixture import; then headless hosts armed
 #       late with GRC_ADOPT=arm and GRC_UNKNOWN_ITEM=skip at /13 under GRC_ITEM_META (all six
@@ -189,17 +188,17 @@
 #   g8id14 (ID3, render-stream-14.md, : item_meta v2, the
 #       `instance_id` and `mouse_filter` columns and re-stamped rows; every leg under g8id14/): the
 #       imports (tag-scene, gate6-scene); then fixtures/tag-scene hosts under RS_FIXTURE_TAG_V2 (filter
-#       flips at steps 40 and 50, a recursive disable at 60), armed late as g8tag at /13 with the
+#       flips at steps 40 and 50, a recursive disable at 60), armed late at /24 with the
 #       full v2 grant and disarmed after 450 armed frames (GRC_DISARM_AFTER_FRAMES; the fixture dumps
-#       again at its quit), with lib/coding-receiver.ts viewers at /14 (and /13): `live` (A, B ask v2,
-#       C at /13 asks nothing, D joins after step 60), `reconnect` (E closes after 60 transactions, F
-#       connects after it), `one` (A), `sweep0` and `sweep4` (GRC_ITEM_META_SWEEP), `file` (both /14
-#       file sinks with the v2 fields, no viewer); the pure path at /13 on capture-scale and
+#       again at its quit), with lib/coding-receiver.ts viewers at /24: `live` (A and B ask for v2,
+#       C asks nothing, D joins after step 60), `reconnect` (E closes after 60 transactions, F
+#       connects after it), `one` (A), `sweep0` and `sweep4` (GRC_ITEM_META_SWEEP), `file` (both
+#       file sinks with the v2 fields, no viewer); the pure path at /24 on capture-scale and
 #       gate6-scene (`pure/<fx>-{off,grant}/capture`: run_capture's file sinks with no grant and with
-#       the v2 grant; `pure/<fx>-live-{off,grant}`: live, a /13 viewer asking nothing, one asking /13
-#       fields and one asking v2 names at /13, refused); and the GRC_ITEM_META_SABOTAGE legs
-#       `sabotage-{restamp-skip (SWEEP=0),raw-filter (SWEEP=4),instance-of-root,leak-connections}`
-#       and `sabotage-v2-at-13` (pure/scale-live-grant's config). G8ID14_ONLY_PURE=1 runs the imports
+#       the v2 grant; `pure/<fx>-live-{off,grant}`: one viewer asking nothing and one asking for
+#       the four base fields); and the GRC_ITEM_META_SABOTAGE legs
+#       `sabotage-{restamp-skip (SWEEP=0),raw-filter (SWEEP=4),instance-of-root,leak-connections}`.
+#       G8ID14_ONLY_PURE=1 runs the imports
 #       and the pure legs only (the merge-base regression), G8ID14_ONLY_BURST=1 the non-timing
 #       tag-burst and sabotage-mirror-cap-default pair, G8ID14_ONLY_COST=1 the `id-cost` timing
 #       group only. Judged by lib/gate8-id14-checks.ts.
@@ -221,19 +220,18 @@
 #       client-ext-check.ts with the `pick` extension (the fixture's filters stated, pickOrder("tree"))
 #       or `pick-default` (the same filters, no pickOrder), and the sabotage legs
 #       `sabotage-pick-{draw-order,no-rect,no-clip}`. Judged by lib/gate8-id-checks.ts.
-#   g8mm (PM1, render-stream-11.md "As built (PM1)": multimesh on /11, the capture side only,
+#   g8mm (PM1, render-stream-11.md "As built (PM1)": multimesh at /24,
 #       fixtures/gate8-mm; every leg under g8mm/): the fixture import and rs-core-check's build;
 #       then, in one private 640x360 gamescope (a headless host never runs frame_pre_draw, so a
 #       CPUParticles2D never calls multimesh_set_buffer there), every capture at --fixed-fps 60 on
 #       the RENDERED host with both sinks, the store, the hook log and the fixture's frame log
-#       (mm-frames.jsonl): `capture` (GRC_STREAM_VERSION=11), `capture-v10` (the negative control:
-#       no multimesh on the wire), `sabotage-perturb-instance/capture` and
-#       `sabotage-stale-buffer/capture` (GRC_SABOTAGE at frame 30); last the headless /11
+#       (mm-frames.jsonl): `capture`, `sabotage-perturb-instance/capture` and
+#       `sabotage-stale-buffer/capture` (GRC_SABOTAGE at frame 30); last the headless
 #       `headless/capture`, whose hook log documents the headless case (script-driven multimeshes
 #       set buffers, CPUParticles2D and frame_pre_draw never do). PM2 adds, in the same gamescope
 #       after the captures, the unarmed `reference` and `reference-repeat` (--fixed-fps 60, shots at
 #       each settle frame and the frame before), and the native receiver: `receiver` and
-#       `receiver-patch` (the /11 sinks, with state dumps), `receiver-v10` (the /10 control),
+#       `receiver-patch` (the /24 sinks, with state dumps),
 #       `sabotage-undrawn-multimesh/receiver` (the pre-PM2 planner),
 #       `sabotage-ignore-identity-transform/receiver` (UIT: the pre-UIT receiver) and
 #       `sabotage-{perturb-instance,stale-buffer}/receiver-patch` (PM1's sabotaged patch sinks).
@@ -244,7 +242,7 @@
 #       every multimesh refused preload-multimesh), the native `deferred/receiver` and
 #       `deferred/receiver-patch`; after `headless/capture`, `headless-deferred/capture` (the dummy
 #       host). G8MM_ONLY_LATE=1 runs only the references, `capture`, those and `headless/capture`.
-#       The production client replays both /11 sinks and four sabotage legs. Judged by
+#       The production client replays both /24 sinks and four sabotage legs. Judged by
 #       lib/gate8-mm-checks.ts and lib/gate8-mm-client-checks.ts.
 #   g8res (LATE-RES, fixtures/gate8-res; every leg under g8res/): rendered captures in one private
 #       640x360 gamescope, judged by lib/gate8-res-checks.ts. `late/capture` (armed at frame 12: the
@@ -360,14 +358,14 @@
 #       and `v13/receiver` (the size override's control). Judged by lib/gate8-hint-checks.ts.
 #   g8vp (render-stream-16.md: non-root viewport surfaces, fixtures/viewport-scene, armed at birth or
 #       late at frame 12 through the capture's API; every leg under g8vp/<leg>/capture): the fixture
-#       import; headless /16 file-sink captures `born` (res://born.tscn, GRC_MODE=arm at load),
+#       import; headless /24 file-sink captures `born` (res://born.tscn, GRC_MODE=arm at load),
 #       `late` (GRC_MODE=standby GRC_ADOPT=arm: the loader calls RenderStreamCapture.arm() at
-#       frame K, as a consumer arms), `off` (born, GRC_VIEWPORTS=off), `v15` (born at /15) and the
+#       frame K, as a consumer arms), `off` (born, GRC_VIEWPORTS=off) and the
 #       three GRC_VIEWPORT_SABOTAGE captures (`sabotage-no-adjacency` on born,
 #       `sabotage-no-node-route` and `sabotage-wrong-order` on late), all under
 #       GRC_UNKNOWN_ITEM=skip; then `born-rendered` and `late-rendered`, the same captures on the
 #       private gamescope host (render-target RIDs are real there: proxies bind by RID), with the
-#       fixture's own shots; then native refusal and production client settle-step replay checks.
+#       fixture's own shots; then native and production client settle-step replay checks.
 #       Judged by lib/gate8-vp-checks.ts.
 #   g8vl (the viewport fixture served live at /16 to the production browser client):
 #       `reference/capture`, the rendered /16 file-sink capture whose own Godot
@@ -581,17 +579,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# render-stream/8 file sinks (GRC_STREAM_VERSION=8): every gate 8 policy needs
-# them. The decode-off control capture is the default /6 and names its recording accordingly.
-RECORDING_NAME=recording.rs8
-PATCH_RECORDING_NAME=recording-patch.rs8
+# Use protocol 24 for Gate 8 file sinks, including the decode-off control.
+RECORDING_NAME=recording.rs24
+PATCH_RECORDING_NAME=recording-patch.rs24
 CAPTURE_WITH_PATCH=1
 LEGS_LOG="run-gate8"
 # shellcheck source=lib/legs.sh
 source "$SCRIPT_DIR/lib/legs.sh"
 
 # The decode policy every g8t capture but decode-off runs with.
-G8T_DECODE_ENV=(GRC_STREAM_VERSION=8 GRC_TEXTURE_DECODE=engine)
+G8T_DECODE_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine)
 # G8kw: the workers legs. Two workers take every copy
 # (MIN_BYTES=0: the fixture's textures are 64x64), each job delayed so publication is held back
 # for several frames whatever the machine's speed; worker-states-equal compares the result with
@@ -666,36 +663,28 @@ run_reference_g8t() {
 }
 
 run_g8t() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8t
 
 	echo "run-gate8: oracle"
 	run_oracle "$OUT/oracle"
 
-	echo "run-gate8: capture (GRC_TEXTURE_DECODE=engine, /8)"
+	echo "run-gate8: capture (GRC_TEXTURE_DECODE=engine, /24)"
 	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}" RS_FIXTURE_TEXTURE_LOG="$OUT/capture/textures.jsonl")
 	run_capture "$OUT/capture" "" none
 
-	# TDE: the same /8 sink with GRC_TEXTURE_DECODE unset decodes like
-	# `capture` above (tex-decode-default). Below /8 the unset variable stays off: decode-off.
-	echo "run-gate8: decode-default (GRC_STREAM_VERSION=8, GRC_TEXTURE_DECODE unset: engine)"
-	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=8 RS_FIXTURE_TEXTURE_LOG="$OUT/decode-default/capture/textures.jsonl")
+	echo "run-gate8: decode-default (default engine decode and passthrough delivery)"
+	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 RS_FIXTURE_TEXTURE_LOG="$OUT/decode-default/capture/textures.jsonl")
 	run_capture "$OUT/decode-default/capture" "" none
 
-	echo "run-gate8: decode-off (GRC_TEXTURE_DECODE=off, set explicitly since TDE; default /6: today's refusals)"
-	RECORDING_NAME=recording.rs2
-	PATCH_RECORDING_NAME=recording-patch.rs2
-	CAPTURE_EXTRA_ENV=(GRC_TEXTURE_DECODE=off RS_FIXTURE_TEXTURE_LOG="$OUT/decode-off/capture/textures.jsonl")
+	echo "run-gate8: decode-off (GRC_TEXTURE_DECODE=off)"
+	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=off
+		RS_FIXTURE_TEXTURE_LOG="$OUT/decode-off/capture/textures.jsonl")
 	run_capture "$OUT/decode-off/capture" "" none
-	# TDE: below /8 the unset variable stays off (the default /6 sink carries no decode fields).
-	echo "run-gate8: decode-default/plain-v6 (GRC_TEXTURE_DECODE unset, default /6: still refused)"
-	CAPTURE_EXTRA_ENV=(RS_FIXTURE_TEXTURE_LOG="$OUT/decode-default/plain-v6/capture/textures.jsonl")
-	run_capture "$OUT/decode-default/plain-v6/capture" "" none
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 
 	local f1=$((START_FRAME + STEP_FRAMES))
 	echo "run-gate8: sabotage-perturb-decode (capture, perturb-decode @$f1)"
-	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}" GRC_SABOTAGE=perturb-decode GRC_SABOTAGE_FRAME="$f1"
+	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}" GRC_TEXTURE_DELIVERY=rgba GRC_SABOTAGE=perturb-decode GRC_SABOTAGE_FRAME="$f1"
 		RS_FIXTURE_TEXTURE_LOG="$OUT/sabotage-perturb-decode/capture/textures.jsonl")
 	run_capture "$OUT/sabotage-perturb-decode/capture" "" none
 
@@ -710,28 +699,10 @@ run_g8t() {
 		RS_FIXTURE_TEXTURE_LOG="$OUT/workers/sabotage-publish-before-ready/capture/textures.jsonl")
 	run_capture "$OUT/workers/sabotage-publish-before-ready/capture" "" none
 
-	# G8k9: the same fixture through a /9 file sink with the delivery
-	# mode declared. Mode rgba offers no variant (basis-uastc is group g8ku's since G8ku, and
-	# basis-etc1s is refused, g8kp/refused-basis), so the result must be the /8 capture's, state for state,
-	# with `variants: []` on every ok image and the session naming the mode.
-	echo "run-gate8: delivery9/capture (GRC_STREAM_VERSION=9, GRC_TEXTURE_DELIVERY=rgba, set explicitly: no variant)"
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
-	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=9 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=rgba
-		RS_FIXTURE_TEXTURE_LOG="$OUT/delivery9/capture/textures.jsonl")
-	run_capture "$OUT/delivery9/capture" "" none
-
-	# TDP: GRC_TEXTURE_DELIVERY unset is `passthrough`, so the same /9 sink
-	# declares it and offers a `block` variant for each block-compressed source. The /8 `capture` above
-	# is the "nothing below /9" half of tex-delivery-default.
-	# TDE (F3): GRC_TEXTURE_DECODE is unset here too, so the host decode and the block variant both
-	# come from the defaults.
-	echo "run-gate8: delivery9/default (GRC_STREAM_VERSION=9, GRC_TEXTURE_DELIVERY and GRC_TEXTURE_DECODE unset: engine + passthrough)"
-	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=9
-		RS_FIXTURE_TEXTURE_LOG="$OUT/delivery9/default/capture/textures.jsonl")
-	run_capture "$OUT/delivery9/default/capture" "" none
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	echo "run-gate8: delivery-rgba (explicit RGBA delivery offers no variants)"
+	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}" GRC_TEXTURE_DELIVERY=rgba
+		RS_FIXTURE_TEXTURE_LOG="$OUT/delivery-rgba/capture/textures.jsonl")
+	run_capture "$OUT/delivery-rgba/capture" "" none
 
 	echo "run-gate8: bringing up private gamescope for g8t's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8t"
@@ -743,10 +714,10 @@ run_g8t() {
 	run_reference_g8t "$OUT/reference-hw" ctex
 
 	echo "run-gate8: receiver"
-	run_rendered_receiver "$OUT/capture" "$OUT/receiver"
+	run_rendered_receiver "$OUT/delivery-rgba/capture" "$OUT/receiver"
 	echo "run-gate8: receiver-patch"
 	RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
-	run_rendered_receiver "$OUT/capture" "$OUT/receiver-patch"
+	run_rendered_receiver "$OUT/delivery-rgba/capture" "$OUT/receiver-patch"
 	echo "run-gate8: sabotage-perturb-decode (receiver)"
 	run_rendered_receiver "$OUT/sabotage-perturb-decode/capture" "$OUT/sabotage-perturb-decode/receiver"
 
@@ -773,7 +744,7 @@ G8A_ARM_FRAME=12
 # Every g8a capture: a /8 file sink (D2), the product's unknown-item policy (skip) and host decode
 # (G8r: the VRAM-compressed pre-arm texture is adopted through G8t's decode), so born and late
 # differ only by when they armed.
-G8A_ENV=(GRC_STREAM_VERSION=8 GRC_UNKNOWN_ITEM=skip GRC_TEXTURE_DECODE=engine)
+G8A_ENV=(GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=rgba)
 # G8r: the lazy-adoption fault knobs (GRC_ADOPT_FAULT, rs_adopt.h); the receiver runs on the two
 # whose pixels differ (claim-current changes only the declaration).
 G8R_FAULTS=(no-resources atlas-from-dummy claim-current)
@@ -826,7 +797,7 @@ SCALE_MIRROR_ENV=(GRC_MIRROR_MAX_ITEMS=32768 GRC_MIRROR_MAX_COMMANDS=16384)
 G8A_COST_DIR="$EXPERIMENT_DIR/fixtures/capture-scale"
 G8A_COST_ROUNDS=5
 G8A_COST_CONFIGS=(off on regoff)
-G8A_COST_ENV=("${SCALE_MIRROR_ENV[@]}" RS_FIXTURE_ARM=born GRC_STREAM_VERSION=8 GRC_UNKNOWN_ITEM=skip
+G8A_COST_ENV=("${SCALE_MIRROR_ENV[@]}" RS_FIXTURE_ARM=born GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip
 	GRC_ROOT_SIZE=presentation:1920x1080 RS_SCALE_ITEMS=600 RS_SCALE_TEXTURES=24 RS_SCALE_TEX_W=64
 	RS_SCALE_TEX_H=64 RS_SCALE_DRAWN_TEXTURES=24 RS_SCALE_FLOAT_TEXTURES=16 RS_SCALE_SHADERS=8
 	RS_SCALE_MATERIALS=80 RS_SCALE_WARMUP=60 RS_SCALE_RESOURCE_CHURN=16
@@ -870,7 +841,7 @@ run_registry_cost_capture() {
 # hook bodies with the registry not recording.
 G8A_VLC_ROUNDS="${G8A_VLC_ROUNDS:-5}"
 read -r -a G8A_VLC_CONFIGS <<<"${G8A_VLC_CONFIGS:-a0 b c sabotage-validation-log-ignored n s}"
-G8A_VLC_ENV=("${SCALE_MIRROR_ENV[@]}" RS_FIXTURE_ARM=born GRC_STREAM_VERSION=12 GRC_UNKNOWN_ITEM=skip
+G8A_VLC_ENV=("${SCALE_MIRROR_ENV[@]}" RS_FIXTURE_ARM=born GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip
 	GRC_ROOT_SIZE=presentation:1920x1080 RS_SCALE_REDRAWS=170 RS_SCALE_REDRAW_VARY=11
 	RS_SCALE_RESOURCE_CHURN=16 RS_SCALE_CPU_REPORT=1 RS_SCALE_WARMUP=300 GRC_VALIDATION_LOG=off)
 G8A_VLC_QUIT=2400
@@ -912,6 +883,7 @@ G8A_ONLY_VLC="${G8A_ONLY_VLC:-0}"
 G8A_ONLY_REGCOST="${G8A_ONLY_REGCOST:-0}"
 
 run_g8a() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8a
 	if [ "$G8A_ONLY_COST" = 1 ] || [ "$G8A_ONLY_VLC" = 1 ] || [ "$G8A_ONLY_REGCOST" = 1 ]; then
 		run_g8a_cost
@@ -924,7 +896,7 @@ run_g8a() {
 	echo "run-gate8: g8a late (armed at frame $G8A_ARM_FRAME, GRC_ADOPT=arm)"
 	run_capture_g8a "$OUT/g8a/late/capture" late "${G8A_ENV[@]}" GRC_ADOPT=arm
 	echo "run-gate8: g8a late-strict (late, GRC_UNKNOWN_ITEM unset: the residue fails)"
-	run_capture_g8a "$OUT/g8a/late-strict/capture" late GRC_STREAM_VERSION=8 GRC_ADOPT=arm
+	run_capture_g8a "$OUT/g8a/late-strict/capture" late GRC_STREAM_VERSION=24 GRC_ADOPT=arm
 	echo "run-gate8: g8a late-thread (late, armed from a worker thread: adopt-thread)"
 	run_capture_g8a "$OUT/g8a/late-thread/capture" thread "${G8A_ENV[@]}" GRC_ADOPT=arm
 	echo "run-gate8: g8a late-workers (late at GRC_TEXTURE_WORKERS=2: adopted textures on workers)"
@@ -1027,7 +999,7 @@ run_g8a_cost() {
 G8H_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-size"
 # The fixture's arm frame K (fixtures/gate8-size/loader.gd, expected.json arm_frame).
 G8H_ARM_FRAME=12
-G8H_ENV=(GRC_STREAM_VERSION=8 GRC_UNKNOWN_ITEM=skip GRC_ROOT_SIZE=presentation:640x360)
+G8H_ENV=(GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_ROOT_SIZE=presentation:640x360)
 
 run_import_g8h() {
 	echo "run-gate8: g8h import (fixture, receiver)"
@@ -1059,18 +1031,19 @@ run_capture_g8h() {
 }
 
 run_g8h() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8h
 	echo "run-gate8: g8h born (presentation: armed at birth)"
 	run_capture_g8h "$OUT/g8h/born/capture" born "${G8H_ENV[@]}"
 	echo "run-gate8: g8h late (armed at frame $G8H_ARM_FRAME, GRC_ADOPT=arm, presentation:)"
 	run_capture_g8h "$OUT/g8h/late/capture" late "${G8H_ENV[@]}" GRC_ADOPT=arm
 	echo "run-gate8: g8h late-observe (late, no presentation policy: the degenerate control)"
-	run_capture_g8h "$OUT/g8h/late-observe/capture" late GRC_STREAM_VERSION=8 GRC_UNKNOWN_ITEM=skip GRC_ADOPT=arm
+	run_capture_g8h "$OUT/g8h/late-observe/capture" late GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_ADOPT=arm
 	echo "run-gate8: g8h sabotage-size-before-adopt (skip)"
 	run_capture_g8h "$OUT/g8h/sabotage-size-before-adopt/capture" late "${G8H_ENV[@]}" GRC_ADOPT=arm \
 		GRC_SABOTAGE=size-before-adopt GRC_SABOTAGE_FRAME="$G8H_ARM_FRAME"
 	echo "run-gate8: g8h sabotage-size-before-adopt-strict"
-	run_capture_g8h "$OUT/g8h/sabotage-size-before-adopt-strict/capture" late GRC_STREAM_VERSION=8 \
+	run_capture_g8h "$OUT/g8h/sabotage-size-before-adopt-strict/capture" late GRC_STREAM_VERSION=24 \
 		GRC_ROOT_SIZE=presentation:640x360 GRC_ADOPT=arm \
 		GRC_SABOTAGE=size-before-adopt GRC_SABOTAGE_FRAME="$G8H_ARM_FRAME"
 
@@ -1112,13 +1085,13 @@ run_import_g8c() {
 	done
 }
 
-# run_capture_rendered_g8c <dir>: the armed /8 capture on a rendered host (the private gamescope):
+# run_capture_rendered_g8c <dir>: the armed /24 capture on a rendered host (the private gamescope):
 # both sinks, the store, the step log and the fixture's own shots.
 run_capture_rendered_g8c() {
 	local dir="$1"
 	mkdir -p "$dir/evidence" "$dir/store" "$dir/shots"
 	LEG_ENV=(
-		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=8
+		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_STREAM_PATCH_OUT="$dir/$PATCH_RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$dir/store"
 		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" RS_FIXTURE_SHOT_DIR="$dir/shots"
@@ -1127,7 +1100,7 @@ run_capture_rendered_g8c() {
 }
 
 # HSD (render-stream-12.md "Headless defaults (HSD)"): the same fixture captured on a HEADLESS host
-# at /12 -- the streaming seat's shape. `headless/capture` takes the defaults (the canvas-texture
+# at /24 -- the streaming seat's shape. `headless/capture` takes the defaults (the canvas-texture
 # shim arms by itself), `headless-off/capture` is the pre-HSD control (all three compensations
 # explicitly off: every canvas-texture draw refused canvas-texture-headless).
 run_capture_headless_g8c() {
@@ -1135,38 +1108,31 @@ run_capture_headless_g8c() {
 	shift
 	mkdir -p "$dir"
 	CAPTURE_FIXTURE_DIR="$G8C_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=12 "$@")
+	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 "$@")
 	run_capture "$dir" "" none
 }
 
 run_g8c_headless() {
-	RECORDING_NAME=recording.rs12
-	PATCH_RECORDING_NAME=recording-patch.rs12
-	echo "run-gate8: g8c headless/capture (/12, headless host, headless defaults)"
+	echo "run-gate8: g8c headless/capture (/24, headless host, headless defaults)"
 	run_capture_headless_g8c "$OUT/g8c/headless/capture"
-	echo "run-gate8: g8c headless-off/capture (/12, headless host, the three compensations off)"
+	echo "run-gate8: g8c headless-off/capture (/24, headless host, the three compensations off)"
 	run_capture_headless_g8c "$OUT/g8c/headless-off/capture" GRC_HEADLESS_CANVAS_TEXTURE=off \
 		GRC_HEADLESS_PARTICLES=off GRC_PREDRAW_PUMP=0
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
 run_g8c_headless_receivers() {
-	RECORDING_NAME=recording.rs12
-	PATCH_RECORDING_NAME=recording-patch.rs12
 	local leg
 	for leg in headless headless-off; do
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 		run_rendered_receiver "$OUT/g8c/$leg/capture" "$OUT/g8c/$leg/receiver"
 	done
 	RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	run_rendered_receiver "$OUT/g8c/headless/capture" "$OUT/g8c/headless/receiver-patch"
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
 run_g8c() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8c
 	run_g8c_headless
 	echo "run-gate8: bringing up private gamescope for g8c's rendered legs"
@@ -1175,7 +1141,7 @@ run_g8c() {
 	mkdir -p "$OUT/g8c/reference/shots"
 	LEG_ENV=(RS_FIXTURE_SHOT_DIR="$OUT/g8c/reference/shots" RS_FIXTURE_STEP_LOG="$OUT/g8c/reference/steps.jsonl")
 	run_rendered "$OUT/g8c/reference" "$G8C_FIXTURE_DIR"
-	echo "run-gate8: g8c capture (/8, armed at birth, on the rendered host)"
+	echo "run-gate8: g8c capture (/24, armed at birth, on the rendered host)"
 	run_capture_rendered_g8c "$OUT/g8c/capture"
 	legs_par_begin
 	echo "run-gate8: g8c receivers (full and patch sinks)"
@@ -1199,9 +1165,9 @@ G8CTL_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-ct-late"
 # GRC_UNKNOWN_ITEM=skip as every late gate 8 leg. GRC_ADOPT_FAULT=no-resources (on `late`) is the
 # capture with no lazy adoption; registry-off (on `deferred`) records nothing, LAR1's sabotage.
 G8CTL_ARM_FRAME=12
-G8CTL_LATE_ENV=(GRC_STREAM_VERSION=8 GRC_ADOPT=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=$G8CTL_ARM_FRAME \
+G8CTL_LATE_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=$G8CTL_ARM_FRAME \
 	GRC_UNKNOWN_ITEM=skip)
-G8CTL_DEFERRED_ENV=(GRC_STREAM_VERSION=8 GRC_ADOPT=arm RS_FIXTURE_ARM=deferred \
+G8CTL_DEFERRED_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM=deferred \
 	GRC_ARM_DEFER_FRAMES=$((G8CTL_ARM_FRAME - 1)) GRC_UNKNOWN_ITEM=skip)
 
 run_import_g8ctl() {
@@ -1216,7 +1182,7 @@ run_import_g8ctl() {
 	fi
 }
 
-# run_capture_rendered_g8ctl <dir> <env word...>: an armed /8 capture on the rendered host (the
+# run_capture_rendered_g8ctl <dir> <env word...>: an armed /24 capture on the rendered host (the
 # private gamescope): both sinks, the store, the step log and the fixture's own shots.
 run_capture_rendered_g8ctl() {
 	local dir="$1"
@@ -1232,18 +1198,17 @@ run_capture_rendered_g8ctl() {
 }
 
 run_g8ctl() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8ctl
 	echo "run-gate8: bringing up private gamescope for g8ctl's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8ctl"
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 	echo "run-gate8: g8ctl reference (unarmed, rendered at 640x360)"
 	mkdir -p "$OUT/g8ctl/reference/shots"
 	LEG_ENV=(RS_FIXTURE_SHOT_DIR="$OUT/g8ctl/reference/shots" RS_FIXTURE_STEP_LOG="$OUT/g8ctl/reference/steps.jsonl")
 	run_rendered "$OUT/g8ctl/reference" "$G8CTL_FIXTURE_DIR"
-	echo "run-gate8: g8ctl deferred/capture (/8, loaded at birth, armed at frame $G8CTL_ARM_FRAME: CanvasTextures adopted from the registry)"
+	echo "run-gate8: g8ctl deferred/capture (/24, loaded at birth, armed at frame $G8CTL_ARM_FRAME: CanvasTextures adopted from the registry)"
 	run_capture_rendered_g8ctl "$OUT/g8ctl/deferred/capture" "${G8CTL_DEFERRED_ENV[@]}"
-	echo "run-gate8: g8ctl late/capture (/8, loaded at frame $G8CTL_ARM_FRAME: the residual path, PM9 adopted, runtime refused)"
+	echo "run-gate8: g8ctl late/capture (/24, loaded at frame $G8CTL_ARM_FRAME: the residual path, PM9 adopted, runtime refused)"
 	run_capture_rendered_g8ctl "$OUT/g8ctl/late/capture" "${G8CTL_LATE_ENV[@]}"
 	echo "run-gate8: g8ctl fault-no-resources/capture (late, GRC_ADOPT_FAULT=no-resources)"
 	run_capture_rendered_g8ctl "$OUT/g8ctl/fault-no-resources/capture" "${G8CTL_LATE_ENV[@]}" \
@@ -1266,7 +1231,7 @@ G8CTSP_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-ct-spine"
 # but before the arm; adopted under GRC_ADOPT=arm from the canvas_texture_* hooks' registry (the
 # draw's own texture reference -- the drawing node has no `texture`). GRC_ADOPT_FAULT=no-resources is
 # the pre-LATE-SPINE capture (nothing adopted lazily: the draw stays unknown-texture).
-G8CTSP_LATE_ENV=(GRC_STREAM_VERSION=8 GRC_ADOPT=arm RS_FIXTURE_ARM_FRAME=8 GRC_ARM_DEFER_FRAMES=6 \
+G8CTSP_LATE_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM_FRAME=8 GRC_ARM_DEFER_FRAMES=6 \
 	GRC_UNKNOWN_ITEM=skip)
 
 run_import_g8ctsp() {
@@ -1281,7 +1246,7 @@ run_import_g8ctsp() {
 	fi
 }
 
-# run_capture_rendered_g8ctsp <dir> <env word...>: an armed /8 capture on the rendered host (the
+# run_capture_rendered_g8ctsp <dir> <env word...>: an armed /24 capture on the rendered host (the
 # private gamescope): both sinks, the store, the step log and the fixture's own shots.
 run_capture_rendered_g8ctsp() {
 	local dir="$1"
@@ -1297,16 +1262,15 @@ run_capture_rendered_g8ctsp() {
 }
 
 run_g8ctsp() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8ctsp
 	echo "run-gate8: bringing up private gamescope for g8ctsp's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8ctsp"
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 	echo "run-gate8: g8ctsp reference (unarmed, rendered at 640x360)"
 	mkdir -p "$OUT/g8ctsp/reference/shots"
 	LEG_ENV=(RS_FIXTURE_SHOT_DIR="$OUT/g8ctsp/reference/shots" RS_FIXTURE_STEP_LOG="$OUT/g8ctsp/reference/steps.jsonl")
 	run_rendered "$OUT/g8ctsp/reference" "$G8CTSP_FIXTURE_DIR"
-	echo "run-gate8: g8ctsp late/capture (/8, loaded at frame 8, arm deferred to frame 14, GRC_ADOPT=arm)"
+	echo "run-gate8: g8ctsp late/capture (/24, loaded at frame 8, arm deferred to frame 14, GRC_ADOPT=arm)"
 	run_capture_rendered_g8ctsp "$OUT/g8ctsp/late/capture" "${G8CTSP_LATE_ENV[@]}"
 	echo "run-gate8: g8ctsp fault-no-resources/capture (GRC_ADOPT_FAULT=no-resources)"
 	run_capture_rendered_g8ctsp "$OUT/g8ctsp/fault-no-resources/capture" "${G8CTSP_LATE_ENV[@]}" \
@@ -1329,9 +1293,9 @@ G8RES_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-res"
 # LAR5: the pre-arm emitter is refused preload-particles on the late arm, so the emitter and its
 # process material are judged on the deferred arm (loader.gd RS_FIXTURE_ARM=deferred: loaded at
 # birth, armed at frame 12 by GRC_ARM_DEFER_FRAMES=11, adopted from the late-arm registry).
-G8RES_LATE_ENV=(GRC_STREAM_VERSION=12 GRC_ADOPT=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12 \
+G8RES_LATE_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12 \
 	GRC_UNKNOWN_ITEM=skip)
-G8RES_DEFERRED_ENV=(GRC_STREAM_VERSION=12 GRC_ADOPT=arm RS_FIXTURE_ARM=deferred RS_FIXTURE_ARM_FRAME=12 \
+G8RES_DEFERRED_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM=deferred RS_FIXTURE_ARM_FRAME=12 \
 	GRC_ARM_DEFER_FRAMES=11 GRC_UNKNOWN_ITEM=skip)
 
 run_import_g8res() {
@@ -1345,7 +1309,7 @@ run_import_g8res() {
 	fi
 }
 
-# run_capture_rendered_g8res <dir> <env word...>: an armed /12 capture on the rendered host (the
+# run_capture_rendered_g8res <dir> <env word...>: an armed /24 capture on the rendered host (the
 # private gamescope): both sinks, the store and the evidence.
 run_capture_rendered_g8res() {
 	local dir="$1"
@@ -1362,14 +1326,13 @@ run_capture_rendered_g8res() {
 }
 
 run_g8res() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8res
 	echo "run-gate8: bringing up private gamescope for g8res's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8res"
-	RECORDING_NAME=recording.rs12
-	PATCH_RECORDING_NAME=recording-patch.rs12
-	echo "run-gate8: g8res late/capture (/12, armed at frame 12, GRC_ADOPT=arm: texture and items adopted, the emitter refused preload-particles)"
+	echo "run-gate8: g8res late/capture (/24, armed at frame 12, GRC_ADOPT=arm: texture and items adopted, the emitter refused preload-particles)"
 	run_capture_rendered_g8res "$OUT/g8res/late/capture" "${G8RES_LATE_ENV[@]}"
-	echo "run-gate8: g8res deferred/capture (/12, loaded at birth, armed at frame 12: emitter and process materials adopted from the registry; LAR5)"
+	echo "run-gate8: g8res deferred/capture (/24, loaded at birth, armed at frame 12: emitter and process materials adopted from the registry; LAR5)"
 	run_capture_rendered_g8res "$OUT/g8res/deferred/capture" "${G8RES_DEFERRED_ENV[@]}"
 	echo "run-gate8: g8res fault-no-resources/capture (late, GRC_ADOPT_FAULT=no-resources)"
 	run_capture_rendered_g8res "$OUT/g8res/fault-no-resources/capture" "${G8RES_LATE_ENV[@]}" \
@@ -1379,9 +1342,7 @@ run_g8res() {
 		GRC_ADOPT_FAULT=registry-queue-drop
 	gs_teardown "$OUT/gamescope-g8res"
 	GS_RUN_DIR=""
-	# LAR5: back to the /8 names, as g8pt does (a later group, g8a with --legs g8res,g8a, reads them).
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	# LAR5: back to the /24 names, as g8pt does (a later group, g8a with --legs g8res,g8a, reads them).
 }
 
 # ------------------------------------------------------------------------------------ g8cg
@@ -1419,18 +1380,12 @@ run_capture_g8cg() {
 
 run_g8cg() {
 	run_import_g8cg
-	RECORDING_NAME=recording.rs10
-	PATCH_RECORDING_NAME=recording-patch.rs10
-	echo "run-gate8: g8cg capture (/10, armed at birth)"
-	run_capture_g8cg "$OUT/g8cg/capture" born GRC_STREAM_VERSION=10
-	echo "run-gate8: g8cg late/capture (/10, armed at frame $G8CG_ARM_FRAME, GRC_ADOPT=arm)"
-	run_capture_g8cg "$OUT/g8cg/late/capture" late GRC_STREAM_VERSION=10 GRC_ADOPT=arm \
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8cg capture (/24, armed at birth)"
+	run_capture_g8cg "$OUT/g8cg/capture" born GRC_STREAM_VERSION=24
+	echo "run-gate8: g8cg late/capture (/24, armed at frame $G8CG_ARM_FRAME, GRC_ADOPT=arm)"
+	run_capture_g8cg "$OUT/g8cg/late/capture" late GRC_STREAM_VERSION=24 GRC_ADOPT=arm \
 		GRC_UNKNOWN_ITEM=skip GRC_TEXTURE_DECODE=engine
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
-	echo "run-gate8: g8cg capture-v9 (/9, the negative control: the pre-/10 wire)"
-	run_capture_g8cg "$OUT/g8cg/capture-v9" born GRC_STREAM_VERSION=9
-
 	echo "run-gate8: bringing up private gamescope for g8cg's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8cg"
 	legs_par_begin
@@ -1446,11 +1401,7 @@ run_g8cg() {
 			XDG_DATA_HOME="$OUT/g8cg/$r/xdg-data")
 		run_rendered "$OUT/g8cg/$r" "$G8CG_FIXTURE_DIR"
 	done
-	echo "run-gate8: g8cg receiver-v9 (the /9 capture replayed)"
-	run_rendered_receiver "$OUT/g8cg/capture-v9" "$OUT/g8cg/receiver-v9"
-	RECORDING_NAME=recording.rs10
-	PATCH_RECORDING_NAME=recording-patch.rs10
-	echo "run-gate8: g8cg receivers (/10 full and patch sinks, the late capture)"
+	echo "run-gate8: g8cg receivers (/24 full and patch sinks, the late capture)"
 	run_rendered_receiver "$OUT/g8cg/capture" "$OUT/g8cg/receiver"
 	RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
 	run_rendered_receiver "$OUT/g8cg/capture" "$OUT/g8cg/receiver-patch"
@@ -1465,17 +1416,10 @@ run_g8cg() {
 	rm -rf "$OUT/g8cg/reference/xdg-data" "$OUT/g8cg/reference-repeat/xdg-data"
 	gs_teardown "$OUT/gamescope-g8cg"
 	GS_RUN_DIR=""
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
 	echo "run-gate8: g8cg production client replays"
-	run_capture_g8cg "$OUT/g8cg/client-capture" born GRC_STREAM_VERSION=11
-	run_capture_g8cg "$OUT/g8cg/client-late-capture" late GRC_STREAM_VERSION=11 GRC_ADOPT=arm \
-		GRC_UNKNOWN_ITEM=skip GRC_TEXTURE_DECODE=engine
 	( cd "$REPO_ROOT" && quiet_run shared run-gate8:g8cg-client -- mise exec -- pnpm exec tsx --conditions=development \
 		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --canvas-group ) \
 		>"$OUT/g8cg/client-legs.log" 2>&1 || echo "run-gate8: g8cg client legs failed, see $OUT/g8cg/client-legs.log" >&2
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
 # ------------------------------------------------------------------------------------ g8mm
@@ -1493,10 +1437,12 @@ G8MM_SABOTAGES=(perturb-instance stale-buffer)
 # lazy adoption: every add_multimesh unknown-multimesh), registry-off (nothing recorded: fails
 # mm-registry-source) and registry-mm-stride (PM9's stride guess: fails mm-registry-exact).
 G8MM_ARM_FRAME=12
-G8MM_LATE_ENV=(GRC_STREAM_VERSION=11 GRC_ADOPT=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=$G8MM_ARM_FRAME \
+G8MM_LATE_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=$G8MM_ARM_FRAME \
 	GRC_UNKNOWN_ITEM=skip)
-G8MM_DEFERRED_ENV=(GRC_STREAM_VERSION=11 GRC_ADOPT=arm RS_FIXTURE_ARM=deferred \
+G8MM_DEFERRED_ENV=(GRC_STREAM_VERSION=24 GRC_ADOPT=arm RS_FIXTURE_ARM=deferred \
 	GRC_ARM_DEFER_FRAMES=$((G8MM_ARM_FRAME - 1)) GRC_UNKNOWN_ITEM=skip)
+# These headless controls measure the dummy host before render callbacks are emulated.
+G8MM_HEADLESS_ENV=(GRC_PREDRAW_PUMP=0 GRC_HEADLESS_PARTICLES=off)
 G8MM_ONLY_LATE="${G8MM_ONLY_LATE:-0}"
 
 run_import_g8mm() {
@@ -1550,7 +1496,7 @@ for l in open(sys.argv[1]):
 # run_g8mm_late (PM9, LAR2): the late-armed captures and the deferred capture's native receivers,
 # in g8mm's gamescope.
 run_g8mm_late() {
-	echo "run-gate8: g8mm deferred/capture (/11, loaded at birth, armed at frame $G8MM_ARM_FRAME: multimeshes adopted from the registry)"
+	echo "run-gate8: g8mm deferred/capture (/24, loaded at birth, armed at frame $G8MM_ARM_FRAME: multimeshes adopted from the registry)"
 	run_capture_rendered_g8mm "$OUT/g8mm/deferred/capture" "${G8MM_DEFERRED_ENV[@]}"
 	echo "run-gate8: g8mm fault-no-resources/capture (deferred, GRC_ADOPT_FAULT=no-resources)"
 	run_capture_rendered_g8mm "$OUT/g8mm/fault-no-resources/capture" "${G8MM_DEFERRED_ENV[@]}" \
@@ -1561,7 +1507,7 @@ run_g8mm_late() {
 		run_capture_rendered_g8mm "$OUT/g8mm/sabotage-$s/capture" "${G8MM_DEFERRED_ENV[@]}" \
 			GRC_ADOPT_FAULT="$s"
 	done
-	echo "run-gate8: g8mm late/capture (/11, loaded at frame $G8MM_ARM_FRAME: the residual, every multimesh refused preload-multimesh)"
+	echo "run-gate8: g8mm late/capture (/24, loaded at frame $G8MM_ARM_FRAME: the residual, every multimesh refused preload-multimesh)"
 	run_capture_rendered_g8mm "$OUT/g8mm/late/capture" "${G8MM_LATE_ENV[@]}"
 	legs_par_begin
 	local cap leg extra
@@ -1569,8 +1515,8 @@ run_g8mm_late() {
 	extra=""
 	[ -f "$cap/steps.jsonl" ] && extra="$(g8mm_prev_seqs "$cap")"
 	for leg in deferred/receiver deferred/receiver-patch; do
-		echo "run-gate8: g8mm $leg (native, /11)"
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=11)
+		echo "run-gate8: g8mm $leg (native, /24)"
+		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 		RECEIVER_EXTRA_SHOTS="$extra"
 		[ "${leg##*/}" = receiver-patch ] && RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
 		RENDERED_EXTRA_ARGS=(--fixed-fps 60)
@@ -1583,10 +1529,10 @@ run_g8mm_late() {
 # run_g8mm_headless_deferred (LAR2): the deferred arm on the dummy host, whose multimesh getters
 # answer 0 instances: the registry's allocation is what the adoption carries (mm-registry-headless).
 run_g8mm_headless_deferred() {
-	echo "run-gate8: g8mm headless-deferred/capture (/11, headless, loaded at birth, armed at frame $G8MM_ARM_FRAME)"
+	echo "run-gate8: g8mm headless-deferred/capture (/24, headless, loaded at birth, armed at frame $G8MM_ARM_FRAME)"
 	mkdir -p "$OUT/g8mm/headless-deferred/capture"
 	CAPTURE_FIXTURE_DIR="$G8MM_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=("${G8MM_DEFERRED_ENV[@]}"
+	CAPTURE_EXTRA_ENV=("${G8MM_DEFERRED_ENV[@]}" "${G8MM_HEADLESS_ENV[@]}"
 		RS_FIXTURE_MM_LOG="$OUT/g8mm/headless-deferred/capture/mm-frames.jsonl")
 	CAPTURE_EXTRA_ARGS=(--fixed-fps 60)
 	run_capture "$OUT/g8mm/headless-deferred/capture" "" none
@@ -1604,8 +1550,8 @@ run_g8mm() {
 	}
 	echo "run-gate8: bringing up private gamescope for g8mm's rendered captures"
 	gs_start 640 360 "$OUT/gamescope-g8mm"
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	if [ "$G8MM_ONLY_LATE" = 1 ]; then
 		local r
 		for r in reference; do
@@ -1617,35 +1563,31 @@ run_g8mm() {
 			run_rendered "$OUT/g8mm/$r" "$G8MM_FIXTURE_DIR"
 		done
 		# LAR2: the born capture mm-registry-exact compares the deferred one with.
-		echo "run-gate8: g8mm capture (/11, armed at birth, rendered, --fixed-fps 60)"
-		run_capture_rendered_g8mm "$OUT/g8mm/capture" GRC_STREAM_VERSION=11
+		echo "run-gate8: g8mm capture (/24, armed at birth, rendered, --fixed-fps 60)"
+		run_capture_rendered_g8mm "$OUT/g8mm/capture" GRC_STREAM_VERSION=24
 		run_g8mm_late
 		rm -rf "$OUT/g8mm/reference/xdg-data"
 		gs_teardown "$OUT/gamescope-g8mm"
 		GS_RUN_DIR=""
-		echo "run-gate8: g8mm headless/capture (/11, headless: no frame_pre_draw)"
+		echo "run-gate8: g8mm headless/capture (/24, headless: no frame_pre_draw)"
 		mkdir -p "$OUT/g8mm/headless/capture"
 		CAPTURE_FIXTURE_DIR="$G8MM_FIXTURE_DIR"
-		CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=11 RS_FIXTURE_MM_LOG="$OUT/g8mm/headless/capture/mm-frames.jsonl")
+		CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 "${G8MM_HEADLESS_ENV[@]}" RS_FIXTURE_MM_LOG="$OUT/g8mm/headless/capture/mm-frames.jsonl")
 		CAPTURE_EXTRA_ARGS=(--fixed-fps 60)
 		run_capture "$OUT/g8mm/headless/capture" "" none
 		run_g8mm_headless_deferred
-		RECORDING_NAME=recording.rs8
-		PATCH_RECORDING_NAME=recording-patch.rs8
+		RECORDING_NAME=recording.rs24
+		PATCH_RECORDING_NAME=recording-patch.rs24
 		return 0
 	fi
-	echo "run-gate8: g8mm capture (/11, armed at birth, rendered, --fixed-fps 60)"
-	run_capture_rendered_g8mm "$OUT/g8mm/capture" GRC_STREAM_VERSION=11
+	echo "run-gate8: g8mm capture (/24, armed at birth, rendered, --fixed-fps 60)"
+	run_capture_rendered_g8mm "$OUT/g8mm/capture" GRC_STREAM_VERSION=24
 	local s
 	for s in "${G8MM_SABOTAGES[@]}"; do
 		echo "run-gate8: g8mm sabotage-$s (capture, $s @$G8MM_SABOTAGE_FRAME)"
-		run_capture_rendered_g8mm "$OUT/g8mm/sabotage-$s/capture" GRC_STREAM_VERSION=11 \
+		run_capture_rendered_g8mm "$OUT/g8mm/sabotage-$s/capture" GRC_STREAM_VERSION=24 \
 			GRC_SABOTAGE="$s" GRC_SABOTAGE_FRAME="$G8MM_SABOTAGE_FRAME"
 	done
-	RECORDING_NAME=recording.rs10
-	PATCH_RECORDING_NAME=recording-patch.rs10
-	echo "run-gate8: g8mm capture-v10 (/10, the negative control: no multimesh on the wire)"
-	run_capture_rendered_g8mm "$OUT/g8mm/capture-v10" GRC_STREAM_VERSION=10
 	# PM2: the unarmed references and the native receivers, in the same gamescope.
 	legs_par_begin
 	local r
@@ -1658,11 +1600,9 @@ run_g8mm() {
 		RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 		run_rendered "$OUT/g8mm/$r" "$G8MM_FIXTURE_DIR"
 	done
-	echo "run-gate8: g8mm receiver-v10 (the /10 capture replayed: no multimesh drawn)"
-	run_rendered_receiver "$OUT/g8mm/capture-v10" "$OUT/g8mm/receiver-v10"
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
-	echo "run-gate8: g8mm receivers (/11 full and patch sinks)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8mm receivers (/24 full and patch sinks)"
 	local prev=""
 	[ -f "$OUT/g8mm/capture/steps.jsonl" ] && prev="$(g8mm_prev_seqs "$OUT/g8mm/capture")"
 	RECEIVER_STATE=1
@@ -1692,12 +1632,12 @@ run_g8mm() {
 	rm -rf "$OUT/g8mm/reference/xdg-data" "$OUT/g8mm/reference-repeat/xdg-data"
 	gs_teardown "$OUT/gamescope-g8mm"
 	GS_RUN_DIR=""
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
-	echo "run-gate8: g8mm headless/capture (/11, headless: no frame_pre_draw)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8mm headless/capture (/24, headless: no frame_pre_draw)"
 	mkdir -p "$OUT/g8mm/headless/capture"
 	CAPTURE_FIXTURE_DIR="$G8MM_FIXTURE_DIR"
-	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=11 RS_FIXTURE_MM_LOG="$OUT/g8mm/headless/capture/mm-frames.jsonl")
+	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 "${G8MM_HEADLESS_ENV[@]}" RS_FIXTURE_MM_LOG="$OUT/g8mm/headless/capture/mm-frames.jsonl")
 	CAPTURE_EXTRA_ARGS=(--fixed-fps 60)
 	run_capture "$OUT/g8mm/headless/capture" "" none
 	run_g8mm_headless_deferred
@@ -1706,8 +1646,8 @@ run_g8mm() {
 		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --multimesh) \
 		>"$OUT/g8mm/client-legs.log" 2>&1 || echo "run-gate8: g8mm client legs failed, see $OUT/g8mm/client-legs.log" >&2
 
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 }
 
 # ------------------------------------------------------------------------------------ g8pt
@@ -1716,7 +1656,7 @@ G8PT_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-pt"
 # emitter is live by then, and D_ONESHOT's second restart (step 2, frame 40) falls after it.
 G8PT_SABOTAGE_FRAME=30
 G8PT_SABOTAGES=(perturb-seed drop-restart)
-# Every g8pt capture: /12 (or the /11 control) with the node map connected (GRC_ADOPT=arm), which
+# Every g8pt capture: /24 with the node map connected (GRC_ADOPT=arm), which
 # the particle_process_material builtin reads through (render-stream-12.md).
 G8PT_ENV=(GRC_ADOPT=arm)
 # PM6a: every rendered g8pt leg runs to frame 120, past the fixture's tail shots (95 and 110:
@@ -1728,10 +1668,10 @@ G8PT_TAIL_FRAMES=(95 110)
 G8PT_RECEIVER_SABOTAGES=(undrawn-particles ignore-particle-emits)
 # PM7: the late arm (fixtures/gate8-pt/loader.gd RS_FIXTURE_ARM=late at frame 12, after every
 # emitter has drawn), adopted under GRC_ADOPT=arm; GRC_UNKNOWN_ITEM=skip as every late gate 8 leg.
-G8PT_LATE_ENV=(GRC_STREAM_VERSION=12 RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12 GRC_UNKNOWN_ITEM=skip)
+G8PT_LATE_ENV=(GRC_STREAM_VERSION=24 RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12 GRC_UNKNOWN_ITEM=skip)
 # LAR4: the deferred arm (loader.gd RS_FIXTURE_ARM=deferred): loaded at birth, armed at frame 12 by
 # GRC_ARM_DEFER_FRAMES=11, so every resource is adopted from the late-arm registry.
-G8PT_DEFERRED_ENV=(GRC_STREAM_VERSION=12 RS_FIXTURE_ARM=deferred RS_FIXTURE_ARM_FRAME=12 GRC_ARM_DEFER_FRAMES=11 GRC_UNKNOWN_ITEM=skip)
+G8PT_DEFERRED_ENV=(GRC_STREAM_VERSION=24 RS_FIXTURE_ARM=deferred RS_FIXTURE_ARM_FRAME=12 GRC_ARM_DEFER_FRAMES=11 GRC_UNKNOWN_ITEM=skip)
 G8PT_ONLY_LATE="${G8PT_ONLY_LATE:-0}"
 
 # g8pt_extra_seqs <capture dir>: the CSV of the seqs published at each settle frame's previous frame
@@ -1782,7 +1722,7 @@ run_capture_rendered_g8pt() {
 	RENDERED_EXTRA_ARGS=()
 }
 
-# run_capture_headless_g8pt <dir> <fixture dir> <env word...>: an armed headless /12 capture at
+# run_capture_headless_g8pt <dir> <fixture dir> <env word...>: an armed headless /24 capture at
 # --fixed-fps 60, both sinks and the store.
 run_capture_headless_g8pt() {
 	local dir="$1" fixture="$2"
@@ -1811,7 +1751,7 @@ run_g8pt_references() {
 # PFB (render-stream-12.md "As built (PFB)"): fixtures/gate8-ptc, three emitters whose colour
 # comes from the process material, on both backends: the unarmed references on gl_compatibility
 # (the runner's opengl3) and on Forward+ (the last --rendering-method/--rendering-driver wins), an
-# armed /12 capture on the Forward+ host, and the native gl_compatibility receivers of it (honest,
+# armed /24 capture on the Forward+ host, and the native gl_compatibility receivers of it (honest,
 # and under the receiver sabotage gl-particle-colors: the pre-PFB receiver). A host without Vulkan
 # falls back to opengl3; the fixture prints its rendering method and the checks type that leg
 # unavailable.
@@ -1834,11 +1774,11 @@ run_g8pt_ptc() {
 		run_rendered "$OUT/g8pt/ptc/$r" "$G8PTC_FIXTURE_DIR"
 	done
 	local dir="$OUT/g8pt/ptc/capture"
-	echo "run-gate8: g8pt ptc/capture (/12, armed at birth, Forward+ host)"
+	echo "run-gate8: g8pt ptc/capture (/24, armed at birth, Forward+ host)"
 	mkdir -p "$dir/evidence" "$dir/store"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm "${G8PT_ENV[@]}"
-		GRC_STREAM_VERSION=12 GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
+		GRC_STREAM_VERSION=24 GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/$RECORDING_NAME"
 		GRC_STREAM_PATCH_OUT="$dir/$PATCH_RECORDING_NAME" GRC_RESOURCE_STORE_DIR="$dir/store"
 		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" RS_FIXTURE_QUIT_FRAME="$G8PTC_QUIT"
 		XDG_DATA_HOME="$dir/xdg-data"
@@ -1846,14 +1786,14 @@ run_g8pt_ptc() {
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60 "${G8PTC_FWDPLUS_ARGS[@]}")
 	run_rendered "$dir" "$G8PTC_FIXTURE_DIR"
 	rm -rf "$OUT/g8pt/ptc/reference-gl/xdg-data" "$OUT/g8pt/ptc/reference-fwdplus/xdg-data" "$dir/xdg-data"
-	echo "run-gate8: g8pt ptc/receiver (native gl_compatibility, /12)"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	echo "run-gate8: g8pt ptc/receiver (native gl_compatibility, /24)"
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 	run_rendered_receiver "$dir" "$OUT/g8pt/ptc/receiver"
 	local s
 	for s in "${G8PTC_RECEIVER_SABOTAGES[@]}"; do
 		echo "run-gate8: g8pt ptc/sabotage-$s (receiver)"
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12 RS_RECEIVER_SABOTAGE="$s")
+		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_SABOTAGE="$s")
 		RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 		run_rendered_receiver "$dir" "$OUT/g8pt/ptc/sabotage-$s/receiver"
 	done
@@ -1862,7 +1802,7 @@ run_g8pt_ptc() {
 
 run_g8pt_client() {
 	local ptc="$OUT/g8pt/ptc"
-	[ -f "$ptc/capture/recording.rs12" ] || return 0
+	[ -f "$ptc/capture/recording.rs24" ] || return 0
 	echo "run-gate8: g8pt ptc production client (distinct process keys and shared-key sabotage)"
 	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
 		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --particles) \
@@ -1870,10 +1810,10 @@ run_g8pt_client() {
 }
 
 # run_g8pt_late (PM7): the late-armed captures and their native receivers, in g8pt's gamescope
-# (RECORDING_NAME is the /12 one). LAR5: the late capture refuses every pre-arm emitter
+# (RECORDING_NAME is the /24 one). LAR5: the late capture refuses every pre-arm emitter
 # (preload-particles), so like the fault capture (the pre-PM7 capture) it adopts no emitter.
 run_g8pt_late() {
-	echo "run-gate8: g8pt late/capture (/12, armed at frame 12, GRC_ADOPT=arm: pre-arm emitters refused preload-particles)"
+	echo "run-gate8: g8pt late/capture (/24, armed at frame 12, GRC_ADOPT=arm: pre-arm emitters refused preload-particles)"
 	run_capture_rendered_g8pt "$OUT/g8pt/late/capture" "${G8PT_LATE_ENV[@]}"
 	echo "run-gate8: g8pt fault-no-particles/capture (late, GRC_ADOPT_FAULT=no-particles)"
 	run_capture_rendered_g8pt "$OUT/g8pt/fault-no-particles/capture" "${G8PT_LATE_ENV[@]}" \
@@ -1881,7 +1821,7 @@ run_g8pt_late() {
 	echo "run-gate8: g8pt late-cmbt/capture (late, RS_FIXTURE_LATE_SHADER=1: the post-arm unknown-shader process material)"
 	run_capture_rendered_g8pt "$OUT/g8pt/late-cmbt/capture" "${G8PT_LATE_ENV[@]}" \
 		RS_FIXTURE_LATE_SHADER=1
-	echo "run-gate8: g8pt deferred/capture (/12, loaded at birth, armed at frame 12: adopted from the registry; LAR4)"
+	echo "run-gate8: g8pt deferred/capture (/24, loaded at birth, armed at frame 12: adopted from the registry; LAR4)"
 	run_capture_rendered_g8pt "$OUT/g8pt/deferred/capture" "${G8PT_DEFERRED_ENV[@]}"
 	echo "run-gate8: g8pt deferred-cmbt/capture (deferred, RS_FIXTURE_LATE_SHADER=1)"
 	run_capture_rendered_g8pt "$OUT/g8pt/deferred-cmbt/capture" "${G8PT_DEFERRED_ENV[@]}" \
@@ -1907,8 +1847,8 @@ run_g8pt_late() {
 		cap="$OUT/g8pt/${leg%%/*}/capture"
 		extra=""
 		[ -f "$cap/steps.jsonl" ] && extra="$(g8pt_extra_seqs "$cap")"
-		echo "run-gate8: g8pt $leg (native, /12)"
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+		echo "run-gate8: g8pt $leg (native, /24)"
+		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 		RECEIVER_EXTRA_SHOTS="$extra"
 		[ "${leg##*/}" = receiver-patch ] && RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
 		RENDERED_EXTRA_ARGS=(--fixed-fps 60)
@@ -1919,9 +1859,9 @@ run_g8pt_late() {
 }
 
 # run_g8pt_headless_deferred (LAR4): the deferred arm on the dummy host with the particles shim (the
-# /12 headless default): process parameters must equal the born capture's (pt-registry-params).
+# /24 headless default): process parameters must equal the born capture's (pt-registry-params).
 run_g8pt_headless_deferred() {
-	echo "run-gate8: g8pt headless-deferred/capture (/12, headless, loaded at birth, armed at frame 12; the particles shim by default)"
+	echo "run-gate8: g8pt headless-deferred/capture (/24, headless, loaded at birth, armed at frame 12; the particles shim by default)"
 	run_capture_headless_g8pt "$OUT/g8pt/headless-deferred/capture" "$G8PT_FIXTURE_DIR" "${G8PT_DEFERRED_ENV[@]}"
 }
 
@@ -1935,16 +1875,16 @@ run_g8pt() {
 	}
 	echo "run-gate8: bringing up private gamescope for g8pt's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8pt"
-	RECORDING_NAME=recording.rs12
-	PATCH_RECORDING_NAME=recording-patch.rs12
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	local s
 	if [ "$G8PT_ONLY_PTC" = 1 ]; then
 		run_g8pt_ptc
 		gs_teardown "$OUT/gamescope-g8pt"
 		GS_RUN_DIR=""
 		run_g8pt_client
-		RECORDING_NAME=recording.rs8
-		PATCH_RECORDING_NAME=recording-patch.rs8
+		RECORDING_NAME=recording.rs24
+		PATCH_RECORDING_NAME=recording-patch.rs24
 		return 0
 	fi
 	if [ "$G8PT_ONLY_LATE" = 1 ]; then
@@ -1952,32 +1892,32 @@ run_g8pt() {
 		run_g8pt_late
 		gs_teardown "$OUT/gamescope-g8pt"
 		GS_RUN_DIR=""
-		RECORDING_NAME=recording.rs12
-		PATCH_RECORDING_NAME=recording-patch.rs12
+		RECORDING_NAME=recording.rs24
+		PATCH_RECORDING_NAME=recording-patch.rs24
 		run_g8pt_headless_deferred
-		RECORDING_NAME=recording.rs8
-		PATCH_RECORDING_NAME=recording-patch.rs8
+		RECORDING_NAME=recording.rs24
+		PATCH_RECORDING_NAME=recording-patch.rs24
 		return 0
 	fi
-	echo "run-gate8: g8pt capture (/12, armed at birth, GRC_ADOPT=arm, rendered, --fixed-fps 60)"
-	run_capture_rendered_g8pt "$OUT/g8pt/capture" GRC_STREAM_VERSION=12
+	echo "run-gate8: g8pt capture (/24, armed at birth, GRC_ADOPT=arm, rendered, --fixed-fps 60)"
+	run_capture_rendered_g8pt "$OUT/g8pt/capture" GRC_STREAM_VERSION=24
 	for s in "${G8PT_SABOTAGES[@]}"; do
 		echo "run-gate8: g8pt sabotage-$s (capture, $s @$G8PT_SABOTAGE_FRAME)"
-		run_capture_rendered_g8pt "$OUT/g8pt/sabotage-$s/capture" GRC_STREAM_VERSION=12 \
+		run_capture_rendered_g8pt "$OUT/g8pt/sabotage-$s/capture" GRC_STREAM_VERSION=24 \
 			GRC_SABOTAGE="$s" GRC_SABOTAGE_FRAME="$G8PT_SABOTAGE_FRAME"
 	done
 	# FRZ-P: the particle freeze. frzp is the frozen seat (the fixture freezes
 	# A_BOX and D_ONESHOT and nudges the one-shot); frzp-grant is the same scene unfrozen under the
 	# grant (the wire-byte-identity witness: the grant alone must not alter transaction bytes).
-	echo "run-gate8: g8pt frzp/capture (/12, frozen A_BOX+D_ONESHOT, GRC_FREEZE_PARTICLES=on)"
-	run_capture_rendered_g8pt "$OUT/g8pt/frzp/capture" GRC_STREAM_VERSION=12 \
+	echo "run-gate8: g8pt frzp/capture (/24, frozen A_BOX+D_ONESHOT, GRC_FREEZE_PARTICLES=on)"
+	run_capture_rendered_g8pt "$OUT/g8pt/frzp/capture" GRC_STREAM_VERSION=24 \
 		GRC_FREEZE_PARTICLES=on RS_FIXTURE_FREEZE=1
-	echo "run-gate8: g8pt frzp-grant/capture (/12, grant only, no game freeze)"
-	run_capture_rendered_g8pt "$OUT/g8pt/frzp-grant/capture" GRC_STREAM_VERSION=12 \
+	echo "run-gate8: g8pt frzp-grant/capture (/24, grant only, no game freeze)"
+	run_capture_rendered_g8pt "$OUT/g8pt/frzp-grant/capture" GRC_STREAM_VERSION=24 \
 		GRC_FREEZE_PARTICLES=on
 	for s in freeze-drop-events freeze-send-positions; do
 		echo "run-gate8: g8pt sabotage-$s (capture, frozen seat, $s @$G8PT_SABOTAGE_FRAME)"
-		run_capture_rendered_g8pt "$OUT/g8pt/sabotage-$s/capture" GRC_STREAM_VERSION=12 \
+		run_capture_rendered_g8pt "$OUT/g8pt/sabotage-$s/capture" GRC_STREAM_VERSION=24 \
 			GRC_FREEZE_PARTICLES=on RS_FIXTURE_FREEZE=1 \
 			GRC_SABOTAGE="$s" GRC_SABOTAGE_FRAME="$G8PT_SABOTAGE_FRAME"
 	done
@@ -1989,13 +1929,13 @@ run_g8pt() {
 	run_g8pt_references
 	local extra=""
 	[ -f "$OUT/g8pt/capture/steps.jsonl" ] && extra="$(g8pt_extra_seqs "$OUT/g8pt/capture")"
-	echo "run-gate8: g8pt receiver (the /12 full sink replayed natively: the emitters re-issued)"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	echo "run-gate8: g8pt receiver (the /24 full sink replayed natively: the emitters re-issued)"
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_EXTRA_SHOTS="$extra"
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 	run_rendered_receiver "$OUT/g8pt/capture" "$OUT/g8pt/receiver"
-	echo "run-gate8: g8pt receiver-patch (the /12 patch sink)"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	echo "run-gate8: g8pt receiver-patch (the /24 patch sink)"
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_EXTRA_SHOTS="$extra"
 	RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60)
@@ -2004,22 +1944,22 @@ run_g8pt() {
 	# D_ONESHOT's bursts judged against the reference).
 	extra=""
 	[ -f "$OUT/g8pt/frzp/capture/steps.jsonl" ] && extra="$(g8pt_extra_seqs "$OUT/g8pt/frzp/capture")"
-	echo "run-gate8: g8pt frzp/receiver (native, /12, the frozen seat)"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	echo "run-gate8: g8pt frzp/receiver (native, /24, the frozen seat)"
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_EXTRA_SHOTS="$extra"
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 	run_rendered_receiver "$OUT/g8pt/frzp/capture" "$OUT/g8pt/frzp/receiver"
-	echo "run-gate8: g8pt sabotage-freeze-drop-events/receiver (native, /12, the frozen seat, events dropped)"
+	echo "run-gate8: g8pt sabotage-freeze-drop-events/receiver (native, /24, the frozen seat, events dropped)"
 	extra=""
 	[ -f "$OUT/g8pt/sabotage-freeze-drop-events/capture/steps.jsonl" ] &&
 		extra="$(g8pt_extra_seqs "$OUT/g8pt/sabotage-freeze-drop-events/capture")"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_EXTRA_SHOTS="$extra"
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 	run_rendered_receiver "$OUT/g8pt/sabotage-freeze-drop-events/capture" "$OUT/g8pt/sabotage-freeze-drop-events/receiver"
 	for s in "${G8PT_RECEIVER_SABOTAGES[@]}"; do
 		echo "run-gate8: g8pt sabotage-$s (receiver)"
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12 RS_RECEIVER_SABOTAGE="$s")
+		RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_SABOTAGE="$s")
 		RECEIVER_EXTRA_SHOTS="$extra"
 		RENDERED_EXTRA_ARGS=(--fixed-fps 60)
 	run_rendered_receiver "$OUT/g8pt/capture" "$OUT/g8pt/sabotage-$s/receiver"
@@ -2028,7 +1968,7 @@ run_g8pt() {
 	extra=""
 	[ -f "$OUT/g8pt/sabotage-drop-restart/capture/steps.jsonl" ] &&
 		extra="$(g8pt_extra_seqs "$OUT/g8pt/sabotage-drop-restart/capture")"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=12)
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_PROTOCOL=24)
 	RECEIVER_EXTRA_SHOTS="$extra"
 	RECEIVER_SOURCE="$PATCH_RECORDING_NAME"
 	RENDERED_EXTRA_ARGS=(--fixed-fps 60)
@@ -2038,72 +1978,51 @@ run_g8pt() {
 	run_g8pt_late
 	run_g8pt_ptc
 	rm -rf "$OUT/g8pt/reference/xdg-data" "$OUT/g8pt/reference-repeat/xdg-data"
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
-	echo "run-gate8: g8pt capture-v11 (/11, the negative control: no particles on the wire)"
-	run_capture_rendered_g8pt "$OUT/g8pt/capture-v11" GRC_STREAM_VERSION=11
 	gs_teardown "$OUT/gamescope-g8pt"
 	GS_RUN_DIR=""
 	run_g8pt_client
-	RECORDING_NAME=recording.rs12
-	PATCH_RECORDING_NAME=recording-patch.rs12
-	# HSD: at /12 a headless host arms the shims and the pump by default, so the controls switch
-	# them off explicitly and the shim/pump legs (and their /13 twins) take the defaults.
-	echo "run-gate8: g8pt headless/capture (/12, headless, GRC_HEADLESS_PARTICLES=off: every emitter RID())"
-	run_capture_headless_g8pt "$OUT/g8pt/headless/capture" "$G8PT_FIXTURE_DIR" GRC_STREAM_VERSION=12 \
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	# HSD: at /24 a headless host arms the shims and the pump by default, so the controls switch
+	# them off explicitly and the shim/pump legs take the defaults.
+	echo "run-gate8: g8pt headless/capture (/24, headless, GRC_HEADLESS_PARTICLES=off: every emitter RID())"
+	run_capture_headless_g8pt "$OUT/g8pt/headless/capture" "$G8PT_FIXTURE_DIR" GRC_STREAM_VERSION=24 \
 		GRC_HEADLESS_PARTICLES=off GRC_PREDRAW_PUMP=0 GRC_HEADLESS_CANVAS_TEXTURE=off
-	echo "run-gate8: g8pt headless-shim/capture (/12, headless, the particles shim by default)"
-	run_capture_headless_g8pt "$OUT/g8pt/headless-shim/capture" "$G8PT_FIXTURE_DIR" GRC_STREAM_VERSION=12
-	# W13b: its /13 twin (w13-file-equiv-g8pt: transcoded to /12, it is headless-shim's recording).
-	echo "run-gate8: g8pt headless-shim13/capture (/13 twin of headless-shim, the defaults)"
-	RECORDING_NAME=recording.rs13 PATCH_RECORDING_NAME=recording-patch.rs13 \
-		run_capture_headless_g8pt "$OUT/g8pt/headless-shim13/capture" "$G8PT_FIXTURE_DIR" \
-		GRC_STREAM_VERSION=13
-	echo "run-gate8: g8pt headless-pump/capture (gate8-mm, /12, headless, the pump by default)"
-	# The gate8-mm legs run without GRC_ADOPT, exactly as g8mm's headless/capture (/11) does, so
-	# headless-nopump is that leg at /12: the byte-identity witness of a /12 stream without particles
-	# (render-stream-12.md "Byte identity with /11").
+	echo "run-gate8: g8pt headless-shim/capture (/24, headless, the particles shim by default)"
+	run_capture_headless_g8pt "$OUT/g8pt/headless-shim/capture" "$G8PT_FIXTURE_DIR" GRC_STREAM_VERSION=24
+	echo "run-gate8: g8pt headless-pump/capture (gate8-mm, /24, headless, the pump by default)"
 	G8PT_ENV=()
-	run_capture_headless_g8pt "$OUT/g8pt/headless-pump/capture" "$G8MM_FIXTURE_DIR" GRC_STREAM_VERSION=12 \
+	run_capture_headless_g8pt "$OUT/g8pt/headless-pump/capture" "$G8MM_FIXTURE_DIR" GRC_STREAM_VERSION=24 \
 		RS_FIXTURE_MM_LOG="$OUT/g8pt/headless-pump/capture/mm-frames.jsonl"
-	echo "run-gate8: g8pt headless-pump13/capture (/13 twin of headless-pump, W13b; the defaults)"
-	RECORDING_NAME=recording.rs13 PATCH_RECORDING_NAME=recording-patch.rs13 \
-		run_capture_headless_g8pt "$OUT/g8pt/headless-pump13/capture" "$G8MM_FIXTURE_DIR" \
-		GRC_STREAM_VERSION=13 \
-		RS_FIXTURE_MM_LOG="$OUT/g8pt/headless-pump13/capture/mm-frames.jsonl"
-	echo "run-gate8: g8pt headless-nopump/capture (gate8-mm, /12, headless, GRC_PREDRAW_PUMP=0: pt-pump's control)"
-	run_capture_headless_g8pt "$OUT/g8pt/headless-nopump/capture" "$G8MM_FIXTURE_DIR" GRC_STREAM_VERSION=12 \
+	echo "run-gate8: g8pt headless-nopump/capture (gate8-mm, /24, headless, GRC_PREDRAW_PUMP=0: pt-pump's control)"
+	run_capture_headless_g8pt "$OUT/g8pt/headless-nopump/capture" "$G8MM_FIXTURE_DIR" GRC_STREAM_VERSION=24 \
 		GRC_PREDRAW_PUMP=0 GRC_HEADLESS_PARTICLES=off GRC_HEADLESS_CANVAS_TEXTURE=off \
 		RS_FIXTURE_MM_LOG="$OUT/g8pt/headless-nopump/capture/mm-frames.jsonl"
 	G8PT_ENV=(GRC_ADOPT=arm)
 	run_g8pt_headless_deferred
-	run_g8pt_native13
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	run_g8pt_native
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
 }
 
-# run_g8pt_native13 (W13d, render-stream-13.md "As built (W13d)"): the native receiver at /13 on
-# g8pt's headless /13 twins and their /12 twins (gate8-w11-tool.ts native-plan --set pt13: the four
-# legs W13c's GSW replays, at the same frames), each at --fixed-fps 60 (headless-shim's emitters
-# simulate one 1/60 s step a transaction) under <run>/g8pt/<capture's directory>/receiver;
-# lib/gate8-w13-native-checks.ts judges them (native-pt13-*, mm13-reference).
-run_g8pt_native13() {
-	[ -d "$OUT/g8pt/headless-pump13/capture" ] || [ -d "$OUT/g8pt/headless-shim13/capture" ] || return 0
-	echo "run-gate8: g8pt native13 legs (gate8-w11-tool.ts native-plan --set pt13)"
-	local plan="$OUT/g8pt/native-plan-pt13.tsv" leg capture sink shots sabotage canvas
+# Replay the headless shim and pump captures with the native receiver.
+run_g8pt_native() {
+	[ -d "$OUT/g8pt/headless-pump/capture" ] || [ -d "$OUT/g8pt/headless-shim/capture" ] || return 0
+	echo "run-gate8: g8pt native particle legs (gate8-w11-tool.ts native-plan --set particles)"
+	local plan="$OUT/g8pt/native-plan-particles.tsv" leg capture sink shots sabotage canvas
 	if ! (cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
-		"$SCRIPT_DIR/gate8-w11-tool.ts" native-plan --set pt13 --source "$OUT") >"$plan" 2>"$OUT/g8pt/native-plan-pt13.log"; then
-		echo "run-gate8: g8pt native-plan --set pt13 failed, see $OUT/g8pt/native-plan-pt13.log" >&2
+		"$SCRIPT_DIR/gate8-w11-tool.ts" native-plan --set particles --source "$OUT") >"$plan" 2>"$OUT/g8pt/native-plan-particles.log"; then
+		echo "run-gate8: g8pt native-plan --set particles failed, see $OUT/g8pt/native-plan-particles.log" >&2
 		return 0
 	fi
-	gs_start 640 360 "$OUT/gamescope-g8pt13"
+	gs_start 640 360 "$OUT/gamescope-g8pt-native"
 	while IFS=$'\t' read -r -u 3 leg capture sink shots sabotage canvas; do
 		[ -z "$leg" ] && continue
 		echo "run-gate8: g8pt $leg ($capture/$sink, native, --fixed-fps 60)"
 		run_g8w11_receiver "$OUT/g8pt/$leg" "$OUT/g8pt/$capture" "$sink" "$shots" "$sabotage" "$canvas" --fixed-fps 60
 	done 3<"$plan"
-	gs_teardown "$OUT/gamescope-g8pt13"
+	gs_teardown "$OUT/gamescope-g8pt-native"
 	GS_RUN_DIR=""
 }
 
@@ -2113,7 +2032,7 @@ G8W11_SCENE_DIR="$EXPERIMENT_DIR/fixtures/gate6-scene"
 G8W11_MESH_DIR="$EXPERIMENT_DIR/fixtures/gate5-mesh"
 # The frame the scale sabotages start at (well after every mesh has turned dynamic).
 G8W11_SABOTAGE_FRAME=20
-G8W11_ENV=(GRC_STREAM_VERSION=11 GRC_RESOURCE_INLINE_MAX_BYTES=4096)
+G8W11_ENV=(GRC_STREAM_VERSION=24 GRC_RESOURCE_INLINE_MAX_BYTES=4096)
 # capture-scale (P3-CAP) at a tenth of its items and small textures: STS2's combat shape for the
 # meshes (187, 76 updated a frame, every pose new) and its identical redraws (150 items a frame,
 # RS_SCALE_REDRAWS), cheap enough for a correctness leg.
@@ -2140,7 +2059,7 @@ run_import_g8w11() {
 	done
 }
 
-# run_capture_g8w11 <dir> <fixture dir> <quit frame|""> <env word...>: a /11 headless capture,
+# run_capture_g8w11 <dir> <fixture dir> <quit frame|""> <env word...>: a headless capture,
 # both sinks and the store.
 run_capture_g8w11() {
 	local dir="$1" fixture="$2" quit="$3"
@@ -2151,16 +2070,14 @@ run_capture_g8w11() {
 	run_capture "$dir" "$quit" none
 }
 
-# W11t (render-stream-11.md "As built (W11t)"): the /11 live coding, live. A capture-scale /11 host
-# with a listener and a tap, and lib/coding-receiver.ts viewers decoding in rs-core's wasm
+# A capture-scale /24 host with a listener and a tap, and lib/coding-receiver.ts viewers
+# decoding in rs-core's wasm
 # (LiveCoding) and acking on arrival. Viewer specs are <offer>:<window> (an empty offer sends no
 # live_coding). Each viewer writes what it decoded; the host's tap holds what it formed.
 G8W11_CODING_QUIT=420
-# W13b: G8W11_CODING_ROOT (default coding) names the legs' directory under g8w11/ (coding13 for the
-# /13 legs), and a spec may name the viewer's version, <offer>:<window>:<version> (default 11).
 run_g8w11_coding_leg() {
-	local dir="$OUT/g8w11/${G8W11_CODING_ROOT:-coding}/$1" waited=0 port="" k=0 spec pid
-	local v_offer v_window v_version
+	local dir="$OUT/g8w11/coding/$1" waited=0 port="" k=0 spec pid
+	local v_offer v_window
 	shift
 	local -a henv=() pids=()
 	while [ $# -gt 0 ] && [ "$1" != "--" ]; do
@@ -2173,7 +2090,7 @@ run_g8w11_coding_leg() {
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
 		GRC_EVIDENCE_DIR="$host/evidence" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$host/tap"
-		GRC_LIVE_MAX_CONNECTIONS="$#" "${G8W11_ENV[@]}" "${G8W11_SCALE_ENV[@]}"
+		GRC_LIVE_MAX_CONNECTIONS="$#" GRC_LIVE_AWAIT_HELLOS="$#" GRC_LIVE_AWAIT_HELLO_MS=30000 "${G8W11_ENV[@]}" "${G8W11_SCALE_ENV[@]}"
 		RS_FIXTURE_QUIT_FRAME="$G8W11_CODING_QUIT" "${henv[@]}"
 	)
 	start_headless_bg "$host" -- "$BINARY" --headless --max-fps 60 --path "$G8W11_SCALE_DIR"
@@ -2192,11 +2109,11 @@ run_g8w11_coding_leg() {
 		for spec in "$@"; do
 			k=$((k + 1))
 			mkdir -p "$dir/viewer-$k"
-			IFS=: read -r v_offer v_window v_version <<<"$spec"
+			IFS=: read -r v_offer v_window <<<"$spec"
 			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
 				"$SCRIPT_DIR/lib/coding-receiver.ts" --url "ws://127.0.0.1:$port/render-stream" \
 				--out "$dir/viewer-$k" --offer "$v_offer" --window "$v_window" \
-				--version "${v_version:-11}" --timeout-s 90) \
+				--version 24 --timeout-s 90) \
 				>"$dir/viewer-$k/stdout.log" 2>&1 &
 			pids+=("$!")
 		done
@@ -2228,7 +2145,7 @@ run_g8tag_leg() {
 	mkdir -p "$host/evidence" "$host/tap"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13 GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=24 GRC_VIEWPORTS=off GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip
 		GRC_ROOT_SIZE=presentation:640x360 RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME="$TAG_QUIT"
 		GRC_ITEM_META=class,script,scene,path,groups,meta RS_FIXTURE_TAG_LOG="$host/oracle.jsonl"
 		GRC_ITEM_META_LOG="$host/ids.jsonl"
@@ -2263,7 +2180,7 @@ run_g8tag_leg() {
 				IFS='|' read -r name offer win request extra <<<"$spec"
 				mkdir -p "$dir/$name"
 				local -a vargs=(--url "ws://127.0.0.1:$port/render-stream" --out "$dir/$name"
-					--offer "$offer" --window "$win" --version 13 --timeout-s 90)
+					--offer "$offer" --window "$win" --version 24 --timeout-s 90)
 				[ -n "$request" ] && vargs+=(--item-meta "$request")
 				# shellcheck disable=SC2206 # extra: whitespace-separated coding-receiver flags
 				[ -n "$extra" ] && vargs+=($extra)
@@ -2303,9 +2220,9 @@ run_g8tag() {
 	echo "run-gate8: g8tag refused (GRC_ITEM_META=class)"
 	run_g8tag_leg refused GRC_ITEM_META=class -- \
 		"a|$z|2|{\"fields\":[],\"groups\":[\"rs_hand\"],\"meta_keys\":[]}|" "b|$z|2|$r|"
-	echo "run-gate8: g8tag file (both /13 file sinks, GRC_ITEM_META_FILE*, no viewer)"
-	run_g8tag_leg file GRC_STREAM_OUT="$OUT/g8tag/file/host/recording.rs13" \
-		GRC_STREAM_PATCH_OUT="$OUT/g8tag/file/host/recording-patch.rs13" \
+	echo "run-gate8: g8tag file (both /24 file sinks, GRC_ITEM_META_FILE*, no viewer)"
+	run_g8tag_leg file GRC_STREAM_OUT="$OUT/g8tag/file/host/recording.rs24" \
+		GRC_STREAM_PATCH_OUT="$OUT/g8tag/file/host/recording-patch.rs24" \
 		GRC_RESOURCE_STORE_DIR="$OUT/g8tag/file/host/store" GRC_ITEM_META_FILE=class,script,scene,path \
 		GRC_ITEM_META_FILE_GROUPS=rs_hand,rs_text,rs_none GRC_ITEM_META_FILE_KEYS=rs_tag,rs_slot,rs_missing \
 		RS_FIXTURE_TAG_START=20 --
@@ -2326,7 +2243,6 @@ run_g8tag() {
 # coding-receiver args.
 ID_REQUEST='{"fields":["class","script","scene","path","instance_id","mouse_filter"],"groups":["rs_hand","rs_text","rs_none"],"meta_keys":["rs_tag","rs_slot","rs_missing"]}'
 ID_REQUEST_13='{"fields":["class","script","scene","path"],"groups":[],"meta_keys":[]}'
-ID_REQUEST_V2_AT_13='{"fields":["class","instance_id","mouse_filter"],"groups":[],"meta_keys":[]}'
 ID_GRANT=class,script,scene,path,instance_id,mouse_filter,groups,meta
 ID_QUIT=600
 ID_DISARM=450
@@ -2363,7 +2279,7 @@ run_g8id14_viewers() {
 }
 
 # run_g8id14_host <dir> <fixture dir> [env word...] -- [viewer spec...]: one headless host at
-# <dir>/host (--max-fps 60, /13 unless the words say otherwise; later words win). With viewer
+# <dir>/host (--max-fps 60, /24). With viewer
 # specs: a listener, a tap and the viewers, the frame held until those started without a delay say
 # hello (GRC_LIVE_AWAIT_HELLOS), so lockstep viewers share bytes from their first transaction.
 run_g8id14_host() {
@@ -2379,7 +2295,7 @@ run_g8id14_host() {
 	mkdir -p "$host/evidence" "$host/tap"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13
+		GRC_EVIDENCE_DIR="$host/evidence"
 	)
 	if [ $# -gt 0 ]; then
 		local together=0
@@ -2389,7 +2305,7 @@ run_g8id14_host() {
 		LEG_ENV+=(GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$host/tap" GRC_LIVE_MAX_CONNECTIONS="$#"
 			GRC_LIVE_AWAIT_HELLO_MS=30000 GRC_LIVE_AWAIT_HELLOS="$together")
 	fi
-	LEG_ENV+=("${henv[@]}")
+	LEG_ENV+=("${henv[@]}" GRC_STREAM_VERSION=24)
 	start_headless_bg "$host" -- "$BINARY" --headless --max-fps 60 --path "$fixture"
 	pid="$BG_PID"
 	[ -z "$pid" ] && return 0
@@ -2426,21 +2342,22 @@ run_g8id14_leg() {
 	shift
 	local host="$OUT/g8id14/$leg/host" start=20
 	[ $# -gt 0 ] && start=90
+	# The fixture moves Mover into an untracked viewport and back to exercise re-keying.
 	run_g8id14_host "$OUT/g8id14/$leg" "$TAG_DIR" GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip \
-		GRC_ROOT_SIZE=presentation:640x360 RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME="$ID_QUIT" \
+		GRC_VIEWPORTS=off GRC_ROOT_SIZE=presentation:640x360 RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME="$ID_QUIT" \
 		RS_FIXTURE_TAG_V2=1 RS_FIXTURE_TAG_START="$start" GRC_ITEM_META="$ID_GRANT" \
 		RS_FIXTURE_TAG_LOG="$host/oracle.jsonl" GRC_ITEM_META_LOG="$host/ids.jsonl" \
 		GRC_DISARM_AFTER_FRAMES="$ID_DISARM" "${henv[@]}" -- "$@"
 }
 
-# The pure path (the pure-path check), at /13 on
+# The pure path (the pure-path check), at /24 on
 # capture-scale (g8w11's scale shape) and gate6-scene (animate): file sinks with no grant and with
-# the v2 grant and nobody asking (run_capture, as g8w11), and live with a /13 viewer asking nothing
-# (no grant; the v2 grant), one asking /13 fields and one asking v2 fields at /13 (refused).
+# the v2 grant and nobody asking (run_capture, as g8w11), and live with a /24 viewer asking nothing
+# (no grant; the v2 grant), and one asking only the TAG1 fields.
 run_g8id14_pure() {
-	local fx dir env_name quit
-	RECORDING_NAME=recording.rs13
-	PATCH_RECORDING_NAME=recording-patch.rs13
+	local fx dir quit
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	for fx in scale scene; do
 		if [ "$fx" = scale ]; then
 			dir="$G8W11_SCALE_DIR" quit="$G8W11_SCALE_QUIT"
@@ -2449,39 +2366,31 @@ run_g8id14_pure() {
 			dir="$G8W11_SCENE_DIR" quit="$G8W11_SCENE_QUIT"
 			local -a fenv=(GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=animate)
 		fi
-		echo "run-gate8: g8id14 pure/$fx-off (/13 file sinks, no grant)"
+		echo "run-gate8: g8id14 pure/$fx-off (/24 file sinks, no grant)"
 		CAPTURE_FIXTURE_DIR="$dir"
-		CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=13 "${fenv[@]}")
+		CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 "${fenv[@]}")
 		run_capture "$OUT/g8id14/pure/$fx-off/capture" "$quit" none
-		echo "run-gate8: g8id14 pure/$fx-grant (/13 file sinks, GRC_ITEM_META=$G8ID14_PURE_GRANT, nobody asks)"
+		echo "run-gate8: g8id14 pure/$fx-grant (/24 file sinks, GRC_ITEM_META=$G8ID14_PURE_GRANT, nobody asks)"
 		CAPTURE_FIXTURE_DIR="$dir"
-		CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=13 "${fenv[@]}" GRC_ITEM_META="$G8ID14_PURE_GRANT")
+		CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 "${fenv[@]}" GRC_ITEM_META="$G8ID14_PURE_GRANT")
 		run_capture "$OUT/g8id14/pure/$fx-grant/capture" "$quit" none
 		local h="$OUT/g8id14/pure/$fx-live-off/host" z="zstd-base,zstd"
-		echo "run-gate8: g8id14 pure/$fx-live-off (live, no grant, a /13 viewer asking nothing)"
+		echo "run-gate8: g8id14 pure/$fx-live-off (live, no grant, a /24 viewer asking nothing)"
 		run_g8id14_host "$OUT/g8id14/pure/$fx-live-off" "$dir" "${fenv[@]}" RS_FIXTURE_QUIT_FRAME=240 \
-			GRC_STREAM_OUT="$h/recording.rs13" GRC_STREAM_PATCH_OUT="$h/recording-patch.rs13" \
-			GRC_RESOURCE_STORE_DIR="$h/store" -- "c|$z|2|13||"
+			GRC_STREAM_OUT="$h/recording.rs24" GRC_STREAM_PATCH_OUT="$h/recording-patch.rs24" \
+			GRC_RESOURCE_STORE_DIR="$h/store" -- "c|$z|2|24||"
 		h="$OUT/g8id14/pure/$fx-live-grant/host"
-		echo "run-gate8: g8id14 pure/$fx-live-grant (live, the v2 grant: /13 viewers asking nothing, /13 fields, v2 fields)"
+		echo "run-gate8: g8id14 pure/$fx-live-grant (live, the v2 grant: viewers asking nothing or only the original fields)"
 		run_g8id14_host "$OUT/g8id14/pure/$fx-live-grant" "$dir" "${fenv[@]}" RS_FIXTURE_QUIT_FRAME=240 \
-			GRC_ITEM_META="$G8ID14_PURE_GRANT" GRC_STREAM_OUT="$h/recording.rs13" \
-			GRC_STREAM_PATCH_OUT="$h/recording-patch.rs13" GRC_RESOURCE_STORE_DIR="$h/store" -- \
-			"c|$z|2|13||" "t|$z|2|13|$ID_REQUEST_13|" "r|$z|2|13|$ID_REQUEST_V2_AT_13|--connect-delay-ms 1500"
-		if [ "$fx" = scale ] && [ "$G8ID14_ONLY_PURE" != 1 ]; then
-			h="$OUT/g8id14/sabotage-v2-at-13/host"
-			echo "run-gate8: g8id14 sabotage-v2-at-13 (pure/scale-live-grant, the v2 names accepted at /13)"
-			run_g8id14_host "$OUT/g8id14/sabotage-v2-at-13" "$dir" "${fenv[@]}" RS_FIXTURE_QUIT_FRAME=240 \
-				GRC_ITEM_META="$G8ID14_PURE_GRANT" GRC_ITEM_META_SABOTAGE=v2-at-13 GRC_STREAM_OUT="$h/recording.rs13" \
-				GRC_STREAM_PATCH_OUT="$h/recording-patch.rs13" GRC_RESOURCE_STORE_DIR="$h/store" -- \
-				"c|$z|2|13||" "t|$z|2|13|$ID_REQUEST_13|" "r|$z|2|13|$ID_REQUEST_V2_AT_13|--connect-delay-ms 1500"
-		fi
+			GRC_ITEM_META="$G8ID14_PURE_GRANT" GRC_STREAM_OUT="$h/recording.rs24" \
+			GRC_STREAM_PATCH_OUT="$h/recording-patch.rs24" GRC_RESOURCE_STORE_DIR="$h/store" -- \
+			"c|$z|2|24||" "t|$z|2|24|$ID_REQUEST_13|"
 	done
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 }
 
-# id-cost (G8ID14_ONLY_COST=1): capture-scale at its default scale, /13, live, one coded viewer at
+# id-cost (G8ID14_ONLY_COST=1): capture-scale at its default scale, /24, live, one coded viewer at
 # window 2 and a late joiner, real time under the exclusive quiet lock: 2,000 ColorRect nodes, a
 # 1,700-node burst at frame 500, 4 filter flips a frame from frame 700, 900 frames. Configs: the v2
 # grant with the viewers asking TAG1's fields (`fields13`) or those plus the v2 fields (`v2`), the
@@ -2501,7 +2410,7 @@ run_g8id14_burst() {
 		[ "$leg" = tag-burst ] && mirror=("${SCALE_MIRROR_ENV[@]}")
 		echo "run-gate8: g8id14 $leg (scale_slot 2000–3699, frame 500)"
 		run_g8id14_host "$OUT/g8id14/$leg" "$G8W11_SCALE_DIR" "${ID_BURST_ENV[@]}" "${mirror[@]}" \
-			GRC_ITEM_META="$ID_GRANT" GRC_ITEM_META_LOG="$host/ids.jsonl" -- "a|$z|2|13|$ID_COST_REQ13|"
+			GRC_ITEM_META="$ID_GRANT" GRC_ITEM_META_LOG="$host/ids.jsonl" -- "a|$z|2|24|$ID_COST_REQ13|"
 	done
 }
 
@@ -2515,15 +2424,15 @@ run_g8id14_cost() {
 	LEGS_TIMING_GROUP=id-cost
 	echo "run-gate8: g8id14 id-cost/fields13 (the v2 grant, TAG1's fields asked)"
 	run_g8id14_host "$OUT/g8id14/id-cost/fields13" "$G8W11_SCALE_DIR" "${ID_COST_ENV[@]}" GRC_ITEM_META="$ID_GRANT" -- \
-		"a|$z|2|13|$ID_COST_REQ13|" "d|$z|2|13|$ID_COST_REQ13|--connect-delay-ms 11500"
+		"a|$z|2|24|$ID_COST_REQ13|" "d|$z|2|24|$ID_COST_REQ13|--connect-delay-ms 11500"
 	echo "run-gate8: g8id14 id-cost/v2 (the v2 grant, the v2 fields asked)"
 	run_g8id14_host "$OUT/g8id14/id-cost/v2" "$G8W11_SCALE_DIR" "${ID_COST_ENV[@]}" GRC_ITEM_META="$ID_GRANT" -- \
-		"a|$z|2|14|$ID_COST_REQV2|" "d|$z|2|14|$ID_COST_REQV2|--connect-delay-ms 11500"
+		"a|$z|2|24|$ID_COST_REQV2|" "d|$z|2|24|$ID_COST_REQV2|--connect-delay-ms 11500"
 	echo "run-gate8: g8id14 id-cost/grant-off (the v2 grant, a viewer asking nothing)"
 	run_g8id14_host "$OUT/g8id14/id-cost/grant-off" "$G8W11_SCALE_DIR" "${ID_COST_ENV[@]}" GRC_ITEM_META="$ID_GRANT" -- \
-		"a|$z|2|13||"
+		"a|$z|2|24||"
 	echo "run-gate8: g8id14 id-cost/no-grant (no grant, a viewer asking nothing)"
-	run_g8id14_host "$OUT/g8id14/id-cost/no-grant" "$G8W11_SCALE_DIR" "${ID_COST_ENV[@]}" -- "a|$z|2|13||"
+	run_g8id14_host "$OUT/g8id14/id-cost/no-grant" "$G8W11_SCALE_DIR" "${ID_COST_ENV[@]}" -- "a|$z|2|24||"
 	LEGS_TIMING_GROUP=""
 }
 
@@ -2553,29 +2462,29 @@ run_g8id14() {
 		return
 	fi
 	local z="zstd-base,zstd" r="$ID_REQUEST"
-	echo "run-gate8: g8id14 live (A, B ask v2 at /14; C at /13 asks nothing; D joins late at /14)"
-	run_g8id14_leg live -- "a|$z|2|14|$r|" "b|$z|2|14|$r|" "c|$z|2|13||" "d|$z|2|14|$r|--connect-delay-ms 6500"
+	echo "run-gate8: g8id14 live (A, B ask v2 at /24; C asks nothing; D joins late)"
+	run_g8id14_leg live -- "a|$z|2|24|$r|" "b|$z|2|24|$r|" "c|$z|2|24||" "d|$z|2|24|$r|--connect-delay-ms 6500"
 	echo "run-gate8: g8id14 reconnect (A; E closes after 60 transactions, F connects after it)"
-	run_g8id14_leg reconnect -- "a|$z|2|14|$r|" "e|$z|1|14|$r|--close-after-tx 60" "f|$z|2|14|$r|--connect-delay-ms 5000"
+	run_g8id14_leg reconnect -- "a|$z|2|24|$r|" "e|$z|1|24|$r|--close-after-tx 60" "f|$z|2|24|$r|--connect-delay-ms 5000"
 	echo "run-gate8: g8id14 one (A alone: the twin of instance-of-root and leak-connections)"
-	run_g8id14_leg one -- "a|$z|2|14|$r|"
+	run_g8id14_leg one -- "a|$z|2|24|$r|"
 	echo "run-gate8: g8id14 sweep0 (GRC_ITEM_META_SWEEP=0: the signal alone; the twin of restamp-skip)"
-	run_g8id14_leg sweep0 GRC_ITEM_META_SWEEP=0 -- "a|$z|2|14|$r|"
+	run_g8id14_leg sweep0 GRC_ITEM_META_SWEEP=0 -- "a|$z|2|24|$r|"
 	echo "run-gate8: g8id14 sweep4 (GRC_ITEM_META_SWEEP=4; the twin of raw-filter)"
-	run_g8id14_leg sweep4 GRC_ITEM_META_SWEEP=4 -- "a|$z|2|14|$r|"
-	echo "run-gate8: g8id14 file (both /14 file sinks with the v2 fields, no viewer)"
+	run_g8id14_leg sweep4 GRC_ITEM_META_SWEEP=4 -- "a|$z|2|24|$r|"
+	echo "run-gate8: g8id14 file (both /24 file sinks with the v2 fields, no viewer)"
 	local fh="$OUT/g8id14/file/host"
-	run_g8id14_leg file GRC_STREAM_VERSION=14 GRC_STREAM_OUT="$fh/recording.rs14" \
-		GRC_STREAM_PATCH_OUT="$fh/recording-patch.rs14" GRC_RESOURCE_STORE_DIR="$fh/store" \
+	run_g8id14_leg file GRC_STREAM_OUT="$fh/recording.rs24" \
+		GRC_STREAM_PATCH_OUT="$fh/recording-patch.rs24" GRC_RESOURCE_STORE_DIR="$fh/store" \
 		GRC_ITEM_META_FILE=class,script,scene,path,instance_id,mouse_filter \
 		GRC_ITEM_META_FILE_GROUPS=rs_hand,rs_text,rs_none GRC_ITEM_META_FILE_KEYS=rs_tag,rs_slot,rs_missing --
 	run_g8id14_pure
 	run_g8id14_burst
 	echo "run-gate8: g8id14 sabotages (restamp-skip, raw-filter, instance-of-root, leak-connections)"
-	run_g8id14_leg sabotage-restamp-skip GRC_ITEM_META_SWEEP=0 GRC_ITEM_META_SABOTAGE=restamp-skip -- "a|$z|2|14|$r|"
-	run_g8id14_leg sabotage-raw-filter GRC_ITEM_META_SWEEP=4 GRC_ITEM_META_SABOTAGE=raw-filter -- "a|$z|2|14|$r|"
-	run_g8id14_leg sabotage-instance-of-root GRC_ITEM_META_SABOTAGE=instance-of-root -- "a|$z|2|14|$r|"
-	run_g8id14_leg sabotage-leak-connections GRC_ITEM_META_SABOTAGE=leak-connections -- "a|$z|2|14|$r|"
+	run_g8id14_leg sabotage-restamp-skip GRC_ITEM_META_SWEEP=0 GRC_ITEM_META_SABOTAGE=restamp-skip -- "a|$z|2|24|$r|"
+	run_g8id14_leg sabotage-raw-filter GRC_ITEM_META_SWEEP=4 GRC_ITEM_META_SABOTAGE=raw-filter -- "a|$z|2|24|$r|"
+	run_g8id14_leg sabotage-instance-of-root GRC_ITEM_META_SABOTAGE=instance-of-root -- "a|$z|2|24|$r|"
+	run_g8id14_leg sabotage-leak-connections GRC_ITEM_META_SABOTAGE=leak-connections -- "a|$z|2|24|$r|"
 }
 
 # TAG2: one headless tag-scene host (RS_FIXTURE_TAG_VARIANT <variant>, quitting at <quit>) and
@@ -2591,7 +2500,7 @@ run_g8tag2_leg() {
 	page="$(legs_free_port)"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13 GRC_ROOT_SIZE="presentation:${PRES:-640x360}"
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=24 GRC_VIEWPORTS=off GRC_ROOT_SIZE="presentation:${PRES:-640x360}"
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME="$quit"
 		RS_FIXTURE_TAG_VARIANT="$variant"
 		RS_FIXTURE_TAG_START=60 GRC_ITEM_META=scene,path,meta GRC_LIVE_LISTEN=127.0.0.1:0
@@ -2680,7 +2589,7 @@ run_g8id_leg() {
 	page="$(legs_free_port)"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13 GRC_ROOT_SIZE="presentation:640x360"
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=24 GRC_VIEWPORTS=off GRC_ROOT_SIZE="presentation:640x360"
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME=260
 		RS_FIXTURE_TAG_PICK=1 RS_FIXTURE_TAG_PICK_LOG="$host/pick-oracle.json"
 		RS_FIXTURE_TAG_START=60 GRC_ITEM_META=scene,path,meta GRC_ITEM_META_LOG="$host/ids.jsonl" GRC_LIVE_LISTEN=127.0.0.1:0
@@ -2740,7 +2649,7 @@ run_g8id2_leg() {
 	page="$(legs_free_port)"
 	mkdir -p "$host/evidence" "$dir/page"
 	LEG_ENV=(GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13 GRC_ROOT_SIZE=presentation:640x360
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=24 GRC_VIEWPORTS=off GRC_ROOT_SIZE=presentation:640x360
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME=260
 		RS_FIXTURE_TAG_START=60 GRC_ITEM_META="$ID_GRANT" GRC_ITEM_META_LOG="$host/ids.jsonl"
 		GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=30000
@@ -2784,7 +2693,7 @@ run_g8id2() {
 	run_g8id2_leg sabotage-ignore-host-filter restamp --sabotage ignore-host-filter
 }
 
-# REC1: one headless tag-scene host at /13 with a live tap, and client-record-check.ts (the client
+# REC1: one headless tag-scene host at /24 with a live tap, and client-record-check.ts (the client
 # package with the recorder on) against it; the driver exports the recording, replays it through
 # rs-core-check, and the checker byte-compares it to the host's tap (lib/gate8-rec1-checks.ts).
 run_g8rec1_leg() {
@@ -2794,9 +2703,9 @@ run_g8rec1_leg() {
 	page="$(legs_free_port)"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13 GRC_ROOT_SIZE="presentation:${PRES:-640x360}"
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=24 GRC_VIEWPORTS=off GRC_ROOT_SIZE="presentation:${PRES:-640x360}"
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_ARM=late RS_FIXTURE_QUIT_FRAME=300
-		RS_FIXTURE_TAG_START=60 GRC_LIVE_LISTEN=127.0.0.1:0
+		RS_FIXTURE_TAG_START=60 GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_CODING=off GRC_RESOURCE_HINTS=off
 		GRC_LIVE_TAP_DIR="$host/tap" GRC_LIVE_MAX_CONNECTIONS=3 GRC_LIVE_AWAIT_HELLO_MS=30000
 		GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page"
 	)
@@ -2840,7 +2749,7 @@ run_g8rec1() {
 	run_g8rec1_leg live
 }
 
-# W11d: native receivers live at /11 on a capture-scale host (as run_g8w11_coding_leg's, headless),
+# Native receivers live on a capture-scale host (as run_g8w11_coding_leg's, headless),
 # one per spec: <name>:<RS_RECEIVER_LIVE_CODING value, "" for the default zstd-base,zstd>.
 run_g8w11_coding_native_leg() {
 	local dir="${G8W11_CODING_DIR:-$OUT/g8w11/coding}/$1" waited=0 port="" spec name pid page="" rc=0
@@ -2889,7 +2798,7 @@ run_g8w11_coding_native_leg() {
 			mkdir -p "$dir/$name"
 			LEG_ENV=(
 				RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream"
-				RS_RECEIVER_PROTOCOL="${G8W11C_PROTOCOL:-11}"
+				RS_RECEIVER_PROTOCOL=24
 				RS_RECEIVER_OUT="$dir/$name/applied.json" RS_RECEIVER_CACHE_DIR="$dir/$name/cache"
 				${RECEIVER_EXTRA_ENV[@]+"${RECEIVER_EXTRA_ENV[@]}"}
 			)
@@ -2906,7 +2815,7 @@ run_g8w11_coding_native_leg() {
 	finish_bg "$host" "$pid" "$HEADLESS_TIMEOUT_S"
 }
 
-# GTS: g8w11c checks /11 coding recovery. A coded receiver is
+# GTS: g8w11c checks /24 coding recovery. A coded receiver is
 # forced to resync (drop-message: the next based patch names a base it never got;
 # coding-wrong-prefix: a broken prefix), then must skip to the full transaction and end ok.
 run_g8w11c() {
@@ -2927,13 +2836,13 @@ run_g8w11c() {
 # Exercise the production browser client's coding resync and the resulting draw.
 run_g8w11c_client13() {
 	local G8W11_CLIENT_CORE="$OUT/g8w11c/core" G8W11_CLIENT_SABOTAGE=""
-	local G8W11_CLIENT_PROTOCOL=13 G8W11_CLIENT_RESIDENCY=off
-	local -a fixture=(GRC_STREAM_VERSION=13 RS_SCALE_MESH_UPDATES=187)
+	local G8W11_CLIENT_PROTOCOL=24 G8W11_CLIENT_RESIDENCY=off
+	local -a fixture=(RS_SCALE_MESH_UPDATES=187)
 	local hold="GRC_LIVE_HOLD_WINDOWS=$G8W11_CODING_QUIT-$G8W11_CODING_QUIT"
 	mkdir -p "$OUT/g8w11c"
 	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$G8W11_CLIENT_CORE" \
 		>"$OUT/g8w11c/client-core-build.log" 2>&1
-	echo "run-gate8: g8w11c production client (/13 coding recovery)"
+	echo "run-gate8: g8w11c production client (/24 coding recovery)"
 	run_g8w11_coding_native_leg client13-honest "${fixture[@]}" "$hold" -- "client:"
 	run_g8w11_coding_native_leg client13-predict-stale "${fixture[@]}" "$hold" \
 		GRC_SABOTAGE=predict-stale GRC_SABOTAGE_FRAME=120 -- "client:"
@@ -2944,21 +2853,21 @@ run_g8w11c_client13() {
 		GRC_SABOTAGE=predict-stale GRC_SABOTAGE_FRAME=120 -- "client:"
 }
 
-# Measure the first draw and the first draw of the rebuilt applier at /11.
+# Measure the first draw and the first draw of the rebuilt applier at /24.
 run_g8w11c_client_residency() {
 	local G8W11_CLIENT_CORE="$OUT/g8w11c/core" G8W11_CLIENT_SABOTAGE=""
-	local G8W11_CLIENT_PROTOCOL=11 G8W11_CLIENT_RESIDENCY=on
-	local -a fixture=(GRC_STREAM_VERSION=11 GRC_SABOTAGE_FRAME=120
+	local G8W11_CLIENT_PROTOCOL=24 G8W11_CLIENT_RESIDENCY=on
+	local -a fixture=(GRC_SABOTAGE_FRAME=120
 		"GRC_LIVE_HOLD_WINDOWS=$G8W11_CODING_QUIT-$G8W11_CODING_QUIT")
-	echo "run-gate8: g8w11c production client (/11 texture residency and upload arena)"
+	echo "run-gate8: g8w11c production client (/24 texture residency and upload arena)"
 	run_g8w11_coding_native_leg client-drop-base "${fixture[@]}" GRC_SABOTAGE=drop-message -- "client:"
 	run_g8w11_coding_native_leg client-wrong-prefix "${fixture[@]}" GRC_SABOTAGE=coding-wrong-prefix -- "client:"
 	G8W11_CLIENT_SABOTAGE=rebuild-reupload,arena-upload
 	run_g8w11_coding_native_leg client-sabotage-uploads "${fixture[@]}" GRC_SABOTAGE=drop-message -- "client:"
 }
 
-# W13d (render-stream-13.md "As built (W13d)"): the native receiver's /13 resync legs
-# use the capture-scale host (every mesh every frame) and one coded receiver at RS_RECEIVER_PROTOCOL=13:
+# W13d (render-stream-13.md "As built (W13d)"): the native receiver's /24 resync legs
+# use the capture-scale host (every mesh every frame) and one coded receiver at RS_RECEIVER_PROTOCOL=24:
 #   native13-honest                     no sabotage: the final state's oracle
 #   native13-predict-stale              host predict-stale @120: the receiver fails predict-check,
 #                                       resyncs (reason coding), holds the patches before the full,
@@ -2971,26 +2880,24 @@ run_g8w11c_client_residency() {
 # A native receiver is headless here (no shot: lib/gate8-w13-native-checks.ts compares the drawn
 # dynamic bodies and the last frame).
 run_g8w11c_native13() {
-	local -a h13=(GRC_STREAM_VERSION=13 RS_SCALE_MESH_UPDATES=187)
+	local -a mesh_updates=(RS_SCALE_MESH_UPDATES=187)
 	local -a RECEIVER_EXTRA_ENV=()
 	# LF1: hold the quit frame until the receiver applied it, so each leg's last frame is the
 	# quit frame (not whichever frame last had credit: 417/419 against 420 on hosted runners).
 	local -a hold=(GRC_LIVE_HOLD_WINDOWS="$G8W11_CODING_QUIT-$G8W11_CODING_QUIT")
-	G8W11C_PROTOCOL=13
-	echo "run-gate8: g8w11c native13-honest (/13, a coded receiver)"
-	run_g8w11_coding_native_leg native13-honest "${h13[@]}" "${hold[@]}" -- "coded:"
-	echo "run-gate8: g8w11c native13-predict-stale (/13, predict-stale @120)"
-	run_g8w11_coding_native_leg native13-predict-stale "${h13[@]}" "${hold[@]}" GRC_SABOTAGE=predict-stale \
+	echo "run-gate8: g8w11c native13-honest (/24, a coded receiver)"
+	run_g8w11_coding_native_leg native13-honest "${mesh_updates[@]}" "${hold[@]}" -- "coded:"
+	echo "run-gate8: g8w11c native13-predict-stale (/24, predict-stale @120)"
+	run_g8w11_coding_native_leg native13-predict-stale "${mesh_updates[@]}" "${hold[@]}" GRC_SABOTAGE=predict-stale \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	echo "run-gate8: g8w11c native13-zr-overrun (/13, zr-overrun @120)"
-	run_g8w11_coding_native_leg native13-zr-overrun "${h13[@]}" "${hold[@]}" GRC_SABOTAGE=zr-overrun \
+	echo "run-gate8: g8w11c native13-zr-overrun (/24, zr-overrun @120)"
+	run_g8w11_coding_native_leg native13-zr-overrun "${mesh_updates[@]}" "${hold[@]}" GRC_SABOTAGE=zr-overrun \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
 	# A sabotage leg by its path (lib/legs.sh skips it under RS_SABOTAGE_TIER=skip).
-	echo "run-gate8: g8w11c native13-sabotage-no-predict-reset (/13, predict-stale @120, no-predict-reset)"
+	echo "run-gate8: g8w11c native13-sabotage-no-predict-reset (/24, predict-stale @120, no-predict-reset)"
 	RECEIVER_EXTRA_ENV=(RS_RECEIVER_SABOTAGE=no-predict-reset)
-	run_g8w11_coding_native_leg native13-sabotage-no-predict-reset "${h13[@]}" GRC_SABOTAGE=predict-stale \
+	run_g8w11_coding_native_leg native13-sabotage-no-predict-reset "${mesh_updates[@]}" GRC_SABOTAGE=predict-stale \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	G8W11C_PROTOCOL=11
 }
 
 run_g8w11_coding() {
@@ -3004,68 +2911,20 @@ run_g8w11_coding() {
 	echo "run-gate8: g8w11 coding/sabotage-wrong-prefix (coding-wrong-prefix @120)"
 	run_g8w11_coding_leg sabotage-wrong-prefix GRC_SABOTAGE=coding-wrong-prefix \
 		GRC_SABOTAGE_FRAME=120 -- "zstd-base,zstd:2"
-	echo "run-gate8: g8w11 coding/native (native receivers at /11: coded zstd-base,zstd and uncoded)"
+	echo "run-gate8: g8w11 coding/native (native receivers at /24: coded zstd-base,zstd and uncoded)"
 	run_g8w11_coding_native_leg native -- "coded:" "off:off"
 	echo "run-gate8: g8w11 coding/native-sabotage-drop-base (drop-message @120, a coded native receiver)"
 	run_g8w11_coding_native_leg native-sabotage-drop-base GRC_SABOTAGE=drop-message \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	# The wire-level check (gate8-w11t-checks.ts coding-wire) codes the recordings with the
-	# capture's encoder: rs_live_coding_tool, built with the capture.
-}
-
-# W13b (render-stream-13.md "As built (W13b)"): the coding legs at /13 (a /13 host; Node viewers at
-# /13 un-predicting every transaction), under g8w11/coding13/. `live` adds a /12 viewer of the same
-# host (w13-equiv: its stream against the /13 viewers' transcoded to /12); `sabotage-predict-stale`
-# is the host sabotage (one patch predicted from H2 as H1: the viewer fails predict-check and
-# resyncs, reason coding).
-run_g8w11_coding13() {
-	local G8W11_CODING_ROOT=coding13
-	local -a v13=(GRC_STREAM_VERSION=13)
-	echo "run-gate8: g8w11 coding13/live (/13: zstd-base x2 at window 2, off; a /12 zstd-base viewer)"
-	run_g8w11_coding_leg live "${v13[@]}" -- "zstd-base,zstd:2:13" "zstd-base,zstd:2:13" ":2:13" \
-		"zstd-base,zstd:2:12"
-	echo "run-gate8: g8w11 coding13/host-off (/13, GRC_LIVE_CODING=off)"
-	run_g8w11_coding_leg host-off "${v13[@]}" GRC_LIVE_CODING=off -- "zstd-base,zstd:2:13" "zstd:1:13"
-	echo "run-gate8: g8w11 coding13/sabotage-drop-base (/13, drop-message @120 under zstd-base)"
-	run_g8w11_coding_leg sabotage-drop-base "${v13[@]}" GRC_SABOTAGE=drop-message \
-		GRC_SABOTAGE_FRAME=120 -- "zstd-base,zstd:2:13"
-	echo "run-gate8: g8w11 coding13/sabotage-wrong-prefix (/13, coding-wrong-prefix @120)"
-	run_g8w11_coding_leg sabotage-wrong-prefix "${v13[@]}" GRC_SABOTAGE=coding-wrong-prefix \
-		GRC_SABOTAGE_FRAME=120 -- "zstd-base,zstd:2:13"
 	# Every mesh moves every frame here (RS_SCALE_MESH_UPDATES=187, all of them): with the default
 	# round robin a mesh moved at T did not move at T-1, so H2 = H1 for it and the stale coding
 	# equals the honest one (the host skips such patches); then the first patch from frame 120 on
 	# is the stale one.
-	echo "run-gate8: g8w11 coding13/sabotage-predict-stale (/13, predict-stale @120, every mesh every frame)"
-	run_g8w11_coding_leg sabotage-predict-stale "${v13[@]}" GRC_SABOTAGE=predict-stale \
-		GRC_SABOTAGE_FRAME=120 RS_SCALE_MESH_UPDATES=187 -- "zstd-base,zstd:2:13"
-}
-
-# W13b: the /13 file sinks (GRC_STREAM_VERSION=13) on capture-scale and gate5-mesh, with /12 twins
-# of the same fixture, frames and env (w13-file-equiv: the /13 recordings transcoded to /12 are
-# the twins byte for byte, cmp-rec.ts), and perturb-vertex at /13 (dyn-wire still catches it on
-# the transcoded recording).
-run_g8w11_v13() {
-	RECORDING_NAME=recording.rs13
-	PATCH_RECORDING_NAME=recording-patch.rs13
-	echo "run-gate8: g8w11 scale13/capture (capture-scale, /13, auto)"
-	run_capture_g8w11 "$OUT/g8w11/scale13/capture" "$G8W11_SCALE_DIR" "$G8W11_SCALE_QUIT" \
-		"${G8W11_SCALE_ENV[@]}" GRC_STREAM_VERSION=13
-	echo "run-gate8: g8w11 scale13/sabotage-perturb-vertex (capture, /13, perturb-vertex @$G8W11_SABOTAGE_FRAME)"
-	run_capture_g8w11 "$OUT/g8w11/scale13/sabotage-perturb-vertex/capture" "$G8W11_SCALE_DIR" \
-		"$G8W11_SCALE_QUIT" "${G8W11_SCALE_ENV[@]}" GRC_STREAM_VERSION=13 GRC_SABOTAGE=perturb-vertex \
-		GRC_SABOTAGE_FRAME="$G8W11_SABOTAGE_FRAME"
-	echo "run-gate8: g8w11 mesh13/capture (gate5-mesh, /13, auto)"
-	run_capture_g8w11 "$OUT/g8w11/mesh13/capture" "$G8W11_MESH_DIR" "" GRC_ROOT_SIZE=enforce-min-size \
-		GRC_STREAM_VERSION=13
-	RECORDING_NAME=recording.rs12
-	PATCH_RECORDING_NAME=recording-patch.rs12
-	echo "run-gate8: g8w11 /12 twins (scale13/v12, mesh13/v12)"
-	run_capture_g8w11 "$OUT/g8w11/scale13/v12/capture" "$G8W11_SCALE_DIR" "$G8W11_SCALE_QUIT" \
-		"${G8W11_SCALE_ENV[@]}" GRC_STREAM_VERSION=12
-	run_capture_g8w11 "$OUT/g8w11/mesh13/v12/capture" "$G8W11_MESH_DIR" "" GRC_ROOT_SIZE=enforce-min-size \
-		GRC_STREAM_VERSION=12
-	run_g8w11_coding13
+	echo "run-gate8: g8w11 coding/sabotage-predict-stale (/24, predict-stale @120, every mesh every frame)"
+	run_g8w11_coding_leg sabotage-predict-stale GRC_SABOTAGE=predict-stale \
+		GRC_SABOTAGE_FRAME=120 RS_SCALE_MESH_UPDATES=187 -- "zstd-base,zstd:2"
+	# The wire-level check (gate8-w11t-checks.ts coding-wire) codes the recordings with the
+	# capture's encoder: rs_live_coding_tool, built with the capture.
 }
 
 # W11d: the native receiver's g8w11 legs (gate8-w11-tool.ts native-plan: the GSW legs' captures,
@@ -3121,9 +2980,9 @@ run_g8w11() {
 		echo "run-gate8: build-rs-core.sh failed, see $OUT/g8w11/build-rs-core.log" >&2
 		exit 1
 	}
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
-	echo "run-gate8: g8w11 scale/capture (capture-scale, /11, auto)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8w11 scale/capture (capture-scale, /24, auto)"
 	run_capture_g8w11 "$OUT/g8w11/scale/capture" "$G8W11_SCALE_DIR" "$G8W11_SCALE_QUIT" \
 		"${G8W11_SCALE_ENV[@]}"
 	local s
@@ -3133,45 +2992,32 @@ run_g8w11() {
 			"$G8W11_SCALE_QUIT" "${G8W11_SCALE_ENV[@]}" GRC_SABOTAGE="$s" \
 			GRC_SABOTAGE_FRAME="$G8W11_SABOTAGE_FRAME"
 	done
-	echo "run-gate8: g8w11 scene/capture (gate6-scene animate, /11, auto)"
+	echo "run-gate8: g8w11 scene/capture (gate6-scene animate, /24, auto)"
 	run_capture_g8w11 "$OUT/g8w11/scene/capture" "$G8W11_SCENE_DIR" "$G8W11_SCENE_QUIT" \
 		GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=animate
-	echo "run-gate8: g8w11 scene/off (gate6-scene animate, /11, GRC_MESH_DYNAMIC=off)"
+	echo "run-gate8: g8w11 scene/off (gate6-scene animate, /24, GRC_MESH_DYNAMIC=off)"
 	run_capture_g8w11 "$OUT/g8w11/scene/off/capture" "$G8W11_SCENE_DIR" "$G8W11_SCENE_QUIT" \
 		GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=animate GRC_MESH_DYNAMIC=off
 	echo "run-gate8: g8w11 scene/sabotage-keep-carried (off, keep-carried)"
 	run_capture_g8w11 "$OUT/g8w11/scene/sabotage-keep-carried/capture" "$G8W11_SCENE_DIR" \
 		"$G8W11_SCENE_QUIT" GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=animate \
 		GRC_MESH_DYNAMIC=off GRC_SABOTAGE=keep-carried GRC_SABOTAGE_FRAME=1
-	echo "run-gate8: g8w11 mesh/capture (gate5-mesh, /11, auto)"
+	echo "run-gate8: g8w11 mesh/capture (gate5-mesh, /24, auto)"
 	run_capture_g8w11 "$OUT/g8w11/mesh/capture" "$G8W11_MESH_DIR" "" GRC_ROOT_SIZE=enforce-min-size
 	run_g8w11_coding
-	run_g8w11_v13
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
-	# W11c: capture-scale under GRC_MESH_DYNAMIC=off (every pose a new inline hash: what a store
-	# keeps without the /11 retention rule), and /10 twins of the honest captures (the same
-	# fixture, frames and env at GRC_STREAM_VERSION=10: GSW's /10 path is judged against Godot by
-	# g7-5 and g7-6, so its pixels are the oracle of GSW's /11 legs).
-	echo "run-gate8: g8w11 scale/off (capture-scale, /11, GRC_MESH_DYNAMIC=off)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	# Keep a non-dynamic capture as the native drawing oracle for each fixture.
+	echo "run-gate8: g8w11 scale/off (capture-scale, /24, GRC_MESH_DYNAMIC=off)"
 	run_capture_g8w11 "$OUT/g8w11/scale/off/capture" "$G8W11_SCALE_DIR" "$G8W11_SCALE_QUIT" \
 		"${G8W11_SCALE_ENV[@]}" GRC_MESH_DYNAMIC=off
-	RECORDING_NAME=recording.rs10
-	PATCH_RECORDING_NAME=recording-patch.rs10
-	echo "run-gate8: g8w11 /10 twins (scale/v10, scene/v10, mesh/v10)"
-	run_capture_g8w11 "$OUT/g8w11/scale/v10/capture" "$G8W11_SCALE_DIR" "$G8W11_SCALE_QUIT" \
-		"${G8W11_SCALE_ENV[@]}" GRC_STREAM_VERSION=10
-	run_capture_g8w11 "$OUT/g8w11/scene/v10/capture" "$G8W11_SCENE_DIR" "$G8W11_SCENE_QUIT" \
-		GRC_ROOT_SIZE=enforce-min-size RS_FIXTURE_VARIANT=animate GRC_STREAM_VERSION=10
-	run_capture_g8w11 "$OUT/g8w11/mesh/v10/capture" "$G8W11_MESH_DIR" "" GRC_ROOT_SIZE=enforce-min-size \
-		GRC_STREAM_VERSION=10
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	echo "run-gate8: g8w11 mesh/off (gate5-mesh, /24, GRC_MESH_DYNAMIC=off)"
+	run_capture_g8w11 "$OUT/g8w11/mesh/off/capture" "$G8W11_MESH_DIR" "" \
+		GRC_ROOT_SIZE=enforce-min-size GRC_MESH_DYNAMIC=off
 
-	# W11d: the native receiver applies /11 (render-stream-11.md "As built (W11d)").
 	run_g8w11_native
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
 
 }
@@ -3179,7 +3025,7 @@ run_g8w11() {
 # ------------------------------------------------------------------------------------- g8f
 G8F_SCENE="res://gate8_float.tscn"
 G8F_FLOATS=RF,RGF,RGBF,RGBAF,RH,RGH,RGBH,RGBAH
-G8F_ENV=(GRC_STREAM_VERSION=8 GRC_TEXTURE_DECODE=engine
+G8F_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine
 	"GRC_RESOURCE_FORMATS=L8,LA8,R8,RG8,RGB8,RGBA8,$G8F_FLOATS")
 
 # run_capture_g8f <dir> <env word...>: a headless capture of the float scene, its texture log
@@ -3193,22 +3039,17 @@ run_capture_g8f() {
 }
 
 run_g8f() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	# the hdr textures need the editor import (g8t's), once per out dir
 	if [ ! -f "$OUT/import/fixture/exit-code.txt" ]; then
 		run_import_g8t
 	fi
-	echo "run-gate8: g8f capture (/8, decode engine, every float format permitted)"
+	echo "run-gate8: g8f capture (/24, decode engine, every float format permitted)"
 	run_capture_g8f "$OUT/g8f/capture" "${G8F_ENV[@]}"
 	echo "run-gate8: g8f workers/capture (the same, every copy on a texture worker, held back)"
 	run_capture_g8f "$OUT/g8f/workers/capture" "${G8F_ENV[@]}" "${G8T_WORKERS_ENV[@]}"
-	echo "run-gate8: g8f capture-default (/8, decode engine, default formats: floats stay refused)"
-	run_capture_g8f "$OUT/g8f/capture-default" "${G8T_DECODE_ENV[@]}"
-	echo "run-gate8: g8f refused-v6 (a /6 sink asking for float formats: policy-needs-v8)"
-	RECORDING_NAME=recording.rs2
-	PATCH_RECORDING_NAME=recording-patch.rs2
-	run_capture_g8f "$OUT/g8f/refused-v6" "GRC_RESOURCE_FORMATS=L8,LA8,R8,RG8,RGB8,RGBA8,$G8F_FLOATS"
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	echo "run-gate8: g8f capture-default (/24, decode engine, byte formats only: floats stay refused)"
+	run_capture_g8f "$OUT/g8f/capture-default" "${G8T_DECODE_ENV[@]}" GRC_RESOURCE_FORMATS=L8,LA8,R8,RG8,RGB8,RGBA8
 	echo "run-gate8: g8f sabotage-perturb-decode (capture, from frame 1)"
 	run_capture_g8f "$OUT/g8f/sabotage-perturb-decode/capture" "${G8F_ENV[@]}" \
 		GRC_SABOTAGE=perturb-decode GRC_SABOTAGE_FRAME=1
@@ -3233,26 +3074,21 @@ run_g8f() {
 	legs_par_end
 	gs_teardown "$OUT/gamescope-g8f"
 	GS_RUN_DIR=""
-	RECORDING_NAME=recording.rs11
-	PATCH_RECORDING_NAME=recording-patch.rs11
 	echo "run-gate8: g8f production client replays"
-	run_capture_g8f "$OUT/g8f/client-capture" "${G8F_ENV[@]}" GRC_STREAM_VERSION=11
-	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}" GRC_STREAM_VERSION=11)
+	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}")
 	run_capture "$OUT/g8f/client-plain-capture" "" none
 	( cd "$REPO_ROOT" && quiet_run shared run-gate8:g8f-client -- mise exec -- pnpm exec tsx --conditions=development \
 		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --float-textures ) \
 		>"$OUT/g8f/client-legs.log" 2>&1 || echo "run-gate8: g8f client legs failed, see $OUT/g8f/client-legs.log" >&2
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
 # ------------------------------------------------------------------------------------- g8m
 G8M_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-mat"
 # The fixture's arm frame K (gate8-adopt's loader, expected.json arm_frame).
 G8M_ARM_FRAME=12
-G8M_ENV=(GRC_STREAM_VERSION=8 GRC_UNKNOWN_ITEM=skip)
+G8M_ENV=(GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_VIEWPORTS=off)
 # LAR3: the deferred arm loads the capture in the loader's _enter_tree and defers the arm to frame K.
-G8M_DEFERRED_ENV=(GRC_STREAM_VERSION=8 GRC_UNKNOWN_ITEM=skip GRC_ADOPT=arm
+G8M_DEFERRED_ENV=(GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_VIEWPORTS=off GRC_ADOPT=arm
 	GRC_ARM_DEFER_FRAMES=$((G8M_ARM_FRAME - 1)))
 
 run_import_g8m() {
@@ -3284,6 +3120,7 @@ run_capture_g8m() {
 }
 
 run_g8m() {
+	local RECORDING_NAME=recording.rs24 PATCH_RECORDING_NAME=recording-patch.rs24
 	run_import_g8m
 	echo "run-gate8: g8m born (armed at birth, every material and shader created under the hooks)"
 	run_capture_g8m "$OUT/g8m/born/capture" born "${G8M_ENV[@]}"
@@ -3328,8 +3165,8 @@ run_g8m() {
 }
 
 # ------------------------------------------------------------------------------------ g8kp
-# G8kp: `passthrough` at /9 end to end.
-G8KP_ENV=(GRC_STREAM_VERSION=9 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=passthrough)
+# G8kp: `passthrough` at /24 end to end.
+G8KP_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=passthrough)
 # The families a desktop receiver masks to stand in for one without BC (a phone's view of BC).
 G8KP_MASK="s3tc,bptc,rgtc"
 
@@ -3341,6 +3178,7 @@ run_g8kp_live() {
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
 		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_OUT="$host/$RECORDING_NAME"
 		GRC_RESOURCE_STORE_DIR="$host/store" GRC_LIVE_LISTEN=127.0.0.1:0 "${G8KP_ENV[@]}"
+		GRC_LIVE_TAP_DIR="$host/tap"
 		RS_FIXTURE_STEP_FRAMES=600 RS_FIXTURE_QUIT_FRAME=780 RS_FIXTURE_STEP_LOG="$host/steps.jsonl"
 		RS_FIXTURE_TEXTURE_LOG="$host/textures.jsonl"
 	)
@@ -3357,7 +3195,7 @@ run_g8kp_live() {
 		echo "the live host is not listening (see g8kp/live/host/evidence/live.json)" >"$receiver/skipped.txt"
 	else
 		LEG_ENV=(
-			RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=9 RS_RECEIVER_CREDIT_WINDOW=1
+			RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1
 			RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream"
 			RS_RECEIVER_OUT="$receiver/applied.json" RS_RECEIVER_CACHE_DIR="$receiver/cache"
 		)
@@ -3375,10 +3213,10 @@ run_g8kp() {
 		echo "run-gate8: oracle"
 		run_oracle "$OUT/oracle"
 	fi
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
-	echo "run-gate8: g8kp capture (/9, GRC_TEXTURE_DELIVERY=passthrough)"
+	echo "run-gate8: g8kp capture (/24, GRC_TEXTURE_DELIVERY=passthrough)"
 	CAPTURE_EXTRA_ENV=("${G8KP_ENV[@]}" RS_FIXTURE_TEXTURE_LOG="$OUT/g8kp/capture/textures.jsonl")
 	run_capture "$OUT/g8kp/capture" "" none
 
@@ -3387,18 +3225,12 @@ run_g8kp() {
 		RS_FIXTURE_TEXTURE_LOG="$OUT/g8kp/workers/capture/textures.jsonl")
 	run_capture "$OUT/g8kp/workers/capture" "" none
 
-	echo "run-gate8: g8kp refused-basis/capture (GRC_TEXTURE_DELIVERY=basis-etc1s at /9: refused)"
-	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=9 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=basis-etc1s
+	echo "run-gate8: g8kp refused-basis/capture (GRC_TEXTURE_DELIVERY=basis-etc1s at /24: refused)"
+	CAPTURE_EXTRA_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=basis-etc1s
 		RS_FIXTURE_TEXTURE_LOG="$OUT/g8kp/refused-basis/capture/textures.jsonl")
 	CAPTURE_WITH_PATCH=0
 	run_capture "$OUT/g8kp/refused-basis/capture" "" none
 
-	# The production client accepts /11 and later. Use the same fixture and store,
-	# captured at /11, for its three browser legs.
-	RECORDING_NAME=recording.rs11
-	CAPTURE_EXTRA_ENV=("${G8KP_ENV[@]}" GRC_STREAM_VERSION=11)
-	run_capture "$OUT/g8kp/client-capture" "" none
-	RECORDING_NAME=recording.rs9
 	CAPTURE_WITH_PATCH=1
 
 	echo "run-gate8: bringing up private gamescope for g8kp's rendered legs"
@@ -3417,16 +3249,16 @@ run_g8kp() {
 	run_rendered_receiver "$OUT/g8kp/capture" "$OUT/g8kp/receiver-masked"
 	legs_par_end
 
-	# live: a /9 passthrough host serving the fixture (the desktop family current for 600 frames at
-	# --max-fps 60) and the native receiver, rendered, joining with RS_RECEIVER_PROTOCOL=9: its hello
-	# offers render-stream.9 with texture_encodings and gpu_formats, and the block variants it picks
+	# live: a /24 passthrough host serving the fixture (the desktop family current for 600 frames at
+	# --max-fps 60) and the native receiver, rendered, joining with RS_RECEIVER_PROTOCOL=24: its hello
+	# offers render-stream.24 with texture_encodings and gpu_formats, and the block variants it picks
 	# are fetched over HTTP like any payload.
-	echo "run-gate8: g8kp live (host /9 passthrough + rendered native receiver at RS_RECEIVER_PROTOCOL=9)"
+	echo "run-gate8: g8kp live (host /24 passthrough + rendered native receiver at RS_RECEIVER_PROTOCOL=24)"
 	run_g8kp_live
 	gs_teardown "$OUT/gamescope-g8kp"
 	GS_RUN_DIR=""
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
 	echo "run-gate8: g8kp production client (unmasked, masked, ignore-format-mask sabotage)"
 	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
@@ -3436,12 +3268,12 @@ run_g8kp() {
 
 # ------------------------------------------------------------------------------------ g8kc
 # G8kc: the persisted cache, the prepare step, the path hook.
-G8KC_ENV=(GRC_STREAM_VERSION=9 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=passthrough)
+G8KC_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=passthrough)
 # Bound for the byte-budget leg: well under the fixture's decoded payloads (~190 kB).
 G8KC_BOUND_BYTES=60000
 G8KC_CACHE_ROOT=""
 
-# run_g8kc_capture <dir> <cache dir or ""> [extra env words]: one headless capture, /9 passthrough.
+# run_g8kc_capture <dir> <cache dir or ""> [extra env words]: one headless capture, /24 passthrough.
 run_g8kc_capture() {
 	local dir="$1" cache="$2"
 	shift 2
@@ -3471,8 +3303,8 @@ run_g8kc() {
 		echo "run-gate8: oracle"
 		run_oracle "$OUT/oracle"
 	fi
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	local K="$OUT/g8kc"
 	mkdir -p "$K"
 	# Never inside a repository: a private directory under the user's cache.
@@ -3544,7 +3376,7 @@ run_g8kc() {
 
 	# uastc-prepare / uastc-prepared (G8kf): the same fixture's step-0 images saved as Image .res
 	# files (an unarmed dump run), fed to scripts/prepare-textures.sh --list on an empty directory
-	# (its /9 basis-uastc sink and end-of-stream drain), then one session on that directory: it must
+	# (its /24 basis-uastc sink and end-of-stream drain), then one session on that directory: it must
 	# run zero UASTC encodes and serve every variant the cold session built.
 	echo "run-gate8: g8kc uastc-prepare (the fixture's images through prepare-textures.sh) / uastc-prepared"
 	mkdir -p "$K/uastc-prepare/res"
@@ -3561,13 +3393,13 @@ run_g8kc() {
 	CAPTURE_WITH_PATCH=1
 
 	# adopt-cold / adopt-warm (D9a): a pre-arm VRAM-compressed texture (gate8-adopt's chip_bc), armed
-	# late with GRC_ADOPT=arm at /8, goes through the same copy as any hooked texture, so the cache
+	# late with GRC_ADOPT=arm at /24, goes through the same copy as any hooked texture, so the cache
 	# serves its adoption on the second session. (/8: the adopt fixture's own policy, no delivery mode.)
 	if [ ! -f "$OUT/g8a/import/fixture/exit-code.txt" ]; then
 		run_import_g8a
 	fi
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	echo "run-gate8: g8kc adopt-cold / adopt-warm (late adoption through the cache)"
 	CAPTURE_WITH_PATCH=0
 	run_capture_g8a "$K/adopt-cold/capture" late "${G8A_ENV[@]}" GRC_ADOPT=arm GRC_TEXTURE_CACHE_DIR="$C/adopt"
@@ -3576,12 +3408,12 @@ run_g8kc() {
 
 	rm -rf "$G8KC_CACHE_ROOT"
 	G8KC_CACHE_ROOT=""
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 }
 
 # ------------------------------------------------------------------------------------- g8l
-# G8g: one live leg per gate 8 fixture at render-stream/8,
+# G8g: one live leg per gate 8 fixture at render-stream/24,
 # the host's file sink beside it, the same receiver replaying that sink, and D14's reverse-proxy
 # leg. Every leg lives under g8l/<fixture>/ (host/, receiver/, replay/; proxy/ adds proxy/):
 #   tex    gate8-tex's main scene under g8t's decode policy (GRC_TEXTURE_DECODE=engine)
@@ -3591,12 +3423,12 @@ run_g8kc() {
 #   mat    gate8-mat armed late at K (G8m's materials and shaders)
 #   proxy  tex again, its receiver connected through scripts/lib/reverse-proxy.ts (an HTTP/1.1
 #          reverse proxy forwarding the upgrade and every GET): D14 without a wire change
-#   basis  G8kb: gate8-basis at render-stream/9 under g8ku's basis-uastc policy (no wait knob: the
+#   basis  G8kb: gate8-basis at render-stream/24 under g8ku's basis-uastc policy (no wait knob: the
 #          lazy uastc variants publish when their encodes finish), the receiver and its replay at
-#          RS_RECEIVER_PROTOCOL=9 with RS_RECEIVER_VARIANT_POLICY=upgrade, so the live /9 hello
+#          RS_RECEIVER_PROTOCOL=24 with RS_RECEIVER_VARIANT_POLICY=upgrade, so the live /24 hello
 #          states uastc and the variants are fetched and transcoded over HTTP (texture-delivery-
-#          design.md Q3, Q6); its tap and sink are .rs9.
-# A host is the fixture headless at --max-fps 60 with its /8 file sink and store, a live listener
+#          design.md Q3, Q6); its tap and sink are .rs24.
+# A host is the fixture headless at --max-fps 60 with its /24 file sink and store, a live listener
 # on 127.0.0.1:0 (lib/legs.sh moves it to GATE7_HOST_PORT for a browser), and
 # GRC_LIVE_AWAIT_HELLO_MS (its timeline waits at the first armed frame for the receiver's hello, so
 # a slow browser misses nothing). It lingers to G8L_QUIT_FRAME so every payload GET is served
@@ -3605,8 +3437,8 @@ run_g8kc() {
 # state at finish, so without the hold a leg ended on 299 or 300 by whether credit came back in the
 # last tick, and g8l-lan-served / g8l-wss-served compared two such coin flips with tex's (about 3
 # runs in 5 failed on hosted runners). No g8l receiver is a sabotage that never acks, so every host
-# takes the hold. The live receiver is rendered at 640x360, speaks render-stream/8
-# (RS_RECEIVER_PROTOCOL=8: a gate 8 policy host offers only .8) and shoots its final state after the
+# takes the hold. The live receiver is rendered at 640x360, speaks render-stream/24
+# (RS_RECEIVER_PROTOCOL=24: a gate 8 policy host offers only .8) and shoots its final state after the
 # end record (RS_RECEIVER_SHOT_FINAL=1); the replay is run_rendered_receiver on the host's own
 # recording (its checkpoints). Correctness legs: the checks judge states and the final
 # image, never cadence, so they hold no timing group natively.
@@ -3626,12 +3458,13 @@ G8L_RECEIVER_EXTRA_ENV=()
 # host's policy and fixture words) for one fixture, from its file group's own captures.
 g8l_spec() {
 	G8L_SCENE=""
-	G8L_VERSION=8
+
 	G8L_RECEIVER_ENV=()
 	case "$1" in
 	tex | proxy)
 		G8L_PROJECT="$FIXTURE_DIR"
-		G8L_ENV=("${G8T_DECODE_ENV[@]}")
+		# Match g8t's RGBA file replay and keep the same delivery through the proxy.
+		G8L_ENV=("${G8T_DECODE_ENV[@]}" GRC_TEXTURE_DELIVERY=rgba)
 		;;
 	float)
 		G8L_PROJECT="$FIXTURE_DIR"
@@ -3653,22 +3486,22 @@ g8l_spec() {
 	basis)
 		G8L_PROJECT="$G8KU_FIXTURE_DIR"
 		G8L_ENV=("${G8KU_ENV[@]}")
-		G8L_VERSION=9
+
 		G8L_RECEIVER_ENV=(RS_RECEIVER_VARIANT_POLICY=upgrade RS_RECEIVER_TRANSCODE_LOG=1)
 		;;
 	vp)
-		# VS4 (g8vl): the viewport-scene fixture, armed at birth, served live at /16.
+		# VS4 (g8vl): the viewport-scene fixture, armed at birth, served live at /24.
 		G8L_PROJECT="$G8VP_FIXTURE_DIR"
 		G8L_SCENE="res://born.tscn"
 		G8L_ENV=("${G8VP_BORN_ENV[@]}")
-		G8L_VERSION=16
+
 		;;
 	vp-late)
 		# VS5 (g8vl late): the same fixture loaded into standby (GRC_MODE=standby after the host's
 		# GRC_MODE=arm: the later word wins) and armed through RenderStreamCapture.arm() at frame K.
 		G8L_PROJECT="$G8VP_FIXTURE_DIR"
 		G8L_ENV=("${G8VP_LATE_ENV[@]}")
-		G8L_VERSION=16
+
 		;;
 	esac
 }
@@ -3692,7 +3525,7 @@ g8l_host_env() {
 	mkdir -p "$dir/evidence" "$dir/tap"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/recording.rs$G8L_VERSION"
+		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_OUT="$dir/recording.rs24"
 		GRC_RESOURCE_STORE_DIR="$dir/store" GRC_LIVE_LISTEN="${G8L_LISTEN:-127.0.0.1:0}" GRC_LIVE_TAP_DIR="$dir/tap"
 		GRC_LIVE_AWAIT_HELLO_MS="$G8L_AWAIT_HELLO_MS" GRC_LIVE_HOLD_WINDOWS="$G8L_QUIT_FRAME-$G8L_QUIT_FRAME"
 		RS_FIXTURE_QUIT_FRAME="$G8L_QUIT_FRAME" RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" "${G8L_ENV[@]}"
@@ -3727,7 +3560,7 @@ g8l_receiver() {
 	fi
 	LEG_ENV=(
 		RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://${G8L_RECEIVER_HOST:-127.0.0.1}:$port/render-stream"
-		RS_RECEIVER_PROTOCOL="$G8L_VERSION" "${G8L_RECEIVER_ENV[@]}"
+		RS_RECEIVER_PROTOCOL=24 "${G8L_RECEIVER_ENV[@]}"
 		${G8L_RECEIVER_EXTRA_ENV[@]+"${G8L_RECEIVER_EXTRA_ENV[@]}"}
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache" RS_RECEIVER_SHOT_FINAL=1
 	)
@@ -3735,8 +3568,6 @@ g8l_receiver() {
 	# native.json's sha256 in the hello, which the host's live-summary.json records.
 	if [ "${RS_G8_MANIFEST_HELLO:-0}" = 1 ]; then
 		local mf="$EXPERIMENT_DIR/protocol/features/render-stream-8/native.json"
-		# VS4: a /16 leg is a GSW leg and sends render-stream-16's gsw-canvas manifest.
-		[ "$G8L_VERSION" != 16 ] || mf="$EXPERIMENT_DIR/protocol/features/render-stream-16/gsw-canvas.json"
 		[ -f "$mf" ] || { echo "run-gate8: RS_G8_MANIFEST_HELLO=1: $mf missing" >&2; exit 2; }
 		LEG_ENV+=(RS_RECEIVER_MANIFEST_SHA256="$(sha256sum "$mf" | cut -d' ' -f1)")
 	fi
@@ -3804,7 +3635,7 @@ run_g8l() {
 		leg="$OUT/g8l/$f"
 		via=""
 		[ "$f" = proxy ] && via=" through the reverse proxy"
-		echo "run-gate8: g8l $f (live host at /8, receiver over render-stream.8$via)"
+		echo "run-gate8: g8l $f (live host at /24, receiver over render-stream.24$via)"
 		start_g8l_host "$leg/host" "$f"
 		if [ "$f" = proxy ]; then
 			start_g8l_proxy "$leg/proxy" "$LIVE_PORT"
@@ -3815,9 +3646,9 @@ run_g8l() {
 		finish_bg "$leg/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
 		LIVE_HOST_PID=""
 		[ "$f" = proxy ] && stop_g8l_proxy
-		echo "run-gate8: g8l $f replay (the host's /$G8L_VERSION file sink, the same receiver)"
+		echo "run-gate8: g8l $f replay (the host's /24 file sink, the same receiver)"
 		local recording_name="$RECORDING_NAME"
-		RECORDING_NAME="recording.rs$G8L_VERSION"
+		RECORDING_NAME="recording.rs24"
 		RECEIVER_EXTRA_ENV=("${G8L_RECEIVER_ENV[@]}")
 		# G8kb: basis's variants attach whenever their encodes finish, after its step checkpoints;
 		# its replay also shoots the sink's last transaction (seq = frame, from 1), the state the
@@ -3900,7 +3731,7 @@ run_g8l_ext_leg() {
 	mkdir -p "$dir/evidence" "$dir/tap" "$dir/peer"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=8 GRC_LIVE_LISTEN=127.0.0.1:0
+		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24 GRC_LIVE_LISTEN=127.0.0.1:0
 		GRC_LIVE_TAP_DIR="$dir/tap" GRC_LIVE_CARRIERS=ws,gdpeer GRC_ARM_DEFER_FRAMES=2
 		GRC_DISARM_AFTER_FRAMES=60 RS_FIXTURE_QUIT_FRAME=300 RS_CARRIER_PEER_OUT="$dir/peer" "$@"
 	)
@@ -3930,7 +3761,7 @@ run_g8l_api_leg() {
 	mkdir -p "$dir/evidence" "$dir/tap" "$dir/driver"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=standby
-		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=8 GRC_LIVE_LISTEN=127.0.0.1:0
+		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24 GRC_LIVE_LISTEN=127.0.0.1:0
 		GRC_LIVE_TAP_DIR="$dir/tap" GRC_LIVE_CARRIERS=ws,gdswap
 		GRC_LIVE_HELLO_TIMEOUT_MS=500 GRC_TEXTURE_WORKERS=2 GRC_TEXTURE_WORKER_DELAY_MS=250
 		RS_SWAP_OUT="$dir/driver" RS_FIXTURE_QUIT_FRAME=1500 "$@"
@@ -4070,7 +3901,7 @@ run_g8l_trk_leg() {
 	mkdir -p "$dir/evidence" "$dir/tap" "$dir/control"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=8 GRC_LIVE_LISTEN=127.0.0.1:0
+		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24 GRC_LIVE_LISTEN=127.0.0.1:0
 		GRC_LIVE_TAP_DIR="$dir/tap" GRC_LIVE_TRACKS=input GRC_LIVE_TRACK_KEEPALIVE_MS="$G8L_TRK_KEEPALIVE_MS"
 		GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_QUIT_FRAME=3600 RS_TRACK_INPUT_LOG="$dir/events.jsonl"
 		RS_TRACK_INPUT_CONTROL="$dir/control" "$@"
@@ -4154,7 +3985,7 @@ run_g8l_inject_refusal() {
 	mkdir -p "$dir/evidence"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=8 GRC_LIVE_LISTEN=127.0.0.1:0
+		GRC_EVIDENCE_DIR="$dir/evidence" GRC_STREAM_VERSION=24 GRC_LIVE_LISTEN=127.0.0.1:0
 		GRC_ARM_DEFER_FRAMES=2 RS_FIXTURE_QUIT_FRAME=60 "$@"
 	)
 	run_headless "$dir" none -- "$BINARY" --headless --max-fps 60 --path "$G8L_INJECT_FIXTURE_DIR"
@@ -4262,12 +4093,12 @@ run_g8l_wss() {
 }
 
 # ------------------------------------------------------------------------------------ g8ku
-# G8ku: `basis-uastc` at /9 end to end.
+# G8ku: `basis-uastc` at /24 end to end.
 G8KU_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-basis"
 # The fixture's step-1 frame: the `updated` texture's in-place update, and the frame the capture
 # legs attach every lazy encode at (GRC_TEXTURE_ENCODE_WAIT_FRAME), so the recordings are exact.
 G8KU_WAIT_FRAME=12
-G8KU_ENV=(GRC_STREAM_VERSION=9 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=basis-uastc)
+G8KU_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_DELIVERY=basis-uastc)
 
 run_import_g8ku() {
 	echo "run-gate8: g8ku import (fixture)"
@@ -4279,7 +4110,7 @@ run_import_g8ku() {
 	fi
 }
 
-# run_capture_g8ku <dir> <env word...>: a headless /9 basis-uastc capture of the fixture, the lazy
+# run_capture_g8ku <dir> <env word...>: a headless /24 basis-uastc capture of the fixture, the lazy
 # variants attached at G8KU_WAIT_FRAME.
 run_capture_g8ku() {
 	local dir="$1"
@@ -4304,7 +4135,7 @@ run_reference_g8ku() {
 }
 
 # run_g8ku_live: g8ku/live/{host,receiver} (inside g8ku's gamescope): no wait knob, so the
-# variants publish when their encodes finish; the receiver joins at RS_RECEIVER_PROTOCOL=9. While
+# variants publish when their encodes finish; the receiver joins at RS_RECEIVER_PROTOCOL=24. While
 # it runs, one stored KTX2 is fetched with Accept-Encoding: zstd (live/host/ktx2-get.{headers,body}).
 # GRT6: the receiver runs RS_RECEIVER_VARIANT_POLICY=upgrade. Under the default `keep` it takes a uastc
 # variant only if the first snapshot naming the texture already lists it, i.e. only if the host's
@@ -4312,11 +4143,11 @@ run_reference_g8ku() {
 # that race on every run, the dev box won it. `upgrade` takes the variant whenever it lands.
 run_g8ku_live() {
 	local host="$OUT/g8ku/live/host" receiver="$OUT/g8ku/live/receiver" waited=0 port=""
-	mkdir -p "$host/evidence" "$receiver"
+	mkdir -p "$host/evidence" "$host/tap" "$receiver"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
 		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_OUT="$host/$RECORDING_NAME"
-		GRC_RESOURCE_STORE_DIR="$host/store" GRC_LIVE_LISTEN=127.0.0.1:0 "${G8KU_ENV[@]}"
+		GRC_RESOURCE_STORE_DIR="$host/store" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_TAP_DIR="$host/tap" "${G8KU_ENV[@]}"
 		RS_FIXTURE_UPDATE_FRAME=600 RS_FIXTURE_QUIT_FRAME=780 RS_FIXTURE_STEP_LOG="$host/steps.jsonl"
 	)
 	start_headless_bg "$host" -- "$BINARY" --headless --max-fps 60 --path "$G8KU_FIXTURE_DIR"
@@ -4358,7 +4189,7 @@ run_g8ku_live() {
 		) &
 		local probe=$!
 		LEG_ENV=(
-			RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=9 RS_RECEIVER_CREDIT_WINDOW=1
+			RS_RECEIVER_MODE=live RS_RECEIVER_PROTOCOL=24 RS_RECEIVER_CREDIT_WINDOW=1
 			RS_RECEIVER_VARIANT_POLICY=upgrade
 			RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream" RS_RECEIVER_TRANSCODE_LOG=1
 			RS_RECEIVER_OUT="$receiver/applied.json" RS_RECEIVER_CACHE_DIR="$receiver/cache"
@@ -4372,10 +4203,10 @@ run_g8ku_live() {
 
 run_g8ku() {
 	run_import_g8ku
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
-	echo "run-gate8: g8ku capture (/9, GRC_TEXTURE_DELIVERY=basis-uastc, variants at frame $G8KU_WAIT_FRAME)"
+	echo "run-gate8: g8ku capture (/24, GRC_TEXTURE_DELIVERY=basis-uastc, variants at frame $G8KU_WAIT_FRAME)"
 	run_capture_g8ku "$OUT/g8ku/capture"
 	echo "run-gate8: g8ku workers/capture (the same at GRC_TEXTURE_WORKERS=2)"
 	run_capture_g8ku "$OUT/g8ku/workers/capture" "${G8T_WORKERS_ENV[@]}"
@@ -4416,7 +4247,7 @@ run_g8ku() {
 		run_rendered_receiver "$OUT/g8ku/sabotage-corrupt-ktx2/capture" "$OUT/g8ku/sabotage-corrupt-ktx2/receiver"
 	fi
 	legs_par_end
-	echo "run-gate8: g8ku live (host /9 basis-uastc + rendered native receiver at RS_RECEIVER_PROTOCOL=9)"
+	echo "run-gate8: g8ku live (host /24 basis-uastc + rendered native receiver at RS_RECEIVER_PROTOCOL=24)"
 	run_g8ku_live
 	gs_teardown "$OUT/gamescope-g8ku"
 	GS_RUN_DIR=""
@@ -4430,8 +4261,8 @@ run_g8ku() {
 		run_headless "$OUT/g8ku/$leg" none -- mise exec -- pnpm exec tsx --conditions=development \
 			"$EXPERIMENT_DIR/web/client-check/uastc.ts" "$core" "$OUT/g8ku/$leg"
 	done
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
 
 }
@@ -4561,27 +4392,27 @@ run_g8htr() {
 		return
 	fi
 
-	echo "run-gate8: g8htr tex-default/off/on (gate8-tex, /8, GRC_TEXTURE_DECODE=engine)"
+	echo "run-gate8: g8htr tex-default/off/on (gate8-tex, /24, GRC_TEXTURE_DECODE=engine)"
 	run_capture_g8htr_tex "$g/tex-default/capture" "${G8T_DECODE_ENV[@]}"
 	run_capture_g8htr_tex "$g/tex-off/capture" "${G8T_DECODE_ENV[@]}" "${G8HTR_OFF[@]}"
 	run_capture_g8htr_tex "$g/tex-on/capture" "${G8T_DECODE_ENV[@]}" "${G8HTR_ARM[@]}"
 	echo "run-gate8: g8htr tex-workers-on (GRC_TEXTURE_WORKERS=2, every copy on a held-back worker)"
 	run_capture_g8htr_tex "$g/tex-workers-on/capture" "${G8T_DECODE_ENV[@]}" "${G8T_WORKERS_ENV[@]}" "${G8HTR_ARM[@]}"
-	echo "run-gate8: g8htr tex-refused-on (/8, GRC_TEXTURE_DECODE=off, set explicitly since TDE: the block formats are refused)"
-	run_capture_g8htr_tex "$g/tex-refused-on/capture" GRC_STREAM_VERSION=8 GRC_TEXTURE_DECODE=off "${G8HTR_ARM[@]}"
+	echo "run-gate8: g8htr tex-refused-on (/24, GRC_TEXTURE_DECODE=off, set explicitly since TDE: the block formats are refused)"
+	run_capture_g8htr_tex "$g/tex-refused-on/capture" GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=off "${G8HTR_ARM[@]}"
 	echo "run-gate8: g8htr tex-budget-on (GRC_RESOURCE_BUDGET_BYTES=$G8HTR_BUDGET_BYTES: the stream ends before step 1)"
 	run_capture_g8htr_tex "$g/tex-budget-on/capture" "${G8T_DECODE_ENV[@]}" "${G8HTR_ARM[@]}" \
 		GRC_RESOURCE_BUDGET_BYTES="$G8HTR_BUDGET_BYTES"
 	echo "run-gate8: g8htr invalid (GRC_HEADLESS_TEXTURE_RELEASE=maybe: refused)"
 	run_capture_g8htr_tex "$g/invalid/capture" "${G8T_DECODE_ENV[@]}" GRC_HEADLESS_TEXTURE_RELEASE=maybe
 
-	echo "run-gate8: g8htr tex-passthrough-off/on (/9, GRC_TEXTURE_DELIVERY=passthrough)"
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
+	echo "run-gate8: g8htr tex-passthrough-off/on (/24, GRC_TEXTURE_DELIVERY=passthrough)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	run_capture_g8htr_tex "$g/tex-passthrough-off/capture" "${G8KP_ENV[@]}" "${G8HTR_OFF[@]}"
 	run_capture_g8htr_tex "$g/tex-passthrough-on/capture" "${G8KP_ENV[@]}" "${G8HTR_ARM[@]}"
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 
 	echo "run-gate8: g8htr adopt-{born,late,deferred}-{off,on} (gate8-adopt)"
 	for arm in born late deferred; do
@@ -4612,8 +4443,8 @@ run_g8htr() {
 	echo "run-gate8: g8htr tex-always (born, registry off: always equals on)"
 	run_capture_g8htr_tex "$g/tex-always/capture" "${G8T_DECODE_ENV[@]}" "${G8HTR_ALWAYS[@]}"
 	echo "run-gate8: g8htr tex-refused-adopt-on/tex-refused-always (armed, decode off, registry on)"
-	run_capture_g8htr_tex "$g/tex-refused-adopt-on/capture" GRC_STREAM_VERSION=8 GRC_TEXTURE_DECODE=off GRC_ADOPT=arm "${G8HTR_ARM[@]}"
-	run_capture_g8htr_tex "$g/tex-refused-always/capture" GRC_STREAM_VERSION=8 GRC_TEXTURE_DECODE=off GRC_ADOPT=arm "${G8HTR_ALWAYS[@]}"
+	run_capture_g8htr_tex "$g/tex-refused-adopt-on/capture" GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=off GRC_ADOPT=arm "${G8HTR_ARM[@]}"
+	run_capture_g8htr_tex "$g/tex-refused-always/capture" GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=off GRC_ADOPT=arm "${G8HTR_ALWAYS[@]}"
 
 	# These pairs judge RSS, not time, so RS_SKIP_TIMING_GROUPS does not filter them.
 	local r c
@@ -4747,14 +4578,14 @@ run_g8sw() {
 # --max-fps 60 (every schedule below is in frames; a hold for a viewer's hello stops the whole
 # timeline, so no leg depends on wall time). Judged by lib/gate8-rearm-checks.ts.
 #
-# rearm-equivalence: per fixture a pair of /8 captures with file sinks.
+# rearm-equivalence: per fixture a pair of /24 captures with file sinks.
 #   <fx>/rearm  run B: GRC_ADOPT=arm, the arm deferred to K1 (GRC_ARM_DEFER_FRAMES=K1-1: the hooks
 #               and the registry see every create from load), the capture's own swap cycle
 #               (GRC_SWAP_CYCLE=<armed>:<idle>:2) and a fixed GRC_LIVE_LISTEN port. A
 #               lib/null-receiver.ts viewer connects during arm 1 (arm 1's first publish is held
 #               for its hello, GRC_LIVE_AWAIT_HELLO_MS; arm 2 disables it with an empty arm(options) value),
 #               and ends with arm 1's close. The cycle disarms, idles while the fixture changes,
-#               and re-arms at K2 on the same port; arm 2 (recording.rs8.arm-2) runs to the quit.
+#               and re-arms at K2 on the same port; arm 2 (recording.rs24.arm-2) runs to the quit.
 #   <fx>/once   run A: the same env without the cycle, the hold and the viewer, armed once at K2
 #               (GRC_ARM_DEFER_FRAMES=K2-1). K2 is arm 2's first frame (its adoption frame), read
 #               from rearm's evidence/swap-cycle.jsonl: the first idle phase's last callback asks
@@ -4768,11 +4599,11 @@ run_g8sw() {
 # (armed at load) and 20 armed frames cover step 0, 12 idle frames step 1, arm 2 (K2 about 36)
 # runs to the quit at 50.
 # tex-evict: the same texture schedule with always releasing eligible copies while disarmed.
-# tex-warm: tex-htr's /11 schedule with two workers and undrawn update/free probes;
+# tex-warm: tex-htr's /24 schedule with two workers and undrawn update/free probes;
 # workers warms normally, warm-off is the fault knob negative test. Both are B-only.
-# float-hold: /8 float textures with step 1 in the first disarmed idle phase; off-main fills
+# float-hold: /24 float textures with step 1 in the first disarmed idle phase; off-main fills
 # happen at load and in arm 1. Three standby arms are compared against an armed-at-load capture.
-# float-recover: /8 float textures with step 1 inside arm 1 and an off-main material parameter
+# float-recover: /24 float textures with step 1 inside arm 1 and an off-main material parameter
 # naming a pre-arm texture. The hold-off fault knob refuses the textures before they change.
 G8RE_ADOPT_ENV=("${G8A_ENV[@]}" GRC_ADOPT=arm RS_FIXTURE_ARM=deferred RS_FIXTURE_ARM_FRAME=30)
 G8RE_ADOPT_K1=8
@@ -4783,11 +4614,11 @@ G8RE_TEX_K1=1
 G8RE_TEX_CYCLE=20:12:2
 G8RE_TEX_QUIT=50
 # tex-htr keeps rows A/B desktop, changes C/D while disarmed, evicts the mobile copies,
-# and probes a path-less ImageTexture after disarm. /11 retains its source block body for restore.
+# and probes a path-less ImageTexture after disarm. /24 retains its source block body for restore.
 # B logs its idle-action frame; A repeats the action at exactly that frame before K2.
-G8RE_TEX_HTR_ENV=(GRC_STREAM_VERSION=11 GRC_TEXTURE_DECODE=engine GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_STEP_FRAMES=30
+G8RE_TEX_HTR_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_STEP_FRAMES=30
 	GRC_HEADLESS_TEXTURE_RELEASE=on RS_FIXTURE_STEP1_ROWS=cd RS_FIXTURE_EVICT=1 RS_FIXTURE_IMAGETEXTURE=1)
-G8RE_TEX_EVICT_ENV=(GRC_STREAM_VERSION=11 GRC_TEXTURE_DECODE=engine GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_STEP_FRAMES=30
+G8RE_TEX_EVICT_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip RS_FIXTURE_STEP_FRAMES=30
 	GRC_HEADLESS_TEXTURE_RELEASE=always RS_FIXTURE_STEP1_ROWS=cd RS_FIXTURE_EVICT=1 RS_FIXTURE_IMAGETEXTURE=1)
 G8RE_TEX_HTR_K1=1
 G8RE_TEX_HTR_CYCLE=20:20:2
@@ -4806,7 +4637,7 @@ G8RE_FLOAT_RECOVER_QUIT=150
 # GRC_SWAP_CYCLE in place of GRC_DISARM_AFTER_FRAMES: two cycles of 300 armed and 60 idle frames
 # (arm 1 covers the steps at 110-151 and the dump at 240; arm 2 runs from about fixture frame 375
 # to 675), RS_FIXTURE_TAG_DUMP_AT adding a dump in the first idle phase (345) and in arm 2 (560);
-# the quit dump (760) follows the second disarm. One /14 viewer asking the v2 fields per arm
+# the quit dump (760) follows the second disarm. One /24 viewer asking the v2 fields per arm
 # (id/arm1, id/arm2), each started once its arm listens on the fixed port and held for.
 G8RE_ID_CYCLE=300:60:2
 G8RE_ID_QUIT=760
@@ -4849,7 +4680,7 @@ g8re_wait_listening() {
 }
 
 # run_g8re_b <dir> <fixture> <K1> <cycle> <quit> <env word...>: the re-arm half,
-# also used by the texture fault knobs. G8RE_VIEWER_PROTOCOL defaults to /8; tex-htr uses /11.
+# also used by the texture fault knobs. The native viewer uses /24.
 run_g8re_b() {
 	local b="$1" fixture="$2" k1="$3" cycle="$4" quit="$5" port pid
 	shift 5
@@ -4857,7 +4688,7 @@ run_g8re_b() {
 	port="$(legs_free_port)"
 	mkdir -p "$b/evidence" "$b/client"
 	echo "$port" >"$b/port.txt"
-	echo "run-gate8: g8re ${b#"$OUT/g8re/"} (K1=$k1, GRC_SWAP_CYCLE=$cycle, viewer protocol ${G8RE_VIEWER_PROTOCOL:-8}, quit $quit)"
+	echo "run-gate8: g8re ${b#"$OUT/g8re/"} (K1=$k1, GRC_SWAP_CYCLE=$cycle, viewer protocol 24, quit $quit)"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
 		GRC_EVIDENCE_DIR="$b/evidence" GRC_STREAM_OUT="$b/$RECORDING_NAME"
@@ -4872,7 +4703,7 @@ run_g8re_b() {
 	[ -n "$pid" ] || return 0
 	if g8re_wait_listening "$b/evidence/live.json" "$pid" "$port"; then
 		(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/lib/null-receiver.ts" \
-			--url "ws://127.0.0.1:$port/render-stream" --out "$b/client" --protocol "${G8RE_VIEWER_PROTOCOL:-8}" --window 2 \
+			--url "ws://127.0.0.1:$port/render-stream" --out "$b/client" --protocol "24" --window 2 \
 			--timeout-s 90 >"$b/client/stdout.log" 2>&1)
 		echo "$?" >"$b/client/exit.txt"
 	else
@@ -4929,7 +4760,7 @@ run_g8re_tex_htr_faults() {
 				;;
 			skip-htr-restore) fault_env=(GRC_ADOPT_FAULT=skip-htr-restore) ;;
 		esac
-		G8RE_VIEWER_PROTOCOL=11 run_g8re_b "$leg" "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
+		run_g8re_b "$leg" "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
 			"$G8RE_TEX_HTR_CYCLE" "$G8RE_TEX_HTR_QUIT" "${G8RE_TEX_HTR_ENV[@]}" "${fault_env[@]}"
 	done
 }
@@ -4940,10 +4771,10 @@ run_g8re_id() {
 	port="$(legs_free_port)"
 	mkdir -p "$host/evidence" "$host/tap"
 	echo "$port" >"$host/port.txt"
-	echo "run-gate8: g8re id (tag-scene V2 live host, GRC_SWAP_CYCLE=$G8RE_ID_CYCLE, one /14 v2 viewer per arm on 127.0.0.1:$port)"
+	echo "run-gate8: g8re id (tag-scene V2 live host, GRC_SWAP_CYCLE=$G8RE_ID_CYCLE, one /24 v2 viewer per arm on 127.0.0.1:$port)"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
-		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=13
+		GRC_EVIDENCE_DIR="$host/evidence" GRC_STREAM_VERSION=24
 		GRC_LIVE_LISTEN="127.0.0.1:$port" GRC_LIVE_TAP_DIR="$host/tap" GRC_LIVE_MAX_CONNECTIONS=1
 		GRC_LIVE_AWAIT_HELLO_MS=30000 GRC_LIVE_AWAIT_HELLOS=1
 		GRC_ADOPT=arm GRC_UNKNOWN_ITEM=skip GRC_ROOT_SIZE=presentation:640x360 RS_FIXTURE_ARM=late
@@ -4959,7 +4790,7 @@ run_g8re_id() {
 		live="$host/evidence/live.json"
 		[ "$arm" = 1 ] || live="$host/evidence/arm-$arm/live.json"
 		if g8re_wait_listening "$live" "$pid" "$port"; then
-			run_g8id14_viewers "$leg" "$port" "arm$arm|zstd-base,zstd|2|14|$ID_REQUEST|"
+			run_g8id14_viewers "$leg" "$port" "arm$arm|zstd-base,zstd|2|24|$ID_REQUEST|"
 		else
 			mkdir -p "$leg/arm$arm"
 			echo "arm $arm never listened on $port (see ${live#"$leg"/})" >"$leg/arm$arm/skipped.txt"
@@ -5028,11 +4859,11 @@ run_g8re() {
 	g8re_selected tex && run_g8re_pair tex "$FIXTURE_DIR" "$G8RE_TEX_K1" "$G8RE_TEX_CYCLE" "$G8RE_TEX_QUIT" "${G8RE_TEX_ENV[@]}"
 	if g8re_selected id; then run_g8re_id; fi
 	if g8re_selected tex-htr; then
-		G8RE_VIEWER_PROTOCOL=11 run_g8re_pair tex-htr "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
+		run_g8re_pair tex-htr "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
 			"$G8RE_TEX_HTR_CYCLE" "$G8RE_TEX_HTR_QUIT" "${G8RE_TEX_HTR_ENV[@]}"
 	fi
 	if g8re_selected tex-evict; then
-		G8RE_VIEWER_PROTOCOL=11 run_g8re_pair tex-evict "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
+		run_g8re_pair tex-evict "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
 			"$G8RE_TEX_HTR_CYCLE" "$G8RE_TEX_HTR_QUIT" "${G8RE_TEX_EVICT_ENV[@]}"
 	fi
 	if g8re_selected tex-htr-faults; then run_g8re_tex_htr_faults; fi
@@ -5042,7 +4873,7 @@ run_g8re() {
 			leg="$OUT/g8re/tex-warm/$name"
 			local -a fault_env=()
 			[ "$name" != warm-off ] || fault_env+=(GRC_ADOPT_FAULT=warm-off)
-			G8RE_VIEWER_PROTOCOL=11 run_g8re_b "$leg" "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
+			run_g8re_b "$leg" "$FIXTURE_DIR" "$G8RE_TEX_HTR_K1" \
 				"$G8RE_TEX_HTR_CYCLE" "$G8RE_TEX_HTR_QUIT" "${G8RE_TEX_WARM_ENV[@]}" "${fault_env[@]}"
 		done
 	fi
@@ -5052,11 +4883,11 @@ run_g8re() {
 
 # ------------------------------------------------------------------------------------- g8tdr
 # TDR: GRT1 texture bodies are zstd-coded at rest where they are built.
-# Every leg under g8tdr/. The captures are /9 with the stock delivery (passthrough: a block variant
-# beside each host-decoded RGBA8 texture); the live host is /11 (the null receiver speaks /11 with
-# live_coding, and /11 keeps the /9 block variants), two texture workers (min bytes at its default).
-G8TDR_ENV=(GRC_STREAM_VERSION=9 GRC_TEXTURE_DECODE=engine)
-G8TDR_LIVE_ENV=(GRC_STREAM_VERSION=11 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_WORKERS=2 GRC_HOOK_LOG=on)
+# Every leg under g8tdr/. The captures are /24 with the stock delivery (passthrough: a block variant
+# beside each host-decoded RGBA8 texture); the live host is /24 (the null receiver speaks /24 with
+# live_coding, and /24 keeps the /24 block variants), two texture workers (min bytes at its default).
+G8TDR_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine)
+G8TDR_LIVE_ENV=(GRC_STREAM_VERSION=24 GRC_TEXTURE_DECODE=engine GRC_TEXTURE_WORKERS=2 GRC_HOOK_LOG=on)
 G8TDR_LIVE_QUIT=600
 
 run_import_g8tdr() {
@@ -5138,7 +4969,7 @@ run_g8tdr_live() {
 			probe_pid=$!
 		fi
 		(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/lib/null-receiver.ts" \
-			--url "ws://127.0.0.1:$port/render-stream" --out "$viewer" --protocol 11 --window 1 \
+			--url "ws://127.0.0.1:$port/render-stream" --out "$viewer" --protocol 24 --window 1 \
 			--timeout-s 90 >"$viewer/stdout.log" 2>&1)
 		echo "$?" >"$viewer/exit.txt"
 		[ -z "$probe_pid" ] || wait "$probe_pid" 2>/dev/null || true
@@ -5149,15 +4980,15 @@ run_g8tdr_live() {
 run_g8tdr() {
 	run_import_g8tdr
 	local g="$OUT/g8tdr"
-	echo "run-gate8: g8tdr sync/capture (/9, GRC_TEXTURE_DECODE=engine, stock delivery and coding)"
-	RECORDING_NAME=recording.rs9
-	PATCH_RECORDING_NAME=recording-patch.rs9
+	echo "run-gate8: g8tdr sync/capture (/24, GRC_TEXTURE_DECODE=engine, stock delivery and coding)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	run_capture_g8htr_tex "$g/sync/capture" "${G8TDR_ENV[@]}"
 	echo "run-gate8: g8tdr sync-off/capture (the same, GRC_HTTP_ENCODING=off: nothing coded at rest)"
 	run_capture_g8htr_tex "$g/sync-off/capture" "${G8TDR_ENV[@]}" GRC_HTTP_ENCODING=off
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
-	echo "run-gate8: g8tdr live/host (/11, GRC_TEXTURE_WORKERS=2, null receiver, three GETs of the largest texture)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8tdr live/host (/24, GRC_TEXTURE_WORKERS=2, null receiver, three GETs of the largest texture)"
 	run_g8tdr_live live 1
 	echo "run-gate8: g8tdr sabotage-at-rest-keep-identity/host (GRC_AT_REST_FAULT=keep-identity)"
 	run_g8tdr_live sabotage-at-rest-keep-identity 0 GRC_AT_REST_FAULT=keep-identity
@@ -5171,7 +5002,7 @@ G8HINT_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/hint-scene"
 G8HINT_ARM_FRAME=10
 G8HINT_LATE_ENV=(GRC_TEXTURE_DECODE=engine GRC_ADOPT=arm GRC_ARM_DEFER_FRAMES=$((G8HINT_ARM_FRAME - 1))
 	RS_FIXTURE_ARM_FRAME="$G8HINT_ARM_FRAME")
-G8HINT_ENV=(GRC_STREAM_VERSION=15 "${G8HINT_LATE_ENV[@]}")
+G8HINT_ENV=(GRC_STREAM_VERSION=24 "${G8HINT_LATE_ENV[@]}")
 G8HINT_SABOTAGES=(hint-unknown-hash hint-early-unhint hint-edited-path)
 
 run_import_g8hint() {
@@ -5241,9 +5072,9 @@ run_g8hint_probe() {
 	rm -f "$host/probe.body"
 }
 
-# run_g8hint_live <dir> <hint mode> [env word...]: the fixture as a live /15 host (no file sink) holding its
+# run_g8hint_live <dir> <hint mode> [env word...]: the fixture as a live /24 host (no file sink) holding its
 # first armed publish for the receiver's hello, the native receiver at
-# RS_RECEIVER_PROTOCOL=15 (headless, so it fetches what transactions name and ignores the hints),
+# RS_RECEIVER_PROTOCOL=24 (headless, so it fetches what transactions name and ignores the hints),
 # and the probe beside them.
 run_g8hint_live() {
 	local host="$1/host" recv="$1/receiver" mode="$2" waited=0 port="" pid
@@ -5272,7 +5103,7 @@ run_g8hint_live() {
 		run_g8hint_probe "$host" "$port" "$pid" "$mode" &
 		local probe_pid=$!
 		LEG_ENV=(
-			RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream" RS_RECEIVER_PROTOCOL=15
+			RS_RECEIVER_MODE=live RS_RECEIVER_URL="ws://127.0.0.1:$port/render-stream" RS_RECEIVER_PROTOCOL=24
 			RS_RECEIVER_OUT="$recv/applied.json" RS_RECEIVER_CACHE_DIR="$recv/cache"
 		)
 		start_headless_bg "$recv" -- "$BINARY" --headless --path "$RECEIVER_DIR"
@@ -5285,9 +5116,9 @@ run_g8hint_live() {
 run_g8hint() {
 	run_import_g8hint
 	local g="$OUT/g8hint" s
-	RECORDING_NAME=recording.rs15
-	PATCH_RECORDING_NAME=recording-patch.rs15
-	echo "run-gate8: g8hint honest/capture (/15, armed at $G8HINT_ARM_FRAME, GRC_ADOPT=arm)"
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8hint honest/capture (/24, armed at $G8HINT_ARM_FRAME, GRC_ADOPT=arm)"
 	# On mode ignores the list and still hints all eligible textures.
 	run_capture_g8hint "$g/honest/capture" "${G8HINT_ENV[@]}" GRC_RESOURCE_HINTS=on \
 		GRC_RESOURCE_HINT_PATHS=res://hint/p1.tres
@@ -5295,18 +5126,19 @@ run_g8hint() {
 		echo "run-gate8: g8hint sabotage-$s/capture (GRC_HINT_SABOTAGE=$s)"
 		run_capture_g8hint "$g/sabotage-$s/capture" "${G8HINT_ENV[@]}" GRC_HINT_SABOTAGE="$s"
 	done
-	echo "run-gate8: g8hint live (/15 live host, native receiver at /15, a GET per hint)"
+	echo "run-gate8: g8hint live (/24 live host, native receiver at /24, a GET per hint)"
 	run_g8hint_live "$g/live" on
-	echo "run-gate8: g8hint integrator (/15 live host, allowlisted warm and create textures)"
+	echo "run-gate8: g8hint integrator (/24 live host, allowlisted warm and create textures)"
 	run_g8hint_live "$g/integrator" integrator \
 		GRC_RESOURCE_HINT_PATHS=res://hint/a3.tres,res://hint/a1.tres,res://hint/p3.tres,res://hint/p1.tres,res://hint/p2.tres,res://hint/missing.tres,res://hint/late.tres \
 		RS_FIXTURE_LATE_PATH=1 \
 		GRC_LIVE_TAP_DIR="$g/integrator/host/tap"
 
-	RECORDING_NAME=recording.rs13
-	PATCH_RECORDING_NAME=recording-patch.rs13
-	echo "run-gate8: g8hint v13/capture (the same at /13: no hints, no size override)"
-	run_capture_g8hint "$g/v13/capture" GRC_STREAM_VERSION=13 "${G8HINT_LATE_ENV[@]}"
+	echo "run-gate8: g8hint hints-off/capture (resource hints disabled)"
+	run_capture_g8hint "$g/hints-off/capture" "${G8HINT_ENV[@]}" GRC_RESOURCE_HINTS=off
+	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/gate8-size-override-control.ts" "$g/honest/capture/$RECORDING_NAME" \
+		"$g/honest/capture/no-size-override.rs24") || return 1
 
 	echo "run-gate8: bringing up private gamescope for g8hint's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8hint"
@@ -5316,16 +5148,15 @@ run_g8hint() {
 	LEG_ENV=(RS_FIXTURE_SHOT_DIR="$g/reference/shots" RS_FIXTURE_STEP_LOG="$g/reference/steps.jsonl"
 		RS_FIXTURE_ARM_FRAME="$G8HINT_ARM_FRAME")
 	run_rendered "$g/reference" "$G8HINT_FIXTURE_DIR"
-	echo "run-gate8: g8hint receivers (honest /15 and the /13 control)"
-	RECORDING_NAME=recording.rs15
+	echo "run-gate8: g8hint receivers (honest and size override control)"
 	run_rendered_receiver "$g/honest/capture" "$g/honest/receiver"
-	RECORDING_NAME=recording.rs13
-	run_rendered_receiver "$g/v13/capture" "$g/v13/receiver"
+	RECEIVER_SOURCE=no-size-override.rs24
+	run_rendered_receiver "$g/honest/capture" "$g/no-size-override/receiver"
 	legs_par_end
 	gs_teardown "$OUT/gamescope-g8hint"
 	GS_RUN_DIR=""
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 }
 
 # --------------------------------------------------------------------------------------- g8vp
@@ -5339,8 +5170,8 @@ G8VP_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/viewport-scene"
 # The directory the capture helpers write under (g8vl's reference capture lives under g8vl/).
 G8VP_DIR="$OUT/g8vp"
 G8VP_ARM_FRAME=12
-G8VP_BORN_ENV=(GRC_STREAM_VERSION=16 GRC_UNKNOWN_ITEM=skip GRC_MODE=arm RS_FIXTURE_ARM=born)
-G8VP_LATE_ENV=(GRC_STREAM_VERSION=16 GRC_UNKNOWN_ITEM=skip GRC_MODE=standby GRC_ADOPT=arm RS_FIXTURE_ARM=late
+G8VP_BORN_ENV=(GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_MODE=arm RS_FIXTURE_ARM=born)
+G8VP_LATE_ENV=(GRC_STREAM_VERSION=24 GRC_UNKNOWN_ITEM=skip GRC_MODE=standby GRC_ADOPT=arm RS_FIXTURE_ARM=late
 	RS_FIXTURE_ARM_FRAME="$G8VP_ARM_FRAME")
 
 run_import_g8vp() {
@@ -5385,34 +5216,28 @@ run_capture_rendered_g8vp() {
 run_g8vp() {
 	run_import_g8vp
 	local s
-	RECORDING_NAME=recording.rs16
-	PATCH_RECORDING_NAME=recording-patch.rs16
-	echo "run-gate8: g8vp born (/16, armed at birth)"
-	run_capture_g8vp born born "${G8VP_BORN_ENV[@]}"
-	echo "run-gate8: g8vp late (/16, standby, RenderStreamCapture.arm() at frame $G8VP_ARM_FRAME, GRC_ADOPT=arm)"
-	run_capture_g8vp late late "${G8VP_LATE_ENV[@]}"
-	echo "run-gate8: g8vp off (born, GRC_VIEWPORTS=off: the /15 typing on a /16 sink)"
-	run_capture_g8vp off born "${G8VP_BORN_ENV[@]}" GRC_VIEWPORTS=off
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
+	echo "run-gate8: g8vp born (/24, armed at birth)"
+	run_capture_g8vp born born "${G8VP_BORN_ENV[@]}" GRC_STREAM_VERSION=24
+	echo "run-gate8: g8vp late (/24, standby, RenderStreamCapture.arm() at frame $G8VP_ARM_FRAME, GRC_ADOPT=arm)"
+	run_capture_g8vp late late "${G8VP_LATE_ENV[@]}" GRC_STREAM_VERSION=24
+	echo "run-gate8: g8vp off (born, GRC_VIEWPORTS=off)"
+	run_capture_g8vp off born "${G8VP_BORN_ENV[@]}" GRC_STREAM_VERSION=24 GRC_VIEWPORTS=off
 	echo "run-gate8: g8vp sabotage-no-adjacency (born, GRC_VIEWPORT_SABOTAGE=no-adjacency)"
-	run_capture_g8vp sabotage-no-adjacency born "${G8VP_BORN_ENV[@]}" GRC_VIEWPORT_SABOTAGE=no-adjacency
+	run_capture_g8vp sabotage-no-adjacency born "${G8VP_BORN_ENV[@]}" GRC_STREAM_VERSION=24 GRC_VIEWPORT_SABOTAGE=no-adjacency
 	for s in no-node-route wrong-order; do
 		echo "run-gate8: g8vp sabotage-$s (late, GRC_VIEWPORT_SABOTAGE=$s)"
-		run_capture_g8vp "sabotage-$s" late "${G8VP_LATE_ENV[@]}" GRC_VIEWPORT_SABOTAGE="$s"
+		run_capture_g8vp "sabotage-$s" late "${G8VP_LATE_ENV[@]}" GRC_STREAM_VERSION=24 GRC_VIEWPORT_SABOTAGE="$s"
 	done
-	RECORDING_NAME=recording.rs15
-	PATCH_RECORDING_NAME=recording-patch.rs15
-	echo "run-gate8: g8vp v15 (born at /15: the hooks planned, nothing live)"
-	run_capture_g8vp v15 born "${G8VP_BORN_ENV[@]}" GRC_STREAM_VERSION=15
-	RECORDING_NAME=recording.rs16
-	PATCH_RECORDING_NAME=recording-patch.rs16
 
 	echo "run-gate8: bringing up private gamescope for g8vp's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8vp"
-	echo "run-gate8: g8vp born-rendered (/16, armed at birth, rendered host)"
-	run_capture_rendered_g8vp born-rendered born "${G8VP_BORN_ENV[@]}"
-	echo "run-gate8: g8vp late-rendered (/16, standby, API arm at frame $G8VP_ARM_FRAME, rendered host)"
-	run_capture_rendered_g8vp late-rendered late "${G8VP_LATE_ENV[@]}"
-	# The native receiver replays each capture at the settle frames to diagnose refusal.
+	echo "run-gate8: g8vp born-rendered (/24, armed at birth, rendered host)"
+	run_capture_rendered_g8vp born-rendered born "${G8VP_BORN_ENV[@]}" GRC_STREAM_VERSION=24
+	echo "run-gate8: g8vp late-rendered (/24, standby, API arm at frame $G8VP_ARM_FRAME, rendered host)"
+	run_capture_rendered_g8vp late-rendered late "${G8VP_LATE_ENV[@]}" GRC_STREAM_VERSION=24
+	# The native receiver replays each capture at the settle frames.
 	echo "run-gate8: g8vp born/receiver (the headless born capture, replayed rendered)"
 	run_rendered_receiver "$OUT/g8vp/born/capture" "$OUT/g8vp/born/receiver"
 	echo "run-gate8: g8vp born-rendered/receiver (the rendered born capture, replayed rendered)"
@@ -5430,11 +5255,11 @@ run_g8vp() {
 	(cd "$REPO_ROOT" && quiet_run shared run-gate8:g8vp-client -- mise exec -- pnpm exec tsx --conditions=development \
 		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --viewports --core "$core") >"$OUT/g8vp/client-run.log" 2>&1 ||
 		echo "run-gate8: g8vp client replay failed (see $OUT/g8vp/client-run.log)" >&2
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 }
 
-# g8vl, the viewport-scene fixture live at /16 in the production browser client. The
+# g8vl, the viewport-scene fixture live at /24 in the production browser client. The
 # reference is a rendered file-sink capture of the born fixture (its own Godot shots); `on` is the
 # default client, `client-off` the client with `viewports: false`.
 # VS5 completes the live matrix: `late` (standby, armed through the API at frame K), `rendered`
@@ -5493,11 +5318,11 @@ run_g8vl() {
 	[ -f "$OUT/g8vp/import/fixture/exit-code.txt" ] || run_import_g8vp
 	local saved_dir="$G8VP_DIR" leg d fixture page_port viewports rc
 	G8VP_DIR="$OUT/g8vl"
-	RECORDING_NAME=recording.rs16
-	PATCH_RECORDING_NAME=recording-patch.rs16
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 	echo "run-gate8: bringing up private gamescope for g8vl's rendered reference and hosts"
 	gs_start 640 360 "$OUT/gamescope-g8vl"
-	echo "run-gate8: g8vl reference (/16, armed at birth, rendered host: the Godot shots)"
+	echo "run-gate8: g8vl reference (/24, armed at birth, rendered host: the Godot shots)"
 	run_capture_rendered_g8vp reference born "${G8VP_BORN_ENV[@]}"
 	for leg in "${G8VL_LEGS[@]}"; do
 		d="$OUT/g8vl/$leg"
@@ -5516,11 +5341,11 @@ run_g8vl() {
 		case "$leg" in late | late-rendered) fixture=vp-late ;; esac
 		case "$leg" in
 		rendered | late-rendered)
-			echo "run-gate8: g8vl $leg (rendered live host at /16, browser receiver over render-stream.16)"
+			echo "run-gate8: g8vl $leg (rendered live host at /24, browser receiver over render-stream.24)"
 			start_g8vl_rendered_host "$d/host" "$fixture"
 			;;
 		*)
-			echo "run-gate8: g8vl $leg (headless live host at /16, browser receiver over render-stream.16)"
+			echo "run-gate8: g8vl $leg (headless live host at /24, browser receiver over render-stream.24)"
 			start_g8l_host "$d/host" "$fixture"
 			;;
 		esac
@@ -5529,7 +5354,7 @@ run_g8vl() {
 			rc=0
 			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
 				--dir "$d/receiver" --port "$page_port" --ws "ws://127.0.0.1:$LIVE_PORT/render-stream" \
-				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 16 \
+				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 24 \
 				--viewports "$viewports" --final-shot 640x360) >"$d/receiver/stdout.log" 2>&1 || rc=$?
 			echo "$rc" >"$d/receiver/exit-code.txt"
 		fi
@@ -5540,8 +5365,8 @@ run_g8vl() {
 	gs_teardown "$OUT/gamescope-g8vl"
 	GS_RUN_DIR=""
 	G8VP_DIR="$saved_dir"
-	RECORDING_NAME=recording.rs8
-	PATCH_RECORDING_NAME=recording-patch.rs8
+	RECORDING_NAME=recording.rs24
+	PATCH_RECORDING_NAME=recording-patch.rs24
 }
 
 # Use the same live scene and transition frames as the desktop suspension checks.
@@ -5563,7 +5388,7 @@ run_g8lc() {
 		page_port="$(legs_free_port)"
 		mkdir -p "$d/host/evidence" "$d/host/tap" "$d/receiver"
 		LEG_ENV=(
-			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=12
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 			GRC_EVIDENCE_DIR="$d/host/evidence" GRC_LIVE_TAP_DIR="$d/host/tap"
 			GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=60000
 			GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page_port" GRC_ROOT_SIZE=enforce-min-size
@@ -5577,7 +5402,7 @@ run_g8lc() {
 			rc=0
 			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
 				--dir "$d/receiver" --port "$page_port" --ws "ws://127.0.0.1:$LIVE_PORT/render-stream" \
-				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 12 --lifecycle "$leg") >"$d/receiver/stdout.log" 2>&1 || rc=$?
+				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 24 --lifecycle "$leg") >"$d/receiver/stdout.log" 2>&1 || rc=$?
 			echo "$rc" >"$d/receiver/exit-code.txt"
 		fi
 		finish_bg "$d/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
@@ -5628,7 +5453,7 @@ run_g8soak() {
 		page_port="$(legs_free_port)"
 		mkdir -p "$d/host/evidence" "$d/receiver"
 		LEG_ENV=(
-			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=12
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 			GRC_EVIDENCE_DIR="$d/host/evidence" GRC_HOOK_LOG=off
 			GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=60000
 			GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page_port" GRC_ROOT_SIZE=enforce-min-size
@@ -5644,7 +5469,7 @@ run_g8soak() {
 			rc=0
 			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
 				--dir "$d/receiver" --port "$page_port" --ws "ws://127.0.0.1:$LIVE_PORT/render-stream" \
-				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 12 --measure-s 360 --soak "$mode") >"$d/receiver/stdout.log" 2>&1 || rc=$?
+				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 24 --measure-s 360 --soak "$mode") >"$d/receiver/stdout.log" 2>&1 || rc=$?
 			echo "$rc" >"$d/receiver/exit-code.txt"
 		fi
 		finish_bg "$d/host" "$LIVE_HOST_PID" 420

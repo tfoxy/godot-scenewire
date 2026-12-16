@@ -765,13 +765,35 @@ export function patchDivergence(
   if (patch.errors.length > 0)
     out.push(`patch recording invalid: ${patch.errors[0]}`);
   const byFrame = new Map(full.transactions.map((t) => [t.meta.frame, t]));
+  const isRootSizeDiagnostic = (
+    u: RecordingSummary["transactions"][number]["meta"]["unsupported"][number],
+  ): boolean =>
+    u.op === "root_viewport_size" &&
+    u.item === null &&
+    u.reason === "degenerate-host-size";
+  const rootSizeReported =
+    full.transactions[0]?.meta.unsupported.some(isRootSizeDiagnostic) &&
+    patch.transactions[0]?.meta.unsupported.some(isRootSizeDiagnostic);
   for (const t of patch.transactions) {
     const f = byFrame.get(t.meta.frame);
     if (!f) out.push(`frame ${t.meta.frame}: no full-sink transaction`);
-    else if (!sameState(f, t))
-      out.push(
-        `frame ${t.meta.frame} (seq ${t.meta.seq}): the patch sink resolves to a different state`,
-      );
+    else {
+      const fullState = resolvedStateOf(f.meta);
+      const patchState = resolvedStateOf(t.meta);
+      // The patch sink can omit the repeated root size diagnostic after both sinks report it.
+      if (rootSizeReported && t.meta.seq > 1 && t.meta.encoding === "patch") {
+        fullState.unsupported = f.meta.unsupported.filter(
+          (u) => !isRootSizeDiagnostic(u),
+        );
+        patchState.unsupported = t.meta.unsupported.filter(
+          (u) => !isRootSizeDiagnostic(u),
+        );
+      }
+      if (!jsonKeyEqual(fullState, patchState))
+        out.push(
+          `frame ${t.meta.frame} (seq ${t.meta.seq}): the patch sink resolves to a different state`,
+        );
+    }
   }
   if (patch.transactions.length !== full.transactions.length)
     out.push(

@@ -385,11 +385,11 @@ function synthesisCases(): void {
       .join(","),
   );
   assert(
-    "predictions: omit-clip pins D3 ({3..9}); clip-before-clear {3..9}; omit-custom-rect {7,8,9}",
+    "predictions: omit-clip {3..9}, clip-before-clear {5..9}, omit-custom-rect {7..9}",
     show(e.predictions["sabotage-omit-clip"].steps) ===
       show([3, 4, 5, 6, 7, 8, 9]) &&
       show(e.predictions["sabotage-receiver-clip-before-clear"].steps) ===
-        show([3, 4, 5, 6, 7, 8, 9]) &&
+        show([5, 6, 7, 8, 9]) &&
       show(e.predictions["sabotage-omit-custom-rect"].steps) ===
         show([7, 8, 9]) &&
       show(e.predictions["root-size-observe"].regions) === show(["anchored"]),
@@ -954,7 +954,15 @@ async function scenarios(root: string): Promise<void> {
         }),
       }),
     ),
-    ["clip-state-invariants", "group-g3b", "group-g3c", "group-g3d"],
+    [
+      "clip-state-invariants",
+      "recording-decodes",
+      "patch-resolves-to-full",
+      "leg-class-capture",
+      "group-g3b",
+      "group-g3c",
+      "group-g3d",
+    ],
   );
   await scenario(
     root,

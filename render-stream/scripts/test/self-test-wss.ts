@@ -65,10 +65,10 @@ function lanAddress(): string | null {
   return null;
 }
 
-function hello7(token: string | null): string {
+function viewHello(token: string | null): string {
   return JSON.stringify({
     type: "hello",
-    protocol: "render-stream/7",
+    protocol: "render-stream/24",
     receiver: "wss-test",
     receiver_kind: "gsw-canvas",
     credit_stage: "submitted",
@@ -81,6 +81,8 @@ function hello7(token: string | null): string {
     presentation_css_w: 640,
     presentation_css_h: 360,
     dpr_milli: 1000,
+    texture_encodings: "decoded",
+    gpu_formats: "rgba8",
   });
 }
 
@@ -274,7 +276,7 @@ function wssSession(
         Upgrade: "websocket",
         "Sec-WebSocket-Version": "13",
         "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
-        "Sec-WebSocket-Protocol": "render-stream.7",
+        "Sec-WebSocket-Protocol": "render-stream.24",
       },
     } as RequestOptions);
     r.on("upgrade", (resp, socket, head) => {
@@ -282,7 +284,7 @@ function wssSession(
       out.status = resp.statusCode ?? 0;
       out.alpn = tls.alpnProtocol ?? false;
       out.protocol = tls.getProtocol();
-      tls.write(clientFrame(0x1, Buffer.from(hello7(token))));
+      tls.write(clientFrame(0x1, Buffer.from(viewHello(token))));
       resolveOpen();
       runFrames(tls, head, out, () => res(out));
     });
@@ -325,7 +327,7 @@ function wsSession(
       s.write(
         "GET /render-stream HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
           `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\n` +
-          "Sec-WebSocket-Protocol: render-stream.7\r\n\r\n",
+          "Sec-WebSocket-Protocol: render-stream.24\r\n\r\n",
       );
     });
     let head = Buffer.alloc(0);
@@ -341,7 +343,7 @@ function wsSession(
         res(out);
         return;
       }
-      s.write(clientFrame(0x1, Buffer.from(hello7(token))));
+      s.write(clientFrame(0x1, Buffer.from(viewHello(token))));
       resolveOpen();
       runFrames(s, head.subarray(end + 4), out, () => res(out));
     };
@@ -430,7 +432,7 @@ function taps(dir: string): Buffer[] {
   for (const f of readdirSync(tap).sort()) {
     const m = /^live-(\d+)\.jsonl$/.exec(f);
     if (!m) continue;
-    const s = join(tap, `stream-${m[1]}.rs2`);
+    const s = join(tap, `stream-${m[1]}.rs24`);
     out.push(existsSync(s) ? readFileSync(s) : Buffer.alloc(0));
   }
   return out;
@@ -692,7 +694,7 @@ async function lan(pki: TestPki, addr: string): Promise<void> {
     const upgrade = await rawPlain(
       addr,
       host.port,
-      "GET /render-stream HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: render-stream.7\r\n\r\n",
+      "GET /render-stream HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: render-stream.24\r\n\r\n",
     );
     ok(
       upgrade.text.startsWith("HTTP/1.1 403 ") && upgrade.closed,

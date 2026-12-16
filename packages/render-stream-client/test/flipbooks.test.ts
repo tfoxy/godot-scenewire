@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FRAME_CAP_QUIET_MS } from "../src/frame-cap";
-import { clientHello, clientProtocol } from "../src/hello";
+import { clientHello } from "../src/hello";
 import type { LoopOptions } from "../src/loop";
 import { ENDPOINT, FakeCore, flush, harness, msg, session, tx } from "./fakes";
 
@@ -32,7 +32,7 @@ function streaming(
     2,
     { clientFlipbooks: optIn, applyOn: "frame", resourceHoldMs, ...options },
     core,
-    { ...ENDPOINT, protocol: 22 },
+    { ...ENDPOINT, protocol: 24 },
   );
   h.loop.connect();
   h.last().on.open();
@@ -45,9 +45,9 @@ function streaming(
 }
 
 describe("client flip-books", () => {
-  it("appends the opt-in after loading previews and requires /22", () => {
+  it("appends the opt-in after loading previews", () => {
     const facts = {
-      protocol: 22 as const,
+      protocol: 24 as const,
       creditWindow: 2 as const,
       token: null,
       backing: [640, 360] as [number, number],
@@ -67,9 +67,6 @@ describe("client flip-books", () => {
       "loading_previews",
       "client_flipbooks",
     ]);
-    expect(() => clientProtocol(21, null, false, false, true)).toThrow(
-      "protocol 22",
-    );
   });
 
   it("redraws once per index change without returning extra credits", () => {

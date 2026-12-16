@@ -5,7 +5,7 @@
 //
 //   tsx --conditions=development render-stream/scripts/client-live-check.ts \
 //     --dir <out> --port <page port> --ws ws://127.0.0.1:<p>/render-stream --http http://127.0.0.1:<p> \
-//     [--token-file <evidence>/live-token] [--protocol 11|12|13|14|15|16|18|24] [--viewports on|off] [--window 1..8] [--credit-stage submitted|applied] [--apply-on frame|message] [--core <build-web.sh out>] \
+//     [--token-file <evidence>/live-token] [--protocol 24] [--viewports on|off] [--window 1..8] [--credit-stage submitted|applied] [--apply-on frame|message] [--core <build-web.sh out>] \
 //     [--mounts 5] [--first-s 20] [--cycle-s 8] [--rss-tolerance 0.15]
 //
 // Run it as bench-live-scale.sh's host-only receiver (`--receiver host-only --rx-cmd ...`), which
@@ -164,11 +164,9 @@ async function main(): Promise<number> {
   const firstS = Number(a["first-s"] ?? 20);
   const cycleS = Number(a["cycle-s"] ?? 8);
   const tolerance = Number(a["rss-tolerance"] ?? 0.15);
-  const protocol = Number(a.protocol ?? 12);
-  if (![11, 12, 13, 14, 15, 16, 18, 24].includes(protocol))
-    throw new Error(
-      "client-live-check: --protocol must be 11|12|13|14|15|16|18|24",
-    );
+  const protocol = Number(a.protocol ?? 24);
+  if (protocol !== 24)
+    throw new Error("client-live-check: --protocol must be 24");
   const measureS = Number(a["measure-s"] ?? 0);
   if (soak && measureS === 0)
     throw new Error("client-live-check: --soak requires --measure-s");
@@ -190,23 +188,9 @@ async function main(): Promise<number> {
   const viewports = a.viewports ?? "on";
   if (viewports !== "on" && viewports !== "off")
     throw new Error("client-live-check: --viewports must be on or off");
-  const creditWindow = Number(a.window ?? (protocol >= 18 ? 8 : 2)) as
-    | 1
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8;
-  if (
-    !Number.isInteger(creditWindow) ||
-    creditWindow < 1 ||
-    creditWindow > (protocol >= 18 ? 8 : 2)
-  )
-    throw new Error(
-      "client-live-check: --window must be 1..8 at /18 or later, else 1..2",
-    );
+  const creditWindow = Number(a.window ?? 8) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  if (!Number.isInteger(creditWindow) || creditWindow < 1 || creditWindow > 8)
+    throw new Error("client-live-check: --window must be 1..8");
   // PH3: the client's pacing options (omitted: the package's defaults).
   const creditStage = a["credit-stage"] as "submitted" | "applied" | undefined;
   const applyOn = a["apply-on"] as "frame" | "message" | undefined;
