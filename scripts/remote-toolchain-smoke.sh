@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# remote-toolchain-smoke.sh -- build the four render-stream toolchain outputs and record the sha256 of
+# remote-toolchain-smoke.sh -- build the render-stream toolchain outputs and record the sha256 of
 # each. The same script runs on a hosted runner (remote-validate.sh
 # --toolchain-smoke) and locally, so the two hash sets are comparable:
 #
 #   scripts/remote-toolchain-smoke.sh [--out DIR]
 #
 # Builds, in order: build-rs-core-ext.sh (native GDExtension), build-rs-core.sh (rs-core-check plus
-# the gsw wasm), build-rs-core-web.sh (the web side module) and build-web-receiver.sh (the web
-# export). Writes DIR/toolchain-smoke/{toolchain-hashes.json,rc,wall_s,run.log} plus plan.json and
+# the browser wasm). Writes DIR/toolchain-smoke/{toolchain-hashes.json,rc,wall_s,run.log} plus plan.json and
 # validate-summary.json in the validate-increment shape, so the remote merge job treats it as a run.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,16 +54,6 @@ if step build-rs-core bash "$S/build-rs-core.sh"; then
 	hash_file core rs_gsw_wasm_bg.wasm "$latest/gsw-rs/rs_gsw_wasm_bg.wasm"
 	hash_file core rs_gsw_wasm.js "$latest/gsw-rs/rs_gsw_wasm.js"
 fi
-if step build-rs-core-web bash "$S/build-rs-core-web.sh"; then
-	hash_file coreweb web/librs_core_ext.wasm "$RS/receiver/ext/build/web/librs_core_ext.wasm"
-fi
-if step build-web-receiver bash "$S/build-web-receiver.sh" --out "$D/web-receiver" --force; then
-	for f in "$D"/web-receiver/bundle/*; do
-		case "$f" in */build.json | */rs-core-web-build.json) continue ;; esac
-		hash_file webreceiver "web-receiver/$(basename "$f")" "$f"
-	done
-fi
-
 python3 -I - "$HASHES" "$TIMES" "$D/toolchain-hashes.json" <<'PY'
 import json, sys
 h, t, out = sys.argv[1:4]

@@ -2,7 +2,7 @@
 # GRT4a: validate-increment.sh's planner, phases, verdicts, summary and fast-frame env, with every
 # runner replaced by a stub (RS_VALIDATE_STUB) on a PRIVATE quiet lock -- no Godot, no browser.
 # Checks:
-#   - smoke-plan.py --self-test and tier-verdict.py --self-test (item 1's native/g7-lc pairing,
+#   - smoke-plan.py --self-test and tier-verdict.py --self-test (native Gate 7 planning,
 #     item 2's typed unavailable rows, item 4's phases, item 8's --base and delta sweep);
 #   - a stubbed --milestone sweep: the timing phase starts after every correctness run ended, and
 #     no shared hold overlaps an exclusive one (item 4);
@@ -54,7 +54,7 @@ grep '^FAIL' "$TMP/plan-st.log" "$TMP/verdict-st.log" "$TMP/matrix-st.log" "$TMP
 	"$TMP/build-deps-st.log" || true
 
 # The stub: holds the private lock for 0.25 s (exclusive in the timing phase, shared otherwise),
-# records its start and end, writes the run's quiet-lock summary. g7live-gsw-timing exits 1 with
+# records its start and end, writes the run's quiet-lock summary. g7live-native-timing exits 1 with
 # only typed unavailable rows; native-rust-gate0 also links a foreign run holding a summary.
 mkdir -p "$TMP/foreign"
 cat >"$TMP/foreign/quiet-lock-summary.json" <<'JSON'
@@ -73,17 +73,17 @@ t0="$EPOCHREALTIME"
 bash "$STUB_Q" "$mode" --label "stub:$RS_VALIDATE_ID" --log "$d/run/quiet-lock.jsonl" -- sleep 0.25
 printf '%s %s %s %s\n' "$RS_VALIDATE_ID" "$phase" "$t0" "$EPOCHREALTIME" >>"$STUB_TIMES"
 bash "$STUB_Q" summary "$d/run/quiet-lock.jsonl" --out "$d/run/quiet-lock-summary.json" >/dev/null
-env | grep -E '^(RS_FAST_FRAMES|RS_FAST_FRAMES_MAX_FPS|GATE7_FAST_FRAMES|RS_SABOTAGE_TIER|HC_SHADOW)=' | sort >"$d/stub-env.txt"
+env | grep -E '^(RS_FAST_FRAMES|RS_FAST_FRAMES_MAX_FPS|RS_SABOTAGE_TIER|HC_SHADOW)=' | sort >"$d/stub-env.txt"
 case "$RS_VALIDATE_ID" in
 native-rust-gate0)
 	ln -s "$STUB_FOREIGN" "$d/run/view"
 	;;
-g7live-gsw-timing)
+g7live-native-timing)
 	cat >"$d/run/result.json" <<'JSON'
 {"gate_passed": false, "results": [{"checks": [
- {"id": "lc@gsw:sim-hidden-2s", "passed": true, "gating": true},
- {"id": "real-suspension@gsw-device:hidden-2s", "passed": false, "gating": true, "status": "unavailable", "detail": "no device run"},
- {"id": "real-suspension@gsw-device:frozen-30s", "passed": false, "gating": true, "status": "unavailable", "detail": "no device run"}]}]}
+ {"id": "timing-evidence", "passed": true, "gating": true},
+ {"id": "device-evidence:foreground", "passed": false, "gating": true, "status": "unavailable", "detail": "no device run"},
+ {"id": "device-evidence:resume", "passed": false, "gating": true, "status": "unavailable", "detail": "no device run"}]}]}
 JSON
 	exit 1
 	;;
@@ -118,7 +118,7 @@ assert 'run-canvas-pixel.sh' in command and '--out' in command and '/canvas-pixe
 PYPIXEL"
 
 check "the cost block lists the timing runs with estimates, the lock status and the load before they start" \
-	"grep -q 'LOCAL TIMING about to run' '$TMP/validate.log' && grep -q 'g7live-gsw-timing .*est idle wall 2300 s' '$TMP/validate.log' && grep -q 'native-rust-gate6 .*unknown' '$TMP/validate.log' && grep -q '  uptime:' '$TMP/validate.log' && grep -q 'quiet lock:' '$TMP/validate.log'"
+	"grep -q 'LOCAL TIMING about to run' '$TMP/validate.log' && grep -q 'g7live-native-timing .*est idle wall 300 s' '$TMP/validate.log' && grep -q 'native-rust-gate6 .*unknown' '$TMP/validate.log' && grep -q '  uptime:' '$TMP/validate.log' && grep -q 'quiet lock:' '$TMP/validate.log'"
 check "the summary ends with one local wall / quiet-lock wait total line" \
 	"grep -qE '^local: [0-9]+ s wall, [0-9]+ s quiet-lock wait' '$TMP/validate.log'"
 check "every planned run ran" "[ \$(wc -l <'$TMP/times.txt') = \$(python3 -c 'import json; print(len(json.load(open(\"$OUT/plan.json\"))[\"runs\"]))') ]"
@@ -130,7 +130,7 @@ c = [(float(a), float(b)) for i, p, a, b in rows if p != 'timing']
 sys.exit(0 if t and c and min(a for a, b in t) >= max(b for a, b in c) else 1)
 PY"
 check "the timing runs include native gate 6 and the -timing live runs" \
-	"grep -q '^native-rust-gate6 timing' '$TMP/times.txt' && grep -q '^g7live-gsw-timing timing' '$TMP/times.txt' && grep -q '^g7live-native-timing timing' '$TMP/times.txt'"
+	"grep -q '^native-rust-gate6 timing' '$TMP/times.txt' && grep -q '^g7live-native-timing timing' '$TMP/times.txt'"
 check "no shared hold overlaps an exclusive one" "python3 - '$OUT' <<'PY'
 import glob, json, sys
 h = []
@@ -142,20 +142,17 @@ sh = [x for x in h if x[0] == 'shared']
 bad = [(a, b) for a in ex for b in sh if a[1] < b[2] and b[1] < a[2]]
 sys.exit(0 if ex and sh and not bad else 1)
 PY"
-check "the planner never pairs the native receiver with g7-lc" "python3 - '$OUT/plan.json' <<'PY'
+check "the milestone plans the native source groups and live rate and pacing runs" "python3 - '$OUT/plan.json' <<'PY'
 import json, sys
-p = json.load(open(sys.argv[1]))
-sys.exit(0 if all(set(r['groups']) <= {'g7-r'} for r in p['runs'] if r.get('receiver') == 'native') else 1)
-PY"
-check "the milestone plans g7-r and g7-k in each browser's -timing run" "python3 - '$OUT/plan.json' <<'PY'
-import json, sys
-r = {x['id']: x for x in json.load(open(sys.argv[1]))['runs']}
-sys.exit(0 if all({'g7-r', 'g7-k'} <= set(r['g7live-' + k + '-timing']['groups']) for k in ('gsw', 'web-rust')) else 1)
+runs = [row for row in json.load(open(sys.argv[1]))['runs'] if row['kind'] in {'g7', 'g7live'}]
+assert [row['id'] for row in runs] == ['g7-native', 'g7live-native-timing']
+assert runs[0]['groups'] == [f'g7-{n}' for n in (0, 1, 2, 3, 4, 5, 55, 6, 8)]
+assert runs[1]['groups'] == ['g7-r', 'g7-p'] and runs[1]['phase'] == 'timing'
 PY"
 S="$OUT/validate-summary.json"
 check "typed unavailable rows: the run passes and the summary lists them" "python3 - '$S' <<'PY'
 import json, sys
-r = {x['id']: x for x in json.load(open(sys.argv[1]))['runs']}['g7live-gsw-timing']
+r = {x['id']: x for x in json.load(open(sys.argv[1]))['runs']}['g7live-native-timing']
 sys.exit(0 if r['rc'] == '0' and len(r['unavailable']) == 2 and not r['failing'] else 1)
 PY"
 check "the summary has per-run phase, wall, lock wait and hold (own summaries only)" "python3 - '$S' <<'PY'
@@ -171,19 +168,16 @@ sys.exit(0 if ok else 1)
 PY"
 # Item 7: fast frames under --milestone.
 fast_of() { grep -c '^RS_FAST_FRAMES=all$' "$OUT/$1/stub-env.txt"; }
-g7fast_of() { grep -c '^GATE7_FAST_FRAMES=1$' "$OUT/$1/stub-env.txt"; }
 check "--milestone: native runs get RS_FAST_FRAMES=all (lib/legs.sh picks the legs)" \
 	"[ \$(fast_of native-rust-gate1) = 1 ] && [ \$(fast_of native-rust-gate6) = 1 ]"
-check "--milestone: the correctness live runs run fast, Chromium unthrottled" \
-	"[ \$(fast_of g7live-gsw) = 1 ] && [ \$(g7fast_of g7live-gsw) = 1 ] && [ \$(fast_of g7live-web-rust) = 1 ]"
-check "--milestone: timing live runs, file groups and g7x stay real time" \
-	"[ \$(fast_of g7live-gsw-timing) = 0 ] && [ \$(fast_of g7live-native-timing) = 0 ] && [ \$(fast_of g7-gsw) = 0 ] && [ \$(fast_of g7x) = 0 ]"
+check "--milestone: native source checks, live timing runs and g7x stay real time" \
+	"[ \$(fast_of g7-native) = 0 ] && [ \$(fast_of g7live-native-timing) = 0 ] && [ \$(fast_of g7x) = 0 ]"
 check "--milestone: every sabotage leg runs (no RS_SABOTAGE_TIER=skip)" "! grep -q RS_SABOTAGE_TIER '$OUT'/native-*/stub-env.txt"
 check "fast-frames.txt records on for the milestone" "grep -q '^fast_frames=on' '$OUT/fast-frames.txt'"
 # HC4a: the shadow oracle on every correctness run of the milestone (and full tier), never timing.
 shadow_of() { grep -c '^HC_SHADOW=1$' "$OUT/$1/stub-env.txt"; }
 check "--milestone: correctness runs get HC_SHADOW=1 (the shadow oracle), timing runs do not" \
-	"[ \$(shadow_of native-rust-gate1) = 1 ] && [ \$(shadow_of g7live-gsw) = 1 ] && [ \$(shadow_of g7-gsw) = 1 ] && [ \$(shadow_of native-rust-gate6) = 0 ] && [ \$(shadow_of g7live-gsw-timing) = 0 ] && [ \$(shadow_of g7x) = 0 ]"
+	"[ \$(shadow_of native-rust-gate1) = 1 ] && [ \$(shadow_of g7-native) = 1 ] && [ \$(shadow_of native-rust-gate6) = 0 ] && [ \$(shadow_of g7live-native-timing) = 0 ] && [ \$(shadow_of g7x) = 0 ]"
 check "--milestone: each shadow run has its hc-shadow.json (lib/hc-shadow-scan.py)" \
 	"[ -f '$OUT/native-rust-gate1/hc-shadow.json' ] && [ ! -e '$OUT/native-rust-gate6/hc-shadow.json' ]"
 check "HC_SHADOW=1: gs_strip_env_args ends every launch's env with GRC_HC_SHADOW=1" \
@@ -256,9 +250,9 @@ PY"
 # source-run-valid) still lists the skipped groups in the summary, and stays a pass.
 cat >"$TMP/stub-remote-pass.sh" <<'STUB'
 d="$RS_VALIDATE_DIR"
-mkdir -p "$d/run/sources-made/gate1/live-stall" "$d/run/gate1/gsw/receiver"
-echo '{}' >"$d/run/gate1/gsw/receiver/applied.json"
-echo '{"gate_passed": true, "checks": [{"id": "source-run-valid@gsw", "passed": true}]}' >"$d/run/result.json"
+mkdir -p "$d/run/sources-made/gate1/live-stall" "$d/run/gate1/native/receiver"
+echo '{}' >"$d/run/gate1/native/receiver/applied.json"
+echo '{"gate_passed": true, "checks": [{"id": "source-run-valid", "passed": true}]}' >"$d/run/result.json"
 echo "skipped-remote: RS_SKIP_TIMING_GROUPS=1 (timing group g1d: wall-clock legs stay local)" >"$d/run/sources-made/gate1/live-stall/skipped-remote.txt"
 exit 0
 STUB
@@ -283,24 +277,19 @@ with tempfile.TemporaryDirectory() as d:
     json.dump({'checks': [{'id': 'pixels', 'passed': False, 'detail': 'differs'}]}, open(d + '/result.json', 'w'))
     sys.exit(0 if tv.verdict(d, False, '', 1)['verdict'] == 'fail' else 1)
 PY"
-# A remote leg shard (RS_VALIDATE_LEGS, lib/remote-matrix.py): a native runner gets --legs, g7-8
-# gets GATE7_G8_LEGS, and neither is set without the env (local behaviour unchanged).
+# A remote leg shard overrides the native runner's group list only when requested.
 cat >"$TMP/stub-legs.sh" <<'STUB'
-d="$RS_VALIDATE_DIR"
-printf '%s\n' "$RS_VALIDATE_ARGV" >"$d/argv.txt"
-env | grep -E '^GATE7_G8_LEGS=' >"$d/legs-env.txt"
+printf '%s\n' "$RS_VALIDATE_ARGV" >"$RS_VALIDATE_DIR/argv.txt"
 exit 0
 STUB
 for mode in unset set; do
 	envs=(); [ "$mode" = set ] && envs=(RS_VALIDATE_LEGS=g8w11,g8tag2)
 	env ${envs[@]+"${envs[@]}"} RS_VALIDATE_STUB="$TMP/stub-legs.sh" \
-		bash "$SCRIPT_DIR/validate-increment.sh" --milestone --only native-rust-gate8,g7-gsw --out "$TMP/legs-$mode" \
+		bash "$SCRIPT_DIR/validate-increment.sh" --milestone --only native-rust-gate8 --out "$TMP/legs-$mode" \
 		--paths render-stream/scripts/lib/gate8-tex-checks.ts >"$TMP/legs-$mode.log" 2>&1
 done
 check "RS_VALIDATE_LEGS: the native runner gets --legs <them>" "grep -q -- '--legs g8w11,g8tag2' '$TMP/legs-set/native-rust-gate8/argv.txt'"
-check "RS_VALIDATE_LEGS: gate 7 gets GATE7_G8_LEGS=<them>" "grep -qx 'GATE7_G8_LEGS=g8w11,g8tag2' '$TMP/legs-set/g7-gsw/legs-env.txt'"
-check "without RS_VALIDATE_LEGS: no --legs, no GATE7_G8_LEGS" \
-	"! grep -q -- '--legs' '$TMP/legs-unset/native-rust-gate8/argv.txt' && [ ! -s '$TMP/legs-unset/g7-gsw/legs-env.txt' ]"
+check "without RS_VALIDATE_LEGS: no --legs" "! grep -q -- '--legs' '$TMP/legs-unset/native-rust-gate8/argv.txt'"
 # R2: an --only id the plan does not contain warns (it is not an error) instead of a silent 0/0.
 RS_VALIDATE_STUB="$TMP/stub.sh" STUB_Q="$Q" STUB_TIMES="$TMP/times2.txt" STUB_FOREIGN="$TMP/foreign" \
 	bash "$SCRIPT_DIR/validate-increment.sh" --only native-rust-gate99,pure --out "$TMP/unplanned" \

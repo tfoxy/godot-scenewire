@@ -1529,67 +1529,6 @@ export function checkLiveReceiverLate(evals: Evals): Gate1Check {
   );
 }
 
-/** G7l: receiver-never-loaded-fixture-live for a BROWSER receiver (lib/gate7-live-legs.ts), which
- * has no process to strace. Its analogue: every URL the page fetched (timings.json's resource
- * timing) is the bundle's own (/web-bundle/ or /gsw-bundle/) or an evidence PUT, the harness's
- * static root is the run directory (never fixtures/), the leg substitutes a native receiver
- * launch on --path <abs receiver> (native-argv.txt), it wrote its received tap, and no live
- * receiver log has a [fixture] line. What the bundle itself contains is gate 7's
- * `no-source-scene`. */
-async function browserNeverLoadedFixture(
-  outDir: string,
-  evals: Evals,
-  legDir: string,
-  paths: { receiverProjectDir: string; fixtureProjectDir: string },
-): Promise<Gate1Check> {
-  const problems: string[] = [];
-  const timings = JSON.parse(
-    (await readTextOrUndefined(join(legDir, "timings.json"))) ?? "null",
-  ) as { resources?: { name?: string }[] } | null;
-  const urls = (timings?.resources ?? []).map((r) => String(r.name ?? ""));
-  if (!timings) problems.push("live-headless/receiver/timings.json missing");
-  const foreign = urls.filter((u) => {
-    let path: string;
-    try {
-      path = new URL(u).pathname;
-    } catch {
-      return true;
-    }
-    return !/^\/(web-bundle|gsw-bundle|evidence)\//.test(path);
-  });
-  if (foreign.length > 0)
-    problems.push(
-      `the page fetched ${foreign.length} URL(s) outside its bundle and evidence: ${foreign[0]}`,
-    );
-  const argv =
-    (await readTextOrUndefined(join(legDir, "native-argv.txt")))
-      ?.split("\n")
-      .map((l) => l.trim()) ?? [];
-  const i = argv.indexOf("--path");
-  if (i < 0 || argv[i + 1] !== paths.receiverProjectDir)
-    problems.push(
-      `live-headless native-argv.txt does not pass --path ${paths.receiverProjectDir}`,
-    );
-  if (!(await fileExists(join(legDir, receivedFileName(legDir)))))
-    problems.push(`no ${receivedFileName(legDir)} in ${legDir}`);
-  const logs = [...G1C_CLASSIFIED_LEGS].map((l) =>
-    join(evals.get(l)?.receiverDir ?? join(outDir, l), "stdout.log"),
-  );
-  for (const log of logs) {
-    const text = await readTextOrUndefined(log);
-    if (text === undefined) problems.push(`${log} missing`);
-    const line = text?.split("\n").find((l) => l.includes("[fixture]"));
-    if (line) problems.push(`${log} has a [fixture] line: ${line}`);
-  }
-  return check(
-    "receiver-never-loaded-fixture-live",
-    "the headless live receiver's trace opens nothing under fixtures/ and does open (writes) its received.rs2; argv passes --path <abs receiver>; no live receiver log has a [fixture] line (G7l, a browser receiver: every URL its page fetched is its bundle's or an evidence PUT, it substitutes a --path <abs receiver> launch, and it wrote its received tap)",
-    problems,
-    `browser receiver: ${urls.length} fetched URL(s), all bundle or evidence; ${logs.length} live receiver logs clean`,
-    [join(legDir, "timings.json"), join(legDir, "native-argv.txt"), ...logs],
-  );
-}
-
 export async function checkLiveReceiverNeverLoadedFixture(
   outDir: string,
   evals: Evals,
@@ -1599,8 +1538,6 @@ export async function checkLiveReceiverNeverLoadedFixture(
   const stracePath = join(legDir, "strace.txt");
   const fixturesRoot = join(paths.fixtureProjectDir, "..");
   const problems: string[] = [];
-  if (await fileExists(join(legDir, "page-config.json")))
-    return browserNeverLoadedFixture(outDir, evals, legDir, paths);
   if (await fileExists(join(legDir, "strace-status.txt")))
     problems.push("strace was not installed when live-headless ran");
   const strace = await readTextOrUndefined(stracePath);

@@ -1832,7 +1832,7 @@
       "tolerance": null,
       "evidence": [],
       "owner": null,
-      "notes": "GSW has no disk cache (memory + the browser HTTP cache). Its file mode types a disk budget cache-budget-unsupported (web/gsw-receiver/main.ts), but no gsw leg sets one, so the refusal is declared, not observed."
+      "notes": "The recorded browser receiver used memory and the browser HTTP cache. Its disk budget refusal was declared as cache-budget-unsupported; the recorded legs did not exercise it."
     },
     {
       "id": "delivery.live_credit_window",
@@ -2189,7 +2189,7 @@
     {
       "id": "control.browser-receivers",
       "kind": "control",
-      "name": "web export and GSW canvas receivers",
+      "name": "GSW canvas receiver",
       "status": "supported",
       "reason": null,
       "exactness": "band",

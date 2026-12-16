@@ -3,10 +3,7 @@ extends RefCounted
 ## The receiver's one configuration reader. Every
 ## RS_RECEIVER_* value is read through get_env(): the process environment first, then
 ## `--rs-env=NAME=VALUE` from OS.get_cmdline_user_args() (the words after `--` on the command
-## line). Natively the environment is what every runner sets, so native behaviour is unchanged.
-## A web export has only the second: OS_Web's environment is emscripten's synthetic one, with no
-## RS_* variable, so receiver/web/shell.html turns the page's
-## `?env=` query into `--rs-env=` words after `--`.
+## line).
 ##
 ## A name given twice in --rs-env keeps its last value. An empty environment value counts as
 ## unset (the receiver already treats "" as unset everywhere), so --rs-env can supply it.
@@ -25,22 +22,6 @@ static func get_env(variable: String) -> String:
 	_parse_args()
 	var given: String = _args.get(variable, "")
 	return given
-
-
-## Whether this process is a web export (OS.has_feature("web")): rs_io.gd's sources and sinks
-## switch on it, and rs_perf.gd's RSS and render-time statuses.
-static func is_web() -> bool:
-	return OS.has_feature("web")
-
-
-## The --rs-env names given, sorted (for the receiver's own log line).
-static func arg_names() -> Array[String]:
-	_parse_args()
-	var names: Array[String] = []
-	for name: String in _args:
-		names.append(name)
-	names.sort()
-	return names
 
 
 static func _parse_args() -> void:

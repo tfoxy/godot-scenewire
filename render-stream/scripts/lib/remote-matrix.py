@@ -13,7 +13,7 @@ matrix=, shards= and max_parallel= to --github-output). Three things happen here
 1. Expansion, as the workflow always did: a gate 7 run of several groups is one job per group
    (<id>@<group>), `pure` is --pure-shards jobs (RS_PURE_SHARD k/n), --determinism repeats each job.
    Windows and macOS run outside the validate matrix. The merge still expects all of their summaries.
-2. Leg shards: a run the table's `leg_shards` names (native gate 8, g7-8 on gsw and web-rust) can be
+2. Leg shards: a Gate 8 run named in the table's `leg_shards` can be
    split into k jobs by gate 8 group, each running `--legs` of one part (RS_VALIDATE_LEGS). A part
    written ["*"] takes every group of the runner's own list (read from the runner script) that no
    other part names, so a group added to a runner lands in a shard rather than nowhere. k is chosen
@@ -23,8 +23,7 @@ matrix=, shards= and max_parallel= to --github-output). Three things happen here
    Every shard repeats its job's setup, so sharding can cost time when all slots are busy and save time
    when one long job determines the finish. A busy tier still shards when needed for watchdog safety.
    `off` disables sharding and `force` takes each eligible run's largest k. Determinism mode disables
-   sharding. Smoke shards only native gate 8. Each browser g7-8 job selects a representative receiver
-   leg in smoke, so sharding it would select additional legs.
+   sharding. Smoke shards only native gate 8.
    If no listed partition fits the watchdog share, auto reports an error rather than an unsafe plan.
 3. Order: GitHub starts a matrix's jobs in `include` order as max-parallel slots free up, i.e. list
    scheduling, so `include` is sorted by expected minutes, longest first (LPT). Expected minutes come
@@ -444,19 +443,18 @@ def self_test():
           all(float(e["watchdog"]) >= 1.5 * (e["est_min"] - setup_minutes(real, e["id"]))
               and float(e["watchdog"]) <= WATCHDOG_MAX for e in gate8))
 
-    smoke_groups = {label: ["g7-8"] for label in ("g7-gsw", "g7-web-rust", "g7live-gsw", "g7live-web-rust")}
+    smoke_groups = {"g7-native": ["g7-8"]}
     smoke_runs = ["native-rust-gate8", *smoke_groups]
     for mode in ("auto", "force", "off"):
         smoke = expand(smoke_runs, smoke_groups, tier="smoke", leg_shards=mode)
         native = [e for e in smoke["include"] if e["id"] == "native-rust-gate8"]
-        browser = [e for e in smoke["include"] if e["id"] in smoke_groups]
+        core = [e for e in smoke["include"] if e["id"] == "g7-native"]
         check(f"smoke {mode}: only native gate 8 can leg-shard",
               set(smoke["shards"]) == (set() if mode == "off" else {"native-rust-gate8"})
               and (len(native) == 1 and not native[0]["legs"] if mode == "off"
                    else len(native) > 1 and all(e["legs"] for e in native)))
-        check(f"smoke {mode}: each g7-8 browser job retains one representative-leg job",
-              sorted(e["id"] for e in browser) == sorted(smoke_groups)
-              and all(e["group"] == "g7-8" and not e["legs"] for e in browser))
+        check(f"smoke {mode}: g7-8 runs as one core job",
+              len(core) == 1 and core[0]["group"] == "g7-8" and not core[0]["legs"])
     smoke = expand(["native-rust-gate8"], tier="smoke", leg_shards="auto", max_parallel=1)
     check("smoke auto: watchdog safety still requires shards with only one slot",
           smoke["shards"].get("native-rust-gate8", 1) > 1
@@ -576,7 +574,7 @@ def self_test():
              "completed_at": "2026-01-01T00:08:00Z", "steps": [
               {"name": "Run ./.github/actions/rs-setup", "conclusion": "success",
                "started_at": "2026-01-01T00:03:00Z", "completed_at": "2026-01-01T00:04:30Z"}]},
-            {"name": "g7-gsw@g7-8", "conclusion": "failure", "started_at": "2026-01-01T00:00:00Z",
+            {"name": "g7-native@g7-8", "conclusion": "failure", "started_at": "2026-01-01T00:00:00Z",
              "completed_at": "2026-01-01T00:01:00Z", "steps": [
               {"name": "Run ./.github/actions/rs-setup", "conclusion": "failure",
                "started_at": "2026-01-01T00:00:30Z", "completed_at": "2026-01-01T00:01:00Z"}]}
@@ -591,7 +589,7 @@ def self_test():
             refreshed = json.load(f)
         check("refresh: replace observed medians, keep unobserved labels with their kind's new setup (gate 8: 57.3 - 8 + 4)",
               refreshed["minutes"] == {"native-rust-gate1": 15, "native-rust-gate8": 53.3, "rtc": 8,
-                                       "capture-build": 8, "g7-gsw@g7-8": 1})
+                                       "capture-build": 8, "g7-native@g7-8": 1})
         check("refresh: median setup per kind includes leg shards and excludes failed setup",
               dict(refreshed["setup_minutes"]) == {"": 0.5, "native-": 4, "g7-": 11, "capture-build": 1.5})
         check("refresh: an exact setup kind does not become a prefix for other runs",

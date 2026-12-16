@@ -33,7 +33,6 @@ on:
       - render-stream/receiver/ext/*.h
       - render-stream/scripts/build-rs-core-ext.sh
       - render-stream/scripts/build-rs-net.sh
-      - render-stream/scripts/build-web-receiver.sh
       - render-stream/scripts/run-gate0.sh
       - .github/actions/rs-setup/**
       - .github/workflows/remote-cache-seed.yml
@@ -69,7 +68,6 @@ jobs:
           godot: "true"
           templates: "true"
           emsdk: "true"
-          rust-nightly: "true"
           wasm-bindgen: "true"
           fonts: "true"
           apt: "true"

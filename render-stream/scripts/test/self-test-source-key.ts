@@ -74,7 +74,7 @@ put("render-stream/capture/src/hooks.cpp", "int x;\n");
 put("render-stream/rs-core/src/lib.rs", "pub fn f() {}\n");
 put("render-stream/scripts/run-gate0.sh", "echo gate0\n");
 put("render-stream/scripts/run-gate7.sh", "echo gate7\n");
-put("render-stream/scripts/lib/gate7-live.ts", "export {};\n");
+put("render-stream/scripts/lib/gate7r-checks.ts", "export {};\n");
 put("render-stream/calibration/cal.json", "{}\n");
 put("ext/librender_stream_capture.so", "ELF-1");
 put(
@@ -124,7 +124,7 @@ expectValid(
   "another commit with the same inputs is still valid (reuse across commits)",
 );
 put("render-stream/scripts/run-gate7.sh", "echo gate7 v2\n");
-put("render-stream/scripts/lib/gate7-live.ts", "export const a = 1;\n");
+put("render-stream/scripts/lib/gate7r-checks.ts", "export const a = 1;\n");
 expectValid(
   "an edit outside the key (gate 7's runner and live lib) keeps it valid",
 );

@@ -79,7 +79,7 @@ import {
   readText,
   skipped,
 } from "./gate8-adopt-checks";
-import { mmCellDiff, type Rgba } from "./gate8-mm-checks";
+import { mmCellDiff, type Rgba } from "./gate8-mesh-evidence";
 import {
   type PtPixels,
   ptCoverageProblems,

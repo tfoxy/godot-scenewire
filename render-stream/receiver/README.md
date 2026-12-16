@@ -12,25 +12,22 @@ Decoding, validation, resolution and the apply itself run in the shared Rust cor
 through `../rs-core-capi`), loaded as a GDExtension adapter from `ext/`. The GDScript in this
 project does configuration, I/O, the live client, evidence and shots.
 
-The same project exports to the web (preset `Web (rust core)`); see "Web export" below.
-
 ## Files
 
-| File                                      | Role                                                                                                                                                                                                                                             |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `project.godot`                           | 640×360, stretch disabled, `gl_compatibility`, typed-GDScript warnings as errors. `default_clear_color` is magenta on purpose: the session's clear colour must replace it.                                                                       |
-| `main.tscn`, `receiver.gd`                | Orchestration: environment, framing, session and viewport checks, one record per frame, state dumps, shots, `applied.json`, exit code; in live mode the connection, acks and shot windows. `receiver.gd`'s header lists every variable it reads. |
-| `rs_config.gd`                            | Every `RS_RECEIVER_*` read: the environment first, then `--rs-env=NAME=VALUE` arguments after `--` (the web export's only source).                                                                                                               |
-| `rs_live_client.gd`                       | The WebSocket client: the hello, ack and resync encoders, the host error parser, the bearer header.                                                                                                                                              |
-| `rs_wire.gd`                              | Record framing (`split_records`) and small shared helpers.                                                                                                                                                                                       |
-| `rs_resource_cache.gd`                    | Verified payloads in memory, the content-addressed cache directory and the store as file-mode origin, with optional byte budgets.                                                                                                                |
-| `rs_resource_fetcher.gd`                  | Live payload GETs on the host's HTTP port (one keep-alive client, per-GET timeout); on the web, the browser's `fetch()`.                                                                                                                         |
-| `rs_rust_applier.gd`                      | Marshals records into the core and its stats out; the core applies resolved state as `RenderingServer` calls.                                                                                                                                    |
-| `rs_shader_payload.gd`                    | GRP1 decode for the operator-local shader library.                                                                                                                                                                                               |
-| `rs_io.gd`, `rs_perf.gd`, `rs_row_log.gd` | Web-export source staging and evidence upload; perf instrumentation; row logs.                                                                                                                                                                   |
-| `ext/`                                    | The adapter: `rs_core_ext.cpp` (C++ over the raw `gdextension_interface.h`, no godot-cpp), `rs_core_capi.h`, `rs_core.gdextension`, and a `.gdignore` so the editor never registers it. Built into the ignored `ext/build/`.                     |
-| `export_presets.cfg`, `web/shell.html`    | The web export's preset and HTML shell.                                                                                                                                                                                                          |
-| `tests/`                                  | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server).                                |
+| File                          | Role                                                                                                                                                                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `project.godot`               | 640×360, stretch disabled, `gl_compatibility`, typed-GDScript warnings as errors. `default_clear_color` is magenta on purpose: the session's clear colour must replace it.                                                                       |
+| `main.tscn`, `receiver.gd`    | Orchestration: environment, framing, session and viewport checks, one record per frame, state dumps, shots, `applied.json`, exit code; in live mode the connection, acks and shot windows. `receiver.gd`'s header lists every variable it reads. |
+| `rs_config.gd`                | Every `RS_RECEIVER_*` read: the environment first, then `--rs-env=NAME=VALUE` arguments after `--`.                                                                                                                                              |
+| `rs_live_client.gd`           | The WebSocket client: the hello, ack and resync encoders, the host error parser, the bearer header.                                                                                                                                              |
+| `rs_wire.gd`                  | Record framing (`split_records`) and small shared helpers.                                                                                                                                                                                       |
+| `rs_resource_cache.gd`        | Verified payloads in memory, the content-addressed cache directory and the store as file-mode origin, with optional byte budgets.                                                                                                                |
+| `rs_resource_fetcher.gd`      | Live payload GETs on the host's HTTP port (one keep-alive client, per-GET timeout).                                                                                                                                                              |
+| `rs_rust_applier.gd`          | Marshals records into the core and its stats out; the core applies resolved state as `RenderingServer` calls.                                                                                                                                    |
+| `rs_shader_payload.gd`        | GRP1 decode for the operator-local shader library.                                                                                                                                                                                               |
+| `rs_perf.gd`, `rs_row_log.gd` | Performance instrumentation and row logs.                                                                                                                                                                                                        |
+| `ext/`                        | The adapter: `rs_core_ext.cpp` (C++ over the raw `gdextension_interface.h`, no godot-cpp), `rs_core_capi.h`, `rs_core.gdextension`, and a `.gdignore` so the editor never registers it. Built into the ignored `ext/build/`.                     |
+| `tests/`                      | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server).                                |
 
 ## Build
 
@@ -104,10 +101,10 @@ RS_RECEIVER_OUT=/abs/leg/applied.json RS_RECEIVER_SHOT_WINDOWS=0:307-359,1:367-4
 | Variable                                                     | Meaning                                                                                                                                                                                |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RS_RECEIVER_URL`                                            | Required. Loopback only (`ws://127.0.0.1:<port>/…`, `ws://[::1]:<port>/…`); `RS_RECEIVER_ALLOW_LAN=1` also allows an IPv4 LAN address. The port is in the host's `evidence/live.json`. |
-| `RS_RECEIVER_PROTOCOL`                                       | The version offered: `6` (native default) … `13`, or `15` (native only); `7` is the web default.                                                                                       |
+| `RS_RECEIVER_PROTOCOL`                                       | The version offered: `6` (default) through `22`, or `24`.                                                                                                                              |
 | `RS_RECEIVER_CREDIT_WINDOW`                                  | `2` (default) or `1`, from `/7` on; the host grants at most its own maximum.                                                                                                           |
 | `RS_RECEIVER_LIVE_CODING`                                    | `/11`–`/13`: unset offers `zstd-base,zstd`; `zstd` or `off`.                                                                                                                           |
-| `RS_RECEIVER_TOKEN_FILE`                                     | File holding the bearer token, sent on the upgrade and every GET (`RS_RECEIVER_TOKEN` on the web).                                                                                     |
+| `RS_RECEIVER_TOKEN_FILE`                                     | File holding the bearer token. The receiver sends it according to the selected protocol.                                                                                               |
 | `RS_RECEIVER_MANIFEST_SHA256`                                | 64 hex: the hello's feature-manifest digest (from `/7`).                                                                                                                               |
 | `RS_RECEIVER_SHOT_WINDOWS`                                   | CSV of `<step>:<from>-<to>` host-frame windows; the first applied transaction inside each is shot and dumped.                                                                          |
 | `RS_RECEIVER_SHOT_FINAL`                                     | `1`: after the end record, draw and shoot the last state once more (`shots/final.png`).                                                                                                |
@@ -138,7 +135,7 @@ reconnect writes `received-2.rs2`, a second `streams[]` entry and `shots/stream-
 | Variable                                           | Meaning                                                                                                                                                                                                                                                                         |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RS_RECEIVER_LOG`                                  | `full` (default) or `summary` (drops the per-transaction arrays from `applied.json`).                                                                                                                                                                                           |
-| `RS_RECEIVER_DIGEST`                               | `inline` or `none`. Defaults to `none` only for native `summary` runs with no state seqs or shot windows; otherwise `inline` (deferred in web file replay). `none` empties `record_sha256` and skips per-transaction w11/dynamic evidence.                                      |
+| `RS_RECEIVER_DIGEST`                               | `inline` or `none`. Defaults to `none` for `summary` runs with no state seqs or shot windows; otherwise `inline`. `none` empties `record_sha256` and skips per-transaction w11/dynamic evidence.                                                                                |
 | `RS_RECEIVER_PERF_OUT`, `RS_RECEIVER_PERF_SAMPLES` | An absolute `perf.json` path (off when unset); `1` adds per-transaction timings (file mode). Exit writes have `final: true`; live snapshots have `final: false`.                                                                                                                |
 | `RS_RECEIVER_PERF_FLUSH_MS`                        | Live perf snapshot interval in integer milliseconds (default 10000 with `RS_RECEIVER_PERF_OUT`, otherwise 0). 0 disables periodic snapshots. Pause and close notifications still flush.                                                                                         |
 | `RS_RECEIVER_QUIT_AFTER_S`                         | Live session duration in integer seconds after the first successfully applied transaction, excluding join and initial fetch time. Unset or 0 never ends the session automatically. Reconnects do not restart it. Normal exit writes `applied.json` and perf with `final: true`. |
@@ -221,19 +218,6 @@ resolved state in `scripts/lib/render-stream-2.ts`'s form, so they compare with 
 - **Missing seqs.** A requested shot or dump whose seq never appears is `shot-unavailable` /
   `state-unavailable` at the end record.
 - **Teardown.** `dispose()` frees every RID the core created (`[receiver] disposed: N RIDs freed`).
-
-## Web export
-
-Export only through `../scripts/build-web-receiver.sh --core rust` (after
-`../scripts/build-rs-core-web.sh`), which pins the editor and the web template by sha256 and stages
-`ext/` with the side module. In the browser, configuration comes from the page (`?env=` on the
-shell URL becomes `--rs-env` arguments; the token comes from the URL fragment). Sources
-(`RS_RECEIVER_RECORDING`, `RS_RECEIVER_STORE_DIR`, `RS_RECEIVER_SHADER_LIBRARY`) are same-origin URL
-paths on the serving harness (`RS_RECEIVER_PAGE_ORIGIN`); in file mode the store is fetched per
-transaction as needed (`RS_RECEIVER_WEB_STORE=lazy`, the default) or staged up front (`staged`). Every file written under
-`RS_RECEIVER_OUT`'s directory is PUT to `RS_RECEIVER_EVIDENCE_URL` before the page exits.
-`RS_RECEIVER_CACHE_DIR` is refused on the web (the browser's HTTP cache is the cache).
-`RS_RECEIVER_WEB_FETCH` is `fetch` (default) or `httpclient` (Godot's web `HTTPClient`).
 
 ## Descriptor-driven native view
 

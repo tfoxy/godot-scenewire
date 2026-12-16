@@ -7,9 +7,8 @@
 #     [--plan] [--milestone] [--only id,id] [-j N] [--timing-jobs N] [--paths p1,p2]
 #
 #   --plan       print the plan (targets, sabotage decision, runs) and exit
-#   --tier T     smoke (default): one representative leg per reached live group and receiver, one
-#                receiver leg per file group (smoke-map.json "smoke"); full: every leg of the
-#                reached groups, run once at the end of the increment
+#   --tier T     smoke (default): one representative Gate 7 source group when a diff reaches
+#                several (see smoke-map.json); full: every reached group
 #   --milestone  the complete sweep: every target, every sabotage leg. With an explicit --base REF,
 #                the delta sweep (GRT4a): the full tier over the targets the diff since REF reaches,
 #                every sabotage leg of those (a capture, wire or unmatched path still reaches
@@ -17,10 +16,8 @@
 #   --fast-frames on|off
 #                GRT3: run the allowlisted live correctness
 #                legs faster than real time (RS_FAST_FRAMES=all, RS_FAST_FRAMES_MAX_FPS=--fast-fps,
-#                and GATE7_FAST_FRAMES=1 on the g7-1/g7-2/g7-5/g7-55/g7-8 live runs). Default on for every
-#                tier, --milestone included (GRT4a). Every timing leg and every denylisted leg stays
-#                real time either way (lib/legs.sh RS_FAST_ALLOW_LEGS / RS_FAST_DENY_LEGS; the
-#                g7-6/g7-lc/g7-r/g7-k live runs and g7x never get the fast env).
+#                default on for every tier). Every timing leg and every denylisted leg
+#                stays real time (lib/legs.sh RS_FAST_ALLOW_LEGS / RS_FAST_DENY_LEGS).
 #   --max-lock-wait S
 #                cumulative lock-wait budget in seconds (RS_VALIDATE_MAX_LOCK_WAIT_S, default
 #                10800; 0 disables). Explicit GSW_QUIET_WAIT_BUDGET_S takes precedence. Exit 75
@@ -33,8 +30,8 @@
 #   -j N         up to N runs at once within a phase (default 1). Phases run in order (each run's
 #                plan `phase`, GRT4a): setup (pure self-tests, lock tests, builds, crates); native
 #                (native correctness gates; rust-core full runs are published to the source cache,
-#                so gate 7 reuses them); g7 (gate 7 file groups and correctness live groups); then
-#                timing (native gate 6, the g7-6/g7-lc/g7-r/g7-k live runs, g7x), after everything else
+#                so gate 7 reuses them); g7 (Gate 7 source groups); then
+#                timing (native gate 6, Gate 7 rates and pacing, g7x), after everything else
 #                so their exclusive legs never stall a correctness run of the same tier
 #   --timing-jobs N
 #                runs at once in the timing phase (default 1)
@@ -53,8 +50,8 @@
 #   milestone --milestone: everything; the orchestrator's sweeps
 #
 # Typed unavailable rows (GRT4a): a native or gate 7 run whose runner exits 1 is re-judged by
-# lib/tier-verdict.py --runner-rc 1; when the only failing rows are typed `unavailable` (desktop
-# g7-lc's real-suspension rows), the run passes and the summary lists those rows.
+# lib/tier-verdict.py --runner-rc 1. When the only failing rows are typed `unavailable`,
+# the run passes and the summary lists those rows.
 #
 # Writes <out>/plan.json, one directory per run (with command.txt: the env and argv it launched),
 # and <out>/validate-summary.json (per run: phase, wall time, quiet-lock wait and hold per mode from
@@ -64,7 +61,7 @@
 # Native macOS runs stay in the shared plan but are deferred locally on non-Darwin hosts. The
 # summary lists them in deferred[] separately from executed runs; stubs still simulate every run.
 # RS_VALIDATE_GROUPS (one gate 7 group) and RS_VALIDATE_LEGS (one leg shard: a native runner's
-# --legs, g7-8's GATE7_G8_LEGS) are the remote workflow's matrix (lib/remote-matrix.py).
+# --legs) are the remote workflow's matrix (lib/remote-matrix.py).
 
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -355,8 +352,7 @@ run_one() {
 		fi
 		;;
 	g7 | g7live | g7x)
-		local recv groups
-		recv="$(field receiver)"
+		local groups
 		groups="$(field groups)"
 		# R3: a remote job runs one group of a multi-group gate 7 run (remote-validate.yml's matrix,
 		# RS_VALIDATE_GROUPS; never set locally): the run keeps its id, the merge folds the jobs
@@ -375,38 +371,11 @@ run_one() {
 		[ "$kind" = g7 ] && args+=(--make-sources)
 		[ "$kind" = g7live ] && args+=(--live)
 		local -a genv=()
-		local sl_live sl_file
-		sl_live="$(field rs_smoke_legs)"
-		sl_file="$(field gate7_smoke_legs)"
-		[ -z "$sl_live" ] || genv+=(RS_SMOKE_LEGS="$sl_live")
-		[ -z "$sl_file" ] || genv+=(GATE7_SMOKE_LEGS="$sl_file")
-		# GRT3: only the live groups whose legs are allowlisted get fast frames (and an unthrottled
-		# Chromium); g7-6, g7-lc, g7-r and g7-k are timing groups and keep real time. G8g: g7-8 is a
-		# correctness group whose g8l legs are not (yet) in lib/legs.sh RS_FAST_ALLOW_LEGS, so they
-		# stay real time inside a fast run (as do VS4's g7-vp g8vl legs), and they must not take the other groups' fast frames away.
-		if [ "$kind" = g7live ] && [ "${#FAST_ENV[@]}" -gt 0 ] &&
-			python3 -c 'import sys; sys.exit(0 if set(sys.argv[1].split(",")) <= {"g7-1", "g7-2", "g7-5", "g7-55", "g7-8", "g7-vp"} else 1)' "$groups"; then
-			genv+=("${FAST_ENV[@]}" GATE7_FAST_FRAMES=1)
-		fi
-		case "$recv" in
-		gsw) args+=(--receiver gsw) ;;
-		native) args+=(--receiver native) ;;
-		web/*) args+=(--receiver web --web-core "${recv#web/}") ;;
-		esac
 		[ "$(field phase)" = timing ] || genv+=(${SHADOW_ENV[@]+"${SHADOW_ENV[@]}"})
-		# a remote leg shard of g7-8 (matrix.legs): the gate 8 groups its source makes and its
-		# receivers replay (run-gate7.sh GATE7_G8_LEGS)
-		[ -z "${RS_VALIDATE_LEGS:-}" ] || genv+=(GATE7_G8_LEGS="$RS_VALIDATE_LEGS")
 		launch "$dir" ${genv[@]+"${genv[@]}"} -- bash "$SCRIPT_DIR/run-gate7.sh" "${args[@]}" >"$dir/run.log" 2>&1 || rc=$?
-		if [ -n "$sl_live$sl_file" ]; then
-			python3 "$SCRIPT_DIR/lib/tier-verdict.py" --run "$dir/run" --smoke-legs "$sl_live" --runner-rc "$rc" \
-				>"$dir/tier-verdict.json" 2>&1 && rc=0 || rc=1
-			judged=1
-		fi
 		;;
 	esac
-	# GRT4a: a whole run whose runner exited 1 passes when its only failing rows are typed
-	# unavailable (desktop g7-lc's real-suspension rows); the verdict lists them.
+	# Rejudge a selected run through the tier verdict and record any excused rows.
 	if [ "$judged" = 0 ] && [ "$rc" = 1 ] && [ -f "$dir/run/result.json" ]; then
 		python3 "$SCRIPT_DIR/lib/tier-verdict.py" --run "$dir/run" --runner-rc "$rc" \
 			>"$dir/tier-verdict.json" 2>&1 && rc=0 || rc=1

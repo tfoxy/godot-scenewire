@@ -1,60 +1,21 @@
-// Inspect run-letterbox-pilot.sh evidence and replay the same recordings in GSW.
+// Inspect native run-letterbox-pilot.sh evidence.
 // Pixel differences are measurements, not a new acceptance tolerance.
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import sharp from "../../packages/browser-harness/src/sharp";
 
 import { loadRecording } from "./lib/gate0-checks";
-import { runWebLegs } from "./lib/gate7-web-legs";
-import { buildGswBundle } from "./lib/gsw-bundle";
 
 const out = resolve(process.argv[2]);
 const resizeOnly = process.argv.includes("--resize-only");
-// --reuse-browser only recomputes metrics/crops from an already successful replay.
-if (!process.argv.includes("--reuse-browser")) {
-  const bundle = await buildGswBundle(join(out, "bundle"));
-  const results = await runWebLegs(
-    {
-      out: join(out, "browser"),
-      gate: "letterbox",
-      sourceDir: out,
-      bundleDir: bundle.dir,
-      buildSha256: bundle.sha256,
-      kind: "gsw",
-    },
-    (resizeOnly ? ["resize"] : ["wide", "downscale"]).flatMap((name) =>
-      (resizeOnly ? ["observe"] : ["observe", "headless"]).map((mode) => ({
-        leg: `${name}/${mode}`,
-        nativeDir: join(out, name, mode, "receiver"),
-        webDir: join(out, "browser", name, mode),
-      })),
-    ),
-  );
-  await writeFile(
-    join(out, "browser-results.json"),
-    JSON.stringify(results, null, 2),
-  );
-}
-const results = await json(join(out, "browser-results.json"));
-assert.equal(results.length, resizeOnly ? 1 : 4);
-assert(
-  results.every(
-    (r: { exitCode: number; provenanceOk: boolean }) =>
-      r.exitCode === 0 && r.provenanceOk,
-  ),
-);
-
 async function json(path: string) {
   return JSON.parse(await readFile(path, "utf8"));
 }
 
-type Region = { left: number; top: number; width: number; height: number };
-
-async function pixels(path: string, region?: Region) {
+async function pixels(path: string) {
   const image = sharp(path);
-  if (region) image.extract(region);
   const { data, info } = await image
     .ensureAlpha()
     .raw()
@@ -62,11 +23,8 @@ async function pixels(path: string, region?: Region) {
   return { data, width: info.width, height: info.height };
 }
 
-async function compare(a: string, b: string, region?: Region) {
-  const [left, right] = await Promise.all([
-    pixels(a, region),
-    pixels(b, region),
-  ]);
+async function compare(a: string, b: string) {
+  const [left, right] = await Promise.all([pixels(a), pixels(b)]);
   assert.equal(left.width, right.width, `${a} / ${b} width`);
   assert.equal(left.height, right.height, `${a} / ${b} height`);
   let changed = 0;
@@ -87,7 +45,6 @@ async function compare(a: string, b: string, region?: Region) {
   return {
     a,
     b,
-    region,
     pixels: left.width * left.height,
     changed,
     above1,
@@ -134,17 +91,9 @@ if (resizeOnly) {
     recording.session?.viewport?.presentation_size,
     [2520, 1080],
   );
-  const browser = join(out, "browser/resize/observe");
-  const applied = await json(join(browser, "applied.json"));
-  assert.equal(applied.status, "ok");
-  assert.equal(applied.end_seen, true);
-  assert.deepEqual(applied.viewport.size, [2520, 1080]);
-  const shot = applied.shots.at(-1);
-  const shotTx = recording.transactions.find((tx) => tx.meta.seq === shot.seq);
-  assert(shotTx && shotTx.meta.frame >= final.frame);
-  const shotPath = join(browser, "shots", `seq-${shot.seq}.png`);
-  const image = await pixels(shotPath);
-  assert.deepEqual([image.width, image.height], [2520, 1080]);
+  const screenshot = join(dir, "window-resized.png");
+  const image = await pixels(screenshot);
+  assert.deepEqual([image.width, image.height], [1600, 900]);
   await writeFile(
     join(out, "resize.json"),
     JSON.stringify(
@@ -161,14 +110,7 @@ if (resizeOnly) {
         final_frame: recording.transactions.at(-1)?.meta.frame,
         post_resize_duration_s:
           (final.ticks_usec - resized.ticks_usec) / 1_000_000,
-        receiver: {
-          status: applied.status,
-          failure: applied.failure,
-          viewport: applied.viewport,
-          unsupported: applied.unsupported,
-        },
-        browser_screenshot: shotPath,
-        native_screenshot: join(dir, "window-resized.png"),
+        native_screenshot: screenshot,
       },
       null,
       2,
@@ -262,58 +204,14 @@ for (const [name, window, presentation] of [
     .png()
     .toFile(nativeLogical);
 
-  const gsw = join(out, "browser", name, "observe");
-  const gswBaseline = join(out, "browser", name, "headless");
-  const applied = await json(join(gsw, "applied.json"));
-  assert.equal(applied.status, "ok");
-  const seq = applied.shots.at(-1).seq;
-  const baselineApplied = await json(join(gswBaseline, "applied.json"));
-  const baselineSeq = baselineApplied.shots.at(-1).seq;
   const nativeApplied = await json(join(dir, "observe/receiver/applied.json"));
   assert.equal(nativeApplied.status, "ok");
   const nativeSeq = nativeApplied.shots.at(-1).seq;
-  const gswShot = join(gsw, "shots", `seq-${seq}.png`);
-  const baselineShot = join(gswBaseline, "shots", `seq-${baselineSeq}.png`);
-  const regions: Record<string, Region> = {
-    title: { left: 36, top: 32, width: 600, height: 60 },
-    note: {
-      left: presentation[0] - 215,
-      top: presentation[1] - 105,
-      width: 180,
-      height: 80,
-    },
-    // Keep edge crops clear of the labels so AA geometry is measured separately.
-    back_edge: { left: 14, top: 14, width: 32, height: 32 },
-    corner_edge: {
-      left: presentation[0] - 225,
-      top: presentation[1] - 115,
-      width: 35,
-      height: 15,
-    },
-  };
-  const regionComparisons = [];
-  await mkdir(join(dir, "crops"), { recursive: true });
-  for (const [label, region] of Object.entries(regions)) {
-    const crops: Record<string, string> = {};
-    for (const [mode, shot] of [
-      ["observe", gswShot],
-      ["headless", baselineShot],
-    ]) {
-      const path = join(dir, "crops", `${label}-${mode}.png`);
-      await sharp(shot).extract(region).png().toFile(path);
-      crops[mode] = path;
-    }
-    regionComparisons.push({
-      label,
-      crops,
-      ...(await compare(gswShot, baselineShot, region)),
-    });
-  }
-  const gswAtHost = join(dir, "gsw-at-host-size.png");
-  await sharp(gswShot)
-    .resize(width, height, { kernel: "nearest" })
-    .png()
-    .toFile(gswAtHost);
+  const nativeShot = join(
+    dir,
+    "observe/receiver/shots",
+    `seq-${nativeSeq}.png`,
+  );
   cases.push({
     name,
     window,
@@ -322,14 +220,10 @@ for (const [name, window, presentation] of [
     scale,
     effective_scale: [width / presentation[0], height / presentation[1]],
     root: observedRoot,
-    receiver_viewport: {
-      gsw: applied.viewport,
-      native: nativeApplied.viewport,
-    },
+    receiver_viewport: nativeApplied.viewport,
     logical_transforms_equal:
       JSON.stringify(transforms.observed) ===
       JSON.stringify(transforms.baseline),
-    regions: regionComparisons,
     comparisons: {
       capture_vs_unarmed: await compare(
         join(dir, "observe/window.png"),
@@ -339,13 +233,7 @@ for (const [name, window, presentation] of [
         join(dir, "observe/shots/step-2.png"),
         nativeContent,
       ),
-      gsw_vs_native_logical: await compare(gswShot, nativeLogical),
-      gsw_vs_native_content: await compare(gswAtHost, nativeContent),
-      gsw_vs_native_receiver: await compare(
-        gswShot,
-        join(dir, "observe/receiver/shots", `seq-${nativeSeq}.png`),
-      ),
-      gsw_vs_headless: await compare(gswShot, baselineShot),
+      native_receiver_vs_host_logical: await compare(nativeShot, nativeLogical),
     },
   });
 }

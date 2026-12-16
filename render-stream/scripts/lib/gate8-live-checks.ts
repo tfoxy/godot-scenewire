@@ -1,8 +1,6 @@
 // Gate 8's live group g8l: one live leg per fixture
 // at render-stream/8 plus D14's reverse-proxy leg (run-gate8.sh "g8l"). Every check reads only
-// g8l/<fixture>/ (host/, receiver/, replay/, proxy/), so the same checks judge a native run and a
-// browser run (run-gate7.sh --live --legs g7-8: lib/gate7-live.ts reports each check that reads a
-// browser leg as `<id>@<kind>`, the web export's shots through Q7's band).
+// g8l/<fixture>/ (host/, receiver/, replay/, proxy/).
 //
 //   g8l-<f>-host     the host published (stream not refused), listened, and its one connection
 //                    spoke render-stream/8
@@ -13,8 +11,7 @@
 //                    the last one is the sink's final state (receiver-independent: a coalesced live
 //                    stream still ends where the file does)
 //   live-replay-equals-live-g8l-<f>  the live receiver's final shot equals the same receiver's
-//                    replay of the host's file sink at its last checkpoint, pixel for pixel (named
-//                    so lib/gate7-live.ts counts it for live-vs-replay@<kind>)
+//                    replay of the host's file sink at its last checkpoint, pixel for pixel
 //   g8l-<f>-replay-equals-file  (only when the fixture's file group ran in the same run, i.e. a
 //                    native gate 8 run) the replay's checkpoints equal the file group's honest
 //                    receiver's, so g8l's host is the scene the file legs judged against the
@@ -769,7 +766,7 @@ export async function runG8l(
   // CAR2: the lan leg is tex served on 0.0.0.0 under
   // GRC_LIVE_EXPOSE=lan, its receiver connected through this machine's non-loopback address with
   // the token. It exists only in a native run (run-gate8.sh run_g8l_lan); no directory, no check.
-  // This is not a g8l fixture (the browsers' groups replay none), and it does not go through
+  // This leg uses its own fixture, and it does not go through
   // gate1-live-checks.ts, whose `live-listening` asserts a loopback live.json address for gate
   // 1's own legs: exposure is recorded in live-carriers.json only, live.json keeps its shape.
   {

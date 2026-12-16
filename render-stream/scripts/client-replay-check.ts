@@ -1,0 +1,520 @@
+#!/usr/bin/env -S pnpm exec tsx --conditions=development
+// Replay capture fixtures through the production browser client. The delivery
+// fixture varies format offers, the particle fixture varies process keys and
+// the screen fixture varies automatic copy ordering.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter, once } from "node:events";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  writeFile,
+} from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import type { WebSocketRoute } from "@playwright/test";
+import { build } from "esbuild";
+import { GPU_EXTENSIONS } from "../../packages/render-stream-client/src/hello";
+import type { ClientCheckPage } from "../web/client-check/page";
+import {
+  BACKGROUND_THROTTLING_ARGS,
+  BROWSER_LAUNCH_ARGS,
+  checkBrowserProvenance,
+  HarnessServer,
+  launchHarnessBrowser,
+} from "./lib/browser-harness";
+import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
+import {
+  joinSettleSeqs,
+  parseStepLog,
+  summarizeRecording,
+} from "./lib/gate0-checks";
+import type { StatedDelivery } from "./lib/gate8-delivery-checks";
+import { decodeRecording } from "./lib/render-stream-2";
+
+declare global {
+  interface Window {
+    __deliveryCore: { applied_json_parts(): string };
+  }
+}
+
+const resourcePath = "/resources/";
+const repo = resolve(import.meta.dirname, "../..");
+
+// Change only the session's transport metadata. Transaction bytes and resource
+// bodies are the capture's own. This fixture's records use plain live framing.
+function websocketSession(raw: Buffer): Buffer {
+  const metaEnd = 8 + raw.readUInt32LE(4);
+  const session = JSON.parse(raw.subarray(8, metaEnd).toString());
+  Object.assign(session.stream, { transport: "websocket", connection: 1 });
+  Object.assign(session.resources, { fetch: "http", http_path: resourcePath });
+  const meta = Buffer.from(JSON.stringify(session));
+  const prefix = Buffer.alloc(8);
+  prefix.writeUInt32LE(4 + meta.length + raw.length - metaEnd);
+  prefix.writeUInt32LE(meta.length, 4);
+  return Buffer.concat([prefix, meta, raw.subarray(metaEnd)]);
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      source: { type: "string" },
+      core: { type: "string" },
+      particles: { type: "boolean" },
+      screen: { type: "boolean" },
+      multimesh: { type: "boolean" },
+      "canvas-group": { type: "boolean" },
+      "float-textures": { type: "boolean" },
+      viewports: { type: "boolean" },
+      mask: { type: "string", default: "s3tc,bptc,rgtc" },
+    },
+  });
+  assert.ok(values.source, "client-replay-check: --source is required");
+  const { particles, screen, multimesh, viewports } = values;
+  const canvasGroup = values["canvas-group"];
+  const floatTextures = values["float-textures"];
+  const fixtures = (
+    [
+      {
+        enabled: particles,
+        name: "g8pt/ptc",
+        capture: "capture",
+        protocol: 12,
+      },
+      {
+        enabled: screen,
+        name: "screen",
+        capture: "client-capture",
+        protocol: 11,
+      },
+      { enabled: multimesh, name: "g8mm", capture: "capture", protocol: 11 },
+      {
+        enabled: canvasGroup,
+        name: "g8cg",
+        capture: "client-capture",
+        protocol: 11,
+      },
+      {
+        enabled: floatTextures,
+        name: "g8f",
+        capture: "client-capture",
+        protocol: 11,
+      },
+      {
+        enabled: viewports,
+        name: "g8vp",
+        capture: "born/capture",
+        protocol: 16,
+      },
+    ] as const
+  ).filter(({ enabled }) => enabled);
+  assert.ok(fixtures.length <= 1, "choose at most one replay fixture");
+  const selected = fixtures[0] ?? {
+    name: "g8kp",
+    capture: "client-capture",
+    protocol: 11 as const,
+  };
+  const { protocol } = selected;
+  const fixture = join(resolve(values.source), selected.name);
+  const capture = join(fixture, selected.capture);
+  const out = join(fixture, "client-run");
+  const perturbed = join(fixture, "sabotage-perturb-instance", "capture");
+
+  const core = resolve(values.core ?? join(fixture, "client-core"));
+  if (!values.core) {
+    await mkdir(out, { recursive: true });
+    execFileSync(
+      "bash",
+      [join(repo, "packages/render-stream-client/scripts/build-web.sh"), core],
+      { stdio: "inherit" },
+    );
+  }
+  const root = join(out, "static");
+  await mkdir(join(root, "core"), { recursive: true });
+  const pageDir = join(repo, "render-stream/web/client-check");
+  await copyFile(join(pageDir, "index.html"), join(root, "index.html"));
+  await writeFile(join(root, "favicon.ico"), "");
+  for (const file of [
+    "build.json",
+    "rs_gsw_wasm_client.js",
+    "rs_gsw_wasm_bg.wasm",
+  ])
+    await copyFile(join(core, file), join(root, "core", file));
+  // Ask the production core to retain its upload rows for the independent D3
+  // judge. The client still constructs, drives and disposes the core.
+  await writeFile(
+    join(root, "core", "delivery-evidence.js"),
+    `
+export { RENDER_STREAM_CLIENT_GLUE } from "./rs_gsw_wasm_client.js";
+import createGlue from "./rs_gsw_wasm_client.js";
+export default function () {
+  const glue = createGlue();
+  glue.GswRs = class extends glue.GswRs {
+    constructor(canvas, options) {
+      const o = JSON.parse(options);
+      delete o.log;
+      const sabotage = new URL(location.href).searchParams.get("sabotage");
+      if (sabotage) o.sabotage = [sabotage];
+      super(canvas, JSON.stringify(o));
+      window.__deliveryCore = this;
+    }
+  };
+  return glue;
+}
+`,
+  );
+  const bundle = await build({
+    entryPoints: [join(pageDir, "page.ts")],
+    bundle: true,
+    format: "esm",
+    conditions: ["development"],
+    outfile: join(root, "page.js"),
+    metafile: true,
+  });
+  assert.deepEqual(
+    unexpectedClientPageInputs(Object.keys(bundle.metafile.inputs), pageDir),
+    [],
+  );
+
+  const server = new HarnessServer({
+    role: "resource",
+    staticRoot: root,
+    evidenceRoot: out,
+    allowedLegNonces: [],
+  });
+  const sabotageEnabled = process.env.RS_SABOTAGE_TIER !== "skip";
+  const captures = [capture];
+  if (multimesh && sabotageEnabled) captures.push(perturbed);
+  if (canvasGroup) captures.push(join(fixture, "client-late-capture"));
+  if (floatTextures) captures.push(join(fixture, "client-plain-capture"));
+  if (viewports)
+    for (const leg of ["born-rendered", "late", "late-rendered"])
+      captures.push(join(fixture, leg, "capture"));
+  for (const dir of captures) {
+    const store = join(dir, "store", "sha256");
+    for (const file of await readdir(store)) {
+      const match = /^([0-9a-f]{64})\.[a-z0-9]+$/.exec(file);
+      if (match)
+        server.setResource(
+          `${resourcePath}${match[1]}`,
+          await readFile(join(store, file)),
+        );
+    }
+  }
+  const { origin } = await server.start();
+  try {
+    const launched = await launchHarnessBrowser();
+    try {
+      const defaultLegs = multimesh
+        ? ([
+            ["client", false, ""],
+            ["client-patch", false, ""],
+            ["sabotage-no-flipbook", false, "no-flipbook"],
+            ["sabotage-undrawn-multimesh", false, "undrawn-multimesh"],
+            [
+              "sabotage-ignore-identity-transform",
+              false,
+              "ignore-identity-transform",
+            ],
+            ["sabotage-perturb-instance", false, "perturb-instance"],
+          ] as const)
+        : screen
+          ? ([
+              ["client", false, ""],
+              ["client-patch", false, ""],
+              [
+                "sabotage-screen-copy-per-reader",
+                false,
+                "screen-copy-per-reader",
+              ],
+            ] as const)
+          : particles
+            ? ([
+                ["client", false, ""],
+                ["sabotage-shared-process-key", false, "shared-process-key"],
+              ] as const)
+            : ([
+                ["client", false, ""],
+                ["client-masked", true, ""],
+                ["sabotage-ignore-format-mask", true, "ignore-format-mask"],
+              ] as const);
+      type Leg = readonly [
+        name: string,
+        masked: boolean,
+        sabotage: string,
+        recordingCapture?: string,
+      ];
+      const legs: readonly Leg[] = canvasGroup
+        ? [
+            ["client", false, ""],
+            ["client-patch", false, ""],
+            ["client-late", false, "", "client-late-capture"],
+            ["sabotage-drop-canvas-group", false, "drop-canvas-group"],
+            ["sabotage-full-backbuffer-copy", false, "full-backbuffer-copy"],
+          ]
+        : floatTextures
+          ? [
+              ["client", false, ""],
+              ["client-patch", false, ""],
+              ["client-plain", false, "", "client-plain-capture"],
+            ]
+          : viewports
+            ? captures.map((dir) => {
+                const leg = basename(dirname(dir));
+                return [leg, false, "", `${leg}/capture`] as const;
+              })
+            : defaultLegs;
+      for (const [leg, masked, sabotage, recordingCapture] of legs) {
+        const dir = join(out, leg);
+        await mkdir(join(dir, "shots"), { recursive: true });
+        if (sabotage && !sabotageEnabled) {
+          await writeFile(
+            join(dir, "skipped-by-tier.txt"),
+            "skipped-by-tier: RS_SABOTAGE_TIER=skip\n",
+          );
+          continue;
+        }
+        const page = await launched.browser.newPage({
+          viewport: { width: 640, height: 360 },
+        });
+        try {
+          page.on("pageerror", (e) => console.error(e));
+          const extensions = masked
+            ? GPU_EXTENSIONS.filter(([family]) =>
+                values.mask?.split(",").includes(family),
+              ).map(([, ext]) => ext)
+            : [];
+          const url = `${origin.replace(/^http:/, "ws:")}/render-stream`;
+          const messages = new EventEmitter();
+          let socket: WebSocketRoute | undefined;
+          let hello: StatedDelivery | undefined;
+          await page.routeWebSocket(url, (ws) => {
+            socket = ws;
+            ws.onMessage((data) => {
+              const control = JSON.parse(String(data));
+              if (control.type === "hello") {
+                hello = control;
+                messages.emit("hello");
+              }
+              if (control.type === "ack" && control.stage === "submitted")
+                messages.emit(String(control.seq));
+              if (control.type === "resync")
+                console.error("client requested resync", control);
+            });
+          });
+          const pageUrl = new URL(origin);
+          if (
+            sabotage &&
+            sabotage !== "ignore-format-mask" &&
+            sabotage !== "perturb-instance"
+          )
+            pageUrl.searchParams.set("sabotage", sabotage);
+          await page.goto(pageUrl.href);
+          const provenance = await checkBrowserProvenance(
+            page,
+            launched,
+            [...BROWSER_LAUNCH_ARGS, ...BACKGROUND_THROTTLING_ARGS],
+            { DISPLAY: undefined, WAYLAND_DISPLAY: undefined },
+          );
+          await writeFile(
+            join(dir, "provenance.json"),
+            JSON.stringify(provenance, null, 2),
+          );
+          assert.ok(provenance.ok, provenance.reasons.join("; "));
+
+          await page.evaluate(
+            ({ extensions, mask, sabotage }) => {
+              if (sabotage) {
+                // Keep every GPU format available to selection and uploads, but
+                // send the same format offer as the masked leg.
+                const send = WebSocket.prototype.send;
+                WebSocket.prototype.send = function (data) {
+                  if (typeof data === "string") {
+                    const control = JSON.parse(data);
+                    if (control.type === "hello") {
+                      const remaining = control.gpu_formats
+                        .split(",")
+                        .filter((family: string) => !mask.includes(family));
+                      control.gpu_formats = remaining.join(",") || "none";
+                      if (!remaining.length)
+                        control.texture_encodings = "decoded";
+                      data = JSON.stringify(control);
+                    }
+                  }
+                  return send.call(this, data);
+                };
+                return;
+              }
+              const proto = WebGL2RenderingContext.prototype;
+              const supported = proto.getSupportedExtensions;
+              const getExtension = proto.getExtension;
+              proto.getSupportedExtensions = function () {
+                return (
+                  supported
+                    .call(this)
+                    ?.filter((ext) => !extensions.includes(ext)) ?? null
+                );
+              };
+              proto.getExtension = function (name: string) {
+                return extensions.includes(name)
+                  ? null
+                  : Reflect.apply(getExtension, this, [name]);
+              };
+            },
+            {
+              extensions,
+              mask: values.mask.split(","),
+              sabotage: sabotage === "ignore-format-mask",
+            },
+          );
+
+          const connected = once(messages, "hello", {
+            signal: AbortSignal.timeout(15_000),
+          });
+          await page.evaluate(
+            ({
+              url,
+              origin,
+              protocol,
+            }: {
+              url: string;
+              origin: string;
+              protocol: 11 | 12 | 16;
+            }) => {
+              (window as unknown as { __rsc: ClientCheckPage }).__rsc.mount({
+                endpoint: {
+                  url,
+                  resourceBase: origin,
+                  protocol,
+                  token: null,
+                  presentation: [640, 360],
+                },
+                core: {
+                  glueUrl: "/core/delivery-evidence.js",
+                  wasmUrl: "/core/rs_gsw_wasm_bg.wasm",
+                },
+                creditWindow: 1,
+                resourceHoldMs: 5000,
+              });
+            },
+            { url, origin, protocol },
+          );
+          await connected;
+          assert.ok(socket && hello, "client did not send hello");
+          const damaged = sabotage === "perturb-instance";
+          const captureDir = recordingCapture
+            ? join(fixture, recordingCapture)
+            : damaged
+              ? perturbed
+              : capture;
+          const sink =
+            leg === "client-patch" || damaged ? "recording-patch" : "recording";
+          const path = join(captureDir, `${sink}.rs${protocol}`);
+          const recording = await readFile(path);
+          const { records } = decodeRecording(recording, protocol);
+          const steps = parseStepLog(
+            await readFile(join(captureDir, "steps.jsonl"), "utf8"),
+          );
+          const transactions = summarizeRecording(path, recording).transactions;
+          const shots = joinSettleSeqs(steps, transactions);
+          assert.ok(shots.ok, shots.problems.join("; "));
+          const frames = new Map(
+            shots.entries.map(({ seq, step }) => [seq, `step-${step}`]),
+          );
+          if (multimesh) {
+            for (const { step, settle_frame } of shots.entries) {
+              const previous = transactions.find(
+                ({ meta }) => meta.frame === settle_frame - 1,
+              );
+              assert.ok(
+                previous,
+                `step ${step}: no transaction before frame ${settle_frame}`,
+              );
+              frames.set(previous.meta.seq, `step-${step}-prev`);
+            }
+          }
+          const session = records[0];
+          socket.send(
+            Buffer.concat([
+              recording.subarray(0, session.offset),
+              websocketSession(
+                recording.subarray(
+                  session.offset,
+                  session.offset + session.byte_length,
+                ),
+              ),
+            ]),
+          );
+          await page.addStyleTag({
+            content: "canvas { width: 640px; height: 360px; }",
+          });
+          for (const { meta, offset, byte_length } of records.slice(1)) {
+            if (meta.type === "end") break;
+            const ack =
+              meta.type === "transaction"
+                ? once(messages, String(meta.seq), {
+                    signal: AbortSignal.timeout(15_000),
+                  })
+                : undefined;
+            socket.send(recording.subarray(offset, offset + byte_length));
+            await ack;
+            if (meta.type === "transaction" && frames.has(meta.seq))
+              await page.locator("canvas").screenshot({
+                path: join(dir, "shots", `${frames.get(meta.seq)}.png`),
+              });
+          }
+          const evidence = await page.evaluate(() =>
+            JSON.parse(window.__deliveryCore.applied_json_parts()),
+          );
+          const { texture_encodings, gpu_formats } = hello as StatedDelivery;
+          await writeFile(
+            join(dir, "applied.json"),
+            JSON.stringify(
+              {
+                ...evidence,
+                receiver: {
+                  texture_delivery: {
+                    texture_encodings,
+                    gpu_formats,
+                    bc_aligned_only: true,
+                  },
+                },
+              },
+              null,
+              2,
+            ),
+          );
+          await writeFile(join(dir, "exit-code.txt"), "0\n");
+          console.log(`client-replay-check: ${leg} exit 0 (${gpu_formats})`);
+        } catch (error) {
+          await writeFile(join(dir, "exit-code.txt"), "1\n");
+          console.error(`client-replay-check: ${leg}`, error);
+          console.error(
+            await page
+              .evaluate(
+                () =>
+                  (window as unknown as { __rsc?: ClientCheckPage }).__rsc
+                    ?.statuses,
+              )
+              .catch(() => undefined),
+          );
+          process.exitCode = 1;
+        } finally {
+          await page.close();
+        }
+      }
+    } finally {
+      await launched.browser.close();
+    }
+  } finally {
+    await server.stop();
+  }
+}
+
+main().catch((error: unknown) => {
+  console.error("client-replay-check:", error);
+  process.exitCode = 1;
+});

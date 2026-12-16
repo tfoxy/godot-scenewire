@@ -35,6 +35,7 @@ import {
   HarnessServer,
   launchHarnessBrowser,
 } from "./lib/browser-harness";
+import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 import { tag2QuietWindow } from "./lib/gate8-tag2-checks";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -169,7 +170,7 @@ export default function () {
     ws: a.ws,
     core_build: JSON.parse(readFileSync(join(coreDir, "build.json"), "utf8")),
     expected_tree: expectedTree,
-    page_harness_inputs: inputs.filter((p) => p.includes("gsw-receiver/")),
+    page_harness_inputs: unexpectedClientPageInputs(inputs, PAGE_DIR),
   };
   let code = 1;
   try {

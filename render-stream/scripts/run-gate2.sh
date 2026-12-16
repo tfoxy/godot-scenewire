@@ -610,16 +610,11 @@ run_g2c() {
 	if prepare_recording "$OUT/live/receiver/$LIVE_RECEIVED_NAME" "$OUT/live-replay" &&
 		seqs="$(gate0_tool live-shot-seqs "$OUT/live/receiver/applied.json")"; then
 		mkdir -p "$OUT/live-replay/shots"
-		# A browser receiver has no cache directory (its cache is the browser's HTTP cache), so
-		# under GATE7_LIVE_KIND the replay's store is the live host's own store, which holds every
-		# payload that host served.
-		live_store="$OUT/live/receiver/cache"
-		[ -n "$GATE7_LIVE_KIND" ] && live_store="$OUT/live/host/store"
 		LEG_ENV=(
 			RS_RECEIVER_RECORDING="$OUT/live-replay/$RECORDING_NAME"
 			RS_RECEIVER_OUT="$OUT/live-replay/applied.json" RS_RECEIVER_SHOT_SEQS="$seqs"
 			RS_RECEIVER_STATE_SEQS="$seqs" RS_RECEIVER_CACHE_DIR="$OUT/live-replay/cache"
-			RS_RECEIVER_STORE_DIR="$live_store"
+			RS_RECEIVER_STORE_DIR="$OUT/live/receiver/cache"
 		)
 		run_rendered "$OUT/live-replay" "$RECEIVER_DIR"
 	fi
@@ -673,28 +668,6 @@ run_g2e() {
 	finish_bg "$OUT/sabotage-bad-http-token/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
 	LIVE_HOST_PID=""
 
-	# G7l (g7-2): two legs only a browser receiver can run, under
-	# GATE7_LIVE_KIND only. origin-refused: the page is served from a second harness port that no
-	# host allows, so the WebSocket upgrade gets 403 (OriginRejected, `live: 403 origin` in the
-	# host's stdout.log) and the receiver fails live-connect-failed. sabotage-no-cors: the host
-	# omits every Access-Control-* header (GRC_SABOTAGE=no-cors), so the browser withholds the
-	# first payload the host served: resource-unavailable at seq 1.
-	if [ -n "$GATE7_LIVE_KIND" ]; then
-		echo "run-gate2: origin-refused (the page from a non-allowed origin)"
-		start_live_host "$OUT/origin-refused/host"
-		GATE7_PAGE_PORT="$(legs_free_port)"
-		echo "run-gate2: origin-refused page origin http://127.0.0.1:$GATE7_PAGE_PORT (allowed: http://127.0.0.1:$GATE7_HARNESS_PORT)"
-		g2c_receiver "$OUT/origin-refused" headless
-		finish_bg "$OUT/origin-refused/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
-		LIVE_HOST_PID=""
-
-		echo "run-gate2: sabotage-no-cors (the host omits every Access-Control-* header)"
-		start_live_host "$OUT/sabotage-no-cors/host" GRC_SABOTAGE=no-cors
-		g2c_receiver "$OUT/sabotage-no-cors" headless
-		finish_bg "$OUT/sabotage-no-cors/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
-		LIVE_HOST_PID=""
-	fi
-
 	# G8kz: the HTTP content-coding legs. live-auth above is the
 	# default host (GRC_HTTP_ENCODING unset = zstd); these pin the others. Headless receivers: the
 	# coding is on the wire, not in the pixels. coding-receiver-off is native only (a browser
@@ -711,14 +684,11 @@ run_g2e() {
 	finish_bg "$OUT/coding-off/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
 	LIVE_HOST_PID=""
 
-	if [ -z "$GATE7_LIVE_KIND" ]; then
-		echo "run-gate2: coding-receiver-off (RS_RECEIVER_ACCEPT_ENCODING=off)"
-		start_live_host "$OUT/coding-receiver-off/host"
-		g2c_receiver "$OUT/coding-receiver-off" headless RS_RECEIVER_ACCEPT_ENCODING=off
-		finish_bg "$OUT/coding-receiver-off/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
-		LIVE_HOST_PID=""
-	fi
-
+	echo "run-gate2: coding-receiver-off (RS_RECEIVER_ACCEPT_ENCODING=off)"
+	start_live_host "$OUT/coding-receiver-off/host"
+	g2c_receiver "$OUT/coding-receiver-off" headless RS_RECEIVER_ACCEPT_ENCODING=off
+	finish_bg "$OUT/coding-receiver-off/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
+	LIVE_HOST_PID=""
 	echo "run-gate2: sabotage-corrupt-coded-body (every coded body has a byte flipped)"
 	start_live_host "$OUT/sabotage-corrupt-coded-body/host" GRC_SABOTAGE=corrupt-coded-body
 	g2c_receiver "$OUT/sabotage-corrupt-coded-body" headless

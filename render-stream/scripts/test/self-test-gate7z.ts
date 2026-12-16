@@ -53,7 +53,7 @@ for (const k of RECEIVER_KINDS)
     `${k}: shape rules hold`,
     validateEntries2(receiverFeatureEntries(k)).length === 0,
   );
-for (const k of ["web-export", "gsw-canvas"] as const) {
+for (const k of ["gsw-canvas"] as const) {
   const bad = receiverFeatureEntries(k).filter(
     (e) =>
       e.status === "supported" && e.evidence.some((r) => r.receiver_kind !== k),
@@ -158,7 +158,7 @@ const inp = {
 };
 const byId = (cs: G7zCheck[]) => new Map(cs.map((c) => [c.id, c]));
 let c = byId(runGate7z(inp));
-for (const s of ["native", "web", "gsw"]) {
+for (const s of ["native", "gsw"]) {
   expect(
     `honest manifest-check@${s}`,
     c.get(`manifest-check@${s}`)?.ok === true,
@@ -212,7 +212,7 @@ expect(
 flip(true);
 writeRuns();
 
-// manifest-no-substitution: a gsw entry citing web evidence
+// manifest-no-substitution: a GSW entry citing native evidence
 const gsw = manifests.get("gsw-canvas") as Manifest2;
 const sup = gsw.entries.find(
   (e) => e.status === "supported" && e.evidence.length > 0,
@@ -221,8 +221,7 @@ if (sup) {
   const orig = { ...sup.evidence[0] };
   sup.evidence[0] = {
     ...orig,
-    check: orig.check.replace("@gsw", "@web"),
-    receiver_kind: "web-export",
+    receiver_kind: "native",
   };
   writeManifests();
   c = byId(runGate7z(inp));
@@ -258,12 +257,6 @@ if (gswRun) {
   );
   rmSync(p);
 }
-c = byId(runGate7z(inp));
-expect(
-  "web: receiver-typed with no observation fails manifest-refused@web",
-  c.get("manifest-refused@web")?.ok === false,
-);
-
 // manifest-matches-hello: honest sha, then a wrong one
 const live = EVIDENCE_RUNS.find((r) => r.key === "g7-6-live@gsw");
 if (live) {

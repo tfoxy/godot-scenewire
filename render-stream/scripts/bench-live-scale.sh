@@ -5,7 +5,7 @@
 # keeps up.
 #
 #   bash render-stream/scripts/bench-live-scale.sh --extension EXT --receiver KIND
-#     [--window 1..8] [--protocol 8|9|10|11|12|13|14|15|16|18|23|24] [--bundle DIR] [--out DIR] [--frames N] [--binary PATH]
+#     [--window 1..8] [--protocol 8|9|10|11|12|13|14|15|16|18|23|24] [--out DIR] [--frames N] [--binary PATH]
 #     [--calibration PATH] [--min-rate R] [--max-credit-rtt-ms MS] [--viewers N] [--perf]
 #     [--max-fps N (host-only, default 60)] [--rx-cmd CMD] [-- NAME=value ...]
 #
@@ -25,9 +25,8 @@
 # RS_BENCH_PERF_ARGS replaces its sampling arguments (default `-F 499`), e.g. `-e instructions -c
 # 1000000` for a retired-instruction profile that machine load barely moves (HC2).
 #
-# KIND is native (receiver/ rendered in a private headless gamescope, lib/gamescope.sh), gsw or web
-# (the gate 7 browser harness, gate7-tool.ts browser-receiver, with --bundle: a GSW bundle or a
-# Rust-core web export bundle), or null (P3-SP: lib/null-receiver.ts, a WebSocket client that decodes
+# KIND is native (receiver/ rendered in a private headless gamescope, lib/gamescope.sh), null
+# (P3-SP: lib/null-receiver.ts, a WebSocket client that decodes
 # nothing and acks every transaction on arrival, so the leg measures the host's own cost per viewer
 # with every viewer caught up and no receiver competing for the machine; at --protocol 11 it sends
 # the /11 hello offering live_coding, so the host codes as in the product, HC; at --protocol 23,
@@ -62,7 +61,7 @@ if [ "${1:-}" = --engine-free ]; then
 	exec python3 "$SCRIPT_DIR/lib/bench-live-window.py" "$@"
 fi
 
-EXTENSION="" OUT="" KIND="" WINDOW=2 PROTOCOL=8 BUNDLE="" FRAMES=1200 RX_CMD=""
+EXTENSION="" OUT="" KIND="" WINDOW=2 PROTOCOL=8 FRAMES=1200 RX_CMD=""
 BINARY="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 CALIBRATION="$EXPERIMENT_DIR/calibration/godot-4.5.1-stable-linux-release.json"
 MIN_RATE=15 MAX_RTT_MS=100 VIEWERS=1 PERF=0 MAX_FPS=60
@@ -74,7 +73,6 @@ while [ $# -gt 0 ]; do
 	--receiver) KIND="$2" && shift 2 ;;
 	--window) WINDOW="$2" && shift 2 ;;
 	--protocol) PROTOCOL="$2" && shift 2 ;;
-	--bundle) BUNDLE="$2" && shift 2 ;;
 	--out) OUT="$2" && shift 2 ;;
 	--frames) FRAMES="$2" && shift 2 ;;
 	--max-fps) MAX_FPS="$2" && shift 2 ;;
@@ -93,7 +91,7 @@ done
 [[ "$MAX_FPS" =~ ^[1-9][0-9]*$ ]] || { echo "bench-live-scale: --max-fps must be a positive integer" >&2; exit 2; }
 [ "$MAX_FPS" = 60 ] || [ "$KIND" = host-only ] || { echo "bench-live-scale: --max-fps needs --receiver host-only" >&2; exit 2; }
 [ -f "$EXTENSION" ] || { echo "bench-live-scale: pass --extension /abs/path/render_stream_capture.gdextension" >&2; exit 2; }
-case "$KIND" in native | gsw | web | null | host-only) ;; *) echo "bench-live-scale: --receiver native|gsw|web|null|host-only" >&2 && exit 2 ;; esac
+case "$KIND" in native | null | host-only) ;; *) echo "bench-live-scale: --receiver native|null|host-only" >&2 && exit 2 ;; esac
 [ -z "$RX_CMD" ] || [ "$KIND" = host-only ] || { echo "bench-live-scale: --rx-cmd needs --receiver host-only" >&2; exit 2; }
 case "$WINDOW" in 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;; *) echo "bench-live-scale: --window 1..8" >&2 && exit 2 ;; esac
 case "$PROTOCOL" in 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 23 | 24) ;; *) echo "bench-live-scale: --protocol 8|9|10|11|12|13|14|15|16|18|23|24" >&2 && exit 2 ;; esac
@@ -101,7 +99,6 @@ case "$PROTOCOL" in 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 18 | 23 | 24) ;; 
 # The null receiver speaks /8, /11 and /23.
 [ "$KIND" != null ] || [[ "$PROTOCOL" =~ ^(8|11|23)$ ]] || { echo "bench-live-scale: --receiver null speaks --protocol 8|11|23" >&2; exit 2; }
 case "$VIEWERS" in 1 | 2 | 3 | 4) ;; *) echo "bench-live-scale: --viewers 1..4" >&2 && exit 2 ;; esac
-case "$KIND" in native | null | host-only) ;; *) [ -d "$BUNDLE" ] || { echo "bench-live-scale: --receiver $KIND needs --bundle DIR" >&2; exit 2; } ;; esac
 [ -x "$BINARY" ] || { echo "bench-live-scale: no template at $BINARY" >&2; exit 2; }
 [ -f "$CALIBRATION" ] || { echo "bench-live-scale: no calibration at $CALIBRATION" >&2; exit 2; }
 EXTENSION="$(realpath "$EXTENSION")"
@@ -152,7 +149,7 @@ if [ -z "${RS_BENCH_LIVE_INSIDE:-}" ]; then
 	echo "bench-live-scale: $VIEWERS $KIND receiver(s), window $WINDOW, /$PROTOCOL, $FRAMES host frames (load $(cut -d' ' -f1-3 /proc/loadavg))"
 	RS_BENCH_LIVE_INSIDE=1 bash "$SCRIPT_DIR/lib/quiet.sh" exclusive --label "bench-live-scale:$KIND-w$WINDOW-x$VIEWERS" -- \
 		bash "${BASH_SOURCE[0]}" --extension "$EXTENSION" --receiver "$KIND" --window "$WINDOW" --protocol "$PROTOCOL" \
-		${BUNDLE:+--bundle "$BUNDLE"} --out "$OUT" --frames "$FRAMES" --max-fps "$MAX_FPS" --binary "$BINARY" --calibration "$CALIBRATION" \
+		--out "$OUT" --frames "$FRAMES" --max-fps "$MAX_FPS" --binary "$BINARY" --calibration "$CALIBRATION" \
 		--viewers "$VIEWERS" $([ "$PERF" = 1 ] && echo --perf) ${RX_CMD:+--rx-cmd "$RX_CMD"} -- ${EXTRA[@]+"${EXTRA[@]}"}
 	if [ "${RS_BENCH_KEEP:-0}" != 1 ]; then
 		for rx in "${RX_NAMES[@]}"; do
@@ -198,14 +195,6 @@ run_receiver() {
 		gs_launch_godot "$GS_DISPLAY" "$BINARY" "$EXPERIMENT_DIR/receiver" "$dir/stdout.log" --max-fps 60 --resolution 1920x1080
 		RX_PID="$GS_LAST_GODOT_PID"
 		wait "$RX_PID"
-		echo "$?" >"$dir/exit.txt"
-		;;
-	gsw | web)
-		printf '%s\n' "${env[@]}" >"$dir/native-env.txt"
-		printf '%s\n' "$BINARY" --path "$EXPERIMENT_DIR/receiver" --resolution 1920x1080 --max-fps 60 >"$dir/native-argv.txt"
-		(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/gate7-tool.ts" browser-receiver \
-			--dir "$dir" --kind "$KIND" --bundle "$BUNDLE" --static-root "$OUT" --port "$page" \
-			--timeout-s "$((FRAMES / 20 + 120))") >"$dir/launcher.out" 2>&1
 		echo "$?" >"$dir/exit.txt"
 		;;
 	host-only)

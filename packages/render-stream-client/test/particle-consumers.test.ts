@@ -3,28 +3,15 @@
 import { transformSync } from "esbuild";
 import { expect, it } from "vitest";
 import probe from "../../../render-stream/web/client-options-probe.ts?raw";
-import live from "../../../render-stream/web/gsw-receiver/live.ts?raw";
-import file from "../../../render-stream/web/gsw-receiver/main.ts?raw";
 import type { GodotProcessMaterial } from "../src/godot/particles";
 import { GswParticles, type ParticlesHost } from "../src/particles";
 
-// Execute the consumers' own calls and the probe's wrapper: a direct particles unit test
-// cannot catch a consumer dropping the arena pointer or memory at this boundary.
-const consumers = [
-  { name: "file receiver", source: file },
-  { name: "live receiver", source: live },
-  { name: "client options probe", source: probe },
-];
-
-it.each(
-  consumers.flatMap((c) => [
-    { ...c, late: false },
-    { ...c, late: true },
-  ]),
-)("$name copies sidecar curves before memory grows (late: $late)", ({
-  source,
-  late,
-}) => {
+// Exercise the probe's own call and wrapper to catch lost wasm memory or arena arguments.
+it.each([
+  false,
+  true,
+])("client options probe copies sidecar curves before memory grows (late: %s)", (late) => {
+  const source = probe;
   const memory = new WebAssembly.Memory({ initial: 1 });
   const values = new Float32Array([-0, 0, 0.5, 1]);
   const ptr = 256;

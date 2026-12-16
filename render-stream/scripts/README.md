@@ -87,8 +87,6 @@ an exclusive release), `GSW_QUIET_SCHED=v1` (the older admission order), and cor
 | `build-rs-net.sh [--no-test]`                                       | The optional net module `capture/build/librender_stream_net.so` (WebTransport, TLS). Run after `build-capture.sh`. |
 | `build-rs-core.sh [--native-only\|--wasm-only]`                     | `rs-core-check` and `rs-gsw-wasm` into `artifacts/render-stream/rs-core/<sha>/` (`latest` points at the newest).   |
 | `build-rs-core-ext.sh [--no-test]`                                  | The native receiver's adapter `receiver/ext/build/librs_core_ext.so`. Needed before any native receiver launch.    |
-| `build-rs-core-web.sh`                                              | The same adapter as an emscripten side module for the web export.                                                  |
-| `build-web-receiver.sh --core rust [--out DIR] [--force]`           | The web-export receiver bundle, from pinned, sha-checked editor and template binaries.                             |
 | `build-basis-transcoder.sh`                                         | GSW's KTX2/Basis transcoder wasm.                                                                                  |
 | `prepare-textures.sh --cache DIR (--project\|--images\|--list) ...` | Warms the capture's persisted texture cache, headless, before any session.                                         |
 | `calibrate.sh [--check]`                                            | Re-derives pinned Linux and Windows records (`--check` diffs); fetches a missing Windows template.                 |
@@ -115,7 +113,7 @@ runs the checker, which classifies every leg, evaluates every check, writes
 | `run-gate5.sh`       | Geometry, meshes and styleboxes.                                                                                                                         |
 | `run-gate55.sh`      | Materials and shaders.                                                                                                                                   |
 | `run-gate6.sh`       | A full scene at presentation size, canvas layers, HD, live cadence, soak and perf legs.                                                                  |
-| `run-gate7.sh`       | The browser receivers (web export and GSW) replaying the other gates' sources, live legs, benches and device legs.                                       |
+| `run-gate7.sh`       | Core checks on native recordings, native pacing checks and replay benchmarks.                                                                            |
 | `run-gate8.sh`       | Late-join adoption, compressed and float textures, delivery variants, host cache, presentation size, canvas groups, particles, multimesh, item metadata. |
 
 Native runners share one shape:
@@ -138,30 +136,21 @@ mise exec -- pnpm exec tsx --conditions=development \
   render-stream/scripts/check-gate0.ts --out <evidence dir>
 ```
 
-### Gate 7 (browser receivers)
+### Gate 7
 
-`run-gate7.sh` takes `--legs <group,...>` (`g7-0` … `g7-6`, `g7-55`, `g7-8` file groups; `g7-lc`,
-`g7-r`, `g7-k` live lifecycle, pacing and soak groups; `g7-dev` device legs; `g7-bench` decode/apply
-benches; `g7-p` the perf matrix) and:
+`run-gate7.sh --legs <group,...>` runs the shared core checks on recordings (`g7-0` through
+`g7-5`), the native pace fixture (`g7-dev`), or the native replay benchmark (`g7-bench`).
+Use `--live` with `g7-r` for live pacing or `g7-p` for the presentation matrix.
 
-- `--receiver native|gsw|web` limits a run to one receiver; `--web-core rust` is the web export's
-  core.
-- `--make-sources` first runs the native gates that produce the sources it replays (cached, see
-  below); `--source gate0=/abs/run,...` names existing source runs instead.
-- `--live` runs the groups' live legs; `--credit-window 1|2` sets the live credit window.
-- `--plan-only` writes the plan (`<out>/<group>/plan.json`) without running anything.
-- `--bundle`, `--gsw-bundle` and `--rs-build` point at prebuilt receivers; otherwise the runner
-  builds what it needs.
-- Device legs need **both** `--env device` and `--device <id>`; either alone is a usage error, and
-  without them no device arm is selected. `<id>` names an entry in `../fixtures/gate7-devices.json`,
-  which supplies the phone's adb serial, model and GPU; a session refuses a phone whose serial or
-  model does not match (`device-provenance`). Fill in your own phone's serial there; the harness
-  attaches to Chrome on the phone over adb, it never launches it. Without a device, every
-  `dev-` arm is reported `not-run`.
+- `--make-sources` runs the native gates that produce the source recordings and caches the results.
+  Use `--source gate0=/abs/run,...` to supply existing runs.
+- `--credit-window 1|2` sets the credit window for live runs.
+- `--plan-only` writes the run plans without launching an engine.
 
 Browsers are the repo-pinned Chromium revision (`lib/browser-harness.ts`, checked by sha256), kept
 under `~/.cache/godot-render-stream/ms-playwright/` (`RS_PRIVATE_BROWSERS_DIR` overrides). The
-harness never downloads a browser. Its own self-test is `test/self-test-browser-harness.ts`.
+harness never downloads a browser. The `g55s` leg runs `test/self-test-browser-harness.ts`
+before checking screen copies in the client.
 
 ### Other runners
 
@@ -292,7 +281,7 @@ Most runs need none of these; runners set what their legs need.
 | `RS_LEG_SHARDS=N`                                              | Run file-mode legs on N parallel workers, each with its own gamescope (gates 0–3 and gate 7 file groups; default serial).          |
 | `RS_FAST_FRAMES=all\|host\|receiver`, `RS_FAST_FRAMES_MAX_FPS` | Run allowlisted live correctness legs unthrottled (default off; 61..1000 fps, default 240).                                        |
 | `RS_SABOTAGE_TIER=skip`                                        | Skip sabotage legs; their checks are reported skipped-by-tier.                                                                     |
-| `RS_SMOKE_LEGS`, `GATE7_SMOKE_LEGS`                            | The smoke tier's leg selection (set by `validate-increment.sh`).                                                                   |
+| `RS_SMOKE_LEGS`                                                | The smoke tier's leg selection (set by `validate-increment.sh`).                                                                   |
 | `RS_SKIP_TIMING_GROUPS=1`                                      | Skip exclusive-lock timing groups (set only by the hosted-runner workflow).                                                        |
 | `RS_SOURCE_CACHE=0`                                            | Do not look up or publish gate 7 sources in the cache.                                                                             |
 | `GATE7_CREDIT_WINDOW`                                          | The live credit window for gate 7 runs (same as `--credit-window`).                                                                |

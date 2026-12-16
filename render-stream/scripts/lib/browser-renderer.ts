@@ -1,7 +1,5 @@
-// The CI-only software-renderer allowance for gate 7's browser legs.
-// Dependency-free: browser-harness.ts uses it to pick the launch flags and to judge
-// the renderer string, and the checkers' browser-provenance echoes (gate7-adapters.ts,
-// gate7b-adapters.ts, gate7-gsw.ts) use it to re-judge each leg's provenance.json.
+// The CI-only software-renderer allowance used by browser-harness.ts to pick launch flags
+// and check the renderer string.
 //
 // The default is the D9 refusal: a browser leg must render on ANGLE + NVIDIA + Vulkan (the local
 // GPU). GitHub-hosted runners have no GPU, so there, and only there, an explicit
@@ -144,14 +142,12 @@ export function legProvenanceProblems(
 
 /** The browser-provenance echo's criterion text. The NVIDIA wording is byte-for-byte the D9 one. */
 export function provenanceCriterion(
-  kind: "web" | "gsw",
   allowance: RendererAllowance | null,
 ): string {
-  const who = kind === "web" ? "every web leg's" : "every gsw leg's";
   const renderer = allowance
     ? `ANGLE on Vulkan on the CI-declared software renderer ${allowance.renderer} (GitHub-hosted runner, RS_BROWSER_PROVENANCE)`
     : "ANGLE, NVIDIA and Vulkan";
-  return `Q6/D9: ${who} browser names ${renderer}, holds no Wayland fd, had DISPLAY/WAYLAND_DISPLAY unset and is the recorded chromium-1223 binary`;
+  return `Q6/D9: every gsw leg's browser names ${renderer}, holds no Wayland fd, had DISPLAY/WAYLAND_DISPLAY unset and is the recorded chromium-1223 binary`;
 }
 
 /** The echo's pass detail. */

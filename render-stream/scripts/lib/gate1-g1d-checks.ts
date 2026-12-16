@@ -282,7 +282,7 @@ function frameLines(log: LiveLogLine[] | undefined): Map<number, LiveLogLine> {
  * frame, or, when it fell in the gap between two windows, the next one. The stall is wall-clock
  * (RS_RECEIVER_STALL ms) and a window gap is 7 frames, so the recovery frame is 487-497 against
  * step 3's window starting at 487: a runner a few percent slower than 60 frames/s lands it in the
- * gap (G7w2c; g7-55 `native-legs@web` "no stall recovery evidence" on hosted runners). */
+ * gap. */
 export function postStallStepOf(
   windows: readonly ShotWindow[],
   recoveryFrame: number,
@@ -1187,7 +1187,7 @@ export function resyncInFlight(
 //     in the resync line's `discarded` ("never at window 1: nothing is later"), and sets
 //     `c.resync`; the next send is full (`const bool full = !c.has_base || c.resync`). The late
 //     in-flight seqs' own resyncs then find no slot and are logged credited:false, ignored:"stale".
-//   receiver, receiver/receiver.gd `_refuse_for_resync` and web/gsw-receiver/live.ts
+//   receiver, receiver/receiver.gd `_refuse_for_resync`
 //     `refuseForResync`: the first transaction in the resync step's window is refused, and while
 //     awaiting the full one every patch is refused the same way (skipped "resync", unapplied, a
 //     resync message instead of the applied ack) until a full transaction arrives.

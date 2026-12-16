@@ -25,71 +25,7 @@
 # G6C_LEGS (runner environment, optional): a CSV of the legs to run (development); unset: all of
 # G6C_ALL_LEGS.
 #
-# G7r: the same legs with receiver kinds, never forked.
-#   - Under GATE7_LIVE_KIND=web|gsw (lib/legs.sh; run-gate7.sh --live --legs g7-r) every receiver
-#     of a leg is that browser (run_browser_receiver), unless the leg marks it native
-#     (G6C_RECEIVER_NATIVE=1: dual-native's /6 receiver). A browser is rAF-bound (Q9), so where a
-#     native receiver runs at --max-fps 60 a browser gets --max-fps 0 (G6C_RECV60); the browser
-#     legs get no /proc sampler (the curl request is not the receiver; browser memory is G7k's).
-#   - G6C_G7R_LEGS run only when named in G6C_LEGS, so a gate 6 run is what it was:
-#       phase-60-r1..r5            rate-60's configuration, five runs (Q9 `phase-60`)
-#       phase-60-late-poll-r1..r5  the same with RS_RECEIVER_LATE_POLL=1 (native and web)
-#       dual-native                uncapped, 2 connections: receiver-a the run's receiver (a
-#                                  browser on /7 under GATE7_LIVE_KIND), receiver-b native on /6
-#       sabotage-ack-on-receipt    gsw: GRC_PUBLISH_FPS=60, every payload inline, the receiver at
-#                                  30 acking `submitted` from onmessage
-#                                  (RS_RECEIVER_SABOTAGE=ack-on-receipt)
-#   - `constrained` under GATE7_LIVE_KIND has bearer authorization (GRC_LIVE_AUTH=token), so the
-#     browser's payload GETs are preflighted and the proxy can time the preflights.
-#
-# G7v (run-gate7.sh --live --legs g7-dev): the phone
-# legs `dev-<base>-r<N>` (r0 the discarded warmup), named only in G6C_LEGS, one receiver kind and
-# one credit window per run (GATE7_LIVE_KIND, GATE7_CREDIT_WINDOW). <base>:
-#   pace | scene | hd                  the Q13d workloads: fixtures/gate7-pace (realtime), gate6-scene
-#                                      and gate6-hd (animate, `rate` timeline), GRC_PUBLISH_FPS=60,
-#                                      host --max-fps 60, receiver --max-fps 0 (hd: 1920x1080)
-#   gpu-headroom-<workload>            the same with RS_RECEIVER_DRAW_REPEAT=2 (gsw)
-#   maxfps60-scene                     scene with the receiver at --max-fps 60 (web, report-only)
-#   sabotage-ack-on-receipt-scene      scene, RS_RECEIVER_SABOTAGE=ack-on-receipt (gsw)
-#   sabotage-draw-repeat-8-<workload>  RS_RECEIVER_DRAW_REPEAT=8 (gsw)
-#   soak-<workload>                    G7V_SOAK_S (600) of the workload after a 60-s warmup
-#   sabotage-soak-leak-gl-textures-<workload>  the soak with RS_RECEIVER_SABOTAGE=leak-gl-textures
-#   startup-cold | startup-warm        scene from a fresh tab / the same tab again (device:
-#                                      RS_RECEIVER_DEV_KEEP_TAB/RS_RECEIVER_DEV_WARM; desktop:
-#                                      G7k's profile copy, RS_RECEIVER_CACHE_MODE=warm)
-# Every scene and hd timeline is shifted G7V_TIME_OFFSET_S (default 12) later
-# (RS_FIXTURE_TIME_OFFSET_S), and pace quits at 30 + that, so a receiver that connects late (the
-# web export on a phone connects slowly) still streams the whole measured window, which check-gate7.ts
-# places at the connection's first host timeline line + 6 s (20 s; a soak 60 s + G7V_SOAK_S). The
-# receiver gets the harness words RS_RECEIVER_DEV_PROBE (`1`, or `fit` under G7V_ENV=device: the
-# keep-rule CSS fit, Q13a) and, on the device, RS_RECEIVER_DEV_SAMPLE (`light`; a soak `soak`).
-# Scene and hd legs get G6c's rendered reference of the host's step-11 freeze state afterwards
-# (dev-presence); pace's step log carries its final position instead.
-#
-# VS5b (viewport-surface phone cost, run-gate7.sh G7V_LEGS=vp-<workload>): a leg `dev-vp-<workload>`
-# (no -r suffix) is one A/B sweep, gsw only, into $G6C/dev-vp-<workload>/:
-#   <workload>  draw-active | draw-idle | vfx6: fixtures/viewport-perf (RS_FIXTURE_VP_SCENE draw or
-#               vfx6, RS_FIXTURE_VP_PHASE active or idle), 1920x1080, GRC_STREAM_VERSION=16
-#   host/       ONE headless live host (GRC_VIEWPORTS=on, GRC_PUBLISH_FPS=60, --max-fps 60) that
-#               serves every A/B arm in turn and quits when the sweep touches host/quit
-#   <arm>/      for each arm of G7V_VP_ARMS (default A1,B1,B2,A2, back to back): a browser
-#               receiver at RS_RECEIVER_PROTOCOL=16, --resolution 1920x1080, receiver --max-fps 0,
-#               that stops itself RS_RECEIVER_LIVE_STOP_S=G7V_VP_STOP_S (default 32) after its
-#               session; A arms with the client's viewports on (the default), B arms with
-#               RS_RECEIVER_VIEWPORTS=off (the client's `viewports: false`): same host process,
-#               same wire. <arm>/host links to ../host, so lib/gate7v-checks.ts loadDevLeg reads
-#               the arm as a dev leg (its connection is found by stream id); dev-leg.json carries
-#               the arm, its order and its client/host viewports; identity.json the served build
-#               (lib/gate7-vp-phone.sh vp_identity_json)
-#   H/          G7V_VP_HOST_OFF=1: after the A/B arms, a reference arm on its own host
-#               (H/host, GRC_VIEWPORTS=off), client viewports on
-# On a device (G7V_ENV=device) every arm gets RS_RECEIVER_DEV_SAMPLE=vp (PSS and gfxinfo before and
-# after, topResumedActivity every 10 s) and a fresh Chrome: before it, Chrome is opened on
-# about:blank and the browser daemon restarted (lib/legs.sh gate7_daemon_restart); after it, also
-# when the receiver failed, the daemon (its page server, tabs and adb reverses) is stopped FIRST
-# and then Chrome force-stopped (<arm>/chrome-stop.json). run-gate7.sh holds the phone lock for
-# the whole sweep and force-stops Chrome again when run-gate6.sh exits.
-
+# Gate 7 also runs the native phase and credit-window checks through this helper.
 G6C_DIR_NAME="rates"
 # Q6c's rate timeline runs 30 s of game time; a host gets this long to quit.
 G6C_HOST_TIMEOUT_S=120
@@ -131,247 +67,9 @@ G6C_G7R_LEGS+=(sabotage-constrained-window-overrun)
 # (live-disconnected, a replay-failure class instead of delivery-violation).
 G6C_OVERRUN_RATE_BYTES_PER_S=250000
 G6C_OVERRUN_QUIT_S=110
-G7V_PACE_DIR="$(cd "$SCENE_FIXTURE_DIR/../gate7-pace" && pwd)"
-G7V_VP_DIR="$(cd "$SCENE_FIXTURE_DIR/../viewport-perf" && pwd)"
-G7V_VP_STOP_S="${G7V_VP_STOP_S:-32}"
-G7V_VP_ARMS="${G7V_VP_ARMS:-A1,B1,B2,A2}"
-# A vp host's game-time cap (it normally quits on host/quit long before).
-G7V_VP_HOST_MAX_S="${G7V_VP_HOST_MAX_S:-1800}"
-# shellcheck source=gate7-vp-phone.sh
-source "$(dirname "${BASH_SOURCE[0]}")/gate7-vp-phone.sh"
-G7V_TIME_OFFSET_S="${G7V_TIME_OFFSET_S:-12}"
-G7V_SOAK_S="${G7V_SOAK_S:-600}"
-# The receiver's --max-fps where G6c's native receiver runs at 60: rAF-bound in a browser (Q9).
 G6C_RECV60=60
-[ -n "${GATE7_LIVE_KIND:-}" ] && G6C_RECV60=0
-# Under GATE7_LIVE_KIND: the next g6c_start_receiver stays native (reset by it).
 G6C_RECEIVER_NATIVE=0
 
-# g6c_dev_legs: the dev-* legs G6C_LEGS names, in its order.
-g6c_dev_legs() {
-	local leg
-	[ -n "${G6C_LEGS:-}" ] || return 0
-	for leg in ${G6C_LEGS//,/ }; do
-		case "$leg" in
-		dev-*) echo "$leg" ;;
-		esac
-	done
-}
-
-# g6c_dev_leg <leg>: one G7v leg (header). Sets G6C_DEV_REF_<n> for the references pass.
-G6C_DEV_REFS=()
-g6c_dev_leg() {
-	local leg="$1" base workload offset="$G7V_TIME_OFFSET_S" recv_fps="$G6C_RECV60" fixture D port
-	local probe=1 sample="" soak=0 timeout_save="$G6C_HOST_TIMEOUT_S" recv_timeout_save="$G6C_RECEIVER_TIMEOUT_S"
-	local rendered_save="$RENDERED_TIMEOUT_S" run
-	local -a host_env=() recv_env=() recv_args=()
-	case "$leg" in
-	dev-vp-*)
-		g6c_dev_vp_sweep "$leg"
-		return 0
-		;;
-	esac
-	base="${leg#dev-}"
-	run="${base##*-r}"
-	base="${base%-r[0-9]}"
-	if [ "${G7V_ENV:-desktop}" = device ]; then
-		probe=fit
-		sample=light
-	fi
-	case "$base" in
-	pace | scene | hd) workload="$base" ;;
-	gpu-headroom-*)
-		workload="${base#gpu-headroom-}"
-		recv_env+=(RS_RECEIVER_DRAW_REPEAT=2)
-		;;
-	maxfps60-scene)
-		workload=scene
-		recv_fps=60
-		;;
-	sabotage-ack-on-receipt-scene)
-		workload=scene
-		recv_env+=(RS_RECEIVER_SABOTAGE=ack-on-receipt)
-		;;
-	sabotage-draw-repeat-8-*)
-		workload="${base#sabotage-draw-repeat-8-}"
-		recv_env+=(RS_RECEIVER_DRAW_REPEAT=8)
-		;;
-	soak-* | sabotage-soak-leak-gl-textures-*)
-		workload="${base##*-}"
-		soak=1
-		offset=$((G7V_SOAK_S + 90))
-		[ -n "$sample" ] && sample=soak
-		case "$base" in sabotage-*) recv_env+=(RS_RECEIVER_SABOTAGE=leak-gl-textures) ;; esac
-		;;
-	startup-cold | startup-warm)
-		workload=scene
-		offset=0
-		if [ "$base" = startup-warm ]; then
-			if [ "${G7V_ENV:-desktop}" = device ]; then
-				[ "$run" != 0 ] && recv_env+=(RS_RECEIVER_DEV_WARM=1)
-				[ "$run" != 5 ] && recv_env+=(RS_RECEIVER_DEV_KEEP_TAB=1)
-			elif [ "$run" != 0 ]; then
-				recv_env+=(RS_RECEIVER_CACHE_DIR="$G6C/dev-startup-warm-r0/receiver/cache" RS_RECEIVER_CACHE_MODE=warm)
-			fi
-		fi
-		;;
-	*)
-		echo "run-gate6: g6c: unknown G7v leg $leg" >&2
-		return 0
-		;;
-	esac
-	case "$workload" in
-	pace)
-		fixture="$G7V_PACE_DIR"
-		host_env=(RS_FIXTURE_TIME=realtime RS_FIXTURE_QUIT_TIME=$((30 + offset)))
-		;;
-	scene)
-		fixture="$SCENE_FIXTURE_DIR"
-		host_env=(RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=rate RS_FIXTURE_TIME_OFFSET_S="$offset")
-		;;
-	hd)
-		fixture="$HD_FIXTURE_DIR"
-		host_env=(RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=rate RS_FIXTURE_TIME_OFFSET_S="$offset")
-		recv_args=(--resolution 1920x1080)
-		;;
-	*)
-		echo "run-gate6: g6c: $leg: unknown workload $workload" >&2
-		return 0
-		;;
-	esac
-	recv_env+=(RS_RECEIVER_DEV_PROBE="$probe")
-	# G7k's soak cap on the received tap (both receivers): a phone's browser cannot hold an hd or
-	# soak leg's whole tap (GSW's blob read fails on a large tap in a phone's browser), and no dev check reads it.
-	recv_env+=(RS_RECEIVER_RECEIVED_MAX_BYTES=1048576)
-	[ -n "$sample" ] && recv_env+=(RS_RECEIVER_DEV_SAMPLE="$sample")
-	G6C_HOST_TIMEOUT_S=$((offset + 120))
-	G6C_RECEIVER_TIMEOUT_S=$((offset + 150))
-	RENDERED_TIMEOUT_S=$((offset + 150))
-	D="$G6C/$leg"
-	echo "run-gate6: g6c: $leg ($workload, offset ${offset} s, receiver --max-fps $recv_fps${recv_env[*]:+, ${recv_env[*]}})"
-	g6c_start_host "$D/host" "$fixture" 60 GRC_PUBLISH_FPS=60 "${host_env[@]}"
-	port="$G6C_PORT"
-	G6C_RECEIVER_ENV=("${recv_env[@]}")
-	g6c_start_receiver "$D/receiver" "$port" "$recv_fps" ${recv_args[@]+"${recv_args[@]}"}
-	g6c_wait_receiver "$D/receiver" "$G6C_RECEIVER_PID"
-	g6c_finish_host "$D/host"
-	printf '{"leg":"%s","base":"%s","run":%s,"workload":"%s","time_offset_s":%s,"soak":%s,"soak_s":%s,"receiver_max_fps":%s,"env":"%s","receiver_words":"%s"}\n' \
-		"$leg" "$base" "$run" "$workload" "$offset" "$([ "$soak" = 1 ] && echo true || echo false)" "$G7V_SOAK_S" \
-		"$recv_fps" "${G7V_ENV:-desktop}" "${recv_env[*]}" >"$D/dev-leg.json"
-	[ "$workload" != pace ] && G6C_DEV_REFS+=("$leg:$workload")
-	G6C_HOST_TIMEOUT_S="$timeout_save"
-	G6C_RECEIVER_TIMEOUT_S="$recv_timeout_save"
-	RENDERED_TIMEOUT_S="$rendered_save"
-}
-
-# VS5b: g6c_dev_vp_host <dir> <on|off> <scene> <phase>: the sweep's live host (header "VS5b").
-g6c_dev_vp_host() {
-	local dir="$1" viewports="$2" scene="$3" phase="$4"
-	local -a env=(GRC_STREAM_VERSION=16 GRC_VIEWPORTS="$viewports" RS_FIXTURE_VP_SCENE="$scene"
-		RS_FIXTURE_QUIT_TIME="$G7V_VP_HOST_MAX_S" RS_FIXTURE_QUIT_FILE="$dir/quit")
-	[ -n "$phase" ] && env+=(RS_FIXTURE_VP_PHASE="$phase")
-	rm -f "$dir/quit"
-	G6C_HOST_TIMEOUT_S=$((G7V_VP_HOST_MAX_S + 60))
-	g6c_start_host "$dir" "$G7V_VP_DIR" 60 GRC_PUBLISH_FPS=60 "${env[@]}"
-	vp_identity_json "$GATE7_BUNDLE_DIR" "$EXTENSION" >"$dir/identity.json"
-}
-
-# g6c_dev_vp_quit_host <dir>: touches <dir>/quit (the fixture quits at its next check) and waits.
-g6c_dev_vp_quit_host() {
-	[ -n "${G6C_HOST_PID:-}" ] || return 0
-	: >"$1/quit"
-	G6C_HOST_TIMEOUT_S=60
-	g6c_finish_host "$1"
-}
-
-# g6c_dev_vp_arm <sweep dir> <arm> <order> <host dir> <workload> <host viewports>: one arm.
-g6c_dev_vp_arm() {
-	local S="$1" arm="$2" order="$3" host="$4" workload="$5" host_vp="$6" A client=on probe=1
-	local -a recv_env=()
-	A="$S/$arm"
-	mkdir -p "$A"
-	[ "$host" = "$A/host" ] || ln -sfn "../host" "$A/host"
-	case "$arm" in B*) client=off ;; esac
-	recv_env=(RS_RECEIVER_PROTOCOL=16 RS_RECEIVER_LIVE_STOP_S="$G7V_VP_STOP_S" RS_RECEIVER_RECEIVED_MAX_BYTES=1048576)
-	[ "$client" = off ] && recv_env+=(RS_RECEIVER_VIEWPORTS=off)
-	if [ "${G7V_ENV:-desktop}" = device ]; then
-		probe=fit
-		recv_env+=(RS_RECEIVER_DEV_SAMPLE=vp)
-		if [ -z "${GATE7_DAEMON_PID:-}" ]; then
-			# The daemon attaches only to Chrome's own socket: never (re)start it before that is up.
-			if ! vp_chrome_start "$A/chrome-start.log" "$arm"; then
-				echo "Chrome's @chrome_devtools_remote never appeared after the relaunch (see chrome-start.log)" >"$A/chrome-start-failed.txt"
-				echo "run-gate6: g6c: $arm: Chrome's @chrome_devtools_remote never appeared; stopping the sweep (see $A/chrome-start.log)" >&2
-				exit 1
-			fi
-			vp_event "daemon restart ($arm)"
-			gate7_daemon_restart
-		fi
-	fi
-	recv_env+=(RS_RECEIVER_DEV_PROBE="$probe")
-	vp_identity_json "$GATE7_BUNDLE_DIR" "$EXTENSION" >"$A/identity.json"
-	printf '{"leg":"%s","base":"vp-%s","run":%s,"workload":"vp-%s","arm":"%s","order":%s,"viewports_client":%s,"viewports_host":"%s","time_offset_s":0,"soak":false,"soak_s":0,"receiver_max_fps":0,"stop_after_s":%s,"env":"%s","receiver_words":"%s","started_at":"%s"}\n' \
-		"dev-vp-$workload-$arm" "$workload" "$order" "$workload" "$arm" "$order" "$([ "$client" = on ] && echo true || echo false)" \
-		"$host_vp" "$G7V_VP_STOP_S" "${G7V_ENV:-desktop}" "${recv_env[*]}" "$(date -u +%FT%T.%3NZ)" >"$A/dev-leg.json"
-	echo "run-gate6: g6c: dev-vp-$workload $arm (client viewports $client, host $host_vp, ${recv_env[*]})"
-	G6C_RECEIVER_TIMEOUT_S=$((G7V_VP_STOP_S + 150))
-	RENDERED_TIMEOUT_S=$((G7V_VP_STOP_S + 150))
-	G6C_RECEIVER_ENV=("${recv_env[@]}")
-	g6c_start_receiver "$A/receiver" "$G6C_PORT" 0 --resolution 1920x1080
-	g6c_wait_receiver "$A/receiver" "$G6C_RECEIVER_PID"
-	if [ "${G7V_ENV:-desktop}" = device ]; then
-		# The page's server and the adb reverses first, then Chrome (the phone rule).
-		gate7_daemon_stop
-		vp_chrome_stop "$A/chrome-stop.json"
-	fi
-	# The host frees the connection slot (GRC_LIVE_MAX_CONNECTIONS=1) before the next arm.
-	sleep 2
-}
-
-# g6c_dev_vp_sweep <leg>: one VS5b sweep (header "VS5b").
-g6c_dev_vp_sweep() {
-	local leg="$1" workload scene phase="" S i=0 arm timeout_save="$G6C_HOST_TIMEOUT_S"
-	local recv_timeout_save="$G6C_RECEIVER_TIMEOUT_S" rendered_save="$RENDERED_TIMEOUT_S"
-	workload="${leg#dev-vp-}"
-	case "$workload" in
-	draw-active) scene=draw phase=active ;;
-	draw-idle) scene=draw phase=idle ;;
-	vfx6) scene=vfx6 ;;
-	*)
-		echo "run-gate6: g6c: unknown vp workload $workload (draw-active, draw-idle, vfx6)" >&2
-		return 0
-		;;
-	esac
-	S="$G6C/$leg"
-	mkdir -p "$S"
-	if [ "${GATE7_LIVE_KIND:-}" != gsw ]; then
-		echo "viewport surfaces are drawn by the gsw receiver only (GATE7_LIVE_KIND=${GATE7_LIVE_KIND:-native})" >"$S/skipped.txt"
-		echo "run-gate6: g6c: $leg skipped: gsw only" >&2
-		return 0
-	fi
-	printf '{"schema":"render-stream-gate7-vp-sweep/1","leg":"%s","workload":"%s","scene":"%s","phase":"%s","arms":"%s","host_off":%s,"stop_after_s":%s,"env":"%s","credit_window":%s,"started_at":"%s"}\n' \
-		"$leg" "$workload" "$scene" "$phase" "$G7V_VP_ARMS" "$([ "${G7V_VP_HOST_OFF:-0}" = 1 ] && echo true || echo false)" \
-		"$G7V_VP_STOP_S" "${G7V_ENV:-desktop}" "${GATE7_CREDIT_WINDOW:-2}" "$(date -u +%FT%T.%3NZ)" >"$S/sweep.json"
-	echo "run-gate6: g6c: $leg sweep (arms $G7V_VP_ARMS, host-off ${G7V_VP_HOST_OFF:-0})"
-	g6c_dev_vp_host "$S/host" on "$scene" "$phase"
-	for arm in ${G7V_VP_ARMS//,/ }; do
-		i=$((i + 1))
-		g6c_dev_vp_arm "$S" "$arm" "$i" "$S/host" "$workload" on
-	done
-	g6c_dev_vp_quit_host "$S/host"
-	if [ "${G7V_VP_HOST_OFF:-0}" = 1 ]; then
-		i=$((i + 1))
-		mkdir -p "$S/H"
-		g6c_dev_vp_host "$S/H/host" off "$scene" "$phase"
-		g6c_dev_vp_arm "$S" H "$i" "$S/H/host" "$workload" off
-		g6c_dev_vp_quit_host "$S/H/host"
-	fi
-	G6C_HOST_TIMEOUT_S="$timeout_save"
-	G6C_RECEIVER_TIMEOUT_S="$recv_timeout_save"
-	RENDERED_TIMEOUT_S="$rendered_save"
-}
-
-# GPU stress needs the env opt-in or an explicit leaf selection (G6C_LEGS / --legs).
 g6c_wanted() {
 	case "$1" in
 	gpu-heavy | rate-uncapped)
@@ -469,15 +167,6 @@ g6c_start_receiver() {
 	if [ "${#extra_env[@]}" -gt 0 ]; then
 		LEG_ENV+=("${extra_env[@]}")
 	fi
-	if [ -n "${GATE7_LIVE_KIND:-}" ] && [ "$native" != 1 ]; then
-		# G7r: the browser receiver of this kind, with the native leg's words (lib/legs.sh).
-		run_browser_receiver "$dir" bg -- "$BINARY" --path "$RECEIVER_DIR" --rendering-driver opengl3 \
-			--display-driver x11 --max-fps "$fps" "$@"
-		G6C_RECEIVER_PID="$BG_PID"
-		EXTRA_CHILD_PIDS+=("$BG_PID")
-		echo "run-gate6: ${dir#"$OUT"/} $GATE7_LIVE_KIND browser receiver (--max-fps $fps)"
-		return 0
-	fi
 	if [ "$GATE7_CREDIT_WINDOW" = 2 ] && [ "$native" != 1 ]; then
 		# G7q: a native receiver at credit window 2 speaks /7 (render-stream/6 has no window);
 		# dual-native's receiver-b (G6C_RECEIVER_NATIVE=1) stays /6 at window 1.
@@ -564,11 +253,6 @@ g6c_wait_receiver() {
 	done
 	wait_owned "$pid" 5
 	[ "$ticks" -ge $((G6C_RECEIVER_TIMEOUT_S * 10)) ] && WAIT_EXIT=124
-	if [ -f "$dir/native-argv.txt" ] && [ -s "$dir/exit-code.txt" ] && [ "$WAIT_EXIT" != 124 ]; then
-		# G7r: a browser receiver; the daemon wrote the receiver's own exit code.
-		echo "run-gate6: ${dir#"$OUT"/} exit=$(cat "$dir/exit-code.txt") ($GATE7_LIVE_KIND browser receiver)"
-		return 0
-	fi
 	echo "$WAIT_EXIT" >"$dir/exit-code.txt"
 	echo "run-gate6: ${dir#"$OUT"/} exit=$WAIT_EXIT"
 }
@@ -856,25 +540,17 @@ run_g6c() {
 			echo "run-gate6: g6c: $leg SKIPPED (gpu stress: opt-in)"
 		fi
 	done
-	for leg in "${G6C_ALL_LEGS[@]}" "${G6C_G7R_LEGS[@]}" $(g6c_dev_legs); do
+	for leg in "${G6C_ALL_LEGS[@]}" "${G6C_G7R_LEGS[@]}"; do
 		if g6c_wanted "$leg"; then
 			echo "$leg" >>"$G6C/legs-run.txt"
 		fi
 	done
-	if g6c_dev_legs | grep -q '^dev-pace'; then
-		LEG_ENV=()
-		run_headless "$G6C/import/pace-fixture" none -- mise exec -- godot --headless --path "$G7V_PACE_DIR" --import
-	fi
-	if g6c_dev_legs | grep -q '^dev-vp-'; then
-		LEG_ENV=()
-		run_headless "$G6C/import/vp-fixture" none -- mise exec -- godot --headless --path "$G7V_VP_DIR" --import
-	fi
 	# G7r: which receiver ran the legs (lib/gate7r-checks.ts reads it).
 	# G7q: a --credit-window 2 run records its window (absent at 1: the file is what it was).
 	g6c_window_json=""
 	[ "$GATE7_CREDIT_WINDOW" = 2 ] && g6c_window_json=',"credit_window":2'
 	# G7gd: no web_core/native_core any more (the Rust core is the only one).
-	printf '{"kind":"%s"%s}\n' "${GATE7_LIVE_KIND:-native}" "$g6c_window_json" >"$G6C/receiver-kind.json"
+	printf '{"kind":"native"%s}\n' "$g6c_window_json" >"$G6C/receiver-kind.json"
 
 	echo "run-gate6: bringing up private gamescope 640x360 for g6c legs"
 	gs_start 640 360 "$OUT/gamescope-g6c"
@@ -943,7 +619,7 @@ run_g6c() {
 		fi
 	done
 	if g6c_wanted dual-native; then
-		echo "run-gate6: g6c: dual-native (uncapped, GRC_LIVE_MAX_CONNECTIONS=2; receiver-a ${GATE7_LIVE_KIND:-native} --max-fps $G6C_RECV60, receiver-b native --max-fps 60)"
+		echo "run-gate6: g6c: dual-native (uncapped, GRC_LIVE_MAX_CONNECTIONS=2; receiver-a native --max-fps $G6C_RECV60, receiver-b native --max-fps 60)"
 		D="$G6C/dual-native"
 		local dual_a dual_b
 		g6c_start_host "$D/host" "$SCENE_FIXTURE_DIR" 60 RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=rate \
@@ -976,14 +652,6 @@ run_g6c() {
 		echo "run-gate6: g6c: constrained (GRC_PUBLISH_FPS=60, through throttle-proxy constrained)"
 		G6C_HOST_ENV=(GRC_PUBLISH_FPS=60)
 		G6C_PROXY=1
-		if [ -n "${GATE7_LIVE_KIND:-}" ]; then
-			# G7r (Q9 "plus preflight latency reported"): bearer authorization, as a deployed browser
-			# receiver has it. Only the Authorization header makes a browser's GET non-simple, so
-			# without it there is no CORS preflight to measure (the token travels in the page's
-			# fragment, lib/gate7-live-legs.ts).
-			G6C_HOST_ENV+=(GRC_LIVE_AUTH=token)
-			G6C_RECEIVER_ENV=(RS_RECEIVER_TOKEN_FILE="$G6C/constrained/host/evidence/live-token")
-		fi
 		g6c_leg constrained 60 "$G6C_RECV60"
 	fi
 	if g6c_wanted sabotage-constrained-ignore-credit; then
@@ -1014,17 +682,6 @@ run_g6c() {
 		g6c_leg sabotage-constrained-window-overrun 60 60
 	fi
 
-	# G7v: the dev legs, in G6C_LEGS order, then their scene references (hd: below).
-	for leg in $(g6c_dev_legs); do
-		g6c_dev_leg "$leg"
-	done
-	local dev_ref
-	for dev_ref in ${G6C_DEV_REFS[@]+"${G6C_DEV_REFS[@]}"}; do
-		[ "${dev_ref#*:}" = scene ] || continue
-		echo "run-gate6: g6c: ${dev_ref%%:*}/reference (the host's step-11 freeze state, file timeline)"
-		g6c_reference "$G6C/${dev_ref%%:*}" "$SCENE_FIXTURE_DIR" RS_FIXTURE_VARIANT=animate
-	done
-
 	for leg in "${G6C_ALL_LEGS[@]}" "${G6C_G7R_LEGS[@]}"; do
 		case "$leg" in
 		rate-baseline | gpu-heavy) continue ;;
@@ -1035,20 +692,6 @@ run_g6c() {
 	done
 	gs_teardown "$OUT/gamescope-g6c"
 	GS_RUN_DIR=""
-
-	if printf '%s\n' ${G6C_DEV_REFS[@]+"${G6C_DEV_REFS[@]}"} | grep -q ':hd$'; then
-		echo "run-gate6: bringing up private gamescope 1920x1080 for the G7v hd references"
-		gs_start 1920 1080 "$OUT/gamescope-g6c-dev-hd"
-		g6c_session_display_proof "$G6C/display-socket-proof-dev-1920x1080.json"
-		for dev_ref in "${G6C_DEV_REFS[@]}"; do
-			[ "${dev_ref#*:}" = hd ] || continue
-			echo "run-gate6: g6c: ${dev_ref%%:*}/reference (gate6-hd animate, the host's step-11 freeze state)"
-			G6C_REFERENCE_ARGS=(--resolution 1920x1080)
-			g6c_reference "$G6C/${dev_ref%%:*}" "$HD_FIXTURE_DIR" RS_FIXTURE_VARIANT=animate
-		done
-		gs_teardown "$OUT/gamescope-g6c-dev-hd"
-		GS_RUN_DIR=""
-	fi
 
 	if g6c_wanted gpu-heavy; then
 		echo "run-gate6: bringing up private gamescope 1920x1080 for g6c gpu-heavy"

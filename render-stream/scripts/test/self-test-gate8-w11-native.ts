@@ -17,7 +17,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { nativeLeg, W11_GSW_LEGS } from "../gate8-w11-tool";
+import { nativeLeg, W11_LEGS } from "../gate8-w11-tool";
 import {
   messagesPerTransaction,
   NATIVE_HONEST,
@@ -73,7 +73,7 @@ const records = async (name: string) =>
 
 // 2
 {
-  const planned = new Set(W11_GSW_LEGS.map(nativeLeg));
+  const planned = new Set(W11_LEGS.map(nativeLeg));
   for (const leg of [
     ...NATIVE_HONEST,
     ...NATIVE_TWINS.flat(),
@@ -84,7 +84,7 @@ const records = async (name: string) =>
       `${leg} is planned by gate8-w11-tool.ts native-plan`,
     );
   assert(
-    planned.size === W11_GSW_LEGS.length,
+    planned.size === W11_LEGS.length,
     "one native leg per GSW leg, no two alike",
   );
   assert(

@@ -1,7 +1,5 @@
 // GRT4a: a checker judging a gate 7 view never writes into the source the view links to
-// (lib/gate0-checks.ts checkerDiffDir). G7q's g7-web-gdscript run failed with EACCES when the
-// gate 1 checker wrote native-view/<leg>/receiver/diff/step-0.png through the view's symlink into a
-// read-only source-cache entry. Synthetic: a read-only "cache entry" with a receiver leg, a view
+// (lib/gate0-checks.ts checkerDiffDir). The test uses a read-only cache entry with a receiver leg, a view
 // linking that leg, and a native run's own leg; the diff is written the way computeCheckpoints
 // writes it (mkdir + compareRgbaBuffers' diffPath).
 //

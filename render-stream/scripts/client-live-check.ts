@@ -20,7 +20,7 @@
 //   remount-no-growth  the renderer RSS after each dispose + GC is within --rss-tolerance of the
 //                      first dispose's
 //   heap-baseline      every mount's wasm heap starts at the first mount's (a fresh instance)
-//   page-is-package-only  the page bundle has no web/gsw-receiver/ input
+//   page-is-package-only  the page bundle uses the client package and shared browser support
 //   cold-rss (reported, not gating)  the renderer RSS after each dispose (and the purge) within
 //                      --rss-tolerance of the level before the first mount. It fails by a one-time
 //                      ~220 MiB of [anon:partition_alloc] that the first stream leaves in the
@@ -43,6 +43,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import sharp from "../../packages/browser-harness/src/sharp";
+import { STAT_FIELDS } from "../../packages/render-stream-client/src/abi";
+import type { RenderStreamEndpoint } from "../../packages/render-stream-client/src/index";
+import type { ClientCheckPage } from "../web/client-check/page";
 import {
   BACKGROUND_THROTTLING_ARGS,
   BROWSER_LAUNCH_ARGS,
@@ -51,6 +54,12 @@ import {
   HarnessServer,
   launchHarnessBrowser,
 } from "./lib/browser-harness";
+import {
+  LIFECYCLE_CASES,
+  type LifecycleCase,
+  runClientLifecycle,
+} from "./lib/client-lifecycle";
+import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
@@ -129,6 +138,28 @@ interface Stats {
 async function main(): Promise<number> {
   const a = args();
   const dir = resolve(a.dir);
+  const finalShot = a["final-shot"];
+  const sabotages = a.sabotage?.split(",").filter(Boolean) ?? [];
+  const residency = a.residency === "on";
+  for (const name of sabotages)
+    if (
+      !["no-predict-reset", "arena-upload", "rebuild-reupload"].includes(name)
+    )
+      throw new Error(`client-live-check: unknown sabotage ${name}`);
+  const lifecycle = a.lifecycle as LifecycleCase | undefined;
+  if (lifecycle && !LIFECYCLE_CASES.includes(lifecycle))
+    throw new Error(`client-live-check: unknown lifecycle case ${lifecycle}`);
+  const soak = a.soak;
+  if (soak && !["on", "no-evict"].includes(soak))
+    throw new Error("client-live-check: --soak must be on or no-evict");
+  const instrumented = residency || sabotages.length > 0;
+  const shotSize = finalShot?.match(/^([1-9]\d*)x([1-9]\d*)$/);
+  if (finalShot !== undefined && !shotSize)
+    throw new Error("client-live-check: --final-shot must be WIDTHxHEIGHT");
+  if (instrumented && !shotSize)
+    throw new Error(
+      "client-live-check: --residency and --sabotage require --final-shot",
+    );
   const mountsN = Number(a.mounts ?? 5);
   const firstS = Number(a["first-s"] ?? 20);
   const cycleS = Number(a["cycle-s"] ?? 8);
@@ -139,6 +170,8 @@ async function main(): Promise<number> {
       "client-live-check: --protocol must be 11|12|13|14|15|16|18|24",
     );
   const measureS = Number(a["measure-s"] ?? 0);
+  if (soak && measureS === 0)
+    throw new Error("client-live-check: --soak requires --measure-s");
   const cpuThrottle = Number(a["cpu-throttle"] ?? 1);
   const calibrateRafS = Number(a["calibrate-raf-s"] ?? 0);
   if (
@@ -209,6 +242,85 @@ async function main(): Promise<number> {
     "rs_gsw_wasm_client.js",
   ])
     copyFileSync(join(coreDir, f), join(staticDir, "core", f));
+  // A soak isolates budget eviction from the release of superseded and
+  // uploaded payloads. Both arms hold the same bodies until eviction can run.
+  const coreSabotages = soak
+    ? ["ignore-released", ...(soak === "no-evict" ? ["no-evict"] : [])]
+    : sabotages;
+  if (instrumented || soak)
+    writeFileSync(
+      join(staticDir, "core", "live-evidence.js"),
+      `
+export { RENDER_STREAM_CLIENT_GLUE } from "./rs_gsw_wasm_client.js";
+import createGlue from "./rs_gsw_wasm_client.js";
+export default function () {
+  const glue = createGlue();
+  const init = glue.default;
+  let memory;
+  glue.default = async (options) => {
+    const instance = await init(options);
+    memory = instance.memory;
+    return instance;
+  };
+  glue.GswRs = class extends glue.GswRs {
+    constructor(canvas, options) {
+      const o = JSON.parse(options);
+      o.sabotage = ${JSON.stringify(coreSabotages)};
+      if (${Boolean(soak)}) o.memory_budget_bytes = 1048576;
+      super(canvas, JSON.stringify(o));
+      this.uploaded = 0;
+      this.pending = this.rebuild = null;
+      this.evidence = { first: null, rebuilds: [] };
+      if (${residency}) window.__residency = this.evidence;
+      if (${Boolean(soak)}) {
+        window.__soak = () => ({
+          ...JSON.parse(this.residency_json()),
+          wasm_heap_bytes: memory.buffer.byteLength,
+        });
+      }
+    }
+    set_release_uploaded(on) {
+      super.set_release_uploaded(${Boolean(soak)} ? false : on);
+    }
+    live_rebuild() {
+      const before = memory.buffer.byteLength;
+      const result = super.live_rebuild();
+      if (result >= 0) this.rebuild = before;
+      return result;
+    }
+    apply() {
+      const before = memory.buffer.byteLength;
+      const result = super.apply();
+      if (result >= 0) {
+        const seq = new Uint32Array(memory.buffer, this.stats_ptr(), 2)[1];
+        this.pending = { seq, before };
+      }
+      return result;
+    }
+    draw() {
+      const result = super.draw();
+      if (result < 0 || !this.pending) return result;
+      const { seq, before } = this.pending;
+      this.pending = null;
+      const words = new Uint32Array(memory.buffer);
+      const uploads = words[this.stats_ptr() / 4 + ${STAT_FIELDS.indexOf("texture_upload_bytes")}];
+      const { arena, shared } = JSON.parse(this.last_upload_bytes_json());
+      const heapAfter = memory.buffer.byteLength;
+      this.evidence.first ??= { seq, uploads, arena, shared, heapBefore: before, heapAfter };
+      if (this.rebuild !== null) {
+        this.evidence.rebuilds.push({
+          seq, uploads, uploadsBefore: this.uploaded, heapBefore: this.rebuild, heapAfter,
+        });
+        this.rebuild = null;
+      }
+      this.uploaded += uploads;
+      return result;
+    }
+  };
+  return glue;
+}
+`,
+    );
   const coreBuild = JSON.parse(
     readFileSync(join(coreDir, "build.json"), "utf8"),
   );
@@ -235,7 +347,7 @@ async function main(): Promise<number> {
     logLevel: "warning",
   });
   const inputs = Object.keys(bundle.metafile?.inputs ?? {});
-  const harnessInputs = inputs.filter((p) => p.includes("gsw-receiver/"));
+  const harnessInputs = unexpectedClientPageInputs(inputs, PAGE_DIR);
 
   const server = new HarnessServer({
     staticRoot: staticDir,
@@ -282,7 +394,144 @@ async function main(): Promise<number> {
       reasons: prov.reasons,
       renderer: prov.renderer,
     };
+    if (lifecycle) {
+      const result = await runClientLifecycle(
+        page,
+        `${origin}/index.html`,
+        lifecycle,
+        {
+          endpoint: {
+            url: a.ws,
+            resourceBase: a.http,
+            token: null,
+            protocol: protocol as RenderStreamEndpoint["protocol"],
+            presentation: [640, 360],
+          },
+          core: {
+            glueUrl: "/core/rs_gsw_wasm_client.js",
+            wasmUrl: "/core/rs_gsw_wasm_bg.wasm",
+            expectedTree,
+          },
+          creditWindow: 1,
+          creditStage: "applied",
+          applyOn: "frame",
+          // Compare the transaction with its payloads, as in the blocking receiver check.
+          resourceHoldMs: 5000,
+        },
+        dir,
+      );
+      report.lifecycle = result;
+      return prov.ok && harnessInputs.length === 0 ? 0 : 1;
+    }
     const cdp = await page.context().newCDPSession(page);
+    if (shotSize) {
+      const width = Number(shotSize[1]);
+      const height = Number(shotSize[2]);
+      await page.setViewportSize({ width, height });
+      await page.addStyleTag({
+        content: `canvas { width: ${width}px; height: ${height}px; }`,
+      });
+      const connections = new Set<string>();
+      const socketErrors: string[] = [];
+      let subprotocol: string | undefined;
+      const resyncs: { seq: number; reason: string }[] = [];
+      let submittedSeq: number | undefined;
+      await cdp.send("Network.enable");
+      cdp.on("Network.webSocketCreated", ({ requestId, url }) => {
+        if (url === a.ws) connections.add(requestId);
+      });
+      cdp.on("Network.webSocketFrameError", ({ requestId, errorMessage }) => {
+        if (connections.has(requestId)) socketErrors.push(errorMessage);
+      });
+      cdp.on(
+        "Network.webSocketHandshakeResponseReceived",
+        ({ requestId, response }) => {
+          if (connections.has(requestId))
+            subprotocol = Object.entries(response.headers).find(
+              ([name]) => name.toLowerCase() === "sec-websocket-protocol",
+            )?.[1];
+        },
+      );
+      cdp.on("Network.webSocketFrameSent", ({ requestId, response }) => {
+        if (!connections.has(requestId) || response.opcode !== 1) return;
+        const message = JSON.parse(response.payloadData);
+        if (message.type === "resync")
+          resyncs.push({ seq: message.seq, reason: message.reason });
+        if (message.type === "ack" && message.stage === "submitted")
+          submittedSeq = message.seq;
+      });
+      await page.evaluate(
+        (options) =>
+          (window as unknown as { __rsc: ClientCheckPage }).__rsc.mount(
+            options,
+          ),
+        {
+          endpoint: {
+            url: a.ws,
+            resourceBase: a.http,
+            token: null,
+            protocol: protocol as RenderStreamEndpoint["protocol"],
+            presentation: [width, height] as [number, number],
+          },
+          core: {
+            glueUrl: instrumented
+              ? "/core/live-evidence.js"
+              : "/core/rs_gsw_wasm_client.js",
+            wasmUrl: "/core/rs_gsw_wasm_bg.wasm",
+            expectedTree,
+          },
+          creditWindow,
+          creditStage,
+          applyOn,
+          ...(viewports === "off" ? { viewports: false } : {}),
+          // Measure the apply that owns the textures, as in a blocking replay.
+          ...(residency ? { resourceHoldMs: 5000 } : {}),
+        },
+      );
+      await page.waitForFunction(
+        () =>
+          (window as unknown as { __rsc: ClientCheckPage }).__rsc.statuses.some(
+            ({ kind }) => kind === "ended" || kind === "failed",
+          ),
+        undefined,
+        { timeout: 60_000 },
+      );
+      const { statuses, stats } = await page.evaluate(() => {
+        const client = (window as unknown as { __rsc: ClientCheckPage }).__rsc;
+        return { statuses: client.statuses, stats: client.stats() };
+      });
+      const ended = statuses.some(({ kind }) => kind === "ended");
+      const firstFrame = statuses.some(
+        (s) => s.kind === "streaming" && s.firstFrame,
+      );
+      if (firstFrame)
+        await page
+          .locator("canvas")
+          .screenshot({ path: join(dir, "final.png") });
+      Object.assign(report, {
+        subprotocol,
+        socket_errors: socketErrors,
+        ended,
+        first_frame: firstFrame,
+        resyncs,
+        submitted_seq: submittedSeq,
+        statuses,
+        stats,
+        residency: residency
+          ? await page.evaluate(
+              () => (window as Window & { __residency?: unknown }).__residency,
+            )
+          : undefined,
+      });
+      return prov.ok &&
+        harnessInputs.length === 0 &&
+        firstFrame &&
+        ended &&
+        !statuses.some(({ kind }) => kind === "failed") &&
+        subprotocol === `render-stream.${protocol}`
+        ? 0
+        : 1;
+    }
     if (measureS > 0) {
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpuThrottle });
       const browserCdp = await launched.browser.newBrowserCDPSession();
@@ -369,7 +618,9 @@ async function main(): Promise<number> {
             presentation: [1920, 1080],
           },
           core: {
-            glueUrl: "/core/rs_gsw_wasm_client.js",
+            glueUrl: soak
+              ? "/core/live-evidence.js"
+              : "/core/rs_gsw_wasm_client.js",
             wasmUrl: "/core/rs_gsw_wasm_bg.wasm",
             expectedTree,
           },
@@ -390,17 +641,32 @@ async function main(): Promise<number> {
         { timeout: 30_000 },
       );
       if (calibrateRafS > 0) await startRaf();
-      const timeline: { t_ms: number; stats: Stats | null }[] = [];
+      const timeline: {
+        t_ms: number;
+        stats: Stats | null;
+        residency?: unknown;
+      }[] = [];
       const start = Date.now();
-      while (Date.now() - start < measureS * 1000) {
+      const sample = async () => {
         const stats = await page.evaluate(() =>
           (
             window as unknown as { __rsc: { stats(): Stats | null } }
           ).__rsc.stats(),
         );
-        timeline.push({ t_ms: Date.now() - start, stats });
+        const residency = soak
+          ? await page.evaluate(() =>
+              (window as unknown as { __soak(): unknown }).__soak(),
+            )
+          : undefined;
+        timeline.push({ t_ms: Date.now() - start, stats, residency });
+      };
+      while (Date.now() - start < measureS * 1000) {
+        await sample();
         await sleep(1000);
       }
+      // The soak compares the final heap with its baseline. Sample after the
+      // deadline so the one-second sampling interval cannot shorten the window.
+      if (soak) await sample();
       if (calibrateRafS > 0) report.streaming_raf = await stopRaf();
       const shot = await page.screenshot({ path: join(dir, "presence.png") });
       const { data, info } = await sharp(shot)
@@ -728,7 +994,7 @@ async function main(): Promise<number> {
     checks.push({
       id: "page-is-package-only",
       passed: harnessInputs.length === 0,
-      detail: `${inputs.length} bundle inputs, ${harnessInputs.length} from web/gsw-receiver/`,
+      detail: `${inputs.length} bundle inputs, ${harnessInputs.length} from unrelated browser pages`,
     });
     report.checks = checks;
     for (const c of checks)

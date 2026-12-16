@@ -1,39 +1,8 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
-// Self-test for G7p (lib/gate7p-checks.ts, lib/gate7p-device.ts, render-stream-report/2 in
-// lib/render-stream-report.ts), driven with synthetic values only. Each check has a passing case and
-// the failing case a sabotage would produce:
-//
-//  1. report-valid: a complete /2 report validates; each of these breaks it, naming the rule: no
-//     provenance.env, a native receiver with a browser block, a wrong receiver_clock, gpu_complete
-//     "measured" on the web export, presented measured, a missing /2 stage, a device row built on
-//     another bundle (stale-build, D28), a device row without env.device, an invalid repeat averaged
-//     into its row's summary, and an unknown schema.
-//  2. report-complete: g7pScenarios lists Q12's matrix per kind and window (window 2: scene-rate-60
-//     only; native has no hd or constrained scenario).
-//  3. repeat-stability: covFindings names every metric above 10 % CoV, and a scenario with no
-//     aggregate is a failure.
-//  4. device-rows-present: deviceRowProblems passes a complete g31 set; fails on a missing row, a
-//     missing control row (pace, scene), a wrong build sha, a missing env.device block, and when every
-//     row was omitted; an omission that names a missing row satisfies it.
-//  5. lib/gate7p-device.ts: the Q13b watchdog marks hidden time, a rAF gap over 250 ms and a warm phone
-//     invalid; loadDeviceRows takes rows from a g7v-summary.json, builds env.device from the legs, pairs
-//     the control run, and omits and names a row whose build is not the report's.
-//  6. after-window-shots: bandedFinalState passes an identical shot, and fails a shot of a frame before
-//     step 11 and one with a pixel beyond Q7's band.
+// Self-test of the rate matrix and render-stream-report/2.
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import sharp from "../../../packages/browser-harness/src/sharp";
-import {
-  covFindings,
-  deviceRowProblems,
-  g7pScenarios,
-  histDist,
-} from "../lib/gate7p-checks";
-import { loadDeviceRows, watchdogReason } from "../lib/gate7p-device";
-import { bandedFinalState } from "../lib/gate7r-checks";
+import { covFindings, g7pScenarios, histDist } from "../lib/gate7p-checks";
 import {
   aggregate,
   type DeviceRow,
@@ -44,10 +13,6 @@ import {
   type ReportRepeat,
   validate,
 } from "../lib/render-stream-report";
-import {
-  makeSelfTestTempDir,
-  removeSelfTestTempDir,
-} from "../lib/self-test-temp";
 
 let failures = 0;
 function expect(name: string, ok: boolean, detail = ""): void {
@@ -71,7 +36,7 @@ const distOf = (status = "measured", p50 = 10) => ({
   source: status === "measured" ? "x" : null,
 });
 
-type Kind = "native" | "web-export" | "gsw-canvas";
+type Kind = "native" | "gsw-canvas";
 
 function repeat(kind: Kind, jitter = 0): Record<string, unknown> {
   const rate = (v: number) => ({
@@ -351,11 +316,6 @@ expect(
   validate(report("native"), { repeats: 5 }).length === 0,
   validate(report("native"), { repeats: 5 }).join("; "),
 );
-expect(
-  "report/2: web validates",
-  validate(report("web-export"), { repeats: 5 }).length === 0,
-  validate(report("web-export"), { repeats: 5 }).join("; "),
-);
 {
   const r = clone(report("gsw-canvas"));
   delete r.provenance.env;
@@ -377,7 +337,7 @@ expect(
   );
 }
 {
-  const r = clone(report("web-export"));
+  const r = clone(report("gsw-canvas"));
   r.provenance.timing.receiver_clock = "Time.get_ticks_usec";
   expect(
     "report/2 sabotage: browser with the engine clock",
@@ -385,11 +345,11 @@ expect(
   );
 }
 {
-  const r = clone(report("web-export"));
+  const r = clone(report("native"));
   for (const s of r.scenarios[0].repeats)
     s.stages.recv_gpu_complete_us = distOf("measured", 5) as ReportDist;
   expect(
-    "report/2 sabotage: gpu_complete measured on the web export",
+    "report/2 sabotage: gpu_complete measured on native",
     has(
       validate(r, { repeats: 5 }),
       /gpu_complete fence exists only for gsw-canvas/,
@@ -529,26 +489,12 @@ expect(
 
 // 2. report-complete
 {
-  const ids = (k: "native" | "web" | "gsw", w: (1 | 2)[]) =>
+  const ids = (k: "native", w: (1 | 2)[]) =>
     g7pScenarios(k, w).map((s) => s.id);
   expect(
     "matrix: native window 1 has no hd or constrained",
     ids("native", [1]).join() ===
       "scene-rate-15,scene-rate-30,scene-rate-60,scene-rate-uncapped-host60,scene-rate-60-cold",
-  );
-  expect(
-    "matrix: web window 1 adds hd native/half and constrained",
-    ids("web", [1]).slice(5).join() ===
-      "hd-native-rate-60,hd-half-rate-60,scene-constrained-60",
-  );
-  expect(
-    "matrix: window 2 is scene-rate-60 only, suffixed",
-    ids("gsw", [2]).join() === "scene-rate-60-w2",
-  );
-  expect(
-    "matrix: native receivers run at 60, browsers rAF-bound",
-    g7pScenarios("native", [1])[0].base.receivers[0].max_fps === 60 &&
-      g7pScenarios("gsw", [1])[0].base.receivers[0].max_fps === 0,
   );
 }
 
@@ -580,339 +526,5 @@ expect(
   );
 }
 
-// 4. device-rows-present
-{
-  const all = [1, 2].flatMap((w) =>
-    ["pace", "scene", "hd"].map((wl) => row(wl, w as 1 | 2)),
-  );
-  const rep = (rows: DeviceRow[], omitted: unknown[] = []) =>
-    ({
-      provenance: report("gsw-canvas").provenance,
-      device_rows: rows,
-      omitted_device_rows: omitted,
-    }) as never;
-  expect(
-    "device rows: complete set passes",
-    deviceRowProblems(rep(all), "gsw", [1, 2]).problems.length === 0,
-    deviceRowProblems(rep(all), "gsw", [1, 2]).problems.join("; "),
-  );
-  expect(
-    "device rows sabotage: missing row",
-    deviceRowProblems(rep(all.slice(1)), "gsw", [1, 2]).problems.some((p) =>
-      /w?1? ?pace|window 1 pace: neither a row nor an omission/.test(p),
-    ),
-  );
-  const named = deviceRowProblems(
-    rep(all.slice(1), [
-      {
-        device_id: "g31",
-        receiver_kind: "gsw-canvas",
-        credit_window: 1,
-        workload: "pace",
-        build_sha256: "b",
-        reason: "older build",
-      },
-    ]),
-    "gsw",
-    [1, 2],
-  );
-  expect(
-    "device rows: an omission that names the row satisfies it",
-    named.problems.length === 0 && /omitted and named/.test(named.detail),
-    named.problems.join("; "),
-  );
-  const noCtl = all.map((r, i) => (i === 0 ? { ...r, control: null } : r));
-  expect(
-    "device rows sabotage: no desktop control row",
-    deviceRowProblems(rep(noCtl), "gsw", [1, 2]).problems.some((p) =>
-      /no desktop control row/.test(p),
-    ),
-  );
-  const stale = all.map((r, i) =>
-    i === 1
-      ? { ...r, build: { bundle_sha256: "c".repeat(64), source: "x" } }
-      : r,
-  );
-  expect(
-    "device rows sabotage: build differs from the report's",
-    deviceRowProblems(rep(stale), "gsw", [1, 2]).problems.some((p) =>
-      /is not the report's/.test(p),
-    ),
-  );
-  const noEnv = all.map((r, i) =>
-    i === 2 ? { ...r, env: { ...r.env, device: null } } : r,
-  );
-  expect(
-    "device rows sabotage: no env.device block",
-    deviceRowProblems(rep(noEnv), "gsw", [1, 2]).problems.some((p) =>
-      /no env.device block/.test(p),
-    ),
-  );
-  const allOmitted = ["pace", "scene", "hd"].flatMap((wl) =>
-    [1, 2].map((w) => ({
-      device_id: "g31",
-      receiver_kind: "gsw-canvas",
-      credit_window: w,
-      workload: wl,
-      build_sha256: "b",
-      reason: "older build",
-    })),
-  );
-  expect(
-    "device rows sabotage: every row omitted fails (the build moved)",
-    deviceRowProblems(rep([], allOmitted), "gsw", [1, 2]).problems.some((p) =>
-      /re-run the g31 rows/.test(p),
-    ),
-  );
-  const wrongDev = all.map((r, i) =>
-    i === 0 ? { ...r, device_id: "g86" as never } : r,
-  );
-  expect(
-    "device rows sabotage: wrong device_id",
-    deviceRowProblems(rep(wrongDev), "gsw", [1, 2]).problems.some((p) =>
-      /device_id g86/.test(p),
-    ),
-  );
-}
-
-// 5. gate7p-device
-expect(
-  "watchdog: clean repeat",
-  watchdogReason(
-    {
-      hidden_ms: 0,
-      max_raf_gap_ms: 150,
-      thermal_before: "none",
-      thermal_after: "none",
-    },
-    true,
-  ) === null,
-);
-expect(
-  "watchdog: hidden time",
-  /hidden 40 ms/.test(
-    watchdogReason({ hidden_ms: 40, max_raf_gap_ms: 20 }, true) ?? "",
-  ),
-);
-expect(
-  "watchdog: rAF gap over 250 ms",
-  /rAF gap 289 ms/.test(
-    watchdogReason({ hidden_ms: 0, max_raf_gap_ms: 289 }, true) ?? "",
-  ),
-);
-expect(
-  "watchdog: a warm phone",
-  /thermal_after light/.test(
-    watchdogReason(
-      {
-        hidden_ms: 0,
-        max_raf_gap_ms: 20,
-        thermal_before: "none",
-        thermal_after: "light",
-      },
-      true,
-    ) ?? "",
-  ),
-);
-expect(
-  "watchdog: a desktop control is not judged on thermals",
-  watchdogReason(
-    { hidden_ms: 0, max_raf_gap_ms: 20, thermal_after: null },
-    false,
-  ) === null,
-);
-
-const tmp = makeSelfTestTempDir(join(tmpdir(), "g7p-self-"));
-try {
-  const b64 = (o: unknown) =>
-    Buffer.from(JSON.stringify(o)).toString("base64url");
-  async function leg(
-    dir: string,
-    name: string,
-    sha: string,
-    window: number,
-  ): Promise<void> {
-    const r = join(
-      dir,
-      "gate6",
-      `dev-g31-gsw-w${window}`,
-      "rates",
-      name,
-      "receiver",
-    );
-    await mkdir(r, { recursive: true });
-    await writeFile(
-      join(r, "page-config.json"),
-      JSON.stringify({
-        url: `http://x/gsw-bundle/receiver.html?env=${b64({ env: { RS_RECEIVER_BUILD_SHA256: sha, RS_RECEIVER_CREDIT_WINDOW: String(window) } })}`,
-      }),
-    );
-    await writeFile(
-      join(r, "provenance.json"),
-      JSON.stringify({
-        facts: {
-          serial: "S",
-          model: "moto g31",
-          manufacturer: "motorola",
-          androidRelease: "12",
-          chromeVersion: "Chrome/154",
-          conditions: { batteryPct: 100, thermalStatus: "none" },
-          page: { innerWidth: 828, innerHeight: 330, devicePixelRatio: 2.625 },
-        },
-      }),
-    );
-    await writeFile(
-      join(r, "device.json"),
-      JSON.stringify({
-        isolation: "browser-context",
-        conditions_before: { batteryPct: 100, thermalStatus: "none" },
-        conditions_after: { batteryPct: 100, thermalStatus: "none" },
-      }),
-    );
-  }
-  const srow = (
-    leg_: string,
-    run: number,
-    window: number,
-    extra: Record<string, unknown> = {},
-  ) => ({
-    provenance_env: {
-      kind: leg_.startsWith("ctl") ? "desktop" : "device",
-      device_id: leg_.startsWith("ctl") ? null : "g31",
-      panel: { raf_interval_p50_us: 17000, mode_hz: 59, mode_source: "raf" },
-    },
-    receiver_kind: "gsw-canvas",
-    credit_window: window,
-    leg: leg_,
-    run,
-    stages: { drawn_hz: 55 },
-    phase_class: null,
-    device: {
-      hidden_ms: 0,
-      max_raf_gap_ms: 40,
-      thermal_before: "none",
-      thermal_after: "none",
-      ...extra,
-    },
-    startup: null,
-  });
-  const dev = join(tmp, "g7v-dev");
-  const ctl = join(tmp, "g7v-ctl");
-  await mkdir(dev, { recursive: true });
-  await mkdir(ctl, { recursive: true });
-  const rows = [1, 2, 3].map((r) =>
-    srow("dev-g31:pace", r, 1, r === 3 ? { max_raf_gap_ms: 289 } : {}),
-  );
-  rows.push(srow("dev-g31:startup-warm", 1, 1) as never);
-  await writeFile(
-    join(dev, "g7v-summary.json"),
-    JSON.stringify({ schema: "x", device_rows: rows }),
-  );
-  for (let r = 1; r <= 3; r++) await leg(dev, `dev-pace-r${r}`, BUNDLE, 1);
-  await writeFile(
-    join(ctl, "g7v-summary.json"),
-    JSON.stringify({ schema: "x", device_rows: [srow("ctl:pace", 1, 1)] }),
-  );
-  const loaded = await loadDeviceRows([dev, ctl], () => BUNDLE);
-  const lr = loaded.rows[0];
-  expect(
-    "loadDeviceRows: one row, device g31, env.device from the legs",
-    loaded.rows.length === 1 &&
-      lr.device_id === "g31" &&
-      lr.env.device?.model === "moto g31" &&
-      lr.env.device?.viewport === "828x330@2.625",
-    JSON.stringify(loaded.rows.map((r) => r.env)),
-  );
-  expect(
-    "loadDeviceRows: build sha taken from the legs",
-    lr.build.bundle_sha256 === BUNDLE,
-  );
-  expect(
-    "loadDeviceRows: the watchdog repeat is invalid and not averaged",
-    lr.repeats[2].invalid !== undefined &&
-      lr.summary.valid_repeats === 2 &&
-      lr.summary.invalid_repeats === 1,
-  );
-  expect(
-    "loadDeviceRows: the desktop control row is paired",
-    lr.control?.env.kind === "desktop" && lr.control.repeats.length === 1,
-  );
-  expect(
-    "loadDeviceRows: startup legs are not rows",
-    loaded.startup.length === 1 &&
-      loaded.rows.every((r) => !r.workload.startsWith("startup")),
-  );
-  const other = await loadDeviceRows(
-    [dev, ctl],
-    () => "d".repeat(64),
-    "g31",
-    "web-export",
-  );
-  expect(
-    "loadDeviceRows: rows of another receiver kind are neither shown nor reported omitted",
-    other.rows.length === 0 && other.omitted.length === 0,
-    JSON.stringify(other.omitted),
-  );
-  const moved = await loadDeviceRows([dev, ctl], () => "d".repeat(64));
-  expect(
-    "loadDeviceRows sabotage: a moved build omits and names the row (D28)",
-    moved.rows.length === 0 &&
-      moved.omitted.length === 1 &&
-      /older build/.test(moved.omitted[0].reason) &&
-      moved.omitted[0].build_sha256 === BUNDLE,
-    JSON.stringify(moved.omitted),
-  );
-
-  // 6. after-window-shots
-  async function png(path: string, perturb?: number): Promise<void> {
-    const w = 8,
-      h = 8;
-    const buf = Buffer.alloc(w * h * 4, 100);
-    for (let i = 3; i < buf.length; i += 4) buf[i] = 255;
-    if (perturb) buf[0] += perturb;
-    await mkdir(join(path, ".."), { recursive: true });
-    await sharp(buf, { raw: { width: w, height: h, channels: 4 } })
-      .png()
-      .toFile(path);
-  }
-  const shotDir = join(tmp, "shots");
-  await png(join(shotDir, "ref.png"));
-  await png(join(shotDir, "receiver", "shots", "final-same.png"));
-  await png(join(shotDir, "receiver", "shots", "final-off.png"), 40);
-  const ev = (shot: string, frame: number) =>
-    ({
-      steps: [{ step: 11, applied_frame: 500 }],
-      reference_shot: join(shotDir, "ref.png"),
-      receivers: [
-        {
-          dir: join(shotDir, "receiver"),
-          applied: { shots: [{ final: true, path: shot, frame, seq: 9 }] },
-        },
-      ],
-    }) as never;
-  expect(
-    "after-window-shots: an identical final shot passes",
-    (await bandedFinalState(ev("final-same.png", 520), 0)).problems.length ===
-      0,
-  );
-  expect(
-    "after-window-shots sabotage: a shot of a frame before step 11 fails",
-    (await bandedFinalState(ev("final-same.png", 400), 0)).problems.some((p) =>
-      /before step 11/.test(p),
-    ),
-  );
-  expect(
-    "after-window-shots sabotage: a pixel beyond Q7's band fails",
-    (await bandedFinalState(ev("final-off.png", 520), 0)).problems.some((p) =>
-      /beyond Q7's band/.test(p),
-    ),
-  );
-} finally {
-  removeSelfTestTempDir(tmp);
-}
-
-if (failures > 0) {
-  console.log(`self-test-gate7p: ${failures} failure(s)`);
-  process.exit(1);
-}
-console.log("self-test-gate7p: all passed");
+if (failures === 0) console.log("self-test-gate7p: all passed");
+else process.exitCode = 1;

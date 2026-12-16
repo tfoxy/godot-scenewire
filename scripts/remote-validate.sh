@@ -209,9 +209,7 @@ if d is not None:
     for k, g in sorted((d.get("gates") or {}).items()):
         print(f"  determinism {k:<26} {'agrees' if g.get('ok') else 'DISAGREES'} over {g.get('runs')} runs: "
               f"{g.get('shots')}/{g.get('shots_total')} shots, {g.get('dumps')}/{g.get('dumps_total')} dumps"
-              + (f", {g.get('live_sets')} live content sets" if g.get("live_sets") else "")
-              + (", web pck sha256 drifts (export order; content agrees)" if g.get("build_raw_drift") and g.get("build_content_agree") else "")
-              + (", web pck CONTENT differs" if g.get("build_content_agree") is False else ""))
+              + (f", {g.get('live_sets')} live content sets" if g.get("live_sets") else ""))
     cpus = d.get("cpu_models") or {}
     if cpus:
         print("  runner CPUs: " + "; ".join(f"{k}: {v}" for k, v in sorted(cpus.items())))

@@ -4,7 +4,7 @@
   "provenance": {
     "runs": [49554483916, 49583922290],
     "statistic": "median job minutes (setup included) for labels observed in the named runs; other labels retain their previous values",
-    "weights": "per-group wall of a local native gate 8 run (source cache 5e488685, 2026-11-03, quiet-lock.jsonl spans): native gate 8 groups and g7-8's source share them; g7-8's replay is assumed proportional; g8w11 raised (native 11, g7-8 12) from the leg-shard run 41787988310, whose g8w11 shards ran longest (native 26.8 min, gsw 26.0, web 30.2); all weights retained during this refresh, including g8hint at 0.5, which has not been remeasured",
+    "weights": "Per-group wall of a local native Gate 8 run (source cache 5e488685, 2026-11-03, quiet-lock.jsonl spans). The g8w11 weight was raised to 11 after run 41787988310 (native shard 26.8 min). The g8w11c client coding and residency run took 141.7 seconds locally.",
     "setup_minutes": "median completed rs-setup step minutes per job kind in setup_runs; other kinds retain their previous values",
     "jobs_seen": {
       "bench-instr": 2,
@@ -16,8 +16,6 @@
       "cargo-rs-core-capi": 2,
       "cargo-rs-net": 2,
       "cargo-rust-draw-list": 2,
-      "g7-gsw@g7-0": 2,
-      "g7-web-rust@g7-0": 2,
       "macos-arm64": 2,
       "macos-bundle": 2,
       "macos-equiv": 2,
@@ -51,7 +49,7 @@
     },
     "setup_runs": [49554483916, 49583922290],
     "windows_swap_estimate": "Godot leg times from run 49646484440 plus 7.2 s per leg for other work in the serial step and 1.2 min per job for setup and artifacts. The swap judge is estimated at 1.2 min.",
-    "unobserved_adjustment": "labels not sampled in setup_runs keep their old measured minutes with the old per-kind setup replaced by the new one (minutes - old setup_minutes + new setup_minutes); g7live- uses the g7- setup median (same rs-setup inputs)"
+    "unobserved_adjustment": "labels not sampled in setup_runs keep their old measured minutes with the old per-kind setup replaced by the new one (minutes - old setup_minutes + new setup_minutes)"
   },
   "fallback_minutes": [
     ["libcxx-control", 42],
@@ -60,7 +58,6 @@
     ["native-", 11],
     ["native-rust-gate8", 38],
     ["g7-", 18],
-    ["g7live-", 15],
     ["pure", 11]
   ],
   "setup_minutes": [
@@ -68,7 +65,6 @@
     ["", 0.5],
     ["native-", 2.0],
     ["g7-", 2.8],
-    ["g7live-", 2.8],
     ["pure", 1.2],
     ["bench-instr", 3.5],
     ["capture", 10.3],
@@ -98,32 +94,6 @@
     "cargo-rs-core": 4.0,
     "cargo-rs-core-capi": 4.5,
     "cargo-rs-net": 3.2,
-    "g7-gsw@g7-0": 8.1,
-    "g7-gsw@g7-1": 10.4,
-    "g7-gsw@g7-2": 13.2,
-    "g7-gsw@g7-3": 12.8,
-    "g7-gsw@g7-4": 11.1,
-    "g7-gsw@g7-5": 10.1,
-    "g7-gsw@g7-55": 10.5,
-    "g7-gsw@g7-6": 19.9,
-    "g7-gsw@g7-8": 26.8,
-    "g7-web-rust@g7-0": 6.1,
-    "g7-web-rust@g7-1": 11.7,
-    "g7-web-rust@g7-2": 12.9,
-    "g7-web-rust@g7-3": 10.5,
-    "g7-web-rust@g7-4": 13.1,
-    "g7-web-rust@g7-5": 9.1,
-    "g7-web-rust@g7-55": 12.5,
-    "g7-web-rust@g7-6": 31.2,
-    "g7-web-rust@g7-8": 30.7,
-    "g7live-gsw@g7-2": 10.9,
-    "g7live-gsw@g7-5": 9.4,
-    "g7live-gsw@g7-55": 8.2,
-    "g7live-gsw@g7-8": 10.3,
-    "g7live-web-rust@g7-2": 15.2,
-    "g7live-web-rust@g7-5": 10.7,
-    "g7live-web-rust@g7-55": 11.1,
-    "g7live-web-rust@g7-8": 9.7,
     "native-rust-gate-minus1": 2.2,
     "native-rust-gate0": 2.6,
     "native-rust-gate1": 3.5,
@@ -192,7 +162,8 @@
         "g8id2": 0.9,
         "g8rec1": 0.2,
         "g8hint": 0.5,
-        "g8vp": 0.6
+        "g8vp": 0.6,
+        "g8w11c": 2.4
       },
       "together": [
         ["g8mm", "g8pt"],
@@ -234,59 +205,6 @@
           ["g8t", "g8a", "g8h", "g8f", "g8m", "g8kp", "g8kc", "g8l"],
           ["*"]
         ]
-      }
-    },
-    "g7-gsw@g7-8": {
-      "groups": {
-        "from": "render-stream/scripts/run-gate7.sh",
-        "var": "G8_FILE_LEGS"
-      },
-      "fixed_minutes": 3,
-      "weights": {
-        "g8t": 0.8,
-        "g8a": 0.6,
-        "g8h": 0.4,
-        "g8f": 0.2,
-        "g8m": 0.4,
-        "g8kp": 2.6,
-        "g8ku": 1.2,
-        "g8c": 0.4,
-        "g8cg": 0.5,
-        "g8w11": 12,
-        "g8mm": 1.0,
-        "g8pt": 2.6
-      },
-      "together": [["g8mm", "g8pt"]],
-      "partitions": {
-        "2": [["g8w11", "g8c", "g8cg", "g8m"], ["*"]],
-        "3": [["g8w11"], ["g8kp", "g8ku", "g8t", "g8f", "g8h"], ["*"]]
-      }
-    },
-    "g7-web-rust@g7-8": {
-      "groups": {
-        "from": "render-stream/scripts/run-gate7.sh",
-        "var": "G8_FILE_LEGS"
-      },
-      "fixed_minutes": 4,
-      "weights": {
-        "g8t": 0.8,
-        "g8a": 0.6,
-        "g8h": 0.4,
-        "g8f": 0.2,
-        "g8m": 0.4,
-        "g8kp": 2.6,
-        "g8ku": 1.2,
-        "g8c": 0.4,
-        "g8cg": 0.5,
-        "g8w11": 12,
-        "g8mm": 1.0,
-        "g8pt": 2.6
-      },
-      "together": [["g8mm", "g8pt"]],
-      "why_parts": "g8kp and g8ku are not in the web view (gate7b-adapters.ts GATE8_FILE_GROUPS): a part never holds only them",
-      "partitions": {
-        "2": [["g8w11", "g8c", "g8cg", "g8m"], ["*"]],
-        "3": [["g8w11"], ["g8kp", "g8ku", "g8t", "g8f", "g8h"], ["*"]]
       }
     }
   }

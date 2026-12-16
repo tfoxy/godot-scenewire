@@ -14,15 +14,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import sharp from "../../../packages/browser-harness/src/sharp";
 import { canonicalEqual } from "../lib/gate1-checks";
-import { pckContentDigest } from "../lib/godot-pck";
 import {
-  BUILD_CONTENT_PREFIX,
-  buildContentMap,
   canonicalForm,
   compareRuns,
   digestRun,
   mask,
-  maskDump,
 } from "../lib/remote-determinism";
 import {
   makeSelfTestTempDir,
@@ -94,7 +90,7 @@ async function makeRun(dir: string, s: RunSpec) {
       JSON.stringify({
         session_id: s.session,
         ...(s.build
-          ? { receiver: { kind: "web-export", build_sha256: s.build } }
+          ? { receiver: { kind: "native", build_sha256: s.build } }
           : {}),
         recording: {
           path: `${s.root}/receiver/recording.rs2`,
@@ -409,13 +405,13 @@ try {
     ),
     "digests: canonicalForm decides exactly what canonicalEqual decides",
   );
-  async function digested(specs: Partial<RunSpec>[], builds = {}) {
+  async function digested(specs: Partial<RunSpec>[]) {
     const files: string[] = [];
     for (const [i, sp] of specs.entries()) {
       const d = join(tmp, `s${n}`, `r${i + 1}`);
       await makeRun(d, { session: `sess${i}`, root: `/runner/v${i}`, ...sp });
       const f = join(tmp, `s${n}`, `r${i + 1}.digest.json`);
-      await writeFile(f, JSON.stringify(await digestRun(d, builds)));
+      await writeFile(f, JSON.stringify(await digestRun(d)));
       files.push(f);
     }
     n++;
@@ -486,119 +482,16 @@ try {
   const dgMiss = await digested([{}, { dropShot: true }]);
   expect(!dgMiss.ok, "digests: a missing shot disagrees");
 
-  // R3: a web-export receiver's process_frame is load timing; a native receiver's stays compared
-  const webA = {
-    receiver: { kind: "web-export" },
-    transactions: [{ seq: 1, process_frame: 9 }],
-  };
-  const webB = {
-    receiver: { kind: "web-export" },
-    transactions: [{ seq: 1, process_frame: 10 }],
-  };
-  const natB = {
-    receiver: { kind: "native" },
-    transactions: [{ seq: 1, process_frame: 10 }],
-  };
-  const natA = {
-    receiver: { kind: "native" },
-    transactions: [{ seq: 1, process_frame: 9 }],
-  };
-  expect(
-    canonicalEqual(maskDump(webA), maskDump(webB)) &&
-      !canonicalEqual(maskDump(natA), maskDump(natB)) &&
-      !canonicalEqual(
-        maskDump(webA),
-        maskDump({ ...webB, transactions: [{ seq: 2, process_frame: 10 }] }),
-      ),
-    "maskDump: a web-export receiver's process_frame is masked, a native one's and every other field compared",
-  );
-
-  // R3: a web pck's build_sha256 is compared by CONTENT (Godot 4.5.1's export order varies across
-  // machines; the entries do not). Records with the same entries in another data order agree.
-  const entries = [
-    { path: "res://rs_wire.gdc", size: 900, md5: "aa" },
-    { path: "res://rs_rust_applier.gdc", size: 700, md5: "bb" },
-    { path: "res://ext/rs_core.gdextension", size: 300, md5: "cc" },
-  ];
-  const record = (sha256: string, files: typeof entries, content?: string) => ({
-    schema: "render-stream-web-build/1",
-    pck: { sha256, ...(content ? { content_sha256: content } : {}), files },
-  });
-  const reordered = [entries[2], entries[0], entries[1]];
-  expect(
-    pckContentDigest(entries) === pckContentDigest(reordered) &&
-      pckContentDigest(entries) !==
-        pckContentDigest([
-          { ...entries[0], md5: "ab" },
-          entries[1],
-          entries[2],
-        ]) &&
-      pckContentDigest(entries) !==
-        pckContentDigest([
-          { ...entries[0], size: 901 },
-          entries[1],
-          entries[2],
-        ]) &&
-      pckContentDigest(entries) !== pckContentDigest(entries.slice(1)),
-    "pckContentDigest: entry order does not matter; a changed md5, size or a missing entry does",
-  );
-  const sameContent = buildContentMap([
-    record("pck-raw-a", entries, pckContentDigest(entries)),
-    record("pck-raw-b", reordered), // a record from before content_sha256: recomputed
-  ]);
-  const drift = await digested(
-    [{ build: "pck-raw-a" }, { build: "pck-raw-b" }],
-    sameContent,
-  );
-  expect(
-    drift.ok &&
-      drift.build_identity?.raw_drift === true &&
-      drift.build_identity.content_agree &&
-      JSON.stringify(drift.build_identity.raw) ===
-        JSON.stringify([["pck-raw-a"], ["pck-raw-b"]]),
-    "build identity: two raw pck digests with one content agree; the raw drift is reported as info",
-  );
   const unmapped = await digested([
-    { build: "pck-raw-a" },
-    { build: "pck-raw-b" },
+    { build: "native-build-a" },
+    { build: "native-build-b" },
   ]);
   expect(
     !unmapped.ok &&
       unmapped.dump_rows.find((r) => r.path === "receiver/applied.json")
         ?.fields?.[0]?.path === "receiver.build_sha256",
-    "build identity: without build records build_sha256 is compared raw (never masked)",
+    "build identity: different native build digests disagree",
   );
-  const otherContent = buildContentMap([
-    record("pck-raw-a", entries),
-    record("pck-raw-c", [{ ...entries[0], md5: "ff" }, entries[1], entries[2]]),
-  ]);
-  const real = await digested(
-    [{ build: "pck-raw-a" }, { build: "pck-raw-c" }],
-    otherContent,
-  );
-  const realRow = real.dump_rows.find(
-    (r) => r.path === "receiver/applied.json",
-  );
-  expect(
-    !real.ok &&
-      real.build_identity?.content_agree === false &&
-      realRow?.fields?.[0]?.path === "receiver.build_sha256" &&
-      realRow.fields[0].values.every((v) =>
-        v.startsWith(`"${BUILD_CONTENT_PREFIX}`),
-      ),
-    "build identity: two builds whose pck contents differ disagree, named by content digest",
-  );
-  let threw = false;
-  try {
-    buildContentMap([record("pck-raw-a", entries, "0".repeat(64))]);
-  } catch {
-    threw = true;
-  }
-  expect(
-    threw,
-    "build identity: a record whose content_sha256 is not its entry list's is refused",
-  );
-
   // R3: a stall leg's shot set follows when credit resumes: listed live-timed, not compared
   const stallDirs: string[] = [];
   for (const [i, seqs] of [
@@ -633,7 +526,6 @@ try {
   // difference in a leg that replays a deterministic capture still disagrees.
   for (const [leg, timed] of [
     ["g8ku/pending", true],
-    ["g8ku-web/web-pending", true],
     ["g8l/basis/replay", true],
     ["g8ku/receiver", false],
   ] as const) {

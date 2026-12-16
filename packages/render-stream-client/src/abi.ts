@@ -1,6 +1,5 @@
 // The wasm ABI of `rs-gsw-wasm` (render-stream/web/gsw-rs/src/lib.rs, wasm-bindgen
-// `--target web`): the surface the client and the harness receiver (web/gsw-receiver/) drive, its
-// accept codes and its stats block. The ABI has one owner; the harness imports it from here.
+// `--target web`): the interface used by the client, including accept codes and the stats block.
 
 export interface UploadFallback {
   refused: string[];

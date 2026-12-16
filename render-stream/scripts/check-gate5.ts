@@ -37,8 +37,7 @@ function parseArgs(argv: string[]): { out: string } {
   return { out: resolve(out) };
 }
 
-/** Gate 5's report for the evidence in `out` (every group that ran), unprinted: the CLI below and
- * gate 7's adapter (lib/gate7-gsw-g45.ts, judging a gsw view of a gate 5 run) both call it. */
+/** Gate 5's report for the evidence in `out` (every group that ran), before the CLI prints it. */
 export async function buildGate5Report(
   out: string,
 ): Promise<Awaited<ReturnType<typeof runGate5>>> {

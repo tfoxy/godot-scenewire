@@ -51,7 +51,7 @@ export function quietAcquire(
       mode,
       "--owner",
       // GRT2b: `owner` (default this process) is whose death frees the hold. Concurrent legs of
-      // one process each pass their own owner process (lib/gate7-web-legs.ts legOwner), since a
+      // one process each pass their own owner process, since a
       // second hold owned by this process would only nest in the first.
       String(opts.owner ?? process.pid),
       "--label",

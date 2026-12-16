@@ -25,10 +25,10 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -63,8 +63,7 @@ import {
   summarizeGswBench,
   summarizeNativeBench,
 } from "../lib/gate7-bench-summary";
-import { planGate7Bench, planGate7Dev } from "../lib/gate7-dev-legs";
-import { openDeviceRig } from "../lib/gate7-device-legs";
+import { planGate7Bench } from "../lib/gate7-dev-legs";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -729,43 +728,13 @@ async function main(): Promise<void> {
     );
   }
 
-  // --- 9. Leg selection: --legs g7-dev without --env device runs only ctl- arms.
+  // --- 9. Replay benchmark arm selection.
   {
-    const desktop = planGate7Dev(null, table);
-    check(
-      "g7-dev-desktop-only-ctl",
-      desktop.length > 0 &&
-        desktop.every((l) => l.arm === "ctl" && l.name.startsWith("ctl-")),
-      `${desktop.length} ctl legs`,
-    );
-    const g31 = planGate7Dev("g31", table);
-    const g31Dev = g31.filter((l) => l.arm === "dev");
-    check(
-      "g7-dev-g31-legs",
-      g31Dev.filter((l) => /^dev-(pace|scene|hd)-w[12]-(web|gsw)$/.test(l.name))
-        .length === 12 &&
-        !g31Dev.some((l) => l.name.startsWith("dev-panel-")) &&
-        g31Dev.some((l) => l.name === "dev-soak-hd-gsw" && l.report_only) &&
-        g31Dev.find((l) => l.name === "dev-soak-gsw")?.workload === "scene" &&
-        g31Dev
-          .filter((l) => l.workload === "hd" && /^dev-hd-/.test(l.name))
-          .every((l) => !l.required) &&
-        g31.filter((l) => l.arm === "ctl").length === g31Dev.length,
-      `${g31Dev.length} dev + ${g31.length - g31Dev.length} ctl`,
-    );
-    const g86 = planGate7Dev("g86", table).filter((l) => l.arm === "dev");
-    check(
-      "g7-dev-g86-legs",
-      g86.filter((l) => l.name.startsWith("dev-panel-")).length === 8 &&
-        g86.find((l) => l.name === "dev-soak-gsw")?.workload === "hd" &&
-        !g86.some((l) => l.name.startsWith("dev-soak-hd-")) &&
-        g86.filter((l) => /^dev-hd-/.test(l.name)).every((l) => l.required),
-    );
     const bench = planGate7Bench(null, ["pace-patch"]);
     check(
       "g7-bench-desktop-arms",
       bench.map((l) => l.name).join(",") ===
-        "native-bench-pace-patch,ctl-bench-pace-patch-gsw,ctl-bench-pace-patch-web",
+        "native-bench-pace-patch,ctl-bench-pace-patch-gsw",
     );
     check(
       "g7-bench-device-arms",
@@ -904,7 +873,7 @@ async function main(): Promise<void> {
   const noDevice = tsx([
     benchScript,
     "--arm",
-    "gsw",
+    "gsw-ts",
     "--env",
     "device",
     "--inputs",
@@ -942,22 +911,10 @@ async function main(): Promise<void> {
     [runner, "--legs", "g7-dev", "--plan-only", "--out", join(planOut, "p")],
     { cwd: REPO_ROOT, encoding: "utf8" },
   );
-  let planned: { name: string }[] = [];
-  try {
-    planned = (
-      JSON.parse(
-        readFileSync(join(planOut, "p", "g7-dev", "plan.json"), "utf8"),
-      ) as { legs: { name: string }[] }
-    ).legs;
-  } catch {
-    planned = [];
-  }
   check(
-    "runner-g7-dev-without-env-device-plans-only-ctl",
-    plan.status === 0 &&
-      planned.length > 0 &&
-      planned.every((l) => l.name.startsWith("ctl-")),
-    `${planned.length} legs, exit ${plan.status}`,
+    "runner-g7-dev-native-plan",
+    plan.status === 0 && !existsSync(join(planOut, "p", "g7-dev", "plan.json")),
+    `exit ${plan.status}`,
   );
   const runnerNoDevice = spawnSync(
     "bash",
@@ -979,57 +936,12 @@ async function main(): Promise<void> {
     runnerNoDevice.stderr.trim().split("\n").pop(),
   );
 
-  // --- 12. VS5b: the browser daemon's phone (openDeviceRig) is the one ANDROID_SERIAL names, not
-  // the table's placeholder serial (a real g31 sweep failed with `adb has no device with serial
-  // "PHONESERIAL31"`). A fake g31 under another serial, without a DevTools socket, so the open
-  // stops right after adb selected the phone.
-  {
-    const serial = "ZYFAKE0031";
-    const { bin, root } = makeFakeAdb([{ serial, fixture: "g31" }]);
-    writeFileSync(join(root, serial, "net-unix.txt"), "");
-    const pathDir = tempDir(join(tmpdir(), "rs-vs5b-adb-path-"));
-    symlinkSync(bin, join(pathDir, "adb"));
-    const saved = { ...process.env };
-    process.env.PATH = `${pathDir}:${process.env.PATH ?? ""}`;
-    process.env.GATE7_LIFECYCLE_ENV = "device";
-    process.env.GATE7_DEVICE = "g31";
-    process.env.GATE7_HARNESS_PORT = "45001";
-    process.env.GATE7_HOST_PORT = "45002";
-    const open = async (): Promise<string> =>
-      openDeviceRig(() => {}).then(
-        () => "opened",
-        (e: unknown) => String(e),
-      );
-    try {
-      process.env.ANDROID_SERIAL = serial;
-      const withSerial = await open();
-      check(
-        "daemon-rig-uses-android-serial",
-        /no Chrome DevTools socket on ZYFAKE0031/.test(withSerial) &&
-          readFileSync(join(root, "calls.log"), "utf8").includes(
-            `-s ${serial} `,
-          ),
-        withSerial,
-      );
-      check(
-        "attached-serial-overrides-the-table",
-        withAttachedSerial(G31, { ANDROID_SERIAL: serial }).serial === serial &&
-          withAttachedSerial(G31, {}).serial === G31.serial,
-      );
-      delete process.env.ANDROID_SERIAL;
-      const without = await open();
-      check(
-        "daemon-rig-without-android-serial-names-the-placeholder",
-        without.includes(G31.serial) && /no device with serial/.test(without),
-        without,
-      );
-    } finally {
-      for (const k of Object.keys(process.env))
-        if (!(k in saved)) delete process.env[k];
-      Object.assign(process.env, saved);
-      removeSelfTestTempDir(pathDir);
-    }
-  }
+  const overrideSerial = "ZYFAKE0031";
+  check(
+    "attached-serial-overrides-the-table",
+    withAttachedSerial(G31, { ANDROID_SERIAL: overrideSerial }).serial ===
+      overrideSerial && withAttachedSerial(G31, {}).serial === G31.serial,
+  );
 
   console.log(
     `\nself-test-device-harness: ${passes} passed, ${failures} failed`,

@@ -3,8 +3,7 @@
 
   tier-verdict.py --run DIR [--sabotage-skipped] [--smoke-legs a,b,...] [--runner-rc N] [--self-test]
 
-A run under RS_SABOTAGE_TIER=skip / RS_SMOKE_LEGS / GATE7_SMOKE_LEGS (lib/legs.sh,
-lib/gate7-web-legs.ts) leaves `skipped-by-tier.txt` in every leg directory it did not launch, and a
+A run under RS_SABOTAGE_TIER=skip / RS_SMOKE_LEGS (lib/legs.sh) leaves `skipped-by-tier.txt` in every leg directory it did not launch, and a
 remote run under RS_SKIP_TIMING_GROUPS=1 (lib/legs.sh) leaves `skipped-remote.txt` in every leg of a
 timing group; both mark a skipped leg the same way, the second is also listed as `skipped_remote`
 (legs) and `skipped_remote_groups` in the verdict. So
@@ -27,7 +26,7 @@ exit 1, just like an excused tier check; any other `not-run` row cannot.
 It never explains a refusal (exit >= 2) or hides a real failure.
 
 Typed `unavailable` rows (GRT4a): a failing check whose status is `unavailable` or
-`device-unavailable` (desktop g7-lc's real-suspension rows: no device run) is evidence that does not
+`device-unavailable` is evidence that does not
 exist on this machine, not a failure. It is listed under `unavailable` and never makes the verdict
 fail, and never passes it either: `--runner-rc N` (the runner's exit code, validate-increment.sh
 passes it) with N != 0 needs the exit explained, so a run whose runner failed with every check
@@ -36,8 +35,7 @@ passing stays a failure, and N >= 2 (a usage error or refusal) always fails. A c
 
 Typed `known-flake` rows (SWO): a failing check its own checker typed `known-flake` -- a failure
 the checker matched to a documented runner nondeterminism outside the product, under the condition
-that names it (today only g7-8's web multimesh rows under the CI lavapipe allowance,
-lib/gate7b-adapters.ts typeLavapipeParticleFlake) -- is listed under `known_flakes` and treated like
+that names it -- is listed under `known_flakes` and treated like
 an unavailable row: it explains a runner exit 1 and never fails the verdict, never passes it either,
 and never hides a real failure beside it. The checker types it only on evidence; this file only
 trusts the type.
@@ -129,9 +127,17 @@ def verdict(run, sabotage_skipped, smoke_legs, runner_rc=None):
         ok = any((os.sep + e + os.sep) in (os.sep + r + os.sep) for r in launched)
         if not ok:
             missing.append(e)
-    not_run = any(c.get("passed") is not True and c.get("gating") is not False
-                  and c.get("status") == "not-run" and "not in --legs" in str(c.get("detail", ""))
-                  for c in checks)
+    not_run = any(
+        c.get("passed") is not True
+        and c.get("gating") is not False
+        and c.get("status") == "not-run"
+        and (
+            "not in --legs" in str(c.get("detail", ""))
+            or (c["id"].startswith("group-g6")
+                and c.get("detail") == f"run-gate6.sh --legs did not include {c['id'][6:]}")
+        )
+        for c in checks
+    )
     ok = bool(checks) and not real and not missing
     runner = None
     if runner_rc is not None and runner_rc != 0:
@@ -309,7 +315,7 @@ def self_test():
          {"result.json": res(("a", True, "")), "live/skipped-by-tier.txt": "x", "other/a.json": "{}"},
          "fail", smoke="live")
     case("no checks at all is a failure", {"live/applied.json": "{}"}, "fail")
-    # GRT4a: typed unavailable rows (desktop g7-lc's real-suspension rows) are reported, not failed.
+    # GRT4a: report typed unavailable rows without failing the run.
     unav = lambda i: {"id": i, "passed": False, "status": "unavailable", "gating": True, "detail": "no device run"}
     rows = lambda *cs: json.dumps({"gate_passed": False, "results": [{"checks": list(cs)}]})
     case("only typed unavailable rows: the run passes (runner rc 1 explained)",
@@ -321,6 +327,10 @@ def self_test():
     not_run = {"id": "group-g2b", "passed": False, "status": "not-run", "detail": "g2b was not in --legs"}
     case("unselected not-run groups explain runner rc 1",
          {"result.json": rows({"id": "capture", "passed": True}, not_run)}, "pass", rc=1)
+    case("Gate 6 unselected groups explain runner rc 1",
+         {"result.json": rows({"id": "capture", "passed": True},
+                              {**not_run, "id": "group-g6l",
+                               "detail": "run-gate6.sh --legs did not include g6l"})}, "pass", rc=1)
     case("not-run groups do not hide a real failure",
          {"result.json": rows({"id": "pixels", "passed": False}, not_run)}, "fail", rc=1)
     case("not-run groups never excuse a refusal",
@@ -342,16 +352,16 @@ def self_test():
     ok = v["unavailable"] == ["u1", "u2"] and not v["failing"]
     print(("PASS " if ok else "FAIL ") + "the verdict still lists every unavailable row")
     fails += not ok
-    # SWO: typed known-flake rows (g7-8's web particle rows under the CI lavapipe allowance).
+    # Typed known-flake rows and ordinary failures.
     flake = lambda i: {"id": i, "passed": False, "status": "known-flake", "gating": True, "detail": "lavapipe"}
     case("only typed known-flake rows: the run passes (runner rc 1 explained)",
-         {"result.json": rows({"id": "a", "passed": True}, flake("mm-reference@web")), "x/a.json": "{}"},
+         {"result.json": rows({"id": "a", "passed": True}, flake("fixture-reference")), "x/a.json": "{}"},
          "pass", rc=1)
     case("known-flake rows do not hide a real failure",
-         {"result.json": rows(flake("mm-reference@web"), {"id": "b", "passed": False, "detail": "x"}),
+         {"result.json": rows(flake("fixture-reference"), {"id": "b", "passed": False, "detail": "x"}),
           "x/a.json": "{}"}, "fail", rc=1)
     case("an untyped failing row with the same id stays real",
-         {"result.json": rows({"id": "mm-reference@web", "passed": False, "detail": "C_FLIP"}), "x/a.json": "{}"},
+         {"result.json": rows({"id": "fixture-reference", "passed": False, "detail": "C_FLIP"}), "x/a.json": "{}"},
          "fail", rc=1)
     with tempfile.TemporaryDirectory() as d:
         mk(d, {"result.json": rows(flake("f1"), unav("u1")), "x/a.json": "{}"})

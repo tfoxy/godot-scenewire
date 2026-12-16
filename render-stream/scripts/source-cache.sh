@@ -19,8 +19,8 @@
 #                                                          (default GSW_SOURCE_CACHE_KEEP), or drops
 #                                                          entries older than N days
 #
-# Single flight (GRT4a). Two runs that miss the same <key>/<gate> at once (validate-increment.sh's
-# g7-gsw and g7-web-rust, or two worktrees with the same inputs) used to make the same source twice.
+# Single flight (GRT4a). Two runs that miss the same <key>/<gate> at once used to make the same
+# source twice.
 # run-gate7.sh takes `flight` before its lookup and `land`s after its publish: the first maker
 # holds <root>/.flight/<key>--<gate>/ (an mkdir, with its owner's pid and start time); every other
 # run waits there, then looks up again and hits. A flight whose owner is gone is taken over; a

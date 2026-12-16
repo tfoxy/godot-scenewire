@@ -29,7 +29,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { RS_CORE_CHECK } from "./gate7-gsw-checks";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import {
   check,
@@ -39,6 +38,7 @@ import {
   skipped,
 } from "./gate8-adopt-checks";
 import { resolveRecording, splitRecords } from "./render-stream-2";
+import { RS_CORE_CHECK } from "./rs-core-tool";
 
 const EXPERIMENT = resolve(import.meta.dirname, "..", "..");
 const CODING_TOOL = join(EXPERIMENT, "capture", "build", "rs_live_coding_tool");

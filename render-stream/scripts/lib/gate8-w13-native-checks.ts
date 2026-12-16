@@ -1,6 +1,5 @@
 // Gate 8's native receiver checks at render-stream/13 (W13d, protocol/render-stream-13.md "As built
-// (W13d)"). The legs are W13c's GSW legs, planned for the native receiver by gate8-w11-tool.ts
-// native-plan (the same captures, sinks, sabotage and shot frames):
+// (W13d)"). gate8-w11-tool.ts native-plan selects the captures, sinks, sabotage and shot frames.
 //
 // g8w11 (<run>/g8w11/<leg>/receiver, frames in native-frames.json), on W13b's /13 captures:
 //   native-w13-replays        every /13 leg and its /12 twin replays its whole recording (status ok,
@@ -32,24 +31,24 @@
 //   native13-predict-resync   under the host's predict-stale a coded receiver at /13 fails
 //                             predict-check, resyncs (reason coding, a coding resync), holds the
 //                             patches before the full, ends ok on the honest leg's last frame with
-//                             the honest leg's drawn dynamic bodies there, and (a browser receiver,
-//                             gate 7's live half) its final shot equals the honest leg's pixel for pixel
+//                             the honest leg's drawn dynamic bodies there
 //   native13-no-predict-reset-caught  the receiver sabotage no-predict-reset fails that check (the
 //                             resync's full fails predict-check too, so the receiver never catches up)
 //   native13-zr-resync        W13r: native13-predict-resync's check under the host's zr-overrun (a
 //                             patch's first zero run one zero too long): the receiver fails zr-length
 //
-// Gate 7's g7-8 web half replays the file legs in the web export and judges them with these checks
-// (`@web`); its live half runs g8w11c's native13 legs with the web export (GSW runs W13c's gsw13).
-
 import { existsSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { decodePngRgba } from "./gate-minus1-checks";
 import { check, type G8aCheck } from "./gate8-adopt-checks";
-import { mmCellDiff, mmExactProblems } from "./gate8-mm-checks";
-import { dynamicAppliedProblems, shotDiff } from "./gate8-w11-gsw-checks";
+import {
+  dynamicAppliedProblems,
+  mmCellDiff,
+  mmExactProblems,
+  shotDiff,
+} from "./gate8-mesh-evidence";
 import { type ResolvedRecording, resolveRecording } from "./render-stream-2";
 
 /** g8w11's native /13 legs: receiver directory -> [capture, sink, version]. */
@@ -89,7 +88,7 @@ interface Applied {
     predict?: Partial<W13Evidence> & { resyncs?: number };
   };
 }
-/** receiver.gd's `w13` (rs-core-capi `counters`' w13_*, GSW's `gsw.w13` names). */
+/** Prediction counters reported by receiver.gd. */
 interface W13Evidence {
   predict_failures: number;
   predict_dropped: number;
@@ -159,7 +158,7 @@ async function twinProblems(
   frames: Record<string, Record<string, number>>,
   leg: string,
   twin: string,
-  /** gate8-mm's cells: a difference also names them (lib/gate7-web-flakes.ts reads them). */
+  /** gate8-mm's cells. A difference also names them. */
   regions?: Record<string, [number, number, number, number]>,
 ): Promise<{ problems: string[]; n: number }> {
   const problems: string[] = [];
@@ -502,7 +501,6 @@ async function liveLeg(root: string, leg: string) {
   }
   return {
     applied,
-    finalShot: join(dir, name, "shots", "final.png"),
     staleSeq,
     /** The last frame applied before the stale transaction. */
     staleFrame,
@@ -522,13 +520,12 @@ export async function runG8w11cNative13(root: string): Promise<G8aCheck[]> {
     return ids.map((id) =>
       notRun(
         id,
-        "W13d: the native receiver's /13 resync legs (g8w11c; GSW runs W13c's gsw13 legs)",
+        "W13d: the native receiver's /13 resync legs (g8w11c)",
         "no native13 leg in this run",
       ),
     );
   const checks: G8aCheck[] = [];
   const honest = await liveLeg(root, "native13-honest");
-  const browser = existsSync(honest?.finalShot ?? "");
   // W13r: the host's zr-overrun (a patch's first zero run one zero too long) is judged as
   // predict-stale is: the receiver fails zr-length and resyncs the same way.
   for (const [id, leg, what] of [
@@ -543,7 +540,7 @@ export async function runG8w11cNative13(root: string): Promise<G8aCheck[]> {
       "W13r: under the host's zr-overrun a coded receiver at /13 fails zr-length",
     ],
   ] as const) {
-    const criterion = `${what}, resyncs (reason coding), holds the patches before the full, ends ok within two frames of the honest /13 leg's last frame, and at every frame both legs applied after the stale transaction draws the honest leg's dynamic bodies (the host's frames are deterministic; a browser receiver whose last frame is the honest leg's: and its final shot equals that leg's pixel for pixel)`;
+    const criterion = `${what}, requests a coding resync, holds patches before the full, finishes within two frames of the honest leg, and draws the same dynamic bodies on every shared frame after the corrupt transaction.`;
     if (!existsSync(join(root, leg))) {
       checks.push(notRun(id, criterion, `no ${leg} leg in this run`));
       continue;
@@ -594,19 +591,7 @@ export async function runG8w11cNative13(root: string): Promise<G8aCheck[]> {
         problems.push(
           `the drawn dynamic bodies differ from the honest leg's at ${differ.length} frame(s), first ${differ[0]}`,
         );
-      let px: number | null | string = "headless receiver: no shot";
-      if (browser) {
-        if (v.lastFrame === honest.lastFrame) {
-          px = await shotDiff(v.finalShot, honest.finalShot);
-          if (px === null) problems.push("a final shot is missing");
-          else if (px > 0)
-            problems.push(
-              `the final shot differs from the honest leg's by ${px} px`,
-            );
-        } else
-          px = `not compared (last frames ${v.lastFrame} and ${honest.lastFrame})`;
-      }
-      detail = `stale seq ${v.staleSeq}, predict resyncs ${p?.resyncs}, held ${p?.predict_dropped}, last frame ${v.lastFrame} (honest ${honest.lastFrame}), ${shared} shared frames after the stale one with equal bodies ${shared - differ.length}, final shot ${typeof px === "number" ? `diff ${px} px` : px}`;
+      detail = `stale seq ${v.staleSeq}, predict resyncs ${p?.resyncs}, held ${p?.predict_dropped}, last frame ${v.lastFrame} (honest ${honest.lastFrame}), ${shared} shared frames after the stale one with equal bodies ${shared - differ.length}`;
     }
     checks.push(check(id, criterion, problems, detail));
   }
@@ -627,14 +612,12 @@ export async function runG8w11cNative13(root: string): Promise<G8aCheck[]> {
           v.lastFrame !== null &&
           honest.lastFrame !== null &&
           v.lastFrame >= honest.lastFrame - 2;
-        let px: number | null = null;
-        if (browser) px = await shotDiff(v.finalShot, honest.finalShot);
         if (caughtUp)
           problems.push(
             "the sabotaged receiver caught up with the honest leg: the resync check would pass",
           );
         const p = v.applied?.live?.predict;
-        detail = `predict failures ${p?.predict_failures}, resyncs ${p?.resyncs}, last frame ${v.lastFrame} (honest ${honest.lastFrame}), status ${v.applied?.status}${browser ? `, final shot diff ${px === null ? "missing" : `${px} px`}` : ""}`;
+        detail = `predict failures ${p?.predict_failures}, resyncs ${p?.resyncs}, last frame ${v.lastFrame} (honest ${honest.lastFrame}), status ${v.applied?.status}`;
       }
       checks.push(check(id, criterion, problems, detail));
     }

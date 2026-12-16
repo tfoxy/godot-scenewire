@@ -334,7 +334,63 @@ export const PTC_CHECK_IDS = [
   "ptc-receiver",
   "ptc-receiver-catches-gl-particle-colors",
   "ptc-receiver-catches-no-subparticle-stub",
+  "ptc-client-process-keys",
+  "ptc-client-catches-shared-process-key",
 ] as const;
+
+async function checkClientProcessKeys(
+  g: string,
+  reference: Img[] | null,
+): Promise<G8aCheck[]> {
+  const checks: G8aCheck[] = [];
+  for (const [leg, id, criterion, sabotage] of [
+    [
+      "client",
+      "ptc-client-process-keys",
+      "The production client draws both switched particle cells at the Forward+ reference pixels.",
+      false,
+    ],
+    [
+      "sabotage-shared-process-key",
+      "ptc-client-catches-shared-process-key",
+      "Sharing a particle process key corrupts the sphere pixels and preserves the box pixels.",
+      true,
+    ],
+  ] as const) {
+    const dir = join(g, "ptc", "client-run", leg);
+    if (skipped(dir)) {
+      checks.push({
+        id,
+        criterion,
+        passed: true,
+        status: "not-run",
+        gating: false,
+        detail: `skipped: ${leg}`,
+      });
+      continue;
+    }
+    const problems: string[] = [];
+    const counts: string[] = [];
+    const images = await shots(dir, true);
+    if ((await readText(join(dir, "exit-code.txt")))?.trim() !== "0")
+      problems.push(`${leg}: client replay did not complete`);
+    if (!reference?.length || !images || images.length !== reference.length) {
+      problems.push(`${leg}: missing or incomplete particle screenshots`);
+    } else {
+      for (const [i, img] of images.entries()) {
+        for (const cell of PTS_CELLS) {
+          const pixels = ptsDiff(img, reference[i], cell);
+          counts.push(`step ${i} ${cell.cell}: ${pixels} px`);
+          const shouldDiffer = sabotage && cell.cell === "S_SPHERE";
+          if (pixels > 0 !== shouldDiffer)
+            problems.push(`step ${i} ${cell.cell}: ${pixels} px differ`);
+        }
+      }
+    }
+    checks.push(check(id, criterion, problems, counts.join(", ")));
+  }
+  return checks;
+}
 
 export async function runG8ptPtc(
   g: string,
@@ -370,6 +426,7 @@ export async function runG8ptPtc(
 
   const gl = await shots(dir(PTC_LEGS.referenceGl), true);
   const fwd = await shots(dir(PTC_LEGS.referenceFwd), true);
+  checks.push(...(await checkClientProcessKeys(g, fwd)));
   report.switched = Object.fromEntries(
     [
       ["reference-gl", gl],

@@ -17,8 +17,7 @@
 //   decided    every other pixel: channel 0, pixels 0 (P-G1).
 //
 // G7t adds gates 4 and 5. Gate 4's glyph boxes (each step's `text_regions`) are `delta1`: glyph
-// coverage is partial alpha blended over what is below (P-G2 predicts exact, and gate7-gsw-g45.ts
-// reports it per glyph box). G7tm puts gate 4e's MSDF glyph boxes in the same class: the MSDF
+// coverage is partial alpha blended over what is below (the model predicts exact pixels). G7tm puts gate 4e's MSDF glyph boxes in the same class: the MSDF
 // coverage is canvas.glsl's own arithmetic, multiplied into alpha and blended the same way. Gate 5's masks are per pixel, from the gate's own rasterizer
 // (geometry-raster.ts over make_expected.py's lowering, D13): pixels it decides within 1
 // (interpolated colours, blends, off-grid texels) and antialiased shapes' feather bands are

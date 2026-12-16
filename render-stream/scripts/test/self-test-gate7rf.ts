@@ -1,5 +1,4 @@
-// G7rf self-test: the GSW receiver's fold-during-resync-wait decision (web/gsw-receiver/fold.ts
-// foldedFullIndex). receiver.gd's twin is checked by receiver/tests/receiver_selftest.gd.
+// The client must preserve a full transaction when folding patches during resync.
 
 import { foldedFullIndex } from "../../../packages/render-stream-client/src/fold";
 

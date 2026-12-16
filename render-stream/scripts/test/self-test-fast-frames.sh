@@ -37,7 +37,7 @@ case_of() {
 	shift 4
 	local q
 	q="$(printf '%q ' "$@")"
-	in_legs "$mode" "$runner" "$group" "" "LEG_ENV=(\${LEG_ENV_IN:-}); [ -z \"\${KIND_IN:-}\" ] || GATE7_LIVE_KIND=\$KIND_IN; LEGS_FAST_DIR=\"\$OUT/$leg\"; legs__fast_argv $q; echo \"\${LEGS_ARGV[*]} | \${LEG_ENV[*]}\""
+	in_legs "$mode" "$runner" "$group" "" "LEG_ENV=(\${LEG_ENV_IN:-}); LEGS_FAST_DIR=\"\$OUT/$leg\"; legs__fast_argv $q; echo \"\${LEGS_ARGV[*]} | \${LEG_ENV[*]}\""
 }
 
 fails=0
@@ -73,8 +73,6 @@ expect "a longer stall leaves out every window it can still cover" \
 	"$(hold "$G5F" 1 150)" "0:307-359,1:367-419,4:547-599,9:847-851"
 expect "all rewrites an allowlisted receiver, no host words" \
 	"$(case_of all run-gate1 live/receiver "" --path /r --max-fps 60)" "--path /r --max-fps 240 --disable-vsync | "
-expect "a browser receiver gets --max-fps alone" \
-	"$(KIND_IN=gsw case_of all run-gate1 live/receiver "" --path /r --max-fps 60)" "--path /r --max-fps 240 | "
 expect "RS_FAST_FRAMES_MAX_FPS sets the rate" \
 	"$(RS_FAST_FRAMES_MAX_FPS=120 case_of all run-gate1 live/host "" b --max-fps 60 --path /f)" \
 	"b --max-fps 120 --disable-vsync --path /f | $HOST_ENV"

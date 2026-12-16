@@ -19,8 +19,6 @@
 //   cv-stable             identical redraws leave the patch: the honest scale patches carry far
 //                         fewer items than cv-churn's
 //
-// W11c adds GSW's legs on these captures (gsw-w11-replays, gsw-dynamic-applied, gsw-w11-equals-v10,
-// store-bounded, inline-fetch-zero and the receiver sabotages): lib/gate8-w11-gsw-checks.ts.
 //
 // The pure helpers are exported so scripts/test/self-test-gate8-w11.ts drives them synthetically.
 
@@ -30,7 +28,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ResourceLine } from "./gate2-checks";
 import { replayMeshLog } from "./gate5e-checks";
-import { RS_CORE_CHECK } from "./gate7-gsw-checks";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import {
   check,
@@ -39,14 +36,12 @@ import {
   readText,
   skipped,
 } from "./gate8-adopt-checks";
-import { runG8w11Gsw } from "./gate8-w11-gsw-checks";
 import {
   runG8w11Native,
   runG8w11NativeCoding,
 } from "./gate8-w11-native-checks";
 import { runG8w11Coding } from "./gate8-w11t-checks";
 import { runG8w13 } from "./gate8-w13-checks";
-import { runG8w13Gsw } from "./gate8-w13-gsw-checks";
 import { runG8w13Native } from "./gate8-w13-native-checks";
 import {
   decodeRecord,
@@ -59,6 +54,7 @@ import {
   withRecordMemo,
 } from "./render-stream-2";
 import { expectedMeshBufferBytes } from "./render-stream-mesh";
+import { RS_CORE_CHECK } from "./rs-core-tool";
 
 export const HONEST_LEGS = [
   "scale/capture",
@@ -711,10 +707,6 @@ export async function runG8w11(
   checks.push(...(await runG8w11Coding(g)));
   // W13b: /13 file sinks, the coding legs at /13 and w13-equiv (lib/gate8-w13-checks.ts).
   checks.push(...(await runG8w13(g)));
-  // W11c: GSW's legs on these captures (lib/gate8-w11-gsw-checks.ts).
-  checks.push(...(await runG8w11Gsw(g)));
-  // W13c: GSW's /13 legs (lib/gate8-w13-gsw-checks.ts).
-  checks.push(...(await runG8w13Gsw(g)));
   // W11d: the native receiver's legs (lib/gate8-w11-native-checks.ts).
   checks.push(...(await runG8w11Native(g)));
   checks.push(...(await runG8w11NativeCoding(g)));

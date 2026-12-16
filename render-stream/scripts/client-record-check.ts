@@ -21,6 +21,7 @@ import {
   HarnessServer,
   launchHarnessBrowser,
 } from "./lib/browser-harness";
+import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
@@ -88,7 +89,7 @@ async function main(): Promise<number> {
     logLevel: "warning",
   });
   const inputs = Object.keys(bundle.metafile?.inputs ?? {});
-  const harnessInputs = inputs.filter((p) => p.includes("gsw-receiver/"));
+  const harnessInputs = unexpectedClientPageInputs(inputs, PAGE_DIR);
 
   const server = new HarnessServer({
     staticRoot: staticDir,
@@ -246,7 +247,7 @@ async function main(): Promise<number> {
     checks.push({
       id: "page-is-package-only",
       passed: harnessInputs.length === 0,
-      detail: `${inputs.length} bundle inputs, ${harnessInputs.length} from web/gsw-receiver/`,
+      detail: `non-package inputs: ${harnessInputs.join(", ") || "none"} (${inputs.length} bundle inputs)`,
     });
     report.checks = checks;
     for (const c of checks)

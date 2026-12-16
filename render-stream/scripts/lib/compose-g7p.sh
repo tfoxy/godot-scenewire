@@ -28,8 +28,5 @@ for src in "$@"; do
 		for f in provenance-input.json g7p.json; do
 			[ -e "$dest/matrix/$f" ] || [ ! -e "$run/matrix/$f" ] || ln -s "$run/matrix/$f" "$dest/matrix/$f"
 		done
-		for b in web-bundle gsw-bundle; do
-			[ -e "$dest/$b" ] || [ ! -e "$run/$b" ] || ln -s "$(realpath "$run/$b")" "$dest/$b"
-		done
 	done
 done

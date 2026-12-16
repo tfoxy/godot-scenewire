@@ -3,7 +3,7 @@
 # web/basis-transcoder/transcoder.cpp over the vendored basisu 1.60 transcoder
 # (third_party/basis_universal/transcoder, the revision every other receiver runs) and zstd 1.5.7's
 # decompressor (capture/vendor/zstd), compiled by the pinned emscripten 4.0.11
-# (~/.cache/godot-render-stream/emsdk, the web export's) into ONE standalone wasm with no JS glue:
+# (~/.cache/godot-render-stream/emsdk) into one standalone wasm with no JS glue:
 # web/basis-transcoder/worker.ts instantiates it in a Web Worker.
 #
 # Usage: render-stream/scripts/build-basis-transcoder.sh

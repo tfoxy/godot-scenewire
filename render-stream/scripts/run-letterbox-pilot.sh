@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rendered root-size pilot. Capture never writes the host window.
 # Usage: run-letterbox-pilot.sh --extension PATH --calibration PATH --out DIR [--binary PATH] [--resize-only]
-# Requires build-capture.sh, receiver import + build-rs-core-ext.sh, and build-rs-core.sh.
+# Requires build-capture.sh, receiver import and build-rs-core-ext.sh.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,9 +30,8 @@ done
 for tool in gamescope xdotool xwininfo import; do
 	command -v "$tool" >/dev/null || { echo "run-letterbox-pilot: missing $tool" >&2; exit 2; }
 done
-[ -f "$RECEIVER_DIR/ext/build/librs_core_ext.so" ] &&
-	[ -f "$REPO_ROOT/artifacts/render-stream/rs-core/latest/gsw-rs/rs_gsw_wasm_bg.wasm" ] || {
-	echo 'run-letterbox-pilot: build-rs-core-ext.sh and build-rs-core.sh must finish first' >&2
+[ -f "$RECEIVER_DIR/ext/build/librs_core_ext.so" ] || {
+	echo 'run-letterbox-pilot: build-rs-core-ext.sh must finish first' >&2
 	exit 2
 }
 mkdir -p "$OUT"

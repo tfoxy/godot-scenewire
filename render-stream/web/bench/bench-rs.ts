@@ -32,7 +32,7 @@
 //               `gsw-rs-base` arm) it is the in-frame copy, verify and decode (`provide`).
 //               Prefetched bytes either way, so no I/O is timed;
 //   program_us  G7s: custom shaders the transaction names first, transpiled and compiled once per
-//               code hash (web/gsw-receiver/programs.ts, as the receiver page does);
+//               code hash (using the client's shared shader program preparation);
 //   apply_us    apply(): the retained state to the packed list's dirty ranges;
 //   draw_us     draw(): texture ops, dirty uploads, the GL draws and the blit, until it returns;
 //   total_us    one wall timer over all of the above (the JS↔wasm boundary included);

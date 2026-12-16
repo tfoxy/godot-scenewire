@@ -1,7 +1,7 @@
 // The content key of a gate 7 source run (D21 amended by GRT): a digest of every
 // INPUT that shapes a native gate run's recordings, references and verdict, and nothing else. Two
 // source runs with the same key are interchangeable whatever commit made them, so a source made
-// by one increment (or by the native, gsw or web half of one validation) serves the next; any real
+// by one increment (or by the native or GSW half of one validation) serves the next; any real
 // input change gives another key, and source-run-valid refuses the old source.
 //
 // The key covers:
@@ -20,8 +20,18 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { JUDGE_CHILD_TIMEOUT_MS, judgeSpawnSync } from "./gate7-judge-child";
+
+export const PINNED_LINUX_TEMPLATE = join(
+  homedir(),
+  ".cache",
+  "godot-render-stream",
+  "templates",
+  "4.5.1-stable",
+  "linux_release.x86_64",
+);
 
 export const SOURCE_KEY_SCHEMA = "render-stream-source-key/1";
 
@@ -40,8 +50,8 @@ export const SOURCE_ROOTS = [
  * smoke tier, this cache, tests and docs. Anchored at render-stream/scripts/. */
 export const SOURCE_EXCLUDES: RegExp[] = [
   /^render-stream\/scripts\/(README\.md|run-gate7\.sh|check-gate7\.ts|validate-increment\.sh|smoke-map\.json|source-cache\.sh)$/,
-  /^render-stream\/scripts\/(gate7-|gate7x-|run-g7x-|build-web-receiver|build-rs-core-web|web-build-json|profile-|sample-|analyze-deltas|compare-receiver-cores|replay-receiver-legs)/,
-  /^render-stream\/scripts\/lib\/(gate7|browser-|device-|gsw-|quiet|source-key|wasm-side-module-info)/,
+  /^render-stream\/scripts\/(gate7-|gate7x-|run-g7x-|profile-|sample-|analyze-deltas|compare-receiver-cores|replay-receiver-legs)/,
+  /^render-stream\/scripts\/lib\/(gate7|browser-|device-|gsw-|quiet|source-key)/,
   /^render-stream\/scripts\/test\//,
   /\.md$/,
 ];

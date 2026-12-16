@@ -70,7 +70,6 @@ import { existsSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { decodePngRgba } from "./gate-minus1-checks";
-import { RS_CORE_CHECK } from "./gate7-gsw-checks";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import {
   check,
@@ -79,6 +78,7 @@ import {
   readText,
   skipped,
 } from "./gate8-adopt-checks";
+import { mmCellDiff, mmExactProblems, type Rgba } from "./gate8-mesh-evidence";
 import {
   applyTransaction,
   type DecodedBlock,
@@ -96,6 +96,7 @@ import {
   validateRecording,
   withRecordMemo,
 } from "./render-stream-2";
+import { RS_CORE_CHECK } from "./rs-core-tool";
 
 // ------------------------------------------------------------------------------ expected.json
 
@@ -947,43 +948,6 @@ const LEGS = [
 
 // ------------------------------------------------------------------------------ pixels (PM2)
 
-export interface Rgba {
-  data: Uint8Array;
-  width: number;
-  height: number;
-}
-
-/** Differing pixels per cell (inclusive regions) and outside every cell. */
-export function mmCellDiff(
-  a: Rgba,
-  b: Rgba,
-  regions: MmPixels["regions"],
-): { cells: Record<string, number>; outside: number } | null {
-  if (a.width !== b.width || a.height !== b.height) return null;
-  const cells: Record<string, number> = Object.fromEntries(
-    Object.keys(regions).map((c) => [c, 0]),
-  );
-  const entries = Object.entries(regions);
-  let outside = 0;
-  for (let y = 0; y < a.height; y++)
-    for (let x = 0; x < a.width; x++) {
-      const i = (y * a.width + x) * 4;
-      if (
-        a.data[i] === b.data[i] &&
-        a.data[i + 1] === b.data[i + 1] &&
-        a.data[i + 2] === b.data[i + 2] &&
-        a.data[i + 3] === b.data[i + 3]
-      )
-        continue;
-      const hit = entries.find(
-        ([, r]) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3],
-      );
-      if (hit) cells[hit[0]]++;
-      else outside++;
-    }
-  return { cells, outside };
-}
-
 /** Pixels per cell (and outside) that are not the background colour (the top-left pixel of
  * G_HIDDEN's cell, which nothing draws). */
 export function mmInk(
@@ -1000,24 +964,6 @@ export function mmInk(
   };
   for (let i = 0; i < flat.data.length; i += 4) flat.data.set(bg, i);
   return mmCellDiff(img, flat, pixels.regions) ?? { cells: {}, outside: 0 };
-}
-
-/** The exact verdict: every differing pixel, by cell (cells in `ignore` not counted). */
-export function mmExactProblems(
-  d: { cells: Record<string, number>; outside: number },
-  ignore: readonly string[] = [],
-): string[] {
-  const cells = Object.fromEntries(
-    Object.entries(d.cells).filter(([c]) => !ignore.includes(c)),
-  );
-  d = { cells, outside: d.outside };
-  const n = Object.values(d.cells).reduce((s, v) => s + v, 0) + d.outside;
-  if (n === 0) return [];
-  const where = Object.entries(d.cells)
-    .filter(([, v]) => v > 0)
-    .map(([c, v]) => `${c} ${v}`);
-  if (d.outside > 0) where.push(`outside ${d.outside}`);
-  return [`${n} px differ (${where.join(", ")})`];
 }
 
 /** mm-premise's reference half: ink in every cell drawn at `step`, none elsewhere. */

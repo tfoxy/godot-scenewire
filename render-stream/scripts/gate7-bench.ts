@@ -9,9 +9,6 @@
 //                                            # G7xn: RS_RECEIVER_CORE_EXT; G7gd: rust only
 //   gate7-bench.ts --arm gsw-ts --inputs <inputs.json> --out <dir>      # desktop Chromium (D9)
 //   gate7-bench.ts --arm gsw-ts --env device --device g31 --inputs <inputs.json> --out <dir> [--probes]
-//   gate7-bench.ts --arm web --inputs <inputs.json> --out <dir>        # desktop Chromium, web export
-//   gate7-bench.ts --arm web --env device --device g31 --inputs <inputs.json> --out <dir>
-//       [--core rust]            # G7xw: the `Web (rust core)` bundle, legs named `-web-rs`
 //                                # (G7gd removed the GDScript core: `rust` is the only value)
 //   gate7-bench.ts --arm gsw-rs|gsw-rs-inline [--rs-build <dir>] ...  # G7x: rs-gsw-wasm (Q14c)
 //   gate7-bench.ts --arm gsw-basis --basis-store <store> --out <dir> [--env device --device g31]
@@ -45,23 +42,12 @@
 //           + checkDeviceProvenance (D24, Q13b), the device sampler, and the watchdog per repeat.
 //           Rust keeps valid repeats, retrying once on page errors or an empty window/arm cell;
 //           TypeScript retries the whole input once. Optional probes cover Q13a/Q13b.
-//   web:    the G7e web export of receiver/ (build-web-receiver.sh, reused/cached by source sha256),
-//           one fresh page per warmup/repeat at receiver.html?env=<base64url JSON>, the SAME file-mode
-//           replay as native (RS_RECEIVER_RECORDING/_STORE_DIR mapped to same-origin URLs the harness
-//           serves, RS_RECEIVER_OUT/_PERF_OUT in-memory paths RsIo PUTs to RS_RECEIVER_EVIDENCE_URL at
-//           exit, Q4) rather than a second, embedded-recording build: G7e's HTTPClient source-fetch
-//           path already generalizes to this, so no new export mode is needed. The canvas size must
-//           equal the session's logical_size (a browser is never "headless", so receiver.gd's hard
-//           viewport-mismatch check applies, unlike native/GSW) -- every bench input is the project's
-//           640x360 default except gate6-hd's own 1920x1080 fixture (WEB_CANVAS_SIZE below). Device:
-//           one self-contained rAF probe (the same web/bench/ page GSW uses, mode=probe) measures this
-//           run's T_p for the decision rule, since the GDScript receiver reports no rAF timing itself.
-// Leg names (the g7-bench vocabulary): native-bench-<input>, ctl-bench-<input>-<gsw|web>,
-// dev-bench-<input>-<gsw|web>-<device>. Each leg writes <out>/<leg>/summary.json; the arm writes
+// Leg names (the g7-bench vocabulary): native-bench-<input>, ctl-bench-<input>-gsw,
+// dev-bench-<input>-gsw-<device>. Each leg writes <out>/<leg>/summary.json; the arm writes
 // <out>/<arm-env>.json. A harness refusal (browser-provenance, device-provenance,
 // device-unavailable, device-orientation) is recorded as `harness-refused`, exit 3.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
@@ -71,7 +57,6 @@ import {
   readdirSync,
   readFileSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -113,7 +98,6 @@ import {
   summarizeGswBench,
   summarizeNativeBench,
 } from "./lib/gate7-bench-summary";
-import { base64url } from "./lib/gate7-web-legs";
 import {
   ARMS_7X,
   type Arm7x,
@@ -126,7 +110,6 @@ import {
   summarizeTsPage,
   tableRows,
 } from "./lib/gate7x-bench";
-import { buildBasisTranscoder, buildGswBundle } from "./lib/gsw-bundle";
 import { type QuietHold, quietAcquire } from "./lib/quiet-lock";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -141,7 +124,7 @@ export interface BenchInput {
 }
 
 interface Args {
-  arm: "native" | "gsw-ts" | "gsw-rs" | "gsw-rs-inline" | "web" | "gsw-basis";
+  arm: "native" | "gsw-ts" | "gsw-rs" | "gsw-rs-inline" | "gsw-basis";
   /** G8kb (--arm gsw-basis): a basis-uastc resource store (its sha256/*.ktx2 are the inputs) and
    * the copies of each texture the GPU-memory arms upload. */
   basisStore: string | undefined;
@@ -152,7 +135,6 @@ interface Args {
   basisDeliveries: string[];
   /** A native gate 8 basis receiver leg (g8ku/receiver-upgrade): its recording, store and shot
    * seqs replayed by the real GSW receiver on this browser, under upgrade and under decoded. */
-  basisReceiver: string | undefined;
   /** G7x: the arms of the interleaved rounds (empty: the single `arm`). */
   interleave: Arm7x[];
   rounds: number;
@@ -196,20 +178,14 @@ interface Args {
   holdSeconds: number;
   adbBin: string | undefined;
   only: string[];
-  /** /G7o1; `gsw` only, ignored by `native` and `web` (the Godot receiver
-   * decides: inline natively, deferred on the web export). */
+  /** GSW's record digest mode. The native receiver digests inline. */
   recordDigest: "inline" | "deferred";
-  /** G7xn: the native arm's receiver core; its legs are `native-rs-bench-*`. G7xw: also the web
-   * arm's (build-web-receiver.sh); its legs are `*-web-rs[-<id>]`. G7gd: always `rust`, the only
-   * core (kept as a field so the arm and leg reports keep their `core`). */
+  /** The native receiver uses the Rust core. */
   core: "rust";
   /** G7xn: RS_RECEIVER_CORE_EXT for `--core rust` (default: the receiver's own). */
   coreExt: string | undefined;
   /** G7xn: run each native receiver under `taskset -c <cpus>` (a quieter, comparable core). */
   taskset: string | undefined;
-  /** G7o2: a second (earlier) web bundle; each warmup/repeat then runs it and the current one
-   * back to back (legs `*-web-rs-base`), the web export's before/after arms. */
-  webBundleBase: string | undefined;
 }
 
 export function parseArgs(argv: string[]): Args {
@@ -232,7 +208,6 @@ export function parseArgs(argv: string[]): Args {
     ablate: undefined,
     backing: undefined,
     missing: "fail",
-    webBundleBase: undefined,
     rsBuild: join(
       SCRIPT_DIR,
       "..",
@@ -266,7 +241,6 @@ export function parseArgs(argv: string[]): Args {
     basisStore: undefined,
     basisCopies: 32,
     basisDeliveries: ["none", "decoded", "uastc", "decoded", "uastc"],
-    basisReceiver: undefined,
   };
   for (let i = 0; i < argv.length; i++) {
     const v = () => {
@@ -285,11 +259,10 @@ export function parseArgs(argv: string[]): Args {
           arm !== "gsw-ts" &&
           arm !== "gsw-rs" &&
           arm !== "gsw-rs-inline" &&
-          arm !== "web" &&
           arm !== "gsw-basis"
         )
           throw new HarnessUsageError(
-            `--arm must be native, gsw-ts, gsw-rs, gsw-rs-inline, web or gsw-basis (got ${arm}; G7a retired the gsw alias)`,
+            `--arm must be native, gsw-ts, gsw-rs, gsw-rs-inline or gsw-basis (got ${arm}; G7a retired the gsw alias)`,
           );
         a.arm = arm;
         break;
@@ -319,9 +292,6 @@ export function parseArgs(argv: string[]): Args {
         break;
       case "--basis-copies":
         a.basisCopies = Number(v());
-        break;
-      case "--basis-receiver":
-        a.basisReceiver = resolve(v());
         break;
       case "--basis-deliveries": {
         const list = v().split(",").filter(Boolean);
@@ -414,9 +384,6 @@ export function parseArgs(argv: string[]): Args {
         );
       case "--profile":
         a.profile = true;
-        break;
-      case "--web-bundle-base":
-        a.webBundleBase = resolve(v());
         break;
       case "--rs-sabotage":
         a.rsSabotage = v()
@@ -587,7 +554,7 @@ export function parseArgs(argv: string[]): Args {
 }
 
 export function benchLegName(
-  armIn: Args["arm"] | Arm7x | "web-rs" | "web-rs-base" | "web-base",
+  armIn: Args["arm"] | Arm7x,
   env: HarnessEnv,
   input: string,
   device: string | null,
@@ -755,8 +722,22 @@ async function runNativeArm(
 
 // ------------------------------------------------------------------------------------------ gsw
 
-/** G8kb: the basis bench page, GSW's transcoder worker and wasm (lib/gsw-bundle.ts's build), and
+/** G8kb: the basis bench page, GSW's transcoder worker and wasm, and
  * the store's KTX2 files with a manifest. */
+function buildBasisTranscoder(): string {
+  const log = execFileSync(
+    "bash",
+    [join(SCRIPT_DIR, "build-basis-transcoder.sh")],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const dir = log.trim().split("\n").pop()?.trim() ?? "";
+  if (!dir || !existsSync(join(dir, "basis_transcoder.wasm")))
+    throw new Error(
+      `build-basis-transcoder.sh printed no build directory:\n${log}`,
+    );
+  return dir;
+}
+
 async function buildBasisSite(args: Args, site: string): Promise<void> {
   copyFileSync(join(BENCH_DIR, "basis.html"), join(site, "basis.html"));
   for (const [entry, outfile] of [
@@ -850,29 +831,6 @@ async function buildBasisSite(args: Args, site: string): Promise<void> {
     join(site, "inputs", "basis", "manifest.json"),
     `${JSON.stringify(manifest)}\n`,
   );
-  if (args.basisReceiver) {
-    // The real GSW receiver (its bundle) and the native leg's recording and store.
-    await buildGswBundle(join(site, "gsw-bundle"), args.rsBuild);
-    const env = Object.fromEntries(
-      readFileSync(join(args.basisReceiver, "env.txt"), "utf8")
-        .split("\n")
-        .filter((l) => l.includes("="))
-        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
-    );
-    const rec = env.RS_RECEIVER_RECORDING;
-    const store = env.RS_RECEIVER_STORE_DIR;
-    if (!rec || !store)
-      throw new HarnessUsageError(
-        `${args.basisReceiver}/env.txt names no recording or store`,
-      );
-    await mkdir(join(site, "receiver-input"), { recursive: true });
-    copyFileSync(rec, join(site, "receiver-input", "recording.rs9"));
-    cpSync(store, join(site, "receiver-input", "store"), { recursive: true });
-    await writeFile(
-      join(site, "receiver-input", "leg.json"),
-      `${JSON.stringify({ native_leg: args.basisReceiver, shot_seqs: env.RS_RECEIVER_SHOT_SEQS ?? null })}\n`,
-    );
-  }
 }
 
 export async function buildSite(
@@ -1498,7 +1456,6 @@ async function runGswArm(
         device,
         sel.entry?.chrome_package ?? null,
         sel.id ?? null,
-        nonce,
       );
       if (sampler) {
         const timeline = await sampler.stop();
@@ -1593,412 +1550,6 @@ async function runGswArm(
   return summaries;
 }
 
-// ------------------------------------------------------------------------------------------ web
-
-// receiver.gd:771-775 (Q4 "Shell" item 6): a browser is never DisplayServer "headless", so the
-// hard viewport-mismatch check applies there, unlike native/GSW -- the canvas must equal the
-// session's logical_size. Every bench input but gate6-hd's own fixture (run-gate7.sh
-// HD_FIXTURE_DIR, : 1920x1080) replays at the receiver project's 640x360
-// default.
-const WEB_CANVAS_SIZE: Readonly<Record<string, [number, number]>> = {
-  "hd-patch": [1920, 1080],
-};
-const DEFAULT_WEB_CANVAS: [number, number] = [640, 360];
-const WEB_REPLAY_TIMEOUT_MS = 180_000;
-
-/** build-web-receiver.sh (G7e, D5): reuses a cached bundle by the receiver/ source sha256, or
- * builds one (8 to 10 s). Called once per gate7-bench.ts invocation, not per repeat. G7xw:
- * the `Web (rust core)` bundle, the only one since G7gd. */
-function buildWebBundle(core: Args["core"]): {
-  bundleDir: string;
-  buildSha256: string;
-} {
-  const script = join(SCRIPT_DIR, "build-web-receiver.sh");
-  const result = spawnSync("bash", [script, "--core", core], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "inherit"],
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (result.status !== 0)
-    throw new Error(`build-web-receiver.sh exited ${result.status ?? "null"}`);
-  const bundleDir = result.stdout.trim().split("\n").filter(Boolean).pop();
-  if (!bundleDir)
-    throw new Error("build-web-receiver.sh printed no bundle directory");
-  const manifest = JSON.parse(
-    readFileSync(join(bundleDir, "build.json"), "utf8"),
-  ) as { pck: { sha256: string } };
-  return { bundleDir, buildSha256: manifest.pck.sha256 };
-}
-
-function ensureStaticLink(target: string, link: string): void {
-  if (existsSync(link)) return;
-  symlinkSync(target, link);
-}
-
-interface WebPageProbesJson {
-  schema: string;
-  raf: { tp_ms: number };
-}
-
-/**
- * Q13a/Q13b: the GDScript receiver reports no rAF timing of its own, so the device's T_p for the
- * decision rule comes from the same self-contained probe page the GSW arm uses (web/bench/,
- * mode=probe), read once per gate7-bench.ts invocation -- a property of this browser/device, not
- * of which receiver bundle is loaded. Returns null on any failure (desktop's early-signal verdict
- * does not need T_p; a device decision without it is then visibly "no measured T_p" rather than a
- * guessed budget).
- */
-async function probeTpMs(
-  origin: string,
-  openPage: (url: string) => Promise<BenchPage>,
-  server: HarnessServer,
-  evidenceRoot: string,
-): Promise<number | null> {
-  const nonce = randomBytes(8).toString("hex");
-  const dir = join(evidenceRoot, nonce);
-  server.addLeg(nonce, dir);
-  try {
-    const page = await openPage(
-      `${origin}/site/index.html?mode=probe&nonce=${nonce}&hold=0`,
-    );
-    try {
-      await waitBench(page, 60_000, "web-tp-probe");
-    } finally {
-      await page.close().catch(() => {});
-    }
-    const raw = await readFile(join(dir, "page-probes.json"), "utf8").catch(
-      () => null,
-    );
-    if (!raw) return null;
-    return (JSON.parse(raw) as WebPageProbesJson).raf?.tp_ms ?? null;
-  } catch (error) {
-    console.error(`gate7-bench: web-tp-probe: ${error}`);
-    return null;
-  } finally {
-    server.removeLeg(nonce);
-  }
-}
-
-// Window.__rsShell is declared by lib/gate7-web-legs.ts (imported above); re-declaring it here
-// with a narrower shape would conflict (TS2717), so waitWebExit only reads the fields it needs.
-
-async function waitWebExit(
-  page: BenchPage,
-  timeoutMs: number,
-): Promise<{ exit: number | null; error: string | null }> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const state = await page
-      .evaluate<{ exit: { code: number } | null; error: string | null } | null>(
-        "window.__rsShell ? { exit: window.__rsShell.exit, error: window.__rsShell.error } : null",
-      )
-      .catch(() => null);
-    if (state?.exit) return { exit: state.exit.code, error: null };
-    if (state?.error) return { exit: null, error: state.error };
-    if (Date.now() > deadline) return { exit: null, error: "timed out" };
-    await new Promise((r) => setTimeout(r, 100));
-  }
-}
-
-/**
- * The G7e web export of receiver/, replayed exactly as native's file mode (one record per
- * `_process`, RS_RECEIVER_PERF_OUT + RS_RECEIVER_LOG=summary -- the same GDScript, so the same
- * rs_perf.gd perf.json shape), but served over HTTP and run one fresh page per warmup/repeat
- * instead of one fresh process: RS_RECEIVER_RECORDING and RS_RECEIVER_STORE_DIR are same-origin
- * URLs the harness serves (Q4 rs_io.gd `prepare_sources`, already proven by G7e's gate 0 web
- * legs), and RS_RECEIVER_OUT/_PERF_OUT are in-memory paths RsIo PUTs to RS_RECEIVER_EVIDENCE_URL
- * at exit. No new "--bench" export or embedded-recording entry scene is needed: G7e's HTTPClient
- * source-fetch path already generalizes to this.
- */
-async function runWebArm(
-  args: Args,
-  inputs: BenchInput[],
-): Promise<BenchInputSummary[]> {
-  const { bundleDir, buildSha256 } = buildWebBundle(args.core);
-  const webArm = args.core === "rust" ? "web-rs" : "web";
-  // G7o2: the before bundle, run beside the current one in every warmup/repeat slot.
-  const bundles: {
-    arm: "web" | "web-rs" | "web-base" | "web-rs-base";
-    link: string;
-    sha256: string;
-  }[] = [];
-  if (args.webBundleBase) {
-    const manifest = JSON.parse(
-      readFileSync(join(args.webBundleBase, "build.json"), "utf8"),
-    ) as { pck: { sha256: string } };
-    bundles.push({
-      arm: webArm === "web-rs" ? "web-rs-base" : "web-base",
-      link: "web-bundle-base",
-      sha256: manifest.pck.sha256,
-    });
-  }
-  bundles.push({ arm: webArm, link: "web-bundle", sha256: buildSha256 });
-  const table = loadDeviceTable();
-  const sel = resolveDeviceSelection(args.env, args.device, table);
-  await mkdir(args.out, { recursive: true });
-  ensureStaticLink(bundleDir, join(args.out, "web-bundle"));
-  if (args.webBundleBase)
-    ensureStaticLink(args.webBundleBase, join(args.out, "web-bundle-base"));
-  const assets = join(args.out, "web-assets");
-  for (const input of inputs) {
-    const dir = join(assets, input.name);
-    await mkdir(dir, { recursive: true });
-    copyFileSync(input.recording, join(dir, "recording.rs2"));
-    if (input.store) ensureStaticLink(input.store, join(dir, "store"));
-  }
-  await buildSite(args, inputs); // reused only for the rAF probe page below (mode=probe)
-  const evidence = join(args.out, "evidence");
-  const server = new HarnessServer({
-    staticRoot: args.out,
-    evidenceRoot: evidence,
-    allowedLegNonces: [],
-    // G7xw: cross-origin isolated like the gsw arm, so the engine's Time.get_ticks_usec()
-    // (performance.now()) resolves to 5 us instead of Chrome's coarsened 100 us; G7m's web numbers
-    // (tens of ms) were taken without it. Every bundle file is same-origin.
-    crossOriginIsolated: true,
-  });
-  server.enableWebSocketEcho("/echo");
-  server.enableTicker("/tick");
-  const { port, origin } = await server.start();
-  // Measurement isolation: the timed part holds the exclusive quiet lock (after the builds).
-  const hold = await benchQuietHold(args);
-  const summaries: BenchInputSummary[] = [];
-  let closeDriver: () => Promise<unknown> = async () => {};
-  try {
-    let openPage: (url: string) => Promise<BenchPage>;
-    let provenance: unknown;
-    let sampler: DeviceSampler | null = null;
-    if (sel.env === "desktop") {
-      const launchArgs = [
-        ...BROWSER_LAUNCH_ARGS,
-        ...BACKGROUND_THROTTLING_ARGS,
-      ];
-      const launched = await launchHarnessBrowser();
-      closeDriver = () => launched.browser.close();
-      const context = await launched.browser.newContext({
-        viewport: { width: 640, height: 360 },
-      });
-      const probe = await context.newPage();
-      await probe.goto(`${origin}/site/index.html?mode=idle`);
-      const prov = await checkBrowserProvenance(probe, launched, launchArgs, {
-        DISPLAY: undefined,
-        WAYLAND_DISPLAY: undefined,
-      });
-      await probe.close();
-      provenance = {
-        kind: "browser-provenance",
-        ...prov,
-        processes: prov.processes.length,
-      };
-      if (!prov.ok)
-        throw new HarnessRefusal("browser-provenance", prov.reasons.join("; "));
-      openPage = async (url) => {
-        const page = await context.newPage();
-        await page.goto(url);
-        return { evaluate: (e) => page.evaluate(e), close: () => page.close() };
-      };
-    } else {
-      const entry = sel.entry;
-      const id = sel.id as DeviceId;
-      if (!entry) throw new HarnessUsageError("no device entry");
-      if (
-        entry.attendance === "operator-attended" &&
-        process.env.RS_GATE7_OPERATOR_ATTENDED !== id
-      )
-        throw new HarnessRefusal(
-          "device-unavailable",
-          `${id} is operator-attended (D28): set RS_GATE7_OPERATOR_ATTENDED=${id} only with the user's go-ahead in this session`,
-        );
-      const device = await openHarnessDevice({
-        id,
-        entry,
-        serverPort: port,
-        adbBin: args.adbBin,
-        onProgress: (m) => console.log(`gate7-bench: device: ${m}`),
-      });
-      closeDriver = async () => {
-        const settings = await device.close();
-        await writeFile(
-          join(args.out, `session-settings-${id}-web.json`),
-          `${JSON.stringify(settings, null, 2)}\n`,
-        );
-      };
-      const probe = await device.openPage(
-        `${origin}/site/index.html?mode=idle`,
-      );
-      const facts = await device.facts(probe);
-      await probe.close();
-      const prov = checkDeviceProvenance(entry, facts);
-      provenance = {
-        kind: "device-provenance",
-        ...prov,
-        isolation: device.browser.targets.isolation,
-      };
-      await writeFile(
-        join(args.out, `device-provenance-${id}-web.json`),
-        `${JSON.stringify(provenance, null, 2)}\n`,
-      );
-      if (!prov.ok)
-        throw new HarnessRefusal(
-          prov.refusal ?? "device-provenance",
-          prov.reasons.join("; "),
-        );
-      const processInfo = await device.browser.client
-        .send<{ processInfo: { type: string; id: number }[] }>(
-          "SystemInfo.getProcessInfo",
-          {},
-          { flat: true, timeoutMs: 10_000 },
-        )
-        .then((r) => ({ ok: true as const, processes: r.processInfo ?? [] }))
-        .catch((e: Error) => ({ ok: false as const, error: e.message }));
-      await writeFile(
-        join(args.out, `device-cdp-processes-${id}-web.json`),
-        `${JSON.stringify(processInfo, null, 2)}\n`,
-      );
-      const chromePackage = entry.chrome_package;
-      sampler = new DeviceSampler(device.browser.adb, {
-        chromePackage,
-        clusters: entry.cpu_clusters,
-        pids: async () => {
-          if (processInfo.ok) {
-            const ids = processInfo.processes
-              .filter(
-                (p) =>
-                  p.type === "renderer" ||
-                  p.type === "GPU" ||
-                  p.type === "browser",
-              )
-              .map((p) => p.id)
-              .filter((pid) => pid > 0);
-            if (ids.length > 0) return ids;
-          }
-          const text = await device.browser.adb
-            .shell(`pidof ${chromePackage}`)
-            .catch(() => "");
-          return text
-            .trim()
-            .split(/\s+/)
-            .filter((x) => /^\d+$/.test(x))
-            .map(Number);
-        },
-      });
-      sampler.start();
-      openPage = async (url) => {
-        const page = await device.openPage(url);
-        return { evaluate: (e) => page.evaluate(e), close: () => page.close() };
-      };
-    }
-    const tpMs =
-      sel.env === "device"
-        ? await probeTpMs(origin, openPage, server, evidence)
-        : null;
-    for (const input of inputs) {
-      const [w, h] = WEB_CANVAS_SIZE[input.name] ?? DEFAULT_WEB_CANVAS;
-      const perBundle = bundles.map((b) => ({
-        ...b,
-        leg: benchLegName(b.arm, sel.env, input.name, sel.id),
-        perRepeat: [] as {
-          repeat: number;
-          perf: NativePerfJson | null;
-          exit: number | null;
-        }[],
-      }));
-      for (let r = 0; r < args.warmup + args.repeats; r++)
-        for (const b of perBundle) {
-          const { leg, perRepeat } = b;
-          const legDir = join(args.out, leg);
-          const buildSha256 = b.sha256;
-          const dir = join(
-            legDir,
-            r < args.warmup ? `warmup-${r}` : `repeat-${r - args.warmup}`,
-          );
-          await mkdir(dir, { recursive: true });
-          const nonce = randomBytes(8).toString("hex");
-          server.addLeg(nonce, dir);
-          const env: Record<string, string> = {
-            RS_RECEIVER_RECORDING: `/web-assets/${input.name}/recording.rs2`,
-            RS_RECEIVER_OUT: "/out/applied.json",
-            RS_RECEIVER_PERF_OUT: "/out/perf.json",
-            RS_RECEIVER_LOG: "summary",
-            RS_RECEIVER_EVIDENCE_URL: `/evidence/${nonce}`,
-            RS_RECEIVER_BUILD_SHA256: buildSha256,
-            // G7o3: --profile lists each transaction's timings in perf.json (diagnostics only).
-            ...(args.profile ? { RS_RECEIVER_PERF_SAMPLES: "1" } : {}),
-            // G7o3: --rs-sabotage reaches the web arm's receiver the same way as native/gsw's
-            // (RS_RECEIVER_SABOTAGE), so `verify-in-frame` can be checked on the web export too.
-            ...(args.rsSabotage.length
-              ? { RS_RECEIVER_SABOTAGE: args.rsSabotage.join(",") }
-              : {}),
-            ...(input.store
-              ? { RS_RECEIVER_STORE_DIR: `/web-assets/${input.name}/store` }
-              : {}),
-          };
-          const pageConfig = {
-            env,
-            engine_args: [] as string[],
-            canvas: [w, h] as [number, number],
-            sabotage: null as string | null,
-          };
-          await writeFile(
-            join(dir, "page-config.json"),
-            `${JSON.stringify(pageConfig, null, 2)}\n`,
-          );
-          const url = `${origin}/${b.link}/receiver.html?env=${base64url(JSON.stringify(pageConfig))}`;
-          const repeatLabel = `${leg} ${r < args.warmup ? "warmup" : `repeat ${r - args.warmup}`}`;
-          await sampler?.mark(`${repeatLabel} before`).catch(() => {});
-          const t0 = Date.now();
-          const page = await openPage(url);
-          let result: { exit: number | null; error: string | null };
-          try {
-            result = await waitWebExit(page, WEB_REPLAY_TIMEOUT_MS);
-          } finally {
-            await page.close().catch(() => {});
-          }
-          server.removeLeg(nonce);
-          await sampler?.mark(`${repeatLabel} after`).catch(() => {});
-          console.log(
-            `gate7-bench: ${leg} ${r < args.warmup ? "warmup" : `repeat ${r - args.warmup}`} exit=${result.exit} ${result.error ? `error=${result.error} ` : ""}${Date.now() - t0} ms`,
-          );
-          if (r < args.warmup) continue;
-          const perfPath = join(dir, "perf.json");
-          perRepeat.push({
-            repeat: r - args.warmup,
-            perf: existsSync(perfPath)
-              ? (JSON.parse(await readFile(perfPath, "utf8")) as NativePerfJson)
-              : null,
-            exit: result.exit,
-          });
-        }
-      for (const { leg, perRepeat } of perBundle) {
-        const summary = summarizeNativeBench(input.name, perRepeat, "web");
-        await writeLegSummary(
-          join(args.out, leg),
-          leg,
-          summary,
-          decide(summary, sel.env, tpMs),
-          provenance,
-        );
-        summaries.push(summary);
-      }
-    }
-    if (sampler) {
-      const timeline = await sampler.stop();
-      await writeFile(
-        join(args.out, `device-samples-${sel.id}-${webArm}.json`),
-        `${JSON.stringify(timeline, null, 2)}\n`,
-      );
-    }
-  } finally {
-    await closeDriver().catch((e) => console.error(`gate7-bench: close: ${e}`));
-    await server.stop();
-    await hold.release();
-  }
-  return summaries;
-}
-
-// ------------------------------------------------------------------------------------ G8kb basis
-
-/** The phone's battery and thermal state (a good guest records what it found and left). */
 async function deviceCondition(
   device: DeviceHarness,
 ): Promise<Record<string, unknown>> {
@@ -2098,7 +1649,6 @@ async function runBasisBench(
   device: DeviceHarness | null,
   chromePackage: string | null,
   deviceId: string | null,
-  evidenceNonce: string,
 ): Promise<void> {
   const label = `gsw-basis-${args.env}${deviceId ? `-${deviceId}` : ""}`;
   const result: Record<string, unknown> = {
@@ -2191,70 +1741,6 @@ async function runBasisBench(
     await new Promise((r) => setTimeout(r, 3000));
   }
   result.gpu = gpu;
-  if (args.basisReceiver) {
-    // The real GSW receiver on this browser (file mode, gl.rs uploads): upgrade (the phone's
-    // default policy) transcodes every uastc variant in its worker; decoded never lists uastc.
-    const leg = JSON.parse(
-      readFileSync(
-        join(args.out, "site", "receiver-input", "leg.json"),
-        "utf8",
-      ),
-    ) as { shot_seqs: string | null };
-    const receivers: unknown[] = [];
-    for (const [arm, extra] of [
-      ["uastc", { RS_RECEIVER_VARIANT_POLICY: "upgrade" }],
-      ["decoded", { RS_RECEIVER_TEXTURE_ENCODINGS: "block,decoded" }],
-    ] as const) {
-      const env = {
-        RS_RECEIVER_RECORDING: "/receiver-input/recording.rs9",
-        RS_RECEIVER_STORE_DIR: "/receiver-input/store",
-        RS_RECEIVER_OUT: "/receiver-out/applied.json",
-        RS_RECEIVER_TRANSCODE_LOG: "1",
-        ...(leg.shot_seqs ? { RS_RECEIVER_SHOT_SEQS: leg.shot_seqs } : {}),
-        ...extra,
-        RS_RECEIVER_EVIDENCE_URL: `/evidence/${evidenceNonce}`,
-      };
-      const config = {
-        env,
-        engine_args: [],
-        canvas: [640, 360],
-        sabotage: null,
-      };
-      const url = `${origin}/gsw-bundle/receiver.html?env=${Buffer.from(JSON.stringify(config), "utf8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
-      const p = await openPage(url);
-      try {
-        const deadline = Date.now() + 10 * 60_000;
-        let exit: { code: number } | null = null;
-        while (!exit) {
-          exit = await p
-            .evaluate<{ code: number } | null>("window.__rsShell?.exit ?? null")
-            .catch(() => null);
-          if (!exit && Date.now() > deadline)
-            throw new Error(`${label} receiver ${arm}: no exit in 10 min`);
-          if (!exit) await new Promise((r) => setTimeout(r, 500));
-        }
-        await new Promise((r) => setTimeout(r, 3000));
-        const memory =
-          device && chromePackage
-            ? await gpuMemory(device, chromePackage)
-            : null;
-        const dir = join(args.out, `receiver-${arm}`);
-        await rm(dir, { recursive: true, force: true });
-        cpSync(join(args.out, "evidence", evidenceNonce), dir, {
-          recursive: true,
-        });
-        await rm(join(args.out, "evidence", evidenceNonce), {
-          recursive: true,
-          force: true,
-        });
-        receivers.push({ arm, exit_code: exit.code, memory, evidence: dir });
-        console.log(`gate7-bench: ${label} receiver ${arm}: exit ${exit.code}`);
-      } finally {
-        await p.close();
-      }
-    }
-    result.receivers = receivers;
-  }
   if (device)
     conditions.push({ when: "after", ...(await deviceCondition(device)) });
   result.conditions = conditions;
@@ -2274,13 +1760,12 @@ async function main(): Promise<void> {
   await mkdir(args.out, { recursive: true });
   const inputs =
     args.arm === "gsw-basis" ? [] : loadInputs(args.inputs, args.only);
-  const armName =
-    args.arm === "web" && args.core === "rust" ? "web-rs" : args.arm;
+  const armName = args.arm;
   const armLabel = `${armName}-${args.env}${args.device ? `-${args.device}` : ""}`;
   const arm: Record<string, unknown> = {
     schema: "render-stream-gate7-bench-arm/1",
     arm: args.arm,
-    core: args.arm === "native" || args.arm === "web" ? args.core : null,
+    core: args.arm === "native" ? args.core : null,
     env: args.env,
     device: args.device ?? null,
     inputs: inputs.map((i) => i.name),
@@ -2289,7 +1774,7 @@ async function main(): Promise<void> {
     ...(args.fromSeq !== undefined || args.toSeq !== undefined
       ? { window: { from: args.fromSeq ?? 1, to: args.toSeq ?? null } }
       : {}),
-    // D31/G7o1; meaningful for `gsw` only -- native and web stay inline (D31).
+    // D31/G7o1; GSW's record digest mode. The native receiver digests inline.
     record_digest: args.recordDigest,
     started_at: new Date().toISOString(),
   };
@@ -2303,9 +1788,7 @@ async function main(): Promise<void> {
               await hold.release();
             }
           })
-        : args.arm === "web"
-          ? await runWebArm(args, inputs)
-          : await runGswArm(args, inputs);
+        : await runGswArm(args, inputs);
     arm.status = "success";
     arm.legs = summaries.map((s) =>
       args.arm === "native" && args.core === "rust"

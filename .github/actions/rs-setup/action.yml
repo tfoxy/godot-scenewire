@@ -3,7 +3,7 @@ description: >-
   Toolchain for remote render-stream validation runs. The base is node and
   pnpm (versions from mise.toml), `pnpm install --frozen-lockfile`, Rust 1.95.0 and `cargo fetch` for
   the render-stream crates. Feature inputs (all off by default) add the pinned Godot editor, export
-  templates, emsdk, the nightly toolchain, wasm-bindgen, the gate 4 fonts, apt tools and the capture
+  templates, emsdk, wasm-bindgen, the gate 4 fonts, apt tools and the capture
   build. Every cache is restore-only (a cache saved on a run branch is invisible to other branches);
   only remote-cache-seed.yml, on main, passes `save: true`. The repo allows only GitHub-owned,
   tfoxy-owned and pnpm/action-setup actions, so every pinned input is installed with plain shell and
@@ -20,16 +20,13 @@ inputs:
     description: Save caches on a miss (only remote-cache-seed.yml on main sets this)
     default: "false"
   godot:
-    description: Godot 4.5.1-stable Linux editor at the mise install path, sha from build-web-receiver.sh
+    description: Godot 4.5.1-stable Linux editor at the mise install path, sha from run-gate0.sh
     default: "false"
   templates:
-    description: linux_release.x86_64 + web_dlink_nothreads_release.zip cut from the 4.5.1 .tpz (never cached whole)
+    description: linux_release.x86_64 cut from the 4.5.1 .tpz (never cached whole)
     default: "false"
   emsdk:
     description: emsdk 4.0.11 at ~/.cache/godot-render-stream/emsdk
-    default: "false"
-  rust-nightly:
-    description: Rust nightly-2025-10-15 with rust-src (-Zbuild-std)
     default: "false"
   wasm-bindgen:
     description: wasm-bindgen-cli 0.2.129 (release tarball, pinned sha) and the wasm32-unknown-unknown target
@@ -74,12 +71,12 @@ inputs:
     default: "false"
   chromium-pinned:
     description: >-
-      Gate 7: install only the full chromium-1223 (no headless shell) and verify its `chrome`
+      Client checks: install only the full chromium-1223 (no headless shell) and verify its `chrome`
       against browser-harness.ts's EXPECTED_CHROMIUM_SHA256 (148.0.7778.96); a mismatch fails setup
     default: "false"
   browser-renderer:
     description: >-
-      Gate 7: the CI-only software renderer the browser legs declare (RS_BROWSER_PROVENANCE,
+      Client checks: the CI-only software renderer the browser legs declare (RS_BROWSER_PROVENANCE,
       lib/browser-renderer.ts): lavapipe (Mesa's Vulkan driver, mesa-vulkan-drivers), the only one.
       Writes $RUNNER_TEMP/browser-provenance.json.
     default: ""
@@ -105,8 +102,7 @@ runs:
         rs=render-stream/scripts
         pin() { sed -n "s/^$1=\"\([0-9a-f]\{64\}\)\".*/\1/p" "$2" | head -1; }
         {
-          echo "editor=$(pin EXPECTED_EDITOR_SHA256 $rs/build-web-receiver.sh)"
-          echo "web=$(pin EXPECTED_TEMPLATE_SHA256 $rs/build-web-receiver.sh)"
+          echo "editor=$(pin EXPECTED_EDITOR_SHA256 $rs/run-gate0.sh)"
           echo "linux=$(pin EXPECTED_BINARY_SHA256 $rs/run-gate0.sh)"
         } | tee -a "$GITHUB_OUTPUT"
         if grep -qE '=$' "$GITHUB_OUTPUT"; then echo "::error::a sha pin was not found"; exit 1; fi
@@ -159,7 +155,7 @@ runs:
       shell: bash
       run: pnpm exec playwright install --with-deps chromium
 
-    # Gate 7: the repo's pinned @playwright/test (1.60.0, browsers.json revision 1223) installs
+    # The repo's pinned @playwright/test (1.60.0, browsers.json revision 1223) installs
     # Chrome for Testing 148.0.7778.96 on the runner, and its binary must match the pin the harness
     # launches against (it refuses any other build). A developer box never runs this: there the
     # harness seeds its private copy from an existing cache and never downloads.
@@ -405,7 +401,7 @@ runs:
         sudo apt-get install -y --no-install-recommends valgrind || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends valgrind; }
         valgrind --version
 
-    # Editor: the sha pin is build-web-receiver.sh's (of the extracted binary); the release API's zip
+    # Editor: the sha pin is run-gate0.sh's (of the extracted binary); the release API's zip
     # digest is pinned here as well.
     - name: Godot editor
       if: inputs.godot == 'true'
@@ -434,26 +430,24 @@ runs:
       if: inputs.templates == 'true'
       with:
         path: ~/.cache/godot-render-stream/templates/4.5.1-stable
-        key: godot-templates-4.5.1-${{ steps.pins.outputs.linux }}-${{ steps.pins.outputs.web }}
+        key: godot-templates-4.5.1-${{ steps.pins.outputs.linux }}
 
-    # The 1.36 GB .tpz is downloaded only on a miss, mined for the two files and deleted at once;
-    # the cache holds just those files.
+    # The 1.36 GB .tpz is downloaded only on a miss, mined for the Linux template and deleted at once.
     - name: Export templates
       if: inputs.templates == 'true'
       shell: bash
       env:
         LINUX_SHA: ${{ steps.pins.outputs.linux }}
-        WEB_SHA: ${{ steps.pins.outputs.web }}
       run: |
         t="$HOME/.cache/godot-render-stream/templates/4.5.1-stable"
         mkdir -p "$t"
-        verify() { (cd "$t" && printf '%s  linux_release.x86_64\n%s  web_dlink_nothreads_release.zip\n' "$LINUX_SHA" "$WEB_SHA" | sha256sum -c --quiet -); }
+        verify() { (cd "$t" && printf '%s  linux_release.x86_64\n' "$LINUX_SHA" | sha256sum -c --quiet -); }
         if ! verify 2>/dev/null; then
           d="$(mktemp -d)"
           curl -fsSL --retry 3 -o "$d/t.tpz" \
             https://github.com/godotengine/godot/releases/download/4.5.1-stable/Godot_v4.5.1-stable_export_templates.tpz
           echo "1998af37f1387684e2c211cdb483daf492fc64dc6b12096bddcdca25b6910c86  $d/t.tpz" | sha256sum -c --quiet -
-          unzip -q -j -o "$d/t.tpz" '*/linux_release.x86_64' '*/web_dlink_nothreads_release.zip' -d "$t"
+          unzip -q -j -o "$d/t.tpz" '*/linux_release.x86_64' -d "$t"
           rm -rf "$d"
           verify
         fi
@@ -488,14 +482,6 @@ runs:
         path: ~/.cache/godot-render-stream/emsdk
         key: ${{ steps.emsdk-cache.outputs.cache-primary-key }}
 
-    - name: Rust nightly-2025-10-15 + rust-src
-      if: inputs.rust-nightly == 'true'
-      shell: bash
-      run: |
-        rustup toolchain install nightly-2025-10-15 --profile minimal --component rust-src
-        rustc +nightly-2025-10-15 --version
-
-    # wasm-bindgen publishes a .sha256sum beside every tarball; the digest below is that tarball's.
     - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: wb-cache
       if: inputs.wasm-bindgen == 'true'
@@ -724,7 +710,7 @@ runs:
       shell: bash
       run: mise exec -- godot --headless --path render-stream/receiver --import
 
-    # Gate 7's browser renderer: ANGLE's Vulkan backend on Mesa's
+    # The client checks' browser renderer: ANGLE's Vulkan backend on Mesa's
     # lavapipe (--use-angle=vulkan with mesa-vulkan-drivers, the only Vulkan device on a GPU-less
     # runner), the same llvmpipe rasterizer the native sources render on.
     - name: Browser renderer

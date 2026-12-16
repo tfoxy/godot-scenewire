@@ -171,13 +171,11 @@ export function loadRun(root: string, path: string): IndexedRun | null {
   }
   if (schema.startsWith("render-stream-gate8-report")) {
     // G8z: native gate 8's report (run-gate8.sh). Its checks are the native receiver's, and
-    // also the browser legs the delivery groups drive themselves (gate8-delivery-tool.ts: g8kp's
-    // GSW legs, g8ku's web legs), named `...-gsw` / `...-web`: those are indexed under the kind
-    // whose receiver they judge.
+    // also the browser legs the delivery groups drive themselves (client-replay-check.ts: g8kp's
+    // GSW legs), named `...-gsw`. Index them under the receiver they judge.
     for (const [kind, keep] of [
       ["native", () => true],
       ["gsw", (id: string) => /(^|-)gsw($|-)/.test(id)],
-      ["web", (id: string) => /(^|-)web($|-)/.test(id)],
     ] as [ShortKind, (id: string) => boolean][])
       results.push({
         group: "gate8",
@@ -302,7 +300,7 @@ export function bundleShas(dir: string): Map<string, Set<string>> {
     }
     const sha = env.RS_RECEIVER_BUILD_SHA256;
     if (!sha) continue;
-    const k = page.kind ?? (p.includes("/web/") ? "web" : "gsw");
+    const k = page.kind ?? "gsw";
     if (!out.has(k)) out.set(k, new Set());
     out.get(k)?.add(sha);
   }

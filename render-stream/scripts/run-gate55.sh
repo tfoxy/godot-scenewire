@@ -785,6 +785,11 @@ run_g55f() {
 # screen-copy-per-reader (a fresh back-buffer copy before every screen-reading item: the copy taken
 # at the wrong time), which must differ from the reference where a later reader reuses a copy.
 run_g55s() {
+	# This client leg and the browser harness share the pinned Chromium.
+	echo "run-gate55: g55s: browser harness self-test"
+	(cd "$REPO_ROOT" && quiet_run shared run-gate55:browser-harness -- \
+		mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/test/self-test-browser-harness.ts" --out "$OUT/browser-harness")
 	local D="$OUT/screen"
 	mkdir -p "$D/import"
 	echo "run-gate55: g55s: import"
@@ -800,8 +805,6 @@ run_g55s() {
 		exit 1
 	fi
 
-	# render-stream/8, the product's wire, so gate 7's browser receivers can replay the same
-	# capture (lib/legs.sh gate7_browser_leg routes GRS7..9 recordings).
 	echo "run-gate55: g55s: capture-screen"
 	CAPTURE_FIXTURE_DIR="$SCREEN_FIXTURE_DIR"
 	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=8)
@@ -825,6 +828,16 @@ run_g55s() {
 	run_rendered_receiver "$D/capture" "$D/sabotage-receiver-copy-per-reader"
 	gs_teardown "$OUT/gamescope-g55s"
 	GS_RUN_DIR=""
+
+	# Capture the same steps on the client's wire without changing the native /8 legs.
+	local RECORDING_NAME=recording.rs11 PATCH_RECORDING_NAME=recording-patch.rs11
+	CAPTURE_FIXTURE_DIR="$SCREEN_FIXTURE_DIR"
+	CAPTURE_EXTRA_ENV=(GRC_ROOT_SIZE=enforce-min-size GRC_STREAM_VERSION=11)
+	run_capture "$D/client-capture" "" none
+	echo "run-gate55: g55s production client (full, patch, copy-per-reader sabotage)"
+	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --screen) \
+		>"$D/client-legs.log" 2>&1 || echo "run-gate55: g55s client legs failed, see $D/client-legs.log" >&2
 }
 
 # P3-VX: fixtures/gate55-vertex under <out>/vertex/, legs as

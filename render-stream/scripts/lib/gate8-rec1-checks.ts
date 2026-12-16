@@ -8,7 +8,7 @@
 //   recorder-streamed      the leg streamed to the end and produced a recording
 //   recording-replays      the export replays through rs-core-check (validate: ok)
 //   recording-equals-tap   the export is byte-identical to the host's tap (the uncoded messages)
-//   page-is-package-only   the page bundle imports nothing from web/gsw-receiver/
+//   page-is-package-only   the page bundle uses the client package and its check entry point
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -148,20 +148,20 @@ export async function runG8rec1(g: string): Promise<G8aCheck[]> {
   {
     const problems: string[] = [];
     const list = report?.page_harness_inputs;
-    // The field is the (expected empty) list of gsw-receiver inputs; a report without it, or one
+    // The field is the (expected empty) list of unrelated page inputs; a report without it, or one
     // whose bundle had no inputs at all, is no evidence.
-    const n = Array.isArray(list) ? list.length : 0;
     if (report === null) problems.push("no client-record.json");
     else if (!Array.isArray(list))
       problems.push("report has no page_harness_inputs array");
     else if (!((report.page_inputs ?? 0) > 0))
       problems.push("report lists no bundle inputs");
-    else if (n !== 0) problems.push(`${n} inputs from web/gsw-receiver/`);
+    else if (list.length !== 0)
+      problems.push(`non-package inputs: ${list.join(", ")}`);
     mk(
       "page-is-package-only",
-      "REC1: the page bundle imports nothing from web/gsw-receiver/",
+      "REC1: the page bundle uses the client package and its check entry point",
       problems,
-      `${n} harness inputs`,
+      `${report?.page_inputs ?? 0} bundle inputs`,
     );
   }
 

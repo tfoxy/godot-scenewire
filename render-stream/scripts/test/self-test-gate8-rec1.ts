@@ -214,8 +214,8 @@ async function main() {
   await bad(
     "harness inputs present",
     pk,
-    (t) => (t.report!.page_harness_inputs = ["web/gsw-receiver/x.ts"]),
-    /1 inputs/,
+    (t) => (t.report!.page_harness_inputs = ["web/other-page/x.ts"]),
+    /non-package inputs: web\/other-page\/x\.ts/,
   );
   await bad(
     "harness field absent",

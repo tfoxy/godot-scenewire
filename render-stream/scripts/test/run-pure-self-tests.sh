@@ -8,7 +8,7 @@
 #   bash render-stream/scripts/test/run-pure-self-tests.sh [--out DIR] [-j N] [--lock-tests]
 #     [--only name,name]
 #
-# Not here, because they are not pure: self-test-browser-harness.ts (Chromium; run-gate7.sh runs
+# Not here, because they are not pure: self-test-browser-harness.ts (Chromium; run-gate55.sh runs
 # it), self-test-rs-core.ts, self-test-record-digest.ts and self-test-rs-core-wasm.mjs (need source
 # recordings, bench inputs or a core build;
 # run-gate7.sh runs them). --lock-tests adds the two lock self-tests (self-test-quiet.sh,

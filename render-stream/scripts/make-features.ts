@@ -5,7 +5,7 @@
 //   mise exec -- pnpm exec tsx --conditions=development render-stream/scripts/make-features.ts
 //   mise exec -- pnpm exec tsx --conditions=development render-stream/scripts/make-features.ts --check
 //
-//   ... make-features.ts --receiver native|web-export|gsw-canvas|all [--check]   (G7z, /2)
+//   ... make-features.ts --receiver native|gsw-canvas|all [--check]   (G7z, /2)
 //   ... make-features.ts --collect [--evidence-root <dir>]                     (G7z, device targets)
 //   ... make-features.ts --protocol 16 --receiver gsw-canvas [--check]          (VS4, the one /16 manifest)
 //
@@ -441,7 +441,6 @@ const RECEIVER_LIMITS: Record<
   // receiver.gd's store fetcher and GSW's StoreFetcher are one GET at a time (G7p: "GSW's fetcher
   // is one fetch at a time"); native has the disk cache, browsers the HTTP cache (D16).
   native: { cache: "memory+disk", fetch_concurrency: 1 },
-  "web-export": { cache: "memory+http-cache", fetch_concurrency: 1 },
   "gsw-canvas": { cache: "memory+http-cache", fetch_concurrency: 1 },
 };
 
@@ -482,11 +481,9 @@ const FLOAT_FORMATS_8 = [
   "rgbh",
   "rgbah",
 ];
-/** The encodings each receiver lists in its /9 hello (receiver.gd, web/gsw-receiver/hello.ts):
- * all three list `block,uastc,decoded` (GSW since G8kb's worker transcoder). */
+/** The advertised texture encodings on the builds recorded by the /8 manifest. */
 const TEXTURE_ENCODINGS_8: Record<ReceiverKind, string[]> = {
   native: ["block", "uastc", "decoded"],
-  "web-export": ["block", "uastc", "decoded"],
   "gsw-canvas": ["block", "uastc", "decoded"],
 };
 
@@ -708,17 +705,12 @@ export function collect(root: string, proto: ManifestProtocol = 7): Collected {
       id:
         kind === "native"
           ? "native-godot-4.5.1-gl_compatibility-rs-core"
-          : kind === "web-export"
-            ? "web-export-godot-4.5.1-web_dlink_nothreads-rs-core"
-            : "gsw-canvas-rs-core-wasm",
+          : "gsw-canvas-rs-core-wasm",
       kind,
       build: {
         sha256: sha,
         godot_editor: "4.5.1-stable",
-        web_template_sha256:
-          kind === "web-export"
-            ? "68162ae9249ca3b7ce53dde8cdfab59463bd6518dca9123df41e5cc8fb1bd454"
-            : null,
+        web_template_sha256: null,
         bundle_bytes: null,
         commit: q.build,
       },
@@ -797,7 +789,7 @@ async function main7(
       : RECEIVER_KINDS.filter((k) => k === receiverArg);
   if (kinds.length === 0)
     throw new Error(
-      `make-features: --receiver must be native, web-export, gsw-canvas or all (got ${receiverArg})`,
+      `make-features: --receiver must be native, gsw-canvas or all (got ${receiverArg})`,
     );
   if (!kinds.every(speaks))
     throw new Error(

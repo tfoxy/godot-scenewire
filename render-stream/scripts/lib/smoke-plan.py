@@ -71,13 +71,6 @@ def universe(m):
             t.add(f"g7:{g}@{r}")
     for g in u["g7live"]:
         for r in u["g7live_receivers"]:
-            # run-gate7.sh --live: the native receiver runs g7-r only (exit 2 on any other live group);
-            # g7-r also runs per browser kind (run-gate6.sh --legs g6c), and g7-k is browser-only.
-            if r == "native" and g != "g7-r":
-                continue
-            # VS4: g7-vp (gate 8's g8vl, render-stream/16 live) is a GSW group: only GSW draws viewport surfaces.
-            if g == "g7-vp" and r != "gsw":
-                continue
             t.add(f"g7live:{g}@{r}")
     for g in u["g7x"]:
         t.add(f"g7x:{g}")
@@ -269,51 +262,18 @@ def runs(targets, m, sabotage, tier="smoke"):
         groups = [g for g in u["g7"] if f"g7:{g}@{r}" in targets]
         if not groups:
             continue
-        if tier == "smoke" and sm.get("g7") and len(groups) >= collapse:
+        if tier == "smoke" and len(groups) >= collapse:
             # a change reaching most groups is shared code: the first group stands for the rest
             deferred += [f"g7:{g}@{r}" for g in groups[1:]]
             groups = groups[:1]
             collapsed = True
         run = {"id": f"g7-{r.replace('/', '-')}", "kind": "g7", "receiver": r, "groups": groups, "phase": "g7"}
-        if tier == "smoke" and sm.get("g7"):
-            run["gate7_smoke_legs"] = ",".join(sm["g7"]["legs"])
-            run["smoke_legs"] = {g: 1 for g in groups}
         out.append(run)
     for r in u["g7live_receivers"]:
         groups = [g for g in u["g7live"] if f"g7live:{g}@{r}" in targets]
-        if tier == "smoke":  # smoke.defer: groups too expensive for smoke (g7-k's 300 s soak legs)
-            dg = [g for g in groups if g in sm.get("defer", [])]
-            deferred += [f"g7live:{g}@{r}" for g in dg]
-            groups = [g for g in groups if g not in dg]
-        if not groups:
-            continue
-        rid = f"g7live-{r.replace('/', '-')}"
-        table = sm.get("g7live", {})
-        if tier == "smoke" and sum(1 for g in groups if g in table) >= collapse:
-            first = next(g for g in groups if g in table)
-            deferred += [f"g7live:{g}@{r}" for g in groups if g != first]
-            groups = [first]
-            collapsed = True
-        elif tier == "smoke" and collapsed and not any(g in table for g in groups):
-            deferred += [f"g7live:{g}@{r}" for g in groups]  # no smoke leg of its own
-            continue
-        keep = [g for g in groups if tier == "smoke" and g in table]
-        rest = [g for g in groups if g not in keep]
-        is_timing = lambda g: f"g7live:{g}@{r}" in timing
-        # GRT4a: correctness groups and timing groups never share a run (so the correctness run gets
-        # fast frames and the timing run waits for the timing phase).
-        rest_c = [g for g in rest if not is_timing(g)]  # (g7-r and g7-k are timing groups)
-        rest_t = [g for g in rest if is_timing(g)]
-        if rest_c:
-            out.append({"id": rid, "kind": "g7live", "receiver": r, "groups": rest_c, "phase": "g7"})
-        if rest_t:
-            out.append({"id": f"{rid}-timing", "kind": "g7live", "receiver": r, "groups": rest_t,
-                        "phase": "timing"})
-        for g in keep:  # one run per group: the filter is per native runner
-            e = table[g]
-            out.append({"id": f"{rid}-{g}", "kind": "g7live", "receiver": r, "groups": [g],
-                        "rs_smoke_legs": ",".join(e["legs"]), "smoke_legs": {g: len(e["legs"])},
-                        "full_legs": e.get("full_legs"), "phase": "timing" if is_timing(g) else "g7"})
+        if groups:
+            out.append({"id": f"g7live-{r}-timing", "kind": "g7live",
+                        "receiver": r, "groups": groups, "phase": "timing"})
     x = [g for g in u["g7x"] if f"g7x:{g}" in targets]
     if x and tier == "smoke" and collapsed:
         deferred += [f"g7x:{g}" for g in x]
@@ -324,9 +284,6 @@ def runs(targets, m, sabotage, tier="smoke"):
                     "phase": "timing" if any(f"g7x:{g}" in timing for g in x) else "g7"})
     for r in out:
         r.setdefault("phase", "setup")
-        # run-gate7.sh refuses every live group but g7-r on the native receiver (exit 2): never plan one
-        assert not (r["kind"] == "g7live" and r.get("receiver") == "native"
-                    and set(r["groups"]) - {"g7-r"}), r
     order_ = {"setup": 0, "native": 1, "g7": 2, "timing": 3}
     out.sort(key=lambda r: order_[r["phase"]])  # stable: keeps the order above within a phase
     return out
@@ -446,7 +403,7 @@ def self_test(m):
             fonts = plan(m, ["render-stream/fixtures/fonts/" + name], repo, tier=tier)
             check(f"copied {name} reaches only the gate 4 consumers in {tier}",
                   not fonts["unmatched"] and set(fonts["targets"]) == {
-                      "pure", "native:gate4@rust", "g7:g7-4@gsw", "g7:g7-4@web/rust"})
+                      "pure", "native:gate4@rust", "g7:g7-4@native"})
     for name in ("check-scenewire-boundary.ts", "check-scenewire-boundary.test.ts"):
         boundary = P("scripts/" + name)
         check(f"{name} reaches its workspace checks only",
@@ -512,8 +469,8 @@ def self_test(m):
     nat = {t for t in d["targets"] if t.startswith("native:")}
     check("rs-core reaches native gates on the rust core only",
           nat and all(t.endswith("@rust") for t in nat) and "native:gate0@rust" in nat)
-    check("rs-core reaches gsw and the web rust core",
-          "g7:g7-3@gsw" in d["targets"] and "g7:g7-3@web/rust" in d["targets"])
+    check("rs-core reaches the shared Gate 7 checks and the native Rust core",
+          "g7:g7-3@native" in d["targets"] and "native:gate3@rust" in d["targets"])
     check("rs-core and the goldens reach bench-instr, a setup-phase run that is not timing (R4)",
           "bench-instr" in d["targets"] and "bench-instr" in P("render-stream/protocol/golden-6/inline.rs6")["targets"]
           and "bench-instr" not in P("render-stream/scripts/lib/quiet.sh")["targets"]
@@ -524,7 +481,7 @@ def self_test(m):
     e = P("render-stream/scripts/lib/gate3-checks.ts")
     check("a gate 3 checker reaches gate 3 only (every g7-3 receiver)",
           {t for t in e["targets"] if t.startswith("native:")} == {"native:gate3@rust"}
-          and "g7:g7-3@gsw" in e["targets"] and "g7:g7-2@gsw" not in e["targets"])
+          and "g7:g7-3@native" in e["targets"] and "g7:g7-2@native" not in e["targets"])
     check("a checker in the diff runs the sabotage legs", e["sabotage"]["run"])
     check("rs-core without sabotage content skips the sabotage legs", not d["sabotage"]["run"])
     f = P("render-stream/capture/src/hooks.cpp")
@@ -568,12 +525,16 @@ def self_test(m):
     check("gate55* does not reach gate 5", "native:gate5@rust" not in h["targets"] and "native:gate55@rust" in h["targets"])
     i = P("render-stream/receiver/README.md")
     check("a .md under the receiver is still a doc (exclusive rule)", i["targets"] == ["pure"])
-    j = P("render-stream/web/gsw-receiver/main.ts")
-    # G8kp: gate 8's g8kp group replays its /9 recording in the GSW page, so native gate 8 too.
-    check("the GSW page reaches gsw (and gate 8's GSW legs) only", j["targets"] and all(
-        t in ("pure", "cargo:render-stream/web/gsw-rs", "g7x:g7-dev", "g7x:g7-bench") or t.endswith("@gsw")
-        or t.startswith("native:gate8@")
-        for t in j["targets"]) and any(t.startswith("native:gate8@") for t in j["targets"]))
+    j = P("packages/render-stream-client/src/loop.ts")
+    check("client changes reach the browser client checks and WASM core",
+          {"native:gate8@rust", "cargo:render-stream/web/gsw-rs", "g7:g7-0@native"} <= set(j["targets"]))
+    for name in ("loop", "client", "fetcher"):
+        lifecycle = plan(m, [f"packages/render-stream-client/src/{name}.ts"], repo, False, "full")
+        check(f"client {name} changes reach Gate 8's default groups, including lifecycle and soak",
+              any(r["id"] == "native-rust-gate8" and not r.get("legs") for r in lifecycle["runs"]))
+    lifecycle_driver = P("render-stream/scripts/lib/client-lifecycle.ts")
+    check("the client lifecycle driver reaches the pure checks and Gate 8",
+          not lifecycle_driver["unmatched"] and set(lifecycle_driver["targets"]) == {"pure", "native:gate8@rust"})
     canvas = P("packages/canvas-rs/rust-prototype/src/lib.rs")
     check("rust-prototype changes select cargo-gsw-rs and its crate run",
           "cargo:render-stream/web/gsw-rs" in canvas["targets"] and
@@ -584,65 +545,26 @@ def self_test(m):
     kinds = [r["kind"] for r in f["runs"]]
     check("runs: native before g7 (sources first)", kinds.index("native") < kinds.index("g7"))
     check("every universe target is reachable by '*'", expand("*", uni) == uni)
-    live = P("render-stream/scripts/lib/gate1-live.ts")
-    sl = [r for r in live["runs"] if r["kind"] == "g7live" and r.get("rs_smoke_legs")]
-    check("smoke: a gate 1 change plans one g7-1 live run per browser with its smoke legs",
-          {r["id"] for r in sl} == {"g7live-gsw-g7-1", "g7live-web-rust-g7-1"}
-          and all(r["rs_smoke_legs"] == "import,capture,reference,live" for r in sl))
-    shared = P("render-stream/scripts/lib/gate7-live-legs.ts")
-    check("smoke: shared live code runs g7-1 per browser and defers the other groups",
-          {r["id"] for r in shared["runs"] if r["kind"] == "g7live"} >= {"g7live-gsw-g7-1", "g7live-web-rust-g7-1"}
-          and "g7live:g7-6@gsw" in shared["smoke_deferred"]
-          and not any(r["id"].endswith("g7-6") for r in shared["runs"]))
-    full = plan(m, ["render-stream/scripts/lib/gate7-live-legs.ts"], repo, False, "full")
-    check("full: the same diff plans each receiver's live groups whole, no leg filter",
-          not any(r.get("rs_smoke_legs") for r in full["runs"]) and not full["smoke_deferred"]
-          and any(r["id"] == "g7live-gsw" and "g7-1" in r["groups"] for r in full["runs"])
-          and any(r["id"] == "g7live-gsw-timing" and "g7-6" in r["groups"] for r in full["runs"]))
-    # GRT4a item 1: run-gate7.sh refuses every live group but g7-r on the native receiver.
-    every = [P("render-stream/capture/src/hooks.cpp", ms=True), full,
-             P("render-stream/scripts/lib/gate6l-checks.ts"),
-             plan(m, ["render-stream/scripts/lib/gate6l-checks.ts"], repo, False, "full")]
-    check("the planner never pairs the native receiver with g7-lc (or any live group but g7-r)",
-          not any(t.startswith("g7live:") and t.endswith("@native") and t != "g7live:g7-r@native" for t in uni)
-          and all(set(r["groups"]) <= {"g7-r"} for p_ in every for r in p_["runs"]
-                  if r["kind"] == "g7live" and r.get("receiver") == "native")
-          and any(r.get("receiver") == "native" and r["groups"] == ["g7-r"] for r in every[0]["runs"]))
-    # Browser g7-r and g7-k: the complete sweep plans them, in the timing live runs; native stays g7-r.
-    want = {"g7live:g7-r@native", "g7live:g7-r@gsw", "g7live:g7-r@web/rust", "g7live:g7-k@gsw", "g7live:g7-k@web/rust"}
-    got = {t for t in uni if t.startswith("g7live:") and (t.endswith("@native") or t.split(":")[1].split("@")[0] in ("g7-r", "g7-k"))}
-    check("the universe has g7-r on native, gsw and web/rust and g7-k on both browsers, nothing else on native",
-          got == want)
+    core_path = "render-stream/rs-core/src/decode.rs"
+    core_smoke = P(core_path)
+    core_full = plan(m, [core_path], repo, False, "full")
+    check("smoke runs a representative Gate 7 core source group",
+          any(r["id"] == "g7-native" and r["groups"] == ["g7-0"] for r in core_smoke["runs"])
+          and "g7:g7-5@native" in core_smoke["smoke_deferred"])
+    check("full runs all reached Gate 7 core source groups",
+          any(r["id"] == "g7-native" and r["groups"] == m["universe"]["g7"] for r in core_full["runs"])
+          and not core_full["smoke_deferred"])
+    every = [P("render-stream/capture/src/hooks.cpp", ms=True), core_full]
     mr = {r["id"]: r for r in every[0]["runs"]}
-    check("milestone: g7-r and g7-k ride the browsers' -timing live runs, g7-r alone the native one",
-          all({"g7-r", "g7-k"} <= set(mr[f"g7live-{k}-timing"]["groups"]) and mr[f"g7live-{k}-timing"]["phase"] == "timing"
-              for k in ("gsw", "web-rust"))
-          and mr["g7live-native-timing"]["groups"] == ["g7-r"] and want <= set(every[0]["targets"]))
-    wr = P("render-stream/scripts/lib/gate7-web-legs.ts")
-    check("a web-export file reaches g7-r and g7-k on web/rust only",
-          {"g7live:g7-r@web/rust", "g7live:g7-k@web/rust"} <= set(wr["targets"])
-          and not any(t in wr["targets"] for t in ("g7live:g7-r@gsw", "g7live:g7-k@gsw", "g7live:g7-r@native")))
-    kk = P("render-stream/scripts/lib/gate7k-checks.ts")
-    kf = plan(m, ["render-stream/scripts/lib/gate7k-checks.ts"], repo, False, "full")
-    check("smoke defers g7-k (listed in smoke_deferred), the full tier plans it whole",
-          "g7live:g7-k@gsw" in kk["smoke_deferred"] and not any("g7-k" in r.get("groups", []) for r in kk["runs"])
-          and any("g7-k" in r.get("groups", []) for r in kf["runs"]))
-    # GRT4a item 4: timing runs (native gate 6, the timing live groups, g7x) go last, in their own phase.
-    ph = {"setup": 0, "native": 1, "g7": 2, "timing": 3}
-    def phases_ok(p_):
-        seq = [ph[r["phase"]] for r in p_["runs"]]
-        return seq == sorted(seq)
-    tim = {r["id"] for r in every[0]["runs"] if r["phase"] == "timing"}
-    check("milestone: timing runs are the last phase (native gate 6, -timing live runs, g7x)",
-          phases_ok(every[0]) and {"native-rust-gate6", "g7live-gsw-timing", "g7live-native-timing", "g7x"} <= tim
-          and not any(r["id"] in ("native-rust-gate1", "g7-gsw", "g7live-gsw") for r in every[0]["runs"]
-                      if r["phase"] == "timing"))
-    check("no run mixes correctness and timing live groups",
-          all(not (set(r["groups"]) & {"g7-1", "g7-2", "g7-5", "g7-55"} and set(r["groups"]) & {"g7-6", "g7-lc", "g7-r", "g7-k"})
-              for p_ in every for r in p_["runs"] if r["kind"] == "g7live"))
-    sm6 = every[2]
-    check("smoke: a gate 6 checker's g7-6 smoke run is a timing-phase run, after the file groups",
-          phases_ok(sm6) and any(r["id"] == "g7live-gsw-g7-6" and r["phase"] == "timing" for r in sm6["runs"]))
+    check("milestone runs the native rate and pacing groups in the timing phase",
+          mr["g7live-native-timing"]["groups"] == ["g7-r", "g7-p"]
+          and mr["g7live-native-timing"]["phase"] == "timing")
+    check("every Gate 7 receiver target is native",
+          all(t.endswith("@native") for t in uni if t.startswith(("g7:", "g7live:"))))
+    phases = {"setup": 0, "native": 1, "g7": 2, "timing": 3}
+    seq = [phases[r["phase"]] for r in every[0]["runs"]]
+    check("milestone runs timing after correctness", seq == sorted(seq)
+          and all(mr[id]["phase"] == "timing" for id in ("native-rust-gate6", "g7live-native-timing", "g7x")))
     # GRT4a item 8: --milestone --base is the delta sweep over the diff's targets.
     delta = plan(m, ["render-stream/scripts/lib/gate3-checks.ts"], repo, True, "smoke", "abc123")
     check("--milestone --base: the delta sweep plans the diff's targets, full tier, every sabotage leg",

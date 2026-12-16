@@ -124,7 +124,7 @@ try {
             `require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{},1000)`,
           ],
           { encoding: "utf8" },
-          { group: "g7-6", view: "web-view", checker: "blocked.js" },
+          { group: "g7-6", view: "test-view", checker: "blocked.js" },
           out,
           2000,
         ),
@@ -143,7 +143,7 @@ try {
     writeFileSync(
       caller,
       `import { judgeSpawnSync } from ${JSON.stringify(new URL("../lib/gate7-judge-child.ts", import.meta.url).href)};
-judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{},1000)`)}], {encoding:"utf8"}, {group:"g7-6",view:"web-view",checker:"cmp-rec.ts"}, ${JSON.stringify(out)}, 60000);`,
+judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(marker)},String(process.pid));setInterval(()=>{},1000)`)}], {encoding:"utf8"}, {group:"g7-6",view:"test-view",checker:"cmp-rec.ts"}, ${JSON.stringify(out)}, 60000);`,
     );
     assert.throws(
       () =>
@@ -151,7 +151,7 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(`require('node:fs').wri
           process.execPath,
           ["--import", "tsx", "--conditions=development", caller],
           { encoding: "utf8" },
-          { group: "g7-6", view: "web-view", checker: "check-gate6.ts" },
+          { group: "g7-6", view: "test-view", checker: "check-gate6.ts" },
           out,
           2000,
         ),
@@ -239,7 +239,7 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
           process.execPath,
           ["-e", "setInterval(()=>{},1000)"],
           { encoding: "utf8" },
-          { group: "test", view: "web-view", checker: "save-error" },
+          { group: "test", view: "test-view", checker: "save-error" },
           out,
           1000,
         ),
@@ -283,7 +283,7 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
         process.execPath,
         args,
         { encoding: "utf8" },
-        { group: "test", view: "web-view", checker: "report-setup-pass" },
+        { group: "test", view: "test-view", checker: "report-setup-pass" },
         out,
         2000,
       );
@@ -305,7 +305,7 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
             process.execPath,
             ["-e", "setInterval(()=>{},1000)"],
             { encoding: "utf8" },
-            { group: "test", view: "web-view", checker: "report-setup-hang" },
+            { group: "test", view: "test-view", checker: "report-setup-hang" },
             out,
             1000,
           ),
@@ -397,13 +397,13 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
     );
   }
   if (selected("artifact")) {
-    const report = "judge-reports/g7-6-web-view-check-gate6.ts/report.1.json";
+    const report = "judge-reports/g7-6-test-view-check-gate6.ts/report.1.json";
     const forest =
-      "judge-reports/g7-6-web-view-check-gate6.ts/deadline/hang-forest.txt";
+      "judge-reports/g7-6-test-view-check-gate6.ts/deadline/hang-forest.txt";
     for (const repeat of ["v", "v2"]) {
-      const run = join(root, repeat, "g7-web-rust", "run");
+      const run = join(root, repeat, "g7-test", "run");
       mkdirSync(
-        join(run, "judge-reports", "g7-6-web-view-check-gate6.ts", "deadline"),
+        join(run, "judge-reports", "g7-6-test-view-check-gate6.ts", "deadline"),
         { recursive: true },
       );
       writeFileSync(join(run, "..", "rc"), "1\n");
@@ -426,15 +426,15 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
     );
     assert.ok(start >= 0, "workflow must collect failing repeats");
     const end = workflow.indexOf("\n          true", start);
-    const art = join(root, "jobs", "job-web");
+    const art = join(root, "jobs", "job-fixture");
     mkdirSync(art, { recursive: true });
     const result = spawnSync("bash", ["-c", workflow.slice(start, end)], {
       encoding: "utf8",
       env: {
         ...process.env,
         RUNNER_TEMP: root,
-        ID: "g7-web-rust",
-        LABEL: "web",
+        ID: "g7-test",
+        LABEL: "fixture",
         art,
       },
     });
@@ -449,7 +449,7 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
       encoding: "utf8",
     });
     assert.equal(merged.status, 0, merged.stderr);
-    for (const label of ["web", "web-r2"]) {
+    for (const label of ["fixture", "fixture-r2"]) {
       const run = join(root, "failing", label, "run");
       assert.equal(readFileSync(join(run, report), "utf8").length, 400000);
       assert.equal(readFileSync(join(run, forest), "utf8"), "node forest");

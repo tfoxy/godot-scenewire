@@ -1,9 +1,8 @@
 // VS4: the evidence map behind protocol/features/render-stream-16/gsw-canvas.json.
 // scripts/make-features.ts --protocol 16 is the generator.
 //
-// Only the GSW canvas receiver speaks render-stream/16 (render-stream-16.md "Who speaks /16": the
-// native receiver and the web export do not offer it), so /16 has one manifest, not three. It is
-// the /8 GSW manifest's entries (lib/feature-evidence-8.ts) with the changes below: the rows /16
+// The render-stream/16 manifest covers the GSW canvas receiver. It builds on the /8 GSW entries
+// (lib/feature-evidence-8.ts) with the changes below: the rows /16
 // moves are overridden, the rows it adds are new, and every other row is /8's, unchanged.
 //
 //   viewport.non-root-viewport   typed-unsupported in /8 ("never given a dedicated increment")

@@ -11,7 +11,6 @@
 // lib/gate8-mat-checks.ts, G8kp: lib/gate8-delivery-checks.ts, G8kc: lib/gate8-cache-checks.ts, P3-CT:
 // lib/gate8-ct-checks.ts, CG1: lib/gate8-cg-checks.ts, W11b: lib/gate8-w11-checks.ts, PM1: lib/gate8-mm-checks.ts, PM5: lib/gate8-pt-checks.ts, G8g: lib/gate8-live-checks.ts, the
 // live group g8l, g8hint: lib/gate8-hint-checks.ts, g8vp: lib/gate8-vp-checks.ts), which scripts/test/self-test-gate8*.ts drive against fabricated evidence.
-// buildGate8Report is also check-gate7.ts's gate 8 checker for the GSW receiver's file legs (G8g).
 
 // GRT4b: node:crypto behind the decoders' hash seam (lib/node-hash.ts), before anything decodes.
 import "./lib/node-hash";
@@ -19,7 +18,6 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import {
   check,
   type G8aExpected,
@@ -28,12 +26,24 @@ import {
 } from "./lib/gate8-adopt-checks";
 import { type G8kuExpected, runG8ku } from "./lib/gate8-basis-checks";
 import { runG8kc } from "./lib/gate8-cache-checks";
-import { type G8cgExpected, runG8cg } from "./lib/gate8-cg-checks";
+import {
+  canvasGroupClientCheck,
+  type G8cgExpected,
+  runG8cg,
+} from "./lib/gate8-cg-checks";
+import {
+  checkClientLifecycles,
+  checkClientSoak,
+} from "./lib/gate8-client-lifecycle-checks";
 import { type G8cExpected, runG8c } from "./lib/gate8-ct-checks";
 import { type G8ctlExpected, runG8ctl } from "./lib/gate8-ct-late-checks";
 import { type G8ctspExpected, runG8ctsp } from "./lib/gate8-ct-spine-checks";
 import { runG8kp } from "./lib/gate8-delivery-checks";
-import { type FloatExpected, runG8f } from "./lib/gate8-float-checks";
+import {
+  type FloatExpected,
+  floatTextureClientCheck,
+  runG8f,
+} from "./lib/gate8-float-checks";
 import { type G8hintExpected, runG8hint } from "./lib/gate8-hint-checks";
 import { runG8htr } from "./lib/gate8-htr-checks";
 import { runG8id } from "./lib/gate8-id-checks";
@@ -42,6 +52,7 @@ import { runG8id14 } from "./lib/gate8-id14-checks";
 import { runG8l } from "./lib/gate8-live-checks";
 import { type G8mExpected, runG8m } from "./lib/gate8-mat-checks";
 import { type G8mmExpected, runG8mm } from "./lib/gate8-mm-checks";
+import { mmClientChecks } from "./lib/gate8-mm-client-checks";
 import { type G8ptExpected, runG8pt } from "./lib/gate8-pt-checks";
 import { runG8re } from "./lib/gate8-rearm-checks";
 import { runG8rec1 } from "./lib/gate8-rec1-checks";
@@ -58,7 +69,6 @@ import { runG8vp, type VpExpected } from "./lib/gate8-vp-checks";
 import { runG8w11 } from "./lib/gate8-w11-checks";
 import { runG8w11cResync } from "./lib/gate8-w11-native-checks";
 import { fileEquiv } from "./lib/gate8-w13-checks";
-import { runG8pt13Gsw } from "./lib/gate8-w13-gsw-checks";
 import { runG8pt13Native } from "./lib/gate8-w13-native-checks";
 import {
   isDeferredLeg,
@@ -100,6 +110,8 @@ const KNOWN_GROUPS = [
   "g8hint",
   "g8vp",
   "g8vl",
+  "g8lc",
+  "g8soak",
 ];
 
 function parseArgs(argv: string[]): { out: string } {
@@ -131,8 +143,7 @@ export interface Gate8Report {
   [group: string]: unknown;
 }
 
-/** The gate 8 report over an evidence directory (render-stream-gate8-report/1): every group that ran.
- * check-gate7.ts judges the GSW receiver's gate 8 legs through it (G8g, D21: the gate's own code). */
+/** Builds the gate 8 report for every group that ran in the evidence directory. */
 export async function buildGate8Report(out: string): Promise<Gate8Report> {
   const legsJson = JSON.parse(
     await readFile(join(out, "legs.json"), "utf8"),
@@ -236,7 +247,7 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
       ),
     ) as G8cgExpected;
     const g8cg = await runG8cg(out, expected);
-    checks.push(...g8cg.checks);
+    checks.push(...g8cg.checks, await canvasGroupClientCheck(out, expected));
     report.g8cg = g8cg.report;
   }
   if (run.includes("g8w11")) {
@@ -255,7 +266,7 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
       ),
     ) as G8mmExpected;
     const g8mm = await runG8mm(out, expected);
-    checks.push(...g8mm.checks);
+    checks.push(...g8mm.checks, ...(await mmClientChecks(join(out, "g8mm"))));
     report.g8mm = g8mm.report;
   }
   if (run.includes("g8tag")) {
@@ -348,6 +359,8 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
     checks.push(...g8vl.checks);
     report.g8vl = g8vl.report;
   }
+  if (run.includes("g8lc")) checks.push(...(await checkClientLifecycles(out)));
+  if (run.includes("g8soak")) checks.push(...(await checkClientSoak(out)));
   if (run.includes("g8pt")) {
     const expected = JSON.parse(
       await readFile(
@@ -375,11 +388,9 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
       "gate8-pt headless-shim (particles) and gate8-mm headless-pump (multimesh)",
     );
     checks.push(...w13.checks);
-    // W13c: GSW at /13 on those twins (lib/gate8-w13-gsw-checks.ts).
     const mmPixels =
-      (mmExpected as { pixels?: Parameters<typeof runG8pt13Gsw>[1] }).pixels ??
-      null;
-    checks.push(...(await runG8pt13Gsw(out, mmPixels)));
+      (mmExpected as { pixels?: Parameters<typeof runG8pt13Native>[1] })
+        .pixels ?? null;
     // W13d: the native receiver at /13 on them (lib/gate8-w13-native-checks.ts).
     checks.push(...(await runG8pt13Native(out, mmPixels)));
     report.g8pt = g8pt.report;
@@ -392,7 +403,10 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
       ),
     ) as FloatExpected;
     const g8f = await runG8f(out, expected);
-    checks.push(...g8f.checks);
+    checks.push(
+      ...g8f.checks,
+      await floatTextureClientCheck(out, g8f.carried_formats),
+    );
     report.g8f = {
       legs: g8f.legs,
       carried_formats: g8f.carried_formats,

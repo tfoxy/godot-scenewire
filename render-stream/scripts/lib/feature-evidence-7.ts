@@ -1,5 +1,5 @@
 // Gate 7 group G7z:
-// the per-receiver evidence map behind protocol/features/render-stream-7/{native,web-export,
+// the per-receiver evidence map behind protocol/features/render-stream-7/{native,
 // gsw-canvas}.json. scripts/make-features.ts --receiver <kind> is the generator; this file is its
 // editorial content, as lib/feature-evidence.ts is for the /1 manifest.
 //
@@ -9,7 +9,7 @@
 //
 // - native: the /1 entry with its gate 6 / gate 5.5 evidence (receiver_kind "native"), plus the /7
 //   live evidence of g7-r@native.
-// - web-export and gsw-canvas: each /1 evidence reference is translated to the browser's OWN leg
+// - gsw-canvas: each /1 evidence reference is translated to the browser's OWN leg
 //   and check (`BROWSER_EVIDENCE`), never kept as the native one (Q11 manifest-no-substitution).
 //   A /1 reference with no browser leg makes a supported entry `declared-unverified` for that
 //   browser, with the gap named in `notes`.
@@ -35,22 +35,16 @@ import {
   type FeatureKind,
 } from "./feature-evidence";
 
-export type ReceiverKind = "native" | "web-export" | "gsw-canvas";
+export type ReceiverKind = "native" | "gsw-canvas";
 /** The receiver kind's short form, the `@<kind>` suffix of gate 7 check ids. */
-export type ShortKind = "native" | "web" | "gsw";
-export const RECEIVER_KINDS: readonly ReceiverKind[] = [
-  "native",
-  "web-export",
-  "gsw-canvas",
-];
+export type ShortKind = "native" | "gsw";
+export const RECEIVER_KINDS: readonly ReceiverKind[] = ["native", "gsw-canvas"];
 export const SHORT_KIND: Record<ReceiverKind, ShortKind> = {
   native: "native",
-  "web-export": "web",
   "gsw-canvas": "gsw",
 };
 export const MANIFEST_FILE: Record<ReceiverKind, string> = {
   native: "native.json",
-  "web-export": "web-export.json",
   "gsw-canvas": "gsw-canvas.json",
 };
 
@@ -158,16 +152,10 @@ export const EVIDENCE_RUNS: readonly EvidenceRun[] = [
         build: PRIMARY_BUILD,
         note: "G7z closing run, gsw file legs g7-0..g7-6 (full tier, local)",
       },
-      {
-        key: `${g}@web`,
-        path: `${VA}/g7-web-rust/run`,
-        build: PRIMARY_BUILD,
-        note: "G7z closing run, web/rust file legs g7-0..g7-6 (full tier, local)",
-      },
     ],
   ),
   // browsers, live groups, every run with --manifest-hello at credit window 2 unless named
-  ...(["gsw", "web"] as const).flatMap((k): EvidenceRun[] => [
+  ...(["gsw"] as const).flatMap((k): EvidenceRun[] => [
     ...["g7-1", "g7-5", "g7-55"].map(
       (g): EvidenceRun => ({
         key: `${g}-live@${k}`,
@@ -224,14 +212,6 @@ export const DEVICE_RUNS: readonly DeviceRun[] = [
     windows: [2],
     note: "G7z closing run, g31 gsw at credit window 2 (G7V_WINDOWS=2)",
   },
-  {
-    kind: "web",
-    device: "g31",
-    path: "g7z/g31-web/run",
-    build: PRIMARY_BUILD,
-    windows: [2],
-    note: "G7z closing run, g31 web/rust at credit window 2 (G7V_WINDOWS=2)",
-  },
   // Window 1 was not rerun on the closing build (window 2 is the default, F1); G7v's runs are
   // quoted, so these targets are `unverified` on this build and name G7v's own verdict.
   {
@@ -242,22 +222,12 @@ export const DEVICE_RUNS: readonly DeviceRun[] = [
     windows: [1],
     note: "G7v, g31 gsw window 1 (not rerun on the closing build: window 2 is the default)",
   },
-  {
-    kind: "web",
-    device: "g31",
-    path: "g7v/g7v-g31-web",
-    build: "c9026a06+G7v",
-    windows: [1],
-    note: "G7v, g31 web window 1 (not rerun on the closing build: window 2 is the default)",
-  },
 ];
 
 // -------------------------------------------------------------------------------------------
 // Exactness. GSW's comes from fixtures/gsw-tolerance.json (Q7): a gate whose masks have
 // undecided pixels or a synthesized raster is `band` with that gate's tolerance id, one with
-// delta1 regions only is `delta1`, one with neither is `exact`. The web export's comes from G7b's
-// band (readback rounding ∪ delta1, at most one level per channel): exact on gates 0, 1 and 3,
-// whose 0.2-grid values give the same byte both ways, delta1 elsewhere.
+// delta1 regions only is `delta1`, one with neither is `exact`.
 // -------------------------------------------------------------------------------------------
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -349,16 +319,9 @@ function gswExactness(ref: EvidenceRef2): {
   return { exactness: delta1 ? "delta1" : "exact", tolerance: key };
 }
 
-function webExactness(ref: EvidenceRef2): FeatureExactness2 {
-  if (!ref.gate.startsWith("g7-") || toleranceKey(ref.gate, ref.leg) === null)
-    return null;
-  return ["g7-0", "g7-1", "g7-3"].includes(ref.gate) ? "exact" : "delta1";
-}
-
 /** The loosest exactness over an entry's image evidence (an entry is only as exact as its
  * weakest leg); `repeat-budget` and null pass through from the /1 entry. */
 function browserExactness(
-  kind: "web-export" | "gsw-canvas",
   base: FeatureEntry,
   refs: readonly EvidenceRef2[],
 ): { exactness: FeatureExactness2; tolerance: string | null } {
@@ -369,10 +332,7 @@ function browserExactness(
     tolerance: null,
   };
   for (const ref of refs) {
-    const e =
-      kind === "gsw-canvas"
-        ? gswExactness(ref)
-        : { exactness: webExactness(ref), tolerance: null };
+    const e = gswExactness(ref);
     if (e.exactness === null) continue;
     if (
       best.exactness === null ||
@@ -472,10 +432,7 @@ const BROWSER_EVIDENCE: Record<string, BrowserRef[]> = {
 };
 
 /** Extra browser evidence per entry id and short kind, beyond the translation. */
-const BROWSER_EXTRA: Record<
-  string,
-  Partial<Record<"web" | "gsw", BrowserRef[]>>
-> = {
+const BROWSER_EXTRA: Record<string, Partial<Record<"gsw", BrowserRef[]>>> = {
   "text.rasterization-and-atlas": {
     gsw: [
       // glyph-boxes-exact@gsw is report-only (P-G2's prediction), so it is not evidence.
@@ -487,7 +444,7 @@ const BROWSER_EXTRA: Record<
 const GROUP_CHECK_SUFFIXED = (group: string): boolean => group !== "g7-k";
 
 function browserRef(
-  kind: "web-export" | "gsw-canvas",
+  kind: "gsw-canvas",
   fixture: string,
   [group, leg, check]: BrowserRef,
 ): EvidenceRef2 {
@@ -516,11 +473,8 @@ function nativeEntry(base: FeatureEntry): FeatureEntry2 {
   };
 }
 
-function browserEntry(
-  kind: "web-export" | "gsw-canvas",
-  base: FeatureEntry,
-): FeatureEntry2 {
-  const short = SHORT_KIND[kind] as "web" | "gsw";
+function browserEntry(kind: "gsw-canvas", base: FeatureEntry): FeatureEntry2 {
+  const short = SHORT_KIND[kind] as "gsw";
   const refs: EvidenceRef2[] = [];
   const missing: string[] = [];
   for (const e of base.evidence) {
@@ -547,7 +501,7 @@ function browserEntry(
   }
   const ex =
     status === "supported"
-      ? browserExactness(kind, base, evidence)
+      ? browserExactness(base, evidence)
       : { exactness: null, tolerance: null };
   return {
     id: base.id,
@@ -595,23 +549,20 @@ const OVERRIDES: Record<string, Override> = {
     kind === "native"
       ? {
           ...e,
-          owner: "gate 7 (G7z): each browser receiver has its own file",
-          notes:
-            "Not a native capability. web-export.json and gsw-canvas.json record each browser receiver separately (D1); neither substitutes for the other.",
+          owner: "gate 7 (G7z): the GSW receiver has its own file",
+          notes: "See gsw-canvas.json for the browser replay evidence.",
         }
       : {
           ...e,
           status: "supported",
-          exactness: kind === "web-export" ? "exact" : "band",
-          tolerance: kind === "web-export" ? null : "gate6",
+          exactness: "band",
+          tolerance: "gate6",
           evidence: BROWSER_PROOF.map((r) =>
             browserRef(kind, "gate6-scene", r),
           ),
           owner: null,
           notes:
-            kind === "web-export"
-              ? "The Godot 4.5.1 web export (web_dlink_nothreads, Rust core as a side module) under the pinned Chromium; its own legs only (D1)."
-              : "The GSW canvas receiver (rs-core wasm + canvas-items) under the pinned Chromium; its own legs only (D1).",
+            "The GSW canvas receiver (rs-core wasm + canvas-items) under the pinned Chromium; its own legs only (D1).",
         },
   "delivery.presented_timing": (_kind, e) => ({
     ...e,
@@ -636,7 +587,7 @@ interface G7Spec {
   kind: FeatureKind;
   name: string;
   native: Partial<FeatureEntry2> & { status: FeatureStatus2 };
-  browser: (short: "web" | "gsw") => Partial<FeatureEntry2> & {
+  browser: () => Partial<FeatureEntry2> & {
     status: FeatureStatus2;
     refs?: BrowserRef[];
   };
@@ -741,28 +692,16 @@ const G7_SPECS: readonly G7Spec[] = [
         ),
       ],
     },
-    browser: (short) => ({
+    browser: () => ({
       status: "supported",
       refs: [
         ["g7-k", "soak-scene", "g6s-residency-bounded-soak-scene"],
-        [
-          "g7-k",
-          "soak-scene",
-          short === "gsw"
-            ? "g7k-soak-scene-js-heap-bounded"
-            : "g7k-soak-scene-wasm-heap-bounded",
-        ],
+        ["g7-k", "soak-scene", "g7k-soak-scene-js-heap-bounded"],
         ["g7-k", "soak-scene", "g7k-soak-scene-gpu-mem-bounded"],
-        ...(short === "gsw"
-          ? ([
-              ["g7-k", "soak-scene", "g7k-soak-scene-rss-bounded-renderer"],
-            ] as BrowserRef[])
-          : []),
+        ["g7-k", "soak-scene", "g7k-soak-scene-rss-bounded-renderer"],
       ],
       notes:
-        short === "gsw"
-          ? "G7kr 099a92f9: rss-bounded-renderer judges the receiver page's own renderer (found by a 128 MiB touch probe) on post-GC samples, against Q10's bound plus 5 KiB per payload GET (the harness's CDP Network-domain record, not receiver state)."
-          : "rss-bounded-renderer is report-only on the web export, typed known-shortfall (G7kr 099a92f9, owner G7kw2): the page renderer grows about 7-10 MB/min post-GC against Q10's 2 MiB/min (the engine's GL-id tables plus about 6 MB/min of PartitionAlloc no one-factor control explains). It is not cited as evidence; the other three bounds are.",
+        "G7kr 099a92f9: rss-bounded-renderer judges the receiver page's own renderer (found by a 128 MiB touch probe) on post-GC samples, against Q10's bound plus 5 KiB per payload GET (the harness's CDP Network-domain record, not receiver state).",
     }),
   },
   {
@@ -797,25 +736,12 @@ const G7_SPECS: readonly G7Spec[] = [
         ),
       ],
     },
-    browser: (short) =>
-      short === "web"
-        ? {
-            status: "receiver-typed",
-            reason: "cache-budget-unsupported",
-            owner:
-              "gate7-design.md D16: the browser HTTP cache cannot evict; D16 measures the profile's disk use instead",
-            refs: [
-              ["g7-k", "soak-scene", "g6s-cache-budget-respected-soak-scene"],
-            ],
-            notes:
-              "receiver.gd types a disk budget on the web (applied.json `unsupported`, name `cache`); the memory budget is honoured.",
-          }
-        : {
-            status: "declared-unverified",
-            reason: "cache-budget-unsupported",
-            notes:
-              "GSW has no disk cache (memory + the browser HTTP cache). Its file mode types a disk budget cache-budget-unsupported (web/gsw-receiver/main.ts), but no gsw leg sets one, so the refusal is declared, not observed.",
-          },
+    browser: () => ({
+      status: "declared-unverified",
+      reason: "cache-budget-unsupported",
+      notes:
+        "The recorded browser receiver used memory and the browser HTTP cache. Its disk budget refusal was declared as cache-budget-unsupported; the recorded legs did not exercise it.",
+    }),
   },
   {
     id: "material.shader-outside-transpile-subset",
@@ -826,19 +752,12 @@ const G7_SPECS: readonly G7Spec[] = [
       notes:
         "The engine compiles every shader the wire carries; no gate leg carries one outside GSW's subset (TIME is wire-typed unsupported-material).",
     },
-    browser: (short) =>
-      short === "web"
-        ? {
-            status: "declared-unverified",
-            notes:
-              "The web export compiles shaders in the engine, as native; no gate leg carries a shader outside GSW's subset.",
-          }
-        : {
-            status: "declared-unverified",
-            reason: "gsw-shader-transpile",
-            notes:
-              "G7s: vertex(), varyings, screen/SDF built-ins, global and matrix uniforms, TEXTURE_PIXEL_SIZE, uvec/bvec and non-literal defaults are typed gsw-shader-transpile (programs.ts). Every gate 5.5 shader the wire does not refuse transpiles (shader-transpile-set@gsw), so no leg observes the refusal.",
-          },
+    browser: () => ({
+      status: "declared-unverified",
+      reason: "gsw-shader-transpile",
+      notes:
+        "G7s: vertex(), varyings, screen/SDF built-ins, global and matrix uniforms, TEXTURE_PIXEL_SIZE, uvec/bvec and non-literal defaults are typed gsw-shader-transpile (programs.ts). Every gate 5.5 shader the wire does not refuse transpiles (shader-transpile-set@gsw), so no leg observes the refusal.",
+    }),
   },
   {
     id: "material.shader-transpile-subset",
@@ -856,15 +775,11 @@ const G7_SPECS: readonly G7Spec[] = [
         ),
       ],
     },
-    browser: (short) => ({
+    browser: () => ({
       status: "supported",
       refs: [
         ["g7-55", "shader/receiver", "shader-receiver-vs-reference"],
-        ...(short === "gsw"
-          ? ([
-              ["g7-55", "shader/receiver", "shader-transpile-set"],
-            ] as BrowserRef[])
-          : []),
+        ["g7-55", "shader/receiver", "shader-transpile-set"],
       ],
     }),
   },
@@ -884,8 +799,8 @@ function g7Entry(kind: ReceiverKind, spec: G7Spec): FeatureEntry2 {
     notes: null,
   };
   if (kind === "native") return { ...base, ...spec.native };
-  const short = SHORT_KIND[kind] as "web" | "gsw";
-  const { refs, ...rest } = spec.browser(short);
+  const short = SHORT_KIND[kind] as "gsw";
+  const { refs, ...rest } = spec.browser();
   const evidence = (refs ?? []).map(([g, leg, check]) =>
     browserRef(kind, "gate6-scene", [
       g,
@@ -900,7 +815,6 @@ function g7Entry(kind: ReceiverKind, spec: G7Spec): FeatureEntry2 {
   const entry: FeatureEntry2 = { ...base, ...rest, evidence };
   if (entry.status === "supported" && entry.exactness === null) {
     const ex = browserExactness(
-      kind,
       {
         ...FEATURE_ENTRIES[0],
         exactness: spec.kind === "delivery" ? null : "exact",

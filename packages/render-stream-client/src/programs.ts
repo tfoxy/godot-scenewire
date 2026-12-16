@@ -8,8 +8,7 @@
 // wasm against its name; a library read is not a fetch). A transpiler refusal is typed
 // `gsw-shader-transpile` with its message, a GL compile failure the same with GL's log, and missing
 // library code `shader-withheld`: each draws its items without their material, as the native
-// receiver draws a shaderless one. Shared by the client (client.ts), the harness receiver page
-// (render-stream/web/gsw-receiver) and the bench page.
+// receiver draws a shaderless one. The client and the benchmark share this program preparation.
 
 import {
   transpileGodotItemShader,

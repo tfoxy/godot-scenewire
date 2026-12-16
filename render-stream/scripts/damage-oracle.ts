@@ -14,8 +14,12 @@ import {
   launchHarnessBrowser,
   linkTo,
 } from "./lib/browser-harness";
-import { DEFAULT_RS_BUILD } from "./lib/gsw-bundle";
 import { quietAcquire } from "./lib/quiet-lock";
+
+const DEFAULT_RS_BUILD = resolve(
+  import.meta.dirname,
+  "../../artifacts/render-stream/rs-core/latest",
+);
 
 async function main(): Promise<void> {
   const { values: a } = parseArgs({

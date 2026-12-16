@@ -1,17 +1,15 @@
 // Gate 7 G7d checks (Checks): groups g7-dev and g7-bench of
 // check-gate7.ts. Every check reads evidence run-gate7.sh wrote; none launches anything.
 //
-// g7-dev (desktop): the plan selects only `ctl-` arms; the pace fixture's native legs: the capture
+// g7-dev: the pace fixture's native legs: the capture
 //   (both sinks validate, 400 transactions at frames 1..400, every transaction after the first one
 //   transform patch whose translation is the model's x(f)), expected.json re-derived from its own
 //   model, the rendered reference's 8 shots and both rendered receivers' shots exact (0 px) against
 //   the model's synthesized frames and against each other, the receivers' applied.json `ok` with no
 //   typed unsupported entry.
-// g7-dev (device): that device's plan; the device session: device-provenance, the D28 session
-//   settings restored, the adb and page probes written.
 // g7-bench: the inputs; bench-matches-g6c (native, scene-full: decode and apply means within
-//   +-15 % of G6c's unloaded replay means); each arm (native, gsw and, since G7e/G7m, web) complete
-//   for every input with five valid repeats; desktop browser-provenance (gsw and web) and a
+//   +-15 % of G6c's unloaded replay means); each selected benchmark arm complete
+//   for every input with five valid repeats; desktop browser-provenance and a
 //   cross-origin-isolated timer (gsw); on a device, device-provenance and the watchdog. Q13e's
 //   decision per receiver and input is recorded (a `device-decode-over-budget` is a finding, not a
 //   failure).
@@ -268,86 +266,9 @@ export async function shotChecks(
   return out;
 }
 
-export async function runGate7DevChecks(
-  out: string,
-  device: string | null,
-): Promise<Gate7Check[]> {
+export async function runGate7DevChecks(out: string): Promise<Gate7Check[]> {
   const checks: Gate7Check[] = [];
   const G = join(out, "g7-dev");
-  const plan = await readJson<{
-    legs: { name: string; arm: string; device: string | null }[];
-  }>(join(G, "plan.json"));
-  if (device === null) {
-    checks.push({
-      id: "g7-dev-plan-ctl-only",
-      ok:
-        !!plan &&
-        plan.legs.length > 0 &&
-        plan.legs.every((l) => l.arm === "ctl" && l.name.startsWith("ctl-")),
-      detail: plan
-        ? `${plan.legs.length} legs, all ctl- (no --env device)`
-        : "no plan.json",
-    });
-  } else {
-    const dev = plan?.legs.filter((l) => l.arm === "dev") ?? [];
-    checks.push({
-      id: "g7-dev-plan-device",
-      ok: dev.length > 0 && dev.every((l) => l.device === device),
-      detail: `${dev.length} dev- legs for ${device}, ${(plan?.legs.length ?? 0) - dev.length} ctl- arms`,
-    });
-    const D = join(G, `dev-session-${device}`);
-    const arm = await readJson<{
-      status: string;
-      reason?: string;
-      detail?: string;
-    }>(join(D, `gsw-device-${device}.json`));
-    const prov = await readJson<{
-      ok: boolean;
-      reasons: string[];
-      notes: string[];
-      renderer: string | null;
-    }>(join(D, `device-provenance-${device}.json`));
-    const settings = await readJson<{
-      changes: unknown[];
-      restored_at: string | null;
-      restore_errors: string[];
-    } | null>(join(D, `session-settings-${device}.json`));
-    checks.push({
-      id: "device-session",
-      ok: arm?.status === "success",
-      detail: arm
-        ? `${arm.status}${arm.reason ? ` (${arm.reason}: ${arm.detail})` : ""}`
-        : "no arm record",
-    });
-    checks.push({
-      id: "device-provenance",
-      ok: prov?.ok === true,
-      detail: prov
-        ? `${prov.renderer}; ${[...prov.reasons, ...prov.notes].join("; ")}`
-        : "no device-provenance record",
-    });
-    checks.push({
-      id: "device-session-settings-restored",
-      ok:
-        settings === null
-          ? true
-          : !!settings &&
-            settings.restored_at !== null &&
-            settings.restore_errors.length === 0,
-      detail: settings
-        ? `${settings.changes.length} change(s) restored at ${settings.restored_at}`
-        : "no session settings for this device",
-    });
-    checks.push({
-      id: "device-probes-written",
-      ok:
-        existsSync(join(D, `device-adb-probes-${device}.json`)) &&
-        existsSync(join(D, "evidence")),
-      detail: "adb and page probes",
-    });
-    return checks;
-  }
-
   const e = await readJson<PaceExpected>(PACE_EXPECTED_PATH);
   if (!e)
     return [

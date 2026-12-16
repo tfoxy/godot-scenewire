@@ -1,20 +1,5 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
-// Self-test for G7r's pure pieces (never a browser, a host or a Godot run):
-//
-//  1. g7rLegs (lib/gate7r-checks.ts) lists, per receiver kind, exactly the legs run-gate7.sh's
-//     G7R_LEGS_<kind> asks run-gate6.sh for, and lib/gate6c-legs.sh knows every one of them.
-//  2. phaseClass: good at a mean credit RTT <= 1.1 host frames, bad at >= 1.9, between otherwise.
-//  3. G6c's as-built bound holds in either phase: a bad-phase run (RTT 2 frames, ~30/s published)
-//     passes rate-achieved because its credit capacity is ~30/s, and a host that sat on credit
-//     (published below 0.95 x capacity) fails it.
-//  4. evaluateMismatch60Recv30 names each bound on its own line, and sabotageProblems accepts
-//     exactly {credit-from-paced-loop, rate-mismatch on its upper bound}, refusing a missing or
-//     extra failure, a lower-bound failure and a mismatch failure that is not the upper bound.
-//  5. gswPhaseFreeHolds takes only rAF-sent acks (rAF timestamp to the ack).
-//     fetchTail/fetchTailCause name a missed sub-host-rate target as the receiver's fetch tail
-//     only when the long holds waited for slow GETs.
-//  6. HttpExchangeObserver (throttle-proxy.ts) pairs OPTIONS with its 204 as a preflight and GET
-//     with its 200, and stops observing a connection after a 101 (WebSocket frames follow).
+// Self-test of native Gate 7 rate and credit checks.
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -32,11 +17,8 @@ import {
   fetchTail,
   fetchTailCause,
   G7Q_OVERRUN_LEG,
-  G7R_KINDS,
   g7rLegs,
-  gswPhaseFreeHolds,
   phaseClass,
-  sabotageProblems,
 } from "../lib/gate7r-checks";
 import { HttpExchangeObserver } from "../throttle-proxy";
 
@@ -57,7 +39,8 @@ const shellVar = (name: string): string => {
   return m[1].replace(/\$([A-Z0-9_]+)/g, (_, v: string) => shellVar(v));
 };
 const legsSh = readFileSync(join(SCRIPTS, "lib", "gate6c-legs.sh"), "utf8");
-for (const kind of G7R_KINDS) {
+{
+  const kind = "native";
   const want = shellVar(`G7R_LEGS_${kind}`).split(",");
   const got = g7rLegs(kind).map((d) => d.leg);
   expect(
@@ -108,19 +91,9 @@ expect(
   })(),
 );
 expect(
-  "native runs no browser receiver; dual-native's receiver-b stays native",
-  g7rLegs("native").every((d) => d.browser_receivers.length === 0) &&
-    JSON.stringify(
-      g7rLegs("web").find((d) => d.leg === "dual-native")?.browser_receivers,
-    ) === JSON.stringify(["receiver-a"]),
-);
-expect(
-  "a browser rate leg is rAF-bound (max_fps 0) where native runs at 60",
-  g7rLegs("gsw").find((d) => d.leg === "rate-60")?.receivers[0].max_fps === 0 &&
-    g7rLegs("native").find((d) => d.leg === "phase-60-r1")?.receivers[0]
-      .max_fps === 60 &&
-    g7rLegs("gsw").find((d) => d.leg === "sabotage-ack-on-receipt")
-      ?.receivers[0].max_fps === 30,
+  "native phase receiver runs at 60 fps",
+  g7rLegs("native").find((d) => d.leg === "phase-60-r1")?.receivers[0]
+    .max_fps === 60,
 );
 
 // 2. Phase classes.
@@ -218,66 +191,6 @@ expect(
   "mismatch: an honest 30 fps receiver passes",
   evaluateMismatch60Recv30(measure(conn(28.8, 2.08, 600), 30)).length === 0,
 );
-const sab = (entries: [string, string[]][]) =>
-  sabotageProblems(new Map(entries));
-expect(
-  "sabotage: exactly credit-from-paced-loop and rate-mismatch's upper bound passes",
-  sab([
-    ["credit-from-paced-loop", ["seq 3: submitted from onmessage"]],
-    ["rate-mismatch", upper],
-  ]).length === 0,
-);
-expect(
-  "sabotage: rate-mismatch missing fails",
-  sab([["credit-from-paced-loop", ["x"]]]).length === 1,
-);
-expect(
-  "sabotage: an extra failing check fails",
-  sab([
-    ["credit-from-paced-loop", ["x"]],
-    ["rate-mismatch", upper],
-    ["final-latest-state", ["12 px"]],
-  ]).length === 1,
-);
-expect(
-  "sabotage: rate-mismatch on blocked ticks only (not the upper bound) fails",
-  sab([
-    ["credit-from-paced-loop", ["x"]],
-    ["rate-mismatch", ["no tick was credit-blocked inside the window"]],
-  ]).length === 1,
-);
-expect(
-  "sabotage: a lower-bound failure fails",
-  sab([
-    ["credit-from-paced-loop", ["x"]],
-    ["rate-mismatch", [...upper, ...lower]],
-  ]).length === 1,
-);
-
-// 5. GSW's phase-free hold.
-const holds = gswPhaseFreeHolds([
-  {
-    paced: {
-      submitted_from: "raf",
-      applied_raf_ts_ms: 1000,
-      submitted_ack_ms: 1003.5,
-    },
-  },
-  {
-    paced: {
-      submitted_from: "onmessage",
-      applied_raf_ts_ms: null,
-      submitted_ack_ms: 1010,
-    },
-  },
-  { paced: { submitted_from: null } },
-]);
-expect(
-  "gswPhaseFreeHolds: rAF acks only, rAF timestamp to the ack",
-  holds.length === 1 && Math.abs(holds[0] - 3500) < 1e-6,
-  JSON.stringify(holds),
-);
-
 // 5b. The fetch tail names a missed sub-host-rate target only when the long holds are fetches.
 const tx = (hold: number, fetched: number) => ({
   received_us: 0,
@@ -289,21 +202,25 @@ const tailOf = (fetchUs: number, txs: ReturnType<typeof tx>[]) =>
     transactions: txs,
     fetches: [0, 1, 2].map(() => ({ start_us: 0, end_us: fetchUs })),
   });
-const rate15 = g7rLegs("web").find((d) => d.leg === "rate-15");
-const rate60 = g7rLegs("web").find((d) => d.leg === "rate-60");
-const webTail = tailOf(66_000, [tx(2000, 0), tx(70_000, 2), tx(68_000, 1)]);
+const rate60 = g7rLegs("native").find((d) => d.leg === "phase-60-r1");
+const rate15 = rate60 && { ...rate60, target_fps: 15 };
+const slowFetchTail = tailOf(66_000, [
+  tx(2000, 0),
+  tx(70_000, 2),
+  tx(68_000, 1),
+]);
 expect(
   "fetchTailCause: a 66 ms GET behind every long hold explains rate-15's miss",
   rate15 !== undefined &&
-    webTail.long_holds === 2 &&
-    fetchTailCause(rate15, webTail, 60) !== undefined,
-  JSON.stringify(webTail),
+    slowFetchTail.long_holds === 2 &&
+    fetchTailCause(rate15, slowFetchTail, 60) !== undefined,
+  JSON.stringify(slowFetchTail),
 );
 expect(
   "fetchTailCause: never at the host's own rate, never for fast GETs, never for non-fetch holds",
   rate15 !== undefined &&
     rate60 !== undefined &&
-    fetchTailCause(rate60, webTail, 60) === undefined &&
+    fetchTailCause(rate60, slowFetchTail, 60) === undefined &&
     fetchTailCause(rate15, tailOf(16_600, [tx(70_000, 1)]), 60) === undefined &&
     fetchTailCause(
       rate15,

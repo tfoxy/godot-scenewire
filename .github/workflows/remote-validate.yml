@@ -56,13 +56,13 @@ on:
         default: "{}"
       browser_renderer:
         description: >-
-          gate 7 browser legs' CI-only software renderer (RS_BROWSER_PROVENANCE, lib/browser-renderer.ts):
+          production client checks' CI-only software renderer (RS_BROWSER_PROVENANCE, lib/browser-renderer.ts):
           lavapipe, ANGLE-Vulkan on the llvmpipe the native sources render on (the only one)
         required: false
         default: lavapipe
       leg_shards:
         description: >-
-          auto (default), off or force: split the long runs the table names (native gate 8, g7-8) into
+          auto (default), off or force: split the long runs the table names (native gate 8) into
           jobs by gate 8 group when the simulated makespan drops (lib/remote-matrix.py)
         required: false
         default: auto
@@ -87,9 +87,7 @@ env:
   CMAKE: cmake
   # Watchdog: minutes per validate-increment invocation, a per-job value in the plan job's matrix
   # (matrix.watchdog, lib/remote-matrix.py): 2x the job's expected validate minutes, clamped to
-  # [35, 60] (35 was about 2x the longest gate 7 group when the watchdog was set; the
-  # unsharded g7-8 web-rust job was later raised to 60, which the rule keeps). It must stay well under the job's
-  # 120-min timeout, so a hang leaves evidence and a failing row.
+  # [35, 60]. The 120-minute job timeout leaves time to upload failure evidence.
 
 jobs:
   plan:
@@ -114,7 +112,7 @@ jobs:
             render-stream/scripts/run-gate8.sh
           sparse-checkout-cone-mode: false
       # lib/remote-matrix.py: one job per run, per gate 7 group (<id>@<group>), per pure shard,
-      # per determinism repeat count; leg shards of native gate 8 and g7-8 (<label>-<k>of<n>,
+      # per determinism repeat count; leg shards of native gate 8 (<label>-<k>of<n>,
       # matrix.legs) when they shorten the simulated makespan; ordered longest first, so the long
       # poles start in the first wave; the merge folds every job of a run id into its one row
       # (shards = jobs per id).
@@ -202,12 +200,10 @@ jobs:
 
       - uses: ./.github/actions/rs-setup
         with:
-          # pnpm-test's browser tests use Playwright's own install; gate 7 needs the pinned
-          # chromium-1223, sha-checked against browser-harness.ts's EXPECTED_CHROMIUM_SHA256, and
-          # so does native gate 8, whose g8kp group replays its /9 recording in the GSW receiver
-          chromium: ${{ matrix.id == 'pnpm-test' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
-          chromium-pinned: ${{ startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
-          browser-renderer: ${{ (startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8') && inputs.browser_renderer || '' }}
+          # The client checks in gates 5.5 and 8 use the digest-pinned Chromium.
+          chromium: ${{ matrix.id == 'pnpm-test' || matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8' || (matrix.id == 'g7-native' && matrix.group == 'g7-8') }}
+          chromium-pinned: ${{ matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8' || (matrix.id == 'g7-native' && matrix.group == 'g7-8') }}
+          browser-renderer: ${{ (matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8' || (matrix.id == 'g7-native' && matrix.group == 'g7-8')) && inputs.browser_renderer || '' }}
           # the pure self-tests include rs-ws, which runs the capture build's rs_ws_echo (a local
           # worktree runs build-capture.sh once for the same reason).
           # A native gate needs the capture extension too, and so does every gate 7 run: its sources
@@ -228,17 +224,12 @@ jobs:
           # gate 4's i18n fixtures read the engine's thirdparty/fonts (fonts.lock.json); g7-4's
           # source is a gate 4 run
           fonts: ${{ matrix.id == 'native-rust-gate4' || startsWith(matrix.id, 'g7-') }}
-          # toolchain-smoke (remote-validate.sh --toolchain-smoke) builds with every pinned input;
-          # gate 7 builds the web receiver (web-rust) or the gsw bundle (build-rs-core.sh), and so
-          # does native gate 8, whose g8ku group replays its /9 recording in the web export
           godot: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
           templates: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'native-') || startsWith(matrix.id, 'g7') || matrix.id == 'libcxx-control' }}
-          # every gate 7 run: the web receiver (web-rust), and the gsw bundle's KTX2
-          # transcoder wasm (build-basis-transcoder.sh)
-          emsdk: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
-          rust-nightly: ${{ matrix.id == 'toolchain-smoke' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
+          # The client bundle builds the KTX2 transcoder with emsdk.
+          emsdk: ${{ matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8' || (matrix.id == 'g7-native' && matrix.group == 'g7-8') }}
           # cargo-gsw-rs checks the crate for wasm32 and runs its tests in Node (test-tweens.sh, wasm-bindgen)
-          wasm-bindgen: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'cargo-gsw-rs' || startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8' }}
+          wasm-bindgen: ${{ matrix.id == 'toolchain-smoke' || matrix.id == 'cargo-gsw-rs' || startsWith(matrix.id, 'g7') || (matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8') }}
 
       - name: Install pinned RTC browsers
         if: matrix.id == 'rtc'
@@ -265,8 +256,7 @@ jobs:
           REPEAT: ${{ matrix.repeat }}
           LABEL: ${{ matrix.label }}
           RS_VALIDATE_GROUPS: ${{ matrix.group }}
-          # a leg shard (lib/remote-matrix.py): the gate 8 groups this job runs (native --legs, g7-8
-          # GATE7_G8_LEGS); empty for every other job
+          # For native Gate 8 shards, the groups this job runs.
           RS_VALIDATE_LEGS: ${{ matrix.legs }}
           # the per-shard watchdog, set in the plan job's matrix (matrix.watchdog).
           WATCHDOG_MIN: ${{ matrix.watchdog }}
@@ -274,17 +264,10 @@ jobs:
           # gates (g1c-rate, g1d, g2c-pins, g5f, g55f) are wall-clock legs a shared VM would only make
           # noisy: they are skipped here (skipped-remote.txt) and stay local. Never set locally.
           RS_LEG_SHARDS: ${{ (startsWith(matrix.id, 'native-') || matrix.id == 'libcxx-control' || startsWith(matrix.id, 'g7')) && '2' || '' }}
-          # gate 7: a file run (g7-gsw, g7-web-rust) skips every timing group too: the gsw half
-          # makes FULL native sources (run-gate7.sh --make-sources: gates 1, 2 and 5 carry g1c-rate,
-          # g1d, g2c-pins, g5f), and source-run-valid@gsw excuses exactly those by tier-verdict.py
-          # (gate7-gsw.ts remoteSkipExcused); the web half's sources are file legs only. A live
-          # correctness run (g7-1/g7-2/g7-5/g7-55) skips only g1c-rate, its one rate leg -- g1d,
-          # g2c-pins, g5f and g55f are frame-counted under fast frames (lib/legs.sh
-          # RS_FAST_ALLOW_LEGS) and are the browser's live correctness legs. The timing groups
-          # (g7-6, g7-lc, g7-r, g7-k) are -timing runs, refused by phase.
-          RS_SKIP_TIMING_GROUPS: ${{ (startsWith(matrix.id, 'native-') || matrix.id == 'libcxx-control' || startsWith(matrix.id, 'g7-')) && '1' || (startsWith(matrix.id, 'g7live-') && 'g1c-rate' || '') }}
+          # Gate 7 core validation uses the same sources as the native correctness gates.
+          RS_SKIP_TIMING_GROUPS: ${{ (startsWith(matrix.id, 'native-') || matrix.id == 'libcxx-control' || startsWith(matrix.id, 'g7-')) && '1' || '' }}
           # the CI-only browser allowance (lib/browser-renderer.ts; Decision 10): only here
-          RS_BROWSER_PROVENANCE: ${{ (startsWith(matrix.id, 'g7') || matrix.id == 'native-rust-gate8') && inputs.browser_renderer || '' }}
+          RS_BROWSER_PROVENANCE: ${{ (matrix.id == 'native-rust-gate55' || matrix.id == 'native-rust-gate8' || (matrix.id == 'g7-native' && matrix.group == 'g7-8')) && inputs.browser_renderer || '' }}
         run: &run_validate_increment |
           # the planner's default base is `main`; point it at the merge-base the wrapper computed
           git update-ref refs/heads/main "$BASE"
@@ -342,31 +325,17 @@ jobs:
             # only a digest of each repeat travels (every shot's sha256, every masked dump's
             # canonical hash, the live-set keys, the provenance): a gate 7 run dir is GBs
             mkdir -p "$RUNNER_TEMP/det/$LABEL"
-            # the web builds' records: a web pck's build_sha256 is compared by content (its export
-            # order varies across runners, its entries do not; remote-determinism.ts buildContentMap)
-            brec=()
-            for r in artifacts/render-stream/web-receiver/*/bundle/build.json; do [ -f "$r" ] && brec+=(--build-record "$r"); done
             [ -d "$o/$ID/run" ] && pnpm exec tsx --conditions=development render-stream/scripts/lib/remote-determinism.ts \
-              --digest "$o/$ID/run" --out "$RUNNER_TEMP/det/$LABEL/r$k.digest.json" "${brec[@]}" || true
+              --digest "$o/$ID/run" --out "$RUNNER_TEMP/det/$LABEL/r$k.digest.json" || true
           done
           # this runner's repeats are compared here too, as directories: a disagreement gets its pixel
           # report (count, bbox, channel deltas), which digests alone cannot give
           runs=()
           for o in "${outs[@]}"; do [ -d "$o$ID/run" ] && runs+=("$o$ID/run"); done
           [ "${#runs[@]}" -ge 2 ] && pnpm exec tsx --conditions=development render-stream/scripts/lib/remote-determinism.ts \
-            --out "$RUNNER_TEMP/det/$LABEL/same-runner.json" "${brec[@]}" "${runs[@]}" | grep -v '^  \(GL\|Vulkan\)' | tail -40 || true
+            --out "$RUNNER_TEMP/det/$LABEL/same-runner.json" "${runs[@]}" | grep -v '^  \(GL\|Vulkan\)' | tail -40 || true
           cp "$RUNNER_TEMP/swrast-provenance.json" "$RUNNER_TEMP/det/$LABEL/" 2>/dev/null || true
           cp "$RUNNER_TEMP/browser-provenance.json" "$RUNNER_TEMP/det/$LABEL/" 2>/dev/null || true
-          # gate 7: the builds the repeats used (web build.json + pck, gsw bundle record), beside r1..rN:
-          # not compared, but a build that differs across runners is diagnosed from them
-          for b in artifacts/render-stream/web-receiver/*/bundle; do
-            [ -d "$b" ] || continue
-            w="$RUNNER_TEMP/det/$LABEL/builds/web-$(basename "$(dirname "$b")")"
-            mkdir -p "$w" && cp "$b"/build.json "$b"/*.pck "$w/" 2>/dev/null || true
-          done
-          for b in "$RUNNER_TEMP"/v*/"$ID"/run/gsw-bundle; do
-            [ -f "$b/build.json" ] && mkdir -p "$RUNNER_TEMP/det/$LABEL/builds" && cp "$b/build.json" "$RUNNER_TEMP/det/$LABEL/builds/gsw-build.json" || true
-          done
           python3 render-stream/scripts/lib/validate-summary.py --merge --out "$RUNNER_TEMP/vmerged" \
             --expect "$ID" "${outs[@]}" || true
           cp "$RUNNER_TEMP/vmerged/validate-summary.json" "$RUNNER_TEMP/v/validate-summary.json"
@@ -388,7 +357,6 @@ jobs:
           set +e # best effort: a job that died in setup has no run dir, and that must not fail here
           art="$RUNNER_TEMP/art"
           mkdir -p "$art"
-          [ -f "render-stream/receiver/ext/build/build-rs-core-web.log" ] && cp "render-stream/receiver/ext/build/build-rs-core-web.log" "$art/"
           [ -f "$RUNNER_TEMP/v/validate-summary.json" ] && cp "$RUNNER_TEMP/v/validate-summary.json" "$art/"
           [ -f "$RUNNER_TEMP/v/rtc/run/rtc-linux.json" ] && cp "$RUNNER_TEMP/v/rtc/run/rtc-linux.json" "$art/"
           [ -f "$RUNNER_TEMP/v/$ID/run/libcxx-control.json" ] && cp "$RUNNER_TEMP/v/$ID/run/libcxx-control.json" "$art/"
@@ -465,7 +433,7 @@ jobs:
               if m:
                   p["godot_gl"] = m.group(0)
                   break
-          # gate 7: the browser's WebGL renderer as a leg recorded it (browser-harness.ts
+          # The browser's WebGL renderer as a client leg recorded it (browser-harness.ts
           # checkBrowserProvenance), and the runner's Vulkan/Chromium facts (rs-setup)
           b = os.path.join(os.environ["RUNNER_TEMP"], "browser-provenance.json")
           if os.path.isfile(b):
@@ -510,24 +478,6 @@ jobs:
               timeout 120 find . -type f \( -name applied.json -o -name live-summary.json \
                 -o -name stdout.log -o -name stderr.log -o -name steps.jsonl -o -name live.json -o -name 'recording*.rs9' -o -name result.json \) \
                 -size -300k -print 2>/dev/null | head -600 |
-                timeout 120 cpio -pdm --quiet "$ev/legs" 2>/dev/null )
-            # WRP: a web repeat (<gate>/web-repeat/<leg>) or wait probe (<gate>/web-probe/<group>/
-            # <probe>/<rest>) is judged on its shots against its first run's (<gate>/web/<leg>), so
-            # both keep their shots: lib/gate7-web-flakes.ts repeatDiff then reads them from --collect.
-            ( cd "$run/run" 2>/dev/null &&
-              timeout 120 find . -type d -name shots \( -path '*/web-repeat/*' -o -path '*/web-probe/*' \) \
-                -print 2>/dev/null | head -60 |
-                while read -r d; do
-                  echo "$d"
-                  case "$d" in
-                  */web-repeat/*) echo "${d%%/web-repeat/*}/web/${d#*/web-repeat/}" ;;
-                  */web-probe/*)
-                    p="${d#*/web-probe/}"; rest="${p#*/}"
-                    echo "${d%%/web-probe/*}/web/${p%%/*}/${rest#*/}" ;;
-                  esac
-                done | sort -u | while read -r d; do
-                  [ -d "$d" ] && find "$d" -maxdepth 1 -type f -name '*.png' -size -300k -print
-                done | head -600 |
                 timeout 120 cpio -pdm --quiet "$ev/legs" 2>/dev/null )
           done
           true
@@ -1306,9 +1256,6 @@ jobs:
                             "dumps": r["dumps"]["agree"], "dumps_total": r["dumps"]["total"],
                             "live_sets": len(r.get("live_sets", [])), "live_timed": len(r.get("live_timed", [])),
                             "provenance_agree": r["provenance_agree"],
-                            # web pck: raw sha256 drift is export order (info), content must agree
-                            "build_raw_drift": (r.get("build_identity") or {}).get("raw_drift"),
-                            "build_content_agree": (r.get("build_identity") or {}).get("content_agree"),
                             "provenance": (r.get("provenance") or [None])[0]} for k, r in g.items()},
           }, open("out/determinism.json", "w"), indent=2)
           PY

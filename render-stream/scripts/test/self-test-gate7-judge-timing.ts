@@ -3,18 +3,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { timeJudge } from "../lib/gate7-judge-timing";
-import { GATE7B_GATES, runChecker } from "../lib/gate7b-adapters";
 import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
@@ -28,41 +20,6 @@ const rows = (out: string) =>
     .map((line) => JSON.parse(line));
 
 try {
-  // The real adapter must journal the cold spawn, including a checker returning a failed gate.
-  const bin = join(root, "bin");
-  const view = join(root, "gate6", "web-view");
-  mkdirSync(bin);
-  mkdirSync(view, { recursive: true });
-  const report = { gate_passed: false, checks: [], legs: {} };
-  writeFileSync(
-    join(bin, "mise"),
-    `#!/bin/sh\nfor last; do :; done\nprintf '%s' '${JSON.stringify(report)}' >"$last/result.json"\nexit 1\n`,
-  );
-  chmodSync(join(bin, "mise"), 0o755);
-  const originalPath = process.env.PATH;
-  try {
-    process.env.PATH = `${bin}:${originalPath}`;
-    assert.deepEqual(
-      await runChecker(GATE7B_GATES.find((def) => def.group === "g7-6")!, view),
-      report,
-    );
-  } finally {
-    process.env.PATH = originalPath;
-  }
-  assert.ok(
-    existsSync(join(root, "gate6", "judge-timing.jsonl")),
-    "runChecker must persist its start and end outside result.json",
-  );
-  const checker = rows(join(root, "gate6"));
-  assert.deepEqual(
-    checker.map((r) => r.event),
-    ["start", "end"],
-  );
-  assert.equal(checker[0].stage, "runChecker");
-  assert.equal(checker[0].detail.view, view);
-  assert.equal(checker[1].detail.exit_code, "1");
-  console.log("PASS spawned checker timing and unchanged failed verdict");
-
   const value = { gate_passed: false };
   assert.equal(await timeJudge(root, "outer", {}, async () => value), value);
   const failure = new Error("checker failure");
@@ -177,7 +134,7 @@ try {
   assert.ok(exportTimings.includes("judge-timing.jsonl"));
   const remote = join(root, "remote");
   for (const repeat of ["v", "v2"]) {
-    const run = join(remote, repeat, "g7-gsw", "run");
+    const run = join(remote, repeat, "g7-native", "run");
     mkdirSync(join(run, "gate6"), { recursive: true });
     writeFileSync(join(run, "runner-timing.jsonl"), "runner\n");
     writeFileSync(join(run, "gate6", "judge-timing.jsonl"), "judge\n");
@@ -187,8 +144,8 @@ try {
     env: {
       ...process.env,
       RUNNER_TEMP: remote,
-      ID: "g7-gsw",
-      LABEL: "g7-gsw@g7-6",
+      ID: "g7-native",
+      LABEL: "g7-native@g7-2",
       art: join(remote, "art"),
     },
     encoding: "utf8",
@@ -210,11 +167,11 @@ try {
       "judge\n",
     );
     assert.ok(
-      exported.stdout.includes(`g7-gsw@g7-6/${repeat}/runner-timing.jsonl`),
+      exported.stdout.includes(`g7-native@g7-2/${repeat}/runner-timing.jsonl`),
     );
     assert.ok(
       exported.stdout.includes(
-        `g7-gsw@g7-6/${repeat}/gate6/judge-timing.jsonl`,
+        `g7-native@g7-2/${repeat}/gate6/judge-timing.jsonl`,
       ),
     );
   }

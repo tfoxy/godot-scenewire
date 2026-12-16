@@ -78,7 +78,7 @@ expect(
   "/16 drops no /8 row",
 );
 expect(validateEntries2(sixteen).length === 0, "every /16 entry validates");
-for (const kind of ["native", "web-export"] as const) {
+for (const kind of ["native"] as const) {
   let threw = false;
   try {
     receiverFeatureEntries16(kind);

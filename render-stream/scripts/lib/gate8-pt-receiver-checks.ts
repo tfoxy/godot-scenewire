@@ -1,7 +1,7 @@
 // Gate 8 g8pt receiver checks (PM6a, protocol/render-stream-12.md "As built (PM6a)"): the native
-// receiver (and, through g7-8's web half, the web export) re-issues every /12 emitter on its own
-// RenderingServer and its own GPU simulates them. Particle pixels are declared approximate, so these checks are structural and
-// banded; only the space outside every emitter's region is judged exactly.
+// receiver re-issues every /12 emitter on its own RenderingServer and its GPU simulates them.
+// Particle pixels are approximate. The checks compare their structure and allow variation inside
+// emitter regions. They require exact pixels outside those regions.
 //
 //   pt-premise              the unarmed reference: every emitting cell inks its region at every
 //                           shot, D_ONESHOT is dark before its first restart and one lifetime after
@@ -35,7 +35,7 @@ import { join } from "node:path";
 
 import { decodePngRgba } from "./gate-minus1-checks";
 import { check, type G8aCheck, readText, skipped } from "./gate8-adopt-checks";
-import { mmCellDiff, type Rgba } from "./gate8-mm-checks";
+import { mmCellDiff, type Rgba } from "./gate8-mesh-evidence";
 
 export interface PtPixels {
   /** Each cell's emitter region, inclusive [x0, y0, x1, y1]: where its particles may be. */

@@ -568,7 +568,7 @@
       "tolerance": null,
       "evidence": [],
       "owner": "CG1: carried on /10",
-      "notes": "Not carried on /8 or earlier: no /8 fixture creates a CanvasGroup or clip_children item. Since CG1 the opt-in render-stream/10 carries the setter as the item key `canvas_group` and the native receiver and the web export re-issue it; since CG3 GSW composites it (delivery.canvas_group_state_10, fixtures/gate8-cg, g8cg)."
+      "notes": "Not carried on /8 or earlier: no /8 fixture creates a CanvasGroup or clip_children item. Since CG1 the opt-in render-stream/10 carries the setter as the item key `canvas_group` and the native receiver re-issues it; since CG3 GSW composites it (delivery.canvas_group_state_10, fixtures/gate8-cg, g8cg)."
     },
     {
       "id": "canvas_item_set_copy_to_backbuffer",
@@ -580,7 +580,7 @@
       "tolerance": null,
       "evidence": [],
       "owner": "CG1: carried on the opt-in render-stream/10 (results/p3/cg1.md); a /8 stream does not carry it",
-      "notes": "Not carried on /8 or earlier (the gate 6 text said hooked: it never was). Since P3-ST hint_screen_texture shaders are ok on the wire and every receiver mirrors GLES3's automatic back-buffer copies (fixtures/gate55-screen, run-gate55.sh g55s). Since CG1 the opt-in render-stream/10 carries the setter as the item key `copy_to_backbuffer` and the native receiver and the web export re-issue it; since CG3 GSW composites it (delivery.canvas_group_state_10, g8cg). On a /8 stream a host's BackBufferCopy nodes are not carried, so their copy points replay as the automatic ones."
+      "notes": "Not carried on /8 or earlier (the gate 6 text said hooked: it never was). Since P3-ST hint_screen_texture shaders are ok on the wire and every receiver mirrors GLES3's automatic back-buffer copies (fixtures/gate55-screen, run-gate55.sh g55s). Since CG1 the opt-in render-stream/10 carries the setter as the item key `copy_to_backbuffer` and the native receiver re-issues it; since CG3 GSW composites it (delivery.canvas_group_state_10, g8cg). On a /8 stream a host's BackBufferCopy nodes are not carried, so their copy points replay as the automatic ones."
     },
     {
       "id": "canvas_item_set_light_mask",
@@ -2618,14 +2618,14 @@
     {
       "id": "control.browser-receivers",
       "kind": "control",
-      "name": "web export and GSW canvas receivers",
+      "name": "GSW canvas receiver",
       "status": "unobserved",
       "reason": null,
       "exactness": null,
       "tolerance": null,
       "evidence": [],
-      "owner": "gate 7 (G7z): each browser receiver has its own file",
-      "notes": "Not a native capability. web-export.json and gsw-canvas.json record each browser receiver separately (D1); neither substitutes for the other."
+      "owner": "gate 7 (G7z): the GSW receiver has its own file",
+      "notes": "See gsw-canvas.json for the browser replay evidence."
     },
     {
       "id": "control.late-join-adoption",

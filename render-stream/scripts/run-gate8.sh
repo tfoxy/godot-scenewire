@@ -89,12 +89,9 @@
 #       the typed refusal); then, rendered, `reference` and `reference-hw` (as g8t's) and the native receiver
 #       on the full sink (`receiver`, default texture_encodings block,decoded with the GPU's
 #       families), the patch sink (`receiver-patch`) and with s3tc,bptc,rgtc masked
-#       (`receiver-masked`); last, in headless Chromium, the GSW receiver on the same recording
-#       (`gsw`), with s3tc,bptc,rgtc masked (`gsw-masked`) and the ignore-format-mask sabotage
-#       (`sabotage-ignore-format-mask/gsw`: the mask stated, not applied), through
-#       gate8-delivery-tool.ts (the rs-core wasm and the GSW bundle are built first); then the web
-#       export on the same launch (`g8kp-web/web`, G8kf), BC masked (`g8kp-web/web-masked`) and
-#       stating etc2 without its WebGL extension (`g8kp-web/sabotage-advertise-etc2/web`, G8kwh).
+#       (`receiver-masked`); last, client-replay-check.ts replays the fixture captured at /11
+#       through the production client in headless Chromium (unmasked, BC masked, and the
+#       ignore-format-mask sabotage, which masks just the outgoing capability offer).
 #   g8kc (G8kc, : the persisted host texture cache, the prepare step
 #       and the texture_set_path hook; fixtures/gate8-tex; every leg under g8kc/, all headless): the
 #       import and oracle (shared), then /9 passthrough captures with GRC_TEXTURE_DECODE=engine:
@@ -113,7 +110,7 @@
 #       fixture's gate 8 policy, a rendered live receiver at RS_RECEIVER_PROTOCOL=8 and the same
 #       receiver replaying the host's file sink; plus `proxy` (tex through lib/reverse-proxy.ts, an
 #       HTTP/1.1 reverse proxy: the WebSocket and every GET through a server in front of the
-#       listener, D14). run-gate7.sh --live --legs g7-8 runs this group with a browser receiver.
+#       listener, D14).
 #       Native only, headless: lan, ext (CAR6), trk (TRK2: fixtures/track-input, a RenderStreamTrack
 #       receiver and the gsw-input injector under lib/track-input-client.ts, four sabotage legs),
 #       inject (TRK6: GRC_LIVE_TRACK_INPUT_INJECT=reference on fixtures/track-inject and
@@ -135,9 +132,7 @@
 #       `upgrade` (`receiver-upgrade`, transcodes hashed) and on the perturbed store
 #       (`sabotage-perturb-ktx2/receiver`, which must refuse), and `live/{host,receiver}` (a /9
 #       basis-uastc host without the wait knob, the receiver at RS_RECEIVER_PROTOCOL=9, and a GET of
-#       one KTX2 with Accept-Encoding: zstd, `live/host/ktx2-get.*`); last, in headless Chromium,
-#       the web export on `receiver-upgrade`'s own launch (`g8ku-web/web`, beside g8ku/) through
-#       gate8-delivery-tool.ts web-legs.
+#       one KTX2 with Accept-Encoding: zstd, `live/host/ktx2-get.*`).
 #   g8c (P3-CT, : images drawn only through a CanvasTexture's
 #       diffuse, fixtures/gate8-ct; every leg under g8c/): the fixture and receiver imports; then,
 #       in one private 640x360 gamescope, the unarmed `reference`, the /8 `capture` on that
@@ -170,16 +165,9 @@
 #       and rs-core-check, and judges dyn-wire, dyn-classify, carried-equals-names,
 #       resend-on-return and the stable content_version (lib/gate8-w11-checks.ts). W11c adds
 #       `scale/off` (/11, GRC_MESH_DYNAMIC=off), the /10 twins `scale/v10`, `scene/v10` and
-#       `mesh/v10`, and GSW's file legs on them under `g8w11/gsw/` (gate8-w11-tool.ts gsw-legs: the
-#       /11 legs, their /10 twins, and the receiver sabotages stale-dynamic-rx, no-prune,
-#       evict-carried and ignore-released), judged by lib/gate8-w11-gsw-checks.ts. W11d adds the
-#       native receiver on the same captures, frames and sabotages, in one private 640x360
-#       gamescope (`scale/receiver`, `scale/v10/receiver`, `scale/off/receiver`, `scene/...`,
-#       `mesh/...`, `scene/sabotage-stale-dynamic-rx/receiver`,
-#       `scene/off/sabotage-{no-prune,evict-carried}/receiver`,
-#       `scale/off/sabotage-ignore-released/receiver`; gate8-w11-tool.ts native-plan), judged by
-#       lib/gate8-w11-native-checks.ts; gate 7's g7-8 GSW half replays them against native, and
-#       `coding/native` runs a native receiver live at /11 beside an uncoded one.
+#       `mesh/v10`. W11d adds the native receiver on those captures and sabotages, judged
+#       by lib/gate8-w11-native-checks.ts. `coding/native` runs a native receiver live at /11
+#       beside an uncoded one.
 #       W13b adds /13 (render-stream-13.md "As built (W13b)"): `scale13/capture` (/13 file sinks;
 #       sabotage `scale13/sabotage-perturb-vertex`), `mesh13/capture`, their /12 twins
 #       `scale13/v12` and `mesh13/v12`, and the coding legs at /13 under `coding13/` (Node viewers
@@ -256,7 +244,8 @@
 #       every multimesh refused preload-multimesh), the native `deferred/receiver` and
 #       `deferred/receiver-patch`; after `headless/capture`, `headless-deferred/capture` (the dummy
 #       host). G8MM_ONLY_LATE=1 runs only the references, `capture`, those and `headless/capture`.
-#       Judged by lib/gate8-mm-checks.ts; g7-8's web half replays the receiver legs.
+#       The production client replays both /11 sinks and four sabotage legs. Judged by
+#       lib/gate8-mm-checks.ts and lib/gate8-mm-client-checks.ts.
 #   g8res (LATE-RES, fixtures/gate8-res; every leg under g8res/): rendered captures in one private
 #       640x360 gamescope, judged by lib/gate8-res-checks.ts. `late/capture` (armed at frame 12: the
 #       pre-arm texture and items adopted, the pre-arm emitter refused preload-particles, its
@@ -309,7 +298,7 @@
 #       `ptc/sabotage-gl-particle-colors/receiver` and (PSE) `ptc/sabotage-no-subparticle-stub/receiver`
 #       (G8PT_ONLY_PTC=1 runs only those). Judged by
 #       lib/gate8-pt-checks.ts, lib/gate8-pt-receiver-checks.ts, lib/gate8-pt-late-checks.ts and
-#       lib/gate8-ptc-checks.ts; g7-8's web half replays the receiver legs (run-gate7.sh
+#       lib/gate8-ptc-checks.ts (run-gate7.sh
 #       G8_FILE_LEGS).
 #   g8htr (HTR, : GRC_HEADLESS_TEXTURE_RELEASE=on, the dummy rasterizer gets a
 #       1x1 L8 placeholder for every captured VRAM-tier create; every leg under g8htr/): the
@@ -378,18 +367,14 @@
 #       `sabotage-no-node-route` and `sabotage-wrong-order` on late), all under
 #       GRC_UNKNOWN_ITEM=skip; then `born-rendered` and `late-rendered`, the same captures on the
 #       private gamescope host (render-target RIDs are real there: proxies bind by RID), with the
-#       fixture's own shots; then (VS3, VS5) rendered receivers on the born and late captures,
-#       `born/receiver`, `born-rendered/receiver`, `late/receiver` and `late-rendered/receiver`
-#       (GSW under gate 7's replay: vp-reference, each against the rendered capture of its arm).
+#       fixture's own shots; then native refusal and production client settle-step replay checks.
 #       Judged by lib/gate8-vp-checks.ts.
-#   g8vl (VS4, render-stream-16.md live: the same fixture served live at /16 to a browser receiver;
-#       every leg under g8vl/, never in the default run: it needs GATE7_LIVE_KIND, which
-#       `run-gate7.sh --live --legs g7-vp` sets, and without it the group only leaves
-#       g8vl/skipped.txt): `reference/capture`, the rendered /16 file-sink capture whose own Godot
+#   g8vl (the viewport fixture served live at /16 to the production browser client):
+#       `reference/capture`, the rendered /16 file-sink capture whose own Godot
 #       shots are the reference; `on/` and `client-off/`, each a headless live host (`host/`,
-#       res://born.tscn, GRC_STREAM_VERSION=16) and a browser GSW receiver at RS_RECEIVER_PROTOCOL=16
-#       (`receiver/`, final shot), `client-off` with RS_RECEIVER_VIEWPORTS=off (the client's
-#       `viewports: false`); (VS5) `late/` (a headless live host in standby, GRC_ADOPT=arm, armed
+#       res://born.tscn, GRC_STREAM_VERSION=16) and the render-stream client (`receiver/`, final
+#       shot), `client-off` with `viewports: false` and a sabotage that leaves viewports enabled;
+#       `late/` (a headless live host in standby, GRC_ADOPT=arm, armed
 #       through RenderStreamCapture.arm() at frame K), `rendered/` and `late-rendered/` (the born and
 #       late hosts on the group's private gamescope: proxies bind by render-target RID), each with
 #       the same browser receiver. Judged by lib/gate8-vl-checks.ts (vp-live, vp-live-late,
@@ -415,11 +400,10 @@ set -euo pipefail
 EXPECTED_BINARY_SHA256="54cc228405e5be61934192e3bc5461c91dcb4a3275578b29a869557a4322e79c"
 
 # Groups whose increment has landed, in run order (G8r, G8m add theirs).
-LANDED_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl)
-# GTS: g8w11c (the coding resync legs alone, for a browser receiver: run-gate7.sh --live --legs g7-8)
-# is not in the default run: g8w11 already runs the native half of those legs.
-DEFAULT_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp)
-KNOWN_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl)
+LANDED_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
+# g8w11c exercises live coding recovery and browser upload residency.
+DEFAULT_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
+KNOWN_GROUPS=(g8t g8a g8h g8f g8m g8kp g8ku g8kc g8l g8c g8ctl g8ctsp g8cg g8w11 g8w11c g8mm g8pt g8res g8tag g8id14 g8tag2 g8id g8id2 g8rec1 g8htr g8tdr g8sw g8re g8hint g8vp g8vl g8lc g8soak)
 
 EXTENSION=""
 CALIBRATION=""
@@ -1481,6 +1465,15 @@ run_g8cg() {
 	rm -rf "$OUT/g8cg/reference/xdg-data" "$OUT/g8cg/reference-repeat/xdg-data"
 	gs_teardown "$OUT/gamescope-g8cg"
 	GS_RUN_DIR=""
+	RECORDING_NAME=recording.rs11
+	PATCH_RECORDING_NAME=recording-patch.rs11
+	echo "run-gate8: g8cg production client replays"
+	run_capture_g8cg "$OUT/g8cg/client-capture" born GRC_STREAM_VERSION=11
+	run_capture_g8cg "$OUT/g8cg/client-late-capture" late GRC_STREAM_VERSION=11 GRC_ADOPT=arm \
+		GRC_UNKNOWN_ITEM=skip GRC_TEXTURE_DECODE=engine
+	( cd "$REPO_ROOT" && quiet_run shared run-gate8:g8cg-client -- mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --canvas-group ) \
+		>"$OUT/g8cg/client-legs.log" 2>&1 || echo "run-gate8: g8cg client legs failed, see $OUT/g8cg/client-legs.log" >&2
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
 }
@@ -1708,6 +1701,11 @@ run_g8mm() {
 	CAPTURE_EXTRA_ARGS=(--fixed-fps 60)
 	run_capture "$OUT/g8mm/headless/capture" "" none
 	run_g8mm_headless_deferred
+	echo "run-gate8: g8mm production client replays"
+	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --multimesh) \
+		>"$OUT/g8mm/client-legs.log" 2>&1 || echo "run-gate8: g8mm client legs failed, see $OUT/g8mm/client-legs.log" >&2
+
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
 }
@@ -1862,6 +1860,15 @@ run_g8pt_ptc() {
 	RENDERED_EXTRA_ARGS=()
 }
 
+run_g8pt_client() {
+	local ptc="$OUT/g8pt/ptc"
+	[ -f "$ptc/capture/recording.rs12" ] || return 0
+	echo "run-gate8: g8pt ptc production client (distinct process keys and shared-key sabotage)"
+	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --particles) \
+		>"$ptc/client-legs.log" 2>&1 || echo "run-gate8: ptc client legs failed, see $ptc/client-legs.log" >&2
+}
+
 # run_g8pt_late (PM7): the late-armed captures and their native receivers, in g8pt's gamescope
 # (RECORDING_NAME is the /12 one). LAR5: the late capture refuses every pre-arm emitter
 # (preload-particles), so like the fault capture (the pre-PM7 capture) it adopts no emitter.
@@ -1935,6 +1942,7 @@ run_g8pt() {
 		run_g8pt_ptc
 		gs_teardown "$OUT/gamescope-g8pt"
 		GS_RUN_DIR=""
+		run_g8pt_client
 		RECORDING_NAME=recording.rs8
 		PATCH_RECORDING_NAME=recording-patch.rs8
 		return 0
@@ -2036,6 +2044,7 @@ run_g8pt() {
 	run_capture_rendered_g8pt "$OUT/g8pt/capture-v11" GRC_STREAM_VERSION=11
 	gs_teardown "$OUT/gamescope-g8pt"
 	GS_RUN_DIR=""
+	run_g8pt_client
 	RECORDING_NAME=recording.rs12
 	PATCH_RECORDING_NAME=recording-patch.rs12
 	# HSD: at /12 a headless host arms the shims and the pump by default, so the controls switch
@@ -2071,12 +2080,7 @@ run_g8pt() {
 	run_g8pt_native13
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
-	# W13c: GSW at /13 on the headless /13 twins and their /12 twins (gate8-w11-tool.ts --set pt13;
-	# lib/gate8-w13-gsw-checks.ts).
-	echo "run-gate8: g8pt gsw13 legs (gate8-w11-tool.ts --set pt13)"
-	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
-		"$SCRIPT_DIR/gate8-w11-tool.ts" gsw-legs --set pt13 --source "$OUT") \
-		>"$OUT/g8pt/gsw13-legs.log" 2>&1 || echo "run-gate8: g8pt gsw13 legs failed, see $OUT/g8pt/gsw13-legs.log" >&2
+
 }
 
 # run_g8pt_native13 (W13d, render-stream-13.md "As built (W13d)"): the native receiver at /13 on
@@ -2839,7 +2843,7 @@ run_g8rec1() {
 # W11d: native receivers live at /11 on a capture-scale host (as run_g8w11_coding_leg's, headless),
 # one per spec: <name>:<RS_RECEIVER_LIVE_CODING value, "" for the default zstd-base,zstd>.
 run_g8w11_coding_native_leg() {
-	local dir="${G8W11_CODING_DIR:-$OUT/g8w11/coding}/$1" waited=0 port="" spec name pid
+	local dir="${G8W11_CODING_DIR:-$OUT/g8w11/coding}/$1" waited=0 port="" spec name pid page="" rc=0
 	shift
 	local -a henv=() pids=() names=()
 	while [ $# -gt 0 ] && [ "$1" != "--" ]; do
@@ -2848,6 +2852,10 @@ run_g8w11_coding_native_leg() {
 	done
 	shift
 	local host="$dir/host"
+	if [ -n "${G8W11_CLIENT_CORE:-}" ]; then
+		page="$(legs_free_port)"
+		henv+=(GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page" GRC_LIVE_AWAIT_HELLO_MS=30000)
+	fi
 	mkdir -p "$host/evidence" "$host/tap"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm
@@ -2867,6 +2875,14 @@ run_g8w11_coding_native_leg() {
 	fi
 	if [ -z "$port" ]; then
 		echo "the live host is not listening (see $host/evidence/live.json)" >"$dir/skipped.txt"
+	elif [ -n "$page" ]; then
+		mkdir -p "$dir/client"
+		(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
+			--dir "$dir/client" --port "$page" --ws "ws://127.0.0.1:$port/render-stream" \
+			--http "http://127.0.0.1:$port" --core "$G8W11_CLIENT_CORE" --protocol "$G8W11_CLIENT_PROTOCOL" \
+			--final-shot 1920x1080 --sabotage "$G8W11_CLIENT_SABOTAGE" --residency "$G8W11_CLIENT_RESIDENCY") \
+			>"$dir/client/stdout.log" 2>&1 || rc=$?
+		echo "$rc" >"$dir/client/exit-code.txt"
 	else
 		for spec in "$@"; do
 			name="${spec%%:*}"
@@ -2878,7 +2894,7 @@ run_g8w11_coding_native_leg() {
 				${RECEIVER_EXTRA_ENV[@]+"${RECEIVER_EXTRA_ENV[@]}"}
 			)
 			[ -n "${spec#*:}" ] && LEG_ENV+=(RS_RECEIVER_LIVE_CODING="${spec#*:}")
-			start_headless_bg "$dir/$name" -- "$BINARY" --headless --path "$RECEIVER_DIR" ${G8W11_RECEIVER_ARGS[@]+"${G8W11_RECEIVER_ARGS[@]}"}
+			start_headless_bg "$dir/$name" -- "$BINARY" --headless --path "$RECEIVER_DIR"
 			pids+=("$BG_PID")
 			names+=("$name")
 		done
@@ -2890,46 +2906,59 @@ run_g8w11_coding_native_leg() {
 	finish_bg "$host" "$pid" "$HEADLESS_TIMEOUT_S"
 }
 
-# GTS: g8w11c, the /11 coding resync legs alone under $OUT/g8w11c (native, or a browser receiver
-# under GATE7_LIVE_KIND, which lib/legs.sh routes a live receiver launch to): a coded receiver is
+# GTS: g8w11c checks /11 coding recovery. A coded receiver is
 # forced to resync (drop-message: the next based patch names a base it never got;
 # coding-wrong-prefix: a broken prefix), then must skip to the full transaction and end ok.
 run_g8w11c() {
 	[ -f "$OUT/g8w11/import/receiver/exit-code.txt" ] || run_import_g8w11
 	G8W11_CODING_DIR="$OUT/g8w11c"
-	# The capture-scale host's session is 1920x1080 logical: a browser receiver's canvas must be that
-	# size too (the web export refuses a 640x360 rect: viewport-mismatch). lib/legs.sh reads
-	# --resolution for the browser launch; the native headless receiver ignores it.
-	G8W11_RECEIVER_ARGS=(--resolution 1920x1080)
 	echo "run-gate8: g8w11c native-sabotage-drop-base (drop-message @120, a coded receiver)"
 	run_g8w11_coding_native_leg native-sabotage-drop-base GRC_SABOTAGE=drop-message \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
 	echo "run-gate8: g8w11c native-sabotage-wrong-prefix (coding-wrong-prefix @120, a coded receiver)"
 	run_g8w11_coding_native_leg native-sabotage-wrong-prefix GRC_SABOTAGE=coding-wrong-prefix \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	# GRH: GSW only (the native receiver and the web export have no `rebuild-reupload`): the fresh applier
-	# after the resync inherits no residency, so its full re-uploads every texture. GLJ: the same leg
-	# runs `arena-upload` (every upload copied into the draw list's arena, as before GLJ), judged at
-	# the viewer's first apply only, so the two sabotages do not mask each other.
-	if [ "${GATE7_LIVE_KIND:-}" = gsw ]; then
-		echo "run-gate8: g8w11c native-sabotage-drop-base-reupload (drop-message @120, rebuild-reupload, arena-upload)"
-		RECEIVER_EXTRA_ENV=(RS_RECEIVER_SABOTAGE=rebuild-reupload,arena-upload)
-		run_g8w11_coding_native_leg native-sabotage-drop-base-reupload GRC_SABOTAGE=drop-message \
-			GRC_SABOTAGE_FRAME=120 -- "coded:"
-		RECEIVER_EXTRA_ENV=()
-		run_g8w11c_gsw13
-	else
-		# W13d: the native receiver's (and, under GATE7_LIVE_KIND=web, the web export's) /13 resync
-		# legs; GSW runs W13c's gsw13 legs above instead.
-		run_g8w11c_native13
-	fi
+	run_g8w11c_native13
+	run_g8w11c_client13
+	run_g8w11c_client_residency
 	G8W11_CODING_DIR=""
-	G8W11_RECEIVER_ARGS=()
 }
 
-# W13d (render-stream-13.md "As built (W13d)"): the native receiver's /13 resync legs, W13c's
-# gsw13 legs for the native receiver (and the web export under GATE7_LIVE_KIND=web): the same /13
-# capture-scale host (every mesh every frame), one coded receiver at RS_RECEIVER_PROTOCOL=13:
+# Exercise the production browser client's coding resync and the resulting draw.
+run_g8w11c_client13() {
+	local G8W11_CLIENT_CORE="$OUT/g8w11c/core" G8W11_CLIENT_SABOTAGE=""
+	local G8W11_CLIENT_PROTOCOL=13 G8W11_CLIENT_RESIDENCY=off
+	local -a fixture=(GRC_STREAM_VERSION=13 RS_SCALE_MESH_UPDATES=187)
+	local hold="GRC_LIVE_HOLD_WINDOWS=$G8W11_CODING_QUIT-$G8W11_CODING_QUIT"
+	mkdir -p "$OUT/g8w11c"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$G8W11_CLIENT_CORE" \
+		>"$OUT/g8w11c/client-core-build.log" 2>&1
+	echo "run-gate8: g8w11c production client (/13 coding recovery)"
+	run_g8w11_coding_native_leg client13-honest "${fixture[@]}" "$hold" -- "client:"
+	run_g8w11_coding_native_leg client13-predict-stale "${fixture[@]}" "$hold" \
+		GRC_SABOTAGE=predict-stale GRC_SABOTAGE_FRAME=120 -- "client:"
+	run_g8w11_coding_native_leg client13-zr-overrun "${fixture[@]}" "$hold" \
+		GRC_SABOTAGE=zr-overrun GRC_SABOTAGE_FRAME=120 -- "client:"
+	G8W11_CLIENT_SABOTAGE=no-predict-reset
+	run_g8w11_coding_native_leg client13-sabotage-no-predict-reset "${fixture[@]}" \
+		GRC_SABOTAGE=predict-stale GRC_SABOTAGE_FRAME=120 -- "client:"
+}
+
+# Measure the first draw and the first draw of the rebuilt applier at /11.
+run_g8w11c_client_residency() {
+	local G8W11_CLIENT_CORE="$OUT/g8w11c/core" G8W11_CLIENT_SABOTAGE=""
+	local G8W11_CLIENT_PROTOCOL=11 G8W11_CLIENT_RESIDENCY=on
+	local -a fixture=(GRC_STREAM_VERSION=11 GRC_SABOTAGE_FRAME=120
+		"GRC_LIVE_HOLD_WINDOWS=$G8W11_CODING_QUIT-$G8W11_CODING_QUIT")
+	echo "run-gate8: g8w11c production client (/11 texture residency and upload arena)"
+	run_g8w11_coding_native_leg client-drop-base "${fixture[@]}" GRC_SABOTAGE=drop-message -- "client:"
+	run_g8w11_coding_native_leg client-wrong-prefix "${fixture[@]}" GRC_SABOTAGE=coding-wrong-prefix -- "client:"
+	G8W11_CLIENT_SABOTAGE=rebuild-reupload,arena-upload
+	run_g8w11_coding_native_leg client-sabotage-uploads "${fixture[@]}" GRC_SABOTAGE=drop-message -- "client:"
+}
+
+# W13d (render-stream-13.md "As built (W13d)"): the native receiver's /13 resync legs
+# use the capture-scale host (every mesh every frame) and one coded receiver at RS_RECEIVER_PROTOCOL=13:
 #   native13-honest                     no sabotage: the final state's oracle
 #   native13-predict-stale              host predict-stale @120: the receiver fails predict-check,
 #                                       resyncs (reason coding), holds the patches before the full,
@@ -2940,65 +2969,27 @@ run_g8w11c() {
 #                                       zero too long): the receiver fails zr-length and resyncs as
 #                                       under predict-stale
 # A native receiver is headless here (no shot: lib/gate8-w13-native-checks.ts compares the drawn
-# dynamic bodies and the last frame); a browser receiver (GATE7_LIVE_KIND) also shoots its final
-# state (RS_RECEIVER_SHOT_FINAL), and the check compares those pixels too.
+# dynamic bodies and the last frame).
 run_g8w11c_native13() {
-	local -a h13=(GRC_STREAM_VERSION=13 RS_SCALE_MESH_UPDATES=187) shot=()
+	local -a h13=(GRC_STREAM_VERSION=13 RS_SCALE_MESH_UPDATES=187)
+	local -a RECEIVER_EXTRA_ENV=()
 	# LF1: hold the quit frame until the receiver applied it, so each leg's last frame is the
 	# quit frame (not whichever frame last had credit: 417/419 against 420 on hosted runners).
 	local -a hold=(GRC_LIVE_HOLD_WINDOWS="$G8W11_CODING_QUIT-$G8W11_CODING_QUIT")
-	[ -n "${GATE7_LIVE_KIND:-}" ] && shot=(RS_RECEIVER_SHOT_FINAL=1)
 	G8W11C_PROTOCOL=13
 	echo "run-gate8: g8w11c native13-honest (/13, a coded receiver)"
-	RECEIVER_EXTRA_ENV=(${shot[@]+"${shot[@]}"})
 	run_g8w11_coding_native_leg native13-honest "${h13[@]}" "${hold[@]}" -- "coded:"
 	echo "run-gate8: g8w11c native13-predict-stale (/13, predict-stale @120)"
-	RECEIVER_EXTRA_ENV=(${shot[@]+"${shot[@]}"})
 	run_g8w11_coding_native_leg native13-predict-stale "${h13[@]}" "${hold[@]}" GRC_SABOTAGE=predict-stale \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
 	echo "run-gate8: g8w11c native13-zr-overrun (/13, zr-overrun @120)"
-	RECEIVER_EXTRA_ENV=(${shot[@]+"${shot[@]}"})
 	run_g8w11_coding_native_leg native13-zr-overrun "${h13[@]}" "${hold[@]}" GRC_SABOTAGE=zr-overrun \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
 	# A sabotage leg by its path (lib/legs.sh skips it under RS_SABOTAGE_TIER=skip).
 	echo "run-gate8: g8w11c native13-sabotage-no-predict-reset (/13, predict-stale @120, no-predict-reset)"
-	RECEIVER_EXTRA_ENV=(${shot[@]+"${shot[@]}"} RS_RECEIVER_SABOTAGE=no-predict-reset)
+	RECEIVER_EXTRA_ENV=(RS_RECEIVER_SABOTAGE=no-predict-reset)
 	run_g8w11_coding_native_leg native13-sabotage-no-predict-reset "${h13[@]}" GRC_SABOTAGE=predict-stale \
 		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	RECEIVER_EXTRA_ENV=()
-	G8W11C_PROTOCOL=11
-}
-
-# W13c (render-stream-13.md "As built (W13c)"): GSW's /13 resync legs, GSW only until W13d. A /13
-# capture-scale host (every mesh every frame, as W13b's coding13 predict-stale leg) serves one coded
-# GSW receiver at RS_RECEIVER_PROTOCOL=13, which shoots its final state (RS_RECEIVER_SHOT_FINAL):
-#   gsw13-honest                     no sabotage: the final shot's oracle
-#   gsw13-predict-stale              host predict-stale @120: GSW fails predict-check, resyncs (reason
-#                                    coding), drops the patches before the full, and ends on the
-#                                    honest leg's final picture
-#   gsw13-sabotage-no-predict-reset  the same with the receiver sabotage no-predict-reset: the
-#                                    resync's full fails predict-check too, so the picture stays
-#   gsw13-zr-overrun                 W13r: host zr-overrun @120: GSW fails zr-length and resyncs as
-#                                    under predict-stale
-run_g8w11c_gsw13() {
-	local -a h13=(GRC_STREAM_VERSION=13 RS_SCALE_MESH_UPDATES=187)
-	local -a hold=(GRC_LIVE_HOLD_WINDOWS="$G8W11_CODING_QUIT-$G8W11_CODING_QUIT") # LF1, as above
-	G8W11C_PROTOCOL=13
-	echo "run-gate8: g8w11c gsw13-honest (/13, a coded GSW receiver)"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_SHOT_FINAL=1)
-	run_g8w11_coding_native_leg gsw13-honest "${h13[@]}" "${hold[@]}" -- "coded:"
-	echo "run-gate8: g8w11c gsw13-predict-stale (/13, predict-stale @120)"
-	run_g8w11_coding_native_leg gsw13-predict-stale "${h13[@]}" "${hold[@]}" GRC_SABOTAGE=predict-stale \
-		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	echo "run-gate8: g8w11c gsw13-zr-overrun (/13, zr-overrun @120)"
-	run_g8w11_coding_native_leg gsw13-zr-overrun "${h13[@]}" "${hold[@]}" GRC_SABOTAGE=zr-overrun \
-		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	# A sabotage leg by its path (lib/legs.sh skips it under RS_SABOTAGE_TIER=skip).
-	echo "run-gate8: g8w11c gsw13-sabotage-no-predict-reset (/13, predict-stale @120, no-predict-reset)"
-	RECEIVER_EXTRA_ENV=(RS_RECEIVER_SHOT_FINAL=1 RS_RECEIVER_SABOTAGE=no-predict-reset)
-	run_g8w11_coding_native_leg gsw13-sabotage-no-predict-reset "${h13[@]}" GRC_SABOTAGE=predict-stale \
-		GRC_SABOTAGE_FRAME=120 -- "coded:"
-	RECEIVER_EXTRA_ENV=()
 	G8W11C_PROTOCOL=11
 }
 
@@ -3182,12 +3173,7 @@ run_g8w11() {
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
 
-	# W11c: GSW applies /11 (render-stream-11.md "Receivers"): its file legs on these captures, in
-	# the repo-private pinned headless Chromium (gate8-w11-tool.ts; lib/gate8-w11-gsw-checks.ts).
-	echo "run-gate8: g8w11 gsw legs (gate8-w11-tool.ts)"
-	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
-		"$SCRIPT_DIR/gate8-w11-tool.ts" gsw-legs --source "$OUT") \
-		>"$OUT/g8w11/gsw-legs.log" 2>&1 || echo "run-gate8: g8w11 gsw legs failed, see $OUT/g8w11/gsw-legs.log" >&2
+
 }
 
 # ------------------------------------------------------------------------------------- g8f
@@ -3247,6 +3233,17 @@ run_g8f() {
 	legs_par_end
 	gs_teardown "$OUT/gamescope-g8f"
 	GS_RUN_DIR=""
+	RECORDING_NAME=recording.rs11
+	PATCH_RECORDING_NAME=recording-patch.rs11
+	echo "run-gate8: g8f production client replays"
+	run_capture_g8f "$OUT/g8f/client-capture" "${G8F_ENV[@]}" GRC_STREAM_VERSION=11
+	CAPTURE_EXTRA_ENV=("${G8T_DECODE_ENV[@]}" GRC_STREAM_VERSION=11)
+	run_capture "$OUT/g8f/client-plain-capture" "" none
+	( cd "$REPO_ROOT" && quiet_run shared run-gate8:g8f-client -- mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --float-textures ) \
+		>"$OUT/g8f/client-legs.log" 2>&1 || echo "run-gate8: g8f client legs failed, see $OUT/g8f/client-legs.log" >&2
+	RECORDING_NAME=recording.rs8
+	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
 # ------------------------------------------------------------------------------------- g8m
@@ -3395,6 +3392,13 @@ run_g8kp() {
 		RS_FIXTURE_TEXTURE_LOG="$OUT/g8kp/refused-basis/capture/textures.jsonl")
 	CAPTURE_WITH_PATCH=0
 	run_capture "$OUT/g8kp/refused-basis/capture" "" none
+
+	# The production client accepts /11 and later. Use the same fixture and store,
+	# captured at /11, for its three browser legs.
+	RECORDING_NAME=recording.rs11
+	CAPTURE_EXTRA_ENV=("${G8KP_ENV[@]}" GRC_STREAM_VERSION=11)
+	run_capture "$OUT/g8kp/client-capture" "" none
+	RECORDING_NAME=recording.rs9
 	CAPTURE_WITH_PATCH=1
 
 	echo "run-gate8: bringing up private gamescope for g8kp's rendered legs"
@@ -3424,12 +3428,10 @@ run_g8kp() {
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
 
-	# The GSW legs (headless Chromium, the repo-private pinned build): the native receiver leg's
-	# own env and argv, replayed by the GSW receiver page (lib/gate7-web-legs.ts).
-	echo "run-gate8: g8kp gsw legs (gsw, gsw-masked, sabotage-ignore-format-mask/gsw)"
+	echo "run-gate8: g8kp production client (unmasked, masked, ignore-format-mask sabotage)"
 	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
-		"$SCRIPT_DIR/gate8-delivery-tool.ts" gsw-legs --source "$OUT" --mask "$G8KP_MASK") \
-		>"$OUT/g8kp/gsw-legs.log" 2>&1 || echo "run-gate8: g8kp gsw legs failed, see $OUT/g8kp/gsw-legs.log" >&2
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --mask "$G8KP_MASK") \
+		>"$OUT/g8kp/client-legs.log" 2>&1 || echo "run-gate8: g8kp client legs failed, see $OUT/g8kp/client-legs.log" >&2
 }
 
 # ------------------------------------------------------------------------------------ g8kc
@@ -3593,8 +3595,7 @@ run_g8kc() {
 #          lazy uastc variants publish when their encodes finish), the receiver and its replay at
 #          RS_RECEIVER_PROTOCOL=9 with RS_RECEIVER_VARIANT_POLICY=upgrade, so the live /9 hello
 #          states uastc and the variants are fetched and transcoded over HTTP (texture-delivery-
-#          design.md Q3, Q6); its tap and sink are .rs9. G8kwh: the web export's basis leg runs
-#          again (its replay is the web export too: lib/legs.sh routes a GRS9 replay to the browser)
+#          design.md Q3, Q6); its tap and sink are .rs9.
 # A host is the fixture headless at --max-fps 60 with its /8 file sink and store, a live listener
 # on 127.0.0.1:0 (lib/legs.sh moves it to GATE7_HOST_PORT for a browser), and
 # GRC_LIVE_AWAIT_HELLO_MS (its timeline waits at the first armed frame for the receiver's hello, so
@@ -3607,8 +3608,7 @@ run_g8kc() {
 # takes the hold. The live receiver is rendered at 640x360, speaks render-stream/8
 # (RS_RECEIVER_PROTOCOL=8: a gate 8 policy host offers only .8) and shoots its final state after the
 # end record (RS_RECEIVER_SHOT_FINAL=1); the replay is run_rendered_receiver on the host's own
-# recording (its checkpoints). Under GATE7_LIVE_KIND (run-gate7.sh --live --legs g7-8) every
-# receiver and replay is that browser. Correctness legs: the checks judge states and the final
+# recording (its checkpoints). Correctness legs: the checks judge states and the final
 # image, never cadence, so they hold no timing group natively.
 G8L_FIXTURES=(tex float adopt size mat proxy basis)
 # Every fixture's default quit is below 60 (tex/float S+N+11, adopt K+38, size K+26, mat K+24);
@@ -3845,7 +3845,6 @@ run_g8l() {
 # on the LAN, recorded as `tls: none` in live-carriers.json (never in live.json, whose
 # render-stream-live/1 shape and loopback assertion by g1c stay as they are). A machine with no
 # non-loopback IPv4 address leaves g8l/lan/unavailable.txt, typed `unavailable` for the checker.
-# Native only: a browser receiver (GATE7_LIVE_KIND) runs the fixtures above and no lan leg.
 g8l_lan_address() {
 	python3 - <<'PY'
 import socket
@@ -3861,7 +3860,6 @@ PY
 }
 
 run_g8l_lan() {
-	[ -z "${GATE7_LIVE_KIND:-}" ] || return 0
 	local leg="$OUT/g8l/lan" ip
 	ip="$(g8l_lan_address)"
 	if [ -z "$ip" ]; then
@@ -3894,7 +3892,6 @@ run_g8l_lan() {
 # connection. `ext/host` is the honest leg; `ext/sabotage-drop-one` has the peer drop its second
 # binary message (RS_CARRIER_PEER_SABOTAGE), which the byte comparison must catch (a sabotage leg:
 # RS_SABOTAGE_TIER=skip skips it). Headless only, no receiver and no gamescope. Native only: a
-# browser receiver (GATE7_LIVE_KIND) runs the fixtures above and no ext leg.
 G8L_EXT_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/carrier-ext"
 
 run_g8l_ext_leg() {
@@ -3911,7 +3908,6 @@ run_g8l_ext_leg() {
 }
 
 run_g8l_ext() {
-	[ -z "${GATE7_LIVE_KIND:-}" ] || return 0
 	local leg="$OUT/g8l/ext"
 	echo "run-gate8: g8l ext (fixture import)"
 	LEG_ENV=()
@@ -3943,7 +3939,6 @@ run_g8l_api_leg() {
 }
 
 run_g8l_api() {
-	[ -z "${GATE7_LIVE_KIND:-}" ] || return 0
 	local leg="$OUT/g8l/api" port waited=0
 
 	LEG_ENV=()
@@ -4108,7 +4103,6 @@ run_g8l_trk_leg() {
 }
 
 run_g8l_trk() {
-	[ -z "${GATE7_LIVE_KIND:-}" ] || return 0
 	local leg="$OUT/g8l/trk" s
 	echo "run-gate8: g8l trk (fixture import)"
 	LEG_ENV=()
@@ -4184,7 +4178,6 @@ run_g8l_strict_probe() {
 }
 
 run_g8l_inject() {
-	[ -z "${GATE7_LIVE_KIND:-}" ] || return 0
 	local leg="$OUT/g8l/inject" s fixture
 	for fixture in "$G8L_INJECT_FIXTURE_DIR" "$G8L_INJECT_ADDON_FIXTURE_DIR" "$G8L_INJECT_STRICT_FIXTURE_DIR"; do
 		echo "run-gate8: g8l inject (fixture import: ${fixture##*/})"
@@ -4238,7 +4231,6 @@ run_g8l_inject() {
 # pair is generated here with the openssl CLI and its key deleted after the leg; nothing is
 # committed. Native only. Without openssl the leg leaves g8l/wss/unavailable.txt.
 run_g8l_wss() {
-	[ -z "${GATE7_LIVE_KIND:-}" ] || return 0
 	local leg="$OUT/g8l/wss" pki="$OUT/g8l/wss/pki"
 	mkdir -p "$pki"
 	if ! command -v openssl >/dev/null 2>&1; then
@@ -4428,13 +4420,20 @@ run_g8ku() {
 	run_g8ku_live
 	gs_teardown "$OUT/gamescope-g8ku"
 	GS_RUN_DIR=""
+	local mode leg core="$OUT/g8ku/client-core"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$core" \
+		>"$OUT/g8ku/client-core-build.log" 2>&1
+	for mode in compressed rgba transcode-failure; do
+		leg="client-$mode"
+		[ "$mode" = transcode-failure ] && leg="sabotage-$leg"
+		LEG_ENV=(RS_RECEIVER_UASTC_CASE="$mode")
+		run_headless "$OUT/g8ku/$leg" none -- mise exec -- pnpm exec tsx --conditions=development \
+			"$EXPERIMENT_DIR/web/client-check/uastc.ts" "$core" "$OUT/g8ku/$leg"
+	done
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
 
-	echo "run-gate8: g8ku web legs (g8ku-web/web: the web export on receiver-upgrade's launch)"
-	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development \
-		"$SCRIPT_DIR/gate8-delivery-tool.ts" web-legs --source "$OUT") \
-		>"$OUT/g8ku/web-legs.log" 2>&1 || echo "run-gate8: g8ku web legs failed, see $OUT/g8ku/web-legs.log" >&2
+
 }
 
 # ------------------------------------------------------------------------------------- g8htr
@@ -5413,10 +5412,7 @@ run_g8vp() {
 	run_capture_rendered_g8vp born-rendered born "${G8VP_BORN_ENV[@]}"
 	echo "run-gate8: g8vp late-rendered (/16, standby, API arm at frame $G8VP_ARM_FRAME, rendered host)"
 	run_capture_rendered_g8vp late-rendered late "${G8VP_LATE_ENV[@]}"
-	# VS3 (vp-reference): the born and (VS5) late captures replayed by a rendered receiver, shot at
-	# the settle frames. Under gate 7's GSW replay (lib/gate7-gsw-g8.ts GATE8_LEGS) the GSW receiver
-	# draws the surfaces; lib/gate8-vp-checks.ts compares its shots with the rendered capture of the
-	# same arm (born-rendered's or late-rendered's own Godot shots).
+	# The native receiver replays each capture at the settle frames to diagnose refusal.
 	echo "run-gate8: g8vp born/receiver (the headless born capture, replayed rendered)"
 	run_rendered_receiver "$OUT/g8vp/born/capture" "$OUT/g8vp/born/receiver"
 	echo "run-gate8: g8vp born-rendered/receiver (the rendered born capture, replayed rendered)"
@@ -5427,18 +5423,25 @@ run_g8vp() {
 	run_rendered_receiver "$OUT/g8vp/late-rendered/capture" "$OUT/g8vp/late-rendered/receiver"
 	gs_teardown "$OUT/gamescope-g8vp"
 	GS_RUN_DIR=""
+	local core="$OUT/g8vp/client-core"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$core" \
+		>"$OUT/g8vp/client-core.log" 2>&1 || return 1
+	echo "run-gate8: g8vp production client replays"
+	(cd "$REPO_ROOT" && quiet_run shared run-gate8:g8vp-client -- mise exec -- pnpm exec tsx --conditions=development \
+		"$SCRIPT_DIR/client-replay-check.ts" --source "$OUT" --viewports --core "$core") >"$OUT/g8vp/client-run.log" 2>&1 ||
+		echo "run-gate8: g8vp client replay failed (see $OUT/g8vp/client-run.log)" >&2
 	RECORDING_NAME=recording.rs8
 	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
-# VS4: g8vl, the viewport-scene fixture live at /16 in a browser receiver (header above). The
+# g8vl, the viewport-scene fixture live at /16 in the production browser client. The
 # reference is a rendered file-sink capture of the born fixture (its own Godot shots); `on` is the
-# default client, `client-off` the client with `viewports: false` (RS_RECEIVER_VIEWPORTS=off).
+# default client, `client-off` the client with `viewports: false`.
 # VS5 completes the live matrix: `late` (standby, armed through the API at frame K), `rendered`
 # and `late-rendered` (the born and late hosts on the private gamescope). Every host is a live host
 # holding its first publish for the receiver's hello; the scene is static from its last step, so
 # every leg's final shot is judged against the reference's last step.
-G8VL_LEGS=(on late rendered late-rendered client-off)
+G8VL_LEGS=(on late rendered late-rendered client-off sabotage-viewports-on origin-refused sabotage-no-cors)
 
 # start_g8vl_rendered_host <dir> <fixture>: the fixture's live host on the rendered host (the
 # group's private gamescope, where render-target RIDs are real), in the background; sets
@@ -5451,7 +5454,6 @@ start_g8vl_rendered_host() {
 	LIVE_PORT=""
 	legs_sabotage_skipped "$dir" && return 0
 	g8l_host_env "$dir" "$2"
-	gate7_host_env
 	legs_par_wait
 	if legs__timing_opens; then
 		opens=1
@@ -5482,14 +5484,14 @@ start_g8vl_rendered_host() {
 
 run_g8vl() {
 	mkdir -p "$OUT/g8vl"
-	if [ -z "${GATE7_LIVE_KIND:-}" ]; then
-		echo "g8vl runs a /16 live receiver in a browser; run it through run-gate7.sh --live --legs g7-vp (GATE7_LIVE_KIND)" \
-			>"$OUT/g8vl/skipped.txt"
-		echo "run-gate8: g8vl skipped: no browser receiver (GATE7_LIVE_KIND is unset)" >&2
-		return 0
-	fi
+	local core="$OUT/g8vl/core"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$core" \
+		>"$OUT/g8vl/core-build.log" 2>&1 || {
+			echo "run-gate8: g8vl client core build failed (see $OUT/g8vl/core-build.log)" >&2
+			return 1
+		}
 	[ -f "$OUT/g8vp/import/fixture/exit-code.txt" ] || run_import_g8vp
-	local saved_dir="$G8VP_DIR" leg d fixture
+	local saved_dir="$G8VP_DIR" leg d fixture page_port viewports rc
 	G8VP_DIR="$OUT/g8vl"
 	RECORDING_NAME=recording.rs16
 	PATCH_RECORDING_NAME=recording-patch.rs16
@@ -5499,8 +5501,17 @@ run_g8vl() {
 	run_capture_rendered_g8vp reference born "${G8VP_BORN_ENV[@]}"
 	for leg in "${G8VL_LEGS[@]}"; do
 		d="$OUT/g8vl/$leg"
-		G8L_RECEIVER_EXTRA_ENV=()
-		[ "$leg" = client-off ] && G8L_RECEIVER_EXTRA_ENV=(RS_RECEIVER_VIEWPORTS=off)
+		legs_sabotage_skipped "$d/host" && continue
+		page_port="$(legs_free_port)"
+		G8L_HOST_EXTRA_ENV=(GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page_port")
+		case "$leg" in
+		origin-refused)
+			G8L_HOST_EXTRA_ENV=(GRC_LIVE_ALLOWED_ORIGINS=http://127.0.0.1:1 GRC_LIVE_AWAIT_HELLO_MS=12000)
+			;;
+		sabotage-no-cors) G8L_HOST_EXTRA_ENV+=(GRC_SABOTAGE=no-cors) ;;
+		esac
+		viewports=on
+		[ "$leg" = client-off ] && viewports=off
 		fixture=vp
 		case "$leg" in late | late-rendered) fixture=vp-late ;; esac
 		case "$leg" in
@@ -5513,11 +5524,19 @@ run_g8vl() {
 			start_g8l_host "$d/host" "$fixture"
 			;;
 		esac
-		g8l_receiver "$d" "$LIVE_PORT"
+		mkdir -p "$d/receiver"
+		if [ -n "$LIVE_PORT" ]; then
+			rc=0
+			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
+				--dir "$d/receiver" --port "$page_port" --ws "ws://127.0.0.1:$LIVE_PORT/render-stream" \
+				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 16 \
+				--viewports "$viewports" --final-shot 640x360) >"$d/receiver/stdout.log" 2>&1 || rc=$?
+			echo "$rc" >"$d/receiver/exit-code.txt"
+		fi
 		finish_bg "$d/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
 		LIVE_HOST_PID=""
 	done
-	G8L_RECEIVER_EXTRA_ENV=()
+	G8L_HOST_EXTRA_ENV=()
 	gs_teardown "$OUT/gamescope-g8vl"
 	GS_RUN_DIR=""
 	G8VP_DIR="$saved_dir"
@@ -5525,9 +5544,119 @@ run_g8vl() {
 	PATCH_RECORDING_NAME=recording-patch.rs8
 }
 
+# Use the same live scene and transition frames as the desktop suspension checks.
+run_g8lc() {
+	local d leg rc page_port frames shot_frames
+	local shot_window_end=1080
+	local scene="$EXPERIMENT_DIR/fixtures/gate6-scene"
+	local core="$OUT/g8lc/core"
+	mkdir -p "$OUT/g8lc"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$core" >"$OUT/g8lc/core-build.log" 2>&1
+	LEG_ENV=()
+	run_headless "$OUT/g8lc/import" none -- mise exec -- godot --headless --path "$scene" --import
+	[ "$(cat "$OUT/g8lc/import/exit-code.txt")" = 0 ] || return 1
+	for leg in hidden-2s hidden-30s frozen-30s reload close sabotage-no-reconnect; do
+		d="$OUT/g8lc/$leg"
+		legs_sabotage_skipped "$d/host" && continue
+		frames="$shot_window_end"
+		case "$leg" in hidden-30s | frozen-30s) frames=3180 ;; esac
+		page_port="$(legs_free_port)"
+		mkdir -p "$d/host/evidence" "$d/host/tap" "$d/receiver"
+		LEG_ENV=(
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=12
+			GRC_EVIDENCE_DIR="$d/host/evidence" GRC_LIVE_TAP_DIR="$d/host/tap"
+			GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=60000
+			GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page_port" GRC_ROOT_SIZE=enforce-min-size
+			RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=live RS_FIXTURE_QUIT_FRAME="$frames"
+		)
+		echo "run-gate8: g8lc $leg"
+		start_headless_bg "$d/host" -- "$BINARY" --headless --max-fps 60 --path "$scene"
+		LIVE_HOST_PID="$BG_PID"
+		g8l_await_listening "$d/host"
+		if [ -n "$LIVE_PORT" ]; then
+			rc=0
+			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
+				--dir "$d/receiver" --port "$page_port" --ws "ws://127.0.0.1:$LIVE_PORT/render-stream" \
+				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 12 --lifecycle "$leg") >"$d/receiver/stdout.log" 2>&1 || rc=$?
+			echo "$rc" >"$d/receiver/exit-code.txt"
+		fi
+		finish_bg "$d/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
+		LIVE_HOST_PID=""
+	done
+	# Render the same fixture timeline at the frames the client actually drew.
+	shot_frames="$(python3 - "$OUT/g8lc" "$shot_window_end" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+last_frame = int(sys.argv[2])
+frames = set()
+for path in root.glob("*/receiver/client-check.json"):
+    shot = json.loads(path.read_text()).get("lifecycle", {}).get("shot")
+    if shot and shot["frame"] <= last_frame:
+        frames.add(shot["frame"])
+print(",".join(map(str, sorted(frames))))
+PY
+)"
+	if [ -n "$shot_frames" ]; then
+		d="$OUT/g8lc/reference"
+		echo "run-gate8: g8lc rendered reference at frames $shot_frames"
+		mkdir -p "$d/shots"
+		gs_start 640 360 "$OUT/gamescope-g8lc"
+		LEG_ENV=(RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=live
+			RS_FIXTURE_SHOT_FRAMES="$shot_frames" RS_FIXTURE_SHOT_DIR="$d/shots")
+		run_rendered "$d" "$scene"
+		gs_teardown "$OUT/gamescope-g8lc"
+		GS_RUN_DIR=""
+	fi
+}
+
+# Preserve the six-minute texture-churn fixture and the one MiB store budget.
+run_g8soak() {
+	local d leg rc page_port mode
+	local scene="$EXPERIMENT_DIR/fixtures/gate6-scene"
+	local core="$OUT/g8soak/core"
+	mkdir -p "$OUT/g8soak"
+	bash "$REPO_ROOT/packages/render-stream-client/scripts/build-web.sh" "$core" >"$OUT/g8soak/core-build.log" 2>&1
+	LEG_ENV=()
+	run_headless "$OUT/g8soak/import" none -- mise exec -- godot --headless --path "$scene" --import
+	[ "$(cat "$OUT/g8soak/import/exit-code.txt")" = 0 ] || return 1
+	for leg in soak-scene sabotage-soak-no-evict; do
+		d="$OUT/g8soak/$leg"
+		legs_sabotage_skipped "$d/host" && continue
+		page_port="$(legs_free_port)"
+		mkdir -p "$d/host/evidence" "$d/receiver"
+		LEG_ENV=(
+			GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=12
+			GRC_EVIDENCE_DIR="$d/host/evidence" GRC_HOOK_LOG=off
+			GRC_LIVE_LISTEN=127.0.0.1:0 GRC_LIVE_AWAIT_HELLO_MS=60000
+			GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$page_port" GRC_ROOT_SIZE=enforce-min-size
+			RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=soak RS_FIXTURE_STEP_LOG="$d/host/steps.jsonl"
+		)
+		echo "run-gate8: g8soak $leg"
+		start_headless_bg "$d/host" -- "$BINARY" --headless --max-fps 60 --path "$scene"
+		LIVE_HOST_PID="$BG_PID"
+		g8l_await_listening "$d/host"
+		if [ -n "$LIVE_PORT" ]; then
+			mode=on
+			[ "$leg" != sabotage-soak-no-evict ] || mode=no-evict
+			rc=0
+			(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/client-live-check.ts" \
+				--dir "$d/receiver" --port "$page_port" --ws "ws://127.0.0.1:$LIVE_PORT/render-stream" \
+				--http "http://127.0.0.1:$LIVE_PORT" --core "$core" --protocol 12 --measure-s 360 --soak "$mode") >"$d/receiver/stdout.log" 2>&1 || rc=$?
+			echo "$rc" >"$d/receiver/exit-code.txt"
+		fi
+		finish_bg "$d/host" "$LIVE_HOST_PID" 420
+		LIVE_HOST_PID=""
+	done
+}
+
 for group in "${GROUPS_RUN[@]}"; do
 	case "$group" in
 	g8vl) run_g8vl ;;
+	g8lc) run_g8lc ;;
+	g8soak) run_g8soak ;;
 	g8htr) run_g8htr ;;
 	g8tdr) run_g8tdr ;;
 	g8hint) run_g8hint ;;

@@ -9,11 +9,9 @@ replay that stream onto their own renderer, live over WebSocket (or an opt-in ca
 recording file:
 
 - the native receiver, a Godot project replaying onto its own `RenderingServer`;
-- the same project exported for the web (Godot's web template);
-- the browser canvas receiver, a browser page over Scenewire's Rust/WebGL canvas executor
-  (`web/gsw-receiver/`).
+- the [browser client package](../packages/render-stream-client/) over Scenewire's Rust/WebGL canvas executor.
 
-All three share one Rust core that decodes, validates and resolves the stream. The capture runs
+The receivers share one Rust core that decodes, validates and resolves the stream. The capture runs
 headless (no window, no GPU work on the host) and is the streaming backend of a real product
 (STS2 Couch Co-op, a Slay the Spire 2 mod). Downstream release builds take `capture/`, `rs-core/`,
 `rs-net/`, `web/gsw-rs/`, `third_party/`, `scripts/build-rs-net.sh` and `scripts/lib/quiet.sh`
@@ -26,12 +24,11 @@ from this tree, so keep those buildable on their own.
 | `capture/`                    | The capture GDExtension (C++, CMake): `RenderingServer` hooks, the mirror, codecs for every wire version, the live listener and HTTP payload server, texture decode/encode workers. `capture/test/` holds its ctest unit tests; `capture/vendor/` the vendored `gdextension_interface.h`, zlib and zstd (see `PROVENANCE.md`); `capture/tools/calibrate.py` derives calibration records. |
 | `calibration/`                | Committed Linux and Windows x86-64 records and per-slice macOS arm64/x86-64 records. Records must match the exact engine binary or slice; `abi/` holds engine-version ABI tables for the optional live fallback.                                                                                                                                                                         |
 | `rs-core/`                    | `render-stream-core`, the shared Rust core: decode, validation, resolution, the packed draw list, plus the `rs-core-check` CLI.                                                                                                                                                                                                                                                          |
-| `rs-core-capi/`               | The core's C ABI as a staticlib, linked into the native receiver's GDExtension adapter and the web export's side module.                                                                                                                                                                                                                                                                 |
+| `rs-core-capi/`               | The core's C ABI as a staticlib, linked into the native receiver's GDExtension adapter.                                                                                                                                                                                                                                                                                                  |
 | `rs-net/`                     | `render-stream-net`, an optional runtime-loaded Rust module for the capture: WebTransport and TLS for the live listener (patched `wtransport` vendored under `rs-net/vendor/`).                                                                                                                                                                                                          |
-| `receiver/`                   | The native receiver (a Godot project with a GDExtension adapter over the core) and its web-export preset. See [receiver/README.md](receiver/README.md).                                                                                                                                                                                                                                  |
+| `receiver/`                   | The native receiver (a Godot project with a GDExtension adapter over the core). See [receiver/README.md](receiver/README.md).                                                                                                                                                                                                                                                            |
 | `web/gsw-rs/`                 | `rs-gsw-wasm`: the core and the canvas-items executor in one wasm module.                                                                                                                                                                                                                                                                                                                |
-| `web/gsw-receiver/`           | The browser canvas receiver page (TypeScript over `rs-gsw-wasm`).                                                                                                                                                                                                                                                                                                                        |
-| `web/basis-transcoder/`       | The KTX2/Basis transcoder wasm and its Web Worker, for the browser receiver's compressed texture variants.                                                                                                                                                                                                                                                                               |
+| `web/basis-transcoder/`       | The KTX2/Basis transcoder wasm and its Web Worker, for the browser client's compressed texture variants.                                                                                                                                                                                                                                                                                 |
 | `web/client-*/`, `web/bench/` | Browser check pages for the client package legs, and decode benches.                                                                                                                                                                                                                                                                                                                     |
 | `decode-proto-rs/`            | A small Rust decode prototype and its wasm bench.                                                                                                                                                                                                                                                                                                                                        |
 | `benches/`                    | Committed instruction-count baselines for the capture benches.                                                                                                                                                                                                                                                                                                                           |
@@ -43,9 +40,7 @@ from this tree, so keep those buildable on their own.
 ## Prerequisites
 
 - The repo's mise toolchain (`mise exec -- ...`), a C++20 compiler and CMake, stable Rust with the
-  `wasm32-unknown-unknown` target, and `wasm-bindgen` CLI 0.2.129. The web export also needs the
-  pinned emscripten (4.0.11) and a Rust nightly for `-Zbuild-std`; `build-rs-core-web.sh` says
-  which.
+  `wasm32-unknown-unknown` target, and `wasm-bindgen` CLI 0.2.129. The KTX2/Basis transcoder build uses emscripten 4.0.11.
 - The pinned engine: the official Godot 4.5.1 Linux release export template at
   `~/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64` (its sha256 is in
   `calibration/godot-4.5.1-stable-linux-release.json`), plus a Godot 4.5.1 editor for the one
@@ -98,7 +93,7 @@ bash $S/build-rs-net.sh [--no-test]
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 bash $S/build-rs-net.sh --target macos
 
-# Shared Rust core: the rs-core-check CLI and the rs-gsw-wasm module for the browser receiver,
+# Shared Rust core: the rs-core-check CLI and the rs-gsw-wasm module for the browser client,
 # into artifacts/render-stream/rs-core/<sha>/ (latest -> newest).
 bash $S/build-rs-core.sh [--native-only|--wasm-only]
 
@@ -106,15 +101,7 @@ bash $S/build-rs-core.sh [--native-only|--wasm-only]
 # Needed once per checkout before any native receiver launch.
 bash $S/build-rs-core-ext.sh [--no-test]
 
-# Web export receiver: first the core as an emscripten side module, then the export.
-# The bundle lands in artifacts/render-stream/web-receiver/<sha>/bundle/.
-bash $S/build-rs-core-web.sh
-bash $S/build-web-receiver.sh --core rust [--out DIR] [--force]
-
-# Browser canvas receiver bundle (page + esbuild bundle + rs-gsw-wasm), printed directory:
-mise exec -- pnpm exec tsx --conditions=development $S/gate7-tool.ts gsw-bundle --out <dir>
-
-# KTX2/Basis transcoder wasm for the browser receiver:
+# KTX2/Basis transcoder wasm for the browser client:
 bash $S/build-basis-transcoder.sh
 ```
 

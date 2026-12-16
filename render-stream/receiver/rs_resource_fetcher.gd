@@ -23,9 +23,7 @@ extends RefCounted
 ## (identity) length, `wire_bytes` the body as it crossed the wire, `content_encoding` what the
 ## response named ("identity" when none), `decode_us` the decode time. A body that does not decode,
 ## or a coding the receiver did not ask for, is `resource-invalid`; the hash is verified by the
-## cache on the decoded bytes, as for any payload. A browser (web fetch, or HTTPClientWeb) sends
-## Accept-Encoding itself and hands over decoded bytes: `wire_bytes` is then the response's
-## Content-Length (the coded length, a CORS-safelisted header) when present.
+## cache on the decoded bytes, as for any payload.
 ##
 ## Two Godot 4.5.1 HTTPClient facts this relies on (memory: godot-httpclient-framing-gotchas):
 ## request() needs its headers argument passed explicitly, and a bodyless response is framed by
@@ -40,23 +38,6 @@ extends RefCounted
 ## the host, which falls straight through the existing "non-200 status" rule above into
 ## resource-unavailable -- no separate handling needed.
 ##
-## With `web_fetch` (the web export's default, RS_RECEIVER_WEB_FETCH
-## unset or `fetch`) each GET is the browser's own fetch() through JavaScriptBridge instead of
-## HTTPClient: Godot's web HTTPClient resolves each of its states on a later main-loop iteration
-## (several frames per GET). The request is the one HTTPClientWeb made (GET, the
-## same URL, `Authorization: Bearer` only with a token, so a token-less GET stays a CORS simple
-## request; default credentials and cache). The page's promise callback records the result between
-## frames (`end_us` is the body's arrival) and issues the next queued GET at once; poll() only
-## enforces the timeout and the injected delay. The body reaches GDScript as one PackedByteArray
-## copied straight from the response's ArrayBuffer (JavaScriptBridge.js_buffer_to_packed_byte_array),
-## with no chunk appends. Results, errors and the queue rules are the HTTPClient path's.
-##
-## On the web the timeout counts only time while the page
-## runs. The web main loop is rAF-driven, so a hidden or frozen page polls nothing; a gap between
-## two polls of a running GET longer than SUSPEND_GAP_MS is a suspension, and the deadline moves
-## by that gap. Without this a GET in flight across a 30-s freeze timed out on the first poll after
-## `resume`, before its promise callback ran. Native receivers keep the
-## wall-clock deadline.
 
 const READ_CHUNK: int = 65536
 ## A bound on the polls one poll() call makes (each one non-blocking).
@@ -64,8 +45,6 @@ const MAX_POLLS_PER_CALL: int = 64
 ## The largest decoded body a coded response may declare (a bound on a hostile frame header).
 const MAX_DECODED_BYTES: int = 1 << 30
 const KEPT_HEADERS: Array[String] = ["Content-Type", "Content-Length", "Cache-Control", "ETag", "Content-Encoding", "Vary", "Transfer-Encoding", "Connection"]
-## A running web page polls every frame; a longer gap is the page hidden or frozen.
-const SUSPEND_GAP_MS: int = 1000
 
 var host: String = ""
 var port: int = 0
@@ -81,15 +60,6 @@ var results: Array[Dictionary] = []
 var error: String = ""
 
 var _client: HTTPClient = null
-## HTTPClientWeb delegates chunk framing to the browser (injected by framing selftests).
-var _httpclient_web: bool = RsConfig.is_web()
-## G7wf: the browser fetch path (web only) and its JavaScriptBridge objects.
-var web_fetch: bool = false
-var _js: JavaScriptObject = null
-var _js_done: JavaScriptObject = null
-var _js_abort: JavaScriptObject = null
-## Bumped by cancel() and each issue, so a late promise callback of a dropped GET is ignored.
-var _generation: int = 0
 var _issue_frame: int = 0
 var _queue: Array[String] = []
 var _phase: String = "idle"  # idle | delay | connecting | requesting | body
@@ -98,72 +68,16 @@ var _delay_until_msec: int = 0
 var _deadline_msec: int = 0
 var _connects: int = 0
 var _http_poll_error: Error = OK
-## The last poll() of the running GET (web): the suspension rule's clock.
-var _last_poll_msec: int = 0
-## Suspension time not counted toward timeouts (web), in total and as gaps.
-var suspended_ms: int = 0
-var suspended_gaps: int = 0
-## The suspension rule is in force (the web export; tests/fetcher_suspend_selftest.gd sets it).
-var count_running_time_only: bool = false
 
 
-func _init(target_host: String, target_port: int, prefix: String, timeout: int, delay: int, token: String = "", use_web_fetch: bool = false) -> void:
+func _init(target_host: String, target_port: int, prefix: String, timeout: int, delay: int, token: String = "") -> void:
 	host = target_host
 	port = target_port
 	path_prefix = prefix
 	timeout_ms = timeout
 	delay_ms = delay
 	auth_token = token
-	web_fetch = use_web_fetch
-	count_running_time_only = RsConfig.is_web()
-	if web_fetch:
-		_js = _web_helper()
-		_js_done = JavaScriptBridge.create_callback(_on_web_done)
 
-
-## G7wf: the page's fetch helper, defined once per page. `start(url, token, gen, done)` starts one
-## GET and returns its AbortController; `done(gen, status, headers_json, body, error, times_json)`
-## runs in the promise's completion: status 0 and a non-empty error when fetch() rejected
-## (network, CORS, abort), else the HTTP status, the kept headers under their KEPT_HEADERS
-## spelling, and the body as a Uint8Array over the response's ArrayBuffer. `times_json` is the
-## page clock's view of the GET, in ms after the fetch() call: `headers_ms` (the response),
-## `body_ms` (the whole body) and `callback_ms` (this call), which the result keeps as `browser`.
-static func _web_helper() -> JavaScriptObject:
-	JavaScriptBridge.eval("""
-	if (!window.__rsFetch) {
-		window.__rsFetch = {
-			start: function (url, token, gen, done) {
-				const abort = new AbortController();
-				const headers = [];
-				if (token !== '') headers.push(['Authorization', 'Bearer ' + token]);
-				const kept = ['Content-Type', 'Content-Length', 'Cache-Control', 'ETag', 'Content-Encoding', 'Vary'];
-				const t0 = performance.now();
-				let tHeaders = -1;
-				let tBody = -1;
-				const times = function () {
-					return JSON.stringify({ headers_ms: tHeaders < 0 ? null : tHeaders - t0, body_ms: tBody < 0 ? null : tBody - t0, callback_ms: performance.now() - t0 });
-				};
-				fetch(url, { method: 'GET', headers: headers, signal: abort.signal })
-					.then(function (res) {
-						tHeaders = performance.now();
-						const got = {};
-						for (const name of kept) {
-							const v = res.headers.get(name);
-							if (v !== null) got[name] = v;
-						}
-						return res.arrayBuffer().then(function (buf) {
-							tBody = performance.now();
-							return [res.status, JSON.stringify(got), new Uint8Array(buf)];
-						});
-					})
-					.then(function (r) { done(gen, r[0], r[1], r[2], '', times()); },
-						function (err) { done(gen, 0, '{}', null, String((err && err.name) || err) + ': ' + String((err && err.message) || ''), times()); });
-				return abort;
-			},
-		};
-	}
-	""", true)
-	return JavaScriptBridge.get_interface("__rsFetch")
 
 
 ## Queues `hashes` (fetched in this order). Clears the previous results.
@@ -189,7 +103,6 @@ func cancel() -> void:
 	_queue.clear()
 	_current = {}
 	_phase = "idle"
-	_web_abort()
 	if _client != null:
 		_client.close()
 		_client = null
@@ -222,7 +135,6 @@ func _fail(detail: String) -> void:
 	_current = {}
 	_queue.clear()
 	_phase = "idle"
-	_web_abort()
 	if _client != null:
 		_client.close()
 		_client = null
@@ -233,10 +145,6 @@ func _issue() -> void:
 	_current["start_us"] = Time.get_ticks_usec()
 	_http_poll_error = OK
 	_deadline_msec = Time.get_ticks_msec() + timeout_ms
-	_last_poll_msec = Time.get_ticks_msec()
-	if web_fetch:
-		_web_issue()
-		return
 	if _client != null:
 		_client.poll()
 		if _client.get_status() == HTTPClient.STATUS_CONNECTED:
@@ -261,7 +169,7 @@ func _request() -> void:
 	if auth_token != "":
 		headers.append("Authorization: Bearer " + auth_token)
 	# A browser owns Accept-Encoding (a forbidden request header) and decodes the body itself.
-	if accept_encoding != "" and not RsConfig.is_web():
+	if accept_encoding != "":
 		headers.append("Accept-Encoding: " + accept_encoding)
 	var err: Error = _client.request(HTTPClient.METHOD_GET, path_prefix + hash, headers)
 	if err != OK:
@@ -275,7 +183,6 @@ func _request() -> void:
 ## the open connection), and stops at the first poll that has to wait for the network or the
 ## delay, so a fetch costs about one frame, not one frame per HTTPClient state. Returns done().
 func poll() -> bool:
-	account_suspension(Time.get_ticks_msec())
 	for _i: int in MAX_POLLS_PER_CALL:
 		var before: String = "%s/%d/%d/%d" % [_phase, results.size(), _current_size(), _queue.size()]
 		_poll_once()
@@ -283,22 +190,6 @@ func poll() -> bool:
 		if done() or before == after:
 			break
 	return done()
-
-
-## The suspension rule, once per poll(): a running GET's poll gap over SUSPEND_GAP_MS moves its
-## deadline by the gap. Returns the gap counted as suspension (0 when none).
-func account_suspension(now_msec: int) -> int:
-	if not count_running_time_only or _phase == "idle" or _phase == "delay":
-		return 0
-	var gap: int = now_msec - _last_poll_msec
-	_last_poll_msec = now_msec
-	if gap <= SUSPEND_GAP_MS:
-		return 0
-	_deadline_msec += gap
-	suspended_ms += gap
-	suspended_gaps += 1
-	print("[receiver] fetch: GET %s%s spanned a %d ms suspension (no poll); its timeout counts only running time" % [path_prefix, _current.get("hash", "?"), gap])
-	return gap
 
 
 func _current_size() -> int:
@@ -318,9 +209,6 @@ func _poll_once() -> bool:
 	if Time.get_ticks_msec() > _deadline_msec:
 		_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
 		return true
-	if web_fetch:
-		# The GET completes in its promise callback (_on_web_done), between frames.
-		return done()
 	_http_poll_error = _client.poll()
 	var status: HTTPClient.Status = _client.get_status()
 	match _phase:
@@ -346,9 +234,7 @@ func _headers_ready() -> void:
 	_current["body_length"] = _client.get_response_body_length()
 	_current["chunked"] = _client.is_response_chunked()
 	var all: Dictionary = _client.get_response_headers_as_dictionary()
-	# Header names are case-insensitive: the web's HTTPClient (fetch()) reports them lowercased
-	# (G7l), so each kept header is found by name in any case and recorded under KEPT_HEADERS'
-	# spelling, which is what rs_ws sends natively.
+	# Header names are case-insensitive. Record kept headers under the spelling rs_ws uses.
 	var by_lower: Dictionary = {}
 	for key: Variant in all:
 		var text: String = str(key)
@@ -396,10 +282,7 @@ func _read_body(status: HTTPClient.Status) -> void:
 	var data: PackedByteArray = _current["data"]
 	var body_length: int = _current["body_length"]
 	var chunked: bool = _current["chunked"]
-	# HTTPClientTCP reaches CONNECTED after a chunked terminator; early EOF is truncation.
-	# HTTPClientWeb delegates framing to the browser and ends complete chunked bodies at EOF.
-	# A declared length must still match on either platform.
-	if (body_length >= 0 and data.size() != body_length) or (not _httpclient_web and chunked and status == HTTPClient.STATUS_DISCONNECTED):
+	if (body_length >= 0 and data.size() != body_length) or (chunked and status == HTTPClient.STATUS_DISCONNECTED):
 		_fail("GET %s%s: truncated response body (%d bytes, Content-Length %d, chunked %s)" % [path_prefix, _current["hash"], data.size(), body_length, chunked])
 		return
 	_current["bytes"] = data.size()
@@ -409,7 +292,7 @@ func _read_body(status: HTTPClient.Status) -> void:
 	if code != 200:
 		_fail("GET %s%s answered HTTP %d" % [path_prefix, _current["hash"], code])
 		return
-	if not RsConfig.is_web() and not _decode_content_encoding():
+	if not _decode_content_encoding():
 		return
 	var headers: Dictionary = _current["headers"]
 	for directive: String in str(headers.get("Connection", "")).split(","):
@@ -491,67 +374,6 @@ func _fail_invalid(detail: String) -> void:
 	failed["error"] = RsWire.err("resource-invalid", detail)
 	error = failed["error"]
 
-
-## G7wf: issues the current GET through the page's fetch(). The URL is the one HTTPClientWeb built
-## (http://<host>:<port><path>, an IPv6 literal bracketed).
-func _web_issue() -> void:
-	_generation += 1
-	_issue_frame = Engine.get_process_frames()
-	var hash: String = _current["hash"]
-	var authority: String = ("[%s]" % host if host.contains(":") else host) + ":%d" % port
-	_js_abort = _js.call("start", scheme + "://" + authority + path_prefix + hash, auth_token, _generation, _js_done)
-	_phase = "requesting"
-
-
-## G7wf: aborts the GET in flight, if any; its callback is then ignored (a stale generation).
-func _web_abort() -> void:
-	if not web_fetch:
-		return
-	_generation += 1
-	if _js_abort != null:
-		_js_abort.call("abort")
-		_js_abort = null
-
-
-## G7wf: the promise callback of one GET: [gen, status, headers_json, body, error, times_json].
-func _on_web_done(args: Array) -> void:
-	if args.size() < 6 or RsWire.as_int(args[0]) != _generation or _phase != "requesting" or _current.is_empty():
-		return
-	_js_abort = null
-	var end_us: int = Time.get_ticks_usec()
-	var times: Variant = JSON.parse_string(str(args[5]))
-	if times is Dictionary:
-		var browser: Dictionary = times
-		# Main-loop iterations begun between the fetch() call and this callback.
-		browser["process_frames"] = Engine.get_process_frames() - _issue_frame
-		_current["browser"] = browser
-	var failure: String = str(args[4])
-	if failure != "":
-		_fail("GET %s%s: fetch() rejected (%s)" % [path_prefix, _current["hash"], failure])
-		return
-	var code: int = RsWire.as_int(args[1])
-	_current["status"] = code
-	var parsed: Variant = JSON.parse_string(str(args[2]))
-	_current["headers"] = parsed if parsed is Dictionary else {}
-	var data := PackedByteArray()
-	var body: Variant = args[3]
-	if body is JavaScriptObject:
-		var js_body: JavaScriptObject = body
-		data = JavaScriptBridge.js_buffer_to_packed_byte_array(js_body)
-	_current["data"] = data
-	_current["bytes"] = data.size()
-	_current["end_us"] = end_us
-	var headers_seen: Dictionary = _current["headers"]
-	# The browser decoded the body already: the coding is not exposed cross-origin ("unknown"),
-	# the Content-Length header (CORS-safelisted) is the coded length.
-	_current["content_encoding"] = str(headers_seen["Content-Encoding"]).to_lower() if headers_seen.has("Content-Encoding") else "unknown"
-	_current["wire_bytes"] = str(headers_seen["Content-Length"]).to_int() if headers_seen.has("Content-Length") and str(headers_seen["Content-Length"]).is_valid_int() else data.size()
-	if code != 200:
-		_fail("GET %s%s answered HTTP %d" % [path_prefix, _current["hash"], code])
-		return
-	results.append(_current)
-	_current = {}
-	_next()
 
 
 ## Adapt an absolute resourceBase to HTTPClient's host/port/path/TLS interface.

@@ -44,6 +44,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  mmCellDiff,
+  mmExactProblems,
+  type Rgba,
+} from "../lib/gate8-mesh-evidence";
+import {
   censusProblems,
   type FixtureMmLine,
   framePairingProblems,
@@ -52,8 +57,6 @@ import {
   type MmTrace,
   mmAdoptedCells,
   mmBytes,
-  mmCellDiff,
-  mmExactProblems,
   mmExpectedProblems,
   mmInk,
   mmLateAdoptProblems,
@@ -68,7 +71,6 @@ import {
   mmWireProblems,
   parseMmLine,
   parseMmLog,
-  type Rgba,
   runG8mm,
   traceFromTransactions,
   traceMultimeshRecording,

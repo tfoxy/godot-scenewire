@@ -39,7 +39,6 @@ LEG_ENV=()
 #   - A TIMING leg holds the EXCLUSIVE lock from its host's start to its host's finish_bg:
 #     every start_headless_bg while LEGS_TIMING_GROUP is set (the runner sets it around a timing
 #     group: g1d, g5f, g55f, g6l, g6s, g6c, g6p, ...), and every live host (GRC_LIVE_LISTEN)
-#     under GATE7_LIVE_KIND (gate 7's live legs, whose cadence and rate are checked), opens one.
 #     timing_leg <label> <command...> brackets anything else (a realtime reference render).
 #     Inside a timing leg nothing else is taken.
 #   - legs_run_checker runs the checker under the shared lock, then writes the run's lock summary
@@ -129,7 +128,6 @@ legs__timing_opens() {
 	fi
 	[ -z "$LEGS_TIMING_LABEL" ] || return 1
 	[ -n "$LEGS_TIMING_GROUP" ] && return 0
-	[ -n "$GATE7_LIVE_KIND" ] && leg_env_value GRC_LIVE_LISTEN >/dev/null && return 0
 	return 1
 }
 
@@ -187,131 +185,7 @@ else:
 
 # --------------------------------------------------------------------------------------------
 # G7l: browser receivers inside the gate's own runner.
-# With GATE7_LIVE_KIND=web|gsw in the runner's environment (never an RS_/GRC_ name: those are
-# stripped from launched processes):
-#   - a capture HOST launch (start_headless_bg with GRC_LIVE_LISTEN= in LEG_ENV) gets
-#     GRC_LIVE_ALLOWED_ORIGINS=http://127.0.0.1:$GATE7_HARNESS_PORT appended (unless the leg sets
-#     one);
-#   - a RECEIVER launch (run_headless, run_rendered, start_headless_bg of --path $RECEIVER_DIR)
-#     whose LEG_ENV has RS_RECEIVER_MODE=live, or whose RS_RECEIVER_RECORDING is a GRS7 recording
-#     (a live-replay of received.rs7), goes to run_browser_receiver instead: a browser receiver of
-#     that kind (scripts/lib/gate7-live-legs.ts), always rendered, with the leg's own words. Every
-#     other launch is unchanged.
-# Legs run in one browser daemon per runner (gate7-tool.ts browser-daemon, started here; it keeps
-# the next leg's fresh browser launched and checked, and exits when the runner does), each leg
-# through one `curl` (SIGTERM to it SIGKILLs the leg's browser: the gate-1 killed leg). Its files
-# are under $OUT/gate7-browser/. run-gate7.sh's own sourcing of this file never substitutes.
-# GATE7_HARNESS_PORT and GATE7_HOST_PORT (the page's and every live host's port; default: free
-# ports picked here, fixed for the run; see gate7_host_env), GATE7_BUNDLE_DIR
-# (required: build-web-receiver.sh's bundle/ or the GSW bundle), GATE7_STATIC_ROOT (default $OUT),
-# GATE7_BUILD_SHA256 and GATE7_MANIFEST_SHA256 (optional), GATE7_PAGE_PORT (one leg's page port,
-# e.g. origin-refused's non-allowed one; reset after the call), GATE7_WEB_FETCH
-# (G7wf: fetch, the default, or httpclient, the web export's payload GETs; read by the daemon).
-# LIVE_RECEIVED_NAME is the live receiver's received tap: received.rs2 (/6, native) or
-# received.rs7 (/7, a browser receiver).
-# gate7_daemon_launch [append]: starts the browser daemon (gate7_daemon_dir and gate7_daemon_env
-# set by the block below) and waits for its ready file, setting GATE7_DAEMON_PORT and
-# GATE7_DAEMON_PID; exits 1 when it does not start. `append` (gate7_daemon_restart) appends to
-# daemon.log instead of truncating it.
-gate7_daemon_launch() {
-	local log="$gate7_daemon_dir/daemon.log"
-	if [ "${1:-}" = append ]; then
-		env -C "$REPO_ROOT" -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}" ${gate7_daemon_env[@]+"${gate7_daemon_env[@]}"} \
-			mise exec -- node --conditions=development --import tsx "$SCRIPT_DIR/gate7-tool.ts" browser-daemon \
-			--ready-file "$gate7_daemon_dir/daemon.json" --parent "$$" --kind "$GATE7_LIVE_KIND" \
-			--bundle "$GATE7_BUNDLE_DIR" --static-root "${GATE7_STATIC_ROOT:-$OUT}" \
-			>>"$log" 2>&1 &
-	else
-		env -C "$REPO_ROOT" -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}" ${gate7_daemon_env[@]+"${gate7_daemon_env[@]}"} \
-			mise exec -- node --conditions=development --import tsx "$SCRIPT_DIR/gate7-tool.ts" browser-daemon \
-			--ready-file "$gate7_daemon_dir/daemon.json" --parent "$$" --kind "$GATE7_LIVE_KIND" \
-			--bundle "$GATE7_BUNDLE_DIR" --static-root "${GATE7_STATIC_ROOT:-$OUT}" \
-			>"$log" 2>&1 &
-	fi
-	gate7_waited=0
-	while [ "$gate7_waited" -lt 1200 ] && [ ! -s "$gate7_daemon_dir/daemon.json" ]; do
-		sleep 0.1
-		gate7_waited=$((gate7_waited + 1))
-	done
-	GATE7_DAEMON_PORT="$(sed -n 's/^{"port":\([0-9][0-9]*\),.*$/\1/p' "$gate7_daemon_dir/daemon.json" 2>/dev/null || true)"
-	GATE7_DAEMON_PID="$(sed -n 's/^.*"pid":\([0-9][0-9]*\).*$/\1/p' "$gate7_daemon_dir/daemon.json" 2>/dev/null || true)"
-	if [ -z "$GATE7_DAEMON_PORT" ]; then
-		echo "$LEGS_LOG: the gate 7 browser daemon did not start (see $gate7_daemon_dir/daemon.log)" >&2
-		exit 1
-	fi
-	echo "$LEGS_LOG: gate 7 browser daemon on 127.0.0.1:$GATE7_DAEMON_PORT"
-}
-
-# gate7_daemon_stop: SIGTERM to the daemon (it closes its page server and, on a device, its tabs,
-# the adb reverses and forward, and restores the session settings), waiting up to 30 s for it to go.
-# VS5b's vp sweeps stop it after every device arm, before Chrome is force-stopped.
-gate7_daemon_stop() {
-	local waited=0
-	[ -n "${GATE7_DAEMON_PID:-}" ] || return 0
-	kill -TERM "$GATE7_DAEMON_PID" 2>/dev/null || true
-	while [ "$waited" -lt 300 ] && kill -0 "$GATE7_DAEMON_PID" 2>/dev/null; do
-		sleep 0.1
-		waited=$((waited + 1))
-	done
-	kill -0 "$GATE7_DAEMON_PID" 2>/dev/null && kill -KILL "$GATE7_DAEMON_PID" 2>/dev/null
-	echo "$LEGS_LOG: gate 7 browser daemon $GATE7_DAEMON_PID stopped"
-	GATE7_DAEMON_PID=""
-	GATE7_DAEMON_PORT=""
-	rm -f "$gate7_daemon_dir/daemon.json"
-}
-
-# gate7_daemon_restart: a fresh daemon after gate7_daemon_stop (VS5b: a device arm's fresh
-# Chrome attach), its log appended.
-gate7_daemon_restart() {
-	[ -z "${GATE7_DAEMON_PID:-}" ] || gate7_daemon_stop
-	gate7_daemon_launch append
-}
-
-GATE7_LIVE_KIND="${GATE7_LIVE_KIND:-}"
-[ "$LEGS_LOG" = "run-gate7" ] && GATE7_LIVE_KIND=""
 LIVE_RECEIVED_NAME="received.rs2"
-GATE7_PAGE_PORT=""
-GATE7_DAEMON_PORT=""
-GATE7_DAEMON_PID=""
-if [ -n "$GATE7_LIVE_KIND" ]; then
-	case "$GATE7_LIVE_KIND" in
-	web | gsw) ;;
-	*)
-		echo "$LEGS_LOG: GATE7_LIVE_KIND must be web or gsw (got $GATE7_LIVE_KIND)" >&2
-		exit 2
-		;;
-	esac
-	if [ -z "${GATE7_BUNDLE_DIR:-}" ] || [ ! -f "$GATE7_BUNDLE_DIR/receiver.html" ]; then
-		echo "$LEGS_LOG: GATE7_LIVE_KIND=$GATE7_LIVE_KIND needs GATE7_BUNDLE_DIR (a bundle with receiver.html; got ${GATE7_BUNDLE_DIR:-<unset>})" >&2
-		exit 2
-	fi
-	GATE7_BUNDLE_DIR="$(realpath "$GATE7_BUNDLE_DIR")"
-	if [ -z "${GATE7_HARNESS_PORT:-}" ]; then
-		GATE7_HARNESS_PORT="$(legs_free_port)"
-	fi
-	if [ -z "${GATE7_HOST_PORT:-}" ]; then
-		GATE7_HOST_PORT="$(legs_free_port)"
-	fi
-	LIVE_RECEIVED_NAME="received.rs7"
-	echo "$LEGS_LOG: GATE7_LIVE_KIND=$GATE7_LIVE_KIND: live receivers run in a browser (bundle $GATE7_BUNDLE_DIR, web fetch ${GATE7_WEB_FETCH:-fetch}, page origin http://127.0.0.1:$GATE7_HARNESS_PORT)"
-	gate7_daemon_dir="$OUT/gate7-browser"
-	mkdir -p "$gate7_daemon_dir"
-	rm -f "$gate7_daemon_dir/daemon.json"
-	gs_strip_env_args
-	# G7u part D: the device daemon reverses the page and host ports onto the phone.
-	gate7_daemon_env=()
-	if [ "${GATE7_LIFECYCLE_ENV:-desktop}" = device ]; then
-		gate7_daemon_env=(GATE7_HARNESS_PORT="$GATE7_HARNESS_PORT" GATE7_HOST_PORT="$GATE7_HOST_PORT")
-	fi
-	# R3: the CI-only software-renderer allowance (lib/browser-renderer.ts) is an RS_ name, which
-	# gs_strip_env_args strips; the daemon launches the browsers, so it needs it back (without it a
-	# hosted runner's live legs launched with the NVIDIA flags and got no WebGL2). Off a hosted
-	# runner a set RS_BROWSER_PROVENANCE makes the daemon refuse at load, as everywhere else.
-	if [ -n "${RS_BROWSER_PROVENANCE:-}" ]; then
-		gate7_daemon_env+=(RS_BROWSER_PROVENANCE="$RS_BROWSER_PROVENANCE")
-	fi
-	gate7_daemon_launch
-fi
 
 # leg_env_value <NAME>: prints NAME's value in LEG_ENV (the last one); fails when absent.
 leg_env_value() {
@@ -326,79 +200,6 @@ leg_env_value() {
 	done
 	[ "$found" = 0 ] && printf '%s\n' "$value"
 	return "$found"
-}
-
-# gate7_browser_leg <command...>: true when GATE7 mode is on and the command launches the receiver
-# project as a live receiver, or as a file-mode replay of a GRS7 recording, or (G8g) of a GRS8 one
-# (gate 8's g8l replays its live host's /8 file sink in the same browser), or (G8kb) of a GRS9 one
-# (g8l's basis leg replays its /9 sink), or (CG1) of a GRSA (/10) one.
-gate7_browser_leg() {
-	[ -n "$GATE7_LIVE_KIND" ] || return 1
-	local prev="" word on_receiver=0 recording
-	for word in "$@"; do
-		if [ "$prev" = "--path" ] && [ "$word" = "$RECEIVER_DIR" ]; then
-			on_receiver=1
-		fi
-		prev="$word"
-	done
-	[ "$on_receiver" = 1 ] || return 1
-	[ "$(leg_env_value RS_RECEIVER_MODE || true)" = "live" ] && return 0
-	recording="$(leg_env_value RS_RECEIVER_RECORDING || true)"
-	[ -n "$recording" ] && [ -f "$recording" ] && case "$(head -c 4 "$recording")" in GRS7 | GRS8 | GRS9 | GRSA) return 0 ;; esac
-	return 1
-}
-
-# gate7_host_env: GATE7 mode only. Appends the page origin to a live host's LEG_ENV, and moves a
-# host listening on 127.0.0.1:0 to the run's fixed GATE7_HOST_PORT: a browser's HTTP cache is
-# keyed by the resource URL, host port included, so a warm leg's new host must serve the cold
-# leg's payload URLs (hosts run one at a time, and rs_ws binds with SO_REUSEADDR).
-gate7_host_env() {
-	[ -n "$GATE7_LIVE_KIND" ] || return 0
-	leg_env_value GRC_LIVE_LISTEN >/dev/null || return 0
-	local i
-	for i in "${!LEG_ENV[@]}"; do
-		if [ "${LEG_ENV[$i]}" = "GRC_LIVE_LISTEN=127.0.0.1:0" ]; then
-			LEG_ENV[i]="GRC_LIVE_LISTEN=127.0.0.1:$GATE7_HOST_PORT"
-		fi
-	done
-	leg_env_value GRC_LIVE_ALLOWED_ORIGINS >/dev/null && return 0
-	LEG_ENV+=(GRC_LIVE_ALLOWED_ORIGINS="http://127.0.0.1:$GATE7_HARNESS_PORT")
-}
-
-# run_browser_receiver <dir> <fg|bg> -- <native command...>: the browser receiver for a native
-# receiver launch (header above). Writes <dir>/native-env.txt (LEG_ENV) and native-argv.txt (the
-# native command) for the daemon, which writes env.txt, argv.txt, page-config.json,
-# provenance.json, console.jsonl, stdout.log, timings.json and exit-code.txt; the request's own
-# output goes to <dir>/launcher.log. fg waits (RENDERED_TIMEOUT_S plus start-up slack); bg returns
-# at once with the request's pid in BG_PID (SIGTERM to it SIGKILLs the leg's browser at once).
-run_browser_receiver() {
-	local dir="$1" how="$2"
-	shift 3
-	mkdir -p "$dir"
-	# G7q/G7wd: GATE7_CREDIT_WINDOW (lib/gamescope.sh): a live browser receiver asks for it
-	# explicitly (the receivers' own default is 2 too, so window 1 must be written down).
-	if [ "$(leg_env_value RS_RECEIVER_MODE || true)" = "live" ] &&
-		! leg_env_value RS_RECEIVER_CREDIT_WINDOW >/dev/null; then
-		LEG_ENV+=(RS_RECEIVER_CREDIT_WINDOW="$GATE7_CREDIT_WINDOW")
-	fi
-	printf '%s\n' ${LEG_ENV[@]+"${LEG_ENV[@]}"} >"$dir/native-env.txt"
-	printf '%s\n' "$@" >"$dir/native-argv.txt"
-	local -a cmd=(curl -sS -N --get --max-time $((RENDERED_TIMEOUT_S + 120))
-		--data-urlencode "dir=$dir" --data-urlencode "port=${GATE7_PAGE_PORT:-$GATE7_HARNESS_PORT}"
-		--data-urlencode "timeout_s=$RENDERED_TIMEOUT_S" "http://127.0.0.1:$GATE7_DAEMON_PORT/run")
-	GATE7_PAGE_PORT=""
-	"${cmd[@]}" >"$dir/launcher.log" 2>&1 &
-	local pid=$!
-	if [ "$how" = "bg" ]; then
-		BG_PID="$pid"
-		return 0
-	fi
-	CURRENT_CHILD_PID="$pid"
-	wait_owned "$pid" $((RENDERED_TIMEOUT_S + 60))
-	CURRENT_CHILD_PID=""
-	[ -s "$dir/exit-code.txt" ] || echo "$WAIT_EXIT" >"$dir/exit-code.txt"
-	legs_heartbeat leg end "$dir exit=$(cat "$dir/exit-code.txt")"
-	echo "$LEGS_LOG: ${dir#"$OUT"/} exit=$(cat "$dir/exit-code.txt") ($GATE7_LIVE_KIND browser receiver)"
 }
 
 # G7xn: the runner's own RS_RECEIVER_CORE_EXT picks the native
@@ -454,8 +255,7 @@ write_invocation() {
 # faster than real time; validate-increment.sh's smoke and full tiers set it, milestone sweeps and
 # a plain runner do not. On every side, hosts only, or receivers only (`--path $RECEIVER_DIR`), an
 # allowlisted launch's `--max-fps 60` becomes `--max-fps $RS_FAST_FRAMES_MAX_FPS --disable-vsync`
-# (default 240; a browser receiver gets the `--max-fps` alone, its Chromium is unthrottled by
-# GATE7_FAST_FRAMES=1, lib/gate7-live-legs.ts). A fast host also gets
+# (default 240). A fast host also gets
 #   GRC_LOW_PROCESSOR_SLEEP_USEC=0  without it a headless host sleeps 6900 us per frame whatever
 #                                   --max-fps says (~145 fps at most; capture/src/entry.cpp);
 #   GRC_LIVE_AWAIT_HELLO_MS=<ms>    a live host holds its timeline at the first armed frame until
@@ -487,7 +287,7 @@ write_invocation() {
 # (g1c-rate's live-rate-30, g6l, g6s, g6c, g6p: rate, cadence, phase, soak), every timing_leg
 # label (g6s reference-step11), every leg RS_FAST_DENY_LEGS names (g2e's refusal legs, whose host
 # may never see a hello), every leg not in RS_FAST_ALLOW_LEGS, and everything outside these
-# runners: run-gate7.sh's g7-r pacing, g7-lc lifecycle, g7-k startup and soak groups, every
+# runners: run-gate7.sh's paced legs, every
 # gate7-bench.ts arm and every device leg. A timing leg keeps the exclusive quiet lock either way:
 # the allowlisted timing groups (g1d, g2c-pins, g5f, g55f) and gate 7's live legs run fast UNDER
 # their exclusive hold, never outside it.
@@ -511,7 +311,6 @@ if [ "$RS_FAST_FRAMES_MODE" != off ] && { [ "$RS_FAST_FRAMES_MAX_FPS" = bad ] ||
 	exit 2
 fi
 # "<runner>:<leg>" globs; <leg> is the leg directory under --out, a trailing host/ or receiver/
-# dropped (legs__fast_leg). Gate 7's live groups run these same runners (GATE7_LIVE_KIND), so
 # g7-1, g7-2, g7-5 and g7-55 follow this list leg by leg.
 RS_FAST_ALLOW_LEGS=(
 	# gate 1 g1c (live delivery) and g1d (stall, coalescing, reconnect, resync, kill, sabotages)
@@ -608,7 +407,7 @@ legs__fast_argv() {
 	LEGS_ARGV=("$@")
 	legs_fast_applies "$dir" || return 0
 	local -a args=("$@") out=()
-	local i recv=0 prev="" browser=0 rewrote=0
+	local i recv=0 prev="" rewrote=0
 	for i in "${args[@]}"; do
 		[ "$prev" = "--path" ] && [ "$i" = "${RECEIVER_DIR:-}" ] && recv=1
 		prev="$i"
@@ -617,11 +416,10 @@ legs__fast_argv() {
 	host) [ "$recv" = 0 ] || return 0 ;;
 	receiver) [ "$recv" = 1 ] || return 0 ;;
 	esac
-	[ "$recv" = 1 ] && [ -n "${GATE7_LIVE_KIND:-}" ] && browser=1
 	for ((i = 0; i < ${#args[@]}; i++)); do
 		if [ "${args[$i]}" = "--max-fps" ] && [ "${args[$((i + 1))]:-}" = 60 ]; then
 			out+=(--max-fps "$RS_FAST_FRAMES_MAX_FPS")
-			[ "$browser" = 1 ] || out+=(--disable-vsync)
+			out+=(--disable-vsync)
 			i=$((i + 1))
 			rewrote=1
 		else
@@ -703,11 +501,7 @@ legs__run_headless() {
 	LEGS_FAST_DIR="$dir"
 	legs__fast_argv "$@"
 	set -- "${LEGS_ARGV[@]}"
-	if gate7_browser_leg "$@"; then
-		run_browser_receiver "$dir" fg -- "$@"
-		return 0
-	fi
-	mkdir -p "$dir"
+mkdir -p "$dir"
 	gs_strip_env_args
 	receiver_core_env "$@"
 	local -a cmd=(env -u DISPLAY -u WAYLAND_DISPLAY "${GS_STRIP_ARGS[@]}")
@@ -762,12 +556,6 @@ legs__start_headless_bg() {
 	legs_heartbeat leg start "$dir"
 	shift 2
 	LEGS_FAST_DIR="$dir"
-	if gate7_browser_leg "$@"; then
-		legs__fast_argv "$@"
-		run_browser_receiver "$dir" bg -- "${LEGS_ARGV[@]}"
-		return 0
-	fi
-	gate7_host_env
 	# G7q/G7wd: GATE7_CREDIT_WINDOW (lib/gamescope.sh): a live host's window maximum.
 	local credit_word
 	for credit_word in $(gs_credit_window_words ${LEG_ENV[@]+"${LEG_ENV[@]}"}); do
@@ -907,11 +695,7 @@ legs__run_rendered() {
 	LEGS_FAST_DIR="$dir"
 	legs__fast_argv --path "$project" ${extra[@]+"${extra[@]}"}
 	extra=(${LEGS_ARGV[@]+"${LEGS_ARGV[@]:2}"})
-	if gate7_browser_leg "$BINARY" --path "$project" ${extra[@]+"${extra[@]}"}; then
-		run_browser_receiver "$dir" fg -- "$BINARY" --path "$project" ${extra[@]+"${extra[@]}"}
-		return 0
-	fi
-	mkdir -p "$dir"
+mkdir -p "$dir"
 	gs_require_live
 	write_invocation "$dir" "$BINARY" --path "$project" --rendering-driver opengl3 --display-driver x11 "${extra[@]}"
 	echo "DISPLAY=$GS_DISPLAY" >>"$dir/env.txt"
@@ -1176,11 +960,7 @@ legs_par_begin() {
 		echo "$LEGS_LOG: parallel region refused inside a timing group: serial" >&2
 		return 0
 	fi
-	if [ -n "$GATE7_LIVE_KIND" ]; then
-		# browser receivers share one daemon, one page port and one host port per run: serial
-		return 0
-	fi
-	LEGS_PAR_OPEN=1
+LEGS_PAR_OPEN=1
 	LEGS_PAR_RC=0
 	LEGS_PAR_PIDS=()
 	LEGS_PAR_LABELS=()
@@ -1280,7 +1060,6 @@ legs__par_dispatch() {
 	# the one-shot globals a launch resets after its call (the worker has its own copies)
 	RENDERED_EXTRA_ARGS=()
 	RECEIVER_STORE_DIR=""
-	GATE7_PAGE_PORT=""
 	return 0
 }
 

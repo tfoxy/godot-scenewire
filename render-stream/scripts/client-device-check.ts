@@ -106,6 +106,7 @@ import {
   openHarnessDevice,
   withAttachedSerial,
 } from "./lib/browser-harness";
+import { unexpectedClientPageInputs } from "./lib/client-page-inputs";
 import { readCpuFreqs } from "./lib/device-sampler";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -399,7 +400,7 @@ async function main(): Promise<number> {
     core_build: coreBuild,
     expected_tree: expectedTree,
     page_inputs: inputs.length,
-    page_harness_inputs: inputs.filter((p) => p.includes("gsw-receiver/")),
+    page_harness_inputs: unexpectedClientPageInputs(inputs, PAGE_DIR),
     host_load_start: readFileSync("/proc/loadavg", "utf8").trim(),
   };
   const log = (m: string) => console.log(`client-device-check: ${m}`);

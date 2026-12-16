@@ -27,20 +27,9 @@
       "g7-6",
       "g7-8"
     ],
-    "g7_receivers": ["gsw", "web/rust"],
-    "g7live": [
-      "g7-1",
-      "g7-2",
-      "g7-5",
-      "g7-55",
-      "g7-6",
-      "g7-8",
-      "g7-vp",
-      "g7-lc",
-      "g7-r",
-      "g7-k"
-    ],
-    "g7live_receivers": ["gsw", "web/rust", "native"],
+    "g7_receivers": ["native"],
+    "g7live": ["g7-r", "g7-p"],
+    "g7live_receivers": ["native"],
     "g7x": ["g7-dev", "g7-bench"],
     "cargo": [
       "render-stream/rs-core",
@@ -75,75 +64,15 @@
   ],
   "sabotage_content": "(?i)sabotage|tamper",
   "smoke": {
-    "doc": "Smoke tier: the legs one representative run keeps, per group. g7live: RS_SMOKE_LEGS entries (leg directories relative to the native runner's --out; an entry also covers the directories under it), with the capture and reference legs the live leg is judged against; full_legs is the group's leg count in a full run (null: not counted). g7 (file mode): GATE7_SMOKE_LEGS, '@first' = the first non-sabotage receiver leg of each gate. A group not listed (g7-lc, g7-r, g7x, the native gates) runs whole in smoke; native gates still skip their sabotage legs unless the diff touches a checker. A change reaching collapse_at or more groups on a receiver is shared code: smoke runs the first reached group there and lists the rest in smoke_deferred (the full tier runs them). The verdict requires every named entry to have run, so a wrong name fails loudly.",
-    "g7live": {
-      "g7-1": {
-        "legs": ["import", "capture", "reference", "live"],
-        "full_legs": 11
-      },
-      "g7-2": {
-        "legs": ["import", "capture", "reference", "live"],
-        "full_legs": null
-      },
-      "g7-5": {
-        "legs": ["mesh/import", "mesh/reference-live", "mesh/live-mesh"],
-        "full_legs": null
-      },
-      "g7-55": {
-        "legs": [
-          "shader-live/import",
-          "shader-live/reference-live",
-          "shader-live/live-shader"
-        ],
-        "full_legs": null
-      },
-      "g7-6": {
-        "legs": [
-          "live/import",
-          "live/reference-live-frames",
-          "live/live-scene"
-        ],
-        "full_legs": null
-      },
-      "g7-8": {
-        "legs": [
-          "import",
-          "g8a/import",
-          "g8h/import",
-          "g8m/import",
-          "g8ku/import",
-          "g8l/tex",
-          "g8w11c/native-sabotage-drop-base"
-        ],
-        "full_legs": null
-      },
-      "g7-vp": {
-        "legs": ["reference", "on", "client-off"],
-        "full_legs": 6
-      }
-    },
-    "defer": ["g7-k"],
-    "defer_doc": "Groups smoke never runs (the full tier and --milestone run them whole, listed in smoke_deferred): g7-k's soak legs hold the exclusive quiet lock for 300 s each (about 11 min per browser with startup), and run-gate7.sh has no leg filter for them that tier-verdict.py would accept. Run a g7-k change with --tier full --only g7live-<r>-timing.",
-    "collapse_at": 3,
-    "g7": {
-      "legs": ["@first"]
-    }
+    "doc": "Smoke runs one representative Gate 7 source group when at least collapse_at groups are reached. Deferred groups run in the full tier or milestone.",
+    "collapse_at": 3
   },
-  "timing_doc": "GRT4a: targets whose runs go in validate-increment.sh's last phase, after every correctness run: their exclusive quiet-lock legs (gate 6's g6l/g6s/g6c/g6p, the timing live groups, the bench and device-control arms) starved the browser groups sharing a tier with them (G7q: 11.9-13.8 ks of summed lock wait). A receiver's live groups split into a correctness run and a -timing run.",
+  "timing_doc": "validate-increment.sh schedules exclusive timing legs after correctness runs. This phase includes Gate 6 timing groups, Gate 7 native rate and pacing checks, and the opt-in benchmark and device-control groups.",
   "local_cost_doc": "Idle-machine wall seconds per local timing-phase run id, for validate-increment.sh's cost block (printed before the [timing] phase). Starting values are CAR1's idle-equivalent (wall minus quiet-lock wait, 2026-11-04). An id not listed prints 'unknown': measure it from a validate-summary.json (wall_s - lock_wait_s) and add it, never guess.",
   "local_cost_s": {
-    "g7live-gsw-timing": 2300,
-    "g7live-web-rust-timing": 1900,
     "g7live-native-timing": 300
   },
-  "timing": [
-    "native:gate6@*",
-    "g7live:g7-6@*",
-    "g7live:g7-lc@*",
-    "g7live:g7-r@*",
-    "g7live:g7-k@*",
-    "g7x:*"
-  ],
+  "timing": ["native:gate6@*", "g7live:*@native", "g7x:*"],
   "remote": {
     "doc": "scripts/remote-validate.sh (docs/remote-compute.md): which planned runs may go to hosted runners at the current rung. A run is remote-capable when its id matches a 'capable' glob and nothing in 'refuse' applies; 'refuse' always wins. 'refuse.groups' refuses single groups of a gate 7 run (the run keeps its other groups remotely, and is refused whole when none is left). Every other run is refused with default_reason (each rung widens 'capable'). Refused runs are listed in the summary's remote.refused[] and may be run locally with --and-local.",
     "capable": [
@@ -163,24 +92,12 @@
       "native-rust-gate55",
       "native-rust-gate8",
       "native-rust-hc1",
-      "g7-gsw",
-      "g7-web-rust",
-      "g7live-gsw",
-      "g7live-web-rust",
-      "g7live-gsw-g7-1",
-      "g7live-gsw-g7-2",
-      "g7live-gsw-g7-5",
-      "g7live-gsw-g7-55",
-      "g7live-gsw-g7-vp",
-      "g7live-web-rust-g7-1",
-      "g7live-web-rust-g7-2",
-      "g7live-web-rust-g7-5",
-      "g7live-web-rust-g7-55",
+      "g7-native",
       "windows",
       "macos",
       "rtc"
     ],
-    "capable_doc": "G8g: gate 8's browser group g7-8 (its file legs in g7-gsw/g7-web-rust and its live g8l legs in g7live-gsw/g7live-web-rust) is remote-capable: --determinism 2,1 (run 40088061009) agreed over 12 runs, 205/205 shots and 70/70 dumps. R4: bench-instr (cachegrind Ir per golden case; load-insensitive, so not a timing run). R3: gate 7's browser correctness runs on the CI-only lavapipe renderer (lib/browser-renderer.ts): the file groups (every timing group of their native sources skipped by RS_SKIP_TIMING_GROUPS) and the live correctness groups g7-5 and g7-55 (refuse.groups keeps only live g7-1 local: GSW live-resync shots disagree across runners, see its reason. Live g7-2 became remote-capable in GRT5, df52bcff). Every -timing run (g7-6, g7-lc, g7-r, g7-k) is refused by phase, g7x by id, device legs by match; the native receiver has no live correctness run (run-gate7.sh runs g7-r only there).",
+    "capable_doc": "Gate 7 source groups run the shared core checks. Gate 8 runs the browser client correctness fixtures on the CI browser renderer. Timing runs and the desktop Gate 7 controls stay local.",
     "refuse": {
       "phases": {
         "timing": "timing run: wall-clock numbers from a shared VM would be noise"
@@ -188,15 +105,10 @@
       "ids": {
         "lock-tests": "lock self-tests need this machine's quiet lock",
         "canvas-pixel": "the canvas-items pixel suites explicitly reject llvmpipe and SwiftShader; hosted lavapipe reports llvmpipe, and these suites do not implement the CI renderer allowance",
-        "g7x": "g7x drives the attached phone and timing benches"
+        "g7x": "Gate 7 desktop replay and benchmark controls"
       },
       "match": {
         "(?i)device|g31|phone|adb": "device-related: the attached phone is local"
-      },
-      "groups": {
-        "g7live-*": {
-          "g7-1": "G7rf fixed the receivers' resync-at-fold bug (a fold holding the forced full ends the wait; gate1-g1d-checks.ts checkResyncFull passes 5/5 locally on gsw and web at window 2), but the remote determinism check (run 39982714414, --determinism 3,1) still disagrees on GSW: one runner's live-resync leg shot no step 2 (its a704118930 image, and the step-2 diff, are absent; every check passed), so it is a shot-window miss under runner load before the resync, not the resync wait. Web-rust agreed over 4 runs (519/519 shots). Local-only until the GSW step-2 window miss is understood"
-        }
       }
     },
     "default_reason": "not yet remote-capable"
@@ -461,13 +373,13 @@
       "exclusive": true
     },
     {
-      "why": "PM1's gate 8 group g8mm (render-stream-11.md \"As built (PM1)\"; PM2 added the references and the native receivers): fixtures/gate8-mm, its checks and their self-test reach native gate 8, which runs g8mm whole, and g7-8's web half, which replays g8mm's receiver legs (PM2 dropped PM1's exclusivity)",
+      "why": "PM1's gate 8 group g8mm (render-stream-11.md \"As built (PM1)\"; PM2 added the references and the native receivers): fixtures/gate8-mm, its checks and their self-test reach native gate 8, which runs g8mm whole",
       "paths": [
         "render-stream/fixtures/gate8-mm/**",
         "render-stream/scripts/lib/gate8-mm-checks.ts",
         "render-stream/scripts/test/self-test-gate8-mm.ts"
       ],
-      "reach": ["native:gate8@*", "g7:g7-8@web/rust"]
+      "reach": ["native:gate8@*", "g7:g7-8@*"]
     },
     {
       "why": "LATE-RES's gate 8 group g8res (results/p3/late-res.md): fixtures/gate8-res, its checks and their self-test reach native gate 8, which runs g8res whole (capture-only: no receiver legs)",
@@ -479,14 +391,14 @@
       "reach": ["native:gate8@*"]
     },
     {
-      "why": "PM5's gate 8 group g8pt (render-stream-12.md \"Fixture and checks (gate 8 group g8pt)\"; PM6a added the references, the native receivers and their pixel checks): fixtures/gate8-pt, its checks and their self-test reach native gate 8, which runs g8pt whole, and g7-8's web half, which replays g8pt's receiver legs (PM6a dropped PM5's exclusivity)",
+      "why": "PM5's gate 8 group g8pt (render-stream-12.md \"Fixture and checks (gate 8 group g8pt)\"; PM6a added the references, the native receivers and their pixel checks): fixtures/gate8-pt, its checks and their self-test reach native gate 8, which runs g8pt whole",
       "paths": [
         "render-stream/fixtures/gate8-pt/**",
         "render-stream/scripts/lib/gate8-pt-checks.ts",
         "render-stream/scripts/lib/gate8-pt-receiver-checks.ts",
         "render-stream/scripts/test/self-test-gate8-pt.ts"
       ],
-      "reach": ["native:gate8@*", "g7:g7-8@web/rust"]
+      "reach": ["native:gate8@*", "g7:g7-8@*"]
     },
     {
       "why": "remote-run plumbing (docs/remote-compute.md): no local leg runs it; remote-determinism.ts has a pure self-test, the wrapper scripts/test-remote-validate.sh",
@@ -535,9 +447,9 @@
       "reach": ["pure"]
     },
     {
-      "why": "the remote matrix's table: its leg-shard partitions decide which gate 8 groups each remote job of native gate 8 and g7-8 runs (lib/remote-matrix.py)",
+      "why": "the remote matrix's table: its leg-shard partitions decide which gate 8 groups each remote job of native gate 8 runs (lib/remote-matrix.py)",
       "paths": ["render-stream/scripts/remote-jobs.json"],
-      "reach": ["pure", "native:gate8@*", "g7:g7-8@gsw", "g7:g7-8@web/rust"]
+      "reach": ["pure", "native:gate8@*", "g7:g7-8@*"]
     },
     {
       "why": "the source cache and content key: a gate 7 run makes and reuses sources through them",
@@ -545,7 +457,7 @@
         "render-stream/scripts/source-cache.sh",
         "render-stream/scripts/lib/source-key.ts"
       ],
-      "reach": ["g7:g7-0@gsw", "g7:g7-0@web/rust"]
+      "reach": ["g7:g7-0@native"]
     },
     {
       "why": "gate 8 opt-in seams (G8w): the adoption and texture-decode seams, the gate 8 policy parser and their ctests. Their call sites in entry.cpp and hooks.cpp are shared capture files and still reach '*'; a change confined to these files cannot move a /2-/7 run, so the build, the pure self-tests, the default gate 0 leg and gate 8 (whose g8t/g8a legs run these seams) are enough. G8a added native:gate8@* and rs_adopt_test.cpp; LAR0 added the late-arm registry (rs_registry.*, its ctest and bench), recorded by hooks.cpp and judged by g8a",
@@ -856,29 +768,22 @@
       "reach": ["*"]
     },
     {
-      "why": "the native receiver: every native gate, and the web export (built from it)",
+      "why": "the native receiver: every native gate, the native live harness and native benchmarks",
       "paths": ["render-stream/receiver/**"],
-      "reach": [
-        "native:*@*",
-        "g7:*@web/rust",
-        "g7live:*@web/rust",
-        "g7live:*@native",
-        "g7x:*"
-      ]
+      "reach": ["native:*@*", "g7live:*@native", "g7x:*"]
     },
     {
-      "why": "the shared Rust core and its C API: every receiver that links it (native rust core, gsw, web rust core)",
+      "why": "The shared Rust core and C API, native receivers, Gate 7 shared-core checks and the native replay benchmark.",
       "paths": [
         "render-stream/rs-core/**",
         "render-stream/rs-core-capi/**",
-        "render-stream/scripts/build-rs-core*.sh"
+        "render-stream/scripts/build-rs-core*.sh",
+        "render-stream/scripts/test/self-test-rs-core.ts",
+        "render-stream/scripts/test/self-test-rs-core-wasm.mjs"
       ],
       "reach": [
         "native:*@rust",
-        "g7:*@gsw",
-        "g7:*@web/rust",
-        "g7live:*@gsw",
-        "g7live:*@web/rust",
+        "g7:*@*",
         "g7live:*@native",
         "cargo:render-stream/rs-core",
         "cargo:render-stream/rs-core-capi",
@@ -895,25 +800,20 @@
       "reach": ["pure", "cargo:render-stream/web/gsw-rs"]
     },
     {
-      "why": "the GSW canvas receiver (page, wasm crate) and the packages it renders with",
-      "paths": ["render-stream/web/**", "packages/**"],
-      "reach": [
-        "g7:*@gsw",
-        "g7live:*@gsw",
-        "cargo:render-stream/web/gsw-rs",
-        "g7x:*"
-      ]
-    },
-    {
-      "why": "G8kp: gate 8's g8kp group replays its /9 passthrough recording in the GSW receiver (gate8-delivery-tool.ts), so the page, its wasm crate, the canvas crates it links and (MIR-1) the client package modules it imports reach native gate 8 too",
+      "why": "The production client and its WASM core drive Gate 5.5 and Gate 8 browser checks, including Gate 8's live suspension, reconnect and texture residency groups, and Gate 7's shared-core checks.",
       "paths": [
-        "render-stream/web/gsw-receiver/**",
+        "render-stream/web/client-check/**",
         "render-stream/web/gsw-rs/**",
         "packages/render-stream-client/**",
         "packages/canvas-rs/rust-draw-list/**",
         "packages/canvas-rs/rust-prototype/**"
       ],
-      "reach": ["native:gate8@*", "cargo:render-stream/web/gsw-rs"]
+      "reach": [
+        "native:gate55@*",
+        "native:gate8@*",
+        "cargo:render-stream/web/gsw-rs",
+        "g7:*@native"
+      ]
     },
     {
       "why": "packages: Scenewire's package test suite",
@@ -948,15 +848,15 @@
       "reach": ["pure", "native:gate8@*"]
     },
     {
-      "why": "VS4's live viewport legs (viewport-surfaces-design.md Q7, run-gate7.sh group g7-vp = gate 8's g8vl): the checks, their self-test and the receiver's /16 live protocol and viewports option reach the GSW live run that serves the viewport scene to a browser receiver",
+      "why": "Gate 8's g8vl legs serve the viewport scene live to the production browser client over /16",
       "paths": [
         "render-stream/scripts/lib/gate8-vl-checks.ts",
         "render-stream/scripts/test/self-test-gate8-vl.ts"
       ],
-      "reach": ["pure", "g7live:g7-vp@gsw"]
+      "reach": ["pure", "native:gate8@*"]
     },
     {
-      "why": "render-stream-16.md's gate 8 group g8vp: fixtures/viewport-scene, its checks and their self-test reach native gate 8, which runs g8vp whole (headless and rendered captures, born and late, and their replay receivers, native there: the native receiver refuses /16), and g7-8 through GSW, whose replays of the born and late captures vp-reference judges",
+      "why": "The viewport scene reaches Gate 8's g8vp capture and g8vl live production-client checks.",
       "paths": [
         "render-stream/fixtures/viewport-scene/**",
         "render-stream/scripts/lib/gate8-vp-checks.ts",
@@ -1018,9 +918,20 @@
       "reach": ["pure"]
     },
     {
-      "why": "MIR-1's client live check (results/p3/mir-1.md): a real-time page driven by hand through bench-live-scale.sh's host-only mode, not a validate-increment target; the package it mounts is reached above",
-      "paths": ["render-stream/scripts/client-live-check.ts"],
-      "reach": ["pure"]
+      "why": "The client live check drives Gate 8's viewport, lifecycle and soak groups through the production browser client.",
+      "paths": [
+        "render-stream/scripts/client-live-check.ts",
+        "render-stream/scripts/lib/client-lifecycle.ts",
+        "render-stream/scripts/lib/gate8-client-lifecycle-checks.ts",
+        "render-stream/scripts/test/self-test-gate8-client-lifecycle.ts",
+        "render-stream/web/client-check/**"
+      ],
+      "reach": ["pure", "native:gate8@*"]
+    },
+    {
+      "why": "The browser client bundle check covers the Gate 8 probes and the Windows and macOS carrier pages.",
+      "paths": ["render-stream/scripts/lib/client-page-inputs.ts"],
+      "reach": ["pure", "native:gate8@*", "windows", "macos"]
     },
     {
       "why": "The worker receiver's desk parity check: a real-time page comparing the main-thread and worker receivers on one host session, driven by hand through bench-live-scale.sh's host-only mode, not a validate-increment target; the client package and client-phone page it mounts are reached by their own rules",
@@ -1053,11 +964,6 @@
         "render-stream/benches/**"
       ],
       "reach": ["pure", "bench-instr"]
-    },
-    {
-      "why": "WX's web-store bench (results/p3/wx.md): a 2.4 GB synthetic store through the web export, run by hand (lazy passes, staged must not), not a validate-increment target; it reads the receiver and the browser harness, whose own rules reach their groups",
-      "paths": ["render-stream/scripts/bench-web-store.ts"],
-      "reach": ["pure"]
     },
     {
       "why": "P3-CAP's capture-scale bench (results/p3/p3-cap.md): a real-time measurement run by hand or by the milestone sweep, not a validate-increment target; its verdict logic has a pure self-test. (the fixture also reaches native gate 8: the next rule)",
@@ -1197,7 +1103,7 @@
         "render-stream/scripts/lib/gate1-*.ts",
         "render-stream/fixtures/gate1/**"
       ],
-      "reach": ["native:gate1@*", "g7:g7-1@*", "g7live:g7-1@*"]
+      "reach": ["native:gate1@*", "g7:g7-1@*"]
     },
     {
       "why": "gate 2",
@@ -1207,7 +1113,7 @@
         "render-stream/scripts/lib/gate2*-*.ts",
         "render-stream/fixtures/gate2/**"
       ],
-      "reach": ["native:gate2@*", "g7:g7-2@*", "g7live:g7-2@*"]
+      "reach": ["native:gate2@*", "g7:g7-2@*"]
     },
     {
       "why": "gate 3",
@@ -1245,7 +1151,7 @@
         "render-stream/fixtures/gate5/**",
         "render-stream/fixtures/gate5-*/**"
       ],
-      "reach": ["native:gate5@*", "g7:g7-5@*", "g7live:g7-5@*"]
+      "reach": ["native:gate5@*", "g7:g7-5@*"]
     },
     {
       "why": "gate 5.5",
@@ -1256,7 +1162,7 @@
         "render-stream/scripts/lib/render-stream-shader.ts",
         "render-stream/fixtures/gate55-*/**"
       ],
-      "reach": ["native:gate55@*", "g7:g7-55@*", "g7live:g7-55@*"]
+      "reach": ["native:gate55@*", "g7:g7-55@*"]
     },
     {
       "why": "ID4's host-fed item_meta v2 client picks, restamp precedence and /13 hello checks are exercised by gate 8 group g8id2 and its pure checker self-test",
@@ -1268,17 +1174,22 @@
       "reach": ["pure", "native:gate8@*"]
     },
     {
-      "why": "gate 8 (G8t: runner, checker, its libs and fixtures; gate8-design.md Q7; G8kp: the g8kp group's GSW leg tool). G8g: the browsers' g7-8 file and live groups replay and rerun them, and g8l's D14 proxy",
+      "why": "Production browser client replay checks for screen-reading shaders and Gate 8 drawing and texture features.",
+      "paths": ["render-stream/scripts/client-replay-check.ts"],
+      "reach": ["native:gate55@*", "native:gate8@*"]
+    },
+    {
+      "why": "Gate 8 runners, checkers, helpers and fixtures for native and production client checks.",
       "paths": [
         "render-stream/scripts/run-gate8.sh",
         "render-stream/scripts/check-gate8.ts",
-        "render-stream/scripts/gate8-delivery-tool.ts",
         "render-stream/scripts/gate8-w11-tool.ts",
         "render-stream/scripts/lib/gate8-*",
         "render-stream/scripts/lib/reverse-proxy.ts",
-        "render-stream/fixtures/gate8-*/**"
+        "render-stream/fixtures/gate8-*/**",
+        "render-stream/scripts/lib/rs-core-tool.ts"
       ],
-      "reach": ["native:gate8@*", "g7:g7-8@*", "g7live:g7-8@*"]
+      "reach": ["native:gate8@*", "g7:g7-8@*"]
     },
     {
       "why": "LS0's validation-log guard (live-swap-design.md D3, K5): the checkers of gates -1, 2 (with 2f) and 3 refuse a leg whose counters.json validation_log is not \"on\"; gate 7's g7-2 and g7-3 replay gates 2 and 3",
@@ -1320,13 +1231,10 @@
         "render-stream/scripts/lib/cmp-rec*.ts"
       ],
       "reach": [
+        "g7:g7-6@*",
         "pure",
         "native:gate6@*",
-        "g7:g7-6@*",
-        "g7live:g7-6@*",
         "g7live:g7-r@*",
-        "g7live:g7-k@*",
-        "g7live:g7-lc@*",
         "windows"
       ]
     },
@@ -1345,19 +1253,42 @@
         "render-stream/scripts/lib/proc-sampler.ts",
         "render-stream/fixtures/gate6-*/**"
       ],
-      "reach": [
-        "native:gate6@*",
-        "g7:g7-6@*",
-        "g7live:g7-6@*",
-        "g7live:g7-r@*",
-        "g7live:g7-k@*",
-        "g7live:g7-lc@*"
-      ]
+      "reach": ["g7:g7-6@*", "native:gate6@*", "g7live:g7-r@*"]
     },
     {
-      "why": "The shared browser harness also launches the pinned Windows live client",
-      "paths": ["render-stream/scripts/lib/browser-harness.ts"],
-      "reach": ["windows"]
+      "why": "Browser infrastructure for the production client checks, the pinned Windows live client and the harness self-tests.",
+      "paths": [
+        "render-stream/scripts/lib/browser-harness.ts",
+        "render-stream/scripts/lib/browser-renderer.ts",
+        "render-stream/scripts/lib/browser-probes/**",
+        "render-stream/scripts/test/self-test-browser-harness.ts"
+      ],
+      "reach": ["pure", "native:gate55@*", "native:gate8@*", "windows"]
+    },
+    {
+      "why": "The device helpers are exercised by the pure device harness self-test. The wide comparison helper has a pure tolerance self-test.",
+      "paths": [
+        "render-stream/scripts/lib/device-probes.ts",
+        "render-stream/scripts/lib/device-sampler.ts",
+        "render-stream/scripts/lib/gate7-g6-checks.ts"
+      ],
+      "reach": ["g7:g7-6@*", "pure"]
+    },
+    {
+      "why": "Client option probes and the tween runner are imported by package and boundary tests.",
+      "paths": [
+        "render-stream/web/client-options-probe.ts",
+        "render-stream/web/client-tweens/**"
+      ],
+      "reach": ["pnpm-test"]
+    },
+    {
+      "why": "The pads page is a manual client check. No retained runner uses the viewport timing fixture.",
+      "paths": [
+        "render-stream/web/pads/**",
+        "render-stream/fixtures/viewport-perf/**"
+      ],
+      "reach": ["none"]
     },
     {
       "why": "Judge child supervision and its heartbeats run in the gate 7 judges, the native gate 6 comparator/provenance checks and native gate 8's imported checkers; pure tests exercise deadlines, launch errors and cleanup",
@@ -1385,96 +1316,48 @@
       "reach": ["pure"]
     },
     {
-      "why": "gate 7's runner, tool, checker and shared adapters: every gate 7 group on every receiver",
+      "why": "Gate 7's runner, tools, checker and shared source code.",
       "paths": [
         "render-stream/scripts/run-gate7.sh",
         "render-stream/scripts/gate7-tool.ts",
+        "render-stream/scripts/gate7-phone-tool.ts",
         "render-stream/scripts/check-gate7.ts",
         "render-stream/scripts/lib/gate7-adapters.ts",
-        "render-stream/scripts/lib/gate7-q7.ts",
-        "render-stream/scripts/lib/browser-harness.ts",
-        "render-stream/scripts/lib/browser-renderer.ts",
-        "render-stream/scripts/lib/browser-probes/**",
         "render-stream/scripts/lib/gsw-tolerance.ts",
         "render-stream/fixtures/gsw-tolerance.json"
       ],
       "reach": ["g7:*@*", "g7live:*@*"]
     },
     {
-      "why": "gate 7's web-export half",
-      "paths": [
-        "render-stream/scripts/lib/gate7b-adapters.ts",
-        "render-stream/scripts/lib/gate7-web-legs.ts",
-        "render-stream/scripts/build-web-receiver.sh",
-        "render-stream/scripts/build-rs-core-web.sh",
-        "render-stream/scripts/web-build-json.ts",
-        "render-stream/scripts/lib/godot-pck.ts",
-        "render-stream/scripts/lib/wasm-side-module-info.mjs"
-      ],
-      "reach": ["g7:*@web/rust", "g7live:*@web/rust"]
-    },
-    {
-      "why": "SWO: the CI lavapipe particle-flake typing, read only by gate7b-adapters.ts for gate 8's web group (and its self-test)",
-      "paths": ["render-stream/scripts/lib/gate7-web-flakes.ts"],
-      "reach": ["g7:g7-8@web/rust", "pure"]
-    },
-    {
-      "why": "G8kb: GSW's KTX2 transcoder (its wasm build and Web Worker) is in every GSW bundle, so it reaches gate 7's GSW half and native gate 8 (g8kp's GSW legs build the bundle)",
+      "why": "The KTX2 transcoder and worker build as part of the production client for Gate 5.5 and Gate 8.",
       "paths": [
         "render-stream/web/basis-transcoder/**",
         "render-stream/scripts/build-basis-transcoder.sh"
       ],
-      "reach": ["g7:*@gsw", "g7live:*@gsw", "native:gate8@*"]
+      "reach": ["native:gate55@*", "native:gate8@*"]
     },
     {
-      "why": "G7g/PRES-A: gate 6's browser presentation checks (presentation-check, wide-composition), read by check-gate7.ts and gate 7's GSW and live halves for g7-6 only",
+      "why": "Gate 7 native rate and pacing checks.",
       "paths": [
-        "render-stream/scripts/lib/gate7-g6-checks.ts",
-        "render-stream/scripts/lib/wide-tolerance.ts"
-      ],
-      "reach": [
-        "g7:g7-6@gsw",
-        "g7:g7-6@web/rust",
-        "g7live:g7-6@gsw",
-        "g7live:g7-6@web/rust"
-      ]
-    },
-    {
-      "why": "gate 7's GSW half",
-      "paths": [
-        "render-stream/scripts/lib/gate7-gsw*.ts",
-        "render-stream/scripts/lib/gsw-bundle.ts"
-      ],
-      "reach": ["g7:*@gsw", "g7live:*@gsw"]
-    },
-    {
-      "why": "gate 7's live halves",
-      "paths": [
-        "render-stream/scripts/lib/gate7-live*.ts",
-        "render-stream/scripts/lib/gate7-lifecycle.ts",
         "render-stream/scripts/lib/gate7r-checks.ts",
-        "render-stream/scripts/lib/gate7k-*.ts",
-        "render-stream/scripts/lib/gate7u-checks.ts"
+        "render-stream/scripts/lib/gate7p-checks.ts"
       ],
       "reach": ["g7live:*@*"]
     },
     {
-      "why": "gate 7's device and bench groups",
+      "why": "Gate 7 desktop replay and benchmark, including the standalone browser benchmark and its package tests.",
       "paths": [
         "render-stream/scripts/gate7-bench.ts",
-        "render-stream/scripts/gate7-phone-tool.ts",
         "render-stream/scripts/lib/gate7-bench-summary.ts",
+        "render-stream/scripts/lib/gate7-dev-legs.ts",
         "render-stream/scripts/lib/gate7x-bench.ts",
         "render-stream/scripts/lib/gate7x-bench.test.ts",
-        "render-stream/scripts/lib/gate7-dev*.ts",
-        "render-stream/scripts/lib/gate7-device-legs.ts",
         "render-stream/scripts/lib/gate7d-checks.ts",
-        "render-stream/scripts/lib/gate7v-checks.ts",
-        "render-stream/scripts/lib/device-*.ts",
         "render-stream/fixtures/gate7-*",
-        "render-stream/fixtures/gate7-*/**"
+        "render-stream/fixtures/gate7-*/**",
+        "render-stream/web/bench/**"
       ],
-      "reach": ["g7x:*"]
+      "reach": ["g7x:*", "pnpm-test"]
     },
     {
       "why": "the standalone rig gate7 leg adapter and artifact post-processing: exercised by their stub-bench self-test; no standard gate invokes the adapter",
@@ -1488,17 +1371,6 @@
         "render-stream/scripts/test/self-test-rig-leg-gate7.ts"
       ],
       "reach": ["pure"]
-    },
-    {
-      "why": "VS5b: the viewport-surface phone-cost sweeps (run-gate7.sh G7V_LEGS=vp-..., opt-in, never in a default leg): the viewport-perf fixture, the summary, the phone and identity helpers and their pure self-test (self-test-gate7-vp.ts); grouped with gate 7's device legs",
-      "paths": [
-        "render-stream/fixtures/viewport-perf/**",
-        "render-stream/scripts/gate7-vp-summary.ts",
-        "render-stream/scripts/lib/gate7-vp.ts",
-        "render-stream/scripts/lib/gate7-vp-phone.sh",
-        "render-stream/scripts/test/self-test-gate7-vp.ts"
-      ],
-      "reach": ["pure", "g7x:*"]
     },
     {
       "why": "repo metadata and maintenance tooling: no gate leg or package test runs them (agent config, hooks, changelog, public-tree and worktree tools have separate scripts/test-* self-tests); .gitignore changes tracking, not execution",
@@ -1558,12 +1430,7 @@
         "render-stream/scripts/lib/test-capture-memory-report.py",
         "render-stream/scripts/lib/capture-memory-report.py",
         "render-stream/scripts/lib/attach-probe.gd",
-        "render-stream/scripts/lib/resident-attach-probe.gd",
-        "render-stream/scripts/lib/check-attach-resident.py",
-        "render-stream/scripts/lib/late-attach-resources.gd",
         "render-stream/scripts/lib/late-attach-hitch.py",
-        "render-stream/scripts/lib/check-late-attach-resources.py",
-        "render-stream/scripts/lib/test/test_attach_checkers.py",
         "render-stream/scripts/lib/make-rearm-textures.py",
         "render-stream/scripts/lib/probe-client-payloads.ts"
       ],
@@ -1609,21 +1476,13 @@
       "reach": ["native:gate-minus1@*", "windows"]
     },
     {
-      "why": "gate 6 sampling and report attribution: run-gate6.sh and lib/gate6c-legs.sh invoke sample-proc.ts; lib/gate6p-legs.sh invokes sample-rate.ts; report-gate6.ts imports analyze-deltas.ts and is read by lib/gate6c-checks.ts and lib/gate6p-checks.ts; run-gate7.sh reuses gate 6 for its file/live g7-6, g7-r, g7-k and g7-lc groups; self-test-report.ts and self-test-gate6p.ts import the analyzer and rate sampler",
+      "why": "gate 6 sampling and report attribution: run-gate6.sh and lib/gate6c-legs.sh invoke sample-proc.ts; lib/gate6p-legs.sh invokes sample-rate.ts; report-gate6.ts imports analyze-deltas.ts and is read by lib/gate6c-checks.ts and lib/gate6p-checks.ts; run-gate7.sh reuses gate 6 for its native g7-r and g7-p live groups; self-test-report.ts and self-test-gate6p.ts import the analyzer and rate sampler",
       "paths": [
         "render-stream/scripts/analyze-deltas.ts",
         "render-stream/scripts/sample-proc.ts",
         "render-stream/scripts/sample-rate.ts"
       ],
-      "reach": [
-        "pure",
-        "native:gate6@*",
-        "g7:g7-6@*",
-        "g7live:g7-6@*",
-        "g7live:g7-r@*",
-        "g7live:g7-k@*",
-        "g7live:g7-lc@*"
-      ]
+      "reach": ["pure", "native:gate6@*", "g7live:g7-r@*"]
     },
     {
       "why": "Godot sample capture uses the opt-in audio grant; fixed slab, snapshot and overflow checks run in ctest, and generated tone fixtures exercise the dummy-driver seam",

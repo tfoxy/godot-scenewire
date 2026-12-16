@@ -38,17 +38,17 @@ export interface BenchRepeatSummary {
 }
 
 export interface BenchInputSummary {
-  receiver: "gsw" | "native" | "web";
+  receiver: "gsw" | "native";
   input: string;
   transactions: number;
   repeats: BenchRepeatSummary[];
   /** Pooled over every valid measured repeat's transactions. */
   phases: Partial<Record<Phase, PhaseStats>>;
-  /** `total` p95 = decode + validate + resolve (+ apply for native and web), the decision quantity. */
+  /** `total` p95 = decode + validate + resolve (+ apply for native), the decision quantity. */
   total_p95_us: number | null;
   tp_ms: number | null;
   notes: string[];
-  /** D31/G7o1: "inline" (pre-G7o1 behaviour) or "deferred"; `gsw` only, `null` for native/web. */
+  /** D31/G7o1: "inline" (pre-G7o1 behaviour) or "deferred"; `gsw` only, `null` for native. */
   record_digest: "inline" | "deferred" | null;
 }
 
@@ -245,10 +245,7 @@ function nativeHist(
 
 /**
  * Godot-receiver repeats (warmup excluded by the caller): decode (= decode + validate +
- * resolve) and apply, from rs_perf.gd's histograms. `receiver` defaults to "native"; the
- * web-export arm (G7m) is the same receiver glue and the same perf.json shape (receiver.gd runs
- * unchanged on the web), so it passes "web" here rather than a second copy
- * of this function.
+ * resolve) and apply, from rs_perf.gd's histograms.
  */
 export function summarizeNativeBench(
   input: string,
@@ -257,7 +254,6 @@ export function summarizeNativeBench(
     perf: NativePerfJson | null;
     exit: number | null;
   }[],
-  receiver: "native" | "web" = "native",
 ): BenchInputSummary {
   const repeats: BenchRepeatSummary[] = [];
   const decodes: PerfHistogram[] = [];
@@ -287,7 +283,7 @@ export function summarizeNativeBench(
   const decode = mergeHistograms(decodes);
   const apply = mergeHistograms(applies);
   return {
-    receiver,
+    receiver: "native",
     input,
     transactions: decodes[0]?.count ?? 0,
     repeats,
@@ -324,7 +320,7 @@ export interface BenchDecision {
  * Device arm: pass when p95 of the per-transaction decode + validate + resolve (+ apply where the
  * receiver applies) is <= 0.5 T_p at the phone's measured T_p, else `device-decode-over-budget`.
  * Desktop arm: the early signal against D27's lines (GSW: the phone factor 4-5x puts the g31's line
- * at about 1.7 ms; native and web: the 8.3 ms whole-frame budget itself).
+ * at about 1.7 ms; native: the 8.3 ms whole-frame budget itself).
  */
 export function decide(
   summary: BenchInputSummary,

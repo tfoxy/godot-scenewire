@@ -22,7 +22,6 @@ check "no --extension: exit 2" refuses 2 bash "$B" --receiver native --out "$T/a
 check "an unknown argument: exit 2" refuses 2 bash "$B" --bogus
 check "a bad --receiver: exit 2" refuses 2 bash "$B" --extension "$B" --receiver chrome --out "$T/b"
 check "a bad --window: exit 2" refuses 2 bash "$B" --extension "$B" --receiver native --window 3 --out "$T/c"
-check "a browser receiver without --bundle: exit 2" refuses 2 bash "$B" --extension "$B" --receiver gsw --out "$T/d"
 check "no template: exit 2" refuses 2 bash "$B" --extension "$B" --receiver native --binary "$T/none" --out "$T/e"
 check "a word for neither side: exit 2" refuses 2 bash "$B" --extension "$B" --receiver native --binary /bin/true \
 	--calibration "$B" --out "$T/f" -- FOO=1

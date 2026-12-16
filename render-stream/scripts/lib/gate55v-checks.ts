@@ -19,11 +19,6 @@
 // clip position within 1); every receiver shot equals the reference, exactly natively; the
 // sabotage differs from the reference inside the two items whose smooth varying varies across a
 // primitive (VP, VM) at every step, and nowhere else.
-//
-// Browser receivers (gate 7 runs this group with GATE7_LIVE_KIND=web|gsw; a browser leg's directory
-// holds page-config.json) are judged within 1 per channel everywhere: interpolated varyings and the
-// HSV arithmetic are driver arithmetic (ANGLE against the native driver). Geometry is exact either
-// way: every edge of the fixture keeps clear of pixel centres.
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";

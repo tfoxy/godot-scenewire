@@ -173,19 +173,14 @@ check(
 
 // 5. Criterion text: the NVIDIA wording is byte-for-byte D9's.
 check(
-  "web criterion unchanged by default",
-  provenanceCriterion("web", null) ===
-    "Q6/D9: every web leg's browser names ANGLE, NVIDIA and Vulkan, holds no Wayland fd, had DISPLAY/WAYLAND_DISPLAY unset and is the recorded chromium-1223 binary",
-);
-check(
   "gsw criterion unchanged by default",
-  provenanceCriterion("gsw", null) ===
+  provenanceCriterion(null) ===
     "Q6/D9: every gsw leg's browser names ANGLE, NVIDIA and Vulkan, holds no Wayland fd, had DISPLAY/WAYLAND_DISPLAY unset and is the recorded chromium-1223 binary",
 );
 check(
   "CI criterion names the declared renderer",
-  /lavapipe/.test(provenanceCriterion("gsw", lp)) &&
-    !/NVIDIA/.test(provenanceCriterion("gsw", lp)),
+  /lavapipe/.test(provenanceCriterion(lp)) &&
+    !/NVIDIA/.test(provenanceCriterion(lp)),
 );
 
 console.log(`\n${passes} passed, ${failures} failed`);

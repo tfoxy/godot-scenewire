@@ -2,10 +2,11 @@
 
 A reference for a product that embeds the capture in a running game (a "streaming host": a Godot
 process that keeps running its scene while the capture mirrors it) and for whoever operates the
-receivers in front of it. The wire is specified in `render-stream-N.md`; what each receiver
-supports is in [features/render-stream-8/](features/render-stream-8/) (`native.json`,
-`web-export.json`, `gsw-canvas.json`); render-stream/16, which only the GSW receiver speaks, has
-[features/render-stream-16/gsw-canvas.json](features/render-stream-16/gsw-canvas.json).
+receivers in front of it. The wire is specified in `render-stream-N.md`. The native Godot
+receiver has a [feature manifest](features/render-stream-8/native.json). The production browser
+client is [@scenewire/render-stream-client](../../packages/render-stream-client/README.md) and
+supports [render-stream/16](render-stream-16.md). The retained `gsw-canvas.json` manifests record
+historical gate results for the retired canvas receiver.
 
 Every `GRC_*` name below is read by the capture source (`capture/src/`); the pure self-test
 `scripts/test/self-test-gate8z.ts` fails if this page names a variable the source does not.
@@ -344,13 +345,13 @@ can outrun draws. Pacing to viewer-reported draw capacity is future work, outsid
 
 A receiver states the version it speaks in its hello; it must speak one the host offers.
 
-- `RS_RECEIVER_PROTOCOL=<n>` selects the version on the native receiver, the web export and GSW.
-  From `/9` the hello carries `texture_encodings` and `gpu_formats`.
+- `RS_RECEIVER_PROTOCOL=<n>` selects the version on the native receiver. The browser client uses
+  its endpoint's `protocol` option. From `/9` the hello carries `texture_encodings` and `gpu_formats`.
 - Variant choice is the same rule everywhere (rs-core `delivery.rs`): the first encoding in the
   receiver's `texture_encodings` that the entry lists, `block` only when the format's family is in
   its `gpu_formats`, `decoded` last. `RS_RECEIVER_TEXTURE_ENCODINGS`, `RS_RECEIVER_GPU_FORMAT_MASK`
   and `RS_RECEIVER_VARIANT_POLICY=keep|upgrade` override it.
-- GSW transcodes `uastc` in a Web Worker to whatever its WebGL context can upload (ASTC, ETC, BC or
+- The browser client transcodes `uastc` in a Web Worker to whatever its WebGL context can upload (ASTC, ETC, BC or
   RGBA8), verifying the KTX2 first. A failed transcode (`delivery-transcode-failed`) falls back to
   `decoded` on every receiver.
 - `RS_RECEIVER_CREDIT_WINDOW=2` (the default from `/7`) lets a receiver keep two transactions in
@@ -358,7 +359,7 @@ A receiver states the version it speaks in its hello; it must speak one the host
 - A receiver's memory grows with payload churn; `RS_RECEIVER_MEMORY_BUDGET_BYTES` bounds the store,
   and a reconnect starts the receiver's sets afresh.
 
-Read the feature manifest of the receiver you ship: its `entries` say `supported`,
+The native receiver's feature manifest `entries` say `supported`,
 `typed-unsupported`, `unobserved` or `declared-unverified` for every feature, and its `limits` list
 the formats and encodings it accepts. Receiver configuration is documented in
 [../receiver/README.md](../receiver/README.md).

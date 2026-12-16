@@ -1,8 +1,7 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
 // Self-test for G8g's pieces that need no engine or browser: lib/reverse-proxy.ts (D14's proxy),
-// lib/gate8-live-checks.ts (g8l) on missing evidence, and lib/gate7-gsw-g8.ts's band regions, each
-// with a passing and a failing case.
+// lib/gate8-live-checks.ts (g8l) on missing and selected evidence.
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
 //     render-stream/scripts/test/self-test-gate8-live.ts
@@ -14,8 +13,6 @@
 //    is logged 101; a dead upstream answers 502.
 // 3. runG8l on an empty run: every g8l check fails with "evidence missing" or a problem, none passes.
 // 4. G8L_ONLY persists its selection, keeps strict checks and rejects missing or invalid selections.
-// 5. gate8BandRegions: g8t's legs get rows B, C and D of all 7 columns (undecided), g8f's the two
-//    float-gain strips (excluded), every other gate 8 leg none.
 //
 // Exits non-zero if any assertion fails.
 
@@ -24,7 +21,6 @@ import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gate8BandRegions } from "../lib/gate7-gsw-g8";
 import { runG8l } from "../lib/gate8-live-checks";
 import {
   createReverseProxy,
@@ -298,31 +294,6 @@ async function main(): Promise<void> {
   }
 
   // 5.
-  {
-    const tex = gate8BandRegions("receiver");
-    assert(
-      tex.length === 21 && tex.every((r) => r.class === "undecided"),
-      "g8t: rows B, C and D of 7 columns",
-    );
-    assert(
-      gate8BandRegions("sabotage-perturb-decode/receiver").length === 21,
-      "g8t's sabotage leg too",
-    );
-    const fl = gate8BandRegions("g8f/receiver");
-    assert(
-      fl.length === 2 && fl.every((r) => r.class === "excluded"),
-      "g8f: the two gain strips, excluded",
-    );
-    assert(
-      gate8BandRegions("g8a/late/receiver").length === 0,
-      "g8a: no region",
-    );
-    assert(
-      gate8BandRegions("g8m/late/receiver-patch").length === 0,
-      "g8m: no region",
-    );
-  }
-
   console.log(
     `\nself-test-gate8-live: ${assertions - failures}/${assertions} assertions passed`,
   );

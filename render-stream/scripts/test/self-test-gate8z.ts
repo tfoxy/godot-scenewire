@@ -78,7 +78,7 @@ for (const k of RECEIVER_KINDS) {
     validateEntries2(e8.get(k) ?? []).join("; "),
   );
 }
-for (const k of ["web-export", "gsw-canvas"] as const) {
+for (const k of ["gsw-canvas"] as const) {
   const bad = (e8.get(k) ?? []).filter(
     (e) =>
       e.status === "supported" && e.evidence.some((r) => r.receiver_kind !== k),
@@ -279,7 +279,7 @@ const inp = {
 };
 const byId = (cs: G7zCheck[]) => new Map(cs.map((c) => [c.id, c]));
 let c = byId(runGate7z(inp));
-for (const s of ["native", "web", "gsw"]) {
+for (const s of ["native", "gsw"]) {
   expect(
     `honest manifest-check@${s}`,
     c.get(`manifest-check@${s}`)?.ok === true,

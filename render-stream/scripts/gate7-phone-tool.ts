@@ -4,7 +4,7 @@
 //   gate7-phone-tool.ts check-selection <desktop|device> [<device id>]
 //       Exit 2 with the reason unless the pair is valid (browser-harness.ts resolveDeviceSelection,
 //       D28: device arms never run without both flags).
-//   gate7-phone-tool.ts plan --group g7-dev|g7-bench [--device <id>] [--inputs <inputs.json>] --out <plan.json>
+//   gate7-phone-tool.ts plan --group g7-bench [--device <id>] [--inputs <inputs.json>] --out <plan.json>
 //       The leg plan (lib/gate7-dev-legs.ts) for that group and environment.
 //   gate7-phone-tool.ts bench-inputs --root <dir> --out <inputs.json>
 //       render-stream-gate7-bench-inputs/1 for the captures under <dir> (scene/, hd/, pace/): the
@@ -20,11 +20,7 @@ import {
   loadDeviceTable,
   resolveDeviceSelection,
 } from "./lib/browser-harness";
-import {
-  type PlannedLeg,
-  planGate7Bench,
-  planGate7Dev,
-} from "./lib/gate7-dev-legs";
+import { planGate7Bench } from "./lib/gate7-dev-legs";
 import { decodeRecord, splitRecords } from "./lib/render-stream-2";
 
 function flag(argv: string[], name: string): string | undefined {
@@ -98,20 +94,17 @@ async function main(): Promise<void> {
     const device = flag(argv, "--device") || null;
     const out = flag(argv, "--out");
     if (!out) throw new HarnessUsageError("plan needs --out");
-    const table = loadDeviceTable();
-    let legs: PlannedLeg[];
-    if (group === "g7-dev") legs = planGate7Dev(device, table);
-    else if (group === "g7-bench") {
-      const inputsPath = flag(argv, "--inputs");
-      const names = inputsPath
-        ? (
-            JSON.parse(readFileSync(inputsPath, "utf8")) as {
-              inputs: { name: string }[];
-            }
-          ).inputs.map((i) => i.name)
-        : BENCH_INPUT_FILES.map((f) => f.name);
-      legs = planGate7Bench(device, names);
-    } else throw new HarnessUsageError(`plan: unknown group ${group}`);
+    if (group !== "g7-bench")
+      throw new HarnessUsageError(`plan: unknown group ${group}`);
+    const inputsPath = flag(argv, "--inputs");
+    const names = inputsPath
+      ? (
+          JSON.parse(readFileSync(inputsPath, "utf8")) as {
+            inputs: { name: string }[];
+          }
+        ).inputs.map((i) => i.name)
+      : BENCH_INPUT_FILES.map((f) => f.name);
+    const legs = planGate7Bench(device, names);
     await mkdir(dirname(resolve(out)), { recursive: true });
     await writeFile(
       out,

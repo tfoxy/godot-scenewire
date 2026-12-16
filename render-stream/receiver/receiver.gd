@@ -29,22 +29,12 @@ extends Node
 ##                                replay-failure cache-not-fresh) or warm (it must exist)
 ##   RS_RECEIVER_STORE_DIR        file mode: the capture's store, the origin for fetch "directory"
 ##                                (reading from it counts as a fetch)
-##   RS_RECEIVER_WEB_STORE        WX (web export, file mode): lazy (default)
-##                                fetches each payload from RS_RECEIVER_STORE_DIR when the
-##                                transaction that needs it is applied (the browser's fetch(),
-##                                as live GETs) and drops it from memory once uploaded (64 KiB
-##                                and up, RsResourceCache.DROP_MIN_BYTES); staged is
-##                                the pre-WX path (the whole store fetched into memory before
-##                                _ready). Ignored natively. W11e: at /11 every lazy GET asks the
-##                                core first (inline-fetch-zero), and a payload the /11 retention
-##                                rule releases leaves the drop's bookkeeping with it
-##   RS_RECEIVER_FETCH_TIMEOUT_MS live, and the web's lazy store (WX): a GET not complete this many
+##   RS_RECEIVER_FETCH_TIMEOUT_MS live: a GET not complete this many
 ##                                ms after it was issued is resource-unavailable (default 10000)
 ##   RS_RECEIVER_ACCEPT_ENCODING  G8kz (render-stream-2.md "HTTP (live)"): the Accept-Encoding a native
 ##                                receiver sends on payload GETs: auto (default, "zstd, gzip"),
 ##                                zstd, gzip, or off (no header: identity bodies). A coded body is
-##                                decoded here and verified after decoding; a web receiver's
-##                                browser negotiates and decodes by itself (the variable is unused)
+##                                decoded here and verified after decoding
 ##   RS_RECEIVER_TEXTURE_ENCODINGS the delivery preference a
 ##                                /9 stream is read with (and a /9 hello states): default
 ##                                "block,uastc,decoded" (G8ku: `uastc` through Godot's own KTX2
@@ -53,12 +43,7 @@ extends Node
 ##                                family is in gpu_formats, `decoded` always last
 ##   RS_RECEIVER_GPU_FORMAT_MASK  G8kp: comma-separated families (s3tc, bptc, rgtc, etc2, astc)
 ##                                left out of gpu_formats, which is otherwise every family
-##                                RenderingServer.has_os_feature reports. G8ku: the web export reads
-##                                both too (and may offer /9). G8kwh: on the web a family counts
-##                                only when the page's WebGL context also lists its extension
-##                                (Godot claims etc2 on every web build), and WebGL's BC alignment
-##                                rule applies (set_webgl_rules); RS_RECEIVER_SABOTAGE=
-##                                advertise-etc2 states etc2 anyway (the pre-G8kwh hello)
+##                                RenderingServer.has_os_feature reports
 ##   RS_RECEIVER_VARIANT_POLICY   G8ku (D6): keep (default) holds a texture's resident payload when a
 ##                                variant it prefers appears at an equal version; upgrade refetches
 ##   RS_RECEIVER_TRANSCODE_LOG    G8ku (D16): 1 hashes each KTX2 transcode's uploaded blocks into
@@ -103,10 +88,7 @@ extends Node
 ##                                shader varying made `flat` before shader_set_code) or (CG1, /10)
 ##                                drop-canvas-group (canvas_item_set_canvas_group_mode is never
 ##                                called) or full-backbuffer-copy (every /10 copy_to_backbuffer is
-##                                issued with Rect2(), the whole target) or (WRP, web lazy store)
-##                                draw-during-wait (frames keep drawing while a transaction waits
-##                                on its store GETs, the pre-WRP receiver); every one exists only
-##                                to fail checks or compare
+##                                issued with Rect2(), the whole target).
 ##
 ## Resource budgets (both modes; rs_resource_cache.gd):
 ##   RS_RECEIVER_MEMORY_BUDGET_BYTES  unset: unlimited (off by default, every other gate's
@@ -138,8 +120,7 @@ extends Node
 ## written to the cache. Each is verified against its SHA-256 name and decoded first
 ## (resource-hash-mismatch, resource-unavailable, resource-invalid otherwise). In live mode with
 ## `fetch: "http"` (G2c2) a miss is fetched with RsResourceFetcher, `GET <http_path><hash>` on the
-## RS_RECEIVER_URL host and port, one keep-alive HTTPClient (on the web export the browser's
-## own fetch() through JavaScriptBridge, G7wf: RS_RECEIVER_WEB_FETCH), sequentially, polled
+## RS_RECEIVER_URL host and port, one keep-alive HTTPClient; requests are sequential, polled
 ## from _process:
 ## the transaction waits (unapplied, unacknowledged beyond `received`) until every payload it
 ## needs is in, and the rendered loop keeps presenting the previous state meanwhile. After a
@@ -195,26 +176,25 @@ extends Node
 ##                               Native only. At /7 the token goes in the hello instead of the
 ##                               upgrade header (resource GETs keep the header).
 ##   RS_RECEIVER_PROTOCOL        Live wire version. Native accepts 6 through 22 and 24 (default 6).
-##                               The web export accepts 7 through 13 (default 7). At /7 the
+##                               At /7 the
 ##                               receiver offers subprotocol render-stream.7, sends the /7 hello
 ##                               (render-stream-7.md "Hello"), and its received tap defaults to
 ##                               received.rs7 (received-2.rs7 after a reconnect). A close 1008 (or
 ##                               an `error`) with reason `unauthorized` before any session is
 ##                               replay-failure live-connect-failed: the /7 analogue of /6's 401
 ##                               upgrade.
-##                               G8g: 8 is render-stream/8's live transport (/7's, natively and on
-##                               the web; render-stream-8.md "Live transport"): subprotocol
+##                               G8g: 8 is render-stream/8's live transport (render-stream-8.md "Live transport"): subprotocol
 ##                               render-stream.8, the /7 hello with protocol "render-stream/8",
 ##                               received tap received.rs8. A gate 8 host offers only .8.
 ##                               G8kp: 9 is render-stream/9 (/7's transport, the /9 hello with
 ##                               texture_encodings and gpu_formats). CG1: 10 is render-stream/10
 ##                               (render-stream-10.md "Live transport"): subprotocol
 ##                               render-stream.10, /9's hello with protocol "render-stream/10",
-##                               received tap received.rs10; natively and on the web. In file mode
+##                               received tap received.rs10. In file mode
 ##                               a GRSA recording replays at /10. Either way the core re-issues
 ##                               each item's canvas_group and copy_to_backbuffer.
 ##                               W11d: 11 is render-stream/11 (render-stream-11.md "Live
-##                               transport"; native, and the web export since W11e): subprotocol
+##                               transport"): subprotocol
 ##                               render-stream.11, /10's hello
 ##                               under "render-stream/11" plus W11t's `live_coding`, received tap
 ##                               received.rs11 (decoded messages). In file mode a GRSB recording
@@ -227,14 +207,12 @@ extends Node
 ##                               recording replays at /12. The core counts every add_particles as
 ##                               particles_commands_undrawn (`particles-undrawn`) until PM6.
 ##                               W13d: 13 is render-stream/13 (render-stream-13.md, /12's
-##                               transport and hello under "render-stream/13"; native and on the
-##                               web): subprotocol render-stream.13, received tap received.rs13.
+##                               transport and hello under "render-stream/13"): subprotocol render-stream.13, received tap received.rs13.
 ##                               In file mode a GRSD recording replays at /13. The core
 ##                               un-predicts every transaction to its /12 record at accept; live,
 ##                               a `predict-check` failure sends `resync` (reason `coding`) and
 ##                               the patches before the full are held (neither accepted nor acked).
-##                               15 is render-stream/15 (render-stream-15.md "Who speaks /15";
-##                               native only, not the web export): subprotocol render-stream.15,
+##                               15 is render-stream/15 (render-stream-15.md "Who speaks /15"): subprotocol render-stream.15,
 ##                               /13's hello under "render-stream/15", received tap received.rs15.
 ##                               The core accepts resource hints and ignores them (kind "hint",
 ##                               no ack) and applies each texture's `size_override` with
@@ -246,10 +224,6 @@ extends Node
 ##                               the core before it is parsed; a `coding` error with a seq sends
 ##                               `resync` (reason `coding`) and the transactions the decoder skips
 ##                               until the full one are neither accepted nor acked.
-##   RS_RECEIVER_TOKEN           G7l, web only: the bearer token itself (the shell takes it from
-##                               the page's fragment; a browser has no token file). /7 only.
-##   RS_RECEIVER_CREDIT_WINDOW   G7l: 2 (default since G7wd) or 1, the hello's credit_window (/7 only; the
-##                               host grants min(window, its max); applied.json
 ##                               receiver.credit_window records the grant from the session)
 ##   RS_RECEIVER_MANIFEST_SHA256 G7e/G7l: 64 lowercase hex, sent as the /7 hello's manifest_sha256
 ##                               (null when unset) and recorded in applied.json `receiver`
@@ -260,12 +234,6 @@ extends Node
 ##                               frame_post_draw. Unset (default) or 0: _process, exactly as before.
 ##                               Rendered only: under --headless nothing draws, so it is a usage
 ##                               error there. applied.json `live.late_poll` is true only when set.
-##   RS_RECEIVER_WEB_FETCH       G7wf (web only; a usage error natively): `fetch` (default) GETs
-##                               payloads with the browser's fetch() through JavaScriptBridge,
-##                               `httpclient` with Godot's web HTTPClient as before G7wf (four
-##                               main-loop iterations per GET, G7r; kept for the A/B). The web's
-##                               applied.json `live.fetch_impl` is `browser-fetch` or `httpclient`.
-## The /7 hello's presentation integers are the window's backing size and the display scale
 ## (dpr_milli = round(scale * 1000)); a headless receiver sends the project's viewport size and 1000.
 ## File mode replays a GRS7 recording (a live receiver's received.rs7) with the /7 decoder; every
 ## other magic goes to the /6 decoder exactly as before.
@@ -305,11 +273,9 @@ extends Node
 ## (presentation-mismatch, oversampling-mismatch, stretch-mode: seq null, item null, name
 ## "viewport"); state dumps of a /6 stream carry each canvas's `layer` and `sublayer`.
 ## render-stream-receiver-applied/7 : /6's shape plus a top-level
-## `receiver` block {kind: native | web-export, build_sha256 (RS_RECEIVER_BUILD_SHA256, else
+## `receiver` block {kind: native, build_sha256 (RS_RECEIVER_BUILD_SHA256, else
 ## null), manifest_sha256 (RS_RECEIVER_MANIFEST_SHA256, else null), protocol, credit_window (1 in
-## live mode, null in file mode)}. On a web export `cache` is {dir: null, mode: "http-cache"}: the
-## browser's HTTP cache stands in for RS_RECEIVER_CACHE_DIR, which is native only (Q4), and a
-## disk budget there is typed `cache-budget-unsupported` (seq null, item null, name "cache").
+## live mode, null in file mode)}.
 ##
 ## Core (both modes): RsRustApplier -- the shared Rust core,
 ## render-stream/rs-core, through the GDExtension adapter receiver/ext/ -- decodes,
@@ -325,10 +291,7 @@ extends Node
 ## State dumps are the core's resolved `state` in render-stream-2.ts's form (the same keys;
 ## numbers as JavaScript prints them), which statesEqual() compares.
 ##
-## Configuration and I/O: every RS_RECEIVER_* value is read through
-## RsConfig.get_env() (the environment, else `--rs-env=NAME=VALUE` after `--`), and RsIo carries
-## the web export's sources (fetched into memory before the session is applied) and sinks (PUT to
-## RS_RECEIVER_EVIDENCE_URL before the exit). Natively both are what they always were.
+## Configuration: RsConfig.get_env() reads the environment, then --rs-env=NAME=VALUE after --.
 ##
 ## Stretch (G6b, Q5): at the session, before any item exists, a `canvas_items` session makes the
 ## receiver's own window adopt the session's stretch (content_scale_mode, _aspect, _stretch,
@@ -354,7 +317,7 @@ const EXIT_REPLAY_FAILURE: int = 3
 # `coding`): predict-check (W13d) and the zero-run codes (W13r).
 const _CODING_CODES_13: Array[String] = ["predict-check", "zr-length", "zr-noncanonical"]
 ## RS_RECEIVER_SABOTAGE's accepted values.
-const SABOTAGES: Array[String] = ["reupload", "ignore-cache", "wrong-http-token", "ignore-clip", "clip-before-clear", "drop-msdf", "ignore-set-transform", "ignore-clip-ignore", "ignore-nine-patch-axis", "drop-mesh-surface", "stale-mesh", "refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param", "stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings", "shader-time-frozen", "drop-canvas-group", "full-backbuffer-copy", "ignore-presentation", "no-evict", "verify-in-frame", "advertise-etc2", "stale-dynamic-rx", "no-prune", "evict-carried", "ignore-released", "undrawn-multimesh", "ignore-identity-transform", "undrawn-particles", "undrawn-particle-items", "ignore-particle-emits", "drop-particles-restart", "gl-particle-colors", "no-subparticle-stub", "no-process-variants", "no-predict-reset", "draw-during-wait"]
+const SABOTAGES: Array[String] = ["reupload", "ignore-cache", "wrong-http-token", "ignore-clip", "clip-before-clear", "drop-msdf", "ignore-set-transform", "ignore-clip-ignore", "ignore-nine-patch-axis", "drop-mesh-surface", "stale-mesh", "refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param", "stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings", "shader-time-frozen", "drop-canvas-group", "full-backbuffer-copy", "ignore-presentation", "no-evict", "verify-in-frame", "stale-dynamic-rx", "no-prune", "evict-carried", "ignore-released", "undrawn-multimesh", "ignore-identity-transform", "undrawn-particles", "undrawn-particle-items", "ignore-particle-emits", "drop-particles-restart", "gl-particle-colors", "no-subparticle-stub", "no-process-variants", "no-predict-reset"]
 ## The six per-transaction `resources` counters render-stream-receiver-applied/5 adds (G55d).
 const MATERIAL_COUNTERS: Array[String] = ["shaders_created", "shader_code_sets", "shader_payload_fetches", "materials_created", "param_sets", "instance_param_sets"]
 ## The three per-transaction `resources` counters render-stream-receiver-applied/6 adds (G6b).
@@ -387,14 +350,6 @@ var _state_seqs: Array[int] = []
 var _state_paths: Dictionary[String, String] = {}
 var _busy: bool = false
 var _finished: bool = false
-## WX: the web export's file replay fetches its store per transaction (RS_RECEIVER_WEB_STORE).
-var _lazy_store: bool = false
-## WX: the file-mode transaction whose payload GETs are running: {meta, record, seq, resources,
-## hashes (by GET index), kinds}; empty when none.
-var _store_pending: Dictionary = {}
-## WX: payloads fetched again after a drop, and their bytes (the web store line).
-var _store_rereads: int = 0
-var _store_reread_bytes: int = 0
 var _last_applied_seq: int = 0
 var _previous_unsupported: Dictionary[String, bool] = {}
 var _report: Dictionary = {}
@@ -460,25 +415,12 @@ var _sabotage: String = ""
 var _hsr_enabled: bool = false
 var _ablate: String = ""
 var _ablation: Array = []
-## G7e: the web export's sources and sinks (no-ops natively).
-var _io := RsIo.new()
-## G7o2 (D31): the web export's file mode on the Rust core takes each record's digest after the
-## frame (RenderingServer.frame_post_draw), not inside decode_us: the offsets of accepted records
-## not digested yet, every digest taken (offset -> sha256 hex), and the [entry, record offset]
-## pairs of logged transactions still without their record_sha256.
 var _digest_none: bool = false
-var _digest_deferred: bool = false
-var _digest_offsets: Array[int] = []
-var _digest_hex: Dictionary = {}
-var _digest_entries: Array[Array] = []
 
 # Live mode.
 var _live: bool = false
 ## G7r: RS_RECEIVER_LATE_POLL=1 (_process_live runs from frame_pre_draw instead of _process).
 var _late_poll: bool = false
-## G7wf: the web export fetches payloads with the browser's fetch() (RS_RECEIVER_WEB_FETCH unset or
-## `fetch`), or with HTTPClient as before (`httpclient`, kept for the A/B). Always false natively.
-var _web_fetch: bool = false
 ## G8kz: the Accept-Encoding value the native fetcher sends ("" = none).
 var _accept_encoding: String = "zstd, gzip"
 var _client: RsLiveClient = null
@@ -491,9 +433,8 @@ var _inbound_bytes: int = DEFAULT_INBOUND_BYTES
 var _received_path: String = ""
 var _received_file: FileAccess = null
 ## G7k (Q10 soak): RS_RECEIVER_RECEIVED_MAX_BYTES caps what is mirrored into `_received_path`
-## (-1: no cap, the default). A web 300-s soak's received.rs7 is ~420 MB in MEMFS, and the exit PUT
-## of it alone took ~20 minutes; once the cap is reached, later messages are counted (received_bytes)
-## but not stored, and the stream report says so (`received_truncated`).
+## (-1: no cap, the default). Once the cap is reached, later messages still count toward
+## received_bytes and the stream report marks received_truncated.
 var _received_cap: int = -1
 var _received_stored: int = 0
 ## G6s (live-buffer trim): `_data` holds at most the one message currently being decoded
@@ -524,8 +465,7 @@ var _acks_sent: Dictionary = {"received": 0, "applied": 0, "submitted": 0}
 var _closing_by_receiver: bool = false
 var _received_base: String = ""  # stream 1's received path; stream n inserts "-<n>"
 var _connect_timeout_ms: int = DEFAULT_CONNECT_TIMEOUT_MS
-## G2e: the bearer token read from RS_RECEIVER_TOKEN_FILE, or "" when unset (no auth). G7l: on
-## the web, RS_RECEIVER_TOKEN.
+## G2e: the bearer token read from RS_RECEIVER_TOKEN_FILE, or "" when unset (no auth).
 var _token: String = ""
 ## G7l: the wire version (RS_RECEIVER_PROTOCOL in live mode; the recording's magic in file mode),
 ## the hello's credit window and manifest sha256 ("" for null).
@@ -534,16 +474,6 @@ var _wire_version: int = 6
 ## receiver states (RS_RECEIVER_TEXTURE_ENCODINGS, RS_RECEIVER_GPU_FORMAT_MASK); gpu_formats is
 ## detected once the renderer exists (_new_applier).
 const GPU_FAMILIES: Array[String] = ["s3tc", "bptc", "rgtc", "etc2", "astc"]
-## G8kwh: the WebGL extension each family needs (lib/gsw-receiver/hello.ts GPU_EXTENSIONS, the GSW
-## receiver's own table). Godot's GLES3 config sets etc2_supported unconditionally on any GLES/WebGL
-## build (drivers/gles3/storage/config.cpp), so on the web has_os_feature alone is not the context.
-const WEBGL_EXTENSIONS: Dictionary = {
-	"s3tc": "WEBGL_compressed_texture_s3tc",
-	"bptc": "EXT_texture_compression_bptc",
-	"rgtc": "EXT_texture_compression_rgtc",
-	"etc2": "WEBGL_compressed_texture_etc",
-	"astc": "WEBGL_compressed_texture_astc",
-}
 const TEXTURE_ENCODINGS: Array[String] = ["block", "uastc", "etc1s", "decoded"]
 var _texture_encodings: String = "block,uastc,decoded"
 ## G8ku: RS_RECEIVER_VARIANT_POLICY and RS_RECEIVER_TRANSCODE_LOG.
@@ -556,11 +486,6 @@ var _variant_fallbacks: Array[Dictionary] = []
 var _gpu_format_mask: Array[String] = []
 var _gpu_formats: String = "none"
 var _gpu_formats_detected: String = "none"
-## G8kwh (web only): what has_os_feature claims, and the context's compressed-texture extensions.
-var _gpu_formats_engine: String = "none"
-var _webgl_extensions: String = ""
-## G8kwh: whether the web export's upload rules apply (the web export, unless sabotaged).
-var _webgl_rules: bool = false
 var _credit_window: int = 1
 var _manifest_sha256: String = ""
 ## The live connection being read: 1, then 2 after a reconnect. Transactions, shots and state
@@ -635,18 +560,12 @@ func _ready() -> void:
 	var display_server: String = _init_report("file")
 	if not _open_cache():
 		return
-	if not await _prepare_sources():
-		return
 	_log("mode file, recording %s, out %s, shot seqs %s, state seqs %s, display %s" % [_recording_path, _out_path, str(_shot_seqs), str(_state_seqs), display_server])
 
-	if _io.has_recording():
-		# WX: the web's lazy store fetched the recording straight into memory.
-		_data = _io.take_recording()
-	elif _recording_path == "" or not _recording_path.is_absolute_path() or not FileAccess.file_exists(_recording_path):
+	if _recording_path == "" or not _recording_path.is_absolute_path() or not FileAccess.file_exists(_recording_path):
 		_fail(null, "recording-unreadable", "RS_RECEIVER_RECORDING is not an absolute path to an existing file: %s" % JSON.stringify(_recording_path))
 		return
-	else:
-		_data = FileAccess.get_file_as_bytes(_recording_path)
+	_data = FileAccess.get_file_as_bytes(_recording_path)
 	if _data.is_empty() and FileAccess.get_open_error() != OK:
 		_fail(null, "recording-unreadable", "cannot read %s: %s" % [_recording_path, error_string(FileAccess.get_open_error())])
 		return
@@ -705,8 +624,6 @@ func _ready() -> void:
 		var receiver_block_v8: Dictionary = _report["receiver"]
 		receiver_block_v8["protocol"] = "render-stream/8"
 	for version: int in [16, 17, 18, 19, 20, 21, 22, 24]:
-		if version == 24 and RsConfig.is_web():
-			continue
 		if _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_HEX_BY_VERSION[version]:
 			_wire_version = version
 			var receiver_block: Dictionary = _report["receiver"]
@@ -739,18 +656,10 @@ func _ready() -> void:
 	_new_applier()
 	if _perf != null:
 		_perf.enable_render_time_measurement(get_viewport().get_viewport_rid())
-	# G7o2 (D31): a browser receiver computes the record digest after the frame. The native
-	# receiver and live mode keep it inline.
-	if RsConfig.is_web() and not _digest_none:
-		_digest_deferred = true
-		_applier.set_digest_deferred(true)
-		RenderingServer.frame_post_draw.connect(_flush_digests)
 	var raw: Dictionary = _records[_next_record]
 	_next_record += 1
 	if not _begin_session(_accept_session(_data, RsWire.as_int(raw["offset"]))):
 		return
-	if _digest_deferred:
-		_digest_offsets.append(RsWire.as_int(raw["offset"]))
 	set_process(true)
 
 
@@ -775,7 +684,7 @@ func _init_report(mode: String) -> String:
 	_report = {
 		"schema": SCHEMA,
 		"receiver": {
-			"kind": "web-export" if RsConfig.is_web() else "native",
+			"kind": "native",
 			"build_sha256": _env_or_null("RS_RECEIVER_BUILD_SHA256"),
 			"manifest_sha256": _env_or_null("RS_RECEIVER_MANIFEST_SHA256"),
 			"protocol": "render-stream/%d" % _wire_version,
@@ -836,12 +745,6 @@ func _parse_resource_env(live: bool) -> bool:
 	_fetch_timeout_ms = _positive_env("RS_RECEIVER_FETCH_TIMEOUT_MS", 10000)
 	if _fetch_timeout_ms < 0:
 		return false
-	var web_store: String = RsConfig.get_env("RS_RECEIVER_WEB_STORE").strip_edges()
-	if web_store != "" and web_store != "lazy" and web_store != "staged":
-		_log("error: RS_RECEIVER_WEB_STORE must be lazy or staged (got %s)" % JSON.stringify(web_store))
-		return false
-	_lazy_store = RsConfig.is_web() and not live and web_store != "staged"
-	_io.lazy_store = _lazy_store
 	var delay_text: String = RsConfig.get_env("RS_RECEIVER_FETCH_DELAY_MS").strip_edges()
 	if delay_text != "":
 		if not delay_text.is_valid_int() or delay_text.to_int() < 0:
@@ -881,16 +784,6 @@ func _parse_resource_env(live: bool) -> bool:
 	var cache_budget: int = _non_negative_env("RS_RECEIVER_CACHE_BUDGET_BYTES", 0)
 	if cache_budget < 0:
 		return false
-	if RsConfig.is_web():
-		# The cache directory is native only; the browser's HTTP cache is the
-		# web export's "disk cache", and it cannot be evicted from, so a disk budget is typed.
-		if cache_dir != "":
-			_log("error: RS_RECEIVER_CACHE_DIR is native only; on the web the cache is the browser's HTTP cache (got %s)" % JSON.stringify(cache_dir))
-			return false
-		cache_mode = "http-cache"
-		if RsConfig.get_env("RS_RECEIVER_CACHE_BUDGET_BYTES").strip_edges() != "":
-			_unsupported.append({"seq": null, "item": null, "name": "cache", "reason": "cache-budget-unsupported"})
-			cache_budget = 0
 	_cache.dir = cache_dir
 	_cache.mode = cache_mode
 	_cache.store_dir = store_dir
@@ -946,8 +839,8 @@ func _parse_perf_env() -> bool:
 		_log("error: RS_RECEIVER_DIGEST must be inline or none (got %s)" % JSON.stringify(digest))
 		return false
 	# Summary omits transaction/dynamic evidence. State seqs and live shot windows request
-	# state dumps that read body identities, so keep SHA-256; web file replay retains its deferred path.
-	_digest_none = digest == "none" or (digest == "" and _log_mode == "summary" and _state_seqs.is_empty() and _windows.is_empty() and not RsConfig.is_web())
+	# state dumps that read body identities, so keep SHA-256.
+	_digest_none = digest == "none" or (digest == "" and _log_mode == "summary" and _state_seqs.is_empty() and _windows.is_empty())
 	if _perf_out_path != "":
 		DirAccess.make_dir_recursive_absolute(_perf_out_path.get_base_dir())
 		_perf = RsPerf.new()
@@ -1130,7 +1023,7 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		# through `prefetched`, not re-timed here).
 		_perf.fetch_us.add(RsWire.as_int(resources["fetch_us"]))
 	# G7o3: payload verification on arrival since the last transaction (the cache's stage, or its
-	# SHA-256 check under verify-in-frame), outside decode_us and apply_us like D31's evidence_hash_us.
+	# SHA-256 check under verify-in-frame), outside decode_us and apply_us.
 	var verify_us: int = _cache.take_verify_us()
 	var apply_t0: int = Time.get_ticks_usec() if _perf != null else 0
 	var stats: Dictionary = _applier.apply_state(_cache)
@@ -1264,15 +1157,6 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 	return {"ok": true, "stats": stats}
 
 
-## Navigation-relative marks: a no-op natively (every
-## call site here is also guarded by RsConfig.is_web(), but this helper repeats the guard so a
-## future web-only call site cannot forget it). Fire-and-forget: performance.mark() returns
-## nothing worth reading back, so this needs no JavaScriptBridge.create_callback.
-func _web_mark(name: String) -> void:
-	if not RsConfig.is_web():
-		return
-	JavaScriptBridge.eval("performance.mark('%s')" % name)
-
 
 
 ## The session record (accept_record()'s result): viewport size check, then clear colour, canvas
@@ -1350,7 +1234,7 @@ func _begin_session(accepted: Dictionary) -> bool:
 		var fetch_token: String = _token
 		if _sabotage == "wrong-http-token" and fetch_token != "":
 			fetch_token += "-wrong"
-		_fetcher = RsResourceFetcher.new(origin_host, origin_port, str(http_path), _fetch_timeout_ms, _fetch_delay_ms, fetch_token, _web_fetch)
+		_fetcher = RsResourceFetcher.new(origin_host, origin_port, str(http_path), _fetch_timeout_ms, _fetch_delay_ms, fetch_token)
 		if _client != null and not _client.resource_base.is_empty():
 			if _fetcher.configure_base(_client.resource_base) != OK:
 				_fail(null, "resource-unavailable", "descriptor resourceBase must be an HTTP(S) origin or path prefix")
@@ -1360,8 +1244,6 @@ func _begin_session(accepted: Dictionary) -> bool:
 	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
 	_applier.begin_session()
 	_log("session %s stream %s (%s, %s) applied (%d RS calls)" % [meta["session_id"], stream_meta["stream_id"], stream_meta["transport"], stream_meta["encoding"], _applier.rs_calls])
-	if _live and _conn_index == 1:
-		_web_mark("rs-session-decoded")
 	return true
 
 
@@ -1520,9 +1402,6 @@ func _process(_delta: float) -> void:
 		return
 	if _busy or _finished:
 		return
-	if not _store_pending.is_empty():
-		_poll_store_fetch()
-		return
 	if _next_record >= _records.size():
 		_fail(null, "recording-incomplete", "the recording ends after %d records without an end record" % _records.size())
 		return
@@ -1541,9 +1420,6 @@ func _process(_delta: float) -> void:
 	var record: Dictionary = result["record"]
 	var meta: Dictionary = record["meta"]
 	var kind: String = result["kind"]
-	if _digest_deferred and errors.size() == 0:
-		# D31: every accepted record gets its digest after the frame (summary log mode included).
-		_digest_offsets.append(RsWire.as_int(raw["offset"]))
 	if errors.size() > 0:
 		var seq: Variant = null
 		if kind == "transaction" or kind == "":
@@ -1554,9 +1430,6 @@ func _process(_delta: float) -> void:
 		"resource":
 			_receive_resource(record)
 		"transaction":
-			if _lazy_store:
-				_begin_store_fetch(meta, record, RsWire.as_int(meta["seq"]), _empty_resources())
-				return
 			_apply_file_transaction(meta, record, RsWire.as_int(meta["seq"]), {})
 		"item_meta":
 			# identities for client extensions; the core
@@ -1628,11 +1501,6 @@ func _note_applied(entry: Dictionary, meta: Dictionary, stats: Dictionary) -> vo
 	var unsupported_commands: Array[Dictionary] = stats["unsupported_commands"]
 	for command: Dictionary in unsupported_commands:
 		_log("seq %d item %d: unsupported command %s (%s) logged, not drawn" % [seq, command["item"], command["name"], command["reason"]])
-	# G7b: web-only typed refusals (the removed GDScript applier's); the core never makes one.
-	var web_refused: Array[Dictionary] = stats["mesh_web_refused"]
-	for refused: Dictionary in web_refused:
-		_unsupported.append({"seq": seq, "item": null, "name": "mesh_surface_update_index_region", "reason": refused["reason"], "mesh": refused["mesh"], "surface": refused["surface"]})
-		_log("seq %d: mesh %d surface %d: mesh_surface_update_index_region refused (%s)" % [seq, refused["mesh"], refused["surface"], refused["reason"]])
 	# W11e: the resolved list is usually the previous transaction's (STS2: ~50 entries every
 	# transaction); an equal list reports nothing new, so its per-entry keys are not rebuilt.
 	var unsupported_list: Array = meta["unsupported"]
@@ -1656,8 +1524,6 @@ func _record_transaction(meta: Dictionary, record: Dictionary, stats: Dictionary
 	var entry: Dictionary = _transaction_entry(FILE_STREAM, meta, record)
 	if _log_mode != "summary":
 		_transactions.append(entry)
-		if _digest_deferred:
-			_digest_entries.append([entry, RsWire.as_int(record["offset"])])
 	_note_applied(entry, meta, stats)
 	var seq: int = entry["seq"]
 	if _rss_every > 0 and seq % _rss_every == 0:
@@ -1760,12 +1626,6 @@ func _finish() -> void:
 		if not _state_paths.has(_seq_name(seq)):
 			_fail(seq, "state-unavailable", "a state dump of seq %d was requested, but the recording has no such transaction" % seq)
 			return
-	# D31 record-digest-complete: every accepted record has its digest, and every applied
-	# transaction carries it, before the evidence is written.
-	_flush_digests()
-	if _digest_deferred and _digest_hex.size() != _accepted_records():
-		_fail(null, "record-digest-incomplete", "%d accepted record(s), %d digests" % [_accepted_records(), _digest_hex.size()])
-		return
 	for entry: Dictionary in _transactions:
 		if not _digest_none and entry["record_sha256"] == "":
 			_fail(entry["seq"], "record-digest-incomplete", "transaction seq %d has no record digest" % entry["seq"])
@@ -1825,16 +1685,6 @@ func _ready_live() -> void:
 		_log("error: RS_RECEIVER_LATE_POLL=1 needs a drawing main loop (frame_pre_draw never fires under --headless)")
 		_quit(EXIT_USAGE)
 		return
-	var web_fetch: String = RsConfig.get_env("RS_RECEIVER_WEB_FETCH").strip_edges()
-	if web_fetch != "" and not RsConfig.is_web():
-		_log("error: RS_RECEIVER_WEB_FETCH is web only; a native receiver fetches through HTTPClient")
-		_quit(EXIT_USAGE)
-		return
-	if web_fetch != "" and web_fetch != "fetch" and web_fetch != "httpclient":
-		_log("error: RS_RECEIVER_WEB_FETCH must be fetch, httpclient or unset (got %s)" % JSON.stringify(web_fetch))
-		_quit(EXIT_USAGE)
-		return
-	_web_fetch = RsConfig.is_web() and web_fetch != "httpclient"
 	if not _parse_wire_env():
 		_quit(EXIT_USAGE)
 		return
@@ -1855,20 +1705,10 @@ func _ready_live() -> void:
 		_received_cap = received_cap_text.to_int()
 	var token_file: String = RsConfig.get_env("RS_RECEIVER_TOKEN_FILE").strip_edges()
 	var token_text: String = RsConfig.get_env("RS_RECEIVER_TOKEN").strip_edges()
-	if RsConfig.is_web() and token_file != "":
-		_log("error: RS_RECEIVER_TOKEN_FILE is native only; on the web the token is RS_RECEIVER_TOKEN (the page's fragment)")
+	if token_text != "":
+		_log("error: a native receiver reads RS_RECEIVER_TOKEN_FILE, not RS_RECEIVER_TOKEN")
 		_quit(EXIT_USAGE)
 		return
-	if token_text != "":
-		if not RsConfig.is_web():
-			_log("error: RS_RECEIVER_TOKEN is web only; a native receiver reads RS_RECEIVER_TOKEN_FILE")
-			_quit(EXIT_USAGE)
-			return
-		if _wire_version < 7 or not RsLiveClient.is_hex64(token_text):
-			_log("error: RS_RECEIVER_TOKEN must be 64 lowercase hex on a render-stream/7, /8 or /9 connection")
-			_quit(EXIT_USAGE)
-			return
-		_token = token_text
 	if token_file != "":
 		if not token_file.is_absolute_path() or not FileAccess.file_exists(token_file):
 			_log("error: RS_RECEIVER_TOKEN_FILE is not an absolute path to an existing file (got %s)" % JSON.stringify(token_file))
@@ -1908,8 +1748,6 @@ func _ready_live() -> void:
 	var display_server: String = _init_report("live")
 	if not _open_cache():
 		return
-	if not await _prepare_sources():
-		return
 	if display_server == "headless" and stage == "submitted":
 		# frame_post_draw never fires under --headless (main/main.cpp:4814-4839).
 		_log("credit stage forced to applied under --headless")
@@ -1931,9 +1769,6 @@ func _ready_live() -> void:
 	if _reconnect_on_loss:
 		# Only when set, likewise.
 		_live_report["loss_reconnects"] = _loss_reconnects
-	if RsConfig.is_web():
-		# G7wf: the web export's payload GET mechanism (never on a native receiver's report).
-		_live_report["fetch_impl"] = "browser-fetch" if _web_fetch else "httpclient"
 	_report["live"] = _live_report
 	_stream_report = {
 		"stream_id": null,
@@ -1983,19 +1818,15 @@ func _ready_live() -> void:
 	set_process(true)
 
 
-## G7l: RS_RECEIVER_PROTOCOL (6 natively by default, 7 on the web, where it is the default; G8g: 8,
-## render-stream/8's live transport, natively and on the web; a gate 8 host offers only .8),
+## RS_RECEIVER_PROTOCOL selects the offered version and defaults to 6.
 ## RS_RECEIVER_CREDIT_WINDOW (1 or 2, /7 only) and RS_RECEIVER_MANIFEST_SHA256 (64 lowercase hex,
 ## checked at /7). Logs and returns false when one is malformed (a usage error).
 func _parse_wire_env() -> bool:
 	var protocol_text: String = str(_client.version) if _client != null and not _client.descriptor.is_empty() else RsConfig.get_env("RS_RECEIVER_PROTOCOL").strip_edges()
 	if protocol_text == "":
-		protocol_text = "7" if RsConfig.is_web() else "6"
+		protocol_text = "6"
 	if not ["6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "24"].has(protocol_text):
 		_log("error: RS_RECEIVER_PROTOCOL must be a version from 6 through 22 or 24 (got %s)" % JSON.stringify(protocol_text))
-		return false
-	if RsConfig.is_web() and not ["7", "8", "9", "10", "11", "12", "13"].has(protocol_text):
-		_log("error: a web receiver speaks only render-stream/7, /8, (G8ku) /9, (CG1) /10, (W11e) /11, (PM5) /12 or (W13d) /13 (RS_RECEIVER_PROTOCOL %s)" % protocol_text)
 		return false
 	_wire_version = protocol_text.to_int()
 	# G7wd (fork F1): a /7 hello asks for window 2 unless RS_RECEIVER_CREDIT_WINDOW=1; /6 has none.
@@ -2036,7 +1867,7 @@ func _parse_wire_env() -> bool:
 ## integers (the window's backing size and the display scale; headless: the project's viewport
 ## size and 1000).
 func _hello_v7() -> Dictionary:
-	var kind: String = "web-export" if RsConfig.is_web() else "native"
+	var kind: String = "native"
 	var backing := Vector2i(0, 0)
 	var dpr_milli: int = 1000
 	if DisplayServer.get_name() == "headless":
@@ -2167,8 +1998,6 @@ func _process_live() -> void:
 				_live_phase = "streaming"
 				if _reconnect_record.has("opened_us") and _reconnect_record["opened_us"] == null:
 					_reconnect_record["opened_us"] = Time.get_ticks_usec()
-				if _conn_index == 1:
-					_web_mark("rs-socket-open")
 				if _wire_version >= 16:
 					_applier.coding_open(_live_coding, _inbound_bytes)
 					_coding_on = true
@@ -2634,136 +2463,14 @@ func _refuse_coalesced() -> void:
 	_coalesced.clear()
 
 
-## Applies one file-mode transaction (its payloads fetched or in memory) and records it. Under
-## WX's lazy store (and no memory budget), then drops the store payloads its apply uploaded.
+## Applies one file-mode transaction (its payloads fetched or in memory) and records it.
 func _apply_file_transaction(meta: Dictionary, record: Dictionary, seq: int, prefetched: Dictionary) -> void:
 	var applied: Dictionary = _fetch_and_apply(FILE_STREAM, seq, prefetched)
 	if not applied["ok"]:
 		return
 	var stats: Dictionary = applied["stats"]
-	# A memory budget (G6s) keeps its own LRU rule exactly, so it turns the drop off.
-	if _lazy_store and _cache.memory_budget_bytes < 0:
-		var need: Dictionary = _applier.needed()
-		var still_needed: Array = need["hashes"]
-		_cache.drop_droppable(still_needed)
 	_record_transaction(meta, record, stats)
 
-
-## WX (web, file mode, RS_RECEIVER_WEB_STORE=lazy): the GETs of every payload the accepted
-## transaction `seq` needs that is not in memory, from the store's `sha256/` directory; the
-## transaction waits (_poll_store_fetch, one step per _process) and the previous state stays on
-## screen meanwhile. With nothing to fetch it applies at once. `resources` carries the fetch
-## counters of the passes so far (a G8kf variant fallback makes a second pass).
-func _begin_store_fetch(meta: Dictionary, record: Dictionary, seq: int, resources: Dictionary) -> void:
-	var need: Dictionary = _applier.needed()
-	var hashes: Array = need["hashes"]
-	var mesh_hashes: Array = need["mesh_hashes"]
-	var shader_hashes: Array = need["shader_hashes"]
-	var ktx2_hashes: Array = need["ktx2_hashes"] if need.has("ktx2_hashes") else []
-	_cache.set_needed(hashes)
-	var wanted: Array[String] = []
-	var files: Array[String] = []
-	var kinds: Array[Dictionary] = []
-	for value: Variant in hashes:
-		var hash: String = value
-		if _cache.has_in_memory(hash):
-			continue
-		if _wire_version >= 11:
-			# W11e: inline-fetch-zero before every store GET, as natively before a store read. A
-			# dynamic surface is not in needed() (its body came in the transaction), and a carried
-			# record is in memory, so an honest /11 replay never asks for an inline-sized hash.
-			var refused: String = _applier.check_fetch(hash)
-			if refused != "":
-				_fail_with_error(seq, refused)
-				return
-		var mesh: bool = mesh_hashes.has(hash)
-		var shader: bool = shader_hashes.has(hash)
-		var ktx2: bool = ktx2_hashes.has(hash)
-		wanted.append(hash)
-		files.append(RsResourceCache.file_name(hash, mesh, shader, ktx2))
-		kinds.append({"mesh": mesh, "shader": shader})
-	if wanted.is_empty():
-		_apply_file_transaction(meta, record, seq, resources)
-		return
-	_store_pending = {"meta": meta, "record": record, "seq": seq, "resources": resources, "hashes": wanted, "files": files, "kinds": kinds}
-	# no frame is drawn while the transaction waits, as a store read
-	# natively takes no frame. Emitters and shader TIME step once per drawn frame (GLES3 even
-	# steps a 0 delta as 0.001 s, so Engine.time_scale cannot freeze them), so a wait of a
-	# wall-clock-dependent number of frames would shift every later shot's particles. Main reads
-	# render_loop_enabled after _process, so this frame's draw is skipped too and one draw
-	# separates two transactions, whatever the wait's length. The draw-during-wait sabotage keeps
-	# drawing (the pre-WRP receiver).
-	if _sabotage != "draw-during-wait":
-		RenderingServer.render_loop_enabled = false
-	_io.start_store_fetch(files, _fetch_timeout_ms, _fetch_delay_ms)
-	_poll_store_fetch()
-
-
-## WX: one step of the pending transaction's store GETs. Once all are in, each is verified,
-## staged and kept (RsResourceCache.add_fetched, exactly obtain()'s directory branch) and recorded
-## as a `directory` fetch, in needed() order, the first failure failing the replay at that
-## transaction as a store read would; then G8kf's variant screen runs (a refused variant makes a
-## second pass for what it now needs), and the transaction is applied.
-func _poll_store_fetch() -> void:
-	if not _io.poll_store_fetch():
-		return
-	var pending: Dictionary = _store_pending
-	_store_pending = {}
-	RenderingServer.render_loop_enabled = true
-	var seq: int = pending["seq"]
-	var resources: Dictionary = pending["resources"]
-	var wanted: Array[String] = pending["hashes"]
-	var files: Array[String] = pending["files"]
-	var kinds: Array[Dictionary] = pending["kinds"]
-	var store_dir: String = _cache.store_dir.path_join(RsResourceCache.CACHE_SUBDIR)
-	for index: int in range(wanted.size()):
-		var hash: String = wanted[index]
-		var origin: String = store_dir.path_join(files[index])
-		var result: Dictionary = _io.store_results[index]
-		var got: Dictionary = {"error": "", "source": "directory", "bytes": 0, "verified": false, "start_us": 0, "end_us": 0}
-		if result.is_empty():
-			got["error"] = RsWire.err("resource-unavailable", "GET %s: no result" % origin)
-		else:
-			got["start_us"] = result["start_us"]
-			got["end_us"] = result["end_us"]
-			if result.get("delay_us", 0) > 0:
-				got["delay_us"] = result["delay_us"]
-			var status: Variant = result["status"]
-			var fetch_error: String = result["error"]
-			if status is int and RsWire.as_int(status) == 404:
-				# A store file that is absent: obtain()'s own wording for it.
-				got["error"] = RsWire.err("resource-unavailable", "the store has no %s" % origin)
-			elif fetch_error != "":
-				got["error"] = fetch_error
-			else:
-				var body: PackedByteArray = result["data"]
-				result["data"] = PackedByteArray()
-				got["bytes"] = body.size()
-				if _cache.was_dropped(hash):
-					_store_rereads += 1
-					_store_reread_bytes += body.size()
-				var add_error: String = _cache.add_fetched(hash, body, origin)
-				got["verified"] = not add_error.begins_with("resource-hash-mismatch")
-				got["error"] = add_error
-				if add_error == "":
-					_cache.mark_droppable(hash)
-		var kind: Dictionary = kinds[index]
-		var mesh: bool = kind["mesh"]
-		var shader: bool = kind["shader"]
-		resources["fetch_us"] = RsWire.as_int(resources["fetch_us"]) + _note_directory_fetch(FILE_STREAM, seq, hash, got, mesh, shader, resources)
-		var error: String = got["error"]
-		if error != "":
-			_fail_with_error(seq, error)
-			return
-	_io.store_results.clear()
-	var meta: Dictionary = pending["meta"]
-	var record: Dictionary = pending["record"]
-	for _round: int in range(64):
-		var refused: Array[Dictionary] = _applier.screen_variants(_cache)
-		if refused.is_empty():
-			break
-		_note_variant_fallbacks(refused, FILE_STREAM, seq)
-	_begin_store_fetch(meta, record, seq, resources)
 
 
 ## The payloads the current resolved state needs that are neither in memory nor in the cache
@@ -2842,9 +2549,6 @@ func _poll_fetches() -> void:
 			"wire_bytes": result["wire_bytes"], "content_encoding": result["content_encoding"],
 			"decode_us": result["decode_us"],
 		}
-		if result.has("browser"):
-			# G7wf (web, browser fetch only): the page clock's headers_ms/body_ms/callback_ms.
-			fetch_entry["browser"] = result["browser"]
 		resources["fetch_us"] = RsWire.as_int(resources["fetch_us"]) + (end_us - start_us)
 		if error == "":
 			# A 200 body: verified against its name first (a mismatch leaves verified false).
@@ -2913,7 +2617,6 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 	_acks_sent["applied"] = RsWire.as_int(_acks_sent["applied"]) + 1
 	if _conn_index == 1 and not _marked_first_applied:
 		_marked_first_applied = true
-		_web_mark("rs-first-applied")
 	var step: int = -1
 	var frame: int = entry["frame"]
 	for window: Dictionary in _windows:
@@ -2973,8 +2676,7 @@ func _after_post_draw(entry: Dictionary, step: int) -> void:
 	entry["submitted_us"] = now_us
 	# the main-loop iteration of this submitted
 	# ack. Equal to the entry's process_frame when the transaction was applied and drawn in one
-	# iteration (the web runs one per rAF callback). G7mm records it on native too, next to
-	# received_process_frame, for motion-monotonic's hold-in-frames rule.
+	# iteration. Recorded next to received_process_frame for the hold-in-frames check.
 	entry["submitted_process_frame"] = Engine.get_process_frames()
 	# G7q: each transaction folded into this draw gets its own submitted ack first.
 	for folded: Dictionary in _coalesced_drawn:
@@ -2987,7 +2689,6 @@ func _after_post_draw(entry: Dictionary, step: int) -> void:
 	_acks_sent["submitted"] = RsWire.as_int(_acks_sent["submitted"]) + 1
 	if _conn_index == 1 and not _marked_first_submitted:
 		_marked_first_submitted = true
-		_web_mark("rs-first-submitted")
 	_submit_pending = false
 	if step >= 0 and step == _reconnect_step and _live_report["reconnect"] == null:
 		_live_report["reconnect"] = {
@@ -3125,34 +2826,6 @@ func _parse_core_env() -> bool:
 	return true
 
 
-## G7o2 (D31): the deferred record digests of the transactions applied since the last call, after
-## the frame's draw; timed as evidence_hash_us, outside decode_us.
-func _flush_digests() -> void:
-	if _digest_offsets.is_empty() and _digest_entries.is_empty():
-		return
-	var t0: int = Time.get_ticks_usec()
-	for offset: int in _digest_offsets:
-		var hex: String = _applier.record_digest(_data, offset)
-		if hex != "":
-			_digest_hex[offset] = hex
-	_digest_offsets.clear()
-	var waiting: Array[Array] = []
-	for pair: Array in _digest_entries:
-		var entry: Dictionary = pair[0]
-		var offset: int = pair[1]
-		if _digest_hex.has(offset):
-			entry["record_sha256"] = _digest_hex[offset]
-		else:
-			waiting.append(pair)
-	_digest_entries = waiting
-	if _perf != null:
-		_perf.evidence_hash_us.add(Time.get_ticks_usec() - t0)
-
-
-## The records accepted so far in file mode, the session included: what D31's deferred digest
-## covers.
-func _accepted_records() -> int:
-	return _next_record
 
 
 ## A fresh core (RsRustApplier).
@@ -3171,7 +2844,7 @@ func _new_applier() -> void:
 
 ## RS_RECEIVER_TEXTURE_ENCODINGS and
 ## RS_RECEIVER_GPU_FORMAT_MASK, checked against render-stream-9.md's hello grammar and names, and
-## (G8ku) RS_RECEIVER_VARIANT_POLICY and RS_RECEIVER_TRANSCODE_LOG; the web export reads them too.
+## (G8ku) RS_RECEIVER_VARIANT_POLICY and RS_RECEIVER_TRANSCODE_LOG.
 ## Logs and returns false on a malformed value.
 func _parse_delivery_env() -> bool:
 	var policy: String = RsConfig.get_env("RS_RECEIVER_VARIANT_POLICY").strip_edges()
@@ -3189,7 +2862,6 @@ func _parse_delivery_env() -> bool:
 				return false
 			seen.append(name)
 		_texture_encodings = encodings
-	_webgl_rules = OS.has_feature("web") and _sabotage != "advertise-etc2"
 	var mask: String = RsConfig.get_env("RS_RECEIVER_GPU_FORMAT_MASK").strip_edges()
 	_gpu_format_mask = []
 	if mask != "":
@@ -3202,60 +2874,23 @@ func _parse_delivery_env() -> bool:
 
 
 ## G8kp: gpu_formats from RenderingServer.has_os_feature (Godot's feature names, Q3) minus the mask,
-## handed to the core with the preference; the report states both at /9 (_accept_session). G8ku:
-## the web export too (its WebGL2 context's features through the same engine call).
+## handed to the core with the preference; the report states both at /9 (_accept_session).
 func _apply_delivery() -> void:
-	var web: bool = OS.has_feature("web")
-	# (Not a ternary: an untyped `[]` branch cannot be assigned to Array[String].)
-	var extensions: Array[String] = []
-	if web:
-		extensions = _webgl_compressed_extensions()
-	var engine: Array[String] = []
 	var detected: Array[String] = []
 	var effective: Array[String] = []
 	for family: String in GPU_FAMILIES:
 		if not RenderingServer.has_os_feature(family):
 			continue
-		engine.append(family)
-		# G8kwh: on the web the context must list the family's extension too.
-		var ext_name: String = WEBGL_EXTENSIONS[family]
-		if web and not extensions.has(ext_name) and not (family == "etc2" and _sabotage == "advertise-etc2"):
-			continue
 		detected.append(family)
 		if not _gpu_format_mask.has(family):
 			effective.append(family)
-	_gpu_formats_engine = ",".join(engine) if not engine.is_empty() else "none"
-	_webgl_extensions = ",".join(extensions)
 	_gpu_formats_detected = ",".join(detected) if not detected.is_empty() else "none"
 	_gpu_formats = ",".join(effective) if not effective.is_empty() else "none"
 	var refused: String = _applier.set_delivery(_texture_encodings, _gpu_formats)
 	if refused != "":
 		_log("warning: the core refused the delivery preference (%s); every texture stays decoded" % refused)
-	# G8kwh: WebGL's upload rules (the stated families bound the KTX2 loader's target; BC level 0
-	# must be 4-aligned). The advertise-etc2 sabotage drops them too: the pre-G8kwh web export.
-	if _webgl_rules:
-		_applier.set_webgl_rules(true)
 	_applier.set_variant_upgrade(_variant_upgrade)
 	_applier.set_transcode_log(_transcode_log)
-
-
-## G8kwh: the compressed-texture extensions (WEBGL_EXTENSIONS' values) the page's WebGL 2 context
-## supports, read through JavaScriptBridge from the engine's own canvas (getContext returns the
-## context the engine made; emscripten enables every supported compressed-texture extension by
-## default, and Godot's config reads the same list). Empty when it cannot be read: no family is
-## then stated, and every texture is `decoded`.
-func _webgl_compressed_extensions() -> Array[String]:
-	var out: Array[String] = []
-	var got: Variant = JavaScriptBridge.eval("(function () { var c = document.getElementById('canvas') || document.querySelector('canvas'); var gl = c ? c.getContext('webgl2') : null; var e = gl ? gl.getSupportedExtensions() : null; return e ? e.join(',') : ''; })()", true)
-	if not got is String:
-		_log("warning: the WebGL extension list could not be read; stating no gpu_formats")
-		return out
-	var text: String = got
-	for name: String in text.split(",", false):
-		if WEBGL_EXTENSIONS.values().has(name):
-			out.append(name)
-	out.sort()
-	return out
 
 
 ## A stream's first record (a session), at the stream's wire version (G7xwl: /6, or /7).
@@ -3273,12 +2908,6 @@ func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
 			"gpu_format_mask": ",".join(_gpu_format_mask),
 			"variant_policy": "upgrade" if _variant_upgrade else "keep",
 		}
-		# G8kwh: the web export also states where its families came from and WebGL's BC rule.
-		if OS.has_feature("web"):
-			var block: Dictionary = receiver_block["texture_delivery"]
-			block["gpu_formats_engine"] = _gpu_formats_engine
-			block["webgl_extensions"] = _webgl_extensions
-			block["bc_aligned_only"] = _webgl_rules
 	return _applier.accept_session(data, offset, _wire_version)
 
 
@@ -3366,7 +2995,6 @@ func _write_report() -> void:
 	if _ablate != "":
 		_report["ablation"] = _ablation
 		_log("ablation %s" % JSON.stringify(_ablation))
-	_flush_digests()
 	if _cache_report != null and _cache.dir != "":
 		var cache_report: Dictionary = _cache_report
 		cache_report["entries_after"] = _cache.entries()
@@ -3375,9 +3003,6 @@ func _write_report() -> void:
 	_summary["evictions_memory"] = _cache.evictions_memory
 	_summary["evictions_disk"] = _cache.evictions_disk
 	_summary["refetch_after_evict"] = _cache.refetch_after_evict
-	if _lazy_store:
-		# WX: the lazy store's own line (applied.json is unchanged by it).
-		_log("web store: lazy, %d GETs (%d bytes), %d payloads dropped after upload (%d bytes), %d fetched again after a drop (%d bytes), %d still in memory (%d bytes)" % [_io.store_gets, _io.store_bytes, _cache.dropped, _cache.dropped_bytes, _store_rereads, _store_reread_bytes, _cache.memory_entries(), _cache.memory_bytes()])
 	if _wire_version >= 11:
 		# W11d: the /11 store evidence (bounded), and each connection's coding stats.
 		_report["w11"] = _w11
@@ -3484,10 +3109,8 @@ func _quit(code: int) -> void:
 		_received_file = null
 	if _client != null:
 		_client.close(1000, "receiver exit")
-	# G7e: natively the applier is disposed and the process quits at once, as before; on the web
-	# RsIo uploads the evidence first (over several frames, the last applied state still drawn),
-	# then disposes and quits.
-	_io.finish(get_tree(), _out_path, code, _dispose_applier)
+	_dispose_applier()
+	get_tree().quit(code)
 
 
 ## Hosted views can leave the tree without taking the standalone receiver's _quit path.
@@ -3522,31 +3145,10 @@ func _note_payload_counters() -> void:
 	_payload_totals = _payload_counters(true)
 
 
-## G7e: whether payloads have somewhere to come from besides inline records -- a cache directory
-## natively, the browser's HTTP cache (`http-cache`) on the web.
+## A cache directory gives the receiver a source for payloads carried out of band.
 func _has_cache() -> bool:
-	return _cache.dir != "" or _cache.mode == "http-cache"
+	return _cache.dir != ""
 
-
-## G7e: on the web, checks that every sink lies under RS_RECEIVER_OUT's directory and fetches the
-## configured sources into memory (RsIo.prepare_sources); natively returns true at once. Returns
-## false after failing the replay (a source that cannot be fetched) or quitting with a usage error.
-func _prepare_sources() -> bool:
-	if not RsConfig.is_web():
-		return true
-	var sinks: Array[String] = [_perf_out_path, _received_path]
-	var sink_error: String = _io.check_sink_paths(_out_path, sinks)
-	if sink_error != "":
-		_log("error: " + sink_error)
-		_quit(EXIT_USAGE)
-		return false
-	_log("web: --rs-env %s" % JSON.stringify(RsConfig.arg_names()))
-	var error: String = await _io.prepare_sources(get_tree())
-	if error != "":
-		_fail_with_error(null, error)
-		return false
-	_log("web: %d sources staged in memory (%d bytes, %d ms)%s" % [_io.source_files, _io.source_bytes, _io.source_ms, "; store lazy" if _lazy_store else ""])
-	return true
 
 
 ## An RS_RECEIVER_* value, or null when unset.

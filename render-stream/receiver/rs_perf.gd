@@ -117,9 +117,6 @@ var frame_interval_us := Histogram.new()
 ## value is still 0 (nothing measured yet) skipped.
 var gpu_render_us := Histogram.new()
 var cpu_render_us := Histogram.new()
-## G7o2 (D31): the web export's deferred record digests, once per frame after its draw; written
-## only when any were taken (the native receiver digests inline, inside decode_us).
-var evidence_hash_us := Histogram.new()
 ## G7o3: payload verification on arrival (outside decode_us and apply_us), and the Rust core's
 ## apply_us split: the provide loop, the core's planner, the op stream's RenderingServer calls and
 ## the stats Variant tree. Written only when sampled.
@@ -202,10 +199,6 @@ func render_time(viewport_rid: RID, headless: bool, gpu: bool) -> Dictionary:
 		return {"status": "skipped-headless", "value": null}
 	var ms: float = (RenderingServer.viewport_get_measured_render_time_gpu(viewport_rid) if gpu
 		else RenderingServer.viewport_get_measured_render_time_cpu(viewport_rid))
-	# WebGL 2 reports whatever the engine
-	# measures there; a nonzero value is `measured`, zero is `unavailable`, never a guessed 0 ms.
-	if RsConfig.is_web() and ms <= 0.0:
-		return {"status": "unavailable", "value": null}
 	return {"status": "measured", "value": ms}
 
 
@@ -243,9 +236,7 @@ func sample_timeline(cache_entries_disk: int, cache_bytes_disk: int, cache_entri
 		"t_us": Time.get_ticks_usec(),
 		# G6c: frames drawn so far (D9's receiver frame rate counts frame_post_draw).
 		"frames": Engine.get_frames_drawn(),
-		# /proc is absent on the web, so RSS is null there and
-		# D16 measures the browser's processes from outside instead.
-		"rss_bytes": null if RsConfig.is_web() else read_rss_bytes(),
+		"rss_bytes": read_rss_bytes(),
 		"texture_mem_bytes": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED),
 		"buffer_mem_bytes": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED),
 		"video_mem_bytes": RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED),
@@ -274,8 +265,6 @@ func to_dict(viewport_rid: RID, headless: bool, counts: Variant, final: bool = t
 		"gpu_render_us": gpu_render_us.to_dict(),
 		"cpu_render_us": cpu_render_us.to_dict(),
 	}
-	if evidence_hash_us.count > 0:
-		histograms["evidence_hash_us"] = evidence_hash_us.to_dict()
 	var g7o3: Dictionary = {
 		"payload_verify_us": payload_verify_us, "provide_us": provide_us, "plan_us": plan_us,
 		"execute_us": execute_us, "stats_us": stats_us,

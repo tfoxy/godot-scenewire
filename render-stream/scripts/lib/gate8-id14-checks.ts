@@ -42,7 +42,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { RS_CORE_CHECK } from "./gate7-gsw-checks";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import { type G8aCheck, skipped } from "./gate8-adopt-checks";
 import { captureMirrorProblems } from "./gate8-scale-checks";
@@ -53,6 +52,7 @@ import {
   splitRecords,
   validateRecording,
 } from "./render-stream-2";
+import { RS_CORE_CHECK } from "./rs-core-tool";
 
 type Version = 13 | 14;
 export const ID_REQUEST: ItemMetaRequest = {

@@ -903,3 +903,77 @@ export async function runG8cg(
 
   return { checks, report };
 }
+
+/** Compare /11 production-client replay against the native /10 fixture shots. */
+export async function canvasGroupClientCheck(
+  root: string,
+  expected: G8cgExpected,
+): Promise<G8aCheck> {
+  const g = join(root, "g8cg");
+  const allSteps = expected.checkpoints.map(({ step }) => step);
+  const legs = [
+    { name: "client", reference: "receiver", steps: allSteps },
+    { name: "client-patch", reference: "receiver-patch", steps: allSteps },
+    {
+      name: "client-late",
+      reference: "late/receiver",
+      steps: expected.late_steps,
+    },
+    { name: "sabotage-drop-canvas-group" },
+    { name: "sabotage-full-backbuffer-copy" },
+  ];
+  const problems: string[] = [];
+  let compared = 0;
+  let completed = 0;
+  for (const { name, reference, steps } of legs) {
+    const leg = join(g, "client-run", name);
+    if (skipped(leg) !== null) continue;
+    const applied = await readJson<{ unsupported?: { reason: string }[] }>(
+      join(leg, "applied.json"),
+    );
+    if ((await exitCode(leg)) !== "0" || !applied?.unsupported) {
+      problems.push(`${name}: missing successful browser replay evidence`);
+      continue;
+    }
+    completed++;
+    const unsupported = applied.unsupported.filter(
+      ({ reason }) => reason !== "degenerate-host-size",
+    );
+    if (unsupported.length)
+      problems.push(
+        `${name}: unsupported ${unsupported.map(({ reason }) => reason).join(", ")}`,
+      );
+    if (!reference || !steps) continue;
+    const seqs =
+      (await readText(join(g, reference, "shot-seqs.txt")))
+        ?.trim()
+        .split(",") ?? [];
+    for (const [i, step] of steps.entries()) {
+      const a = await decodePngRgba(join(leg, "shots", `step-${step}.png`));
+      const b = await decodePngRgba(
+        join(g, reference, "shots", `seq-${seqs[i]}.png`),
+      );
+      if (!a || !b || a.width !== b.width || a.height !== b.height) {
+        problems.push(`${name}: step ${step}: missing or incompatible shots`);
+        continue;
+      }
+      compared++;
+      let over = 0;
+      for (let p = 0; p < a.data.length; p += 4)
+        if (
+          Math.abs(a.data[p] - b.data[p]) > 1 ||
+          Math.abs(a.data[p + 1] - b.data[p + 1]) > 1 ||
+          Math.abs(a.data[p + 2] - b.data[p + 2]) > 1
+        )
+          over++;
+      if (over)
+        problems.push(`${name}: step ${step}: ${over} pixels beyond channel 1`);
+    }
+  }
+  return check(
+    "cg-client-untyped",
+    "the browser client draws canvas groups and back-buffer copies without unsupported entries other than degenerate-host-size, and the honest full, patch and late shots match native within one channel step",
+    problems,
+    `${completed} browser replays, ${compared} compared shots`,
+  );
+}

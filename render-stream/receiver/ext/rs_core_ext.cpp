@@ -30,10 +30,6 @@
 #include "rs_core_capi.h"
 #include "ct_ledger.h"
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten/em_js.h>
-#endif
-
 namespace {
 
 // ------------------------------------------------------------------------------ interface
@@ -610,64 +606,6 @@ void particles_set_seed(uint64_t particles, uint32_t seed) {
   reinterpret_cast<Fn>(vtable[slot])(engine.rs, particles, seed);
 }
 
-#ifdef __EMSCRIPTEN__
-// The web export's index-region guard. Godot 4.5.1's
-// mesh_surface_update_index_region binds the index buffer to GL_ARRAY_BUFFER
-// (drivers/gles3/storage/mesh_storage.cpp:591-593), which WebGL 2 forbids for a buffer first bound
-// as an element array buffer, so the engine's own update is dropped there. While the guard is
-// installed (around that one RenderingServer call, which the nothreads web build runs
-// synchronously), the engine's `glBindBuffer(GL_ARRAY_BUFFER, b)` binds `b` to
-// GL_ELEMENT_ARRAY_BUFFER with no vertex array bound, its `glBufferSubData(GL_ARRAY_BUFFER, ...)`
-// uploads there, and its closing `glBindBuffer(GL_ARRAY_BUFFER, 0)` unbinds the element array
-// buffer, restores the vertex array that was bound and unbinds GL_ARRAY_BUFFER as the engine
-// meant to. `GLctx` is the main module's WebGL 2 context: libdylink evaluates a side module's
-// EM_JS bodies inside the main module's scope. `GLctx.rsIndexRegionUploads` counts the
-// redirected uploads (a page-side diagnostic; gate 5's mesh legs are the evidence).
-EM_JS(void, index_region_guard_begin, (), {
-  var gl = GLctx;
-  if (!gl || gl.rsIndexRegionGuard) return;
-  var st = { bind: gl.bindBuffer, sub: gl.bufferSubData, buffer: null, vao: null };
-  gl.rsIndexRegionGuard = st;
-  gl.bindBuffer = function(target, buffer) {
-    if (target !== gl.ARRAY_BUFFER) return st.bind.call(gl, target, buffer);
-    if (buffer) {
-      st.vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
-      gl.bindVertexArray(null);
-      st.buffer = buffer;
-      st.bind.call(gl, gl.ELEMENT_ARRAY_BUFFER, buffer);
-      return;
-    }
-    if (st.buffer) {
-      st.bind.call(gl, gl.ELEMENT_ARRAY_BUFFER, null);
-      gl.bindVertexArray(st.vao);
-      st.buffer = null;
-    }
-    st.bind.call(gl, gl.ARRAY_BUFFER, null);
-  };
-  gl.bufferSubData = function(target) {
-    var args = Array.prototype.slice.call(arguments);
-    if (target === gl.ARRAY_BUFFER && st.buffer) {
-      args[0] = gl.ELEMENT_ARRAY_BUFFER;
-      gl.rsIndexRegionUploads = (gl.rsIndexRegionUploads || 0) + 1;
-    }
-    return st.sub.apply(gl, args);
-  };
-});
-
-EM_JS(void, index_region_guard_end, (), {
-  var gl = GLctx;
-  var st = gl && gl.rsIndexRegionGuard;
-  if (!st) return;
-  if (st.buffer) {
-    st.bind.call(gl, gl.ELEMENT_ARRAY_BUFFER, null);
-    gl.bindVertexArray(st.vao);
-  }
-  gl.bindBuffer = st.bind;
-  gl.bufferSubData = st.sub;
-  delete gl.rsIndexRegionGuard;
-});
-#endif
-
 // ------------------------------------------------------------------------------ the instance
 
 struct Instance {
@@ -693,13 +631,6 @@ struct Instance {
   // the executor takes its image from here instead of transcoding again. A failure is thus known
   // before any RenderingServer call, and the receiver falls back to `decoded` (Q3).
   std::map<std::string, GDExtensionObjectPtr> pretranscoded;
-  // G8kwh: the web export's upload rules (set_webgl_rules): the stated gpu_formats (set_delivery)
-  // bound the KTX2 loader's target, and WebGL's BC alignment rule applies. Godot's loader picks
-  // its target from RenderingServer.has_os_feature, which on the web claims etc2 whatever the
-  // context has, so a transcode to a family the receiver did not state is refused, as a failed
-  // transcode is (Q3: the entry falls back). Off on the native receiver.
-  bool webgl_rules = false;
-  std::string gpu_formats;
   // W11d (render-stream-11.md "As built (W11t)" 10): the connection's live-coding decoder
   // (coding_open), and its last decoded message (valid until the next coding_decode).
   RscCoding *coding = nullptr;
@@ -1028,37 +959,6 @@ struct OpReader {
 // floats become halves where OES_texture_float_linear is missing.)
 GDExtensionObjectPtr make_image(OpReader &r, Instance *inst);
 
-// the family Godot's Image.Format `format` uploads as (its
-// feature names), or nullptr for an uncompressed format.
-const char *image_format_family(int64_t format) {
-  if ((format >= 17 && format <= 19) || format == 34) return "s3tc";  // DXT1/3/5, DXT5_RA_AS_RG
-  if (format == 20 || format == 21) return "rgtc";
-  if (format >= 22 && format <= 24) return "bptc";
-  if (format >= 25 && format <= 33) return "etc2";  // ETC (as ETC2 RGB8) .. ETC2_RA_AS_RG
-  if (format >= 35 && format <= 38) return "astc";
-  return nullptr;
-}
-
-// G8kwh: under the web export's rules, the family of a transcoded image the WebGL context cannot
-// upload: one the receiver did not state, or BC at a level 0 that is not 4-aligned. nullptr: fine.
-const char *webgl_refused_target(const Instance *inst, int64_t format, int64_t w, int64_t h) {
-  const char *family = image_format_family(format);
-  if (family == nullptr) return nullptr;
-  bool stated = false;
-  const std::string &list = inst->gpu_formats;
-  for (size_t at = 0; at <= list.size();) {
-    size_t end = list.find(',', at);
-    if (end == std::string::npos) end = list.size();
-    if (list.compare(at, end - at, family) == 0 && std::strlen(family) == end - at) stated = true;
-    at = end + 1;
-  }
-  if (!stated) return family;
-  const bool bc = std::strcmp(family, "s3tc") == 0 || std::strcmp(family, "bptc") == 0 ||
-                  std::strcmp(family, "rgtc") == 0;
-  if (bc && (w % 4 != 0 || h % 4 != 0)) return family;
-  return nullptr;
-}
-
 // a `uastc` variant's KTX2 file
 // (rs-core verified its hash and checked its shape) through Image.load_ktx_from_buffer, which
 // transcodes to the first target Godot's KTX2 loader finds in RenderingServer.has_os_feature
@@ -1102,18 +1002,9 @@ GDExtensionObjectPtr transcode_ktx2(const uint8_t *p, size_t len, int64_t width,
                    static_cast<size_t>(data_size), reinterpret_cast<uint8_t *>(digest));
     row += std::string(",\"data_sha256\":\"") + digest + "\"";
   }
-  // G8kwh: under the web export's rules, a target the context cannot upload is a failed transcode.
-  const char *refused_target = nullptr;
-  if (error == 0 && inst->webgl_rules) refused_target = webgl_refused_target(inst, format, w, h);
-  if (refused_target != nullptr) row += std::string(",\"refused_target\":\"") + refused_target + "\"";
-  if (refused_target != nullptr) {
-    const std::string ok_true = ",\"ok\":true,";
-    const size_t at = row.find(ok_true);
-    if (at != std::string::npos) row.replace(at, ok_true.size(), ",\"ok\":false,");
-  }
   row += "}";
   inst->transcodes += (inst->transcodes.empty() ? "" : ",") + row;
-  if (error != 0 || refused_target != nullptr || (width >= 0 && (w != width || h != height))) {
+  if (error != 0 || (width >= 0 && (w != width || h != height))) {
     ++inst->transcode_failed;
     GDExtensionBool last = false;
     gd.ptrcall(engine.refcounted_unreference, image, nullptr, &last);
@@ -1394,15 +1285,6 @@ int64_t execute(Instance *inst) {
                 : which == 1 ? RS_MESH_SURFACE_UPDATE_ATTRIBUTE_REGION
                 : which == 2 ? RS_MESH_SURFACE_UPDATE_SKIN_REGION
                              : RS_MESH_SURFACE_UPDATE_INDEX_REGION;
-#ifdef __EMSCRIPTEN__
-        // Web export (G7xw): see index_region_guard_begin().
-        if (fn == RS_MESH_SURFACE_UPDATE_INDEX_REGION) {
-          index_region_guard_begin();
-          rs_call(fn, {&mesh, &surface, &offset, &data.p});
-          index_region_guard_end();
-          break;
-        }
-#endif
         rs_call(fn, {&mesh, &surface, &offset, &data.p});
         break;
       }
@@ -2039,7 +1921,6 @@ enum Method : int {
   M_TAKE_TRANSCODES,
   M_PRETRANSCODE,
   M_REFUSE_VARIANT,
-  M_SET_WEBGL_RULES,
   // W11d (render-stream-11.md "As built (W11d)"): the /11 receiver calls and W11t's live coding.
   M_TAKE_RELEASED,
   M_CHECK_FETCH,
@@ -2094,7 +1975,6 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"take_transcodes", 0},  // () -> String: a JSON array of the KTX2 transcodes since the last call
     {"pretranscode", 2},     // (hash: String, ktx2: PackedByteArray) -> bool (G8kf: transcode ahead of the apply)
     {"refuse_variant", 1},   // (hash: String) -> void (G8kf: D3 skips this variant; Q3 fallback)
-    {"set_webgl_rules", 1},  // (on: bool) -> void (G8kwh: the web export's upload rules)
     // W11d
     {"take_released", 0},    // () -> Array[String]: hashes the /11 retention rule dropped since the last call
     {"check_fetch", 1},      // (hash: String) -> String ("" may fetch; else inline-fetch-zero: ...)
@@ -2257,7 +2137,6 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
       if (rsc_set_delivery(inst->core, reinterpret_cast<const uint8_t *>(encodings.data()),
                            encodings.size(), reinterpret_cast<const uint8_t *>(gpu_formats.data()),
                            gpu_formats.size()) == 1) {
-        inst->gpu_formats = gpu_formats;
         ret_string(ret, "");
       } else {
         text_string(inst, static_cast<Variant *>(ret));
@@ -2275,11 +2154,6 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     case M_PRETRANSCODE: {
       BytesArg data(args[1]);
       ret_bool(ret, pretranscode_ktx2(data.data, data.size, inst));
-      return;
-    }
-    case M_SET_WEBGL_RULES: {
-      inst->webgl_rules = arg_bool(args[0]);
-      rsc_set_bc_aligned_only(inst->core, inst->webgl_rules ? 1 : 0);
       return;
     }
     case M_REFUSE_VARIANT: {
@@ -2496,7 +2370,7 @@ void method_ptrcall(void *, GDExtensionClassInstancePtr, const GDExtensionConstT
 const char *CLASS_NAME = "RsCore";
 
 // PFB (render-stream-12.md "As built (PFB)"): RenderingServer.get_current_rendering_method() is
-// "gl_compatibility" (the native receiver's opengl3, the web export's WebGL 2). Read once.
+// "gl_compatibility". Read once.
 bool rendering_is_gl_compatibility() {
   static int known = -1;
   if (known >= 0) return known == 1;

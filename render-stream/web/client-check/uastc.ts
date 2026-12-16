@@ -5,6 +5,7 @@
 // Run with RS_RECEIVER_MAX_TEXTURE_SIDE=8 to check 16x16 decoded and 4x4 UASTC.
 // Add RS_RECEIVER_TEST_UPLOAD_REFUSAL=1 to simulate a missing limit in the client probe.
 // Set RS_RECEIVER_TEST_RESTORE=1 to check both sequential and overlapping KTX2 restores.
+// RS_RECEIVER_UASTC_CASE=rgba masks every compressed family. transcode-failure serves corrupt KTX2 level data.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -133,6 +134,10 @@ export default function () {
   });
   const maxSide = Number(process.env.RS_RECEIVER_MAX_TEXTURE_SIDE ?? 0);
   const testRefusal = process.env.RS_RECEIVER_TEST_UPLOAD_REFUSAL === "1";
+  const mode = process.env.RS_RECEIVER_UASTC_CASE ?? "compressed";
+  assert.ok(["compressed", "rgba", "transcode-failure"].includes(mode));
+  const expectRgba = mode !== "compressed";
+  assert.ok(!expectRgba || (!testRestore && !testRefusal && maxSide === 0));
   assert.ok(!testRestore || maxSide === 0, "use the 16x16 fixture for restore");
   assert.ok(!testRefusal || maxSide === 8);
   assert.ok(maxSide === 0 || maxSide === 8, "use 8 with these fixtures");
@@ -153,7 +158,23 @@ export default function () {
   const small = meta[8].meta.textures.find((t: { id: number }) => t.id === 7);
   const uastcHash = (t: typeof texture): string =>
     t.variants.find((v: { encoding: string }) => v.encoding === "uastc").hash;
-  const uastc = uastcHash(texture);
+  const validUastc = uastcHash(texture);
+  let uastc = validUastc;
+  const bodies = join(protocolDir, "golden-9/payloads");
+  let corrupt: Buffer | undefined;
+  if (mode === "transcode-failure") {
+    corrupt = await readFile(join(bodies, "ktx2-16x16-mips.ktx2"));
+    assert.equal(
+      createHash("sha256").update(corrupt).digest("hex"),
+      validUastc,
+    );
+    const levelStart = Number(corrupt.readBigUInt64LE(80));
+    assert.ok(levelStart >= 104 && levelStart + 4 <= corrupt.length);
+    corrupt.fill(0, levelStart, levelStart + 4); // Break the Zstandard level frame.
+    uastc = createHash("sha256").update(corrupt).digest("hex");
+    texture.variants.find((v: { hash: string }) => v.hash === validUastc).hash =
+      uastc;
+  }
   const smallUastc = uastcHash(small);
   first.textures[0] = { ...texture, id: 1 };
   if (maxSide > 0) first.textures[4] = { ...small, id: 5 };
@@ -184,9 +205,12 @@ export default function () {
     frame: 2,
   });
 
-  const mask = (
-    process.env.RS_RECEIVER_GPU_FORMAT_MASK ?? "s3tc,bptc,rgtc"
-  ).split(",");
+  const mask =
+    mode === "rgba"
+      ? GPU_EXTENSIONS.map(([family]) => family)
+      : (process.env.RS_RECEIVER_GPU_FORMAT_MASK ?? "s3tc,bptc,rgtc").split(
+          ",",
+        );
   const maskedExtensions = GPU_EXTENSIONS.filter(([family]) =>
     mask.includes(family),
   ).map(([, ext]) => ext);
@@ -196,7 +220,6 @@ export default function () {
     allowedLegNonces: [],
     role: "resource",
   });
-  const bodies = join(protocolDir, "golden-9/payloads");
   for (const name of await readdir(bodies)) {
     const body = await readFile(join(bodies, name));
     server.setResource(
@@ -204,6 +227,7 @@ export default function () {
       body,
     );
   }
+  if (corrupt) server.setResource(`/resources/${uastc}`, corrupt);
   const { origin } = await server.start();
   try {
     // Desktop hardware can expose only BC. SwiftShader supplies ETC2 for this correctness leg.
@@ -367,9 +391,13 @@ export default function () {
       );
       const received = await page
         .waitForFunction(
-          (maxSide) =>
+          ({ maxSide, expectRgba }) =>
             window.__rsc.statuses.some((status) => status.kind === "failed") ||
-            (window.compressedUploads.length > 0 &&
+            ((expectRgba
+              ? window.decodedUploads.some(
+                  (u) => u.width === 16 && u.height === 16 && u.bytes === 1024,
+                )
+              : window.compressedUploads.length > 0) &&
               (maxSide === 0 ||
                 window.decodedUploads.some(
                   (u) => u.width === 8 && u.height === 8 && u.bytes === 256,
@@ -377,7 +405,7 @@ export default function () {
               window.__rsc.statuses.some(
                 (status) => status.kind === "streaming" && status.firstFrame,
               )),
-          maxSide,
+          { maxSide, expectRgba },
           { timeout: 15_000 },
         )
         .then(
@@ -446,6 +474,7 @@ export default function () {
           .catch(() => {}); // Write evidence even if the upload never arrives.
       }
       const report = {
+        mode,
         mask,
         maxSide,
         testRefusal,
@@ -472,12 +501,35 @@ export default function () {
         }))),
       };
       await writeFile(join(out, "uastc.json"), JSON.stringify(report, null, 2));
-      assert.ok(received, "timed out waiting for a compressed upload");
+      assert.ok(received, `timed out waiting for the ${mode} upload`);
       assert.ok(
         !report.statuses.some((s) => s.kind === "failed"),
         JSON.stringify(report.statuses),
       );
       assert.equal(hello[0]?.texture_encodings, "block,uastc,decoded");
+      if (expectRgba) {
+        if (mode === "rgba") assert.equal(hello[0].gpu_formats, "none");
+        assert.equal(report.uastcRequests, 1);
+        assert.equal(report.uastcGets, 1);
+        assert.equal(report.decodedGets, mode === "transcode-failure" ? 1 : 0);
+        assert.deepEqual(report.uploads, []);
+        assert.ok(
+          report.decodedUploads.some(
+            (u) =>
+              u.level === 0 &&
+              u.width === 16 &&
+              u.height === 16 &&
+              u.bytes === 1024 &&
+              u.error === 0,
+          ),
+        );
+        assert.ok(
+          acks.some((ack) => ack.seq === 1 && ack.stage === "submitted"),
+        );
+        await page.evaluate(() => window.__rsc.dispose());
+        console.log(`UASTC ${mode} passed`);
+        return;
+      }
       const families = hello[0].gpu_formats.split(",");
       assert.ok(!families.some((f) => ["s3tc", "bptc", "rgtc"].includes(f)));
       assert.ok(families.includes("astc") || families.includes("etc2"));

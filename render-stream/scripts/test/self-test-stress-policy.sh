@@ -22,15 +22,15 @@ spec.loader.exec_module(p)
 for key in ('RS_GPU_STRESS', 'RS_DEVICE_LEGS', 'G6C_LEGS', 'G7R_LEGS'):
     os.environ.pop(key, None)
 plan = {'runs': [{'id': 'native-rust-gate6', 'gate': 'gate6'},
-                 {'id': 'g7x-device', 'kind': 'g7x'},
-                 {'id': 'g7live-gsw-timing', 'groups': ['g7-r']}]}
+                 {'id': 'g7x', 'kind': 'g7x'},
+                 {'id': 'g7live-native-timing', 'groups': ['g7-r']}]}
 assert all(s != 'run' for s in p.annotate(plan, set())['runs'][0]['gpu_stress'].values())
 assert 'skip_reason' in plan['runs'][1]
-assert p.device_allowed('g7x-device', {'g7x-device'})
+assert p.device_allowed('g7x', {'g7x'})
 os.environ['RS_GPU_STRESS'] = '1'
 os.environ['RS_DEVICE_LEGS'] = '1'
 assert all(s == 'run' for s in p.gpu_legs().values())
-assert p.device_allowed('g7x-device', set())
+assert p.device_allowed('g7x', set())
 os.environ.pop('RS_GPU_STRESS')
 os.environ.pop('RS_DEVICE_LEGS')
 os.environ['G7R_LEGS'] = 'rate-uncapped'
@@ -41,10 +41,10 @@ with tempfile.TemporaryDirectory() as d:
     path = Path(d) / 'plan.json'
     path.write_text(json.dumps(plan))
     got = subprocess.run([sys.executable, spec.origin, 'local', str(path), '',
-                          'native-rust-gate6,g7x-device,g7live-gsw-timing'],
+                          'native-rust-gate6,g7x,g7live-native-timing'],
                          capture_output=True, text=True, check=True)
-    assert got.stdout.strip() == 'native-rust-gate6,g7live-gsw-timing'
-    assert 'refuses g7x-device: device legs: opt-in' in got.stderr
+    assert got.stdout.strip() == 'native-rust-gate6,g7live-native-timing'
+    assert 'refuses g7x: device legs: opt-in' in got.stderr
     assert got.stderr.count('gpu stress: opt-in') == 4
 print('PASS planner and --and-local refusal policy (10 assertions)')
 PY

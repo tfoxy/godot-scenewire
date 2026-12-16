@@ -11,7 +11,7 @@
 //
 //   <dir>/provenance.json   a complete /2 provenance (engine, capture, receiver with kind/browser/bundle,
 //                           protocol, host, display, timing, env), host fields filled in from this machine
-//   <dir>/device-rows.json  optional {rows, omitted, startup}: the phone's rows (lib/gate7p-device.ts)
+//   <dir>/device-rows.json  optional {rows, omitted, startup}: optional recorded phone rows
 //
 // `build` refuses to write a report that fails `validate()`, as report-gate6.ts does.
 

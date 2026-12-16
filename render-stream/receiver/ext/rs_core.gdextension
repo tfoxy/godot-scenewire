@@ -1,10 +1,5 @@
-; The receiver's adapter over the shared Rust core, the
-; receiver's only core. Natively, RsRustApplier.load_core() loads it at run time:
-; receiver/ext/ carries a .gdignore, so the editor never registers this file. The `Web (rust
-; core)` export (build-web-receiver.sh) stages receiver/ext/ without its .gdignore, so the editor
-; lists this file and exports the web.wasm32 side module beside the engine, whose dlink loader
-; preloads it. Both libraries are
-; build outputs: scripts/build-rs-core-ext.sh (native) and scripts/build-rs-core-web.sh (web).
+; The receiver loads this adapter over the shared Rust core at runtime.
+; The .gdignore keeps the editor from registering it.
 
 [configuration]
 entry_symbol = "rs_core_ext_init"
@@ -15,4 +10,3 @@ reloadable = false
 linux.x86_64 = "build/librs_core_ext.so"
 android.arm64 = "build/android/arm64/librs_core_ext.so"
 windows.x86_64 = "build/windows/x86_64/rs_core_ext.dll"
-web.wasm32 = "build/web/librs_core_ext.wasm"

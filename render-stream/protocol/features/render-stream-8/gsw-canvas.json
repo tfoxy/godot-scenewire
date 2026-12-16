@@ -133,7 +133,7 @@
       "key": "g7-55-live@gsw",
       "path": "render-stream/gate8/rm8/live-g8",
       "build": "4b0de2f7",
-      "note": "RM8 closing run (G8z's, redone on the P3 build), g7-55 live legs, both browsers (g55f, g55s, g55v, g55t; --manifest-hello 8)"
+      "note": "RM8 closing run (G8z's, redone on the P3 build), g7-55 live legs, GSW (g55f, g55s, g55v, g55t; --manifest-hello 8)"
     },
     {
       "key": "g7-8@gsw",
@@ -145,7 +145,7 @@
       "key": "g7-8-live@gsw",
       "path": "render-stream/gate8/rm8/live-g8",
       "build": "4b0de2f7",
-      "note": "RM8 closing run (G8z's, redone on the P3 build), g7-8 live legs, both browsers (--manifest-hello 8; the same run as g7-55-live)"
+      "note": "RM8 closing run (G8z's, redone on the P3 build), g7-8 live legs, GSW (--manifest-hello 8; the same run as g7-55-live)"
     },
     {
       "key": "g7-2-live@gsw",
@@ -555,7 +555,7 @@
       "tolerance": null,
       "evidence": [],
       "owner": "CG1: carried on /10",
-      "notes": "Not carried on /8 or earlier: no /8 fixture creates a CanvasGroup or clip_children item. Since CG1 the opt-in render-stream/10 carries the setter as the item key `canvas_group` and the native receiver and the web export re-issue it; since CG3 GSW composites it (delivery.canvas_group_state_10, fixtures/gate8-cg, g8cg)."
+      "notes": "Not carried on /8 or earlier: no /8 fixture creates a CanvasGroup or clip_children item. Since CG1 the opt-in render-stream/10 carries the setter as the item key `canvas_group` and the native receiver re-issues it; since CG3 GSW composites it (delivery.canvas_group_state_10, fixtures/gate8-cg, g8cg)."
     },
     {
       "id": "canvas_item_set_copy_to_backbuffer",
@@ -567,7 +567,7 @@
       "tolerance": null,
       "evidence": [],
       "owner": "CG1: carried on the opt-in render-stream/10 (results/p3/cg1.md); a /8 stream does not carry it",
-      "notes": "Not carried on /8 or earlier (the gate 6 text said hooked: it never was). Since P3-ST hint_screen_texture shaders are ok on the wire and every receiver mirrors GLES3's automatic back-buffer copies (fixtures/gate55-screen, run-gate55.sh g55s). Since CG1 the opt-in render-stream/10 carries the setter as the item key `copy_to_backbuffer` and the native receiver and the web export re-issue it; since CG3 GSW composites it (delivery.canvas_group_state_10, g8cg). On a /8 stream a host's BackBufferCopy nodes are not carried, so their copy points replay as the automatic ones."
+      "notes": "Not carried on /8 or earlier (the gate 6 text said hooked: it never was). Since P3-ST hint_screen_texture shaders are ok on the wire and every receiver mirrors GLES3's automatic back-buffer copies (fixtures/gate55-screen, run-gate55.sh g55s). Since CG1 the opt-in render-stream/10 carries the setter as the item key `copy_to_backbuffer` and the native receiver re-issues it; since CG3 GSW composites it (delivery.canvas_group_state_10, g8cg). On a /8 stream a host's BackBufferCopy nodes are not carried, so their copy points replay as the automatic ones."
     },
     {
       "id": "canvas_item_set_light_mask",
@@ -2031,7 +2031,7 @@
       "tolerance": null,
       "evidence": [],
       "owner": null,
-      "notes": "GSW has no disk cache (memory + the browser HTTP cache). Its file mode types a disk budget cache-budget-unsupported (web/gsw-receiver/main.ts), but no gsw leg sets one, so the refusal is declared, not observed."
+      "notes": "The recorded browser receiver used memory and the browser HTTP cache. Its disk budget refusal was declared as cache-budget-unsupported; the recorded legs did not exercise it."
     },
     {
       "id": "delivery.http_content_coding",
@@ -2571,7 +2571,7 @@
     {
       "id": "control.browser-receivers",
       "kind": "control",
-      "name": "web export and GSW canvas receivers",
+      "name": "GSW canvas receiver",
       "status": "supported",
       "reason": null,
       "exactness": "band",

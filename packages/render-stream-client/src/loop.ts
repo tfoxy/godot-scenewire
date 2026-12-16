@@ -1,5 +1,4 @@
-// The client's protocol loop: the harness receiver's live
-// order (web/gsw-receiver/live.ts `LiveReceiver`) minus everything evidence-only.
+// The client's live protocol loop.
 //
 // 1. A message decodes and validates in its own event (one copy into wasm, W11t live coding
 //    first), is acked `received`, and queues.

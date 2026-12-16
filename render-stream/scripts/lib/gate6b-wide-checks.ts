@@ -75,12 +75,6 @@ export const TEXT_REGIONS = new Set(["SC", "RT", "HU", "PB", "BT", "LE", "LB"]);
 
 export const sizeName = (p: [number, number]) => `${p[0]}x${p[1]}`;
 
-/** The gate 7 GSW legs of the wide group (lib/gate7-gsw-g6.ts GATE6_LEGS). */
-export const WIDE_GSW_LEGS = [
-  ...WIDE_SIZES.map((p) => `${WIDE_DIR}/receiver-${sizeName(p)}`),
-  `${WIDE_DIR}/sabotage-receiver-ignore-presentation`,
-];
-
 interface ViewportMeta {
   logical_size?: number[];
   stretch?: { mode?: string; aspect?: string; scale_mode?: string };

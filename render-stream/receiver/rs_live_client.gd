@@ -6,8 +6,7 @@ extends RefCounted
 ## sends (hello, ack, resync) and the one the host may send (error). It also speaks
 ## render-stream/7: `open(..., wire_version = 7)` offers
 ## subprotocol render-stream.7 and hello_v7 carries the token, the credit window, the manifest and
-## the presentation integers. The receiver picks the version (RS_RECEIVER_PROTOCOL; a web export
-## speaks only /7); every /6 byte is unchanged. G8g: `wire_version` 8 is render-stream/8's live
+## the presentation integers. RS_RECEIVER_PROTOCOL selects the version. `wire_version` 8 is render-stream/8's live
 ## transport (render-stream-8.md "Live transport"): /7's, with subprotocol render-stream.8 and the
 ## hello's protocol "render-stream/8"; a gate 8 host offers only .8.
 ##
@@ -25,7 +24,7 @@ const SUBPROTOCOL: String = "render-stream.6"
 const PROTOCOL: String = "render-stream/6"
 ## render-stream/7: the subprotocol and the hello of a
 ## /7 connection. A /7 client offers only "render-stream.7" and carries its token in the hello,
-## never in an Authorization header on the upgrade (a browser's WebSocket cannot set one).
+## following the token placement defined by render-stream/7.
 const SUBPROTOCOL_V7: String = "render-stream.7"
 const PROTOCOL_V7: String = "render-stream/7"
 ## render-stream/9 (G8kp, render-stream-9.md "Live transport"): /7's transport and hello plus the

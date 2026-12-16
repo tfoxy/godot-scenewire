@@ -625,9 +625,8 @@ export interface HarnessServerOptions {
   /** G7e: per-nonce evidence directories. A nonce listed here writes into its own directory
    * (a leg's directory, D10) instead of `<evidenceRoot>/<nonce>`; the same `..` guard applies. */
   evidenceDirs?: Readonly<Record<string, string>>;
-  /** G7e: awaited after a PUT's body is written and before it is answered, so the page's next
-   * step (the web-export receiver quits only after its last PUT is answered) waits for it -- the
-   * compositor screenshot of `compositor-equals-readback` is taken here. */
+  /** Awaited after a PUT's body is written and before it is answered, so the page can wait
+   * for the harness to capture a compositor screenshot. */
   onPut?: (nonce: string, relativePath: string) => Promise<void>;
 }
 
@@ -1022,19 +1021,8 @@ export class HarnessServer {
       return;
     }
     if (statSync(target).isDirectory()) {
-      // G7e: `GET <dir>/?list` answers the directory's files, recursively, as a JSON array of
-      // paths relative to it (sorted) -- how the web-export receiver learns a store's contents.
-      if (!url.searchParams.has("list")) {
-        res.writeHead(403);
-        res.end("directory");
-        return;
-      }
-      const body = Buffer.from(JSON.stringify(listFiles(target)));
-      res.writeHead(200, {
-        "Content-Type": "application/json; charset=utf-8",
-        "Content-Length": String(body.length),
-      });
-      res.end(body);
+      res.writeHead(403);
+      res.end("directory");
       return;
     }
     const st = statSync(target);
@@ -1140,28 +1128,6 @@ function startTicker(ws: ServerWebSocket, hz: number): void {
     setTimeout(tick, Math.max(0, t0 + k * periodMs - performance.now()));
   };
   setTimeout(tick, periodMs);
-}
-
-/** Every file under `root`, recursively, as sorted `/`-joined paths relative to it. WX: one
- * output array and a directory work list, never `push(...spread)` (a spread of a few hundred
- * thousand entries overflows the call stack: CG4's 288k-file store answered `?list` with 500). */
-export function listFiles(root: string): string[] {
-  const out: string[] = [];
-  const dirs: string[] = [""];
-  for (let next = dirs.pop(); next !== undefined; next = dirs.pop()) {
-    const prefix = next;
-    for (const entry of readdirSync(join(root, prefix), {
-      withFileTypes: true,
-    })) {
-      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-      const isDir =
-        entry.isDirectory() ||
-        (entry.isSymbolicLink() && statSync(join(root, rel)).isDirectory());
-      if (isDir) dirs.push(rel);
-      else out.push(rel);
-    }
-  }
-  return out.sort();
 }
 
 function contentTypeFor(path: string): string {

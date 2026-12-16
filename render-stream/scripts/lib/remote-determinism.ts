@@ -8,8 +8,6 @@
 //   pnpm exec tsx --conditions=development render-stream/scripts/lib/remote-determinism.ts \
 //     [--out determinism.json] RUN RUN [RUN...]
 //   ... remote-determinism.ts --digest RUN_DIR --out run.digest.json
-//   either form: [--build-record <web bundle>/build.json ...] (a web pck's build_sha256 is compared
-//   by content, see buildContentMap)
 //
 // A RUN is a run directory or a digest file (R3): `--digest` reduces one run directory to what is
 // compared (every shot's sha256, every masked dump's canonical-form hash, the live-set keys and the
@@ -36,7 +34,6 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import sharp from "../../../packages/browser-harness/src/sharp";
-import { pckContentDigest } from "./godot-pck";
 
 /** Keys whose values differ between two runs of identical rendering by design. */
 export const VOLATILE_KEYS: ReadonlySet<string> = new Set([
@@ -83,30 +80,6 @@ export function mask(value: unknown): unknown {
   return value;
 }
 
-/** R3: mask() plus, for a WEB-EXPORT receiver's dump (applied.json `receiver.kind`), its
- * `process_frame`s: the export fetches the recording asynchronously, so the frame its loop is on when
- * a transaction applies (or a shot is taken) follows load timing -- two repeats on one runner were a
- * frame apart on every transaction (run 39801064520), the only field that differed. Native and gsw
- * receivers keep it compared. */
-export function maskDump(value: unknown): unknown {
-  const m = mask(value);
-  const kind = (value as { receiver?: { kind?: unknown } } | null)?.receiver
-    ?.kind;
-  if (kind !== "web-export") return m;
-  const strip = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(strip);
-    if (v !== null && typeof v === "object")
-      return Object.fromEntries(
-        Object.entries(v as Record<string, unknown>).map(([k, x]) => [
-          k,
-          k === "process_frame" ? "<volatile>" : strip(x),
-        ]),
-      );
-    return v;
-  };
-  return strip(m);
-}
-
 export function parseDump(rel: string, text: string): unknown {
   if (rel.endsWith(".jsonl"))
     return text
@@ -116,85 +89,6 @@ export function parseDump(rel: string, text: string): unknown {
   return JSON.parse(text);
 }
 
-/** R3: a web export's build identity, compared by CONTENT. A web receiver's dumps carry
- * `receiver.build_sha256`, the sha256 of the export's `receiver.pck`. Godot 4.5.1's export writes the
- * same entries with the same bytes on every machine, but their DATA ORDER is nondeterministic (run
- * 39828406894: 16 builds from identical inputs gave two raw digests, the local box a third; same 17
- * entries, sizes and md5s, four class_name scripts reordered). So the raw digest is not a property of
- * what was built, and masking it would hide a real build difference. Instead each run's build records
- * (`--build-record <bundle>/build.json`) map a raw pck sha256 to its content digest
- * (godot-pck.ts pckContentDigest over the sorted path/size/md5 entries), and a dump's build_sha256 is
- * compared as `pck-content:<digest>`. Two builds whose contents differ still disagree (a real
- * disagreement); a raw digest with no record stays compared raw. The raw drift is reported as info
- * (DeterminismReport.build_identity), never as a failure. */
-export type BuildContentMap = Record<string, string>;
-export const BUILD_CONTENT_PREFIX = "pck-content:";
-
-export function buildContentMap(records: unknown[]): BuildContentMap {
-  const map: BuildContentMap = {};
-  for (const r of records) {
-    const pck = (r as { schema?: unknown; pck?: unknown } | null)?.pck as
-      | {
-          sha256?: unknown;
-          content_sha256?: unknown;
-          files?: Array<{ path: string; size: number; md5: string }>;
-        }
-      | undefined;
-    if (
-      (r as { schema?: unknown }).schema !== "render-stream-web-build/1" ||
-      typeof pck?.sha256 !== "string" ||
-      !Array.isArray(pck.files)
-    )
-      throw new Error(
-        "remote-determinism: a --build-record is not a web build.json",
-      );
-    // recomputed from the entry list (a record written before content_sha256 existed still maps)
-    const content = pckContentDigest(pck.files);
-    if (pck.content_sha256 !== undefined && pck.content_sha256 !== content)
-      throw new Error(
-        `remote-determinism: build record ${pck.sha256}: content_sha256 ${String(pck.content_sha256)} is not its entry list's ${content}`,
-      );
-    if (map[pck.sha256] !== undefined && map[pck.sha256] !== content)
-      throw new Error(
-        `remote-determinism: two build records give pck ${pck.sha256} different contents`,
-      );
-    map[pck.sha256] = content;
-  }
-  return map;
-}
-
-/** value with every mapped `build_sha256` replaced by its content digest; `seen` collects the raw
- * and content values substituted. */
-export function substituteBuild(
-  value: unknown,
-  map: BuildContentMap,
-  seen: { raw: Set<string>; content: Set<string> },
-): unknown {
-  if (Array.isArray(value))
-    return value.map((v) => substituteBuild(v, map, seen));
-  if (value !== null && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (
-        k === "build_sha256" &&
-        typeof v === "string" &&
-        map[v] !== undefined
-      ) {
-        seen.raw.add(v);
-        seen.content.add(map[v]);
-        out[k] = `${BUILD_CONTENT_PREFIX}${map[v]}`;
-      } else out[k] = substituteBuild(v, map, seen);
-    }
-    return out;
-  }
-  return value;
-}
-
-/** R3: a run's INPUT directories, never digested or compared. `sources-made/` is the native source
- * runs gate 7 replays (run-gate7.sh --make-sources): a source-cache input, not this run's output. A
- * repeat that hits the cache an earlier repeat published reads the source from the cache instead, so
- * the directory exists in some repeats and not others (run 39815482313: 1881 files on one side only).
- * The sources' own determinism is R2's (the native gates on the same llvmpipe). */
 export const INPUT_DIR = /(^|\/)sources-made\//;
 
 async function walk(
@@ -397,13 +291,6 @@ export interface DeterminismReport {
   }>;
   /** applied.json of a live-set leg: transaction boundaries follow the credit loop, not compared. */
   live_timed: string[];
-  /** web build identity (buildContentMap): raw pck sha256 drift is info; content must agree */
-  build_identity?: {
-    raw: string[][];
-    content: string[][];
-    raw_drift: boolean;
-    content_agree: boolean;
-  };
   shot_rows: Array<{
     path: string;
     agree: boolean;
@@ -448,16 +335,15 @@ const STALL_LEG = /(^|\/)[^/]*(stall|stale-coalesce)[^/]*\//;
 
 /** GRT6: a replay of a recording whose CONTENT follows wall-clock timing on the capturing machine, so
  * two runs record different transactions (not a rendering difference):
- *  - g8ku/pending, g8ku-web/web-pending: GRC_TEXTURE_WORKER_DELAY_MS=250 jobs against the capture's
+ *  - g8ku/pending: GRC_TEXTURE_WORKER_DELAY_MS=250 jobs against the capture's
  *    frame rate decide which textures are still `delivery-pending` at each seq (run 40153318460:
  *    three runners, three pending sets, so the seq-8 shot differs);
  *  - g8l/basis/replay: the replay of the live host's recording, where the lazy uastc variants land
  *    at whichever seq their encodes finish (the same two local NVIDIA runs differ too).
  * Their applied.json (and, for the pending legs, the shots) are listed in live_timed, never compared.
  * The checker still holds each run to its own exact pixel and upload checks. */
-const TIMED_RECORDING_LEG =
-  /^(g8ku\/pending|g8ku-web\/web-pending|g8l\/basis\/replay)\//;
-const TIMED_RECORDING_SHOTS = /^(g8ku\/pending|g8ku-web\/web-pending)\//;
+const TIMED_RECORDING_LEG = /^(g8ku\/pending|g8l\/basis\/replay)\//;
+const TIMED_RECORDING_SHOTS = /^(g8ku\/pending)\//;
 
 /** R3: an ANIMATED live leg (g2c's live-animate, g5f's live-mesh, g55f's live-shader). Each settle
  * shot shows whichever animation frame the credit loop delivered by then, so the shot images
@@ -523,16 +409,10 @@ export interface RunDigest {
   applied_live: string[];
   /** applied.json -> its masked canonical leaves (dumpLeaves), for a disagreement's field report */
   leaves?: Record<string, Record<string, string>>;
-  /** build_sha256 values substituted by their content digest (buildContentMap), sorted */
-  build_raw?: string[];
-  build_content?: string[];
   provenance: DeterminismReport["provenance"][number];
 }
 
-export async function digestRun(
-  run: string,
-  builds: BuildContentMap = {},
-): Promise<RunDigest> {
+export async function digestRun(run: string): Promise<RunDigest> {
   const files = (await walk(run)).sort();
   const d: RunDigest = {
     schema: "render-stream-remote-determinism-digest/1",
@@ -545,7 +425,6 @@ export async function digestRun(
     leaves: {},
     provenance: await provenanceOf(run, files),
   };
-  const seen = { raw: new Set<string>(), content: new Set<string>() };
   for (const rel of files) {
     if (rel.endsWith(".png")) {
       d.png[rel] = sha(await readFile(join(run, rel)));
@@ -559,8 +438,7 @@ export async function digestRun(
       d.dumps[rel] = null;
       continue;
     }
-    v = substituteBuild(v, builds, seen);
-    const canon = canonicalForm(maskDump(v));
+    const canon = canonicalForm(mask(v));
     d.dumps[rel] = sha(JSON.stringify(canon));
     if (SET_STATE.test(rel))
       d.states[rel] = sha(JSON.stringify(sortKeys(mask(v))));
@@ -570,17 +448,12 @@ export async function digestRun(
       else if (d.leaves) d.leaves[rel] = dumpLeaves(canon);
     }
   }
-  if (seen.raw.size > 0) {
-    d.build_raw = [...seen.raw].sort();
-    d.build_content = [...seen.content].sort();
-  }
   return d;
 }
 
 /** A run argument: a run directory (digested here) or a digest file written by --digest. */
 async function loadRun(
   arg: string,
-  builds: BuildContentMap,
 ): Promise<{ digest: RunDigest; dir: string | null }> {
   if (arg.endsWith(".json")) {
     const digest = JSON.parse(await readFile(arg, "utf8")) as RunDigest;
@@ -588,14 +461,11 @@ async function loadRun(
       throw new Error(`${arg}: not a remote-determinism digest`);
     return { digest, dir: null };
   }
-  return { digest: await digestRun(arg, builds), dir: arg };
+  return { digest: await digestRun(arg), dir: arg };
 }
 
-export async function compareRuns(
-  runs: string[],
-  builds: BuildContentMap = {},
-): Promise<DeterminismReport> {
-  const loaded = await Promise.all(runs.map((r) => loadRun(r, builds)));
+export async function compareRuns(runs: string[]): Promise<DeterminismReport> {
+  const loaded = await Promise.all(runs.map((r) => loadRun(r)));
   const digests = loaded.map((l) => l.digest);
   const all = [...new Set(digests.flatMap((d) => d.files))].sort();
   const has = digests.map((d) => new Set(d.files));
@@ -770,18 +640,6 @@ export async function compareRuns(
 
   const shotsBad = shotRows.filter((r) => !r.agree).map((r) => r.path);
   const dumpsBad = dumpRows.filter((r) => !r.agree).map((r) => r.path);
-  let buildIdentity: DeterminismReport["build_identity"];
-  if (digests.some((d) => d.build_raw)) {
-    const raw = digests.map((d) => d.build_raw ?? []);
-    const content = digests.map((d) => d.build_content ?? []);
-    const same = (xs: string[][]) => xs.every((x) => x.join() === xs[0].join());
-    buildIdentity = {
-      raw,
-      content,
-      raw_drift: !same(raw),
-      content_agree: same(content),
-    };
-  }
   return {
     schema: "render-stream-remote-determinism/1",
     runs: runs.length,
@@ -792,8 +650,7 @@ export async function compareRuns(
       provenanceAgree &&
       shotsBad.length === 0 &&
       dumpsBad.length === 0 &&
-      liveSets.every((x) => x.agree) &&
-      (buildIdentity?.content_agree ?? true),
+      liveSets.every((x) => x.agree),
     provenance,
     provenance_agree: provenanceAgree,
     shots: {
@@ -808,7 +665,6 @@ export async function compareRuns(
     },
     live_sets: liveSets,
     live_timed: liveTimed,
-    ...(buildIdentity ? { build_identity: buildIdentity } : {}),
     shot_rows: shotRows,
     dump_rows: dumpRows,
   };
@@ -829,17 +685,9 @@ async function main(argv: string[]): Promise<number> {
   let out: string | null = null;
   const runs: string[] = [];
   let digest: string | null = null;
-  const records: unknown[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--out") out = argv[++i] ?? null;
-    else if (argv[i] === "--build-record") {
-      const f = argv[++i];
-      if (!f) {
-        console.error("remote-determinism: --build-record FILE");
-        return 2;
-      }
-      records.push(JSON.parse(await readFile(f, "utf8")));
-    } else if (argv[i] === "--digest") digest = argv[++i] ?? null;
+    else if (argv[i] === "--digest") digest = argv[++i] ?? null;
     else if (argv[i] === "--") continue;
     else runs.push(argv[i]);
   }
@@ -849,7 +697,7 @@ async function main(argv: string[]): Promise<number> {
       console.error("remote-determinism: --digest RUN_DIR --out FILE.json");
       return 2;
     }
-    const d = await digestRun(digest, buildContentMap(records));
+    const d = await digestRun(digest);
     await writeFile(out, `${JSON.stringify(d)}\n`);
     console.log(
       `remote-determinism: digest of ${digest}: ${Object.keys(d.png).length} shots, ${Object.keys(d.dumps).length} dumps -> ${out}`,
@@ -860,7 +708,7 @@ async function main(argv: string[]): Promise<number> {
     console.error("remote-determinism: give at least two run directories");
     return 2;
   }
-  const r = await compareRuns(runs, buildContentMap(records));
+  const r = await compareRuns(runs);
   if (out) await writeFile(out, `${JSON.stringify(r, null, 2)}\n`);
   for (const [i, p] of r.provenance.entries())
     console.log(
@@ -889,13 +737,6 @@ async function main(argv: string[]): Promise<number> {
         (ls.shared_states !== undefined
           ? `, ${ls.shared_states} states in 2+ runs${ls.inconsistent ? `, rendered two ways: ${ls.inconsistent.join(" ")}` : ""}`
           : ""),
-    );
-  if (r.build_identity)
-    console.log(
-      `build identity: content ${r.build_identity.content_agree ? "agrees" : "DIFFERS"}` +
-        (r.build_identity.raw_drift
-          ? `; raw pck sha256 drifts (info: export order, not content): ${r.build_identity.raw.map((x) => x.map((y) => y.slice(0, 12)).join(",")).join(" | ")}`
-          : "; raw pck sha256 same"),
     );
   if (r.live_timed.length)
     console.log(

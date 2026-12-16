@@ -333,14 +333,8 @@ gs_strip_env_args() {
 
 # G7q/G7wd: GATE7_CREDIT_WINDOW=1..8 in a runner's
 # environment (never an RS_/GRC_ name: those are stripped) runs its live legs at that credit
-# window. A live host (an env word GRC_LIVE_LISTEN=) gets GRC_LIVE_CREDIT_WINDOW_MAX=<window>
-# unless the leg sets it; browser receivers ask for it (lib/legs.sh run_browser_receiver), and
-# g6c's native receivers speak /7 at 2 (lib/gate6c-legs.sh). The default is 2 for gate 7's live
-# runs (run-gate7.sh --live exports it; a browser GATE7_LIVE_KIND implies it) and 1 for the native
-# gates run directly (1, 2, 6 stay on /6, which has no window). Window 1 is always explicit.
-if [ -z "${GATE7_CREDIT_WINDOW:-}" ]; then
-	if [ -n "${GATE7_LIVE_KIND:-}" ]; then GATE7_CREDIT_WINDOW=2; else GATE7_CREDIT_WINDOW=1; fi
-fi
+# The default host credit window is one. Gate 7 can set a different window.
+GATE7_CREDIT_WINDOW="${GATE7_CREDIT_WINDOW:-1}"
 case "$GATE7_CREDIT_WINDOW" in
 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
 *)

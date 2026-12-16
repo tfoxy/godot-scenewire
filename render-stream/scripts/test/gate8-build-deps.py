@@ -9,11 +9,11 @@ no rs-core/latest/gsw-rs for lib/coding-receiver.ts), and g8l without g8t/g8f/g8
 dropped its g8l-<f>-replay-equals-file checks. Per group:
 
   - its checker modules: the lib/ modules check-gate8.ts calls inside `if (run.includes("<g>"))`,
-    with their ./ imports (transitively; gate7-gsw-checks.ts, which only defines the paths, excluded)
+    with their ./ imports (transitively; rs-core-tool.ts, which only defines the paths, excluded)
   - its scripts: the .ts files its run_<g> block (and the run-gate8.sh functions it calls) runs
   - needs rs-core-check: a checker module names RS_CORE_CHECK
   - needs rs-gsw-wasm: a checker module or script loads `"gsw-rs"` from an rs-core build without
-    running build-rs-core.sh itself (gate8-w11-tool.ts, gate8-delivery-tool.ts do)
+    running build-rs-core.sh itself (gate8-w11-tool.ts, client-replay-check.ts do)
   - build-rs-core.sh in its block provides rs-core-check unless --wasm-only, the wasm unless --native-only
   - reads: another group's out dir named in one of its own checker modules (not their imports, which
     are shared helpers: "g8a/late/receiver"); then both share a together set. g8t writes at the run root (receiver/), so no name finds it: its set is by hand.
@@ -29,7 +29,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 LIB = SCRIPTS / "lib"
-DEFINES = LIB / "gate7-gsw-checks.ts"  # defines RS_CORE_CHECK; importing it for other helpers is not a need
+DEFINES = LIB / "rs-core-tool.ts"  # defines RS_CORE_CHECK; importing it for other helpers is not a need
 LABEL = "native-rust-gate8"
 
 

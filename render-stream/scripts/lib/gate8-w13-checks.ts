@@ -34,7 +34,6 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ResourceLine } from "./gate2-checks";
-import { RS_CORE_CHECK } from "./gate7-gsw-checks";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import {
   check,
@@ -50,6 +49,7 @@ import {
   splitRecords,
   validateRecording,
 } from "./render-stream-2";
+import { RS_CORE_CHECK } from "./rs-core-tool";
 
 const EXPERIMENT = resolve(import.meta.dirname, "..", "..");
 const REPO = resolve(EXPERIMENT, "..");

@@ -11,6 +11,8 @@ import {
   type TextureTranscoderOptions,
 } from "../../../packages/render-stream-client/src/index";
 
+import { simulateLifecycle } from "./lifecycle";
+
 interface Mounted {
   client: RenderStreamClient;
   canvas: HTMLCanvasElement;
@@ -27,6 +29,8 @@ const api = {
   ready: true,
   statuses,
   heapAtStart,
+  lastTransactionFrame: 0,
+  simulateLifecycle,
   mount(o: {
     endpoint: RenderStreamEndpoint;
     core: RenderStreamCore;
@@ -38,6 +42,7 @@ const api = {
     viewports?: boolean;
     textureTranscoder?: TextureTranscoderOptions;
     resourceHoldMs?: number;
+    observeTransactions?: boolean;
   }) {
     if (mounted) throw new Error("already mounted");
     const mount = ++mounts;
@@ -54,6 +59,13 @@ const api = {
       viewports: o.viewports,
       textureTranscoder: o.textureTranscoder,
       resourceHoldMs: o.resourceHoldMs,
+      pacingObserver: o.observeTransactions
+        ? {
+            onTransaction: ({ frame }) => {
+              api.lastTransactionFrame = frame;
+            },
+          }
+        : undefined,
       onStatus: (s) => {
         statuses.push({ ...s, t: performance.now(), mount });
         if (s.kind === "connecting" && heapAtStart[mount] === undefined) {

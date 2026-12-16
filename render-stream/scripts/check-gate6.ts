@@ -132,8 +132,7 @@ function parseArgs(argv: string[]): { out: string } {
   return { out: resolve(out) };
 }
 
-/** Gate 6's report for the evidence in `out` (every group that ran), unprinted: the CLI below and
- * gate 7's adapter (lib/gate7-gsw-g6.ts, judging a gsw view of a gate 6 run, G7g) both call it. */
+/** Gate 6's report for the evidence in `out` (every group that ran), before the CLI prints it. */
 export async function buildGate6Report(out: string): Promise<Gate6Report> {
   const legsJson = await readJson<{ groups_run?: string[] }>(
     join(out, "legs.json"),

@@ -17,6 +17,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { decodePngRgba } from "./gate-minus1-checks";
+import { type G8aCheck, check as gateCheck } from "./gate8-adopt-checks";
 import {
   compareWorkerRecordings,
   type G8tCheck,
@@ -789,4 +790,48 @@ export async function runG8f(
     shot_diffs,
     workers,
   };
+}
+
+/** Check the WASM texture fallback and its evidence through the production client. */
+export async function floatTextureClientCheck(
+  root: string,
+  carried: string[],
+): Promise<G8aCheck> {
+  const problems: string[] = [];
+  const rows: string[] = [];
+  if (carried.length === 0)
+    problems.push("the native fixture carried no floats");
+  for (const leg of ["client", "client-patch", "client-plain"]) {
+    const dir = join(root, "g8f", "client-run", leg);
+    const applied = await readJson<{
+      float_quantized?: string[];
+      caveats?: string[];
+    }>(join(dir, "applied.json"));
+    if (
+      (await readText(join(dir, "exit-code.txt")))?.trim() !== "0" ||
+      !applied
+    ) {
+      problems.push(`${leg}: missing successful browser replay evidence`);
+      continue;
+    }
+    const plain = leg === "client-plain";
+    const wantFormats = plain ? [] : [...carried].sort();
+    const wantCaveats = plain ? [] : ["float-texture-quantized"];
+    if (
+      JSON.stringify(applied.float_quantized) !== JSON.stringify(wantFormats) ||
+      JSON.stringify(applied.caveats) !== JSON.stringify(wantCaveats)
+    )
+      problems.push(
+        `${leg}: quantized ${JSON.stringify(applied.float_quantized)}, caveats ${JSON.stringify(applied.caveats)}`,
+      );
+    rows.push(
+      `${leg}: ${applied.float_quantized?.length ?? 0} quantized formats`,
+    );
+  }
+  return gateCheck(
+    "float-texture-quantized-client",
+    "the browser client reports exactly the float formats carried by the full and patch captures as quantized, and the control capture has no caveat",
+    problems,
+    rows.join("; "),
+  );
 }

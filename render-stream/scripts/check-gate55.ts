@@ -237,7 +237,7 @@ async function main(): Promise<void> {
       criterion: `leg group ${group} ran`,
       passed: false,
       status: "not-run",
-      detail: `run-gate55.sh --legs did not include ${group}`,
+      detail: `${group} was not in --legs`,
       evidence: [],
     });
   report.gate_passed =

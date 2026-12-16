@@ -1,12 +1,12 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { JudgeTimeout, judgeSpawnSync } from "../lib/gate7-judge-child";
-import { GATE7B_GATES, runChecker } from "../lib/gate7b-adapters";
+import { timeJudge } from "../lib/gate7-judge-timing";
 import { phaseHeartbeat } from "../lib/phase-heartbeat";
 import {
   makeSelfTestTempDir,
@@ -14,7 +14,6 @@ import {
 } from "../lib/self-test-temp";
 
 const root = makeSelfTestTempDir(join(tmpdir(), "g7-judge-timeout-"));
-const oldPath = process.env.PATH;
 const oldOut = process.env.RS_JUDGE_OUT;
 const oldHeartbeat = process.env.RS_PHASE_LOG;
 const markers: string[] = [];
@@ -49,41 +48,26 @@ const assertDead = async (path: string) => {
   );
 };
 try {
-  const bin = join(root, "bin");
-  const out = join(root, "job", "g7-web-rust", "run");
-  const view = join(out, "gate6", "web-view");
-  mkdirSync(bin);
-  mkdirSync(view, { recursive: true });
-  const grandchild = pidMarker("grandchild");
-  // Both the immediate checker and its background grandchild must be killed.
-  writeFileSync(
-    join(bin, "mise"),
-    `#!/bin/bash\nsleep 30 &\necho $! >'${grandchild}'\nwait\nprintf '{"gate_passed":true,"checks":[],"legs":{}}' >"${view}/result.json"\n`,
-  );
-  chmodSync(join(bin, "mise"), 0o755);
-  process.env.PATH = `${bin}:${oldPath}`;
-  process.env.RS_JUDGE_OUT = out;
+  const out = join(root, "job", "g7-test", "run");
+  const view = join(out, "test-view");
+
   process.env.RS_PHASE_LOG = join(root, "heartbeat.log");
+  const grandchild = pidMarker("grandchild");
   await assert.rejects(
-    runChecker(GATE7B_GATES.find((def) => def.group === "g7-6")!, view, 200),
-    (error) => {
-      assert.ok(error instanceof JudgeTimeout);
-      assert.equal(error.status, "judge-timeout");
-      assert.equal(error.child.group, "g7-6");
-      assert.equal(error.child.view, view);
-      assert.equal(error.child.checker, "check-gate6.ts");
-      return true;
-    },
+    timeJudge(out, "checker", { view }, async () =>
+      judgeSpawnSync(
+        "bash",
+        ["-c", `sleep 30 & echo $! > "${grandchild}"; wait`],
+        { encoding: "utf8" },
+        { group: "g7-test", view, checker: "synthetic checker" },
+        out,
+        200,
+      ),
+    ),
+    JudgeTimeout,
   );
-  const marker = JSON.parse(
-    readFileSync(join(out, "judge-timeout.json"), "utf8"),
-  );
-  assert.equal(marker.status, "judge-timeout");
-  assert.equal(marker.checker, "check-gate6.ts");
   await assertDead(grandchild);
-  console.log(
-    "PASS sleeping checker: named judge-timeout and killed process group",
-  );
+  console.log("PASS sleeping checker reports timeout and kills process group");
 
   delete process.env.RS_JUDGE_OUT;
   if (!process.argv.includes("--external-only")) {
@@ -167,7 +151,7 @@ judgeSpawnSync("bash", ["-c", ${JSON.stringify(externalCommand)}], { encoding: "
   writeFileSync(
     join(job, "plan.json"),
     JSON.stringify({
-      runs: [{ id: "g7-web-rust", phase: "g7" }],
+      runs: [{ id: "g7-test", phase: "g7" }],
       skipped_targets: [],
       sabotage: false,
       tier: "full",
@@ -184,7 +168,7 @@ judgeSpawnSync("bash", ["-c", ${JSON.stringify(externalCommand)}], { encoding: "
     readFileSync(join(job, "validate-summary.json"), "utf8"),
   ).runs[0];
   assert.equal(row.rc, "judge-timeout", "missing rc must retain timeout cause");
-  assert.equal(row.judge_timeouts[0].checker, "check-gate6.ts");
+  assert.equal(row.judge_timeouts[0].checker, "synthetic checker");
   const fold = spawnSync(
     "python3",
     [
@@ -192,9 +176,9 @@ judgeSpawnSync("bash", ["-c", ${JSON.stringify(externalCommand)}], { encoding: "
       `import importlib.util, json, sys
 spec=importlib.util.spec_from_file_location('summary', sys.argv[1]); m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 r=json.load(open(sys.argv[2]))['runs'][0]
-f=m.fold_shards([r], {'g7-web-rust':2})[0]
+f=m.fold_shards([r], {'g7-test':2})[0]
 assert f['rc']=='judge-timeout' and f['missing_shards']==1
-assert f['judge_timeouts'][0]['checker']=='check-gate6.ts'
+assert f['judge_timeouts'][0]['checker']=='synthetic checker'
 `,
       summaryScript,
       join(job, "validate-summary.json"),
@@ -210,8 +194,8 @@ assert f['judge_timeouts'][0]['checker']=='check-gate6.ts'
   phaseHeartbeat("leg", "end", "gate6/receiver exit=0");
   const heartbeats = readFileSync(join(root, "heartbeat.log"), "utf8");
   assert.match(heartbeats, /\d{4}-\d\d-\d\dT.*leg start gate6\/receiver/);
-  assert.match(heartbeats, /judge\/runChecker start/);
-  assert.match(heartbeats, /judge\/runChecker end/);
+  assert.match(heartbeats, /judge\/checker start/);
+  assert.match(heartbeats, /judge\/checker end/);
   console.log(
     "PASS timestamped leg and judge heartbeats bypass redirected runner output",
   );
@@ -232,7 +216,6 @@ assert f['judge_timeouts'][0]['checker']=='check-gate6.ts'
     }
   }
   for (const [key, value] of [
-    ["PATH", oldPath],
     ["RS_JUDGE_OUT", oldOut],
     ["RS_PHASE_LOG", oldHeartbeat],
   ]) {

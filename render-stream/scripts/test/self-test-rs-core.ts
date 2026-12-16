@@ -18,7 +18,7 @@
 //    same state sha256 (TypeScript side: sha256 of `JSON.stringify` of the transaction exactly as
 //    `resolveRecording` builds it) and the same unsupported list.
 // 3. On a mismatch writes both canonical JSONs of the first mismatching transaction under
-//    artifacts/render-stream/gate7/g7x/self-test-rs-core/ and fails.
+//    the input index's sibling diff/ directory and fails.
 // 4. --goldens: also runs `rs-core-check goldens` (golden-2 ... golden-8) and judges
 //    self-test-rs2.ts's unknown-item-skip cases with both decoders.
 //
@@ -32,17 +32,22 @@ import { fileURLToPath } from "node:url";
 import {
   applyTransaction,
   createRecordingValidator,
+  createRs13Unpredictor,
   decodeRecord,
   emptyResolvedState,
   type ResolvedState,
   type ResolvedTransaction,
+  rawRecordBlock,
   setHashImpl,
   sortedResolvedCanvases,
   sortedResolvedItems,
   sortedResolvedMaterials,
   sortedResolvedMeshes,
+  sortedResolvedMultimeshes,
+  sortedResolvedParticles,
   sortedResolvedShaders,
   sortedResolvedTextures,
+  sortedResolvedViewports,
   splitRecords,
   validateRecording,
 } from "../lib/render-stream-2";
@@ -59,7 +64,7 @@ const OUT_DIR = join(
   "artifacts/render-stream/gate7/g7x/self-test-rs-core",
 );
 
-type Version = 2 | 3 | 4 | 5 | 6 | 8 | 9 | 10;
+type Version = 2 | 3 | 4 | 5 | 6 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16;
 
 interface NativeLine {
   index?: number;
@@ -72,9 +77,18 @@ interface NativeLine {
   error?: string;
 }
 
+// These capture faults change payloads without advancing their versions. Both decoders must
+// reject the same record after agreeing on the valid prefix.
+const expectedRejections: Readonly<Record<string, string>> = {
+  "gate8-g8mm-sabotage-perturb-instance-capture-recording": "multimesh-version",
+  "gate8-g8pt-sabotage-perturb-seed-capture-recording": "particles-version",
+};
+
+let passed = 0;
 let failures = 0;
 function expect(name: string, ok: boolean, detail = ""): void {
-  if (!ok) failures++;
+  if (ok) passed++;
+  else failures++;
   console.log(
     `${ok ? "ok  " : "FAIL"} ${name}${ok || !detail ? "" : `: ${detail}`}`,
   );
@@ -123,18 +137,15 @@ function versionOf(data: Uint8Array): Version | null {
   return versionOfMagicByte(data[3]);
 }
 
-// Byte 3 of the magic is the stream version as one uppercase hex digit from /10 on ('8' is 8,
-// 'A' is 10). The legs that record at /8 and /10 (gate 5.5 screen, vertex and time) land in a
-// source run beside the /6 ones, so the recordings this test sees are /2../6 and /8../10.
-// /7 is live-transport-only, and /11+ has no source-run capture here.
+// Gate 7 diffs the file captures through /16. /7 was a live-only version.
 function versionOfMagicByte(byte: number): Version | null {
   const v =
     byte >= 0x30 && byte <= 0x39
       ? byte - 0x30
-      : byte >= 0x41 && byte <= 0x46
+      : byte >= 0x41 && byte <= 0x47
         ? byte - 0x41 + 10
         : -1;
-  return (v >= 2 && v <= 6) || (v >= 8 && v <= 10) ? (v as Version) : null;
+  return (v >= 2 && v <= 6) || (v >= 8 && v <= 16) ? (v as Version) : null;
 }
 
 // One element of resolveRecording(data, version).transactions, built exactly as it builds it.
@@ -143,6 +154,7 @@ function resolvedTransaction(
   state: ResolvedState,
   version: Version,
   blocks: number[][],
+  unsupported: ResolvedTransaction["state"]["unsupported"],
 ): ResolvedTransaction {
   return {
     seq: meta.seq,
@@ -151,7 +163,7 @@ function resolvedTransaction(
     state: {
       status: meta.status,
       failures: meta.failures,
-      unsupported: meta.unsupported,
+      unsupported,
       ...(meta.unknown_items !== undefined
         ? { unknown_items: meta.unknown_items }
         : {}),
@@ -169,6 +181,15 @@ function resolvedTransaction(
             shaders: sortedResolvedShaders(state),
             materials: sortedResolvedMaterials(state),
           }
+        : {}),
+      ...(state.multimeshes.size
+        ? { multimeshes: sortedResolvedMultimeshes(state) }
+        : {}),
+      ...(state.particles.size
+        ? { particles: sortedResolvedParticles(state) }
+        : {}),
+      ...(state.viewports.size
+        ? { viewports: sortedResolvedViewports(state) }
         : {}),
     },
   };
@@ -265,7 +286,7 @@ function checkInput(
   const version = versionOf(data);
   if (version === null) {
     expect(
-      `${name}: recording has a render-stream/2..6 or /8../10 magic`,
+      `${name}: recording has a render-stream/2..6 or /8../16 magic`,
       false,
     );
     return;
@@ -283,9 +304,12 @@ function checkInput(
     validator.errors?.[0] ?? "",
   );
   const nativeError = nativeLines.find((l) => l.error !== undefined);
+  const expectedRejection = expectedRejections[name];
   expect(
-    `${name}: rs-core-check diff accepted every record`,
-    nativeError === undefined,
+    `${name}: rs-core-check diff ${expectedRejection ? `rejected ${expectedRejection}` : "accepted every record"}`,
+    expectedRejection
+      ? nativeError?.error?.startsWith(`${expectedRejection}:`) === true
+      : nativeError === undefined,
     nativeError?.error ?? "",
   );
   const byIndex = new Map<number, NativeLine>();
@@ -293,19 +317,28 @@ function checkInput(
     if (l.index !== undefined) byIndex.set(l.index, l);
 
   let state = emptyResolvedState();
+  let unsupported: ResolvedTransaction["state"]["unsupported"] = [];
+  const unpredictor = version >= 13 ? createRs13Unpredictor() : null;
   let transactions = 0;
   let mismatches = 0;
   let recordMismatches = 0;
   let firstMismatchWritten = false;
+  let rejected = false;
   for (let i = 0; i < records.length; i++) {
     if (i > 0 && validator.errors === null) {
       const errors = validator.accept(i);
       if (errors !== undefined) {
-        expect(
-          `${name}: the TypeScript validator accepts record ${i}`,
-          false,
-          errors[0],
-        );
+        const rejection = `${expectedRejection}: record at offset ${records[i].offset}:`;
+        rejected =
+          Boolean(expectedRejection) &&
+          errors[0].startsWith(rejection) &&
+          nativeError?.error?.startsWith(rejection) === true;
+        if (!rejected)
+          expect(
+            `${name}: the TypeScript validator accepts record ${i}`,
+            false,
+            errors[0],
+          );
         break;
       }
     }
@@ -327,19 +360,41 @@ function checkInput(
     }
     const meta = decoded.record.meta;
     if (meta.type !== "transaction") continue;
-    state = applyTransaction(state, meta, decoded.record.blocks as number[][]);
+    let raw = records[i];
+    let blocks = decoded.record.blocks as number[][];
+    if (unpredictor) {
+      const plain = unpredictor.transaction(raw, meta);
+      if ("error" in plain) {
+        expect(`${name}: reconstruct record ${i}`, false, plain.error);
+        break;
+      }
+      raw = plain.raw;
+      const resolved = decodeRecord(raw, version, { recordDigest: "deferred" });
+      if (!resolved.record) {
+        expect(
+          `${name}: decode reconstructed record ${i}`,
+          false,
+          resolved.errors[0],
+        );
+        break;
+      }
+      blocks = resolved.record.blocks as number[][];
+    }
+    state = applyTransaction(
+      state,
+      meta,
+      blocks,
+      version >= 11 ? rawRecordBlock(raw, 7) : undefined,
+      version >= 11 ? rawRecordBlock(raw, 8) : undefined,
+    );
+    if (meta.unsupported !== null) unsupported = meta.unsupported;
     transactions++;
     const text = JSON.stringify(
-      resolvedTransaction(
-        meta,
-        state,
-        version,
-        decoded.record.blocks as number[][],
-      ),
+      resolvedTransaction(meta, state, version, blocks, unsupported),
     );
     const stateSha = sha256Hex(text);
     const unsupportedEqual =
-      JSON.stringify(meta.unsupported) ===
+      JSON.stringify(unsupported) ===
       JSON.stringify(native?.unsupported ?? null);
     if (
       native?.seq !== meta.seq ||
@@ -349,8 +404,11 @@ function checkInput(
       mismatches++;
       if (!firstMismatchWritten) {
         firstMismatchWritten = true;
-        mkdirSync(OUT_DIR, { recursive: true });
-        const base = join(OUT_DIR, `${name}-seq${meta.seq}`);
+        const base = join(
+          dirname(inputsPath),
+          "diff",
+          `${name}-seq${meta.seq}`,
+        );
         writeFileSync(`${base}.ts.json`, text);
         writeFileSync(
           `${base}.rs.json`,
@@ -364,7 +422,9 @@ function checkInput(
       }
     }
   }
-  if (validator.errors === null) {
+  if (expectedRejection) {
+    expect(`${name}: both validators reject the same record`, rejected);
+  } else if (validator.errors === null) {
     const finish = validator.finish();
     expect(
       `${name}: the TypeScript validator finishes clean`,
@@ -387,8 +447,7 @@ function checkInput(
   );
 }
 
-// The magic gate: /8 and /10 source recordings (gate 5.5 screen, vertex, time) are accepted,
-// anything that is not a known GRS<version> header is still refused.
+// Accept the restored gates' file versions and reject unrecognized recording headers.
 function magicCases(): void {
   const magic = (b3: number, head = [0x47, 0x52, 0x53]) =>
     new Uint8Array([...head, b3, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -396,6 +455,7 @@ function magicCases(): void {
     ["GRS6", magic(0x36), 6],
     ["GRS8 (screen, vertex)", magic(0x38), 8],
     ["GRSA (time)", magic(0x41), 10],
+    ["GRSG (viewports)", magic(0x47), 16],
     ["GRS7 (live-transport-only)", magic(0x37), null],
     ["GRSZ", magic(0x5a), null],
     ["garbage magic", magic(0x36, [0x00, 0x01, 0x02]), null],
@@ -435,7 +495,8 @@ function main(): void {
       "inputs.json is render-stream-gate7-bench-inputs/1",
       index.schema === "render-stream-gate7-bench-inputs/1",
     );
-    const diffDir = join(OUT_DIR, "diff");
+    expect("inputs.json lists source recordings", index.inputs.length > 0);
+    const diffDir = join(dirname(inputsPath), "diff");
     mkdirSync(diffDir, { recursive: true });
     const run = spawnSync(
       cli,
@@ -444,6 +505,12 @@ function main(): void {
     );
     process.stdout.write(run.stdout);
     process.stderr.write(run.stderr);
+    const expectedExit = index.inputs.some(
+      ({ name }) => expectedRejections[name],
+    )
+      ? 1
+      : 0;
+    expect("rs-core-check diff completed", run.status === expectedExit);
     for (const input of index.inputs) {
       const jsonl = join(diffDir, `${input.name}.jsonl`);
       const lines: NativeLine[] = existsSync(jsonl)
@@ -485,7 +552,7 @@ function main(): void {
   }
 
   console.log(
-    `\nself-test-rs-core: ${failures === 0 ? "all checks passed" : `${failures} check(s) FAILED`}`,
+    `\nself-test-rs-core: ${failures === 0 ? `all checks passed (${passed})` : `${passed} passed, ${failures} FAILED`}`,
   );
   if (failures > 0) process.exitCode = 1;
 }

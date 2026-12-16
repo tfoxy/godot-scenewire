@@ -3,7 +3,7 @@ extends RefCounted
 ## The receiver's only core: decode, validation, resolve
 ## and apply run in the shared Rust core (render-stream/rs-core) through the native
 ## GDExtension adapter `RsCore` (receiver/ext/: rs-core-capi plus a C++ shim over raw
-## gdextension_interface.h; the web export loads the same adapter as a dlink side module). It was
+## gdextension_interface.h). It was
 ## the default from G7xd; G7gd (2026-10-21, user decision, D34 amended) removed the GDScript
 ## decoder and applier it once stood in for.
 ##
@@ -131,13 +131,6 @@ func accept_session(data: PackedByteArray, offset: int, version: int) -> Diction
 func set_delivery(texture_encodings: String, gpu_formats: String) -> String:
 	var refused: String = _core.call("set_delivery", texture_encodings, gpu_formats)
 	return refused
-
-
-## G8kwh: the web export's upload rules: WebGL's BC alignment rule in D3 (the core's
-## bc_aligned_only), and a KTX2 transcode whose target family the receiver did not state (or BC at a
-## size that is not 4-aligned) fails as a transcode does, so the entry falls back (Q3).
-func set_webgl_rules(on: bool) -> void:
-	_core.call("set_webgl_rules", on)
 
 
 ## `upgrade` (true) refetches when a preferred variant appears
@@ -306,8 +299,6 @@ func apply_state(cache: RsResourceCache) -> Dictionary:
 	stats["unsupported_commands"] = unsupported_commands
 	# G7b's web-only index-region refusals: the GDScript applier's (G7gd removed it); the core's
 	# executor never refuses one, so always empty.
-	var mesh_web_refused: Array[Dictionary] = []
-	stats["mesh_web_refused"] = mesh_web_refused
 	rs_calls += RsWire.as_int(stats["rs_calls"])
 	_counters_frame = -1
 	return stats

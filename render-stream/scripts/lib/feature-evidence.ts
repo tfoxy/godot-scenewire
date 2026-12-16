@@ -885,15 +885,15 @@ export const FEATURE_ENTRIES: FeatureEntry[] = [
   {
     id: "control.browser-receivers",
     kind: "control",
-    name: "web export and GSW canvas receivers",
+    name: "GSW canvas receiver",
     status: "unobserved",
     reason: null,
     exactness: null,
     evidence: [],
     owner:
-      "gate 7: own pacing, suspension, startup and memory gates, own manifests (render-stream-features/2)",
+      "gate 7: pacing, suspension, startup, memory and a render-stream-features/2 manifest",
     notes:
-      "gate 6's fixtures, expectations and render-stream-report/1 are their conformance and measurement baseline.",
+      "gate 6's fixtures, expectations and render-stream-report/1 are the conformance and measurement baseline.",
   },
   {
     id: "control.arm-on-first-subscriber",

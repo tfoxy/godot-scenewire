@@ -31,7 +31,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { RS_CORE_CHECK } from "./gate7-gsw-checks";
 import { gateJudgeSpawnSync as spawnSync } from "./gate7-judge-child";
 import { type G8aCheck, skipped } from "./gate8-adopt-checks";
 import {
@@ -41,6 +40,7 @@ import {
   splitRecords,
   validateRecording,
 } from "./render-stream-2";
+import { RS_CORE_CHECK } from "./rs-core-tool";
 
 const REQUEST: ItemMetaRequest = {
   fields: ["class", "script", "scene", "path"],

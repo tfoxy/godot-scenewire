@@ -1,15 +1,13 @@
-// Gate 8 g8vl checks (VS4: render-stream/16 viewport surfaces served LIVE to a browser receiver, and
-// the client's `viewports` option). run-gate8.sh run_g8vl writes, under g8vl/ (browser legs only:
-// `run-gate7.sh --live --legs g7-vp` sets GATE7_LIVE_KIND, without it the group leaves
-// skipped.txt):
+// Gate 8 g8vl checks (VS4: render-stream/16 viewport surfaces served LIVE to a production browser
+// client, and its `viewports` option). run-gate8.sh --legs g8vl writes:
 //
 //   reference/capture   a rendered /16 file-sink capture of the born fixture: its own Godot shots
 //                       (shots/step-<k>.png) and steps.jsonl, the same capture g8vp's born-rendered is
 //   on/host             a headless live host at /16 (GRC_STREAM_VERSION=16, res://born.tscn)
-//   on/receiver         a browser GSW receiver at RS_RECEIVER_PROTOCOL=16 (render-stream.16 offered
-//                       alone), the default client (`viewports` on); shots/final.png, applied.json
-//   client-off/{host,receiver}  the same with RS_RECEIVER_VIEWPORTS=off (the client's
-//                       `viewports: false`)
+//   on/receiver         the production client at /16 (render-stream.16 offered alone),
+//                       with viewports on. Writes final.png and client-check.json.
+//   client-off/{host,receiver}  the same with `viewports: false`
+//   sabotage-viewports-on     the client-off control with viewports enabled
 //   late/{host,receiver}  (VS5) a headless live host loaded into standby (GRC_ADOPT=arm) and armed
 //                       through RenderStreamCapture.arm() at frame K: its viewports and proxies are
 //                       adopted, not created
@@ -18,27 +16,29 @@
 //
 // Checks:
 //   vp-live        the on leg's host and receiver exited 0, the receiver spoke render-stream/16 to the
-//                  end record with every surface built (surfaces_rendered > 0, surfaces_skipped 0),
+//                  end record with every surface built (surfacesRendered > 0, surfacesSkipped 0),
 //                  its final shot equals the rendered Godot reference's last step shot within
-//                  fixtures/viewport-scene/expected.json's reference regions (the file legs' vp-reference
-//                  budget: the scene is static from its last step, so the final live state is that
-//                  step's), and (VS5) the host's stream.gate8.viewports and adopt_stats match the
+//                  fixtures/viewport-scene/expected.json's reference regions. The scene is static
+//                  after its last step. The host's stream.gate8.viewports and adopt_stats match the
 //                  file leg of the same arm and host (expected.json account: born)
 //   vp-live-late, vp-live-rendered, vp-live-late-rendered  (VS5) the same for the late, rendered and
 //                  late-rendered legs, each host judged against its file twin's account (late,
 //                  born-rendered, late-rendered): the late hosts adopted the scene's viewports, and
 //                  their shots take expected.json's reference.late classes (the popup region:
-//                  subwindow residue), as vp-reference's late file legs do
+//                  subwindow residue)
 //   vp-client-off  the client-off leg's receiver, built with viewports off, applied the whole stream
-//                  and built no surface pass (surfaces_rendered 0, surfaces_allocated 0,
-//                  surfaces_skipped > 0): the final shot differs from the on leg's in the regions
+//                  and built no surface pass (surfacesRendered 0, surfacesAllocated 0,
+//                  surfacesSkipped > 0): the final shot differs from the on leg's in the regions
 //                  surfaces feed (client_off.differs) and equals it elsewhere (client_off.same)
 //
 // The pure helpers are exported so scripts/test/self-test-gate8-vl.ts drives them on synthetic
 // evidence.
 
-import { existsSync } from "node:fs";
 import { join } from "node:path";
+import type {
+  RenderStreamStats,
+  RenderStreamStatus,
+} from "../../../packages/render-stream-client/src/loop";
 
 import { decodePngRgba } from "./gate-minus1-checks";
 import {
@@ -101,19 +101,26 @@ export type VlExpected = VpExpected & { client_off?: VlClientOff };
 
 export interface VlSurfaces {
   viewports?: boolean;
-  surfaces_rendered?: number;
-  surfaces_skipped?: number;
-  surfaces_unchanged?: number;
-  surfaces_allocated?: number;
-  surface_pixels?: number;
+  surfacesRendered?: number;
+  surfacesSkipped?: number;
+  surfacesUnchanged?: number;
+  surfacesAllocated?: number;
+  surfacePixels?: number;
 }
 
-/** What a receiver leg's applied.json says (the keys the checks read). */
-export interface VlApplied {
-  status?: string;
-  receiver?: { protocol?: string };
-  end_seen?: boolean;
-  live?: { gsw?: { surfaces?: VlSurfaces } } | null;
+/** Fields read from the production client's live check report. */
+export interface VlClientReport {
+  schema?: string;
+  origin?: string;
+  provenance?: { ok?: boolean };
+  page_harness_inputs?: string[];
+  subprotocol?: string;
+  socket_errors?: string[];
+  statuses?: RenderStreamStatus[];
+  ended?: boolean;
+  first_frame?: boolean;
+  viewports?: "on" | "off";
+  stats?: VlSurfaces & Pick<RenderStreamStats, "resources">;
 }
 
 const num = (v: number | undefined) => (typeof v === "number" ? v : 0);
@@ -123,63 +130,58 @@ export function runProblems(
   leg: string,
   hostExit: string | undefined,
   recvExit: string | undefined,
-  browser: boolean,
-  applied: VlApplied | null | undefined,
+  client: VlClientReport | null | undefined,
 ): string[] {
   const problems: string[] = [];
   if (hostExit !== "0")
     problems.push(`${leg}/host: exit ${hostExit ?? "missing"}`);
   if (recvExit !== "0")
     problems.push(`${leg}/receiver: exit ${recvExit ?? "missing"}`);
-  if (!browser)
-    problems.push(`${leg}/receiver: no page-config.json (not a browser leg)`);
-  if (applied == null) {
-    problems.push(`${leg}/receiver: no applied.json`);
+  if (client?.schema !== "render-stream-client-check/1") {
+    problems.push(`${leg}/receiver: no production client report`);
     return problems;
   }
-  if (applied.status !== "ok")
-    problems.push(`${leg}/receiver: status ${applied.status ?? "missing"}`);
-  if (applied.receiver?.protocol !== "render-stream/16")
+  if (client.subprotocol !== "render-stream.16")
     problems.push(
-      `${leg}/receiver: spoke ${applied.receiver?.protocol ?? "nothing"}, not render-stream/16`,
+      `${leg}/receiver: spoke ${client.subprotocol ?? "nothing"}, expected render-stream.16`,
     );
-  if (applied.end_seen !== true)
+  if (client.first_frame !== true)
+    problems.push(`${leg}/receiver: no first frame rendered`);
+  if (client.ended !== true)
     problems.push(`${leg}/receiver: no end record seen`);
   return problems;
 }
 
 /** vp-live's surface-counter problems. */
 export function liveSurfaceProblems(s: VlSurfaces | undefined): string[] {
-  if (!s) return ["applied.json has no live.gsw.surfaces block"];
+  if (!s) return ["client-check.json has no surface stats"];
   const problems: string[] = [];
   if (s.viewports !== true)
     problems.push(`viewports ${s.viewports}, expected on`);
-  if (num(s.surfaces_rendered) === 0)
-    problems.push("no surface pass was rendered (surfaces_rendered 0)");
-  if (num(s.surfaces_skipped) !== 0)
-    problems.push(`surfaces_skipped ${s.surfaces_skipped} with viewports on`);
-  if (num(s.surfaces_allocated) === 0)
-    problems.push("no surface target was allocated (surfaces_allocated 0)");
+  if (num(s.surfacesRendered) === 0)
+    problems.push("no surface pass was rendered (surfacesRendered 0)");
+  if (num(s.surfacesSkipped) !== 0)
+    problems.push(`surfacesSkipped ${s.surfacesSkipped} with viewports on`);
+  if (num(s.surfacesAllocated) === 0)
+    problems.push("no surface target was allocated (surfacesAllocated 0)");
   return problems;
 }
 
 /** vp-client-off's surface-counter problems. */
 export function offSurfaceProblems(s: VlSurfaces | undefined): string[] {
-  if (!s) return ["applied.json has no live.gsw.surfaces block"];
+  if (!s) return ["client-check.json has no surface stats"];
   const problems: string[] = [];
   if (s.viewports !== false)
     problems.push(`viewports ${s.viewports}, expected off`);
-  if (num(s.surfaces_skipped) === 0)
+  if (num(s.surfacesSkipped) === 0)
     problems.push(
-      "no surface was skipped (surfaces_skipped 0): the option did not reach the core",
+      "no surface was skipped (surfacesSkipped 0): the option did not reach the core",
     );
-  if (num(s.surfaces_rendered) !== 0)
+  if (num(s.surfacesRendered) !== 0)
+    problems.push(`surfacesRendered ${s.surfacesRendered} with viewports off`);
+  if (num(s.surfacesAllocated) !== 0)
     problems.push(
-      `surfaces_rendered ${s.surfaces_rendered} with viewports off`,
-    );
-  if (num(s.surfaces_allocated) !== 0)
-    problems.push(
-      `surfaces_allocated ${s.surfaces_allocated} with viewports off`,
+      `surfacesAllocated ${s.surfacesAllocated} with viewports off`,
     );
   return problems;
 }
@@ -249,12 +251,22 @@ export function clientOffShotProblems(
 
 async function leg(g: string, name: string) {
   const dir = join(g, name);
+  const client = await readJson<VlClientReport>(
+    join(dir, "receiver", "client-check.json"),
+  );
   return {
+    client,
+    surfaces: client?.stats && {
+      viewports: client.viewports === "on",
+      surfacesRendered: client.stats.surfacesRendered,
+      surfacesSkipped: client.stats.surfacesSkipped,
+      surfacesUnchanged: client.stats.surfacesUnchanged,
+      surfacesAllocated: client.stats.surfacesAllocated,
+      surfacePixels: client.stats.surfacePixels,
+    },
     hostExit: (await readText(join(dir, "host", "exit-code.txt")))?.trim(),
     recvExit: (await readText(join(dir, "receiver", "exit-code.txt")))?.trim(),
-    browser: existsSync(join(dir, "receiver", "page-config.json")),
-    applied: await readJson<VlApplied>(join(dir, "receiver", "applied.json")),
-    shot: await decodePngRgba(join(dir, "receiver", "shots", "final.png")),
+    shot: await decodePngRgba(join(dir, "receiver", "final.png")),
     hostResult: await readJson<VpResult>(
       join(dir, "host", "evidence", "result.json"),
     ),
@@ -286,15 +298,9 @@ export async function runG8vl(
     const l = spec.leg === "on" ? on : await leg(g, spec.leg);
     let problems: string[] | null = null;
     let detail = "";
-    if (l.applied != null || l.hostExit !== undefined) {
-      problems = runProblems(
-        spec.leg,
-        l.hostExit,
-        l.recvExit,
-        l.browser,
-        l.applied,
-      );
-      problems.push(...liveSurfaceProblems(l.applied?.live?.gsw?.surfaces));
+    if (l.client != null || l.hostExit !== undefined) {
+      problems = runProblems(spec.leg, l.hostExit, l.recvExit, l.client);
+      problems.push(...liveSurfaceProblems(l.surfaces));
       problems.push(
         ...accountProblems(
           l.hostResult ?? null,
@@ -304,8 +310,7 @@ export async function runG8vl(
         ).map((p) => `${spec.leg}/host: ${p}`),
       );
       if (!ex.reference) problems.push("expected.json has no reference block");
-      else if (!l.shot)
-        problems.push(`${spec.leg}/receiver/shots/final.png missing`);
+      else if (!l.shot) problems.push(`${spec.leg}/receiver/final.png missing`);
       else if (!ref)
         problems.push("reference/capture has no shot of its last step");
       else {
@@ -316,15 +321,14 @@ export async function runG8vl(
         problems.push(...r.problems);
         report[`${spec.id.replaceAll("-", "_")}`] = r.rows;
       }
-      report[spec.leg === "on" ? "on" : spec.leg] =
-        l.applied?.live?.gsw?.surfaces ?? null;
+      report[spec.leg === "on" ? "on" : spec.leg] = l.surfaces ?? null;
       const vp = l.hostResult?.stream?.gate8?.viewports;
-      detail = `final shot against reference step ${last}; host created ${vp?.created} adopted ${vp?.adopted} rid ${vp?.proxies_bound_rid}; surfaces ${JSON.stringify(l.applied?.live?.gsw?.surfaces ?? null)}`;
+      detail = `final shot against reference step ${last}; host created ${vp?.created} adopted ${vp?.adopted} rid ${vp?.proxies_bound_rid}; surfaces ${JSON.stringify(l.surfaces ?? null)}`;
     }
     checks.push(
       check(
         spec.id,
-        `a /16 host served live (GRC_STREAM_VERSION=16, render-stream.16 the only subprotocol the receiver offers) from ${spec.what} to a browser GSW receiver: the host's stream.gate8.viewports and adopt_stats match expected.json's ${spec.account} account, the receiver spoke render-stream/16 to the end record with every viewport surface built, and its final shot matches the rendered Godot host's own last-step shot in every exact reference region (within ${ex.reference?.channel ?? "?"} channel step(s))`,
+        `a /16 host served live (GRC_STREAM_VERSION=16, render-stream.16 the only subprotocol the receiver offers) from ${spec.what} to the production browser client: the host's stream.gate8.viewports and adopt_stats match expected.json's ${spec.account} account, the receiver spoke render-stream/16 to the end record with every viewport surface built, and its final shot matches the rendered Godot host's own last-step shot in every exact reference region (within ${ex.reference?.channel ?? "?"} channel step(s))`,
         problems,
         detail,
       ),
@@ -334,15 +338,14 @@ export async function runG8vl(
   {
     let problems: string[] | null = null;
     let detail = "";
-    if (off.applied != null || off.hostExit !== undefined) {
+    if (off.client != null || off.hostExit !== undefined) {
       problems = runProblems(
         "client-off",
         off.hostExit,
         off.recvExit,
-        off.browser,
-        off.applied,
+        off.client,
       );
-      problems.push(...offSurfaceProblems(off.applied?.live?.gsw?.surfaces));
+      problems.push(...offSurfaceProblems(off.surfaces));
       if (!ex.reference || !ex.client_off)
         problems.push("expected.json has no reference or client_off block");
       else if (!off.shot || !on.shot)
@@ -357,14 +360,158 @@ export async function runG8vl(
         problems.push(...r.problems);
         report.vp_client_off = r.rows;
       }
-      report.client_off = off.applied?.live?.gsw?.surfaces ?? null;
-      detail = `surfaces ${JSON.stringify(off.applied?.live?.gsw?.surfaces ?? null)}`;
+      report.client_off = off.surfaces ?? null;
+      detail = `surfaces ${JSON.stringify(off.surfaces ?? null)}`;
     }
     checks.push(
       check(
         "vp-client-off",
-        "the same live stream to a receiver built with viewports off (the client's `viewports: false`, RS_RECEIVER_VIEWPORTS=off): the whole stream applies, no surface pass is built or allocated and the skipped ones are counted (surfaces_skipped), viewport textures draw transparent so the regions surfaces feed differ from the on leg's final shot, and everything else is the same",
+        "the same live stream to a receiver built with viewports off (`viewports: false`): the whole stream applies, no surface pass is built or allocated and the skipped ones are counted (surfacesSkipped), viewport textures draw transparent so the regions surfaces feed differ from the on leg's final shot, and everything else is the same",
         problems,
+        detail,
+      ),
+    );
+  }
+  const sabotage = await leg(g, "sabotage-viewports-on");
+  const problems = runProblems(
+    "sabotage-viewports-on",
+    sabotage.hostExit,
+    sabotage.recvExit,
+    sabotage.client,
+  );
+  if (
+    !offSurfaceProblems(sabotage.surfaces).some((p) =>
+      p.includes("no surface was skipped"),
+    )
+  )
+    problems.push(
+      "sabotage-viewports-on: the off check accepted the surface counters",
+    );
+  if (!sabotage.shot || !on.shot || !ex.reference || !ex.client_off) {
+    problems.push("sabotage-viewports-on: missing shots or reference regions");
+  } else {
+    const result = clientOffShotProblems(
+      sabotage.shot,
+      on.shot,
+      ex.reference,
+      ex.client_off,
+    );
+    if (!result.problems.some((p) => p.includes("the surface was still drawn")))
+      problems.push(
+        "sabotage-viewports-on: the off check accepted the viewport pixels",
+      );
+    report.sabotage_viewports_on = result.rows;
+  }
+  checks.push(
+    check(
+      "vp-sabotage-viewports-on",
+      "The client-off check rejects a client that renders the viewport surfaces",
+      problems,
+      "Surface counters and pixels both rejected by the client-off check",
+    ),
+  );
+  for (const name of ["origin-refused", "sabotage-no-cors"]) {
+    const l = await leg(g, name);
+    const host = join(g, name, "host");
+    const evidence = join(host, "evidence");
+    const live = await readJson<{
+      allowed_origins?: string[];
+      listener_sabotage?: string;
+    }>(join(evidence, "live.json"));
+    const errors: string[] = [];
+    const client = l.client;
+    if (l.hostExit !== "0") errors.push(`host exit ${l.hostExit ?? "missing"}`);
+    if (
+      client?.schema !== "render-stream-client-check/1" ||
+      client.provenance?.ok !== true ||
+      client.page_harness_inputs?.length !== 0 ||
+      !client.origin
+    )
+      errors.push("missing validated production client report");
+    let detail: string;
+    if (name === "origin-refused") {
+      const summary = await readJson<{
+        connections?: unknown[];
+        resources?: { origin_rejected?: number };
+      }>(join(evidence, "live-summary.json"));
+      const rejections = summary?.resources?.origin_rejected ?? 0;
+      const log = await readText(join(host, "stdout.log"));
+      if (
+        !client?.origin ||
+        !live?.allowed_origins?.length ||
+        live.allowed_origins.includes(client.origin) ||
+        !log?.includes(`live: 403 origin ${client.origin} `) ||
+        rejections < 1 ||
+        summary?.connections?.length !== 0
+      )
+        errors.push(
+          "host did not record a refused origin with zero connections",
+        );
+      if (
+        l.recvExit !== "1" ||
+        client?.subprotocol ||
+        client?.first_frame !== false ||
+        !client.socket_errors?.some((error) => /\b403\b/.test(error)) ||
+        !client.statuses?.some(
+          (s) => s.kind === "failed" && s.reason === "live-connect-failed",
+        )
+      )
+        errors.push(
+          "client did not fail its WebSocket handshake with HTTP 403",
+        );
+      detail = `${rejections} refused upgrade(s), ${summary?.connections?.length ?? "missing"} opened`;
+    } else {
+      const resources = jsonl<{
+        op: string;
+        method?: string;
+        http_status?: number;
+        hash?: string;
+      }>(await readText(join(evidence, "resources.jsonl")));
+      const blocked = new Set(
+        client?.stats?.resources?.recent
+          .filter(
+            (r) =>
+              r.seq === 1 &&
+              r.status === null &&
+              r.reason === "temporary" &&
+              r.detail.includes("TypeError: Failed to fetch"),
+          )
+          .map((r) => r.hash),
+      );
+      const withheld = new Set(
+        resources
+          .filter(
+            (r) =>
+              r.op === "http-get" &&
+              (r.method ?? "GET") === "GET" &&
+              r.http_status === 200 &&
+              r.hash &&
+              blocked.has(r.hash),
+          )
+          .map((r) => r.hash),
+      );
+      if (
+        !client?.origin ||
+        !live?.allowed_origins?.includes(client.origin) ||
+        live.listener_sabotage !== "no-cors" ||
+        client.subprotocol !== "render-stream.16" ||
+        on.client?.stats?.resources?.temporary !== 0 ||
+        withheld.size === 0 ||
+        l.recvExit !== "0" ||
+        client.ended !== true
+      )
+        errors.push(
+          "no matching resource GET served with HTTP 200 and blocked by Chromium for missing CORS headers",
+        );
+      detail = `${withheld.size} distinct payload(s) served with HTTP 200 and withheld by Chromium`;
+    }
+    checks.push(
+      check(
+        name,
+        name === "origin-refused"
+          ? "The host refuses a WebSocket upgrade from an origin outside its allowlist"
+          : "The browser cannot read first-transaction resources served without CORS headers",
+        errors,
         detail,
       ),
     );

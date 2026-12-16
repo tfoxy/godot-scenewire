@@ -1,5 +1,5 @@
 // Gate 8 group G8z: the per-receiver evidence map behind
-// protocol/features/render-stream-8/{native,web-export,gsw-canvas}.json. scripts/make-features.ts
+// protocol/features/render-stream-8/{native,gsw-canvas}.json. scripts/make-features.ts
 // --protocol 8 is the generator; lib/gate7z-checks.ts judges the files with this file's profile
 // (scripts/check-gate8z.ts).
 //
@@ -15,7 +15,7 @@
 // root is `artifacts/render-stream/gate7`; /8 spans both gates). Receiver kinds and check ids
 // follow gate 7z's rules: a browser entry cites its own kind's legs and `@<kind>` check ids
 // (`manifest-no-substitution`). Native gate 8 judges some browser legs itself (g8kp's GSW legs, g8ku's
-// web legs, named `...-gsw` / `...-web`); lib/gate7z-checks.ts indexes those under the browser
+// GSW legs, named `...-gsw`); lib/gate7z-checks.ts indexes those under the browser
 // kind they judge.
 
 import {
@@ -69,12 +69,6 @@ function g8Runs(): EvidenceRun[] {
       build: PRIMARY_BUILD_8,
       note: `${note}, native gate 8: the checks it makes of GSW legs it drives itself (g8kp)`,
     },
-    {
-      key: "gate8@web",
-      path: `${G8_DIR}/native-gate8`,
-      build: PRIMARY_BUILD_8,
-      note: `${note}, native gate 8: the checks it makes of web-export legs it drives itself (g8ku)`,
-    },
   );
   out.push({
     key: "gate5.5@native",
@@ -82,11 +76,11 @@ function g8Runs(): EvidenceRun[] {
     build: PRIMARY_BUILD_8,
     note: `${note}, native gate 5.5 (every group: P3-ST's g55s, P3-VX's g55v and P3-TM's g55t join gate 7's)`,
   });
-  for (const k of ["gsw", "web"] as const) {
+  for (const k of ["gsw"] as const) {
     out.push(
       {
         key: `g7-55@${k}`,
-        path: `${G8_DIR}/g7-${k === "web" ? "web-rust" : "gsw"}-g8`,
+        path: `${G8_DIR}/g7-${k}-g8`,
         build: PRIMARY_BUILD_8,
         note: `${note}, g7-55 file legs ${k} (the same run as g7-8@${k})`,
       },
@@ -94,12 +88,12 @@ function g8Runs(): EvidenceRun[] {
         key: `g7-55-live@${k}`,
         path: `${G8_DIR}/live-g8`,
         build: PRIMARY_BUILD_8,
-        note: `${note}, g7-55 live legs, both browsers (g55f, g55s, g55v, g55t; --manifest-hello 8)`,
+        note: `${note}, g7-55 live legs, GSW (g55f, g55s, g55v, g55t; --manifest-hello 8)`,
         hello: true,
       },
       {
         key: `g7-8@${k}`,
-        path: `${G8_DIR}/g7-${k === "web" ? "web-rust" : "gsw"}-g8`,
+        path: `${G8_DIR}/g7-${k}-g8`,
         build: PRIMARY_BUILD_8,
         note: `${note}, g7-8 file legs ${k} (23 recordings of gate 8's fixtures)`,
       },
@@ -107,7 +101,7 @@ function g8Runs(): EvidenceRun[] {
         key: `g7-8-live@${k}`,
         path: `${G8_DIR}/live-g8`,
         build: PRIMARY_BUILD_8,
-        note: `${note}, g7-8 live legs, both browsers (--manifest-hello 8; the same run as g7-55-live)`,
+        note: `${note}, g7-8 live legs, GSW (--manifest-hello 8; the same run as g7-55-live)`,
         hello: true,
       },
       {
@@ -148,7 +142,6 @@ export const PROFILE_8: ZProfile = {
 
 export const MANIFEST8_FILES: Record<ReceiverKind, string> = {
   native: "native.json",
-  "web-export": "web-export.json",
   "gsw-canvas": "gsw-canvas.json",
 };
 
@@ -184,7 +177,6 @@ interface Spec8 {
   kind: FeatureEntry2["kind"];
   name: string;
   native: Part;
-  web: Part;
   gsw: Part;
 }
 
@@ -206,14 +198,6 @@ const SPECS_8: readonly Spec8[] = [
       ],
       notes:
         "P3-CT: residency follows a named canvas texture to its diffuse. Normal and specular maps stay a typed refusal (canvas-texture-channel).",
-    },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        ["g7-8", "gate8-ct", "g8c/receiver", "ct-reference"],
-        ["g7-8", "gate8-ct", "g8c/receiver", "ct-diffuse-uploaded"],
-      ],
     },
     gsw: {
       status: "supported",
@@ -240,15 +224,6 @@ const SPECS_8: readonly Spec8[] = [
       ],
       notes:
         "CG1: opt-in /10 (RS_RECEIVER_PROTOCOL=10); the receiver re-issues the state to Godot and reproduces its picture exactly on fixtures/gate8-cg.",
-    },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        ["g7-8", "gate8-cg", "g8cg/receiver", "cg-native-exact"],
-        ["g7-8", "gate8-cg", "g8cg/receiver", "cg-adopt"],
-      ],
-      notes: "The web export re-issues the state to its own Godot (CG1).",
     },
     gsw: {
       status: "supported",
@@ -277,17 +252,6 @@ const SPECS_8: readonly Spec8[] = [
       notes:
         "A product receiver behind a gate 8 policy host must set RS_RECEIVER_PROTOCOL=8 (7 and 9 are its other words; unset keeps /6 native, /7 browsers).",
     },
-    web: {
-      status: "supported",
-      exactness: "exact",
-      refs: [
-        ["g7-8-live", TEX, "g8l-tex", "g8l-tex-live"],
-        ["g7-8-live", TEX, "g8l-tex", "g8l-tex-states"],
-        ["g7-8-live", TEX, "g8l-tex", "live-replay-equals-live-g8l-tex"],
-      ],
-      notes:
-        "Live transactions equal the host's /8 file-sink state at their frame; the final image equals the same receiver's replay.",
-    },
     gsw: {
       status: "supported",
       exactness: "exact",
@@ -308,20 +272,6 @@ const SPECS_8: readonly Spec8[] = [
       status: "declared-unverified",
       notes:
         "The native receiver sends Accept-Encoding and verifies the hash on the decoded bytes (RS_RECEIVER_ACCEPT_ENCODING=off opts out); its legs are native gate 2's g2e (coding-gzip, coding-off, coding-receiver-off), which no gate 7 manifest run indexes. The browsers' are cited.",
-    },
-    web: {
-      status: "supported",
-      refs: [
-        ["g7-2-live", "gate6-scene", "live-auth", "http-content-coding"],
-        [
-          "g7-2-live",
-          "gate6-scene",
-          "sabotage-corrupt-coded-body",
-          "corrupt-coded-body",
-        ],
-      ],
-      notes:
-        "The browser's own fetch decodes zstd and gzip transparently; a coded body with a flipped byte is refused.",
     },
     gsw: {
       status: "supported",
@@ -352,14 +302,6 @@ const SPECS_8: readonly Spec8[] = [
       notes:
         "No wire change; the proxy is scripts/lib/reverse-proxy.ts, not a production proxy. TLS and non-loopback serving stay unobserved.",
     },
-    web: {
-      status: "supported",
-      exactness: "exact",
-      refs: [
-        ["g7-8-live", TEX, "g8l-proxy", "g8l-proxy-fronted"],
-        ["g7-8-live", TEX, "g8l-proxy", "g8l-proxy-states"],
-      ],
-    },
     gsw: {
       status: "supported",
       exactness: "exact",
@@ -383,12 +325,6 @@ const SPECS_8: readonly Spec8[] = [
       notes:
         "Equal to the engine's CPU decoder; a GPU's own BC decode differs by up to 5 levels on 23,827 px of the fixture (decode-hardware-band, informative).",
     },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [["g7-8", TEX, "receiver", "decode-reference"]],
-      notes: "Within G7b's readback/delta1 band of the native leg.",
-    },
     gsw: {
       status: "supported",
       exactness: "delta1",
@@ -408,12 +344,6 @@ const SPECS_8: readonly Spec8[] = [
         [NATIVE, TEX, "g8f", "float-exact"],
         [NATIVE, TEX, "g8f", "float-wire"],
       ],
-    },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [["g7-8", TEX, "g8f/receiver", "float-exact"]],
-      notes: "Floats are sampled natively by the engine (no caveat).",
     },
     gsw: {
       status: "supported",
@@ -440,24 +370,6 @@ const SPECS_8: readonly Spec8[] = [
       ],
       notes:
         "Limits kept: an in-place-updated ImageTexture is adopted only for its declared creation region (adopted_content creation); RS-only objects with no node are counted, not adopted.",
-    },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        [
-          "g7-8",
-          "gate8-adopt",
-          "g8a/fault-no-resources/receiver",
-          "fault-no-resources",
-        ],
-        [
-          "g7-8",
-          "gate8-adopt",
-          "g8a/fault-atlas-from-dummy/receiver",
-          "fault-atlas-from-dummy",
-        ],
-      ],
     },
     gsw: {
       status: "supported",
@@ -492,14 +404,6 @@ const SPECS_8: readonly Spec8[] = [
       notes:
         "One presentation size per session; several or negotiated sizes stay unobserved.",
     },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        ["g7-8", "gate8-size", "g8h/late/receiver", "late-size-reference"],
-        ["g7-8", "gate8-size", "g8h/late/receiver", "late-size-needed"],
-      ],
-    },
     gsw: {
       status: "supported",
       exactness: "delta1",
@@ -526,17 +430,6 @@ const SPECS_8: readonly Spec8[] = [
       notes:
         "Equal to a fixture sampling the same .ctex on the same GPU (0 px). The receiver picks by D3: first of its texture_encodings the entry lists, block only when its format family is in gpu_formats, decoded last.",
     },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      raw: true,
-      refs: [
-        [NATIVE, "gate8-tex", "g8kp", "delivery-select-web"],
-        [NATIVE, "gate8-tex", "g8kp", "delivery-pixels-web"],
-      ],
-      notes:
-        "G8kwh: the web export states only the families its WebGL 2 context lists an extension for (desktop s3tc,bptc,rgtc; never etc2, which Godot claims on every web build) and applies WebGL's BC alignment rule (a level 0 that is not 4-aligned is sent decoded). Only BC ran: 6 block uploads, 212,483 decided px, 206,487 exact and 5,996 at delta 1 against the GPU-sampled reference, no WebGL console error; native gate 8's sabotage-advertise-etc2 shows the pre-G8kwh hello failing the same predicate. ETC2/ASTC on a phone-class web export are unobserved.",
-    },
     gsw: {
       status: "supported",
       exactness: "delta1",
@@ -562,18 +455,6 @@ const SPECS_8: readonly Spec8[] = [
       ],
       notes:
         "Lossy tiers are judged against their own oracle (Image.load_ktx_from_buffer of the same payload), never the source: uploaded blocks equal the oracle bit for bit (BC7 on this GPU); the quality band is recorded (quality-band). A transcode the loader refuses (delivery-transcode-failed) falls back to the decoded variant (G8kf: delivery-fallback, sabotage corrupt-ktx2); a prepared cache warms uastc entries (prepare-uastc-warm); a decoded hash that is still being computed arrives as delivery-pending (opt-in GRC_TEXTURE_PENDING=publish) and is recovered.",
-    },
-    web: {
-      status: "supported",
-      exactness: "exact",
-      raw: true,
-      refs: [
-        [NATIVE, "gate8-basis", "g8ku-web/web", "delivery-web"],
-        [NATIVE, "gate8-basis", "g8ku-web/web", "delivery-pixels-web"],
-        [NATIVE, "gate8-basis", "g8ku-web/web-masked", "delivery-web-masked"],
-      ],
-      notes:
-        "Transcodes through the same engine call in wasm, on the main thread (about 3.8x the native cost). Since G8kwh the transcode must land on a family the export states: a target that is not stated, or BC at an unaligned size, is refused and falls back to decoded (masked leg: 6 refusals, 10 decoded uploads), and an unaligned texture (npot, 150x110) is sent decoded where native uploads BC7; the aligned ones equal the native upgrade within channel 1. Fallback and pending recovery as on the native receiver (G8kf).",
     },
     gsw: {
       status: "supported",
@@ -617,11 +498,7 @@ const SPECS_8: readonly Spec8[] = [
 ];
 
 function partOf(spec: Spec8, kind: ReceiverKind): Part {
-  return kind === "native"
-    ? spec.native
-    : kind === "web-export"
-      ? spec.web
-      : spec.gsw;
+  return kind === "native" ? spec.native : spec.gsw;
 }
 
 function toEntry(spec: Spec8, kind: ReceiverKind): FeatureEntry2 {
@@ -645,7 +522,6 @@ function toEntry(spec: Spec8, kind: ReceiverKind): FeatureEntry2 {
 interface Override8 {
   id: string;
   native: Part;
-  web: Part;
   gsw: Part;
 }
 
@@ -655,10 +531,10 @@ const FORMATS_NOTE =
 /** P3-ST, then CG1/CG3 (render-stream-10.md): screen-reading
  * shaders are supported with GLES3's automatic copy points, and /10 carries `BackBufferCopy`. */
 const BACKBUFFER_NOTE =
-  "Not carried on /8 or earlier (the gate 6 text said hooked: it never was). Since P3-ST hint_screen_texture shaders are ok on the wire and every receiver mirrors GLES3's automatic back-buffer copies (fixtures/gate55-screen, run-gate55.sh g55s). Since CG1 the opt-in render-stream/10 carries the setter as the item key `copy_to_backbuffer` and the native receiver and the web export re-issue it; since CG3 GSW composites it (delivery.canvas_group_state_10, g8cg). On a /8 stream a host's BackBufferCopy nodes are not carried, so their copy points replay as the automatic ones.";
+  "Not carried on /8 or earlier (the gate 6 text said hooked: it never was). Since P3-ST hint_screen_texture shaders are ok on the wire and every receiver mirrors GLES3's automatic back-buffer copies (fixtures/gate55-screen, run-gate55.sh g55s). Since CG1 the opt-in render-stream/10 carries the setter as the item key `copy_to_backbuffer` and the native receiver re-issues it; since CG3 GSW composites it (delivery.canvas_group_state_10, g8cg). On a /8 stream a host's BackBufferCopy nodes are not carried, so their copy points replay as the automatic ones.";
 
 const CANVAS_GROUP_NOTE =
-  "Not carried on /8 or earlier: no /8 fixture creates a CanvasGroup or clip_children item. Since CG1 the opt-in render-stream/10 carries the setter as the item key `canvas_group` and the native receiver and the web export re-issue it; since CG3 GSW composites it (delivery.canvas_group_state_10, fixtures/gate8-cg, g8cg).";
+  "Not carried on /8 or earlier: no /8 fixture creates a CanvasGroup or clip_children item. Since CG1 the opt-in render-stream/10 carries the setter as the item key `canvas_group` and the native receiver re-issues it; since CG3 GSW composites it (delivery.canvas_group_state_10, fixtures/gate8-cg, g8cg).";
 
 /** P3-VX: GSW's transpiler runs vertex() and varyings
  * since P3-VX, so the refusals left are narrower. */
@@ -687,19 +563,6 @@ const OVERRIDES_8: readonly Override8[] = [
       notes:
         "Gate 7's evidence plus P3-ST (screen texture), P3-VX (vertex() and varyings) and P3-TM (TIME and sampler defaults): each group's receiver equals the rendered reference.",
     },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        [
-          "g7-55",
-          "gate6-scene",
-          "shader/receiver",
-          "shader-receiver-vs-reference",
-        ],
-        ...SHADER_P3_REFS_BROWSER,
-      ],
-    },
     gsw: {
       status: "supported",
       exactness: "exact",
@@ -722,11 +585,6 @@ const OVERRIDES_8: readonly Override8[] = [
       owner: "CG1: carried on /10",
       notes: CANVAS_GROUP_NOTE,
     },
-    web: {
-      status: "unobserved",
-      owner: "CG1: carried on /10",
-      notes: CANVAS_GROUP_NOTE,
-    },
     gsw: {
       status: "unobserved",
       owner: "CG1: carried on /10",
@@ -740,11 +598,6 @@ const OVERRIDES_8: readonly Override8[] = [
       notes:
         "The engine compiles every shader the wire carries; no gate leg carries one outside GSW's subset (TIME is wire-typed unsupported-material).",
     },
-    web: {
-      status: "declared-unverified",
-      notes:
-        "The web export compiles shaders in the engine, as native; no gate leg carries a shader outside GSW's subset.",
-    },
     gsw: {
       status: "declared-unverified",
       reason: "gsw-shader-transpile",
@@ -754,12 +607,6 @@ const OVERRIDES_8: readonly Override8[] = [
   {
     id: "canvas_item_set_copy_to_backbuffer",
     native: {
-      status: "unobserved",
-      owner:
-        "CG1: carried on the opt-in render-stream/10 (results/p3/cg1.md); a /8 stream does not carry it",
-      notes: BACKBUFFER_NOTE,
-    },
-    web: {
       status: "unobserved",
       owner:
         "CG1: carried on the opt-in render-stream/10 (results/p3/cg1.md); a /8 stream does not carry it",
@@ -780,15 +627,6 @@ const OVERRIDES_8: readonly Override8[] = [
       refs: [
         [NATIVE, TEX, "g8t", "decode-reference"],
         [NATIVE, TEX, "g8f", "float-exact"],
-      ],
-      notes: FORMATS_NOTE,
-    },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        ["g7-8", TEX, "receiver", "decode-reference"],
-        ["g7-8", TEX, "g8f/receiver", "float-exact"],
       ],
       notes: FORMATS_NOTE,
     },
@@ -815,14 +653,6 @@ const OVERRIDES_8: readonly Override8[] = [
       notes:
         "GRC_ADOPT=arm adopts pre-arm canvases, layers and items so a late arm equals a born one. Arm on first subscriber and disarm on last stay unobserved (control.arm-on-first-subscriber).",
     },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [
-        ["g7-8", "gate8-adopt", "g8a/late/receiver", "adopt-reference"],
-        ["g7-8", "gate8-adopt", "g8a/late/receiver", "g8a-legs"],
-      ],
-    },
     gsw: {
       status: "supported",
       exactness: "delta1",
@@ -843,11 +673,6 @@ const OVERRIDES_8: readonly Override8[] = [
       ],
       notes:
         "Pre-arm ShaderMaterials, CanvasItemMaterials and their shaders adopted at GRC_ADOPT=arm; an include the host cannot resolve is refused (adopt-include-refused).",
-    },
-    web: {
-      status: "supported",
-      exactness: "delta1",
-      refs: [["g7-8", "gate8-mat", "g8m/late/receiver", "mat-adopt-reference"]],
     },
     gsw: {
       status: "supported",
@@ -929,6 +754,9 @@ export const GROUP_COVERAGE_8: Record<string, readonly string[] | string> = {
     "none: render-stream/15's resource hints and texture size_override are an opt-in wire version above /13 (GRC_STREAM_VERSION=15), outside the /8 manifest; g8hint judges them directly",
   g8vp: "none: render-stream/16's viewport surfaces are an opt-in wire version above /15 (GRC_STREAM_VERSION=16), outside the /8 manifest, and no receiver draws them yet; g8vp judges the capture side directly",
   g8vl: "none: render-stream/16's viewport surfaces live (VS4: the client's `viewports` option, a /16 host and a browser receiver) are described by protocol/features/render-stream-16/gsw-canvas.json, not the /8 manifest",
+  g8lc: "none: browser client suspension, reconnect and teardown are checked over /12 without adding a /8 feature",
+  g8soak:
+    "none: browser client texture residency under sustained churn is an implementation check over /12",
   g8id14:
     "none: ID3's item_meta v2 (render-stream/14: the instance_id and mouse_filter columns, re-stamped rows) is an opt-in client-extension layer over /13 that no receiver applies, and the /8 manifest does not describe it",
   g8tag:

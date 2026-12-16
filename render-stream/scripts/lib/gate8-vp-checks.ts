@@ -32,6 +32,8 @@
 //   vp-off          the off leg: viewports "off", no /16 key, kind or reason anywhere,
 //                   non-root-viewport entries present, and every resolved state equal to v15's
 //   vp-sabotage     each sabotage leg fails its target check and passes the checks named for it
+//   vp-reference    production client settle-step shots match the rendered capture by region;
+//                   the native receiver refuses /16 or produces shots
 //
 // The pure helpers (canonicalVpState, compareVpStates, vpEquivalence, accountProblems, offProblems,
 // sabotageProblems, ...) are exported so scripts/test/self-test-gate8-vp.ts drives them on
@@ -164,28 +166,17 @@ export function referenceFor(
   };
 }
 
-/** The receiver legs vp-reference judges, each with the rendered capture whose own Godot shots it
- * is judged against: the rendered capture of the same arm (born legs: born-rendered; VS5's late
- * legs: late-rendered, the same scene at the same settle frames, armed at K as the leg was). */
-export const VP_RECEIVER_LEGS = [
-  "born/receiver",
-  "born-rendered/receiver",
-  "late/receiver",
-  "late-rendered/receiver",
+const VP_REPLAY_LEGS = [
+  "born",
+  "born-rendered",
+  "late",
+  "late-rendered",
 ] as const;
-export const VP_REFERENCE_DIR = "born-rendered/capture";
-export const VP_LATE_REFERENCE_DIR = "late-rendered/capture";
-export function vpReferenceDirOf(leg: string): string {
-  return leg.startsWith("late") ? VP_LATE_REFERENCE_DIR : VP_REFERENCE_DIR;
-}
 
-export interface VpPixelRow {
-  step: number;
-  region: string;
-  class: string;
-  /** pixels over the channel allowance, and the largest channel difference */
-  over: number;
-  max: number;
+async function stepsOf(capture: string): Promise<number[]> {
+  return jsonl<{ step: number }>(
+    await readText(join(capture, "steps.jsonl")),
+  ).map(({ step }) => step);
 }
 
 /** Each region's pixels over `channel` and the largest difference, for one shot pair. */
@@ -228,96 +219,102 @@ export function regionDiff(
   return rows;
 }
 
-/** vp-reference's problems for the receiver legs under `g` (null: evidence missing). A browser
- * (GSW) leg -- one with a page-config.json -- is judged pixel by pixel against the reference's
- * shot at each step; a native receiver, which draws no viewport surface (render-stream-16.md:
- * receivers other than GSW defer surfaces), is judged on its exit and its shots. */
-export async function referenceProblems(
+/** Check the native receiver's refusal or completed replay for each /16 capture. */
+async function nativeReplayProblems(
   g: string,
-  ref: VpReference | undefined,
-): Promise<{
-  problems: string[] | null;
-  rows: string[];
-  pixels: Record<string, VpPixelRow[]>;
-}> {
+): Promise<{ problems: string[] | null; rows: string[] }> {
   const rows: string[] = [];
-  const pixels: Record<string, VpPixelRow[]> = {};
-  if (!ref)
-    return { problems: ["expected.json has no reference block"], rows, pixels };
   const problems: string[] = [];
-  const stepsOf = async (dir: string) =>
-    jsonl<{ step: number }>(await readText(join(g, dir, "steps.jsonl"))).map(
-      (l) => l.step,
-    );
-  for (const refDir of new Set(VP_RECEIVER_LEGS.map(vpReferenceDirOf)))
-    if ((await stepsOf(refDir)).length === 0)
-      return { problems: null, rows, pixels };
-  for (const leg of VP_RECEIVER_LEGS) {
+  for (const refDir of ["born-rendered/capture", "late-rendered/capture"])
+    if ((await stepsOf(join(g, refDir))).length === 0)
+      return { problems: null, rows };
+  for (const variant of VP_REPLAY_LEGS) {
+    const leg = `${variant}/receiver`;
     const dir = join(g, leg);
-    const refDir = vpReferenceDirOf(leg);
     const exit = (await readText(join(dir, "exit-code.txt")))?.trim();
-    if (exit === undefined) return { problems: null, rows, pixels };
-    const browser = existsSync(join(dir, "page-config.json"));
+    if (exit === undefined) return { problems: null, rows };
     if (exit !== "0") {
-      // render-stream-16.md / viewport-surfaces-design.md D2: the native receiver does not read
-      // /16 (it refuses the GRSG magic before any record); only GSW draws surfaces.
       const applied = await readJson<{ status?: string; failure?: unknown }>(
         join(dir, "applied.json"),
       );
       const refused =
-        !browser &&
         applied?.status === "replay-failure" &&
         JSON.stringify(applied.failure ?? {}).includes("bad-magic");
-      if (refused) rows.push(`${leg} (native: refuses /16, deferred by D2)`);
+      if (refused) rows.push(`${leg} (native: refuses /16)`);
       else problems.push(`${leg}: exit ${exit}`);
       continue;
     }
-    const capture = leg.replace(/\/receiver$/, "/capture");
-    const steps = await stepsOf(capture);
+    const steps = await stepsOf(join(g, variant, "capture"));
     const seqs = ((await readText(join(dir, "shot-seqs.txt"))) ?? "")
       .trim()
       .split(",")
       .filter(Boolean);
-    let compared = 0;
     for (const [i, step] of steps.entries()) {
       const shot =
         seqs[i] === undefined
           ? undefined
           : join(dir, "shots", `seq-${seqs[i]}.png`);
-      const a = shot ? await decodePngRgba(shot) : undefined;
-      if (!a) {
+      if (!shot || !(await decodePngRgba(shot)))
         problems.push(`${leg}: step ${step}: no shot`);
+    }
+    rows.push(`${leg} (native: exit and ${steps.length} shots)`);
+  }
+  return { problems, rows };
+}
+
+async function referenceProblems(g: string, ref: VpReference | undefined) {
+  const rows: string[] = [];
+  const problems: string[] = [];
+  type PixelRow = { step: number } & ReturnType<typeof regionDiff>[number];
+  const pixels: Record<string, PixelRow[]> = {};
+  if (!ref)
+    return { problems: ["expected.json has no reference block"], rows, pixels };
+  for (const variant of VP_REPLAY_LEGS) {
+    const leg = `client-run/${variant}`;
+    const dir = join(g, leg);
+    const exit = (await readText(join(dir, "exit-code.txt")))?.trim();
+    if (exit !== "0") {
+      problems.push(`${leg}: exit ${exit ?? "missing"}`);
+      continue;
+    }
+    const steps = await stepsOf(join(g, variant, "capture"));
+    if (!steps.length) problems.push(`${leg}: no settle steps`);
+    const refDir = `${variant.replace(/-rendered$/, "")}-rendered/capture`;
+    const regions: PixelRow[] = [];
+    pixels[variant] = regions;
+    let compared = 0;
+    for (const step of steps) {
+      const shot = `shots/step-${step}.png`;
+      const [actual, expected] = await Promise.all([
+        decodePngRgba(join(dir, shot)),
+        decodePngRgba(join(g, refDir, shot)),
+      ]);
+      const at = `${leg}: step ${step}`;
+      if (!actual || !expected) {
+        problems.push(`${at}: no ${actual ? "reference" : "client"} shot`);
         continue;
       }
-      if (!browser) continue;
-      const b = await decodePngRgba(
-        join(g, refDir, "shots", `step-${step}.png`),
-      );
-      if (!b) {
-        problems.push(`${leg}: step ${step}: no reference shot`);
-        continue;
-      }
-      if (a.width !== b.width || a.height !== b.height)
+      if (
+        actual.width !== expected.width ||
+        actual.height !== expected.height
+      ) {
         problems.push(
-          `${leg}: step ${step}: ${a.width}x${a.height} against the reference's ${b.width}x${b.height}`,
+          `${at}: ${actual.width}x${actual.height} against the reference's ${expected.width}x${expected.height}`,
         );
+        continue;
+      }
       compared++;
-      const legRef = referenceFor(leg, ref, step);
+      const legRef = referenceFor(variant, ref, step);
       problems.push(...legRef.problems);
-      for (const r of regionDiff(a, b, legRef.ref)) {
-        pixels[leg] ??= [];
-        pixels[leg].push({ step, ...r });
-        if (r.class === "exact" && r.over > 0)
+      for (const region of regionDiff(actual, expected, legRef.ref)) {
+        regions.push({ step, ...region });
+        if (region.class === "exact" && region.over > 0)
           problems.push(
-            `${leg}: step ${step}: ${r.region}: ${r.over} px over ${ref.channel} (max ${r.max})`,
+            `${at}: ${region.region}: ${region.over} px over ${ref.channel} (max ${region.max})`,
           );
       }
     }
-    rows.push(
-      browser
-        ? `${leg} (GSW) ${compared}/${steps.length} steps against ${refDir}`
-        : `${leg} (native: draws no surface; exit and ${steps.length} shots only)`,
-    );
+    rows.push(`${leg}: ${compared}/${steps.length} steps against ${refDir}`);
   }
   return { problems, rows, pixels };
 }
@@ -1351,14 +1348,20 @@ export async function runG8vp(
   }
   // --- vp-reference (VS3) -----------------------------------------------------------------------
   {
-    const r = await referenceProblems(g, ex.reference);
-    report.reference = r.pixels;
+    const [native, client] = await Promise.all([
+      nativeReplayProblems(g),
+      referenceProblems(g, ex.reference),
+    ]);
+    report.reference_pixels = client.pixels;
     checks.push(
       check(
         "vp-reference",
-        `the born and late captures (headless: adjacency and node-route proxies; rendered: RID proxies; late: viewports and proxies adopted at the API arm) replayed by a rendered receiver match the rendered host's own Godot shots of the same arm (${VP_REFERENCE_DIR}/shots for born, ${VP_LATE_REFERENCE_DIR}/shots for late) at every step: a GSW receiver draws every reached viewport into its own surface, judged per expected.json reference region (exact: every pixel within ${ex.reference?.channel ?? "?"} channel step(s); banded: counted; excluded: typed content the receiver does not draw); a native receiver draws no surface and is judged on its exit and shots`,
-        r.problems,
-        r.rows.join("; "),
+        "for each /16 capture, the production client matches Godot's shot by region at every settle step and the native receiver either reports bad-magic or completes the replay with settle-step shots",
+        [
+          ...(native.problems ?? ["missing native replay evidence"]),
+          ...client.problems,
+        ],
+        [...native.rows, ...client.rows].join("; "),
       ),
     );
   }

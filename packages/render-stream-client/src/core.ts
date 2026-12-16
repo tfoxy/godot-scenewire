@@ -1,7 +1,7 @@
 // The core seam: what the protocol loop (loop.ts) asks of the wasm core, in the loop's own terms,
 // and its implementation over `rs-gsw-wasm` (abi.ts). The loop is tested against a fake of
-// `StreamCore`; `WasmStreamCore` is the one thin adapter that touches wasm memory. It is the
-// harness receiver's (web/gsw-receiver/live.ts) wasm calls, in its order, minus every evidence read.
+// `StreamCore`. `WasmStreamCore` touches wasm memory and performs the calls in the order required
+// by the protocol loop.
 
 import type { BasisTranscoder } from "../../../render-stream/web/basis-transcoder/client";
 import {

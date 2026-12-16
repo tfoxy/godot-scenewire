@@ -13,6 +13,7 @@
 //   receiver/, receiver-patch/          rendered receivers on the full and patch sinks:
 //                                       shot-seqs.txt, shots/seq-<n>.png
 //   sabotage-receiver-copy-per-reader/  RS_RECEIVER_SABOTAGE=screen-copy-per-reader
+//   client-run/                         production client on /11, shots/step-<k>.png per leg
 //
 // Checks: the capture carries every screen shader `ok` (P3-ST: no longer `shader-screen-texture`)
 // with its GRP1 payload in the store and no unsupported entry; the reference repeats exactly and
@@ -20,11 +21,6 @@
 // engine's; RF's SCREEN_UV within 1); every receiver shot equals the reference exactly; the
 // sabotage differs from the reference exactly where the model says a per-reader copy shows (LC
 // under RB, in LC's own colour swizzled) and nowhere else.
-//
-// Browser receivers (gate 7 runs this group with GATE7_LIVE_KIND=web|gsw; a browser leg's directory
-// holds page-config.json): RE's linearly filtered gaussian mip chain is driver arithmetic, measured
-// within 1 per channel on GSW (ANGLE) against the native reference, so RE alone is judged within 1
-// there. Every other pixel stays exact.
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -208,10 +204,6 @@ function diffShots(
   };
 }
 
-/** A browser receiver leg (gate 7's harness writes page-config.json into its directory). */
-const isBrowserLeg = (dir: string): boolean =>
-  existsSync(join(dir, "page-config.json"));
-
 /** Pixels of `s` that miss the model (outside RE), with the first few named. */
 function modelMisses(
   s: Shot,
@@ -256,6 +248,12 @@ async function shotSeqs(dir: string): Promise<number[] | undefined> {
   }
 }
 
+async function receiverShots(dir: string, browser: boolean) {
+  if (browser)
+    return Array.from({ length: G55S_STEPS }, (_, step) => `step-${step}.png`);
+  return (await shotSeqs(dir))?.map((seq) => `seq-${seq}.png`);
+}
+
 export interface Gate55sResult {
   checks: Gate5Check[];
   legs: Record<string, Gate55LegEntry>;
@@ -263,7 +261,12 @@ export interface Gate55sResult {
   pixels: Record<string, number[]>;
 }
 
-const RECEIVER_LEGS = ["receiver", "receiver-patch"] as const;
+const RECEIVER_LEGS = [
+  "receiver",
+  "receiver-patch",
+  "client-run/client",
+  "client-run/client-patch",
+] as const;
 const SABOTAGE_LEG = "sabotage-receiver-copy-per-reader";
 
 export async function runGate55s(out: string): Promise<Gate55sResult> {
@@ -447,38 +450,45 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
     const problems: string[] = [];
     const code = await readExitCode(dir);
     if (code !== 0) problems.push(`exit ${code}`);
-    const seqs = await shotSeqs(dir);
-    const browser = isBrowserLeg(dir);
-    const tolerance = browser ? 1 : 0;
+    const browser = leg.startsWith("client-run/");
+    const shots = await receiverShots(dir, browser);
     let reMax = 0;
     pixels[leg] = [];
-    if (!seqs) problems.push("shot-seqs.txt missing or not six seqs");
-    for (let k = 0; k < G55S_STEPS && seqs; k++) {
+    if (!shots) problems.push("shot-seqs.txt missing or not six seqs");
+    for (let k = 0; k < G55S_STEPS && shots; k++) {
       const r = refs[k];
-      const s = await shot(join(dir, "shots", `seq-${seqs[k]}.png`));
+      const s = await shot(join(dir, "shots", shots[k]));
       if (!r || !s) {
         problems.push(`step ${k}: missing shot`);
         pixels[leg].push(-1);
         continue;
       }
-      const d = diffShots(r, s, RE_RECT, tolerance, RT_RECT);
+      const d = diffShots(
+        r,
+        s,
+        RE_RECT,
+        browser ? 1 : 0,
+        browser ? null : RT_RECT,
+      );
       reMax = Math.max(reMax, d.looseMax);
       pixels[leg].push(d.count);
       if (d.count > 0)
         problems.push(
-          `step ${k} (seq ${seqs[k]}): ${d.count} px differ in ${JSON.stringify(d.bbox)}`,
+          `step ${k}: ${d.count} px differ in ${JSON.stringify(d.bbox)}`,
         );
-      // RT: dropped, so the back buffer shows (the reference inverts it).
-      const rt = modelMisses(s, k, false, true, RT_RECT);
-      if (rt.count > 0)
-        problems.push(
-          `step ${k}: RT drawn (${rt.count} px are not the back buffer: ${rt.first.join("; ")})`,
-        );
+      if (!browser) {
+        // /8 refuses RT, leaving the back buffer in its place.
+        const rt = modelMisses(s, k, false, true, RT_RECT);
+        if (rt.count > 0)
+          problems.push(
+            `step ${k}: RT drawn (${rt.count} px are not the back buffer: ${rt.first.join("; ")})`,
+          );
+      }
     }
     checks.push(
       check(
-        `g55s-${leg}-equals-reference`,
-        `${leg}: every settle shot equals the reference exactly (RGB, budget 0), the blur reader's mip chain included (a browser leg: RE within 1), except RT, whose refused screen reader the receiver drops so the back buffer shows (gate5_5-design.md "Refused materials")`,
+        `g55s-${leg.replace("client-run/", "")}-equals-reference`,
+        `${leg}: every settle shot equals the reference exactly (RGB, budget 0), ${browser ? "with mipmapped RE within 1" : "with RT showing the back buffer because /8 refuses its shader"}`,
         problems,
         `${G55S_STEPS} steps exact${browser ? ` outside RE; RE within ${reMax}` : ""}`,
         [rel(dir)],
@@ -495,29 +505,40 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
   }
 
   // --- sabotage: the copy taken at the wrong time --------------------------------------------
-  {
-    const dir = join(D, SABOTAGE_LEG);
+  for (const leg of [
+    SABOTAGE_LEG,
+    "client-run/sabotage-screen-copy-per-reader",
+  ]) {
+    const dir = join(D, leg);
+    if (existsSync(join(dir, "skipped-by-tier.txt"))) continue;
+    const browser = leg.startsWith("client-run/");
     const problems: string[] = [];
     const code = await readExitCode(dir);
     if (code !== 0) problems.push(`exit ${code}`);
-    const seqs = await shotSeqs(dir);
-    pixels[SABOTAGE_LEG] = [];
-    if (!seqs) problems.push("shot-seqs.txt missing or not six seqs");
+    const shots = await receiverShots(dir, browser);
+    pixels[leg] = [];
+    if (!shots) problems.push("shot-seqs.txt missing or not six seqs");
     let caught = 0;
-    for (let k = 0; k < G55S_STEPS && seqs; k++) {
+    for (let k = 0; k < G55S_STEPS && shots; k++) {
       const r = refs[k];
-      const s = await shot(join(dir, "shots", `seq-${seqs[k]}.png`));
+      const s = await shot(join(dir, "shots", shots[k]));
       if (!r || !s) {
         problems.push(`step ${k}: missing shot`);
         continue;
       }
-      const d = diffShots(r, s, RE_RECT, isBrowserLeg(dir) ? 1 : 0, RT_RECT);
-      pixels[SABOTAGE_LEG].push(d.count);
+      const d = diffShots(
+        r,
+        s,
+        RE_RECT,
+        browser ? 1 : 0,
+        browser ? null : RT_RECT,
+      );
+      pixels[leg].push(d.count);
       const lc = g55sLayout(k).lc;
       const outside = d.pixels.filter(
         (p) => !inRect(p % WIDTH, Math.floor(p / WIDTH), lc),
       ).length;
-      const model = modelMisses(s, k, true, true);
+      const model = modelMisses(s, k, true, !browser);
       // (RE is outside the model; a browser leg's RE is judged within 1 by diffShots above.)
       if (d.count === lc[2] * lc[3] && outside === 0 && model.count === 0)
         caught++;
@@ -528,14 +549,16 @@ export async function runGate55s(out: string): Promise<Gate55sResult> {
     }
     checks.push(
       check(
-        "g55s-sabotage-copy-per-reader-detected",
+        browser
+          ? "g55s-client-sabotage-copy-per-reader-detected"
+          : "g55s-sabotage-copy-per-reader-detected",
         "screen-copy-per-reader (a back-buffer copy before every reader) differs from the reference exactly on LC's rect under RB, showing LC swizzled, at every step, and matches the per-reader model everywhere else",
         problems,
         `${caught}/${G55S_STEPS} steps differ exactly as predicted`,
         [rel(dir)],
       ),
     );
-    legs[`screen/${SABOTAGE_LEG}`] = {
+    legs[`screen/${leg}`] = {
       group: "g55s",
       expected_class: "pixel-mismatch",
       result_class: caught === G55S_STEPS ? "pixel-mismatch" : "unexpected",

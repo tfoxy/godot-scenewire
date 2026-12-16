@@ -115,7 +115,7 @@ export let G6L_MOTION_FIRST = G6L_START_FRAME + 20;
 export const G6L_MOTION_LABEL = 100;
 
 /** Sets S (run-gate6.sh's G6L_START_FRAME override) and every frame derived from it; returns the
- * previous S. Only G7u's device runs call it (lib/gate7u-checks.ts), restoring 300 after. */
+ * previous S. */
 export function setG6lStartFrame(s: number): number {
   const previous = G6L_START_FRAME;
   G6L_START_FRAME = s;

@@ -78,102 +78,106 @@ if (!ref || !off)
 
 // --- runProblems ----------------------------------------------------------------------------------
 const goodApplied = {
-  status: "ok",
-  receiver: { protocol: "render-stream/16" },
-  end_seen: true,
+  schema: "render-stream-client-check/1",
+  subprotocol: "render-stream.16",
+  ended: true,
+  first_frame: true,
 };
 expect(
-  runProblems("on", "0", "0", true, goodApplied).length === 0,
+  runProblems("on", "0", "0", goodApplied).length === 0,
   "runProblems: an honest leg has no problem",
 );
 expect(
-  some(runProblems("on", "1", "0", true, goodApplied), /host: exit 1/),
+  some(runProblems("on", "1", "0", goodApplied), /host: exit 1/),
   "runProblems: a host that failed",
 );
 expect(
   some(
-    runProblems("on", "0", undefined, true, goodApplied),
+    runProblems("on", "0", undefined, goodApplied),
     /receiver: exit missing/,
   ),
   "runProblems: a receiver that left no exit code",
 );
 expect(
-  some(runProblems("on", "0", "0", false, goodApplied), /page-config/),
+  some(
+    runProblems("on", "0", "0", { ...goodApplied, schema: "other" }),
+    /no production client report/,
+  ),
   "runProblems: a native (not browser) receiver",
 );
 expect(
   some(
-    runProblems("on", "0", "0", true, {
+    runProblems("on", "0", "0", {
       ...goodApplied,
-      receiver: { protocol: "render-stream/13" },
+      subprotocol: "render-stream.13",
     }),
-    /not render-stream\/16/,
+    /expected render-stream\.16/,
   ),
   "runProblems: the wrong protocol",
 );
 expect(
   some(
-    runProblems("on", "0", "0", true, { ...goodApplied, end_seen: false }),
+    runProblems("on", "0", "0", { ...goodApplied, ended: false }),
     /no end record/,
   ),
   "runProblems: no end record",
 );
 expect(
-  some(runProblems("on", "0", "0", true, null), /no applied\.json/),
-  "runProblems: no applied.json",
+  some(runProblems("on", "0", "0", null), /no production client report/),
+  "runProblems: no client-check.json",
 );
 
 // --- surface counters -----------------------------------------------------------------------------
 const onS = {
   viewports: true,
-  surfaces_rendered: 5,
-  surfaces_skipped: 0,
-  surfaces_unchanged: 3,
-  surfaces_allocated: 6,
-  surface_pixels: 100000,
+  surfacesRendered: 5,
+  surfacesSkipped: 0,
+  surfacesUnchanged: 3,
+  surfacesAllocated: 6,
+  surfacePixels: 100000,
 };
 const offS = {
   viewports: false,
-  surfaces_rendered: 0,
-  surfaces_skipped: 9,
-  surfaces_unchanged: 0,
-  surfaces_allocated: 0,
-  surface_pixels: 0,
+  surfacesRendered: 0,
+  surfacesSkipped: 9,
+  surfacesUnchanged: 0,
+  surfacesAllocated: 0,
+  surfacePixels: 0,
 };
 expect(liveSurfaceProblems(onS).length === 0, "live counters: honest on leg");
 expect(
   some(liveSurfaceProblems(offS), /expected on/) &&
-    some(liveSurfaceProblems(offS), /surfaces_rendered 0/),
+    some(liveSurfaceProblems(offS), /surfacesRendered 0/),
   "live counters: an off-built core on the on leg fails",
 );
 expect(
   some(
-    liveSurfaceProblems({ ...onS, surfaces_skipped: 1 }),
-    /surfaces_skipped 1/,
+    liveSurfaceProblems({ ...onS, surfacesSkipped: 1 }),
+    /surfacesSkipped 1/,
   ),
   "live counters: a skipped surface with viewports on",
 );
 expect(
-  some(liveSurfaceProblems(undefined), /no live\.gsw\.surfaces/),
+  some(liveSurfaceProblems(undefined), /no surface stats/),
   "live counters: no block",
 );
 expect(offSurfaceProblems(offS).length === 0, "off counters: honest off leg");
 expect(
   some(offSurfaceProblems(onS), /expected off/) &&
-    some(offSurfaceProblems(onS), /surfaces_rendered 5/),
+    some(offSurfaceProblems(onS), /surfacesRendered 5/),
   "off counters: a client that ignored the option fails",
 );
 expect(
   some(
-    offSurfaceProblems({ ...offS, surfaces_skipped: 0 }),
+    offSurfaceProblems({ ...offS, surfacesSkipped: 0 }),
     /did not reach the core/,
   ),
   "off counters: nothing skipped means the option never reached the core",
 );
 expect(
   some(
-    offSurfaceProblems({ ...offS, surfaces_allocated: 2 }),
-    /surfaces_allocated 2/,
+    offSurfaceProblems({ ...offS, surfacesAllocated: 2 }),
+    /surfacesAllocated 2/,
   ),
   "off counters: an allocated target with viewports off",
 );
@@ -294,7 +298,7 @@ async function writeLeg(
   g: string,
   name: string,
   s: { data: Uint8Array; width: number; height: number },
-  surfaces: unknown,
+  surfaces: typeof onS,
   extra: { recvExit?: string; protocol?: string; account?: string } = {},
 ) {
   const d = join(g, name);
@@ -327,23 +331,86 @@ async function writeLeg(
     join(d, "receiver", "exit-code.txt"),
     `${extra.recvExit ?? "0"}\n`,
   );
-  writeFileSync(join(d, "receiver", "page-config.json"), "{}\n");
   writeFileSync(
-    join(d, "receiver", "applied.json"),
+    join(d, "receiver", "client-check.json"),
     JSON.stringify({
-      status: "ok",
-      receiver: { protocol: extra.protocol ?? "render-stream/16" },
-      end_seen: true,
-      live: { gsw: { surfaces } },
+      ...goodApplied,
+      subprotocol: extra.protocol ?? goodApplied.subprotocol,
+      viewports: surfaces.viewports ? "on" : "off",
+      stats: { ...surfaces, resources: { temporary: 0 } },
     }),
   );
-  await png(join(d, "receiver", "shots", "final.png"), s);
+  await png(join(d, "receiver", "final.png"), s);
+}
+function writeOriginLeg(g: string, name: string, match = true) {
+  const refused = name === "origin-refused";
+  const host = join(g, name, "host");
+  const evidence = join(host, "evidence");
+  const receiver = join(g, name, "receiver");
+  const origin = "http://127.0.0.1:12345";
+  mkdirSync(evidence, { recursive: true });
+  mkdirSync(receiver, { recursive: true });
+  const write = (dir: string, file: string, value: unknown) =>
+    writeFileSync(join(dir, file), JSON.stringify(value));
+  writeFileSync(join(host, "exit-code.txt"), "0\n");
+  writeFileSync(join(receiver, "exit-code.txt"), refused ? "1\n" : "0\n");
+  write(evidence, "live.json", {
+    allowed_origins: [refused ? "http://127.0.0.1:1" : origin],
+    listener_sabotage: refused ? null : "no-cors",
+  });
+  if (refused) {
+    writeFileSync(
+      join(host, "stdout.log"),
+      `live: 403 origin ${origin} /render-stream\n`,
+    );
+    write(evidence, "live-summary.json", {
+      connections: [],
+      resources: { origin_rejected: 1 },
+    });
+  } else {
+    write(evidence, "resources.jsonl", {
+      op: "http-get",
+      http_status: 200,
+      hash: "first-texture",
+    });
+  }
+  write(receiver, "client-check.json", {
+    ...goodApplied,
+    origin,
+    provenance: { ok: true },
+    page_harness_inputs: [],
+    ...(refused
+      ? {
+          subprotocol: undefined,
+          first_frame: false,
+          ended: false,
+          socket_errors: [
+            match ? "Unexpected response code: 403" : "Connection refused",
+          ],
+          statuses: [{ kind: "failed", reason: "live-connect-failed" }],
+        }
+      : {
+          stats: {
+            resources: {
+              recent: [
+                {
+                  hash: match ? "first-texture" : "another-texture",
+                  seq: 1,
+                  status: null,
+                  reason: "temporary",
+                  detail: "TypeError: Failed to fetch",
+                },
+              ],
+            },
+          },
+        }),
+  });
 }
 try {
   const empty = await runG8vl(tmp, ex);
   expect(
     empty.checks.map((c) => c.id).join() ===
-      "vp-live,vp-live-late,vp-live-rendered,vp-live-late-rendered,vp-client-off" &&
+      "vp-live,vp-live-late,vp-live-rendered,vp-live-late-rendered,vp-client-off,vp-sabotage-viewports-on,origin-refused,sabotage-no-cors" &&
       empty.checks.every((c) => !c.passed),
     "empty tree: every check fails (evidence missing), nothing throws",
   );
@@ -357,6 +424,16 @@ try {
   for (const name of ["on", "late", "rendered", "late-rendered"])
     await writeLeg(g, name, onShot, onS);
   await writeLeg(g, "client-off", offShot, offS);
+  await writeLeg(g, "sabotage-viewports-on", onShot, onS);
+  for (const name of ["origin-refused", "sabotage-no-cors"]) {
+    writeOriginLeg(g, name, false);
+    const bad = await runG8vl(tmp, ex);
+    expect(
+      bad.checks.find((c) => c.id === name)?.passed === false,
+      `${name} requires matching host and client evidence`,
+    );
+    writeOriginLeg(g, name);
+  }
   const ok = await runG8vl(tmp, ex);
   expect(
     ok.checks.every((c) => c.passed),
@@ -373,7 +450,7 @@ try {
   );
   // sabotage: the on leg spoke /13
   await writeLeg(g, "client-off", offShot, offS);
-  await writeLeg(g, "on", onShot, onS, { protocol: "render-stream/13" });
+  await writeLeg(g, "on", onShot, onS, { protocol: "render-stream.13" });
   const wrong = await runG8vl(tmp, ex);
   expect(
     wrong.checks.find((c) => c.id === "vp-live")?.passed === false,

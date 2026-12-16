@@ -30,10 +30,6 @@
 // GLES3 TIME as bytes) equals floor(shader_time*1024) of the transaction at every shot, after
 // clamped iterations too, the fault knob (P3-TM's frame-callback sum) falls behind at every shot
 // after a stall, and the receiver equals the host's shots.
-//
-// Browser receivers (gate 7 runs this group with GATE7_LIVE_KIND=web|gsw; a browser leg's directory
-// holds page-config.json) are judged within 1 per channel everywhere: the sine and the linear
-// filtering are driver arithmetic (ANGLE against the native driver).
 
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
