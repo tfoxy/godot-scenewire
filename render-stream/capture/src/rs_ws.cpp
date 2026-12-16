@@ -772,6 +772,9 @@ struct Server::Impl {
   std::uint32_t next_id = 1;
   std::vector<Event> events;
   Server::TlsStats tls_stats;
+#ifdef RS_WS_TEST_OBSERVER
+  Server::LingerObserverForTest *linger_observer = nullptr;
+#endif
 
   // Wakes the I/O thread from a body stream's producer (an encode thread) when a chunk is
   // appended. Made per start() and detached at stop(), so a late wake never reaches a stopped
@@ -858,6 +861,11 @@ struct Server::Impl {
     if (c.phase == Conn::Phase::Closed) return;
     if (c.phase != Conn::Phase::Lingering) rs::socket_shutdown(c.fd, rs::ShutdownHow::Both);
     rs::socket_close(c.fd);
+#ifdef RS_WS_TEST_OBSERVER
+    if (linger_observer && c.phase == Conn::Phase::Lingering) {
+      linger_observer->on_linger(Server::LingerEventForTest::SocketClosed);
+    }
+#endif
     report_closed(c, code, reason);
     c.phase = Conn::Phase::Closed;
   }
@@ -869,8 +877,12 @@ struct Server::Impl {
   LingerDrain drain_linger(Conn &c) {
     std::uint8_t buf[65536];
     constexpr int kMaxReads = 4;
+    auto read_size = sizeof(buf);
+#ifdef RS_WS_TEST_OBSERVER
+    if (linger_observer) read_size = std::min(read_size, linger_observer->linger_read_limit());
+#endif
     for (int i = 0; i < kMaxReads; ++i) {
-      const std::ptrdiff_t n = rs::socket_recv(c.fd, buf, sizeof(buf));
+      const std::ptrdiff_t n = rs::socket_recv(c.fd, buf, read_size);
       if (n > 0) continue;
       if (n < 0 && (rs::last_socket_error().kind == rs::SockErr::WouldBlock)) return LingerDrain::Empty;
       finalize_now(c, c.pending_close_code, c.pending_close_reason);
@@ -899,6 +911,9 @@ struct Server::Impl {
     report_closed(c, c.pending_close_code, c.pending_close_reason);
     c.phase = Conn::Phase::Lingering;
     c.linger_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kCloseLingerMs);
+#ifdef RS_WS_TEST_OBSERVER
+    if (linger_observer) linger_observer->on_linger(Server::LingerEventForTest::Started);
+#endif
     c.recv_buf.clear();
     drain_linger(c);
   }
@@ -1647,6 +1662,9 @@ struct Server::Impl {
       c.fd = fd;
       c.id = next_id++;
       c.peer_loopback = peer_is_loopback(addr);
+#ifdef RS_WS_TEST_OBSERVER
+      if (linger_observer) linger_observer->on_accept(fd);
+#endif
       conns.emplace(c.id, std::move(c));
     }
   }
@@ -1741,6 +1759,12 @@ struct Server::Impl {
             // If the budget is used up, rs::kPollHup will fire again next pass. Closing
             // before the queued tail drains would reset the peer's final response.
             const auto drained = drain_linger(c);
+#ifdef RS_WS_TEST_OBSERVER
+            // Observe budget exhaustion during polling, before the deadline sweep.
+            if (linger_observer && drained == LingerDrain::BudgetUsed) {
+              linger_observer->on_linger(Server::LingerEventForTest::BudgetUsed);
+            }
+#endif
             if ((fds[i].revents & rs::kPollHup) && drained == LingerDrain::Empty) {
               finalize_now(c, c.pending_close_code, c.pending_close_reason);
             }
@@ -1818,6 +1842,12 @@ Server::Server() : Server(rs::kListenerWinBind) {}
 Server::Server(rs::WinBind win_bind) : impl_(std::make_unique<Impl>()) {
   impl_->win_bind = win_bind;
 }
+
+#ifdef RS_WS_TEST_OBSERVER
+Server::Server(LingerObserverForTest *observer) : Server() {
+  impl_->linger_observer = observer;
+}
+#endif
 
 Server::~Server() {
   if (!impl_) return;

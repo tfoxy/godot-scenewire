@@ -147,6 +147,9 @@
 #include <vector>
 
 #include "rs_body_stream.h"
+#ifdef RS_WS_TEST_OBSERVER
+#include "rs_platform.h"
+#endif
 
 namespace grc {
 namespace rs {
@@ -408,6 +411,23 @@ class Server {
   Server();
   // Explicit platform policy for engine-free bind/rearm probes. Production uses the default.
   explicit Server(rs::WinBind win_bind);
+#ifdef RS_WS_TEST_OBSERVER
+  // Test hooks for the accepted socket and its lifetime after the logical Closed event.
+  // The observer must outlive the server. Calls run under the I/O thread's lock
+  // and must not call into the server.
+  enum class LingerEventForTest { Started, BudgetUsed, SocketClosed };
+  class LingerObserverForTest {
+   public:
+    virtual void on_accept(rs::SocketHandle fd) = 0;
+    // Return a positive read size to exercise the drain budget with queued data.
+    virtual std::size_t linger_read_limit() const = 0;
+    virtual void on_linger(LingerEventForTest event) = 0;
+
+   protected:
+    ~LingerObserverForTest() = default;
+  };
+  explicit Server(LingerObserverForTest *observer);
+#endif
   ~Server();
   Server(const Server &) = delete;
   Server &operator=(const Server &) = delete;

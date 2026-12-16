@@ -4,6 +4,7 @@
 grc_macos_test(rs_ws test/rs_ws_test.cpp src/rs_ws.cpp src/rs_sha1.cpp src/rs_net_module.cpp
   src/rs_carrier_set.cpp src/rs_resource_store.cpp src/report.cpp src/rs_sha256.cpp)
 target_link_libraries(rs_ws_test PRIVATE grc_codecs grc_platform)
+target_compile_definitions(rs_ws_test PRIVATE RS_WS_TEST_OBSERVER=1)
 # Do not discover Homebrew OpenSSL: TLS belongs to the separate native net-module validation.
 
 grc_macos_test(rs_carrier_set test/rs_carrier_set_test.cpp src/rs_carrier_set.cpp src/rs_ws.cpp

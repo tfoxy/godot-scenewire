@@ -76,6 +76,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -152,6 +153,23 @@ void client_prepare_flood(SocketHandle fd) {
 #else
   (void)fd;
 #endif
+}
+
+int configure_flood_buffer(SocketHandle fd, int option) {
+  // Give the saturating writers room to queue several reads' worth of data.
+  // Kernels can clamp or round the request, so report the effective size.
+  constexpr int requested = 1024 * 1024;
+  if (::setsockopt(fd, SOL_SOCKET, option, reinterpret_cast<const char *>(&requested), sizeof(requested)) != 0) {
+    return 0;
+  }
+  int effective = 0;
+#ifdef _WIN32
+  int size = sizeof(effective);
+#else
+  socklen_t size = sizeof(effective);
+#endif
+  if (::getsockopt(fd, SOL_SOCKET, option, reinterpret_cast<char *>(&effective), &size) != 0) return 0;
+  return effective;
 }
 
 std::ptrdiff_t client_flood_send(SocketHandle fd, const void *data, std::size_t size) {
@@ -867,7 +885,14 @@ void test_linger_deadline_and_admission() {
   }
 }
 
-void test_linger_flood(bool stop_now) {
+enum class LingerFlood { Saturating, Paced, Stop };
+
+void test_linger_flood(LingerFlood mode) {
+  using Clock = std::chrono::steady_clock;
+  const bool stop_now = mode == LingerFlood::Stop;
+  const bool paced = mode == LingerFlood::Paced;
+  const std::string label = stop_now ? "linger flood stop(0)" :
+      paced ? "linger flood deadline paced" : "linger flood deadline saturating";
   class CountingAdmission : public grc::live::Admission {
    public:
     std::atomic<int> held{0};
@@ -875,8 +900,54 @@ void test_linger_flood(bool stop_now) {
     bool admit(grc::live::AdmissionPool) override { return held.exchange(1) == 0; }
     void release(grc::live::AdmissionPool) override { held.store(0); ++releases; }
   } admission;
-  const std::string label = stop_now ? "linger flood stop(0)" : "linger flood deadline";
-  grc::live::Server server;
+  struct LingerTiming {
+    Clock::time_point started;
+    Clock::time_point last_budget;
+    Clock::time_point closed;
+  };
+  class LingerProbe : public grc::live::Server::LingerObserverForTest {
+   public:
+    std::atomic<int> receive_buffer{0};
+
+    void on_accept(SocketHandle fd) override {
+      receive_buffer.store(configure_flood_buffer(fd, SO_RCVBUF));
+    }
+
+    std::size_t linger_read_limit() const override {
+      // Leave queued bytes for successive reads in the same poll pass.
+      return 512;
+    }
+
+    void on_linger(grc::live::Server::LingerEventForTest event) override {
+      using Event = grc::live::Server::LingerEventForTest;
+      const auto now = Clock::now();
+      std::lock_guard<std::mutex> lock(mu_);
+      switch (event) {
+        case Event::Started:
+          timing_.started = now;
+          break;
+        case Event::BudgetUsed:
+          timing_.last_budget = now;
+          break;
+        case Event::SocketClosed:
+          timing_.closed = now;
+          closed_.notify_one();
+          break;
+      }
+    }
+
+    LingerTiming wait_until(Clock::time_point deadline) {
+      std::unique_lock<std::mutex> lock(mu_);
+      closed_.wait_until(lock, deadline, [&] { return timing_.closed != Clock::time_point{}; });
+      return timing_;
+    }
+
+   private:
+    std::mutex mu_;
+    std::condition_variable closed_;
+    LingerTiming timing_{};
+  } probe;
+  grc::live::Server server(mode == LingerFlood::Saturating ? &probe : nullptr);
   auto config = test_server_config();
   config.admission = &admission;
   std::string error;
@@ -885,6 +956,12 @@ void test_linger_flood(bool stop_now) {
   check(do_handshake(fd, "dGhlIHNhbXBsZSBub25jZQ==").status == 101, label + " upgrade");
   const std::uint32_t conn = expect_opened(server);
   check(conn != 0 && admission.held.load() == 1, label + " admitted once");
+  if (mode == LingerFlood::Saturating) {
+    const int send_buffer = configure_flood_buffer(fd, SO_SNDBUF);
+    const int receive_buffer = probe.receive_buffer.load();
+    std::printf("%s TCP buffers: SO_SNDBUF=%d bytes, SO_RCVBUF=%d bytes\n", label.c_str(), send_buffer, receive_buffer);
+    check(send_buffer > 0 && receive_buffer > 0, label + " TCP buffers configured");
+  }
   server.close(conn, 1008, "track-rate");
   const ServerFrame close = read_server_frame(fd);
   const std::vector<std::uint8_t> expected = {0x03, 0xf0, 't', 'r', 'a', 'c', 'k', '-', 'r', 'a', 't', 'e'};
@@ -892,66 +969,122 @@ void test_linger_flood(bool stop_now) {
   check(closed_count(wait_events(server, 1, 2000), conn) == 1, label + " exactly one Closed at flush");
   check(admission.held.load() == 0 && admission.releases.load() == 1, label + " admission released at flush");
 
-  // Never send FIN. Keep the receive queue busy after the close frame, without blocking
-  // a writer on a full socket. The safety deadline also bounds a regressed stop() call.
-  const auto start = std::chrono::steady_clock::now();
+  constexpr int kWriters = 4;
+  constexpr auto kWriteInterval = std::chrono::milliseconds(10);
+  constexpr auto kRecentWrite = std::chrono::milliseconds(100);
+  // Never send FIN. The bursts fill the receive queue to exercise the drain
+  // budget. Four paced 512-byte writes leave room in the TCP window so the
+  // peer can observe teardown promptly. Send those even with an ACK pending.
+  const std::size_t write_size = paced ? 512 : 65536;
+  if (paced) grc::rs::set_tcp_nodelay(fd);
+  const auto start = Clock::now();
+  const auto observation_deadline = start + std::chrono::milliseconds(1600);
+  // The safety deadline also bounds a regressed stop() call.
   std::atomic<bool> sending{true};
   std::atomic<int> active{0};
   std::atomic<int> send_error{0};
+  std::array<std::vector<Clock::time_point>, kWriters> writes;
+  Clock::time_point peer_error_at{};
   client_prepare_flood(fd);
   std::vector<std::thread> writers;
-  for (int i = 0; i < 4; ++i) {
-    writers.emplace_back([&] {
-      const std::vector<std::uint8_t> tail(65536, 'x');
+  for (int i = 0; i < kWriters; ++i) {
+    writers.emplace_back([&, i] {
+      const std::vector<std::uint8_t> tail(write_size, 'x');
       bool wrote = false;
-      while (sending.load() && std::chrono::steady_clock::now() - start < std::chrono::seconds(3)) {
+      while (sending.load() && send_error.load() == 0 && Clock::now() - start < std::chrono::seconds(3)) {
         // Prime each writer with one byte before flooding, so a single writer
         // cannot monopolize the socket's send buffer before the others start.
         const std::ptrdiff_t n = client_flood_send(fd, tail.data(), wrote ? tail.size() : 1);
         const auto error = n < 0 ? grc::rs::last_socket_error() : grc::rs::SocketError{grc::rs::SockErr::None, 0};
         if (n > 0) {
+          if (paced) writes[i].push_back(Clock::now());
           if (!wrote) {
             wrote = true;
             ++active;
-            while (active.load() < 4 && sending.load() &&
-                   std::chrono::steady_clock::now() - start < std::chrono::seconds(3)) {
+            while (active.load() < kWriters && sending.load() && Clock::now() - start < std::chrono::seconds(3)) {
               std::this_thread::yield();
             }
           }
         } else if (n < 0 && (error.kind == grc::rs::SockErr::WouldBlock || error.kind == grc::rs::SockErr::Interrupted)) {
-          std::this_thread::yield();
+          if (!paced) std::this_thread::yield();
         } else {
+          const auto failed_at = Clock::now();
           int unset = 0;
-          send_error.compare_exchange_strong(unset, n < 0 ? error.code : -1);
+          if (send_error.compare_exchange_strong(unset, n < 0 ? error.code : -1)) {
+            peer_error_at = failed_at;
+          }
           break;
         }
+        if (paced) std::this_thread::sleep_for(kWriteInterval);
       }
     });
   }
-  while (active.load() < 4 && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(200)) {
+  while (active.load() < kWriters && Clock::now() - start < std::chrono::milliseconds(200)) {
     pause_one_millisecond();
   }
-  check(active.load() == 4, label + " all four writers sent trailing bytes");
-  double wall_ms;
+  check(active.load() == kWriters, label + " all four writers sent trailing bytes");
+  double wall_ms = 0;
   if (stop_now) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    const auto stop_start = std::chrono::steady_clock::now();
+    const auto stop_start = Clock::now();
     server.stop(0);
-    wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - stop_start).count();
-  } else {
-    while (send_error.load() == 0 && std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1600)) {
+    wall_ms = std::chrono::duration<double, std::milli>(Clock::now() - stop_start).count();
+  } else if (paced) {
+    while (send_error.load() == 0 && Clock::now() < observation_deadline) {
       pause_one_millisecond();
     }
-    wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  } else {
+    // A saturated TCP window can delay a macOS sender's error by seconds.
+    // Measure close on the server and check that its bounded drain stayed busy.
+    const auto timing = probe.wait_until(observation_deadline);
+    const bool observed_start = timing.started != Clock::time_point{};
+    const bool observed_close = timing.closed != Clock::time_point{};
+    const bool used_budget = timing.last_budget != Clock::time_point{};
+    const auto budget_offset = timing.last_budget - timing.started;
+    constexpr auto kLingerDeadline = std::chrono::milliseconds(1000);
+    constexpr auto kNearDeadline = std::chrono::milliseconds(300);
+    wall_ms = std::chrono::duration<double, std::milli>(
+        (observed_close ? timing.closed : Clock::now()) - (observed_start ? timing.started : start)).count();
+    std::printf("%s server close: %.3f ms (%s), last full drain: %.3f ms\n", label.c_str(), wall_ms,
+                observed_close ? "observed" : "timeout",
+                used_budget ? std::chrono::duration<double, std::milli>(budget_offset).count() : -1.0);
+    check(observed_start && observed_close && wall_ms < 1500, label + " server closes within bound");
+    check(observed_start && used_budget && budget_offset >= kLingerDeadline - kNearDeadline &&
+              (!observed_close || timing.closed - timing.last_budget <= kNearDeadline),
+          label + " precondition: server exhausts drain budget near the deadline");
   }
   sending.store(false);
   for (auto &writer : writers) writer.join();
-  std::printf("%s, peer never FIN: %.3f ms, send error=%d (%s)\n", label.c_str(), wall_ms,
-              send_error.load(), grc::rs::socket_error_text(send_error.load()).c_str());
-  check(wall_ms < (stop_now ? 500 : 1500), label + " returns/closes within bound");
-  if (!stop_now) {
+  if (paced) {
+    // Use the first terminal send error as the client-side observation of
+    // teardown and exclude the last two ticks: a write just after close may
+    // succeed locally before the reset comes back. On timeout use its endpoint.
+    const bool observed_close = peer_error_at != Clock::time_point{};
+    const auto observed_at = observed_close ? peer_error_at : observation_deadline;
+    wall_ms = std::chrono::duration<double, std::milli>(observed_at - start).count();
+    const auto cutoff = observed_close ? observed_at - 2 * kWriteInterval : observed_at;
+    Clock::time_point latest_write{};
+    for (const auto &writer_writes : writes) {
+      const auto it = std::upper_bound(writer_writes.begin(), writer_writes.end(), cutoff);
+      if (it != writer_writes.begin()) latest_write = std::max(latest_write, *(it - 1));
+    }
+    const auto write_age = observed_at - latest_write;
+    std::printf("%s peer last successful send before cutoff: %.3f ms before %s\n", label.c_str(),
+                latest_write == Clock::time_point{} ? -1.0 : std::chrono::duration<double, std::milli>(write_age).count(),
+                observed_close ? "peer error" : "timeout");
+    check(latest_write != Clock::time_point{} && write_age <= kRecentWrite,
+          label + " precondition: peer sent trailing bytes within 100 ms of teardown observation");
+  }
+  if (stop_now || paced) {
+    std::printf("%s, peer never FIN: %.3f ms, send error=%d (%s)\n", label.c_str(), wall_ms,
+                send_error.load(), grc::rs::socket_error_text(send_error.load()).c_str());
+    check(wall_ms < (stop_now ? 500 : 1500), label + " returns/closes within bound");
+  }
+  if (paced) {
     check(client_connection_closed(send_error.load()),
           label + " socket torn down while peer sends");
+  }
+  if (!stop_now) {
     check(closed_count(server.take_events(), conn) == 0 && admission.releases.load() == 1 &&
               admission.held.load() == 0, label + " deadline reports/releases no second time");
     server.stop(0);
@@ -967,8 +1100,9 @@ void test_linger() {
   test_http_close_with_trailing_bytes(true);
   test_linger_releases_slots_and_stop();
   test_linger_deadline_and_admission();
-  test_linger_flood(false);
-  test_linger_flood(true);
+  test_linger_flood(LingerFlood::Saturating);
+  test_linger_flood(LingerFlood::Paced);
+  test_linger_flood(LingerFlood::Stop);
 }
 
 void test_fragmentation_rejected() {
