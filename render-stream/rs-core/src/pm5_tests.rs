@@ -1,9 +1,8 @@
 //! PM5 (render-stream-12.md): the particles table, `particle_emits`, `add_particles`, `pt_f32`
-//! and the `particle_process_material` builtin at /12, beyond what golden-12's own vectors cover,
-//! and the API PM6 builds on (`ResolvedState::particles`, `Command::Particles`,
+//! and the `particle_process_material` builtin. PM6 builds on the API (`ResolvedState::particles`, `Command::Particles`,
 //! `TxDelta::particles_upserted`/`particles_removed`, `Validator::particle_emits`). Each rejection
-//! mutates one record of golden-12's `patch.rs12` (states 22 to 26 carry particles) and checks the
-//! code.
+//! mutates one record of scene-patch.rs24 and checks the error code. States 22 to 26 carry
+//! particles.
 
 use crate::apply::payloads::PayloadStore;
 use crate::apply::{geom, Applier, Viewport};
@@ -140,7 +139,7 @@ fn particle_emits_are_the_accepted_transactions_with_floats() {
 }
 
 #[test]
-fn the_particles_table_resolves_as_golden_12_says() {
+fn the_particles_table_resolves_as_the_scene_fixture_specifies() {
     let data = golden("golden-24/scene-patch.rs24");
     let records = wire::split_records(&data, 24).unwrap();
     let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
@@ -151,7 +150,7 @@ fn the_particles_table_resolves_as_golden_12_says() {
         let st = v.state();
         let d = v.delta();
         if st.seq < 22 {
-            // States 1 to 21 are golden-11's: no particles, no delta.
+            // States 1 to 21 precede all particle state and deltas.
             assert!(st.particles.is_empty());
             assert!(d.particles_upserted.is_empty() && d.particles_removed.is_empty());
             continue;
@@ -425,7 +424,7 @@ fn viewport(v: &Validator) -> Viewport {
     }
 }
 
-/// GSW's executor (rs-core's applier) over golden-12's inline stream: every transaction applies,
+/// GSW's executor (rs-core's applier) over scene-inline.rs24: every transaction applies,
 /// and under PM6a's receiver sabotage `undrawn-particles` (the pre-PM6b executor) every lowered
 /// `add_particles` is a `particles-undrawn` shortcut (a typed skip). Item 18 is lowered at states
 /// 22 (2 emitters), 24 (3) and 25 (2). The honest executor draws them (apply/pm6b_tests.rs).
@@ -444,7 +443,7 @@ fn gsw_counts_every_add_particles_undrawn() {
         match v.accept(rec, span.offset).unwrap() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
-                // golden-11's KTX2 variants travel inline (decision 2); nothing draws one.
+                // The inline KTX2 variants are unreferenced by draws.
                 if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
                     store.provide(&b, &hash, 24, true).unwrap();
                 }

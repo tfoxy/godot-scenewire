@@ -1,7 +1,6 @@
 // render-stream-mesh/1 (GRM1) payload decode and verification (render-stream-4.md "Mesh
-// payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. This is
-// the read side only -- a payload is built elsewhere (the capture, G5a/G5e); the golden-4
-// vectors build theirs directly in Python (protocol/golden-4/make_golden.py).
+// payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. The capture builds
+// these payloads.
 //
 // Parallel to render-stream-2.ts's decodeTexturePayload()/payloadSha256()/expectedDataBytes()
 // for render-stream-texture/1 (GRT1): same framing style (magic, u32 meta_len, canonical JSON

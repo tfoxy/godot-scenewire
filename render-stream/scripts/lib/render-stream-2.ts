@@ -5,9 +5,7 @@
 // blocks, the render-stream-texture/1 payload format) is specified in
 // ../../protocol/render-stream-2.md, which extends render-stream-1.md and, through it,
 // render-stream-0.md. This must agree with it byte for byte, and with the C++ encoder/diff
-// (../../capture/src/rs2_codec.cpp, rs2_diff.cpp) and the shared Rust core (../../rs-core). The
-// golden vectors in ../../protocol/golden-2/ are shared by all three. (Until G7gd a GDScript
-// decoder, receiver/rs2_decoder.gd, was the third reader; this one is the independent oracle.)
+// (../../capture/src/rs2_codec.cpp, rs2_diff.cpp) and the shared Rust core (../../rs-core).
 //
 // Structure mirrors render-stream-1.ts: splitRecords()/decodeRecord()/decodeRecording() extended
 // for the new "resource" record type and the u8 block (which decodes to
@@ -32,12 +30,8 @@
 // a material table, canvas modulate, item material/use_parent_material/instance_params and the
 // param_f64 (f64) block -- too small a delta each (G4e1: "Renaming files is not
 // part of this contract") to justify duplicating this module. `version` selects the expected
-// magic (GRS2..GRS6) and the decoded/resolved schema strings. Since G6b the capture, the receiver
-// and every gate checker speak /6 (/5 from G55d to G6b, /4 from G5d to G55d, /3 from G4e2 to
-// G5d), so the parameter defaults to 6; /2 to /5 decoding remain only for golden-2/ to golden-5/
-// (self-test-rs2.ts passes 2..6 explicitly per golden directory). Every new command, sabotage kind, the mesh table and the shader/material
-// tables are always representable regardless of `version` -- an older stream simply never
-// contains them in practice, since the capture never emits them below its own version.
+// magic and the decoded/resolved schema strings. Every command, sabotage kind, and mesh or
+// shader/material table is representable here regardless of `version`.
 //
 // The mesh payload format (render-stream-mesh/1, GRM1) and the shader payload format
 // (render-stream-shader/1, GRP1) each have their own module (render-stream-mesh.ts,
@@ -1284,16 +1278,15 @@ export const MAGIC: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x32, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 // render-stream-3.md: the GRS3 magic, selected by `version: 3` on splitRecords()/
-// decodeRecording()/validateRecording()/resolveRecording(); the default since G4e2. MAGIC (GRS2)
-// is selected by `version: 2` (golden-2/ only).
+// decodeRecording()/validateRecording()/resolveRecording(). MAGIC (GRS2) is selected by `version: 2`.
 export const MAGIC_V3: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x33, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-4.md: the GRS4 magic, selected by `version: 4` (golden-4/ only since G55d).
+// render-stream-4.md: the GRS4 magic, selected by `version: 4`.
 export const MAGIC_V4: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x34, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-5.md: the GRS5 magic, selected by `version: 5` (golden-5/ only since G6b).
+// render-stream-5.md: the GRS5 magic, selected by `version: 5`.
 export const MAGIC_V5: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x35, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
@@ -1301,53 +1294,48 @@ export const MAGIC_V5: Uint8Array = new Uint8Array([
 export const MAGIC_V6: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x36, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-7.md: the GRS7 magic, selected by `version: 7` (golden-7/ only; /7 is a
-// live-transport-only delta -- G7n keeps the capture and receiver speaking /6 by default).
+// render-stream-7.md: the GRS7 magic, selected by `version: 7`. /7 adds live transport changes.
 export const MAGIC_V7: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x37, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-8.md: the GRS8 magic, selected by `version: 8` (golden-8/; opt-in, never the
-// default: G8w keeps the capture's file sinks and every receiver on /6 and /7).
+// render-stream-8.md: the GRS8 magic, selected by `version: 8`.
 export const MAGIC_V8: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x38, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-9.md: the GRS9 magic, selected by `version: 9` (golden-9/; opt-in, never the
-// default: G8k9 keeps the capture's file sinks and every receiver on /6 and /7).
+// render-stream-9.md: the GRS9 magic, selected by `version: 9`.
 export const MAGIC_V9: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x39, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 // render-stream-10.md: the GRSA magic (byte 3 is the version as one uppercase hex digit from /10
-// on), selected by `version: 10` (golden-10/; opt-in, never the default).
+// on), selected by `version: 10`.
 export const MAGIC_V10: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x41, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-11.md "File layout": the GRSB magic (byte 3 'B' is 11), selected by `version: 11`
-// (golden-11/; opt-in, never the default).
+// render-stream-11.md "File layout": the GRSB magic (byte 3 'B' is 11), selected by `version: 11`.
 export const MAGIC_V11: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x42, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-12.md "File layout": the GRSC magic (byte 3 'C' is 12), selected by `version: 12`
-// (golden-12/; opt-in, never the default).
+// render-stream-12.md "File layout": the GRSC magic (byte 3 'C' is 12), selected by `version: 12`.
 export const MAGIC_V12: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x43, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 // render-stream-13.md "As built (W13a)": the GRSD magic (byte 3 'D' is 13), selected by
-// `version: 13` (golden-13/; opt-in, never the default).
+// `version: 13`.
 export const MAGIC_V13: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x44, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-14.md (ID3): the GRSE magic (byte 3 'E' is 14), selected by `version: 14`
-// (golden-14/; opt-in, never the default: /14 is /13 plus item_meta v2).
+// render-stream-14.md (ID3): the GRSE magic (byte 3 'E' is 14), selected by `version: 14`.
+// /14 adds item_meta v2.
 export const MAGIC_V14: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x45, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-15.md: the GRSF magic (byte 3 'F' is 15), selected by `version: 15` (golden-15/;
-// opt-in, never the default: /15 is /14 plus resource hints and the texture size override).
+// render-stream-15.md: the GRSF magic (byte 3 'F' is 15), selected by `version: 15`.
+// /15 adds resource hints and the texture size override.
 export const MAGIC_V15: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x46, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-// render-stream-16.md: the GRSG magic (byte 3 'G' is 16), selected by `version: 16` (golden-16/;
-// /16 is /15 plus viewport surfaces: the viewport table, viewport_f32 and the viewport/proxy kinds).
+// render-stream-16.md: the GRSG magic (byte 3 'G' is 16), selected by `version: 16`.
+// /16 adds viewport surfaces: the viewport table, viewport_f32 and the viewport/proxy kinds.
 export const MAGIC_V16: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x53, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
@@ -4776,9 +4764,8 @@ function checkResourceUnhintSchema(
 
 // --------------------------------------------------------------------------------------- item_meta (TAG1)
 //
-// rs-core's item_meta.rs is the same code, rule for rule, and
-// protocol/golden-13/make_golden.py (`item_meta_check`) the reference. ID3 (render-stream-14.md):
-// /14's item_meta v2 columns, with protocol/golden-14/make_golden.py the reference.
+// rs-core's item_meta.rs implements the same rules. /14 adds item_meta v2 columns
+// (render-stream-14.md).
 
 const ITEM_META_KEYS = [
   "type",
@@ -5576,9 +5563,7 @@ export function decodeRecording(
 //
 // W13a (render-stream-13.md "As built (W13a)": the wire). /13 is /12 plus the GRSD magic, the
 // transaction key `predict_check` and three predicted blocks: mesh_u8, mesh_f32 and mm_f32 carry
-// residuals against the stream's two previous transactions. The reference codec is
-// protocol/golden-13/make_golden.py (`to13`, `to12`, `code_blocks`, `History`, `advance`); every
-// function below mirrors the one of the same name there, byte for byte. Decoding un-predicts the
+// residuals against the stream's two previous transactions. Decoding reconstructs the
 // three blocks before any /12 rule runs, so the decoded form, the resolved form and every /12
 // validator rule see /12's blocks.
 
@@ -6111,7 +6096,7 @@ class Rs13History {
   }
 }
 
-/** One predicted unit of a transaction (golden-13 index.json "predict_trace"). */
+/** One predicted unit of a transaction. */
 export interface Rs13TraceUnit {
   block: "mesh_u8" | "mesh_f32" | "mm_f32";
   id: unknown;
@@ -6748,15 +6733,14 @@ export interface EncodeRs13Options {
   /** render-stream-13.md "Sabotages" predict-stale: every patch predicts from H2 as if it were
    * H1, first order. */
   stale?: boolean;
-  /** When given, receives each transaction's predicted units in order (golden-13 index.json
-   * "predict_trace"). */
+  /** When given, receives each transaction's predicted units in order. */
   trace?: Array<{ seq: unknown; units: Rs13TraceUnit[] }>;
   /** W13r writer sabotages (render-stream-13.md "As built (W13r)"): zr-overrun, zr-short-run. */
   zrSabotage?: Rs13ZrSabotage;
 }
 
-/** render-stream-13.md "Forms and transcode": a /12 file transcoded to /13 (the encoder; golden-13
- * make_golden.py `to13`). Throws on a malformed input (bad magic, framing, meta JSON). */
+/** render-stream-13.md "Forms and transcode": encode a /12 file as /13.
+ * Throws on malformed input (bad magic, framing, meta JSON). */
 export function encodeRs13(
   data12: Uint8Array,
   opts: EncodeRs13Options = {},
@@ -6824,8 +6808,8 @@ export interface DecodeRs13Options {
   noPredictReset?: boolean;
 }
 
-/** render-stream-13.md "Forms and transcode": a /13 file transcoded to /12 (golden-13
- * make_golden.py `to12`). Throws `meta-schema: ...` on a missing or malformed predict_check and
+/** render-stream-13.md "Forms and transcode": decode a /13 file as /12.
+ * Throws `meta-schema: ...` on a missing or malformed predict_check and
  * `predict-check: ... seq N ...` on a reconstruction mismatch; checks no /12 rule. */
 export function decodeRs13(
   data13: Uint8Array,
@@ -8093,7 +8077,7 @@ function liftItem(
   // new at /5 (render-stream-5.md "Item"): material, use_parent_material, instance_params --
   // right after texture_repeat and before content_version, matching the wire's own key order
   // (render-stream-2-resolved/1's statesEqual() comparison is JSON.stringify-based, so key
-  // ORDER, not just content, must match protocol/golden-5/make_golden.py's resolved_state()).
+  // comparison depends on the canonical key order).
   // Spread in, rather than assigned after object construction, so JS's own key-insertion-order
   // rule places them correctly even though this function builds the object in one literal.
   const materialFields =
@@ -9948,7 +9932,7 @@ export interface RecordingValidatorOptions extends DecodeRecordOptions {
   /**
    * render-stream-11.md decision 10, /11 only: "early-prune" prunes C to the BASE state's names
    * when a transaction arrives, before resolving and checking it. That drops the records the
-   * transaction brings, so golden-11's inline.rs11 fails resource-missing at seq 1.
+   * transaction brings, which can cause a resource-missing error.
    */
   sabotage?: "early-prune";
   /**
@@ -12739,7 +12723,7 @@ export interface ResolvedResource {
   hash: string;
   bytes: number;
   record_index: number;
-  /** new at /11 (golden-11 index.json "inline_resources"): the seq of the transaction the record
+  /** The seq of the transaction the record
    * precedes, since a hash may be carried more than once (render-stream-11.md decision 2). */
   before_seq?: number;
 }

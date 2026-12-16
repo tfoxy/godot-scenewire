@@ -7280,7 +7280,7 @@ mod tests {
 
     #[test]
     fn failed_accept_leaves_state_untouched() {
-        // Before every transaction of golden-6's patch and full streams, a copy with a broken
+        // Before every transaction of the /24 draw patch and full streams, try a copy with a broken
         // unsupported list (rejected after apply, so the rollback runs): the stream must then
         // resolve exactly as the clean one.
         for f in ["patch", "full"] {
@@ -7321,8 +7321,6 @@ mod tests {
 
     #[test]
     fn parent_cycle_is_reported() {
-        // golden-6 full.rs6's first transaction with two items made each other's parent, their
-        // child lists kept consistent.
         let data = std::fs::read(protocol_dir().join("golden-24/draw-full.rs24")).unwrap();
         let records = wire::split_records(&data, 24).unwrap();
         let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();

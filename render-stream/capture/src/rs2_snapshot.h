@@ -1157,8 +1157,7 @@ using PreviewRegion = std::optional<std::array<std::uint32_t, 4>>;
 
 struct Session {
   // Which wire format encode_session()/encode_transaction() produce (render-stream-3.md
-  // "render-stream/3"). Defaults to V2, so existing /2 callers that never set this field are
-  // unaffected -- golden-2/ must keep passing unchanged.
+  // "render-stream/3"). Defaults to V2.
   ProtocolVersion version = ProtocolVersion::V2;
   bool client_tweens = false;  // Live hello grant only; ordinary file sinks leave it off.
   std::optional<PreviewGrant> loading_previews;  // /21 live hello grant only.

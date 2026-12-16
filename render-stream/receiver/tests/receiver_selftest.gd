@@ -999,8 +999,8 @@ func _check_native_hello_delivery() -> void:
 		_fail("native hello with uastc must also advertise the decoded fallback")
 	view.free()
 
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-9/inline.rs9")
-	var records: Array[Dictionary] = RsWire.split_records(data, 9)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
+	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
 	# Keep every GPU family masked so the default preference has no usable block path.
 	for preference: String in ["decoded,block,uastc", ""]:
 		if preference.is_empty():
@@ -1009,7 +1009,7 @@ func _check_native_hello_delivery() -> void:
 			OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", preference)
 		var report_view := InputView.new()
 		root.add_child(report_view)
-		report_view.set("_wire_version", 9)
+		report_view.set("_wire_version", 24)
 		var label: String = preference if not preference.is_empty() else "default"
 		_checked += 1
 		if not report_view._parse_delivery_env():

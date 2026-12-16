@@ -1,4 +1,4 @@
-//! PM6b: GSW's /12 emitters over golden-12's particles states (22-26): `describe` lists what
+//! GSW's emitters over /24 scene states 22–26: `describe` lists what
 //! changed, an emitter draws as an instanced draw of its draw pass mesh once the shell sets its
 //! simulated buffer, and the receiver sabotage `undrawn-particles` is the pre-PM6 executor.
 
@@ -104,7 +104,7 @@ fn replay(file: &str, buffers: bool, undrawn: bool) -> Seen {
 }
 
 #[test]
-fn golden_12_particles_draw_from_the_shells_buffers() {
+fn scene_particles_draw_from_the_shells_buffers() {
     // inline.rs12 carries its payloads (full.rs12 needs them fetched).
     for file in ["scene-inline.rs24"] {
         let honest = replay(file, true, false);

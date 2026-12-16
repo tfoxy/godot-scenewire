@@ -1,6 +1,6 @@
 //! PM1 (render-stream-11.md "As built (PM1): decisions"): the multimesh table, `add_multimesh`
-//! and `mm_f32` at /11, beyond what golden-11's own vectors cover. Each rejection mutates one
-//! record of golden-11's `patch.rs11` (states 17 to 21 carry multimeshes) and checks the code.
+//! and `mm_f32`. Each rejection mutates one record of scene-patch.rs24 and checks the error
+//! code. States 17 to 21 carry multimeshes.
 
 use crate::meta::{self, Op};
 use crate::predict;

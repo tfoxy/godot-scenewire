@@ -1818,7 +1818,7 @@ mod tests {
 
     #[test]
     fn a_ktx2_is_verified_against_hash_and_shape_before_transcoding() {
-        // G8kb: the committed golden-9 UASTC file (16x16, five levels).
+        // The committed UASTC input has five mip levels starting at 16×16.
         let good = include_bytes!("../../../protocol/golden-24/inputs/ktx2-16x16-mips.ktx2");
         let h = crate::wire::sha256(good);
         assert!(verify_ktx2(good, &h, true, 16, 16, true).is_ok());

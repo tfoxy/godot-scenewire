@@ -8,10 +8,7 @@
   "files": {
     "includes": [
       "**",
-      "!render-stream/protocol/golden",
-      "!render-stream/protocol/golden-1",
-      "!render-stream/protocol/golden-2",
-      "!render-stream/protocol/golden-*",
+      "!render-stream/protocol/golden-24",
       "!render-stream/protocol/features",
       "!render-stream/fixtures/**/*.json"
     ]

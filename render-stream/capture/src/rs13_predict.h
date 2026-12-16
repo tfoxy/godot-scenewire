@@ -9,11 +9,8 @@
 // reads the few meta keys the prediction needs (meshes, multimeshes, removed_*, encoding, the
 // block descriptors), codes the three blocks, inserts `predict_check` right before "blocks" and
 // advances the history from the /12 blocks. W13r: the record carries each predicted block as
-// zero-run tokens (zr_encode below), the reader expands them first. The reader is the same
-// predictor in reverse. The
-// reference codec is protocol/golden-13/make_golden.py (`to13`, `to12`, `code_blocks`,
-// `History`, `advance`); capture/test/rs13_codec_test.cpp checks this file against it byte for
-// byte.
+// zero-run tokens (zr_encode below), the reader expands them first. The reader runs the same
+// predictor in reverse. The /24 codec tests check the predictor against independent vectors.
 //
 // State: a Predictor holds H1 and H2 as shared immutable states (copying a Predictor shares them),
 // each a map of the predicted units' /12 values: per mesh id its dynamic surface bodies (shape and

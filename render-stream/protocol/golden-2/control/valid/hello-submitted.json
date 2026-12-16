@@ -1,7 +1,0 @@
-{
-  "type": "hello",
-  "protocol": "render-stream/2",
-  "receiver": "gate2-selftest",
-  "credit_stage": "submitted",
-  "inbound_buffer_bytes": 16777216
-}

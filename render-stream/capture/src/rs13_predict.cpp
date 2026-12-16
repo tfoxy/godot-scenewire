@@ -1,5 +1,4 @@
-// render-stream/13's predicted blocks (rs13_predict.h). Every function mirrors the one of the
-// same name in protocol/golden-13/make_golden.py; read the two side by side.
+// Predicted block encoding and decoding (rs13_predict.h).
 #include "rs13_predict.h"
 
 #include <limits>

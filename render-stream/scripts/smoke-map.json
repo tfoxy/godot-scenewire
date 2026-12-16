@@ -1043,7 +1043,7 @@
     },
     {
       "why": "wire goldens: the pure self-tests check them, the cores decode them",
-      "paths": ["render-stream/protocol/golden*/**"],
+      "paths": ["render-stream/protocol/golden-24/**"],
       "reach": [
         "pure",
         "cargo:render-stream/rs-core",

@@ -139,7 +139,7 @@ void unobserve_particles_features(Features *features);
 
 // The host's inline decision, a function of the payload alone (L2's assumption): a name is inline
 // when its payload_bytes <= inline_max_bytes. `inline_variants` decides texture variants: the
-// capture never sends one inline , golden-11's recordings do.
+// capture never sends one inline. The scene-inline.rs24 fixture includes inline KTX2 variants.
 struct InlinePolicy {
   std::uint64_t inline_max_bytes = 0;
   bool inline_variants = false;

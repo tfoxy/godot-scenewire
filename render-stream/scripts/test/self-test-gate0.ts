@@ -16,9 +16,9 @@
 //    render-stream-receiver-applied/5; PNGs synthesized from the timeline), then one perturbation
 //    per failure mode. Each scenario runs the real runGate0 and asserts the verdict of the checks
 //    and leg classes it targets.
-// 3. Helpers the runner uses: corruptTransactionMeta reproduces golden-6/corrupt-meta.rs6 from
-//    golden-6/patch.rs6 byte for byte (render-stream/6 since G6b, /5 from G55d, /4 from G5d, /3 from G4e2) and finds its target by seq when resource records precede
-//    it; summarizeRecording skips resource records; joinSettleSeqs fails on a missing frame.
+// 3. Helpers the runner uses: corruptTransactionMeta reproduces the /24 corrupt-meta fixture
+//    byte for byte from draw-patch and finds its target by seq after resource records.
+//    summarizeRecording skips resource records, and joinSettleSeqs fails on a missing frame.
 //
 // Exits non-zero if any assertion fails.
 
@@ -72,8 +72,6 @@ import {
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXPERIMENT_DIR = resolve(SCRIPT_DIR, "../..");
-// render-stream/6 since G6b (/5 from G55d, /4 from G5d, /3 from G4e2): the receiver replays golden-6, and the
-// checkers decode /5.
 const GOLDEN_DIR = join(EXPERIMENT_DIR, "protocol", "golden-24");
 
 let assertions = 0;

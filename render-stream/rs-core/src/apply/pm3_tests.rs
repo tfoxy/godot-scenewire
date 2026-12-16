@@ -1,4 +1,4 @@
-//! PM3: GSW's instanced multimesh draws over golden-11's multimesh states (17-21): instances
+//! GSW's instanced multimesh draws over /24 scene states 17–21: instances
 //! written from the accepted buffers at accept time, GLES3's half floats, and the receiver
 //! sabotage `undrawn-multimesh`.
 
@@ -99,7 +99,7 @@ fn replay(half: bool, undrawn: bool) -> Seen {
 }
 
 #[test]
-fn golden_11_multimesh_draws_instanced_with_half_floats() {
+fn scene_multimesh_draws_instanced_with_half_floats() {
     let exact = replay(false, false);
     let half = replay(true, false);
     // States 1-16 hold no multimesh; 17 draws multimesh 1 (3 instances, a mesh, colours and

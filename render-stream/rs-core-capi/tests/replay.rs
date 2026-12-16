@@ -238,10 +238,8 @@ fn delta_equals_full_scan_on_golden_24() {
 
 #[test]
 fn sabotages_change_the_calls() {
-    // A sabotage that changes no call on any golden-6 recording is inert there; the gate legs
-    // (rs-core-capi-check, the native receiver legs under rust) are what prove each one acts. This
-    // pins which ones golden-6 can and cannot exercise, so a sabotage that silently stops acting
-    // fails here.
+    // Pin which sabotages affect the calls from RECORDINGS. Other gate legs exercise those
+    // whose inputs are absent from these cases.
     let mut inert = Vec::new();
     for sabotage in &SABOTAGES[1..] {
         let acts = RECORDINGS
@@ -251,14 +249,13 @@ fn sabotages_change_the_calls() {
             inert.push(*sabotage);
         }
     }
-    println!("inert on golden-6: {inert:?}");
+    println!("inert on the /24 draw, presentation, rate-window2 and snap cases: {inert:?}");
     assert_eq!(inert, EXPECTED_INERT);
 }
 
-/// golden-6 has no clipping item, no in-place mesh payload change, no CanvasTexture, no
-/// screen-reading shader and no varying: these five have nothing to act on there (the gate legs
-/// exercise them). The two CG1 sabotages act only on /10 state
-/// (`golden_10_reissues_the_backbuffer_state`).
+/// RECORDINGS omit clipping items, in-place mesh payload changes, CanvasTexture, screen-reading
+/// shaders and varyings. The scene recordings exercise both canvas-group and back-buffer
+/// sabotages.
 const EXPECTED_INERT: &[&str] = &[
     "ignore-clip",
     "stale-mesh",
@@ -294,13 +291,13 @@ fn op_table_matches_the_shim() {
     assert_eq!(rs_core_capi::ops::OP_COUNT, 93);
 }
 
-/// CG1 (render-stream-10.md "Receivers"): golden-10's states 9 and 10 re-issue the canvas-group
+/// The /24 scene recordings re-issue the canvas-group
 /// mode 5 times (three owners set; the transparent owner's fit margin; the clip-only owner
 /// disabled -- the freed clip-and-draw item and the cleared full-copy item issue nothing) and the
 /// back-buffer copy 3 times (two set, the rect copy disabled), at either encoding, and the delta
 /// walk equals the full scan. The two CG1 sabotages each change the calls.
 #[test]
-fn golden_10_reissues_the_backbuffer_state() {
+fn scene_reissues_the_backbuffer_state() {
     let g10 = golden();
     for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
         let path = g10.join(name);
@@ -318,14 +315,13 @@ fn golden_10_reissues_the_backbuffer_state() {
 
 }
 
-/// W11d (render-stream-11.md "As built (W11d)"): golden-11 replays through the capi at /11 with
-/// every dynamic mesh drawn from its newest bodies. States 1 to 10 are golden-10's, so the
-/// canvas-group and back-buffer calls are golden-10's; the delta walk equals the full scan; no
+/// The /24 scene recordings draw every dynamic mesh from its newest bodies. The canvas-group
+/// and back-buffer calls still occur, and the delta walk equals the full scan. No
 /// mesh is left undrawn or typed; after every transaction the bodies held hash to the resolved
 /// surfaces' `body_sha256`; a body that moves with its shape kept is a region upload, a shape
 /// change a rebuild of the same RID; and the retention rule hands back every hash that left H.
 #[test]
-fn golden_11_draws_dynamic_meshes() {
+fn scene_draws_dynamic_meshes() {
     let g11 = golden();
     for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
         let path = g11.join(name);
@@ -433,24 +429,24 @@ fn count_mentions(bytes: &[u8], needle: &str) -> i64 {
 /// written only when non-zero) and typed as one `unsupported_commands` row `particles-undrawn`.
 /// Item 18 is drawn at states 22 (2 emitters), 24 (3) and 25 (2): 7 commands at either encoding.
 #[test]
-fn golden_12_counts_particles_undrawn() {
+fn scene_counts_particles_undrawn() {
     for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
-        let (undrawn, rows, _) = replay_g12(name, "undrawn-particles");
+        let (undrawn, rows, _) = replay_scene_particles(name, "undrawn-particles");
         assert_eq!(undrawn, 7, "{name}: particles_commands_undrawn");
         assert_eq!(rows, 7, "{name}: particles-undrawn rows");
     }
 }
 
-/// PM6a (render-stream-12.md "As built (PM6a)"): golden-12 draws its emitters. State 22 makes
+/// The /24 scene recordings draw their emitters. State 22 makes
 /// emitters 1 and 2 (2 is global and names 1 as its subemitter), with the process material and
 /// its `particles` shader resident although no item names them; 23 restarts emitter 1 and
 /// replays its two emits; 24's 3D emitter stays unmade (`unsupported-particles`); 25 frees
 /// emitter 2 (no longer named); the unknown RID stays `unknown-particles`. Nothing is undrawn,
 /// and the delta walk equals the full scan.
 #[test]
-fn golden_12_draws_particles() {
+fn scene_draws_particles() {
     for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
-        let (undrawn, rows, t) = replay_g12(name, "");
+        let (undrawn, rows, t) = replay_scene_particles(name, "");
         assert_eq!((undrawn, rows), (0, 0), "{name}: undrawn");
         assert_eq!(t["particles_created"], 2, "{name}: created");
         assert_eq!(t["particles_freed"], 1, "{name}: freed");
@@ -461,9 +457,9 @@ fn golden_12_draws_particles() {
         assert!(t["particles_commands"] >= 5, "{name}: drawn {}", t["particles_commands"]);
         assert!(t["shaders_created"] >= 1, "{name}: the particles shader");
         assert_eq!(t["unsupported-particles"], 1, "{name}: the 3D emitter");
-        let (_, _, ignored) = replay_g12(name, "ignore-particle-emits");
+        let (_, _, ignored) = replay_scene_particles(name, "ignore-particle-emits");
         assert_eq!((ignored["emits"], ignored["emits_dropped"]), (0, 2), "{name}: sabotage");
-        let (_, _, dropped) = replay_g12(name, "drop-particles-restart");
+        let (_, _, dropped) = replay_scene_particles(name, "drop-particles-restart");
         assert_eq!(dropped["restarts"], 0, "{name}: drop-particles-restart");
         assert_eq!(dropped["emits"], 2, "{name}: drop-particles-restart keeps the emits");
         let delta = replay_at(&golden().join(name), 24, false, "");
@@ -475,9 +471,9 @@ fn golden_12_draws_particles() {
     }
 }
 
-/// Replays a golden-12 recording under `sabotage`: (particles_commands_undrawn,
+/// Replays a /24 scene recording under `sabotage`: (particles_commands_undrawn,
 /// particles-undrawn rows, summed particles_resources and a few other totals).
-fn replay_g12(name: &str, sabotage: &str) -> (i64, i64, HashMap<&'static str, i64>) {
+fn replay_scene_particles(name: &str, sabotage: &str) -> (i64, i64, HashMap<&'static str, i64>) {
     let path = golden().join(name);
     let data = std::fs::read(&path).unwrap();
     let mut store = payloads();

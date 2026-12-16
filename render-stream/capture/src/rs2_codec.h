@@ -3,9 +3,8 @@
 //
 // Pure: no I/O, no engine or GDExtension types, no global state. The byte layout (record
 // framing, the new u8 block type, canonical JSON key order, float32 LE blocks) is specified in
-// render-stream/protocol/render-stream-2.md; the reference encoder is
-// protocol/golden-2/make_golden.py, which capture/test/rs2_codec_test.cpp checks this file
-// against byte for byte. Framing and canonical-JSON rules not mentioned there are unchanged from
+// render-stream/protocol/render-stream-2.md. Framing and canonical-JSON rules not mentioned
+// there are unchanged from
 // render-stream-0.md and render-stream-1.md.
 #ifndef GRC_RS2_CODEC_H
 #define GRC_RS2_CODEC_H
@@ -23,8 +22,7 @@ namespace rs2 {
 std::vector<std::uint8_t> magic();
 
 // render-stream-3.md / render-stream-4.md: the 8-byte magic for `version` (kMagic for V2,
-// kMagicV3 for V3, kMagicV4 for V4). Added at G4e1 as an overload rather than a change to magic()
-// above, so every existing golden-2 call site is unaffected.
+// kMagicV3 for V3, kMagicV4 for V4). The no-argument overload returns kMagic.
 std::vector<std::uint8_t> magic(ProtocolVersion version);
 
 // Each function returns one complete wire record, length prefix included. Encoding is

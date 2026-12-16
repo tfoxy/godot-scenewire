@@ -266,7 +266,7 @@ struct ControlMessage {
 // error message parses), although the host treats one arriving from a receiver as a protocol
 // error. Returns false with *error set on anything else.
 // `version` (G4e2) selects the hello protocol a receiver must announce: "render-stream/2" (the
-// default, golden-2's control vectors), "render-stream/3" (render-stream-3.md "Live transport")
+// default), "render-stream/3" (render-stream-3.md "Live transport")
 // or "render-stream/4" (render-stream-4.md "Live transport").
 // At ProtocolVersion::V7 (and V8, whose live transport is /7's) the hello has nine more keys (render-stream-7.md "Hello"):
 // `receiver_kind`, `credit_window`, `token`, `manifest_sha256` and five presentation

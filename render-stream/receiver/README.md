@@ -44,8 +44,7 @@ mise exec -- godot --headless --path render-stream/receiver --script res://tests
 
 Every native launch loads `ext/rs_core.gdextension`. Without the adapter build every run fails with
 "`RS_RECEIVER_CORE=rust, but the adapter is unavailable`". `RS_SELFTEST_GOLDEN_DIR` overrides the
-self-test's golden directory (default `../protocol/golden-2`; the later golden directories are its
-siblings).
+self-test's golden directory (default `../protocol/golden-24`).
 
 ## Run: file mode
 

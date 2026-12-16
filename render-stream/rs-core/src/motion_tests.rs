@@ -498,7 +498,7 @@ fn the_validator_measures_each_committed_transaction() {
     );
 }
 
-/// The dynamic mesh half over golden-11's dynamic bodies: each replaced body reports how far it
+/// With the /24 scene inline recording, each replaced mesh body reports how far it
 /// moved (only while measuring), and the receiver maps it to the screen through its users.
 #[test]
 fn dynamic_bodies_report_their_displacement_only_while_measuring() {
@@ -702,7 +702,7 @@ fn fix1_a_viewport_added_or_removed_is_structure_and_a_change_appearance() {
     assert_eq!(m.changes, Change::APPEARANCE);
 }
 
-/// The commit hook over golden-16's viewport recording: the viewport table's changes are
+/// The commit hook over viewports.rs24: the viewport table's changes are
 /// classified (the build broke on the /16 undo entry before).
 #[test]
 fn fix1_the_validator_classifies_viewport_changes() {

@@ -1,6 +1,6 @@
 //! W11c: /11 applied through the core as GSW applies it (render-stream-11.md "Receivers"):
 //! dynamic bodies by mesh id ([`super::dynamic::DynamicMeshes`]), the retention rule
-//! ([`super::retention::Retention`]), and credit-window-2 folds, over golden-11's inline stream.
+//! ([`super::retention::Retention`]), and credit-window-2 folds, over the /24 scene inline and mixed streams.
 
 use super::payloads::PayloadStore;
 use super::retention::Retention;
@@ -67,7 +67,7 @@ fn replay(data: &[u8], apply_every: usize, retain: bool) -> Run {
         match v.accept(rec, span.offset).unwrap() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
-                // golden-11 carries its KTX2 variants inline (decision 2); nothing draws one.
+                // The inline KTX2 variants are unreferenced by draws.
                 if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
                     store.provide(&b, &hash, 24, true).unwrap();
                 }
@@ -181,7 +181,7 @@ fn scene_inline_applies_dynamic_bodies_by_id_and_retains_h() {
 }
 
 #[test]
-fn golden_11_folds_paint_as_the_unfolded_stream() {
+fn scene_folds_paint_as_the_unfolded_stream() {
     let data = golden("scene-inline.rs24");
     let each = replay(&data, 1, true);
     for every in [2, 3] {
@@ -194,7 +194,7 @@ fn golden_11_folds_paint_as_the_unfolded_stream() {
 }
 
 #[test]
-fn golden_11_incremental_paint_equals_a_fresh_applier() {
+fn scene_incremental_paint_equals_a_fresh_applier() {
     // The in-place dynamic updates (`update` rows) must paint what a fresh build of the same state
     // paints (the oracle: a new applier over the resolved state and the same store).
     let data = golden("scene-inline.rs24");
@@ -208,7 +208,7 @@ fn golden_11_incremental_paint_equals_a_fresh_applier() {
         match v.accept(rec, span.offset).unwrap() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
-                // golden-11 carries its KTX2 variants inline (decision 2); nothing draws one.
+                // The inline KTX2 variants are unreferenced by draws.
                 if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
                     store.provide(&b, &hash, 24, true).unwrap();
                 }

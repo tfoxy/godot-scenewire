@@ -51,8 +51,8 @@ export function textureVariantPolicy(gpuFormats: string): "keep" | "upgrade" {
 /** The /9 hello: the /7 hello's keys in their order under protocol render-stream/9, then
  * texture_encodings and gpu_formats. CG1: `protocol` "render-stream/10" is /10's hello
  * (render-stream-10.md "Live transport"); W11c: "render-stream/11" is /10's again
- * (render-stream-11.md, golden-11's control hello); PM5: "render-stream/12" is /11's (golden-12's
- * control hello); W13c: "render-stream/13" is /12's (render-stream-13.md "As built (W13a)");
+ * (render-stream-11.md); PM5: "render-stream/12" is /11's (render-stream-12.md). W13c:
+ * "render-stream/13" is /12's (render-stream-13.md "As built (W13a)");
  * /14 adds the v2 identity fields; /15's and /16's are /14's under their own protocol string. */
 export function helloV9(
   v7: Record<string, unknown>,
@@ -269,8 +269,8 @@ function hasV2(itemMeta: ClientHelloFacts["itemMeta"]): boolean {
   );
 }
 
-/** The client's /11 through /15 hello (/15's is /14's): the GSW receiver's keys in their order (golden-11/12's control
- * hello), `receiver_kind` `gsw-canvas` (the same executor), credit stage `submitted`, texture
+/** The client's /11 through /15 hello (/15's is /14's): the GSW receiver's keys in order,
+ * `receiver_kind` `gsw-canvas` (the same executor), credit stage `submitted`, texture
  * encodings (clientTextureEncodings), no manifest, and the
  * `zstd-base,zstd` live coding offer last. */
 export function clientHello(

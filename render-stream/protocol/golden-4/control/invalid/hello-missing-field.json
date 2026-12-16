@@ -1,6 +1,0 @@
-{
-  "type": "hello",
-  "protocol": "render-stream/4",
-  "receiver": "x",
-  "credit_stage": "submitted"
-}

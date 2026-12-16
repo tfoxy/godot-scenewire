@@ -3,7 +3,6 @@
 // The wire format (record framing, canonical JSON key order, float32 LE blocks) is specified in
 // ../../protocol/render-stream-0.md; this must agree with it byte for byte, and with the C++
 // encoder (../../capture/src/rs0_codec.cpp) and the GDScript decoder (../../receiver/rs0_decoder.gd).
-// The golden vectors in ../../protocol/golden/ are shared by all three.
 //
 // splitRecords() handles only the outer magic + length-prefix framing (bad-magic, truncated).
 // decodeRecord() parses one record's content (meta JSON, canonical-form and schema checks, block

@@ -6,8 +6,7 @@
 // rules and the record sha256 definition are unchanged -- see ../../protocol/render-stream-0.md
 // and render-stream-0.ts). This must agree with it byte for byte, and with the C++ encoder/diff
 // (../../capture/src/rs1_codec.cpp, rs1_diff.cpp) and the GDScript decoder
-// (../../receiver/rs1_decoder.gd). The golden vectors in ../../protocol/golden-1/ are shared by
-// all three.
+// (../../receiver/rs1_decoder.gd).
 //
 // splitRecords() / decodeRecord() / decodeRecording() mirror render-stream-0.ts, extended for the
 // /1 session/transaction/end shapes (stream identity, root geometry, encoding, base_seq,

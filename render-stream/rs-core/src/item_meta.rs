@@ -600,7 +600,7 @@ pub(crate) fn check_record(
     })
 }
 
-/// `rs-core-check --item-meta-dump` (and golden-13's `item_meta_valid[].dump`): the table after
+/// Output of `rs-core-check --item-meta-dump`: the table after
 /// the last record, plus every row each item ever had, over a validation. Feed it every
 /// `accept` result with [`ItemMetaDump::observe`].
 #[derive(Default)]

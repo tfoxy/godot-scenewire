@@ -1,7 +1,6 @@
 // render-stream-shader/1 (GRP1) payload decode and verification (render-stream-5.md "Shader
-// payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. This is
-// the read side only -- a payload is built elsewhere (the capture, G55a); the golden-5 vectors
-// build theirs directly in Python (protocol/golden-5/make_golden.py).
+// payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. The capture builds
+// these payloads.
 //
 // Parallel to render-stream-mesh.ts's decodeMeshPayload() for render-stream-mesh/1 (GRM1): same
 // framing style (magic, u32 meta_len, canonical JSON meta), but GRP1's "data" section is just the

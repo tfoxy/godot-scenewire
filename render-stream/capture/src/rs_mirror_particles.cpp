@@ -36,8 +36,7 @@ namespace {
 // GLES3's Particles struct defaults (drivers/gles3/storage/particles_storage.h): amount_ratio 1,
 // lifetime 1, pre_process 0, explosiveness 0, randomness 0, speed_scale 1, collision_base_size
 // 0.01, trail length 0, interp_to_end 0, request_process_time 0, custom AABB (-4,-4,-4, 8,8,8),
-// emission transform identity, velocity 0. (golden-12's generator fills unlisted floats with
-// collision_base_size 1; its states are explicit, so the goldens do not depend on this.)
+// emission transform identity, velocity 0.
 std::shared_ptr<std::vector<float>> default_particle_floats() {
   return std::make_shared<std::vector<float>>(std::vector<float>{
       1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.01f, 0.0f, 0.0f, 0.0f,         // 0-9

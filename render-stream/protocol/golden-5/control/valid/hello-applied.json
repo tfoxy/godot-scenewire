@@ -1,7 +1,0 @@
-{
-  "type": "hello",
-  "protocol": "render-stream/5",
-  "receiver": "gate5-selftest-headless",
-  "credit_stage": "applied",
-  "inbound_buffer_bytes": 65535
-}

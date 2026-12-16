@@ -919,7 +919,7 @@ mod tests {
 
     #[test]
     fn a_ktx2_header_is_checked_field_by_field() {
-        // The committed UASTC + Zstandard file Godot's editor binary wrote (golden-9 generator).
+        // The committed UASTC + Zstandard file Godot's editor binary wrote.
         let good = include_bytes!("../../protocol/golden-24/inputs/ktx2-16x16-mips.ktx2");
         let k = decode_ktx2(good).unwrap();
         assert_eq!((k.width, k.height, k.levels, k.uastc), (16, 16, 5, true));
