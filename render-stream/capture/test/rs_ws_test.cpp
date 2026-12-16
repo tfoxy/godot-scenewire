@@ -2383,6 +2383,38 @@ void test_http_coexists_with_websocket() {
   server.stop(1000);
 }
 
+using BigGetClock = std::chrono::steady_clock;
+using FrameTimes = std::map<std::uint32_t, BigGetClock::time_point>;
+constexpr auto kBigGetFrameWaitLimit = std::chrono::milliseconds(50);
+
+BigGetClock::duration max_frame_wait_during_get(const FrameTimes &enqueues, const FrameTimes &arrivals,
+                                               BigGetClock::time_point t0, BigGetClock::time_point t1) {
+  // Intervals that do not overlap the GET contribute zero.
+  auto max_wait = BigGetClock::duration::zero();
+  for (const auto &[sequence, enqueued] : enqueues) {
+    const auto arrival = arrivals.find(sequence);
+    const auto end = arrival == arrivals.end() ? t1 : std::min(arrival->second, t1);
+    max_wait = std::max(max_wait, end - std::max(enqueued, t0));
+  }
+  return max_wait;
+}
+
+void test_big_get_frame_wait() {
+  using namespace std::chrono_literals;
+  const BigGetClock::time_point t0{};
+  const auto t1 = t0 + 100ms;
+  const auto max_wait = [&](const FrameTimes &enqueues, const FrameTimes &arrivals) {
+    return max_frame_wait_during_get(enqueues, arrivals, t0, t1);
+  };
+  check(max_wait({{0, t0}, {1, t0 + 1ms}}, {{0, t0 + 45ms}, {1, t0 + 80ms}}) == 79ms,
+        "a different frame's arrival does not shorten a frame's wait");
+  check(max_wait({{0, t0}}, {{0, t0 + 50ms}}) >= kBigGetFrameWaitLimit, "a frame waiting exactly 50 ms fails");
+  check(max_wait({{0, t0}}, {{0, t0 + 49900us}}) < kBigGetFrameWaitLimit, "a frame waiting 49.9 ms passes");
+  check(max_wait({{0, t1 - 60ms}}, {}) == 60ms, "an undelivered frame counts through the end of the GET");
+  check(max_wait({{0, t0 - 80ms}, {1, t1 - 25ms}}, {{0, t0 + 20ms}, {1, t1 + 60ms}}) == 25ms,
+        "frame waits are clipped at both ends of the GET");
+}
+
 // A texture-sized body (the size of a real 40.7 MB RGBA8 GET) while the frame thread keeps
 // sending WebSocket frames: the body arrives byte-exact, the live socket keeps receiving during
 // the whole download, and send_binary() (the frame thread's enqueue) never waits long on the
@@ -2390,7 +2422,9 @@ void test_http_coexists_with_websocket() {
 // that copies the body under the I/O lock, or shifts its backlog per pass, holds the frame
 // thread's sends (and so the live socket) for about 100 ms here.
 void test_http_big_body_keeps_websocket_live() {
+  using Clock = BigGetClock;
   constexpr std::size_t kBody = 40685559;
+  constexpr std::size_t kFrameBytes = 512;
   FakeResourceSource source;
   const std::string hash = make_hash('b');
   source.set(hash, pattern_bytes(kBody, 9));
@@ -2405,30 +2439,45 @@ void test_http_big_body_keeps_websocket_live() {
   const std::uint32_t conn = expect_opened(server);
   check(conn != 0, "WebSocket session opened before the big GET");
 
-  using Clock = std::chrono::steady_clock;
   std::atomic<bool> stop_sending{false};
   double max_send_ms = 0;
+  FrameTimes enqueues;
   std::thread sender([&] {
-    std::vector<std::uint8_t> frame(512, 0x11);
+    std::vector<std::uint8_t> frame(kFrameBytes, 0x11);
+    std::uint32_t sequence = 0;
     while (!stop_sending.load()) {
+      std::memcpy(frame.data(), &sequence, sizeof(sequence));
       const auto a = Clock::now();
-      server.send_binary(conn, frame);
-      max_send_ms = std::max(max_send_ms, std::chrono::duration<double, std::milli>(Clock::now() - a).count());
+      const bool queued = server.send_binary(conn, frame);
+      const auto enqueued = Clock::now();
+      if (queued) enqueues.emplace(sequence, enqueued);
+      ++sequence;
+      max_send_ms = std::max(max_send_ms, std::chrono::duration<double, std::milli>(enqueued - a).count());
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     server.send_binary(conn, std::vector<std::uint8_t>(1, 0xEE));  // the reader's end marker
   });
-  std::vector<Clock::time_point> arrivals;
+  FrameTimes arrivals;
   bool reader_ok = true;
   std::thread reader([&] {
     for (;;) {
       const ServerFrame f = read_server_frame(ws_fd);
+      const auto arrived = Clock::now();
       if (!f.ok) {
         reader_ok = false;
         return;
       }
       if (f.payload.size() == 1 && f.payload[0] == 0xEE) return;
-      arrivals.push_back(Clock::now());
+      if (f.payload.size() != kFrameBytes) {
+        reader_ok = false;
+        return;
+      }
+      std::uint32_t sequence;
+      std::memcpy(&sequence, f.payload.data(), sizeof(sequence));
+      if (!arrivals.emplace(sequence, arrived).second) {
+        reader_ok = false;
+        return;
+      }
     }
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -2451,7 +2500,7 @@ void test_http_big_body_keeps_websocket_live() {
   int during = 0;
   double max_gap_ms = 0;
   Clock::time_point prev = t0;
-  for (const auto &t : arrivals) {
+  for (const auto &[sequence, t] : arrivals) {
     if (t < t0) continue;
     if (t > t1) break;
     ++during;
@@ -2460,11 +2509,14 @@ void test_http_big_body_keeps_websocket_live() {
   }
   max_gap_ms = std::max(max_gap_ms, std::chrono::duration<double, std::milli>(t1 - prev).count());
   const double get_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const auto max_wait = max_frame_wait_during_get(enqueues, arrivals, t0, t1);
+  const double max_wait_ms = std::chrono::duration<double, std::milli>(max_wait).count();
   std::printf("big-body: GET %zu B in %.1f ms (%.0f MB/s); %d WebSocket frames during it, max gap %.1f ms; "
-              "max send_binary %.3f ms\n",
-              kBody, get_ms, static_cast<double>(kBody) / 1e6 / (get_ms / 1e3), during, max_gap_ms, max_send_ms);
+              "max frame wait %.3f ms; max send_binary %.3f ms\n",
+              kBody, get_ms, static_cast<double>(kBody) / 1e6 / (get_ms / 1e3), during, max_gap_ms, max_wait_ms,
+              max_send_ms);
   check(during >= 1, "WebSocket frames arrive while the big body downloads");
-  check(max_gap_ms < 50.0, "no WebSocket gap of 50 ms or more during the big GET");
+  check(max_wait < kBigGetFrameWaitLimit, "no enqueued WebSocket frame waits 50 ms or more during the big GET");
   check(max_send_ms < 50.0, "send_binary never waits 50 ms or more on the I/O thread");
   grc::rs::socket_close(ws_fd);
   server.stop(1000);
@@ -3992,6 +4044,7 @@ int main(int argc, char **argv) {
     if (arg == "--big-body") big_body_only = true;
   }
   if (big_body_only) {
+    test_big_get_frame_wait();
     test_http_big_body_keeps_websocket_live();
     std::printf("rs_ws_test big-body: %d/%d checks passed, %d failed\n", g_checks - g_failures, g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
@@ -4050,6 +4103,7 @@ int main(int argc, char **argv) {
   test_http_connection_close_honoured();
   test_http_max_http_clients_503();
   test_http_coexists_with_websocket();
+  test_big_get_frame_wait();
   test_http_big_body_keeps_websocket_live();
   test_constant_time_equals();
   test_ws_auth_missing_token_401();
