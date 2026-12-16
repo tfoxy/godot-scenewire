@@ -57,6 +57,13 @@ impl HelloParams {
                 })
         };
         let gpu = f["gpuFormats"].as_str().unwrap_or("none");
+        let encodings = f["textureEncodings"].as_str().unwrap_or_else(|| {
+            if gpu != "" && gpu != "none" {
+                "block,decoded"
+            } else {
+                "decoded"
+            }
+        });
         let mut out = object(vec![
             ("type", "hello".into()),
             ("protocol", format!("render-stream/{version}").into()),
@@ -106,15 +113,7 @@ impl HelloParams {
                 integer(&f["css"][1], "presentation_css_h")?,
             ),
             ("dpr_milli", integer(&f["dprMilli"], "dpr_milli")?),
-            (
-                "texture_encodings",
-                if gpu != "" && gpu != "none" {
-                    "block,decoded"
-                } else {
-                    "decoded"
-                }
-                .into(),
-            ),
+            ("texture_encodings", encodings.into()),
             ("gpu_formats", gpu.into()),
         ]);
         let coding = f["liveCoding"].as_str().unwrap_or("zstd-base,zstd");
@@ -441,6 +440,34 @@ mod tests {
             ] {
                 assert_eq!(out[key].as_u64(), Some(expected), "{version}: {key}");
             }
+        }
+    }
+
+    #[test]
+    fn hello_24_carries_native_texture_capabilities() {
+        for (gpu_formats, texture_encodings) in [
+            ("s3tc,bptc,rgtc,etc2,astc", "block,uastc,decoded"),
+            ("etc2,astc", "block,uastc,decoded"),
+            ("none", "decoded"),
+            ("none", "uastc,decoded"),
+            ("s3tc,bptc,rgtc,etc2,astc", "uastc,block,decoded"),
+        ] {
+            let facts = json!({
+                "protocol": 24,
+                "creditWindow": 2,
+                "token": null,
+                "backing": [640, 360],
+                "css": [640, 360],
+                "dprMilli": 1000,
+                "receiverKind": "native",
+                "gpuFormats": gpu_formats,
+                "textureEncodings": texture_encodings,
+            });
+            let out: Value =
+                serde_json::from_str(&HelloParams { facts }.encode().unwrap()).unwrap();
+            assert_eq!(out["protocol"], "render-stream/24");
+            assert_eq!(out["gpu_formats"], gpu_formats);
+            assert_eq!(out["texture_encodings"], texture_encodings, "{gpu_formats}");
         }
     }
 

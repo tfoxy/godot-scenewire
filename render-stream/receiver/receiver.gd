@@ -1971,14 +1971,12 @@ func _window_of(step: int) -> Dictionary:
 
 ## The pre-/16 hello used by the live connection, kept separate from transport setup.
 func _legacy_live_hello() -> Dictionary:
-	if _wire_version >= 11:
-		var hello_protocol: String = "render-stream/%d" % _wire_version
-		var hello_v11: Dictionary = RsLiveClient.hello_v9(_hello_v7(), _texture_encodings, _gpu_formats, hello_protocol)
-		if _live_coding != "":
-			hello_v11["live_coding"] = _live_coding
-		return hello_v11
 	if _wire_version >= 9:
-		return RsLiveClient.hello_v9(_hello_v7(), _texture_encodings, _gpu_formats, "render-stream/%d" % _wire_version)
+		var hello_protocol: String = "render-stream/%d" % _wire_version
+		var hello: Dictionary = RsLiveClient.hello_v9(_hello_v7(), _hello_texture_encodings(), _gpu_formats, hello_protocol)
+		if _wire_version >= 11 and _live_coding != "":
+			hello["live_coding"] = _live_coding
+		return hello
 	if _wire_version >= 7:
 		return _hello_v7()
 	return RsLiveClient.hello("gate1-receiver-%s" % DisplayServer.get_name(), _credit_stage, _inbound_bytes)
@@ -2874,7 +2872,7 @@ func _parse_delivery_env() -> bool:
 
 
 ## G8kp: gpu_formats from RenderingServer.has_os_feature (Godot's feature names, Q3) minus the mask,
-## handed to the core with the preference; the report states both at /9 (_accept_session).
+## handed to the core with the configured preference.
 func _apply_delivery() -> void:
 	var detected: Array[String] = []
 	var effective: Array[String] = []
@@ -2902,7 +2900,7 @@ func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
 	if _wire_version >= 9:
 		var receiver_block: Dictionary = _report["receiver"]
 		receiver_block["texture_delivery"] = {
-			"texture_encodings": _texture_encodings,
+			"texture_encodings": _hello_texture_encodings(),
 			"gpu_formats": _gpu_formats,
 			"gpu_formats_detected": _gpu_formats_detected,
 			"gpu_format_mask": ",".join(_gpu_format_mask),
@@ -3198,6 +3196,20 @@ func live_client() -> RsLiveClient:
 	return _client
 
 
+## List the encodings the delivery selector can reach, including its decoded fallback.
+func _hello_texture_encodings() -> String:
+	var encodings: PackedStringArray = []
+	for encoding: String in _texture_encodings.split(","):
+		# The selector has no ETC1S path and needs an effective GPU family for block variants.
+		if encoding == "etc1s" or (encoding == "block" and _gpu_formats == "none"):
+			continue
+		encodings.append(encoding)
+		if encoding == "decoded":
+			return ",".join(encodings)
+	encodings.append("decoded")
+	return ",".join(encodings)
+
+
 func _native_hello_facts() -> Dictionary:
 	var presentation: Vector2i = DisplayServer.window_get_size() if DisplayServer.get_name() != "headless" else Vector2i(640, 360)
 	if _client != null and _client.descriptor.has("presentation"):
@@ -3206,7 +3218,8 @@ func _native_hello_facts() -> Dictionary:
 	return {
 		"protocol": _wire_version, "creditWindow": _credit_window, "creditStage": _credit_stage,
 		"token": null if _token == "" else _token, "backing": [presentation.x, presentation.y],
-		"css": [presentation.x, presentation.y], "dprMilli": 1000, "gpuFormats": "none",
+		"css": [presentation.x, presentation.y], "dprMilli": 1000,
+		"textureEncodings": _hello_texture_encodings(), "gpuFormats": _gpu_formats,
 		"receiver": "godot-receiver", "receiverKind": "native", "inboundBufferBytes": _inbound_bytes,
 		"manifestSha256": null if _manifest_sha256 == "" else _manifest_sha256, "liveCoding": _live_coding,
 		"itemMeta": {"fields": ["mouse_filter"], "groups": [], "meta_keys": []},

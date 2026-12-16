@@ -61,6 +61,7 @@ func _run_checks() -> void:
 	_check_fractional_host_content(false)
 	_check_fractional_host_content(true)
 	_check_live_hello()
+	_check_native_hello_delivery()
 	var golden_dir: String = OS.get_environment("RS_SELFTEST_GOLDEN_DIR").strip_edges()
 	if golden_dir == "":
 		golden_dir = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
@@ -947,6 +948,88 @@ func _check_live_hello() -> void:
 	else:
 		_fail("live allow-list refused protocol 24")
 	view.free()
+	for key: String in saved:
+		if saved[key] == null:
+			OS.unset_environment(key)
+		else:
+			OS.set_environment(key, str(saved[key]))
+
+
+func _check_native_hello_delivery() -> void:
+	var saved: Dictionary = {}
+	for key: String in ["RS_RECEIVER_TEXTURE_ENCODINGS", "RS_RECEIVER_GPU_FORMAT_MASK", "RS_RECEIVER_VARIANT_POLICY"]:
+		saved[key] = OS.get_environment(key) if OS.has_environment(key) else null
+	OS.set_environment("RS_RECEIVER_VARIANT_POLICY", "keep")
+	OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", "etc1s,uastc,block,decoded")
+	OS.set_environment("RS_RECEIVER_GPU_FORMAT_MASK", "s3tc,bptc,rgtc")
+	var view := InputView.new()
+	root.add_child(view)
+	_checked += 1
+	if not view._parse_delivery_env():
+		_fail("native hello delivery configuration was refused")
+	# Supply a partially masked result on headless renderers that detect no GPU formats.
+	view.set("_gpu_formats", "etc2,astc")
+	var facts: Dictionary = view._native_hello_facts()
+	_checked += 1
+	if facts.get("gpuFormats") != "etc2,astc":
+		_fail("native hello GPU formats after masking: expected etc2,astc, got %s" % str(facts.get("gpuFormats")))
+	_checked += 1
+	if facts.get("textureEncodings") != "uastc,block,decoded":
+		_fail("native hello texture preference: expected uastc,block,decoded, got %s" % str(facts.get("textureEncodings")))
+	OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", "decoded,block,uastc")
+	_checked += 1
+	if not view._parse_delivery_env() or view._native_hello_facts().get("textureEncodings") != "decoded":
+		_fail("native hello must stop listing encodings at decoded")
+	OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", "block")
+	_checked += 1
+	if not view._parse_delivery_env() or view._native_hello_facts().get("textureEncodings") != "block,decoded":
+		_fail("native hello with block support must also advertise the decoded fallback")
+	OS.set_environment("RS_RECEIVER_GPU_FORMAT_MASK", "s3tc,bptc,rgtc,etc2,astc")
+	_checked += 1
+	if not view._parse_delivery_env():
+		_fail("native hello full GPU format mask was refused")
+	view._new_applier()
+	facts = view._native_hello_facts()
+	_checked += 1
+	if facts.get("gpuFormats") != "none" or facts.get("textureEncodings") != "decoded":
+		_fail("native hello after masking every GPU format: expected decoded / none, got %s / %s" % [facts.get("textureEncodings"), facts.get("gpuFormats")])
+	OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", "uastc")
+	_checked += 1
+	if not view._parse_delivery_env() or view._native_hello_facts().get("textureEncodings") != "uastc,decoded":
+		_fail("native hello with uastc must also advertise the decoded fallback")
+	view.free()
+
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-9/inline.rs9")
+	var records: Array[Dictionary] = RsWire.split_records(data, 9)["records"]
+	# Keep every GPU family masked so the default preference has no usable block path.
+	for preference: String in ["decoded,block,uastc", ""]:
+		if preference.is_empty():
+			OS.unset_environment("RS_RECEIVER_TEXTURE_ENCODINGS")
+		else:
+			OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", preference)
+		var report_view := InputView.new()
+		root.add_child(report_view)
+		report_view.set("_wire_version", 9)
+		var label: String = preference if not preference.is_empty() else "default"
+		_checked += 1
+		if not report_view._parse_delivery_env():
+			_fail("texture delivery report configuration refused %s" % label)
+			report_view.free()
+			continue
+		report_view._new_applier()
+		report_view._init_report("file")
+		var accepted: Dictionary = report_view._accept_session(data, RsWire.as_int(records[0]["offset"]))
+		_checked += 1
+		if accepted.get("kind") != "session":
+			_fail("texture delivery report session rejected for %s: %s" % [label, accepted.get("errors")])
+		var report: Dictionary = report_view.get("_report")
+		var stated: String = report["receiver"]["texture_delivery"]["texture_encodings"]
+		var native: String = report_view._native_hello_facts()["textureEncodings"]
+		var legacy: String = report_view._legacy_live_hello()["texture_encodings"]
+		_checked += 1
+		if stated != native or stated != legacy:
+			_fail("texture delivery report for %s: %s, native hello: %s, legacy hello: %s" % [label, stated, native, legacy])
+		report_view.free()
 	for key: String in saved:
 		if saved[key] == null:
 			OS.unset_environment(key)
