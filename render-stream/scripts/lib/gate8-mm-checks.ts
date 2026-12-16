@@ -993,19 +993,6 @@ async function bytesOf(path: string): Promise<Uint8Array | null> {
   }
 }
 
-async function validateBoth(
-  path: string,
-  version: 24,
-): Promise<[string, string] | null> {
-  const data = await bytesOf(path);
-  if (!data) return null;
-  const ts = validateRecording(data, version);
-  return [
-    ts.length === 0 ? "ok" : ts[0].slice(0, 240),
-    rsCoreValidate(path, version),
-  ];
-}
-
 function notRun(
   id: string,
   criterion: string,
@@ -1029,6 +1016,7 @@ export interface G8mmReport {
 export async function runG8mm(
   out: string,
   expected: G8mmExpected,
+  validateWithRsCore = rsCoreValidate,
 ): Promise<{ checks: G8aCheck[]; report: G8mmReport }> {
   const g = join(out, "g8mm");
   const checks: G8aCheck[] = [];
@@ -1037,6 +1025,18 @@ export async function runG8mm(
   const legSkipped = (leg: string) => skipped(dir(leg));
   const hookLog = async (leg: string) =>
     parseMmLog(await readText(join(dir(leg), "evidence", "resources.jsonl")));
+  const validateBoth = async (
+    path: string,
+    version: 24,
+  ): Promise<[string, string] | null> => {
+    const data = await bytesOf(path);
+    if (!data) return null;
+    const ts = validateRecording(data, version);
+    return [
+      ts.length === 0 ? "ok" : ts[0].slice(0, 240),
+      validateWithRsCore(path, version),
+    ];
+  };
 
   // g8mm-legs
   {

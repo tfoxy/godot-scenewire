@@ -33,6 +33,7 @@
 // 9. PM9's late-arm verdicts (adopt, free, release, expected.json minimums) on synthetic traces,
 //    and LAR2's (the adopted cells, mm-registry-exact and its stride-guess sabotage, a 0-instance
 //    adoption, mm-registry-source and registry-off, mm-late-residual).
+// 10. runG8mm validates synthetic deferred /24 recordings and fails when a recording is missing.
 //
 // Exits non-zero if any assertion fails.
 
@@ -84,6 +85,7 @@ import {
   makeSelfTestTempDir,
   removeSelfTestTempDir,
 } from "../lib/self-test-temp";
+import { encodeRs2Recording } from "./rs2-test-encoder";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXPECTED_PATH = resolve(
@@ -1321,9 +1323,8 @@ async function main(): Promise<void> {
     );
   }
 
-  // 10. runG8mm on a tree whose late legs ran (exit 0, a result.json) but hold no recording: the
-  //     late checks fail (no crash, no pass), mm-expected passes on the real expected.json and
-  //     fails on an emptied one.
+  // 10. Validate both deferred sinks, then remove the full sink to exercise the missing-evidence
+  //     verdicts. mm-expected passes on the real expected.json and fails on an emptied one.
   {
     const root = makeSelfTestTempDir(join(tmpdir(), "self-test-gate8-mm-"));
     try {
@@ -1335,7 +1336,7 @@ async function main(): Promise<void> {
       ]) {
         mkdirSync(join(root, "g8mm", leg, "evidence"), { recursive: true });
         writeFileSync(join(root, "g8mm", leg, "exit-code.txt"), "0\n");
-        // result.json and applied.json honest, so only the missing recording can fail a check
+        // Supply the result and apply reports even for legs with no recording.
         const adopted =
           leg === "deferred/capture" ? mmAdoptedCells(expected).length : 0;
         writeFileSync(
@@ -1358,29 +1359,68 @@ async function main(): Promise<void> {
           }),
         );
       }
-      const path = join(root, "g8mm", "deferred/capture", "recording.rs24");
+      for (const leg of [
+        "capture",
+        "headless/capture",
+        "headless-deferred/capture",
+      ]) {
+        const dir = join(root, "g8mm", leg);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "skipped-by-tier.txt"), "self-test\n");
+      }
+      const deferred = join(root, "g8mm", "deferred", "capture");
+      const full = join(deferred, "recording.rs24");
+      const patch = join(deferred, "recording-patch.rs24");
+      const states = [1, 2].map((frame) => ({
+        frame,
+        canvases: [{ id: 1, items: [], xform: [1, 0, 0, 1, 0, 0] }],
+        items: [],
+        textures: [],
+      }));
       writeFileSync(
-        path,
-        await readFile(resolve(GOLDEN_24, "scene-full.rs24")),
+        full,
+        encodeRs2Recording(states, { encoding: "full", hooksPlanned: [] }),
       );
-      const validate = (await runG8mm(root, expected)).checks.find(
+      writeFileSync(
+        patch,
+        encodeRs2Recording(states, { encoding: "patch", hooksPlanned: [] }),
+      );
+      // Exercise the real TypeScript validator and record the calls to the native validator.
+      const nativeCalls: [string, number][] = [];
+      const run = (input = expected) =>
+        runG8mm(root, input, (path, version) => {
+          nativeCalls.push([path, version]);
+          return "ok";
+        });
+      const validate = (await run()).checks.find(
         (check) => check.id === "mm-validate",
       );
-      const deferredProblem = /(?<=: |; )deferred\/capture\/recording\.rs24:/;
       expect(
-        validate?.detail != null && !deferredProblem.test(validate.detail),
-        "10: mm-validate reads the deferred /24 capture",
+        validate?.passed === true,
+        "10: mm-validate passes on both deferred /24 sinks",
         validate,
       );
+      expect(
+        nativeCalls.length === 2 &&
+          nativeCalls.some(
+            ([path, version]) => path === full && version === 24,
+          ) &&
+          nativeCalls.some(
+            ([path, version]) => path === patch && version === 24,
+          ),
+        "10: mm-validate sends both deferred sinks to the native validator as /24",
+        nativeCalls,
+      );
 
-      unlinkSync(path);
-      const { checks } = await runG8mm(root, expected);
+      unlinkSync(full);
+      const { checks } = await run();
       const byId = (id: string) => checks.find((c) => c.id === id);
       const missing = byId("mm-validate");
       expect(
         missing?.passed === false &&
-          missing.detail != null &&
-          deferredProblem.test(missing.detail),
+          missing.detail?.includes(
+            "deferred/capture/recording.rs24: missing",
+          ) === true,
         "10: mm-validate fails when the deferred /24 capture is removed",
         missing,
       );
@@ -1395,7 +1435,7 @@ async function main(): Promise<void> {
         "10: mm-expected passes on the real expected.json",
         byId("mm-expected"),
       );
-      const empty = await runG8mm(root, {
+      const empty = await run({
         ...expected,
         cells: {},
         checkpoints: [],
