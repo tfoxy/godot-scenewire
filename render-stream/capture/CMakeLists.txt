@@ -1453,3 +1453,19 @@ if(EXISTS "${GRC_GODOT_SOURCE}/thirdparty/misc/bcdec.h")
     "${GRC_GODOT_SOURCE}/thirdparty/etcpak/Tables.cpp" PROPERTIES COMPILE_OPTIONS "-w")
 endif()
 grc_add_test(NAME rs_opacity COMMAND rs_opacity_test)
+
+# Disk: each test executable compiles its own copy of the capture sources it needs, and under
+# RelWithDebInfo's full -g about 70% of those objects is DWARF (a Linux build tree reached 3-4 GB).
+# Executables keep line tables only (-g1: backtraces, perf and gdb still resolve function and
+# file:line). The capture library and the static libraries it links keep full debug info. The -g
+# level never changes generated code (GCC and Clang check this with -fcompare-debug), so test and
+# host binaries behave and time exactly as before.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  get_property(grc_all_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(grc_target IN LISTS grc_all_targets)
+    get_target_property(grc_target_type ${grc_target} TYPE)
+    if(grc_target_type STREQUAL "EXECUTABLE")
+      target_compile_options(${grc_target} PRIVATE $<$<CONFIG:RelWithDebInfo>:-g1>)
+    endif()
+  endforeach()
+endif()
