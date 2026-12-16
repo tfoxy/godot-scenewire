@@ -683,12 +683,15 @@ int closed_count(const std::vector<grc::live::Event> &events, std::uint32_t conn
   return count;
 }
 
-// Short sleeps can round up to a full timer tick. Keep the trailing send loop
-// comfortably inside the server's one-second linger deadline on every OS.
+// Short relative sleeps can round up to a full timer tick.
 void pause_one_millisecond() {
   const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(1);
   while (std::chrono::steady_clock::now() < until) std::this_thread::yield();
 }
+
+// Pace trailing frames from the loop start so late wakeups don't accumulate
+// and the writes can finish well before the server's linger deadline.
+constexpr auto kTrailingFrameInterval = std::chrono::milliseconds(1);
 
 void test_close_while_client_sends() {
   grc::live::Server server;
@@ -718,7 +721,7 @@ void test_close_while_client_sends() {
       } else if (first_send_error == 0) {
         first_send_error = grc::rs::last_socket_error().code;
       }
-      pause_one_millisecond();
+      std::this_thread::sleep_until(trailing_start + (i + 1) * kTrailingFrameInterval);
     }
     trailing_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - trailing_start).count();
@@ -3613,7 +3616,7 @@ void test_wss_close_while_client_sends(const TestPki &pki, grc::live::TlsContext
       } else if (first_send_error == 0) {
         first_send_error = errno;
       }
-      pause_one_millisecond();
+      std::this_thread::sleep_until(trailing_start + (i + 1) * kTrailingFrameInterval);
     }
     trailing_ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - trailing_start).count();
