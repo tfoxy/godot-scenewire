@@ -25,6 +25,11 @@ mise exec -- pnpm exec tsx --conditions=development render-stream/scripts/<file>
 - **Evidence goes to `--out`.** The default is `artifacts/render-stream/<gate>/<UTC>/` at the repo
   root, which is ignored; an explicit `--out` must be empty or absent. Nothing a run writes is
   committed.
+- **Raw evidence is pruned once a run has passed.** Recordings, stores and `resources.jsonl` cost
+  hundreds of MB a leg. `python3 lib/prune-run-evidence.py <run or parent dir>` removes them from
+  passing runs, leaving result.json, reports, logs and shots and a `PRUNED.json` listing. Failing runs
+  stay whole. `GSW_KEEP_EVIDENCE=1` or a `KEEP-EVIDENCE` file keeps a run you will rejudge or replay.
+  Do not prune a native run that gate 7 will still replay as a source (`--source gate<N>=<dir>`).
 - **Exit codes.** `0` when every check passes, `1` when a check fails, `2` for a usage error or a
   refused precondition (nothing run). `75` means a quiet-lock wait budget was exhausted:
   verdicts are incomplete; inspect `quiet.sh status` and rerun.
@@ -310,6 +315,7 @@ Most runs need none of these; runners set what their legs need.
   directories.
 - Checkers are tested against fabricated evidence trees: each `test/self-test-gate*.ts` drives its
   gate's `lib/gate*-checks.ts`. `python3 lib/tier-verdict.py --self-test` tests the tier verdict.
+  `python3 lib/prune-run-evidence.py --self-test` tests the evidence pruner.
 - `test/self-test-browser-harness.ts` (needs Chromium), `test/self-test-rs-core.ts` and
   `test/self-test-rs-core-wasm.mjs` (need a core build) are not pure; `run-gate7.sh` runs them.
 - `test/run-rs-ws-interop.sh` checks the capture's WebSocket server against Node and Godot clients.

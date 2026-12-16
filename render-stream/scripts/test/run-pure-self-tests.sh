@@ -73,6 +73,9 @@ CMDS+=("python3 '$SCRIPT_DIR/test/test-fmod-bundle.py'")
 # The Windows DLL version-resource check, on synthetic PE files.
 NAMES+=("self-test-w-version")
 CMDS+=("python3 '$SCRIPT_DIR/test/test-w-version.py'")
+# The passing-run evidence pruner, on a fabricated run tree.
+NAMES+=("self-test-prune-run-evidence")
+CMDS+=("python3 '$SCRIPT_DIR/lib/prune-run-evidence.py' --self-test")
 # The Windows release packer (checksums, manifest, signing state), on a synthetic stage.
 NAMES+=("self-test-windows-release-pack")
 CMDS+=("python3 '$SCRIPT_DIR/test/test-windows-release-pack.py'")
