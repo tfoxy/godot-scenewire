@@ -75,9 +75,9 @@ try {
       "-I",
       "-c",
       `
-import contextlib, importlib.util, io, json, shutil, subprocess, sys
+import contextlib, errno, importlib.util, io, json, shutil, subprocess, sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 spec = importlib.util.spec_from_file_location('driver', sys.argv[1])
 driver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(driver)
@@ -152,6 +152,47 @@ base = Path(sys.argv[2]) / 'launch'
 (base / 'import').mkdir()
 config = {'fixture': 'fixture', 'import': 'import', 'extension': 'extension',
           'record': 'calibration', 'template': 'host'}
+
+def launch_with_udp(name, invocation, free_udp):
+    artifact = base / name
+    tcp, udp = MagicMock(), MagicMock()
+    tcp.__enter__.return_value = tcp
+    udp.__enter__.return_value = udp
+    tcp.getsockname.side_effect = [('127.0.0.1', port) for port in range(41000, 41009)]
+
+    def bind_udp(address):
+        if address[1] != free_udp:
+            raise OSError(errno.EADDRINUSE, 'simulated occupied UDP port')
+
+    udp.bind.side_effect = bind_udp
+    with (
+        patch.object(driver.socket, 'socket', side_effect=lambda *args: udp if args else tcp),
+        patch.object(driver, 'openssl_path', side_effect=ValueError('reached TLS setup')),
+        patch.object(driver.subprocess, 'Popen', side_effect=ValueError('reached host launch')) as popen,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        try:
+            driver.run_invocation(base, config, base, artifact, invocation, None)
+        except ValueError as exc:
+            error = str(exc)
+        else:
+            error = json.loads((artifact / 'host.json').read_text())['error']
+    env = popen.call_args.kwargs['env'] if popen.called else {}
+    return error, [args[0][1] for args, _ in udp.bind.call_args_list], env
+
+error, udp_ports, _ = launch_with_udp('tcp-only', 'wss', None)
+results.append(['WSS reaches TLS setup with all UDP ports occupied',
+                error == 'reached TLS setup' and not udp_ports])
+error, udp_ports, env = launch_with_udp('dual-port', 'default', 41001)
+results.append(['carriers uses the same free TCP and UDP port for WS and WT',
+                error == 'reached host launch' and udp_ports == [41000, 41001]
+                and env.get('GRC_LIVE_LISTEN') == '127.0.0.1:41001'
+                and env.get('GRC_LIVE_CARRIERS') == 'ws,wt'])
+error, udp_ports, env = launch_with_udp('dual-port-unavailable', 'default', None)
+results.append(['carriers fails clearly when every UDP bind fails',
+                error == 'no free TCP+UDP port in eight attempts'
+                and udp_ports == list(range(41000, 41008)) and not env])
+
 for cleanup_timeout in (False, True):
     artifact = base / ('timeout' if cleanup_timeout else 'exception')
     observed = {}
@@ -183,6 +224,63 @@ for cleanup_timeout in (False, True):
                     observed.get('exists') and observed.get('outside') and not observed['key'].exists()
                     and not list(artifact.rglob('key.pem'))
                     and (not cleanup_timeout or observed.get('deleted_before_terminate'))])
+
+spec = importlib.util.spec_from_file_location('cft', sys.argv[3])
+cft = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cft)
+port_contents = '41000\\n/devtools/browser/mock'
+read_text = Path.read_text
+
+def probe_with_denied_port(name, persistent):
+    artifact = base / name
+    now = 0
+    reads = 0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    def start_chrome(argv, **kwargs):
+        profile = next(arg.split('=', 1)[1] for arg in argv if arg.startswith('--user-data-dir='))
+        (Path(profile) / 'DevToolsActivePort').write_text(port_contents, encoding='utf-8')
+        proc = Mock(pid=42)
+        proc.poll.return_value = None
+        return proc
+
+    def read_port(path, *args, **kwargs):
+        nonlocal reads
+        if path.name == 'DevToolsActivePort':
+            reads += 1
+            if persistent or reads == 1:
+                raise PermissionError(errno.EACCES, 'simulated sharing violation', path)
+        return read_text(path, *args, **kwargs)
+
+    with (
+        patch.object(cft.subprocess, 'Popen', side_effect=start_chrome),
+        patch.object(cft, 'process_snapshot'),
+        patch.object(cft, 'stop_chrome'),
+        patch.object(cft, 'time', Mock(monotonic=lambda: now, sleep=advance)),
+        patch.object(Path, 'read_text', read_port),
+        patch.object(cft, 'CDP', side_effect=ValueError('reached CDP connect')) as cdp,
+        contextlib.redirect_stdout(io.StringIO()),
+    ):
+        try:
+            cft.probe_variant(base / 'chrome.exe', base / 'probe.html', artifact, 'mock', [], cft.VERSION)
+        except (PermissionError, TimeoutError, ValueError):
+            pass
+    evidence = artifact / 'mock'
+    launch = json.loads((evidence / 'launch.json').read_text())
+    if persistent:
+        return launch.get('timed_out') is True and 30 <= now < 30.1 and not cdp.called
+    return (reads == 2 and cdp.called
+            and cdp.call_args.args[0] == 'ws://127.0.0.1:41000/devtools/browser/mock'
+            and (evidence / 'DevToolsActivePort').read_text() == port_contents)
+
+results.append(['Chrome probe reaches CDP after a transient port-file access denial',
+                probe_with_denied_port('transient-port-denial', False)])
+results.append(['Chrome probe times out within the existing deadline on persistent port-file access denial',
+                probe_with_denied_port('persistent-port-denial', True)])
+
 driver.shutil.which = lambda _: None
 if driver.os.name != 'nt':
     try: driver.openssl_path()
@@ -192,6 +290,7 @@ print(json.dumps(results))
 `,
       fileURLToPath(new URL("../lib/wlive-driver.py", import.meta.url)),
       root,
+      fileURLToPath(new URL("../fetch-cft-windows.py", import.meta.url)),
     ],
     { encoding: "utf8" },
   );

@@ -134,16 +134,18 @@ def run_invocation(base, config, repo, directory, invocation, browser):
         env.update(APPDATA=str(user), LOCALAPPDATA=str(user))
     else:
         env.update({k: str(user / k) for k in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME')})
-    port, page_port = pick_port(True), pick_port()
+    wss = invocation == 'wss'
+    port, page_port = pick_port(udp=not wss), pick_port()
     while page_port == port:
         page_port = pick_port()
-    observation = {'ports': {'live_tcp_udp': port, 'page_tcp': page_port}, 'listened': False}
+    live_port_key = 'live_tcp' if wss else 'live_tcp_udp'
+    observation = {'ports': {live_port_key: port, 'page_tcp': page_port}, 'listened': False}
     print('wlive ports: ' + json.dumps(observation['ports']), flush=True)
     env.update(GRC_EXTENSION=str(base / config['extension']), GRC_CALIBRATION=str(base / config['record']),
                GRC_MODE='arm', GRC_EVIDENCE_DIR=str(evidence), GRC_STREAM_VERSION='13',
                GRC_ROOT_SIZE='presentation:640x360', GRC_ADOPT='arm', GRC_UNKNOWN_ITEM='skip',
                RS_FIXTURE_ARM='late', RS_FIXTURE_QUIT_FRAME='1500', RS_FIXTURE_TAG_START='60',
-               GRC_LIVE_LISTEN=f'127.0.0.1:{port}', GRC_LIVE_CARRIERS='ws' if invocation == 'wss' else 'ws,wt',
+               GRC_LIVE_LISTEN=f'127.0.0.1:{port}', GRC_LIVE_CARRIERS='ws' if wss else 'ws,wt',
                GRC_LIVE_AUTH='token', GRC_LIVE_TAP_DIR=str(tap), GRC_LIVE_MAX_CONNECTIONS='4',
                GRC_LIVE_AWAIT_HELLO_MS='60000', GRC_LIVE_ALLOWED_ORIGINS=f'http://127.0.0.1:{page_port}')
     # Keep private TLS material outside the uploaded evidence even if the driver is killed.
@@ -152,7 +154,7 @@ def run_invocation(base, config, repo, directory, invocation, browser):
     process = None
     try:
         extra = []
-        if invocation == 'wss':
+        if wss:
             openssl = openssl_path()
             version = subprocess.check_output([openssl, 'version'], text=True).strip()
             observation.update(openssl_ok=True, openssl=openssl + ': ' + version)
@@ -178,7 +180,7 @@ def run_invocation(base, config, repo, directory, invocation, browser):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline and process.poll() is None:
                 listening = read_json(evidence / 'live.json', {}).get('status') == 'listening'
-                if listening and (invocation == 'wss' or bool(text(evidence / 'live-cert-sha256').strip())):
+                if listening and (wss or bool(text(evidence / 'live-cert-sha256').strip())):
                     observation['listened'] = True
                     break
                 time.sleep(0.05)

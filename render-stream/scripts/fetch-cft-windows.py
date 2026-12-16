@@ -344,8 +344,12 @@ def probe_variant(exe, page, out, variant, args, full_version):
                     alive()
                     if time.monotonic() >= limit:
                         raise TimeoutError(f"{step} timed out after 30 s")
-                    if port_file.exists():
+                    try:
                         lines = port_file.read_text(encoding="utf-8").splitlines()
+                    except (FileNotFoundError, PermissionError):
+                        # Chrome can still hold the file open while publishing the endpoint.
+                        pass
+                    else:
                         if len(lines) >= 2 and lines[0].isdigit() and lines[1].startswith("/devtools/browser/"):
                             break
                     time.sleep(0.05)
