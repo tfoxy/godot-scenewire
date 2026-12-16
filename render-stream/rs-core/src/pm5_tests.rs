@@ -41,9 +41,9 @@ fn with_meta(rec: &[u8], meta: &J) -> Vec<u8> {
 /// Replays `patch.rs12` up to the transaction before `seq`, then offers `seq`'s record with its
 /// meta changed by `edit`; returns the error code (or "accepted").
 fn reject_at(seq: i64, edit: impl Fn(&mut J)) -> String {
-    let data = golden("golden-12/patch.rs12");
-    let records = wire::split_records(&data, 12).unwrap();
-    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(12)).unwrap();
+    let data = golden("golden-24/scene-patch.rs24");
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
     for r in records.iter().skip(1) {
         let rec = r.bytes(&data);
         let m = meta_of(rec);
@@ -112,9 +112,9 @@ fn particle_emits_are_the_accepted_transactions_with_floats() {
         },
     ];
     for f in ["patch", "full", "inline"] {
-        let data = golden(&format!("golden-12/{f}.rs12"));
-        let records = wire::split_records(&data, 12).unwrap();
-        let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(12)).unwrap();
+        let data = golden(&format!("golden-24/scene-{f}.rs24"));
+        let records = wire::split_records(&data, 24).unwrap();
+        let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
         let mut txs = 0;
         for r in records.iter().skip(1) {
             if v.accept(r.bytes(&data), r.offset).unwrap() != Accepted::Transaction {
@@ -141,9 +141,9 @@ fn particle_emits_are_the_accepted_transactions_with_floats() {
 
 #[test]
 fn the_particles_table_resolves_as_golden_12_says() {
-    let data = golden("golden-12/patch.rs12");
-    let records = wire::split_records(&data, 12).unwrap();
-    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(12)).unwrap();
+    let data = golden("golden-24/scene-patch.rs24");
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
     for r in records.iter().skip(1) {
         if v.accept(r.bytes(&data), r.offset).unwrap() != Accepted::Transaction {
             continue;
@@ -262,9 +262,9 @@ fn the_particles_table_resolves_as_golden_12_says() {
 #[test]
 fn folded_deltas_union_the_particles_ids() {
     // A credit-window-2 receiver folds 24 into 25: emitter 1 and 3 upserted, 2 removed.
-    let data = golden("golden-12/patch.rs12");
-    let records = wire::split_records(&data, 12).unwrap();
-    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(12)).unwrap();
+    let data = golden("golden-24/scene-patch.rs24");
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
     let mut folded = None::<crate::state::TxDelta>;
     for r in records.iter().skip(1) {
         if v.accept(r.bytes(&data), r.offset).unwrap() != Accepted::Transaction {
@@ -377,11 +377,10 @@ fn unsupported_particles_is_derived() {
 }
 
 #[test]
-fn particles_are_version_gated() {
-    // add_particles exists from /12 only: below, an unknown op. The meta path decodes it at /12.
-    let parse = |v: u8| {
-        let data = golden("golden-12/patch.rs12");
-        let records = wire::split_records(&data, 12).unwrap();
+fn particle_commands_decode() {
+    let parse = || {
+        let data = golden("golden-24/scene-patch.rs24");
+        let records = wire::split_records(&data, 24).unwrap();
         let rec = records
             .iter()
             .map(|r| r.bytes(&data))
@@ -389,30 +388,24 @@ fn particles_are_version_gated() {
             .unwrap();
         let mut bufs = meta::DecodeBufs::default();
         let mut tx = meta::TxMeta::default();
-        let r = meta::decode_record(rec, 0, v, &mut bufs, &mut tx).map(|_| ());
+        let r = meta::decode_record(rec, 0, 24, &mut bufs, &mut tx).map(|_| ());
         (r, tx.cmds.iter().filter(|c| c.op == Op::Particles).count())
     };
-    let (ok, n) = parse(12);
+    let (ok, n) = parse();
     assert!(ok.is_ok(), "{ok:?}");
     assert_eq!(n, 2);
-    assert_eq!(parse(11).0.unwrap_err().code, "meta-schema");
 }
 
 #[test]
-fn pm5_sabotage_kinds_are_legal_at_12_only() {
+fn pm5_session_accepts_the_sabotage_kinds() {
     for kind in ["perturb-seed", "drop-restart"] {
-        for (v, rel, ok) in [
-            (12u8, "golden-12/patch.rs12", true),
-            (11, "golden-11/patch.rs11", false),
-        ] {
-            let data = golden(rel);
-            let records = wire::split_records(&data, v).unwrap();
-            let rec = records[0].bytes(&data);
-            let mut m = meta_of(rec);
-            m["sabotage"] = json!({"kind": kind, "frame": 1, "op": null});
-            let got = Validator::new(&with_meta(rec, &m), 8, Options::new(v));
-            assert_eq!(got.is_ok(), ok, "{kind} at /{v}: {:?}", got.err());
-        }
+        let data = golden("golden-24/scene-patch.rs24");
+        let records = wire::split_records(&data, 24).unwrap();
+        let rec = records[0].bytes(&data);
+        let mut meta = meta_of(rec);
+        meta["sabotage"] = json!({"kind": kind, "frame": 1, "op": null});
+        let got = Validator::new(&with_meta(rec, &meta), 8, Options::new(24));
+        assert!(got.is_ok(), "{kind}: {:?}", got.err());
     }
 }
 
@@ -438,9 +431,9 @@ fn viewport(v: &Validator) -> Viewport {
 /// 22 (2 emitters), 24 (3) and 25 (2). The honest executor draws them (apply/pm6b_tests.rs).
 #[test]
 fn gsw_counts_every_add_particles_undrawn() {
-    let data = golden("golden-12/inline.rs12");
-    let spans = wire::split_records(&data, 12).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(12)).unwrap();
+    let data = golden("golden-24/scene-inline.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
     let mut a = Applier::new(viewport(&v));
     a.sabotage.lower.undrawn_particles = true;
     let mut store = PayloadStore::default();
@@ -452,8 +445,8 @@ fn gsw_counts_every_add_particles_undrawn() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
                 // golden-11's KTX2 variants travel inline (decision 2); nothing draws one.
-                if crate::payload::payload_kind(&b, 12) != crate::payload::PayloadKind::Ktx2 {
-                    store.provide(&b, &hash, 12, true).unwrap();
+                if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
+                    store.provide(&b, &hash, 24, true).unwrap();
                 }
             }
             Accepted::End

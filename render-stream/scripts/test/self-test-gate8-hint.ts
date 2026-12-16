@@ -1,7 +1,7 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 
 // Self-test for gate 8's g8hint checks (lib/gate8-hint-checks.ts): the recording reader on
-// golden-15/hints.rs15; the file-leg predicates on a fabricated honest leg (all pass) and on one
+// golden-24/hints.rs24; the file-leg predicates on a fabricated honest leg (all pass) and on one
 // mutation per fault (an unknown hash, an early unhint, an edited texture's path, a missing unhint,
 // a counter that disagrees, a hint shape that differs from its entry, a live GET missed while
 // hinted), each failing its own predicate only where the sabotage legs need it; the edge diff on
@@ -253,23 +253,23 @@ const passing = (p: Record<string, string[]>) =>
 {
   const facts = readRecordingFacts(
     new Uint8Array(
-      readFileSync(join(EXPERIMENT_DIR, "protocol/golden-15/hints.rs15")),
+      readFileSync(join(EXPERIMENT_DIR, "protocol/golden-24/hints.rs24")),
     ),
   );
-  expect(facts.version === 15, `golden hints.rs15 read as /${facts.version}`);
+  expect(facts.version === 24, `golden hints.rs24 read as /${facts.version}`);
   expect(
     facts.errors.length === 0,
-    `golden hints.rs15 errors: ${facts.errors[0]}`,
+    `golden hints.rs24 errors: ${facts.errors[0]}`,
   );
-  expect(facts.hints.length > 0, "golden hints.rs15: no hints read");
-  expect(facts.unhints.length > 0, "golden hints.rs15: no unhint read");
+  expect(facts.hints.length > 0, "golden hints.rs24: no hints read");
+  expect(facts.unhints.length > 0, "golden hints.rs24: no unhint read");
   expect(
     facts.hints.some((h) => h.unhinted_at !== null),
-    "golden hints.rs15: no hint matched to its unhint",
+    "golden hints.rs24: no hint matched to its unhint",
   );
   expect(
     [...facts.entries.values()].some((t) => t.size_override !== undefined),
-    "golden hints.rs15: no entry with a size_override",
+    "golden hints.rs24: no entry with a size_override",
   );
 }
 

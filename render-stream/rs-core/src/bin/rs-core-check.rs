@@ -1,6 +1,6 @@
 //! `rs-core-check`: the native front end of render-stream-core's decoder.
 //!
-//!   rs-core-check goldens [--dir render-stream/protocol] [--only 6]
+//!   rs-core-check goldens [--dir render-stream/protocol] [--only 24]
 //!                         [--sabotage skip-payload-hash|early-prune|no-predict-reset]
 //!   rs-core-check transcode --to 12|13|14|16|18 [--stale] [--zr-sabotage overrun|short-run] <in> <out>
 //!   rs-core-check transcode --roundtrip <recording.rs12>...
@@ -25,7 +25,7 @@
 //!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]
 //!   rs-core-check motion <recording> [--store <dir>] [--why]
 //!
-//! `goldens` runs golden-2 ... golden-22 (exits non-zero on any failing check). `transcode` (W13a,
+//! `goldens` runs golden-24 (exits non-zero on any failing check). `transcode` (W13a,
 //! render-stream-13.md "Forms and transcode") converts a /12 recording to /13 or back, refusing an
 //! invalid input with the decoder's error code. ID3 (render-stream-14.md "Tools"): `--to 13` of a
 //! /14 recording drops its item_meta v2 columns and grant names (and the records and re-stamped
@@ -104,7 +104,7 @@ static GLOBAL: Counting = Counting;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  rs-core-check goldens [--dir <protocol dir>] [--only <2..22>] [--sabotage skip-payload-hash|early-prune|no-predict-reset]\n  \
+        "usage:\n  rs-core-check goldens [--dir <protocol dir>] [--only 24] [--sabotage skip-payload-hash|early-prune|no-predict-reset]\n  \
          rs-core-check transcode --to 12|13|14|16|18 [--stale] [--zr-sabotage overrun|short-run] <in> <out>\n  \
          rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
@@ -219,10 +219,13 @@ fn cmd_goldens(args: &Args) -> ExitCode {
         args.get("dir")
             .unwrap_or("render-stream/protocol"),
     );
-    let only = match args.get("only").map(|s| s.parse::<u8>()) {
+    let only = match args.get("only") {
         None => None,
-        Some(Ok(v)) if (2..=wire::LATEST).contains(&v) => Some(v),
-        Some(_) => return usage(),
+        Some(version) if version.parse::<u8>() == Ok(24) => Some(24),
+        Some(version) => {
+            eprintln!("rs-core-check goldens: unknown suite {version} (use --only 24)");
+            return usage();
+        }
     };
     let opts = match args.get("sabotage") {
         None => GoldenOptions::default(),
@@ -230,12 +233,12 @@ fn cmd_goldens(args: &Args) -> ExitCode {
             verify_payload_hashes: false,
             ..GoldenOptions::default()
         },
-        // render-stream-11.md decision 10: golden-11's inline recordings must then fail.
+        // Pruning retained bodies early makes the inline cases fail.
         Some("early-prune") => GoldenOptions {
             early_prune: true,
             ..GoldenOptions::default()
         },
-        // render-stream-13.md "Sabotages": golden-13's predict.rs13 and patch.rs13 must then fail.
+        // Carrying history into a full transaction makes predictor checks fail.
         Some("no-predict-reset") => GoldenOptions {
             no_predict_reset: true,
             ..GoldenOptions::default()
@@ -245,29 +248,7 @@ fn cmd_goldens(args: &Args) -> ExitCode {
     let read = |rel: &str| std::fs::read(dir.join(rel)).ok();
     let checks = goldens::run_all(&read, only, opts);
     let mut failed = 0;
-    let mut per_dir: Vec<(String, usize, usize)> = Vec::new();
     for c in &checks {
-        let group = c
-            .name
-            .split(':')
-            .next()
-            .unwrap_or("")
-            .split('/')
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let group = if group.starts_with("golden-") {
-            group
-        } else {
-            "cross-version".into()
-        };
-        match per_dir.iter_mut().find(|(g, _, _)| *g == group) {
-            Some(e) => {
-                e.1 += c.ok as usize;
-                e.2 += 1;
-            }
-            None => per_dir.push((group, c.ok as usize, 1)),
-        }
         if c.ok {
             println!("[OK]   {}", c.name);
         } else {
@@ -284,9 +265,7 @@ fn cmd_goldens(args: &Args) -> ExitCode {
         }
     }
     println!();
-    for (g, ok, n) in &per_dir {
-        println!("{g}: {ok}/{n} checks passed");
-    }
+    println!("golden-24: {}/{} checks passed", checks.len() - failed, checks.len());
     if opts.early_prune {
         println!("rs-core-check goldens (sabotage early-prune): {failed} check(s) FAILED");
     } else if opts.verify_payload_hashes {

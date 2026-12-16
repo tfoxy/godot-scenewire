@@ -1,5 +1,5 @@
 //! render-stream/13's predicted blocks (render-stream-13.md "As built (W13a): the wire"; the
-//! reference codec is `protocol/golden-13/make_golden.py`, `code_blocks`, `History`, `advance`).
+//! reference codec is the fixture generator).
 //!
 //! /13 is /12 plus the magic `GRSD`, a `predict_check` transaction key and three predicted blocks:
 //! `mesh_u8`, `mesh_f32` and `mm_f32` travel as residuals against the stream's two previous

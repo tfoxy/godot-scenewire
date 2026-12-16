@@ -15,9 +15,9 @@ use crate::{
 use gsw_canvas_draw_list::UniformValue;
 
 fn fixture() -> ResolvedState {
-    let data = include_bytes!("../../../protocol/golden-19/mixed.rs19");
-    let spans = wire::split_records(data, 19).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(19)).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/mixed-tweens.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
     for span in &spans[1..] {
         v.accept(span.bytes(data), span.offset).unwrap();
     }
@@ -132,18 +132,6 @@ fn uniform(a: &Applier, material: Id) -> f32 {
         panic!()
     };
     v[0]
-}
-#[test]
-fn material_goldens_cover_atomic_validation_and_prefix_transcode() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
-    let read = |name: &str| std::fs::read(root.join(name)).ok();
-    let checks = crate::goldens::run_golden(19, &read, Default::default());
-    let bad: Vec<_> = checks
-        .iter()
-        .filter(|c| !c.ok)
-        .map(|c| format!("{}: {}", c.name, c.detail))
-        .collect();
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 #[test]
 fn material_all_arities_components_and_host_precision_handover() {
@@ -453,7 +441,7 @@ fn material_payload_wait_refusal_and_rebuild_keep_timeline() {
 
 #[test]
 fn material_begin_record_decodes_at_19() {
-    let data = include_bytes!("../../../protocol/golden-19/material-begin.record");
+    let data = include_bytes!("../../../protocol/golden-24/records/material-begin.record");
     crate::meta::decode_record(
         data,
         0,
@@ -637,13 +625,13 @@ fn encoded(meta: &serde_json::Value, body: &[u8]) -> Vec<u8> {
 }
 #[test]
 fn material_validation_order_and_atomic_rollback() {
-    let source = include_bytes!("../../../protocol/golden-19/mixed.rs19");
-    let spans = wire::split_records(source, 19).unwrap();
+    let source = include_bytes!("../../../protocol/golden-24/mixed-tweens.rs24");
+    let spans = wire::split_records(source, 24).unwrap();
     let (mut meta, body) = raw(spans[1].bytes(source));
     meta["events"][0]["steps"][0]["to"] = 999.into();
     meta["events"][1]["steps"][0]["property"] = "unknown".into();
     assert_eq!(
-        crate::tweens::decode_version(&encoded(&meta, &body), 0, 19, &mut Default::default())
+        crate::tweens::decode_version(&encoded(&meta, &body), 0, 24, &mut Default::default())
             .unwrap_err()
             .code,
         "meta-schema"
@@ -651,7 +639,7 @@ fn material_validation_order_and_atomic_rollback() {
     meta["events"][1]["steps"][0]["property"] = "position".into();
     for (seq, want) in [(2, "tween-association"), (1, "tween-offset")] {
         meta["seq"] = seq.into();
-        let mut v = Validator::new(spans[0].bytes(source), 8, Options::new(19)).unwrap();
+        let mut v = Validator::new(spans[0].bytes(source), 8, Options::new(24)).unwrap();
         v.accept(&encoded(&meta, &body), 0).unwrap();
         assert_eq!(
             v.accept(spans[2].bytes(source), spans[2].offset)
@@ -660,112 +648,9 @@ fn material_validation_order_and_atomic_rollback() {
             want
         );
         assert_eq!(v.state().seq, 0, "invalid associated picture cannot commit");
-        let mut bad = wire::magic(19).to_vec();
-        bad.extend_from_slice(spans[0].bytes(source));
-        bad.extend_from_slice(&encoded(&meta, &body));
-        for span in &spans[2..] {
-            bad.extend_from_slice(span.bytes(source));
-        }
-        assert_eq!(crate::tweens::to18_from19(&bad).unwrap_err().code, want);
-    }
-}
-#[test]
-fn material_transcode_drops_cancels_empty_records_and_handles_id_reuse() {
-    let source = include_bytes!("../../../protocol/golden-19/invalidation-cancel.rs19");
-    let down = crate::tweens::to18_from19(source).unwrap();
-    crate::validate::validate_recording(&down, Options::new(18)).unwrap();
-    assert_eq!(
-        wire::split_records(&down, 18).unwrap().len(),
-        4,
-        "both material records disappear"
-    );
-    let source = include_bytes!("../../../protocol/golden-19/mixed.rs19");
-    let spans = wire::split_records(source, 19).unwrap();
-    // Make the material record the largest input record, so dropping it must also
-    // recompute max_record_bytes rather than only subtracting bytes_total.
-    let (mut first, _) = raw(include_bytes!(
-        "../../../protocol/golden-19/material-begin.record"
-    ));
-    let step = first["events"][0]["steps"][0].clone();
-    let mut steps = vec![];
-    let mut floats = vec![];
-    for i in 0..100 {
-        let mut step = step.clone();
-        step["from"] = (2 * i).into();
-        step["to"] = (2 * i + 1).into();
-        steps.push(step);
-        floats.extend_from_slice(&1f32.to_le_bytes());
-        floats.extend_from_slice(&0f32.to_le_bytes());
-    }
-    first["events"][0]["steps"] = steps.into();
-    first["blocks"][0]["count"] = 200.into();
-    let mut first_body = 1u32.to_le_bytes().to_vec();
-    first_body.extend_from_slice(&(floats.len() as u32).to_le_bytes());
-    first_body.extend(floats);
-    let mut records = vec![
-        spans[0].bytes(source).to_vec(),
-        encoded(&first, &first_body),
-        spans[2].bytes(source).to_vec(),
-    ];
-    assert!(records[1].len() > records[2].len());
-    let (mut meta, mut body) = raw(spans[1].bytes(source));
-    let node = &mut meta["events"][1];
-    node["tween_id"] = "7001".into();
-    node["begin_us"] = 500_000.into();
-    node["end_us"] = 1_500_000.into();
-    let node = node.clone();
-    meta["events"] = serde_json::json!([{"op":"cancel","tween_id":"7001"},node]);
-    meta["seq"] = 2.into();
-    meta["frame"] = 2.into();
-    meta["t_us"] = 500_000.into();
-    meta["blocks"][0]["count"] = 18.into();
-    body.truncate(8 + 18 * 4);
-    body[4..8].copy_from_slice(&(18u32 * 4).to_le_bytes());
-    records.push(encoded(&meta, &body));
-    let (mut tx, body) = raw(spans[2].bytes(source));
-    tx["seq"] = 2.into();
-    tx["frame"] = 2.into();
-    tx["t_us"] = 500_000.into();
-    records.push(encoded(&tx, &body));
-    let mut data = wire::magic(19).to_vec();
-    let lens: Vec<_> = records.iter().map(Vec::len).collect();
-    for r in records {
-        data.extend(r);
-    }
-    let (mut end, endbody) = raw(spans.last().unwrap().bytes(source));
-    end["transactions"] = 2.into();
-    end["stats"]["full_transactions"] = 2.into();
-    end["stats"]["bytes_total"] = (8 + lens.iter().sum::<usize>()).into();
-    end["stats"]["max_record_bytes"] = (*lens.iter().max().unwrap()).into();
-    data.extend(encoded(&end, &endbody));
-    crate::validate::validate_recording(&data, Options::new(19)).unwrap();
-    let down = crate::tweens::to18_from19(&data).unwrap();
-    crate::validate::validate_recording(&down, Options::new(18)).unwrap();
-    let spans = wire::split_records(&down, 18).unwrap();
-    let (end, _) = raw(spans.last().unwrap().bytes(&down));
-    let output_bytes = 8 + spans[..spans.len() - 1]
-        .iter()
-        .map(|s| s.byte_length)
-        .sum::<usize>();
-    assert_eq!(end["stats"]["bytes_total"], output_bytes);
-    assert!(output_bytes < 8 + lens.iter().sum::<usize>());
-    let output_max = spans[..spans.len() - 1]
-        .iter()
-        .map(|s| s.byte_length)
-        .max()
-        .unwrap();
-    assert_eq!(end["stats"]["max_record_bytes"], output_max);
-    assert!(output_max < *lens.iter().max().unwrap());
-    let (meta, _) = raw(spans[2].bytes(&down));
-    assert_eq!(
-        meta["events"].as_array().unwrap().len(),
-        1,
-        "material cancel removed before node ID reuse"
-    );
-    assert_eq!(meta["events"][0]["item"], 1);
-    assert_eq!(meta["events"][0]["tween_id"], "7001");
-}
 
+    }
+}
 #[test]
 fn material_unowned_components_keep_host_f64_precision_and_root_alpha_damage() {
     let mut s = fixture();
@@ -844,12 +729,14 @@ fn material_unowned_components_keep_host_f64_precision_and_root_alpha_damage() {
 
 #[test]
 fn material_begin_on_patch_uses_retained_unchanged_material_baseline() {
-    let source = include_bytes!("../../../protocol/golden-19/mixed.rs19");
-    let spans = wire::split_records(source, 19).unwrap();
-    let mut v = Validator::new(spans[0].bytes(source), 8, Options::new(19)).unwrap();
+    let source = include_bytes!("../../../protocol/golden-24/mixed-tweens.rs24");
+    let spans = wire::split_records(source, 24).unwrap();
+    let (mut session, body) = raw(spans[0].bytes(source));
+    session["stream"]["encoding"] = "patch".into();
+    let mut v = Validator::new(&encoded(&session, &body), 8, Options::new(24)).unwrap();
     v.accept(spans[2].bytes(source), spans[2].offset).unwrap();
     let (mut tween, body) = raw(include_bytes!(
-        "../../../protocol/golden-19/material-begin.record"
+        "../../../protocol/golden-24/records/material-begin.record"
     ));
     tween["seq"] = 2.into();
     tween["frame"] = 2.into();

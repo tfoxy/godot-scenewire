@@ -820,10 +820,9 @@ function summarizeRecordingOnce(
   };
   let state: ResolvedState = emptyResolvedState();
   const lastItems = new Map<number, ResolvedItem>();
-  // render-stream-13.md "Forms and transcode": a /13+ transaction's blocks are its predicted ones;
-  // the state is applied from the reconstructed /12 blocks (decodeRecording's rule). A recording
-  // that cannot be reconstructed is read as before, and the validator names its first error.
-  let plain = split.records;
+  // Predictive recordings need reconstructed blocks before applying any transactions.
+  // If reconstruction fails, the validator below supplies the recording errors.
+  let plain = version < 13 ? split.records : [];
   if (version >= 13 && errors === null) {
     try {
       plain = rs13PlainRecords(
@@ -831,7 +830,7 @@ function summarizeRecordingOnce(
         version as Parameters<typeof rs13PlainRecords>[1],
       );
     } catch {
-      plain = split.records;
+      // Leave the blocks unapplied.
     }
   }
   for (const [k, raw] of plain.entries()) {

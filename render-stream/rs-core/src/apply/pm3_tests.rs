@@ -12,7 +12,7 @@ use std::path::PathBuf;
 fn golden(name: &str) -> Vec<u8> {
     std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-11")
+            .join("../protocol/golden-24")
             .join(name),
     )
     .unwrap()
@@ -26,9 +26,9 @@ struct Seen {
 }
 
 fn replay(half: bool, undrawn: bool) -> Seen {
-    let data = golden("inline.rs11");
-    let spans = wire::split_records(&data, 11).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11)).unwrap();
+    let data = golden("scene-inline.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
     let s = v.session();
     let size = s
         .viewport
@@ -51,8 +51,8 @@ fn replay(half: bool, undrawn: bool) -> Seen {
         match v.accept(rec, span.offset).unwrap() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
-                if crate::payload::payload_kind(&b, 11) != crate::payload::PayloadKind::Ktx2 {
-                    store.provide(&b, &hash, 11, true).unwrap();
+                if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
+                    store.provide(&b, &hash, 24, true).unwrap();
                 }
             }
             Accepted::End

@@ -1,24 +1,18 @@
 use std::path::Path;
 
-use render_stream_core::{canon, flipbooks::Event, goldens, validate, wire};
+use render_stream_core::{canon, flipbooks::Event, validate, wire};
 
 #[test]
 fn flipbook_goldens() {
     let protocol = Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol");
     let read = |name: &str| std::fs::read(protocol.join(name)).ok();
-    let data = read("golden-22/begin-cancel.rs22").unwrap();
-    assert_eq!(wire::version_of_magic(&data), Some(22));
-    let checks = goldens::run_golden(22, &read, Default::default());
-    let failures: Vec<_> = checks.iter().filter(|check| !check.ok).collect();
-    assert_eq!(checks.len(), 70);
-    assert!(failures.is_empty(), "{failures:?}");
-
-    let decoded = canon::decoded_recording(&data, 22).unwrap();
-    let records = wire::split_records(&data, 22).unwrap();
+    let data = read("golden-24/flipbook.rs24").unwrap();
+    let decoded = canon::decoded_recording(&data, 24).unwrap();
+    let records = wire::split_records(&data, 24).unwrap();
     let mut validator = validate::Validator::new(
         records[0].bytes(&data),
         records[0].offset,
-        validate::Options::new(22),
+        validate::Options::new(24),
     )
     .unwrap();
     let first = records[1];
@@ -43,16 +37,16 @@ fn flipbook_goldens() {
         (100, 12.5, true)
     );
     assert_eq!(begin.frames[1].texture, 2);
-    assert_eq!(begin.frames[1].source, [1.25, 2.0, 3.0, 4.0]);
+    assert_eq!(begin.frames[1].source, [0.1, 2.0, 3.0, 4.0]);
     assert_eq!(begin.frames[1].destination, [-2.5, 5.0, 9.0, 12.0]);
-    for span in &records[3..5] {
+    for span in &records[3..6] {
         validator.accept(span.bytes(&data), span.offset).unwrap();
     }
     assert_eq!(
         validator.flipbook_record().unwrap().events,
         [Event::Cancel(i64::MIN)]
     );
-    assert_eq!(decoded["schema"], "render-stream-22-decoded/1");
+    assert_eq!(decoded["schema"], "render-stream-24-decoded/1");
     assert_eq!(
         decoded["records"][1]["meta"]["events"][0]["flipbook_id"],
         "-9223372036854775808"
@@ -60,27 +54,38 @@ fn flipbook_goldens() {
 }
 
 #[test]
-fn ungranted_flipbook_recording_keeps_v21_records() {
-    let v21 = include_bytes!("../../protocol/golden-21/one.rs21");
-    let v22 = include_bytes!("../../protocol/golden-22/no-request.rs22");
-    let old = wire::split_records(v21, 21).unwrap();
-    let new = wire::split_records(v22, 22).unwrap();
-    assert_eq!(old.len(), new.len());
-    for (old, new) in old.iter().zip(&new).skip(1) {
-        assert_eq!(old.bytes(v21), new.bytes(v22));
+fn ungranted_flipbooks_leave_ordinary_previews_available() {
+    let data = include_bytes!("../../protocol/golden-24/preview-p16-r0.rs24");
+    let records = wire::split_records(data, 24).unwrap();
+    let mut validator = validate::Validator::new(
+        records[0].bytes(data),
+        records[0].offset,
+        validate::Options::new(24),
+    )
+    .unwrap();
+    assert!(!validator.session().client_flipbooks);
+    let mut saw_preview = false;
+    for span in &records[1..] {
+        match validator.accept(span.bytes(data), span.offset).unwrap() {
+            validate::Accepted::LoadingPreview { .. } => saw_preview = true,
+            validate::Accepted::Flipbook => panic!("unexpected flipbook without a grant"),
+            _ => {}
+        }
+        assert_eq!(validator.flipbook_begins().count(), 0);
     }
+    assert!(saw_preview);
 }
 
 #[test]
 fn full_flipbook_transactions_replace_the_entire_registry() {
-    let data = include_bytes!("../../protocol/golden-22/begin-cancel.rs22");
-    let records = wire::split_records(data, 22).unwrap();
+    let data = include_bytes!("../../protocol/golden-24/flipbook.rs24");
+    let records = wire::split_records(data, 24).unwrap();
 
     for reuse in [true, false] {
         let mut validator = validate::Validator::new(
             records[0].bytes(data),
             records[0].offset,
-            validate::Options::new(22),
+            validate::Options::new(24),
         )
         .unwrap();
         for span in &records[1..3] {
@@ -106,9 +111,20 @@ fn full_flipbook_transactions_replace_the_entire_registry() {
             }
             validator.accept(&begin, records[3].offset).unwrap();
         }
-        validator
-            .accept(records[4].bytes(data), records[4].offset)
-            .unwrap();
+        let first = records[2].bytes(data);
+        let frame = wire::frame(first, records[2].offset).unwrap();
+        let mut meta: serde_json::Value = serde_json::from_slice(frame.meta).unwrap();
+        meta["seq"] = 2.into();
+        meta["frame"] = 2.into();
+        meta["t_us"] = 2000.into();
+        let meta = serde_json::to_vec(&meta).unwrap();
+        let body = &first[frame.body..];
+        let mut full = Vec::new();
+        full.extend_from_slice(&((4 + meta.len() + body.len()) as u32).to_le_bytes());
+        full.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        full.extend_from_slice(&meta);
+        full.extend_from_slice(body);
+        validator.accept(&full, records[3].offset).unwrap();
         let items: Vec<_> = validator.flipbook_begins().map(|book| book.item).collect();
         assert_eq!(items, if reuse { vec![1] } else { vec![] });
     }

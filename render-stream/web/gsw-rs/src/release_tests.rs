@@ -8,9 +8,9 @@ pub fn regression_release_hint_metadata_does_not_hold_base_or_selected_variant()
     std::panic::set_hook(Box::new(|info| {
         web_sys::console::error_1(&JsValue::from_str(&info.to_string()));
     }));
-    let data = include_bytes!("../../../protocol/golden-15/hints.rs15");
-    let spans = wire::split_records(data, 15).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(15)).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/hints.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
     for span in &spans[1..=10] {
         v.accept(span.bytes(data), span.offset).unwrap();
     }
@@ -401,9 +401,9 @@ pub fn regression_release_hash_that_becomes_surface_resident_keeps_pixels() {
     tex.hash = Some(h);
     state.textures.insert(5, tex);
     // A real surface pass over the fixture's textured canvas becomes resident mid-drain.
-    let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
-    let spans = wire::split_records(data, 16).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/viewports.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
     v.accept(spans[1].bytes(data), spans[1].offset).unwrap();
     let mut surface = v.state().viewports.values().next().unwrap().clone();
     surface.active = true;

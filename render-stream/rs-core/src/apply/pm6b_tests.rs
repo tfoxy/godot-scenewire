@@ -20,12 +20,12 @@ struct Seen {
 fn replay(file: &str, buffers: bool, undrawn: bool) -> Seen {
     let data = std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-12")
+            .join("../protocol/golden-24")
             .join(file),
     )
     .unwrap();
-    let spans = wire::split_records(&data, 12).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(12)).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
     let s = v.session();
     let size = s
         .viewport
@@ -52,8 +52,8 @@ fn replay(file: &str, buffers: bool, undrawn: bool) -> Seen {
         match v.accept(rec, span.offset).unwrap() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
-                if crate::payload::payload_kind(&b, 12) != crate::payload::PayloadKind::Ktx2 {
-                    store.provide(&b, &hash, 12, true).unwrap();
+                if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
+                    store.provide(&b, &hash, 24, true).unwrap();
                 }
             }
             Accepted::End
@@ -106,7 +106,7 @@ fn replay(file: &str, buffers: bool, undrawn: bool) -> Seen {
 #[test]
 fn golden_12_particles_draw_from_the_shells_buffers() {
     // inline.rs12 carries its payloads (full.rs12 needs them fetched).
-    for file in ["inline.rs12"] {
+    for file in ["scene-inline.rs24"] {
         let honest = replay(file, true, false);
         assert!(honest.drawn >= 1, "{file}: an add_particles drew instanced");
         assert_eq!(honest.undrawn, 0);

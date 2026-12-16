@@ -1,8 +1,7 @@
-//! UIT (render-stream-11.md "As built (UIT)"): GSW honours /11's `use_identity_transform` over
-//! golden-11's states 22 and 23. Item 18 (a child of item 16 at x 192 y 64; its own xform x 8 y
-//! 64) draws with the canvas transform alone at 22 (the root canvas's, the identity here) and with
-//! the composed transform once the flag turns false at 23; the receiver sabotage
-//! `ignore-identity-transform` draws it composed at 22 too.
+//! An identity item uses the canvas transform until the flag is cleared.
+
+#[path = "../../tests/support/identity_transition.rs"]
+mod identity_transition;
 
 use super::payloads::PayloadStore;
 use super::{geom, Applier, Viewport};
@@ -13,11 +12,12 @@ use std::path::PathBuf;
 /// Item 18's row transform after each of seqs 22 and 23 (none before 22: the item is new there).
 fn rows_of_item_18(ignore: bool) -> Vec<(i64, [f32; 6])> {
     let data = std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-11/inline.rs11"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/scene-inline.rs24"),
     )
     .unwrap();
-    let spans = wire::split_records(&data, 11).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11)).unwrap();
+    let data = identity_transition::enable_identity_at_22(&data);
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
     let s = v.session();
     let size = s
         .viewport
@@ -39,8 +39,8 @@ fn rows_of_item_18(ignore: bool) -> Vec<(i64, [f32; 6])> {
         match v.accept(rec, span.offset).unwrap() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
-                if crate::payload::payload_kind(&b, 11) != crate::payload::PayloadKind::Ktx2 {
-                    store.provide(&b, &hash, 11, true).unwrap();
+                if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
+                    store.provide(&b, &hash, 24, true).unwrap();
                 }
             }
             Accepted::End
@@ -54,7 +54,7 @@ fn rows_of_item_18(ignore: bool) -> Vec<(i64, [f32; 6])> {
                 let st = v.state();
                 a.prepare(st, v.delta());
                 a.apply(st, v.delta(), &store);
-                if let Some(rec) = a.items.get(&18) {
+                if let Some(rec) = a.items.get(&18).filter(|_| st.seq <= 23) {
                     out.push((st.seq, a.list.items[rec.row as usize].xform));
                 }
                 a.list.consumed();
@@ -65,13 +65,13 @@ fn rows_of_item_18(ignore: bool) -> Vec<(i64, [f32; 6])> {
 }
 
 #[test]
-fn golden_11_identity_item_draws_with_the_canvas_transform() {
-    let composed = [1.0, 0.0, 0.0, 1.0, 200.0, 128.0];
+fn identity_item_draws_with_the_canvas_transform() {
+    let composed = [1.0, 0.0, 0.0, 1.0, 224.0, 64.0];
     assert_eq!(
         rows_of_item_18(false),
         vec![(22, geom::IDENTITY), (23, composed)],
         "22: the canvas transform alone; 23: the flag cleared, the composed transform"
     );
-    // The pre-UIT receiver composes it at both.
+    // Sabotage composes the item transform at both.
     assert_eq!(rows_of_item_18(true), vec![(22, composed), (23, composed)]);
 }

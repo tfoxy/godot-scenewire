@@ -425,10 +425,10 @@ mod tests {
     }
 
     /// `replay_every` applies a group left short by the end record on its newest transaction
-    /// (golden-7/window2: session, three transactions, end).
+    /// (golden-24/rate-window2: session, three transactions, end).
     #[test]
     fn replay_every_applies_the_short_last_group() {
-        let data = include_bytes!("../../protocol/golden-7/window2.rs7");
+        let data = include_bytes!("../../protocol/golden-24/rate-window2.rs24");
         set_clock(Some(tick));
         // Each clock read is one tick: a row with no apply reads it twice around nothing (1),
         // an apply's own phase timers read it many times between.
@@ -457,7 +457,7 @@ mod tests {
 
     #[test]
     fn programs_are_registered_for_each_apply_including_the_short_group() {
-        let data = include_bytes!("../../protocol/golden-7/window2.rs7");
+        let data = include_bytes!("../../protocol/golden-24/rate-window2.rs24");
         let mut seqs = Vec::new();
         replay_every_with_programs(data, false, &mut |_| None, 2, |_, state, _| {
             seqs.push(state.seq);

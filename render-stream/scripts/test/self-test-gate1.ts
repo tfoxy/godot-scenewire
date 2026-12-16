@@ -87,8 +87,7 @@ import { inShard, isFirstShard } from "./shard";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const EXPERIMENT_DIR = resolve(SCRIPT_DIR, "../..");
-// render-stream/6 since G6b (/5 from G55d, /4 from G5d, /3 from G4e2): the receiver replays golden-6.
-const GOLDEN_DIR = join(EXPERIMENT_DIR, "protocol", "golden-6");
+const GOLDEN_DIR = join(EXPERIMENT_DIR, "protocol", "golden-24");
 
 let assertions = 0;
 let failures = 0;
@@ -1146,7 +1145,7 @@ async function buildGoodTree(out: string, projects: Projects): Promise<void> {
     0,
   );
   const minimalDir = join(out, "receiver-typecheck", "minimal");
-  const minimal = await readFile(join(GOLDEN_DIR, "inline.rs6"));
+  const minimal = await readFile(join(GOLDEN_DIR, "draw-inline.rs24"));
   await mkdir(minimalDir, { recursive: true });
   await writeFile(join(minimalDir, "recording.rs2"), minimal);
   await writeJson(join(minimalDir, "applied.json"), {

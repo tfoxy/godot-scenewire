@@ -14,7 +14,7 @@ use std::path::PathBuf;
 fn golden(name: &str) -> Vec<u8> {
     std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-11")
+            .join("../protocol/golden-24")
             .join(name),
     )
     .unwrap()
@@ -54,8 +54,8 @@ struct Run {
 /// - every named `ok` dynamic mesh is drawn after an apply (no `dynamic_undrawn`);
 /// - the store holds only H = names(S_n) ∪ C ∪ what the display draws (with `retain`).
 fn replay(data: &[u8], apply_every: usize, retain: bool) -> Run {
-    let spans = wire::split_records(data, 11).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(11)).unwrap();
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
     let mut a = Applier::new(viewport(&v));
     let mut store = PayloadStore::default();
     let mut retention = Retention::default();
@@ -68,8 +68,8 @@ fn replay(data: &[u8], apply_every: usize, retain: bool) -> Run {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
                 // golden-11 carries its KTX2 variants inline (decision 2); nothing draws one.
-                if crate::payload::payload_kind(&b, 11) != crate::payload::PayloadKind::Ktx2 {
-                    store.provide(&b, &hash, 11, true).unwrap();
+                if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
+                    store.provide(&b, &hash, 24, true).unwrap();
                 }
             }
             Accepted::End
@@ -160,11 +160,10 @@ fn replay(data: &[u8], apply_every: usize, retain: bool) -> Run {
 }
 
 #[test]
-fn golden_11_inline_applies_dynamic_bodies_by_id_and_retains_h() {
-    let data = golden("inline.rs11");
+fn scene_inline_applies_dynamic_bodies_by_id_and_retains_h() {
+    let data = golden("scene-inline.rs24");
     let r = replay(&data, 1, true);
-    // 16 W11a states, then PM1's multimesh states 17 to 21 and UIT's 22 and 23.
-    assert_eq!(r.txs, 23);
+    assert_eq!(r.txs, 26);
     assert_eq!(r.mm_undrawn, 0, "{r:?}");
     assert!(r.mm_skipped >= 1, "{r:?}");
     assert!(r.instances_written >= 3, "{r:?}");
@@ -183,7 +182,7 @@ fn golden_11_inline_applies_dynamic_bodies_by_id_and_retains_h() {
 
 #[test]
 fn golden_11_folds_paint_as_the_unfolded_stream() {
-    let data = golden("inline.rs11");
+    let data = golden("scene-inline.rs24");
     let each = replay(&data, 1, true);
     for every in [2, 3] {
         let folded = replay(&data, every, true);
@@ -198,9 +197,9 @@ fn golden_11_folds_paint_as_the_unfolded_stream() {
 fn golden_11_incremental_paint_equals_a_fresh_applier() {
     // The in-place dynamic updates (`update` rows) must paint what a fresh build of the same state
     // paints (the oracle: a new applier over the resolved state and the same store).
-    let data = golden("inline.rs11");
-    let spans = wire::split_records(&data, 11).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11)).unwrap();
+    let data = golden("scene-inline.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
     let mut a = Applier::new(viewport(&v));
     let mut store = PayloadStore::default();
     let mut updates = 0;
@@ -210,8 +209,8 @@ fn golden_11_incremental_paint_equals_a_fresh_applier() {
             Accepted::Resource { hash } => {
                 let b = v.inline_payload(&hash).unwrap().to_vec();
                 // golden-11 carries its KTX2 variants inline (decision 2); nothing draws one.
-                if crate::payload::payload_kind(&b, 11) != crate::payload::PayloadKind::Ktx2 {
-                    store.provide(&b, &hash, 11, true).unwrap();
+                if crate::payload::payload_kind(&b, 24) != crate::payload::PayloadKind::Ktx2 {
+                    store.provide(&b, &hash, 24, true).unwrap();
                 }
             }
             Accepted::End

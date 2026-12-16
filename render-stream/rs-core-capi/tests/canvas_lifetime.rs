@@ -190,14 +190,14 @@ impl Run {
     fn new(full_scan: bool) -> Self {
         let data = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../protocol/golden-6/inline.rs6"
+            "/../protocol/golden-24/draw-inline.rs24"
         ))
         .unwrap();
-        let spans = wire::split_records(&data, 6).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
         let session = spans[0].bytes(&data).to_vec();
         let mut core = Core::new();
         core.planner.full_scan = full_scan;
-        assert_eq!(core.session(&data, spans[0].offset, 6), KIND_SESSION);
+        assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
         core.begin_session();
         let mut lifetime = Lifetime::default();
         lifetime.observe(&core.ops.words);
@@ -385,7 +385,7 @@ fn canvas_resync_coalesced_applies_and_session_restart_preserve_ownership() {
         run.tx("canvas", |_| {});
         run.apply();
         run.finish();
-        assert_eq!(run.core.session(&run.session, 0, 6), KIND_SESSION);
+        assert_eq!(run.core.session(&run.session, 0, 24), KIND_SESSION);
         run.core.begin_session();
         run.lifetime.observe(&run.core.ops.words);
         for resource in &run.resources {
@@ -462,7 +462,7 @@ fn canvas_tombstone_then_missing_payload_keeps_ct_free() {
 fn canvas_created_in_failed_apply_is_created_on_retry() {
     for scan in [false, true] {
         let mut run = Run::new(scan);
-        let mut image = run.meta["textures"][0].clone();
+        let mut image = run.meta["textures"][4].clone();
         image["id"] = 5.into();
         image["version"] = 2.into();
         run.tx("canvas", |m| m["textures"][4] = image);

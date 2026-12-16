@@ -462,11 +462,11 @@ fn encode(
     out
 }
 
-/// golden-11's inline session, its stream re-declared `patch` and (`mixed`) its delivery mixed.
+/// The /24 inline session, its stream re-declared `patch` and (`mixed`) its delivery mixed.
 fn session(inline_max: Option<usize>) -> Vec<u8> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-11");
-    let data = std::fs::read(dir.join("inline.rs11")).unwrap();
-    let rec = wire::split_records(&data, 11).unwrap()[0]
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24");
+    let data = std::fs::read(dir.join("scene-inline.rs24")).unwrap();
+    let rec = wire::split_records(&data, 24).unwrap()[0]
         .bytes(&data)
         .to_vec();
     let meta_len = wire::le_u32(&rec, 4) as usize;
@@ -497,6 +497,24 @@ fn session(inline_max: Option<usize>) -> Vec<u8> {
     out.extend_from_slice(meta.as_bytes());
     out.extend_from_slice(rest);
     out
+}
+
+/// Encode the synthetic transaction's blocks using this connection's predictor history.
+fn predict(mut records: Vec<Vec<u8>>, v: &Validator) -> Vec<Vec<u8>> {
+    use crate::{meta, predict};
+    let plain = records.pop().unwrap();
+    let mut bufs = meta::DecodeBufs::default();
+    let mut tx = meta::TxMeta::default();
+    // The synthetic writer uses the shared plain transaction layout, before prediction.
+    meta::decode_record(&plain, 0, 12, &mut bufs, &mut tx).unwrap();
+    let (h1, h2) = v.prediction_history().refs(tx.is_full(), false, false);
+    let mut coded = Vec::new();
+    predict::predict_record(
+        &plain, &tx, &bufs.blocks, h1, h2, &mut predict::Scratch::default(),
+        None, predict::ZrSabotage::None, &mut coded,
+    );
+    records.push(coded);
+    records
 }
 
 struct Conn {
@@ -543,7 +561,7 @@ fn hub(seed: u64, inline_max: Option<usize>) -> Seen {
             // Late join, then reconnects (a new stream: C = ∅ on both ends).
             if c.v.is_none() || rng.chance(4) {
                 if c.v.is_some() || ci == 0 || rng.chance(25) {
-                    c.v = Some(Validator::new(&session, 8, Options::new(11)).unwrap());
+                    c.v = Some(Validator::new(&session, 8, Options::new(24)).unwrap());
                     c.base = None;
                     c.seq = 0;
                     ever[ci].clear();
@@ -559,8 +577,8 @@ fn hub(seed: u64, inline_max: Option<usize>) -> Seen {
             let full = c.base.is_none() || rng.chance(10);
             let b = c.base.map(|i| &snaps[i]);
             c.seq += 1;
-            let records = encode(c.seq, t, b, full, rng.chance(50), &pools, limit);
             let v = c.v.as_mut().unwrap();
+            let records = predict(encode(c.seq, t, b, full, rng.chance(50), &pools, limit), v);
             let names_b: Vec<Hash> = b
                 .map(|b| names(b, &pools).into_iter().map(|x| x.0).collect())
                 .unwrap_or_default();
@@ -693,12 +711,12 @@ fn early_prune_sabotage_fails_the_hub() {
         8,
         Options {
             early_prune: true,
-            ..Options::new(11)
+            ..Options::new(24)
         },
     )
     .unwrap();
     let mut err = None;
-    for r in encode(1, &snaps[0], None, true, false, &pools, 1 << 24) {
+    for r in predict(encode(1, &snaps[0], None, true, false, &pools, 1 << 24), &v) {
         if let Err(e) = v.accept(&r, 0) {
             err = Some(e.code);
             break;
@@ -724,8 +742,8 @@ fn a_record_while_carried_is_a_duplicate_and_a_returning_hash_is_not() {
     c.seq = 3;
     c.textures.insert(1, (3, 0));
     let session = session(None);
-    let mut v = Validator::new(&session, 8, Options::new(11)).unwrap();
-    for r in encode(1, &a, None, true, false, &pools, 1 << 24) {
+    let mut v = Validator::new(&session, 8, Options::new(24)).unwrap();
+    for r in predict(encode(1, &a, None, true, false, &pools, 1 << 24), &v) {
         v.accept(&r, 0).unwrap();
     }
     // A failed accept changes nothing, so the stream continues after it.
@@ -734,11 +752,11 @@ fn a_record_while_carried_is_a_duplicate_and_a_returning_hash_is_not() {
         v.accept(&again[0], 0).unwrap_err().code,
         "resource-duplicate"
     );
-    for r in encode(2, &b, Some(&a), false, true, &pools, 1 << 24) {
+    for r in predict(encode(2, &b, Some(&a), false, true, &pools, 1 << 24), &v) {
         v.accept(&r, 0).unwrap();
     }
     assert_eq!(v.pruned(), &[pools.textures[0].1]);
-    for r in encode(3, &c, Some(&b), false, true, &pools, 1 << 24) {
+    for r in predict(encode(3, &c, Some(&b), false, true, &pools, 1 << 24), &v) {
         v.accept(&r, 0).unwrap();
     }
     assert!(v.is_carried(&pools.textures[0].1));

@@ -119,12 +119,12 @@ export default function () {
   });
 
   const protocolDir = join(import.meta.dirname, "../../protocol");
-  const fixture = join(protocolDir, "golden-11");
-  const wire = await readFile(join(fixture, "full.rs11"));
-  const { records, errors } = splitRecords(wire, 11);
+  const fixture = join(protocolDir, "golden-24");
+  const wire = await readFile(join(fixture, "scene-full.rs24"));
+  const { records, errors } = splitRecords(wire, 24);
   assert.deepEqual(errors, []);
   const meta = JSON.parse(
-    await readFile(join(fixture, "full.decoded.json"), "utf8"),
+    await readFile(join(fixture, "scene-full.decoded.json"), "utf8"),
   ).records;
   const session = meta[0].meta;
   Object.assign(session.stream, { transport: "websocket", connection: 1 });
@@ -160,10 +160,10 @@ export default function () {
     t.variants.find((v: { encoding: string }) => v.encoding === "uastc").hash;
   const validUastc = uastcHash(texture);
   let uastc = validUastc;
-  const bodies = join(protocolDir, "golden-9/payloads");
+  const bodies = join(fixture, "sha256");
   let corrupt: Buffer | undefined;
   if (mode === "transcode-failure") {
-    corrupt = await readFile(join(bodies, "ktx2-16x16-mips.ktx2"));
+    corrupt = await readFile(join(bodies, `${validUastc}.ktx2`));
     assert.equal(
       createHash("sha256").update(corrupt).digest("hex"),
       validUastc,
@@ -377,7 +377,7 @@ export default function () {
       await page.evaluate(
         ({ url, origin, overlap }) =>
           window.__rsc.mount({
-            endpoint: { url, resourceBase: origin, protocol: 11, token: null },
+            endpoint: { url, resourceBase: origin, protocol: 24, token: null },
             core: {
               glueUrl: overlap
                 ? "/core/restore-overlap.js"

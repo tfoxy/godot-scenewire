@@ -6,10 +6,10 @@ fn receiver(data: &[u8]) -> GswRs {
     }));
     let mut g = GswRs::new_without_canvas("{}").unwrap();
     g.data = data.to_vec();
-    g.version = 22;
+    g.version = 24;
     g.spans = wire::split_records(data, g.version).unwrap();
     let session = g.spans[0];
-    let validator = Validator::new(session.bytes(data), session.offset, Options::new(22)).unwrap();
+    let validator = Validator::new(session.bytes(data), session.offset, Options::new(24)).unwrap();
     let vp = Viewport {
         width: 640,
         height: 360,
@@ -36,21 +36,40 @@ fn apply(g: &mut GswRs) {
 pub fn regression_flipbook_samples_only_the_applied_picture_and_honors_cancel() {
     use render_stream_core::apply::payloads::{texture_rgba8, Decoded};
 
-    let mut g = receiver(include_bytes!(
-        "../../../protocol/golden-22/begin-cancel.rs22"
-    ));
+    // Exercise the transposed region with the same sampled frames.
+    let source = include_bytes!("../../../protocol/golden-24/flipbook.rs24");
+    let spans = wire::split_records(source, 24).unwrap();
+    let full = spans[2];
+    let record = full.bytes(source);
+    let frame = wire::frame(record, full.offset).unwrap();
+    let meta = std::str::from_utf8(frame.meta).unwrap();
+    let command = r#""transpose":false,"clip_uv":true"#;
+    assert!(meta.contains(command));
+    let transposed = meta.replacen(command, r#""transpose":true,"clip_uv":true"#, 1);
+    let body = &record[frame.body..];
+    let mut data = source[..full.offset].to_vec();
+    data.extend_from_slice(&((4 + transposed.len() + body.len()) as u32).to_le_bytes());
+    data.extend_from_slice(&(transposed.len() as u32).to_le_bytes());
+    data.extend_from_slice(transposed.as_bytes());
+    data.extend_from_slice(body);
+    // Replay through cancellation. The end record accounts for the original bytes.
+    data.extend_from_slice(&source[full.offset + full.byte_length..spans.last().unwrap().offset]);
+    let mut g = receiver(&data);
     assert_eq!(g.accept(1), ACCEPT_FLIPBOOK);
     assert_eq!(g.flipbook_tick(10_000., true), 0);
-    assert!(matches!(
-        g.accept(2),
-        ACCEPT_TRANSACTION | ACCEPT_NEEDS_PAYLOADS
-    ));
+    assert!(
+        matches!(g.accept(2), ACCEPT_TRANSACTION | ACCEPT_NEEDS_PAYLOADS),
+        "{}",
+        g.error()
+    );
     assert_eq!(g.flipbook_tick(10_000., true), 0);
-    let hash = g.validator.as_ref().unwrap().state().textures[&1]
-        .hash
-        .unwrap();
-    let pixels = texture_rgba8("RGBA8", 16, 16, &[255; 1024]).unwrap();
-    g.payloads.insert(hash, Decoded::Texture(pixels));
+    for id in [1, 2] {
+        let hash = g.validator.as_ref().unwrap().state().textures[&id]
+            .hash
+            .unwrap();
+        let pixels = texture_rgba8("RGBA8", 16, 16, &[255; 1024]).unwrap();
+        g.payloads.insert(hash, Decoded::Texture(pixels));
+    }
     apply(&mut g);
 
     fn positions(g: &GswRs) -> Vec<[f32; 2]> {
@@ -77,9 +96,14 @@ pub fn regression_flipbook_samples_only_the_applied_picture_and_honors_cancel() 
     // The captured transpose still swaps the wire destination's width and height.
     assert!(positions(&g).contains(&[9.5, 14.]));
     assert_eq!(g.flipbook_tick(89_101., false), 6);
-    assert_eq!(g.accept(3), ACCEPT_FLIPBOOK);
     assert!(matches!(
-        g.accept(4),
+        g.accept(3),
+        ACCEPT_TRANSACTION | ACCEPT_NEEDS_PAYLOADS
+    ));
+    apply(&mut g);
+    assert_eq!(g.accept(4), ACCEPT_FLIPBOOK);
+    assert!(matches!(
+        g.accept(5),
         ACCEPT_TRANSACTION | ACCEPT_NEEDS_PAYLOADS
     ));
     assert_eq!(g.flipbook_tick(190_000., false), 6);
@@ -92,7 +116,7 @@ pub fn regression_flipbook_samples_only_the_applied_picture_and_honors_cancel() 
 #[wasm_bindgen]
 pub fn regression_flipbook_ungranted_picture_never_schedules_a_tick() {
     let mut g = receiver(include_bytes!(
-        "../../../protocol/golden-22/no-request.rs22"
+        "../../../protocol/golden-24/preview-p16-r0.rs24"
     ));
     assert!(matches!(
         g.accept(1),
@@ -108,27 +132,17 @@ pub fn regression_flipbook_ungranted_picture_never_schedules_a_tick() {
 pub fn regression_flipbook_payload_redraw_requires_a_selected_or_captured_texture() {
     use render_stream_core::apply::payloads::{texture_rgba8, Decoded};
 
-    let mut data = include_bytes!("../../../protocol/golden-22/begin-cancel.rs22").to_vec();
+    let data = include_bytes!("../../../protocol/golden-24/flipbook.rs24");
     let captured =
         Hash::from_hex("e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9").unwrap();
-    let supplemental = Hash([0x11; 32]);
-    // Give texture 2 its own payload so the captured commands only use texture 1.
-    let hex = captured.to_hex();
-    let offset = data
-        .windows(hex.len())
-        .enumerate()
-        .filter(|(_, bytes)| *bytes == hex.as_bytes())
-        .nth(1)
-        .unwrap()
-        .0;
-    data[offset..offset + hex.len()].copy_from_slice(supplemental.to_hex().as_bytes());
-
+    let supplemental =
+        Hash::from_hex("2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740").unwrap();
     for (hash, select_second, redraw) in [
         (supplemental, false, 0),
         (supplemental, true, 1),
         (captured, false, 1),
     ] {
-        let mut g = receiver(&data);
+        let mut g = receiver(data);
         assert_eq!(g.accept(1), ACCEPT_FLIPBOOK);
         assert_eq!(g.accept(2), ACCEPT_NEEDS_PAYLOADS, "{}", g.error());
         assert_eq!(g.needed_flipbook_count(), 1);

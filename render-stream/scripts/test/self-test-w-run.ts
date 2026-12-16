@@ -463,7 +463,7 @@ print(json.dumps(results))
     tests: [context],
     imports_only: [],
     sabotage: [{ exe: "sabotage/dynamic.exe" }],
-    data: ["protocol/golden-2"],
+    data: ["protocol/golden-24"],
   };
   const templatePath = join(build, "w-capture-manifest.json");
   writeFileSync(templatePath, JSON.stringify(template));

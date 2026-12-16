@@ -49,7 +49,7 @@ func _run() -> void:
 		"RS_RECEIVER_OUT": base.path_join("applied.json"),
 		"RS_RECEIVER_MODE": "live",
 		"RS_RECEIVER_URL": "ws://127.0.0.1:1/render-stream",
-		"RS_RECEIVER_PROTOCOL": "6",
+		"RS_RECEIVER_PROTOCOL": "24",
 		"RS_RECEIVER_RECEIVED_MAX_BYTES": "0",
 		"RS_RECEIVER_PERF_OUT": path,
 		"RS_RECEIVER_PERF_FLUSH_MS": "",
@@ -64,8 +64,8 @@ func _run() -> void:
 	view.set_process(false)
 	_check("startup", view.exit_code == -1)
 	_check("default flush interval", view.get("_perf_flush_ms") == 10000)
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-6/inline.rs6")
-	var records: Array[Dictionary] = RsWire.split_records(data, 6)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/draw-inline.rs24")
+	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
 	view._receive_binary(data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"])))
 	view.set("_perf_flush_ms", 10)
 	view.set("_perf_flush_due_ms", 10)

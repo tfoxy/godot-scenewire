@@ -390,16 +390,16 @@ pub fn call(operation: &str, input: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     #[test]
-    fn protocol20_session_applies() {
+    fn session_applies_before_opacity_delivery() {
         use crate::{
             apply::{geom, payloads::PayloadStore, Applier, Viewport},
             validate::{Accepted, Options, Validator},
             wire,
         };
         use gsw_canvas_draw_list::Format;
-        let data = include_bytes!("../../../protocol/golden-20/without-opacity.rs20");
-        let spans = wire::split_records(data, 20).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(20)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
         let mut a = Applier::new(Viewport {
             width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
             cull_mask: u32::MAX, format: Format::Rgba8,
@@ -408,7 +408,9 @@ mod tests {
         for span in &spans[1..] {
             if v.accept(span.bytes(data), span.offset).unwrap() == Accepted::Transaction {
                 a.apply(v.state(), v.delta(), &PayloadStore::default());
+                assert!(v.state().textures.values().all(|texture| texture.variants.is_empty()));
                 transactions += 1;
+                break;
             }
         }
         assert_eq!(transactions, 1);

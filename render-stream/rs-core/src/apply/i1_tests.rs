@@ -116,10 +116,9 @@ fn run(path: &str, version: u8) -> (usize, usize, usize) {
 fn equal_epochs_mean_equal_answers_over_the_goldens() {
     let mut held_total = 0;
     for (path, version) in [
-        ("../protocol/golden-11/inline.rs11", 11),
-        ("../protocol/golden-13/inline.rs13", 13),
-        ("../protocol/golden-13/full.rs13", 13),
-        ("../protocol/golden-13/patch.rs13", 13),
+        ("../protocol/golden-24/scene-inline.rs24", 24),
+        ("../protocol/golden-24/scene-full.rs24", 24),
+        ("../protocol/golden-24/scene-patch.rs24", 24),
     ] {
         let (txs, held, moved) = run(path, version);
         assert!(

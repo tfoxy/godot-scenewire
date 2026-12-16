@@ -105,9 +105,14 @@ try {
         );
     }
   }
-  for (const name of ["full", "patch", "inline", "off"]) {
+  for (const name of [
+    "scene-full",
+    "scene-patch",
+    "scene-inline",
+    "adoption-off",
+  ]) {
     const path = fileURLToPath(
-      new URL(`../../protocol/golden-8/${name}.rs8`, import.meta.url),
+      new URL(`../../protocol/golden-24/${name}.rs24`, import.meta.url),
     );
     for (const bufferSize of [3, 65536])
       assert.deepEqual(

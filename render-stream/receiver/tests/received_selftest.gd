@@ -27,14 +27,14 @@ func _check(label: String, ok: Variant) -> void:
 
 func _run() -> void:
 	var base: String = ProjectSettings.globalize_path("res://../../.local/received-selftest")
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-6/inline.rs6")
-	var records: Array[Dictionary] = RsWire.split_records(data, 6)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/draw-inline.rs24")
+	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
 	var session: PackedByteArray = data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"]))
 	var saved: Dictionary = {}
 	var settings: Dictionary = {
 		"RS_RECEIVER_OUT": base.path_join("applied.json"),
 		"RS_RECEIVER_URL": "ws://127.0.0.1:1/render-stream",
-		"RS_RECEIVER_PROTOCOL": "6",
+		"RS_RECEIVER_PROTOCOL": "24",
 		"RS_RECEIVER_RECEIVED_OUT": "",
 		"RS_RECEIVER_RECEIVED_MAX_BYTES": "",
 	}
@@ -42,8 +42,8 @@ func _run() -> void:
 		saved[key] = OS.get_environment(key) if OS.has_environment(key) else null
 		OS.set_environment(key, str(settings[key]))
 	for cap: int in [0, session.size(), -1]:
-		var path: String = base.path_join("cap-%d.rs2" % cap)
-		var next_path: String = base.path_join("cap-%d-2.rs2" % cap)
+		var path: String = base.path_join("cap-%d.rs24" % cap)
+		var next_path: String = base.path_join("cap-%d-2.rs24" % cap)
 		for old: String in [path, next_path]:
 			if FileAccess.file_exists(old):
 				DirAccess.remove_absolute(old)

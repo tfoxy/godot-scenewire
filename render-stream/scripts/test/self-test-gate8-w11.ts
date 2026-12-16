@@ -5,7 +5,7 @@
 //   mise exec -- pnpm exec tsx --conditions=development \
 //     render-stream/scripts/test/self-test-gate8-w11.ts
 //
-// 1. rebuildGrm1: every golden-4 GRM1 payload's body, rebuilt, is the payload byte for byte.
+// 1. rebuildGrm1: every golden-24 GRM1 payload's body, rebuilt, is the payload byte for byte.
 // 2. carriedEqualsNamesProblems: records equal to inline(T) \ inline(B) pass; a missing, an extra
 //    and a re-ordered record each fail; an out-of-band hash is never expected.
 // 3. resendOnReturn: a hash that leaves and returns, carried twice, passes; carried once (the
@@ -126,7 +126,7 @@ function trace(
 
 async function main(): Promise<void> {
   // 1. rebuildGrm1
-  const dir = join(PROTOCOL, "golden-4", "payloads");
+  const dir = join(PROTOCOL, "golden-24", "sha256");
   let rebuilt = 0;
   for (const name of (await readdir(dir)).filter((n) => n.endsWith(".grm"))) {
     const bytes = new Uint8Array(await readFile(join(dir, name)));
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
     );
     rebuilt++;
   }
-  expect(rebuilt > 0, "golden-4 has GRM1 payloads");
+  expect(rebuilt > 0, "golden-24 has GRM1 payloads");
 
   // 2. carriedEqualsNamesProblems
   const states: [string, number][][] = [

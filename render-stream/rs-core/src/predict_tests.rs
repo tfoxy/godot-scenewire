@@ -687,7 +687,7 @@ fn golden(rel: &str) -> Vec<u8> {
     std::fs::read(dir.join(rel)).unwrap()
 }
 
-/// What a /12 receiver reads out of each accepted transaction: dynamic body bytes and multimesh
+/// What a receiver reads out of each accepted transaction: dynamic body bytes and multimesh
 /// buffer bytes, through `record_view`.
 fn receiver_view(data: &[u8], version: u8) -> Vec<(i64, Vec<Vec<u8>>, Vec<Vec<u8>>)> {
     let spans = wire::split_records(data, version).unwrap();
@@ -718,54 +718,50 @@ fn receiver_view(data: &[u8], version: u8) -> Vec<(i64, Vec<Vec<u8>>, Vec<Vec<u8
 }
 
 #[test]
-fn a_13_receiver_sees_the_12_bytes() {
-    for (f13, f12) in [
-        ("golden-13/predict.rs13", "golden-13/predict.rs12"),
-        ("golden-13/patch.rs13", "golden-12/patch.rs12"),
-    ] {
-        let a = receiver_view(&golden(f13), 13);
-        let b = receiver_view(&golden(f12), 12);
-        if f13.contains("predict") {
-            assert!(a.iter().any(|t| !t.1.is_empty()) && a.iter().any(|t| !t.2.is_empty()));
-        }
-        assert!(a == b, "{f13}");
-    }
-}
+fn predictor_recovers_the_fixture_body_bytes() {
+    for file in ["predict", "scene-patch"] {
+        let data = golden(&format!("golden-24/{file}.rs24"));
+        let decoded: serde_json::Value = serde_json::from_slice(&golden(
+            &format!("golden-24/{file}.decoded.json"),
+        )).unwrap();
+        let actual = receiver_view(&data, 24);
+        let transactions = decoded["records"].as_array().unwrap().iter()
+            .filter(|record| record["meta"]["type"] == "transaction");
+        assert_eq!(actual.len(), transactions.clone().count());
+        for ((seq, meshes, buffers), transaction) in actual.iter().zip(transactions) {
+            let meta = &transaction["meta"];
+            assert_eq!(Some(*seq), meta["seq"].as_i64());
+            let block = |name| {
+                let index = meta["blocks"].as_array().unwrap().iter()
+                    .position(|block| block["name"] == name)
+                    .unwrap();
+                &transaction["blocks"][index]
+            };
+            let mesh_bytes = meshes.concat();
+            let mesh = block("mesh_u8");
+            assert_eq!(mesh_bytes.len() as u64, mesh["u8_bytes"].as_u64().unwrap());
+            assert_eq!(wire::hex(&wire::sha256(&mesh_bytes).0), mesh["sha256"]);
 
-#[test]
-fn transcoders_match_the_goldens_and_refuse_invalid_input() {
-    let p12 = golden("golden-13/predict.rs12");
-    let p13 = golden("golden-13/predict.rs13");
-    assert!(crate::predict::to13(&p12, false, None).unwrap() == p13);
-    assert!(crate::predict::to12(&p13, false).unwrap() == p12);
-    assert!(
-        crate::predict::to13(&p12, true, None).unwrap()
-            == golden("golden-13/invalid/predict-stale.rs13")
-    );
-    assert_eq!(
-        crate::predict::to12(&p13, true).unwrap_err().code,
-        "predict-check"
-    );
-    assert_eq!(
-        crate::predict::to12(&golden("golden-13/invalid/predict-check-u8.rs13"), false)
-            .unwrap_err()
-            .code,
-        "predict-check"
-    );
-    assert_eq!(
-        crate::predict::to13(&p13, false, None).unwrap_err().code,
-        "bad-magic"
-    );
-    assert_eq!(
-        crate::predict::to13(
-            &golden("golden-12/invalid/pt-offset-wrong.rs12"),
-            false,
-            None
-        )
-        .unwrap_err()
-        .code,
-        "pt-offset"
-    );
+            let floats = block("mm_f32").as_array().unwrap();
+            let expected: Vec<Vec<u8>> = meta["multimeshes"].as_array().into_iter().flatten()
+                .filter_map(|row| {
+                    let start = row["buffer_f"].as_u64()? as usize;
+                    // These fixtures record 2D buffers. Unsupported 3D rows have no buffer.
+                    assert_eq!(row["format"], "2d");
+                    let width = 8
+                        + 4 * usize::from(row["colors"].as_bool().unwrap())
+                        + 4 * usize::from(row["custom"].as_bool().unwrap());
+                    let len = width * row["instances"].as_u64().unwrap() as usize;
+                    Some(floats[start..start + len].iter()
+                        .flat_map(|value| (value.as_f64().unwrap() as f32).to_le_bytes())
+                        .collect())
+                })
+                .collect();
+            assert_eq!(*buffers, expected, "{file} transaction {seq}");
+        }
+        assert!(actual.iter().any(|(_, meshes, _)| !meshes.is_empty()));
+        assert!(actual.iter().any(|(_, _, buffers)| !buffers.is_empty()));
+    }
 }
 
 /// The W13r decoder limit (fix batch B2): a plain length past 2^28 fails `zr-length` before any
@@ -789,12 +785,12 @@ fn zr_decode_caps_the_plain_length_before_allocating() {
     // End to end: counts of 2^26 + 1 (2^28 + 4 bytes) and 1.5e9 (6e9) in mesh_f32's descriptor,
     // and a ten-byte uvarint past 2^64 in mesh_u8, are zr-length (no panic, no allocation).
     for name in ["zr-plain-cap", "zr-plain-huge", "zr-uvarint-overflow"] {
-        let data = golden(&format!("golden-13/invalid/{name}.rs13"));
-        assert_eq!(crate::predict::to12(&data, false).unwrap_err().code, "zr-length", "{name}");
+        let data = golden(&format!("golden-24/invalid/{name}.rs24"));
+        assert_eq!(crate::validate::validate_recording(&data, Options::new(24)).unwrap_err().code, "zr-length", "{name}");
     }
-    let data = golden("golden-13/invalid/zr-block-order.rs13");
+    let data = golden("golden-24/invalid/zr-block-order.rs24");
     assert_eq!(
-        crate::predict::to12(&data, false).unwrap_err().code,
+        crate::validate::validate_recording(&data, Options::new(24)).unwrap_err().code,
         "zr-noncanonical"
     );
 }

@@ -71,16 +71,21 @@ fn repack(bytes: &[u8], change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> 
 
 #[test]
 fn loading_preview_prunes_match_always_pruning() {
-    let data = include_bytes!("../../../protocol/golden-21/hinted.rs21");
-    let spans = wire::split_records(data, 21).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/preview-p16-r16.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
     let span = |index: usize| spans[index].bytes(data);
-    let mut v = Validator::new(span(0), spans[0].offset, Options::new(21)).unwrap();
+    let mut v = Validator::new(span(0), spans[0].offset, Options::new(24)).unwrap();
     let mut a = applier();
     let mut reference = Reference::default();
 
     let hint = span(1);
     let preview = span(2);
-    let full = span(3);
+    let full = &repack(span(3), |meta| {
+        let textures = meta["textures"].as_array_mut().unwrap();
+        let mut second = textures[0].clone();
+        second["id"] = 2.into();
+        textures.push(second);
+    });
     let noop = repack(full, |meta| {
         meta["seq"] = 2.into();
         meta["frame"] = 2.into();

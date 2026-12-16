@@ -1271,6 +1271,9 @@ mod tests {
             let slow = decode_record_with(rec, r.offset, version, &mut b2, &mut t2, false);
             assert_eq!(fast.is_ok(), slow.is_ok());
             if let (Ok(Decoded::Transaction), Ok(_)) = (&fast, &slow) {
+                // The fast parser reuses names from this scratch allocation.
+                t1.name_spare.clear();
+                t2.name_spare.clear();
                 assert_eq!(
                     format!("{t1:?}"),
                     format!("{t2:?}"),
@@ -1323,25 +1326,12 @@ mod tests {
     fn fast_path_matches_the_general_path() {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut hits = 0;
-        for v in 2..=wire::LATEST {
-            let dir = base.join(format!("../protocol/golden-{v}"));
-            for f in [
-                "predict",
-                "full",
-                "patch",
-                "inline",
-                "params",
-                "presentation",
-                "snap",
-                "rate",
-                "hints",
-                "viewports",
-                "uastc-opacity",
-            ] {
-                if let Ok(data) = std::fs::read(dir.join(format!("{f}.rs{v}"))) {
-                    hits += equivalent(&data, v);
-                }
-            }
+        let dir = base.join("../protocol/golden-24");
+        let index: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
+        for entry in index["valid"].as_array().unwrap() {
+            let data = std::fs::read(dir.join(entry["file"].as_str().unwrap())).unwrap();
+            hits += equivalent(&data, 24);
         }
         assert!(hits > 50, "{hits}");
         let inputs = base.join("../../artifacts/render-stream/gate7/g7x/inputs");

@@ -6,9 +6,9 @@ fn receiver() -> GswRs {
         web_sys::console::error_1(&p.to_string().into())
     }));
     let mut g = GswRs::new_without_canvas("{\"client_tweens\":true}").unwrap();
-    let data = include_bytes!("../../../protocol/golden-17/full.rs17");
-    let spans = wire::split_records(data, 17).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(17)).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(24)).unwrap();
     for span in spans.iter().skip(1) {
         v.accept(span.bytes(data), span.offset).unwrap();
     }
@@ -202,47 +202,28 @@ pub fn regression_resync_recaptures_frozen_tween_from_host() {
 
 #[test]
 #[wasm_bindgen]
-pub fn regression_v18_live_options_keep_tweens() {
+pub fn regression_live_options_keep_tweens() {
     // The Node runner invokes exported regressions rather than libtest's WASM entry point.
     cover_tiles_option_defaults_on_and_either_disable_wins();
     std::panic::set_hook(Box::new(|p| {
         web_sys::console::error_1(&p.to_string().into())
     }));
-    for version in [17, 18, 19] {
-        let options = format!("{{\"live_protocol\":{version},\"client_tweens\":true}}");
-        let parsed = parse_options(&options).unwrap();
-        assert_eq!(parsed.live_protocol, version);
-        assert!(parsed.client_tweens);
-        let original = include_bytes!("../../../protocol/golden-17/full.rs17");
-        let data = render_stream_core::item_meta::restamp(original, 17, version).unwrap();
-        let span = wire::split_records(&data, version).unwrap()[0];
-        let record = span.bytes(&data);
-        let frame = wire::frame(record, span.offset).unwrap();
-        // The shared full-stream vector opts out of tweens. Add the negotiated
-        // grant without requiring a canvas context in this Node regression.
-        let meta = std::str::from_utf8(frame.meta)
-            .unwrap()
-            .replace("\"blocks\":", "\"client_tweens\":true,\"blocks\":");
-        let body = &record[frame.body..];
-        let mut granted = ((4 + meta.len() + body.len()) as u32)
-            .to_le_bytes()
-            .to_vec();
-        granted.extend_from_slice(&(meta.len() as u32).to_le_bytes());
-        granted.extend_from_slice(meta.as_bytes());
-        granted.extend_from_slice(body);
-        let validator = Validator::new(&granted, span.offset, Options::new(version)).unwrap();
-        assert_eq!(parsed.client_tweens, validator.session().client_tweens);
-    }
+    let parsed = parse_options(r#"{"live_protocol":24,"client_tweens":true}"#).unwrap();
+    assert_eq!(parsed.live_protocol, 24);
+    let data = include_bytes!("../../../protocol/golden-24/mixed-tweens.rs24");
+    let span = wire::split_records(data, 24).unwrap()[0];
+    let validator = Validator::new(span.bytes(data), span.offset, Options::new(24)).unwrap();
+    assert!(parsed.client_tweens && validator.session().client_tweens);
 }
 
 fn material_receiver() -> GswRs {
     std::panic::set_hook(Box::new(|p| {
         web_sys::console::error_1(&p.to_string().into())
     }));
-    let mut g = GswRs::new_without_canvas("{\"live_protocol\":19,\"client_tweens\":true}").unwrap();
-    let data = include_bytes!("../../../protocol/golden-19/mixed.rs19");
-    let spans = wire::split_records(data, 19).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(19)).unwrap();
+    let mut g = GswRs::new_without_canvas("{\"live_protocol\":24,\"client_tweens\":true}").unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/mixed-tweens.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
     for span in &spans[1..] {
         v.accept(span.bytes(data), span.offset).unwrap();
     }
@@ -267,13 +248,13 @@ pub fn regression_material_decode_tick_diagnostics_and_resync() {
     // Wire integers are safe JavaScript integers, not wrapping wasm32 indices.
     for (record, from, to, code) in [
         (
-            include_bytes!("../../../protocol/golden-19/material-begin.record").as_slice(),
+            include_bytes!("../../../protocol/golden-24/records/material-begin.record").as_slice(),
             "\"from\":0",
             "\"from\":4294967296",
             "tween-offset",
         ),
         (
-            include_bytes!("../../../protocol/golden-19/material-component.record").as_slice(),
+            include_bytes!("../../../protocol/golden-24/records/material-component.record").as_slice(),
             "\"component\":1",
             "\"component\":4294967297",
             "meta-schema",
@@ -291,7 +272,7 @@ pub fn regression_material_decode_tick_diagnostics_and_resync() {
             render_stream_core::meta::decode_record(
                 &bytes,
                 0,
-                19,
+                24,
                 &mut Default::default(),
                 &mut Default::default()
             )
@@ -302,17 +283,19 @@ pub fn regression_material_decode_tick_diagnostics_and_resync() {
     }
     let mut g = material_receiver();
     let r = render_stream_core::tweens::decode_version(
-        include_bytes!("../../../protocol/golden-19/material-begin.record"),
+        include_bytes!("../../../protocol/golden-24/records/material-begin.record"),
         0,
-        19,
+        24,
         &mut Default::default(),
     )
     .unwrap();
     g.tween_records.push(r);
     g.tween_picture = true;
+    let anchor = g.validator.as_ref().unwrap().tween_time().unwrap() as f64;
     assert_eq!(g.tween_tick(0., true), 1);
     assert!(g.tweens_active());
-    assert_eq!(g.tween_tick(500_000., false), 1);
+    // The first tick anchors browser time to the current host pose.
+    assert_eq!(g.tween_tick(500_000. - anchor, false), 1);
     let a = g.applier.as_ref().unwrap();
     assert_eq!(
         a.tweens.materials.display[&1]["threshold"].components,
@@ -342,12 +325,12 @@ pub fn regression_material_decode_tick_diagnostics_and_resync() {
 }
 #[test]
 #[wasm_bindgen]
-pub fn regression_material_rebuild_completion_and_transcode() {
+pub fn regression_material_rebuild_and_completion() {
     let mut g = material_receiver();
     let r = render_stream_core::tweens::decode_version(
-        include_bytes!("../../../protocol/golden-19/material-begin.record"),
+        include_bytes!("../../../protocol/golden-24/records/material-begin.record"),
         0,
-        19,
+        24,
         &mut Default::default(),
     )
     .unwrap();
@@ -366,14 +349,6 @@ pub fn regression_material_rebuild_completion_and_transcode() {
     assert_eq!(g.tween_tick(1_000_000., false), 1);
     assert!(!g.tweens_active());
     assert_eq!(g.tween_tick(1_100_000., false), 0);
-    let down = render_stream_core::tweens::to18_from19(include_bytes!(
-        "../../../protocol/golden-19/mixed.rs19"
-    ))
-    .unwrap();
-    assert_eq!(
-        down,
-        include_bytes!("../../../protocol/golden-19/mixed.to18.rs18")
-    );
 }
 
 #[test]

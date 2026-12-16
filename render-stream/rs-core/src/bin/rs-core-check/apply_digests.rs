@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn static_root_digests_include_bake_and_steady_frames() {
-        let data = include_bytes!("../../../../protocol/golden-7/window2.rs7");
+        let data = include_bytes!("../../../../protocol/golden-24/rate-window2.rs24");
         let run = |roots| {
             replay(
                 data,
@@ -570,10 +570,10 @@ mod tests {
 
     #[test]
     fn runtime_ablation_recording_digests() {
-        let data = include_bytes!("../../../../protocol/golden-6/full.rs6");
+        let data = include_bytes!("../../../../protocol/golden-24/draw-full.rs24");
         use sha2::{Digest, Sha256};
         let mut bodies = std::collections::BTreeMap::new();
-        for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-6/payloads")).unwrap() {
+        for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/sha256")).unwrap() {
             let body = std::fs::read(entry.unwrap().path()).unwrap();
             bodies.insert(render_stream_core::state::Hash(Sha256::digest(&body).into()), body);
         }
@@ -596,7 +596,7 @@ mod tests {
 
     #[test]
     fn merged_digest_includes_the_final_short_group() {
-        let data = include_bytes!("../../../../protocol/golden-7/window2.rs7");
+        let data = include_bytes!("../../../../protocol/golden-24/rate-window2.rs24");
         let rows = replay(data, 2, true, true, "on", false, ReplayOptions::default(), &mut |_| None).unwrap();
         assert_eq!(rows.len(), 3);
         assert!(rows[0].1.is_none());

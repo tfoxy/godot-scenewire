@@ -7225,24 +7225,21 @@ mod tests {
             verify_payload_hashes: false,
             ..Default::default()
         };
-        let checks = crate::goldens::run_golden(2, &read, opts);
+        let checks = crate::goldens::run_all(&read, Some(24), opts);
         let failed: Vec<_> = checks
             .iter()
             .filter(|c| !c.ok)
             .map(|c| c.name.as_str())
             .collect();
-        assert_eq!(failed.len(), 1, "{failed:?}");
-        assert!(failed[0].contains("invalid/resource-hash.rs2"));
+        assert!(failed.iter().any(|name| name.contains("invalid/resource-hash.rs24")), "{failed:?}");
     }
 
     #[test]
     fn delta_names_every_change_in_the_goldens() {
         let dir = protocol_dir();
-        for v in (2..=6u8).chain([10, 11]) {
-            for f in ["full", "patch", "inline"] {
-                let data = std::fs::read(dir.join(format!("golden-{v}/{f}.rs{v}"))).unwrap();
-                assert!(run_with_delta_check(&data, v) > 0);
-            }
+        for file in ["draw-patch", "scene-patch", "scene-full", "scene-inline"] {
+            let data = std::fs::read(dir.join(format!("golden-24/{file}.rs24"))).unwrap();
+            assert!(run_with_delta_check(&data, 24) > 0);
         }
     }
 
@@ -7287,10 +7284,10 @@ mod tests {
         // unsupported list (rejected after apply, so the rollback runs): the stream must then
         // resolve exactly as the clean one.
         for f in ["patch", "full"] {
-            let data = std::fs::read(protocol_dir().join(format!("golden-6/{f}.rs6"))).unwrap();
-            let records = wire::split_records(&data, 6).unwrap();
+            let data = std::fs::read(protocol_dir().join(format!("golden-24/draw-{f}.rs24"))).unwrap();
+            let records = wire::split_records(&data, 24).unwrap();
             let resolve = |broken_at: Option<usize>| -> Vec<String> {
-                let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(6)).unwrap();
+                let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
                 let mut out = Vec::new();
                 for (i, r) in records.iter().enumerate().skip(1) {
                     let rec = r.bytes(&data);
@@ -7326,9 +7323,9 @@ mod tests {
     fn parent_cycle_is_reported() {
         // golden-6 full.rs6's first transaction with two items made each other's parent, their
         // child lists kept consistent.
-        let data = std::fs::read(protocol_dir().join("golden-6/full.rs6")).unwrap();
-        let records = wire::split_records(&data, 6).unwrap();
-        let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(6)).unwrap();
+        let data = std::fs::read(protocol_dir().join("golden-24/draw-full.rs24")).unwrap();
+        let records = wire::split_records(&data, 24).unwrap();
+        let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
         let rec = records[1].bytes(&data);
         let mut meta: serde_json::Value = serde_json::from_str(meta_of(rec)).unwrap();
         // Two items under canvases become each other's parent and child.

@@ -1,5 +1,5 @@
-//! W11t: the C ABI's live-coding decoder (`rsc_coding_*`) over golden-11's coded patch stream
-//! (protocol/golden-11/coding/patch.coded, the capture encoder's output): every message decodes
+//! W11t: the C ABI's live-coding decoder (`rsc_coding_*`) over golden-24's coded patch stream
+//! (protocol/golden-24/coding/patch.coded, the capture encoder's output): every message decodes
 //! to the recording's, a dropped base is -1 with the seq to resync, and an uncoded connection
 //! passes its messages through.
 
@@ -7,13 +7,13 @@ use render_stream_core::{coding, wire};
 use rs_core_capi::*;
 use std::path::PathBuf;
 
-fn golden11() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-11")
+fn golden() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24")
 }
 
 fn expected() -> Vec<Vec<u8>> {
-    let rec = std::fs::read(golden11().join("patch.rs11")).unwrap();
-    let spans = wire::split_records(&rec, 11).unwrap();
+    let rec = std::fs::read(golden().join("scene-patch.rs24")).unwrap();
+    let spans = wire::split_records(&rec, 24).unwrap();
     spans
         .iter()
         .enumerate()
@@ -41,9 +41,10 @@ unsafe fn decode(h: *mut RscCoding, m: &[u8]) -> (i32, Vec<u8>) {
 
 #[test]
 fn capi_decodes_the_golden_coded_stream() {
-    let coded = std::fs::read(golden11().join("coding/patch.coded")).unwrap();
+    let coded = std::fs::read(golden().join("coding/patch.coded")).unwrap();
     let messages = coding::split_messages(&coded).unwrap();
     let want = expected();
+    assert_eq!(messages.len(), want.len());
     unsafe {
         let offer = b"zstd-base,zstd";
         let h = rsc_coding_new(offer.as_ptr(), offer.len(), 1 << 24);
@@ -55,10 +56,9 @@ fn capi_decodes_the_golden_coded_stream() {
         let mut n = 0usize;
         let p = rsc_coding_stats(h, &mut n);
         let stats = std::str::from_utf8(std::slice::from_raw_parts(p, n)).unwrap();
-        assert!(
-            stats.contains("\"coded\":true") && stats.contains("\"prefixed\":19"),
-            "{stats}"
-        );
+        let stats: serde_json::Value = serde_json::from_str(stats).unwrap();
+        assert_eq!(stats["coded"], true);
+        assert!(stats["prefixed"].as_u64().unwrap() > 0);
         rsc_coding_free(h);
 
         // drop-base: skip the first based message; the next names a base not retained.

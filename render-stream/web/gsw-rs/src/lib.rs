@@ -1092,8 +1092,8 @@ struct VerifyCounts {
 }
 
 /// Q14d "Goldens" under the wasm build: `rs-core-check goldens`'s very function, run in this module
-/// (Node or a browser). `read(path)` returns a golden file's bytes (`golden-6/full.rs6`, …) or
-/// undefined; `only` 0 runs golden-2 to golden-6, else that one directory. Returns one JSON object
+/// (Node or a browser). `read(path)` returns a golden file's bytes (`golden-24/draw-full.rs24`) or
+/// undefined; `only` accepts 0 or 24. Returns one JSON object
 /// per check, one per line.
 #[wasm_bindgen]
 pub fn run_goldens(read: &js_sys::Function, only: u32, skip_payload_hash: bool) -> String {
@@ -1109,7 +1109,7 @@ pub fn run_goldens(read: &js_sys::Function, only: u32, skip_payload_hash: bool) 
         verify_payload_hashes: !skip_payload_hash,
         ..GoldenOptions::default()
     };
-    let only = if only == 0 { None } else { Some(only as u8) };
+    let only = if only == 0 { None } else { Some(u8::try_from(only).unwrap_or(u8::MAX)) };
     let esc = |s: &str| {
         s.replace('\\', "\\\\")
             .replace('"', "\\\"")
@@ -5762,8 +5762,8 @@ mod live_reset_browser_tests {
     use super::*;
 
     fn fixture() -> (&'static [u8], &'static [u8]) {
-        let data = include_bytes!("../../../protocol/golden-8/full.rs8");
-        let spans = wire::split_records(data, 8).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
         (&data[..spans[1].offset], spans[1].bytes(data))
     }
 
@@ -5782,8 +5782,8 @@ mod live_reset_browser_tests {
 
     fn bodies() -> [(Hash, &'static [u8]); 2] {
         [
-            include_bytes!("../../../protocol/golden-8/payloads/a1.grt").as_slice(),
-            include_bytes!("../../../protocol/golden-8/payloads/f.grt").as_slice(),
+            include_bytes!("../../../protocol/golden-24/sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt").as_slice(),
+            include_bytes!("../../../protocol/golden-24/sha256/010fa78f5252bba55d7f689e94974819078dbe444ca78233993e50f709184047.grt").as_slice(),
         ]
         .map(|body| (wire::sha256(body), body))
     }
@@ -5896,8 +5896,8 @@ mod live_reset_browser_tests {
         // A cold reset must retire even the textures stashed by an earlier warm reset.
         g.live_reset(true);
         g.live_reset(false);
-        let empty = include_bytes!("../../../protocol/golden-8/off.rs8");
-        let spans = wire::split_records(empty, 8).unwrap();
+        let empty = include_bytes!("../../../protocol/golden-24/adoption-off.rs24");
+        let spans = wire::split_records(empty, 24).unwrap();
         start(&mut g, &empty[..spans[1].offset]);
         let tx = spans[1].bytes(empty);
         g.rx(tx.len());
@@ -6097,9 +6097,9 @@ mod ablation_tests {
             r#"{"ablate":"plain:shader:*","client_tweens":true}"#
         };
         let mut g = super::GswRs::new_without_canvas(opts).unwrap();
-        let data = include_bytes!("../../../protocol/golden-8/full.rs8");
-        let spans = wire::split_records(data, 8).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(8)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
         for span in &spans[1..4] {
             v.accept(span.bytes(data), span.offset).unwrap();
         }
@@ -6259,9 +6259,9 @@ mod ablation_tests {
             validate::{Options, Validator},
             wire,
         };
-        let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
-        let spans = wire::split_records(data, 16).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/viewports.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
         v.accept(spans[1].bytes(data), spans[1].offset).unwrap();
         let mut a = Applier::new(viewport());
         a.apply(v.state(), v.delta(), &super::PayloadStore::default());
@@ -6357,9 +6357,9 @@ mod ablation_tests {
         std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
         for clear in ["never", "next_frame", "always"] {
             let mut g = super::GswRs::new_without_canvas("{}").unwrap();
-            let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
-            let spans = wire::split_records(data, 16).unwrap();
-            let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+            let data = include_bytes!("../../../protocol/golden-24/viewports.rs24");
+            let spans = wire::split_records(data, 24).unwrap();
+            let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
             let record = spans[1].bytes(data);
             let frame = wire::frame(record, spans[1].offset).unwrap();
             let meta = std::str::from_utf8(frame.meta).unwrap()
@@ -6393,9 +6393,9 @@ mod ablation_tests {
 
     fn resync_scene_with_update(update: &str) -> (ResolvedState, fixture_core::validate::Validator) {
         use fixture_core::{validate::{Options, Validator}, wire};
-        let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
-        let spans = wire::split_records(data, 16).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/viewports.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
         let record = spans[1].bytes(data);
         let frame = wire::frame(record, spans[1].offset).unwrap();
         let mut meta = std::str::from_utf8(frame.meta).unwrap()
@@ -6605,9 +6605,9 @@ mod ablation_tests {
             wire,
         };
         let mut g = super::GswRs::new_without_canvas(r#"{"ablate":"drop:clipgroup"}"#).unwrap();
-        let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
-        let spans = wire::split_records(data, 16).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(16)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/viewports.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
         let record = spans[1].bytes(data);
         let frame = wire::frame(record, spans[1].offset).unwrap();
         let meta = std::str::from_utf8(frame.meta).unwrap();
@@ -6736,9 +6736,9 @@ mod ablation_tests {
         let mut g = super::GswRs::new_without_canvas("{}").unwrap();
         assert_eq!(g.query_parent(11), -1.0);
 
-        let data = include_bytes!("../../../protocol/golden-17/full.rs17");
-        let spans = wire::split_records(data, 17).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(17)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(24)).unwrap();
         // Sequence 9 has item 11 under item 10. The next transaction removes item 11.
         for span in &spans[1..=9] {
             v.accept(span.bytes(data), span.offset).unwrap();
@@ -6764,9 +6764,9 @@ mod ablation_tests {
         g.query.ids.copy_from_slice(&ids);
         assert_eq!(g.query_ancestry(ids.len()), 0);
 
-        let data = include_bytes!("../../../protocol/golden-17/full.rs17");
-        let spans = wire::split_records(data, 17).unwrap();
-        let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(17)).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), 0, Options::new(24)).unwrap();
         for span in &spans[1..=9] {
             v.accept(span.bytes(data), span.offset).unwrap();
         }

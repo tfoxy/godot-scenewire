@@ -28,7 +28,7 @@ EXPERIMENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$EXPERIMENT_DIR/.." && pwd)"
 FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate1"
 RECEIVER_DIR="$EXPERIMENT_DIR/receiver"
-GOLDEN_DIR="$EXPERIMENT_DIR/protocol/golden-2"
+GOLDEN_DIR="$EXPERIMENT_DIR/protocol/golden-24"
 # G6b: the receiver speaks render-stream/6, so the typecheck replay is golden-6's inline vector
 # (golden-5's from G55d, golden-4's from G5d, golden-3's from G4e2).
 GOLDEN6_DIR="$EXPERIMENT_DIR/protocol/golden-6"

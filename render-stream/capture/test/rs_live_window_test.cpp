@@ -182,12 +182,11 @@ std::string resync(const std::string &stream_id, std::uint64_t seq) {
 
 std::string hello(int version, const char *stage, int window) {
   if (version >= 16) {
-    std::string h = read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
-    h.replace(h.find("render-stream/12"), 16, "render-stream/" + std::to_string(version));
-    const auto pos = h.find_first_not_of(" ", h.find("\"credit_window\":") + 16);
-    h.replace(pos, 1, std::to_string(window));
-    h.replace(h.find("submitted"), 9, stage);
-    return h;
+    return std::string(R"({"type":"hello","protocol":"render-stream/)") +
+           std::to_string(version) +
+           R"(","receiver":"gate12-native","receiver_kind":"native","credit_stage":")" +
+           stage + R"(","credit_window":)" + std::to_string(window) +
+           R"(,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"})";
   }
   if (version == 7) {
     return std::string(
@@ -212,7 +211,8 @@ Session make_template(ProtocolVersion version, Delivery delivery) {
 // `payloads` (any bytes: the hub packages them, it never decodes them).
 Captured state_at(int n, ProtocolVersion version, bool payloads) {
   Captured c;
-  c.state = golden::state(n);
+  // Keep the original triangle count in the pinned legacy window transcripts.
+  c.state = golden::state(n, version == ProtocolVersion::V24 ? 1 : 3);
   c.state.version = version;
   if (payloads) {
     for (const TextureEntry &t : c.state.textures) {
@@ -1036,6 +1036,53 @@ void test_window_model(int version, int window) {
   }
 }
 
+void test_current_window_hellos() {
+  for (int window : {1, 8}) {
+    const std::string name = window == 1 ? "hello-native-block.json" : "hello-window8.json";
+    const std::string hello = read_file(std::string(GRC_GOLDEN24_DIR) + "/control/valid/" + name);
+    check(!hello.empty(), name + ": fixture is readable");
+    FakeTransport transport;
+    LiveConfig config;
+    config.credit_window_max = window;
+    Hub hub(&transport, config, make_template(ProtocolVersion::V24, Delivery::OutOfBand));
+    hub.on_event(opened(1, "render-stream.24", 0), 0);
+    hub.on_event(text(1, hello, 0), 0);
+    const auto step = [&](int frame) {
+      auto snapshot = state_at(1 + frame % 8, ProtocolVersion::V24, false);
+      // The window-8 hello requests tweens, so use a snapshot captured with the grant.
+      snapshot.tweens = std::make_shared<const grc::rs::tweens::Frame>();
+      const auto now = frame * kHostPeriodNs;
+      hub.on_frame(frame, now, hub.wants_snapshot(frame, now) ? &snapshot : nullptr, frame, 0);
+    };
+    constexpr int warmup_frames = 10;
+    for (int frame = 1; frame <= warmup_frames; ++frame) {
+      step(frame);
+    }
+    int frame = warmup_frames;
+    const auto initial = hub.summaries().at(0);
+    const auto grant = static_cast<std::uint64_t>(window);
+    check(initial.credit_window == grant && initial.sent == std::min(grant, std::uint64_t{2}) &&
+              initial.error_sent.empty(),
+          name + ": publication stops at the initial window before the first RTT sample");
+    hub.on_event(text(1, ack(initial.stream_id, 1, "submitted", 0), frame * kHostPeriodNs), frame);
+    step(++frame);
+    check(hub.summaries().at(0).sent == initial.sent, name + ": submitted does not release applied credit");
+    // This sample is long enough for the effective window to reach the full grant.
+    hub.on_event(text(1, ack(initial.stream_id, 1, "applied", 0), frame * kHostPeriodNs), frame);
+    const int stop = frame + window + 1;
+    while (frame < stop) {
+      step(++frame);
+    }
+    const auto full = hub.summaries().at(0);
+    check(full.max_in_flight == grant && full.sent == grant + 1 && full.sent_without_credit == 0,
+          name + ": applied-credit window fills and stops publication");
+    hub.on_event(text(1, ack(initial.stream_id, 2, "applied", 0), frame * kHostPeriodNs), frame);
+    step(++frame);
+    step(++frame);
+    check(hub.summaries().at(0).sent == full.sent + 1, name + ": one applied credit releases one send");
+  }
+}
+
 // /18 rig: exact host-clock event times, independent of wall time or the receiver's t_us.
 struct WideRig {
   FakeTransport transport;
@@ -1416,6 +1463,7 @@ int main(int argc, char **argv) {
   test_window_model(17, 2);
   test_window_model(18, 4);
   test_window_model(18, 8);
+  test_current_window_hellos();
   test_window2_stale_coalesce_held();
   test_hold_view();
   test_backlog_sent_frames();

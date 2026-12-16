@@ -1,33 +1,24 @@
-use crate::{goldens, validate::{Options, Validator}, wire};
+use crate::{ validate::{Options, Validator}, wire};
 use crate::apply::{Applier, Viewport};
 use std::path::PathBuf;
 
 fn recording(name: &str) -> Vec<u8> {
-    std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-21").join(name)).unwrap()
-}
-
-#[test]
-fn preview_goldens() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol");
-    let read = |path: &str| std::fs::read(root.join(path)).ok();
-    let checks = goldens::run_golden(21, &read, Default::default());
-    let failed: Vec<_> = checks.iter().filter(|c| !c.ok).collect();
-    assert!(failed.is_empty(), "{failed:?}");
+    std::fs::read(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24").join(name)).unwrap()
 }
 
 #[test]
 fn preview_store_replaces_and_prunes_without_drawing() {
-    let data = recording("replacement.rs21");
-    let spans = wire::split_records(&data, 21).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(21)).unwrap();
+    let data = recording("preview-p16-r0.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(24)).unwrap();
     let mut a = Applier::new(Viewport { width: 16, height: 16, clear: [0.;4], global_xform: [1.,0.,0.,1.,0.,0.], cull_mask: u32::MAX, format: gsw_canvas_draw_list::Format::Rgba8 });
-    for span in &spans[1..4] {
+    for span in &spans[1..6] {
         let accepted = v.accept(span.bytes(&data), span.offset).unwrap();
         a.accept_loading_previews(&v, accepted);
     }
     let p = v.loading_preview().unwrap();
-    assert_eq!(a.loading_preview(&p.hash).unwrap().rgba, [9,8,7,6]);
-    assert_eq!(a.loading_preview_revision(), 2);
+    assert_eq!(a.loading_preview(&p.hash).unwrap().rgba, [9, 8, 7, 6].repeat(6));
+    assert_eq!(a.loading_preview_revision(), 4);
     assert!(a.list.draws.is_empty());
 }
 
@@ -43,9 +34,9 @@ fn repack(record: &[u8], change: impl FnOnce(&mut serde_json::Value)) -> Vec<u8>
 
 #[test]
 fn preview_lifetime_tracks_hints_and_decoded_images() {
-    let data = recording("hinted.rs21");
-    let spans = wire::split_records(&data, 21).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(21)).unwrap();
+    let data = recording("preview-p16-r16.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(24)).unwrap();
     let mut a = Applier::new(Viewport { width:16, height:16, clear:[0.;4], global_xform:[1.,0.,0.,1.,0.,0.], cull_mask:u32::MAX, format:gsw_canvas_draw_list::Format::Rgba8 });
     for span in &spans[1..3] {
         let accepted = v.accept(span.bytes(&data), span.offset).unwrap();
@@ -76,9 +67,9 @@ fn preview_lifetime_tracks_hints_and_decoded_images() {
 
 #[test]
 fn preview_without_grant_and_failures_leave_state_unchanged() {
-    let data = recording("one.rs21");
-    let spans = wire::split_records(&data, 21).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(21)).unwrap();
+    let data = recording("preview-p64-r32.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(24)).unwrap();
     v.accept(spans[1].bytes(&data), 0).unwrap();
     let preview = spans[2].bytes(&data);
     let bad = repack(preview, |m| m["hash"] = "ab".repeat(32).into());
@@ -102,9 +93,9 @@ fn region_key_orders_rounds_and_clamps_logical_pixels() {
 
 #[test]
 fn page_and_region_previews_have_independent_keys_and_revisions() {
-    let data = recording("one.rs21");
-    let spans = wire::split_records(&data, 21).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(21)).unwrap();
+    let data = recording("preview-p64-r32.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), 8, Options::new(24)).unwrap();
     let mut a = Applier::new(Viewport { width:16, height:16, clear:[0.;4], global_xform:[1.,0.,0.,1.,0.,0.], cull_mask:u32::MAX, format:gsw_canvas_draw_list::Format::Rgba8 });
     for span in &spans[1..3] {
         let accepted = v.accept(span.bytes(&data), span.offset).unwrap();

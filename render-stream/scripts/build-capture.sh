@@ -173,13 +173,28 @@ if rdata["raw_size"] <= rdata["virtual_size"]:
 sabotage[rdata["offset"] + rdata["raw_size"] - 1] ^= 1
 (bundle / "bin/calib_pe_self_test-rdata-sabotage.exe").write_bytes(sabotage)
 for directory in manifest["data"]:
-    if directory == "protocol/golden-17":
-        # The capture tween test reads only these records; the rest serve rs-core tests.
-        (bundle / directory).mkdir(parents=True, exist_ok=True)
-        for name in ("begin.record", "poses.record", "cancel-removed.record"):
-            shutil.copyfile(rs / directory / name, bundle / directory / name)
-    else:
-        shutil.copytree(rs / directory, bundle / directory)
+    source = rs / directory
+    index = json.loads((source / "index.json").read_text())
+    recordings = {name + ".rs24" for name in (
+        "draw-full", "draw-patch", "draw-inline", "scene-full", "scene-patch", "scene-inline",
+        "scene-mixed", "presentation", "snap", "rate-window2", "params", "unknown-items",
+        "adoption-off", "predict",
+    )}
+    # The full streams name every payload used by the corresponding inline streams.
+    hashes = {digest for entry in index["valid"] if entry["file"] in recordings
+              for digest in entry["store"]}
+    files = recordings | {entry["file"] for entry in index["store"] if entry["sha256"] in hashes}
+    files.update(("dynamic/mesh1-dyn.body", "dynamic/mesh1-tri.body", "dynamic/mesh2-tri.body",
+                  "uastc-opacity-hinted.rs24", "zero-runs.json"))
+    files.add(index["predictor"]["file"])
+    files.update(entry["file"] for entry in index["invalid"]
+                 if entry["file"].startswith(("invalid/predict-", "invalid/zr-")))
+    files.update(("invalid/unknown-magic.rs24", "invalid/v23-magic.rs24",
+                  "records/begin.record", "records/poses.record", "records/cancel-removed.record"))
+    for name in sorted(files):
+        dest = bundle / directory / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / name, dest)
 shutil.copyfile(build / "w-manifest.json", bundle / "manifest.json")
 shutil.copyfile(build / "render_stream_capture.gdextension", bundle / "render_stream_capture.gdextension")
 PYBUNDLE

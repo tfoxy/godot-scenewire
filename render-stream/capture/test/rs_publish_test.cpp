@@ -8,7 +8,7 @@
 // perturb-transform and patch-drop-item sabotages; per-sink end stats; the parse_sabotage()
 // accept/refuse matrix; and (G2b2) the store directory (content-addressed files, index,
 // wrong-hash), inline resource records per sink, resource-store-missing and stale-texture.
-// Byte-level golden compatibility of the codec and the diff themselves is rs2_codec_test's and
+// Byte-level golden compatibility of the codec and the diff themselves is rs24_codec_test's and
 // rs2_diff_test's job.
 
 #include <algorithm>
@@ -654,7 +654,7 @@ void test_gate2_features() {
   check(f.ops == golden::kFeatureOps, "gate2_features().ops");
   check(f.item_state == golden::kFeatureItemState, "gate2_features().item_state");
   // golden::kFeatureResources stays golden-2's frozen {"texture_2d", "texture_2d_placeholder"}
-  // (protocol/golden-2/make_golden.py: "canvas_texture is added from G2d on, not here"), so the
+  // (the draw fixtures: "canvas_texture is added from G2d on, not here"), so the
   // live production list is checked against its own up-to-date literal instead.
   const std::vector<std::string> expected_resources = {"canvas_texture", "texture_2d",
                                                         "texture_2d_placeholder"};
@@ -949,10 +949,10 @@ void test_uastc_hint_file_store() {
     }
   };
 
-  const std::string fixtures = std::string(GRC_GOLDEN2_DIR) + "/../golden-9/payloads/";
-  const auto decoded = read_bytes(fixtures + "dec.grt");
-  const auto ktx2 = read_bytes(fixtures + "ktx2-4x4.ktx2");
-  check(!decoded.empty() && !ktx2.empty(), "read /9 texture fixtures");
+  const std::string fixtures = std::string(GRC_GOLDEN24_DIR) + "/sha256/";
+  const auto decoded = read_bytes(fixtures + "71b311777cc9812b1443591ca77bc8a8186b5269adc10fca7aff5c4818f9e510.grt");
+  const auto ktx2 = read_bytes(fixtures + "75fbf2c59e1204746839864e287467d049762bfbefd43add6a4eb2b7a1bd2203.ktx2");
+  check(!decoded.empty() && !ktx2.empty(), "read /24 texture fixtures");
   const std::vector<std::uint8_t> rgba(4 * 4 * 4, 255);
   const auto opacity = grc::rs::encode_opacity(4, 4, rgba.data(), rgba.size(), 4, 3);
 
@@ -978,9 +978,9 @@ void test_uastc_hint_file_store() {
   entry.body = payload(decoded);
   entry.variant_bodies = {{variant.hash, payload(ktx2)}, {variant.opacity_hash, payload(opacity)}};
 
-  for (ProtocolVersion version : {ProtocolVersion::V22, ProtocolVersion::V23}) {
-    const bool has_opacity = version == ProtocolVersion::V23;
-    const std::string dir = tmp_dir(has_opacity ? "uastc-hint-23" : "uastc-hint-22");
+  for (ProtocolVersion version : {ProtocolVersion::V22, ProtocolVersion::V24}) {
+    const bool has_opacity = version == ProtocolVersion::V24;
+    const std::string dir = tmp_dir(has_opacity ? "uastc-hint-24" : "uastc-hint-22");
     grc::rs::FileWriter writer;
     grc::rs::ResourceStore store;
     std::string error;

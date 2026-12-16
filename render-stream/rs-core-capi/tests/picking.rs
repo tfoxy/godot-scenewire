@@ -9,10 +9,10 @@ use rs_core_capi::*;
 fn fixture() -> (Vec<u8>, Vec<u8>) {
     let data = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../protocol/golden-6/full.rs6"
+        "/../protocol/golden-24/draw-full.rs24"
     ))
     .unwrap();
-    let spans = wire::split_records(&data, 6).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     let session = spans[0].bytes(&data).to_vec();
     let rec = spans[1].bytes(&data);
     let frame = wire::frame(rec, 0).unwrap();
@@ -74,7 +74,7 @@ fn fixture() -> (Vec<u8>, Vec<u8>) {
 #[test]
 fn capi_tree_queries_match_applier_on_clipped_grid() {
     let (session, tx) = fixture();
-    let mut validator = Validator::new(&session, 0, Options::new(6)).unwrap();
+    let mut validator = Validator::new(&session, 0, Options::new(24)).unwrap();
     validator.accept(&tx, 0).unwrap();
     let mut applier = Applier::new(Viewport {
         width: 640,
@@ -90,7 +90,7 @@ fn capi_tree_queries_match_applier_on_clipped_grid() {
     applier.set_pick_order(PickOrder::Tree);
     unsafe {
         let h = rsc_new();
-        assert_eq!(rsc_session(h, session.as_ptr(), session.len(), 0, 6), 4);
+        assert_eq!(rsc_session(h, session.as_ptr(), session.len(), 0, 24), 4);
         assert_eq!(rsc_accept(h, tx.as_ptr(), tx.len(), 0), 2);
         assert_eq!(rsc_pick(h, 10., 10.), -1, "no filters means no hit");
         let mut out = [0.; 3];
@@ -149,13 +149,13 @@ fn native_metadata_filters_commit_with_transaction() {
     use render_stream_core::validate::Accepted;
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../protocol/golden-14/item-meta-v2.rs14"
+        "/../protocol/golden-24/item-meta.rs24"
     );
     let data = std::fs::read(path).unwrap();
-    let spans = wire::split_records(&data, 14).unwrap();
-    let mut reference = Validator::new(spans[0].bytes(&data), 0, Options::new(14)).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut reference = Validator::new(spans[0].bytes(&data), 0, Options::new(24)).unwrap();
     let mut native = rs_core_capi::core::Core::new();
-    assert_eq!(native.session(&data, spans[0].offset, 14), 4);
+    assert_eq!(native.session(&data, spans[0].offset, 24), 4);
     let mut checked = 0;
     let mut inputs = 0;
     let mut ignored = 0;
@@ -199,7 +199,7 @@ fn capi_pick_snapshot_borrows_the_cached_tree_buffers() {
     let ids = [1, 2, 3];
     let filters = [HIT_INPUT, HIT_INPUT, HIT_IGNORE];
     let mut native = Core::new();
-    assert_eq!(native.session(&session, 0, 6), 4);
+    assert_eq!(native.session(&session, 0, 24), 4);
     assert_eq!(native.accept(&tx, 0), 2);
     native.set_hit_filters(&ids, &filters).unwrap();
     let expected = PickSnapshot::build_tree(&native, native.state().unwrap());
@@ -216,7 +216,7 @@ fn capi_pick_snapshot_borrows_the_cached_tree_buffers() {
 
     unsafe {
         let h = rsc_new();
-        assert_eq!(rsc_session(h, session.as_ptr(), session.len(), 0, 6), 4);
+        assert_eq!(rsc_session(h, session.as_ptr(), session.len(), 0, 24), 4);
         assert_eq!(rsc_accept(h, tx.as_ptr(), tx.len(), 0), 2);
         assert_eq!(rsc_set_hit_filters(h, ids.as_ptr(), filters.as_ptr(), 3), 1);
         assert!(!rsc_pick_snapshot(h, std::ptr::null_mut()));

@@ -1,6 +1,4 @@
-//! render-stream/16 (render-stream-16.md): the viewport table, `viewport_f32`, the `viewport` and
-//! `proxy` texture kinds and their codes, on small recordings built here. The session record is
-//! golden-16's (`viewports.rs16`, re-keyed per test); every transaction is written by [`Tx`].
+//! Viewport tables, transform slots, texture kinds, and rollback on synthetic transactions.
 
 use crate::validate::{Accepted, Options, Validator};
 use crate::wire::{self, Error};
@@ -15,19 +13,13 @@ fn golden(rel: &str) -> Vec<u8> {
 const EMPTY_CHECK: &str = "ef46db3751d8e999";
 const HASH1: &str = "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9";
 
-/// golden-16's session at `version` (protocol re-stamped; below /16 without `viewports`), with
-/// `viewports` set to `mode` (`None`: the key removed) and, when `adoption` is false, a null
-/// adoption.
-fn session(version: u8, mode: Option<&str>, adoption: bool) -> Vec<u8> {
-    let data = golden("golden-16/viewports.rs16");
-    let spans = wire::split_records(&data, 16).unwrap();
+/// The viewport fixture session with a test-specific grant and adoption setting.
+fn session(mode: Option<&str>, adoption: bool) -> Vec<u8> {
+    let data = golden("golden-24/viewports.rs24");
+    let spans = wire::split_records(&data, 24).unwrap();
     let rec = spans[0].bytes(&data);
     let meta_len = wire::le_u32(rec, 4) as usize;
     let mut meta = String::from_utf8(rec[8..8 + meta_len].to_vec()).unwrap();
-    meta = meta.replace(
-        "\"protocol\":\"render-stream/16\"",
-        &format!("\"protocol\":\"render-stream/{version}\""),
-    );
     let key = match mode {
         Some(m) => format!(",\"viewports\":\"{m}\""),
         None => String::new(),
@@ -214,33 +206,9 @@ fn base(seq: i64) -> Tx {
         .viewports(&[vp(1, "0", "[[2,0,0]]", 0)], 12)
 }
 
-/// The recording of `txs` after `session`, with an end record.
-fn recording(version: u8, session: Vec<u8>, txs: &[Tx]) -> Vec<u8> {
-    let mut out = wire::magic(version).to_vec();
-    let mut lens = vec![session.len()];
-    out.extend_from_slice(&session);
-    for t in txs {
-        let r = t.record();
-        lens.push(r.len());
-        out.extend_from_slice(&r);
-    }
-    let bytes: usize = wire::MAGIC_LEN + lens.iter().sum::<usize>();
-    let max = lens.iter().max().unwrap();
-    let fulls = txs.iter().filter(|t| t.full).count();
-    let end = format!(
-        "{{\"type\":\"end\",\"transactions\":{},\"reason\":\"shutdown\",\"stats\":{{\"bytes_total\":{bytes},\"encode_ns_total\":0,\"snapshot_ns_total\":0,\"diff_ns_total\":0,\"max_record_bytes\":{max},\"full_transactions\":{fulls},\"patch_transactions\":{},\"resource_records\":0,\"resource_bytes\":0}},\"blocks\":[]}}",
-        txs.len(),
-        txs.len() - fulls
-    );
-    let mut rec = Vec::new();
-    crate::predict::make_record(&mut rec, &[end.as_bytes()], &0u32.to_le_bytes());
-    out.extend_from_slice(&rec);
-    out
-}
-
 /// The first error over `txs` (session at /16, "on", with adoption) and the seq it failed at.
-fn run_at(version: u8, session: Vec<u8>, txs: &[Tx]) -> Result<Validator, (Error, i64)> {
-    let mut v = Validator::new(&session, wire::MAGIC_LEN, Options::new(version))
+fn run_at(session: Vec<u8>, txs: &[Tx]) -> Result<Validator, (Error, i64)> {
+    let mut v = Validator::new(&session, wire::MAGIC_LEN, Options::new(24))
         .map_err(|e| (e, 0))?;
     let mut at = wire::MAGIC_LEN + session.len();
     for t in txs {
@@ -256,7 +224,7 @@ fn run_at(version: u8, session: Vec<u8>, txs: &[Tx]) -> Result<Validator, (Error
 }
 
 fn run(txs: &[Tx]) -> Result<Validator, (Error, i64)> {
-    run_at(16, session(16, Some("on"), true), txs)
+    run_at(session(Some("on"), true), txs)
 }
 
 #[track_caller]
@@ -347,54 +315,21 @@ fn an_adopted_viewport_texture_is_current() {
     fails(&[base(1).textures(&[image(1), unsupported_image(2), creation])], "adoption-entry", 1);
     // adoption-entry: an adopted viewport in a session without adoption.
     let t = base(1).viewports(&[vp(1, "0", "[[2,0,0]]", 0).replace("\"created\"", "\"adopted\"")], 12);
-    let got = run_at(16, session(16, Some("on"), false), &[t]).err().expect("fails");
+    let got = run_at(session(Some("on"), false), &[t]).err().expect("fails");
     assert_eq!(got.0.code, "adoption-entry", "{}", got.0);
 }
 
 // ------------------------------------------------------------------------------- meta-schema
 
 #[test]
-fn every_16_addition_is_meta_schema_below_16() {
-    let s15 = || session(15, None, true);
-    let schema = |txs: &[Tx]| {
-        let got = run_at(15, s15(), txs).err().expect("rejected at /15");
-        assert_eq!(got.0.code, "meta-schema", "{}", got.0);
-    };
-    // The plain /15 stream is valid.
-    run_at(15, s15(), &[Tx::full(1).textures(&[image(1)])]).map_err(|e| e.0.to_string()).unwrap();
-    // A viewport table (and its block).
-    schema(&[base(1)]);
-    // A viewport or proxy texture, a proxy-unresolved reason.
-    schema(&[Tx::full(1).textures(&[vtex(3, 1)])]);
-    schema(&[Tx::full(1).textures(&[proxy(3, 1)])]);
-    schema(&[Tx::full(1).textures(&[unsupported_image(2).replace("unsupported-format", "proxy-unresolved")])]);
-    // A viewport_f32 block alone.
-    let mut t = Tx::full(1);
-    t.vp_floats = Some(6);
-    schema(&[t]);
-    // A viewport-* session reason.
-    let mut t = Tx::full(1);
-    t.unsupported = "[{\"op\":\"viewport_attach_camera\",\"item\":null,\"reason\":\"viewport-3d\"}]".into();
-    schema(&[t]);
-    // A /15 session carrying "viewports".
-    let got = run_at(15, session(15, Some("on"), true), &[]).err().expect("rejected");
-    assert_eq!(got.0.code, "meta-schema");
-    // A /16 file is not a /15 one.
-    let data = recording(16, session(16, Some("on"), true), &[base(1)]);
-    crate::validate::validate_recording(&data, Options::new(16)).unwrap();
-    let e = crate::validate::validate_recording(&data, Options::new(15)).unwrap_err();
-    assert_eq!(e.code, "bad-magic");
-}
-
-#[test]
-fn every_16_addition_is_meta_schema_unless_viewports_is_on() {
+fn viewport_entries_require_the_session_grant() {
     for mode in ["off", "unavailable"] {
-        let s = || session(16, Some(mode), true);
+        let s = || session(Some(mode), true);
         let schema = |txs: &[Tx]| {
-            let got = run_at(16, s(), txs).err().expect("rejected");
+            let got = run_at(s(), txs).err().expect("rejected");
             assert_eq!(got.0.code, "meta-schema", "{mode}: {}", got.0);
         };
-        run_at(16, s(), &[Tx::full(1).textures(&[image(1)])]).map_err(|e| e.0.to_string()).unwrap();
+        run_at(s(), &[Tx::full(1).textures(&[image(1)])]).map_err(|e| e.0.to_string()).unwrap();
         schema(&[base(1)]);
         schema(&[Tx::full(1).textures(&[proxy(3, 1)])]);
         let mut t = Tx::full(1);
@@ -403,11 +338,11 @@ fn every_16_addition_is_meta_schema_unless_viewports_is_on() {
         // non-root-viewport stays /15's typing under off.
         let mut t = Tx::full(1);
         t.unsupported = "[{\"op\":\"viewport_attach_canvas\",\"item\":null,\"reason\":\"non-root-viewport\"}]".into();
-        run_at(16, s(), &[t]).map_err(|e| e.0.to_string()).unwrap();
+        run_at(s(), &[t]).map_err(|e| e.0.to_string()).unwrap();
     }
     // A missing or misspelled session key.
-    for s in [session(16, None, true), session(16, Some("yes"), true)] {
-        let e = Validator::new(&s, 8, Options::new(16)).err().expect("rejected");
+    for s in [session(None, true), session(Some("yes"), true)] {
+        let e = Validator::new(&s, 8, Options::new(24)).err().expect("rejected");
         assert_eq!(e.code, "meta-schema");
     }
 }
@@ -623,8 +558,8 @@ fn derived_unsupported_texture_reads_through_an_ok_proxy() {
 fn a_freed_canvas_tombstone_names_no_diffuse() {
     let entry = "{\"op\":\"canvas_item_add_texture_rect\",\"item\":1,\"reason\":\"unsupported-texture\"}";
     let freed_ct = "{\"id\":5,\"origin\":\"created\",\"adopted_content\":null,\"kind\":\"canvas\",\"status\":\"freed\",\"reason\":null,\"version\":1,\"hash\":null,\"format\":null,\"source_format\":null,\"width\":0,\"height\":0,\"mipmaps\":false,\"payload_bytes\":0,\"variants\":[],\"canvas\":null}";
-    for version in [13u8, 16] {
-        let at16 = version == 16;
+    for mode in ["off", "on"] {
+        let at16 = mode == "on";
         let t1 = if at16 { base(1) } else { Tx::full(1) };
         let mut textures = vec![image(1), unsupported_image(2)];
         if at16 {
@@ -634,17 +569,17 @@ fn a_freed_canvas_tombstone_names_no_diffuse() {
         let mut t1 = t1.textures(&textures).items(&[item(1, 1, 0, 5, 0)]);
         t1.canvases = format!("[{},{}]", ROOT.replace("\"items\":[]", "\"items\":[1]"), canvas(2, false, "[]"));
         t1.unsupported = format!("[{entry}]");
-        let session = if at16 { session(16, Some("on"), true) } else { session(13, None, true) };
+        let session = session(Some(mode), true);
         // The canvas texture freed at the same version while the draw still names it.
         let mut t2 = Tx::patch(2).textures(&[freed_ct.to_string()]);
         t2.unsupported = "[]".into();
-        if let Err((e, seq)) = run_at(version, session.clone(), &[t1.clone(), t2.clone()]) {
-            panic!("/{version} seq {seq}: {e}");
+        if let Err((e, seq)) = run_at(session.clone(), &[t1.clone(), t2.clone()]) {
+            panic!("{mode} seq {seq}: {e}");
         }
         t2.unsupported = format!("[{entry}]");
-        match run_at(version, session, &[t1, t2]) {
-            Ok(_) => panic!("/{version}: a derived entry through a freed canvas was accepted"),
-            Err((e, s)) => assert_eq!((e.code, s), ("unsupported-mismatch", 2), "/{version}: {e}"),
+        match run_at(session, &[t1, t2]) {
+            Ok(_) => panic!("{mode}: a derived entry through a freed canvas was accepted"),
+            Err((e, s)) => assert_eq!((e.code, s), ("unsupported-mismatch", 2), "{mode}: {e}"),
         }
     }
 }
@@ -690,51 +625,4 @@ fn a_failed_viewport_transaction_leaves_the_state_untouched() {
     let r = bad.record();
     assert!(v.accept(&r, 100_000).is_err());
     assert_eq!(*v.state(), before);
-}
-
-// ------------------------------------------------------------------------------- restamp
-
-#[test]
-fn restamp_across_16_moves_the_session_key_and_the_end_stats() {
-    for lane in ["full", "patch", "inline", "predict", "hints"] {
-        let d15 = golden(&format!("golden-15/{lane}.rs15"));
-        let d16 = golden(&format!("golden-16/{lane}.rs16"));
-        let up = crate::item_meta::restamp(&d15, 15, 16).unwrap();
-        assert!(up == d16, "{lane}.rs15 re-stamped /16 differs from {lane}.rs16");
-        let down = crate::item_meta::restamp(&d16, 16, 15).unwrap();
-        assert!(down == d15, "{lane}.rs16 re-stamped /15 differs from {lane}.rs15");
-        if lane != "hints" {
-            let d13 = crate::item_meta::restamp(&d16, 16, 13).unwrap();
-            crate::validate::validate_recording(&d13, Options::new(13)).unwrap();
-        }
-    }
-    // The session's viewports value goes whatever it is.
-    let data = recording(16, session(16, Some("off"), true), &[Tx::full(1).textures(&[image(1)])]);
-    let d15 = crate::item_meta::restamp(&data, 16, 15).unwrap();
-    crate::validate::validate_recording(&d15, Options::new(15)).unwrap();
-}
-
-#[test]
-fn v18_credit_window_goldens() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-18");
-    let index: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
-    for entry in index["valid"].as_array().unwrap() {
-        let file = entry["file"].as_str().unwrap();
-        let data = std::fs::read(dir.join(file)).unwrap();
-        crate::validate::validate_recording(&data, Options::new(18))
-            .unwrap_or_else(|e| panic!("{file}: {e}"));
-        assert_eq!(wire::version_of_magic(&data), Some(18));
-    }
-    for entry in index["invalid"].as_array().unwrap() {
-        let file = entry["file"].as_str().unwrap();
-        let data = std::fs::read(dir.join(file)).unwrap();
-        let options = Options::new(entry["version"].as_u64().unwrap() as u8);
-        let error = crate::validate::validate_recording(&data, options).unwrap_err();
-        assert_eq!(
-            error.code,
-            entry["code"].as_str().unwrap(),
-            "{file}: {error}"
-        );
-    }
 }

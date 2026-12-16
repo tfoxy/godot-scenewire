@@ -69,9 +69,9 @@ fn golden(name: &str) -> Vec<u8> {
 
 #[test]
 fn diagnostic_oracles_preserve_complete_errors_and_precedence() {
-    let data = golden("golden-6/full.rs6");
-    let records = wire::split_records(&data, 6).unwrap();
-    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(6)).unwrap();
+    let data = golden("golden-24/draw-full.rs24");
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
     for r in records.iter().skip(1) {
         v.accept(r.bytes(&data), r.offset).unwrap();
         if !v.tx.meshes.is_empty() && !v.tx.shaders.is_empty() && !v.tx.materials.is_empty() {
@@ -117,10 +117,10 @@ fn diagnostic_oracles_preserve_complete_errors_and_precedence() {
 #[test]
 fn rejected_diagnostics_preserve_state_delta_and_following_acceptance() {
     for form in ["full", "patch"] {
-        let data = golden(&format!("golden-6/{form}.rs6"));
-        let records = wire::split_records(&data, 6).unwrap();
-        let mut candidate = Validator::new(records[0].bytes(&data), 8, Options::new(6)).unwrap();
-        let mut control = Validator::new(records[0].bytes(&data), 8, Options::new(6)).unwrap();
+        let data = golden(&format!("golden-24/draw-{form}.rs24"));
+        let records = wire::split_records(&data, 24).unwrap();
+        let mut candidate = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
+        let mut control = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
         let mut rejected = 0;
         for r in records.iter().skip(1) {
             let rec = r.bytes(&data);

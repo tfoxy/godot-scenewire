@@ -323,21 +323,21 @@ void run() {
   check(stat(h,"owned_components")==1,"F3 dropped step does not retain rotation claim");
   h.reset();
   // Independent Python golden bytes pin canonical metadata, offsets and LE f32 framing.
-#ifdef GRC_GOLDEN17_DIR
+#ifdef GRC_GOLDEN24_DIR
   h.grant(1); pose=Pose(); pose.item=7;
   auto b=begin(std::numeric_limits<std::int64_t>::min(),{step("position",Vector2{100,200})});
   b["started_usec"]=1000;
   h.begin(b,101000,resolve); record=h.take(1,h.snapshot(102000,resolve));
-  std::ifstream file(std::string(GRC_GOLDEN17_DIR)+"/begin.record",std::ios::binary);
+  std::ifstream file(std::string(GRC_GOLDEN24_DIR)+"/records/begin.record",std::ios::binary);
   std::vector<std::uint8_t> golden((std::istreambuf_iterator<char>(file)),{});
   check(encode(record,1,10,102000)==golden,"begin golden byte identity");
   Record poses; poses.poses=record.poses;
-  std::ifstream poses_file(std::string(GRC_GOLDEN17_DIR)+"/poses.record",std::ios::binary);
+  std::ifstream poses_file(std::string(GRC_GOLDEN24_DIR)+"/records/poses.record",std::ios::binary);
   golden.assign(std::istreambuf_iterator<char>(poses_file),{});
   check(encode(poses,2,11,103000)==golden,"pose-only golden byte identity");
   Record cancel; Event cancelled; cancelled.cancel=true;
   cancelled.id=std::numeric_limits<std::int64_t>::min(); cancel.events.push_back(cancelled);
-  std::ifstream cancel_file(std::string(GRC_GOLDEN17_DIR)+"/cancel-removed.record",std::ios::binary);
+  std::ifstream cancel_file(std::string(GRC_GOLDEN24_DIR)+"/records/cancel-removed.record",std::ios::binary);
   golden.assign(std::istreambuf_iterator<char>(cancel_file),{});
   check(encode(cancel,2,11,103000)==golden,"cancel-only golden byte identity");
 #endif

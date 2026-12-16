@@ -19,7 +19,7 @@
 //    `resolveRecording` builds it) and the same unsupported list.
 // 3. On a mismatch writes both canonical JSONs of the first mismatching transaction under
 //    the input index's sibling diff/ directory and fails.
-// 4. --goldens: also runs `rs-core-check goldens` (golden-2 ... golden-8) and judges
+// 4. --goldens: also runs `rs-core-check goldens` (golden-24) and judges
 //    self-test-rs2.ts's unknown-item-skip cases with both decoders.
 //
 // Exits non-zero on any mismatch or failure.
@@ -535,20 +535,21 @@ function main(): void {
 
   if (args.goldens) {
     unknownItemCases(cli);
-    const run = spawnSync(cli, ["goldens", "--dir", PROTOCOL_DIR], {
-      encoding: "utf8",
-      maxBuffer: 1 << 28,
-    });
+    const run = spawnSync(
+      cli,
+      ["goldens", "--dir", PROTOCOL_DIR, "--only", "24"],
+      {
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+      },
+    );
     const tail = run.stdout
       .split("\n")
       .filter(
         (l) => l.startsWith("[FAIL]") || /^golden-|^cross|^rs-core/.test(l),
       );
     for (const l of tail) console.log(l);
-    expect(
-      "rs-core-check goldens passes golden-2 ... golden-8",
-      run.status === 0,
-    );
+    expect("rs-core-check goldens passes golden-24", run.status === 0);
   }
 
   console.log(

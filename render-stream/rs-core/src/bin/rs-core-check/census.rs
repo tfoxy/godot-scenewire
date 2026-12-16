@@ -483,12 +483,12 @@ mod tests {
             wire,
         };
         let data = std::fs::read(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-11/inline.rs11"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/scene-inline.rs24"),
         )
         .unwrap();
-        let spans = wire::split_records(&data, 11).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
         let mut v =
-            Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11)).unwrap();
+            Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
         for span in &spans[1..] {
             v.accept(span.bytes(&data), span.offset).unwrap();
         }
@@ -751,7 +751,7 @@ mod tests {
     }
     fn args(flags: &[&str]) -> Args {
         let mut raw = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13")
+            .join("../protocol/golden-24/scene-full.rs24")
             .display()
             .to_string()];
         raw.extend(flags.iter().map(|s| s.to_string()));
@@ -889,11 +889,11 @@ mod identity_tests {
     #[test]
     fn census_observer_resolves_slab_rows_and_aggregates_class_and_blocker_identity() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13");
+            .join("../protocol/golden-24/scene-full.rs24");
         let data = std::fs::read(path).unwrap();
-        let spans = wire::split_records(&data, 13).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
         let mut v =
-            Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(13)).unwrap();
+            Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
         for s in &spans[1..] {
             v.accept(s.bytes(&data), s.offset).unwrap();
         }

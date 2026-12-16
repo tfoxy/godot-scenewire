@@ -16,25 +16,27 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const enabled = process.env.GSW_STREAM_CLEAR_PIXEL === "1";
 
 /** A resource-free rectangle over the unchanged golden session's host clear colour. */
-async function recording(version = 6, clip = false): Promise<string> {
-  const dir = join(root, `render-stream/protocol/golden-${version}`);
-  const original = await readFile(join(dir, `full.rs${version}`));
+async function recording(live = false, clip = false): Promise<string> {
+  const dir = join(root, "render-stream/protocol/golden-24");
+  const original = await readFile(join(dir, "draw-full.rs24"));
   const decoded = JSON.parse(
-    await readFile(join(dir, "full.decoded.json"), "utf8"),
+    await readFile(join(dir, "draw-full.decoded.json"), "utf8"),
   );
-  const tx = decoded.records.find(
-    (r: { meta: { type: string } }) => r.meta.type === "transaction",
-  ).meta;
+  const scene = JSON.parse(
+    await readFile(join(dir, "scene-full.decoded.json"), "utf8"),
+  );
+  const tx = decoded.records[1].meta;
+  const rect = scene.records[4].meta.items
+    .flatMap((item: { commands?: { op: string }[] }) => item.commands ?? [])
+    .find((command: { op: string }) => command.op === "add_rect");
   tx.unsupported = [];
   tx.canvases[0].items = [1];
   tx.items = [tx.items[0]];
-  tx.items[0].commands = [{ op: "add_rect", aa: false, f: 0 }];
+  tx.items[0].commands = [{ ...rect, f: 0 }];
   tx.textures = [];
-  if (version === 12) {
-    tx.meshes = [];
-    tx.shaders = [];
-    tx.materials = [];
-  }
+  tx.meshes = [];
+  tx.shaders = [];
+  tx.materials = [];
   const floats: Record<string, number[]> = {
     item_f32: [1, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0],
     canvas_f32: [1, 0, 0, 1, 0, 0, 1, 1, 1, 1],
@@ -44,6 +46,7 @@ async function recording(version = 6, clip = false): Promise<string> {
     const parent = tx.items[0];
     const child = structuredClone(parent);
     child.id = 2;
+    child.draw_index = 1;
     child.parent = { kind: "item", id: 1 };
     parent.children = [2];
     parent.clip = true;
@@ -91,7 +94,7 @@ async function recording(version = 6, clip = false): Promise<string> {
   ]);
   const sessionEnd = 12 + original.readUInt32LE(8);
   let session = original.subarray(0, sessionEnd);
-  if (version === 12) {
+  if (live) {
     const meta = decoded.records[0].meta;
     meta.stream.transport = "websocket";
     meta.stream.connection = 1;
@@ -222,7 +225,7 @@ it.skipIf(!enabled)(
       expect(Math.abs(half[3] / 255 - 0.5)).toBeLessThanOrEqual(1 / 255);
       expect(half.slice(0, 3).every((v) => v <= half[3])).toBe(true);
       await page.waitForFunction(() => !!window.productionClearProbe);
-      const liveData = await recording(12);
+      const liveData = await recording(true);
       const liveRun = (transparentClear?: boolean) =>
         page.evaluate((input) => window.productionClearProbe(input), {
           recording: liveData,
@@ -259,7 +262,7 @@ it.skipIf(!enabled)(
       expect(liveOn.half).toEqual(on.half);
       expect(Math.abs(liveOn.half[3] / 255 - 0.5)).toBeLessThanOrEqual(1 / 255);
       // A real wasm/executor draw through the extension host: widen only the child x band.
-      const clippedData = await recording(12, true);
+      const clippedData = await recording(true, true);
       const clipRun = (
         clipOutset?: readonly [number, number, number, number],
       ) =>

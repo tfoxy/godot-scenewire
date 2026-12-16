@@ -294,8 +294,8 @@ pub fn browser_static_reset_clears_copies(
 
     assert_eq!(g.live_reset(true), 0);
     assert!(g.executor.is_some(), "reset retains the executor");
-    let data = include_bytes!("../../../protocol/golden-16/viewports.rs16");
-    let spans = super::wire::split_records(data, 16).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/viewports.rs24");
+    let spans = super::wire::split_records(data, 24).unwrap();
     let session_end = spans[0].offset + spans[0].byte_length;
     g.rx = data[..session_end].to_vec();
     g.opts.live_protocol = 16;
@@ -395,12 +395,12 @@ pub fn browser_loading_preview_pixels(
     let mut checked = 0;
     for kind in 0..6 {
         let data: &[u8] = if kind >= 4 {
-            include_bytes!("../../../protocol/golden-21/region-64-32-one.rs21")
+            include_bytes!("../../../protocol/golden-24/preview-p64-r32.rs24")
         } else {
-            include_bytes!("../../../protocol/golden-21/one.rs21")
+            include_bytes!("../../../protocol/golden-24/preview-p16-r16.rs24")
         };
-        let spans = super::wire::split_records(data, 21).unwrap();
-        let mut validator = Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap();
+        let spans = super::wire::split_records(data, 24).unwrap();
+        let mut validator = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
         validator
             .accept(spans[1].bytes(data), spans[1].offset)
             .unwrap();

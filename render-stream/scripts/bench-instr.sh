@@ -40,15 +40,12 @@ done
 [ -n "$OUT" ] || OUT="$(cd "$EXPERIMENT_DIR/.." && pwd)/artifacts/render-stream/bench-instr/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$OUT"
 
-# Cases: name=recording under protocol/ (self-contained: inline payloads). Recordings of every wire
-# version the applier serves, one scene-sized and one texture/mesh-heavy.
+# Cases: name=recording under protocol/. Each carries its payloads or draws without resources.
 CASES=(
-	"g3-inline=golden-3/inline.rs3"
-	"g4-inline=golden-4/inline.rs4"
-	"g5-inline=golden-5/inline.rs5"
-	"g6-inline=golden-6/inline.rs6"
-	"g6-snap=golden-6/snap.rs6"
-	"g7-window2=golden-7/window2.rs7"
+	"draw-inline=golden-24/draw-inline.rs24"
+	"scene-inline=golden-24/scene-inline.rs24"
+	"snap=golden-24/snap.rs24"
+	"rate-window2=golden-24/rate-window2.rs24"
 )
 
 VALGRIND="${RS_BENCH_VALGRIND:-valgrind}"
@@ -89,7 +86,7 @@ for c in "${CASES[@]}"; do
 	if ! (cd "$PROTOCOL" && "$VALGRIND" --tool=cachegrind --cache-sim=no --cachegrind-out-file="$RUNS/$name.cg" \
 		"$BIN" "$rel" "$REPEATS") >"$RUNS/$name.out" 2>"$RUNS/$name.err"; then
 		echo "bench-instr: case $name failed to run:" >&2
-		tail -5 "$RUNS/$name.err" "$RUNS/$name.out" >&2
+		tail -n 5 "$RUNS/$name.err" "$RUNS/$name.out" >&2
 		fail=1
 		continue
 	fi

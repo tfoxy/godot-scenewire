@@ -7,8 +7,8 @@ extends SceneTree
 ##   1. every glue script at res:// loads and compiles (a parse error or a typed-GDScript warning,
 ##      which project.godot levels as an error, fails the load and prints a script diagnostic the
 ##      checker also greps for);
-##   2. RsWire.split_records() frames the recordings in golden-2 through golden-19 and golden-24,
-##      with record offsets and lengths checked against *.decoded.json where available;
+##   2. RsWire.split_records() frames the recordings in golden-24,
+##      with record offsets and lengths checked against *.decoded.json;
 ##   3. every golden invalid/ vector whose index.json code is a framing code (bad-magic, truncated,
 ##      record-length) fails framing with that code;
 ##   4. (G8kz) RsResourceFetcher decodes a zstd and a gzip Content-Encoding body (frames made by
@@ -24,9 +24,8 @@ extends SceneTree
 ## tests) and the TypeScript checker decoder's (scripts/test/self-test-rs*.ts); G7gd removed the
 ## GDScript codec self-test (codec2_selftest.gd) with the GDScript decoder.
 ##
-## RS_SELFTEST_GOLDEN_DIR names golden-2 (default <receiver>/../protocol/golden-2); the other
-## golden directories are its siblings. Prints "[receiver-selftest] ok" and quits 0, or prints each failure
-## and quits 1.
+## RS_SELFTEST_GOLDEN_DIR overrides the golden-24 root. Prints "[receiver-selftest] ok"
+## and quits 0 on success, or prints each failure and quits 1.
 
 const FRAMING_CODES: Array[String] = ["bad-magic", "truncated", "record-length"]
 
@@ -61,14 +60,11 @@ func _run_checks() -> void:
 	_check_host_letterbox_presentation(true)
 	_check_fractional_host_content(false)
 	_check_fractional_host_content(true)
-	_check_live_hello_versions()
-	var golden2: String = OS.get_environment("RS_SELFTEST_GOLDEN_DIR").strip_edges()
-	if golden2 == "":
-		golden2 = ProjectSettings.globalize_path("res://").path_join("../protocol/golden-2").simplify_path()
-	var root: String = golden2.get_base_dir()
-	for version: int in range(2, 20) + [24]:
-		var dir: String = golden2 if version == 2 else root.path_join("golden-%d" % version)
-		_check_golden(dir, version)
+	_check_live_hello()
+	var golden_dir: String = OS.get_environment("RS_SELFTEST_GOLDEN_DIR").strip_edges()
+	if golden_dir == "":
+		golden_dir = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
+	_check_golden(golden_dir)
 	if _failures.is_empty():
 		print("[receiver-selftest] ok (%d checks)" % _checked)
 		quit(0)
@@ -280,8 +276,8 @@ func _check_cache_budget() -> void:
 ## Inline records must survive budget pressure before the first apply, including records
 ## for a later scene while the needed set still belongs to the preceding apply.
 func _check_inline_budget(staged: bool = true) -> void:
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-11/inline.rs11")
-	var records: Array[Dictionary] = RsWire.split_records(data, 11)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
+	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
 	var view := InputView.new()
 	root.add_child(view)
 	view._new_applier()
@@ -292,13 +288,13 @@ func _check_inline_budget(staged: bool = true) -> void:
 	cache.memory_budget_bytes = 0
 	var peak_bytes: int = 0
 	var inline_hashes: Array[String] = []
-	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-11/inline.decoded.json"))
+	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-24/scene-inline.decoded.json"))
 	var session_record: Dictionary = fixture["records"][0]
 	var policy: Dictionary = session_record["meta"]["resources"]
 	policy["inline_max_bytes"] = 4096
 	policy["delivery"] = "mixed"
 	policy["fetch"] = "directory"
-	var session: Dictionary = applier.accept_session(_tap_record(session_record), 0, 11)
+	var session: Dictionary = applier.accept_session(_tap_record(session_record), 0, 24)
 	if session["kind"] != "session":
 		_fail("inline budget session rejected: %s" % session["errors"])
 		view.free()
@@ -353,61 +349,43 @@ func _check_scripts() -> void:
 			_fail("res://%s does not load and compile" % file_name)
 
 
-func _check_golden(dir: String, version: int) -> void:
-	if version >= 16:
-		_check_recent_goldens(dir, version)
-		return
-	if not DirAccess.dir_exists_absolute(dir):
-		_fail("%s does not exist" % dir)
-		return
-	var framed: int = 0
-	for file_name: String in DirAccess.get_files_at(dir):
-		if not file_name.ends_with(".decoded.json"):
-			continue
-		var recording: String = dir.path_join(file_name.trim_suffix(".decoded.json") + ".rs%d" % version)
-		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join(file_name)))
-		if not (parsed is Dictionary) or not FileAccess.file_exists(recording):
-			_fail("%s: unreadable, or %s is missing" % [file_name, recording])
-			continue
-		var decoded: Dictionary = parsed
-		var expected: Array = decoded["records"]
-		var data: PackedByteArray = FileAccess.get_file_as_bytes(recording)
-		var split: Dictionary = RsWire.split_records(data, version)
-		var errors: PackedStringArray = split["errors"]
-		var records: Array[Dictionary] = split["records"]
-		_checked += 1
-		framed += 1
-		if not errors.is_empty():
-			_fail("%s: %s" % [recording, errors[0]])
-			continue
-		if records.size() != expected.size():
-			_fail("%s: %d records framed, %s lists %d" % [recording, records.size(), file_name, expected.size()])
-			continue
-		for i: int in records.size():
-			var want: Dictionary = expected[i]
-			var got: Dictionary = records[i]
-			if RsWire.as_int(want["offset"]) != RsWire.as_int(got["offset"]) or RsWire.as_int(want["byte_length"]) != RsWire.as_int(got["byte_length"]):
-				_fail("%s record %d: framed at %s, %s lists %s" % [recording, i, got, file_name, {"offset": want["offset"], "byte_length": want["byte_length"]}])
-	if framed == 0:
-		_fail("%s has no *.decoded.json" % dir)
-	_check_invalid(dir, version)
-
-
-func _check_invalid(dir: String, version: int) -> void:
-	var index_text: String = FileAccess.get_file_as_string(dir.path_join("index.json"))
-	var parsed: Variant = JSON.parse_string(index_text)
+func _check_golden(dir: String) -> void:
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join("index.json")))
 	if not (parsed is Dictionary):
 		_fail("%s/index.json is unreadable" % dir)
 		return
 	var index: Dictionary = parsed
-	var invalid: Array = index.get("invalid", [])
-	for value: Variant in invalid:
-		var entry: Dictionary = value
-		var code: String = str(entry.get("code", entry.get("error", "")))
+	if index.get("protocol") != "render-stream/24":
+		_fail("%s: not a golden-24 index" % dir)
+		return
+	for entry: Dictionary in index["valid"]:
+		var name: String = entry["file"]
+		var decoded: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join(str(entry["decoded"]["file"]))))
+		var expected: Array = decoded["records"]
+		var data: PackedByteArray = FileAccess.get_file_as_bytes(dir.path_join(name))
+		var split: Dictionary = RsWire.split_records(data, 24)
+		var records: Array[Dictionary] = split["records"]
+		_checked += 1
+		var errors: PackedStringArray = split["errors"]
+		if not errors.is_empty() or records.size() != expected.size():
+			_fail("%s: framed %d records, expected %d (%s)" % [name, records.size(), expected.size(), split["errors"]])
+			continue
+		var offset: int = 8
+		for i: int in records.size():
+			var size: int = RsWire.as_int(records[i]["byte_length"])
+			var want: Dictionary = expected[i]
+			_checked += 1
+			if offset != RsWire.as_int(records[i]["offset"]) or offset != RsWire.as_int(want["offset"]) or size != RsWire.as_int(want["byte_length"]) or RsWire.sha256_hex(data.slice(offset, offset + size)) != want["sha256"]:
+				_fail("%s record %d: unexpected offset, length or digest" % [name, i])
+			offset += size
+		if offset != data.size():
+			_fail("%s: framing left bytes" % name)
+	for entry: Dictionary in index["invalid"]:
+		var code: String = entry["error"]
 		if not FRAMING_CODES.has(code):
 			continue
 		var path: String = dir.path_join(str(entry["file"]))
-		var split: Dictionary = RsWire.split_records(FileAccess.get_file_as_bytes(path), version)
+		var split: Dictionary = RsWire.split_records(FileAccess.get_file_as_bytes(path), 24)
 		var errors: PackedStringArray = split["errors"]
 		_checked += 1
 		if errors.is_empty() or RsWire.code_of(errors[0]) != code:
@@ -437,33 +415,6 @@ func _check_native_queries() -> void:
 		_fail("native set_hit_filters accepted mismatched lengths")
 	if core.call("set_hit_filters", PackedInt32Array([1]), PackedByteArray([0])) == "":
 		_fail("native set_hit_filters accepted an invalid filter")
-
-
-## Later golden sets also contain standalone .record decodes and recordings without JSON.
-func _check_recent_goldens(dir: String, version: int) -> void:
-	var framed: int = 0
-	for file_name: String in DirAccess.get_files_at(dir):
-		if not file_name.ends_with(".rs%d" % version) or file_name.begins_with("corrupt"):
-			continue
-		var data: PackedByteArray = FileAccess.get_file_as_bytes(dir.path_join(file_name))
-		var split: Dictionary = RsWire.split_records(data, version)
-		var errors: PackedStringArray = split["errors"]
-		var records: Array[Dictionary] = split["records"]
-		_checked += 1
-		framed += 1
-		if not errors.is_empty() or records.is_empty():
-			_fail("%s: %s" % [file_name, errors])
-			continue
-		var end: int = 8
-		for record: Dictionary in records:
-			if RsWire.as_int(record["offset"]) != end:
-				_fail("%s: non-contiguous record" % file_name)
-			end += RsWire.as_int(record["byte_length"])
-		if end != data.size():
-			_fail("%s: framing left bytes" % file_name)
-	if framed == 0:
-		_fail("%s has no recordings" % dir)
-	_check_invalid(dir, version)
 
 
 ## The same vectors cross the native String ABI as the Rust and browser tests.
@@ -592,7 +543,7 @@ class HeldHttpFetcher extends RsResourceFetcher:
 		return false
 
 
-## Re-encode the /6 query fixture after changing its session and custom hit rects.
+## Re-encode the /24 query fixture after changing its session and custom hit rects.
 func _tap_meta(value: Variant) -> Variant:
 	if value is Dictionary:
 		var dict: Dictionary = value
@@ -620,9 +571,10 @@ func _tap_record(record: Dictionary) -> PackedByteArray:
 	count.encode_u32(0, blocks.size())
 	bytes.append_array(count)
 	for index: int in blocks.size():
-		var values: Array = blocks[index]
 		var kind: String = meta["blocks"][index]["type"]
-		var width: int = 8 if kind == "f64" else 4
+		var values: Array = [] if kind == "u8" and blocks[index] is Dictionary else blocks[index]
+		assert(values.size() == RsWire.as_int(meta["blocks"][index]["count"]))
+		var width: int = 8 if kind == "f64" else (1 if kind == "u8" else 4)
 		var block := PackedByteArray()
 		block.resize(4 + values.size() * width)
 		block.encode_u32(0, values.size() * width)
@@ -632,6 +584,8 @@ func _tap_record(record: Dictionary) -> PackedByteArray:
 				block.encode_double(4 + at * width, value)
 			elif kind == "i32":
 				block.encode_s32(4 + at * width, RsWire.as_int(values[at]))
+			elif kind == "u8":
+				block[4 + at] = RsWire.as_int(values[at])
 			else:
 				block.encode_float(4 + at * width, value)
 		bytes.append_array(block)
@@ -641,7 +595,7 @@ func _tap_record(record: Dictionary) -> PackedByteArray:
 
 ## Localized input must use the host's presentation transform, even in a smaller receiver.
 func _check_view_tap_presentation(fitted: bool = false) -> void:
-	var path: String = ProjectSettings.globalize_path("res://../protocol/golden-6/full.decoded.json")
+	var path: String = ProjectSettings.globalize_path("res://../protocol/golden-24/draw-full.decoded.json")
 	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
 	var session: Dictionary = fixture["records"][0]
 	var viewport: Dictionary = session["meta"]["viewport"]
@@ -668,7 +622,7 @@ func _check_view_tap_presentation(fitted: bool = false) -> void:
 	var saved_size: Vector2i = root.size
 	root.size = Vector2i(640, 480) if fitted else Vector2i(640, 360)
 	var applier := RsRustApplier.new(RID(), RID())
-	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 6)
+	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 24)
 	var applied: Dictionary = applier.accept(_tap_record(transaction), 0)
 	var session_errors: PackedStringArray = accepted["errors"]
 	var apply_errors: PackedStringArray = applied["errors"]
@@ -760,7 +714,7 @@ func _check_view_tap_presentation(fitted: bool = false) -> void:
 
 ## The host's black bars are outside its render target, even in a larger presentation.
 func _check_host_letterbox_presentation(subviewport: bool) -> void:
-	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-6/full.decoded.json"))
+	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-24/draw-full.decoded.json"))
 	var session: Dictionary = fixture["records"][0]
 	var declaration: Dictionary = session["meta"]["viewport"]
 	declaration["logical_size"] = [640, 360]
@@ -782,7 +736,7 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 	view.fit_presentation = not subviewport
 	target.add_child(view)
 	var applier := RsRustApplier.new(RID(), RID())
-	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 6)
+	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 24)
 	var errors: PackedStringArray = accepted["errors"]
 	_checked += 1
 	if not errors.is_empty():
@@ -851,7 +805,7 @@ func _check_fractional_host_content(subviewport: bool) -> void:
 		var window_size: Vector2i = sizes[0]
 		var content_size: Vector2i = sizes[1]
 		var margin: Vector2 = sizes[2]
-		var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-6/full.decoded.json"))
+		var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/golden-24/draw-full.decoded.json"))
 		var session: Dictionary = fixture["records"][0]
 		var declaration: Dictionary = session["meta"]["viewport"]
 		declaration["logical_size"] = [1920, 1080]
@@ -874,7 +828,7 @@ func _check_fractional_host_content(subviewport: bool) -> void:
 		view.fit_presentation = not subviewport
 		target.add_child(view)
 		var applier := RsRustApplier.new(RID(), RID())
-		var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 6)
+		var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 24)
 		var errors: PackedStringArray = accepted["errors"]
 		_checked += 1
 		if not errors.is_empty():
@@ -971,32 +925,27 @@ func _check_view_tapped() -> void:
 
 
 ## Every native live allow-list entry offers and announces the same protocol version.
-func _check_live_hello_versions() -> void:
+func _check_live_hello() -> void:
 	var saved: Dictionary = {}
 	for key: String in ["RS_RECEIVER_PROTOCOL", "RS_RECEIVER_CREDIT_WINDOW", "RS_RECEIVER_LIVE_CODING", "RS_RECEIVER_MANIFEST_SHA256"]:
 		saved[key] = OS.get_environment(key) if OS.has_environment(key) else null
 		OS.unset_environment(key)
 	var view := InputView.new()
 	var client: RsLiveClient = view.live_client()
-	for version: int in range(6, 23) + [24]:
-		OS.set_environment("RS_RECEIVER_PROTOCOL", str(version))
+	OS.set_environment("RS_RECEIVER_PROTOCOL", "24")
+	_checked += 1
+	if view._parse_wire_env():
+		var opened: Error = client.open("ws://127.0.0.1:1/rs", 16777216, "", 24)
 		_checked += 1
-		if not view._parse_wire_env():
-			_fail("live allow-list refused protocol %d" % version)
-			continue
-		var opened: Error = client.open("ws://127.0.0.1:1/rs", 16777216, "", version)
+		if opened != OK or client.peer.supported_protocols != PackedStringArray(["render-stream.24"]):
+			_fail("live subprotocol disagrees with protocol 24")
+		var hello: Dictionary = JSON.parse_string(client.protocol_call("client_hello", JSON.stringify(view._native_hello_facts())))
 		_checked += 1
-		if opened != OK or client.peer.supported_protocols != PackedStringArray(["render-stream.%d" % version]):
-			_fail("live subprotocol disagrees with protocol %d" % version)
-		var hello: Dictionary
-		if version >= 16:
-			hello = JSON.parse_string(client.protocol_call("client_hello", JSON.stringify(view._native_hello_facts())))
-		else:
-			hello = view._legacy_live_hello()
-		_checked += 1
-		if hello.get("protocol") != "render-stream/%d" % version:
-			_fail("live hello for /%d sent %s" % [version, str(hello.get("protocol"))])
+		if hello.get("protocol") != "render-stream/24":
+			_fail("live hello for /24 sent %s" % str(hello.get("protocol")))
 		client.peer.close()
+	else:
+		_fail("live allow-list refused protocol 24")
 	view.free()
 	for key: String in saved:
 		if saved[key] == null:
@@ -1007,8 +956,8 @@ func _check_live_hello_versions() -> void:
 
 ## Full evidence stays byte-identical; opting out crosses the GDScript/C++/C boundary.
 func _check_digest_policies() -> void:
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-11/full.rs11")
-	var records: Array[Dictionary] = RsWire.split_records(data, 11)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-full.rs24")
+	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
 	var core: RefCounted = ClassDB.instantiate("RsCore")
 	for policy: int in [0, 1, 2]:
 		_checked += 1
@@ -1018,18 +967,18 @@ func _check_digest_policies() -> void:
 			_fail("invalid digest policy accepted")
 		for i: int in range(records.size()):
 			var offset: int = RsWire.as_int(records[i]["offset"])
-			var out: Dictionary = core.call("session", data, offset, 11) if i == 0 else core.call("accept", data, offset)
+			var out: Dictionary = core.call("session", data, offset, 24) if i == 0 else core.call("accept", data, offset)
 			_checked += 1
 			var errors: PackedStringArray = out["errors"]
 			if not errors.is_empty():
-				_fail("digest policy %d rejected golden-11 record %d" % [policy, i])
+				_fail("digest policy %d rejected golden-24 record %d" % [policy, i])
 			var expected: String = RsWire.sha256_hex(data.slice(offset, offset + RsWire.as_int(records[i]["byte_length"]))) if policy == 0 else ""
 			if out["record"]["sha256"] != expected:
 				_fail("digest policy %d: record %d digest changed" % [policy, i])
 	# The compatibility setter must replace Never in both directions.
 	for deferred: bool in [true, false]:
 		core.call("set_digest_deferred", deferred)
-		var out: Dictionary = core.call("session", data, RsWire.as_int(records[0]["offset"]), 11)
+		var out: Dictionary = core.call("session", data, RsWire.as_int(records[0]["offset"]), 24)
 		_checked += 1
 		if (out["record"]["sha256"] == "") != deferred:
 			_fail("legacy digest setter did not replace policy")
@@ -1072,8 +1021,8 @@ func _check_digest_policies() -> void:
 
 ## The receiver selects counts at creation; the native Variant tree preserves totals in both modes.
 func _check_summary_uploads() -> void:
-	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-11/inline.rs11")
-	var records: Array[Dictionary] = RsWire.split_records(data, 11)["records"]
+	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
+	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
 	var full_stats: Array[Dictionary] = []
 	var full_totals: Dictionary = {}
 	var texture_rows: int = 0
@@ -1082,10 +1031,10 @@ func _check_summary_uploads() -> void:
 		var view := InputView.new()
 		root.add_child(view)
 		view.set("_log_mode", mode)
-		view.set("_wire_version", 11)
+		view.set("_wire_version", 24)
 		view._new_applier()
 		var applier: RsRustApplier = view.get("_applier")
-		var session: Dictionary = applier.accept_session(data, RsWire.as_int(records[0]["offset"]), 11)
+		var session: Dictionary = applier.accept_session(data, RsWire.as_int(records[0]["offset"]), 24)
 		_checked += 1
 		if session["kind"] != "session":
 			_fail("%s upload test session rejected" % mode)

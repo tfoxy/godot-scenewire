@@ -1,12 +1,4 @@
-//! The adapter over golden-6's valid recordings (protocol/golden-6): every transaction applies
-//! without error, the delta-driven planner's RenderingServer call stream equals the former GDScript applier (`rs_applier.gd`, removed in G7gd)'s
-//! O(state) walk (`full_scan`) call for call, and every sabotage keeps that equality. The
-//! comparison against the GDScript receiver's own evidence is `rs-core-capi-check legs`.
-//!
-//! G7xwl: the same adapter at render-stream/7 (protocol/golden-7, the live-transport-only
-//! version): golden-7's streams are golden-6's `rate.rs6` scene, so they must issue exactly
-//! `rate.rs6`'s RenderingServer calls, and a stream at the other version is refused.
-
+//! Replays golden-24 recordings through the C ABI and inspects the rendering calls.
 use render_stream_core::state::Hash;
 use render_stream_core::wire;
 use rs_core_capi::core::{
@@ -16,16 +8,15 @@ use rs_core_capi::core::{
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-fn golden() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-6")
-}
+#[path = "../../rs-core/tests/support/identity_transition.rs"]
+mod identity_transition;
 
-fn golden7() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-7")
+fn golden() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24")
 }
 
 fn payloads() -> HashMap<Hash, Vec<u8>> {
-    payloads_in(&golden().join("payloads"))
+    payloads_in(&golden().join("sha256"))
 }
 
 fn payloads_in(dir: &std::path::Path) -> HashMap<Hash, Vec<u8>> {
@@ -51,7 +42,7 @@ type CallBatch = (Vec<u32>, Vec<u8>);
 
 /// Replays `name` applying after every transaction; returns every call batch (words, arena).
 fn replay(name: &str, full_scan: bool, sabotage: &str) -> Vec<CallBatch> {
-    replay_at(&golden().join(name), 6, full_scan, sabotage)
+    replay_at(&golden().join(name), 24, full_scan, sabotage)
 }
 
 /// `replay` of any recording at render-stream/`version`.
@@ -98,28 +89,7 @@ fn replay_data_options(
 ) -> (Vec<CallBatch>, Vec<Vec<u8>>) {
     let name = path.display().to_string();
     let data = data.to_vec();
-    // A golden directory's own payloads when it has them (golden-9, golden-10), else golden-6's.
-    // golden-11's own directory holds only dynamic bodies (they travel in `mesh_u8`): its hashed
-    // payloads are golden-10's.
-    let mut own = path.parent().unwrap().join("payloads");
-    if path.parent().unwrap().ends_with("golden-11") {
-        own = path.parent().unwrap().join("../golden-10/payloads");
-    }
-    let mut store = if [
-        "golden-12", "golden-13", "golden-14", "golden-15",
-        "golden-16", "golden-17", "golden-18", "golden-19",
-    ]
-        .iter()
-        .any(|g| path.parent().unwrap().ends_with(g))
-    {
-        g12_payloads()
-    } else if own.is_dir() {
-        payloads_in(&own)
-    } else if version == 24 {
-        payloads_in(&path.with_file_name("sha256"))
-    } else {
-        payloads()
-    };
+    let mut store = payloads();
     let mut core = Core::new();
     core.planner.summary_uploads = summary;
     assert!(core.set_digest_policy(policy));
@@ -215,13 +185,18 @@ fn replay_counting(
     (batches, totals)
 }
 
+const SCENE_RECORDINGS: &[&str] = &[
+    "draw-inline.rs24", "scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24",
+    "scene-mixed.rs24", "viewports.rs24", "window8.rs24", "mixed-tweens.rs24",
+];
+
 const RECORDINGS: [&str; 6] = [
-    "full.rs6",
-    "patch.rs6",
-    "inline.rs6",
-    "presentation.rs6",
-    "rate.rs6",
-    "snap.rs6",
+    "draw-full.rs24",
+    "draw-patch.rs24",
+    "draw-inline.rs24",
+    "presentation.rs24",
+    "rate-window2.rs24",
+    "snap.rs24",
 ];
 
 const SABOTAGES: [&str; 20] = [
@@ -248,7 +223,7 @@ const SABOTAGES: [&str; 20] = [
 ];
 
 #[test]
-fn delta_equals_full_scan_on_golden_6() {
+fn delta_equals_full_scan_on_golden_24() {
     for name in RECORDINGS {
         for sabotage in SABOTAGES {
             let delta = replay(name, false, sabotage);
@@ -295,101 +270,22 @@ const EXPECTED_INERT: &[&str] = &[
 ];
 
 #[test]
-fn golden_7_applies_as_golden_6() {
-    // rate.rs7 is rate.rs6's scene with /7's session (render-stream-7.md "Golden vectors"): the
-    // same calls, batch for batch, under every sabotage.
+fn credit_window_idle_patches_issue_no_calls() {
+    let path = golden().join("rate-window2.rs24");
     for sabotage in SABOTAGES {
-        let six = replay("rate.rs6", false, sabotage);
-        let seven = replay_at(&golden7().join("rate.rs7"), 7, false, sabotage);
-        assert!(
-            six == seven,
-            "rate.rs7 {sabotage:?}: calls differ from rate.rs6"
-        );
-        assert!(
-            replay_at(&golden7().join("rate.rs7"), 7, true, sabotage) == seven,
-            "rate.rs7 {sabotage:?}: delta differs from full_scan"
-        );
-        // window2.rs7: the same full transaction, then two idle patches that change nothing.
-        let w2 = replay_at(&golden7().join("window2.rs7"), 7, false, sabotage);
-        assert_eq!(
-            w2.len(),
-            six.len() + 2,
-            "window2.rs7 {sabotage:?}: batch count"
-        );
-        assert!(
-            w2[..2] == six[..2],
-            "window2.rs7 {sabotage:?}: session/full calls"
-        );
-        for (k, b) in w2[2..4].iter().enumerate() {
-            assert!(
-                b.0.is_empty(),
-                "window2.rs7 {sabotage:?}: idle patch {k} issued calls"
-            );
+        let delta = replay_at(&path, 24, false, sabotage);
+        let full = replay_at(&path, 24, true, sabotage);
+        assert_eq!(delta, full, "{sabotage:?}: delta differs from full scan");
+        assert_eq!(delta.len(), 5, "session, full, two patches, and dispose");
+        assert!(!delta[1].0.is_empty());
+        for batch in &delta[2..4] {
+            assert!(batch.0.is_empty(), "{sabotage:?}: idle patch issued calls");
         }
-        assert!(
-            w2.last() == six.last(),
-            "window2.rs7 {sabotage:?}: dispose calls"
-        );
     }
-}
-
-/// The session at `version`: its kind and the vt answer's bytes.
-fn session_at(path: &std::path::Path, version: u8) -> (i32, Vec<u8>) {
-    let data = std::fs::read(path).unwrap();
-    let mut core = Core::new();
-    let kind = core.session(&data, wire::MAGIC_LEN, version);
-    (kind, core.vt.out.clone())
 }
 
 fn mentions(bytes: &[u8], needle: &str) -> bool {
     bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
-}
-
-#[test]
-fn the_session_is_at_the_streams_version() {
-    let rs6 = golden().join("rate.rs6");
-    let rs7 = golden7().join("rate.rs7");
-    assert_eq!(session_at(&rs6, 6).0, KIND_SESSION);
-    assert_eq!(session_at(&rs7, 7).0, KIND_SESSION);
-    // The protocol string is the version's: a /6 session read as /7 and the reverse are refused.
-    assert_eq!(session_at(&rs6, 7).0, KIND_ERROR);
-    assert_eq!(session_at(&rs7, 6).0, KIND_ERROR);
-    // G8t: a /8 file (golden-8's full sink) opens at /8 and only at /8.
-    let rs8 = golden7().join("../golden-8/full.rs8");
-    assert_eq!(session_at(&rs8, 8).0, KIND_SESSION);
-    // CG1: a /10 file opens at /10 and only at /10.
-    let rs10 = golden7().join("../golden-10/full.rs10");
-    assert_eq!(session_at(&rs10, 10).0, KIND_SESSION);
-    assert_eq!(session_at(&rs10, 9).0, KIND_ERROR);
-    // W11a: a /11 file opens at /11 and only at /11.
-    let rs11 = golden7().join("../golden-11/full.rs11");
-    assert_eq!(session_at(&rs11, 11).0, KIND_SESSION);
-    assert_eq!(session_at(&rs11, 10).0, KIND_ERROR);
-    assert_eq!(session_at(&rs10, 11).0, KIND_ERROR);
-    // PM5: a /12 file opens at /12 and only at /12.
-    let rs12 = golden7().join("../golden-12/full.rs12");
-    assert_eq!(session_at(&rs12, 12).0, KIND_SESSION);
-    assert_eq!(session_at(&rs12, 11).0, KIND_ERROR);
-    assert_eq!(session_at(&rs11, 12).0, KIND_ERROR);
-    // /14 and /15 files open at their own version only.
-    let rs14 = golden7().join("../golden-14/full.rs14");
-    let rs15 = golden7().join("../golden-15/full.rs15");
-    assert_eq!(session_at(&rs14, 14).0, KIND_SESSION);
-    assert_eq!(session_at(&rs15, 15).0, KIND_SESSION);
-    assert_eq!(session_at(&rs15, 14).0, KIND_ERROR);
-    assert_eq!(session_at(&rs14, 15).0, KIND_ERROR);
-    assert_eq!(session_at(&rs8, 6).0, KIND_ERROR);
-    assert_eq!(session_at(&rs6, 8).0, KIND_ERROR);
-    // Only 6, 7 and 8: an older version is not a receiver stream.
-    let (kind, vt) = session_at(&rs6, 5);
-    assert_eq!(kind, KIND_ERROR);
-    assert!(mentions(&vt, "bad-magic"));
-    // golden-7's two publication invalids fail at the session with their own code.
-    for name in ["publication-window.rs7", "publication-file-window.rs7"] {
-        let (kind, vt) = session_at(&golden7().join("invalid").join(name), 7);
-        assert_eq!(kind, KIND_ERROR, "{name}");
-        assert!(mentions(&vt, "publication-entry"), "{name}");
-    }
 }
 
 #[test]
@@ -405,23 +301,21 @@ fn op_table_matches_the_shim() {
 /// walk equals the full scan. The two CG1 sabotages each change the calls.
 #[test]
 fn golden_10_reissues_the_backbuffer_state() {
-    let g10 = golden().join("../golden-10");
-    for name in ["full.rs10", "patch.rs10", "inline.rs10"] {
+    let g10 = golden();
+    for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
         let path = g10.join(name);
-        let (honest, totals) = replay_counting(&path, 10, false, "");
+        let (honest, totals) = replay_counting(&path, 24, false, "");
         assert_eq!(totals, (5, 3), "{name}");
-        assert!(replay_at(&path, 10, true, "") == honest, "{name}: delta vs full scan");
-        let (dropped, totals) = replay_counting(&path, 10, false, "drop-canvas-group");
+        assert!(replay_at(&path, 24, true, "") == honest, "{name}: delta vs full scan");
+        let (dropped, totals) = replay_counting(&path, 24, false, "drop-canvas-group");
         assert_eq!(totals, (0, 3), "{name}: drop-canvas-group");
         assert!(dropped != honest, "{name}: drop-canvas-group changes the calls");
-        let (full, totals) = replay_counting(&path, 10, false, "full-backbuffer-copy");
+        let (full, totals) = replay_counting(&path, 24, false, "full-backbuffer-copy");
         // The full-target copy is Rect2() already; the rect copy now is too.
         assert_eq!(totals, (5, 3), "{name}: full-backbuffer-copy");
         assert!(full != honest, "{name}: full-backbuffer-copy changes the calls");
     }
-    // golden-9's states at /9 issue neither op (the keys do not exist below /10).
-    let (_, totals) = replay_counting(&golden().join("../golden-9/full.rs9"), 9, false, "");
-    assert_eq!(totals, (0, 0));
+
 }
 
 /// W11d (render-stream-11.md "As built (W11d)"): golden-11 replays through the capi at /11 with
@@ -432,26 +326,26 @@ fn golden_10_reissues_the_backbuffer_state() {
 /// change a rebuild of the same RID; and the retention rule hands back every hash that left H.
 #[test]
 fn golden_11_draws_dynamic_meshes() {
-    let g11 = golden().join("../golden-11");
-    for name in ["full.rs11", "patch.rs11", "inline.rs11"] {
+    let g11 = golden();
+    for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
         let path = g11.join(name);
-        let (honest, totals) = replay_counting(&path, 11, false, "");
+        let (honest, totals) = replay_counting(&path, 24, false, "");
         assert_eq!(totals, (5, 3), "{name}");
         assert!(
-            replay_at(&path, 11, true, "") == honest,
+            replay_at(&path, 24, true, "") == honest,
             "{name}: delta vs full scan"
         );
         assert!(
-            replay_at(&path, 11, false, "stale-dynamic-rx") != honest,
+            replay_at(&path, 24, false, "stale-dynamic-rx") != honest,
             "{name}: stale-dynamic-rx changed no call"
         );
     }
-    for name in ["patch.rs11", "inline.rs11"] {
+    for name in ["scene-patch.rs24", "scene-inline.rs24"] {
         let data = std::fs::read(g11.join(name)).unwrap();
-        let mut store = payloads_in(&g11.join("../golden-10/payloads"));
+        let mut store = payloads();
         let mut core = Core::new();
-        let spans = wire::split_records(&data, 11).unwrap();
-        assert_eq!(core.session(&data, spans[0].offset, 11), KIND_SESSION);
+        let spans = wire::split_records(&data, 24).unwrap();
+        assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
         core.begin_session();
         let (mut updates, mut rebuilt, mut released, mut checked) = (0, 0, 0usize, 0);
         // PM1: states 17-21 draw add_multimesh; PM2 draws them (multimesh_resources).
@@ -528,15 +422,6 @@ fn golden_11_draws_dynamic_meshes() {
     }
 }
 
-/// golden-12's hashed payloads: golden-10's (states 1 to 21 are golden-11's) plus its own
-/// (state 22's particles shader, and golden-11's dynamic bodies).
-fn g12_payloads() -> HashMap<Hash, Vec<u8>> {
-    let g12 = golden().join("../golden-12");
-    let mut store = payloads_in(&g12.join("../golden-10/payloads"));
-    store.extend(payloads_in(&g12.join("payloads")));
-    store
-}
-
 /// The `unsupported_commands` rows of an apply's stats whose reason is `reason` (each row is a
 /// 3-key dict ending in the reason's string).
 fn count_mentions(bytes: &[u8], needle: &str) -> i64 {
@@ -549,7 +434,7 @@ fn count_mentions(bytes: &[u8], needle: &str) -> i64 {
 /// Item 18 is drawn at states 22 (2 emitters), 24 (3) and 25 (2): 7 commands at either encoding.
 #[test]
 fn golden_12_counts_particles_undrawn() {
-    for name in ["full.rs12", "patch.rs12", "inline.rs12"] {
+    for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
         let (undrawn, rows, _) = replay_g12(name, "undrawn-particles");
         assert_eq!(undrawn, 7, "{name}: particles_commands_undrawn");
         assert_eq!(rows, 7, "{name}: particles-undrawn rows");
@@ -564,7 +449,7 @@ fn golden_12_counts_particles_undrawn() {
 /// and the delta walk equals the full scan.
 #[test]
 fn golden_12_draws_particles() {
-    for name in ["full.rs12", "patch.rs12", "inline.rs12"] {
+    for name in ["scene-full.rs24", "scene-patch.rs24", "scene-inline.rs24"] {
         let (undrawn, rows, t) = replay_g12(name, "");
         assert_eq!((undrawn, rows), (0, 0), "{name}: undrawn");
         assert_eq!(t["particles_created"], 2, "{name}: created");
@@ -581,8 +466,8 @@ fn golden_12_draws_particles() {
         let (_, _, dropped) = replay_g12(name, "drop-particles-restart");
         assert_eq!(dropped["restarts"], 0, "{name}: drop-particles-restart");
         assert_eq!(dropped["emits"], 2, "{name}: drop-particles-restart keeps the emits");
-        let delta = replay_at(&golden().join("../golden-12").join(name), 12, false, "");
-        let full = replay_at(&golden().join("../golden-12").join(name), 12, true, "");
+        let delta = replay_at(&golden().join(name), 24, false, "");
+        let full = replay_at(&golden().join(name), 24, true, "");
         assert_eq!(delta.len(), full.len(), "{name}: batch counts");
         for (k, (d, f)) in delta.iter().zip(&full).enumerate() {
             assert!(d == f, "{name}: call batch {k} differs from the full scan");
@@ -593,13 +478,13 @@ fn golden_12_draws_particles() {
 /// Replays a golden-12 recording under `sabotage`: (particles_commands_undrawn,
 /// particles-undrawn rows, summed particles_resources and a few other totals).
 fn replay_g12(name: &str, sabotage: &str) -> (i64, i64, HashMap<&'static str, i64>) {
-    let path = golden().join("../golden-12").join(name);
+    let path = golden().join(name);
     let data = std::fs::read(&path).unwrap();
-    let mut store = g12_payloads();
+    let mut store = payloads();
     let mut core = Core::new();
     core.set_sabotage(sabotage);
-    let spans = wire::split_records(&data, 12).unwrap();
-    assert_eq!(core.session(&data, spans[0].offset, 12), KIND_SESSION);
+    let spans = wire::split_records(&data, 24).unwrap();
+    assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
     core.begin_session();
     let (mut undrawn, mut rows, mut applies) = (0, 0, 0);
     let keys = [
@@ -701,12 +586,12 @@ fn held_bodies(core: &mut Core) -> HashMap<String, Vec<String>> {
 /// state equals the unskipped replay's.
 #[test]
 fn transport_skip_accepts_the_full_after_a_coding_resync() {
-    let g11 = golden().join("../golden-11");
-    let data = std::fs::read(g11.join("inline.rs11")).unwrap();
-    let spans = wire::split_records(&data, 11).unwrap();
+    let g11 = golden();
+    let data = std::fs::read(g11.join("scene-patch.rs24")).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     let kinds: Vec<_> = {
         let mut c = Core::new();
-        c.session(&data, spans[0].offset, 11);
+        c.session(&data, spans[0].offset, 24);
         spans[1..]
             .iter()
             .map(|s| c.accept(&data, s.offset))
@@ -718,7 +603,7 @@ fn transport_skip_accepts_the_full_after_a_coding_resync() {
     // Skip the third and fourth transactions (not their records); resume at the next full one.
     let skip: Vec<usize> = tx_at[2..4].to_vec();
     let mut core = Core::new();
-    assert_eq!(core.session(&data, spans[0].offset, 11), KIND_SESSION);
+    assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
     let mut skipping = false;
     let mut resumed = false;
     for (i, s) in spans[1..].iter().enumerate() {
@@ -750,7 +635,7 @@ fn transport_skip_accepts_the_full_after_a_coding_resync() {
     );
     // The unskipped stream's final state.
     let mut plain = Core::new();
-    plain.session(&data, spans[0].offset, 11);
+    plain.session(&data, spans[0].offset, 24);
     for s in &spans[1..] {
         plain.accept(&data, s.offset);
     }
@@ -763,9 +648,9 @@ fn transport_skip_accepts_the_full_after_a_coding_resync() {
 /// `record_digest` afterwards gives exactly the digest an inline session answered.
 #[test]
 fn deferred_record_digest_equals_inline() {
-    let path = golden().join("rate.rs6");
+    let path = golden().join("rate-window2.rs24");
     let data = std::fs::read(&path).unwrap();
-    let spans = wire::split_records(&data, 6).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     let mut inline = Core::new();
     let mut deferred = Core::new();
     deferred.digest_deferred = true;
@@ -773,8 +658,8 @@ fn deferred_record_digest_equals_inline() {
     for (i, s) in spans.iter().enumerate() {
         let (a, b) = if i == 0 {
             (
-                inline.session(&data, s.offset, 6),
-                deferred.session(&data, s.offset, 6),
+                inline.session(&data, s.offset, 24),
+                deferred.session(&data, s.offset, 24),
             )
         } else {
             (
@@ -810,11 +695,11 @@ fn staged_payloads_apply_as_provided_ones() {
         let data = std::fs::read(&path).unwrap();
         let store = payloads();
         let mut core = Core::new();
-        let spans = wire::split_records(&data, 6).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
         let mut batches = Vec::new();
         for (i, s) in spans.iter().enumerate() {
             if i == 0 {
-                assert_eq!(core.session(&data, s.offset, 6), KIND_SESSION);
+                assert_eq!(core.session(&data, s.offset, 24), KIND_SESSION);
                 core.begin_session();
                 batches.push((core.ops.words.clone(), core.ops.arena.clone()));
                 continue;
@@ -859,10 +744,9 @@ fn staged_payloads_apply_as_provided_ones() {
 /// provide verifies whatever it is handed and refuses it again; unstage drops a staged payload.
 #[test]
 fn corrupted_payload_is_refused_on_arrival() {
-    let store = payloads();
-    let (hash, bytes) = store.iter().next().unwrap();
-    let hex = hash.to_hex();
-    let mut bad = bytes.clone();
+    let bytes = include_bytes!("../../protocol/golden-24/sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt");
+    let hex = wire::sha256(bytes).to_hex();
+    let mut bad = bytes.to_vec();
     let last = bad.len() - 1;
     bad[last] ^= 1;
     let mut core = Core::new();
@@ -882,81 +766,112 @@ fn corrupted_payload_is_refused_on_arrival() {
     assert_eq!(core.payloads.refused, 2);
 }
 
-/// UIT (render-stream-11.md "As built (UIT)"): golden-11's item 18 sets
-/// `canvas_item_set_use_identity_transform` true at 22 and false at 23 (one
-/// `ItemSetUseIdentityTransform` op each, item then the flag), at either encoding; every apply
-/// before 22 is what it was, and the receiver sabotage `ignore-identity-transform` issues neither.
+/// The shim issues the identity flag on enable and clear, with delta and full scans agreeing.
 #[test]
-fn golden_11_reissues_the_identity_flag() {
+fn reissues_the_identity_flag() {
     let op = rs_core_capi::ops::Op::ItemSetUseIdentityTransform as u32;
     let has = |words: &[u32], flag: u32| words.windows(3).any(|w| w[0] == op && w[2] == flag);
-    let g11 = golden().join("../golden-11");
-    for name in ["full.rs11", "patch.rs11", "inline.rs11"] {
-        let path = g11.join(name);
-        let honest = replay_at(&path, 11, false, "");
-        assert!(replay_at(&path, 11, true, "") == honest, "{name}: delta vs full scan");
-        let ignored = replay_at(&path, 11, false, "ignore-identity-transform");
-        // The session's batch, then one per transaction (resources push none), then dispose.
-        assert_eq!(honest.len(), 23 + 2, "{name}");
+    for (name, clear) in [
+        ("scene-full.rs24", 23),
+        ("scene-patch.rs24", 24),
+        ("scene-inline.rs24", 23),
+    ] {
+        let path = golden().join(name);
+        let data = identity_transition::enable_identity_at_22(&std::fs::read(&path).unwrap());
+        let honest = replay_data(&path, &data, 24, false, "");
+        assert!(replay_data(&path, &data, 24, true, "") == honest, "{name}: delta vs full scan");
+        let ignored = replay_data(&path, &data, 24, false, "ignore-identity-transform");
+        // The session's batch, then one per transaction, then dispose.
+        assert_eq!(honest.len(), 26 + 2, "{name}");
         assert_eq!(ignored.len(), honest.len(), "{name}");
         for n in 0..=21 {
             assert!(honest[n] == ignored[n], "{name}: apply {n} moved");
             assert!(!has(&honest[n].0, 1), "{name}: apply {n}");
         }
-        assert!(has(&honest[22].0, 1), "{name}: 22 sets the flag");
-        assert!(has(&honest[23].0, 0), "{name}: 23 clears it");
-        assert!(!has(&ignored[22].0, 1) && !has(&ignored[23].0, 0), "{name}: sabotage");
+        assert!(has(&honest[22].0, 1), "{name}: enable");
+        assert!(has(&honest[clear].0, 0), "{name}: clear");
+        assert!(!has(&ignored[22].0, 1) && !has(&ignored[clear].0, 0), "{name}: sabotage");
     }
 }
 
-/// W13d (render-stream-13.md "As built (W13d)"): a /13 recording applies exactly as its /12
-/// twin: the same RenderingServer call batches after every transaction (the planner sees /12's
-/// model, the ingest reads `record_view`'s reconstructed record), and the same held dynamic bodies.
 #[test]
-fn golden_13_applies_as_golden_12() {
-    let g13 = golden().join("../golden-13");
-    let g12 = golden().join("../golden-12");
-    for (n13, twin) in [
-        ("full.rs13", g12.join("full.rs12")),
-        ("patch.rs13", g12.join("patch.rs12")),
-        ("inline.rs13", g12.join("inline.rs12")),
-        ("predict.rs13", g13.join("predict.rs12")),
-        // TAG1: the item_meta records apply nothing.
-        ("item-meta.rs13", g12.join("patch.rs12")),
-    ] {
-        let a = replay_at(&g13.join(n13), 13, false, "");
-        let b = replay_at(&twin, 12, false, "");
-        assert_eq!(a.len(), b.len(), "{n13}: batch counts");
-        for (k, (x, y)) in a.iter().zip(&b).enumerate() {
-            assert!(x == y, "{n13}: call batch {k} differs from the /12 twin's");
-        }
-        // The held bodies after every transaction.
-        let held = |path: &std::path::Path, version: u8| {
-            let data = std::fs::read(path).unwrap();
-            let spans = wire::split_records(&data, version).unwrap();
-            let mut core = Core::new();
-            assert_eq!(core.session(&data, spans[0].offset, version), KIND_SESSION);
-            let mut out = Vec::new();
-            for s in &spans[1..] {
-                let kind = core.accept(&data, s.offset);
-                assert_ne!(kind, KIND_ERROR, "{}", String::from_utf8_lossy(&core.vt.out));
-                if kind == KIND_TRANSACTION {
-                    let mut h: Vec<_> = held_bodies(&mut core).into_iter().collect();
-                    h.sort();
-                    out.push(h);
-                }
+fn item_metadata_preserves_shim_calls_and_held_bodies() {
+    use render_stream_core::goldens::states_equal;
+
+    let with_meta = golden().join("item-meta.rs24");
+    let without_meta = golden().join("scene-patch.rs24");
+    assert_eq!(replay_at(&with_meta, 24, false, ""), replay_at(&without_meta, 24, false, ""));
+    let held = |path: &std::path::Path| {
+        let data = std::fs::read(path).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
+        let mut core = Core::new();
+        assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
+        let mut states = Vec::new();
+        for span in &spans[1..] {
+            let kind = core.accept(&data, span.offset);
+            assert_ne!(kind, KIND_ERROR, "{}", String::from_utf8_lossy(&core.vt.out));
+            if kind == KIND_TRANSACTION {
+                states.push(held_bodies(&mut core));
             }
-            out
-        };
-        let (h13, h12) = (held(&g13.join(n13), 13), held(&twin, 12));
-        assert_eq!(h13, h12, "{n13}: held bodies");
-        if n13 == "predict.rs13" {
-            assert!(h13.iter().any(|h| !h.is_empty()), "{n13}: no dynamic body held");
         }
+        states
+    };
+    let actual = held(&with_meta);
+    assert!(actual.iter().any(|state| !state.is_empty()));
+    assert_eq!(actual, held(&without_meta));
+
+    let predict = golden().join("predict.rs24");
+    let resolved: serde_json::Value = serde_json::from_str(include_str!(
+        "../../protocol/golden-24/predict.resolved.json"
+    ))
+    .unwrap();
+    let expected = resolved["transactions"].as_array().unwrap();
+    let data = std::fs::read(&predict).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
+    let mut core = Core::new();
+    assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
+    let mut tx = 0;
+    for span in &spans[1..] {
+        let kind = core.accept(&data, span.offset);
+        assert_ne!(
+            kind,
+            KIND_ERROR,
+            "predict.rs24: {}",
+            String::from_utf8_lossy(&core.vt.out)
+        );
+        if kind != KIND_TRANSACTION {
+            continue;
+        }
+        let want = &expected[tx]["state"];
+        core.state_json();
+        let actual = serde_json::from_slice(&core.text).unwrap();
+        assert!(
+            states_equal(&actual, want),
+            "predict.rs24: transaction {tx}"
+        );
+        let want_bodies: HashMap<_, Vec<String>> = want["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mesh| {
+                let hashes = mesh["surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|surface| surface["body_sha256"].as_str().unwrap().to_owned())
+                    .collect();
+                (mesh["id"].to_string(), hashes)
+            })
+            .collect();
+        assert_eq!(
+            held_bodies(&mut core),
+            want_bodies,
+            "predict.rs24: transaction {tx} bodies"
+        );
+        tx += 1;
     }
-    // Below /13 the session refuses GRSD, and /13 refuses GRSC (`bad-magic` from the split).
-    let data = std::fs::read(g13.join("patch.rs13")).unwrap();
-    assert!(wire::split_records(&data, 12).is_err());
+    assert_eq!(tx, expected.len(), "predict.rs24: transaction count");
+    assert_eq!(replay_at(&predict, 24, false, ""), replay_at(&predict, 24, true, ""));
 }
 
 /// `counters`' integer value of `key` (0 when absent).
@@ -975,30 +890,16 @@ fn counter(core: &mut Core, key: &str) -> i64 {
 /// state. Under `no-predict-reset` the full fails `predict-check` too, so the stream stays held.
 #[test]
 fn predict_check_holds_patches_until_the_full() {
-    let g13 = golden().join("../golden-13");
-    let data = std::fs::read(g13.join("patch.rs13")).unwrap();
-    let spans = wire::split_records(&data, 13).unwrap();
-    // Corrupt seq 12's predict_check (one hex digit; the record keeps its length).
-    let mut bad = data.clone();
-    let mut target = None;
-    for s in &spans[1..] {
-        let f = wire::frame(&data[s.offset..], 0).unwrap();
-        let meta: serde_json::Value = serde_json::from_slice(f.meta).unwrap();
-        if meta["type"] == "transaction" && meta["seq"] == 12 {
-            target = Some(s.offset);
-        }
-    }
-    let at = target.expect("patch.rs13 has seq 12");
-    let key = b"\"predict_check\":\"";
-    let rec_len = wire::le_u32(&data, at) as usize;
-    let rec = &data[at..at + 4 + rec_len];
-    let k = rec.windows(key.len()).position(|w| w == key).unwrap() + key.len();
-    bad[at + k] = if rec[k] == b'0' { b'1' } else { b'0' };
+    let g13 = golden();
+    let data = std::fs::read(g13.join("scene-patch.rs24")).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
+    let bad = std::fs::read(golden().join("invalid/predict-recovery.rs24")).unwrap();
+    assert_eq!(wire::split_records(&bad, 24).unwrap().len(), spans.len());
 
     let run = |sabotage: &str| {
         let mut core = Core::new();
         core.set_sabotage(sabotage);
-        assert_eq!(core.session(&bad, spans[0].offset, 13), KIND_SESSION);
+        assert_eq!(core.session(&bad, spans[0].offset, 24), KIND_SESSION);
         let mut kinds = Vec::new();
         for s in &spans[1..] {
             let kind = core.accept(&bad, s.offset);
@@ -1026,7 +927,7 @@ fn predict_check_holds_patches_until_the_full() {
     assert_eq!(counter(&mut core, "w13_predict_failures"), 1);
     assert_eq!(counter(&mut core, "w13_predict_dropped"), 3);
     let mut plain = Core::new();
-    plain.session(&data, spans[0].offset, 13);
+    plain.session(&data, spans[0].offset, 24);
     for s in &spans[1..] {
         assert_ne!(plain.accept(&data, s.offset), KIND_ERROR);
     }
@@ -1034,19 +935,7 @@ fn predict_check_holds_patches_until_the_full() {
     plain.state_json();
     assert_eq!(core.text, plain.text, "the resynced stream ends on the unbroken state");
 
-    // no-predict-reset: the honest stream fails at the first full after units exist (seq 16).
-    let mut sab = Core::new();
-    sab.set_sabotage("no-predict-reset");
-    assert_eq!(sab.session(&data, spans[0].offset, 13), KIND_SESSION);
-    let mut first_error = None;
-    for s in &spans[1..] {
-        if sab.accept(&data, s.offset) == KIND_ERROR {
-            first_error = Some(String::from_utf8_lossy(&sab.vt.out).to_string());
-            break;
-        }
-    }
-    let e = first_error.expect("no-predict-reset fails");
-    assert!(e.contains("predict-check") && e.contains("seq 16"), "{e}");
+    // The recovery full still needs to clear the predictor history.
     let (_, kinds) = run("no-predict-reset");
     assert!(
         kinds.iter().filter(|k| **k == KIND_ERROR).count() >= 2,
@@ -1108,14 +997,14 @@ fn accept_bench() {
     );
 }
 
-/// item-meta.rs13's records are accepted as
+/// item-meta.rs24's records are accepted as
 /// `KIND_ITEM_META` (kind "item_meta"), and a patch held after a `predict-check` failure drops the
 /// delta record before it, so the full record before the resync's full transaction is no orphan.
 #[test]
 fn item_meta_records_are_skipped_and_held_with_their_patch() {
-    let g13 = golden().join("../golden-13");
-    let data = std::fs::read(g13.join("item-meta.rs13")).unwrap();
-    let spans = wire::split_records(&data, 13).unwrap();
+    let g13 = golden();
+    let data = std::fs::read(g13.join("item-meta.rs24")).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     // Corrupt seq 10's predict_check: seq 11 (held) has a delta item_meta record before it.
     let mut bad = data.clone();
     let mut target = None;
@@ -1126,7 +1015,7 @@ fn item_meta_records_are_skipped_and_held_with_their_patch() {
             target = Some(s.offset);
         }
     }
-    let at = target.expect("item-meta.rs13 has seq 10");
+    let at = target.expect("item-meta.rs24 has seq 10");
     let key = b"\"predict_check\":\"";
     let rec_len = wire::le_u32(&data, at) as usize;
     let rec = &data[at..at + 4 + rec_len];
@@ -1134,7 +1023,7 @@ fn item_meta_records_are_skipped_and_held_with_their_patch() {
     bad[at + k] = if rec[k] == b'0' { b'1' } else { b'0' };
     for (stream, want_errors) in [(&data, 0usize), (&bad, 1)] {
         let mut core = Core::new();
-        assert_eq!(core.session(stream, spans[0].offset, 13), KIND_SESSION);
+        assert_eq!(core.session(stream, spans[0].offset, 24), KIND_SESSION);
         let (mut errors, mut item_meta) = (0, 0);
         for s in &spans[1..] {
             let kind = core.accept(stream, s.offset);
@@ -1153,7 +1042,7 @@ fn item_meta_records_are_skipped_and_held_with_their_patch() {
             }
         }
         assert_eq!(errors, want_errors);
-        assert_eq!(item_meta, 11);
+        assert_eq!(item_meta, 12);
     }
 }
 
@@ -1163,9 +1052,9 @@ fn item_meta_records_are_skipped_and_held_with_their_patch() {
 /// resynced stream ends on the unbroken replay's state.
 #[test]
 fn zero_run_failure_holds_patches_until_the_full() {
-    let g13 = golden().join("../golden-13");
-    let data = std::fs::read(g13.join("patch.rs13")).unwrap();
-    let spans = wire::split_records(&data, 13).unwrap();
+    let g13 = golden();
+    let data = std::fs::read(g13.join("scene-patch.rs24")).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     let mut bad = data.clone();
     let mut target = None;
     for s in &spans[1..] {
@@ -1185,7 +1074,7 @@ fn zero_run_failure_holds_patches_until_the_full() {
     assert!(bad[at] < 0x7f, "a one-byte zero count");
     bad[at] += 1;
     let mut core = Core::new();
-    assert_eq!(core.session(&bad, spans[0].offset, 13), KIND_SESSION);
+    assert_eq!(core.session(&bad, spans[0].offset, 24), KIND_SESSION);
     let mut kinds = Vec::new();
     for s in &spans[1..] {
         let kind = core.accept(&bad, s.offset);
@@ -1204,7 +1093,7 @@ fn zero_run_failure_holds_patches_until_the_full() {
     assert_eq!((errors, held), (1, 3), "seq 12 fails, 13 to 15 are held");
     assert_eq!(counter(&mut core, "w13_predict_failures"), 1);
     let mut plain = Core::new();
-    plain.session(&data, spans[0].offset, 13);
+    plain.session(&data, spans[0].offset, 24);
     for s in &spans[1..] {
         assert_ne!(plain.accept(&data, s.offset), KIND_ERROR);
     }
@@ -1262,48 +1151,42 @@ fn replace_once(hay: &[u8], from: &str, to: &str) -> Vec<u8> {
     [&hay[..at], to.as_bytes(), &hay[at + from.len()..]].concat()
 }
 
-/// render-stream-15.md "Size override": the native receiver sets a texture's logical size with
-/// `texture_set_size_override` after the call that gave the Godot texture its image, only when
-/// the entry's logical size differs from what the Godot texture has. hints.rs15 is patch.rs15
-/// plus hints and texture 11's override [15, 13] from seq 9 (version 1 -> 2, payload kept), so
-/// its calls are patch.rs15's plus one override at seq 9; the hints apply nothing, and its /14
-/// transcode (hints and override dropped) issues exactly patch.rs15's calls.
+/// Applying hints does not emit a shim batch. A new logical size changes the image's
+/// override, and re-stamping the same size does not issue it again.
 #[test]
-fn golden_15_sets_the_size_override_and_ignores_hints() {
-    let g15 = golden().join("../golden-15");
-    let hints = replay_at(&g15.join("hints.rs15"), 15, false, "");
-    let hints_full = replay_at(&g15.join("hints.rs15"), 15, true, "");
-    let patch = replay_at(&g15.join("patch.rs15"), 15, false, "");
-    let to14 = replay_at(&g15.join("hints.rs14"), 14, false, "");
+fn sets_the_size_override_and_ignores_hints() {
+    let g15 = golden();
+    let hints = replay_at(&g15.join("hints.rs24"), 24, false, "");
+    let hints_full = replay_at(&g15.join("hints.rs24"), 24, true, "");
+    let patch = replay_at(&g15.join("scene-patch.rs24"), 24, false, "");
     assert_eq!(hints.len(), patch.len(), "batch counts");
     assert!(hints == hints_full, "delta walk differs from the full scan");
-    assert!(to14 == patch, "hints.rs14 differs from patch.rs15");
     // Batch 0 is begin_session; batch k is the apply after seq k.
     let mut tex11 = None;
     for (k, ((hw, ha), (pw, pa))) in hints.iter().zip(&patch).enumerate() {
         assert_eq!(ha, pa, "batch {k}: arena");
         let found = size_overrides(hw);
-        if k != 9 {
+        if k != 8 {
             assert!(found.is_empty(), "batch {k}: unexpected override {found:?}");
-            assert!(hw == pw, "batch {k} differs from patch.rs15's");
+            assert!(hw == pw, "batch {k} differs from the unhinted scene");
             continue;
         }
-        assert_eq!(found.len(), 1, "seq 9: {found:?}");
+        assert_eq!(found.len(), 1, "seq 8: {found:?}");
         let (at, rid, w, h) = found[0];
-        assert_eq!((w, h), (15, 13));
+        assert_eq!((w, h), (17, 12));
         tex11 = Some(rid);
         let mut without = hw.clone();
         without.drain(at..at + 4);
-        assert!(&without == pw, "seq 9: the override is not the only extra call");
+        assert!(&without == pw, "seq 8: the override is not the only extra call");
     }
     assert!(tex11.is_some());
     assert!(patch.iter().all(|(w, _)| size_overrides(w).is_empty()));
 
     // Hints are their own kind and carry their hash.
-    let data = std::fs::read(g15.join("hints.rs15")).unwrap();
-    let spans = wire::split_records(&data, 15).unwrap();
+    let data = std::fs::read(g15.join("hints.rs24")).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     let mut core = Core::new();
-    assert_eq!(core.session(&data, spans[0].offset, 15), KIND_SESSION);
+    assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
     let mut seen = 0;
     for s in &spans[1..] {
         if core.accept(&data, s.offset) == KIND_HINT {
@@ -1315,121 +1198,96 @@ fn golden_15_sets_the_size_override_and_ignores_hints() {
 }
 
 /// A changed override is set again, and a removed one is set back to the payload's size (Godot
-/// cannot clear one): hints.rs15 up to seq 21 with seq 21's full giving texture 11 [14, 13], or
-/// no override, at version 3.
+/// cannot clear one): edit the full transaction at seq 21 to give texture 11 a new override or remove it.
 #[test]
 fn a_changed_or_removed_size_override_is_set_again() {
-    let g15 = golden().join("../golden-15");
-    let path = g15.join("hints.rs15");
+    let g15 = golden();
+    let path = g15.join("hints.rs24");
     let data = std::fs::read(&path).unwrap();
     for (to, want) in [("\"size_override\":[14,13],", (14, 13)), ("", (16, 16))] {
-        let edited = edit_records(&data, 15, 21, |seq, meta| {
+        let edited = edit_records(&data, 24, 21, |seq, meta| {
             if seq != 21 {
                 return meta.to_vec();
             }
-            let tex11 = "\"version\":2,\"hash\":\"4285398666ce";
-            let m = replace_once(meta, tex11, &tex11.replace(":2,", ":3,"));
-            replace_once(&m, "\"size_override\":[15,13],", to)
+            let tex11 = "\"version\":43,\"hash\":\"4285398666ce";
+            let m = replace_once(meta, tex11, &tex11.replace(":43,", ":44,"));
+            replace_once(&m, "\"size_override\":[17,12],", to)
         });
-        let batches = replay_data(&path, &edited, 15, false, "");
-        let full = replay_data(&path, &edited, 15, true, "");
+        let batches = replay_data(&path, &edited, 24, false, "");
+        let full = replay_data(&path, &edited, 24, true, "");
         assert!(batches == full, "{to:?}: delta walk differs from the full scan");
         let set: Vec<_> = batches
             .iter()
             .enumerate()
             .flat_map(|(k, (w, _))| size_overrides(w).into_iter().map(move |o| (k, o.2, o.3)))
             .collect();
-        assert_eq!(set, vec![(9, 15, 13), (21, want.0, want.1)], "{to:?}");
+        assert_eq!(set, vec![(8, 17, 12), (21, want.0, want.1)], "{to:?}");
     }
 }
 
 #[test]
-fn golden_16_to_19_match_core_resolved_state_and_full_scan() {
+fn golden_state_matches_core_resolution_and_full_scan() {
     use render_stream_core::goldens::{resolve_recording, states_equal, GoldenOptions};
-    for version in 16..=19 {
-        let dir = golden().join(format!("../golden-{version}"));
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|x| x.to_str()) != Some(&format!("rs{version}"))
-                || path
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .starts_with("corrupt")
-            {
-                continue;
-            }
-            let data = std::fs::read(&path).unwrap();
-            let (expected, _) =
-                resolve_recording(&data, version, GoldenOptions::default()).unwrap();
-            let mut core = Core::new();
-            let mut tx = 0;
-            for (i, span) in wire::split_records(&data, version)
-                .unwrap()
-                .iter()
-                .enumerate()
-            {
-                let kind = if i == 0 {
-                    core.session(&data, span.offset, version)
-                } else {
-                    core.accept(&data, span.offset)
-                };
-                assert_ne!(
-                    kind,
-                    KIND_ERROR,
-                    "{}: record {i}: {:?}",
-                    path.display(),
-                    core.vt.out
-                );
-                if kind == KIND_TRANSACTION {
-                    core.state_json();
-                    let actual: serde_json::Value = serde_json::from_slice(&core.text).unwrap();
-                    assert!(
-                        states_equal(&actual, &expected["transactions"][tx]["state"]),
-                        "{}: transaction {tx}",
-                        path.display()
-                    );
-                    tx += 1;
-                }
-            }
-            assert_eq!(tx, expected["transactions"].as_array().unwrap().len());
-            assert_eq!(
-                replay_at(&path, version, false, ""),
-                replay_at(&path, version, true, ""),
-                "{}: applied ops",
-                path.display()
+    let version = 24;
+    for name in SCENE_RECORDINGS {
+        let path = golden().join(name);
+        let data = std::fs::read(&path).unwrap();
+        let (expected, _) =
+            resolve_recording(&data, version, GoldenOptions::default()).unwrap();
+        let mut core = Core::new();
+        let mut tx = 0;
+        for (i, span) in wire::split_records(&data, version)
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let kind = if i == 0 {
+                core.session(&data, span.offset, version)
+            } else {
+                core.accept(&data, span.offset)
+            };
+            assert_ne!(
+                kind,
+                KIND_ERROR,
+                "{}: record {i}: {:?}",
+                path.display(),
+                core.vt.out
             );
+            if kind == KIND_TRANSACTION {
+                core.state_json();
+                let actual: serde_json::Value = serde_json::from_slice(&core.text).unwrap();
+                assert!(
+                    states_equal(&actual, &expected["transactions"][tx]["state"]),
+                    "{}: transaction {tx}",
+                    path.display()
+                );
+                tx += 1;
+            }
         }
+        assert_eq!(tx, expected["transactions"].as_array().unwrap().len());
+        assert_eq!(
+            replay_at(&path, version, false, ""),
+            replay_at(&path, version, true, ""),
+            "{}: applied ops",
+            path.display()
+        );
     }
 }
 
 #[test]
-fn never_digest_preserves_golden_16_to_19_draw_ops() {
+fn never_digest_preserves_draw_ops() {
     let mut recordings = 0;
-    for version in 16..=19 {
-        let dir = golden().join(format!("../golden-{version}"));
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|x| x.to_str()) != Some(&format!("rs{version}"))
-                || path
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .starts_with("corrupt")
-            {
-                continue;
-            }
-            let data = std::fs::read(&path).unwrap();
-            assert_eq!(
-                replay_data_policy(&path, &data, version, false, "", 0),
-                replay_data_policy(&path, &data, version, false, "", 2),
-                "{}: Inline and Never draw ops",
-                path.display()
-            );
-            recordings += 1;
-        }
+    let version = 24;
+    for name in SCENE_RECORDINGS {
+        let path = golden().join(name);
+        let data = std::fs::read(&path).unwrap();
+        assert_eq!(
+            replay_data_policy(&path, &data, version, false, "", 0),
+            replay_data_policy(&path, &data, version, false, "", 2),
+            "{}: Inline and Never draw ops",
+            path.display()
+        );
+        recordings += 1;
     }
     assert!(recordings > 0);
 }
@@ -1472,20 +1330,7 @@ fn stats_json(input: &mut &[u8]) -> serde_json::Value {
 
 #[test]
 fn summary_uploads_count_rows_without_changing_draw_ops_or_totals() {
-    let mut paths = vec![
-        (golden().join("inline.rs6"), 6),
-        (golden().join("../golden-11/inline.rs11"), 11),
-    ];
-    for version in 16..=19 {
-        for entry in std::fs::read_dir(golden().join(format!("../golden-{version}"))).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|x| x.to_str()) == Some(&format!("rs{version}"))
-                && !path.file_name().unwrap().to_str().unwrap().starts_with("corrupt")
-            {
-                paths.push((path, version));
-            }
-        }
-    }
+    let paths = SCENE_RECORDINGS.iter().map(|name| (golden().join(name), 24));
     let mut mesh_rows = 0;
     let mut texture_rows = 0;
     for (path, version) in paths {

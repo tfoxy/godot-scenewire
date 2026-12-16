@@ -11,7 +11,7 @@
 //   pnpm exec tsx --conditions=development render-stream/scripts/test/self-test-grt4b.ts
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -295,29 +295,19 @@ const structuredCloneSafe = (v: unknown): unknown => {
 
 // --- 3. withRecordMemo -------------------------------------------------------------------------
 {
-  const PROTOCOL = join(
+  const dir = join(
     dirname(fileURLToPath(import.meta.url)),
-    "..",
-    "..",
-    "protocol",
+    "../../protocol/golden-24",
   );
-  const files = readdirSync(PROTOCOL)
-    .filter((d) => /^golden-\d+$/.test(d))
-    .flatMap((d) =>
-      readdirSync(join(PROTOCOL, d))
-        .filter((f) => /\.rs[2-7]$/.test(f))
-        .map((f) => join(PROTOCOL, d, f)),
-    );
-  const invalid = readdirSync(PROTOCOL)
-    .filter((d) => /^golden-\d+$/.test(d))
-    .flatMap((d) => {
-      const dir = join(PROTOCOL, d, "invalid");
-      return existsSync(dir)
-        ? readdirSync(dir)
-            .filter((f) => /\.rs[2-7]$/.test(f))
-            .map((f) => join(dir, f))
-        : [];
-    });
+  const index = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) as {
+    valid: { file: string }[];
+    invalid: { file: string }[];
+  };
+  const files = index.valid.map(({ file }) => join(dir, file));
+  const fixturePaths = [
+    ...files,
+    ...index.invalid.map(({ file }) => join(dir, file)),
+  ];
   const json = (f: () => unknown): string => {
     try {
       return JSON.stringify(f());
@@ -329,7 +319,7 @@ const structuredCloneSafe = (v: unknown): unknown => {
   const differ: string[] = [];
   for (const hashImpl of [sha256Hex, nodeSha256Hex]) {
     setHashImpl(hashImpl);
-    for (const path of files) {
+    for (const path of fixturePaths) {
       const data = new Uint8Array(readFileSync(path));
       const v = wireVersionOf(data);
       const plain = [
@@ -355,9 +345,7 @@ const structuredCloneSafe = (v: unknown): unknown => {
     differ.length === 0 && compared >= 20,
     differ.slice(0, 3).join("; "),
   );
-  const data = new Uint8Array(
-    readFileSync(files.find((f) => f.endsWith("full.rs6")) ?? files[0]),
-  );
+  const data = new Uint8Array(readFileSync(join(dir, "draw-full.rs24")));
   const version = wireVersionOf(data);
   if (version === null) throw new Error("expected a known recording magic");
   const raw = splitRecords(data, version).records[1];
@@ -373,33 +361,52 @@ const structuredCloneSafe = (v: unknown): unknown => {
       twice[0] === twice[1] &&
       twice[2] !== twice[0],
   );
-  const unknown = Uint8Array.of(0x47, 0x52, 0x53, 0x5a, 13, 10, 26, 10);
-  const unknownVersion = wireVersionOf(unknown);
-  const framing = splitRecords(unknown, unknownVersion);
-  check(
-    "Unknown magic is reported consistently by framing, validation and the gate summary",
-    unknownVersion === null &&
-      framing.records.length === 0 &&
-      framing.errors[0]?.startsWith("bad-magic: unrecognized") &&
-      json(() => framing.errors) ===
-        json(() => validateRecording(unknown, unknownVersion)) &&
-      json(() => framing.errors) ===
-        json(() => summarizeRecording("unknown", unknown).errors),
-  );
-  // summarizeRecording drives the validator record by record: its errors are validateRecording's.
+  for (const file of ["rate-window2.rs24", "draw-inline.rs24"]) {
+    const data = new Uint8Array(readFileSync(join(dir, file)));
+    const summary = summarizeRecording(file, data);
+    check(
+      `${file} identifies /24 and yields transactions`,
+      wireVersionOf(data) === 24 &&
+        summary.errors.length === 0 &&
+        summary.transactions.length > 0 &&
+        summary.session?.protocol === "render-stream/24",
+    );
+  }
+  for (const file of [
+    "invalid/unknown-magic.rs24",
+    "invalid/short-header.rs24",
+  ]) {
+    const data = new Uint8Array(readFileSync(join(dir, file)));
+    const version = wireVersionOf(data);
+    const framing = splitRecords(data, version);
+    const summary = summarizeRecording(file, data);
+    check(
+      `${file} reports bad magic consistently across readers`,
+      version === null &&
+        framing.records.length === 0 &&
+        summary.transactions.length === 0 &&
+        framing.errors.length === 1 &&
+        framing.errors[0]?.startsWith("bad-magic: unrecognized") &&
+        json(() => framing.errors) ===
+          json(() => validateRecording(data, version)) &&
+        json(() => framing.errors) === json(() => summary.errors),
+    );
+  }
   const bad: string[] = [];
-  for (const path of [...files, ...invalid]) {
-    const d = new Uint8Array(readFileSync(path));
-    const v = wireVersionOf(d);
-    if (
-      JSON.stringify(summarizeRecording(path, d).errors) !==
-      JSON.stringify(validateRecording(d, v))
-    )
-      bad.push(path);
+  let invalid = 0;
+  for (const path of fixturePaths) {
+    const data = new Uint8Array(readFileSync(path));
+    const version = wireVersionOf(data);
+    const validation = validateRecording(data, version);
+    const summary = json(() => summarizeRecording(path, data).errors);
+    if (validation.length > 0) invalid++;
+    if (summary !== JSON.stringify(validation)) {
+      bad.push(`${path}: ${summary}; expected ${JSON.stringify(validation)}`);
+    }
   }
   check(
-    `summarizeRecording's errors equal validateRecording's on ${files.length + invalid.length} recordings (${invalid.length} invalid)`,
-    bad.length === 0 && invalid.length >= 20,
+    `Summary/validator errors agree for ${fixturePaths.length} cases (${invalid} invalid)`,
+    bad.length === 0 && invalid >= 20,
     bad.slice(0, 3).join("; "),
   );
 }

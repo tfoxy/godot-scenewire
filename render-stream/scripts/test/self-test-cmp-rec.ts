@@ -24,7 +24,7 @@ function fixture(
   itemKey = false,
 ): string {
   const source = readFileSync(
-    new URL("../../protocol/golden-6/full.rs6", import.meta.url),
+    new URL("../../protocol/golden-24/draw-full.rs24", import.meta.url),
   );
   const records = [source.subarray(0, 8)];
   for (let offset = 8; offset < source.length; ) {
@@ -65,13 +65,13 @@ function run(args: string[]) {
   return result;
 }
 try {
-  const a = fixture("a.rs6", "ignore");
-  const b = fixture("b.rs6", "expand");
-  const different = fixture("different.rs6", "expand", 2);
-  const hint = fixture("hint.rs6", "ignore", 1, true);
+  const a = fixture("a.rs24", "ignore");
+  const b = fixture("b.rs24", "expand");
+  const different = fixture("different.rs24", "expand", 2);
+  const hint = fixture("hint.rs24", "ignore", 1, true);
   const allowed = ["viewport.stretch.aspect"];
-  const missing = join(root, "missing.rs6");
-  const corrupt = join(root, "corrupt.rs6");
+  const missing = join(root, "missing.rs24");
+  const corrupt = join(root, "corrupt.rs24");
   writeFileSync(corrupt, "broken");
   const heartbeat = join(root, "heartbeat.log");
   process.env.RS_PHASE_LOG = heartbeat;
@@ -135,12 +135,12 @@ try {
   mkdirSync(treeA);
   mkdirSync(treeB);
   for (const dir of [treeA, treeB])
-    writeFileSync(join(dir, "recording.rs6"), readFileSync(a));
+    writeFileSync(join(dir, "recording.rs24"), readFileSync(a));
   const tree = run(["--tree", "--json", treeA, treeB]);
   assert.equal(tree.status, 0);
   assert.equal(
     tree.stdout,
-    `${cmpRecJsonOutput([compareRecordingPair(join(treeA, "recording.rs6"), join(treeB, "recording.rs6"), [])])}\n`,
+    `${cmpRecJsonOutput([compareRecordingPair(join(treeA, "recording.rs24"), join(treeB, "recording.rs24"), [])])}\n`,
   );
   const text = run([a, a]);
   assert.equal(text.stdout, `IDENTICAL(file) ${a}\ncmp-rec: 1/1 identical\n`);

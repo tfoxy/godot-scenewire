@@ -1,37 +1,5 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
-// Self-test for G7j: the render-stream TypeScript decoder (lib/render-stream-2.ts,
-// lib/render-stream-mesh.ts, lib/render-stream-shader.ts) is loadable in a browser. G7j's change is
-// narrow: those three files no longer hard-import `node:crypto` -- each keeps its own injectable
-// `hashImpl` (lib/sha256.ts's pure, synchronous `sha256Hex` by default, swappable with
-// `setHashImpl()`). This file is the proof:
-//
-//   mise exec -- pnpm exec tsx --conditions=development scripts/test/self-test-browser-decoder.ts
-//
-// Checks (G7j "Checks"):
-//   - Section A: lib/sha256.ts's pure `sha256Hex` equals `node:crypto` directly, at the FIPS
-//     180-4 padding boundary lengths (0, 55/56/57, 63/64/65, 119/120/121, ...) and over 10 000
-//     random lengths 0-70 000 B.
-//   - Section B: the three modules' own exported hash wrappers (`payloadSha256`,
-//     `meshPayloadSha256`, `shaderPayloadSha256`) agree with each other -- and with the golden's
-//     committed hash -- whichever implementation is injected, over every golden-2..golden-6
-//     payload (.grt/.grm/.grp). `recordSha256` gets the same treatment on every record of every
-//     valid vector.
-//   - Section C: every golden-2..golden-6 valid vector decodes, validates and resolves
-//     IDENTICALLY whether the pure default or an injected `node:crypto` wrapper is in use.
-//   - Section D (sabotage, G7j "Sabotage"): injecting a hash that skips the
-//     FIPS 180-4 length padding (`brokenSha256NoLengthPadding`) must make a clean golden vector
-//     fail with `resource-hash`, proving this harness would actually catch a broken pure
-//     implementation rather than passing on a stub.
-//   - Section E: an esbuild `platform: "browser"` bundle of the three modules has no `node:`
-//     import (a metafile check) -- what actually makes them loadable in a browser, as opposed to
-//     merely producing the same hashes.
-//
-// golden-7 does not exist on this branch yet; the GOLDENS list
-// below extends to it the same way /3 to /6 were added (memory
-// g4e1-rs3-version-switch-pattern) once it lands. This file does not add it itself -- G7w owns
-// render-stream/7's codecs and golden vectors.
-//
-// Exits non-zero if any assertion fails.
+// Check SHA-256 parity, recording parity and browser bundling for the TypeScript decoders.
 
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -103,21 +71,11 @@ function randomU8(len: number): Uint8Array {
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
 }
 
-interface GoldenIndex {
-  valid: Array<{ file: string }>;
-  payloads: Array<{ file: string; hash: string }>;
-  mesh_payloads?: Array<{ file: string; hash: string }>;
-  shader_payloads?: Array<{ file: string; hash: string }>;
-}
+const GOLDEN = resolve(EXPERIMENT_DIR, "protocol/golden-24");
 
-// golden-7 is not listed yet -- see the file header.
-const GOLDENS: ReadonlyArray<{ dir: string; version: 2 | 3 | 4 | 5 | 6 }> = [
-  { dir: resolve(EXPERIMENT_DIR, "protocol/golden-2"), version: 2 },
-  { dir: resolve(EXPERIMENT_DIR, "protocol/golden-3"), version: 3 },
-  { dir: resolve(EXPERIMENT_DIR, "protocol/golden-4"), version: 4 },
-  { dir: resolve(EXPERIMENT_DIR, "protocol/golden-5"), version: 5 },
-  { dir: resolve(EXPERIMENT_DIR, "protocol/golden-6"), version: 6 },
-];
+interface GoldenIndex {
+  store: { file: string; sha256: string }[];
+}
 
 async function sectionA(): Promise<void> {
   const boundaryLengths = [
@@ -145,137 +103,85 @@ async function sectionA(): Promise<void> {
 }
 
 async function sectionB(): Promise<void> {
-  for (const { dir, version } of GOLDENS) {
-    const label = `golden-${version}`;
-    const index = JSON.parse(
-      await readFile(join(dir, "index.json"), "utf8"),
-    ) as GoldenIndex;
+  const index = JSON.parse(
+    await readFile(join(GOLDEN, "index.json"), "utf8"),
+  ) as GoldenIndex;
+  for (const { file, sha256 } of index.store) {
+    const bytes = await readBytes(GOLDEN, file);
+    const hash = file.endsWith(".grm")
+      ? meshPayloadSha256
+      : file.endsWith(".grp")
+        ? shaderPayloadSha256
+        : payloadSha256;
+    injectPure();
+    const pure = hash(bytes);
+    injectNodeCrypto();
+    ok(
+      pure === hash(bytes) && pure === sha256,
+      `${file}: both hashers match the indexed SHA-256`,
+    );
+  }
 
-    for (const entry of index.payloads) {
-      const bytes = await readBytes(dir, entry.file);
-      injectPure();
-      const pure = payloadSha256(bytes);
-      injectNodeCrypto();
-      const node = payloadSha256(bytes);
-      ok(
-        pure === node && pure === entry.hash,
-        `${label}: payloadSha256(${entry.file}) agrees across the pure default, an injected node:crypto, and the golden's own hash`,
-      );
-    }
-    for (const entry of index.mesh_payloads ?? []) {
-      const bytes = await readBytes(dir, entry.file);
-      injectPure();
-      const pure = meshPayloadSha256(bytes);
-      injectNodeCrypto();
-      const node = meshPayloadSha256(bytes);
-      ok(
-        pure === node && pure === entry.hash,
-        `${label}: meshPayloadSha256(${entry.file}) agrees across the pure default, an injected node:crypto, and the golden's own hash`,
-      );
-    }
-    for (const entry of index.shader_payloads ?? []) {
-      const bytes = await readBytes(dir, entry.file);
-      injectPure();
-      const pure = shaderPayloadSha256(bytes);
-      injectNodeCrypto();
-      const node = shaderPayloadSha256(bytes);
-      ok(
-        pure === node && pure === entry.hash,
-        `${label}: shaderPayloadSha256(${entry.file}) agrees across the pure default, an injected node:crypto, and the golden's own hash`,
-      );
-    }
+  for (const file of ["draw-inline.rs24", "scene-inline.rs24"]) {
+    const bytes = await readBytes(GOLDEN, file);
+    injectPure();
+    const pureDecoded = decodeRecording(bytes, 24);
+    const pureErrors = validateRecording(bytes, 24);
+    const pureResolved = resolveRecording(bytes, 24);
+    const hashes = pureDecoded.records.map(({ offset }) =>
+      recordSha256(bytes, offset),
+    );
 
-    // recordSha256 funnels through render-stream-2.ts's own hashImpl too (it hashes a raw record
-    // byte range directly, independent of payload format).
-    for (const entry of index.valid) {
-      const bytes = await readBytes(dir, entry.file);
-      injectPure();
-      const decoded = decodeRecording(bytes, version);
-      for (const record of decoded.records) {
-        injectPure();
-        const pure = recordSha256(bytes, record.offset);
-        injectNodeCrypto();
-        const node = recordSha256(bytes, record.offset);
-        ok(
-          pure === node && pure === record.sha256,
-          `${label}: recordSha256(${entry.file}, ${record.offset}) agrees across the pure default, an injected node:crypto, and the decoded record's own sha256`,
-        );
-      }
+    injectNodeCrypto();
+    const nodeDecoded = decodeRecording(bytes, 24);
+    const nodeErrors = validateRecording(bytes, 24);
+    const nodeResolved = resolveRecording(bytes, 24);
+    for (const [i, record] of nodeDecoded.records.entries()) {
+      ok(
+        hashes[i] === recordSha256(bytes, record.offset) &&
+          hashes[i] === record.sha256,
+        `${file} record ${record.offset}: both hashers match the record SHA-256`,
+      );
     }
+    ok(
+      isDeepStrictEqual(pureDecoded, nodeDecoded),
+      `${file}: identical decode with both hashers`,
+    );
+    ok(
+      pureErrors.length === 0 && nodeErrors.length === 0,
+      `${file}: validates with both hashers`,
+    );
+    ok(
+      statesEqual(pureResolved, nodeResolved),
+      `${file}: identical resolved state with both hashers`,
+    );
   }
   injectPure();
 }
 
 async function sectionC(): Promise<void> {
-  for (const { dir, version } of GOLDENS) {
-    const label = `golden-${version}`;
-    const index = JSON.parse(
-      await readFile(join(dir, "index.json"), "utf8"),
-    ) as GoldenIndex;
+  const clean = await readBytes(GOLDEN, "draw-inline.rs24");
+  const corrupt = await readBytes(GOLDEN, "invalid/resource-hash.rs24");
+  ok(
+    validateRecording(clean, 24).length === 0,
+    "inline recording validates before hash sabotage",
+  );
+  ok(
+    validateRecording(corrupt, 24)[0]?.startsWith("resource-hash: ") ?? false,
+    "the corrupt inline payload fails its hash",
+  );
 
-    for (const entry of index.valid) {
-      const bytes = await readBytes(dir, entry.file);
-
-      injectPure();
-      const pureDecoded = decodeRecording(bytes, version);
-      const pureErrors = validateRecording(bytes, version);
-      const pureResolved = resolveRecording(bytes, version);
-
-      injectNodeCrypto();
-      const nodeDecoded = decodeRecording(bytes, version);
-      const nodeErrors = validateRecording(bytes, version);
-      const nodeResolved = resolveRecording(bytes, version);
-
-      ok(
-        isDeepStrictEqual(pureDecoded, nodeDecoded),
-        `${label}: decodeRecording(${entry.file}) is identical with the pure default and an injected node:crypto`,
-      );
-      ok(
-        isDeepStrictEqual(pureErrors, nodeErrors) && pureErrors.length === 0,
-        `${label}: validateRecording(${entry.file}) is identically [] with the pure default and an injected node:crypto (got ${JSON.stringify(pureErrors)} / ${JSON.stringify(nodeErrors)})`,
-      );
-      ok(
-        statesEqual(pureResolved, nodeResolved),
-        `${label}: resolveRecording(${entry.file}) is identical with the pure default and an injected node:crypto`,
-      );
-    }
-  }
+  setRs2HashImpl(brokenSha256NoLengthPadding);
+  const errors = validateRecording(clean, 24);
+  ok(
+    errors.length > 0 &&
+      errors.every((error) => error.startsWith("resource-hash: ")),
+    `inline recording detects missing FIPS 180-4 length padding (${errors.join(", ")})`,
+  );
   injectPure();
 }
 
 async function sectionD(): Promise<void> {
-  const dir = resolve(EXPERIMENT_DIR, "protocol/golden-2");
-  const index = JSON.parse(
-    await readFile(join(dir, "index.json"), "utf8"),
-  ) as GoldenIndex;
-  const inlineEntry = index.valid.find((e) => e.file.startsWith("inline."));
-  if (!inlineEntry) {
-    ok(
-      false,
-      "golden-2/index.json has an inline.* vector for the sabotage case",
-    );
-    return;
-  }
-  const bytes = await readBytes(dir, inlineEntry.file);
-
-  injectPure();
-  const cleanErrors = validateRecording(bytes, 2);
-  ok(
-    cleanErrors.length === 0,
-    `golden-2: validateRecording(${inlineEntry.file}) is clean with the real hash (sanity check before sabotage, got ${JSON.stringify(cleanErrors)})`,
-  );
-
-  setRs2HashImpl(brokenSha256NoLengthPadding);
-  const sabotagedErrors = validateRecording(bytes, 2);
-  ok(
-    sabotagedErrors.length > 0 &&
-      sabotagedErrors.every((e) => e.startsWith("resource-hash: ")),
-    `golden-2: validateRecording(${inlineEntry.file}) fails with resource-hash when the injected hash skips FIPS 180-4 length padding (got ${JSON.stringify(sabotagedErrors)})`,
-  );
-  injectPure();
-}
-
-async function sectionE(): Promise<void> {
   const entryPoints = [
     join(LIB_DIR, "render-stream-2.ts"),
     join(LIB_DIR, "render-stream-mesh.ts"),
@@ -319,7 +225,6 @@ async function main(): Promise<void> {
   await sectionB();
   await sectionC();
   await sectionD();
-  await sectionE();
 
   console.log(
     `\nself-test-browser-decoder: ${failures === 0 ? "all checks passed" : `${failures} check(s) FAILED`}`,

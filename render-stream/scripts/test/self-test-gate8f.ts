@@ -1,6 +1,6 @@
 #!/usr/bin/env -S pnpm exec tsx --conditions=development
 // Self-test for gate 8's g8f checks (lib/gate8-float-checks.ts, G8f) on the committed
-// fixtures/gate8-tex/expected-float.json, protocol/golden-8/float-quantize.json and synthetic
+// fixtures/gate8-tex/expected-float.json, protocol/golden-24/float-quantize.json and synthetic
 // hook and fixture lines, each with a passing and a failing case.
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
@@ -75,7 +75,7 @@ expect(
 {
   const vectors = JSON.parse(
     await readFile(
-      join(EXPERIMENT_DIR, "protocol", "golden-8", "float-quantize.json"),
+      join(EXPERIMENT_DIR, "protocol", "golden-24", "float-quantize.json"),
       "utf8",
     ),
   ) as {

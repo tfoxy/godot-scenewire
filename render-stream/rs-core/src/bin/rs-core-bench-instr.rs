@@ -8,6 +8,7 @@
 use render_stream_core::apply::geom;
 use render_stream_core::apply::payloads::PayloadStore;
 use render_stream_core::apply::{Applier, Viewport};
+use render_stream_core::payload::{PayloadKind, payload_kind};
 use render_stream_core::validate::{Accepted, Options, Validator};
 use render_stream_core::wire;
 use std::process::ExitCode;
@@ -35,7 +36,11 @@ fn run(data: &[u8]) -> Result<(usize, u64), wire::Error> {
         match v.accept(span.bytes(data), span.offset)? {
             Accepted::Resource { hash } => {
                 if let Some(b) = v.inline_payload(&hash) {
-                    payloads.provide(b, &hash, version, true)?;
+                    // The validator has checked the delivery variant. This CPU applier
+                    // draws with the recording's decoded fallback.
+                    if payload_kind(b, version) != PayloadKind::Ktx2 {
+                        payloads.provide(b, &hash, version, true)?;
+                    }
                 }
             }
             Accepted::End

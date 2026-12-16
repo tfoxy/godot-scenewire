@@ -123,7 +123,7 @@ pub(crate) mod tests {
     #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_prefix_memo_payload_repeats() {
-        let bytes = include_bytes!("../../../protocol/golden-8/payloads/a1.grt");
+        let bytes = include_bytes!("../../../protocol/golden-24/sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt");
         let hash = wire::sha256(bytes);
         let mut g = receiver("{}");
         g.version = 8;
@@ -182,7 +182,7 @@ pub(crate) mod tests {
     #[test]
     #[wasm_bindgen::prelude::wasm_bindgen]
     pub fn regression_prefix_memo_prefix_only_and_verified() {
-        let bytes = include_bytes!("../../../protocol/golden-8/payloads/a1.grt");
+        let bytes = include_bytes!("../../../protocol/golden-24/sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt");
         let hash = wire::sha256(bytes);
         for options in ["{}", r#"{"sabotage":["skip-payload-hash"]}"#] {
             let mut g = receiver(options);
@@ -221,7 +221,7 @@ pub(crate) mod tests {
     }
 
     fn recording(g: &mut GswRs) {
-        let data = include_bytes!("../../../protocol/golden-8/full.rs8");
+        let data = include_bytes!("../../../protocol/golden-24/scene-full.rs24");
         g.alloc_recording(data.len());
         g.data.copy_from_slice(data);
         assert!(g.load(data.len()) > 0);
@@ -230,7 +230,7 @@ pub(crate) mod tests {
     fn accept_records(g: &mut GswRs) {
         let opts = Options {
             digest: DigestPolicy::Deferred,
-            ..Options::new(8)
+            ..Options::new(24)
         };
         let span = g.spans[0];
         let mut validator = Validator::new(span.bytes(&g.data), span.offset, opts).unwrap();
@@ -278,7 +278,7 @@ pub(crate) mod tests {
             "paced digest cannot read the memo"
         );
         g.set_no_execute(true);
-        let bytes = include_bytes!("../../../protocol/golden-8/payloads/a1.grt");
+        let bytes = include_bytes!("../../../protocol/golden-24/sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt");
         let hash = wire::sha256(bytes);
         assert_eq!(stage(&mut g, bytes, &hash), 0);
         assert_eq!(g.prefix_memo.payloads.len(), 1);

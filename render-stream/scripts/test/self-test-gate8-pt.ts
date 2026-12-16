@@ -21,7 +21,7 @@
 // 4. pt-wire: perturb-seed and drop-restart fail on the patch sink; a dropped emit, a perturbed
 //    float, a missing emitter fail.
 // 5. deriveMaterialKey: every expected cell key round-trips through code built the way
-//    _update_shader builds it (low-end: sub_emitter underivable; not: derived); golden-12's
+//    _update_shader builds it (low-end: sub_emitter underivable; not: derived); golden-24's
 //    shader-ppm payload derives its decoded builtin; a wrong shape fails builtinDiffs.
 // 6. ptBuiltinProblems, ptV11Problems, ptCurveProblems, ptNoShimProblems, ptShimDistinctProblems,
 //    replayedParticleCommands, receiverUndrawn, ptPumpProblems' control half on hand-built traces.
@@ -126,7 +126,7 @@ const MM_EXPECTED_PATH = resolve(
   "gate8-mm",
   "expected.json",
 );
-const GOLDEN_12 = resolve(HERE, "..", "..", "protocol", "golden-12");
+const GOLDEN = resolve(HERE, "..", "..", "protocol", "golden-24");
 
 let assertions = 0;
 let failures = 0;
@@ -994,14 +994,19 @@ async function main(): Promise<void> {
       builtinDiffs(wrong, box).some((d) => d.startsWith("emission_shape")),
       "builtinDiffs: a wrong shape fails",
     );
-    // golden-12's shader-ppm payload against its decoded builtin
+    // golden-24's shader-ppm payload against its decoded builtin
+    const { store } = JSON.parse(
+      await readFile(resolve(GOLDEN, "index.json"), "utf8"),
+    ) as { store: { aliases: string[]; file: string }[] };
+    const shader = store.find(({ aliases }) =>
+      aliases.includes("shader-ppm.grp"),
+    );
+    if (!shader) throw new Error("golden-24 is missing shader-ppm.grp");
     const payload = decodeShaderPayload(
-      new Uint8Array(
-        await readFile(resolve(GOLDEN_12, "payloads", "shader-ppm.grp")),
-      ),
+      new Uint8Array(await readFile(resolve(GOLDEN, shader.file))),
     );
     const decoded = JSON.parse(
-      await readFile(resolve(GOLDEN_12, "patch.decoded.json"), "utf8"),
+      await readFile(resolve(GOLDEN, "scene-full.decoded.json"), "utf8"),
     ) as unknown;
     const builtins: BuiltinParticleProcessMaterial[] = [];
     const walk = (o: unknown) => {
@@ -1016,13 +1021,13 @@ async function main(): Promise<void> {
     walk(decoded);
     expect(
       builtins.length > 0,
-      "golden-12: a decoded particle_process_material builtin",
+      "golden-24: a decoded particle_process_material builtin",
     );
     if (builtins.length > 0) {
       const d = builtinDiffs(builtins[0], deriveMaterialKey(payload.code));
       expect(
         d.length === 0,
-        "golden-12: shader-ppm's code derives its builtin",
+        "golden-24: shader-ppm's code derives its builtin",
         d,
       );
     }

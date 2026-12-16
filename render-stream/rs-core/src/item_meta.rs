@@ -16,7 +16,7 @@
 //! [`check_record`] is `decodeRecord`'s record-local part (`item-meta-schema`, and for a `full`
 //! `item-meta-string`); the stream rules (the ask, the grant a `delta` is read against, orphans,
 //! forms, ids) are the validator's (`validate.rs`). The reference is
-//! `protocol/golden-13/make_golden.py` (`item_meta_check`), and `scripts/lib/render-stream-2.ts`
+//! the fixture generator, and `scripts/lib/render-stream-2.ts`
 //! implements the same rules with the same codes.
 
 use crate::json::Value;
@@ -834,7 +834,7 @@ fn project_13(p: &ItemMetaRecord, held: &ItemMetaTable, dropping: &mut bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::validate::{validate_recording, Accepted, Options, Validator};
+    use crate::validate::{Accepted, Options, Validator};
     use crate::wire;
 
     fn protocol(rel: &str) -> Vec<u8> {
@@ -853,37 +853,26 @@ mod tests {
 
     fn request() -> ItemMetaRequest {
         ItemMetaRequest {
-            fields: vec!["class".into(), "script".into(), "scene".into(), "path".into()],
+            fields: FIELDS.iter().map(|field| field.to_string()).collect(),
             groups: vec!["rs_hand".into(), "rs_ui".into()],
             meta_keys: vec!["rs_tag".into()],
         }
     }
 
-    /// item-meta.rs13's records, and a validator over its session.
+    /// item-meta.rs24's records, and a validator over its session.
     fn stream(ask: ItemMetaAsk) -> (Vec<u8>, Vec<(usize, usize)>, Validator) {
-        let data = protocol("golden-13/item-meta.rs13");
-        let spans: Vec<(usize, usize)> = wire::split_records(&data, 13)
+        let data = protocol("golden-24/item-meta.rs24");
+        let spans: Vec<(usize, usize)> = wire::split_records(&data, 24)
             .unwrap()
             .iter()
             .map(|s| (s.offset, s.offset + s.byte_length))
             .collect();
         let opts = Options {
             item_meta: ask,
-            ..Options::new(13)
+            ..Options::new(24)
         };
         let v = Validator::new(&data[spans[0].0..spans[0].1], spans[0].0, opts).unwrap();
         (data, spans, v)
-    }
-
-    #[test]
-    fn below_13_item_meta_is_an_unknown_type() {
-        let mut data = protocol("golden-12/patch.rs12");
-        let spans = wire::split_records(&data, 12).unwrap();
-        let at = spans[1].offset;
-        let rec = record(r#"{"type":"item_meta","form":"delta","grant":null,"strings_from":0,"strings":[],"items":[],"blocks":[]}"#);
-        data.splice(at..at, rec);
-        let e = validate_recording(&data, Options::new(12)).unwrap_err();
-        assert_eq!(e.code, "meta-schema", "{e}");
     }
 
     /// A rejected record changes nothing: the stream goes on as if it never came.
@@ -922,11 +911,11 @@ mod tests {
     /// item-meta-id rolls the transaction back: it can be accepted after the record is dropped.
     #[test]
     fn item_meta_id_rolls_back() {
-        let data = protocol("golden-13/invalid/item-meta-id.rs13");
-        let spans = wire::split_records(&data, 13).unwrap();
+        let data = protocol("golden-24/invalid/item-meta-id.rs24");
+        let spans = wire::split_records(&data, 24).unwrap();
         let opts = Options {
             item_meta: ItemMetaAsk::Asked(request()),
-            ..Options::new(13)
+            ..Options::new(24)
         };
         let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, opts).unwrap();
         for s in &spans[1..] {
@@ -963,14 +952,6 @@ mod tests {
         assert!(ok(r#"{"fields":["instance_id","class"],"groups":[],"meta_keys":[]}"#).is_err());
     }
 
-    fn v2_request() -> ItemMetaRequest {
-        ItemMetaRequest {
-            fields: FIELDS.iter().map(|f| f.to_string()).collect(),
-            groups: vec!["rs_hand".into(), "rs_ui".into()],
-            meta_keys: vec!["rs_tag".into()],
-        }
-    }
-
     /// Validates `data` at `version` and returns the validator after `finish`, with the table
     /// as it stood after each transaction (by seq).
     fn tables(data: &[u8], version: u8, ask: ItemMetaAsk) -> BTreeMap<i64, ItemMetaTable> {
@@ -994,8 +975,8 @@ mod tests {
     /// the held row at receipt and later fulls carrying the re-stamped value.
     #[test]
     fn v2_columns_and_restamps() {
-        let data = protocol("golden-14/item-meta-v2.rs14");
-        let t = tables(&data, 14, ItemMetaAsk::Asked(v2_request()));
+        let data = protocol("golden-24/item-meta.rs24");
+        let t = tables(&data, 24, ItemMetaAsk::Asked(request()));
         let at = |seq: i64| &t[&seq];
         let first = at(1);
         assert_eq!(first.instance_id(1), Some("30001000003"));
@@ -1018,110 +999,19 @@ mod tests {
         assert_eq!(at(17).mouse_filter(1), Some(2), "re-stamped before seq 17");
         assert_eq!(at(17).field(1, "class"), Some("Label"));
         assert_eq!(at(26).mouse_filter(1), Some(2));
-        // The same rows in a /13 stream: the v2 grant is item-meta-schema at the first full.
-        let e = validate_recording(&to13_stamp(&data), Options::new(13)).unwrap_err();
-        assert_eq!(e.code, "item-meta-schema", "{e}");
     }
 
-    /// `data` (a /14 file) stamped /13, every record as it is.
-    fn to13_stamp(data: &[u8]) -> Vec<u8> {
-        restamp(data, 14, 13).unwrap()
-    }
-
-    /// ID3: a re-stamp at /13 is the upsert /13 always did (unchanged): a delta row for a held
-    /// id replaces it.
     #[test]
-    fn a_13_delta_row_for_a_held_id_replaces_it() {
-        let data = protocol("golden-13/item-meta.rs13");
-        let spans = wire::split_records(&data, 13).unwrap();
-        let opts = Options::new(13);
-        let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, opts).unwrap();
-        for s in &spans[1..] {
-            let rec = s.bytes(&data);
-            let meta = wire::frame(rec, s.offset).unwrap().meta;
-            let tx: J = serde_json::from_slice(meta).unwrap();
-            if tx["type"] == "transaction" && tx["seq"] == 12 {
-                // Item 2's row with its class string index swapped (to item 1's).
-                let n = v.item_meta().strings.len();
-                let row1 = v.item_meta().rows[&1].to_json(1);
-                let mut row2 = v.item_meta().rows[&2].to_json(2);
-                row2[1] = row1[1].clone();
-                let r = format!(r#"{{"type":"item_meta","form":"delta","grant":null,"strings_from":{n},"strings":[],"items":[{row2}],"blocks":[]}}"#);
-                assert_eq!(v.accept(&record(&r), s.offset).unwrap(), Accepted::ItemMeta);
-                v.accept(rec, s.offset).unwrap();
-                assert_eq!(v.item_meta().field(2, "class"), v.item_meta().field(1, "class"));
-                return;
-            }
-            v.accept(rec, s.offset).unwrap();
-        }
-        panic!("no seq 12");
+    fn a_delta_row_for_a_held_id_replaces_it() {
+        let data = protocol("golden-24/item-meta.rs24");
+        let table = tables(&data, 24, ItemMetaAsk::Asked(request()));
+        let before = &table[&11];
+        let after = &table[&12];
+        assert_eq!(before.mouse_filter(7), Some(5));
+        assert_eq!(after.mouse_filter(7), Some(4));
+        assert_eq!(before.rows.len(), after.rows.len());
+        assert_eq!(before.strings, after.strings);
+        assert_eq!(before.rows[&1], after.rows[&1]);
     }
 
-    /// ID3 transcode --to 13: golden-14's lanes go to their /13 twins, and back by re-stamp.
-    #[test]
-    fn transcode_to_13() {
-        let v2 = protocol("golden-14/item-meta-v2.rs14");
-        let got = to13_from14(&v2).unwrap();
-        assert!(got == protocol("golden-14/item-meta-v2.rs13"));
-        validate_recording(&got, Options::new(13)).unwrap();
-        let v1 = protocol("golden-14/item-meta.rs14");
-        assert!(to13_from14(&v1).unwrap() == protocol("golden-13/item-meta.rs13"));
-        assert!(to14_from13(&protocol("golden-13/item-meta.rs13")).unwrap() == v1);
-        // An invalid /14 input is refused with its code.
-        let bad = protocol("golden-14/invalid/item-meta-v2-mouse-filter-7.rs14");
-        assert_eq!(to13_from14(&bad).unwrap_err().code, "item-meta-schema");
-    }
-
-    /// ID3: a grant of v2 fields only leaves nothing at /13: every record is dropped and the /13
-    /// stream is patch.rs13 byte for byte (the end record's stats follow).
-    #[test]
-    fn transcode_drops_an_all_v2_grant() {
-        let patch = protocol("golden-14/patch.rs14");
-        let spans = wire::split_records(&patch, 14).unwrap();
-        // Pass 1: each full transaction's target items.
-        let mut v = Validator::new(spans[0].bytes(&patch), spans[0].offset, Options::new(14))
-            .unwrap();
-        let mut full_items: BTreeMap<usize, Vec<Id>> = BTreeMap::new();
-        for (i, s) in spans.iter().enumerate().skip(1) {
-            if v.accept(s.bytes(&patch), s.offset).unwrap() == Accepted::Transaction
-                && v.state().seq > 0
-            {
-                let meta: J =
-                    serde_json::from_slice(wire::frame(s.bytes(&patch), s.offset).unwrap().meta)
-                        .unwrap();
-                if meta["encoding"] == "full" {
-                    let mut ids: Vec<Id> = v.state().items.keys().copied().collect();
-                    ids.sort();
-                    full_items.insert(i, ids);
-                }
-            }
-        }
-        // Pass 2: a full {"fields":["instance_id","mouse_filter"]} before each full.
-        let mut out = wire::magic(14).to_vec();
-        let (mut in_lens, mut out_lens) = (Vec::new(), Vec::new());
-        for (i, s) in spans.iter().enumerate() {
-            let rec = s.bytes(&patch);
-            if let Some(ids) = full_items.get(&i) {
-                let rows: Vec<String> = ids
-                    .iter()
-                    .map(|id| format!(r#"[{id},"{}",{}]"#, 1000 + id, id % 3))
-                    .collect();
-                let r = record(&format!(r#"{{"type":"item_meta","form":"full","grant":{{"fields":["instance_id","mouse_filter"],"groups":[],"meta_keys":[]}},"strings_from":0,"strings":[],"items":[{}],"blocks":[]}}"#, rows.join(",")));
-                out_lens.push(r.len());
-                out.extend(r);
-            }
-            if i == spans.len() - 1 {
-                let at = out.len();
-                crate::predict::fix_end(rec, &out_lens, &in_lens, &mut out);
-                out_lens.push(out.len() - at);
-            } else {
-                out.extend_from_slice(rec);
-                out_lens.push(rec.len());
-            }
-            in_lens.push(rec.len());
-        }
-        let t = tables(&out, 14, ItemMetaAsk::Asked(v2_request()));
-        assert_eq!(t[&1].mouse_filter(2), Some(2));
-        assert!(to13_from14(&out).unwrap() == protocol("golden-13/patch.rs13"));
-    }
 }

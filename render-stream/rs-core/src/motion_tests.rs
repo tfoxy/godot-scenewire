@@ -457,11 +457,11 @@ fn commands_extent_reaches_the_farthest_corner() {
 #[test]
 fn the_validator_measures_each_committed_transaction() {
     use crate::validate::{Accepted, DigestPolicy, Options, Validator};
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/golden-15");
-    let data = std::fs::read(format!("{dir}/patch.rs15")).expect("golden-15/patch.rs15");
-    let records = crate::wire::split_records(&data, 15).expect("records");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/golden-24");
+    let data = std::fs::read(format!("{dir}/scene-patch.rs24")).expect("golden-24/scene-patch.rs24");
+    let records = crate::wire::split_records(&data, 24).expect("records");
     let opts = Options {
-        version: 15,
+        version: 24,
         digest: DigestPolicy::Never,
         verify_payload_hashes: true,
         early_prune: false,
@@ -504,11 +504,11 @@ fn the_validator_measures_each_committed_transaction() {
 fn dynamic_bodies_report_their_displacement_only_while_measuring() {
     use crate::apply::payloads::PayloadStore;
     use crate::validate::{Accepted, Options, Validator};
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/golden-11");
-    let data = std::fs::read(format!("{dir}/inline.rs11")).expect("golden-11/inline.rs11");
-    let spans = crate::wire::split_records(&data, 11).expect("records");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/golden-24");
+    let data = std::fs::read(format!("{dir}/scene-inline.rs24")).expect("golden-24/scene-inline.rs24");
+    let spans = crate::wire::split_records(&data, 24).expect("records");
     for measure in [false, true] {
-        let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11))
+        let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24))
             .expect("session");
         v.set_motion(Some(P));
         let mut store = PayloadStore::default();
@@ -707,11 +707,11 @@ fn fix1_a_viewport_added_or_removed_is_structure_and_a_change_appearance() {
 #[test]
 fn fix1_the_validator_classifies_viewport_changes() {
     use crate::validate::{Accepted, DigestPolicy, Options, Validator};
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/golden-16");
-    let data = std::fs::read(format!("{dir}/viewports.rs16")).expect("golden-16/viewports.rs16");
-    let records = crate::wire::split_records(&data, 16).expect("records");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../protocol/golden-24");
+    let data = std::fs::read(format!("{dir}/viewports.rs24")).expect("golden-24/viewports.rs24");
+    let records = crate::wire::split_records(&data, 24).expect("records");
     let opts = Options {
-        version: 16,
+        version: 24,
         digest: DigestPolicy::Never,
         verify_payload_hashes: true,
         early_prune: false,

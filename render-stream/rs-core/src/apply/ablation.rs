@@ -2826,10 +2826,10 @@ mod tests {
             validate::{Accepted, Options, Validator},
             wire,
         };
-        let data = include_bytes!("../../../protocol/golden-11/inline.rs11");
-        let spans = wire::split_records(data, 11).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/scene-inline.rs24");
+        let spans = wire::split_records(data, 24).unwrap();
         let mut v =
-            Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(11)).unwrap();
+            Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
         let mut store = PayloadStore::default();
         let mut cache = Ablation::default();
         let reference = Applier::new(viewport());
@@ -2839,10 +2839,10 @@ mod tests {
             match v.accept(rec, span.offset).unwrap() {
                 Accepted::Resource { hash } => {
                     if let Some(body) = v.inline_payload(&hash) {
-                        if fixture_core::payload::payload_kind(body, 11)
+                        if fixture_core::payload::payload_kind(body, 24)
                             != fixture_core::payload::PayloadKind::Ktx2
                         {
-                            store.provide(body, &hash, 11, false).unwrap();
+                            store.provide(body, &hash, 24, false).unwrap();
                         }
                     }
                 }

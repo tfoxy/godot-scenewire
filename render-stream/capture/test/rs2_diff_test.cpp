@@ -1,9 +1,5 @@
-// Unit tests for render-stream/2 diff (src/rs2_diff.cpp): make_full()/make_patch() derive byte-
-// identical transactions to protocol/golden-2/{full,patch}.rs2 from the Snapshot states in
-// rs2_golden_states.h (independent of rs2_codec_test.cpp, which builds the same bytes by hand),
-// plus a seeded randomized round-trip that mutates both items AND textures (create, update,
-// free, tombstone removal): resolve(make_patch(...)) reproduces make_full()'s state for 1000
-// random mutation sequences on a test-local model.
+// Diff tests for the current draw snapshots and seeded randomized patch chains.
+// The codec test checks the full and patch bytes against the pinned recordings.
 
 #include <algorithm>
 #include <cstdint>
@@ -19,10 +15,6 @@
 #include "rs2_golden_states.h"
 #include "rs2_snapshot.h"
 
-#ifndef GRC_GOLDEN2_DIR
-#error "GRC_GOLDEN2_DIR must be defined by CMakeLists.txt"
-#endif
-
 namespace {
 
 using namespace grc::rs2;  // NOLINT
@@ -36,108 +28,28 @@ void check(bool condition, const char *what) {
   }
 }
 
-std::vector<std::uint8_t> read_file(const std::string &path) {
-  std::FILE *file = std::fopen(path.c_str(), "rb");
-  if (file == nullptr) {
-    return {};
-  }
-  std::vector<std::uint8_t> data;
-  unsigned char buf[4096];
-  std::size_t n = 0;
-  while ((n = std::fread(buf, 1, sizeof(buf), file)) > 0) {
-    data.insert(data.end(), buf, buf + n);
-  }
-  std::fclose(file);
-  return data;
+Snapshot draw_state(int n) {
+  Snapshot state = golden::state(n);
+  state.version = ProtocolVersion::V24;
+  return state;
 }
 
-void check_against_golden(const std::string &file, const std::vector<std::vector<std::uint8_t>> &records) {
-  const std::string golden_path = std::string(GRC_GOLDEN2_DIR) + "/" + file;
-  const std::vector<std::uint8_t> expected = read_file(golden_path);
-  check(!expected.empty(), ("golden-2/" + file + " is readable").c_str());
-  std::size_t offset = 0;
-  for (std::size_t i = 0; i < records.size(); ++i) {
-    const bool in_range = offset + records[i].size() <= expected.size();
-    const bool matches = in_range && std::equal(records[i].begin(), records[i].end(),
-                                                  expected.begin() + static_cast<long>(offset));
-    check(matches, ("record " + std::to_string(i) + " matches golden-2/" + file).c_str());
-    offset += records[i].size();
-  }
-  check(offset == expected.size(), ("encoded recording is exactly golden-2/" + file + "'s length").c_str());
-}
-
-// `records` is magic (index 0) followed by the session and transaction records. bytes_total sums
-// all of it (magic included); max_record_bytes excludes magic (render-stream-0.md "End record").
-End make_end(std::uint64_t full_count, std::uint64_t patch_count, std::uint64_t diff_ns_total,
-             const std::vector<std::vector<std::uint8_t>> &records) {
-  End end;
-  end.transactions = full_count + patch_count;
-  end.reason = EndReason::Shutdown;
-  end.stats.encode_ns_total = 250000;
-  end.stats.snapshot_ns_total = 40000;
-  end.stats.diff_ns_total = diff_ns_total;
-  end.stats.full_transactions = full_count;
-  end.stats.patch_transactions = patch_count;
-  std::uint64_t bytes_total = 0;
-  std::uint64_t max_len = 0;
-  for (std::size_t i = 0; i < records.size(); ++i) {
-    bytes_total += records[i].size();
-    if (i > 0) {
-      max_len = std::max<std::uint64_t>(max_len, records[i].size());
-    }
-  }
-  end.stats.bytes_total = bytes_total;
-  end.stats.max_record_bytes = max_len;
-  return end;
-}
-
-// -------------------------------------------------------------------------
-// full.rs2 / patch.rs2, rebuilt through make_full() / make_patch().
-
-void test_full_rs2_via_make_full() {
-  const Session session = golden::golden_session(Encoding::Full, golden::kFullStreamId,
-                                                   golden::kFullSessionId, Delivery::OutOfBand);
-  std::vector<std::vector<std::uint8_t>> records;
-  records.push_back(magic());
-  records.push_back(encode_session(session));
+void test_full_and_patch_headers() {
+  Snapshot base;
   for (int n = 1; n <= 6; ++n) {
-    const Snapshot snap = golden::state(n);
-    const Transaction txn = make_full(snap);
-    check(txn.encoding == Encoding::Full, "make_full() sets encoding Full");
-    check(!txn.base_seq.has_value(), "make_full() leaves base_seq unset");
-    check(txn.removed_canvases.empty() && txn.removed_items.empty() && txn.removed_textures.empty(),
+    const Snapshot current = draw_state(n);
+    const Transaction full = make_full(current);
+    check(full.encoding == Encoding::Full, "make_full() sets encoding Full");
+    check(!full.base_seq.has_value(), "make_full() leaves base_seq unset");
+    check(full.removed_canvases.empty() && full.removed_items.empty() && full.removed_textures.empty(),
           "make_full() has no removed_*");
-    records.push_back(encode_transaction(txn));
+    if (n > 1 && n < 6) {
+      const Transaction patch = make_patch(base, current);
+      check(patch.encoding == Encoding::Patch, "make_patch() sets encoding Patch");
+      check(patch.base_seq == base.seq, "make_patch() sets base_seq to the base's seq");
+    }
+    base = current;
   }
-  End end = make_end(6, 0, 0, records);
-  std::vector<std::vector<std::uint8_t>> all = records;
-  all.push_back(encode_end(end));
-  check_against_golden("full.rs2", all);
-}
-
-void test_patch_rs2_via_make_patch() {
-  const Session session = golden::golden_session(Encoding::Patch, golden::kPatchStreamId,
-                                                   golden::kPatchSessionId, Delivery::OutOfBand);
-  std::vector<std::vector<std::uint8_t>> records;
-  records.push_back(magic());
-  records.push_back(encode_session(session));
-  records.push_back(encode_transaction(make_full(golden::state(1))));
-
-  for (int n = 2; n <= 5; ++n) {
-    const Snapshot base = golden::state(n - 1);
-    const Snapshot cur = golden::state(n);
-    const Transaction patch = make_patch(base, cur);
-    check(patch.encoding == Encoding::Patch, "make_patch() sets encoding Patch");
-    check(patch.base_seq.has_value() && *patch.base_seq == base.seq,
-          "make_patch() sets base_seq to the base's seq");
-    records.push_back(encode_transaction(patch));
-  }
-  records.push_back(encode_transaction(make_full(golden::state(6))));  // resync: full again
-
-  End end = make_end(2, 4, 12345, records);
-  std::vector<std::vector<std::uint8_t>> all = records;
-  all.push_back(encode_end(end));
-  check_against_golden("patch.rs2", all);
 }
 
 // -------------------------------------------------------------------------
@@ -152,9 +64,9 @@ bool snapshots_equal(const Snapshot &a, const Snapshot &b) {
 }
 
 void test_resolve_chain_equals_full_golden_states() {
-  Snapshot base = golden::state(1);
+  Snapshot base = draw_state(1);
   for (int n = 2; n <= 5; ++n) {
-    const Snapshot cur = golden::state(n);
+    const Snapshot cur = draw_state(n);
     const Transaction patch = make_patch(base, cur);
     const Snapshot resolved = resolve(base, patch);
     check(snapshots_equal(resolved, cur), "resolve(make_patch(base, cur)) == cur (golden states)");
@@ -565,8 +477,7 @@ int main() {
   test_shared_table();
   test_shared_command_lists();
   test_shared_material_params();
-  test_full_rs2_via_make_full();
-  test_patch_rs2_via_make_patch();
+  test_full_and_patch_headers();
   test_resolve_chain_equals_full_golden_states();
   test_randomized_patch_resolve_round_trip();
   if (g_failures != 0) {

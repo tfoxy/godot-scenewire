@@ -67,10 +67,10 @@ fn needed_held_code_survives_retention_until_definition() {
 
     let data = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-11/inline.rs11"),
+            .join("../protocol/golden-24/scene-inline.rs24"),
     ).unwrap();
-    let spans = crate::wire::split_records(&data, 11).unwrap();
-    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11)).unwrap();
+    let spans = crate::wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
     for span in &spans[1..] {
         v.accept(span.bytes(&data), span.offset).unwrap();
         let Some(hash) = v.released().iter().copied()

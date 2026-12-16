@@ -56,19 +56,20 @@ fn easing_matches_effects_all_48_pairs() {
 }
 #[test]
 fn golden_records_decode_and_invalid_vectors_fail() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-17");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24");
     for file in ["begin.record", "poses.record", "cancel-removed.record"] {
-        let bytes = std::fs::read(root.join(file)).unwrap();
-        decode(&bytes, 0, &mut Default::default()).unwrap();
+        let bytes = std::fs::read(root.join("records").join(file)).unwrap();
+        decode_version(&bytes, 0, 24, &mut Default::default()).unwrap();
     }
-    for entry in std::fs::read_dir(root.join("invalid")).unwrap() {
-        let path = entry.unwrap().path();
-        let bytes = std::fs::read(&path).unwrap();
-        let result = decode(&bytes, 0, &mut Default::default());
-        if path.file_name().unwrap() == "mismatch-frame.record" {
-            continue;
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("index.json")).unwrap()).unwrap();
+    for entry in index["invalid"].as_array().unwrap() {
+        let file = entry["file"].as_str().unwrap();
+        if file.starts_with("invalid/tween-") {
+            let bytes = std::fs::read(root.join(file)).unwrap();
+            let error = crate::validate::validate_recording(&bytes, crate::validate::Options::new(24)).unwrap_err();
+            assert_eq!(Some(error.code), entry["error"].as_str(), "{file}: {error}");
         }
-        assert!(result.is_err(), "{} accepted", path.display());
     }
 }
 #[test]
@@ -500,12 +501,12 @@ fn reframe(bytes: &[u8], update: impl FnOnce(&mut serde_json::Value)) -> Vec<u8>
     out
 }
 fn wire_fixture() -> Vec<u8> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-17");
-    let data = std::fs::read(root.join("full.rs17")).unwrap();
-    let mut out = crate::wire::magic(17).to_vec();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24");
+    let data = std::fs::read(root.join("draw-full.rs24")).unwrap();
+    let mut out = crate::wire::magic(24).to_vec();
     let mut input = vec![];
     let mut output = vec![];
-    for span in crate::wire::split_records(&data, 17).unwrap() {
+    for span in crate::wire::split_records(&data, 24).unwrap() {
         let bytes = span.bytes(&data);
         let f = crate::wire::frame(bytes, 0).unwrap();
         let j: serde_json::Value = serde_json::from_slice(f.meta).unwrap();
@@ -526,7 +527,7 @@ fn wire_fixture() -> Vec<u8> {
                 } else {
                     "poses.record"
                 };
-                let tween = reframe(&std::fs::read(root.join(template)).unwrap(), |m| {
+                let tween = reframe(&std::fs::read(root.join("records").join(template)).unwrap(), |m| {
                     m["seq"] = seq.into();
                     m["frame"] = frame.into();
                     m["t_us"] = time.into();
@@ -559,103 +560,49 @@ fn wire_fixture() -> Vec<u8> {
     out
 }
 #[test]
-fn granted_recording_validation_decoding_and_transcode_preserve_host_bytes() {
-    use crate::{
-        canon,
-        validate::{validate_recording, Options},
-        wire,
-    };
+fn granted_recording_validates_and_decodes() {
     let data = wire_fixture();
-    validate_recording(&data, Options::new(17)).unwrap();
-    let decoded = canon::decoded_recording(&data, 17).unwrap();
-    assert_eq!(decoded["schema"], "render-stream-17-decoded/1");
-    let down = to16(&data).unwrap();
-    validate_recording(&down, Options::new(16)).unwrap();
-    let original = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-16/full.rs16"),
-    )
-    .unwrap();
-    assert_eq!(
-        down, original,
-        "stripped stream is byte identical, including end statistics"
-    );
-    let pure = crate::item_meta::restamp(&original, 16, 17).unwrap();
-    assert_eq!(
-        to16(&pure).unwrap(),
-        original,
-        "opted-out records keep their bytes"
-    );
-    assert_eq!(wire::version_of_magic(&data), Some(17));
-}
-#[test]
-fn v18_preserves_v17_granted_tween_records() {
-    use crate::{
-        canon,
-        validate::{validate_recording, Options},
-        wire,
-    };
-    let data = wire_fixture();
-    let widened = crate::item_meta::restamp(&data, 17, 18).unwrap();
-    validate_recording(&widened, Options::new(18)).unwrap();
-    let decoded = canon::decoded_recording(&widened, 18).unwrap();
-    assert_eq!(decoded["schema"], "render-stream-18-decoded/1");
-    let before = wire::split_records(&data, 17).unwrap();
-    let after = wire::split_records(&widened, 18).unwrap();
-    assert_eq!(before.len(), after.len());
-    for (a, b) in before.iter().zip(after.iter()).skip(1) {
-        assert_eq!(a.bytes(&data), b.bytes(&widened));
-    }
+    crate::validate::validate_recording(&data, crate::validate::Options::new(24)).unwrap();
+    let decoded = crate::canon::decoded_recording(&data, 24).unwrap();
+    assert!(decoded["records"].as_array().unwrap().iter()
+        .any(|record| record["meta"]["type"] == "tween"));
 }
 #[test]
 fn golden_invalid_records_report_spec_errors_and_association_is_atomic() {
-    use crate::{
-        validate::{Accepted, Options, Validator},
-        wire,
-    };
-    let data = wire_fixture();
-    let spans = wire::split_records(&data, 17).unwrap();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-17");
+    use crate::{validate::{Options, Validator}, wire};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24");
     let index: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("index.json")).unwrap()).unwrap();
+    let mut tested = 0;
     for entry in index["invalid"].as_array().unwrap() {
-        if entry["record_only"] != true {
+        let name = entry["file"].as_str().unwrap();
+        if !name.starts_with("invalid/tween-") {
             continue;
         }
-        let name = entry["file"].as_str().unwrap();
-        let bytes = std::fs::read(root.join(name)).unwrap();
-        let bytes = reframe(&bytes, |m| {
-            m["seq"] = 1.into();
-            m["frame"] = if name.contains("mismatch-frame") {
-                2.into()
-            } else {
-                1.into()
-            };
-            m["t_us"] = 102000.into();
-            for e in m["events"].as_array_mut().unwrap() {
-                if e["op"] == "begin" {
-                    e["item"] = 1.into();
-                }
+        let data = std::fs::read(root.join(name)).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
+        let mut validator = match Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)) {
+            Ok(validator) => validator,
+            Err(error) => {
+                assert_eq!(Some(error.code), entry["error"].as_str(), "{name}");
+                tested += 1;
+                continue;
             }
-            for p in m["poses"].as_array_mut().unwrap() {
-                p["item"] = 1.into();
+        };
+        let mut refused = false;
+        for span in &spans[1..] {
+            let before = validator.state().clone();
+            if let Err(error) = validator.accept(span.bytes(&data), span.offset) {
+                assert_eq!(Some(error.code), entry["error"].as_str(), "{name}");
+                assert_eq!(validator.state(), &before, "{name}");
+                refused = true;
+                break;
             }
-        });
-        let mut v = Validator::new(spans[0].bytes(&data), 0, Options::new(17)).unwrap();
-        let result = v.accept(&bytes, 0).and_then(|kind| {
-            assert_eq!(kind, Accepted::Tween);
-            v.accept(spans[2].bytes(&data), 0)
-        });
-        let error = result.unwrap_err();
-        assert_eq!(
-            error.code,
-            entry["error"].as_str().unwrap(),
-            "{name}: {error}"
-        );
-        assert!(
-            v.state().items.is_empty(),
-            "rejected record cannot expose host state"
-        );
+        }
+        assert!(refused, "{name} was accepted");
+        tested += 1;
     }
+    assert!(tested > 0);
 }
 #[test]
 fn grant_timestamp_orphan_active_pose_and_backward_time_validation() {
@@ -664,11 +611,11 @@ fn grant_timestamp_orphan_active_pose_and_backward_time_validation() {
         wire,
     };
     let data = wire_fixture();
-    let spans = wire::split_records(&data, 17).unwrap();
+    let spans = wire::split_records(&data, 24).unwrap();
     let session = spans[0].bytes(&data);
     let tween = spans[1].bytes(&data);
     let tx = spans[2].bytes(&data);
-    let mut v = Validator::new(session, 0, Options::new(17)).unwrap();
+    let mut v = Validator::new(session, 0, Options::new(24)).unwrap();
     let missing = reframe(tx, |m| {
         m.as_object_mut().unwrap().shift_remove("t_us");
     });
@@ -697,7 +644,7 @@ fn grant_timestamp_orphan_active_pose_and_backward_time_validation() {
     let unasked = reframe(session, |m| {
         m.as_object_mut().unwrap().shift_remove("client_tweens");
     });
-    let mut v = Validator::new(&unasked, 0, Options::new(17)).unwrap();
+    let mut v = Validator::new(&unasked, 0, Options::new(24)).unwrap();
     assert_eq!(v.accept(tween, 0).unwrap_err().code, "meta-schema");
     assert_eq!(v.accept(tx, 0).unwrap_err().code, "meta-schema");
 }

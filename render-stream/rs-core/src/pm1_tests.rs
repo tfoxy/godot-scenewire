@@ -3,6 +3,7 @@
 //! record of golden-11's `patch.rs11` (states 17 to 21 carry multimeshes) and checks the code.
 
 use crate::meta::{self, Op};
+use crate::predict;
 use crate::state::{EntryStatus, MultimeshFormat};
 use crate::validate::{Accepted, Options, Validator};
 use crate::wire;
@@ -33,15 +34,29 @@ fn with_meta(rec: &[u8], meta: &J) -> Vec<u8> {
 /// Replays `patch.rs11` up to the transaction before `seq`, then offers `seq`'s record with its
 /// meta changed by `edit`; returns the error code (or "accepted").
 fn reject_at(seq: i64, edit: impl Fn(&mut J)) -> String {
-    let data = golden("golden-11/patch.rs11");
-    let records = wire::split_records(&data, 11).unwrap();
-    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(11)).unwrap();
+    let data = golden("golden-24/scene-patch.rs24");
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
     for r in records.iter().skip(1) {
         let rec = r.bytes(&data);
         let m = meta_of(rec);
         if m["type"] == "transaction" && m["seq"] == seq {
             let mut m = m;
             edit(&mut m);
+            let edited = with_meta(rec, &m);
+            // Layout mutations can affect prediction. Repair the checksum so the
+            // transaction reaches the multimesh rules the mutation is testing.
+            let mut bufs = meta::DecodeBufs::default();
+            let mut tx = meta::TxMeta::default();
+            if meta::decode_record(&edited, r.offset, 24, &mut bufs, &mut tx).is_ok() {
+                let (h1, h2) = v.prediction_history().refs(tx.is_full(), false, false);
+                if let Ok((_, check)) = predict::unpredict_record(
+                    &edited, &tx, &mut bufs.blocks, h1, h2,
+                    &mut predict::Scratch::default(), &mut Vec::new(),
+                ) {
+                    m["predict_check"] = json!(predict::check_hex(check));
+                }
+            }
             return match v.accept(&with_meta(rec, &m), r.offset) {
                 Ok(_) => "accepted".into(),
                 Err(e) => e.code.to_string(),
@@ -64,9 +79,9 @@ fn mm<'a>(m: &'a mut J, id: u64) -> &'a mut J {
 #[test]
 fn every_multimesh_buffer_hashes_to_its_resolved_digest() {
     for f in ["patch", "full", "inline"] {
-        let data = golden(&format!("golden-11/{f}.rs11"));
-        let records = wire::split_records(&data, 11).unwrap();
-        let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(11)).unwrap();
+        let data = golden(&format!("golden-24/scene-{f}.rs24"));
+        let records = wire::split_records(&data, 24).unwrap();
+        let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
         let mut seen = 0;
         let mut held = 0;
         for r in records.iter().skip(1) {
@@ -80,7 +95,7 @@ fn every_multimesh_buffer_hashes_to_its_resolved_digest() {
                 let e = &st.multimeshes[&b.multimesh];
                 assert_eq!(e.status, EntryStatus::Ok);
                 assert_eq!(b.floats as u64, e.instances as u64 * e.stride());
-                assert_eq!(Some(wire::sha256(b.bytes(rec))), e.buffer_sha256, "{f} seq {}", st.seq);
+                assert_eq!(Some(wire::sha256(b.bytes(v.record_view(rec)))), e.buffer_sha256, "{f} seq {}", st.seq);
                 seen += 1;
             }
             for e in st.multimeshes.values() {
@@ -109,9 +124,9 @@ fn every_multimesh_buffer_hashes_to_its_resolved_digest() {
 
 #[test]
 fn a_held_buffer_keeps_its_digest() {
-    let data = golden("golden-11/patch.rs11");
-    let records = wire::split_records(&data, 11).unwrap();
-    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(11)).unwrap();
+    let data = golden("golden-24/scene-patch.rs24");
+    let records = wire::split_records(&data, 24).unwrap();
+    let mut v = Validator::new(records[0].bytes(&data), 8, Options::new(24)).unwrap();
     let mut prev = None;
     for r in records.iter().skip(1) {
         if v.accept(r.bytes(&data), r.offset).unwrap() != Accepted::Transaction {
@@ -227,12 +242,10 @@ fn unsupported_multimesh_is_derived() {
 }
 
 #[test]
-fn multimesh_is_version_gated() {
-    // add_multimesh and the unknown-multimesh reason exist from /11 only: below, an unknown op /
-    // reason. The meta path decodes them at /11.
-    let parse = |v: u8| {
-        let data = golden("golden-11/patch.rs11");
-        let records = wire::split_records(&data, 11).unwrap();
+fn multimesh_commands_decode() {
+    let parse = || {
+        let data = golden("golden-24/scene-patch.rs24");
+        let records = wire::split_records(&data, 24).unwrap();
         let rec = records
             .iter()
             .map(|r| r.bytes(&data))
@@ -240,29 +253,23 @@ fn multimesh_is_version_gated() {
             .unwrap();
         let mut bufs = meta::DecodeBufs::default();
         let mut tx = meta::TxMeta::default();
-        let r = meta::decode_record(rec, 0, v, &mut bufs, &mut tx).map(|_| ());
+        let r = meta::decode_record(rec, 0, 24, &mut bufs, &mut tx).map(|_| ());
         (r, tx.cmds.iter().filter(|c| c.op == Op::Multimesh).count())
     };
-    let (ok, n) = parse(11);
+    let (ok, n) = parse();
     assert!(ok.is_ok());
     assert_eq!(n, 3);
-    assert_eq!(parse(10).0.unwrap_err().code, "meta-schema");
 }
 
 #[test]
-fn pm1_sabotage_kinds_are_legal_at_11_only() {
+fn pm1_session_accepts_the_sabotage_kinds() {
     for kind in ["perturb-instance", "stale-buffer"] {
-        for (v, rel, ok) in [
-            (11u8, "golden-11/patch.rs11", true),
-            (10, "golden-10/patch.rs10", false),
-        ] {
-            let data = golden(rel);
-            let records = wire::split_records(&data, v).unwrap();
-            let rec = records[0].bytes(&data);
-            let mut m = meta_of(rec);
-            m["sabotage"] = json!({"kind": kind, "frame": 1, "op": null});
-            let got = Validator::new(&with_meta(rec, &m), 8, Options::new(v));
-            assert_eq!(got.is_ok(), ok, "{kind} at /{v}: {:?}", got.err());
-        }
+        let data = golden("golden-24/scene-patch.rs24");
+        let records = wire::split_records(&data, 24).unwrap();
+        let rec = records[0].bytes(&data);
+        let mut meta = meta_of(rec);
+        meta["sabotage"] = json!({"kind": kind, "frame": 1, "op": null});
+        let got = Validator::new(&with_meta(rec, &meta), 8, Options::new(24));
+        assert!(got.is_ok(), "{kind}: {:?}", got.err());
     }
 }

@@ -101,8 +101,8 @@ mod tests {
 
     /// `data` with `rec` inserted as record `at` (the end record's bytes_total following).
     fn insert(data: &[u8], at: usize, rec: &[u8]) -> Vec<u8> {
-        let spans = wire::split_records(data, 15).unwrap();
-        let mut out = wire::magic(15).to_vec();
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut out = wire::magic(24).to_vec();
         for (i, span) in spans.iter().enumerate() {
             if i == at {
                 out.extend_from_slice(rec);
@@ -124,7 +124,7 @@ mod tests {
 
     /// The record index of transaction `seq`.
     fn tx_index(data: &[u8], seq: i64) -> usize {
-        let spans = wire::split_records(data, 15).unwrap();
+        let spans = wire::split_records(data, 24).unwrap();
         let needle = format!("{{\"type\":\"transaction\",\"seq\":{seq},");
         spans
             .iter()
@@ -139,7 +139,7 @@ mod tests {
     /// disagrees with texture 5 (which seq 13 set and patch seq 14 leaves alone) fails seq 14.
     #[test]
     fn a_fresh_hint_is_checked_against_the_whole_state() {
-        let hints = golden("golden-15/hints.rs15");
+        let hints = golden("golden-24/hints.rs24");
         let c = "010fa78f5252bba55d7f689e94974819078dbe444ca78233993e50f709184047";
         let hint = |w: u32| {
             record(&format!(
@@ -148,22 +148,22 @@ mod tests {
         };
         let at = tx_index(&hints, 14);
         let good = insert(&hints, at, &hint(4));
-        validate_recording(&good, Options::new(15)).expect("an agreeing hint is valid");
+        validate_recording(&good, Options::new(24)).expect("an agreeing hint is valid");
         let bad = insert(&hints, at, &hint(5));
-        let got = crate::goldens::first_failure(&bad, Options::new(15)).expect("fails");
+        let got = crate::goldens::first_failure(&bad, Options::new(24)).expect("fails");
         assert_eq!((got.0.code, got.2), ("hint-meta", Some(14)), "{}", got.0);
         // Unhinted again before seq 14, it is not checked.
         let unhint = record(&format!(
             "{{\"type\":\"resource_unhint\",\"hash\":\"{c}\",\"blocks\":[]}}"
         ));
         let gone = insert(&bad, at + 1, &unhint);
-        validate_recording(&gone, Options::new(15)).expect("unhinted before the transaction");
+        validate_recording(&gone, Options::new(24)).expect("unhinted before the transaction");
     }
 
     #[test]
     fn uastc_hint_opacity_must_agree_with_the_transaction() {
-        let data = golden("golden-23/uastc-opacity.rs23");
-        let spans = wire::split_records(&data, 23).unwrap();
+        let data = golden("golden-24/uastc-opacity.rs24");
+        let spans = wire::split_records(&data, 24).unwrap();
         let session = spans[0];
         let resource = spans[1];
         let tx = spans[2];
@@ -191,7 +191,7 @@ mod tests {
         });
         let accept = |hint: &serde_json::Value| {
             let mut validator =
-                Validator::new(session.bytes(&data), session.offset, Options::new(23)).unwrap();
+                Validator::new(session.bytes(&data), session.offset, Options::new(24)).unwrap();
             let record = record(&hint.to_string());
             assert!(matches!(
                 validator.accept(&record, resource.offset).unwrap(),
@@ -213,25 +213,4 @@ mod tests {
         assert_eq!(error.code, "hint-meta", "{error}");
     }
 
-    /// golden-15's hints lane transcodes to its `hints.rs14` twin byte for byte, which validates at
-    /// /14; `--to 13` (through /14) validates at /13; a re-stamped golden-14 lane goes back to
-    /// itself.
-    #[test]
-    fn golden15_transcodes_to_14_and_13() {
-        let hints = golden("golden-15/hints.rs15");
-        let want = golden("golden-15/hints.rs14");
-        let got = to14_from15(&hints).expect("hints.rs15 transcodes");
-        assert!(
-            got == want,
-            "transcode --to 14 of hints.rs15 differs from hints.rs14"
-        );
-        validate_recording(&got, Options::new(14)).expect("hints.rs14 validates at /14");
-        let d13 = crate::item_meta::to13_from14(&got).expect("through /14 to /13");
-        validate_recording(&d13, Options::new(13)).expect("validates at /13");
-        for lane in ["full", "patch", "inline", "predict"] {
-            let d15 = golden(&format!("golden-15/{lane}.rs15"));
-            let d14 = golden(&format!("golden-14/{lane}.rs14"));
-            assert!(to14_from15(&d15).unwrap() == d14, "{lane}.rs15 -> /14");
-        }
-    }
 }

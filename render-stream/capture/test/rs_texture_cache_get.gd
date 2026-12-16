@@ -47,7 +47,7 @@ func _verify(fixture: String) -> void:
 		OS.get_environment("GRC_EVIDENCE_DIR").path_join("live.json")))
 	var address := "127.0.0.1:%d" % live["port"]
 	var ws := WebSocketPeer.new()
-	ws.supported_protocols = PackedStringArray(["render-stream.9"])
+	ws.supported_protocols = PackedStringArray(["render-stream.24"])
 	if ws.connect_to_url("ws://" + address + "/render-stream") != OK:
 		_fail("failed to open live connection")
 		return

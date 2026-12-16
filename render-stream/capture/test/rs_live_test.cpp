@@ -4,7 +4,7 @@
 // protocol errors, the drop-message sabotage, finish (end record without credit), receiver
 // close, the live log, coalescing under a stalled receiver with its pending-target bookkeeping
 // and newest-state recovery, the ignore-credit and stale-coalesce sabotages (G1d), and the
-// control-message parser against protocol/golden-2/control/
+// control-message parser against the current protocol fixtures
 // (valid and invalid) plus extra malformed cases, and (G2b2) inline resource records per
 // connection. Driven through a fake transport: no socket, no engine. The tap directory is under
 // the build tree.
@@ -228,42 +228,57 @@ std::vector<std::string> list_dir(const std::string &dir) {
   return out;
 }
 
+// The live simulations set their own stage and presentation independently of file fixtures.
+std::string synthetic_block_hello(int version) {
+  return "{\"type\":\"hello\",\"protocol\":\"render-stream/" + std::to_string(version) +
+         R"(","receiver":"gate12-native","receiver_kind":"native","credit_stage":"submitted","credit_window":1,"inbound_buffer_bytes":16777216,"token":null,"manifest_sha256":null,"presentation_backing_w":640,"presentation_backing_h":360,"presentation_css_w":640,"presentation_css_h":360,"dpr_milli":1000,"texture_encodings":"block,decoded","gpu_formats":"s3tc,bptc,rgtc"})";
+}
+
 void test_control_parser() {
-  const std::string root = std::string(GRC_GOLDEN2_DIR) + "/control";
-  const std::vector<std::string> valid = list_dir(root + "/valid");
-  const std::vector<std::string> invalid = list_dir(root + "/invalid");
-  check(valid.size() == 7, "7 valid control goldens (got " + std::to_string(valid.size()) + ")");
-  check(invalid.size() == 8,
-        "8 invalid control goldens, a render-stream/1 hello included (got " +
-            std::to_string(invalid.size()) + ")");
-  for (const std::string &path : valid) {
-    ControlMessage m;
+  const std::string root = std::string(GRC_GOLDEN24_DIR) + "/control";
+  const auto valid = list_dir(root + "/valid");
+  const auto invalid = list_dir(root + "/invalid");
+  check(valid.size() == 18, "18 valid /24 control goldens");
+  check(invalid.size() == 25, "25 invalid /24 control goldens");
+  for (const auto &path : valid) {
+    ControlMessage message;
     std::string error;
-    check(parse_control(read_file(path), &m, &error), "valid golden parses: " + path + " " + error);
+    const bool ok = parse_control(read_file(path), &message, &error, ProtocolVersion::V24);
+    check(ok, "valid /24 control parses: " + path + " " + error);
   }
-  for (const std::string &path : invalid) {
-    ControlMessage m;
+  for (const auto &path : invalid) {
+    ControlMessage message;
     std::string error;
-    check(!parse_control(read_file(path), &m, &error), "invalid golden refused: " + path);
-    check(!error.empty(), "invalid golden has an error text: " + path);
+    check(!parse_control(read_file(path), &message, &error, ProtocolVersion::V24),
+          "invalid /24 control refused: " + path);
+    check(!error.empty(), "invalid /24 control has an error text: " + path);
   }
   {
     ControlMessage m;
-    check(parse_control(read_file(root + "/valid/hello-submitted.json"), &m, nullptr) &&
-              m.type == ControlType::Hello && m.credit_stage == AckStage::Submitted &&
-              m.inbound_buffer_bytes == 16777216 && m.receiver == "gate2-selftest" &&
-              m.protocol == "render-stream/2",
-          "hello-submitted fields");
-    check(parse_control(read_file(root + "/valid/ack-applied.json"), &m, nullptr) &&
-              m.type == ControlType::Ack && m.stage == AckStage::Applied && m.seq == 1 &&
-              m.t_us == 2500 && m.stream_id == "0123456789abcdef0123456789abcdef",
+    const auto parse = [&](const char *name) {
+      return parse_control(read_file(root + "/valid/" + name), &m, nullptr, ProtocolVersion::V24);
+    };
+    check(parse("hello-gsw-canvas-w1-notoken.json") && m.type == ControlType::Hello &&
+              m.credit_stage == AckStage::Submitted && m.inbound_buffer_bytes == 16777216 &&
+              m.receiver_kind == "gsw-canvas" && m.receiver == "golden-24",
+          "submitted hello fields");
+    check(parse("hello-native-w1-token.json") && m.receiver_kind == "native" &&
+              m.credit_window == 1 && m.has_token && m.token == std::string(64, 'a') &&
+              m.has_manifest_sha256 && m.presentation_backing_w == 640 &&
+              m.presentation_backing_h == 480 && m.dpr_milli == 1000,
+          "token and presentation fields");
+    check(parse("hello-web-export-w2-notoken.json") && m.receiver_kind == "web-export" &&
+              m.credit_window == 2 && !m.has_token && !m.has_manifest_sha256,
+          "window 2 and absent credentials");
+    check(parse("hello-native-block.json") && m.texture_encodings == "block,decoded" &&
+              m.gpu_formats == "s3tc", "texture delivery preference fields");
+    check(parse("ack-applied.json") && m.type == ControlType::Ack && m.stage == AckStage::Applied &&
+              m.seq == 1 && m.t_us == 2500 && m.stream_id == "0123456789abcdef0123456789abcdef",
           "ack-applied fields");
-    check(parse_control(read_file(root + "/valid/resync.json"), &m, nullptr) &&
-              m.type == ControlType::Resync && m.seq == 6 && m.reason == "unapplied-stale",
-          "resync fields");
-    check(parse_control(read_file(root + "/valid/error-message-too-large.json"), &m, nullptr) &&
-              m.type == ControlType::Error && m.reason == "message-too-large",
-          "error fields");
+    check(parse("resync.json") && m.type == ControlType::Resync && m.seq == 6 &&
+              m.reason == "unapplied-stale", "resync fields");
+    check(parse("error-message-too-large.json") && m.type == ControlType::Error &&
+              m.reason == "message-too-large", "error fields");
   }
   // Key order is free.
   {
@@ -388,161 +403,7 @@ void test_hello_and_first_transaction() {
   rig.epoch = 2;
 }
 
-// G4e2 (render-stream-3.md "Live transport"): a V3 hub wants a render-stream/3 hello, refuses a
-// /2 one, and opens every stream with the GRS3 magic; parse_control(V3) takes golden-3/control/.
-void test_v3_hub_and_control() {
-  const std::string root = std::string(GRC_GOLDEN3_DIR) + "/control";
-  for (const std::string &path : list_dir(root + "/valid")) {
-    ControlMessage m;
-    std::string error;
-    check(parse_control(read_file(path), &m, &error, ProtocolVersion::V3),
-          "valid golden-3 control parses as V3: " + path + " " + error);
-  }
-  for (const std::string &path : list_dir(root + "/invalid")) {
-    ControlMessage m;
-    std::string error;
-    check(!parse_control(read_file(path), &m, &error, ProtocolVersion::V3),
-          "invalid golden-3 control refused as V3: " + path);
-  }
-  const std::string hello3 =
-      R"({"type":"hello","protocol":"render-stream/3","receiver":"t","credit_stage":"submitted","inbound_buffer_bytes":16777216})";
-  {
-    ControlMessage m;
-    check(!parse_control(hello3, &m, nullptr), "a /3 hello is refused by the V2 parser");
-  }
-  Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V3;
-  {
-    FakeTransport transport;
-    Hub hub(&transport, LiveConfig(), tmpl);
-    hub.on_event(opened(1), 0);
-    hub.on_event(text(1, kHelloSubmitted), 0);
-    const std::vector<Sent> closes = transport.of(Sent::Close);
-    check(closes.size() == 1 && closes[0].code == 1002, "a V3 hub closes a /2 hello with 1002");
-  }
-  {
-    FakeTransport transport;
-    Hub hub(&transport, LiveConfig(), tmpl);
-    hub.on_event(opened(7), 0);
-    hub.on_event(text(7, hello3), 0);
-    const Captured snapshot = captured_state(1);
-    hub.on_frame(1, 16000000ULL, hub.wants_snapshot(1, 16000000ULL) ? &snapshot : nullptr, 1,
-                 1000);
-    const std::vector<Sent> bin = transport.of(Sent::Binary);
-    const std::vector<std::uint8_t> m = magic(ProtocolVersion::V3);
-    check(bin.size() == 2 && bin[0].bytes.size() > 8 &&
-              std::equal(m.begin(), m.end(), bin[0].bytes.begin()),
-          "a V3 hub's session message starts with GRS3");
-    check(bin.size() == 2 && has(meta_at(bin[0].bytes, 8), "\"protocol\":\"render-stream/3\""),
-          "and its session says render-stream/3");
-  }
-}
-
-// G5d (render-stream-4.md "Live transport"): a V4 hub wants a render-stream/4 hello, refuses a
-// /3 one, and opens every stream with GRS4; parse_control(V4) takes golden-4/control/.
-void test_v4_hub_and_control() {
-  const std::string root = std::string(GRC_GOLDEN4_DIR) + "/control";
-  for (const std::string &path : list_dir(root + "/valid")) {
-    ControlMessage m;
-    std::string error;
-    check(parse_control(read_file(path), &m, &error, ProtocolVersion::V4),
-          "valid golden-4 control parses as V4: " + path + " " + error);
-  }
-  for (const std::string &path : list_dir(root + "/invalid")) {
-    ControlMessage m;
-    std::string error;
-    check(!parse_control(read_file(path), &m, &error, ProtocolVersion::V4),
-          "invalid golden-4 control refused as V4: " + path);
-  }
-  const std::string hello3 =
-      R"({"type":"hello","protocol":"render-stream/3","receiver":"t","credit_stage":"submitted","inbound_buffer_bytes":16777216})";
-  const std::string hello4 =
-      R"({"type":"hello","protocol":"render-stream/4","receiver":"t","credit_stage":"submitted","inbound_buffer_bytes":16777216})";
-  {
-    ControlMessage m;
-    check(!parse_control(hello4, &m, nullptr, ProtocolVersion::V3),
-          "a /4 hello is refused by the V3 parser");
-  }
-  Session tmpl = make_template();
-  tmpl.version = ProtocolVersion::V4;
-  {
-    FakeTransport transport;
-    Hub hub(&transport, LiveConfig(), tmpl);
-    hub.on_event(opened(1), 0);
-    hub.on_event(text(1, hello3), 0);
-    const std::vector<Sent> closes = transport.of(Sent::Close);
-    check(closes.size() == 1 && closes[0].code == 1002, "a V4 hub closes a /3 hello with 1002");
-  }
-  {
-    FakeTransport transport;
-    Hub hub(&transport, LiveConfig(), tmpl);
-    hub.on_event(opened(7), 0);
-    hub.on_event(text(7, hello4), 0);
-    const Captured snapshot = captured_state(1);
-    hub.on_frame(1, 16000000ULL, hub.wants_snapshot(1, 16000000ULL) ? &snapshot : nullptr, 1,
-                 1000);
-    const std::vector<Sent> bin = transport.of(Sent::Binary);
-    const std::vector<std::uint8_t> m = magic(ProtocolVersion::V4);
-    check(bin.size() == 2 && bin[0].bytes.size() > 8 &&
-              std::equal(m.begin(), m.end(), bin[0].bytes.begin()),
-          "a V4 hub's session message starts with GRS4");
-    check(bin.size() == 2 && has(meta_at(bin[0].bytes, 8), "\"protocol\":\"render-stream/4\""),
-          "and its session says render-stream/4");
-  }
-}
-
-// render-stream-7.md "Hello": parse_control(V7) takes golden-7/
-// control/ and the hello's nine new keys (the Hub speaks /7 per connection:
-// test_v6_and_v7_on_one_hub, test_v7_hello_token).
-void test_v7_control_parser() {
-  const std::string root = std::string(GRC_GOLDEN7_DIR) + "/control";
-  const std::vector<std::string> valid = list_dir(root + "/valid");
-  const std::vector<std::string> invalid = list_dir(root + "/invalid");
-  check(valid.size() == 4, "4 valid golden-7 control vectors (got " +
-                               std::to_string(valid.size()) + ")");
-  check(invalid.size() == 6, "6 invalid golden-7 control vectors (got " +
-                                 std::to_string(invalid.size()) + ")");
-  for (const std::string &path : valid) {
-    ControlMessage m;
-    std::string error;
-    check(parse_control(read_file(path), &m, &error, ProtocolVersion::V7),
-          "valid golden-7 control parses as V7: " + path + " " + error);
-  }
-  for (const std::string &path : invalid) {
-    ControlMessage m;
-    std::string error;
-    check(!parse_control(read_file(path), &m, &error, ProtocolVersion::V7),
-          "invalid golden-7 control refused as V7: " + path);
-    check(!error.empty(), "invalid golden-7 control has an error text: " + path);
-  }
-  {
-    ControlMessage m;
-    check(parse_control(read_file(root + "/valid/hello-native-w1-token.json"), &m, nullptr,
-                         ProtocolVersion::V7) &&
-              m.type == ControlType::Hello && m.protocol == "render-stream/7" &&
-              m.receiver_kind == "native" && m.credit_window == 1 && m.has_token &&
-              m.token == std::string(64, 'a') && m.has_manifest_sha256 &&
-              m.presentation_backing_w == 640 && m.presentation_backing_h == 360 &&
-              m.dpr_milli == 1000,
-          "hello-native-w1-token fields");
-    check(parse_control(read_file(root + "/valid/hello-web-export-w2-notoken.json"), &m, nullptr,
-                         ProtocolVersion::V7) &&
-              m.receiver_kind == "web-export" && m.credit_window == 2 && !m.has_token &&
-              !m.has_manifest_sha256,
-          "hello-web-export-w2-notoken fields: null token/manifest_sha256");
-  }
-  // A /7 hello is refused by the V6 parser, and a /6 hello is refused by the V7 parser (as every
-  // earlier version pair: memory g4e1-rs3-version-switch-pattern).
-  {
-    ControlMessage m;
-    check(!parse_control(read_file(root + "/valid/hello-native-w1-token.json"), &m, nullptr,
-                          ProtocolVersion::V6),
-          "a /7 hello is refused by the V6 parser");
-    const std::string hello6 =
-        R"({"type":"hello","protocol":"render-stream/6","receiver":"t","credit_stage":"submitted","inbound_buffer_bytes":16777216})";
-    check(!parse_control(hello6, &m, nullptr, ProtocolVersion::V7),
-          "a /6 hello is refused by the V7 parser");
-  }
+void test_null_hello_fields() {
   // A hand-written minimal hello (every key, token/manifest_sha256 both null) parses -- the
   // null-literal path through the flat-object parser, exercised independently of the golden
   // vectors above.
@@ -2202,42 +2063,8 @@ void test_v8_connection() {
   }
 }
 
-// G8k9 (render-stream-9.md "Live transport", "Hello"): /9 is /8's live transport plus the hello keys
-// texture_encodings and gpu_formats. golden-9/control/ holds the vectors; the same files are parsed
-// independently by self-test-rs2.ts. A /9 connection gets the GRS9 magic and a /9 session; /6, /7
-// and /8 connections on a /9 template still speak their own version.
+// Delivery preferences and adoption persist through a live session and its first publication.
 void test_v9_connection() {
-  const std::string root = std::string(GRC_GOLDEN9_DIR) + "/control";
-  const std::vector<std::string> valid = list_dir(root + "/valid");
-  const std::vector<std::string> invalid = list_dir(root + "/invalid");
-  check(valid.size() == 4, "4 valid golden-9 control vectors (got " + std::to_string(valid.size()) + ")");
-  check(invalid.size() == 10,
-        "10 invalid golden-9 control vectors (got " + std::to_string(invalid.size()) + ")");
-  for (const std::string &path : valid) {
-    ControlMessage m;
-    std::string error;
-    check(parse_control(read_file(path), &m, &error, ProtocolVersion::V9),
-          "valid golden-9 control parses as V9: " + path + " " + error);
-  }
-  for (const std::string &path : invalid) {
-    ControlMessage m;
-    std::string error;
-    check(!parse_control(read_file(path), &m, &error, ProtocolVersion::V9),
-          "invalid golden-9 control refused as V9: " + path);
-    check(!error.empty(), "invalid golden-9 control has an error text: " + path);
-  }
-  ControlMessage m;
-  check(parse_control(read_file(root + "/valid/hello-native-block.json"), &m, nullptr,
-                       ProtocolVersion::V9) &&
-            m.protocol == "render-stream/9" && m.texture_encodings == "block,decoded" &&
-            m.gpu_formats == "s3tc,bptc,rgtc" && m.receiver_kind == "native",
-        "hello-native-block fields");
-  check(!parse_control(read_file(root + "/valid/hello-native-block.json"), &m, nullptr,
-                        ProtocolVersion::V8),
-        "a /9 hello is refused by the V8 parser");
-  check(!parse_control(hello7("null"), &m, nullptr, ProtocolVersion::V9),
-        "a /7 hello is refused by the V9 parser");
-
   Session tmpl = template_v6();
   tmpl.version = ProtocolVersion::V9;
   tmpl.adoption.present = true;
@@ -2252,7 +2079,7 @@ void test_v9_connection() {
   hub.on_event(opened_with(2, "render-stream.9", "http://127.0.0.1:5173"), 0);
   hub.on_event(opened_with(3, "render-stream.8"), 0);
   hub.on_event(text(1, kHello6), 0);
-  hub.on_event(text(2, read_file(root + "/valid/hello-native-block.json")), 0);
+  hub.on_event(text(2, synthetic_block_hello(9)), 0);
   const auto hello8 = [] {
     std::string t = hello7("null", 1);
     const std::string from = "render-stream/7";
@@ -2300,40 +2127,10 @@ void test_v9_connection() {
   }
 }
 
-// CG1 (render-stream-10.md "Live transport"): /10 is /9's live transport and hello under
-// "render-stream/10". golden-10/control/ holds the vectors (a /10 hello; a /9 hello, which a /10
-// connection refuses). A /10 connection gets the GRSA magic, a /10 session whose unobserved list
-// lacks the two hooked setters, and items carrying canvas_group / copy_to_backbuffer; a /9
-// connection on the same /10 host gets its own session (both setters unobserved, no item key).
+// Canvas group and backbuffer state flow through live publication.
 void test_v10_connection() {
-  const std::string root = std::string(GRC_GOLDEN10_DIR) + "/control";
-  const std::vector<std::string> valid = list_dir(root + "/valid");
-  const std::vector<std::string> invalid = list_dir(root + "/invalid");
-  check(!valid.empty() && !invalid.empty(), "golden-10 control vectors exist");
-  for (const std::string &path : valid) {
-    ControlMessage m;
-    std::string error;
-    check(parse_control(read_file(path), &m, &error, ProtocolVersion::V10),
-          "valid golden-10 control parses as V10: " + path + " " + error);
-    check(!parse_control(read_file(path), &m, &error, ProtocolVersion::V9),
-          "a golden-10 hello is refused by the V9 parser: " + path);
-  }
-  for (const std::string &path : invalid) {
-    ControlMessage m;
-    std::string error;
-    check(!parse_control(read_file(path), &m, &error, ProtocolVersion::V10),
-          "invalid golden-10 control refused as V10: " + path);
-  }
-  const std::string hello10 = read_file(root + "/valid/hello-native-block.json");
-  ControlMessage m;
-  check(parse_control(hello10, &m, nullptr, ProtocolVersion::V10) &&
-            m.protocol == "render-stream/10" && !m.texture_encodings.empty(),
-        "the /10 hello carries /9's keys under render-stream/10");
-  const std::string hello9 = read_file(std::string(GRC_GOLDEN9_DIR) +
-                                       "/control/valid/hello-native-block.json");
-  check(!parse_control(hello9, &m, nullptr, ProtocolVersion::V10),
-        "a /9 hello is refused by the V10 parser");
-
+  const std::string hello10 = synthetic_block_hello(10);
+  const std::string hello9 = synthetic_block_hello(9);
   Session tmpl = template_v6();
   tmpl.version = ProtocolVersion::V10;
   tmpl.features = gate2_features(false, ProtocolVersion::V6);
@@ -2684,7 +2481,7 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> sp_run11(
   config.keep_carried = keep_carried;
   Hub hub(&transport, config, tmpl);
   const std::string hello11 =
-      read_file(std::string(GRC_GOLDEN11_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(11);
   std::map<std::uint32_t, std::uint32_t> number;
   for (std::uint64_t frame = 1; frame <= 40; ++frame) {
     for (std::uint32_t i = 0; i < conns.size(); ++i) {
@@ -2930,7 +2727,7 @@ std::string with_live_coding(const std::string &hello, const std::string &offer)
 void test_v11_live_coding() {
   using grc::rs::live_coding::Coding;
   const std::string hello11 =
-      read_file(std::string(GRC_GOLDEN11_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(11);
   const std::string offered = with_live_coding(hello11, "zstd-base,zstd");
   // The parser: optional at /11 only, with its grammar.
   {
@@ -2941,21 +2738,21 @@ void test_v11_live_coding() {
           "W11t: a /11 hello may offer live_coding " + error);
     check(parse_control(hello11, &m, &error, ProtocolVersion::V11) && !m.has_live_coding,
           "W11t: live_coding is optional at /11");
-    check(parse_control(read_file(std::string(GRC_GOLDEN11_DIR) +
+    check(parse_control(read_file(std::string(GRC_GOLDEN24_DIR) +
                                   "/control/valid/hello-live-coding.json"),
-                        &m, &error, ProtocolVersion::V11) &&
-              m.live_coding == "zstd-base,zstd",
-          "W11t: golden-11 control/valid/hello-live-coding.json parses " + error);
-    check(!parse_control(read_file(std::string(GRC_GOLDEN11_DIR) +
+                        &m, &error, ProtocolVersion::V24) &&
+              m.live_coding == "zstd-base,zstd,identity",
+          "W11t: golden-24 control/valid/hello-live-coding.json parses " + error);
+    check(!parse_control(read_file(std::string(GRC_GOLDEN24_DIR) +
                                    "/control/invalid/hello-live-coding-grammar.json"),
-                         &m, &error, ProtocolVersion::V11),
-          "W11t: golden-11 control/invalid/hello-live-coding-grammar.json is refused");
+                         &m, &error, ProtocolVersion::V24),
+          "W11t: golden-24 control/invalid/hello-live-coding-grammar.json is refused");
     check(!parse_control(with_live_coding(hello11, "Zstd"), &m, &error, ProtocolVersion::V11),
           "W11t: live_coding's grammar is [a-z0-9-] names");
     check(!parse_control(with_live_coding(hello11, ""), &m, &error, ProtocolVersion::V11),
           "W11t: an empty live_coding is refused");
     const std::string hello10 =
-        read_file(std::string(GRC_GOLDEN10_DIR) + "/control/valid/hello-native-block.json");
+        synthetic_block_hello(10);
     check(!parse_control(with_live_coding(hello10, "zstd"), &m, &error, ProtocolVersion::V10),
           "W11t: below /11 live_coding is an unknown key");
     check(grc::rs::live_coding::negotiate(Coding::ZstdBase, "zstd-base,zstd") == Coding::ZstdBase &&
@@ -3154,9 +2951,9 @@ void test_pm5_v11_viewer_of_v12_host() {
   FakeTransport transport;
   Hub hub(&transport, LiveConfig(), tmpl);
   const std::string hello12 =
-      read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(12);
   const std::string hello11 =
-      read_file(std::string(GRC_GOLDEN11_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(11);
   hub.on_event(opened_with(1, "render-stream.12"), 0);
   hub.on_event(opened_with(2, "render-stream.11"), 0);
   hub.on_event(text(1, hello12), 0);
@@ -3284,12 +3081,7 @@ struct W13Conn {
 };
 
 std::string hello_of(int version, const std::string &offer) {
-  std::string hello =
-      read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
-  if (version == 13) {
-    const std::size_t at = hello.find("render-stream/12");
-    hello.replace(at, 16, "render-stream/13");
-  }
+  const std::string hello = synthetic_block_hello(version);
   return offer.empty() ? hello : with_live_coding(hello, offer);
 }
 
@@ -3461,9 +3253,7 @@ void test_v15_hint_pins_before_first_frame() {
     }
     transport.served.set_hinted(std::move(pins), {});
   };
-  std::string hello15 =
-      read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
-  hello15.replace(hello15.find("render-stream/12"), 16, "render-stream/15");
+  const std::string hello15 = synthetic_block_hello(15);
   hub.on_event(opened_with(1, "render-stream.13"), 0);
   hub.on_event(text(1, hello_of(13, "")), 0);
   check(sinks().empty(), "V15 pins: an accepted non-V15 hello has no hint sink");
@@ -3515,9 +3305,7 @@ void test_v16_hints(int version = 16) {
   table.add(std::move(src));
   table.walk();
   hub.set_hints(&table, hints::Sabotage::None);
-  std::string hello16 =
-      read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
-  hello16.replace(hello16.find("render-stream/12"), 16, "render-stream/" + std::to_string(version));
+  const std::string hello16 = synthetic_block_hello(version);
   hub.on_event(opened_with(1, "render-stream." + std::to_string(version)), 1);
   hub.on_event(text(1, hello16), 1);
   std::vector<const hints::Sent *> sinks;
@@ -3566,9 +3354,7 @@ void test_v15_hints() {
   }
   table.walk();
   hub.set_hints(&table, hints::Sabotage::None);
-  std::string hello15 =
-      read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
-  hello15.replace(hello15.find("render-stream/12"), 16, "render-stream/15");
+  const std::string hello15 = synthetic_block_hello(15);
   hub.on_event(opened_with(1, "render-stream.15"), 1);
   hub.on_event(text(1, hello15), 1);
   hub.on_event(opened_with(2, "render-stream.13"), 1);
@@ -3776,9 +3562,9 @@ void test_pm1_multimesh_buffer_f() {
   FakeTransport transport;
   Hub hub(&transport, LiveConfig(), tmpl);
   const std::string hello11 =
-      read_file(std::string(GRC_GOLDEN11_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(11);
   const std::string hello10 =
-      read_file(std::string(GRC_GOLDEN10_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(10);
   hub.on_event(opened_with(1, "render-stream.11"), 0);
   hub.on_event(opened_with(2, "render-stream.11"), 0);
   hub.on_event(opened_with(3, "render-stream.10"), 0);
@@ -3911,7 +3697,7 @@ Hc5Run hc5_run(Formation formation, bool wait, const std::string &tap_dir,
   config.live_coding = grc::rs::live_coding::Coding::ZstdBase;
   Hub hub(&transport, config, tmpl);
   const std::string hello11 =
-      read_file(std::string(GRC_GOLDEN11_DIR) + "/control/valid/hello-native-block.json");
+      synthetic_block_hello(11);
   const std::string coded = with_live_coding(hello11, "zstd-base,zstd");
   struct C {
     const char *sub;
@@ -4729,7 +4515,7 @@ void test_client_tweens() {
 }
 
 void test_v18_hello_range() {
-  const auto source = read_file(std::string(GRC_GOLDEN12_DIR) + "/control/valid/hello-native-block.json");
+  const auto source = synthetic_block_hello(12);
   for (int version : {16, 17, 18, 19}) {
     // Reuse the required /12 hello fields, without an optional tween request.
     for (int window : {0, 1, 2, 3, 8, 9}) {
@@ -5629,9 +5415,7 @@ int main(int argc, char **argv) {
   test_control_parser();
   test_v18_hello_range();
   test_v24_subprotocol_and_hello();
-  test_v3_hub_and_control();
-  test_v4_hub_and_control();
-  test_v7_control_parser();
+  test_null_hello_fields();
   test_hello_and_first_transaction();
   test_viewer_count();
   test_credit_stages();

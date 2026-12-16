@@ -24,7 +24,7 @@
 //    state lines lagging with it, so mm-wire still passes) fails.
 // 6. v10Problems: an honest /10 trace passes; a multimeshes key, a non-op reason or a multimesh
 //    hook line fails.
-// 7. traceMultimeshRecording on golden-11's full and patch recordings: every transaction's resolved
+// 7. Resolved multimesh traces on golden-24's full and patch recordings: every transaction's resolved
 //    multimesh table (id, version, buffer_sha256) equals resolved.json's, and the held floats hash
 //    to the resolved digest.
 // 8. PM2's pixel helpers on synthetic 640x360 shots painted per expected.json's cell grid: the
@@ -73,10 +73,10 @@ import {
   parseMmLog,
   runG8mm,
   traceFromTransactions,
-  traceMultimeshRecording,
   v10Problems,
 } from "../lib/gate8-mm-checks";
 import {
+  decodeRecording,
   multimeshBufferSha256,
   multimeshStride,
   type ResolvedMultimesh,
@@ -97,7 +97,7 @@ const EXPECTED_PATH = resolve(
   "gate8-mm",
   "expected.json",
 );
-const GOLDEN_11 = resolve(HERE, "..", "..", "protocol", "golden-11");
+const GOLDEN = resolve(HERE, "..", "..", "protocol", "golden-24");
 
 let assertions = 0;
 let failures = 0;
@@ -834,10 +834,10 @@ async function main(): Promise<void> {
     );
   }
 
-  // 7. golden-11's bytes
+  // 7. golden-24's bytes
   {
     const resolved = JSON.parse(
-      await readFile(resolve(GOLDEN_11, "resolved.json"), "utf8"),
+      await readFile(resolve(GOLDEN, "scene.resolved.json"), "utf8"),
     ) as {
       transactions: {
         seq: number;
@@ -863,14 +863,19 @@ async function main(): Promise<void> {
       ]),
     );
     let withMm = 0;
-    for (const name of ["full.rs11", "patch.rs11"]) {
-      const trace = traceMultimeshRecording(
-        new Uint8Array(await readFile(resolve(GOLDEN_11, name))),
-        11,
+    for (const name of ["scene-full.rs24", "scene-patch.rs24"]) {
+      const recording = decodeRecording(
+        new Uint8Array(await readFile(resolve(GOLDEN, name))),
+        24,
+      );
+      const trace = traceFromTransactions(
+        recording.records.flatMap(({ meta, blocks }) =>
+          meta.type === "transaction" ? [{ meta, blocks }] : [],
+        ),
       );
       expect(
         trace.errors.length === 0,
-        `golden-11 ${name}: decodes`,
+        `golden-24 ${name}: decodes`,
         trace.errors,
       );
       for (const t of trace.txs) {
@@ -882,7 +887,7 @@ async function main(): Promise<void> {
         if (got !== "[]") withMm++;
         expect(
           got === want.get(t.seq),
-          `golden-11 ${name} seq ${t.seq}: the resolved table equals resolved.json`,
+          `golden-24 ${name} seq ${t.seq}: the resolved table equals resolved.json`,
           [got, want.get(t.seq)],
         );
         for (const m of t.table.values()) {
@@ -890,14 +895,14 @@ async function main(): Promise<void> {
           if (m.status === "ok" && f)
             expect(
               multimeshBufferSha256(f) === m.buffer_sha256,
-              `golden-11 ${name} seq ${t.seq}: multimesh ${m.id}'s held floats hash to its digest`,
+              `golden-24 ${name} seq ${t.seq}: multimesh ${m.id}'s held floats hash to its digest`,
             );
         }
       }
     }
     expect(
       withMm > 0,
-      "golden-11: some transaction holds a multimesh (the case proves something)",
+      "golden-24: some transaction holds a multimesh (the case proves something)",
     );
   }
 

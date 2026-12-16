@@ -115,11 +115,11 @@ if [[ ${#payloads[@]} != 1 || ${payloads[0]} != *.ktx2 ]]; then
 fi
 env -u DISPLAY -u WAYLAND_DISPLAY \
 	GRC_MODE=arm GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$HERE/../../calibration/godot-4.5.1-stable-linux-release.json" \
-	GRC_EVIDENCE_DIR="$WORK/lookup-get" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_STREAM_VERSION=9 GRC_HOOK_LOG=off \
+	GRC_EVIDENCE_DIR="$WORK/lookup-get" GRC_LIVE_LISTEN=127.0.0.1:0 GRC_STREAM_VERSION=24 GRC_HOOK_LOG=off \
 	GRC_TEXTURE_DELIVERY=basis-uastc GRC_TEXTURE_ENCODE_DRAIN=1 GRC_TEXTURE_ENCODE_WORKERS=0 \
 	GRC_TEXTURE_CACHE_DIR="$WORK/selective" GRC_TEXTURE_CACHE_ENCODINGS=uastc GRC_HTTP_ENCODING=off \
 	RS_TEST_IMAGE="$WORK/block.res" RS_TEST_KTX2="${payloads[0]}" \
-	RS_TEST_HELLO="$HERE/../../protocol/golden-9/control/valid/hello-native-all.json" \
+	RS_TEST_HELLO="$HERE/../../protocol/golden-24/control/valid/hello-native-all.json" \
 	timeout 20 "$BINARY" --headless --path "$WORK/policy-project" --script "$FIXTURE"
 test -z "$(find "$WORK/selective/sha256" -name '*.grt' -print -quit)"
 
@@ -184,7 +184,7 @@ mkdir -p "$WORK/format-cache" "$WORK/formats"
 for limit in "" 67108864; do
 	env -u DISPLAY -u WAYLAND_DISPLAY \
 		GRC_MODE=arm GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$HERE/../../calibration/godot-4.5.1-stable-linux-release.json" \
-		GRC_EVIDENCE_DIR="$WORK/formats" GRC_STREAM_VERSION=9 GRC_HOOK_LOG=off GRC_TEXTURE_PREPARE_ONLY=1 \
+		GRC_EVIDENCE_DIR="$WORK/formats" GRC_STREAM_VERSION=24 GRC_HOOK_LOG=off GRC_TEXTURE_PREPARE_ONLY=1 \
 		GRC_TEXTURE_DELIVERY=basis-uastc GRC_TEXTURE_ENCODE_DRAIN=1 GRC_TEXTURE_ENCODE_WORKERS=0 \
 		GRC_TEXTURE_CACHE_DIR="$WORK/format-cache" GRC_RESOURCE_MAX_PAYLOAD_BYTES="$limit" \
 		timeout 20 "$BINARY" --headless --path "$WORK/policy-project" --script "$HERE/rs_texture_prepare_formats.gd"

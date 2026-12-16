@@ -16,6 +16,7 @@ import {
 import {
   decodeTexturePayload,
   type SessionMeta,
+  splitRecords,
   type TransactionMeta,
   type TransactionTexture,
 } from "../../scripts/lib/render-stream-2";
@@ -169,27 +170,35 @@ async function main(coreDir: string, evidenceDir: string) {
     outfile: join(staticRoot, "page.js"),
   });
 
-  const protocolDir = join(import.meta.dirname, "../../protocol");
-  const payload = (name: string) =>
-    readFile(join(protocolDir, "golden-9/payloads", name));
+  const fixtureDir = join(import.meta.dirname, "../../protocol/golden-24");
+  const { store } = JSON.parse(
+    await readFile(join(fixtureDir, "index.json"), "utf8"),
+  ) as { store: { aliases: string[]; file: string }[] };
+  const payload = (name: string) => {
+    const entry = store.find(({ aliases }) => aliases.includes(name));
+    assert.ok(entry, `golden-24 is missing ${name}`);
+    return readFile(join(fixtureDir, entry.file));
+  };
   const [wire, pixels, ktx2] = await Promise.all([
-    readFile(join(protocolDir, "golden-20/without-opacity.rs20")),
+    readFile(join(fixtureDir, "uastc-opacity.rs24")),
     payload("dec.grt"),
-    payload("ktx2-4x4.ktx2"),
+    payload("uastc-4x4.ktx2"),
   ]);
   const sessionEnd = 12 + wire.readUInt32LE(8);
   const sessionBytes = wire.subarray(8, sessionEnd);
   const session = metaOf<SessionMeta>(sessionBytes);
-  Object.assign(session, { protocol: "render-stream/23" });
   Object.assign(session.stream, { transport: "websocket", connection: 1 });
   Object.assign(session.resources, { fetch: "http", http_path: "/resources/" });
   const sessionBody = sessionBytes.subarray(8 + sessionBytes.readUInt32LE(4));
   const sessionMessage = Buffer.concat([
-    Buffer.from("GRSN\r\n\x1a\n"),
+    wire.subarray(0, 8),
     encode(session, [sessionBody]),
   ]);
-  const original = metaOf<TransactionMeta>(wire.subarray(sessionEnd));
-  const { width, height, data } = decodeTexturePayload(pixels, 20);
+  const original = splitRecords(wire, 24)
+    .records.map(({ bytes }) => metaOf<SessionMeta | TransactionMeta>(bytes))
+    .find((meta): meta is TransactionMeta => meta.type === "transaction");
+  assert.ok(original);
+  const { width, height, data } = decodeTexturePayload(pixels, 24);
   assert.ok(data.every((byte, i) => i % 4 !== 3 || byte === 255));
   const hash = (bytes: Buffer) =>
     createHash("sha256").update(bytes).digest("hex");
@@ -336,7 +345,7 @@ async function main(coreDir: string, evidenceDir: string) {
                 endpoint: {
                   url,
                   resourceBase: origin,
-                  protocol: 23,
+                  protocol: 24,
                   token: null,
                 },
                 core: {
@@ -406,8 +415,8 @@ async function main(coreDir: string, evidenceDir: string) {
     );
     await server.stop();
   }
-  assert.equal(results.decoded?.hello.protocol, "render-stream/23");
-  assert.equal(results.uastc?.hello.protocol, "render-stream/23");
+  assert.equal(results.decoded?.hello.protocol, "render-stream/24");
+  assert.equal(results.uastc?.hello.protocol, "render-stream/24");
   assert.deepEqual(results.decoded.requests, {
     decoded: 1,
     uastc: 0,

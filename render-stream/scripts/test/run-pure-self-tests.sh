@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The pure self-tests (golden-1/ to golden-7/'s make_golden.py --check
+# The pure self-tests (golden-24's make_golden.py --check
 # and every self-test-*.ts), run in parallel OUTSIDE the quiet lock's blocking path:
 # each runs as `quiet.sh light`, niced and holding nothing, so it never queues
 # behind another agent's timing leg. While a timing leg holds the machine lock, at most one
@@ -51,13 +51,8 @@ LOG="$OUT/quiet-lock.jsonl"
 : >"$LOG"
 
 EXCLUDE=" self-test-browser-harness.ts self-test-rs-core.ts self-test-record-digest.ts "
-NAMES=()
-CMDS=()
-for d in "$EXPERIMENT_DIR"/protocol/golden-*/; do
-	[ -f "$d/make_golden.py" ] || continue
-	NAMES+=("$(basename "$d")")
-	CMDS+=("cd '$d' && python3 make_golden.py --check")
-done
+NAMES=("golden-24")
+CMDS=("cd '$EXPERIMENT_DIR/protocol/golden-24' && python3 make_golden.py --check")
 for f in "$SCRIPT_DIR"/test/self-test-*.ts; do
 	b="$(basename "$f")"
 	case "$EXCLUDE" in *" $b "*) continue ;; esac

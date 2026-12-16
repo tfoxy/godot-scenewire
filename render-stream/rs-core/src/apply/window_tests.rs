@@ -91,14 +91,11 @@ fn grouped_apply_matches_sequential_on_goldens() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol");
     let mut compared = 0;
     for rel in [
-        "golden-2/patch.rs2",
-        "golden-3/patch.rs3",
-        "golden-4/patch.rs4",
-        "golden-5/patch.rs5",
-        "golden-5/params.rs5",
-        "golden-6/patch.rs6",
-        "golden-6/rate.rs6",
-        "golden-7/window2.rs7",
+        "golden-24/draw-patch.rs24",
+        "golden-24/params.rs24",
+        "golden-24/rate-window2.rs24",
+        "golden-24/scene-patch.rs24",
+        "golden-24/scene-inline.rs24",
     ] {
         let Ok(data) = std::fs::read(dir.join(rel)) else {
             continue;
@@ -115,7 +112,7 @@ fn grouped_apply_matches_sequential_on_goldens() {
 #[test]
 fn group_of_eight_matches_sequential() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol");
-    for rel in ["golden-6/patch.rs6", "golden-18/window8.rs18"] {
+    for rel in ["golden-24/draw-patch.rs24", "golden-24/window8.rs24"] {
         let data = std::fs::read(dir.join(rel)).expect("window recording");
         assert!(
             compare_grouped(rel, &data, 8) > 0,

@@ -7,10 +7,10 @@ fn receiver(on: bool) -> (GswRs, Hash, Vec<u8>) {
 fn receiver_with_inline_max(on: bool, inline_max: u32) -> (GswRs, Hash, Vec<u8>) {
     std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
     let mut g = GswRs::new_without_canvas("{}").unwrap();
-    g.version = 20;
+    g.version = 24;
     g.set_opacity_maps(on);
-    let data = include_bytes!("../../../protocol/golden-20/inline-opacity.rs20");
-    let spans = wire::split_records(data, 20).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
     let record = spans[0].bytes(data);
     let frame = wire::frame(record, spans[0].offset).unwrap();
     let mut meta = std::str::from_utf8(frame.meta).unwrap().replace(
@@ -23,14 +23,22 @@ fn receiver_with_inline_max(on: bool, inline_max: u32) -> (GswRs, Hash, Vec<u8>)
     session.extend_from_slice(&(meta.len() as u32).to_le_bytes());
     session.extend_from_slice(meta.as_bytes());
     session.extend_from_slice(body);
-    let mut v = Validator::new(&session, spans[0].offset, Options::new(20)).unwrap();
-    // Keep the session open while testing switches between accepted records.
-    for span in &spans[1..spans.len() - 1] {
-        v.accept(span.bytes(data), span.offset + session.len() - record.len()).unwrap();
+    let mut v = Validator::new(&session, spans[0].offset, Options::new(24)).unwrap();
+    // Stop at the first transaction that selects the block variant. Delivery of
+    // the sidecar is optional in the out-of-band leg and inline in the mixed leg.
+    for index in [1, 3, 4] {
+        if index == 3 && inline_max == 0 {
+            continue;
+        }
+        let span = spans[index];
+        v.accept(span.bytes(data), span.offset).unwrap();
     }
     let map = v.state().textures.values().flat_map(|t| &t.variants)
         .find_map(|v| v.opacity.map(|(h, _)| h)).unwrap();
-    let body = v.inline_payload(&map).unwrap().to_vec();
+    let body = include_bytes!(
+        "../../../protocol/golden-24/sha256/5abd2cefb9f1d2ddd8953685784baa825074975933883052c6e71f54b2e15ca4.gom1"
+    ).to_vec();
+    assert_eq!(wire::sha256(&body), map);
     let mut a = Applier::new(Viewport {
         width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
         cull_mask: u32::MAX, format: Format::Rgba8,
@@ -75,7 +83,7 @@ pub fn regression_opacity_maps_staging_and_streams_obey_switch() {
             assert_eq!(g.stage.len(), 0);
         }
         g.set_opacity_maps(on);
-        let mut stream = render_stream_core::apply::payloads::PayloadStream::new(map, 20, true, body.len());
+        let mut stream = render_stream_core::apply::payloads::PayloadStream::new(map, 24, true, body.len());
         stream.write(&body);
         g.streams.insert(77, stream);
         assert_eq!(g.stream_finish(77), 0);
@@ -94,7 +102,7 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
         assert!(v.session().resources.inline_max_bytes >= body.len() as i64);
         assert_eq!(v.inline_payload(&map).unwrap(), body);
         assert_eq!(v.check_fetch(&map).unwrap_err().code, "inline-fetch-zero");
-        g.payloads.provide(&body, &map, 20, true).unwrap();
+        g.payloads.provide(&body, &map, 24, true).unwrap();
         assert_eq!(g.payloads.has(&map), initially_on);
 
         let t = v.state().textures.values().find(|t| {
@@ -105,7 +113,6 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
         let (w, h) = (t.width as u32, t.height as u32);
         let pixels = texture_block_level0(variant.format.as_deref().unwrap(), w, h,
             &vec![0; (w.div_ceil(4) * h.div_ceil(4) * 16) as usize]).unwrap().unwrap();
-        g.payloads.textures.insert(block, pixels);
         assert!(g.compute_needed() >= 0);
         let other = g.needed.clone();
         assert!(!other.is_empty());
@@ -120,6 +127,9 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
         assert_eq!(g.needed, other, "non-map requests must stay unchanged");
         let v = g.validator.as_ref().unwrap();
         assert!(g.needed.iter().all(|hash| v.check_fetch(hash).is_ok()));
+        g.payloads.textures.insert(block, pixels);
+        assert!(g.compute_needed() >= 0);
+        let v = g.validator.as_ref().unwrap();
         for hash in &g.needed {
             let t = v.state().textures.values().find(|t| t.hash == Some(*hash)).unwrap();
             let (w, h) = (t.width as u32, t.height as u32);
@@ -140,10 +150,10 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
 #[test]
 #[wasm_bindgen]
 pub fn protocol20_options_session_and_apply() {
-    assert_eq!(parse_options(r#"{"live_protocol":20}"#).unwrap().live_protocol, 20);
-    let data = include_bytes!("../../../protocol/golden-20/without-opacity.rs20");
-    let spans = wire::split_records(data, 20).unwrap();
-    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(20)).unwrap();
+    assert_eq!(parse_options(r#"{"live_protocol":24}"#).unwrap().live_protocol, 24);
+    let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
+    let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
     let mut a = Applier::new(Viewport {
         width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
         cull_mask: u32::MAX, format: Format::Rgba8,
@@ -153,7 +163,9 @@ pub fn protocol20_options_session_and_apply() {
         if v.accept(span.bytes(data), span.offset).unwrap() == Accepted::Transaction {
             a.prepare(v.state(), v.delta());
             a.apply(v.state(), v.delta(), &PayloadStore::default());
+            assert!(v.state().textures.values().all(|texture| texture.variants.is_empty()));
             transactions += 1;
+            break;
         }
     }
     assert_eq!(transactions, 1);
@@ -161,31 +173,31 @@ pub fn protocol20_options_session_and_apply() {
 
 #[wasm_bindgen]
 pub fn protocol15_and_24_open_live_sessions(canvas: JsValue) {
-    let older = include_bytes!("../../../protocol/golden-15/full.rs15").as_slice();
-    let latest = include_bytes!("../../../protocol/golden-24/uastc-opacity.rs24").as_slice();
-    for (version, data) in [(15, older), (24, latest)] {
-        let spans = wire::split_records(data, version).unwrap();
-        let options = format!(r#"{{"live_protocol":{version}}}"#);
-        let mut g = GswRs::new(canvas.clone(), &options).unwrap();
+    for data in [
+        include_bytes!("../../../protocol/golden-24/scene-full.rs24").as_slice(),
+        include_bytes!("../../../protocol/golden-24/uastc-opacity.rs24").as_slice(),
+    ] {
+        let spans = wire::split_records(data, 24).unwrap();
+        let mut g = GswRs::new(canvas.clone(), r#"{"live_protocol":24}"#).unwrap();
         g.rx = data[..spans[1].offset].to_vec();
-        assert_eq!(g.live_session(g.rx.len(), version), 0, "{}", g.error());
+        assert_eq!(g.live_session(g.rx.len(), 24), 0, "{}", g.error());
     }
 }
 
 #[test]
 #[wasm_bindgen]
 pub fn protocol21_preview_request_requires_grant_and_retains_record() {
-    let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
+    let request = r#"{"live_protocol":24,"loading_previews":{"page":64,"region":32}}"#;
     let options = parse_options(request).unwrap();
-    assert_eq!(options.live_protocol, 21);
+    assert_eq!(options.live_protocol, 24);
     assert_eq!(options.loading_previews, Some(render_stream_core::meta::PreviewGrant { page:64, region:32 }));
-    let data = include_bytes!("../../../protocol/golden-21/one.rs21");
-    let spans = wire::split_records(data, 21).unwrap();
+    let data = include_bytes!("../../../protocol/golden-24/preview-p64-r32.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
     let mut g = GswRs::new_without_canvas(request).unwrap();
-    g.version = 21;
+    g.version = 24;
     g.live = true;
     // Feed accepted records directly: no executor or GL is needed for advisory storage.
-    g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap());
+    g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap());
     g.applier = Some(Applier::new(Viewport {
         width:640, height:360, clear:[0.;4], global_xform:geom::IDENTITY,
         cull_mask:u32::MAX, format:Format::Rgba8,
@@ -196,9 +208,7 @@ pub fn protocol21_preview_request_requires_grant_and_retains_record() {
     assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW);
     let p = g.validator.as_ref().unwrap().loading_preview().unwrap();
     assert_eq!(g.applier.as_ref().unwrap().loading_preview(&p.hash).unwrap().rgba, [1,2,3,4]);
-    let region = include_bytes!("../../../protocol/golden-21/region-edge.rs21");
-    let rs = wire::split_records(region,21).unwrap();
-    g.rx = rs[2].bytes(region).to_vec();
+    g.rx = spans[5].bytes(data).to_vec();
     assert_eq!(g.live_accept(g.rx.len()), ACCEPT_LOADING_PREVIEW);
     let p = g.validator.as_ref().unwrap().loading_preview().unwrap();
     assert!(p.region.is_some());
@@ -209,19 +219,17 @@ pub fn protocol21_preview_request_requires_grant_and_retains_record() {
 #[wasm_bindgen]
 pub fn protocol21_preview_grant_checks_run_before_gl() {
     std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
-    let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
-    let granted = include_bytes!("../../../protocol/golden-21/one.rs21").as_slice();
-    let different = include_bytes!("../../../protocol/golden-21/grant-16-0.rs21").as_slice();
-    let absent = include_bytes!("../../../protocol/golden-21/invalid/ungranted.rs21").as_slice();
-    let older = include_bytes!("../../../protocol/golden-20/without-opacity.rs20").as_slice();
-    for (data, version, options) in [
-        (older,20,r#"{"live_protocol":20,"loading_previews":{"page":64,"region":32}}"#), (absent,21,request), (different,21,request),
-        (granted,21,r#"{"live_protocol":21}"#),
+    let request = r#"{"live_protocol":24,"loading_previews":{"page":64,"region":32}}"#;
+    let granted = include_bytes!("../../../protocol/golden-24/preview-p16-r16.rs24").as_slice();
+    let different = include_bytes!("../../../protocol/golden-24/preview-p16-r0.rs24").as_slice();
+    let absent = include_bytes!("../../../protocol/golden-24/invalid/preview-ungranted.rs24").as_slice();
+    for (data, options) in [
+        (absent, request), (different, request), (granted, r#"{"live_protocol":24}"#),
     ] {
-        let spans = wire::split_records(data,version).unwrap();
+        let spans = wire::split_records(data, 24).unwrap();
         let mut g = GswRs::new_without_canvas(options).unwrap();
         g.rx = data[..spans[1].offset].to_vec();
-        assert_eq!(g.live_session(g.rx.len(),version), -1);
+        assert_eq!(g.live_session(g.rx.len(), 24), -1);
         assert!(g.error().starts_with("meta-schema: loading_previews"), "{}", g.error());
     }
     for bad in ["true", "null", r#"{"region":32,"page":64}"#, r#"{"page":8,"region":32}"#,
@@ -233,13 +241,13 @@ pub fn protocol21_preview_grant_checks_run_before_gl() {
 
 fn preview_receiver() -> (GswRs, Vec<u8>, Vec<u8>, Hash) {
     std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
-    let request = r#"{"live_protocol":21,"loading_previews":{"page":64,"region":32}}"#;
-    let data = include_bytes!("../../../protocol/golden-21/one.rs21");
-    let spans = wire::split_records(data, 21).unwrap();
+    let request = r#"{"live_protocol":24,"loading_previews":{"page":64,"region":32}}"#;
+    let data = include_bytes!("../../../protocol/golden-24/preview-p64-r32.rs24");
+    let spans = wire::split_records(data, 24).unwrap();
     let mut g = GswRs::new_without_canvas(request).unwrap();
-    g.version = 21;
+    g.version = 24;
     g.live = true;
-    g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(21)).unwrap());
+    g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap());
     let vp = Viewport {
         width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
         cull_mask: u32::MAX, format: Format::Rgba8,

@@ -12,12 +12,12 @@ import {
   textureVariantPolicy,
 } from "../src/hello";
 
-const golden = (v: 11 | 12) =>
+const golden = (name: string) =>
   JSON.parse(
     readFileSync(
       join(
         process.cwd(),
-        `render-stream/protocol/golden-${v}/control/valid/hello-live-coding.json`,
+        `render-stream/protocol/golden-24/control/valid/hello-${name}.json`,
       ),
       "utf8",
     ),
@@ -107,26 +107,57 @@ describe("clientHello", () => {
     expect(JSON.parse(coreStartOptions(20)).live_protocol).toBe(20);
   });
   it.each([
-    11, 12,
-  ] as const)("has golden-%i's control hello keys in order", (v) => {
-    const hello = clientHello({
-      protocol: v,
-      creditWindow: 2,
-      token: null,
-      backing: [640, 360],
-      css: [640, 360],
-      dprMilli: 1000,
-      gpuFormats: "s3tc,bptc,rgtc",
-    });
-    const g = golden(v);
-    expect(Object.keys(hello)).toEqual(Object.keys(g));
-    expect(hello).toEqual({
+    "live-coding",
+    "native-all",
+    "item-meta",
+    "preview",
+    "flipbook",
+  ])("matches the /24 %s hello grammar", (name) => {
+    const g = golden(name);
+    const hello = clientHello(
+      {
+        protocol: 24,
+        creditWindow: 1,
+        creditStage: "applied",
+        token: null,
+        backing: [640, 480],
+        css: [640, 480],
+        dprMilli: 1000,
+        gpuFormats: "s3tc,bptc,rgtc,etc2,astc",
+        textureTranscoderReady: true,
+        itemMeta:
+          name === "item-meta"
+            ? {
+                fields: [
+                  "class",
+                  "script",
+                  "scene",
+                  "path",
+                  "instance_id",
+                  "mouse_filter",
+                ],
+                groups: ["rs_hand", "rs_ui"],
+                meta_keys: ["rs_tag"],
+              }
+            : undefined,
+        clientFlipbooks: name === "flipbook",
+      },
+      name === "flipbook"
+        ? { page: 32, region: 32 }
+        : name === "preview"
+          ? { page: 16, region: 16 }
+          : undefined,
+    );
+    const entries = Object.entries(hello).filter(
+      ([key]) => key !== "live_coding" || name === "live-coding",
+    );
+    expect(entries.map(([key]) => key)).toEqual(Object.keys(g));
+    expect(Object.fromEntries(entries)).toEqual({
       ...g,
       receiver: "gsw-render-stream-client",
       receiver_kind: "gsw-canvas",
-      credit_window: 2,
-      // Block families stated: the game's own block bytes are welcome (F2).
-      texture_encodings: "block,decoded",
+      texture_encodings: "block,uastc,decoded",
+      ...(name === "live-coding" ? { live_coding: "zstd-base,zstd" } : {}),
     });
   });
 

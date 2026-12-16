@@ -1,23 +1,6 @@
-// Test-only ground truth for protocol/golden-2/{full,patch,inline}.rs2 and resolved.json, hand-
-// transcribed from protocol/golden-2/make_golden.py's states 1-6 (see that file's module
-// docstring for the six-step scenario). Shared by rs2_codec_test.cpp (which builds Transactions
-// directly, bypassing rs2_diff) and rs2_diff_test.cpp (which builds these Snapshots and derives
-// Transactions through make_full()/make_patch()), mirroring rs1_golden_states.h's role at /1.
-//
-// state(7) and its helpers (below the six /2 states) are new at G4e1: the ground truth for
-// protocol/golden-3/{full,patch,inline}.rs3's seventh transaction, hand-transcribed from
-// protocol/golden-3/make_golden.py's state7() -- state(6) plus one new item (6) drawing three
-// add_msdf_texture_rect_region commands against one new texture (7, "the page"). Shared by
-// rs3_codec_test.cpp the same way the six base states are shared by rs2_codec_test.cpp.
-//
-// state(8)..state(11) and their helpers are new at G5w: the ground truth for protocol/golden-4/
-// {full,patch,inline}.rs4's eighth through eleventh transactions, hand-transcribed from
-// protocol/golden-4/make_golden.py's state8()..state11(). The original plan
-// describes three new states (8, 9, 10); this splits the "mesh version change with no item
-// change" proof point into its own state (10) so it is never conflated with another mesh
-// becoming "freed" or "unsupported" in the same transaction, and moves that content to a fourth
-// new state (11). Shared by rs4_codec_test.cpp the same way state(7) is shared by
-// rs3_codec_test.cpp.
+// Independent draw snapshots for the golden-24 full, patch, and inline recordings.
+// The first six frames cover item and texture lifetimes. Later frames add MSDF,
+// immediate commands, meshes, shader parameters, and canvas stacking.
 #ifndef GRC_RS2_GOLDEN_STATES_H
 #define GRC_RS2_GOLDEN_STATES_H
 
@@ -44,7 +27,7 @@ inline const std::string kFullStreamId = std::string(32, '1');
 inline const std::string kPatchSessionId = "fedcba9876543210fedcba9876543210";
 inline const std::string kPatchStreamId = std::string(32, '2');
 
-// payload_sha256() of protocol/golden-2/payloads/{a1,a2,f,p}.grt (make_golden.py HASH_A1/A2/F/P).
+// Content hashes of the draw recording’s image resources.
 inline const std::string kHashA1 = "e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9";
 inline const std::string kHashA2 = "2caeb3ac168881aa04708631b7cc1427c452c1a0393d096451a9eef6841bc740";
 inline const std::string kHashF = "010fa78f5252bba55d7f689e94974819078dbe444ca78233993e50f709184047";
@@ -789,10 +772,7 @@ inline TextureEntry texture_n() {
 
 // --- item 6 and texture 7 ("the page"), new at /3's state 7 --------------------------------
 
-// payload_sha256() of protocol/golden-3/payloads/page.grt (make_golden.py HASH_PAGE): a 16x16
-// RGBA8 quadrant image -- a stand-in; the real atlas is 512x512 at msdf_size 48,
-// but a codec-level golden only needs to exercise the wire shape, and 512x512 bloated
-// golden-3/ to 4.9 MB against golden-2's 0.8 MB .
+// A 16×16 RGBA8 quadrant image stands in for the streamed MSDF atlas.
 inline const std::string kHashPage =
     "6d5f7f065ce133348fc1ebbd94ff4ab2dd51dd36fc5a2b8209a073126dcc2437";
 
@@ -838,7 +818,7 @@ inline constexpr std::int64_t kArrayFormatIndex = 1 << 12;
 inline constexpr std::int64_t kArrayFlagUse2dVertices = static_cast<std::int64_t>(1) << 25;
 inline constexpr std::int64_t kArrayFlagCompressAttributes = static_cast<std::int64_t>(1) << 29;
 
-inline ItemState item7_immediate_ops() {
+inline ItemState item7_immediate_ops(int triangle_count = 1) {
   ItemState it;
   it.id = 7;
   it.parent = ParentRef{ParentKind::Canvas, 1};
@@ -858,7 +838,7 @@ inline ItemState item7_immediate_ops() {
                     {{1.0f, 1.0f, 1.0f, 1.0f}},
                     {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}}, true, 7, true),
       add_triangle_array({{0.0f, 100.0f}, {10.0f, 100.0f}, {10.0f, 110.0f}, {0.0f, 110.0f}},
-                         {{0.75f, 1.0f, 0.75f, 1.0f}}, {}, {0, 1, 2, 0, 2, 3}, 3),
+                         {{0.75f, 1.0f, 0.75f, 1.0f}}, {}, {0, 1, 2, 0, 2, 3}, triangle_count),
       add_set_transform({1.0f, 0.0f, 0.0f, 1.0f, 2.0f, 2.0f}),
       add_nine_patch({0.0f, 120.0f, 16.0f, 16.0f}, {0.0f, 0.0f, 16.0f, 16.0f}, {4.0f, 4.0f},
                      {4.0f, 4.0f}, AxisStretchMode::TileFit, AxisStretchMode::TileFit, true, true,
@@ -871,8 +851,7 @@ inline ItemState item7_immediate_ops() {
 
 // --- item 8/9/10, meshes 1/2/3 and states 9-11, new at /4 (G5w) -----------------------------
 
-// payload_sha256() of protocol/golden-4/payloads/mesh1-{a,b}.grm and mesh2-v{1,2}.grm
-// (make_golden.py HASH_MESH1_A/B, HASH_MESH2_V1/V2).
+// Content hashes of the draw recording’s mesh resources.
 inline const std::string kHashMesh1A =
     "42532dc3a4f775e3426da84ca155a52da8b598594a396e68f364e1b220aa933a";
 inline const std::string kHashMesh1B =
@@ -945,9 +924,7 @@ inline const std::vector<UnsupportedRef> kState11Unsupported = {
     kUnsupportedUnknownMeshItem10};
 
 // --- new at /5 (G55w): shaders, materials, canvas modulate, item material state ---------------
-// Ground truth for protocol/golden-5/{full,patch,inline}.rs5's twelfth through fifteenth
-// transactions, hand-transcribed from protocol/golden-5/make_golden.py's state12()..state15().
-// Shared by rs5_codec_test.cpp the same way state(8) is shared by rs4_codec_test.cpp. Param "f"
+// Shader and material state in draw frames 12–15. Param "f"
 // offsets are never transcribed by hand: encode_transaction()'s append_material_entry()/
 // append_param_entry() compute them automatically from table/item order, exactly as
 // make_golden.py's _material_json()/_param_json() do (memory: g4e1-rs3-version-switch-pattern,
@@ -1015,7 +992,7 @@ inline MaterialEntry material_entry(MaterialStatus status, std::uint64_t version
 }
 
 // Shader 1: the builtin CanvasItemMaterial "add" blend template, payload
-// sha256 of protocol/golden-5/payloads/shader1-add.grp (make_golden.py HASH_SHADER1).
+// content hash from the draw recording.
 inline const std::string kHashShader1 =
     "a8a44694faba8c68274a255d14ebf9a300a51baaa4c15e338ad10df6a58bcd17";
 inline constexpr std::uint64_t kShader1PayloadBytes = 203;
@@ -1237,9 +1214,6 @@ inline const std::vector<UnsupportedRef> kState15Unsupported = []() {
 }();
 
 // --- states 16-19, new at /6 (G6w): a second canvas, layer changes, removal, a stacking tie ---
-// render-stream-6.md "Golden vectors". Ground truth for protocol/golden-6/{full,patch,inline}.rs6's
-// sixteenth through nineteenth transactions, hand-transcribed from protocol/golden-6/
-// make_golden.py's state16()..state19().
 
 inline const Xform kCanvas2Xform = {1.0f, 0.0f, 0.0f, 1.0f, 50.0f, 50.0f};
 inline const Color4 kCanvas2Modulate = {0.75f, 0.625f, 0.25f, 1.0f};
@@ -1328,7 +1302,7 @@ inline const std::vector<UnsupportedRef> kState19Unsupported = []() {
 
 // --- the fifteen states -----------------------------------------------------------------------
 
-inline Snapshot state(int n) {
+inline Snapshot state(int n, int triangle_count = 1) {
   Snapshot s;
   s.seq = static_cast<std::uint64_t>(n);
   s.frame = static_cast<std::uint64_t>(n);
@@ -1393,7 +1367,7 @@ inline Snapshot state(int n) {
     s.unsupported = kState7Unsupported;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6, 7})};
     s.items = {item1_v2(), item2(), item3(), item4_v2(), item5(), item6_msdf(),
-               item7_immediate_ops()};
+               item7_immediate_ops(triangle_count)};
     s.textures = {texture_a(2, kHashA2), texture_atwin(), texture_u(), texture_p_replaced(),
                   texture_n(), texture_page()};
     s.default_texture_filter = Filter::Linear;
@@ -1405,7 +1379,7 @@ inline Snapshot state(int n) {
     s.unsupported = kState7Unsupported;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6, 7, 8})};
     s.items = {item1_v2(), item2(), item3(), item4_v2(), item5(), item6_msdf(),
-               item7_immediate_ops(), item8_mesh()};
+               item7_immediate_ops(triangle_count), item8_mesh()};
     s.textures = {texture_a(2, kHashA2), texture_atwin(), texture_u(), texture_p_replaced(),
                   texture_n(), texture_page()};
     s.meshes = {

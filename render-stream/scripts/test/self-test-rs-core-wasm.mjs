@@ -1,9 +1,8 @@
-// Q14d "Goldens" under the wasm build (G7x R1: "golden-6 passes through the core
-// natively and as wasm"): loads rs-gsw-wasm's `--target web` glue in Node (the very module the
+// Run the shared golden-24 suite under the wasm build. This loads rs-gsw-wasm's `--target web` glue in Node (the very module the
 // browser loads, built by scripts/build-rs-core.sh) and runs `run_goldens`, the same Rust function
 // `rs-core-check goldens` runs natively.
 //
-//   node render-stream/scripts/test/self-test-rs-core-wasm.mjs [--build <dir>] [--only 6]
+//   node render-stream/scripts/test/self-test-rs-core-wasm.mjs [--build <dir>] [--only 24]
 //        [--sabotage skip-payload-hash]
 // Exit 0 when every check passes (with --sabotage: when the resource-hash vector's check fails).
 
@@ -46,7 +45,7 @@ const checks = mod
 const failed = checks.filter((c) => !c.ok);
 for (const c of failed) console.log(`FAIL ${c.name}: ${c.detail}`);
 console.log(
-  `self-test-rs-core-wasm: ${checks.length - failed.length}/${checks.length} checks pass (wasm32, ${only ? `golden-${only}` : "golden-2..7"}${sabotage ? ", sabotage skip-payload-hash" : ""})`,
+  `self-test-rs-core-wasm: ${checks.length - failed.length}/${checks.length} checks pass (wasm32, golden-24${sabotage ? ", sabotage skip-payload-hash" : ""})`,
 );
 if (sabotage) {
   const caught = failed.some((c) => c.name.includes("resource-hash"));

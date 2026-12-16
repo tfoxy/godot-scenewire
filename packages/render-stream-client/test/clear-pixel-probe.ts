@@ -32,7 +32,7 @@ async function replay(input: {
         url: "ws://127.0.0.1:19762/stream",
         resourceBase: "",
         token: null,
-        protocol: 12,
+        protocol: 24,
       },
       transparentClear: input.transparentClear,
       extensions: input.clipOutset

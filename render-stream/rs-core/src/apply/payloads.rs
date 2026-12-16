@@ -1548,30 +1548,19 @@ mod tests {
     #[test]
     fn inline_map_attaches_to_original_block() {
         use crate::validate::{Accepted, Options, Validator};
-        let data = include_bytes!("../../../protocol/golden-20/inline-opacity.rs20");
-        let spans = crate::wire::split_records(data, 20).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
+        let spans = crate::wire::split_records(data, 24).unwrap();
         let mut store = PayloadStore::default();
         store.set_opacity_maps(true);
-        let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(20)).unwrap();
+        let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
         let mut checked = 0;
         for span in &spans[1..] {
             let record = span.bytes(data);
             match v.accept(record, span.offset).unwrap() {
                 Accepted::Resource { hash } => {
-                    store.provide(v.inline_payload(&hash).unwrap(), &hash, 20, true).unwrap();
+                    store.provide(v.inline_payload(&hash).unwrap(), &hash, 24, true).unwrap();
                 }
                 Accepted::Transaction => {
-                    for t in v.state().textures.values() {
-                        for variant in &t.variants {
-                            if variant.opacity.is_some() {
-                                let w = t.width as u32;
-                                let h = t.height as u32;
-                                store.textures.insert(variant.hash,
-                                    texture_block_level0(variant.format.as_deref().unwrap(), w, h,
-                                        &vec![0; (w.div_ceil(4) * h.div_ceil(4) * 16) as usize]).unwrap().unwrap());
-                            }
-                        }
-                    }
                     store.accept_transaction(&v, record).unwrap();
                     for t in v.state().textures.values() {
                         for variant in &t.variants {
@@ -1592,28 +1581,28 @@ mod tests {
     #[test]
     fn inline_opacity_fill_ingestion() {
         use crate::validate::{Accepted, Options, Validator};
-        let data = include_bytes!("../../../protocol/golden-20/inline-opacity.rs20");
-        let spans = crate::wire::split_records(data, 20).unwrap();
+        let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
+        let spans = crate::wire::split_records(data, 24).unwrap();
         for on in [false, true] {
             let mut store = PayloadStore::default();
             store.set_opacity_maps(on);
-            let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(20)).unwrap();
+            let mut v = Validator::new(spans[0].bytes(data), spans[0].offset, Options::new(24)).unwrap();
             let mut maps = 0;
             for span in &spans[1..] {
                 if let Accepted::Resource { hash } = v.accept(span.bytes(data), span.offset).unwrap() {
                     let bytes = v.inline_payload(&hash).unwrap();
-                    store.provide(bytes, &hash, 20, true).unwrap();
+                    store.provide(bytes, &hash, 24, true).unwrap();
                     if bytes.starts_with(&crate::payload::GOM1_MAGIC) {
                         maps += 1;
                         assert_eq!(store.has(&hash), on);
                         if on {
                             let held = store.total_bytes();
-                            assert!(store.provide(bytes, &Hash([0; 32]), 20, true).is_err());
+                            assert!(store.provide(bytes, &Hash([0; 32]), 24, true).is_err());
                             assert_eq!(store.total_bytes(), held);
                             assert!(store.hashes().any(|h| *h == hash));
                             assert!(store.release(&hash));
                             assert_eq!(store.total_bytes(), held - bytes.len() as u64);
-                            store.provide(bytes, &hash, 20, true).unwrap();
+                            store.provide(bytes, &hash, 24, true).unwrap();
                             store.set_opacity_maps(false);
                             assert!(!store.has(&hash));
                         }
@@ -1628,11 +1617,11 @@ mod tests {
     fn disabled_maps_ignore_even_malformed_bodies() {
         let bytes = crate::payload::GOM1_MAGIC;
         let mut store = PayloadStore::default();
-        store.provide(&bytes, &Hash([0; 32]), 20, true).unwrap();
+        store.provide(&bytes, &Hash([0; 32]), 24, true).unwrap();
         assert_eq!(store.total_bytes(), 0);
         assert_eq!(store.hashes().count(), 0);
         store.set_opacity_maps(true);
-        assert!(store.provide(&bytes, &crate::wire::sha256(&bytes), 20, true).is_err());
+        assert!(store.provide(&bytes, &crate::wire::sha256(&bytes), 24, true).is_err());
     }
 
     /// A 2×1 RGBA8 GRT1 payload.
@@ -1783,35 +1772,30 @@ mod tests {
         assert!(texture_rgba8("RGBE9995", 1, 1, &[0u8; 4]).is_err());
     }
 
-    /// The shared vectors (protocol/golden-8/float-quantize.json), produced by the checker's own
+    /// The shared vectors (protocol/golden-24/float-quantize.json), produced by the checker's own
     /// TypeScript implementation of the rule: both must give every byte.
     #[test]
     fn quantization_matches_the_independent_vectors() {
-        let text = include_str!("../../../protocol/golden-8/float-quantize.json");
-        let field = |chunk: &str, key: &str| -> String {
-            let k = format!("\"{key}\": ");
-            let at = chunk.find(&k).unwrap_or_else(|| panic!("no {key}")) + k.len();
-            let rest = &chunk[at..];
-            let rest = rest.trim_start_matches('"');
-            rest.split(['"', ',', '\n']).next().unwrap().trim().to_string()
-        };
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../protocol/golden-24/float-quantize.json"
+        ))
+        .unwrap();
         let unhex = |h: &str| -> Vec<u8> {
             (0..h.len() / 2)
                 .map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap())
                 .collect()
         };
-        let mut n = 0;
-        for chunk in text.split("\"name\": ").skip(1) {
-            let format = field(chunk, "format");
-            let width: u32 = field(chunk, "width").parse().unwrap();
-            let height: u32 = field(chunk, "height").parse().unwrap();
-            let data = unhex(&field(chunk, "data_hex"));
-            let want = unhex(&field(chunk, "rgba_hex"));
-            let got = texture_rgba8(&format, width, height, &data).unwrap();
-            assert_eq!(got.rgba[..], want[..], "{format} {}", field(chunk, "name"));
-            n += 1;
+        let vectors = fixture["vectors"].as_array().unwrap();
+        assert_eq!(vectors.len(), 8, "one vector per float format");
+        for vector in vectors {
+            let format = vector["format"].as_str().unwrap();
+            let width = vector["width"].as_u64().unwrap().try_into().unwrap();
+            let height = vector["height"].as_u64().unwrap().try_into().unwrap();
+            let data = unhex(vector["data_hex"].as_str().unwrap());
+            let want = unhex(vector["rgba_hex"].as_str().unwrap());
+            let got = texture_rgba8(format, width, height, &data).unwrap();
+            assert_eq!(got.rgba[..], want[..], "{format} {}", vector["name"]);
         }
-        assert_eq!(n, 8, "one vector per float format");
     }
 
     #[test]
@@ -1835,7 +1819,7 @@ mod tests {
     #[test]
     fn a_ktx2_is_verified_against_hash_and_shape_before_transcoding() {
         // G8kb: the committed golden-9 UASTC file (16x16, five levels).
-        let good = include_bytes!("../../../protocol/golden-9/payloads/ktx2-16x16-mips.ktx2");
+        let good = include_bytes!("../../../protocol/golden-24/inputs/ktx2-16x16-mips.ktx2");
         let h = crate::wire::sha256(good);
         assert!(verify_ktx2(good, &h, true, 16, 16, true).is_ok());
         assert_eq!(verify_ktx2(good, &Hash([0; 32]), true, 16, 16, true).unwrap_err().code, "resource-hash");
@@ -1992,11 +1976,11 @@ mod tests {
             (grt1_any("RGBAH", 3, 2, false, &noise(48, 4)), 8),
             (grt1_any("RGBAF", 2, 1, false, &f32_bytes(&[0.5, 2.0, -1.0, 0.25, 0.0, 1.0, 0.5, 0.5])), 8),
         ];
-        payloads.push((include_bytes!("../../../protocol/golden-10/payloads/mesh1-a.grm").to_vec(), 10));
-        payloads.push((include_bytes!("../../../protocol/golden-10/payloads/shader2-tint-v1.grp").to_vec(), 10));
-        payloads.push((include_bytes!("../../../protocol/golden-10/payloads/dxt5-16x16-mips.grt").to_vec(), 10));
-        payloads.push((include_bytes!("../../../protocol/golden-10/payloads/mip16.grt").to_vec(), 10));
-        payloads.push((include_bytes!("../../../protocol/golden-10/payloads/ktx2-4x4.ktx2").to_vec(), 10));
+        payloads.push((include_bytes!("../../../protocol/golden-24/sha256/42532dc3a4f775e3426da84ca155a52da8b598594a396e68f364e1b220aa933a.grm").to_vec(), 10));
+        payloads.push((include_bytes!("../../../protocol/golden-24/sha256/2c874800cd97ba181708fd009b2ec9ab5c49e666c285a39427cf5f8ccf761310.grp").to_vec(), 10));
+        payloads.push((include_bytes!("../../../protocol/golden-24/sha256/c5389bc4c39e22a05e572659b3a045dbc76d8d88bb19ce177a0cd61c3b8f48b6.grt").to_vec(), 10));
+        payloads.push((include_bytes!("../../../protocol/golden-24/sha256/4285398666ce2fb9864bf79a22850c62f303b11d44f2f2811c96f77aa86f5501.grt").to_vec(), 10));
+        payloads.push((include_bytes!("../../../protocol/golden-24/inputs/ktx2-4x4.ktx2").to_vec(), 10));
         for (bytes, version) in &payloads {
             let hash = crate::wire::sha256(bytes);
             assert_stream_matches(bytes, &hash, *version, true);
@@ -2072,10 +2056,10 @@ mod tests {
     fn worker_digest_staging_matches_wasm_hash_and_refuses_the_same_corruption() {
         let payloads: &[(&[u8], u8)] = &[
             (&grt1_any("RGBA8", 2, 1, false, &[1, 2, 3, 4, 5, 6, 7, 8]), 2),
-            (include_bytes!("../../../protocol/golden-10/payloads/mesh1-a.grm"), 10),
-            (include_bytes!("../../../protocol/golden-10/payloads/shader2-tint-v1.grp"), 10),
-            (include_bytes!("../../../protocol/golden-10/payloads/dxt5-16x16-mips.grt"), 10),
-            (include_bytes!("../../../protocol/golden-10/payloads/mip16.grt"), 10),
+            (include_bytes!("../../../protocol/golden-24/sha256/42532dc3a4f775e3426da84ca155a52da8b598594a396e68f364e1b220aa933a.grm"), 10),
+            (include_bytes!("../../../protocol/golden-24/sha256/2c874800cd97ba181708fd009b2ec9ab5c49e666c285a39427cf5f8ccf761310.grp"), 10),
+            (include_bytes!("../../../protocol/golden-24/sha256/c5389bc4c39e22a05e572659b3a045dbc76d8d88bb19ce177a0cd61c3b8f48b6.grt"), 10),
+            (include_bytes!("../../../protocol/golden-24/sha256/4285398666ce2fb9864bf79a22850c62f303b11d44f2f2811c96f77aa86f5501.grt"), 10),
         ];
         for &(bytes, version) in payloads {
             let expected = crate::wire::sha256(bytes);

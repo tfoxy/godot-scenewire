@@ -1106,7 +1106,7 @@ mod tests {
     #[test]
     fn static_root_cli_bakes_through_overrides_and_reports_passes() {
         let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-7/window2.rs7")
+            .join("../protocol/golden-24/rate-window2.rs24")
             .display()
             .to_string();
         let mut raw = vec![recording, "--missing".into(), "skip".into()];
@@ -1154,7 +1154,7 @@ mod tests {
     #[test]
     fn draw_classes_are_opt_in_and_resolve_packed_rows() {
         let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13")
+            .join("../protocol/golden-24/scene-full.rs24")
             .display()
             .to_string();
         let dir = std::env::temp_dir().join(format!("fill-classes-{}", std::process::id()));
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn damage_cli_time_hz_selects_stepped_and_accepts_bare_damage() {
         let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13")
+            .join("../protocol/golden-24/scene-full.rs24")
             .display()
             .to_string();
         let raw = vec![
@@ -1241,7 +1241,7 @@ mod tests {
     #[test]
     fn damage_cli_rejects_invalid_time_hz_and_conflicting_pin() {
         let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13")
+            .join("../protocol/golden-24/scene-full.rs24")
             .display()
             .to_string();
         for (hz, pin) in [
@@ -1272,7 +1272,7 @@ mod tests {
     #[test]
     fn damage_cli_zero_time_hz_keeps_legacy_threshold() {
         let recording = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13")
+            .join("../protocol/golden-24/scene-full.rs24")
             .display()
             .to_string();
         let args = Args {
@@ -1301,7 +1301,7 @@ mod tests {
         std::fs::create_dir_all(out.parent().unwrap()).unwrap();
         let args = Args {
             positional: vec![root
-                .join("../protocol/golden-13/full.rs13")
+                .join("../protocol/golden-24/scene-full.rs24")
                 .display()
                 .to_string()],
             flags: vec![
@@ -1349,7 +1349,7 @@ mod tests {
     fn damage_cli_rejects_zero_cadence() {
         let args = Args {
             positional: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../protocol/golden-13/full.rs13")
+                .join("../protocol/golden-24/scene-full.rs24")
                 .display()
                 .to_string()],
             flags: vec![
@@ -1776,12 +1776,12 @@ mod tests {
         );
         let data = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../protocol/golden-11/inline.rs11"),
+                .join("../protocol/golden-24/scene-inline.rs24"),
         )
         .unwrap();
-        let spans = wire::split_records(&data, 11).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
         let mut v =
-            Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(11)).unwrap();
+            Validator::new(spans[0].bytes(&data), spans[0].offset, Options::new(24)).unwrap();
         for span in &spans[1..] {
             v.accept(span.bytes(&data), span.offset).unwrap();
         }

@@ -920,7 +920,7 @@ mod tests {
     #[test]
     fn a_ktx2_header_is_checked_field_by_field() {
         // The committed UASTC + Zstandard file Godot's editor binary wrote (golden-9 generator).
-        let good = include_bytes!("../../protocol/golden-9/payloads/ktx2-16x16-mips.ktx2");
+        let good = include_bytes!("../../protocol/golden-24/inputs/ktx2-16x16-mips.ktx2");
         let k = decode_ktx2(good).unwrap();
         assert_eq!((k.width, k.height, k.levels, k.uastc), (16, 16, 5, true));
         assert!(check_ktx2_shape(&k, "uastc", 16, 16, true).is_ok());
@@ -935,7 +935,7 @@ mod tests {
         let dfd = u32::from_le_bytes(srgb[48..52].try_into().unwrap()) as usize;
         srgb[dfd + 14] = 2; // transfer: sRGB
         assert_eq!(decode_ktx2(&srgb).unwrap_err().code, "ktx2-header");
-        assert_eq!(payload_kind(good, 9), PayloadKind::Ktx2);
+        assert_eq!(payload_kind(good, 24), PayloadKind::Ktx2);
         assert_eq!(payload_kind(good, 8), PayloadKind::Texture);
     }
 }
@@ -1092,11 +1092,11 @@ mod opacity_tests {
 
     #[test]
     fn whole_flags_and_typed_errors() {
-        let good = include_bytes!("../../protocol/golden-20/payloads/opaque.gom1");
+        let good = include_bytes!("../../protocol/golden-24/sha256/5abd2cefb9f1d2ddd8953685784baa825074975933883052c6e71f54b2e15ca4.gom1");
         assert_eq!(decode_opacity(good).unwrap().flags, 1);
         assert_eq!(decode_opacity(&good[..7]), Err(OpacityError::Magic));
         assert_eq!(decode_opacity(&good[..17]), Err(OpacityError::Length));
         assert_eq!(payload_kind(good, 19), PayloadKind::Texture);
-        assert_eq!(payload_kind(good, 20), PayloadKind::OpacityMap);
+        assert_eq!(payload_kind(good, 24), PayloadKind::OpacityMap);
     }
 }

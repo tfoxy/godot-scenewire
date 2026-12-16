@@ -607,10 +607,11 @@ mod tests {
     use super::*;
 
     fn golden(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-11");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24");
         let coded = std::fs::read(dir.join("coding").join(format!("{name}.coded"))).unwrap();
-        let rec = std::fs::read(dir.join(format!("{name}.rs11"))).unwrap();
-        let spans = crate::wire::split_records(&rec, 11).unwrap();
+        let recording = if name == "patch-plain" { "patch" } else { name };
+        let rec = std::fs::read(dir.join(format!("scene-{recording}.rs24"))).unwrap();
+        let spans = crate::wire::split_records(&rec, 24).unwrap();
         let mut expected = Vec::new();
         for (i, span) in spans.iter().enumerate() {
             expected.push(if i == 0 {
@@ -622,12 +623,12 @@ mod tests {
         (coded, expected)
     }
 
-    /// The wire-level pin: golden-11/coding/*.coded is what the capture's encoder (zstd 1.5.7,
-    /// rs_live_coding_tool; its ctests hold it byte for byte) makes of golden-11's recordings, and
+    /// The wire-level pin: golden-24/coding/*.coded is what the capture's encoder (zstd 1.5.7,
+    /// rs_live_coding_tool; its ctests hold it byte for byte) makes of the scene recordings, and
     /// rs-core decodes each message back to exactly the recording's.
     #[test]
     fn golden_coded_messages_decode_to_the_recordings() {
-        for name in ["full", "patch", "inline"] {
+        for name in ["full", "patch", "inline", "patch-plain"] {
             let (coded, expected) = golden(name);
             let messages = split_messages(&coded).unwrap();
             assert_eq!(messages.len(), expected.len(), "{name}");
@@ -638,7 +639,11 @@ mod tests {
                 assert!(d.retained().len() <= 2);
             }
             assert_eq!(d.coded(), Some(true));
-            assert_eq!(d.stats.prefixed > 0, name == "patch", "{name}");
+            if name == "patch" {
+                assert!(d.stats.prefixed > 0, "{name}");
+            } else {
+                assert_eq!(d.stats.prefixed, 0, "{name}");
+            }
         }
     }
 

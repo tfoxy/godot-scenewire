@@ -129,7 +129,7 @@ fn restore_refetch_and_inherited_residency_match_unreleased_paint() {
     assert_eq!(rebuilt.paint_digest(), want);
 }
 
-const RESTORE_KTX2: &[u8] = include_bytes!("../../../protocol/golden-9/payloads/ktx2-16x16-mips.ktx2");
+const RESTORE_KTX2: &[u8] = include_bytes!("../../../protocol/golden-24/inputs/ktx2-16x16-mips.ktx2");
 
 fn uastc_pixels() -> payloads::TexturePixels {
     payloads::texture_transcoded("ETC2_RGBA8", 16, 16, true, &[0; 368]).unwrap()
@@ -188,7 +188,7 @@ fn restore_ktx2_checks_the_resident_source() {
         payloads::verify_ktx2(&corrupt, &hash, true, w, h, mips).unwrap_err().code,
         "resource-hash",
     );
-    let wrong_shape = include_bytes!("../../../protocol/golden-9/payloads/ktx2-4x4.ktx2");
+    let wrong_shape = include_bytes!("../../../protocol/golden-24/inputs/ktx2-4x4.ktx2");
     let wrong_hash = crate::wire::sha256(wrong_shape);
     assert!(a.restore_ktx2_shape(wrong_hash).is_none());
     assert_eq!(

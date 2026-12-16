@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn pass_inventory_is_opt_in_and_replays_real_wire() {
         let recording = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../protocol/golden-13/full.rs13")
+            .join("../protocol/golden-24/scene-full.rs24")
             .display()
             .to_string();
         for on in [false, true] {

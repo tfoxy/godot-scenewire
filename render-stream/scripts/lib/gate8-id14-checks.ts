@@ -1373,16 +1373,16 @@ export async function runG8id14(g: string): Promise<G8aCheck[]> {
         }
         n += 1;
       }
-      const gold = spawnSync(RS_CORE_CHECK, ["goldens", "--only", "14"], {
+      const gold = spawnSync(RS_CORE_CHECK, ["goldens", "--only", "24"], {
         encoding: "utf8",
       });
       if (gold.status !== 0)
         problems.push(
-          `rs-core-check goldens --only 14: ${(gold.stdout + gold.stderr).trim().split("\n").at(-1)}`,
+          `rs-core-check goldens --only 24: ${(gold.stdout + gold.stderr).trim().split("\n").at(-1)}`,
         );
       return {
         problems: problems.slice(0, 8),
-        detail: `${n} streams valid (${restamped} re-stamped rows in the patch sink, both transcode to valid /13); golden-14 ok in rs-core (TS: self-test-rs2)`,
+        detail: `${n} streams valid (${restamped} re-stamped rows in the patch sink, both transcode to valid /13); golden-24 ok in rs-core (TS: self-test-rs2)`,
       };
     },
   );

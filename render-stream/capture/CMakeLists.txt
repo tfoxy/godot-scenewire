@@ -409,7 +409,7 @@ add_executable(rs_publish_test
 target_include_directories(rs_publish_test PRIVATE src test)
 target_link_libraries(rs_publish_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 target_compile_definitions(rs_publish_test PRIVATE
-  GRC_GOLDEN2_DIR="${GRC_DATA_PREFIX}protocol/golden-2"
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24"
   GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_publish_test_tmp")
 grc_add_test(NAME rs_publish COMMAND rs_publish_test)
 
@@ -586,11 +586,7 @@ else()
   grc_linux_only("rs_ws_echo" "POSIX interop server helper.")
 endif()
 
-# Gate 1 (G1c2) / gate 2 (G2b2): the live hub -- credit, resync, message-too-large, hello
-# timeout, drop-message, finish, the live log and tap, inline resource records per connection,
-# (G2c2) the served set: pins, retirement, unpin, drop-resource, wrong-hash, GET attribution,
-# and the control-message parser against golden-2/control/ and (G4e2) golden-3/control/ -- driven
-# through a fake transport.
+# Drive the live hub through a fake transport and check the current control fixtures.
 # Linux-only: POSIX live-host test helpers.
 if(NOT GRC_WINDOWS)
 add_executable(rs_live_test
@@ -617,14 +613,7 @@ target_sources(rs_live_test PRIVATE src/rs_texture_preview_producer.cpp src/rs_t
 target_include_directories(rs_live_test PRIVATE src test)
 target_link_libraries(rs_live_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 target_compile_definitions(rs_live_test PRIVATE
-  GRC_GOLDEN2_DIR="${GRC_DATA_PREFIX}protocol/golden-2"
-  GRC_GOLDEN3_DIR="${GRC_DATA_PREFIX}protocol/golden-3"
-  GRC_GOLDEN4_DIR="${GRC_DATA_PREFIX}protocol/golden-4"
-  GRC_GOLDEN7_DIR="${GRC_DATA_PREFIX}protocol/golden-7"
-  GRC_GOLDEN9_DIR="${GRC_DATA_PREFIX}protocol/golden-9"
-  GRC_GOLDEN10_DIR="${GRC_DATA_PREFIX}protocol/golden-10"
-  GRC_GOLDEN11_DIR="${GRC_DATA_PREFIX}protocol/golden-11"
-  GRC_GOLDEN12_DIR="${GRC_DATA_PREFIX}protocol/golden-12"
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24"
   GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_live_test_tmp")
 grc_add_test(NAME rs_live COMMAND rs_live_test)
 # HC5: the same tests with every hub's formation jobs on the encode thread.
@@ -664,7 +653,7 @@ target_include_directories(rs_live_window_test PRIVATE src test)
 target_link_libraries(rs_live_window_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 target_compile_definitions(rs_live_window_test PRIVATE
   GRC_WINDOW_TRANSCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/test/golden/live-window-transcripts.txt"
-  GRC_GOLDEN12_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../protocol/golden-12"
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24"
   GRC_WINDOW1_TRANSCRIPTS="${CMAKE_CURRENT_SOURCE_DIR}/test/golden/live-window1-transcripts.txt"
   GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_live_window_test_tmp")
 grc_add_test(NAME rs_live_window COMMAND rs_live_window_test)
@@ -723,8 +712,7 @@ else()
   grc_linux_only("rs_live_host" "POSIX interop host helper.")
 endif()
 
-# W11t: the /11 live coding (rs_live_coding.h): unit checks, and the coding tool whose output for
-# golden-11's recordings is pinned byte for byte (protocol/golden-11/coding/).
+# The live coding unit test and tool exercise the coded-message envelope.
 add_executable(rs_live_coding_test test/rs_live_coding_test.cpp)
 target_link_libraries(rs_live_coding_test PRIVATE grc_warnings grc_codecs)
 grc_add_test(NAME rs_live_coding COMMAND rs_live_coding_test)
@@ -732,21 +720,6 @@ grc_add_test(NAME rs_live_coding COMMAND rs_live_coding_test)
 if(NOT GRC_WINDOWS)
 add_executable(rs_live_coding_tool test/rs_live_coding_tool.cpp)
 target_link_libraries(rs_live_coding_tool PRIVATE grc_warnings grc_codecs)
-foreach(name full patch inline)
-  grc_add_test(NAME rs_live_coding_golden_${name}
-    COMMAND sh -c "\"$1\" encode \"$2/$3.rs11\" \"$4/$3.coded\" >/dev/null && cmp \"$4/$3.coded\" \"$2/coding/$3.coded\""
-      sh $<TARGET_FILE:rs_live_coding_tool> ${GRC_DATA_PREFIX}protocol/golden-11
-      ${name} ${CMAKE_CURRENT_BINARY_DIR})
-endforeach()
-# PM5: golden-12/coding/ is the same tool's output for golden-12's recordings (render-stream-12.md:
-# /12's live transport is /11's, W11t's coding included).
-foreach(name full patch inline)
-  grc_add_test(NAME rs_live_coding_golden12_${name}
-    COMMAND sh -c "\"$1\" encode \"$2/$3.rs12\" \"$4/$3.12.coded\" >/dev/null && cmp \"$4/$3.12.coded\" \"$2/coding/$3.coded\""
-      sh $<TARGET_FILE:rs_live_coding_tool> ${GRC_DATA_PREFIX}protocol/golden-12
-      ${name} ${CMAKE_CURRENT_BINARY_DIR})
-endforeach()
-
 # The /24 fixtures are pinned by the Python generator and regenerated here.
 function(grc_add_golden24_coding_test name recording mode)
   grc_add_test(NAME rs_live_coding_golden24_${name}
@@ -763,151 +736,24 @@ else()
   grc_linux_only("rs_live_coding_tool" "Golden comparisons require sh and cmp.")
 endif()
 
-# Gate 2 (G2b1): the /2 codec is byte-identical to protocol/golden-2/{full,patch,inline}.rs2.
-# Linked into render_stream_capture since G2b2 (rs_publish, rs_live).
-add_executable(rs2_codec_test test/rs2_codec_test.cpp src/rs2_codec.cpp)
-target_include_directories(rs2_codec_test PRIVATE src test)
-target_link_libraries(rs2_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs2_codec_test PRIVATE
-  GRC_GOLDEN2_DIR="${GRC_DATA_PREFIX}protocol/golden-2")
-grc_add_test(NAME rs2_codec COMMAND rs2_codec_test)
+# Compare the active encoder with the pinned recordings and exercise the diff separately.
+add_executable(rs24_codec_test test/rs24_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
+  src/rs13_predict.cpp src/rs_sha256.cpp)
+target_include_directories(rs24_codec_test PRIVATE src test)
+target_link_libraries(rs24_codec_test PRIVATE grc_warnings grc_codecs)
+target_compile_definitions(rs24_codec_test PRIVATE
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
+grc_add_test(NAME rs24_codec COMMAND rs24_codec_test)
 
-# Gate 2 (G2b1): the /2 patch diff derives the same golden bytes, and resolves a patch chain
-# (items AND textures) back to the states it was built from (golden and randomized).
 add_executable(rs2_diff_test test/rs2_diff_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs2_diff_test PRIVATE src test)
 target_link_libraries(rs2_diff_test PRIVATE grc_warnings)
-target_compile_definitions(rs2_diff_test PRIVATE
-  GRC_GOLDEN2_DIR="${GRC_DATA_PREFIX}protocol/golden-2")
 grc_add_test(NAME rs2_diff COMMAND rs2_diff_test)
-
-# Gate 4 (G4e1): render-stream/3 is a protocol-version switch on the SAME /2 codec/diff modules
-# (Session::version), proven byte-identical to protocol/golden-3/{full,patch,inline}.rs3.
-add_executable(rs3_codec_test test/rs3_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs3_codec_test PRIVATE src test)
-target_link_libraries(rs3_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs3_codec_test PRIVATE
-  GRC_GOLDEN3_DIR="${GRC_DATA_PREFIX}protocol/golden-3")
-grc_add_test(NAME rs3_codec COMMAND rs3_codec_test)
-
-# Gate 5 (G5w): render-stream/4 is a protocol-version switch on the SAME /2 codec/diff modules
-# (Session::version/Transaction::version/Snapshot::version), proven byte-identical to
-# protocol/golden-4/{full,patch,inline}.rs4 -- the eleven new commands, the mesh table, cmd_i32
-# and mesh_f32.
-add_executable(rs4_codec_test test/rs4_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs4_codec_test PRIVATE src test)
-target_link_libraries(rs4_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs4_codec_test PRIVATE
-  GRC_GOLDEN4_DIR="${GRC_DATA_PREFIX}protocol/golden-4")
-grc_add_test(NAME rs4_codec COMMAND rs4_codec_test)
-
-# Gate 5.5 (G55w): render-stream/5 is a protocol-version switch on the SAME /2 codec/diff modules
-# (Session::version/Transaction::version/Snapshot::version), proven byte-identical to
-# protocol/golden-5/{full,patch,inline}.rs5 -- the shader and material tables, canvas modulate,
-# item material/use_parent_material/instance_params and the param_f64 block.
-add_executable(rs5_codec_test test/rs5_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs5_codec_test PRIVATE src test)
-target_link_libraries(rs5_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs5_codec_test PRIVATE
-  GRC_GOLDEN5_DIR="${GRC_DATA_PREFIX}protocol/golden-5")
-grc_add_test(NAME rs5_codec COMMAND rs5_codec_test)
-
-# Gate 6 (G6w): render-stream/6 is a protocol-version switch on the SAME /2 codec/diff modules
-# (Session::version/Transaction::version/Snapshot::version), proven byte-identical to
-# protocol/golden-6/{full,patch,inline}.rs6 -- presentation stretch declarations, the top-level
-# publication key and canvas layer/sublayer.
-add_executable(rs6_codec_test test/rs6_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs6_codec_test PRIVATE src test)
-target_link_libraries(rs6_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs6_codec_test PRIVATE
-  GRC_GOLDEN6_DIR="${GRC_DATA_PREFIX}protocol/golden-6")
-grc_add_test(NAME rs6_codec COMMAND rs6_codec_test)
 
 add_executable(rs24_equivalence_test test/rs24_equivalence_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
 target_include_directories(rs24_equivalence_test PRIVATE src test)
 target_link_libraries(rs24_equivalence_test PRIVATE grc_warnings)
 grc_add_test(NAME rs24_equivalence COMMAND rs24_equivalence_test)
-
-# Gate 7 (G7w): render-stream/7 is a live-transport-only protocol-version switch on the SAME /2
-# codec module (Session::version), proven byte-identical to protocol/golden-7/{rate,window2}.rs7
-# -- the publication.credit_window delta. No rs2_diff.cpp linkage needed:
-# both golden-7 legs are hand-built Transactions, never make_full()/make_patch().
-add_executable(rs7_codec_test test/rs7_codec_test.cpp src/rs2_codec.cpp)
-target_include_directories(rs7_codec_test PRIVATE src test)
-target_link_libraries(rs7_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs7_codec_test PRIVATE
-  GRC_GOLDEN7_DIR="${GRC_DATA_PREFIX}protocol/golden-7")
-grc_add_test(NAME rs7_codec COMMAND rs7_codec_test)
-
-# Gate 8 (G8w): render-stream/8 is a protocol-version switch on the SAME /2 codec modules, proven
-# byte-identical to protocol/golden-8/{full,patch,inline,off}.rs8 (the session's adoption and
-# resources.decode keys, adopted resource-table origins, adopted_content, source_format).
-add_executable(rs8_codec_test test/rs8_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs8_codec_test PRIVATE src test)
-target_link_libraries(rs8_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs8_codec_test PRIVATE
-  GRC_GOLDEN8_DIR="${GRC_DATA_PREFIX}protocol/golden-8")
-grc_add_test(NAME rs8_codec COMMAND rs8_codec_test)
-
-# Gate 8: render-stream/9 is /8 plus the texture-delivery wire,
-# proven byte-identical to protocol/golden-9/{full,patch,inline,off}.rs9.
-add_executable(rs9_codec_test test/rs9_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs9_codec_test PRIVATE src test)
-target_link_libraries(rs9_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs9_codec_test PRIVATE
-  GRC_GOLDEN9_DIR="${GRC_DATA_PREFIX}protocol/golden-9")
-grc_add_test(NAME rs9_codec COMMAND rs9_codec_test)
-
-# CG1: render-stream/10 is /9 plus the back-buffer item state (canvas_group, copy_to_backbuffer,
-# the backbuffer_f32 block; render-stream-10.md), proven byte-identical to
-# protocol/golden-10/{full,patch,inline}.rs10.
-add_executable(rs10_codec_test test/rs10_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs10_codec_test PRIVATE src test)
-target_link_libraries(rs10_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs10_codec_test PRIVATE
-  GRC_GOLDEN10_DIR="${GRC_DATA_PREFIX}protocol/golden-10")
-grc_add_test(NAME rs10_codec COMMAND rs10_codec_test)
-
-# W11a: render-stream/11 is /10 plus the carried-set rules (records from (B, T)), dynamic mesh
-# surfaces (`u8`, the mesh_u8 block), the empty mm_f32 block, resources.mesh_dynamic and a patched
-# `unsupported` (render-stream-11.md), proven byte-identical to
-# protocol/golden-11/{full,patch,inline}.rs11 and, with keep-carried, invalid/resource-missing.rs11.
-add_executable(rs11_codec_test test/rs11_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs11_codec_test PRIVATE src test)
-target_link_libraries(rs11_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs11_codec_test PRIVATE
-  GRC_GOLDEN6_DIR="${GRC_DATA_PREFIX}protocol/golden-6"
-  GRC_GOLDEN10_DIR="${GRC_DATA_PREFIX}protocol/golden-10"
-  GRC_GOLDEN11_DIR="${GRC_DATA_PREFIX}protocol/golden-11")
-grc_add_test(NAME rs11_codec COMMAND rs11_codec_test)
-
-# PM5: render-stream/12 is /11 plus the particles table, particle_emits, add_particles, the
-# optional pt_f32 block and the particle_process_material builtin (render-stream-12.md), proven
-# byte-identical to protocol/golden-12/{full,patch,inline}.rs12, with the /11 lowering checked.
-add_executable(rs12_codec_test test/rs12_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs12_codec_test PRIVATE src test)
-target_link_libraries(rs12_codec_test PRIVATE grc_warnings)
-target_compile_definitions(rs12_codec_test PRIVATE
-  GRC_GOLDEN6_DIR="${GRC_DATA_PREFIX}protocol/golden-6"
-  GRC_GOLDEN10_DIR="${GRC_DATA_PREFIX}protocol/golden-10"
-  GRC_GOLDEN11_DIR="${GRC_DATA_PREFIX}protocol/golden-11"
-  GRC_GOLDEN12_DIR="${GRC_DATA_PREFIX}protocol/golden-12")
-grc_add_test(NAME rs12_codec COMMAND rs12_codec_test)
-
-# W13a: render-stream/13 is /12 plus the GRSD magic, `predict_check` and the predicted blocks
-# mesh_u8/mesh_f32/mm_f32 (render-stream-13.md "As built (W13a)", src/rs13_predict.{h,cpp}), proven
-# byte-identical to protocol/golden-13 (golden-12's lanes and the prediction lane) both ways.
-add_executable(rs13_codec_test test/rs13_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
-  src/rs13_predict.cpp)
-target_include_directories(rs13_codec_test PRIVATE src test)
-target_link_libraries(rs13_codec_test PRIVATE grc_warnings grc_codecs)
-target_compile_definitions(rs13_codec_test PRIVATE
-  GRC_GOLDEN6_DIR="${GRC_DATA_PREFIX}protocol/golden-6"
-  GRC_GOLDEN10_DIR="${GRC_DATA_PREFIX}protocol/golden-10"
-  GRC_GOLDEN11_DIR="${GRC_DATA_PREFIX}protocol/golden-11"
-  GRC_GOLDEN12_DIR="${GRC_DATA_PREFIX}protocol/golden-12"
-  GRC_GOLDEN13_DIR="${GRC_DATA_PREFIX}protocol/golden-13")
-grc_add_test(NAME rs13_codec COMMAND rs13_codec_test)
 
 # render-stream/15 on the host: the hint records, size_override and the hint table.
 add_executable(rs15_test test/rs15_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
@@ -1136,9 +982,8 @@ grc_add_test(NAME rs_particles_shim COMMAND rs_particles_shim_test)
 add_executable(rs_texture_payload_test
   test/rs_texture_payload_test.cpp src/rs_texture_payload.cpp src/rs_sha256.cpp)
 target_include_directories(rs_texture_payload_test PRIVATE src)
-# G2b2: the payload encoder is byte-identical to protocol/golden-2/payloads/.
 target_compile_definitions(rs_texture_payload_test PRIVATE
-  GRC_GOLDEN2_DIR="${GRC_DATA_PREFIX}protocol/golden-2")
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
 target_link_libraries(rs_texture_payload_test PRIVATE grc_warnings)
 grc_add_test(NAME rs_texture_payload COMMAND rs_texture_payload_test)
 
@@ -1332,7 +1177,7 @@ add_executable(rs_tweens_test test/rs_tweens_test.cpp src/rs_tweens.cpp src/rs2_
 target_include_directories(rs_tweens_test PRIVATE src vendor)
 target_link_libraries(rs_tweens_test PRIVATE grc_warnings grc_codecs)
 target_compile_definitions(rs_tweens_test PRIVATE
-  GRC_GOLDEN17_DIR="${GRC_DATA_PREFIX}protocol/golden-17")
+  GRC_GOLDEN24_DIR="${GRC_DATA_PREFIX}protocol/golden-24")
 grc_add_test(NAME rs_tweens COMMAND rs_tweens_test)
 
 target_sources(rs_tweens_test PRIVATE test/rs_material_tweens_test.cpp test/rs_tweens_host_test.cpp src/rs_tweens_host.cpp

@@ -1,11 +1,11 @@
 // G2a: the GRT1 payload encoder (render-stream-2.md "Texture payload") on the
-// four shapes protocol/golden-2/ uses (files), with the
+// four shapes protocol/golden-24/ uses (files), with the
 // payload bytes written down here as literal expectations: the header in hex,
 // the total length and the SHA-256 of the whole payload. The pixel contents are
 // the gate 2 fixture's A0 (RGBA8 16x16 quadrants), the same pixels again (one
 // shared hash), B (LA8 4x4 checker) and an RGBA8 8x8 with mipmaps whose 340
 // data bytes are i % 251. The literals were derived independently with Python's
-// struct + hashlib. G2b2 asserts byte equality with golden-2/payloads/.
+// struct + hashlib. G2b2 asserts byte equality with golden-24/sha256/.
 //
 // Also: the format-name table, expected_data_bytes over mip chains, and the
 // GRC_RESOURCE_FORMATS / GRC_RESOURCE_MAX_PAYLOAD_BYTES parsers.
@@ -16,6 +16,7 @@
 
 #include "rs_sha256.h"
 #include "rs_texture_payload.h"
+#include "rs2_golden_states.h"
 
 namespace {
 
@@ -245,12 +246,12 @@ int main() {
   EXPECT(!parse_max_payload_bytes("0", &max_bytes, &error));
   EXPECT(!parse_max_payload_bytes("12k", &max_bytes, &error));
 
-  // G2b2: the encoder re-derives every golden-2 payload byte for byte from the shape and data
-  // the golden file itself carries (protocol/golden-2/payloads/, written by make_golden.py).
+  // Re-encode the four early draw payloads from their independent fixture data.
   int goldens = 0;
-  for (const char *name : {"a1", "a2", "f", "p"}) {
+  for (const auto &hash : {grc::rs2::golden::kHashA1, grc::rs2::golden::kHashA2,
+                           grc::rs2::golden::kHashF, grc::rs2::golden::kHashP}) {
     const std::vector<std::uint8_t> file =
-        read_file(std::string(GRC_GOLDEN2_DIR) + "/payloads/" + name + ".grt");
+        read_file(std::string(GRC_GOLDEN24_DIR) + "/sha256/" + hash + ".grt");
     EXPECT(file.size() > 16);
     if (file.size() <= 16) {
       continue;

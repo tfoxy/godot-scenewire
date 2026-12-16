@@ -7,7 +7,7 @@
 // once_seq, a viewport's items, an unresolved proxy, a missing viewport); vp-account on fabricated
 // result.json against expected.json (every honest leg passes; no-adjacency and no-node-route fail,
 // wrong-order passes); vp-off on fabricated off/v15 legs; vp-sabotage's judgement; vp-validate on
-// golden-16 and golden-15 vectors through the leg reader; and the group on an empty and on a partial
+// golden-24 vectors through the leg reader; and the group on an empty and on a partial
 // tree (every check fails where evidence is missing, nothing throws).
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
@@ -961,12 +961,26 @@ function legFacts(
 
 // ------------------------------------------------------------------------------- the leg reader + vp-validate
 const tmp = makeSelfTestTempDir(join(tmpdir(), "self-test-gate8-vp-"));
+// The integration leg table follows the live producers. This fixture-only check
+// exercises the same reader and predicates on the pinned current protocol.
+const fixtureLegs = [
+  "born",
+  "late",
+  "born-rendered",
+  "late-rendered",
+  "off",
+] as const;
+const liveVersions = fixtureLegs.map((leg) => VP_LEGS[leg].version);
+for (const leg of fixtureLegs) Object.assign(VP_LEGS[leg], { version: 24 });
 try {
   const g = join(tmp, "g8vp");
-  const put = (leg: string, golden: string, name: string, arm?: object[]) => {
+  const put = (leg: string, golden: string, arm?: object[]) => {
     const dir = join(g, leg, "capture");
     mkdirSync(join(dir, "evidence"), { recursive: true });
-    copyFileSync(join(EXPERIMENT_DIR, "protocol", golden), join(dir, name));
+    copyFileSync(
+      join(EXPERIMENT_DIR, "protocol", "golden-24", golden),
+      join(dir, "recording.rs24"),
+    );
     writeFileSync(join(dir, "exit-code.txt"), "0\n");
     if (arm)
       writeFileSync(
@@ -974,9 +988,8 @@ try {
         arm.map((a) => JSON.stringify(a)).join("\n"),
       );
   };
-  put("born", "golden-16/viewports.rs16", "recording.rs16");
-  put("v15", "golden-15/full.rs15", "recording.rs15");
-  put("late", "golden-16/viewports.rs16", "recording.rs16", [
+  put("born", "viewports.rs24");
+  put("late", "viewports.rs24", [
     {
       event: "arm-call",
       frame: 1,
@@ -986,12 +999,8 @@ try {
     },
     { event: "armed", frame: 1 },
   ]);
-  put(
-    "born-rendered",
-    "golden-16/invalid/proxy-target-dangling.rs16",
-    "recording.rs16",
-  );
-  put("late-rendered", "golden-16/viewports.rs16", "recording.rs16", [
+  put("born-rendered", "invalid/proxy-target-dangling.rs24");
+  put("late-rendered", "viewports.rs24", [
     { event: "arm-call", frame: 3, code: 2, state_before: "armed" },
   ]);
 
@@ -999,13 +1008,7 @@ try {
   const pb = validateProblems(born, VP_LEGS.born, 12);
   expect(
     pb.length === 0 && (born.rec?.transactions.length ?? 0) > 0,
-    `vp-validate passes golden-16/viewports.rs16 as a born leg (${pb})`,
-  );
-  const v15 = await readLeg(g, "v15");
-  const pv = validateProblems(v15, VP_LEGS.v15, 12);
-  expect(
-    pv.length === 0,
-    `vp-validate passes golden-15/full.rs15 as the v15 leg (${pv})`,
+    `vp-validate passes golden-24/viewports.rs24 as a born leg (${pb})`,
   );
   const asOff = validateProblems(born, VP_LEGS.off, 12);
   expect(
@@ -1043,6 +1046,14 @@ try {
     "a leg that did not run fails vp-validate",
   );
 
+  put("off", "scene-full.rs24");
+  const recordedOff = await readLeg(g, "off");
+  const offProblems = validateProblems(recordedOff, VP_LEGS.off, 12);
+  expect(
+    offProblems.length === 0 && (recordedOff.rec?.transactions.length ?? 0) > 0,
+    `vp-validate passes golden-24/scene-full.rs24 as an off leg (${offProblems})`,
+  );
+
   // the group on this partial tree and on an empty one: every check fails, nothing throws
   writeFileSync(
     join(tmp, "legs.json"),
@@ -1072,6 +1083,9 @@ try {
     removeSelfTestTempDir(empty);
   }
 } finally {
+  fixtureLegs.forEach((leg, index) => {
+    VP_LEGS[leg].version = liveVersions[index];
+  });
   removeSelfTestTempDir(tmp);
 }
 
