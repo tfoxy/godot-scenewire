@@ -638,7 +638,13 @@ runs:
 
     # Linux normally warms ccache during the capture build above. Bootstrap it if an exact tree
     # predates the compiler cache. Other targets build only in the seed job or their validation run.
+    # Seed steps only fill caches; validation runs own the verdicts. A flaky test inside a seed
+    # build (a wall-clock bound or a network timeout on a hosted runner) must not stop the other
+    # build or the cache saves, so both builds run, the step may fail without failing the job, and a
+    # warning step below reports it.
     - name: Seed capture compiler cache
+      id: seed-ccache
+      continue-on-error: true
       if: >-
         inputs.ccache == 'true' && inputs.ccache-seed == 'true' &&
         (inputs.ccache-target != 'linux' ||
@@ -648,11 +654,13 @@ runs:
         TARGET: ${{ inputs.ccache-target }}
       run: |
         if [ "$TARGET" = linux ]; then rm -rf render-stream/capture/build; fi
-        bash render-stream/scripts/build-capture.sh --target "$TARGET"
+        rc=0
+        bash render-stream/scripts/build-capture.sh --target "$TARGET" || rc=$?
         if [ "$TARGET" = macos ]; then
-          bash render-stream/scripts/build-capture.sh --target macos --no-dev-paths
+          bash render-stream/scripts/build-capture.sh --target macos --no-dev-paths || rc=$?
         fi
         ccache -s
+        exit "$rc"
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.ccache == 'true' && inputs.save == 'true' && steps.ccache-cache.outputs.cache-hit != 'true'
@@ -662,17 +670,29 @@ runs:
 
     - name: Seed macOS rs-net build outputs
       id: seed-rsnet-target
+      continue-on-error: true
       if: inputs.save == 'true' && steps.rsnet-target-cache.outcome == 'success' && steps.rsnet-target-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        bash render-stream/scripts/build-rs-net.sh --target macos
-        bash render-stream/scripts/build-rs-net.sh --target macos --no-dev-paths --no-test
+        rc=0
+        bash render-stream/scripts/build-rs-net.sh --target macos || rc=$?
+        bash render-stream/scripts/build-rs-net.sh --target macos --no-dev-paths --no-test || rc=$?
+        exit "$rc"
 
     - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.save == 'true' && steps.seed-rsnet-target.outcome == 'success'
+      if: inputs.save == 'true' && (steps.seed-rsnet-target.outcome == 'success' || steps.seed-rsnet-target.outcome == 'failure')
       with:
         path: render-stream/rs-net/target
         key: ${{ steps.rsnet-target-cache.outputs.cache-primary-key }}
+
+    - name: Report seed build failures
+      if: steps.seed-ccache.outcome == 'failure' || steps.seed-rsnet-target.outcome == 'failure'
+      shell: bash
+      env:
+        CAPTURE: ${{ steps.seed-ccache.outcome }}
+        RSNET: ${{ steps.seed-rsnet-target.outcome }}
+      run: |
+        echo "::warning::seed builds saved their caches, but a build or test failed (capture compiler cache seed: $CAPTURE, rs-net seed: $RSNET); see the step logs"
 
     # rs-core-capi (Rust staticlib) + the C++ shim. Only the built library is cached; a hit skips the
     # build entirely (the cargo-rs-core-capi run owns the crate's tests, hence --no-test).

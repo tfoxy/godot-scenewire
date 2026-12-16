@@ -961,8 +961,18 @@ mrun = (root / 'render-stream/scripts/lib/m-run.py').read_text()
 mrun_flags = re.findall(r'str\(scripts / "build-rs-net\.sh"\),\s*([^\]]+)\]', mrun)
 expected = [('--target', 'macos'), ('--target', 'macos', '--no-dev-paths', '--no-test')]
 assert {tuple(re.findall(r'"([^"]+)"', args)) for args in mrun_flags} == set(expected)
-assert [shlex.split(line) for line in warm['run'].splitlines()] == [
+# Seeds fill caches only: both builds run even if one's tests fail, the step cannot fail the job,
+# the cache is saved after either outcome, and a warning step reports the failure.
+builds = [line.removesuffix(' || rc=$?') for line in warm['run'].splitlines() if 'build-rs-net.sh' in line]
+assert [shlex.split(line) for line in builds] == [
     ['bash', 'render-stream/scripts/build-rs-net.sh', *flags] for flags in expected]
+assert all(line.endswith(' || rc=$?') for line in warm['run'].splitlines() if 'build-rs-net.sh' in line)
+assert warm['run'].rstrip().endswith('exit "$rc"') and warm.get('continue-on-error') is True
+assert "steps.seed-rsnet-target.outcome == 'failure'" in save['if']
+capture_seed = next(s for s in steps if s.get('id') == 'seed-ccache')
+assert capture_seed.get('continue-on-error') is True and capture_seed['run'].rstrip().endswith('exit "$rc"')
+report = next(s for s in steps if s.get('name') == 'Report seed build failures')
+assert steps.index(save) < steps.index(report) and '::warning::' in report['run']
 workflow = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())
 setup = next(s['with'] for s in workflow['jobs']['macos']['steps'] if s.get('uses', '').endswith('/rs-setup'))
 assert setup['rs-net-target'] == 'true' and 'save' not in setup
