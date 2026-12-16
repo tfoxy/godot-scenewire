@@ -1,0 +1,103 @@
+name: capture-tree
+description: Restore the exact Linux capture tree, use this run's artifact, or build locally.
+inputs:
+  key:
+    description: Exact capture tree cache key prepared by rs-setup
+    required: true
+  runner-image:
+    description: ImageOS of the runner, for the Linux compiler cache fallback
+    required: true
+  capture-artifact:
+    description: Try this run's capture-tree artifact on an exact cache miss
+    default: "false"
+  ccache:
+    description: Use the Linux compiler cache for a local fallback build
+    default: "false"
+  ccache-target:
+    description: Target of the compiler cache already restored by rs-setup
+    default: linux
+  save:
+    description: Save a newly built tree for reuse by later runs
+    default: "false"
+outputs:
+  cache-hit:
+    description: Whether the exact tree cache was restored
+    value: ${{ steps.capture-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: capture-cache
+      with:
+        path: render-stream/capture/build
+        key: ${{ inputs.key }}
+
+    - name: Start capture tree transfer clock
+      id: capture-tree-clock
+      if: inputs.capture-artifact == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "start_s=$(date +%s)" >>"$GITHUB_OUTPUT"
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      id: download-capture-tree
+      if: steps.capture-tree-clock.outcome == 'success'
+      continue-on-error: true
+      with:
+        name: capture-tree
+        path: ${{ runner.temp }}/capture-tree-artifact
+
+    - name: Unpack capture tree
+      id: capture-tree
+      if: steps.download-capture-tree.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      env:
+        CAPTURE_TREE_START_S: ${{ steps.capture-tree-clock.outputs.start_s }}
+      run: |
+        dir="$RUNNER_TEMP/capture-tree-artifact"
+        trap 'rm -rf "$dir"' EXIT
+        tar --zstd -xf "$dir/capture-tree.tar.zst" -C "$dir"
+        mv -T "$dir/build" render-stream/capture/build
+        echo "capture-tree: download_unpack_s=$(($(date +%s) - CAPTURE_TREE_START_S))"
+
+    # Keep the fallback on the Linux compiler cache when the caller's cache is for another target.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: >-
+        inputs.ccache == 'true' && inputs.ccache-target != 'linux' &&
+        steps.capture-cache.outputs.cache-hit != 'true' && steps.capture-tree.outcome != 'success'
+      with:
+        path: ${{ runner.temp }}/ccache-linux
+        key: ccache-linux-${{ runner.os }}-${{ inputs.runner-image }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: ccache-linux-${{ runner.os }}-${{ inputs.runner-image }}-
+
+    - name: Capture build
+      if: >-
+        steps.capture-cache.outputs.cache-hit != 'true' &&
+        steps.capture-tree.outcome != 'success'
+      shell: bash
+      run: |
+        if [ -n "${CCACHE_DIR:-}" ]; then
+          export CCACHE_DIR="$RUNNER_TEMP/ccache-linux"
+        fi
+        # CTest's own percentage counts skipped tests alongside passes.
+        CMAKE=cmake bash render-stream/scripts/build-capture.sh 2>&1 | awk '
+          { print; fflush() }
+          /^[[:space:]]*[0-9]+\/[0-9]+ Test +#[0-9]+:.* sec[[:space:]]*$/ {
+            if ($0 ~ /\*\*\*Skipped[[:space:]]/) skipped++
+            else if ($0 ~ /[[:space:]]Passed[[:space:]]/) passed++
+            else failed++
+          }
+          END {
+            if (passed + skipped + failed)
+              printf "capture-ctest: passed=%d skipped=%d failed=%d\n", passed, skipped, failed
+            else
+              print "capture-ctest: no test results"
+          }'
+        if [ -n "${CCACHE_DIR:-}" ]; then ccache -s; fi
+
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.save == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
+      with:
+        path: render-stream/capture/build
+        key: ${{ steps.capture-cache.outputs.cache-primary-key }}

@@ -570,7 +570,7 @@ try:
     import yaml
 except ImportError:
     sys.exit(0)
-for f in glob.glob(sys.argv[1] + "/.github/workflows/*.yml") + [sys.argv[1] + "/.github/actions/rs-setup/action.yml"]:
+for f in glob.glob(sys.argv[1] + "/.github/workflows/*.yml") + glob.glob(sys.argv[1] + "/.github/actions/*/action.yml"):
     yaml.safe_load(open(f))
 PY
 check "the libc++ seed restores the default Linux tree its CTest reads" python3 - "$ROOT" <<'PYTEST'
@@ -845,21 +845,42 @@ check "the Windows bundle has its own watchdog, artifacts and dependent jobs" py
 import sys, yaml
 jobs = yaml.safe_load(open(sys.argv[1]))['jobs']
 bundle = jobs['windows-bundle']
-assert bundle['name'] == 'windows' and bundle['needs'] == ['plan', 'capture']
-assert '!cancelled()' in bundle['if'] and "contains(fromJSON(inputs.runs), 'windows')" in bundle['if']
-assert 'needs.capture.result' not in bundle['if']
+assert bundle['name'] == 'windows' and bundle['needs'] == ['plan']
+assert bundle['if'] == "${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.runs), 'windows') }}"
+assert bundle['permissions'] == {'actions': 'read', 'contents': 'read'}
+assert bundle['timeout-minutes'] >= 240
 steps = bundle['steps']
 assert steps[0]['with']['fetch-depth'] == 0
 setup = next(s for s in steps if s.get('uses', '').endswith('rs-setup'))
-for feature in ('capture-build', 'capture-artifact', 'ccache', 'llvm-mingw',
+for feature in ('capture-artifact', 'ccache', 'llvm-mingw',
                 'godot', 'templates', 'emsdk', 'wasm-bindgen'):
     assert setup['with'][feature] == 'true', feature
+assert setup['with']['capture-build'] == 'false'
 assert setup['with']['ccache-target'] == 'windows'
+clock = next(s for s in steps if s.get('name') == 'Record setup time')
+prebuild = next(s for s in steps if s.get('name') == 'Pre-build Windows capture')
+assert prebuild['continue-on-error'] is True and 'if' not in prebuild
+assert prebuild['run'].splitlines()[-1] == (
+    'CMAKE=cmake timeout -k 60 3540 bash render-stream/scripts/build-capture.sh --target windows'
+)
+assert 'windows-prebuild: s=' in prebuild['run']
+assert not any(key.startswith('CCACHE') for key in prebuild.get('env', {}))
+wait = next(s for s in steps if s.get('name') == 'Wait for capture')
+assert wait['env']['GH_TOKEN'] == '${{ github.token }}'
+restore = next(s for s in steps if s.get('uses', '').endswith('capture-tree'))
+assert restore['with'] == {
+    'key': '${{ steps.setup.outputs.capture-key }}',
+    'runner-image': '${{ steps.setup.outputs.runner-image }}',
+    'capture-artifact': 'true', 'ccache': 'true', 'ccache-target': 'windows',
+}
 run = next(s for s in steps if s.get('name') == 'validate-increment')
 matrix_steps = jobs['validate']['steps']
 matrix_run = next(s for s in matrix_steps if s.get('name') == 'validate-increment')
 assert run['run'] == matrix_run['run']
-assert steps.index(setup) < steps.index(run)
+ordered = [steps.index(s) for s in (setup, clock, prebuild, wait, restore, run)]
+assert ordered == sorted(ordered)
+assert set(run) == {'name', 'env', 'run'}
+assert set(run['env']) == {'ID', 'LABEL', 'BASE', 'TIER', 'MILESTONE', 'CHANGED_PATHS', 'WATCHDOG_MIN'}
 assert run['env']['ID'] == run['env']['LABEL'] == 'windows' and 'REPEAT' not in run['env']
 for key in ('BASE', 'TIER', 'MILESTONE', 'CHANGED_PATHS'):
     assert run['env'][key] == matrix_run['env'][key], key
@@ -880,6 +901,44 @@ for name in ('windows', 'windows-live', 'windows-swap', 'windows-equiv'):
     assert jobs[name]['needs'] == ['plan', 'windows-bundle'] + (['windows'] if name == 'windows-equiv' else [])
 assert all('windows-bundle' in jobs[name]['needs'] for name in ('merge', 'cleanup'))
 assert any(step.get('with', {}).get('pattern') == 'job-*' for step in jobs['merge']['steps'])
+PYTEST
+check "Windows waits for capture completion and falls through on missing jobs or timeout" python3 - "$ROOT/.github/workflows/remote-validate.yml" <<'PYTEST'
+import os, re, subprocess, sys, tempfile, yaml
+steps = yaml.safe_load(open(sys.argv[1]))['jobs']['windows-bundle']['steps']
+wait = next(s for s in steps if s.get('name') == 'Wait for capture')['run']
+mock = r'''
+timeout() {
+    shift
+    [[ "$1 $2" == "gh api" && " $* " == *" --paginate "* ]] || return 2
+    [[ " $* " == *" repos/fixture/repo/actions/runs/123/jobs "* ]] || return 2
+    reply=$(head -n1 "$REPLIES")
+    sed -i '1d' "$REPLIES"
+    if [ "$reply" = error ]; then return 1; fi
+    printf '%s' "$reply"
+}
+sleep() {
+    [[ "$1" == 10 ]]
+    SECONDS=$((SECONDS + ADVANCE))
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    for replies, advance, timed_out in (
+        ('queued\nin_progress\ncompleted\n', 10, False),
+        ('completed\n', 10, False),
+        ('\n', 10, False),
+        ('error\ncompleted\n', 10, False),
+        ('in_progress\n', 3600, True),
+    ):
+        path = os.path.join(tmp, 'replies')
+        with open(path, 'w') as stream:
+            stream.write(replies + 'unused\n')
+        env = dict(os.environ, REPLIES=path, ADVANCE=str(advance), GITHUB_REPOSITORY='fixture/repo', GITHUB_RUN_ID='123')
+        result = subprocess.run(['bash', '-eo', 'pipefail', '-c', mock + wait], env=env,
+                                check=True, capture_output=True, text=True, timeout=5)
+        assert re.search(r'^windows-capture-wait: s=\d+$', result.stdout, re.M), result
+        assert ('::warning::' in result.stdout) == timed_out, result
+        with open(path) as stream:
+            assert stream.read() == 'unused\n', result
 PYTEST
 check "llvm-mingw setup installs gnullvm on the pinned Rust toolchain before fetching crates" python3 - "$ROOT/.github/actions/rs-setup/action.yml" <<'PYTEST'
 import os, subprocess, sys, tempfile, yaml
@@ -903,16 +962,17 @@ with tempfile.TemporaryDirectory() as tmp:
                             text=True, capture_output=True, check=True)
     assert result.stdout.splitlines() == ["target", "add", "--toolchain", "1.95.0", "x86_64-pc-windows-gnullvm"]
 PYTEST
-check "every action is pinned to a full commit sha" bash -c "! grep -hE '^\s*-?\s*uses: ' '$ROOT'/.github/workflows/*.yml '$ROOT'/.github/actions/rs-setup/action.yml | grep -v '\./' | grep -vE 'uses: [^@]+@[0-9a-f]{40} # v'"
+check "every action is pinned to a full commit sha" bash -c "! grep -hE '^\s*-?\s*uses: ' '$ROOT'/.github/workflows/*.yml '$ROOT'/.github/actions/*/action.yml | grep -v '\./' | grep -vE 'uses: [^@]+@[0-9a-f]{40} # v'"
 check "run branches only restore caches and setup saves are gated by inputs.save" python3 - "$ROOT" <<'PYTEST'
 import pathlib, sys, yaml
 root = pathlib.Path(sys.argv[1])
-setup = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())
-for step in setup['runs']['steps']:
-    action = step.get('uses', '')
-    assert not action.startswith('actions/cache@')
-    if action.startswith('actions/cache/save@'):
-        assert "inputs.save == 'true'" in step['if']
+for path in (root / '.github/actions').glob('*/action.yml'):
+    composite = yaml.safe_load(path.read_text())
+    for step in composite['runs']['steps']:
+        action = step.get('uses', '')
+        assert not action.startswith('actions/cache@')
+        if action.startswith('actions/cache/save@'):
+            assert "inputs.save == 'true'" in step['if']
 for path in (root / '.github/workflows').glob('remote-*.yml'):
     workflow = yaml.safe_load(path.read_text())
     for job in workflow['jobs'].values():
@@ -1046,7 +1106,7 @@ a = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())
 steps = a['runs']['steps']
 install = next(s for s in steps if s.get('name') == 'Install ccache')
 restore = next(s for s in steps if s.get('id') == 'ccache-cache')
-linux = next(s for s in steps if s.get('name') == 'Capture build')
+linux = next(s for s in steps if s.get('uses', '').endswith('capture-tree'))
 warm = next(s for s in steps if s.get('name') == 'Seed capture compiler cache')
 save = next(s for s in steps if s.get('with', {}).get('key') == '${{ steps.ccache-cache.outputs.cache-primary-key }}')
 assert a['inputs']['ccache']['default'] == 'false'
@@ -1079,7 +1139,8 @@ for sha in ('a' * 64, 'b' * 64):
 assert cache_prefix('windows', '')[0] != 0
 assert cache_prefix('linux', '') == (0, 'prefix=ccache-linux-Linux-ubuntu24-\n')
 assert save['uses'].startswith('actions/cache/save@') and "inputs.save == 'true'" in save['if']
-assert 'build-capture.sh' in linux['run'] and 'build-capture.sh --target "$TARGET"' in warm['run']
+assert 'build-capture.sh --target "$TARGET"' in warm['run']
+assert "steps.capture-tree.outputs.cache-hit == 'true'" in warm['if']
 assert 'steps.ccache-cache.outputs.cache-matched-key' in warm['if']
 assert seed['env']['CMAKE'] == 'cmake'
 for job, target, feature in [('seed', 'linux', 'capture-build'), ('seed-libcxx', 'linux-libcxx', 'libcxx'),
@@ -1163,7 +1224,7 @@ assert capture['needs'] == 'plan'
 assert capture['if'] == "${{ needs.plan.outputs.capture_needed == 'true' }}"
 cfg = next(s['with'] for s in capture['steps'] if s.get('uses', '').endswith('rs-setup'))
 assert cfg['capture-build'] == cfg['ccache'] == 'true' and cfg['ccache-target'] == 'linux'
-for job in ('validate', 'macos-bundle', 'windows-bundle'):
+for job in ('validate', 'macos-bundle'):
     assert jobs[job]['needs'] == ['plan', 'capture'] and '!cancelled()' in jobs[job]['if']
     assert 'needs.capture.result' not in jobs[job]['if']
     cfg = next(s['with'] for s in jobs[job]['steps'] if s.get('uses', '').endswith('rs-setup'))
@@ -1172,7 +1233,7 @@ for job in ('validate', 'macos-bundle', 'windows-bundle'):
         assert cfg['ccache-artifact'] == "${{ matrix.id == 'capture-build' && needs.capture.result == 'success' }}"
     else:
         assert cfg['capture-artifact'] == cfg['capture-build'] == cfg['ccache'] == 'true'
-        assert cfg['ccache-target'] == ('windows' if job == 'windows-bundle' else 'linux')
+        assert cfg['ccache-target'] == 'linux'
 
 output = tmp / 'capture-plan'
 def plan(runs):
@@ -1203,9 +1264,11 @@ cfg = next(s['with'] for s in workflow['jobs']['capture']['steps'] if s.get('use
 for feature in ('godot', 'templates'):
     assert cfg.get(feature) == 'true', feature
 steps = setup['runs']['steps']
-build = next(s for s in steps if s.get('name') == 'Capture build')
-assert all(next(i for i, s in enumerate(steps) if s.get('name') == name) < steps.index(build)
+restore = next(s for s in steps if s.get('uses', '').endswith('capture-tree'))
+assert all(next(i for i, s in enumerate(steps) if s.get('name') == name) < steps.index(restore)
            for name in ('Godot editor', 'Export templates'))
+tree = yaml.safe_load((root / '.github/actions/capture-tree/action.yml').read_text())
+build = next(s for s in tree['runs']['steps'] if s.get('name') == 'Capture build')
 
 def capture_summary(rows, rc):
     env = dict(os.environ, CAPTURE_TEST_ROWS=rows, CAPTURE_TEST_RC=str(rc), CCACHE_DIR='')
@@ -1228,9 +1291,11 @@ import os, pathlib, re, shutil, subprocess, sys, yaml
 root, tmp = map(pathlib.Path, sys.argv[1:])
 workflow = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())
 setup = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())
+tree = yaml.safe_load((root / '.github/actions/capture-tree/action.yml').read_text())
 assert setup['inputs']['capture-artifact']['default'] == setup['inputs']['ccache-artifact']['default'] == 'false'
-steps = setup['runs']['steps']
-def step(id):
+setup_steps = setup['runs']['steps']
+steps = tree['runs']['steps']
+def step(id, steps=steps):
     return next(s for s in steps if s.get('id') == id)
 
 capture = workflow['jobs']['capture']['steps']
@@ -1247,27 +1312,41 @@ for artifact, archive in archives.items():
     assert upload['with']['path'].endswith('/' + archive) and f'^{artifact}$' in cleanup
     if artifact == 'capture-tree':
         assert upload['with']['compression-level'] == 0
-    download = step('download-' + artifact)
-    unpack = step(artifact)
+    action_steps = steps if artifact == 'capture-tree' else setup_steps
+    download = step('download-' + artifact, action_steps)
+    unpack = step(artifact, action_steps)
     assert download['uses'].startswith('actions/download-artifact@') and download['with']['name'] == artifact
     assert unpack['if'] == f"steps.download-{artifact}.outcome == 'success'"
     assert download['continue-on-error'] is True and unpack['continue-on-error'] is True
-    assert archive in unpack['run'] and steps.index(download) < steps.index(unpack)
+    assert archive in unpack['run'] and action_steps.index(download) < action_steps.index(unpack)
 
-date = next(s for s in steps if s.get('name') == 'Date the capture sources')
+prepare = step('capture-key', setup_steps)
+restore = next(s for s in setup_steps if s.get('uses', '').endswith('capture-tree'))
+assert setup_steps.index(prepare) < setup_steps.index(restore)
+assert prepare['if'] == "inputs.capture-build == 'true' || inputs.capture-artifact == 'true'"
+assert restore['if'] == "inputs.capture-build == 'true'"
+assert restore['with']['key'] == setup['outputs']['capture-key']['value'] == '${{ steps.capture-key.outputs.key }}'
+producer_job, windows_job = (workflow['jobs'][name] for name in ('capture', 'windows-bundle'))
+assert producer_job['runs-on'] == windows_job['runs-on']
+assert producer_job['steps'][0]['with']['ref'] == windows_job['steps'][0]['with']['ref'] == '${{ inputs.sha }}'
 build = next(s for s in steps if s.get('name') == 'Capture build')
+ccache = next(s for s in steps if s.get('with', {}).get('path', '').endswith('/ccache-linux'))
 clock = step('capture-tree-clock')
-assert steps.index(date) < steps.index(step('capture-cache')) < steps.index(clock) < steps.index(step('download-capture-tree'))
+assert steps.index(step('capture-cache')) < steps.index(clock) < steps.index(step('download-capture-tree'))
+assert step('capture-cache')['with']['key'] == '${{ inputs.key }}'
 assert "steps.capture-cache.outputs.cache-hit != 'true'" in clock['if']
-assert "inputs.capture-build == 'true' && inputs.capture-artifact == 'true'" in clock['if']
+assert "inputs.capture-artifact == 'true'" in clock['if']
 assert step('download-capture-tree')['if'] == "steps.capture-tree-clock.outcome == 'success'"
 assert step('capture-tree')['env']['CAPTURE_TREE_START_S'] == '${{ steps.capture-tree-clock.outputs.start_s }}'
-assert steps.index(step('capture-tree')) < steps.index(build) and 'build-capture.sh' in build['run']
+assert steps.index(step('capture-tree')) < steps.index(ccache) < steps.index(build)
+assert ccache['if'] == ("inputs.ccache == 'true' && inputs.ccache-target != 'linux' && "
+                        "steps.capture-cache.outputs.cache-hit != 'true' && steps.capture-tree.outcome != 'success'")
+assert 'build-capture.sh' in build['run'] and 'export CCACHE_DIR="$RUNNER_TEMP/ccache-linux"' in build['run']
 assert "steps.capture-cache.outputs.cache-hit != 'true'" in build['if']
 assert "steps.capture-tree.outcome != 'success'" in build['if']
-assert steps.index(step('capture-ccache')) < steps.index(step('ccache-cache'))
-assert "steps.capture-ccache.outcome != 'success'" in step('ccache-cache')['if']
-assert "inputs.capture-build != 'true'" in step('download-capture-ccache')['if']
+assert setup_steps.index(step('capture-ccache', setup_steps)) < setup_steps.index(step('ccache-cache', setup_steps))
+assert "steps.capture-ccache.outcome != 'success'" in step('ccache-cache', setup_steps)['if']
+assert "inputs.capture-build != 'true'" in step('download-capture-ccache', setup_steps)['if']
 
 # Exercise the workflow's actual tar commands without building capture or starting a runner.
 producer, consumer, runner_temp = (tmp / p for p in ('capture-producer', 'capture-consumer', 'runner-temp'))
@@ -1291,6 +1370,20 @@ cache_dir.mkdir(parents=True)
 (cache_dir / 'compile-result').write_bytes(b'cache fixture')
 output = runner_temp / 'clock-output'
 env = dict(os.environ, RUNNER_TEMP=str(runner_temp), CCACHE_DIR=str(cache_dir), GITHUB_OUTPUT=str(output))
+source = producer / capture_path / 'source.cpp'
+source.touch()
+windows_obj = producer / capture_path / 'build-windows/generated/object.o'
+windows_obj.parent.mkdir(parents=True)
+windows_obj.touch()
+windows_mtime = windows_obj.stat().st_mtime
+env['CAPTURE_KEY'] = 'capture-build-Linux-ubuntu24-fixture/repo-sourcehash'
+prepared = subprocess.run(['bash', '-e', '-c', prepare['run']], cwd=producer, env=env,
+                          check=True, capture_output=True, text=True)
+assert prepared.stdout.strip() == f'capture-tree: key={env["CAPTURE_KEY"]}'
+assert output.read_text() == f'key={env["CAPTURE_KEY"]}\n'
+assert source.stat().st_mtime < 1000000000
+assert binary.stat().st_mtime == 1700000000 and windows_obj.stat().st_mtime == windows_mtime
+output.unlink()
 packed = subprocess.run(['bash', '-e', '-c', pack['run']], cwd=producer, env=env,
                         check=True, capture_output=True, text=True)
 tree_archive = runner_temp / archives['capture-tree']
@@ -1303,7 +1396,8 @@ for artifact, archive in archives.items():
     download_dir = runner_temp / f'{artifact}-artifact'
     download_dir.mkdir()
     (runner_temp / archive).rename(download_dir / archive)
-    unpacked = subprocess.run(['bash', '-e', '-c', step(artifact)['run']], cwd=consumer, env=env,
+    action_steps = steps if artifact == 'capture-tree' else setup_steps
+    unpacked = subprocess.run(['bash', '-e', '-c', step(artifact, action_steps)['run']], cwd=consumer, env=env,
                               check=True, capture_output=True, text=True)
     if artifact == 'capture-tree':
         assert re.search(r'^capture-tree: download_unpack_s=\d+$', unpacked.stdout, re.M)
@@ -1326,6 +1420,7 @@ assert len(images) == 1 and 'latest' not in next(iter(images)), images
 assert seed['jobs']['seed']['runs-on'] in images, (seed['jobs']['seed']['runs-on'], images)
 steps = yaml.safe_load((root / '.github/actions/rs-setup/action.yml').read_text())['runs']['steps']
 keys = {s['id']: s['with']['key'] for s in steps if s.get('id') in ('capture-cache', 'rs-core-ext-cache')}
+keys['capture-cache'] = next(s for s in steps if s.get('id') == 'capture-key')['env']['CAPTURE_KEY']
 assert len(keys) == 2 and all('steps.image.outputs.os' in k for k in keys.values()), keys
 PYTEST
 check "only the cleanup job and the janitor may write contents" bash -c \

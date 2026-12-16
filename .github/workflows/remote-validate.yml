@@ -854,10 +854,13 @@ jobs:
 
   windows-bundle:
     name: windows
-    needs: [plan, capture]
+    needs: [plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON(inputs.runs), 'windows') }}
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -871,6 +874,7 @@ jobs:
           echo "RS_QUIET_LOCK_DIR=$RUNNER_TEMP/quiet-lock" >>"$GITHUB_ENV"
 
       - uses: ./.github/actions/rs-setup
+        id: setup
         with:
           godot: "true"
           templates: "true"
@@ -878,7 +882,8 @@ jobs:
           emsdk: "true"
           wasm-bindgen: "true"
           llvm-mingw: "true"
-          capture-build: "true"
+          # Prepare the exact key before the Windows build adds files under capture/.
+          capture-build: "false"
           capture-artifact: "true"
           ccache: "true"
           ccache-target: windows
@@ -887,6 +892,43 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/art"
           echo $(( $(date +%s) - SETUP_T0 )) >"$RUNNER_TEMP/art/setup_s"
+
+      - name: Pre-build Windows capture
+        continue-on-error: true
+        run: |
+          start_s=$SECONDS
+          trap 'echo "windows-prebuild: s=$((SECONDS - start_s))"' EXIT
+          CMAKE=cmake timeout -k 60 3540 bash render-stream/scripts/build-capture.sh --target windows
+
+      - name: Wait for capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          start_s=$SECONDS
+          deadline_s=$((start_s + 3600))
+          trap 'echo "windows-capture-wait: s=$((SECONDS - start_s))"' EXIT
+          while (( (remaining_s = deadline_s - SECONDS) > 0 )); do
+            request_s=$((remaining_s < 30 ? remaining_s : 30))
+            if status=$(timeout "$request_s" gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+              --jq '.jobs[] | select(.name == "capture") | .status'); then
+              # Skipped and failed jobs also have status "completed".
+              case "$status" in ''|completed) exit 0 ;; esac
+            fi
+            remaining_s=$((deadline_s - SECONDS))
+            if (( remaining_s > 0 )); then
+              sleep "$((remaining_s < 10 ? remaining_s : 10))"
+            fi
+          done
+          echo "::warning::capture wait reached 60 minutes. Trying the Linux tree restore chain."
+
+      - uses: ./.github/actions/capture-tree
+        with:
+          key: ${{ steps.setup.outputs.capture-key }}
+          runner-image: ${{ steps.setup.outputs.runner-image }}
+          capture-artifact: "true"
+          ccache: "true"
+          ccache-target: windows
 
       - name: validate-increment
         env:

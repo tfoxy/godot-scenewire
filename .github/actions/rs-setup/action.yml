@@ -50,7 +50,7 @@ inputs:
     description: Restore (or build) the capture library build tree that the pure self-tests need (rs_ws_echo)
     default: "false"
   capture-artifact:
-    description: Try this run's Linux capture tree artifact when the exact tree cache misses
+    description: Prepare the Linux tree key and enable this run's artifact for a cache miss
     default: "false"
   ccache:
     description: Restore a compiler cache and enable CMake's ccache launchers
@@ -91,6 +91,14 @@ inputs:
       receiver/ext/build/librs_core_ext.so (build-rs-core-ext.sh --no-test), the native receiver's
       only core; cached by a hash of its sources
     default: "false"
+
+outputs:
+  capture-key:
+    description: Exact Linux capture tree key, prepared before any capture build
+    value: ${{ steps.capture-key.outputs.key }}
+  runner-image:
+    description: ImageOS of the runner, for native cache keys
+    value: ${{ steps.image.outputs.os }}
 
 runs:
   using: composite
@@ -261,7 +269,7 @@ runs:
     # Native outputs depend on the runner image. Their cache keys name the image.
     - name: Runner image
       id: image
-      if: inputs.capture-build == 'true' || inputs.rs-core-ext == 'true' || inputs.ccache == 'true' || inputs.rs-net-target == 'true'
+      if: inputs.capture-build == 'true' || inputs.capture-artifact == 'true' || inputs.rs-core-ext == 'true' || inputs.ccache == 'true' || inputs.rs-net-target == 'true'
       shell: bash
       run: echo "os=${ImageOS:?ImageOS is unset on this runner}" >>"$GITHUB_OUTPUT"
 
@@ -536,91 +544,30 @@ runs:
         sys.exit(1 if bad else 0)
         PY
 
-    # The pure self-tests include rs-ws, which runs the capture build's rs_ws_echo. The build tree is
-    # cached by a hash of the capture sources. Its objects must look newer than the freshly checked-out
-    # sources, so the sources are dated 2000-01-01 before the restore.
-    - name: Date the capture sources
-      if: inputs.capture-build == 'true'
-      shell: bash
-      run: find render-stream/capture -path '*/build' -prune -o -type f -exec touch -d 2000-01-01 {} +
-
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      id: capture-cache
-      if: inputs.capture-build == 'true'
-      with:
-        path: render-stream/capture/build
-        # The Linux .gdextension embeds the library's absolute path, which contains the repository
-        # name: a build restored under another name points Godot at a missing file.
-        key: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ github.repository }}-${{ hashFiles('render-stream/capture/**', 'render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
-
-    - name: Start capture tree transfer clock
-      id: capture-tree-clock
-      if: inputs.capture-build == 'true' && inputs.capture-artifact == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: echo "start_s=$(date +%s)" >>"$GITHUB_OUTPUT"
-
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      id: download-capture-tree
-      if: steps.capture-tree-clock.outcome == 'success'
-      continue-on-error: true
-      with:
-        name: capture-tree
-        path: ${{ runner.temp }}/capture-tree-artifact
-
-    - name: Unpack capture tree
-      id: capture-tree
-      if: steps.download-capture-tree.outcome == 'success'
-      continue-on-error: true
+    # Cached objects must look newer than the freshly checked-out sources.
+    - name: Prepare the capture tree cache key
+      id: capture-key
+      if: inputs.capture-build == 'true' || inputs.capture-artifact == 'true'
       shell: bash
       env:
-        CAPTURE_TREE_START_S: ${{ steps.capture-tree-clock.outputs.start_s }}
+        # The Linux .gdextension embeds the library's absolute path, which contains the repository
+        # name. A build restored under another name points Godot at a missing file.
+        CAPTURE_KEY: capture-build-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ github.repository }}-${{ hashFiles('render-stream/capture/**', 'render-stream/scripts/build-capture.sh', 'packages/input/godot/addons/gsw_input/*.gd') }}
       run: |
-        dir="$RUNNER_TEMP/capture-tree-artifact"
-        trap 'rm -rf "$dir"' EXIT
-        tar --zstd -xf "$dir/capture-tree.tar.zst" -C "$dir"
-        mv -T "$dir/build" render-stream/capture/build
-        echo "capture-tree: download_unpack_s=$(($(date +%s) - CAPTURE_TREE_START_S))"
+        find render-stream/capture -type d -name 'build*' -prune -o -type f -exec touch -d 2000-01-01 {} +
+        echo "capture-tree: key=$CAPTURE_KEY"
+        echo "key=$CAPTURE_KEY" >>"$GITHUB_OUTPUT"
 
-    # The libc++ and Windows jobs can build a Linux tree during setup before compiling their own target.
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: >-
-        inputs.ccache == 'true' && inputs.ccache-target != 'linux' && inputs.capture-build == 'true' &&
-        steps.capture-cache.outputs.cache-hit != 'true' && steps.capture-tree.outcome != 'success'
+    - uses: ./.github/actions/capture-tree
+      id: capture-tree
+      if: inputs.capture-build == 'true'
       with:
-        path: ${{ runner.temp }}/ccache-linux
-        key: ccache-linux-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: ccache-linux-${{ runner.os }}-${{ steps.image.outputs.os }}-
-
-    - name: Capture build
-      if: >-
-        inputs.capture-build == 'true' && steps.capture-cache.outputs.cache-hit != 'true' &&
-        steps.capture-tree.outcome != 'success'
-      shell: bash
-      run: |
-        if [ -n "${CCACHE_DIR:-}" ]; then
-          export CCACHE_DIR="$RUNNER_TEMP/ccache-linux"
-        fi
-        # CTest's own percentage counts skipped tests alongside passes.
-        CMAKE=cmake bash render-stream/scripts/build-capture.sh 2>&1 | awk '
-          { print; fflush() }
-          /^[[:space:]]*[0-9]+\/[0-9]+ Test +#[0-9]+:.* sec[[:space:]]*$/ {
-            if ($0 ~ /\*\*\*Skipped[[:space:]]/) skipped++
-            else if ($0 ~ /[[:space:]]Passed[[:space:]]/) passed++
-            else failed++
-          }
-          END {
-            if (passed + skipped + failed)
-              printf "capture-ctest: passed=%d skipped=%d failed=%d\n", passed, skipped, failed
-            else
-              print "capture-ctest: no test results"
-          }'
-        if [ -n "${CCACHE_DIR:-}" ]; then ccache -s; fi
-
-    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: inputs.capture-build == 'true' && inputs.save == 'true' && steps.capture-cache.outputs.cache-hit != 'true'
-      with:
-        path: render-stream/capture/build
-        key: ${{ steps.capture-cache.outputs.cache-primary-key }}
+        key: ${{ steps.capture-key.outputs.key }}
+        runner-image: ${{ steps.image.outputs.os }}
+        capture-artifact: ${{ inputs.capture-artifact }}
+        ccache: ${{ inputs.ccache }}
+        ccache-target: ${{ inputs.ccache-target }}
+        save: ${{ inputs.save }}
 
     # Linux normally warms ccache during the capture build above. Bootstrap it if an exact tree
     # predates the compiler cache. Other targets build only in the seed job or their validation run.
@@ -634,7 +581,7 @@ runs:
       if: >-
         inputs.ccache == 'true' && inputs.ccache-seed == 'true' &&
         (inputs.ccache-target != 'linux' ||
-        (steps.capture-cache.outputs.cache-hit == 'true' && steps.ccache-cache.outputs.cache-matched-key == ''))
+        (steps.capture-tree.outputs.cache-hit == 'true' && steps.ccache-cache.outputs.cache-matched-key == ''))
       shell: bash
       env:
         TARGET: ${{ inputs.ccache-target }}
