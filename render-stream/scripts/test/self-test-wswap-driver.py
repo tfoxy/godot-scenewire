@@ -195,7 +195,7 @@ class SwapModes(unittest.TestCase):
         })
         driver.write_json(self.bundle / 'toolchain.json', {})
 
-    def test_failed_matrix_fails_w_run_report_with_complete_evidence(self):
+    def run_failed_swap_matrix(self, roots):
         self.write_w_run_manifest()
 
         def run_process(argv, **kwargs):
@@ -209,10 +209,13 @@ class SwapModes(unittest.TestCase):
 
         args = ['w-run', '--suite', 'swap', '--bundle', str(self.bundle), '--out', str(self.out),
                 '--imports-tool', 'unused', '--judge', '--shards-result', 'failure',
-                '--from', *map(str, self.shards())]
+                '--from', *map(str, roots)]
         with patch.object(sys, 'argv', args), patch.object(w_run.platform, 'platform', return_value='Windows'):
             self.process.side_effect = run_process
             self.assertEqual(w_run.main(), 1)
+
+    def test_failed_matrix_fails_w_run_report_with_complete_evidence(self):
+        self.run_failed_swap_matrix(self.shards())
         assembled = self.out / 'artifacts/wswap'
         self.assertTrue(all(ok for _, ok, _ in driver.evaluate(assembled, 0)))
         self.assertEqual(driver.summary_problems(driver.read_json(assembled / 'wswap-summary.json')), [])
@@ -225,6 +228,18 @@ class SwapModes(unittest.TestCase):
             self.assertEqual(self.run_driver('--evaluate-only', assembled), 1)
         self.assertIn('FAIL wswap/shards: matrix result was failure', replay.getvalue())
         self.assertEqual(driver.read_json(assembled / 'shards.json'), 'failure')
+
+    def test_failed_matrix_verdict_survives_diagnostics_tail(self):
+        roots = self.shards()
+        run = roots[0] / 'g8sw/short/swap'
+        (run / 'exit-code.txt').write_text('1', encoding='utf-8')
+        (run / 'stdout.log').write_bytes((b'host ' + b'x' * 200 + b'\n') * 200 + b'last host line\n')
+        self.run_failed_swap_matrix(roots)
+
+        evidence = (self.out / 'evidence/windows-win/wswap.log').read_bytes()
+        self.assertEqual(len(evidence), 20 * 1024)
+        self.assertIn(b'last host line\n', evidence)
+        self.assertIn(b'FAIL wswap/shards: matrix result was failure\n', evidence)
 
     def test_mirror_scan_failure_keeps_host_and_mirror_tails_in_shard(self):
         self.write_w_run_manifest()

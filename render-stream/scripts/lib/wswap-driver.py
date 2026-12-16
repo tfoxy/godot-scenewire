@@ -374,6 +374,10 @@ def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT
     if failed:
         diagnostics(directory, failed)
     if shard_check:
+        if failed:
+            # The runner keeps only the log tail, and diagnostics can fill it.
+            name, _, detail = shard_check
+            print(f'FAIL {name}: {detail}', flush=True)
         checks.append(shard_check)
         failed.append(shard_check)
     print(f'{label}: {len(checks) - len(failed)} harness checks passed, {len(failed)} failed; 9 swap checks requested', flush=True)
