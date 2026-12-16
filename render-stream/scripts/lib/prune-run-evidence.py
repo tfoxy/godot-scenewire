@@ -128,7 +128,9 @@ def remove(p):
 def find_runs(path):
     if (path / "result.json").is_file():
         return [path]
-    return sorted({r.parent for r in path.rglob("result.json") if not r.parent.is_symlink()})
+    # os.walk never follows a symlinked directory: a run linked in from elsewhere (a source-cache
+    # entry a gate 7 run replays) is not this tree's to prune.
+    return sorted(pathlib.Path(d) for d, _, files in os.walk(path) if "result.json" in files)
 
 
 def prune(paths, dry_run):
@@ -191,12 +193,14 @@ def self_test():
         target = t / "outside.rs24"
         target.write_bytes(b"x")
         (ok / "linked.rs24").symlink_to(target)
+        (t / "linked-run").symlink_to(kept.parent, target_is_directory=True)
 
         dry = {r["run"]: r for r in prune([t], dry_run=True)}
         assert dry[str(ok)]["removed_bytes"] == 190, dry[str(ok)]
         assert (ok / "leg" / "host" / "rec.rs24").exists(), "dry run removed a file"
 
         rep = {r["run"]: r for r in prune([t], dry_run=False)}
+        assert not any("linked-run" in r for r in rep), "followed a symlinked run"
         assert rep[str(bad)]["skipped"] == "not passed"
         assert "KEEP-EVIDENCE" in rep[str(kept)]["skipped"]
         assert "source cache" in rep[str(cache.resolve())]["skipped"]

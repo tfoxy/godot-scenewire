@@ -56,7 +56,8 @@
 # Writes <out>/plan.json, one directory per run (with command.txt: the env and argv it launched),
 # and <out>/validate-summary.json (per run: phase, wall time, quiet-lock wait and hold per mode from
 # the run's own quiet-lock-summary.json files, unavailable rows); prints one line per run and exits
-# non-zero when any run fails. RS_VALIDATE_STUB=<script> (self-tests only) runs that script instead
+# non-zero when any run fails. Passing runs lose their raw evidence at the end (lib/prune-run-evidence.py;
+# GSW_KEEP_EVIDENCE=1 keeps it). RS_VALIDATE_STUB=<script> (self-tests only) runs that script instead
 # of every runner, with the same env plus RS_VALIDATE_ID/KIND/DIR/ARGV.
 # Native macOS runs stay in the shared plan but are deferred locally on non-Darwin hosts. The
 # summary lists them in deferred[] separately from executed runs; stubs still simulate every run.
@@ -474,5 +475,9 @@ if exhausted.exists():
     print(f"validate-increment: lock-wait budget exhausted (spent {spent:.3f} s of {budget:g} s): "
           "the verdicts above are INCOMPLETE, not code failures. Check quiet.sh status and rerun.")
 PY
+# Raw evidence of the passing runs goes last, after every phase, the source-cache publish and the
+# summary have read it (lib/prune-run-evidence.py: recordings, stores, resources.jsonl). Failing
+# runs stay whole; GSW_KEEP_EVIDENCE=1 keeps everything.
+python3 "$SCRIPT_DIR/lib/prune-run-evidence.py" "$OUT" | tail -1 || true
 [ ! -f "$GSW_QUIET_WAIT_LEDGER.exhausted" ] || exit 75
 exit "$summary_rc"
