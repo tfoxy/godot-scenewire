@@ -260,7 +260,7 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
         include.append(e)
         shards[e["id"]] = shards.get(e["id"], 0) + 1
     if "windows" in runs:
-        shards["windows"] = 5  # Ubuntu bundle, Windows tests/live/swap, Ubuntu equivalence
+        shards["windows"] = 5  # bundle, tests, live, swap judge, file equivalence
     if "macos" in runs:
         shards["macos"] = 7  # two native, two live, two swap slices and the Ubuntu equivalence judge
     if "rtc" in runs:
@@ -270,11 +270,13 @@ def expand(runs, run_groups=None, determinism=(), pure_shards=6, max_parallel=16
            "longest_min": round(max([j["est"] for j in final] + [0]), 1), "max_parallel": max_parallel,
            "leg_shards": {jobs[n]["base"]: k for n, k in choice.items()}}
     if "windows" in runs:
-        bundle, win, live, swap, equiv = (expected_minutes(table, label) for label in
-                                         ("windows", "windows-win", "windows-live", "windows-swap", "windows-equiv"))
-        # All three hosted legs wait for the bundle. Only the file judge also waits for win.
-        est["windows"] = {"job_minutes": round(bundle + win + live + swap + equiv, 1),
-                          "makespan_min": round(bundle + max(live, swap, win + equiv), 1),
+        bundle, win, live, equiv, judge = (expected_minutes(table, label) for label in
+                                          ("windows", "windows-win", "windows-live",
+                                           "windows-equiv", "windows-swap-judge"))
+        swap_shards = [expected_minutes(table, f"windows-swap-{k}") for k in range(1, 4)]
+        # Both judges wait for their inputs after the bundle is ready.
+        est["windows"] = {"job_minutes": round(bundle + win + live + equiv + sum(swap_shards) + judge, 1),
+                          "makespan_min": round(bundle + max(live, max(swap_shards) + judge, win + equiv), 1),
                           "watchdog": watchdog(table, bundle, "windows")}
     return {"include": include, "shards": shards, "max_parallel": max_parallel, "estimate": est}
 
@@ -383,13 +385,14 @@ def self_test():
         win = expand(["windows"], determinism=det)
         check(f"windows: no validate matrix job and five expected shards, determinism={det}",
               win["include"] == [] and win["shards"] == {"windows": 5})
-    windows_table = {"minutes": {"windows": 20, "windows-win": 4, "windows-equiv": 5,
-                                 "windows-live": 2, "windows-swap": 8, "native-rust-gate1": 10}}
+    windows_table = {"minutes": {"windows": 20, "windows-win": 4, "windows-equiv": 5, "windows-live": 2,
+                                 "windows-swap-1": 3, "windows-swap-2": 7, "windows-swap-3": 4,
+                                 "windows-swap-judge": 3, "native-rust-gate1": 10}}
     mixed = expand(["windows", "native-rust-gate1"], max_parallel=1, table=windows_table)
     check("Windows cost and watchdog come from the table without taking a validate slot",
           [e["id"] for e in mixed["include"]] == ["native-rust-gate1"]
           and mixed["estimate"]["job_minutes"] == mixed["estimate"]["makespan_min"] == 10
-          and mixed["estimate"]["windows"] == {"job_minutes": 39, "makespan_min": 29, "watchdog": "40"})
+          and mixed["estimate"]["windows"] == {"job_minutes": 48, "makespan_min": 30, "watchdog": "40"})
     real = json.load(open(DEFAULT_TABLE))
     warns = []
     w = warns.append
@@ -643,7 +646,8 @@ def main(argv):
             print("  macos: Ubuntu macos-bundle prepares imports and Linux references; two native m-1/m-file jobs (macos-15/arm64, macos-15-intel/x86_64), two macos-live jobs and two macos-swap jobs (same native runners), and Ubuntu macos-equiv; durations not yet measured")
         if "windows" in e:
             win = e["windows"]
-            print(f"  windows: 5 jobs outside the matrix, {win['job_minutes']} job-min, "
+            print(f"  windows: 8 jobs outside the validate matrix (including 3 swap shards and one swap judge), "
+                  f"{win['job_minutes']} job-min, "
                   f"est. makespan {win['makespan_min']} min from bundle through the dependent jobs")
         for x in r["include"]:
             print(f"  {x['est_min']:5.1f}  {x['label']}" + (f"  (--legs {x['legs']})" if x["legs"] else ""))

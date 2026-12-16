@@ -50,6 +50,7 @@
       "windows-win": 2
     },
     "setup_runs": [49554483916, 49583922290],
+    "windows_swap_estimate": "Godot leg times from run 49646484440 plus 7.2 s per leg for other work in the serial step and 1.2 min per job for setup and artifacts. The swap judge is estimated at 1.2 min.",
     "unobserved_adjustment": "labels not sampled in setup_runs keep their old measured minutes with the old per-kind setup replaced by the new one (minutes - old setup_minutes + new setup_minutes); g7live- uses the g7- setup median (same rs-setup inputs)"
   },
   "fallback_minutes": [
@@ -143,7 +144,10 @@
     "windows": 17.9,
     "windows-equiv": 0.8,
     "windows-live": 2.7,
-    "windows-swap": 11.0,
+    "windows-swap-1": 5.5,
+    "windows-swap-2": 4.0,
+    "windows-swap-3": 3.9,
+    "windows-swap-judge": 1.2,
     "windows-win": 2.8,
     "capture": 11.6,
     "cargo-rust-draw-list": 1.0,

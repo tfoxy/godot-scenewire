@@ -644,6 +644,88 @@ with tempfile.TemporaryDirectory() as tmp:
             assert json.loads((d / 'tier-verdict.json').read_text()) == {'verdict': 'fail'}
             assert (d / 'runner.log').read_text().splitlines() == [f'runner line {i}' for i in range(50, 450)]
 PYTEST
+check "Windows swap shards hand evidence to one judge and preserve the windows report" python3 - "$ROOT" <<'PYTEST'
+import re, runpy, sys, yaml
+from collections import Counter
+from pathlib import Path, PurePosixPath
+
+root = Path(sys.argv[1])
+jobs = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())['jobs']
+driver = runpy.run_path(str(root / 'render-stream/scripts/lib/wswap-driver.py'))
+shard, judge = (jobs[name] for name in ('windows-swap', 'windows-swap-judge'))
+assert shard['strategy']['fail-fast'] is False
+matrix = shard['strategy']['matrix']['include']
+assert matrix == [
+    {'shard': 1, 'legs': 'swap,control,sabotage-keep-served'},
+    {'shard': 2, 'legs': 'warm-workers,sabotage-keep-listener'},
+    {'shard': 3, 'legs': 'sabotage-keep-hub,sabotage-skip-mirror-reset'},
+]
+groups = [entry['legs'].split(',') for entry in matrix]
+assert Counter(leg for group in groups for leg in group) == Counter(driver['LEGS'])
+for group in groups:
+    for colocated in driver['COLOCATED']:
+        assert set(colocated).isdisjoint(group) or set(colocated).issubset(group), group
+assert shard['name'] == 'windows-swap-${{ matrix.shard }}'
+assert shard['needs'] == ['plan', 'windows-bundle']
+assert judge['needs'] == ['plan', 'windows-bundle', 'windows-swap']
+assert judge['if'] == shard['if'] == "${{ !cancelled() && contains(fromJSON(inputs.runs), 'windows') }}"
+assert judge['runs-on'] == shard['runs-on'] == 'windows-latest'
+
+def action(job, name):
+    return [step for step in job['steps'] if step.get('uses', '').startswith(f'actions/{name}@')]
+
+for job in (shard, judge):
+    for step in job['steps']:
+        if 'uses' in step:
+            assert re.fullmatch(r'actions/[^@]+@[a-f0-9]{40}', step['uses']), step
+    runner, = [step for step in job['steps'] if 'w-run.py --suite swap' in step.get('run', '')]
+    assert runner['shell'] == 'pwsh'
+    assert '--id windows --label windows-swap' in runner['run']
+    assert runner['env']['WSWAP_REPO_ROOT'] == '${{ github.workspace }}'
+    bundles = [step for step in action(job, 'download-artifact') if step['with'].get('name') == 'wbundle']
+    assert len(bundles) == 1
+
+shard_run, = [s for s in shard['steps'] if 'w-run.py --suite swap' in s.get('run', '')]
+assert shard_run['env']['WSWAP_LEGS'] == '${{ matrix.legs }}'
+assert '--legs "$env:WSWAP_LEGS"' in shard_run['run']
+assert '--judge' not in shard_run['run']
+shard_upload, = action(shard, 'upload-artifact')
+assert shard_upload['if'] == 'always()'
+assert shard_upload['with']['name'] == 'wswap-legs-${{ matrix.shard }}'
+assert shard_upload['with']['path'] == '${{ runner.temp }}/art/artifacts/wswap'
+assert shard_upload['with']['retention-days'] == 1
+
+shard_inputs = [step for step in action(judge, 'download-artifact') if step['with'].get('name') != 'wbundle']
+assert [step['with']['name'] for step in shard_inputs] == [f"wswap-legs-{entry['shard']}" for entry in matrix]
+for k, step in enumerate(shard_inputs, 1):
+    assert step['continue-on-error'] is True
+    assert step['with']['path'] == f'${{{{ runner.temp }}}}/wswap-legs-{k}'
+judge_run, = [s for s in judge['steps'] if 'w-run.py --suite swap' in s.get('run', '')]
+collect_logs, = [s for s in judge['steps'] if s.get('name') == 'Collect Windows swap shard logs']
+assert all(judge['steps'].index(step) < judge['steps'].index(collect_logs) for step in shard_inputs)
+assert judge['steps'].index(collect_logs) < judge['steps'].index(judge_run)
+logs_script = collect_logs['run']
+assert collect_logs['shell'] == 'pwsh'
+assert f'foreach ($shard in 1..{len(matrix)})' in logs_script
+shard_log = PurePosixPath('${{ runner.temp }}/art/artifacts/wswap/wswap.log')
+downloaded_log = shard_log.relative_to(shard_upload['with']['path'])
+assert f'"$env:RUNNER_TEMP/wswap-legs-$shard/{downloaded_log}"' in logs_script
+assert 'Test-Path -LiteralPath $log -PathType Leaf' in logs_script
+assert '$evidence = "$env:RUNNER_TEMP/art/evidence/windows-swap"' in logs_script
+assert 'Copy-Item -LiteralPath $log -Destination "$evidence/shard-$shard-wswap.log"' in logs_script
+assert judge_run['env']['WSWAP_SHARDS_RESULT'] == '${{ needs.windows-swap.result }}'
+assert '--judge --shards-result "$env:WSWAP_SHARDS_RESULT" --from' in judge_run['run']
+for k in range(1, len(matrix) + 1):
+    assert f'"$env:RUNNER_TEMP/wswap-legs-{k}"' in judge_run['run']
+judge_upload, = action(judge, 'upload-artifact')
+assert judge_upload['if'] == 'always()' and judge_upload['with']['name'] == 'job-windows-swap'
+assert [name for name, job in jobs.items()
+        if any(s['with'].get('name') == 'job-windows-swap' for s in action(job, 'upload-artifact'))] == ['windows-swap-judge']
+assert 'windows-swap-judge' in jobs['merge']['needs'] and 'windows-swap-judge' in jobs['cleanup']['needs']
+assert any(step['with'].get('pattern') == 'job-*' for step in action(jobs['merge'], 'download-artifact'))
+cleanup = next(step['run'] for step in jobs['cleanup']['steps'] if step.get('name') == 'Delete between-job artifacts')
+assert '^wswap-legs-' in cleanup
+PYTEST
 check "macOS swap runs both native arches under the macos run and merges their summaries" python3 - "$ROOT/.github/workflows/remote-validate.yml" <<'PYTEST'
 import sys, yaml
 w = yaml.safe_load(open(sys.argv[1]))

@@ -34,8 +34,11 @@ def run_check(name, argv, bundle, out, env=None, timeout_s=300):
             if line.startswith(("client-carrier-check: leg ", "wlive-carriers:", "wlive-wss:")):
                 print(line, flush=True)
     if name == "wswap":
+        prefixes = ("wswap leg ", "wswap check ", "wswap:")
+        if "--judge" in argv or "--legs" in argv:
+            prefixes += ("FAIL wswap:", "FAIL wswap/shards:")
         for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith(("wswap leg ", "wswap check ", "wswap:")):
+            if line.startswith(prefixes):
                 print(line, flush=True)
     wall = round(time.monotonic() - start, 3)
     print(f"{'ok  ' if rc == 0 else 'FAIL'} {name}: rc={rc}, {wall:.3f} s", flush=True)
@@ -82,7 +85,22 @@ def main():
     parser.add_argument("--id", default="windows")
     parser.add_argument("--label", default="windows-win")
     parser.add_argument("--imports-tool", required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--legs")
+    mode.add_argument("--judge", action="store_true")
+    parser.add_argument("--from", dest="source_dirs", nargs="+", type=Path)
+    parser.add_argument("--shards-result", choices=("success", "failure", "cancelled", "skipped"))
     args = parser.parse_args()
+    if (args.legs is not None or args.judge or args.source_dirs or args.shards_result) and args.suite != "swap":
+        parser.error("swap mode options require --suite swap")
+    if args.judge != bool(args.source_dirs) or args.judge != bool(args.shards_result):
+        parser.error("--judge, --from and --shards-result must be used together")
+    swap_args = []
+    if args.legs is not None:
+        swap_args = ["--legs", args.legs]
+    elif args.judge:
+        swap_args = ["--judge", "--from", *(str(path.resolve()) for path in args.source_dirs),
+                     "--shards-result", args.shards_result]
     start = time.monotonic()
     bundle, out = Path(args.bundle).resolve(), Path(args.out).resolve()
     (out / "logs").mkdir(parents=True, exist_ok=True)
@@ -100,7 +118,7 @@ def main():
     else:
         interpreter_tests = 0
         for test in manifest["tests"]:
-            argv = [str(bundle / test["exe"]), *test.get("args", [])]
+            argv = [str(bundle / test["exe"]), *test.get("args", []), *swap_args]
             env = dict(test.get("env", {}))
             if "interpreter" in test:
                 argv = [sys.executable, "-I", *argv]
@@ -168,7 +186,13 @@ def main():
             # survive even when later successful legs produce a long log.
             if not name.startswith("wfile-"):
                 stream.seek(max(0, log.stat().st_size - 20 * 1024))
-            (evidence / log.name).write_bytes(stream.read())
+            tail = stream.read()
+        (evidence / log.name).write_bytes(tail)
+        if args.legs is not None and name == "wswap":
+            # The shard artifact travels with the leg directories to the judge.
+            shard = out / "artifacts" / name
+            shard.mkdir(parents=True, exist_ok=True)
+            (shard / log.name).write_bytes(tail)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as stream:

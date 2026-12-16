@@ -216,4 +216,14 @@ print(json.dumps(results))
   removeSelfTestTempDir(root);
 }
 console.log(`self-test-wswap-driver: ${passed} passed, ${failed} failed`);
-process.exit(failed ? 1 : 0);
+const modes = spawnSync(
+  "python3",
+  [
+    "-I",
+    "-B",
+    fileURLToPath(new URL("./self-test-wswap-driver.py", import.meta.url)),
+  ],
+  { stdio: "inherit" },
+);
+if (modes.error) console.error(modes.error.message);
+process.exitCode = failed || modes.status !== 0 ? 1 : 0;

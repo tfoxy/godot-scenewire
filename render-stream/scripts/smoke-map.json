@@ -982,7 +982,8 @@
       "paths": [
         "render-stream/scripts/lib/wswap-driver.py",
         "render-stream/scripts/lib/wswap-bundle.py",
-        "render-stream/scripts/test/self-test-wswap-driver.ts"
+        "render-stream/scripts/test/self-test-wswap-driver.ts",
+        "render-stream/scripts/test/self-test-wswap-driver.py"
       ],
       "reach": ["pure", "windows", "macos"]
     },

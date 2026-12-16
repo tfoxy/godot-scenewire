@@ -15,6 +15,9 @@ import time
 
 LEGS = ('swap', 'control', 'warm-workers', 'sabotage-keep-served',
         'sabotage-keep-listener', 'sabotage-keep-hub', 'sabotage-skip-mirror-reset')
+# Swap RSS and CPU and the keep-served RSS sabotage use the control's baseline.
+COLOCATED = (('swap', 'control', 'sabotage-keep-served'),)
+SHARD_RESULTS = ('success', 'failure', 'cancelled', 'skipped')
 CHECKS = ('swap-accounting', 'warm-capture-scale', 'swap-cycle-threads',
           'swap-cycle-fds', 'swap-cycle-rss', 'sabotage-keep-served-caught',
           'sabotage-keep-listener-caught', 'sabotage-keep-hub-caught',
@@ -115,10 +118,14 @@ def evaluate(directory, checker_exit):
     return checks
 
 
-def make_summary(directory, config):
+def make_summary(directory, config, *, swap_clock_only=False):
     report = read_json(directory / 'checker.json', {})
+    short = directory / 'g8sw/short'
+    # Each Windows process calibrates its own rate. In a sharded run both
+    # summary fields must describe the runner that executed the swap leg.
+    paths = short.glob('swap/evidence/swap-cycle.jsonl' if swap_clock_only else '*/evidence/swap-cycle.jsonl')
     clocks = []
-    for path in (directory / 'g8sw/short').glob('*/evidence/swap-cycle.jsonl'):
+    for path in paths:
         for line in path.read_text(encoding='utf-8').splitlines():
             row = json.loads(line)
             if 'tsc_invariant' in row or 'tsc_hz' in row:
@@ -164,7 +171,7 @@ def summary_problems(summary):
     return sorted(set(problems))
 
 
-def diagnostics(directory, failures):
+def diagnostics(directory, failures, *, shard=False):
     names = {name.split('/')[0] for name, ok, _ in failures if not ok}
     if names - set(LEGS):
         names.update(LEGS)
@@ -172,6 +179,16 @@ def diagnostics(directory, failures):
         if leg not in names:
             continue
         run = directory / 'g8sw/short' / leg
+        if shard:
+            # Both tails must fit in w-run's 20 KiB failure log, even after decoding.
+            for filename in ('stdout.log', 'mirror-check.log'):
+                try:
+                    with (run / filename).open('rb') as log:
+                        log.seek(max(0, (run / filename).stat().st_size - 3072))
+                        print(f'{leg} {filename} tail:\n' + log.read(3072).decode('utf-8', errors='replace'))
+                except OSError:
+                    pass
+            continue
         try:
             with (run / 'stdout.log').open(encoding='utf-8', errors='replace') as log:
                 print(leg + ' last 200 host lines:\n' + ''.join(deque(log, maxlen=200)))
@@ -181,7 +198,8 @@ def diagnostics(directory, failures):
         if path.is_file():
             with path.open('rb') as log:
                 print(leg + ' swap-cycle.jsonl (first 64 KiB):\n' + log.read(65536).decode('utf-8', errors='replace'))
-    print('checker output (last 64 KiB):\n' + text(directory / 'checker.log')[-65536:])
+    if not shard:
+        print('checker output (last 64 KiB):\n' + text(directory / 'checker.log')[-65536:])
 
 
 def run_leg(base, config, directory, leg, repo, label='wswap'):
@@ -230,6 +248,41 @@ def run_leg(base, config, directory, leg, repo, label='wswap'):
             shutil.rmtree(path)
         else:
             path.unlink()
+    return code
+
+
+def assemble_legs(directory, source_dirs):
+    sources = {}
+    missing, duplicates = [], []
+    for leg in LEGS:
+        candidates = [root / 'g8sw/short' / leg for root in source_dirs]
+        present = [path for path in candidates if path.is_dir()]
+        if len(present) == 1:
+            sources[leg] = present[0]
+        elif present:
+            duplicates.append(leg)
+        else:
+            missing.append(leg)
+    problems = []
+    if missing:
+        problems.append('missing legs: ' + ', '.join(missing))
+    if duplicates:
+        problems.append('duplicate legs: ' + ', '.join(duplicates))
+    if problems:
+        raise ValueError('; '.join(problems))
+    for leg, source in sources.items():
+        shutil.copytree(source, directory / 'g8sw/short' / leg)
+
+
+def report_shard_failure(path):
+    if not path.exists():
+        return None
+    result = read_json(path)
+    if result == 'success':
+        return None
+    detail = f'matrix result was {result}' if result in SHARD_RESULTS else 'invalid matrix result in shards.json'
+    print(f'FAIL wswap/shards: {detail}', flush=True)
+    return ('wswap/shards', False, detail)
 
 
 def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT_DIR'):
@@ -237,8 +290,26 @@ def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--repo', type=Path, default=os.environ.get(repo_env, Path.cwd()))
     parser.add_argument('--expect-platform', choices=('linux', 'windows', 'macos'))
-    parser.add_argument('--evaluate-only', type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--evaluate-only', type=Path)
+    mode.add_argument('--legs', help='run a comma-separated subset without the checker')
+    mode.add_argument('--judge', action='store_true', help='assemble and judge completed shard outputs')
+    parser.add_argument('--from', dest='source_dirs', nargs='+', type=Path)
+    parser.add_argument('--shards-result', choices=SHARD_RESULTS)
     args = parser.parse_args()
+    if bool(args.source_dirs) != args.judge:
+        parser.error('--judge and --from must be used together')
+    if args.shards_result and not args.judge:
+        parser.error('--shards-result requires --judge')
+    legs = LEGS if args.legs is None else args.legs.split(',')
+    if unknown := set(legs) - set(LEGS):
+        parser.error('unknown legs: ' + ', '.join(repr(leg) for leg in sorted(unknown)))
+    if len(set(legs)) != len(legs):
+        parser.error('duplicate legs in --legs')
+    for group in COLOCATED:
+        selected = set(group).intersection(legs)
+        if selected and len(selected) != len(group):
+            parser.error('legs must run together: ' + ', '.join(group))
     config = read_json(args.config)
     if not isinstance(config, dict):
         raise ValueError('missing or invalid config')
@@ -250,9 +321,12 @@ def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT
         raise ValueError('expected platform differs from bundle target')
     directory = (args.evaluate_only or Path(os.environ.get(artifact_env, str(args.config.parent / 'runs')))).resolve()
     repo = args.repo.resolve()
-    if not args.evaluate_only and not (repo / 'render-stream/scripts/check-g8sw.ts').is_file():
+    if not args.evaluate_only and args.legs is None and not (repo / 'render-stream/scripts/check-g8sw.ts').is_file():
         raise ValueError(f'checker missing: use --repo or {repo_env} for the source checkout')
+    shards_path = directory / 'shards.json'
+    shard_check = None
     if args.evaluate_only:
+        shard_check = report_shard_failure(shards_path)
         code = read_json(directory / 'checker-exit.json', -1)
     else:
         base = args.config.resolve().parent
@@ -261,12 +335,21 @@ def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT
         directory.mkdir(parents=True, exist_ok=True)
         if hashlib.sha256((base / config['template']).read_bytes()).hexdigest() != config['template_sha256']:
             raise ValueError('template sha256 differs from pin')
-        for leg in LEGS:
-            try:
-                run_leg(base, config, directory, leg, repo, label=label)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                diagnostics(directory, [(leg + '/launch', False, 'launch failed')])
-                raise
+        if args.judge:
+            if args.shards_result is not None:
+                write_json(shards_path, args.shards_result)
+            shard_check = report_shard_failure(shards_path)
+            assemble_legs(directory, args.source_dirs)
+        else:
+            exits = []
+            for leg in legs:
+                try:
+                    exits.append(run_leg(base, config, directory, leg, repo, label=label))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    diagnostics(directory, [(leg + '/launch', False, 'launch failed')], shard=args.legs is not None)
+                    raise
+            if args.legs is not None:
+                return int(any(exits))
         pnpm = shutil.which('pnpm')
         if not pnpm:
             raise ValueError('pnpm missing')
@@ -277,7 +360,7 @@ def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT
                                    '--expect-platform', expected, '--json', str(directory / 'checker.json')],
                                   cwd=repo, stdout=log, stderr=subprocess.STDOUT, timeout=120).returncode
         write_json(directory / 'checker-exit.json', code)
-        write_json(directory / (label + '-summary.json'), make_summary(directory, config))
+        write_json(directory / (label + '-summary.json'), make_summary(directory, config, swap_clock_only=args.judge))
     checks = evaluate(directory, code)
     summary = read_json(directory / (label + '-summary.json'))
     checks.extend((p, False, 'missing or invalid success evidence') for p in summary_problems(summary))
@@ -290,6 +373,9 @@ def main(label='wswap', repo_env='WSWAP_REPO_ROOT', artifact_env='W_RUN_ARTIFACT
         print(f'FAIL {name}: {detail}', flush=True)
     if failed:
         diagnostics(directory, failed)
+    if shard_check:
+        checks.append(shard_check)
+        failed.append(shard_check)
     print(f'{label}: {len(checks) - len(failed)} harness checks passed, {len(failed)} failed; 9 swap checks requested', flush=True)
     return int(bool(failed))
 

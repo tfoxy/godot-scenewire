@@ -957,6 +957,7 @@ assert os.environ["WSWAP_REPO_ROOT"] == "synthetic checkout"
 assert Path("wswap/manifest.json").is_file()
 p = Path(os.environ["W_RUN_ARTIFACT_DIR"])
 p.mkdir(parents=True)
+(p / "args.json").write_text(json.dumps(sys.argv[1:]))
 (p / "wswap-summary.json").write_text(json.dumps({"platform": "windows"}))
 print("wswap leg swap: exit=0 wall_s=1")
 print("wswap check swap-accounting: PASS synthetic")
@@ -1007,6 +1008,40 @@ if os.environ.get("WSWAP_TEST_FAIL"):
         JSON.stringify({ passed: 1, total: 1 }) &&
       swap.text.includes("w-swap 1/1"),
     swap.text,
+  );
+  const shardArgs = ["--legs", "swap,control,sabotage-keep-served"];
+  const shard = run("swap-shard", false, swapEnv, [
+    "--suite",
+    "swap",
+    ...shardArgs,
+  ]);
+  check(
+    "swap-shard-forwards-legs",
+    shard.rc === 0 &&
+      JSON.stringify(json(shard.out, "artifacts/wswap/args.json")) ===
+        JSON.stringify(shardArgs),
+    shard.text,
+  );
+  const shardDirs = [join(scratch, "shard one"), join(scratch, "shard two")];
+  const judgeArgs = [
+    "--judge",
+    "--from",
+    ...shardDirs,
+    "--shards-result",
+    "success",
+  ];
+  const judge = run("swap-judge", false, swapEnv, [
+    "--suite",
+    "swap",
+    ...judgeArgs,
+  ]);
+  check(
+    "swap-judge-forwards-shards-and-preserves-report-name",
+    judge.rc === 0 &&
+      JSON.stringify(json(judge.out, "artifacts/wswap/args.json")) ===
+        JSON.stringify(judgeArgs) &&
+      json(judge.out, "w-run.json").tests[0].name === "wswap",
+    judge.text,
   );
   check(
     "swap-timeout-1500s",
