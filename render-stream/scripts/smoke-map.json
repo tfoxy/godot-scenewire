@@ -451,6 +451,7 @@
         "render-stream/scripts/lib/stress-policy.py",
         "render-stream/scripts/lib/remote-matrix.py",
         "render-stream/scripts/lib/check-census.py",
+        "render-stream/scripts/lib/prune-run-evidence.py",
         "render-stream/scripts/lib/self-test-temp.ts",
         "render-stream/scripts/test/**"
       ],
@@ -1396,6 +1397,7 @@
         "scripts/claude-guard-bash.sh",
         "scripts/collect-changelog.sh",
         "scripts/dsh",
+        "scripts/gen-agents-dir.py",
         "scripts/gen-agents-override.sh",
         "scripts/gen-codex-config.py",
         "scripts/gen-dsh-config.py",
