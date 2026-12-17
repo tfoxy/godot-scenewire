@@ -503,6 +503,23 @@ source = hidden["sources"]["src:rs_adopt"]
 assert source["judged"] and not source["passed"] and source["limit_pct"] == 1
 assert source["new_median_ir"] == 841 and result("hidden-source")["failed_items"] == ["src:rs_adopt"]
 
+# A source item below the entry share cutoff (0.5% of the old total) is reported but not judged; at or
+# above it, the same growth fails.
+import importlib.util
+spec = importlib.util.spec_from_file_location("bench_capture_instr", sys.argv[2])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+def source_case(source_ir):
+    def run(growth):
+        return {"ir": 1_000_000, "groups": {"frame": 1000, "hooks": 1000}, "entry_points": {},
+                "source_items": {name: source_ir + growth for name in helper.SOURCE_ITEMS}}
+    items = helper.compare_items([run(0), run(0)], [run(source_ir // 10)] * 2, 1)
+    return items["sources"]["src:rs_adopt"]
+small = source_case(1_000)
+assert not small["judged"] and small["passed"] is None and small["delta_pct"] == 10, small
+large = source_case(10_000)
+assert large["judged"] and large["passed"] is False, large
+
 settings = {key: adopt[key] for key in ("workload", "arm_frame", "scene", "adopt_frame_budget_us")}
 old_sha, new_sha = (adopt[side]["library_sha256"] for side in ("old", "new"))
 for key, value in {

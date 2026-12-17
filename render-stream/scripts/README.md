@@ -193,9 +193,11 @@ the counts of unresolved callers in each class.
 The verdict compares medians for the total, the frame callback, the recording hooks as a group
 (excluding texture creation), and entry points at or above the baseline share cutoff.
 
-Both workloads also judge `src:rs_adopt`, the self instruction count within the capture library
+Both workloads also report `src:rs_adopt`, the self instruction count within the capture library
 attributed to source filenames matching `rs_adopt*`. Callgrind's line attribution includes inlined
-code under its original source file. For each judged item, the growth limit is the larger of the
+code under its original source file. Like an entry point, it is judged only at or above the share
+cutoff: the adoption workload judges it, while arming at birth runs too little adoption code for a
+percentage limit to mean anything. For each judged item, the growth limit is the larger of the
 configured threshold (1% by default) and three times that item's spread across baseline runs.
 To measure same-build spread, pass the same extension on both sides and compute
 `(max - min) / min` across all runs for the item.

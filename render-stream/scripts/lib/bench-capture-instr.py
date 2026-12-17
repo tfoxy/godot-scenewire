@@ -410,16 +410,18 @@ def compare_items(old_runs, new_runs, threshold):
                            [run["groups"][name] for run in new_runs], threshold)
         for name in ("frame", "hooks")
     }
+    # Entry points and source items share one cutoff: below it an item is reported, not judged, since a
+    # percentage limit on a sliver of capture work flags a few instructions per call.
+    minimum = Fraction(total["old_median_ir"]) * MIN_ENTRY_SHARE
     sources = {
         name: item_verdict([run["source_items"][name] for run in old_runs],
-                           [run["source_items"][name] for run in new_runs], threshold)
+                           [run["source_items"][name] for run in new_runs], threshold, minimum)
         for name in SOURCE_ITEMS
     }
     for item in sources.values():
         for side in ("old", "new"):
             item[f"{side}_share_pct"] = 100 * item[f"{side}_median_ir"] / total[f"{side}_median_ir"]
     entries = sorted({name for run in old_runs + new_runs for name in run["entry_points"]})
-    minimum = Fraction(total["old_median_ir"]) * MIN_ENTRY_SHARE
     entry_points = {
         name: item_verdict([run["entry_points"].get(name, 0) for run in old_runs],
                            [run["entry_points"].get(name, 0) for run in new_runs], threshold, minimum)
@@ -485,7 +487,8 @@ def compare(out, old_sha, new_sha, valgrind, frames, repeats, threshold, setting
         detail = (f"total {format_delta(total)} ({new} Ir vs {old} Ir), "
                   f"frame {format_delta(groups['frame'])}, hooks {format_delta(groups['hooks'])}")
         for name, item in items["sources"].items():
-            detail += f", {name} {format_delta(item)} ({item['new_share_pct']:.4f}% of capture Ir)"
+            unjudged = "" if item["judged"] else ", below the share cutoff: not judged"
+            detail += f", {name} {format_delta(item)} ({item['new_share_pct']:.4f}% of capture Ir{unjudged})"
         if failed:
             detail += "; over limit: " + ", ".join(failed)
         check.update(passed=status != "regression", status=status, ir=new, baseline_ir=old,
