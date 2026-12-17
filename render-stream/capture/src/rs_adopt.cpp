@@ -2505,7 +2505,7 @@ bool reload_binds_ready() {
 
 Shape reload_shape(const ImageShape &s) { return {s.width, s.height, s.format, s.mipmaps}; }
 
-void reload_refuse(ReloadEntry entry, ReloadRefusal code, const std::string &why = {}) {
+void reload_refuse(ReloadEntry entry, ReloadRefusal code, const std::string &why) {
   auto record = refusal_record(entry.rid, reload_refusal_name(code));
   std::lock_guard<std::mutex> lock(g_res_mutex);
   if (!refuse_locked(entry.rid, Refusal::Texture)) return;
@@ -2580,7 +2580,7 @@ void reload_one(ReloadEntry entry, const void *path, bool check_mipmaps, bool ch
     std::lock_guard<std::mutex> lock(g_res_mutex);
     ++g_reload_stats.verify_skipped;
   } else if (!reload_verify(*entry.loaded, entry.record, check_mipmaps, check_format)) {
-    reload_refuse(std::move(entry), ReloadRefusal::Mismatch);
+    reload_refuse(std::move(entry), ReloadRefusal::Mismatch, {});
     return;
   }
   const auto &shape = *entry.loaded;
@@ -2858,7 +2858,7 @@ void adopt_texture_locked_out(std::uint64_t rid) {
       entry.record = {record.facts.width, record.facts.height, record.facts.format, record.facts.mipmaps};
       entry.loaded = shape;
       reload_refuse(std::move(entry), evicted ? ReloadRefusal::EvictedMidArm :
-                                             ReloadRefusal::EvictedUnverifiable);
+                                             ReloadRefusal::EvictedUnverifiable, {});
       return;
     }
   }
@@ -3616,8 +3616,8 @@ ReloadStats adopt_reload_at_arm() {
     }
     if (rec.path) e.path = utf8_of(rec.path.get());
     if (!binds) reload_refuse(std::move(e), ReloadRefusal::Failed, "binds");
-    else if (rec.edited) reload_refuse(std::move(e), ReloadRefusal::UnsafeEdited);
-    else if (!reload_path_valid(e.path)) reload_refuse(std::move(e), ReloadRefusal::NoPath);
+    else if (rec.edited) reload_refuse(std::move(e), ReloadRefusal::UnsafeEdited, {});
+    else if (!reload_path_valid(e.path)) reload_refuse(std::move(e), ReloadRefusal::NoPath, {});
     else if (!rec.facts.known) reload_refuse(std::move(e), ReloadRefusal::Mismatch, "no-facts");
     else reload_one(std::move(e), rec.path.get(), true, true);
   }
@@ -3668,7 +3668,7 @@ ReloadStats adopt_reload_at_arm() {
     g_iface.object_method_bind_ptrcall(g_reload_bind[kReloadLoadPath], obj, nullptr, load_path.ptr());
     e.path = utf8_of(load_path.ptr());
     if (e.path.size() < 5 || e.path.compare(e.path.size() - 5, 5, ".ctex") != 0)
-      reload_refuse(std::move(e), ReloadRefusal::EvictedUnverifiable);
+      reload_refuse(std::move(e), ReloadRefusal::EvictedUnverifiable, {});
     else reload_one(std::move(e), load_path.ptr(), false, false);
   }
   std::lock_guard<std::mutex> lock(g_res_mutex);
