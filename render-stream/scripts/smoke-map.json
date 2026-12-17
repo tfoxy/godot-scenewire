@@ -969,8 +969,18 @@
       "paths": [
         "render-stream/scripts/bench-capture-scale.sh",
         "render-stream/scripts/lib/bench-capture-scale.py",
+        "render-stream/scripts/lib/capture-scale-env.sh",
         "render-stream/scripts/test/self-test-bench-capture-scale.sh",
         "render-stream/fixtures/capture-scale/**"
+      ],
+      "reach": ["pure"]
+    },
+    {
+      "why": "The capture instruction-count bench is run by hand and its runner and verdict have a pure self-test",
+      "paths": [
+        "render-stream/scripts/bench-capture-instr.sh",
+        "render-stream/scripts/lib/bench-capture-instr.py",
+        "render-stream/scripts/test/self-test-bench-capture-instr.sh"
       ],
       "reach": ["pure"]
     },

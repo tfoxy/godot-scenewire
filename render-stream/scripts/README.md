@@ -159,6 +159,34 @@ over the `ws` and `wt` carriers; needs `build-rs-net.sh`), `run-g7x-*.sh` (the G
 correctness checks, page-level sabotages and native reference shots), and the benches `bench-capture-scale.sh`, `bench-instr.sh` and
 `bench-live-scale.sh`, each with its header usage.
 
+### Capture instruction-count bench
+
+`bench-capture-instr.sh` compares two built Linux x86-64 capture extensions using Valgrind Callgrind.
+The headless capture-scale fixture runs in file mode at a fixed simulation rate, with synchronous
+texture preparation and file writes. It runs 241 frames by default.
+
+```bash
+bash render-stream/scripts/bench-capture-instr.sh \
+  --old /abs/old/render_stream_capture.gdextension \
+  --new /abs/new/render_stream_capture.gdextension \
+  --repeats 2
+```
+
+The bench counts inclusive instructions on calls entering the capture library. For both builds,
+re-entry through a named outside object (capture → engine → capture) counts again even though the
+enclosing entry already includes its cost. The bench skips entry arcs from unresolved callers
+reached only from inside capture and reports their inclusive costs and the counts of unresolved
+callers in each class. It alternates builds and checks that every run did equal stream work. The
+verdict compares medians for the total, the frame callback, the recording hooks as a group
+(excluding texture creation), and entry points at or above the baseline share cutoff. These checks
+catch regressions that a total can mask. For each item, including the total, the limit is the larger
+of the configured threshold (1% growth by default) and three times that item's spread across
+baseline runs. `bench-capture-instr.json` records every run, the item verdicts, and the largest
+per-function changes. If supplied, `--out` must name an empty or absent directory.
+
+Arming at startup gives little coverage of late adoption. Cache effects, branch prediction and
+real-time frame pacing require separate timing measurements.
+
 ## Smoke tier: `validate-increment.sh`
 
 `validate-increment.sh` maps a diff to the receivers, cores, gates and gate 7 groups it can reach
