@@ -35,7 +35,6 @@ import { type HeldFrame, readHeldFrame } from "./held-frame";
 import {
   CLIENT_INBOUND_BYTES,
   CLIENT_LIVE_CODING,
-  clientProtocol,
   coreStartOptions,
   gpuFormatsOf,
   type LoadingPreviewRequest,
@@ -215,18 +214,17 @@ export interface RenderStreamClientOptions {
   /** Offer UASTC texture variants once the KTX2 transcoder worker is ready. If startup
    * fails or exceeds coreLoadTimeoutMs, connect with the default texture offer. */
   textureTranscoder?: TextureTranscoderOptions;
-  /** Product modules, composed in this order. Default
-   * `[]`: the pure client (no `item_meta` hello key, nothing loaded, one branch per frame). An
-   * extension that `wants` identities needs protocol 13 or 14; v2 wants upgrade /13 to /14. */
+  /** Product modules, composed in this order. Default `[]` omits the `item_meta` hello key.
+   * An extension can use `wants` to request item metadata such as `instance_id` and `mouse_filter`.
+   * The host's `GRC_ITEM_META` policy grants the requested fields it permits. */
   extensions?: readonly RenderStreamExtension[];
-  /** The credit window asked in the hello (the session grants it): 1..8 at /18 and later, else 1..2.
-   * Default 8 at /18 and later, else 2. Mutually exclusive with `pacing`; an explicit value
-   * also prevents `setPacing`. Fixed for the connection's lifetime. */
+  /** Request a credit window of 1 through 8 in the hello. Default 8. The host grants the window
+   * for the connection's lifetime. An explicit value excludes `pacing` and prevents `setPacing`. */
   creditWindow?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
-  /** Resolve both credit knobs at each connection's effective protocol. `fidelity`: applied,
-   * window 8 at /18 and later, else 2 (today's defaults). `balanced`: submitted, window 3 at
-   * /18 and later, else 2, with a quiet reconnect to fidelity if more than half of the last
-   * 32 eligible credit cycles were starved (at any session grant).
+  /** Resolve both credit knobs for each connection. `fidelity` requests `applied` with a window
+   * of 8, the defaults. `balanced` starts with `submitted` and a window of 3. It quietly
+   * reconnects with fidelity settings if more than half of the last 32 eligible credit cycles
+   * were starved, regardless of the grant.
    * Samples begin after the first drawn frame and exclude cycles overlapping payload work.
    * `saver` presents at a display divisor with headroom, using fidelity credit.
    * Fallback survives reconnects until `setPacing` or a different endpoint resets it. Omitted:
@@ -260,24 +258,21 @@ export interface RenderStreamClientOptions {
    * `glue import`, `core init`), and nothing of it runs on. The connect deadline starts only once
    * the core is up. */
   coreLoadTimeoutMs?: number;
-  /** Ask the host for resource hints (render-stream-15.md): the client offers
-   * `render-stream.15` (the one subprotocol offered, so the host must run
-   * `GRC_STREAM_VERSION=15`) and keeps every hint in effect in a table, read by `hints()`, with
-   * the hint fields of `stats()`. The endpoint's protocol must be 13 or later. At protocol 16 the
-   * offer is `render-stream.16` either way (a /16 stream contains /15's hints; the host's
-   * `GRC_RESOURCE_HINTS` decides whether it sends any), and the option enables the table and idle prefetch.
-   * Default false: no /15 offer, no table, and the offer, the hello and the core's calls are the
-   * client's without the option. Older cores without hint selection keep only the table. */
+  /** Enable the client hint table exposed by `hints()`, hint statistics, and idle prefetch.
+   * The host's `GRC_RESOURCE_HINTS` setting controls whether it sends hints. The subprotocol
+   * offer is always `render-stream.24`. Default false. Cores without hint selection use only
+   * the table. */
   resourceHints?: boolean;
-  /** Play announced Godot tweens locally. Opt-in, approximate parity; requires /17 or later. /19 also grants material parameters; select a /19 endpoint explicitly. Default false. */
+  /** Play announced Godot tweens locally, including material parameters. Approximate parity.
+   * Default false. */
   clientTweens?: boolean;
-  /** Play announced texture flip-books locally. Requires a /22 or later endpoint. Default false. */
+  /** Play announced texture flip-books locally. Default false. */
   clientFlipbooks?: boolean;
   /** Pending named texture payloads draw white by default. "none" omits affected draws until
-   * their payload arrives. "preview" draws /21 loading previews when available, otherwise omits
+   * their payload arrives. "preview" draws loading previews when available, otherwise omits
    * the draw. Unset and freed texture fallbacks keep drawing. */
   loadingPlaceholder?: "white" | "none" | "preview";
-  /** Preview maximum sides in pixels. Requires "preview" and /21; defaults page 64, region 32.
+  /** Preview maximum sides in pixels for "preview" mode. Defaults to page 64 and region 32.
    * Region 0 requests page previews only. Previews draw with linear filtering. */
   loadingPreview?: Partial<LoadingPreviewRequest>;
   /** Hint GETs at once (default 2). At most 3, reserving a slot for demand; 0 disables prefetch. */
@@ -288,8 +283,7 @@ export interface RenderStreamClientOptions {
    * shown through a `ViewportTexture`, a `SubViewportContainer`, an embedded window). Default
    * true. `false` builds no surface pass: the viewport table is still applied, every viewport
    * texture draws transparent, and `stats().surfacesSkipped` counts the surfaces the frame reached
-   * and did not build. The wire is the same, so the host needs no restart to try either value. Only
-   * a /16 stream carries surfaces: below /16 the option changes nothing. */
+   * and did not build. You can set this option when creating a client against a running host. */
   viewports?: boolean;
   /** Clear the stream canvas to transparent so the page can show an underlay. Default false:
    * use the host's clear colour. Applies to the root canvas only; viewport surfaces keep their
@@ -536,17 +530,9 @@ export function validateClientOptions(options: ClientOptions) {
       );
   }
   const endpoint = validateEndpoint(options.endpoint);
-  const creditWindow =
-    options.creditWindow ?? (endpoint.protocol >= 18 ? 8 : 2);
-  const maxWindow = endpoint.protocol >= 18 ? 8 : 2;
-  if (
-    !Number.isInteger(creditWindow) ||
-    creditWindow < 1 ||
-    creditWindow > maxWindow
-  )
-    throw new TypeError(
-      `render-stream client: creditWindow must be in 1..${maxWindow}`,
-    );
+  const creditWindow = options.creditWindow ?? 8;
+  if (!Number.isInteger(creditWindow) || creditWindow < 1 || creditWindow > 8)
+    throw new TypeError("render-stream client: creditWindow must be in 1..8");
   const coreLoadTimeoutMs = options.coreLoadTimeoutMs ?? CORE_LOAD_TIMEOUT_MS;
   // setTimeout fires at once past 2^31 - 1 ms.
   if (
@@ -587,24 +573,13 @@ export function validateClientOptions(options: ClientOptions) {
     throw new TypeError(
       'render-stream client: loadingPlaceholder must be "white", "none" or "preview"',
     );
-  loadingPreviewRequest(
-    endpoint.protocol,
-    options.loadingPlaceholder,
-    options.loadingPreview,
-  );
+  loadingPreviewRequest(options.loadingPlaceholder, options.loadingPreview);
   checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? false);
   checkLowLatencyContext(options.lowLatencyContext);
   checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
-  clientProtocol(
-    endpoint.protocol,
-    ext?.request,
-    resourceHints,
-    options.clientTweens,
-    options.clientFlipbooks,
-  );
   if (typeof (options.viewports ?? true) !== "boolean")
     throw new TypeError("render-stream client: viewports must be a boolean");
   if (typeof (options.transparentClear ?? false) !== "boolean")
@@ -662,25 +637,10 @@ export function checkBooleanSetting(key: string, value: unknown): void {
 export function validateClientEndpoint(
   options: ClientOptions,
   endpoint: RenderStreamEndpoint,
-  request?: Parameters<typeof clientProtocol>[1],
 ): RenderStreamEndpoint {
   const next = validateEndpoint(endpoint);
-  loadingPreviewRequest(
-    next.protocol,
-    options.loadingPlaceholder,
-    options.loadingPreview,
-  );
-  clientProtocol(
-    next.protocol,
-    request,
-    options.resourceHints,
-    options.clientTweens,
-    options.clientFlipbooks,
-  );
-  if (
-    options.creditWindow !== undefined &&
-    options.creditWindow > (next.protocol >= 18 ? 8 : 2)
-  )
+  loadingPreviewRequest(options.loadingPlaceholder, options.loadingPreview);
+  if (options.creditWindow !== undefined && options.creditWindow > 8)
     throw new TypeError(
       "render-stream client: creditWindow exceeds endpoint protocol range",
     );
@@ -726,7 +686,6 @@ export const EMPTY_STATS: RenderStreamStats = Object.freeze({
 export function preConnectStats(
   pacing: RenderStreamPacing | null,
   creditStage: CreditStage | undefined,
-  protocol: RenderStreamProtocol,
 ): RenderStreamStats {
   return {
     ...EMPTY_STATS,
@@ -740,7 +699,7 @@ export function preConnectStats(
     creditStage:
       pacing === null
         ? (creditStage ?? "applied")
-        : resolvePacing(pacing, protocol, false).creditStage,
+        : resolvePacing(pacing, false).creditStage,
     creditWindowGranted: null,
     starvedCycleShare: null,
     draws: 0,
@@ -1021,7 +980,7 @@ class Client implements RenderStreamClient {
   }
 
   setEndpoint(e: RenderStreamEndpoint): void {
-    const next = validateClientEndpoint(this.o, e, this.ext?.request);
+    const next = validateClientEndpoint(this.o, e);
     if (sameEndpoint(next, this.endpoint)) return;
     this.endpoint = next;
     this.loop?.setEndpoint(next);
@@ -1030,8 +989,7 @@ class Client implements RenderStreamClient {
   stats(): Readonly<RenderStreamStats> {
     if (this.disposed) return EMPTY_STATS;
     const stats =
-      this.loop?.stats() ??
-      preConnectStats(this.pacing, this.o.creditStage, this.endpoint.protocol);
+      this.loop?.stats() ?? preConnectStats(this.pacing, this.o.creditStage);
     const report = this.lowLatencyContextReport();
     return report === null ? stats : { ...stats, lowLatencyContext: report };
   }
@@ -1228,13 +1186,7 @@ class Client implements RenderStreamClient {
       textureGl === undefined
         ? undefined
         : gpuFormatsOf(textureGl?.getSupportedExtensions() ?? [], null);
-    const protocol = clientProtocol(
-      this.endpoint.protocol,
-      this.ext?.request,
-      this.o.resourceHints,
-      this.o.clientTweens,
-      this.o.clientFlipbooks,
-    );
+    const protocol = this.endpoint.protocol;
     const lat = this.latProbe;
     if (lat) {
       if (!mod.prof_enable || !mod.prof_take)
@@ -1261,7 +1213,6 @@ class Client implements RenderStreamClient {
             this.backingScale,
             this.o.loadingPlaceholder,
             loadingPreviewRequest(
-              protocol,
               this.o.loadingPlaceholder,
               this.o.loadingPreview,
             ),
@@ -1388,7 +1339,6 @@ class Client implements RenderStreamClient {
       textureTranscoder: this.textureTranscoder ?? undefined,
       clientFlipbooks: this.o.clientFlipbooks === true,
       loadingPreviews: loadingPreviewRequest(
-        this.endpoint.protocol,
         this.o.loadingPlaceholder,
         this.o.loadingPreview,
       ),

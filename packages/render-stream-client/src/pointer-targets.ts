@@ -12,11 +12,9 @@
 // `GRC_ITEM_META` grant for the fields asked by an extension (`pointerTargetIdentity()`); without
 // it a hit names only its `item`.
 //
-// A /13 endpoint offers only render-stream.14 when an extension wants `instance_id` or
-// `mouse_filter`; TAG1 wants and an empty extension list keep .13. An explicit /14 endpoint
-// always offers .14. A host without the v2 grant refuses the handshake through the client's
-// existing failure/reconnect path; there is no protocol downgrade. Host-carried filters win
-// over consumer `mouseFilter` statements, including null for non-Controls (IGNORE). With a
+// On a render-stream/24 connection, the host's `GRC_ITEM_META` policy also controls whether
+// requested `instance_id` and `mouse_filter` fields arrive. Host-carried filters win over
+// consumer `mouseFilter` statements, including null for non-Controls (IGNORE). With a
 // `mouse_filter` grant the default order is tree; `pickOrder("drawn")` overrides it. Sessions
 // with consumer statements alone keep drawn order unless they opt into tree order.
 
@@ -114,8 +112,8 @@ const IDENTITY_FIELDS: readonly ItemMetaField[] = ["class", "scene", "path"];
 
 /**
  * An extension that asks the host for the identity fields a target declaration carries
- * (`class`, `scene`, `path`). Pass it in the client's `extensions` (protocol 13); the host
- * operator's `GRC_ITEM_META` grant decides what arrives.
+ * (`class`, `scene`, `path`). Pass it in the client's `extensions`. The host operator's
+ * `GRC_ITEM_META` grant decides what arrives.
  */
 export function pointerTargetIdentity(): RenderStreamExtension {
   return { id: "pointer-target-identity", wants: { fields: IDENTITY_FIELDS } };

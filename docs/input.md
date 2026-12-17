@@ -935,15 +935,14 @@ Cost and opt-in (capture `targets` option):
     under its composed override `E`), `frame` the drawn transaction. Identities need the host's
     `GRC_ITEM_META` grant for the fields `pointerTargetIdentity()` (an extension) asks; without
     it a hit is `{item}` only. On demand only: the client does no per-frame work for it, and the
-    pure client's hello and wire are unchanged. When an extension asks for `instance_id` or
-    `mouse_filter`, a /13 endpoint offers exactly `render-stream.14`; TAG1-only wants and an empty
-    extension list keep `render-stream.13`. An explicit /14 endpoint always offers /14. V2 wants
-    against /11 or /12 throw the client's typed bad-option error at construction. A host without
-    the v2 grant refuses the handshake through the existing failure/reconnect path; there is no
-    downgrade offer. The v2 fields arrive only when granted: `instanceId` is a decimal string
-    (ObjectIDs can exceed JavaScript's safe integer range), and `mouseFilter` is `"stop"`, `"pass"`,
-    `"ignore"`, or `null` for a non-Control. `hasPointOverride` reports a scripted `_has_point`;
-    the resolver still uses the streamed rect. A resolved target includes `identity.instanceId`
+    pure client's hello and wire are unchanged. On a render-stream/24 connection, extensions
+    may also request `instance_id` and `mouse_filter`. The host sends the fields permitted by
+    `GRC_ITEM_META`. An empty grant omits metadata records and playback proceeds. A refused
+    handshake follows the client's existing connection failure and reconnect handling. When
+    granted, `instanceId` is a decimal string (ObjectIDs can exceed JavaScript's safe integer
+    range), and `mouseFilter` is `"stop"`, `"pass"`, `"ignore"`, or `null` for a non-Control.
+    `hasPointOverride` reports a scripted `_has_point`. The resolver uses the streamed rect.
+    A resolved target includes `identity.instanceId`
     when its row carries one.
 
     Host-carried filters win over `ExtensionSession.mouseFilter` statements for the same item,

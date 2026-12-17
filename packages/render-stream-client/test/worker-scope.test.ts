@@ -245,7 +245,7 @@ it.each(
   let layout: Layout = { css: [420, 280], dprMilli: 1250 };
   const readLayout = vi.fn(() => layout);
   const coreLoadTimeoutMs = 100;
-  if (startup === "timeout") vi.useFakeTimers();
+  vi.useFakeTimers();
   const client = createOffscreenClient({
     canvas: canvas as unknown as OffscreenCanvas,
     core,

@@ -1,5 +1,6 @@
 //! Pure client protocol messages shared by native and browser adapters. No transport or clock.
 //! Web descriptor resolution will inherit this strict URL subset when it adopts the shared resolver.
+use crate::wire::LATEST;
 use serde_json::{json, Value};
 mod endpoint;
 pub use endpoint::ResolveError;
@@ -35,19 +36,16 @@ impl HelloParams {
     #[cold]
     pub fn encode(&self) -> Result<String, String> {
         let f = &self.facts;
-        let version = json_integer(&f["protocol"], u64::from(crate::wire::LATEST)).unwrap_or(0);
-        if !(16..=u64::from(crate::wire::LATEST)).contains(&version) {
-            return Err(format!("render-stream client: protocol must be in 16..{}", crate::wire::LATEST));
+        let version = json_integer(&f["protocol"], u64::from(LATEST)).unwrap_or(0);
+        if version != u64::from(LATEST) {
+            return Err("render-stream client: protocol must be 24".into());
         }
-        let max = if version >= 18 { 8 } else { 2 };
+        let max = 8;
         let window = json_integer(&f["creditWindow"], max).unwrap_or(0);
         if window < 1 || window > max {
             return Err(format!(
                 "render-stream client: creditWindow must be in 1..{max}"
             ));
-        }
-        if f["clientTweens"] == true && version < 17 {
-            return Err("render-stream client: clientTweens needs protocol 17 or later".into());
         }
         let integer = |value: &Value, field: &str| -> Result<Value, String> {
             json_integer(value, (1u64 << 53) - 1)
@@ -132,17 +130,14 @@ impl HelloParams {
         }
         if let Some(request) = f.get("loadingPreviews") {
             let keys: Vec<_> = request.as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
-            if version < 21 || keys != ["page", "region"]
+            if keys != ["page", "region"]
                 || ![Some(16), Some(32), Some(64)].contains(&request["page"].as_u64())
                 || ![Some(0), Some(16), Some(32)].contains(&request["region"].as_u64()) {
-                return Err("render-stream client: loadingPreviews needs page/region sizes at protocol 21".into());
+                return Err("render-stream client: loadingPreviews needs page/region sizes".into());
             }
             out["loading_previews"] = request.clone();
         }
         if f["clientFlipbooks"] == true {
-            if version < 22 {
-                return Err("render-stream client: clientFlipbooks needs protocol 22".into());
-            }
             out["client_flipbooks"] = true.into();
         }
         Ok(out.to_string())
@@ -151,8 +146,8 @@ impl HelloParams {
 
 #[cold]
 pub fn subprotocol(version: u64) -> Result<String, String> {
-    if !(16..=u64::from(crate::wire::LATEST)).contains(&version) {
-        return Err(format!("render-stream client: protocol must be in 16..{}", crate::wire::LATEST));
+    if version != u64::from(LATEST) {
+        return Err("render-stream client: protocol must be 24".into());
     }
     Ok(format!("render-stream.{version}"))
 }
@@ -230,10 +225,10 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     if !e.get("token").is_some_and(|v| v.is_null() || hex64(v)) {
         return Err(fail("token must be 64 lowercase hex or null"));
     }
-    let version = json_integer(&value["protocol"], u64::from(crate::wire::LATEST)).unwrap_or(0);
-    if !(11..=u64::from(crate::wire::LATEST)).contains(&version) {
+    let version = json_integer(&value["protocol"], u64::from(LATEST)).unwrap_or(0);
+    if version != u64::from(LATEST) {
         return Err(fail(&format!(
-            "protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 or 24 (got {})",
+            "protocol must be 24 (got {})",
             e.get("protocol")
                 .map_or("undefined".into(), Value::to_string)
         )));
@@ -417,29 +412,27 @@ mod tests {
 
     #[test]
     fn hello_integral_floats_encode_as_integers() {
-        for version in 16..=u64::from(crate::wire::LATEST) {
-            let facts = json!({
-                "protocol": version as f64,
-                "creditWindow": 2.0,
-                "inboundBufferBytes": 8388608.0,
-                "token": null,
-                "backing": [640.0, 360.0],
-                "css": [320.0, 180.0],
-                "dprMilli": 2000.0,
-            });
-            let out: Value =
-                serde_json::from_str(&HelloParams { facts }.encode().unwrap()).unwrap();
-            for (key, expected) in [
-                ("credit_window", 2),
-                ("inbound_buffer_bytes", 8388608),
-                ("presentation_backing_w", 640),
-                ("presentation_backing_h", 360),
-                ("presentation_css_w", 320),
-                ("presentation_css_h", 180),
-                ("dpr_milli", 2000),
-            ] {
-                assert_eq!(out[key].as_u64(), Some(expected), "{version}: {key}");
-            }
+        let facts = json!({
+            "protocol": f64::from(LATEST),
+            "creditWindow": 2.0,
+            "inboundBufferBytes": 8388608.0,
+            "token": null,
+            "backing": [640.0, 360.0],
+            "css": [320.0, 180.0],
+            "dprMilli": 2000.0,
+        });
+        let out: Value =
+            serde_json::from_str(&HelloParams { facts }.encode().unwrap()).unwrap();
+        for (key, expected) in [
+            ("credit_window", 2),
+            ("inbound_buffer_bytes", 8388608),
+            ("presentation_backing_w", 640),
+            ("presentation_backing_h", 360),
+            ("presentation_css_w", 320),
+            ("presentation_css_h", 180),
+            ("dpr_milli", 2000),
+        ] {
+            assert_eq!(out[key].as_u64(), Some(expected), "{key}");
         }
     }
 
@@ -472,10 +465,10 @@ mod tests {
     }
 
     #[test]
-    fn hello_flipbooks_requires_protocol_22_and_is_last() {
+    fn hello_flipbooks_is_last_when_enabled() {
         let mut params = HelloParams {
             facts: json!({
-                "protocol": 22,
+                "protocol": 24,
                 "creditWindow": 2,
                 "token": null,
                 "backing": [640, 360],
@@ -489,18 +482,9 @@ mod tests {
         assert!(requested.ends_with(
             r#","loading_previews":{"page":32,"region":16},"client_flipbooks":true}"#
         ));
-        params.facts["protocol"] = 21.into();
-        assert_eq!(
-            params.encode().unwrap_err(),
-            "render-stream client: clientFlipbooks needs protocol 22"
-        );
         params.facts["clientFlipbooks"] = false.into();
-        let older = params.encode().unwrap();
-        params.facts["protocol"] = 22.into();
-        assert_eq!(
-            params.encode().unwrap(),
-            older.replacen("render-stream/21", "render-stream/22", 1)
-        );
+        let without_flipbooks = params.encode().unwrap();
+        assert!(without_flipbooks.ends_with(r#","loading_previews":{"page":32,"region":16}}"#));
     }
 
     #[test]
@@ -517,7 +501,7 @@ mod tests {
         ] {
             for invalid in [json!(640.5), json!("640"), Value::Null, json!(true)] {
                 let mut facts = json!({
-                    "protocol": 19, "creditWindow": 2, "inboundBufferBytes": 16777216,
+                    "protocol": 24, "creditWindow": 2, "inboundBufferBytes": 16777216,
                     "backing": [640, 360], "css": [320, 180], "dprMilli": 2000,
                 });
                 *facts.pointer_mut(path).unwrap() = invalid;
@@ -538,7 +522,7 @@ mod tests {
             ("http://h/rs", ResolveError::UnsupportedScheme),
             ("//h/rs", ResolveError::ProtocolRelative),
         ] {
-            let value = json!({"url":url,"resourceBase":"","token":null,"protocol":19});
+            let value = json!({"url":url,"resourceBase":"","token":null,"protocol":24});
             assert_eq!(
                 resolve_descriptor(&value, "https://h"),
                 Err(EndpointError::Resolution { field: "url", code })
@@ -575,13 +559,10 @@ mod tests {
 mod preview_hello_tests {
     use super::*;
     #[test]
-    fn preview_hello_request_has_exact_sizes_and_is_last_at_21() {
-        let mut facts = serde_json::json!({"protocol":21,"creditWindow":2,"token":null,"backing":[640,360],"css":[640,360],"dprMilli":1000,"clientTweens":true,"loadingPreviews":{"page":64,"region":32}});
+    fn preview_hello_request_has_exact_sizes_and_is_last() {
+        let mut facts = serde_json::json!({"protocol":24,"creditWindow":2,"token":null,"backing":[640,360],"css":[640,360],"dprMilli":1000,"clientTweens":true,"loadingPreviews":{"page":64,"region":32}});
         let text = HelloParams { facts: facts.clone() }.encode().unwrap();
         assert!(text.ends_with("\"client_tweens\":true,\"loading_previews\":{\"page\":64,\"region\":32}}"));
-        facts["protocol"] = 20.into();
-        assert!(HelloParams { facts: facts.clone() }.encode().is_err());
-        facts["protocol"] = 21.into();
         for bad in [Value::Bool(true), Value::Bool(false), Value::Null, Value::from(1), serde_json::json!({"page":32,"region":8}), serde_json::json!({"region":16,"page":32})] {
             facts["loadingPreviews"] = bad;
             assert!(HelloParams { facts: facts.clone() }.encode().is_err());

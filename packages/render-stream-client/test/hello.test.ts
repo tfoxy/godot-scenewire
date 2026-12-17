@@ -319,9 +319,6 @@ describe("coreStartOptions (PH2)", () => {
   });
 });
 
-it("offers protocol 24 with or without resource hints and item metadata", () => {
-  const itemMeta = { fields: ["instance_id"], groups: [], meta_keys: [] };
-  for (const request of [null, itemMeta])
-    for (const hints of [false, true])
-      expect(clientProtocol(24, request, hints)).toBe(24);
+it("uses protocol 24 for the live offer", () => {
+  expect(clientProtocol(24)).toBe(24);
 });

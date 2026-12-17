@@ -12,18 +12,17 @@ export function checkPacing(
     );
 }
 
-/** Resolve a preset using this connection's effective protocol and sticky balanced fallback. */
+/** Resolve a preset using the connection's sticky balanced fallback. */
 export function resolvePacing(
   pacing: RenderStreamPacing,
-  protocol: number,
   fellBack: boolean,
 ): {
   creditWindow: NonNullable<LoopOptions["creditWindow"]>;
   creditStage: CreditStage;
 } {
   if (pacing !== "balanced" || fellBack)
-    return { creditWindow: protocol >= 18 ? 8 : 2, creditStage: "applied" };
-  return { creditWindow: protocol >= 18 ? 3 : 2, creditStage: "submitted" };
+    return { creditWindow: 8, creditStage: "applied" };
+  return { creditWindow: 3, creditStage: "submitted" };
 }
 
 /** Completed credit-return-to-transaction cycles kept by the balanced trial after the first drawn

@@ -155,7 +155,7 @@ const endpoint = {
   url: "ws://localhost/render-stream",
   resourceBase: "",
   token: null,
-  protocol: 13 as const,
+  protocol: 24 as const,
   webTransport: { url: "https://localhost:443/render-stream" },
 };
 const received: string[] = [];

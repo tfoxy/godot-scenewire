@@ -298,8 +298,8 @@ pub fn browser_static_reset_clears_copies(
     let spans = super::wire::split_records(data, 24).unwrap();
     let session_end = spans[0].offset + spans[0].byte_length;
     g.rx = data[..session_end].to_vec();
-    g.opts.live_protocol = 16;
-    assert_eq!(g.live_session(g.rx.len(), 16), 0, "{}", g.error());
+    g.opts.live_configured = true;
+    assert_eq!(g.live_session(g.rx.len(), 24.0), 0, "{}", g.error());
     assert_eq!(g.applier.as_ref().unwrap().static_cache.totals().registrations, 0);
     assert_eq!(g.executor.as_ref().unwrap().surface_copy_textures().count(), 0,
         "cache-off session must clear the primary executor's COPY classification");

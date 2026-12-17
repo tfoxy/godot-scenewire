@@ -6,8 +6,8 @@ fn receiver(data: &[u8]) -> GswRs {
     }));
     let mut g = GswRs::new_without_canvas("{}").unwrap();
     g.data = data.to_vec();
-    g.version = 24;
-    g.spans = wire::split_records(data, g.version).unwrap();
+    g.framed_stream = true;
+    g.spans = wire::split_records(data, 24).unwrap();
     let session = g.spans[0];
     let validator = Validator::new(session.bytes(data), session.offset, Options::new(24)).unwrap();
     let vp = Viewport {

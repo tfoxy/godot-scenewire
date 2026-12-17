@@ -274,7 +274,7 @@ export interface StreamCore {
   revisit(seq: number): boolean;
   /** Names membership over the newest accepted state, one byte per hash (1 named by any entry
    * or variant, else 0): the loop asks it for the payloads it tracks, after each accepted
-   * transaction, only while it tracks any. A protocol without the names (below /11) answers 1. */
+   * transaction, only while it tracks any. */
   named(hashes: readonly string[]): Uint8Array;
   /** A staged payload nothing uses any more (an obsolete download that completed) is dropped
    * unprovided; whether one was. */

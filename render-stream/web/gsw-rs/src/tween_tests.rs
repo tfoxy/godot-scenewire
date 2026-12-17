@@ -209,7 +209,7 @@ pub fn regression_live_options_keep_tweens() {
         web_sys::console::error_1(&p.to_string().into())
     }));
     let parsed = parse_options(r#"{"live_protocol":24,"client_tweens":true}"#).unwrap();
-    assert_eq!(parsed.live_protocol, 24);
+    assert!(parsed.live_configured);
     let data = include_bytes!("../../../protocol/golden-24/mixed-tweens.rs24");
     let span = wire::split_records(data, 24).unwrap()[0];
     let validator = Validator::new(span.bytes(data), span.offset, Options::new(24)).unwrap();

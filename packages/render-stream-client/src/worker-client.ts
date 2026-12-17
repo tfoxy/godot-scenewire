@@ -561,11 +561,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       this.latestStats ??
       (this.disposed
         ? EMPTY_STATS
-        : preConnectStats(
-            this.plain.pacing ?? null,
-            this.plain.creditStage,
-            this.endpoint.protocol,
-          ))
+        : preConnectStats(this.plain.pacing ?? null, this.plain.creditStage))
     );
   }
 

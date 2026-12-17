@@ -599,10 +599,8 @@ struct Opts {
     /// transpiler sees the code (`pending_code`), as the native receiver does before
     /// `shader_set_code`.
     vertex_flat_varyings: bool,
-    /// G8kp: `RS_RECEIVER_PROTOCOL=9` (live): offer render-stream.9 and accept a /9 session; CG1:
-    /// 10 the same for render-stream.10 (W11c: 11, PM5: 12, VS4: 16, likewise). 0 when the options
-    /// carry no `live_protocol` (7 or 8).
-    live_protocol: u8,
+    /// Whether the caller configured live transport for render-stream/24.
+    live_configured: bool,
     /// the shell runs the KTX2 transcoder worker, so
     /// the default `texture_encodings` lists `uastc` (`block,uastc,decoded`).
     transcoder: bool,
@@ -882,6 +880,12 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.summary_log = json.contains("\"log\":\"summary\"");
     o.client_tweens = json.contains("\"client_tweens\":true");
     for (key, value) in object_fields(json)? {
+        if key == "live_protocol" {
+            if value != "24" {
+                return Err("live-version: live_protocol must be 24".into());
+            }
+            o.live_configured = true;
+        }
         if key == "client_flipbooks" {
             if value != "true" {
                 return Err("meta-schema: client_flipbooks must be true".into());
@@ -912,15 +916,13 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.no_cover_tiles = json.contains("\"coverTiles\":false");
     o.no_group_sink = json.contains("\"groupSink\":false");
     o.group_pass_inventory = json.contains("\"groupPassInventory\":true");
-    o.live_protocol = find_number(json, "live_protocol")
-        .filter(|p| (9..=u64::from(wire::LATEST)).contains(p))
-        .unwrap_or(0) as u8;
-    if o.client_flipbooks && o.live_protocol < 22 {
-        return Err("meta-schema: client_flipbooks requires protocol 22 or later".into());
+    if o.client_flipbooks && !o.live_configured {
+        return Err("meta-schema: client_flipbooks requires live_protocol: 24".into());
     }
     if o.loading_placeholder == render_stream_core::apply::LoadingPlaceholder::Preview
-        && (o.live_protocol < 21 || o.loading_previews.is_none()) {
-        return Err("loading_placeholder: preview requires protocol 21 and loading_previews".into());
+        && (!o.live_configured || o.loading_previews.is_none())
+    {
+        return Err("loading_placeholder: preview requires live_protocol: 24 and loading_previews".into());
     }
     o.transcoder = json.contains("\"transcoder\":true");
     o.no_viewports = json.contains("\"viewports\":false");
@@ -1141,10 +1143,12 @@ extern "C" {
 #[wasm_bindgen]
 pub fn core_bench(data: &[u8], digest_inline: bool) -> Result<Vec<f64>, JsValue> {
     let err = |e: wire::Error| JsValue::from_str(&e.to_string());
-    let version = wire::version_of_magic(data).ok_or_else(|| JsValue::from_str("bad-magic"))?;
-    let spans = wire::split_records(data, version).map_err(err)?;
+    if !data.starts_with(&wire::MAGIC) {
+        return Err(JsValue::from_str("bad-magic"));
+    }
+    let spans = wire::split_records(data, wire::LATEST).map_err(err)?;
     let opts = Options {
-        version,
+        version: wire::LATEST,
         digest: if digest_inline {
             DigestPolicy::Inline
         } else {
@@ -1298,7 +1302,8 @@ pub struct GswRs {
     // A new session needs its own snapshot even if its buffers match the previous session.
     pick_snapshot: PickSnapshotCache,
     data: Vec<u8>,
-    version: u8,
+    /// Framing has started, so stream diagnostics are available.
+    framed_stream: bool,
     spans: Vec<RecordSpan>,
     validator: Option<Validator>,
     applier: Option<Applier>,
@@ -1637,7 +1642,7 @@ impl GswRs {
             pick_order: PickOrder::Drawn,
             pick_snapshot: PickSnapshotCache::default(),
             data: Vec::new(),
-            version: 6,
+            framed_stream: false,
             spans: Vec::new(),
             validator: None,
             applier: None,
@@ -1994,7 +1999,7 @@ impl GswRs {
             };
             match self
                 .payloads
-                .provide(&self.payload_buf[..len], &hash, self.version, true)
+                .provide(&self.payload_buf[..len], &hash, wire::LATEST, true)
             {
                 Ok(()) => 0,
                 Err(e) => {
@@ -2364,12 +2369,12 @@ impl GswRs {
     pub fn load(&mut self, len: usize) -> i32 {
         self.prefix_memo = prefix_memo::PrefixMemo::default();
         self.data.truncate(len);
-        let Some(version) = wire::version_of_magic(&self.data) else {
-            self.error = "bad-magic: not a render-stream/2..11 recording".into();
+        if !self.data.starts_with(&wire::MAGIC) {
+            self.error = "bad-magic: not a render-stream/24 recording".into();
             return -1;
-        };
-        self.version = version;
-        match wire::split_records(&self.data, version) {
+        }
+        self.framed_stream = true;
+        match wire::split_records(&self.data, wire::LATEST) {
             Ok(spans) => {
                 self.spans = spans;
                 self.spans.len() as i32
@@ -2455,7 +2460,7 @@ impl GswRs {
     fn start_inner(&mut self) -> Result<(), String> {
         let span = *self.spans.first().ok_or("missing-session: no records")?;
         let opts = Options {
-            version: self.version,
+            version: wire::LATEST,
             // Live mode digests inline: a message is not kept after `live_accept`, and D31's
             // deferred digest needs the bytes, which only file mode holds. PH2: unless the caller
             // reads no digest at all.
@@ -2637,7 +2642,7 @@ impl GswRs {
         applier.delivery.bc_aligned_only = true;
         applier.delivery.transcoder_aligns = true;
         applier.delivery.max_texture_side = self.opts.max_texture_side;
-        applier.stream_version = self.version;
+        applier.stream_version = wire::LATEST;
         if let Some(old) = self.previous_applier.take() {
             let lost = self.draw_loss.as_ref().is_some_and(LossWatch::lost)
                 || self
@@ -2751,7 +2756,7 @@ impl GswRs {
                 // Inline delivery: the validator verified the payload against its hash. W11c's
                 // `evict-carried` sabotage drops it on arrival (it is still in C).
                 if let Some(bytes) = v.inline_payload(&hash).filter(|_| !self.opts.evict_carried) {
-                    if let Err(e) = self.payloads.provide(bytes, &hash, self.version, false) {
+                    if let Err(e) = self.payloads.provide(bytes, &hash, wire::LATEST, false) {
                         self.error = fail(e);
                         return -1;
                     }
@@ -2783,79 +2788,77 @@ impl GswRs {
                     self.error = "accept before start".into();
                     return -1;
                 };
-                if self.version >= 11 {
-                    // W11c: the transaction's dynamic bodies replace their surfaces' geometry in
-                    // place (by mesh id, no store entry and no hash), while the record is in hand.
-                    // W13c: at /13 the validator's block ranges index the reconstructed /12
-                    // record (`record_view`), not the predicted one it was given.
-                    let rec = v.record_view(bytes);
-                    let t = prof::start();
-                    let ingested = if self.opts.stale_dynamic_rx {
-                        // Sabotage: a body whose surface already holds one of the same shape is
-                        // ignored (the surface keeps drawing its first pose).
-                        let held = &self.payloads.dynamic;
-                        let keep: Vec<_> = v
-                            .dynamic_bodies()
-                            .iter()
-                            .filter(|b| {
-                                let old = held
-                                    .get(b.mesh)
-                                    .and_then(|m| m.surfaces.get(b.surface as usize))
-                                    .and_then(|g| g.as_ref());
-                                let new = st
-                                    .meshes
-                                    .get(&b.mesh)
-                                    .and_then(|m| m.surfaces.get(b.surface as usize));
-                                !matches!((old, new), (Some(g), Some(n))
-                                    if g.layout.vertex_count as i64 == n.vertex_count
-                                        && g.layout.index_count as i64 == n.index_count
-                                        && g.layout.format == n.format)
-                            })
-                            .copied()
-                            .collect();
-                        self.payloads.dynamic.ingest(st, &keep, rec)
-                    } else {
-                        self.payloads.dynamic.ingest(st, v.dynamic_bodies(), rec)
-                    };
-                    // PM6b: the transaction's emits. gl_compatibility's particles_emit is a no-op
-                    // (render-stream-12.md "As built (PM6a)" rule 10), so GSW's simulation consumes
-                    // them as one: counted, not simulated.
-                    let emits = v.particle_emits().len() as u64;
-                    if self.opts.ignore_particle_emits {
-                        self.payloads.particles.emits_dropped += emits;
-                    } else {
-                        self.payloads.particles.emits_total += emits;
-                    }
-                    // PM3: the transaction's multimesh buffers, by multimesh id, likewise. The
-                    // motion measure reads this transaction's buffers only.
-                    self.payloads.multimeshes.recycle_moved();
-                    if !self.payloads.multimeshes.is_empty() || !v.multimesh_buffers().is_empty() {
-                        self.payloads
-                            .multimeshes
-                            .ingest(st, v.multimesh_buffers(), rec);
-                    }
-                    prof::add(prof::PAYLOAD_DECODE, t);
-                    if let Err(e) = ingested {
-                        self.error = fail(e);
-                        return -1;
-                    }
-                    // W11c: hashes that left C ∪ names(S_n) leave the store now, unless the
-                    // displayed state still draws from them (then after the apply).
-                    if !self.opts.ignore_released {
-                        self.retention.note(v);
-                        let shown = &*a;
-                        let held = &self.held;
-                        self.retention
-                            .sweep(v, &mut self.payloads, || {
-                                let mut referenced = shown.referenced_payload_hashes();
-                                held.protect_payloads(&mut referenced);
-                                referenced
-                            });
-                    }
+                // W11c: the transaction's dynamic bodies replace their surfaces' geometry in
+                // place (by mesh id, no store entry and no hash), while the record is in hand.
+                // W13c: at /13 the validator's block ranges index the reconstructed /12
+                // record (`record_view`), not the predicted one it was given.
+                let rec = v.record_view(bytes);
+                let t = prof::start();
+                let ingested = if self.opts.stale_dynamic_rx {
+                    // Sabotage: a body whose surface already holds one of the same shape is
+                    // ignored (the surface keeps drawing its first pose).
+                    let held = &self.payloads.dynamic;
+                    let keep: Vec<_> = v
+                        .dynamic_bodies()
+                        .iter()
+                        .filter(|b| {
+                            let old = held
+                                .get(b.mesh)
+                                .and_then(|m| m.surfaces.get(b.surface as usize))
+                                .and_then(|g| g.as_ref());
+                            let new = st
+                                .meshes
+                                .get(&b.mesh)
+                                .and_then(|m| m.surfaces.get(b.surface as usize));
+                            !matches!((old, new), (Some(g), Some(n))
+                                if g.layout.vertex_count as i64 == n.vertex_count
+                                    && g.layout.index_count as i64 == n.index_count
+                                    && g.layout.format == n.format)
+                        })
+                        .copied()
+                        .collect();
+                    self.payloads.dynamic.ingest(st, &keep, rec)
+                } else {
+                    self.payloads.dynamic.ingest(st, v.dynamic_bodies(), rec)
+                };
+                // PM6b: the transaction's emits. gl_compatibility's particles_emit is a no-op
+                // (render-stream-12.md "As built (PM6a)" rule 10), so GSW's simulation consumes
+                // them as one: counted, not simulated.
+                let emits = v.particle_emits().len() as u64;
+                if self.opts.ignore_particle_emits {
+                    self.payloads.particles.emits_dropped += emits;
+                } else {
+                    self.payloads.particles.emits_total += emits;
+                }
+                // PM3: the transaction's multimesh buffers, by multimesh id, likewise. The
+                // motion measure reads this transaction's buffers only.
+                self.payloads.multimeshes.recycle_moved();
+                if !self.payloads.multimeshes.is_empty() || !v.multimesh_buffers().is_empty() {
+                    self.payloads
+                        .multimeshes
+                        .ingest(st, v.multimesh_buffers(), rec);
+                }
+                prof::add(prof::PAYLOAD_DECODE, t);
+                if let Err(e) = ingested {
+                    self.error = fail(e);
+                    return -1;
+                }
+                // W11c: hashes that left C ∪ names(S_n) leave the store now, unless the
+                // displayed state still draws from them (then after the apply).
+                if !self.opts.ignore_released {
+                    self.retention.note(v);
+                    let shown = &*a;
+                    let held = &self.held;
+                    self.retention
+                        .sweep(v, &mut self.payloads, || {
+                            let mut referenced = shown.referenced_payload_hashes();
+                            held.protect_payloads(&mut referenced);
+                            referenced
+                        });
                 }
                 // A deferred payload the newest state names no longer is waited for by nothing:
                 // it leaves the set (a client's failed or obsolete download never holds it).
-                if self.version >= 11 && a.deferred_len() > 0 {
+                if a.deferred_len() > 0 {
                     a.prune_deferred(|h| v.names_contains(h));
                 }
                 if self.motion_on {
@@ -2966,34 +2969,27 @@ impl GswRs {
         self.rx.as_ptr()
     }
 
-    /// A connection's first message, `len` bytes in `rx`: the magic of the offered `version`
-    /// followed by exactly the session record. Starts the session as `start` does.
-    /// 0, or -1 (`error`: `bad-magic`, `truncated`, `live-framing`, or the session's own codes).
-    pub fn live_session(&mut self, len: usize, version: u8) -> i32 {
+    /// A connection's first message, `len` bytes in `rx`: the stream magic followed by
+    /// exactly the session record. Starts the session as `start` does.
+    /// 0, or -1 (`error`: `live-version`, `bad-magic`, `truncated`, `live-framing`, or a session error).
+    pub fn live_session(&mut self, len: usize, version: f64) -> i32 {
         self.live = true;
-        // Explicit live options name the one version offered on the transport. Legacy /7 and /8
-        // clients pass the offered version here without setting live_protocol.
-        let ok = match self.opts.live_protocol {
-            0 => version == 7 || version == 8,
-            p => version == p,
-        };
-        if !ok {
+        if version != f64::from(wire::LATEST) || !self.opts.live_configured {
             self.error = format!(
-                "live-version: render-stream/{version} (options live_protocol {}) has no live transport here",
-                if self.opts.live_protocol == 0 { 7 } else { self.opts.live_protocol }
+                "live-version: render-stream/{version} (requires live_protocol: 24)"
             );
             return -1;
         }
         let msg = &self.rx[..len];
-        if wire::version_of_magic(msg) != Some(version) {
+        if !msg.starts_with(&wire::MAGIC) {
             self.error = format!(
                 "bad-magic: expected {}, got {}",
-                wire::hex(&wire::magic(version)),
+                wire::hex(&wire::MAGIC),
                 wire::hex(&msg[..len.min(wire::MAGIC_LEN)])
             );
             return -1;
         }
-        let spans = match wire::split_records(msg, version) {
+        let spans = match wire::split_records(msg, wire::LATEST) {
             Ok(s) => s,
             Err(e) => {
                 self.error = fail(e);
@@ -3009,7 +3005,7 @@ impl GswRs {
         }
         self.data = msg.to_vec();
         self.spans = spans;
-        self.version = version;
+        self.framed_stream = true;
         self.rx_offset = len;
         self.start()
     }
@@ -3034,8 +3030,7 @@ impl GswRs {
         }
         // A lost transaction can name a preview hash absent from the last accepted state.
         // Previews are advisory, so discard them until the recovery full restores the names.
-        if self.version >= 21
-            && self.validator.as_ref().is_some_and(|v| {
+        if self.validator.as_ref().is_some_and(|v| {
                 v.session().loading_previews.is_some() && (v.skipping() || self.predict_await_full)
             })
             && self.rx.get(8..byte_length).is_some_and(|m| m.starts_with(b"{\"type\":\"loading_preview\""))
@@ -3072,7 +3067,7 @@ impl GswRs {
             // nothing; the caller resyncs it with reason `coding`, and the patches before the
             // full are dropped here.
             let err = self.error.split(':').next().unwrap_or("");
-            if self.version >= 13 && render_stream_core::predict::is_coding_error(err) {
+            if render_stream_core::predict::is_coding_error(err) {
                 self.predict_await_full = true;
                 self.predict_failures += 1;
             }
@@ -3374,7 +3369,7 @@ impl GswRs {
             let bytes = &self.payload_buf[..len];
             match self
                 .payloads
-                .provide(bytes, &hash, self.version, !self.opts.skip_payload_hash)
+                .provide(bytes, &hash, wire::LATEST, !self.opts.skip_payload_hash)
             {
                 Ok(()) => {
                     self.note_quantized(&hash);
@@ -3409,14 +3404,14 @@ impl GswRs {
             };
             let bytes = &self.payload_buf[..len];
             if !self.payloads.opacity_maps_enabled()
-                && render_stream_core::payload::payload_kind(bytes, self.version)
+                && render_stream_core::payload::payload_kind(bytes, wire::LATEST)
                     == render_stream_core::payload::PayloadKind::OpacityMap {
                 return 0;
             }
             let result = if self.prefix_memo_on && self.ff_no_execute && !self.opts.skip_payload_hash {
-                self.prefix_memo.stage(&mut self.stage, bytes, &hash, self.version)
+                self.prefix_memo.stage(&mut self.stage, bytes, &hash, wire::LATEST)
             } else {
-                self.stage.stage(bytes, &hash, self.version, !self.opts.skip_payload_hash)
+                self.stage.stage(bytes, &hash, wire::LATEST, !self.opts.skip_payload_hash)
             };
             match result {
                 Ok(()) => {
@@ -3454,7 +3449,7 @@ impl GswRs {
         let id = self.next_stream;
         self.streams.insert(
             id,
-            PayloadStream::new(hash, self.version, !self.opts.skip_payload_hash, size_hint),
+            PayloadStream::new(hash, wire::LATEST, !self.opts.skip_payload_hash, size_hint),
         );
         id as i32
     }
@@ -3476,7 +3471,7 @@ impl GswRs {
         if id > 0 {
             let hash = *self.streams[&(id as u32)].expected();
             self.streams.insert(id as u32,
-                PayloadStream::with_digest(hash, self.version, digest, size_hint));
+                PayloadStream::with_digest(hash, wire::LATEST, digest, size_hint));
         }
         id
     }
@@ -3856,7 +3851,7 @@ impl GswRs {
     pub fn names_mask(&self, hashes_hex: &str) -> Vec<u8> {
         let n = hashes_hex.len() / 64;
         let mut out = vec![1u8; n];
-        let Some(v) = self.validator.as_ref().filter(|_| self.version >= 11) else {
+        let Some(v) = self.validator.as_ref() else {
             return out;
         };
         for (k, b) in out.iter_mut().enumerate() {
@@ -3994,11 +3989,11 @@ impl GswRs {
         )
     }
 
-    /// W11c: residency_json's /11 keys (empty below /11, so /8-/10 samples are unchanged):
+    /// W11c: the stream residency report:
     /// the dynamic bodies held, the retention rule's drops and queue, and |names(S_n)| and |C|
     /// (`store-bounded`: entries <= |names| + window).
     fn retention_keys(&self) -> String {
-        if self.version < 11 {
+        if !self.framed_stream {
             return String::new();
         }
         let d = &self.payloads.dynamic;
@@ -4021,7 +4016,7 @@ impl GswRs {
     }
 
     /// W11c (render-stream-11.md decision 9, `inline-fetch-zero`): may the fetcher GET `hash_hex`
-    /// over HTTP now? "" when it may (always below /11), else the validator's refusal
+    /// over HTTP now? "" when it may, otherwise the validator's refusal
     /// (`inline-fetch-zero: ...`), which the fetcher reports as a receiver failure.
     pub fn check_fetch(&self, hash_hex: &str) -> String {
         let (Some(v), Some(h)) = (self.validator.as_ref(), Hash::from_hex(hash_hex)) else {
@@ -4111,46 +4106,44 @@ impl GswRs {
                 });
         }
         let mut dynamic_sha = None;
-        if self.version >= 11 {
-            let w = &mut self.w11;
-            let entries = self.payloads.len() as u64;
-            w.store_max_entries = w.store_max_entries.max(entries);
-            w.store_max_excess = w
-                .store_max_excess
-                .max(entries as i64 - (v.names_len() + v.carried_len()) as i64);
-            w.dynamic_undrawn += a.meshes.dynamic_undrawn;
-            // PH2: `"digest":"none"` keeps body identities, not SHA-256s, so it has no
-            // `dynamic-applied` evidence to give.
-            if !self.opts.summary_log && !self.opts.digest_never {
-                let st = v.state();
-                let mut ids: Vec<Id> = st
-                    .meshes
-                    .iter()
-                    .filter(|(_, m)| m.is_dynamic())
-                    .map(|(id, _)| *id)
-                    .collect();
-                ids.sort_unstable();
-                let mut digest = Vec::new();
-                for id in ids {
-                    let m = &st.meshes[&id];
-                    let held = self.payloads.dynamic.get(id);
-                    for (k, s) in m.surfaces.iter().enumerate() {
-                        let got = held
-                            .and_then(|d| d.surfaces.get(k))
-                            .and_then(|g| g.as_ref())
-                            .map(render_stream_core::apply::dynamic::body_sha256);
-                        w.dynamic_checked += 1;
-                        if got != s.body_sha256 {
-                            w.dynamic_mismatched += 1;
-                            w.first_mismatch_seq.get_or_insert(st.seq);
-                        }
-                        digest.extend_from_slice(&id.to_le_bytes());
-                        digest.extend_from_slice(&(k as u32).to_le_bytes());
-                        digest.extend_from_slice(&got.map_or([0u8; 32], |h| h.0));
+        let w = &mut self.w11;
+        let entries = self.payloads.len() as u64;
+        w.store_max_entries = w.store_max_entries.max(entries);
+        w.store_max_excess = w
+            .store_max_excess
+            .max(entries as i64 - (v.names_len() + v.carried_len()) as i64);
+        w.dynamic_undrawn += a.meshes.dynamic_undrawn;
+        // PH2: `"digest":"none"` keeps body identities, not SHA-256s, so it has no
+        // `dynamic-applied` evidence to give.
+        if !self.opts.summary_log && !self.opts.digest_never {
+            let st = v.state();
+            let mut ids: Vec<Id> = st
+                .meshes
+                .iter()
+                .filter(|(_, m)| m.is_dynamic())
+                .map(|(id, _)| *id)
+                .collect();
+            ids.sort_unstable();
+            let mut digest = Vec::new();
+            for id in ids {
+                let m = &st.meshes[&id];
+                let held = self.payloads.dynamic.get(id);
+                for (k, s) in m.surfaces.iter().enumerate() {
+                    let got = held
+                        .and_then(|d| d.surfaces.get(k))
+                        .and_then(|g| g.as_ref())
+                        .map(render_stream_core::apply::dynamic::body_sha256);
+                    w.dynamic_checked += 1;
+                    if got != s.body_sha256 {
+                        w.dynamic_mismatched += 1;
+                        w.first_mismatch_seq.get_or_insert(st.seq);
                     }
+                    digest.extend_from_slice(&id.to_le_bytes());
+                    digest.extend_from_slice(&(k as u32).to_le_bytes());
+                    digest.extend_from_slice(&got.map_or([0u8; 32], |h| h.0));
                 }
-                dynamic_sha = Some(wire::sha256(&digest));
             }
+            dynamic_sha = Some(wire::sha256(&digest));
         }
         // G7k (Q10 soak): live mode, a budget set, `no-evict` not sabotaging it. Evicting after
         // `apply` (not before) means this transaction's own newly-resident hashes are always in
@@ -4706,7 +4699,7 @@ impl GswRs {
         let d = &a.tweens.diagnostics;
         let (live, held) = a.tweens.counts();
         let mut json = format!("{{\"begins\":{},\"cancels\":{},\"claims_replaced\":{},\"completed\":{},\"retired_unowned\":{},\"unknown_cancels\":{},\"backward_anchor_holds\":{},\"tween_redraws\":{},\"live_tweens\":{},\"held_components\":{}}}",d.begins,d.cancels,d.claims_replaced,d.completed,d.retired_unowned,d.unknown_cancels,d.backward_anchor_holds,d.tween_redraws,live,held);
-        if self.opts.live_protocol >= 19 {
+        if self.opts.live_configured {
             json.pop();
             json.push_str(&format!(",\"material_begins\":{},\"material_retired\":{},\"live_material_tweens\":{},\"held_material_components\":{}}}", d.material_begins, d.material_retired, a.tweens.materials.live_len(), a.tweens.materials.held_count()));
         }
@@ -5461,7 +5454,7 @@ impl GswRs {
         out.push(']');
         // PM6b: applied.json `w11.particles`, the native receiver's keys where GSW has them (the
         // shell adds what its simulation counts: emitters made, restarts, seed sets).
-        if let (true, Some(a)) = (self.version >= 12, self.applier.as_ref()) {
+        if let Some(a) = self.applier.as_ref() {
             let p = &self.payloads.particles;
             let total = |k: &str| a.shortcut_totals.get(k).copied().unwrap_or(0);
             let undrawn = total("particles-undrawn");
@@ -5481,7 +5474,7 @@ impl GswRs {
             }
         }
         // PM3: applied.json `w11.multimesh`, the native receiver's keys where GSW has them.
-        if let (true, Some(a)) = (self.version >= 11, self.applier.as_ref()) {
+        if let Some(a) = self.applier.as_ref() {
             let m = &self.payloads.multimeshes;
             let total = |k: &str| a.shortcut_totals.get(k).copied().unwrap_or(0);
             let undrawn = total("multimesh-undrawn");
@@ -5686,7 +5679,7 @@ impl GswRs {
         if self.last_exec.damage_trigger_kind != 0 {
             out.push_str(&format!(",\"damage_trigger\":{}", self.damage_trigger_json()));
         }
-        if self.version >= 11 {
+        if self.framed_stream {
             let w = &self.w11;
             let d = &self.payloads.dynamic;
             out.push_str(&format!(
@@ -5705,8 +5698,6 @@ impl GswRs {
                 w.first_mismatch_seq.map_or("null".to_string(), |s| s.to_string()),
                 w.dynamic_undrawn
             ));
-        }
-        if self.version >= 13 {
             // W13c: the /13 accept path's evidence (render-stream-13.md "As built (W13c)").
             let units = self
                 .validator
@@ -5770,7 +5761,7 @@ mod live_reset_browser_tests {
     fn start(g: &mut GswRs, session: &[u8]) {
         g.rx(session.len());
         g.rx[..session.len()].copy_from_slice(session);
-        assert_eq!(g.live_session(session.len(), 8), 0, "{}", g.error());
+        assert_eq!(g.live_session(session.len(), 24.0), 0, "{}", g.error());
     }
 
     fn accept(g: &mut GswRs) -> i32 {
@@ -5813,7 +5804,7 @@ mod live_reset_browser_tests {
 
     fn receiver(canvas: web_sys::HtmlCanvasElement, release: bool) -> GswRs {
         std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
-        let mut g = GswRs::new(canvas.into(), "{}").unwrap();
+        let mut g = GswRs::new(canvas.into(), r#"{"live_protocol":24}"#).unwrap();
         g.set_window(640, 360);
         g.set_release_uploaded(release);
         g
@@ -6312,12 +6303,12 @@ mod ablation_tests {
                 &format!(r#"{{"loading_placeholder":{value}}}"#),
             ).is_err());
         }
-        let opts = super::parse_options(r#"{"loading_placeholder":"preview","live_protocol":21,"loading_previews":{"page":64,"region":32}}"#).unwrap();
+        let opts = super::parse_options(r#"{"loading_placeholder":"preview","live_protocol":24,"loading_previews":{"page":64,"region":32}}"#).unwrap();
         assert_eq!(opts.loading_placeholder, LoadingPlaceholder::Preview);
         assert_eq!(opts.loading_previews, Some(render_stream_core::meta::PreviewGrant { page:64, region:32 }));
         for input in [r#"{"loading_placeholder":"preview"}"#,
-            r#"{"loading_placeholder":"preview","live_protocol":20,"loading_previews":{"page":64,"region":32}}"#,
-            r#"{"loading_placeholder":"preview","live_protocol":21}"#] {
+            r#"{"loading_placeholder":"preview","live_protocol":23,"loading_previews":{"page":64,"region":32}}"#,
+            r#"{"loading_placeholder":"preview","live_protocol":24}"#] {
             assert!(super::parse_options(input).is_err());
         }
     }

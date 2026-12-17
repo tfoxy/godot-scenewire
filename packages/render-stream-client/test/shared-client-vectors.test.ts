@@ -58,7 +58,7 @@ function run(v: Vector): string {
     case "client_hello":
       return JSON.stringify(clientHello(p as ClientHelloFacts));
     case "subprotocol":
-      return `render-stream.${clientProtocol(p, undefined)}`;
+      return `render-stream.${clientProtocol(p)}`;
     case "resolve_descriptor": {
       const e = validateEndpoint(p.descriptor);
       return JSON.stringify({

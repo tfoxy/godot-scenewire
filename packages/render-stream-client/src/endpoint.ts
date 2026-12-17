@@ -2,24 +2,8 @@
 // listener and its resource GETs are, the token, and the wire version the host streams. A product
 // receives it from its own control channel; the client validates it before it connects.
 
-/** The live protocol versions this client speaks (render-stream/11 through /24, including
- * /13 prediction, /14 item_meta v2, /15 resource hints, /16 viewport surfaces, /17 tweens,
- * /18 credit windows, /19 material tweens and /20 opacity maps; W11t live coding on each). */
-export type RenderStreamProtocol =
-  | 11
-  | 12
-  | 13
-  | 14
-  | 15
-  | 16
-  | 17
-  | 18
-  | 19
-  | 20
-  | 21
-  | 22
-  | 23
-  | 24;
+/** The live render-stream protocol version. */
+export type RenderStreamProtocol = 24;
 
 export interface RenderStreamEndpoint {
   /** ws(s) URL of the host's `/render-stream`, absolute or page-relative (an http(s) page URL's
@@ -31,9 +15,7 @@ export interface RenderStreamEndpoint {
   /** 64 lowercase hex, or null for a host with `GRC_LIVE_AUTH=none`. Sent in the hello and as
    * `Authorization: Bearer` on every GET; never logged. */
   token: string | null;
-  /** The host's wire version. At /16 and later the client offers exactly this version,
-   * with no upgrade or downgrade. Select /19 explicitly for material tween playback.
-   * Below /16, v2 identity wants offer /14 and resourceHints offers /15. */
+  /** The host's wire version. Set to `24` for the `render-stream.24` subprotocol. */
   protocol: RenderStreamProtocol;
   /** The expected presentation size (the session confirms it). When set, the canvas's backing
    * store starts at this size before the hello. */
@@ -87,25 +69,9 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
     (typeof token !== "string" || !/^[0-9a-f]{64}$/.test(token))
   )
     fail("token must be 64 lowercase hex or null");
-  if (
-    e.protocol !== 11 &&
-    e.protocol !== 12 &&
-    e.protocol !== 13 &&
-    e.protocol !== 14 &&
-    e.protocol !== 15 &&
-    e.protocol !== 16 &&
-    e.protocol !== 17 &&
-    e.protocol !== 18 &&
-    e.protocol !== 19 &&
-    e.protocol !== 20 &&
-    e.protocol !== 21 &&
-    e.protocol !== 22 &&
-    e.protocol !== 23 &&
-    e.protocol !== 24
-  )
-    fail(
-      `protocol must be 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 or 24 (got ${JSON.stringify(e.protocol)})`,
-    );
+  const protocol = e.protocol;
+  if (protocol !== 24)
+    return fail(`protocol must be 24 (got ${JSON.stringify(protocol)})`);
   let presentation: [number, number] | undefined;
   if (e.presentation !== undefined) {
     const p = e.presentation;
@@ -162,7 +128,7 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
     url,
     resourceBase,
     token: token as string | null,
-    protocol: e.protocol as RenderStreamProtocol,
+    protocol,
     ...(presentation ? { presentation } : {}),
     ...(webTransport ? { webTransport } : {}),
   });

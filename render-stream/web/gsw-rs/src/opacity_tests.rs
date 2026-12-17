@@ -7,7 +7,7 @@ fn receiver(on: bool) -> (GswRs, Hash, Vec<u8>) {
 fn receiver_with_inline_max(on: bool, inline_max: u32) -> (GswRs, Hash, Vec<u8>) {
     std::panic::set_hook(Box::new(|p| web_sys::console::error_1(&p.to_string().into())));
     let mut g = GswRs::new_without_canvas("{}").unwrap();
-    g.version = 24;
+    g.framed_stream = true;
     g.set_opacity_maps(on);
     let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
     let spans = wire::split_records(data, 24).unwrap();
@@ -150,7 +150,19 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
 #[test]
 #[wasm_bindgen]
 pub fn protocol20_options_session_and_apply() {
-    assert_eq!(parse_options(r#"{"live_protocol":24}"#).unwrap().live_protocol, 24);
+    assert!(parse_options(r#"{"live_protocol":24}"#).unwrap().live_configured);
+    for version in [11, 23, 25, 280] {
+        let options = format!(r#"{{"live_protocol":{version}}}"#);
+        assert!(parse_options(&options).is_err(), "{options}");
+    }
+    let mut receiver = GswRs::new_without_canvas(r#"{"live_protocol":24}"#).unwrap();
+    for version in [11.0, 23.0, 25.0, 280.0] {
+        assert_eq!(receiver.live_session(0, version), -1);
+        assert!(receiver.error().starts_with("live-version:"));
+    }
+    receiver.rx = b"GRSN\r\n\x1a\n".to_vec();
+    assert_eq!(receiver.live_session(receiver.rx.len(), 24.0), -1);
+    assert!(receiver.error().starts_with("bad-magic:"));
     let data = include_bytes!("../../../protocol/golden-24/block-opacity.rs24");
     let spans = wire::split_records(data, 24).unwrap();
     let mut v = Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap();
@@ -180,7 +192,7 @@ pub fn protocol15_and_24_open_live_sessions(canvas: JsValue) {
         let spans = wire::split_records(data, 24).unwrap();
         let mut g = GswRs::new(canvas.clone(), r#"{"live_protocol":24}"#).unwrap();
         g.rx = data[..spans[1].offset].to_vec();
-        assert_eq!(g.live_session(g.rx.len(), 24), 0, "{}", g.error());
+        assert_eq!(g.live_session(g.rx.len(), 24.0), 0, "{}", g.error());
     }
 }
 
@@ -189,12 +201,12 @@ pub fn protocol15_and_24_open_live_sessions(canvas: JsValue) {
 pub fn protocol21_preview_request_requires_grant_and_retains_record() {
     let request = r#"{"live_protocol":24,"loading_previews":{"page":64,"region":32}}"#;
     let options = parse_options(request).unwrap();
-    assert_eq!(options.live_protocol, 24);
+    assert!(options.live_configured);
     assert_eq!(options.loading_previews, Some(render_stream_core::meta::PreviewGrant { page:64, region:32 }));
     let data = include_bytes!("../../../protocol/golden-24/preview-p64-r32.rs24");
     let spans = wire::split_records(data, 24).unwrap();
     let mut g = GswRs::new_without_canvas(request).unwrap();
-    g.version = 24;
+    g.framed_stream = true;
     g.live = true;
     // Feed accepted records directly: no executor or GL is needed for advisory storage.
     g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap());
@@ -229,7 +241,7 @@ pub fn protocol21_preview_grant_checks_run_before_gl() {
         let spans = wire::split_records(data, 24).unwrap();
         let mut g = GswRs::new_without_canvas(options).unwrap();
         g.rx = data[..spans[1].offset].to_vec();
-        assert_eq!(g.live_session(g.rx.len(), 24), -1);
+        assert_eq!(g.live_session(g.rx.len(), 24.0), -1);
         assert!(g.error().starts_with("meta-schema: loading_previews"), "{}", g.error());
     }
     for bad in ["true", "null", r#"{"region":32,"page":64}"#, r#"{"page":8,"region":32}"#,
@@ -245,7 +257,7 @@ fn preview_receiver() -> (GswRs, Vec<u8>, Vec<u8>, Hash) {
     let data = include_bytes!("../../../protocol/golden-24/preview-p64-r32.rs24");
     let spans = wire::split_records(data, 24).unwrap();
     let mut g = GswRs::new_without_canvas(request).unwrap();
-    g.version = 24;
+    g.framed_stream = true;
     g.live = true;
     g.validator = Some(Validator::new(spans[0].bytes(data), 8, Options::new(24)).unwrap());
     let vp = Viewport {

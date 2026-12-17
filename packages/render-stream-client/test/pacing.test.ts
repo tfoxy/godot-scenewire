@@ -61,9 +61,9 @@ describe("pacing presets", () => {
         creditStage: pacing === "fidelity" ? "applied" : "submitted",
         creditWindow: pacing === "balanced" ? 3 : 8,
       };
-      expect(resolvePacing(pacing, 24, false)).toEqual(expected);
-      expect(resolvePacing("balanced", 24, true)).toEqual(
-        resolvePacing("fidelity", 24, false),
+      expect(resolvePacing(pacing, false)).toEqual(expected);
+      expect(resolvePacing("balanced", true)).toEqual(
+        resolvePacing("fidelity", false),
       );
       const h = setup(pacing);
       h.loop.connect();

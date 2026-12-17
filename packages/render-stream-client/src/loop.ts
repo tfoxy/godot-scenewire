@@ -89,11 +89,7 @@ import {
   type RenderStreamFrameCap,
   type RenderStreamFrameCapBounds,
 } from "./frame-cap";
-import {
-  clientHello,
-  clientProtocol,
-  type LoadingPreviewRequest,
-} from "./hello";
+import { clientHello, type LoadingPreviewRequest } from "./hello";
 import { type HintLead, HintTable } from "./hints";
 import type { LatProbe } from "./lat-probe";
 import {
@@ -275,7 +271,7 @@ export interface RenderStreamStats {
    * `viewports: false` (`surfacesSkipped`; their viewport textures draw transparent), due surfaces
    * kept because nothing they draw changed (`surfacesUnchanged`), render targets held
    * (`surfacesAllocated`) and their pixels (`surfacePixels`, saturating). All 0 on a stream with
-   * no viewport surface (every protocol below /16, or a host with `GRC_VIEWPORTS=off`). */
+   * no viewport surfaces, for example when the host sets `GRC_VIEWPORTS=off`. */
   surfacesRendered?: number;
   surfacesSkipped?: number;
   surfacesUnchanged?: number;
@@ -1025,10 +1021,10 @@ export class StreamLoop {
   private resolveCredit() {
     return this.pacing === null
       ? {
-          creditWindow: this.o.creditWindow ?? (this.protocol() >= 18 ? 8 : 2),
+          creditWindow: this.o.creditWindow ?? 8,
           creditStage: this.o.creditStage ?? DEFAULT_CREDIT_STAGE,
         }
-      : resolvePacing(this.pacing, this.protocol(), this.fellBack);
+      : resolvePacing(this.pacing, this.fellBack);
   }
 
   contextLost(): void {
@@ -1283,7 +1279,7 @@ export class StreamLoop {
     };
     this.conn = conn;
     this.firstFrameSent = false;
-    const protocol = this.protocol();
+    const protocol = this.endpoint.protocol;
     try {
       core.beginConnection(protocol);
     } catch (e) {
@@ -1333,7 +1329,7 @@ export class StreamLoop {
     this.send(
       clientHello(
         {
-          protocol: this.protocol(),
+          protocol: this.endpoint.protocol,
           creditWindow: credit.creditWindow,
           creditStage: this.creditStage,
           token: this.endpoint.token,
@@ -1372,16 +1368,6 @@ export class StreamLoop {
         this.contextLost();
       else throw e;
     }
-  }
-
-  private protocol() {
-    return clientProtocol(
-      this.endpoint.protocol,
-      this.ext?.request,
-      this.hints !== null,
-      this.o.clientTweens,
-      this.o.clientFlipbooks,
-    );
   }
 
   private send(message: Record<string, unknown>): void {

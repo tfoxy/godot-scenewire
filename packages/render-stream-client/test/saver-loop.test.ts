@@ -70,12 +70,10 @@ const NULL_SAVER = {
 
 describe("saver loop integration", () => {
   it("uses fidelity credit without a starvation trial", () => {
-    expect(resolvePacing("saver", 24, false)).toEqual(
-      resolvePacing("fidelity", 24, false),
+    expect(resolvePacing("saver", false)).toEqual(
+      resolvePacing("fidelity", false),
     );
-    expect(resolvePacing("saver", 24, true)).toEqual(
-      resolvePacing("saver", 24, false),
-    );
+    expect(resolvePacing("saver", true)).toEqual(resolvePacing("saver", false));
     const h = setup("saver");
     h.loop.connect();
     h.last().on.open();

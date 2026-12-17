@@ -37,19 +37,19 @@ describe("loading placeholder core options", () => {
 
 describe("loading previews", () => {
   it("normalizes partial sizes and passes the preview request to the core", () => {
-    expect(loadingPreviewRequest(24, "preview")).toEqual({
+    expect(loadingPreviewRequest("preview")).toEqual({
       page: 64,
       region: 32,
     });
-    expect(loadingPreviewRequest(24, "preview", { region: 0 })).toEqual({
+    expect(loadingPreviewRequest("preview", { region: 0 })).toEqual({
       page: 64,
       region: 0,
     });
-    expect(loadingPreviewRequest(24, "preview", { page: 16 })).toEqual({
+    expect(loadingPreviewRequest("preview", { page: 16 })).toEqual({
       page: 16,
       region: 32,
     });
-    expect(loadingPreviewRequest(24, "none")).toBeUndefined();
+    expect(loadingPreviewRequest("none")).toBeUndefined();
     const opts = JSON.parse(
       coreStartOptions(24, true, false, false, false, true, 1, "preview"),
     );
@@ -69,13 +69,13 @@ describe("loading previews", () => {
       { region: null },
       { page: 16, extra: true },
     ]) {
-      expect(() =>
-        loadingPreviewRequest(24, "preview", invalid as never),
-      ).toThrow(/loadingPreview/);
+      expect(() => loadingPreviewRequest("preview", invalid as never)).toThrow(
+        /loadingPreview/,
+      );
     }
     for (const page of [16, 32, 64] as const)
       for (const region of [0, 16, 32] as const) {
-        expect(loadingPreviewRequest(24, "preview", { page, region })).toEqual({
+        expect(loadingPreviewRequest("preview", { page, region })).toEqual({
           page,
           region,
         });

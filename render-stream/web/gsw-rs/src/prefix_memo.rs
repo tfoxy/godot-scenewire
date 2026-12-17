@@ -126,7 +126,7 @@ pub(crate) mod tests {
         let bytes = include_bytes!("../../../protocol/golden-24/sha256/e65a0caf1a46175e39e501f3000016c9b56958648fda140874f93c9fcbd03fa9.grt");
         let hash = wire::sha256(bytes);
         let mut g = receiver("{}");
-        g.version = 8;
+        g.framed_stream = true;
         g.set_prefix_memo(true);
         g.set_no_execute(true);
         assert_eq!(g.memo_stage(&hash.to_hex()), 0);
@@ -166,7 +166,7 @@ pub(crate) mod tests {
             "memo hit starts with a lazy table"
         );
         let mut baseline = receiver("{}");
-        baseline.version = 8;
+        baseline.framed_stream = true;
         assert_eq!(stage(&mut baseline, bytes, &hash), 0);
         provide(&mut baseline, hash);
         assert_eq!(g.payload_verify_json(), baseline.payload_verify_json());
@@ -186,7 +186,7 @@ pub(crate) mod tests {
         let hash = wire::sha256(bytes);
         for options in ["{}", r#"{"sabotage":["skip-payload-hash"]}"#] {
             let mut g = receiver(options);
-            g.version = 8;
+            g.framed_stream = true;
             g.set_prefix_memo(true);
             assert_eq!(stage(&mut g, bytes, &hash), 0);
             assert!(

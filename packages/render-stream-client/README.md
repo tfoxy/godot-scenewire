@@ -34,18 +34,20 @@ evictions across connections.
 On a normal WebGL2 canvas, set `measureGpuLag: true` to collect the same fence stats while drawing
 through pending fences. The option defaults to `false` and works on the main thread and in the worker.
 
-`clientTweens: true` opts into local playback of announced Godot tweens (protocol 17 or later).
+`clientTweens: true` opts into local playback of announced Godot tweens, including material
+parameters.
 `loadingPlaceholder: "none"` omits draws whose CanvasTexture diffuse or named material sampler
 has a pending image payload, until that payload arrives. The default, `"white"`, preserves the
 white texture fallback; direct image draws already skip missing payloads. Unset sampler hints,
 freed or unset diffuse textures, and untextured primitives keep their usual appearance. This
 option is client-local and requires no host grant or protocol change.
 
-`loadingPlaceholder: "preview"` requires protocol 21 and an equal host grant. Pending plain images,
-CanvasTexture diffuse textures and named material samplers draw their loading preview with linear
-filtering, or stay omitted until a preview or full payload arrives. Region and nine-patch draws
-prefer an exact region preview, then the page preview. `loadingPreview: { page: 64, region: 32 }`
-sets the requested maximum sides in pixels (the defaults); `page` accepts 16, 32 or 64, and `region`
+`loadingPlaceholder: "preview"` requests loading previews from the host. The session grant must
+match the request. Pending plain images, CanvasTexture diffuse textures and named material
+samplers draw their loading preview with linear filtering, or stay omitted until a preview or
+full payload arrives. Region and nine-patch draws prefer an exact region preview, then the page
+preview. `loadingPreview: { page: 64, region: 32 }` sets the requested maximum sides in pixels
+using the default sizes. `page` accepts 16, 32 or 64, and `region`
 accepts 0, 16 or 32. Region 0 requests page previews only. Full pixels replace previews, and static
 subtree caches keep waiting for full pixels.
 
@@ -192,16 +194,16 @@ in a trace that includes the worker thread.
 
 ## Pacing
 
-`pacing` selects credit settings and, for saver, client presentation slots. It changes
-neither the wire format nor the host. `fidelity` matches the defaults: `applied`, with window 8
-at protocol /18 and later, else 2. Leave `pacing` out to keep the existing credit-knob behaviour.
+`pacing` selects credit settings and, for `saver`, client presentation slots. With `pacing`
+omitted, you can set `creditWindow` directly to an integer from 1 through 8. The default window
+is 8 and the default credit stage is `applied`.
 
-| Preset                    | Protocol /18 and later | Below /18 (including /16–17) |
-| ------------------------- | ---------------------- | ---------------------------- |
-| `fidelity` (default)      | `applied`, window 8    | `applied`, window 2          |
-| `saver`                   | `applied`, window 8    | `applied`, window 2          |
-| `balanced` trial          | `submitted`, window 3  | `submitted`, window 2        |
-| `balanced` after fallback | `applied`, window 8    | `applied`, window 2          |
+| Preset                    | Credit request        |
+| ------------------------- | --------------------- |
+| `fidelity` (default)      | `applied`, window 8   |
+| `saver`                   | `applied`, window 8   |
+| `balanced` trial          | `submitted`, window 3 |
+| `balanced` after fallback | `applied`, window 8   |
 
 Choose `balanced` for short round trips, such as the same machine or a LAN: it can save sends
 while keeping draws and content age about unchanged. At `submitted`, the client returns credit
@@ -210,8 +212,7 @@ yet drawn. On slower networks that bound costs draws; balanced detects starvatio
 to fidelity by itself, so the first few seconds of such a connection draw fewer frames until the
 trial trips. A host that publishes faster than the viewer's display makes content fresher only
 under fidelity: with balanced's bound on undrawn transactions, the extra host frames are not drawn
-sooner. The mapping uses each connection's effective protocol at its hello. The
-session grants the window; the requested value is not a guarantee.
+sooner. The host grants a window up to the requested size when it receives the hello.
 
 ```ts
 const client = createRenderStreamClient({

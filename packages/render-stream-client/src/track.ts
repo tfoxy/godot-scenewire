@@ -351,7 +351,7 @@ function resolve(endpoint: TrackEndpoint, o: OpenTrackOptions): Resolved {
     url: endpoint.url,
     resourceBase: "",
     token: null,
-    protocol: 13,
+    protocol: 24,
     ...(endpoint.webTransport ? { webTransport: endpoint.webTransport } : {}),
   });
   const hello = (credential: string): string =>
