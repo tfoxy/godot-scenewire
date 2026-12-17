@@ -826,7 +826,7 @@ endif()
 # strict and skip; the configurable caps. The walk itself runs only inside Godot (run-gate8.sh g8a).
 # G8r: adopted textures and meshes equal created ones but for origin and adopted_content, the
 # refinement to current, the hook log's adopt lines, GRC_ADOPT_FAULT parsing.
-add_executable(rs_adopt_test test/rs_adopt_test.cpp src/rs_adopt.cpp src/rs_reload.cpp src/rs_warm.cpp src/iface.cpp
+add_executable(rs_adopt_test test/rs_adopt_test.cpp ${GRC_ADOPT_SOURCES} src/rs_reload.cpp src/rs_warm.cpp src/iface.cpp
   src/rs_canvas_texture_derive.cpp src/rs_canvas_texture_resolver.cpp src/rs_canvas_texture_resolver_gd.cpp
   ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp
   src/rs_sha256.cpp src/rs2_diff.cpp src/rs_resource_log.cpp src/rs_texture_worker.cpp

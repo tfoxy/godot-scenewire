@@ -5,11 +5,31 @@ import os
 import re
 import unittest
 
-SOURCE = Path(os.environ.get('RS_ADOPT_SOURCE', str(Path(__file__).resolve().parents[1] / 'src/rs_adopt.cpp'))).read_text()
+override = os.environ.get('RS_ADOPT_SOURCE')
+if override is not None:
+    SOURCE = HOOK_SOURCE = Path(override).read_text()
+    HOOK_END = 'void *scene_tree()'
+else:
+    directory = Path(__file__).resolve().parents[1] / 'src'
+    pieces = (
+        'rs_adopt_internal.h',
+        'rs_adopt_state.cpp',
+        'rs_adopt.cpp',
+        'rs_adopt_census.cpp',
+        'rs_adopt_textures.cpp',
+        'rs_adopt_resources.cpp',
+        'rs_adopt_materials.cpp',
+        'rs_adopt_particles.cpp',
+        'rs_adopt_nodes.cpp',
+    )
+    sources = {name: (directory / name).read_text() for name in pieces}
+    SOURCE = '\n'.join(sources.values())
+    HOOK_SOURCE = sources['rs_adopt_materials.cpp']
+    HOOK_END = 'void node_map_connect() {'
 
 class ReentrySource(unittest.TestCase):
     def test_hook_only_inserts_under_existing_lock_when_tag_on_and_not_sabotaged(self):
-        hook = SOURCE.split('void node_added_call(', 1)[1].split('void *scene_tree()', 1)[0]
+        hook = HOOK_SOURCE.split('void node_added_call(', 1)[1].split(HOOK_END, 1)[0]
         self.assertRegex(hook, r'std::lock_guard<std::mutex> lock\(g_node_mutex\);\s*'
                          r'g_item_nodes\[rid\] = id;\s*'
                          r'if \(g_tag_active.load\(std::memory_order_seq_cst\) && !g_tag_no_reentry\) '

@@ -29,6 +29,17 @@ set(GRC_ENTRY_SOURCES
   src/entry_finish.cpp
 )
 
+set(GRC_ADOPT_SOURCES
+  src/rs_adopt_state.cpp
+  src/rs_adopt.cpp
+  src/rs_adopt_census.cpp
+  src/rs_adopt_textures.cpp
+  src/rs_adopt_resources.cpp
+  src/rs_adopt_materials.cpp
+  src/rs_adopt_particles.cpp
+  src/rs_adopt_nodes.cpp
+)
+
 set(GRC_CAPTURE_SOURCES
   src/audio_driver_probe.cpp
   src/audio_driver_hook.cpp
@@ -44,7 +55,7 @@ set(GRC_CAPTURE_SOURCES
   src/report.cpp
   src/rs2_codec.cpp
   src/rs2_diff.cpp
-  src/rs_adopt.cpp
+  ${GRC_ADOPT_SOURCES}
   src/rs_basis_encode.cpp
   src/rs_texture_basis.cpp
   src/rs_canvas_texture_derive.cpp

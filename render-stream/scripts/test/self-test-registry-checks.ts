@@ -44,6 +44,17 @@ function expect(ok: boolean, what: string): void {
   }
 }
 
+function readAdoptSources(dir: string): string {
+  return readdirSync(dir)
+    .filter(
+      (name) =>
+        /^rs_adopt.*\.cpp$/.test(name) || name === "rs_adopt_internal.h",
+    )
+    .sort()
+    .map((name) => readFileSync(join(dir, name), "utf8"))
+    .join("\n");
+}
+
 // The seven families every non-/16 registry.json reports (VS2: `viewport` only when live).
 const families = Object.keys(REGISTRY_CREATE_HOOKS).filter(
   (f) => f !== "viewport",
@@ -614,10 +625,7 @@ expect(
       ),
       `hook_${h} records into the registry`,
     );
-  const adopt = readFileSync(
-    join(here, "../../capture/src/rs_adopt.cpp"),
-    "utf8",
-  );
+  const adopt = readAdoptSources(join(here, "../../capture/src"));
   expect(
     /hooks_adopt_canvas_texture\(rid, c\.diffuse, c\.normal, c\.specular, c\.filter, c\.repeat\)/.test(
       adopt,
@@ -738,10 +746,7 @@ expect(
   has("material_set_shader", "materialize(shader.id, rs::RefKind::Shader)");
   has("material_set_param", "registry_param(material.id");
   has("set_material", "materialize(material.id, rs::RefKind::Material)");
-  const adopt = readFileSync(
-    join(here, "../../capture/src/rs_adopt.cpp"),
-    "utf8",
-  );
+  const adopt = readAdoptSources(join(here, "../../capture/src"));
   expect(
     adopt.includes("take_pending_material_refs()"),
     "LAR3: the adoption drains take_pending_material_refs()",
@@ -788,7 +793,7 @@ expect(
 {
   const here = dirname(fileURLToPath(import.meta.url));
   const dir = join(here, "../../capture/src");
-  const adopt = readFileSync(join(dir, "rs_adopt.cpp"), "utf8");
+  const adopt = readAdoptSources(dir);
   for (const gone of [
     "g_pta.duplicate",
     "hooks_internal_material",
@@ -846,7 +851,7 @@ expect(
 {
   const here = dirname(fileURLToPath(import.meta.url));
   const dir = join(here, "../../capture/src");
-  const adopt = readFileSync(join(dir, "rs_adopt.cpp"), "utf8");
+  const adopt = readAdoptSources(dir);
   for (const gone of [
     "get_amount",
     "adopt_particles_note_draw",
@@ -874,7 +879,7 @@ expect(
 {
   const here = dirname(fileURLToPath(import.meta.url));
   const dir = join(here, "../../capture/src");
-  const adopt = readFileSync(join(dir, "rs_adopt.cpp"), "utf8");
+  const adopt = readAdoptSources(dir);
   for (const gone of [
     "g_res_refused_textures",
     "g_res_refused_meshes",

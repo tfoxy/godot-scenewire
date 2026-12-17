@@ -381,8 +381,10 @@ source('entry_frame.cpp', [
  ('    g_live.hub->on_frame_shared(frame, monotonic_ns(), shared, publish_epoch, snapshot_ns);',
   '    g_live.hub->on_frame_shared(frame, monotonic_ns(), shared, publish_epoch, snapshot_ns);\n    if (shared) hitch::published = true;'),
 ])
-source('rs_adopt.cpp', [
+source('rs_adopt_resources.cpp', [
  ('bool materialize(std::uint64_t rid, RefKind ref) {', 'bool materialize(std::uint64_t rid, RefKind ref) {\n  hitch::Span hitch_materialize("materialize");'),
+])
+source('rs_adopt_internal.h', [
  ('  g_iface.object_method_bind_ptrcall(g_bind[id], instance, args, ret);', r'''  const bool measured = hitch::active &&
       (id == kRsTexture2dGet || id == kRsMultimeshGetBuffer || id == kRsMeshGetSurface || id == kRsShaderGetCode || id == kRsMaterialGetParam);
   const auto start = hitch::now();
@@ -409,8 +411,13 @@ source('rs_adopt.cpp', [
     }
     hitch::row(id == kRsTexture2dGet ? "readback-texture" : id == kRsMultimeshGetBuffer ? "readback-multimesh" : id == kRsShaderGetCode ? "readback-shader" : id == kRsMaterialGetParam ? "readback-material" : "readback-mesh", start, end, bytes > 0 ? bytes : 0);
   }'''),
+])
+source('rs_adopt_textures.cpp', [
  ('    surfaces.push_back(a);', '    surfaces.push_back(a);\n    if (hitch::active) hitch::row("mesh-bytes", hitch::now(), hitch::now(), a.vertex_bytes + a.attribute_bytes + a.skin_bytes + a.index_bytes);'),
 ])
+for piece in (cap/'src').glob('rs_adopt*.cpp'):
+    if piece.name not in ('rs_adopt_resources.cpp', 'rs_adopt_textures.cpp'):
+        (out/piece.name).write_bytes(piece.read_bytes())
 cmake = f'''cmake_minimum_required(VERSION 3.22)
 project(late_attach_hitch LANGUAGES C CXX)
 add_subdirectory("{cap}" capture)
@@ -419,8 +426,8 @@ set(profile_sources)
 foreach(source IN LISTS sources)
   if(source STREQUAL "src/entry_frame.cpp")
     list(APPEND profile_sources "{out}/entry_frame.cpp")
-  elseif(source STREQUAL "src/rs_adopt.cpp")
-    list(APPEND profile_sources "{out}/rs_adopt.cpp")
+  elseif(source MATCHES "^src/(rs_adopt[a-z_]*[.]cpp)$")
+    list(APPEND profile_sources "{out}/${{CMAKE_MATCH_1}}")
   else()
     list(APPEND profile_sources "{cap}/${{source}}")
   endif()

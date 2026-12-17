@@ -463,6 +463,7 @@
       "why": "Gate 8 adoption, texture decode and late-arm registry policy and their capture tests. The call sites in entry.cpp and hooks.cpp retain full reach.",
       "paths": [
         "render-stream/capture/src/rs_adopt.*",
+        "render-stream/capture/src/rs_adopt_*",
         "render-stream/capture/src/rs_texture_decode.*",
         "render-stream/capture/src/rs_gate8_policy.*",
         "render-stream/capture/test/rs_gate8_policy_test.cpp",
