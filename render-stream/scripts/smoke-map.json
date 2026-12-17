@@ -1435,8 +1435,7 @@
         "render-stream/scripts/lib/capture-memory-report.py",
         "render-stream/scripts/lib/attach-probe.gd",
         "render-stream/scripts/lib/late-attach-hitch.py",
-        "render-stream/scripts/lib/make-rearm-textures.py",
-        "render-stream/scripts/lib/probe-client-payloads.ts"
+        "render-stream/scripts/lib/make-rearm-textures.py"
       ],
       "reach": ["none"],
       "exclusive": true
