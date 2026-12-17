@@ -768,7 +768,8 @@ struct PresentationState {
   RootSizePolicy policy = RootSizePolicy::Observe;
   std::array<std::int32_t, 2> size{};
   std::optional<PresentationRequest> pending;
-} g_presentation;
+};
+PresentationState g_presentation;
 
 // GRC_SHADER_POLICY, read at arm: unset or empty is `source`.
 bool parse_shader_policy(const char *value, rs2::ShaderPolicy *out) {
@@ -1619,7 +1620,8 @@ struct ApiArmInfo {
   uint64_t frame = 0;
   double ms = 0;
   uint64_t published = 0;
-} g_api_arm;
+};
+ApiArmInfo g_api_arm;
 // LS3: the disarm's steps, advanced once a frame callback (api_teardown_advance).
 enum class TeardownStep { Idle, Workers, Encoders, Finish, Sinks, Linger, Release };
 struct ApiTeardown {
@@ -1644,7 +1646,8 @@ struct ApiTeardown {
   std::vector<Callback> top;
   std::string callback_phase;
 #endif
-} g_api_teardown;
+};
+ApiTeardown g_api_teardown;
 #if SCENEWIRE_DEV_PATHS
 void api_evidence();
 #endif
