@@ -35,6 +35,9 @@ extends Node2D
 ##                                tagged as a game would (every other one in group scale_tagged,
 ##                                meta scale_tag "n<i>" and scale_slot <i>): items whose identity the
 ##                                capture resolves
+##   RS_SCALE_NODE_MATERIALS [0]  how many initial ColorRects get their own ShaderMaterial with tint
+##                                and RS_SCALE_PARAMS float uniforms; every other one also gets a
+##                                shader with an instance uniform and a per-item value
 ##   RS_SCALE_NODE_BURST [0] at RS_SCALE_NODE_BURST_FRAME [warmup + 30]  that many more such nodes
 ##                                added in one frame (a screen load)
 ##   RS_SCALE_NODE_CHURN [0]      such nodes added, and as many of the oldest freed, every frame
@@ -208,7 +211,7 @@ func _ready() -> void:
 		_node_root = Node2D.new()
 		_node_root.name = "Nodes"
 		add_child(_node_root)
-		_add_nodes(n_nodes)
+		_add_nodes(n_nodes, _env_int("RS_SCALE_NODE_MATERIALS", 0), n_params)
 
 	for i: int in n_textures:
 		var image: Image = Image.create_empty(tex_w, tex_h, false, Image.FORMAT_RGBA8)
@@ -221,11 +224,7 @@ func _ready() -> void:
 
 	for s: int in n_shaders:
 		var shader: RID = RenderingServer.shader_create()
-		var code: String = "shader_type canvas_item;\nuniform vec4 tint : source_color = vec4(1.0);\n"
-		for q: int in n_params:
-			code += "uniform float particle_param_%02d = 0.0;\n" % q
-		code += "void fragment() {\n\tCOLOR *= tint * %d.0 / %d.0;\n}\n" % [s + 1, s + 1]
-		RenderingServer.shader_set_code(shader, code)
+		RenderingServer.shader_set_code(shader, _shader_code(s, n_params))
 		_shaders.append(shader)
 	for m: int in n_materials:
 		var material: RID = RenderingServer.material_create()
@@ -497,7 +496,17 @@ func _viewer_step() -> void:
 			_viewer = null
 
 
-func _add_nodes(count: int) -> void:
+func _shader_code(index: int, params: int, has_instance_uniform: bool = false) -> String:
+	var code: String = "shader_type canvas_item;\nuniform vec4 tint : source_color = vec4(1.0);\n"
+	for q: int in params:
+		code += "uniform float particle_param_%02d = 0.0;\n" % q
+	if has_instance_uniform:
+		code += "instance uniform float instance_gain = 1.0;\n"
+	var tint: String = "tint * instance_gain" if has_instance_uniform else "tint"
+	return code + "void fragment() {\n\tCOLOR *= %s * %d.0 / %d.0;\n}\n" % [tint, index + 1, index + 1]
+
+
+func _add_nodes(count: int, materials: int = 0, params: int = 0) -> void:
 	for k: int in count:
 		var i: int = _node_serial
 		_node_serial += 1
@@ -510,6 +519,18 @@ func _add_nodes(count: int) -> void:
 		if i % 2 == 0:
 			rect.add_to_group("scale_tagged")
 		_node_root.add_child(rect)
+		if k < materials:
+			var has_instance_uniform: bool = k % 2 == 1
+			var shader := Shader.new()
+			shader.code = _shader_code(k, params, has_instance_uniform)
+			var material := ShaderMaterial.new()
+			material.shader = shader
+			material.set_shader_parameter("tint", Color8(255, k & 255, 200, 255))
+			for q: int in params:
+				material.set_shader_parameter("particle_param_%02d" % q, float(q + k))
+			rect.material = material
+			if has_instance_uniform:
+				rect.set_instance_shader_parameter("instance_gain", 0.5)
 
 
 func _report() -> void:

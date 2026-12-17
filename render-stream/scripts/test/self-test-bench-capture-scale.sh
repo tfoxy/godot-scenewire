@@ -31,15 +31,17 @@ check_env() {
 	capture_scale_env fixture_env "$T/leg" "$armed" "$mode" 241 /fixture/capture.gdextension /fixture/cal.json 12345 "$@"
 	env -i "${fixture_env[@]}" bash -c '
 		set -u
-		[[ "$RS_FIXTURE_ARM" = born && "$RS_FIXTURE_QUIT_FRAME" = 241 && "$RS_SCALE_REPORT" = "$1/scale-report.json" ]] || exit 1
+		[[ "$RS_FIXTURE_QUIT_FRAME" = 241 && "$RS_SCALE_REPORT" = "$1/scale-report.json" ]] || exit 1
 		eval "$2"
 	' bash "$T/leg" "$assertion"
 }
 check "unarmed environment has no capture settings" check_env 0 file '
-	[[ -z "${!GRC_*}" ]]
+	[[ "$RS_FIXTURE_ARM" = born && -z "${!GRC_*}" && -z "${!RS_SCALE_NODE*}" ]]
 '
 check "armed file environment has the file sink and store" check_env 1 file '
-	[[ "$GRC_EXTENSION" = /fixture/capture.gdextension && "$GRC_CALIBRATION" = /fixture/cal.json &&
+	[[ "$RS_FIXTURE_ARM" = born && ! -v RS_FIXTURE_ARM_FRAME && ! -v GRC_ADOPT_FRAME_BUDGET_US &&
+		! -v RS_SCALE_NODES && ! -v RS_SCALE_NODE_MATERIALS && ! -v RS_SCALE_REDRAWS && ! -v RS_SCALE_PARAMS &&
+		"$GRC_EXTENSION" = /fixture/capture.gdextension && "$GRC_CALIBRATION" = /fixture/cal.json &&
 		"$GRC_MODE" = arm && "$GRC_EVIDENCE_DIR" = "$1/evidence" && "$GRC_STREAM_VERSION" = 24 &&
 		"$GRC_ADOPT" = arm && "$GRC_UNKNOWN_ITEM" = skip && "$GRC_TEXTURE_DECODE" = engine &&
 		"$GRC_TEXTURE_WORKERS" = 2 && "$GRC_ROOT_SIZE" = presentation:1920x1080 &&
@@ -47,12 +49,18 @@ check "armed file environment has the file sink and store" check_env 1 file '
 		! -v GRC_LIVE_LISTEN ]]
 '
 check "armed live environment has a listener and no file sink" check_env 1 live '
-	[[ "$GRC_MODE" = arm && "$GRC_LIVE_LISTEN" = 127.0.0.1:12345 &&
+	[[ "$RS_FIXTURE_ARM" = born && "$GRC_MODE" = arm && "$GRC_LIVE_LISTEN" = 127.0.0.1:12345 &&
 		! -v GRC_STREAM_PATCH_OUT && ! -v GRC_RESOURCE_STORE_DIR ]]
 '
 check "armed overrides win over defaults" check_env 1 file '
 	[[ "$GRC_TEXTURE_WORKERS" = sync && "$GRC_RESOURCE_STORE_DIR" = "/store with spaces" ]]
 ' GRC_TEXTURE_WORKERS=sync "GRC_RESOURCE_STORE_DIR=/store with spaces"
+check "late-arm overrides set the adoption fixture environment" check_env 1 file '
+	[[ "$RS_FIXTURE_ARM" = late && "$RS_FIXTURE_ARM_FRAME" = 12 && "$RS_SCALE_NODES" = 10 &&
+		"$RS_SCALE_REDRAWS" = 20 && "$RS_SCALE_NODE_MATERIALS" = 4 && "$RS_SCALE_PARAMS" = 8 &&
+		"$GRC_ADOPT_FRAME_BUDGET_US" = 1000000 && "$GRC_ADOPT" = arm && "$GRC_TEXTURE_WORKERS" = sync ]]
+' RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME=12 RS_SCALE_NODES=10 RS_SCALE_REDRAWS=20 \
+	RS_SCALE_NODE_MATERIALS=4 RS_SCALE_PARAMS=8 GRC_ADOPT_FRAME_BUDGET_US=1000000 GRC_TEXTURE_WORKERS=sync
 check "unarmed also gets overrides" check_env 0 file '
 	[[ "$RS_SCALE_RESOURCE_CHURN" = 1 && "$GRC_TEXTURE_WORKERS" = sync ]]
 ' RS_SCALE_RESOURCE_CHURN=1 GRC_TEXTURE_WORKERS=sync

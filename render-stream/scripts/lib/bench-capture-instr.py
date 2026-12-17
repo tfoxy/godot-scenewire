@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter, defaultdict
 from decimal import Decimal
+from fnmatch import fnmatchcase
 from fractions import Fraction
 import hashlib
 import json
@@ -21,6 +22,7 @@ HOOK_ENTRY = re.compile(r"(?:^|::)AttachmentThunk<(.+)>::call\(")
 TEXTURE_CREATE_HOOK = re.compile(r"\bhook_texture_2d_create\b")
 MIN_ENTRY_SHARE = Fraction("0.005")
 UNRESOLVED_OBJECTS = ("", "???")
+SOURCE_ITEMS = {"src:rs_adopt": "rs_adopt*"}
 
 
 def expand_name(value, names):
@@ -52,12 +54,14 @@ def entry_groups(entry_points):
 def parse_profile(path, library):
     objects = {}
     functions = {}
+    files = {}
     self_cost = Counter()
+    source_cost = Counter()
     call_cost = Counter()
     entry_points = Counter()
     unresolved_incoming = {}
     unresolved_outgoing = defaultdict(list)
-    obj = name = ""
+    obj = name = source = ""
     callee_obj = callee_name = None
     pending_call = False
     total_self = 0
@@ -103,6 +107,11 @@ def parse_profile(path, library):
                     name = normalize(name)
             elif line.startswith("cfn="):
                 callee_name = expand_name(line[4:], functions)
+            elif line.startswith(("fl=", "fi=", "fe=")):
+                source = expand_name(line[3:], files).rsplit("/", 1)[-1]
+            elif line.startswith(("cfl=", "cfi=")):
+                # Callee directives share file IDs with the caller but leave its source active.
+                expand_name(line[4:], files)
             elif line.startswith("calls="):
                 if callee_name is None:
                     raise ValueError("Callgrind calls= record is missing its callee")
@@ -112,6 +121,8 @@ def parse_profile(path, library):
                 total_self += cost
                 if obj == library:
                     self_cost[name] += cost
+                    if source:
+                        source_cost[source] += cost
             elif line.startswith("positions:"):
                 positions = len(line.split()) - 1
             elif line.startswith("events:"):
@@ -144,6 +155,14 @@ def parse_profile(path, library):
         "ir": capture_ir,
         "entry_points": dict(sorted(entry_points.items())),
         "groups": entry_groups(entry_points),
+        "source_items": {
+            name: sum(cost for source, cost in source_cost.items() if fnmatchcase(source, pattern))
+            for name, pattern in SOURCE_ITEMS.items()
+        },
+        "top_sources": [
+            {"name": source, "self_ir": cost}
+            for source, cost in sorted(source_cost.items(), key=lambda item: (-item[1], item[0]))[:30]
+        ],
         "skipped_unknown_caller": {"arcs": skipped_arcs, "inclusive_ir": skipped_ir},
         "unresolved_callers": {
             "capture_local": local_callers,
@@ -209,7 +228,51 @@ def top_functions(functions):
     return [{"name": name, **functions[name]} for name in names[:30]]
 
 
-def collect_run(run_dir, library, frames):
+def collect_adoption(stream, settings):
+    adoption = stream.get("gate8", {}).get("adopt_stats")
+    require(adoption is not None, "capture result has no stream.gate8.adopt_stats")
+    require(adoption["ran"] is True and adoption["error"] is None,
+            f"adoption refused (ran={adoption['ran']!r}, error={adoption['error']!r})")
+    scene = settings["scene"]
+    items = adoption["items"]
+    require(type(items) is int and items >= scene["nodes"],
+            f"adopted item count {items!r}, expected at least {scene['nodes']}")
+    resources = adoption["resources"]
+    for name in ("textures", "meshes"):
+        require(positive_int(resources[name]), f"no lazily adopted {name} (count={resources[name]!r})")
+    # Each material uses its own shader with a tint and the configured floats.
+    # Every other material also has one non-default instance uniform on its item.
+    materials = scene["node_materials"]
+    expected = {"shader_materials": materials, "shaders": materials,
+                "params": materials * (scene["params"] + 1), "instance_params": materials // 2}
+    resolved = adoption["material_adoption"]
+    for name, count in expected.items():
+        require(type(resolved[name]) is int and resolved[name] == count,
+                f"adopted {name} count {resolved[name]!r}, expected {count}")
+    for counters, names in (
+        (resources, ("textures_refused", "meshes_refused")),
+        (resolved, ("materials_refused", "shaders_refused", "shaders_include_refused")),
+    ):
+        for name in names:
+            require(type(counters[name]) is int and counters[name] == 0,
+                    f"adoption refused resources ({name}={counters[name]!r})")
+    staged = adoption["staged"]
+    require(staged["budget_us"] == settings["adopt_frame_budget_us"],
+            f"unexpected adoption frame budget: {staged['budget_us']!r} us")
+    require(staged["frames_to_drain"] == 1 and staged["pending"] == 0,
+            f"adoption did not drain in the arm frame "
+            f"(frames_to_drain={staged['frames_to_drain']!r}, pending={staged['pending']!r})")
+    return {
+        "items": items,
+        "items_with_materials": adoption["materials"],
+        "textures": resources["textures"],
+        "meshes": resources["meshes"],
+        **{name: resolved[name] for name in expected},
+        "staged": staged,
+    }
+
+
+def collect_run(run_dir, library, frames, settings):
     evidence = run_dir / "evidence"
     require((evidence / "armed.marker").is_file(), "capture did not arm (no armed.marker)")
     capture = read_json(evidence / "result.json")
@@ -224,8 +287,11 @@ def collect_run(run_dir, library, frames):
     coalesced = stream.get("texture_workers", {}).get("coalesced", 0)
     require(type(coalesced) is int and coalesced >= 0, f"invalid coalesced count: {coalesced!r}")
     callbacks = read_json(evidence / "perf.json")["histograms"]["frame_callback_us"]["count"]
-    require(type(callbacks) is int and callbacks == frames,
-            f"frame callback count {callbacks!r}, expected {frames}")
+    # The loader arms in _process before the capture callback of frame K. The callback also runs
+    # on the quit frame, so late arm counts K through frames inclusive (frames - K + 1).
+    expected_callbacks = frames if settings["arm_frame"] is None else frames - settings["arm_frame"] + 1
+    require(type(callbacks) is int and callbacks == expected_callbacks,
+            f"frame callback count {callbacks!r}, expected {expected_callbacks}")
     intervals = read_json(run_dir / "scale-report.json")["frames"]
     # The fixture starts measuring intervals after taking its frame 121 timestamp.
     require(type(intervals) is int and intervals == frames - 121,
@@ -235,9 +301,19 @@ def collect_run(run_dir, library, frames):
     store = run_dir / "store"
     require(store.is_dir() and any(file.is_file() and file.stat().st_size > 0
                                    for file in store.rglob("*")), "resource store was not written")
+    adoption = None
+    if settings["workload"] == "adopt":
+        # The synchronous patch sink writes one transaction per callback unless publication is
+        # held. Pending adoption on the arm frame suppresses that frame's transaction.
+        require(transactions == expected_callbacks,
+                f"adopt stream transaction count {transactions}, expected {expected_callbacks}")
+        adoption = collect_adoption(stream, settings)
     profile = parse_profile(run_dir / "callgrind.out", library)
+    if adoption is not None:
+        require(profile["source_items"]["src:rs_adopt"] > 0, "adoption source Ir (src:rs_adopt) is zero")
     return {
         **profile,
+        "adoption": adoption,
         "top_functions": top_functions(profile["functions"]),
         "frames": callbacks,
         "intervals": intervals,
@@ -257,20 +333,20 @@ def record_failure(run_dir, run, error):
     return 1
 
 
-def check_library(run_dir, extension, library, library_sha256):
+def check_library(run_dir, extension, library, library_sha256, settings):
     try:
         verify_library(extension, library, library_sha256, "before")
     except ValueError as error:
-        return record_failure(run_dir, {"run": run_dir.name, "wall_s": 0, "exit_code": 1}, error)
+        return record_failure(run_dir, {"run": run_dir.name, "wall_s": 0, "exit_code": 1, **settings}, error)
     return 0
 
 
-def record(run_dir, extension, library, library_sha256, frames, exit_code, wall_s):
-    run = {"run": run_dir.name, "wall_s": wall_s, "exit_code": exit_code}
+def record(run_dir, extension, library, library_sha256, settings, frames, exit_code, wall_s):
+    run = {"run": run_dir.name, "wall_s": wall_s, "exit_code": exit_code, **settings}
     try:
         verify_library(extension, library, library_sha256, "after")
         require(exit_code == 0, f"Callgrind/fixture exited {exit_code}")
-        run.update(collect_run(run_dir, library, frames))
+        run.update(collect_run(run_dir, library, frames, settings))
     except (ValueError, OSError, KeyError, IndexError, TypeError) as error:
         return record_failure(run_dir, run, error)
     write_json(run_dir / "run.json", run)
@@ -334,6 +410,14 @@ def compare_items(old_runs, new_runs, threshold):
                            [run["groups"][name] for run in new_runs], threshold)
         for name in ("frame", "hooks")
     }
+    sources = {
+        name: item_verdict([run["source_items"][name] for run in old_runs],
+                           [run["source_items"][name] for run in new_runs], threshold)
+        for name in SOURCE_ITEMS
+    }
+    for item in sources.values():
+        for side in ("old", "new"):
+            item[f"{side}_share_pct"] = 100 * item[f"{side}_median_ir"] / total[f"{side}_median_ir"]
     entries = sorted({name for run in old_runs + new_runs for name in run["entry_points"]})
     minimum = Fraction(total["old_median_ir"]) * MIN_ENTRY_SHARE
     entry_points = {
@@ -341,7 +425,7 @@ def compare_items(old_runs, new_runs, threshold):
                            [run["entry_points"].get(name, 0) for run in new_runs], threshold, minimum)
         for name in entries
     }
-    return {"total": total, "groups": groups, "entry_points": entry_points}
+    return {"total": total, "groups": groups, "entry_points": entry_points, "sources": sources}
 
 
 def format_delta(item):
@@ -349,9 +433,9 @@ def format_delta(item):
     return "increase from zero" if delta is None else f"{delta:+.4f}%"
 
 
-def compare(out, old_sha, new_sha, valgrind, frames, repeats, threshold):
+def compare(out, old_sha, new_sha, valgrind, frames, repeats, threshold, settings):
     report = {"schema": "render-stream-capture-instr/1", "requested_frames": frames,
-              "repeats": repeats, "threshold_pct": float(threshold), "delta_functions": []}
+              "repeats": repeats, "threshold_pct": float(threshold), "delta_functions": [], **settings}
     runs = []
     for name, sha in (("old", old_sha), ("new", new_sha)):
         build = {"library_sha256": sha, "valgrind": valgrind, "runs": []}
@@ -368,13 +452,15 @@ def compare(out, old_sha, new_sha, valgrind, frames, repeats, threshold):
     metrics = ("transactions", "coalesced")
     counts = {run["run"]: {key: run[key] for key in metrics} for run in runs if "error" not in run}
     check = {"id": "bench-capture-instr", "passed": False, "status": "incomplete", "counts": counts}
-    profile_fields = {"entry_points", "groups", "skipped_unknown_caller", "unresolved_callers"}
+    profile_fields = {"entry_points", "groups", "skipped_unknown_caller", "unresolved_callers", "source_items"}
     if errors:
         check["detail"] = "; ".join(errors)
     elif len(runs) != 2 * repeats:
         check["detail"] = f"collected {len(runs)} runs, expected {2 * repeats}"
+    elif any(key not in run or run[key] != value for run in runs for key, value in settings.items()):
+        check["detail"] = "unequal workload settings in saved runs"
     elif any(not profile_fields <= run.keys() for run in runs):
-        check["detail"] = "missing entry-point or unresolved-caller profile data in saved runs"
+        check["detail"] = "missing entry-point, unresolved-caller or source profile data in saved runs"
     elif any(len({count[key] for count in counts.values()}) != 1 for key in metrics):
         check["detail"] = "unequal stream work: " + ", ".join(
             f"{name}={count['transactions']} transactions/{count['coalesced']} coalesced"
@@ -392,12 +478,14 @@ def compare(out, old_sha, new_sha, valgrind, frames, repeats, threshold):
         report["items"] = items
         total = items["total"]
         groups = items["groups"]
-        rows = [("total", total), *groups.items(), *items["entry_points"].items()]
+        rows = [("total", total), *groups.items(), *items["sources"].items(), *items["entry_points"].items()]
         failed = [name for name, item in rows if item["passed"] is False]
         old, new = total["old_median_ir"], total["new_median_ir"]
         status = "regression" if failed else "improvement" if new < old else "ok"
         detail = (f"total {format_delta(total)} ({new} Ir vs {old} Ir), "
                   f"frame {format_delta(groups['frame'])}, hooks {format_delta(groups['hooks'])}")
+        for name, item in items["sources"].items():
+            detail += f", {name} {format_delta(item)} ({item['new_share_pct']:.4f}% of capture Ir)"
         if failed:
             detail += "; over limit: " + ", ".join(failed)
         check.update(passed=status != "regression", status=status, ir=new, baseline_ir=old,
@@ -425,6 +513,7 @@ def main():
         command.add_argument("extension", type=Path)
         command.add_argument("library")
         command.add_argument("library_sha256")
+        command.add_argument("settings", type=json.loads)
     collect.add_argument("frames", type=int)
     collect.add_argument("exit_code", type=int)
     collect.add_argument("wall_s", type=float)
@@ -436,6 +525,7 @@ def main():
     judge.add_argument("frames", type=int)
     judge.add_argument("repeats", type=int)
     judge.add_argument("threshold", type=Decimal)
+    judge.add_argument("settings", type=json.loads)
     args = vars(parser.parse_args())
     command = args.pop("command")
     try:

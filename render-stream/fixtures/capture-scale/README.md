@@ -2,15 +2,15 @@
 
 The capture's per-frame cost at a shipped game's scale, from the stock template. A large shipped
 game's armed seat can run well below its unarmed frame rate. This scene reproduces that shape with
-nothing but RenderingServer calls, so a capture change can be timed without the game.
+raw RenderingServer calls by default, so a capture change can be timed without the game.
 `scripts/bench-capture-scale.sh` runs it unarmed and armed and judges the difference.
 
 ## Files
 
 - `project.godot`: logical 1920x1080, stretch disabled (`GRC_ROOT_SIZE=presentation:1920x1080`
   matches it), `gl_compatibility`, autoload `GrcLoader`, main scene `scale.tscn`.
-- `loader.gd`: as `gate8-adopt`'s (`RS_FIXTURE_ARM=born|late|thread`); the bench arms at birth, the
-  product's arm-at-init path.
+- `loader.gd` supports `RS_FIXTURE_ARM=born|late|thread`. With `late`,
+  `RS_FIXTURE_ARM_FRAME` sets the frame at which capture arms.
 - `scale.tscn` / `scale.gd`: the scene. It does not know about the capture.
 
 ## Scene (defaults; every count is an `RS_SCALE_*` knob, see `scale.gd`)
@@ -28,8 +28,14 @@ nothing but RenderingServer calls, so a capture change can be timed without the 
 | materials with a String parameter (unsupported param-type)                              | every other one                       |
 | `material_set_param` per frame                                                          | 8                                     |
 | items moved per frame                                                                   | 100                                   |
+| tagged ColorRects in the scene tree (`RS_SCALE_NODES`)                                  | 0                                     |
+| initial ColorRects with their own ShaderMaterial (`RS_SCALE_NODE_MATERIALS`)            | 0                                     |
 | drawing items cleared and re-recorded identically per frame (`RS_SCALE_REDRAWS`)        | 0                                     |
 | of those, re-recorded with one float changed (`RS_SCALE_REDRAW_VARY`)                   | 0                                     |
+
+Each node material uses a Shader resource with a tint and `RS_SCALE_PARAMS` float uniforms.
+Every other node material also declares an instance uniform, which the fixture sets to a
+non-default value on its ColorRect.
 
 Every mesh update carries new vertex values, so each one is a new content-addressed payload, as
 skeletal animation produces. At the quit frame the scene prints, and writes to `RS_SCALE_REPORT`,
@@ -64,3 +70,9 @@ bash render-stream/scripts/bench-capture-scale.sh \
 
 The bench holds the quiet lock exclusive per leg (a timing leg), so its numbers are rate numbers.
 Report them with the machine's load (`uptime`): the lock does not see other repositories' work.
+
+The [capture instruction-count bench](../../scripts/README.md#capture-instruction-count-bench)
+also uses this fixture. Its default `born` workload arms before the scene is created. The `adopt`
+workload arms after scene setup and sets `RS_SCALE_NODES` and `RS_SCALE_NODE_MATERIALS` so the node
+walk can adopt canvas items, shaders, materials, and their parameters. It enables
+`RS_SCALE_REDRAWS` so re-recorded draws name pre-arm textures. Mesh updates name pre-arm meshes.

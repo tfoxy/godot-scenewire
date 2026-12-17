@@ -169,23 +169,42 @@ texture preparation and file writes. It runs 241 frames by default.
 bash render-stream/scripts/bench-capture-instr.sh \
   --old /abs/old/render_stream_capture.gdextension \
   --new /abs/new/render_stream_capture.gdextension \
-  --repeats 2
+  --workload adopt --repeats 2
 ```
 
-The bench counts inclusive instructions on calls entering the capture library. For both builds,
-re-entry through a named outside object (capture → engine → capture) counts again even though the
-enclosing entry already includes its cost. The bench skips entry arcs from unresolved callers
-reached only from inside capture and reports their inclusive costs and the counts of unresolved
-callers in each class. It alternates builds and checks that every run did equal stream work. The
-verdict compares medians for the total, the frame callback, the recording hooks as a group
-(excluding texture creation), and entry points at or above the baseline share cutoff. These checks
-catch regressions that a total can mask. For each item, including the total, the limit is the larger
-of the configured threshold (1% growth by default) and three times that item's spread across
-baseline runs. `bench-capture-instr.json` records every run, the item verdicts, and the largest
-per-function changes. If supplied, `--out` must name an empty or absent directory.
+- `--workload born` (default) arms capture at startup and exercises recording as the fixture creates
+  its RenderingServer objects.
+- `--workload adopt` arms capture after the scene is populated. It adds ColorRects with shader
+  materials for the arm-time node walk. Redraws and mesh updates reference pre-arm resources to
+  exercise lazy adoption. Set `--arm-frame K` to choose the arm frame (default 12). It must satisfy
+  `8 <= K < frames - 121`.
 
-Arming at startup gives little coverage of late adoption. Cache effects, branch prediction and
-real-time frame pacing require separate timing measurements.
+The bench alternates old and new builds and requires matching workload settings, equal stream
+work, and the exact expected callback and fixture interval counts. The adoption workload also
+requires the configured node, shader material, shader, and parameter work, including instance
+parameters, plus successful lazy adoption of textures and meshes. Its fixed drain budget lets
+texture adoption finish in the arm frame, and the bench checks that the queue is empty afterward.
+
+The bench counts inclusive instructions on calls entering the capture library. The total includes
+both the outer entry and re-entry through a named outside object (capture → engine → capture).
+The outer entry's inclusive count already includes the re-entry cost. The bench skips entry arcs
+from unresolved callers reached only from inside capture and reports their inclusive costs and
+the counts of unresolved callers in each class.
+The verdict compares medians for the total, the frame callback, the recording hooks as a group
+(excluding texture creation), and entry points at or above the baseline share cutoff.
+
+Both workloads also judge `src:rs_adopt`, the self instruction count within the capture library
+attributed to source filenames matching `rs_adopt*`. Callgrind's line attribution includes inlined
+code under its original source file. For each judged item, the growth limit is the larger of the
+configured threshold (1% by default) and three times that item's spread across baseline runs.
+To measure same-build spread, pass the same extension on both sides and compute
+`(max - min) / min` across all runs for the item.
+
+`bench-capture-instr.json` records the workload and scene settings, each run, the item verdicts,
+the adoption source's share of capture instructions, the top 30 source basenames by self
+instruction count, and the largest per-function changes. If supplied, `--out` must name an empty or
+absent directory. Cache effects, branch prediction, and real-time frame pacing require separate
+timing measurements.
 
 ## Smoke tier: `validate-increment.sh`
 

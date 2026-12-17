@@ -41,7 +41,6 @@ import sys
 env = os.environ
 assert sys.argv[1:5] == ["--headless", "--fixed-fps", "60", "--path"]
 assert Path(sys.argv[5]).name == "capture-scale"
-assert env["RS_FIXTURE_ARM"] == "born"
 assert env["GRC_TEXTURE_WORKERS"] == env["GRC_FILE_WRITER"] == "sync"
 assert "GRC_LIVE_LISTEN" not in env
 extension = Path(env["GRC_EXTENSION"])
@@ -51,16 +50,23 @@ frames = int(env["RS_FIXTURE_QUIT_FRAME"])
 evidence = Path(env["GRC_EVIDENCE_DIR"])
 label = evidence.parent.name
 scenario = evidence.parent.parent.name
+adopt = scenario.startswith("adopt-") or scenario == "hidden-source"
+assert env["RS_FIXTURE_ARM"] == ("late" if adopt else "born")
+if not adopt:
+    assert not any(key in env for key in ("RS_FIXTURE_ARM_FRAME", "RS_SCALE_NODES", "RS_SCALE_REDRAWS",
+                                         "RS_SCALE_NODE_MATERIALS", "RS_SCALE_PARAMS", "GRC_ADOPT_FRAME_BUDGET_US"))
 delta = {"regression": 11, "improvement": -20, "boundary": 19}.get(case, 0)
 if case == "medians":
     delta = {"new-1": -20, "new-2": 0, "new-3": 1000}[label]
 outside_target = 1 if case == "zero" else 2
+source_growth = 10 if scenario == "hidden-source" and label.startswith("new-") else 0
 
 profile = f"""# callgrind format
 positions: line
 events: Ir
 summary: {962 + delta}
 ob=(1) /engine
+fl=(1) /engine/rs_adopt.cpp
 fn=(1) engine
 1 7
 cob=({outside_target}) {library if outside_target == 2 else '/engine'}
@@ -74,20 +80,34 @@ cfn=(4) entry_impl::helper() [clone .cold]
 calls=1 17
 * 50
 ob={library}
+fl=(2) /capture/entry.cpp
 fn=(2)
-10 {100 + delta}
+10 {90 + delta}
+cfi=(3) /capture/rs_adopt.cpp
 cfn=(5) entry_impl::helper().part.2 [clone .cold]
 calls=1 12
 * 850
++1 10
+fl=(3)
 fn=(5)
-12 791
+12 600
+fi=(4) /capture/rs_adopt.h
++1 {50 + source_growth}
+fe=(3)
++1 130
+cfl=(5) /capture/rs_adopt_mesh.cpp
 cob=(1)
 cfn=(3)
 calls=1 2
 * 59
++1 11
+fl=(2)
 fn=(4)
-17 50
+17 {10 - source_growth}
+fl=(5)
++1 40
 ob=(1)
+fl=(1)
 fn=(1)
 3 5
 """
@@ -167,6 +187,8 @@ if scenario in {"hidden-frame", "small-entry", "cutoff-entry", "entry-spread", "
     profile = "\n".join(lines) + "\n"
 if case != "truncated":
     profile += f"\ntotals: {total_self + (case == 'bad-total')}\n"
+if case == "adopt-zero-source":
+    profile = profile.replace("rs_adopt", "other")
 Path(env["FAKE_CALLGRIND_OUT"]).write_text(profile)
 
 def write_json(path, value):
@@ -181,6 +203,43 @@ stream = {
 }
 if case == "unequal-coalesced":
     stream["texture_workers"] = {"coalesced": 1}
+callbacks = frames
+if adopt:
+    arm_frame = int(env["RS_FIXTURE_ARM_FRAME"])
+    assert arm_frame == (8 if scenario == "adopt-custom-arm" else 12)
+    nodes, redraws, materials, params, budget = (
+        int(env[key]) for key in ("RS_SCALE_NODES", "RS_SCALE_REDRAWS", "RS_SCALE_NODE_MATERIALS",
+                                  "RS_SCALE_PARAMS", "GRC_ADOPT_FRAME_BUDGET_US")
+    )
+    assert nodes >= materials > 0 and redraws > 0 and params > 0 and budget > 4000
+    callbacks = frames - arm_frame + 1
+    stream["transactions"] = callbacks - (scenario == "adopt-short-transactions")
+    stream["gate8"] = {"adopt_stats": {
+        "ran": case != "adopt-refused",
+        "error": "adopt-thread" if case == "adopt-refused" else None,
+        "items": nodes - 1 if case == "adopt-shortfall" else nodes + 2,
+        "materials": materials,
+        "resources": {
+            "textures": redraws,
+            "meshes": 0 if case == "adopt-no-mesh" else 10,
+            "textures_refused": int(case == "adopt-resource-refused"),
+            "meshes_refused": 0,
+        },
+        "material_adoption": {
+            "shader_materials": materials - (case == "adopt-material-shortfall"),
+            "shaders": materials,
+            "params": materials * (params + 1),
+            "instance_params": materials // 2,
+            "materials_refused": 0,
+            "shaders_refused": 0,
+            "shaders_include_refused": 0,
+        },
+        "staged": {
+            "budget_us": budget,
+            "pending": int(case == "adopt-pending"),
+            "frames_to_drain": 2 if case == "adopt-multiframe-drain" else 1,
+        },
+    }}
 write_json(evidence / "result.json", {
     "schema": "render-stream-capture-result/1",
     "status": "refused" if case == "refused" else "armed",
@@ -189,7 +248,7 @@ write_json(evidence / "result.json", {
 write_json(evidence / "at-rest.json", {"texture_workers": "2" if case == "async" else "sync"})
 write_json(evidence / "perf.json", {
     "schema": "render-stream-capture-perf/1",
-    "histograms": {"frame_callback_us": {"count": frames - (case == "short")}},
+    "histograms": {"frame_callback_us": {"count": callbacks - (case in {"short", "adopt-short-callbacks"})}},
 })
 write_json(Path(env["RS_SCALE_REPORT"]), {"frames": frames - 121 - (case == "fixture-short")})
 Path(env["GRC_STREAM_PATCH_OUT"]).write_text("fake stream")
@@ -282,12 +341,31 @@ expect small-entry base 0 "OK:"
 expect cutoff-entry base 1 "over limit: tiny()"
 expect entry-spread base 0 "OK:" --repeats 2
 expect item-limit base 1 "over limit: hooks" --repeats 2
+expect adopt-pass base 0 "OK:" --workload adopt
+expect adopt-custom-arm base 0 "OK:" --workload adopt --arm-frame 8 --frames 130
+expect adopt-short-callbacks adopt-short-callbacks 1 "frame callback count 229, expected 230" --workload adopt
+expect adopt-short-transactions base 1 "adopt stream transaction count 229, expected 230" --workload adopt
+expect adopt-refused adopt-refused 1 "adoption refused (ran=False, error='adopt-thread')" --workload adopt
+expect adopt-shortfall adopt-shortfall 1 "adopted item count" --workload adopt
+expect adopt-no-mesh adopt-no-mesh 1 "no lazily adopted meshes" --workload adopt
+expect adopt-resource-refused adopt-resource-refused 1 "adoption refused resources (textures_refused=1)" --workload adopt
+expect adopt-material-shortfall adopt-material-shortfall 1 "adopted shader_materials count" --workload adopt
+expect adopt-pending adopt-pending 1 "frames_to_drain=1, pending=1" --workload adopt
+expect adopt-multiframe-drain adopt-multiframe-drain 1 "frames_to_drain=2, pending=0" --workload adopt
+expect adopt-zero-source adopt-zero-source 1 "adoption source Ir (src:rs_adopt) is zero" --workload adopt
+expect hidden-source base 1 "over limit: src:rs_adopt" --workload adopt
+expect low-arm-frame base 2 "--arm-frame must be an integer >= 8 and < --frames - 121" --workload adopt --arm-frame 7
+expect high-arm-frame base 2 "--arm-frame must be an integer >= 8 and < --frames - 121" --workload adopt --arm-frame 120
+expect bad-arm-frame base 2 "--arm-frame must be an integer >= 8 and < --frames - 121" --workload adopt --arm-frame 8.5
+expect born-arm-frame base 2 "--arm-frame requires --workload adopt" --arm-frame 12
+expect bad-workload base 2 "--workload must be born or adopt" --workload unknown
 
-if python3 - "$T" <<'PY'
+if python3 - "$T" "$SCRIPT_DIR/lib/bench-capture-instr.py" <<'PY'
 import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 root = Path(sys.argv[1])
@@ -330,6 +408,7 @@ assert old["ir"] == run["ir"] == 1000, run["ir"]
 assert run["entry_points"] == {"<impl>::entry()": 950, "<impl>::helper()": 50}
 assert run["skipped_unknown_caller"] == {"arcs": 0, "inclusive_ir": 0}
 assert run["frames"] == 241 and run["intervals"] == 120
+assert run["workload"] == "born" and run["arm_frame"] is None and run["adoption"] is None
 assert read("boundary")["requested_frames"] == 122
 assert read("boundary")["items"]["entry_points"]["<impl>::entry()"]["delta_pct"] == 2
 assert run["coalesced"] == 0 and run["transactions"] == 120
@@ -393,6 +472,59 @@ for name, metric, count in (("unequal-transactions", "transactions", 119),
     assert check["status"] == "incomplete" and not check["passed"]
     assert check["counts"]["new-1"][metric] == count
     assert "ir" not in read(name)["new"]
+
+adopt = read("adopt-pass")
+run = adopt["old"]["runs"][0]
+assert adopt["workload"] == run["workload"] == "adopt"
+assert adopt["arm_frame"] == run["arm_frame"] == 12
+assert adopt["scene"] == run["scene"]
+assert adopt["adopt_frame_budget_us"] == run["adopt_frame_budget_us"] == run["adoption"]["staged"]["budget_us"]
+assert run["frames"] == 230 and run["intervals"] == 120
+assert run["adoption"]["items"] >= run["scene"]["nodes"]
+assert run["adoption"]["items_with_materials"] == run["adoption"]["shader_materials"] == run["scene"]["node_materials"]
+assert run["source_items"] == {"src:rs_adopt": 831}
+assert run["top_sources"] == [
+    {"name": "rs_adopt.cpp", "self_ir": 741},
+    {"name": "entry.cpp", "self_ir": 110},
+    {"name": "rs_adopt.h", "self_ir": 50},
+    {"name": "rs_adopt_mesh.cpp", "self_ir": 40},
+]
+assert adopt["items"]["sources"]["src:rs_adopt"]["old_share_pct"] == 83.1
+assert read("adopt-custom-arm")["old"]["runs"][0]["frames"] == 123
+shortfall = json.loads((root / "adopt-material-shortfall/new-1/evidence/result.json").read_text())
+shortfall = shortfall["stream"]["gate8"]["adopt_stats"]
+assert shortfall["items"] == run["adoption"]["items"]
+assert shortfall["materials"] == run["adoption"]["items_with_materials"]
+
+hidden = read("hidden-source")["items"]
+assert hidden["total"]["passed"] and hidden["total"]["delta_pct"] == 0
+assert all(item["passed"] and item["delta_pct"] == 0 for item in hidden["entry_points"].values())
+source = hidden["sources"]["src:rs_adopt"]
+assert source["judged"] and not source["passed"] and source["limit_pct"] == 1
+assert source["new_median_ir"] == 841 and result("hidden-source")["failed_items"] == ["src:rs_adopt"]
+
+settings = {key: adopt[key] for key in ("workload", "arm_frame", "scene", "adopt_frame_budget_us")}
+old_sha, new_sha = (adopt[side]["library_sha256"] for side in ("old", "new"))
+for key, value in {
+    "workload": "born",
+    "arm_frame": 13,
+    "scene": {**adopt["scene"], "nodes": 0},
+    "adopt_frame_budget_us": 4000,
+}.items():
+    name = f"mixed-{key}"
+    for label in ("old-1", "new-1"):
+        path = root / name / label / "run.json"
+        path.parent.mkdir(parents=True)
+        saved = json.loads((root / "adopt-pass" / label / "run.json").read_text())
+        if label == "new-1":
+            saved[key] = value
+        path.write_text(json.dumps(saved))
+    compare = subprocess.run(
+        [sys.executable, sys.argv[2], "compare", str(root / name), old_sha, new_sha, "valgrind-fake",
+         "241", "1", "1", json.dumps(settings)], capture_output=True, text=True,
+    )
+    assert compare.returncode == 1 and "INCOMPLETE: unequal workload settings" in compare.stdout, compare
+    assert result(name)["status"] == "incomplete"
 PY
 then
 	pass=$((pass + 1))

@@ -3,11 +3,12 @@
 #
 #   bash render-stream/scripts/bench-capture-instr.sh --old EXT --new EXT [--out DIR]
 #     [--frames N] [--repeats N] [--threshold PCT] [--binary PATH] [--calibration PATH]
+#     [--workload born|adopt] [--arm-frame K]
 #
-# The file-mode capture-scale fixture arms at birth and runs headless at a fixed 60 fps with
-# synchronous texture preparation and file writes. It exercises frame callbacks, mirror, file
-# sinks, texture/resource paths and hooks. Arming at birth does little adoption work.
-# Adoption changes need a separate late-arm workload.
+# The file-mode capture-scale fixture runs headless at a fixed 60 fps with synchronous texture
+# preparation and file writes. The default born workload arms at birth. The adopt workload arms
+# late (frame 12 by default), walks node-backed items and their materials, and redraws pre-arm
+# resources to trigger lazy adoption.
 #
 # Capture Ir sums inclusive costs on arcs entering the capture library, including work done by
 # callees. For both builds, re-entry through a named outside object (capture -> engine -> capture)
@@ -15,7 +16,8 @@
 # An unresolved caller reached only from capture is classified as a local PLT stub.
 # Its entry arcs are skipped. The report records both caller counts and the skipped costs.
 # The verdict checks median Ir for the total, the frame callback, the recording hooks as a
-# group (excluding texture creation), and entry points at or above the baseline share cutoff.
+# group (excluding texture creation), entry points at or above the baseline share cutoff, and
+# capture-library self Ir attributed to adoption source files.
 # Separate checks catch regressions hidden by the total. For every item, including the total, the
 # limit is the larger of --threshold and three times that item's spread across old runs.
 # Runs alternate old and new. --out must be absent or empty. It receives bench-capture-instr.json,
@@ -37,12 +39,13 @@ usage_error() {
 }
 
 OLD="" NEW="" OUT="" FRAMES=241 REPEATS=1 THRESHOLD=1
+WORKLOAD=born ARM_FRAME=""
 BINARY="$HOME/.cache/godot-render-stream/templates/4.5.1-stable/linux_release.x86_64"
 CALIBRATION="$EXPERIMENT_DIR/calibration/godot-4.5.1-stable-linux-release.json"
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-	-h | --help) sed -n '2,24p' "${BASH_SOURCE[0]}"; exit 0 ;;
-	--old | --new | --out | --frames | --repeats | --threshold | --binary | --calibration)
+	-h | --help) sed -n '2,/^set -euo pipefail/{ /^set -euo pipefail/!p; }' "${BASH_SOURCE[0]}"; exit 0 ;;
+	--old | --new | --out | --frames | --repeats | --threshold | --binary | --calibration | --workload | --arm-frame)
 		[ "$#" -ge 2 ] && [[ -n "$2" && "$2" != --* ]] || usage_error "missing value for $1"
 		;;
 	*) usage_error "unknown argument $1" ;;
@@ -56,12 +59,32 @@ while [ "$#" -gt 0 ]; do
 	--threshold) THRESHOLD="$2" ;;
 	--binary) BINARY="$2" ;;
 	--calibration) CALIBRATION="$2" ;;
+	--workload) WORKLOAD="$2" ;;
+	--arm-frame) ARM_FRAME="$2" ;;
 	esac
 	shift 2
 done
 [[ "$FRAMES" =~ ^[1-9][0-9]{0,8}$ ]] && (( FRAMES >= 122 )) || usage_error "--frames must be an integer >= 122"
 [[ "$REPEATS" =~ ^[1-9][0-9]{0,8}$ ]] || usage_error "--repeats must be a positive integer"
 [[ "$THRESHOLD" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] || usage_error "--threshold must be a non-negative percent"
+case "$WORKLOAD" in
+born)
+	[ -z "$ARM_FRAME" ] || usage_error "--arm-frame requires --workload adopt"
+	ARM_FRAME=null NODES=0 REDRAWS=0 NODE_MATERIALS=0 BUDGET_US=null
+	;;
+adopt)
+	ARM_FRAME="${ARM_FRAME:-12}"
+	[[ "$ARM_FRAME" =~ ^[1-9][0-9]{0,8}$ ]] && (( ARM_FRAME >= 8 && ARM_FRAME < FRAMES - 121 )) ||
+		usage_error "--arm-frame must be an integer >= 8 and < --frames - 121"
+	# Redraw every drawing item so the arm frame names all its pre-arm textures.
+	# The fixed budget lets the capture drain the whole adoption queue in that frame under Callgrind.
+	NODES=1000 REDRAWS=357 NODE_MATERIALS=560 BUDGET_US=120000000
+	;;
+*) usage_error "--workload must be born or adopt" ;;
+esac
+PARAMS=64
+printf -v SETTINGS '{"workload":"%s","arm_frame":%s,"scene":{"nodes":%d,"redraws":%d,"node_materials":%d,"params":%d},"adopt_frame_budget_us":%s}' \
+	"$WORKLOAD" "$ARM_FRAME" "$NODES" "$REDRAWS" "$NODE_MATERIALS" "$PARAMS" "$BUDGET_US"
 [ -f "$OLD" ] && [ -f "$NEW" ] || usage_error "pass existing capture descriptors with --old and --new"
 [ -f "$CALIBRATION" ] || usage_error "no calibration at $CALIBRATION"
 [ -x "$BINARY" ] && [ -f "$BINARY" ] || usage_error "no executable template at $BINARY"
@@ -97,10 +120,15 @@ mkdir "$OUT/old-1" || usage_error "choose an unused output directory"
 
 run() {
 	local label="$1" extension="$2" library="$3" sha256="$4" dir="$OUT/$1" rc=0
-	local -a fixture_env
+	local -a fixture_env overrides=(GRC_TEXTURE_WORKERS=sync GRC_FILE_WRITER=sync)
+	if [ "$WORKLOAD" = adopt ]; then
+		overrides+=(RS_FIXTURE_ARM=late RS_FIXTURE_ARM_FRAME="$ARM_FRAME" RS_SCALE_NODES="$NODES"
+			RS_SCALE_REDRAWS="$REDRAWS" RS_SCALE_NODE_MATERIALS="$NODE_MATERIALS" RS_SCALE_PARAMS="$PARAMS"
+			GRC_ADOPT_FRAME_BUDGET_US="$BUDGET_US")
+	fi
 	mkdir -p "$dir/evidence"
 	capture_scale_env fixture_env "$dir" 1 file "$FRAMES" "$extension" "$CALIBRATION" "" \
-		GRC_TEXTURE_WORKERS=sync GRC_FILE_WRITER=sync
+		"${overrides[@]}"
 	printf '%s\n' "${fixture_env[@]}" >"$dir/env.txt"
 	echo "bench-capture-instr: running $label ($FRAMES frames)"
 	# The optional bench adapter keeps heavy.sh from attaching its default quiet lock.
@@ -110,10 +138,10 @@ run() {
 			export LC_ALL=C
 			TIMEFORMAT=%R
 			run_dir="$1"
-			python3 "$2" check-library "$run_dir" "$3" "$4" "$5" || exit 1
-			shift 5
+			python3 "$2" check-library "$run_dir" "$3" "$4" "$5" "$6" || exit 1
+			shift 6
 			{ time timeout --kill-after=10s 30m "$@" >"$run_dir/run.log" 2>&1; } 2>"$run_dir/wall-s.txt"
-		' bash "$dir" "$HELPER" "$extension" "$library" "$sha256" \
+		' bash "$dir" "$HELPER" "$extension" "$library" "$sha256" "$SETTINGS" \
 		env -i "${fixture_env[@]}" "$VALGRIND" --command-line-only=yes --tool=callgrind \
 		--cache-sim=no --branch-sim=no \
 		--separate-threads=no --dump-instr=no --callgrind-out-file="${dir//%/%%}/callgrind.out" \
@@ -125,7 +153,7 @@ run() {
 	fi
 	local wall_s=0
 	[ ! -s "$dir/wall-s.txt" ] || wall_s="$(tail -1 "$dir/wall-s.txt")"
-	if ! python3 "$HELPER" record "$dir" "$extension" "$library" "$sha256" "$FRAMES" "$rc" "$wall_s"; then
+	if ! python3 "$HELPER" record "$dir" "$extension" "$library" "$sha256" "$SETTINGS" "$FRAMES" "$rc" "$wall_s"; then
 		[ ! -f "$dir/run.log" ] || tail -20 "$dir/run.log" >&2
 		return 1
 	fi
@@ -137,4 +165,4 @@ for ((repeat = 1; repeat <= REPEATS; repeat++)); do
 	mkdir "$OUT/new-$repeat"
 	run "new-$repeat" "$NEW" "$NEW_LIB" "$NEW_SHA" || break
 done
-python3 "$HELPER" compare "$OUT" "$OLD_SHA" "$NEW_SHA" "$VALGRIND_VERSION" "$FRAMES" "$REPEATS" "$THRESHOLD"
+python3 "$HELPER" compare "$OUT" "$OLD_SHA" "$NEW_SHA" "$VALGRIND_VERSION" "$FRAMES" "$REPEATS" "$THRESHOLD" "$SETTINGS"
