@@ -19,9 +19,12 @@
 //! 4 on a framing error.
 
 use std::io::Write;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
+use wtransport::config::IpBindConfig;
 use wtransport::endpoint::ConnectOptions;
+use wtransport::proto::session::{SessionRequest, UrlParseError};
 use wtransport::tls::Sha256Digest;
 use wtransport::{ClientConfig, Endpoint};
 
@@ -101,6 +104,24 @@ fn json_str(s: &str) -> String {
     o
 }
 
+fn bind_config(url: &str) -> Result<Option<IpBindConfig>, UrlParseError> {
+    let request = SessionRequest::new(url)?;
+    let authority = request.authority();
+    let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    // Keep the default dual-stack bind for IPv4-mapped IPv6 and DNS names.
+    // wtransport resolves names itself and can pick either address family.
+    if let Some(bracketed) = host_and_port.strip_prefix('[') {
+        Ok(bracketed
+            .split_once(']')
+            .and_then(|(host, _)| host.parse::<Ipv6Addr>().ok())
+            .filter(|ip| ip.to_ipv4_mapped().is_none())
+            .map(|_| IpBindConfig::InAddrAnyV6))
+    } else {
+        let host = host_and_port.split_once(':').map_or(host_and_port, |(host, _)| host);
+        Ok(host.parse::<Ipv4Addr>().ok().map(|_| IpBindConfig::InAddrAnyV4))
+    }
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let a = match parse() {
@@ -115,10 +136,16 @@ async fn main() {
     for (i, d) in digest.iter_mut().enumerate() {
         *d = u8::from_str_radix(&a.cert[2 * i..2 * i + 2], 16).expect("hex");
     }
-    let config = ClientConfig::builder()
-        .with_bind_default()
-        .with_server_certificate_hashes([Sha256Digest::new(digest)])
-        .build();
+    let builder = ClientConfig::builder();
+    let builder = match bind_config(&a.url) {
+        Ok(Some(bind)) => builder.with_bind_config(bind),
+        Ok(None) => builder.with_bind_default(),
+        Err(e) => {
+            println!("PROBE_CONNECT_FAILED {e}");
+            std::process::exit(3);
+        }
+    };
+    let config = builder.with_server_certificate_hashes([Sha256Digest::new(digest)]).build();
     let ep = Endpoint::client(config).expect("client endpoint");
     let mut opts = ConnectOptions::builder(&a.url);
     if let Some(o) = &a.origin {
@@ -279,5 +306,32 @@ async fn fetch(conn: &wtransport::Connection, path: &str, token: &str, accept: u
             t0.elapsed().as_secs_f64() * 1000.0
         ),
         Err(e) => format!("{{\"path\":{},\"error\":{}}}", json_str(path), json_str(&e)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_config_uses_the_destination_family() {
+        assert!(matches!(
+            bind_config("https://127.0.0.1:4433/x").unwrap(),
+            Some(IpBindConfig::InAddrAnyV4)
+        ));
+        assert!(matches!(
+            bind_config("https://[::1]:4433/x").unwrap(),
+            Some(IpBindConfig::InAddrAnyV6)
+        ));
+        assert!(bind_config("https://[::ffff:127.0.0.1]:4433/x").unwrap().is_none());
+        assert!(bind_config("https://localhost:4433/x").unwrap().is_none());
+        assert!(matches!(
+            bind_config("https://user:pass@127.0.0.1/x").unwrap(),
+            Some(IpBindConfig::InAddrAnyV4)
+        ));
+        assert!(matches!(
+            bind_config("https://[::1]/x").unwrap(),
+            Some(IpBindConfig::InAddrAnyV6)
+        ));
     }
 }

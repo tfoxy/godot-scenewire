@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use render_stream_net::abi::*;
 use render_stream_net::wt::wt_error_to_h3;
+use wtransport::config::{states::WantsTransportConfigClient, ClientConfigBuilder, IpBindConfig};
 use wtransport::endpoint::ConnectOptions;
 use wtransport::error::{ConnectingError, StreamReadError};
 use wtransport::tls::Sha256Digest;
@@ -445,10 +446,16 @@ fn digest(hex: &str) -> Sha256Digest {
     Sha256Digest::new(b)
 }
 
-async fn connect_with(url: &str, hash: &str, headers: &[(&str, &str)]) -> Result<Connection, ConnectingError> {
-    let config = ClientConfig::builder()
-        .with_bind_default()
+fn test_client_config(hash: &str) -> ClientConfigBuilder<WantsTransportConfigClient> {
+    // Test servers use IPv4, including the LAN test. On macOS an unspecified dual-stack
+    // socket can get a port held by another process's IPv4 socket, which receives the replies.
+    ClientConfig::builder()
+        .with_bind_config(IpBindConfig::InAddrAnyV4)
         .with_server_certificate_hashes([digest(hash)])
+}
+
+async fn connect_with(url: &str, hash: &str, headers: &[(&str, &str)]) -> Result<Connection, ConnectingError> {
+    let config = test_client_config(hash)
         .max_idle_timeout(Some(Duration::from_secs(10)))
         .unwrap()
         .build();
@@ -1751,10 +1758,7 @@ async fn connect_audio(h: &Harness) -> Result<Connection, ConnectingError> {
 }
 
 async fn connect_audio_one_take(h: &Harness) -> Connection {
-    let mut config = ClientConfig::builder()
-        .with_bind_default()
-        .with_server_certificate_hashes([digest(&h.hash)])
-        .build();
+    let mut config = test_client_config(&h.hash).build();
     let mut transport = wtransport::quinn::TransportConfig::default();
     // One HTTP/3 control stream and one media stream: an abandoned take must return credit.
     transport.max_concurrent_uni_streams(wtransport::quinn::VarInt::from_u32(2));
