@@ -1,4 +1,4 @@
-//! W11c (render-stream-11.md "Receivers"): /11 dynamic mesh geometry, held by mesh id and replaced
+//! W11c: /11 dynamic mesh geometry, held by mesh id and replaced
 //! in place, never by payload hash.
 //!
 //! A /11 dynamic mesh's surfaces carry no hash; each transaction whose entry has a non-null `u8`
@@ -204,8 +204,7 @@ impl DynamicMeshes {
         Ok(bodies.len() as u32)
     }
 
-    /// Drop every mesh `state` does not hold as dynamic (freed, gone, or emptied: render-stream-11.md
-    /// "As built (W11b)" 2, an empty dynamic mesh is encoded like a static one), and every surface
+    /// Drop every mesh `state` does not hold as dynamic (freed, gone, or emptied: an empty dynamic mesh is encoded like a static one), and every surface
     /// past the mesh's surface count.
     pub fn retain(&mut self, state: &ResolvedState) {
         let mut freed = 0u64;

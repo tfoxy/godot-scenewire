@@ -437,7 +437,7 @@ bool Publisher::start(const Session &tmpl) {
       ok = false;
       continue;
     }
-    // bytes_total counts the magic too (render-stream-0.md "End record", unchanged at /2).
+    // bytes_total counts the magic too (render-stream.md "End record", unchanged at /2).
     lane.stats.bytes_total += magic_bytes.size();
     note_record_bytes(&lane.stats, session_bytes);
     lane.stats.encode_ns_total = saturating_add(lane.stats.encode_ns_total, t1 - t0);
@@ -550,7 +550,7 @@ bool Publisher::form_lane(const LaneJob &job, bool direct) {
   std::uint64_t diff_ns = 0;
   const std::uint64_t t0 = monotonic_ns();
   if (job.base == nullptr) {
-    // The full lane, and the patch lane's first (render-stream-1.md "Session record": encoding).
+    // The full lane, and the patch lane's first (render-stream.md "Session record": encoding).
     transaction = make_full(published.state);
     form_ns = monotonic_ns() - t0;
   } else {
@@ -570,7 +570,7 @@ bool Publisher::form_lane(const LaneJob &job, bool direct) {
     return false;
   }
   for (const auto &record : job.hints) {
-    // render-stream-15.md "Placement and ordering": hints follow the frame's transaction.
+    // render-stream.md "Resource hint and unhint records": hints follow the frame's transaction.
     const bool ok = direct ? lane->sink->write_direct(*record) && lane->sink->flush_direct()
                            : lane->sink->write(*record) && lane->sink->flush();
     if (!ok) {
@@ -720,8 +720,7 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
           return false;
         }
       }
-      // G8kp's `block` (`<hash>.grt`) and G8ku's `uastc` (`<hash>.ktx2`, render-stream-9.md "KTX2
-      // payload"); etc1s is G8ke's.
+      // G8kp's `block` (`<hash>.grt`) and G8ku's `uastc` (`<hash>.ktx2`, render-stream.md "Texture payload"); etc1s is G8ke's.
       if ((variant.encoding != rs2::VariantEncoding::Block &&
            variant.encoding != rs2::VariantEncoding::Uastc) ||
           store_->has(variant.hash)) {
@@ -867,11 +866,11 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
   const std::shared_ptr<const rs::Captured> target =
       std::make_shared<const rs::Captured>(std::move(published));
   bool ok = true;
-  // PM1 sabotage perturb-instance (render-stream-11.md "As built (PM1)" rule 11): the encoder
+  // PM1 sabotage perturb-instance: the encoder
   // adds 1.0 to the first multimesh buffer float of every /11 transaction from the frame on.
   const bool perturb_instance = sabotage_.kind == SabotageKind::PerturbInstance &&
                                 sabotage_frame_reached;
-  // PM5 sabotage perturb-seed (render-stream-12.md "Sabotages"): the encoder adds 1 to the seed of
+  // PM5 sabotage perturb-seed: the encoder adds 1 to the seed of
   // the first particles entry of every /12 transaction from the frame on.
   const bool perturb_seed = sabotage_.kind == SabotageKind::PerturbSeed &&
                             sabotage_frame_reached;
@@ -898,7 +897,7 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
       job.meta_batches = std::move(meta_batches_);  // TAG1: the first lane applies them
       meta_batches_.clear();
     }
-    job.hints = pending_hints_;  // render-stream-15.md: both sinks write the same records
+    job.hints = pending_hints_;  // both sinks write the same records
     if (!plan_inline(lane, *target, &job.records)) {
       ok = false;
       continue;

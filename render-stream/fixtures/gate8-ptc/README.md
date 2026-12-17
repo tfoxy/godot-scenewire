@@ -1,6 +1,6 @@
 # Gate 8 particle colour fixture (`gate8-ptc`, PFB)
 
-PFB ([render-stream-12.md](../../protocol/render-stream-12.md) "As built (PFB)"): a RendererRD host (`forward_plus`, `mobile`) runs a
+PFB: a RendererRD host (`forward_plus`, `mobile`) runs a
 particles material's `Color` uniforms through `Color::srgb_to_linear()` before its process shader
 reads them; gl_compatibility does not. This fixture shows it on the stock 4.5.1 template and is
 the g8pt `ptc/*` legs' scene.
@@ -25,7 +25,7 @@ velocity, no gravity, scale 1) drawing a 32x32 opaque white texture at the cell 
 | `C_ADD`  | (320,180) | `color` (0.6, 0.4, 0.2, 0.5), a `CanvasItemMaterial` with blend add          | (127, 102, 76)   | (91, 68, 55)   |
 | `C_RAMP` | (480,180) | `color` white, `color_ramp` (0.5, 0.25, 0.75, 1) at both stops (the control) | (127, 63, 191)   | (127, 63, 191) |
 
-PSE ([render-stream-12.md](../../protocol/render-stream-12.md) "As built (PSE)"): two more cells
+PSE: two more cells
 share one process shader, `ptc_switched.gdshader`, stock 4.5.1's generated code for this
 fixture's key with `emission_shape` and `sub_emitter_mode` made uniforms and an at-end
 `emit_subparticle` call (declared by RendererRD only). `ptc.gd` makes two

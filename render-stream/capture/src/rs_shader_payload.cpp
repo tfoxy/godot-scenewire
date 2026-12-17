@@ -124,7 +124,7 @@ ShaderScan scan_shader_code(const std::string &code, bool time_carried) {
   // Precedence order. `hint_screen_texture` is
   // no longer a reason -- receivers mirror GLES3's back-buffer copies -- so it stays in `uses`
   // only; `shader-screen-texture` remains wire vocabulary that this capture no longer produces.
-  // P3-TM (render-stream-10.md "Shader time"): a session that carries the host's shader time per
+  // P3-TM (render-stream.md "Transaction record"): a session that carries the host's shader time per
   // transaction (/10) types TIME as a use only, like the screen texture.
   if (time_used && !time_carried) {
     scan.reason = "shader-time";

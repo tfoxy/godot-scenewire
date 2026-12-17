@@ -38,14 +38,13 @@ const SOURCE_GROUPS = [
   "g7-8",
 ] as const;
 
-/** Native source, replay, live and manifest checks. */
+/** Native source, replay and live checks. */
 export const ALL_GROUPS = [
   ...SOURCE_GROUPS,
   "g7-r",
   "g7-dev",
   "g7-bench",
   "g7-p",
-  "g7-z",
 ] as const;
 export const LANDED_GROUPS: readonly string[] = [
   ...SOURCE_GROUPS,
@@ -53,7 +52,6 @@ export const LANDED_GROUPS: readonly string[] = [
   "g7-dev",
   "g7-bench",
   "g7-p",
-  "g7-z",
 ];
 export interface Gate7Report {
   schema: "render-stream-gate7-report/1";
@@ -81,8 +79,6 @@ interface Args {
   live: boolean;
   /** G7p: the credit windows the matrix ran (`--g7p-windows 1,2`). */
   g7pWindows: (1 | 2)[];
-  /** G7z: the evidence root the quoted runs are relative to (`--evidence-root`). */
-  evidenceRoot: string | undefined;
   /** G7p: report ids the run declares it ran (`--g7p-scenarios a,b`); unset: the full matrix. */
   g7pScenarios: string[] | undefined;
 }
@@ -93,7 +89,6 @@ function parseArgs(argv: string[]): Args {
   const sources: Record<string, string> = {};
   let g7pWindows: (1 | 2)[] = [1, 2];
   let g7pScenarios: string[] | undefined;
-  let evidenceRoot: string | undefined;
   let receiver: string | undefined;
   let live = false;
   let extension = join(
@@ -121,8 +116,6 @@ function parseArgs(argv: string[]): Args {
         throw new Error("check-gate7: --receiver must be native");
     } else if (argv[i] === "--live") {
       live = true;
-    } else if (argv[i] === "--evidence-root") {
-      evidenceRoot = resolve(argv[++i] ?? "");
     } else if (argv[i] === "--g7p-scenarios") {
       g7pScenarios = (argv[++i] ?? "").split(",").filter(Boolean);
     } else if (argv[i] === "--g7p-windows") {
@@ -147,7 +140,6 @@ function parseArgs(argv: string[]): Args {
     live,
     g7pWindows,
     g7pScenarios,
-    evidenceRoot,
   };
 }
 
@@ -346,26 +338,6 @@ async function judge(args: ReturnType<typeof parseArgs>): Promise<void> {
   // G7d's native pacing recording and pixel checks.
   if (legs.includes("g7-dev") && !live)
     groupChecks["g7-dev"] = await runGate7DevChecks(out);
-  // G7z: Q11's seven manifest checks per receiver kind (lib/gate7z-checks.ts), against the runs
-  // lib/feature-evidence-7.ts quotes under `--evidence-root` (default: the main checkout's
-  // artifacts/render-stream/gate7). Pure: no leg runs.
-  if (legs.includes("g7-z")) {
-    const { runGate7z, runGate7zSessions, defaultEvidenceRoot } = await import(
-      "./lib/gate7z-checks"
-    );
-    const { buildManifest2, manifest7Path, serializeManifest2 } = await import(
-      "./make-features"
-    );
-    const inp = {
-      root: args.evidenceRoot ?? defaultEvidenceRoot(),
-      manifestPath: manifest7Path,
-      regenerate: (k: Parameters<typeof manifest7Path>[0]) =>
-        serializeManifest2(buildManifest2(k)),
-    };
-    const z = runGate7z(inp);
-    await runGate7zSessions(inp, z);
-    groupChecks["g7-z"] = z;
-  }
   if (legs.includes("g7-bench")) {
     const bench = await runGate7BenchChecks(out, device, env?.receiver ?? null);
     groupChecks["g7-bench"] = bench.checks;
@@ -420,8 +392,7 @@ async function judge(args: ReturnType<typeof parseArgs>): Promise<void> {
         );
     }
   }
-  // `gate_passed` here means "every group this run requested passed": gate 7 as a whole needs every
-  // increment (D23, "Gate 7 passes when…"), which the summary (G7z) judges, not this run.
+  // `gate_passed` reflects the groups requested for this run.
   const groupsOk = Object.values(groupChecks).every((list) =>
     list.every((c) => c.ok),
   );

@@ -8,7 +8,7 @@
 //     render-stream/scripts/test/self-test-gate8-pt.ts
 //
 // A small simulator plays pt.gd's ten emitters (nine cells and H_SUB's child) through a capture
-// that follows render-stream-12.md: per-call hook lines (GPUParticles2D's constructor, the
+// with per-call hook lines (GPUParticles2D's constructor, the
 // fixture's setters, B_SPHERE's per-frame emission transform, the steps, the teardown), one state
 // line per emitter per frame its version moved, and both sinks (every transaction full; seq 1 full
 // then patches), the emit list included.
@@ -503,8 +503,8 @@ function simulate(expected: G8ptExpected, o: SimOptions = {}): Sim {
     .filter((l): l is PtLine => l !== null);
   return {
     lines,
-    full: ptTraceFromTransactions(encode(tables, emits, "full", sab, o), 12),
-    patch: ptTraceFromTransactions(encode(tables, emits, "patch", sab, o), 12),
+    full: ptTraceFromTransactions(encode(tables, emits, "full", sab, o)),
+    patch: ptTraceFromTransactions(encode(tables, emits, "patch", sab, o)),
   };
 }
 

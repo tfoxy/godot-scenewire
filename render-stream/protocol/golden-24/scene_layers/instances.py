@@ -47,7 +47,7 @@ def same_shape(a: dict, b: dict) -> bool:
 
 
 def bodies_needed(base: dict | None, cur: dict) -> bool:
-    """render-stream-11.md "Mesh entry": a dynamic mesh's u8 is null only in a patch whose
+    """render-stream.md "Meshes": a dynamic mesh's u8 is null only in a patch whose
     resolved entry was already dynamic with the same shapes, and (the host's serial rule) whose
     bytes did not change since the base."""
     if not is_dynamic(base) or not same_shape(base, cur):  # full, new, transition, shape change
@@ -250,7 +250,7 @@ PAYLOADS = {
 
 
 def names(state: dict) -> list[str]:
-    """names(S) in table order, first occurrence only (render-stream-11.md "Definitions")."""
+    """names(S) in table order, first occurrence only."""
     out: list[str] = []
 
     def add(h: str | None) -> None:

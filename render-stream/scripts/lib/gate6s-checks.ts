@@ -747,7 +747,7 @@ export async function checkSoakPixels(
 // soak-inline: the hub's per-connection carried-hash set grows only as fast as genuinely novel
 // inline content explains, never unboundedly faster.
 //
-// render-stream-2.md's resource-duplicate rule ("each hash at most once" per stream) is load-
+// The resource-duplicate rule ("each hash at most once" per stream) is load-
 // bearing: a receiver that sees any hash carried twice refuses the replay (confirmed against a
 // real soak-inline run -- MS's mesh surface recurs every 90 frames under its sine-wave motion, so
 // pruning `carried` to "reachable from the base" and re-sending a returning hash, as an earlier

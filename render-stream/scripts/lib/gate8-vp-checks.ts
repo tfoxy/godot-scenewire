@@ -1,4 +1,4 @@
-// Gate 8 g8vp checks (render-stream-16.md viewport surfaces) on
+// Gate 8 g8vp checks for viewport surfaces on
 // fixtures/viewport-scene. run-gate8.sh run_g8vp writes, under g8vp/:
 //
 //   <leg>/capture     a file-sink capture: recording.rs24, its patch twin,
@@ -120,7 +120,7 @@ export interface VpReference {
     reason?: string;
   }[];
   /** VS5: the regions a late (API-armed) leg judges under another class, each with its reason
-   * (an adoption limit render-stream-16.md / viewport-surfaces-design.md Q4 names); born legs and
+   * (an adoption limit); born legs and
    * every other region keep `regions`. */
   late?: {
     name: string;
@@ -312,7 +312,7 @@ async function referenceProblems(g: string, ref: VpReference | undefined) {
   return { problems, rows, pixels };
 }
 
-/** The equivalence exceptions of an adopting arm (render-stream-16.md: adopted entries, tree-order activation, an adopted once viewport's once_seq 1), and only they (the criterion text and the self-test name them). */
+/** The equivalence exceptions of an adopting arm (adopted entries, tree-order activation and an adopted once viewport's once_seq 1), and only they (the criterion text and the self-test name them). */
 export const VP_EXCEPTIONS = [
   "ids (viewport, texture, canvas, item): viewports are matched by parent chain and size, items through gate8-adopt-checks' draw-order bijection",
   "origin (created vs adopted, on viewports and textures)",

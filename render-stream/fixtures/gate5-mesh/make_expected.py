@@ -21,7 +21,7 @@ The model (source lines are in ../godot-4.5.1-stable; `rs` is servers/rendering_
   ARRAY_FLAG_USE_2D_VERTICES and ARRAY_FLAG_FORMAT_VERSION_2 (rs:1196, :1270-1271). GLES3 keeps
   every buffer as given, region updates overwrite bytes in place and never touch the AABB
   (gles3m:107-252, :536-594), and `mesh_get_surface` reads the buffers back (gles3m:614-669). Each
-  surface's GRM1 payload (protocol/render-stream-4.md, capture/src/rs_mesh_payload.cpp) and its
+  surface's GRM1 payload (capture/src/rs_mesh_payload.cpp) and its
   SHA-256 follow, so the oracle's readback hash and the hook's hash are both predicted here.
 - Polygon2D. Per redraw `mesh_clear` then one `mesh_add_surface` of its points, one colour per
   vertex and the indices of `Geometry2D::triangulate_polygon` (scene/2d/polygon_2d.cpp:109-407),
@@ -246,7 +246,7 @@ PRIMITIVE_NAMES = ["points", "lines", "line_strip", "triangles", "triangle_strip
 
 
 def grm1(s):
-    """The render-stream-mesh/1 payload of a surface (protocol/render-stream-4.md)."""
+    """The render-stream-mesh/1 payload of a surface."""
     meta = (
         '{"type":"mesh-surface","primitive":"%s","format":%d,"vertex_count":%d,"index_count":%d,'
         '"vertex_bytes":%d,"attribute_bytes":%d,"skin_bytes":%d,"index_bytes":%d}'

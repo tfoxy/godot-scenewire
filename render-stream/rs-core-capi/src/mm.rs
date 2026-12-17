@@ -1,4 +1,4 @@
-//! PM2 (render-stream-11.md "As built (PM2)"): the newest instance buffer of every `ok` /11
+//! PM2: the newest instance buffer of every `ok` /11
 //! multimesh, ingested at accept as W11d ingests dynamic bodies. `Validator::multimesh_buffers()`
 //! names the buffers the transaction just accepted carried (a live message buffer is reused, so
 //! they are copied here before `rsc_accept` returns); an `ok` entry not listed kept its floats.

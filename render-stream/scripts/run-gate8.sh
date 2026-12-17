@@ -117,7 +117,7 @@
 #       track-inject-addon, the same client and checks, plus config, refusal and two sabotage legs)
 #       api (fixtures/live-swap: a two-round singleton lifecycle (arm, disarm, arm again), bind
 #       failure with a cancelled re-arm, a loader-thread leg across both disarms, and three faults),
-#       and wss. G8L_ONLY=ext,api,trk,inject selects headless legs (a local iteration knob).
+#       and wss. G8L_ONLY=tex,ext,api,trk,inject selects individual legs for local iteration.
 #       The api legs run in real time; they are never fast-frame eligible.
 #   g8ku (G8ku, `basis-uastc`; fixtures/gate8-basis;
 #       every leg under g8ku/): the fixture import; headless /9 captures under
@@ -138,13 +138,12 @@
 #       in one private 640x360 gamescope, the unarmed `reference`, the /8 `capture` on that
 #       RENDERED host (a headless host's dummy storage allocates no canvas texture;
 # both sinks and the store; its own shots too), and the native
-#       receiver on the full and patch sinks (`receiver`, `receiver-patch`). HSD (render-stream-12.md
-#       "Headless defaults (HSD)"): before the gamescope, two HEADLESS /12 captures of the same
+#       receiver on the full and patch sinks (`receiver`, `receiver-patch`). HSD: before the gamescope, two HEADLESS /12 captures of the same
 #       fixture, the streaming seat's shape: `headless/capture` with the headless defaults (the
 #       canvas-texture shim arms by itself) and `headless-off/capture` with all three compensations
 #       off (the pre-HSD control); in the gamescope the /12 native receiver on each (`headless/
 #       receiver`, `headless/receiver-patch`, `headless-off/receiver`).
-#   g8cg (CG1, render-stream-10.md: clip_children, CanvasGroup and BackBufferCopy carried on /10,
+#   g8cg (CG1: clip_children, CanvasGroup and BackBufferCopy carried on /10,
 #       fixtures/gate8-cg; every leg under g8cg/): the fixture and receiver imports; headless captures
 #       of the fixture armed at birth at /10 (`capture`, GRC_STREAM_VERSION=10: both sinks, the
 #       store) and at /9 (`capture-v9`, the negative control: the pre-/10 wire), and the late arm
@@ -154,7 +153,7 @@
 #       capture (`receiver-v9`), on the late capture (`late/receiver`), and the two receiver
 #       sabotages on the /10 full sink (`sabotage-drop-canvas-group/receiver`,
 #       `sabotage-full-backbuffer-copy/receiver`, RS_RECEIVER_SABOTAGE).
-#   g8w11 (W11b, render-stream-11.md: the capture side of /11; every leg under g8w11/, headless
+#   g8w11 (W11b: the capture side of /11; every leg under g8w11/, headless
 #       captures only, both sinks): imports of fixtures/gate6-scene and fixtures/gate5-mesh; at
 #       GRC_STREAM_VERSION=11 and GRC_RESOURCE_INLINE_MAX_BYTES=4096, fixtures/capture-scale shrunk
 #       to 600 items (`scale/capture`; sabotages cv-churn, stale-dynamic and perturb-vertex under
@@ -169,7 +168,7 @@
 #       by lib/gate8-w11-native-checks.ts. `coding/native` runs a native receiver live at /11
 #       beside an uncoded one. The Node viewers in `coding/live` exercise the coding offers at /24.
 #       The `coding/sabotage-predict-stale` viewer checks resync and recovery from a bad prediction.
-#       W13b adds /13 (render-stream-13.md "As built (W13b)"): `scale13/capture` (/13 file sinks;
+#       W13b adds /13: `scale13/capture` (/13 file sinks;
 #       sabotage `scale13/sabotage-perturb-vertex`), `mesh13/capture`, their /12 twins
 #       `scale13/v12` and `mesh13/v12`, judged by lib/gate8-w13-checks.ts.
 #   g8tag (TAG1, : item identity, `item_meta` at /13,
@@ -185,7 +184,7 @@
 #       grant set, nobody asks: the host resolves nothing) and the GRC_ITEM_META_SABOTAGE legs
 #       `sabotage-{in-shared,before-ready,skip-full,id-off-by-one}`. Judged by
 #       lib/gate8-tag-checks.ts.
-#   g8id14 (ID3, render-stream-14.md, : item_meta v2, the
+#   g8id14 (ID3: item_meta v2, the
 #       `instance_id` and `mouse_filter` columns and re-stamped rows; every leg under g8id14/): the
 #       imports (tag-scene, gate6-scene); then fixtures/tag-scene hosts under RS_FIXTURE_TAG_V2 (filter
 #       flips at steps 40 and 50, a recursive disable at 60), armed late at /24 with the
@@ -220,7 +219,7 @@
 #       client-ext-check.ts with the `pick` extension (the fixture's filters stated, pickOrder("tree"))
 #       or `pick-default` (the same filters, no pickOrder), and the sabotage legs
 #       `sabotage-pick-{draw-order,no-rect,no-clip}`. Judged by lib/gate8-id-checks.ts.
-#   g8mm (PM1, render-stream-11.md "As built (PM1)": multimesh at /24,
+#   g8mm (PM1: multimesh at /24,
 #       fixtures/gate8-mm; every leg under g8mm/): the fixture import and rs-core-check's build;
 #       then, in one private 640x360 gamescope (a headless host never runs frame_pre_draw, so a
 #       CPUParticles2D never calls multimesh_set_buffer there), every capture at --fixed-fps 60 on
@@ -252,7 +251,7 @@
 #       adopted from the registry, unknown_material_keyed 0), `fault-no-resources/capture` and
 #       `sabotage-registry-queue-drop/capture` (LAR6: deferred, GRC_ADOPT_FAULT=registry-queue-drop:
 #       the off-main queue discarded, so the loader-thread texture is never adopted).
-#   g8pt (PM5, render-stream-12.md "Fixture and checks (gate 8 group g8pt)": GPU particles on /12,
+#   g8pt (PM5: GPU particles on /12,
 #       the capture side, fixtures/gate8-pt; every leg under g8pt/): the imports (gate8-pt,
 #       gate8-mm, gate8-ptc, receiver) and rs-core-check's build; then, in one private 640x360 gamescope,
 #       every gate8-pt capture at --fixed-fps 60 under GRC_ADOPT=arm (the node map the
@@ -269,8 +268,7 @@
 #       `headless/capture` (GRC_HEADLESS_PARTICLES=off: every emitter RID()), `headless-shim/capture`
 #       (the /12 headless default, HSD: the particles shim armed) and, on fixtures/gate8-mm,
 #       `headless-pump/capture` (the default pump) and its control `headless-nopump/capture`
-#       (GRC_PREDRAW_PUMP=0, all three compensations off). PM7 (render-stream-12.md
-#       "As built (PM7)"), in the same gamescope after the PM6a legs: `late/capture` (armed at
+#       (GRC_PREDRAW_PUMP=0, all three compensations off). PM7, in the same gamescope after the PM6a legs: `late/capture` (armed at
 #       fixture frame 12, RS_FIXTURE_ARM=late; LAR5: every pre-arm emitter is refused
 #       preload-particles, so it equals the fault capture), `fault-no-particles/capture`
 #       (late, GRC_ADOPT_FAULT=no-particles: the pre-PM7 capture), and the native
@@ -289,8 +287,7 @@
 #       emitter's configuration, drawing nothing), and the native
 #       `sabotage-registry-drop-binding/receiver` and `sabotage-registry-skip-particles/receiver`
 #       (`late/receiver` is gone: late adopts nothing). LS1: `sabotage-standby-no-draw/capture`
-#       (deferred, GRC_STANDBY_FAULT=no-draw) fails standby-clock, which deferred/capture passes. PFB (render-stream-12.md "As
-#       built (PFB)"), after the late legs, on fixtures/gate8-ptc: `ptc/reference-gl`,
+#       (deferred, GRC_STANDBY_FAULT=no-draw) fails standby-clock, which deferred/capture passes. PFB, after the late legs, on fixtures/gate8-ptc: `ptc/reference-gl`,
 #       `ptc/reference-fwdplus` (Forward+ on Vulkan), `ptc/capture` (armed /12 on the Forward+
 #       host) and its gl_compatibility receivers `ptc/receiver`,
 #       `ptc/sabotage-gl-particle-colors/receiver` and (PSE) `ptc/sabotage-no-subparticle-stub/receiver`
@@ -347,7 +344,7 @@
 #       parameter naming a pre-arm texture, compared against a born capture.
 #       G8RE_ONLY selects adopt,tex,id,tex-htr,tex-evict,tex-htr-faults,tex-warm,float-hold,float-recover.
 #       Judged by lib/gate8-rearm-checks.ts.
-#   g8hint (render-stream-15.md: resource hints and the texture size override, fixtures/hint-scene
+#   g8hint ( resource hints and the texture size override, fixtures/hint-scene
 #       armed late at frame 10 with GRC_ADOPT=arm; every leg under g8hint/): the import (sources,
 #       fixture, receiver); headless /15 file-sink captures `honest/capture` and one per
 #       GRC_HINT_SABOTAGE (`sabotage-hint-{unknown-hash,early-unhint,edited-path}/capture`); `live`,
@@ -356,7 +353,7 @@
 #       every hint as the host logs it (`live/host/probe.jsonl`); `v13/capture`, the same at /13;
 #       then, rendered, the unarmed `reference` and the native replay receivers `honest/receiver`
 #       and `v13/receiver` (the size override's control). Judged by lib/gate8-hint-checks.ts.
-#   g8vp (render-stream-16.md: non-root viewport surfaces, fixtures/viewport-scene, armed at birth or
+#   g8vp ( non-root viewport surfaces, fixtures/viewport-scene, armed at birth or
 #       late at frame 12 through the capture's API; every leg under g8vp/<leg>/capture): the fixture
 #       import; headless /24 file-sink captures `born` (res://born.tscn, GRC_MODE=arm at load),
 #       `late` (GRC_MODE=standby GRC_ADOPT=arm: the loader calls RenderStreamCapture.arm() at
@@ -497,9 +494,9 @@ if [ -n "${G8L_ONLY:-}" ]; then
 	IFS=',' read -r -a G8L_SELECTED <<<"$G8L_ONLY"
 	for selected in "${G8L_SELECTED[@]}"; do
 		case "$selected" in
-		ext | api | trk | inject) ;;
+		tex | ext | api | trk | inject) ;;
 		*)
-			echo "run-gate8: unknown G8L_ONLY leg: $selected (expected ext, api, trk or inject)" >&2
+			echo "run-gate8: unknown G8L_ONLY leg: $selected (expected tex, ext, api, trk or inject)" >&2
 			exit 2
 			;;
 		esac
@@ -1099,7 +1096,7 @@ run_capture_rendered_g8c() {
 	run_rendered "$dir" "$G8C_FIXTURE_DIR"
 }
 
-# HSD (render-stream-12.md "Headless defaults (HSD)"): the same fixture captured on a HEADLESS host
+# HSD: the same fixture captured on a HEADLESS host
 # at /24 -- the streaming seat's shape. `headless/capture` takes the defaults (the canvas-texture
 # shim arms by itself), `headless-off/capture` is the pre-HSD control (all three compensations
 # explicitly off: every canvas-texture draw refused canvas-texture-headless).
@@ -1657,13 +1654,13 @@ G8PT_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/gate8-pt"
 G8PT_SABOTAGE_FRAME=30
 G8PT_SABOTAGES=(perturb-seed drop-restart)
 # Every g8pt capture: /24 with the node map connected (GRC_ADOPT=arm), which
-# the particle_process_material builtin reads through (render-stream-12.md).
+# the particle_process_material builtin reads through.
 G8PT_ENV=(GRC_ADOPT=arm)
 # PM6a: every rendered g8pt leg runs to frame 120, past the fixture's tail shots (95 and 110:
 # D_ONESHOT's second burst alive, then gone one lifetime after its restart at 40).
 G8PT_QUIT=120
 G8PT_TAIL_FRAMES=(95 110)
-# PM6a: the receiver sabotages (render-stream-12.md "As built (PM6a)"): the pre-PM6 planner, and a
+# PM6a: the receiver sabotages: the pre-PM6 planner, and a
 # receiver that ignores particle_emits.
 G8PT_RECEIVER_SABOTAGES=(undrawn-particles ignore-particle-emits)
 # PM7: the late arm (fixtures/gate8-pt/loader.gd RS_FIXTURE_ARM=late at frame 12, after every
@@ -1748,7 +1745,7 @@ run_g8pt_references() {
 	done
 }
 
-# PFB (render-stream-12.md "As built (PFB)"): fixtures/gate8-ptc, three emitters whose colour
+# PFB: fixtures/gate8-ptc, three emitters whose colour
 # comes from the process material, on both backends: the unarmed references on gl_compatibility
 # (the runner's opengl3) and on Forward+ (the last --rendering-method/--rendering-driver wins), an
 # armed /24 capture on the Forward+ host, and the native gl_compatibility receivers of it (honest,
@@ -1921,8 +1918,7 @@ run_g8pt() {
 			GRC_FREEZE_PARTICLES=on RS_FIXTURE_FREEZE=1 \
 			GRC_SABOTAGE="$s" GRC_SABOTAGE_FRAME="$G8PT_SABOTAGE_FRAME"
 	done
-	# PM6a: the unarmed references and the native receivers (render-stream-12.md "As built
-	# (PM6a)"), every one at --fixed-fps 60 in the same gamescope (run_rendered consumes
+	# PM6a: the unarmed references and the native receivers, every one at --fixed-fps 60 in the same gamescope (run_rendered consumes
 	# RENDERED_EXTRA_ARGS, so each launch sets it): the receivers simulate the emitters on their own
 	# RenderingServer, one transaction a frame.
 	legs_par_begin
@@ -2236,7 +2232,7 @@ run_g8tag() {
 	run_g8tag_leg sabotage-id-off-by-one GRC_ITEM_META_SABOTAGE=id-off-by-one -- "a|$z|2|$r|"
 }
 
-# ID3 (render-stream-14.md): item_meta v2 (instance_id,
+# ID3: item_meta v2 (instance_id,
 # mouse_filter, re-stamped rows) on fixtures/tag-scene's RS_FIXTURE_TAG_V2 variant, the /14 file
 # sinks, the pure path on capture-scale and gate6-scene, and (G8ID14_ONLY_COST=1) the cost legs.
 # A viewer spec is name|offer|window|version|item_meta request ("" asks nothing)|extra
@@ -2866,7 +2862,7 @@ run_g8w11c_client_residency() {
 	run_g8w11_coding_native_leg client-sabotage-uploads "${fixture[@]}" GRC_SABOTAGE=drop-message -- "client:"
 }
 
-# W13d (render-stream-13.md "As built (W13d)"): the native receiver's /24 resync legs
+# W13d: the native receiver's /24 resync legs
 # use the capture-scale host (every mesh every frame) and one coded receiver at RS_RECEIVER_PROTOCOL=24:
 #   native13-honest                     no sabotage: the final state's oracle
 #   native13-predict-stale              host predict-stale @120: the receiver fails predict-check,
@@ -3564,13 +3560,6 @@ g8l_receiver() {
 		${G8L_RECEIVER_EXTRA_ENV[@]+"${G8L_RECEIVER_EXTRA_ENV[@]}"}
 		RS_RECEIVER_OUT="$dir/applied.json" RS_RECEIVER_CACHE_DIR="$dir/cache" RS_RECEIVER_SHOT_FINAL=1
 	)
-	# G8z (manifest-matches-hello): RS_G8_MANIFEST_HELLO=1 sends protocol/features/render-stream-8/
-	# native.json's sha256 in the hello, which the host's live-summary.json records.
-	if [ "${RS_G8_MANIFEST_HELLO:-0}" = 1 ]; then
-		local mf="$EXPERIMENT_DIR/protocol/features/render-stream-8/native.json"
-		[ -f "$mf" ] || { echo "run-gate8: RS_G8_MANIFEST_HELLO=1: $mf missing" >&2; exit 2; }
-		LEG_ENV+=(RS_RECEIVER_MANIFEST_SHA256="$(sha256sum "$mf" | cut -d' ' -f1)")
-	fi
 	RENDERED_EXTRA_ARGS=(--max-fps 60)
 	run_rendered "$dir" "$RECEIVER_DIR"
 }
@@ -3608,10 +3597,50 @@ stop_g8l_proxy() {
 	PROXY_PID=""
 }
 
+run_g8l_rendered_leg() {
+	local f="$1" leg="$OUT/g8l/$1" via=""
+	[ "$f" = proxy ] && via=" through the reverse proxy"
+	echo "run-gate8: g8l $f (live host at /24, receiver over render-stream.24$via)"
+	start_g8l_host "$leg/host" "$f"
+	if [ "$f" = proxy ]; then
+		start_g8l_proxy "$leg/proxy" "$LIVE_PORT"
+		g8l_receiver "$leg" "$PROXY_PORT"
+	else
+		if [ "$f" = tex ]; then
+			local fixture="$FIXTURE_DIR/hello-manifest.json" digest
+			digest="$(sha256sum "$fixture")"
+			G8L_RECEIVER_EXTRA_ENV=(RS_RECEIVER_MANIFEST_SHA256="${digest%% *}")
+		fi
+		g8l_receiver "$leg" "$LIVE_PORT"
+		G8L_RECEIVER_EXTRA_ENV=()
+	fi
+	finish_bg "$leg/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
+	LIVE_HOST_PID=""
+	[ "$f" = proxy ] && stop_g8l_proxy
+	echo "run-gate8: g8l $f replay (the host's /24 file sink, the same receiver)"
+	local recording_name="$RECORDING_NAME"
+	RECORDING_NAME="recording.rs24"
+	RECEIVER_EXTRA_ENV=("${G8L_RECEIVER_ENV[@]}")
+	# The basis replay shoots the sink's last transaction, matching the live receiver's final shot.
+	if [ "$f" = basis ]; then
+		RECEIVER_EXTRA_SHOTS="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["stream"]["transactions"])' \
+			"$leg/host/evidence/result.json" 2>/dev/null || true)"
+	fi
+	run_rendered_receiver "$leg/host" "$leg/replay"
+	RECORDING_NAME="$recording_name"
+}
+
 run_g8l() {
-	# G8L_ONLY=ext,api,trk,inject (a local iteration knob, not a tier): only those native headless legs,
-	# none of the rendered fixtures and no gamescope.
 	if [ -n "${G8L_ONLY:-}" ]; then
+		case ",$G8L_ONLY," in
+		*,tex,*)
+			[ -f "$OUT/import/fixture/exit-code.txt" ] || run_import_g8t
+			gs_start 640 360 "$OUT/gamescope-g8l"
+			run_g8l_rendered_leg tex
+			gs_teardown "$OUT/gamescope-g8l"
+			GS_RUN_DIR=""
+			;;
+		esac
 		case ",$G8L_ONLY," in *,ext,*) run_g8l_ext ;; esac
 		case ",$G8L_ONLY," in
 		*,api,*)
@@ -3630,35 +3659,9 @@ run_g8l() {
 	[ -f "$OUT/g8ku/import/fixture/exit-code.txt" ] || run_import_g8ku
 	echo "run-gate8: bringing up private gamescope for g8l's rendered legs"
 	gs_start 640 360 "$OUT/gamescope-g8l"
-	local f leg via
+	local f
 	for f in "${G8L_FIXTURES[@]}"; do
-		leg="$OUT/g8l/$f"
-		via=""
-		[ "$f" = proxy ] && via=" through the reverse proxy"
-		echo "run-gate8: g8l $f (live host at /24, receiver over render-stream.24$via)"
-		start_g8l_host "$leg/host" "$f"
-		if [ "$f" = proxy ]; then
-			start_g8l_proxy "$leg/proxy" "$LIVE_PORT"
-			g8l_receiver "$leg" "$PROXY_PORT"
-		else
-			g8l_receiver "$leg" "$LIVE_PORT"
-		fi
-		finish_bg "$leg/host" "$LIVE_HOST_PID" "$HEADLESS_TIMEOUT_S"
-		LIVE_HOST_PID=""
-		[ "$f" = proxy ] && stop_g8l_proxy
-		echo "run-gate8: g8l $f replay (the host's /24 file sink, the same receiver)"
-		local recording_name="$RECORDING_NAME"
-		RECORDING_NAME="recording.rs24"
-		RECEIVER_EXTRA_ENV=("${G8L_RECEIVER_ENV[@]}")
-		# G8kb: basis's variants attach whenever their encodes finish, after its step checkpoints;
-		# its replay also shoots the sink's last transaction (seq = frame, from 1), the state the
-		# live receiver's final shot shows.
-		if [ "$f" = basis ]; then
-			RECEIVER_EXTRA_SHOTS="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["stream"]["transactions"])' \
-				"$leg/host/evidence/result.json" 2>/dev/null || true)"
-		fi
-		run_rendered_receiver "$leg/host" "$leg/replay"
-		RECORDING_NAME="$recording_name"
+		run_g8l_rendered_leg "$f"
 	done
 	run_g8l_lan
 	run_g8l_ext
@@ -4995,7 +4998,7 @@ run_g8tdr() {
 }
 
 # ------------------------------------------------------------------------------------- g8hint
-# render-stream-15.md: resource hints and the texture size override on fixtures/hint-scene, armed
+# resource hints and the texture size override on fixtures/hint-scene, armed
 # late (GRC_ARM_DEFER_FRAMES=K-1, GRC_ADOPT=arm: the pre-arm textures reach the warm pass). Every
 # leg under g8hint/. The captures are headless; the reference and the replay receivers render.
 G8HINT_FIXTURE_DIR="$EXPERIMENT_DIR/fixtures/hint-scene"
@@ -5160,7 +5163,7 @@ run_g8hint() {
 }
 
 # --------------------------------------------------------------------------------------- g8vp
-# render-stream-16.md viewport surfaces on fixtures/viewport-scene. `born` arms at load (GRC_MODE=arm,
+# Viewport surfaces on fixtures/viewport-scene. `born` arms at load (GRC_MODE=arm,
 # main scene res://born.tscn); `late` loads into standby (GRC_MODE=standby, GRC_ADOPT=arm) and the
 # fixture's loader arms through RenderStreamCapture.arm() at frame K, the consumer's route. Every leg
 # under g8vp/<leg>/capture: /16 file sinks (both encodings, the store), steps.jsonl and the

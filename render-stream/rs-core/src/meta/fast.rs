@@ -406,7 +406,7 @@ fn texture(c: &mut Cur) -> O<Texture> {
     c.lit(b"{\"id\":")?;
     let id = c.id1()?;
     c.lit(b",\"origin\":\"created\",\"kind\":")?;
-    // render-stream-16.md: `viewport` and `proxy` entries carry a kind key; the general path
+    // `viewport` and `proxy` entries carry a kind key; the general path
     // reads them.
     let kind = c
         .enum_of(TextureKind::ALL, TextureKind::as_str)
@@ -1033,7 +1033,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             copy_to_backbuffer = Some(c.uint()?);
             c.lit(b"}")?;
         }
-        // UIT (render-stream-11.md "As built (UIT)"): /11's optional key, only ever `true` (any
+        // UIT: /11's optional key, only ever `true` (any
         // other spelling falls back to the general path, which reports it).
         let use_identity_transform = c.lit(b",\"use_identity_transform\":true").is_some();
         c.lit(b",\"content_version\":")?;
@@ -1106,7 +1106,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             Some(())
         })?;
     }
-    // PM1 (render-stream-11.md "As built (PM1)" rule 1): /11's optional `multimeshes` and
+    // PM1: /11's optional `multimeshes` and
     // `removed_multimeshes`, each non-empty when present (an empty list is the general path's
     // `meta-schema`).
     if c.lit(b",\"multimeshes\":").is_some() {
@@ -1125,7 +1125,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             return None;
         }
     }
-    // /12 (render-stream-12.md "Transaction keys and blocks"): the optional `particles`,
+    // /12: the optional `particles`,
     // `removed_particles` and `particle_emits`, each non-empty when present.
     if c.lit(b",\"particles\":").is_some() {
         let pts = &mut tx.particles;
@@ -1167,7 +1167,7 @@ pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
             return None;
         }
     }
-    // P3-TM: /10's optional `shader_time` (render-stream-10.md "Shader time").
+    // P3-TM: /10's optional `shader_time` (render-stream.md "Transaction record").
     if c.lit(b",\"shader_time\":{\"f\":").is_some() {
         tx.shader_time_f = Some(c.int_ge(0)? as u64);
         c.lit(b"}")?;

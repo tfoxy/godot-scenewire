@@ -422,7 +422,7 @@ export async function runG8ku(
     checks.push(
       check(
         "ktx2-wire",
-        'G8ku (render-stream-9.md "KTX2 payload"): every D12-eligible texture lists one uastc variant (format null, params basisu-1.60/uastc-l1/zstd6/linear) whose store file <hash>.ktx2 hashes to its name, has its payload_bytes and parses as the profile (UASTC + Zstandard, linear, the entry\'s size and mip chain); no other texture lists one; a live GET with Accept-Encoding: zstd returns image/ktx2, never content-coded',
+        'G8ku (render-stream.md "Texture payload"): every D12-eligible texture lists one uastc variant (format null, params basisu-1.60/uastc-l1/zstd6/linear) whose store file <hash>.ktx2 hashes to its name, has its payload_bytes and parses as the profile (UASTC + Zstandard, linear, the entry\'s size and mip chain); no other texture lists one; a live GET with Accept-Encoding: zstd returns image/ktx2, never content-coded',
         ran("capture") ? problems : null,
         http,
         "g8ku/capture",
@@ -1048,7 +1048,7 @@ export async function runG8ku(
     checks.push(
       check(
         "delivery-pending",
-        "G8kf (render-stream-9.md \"Texture reasons\"): under GRC_TEXTURE_WORKERS=2 and GRC_TEXTURE_PENDING=publish a texture whose worker is not done is published as `unsupported`/`delivery-pending` (no hash, no payload) in the first transaction instead of holding the snapshot back, and returns as `ok` at the next version with the synchronous capture's hash, variants and shape (full and patch sinks validate); the native receiver uploads nothing for it while pending and uploads it once ok, and the native receiver's shot with every texture resolved equals the reference (step 0) or the oracle's transcoded blocks (step 1; the receiver runs under upgrade) exactly",
+        "G8kf (render-stream.md \"Textures and variants\"): under GRC_TEXTURE_WORKERS=2 and GRC_TEXTURE_PENDING=publish a texture whose worker is not done is published as `unsupported`/`delivery-pending` (no hash, no payload) in the first transaction instead of holding the snapshot back, and returns as `ok` at the next version with the synchronous capture's hash, variants and shape (full and patch sinks validate); the native receiver uploads nothing for it while pending and uploads it once ok, and the native receiver's shot with every texture resolved equals the reference (step 0) or the oracle's transcoded blocks (step 1; the receiver runs under upgrade) exactly",
         ran(l) &&
           ran("pending/receiver") &&
           ran("reference") &&

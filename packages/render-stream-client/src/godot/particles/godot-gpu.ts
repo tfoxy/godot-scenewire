@@ -42,7 +42,7 @@ export interface GodotCurveTexture {
 
 /** The `ParticleProcessMaterial` as its generated shader sees it. */
 export interface GodotProcessMaterial {
-  /** `MaterialKey.emission_shape` (render-stream-12.md's builtin spelling). */
+  /** `MaterialKey.emission_shape` as named in the particle material builtin. */
   emissionShape:
     | "point"
     | "sphere"

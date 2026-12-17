@@ -1,4 +1,4 @@
-//! PM3 (render-stream-11.md "As built (PM3)"): the newest instance buffer of every `ok` /11
+//! PM3: the newest instance buffer of every `ok` /11
 //! multimesh, held by multimesh id, for GSW's instanced draws.
 //!
 //! A /11 transaction carries a multimesh's floats in its `mm_f32` block only when they changed

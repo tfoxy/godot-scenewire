@@ -29,7 +29,7 @@ struct DecodedParam {
   // not "ok" and even `n` could not be determined.
   std::int64_t n = 0;
   // float64 components in Godot's own member order (D8): e.g. transform2d is the three Transform2D
-  // columns in order (as render-stream-0.md's Xform), basis is row-major, projection is by column.
+  // columns in order, basis is row-major, projection is by column.
   // Empty for "nil" and "rid", and for any status other than "ok".
   std::vector<double> f;
   // Valid iff type == "rid" and status == "ok": the raw RID id (0 for RID(), itself a value, not
@@ -40,7 +40,7 @@ struct DecodedParam {
   // True for one of the eight packed numeric arrays (G55d): `type` alone is ambiguous there
   // ("vector2" names both a scalar Vector2 and a PackedVector2Array's element type).
   bool packed = false;
-  // PM5 (render-stream-12.md, "param-type"): a plain Array (`type` "array") stays exactly what it
+  // PM5 ("param-type"): a plain Array (`type` "array") stays exactly what it
   // was above (unsupported, param-type) so every version below /12 is unchanged; when its elements
   // are all bool/int (in int32 range), all numeric with a float, or all Vector2/Vector3/Vector4/
   // Color, `array_form` is set and `array_type`/`array_n`/`array_f` give the packed array GLES3

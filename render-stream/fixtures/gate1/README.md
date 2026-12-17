@@ -84,7 +84,7 @@ That includes gate 0's `RS_FIXTURE_VARIANT`; this fixture's only variant knob is
   (`scene/main/scene_tree.cpp:708-709`). It therefore runs at the next iteration's first
   `_flush_ugc` (`:644`). Step 1 provokes it on purpose: `T` enters with index 0 while `P`
   holds 0 from step 0's raise, so frame `S + N` has a tie on canvas 1 that the capture declares
-  (`draw-index-tie`, render-stream-1.md invariant 9); at `S + N + 1` the raise gives `T` 10.
+  (`draw-index-tie`); at `S + N + 1` the raise gives `T` 10.
   `expected.json` `draw_index_ties` lists it, and `T` is placed so the tie is harmless (disjoint
   footprints; `RS_FIXTURE_TIE=overlap` makes it overlap). Step 8's `remove_child(D)` re-raises
   the top-level items to 11..18, so step 9's `L2`@0 and `D`@7 tie with nothing for that frame.

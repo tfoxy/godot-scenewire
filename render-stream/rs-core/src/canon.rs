@@ -1,8 +1,7 @@
 //! Canonical JSON of resolved state, byte-identical to TypeScript's `JSON.stringify(t)` for one
-//! element `t` of `resolveRecording(data, version).transactions` (render-stream-2.md to -6.md
-//! "Decoded and resolved forms"): every key in the TypeScript's insertion order, version-dependent
-//! keys exactly where it includes them, float32 values printed as JavaScript prints the widened
-//! double, float64 params as JavaScript prints them, non-finite numbers as `null`.
+//! element `t` of `resolveRecording(data).transactions`. Keys follow the TypeScript decoder's
+//! presence and insertion order. Float32 values use the JavaScript spelling of the widened
+//! double, float64 parameters use their JavaScript spelling, and non-finite numbers become `null`.
 //!
 //! Also the decoded-record form (`decodeRecording()`), a slow `serde_json` path for the
 //! `*.decoded.json` goldens.
@@ -599,7 +598,7 @@ fn item(w: &mut W, it: &Item) {
     w.raw(",");
     w.key("instance_params");
     params(w, &it.instance_params);
-    // render-stream-10.md "Decoded and resolved forms": the floats inline, no `f`.
+    // the floats inline, no `f`.
     w.raw(",");
     w.key("canvas_group");
     match &it.canvas_group {
@@ -635,7 +634,7 @@ fn item(w: &mut W, it: &Item) {
         }
     }
     if it.use_identity_transform {
-        // UIT (render-stream-11.md "As built (UIT)"): present only when true.
+        // UIT: present only when true.
         w.raw(",");
         w.key("use_identity_transform");
         w.bool(true);
@@ -668,7 +667,7 @@ fn item(w: &mut W, it: &Item) {
 }
 
 /// The table entries' `origin` (and, at /8, `adopted_content`), right after `id`: "created" below
-/// /8, the entry's own origin from /8 (render-stream-8.md "Resource tables").
+/// /8, the entry's own origin from /8.
 fn table_origin(w: &mut W, origin: Origin, adopted: Option<Option<AdoptedContent>>) {
     w.raw(",\"origin\":\"");
     w.raw(origin.as_str());
@@ -718,7 +717,7 @@ fn texture(w: &mut W, t: &Texture) {
     w.key("payload_bytes");
     w.int(t.payload_bytes);
     w.raw(",");
-    // render-stream-9.md "Texture entries": variants, right after payload_bytes.
+    // render-stream.md "Textures and variants": variants, right after payload_bytes.
     w.key("variants");
     w.raw("[");
     for (i, variant) in t.variants.iter().enumerate() {
@@ -754,7 +753,7 @@ fn texture(w: &mut W, t: &Texture) {
         w.raw("}");
     }
     w.raw("],");
-    // render-stream-15.md "Size override": optional, right after variants (only /15 parses it).
+    // The optional size override follows variants (render-stream.md "Textures and variants").
     if let Some([sw, sh]) = t.size_override {
         w.key("size_override");
         w.raw("[");
@@ -763,7 +762,7 @@ fn texture(w: &mut W, t: &Texture) {
         w.int(sh as i64);
         w.raw("],");
     }
-    // render-stream-16.md "Texture kinds": the kind key, right after variants, exactly on its
+    // render-stream.md "Non-root viewports": the kind key, right after variants, exactly on its
     // kind (a proxy's target may be null).
     match t.kind {
         TextureKind::Viewport => {
@@ -824,7 +823,7 @@ fn mesh(w: &mut W, m: &Mesh) {
         w.key("hash");
         w.hash(&s.hash);
         w.raw(",");
-        // render-stream-11.md "Resolution and resolved form": resolved-only, after `hash`.
+        // resolved-only, after `hash`.
         w.key("body_sha256");
         w.hash(&s.body_sha256);
         w.raw(",");
@@ -847,7 +846,7 @@ fn mesh(w: &mut W, m: &Mesh) {
     w.raw("]}");
 }
 
-/// render-stream-11.md "As built (PM1)" rule 10: `id, origin, status, reason, version, mesh,
+/// `id, origin, status, reason, version, mesh,
 /// format, colors, custom, instances, visible, custom_aabb, buffer_sha256`.
 fn multimesh(w: &mut W, m: &Multimesh) {
     w.raw("{");
@@ -895,7 +894,7 @@ fn multimesh(w: &mut W, m: &Multimesh) {
     w.raw("}");
 }
 
-/// render-stream-12.md "The `particle_process_material` builtin", keys in the wire's order.
+/// render-stream.md "Particles", keys in the wire's order.
 fn process_builtin(w: &mut W, p: &ProcessBuiltin) {
     fn strs<T: Copy>(w: &mut W, xs: &[T], name: fn(T) -> &'static str) {
         w.raw("[");
@@ -947,7 +946,7 @@ fn process_builtin(w: &mut W, p: &ProcessBuiltin) {
     w.raw("}");
 }
 
-/// render-stream-12.md "Resolved form": the entry's JSON fields (without `f`), then `floats`.
+/// the entry's JSON fields (without `f`), then `floats`.
 fn particles(w: &mut W, p: &Particles) {
     w.raw("{");
     w.key("id");
@@ -1079,7 +1078,7 @@ fn particles(w: &mut W, p: &Particles) {
     w.raw("}");
 }
 
-/// render-stream-16.md "Forms": a resolved viewport, the entry's JSON fields in wire order
+/// a resolved viewport, the entry's JSON fields in wire order
 /// without `f`, plus its floats.
 fn viewport(w: &mut W, v: &ViewportSurface) {
     w.raw("{");
@@ -1335,7 +1334,7 @@ fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
         w.int(u.unknown_calls);
         w.raw("}");
     }
-    // P3-TM (render-stream-10.md "Shader time"): only in a transaction whose state reads TIME.
+    // P3-TM (render-stream.md "Transaction record"): only in a transaction whose state reads TIME.
     if let Some(t) = st.shader_time.filter(|_| !godot) {
         w.raw(",");
         w.key("shader_time");
@@ -1365,19 +1364,19 @@ fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
     w.raw(",");
     w.key("materials");
     list(w, st.materials.values(), material);
-    // PM1 (render-stream-11.md "As built (PM1)" rule 10): only when the table is non-empty.
+    // PM1: only when the table is non-empty.
     if !st.multimeshes.is_empty() {
         w.raw(",");
         w.key("multimeshes");
         list(w, st.multimeshes.values(), multimesh);
     }
-    // PM5 (render-stream-12.md "Resolved form"): right after `multimeshes`, only when non-empty.
+    // PM5: right after `multimeshes`, only when non-empty.
     if !st.particles.is_empty() {
         w.raw(",");
         w.key("particles");
         list(w, st.particles.values(), particles);
     }
-    // render-stream-16.md "Forms": right after `particles`, only when non-empty.
+    // right after `particles`, only when non-empty.
     if !st.viewports.is_empty() {
         w.raw(",");
         w.key("viewports");
@@ -1481,7 +1480,7 @@ pub fn decoded_recording(data: &[u8], version: u8) -> Result<serde_json::Value, 
     let mut out = Vec::with_capacity(records.len());
     {
         // render-stream-13-decoded/1: /12's decoded form, metas verbatim (predict_check
-        // included), blocks the reconstructed /12 values (render-stream-13.md "Forms").
+        // included), blocks the reconstructed /12 values.
         let mut hist = crate::predict::History::default();
         let mut sc = crate::predict::Scratch::default();
         let mut plain = Vec::new();

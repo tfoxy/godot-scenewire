@@ -1,8 +1,7 @@
 // A test-side render-stream/2 encoder for the checker self-tests (self-test-gate0.ts,
 // self-test-gate1.ts): full states in, a recording out, in either encoding. Canonical meta (every
-// object built in the wire's key order, protocol/render-stream-2.md), float32 LE blocks and the
-// resource record's single u8 block. A patch stream follows render-stream-2.md "Full and patch
-// transactions": seq 1 full, then only the entries that are new or differ (floats compared as
+// object built in the wire's key order), float32 LE blocks and the
+// resource record's single u8 block. A patch stream follows render-stream.md "Transaction record": seq 1 full, then only the entries that are new or differ (floats compared as
 // float32), `commands: null` for an item whose content_version is unchanged, removed ids
 // ascending -- textures treated like items, every entry complete.
 //
@@ -77,7 +76,7 @@ export type TCommand =
       reason?: "unsupported-op" | "unknown-texture" | "canvas-texture-headless";
     };
 
-/** A texture-table entry exactly as on the wire (render-stream-2.md "Texture"). */
+/** A texture-table entry exactly as on the wire (render-stream.md "Textures and variants"). */
 export interface TTexture {
   id: number;
   origin: "created";
@@ -125,7 +124,7 @@ export interface TCanvas {
   origin?: string;
   role?: string | null;
   attached?: boolean;
-  /** render-stream-6.md "Canvas" (default 0, 0) */
+  /** render-stream.md "Canvases and items" (default 0, 0) */
   layer?: number;
   sublayer?: number;
 }
@@ -287,7 +286,7 @@ export function hueStrip(id = 1): TTexture {
 // ---------------------------------------------------------------------------------------------
 
 /** One record: f32 blocks from number arrays, a u8 block from a Uint8Array, an i32 block from an
- * Int32Array (render-stream-4.md "Block type i32"). */
+ * Int32Array (render-stream.md "Magic and framing"). */
 export function encodeRecord(
   meta: Record<string, unknown>,
   blocks: (number[] | Uint8Array | Int32Array)[],
@@ -364,7 +363,7 @@ export function encodeSession(opts: TSessionOptions): Buffer {
         stretch: { mode: "disabled", aspect: "keep", scale_mode: "fractional" },
         stretch_applied_by: "receiver",
         root_size_policy: opts.policy ?? "enforce-min-size",
-        // render-stream-6.md "Viewport": the logical size unless the policy is presentation.
+        // render-stream.md "Session record": the logical size unless the policy is presentation.
         presentation_size: [640, 360],
         host_size_status: opts.hostSizeStatus ?? "match",
         host_window_size: opts.hostWindowSize ?? [640, 360],
@@ -372,7 +371,7 @@ export function encodeSession(opts: TSessionOptions): Buffer {
         snap_2d: { transforms: false, vertices: false },
       },
       resources: sessionResources(opts),
-      // render-stream-5.md "Session": the shader-source policy, right after resources.
+      // render-stream.md "Session record": the shader-source policy, right after resources.
       materials: { shader_policy: "source" },
       features: opts.headlessCanvasTextureOff
         ? {
@@ -387,7 +386,7 @@ export function encodeSession(opts: TSessionOptions): Buffer {
         : opts.rendered
           ? RS2_FEATURES_RENDERED
           : RS2_FEATURES,
-      // render-stream-6.md "Publication": every-frame / null (a file sink, or a live connection
+      // every-frame / null (a file sink, or a live connection
       // with GRC_PUBLISH_FPS=uncapped).
       publication: { mode: "every-frame", target_fps: null, credit_window: 1 },
       sabotage:
@@ -418,7 +417,7 @@ export function encodeSession(opts: TSessionOptions): Buffer {
   );
 }
 
-/** A resource record carrying `payload` (render-stream-2.md "Resource record"). */
+/** A resource record carrying `payload` (render-stream.md "Resource record"). */
 export function encodeResource(payload: Buffer): Buffer {
   return encodeRecord(
     {
@@ -600,7 +599,7 @@ export function encodeTransaction(
       visibility_layer: it.visibility_layer,
       texture_filter: it.texture_filter ?? "default",
       texture_repeat: it.texture_repeat ?? "default",
-      // render-stream-5.md "Item": no synthetic item names a material.
+      // render-stream.md "Canvases and items": no synthetic item names a material.
       material: null,
       use_parent_material: false,
       instance_params: [],
@@ -611,20 +610,20 @@ export function encodeTransaction(
     };
   });
   const canvasMetas = canvases.map((c) => {
-    // render-stream-5.md "Canvas": transform (6) then modulate (4, white here).
+    // render-stream.md "Canvases and items": transform (6) then modulate (4, white here).
     canvasF.push(...c.xform, 1, 1, 1, 1);
     return {
       id: c.id,
       origin: c.origin ?? (c.id === 1 ? "root-query" : "created"),
       role: c.role === undefined ? (c.id === 1 ? "root" : null) : c.role,
       attached: c.attached ?? c.id === 1,
-      // render-stream-6.md "Canvas": layer and sublayer, after attached.
+      // render-stream.md "Canvases and items": layer and sublayer, after attached.
       layer: c.layer ?? 0,
       sublayer: c.sublayer ?? 0,
       items: c.items,
     };
   });
-  // render-stream-5.md "Transaction blocks": six blocks, cmd_i32 (no synthetic command carries
+  // render-stream.md "Transaction blocks": six blocks, cmd_i32 (no synthetic command carries
   // ints), mesh_f32 (no synthetic mesh) and param_f64 (no synthetic material) empty.
   const blocks: (number[] | Int32Array | Buffer)[] = [
     itemF,

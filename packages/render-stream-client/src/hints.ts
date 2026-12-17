@@ -1,5 +1,5 @@
-// The resource hint table (render-stream-15.md "Resource hints"): what a /15 host announced it
-// will serve ahead of any transaction naming it, kept for a prefetcher.
+// Holds resources the host offers for prefetch before a transaction names them.
+// See render-stream.md "Resource hint and unhint records".
 //
 // A hint enters on `resource_hint` and leaves on `resource_unhint` or when its connection ends
 // (the pin rule's window). Each entry is `pending` until the receiver has the payload (`fetched`:
@@ -9,7 +9,7 @@
 // (highest `priority`, latest at equal priority) is dropped and counted. The table records; it
 // fetches nothing.
 
-/** A hinted payload's alternative (render-stream-9.md's variant objects). */
+/** A hinted payload's alternative. */
 export interface ResourceHintVariant {
   readonly encoding: string;
   readonly hash: string;

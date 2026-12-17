@@ -551,7 +551,7 @@ fn derived_unsupported_texture_reads_through_an_ok_proxy() {
     ok(&[t1, t2]);
 }
 
-/// render-stream-2.md "Texture" and "Item-level unsupported entries" (unchanged through /16): a
+/// render-stream.md "Textures and variants" (unchanged through /16): a
 /// freed canvas entry carries `canvas: null`, so a draw naming its tombstone derives nothing from
 /// the diffuse it had, at /13 (frozen) as at /16. The host derives from the same wire state.
 #[test]

@@ -1,8 +1,7 @@
 // SHA-256 (FIPS 180-4), dependency-free.
 //
 // Texture payloads are content-addressed by the lowercase hex SHA-256 of their
-// canonical `render-stream-texture/1` bytes (render-stream-2.md "Texture
-// payload"). The capture hashes each payload on the thread that called the
+// canonical `render-stream-texture/1` bytes (render-stream.md "Texture payload"). The capture hashes each payload on the thread that called the
 // RenderingServer, right after copying it, so this is plain, allocation-free
 // and reentrant: one Sha256 object per hash, no shared state.
 //

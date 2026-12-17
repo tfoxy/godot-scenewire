@@ -1,4 +1,4 @@
-// Gate 8 g8pt receiver checks (PM6a, protocol/render-stream-12.md "As built (PM6a)"): the native
+// Gate 8 g8pt receiver checks (PM6a): the native
 // receiver re-issues every /12 emitter on its own RenderingServer and its GPU simulates them.
 // Particle pixels are approximate. The checks compare their structure and allow variation inside
 // emitter regions. They require exact pixels outside those regions.
@@ -136,7 +136,7 @@ export function ptCoverageProblems(
   return problems;
 }
 
-/** The w11.particles totals of a receiver's applied.json (render-stream-12.md "As built (PM6a)"). */
+/** The w11.particles totals of a receiver's applied.json. */
 export function particlesTotals(
   applied: Record<string, unknown> | null,
 ): Record<string, number> | null {

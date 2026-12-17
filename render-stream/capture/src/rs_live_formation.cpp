@@ -830,7 +830,7 @@ void Hub::form_hints(Job &job) {
   FormState &f = *job.form;
   Counters &o = job.out;
   for (const auto &record : job.hints) {
-    // One record per binary message, as resource records (render-stream-15.md "Placement").
+    // One record per binary message, as resource records.
     std::shared_ptr<const std::vector<std::uint8_t>> wire;
     if (f.coding != rs::live_coding::Coding::Off) {
       wire = coded_plain(&o.coded_shared, &o.coding_ns, *record, "");
@@ -890,7 +890,7 @@ void Hub::run_job(Job &job) {
     form_deliver(job, *job.session, true, wire.get());
   }
   if (!job.has_tx) {
-    form_hints(job);  // render-stream-15.md: a frame with no transaction still sends its hints
+    form_hints(job);  // a frame with no transaction still sends its hints
     form_previews(job);
     return;
   }
@@ -1137,7 +1137,7 @@ void Hub::run_job(Job &job) {
   for (const Held &r : held) {
     deliver_record(r);  // reorder: after the transaction that names them
   }
-  form_hints(job);  // render-stream-15.md: never ahead of the frame's transaction
+  form_hints(job);  // never ahead of the frame's transaction
   form_previews(job);
   job.tx_formed = true;
   job.tx_bytes = bytes.size();

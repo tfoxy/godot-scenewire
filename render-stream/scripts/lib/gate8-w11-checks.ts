@@ -1,4 +1,4 @@
-// Gate 8 g8w11 checks (W11b, protocol/render-stream-11.md: the capture side of /11), judged on the
+// Gate 8 g8w11 checks (W11b: the capture side of /11), judged on the
 // headless /11 captures run-gate8.sh's g8w11 group writes:
 //
 //   w11-validate          every honest recording (both sinks) passes the TypeScript validator and
@@ -144,7 +144,7 @@ export interface DynamicTrace {
 
 export function traceDynamic(data: Uint8Array): DynamicTrace {
   const split = splitRecords(data, 24);
-  const plain = rs13PlainRecords(split.records, 24);
+  const plain = rs13PlainRecords(split.records);
   const held = new Map<number, string[]>();
   const out: DynamicTrace = {
     txs: [],

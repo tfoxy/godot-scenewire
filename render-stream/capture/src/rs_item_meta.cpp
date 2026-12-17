@@ -18,7 +18,7 @@ void append_u32le(std::vector<std::uint8_t> *out, std::uint32_t v) {
   }
 }
 
-// render-stream-0.md canonical strings, as rs2_codec's append_json_string: printable ASCII kept,
+// Canonical strings, as rs2_codec's append_json_string: printable ASCII kept,
 // '"' and '\\' escaped, any other byte '?'. The host interns strings already in this form.
 void append_string(std::string *out, const std::string &value) {
   out->push_back('"');

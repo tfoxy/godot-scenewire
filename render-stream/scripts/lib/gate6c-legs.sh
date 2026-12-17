@@ -170,8 +170,6 @@ g6c_start_receiver() {
 	if [ "$GATE7_CREDIT_WINDOW" = 2 ] && [ "$native" != 1 ]; then
 		# The dual-native receiver-b control keeps a single credit.
 		LEG_ENV+=(RS_RECEIVER_CREDIT_WINDOW=2)
-		# G7z: run-gate7.sh --manifest-hello (Q11 manifest-matches-hello).
-		[ -n "${GATE7_MANIFEST_SHA256_NATIVE:-}" ] && LEG_ENV+=(RS_RECEIVER_MANIFEST_SHA256="$GATE7_MANIFEST_SHA256_NATIVE")
 	fi
 	g6c_launch_rendered "$dir" "$RECEIVER_DIR" --max-fps "$fps" "$@"
 	G6C_RECEIVER_PID="$G6C_LAUNCHED_PID"

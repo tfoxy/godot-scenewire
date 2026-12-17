@@ -1,5 +1,5 @@
 extends Node
-## Gate 8 particle colour fixture (PFB, render-stream-12.md "As built (PFB)", README.md). Three
+## Gate 8 particle colour fixture (PFB, README.md). Three
 ## cells, each one GPUParticles2D particle (amount 1, explosiveness 1, lifetime 100 s, no velocity,
 ## no gravity, scale 1) drawing a 32x32 opaque white texture at the cell centre, so the cell's
 ## centre pixel is the particle's colour on the clear colour (0.2 grey):
@@ -14,7 +14,7 @@ extends Node
 ## Color::srgb_to_linear() and a gl_compatibility host does not, so C_MIX and C_ADD differ between
 ## the two backends and C_RAMP does not.
 ##
-## PSE (render-stream-12.md "As built (PSE)"): two more cells share one uniform-switched process
+## PSE: two more cells share one uniform-switched process
 ## shader, ptc_switched.gdshader (stock 4.5.1's generated code with `emission_shape` and
 ## `sub_emitter_mode` made uniforms; its at-end branch calls emit_subparticle, which only
 ## RendererRD declares). Each is 48 particles drawing a 4x4 white texture, still, with

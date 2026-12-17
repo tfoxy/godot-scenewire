@@ -1,4 +1,4 @@
-//! PM5 (render-stream-12.md): the particles table, `particle_emits`, `add_particles`, `pt_f32`
+//! PM5: the particles table, `particle_emits`, `add_particles`, `pt_f32`
 //! and the `particle_process_material` builtin. PM6 builds on the API (`ResolvedState::particles`, `Command::Particles`,
 //! `TxDelta::particles_upserted`/`particles_removed`, `Validator::particle_emits`). Each rejection
 //! mutates one record of scene-patch.rs24 and checks the error code. States 22 to 26 carry

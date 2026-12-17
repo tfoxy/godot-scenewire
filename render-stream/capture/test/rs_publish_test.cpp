@@ -364,7 +364,7 @@ void test_full_and_patch_chain() {
           "resolving the patch chain equals the published full snapshot" + at);
   }
 
-  // Frame 4 changed nothing: an empty patch (render-stream-2.md "Full and patch transactions").
+  // Frame 4 changed nothing: an empty patch (render-stream.md "Transaction record").
   const Transaction unchanged = make_patch(stamped(fed[2], 3, 3), stamped(fed[3], 4, 4));
   check(unchanged.items.empty() && unchanged.canvases.empty() && unchanged.removed_items.empty() &&
             unchanged.removed_canvases.empty(),
@@ -1029,7 +1029,7 @@ void test_inline_records() {
         "an out-of-band payload with no store is resource-store-missing");
 }
 
-// (render-stream-4.md "Mesh payload"): GRM1 surface payloads share
+// (render-stream.md "Mesh payload"): GRM1 surface payloads share
 // the texture payloads' store, inline threshold and order. Frame 1 creates mesh 1 (one surface)
 // and draws it; frame 2 updates its vertices (a new payload, no redraw); frame 3 changes nothing.
 // HC3: a region write that turns a surface's payload into `to`'s (same size): the whole payload,
@@ -1149,7 +1149,7 @@ void test_mesh_payloads() {
         "the frame-2 patch carries the mesh entry (version 3) and no item");
 }
 
-// W11b (render-stream-11.md "Resource retention", "Dynamic mesh surfaces"): a /11 file sink's
+// W11b (render-stream.md "Resource record" and "Meshes"): a /11 file sink's
 // records are inline(T) \ inline(B), a returning hash is re-carried (not under keep-carried), and a
 // dynamic mesh's poses take no record and no store file.
 struct V11Scene {
@@ -1338,7 +1338,7 @@ void test_particles_file_sink() {
   }
 }
 
-// PM1 (render-stream-11.md "As built (PM1)"): a /11 file sink carries the multimesh table from a
+// PM1: a /11 file sink carries the multimesh table from a
 // real mirror -- an idle buffer re-set costs nothing, a moved one writes its floats -- and
 // perturb-instance adds 1.0 to the first buffer float of every transaction from its frame.
 void test_v11_multimesh_file_sink() {
@@ -1414,7 +1414,7 @@ void test_v11_multimesh_file_sink() {
   }
 }
 
-// W13b (render-stream-13.md "As built (W13b)"): a /13 file sink is the /12 sink's recording with
+// W13b: a /13 file sink is the /12 sink's recording with
 // each transaction coded by the sink's own predictor, in file order, formed on the writer
 // (Publisher::set_former) or in publish(). A real mirror's multimesh buffer moves every frame
 // (second order from seq 3 on the patch lane; never predicted on the full lane).
@@ -1571,7 +1571,7 @@ void test_session_presentation_and_shaders() {
         "the session declares oversampling, snap and every-frame publication");
 }
 
-// G55d (render-stream-5.md "Shader payload"): GRP1 code payloads share the texture and mesh
+// G55d (render-stream.md "Shader payload"): GRP1 code payloads share the texture and mesh
 // payloads' store, inline threshold and order; only `ok` shaders whose code travels ("payload").
 struct ShaderScene {
   Mirror m;

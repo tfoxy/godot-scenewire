@@ -412,7 +412,7 @@ constexpr RsBind RS_BINDS[RS_COUNT] = {
     {"texture_set_size_override", 4288446313},
 };
 
-// PM6a (render-stream-12.md "As built (PM6a)"): the generic particles setters' binds, by `which`.
+// PM6a: the generic particles setters' binds, by `which`.
 constexpr Rs PT_BOOL_BINDS[rsc::PT_BOOL_COUNT] = {
     RS_PARTICLES_SET_EMITTING, RS_PARTICLES_SET_ONE_SHOT, RS_PARTICLES_SET_INTERPOLATE,
     RS_PARTICLES_SET_FRACTIONAL_DELTA, RS_PARTICLES_SET_USE_LOCAL_COORDINATES,
@@ -631,7 +631,7 @@ struct Instance {
   // the executor takes its image from here instead of transcoding again. A failure is thus known
   // before any RenderingServer call, and the receiver falls back to `decoded` (Q3).
   std::map<std::string, GDExtensionObjectPtr> pretranscoded;
-  // W11d (render-stream-11.md "As built (W11t)" 10): the connection's live-coding decoder
+  // W11d: the connection's live-coding decoder
   // (coding_open), and its last decoded message (valid until the next coding_decode).
   RscCoding *coding = nullptr;
   const uint8_t *coding_out = nullptr;
@@ -1443,7 +1443,7 @@ int64_t execute(Instance *inst) {
         break;
       }
       case rsc::ItemSetCanvasGroupMode: {
-        // CG1 (render-stream-10.md "Receivers"): CanvasGroupMode is an enum (int64 in a ptrcall),
+        // CG1: CanvasGroupMode is an enum (int64 in a ptrcall),
         // the two margins are `float` arguments (double in a ptrcall).
         uint64_t item = r.rid();
         int64_t mode = r.i64();
@@ -1622,7 +1622,7 @@ int64_t execute(Instance *inst) {
         rs_call(RS_CANVAS_ITEM_ADD_MESH, {&item, &mesh, x, c, &tex});
         break;
       }
-      // PM2 (render-stream-11.md "As built (PM2)"): /11 multimesh; handles in the mesh table.
+      // PM2: /11 multimesh; handles in the mesh table.
       case rsc::MultimeshCreate: {
         uint32_t h = r.u();
         uint64_t rid = 0;
@@ -1680,7 +1680,7 @@ int64_t execute(Instance *inst) {
         set_use_identity_transform(item, enable);
         break;
       }
-      // PM6a (render-stream-12.md "As built (PM6a)"): /12 GPU particles; handles in the mesh table.
+      // PM6a: /12 GPU particles; handles in the mesh table.
       case rsc::ParticlesCreate: {
         uint32_t h = r.u();
         uint64_t rid = 0;
@@ -1921,7 +1921,7 @@ enum Method : int {
   M_TAKE_TRANSCODES,
   M_PRETRANSCODE,
   M_REFUSE_VARIANT,
-  // W11d (render-stream-11.md "As built (W11d)"): the /11 receiver calls and W11t's live coding.
+  // W11d: the /11 receiver calls and W11t's live coding.
   M_TAKE_RELEASED,
   M_CHECK_FETCH,
   M_TRANSPORT_SKIP,
@@ -2368,7 +2368,7 @@ void method_ptrcall(void *, GDExtensionClassInstancePtr, const GDExtensionConstT
 
 const char *CLASS_NAME = "RsCore";
 
-// PFB (render-stream-12.md "As built (PFB)"): RenderingServer.get_current_rendering_method() is
+// PFB: RenderingServer.get_current_rendering_method() is
 // "gl_compatibility". Read once.
 bool rendering_is_gl_compatibility() {
   static int known = -1;

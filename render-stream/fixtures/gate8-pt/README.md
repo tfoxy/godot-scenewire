@@ -1,12 +1,9 @@
 # Gate 8 GPU particles fixture (`gate8-pt`, PM5)
 
-The fixture for render-stream/12's particles table
-([`../../protocol/render-stream-12.md`](../../protocol/render-stream-12.md) "Fixture and checks
-(gate 8 group g8pt)"). Every cell is a `GPUParticles2D` with its own `ParticleProcessMaterial`;
+The fixture for the [particle table](../../protocol/render-stream.md#particles). Every cell is a `GPUParticles2D` with its own `ParticleProcessMaterial`;
 the scene does not know about the capture. Gate 8's group `g8pt` runs it
-(`scripts/run-gate8.sh`, `scripts/lib/gate8-pt-checks.ts`). PM5 runs captures judged against their
-own hook log, plus one native receiver leg that only proves a /12 stream is accepted; PM6 reuses
-the cells for the references and the receivers that draw.
+(`scripts/run-gate8.sh`, `scripts/lib/gate8-pt-checks.ts`). The gate checks captured particle state against the host hook log. The rendered legs replay
+the same cells on receivers and compare their output with the host reference.
 
 ## Files
 

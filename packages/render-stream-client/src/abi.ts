@@ -188,7 +188,7 @@ export interface GswRs {
   /** The scratch buffer `particles_set_scratch` takes (optional: a core built before it). */
   particles_scratch?(floats: number): number;
   particles_set_scratch?(id: number, floats: number): void;
-  // Client extensions (render-stream-13.md `item_meta`).
+  // Client extensions (render-stream.md "Item metadata record").
   item_meta_json(): string;
   // render-stream/15 resource hints (only a `resourceHints` client calls these).
   /** The hint or unhint record just accepted: its meta JSON as received. */
@@ -278,11 +278,10 @@ export const ACCEPT_END = 2;
 export const ACCEPT_NEEDS_PAYLOADS = 3;
 /** W13c: a /13 patch dropped while a `predict-check` resync awaits its full (no apply, no ack). */
 export const ACCEPT_HELD = 4;
-/** A /13 `item_meta` record (render-stream-13.md): the core holds it for its
+/** A /13 `item_meta` record: the core holds it for its
  * transaction; nothing to apply, nothing to ack, not a transaction. */
 export const ACCEPT_ITEM_META = 5;
-/** A /15 `resource_hint` record (render-stream-15.md "Resource hints"): advisory; nothing to
- * apply, nothing to ack, not a transaction. */
+/** An advisory `resource_hint` record. See render-stream.md "Resource hint and unhint records". */
 export const ACCEPT_RESOURCE_HINT = 6;
 /** A /15 `resource_unhint` record. */
 export const ACCEPT_RESOURCE_UNHINT = 7;

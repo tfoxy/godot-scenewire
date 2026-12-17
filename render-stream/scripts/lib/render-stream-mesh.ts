@@ -1,5 +1,4 @@
-// render-stream-mesh/1 (GRM1) payload decode and verification (render-stream-4.md "Mesh
-// payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. The capture builds
+// render-stream-mesh/1 (GRM1) payload decode and verification (render-stream.md "Mesh payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. The capture builds
 // these payloads.
 //
 // Parallel to render-stream-2.ts's decodeTexturePayload()/payloadSha256()/expectedDataBytes()
@@ -26,7 +25,7 @@ export type Primitive =
   | "triangles"
   | "triangle_strip";
 
-// / render-stream-4.md "Mesh payload": the ARRAY_FORMAT_*/ARRAY_FLAG_* bits
+// / render-stream.md "Mesh payload": the ARRAY_FORMAT_*/ARRAY_FLAG_* bits
 // this module needs to compute a surface's expected buffer sizes. Carried as plain numbers,
 // never as a Mesh.ArrayFormat enum -- `format` on the wire is an uninterpreted integer.
 export const ARRAY_FORMAT_COLOR = 1 << 3;
@@ -107,7 +106,7 @@ const PRIMITIVES = [
   "triangle_strip",
 ] as const;
 
-/** render-stream-4.md "Mesh payload": the expected buffer lengths for a shape, from D7/Q1e's
+/** render-stream.md "Mesh payload": the expected buffer lengths for a shape, from D7/Q1e's
  * rules. `n` is vertex_count. */
 export function expectedMeshBufferBytes(
   format: number,
@@ -147,7 +146,7 @@ export function meshPayloadSha256(bytes: Uint8Array): string {
   return hashImpl(bytes);
 }
 
-// render-stream-4.md "Mesh payload": GRM1 magic, u32 meta_len, canonical JSON meta, 40-byte
+// render-stream.md "Mesh payload": GRM1 magic, u32 meta_len, canonical JSON meta, 40-byte
 // geometry (AABB + uv_scale), then the four buffers concatenated. Throws "<code>: <detail>" on
 // any decode failure (payload-magic, payload-meta, payload-length, payload-size).
 export function decodeMeshPayload(bytes: Uint8Array): DecodedMeshPayload {

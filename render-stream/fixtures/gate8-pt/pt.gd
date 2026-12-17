@@ -1,6 +1,5 @@
 extends Node
-## Gate 8 GPU particles fixture (PM5, render-stream-12.md "Fixture and checks (gate 8 group
-## g8pt)", README.md). Nine cells, each a GPUParticles2D with its own ParticleProcessMaterial and
+## Gate 8 GPU particles fixture (PM5, README.md). Nine cells, each a GPUParticles2D with its own ParticleProcessMaterial and
 ## its own `amount` (the checker finds a cell's emitter in the hook log by its last
 ## particles_set_amount; GPUParticles2D's constructor first sets 8, so no cell uses 8). Every
 ## emitter has use_fixed_seed and its own seed.

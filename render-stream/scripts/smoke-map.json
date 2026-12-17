@@ -297,18 +297,7 @@
       "reach": ["capture-build", "pure"]
     },
     {
-      "why": "G7z/G8z manifests (gate7-design.md Q11): generation and the g7-z / check-gate8z.ts checks are pure (self-test-gate7z, self-test-gate8z)",
-      "paths": [
-        "render-stream/protocol/features/**",
-        "render-stream/scripts/make-features.ts",
-        "render-stream/scripts/lib/feature-evidence*.ts",
-        "render-stream/scripts/lib/gate7z-checks.ts",
-        "render-stream/scripts/check-gate8z.ts"
-      ],
-      "reach": ["pure"]
-    },
-    {
-      "why": "docs: no leg reads them",
+      "why": "Docs have no runner dependencies.",
       "paths": [
         "**/*.md",
         "render-stream/results/**",
@@ -383,7 +372,7 @@
       "exclusive": true
     },
     {
-      "why": "PM1's gate 8 group g8mm (render-stream-11.md \"As built (PM1)\"; PM2 added the references and the native receivers): fixtures/gate8-mm, its checks and their self-test reach native gate 8, which runs g8mm whole",
+      "why": "PM1's gate 8 group g8mm (PM2 added the references and the native receivers): fixtures/gate8-mm, its checks and their self-test reach native gate 8, which runs g8mm whole",
       "paths": [
         "render-stream/fixtures/gate8-mm/**",
         "render-stream/scripts/lib/gate8-mm-checks.ts",
@@ -401,7 +390,7 @@
       "reach": ["native:gate8@*"]
     },
     {
-      "why": "PM5's gate 8 group g8pt (render-stream-12.md \"Fixture and checks (gate 8 group g8pt)\"; PM6a added the references, the native receivers and their pixel checks): fixtures/gate8-pt, its checks and their self-test reach native gate 8, which runs g8pt whole",
+      "why": "PM5's gate 8 group g8pt (PM6a added the references, the native receivers and their pixel checks): fixtures/gate8-pt, its checks and their self-test reach native gate 8, which runs g8pt whole",
       "paths": [
         "render-stream/fixtures/gate8-pt/**",
         "render-stream/scripts/lib/gate8-pt-checks.ts",
@@ -849,7 +838,7 @@
       "exclusive": true
     },
     {
-      "why": "render-stream-15.md's gate 8 group g8hint: fixtures/hint-scene, its checks and their self-test reach native gate 8, which runs g8hint whole (its rendered legs replay on the native receiver only)",
+      "why": "The resource-hint group g8hint: fixtures/hint-scene, its checks and their self-test reach native gate 8, which runs g8hint whole (its rendered legs replay on the native receiver only)",
       "paths": [
         "render-stream/fixtures/hint-scene/**",
         "render-stream/scripts/lib/gate8-hint-checks.ts",
@@ -1223,12 +1212,12 @@
       "reach": ["pure", "native:gate8@*"]
     },
     {
-      "why": "TAG1's gate 8 group g8tag (client-extensions-design.md \"As built (TAG1)\") and ID3's g8id14 (render-stream-14.md; RS_FIXTURE_TAG_V2, haspoint.gd): fixtures/tag-scene (their checks, lib/gate8-tag-checks.ts and lib/gate8-id14-checks.ts, are under the gate 8 rule above) runs in native gate 8 only; no browser group replays it",
+      "why": "TAG1's gate 8 group g8tag (client-extensions-design.md \"As built (TAG1)\") and ID3's g8id14 (RS_FIXTURE_TAG_V2, haspoint.gd): fixtures/tag-scene (their checks, lib/gate8-tag-checks.ts and lib/gate8-id14-checks.ts, are under the gate 8 rule above) runs in native gate 8 only; no browser group replays it",
       "paths": ["render-stream/fixtures/tag-scene/**"],
       "reach": ["native:gate8@*"]
     },
     {
-      "why": "W11t's live coding (render-stream-11.md \"As built (W11t)\"): the g8w11 coding legs' viewer (rs-core's wasm LiveCoding) runs in gate 8 only; bench-live-coding.mjs is a by-hand wasm decode timing, not a validate-increment target",
+      "why": "W11t's live coding : the g8w11 coding legs' viewer (rs-core's wasm LiveCoding) runs in gate 8 only; bench-live-coding.mjs is a by-hand wasm decode timing, not a validate-increment target",
       "paths": [
         "render-stream/scripts/lib/coding-receiver.ts",
         "render-stream/scripts/bench-live-coding.mjs"

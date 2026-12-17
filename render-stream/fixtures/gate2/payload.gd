@@ -1,6 +1,5 @@
 extends RefCounted
-## The gate 2 fixture's own `render-stream-texture/1` encoder (render-stream-2.md "Texture
-## payload"): it builds the canonical GRT1 bytes of an `Image` and hashes them with
+## The gate 2 fixture's own `render-stream-texture/1` encoder (render-stream.md "Texture payload"): it builds the canonical GRT1 bytes of an `Image` and hashes them with
 ## `HashingContext` SHA-256, so the fixture's texture log carries an independent
 ## `payload_sha256` for every create and update it makes. The checker compares those hashes with
 ## the ones the capture computed at the hook (C++), which is the `hook-bytes-exact` check.

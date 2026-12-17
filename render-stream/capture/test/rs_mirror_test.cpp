@@ -2,8 +2,8 @@
 //
 // Drives the mirror through its public API exactly as the hooks do, with plain
 // uint64 RIDs and no engine, and checks the snapshots against
-// render-stream-0.md "Transaction", render-stream-1.md "Invariant 9" / "Unsupported reasons"
-// and render-stream-2.md "Texture" and "Item-level unsupported entries"; also omit-op, the mutation
+// render-stream.md "Transaction record" and "Unsupported operations"
+// and render-stream.md "Textures and variants"; also omit-op, the mutation
 // epoch, canvas_item_clear resetting clip, the msdf tap and perturb-glyph, and
 // the render-stream/4 immediate geometry taps, add_set_transform, add_clip_ignore (a typed
 // refusal), the RID() ambiguity and perturb-vertex, the mesh
@@ -122,7 +122,7 @@ std::vector<Entry> ties(const Snapshot &s) {
 
 Entry tie(uint32_t id) { return {id, "canvas_item_set_draw_index", UnsupportedReason::DrawIndexTie}; }
 
-// G55d (render-stream-5.md "Derived item-level entries"): a material RID the material table does
+// G55d (render-stream.md "Unsupported operations"): a material RID the material table does
 // not know is item-level unknown-material (never /4's unsupported-state).
 bool has_material_entry(const Snapshot &s, uint32_t id) {
   for (const auto &u : s.unsupported) {
@@ -1671,7 +1671,7 @@ void test_hc4b_skip_dirty_texture() {
   g_expected_shadow_mismatches += m.stats().hc_shadow_mismatches;
 }
 
-// render-stream-15.md "Size override" and the hint watch (the `create` source).
+// render-stream.md "Textures and variants" and the hint watch (the `create` source).
 void test_v15_size_override_and_hint_watch() {
   Mirror m;
   bind_root(&m);
@@ -1990,8 +1990,7 @@ void test_texture_unsupported_copies_and_filters() {
         "item-level entries ordered by op then reason");
 }
 
-// render-stream-2.md
-// "Texture" (kind canvas) and "Item-level unsupported entries" (the diffuse chain).
+// render-stream.md "Textures and variants" (kind canvas) and "Item-level unsupported entries" (the diffuse chain).
 void test_canvas_texture() {
   Mirror m;
   bind_root(&m);
@@ -2071,7 +2070,7 @@ void test_canvas_texture() {
         "omit-op canvas_texture_set_texture_filter drops the call");
 }
 
-// render-stream-2.md "Texture" field table and "Item-level unsupported entries": a freed canvas
+// render-stream.md "Textures and variants" field table and "Item-level unsupported entries": a freed canvas
 // entry carries `canvas: null`, so its tombstone names no diffuse. A draw naming it adds no derived
 // unsupported-texture (the validator reads only the wire), and its old diffuse is no longer kept
 // as a tombstone by it ("a tombstone leaves the table once nothing names it").
@@ -2250,7 +2249,7 @@ void test_omit_clip_then_clear() {
 // the `ignore` argument itself kept out of the wire entirely (it is counters.json's job, at the
 // hook, not the mirror's).
 void test_clip_ignore_tap() {
-  // G5d (render-stream-4.md): canvas_item_add_clip_ignore is the /4
+  // G5d: canvas_item_add_clip_ignore is the /4
   // add_clip_ignore command, the bool carried, in order; G3d's typed refusal is gone.
   Mirror m;
   bind_root(&m);
@@ -2285,7 +2284,7 @@ void test_clip_ignore_tap() {
   check(m.snapshot(2, 2).state.failures.size() == 1, "an unknown item fails like any other tap");
 }
 
-// G5d (render-stream-4.md "Command"): every immediate geometry tap records
+// G5d (render-stream.md "Draw commands"): every immediate geometry tap records
 // the call, argument for argument and every array whole, in call order, and the snapshot is
 // stamped V4 so make_full carries the /4 blocks.
 void test_geometry_taps() {
@@ -2492,7 +2491,7 @@ void test_perturb_vertex() {
   check(cmds[7].circle_position == Point2{5, 5}, "add_circle is outside perturb-vertex's scope");
 }
 
-// render-stream-3.md "Command": the msdf draw is a /3
+// render-stream.md "Draw commands": the msdf draw is a /3
 // command with its outline, px_range and scale, follows add_texture_rect_region's texture rules,
 // honours omit-op and treats an unknown item as pre-existing-object.
 void test_msdf_command_with_outline() {
@@ -2660,7 +2659,7 @@ void test_attach_skeleton_tap() {
   check(m.snapshot(3, 3).state.failures.size() == 1, "an unknown item fails like any other tap");
 }
 
-// --- meshes (render-stream-4.md "Mesh table") ---------
+// --- meshes (render-stream.md "Meshes") ---------
 
 // A GRM1 surface the way a mesh hook hands it to the mirror: `n` 2D vertices whose first x is
 // `x0`, triangles, no colour/UV/index, an AABB at (x0, 0).
@@ -3190,7 +3189,7 @@ void test_skip_patch_full_equivalence() {
           "skip: patch chain resolves to the full state " + std::to_string(i + 1));
     check(same_state(grc::rs2::resolve(Snapshot(), full), states[i]),
           "skip: full resolves to state " + std::to_string(i + 1));
-    // render-stream-0.md id-reused: an id absent from the previous state never comes back.
+    // `id-reused`: an id absent from the previous state never comes back.
     const std::vector<uint32_t> prev = item_ids(states[i - 1]);
     for (uint32_t id : item_ids(states[i])) {
       const bool in_prev = std::find(prev.begin(), prev.end(), id) != prev.end();
@@ -3853,7 +3852,7 @@ void test_material_omit_op() {
         "omit-op material_set_shader: the old shader's free still nulls it; the new bind is lost");
 }
 
-// CG1 (render-stream-10.md "Capture"): the two back-buffer setters. Each replaces the item's
+// CG1: the two back-buffer setters. Each replaces the item's
 // state whole (disabled / enable false clears it, keeping no argument), neither bumps
 // content_version, canvas_item_clear keeps both, an out-of-range mode changes nothing, an unknown
 // item is the unknown-RID rule, and omit-op drops the call by its RenderingServer name.
@@ -3918,7 +3917,7 @@ void test_backbuffer_state() {
         "a copy on an item the mirror does not know is the unknown-RID rule");
 }
 
-// --- render-stream/11 (W11b; render-stream-11.md "Capture policy", WB) --------------------------
+// --- render-stream/11 (W11b, WB) --------------------------
 
 grc::rs::Mirror::V11Options v11_options(grc::rs2::MeshDynamicMode mode, int frames = 4,
                                         uint64_t max_bytes = 65536) {
@@ -4328,7 +4327,7 @@ void test_hc2_shared_command_lists() {
   }
 }
 
-// --- PM1: multimeshes (render-stream-11.md "As built (PM1): decisions") -----------------------
+// --- PM1: multimeshes -----------------------
 
 grc::rs::Mirror::MultimeshOptions mm_options(uint64_t max_payload = 1u << 20,
                                              uint64_t stale_frame = 0) {
@@ -4667,7 +4666,7 @@ void test_same_value_set_material_keeps_epoch() {
   check(!m.has_pending_material_refs(), "turning the queue off clears it");
 }
 
-// --- PM5: particles (render-stream-12.md "Particles table", "The emit list", builtin) ---------
+// --- PM5: particles (render-stream.md "Particles") ---------
 
 grc::rs::Mirror::ParticlesOptions pt_options(uint64_t drop_restart = 0) {
   grc::rs::Mirror::ParticlesOptions o;
@@ -4732,7 +4731,7 @@ void test_particles_trail_poses_need_trails() {
         "trails on: the kept pose returns (trail_poses 1, 43 floats)");
 }
 
-// PM7 (render-stream-12.md "As built (PM7)"): an adopted emitter, its references and its
+// PM7: an adopted emitter, its references and its
 // subemitter linked once that one is adopted too.
 void test_particles_adopt() {
   using grc::rs2::ParticlesStatus;

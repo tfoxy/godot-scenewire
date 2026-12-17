@@ -1,6 +1,5 @@
 // render-stream/2 patch diff and resolution: deriving a wire-level Transaction from one or two
-// Snapshots, and the inverse. Extends rs1_diff.h with textures (render-stream-2.md "Full and
-// patch transactions": "These are as /1, with textures treated like items").
+// Snapshots, and the inverse. Extends rs1_diff.h with textures (render-stream.md "Transaction record": "These are as /1, with textures treated like items").
 //
 // Pure: no I/O, no engine or GDExtension types.
 //   make_full()  a full transaction: every canvas/item/texture present, commands never null.
@@ -40,9 +39,9 @@ struct TxMeta {
   std::uint64_t seq = 0;
   std::uint64_t frame = 0;
   std::uint64_t base_seq = 0;  // patch only
-  // PM1 sabotage perturb-instance (render-stream-11.md "As built (PM1)" rule 11), /11 only.
+  // PM1 sabotage perturb-instance, /11 only.
   bool perturb_instance = false;
-  // PM5 sabotage perturb-seed (render-stream-12.md "Sabotages"), /12 only.
+  // PM5 sabotage perturb-seed, /12 only.
   bool perturb_seed = false;
   std::optional<std::uint64_t> t_us;
 };
@@ -72,7 +71,7 @@ void observe_particles_features(Features *features);
 
 // ------------------------------------------------------------------ resource records (/11)
 //
-// render-stream-11.md "Resource retention: the carried set". At /11 the resource records a stream
+// render-stream.md "Resource record". At /11 the resource records a stream
 // sends before a target T, on a stream whose previous transaction was B, are exactly
 // inline(T) \ inline(B) (inline(T) when T is the stream's first transaction): property L2, a
 // function of (B, T) alone, so the host keeps no per-connection carried set and shared encodes
@@ -92,7 +91,7 @@ struct PayloadName {
   std::uint64_t payload_bytes = 0;
 };
 
-// names(S) in table order at each hash's first occurrence (render-stream-11.md "Definitions",
+// names(S) in table order at each hash's first occurrence (
 // As built rule 2): textures by id (each `ok` image's hash, then its variants in list order), then
 // the static surfaces of each `ok` mesh by id (a dynamic mesh names nothing), then each `ok`
 // shader whose source is `payload`, by id. Entries without a hash yet (G8kw) are skipped.

@@ -1,4 +1,4 @@
-// PM5 (render-stream-12.md "Headless shims (opt-in)"): the particles RID shim and the pre-draw
+// PM5: the particles RID shim and the pre-draw
 // pump's option parsing. Both are OPT-IN and engine-free here (a ctest drives them):
 //
 //   GRC_HEADLESS_PARTICLES  unset, "" or "off" -> off; "synthesize" -> the particles RID shim.

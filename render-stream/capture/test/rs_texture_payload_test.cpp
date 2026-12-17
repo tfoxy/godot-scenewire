@@ -1,4 +1,4 @@
-// G2a: the GRT1 payload encoder (render-stream-2.md "Texture payload") on the
+// G2a: the GRT1 payload encoder (render-stream.md "Texture payload") on the
 // four shapes protocol/golden-24/ uses (files), with the
 // payload bytes written down here as literal expectations: the header in hex,
 // the total length and the SHA-256 of the whole payload. The pixel contents are

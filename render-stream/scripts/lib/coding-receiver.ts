@@ -230,7 +230,7 @@ ws.addEventListener("message", (event: MessageEvent) => {
       finish(1);
       return;
     }
-    // render-stream-11.md "As built (W11t)": `coding` resyncs.
+    // `coding` resyncs.
     ws.send(
       JSON.stringify({
         type: "resync",
@@ -301,7 +301,7 @@ ws.addEventListener("message", (event: MessageEvent) => {
       lines.push(JSON.stringify(line));
       const seq = meta.seq as number;
       report.errors.push({ index: i, seq, detail: result.error });
-      // render-stream-13.md "Decoding and check order": predict-check resyncs (reason coding).
+      // render-stream.md "Limits and validation": predict-check resyncs (reason coding).
       ws.send(
         JSON.stringify({
           type: "resync",

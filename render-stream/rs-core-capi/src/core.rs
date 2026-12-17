@@ -27,8 +27,8 @@ pub const KIND_RESOURCE: i32 = 1;
 pub const KIND_TRANSACTION: i32 = 2;
 pub const KIND_END: i32 = 3;
 pub const KIND_SESSION: i32 = 4;
-/// W13d: a /13 patch that arrived while a `predict-check` failure awaits its full transaction
-/// (render-stream-13.md "As built (W13d)"): not accepted, so neither applied nor acked.
+/// A patch received while recovering from a `predict-check` failure. Recovery waits for a full
+/// transaction and discards the patch without applying or acknowledging it.
 pub const KIND_HELD: i32 = 5;
 /// a /13 `item_meta` record (kind "item_meta"). The
 /// validator holds it for the transaction it describes; nothing to apply and nothing to ack.
@@ -36,7 +36,7 @@ pub const KIND_HELD: i32 = 5;
 /// transaction. (5 is `KIND_HELD` here; GSW's wasm ABI calls it `ACCEPT_ITEM_META` = 5.)
 pub const KIND_ITEM_META: i32 = 6;
 /// a /15 `resource_hint` or `resource_unhint` record (kind "hint"; `record.meta` carries `type`
-/// and `hash`). Hints are advisory (render-stream-15.md "Resource hints"): the validator keeps
+/// and `hash`). Hints are advisory (render-stream.md "Resource hint and unhint records"): the validator keeps
 /// its hint table, there is nothing to apply and nothing to ack, and a receiver that never
 /// prefetches may drop every one.
 pub const KIND_HINT: i32 = 7;
@@ -89,14 +89,14 @@ pub struct Core {
     pub digest_deferred: bool,
     /// The next session skips evidence hashes, retaining all validation checks.
     pub digest_never: bool,
-    /// W11d (render-stream-11.md "Receivers"): the newest body of every /11 dynamic mesh surface,
+    /// W11d: the newest body of every /11 dynamic mesh surface,
     /// ingested right after each accepted transaction (the record's bytes are the caller's and are
     /// reused by the next message).
     pub dynamic: DynamicMeshes,
-    /// PM2 (render-stream-11.md "As built (PM2)"): the newest buffer of every `ok` /11
+    /// PM2: the newest buffer of every `ok` /11
     /// multimesh, ingested at accept beside the dynamic bodies.
     pub multimeshes: MmStore,
-    /// PM6a (render-stream-12.md "As built (PM6a)"): the `particle_emits` of every transaction
+    /// PM6a: the `particle_emits` of every transaction
     /// accepted since the last apply (copied at accept, with their floats), applied in order.
     pub particle_emits: Vec<render_stream_core::state::ParticleEmit>,
     /// W11d: the retention rule (H = C ∪ names(S_n) ∪ names(S_d)): queued after each accepted
@@ -129,7 +129,7 @@ pub struct W11Sabotage {
     pub stale_dynamic_rx: bool,
     pub no_prune: bool,
     pub ignore_released: bool,
-    /// W13d (render-stream-13.md "As built (W13a)", "Sabotages"): `no-predict-reset`, a full is
+    /// W13d ("Sabotages"): `no-predict-reset`, a full is
     /// un-predicted against the history like a patch (rs-core `Options::no_predict_reset`).
     pub no_predict_reset: bool,
 }
@@ -225,7 +225,7 @@ impl Core {
 
     /// the receiver's `texture_encodings` and `gpu_formats`,
     /// as its hello states them; the planner then fetches and uploads D3's choice per texture.
-    /// False (error in `text`) for a list render-stream-9.md's grammar or names refuse.
+    /// False (error in `text`) for a list with invalid separators or unrecognized format names.
     pub fn set_delivery(&mut self, encodings: &str, gpu_formats: &str) -> bool {
         match render_stream_core::delivery::DeliveryPrefs::parse(encodings, gpu_formats) {
             Ok(mut p) => {
@@ -507,7 +507,7 @@ impl Core {
         let accepted = match result {
             Ok(a) => a,
             Err(e) => {
-                // W13d (render-stream-13.md "Decoding and check order"): a /13 transaction whose
+                // W13d (render-stream.md "Limits and validation"): a /13 transaction whose
                 // reconstructed blocks miss `predict_check` (W13r: or whose zero runs fail)
                 // changed nothing; the receiver resyncs it (reason `coding`) and the patches
                 // before the full are held above.
@@ -755,7 +755,7 @@ impl Core {
         v.strings(&refs);
     }
 
-    /// W11d (render-stream-11.md decision 9, `inline-fetch-zero`): may the receiver fetch
+    /// W11d (`inline-fetch-zero`): may the receiver fetch
     /// `hash_hex` from the origin (HTTP, or the store directory in file mode) now? Err is
     /// "<code>: <detail>". Every fetch is allowed below /11.
     pub fn check_fetch(&self, hash_hex: &str) -> Result<(), String> {
@@ -1000,7 +1000,7 @@ impl Core {
         self.planner.dispose(&mut self.ops)
     }
 
-    /// The resolved state as receiver.gd's state dump carries it: render-stream-2.md's resolved
+    /// The resolved state as receiver.gd's state dump carries it: its resolved
     /// `state` object (the TypeScript form, which `statesEqual()` compares), without the
     /// skip-session `unknown_items` account the GDScript dump does not carry either.
     pub fn state_json(&mut self) {

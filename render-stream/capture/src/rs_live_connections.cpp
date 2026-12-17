@@ -322,7 +322,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
           .num("max_message_bytes", c.s.max_message_bytes);
 #endif
       bool refuse = false;
-      // render-stream-7.md "Hello": record every key but `token`.
+      // render-stream.md "Hello": record every key but `token`.
       c.s.has_hello7 = true;
       c.s.receiver_kind = message.receiver_kind;
       c.s.credit_window_requested = message.credit_window;
@@ -482,7 +482,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
             if (is_ack) {
               c.window.erase(slot);
             } else {
-              // G7q (render-stream-7.md "Credit with window w"): a resync for any in-flight seq
+              // G7q (render-stream.md "Control and credit"): a resync for any in-flight seq
               // makes the next send full, and the receiver ignores every later in-flight patch
               // until then, so their slots return with it (never at window 1: nothing is later).
               for (auto later = slot + 1; later != c.window.end(); ++later) {

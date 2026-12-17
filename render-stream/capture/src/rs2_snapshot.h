@@ -1,9 +1,9 @@
 // render-stream/2 snapshot model: the values a /2 encoder (rs2_codec) and diff (rs2_diff) work
-// over. render-stream/2 is render-stream/1 plus textures (render-stream-2.md).
+// over. render-stream/2 is render-stream/1 plus textures.
 //
 // Plain C++17, no engine or GDExtension types, header-only, so the codec, the diff, their unit
 // tests and (from G2b2) the mirror and publisher can share one definition. The wire format these
-// structs encode to is specified in render-stream/protocol/render-stream-2.md; the
+// structs encode to is specified the
 // gate-2 behaviour that fills them in production is . Field order here
 // follows the wire's JSON key order and block float order.
 //
@@ -18,14 +18,13 @@
 //               encode_transaction() (rs2_codec.h) turns a Transaction into bytes.
 //   ResourceRecord  a standalone "resource" record: a content-addressed payload (an already-built
 //               render-stream-texture/1 byte sequence) and its hash. Not part of a Snapshot --
-//               resource records are a delivery mechanism, not resolved state (render-stream-2.md
-//               "Resource record"). This file holds no texture-payload codec: computing or
+//               resource records are a delivery mechanism, not resolved state (render-stream.md "Resource record"). This file holds no texture-payload codec: computing or
 //               verifying a render-stream-texture/1 payload's bytes is rs_texture_payload's job
 //               (capture/src/rs_texture_payload.*, G2a), out of scope for G2b1's pure codec.
 //
 // Ids are wire ids, never engine RIDs: one counter per kind (canvas, item, texture) per session,
 // starting at 1, never reused. Texture ids share ONE counter across image, placeholder and canvas
-// kinds (render-stream-2.md D2), distinct from the item/canvas counters.
+// kinds, distinct from the item/canvas counters.
 #ifndef GRC_RS2_SNAPSHOT_H
 #define GRC_RS2_SNAPSHOT_H
 
@@ -60,16 +59,16 @@ inline constexpr const char *kProtocolV24 = "render-stream/24";
 
 enum class ProtocolVersion : std::uint8_t { V24 };
 
-// Floats per entry in the transaction blocks (render-stream-2.md "Transaction record"). Item and
+// Floats per entry in the transaction blocks (render-stream.md "Transaction record"). Item and
 // canvas float layouts are unchanged from /1; texture entries carry no floats at all.
 inline constexpr std::size_t kItemFloats = 18;    // xform 6, modulate 4, self_modulate 4, custom rect 4
 inline constexpr std::size_t kCanvasFloats = 6;   // xform 6
 inline constexpr std::size_t kAddRectFloats = 8;              // rect 4, colour 4
 inline constexpr std::size_t kAddTextureRectFloats = 8;       // rect 4, modulate 4
 inline constexpr std::size_t kAddTextureRectRegionFloats = 12;  // rect 4, src 4, modulate 4
-// new at /3: rect 4, src 4, modulate 4, px_range 1, scale 1 (render-stream-3.md "Command").
+// new at /3: rect 4, src 4, modulate 4, px_range 1, scale 1 (render-stream.md "Draw commands").
 inline constexpr std::size_t kAddMsdfTextureRectRegionFloats = 14;
-// new at /4 (render-stream-4.md "Command"): fixed float counts; the variable-length ops
+// new at /4 (render-stream.md "Draw commands"): fixed float counts; the variable-length ops
 // (AddPolyline/AddMultiline/AddPrimitive/AddPolygon/AddTriangleArray) are computed from their
 // points/colors/uvs vectors instead.
 inline constexpr std::size_t kAddLineFloats = 9;        // from 2, to 2, colour 4, width 1
@@ -77,7 +76,7 @@ inline constexpr std::size_t kAddCircleFloats = 7;       // position 2, radius 1
 inline constexpr std::size_t kAddNinePatchFloats = 16;   // rect 4, source 4, margins 2+2, modulate 4
 inline constexpr std::size_t kAddMeshFloats = 10;        // transform 6, modulate 4
 inline constexpr std::size_t kAddSetTransformFloats = 6;  // transform 6
-// render-stream-4.md "Mesh payload": the custom AABB occupies six floats in mesh_f32 per present
+// render-stream.md "Mesh payload": the custom AABB occupies six floats in mesh_f32 per present
 // (non-freed) mesh entry.
 inline constexpr std::size_t kMeshAabbFloats = 6;
 
@@ -101,24 +100,23 @@ inline constexpr Rect4 kZeroRect = {0.0f, 0.0f, 0.0f, 0.0f};
 // Enums unchanged from /1 (Origin, CanvasRole, ParentKind, TransactionStatus, FailureReason,
 // EndReason, Transport, Encoding, StretchMode, StretchAspect, ScaleMode, RootSizePolicy,
 // HostSizeStatus) are redeclared here rather than reused across namespaces: rs1 and rs2 are
-// frozen-independent, as rs0 and rs1 were (render-stream-2.md D1, "/1... stay as frozen, still-
-// verified history").
+// frozen-independent, as rs0 and rs1 were.
 
 enum class Origin : std::uint8_t { Created, RootQuery, Adopted };
 
-// render-stream-8.md "Resource tables": where an adopted texture's or mesh's content came from.
+// where an adopted texture's or mesh's content came from.
 // None encodes as null (a created entry).
 enum class AdoptedContent : std::uint8_t { None, Current, Creation };
 
-// render-stream-8.md "Session": resources.decode, the declared host texture-decode policy.
+// render-stream.md "Session record": resources.decode, the declared host texture-decode policy.
 enum class TextureDecode : std::uint8_t { Off, Engine };
 
 enum class CanvasRole : std::uint8_t { None, Root };  // None -> JSON null
 
 enum class ParentKind : std::uint8_t { None, Canvas, Item };  // None -> JSON null
 
-// AddMsdfTextureRectRegion: new at /3 (render-stream-3.md "Command"). AddLine..AddClipIgnore: new
-// at /4 (render-stream-4.md "Command").
+// AddMsdfTextureRectRegion: new at /3 (render-stream.md "Draw commands"). AddLine..AddClipIgnore: new
+// at /4 (render-stream.md "Draw commands").
 enum class CommandKind : std::uint8_t {
   AddRect,
   AddTextureRect,
@@ -136,13 +134,13 @@ enum class CommandKind : std::uint8_t {
   AddSetTransform,
   AddClipIgnore,
   Unsupported,
-  AddMultimesh,  // new at /11 (PM1, render-stream-11.md "As built (PM1)" rule 7)
-  AddParticles,  // new at /12 (PM5, render-stream-12.md "The command")
+  AddMultimesh,  // new at /11 (PM1)
+  AddParticles,  // new at /12 (PM5, render-stream.md "Particles")
 };
 
 // CanvasTextureHeadless (G2d): a texture draw naming RID() on a headless host, whose dummy
-// storage's canvas_texture_allocate() returns RID() (render-stream-2.md "Commands").
-// UnknownMesh/SkinnedGeometry: new at /4 (render-stream-4.md "Command"; D16).
+// storage's canvas_texture_allocate() returns RID() (render-stream.md "Draw commands").
+// UnknownMesh/SkinnedGeometry: new at /4 (render-stream.md "Draw commands"; D16).
 enum class UnsupportedCmdReason : std::uint8_t {
   UnsupportedOp,
   UnknownTexture,
@@ -185,13 +183,13 @@ enum class UnsupportedReason : std::uint8_t {
   CanvasFollowViewport,     // canvas_set_parent, sticky
   GlobalCanvasTransform,    // viewport_set_global_canvas_transform differs from the arm-time stretch
   Snap2d,                   // viewport_set_snap_2d_transforms_to_pixel/_vertices_to_pixel
-  // --- new at /11 (PM1, render-stream-11.md "As built (PM1)" rule 7) ---------------------------
+  // --- new at /11 (PM1) ---------------------------
   UnknownMultimesh,      // derived from an unsupported "unknown-multimesh" command
   UnsupportedMultimesh,  // an add_multimesh command naming an `unsupported` multimesh entry
-  // --- new at /12 (PM5, render-stream-12.md "The command") -----------------------------------
+  // --- new at /12 (PM5, render-stream.md "Particles") -----------------------------------
   UnknownParticles,      // derived from an unsupported "unknown-particles" command
   UnsupportedParticles,  // an add_particles command naming an `unsupported` particles entry
-  // --- new at /16 (render-stream-16.md "Session-level unsupported reasons"), session-level ---------
+  // --- new at /16 (render-stream.md "Session record"), session-level ---------
   Viewport3d,      // viewport_attach_camera: a viewport renders 3D content
   ViewportHdr2d,   // viewport_set_use_hdr_2d
   ViewportMsaa2d,  // viewport_set_msaa_2d
@@ -212,12 +210,12 @@ enum class SabotageKind : std::uint8_t {
   SpuriousTextureUpdate,   // new at /2
   DropResource,            // new at /2 (G2c2)
   Unpin,                   // new at /2 (G2c2)
-  PerturbGlyph,            // new at /3 (G4e1/G4e2, render-stream-3.md)
-  PerturbVertex,           // new at /4 (G5w, render-stream-4.md)
-  PerturbShader,           // new at /5 (render-stream-5.md)
+  PerturbGlyph,            // new at /3 (G4e1/G4e2)
+  PerturbVertex,           // new at /4 (G5w)
+  PerturbShader,           // new at /5
   RetainSuperseded,        // ServedResources.retire() never retires
                            // a superseded hash, so the host's retained set grows unboundedly
-  // New at /8 (render-stream-8.md "Sabotage kinds"). Declared on the
+  // New at /8. Declared on the
   // wire only in a /8 session; the adoption, decode and size-order sabotages act on them.
   AdoptSkipState,          // adoption declares structure without transforms or modulate
   AdoptNoRedraw,           // Q2: adoption does not queue the items' redraw
@@ -226,15 +224,15 @@ enum class SabotageKind : std::uint8_t {
   SizeBeforeAdopt,         // Q4: the presentation size is applied before the adoption walk
   AdoptRawShaderCode,      // Q5: an adopted shader publishes get_code() unpreprocessed
   AdoptSkipParams,         // Q5: adopted materials/shaders publish without their parameters
-  // New at /11 (W11b, render-stream-11.md "Capture policy" and "Warm wire budget (WB)"). Declared
-  // on the wire only in a /11 session (render-stream-11.md "Sabotage kinds").
+  // New at /11 (W11b). Declared
+  // on the wire only in a /11 session.
   CvChurn,       // WB: content_version moves on every re-record, equal lists included (/10's rule)
   StaleDynamic,  // u8 stays null for one changed dynamic mesh from the sabotage frame on
   KeepCarried,   // the host keeps /10's lifelong carried set at /11 (W11a's codec flag, live too)
-  // New at /11 (PM1, render-stream-11.md "As built (PM1)" rule 11).
+  // New at /11 (PM1).
   PerturbInstance,  // the encoder adds 1.0 to the first buffer float it writes, from the frame on
   StaleBuffer,      // the first multimesh whose buffer changes at or after the frame keeps its serial
-  // New at /12 (PM5, render-stream-12.md "Sabotages").
+  // New at /12 (PM5).
   PerturbSeed,   // the encoder adds 1 to the seed of the first particles entry it writes
   DropRestart,   // the first particles_restart at or after the frame is not counted
   // New at /12: they act on a particle-frozen seat only
@@ -262,10 +260,10 @@ enum class HostSizeStatus : std::uint8_t { Match, DegenerateVisible, DegenerateW
 
 // --- new at /2: textures, filter/repeat, resource delivery -----------------------------------
 
-// Viewport and Proxy are new at /16 (render-stream-16.md "Texture kinds").
+// Viewport and Proxy are new at /16 (render-stream.md "Non-root viewports").
 enum class TextureKind : std::uint8_t { Image, Placeholder, Canvas, Viewport, Proxy };
 enum class TextureStatus : std::uint8_t { Ok, Unsupported, Freed };
-// new at /9 (render-stream-9.md "Texture entries"), in wire order.
+// new at /9 (render-stream.md "Textures and variants"), in wire order.
 enum class VariantEncoding : std::uint8_t { Block, Uastc, Etc1s };
 
 enum class TextureReason : std::uint8_t {
@@ -276,8 +274,8 @@ enum class TextureReason : std::uint8_t {
   LayeredUpdate,
   UnknownTexture,
   CanvasTextureChannel,
-  DeliveryPending,  // new at /9 (render-stream-9.md): the async worker path had no hash yet
-  ProxyUnresolved,  // new at /16 (render-stream-16.md): an unsupported proxy texture
+  DeliveryPending,  // new at /9: the async worker path had no hash yet
+  ProxyUnresolved,  // new at /16: an unsupported proxy texture
 };
 
 // RenderingServer.CanvasItemTextureFilter / CanvasItemTextureRepeat order (servers/rendering_
@@ -292,24 +290,24 @@ enum class Delivery : std::uint8_t { OutOfBand, Inline, Mixed };
 enum class Fetch : std::uint8_t { Http, Directory, None };
 enum class Auth : std::uint8_t { None, Bearer };
 
-// --- new at /4: mesh table, add_nine_patch axis modes (render-stream-4.md) --------------------
+// --- new at /4: mesh table, add_nine_patch axis modes --------------------
 
 enum class AxisStretchMode : std::uint8_t { Stretch, Tile, TileFit };
 
-// render-stream-4.md "Mesh payload": the five RenderingServer 2D primitive types a surface may
+// render-stream.md "Mesh payload": the five RenderingServer 2D primitive types a surface may
 // declare.
 enum class Primitive : std::uint8_t { Points, Lines, LineStrip, Triangles, TriangleStrip };
 
 enum class MeshStatus : std::uint8_t { Ok, Unsupported, Freed };
 enum class MeshReason : std::uint8_t { MeshFormat, MeshBlendShapes, PayloadTooLarge };
 
-// --- new at /5: shader table, material table, param_f64 (render-stream-5.md) ------------------
+// --- new at /5: shader table, material table, param_f64 ------------------
 
 // The Variant type names a material or instance parameter may carry on the
 // wire, plus the numeric packed array types. "As built" (G55w): wire spellings are this codec's
 // own decision (snake_case, matching the engine's own type names) -- the design doc lists the
 // scalar names and the packed-array component words without committing to one concrete array
-// spelling; render-stream-5.md "As built" documents the choice.
+// spelling.
 enum class VariantType : std::uint8_t {
   Nil, Bool, Int, Float, Vector2, Vector2i, Rect2, Rect2i, Vector3, Vector3i,
   Transform2D, Vector4, Vector4i, Plane, Quaternion, Aabb, Basis, Transform3D,
@@ -318,13 +316,13 @@ enum class VariantType : std::uint8_t {
   PackedVector2Array, PackedVector3Array, PackedVector4Array, PackedColorArray,
 };
 
-// render-stream-5.md "Shader table".
+// render-stream.md "Shaders and materials".
 enum class ShaderMode : std::uint8_t { CanvasItem, Spatial, Particles, Sky, Fog };
 enum class ShaderStatus : std::uint8_t { Ok, Unsupported };
 enum class ShaderReason : std::uint8_t {
   ShaderMode, ShaderScreenTexture, ShaderSdf, ShaderTime, ShaderGlobalUniform,
   ShaderExcluded, PayloadTooLarge, PayloadUnavailable,
-  // new at /8 (render-stream-8.md "Resource tables"): an adopted shader whose
+  // new at /8: an adopted shader whose
   // code the capture could not recover (its preprocessing failed on an #include).
   ShaderAdoptInclude,
 };
@@ -340,20 +338,20 @@ enum class ShaderSource : std::uint8_t { Payload, Withheld };
 enum class BlendMode : std::uint8_t { Mix, Add, Sub, Mul, PremulAlpha, Disabled };
 enum class LightMode : std::uint8_t { Normal, Unshaded, LightOnly };
 
-// render-stream-5.md "Material table".
+// render-stream.md "Shaders and materials".
 enum class MaterialStatus : std::uint8_t { Ok, Unsupported };
 enum class MaterialReason : std::uint8_t { UnknownShader, UnknownTexture, ParamType, ParamRange };
 
 // The session's declared shader-source policy.
 enum class ShaderPolicy : std::uint8_t { Source, Params, Exclude };
 
-// --- new at /6 (render-stream-6.md "Session") -----------------------------
+// --- new at /6 (render-stream.md "Session record") -----------------------------
 
 // The session's declared live-publication rate control: `GRC_PUBLISH_FPS=uncapped|<1..240>`. A
 // `file` stream is always EveryFrame/null.
 enum class PublicationMode : std::uint8_t { EveryFrame, Rate };
 
-// Wire spellings (render-stream-2.md). Each returns a string literal.
+// Wire spellings. Each returns a string literal.
 inline const char *to_wire(Origin v) {
   switch (v) {
   case Origin::Created: return "created";
@@ -613,7 +611,7 @@ inline const char *to_wire(MeshReason v) {
   return "mesh-format";
 }
 
-// --- new at /5 (render-stream-5.md) ------------------------------------------------------------
+// --- new at /5 ------------------------------------------------------------
 
 inline const char *to_wire(VariantType v) {
   switch (v) {
@@ -802,7 +800,7 @@ struct Stretch {
   ScaleMode scale_mode = ScaleMode::Fractional;
 };
 
-// render-stream-6.md "Session": the root's snap-to-pixel settings, new at
+// render-stream.md "Session record": the root's snap-to-pixel settings, new at
 // /6, read through Viewport method binds at arm.
 struct Snap2DInfo {
   bool transforms = false;
@@ -826,25 +824,25 @@ struct ViewportInfo {
   Snap2DInfo snap_2d;
 };
 
-// render-stream-6.md "Session": a new session key, right after `features`.
+// render-stream.md "Session record": a new session key, right after `features`.
 struct PublicationInfo {
   PublicationMode mode = PublicationMode::EveryFrame;
   bool has_target_fps = false;  // false -> "target_fps": null
   std::int32_t target_fps = 0;
-  // render-stream-7.md "Session": the granted live credit window, 1 or 2.
+  // render-stream.md "Session record": the granted live credit window, 1 or 2.
   // Encoded only at /7; always 1 on a file stream. Defaults to 1 so every /6 caller that never
   // sets this field is unaffected.
   std::int32_t credit_window = 1;
 };
 
-// render-stream-9.md "Session": resources.texture_delivery, {"mode":<D1 mode>,"encoder":null|<prefix>}.
+// render-stream.md "Session record": resources.texture_delivery, {"mode":<D1 mode>,"encoder":null|<prefix>}.
 struct TextureDeliveryDeclaration {
   std::string mode = "rgba";  // rgba|passthrough|basis-uastc|basis-etc1s
   bool has_encoder = false;   // false -> "encoder": null
   std::string encoder;        // the params_id prefix, e.g. "basisu-1.60"
 };
 
-// render-stream-11.md "Session record": the capture's dynamic-mesh classification policy
+// render-stream.md "Session record": the capture's dynamic-mesh classification policy
 // (GRC_MESH_DYNAMIC, GRC_MESH_DYNAMIC_FRAMES, GRC_MESH_DYNAMIC_MAX_BYTES), encoded as
 // resources.mesh_dynamic {"mode","frames","max_bytes"} at /11 only.
 enum class MeshDynamicMode : std::uint8_t { Auto, Off, All };
@@ -864,7 +862,7 @@ struct MeshDynamicPolicy {
   std::uint64_t max_bytes = 65536;  // a mesh whose bodies total more stays static; 0 = none qualify
 };
 
-// render-stream-2.md session "resources": the resource policy for this stream.
+// The session’s resource policy.
 struct ResourcesInfo {
   Delivery delivery = Delivery::OutOfBand;
   std::uint64_t inline_max_bytes = 0;
@@ -874,24 +872,24 @@ struct ResourcesInfo {
   bool has_http_path = false;  // non-null exactly for fetch == Http
   std::string http_path;
   Auth auth = Auth::None;
-  // render-stream-8.md "Session": the host's declared texture-decode policy,
-  // encoded as resources.decode at /8 only; Off at every earlier version.
+  // render-stream.md "Session record": the host's declared texture-decode policy,
+  // encoded as resources.decode.
   TextureDecode decode = TextureDecode::Off;
-  // render-stream-9.md "Session": the host's declared texture-delivery mode
-  // and the encoder prefix, encoded as resources.texture_delivery at /9 only.
+  // render-stream.md "Session record": the host's declared texture-delivery mode
+  // and the encoder prefix, encoded as resources.texture_delivery.
   TextureDeliveryDeclaration texture_delivery;
-  // render-stream-11.md "Session record": encoded as resources.mesh_dynamic, last, at /11 only.
+  // Encoded as resources.mesh_dynamic (render-stream.md "Session record").
   MeshDynamicPolicy mesh_dynamic;
 };
 
-// render-stream-8.md "Session": adoption is null (off) or {"mode":"arm","frame":<int >= 1>}, the
-// arm-time late-join adoption declaration. Encoded at /8 only.
+// render-stream.md "Session record": adoption is null (off) or {"mode":"arm","frame":<int >= 1>}, the
+// arm-time late-join adoption declaration.
 struct AdoptionInfo {
   bool present = false;  // false -> "adoption": null
   std::int32_t frame = 1;
 };
 
-// render-stream-2.md session "features.unsupported_resources" (G2d): a resource kind this host
+// Session `features.unsupported_resources`: a resource kind this host
 // refuses, and why -- canvas_texture on a headless host (canvas-texture-headless).
 struct UnsupportedResource {
   std::string resource;
@@ -906,8 +904,7 @@ struct Features {
   std::vector<std::string> observed_unsupported_ops;
   std::vector<std::string> unobserved;
   std::string publication = kPublication;
-  // render-stream-5.md "Session": a new key, right after item_state, present only at /5
-  // (features.canvas_state: [\"modulate\",\"transform\"]).
+  // The supported canvas state keys, encoded after item_state (render-stream.md "Session record").
   std::vector<std::string> canvas_state;
 };
 
@@ -918,13 +915,13 @@ struct Sabotage {
   std::string op;
 };
 
-// render-stream-5.md "Session": the session's declared shader-source policy,
+// render-stream.md "Session record": the session's declared shader-source policy,
 // new at /5, following `resources`.
 struct MaterialsInfo {
   ShaderPolicy shader_policy = ShaderPolicy::Source;
 };
 
-// render-stream-16.md "Session: viewports".
+// render-stream.md "Session record".
 enum class ViewportsMode : std::uint8_t { On, Off, Unavailable };
 inline const char *to_wire(ViewportsMode v) {
   switch (v) {
@@ -960,11 +957,9 @@ struct Session {
   // /4 and /5 only); Strict adds nothing, so a strict session is byte-identical to one encoded
   // before the policy existed.
   UnknownItemPolicy unknown_item_policy = UnknownItemPolicy::Strict;
-  // render-stream-8.md "Session": always encoded at /8, right after unknown_item_policy (or after
-  // sabotage when that key is absent); never encoded below /8.
+  // The adoption declaration follows unknown_item_policy or sabotage (render-stream.md "Session record").
   AdoptionInfo adoption;
-  // render-stream-16.md "Session": always encoded at /16, the last key before `blocks` (after
-  // `adoption`); never encoded below /16.
+  // The non-root viewport mode follows adoption.
   ViewportsMode viewports = ViewportsMode::Off;
   Color4 clear_color = {0.0f, 0.0f, 0.0f, 1.0f};
   Xform root_canvas_xform = kIdentityXform;
@@ -983,9 +978,7 @@ struct ParentRef {
 using Point2 = std::array<float, 2>;
 inline constexpr Point2 kZeroPoint2 = {0.0f, 0.0f};
 
-// One command. Which fields are meaningful is determined by `kind` (render-stream-2.md
-// "Commands"; render-stream-3.md "Command" for AddMsdfTextureRectRegion; render-stream-4.md
-// "Command" for AddLine..AddClipIgnore):
+// The command kind determines which fields are meaningful (render-stream.md "Draw commands").
 //   AddRect                   antialiased, rect, color
 //   AddTextureRect            tex, tile, transpose, rect, modulate
 //   AddTextureRectRegion      tex, transpose, clip_uv, rect, src, modulate
@@ -1018,12 +1011,12 @@ struct Command {
   std::string name;          // Unsupported: the hooked RenderingServer method name
   UnsupportedCmdReason unsupported_reason = UnsupportedCmdReason::UnsupportedOp;
   // new at /3 (AddMsdfTextureRectRegion only): the engine's int outline_size, px_range and
-  // size/msdf_size scale (render-stream-3.md "Command").
+  // size/msdf_size scale (render-stream.md "Draw commands").
   std::int32_t msdf_outline = 0;
   float msdf_px_range = 0.0f;
   float msdf_scale = 0.0f;
 
-  // --- new at /4 (render-stream-4.md "Command") ------------------------------------------------
+  // --- new at /4 (render-stream.md "Draw commands") ------------------------------------------------
   Point2 line_from = kZeroPoint2;   // AddLine
   Point2 line_to = kZeroPoint2;     // AddLine
   float width = 0.0f;               // AddLine, AddPolyline, AddMultiline
@@ -1046,8 +1039,7 @@ struct Command {
   std::uint32_t particles = 0;            // AddParticles (/12, PM5): the wire particles id
 };
 
-// --- new at /5: a material or instance-shader-parameter value (render-stream-5.md "Material
-// table") -----------------------------------------------------------------
+// --- new at /5: a material or instance-shader-parameter value (render-stream.md "Shaders and materials") -----------------------------------------------------------------
 //
 // `floats` holds `n * variant_components(type)` values in Godot's own member order
 // (transform2d as /0's xforms; basis row-major; projection by column); it is empty for `nil` and
@@ -1425,7 +1417,7 @@ class SharedTable {
   std::size_t size_ = 0;
 };
 
-// --- new at /5: the shader table (render-stream-5.md "Shader table") --------------------------
+// --- new at /5: the shader table (render-stream.md "Shaders and materials") --------------------------
 
 // A CanvasItemMaterial-recognized engine-generated shader, described rather
 // than carried as a GRP1 payload-identified blob of unrecognized text.
@@ -1435,7 +1427,7 @@ struct BuiltinCanvasItemMaterial {
   bool particles_animation = false;
 };
 
-// --- new at /12 (PM5, render-stream-12.md "The `particle_process_material` builtin") ----------
+// --- new at /12 (PM5, render-stream.md "Particles") ----------
 // ParticleProcessMaterial::MaterialKey (scene/resources/particle_process_material.h _compute_key)
 // spelled out. The enums follow the engine's (EmissionShape, ParticleFlags, Parameter,
 // SubEmitterMode, CollisionMode); `particle_flags` and `textures` are bit masks in enum order.
@@ -1511,7 +1503,7 @@ struct DefaultTextureRef {
   std::uint32_t tex = 0;
 };
 
-// One shader-table entry (render-stream-5.md "Shader table"). `mode`/`source`/`hash` are null
+// One shader-table entry (render-stream.md "Shaders and materials"). `mode`/`source`/`hash` are null
 // (has_mode/has_source/has_hash false) exactly for a shader with no code yet (`shader_create`
 // before any `shader_set_code`); `payload_bytes` is 0 in that case too.
 struct ShaderEntry {
@@ -1531,14 +1523,14 @@ struct ShaderEntry {
   bool has_builtin = false;  // false -> "builtin": null
   BuiltinCanvasItemMaterial builtin;
   // PM5 (/12): the `particle_process_material` builtin (has_builtin stays false for it). Encoded
-  // at /12 only; the entry is then `ok` (render-stream-12.md "Effect").
+  // at /12 only; the entry is then `ok`.
   bool has_ppm = false;
   BuiltinParticleProcessMaterial ppm;
   std::vector<ShaderUse> uses;                      // sorted ascending by wire spelling (As built)
   std::vector<DefaultTextureRef> default_textures;  // sorted by (name, index)
 };
 
-// --- new at /5: the material table (render-stream-5.md "Material table") ----------------------
+// --- new at /5: the material table (render-stream.md "Shaders and materials") ----------------------
 
 // One material-table entry. `shader` is null (has_shader false) exactly when the material has no
 // shader bound (a fresh `material_create()`, or after `material_set_shader(RID())`).
@@ -1554,7 +1546,7 @@ struct MaterialEntry {
   SharedVector<Param> params;  // sorted by name (byte order); shared, P3-CAP
 };
 
-// render-stream-10.md "Item": canvas_item_set_canvas_group_mode's state. Disabled is the RS's
+// render-stream.md "Canvases and items": canvas_item_set_canvas_group_mode's state. Disabled is the RS's
 // CANVAS_GROUP_MODE_DISABLED (0) and encodes as null; the engine frees the state then, so a disabled
 // group keeps none of the other arguments (they stay at these defaults). ClipOnly, ClipAndDraw and
 // Transparent are RS's CanvasGroupMode 1, 2, 3 ("clip_only", "clip_and_draw", "transparent").
@@ -1579,7 +1571,7 @@ struct CanvasGroupState {
   bool blur_mipmaps = false;
 };
 
-// render-stream-10.md "Transaction blocks": floats per non-null object in backbuffer_f32.
+// render-stream.md "Transaction blocks": floats per non-null object in backbuffer_f32.
 inline constexpr std::size_t kCanvasGroupFloats = 2;      // clear_margin, fit_margin
 inline constexpr std::size_t kCopyToBackbufferFloats = 4;  // rect x, y, w, h
 
@@ -1608,17 +1600,17 @@ struct ItemState {
   // shared between the mirror, every snapshot and every base a
   // connection holds until the item records again; an identical /11 re-record keeps the old one.
   SharedVector<Command> commands;
-  // --- new at /5 (render-stream-5.md "Item"): before content_version on the wire --------------
+  // --- new at /5 (render-stream.md "Canvases and items"): before content_version on the wire --------------
   bool has_material = false;  // false -> "material": null
   std::uint32_t material = 0;
   bool use_parent_material = false;
   std::vector<Param> instance_params;  // sorted by name (byte order; As built)
-  // --- new at /10 (render-stream-10.md "Item"): after instance_params, before content_version.
+  // --- new at /10 (render-stream.md "Canvases and items"): after instance_params, before content_version.
   // Item state, never content_version; kept by canvas_item_clear. Encoded at /10 only.
   CanvasGroupState canvas_group;            // mode Disabled -> "canvas_group": null
   bool copy_to_backbuffer = false;          // false -> "copy_to_backbuffer": null
   Rect4 copy_to_backbuffer_rect = kZeroRect;  // as the engine received it (Rect2() = whole target)
-  // --- UIT (render-stream-11.md "As built (UIT)"): canvas_item_set_use_identity_transform. Item
+  // --- UIT: canvas_item_set_use_identity_transform. Item
   // state, never content_version; kept by canvas_item_clear. Encoded at /11 only, and only when
   // true ("use_identity_transform": true after copy_to_backbuffer; absent when false).
   bool use_identity_transform = false;
@@ -1629,15 +1621,15 @@ struct CanvasState {
   Origin origin = Origin::Created;
   CanvasRole role = CanvasRole::None;
   bool attached = false;
-  // new at /6 (render-stream-6.md "Canvas"): RS defaults 0, 0; reset to (0,0) on attach
+  // new at /6 (render-stream.md "Canvases and items"): RS defaults 0, 0; reset to (0,0) on attach
   std::int32_t layer = 0;
   std::int32_t sublayer = 0;
   Xform xform = kIdentityXform;
   std::vector<std::uint32_t> items;
-  Color4 modulate = kWhite;  // new at /5 (render-stream-5.md "Canvas"): canvas_f32 grows 6 -> 10
+  Color4 modulate = kWhite;  // new at /5 (render-stream.md "Canvases and items"): canvas_f32 grows 6 -> 10
 };
 
-// A canvas texture's own state (render-stream-2.md "Texture", G2d); null ("has_canvas = false")
+// A canvas texture's own state (render-stream.md "Textures and variants", G2d); null ("has_canvas = false")
 // for `image` and `placeholder` kinds.
 struct CanvasTextureInfo {
   bool has_diffuse = false;
@@ -1646,10 +1638,10 @@ struct CanvasTextureInfo {
   Repeat repeat = Repeat::Default;
 };
 
-// One texture-table entry (render-stream-2.md "Texture"). Field meaning by kind/status is the
+// One texture-table entry (render-stream.md "Textures and variants"). Field meaning by kind/status is the
 // field table there; this struct can represent any legal combination, and an illegal one too
 // (for building invalid golden vectors), since it performs no validation itself.
-// new at /9 (render-stream-9.md "Texture entries"): one alternative payload of an ok image
+// new at /9 (render-stream.md "Textures and variants"): one alternative payload of an ok image
 // texture. The base entry stays the `decoded` variant.
 struct TextureVariant {
   VariantEncoding encoding = VariantEncoding::Block;
@@ -1665,7 +1657,7 @@ struct TextureVariant {
 
 struct TextureEntry {
   std::uint32_t id = 0;
-  // new at /8 (render-stream-8.md "Resource tables"): origin is "created" below /8; adopted_content
+  // new at /8: origin is "created" below /8; adopted_content
   // is non-None exactly when origin is Adopted.
   Origin origin = Origin::Created;
   AdoptedContent adopted_content = AdoptedContent::None;
@@ -1685,7 +1677,7 @@ struct TextureEntry {
   std::int32_t width = 0;
   std::int32_t height = 0;
   bool mipmaps = false;
-  // new at /15 (render-stream-15.md "Size override"): the logical size Godot draws an `ok` image
+  // new at /15 (render-stream.md "Textures and variants"): the logical size Godot draws an `ok` image
   // at, set only when it differs from (width, height); 0 x 0 when absent. Written only by a /15
   // mirror, so every earlier entry keeps it absent. (Fits the padding after `mipmaps`.)
   std::uint16_t size_override_w = 0;
@@ -1695,7 +1687,7 @@ struct TextureEntry {
   std::vector<TextureVariant> variants;
   bool has_canvas = false;  // false -> "canvas": null
   CanvasTextureInfo canvas;
-  // new at /16 (render-stream-16.md "Texture kinds"): `viewport` kind's viewport id, written as
+  // new at /16 (render-stream.md "Non-root viewports"): `viewport` kind's viewport id, written as
   // "viewport" right after variants; a freed entry keeps its last value.
   std::uint32_t viewport = 0;
   // `proxy` kind's target, written as "target" in the same place (null when `has_target` is false,
@@ -1703,7 +1695,7 @@ struct TextureEntry {
   std::uint32_t target = 0;
 };
 
-// --- new at /16: the viewport table (render-stream-16.md "The viewport table") ---------------
+// --- new at /16: the viewport table (render-stream.md "Non-root viewports") ---------------
 
 enum class ViewportUpdate : std::uint8_t { Disabled, Once, WhenVisible, WhenParentVisible, Always };
 enum class ViewportClear : std::uint8_t { Always, Never, NextFrame };
@@ -1764,7 +1756,7 @@ struct ViewportEntry {
   Xform global_xform = kIdentityXform;      // the viewport's global canvas transform
 };
 
-// --- new at /4: the mesh table (render-stream-4.md "Mesh table") ------------------------------
+// --- new at /4: the mesh table (render-stream.md "Meshes") ------------------------------
 
 // One surface of an "ok" mesh entry: the render-stream-mesh/1 payload's hash and whole-payload
 // byte length, plus the shape fields a receiver needs before fetching that payload.
@@ -1777,7 +1769,7 @@ struct MeshSurface {
   std::int64_t format = 0;
   std::int32_t vertex_count = 0;
   std::int32_t index_count = 0;
-  // --- new at /11 (render-stream-11.md "Mesh entry"): a dynamic mesh's surface body, the GRM1
+  // --- new at /11 (render-stream.md "Meshes"): a dynamic mesh's surface body, the GRM1
   // payload without its 12-byte header and its meta (40 geometry bytes, then the vertex,
   // attribute, skin and index bytes). Set exactly on the surfaces of a `dynamic` mesh, whose
   // `hash` is then not encoded (null on the wire) and whose `payload_bytes` is the body's length.
@@ -1791,7 +1783,7 @@ struct MeshSurface {
   bool hash_is_key = false;
 };
 
-// One mesh-table entry (render-stream-4.md "Mesh table"). `has_aabb` is false exactly for
+// One mesh-table entry (render-stream.md "Meshes"). `has_aabb` is false exactly for
 // `status == Freed` ("f": null); `custom_aabb` is six floats (position xyz, size xyz), all zero
 // meaning "no custom AABB set".
 struct MeshEntry {
@@ -1805,7 +1797,7 @@ struct MeshEntry {
   bool has_aabb = true;
   std::array<float, 6> custom_aabb = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
   std::vector<MeshSurface> surfaces;
-  // --- new at /11 (render-stream-11.md "Dynamic mesh surfaces"). Only an `ok` mesh is dynamic.
+  // --- new at /11 (render-stream.md "Meshes"). Only an `ok` mesh is dynamic.
   // A dynamic mesh's surfaces carry `body`, not a hash: it encodes `hash: null` per surface and
   // its bodies travel in the transaction's `mesh_u8` block (the entry key `u8`). Ignored below /11.
   bool dynamic = false;
@@ -1815,7 +1807,7 @@ struct MeshEntry {
   std::uint64_t content_serial = 0;
 };
 
-// --- new at /11 (PM1): the multimesh table (render-stream-11.md "As built (PM1): decisions") ----
+// --- new at /11 (PM1): the multimesh table ----
 
 enum class MultimeshStatus : std::uint8_t { Ok, Unsupported, Freed };
 // Rule 2's reasons, in the order the mirror decides them (the first that applies).
@@ -1874,7 +1866,7 @@ struct MultimeshEntry {
   std::uint64_t buffer_serial = 0;
 };
 
-// --- new at /12 (PM5): the particles table (render-stream-12.md "Particles table") ------------
+// --- new at /12 (PM5): the particles table (render-stream.md "Particles") ------------
 
 enum class ParticlesStatus : std::uint8_t { Ok, Unsupported, Freed };
 // The reasons in priority order (the first that applies).
@@ -1944,7 +1936,7 @@ struct ParticlesEntry {
   std::shared_ptr<const std::vector<float>> floats;
 };
 
-// One accepted particles_emit (render-stream-12.md "The emit list").
+// One accepted particles_emit (render-stream.md "Particles").
 struct ParticleEmit {
   std::uint32_t particles = 0;
   std::uint64_t restarts = 0;
@@ -1998,7 +1990,7 @@ struct Snapshot {
   std::vector<Failure> failures;
   std::vector<UnsupportedRef> unsupported;
   UnknownItems unknown_items;
-  // P3-TM (render-stream-10.md "Shader time"): the host's shader time at this frame, set exactly
+  // P3-TM (render-stream.md "Transaction record"): the host's shader time at this frame, set exactly
   // when the session carries it and the state holds an `ok` shader whose `uses` names `time`.
   std::optional<double> shader_time;
   Filter default_texture_filter = Filter::Nearest;    // new at /2: never Default on the wire
@@ -2012,12 +2004,12 @@ struct Snapshot {
   SharedTable<MeshEntry> meshes;         // sorted by id ascending; new at /4
   SharedTable<ShaderEntry> shaders;      // sorted by id ascending; new at /5
   SharedTable<MaterialEntry> materials;  // sorted by id ascending; new at /5
-  // render-stream-16.md: the host's non-root viewports, sorted by id ascending. Encoded at /16 only.
+  // the host's non-root viewports, sorted by id ascending. Encoded at /16 only.
   std::vector<ViewportEntry> viewports;
-  // PM1 (render-stream-11.md "As built (PM1)" rule 9): the multimeshes an add_multimesh command
+  // PM1: the multimeshes an add_multimesh command
   // of this state names, sorted by id ascending. Encoded at /11 only.
   std::vector<MultimeshEntry> multimeshes;
-  // PM5 (render-stream-12.md "Publication"): the emitters an add_particles of this state names, or
+  // PM5: the emitters an add_particles of this state names, or
   // a published entry names as its subemitter, sorted by id ascending. Encoded at /12 only.
   std::vector<ParticlesEntry> particles;
   // PM5: the emit log's tail as of this frame (null: no emit yet). make_full() lists the chunk of
@@ -2038,7 +2030,7 @@ struct ItemEntry {
 
 // The wire-level transaction record: either a full copy of a Snapshot or a patch against a base
 // Snapshot. `failures`/`unsupported`/`default_texture_filter`/`default_texture_repeat` are always
-// complete, never patched (render-stream-2.md "Transaction record": "Both are present in full and
+// complete, never patched (render-stream.md "Transaction record": "Both are present in full and
 // in patch transactions").
 struct Transaction {
   ProtocolVersion version = ProtocolVersion::V24;
@@ -2051,7 +2043,7 @@ struct Transaction {
   std::vector<UnsupportedRef> unsupported;
   UnknownItems unknown_items;  // complete, never patched
   std::optional<double> shader_time;  // P3-TM: /10 on; complete, never patched
-  // render-stream-11.md "Patched `unsupported`": true in a /11 patch whose `unsupported` equals
+  // true in a /11 patch whose `unsupported` equals
   // the base's, which then encodes as null. `unsupported` still holds the (equal) list.
   bool unsupported_as_base = false;
   Filter default_texture_filter = Filter::Nearest;
@@ -2066,13 +2058,13 @@ struct Transaction {
   std::vector<ItemEntry> items;                  // ascending by id
   std::vector<TextureEntry> textures;            // ascending by id; new at /2; full entries
   std::vector<MeshEntry> meshes;                 // ascending by id; new at /4; full entries
-  // render-stream-11.md "Mesh entry": the ids (ascending) of the dynamic entries in `meshes` whose
+  // render-stream.md "Meshes": the ids (ascending) of the dynamic entries in `meshes` whose
   // bodies the base already holds, so their `u8` is null ("the bytes you hold"). Set only by
   // make_patch() at /11; every other dynamic entry sends its bodies.
   std::vector<std::uint32_t> mesh_bodies_held;
   std::vector<ShaderEntry> shaders;      // ascending by id; new at /5; full entries
   std::vector<MaterialEntry> materials;  // ascending by id; new at /5; full entries
-  // PM1 (render-stream-11.md "As built (PM1)" rules 1-4, 9): the multimesh entries (full
+  // PM1: the multimesh entries (full
   // entries, ascending by id) and, on a patch, the base ids no longer in the table (ascending).
   // Each key is encoded only when non-empty, at /11 only.
   std::vector<MultimeshEntry> multimeshes;
@@ -2083,13 +2075,13 @@ struct Transaction {
   std::vector<std::uint32_t> multimesh_buffers_held;
   // Sabotage perturb-instance (rule 11): the encoder adds 1.0 to the first buffer float it writes.
   bool perturb_instance = false;
-  // PM5 (render-stream-12.md): the particles entries (full entries, ascending by id), on a patch
+  // PM5: the particles entries (full entries, ascending by id), on a patch
   // the base ids no longer in the table (ascending), and the emits since the base, in call order.
   // Each key is encoded only when non-empty, at /12 only.
   std::vector<ParticlesEntry> particles;
   std::vector<std::uint32_t> removed_particles;
   std::vector<ParticleEmit> particle_emits;
-  // render-stream-16.md "The viewport table": the viewport entries (full entries, ascending by
+  // render-stream.md "Non-root viewports": the viewport entries (full entries, ascending by
   // id) and, on a patch, the base ids no longer in the table (ascending). Each key is encoded only
   // when non-empty, at /16 only; their floats go in the trailing block viewport_f32.
   std::vector<ViewportEntry> viewports;
@@ -2104,7 +2096,7 @@ struct Transaction {
 
 // ----------------------------------------------------------------------------------- resource record
 
-// A standalone "resource" record (render-stream-2.md "Resource record"): `payload` is a complete
+// A standalone "resource" record (render-stream.md "Resource record"): `payload` is a complete
 // render-stream-texture/1 byte sequence (built and hashed elsewhere -- rs_texture_payload, G2a).
 // This codec only packages already-computed bytes; it performs no hashing of its own.
 struct ResourceRecord {
@@ -2112,7 +2104,7 @@ struct ResourceRecord {
   std::vector<std::uint8_t> payload;
 };
 
-// --- new at /15: resource hints (render-stream-15.md "Resource hints") ------------------------
+// --- new at /15: resource hints (render-stream.md "Resource hint and unhint records") ------------------------
 
 // The `cause` enum, in its spelling order.
 enum class HintCause : std::uint8_t { Create, Warm, Predicted, Integrator };

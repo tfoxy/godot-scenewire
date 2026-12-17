@@ -1,4 +1,4 @@
-// Gate 8 g8pt particle colour checks (PFB, protocol/render-stream-12.md "As built (PFB)"):
+// Gate 8 g8pt particle colour checks (PFB):
 // fixtures/gate8-ptc's three cells, each one still GPUParticles2D particle drawing a 32x32 white
 // texture, rendered unarmed on both backends (ptc/reference-gl on gl_compatibility,
 // ptc/reference-fwdplus on Forward+), captured armed on the Forward+ host (ptc/capture) and replayed
@@ -17,7 +17,7 @@
 //   ptc-receiver-catches-gl-particle-colors  the sabotage receiver fails ptc-receiver (it draws the
 //                       gl_compatibility colours)
 //
-// PSE (render-stream-12.md "As built (PSE)"): two more cells, S_BOX and S_SPHERE, are 48 still
+// PSE: two more cells, S_BOX and S_SPHERE, are 48 still
 // particles each on one uniform-switched process shader (fixtures/gate8-ptc/ptc_switched.gdshader:
 // `emission_shape` a uniform, and an `emit_subparticle` call only RendererRD declares), one
 // material a box and one a sphere:

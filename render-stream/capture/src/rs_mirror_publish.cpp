@@ -76,7 +76,7 @@ bool same_command_kinds(const std::vector<Command> &a, const std::vector<Command
 
 void Mirror::find_ties(const std::vector<std::uint32_t> &children,
                        std::vector<UnsupportedRef> *out) const {
-  // render-stream-1.md "Invariant 9": group the container's children by
+  // group the container's children by
   // draw_index; a group with at least two *drawing* members (non-empty
   // commands or non-empty children) gets exactly one entry, at the smallest
   // drawing id. The engine's order among equal indices depends on its sort
@@ -134,7 +134,7 @@ bool refs_equal(const std::vector<UnsupportedRef> &a, const std::vector<Unsuppor
   return true;
 }
 
-// The item-level order (render-stream-2.md "Item-level unsupported entries"): item id, then op,
+// The item-level order (render-stream.md "Unsupported operations"): item id, then op,
 // then reason (byte order).
 bool item_level_before(const UnsupportedRef &a, const UnsupportedRef &b) {
   if (a.item != b.item) {
@@ -211,9 +211,9 @@ void Mirror::set_hc_sabotage(bool skip_dirty, bool stale_derived) {
 }
 
 bool Mirror::texture_entry_unsupported(std::uint32_t id) const {
-  // render-stream-2.md "Item-level unsupported entries": the command's own tex is unsupported (or
+  // render-stream.md "Unsupported operations": the command's own tex is unsupported (or
   // G8kf delivery-pending), or (G2d) it names a canvas entry whose diffuse is. VS2
-  // (render-stream-16.md "Texture kinds"): each reference reads through an `ok` proxy, once.
+  // (render-stream.md "Non-root viewports"): each reference reads through an `ok` proxy, once.
   const std::uint32_t tid = read_through(id);
   const auto texture = textures_.all().find(tid);
   if (texture == textures_.all().end()) {
@@ -261,7 +261,7 @@ void Mirror::own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
       } else if (command.unsupported_reason == UnsupportedCmdReason::CanvasTextureHeadless) {
         reason = UnsupportedReason::CanvasTextureHeadless;
       } else if (command.unsupported_reason == UnsupportedCmdReason::SkinnedGeometry) {
-        reason = UnsupportedReason::SkinnedGeometry;  // render-stream-4.md, D16
+        reason = UnsupportedReason::SkinnedGeometry;  // D16
       } else if (command.unsupported_reason == UnsupportedCmdReason::UnknownMesh) {
         reason = UnsupportedReason::UnknownMesh;
       } else if (command.unsupported_reason == UnsupportedCmdReason::UnknownMultimesh) {
@@ -276,7 +276,7 @@ void Mirror::own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
       }
     }
     if (command.kind == CommandKind::AddMesh) {
-      // render-stream-4.md "Command": an add_mesh naming an `unsupported` mesh entry.
+      // render-stream.md "Draw commands": an add_mesh naming an `unsupported` mesh entry.
       const auto mesh = meshes_.all().find(command.mesh);
       if (mesh != meshes_.all().end() && mesh->second.status == MeshStatus::Unsupported) {
         add("canvas_item_add_mesh", UnsupportedReason::UnsupportedMesh);
@@ -298,7 +298,7 @@ void Mirror::own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
       }
     }
   }
-  // G55d (render-stream-5.md "Derived item-level entries"): at most one canvas_item_set_material
+  // G55d (render-stream.md "Unsupported operations"): at most one canvas_item_set_material
   // entry per item -- an unknown material RID, else an unsupported effective material (D9) --
   // and one canvas_item_set_instance_shader_parameter param-type entry.
   if (item.unknown_material) {
@@ -710,7 +710,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
   }
 
   // 5. Canvases (a handful: compared whole), then the draw-index ties of every container a
-  // visited item or a changed canvas can move (render-stream-1.md "Invariant 9").
+  // visited item or a changed canvas can move.
   for (const auto &entry : canvases_) {
     const CanvasState *old = pub_canvases_.find(entry.first);
     if (old == nullptr || canvas_state_difference(*old, entry.second.state) != nullptr) {

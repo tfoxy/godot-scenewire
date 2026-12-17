@@ -385,7 +385,7 @@ export async function runG8c(
     checks.push(
       check(
         "ct-channel-refused",
-        "a canvas texture with a normal or specular map stays the typed refusal (render-stream-2.md canvas-texture-channel; lighting is out of scope): each receiver skips and reports its command (unsupported-texture) and those cells stay the clear colour",
+        "a canvas texture with a normal or specular map stays the typed refusal (canvas-texture-channel; lighting is out of scope): each receiver skips and reports its command (unsupported-texture) and those cells stay the clear colour",
         problems,
       ),
     );

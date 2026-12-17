@@ -368,8 +368,7 @@ impl MeshResidency {
         Some((out, r.custom_aabb.map(f32::from_bits)))
     }
 
-    /// W11c: one named `ok` dynamic mesh. Rows as for a static mesh (render-stream-11.md
-    /// "Receivers", W11d's rule): `create` when it becomes resident, `rebuild` when a surface's
+    /// W11c: one named `ok` dynamic mesh. Rows as for a static mesh (W11d's rule): `create` when it becomes resident, `rebuild` when a surface's
     /// shape or index bytes change (`mesh_clear` plus `mesh_add_surface`), else one `update` per
     /// surface whose body moved since it was built, listing the region buffers a native receiver
     /// re-sends (`mesh_surface_update_vertex_region` / `_attribute_region`, plus a skin buffer if

@@ -1,7 +1,7 @@
 // Live delivery (render-stream/2): per-connection
 // credit-based delivery over a WebSocket transport, the receiver control-message parser, the
 // per-connection live log and tap, and the live summary
-// (protocol/render-stream-2.md "Live transport").
+//.
 //
 // Before each transaction, send the target's inline resources that the last sent snapshot
 // did not name, in table order. Larger payloads use HTTP. Dynamic mesh surface bodies travel
@@ -106,7 +106,7 @@
 //   - window: the host grants w = min(credit_window, LiveConfig::credit_window_max,
 //     kHostCreditWindow) and declares it as the session's `publication.credit_window`.
 //     GRC_LIVE_CREDIT_WINDOW_MAX defaults to 8.
-//   - window w (G7q; render-stream-7.md "Credit with window w"): up to w sent transactions hold a
+//   - window w (G7q; render-stream.md "Control and credit"): up to w sent transactions hold a
 //     window slot each; a callback below the effective window (and, under rate control, due) sends.
 //     The effective window is ceil(srtt / host period) + 1, clamped to [min(2,w),w].
 //     Both measurements use EWMA alpha 1/8. Before a credit RTT sample it is min(2,w).
@@ -180,9 +180,8 @@ const char *to_wire(AckStage stage);
 
 enum class ControlType : std::uint8_t { Hello, Ack, Resync, Error };
 
-// One parsed control message (render-stream-1.md "Live transport", unchanged at /2 except for the
-// hello's protocol string). Only the fields of `type`
-// are meaningful.
+// One parsed control message (render-stream.md "Control and credit" and "Hello"). Only the
+// fields for its `type` are meaningful.
 struct ControlMessage {
   ControlType type = ControlType::Hello;
   // hello
@@ -190,8 +189,7 @@ struct ControlMessage {
   std::string receiver;
   AckStage credit_stage = AckStage::Submitted;  // received is never a valid credit stage
   std::uint64_t inbound_buffer_bytes = 0;
-  // hello, /7 only (render-stream-7.md "Hello"). Parsing only -- no Hub
-  // behaviour reads these yet.
+  // Receiver identification, presentation and credit preferences (render-stream.md "Hello").
   std::string receiver_kind;  // "native" | "web-export" | "gsw-canvas"
   std::uint64_t credit_window = 1;
   bool has_token = false;  // false -> the hello's "token" was null
@@ -203,12 +201,11 @@ struct ControlMessage {
   std::uint64_t presentation_css_w = 0;
   std::uint64_t presentation_css_h = 0;
   std::uint64_t dpr_milli = 0;
-  // hello, /9 only (render-stream-9.md "Hello"): comma lists matching ^[a-z0-9]+(,[a-z0-9]+)*$,
-  // at most 96 chars. Parsing only -- no Hub behaviour reads them
-  // until a delivery increment does.
+  // Texture delivery offers (render-stream.md "Hello"): comma lists matching
+  // ^[a-z0-9]+(,[a-z0-9]+)*$, at most 96 chars.
   std::string texture_encodings;
   std::string gpu_formats;
-  // hello, /11 only, optional (W11t, render-stream-11.md "As built (W11t)"): the live codings the
+  // hello, /11 only, optional (W11t): the live codings the
   // receiver decodes, in its preference order (^[a-z0-9-]+(,[a-z0-9-]+)*$, <= 96 chars). Absent:
   // none, so the connection stays uncoded.
   bool has_live_coding = false;
@@ -302,15 +299,15 @@ struct LiveConfig {
   std::uint64_t drop_message_frame = 0;
   std::uint64_t ignore_credit_frame = 0;   // G1d
   std::uint64_t stale_coalesce_frame = 0;  // G1d
-  // W11b (render-stream-11.md "Sabotage kinds"): `keep-carried` -- a /11 connection keeps /10's
+  // W11b: `keep-carried` -- a /11 connection keeps /10's
   // lifelong carried set (rs2_diff.h RecordPlanner), so a hash that returns is never re-carried.
   bool keep_carried = false;
-  // PM1 (render-stream-11.md "As built (PM1)" rule 11): `perturb-instance` -- from this frame on,
+  // PM1: `perturb-instance` -- from this frame on,
   // a /11 connection's encoder adds 1.0 to the first multimesh buffer float it writes (0: off).
   std::uint64_t perturb_instance_frame = 0;
   std::uint64_t perturb_seed_frame = 0;  // PM5: sabotage perturb-seed's frame (0: off)
   std::uint64_t window_overrun_frame = 0;  // G7q (a listener sabotage, rs_live.h header)
-  // W11t (render-stream-11.md "As built (W11t)"): GRC_LIVE_CODING, the coding a /11 connection
+  // W11t: GRC_LIVE_CODING, the coding a /11 connection
   // gets when its hello offers it (rs_live_coding.h negotiate). Off by default here so that a
   // Hub built without it (the tests that predate W11t) never codes; entry.cpp sets zstd-base.
   rs::live_coding::Coding live_coding = rs::live_coding::Coding::Off;
@@ -318,7 +315,7 @@ struct LiveConfig {
   // whose frame decodes differently against its true base is coded against that base plus one
   // byte, under the true base_seq (0 disables).
   std::uint64_t coding_wrong_prefix_frame = 0;
-  // W13b listener sabotage predict-stale (render-stream-13.md "Sabotages"): from this frame on,
+  // W13b listener sabotage predict-stale: from this frame on,
   // the first /13 patch is predicted from H2 as if it were H1 (rs13::Predictor::predict_stale),
   // once per host (0 disables). The receiver fails predict-check and resyncs (reason coding).
   std::uint64_t predict_stale_frame = 0;
@@ -638,7 +635,7 @@ class Hub {
     meta_batches_.push_back(std::move(batch));
   }
 
-  // render-stream-15.md "Resource hints": the host's hint table, read by every frame callback for
+  // render-stream.md "Resource hint and unhint records": the host's hint table, read by every frame callback for
   // the /15 connections that have had their first transaction (null: no hints). The table and the
   // sabotage belong to the caller's thread and must outlive the hub's use of them.
   void set_hints(const rs::hints::Table *table, rs::hints::Sabotage sabotage) {
@@ -847,7 +844,7 @@ class Hub {
   std::unique_ptr<Memo> memo_;
   bool wrong_prefix_done_ = false;
   bool predict_stale_done_ = false;  // W13b: predict-stale acted (once per host)
-  // render-stream-15.md: the job's hint and unhint records, after its transaction (or alone).
+  // the job's hint and unhint records, after its transaction (or alone).
   void form_hints(Job &job);
   void queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
   void form_previews(Job &job);

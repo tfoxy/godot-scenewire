@@ -110,7 +110,7 @@
 // item-material lines, G6k types no refusal (there is nothing yet to refuse against -- that is
 // G6b's mirror).
 //
-// PM1 (render-stream-11.md "As built (PM1): decisions" rule 12) adds `kind: "multimesh"` lines,
+// PM1 adds `kind: "multimesh"` lines,
 // with a shape of their own (no texture/mesh columns; keys in this order):
 //   frame, t_us, thread, kind ("multimesh"), call, rid (decimal string or null), id (the
 //   multimesh's wire id, or null when the mirror does not know the RID), accepted (the mirror's
@@ -125,7 +125,7 @@
 // status is "ok": exactly the resolved form's rule). This log keeps no multimesh registry of its
 // own: the mirror's verdicts are the evidence, and `state` is what the wire must carry.
 //
-// PM5 (render-stream-12.md "Hook log and counters") adds `kind: "particles"` lines in the same
+// PM5 adds `kind: "particles"` lines in the same
 // shape as the multimesh lines: frame, t_us, thread, kind ("particles"), call (the RenderingServer
 // method name, `free` for a free of an emitter), rid, id, accepted, version, then the call's own
 // arguments under their header names (a transform as 12 floats in the wire order, an AABB as 6, a
@@ -137,7 +137,7 @@
 // process_requests, process_material, draw_passes, subemitter, then `floats` (31 + 12 x
 // trail_poses floats in wire order, null when freed); rid is null once freed.
 //
-// VS2 (render-stream-16.md "Texture kinds"; viewport-surfaces-design.md D5, Q3b): while viewports
+// VS2 (render-stream.md "Non-root viewports"; viewport-surfaces-design.md D5, Q3b): while viewports
 // are live (the hooks call these taps only then) the log spends a texture id exactly where the
 // mirror mints one, so its ids keep naming the mirror's: a `viewport` texture at viewport_create
 // (kept under the viewport RID, so a free of the viewport logs it freed) and a `proxy` texture at

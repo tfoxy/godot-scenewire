@@ -1610,7 +1610,7 @@ void test_hc4b_shared_maps_and_serving() {
         "serve-skip pins nothing of a changed map");
 }
 
-// G8kz, TDR: coded bodies of the served set (render-stream-2.md "HTTP (live)", rs_payload_rest.h).
+// G8kz, TDR: coded bodies of the served set (render-stream.md "Out-of-band resources", rs_payload_rest.h).
 // The body is coded at rest where it was built; the served set holds that one body, answers a
 // coding request with it as stored, inflates it for an identity reader, and never compresses.
 void test_served_coded_bodies() {
@@ -2121,7 +2121,7 @@ void test_preflight_attribution() {
         "the live log has a preflight line, an http-get line and the open line's version/origin");
 }
 
-// W11a (render-stream-11.md "Resource retention", L2): at /11 the records a stream sends before a
+// W11a (render-stream.md "Resource record", L2): at /11 the records a stream sends before a
 // target T are a function of (B, T) alone -- inline(T) \ inline(B), in table order -- so the host
 // keeps no per-connection carried set. Not wired into the hub yet (W11b); rs_carried stays for
 // /6-/10. Two histories reaching the same B give the same records for T; a validator replaying
@@ -2233,7 +2233,7 @@ void test_records_from_base_and_target() {
         "W11a: under keep-carried it is not, and the /24 stream fails resource-missing");
 }
 
-// W11b (render-stream-11.md "Resource retention", "Multiple viewers"): /24 connections on one
+// W11b (render-stream.md "Resource record"): /24 connections on one
 // hub. Each connection's records are inline(T) \ inline(B), so a recurring hash is re-carried,
 // and a model receiver holding C (record: not in C, add; transaction: required(S) in C, records
 // named by S, then C <- C n names(S)) accepts every connection's stream (L1). Lockstep connections
@@ -2390,7 +2390,7 @@ void test_connections() {
             ")");
 }
 
-// W11t (render-stream-11.md "As built (W11t)"): base-prefix zstd on /24 connections. Every binary
+// W11t: base-prefix zstd on /24 connections. Every binary
 // message of a connection whose hello offered `live_coding` (and whose host accepted) is coded:
 // decoding them in order, each based transaction against the uncoded message its envelope names,
 // gives exactly the messages an uncoded run sends; lockstep viewers share the coded bytes.

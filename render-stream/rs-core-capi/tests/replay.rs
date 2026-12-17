@@ -452,7 +452,7 @@ fn count_mentions(bytes: &[u8], needle: &str) -> i64 {
     bytes.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count() as i64
 }
 
-/// PM5 (render-stream-12.md "Receivers"), kept as PM6a's `undrawn-particles` sabotage (the
+/// PM5, kept as PM6a's `undrawn-particles` sabotage (the
 /// pre-PM6 planner): every `add_particles` is counted undrawn (`particles_commands_undrawn`,
 /// written only when non-zero) and typed as one `unsupported_commands` row `particles-undrawn`.
 /// Item 18 is drawn at states 22 (2 emitters), 24 (3) and 25 (2): 7 commands at either encoding.

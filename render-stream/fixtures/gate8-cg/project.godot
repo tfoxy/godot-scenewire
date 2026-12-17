@@ -1,4 +1,4 @@
-; Gate 8 canvas-group fixture (CG1, ../../protocol/render-stream-10.md): 640x360, clip_children,
+; Gate 8 canvas-group fixture (CG1): 640x360, clip_children,
 ; CanvasGroup and BackBufferCopy. See README.md.
 
 config_version=5

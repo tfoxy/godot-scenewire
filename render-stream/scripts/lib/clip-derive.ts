@@ -73,7 +73,7 @@ export interface DerivedClip {
 
 export type DerivedEntry = DerivedClip | "skipped" | "unknown";
 
-/** G5e: a mesh table entry as itemRect needs it (render-stream-4.md resolved form). */
+/** G5e: a mesh table entry as itemRect needs it (resolved form). */
 export type DeriveMesh = Pick<ResolvedMesh, "id" | "status" | "custom_aabb"> & {
   surfaces: readonly { hash: string }[];
 };

@@ -1,5 +1,4 @@
-//! W13a property tests for render-stream/13's predicted blocks (render-stream-13.md "As built
-//! (W13a)"): a random model of dynamic meshes (shapes, shape changes, pauses, removals, status
+//! W13a property tests for render-stream/13's predicted blocks: a random model of dynamic meshes (shapes, shape changes, pauses, removals, status
 //! changes), AABBs and multimesh buffers (instance-count and stride changes) runs through the
 //! encoder's and the decoder's [`History`] side by side, with random fulls and offset rules
 //! broken now and then (pass-through). After every transaction decode(encode(T)) = T, the

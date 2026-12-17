@@ -238,7 +238,7 @@ void test_delivery_seam() {
             grc::rs::block_format_family("BPTC_RGBFU") == nullptr &&
             grc::rs::block_format_family("RGBA8") == nullptr,
         "block families follow Godot's feature names");
-  // render-stream-9.md "Texture payload": 64x64 DXT1 = 2048 B; DXT5 with mips 64..1 =
+  // render-stream.md "Texture payload": 64x64 DXT1 = 2048 B; DXT5 with mips 64..1 =
   // 4096+1024+256+64+16+16+16 = 5488; ASTC_8x8 10x10 = 2x2 blocks of 16 B = 64.
   check(grc::rs::block_data_bytes("DXT1", 64, 64, false) == 2048 &&
             grc::rs::block_data_bytes("DXT5", 64, 64, true) == 5488 &&

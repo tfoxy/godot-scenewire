@@ -1,4 +1,4 @@
-//! Meta schema checks and lifting (render-stream-2.md to -6.md "Meta"), in `render-stream-2.ts`'s
+//! Meta schema checks and lifting, in `render-stream-2.ts`'s
 //! exact check order: `checkSessionSchema`, `checkTransactionSchema` (with
 //! `checkTextureEntrySchema`, `checkMeshEntrySchema`, `checkShaderEntrySchema`,
 //! `checkMaterialEntrySchema`, `checkParamEntrySchema`), `checkResourceSchema`, `checkEndSchema`.
@@ -58,9 +58,9 @@ const VIEWPORT_KEYS: &[&str] = &[
 ];
 const STRETCH_KEYS: &[&str] = &["mode", "aspect", "scale_mode"];
 const SNAP_2D_KEYS: &[&str] = &["transforms", "vertices"];
-/// render-stream-7.md "Publication": `credit_window` right after `target_fps`.
+/// `credit_window` right after `target_fps`.
 const PUBLICATION_KEYS: &[&str] = &["mode", "target_fps", "credit_window"];
-// render-stream-11.md "Session record": "mesh_dynamic" after "texture_delivery" (last).
+// render-stream.md "Session record": "mesh_dynamic" after "texture_delivery" (last).
 const RESOURCES_KEYS: &[&str] = &[
     "hash",
     "payloads",
@@ -79,7 +79,7 @@ const MESH_DYNAMIC_KEYS: &[&str] = &["mode", "frames", "max_bytes"];
 pub const MESH_DYNAMIC_MODES: &[&str] = &["auto", "off", "all"];
 const TEXTURE_DECODES: &[&str] = &["off", "engine"];
 const TEXTURE_DELIVERY_KEYS: &[&str] = &["mode", "encoder"];
-/// The session's delivery modes, and (render-stream-9.md) the
+/// The session's delivery modes, and the
 /// variant encodings each offers beside `decoded`.
 pub const DELIVERY_MODES: &[&str] = &["rgba", "passthrough", "basis-uastc", "basis-etc1s"];
 pub fn mode_offers(mode: &str, encoding: VariantEncoding) -> bool {
@@ -138,14 +138,14 @@ pub const SABOTAGE_KINDS: &[&str] = &[
     "size-before-adopt",
     "adopt-raw-shader-code",
     "adopt-skip-params",
-    // New at /11 (W11b, render-stream-11.md "Sabotage kinds"): legal in a /11 session only.
+    // New at /11 (W11b): legal in a /11 session only.
     "cv-churn",
     "stale-dynamic",
     "keep-carried",
-    // New at /11 with PM1 (render-stream-11.md "As built (PM1)" rule 11).
+    // New at /11 with PM1.
     "perturb-instance",
     "stale-buffer",
-    // New at /12 (render-stream-12.md "Sabotages"): legal in a /12 session only.
+    // New at /12: legal in a /12 session only.
     "perturb-seed",
     "drop-restart",
     // New at /12: legal in a /12 session only.
@@ -188,7 +188,7 @@ const UNSUPPORTED_KEYS: &[&str] = &["op", "item", "reason"];
 const CANVAS_KEYS: &[&str] = &[
     "id", "origin", "role", "attached", "layer", "sublayer", "items",
 ];
-// render-stream-10.md "Item": canvas_group and copy_to_backbuffer right after instance_params.
+// render-stream.md "Canvases and items": canvas_group and copy_to_backbuffer right after instance_params.
 const ITEM_KEYS: &[&str] = &[
     "id",
     "origin",
@@ -212,7 +212,7 @@ const ITEM_KEYS: &[&str] = &[
     "content_version",
     "commands",
 ];
-// UIT (render-stream-11.md "As built (UIT)"): /11's optional `use_identity_transform` (only ever
+// UIT: /11's optional `use_identity_transform` (only ever
 // `true`), right after copy_to_backbuffer.
 const ITEM_KEYS_IDENTITY: &[&str] = &[
     "id",
@@ -257,9 +257,9 @@ const ADD_NINE_PATCH_KEYS: &[&str] = &["op", "tex", "x_axis", "y_axis", "draw_ce
 const ADD_MESH_KEYS: &[&str] = &["op", "mesh", "tex", "f"];
 const ADD_SET_TRANSFORM_KEYS: &[&str] = &["op", "f"];
 const ADD_CLIP_IGNORE_KEYS: &[&str] = &["op", "ignore"];
-// render-stream-11.md "As built (PM1)" rule 7: no floats, so no `f`.
+// no floats, so no `f`.
 const ADD_MULTIMESH_KEYS: &[&str] = &["op", "multimesh", "tex"];
-// render-stream-11.md "As built (PM1)" rule 2.
+//
 const MULTIMESH_KEYS: &[&str] = &[
     "id",
     "origin",
@@ -283,9 +283,9 @@ pub const MULTIMESH_REASONS: &[&str] = &[
     "payload-too-large",
 ];
 const MULTIMESH_ORIGINS: &[&str] = &["created", "adopted"];
-// render-stream-12.md "The command": no floats, so no `f`.
+// render-stream.md "Particles": no floats, so no `f`.
 const ADD_PARTICLES_KEYS: &[&str] = &["op", "particles", "tex"];
-// render-stream-12.md "Particles table".
+// render-stream.md "Particles".
 const PARTICLES_KEYS: &[&str] = &[
     "id",
     "origin",
@@ -313,18 +313,18 @@ const PARTICLES_KEYS: &[&str] = &[
     "subemitter",
     "f",
 ];
-/// render-stream-12.md "Particles table", in priority order.
+/// render-stream.md "Particles", in priority order.
 pub const PARTICLES_REASONS: &[&str] = &[
     "particles-3d",
     "unknown-material",
     "unknown-mesh",
     "unknown-particles",
 ];
-// PM7 (render-stream-12.md "As built (PM7)"): an emitter that existed before arm is "adopted".
+// PM7: an emitter that existed before arm is "adopted".
 const PARTICLES_ORIGINS: &[&str] = &["created", "adopted"];
-// render-stream-12.md "The emit list".
+// render-stream.md "Particles".
 const PARTICLE_EMIT_KEYS: &[&str] = &["particles", "restarts", "flags", "f"];
-// render-stream-12.md "The `particle_process_material` builtin".
+// render-stream.md "Particles".
 pub(crate) const PROCESS_BUILTIN_KEYS: &[&str] = &[
     "kind",
     "emission_shape",
@@ -343,7 +343,7 @@ pub(crate) const PROCESS_BUILTIN_KEYS: &[&str] = &[
     "collision_scale",
     "turbulence",
 ];
-// render-stream-9.md "Texture entries": "variants" right after "payload_bytes".
+// render-stream.md "Textures and variants": "variants" right after "payload_bytes".
 const TEXTURE_KEYS: &[&str] = &[
     "id",
     "origin",
@@ -362,7 +362,7 @@ const TEXTURE_KEYS: &[&str] = &[
     "variants",
     "canvas",
 ];
-// render-stream-15.md "Size override": the optional "size_override" right after "variants".
+// render-stream.md "Textures and variants": the optional "size_override" right after "variants".
 const TEXTURE_KEYS_SIZE_OVERRIDE: &[&str] = &[
     "id",
     "origin",
@@ -382,7 +382,7 @@ const TEXTURE_KEYS_SIZE_OVERRIDE: &[&str] = &[
     "size_override",
     "canvas",
 ];
-// render-stream-16.md "Texture kinds": the kind key of a `viewport` or `proxy` entry, right after
+// render-stream.md "Non-root viewports": the kind key of a `viewport` or `proxy` entry, right after
 // "variants" (where /15's "size_override" stands on an ok image; the two never meet).
 const TEXTURE_KEYS_VIEWPORT: &[&str] = &[
     "id",
@@ -422,7 +422,7 @@ const TEXTURE_KEYS_PROXY: &[&str] = &[
     "target",
     "canvas",
 ];
-// render-stream-16.md "Viewport entry": keys in exactly this order (`meta-schema` otherwise).
+// render-stream.md "Non-root viewports": keys in exactly this order (`meta-schema` otherwise).
 const VIEWPORT_ENTRY_KEYS: &[&str] = &[
     "id",
     "origin",
@@ -446,10 +446,10 @@ const VIEWPORT_ENTRY_KEYS: &[&str] = &[
     "canvases",
     "f",
 ];
-/// render-stream-15.md "Size override": each side of a texture's logical size is in 1..=16384.
+/// render-stream.md "Textures and variants": each side of a texture's logical size is in 1..=16384.
 pub const SIZE_OVERRIDE_MAX: i64 = 16384;
 const CANVAS_TEXTURE_KEYS: &[&str] = &["diffuse", "filter", "repeat"];
-// render-stream-11.md "Mesh entry": "u8" right after "f".
+// render-stream.md "Meshes": "u8" right after "f".
 const MESH_KEYS: &[&str] = &[
     "id",
     "origin",
@@ -522,7 +522,7 @@ pub const TRANSACTION_BLOCK_NAMES: &[&str] = &[
     "backbuffer_f32",
     "mesh_u8",
     "mm_f32",
-    // /12 only, and only when non-empty (render-stream-12.md "Transaction keys and blocks").
+    // /12 only, and only when non-empty.
     "pt_f32",
 ];
 const TRANSACTION_BLOCK_TYPES: &[BlockType] = &[
@@ -541,7 +541,7 @@ const TRANSACTION_BLOCK_TYPES: &[BlockType] = &[
 /// Number of required transaction blocks and index of the optional `pt_f32` block.
 pub const PT_F32_BLOCK: usize = 9;
 
-/// /16 (render-stream-16.md "`viewport_f32`"): the optional last transaction block, after every
+/// /16: the optional last transaction block, after every
 /// /15 block (after `pt_f32` when present), type `f32`.
 pub const VIEWPORT_F32_NAME: &str = "viewport_f32";
 
@@ -551,7 +551,7 @@ const FAILURE_REASONS: &[&str] = &[
     "mirror-capacity",
     "root-size-enforce-failed",
 ];
-/// render-stream-16.md "Texture kinds": /16 adds `proxy-unresolved`.
+/// render-stream.md "Non-root viewports": /16 adds `proxy-unresolved`.
 pub const TEXTURE_REASONS: &[&str] = &[
     "unsupported-format",
     "payload-too-large",
@@ -564,7 +564,7 @@ pub const TEXTURE_REASONS: &[&str] = &[
     "proxy-unresolved",
 ];
 const UNSUPPORTED_RESOURCE_REASONS: &[&str] = &["canvas-texture-headless"];
-/// render-stream-12.md "The command": /12 adds the particles command and derived reasons.
+/// render-stream.md "Particles": /12 adds the particles command and derived reasons.
 const ITEM_UNSUPPORTED_REASONS: &[&str] = &[
     "unsupported-op",
     "unsupported-state",
@@ -583,7 +583,7 @@ const ITEM_UNSUPPORTED_REASONS: &[&str] = &[
     "unknown-particles",
     "unsupported-particles",
 ];
-/// render-stream-16.md "Session-level unsupported reasons": /16 adds the three `viewport-*`
+/// render-stream.md "Session record": /16 adds the three `viewport-*`
 /// reasons (legal only under `"viewports":"on"`, which the validator checks).
 pub const VIEWPORT_SESSION_REASONS: &[&str] =
     &["viewport-3d", "viewport-hdr-2d", "viewport-msaa-2d"];
@@ -611,7 +611,7 @@ pub const SHADER_REASONS: &[&str] = &[
     "shader-excluded",
     "payload-too-large",
     "payload-unavailable",
-    // render-stream-8.md "Resource tables": /8, adopted entries only.
+    // /8, adopted entries only.
     "shader-adopt-include",
 ];
 pub const MATERIAL_REASONS: &[&str] = &[
@@ -1052,12 +1052,12 @@ pub struct Resources {
     pub http_path: Option<String>,
     /// "none" or "bearer".
     pub auth: &'static str,
-    /// /8 only (render-stream-8.md "Session"): "off" or "engine".
+    /// /8 only (render-stream.md "Session record"): "off" or "engine".
     pub decode: Option<&'static str>,
-    /// /9 only (render-stream-9.md "Session"): the host's declared texture-delivery mode and
+    /// /9 only (render-stream.md "Session record"): the host's declared texture-delivery mode and
     /// encoder prefix.
     pub texture_delivery: Option<TextureDelivery>,
-    /// /11 only (render-stream-11.md "Session record"): the host's mesh classification policy.
+    /// /11 only (render-stream.md "Session record"): the host's mesh classification policy.
     pub mesh_dynamic: Option<MeshDynamic>,
 }
 
@@ -1076,7 +1076,7 @@ pub struct TextureDelivery {
     pub encoder: Option<String>,
 }
 
-/// /8 only (render-stream-8.md "Session"): the late-join adoption declaration,
+/// /8 only (render-stream.md "Session record"): the late-join adoption declaration,
 /// `{"mode":"arm","frame":<int >= 1>}`; absent when the session says null (or below /8).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Adoption {
@@ -1101,7 +1101,7 @@ pub struct Publication {
     /// "every-frame" or "rate".
     pub mode: &'static str,
     pub target_fps: Option<i64>,
-    /// /7 only (render-stream-7.md "Publication"): the granted credit window, 1 or 2.
+    /// /7 only: the granted credit window, 1 or 2.
     pub credit_window: Option<i64>,
 }
 
@@ -1133,7 +1133,7 @@ pub struct Session {
     pub adoption: Option<Adoption>,
     /// The session declared `unknown_item_policy: "skip"`.
     pub unknown_item_skip: bool,
-    /// /16 only (render-stream-16.md "Session: `viewports`"): always `Some` at /16.
+    /// /16 only (render-stream.md "Session record"): always `Some` at /16.
     pub viewports: Option<ViewportsMode>,
     pub client_tweens: bool,
     /// /21: opt-in advisory loading previews.
@@ -1226,7 +1226,7 @@ fn check_resources(ck: &mut Ck, v: Value) -> Result<Resources, Error> {
         };
         Some(TextureDelivery { mode, encoder })
     };
-    // render-stream-11.md "Session record" (self-coded `mesh-dynamic-policy`, decision 8).
+    // render-stream.md "Session record" (self-coded `mesh-dynamic-policy`, decision 8).
     let mesh_dynamic = {
         let md = (|| {
             let d = ck.fields(f.at(11), MESH_DYNAMIC_KEYS)?;
@@ -1306,7 +1306,7 @@ fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) -> Resul
         keys.insert(at, "unknown_item_policy");
     }
     {
-        // render-stream-8.md "Session": "adoption" is always present, right after
+        // render-stream.md "Session record": "adoption" is always present, right after
         // "unknown_item_policy" (or after "sabotage" when that key is absent).
         let after = if skip_declared {
             "unknown_item_policy"
@@ -1317,7 +1317,7 @@ fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) -> Resul
         keys.insert(at, "adoption");
     }
     {
-        // render-stream-16.md "Session: `viewports`": the last key before "blocks", after
+        // render-stream.md "Session record": the last key before "blocks", after
         // "adoption"; always present.
         let at = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(at, "viewports");
@@ -1566,7 +1566,7 @@ fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) -> Resul
                 Some(ck.int_ge(p.at(1), 1)?)
             };
             // The wide shape check (an integer at all) is meta-schema; the 1..2 rule below is
-            // publication-entry (render-stream-7.md "As built (G7w)").
+            // publication-entry.
             let credit_window = Some(ck.int_ge(p.at(2), 0)?);
             Some(Publication {
                 mode,
@@ -1639,7 +1639,7 @@ fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) -> Resul
 
     let mut adoption = None;
     {
-        // render-stream-8.md "Session": null, or {"mode":"arm","frame":<int >= 1>}.
+        // render-stream.md "Session record": null, or {"mode":"arm","frame":<int >= 1>}.
         let av = at("adoption");
         if !ck.null(av) {
             let a = (|| {
@@ -1748,9 +1748,9 @@ pub enum Op {
     Mesh,
     SetTransform,
     ClipIgnore,
-    /// /11 only (render-stream-11.md "As built (PM1)" rule 7).
+    /// /11 only.
     Multimesh,
-    /// /12 only (render-stream-12.md "The command").
+    /// /12 only (render-stream.md "Particles").
     Particles,
     Unsupported,
 }
@@ -1803,7 +1803,7 @@ impl Op {
     }
 }
 
-/// One wire command (render-stream-2.md to -4.md "Command").
+/// One wire command.
 #[derive(Clone, Debug)]
 pub struct CmdMeta {
     pub op: Op,
@@ -1924,7 +1924,7 @@ pub struct ItemMeta {
     pub commands: Option<Rng>,
 }
 
-/// A non-null /10 `canvas_group` (render-stream-10.md "Item"); its two floats, `clear_margin`
+/// A non-null /10 `canvas_group` (render-stream.md "Canvases and items"); its two floats, `clear_margin`
 /// then `fit_margin`, are at `f` in `backbuffer_f32`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CanvasGroupMeta {
@@ -1949,7 +1949,7 @@ pub struct MeshMeta {
     pub surfaces: Vec<MeshSurface>,
 }
 
-/// /11: one `multimeshes[]` entry (render-stream-11.md "As built (PM1)" rule 2), keys verbatim.
+/// /11: one `multimeshes[]` entry, keys verbatim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MultimeshMeta {
     pub id: Id,
@@ -1980,7 +1980,7 @@ impl MultimeshMeta {
     }
 }
 
-/// /12: one `particles[]` entry (render-stream-12.md "Particles table"), keys verbatim.
+/// /12: one `particles[]` entry (render-stream.md "Particles"), keys verbatim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticlesMeta {
     pub id: Id,
@@ -2018,10 +2018,10 @@ impl ParticlesMeta {
     }
 }
 
-/// /16: one `viewports[]` entry (render-stream-16.md "Viewport entry"), keys verbatim. Its key
+/// /16: one `viewports[]` entry (render-stream.md "Non-root viewports"), keys verbatim. Its key
 /// set and order are `meta-schema`; a value that breaks a type, enum or range is held in `bad`
 /// (every other field then a placeholder) and reported as `viewport-entry` on the resolved state,
-/// after /15's rules (render-stream-16.md "Codes").
+/// after /15's rules.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewportMeta {
     pub id: Id,
@@ -2057,7 +2057,7 @@ impl ViewportMeta {
     }
 }
 
-/// /12: one `particle_emits[]` element (render-stream-12.md "The emit list").
+/// /12: one `particle_emits[]` element (render-stream.md "Particles").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EmitMeta {
     pub particles: Id,
@@ -2102,7 +2102,7 @@ pub struct TxMeta {
     pub unknown_items: Option<UnknownItems>,
     /// P3-TM: `/10`'s `shader_time.f`, the host's shader time's offset in `param_f64`.
     pub shader_time_f: Option<u64>,
-    /// /13 (render-stream-13.md "As built (W13a)"): `predict_check`, the XXH64 of the
+    /// /13: `predict_check`, the XXH64 of the
     /// reconstructed `mesh_f32` ‖ `mesh_u8` ‖ `mm_f32`.
     pub predict_check: Option<u64>,
     pub default_texture_filter: Option<Filter>,
@@ -2135,7 +2135,7 @@ pub struct TxMeta {
     /// /12: `particles` and `particle_emits` (each absent when empty).
     pub particles: Vec<ParticlesMeta>,
     pub particle_emits: Vec<EmitMeta>,
-    /// /16 (render-stream-16.md "The viewport table"): `removed_viewports` and `viewports` (each
+    /// /16 (render-stream.md "Non-root viewports"): `removed_viewports` and `viewports` (each
     /// absent when empty).
     pub removed_viewports: Vec<i64>,
     pub viewports: Vec<ViewportMeta>,
@@ -2272,7 +2272,7 @@ fn check_param(ck: &mut Ck, p: Value, wherein: &str) -> Result<ParamMeta, Error>
 }
 
 /// The origin of a resource-table entry: "created" below /8, "created" or "adopted" from /8
-/// (render-stream-8.md "Resource tables").
+///.
 fn table_origin(ck: &Ck, v: Value) -> Option<Origin> {
     match ck.string(v)? {
         b"created" => Some(Origin::Created),
@@ -2313,7 +2313,7 @@ fn check_adopted_content(
     Ok(content)
 }
 
-/// Every `Image.Format` name (render-stream-2.md "Texture payload"): a /8 texture entry's
+/// Every `Image.Format` name (render-stream.md "Texture payload"): a /8 texture entry's
 /// `source_format` must be one of them.
 const IMAGE_FORMAT_NAMES: &[&str] = &[
     "L8", "LA8", "R8", "RG8", "RGB8", "RGBA8", "RGBA4444", "RGB565", "RF", "RGF", "RGBF", "RGBAF",
@@ -2405,12 +2405,12 @@ fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<TextureVarian
 /// `checkTextureEntrySchema`.
 fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("a textures[] entry {d}"));
-    // render-stream-8.md "Resource tables": at /8 `adopted_content` follows `origin` and
+    // at /8 `adopted_content` follows `origin` and
     // `source_format` follows `format`, so the later keys shift by one, then two.
 
-    // render-stream-15.md "Size override": an optional key, so the key list follows its presence.
+    // render-stream.md "Textures and variants": an optional key, so the key list follows its presence.
     let so = ck.has_key(t, "size_override");
-    // render-stream-16.md "Texture kinds": a `viewport` entry's "viewport" or a `proxy` entry's
+    // render-stream.md "Non-root viewports": a `viewport` entry's "viewport" or a `proxy` entry's
     // "target", in size_override's place (present exactly on its kind, checked below).
     let vk = ck.has_key(t, "viewport");
     let pk = ck.has_key(t, "target");
@@ -2501,7 +2501,7 @@ fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
     let Some(payload_bytes) = ck.int_ge(f.at(13), 0) else {
         return Err(err(ck, "\"payload_bytes\" is not a non-negative integer"));
     };
-    // render-stream-9.md "Texture entries": variants is an array of five-key objects; the
+    // render-stream.md "Textures and variants": variants is an array of five-key objects; the
     // cross-entry rules are `delivery-entry` (validate.rs).
     let variants = check_variants(ck, f.at(14), "a textures[] entry")?;
     let mut cs = 1;
@@ -2634,7 +2634,7 @@ fn check_mesh(ck: &mut Ck, m: Value) -> Result<MeshMeta, Error> {
         let Some(sf) = ck.fields(s, MESH_SURFACE_KEYS) else {
             return Err(serr(ck, "has the wrong keys"));
         };
-        // /11: a dynamic surface's hash is null (render-stream-11.md "Mesh entry").
+        // /11: a dynamic surface's hash is null (render-stream.md "Meshes").
         let hash = if ck.null(sf.at(0)) {
             None
         } else if let Some(h) = ck.hash(sf.at(0)) {
@@ -2773,7 +2773,7 @@ fn check_shader(ck: &mut Ck, s: Value) -> Result<Shader, Error> {
     let builtin = if ck.null(f.at(9)) {
         None
     } else if builtin_kind == Some(b"particle_process_material") {
-        // render-stream-12.md: the kind is /12's only (below, `meta-schema`), and only on a
+        // the kind is /12's only (below, `meta-schema`), and only on a
         // `particles`-mode shader (`builtin-entry`).
         let b = check_process_builtin(ck, f.at(9))?;
         if mode != Some(ShaderMode::Particles) {
@@ -2949,11 +2949,11 @@ fn check_command(ck: &mut Ck, cmd: Value) -> Result<CmdMeta, Error> {
         return Err(ck.schema("a commands[] entry is not an object"));
     }
     let op_v = ck.doc.get(cmd, "op");
-    // render-stream-11.md "As built (PM1)" rule 7: `add_multimesh` is an op from /11 only.
+    // `add_multimesh` is an op from /11 only.
     let op = op_v
         .and_then(|v| ck.string(v))
         .and_then(Op::parse)
-        // render-stream-12.md "The command": `add_particles` is an op from /12 only.
+        // render-stream.md "Particles": `add_particles` is an op from /12 only.
         ;
     let Some(op) = op else {
         let shown = op_v
@@ -3090,22 +3090,22 @@ fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Result<(), Er
 
     let base = TRANSACTION_KEYS;
     let has_unknown = ck.has_key(meta, "unknown_items");
-    // P3-TM (render-stream-10.md "Shader time"): /10's optional `shader_time`, right before
+    // P3-TM (render-stream.md "Transaction record"): /10's optional `shader_time`, right before
     // `blocks`.
     let has_time = ck.has_key(meta, "shader_time");
-    // PM1 (render-stream-11.md "As built (PM1)" rule 1): /11's optional `multimeshes` and
+    // PM1: /11's optional `multimeshes` and
     // `removed_multimeshes`, right after `materials` and before `shader_time`. Below /11 either key
     // is `meta-schema` (the key list does not admit it).
     let has_mm = ck.has_key(meta, "multimeshes");
     let has_rm = ck.has_key(meta, "removed_multimeshes");
-    // render-stream-12.md "Transaction keys and blocks": /12's optional `particles`,
+    // /12's optional `particles`,
     // `removed_particles` and `particle_emits`, right after `removed_multimeshes`.
     let has_pt = ck.has_key(meta, "particles");
     let has_rp = ck.has_key(meta, "removed_particles");
     let has_pe = ck.has_key(meta, "particle_emits");
-    // render-stream-13.md "As built (W13a)": /13's `predict_check`, on every transaction, right
+    // /13's `predict_check`, on every transaction, right
     // before `blocks` (after `shader_time` when present).
-    // render-stream-16.md "The viewport table": /16's optional `removed_viewports` and
+    // render-stream.md "Non-root viewports": /16's optional `removed_viewports` and
     // `viewports`, after `shader_time` (when present) and before `predict_check`.
     let has_rv = ck.has_key(meta, "removed_viewports");
     let has_vp = ck.has_key(meta, "viewports");
@@ -3231,7 +3231,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Result<(), Er
         tx.failures.push(e);
     }
 
-    // WB (render-stream-11.md "Patched `unsupported`"): null is legal in a /11 patch only.
+    // WB: null is legal in a /11 patch only.
     let unsupported_null = ck.null(f.at(7 + stamp));
     if unsupported_null && tx.encoding == Some(Encoding::Full) {
         return Err(
@@ -3363,7 +3363,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Result<(), Er
     };
 
     for &iv in items {
-        // UIT (render-stream-11.md "As built (UIT)"): one spelling per state, so a present key
+        // UIT: one spelling per state, so a present key
         // must be `true`.
         let identity = ck.has_key(iv, "use_identity_transform");
         if identity {
@@ -3692,7 +3692,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Result<(), Er
     let mut n = PT_F32_BLOCK;
     let listed = ck.arr(f.at(pos("blocks"))).map_or(0, |a| a.len());
     if listed > n {
-        // render-stream-16.md "`viewport_f32`": after every /15 block (after `pt_f32` when
+        // after every /15 block (after `pt_f32` when
         // present); one extra block is `pt_f32` only when it is so named.
         let first_extra = ck
             .arr(f.at(pos("blocks")))
@@ -3728,7 +3728,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Result<(), Er
     r
 }
 
-/// /16: one `viewports[]` entry (render-stream-16.md "Viewport entry"). The key set and order are
+/// /16: one `viewports[]` entry (render-stream.md "Non-root viewports"). The key set and order are
 /// `meta-schema`; the first wrong value is kept in [`ViewportMeta::bad`] for `viewport-entry`.
 fn check_viewport(ck: &mut Ck, v: Value) -> Result<ViewportMeta, Error> {
     let Some(f) = ck.fields(v, VIEWPORT_ENTRY_KEYS) else {
@@ -3835,7 +3835,7 @@ fn check_viewport(ck: &mut Ck, v: Value) -> Result<ViewportMeta, Error> {
     })
 }
 
-/// /11: one `multimeshes[]` entry's schema (render-stream-11.md "As built (PM1)" rule 2). Key set,
+/// /11: one `multimeshes[]` entry's schema. Key set,
 /// order and value types are `meta-schema`; the shape rules are the validator's `multimesh-entry`.
 fn check_multimesh(ck: &mut Ck, m: Value) -> Result<MultimeshMeta, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("a multimeshes[] entry {d}"));
@@ -3910,7 +3910,7 @@ fn check_multimesh(ck: &mut Ck, m: Value) -> Result<MultimeshMeta, Error> {
     })
 }
 
-/// /12: one `particles[]` entry's schema (render-stream-12.md "Particles table"). Key set, order
+/// /12: one `particles[]` entry's schema (render-stream.md "Particles"). Key set, order
 /// and value types are `meta-schema`; the shape rules are the validator's `particles-entry`.
 fn check_particles(ck: &mut Ck, p: Value) -> Result<ParticlesMeta, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("a particles[] entry {d}"));
@@ -4023,7 +4023,7 @@ fn check_particles(ck: &mut Ck, p: Value) -> Result<ParticlesMeta, Error> {
     })
 }
 
-/// /12: a `particle_process_material` builtin (render-stream-12.md), self-coded `builtin-entry`:
+/// /12: a `particle_process_material` builtin, self-coded `builtin-entry`:
 /// exactly [`PROCESS_BUILTIN_KEYS`] in order, these spellings, and each list strictly increasing
 /// in enum order.
 fn check_process_builtin(ck: &mut Ck, b: Value) -> Result<ProcessBuiltin, Error> {
@@ -4193,7 +4193,7 @@ const RESOURCE_HINT_KEYS: &[&str] = &[
 ];
 const RESOURCE_UNHINT_KEYS: &[&str] = &["type", "hash", "blocks"];
 
-/// A `resource_hint`'s `cause` (render-stream-15.md "Records"), in the spec's spelling order.
+/// A `resource_hint`'s `cause` (render-stream.md "Resource hint and unhint records"), in the spec's spelling order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HintCause {
     Create,
@@ -4219,7 +4219,7 @@ impl HintCause {
     }
 }
 
-/// A /15 `resource_hint` record (render-stream-15.md "Resource hints"): the `ok` image texture
+/// A /15 `resource_hint` record (render-stream.md "Resource hint and unhint records"): the `ok` image texture
 /// entry fields of `hash`, plus the texture's pristine `path`, the `cause` and the `priority`
 /// (lower is sooner). `kind` is always `texture`.
 #[derive(Clone, Debug, PartialEq)]
@@ -4237,7 +4237,7 @@ pub struct ResourceHint {
     pub priority: i64,
 }
 
-/// `checkResourceHintSchema` (render-stream-15.md "Records"; every failure is `meta-schema`).
+/// `checkResourceHintSchema` (render-stream.md "Resource hint and unhint records"; every failure is `meta-schema`).
 fn check_resource_hint(
     ck: &mut Ck,
     meta: Value,
@@ -4325,7 +4325,7 @@ fn check_resource_hint(
     })
 }
 
-/// `checkResourceUnhintSchema` (render-stream-15.md "Records").
+/// `checkResourceUnhintSchema` (render-stream.md "Resource hint and unhint records").
 fn check_resource_unhint(
     ck: &mut Ck,
     meta: Value,

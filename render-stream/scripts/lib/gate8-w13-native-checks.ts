@@ -1,5 +1,4 @@
-// Gate 8's native receiver checks at render-stream/13 (W13d, protocol/render-stream-13.md "As built
-// (W13d)"). gate8-w11-tool.ts native-plan selects the captures, sinks, sabotage and shot frames.
+// Gate 8's native receiver checks at render-stream/13 (W13d). gate8-w11-tool.ts native-plan selects the captures, sinks, sabotage and shot frames.
 //
 // g8w11 (<run>/g8w11/<leg>/receiver, frames in native-frames.json), on W13b's /13 captures:
 //   native-w13-replays        every /13 leg and its /12 twin replays its whole recording (status ok,

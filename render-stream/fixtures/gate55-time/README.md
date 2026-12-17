@@ -1,10 +1,8 @@
 # Gate 5.5 TIME and sampler-default fixture (P3-TM)
 
 `canvas_item` `ShaderMaterial`s that read `TIME`, and samplers left unset under each default hint.
-A receiver has to draw `TIME` as the host's shader time, which a render-stream/10 capture carries
+A receiver has to draw `TIME` as the host's shader time, which the capture carries
 per transaction, and bind Godot 4.5.1's GLES3 default texture for an unset sampler's hint.
-([`../../protocol/render-stream-10.md`](../../protocol/render-stream-10.md) "Shader
-time".)
 
 Five steps (0..4, S=1, N=10, settle +7, quit at frame 52). Run the capture host and the rendered
 reference with `--fixed-fps 60`: every frame's step is then 1/60, so `TIME` at frame F is the same

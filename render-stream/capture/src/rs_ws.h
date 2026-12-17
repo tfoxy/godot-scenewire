@@ -1,6 +1,6 @@
 // rs_ws: a minimal, dependency-free RFC 6455 WebSocket server on its own I/O
 // thread, plus plain HTTP/1.1 GET serving on
-// the same loopback listener (protocol/render-stream-2.md "HTTP (live)").
+// the same loopback listener (protocol/render-stream.md "Out-of-band resources").
 //
 // Transport only: it moves opaque binary messages out and small text
 // messages in over the WebSocket path, and serves byte blobs by content hash
@@ -68,8 +68,7 @@
 // and memory-speed (the TLS bytes live in the net module, rs_net_module.h), so the I/O thread
 // still never blocks.
 //
-// HTTP GET subset implemented (render-stream-2.md
-// "HTTP (live)"):
+// HTTP GET subset implemented (render-stream.md "Out-of-band resources"):
 //   - `GET <resource_prefix><hash> HTTP/1.1` where <hash> is exactly 64
 //     lowercase hex characters. ResourceSource::lookup(hash) decides the
 //     body: non-null -> 200 with Content-Type: application/octet-stream,
@@ -155,7 +154,7 @@ enum class WinBind : std::uint8_t;
 }
 namespace live {
 
-// (render-stream-2.md "HTTP (live)"): an HTTP content coding a
+// (render-stream.md "Out-of-band resources"): an HTTP content coding a
 // resource GET may be answered with.
 enum class Coding : std::uint8_t { Identity, Zstd, Gzip };
 const char *coding_token(Coding coding);  // "identity", "zstd" or "gzip"

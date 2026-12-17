@@ -7,8 +7,7 @@
 //   mise exec -- pnpm exec tsx --conditions=development \
 //     render-stream/scripts/test/self-test-gate8-mm.ts
 //
-// A small simulator plays mm.gd's eleven cells (LAR2's J_CUSTOM and the unsupported J_3D included) through a capture that follows render-stream-11.md
-// "As built (PM1)" rules 2-4, 9 and 12: per-call hook lines, one state line per multimesh per frame
+// A small simulator plays mm.gd's eleven cells (LAR2's J_CUSTOM and the unsupported J_3D included) through a simulated capture: per-call hook lines, one state line per multimesh per frame
 // its version moved, and both sinks (every transaction full; seq 1 full then patches).
 //
 // 1. parseMmLine: the rule-12 spellings and the RS enum spellings normalize alike; other kinds

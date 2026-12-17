@@ -323,7 +323,7 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
     report.g8tdr = g8tdr.report;
   }
   if (run.includes("g8hint")) {
-    // render-stream-15.md: resource hints and the size override (lib/gate8-hint-checks.ts).
+    // resource hints and the size override (lib/gate8-hint-checks.ts).
     const expected = JSON.parse(
       await readFile(
         join(EXPERIMENT_DIR, "fixtures", "hint-scene", "expected.json"),
@@ -335,7 +335,7 @@ export async function buildGate8Report(out: string): Promise<Gate8Report> {
     report.g8hint = g8hint.report;
   }
   if (run.includes("g8vp")) {
-    // render-stream-16.md: non-root viewport surfaces (lib/gate8-vp-checks.ts).
+    // non-root viewport surfaces (lib/gate8-vp-checks.ts).
     const expected = JSON.parse(
       await readFile(
         join(EXPERIMENT_DIR, "fixtures", "viewport-scene", "expected.json"),

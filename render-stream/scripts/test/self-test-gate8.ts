@@ -312,7 +312,7 @@ function oracleCases(): void {
 // G8kw: the hold-back's contract on synthetic resolved recordings.
 function recording(frames: [number, string][]): ResolvedRecording {
   return {
-    schema: "render-stream-8-resolved/1",
+    schema: "render-stream-24-resolved/1",
     session_id: "s",
     stream_id: "t",
     resources: [],

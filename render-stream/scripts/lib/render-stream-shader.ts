@@ -1,5 +1,4 @@
-// render-stream-shader/1 (GRP1) payload decode and verification (render-stream-5.md "Shader
-// payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. The capture builds
+// render-stream-shader/1 (GRP1) payload decode and verification (render-stream.md "Shader payload"). Pure: a Uint8Array in, a decoded shape or a thrown "<code>: <detail>" out. The capture builds
 // these payloads.
 //
 // Parallel to render-stream-mesh.ts's decodeMeshPayload() for render-stream-mesh/1 (GRM1): same
@@ -71,7 +70,7 @@ export function shaderPayloadSha256(bytes: Uint8Array): string {
   return hashImpl(bytes);
 }
 
-// render-stream-5.md "Shader payload render-stream-shader/1": GRP1 magic, u32 meta_len,
+// render-stream.md "Shader payload": GRP1 magic, u32 meta_len,
 // canonical JSON meta ({"type":"shader-code","code_bytes":<int>}), then the code as UTF-8,
 // exactly the string the RenderingServer received. Throws "<code>: <detail>" on any decode
 // failure (payload-magic, payload-meta, payload-length, payload-utf8).

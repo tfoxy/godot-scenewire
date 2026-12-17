@@ -117,7 +117,7 @@ interface ViewportMeta6 {
   snap_2d?: { transforms?: boolean; vertices?: boolean };
 }
 
-/** What one capture's session must declare (render-stream-6.md "Viewport", "Publication"). */
+/** What one capture's session must declare (render-stream.md "Session record"). */
 export interface SessionWant {
   label: string;
   logical_size: [number, number];

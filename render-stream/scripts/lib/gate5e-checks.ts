@@ -1132,7 +1132,7 @@ export async function runGate5e(
     ),
     check(
       "receiver-state-dumps-mesh",
-      "receiver-mesh-patch's state dumps at the settle seqs (render-stream-4.md resolved form, meshes included) equal the patch recording's resolved state",
+      "receiver-mesh-patch's state dumps at the settle seqs (resolved form, meshes included) equal the patch recording's resolved state",
       dumpProblems,
       `${expected.steps.length} dumps equal, meshes included`,
       [join(meshDir, "receiver-patch", "state")],

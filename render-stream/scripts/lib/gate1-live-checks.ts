@@ -402,7 +402,7 @@ export async function loadLiveHost(
 }
 
 /** validateRecording() of the tap, except that a connection the receiver closed before the end
- * record may lack it (render-stream-1.md "File layout", unchanged at /2: "a stream the receiver
+ * record may lack it (unchanged at /2: "a stream the receiver
  * itself closed may lack the end record"); every other error stands. */
 export function tapErrors(host: LiveHostEvidence): string[] {
   const c = connectionSummary(host);

@@ -31,7 +31,7 @@
 // fixed test resources (1 MiB and 8 MiB, see capture/test/rs_ws_echo.cpp's
 // header for the hash strings and why they are test fixtures, not real
 // content hashes) is byte-exact against byte[i] = i % 251, with the headers
-// render-stream-2.md "HTTP (live)" specifies; a third, well-formed but
+// render-stream.md "Out-of-band resources" specifies; a third, well-formed but
 // unregistered hash gets 404.
 //
 // Also (Node interop), against a

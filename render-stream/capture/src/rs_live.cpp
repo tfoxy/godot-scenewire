@@ -39,7 +39,7 @@ namespace {
 struct Value {
   bool is_bool = false;
   bool is_string = false;
-  // render-stream-7.md "Hello": `token`/`manifest_sha256` may be JSON null -- the only control
+  // render-stream.md "Hello": `token`/`manifest_sha256` may be JSON null -- the only control
   // message fields that ever are (every other type/key stays flat strings and non-negative
   // integers, per the class comment above).
   bool is_null = false;
@@ -117,7 +117,7 @@ class Parser {
           value.number = c == 't' ? 1 : 0;
           p_ += c == 't' ? 4 : 5;
         } else if (c == 'n') {
-          // render-stream-7.md "Hello": `null` is legal only for `token`/`manifest_sha256`,
+          // render-stream.md "Hello": `null` is legal only for `token`/`manifest_sha256`,
           // enforced below once the whole object is parsed and the field is known.
           if (s_.compare(p_, 4, "null") != 0) {
             return fail(error, "\"" + key + "\": invalid literal (flat object: strings, "
@@ -340,7 +340,7 @@ bool is_lower_hex(const std::string &text, std::size_t length) {
          });
 }
 
-// render-stream-9.md "Hello": ^[a-z0-9]+(,[a-z0-9]+)*$, at most 96 characters.
+// render-stream.md "Hello": ^[a-z0-9]+(,[a-z0-9]+)*$, at most 96 characters.
 bool is_flat_list(const std::string &text) {
   if (text.empty() || text.size() > 96 || text.front() == ',' || text.back() == ',') {
     return false;
@@ -592,7 +592,7 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
         message.has_item_meta = true;
         message.item_meta = std::move(request);
       }
-      // render-stream-2.md "Golden vectors": a hello for another version is invalid.
+      // a hello for another version is invalid.
       if (message.protocol != kProtocolV24) {
         return fail("hello.protocol \"" + message.protocol + "\" is not " + kProtocolV24);
       }

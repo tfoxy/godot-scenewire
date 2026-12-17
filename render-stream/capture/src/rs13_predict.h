@@ -1,5 +1,4 @@
-// render-stream/13's predicted blocks (W13a, protocol/render-stream-13.md "As built (W13a): the
-// wire"): the per-stream predictor that turns a /12 transaction record into its /13 record and
+// render-stream/13's predicted blocks (W13a): the per-stream predictor that turns a /12 transaction record into its /13 record and
 // back.
 //
 // /13 is /12 plus the GRSD magic, the transaction key `predict_check` and the three predicted
@@ -194,8 +193,7 @@ void predict_meta(const rs2::Transaction &transaction, PredictMeta *out);
 // both agree (predict_meta() against encode_transaction()). Off by default.
 void set_verify_meta(bool on);
 
-// What a record failed with. The codes are the wire's (render-stream-13.md "Decoding and check
-// order", W13r "As built"): framing before meta-json before meta-schema before the zero runs
+// What a record failed with. The codes are the wire's (render-stream.md "Limits and validation", W13r "As built"): framing before meta-json before meta-schema before the zero runs
 // (zr-length, zr-noncanonical) before predict-check.
 enum class Status : std::uint8_t {
   Ok,
@@ -209,11 +207,11 @@ enum class Status : std::uint8_t {
 };
 const char *to_wire(Status status);
 
-// W13r, the compact residual (render-stream-13.md "As built (W13r)", make_golden.py zr_encode /
+// W13r, the compact residual (make_golden.py zr_encode /
 // zr_decode): a predicted block's W13a coded bytes as tokens `uvarint zeros, uvarint n, n literal
 // bytes`, every maximal run of kZrMinRun or more zero bytes one token's zeros.
 constexpr std::size_t kZrMinRun = 4;
-// Decoder limit (post-freeze hardening, fix batch B2; render-stream-13.md "As built (W13r)"): the
+// Decoder limit (post-freeze hardening, fix batch B2): the
 // most plain bytes one predicted block may expand to. A longer one is ZrLength before any token
 // is read and before any buffer is sized.
 constexpr std::uint64_t kZrMaxPlain = std::uint64_t{1} << 28;
@@ -280,13 +278,13 @@ class Predictor {
   ReuseStats reuse_stats() const;
   const PredictState &h2() const { return *h2_; }
 
-  // Encoder sabotage predict-stale (render-stream-13.md "Sabotages"): every patch predicts from
+  // Encoder sabotage predict-stale: every patch predicts from
   // H2 as if it were H1, first order. The history itself still advances honestly.
   bool predict_stale = false;
   // Decoder sabotage no-predict-reset: a full is un-predicted against H1 and H2 like a patch and
   // does not reset the history.
   bool no_reset = false;
-  // W13r writer sabotages (render-stream-13.md "As built (W13r)"): in each transaction, the first
+  // W13r writer sabotages: in each transaction, the first
   // predicted block (mesh_f32, mesh_u8, mm_f32) whose tokens the sabotage changes carries them.
   bool zr_overrun = false;
   bool zr_short_run = false;
@@ -310,8 +308,7 @@ class Predictor {
 
 // W13b: whether two predictors code every transaction alike: their H1 and H2 are the same states
 // or equal ones (every body, AABB and buffer the same bytes; shared units compare by pointer). A
-// live host shares one /13 coding between connections only when this holds (render-stream-13.md
-// "As built (W13b)").
+// live host shares one /13 coding between connections only when this holds.
 bool same_state(const PredictState &a, const PredictState &b);
 bool same_history(const Predictor &a, const Predictor &b);
 

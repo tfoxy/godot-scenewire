@@ -1,4 +1,4 @@
-; Gate 8 multimesh fixture (PM1, ../../protocol/render-stream-11.md "As built (PM1)"): 640x360,
+; Gate 8 multimesh fixture (PM1): 640x360,
 ; MultiMeshInstance2D and CPUParticles2D cells. See README.md.
 
 config_version=5

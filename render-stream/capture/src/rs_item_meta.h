@@ -32,7 +32,7 @@ constexpr std::uint32_t kScene = 4;
 constexpr std::uint32_t kPath = 8;
 constexpr std::uint32_t kGroups = 16;
 constexpr std::uint32_t kMeta = 32;
-// item_meta v2 (render-stream-14.md), /14 only.
+// item_meta v2, /14 only.
 constexpr std::uint32_t kInstanceId = 64;
 constexpr std::uint32_t kMouseFilter = 128;
 constexpr std::uint32_t kV2Fields = kInstanceId | kMouseFilter;

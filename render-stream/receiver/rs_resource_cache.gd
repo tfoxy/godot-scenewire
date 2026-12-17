@@ -19,11 +19,11 @@ extends RefCounted
 ## Errors are render-stream "<code>: <detail>" strings with the gate 2 replay-failure codes:
 ## resource-unavailable, resource-hash-mismatch, resource-invalid, cache-not-fresh.
 ##
-## Since G5e (render-stream-4.md "Mesh payload") the same cache holds render-stream-mesh/1 (GRM1)
+## Since G5e (render-stream.md "Mesh payload") the same cache holds render-stream-mesh/1 (GRM1)
 ## surface payloads: their files are `sha256/<hash>.grm` (here and in the store) and the callers
 ## say which kind a hash is (`mesh`).
 ##
-## Since G55d (render-stream-5.md "Shader payload") it also holds
+## Since G55d (render-stream.md "Shader payload") it also holds
 ## render-stream-shader/1 (GRP1) code payloads: `sha256/<hash>.grp`, the callers say a hash is a
 ## shader (`shader`).
 ## `library_dir` (RS_RECEIVER_SHADER_LIBRARY, D4) is the operator-local library a `withheld`
@@ -49,7 +49,7 @@ extends RefCounted
 ## `evictions_memory`, `evictions_disk` and `refetch_after_evict` count what happened.
 
 const CACHE_SUBDIR: String = "sha256"
-## render-stream-mesh/1's GRM1 magic (render-stream-4.md "Mesh payload").
+## render-stream-mesh/1's GRM1 magic (render-stream.md "Mesh payload").
 const GRM1_MAGIC_HEX: String = "47524d310d0a1a0a"
 
 var dir: String = ""
@@ -306,7 +306,7 @@ func has_in_memory(hash: String) -> bool:
 
 ## Records an inline resource record's payload (its SHA-256 already checked by the core's accept).
 ## Returns "" or a resource-invalid error. An inline record may also carry a render-stream-mesh/1
-## (GRM1) payload (render-stream-4.md, since G5d) or GRP1 shader code (since G55d).
+## (GRM1) payload (since G5d) or GRP1 shader code (since G55d).
 func add_inline(hash: String, payload: PackedByteArray) -> String:
 	var decoded: Dictionary = _verified(hash, payload, "inline payload %s" % hash, false)
 	if not decoded["ok"]:
@@ -315,17 +315,17 @@ func add_inline(hash: String, payload: PackedByteArray) -> String:
 	return ""
 
 
-## True when `payload` starts with the GRM1 magic (a mesh surface, render-stream-4.md).
+## True when `payload` starts with the GRM1 magic (a mesh surface).
 static func is_mesh_payload(payload: PackedByteArray) -> bool:
 	return payload.size() >= 8 and payload.slice(0, 8).hex_encode() == GRM1_MAGIC_HEX
 
 
-## True when `payload` starts with the GRP1 magic (shader code, render-stream-5.md, G55d).
+## True when `payload` starts with the GRP1 magic (shader code, G55d).
 static func is_shader_payload(payload: PackedByteArray) -> bool:
 	return payload.size() >= 8 and payload.slice(0, 8).hex_encode() == RsShaderPayload.GRP1_MAGIC_HEX
 
 
-## G8ku (render-stream-9.md "KTX2 payload"): a `uastc`/`etc1s` variant's KTX2 file, by its
+## G8ku (render-stream.md "Texture payload"): a `uastc`/`etc1s` variant's KTX2 file, by its
 ## 12-byte identifier.
 const KTX2_IDENTIFIER_HEX: String = "ab4b5458203230bb0d0a1a0a"
 

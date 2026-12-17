@@ -211,7 +211,7 @@ opcodes! {
     // item, i64 mode, f32 clear_margin, bool fit_empty, f32 fit_margin, bool blur_mipmaps
     // (a /10 item's `canvas_group`; mode 0 when null)
     ItemSetCanvasGroupMode = 67,
-    // PM2 (render-stream-11.md "As built (PM2)"): /11 multimesh. Multimesh handles live in the
+    // PM2: /11 multimesh. Multimesh handles live in the
     // mesh table (RidRef::Multimesh).
     // multimesh handle: multimesh_create()
     MultimeshCreate = 68,
@@ -228,10 +228,10 @@ opcodes! {
     MultimeshSetBuffer = 73,
     // item, rid multimesh, rid tex
     AddMultimesh = 74,
-    // UIT (render-stream-11.md "As built (UIT)"): item, bool. RenderingServer does not bind
+    // UIT: item, bool. RenderingServer does not bind
     // canvas_item_set_use_identity_transform, so the shim calls its vtable slot.
     ItemSetUseIdentityTransform = 75,
-    // PM6a (render-stream-12.md "As built (PM6a)"): /12 GPU particles. Emitter handles live in the
+    // PM6a: /12 GPU particles. Emitter handles live in the
     // mesh table (RidRef::Particles).
     // particles handle: particles_create()
     ParticlesCreate = 76,
@@ -266,7 +266,7 @@ opcodes! {
     ParticlesEmit = 90,
     // item, rid particles, rid tex
     AddParticles = 91,
-    // texture, u32 width, u32 height (render-stream-15.md "Size override"; 1..16384 each)
+    // texture, u32 width, u32 height (render-stream.md "Textures and variants"; 1..16384 each)
     TextureSetSizeOverride = 92,
 }
 

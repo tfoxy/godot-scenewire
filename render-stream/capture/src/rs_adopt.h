@@ -148,7 +148,7 @@ struct AdoptConfig {
   // changes to that state after adoption.
   bool canvas_group = false;        // canvas_item_set_canvas_group_mode is hooked
   bool copy_to_backbuffer = false;  // canvas_item_set_copy_to_backbuffer is hooked
-  // UIT (render-stream-11.md "As built (UIT)"): canvas_item_set_use_identity_transform is hooked
+  // UIT: canvas_item_set_use_identity_transform is hooked
   bool identity_transform = false;
 };
 
@@ -191,7 +191,7 @@ struct AdoptedItem {
   bool repeat = false;              // a Parallax2D with a non-zero repeat size
   float repeat_xy[2] = {0.0f, 0.0f};
   std::int32_t repeat_times = 1;
-  // CG1 (render-stream-10.md "Capture"/"Adoption"), each filled only when its hook is planned:
+  // CG1, each filled only when its hook is planned:
   // the canvas_item_set_canvas_group_mode call the node made (a CanvasItem's clip_children_mode
   // with the RS defaults, or a CanvasGroup's transparent group), and a BackBufferCopy's
   // canvas_item_set_copy_to_backbuffer (rect mode: its rect; viewport mode: Rect2()).
@@ -461,7 +461,7 @@ void adopt_resources_end();
 ReloadStats adopt_reload_at_arm();
 WarmStats adopt_warm_at_arm(std::uint64_t arm_t0_ns, const std::string &workers);
 bool adopt_warm_poll();
-// render-stream-15.md "Resource hints", the `warm` source: each warm entry whose body is at rest
+// render-stream.md "Resource hint and unhint records", the `warm` source: each warm entry whose body is at rest
 // now (a finished, well-predicted worker or a synchronous copy) and not in `offered` yet, with the
 // settled copy and body adoption would publish (nothing is copied, decoded or hashed). Its RID is
 // added to `offered`. Main thread.
@@ -582,7 +582,7 @@ struct AdoptParam {
   TextureProof texture_proof = TextureProof::Unknown;  // Retained across Object -> RID conversion.
 };
 
-// The two material-adoption sabotages (render-stream-8.md "Sabotage kinds").
+// The two material-adoption sabotages.
 enum class AdoptMaterialSabotage : std::uint8_t {
   None,
   RawShaderCode,  // adopt-raw-shader-code: an adopted shader publishes get_code() unpreprocessed
@@ -767,7 +767,7 @@ void adopt_materials_resolve();
 // shader (adopted first) and parameters. True when the mirror knows the RID afterwards. Anything
 // else stays the mirror's pending reference, for the residual (G8m's node-map reader, M12-M14).
 
-// PM5 (render-stream-12.md "The `particle_process_material` builtin"): at the frame boundary
+// PM5 (render-stream.md "Particles"): at the frame boundary
 // (after adopt_materials_resolve), keys every `particles`-mode shader of a queued emitter
 // (Mirror::take_ppm_candidates, LAR4's queue) through the node map: the drawing item's node is a
 // GPUParticles2D whose process_material is a ParticleProcessMaterial with the emitter's material
@@ -795,7 +795,7 @@ struct PpmStats {
 };
 PpmStats adopt_particles_stats();
 
-// A pre-arm particle emitter (render-stream-12.md): a
+// A pre-arm particle emitter: a
 // GPUParticles2D emitter created before arm is adopted lazily, at its first
 // canvas_item_add_particles (the walk's queue_redraw makes one for every visible adopted item; a
 // pre-arm emitter whose node enters the tree later draws on entry). RenderingServer has no
@@ -834,7 +834,7 @@ struct EmitterAdoptStats {
 };
 EmitterAdoptStats adopt_emitter_stats();
 
-// PM5 (render-stream-12.md "Headless shims", GRC_PREDRAW_PUMP=1): connects a capture callable to
+// PM5 (GRC_PREDRAW_PUMP=1): connects a capture callable to
 // RenderingServer.frame_pre_draw (false, with `*why`, when the binds or the signal are missing).
 bool predraw_pump_connect(std::string *why);
 void predraw_pump_disconnect();

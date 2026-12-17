@@ -226,7 +226,7 @@ pub extern "C" fn rsc_set_variant_upgrade(h: *mut RsCore, on: i32) {
     guard(h, (), |c| c.planner.delivery.upgrade = on != 0);
 }
 
-/// PFB (render-stream-12.md "As built (PFB)"): the receiver renders with gl_compatibility, which
+/// PFB: the receiver renders with gl_compatibility, which
 /// uploads a particles material's colour uniforms as given: when the session's host linearizes them
 /// (RendererRD), the planner converts a particles material's `color` parameters before
 /// `material_set_param`.
@@ -494,7 +494,7 @@ pub unsafe extern "C" fn rsc_ops_arena(h: *mut RsCore, n: *mut usize) -> *const 
 
 // ------------------------------------------------------------------------- W11t: live coding
 //
-// render-stream-11.md "As built (W11t)": the /11 live coding's decoder (rs-core `coding`), one
+// the /11 live coding's decoder (rs-core `coding`), one
 // handle per connection, apart from `RsCore` so a receiver adds it without touching the core.
 // The one call a receiver makes is `rsc_coding_decode` on every WebSocket message before it
 // parses it (`rsc_session` / `rsc_accept`); with it, the hello offers `live_coding`
@@ -624,7 +624,7 @@ pub unsafe extern "C" fn rsc_coding_stats(h: *mut RscCoding, n: *mut usize) -> *
 
 // ------------------------------------------------------------------- W11d: the /11 receiver API
 //
-// render-stream-11.md "As built (W11d)": the native receiver's (and the web export's) calls into
+// the native receiver's (and the web export's) calls into
 // W11c's rs-core receiver API. The core ingests each transaction's dynamic bodies and runs the
 // retention rule inside `rsc_accept` and `rsc_apply`; the receiver drains the hashes the rule
 // dropped (`rsc_take_released`) after each, asks `rsc_check_fetch` before every origin fetch,

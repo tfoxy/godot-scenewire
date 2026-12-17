@@ -16,6 +16,7 @@
 //
 // Exits non-zero if any assertion fails.
 
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
@@ -293,7 +294,43 @@ async function main(): Promise<void> {
     assert(rejected, "a selected leg with no directory is rejected");
   }
 
-  // 5.
+  // 5. Judge the native texture leg's hello using the host's connection summary.
+  {
+    const root = tempDir(join(tmpdir(), "g8l-native-hello-"));
+    const evidence = join(root, "g8l", "tex", "host", "evidence");
+    mkdirSync(evidence, { recursive: true });
+    writeFileSync(
+      join(root, "legs.json"),
+      JSON.stringify({ g8l_only: ["tex"] }),
+    );
+    const digest = createHash("sha256")
+      .update(
+        readFileSync(
+          new URL(
+            "../../fixtures/gate8-tex/hello-manifest.json",
+            import.meta.url,
+          ),
+        ),
+      )
+      .digest("hex");
+
+    for (const [name, value, passes] of [
+      ["matching", digest, true],
+      ["null", null, false],
+      ["wrong", "0".repeat(64), false],
+    ] as const) {
+      writeFileSync(
+        join(evidence, "live-summary.json"),
+        JSON.stringify({
+          connections: [{ receiver_kind: "native", manifest_sha256: value }],
+        }),
+      );
+      const { checks } = await runG8l(root);
+      const row = checks.find((c) => c.id === "native-hello-manifest-digest");
+      assert(row?.passed === passes, `native hello: ${name} digest`);
+    }
+  }
+
   console.log(
     `\nself-test-gate8-live: ${assertions - failures}/${assertions} assertions passed`,
   );

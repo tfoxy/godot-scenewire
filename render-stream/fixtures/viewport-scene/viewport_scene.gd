@@ -1,5 +1,5 @@
 extends Node2D
-## Gate 8 g8vp fixture (render-stream-16.md viewport surfaces). The
+## Gate 8 g8vp fixture. The
 ## scene (viewport_scene.tscn) holds eleven non-root viewports before a late arm; two more are made
 ## after it. Every viewport has its own size, so a checker can name each one by its parent chain
 ## and size without ids. K = RS_FIXTURE_ARM_FRAME (default 12, the loader's arm frame).

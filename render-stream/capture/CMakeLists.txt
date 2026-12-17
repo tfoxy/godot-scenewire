@@ -47,7 +47,7 @@ if(GRC_MACOS)
   include(cmake/macos.cmake)
 endif()
 
-# G8kz: HTTP content coding (render-stream-2.md "HTTP (live)"). zstd 1.5.7 and zlib 1.3.1, the
+# G8kz: HTTP content coding (render-stream.md "Out-of-band resources"). zstd 1.5.7 and zlib 1.3.1, the
 # copies Godot 4.5.1 vendors (vendor/PROVENANCE.md), built as one hidden-visibility static library
 # so the host engine's own copies are never interposed.
 file(GLOB GRC_ZSTD_SOURCES CONFIGURE_DEPENDS
@@ -373,7 +373,7 @@ grc_add_test(NAME rs_mirror COMMAND rs_mirror_test)
 # HC4a: the same cases with the shadow oracle on (every snapshot compared with the full walk).
 grc_add_test(NAME rs_mirror_shadow COMMAND rs_mirror_test)
 set_tests_properties(rs_mirror_shadow PROPERTIES ENVIRONMENT "RS_MIRROR_TEST_SHADOW=1")
-# VS2 (render-stream-16.md): the mirror's viewport table, viewport / proxy textures, the node
+# VS2: the mirror's viewport table, viewport / proxy textures, the node
 # route, adoption and the derived entries through proxies, encoded at /16 and resolved back; and
 # again with the shadow oracle on.
 add_executable(rs_mirror_viewport_test test/rs_mirror_viewport_test.cpp ${GRC_MIRROR_SOURCES}
@@ -773,7 +773,7 @@ target_include_directories(rs_gate8_policy_test PRIVATE src vendor)
 target_link_libraries(rs_gate8_policy_test PRIVATE grc_warnings grc_platform Threads::Threads)
 grc_add_test(NAME rs_gate8_policy COMMAND rs_gate8_policy_test)
 
-# ID3 (render-stream-14.md): item_meta v2's pure half -- the v2 names, grant bits, columns and
+# ID3: item_meta v2's pure half -- the v2 names, grant bits, columns and
 # re-stamped rows -- beside TAG1's /13 rows.
 add_executable(rs_item_meta_test test/rs_item_meta_test.cpp test/rs_item_meta_host_test.cpp
   src/rs_item_meta.cpp src/rs_item_meta_host.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
@@ -968,8 +968,7 @@ else()
   grc_linux_only("rs_registry_bench" "Benchmark is outside the established Windows bundle.")
 endif()
 
-# PM5: the particles RID shim and the pre-draw pump's option parsing (render-stream-12.md
-# "Headless shims (opt-in)").
+# PM5: the particles RID shim and the pre-draw pump's option parsing.
 add_executable(rs_particles_shim_test test/rs_particles_shim_test.cpp src/rs_particles_shim.cpp)
 target_include_directories(rs_particles_shim_test PRIVATE src)
 target_link_libraries(rs_particles_shim_test PRIVATE grc_warnings Threads::Threads)

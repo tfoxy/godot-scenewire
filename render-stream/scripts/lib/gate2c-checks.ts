@@ -452,7 +452,7 @@ export function tableHashes(t: ResolvedTransaction): Set<string> {
 }
 
 /** G5f: the `ok` mesh surface hashes of a resolved state (every surface of every mesh the table
- * resolves `ok`, which is exactly what the store must keep servable -- render-stream-4.md's mesh
+ * resolves `ok`, which is exactly what the store must keep servable -- the mesh
  * table has no single per-mesh hash, since a mesh may hold several surfaces). */
 export function okMeshHashes(t: ResolvedTransaction | undefined): Set<string> {
   const out = new Set<string>();

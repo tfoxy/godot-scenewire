@@ -64,7 +64,7 @@ export function halfToNumber(h: number): number {
 }
 
 /**
- * The quantization rule of render-stream-8.md "As built (G8f)" (D9), written independently of
+ * Float-to-UNORM8 quantization, written independently of
  * rs-core: NaN is 0; otherwise clamp to [0, 1] and take floor(fl32(fl32(c * 255) + 0.5)).
  */
 export function quantizeUnorm8(v: number): number {

@@ -392,7 +392,7 @@ pub fn host_time(code: &str) -> String {
 /// `emit_subparticle` ([`without_subparticles`]).
 pub const NO_SUBPARTICLE_FN: &str = "rs_emit_subparticle_off";
 
-/// PSE (render-stream-12.md "As built (PSE)"): `code` (a `particles` shader) with every
+/// PSE: `code` (a `particles` shader) with every
 /// `emit_subparticle` call (an identifier outside comments, not after `.`) calling
 /// [`NO_SUBPARTICLE_FN`] instead, a top-level function with `emit_subparticle`'s signature that
 /// emits nothing and returns `false`, declared before the first top-level definition (the first

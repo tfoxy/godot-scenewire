@@ -52,7 +52,7 @@ import {
   texturePayload,
 } from "./rs2-test-encoder";
 
-// RenderingServer.CanvasItemTextureFilter / CanvasItemTextureRepeat order (render-stream-2.md,
+// RenderingServer.CanvasItemTextureFilter / CanvasItemTextureRepeat order (
 // servers/rendering_server.h:925-942), used to decode a canvas_texture_set_* hook line's `value`.
 const FILTER_NAMES: readonly TFilter[] = [
   "default",

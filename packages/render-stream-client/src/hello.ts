@@ -1,6 +1,6 @@
 import type { RenderStreamProtocol } from "./endpoint";
 
-// The GSW receiver's texture-delivery hello keys (render-stream-9.md "Live transport"), pure so
+// The GSW receiver's texture-delivery hello keys (render-stream.md "Hello"), pure so
 // scripts/test/self-test-gate8kp.ts can pin them, and the client's whole hello.
 
 /** Godot's feature names (the hello's gpu_formats) and the WebGL extension each needs. */

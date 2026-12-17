@@ -1,4 +1,4 @@
-// render-stream/15 resource hints, the host side (render-stream-15.md "Resource hints").
+// render-stream/15 resource hints, the host side (render-stream.md "Resource hint and unhint records").
 //
 // The table holds the payloads the host already keeps at rest and expects a later transaction to
 // name: a texture created while armed once its decoded payload is coded at rest (cause `create`),
@@ -42,7 +42,7 @@ namespace grc {
 namespace rs {
 namespace hints {
 
-// Hints plus unhints a sink gets per frame callback (render-stream-15.md "Placement and ordering":
+// Hints plus unhints a sink gets per frame callback (render-stream.md "Resource hint and unhint records":
 // the host bounds how many it sends per frame).
 inline constexpr std::size_t kPerFrame = 64;
 // GRC_RESOURCE_HINT_BUDGET_BYTES' default: 256 MiB.
@@ -55,7 +55,7 @@ enum class Sabotage : std::uint8_t { None, UnknownHash, EarlyUnhint, EditedPath 
 bool parse_sabotage(const char *value, Sabotage *out, std::string *why);
 const char *sabotage_name(Sabotage sabotage);
 
-// render-stream-15.md "path": sent only while the texture is pristine (the registry's `edited` bit
+// sent only while the texture is pristine (the registry's `edited` bit
 // clear), unless the hint-edited-path sabotage is on.
 inline bool keep_path(bool edited, Sabotage sabotage) {
   return !edited || sabotage == Sabotage::EditedPath;

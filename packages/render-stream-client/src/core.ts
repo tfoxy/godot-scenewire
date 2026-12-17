@@ -178,7 +178,7 @@ export type CoreMessage =
   | { kind: "flipbook" }
   /** W11t: a based message that did not decode: ask the host for a `coding` resync. */
   | { kind: "coding-resync"; seq: number; error: string }
-  /** A /15 `resource_hint` (render-stream-15.md): advisory, nothing to apply, no ack. `held`:
+  /** A `resource_hint` is advisory and requires no apply or ack. `held`:
    * the payload is already in the store or staged; `named`: the accepted state already names
    * it (the hint trails its first reference). */
   | { kind: "hint"; hint: ResourceHintRecord; held: boolean; named: boolean }
@@ -840,7 +840,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
       const err = g.error();
       if (err.startsWith("live-framing")) throw failWith(null, err);
       const seq = failureSeq(data, this.lastAcceptedSeq + 1);
-      // W13c (render-stream-13.md "Decoding and check order"): a /13 transaction whose
+      // W13c (render-stream.md "Limits and validation"): a /13 transaction whose
       // reconstructed blocks miss predict_check applied nothing; it resyncs as a coding failure,
       // and the core drops the patches before the full (ACCEPT_HELD).
       if (err.startsWith("predict-check"))
@@ -879,7 +879,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     };
   }
 
-  /** The hint or unhint record just accepted (render-stream-15.md "Records"; the core checked
+  /** The hint or unhint record just accepted (render-stream.md "Resource hint and unhint records"; the core checked
    * every key, so the meta is read as is). */
   private hintMessage(hint: boolean): CoreMessage {
     const g = this.g;

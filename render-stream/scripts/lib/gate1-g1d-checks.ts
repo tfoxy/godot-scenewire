@@ -1176,7 +1176,7 @@ export function resyncInFlight(
   return out.sort((a, b) => a - b);
 }
 
-// resync-full at credit window w (render-stream-7.md "Credit with window w"; G7wd made w = 2 the
+// resync-full at credit window w (render-stream.md "Control and credit"; G7wd made w = 2 the
 // default). Why seq + 1 is no longer always the full one, from the code on both ends:
 //   host, capture/src/rs_live.cpp: a send takes a window slot and needs a free one
 //     (`c.credit = c.window.size() < c.window_slots`, the send path's `c.window.push_back(seq)`),

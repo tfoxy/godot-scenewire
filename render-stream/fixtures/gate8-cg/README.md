@@ -1,7 +1,6 @@
 # Gate 8 canvas-group fixture (`gate8-cg`, CG1)
 
-The fixture for render-stream/10's two item keys
-([`../../protocol/render-stream-10.md`](../../protocol/render-stream-10.md)): `canvas_group`, the
+The fixture for two [canvas item keys](../../protocol/render-stream.md#canvases-and-items): `canvas_group`, the
 state `clip_children` and `CanvasGroup` set through `canvas_item_set_canvas_group_mode`, and
 `copy_to_backbuffer`, the state `BackBufferCopy` sets through `canvas_item_set_copy_to_backbuffer`.
 Before /10 neither reached the wire, so every receiver drew the game's HP bars as square, full-height

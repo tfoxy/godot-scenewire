@@ -54,7 +54,7 @@ pub struct Sabotage {
     /// P3-VX: every `varying` of a shader's code made `flat` before `shader_set_code`
     /// (`render_stream_core::apply::programs::flat_varyings`): vertex outputs not interpolated.
     pub vertex_flat_varyings: bool,
-    /// CG1 (render-stream-10.md "Receivers"): never issue `canvas_item_set_canvas_group_mode`, so
+    /// CG1: never issue `canvas_item_set_canvas_group_mode`, so
     /// a group owner draws as a plain item (its children unclipped, nothing composited).
     pub drop_canvas_group: bool,
     /// CG1: issue every wire `copy_to_backbuffer` with `Rect2()` (the rect dropped), so the
@@ -180,7 +180,7 @@ pub enum Library {
 pub struct Payloads<'a> {
     pub provided: &'a HashMap<Hash, Vec<u8>>,
     pub library: &'a HashMap<String, Library>,
-    /// W11d (render-stream-11.md "Receivers"): the newest body of every /11 dynamic mesh surface
+    /// W11d: the newest body of every /11 dynamic mesh surface
     /// (`Core`'s, ingested at accept); empty below /11.
     pub dynamic: &'a DynamicMeshes,
     /// PM2: the newest buffer of every `ok` /11 multimesh (`Core`'s, ingested at accept).
@@ -457,7 +457,7 @@ struct TexM {
     version: i64,
     /// The size the Godot texture draws at: its image's after a create or replace (Godot starts
     /// a new texture without an override, and `texture_replace` takes the replacement's), kept by
-    /// an update, and the last `texture_set_size_override` (render-stream-15.md "Size override").
+    /// an update, and the last `texture_set_size_override` (render-stream.md "Textures and variants").
     logical: [i64; 2],
 }
 
@@ -560,8 +560,7 @@ struct MeshM {
     index_bytes: Vec<Vec<u8>>,
 }
 
-/// PM2: one resident multimesh as last sent to the RenderingServer (GLES3's model of it, as
-/// render-stream-11.md "As built (PM1)" rule 13 describes the host's).
+/// PM2: one resident multimesh as last sent to the RenderingServer (GLES3's model of it).
 #[derive(Debug)]
 struct MultimeshM {
     /// In the mesh table (`RidRef::Multimesh`).
@@ -723,10 +722,10 @@ struct Counters {
     /// /11 (PM1): `add_multimesh` commands left undrawn (typed `multimesh-undrawn`) until PM2
     /// re-issues multimeshes.
     multimesh_commands_undrawn: i64,
-    /// /12 (PM5, render-stream-12.md "Receivers"): `add_particles` commands left undrawn (typed
+    /// /12 (PM5): `add_particles` commands left undrawn (typed
     /// `particles-undrawn`) until PM6 replays the emitters; a stats key only when non-zero.
     particles_commands_undrawn: i64,
-    /// PM2 (render-stream-11.md "As built (PM2)"): `multimesh_resources`, written only when one
+    /// PM2: `multimesh_resources`, written only when one
     /// is non-zero (so every stream without a multimesh keeps its stats byte-identical).
     mm_created: i64,
     mm_freed: i64,
@@ -738,7 +737,7 @@ struct Counters {
     mm_buffer_bytes: i64,
     multimesh_commands: i64,
     skipped_multimesh_commands: i64,
-    /// PM6a (render-stream-12.md "As built (PM6a)"): `particles_resources`, written only when one
+    /// PM6a: `particles_resources`, written only when one
     /// is non-zero (every stream without an emitter keeps its stats byte-identical).
     pt_created: i64,
     pt_freed: i64,
@@ -868,7 +867,7 @@ pub struct Planner {
     /// which payload of an ok image texture is fetched and
     /// uploaded. The default is `decoded` alone, exactly the base hash, as before /9.
     pub delivery: DeliveryPrefs,
-    /// PFB (render-stream-12.md "As built (PFB)"): the receiver renders with gl_compatibility
+    /// PFB: the receiver renders with gl_compatibility
     /// (the adapter sets it from `RenderingServer.get_current_rendering_method()`), which uploads
     /// a particles material's colour uniforms as given.
     pub gl_compatibility: bool,
@@ -918,7 +917,7 @@ pub struct Planner {
     canvas_ids: BTreeSet<Id>,
     /// Resident image -> live CanvasTextures currently binding it (diffuse is the supported channel).
     canvas_channel_users: BTreeMap<Id, BTreeSet<Id>>,
-    /// G8kf (render-stream-9.md "Texture reasons"): texture id -> the items whose last replay
+    /// G8kf (render-stream.md "Textures and variants"): texture id -> the items whose last replay
     /// skipped a command naming it as undrawable. When an apply uploads that texture (a
     /// `delivery-pending` entry returning as `ok`), those items replay their content, since no
     /// item entry changed to make a delta apply visit them.
@@ -1046,7 +1045,7 @@ impl Planner {
         ]
     }
 
-    /// W11d (render-stream-11.md "Receiver retention"): the payload hashes the display draws from
+    /// W11d (render-stream.md "Resource record"): the payload hashes the display draws from
     /// (names(S_d) as this receiver holds it): each resident texture's uploaded hash, each mesh's
     /// hashed surfaces and each shader's code hash. `Retention::sweep_with` keeps these.
     pub fn displayed_hashes(&self) -> std::collections::HashSet<Hash> {
@@ -1220,7 +1219,7 @@ impl Planner {
 
     /// P3-CT: the diffuses of the named `ok` canvas textures (named by an item, or through
     /// `named_now`, the named materials' textures). A canvas texture draws its diffuse, so the
-    /// diffuse is named through it although no command names it (render-stream-2.md "Texture").
+    /// diffuse is named through it although no command names it (render-stream.md "Textures and variants").
     /// LAR8 retired GAP2-RX's adopted shortcut: an adopted canvas texture is named like any other.
     fn canvas_diffuses(
         &self,
@@ -1864,7 +1863,7 @@ impl Planner {
                 continue;
             }
             match e.kind {
-                // render-stream-16.md: no native viewport surface yet, so a viewport or proxy
+                // no native viewport surface yet, so a viewport or proxy
                 // entry gets no RID and a command naming it is refused as an unsupported texture
                 // (`texture_for_inner`).
                 TextureKind::Viewport | TextureKind::Proxy => {}
@@ -2838,7 +2837,7 @@ impl Planner {
         }
     }
 
-    /// W11d (render-stream-11.md "Receivers", W11c's residency rule): one named `ok` dynamic mesh,
+    /// W11d (W11c's residency rule): one named `ok` dynamic mesh,
     /// drawn from its newest bodies (`Payloads::dynamic`). `create` when it is not resident;
     /// `rebuild` (`mesh_clear` plus `mesh_add_surface`, the same RID) when it was built from hashed
     /// surfaces, or a surface's layout (primitive, format, counts, buffer sizes, the body's AABB
@@ -3020,7 +3019,7 @@ impl Planner {
         }
     }
 
-    /// PM2 (render-stream-11.md "As built (PM2)"): the multimeshes in `cands`. A named `ok` entry
+    /// PM2: the multimeshes in `cands`. A named `ok` entry
     /// is resident: `multimesh_create`, then, each only when it differs from what this planner
     /// last sent, `multimesh_allocate_data` (TRANSFORM_2D; an identical shape is a no-op on GLES3,
     /// a new one zeroes the buffer and clamps `visible`), `multimesh_set_mesh` (the mesh's RID, or
@@ -3136,7 +3135,7 @@ impl Planner {
         changed
     }
 
-    /// PM6a (render-stream-12.md "As built (PM6a)"): frees every resident emitter in `cands` that
+    /// PM6a: frees every resident emitter in `cands` that
     /// `now` no longer holds (its entry left the table, turned `freed`/`unsupported`, or nothing
     /// names it). Runs before shaders and materials, so an emitter never outlives its process
     /// material. Returns the emitters freed.
@@ -3177,7 +3176,7 @@ impl Planner {
             .is_some_and(|s| self.synthetic_shaders.contains(&s))
     }
 
-    /// PM6a (render-stream-12.md "As built (PM6a)"): the resident emitters `now`. Each new one is
+    /// PM6a: the resident emitters `now`. Each new one is
     /// `particles_create`d, then every emitter is configured in the order the wire prescribes
     /// ("The emit list"): the setters whose value differs from what this planner last sent (all
     /// of them once after the create), `particles_set_seed`, the process material, draw passes
@@ -3669,7 +3668,7 @@ impl Planner {
                 } else {
                     code
                 };
-                // PSE (render-stream-12.md "As built (PSE)"): a RendererRD host's particles code
+                // PSE: a RendererRD host's particles code
                 // on a gl_compatibility receiver, whose GLES3 declares no `emit_subparticle`.
                 let stubbed;
                 let code = match (self.gl_compatibility, e.mode) {
@@ -4259,7 +4258,7 @@ impl Planner {
             c.instance_param_sets += 1;
         }
 
-        // CG1 (render-stream-10.md "Receivers"): re-issue the item's back-buffer state whenever it
+        // CG1: re-issue the item's back-buffer state whenever it
         // differs from what this receiver last set; its own Godot does the rest.
         let me = self.items.get_mut(&id).unwrap();
         let group = if !sab.drop_canvas_group {
@@ -4318,7 +4317,7 @@ impl Planner {
             c.backbuffer_copy_sets += 1;
         }
 
-        // UIT (render-stream-11.md "As built (UIT)"): re-issue the item's identity flag whenever it
+        // UIT: re-issue the item's identity flag whenever it
         // differs from what this receiver last set (a fresh RS item starts false); its own Godot
         // then draws the item with the canvas transform alone, as the host's did.
         let identity = wire.use_identity_transform && !sab.ignore_identity_transform;

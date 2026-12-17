@@ -333,7 +333,7 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
 
 namespace {
 // The size_override an image entry of this shape carries: the logical size when it differs from
-// the payload's (width, height), else none (render-stream-15.md "Size override").
+// the payload's (width, height), else none (render-stream.md "Textures and variants").
 bool carried_override(std::uint16_t ow, std::uint16_t oh, std::int64_t width, std::int64_t height) {
   return ow != 0 && (ow != width || oh != height);
 }
@@ -389,7 +389,7 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
   out.origin = texture.origin;  // G8r
   out.adopted_content = texture.adopted_content;
   if (texture.kind == TextureKind::Canvas) {
-    // render-stream-2.md "Texture" field table: a canvas entry carries no shape, but keeps its
+    // render-stream.md "Textures and variants" field table: a canvas entry carries no shape, but keeps its
     // {diffuse, filter, repeat} (and reason, if unsupported) while status isn't freed.
     if (texture.status != TextureStatus::Freed) {
       out.has_canvas = true;
@@ -405,7 +405,7 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
     return out;
   }
   if (texture.kind == TextureKind::Viewport || texture.kind == TextureKind::Proxy) {
-    // render-stream-16.md "Texture kinds": no shape, hash, format, payload or variants; the kind
+    // render-stream.md "Non-root viewports": no shape, hash, format, payload or variants; the kind
     // key (a freed entry keeps its last value); an unsupported proxy's reason.
     out.viewport = texture.kind == TextureKind::Viewport ? texture.viewport_id : 0;
     out.has_target = texture.kind == TextureKind::Proxy && texture.has_target;
@@ -417,7 +417,7 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
     return out;
   }
   if (texture.status == TextureStatus::Freed || texture.kind != TextureKind::Image) {
-    // render-stream-2.md "Texture" field table: placeholders and tombstones carry no shape.
+    // render-stream.md "Textures and variants" field table: placeholders and tombstones carry no shape.
     return out;
   }
   const PayloadCopy &copy = texture.copy;
@@ -429,18 +429,18 @@ TextureEntry Mirror::wire_entry(const Texture &texture) {
   out.mipmaps = copy.mipmaps_known && copy.mipmaps;
   if (texture.status == TextureStatus::Ok) {
     if (carried_override(texture.override_w, texture.override_h, out.width, out.height)) {
-      out.size_override_w = texture.override_w;  // render-stream-15.md (only a /15 mirror sets it)
+      out.size_override_w = texture.override_w;
       out.size_override_h = texture.override_h;
     }
     out.has_hash = true;
     out.hash = copy.hash;
-    // G8t (render-stream-8.md "Resource tables"): a host decode names its source format; the
+    // G8t: a host decode names its source format; the
     // codec writes the key at /8 only, and D2 keeps a decode policy off every other version.
     const char *source = copy.source_format >= 0 ? image_format_name(copy.source_format) : nullptr;
     out.has_source_format = source != nullptr;
     out.source_format = source != nullptr ? source : "";
     out.payload_bytes = static_cast<std::uint64_t>(std::max<std::int64_t>(copy.payload_bytes, 0));
-    // G8k9 (render-stream-9.md "Texture entries"): the delivery seam's variants, written at /9
+    // G8k9 (render-stream.md "Textures and variants"): the delivery seam's variants, written at /9
     // only. The seam offers nothing yet, so every entry stays `decoded` alone.
     VariantRequest request;
     request.id = texture.id;

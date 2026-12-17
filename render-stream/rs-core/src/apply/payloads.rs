@@ -31,7 +31,7 @@ pub struct TexturePixels {
     pub half: Option<SharedBytes>,
     /// PM6b: level 0 of an f32 payload (`RF`, `RGF`, `RGBF`, `RGBAF`) at most 4 rows high, as
     /// RGBA f32 (a missing G or B is 0, a missing alpha 1): the curve and gradient textures a /12
-    /// process material names (render-stream-12.md "Curve textures"). GSW's particle simulation
+    /// process material names (render-stream.md "Particles"). GSW's particle simulation
     /// samples them on the CPU at their stored values (`rgba` clamps them to [0, 1]).
     pub floats: Option<Vec<f32>>,
     /// Opaque texels from RGBA8, or an enabled matching GOM1 proof for an original block variant.
@@ -126,8 +126,7 @@ pub fn half_to_f32(h: u16) -> f32 {
     }
 }
 
-/// The unorm8 a float channel quantizes to for a receiver that cannot sample float (
-/// render-stream-8.md): NaN is 0; any other value is clamped to [0, 1]
+/// The unorm8 a float channel quantizes to for a receiver that cannot sample float. NaN is 0; any other value is clamped to [0, 1]
 /// (so +-infinity and everything outside become 1 and 0); then `floor(fl32(fl32(c * 255) + 0.5))`,
 /// that is round-half-up in single precision. No sRGB conversion: the value is taken as stored.
 pub fn quantize_unorm8(v: f32) -> u8 {
@@ -140,7 +139,7 @@ pub fn quantize_unorm8(v: f32) -> u8 {
     biased.floor() as u8
 }
 
-/// Straight RGBA8 from a permitted format's level 0 (render-stream-2.md "Texture payload"):
+/// Straight RGBA8 from a permitted format's level 0 (render-stream.md "Texture payload"):
 /// L8 -> (l,l,l,1), LA8 -> (l,l,l,a), R8 -> (r,0,0,1), RG8 -> (r,g,0,1), RGB8 -> (r,g,b,1). From
 /// /8 the float formats too (D9): RF, RGF, RGBF, RGBAF, RH, RGH, RGBH, RGBAH map their channels the
 /// way R8, RG8, RGB8 and RGBA8 do (a missing G or B is 0, a missing alpha is 1), each channel
@@ -350,7 +349,7 @@ pub fn texture_rgba16f(
     }))
 }
 
-/// G8kp: a block-format GRT1 payload's level 0 (render-stream-9.md "Texture payload": whole blocks
+/// G8kp: a block-format GRT1 payload's level 0 (render-stream.md "Texture payload": whole blocks
 /// covering the level), kept as bytes for a compressed upload. None for a non-block format.
 pub fn texture_block_level0(
     format: &str,
@@ -419,7 +418,7 @@ pub fn texture_transcoded(
 }
 
 /// G8kb: a KTX2 payload's SHA-256 against `expected` (skipped only under `skip-payload-hash`) and
-/// its shape against the entry that lists it as a `uastc` variant (render-stream-9.md, Q6: the
+/// its shape against the entry that lists it as a `uastc` variant (Q6: the
 /// receiver checks the KTX2 shape only; the transcode is the worker's). Nothing is decoded here.
 pub fn verify_ktx2(
     bytes: &[u8],
@@ -799,7 +798,7 @@ impl PayloadStore {
         self.particles.clear();
     }
 
-    /// W11c (render-stream-11.md "Receivers"): drop `hash` from the store now (a /11 hash that
+    /// W11c: drop `hash` from the store now (a /11 hash that
     /// left the receiver's retention set H). Returns whether it was held.
     pub fn release(&mut self, hash: &Hash) -> bool {
         let held = self.has(hash);
@@ -810,7 +809,7 @@ impl PayloadStore {
         held
     }
 
-    /// W11c (render-stream-11.md "Receivers"): the store's half of an accepted /11 transaction,
+    /// W11c: the store's half of an accepted /11 transaction,
     /// called right after `accept` returned `Accepted::Transaction`, with the same `record`: its
     /// dynamic mesh bodies replace their surfaces' geometry in [`Self::dynamic`] (by mesh id), and
     /// what the new state no longer holds as dynamic is dropped. A no-op below /11 (no bodies, no
@@ -1073,7 +1072,7 @@ fn decode_payload(bytes: &[u8]) -> Result<Decoded, crate::wire::Error> {
             )
         }
         PayloadKind::Shader => Decoded::Shader(decode_shader(bytes)?.code.to_string()),
-        // /9: a KTX2 payload is a delivery variant; nothing here draws from one (render-stream-9.md).
+        // /9: a KTX2 payload is a delivery variant; nothing here draws from one.
         PayloadKind::Ktx2 => {
             return Err(bad(
                 "a KTX2 payload is a delivery variant, not a drawable texture".to_string(),

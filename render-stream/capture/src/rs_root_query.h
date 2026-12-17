@@ -1,5 +1,4 @@
-// Root viewport query (render-stream-0.md
-// "Root adoption"). Version-neutral: it fills render-stream/2
+// Root viewport query. Version-neutral: it fills render-stream/2
 // (rs2_snapshot.h) values.
 //
 // The root viewport and its canvas exist before the capture library loads, so
@@ -31,7 +30,7 @@
 // and the one write, Window.set_min_size(content_scale_size), made only under
 // GRC_ROOT_SIZE=enforce-min-size (root_enforce_min_size). Since G1b2 these
 // are the session's `viewport` object and its `host_*` / `content_scale_factor`
-// blocks (render-stream-1.md "Session record").
+// blocks (render-stream.md "Session record").
 //
 // Gate 6 adds, for render-stream/6's `viewport`:
 //

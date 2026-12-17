@@ -1,4 +1,4 @@
-// W11t: the live coding's host half (rs_live_coding.h; render-stream-11.md "As built (W11t)"):
+// W11t: the live coding's host half (rs_live_coding.h):
 // the env and hello grammar, the envelope's layout, the frame parameters, round trips with and
 // without a base, and a wrong base. The golden pins (golden-24/coding/*.coded) are separate ctests over rs_live_coding_tool.
 #include <cstdio>

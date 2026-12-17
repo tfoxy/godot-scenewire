@@ -1,4 +1,4 @@
-//! W11c: /11 applied through the core as GSW applies it (render-stream-11.md "Receivers"):
+//! W11c: /11 applied through the core as GSW applies it:
 //! dynamic bodies by mesh id ([`super::dynamic::DynamicMeshes`]), the retention rule
 //! ([`super::retention::Retention`]), and credit-window-2 folds, over the /24 scene inline and mixed streams.
 

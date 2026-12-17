@@ -1,7 +1,7 @@
 // every live connection's carried-hash set (rs_live.h), held
 // once for the whole host instead of once per connection.
 //
-// render-stream-2.md's resource rules make each set exact and lifelong: a connection carries a
+// This tracker records the hashes carried on one connection: a connection carries a
 // hash at most once (resource-duplicate), and every hash at or under inline_max_bytes must have
 // been carried before a transaction names it (resource-missing). So nothing here may forget a hash
 // a connection still streams with, and nothing may report a hash carried that was not (G6s,

@@ -1,6 +1,6 @@
 //! the render-stream/13 `item_meta` record and the
 //! receiver's identity table it builds; ID3: render-stream/14's item_meta v2
-//! (render-stream-14.md), which adds the `instance_id` and `mouse_filter` columns and re-stamped
+//!, which adds the `instance_id` and `mouse_filter` columns and re-stamped
 //! rows.
 //!
 //! The record is a JSON meta with no blocks, keys in this order:

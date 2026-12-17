@@ -76,8 +76,7 @@ const char *rest_coding_token(RestCoding coding);  // "identity", "zstd" or "gzi
 // GRC_AT_REST_FAULT: unset/empty, or `keep-identity`. False with `error` set otherwise.
 bool parse_rest_fault(const char *value, bool *keep_identity, std::string *error);
 
-// Whether `bytes` (a whole payload) is a GRT1 or GOM1 payload long enough to code (render-stream-2.md
-// "HTTP (live)": a mesh or shader payload, and any short body, stays as it is).
+// Whether `bytes` (a whole payload) is a GRT1 or GOM1 payload long enough to code (render-stream.md "Out-of-band resources": a mesh or shader payload, and any short body, stays as it is).
 bool rest_codable(const std::uint8_t *data, std::size_t size);
 
 // Codes `*bytes` (an identity body, just built and hashed, not yet shared with another thread) at

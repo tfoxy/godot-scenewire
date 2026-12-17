@@ -1,4 +1,4 @@
-// Unit tests for render-stream/24 on the host (protocol/render-stream-15.md):
+// Unit tests for render-stream/24 on the host:
 //
 // - the codec: the GRSO magic and protocol string; resource_hint / resource_unhint bytes in the
 //   spec's key order; a texture entry's size_override (after variants, before canvas, /24 only);

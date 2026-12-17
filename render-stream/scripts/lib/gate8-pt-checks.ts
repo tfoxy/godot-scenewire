@@ -1,7 +1,7 @@
-// Gate 8 g8pt checks (PM5, protocol/render-stream-12.md "Fixture and checks (gate 8 group g8pt)";
+// Gate 8 g8pt checks (PM5;
 // the fixture is fixtures/gate8-pt, its predictions expected.json). PM5 is the capture side of
 // /24's GPU particles: every leg but `receiver` is a capture judged against its own hook log
-// (render-stream-12.md "Hook log and counters", evidence/resources.jsonl, kind "particles").
+// (evidence/resources.jsonl, kind "particles").
 //
 //   g8pt-legs                   every leg that ran exited 0
 //   pt-validate                 every honest recording (the /24 rendered capture and the headless
@@ -194,7 +194,7 @@ function str(v: unknown): string | null {
   return typeof v === "string" ? v : null;
 }
 
-/** The entry JSON fields of render-stream-12.md "Particles table", in order (without f). */
+/** The entry JSON fields of render-stream.md "Particles", in order (without f). */
 export const PT_FIELDS = [
   "status",
   "reason",
@@ -389,7 +389,7 @@ export function callField(c: PtCall): [string, unknown] | null {
   }
 }
 
-/** The float offsets and values a call sets (render-stream-12.md "Particles table" layout). */
+/** The float offsets and values a call sets (render-stream.md "Particles" layout). */
 export function callFloats(c: PtCall): [number, number[]] | null {
   const one = (...n: string[]): [number, number[]] | null => {
     const v = num(argOf(c, ...n));
@@ -439,7 +439,7 @@ export function callFloats(c: PtCall): [number, number[]] | null {
   }
 }
 
-/** The counter a call moves (render-stream-12.md: restart, emit and request_process_time). */
+/** The counter a call moves (restart, emit or request_process_time). */
 const COUNTER_OF: Record<string, string> = {
   restart: "restarts",
   emit: "emits",
@@ -726,11 +726,8 @@ function itemSummary(it: ResolvedItem): {
 }
 
 /** The trace over decoded transactions, resolved through render-stream-2.ts's applyTransaction. */
-export function ptTraceFromTransactions(
-  inputs: readonly PtTxInput[],
-  version = 24,
-): PtTrace {
-  const out: PtTrace = { version, txs: [], errors: [] };
+export function ptTraceFromTransactions(inputs: readonly PtTxInput[]): PtTrace {
+  const out: PtTrace = { version: 24, txs: [], errors: [] };
   let state: ResolvedState = emptyResolvedState();
   for (const { meta, blocks, meshU8, mmBytes } of inputs) {
     state = applyTransaction(
@@ -752,13 +749,13 @@ export function ptTraceFromTransactions(
       frame: meta.frame,
       full: meta.encoding === "full",
       base_seq: meta.base_seq,
-      pt_floats: version >= 12 && Array.isArray(pt) ? pt.length : 0,
+      pt_floats: Array.isArray(pt) ? pt.length : 0,
       has_keys:
         "particles" in meta ||
         "removed_particles" in meta ||
         "particle_emits" in meta,
       table: new Map(state.particles),
-      emits: version >= 12 ? transactionParticleEmits(meta, blocks) : [],
+      emits: transactionParticleEmits(meta, blocks),
       shaders: new Map(state.shaders),
       materials: new Map(state.materials),
       textures: new Map(state.textures),
@@ -775,13 +772,13 @@ export function tracePtRecording(data: Uint8Array, version: 24 = 24): PtTrace {
     const split = splitRecords(data, version);
     const inputs: PtTxInput[] = [];
     if (split.errors.length > 0)
-      return { ...ptTraceFromTransactions([], version), errors: split.errors };
+      return { ...ptTraceFromTransactions([]), errors: split.errors };
     let plain: ReturnType<typeof rs13PlainRecords>;
     try {
-      plain = rs13PlainRecords(split.records, version);
+      plain = rs13PlainRecords(split.records);
     } catch (error) {
       return {
-        ...ptTraceFromTransactions([], version),
+        ...ptTraceFromTransactions([]),
         errors: [String(error)],
       };
     }
@@ -805,7 +802,7 @@ export function tracePtRecording(data: Uint8Array, version: 24 = 24): PtTrace {
         mmBytes: rawRecordBlock(raw, 8),
       });
     }
-    const t = ptTraceFromTransactions(inputs, version);
+    const t = ptTraceFromTransactions(inputs);
     t.errors.push(...errors);
     return t;
   });

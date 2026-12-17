@@ -1,7 +1,6 @@
 class_name RsShaderPayload
 extends RefCounted
-## render-stream-shader/1 (GRP1) payload decode and verification (render-stream-5.md "Shader
-## payload"). Pure: a PackedByteArray in, a decoded shape or an error out. Opens no file, makes
+## render-stream-shader/1 (GRP1) payload decode and verification (render-stream.md "Shader payload"). Pure: a PackedByteArray in, a decoded shape or an error out. Opens no file, makes
 ## no RenderingServer call -- this is the read side only; a payload is built elsewhere (the
 ## capture).
 ##

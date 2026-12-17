@@ -337,8 +337,7 @@ export const WIRE_PROTOCOL = "render-stream/24";
 export const RS2_FEATURES_RENDERED = RS2_FEATURES;
 
 /** Session `resources` of a file capture: out-of-band through
- * the store directory, nothing inline, the gate 2 permitted formats. Since G5d (render-stream-4.md
- * "Resources") `payload` is `payloads`, the mesh and texture payload formats sharing one policy. */
+ * the store directory, nothing inline, the gate 2 permitted formats. Since G5d  `payload` is `payloads`, the mesh and texture payload formats sharing one policy. */
 export const FILE_RESOURCES = {
   hash: "sha256",
   payloads: [
@@ -553,7 +552,7 @@ export interface WireUnsupported {
 }
 export type { ResolvedCanvas, ResolvedCommand, ResolvedItem, ResolvedTexture };
 
-/** One transaction of a recording, RESOLVED (render-stream-2.md "Decoded and resolved forms"):
+/** One transaction of a recording, RESOLVED:
  * `items`, `canvases` and `textures` are the complete state after it, whatever its encoding;
  * resource records are not transactions and never appear here. */
 export interface TransactionMeta {
@@ -837,13 +836,10 @@ function summarizeRecordingOnce(
   const lastItems = new Map<number, ResolvedItem>();
   // Predictive recordings need reconstructed blocks before applying any transactions.
   // If reconstruction fails, the validator below supplies the recording errors.
-  let plain = version < 13 ? split.records : [];
-  if (version >= 13 && errors === null) {
+  let plain: ReturnType<typeof rs13PlainRecords> = [];
+  if (errors === null) {
     try {
-      plain = rs13PlainRecords(
-        split.records,
-        version as Parameters<typeof rs13PlainRecords>[1],
-      );
+      plain = rs13PlainRecords(split.records);
     } catch {
       // Leave the blocks unapplied.
     }
@@ -889,8 +885,7 @@ function summarizeRecordingOnce(
         },
         wire: meta,
         bytes: split.records[k].byte_length,
-        sha256:
-          version >= 13 ? sha256Hex(split.records[k].bytes) : record.sha256,
+        sha256: sha256Hex(split.records[k].bytes),
       });
     } else if (meta.type === "end") {
       summary.end = meta as EndMeta;
@@ -904,7 +899,7 @@ function summarizeRecordingOnce(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Draw-index ties (render-stream-0.md "Invariant 9", unchanged at /2) and whether one can change
+// Draw-index ties (unchanged at /2) and whether one can change
 // a pixel
 // ---------------------------------------------------------------------------------------------
 

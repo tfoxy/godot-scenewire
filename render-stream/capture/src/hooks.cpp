@@ -458,13 +458,13 @@ enum HookId : size_t {
   kCanvasSetParent,
   // calibrator 10 (G8kc): conditional, see hooks_plan
   kTextureSetPath,
-  // CG1 (render-stream-10.md "Capture", calibrator 9 record slots 484/495): conditional, see
+  // CG1 (calibrator 9 record slots 484/495): conditional, see
   // hooks_plan
   kSetCopyToBackbuffer,
   kSetCanvasGroupMode,
-  // P3-CK (render-stream-10.md "Shader time", record slot 552): conditional, see hooks_plan
+  // P3-CK (render-stream.md "Transaction record", record slot 552): conditional, see hooks_plan
   kDraw,
-  // PM1 (render-stream-11.md "As built (PM1)", calibrator record slots 102-126): conditional, see
+  // PM1 (calibrator record slots 102-126): conditional, see
   // hooks_plan
   kMultimeshCreate,
   kMultimeshAllocateData,
@@ -478,7 +478,7 @@ enum HookId : size_t {
   kMultimeshSetBufferInterpolated,
   kMultimeshSetPhysicsInterpolated,
   kMultimeshSetVisibleInstances,
-  // PM5 (render-stream-12.md "Calibration", calibrator record slots 223-258): conditional, see
+  // PM5 (calibrator record slots 223-258): conditional, see
   // hooks_plan
   kParticlesCreate,
   kParticlesSetMode,
@@ -513,9 +513,9 @@ enum HookId : size_t {
   kParticlesSetEmissionTransform,
   kParticlesSetEmitterVelocity,
   kParticlesSetInterpToEnd,
-  // UIT (render-stream-11.md "As built (UIT)", record slot 461): conditional like PM1's, /11 only
+  // UIT (record slot 461): conditional like PM1's, /11 only
   kSetUseIdentityTransform,
-  // render-stream-15.md "Size override": conditional, /15 only (hooks_plan)
+  // Records the logical size override declared in render-stream.md "Textures and variants".
   kTextureSetSizeOverride,
   // VS2 (viewport-surfaces-design.md Q3a, family `viewport`): conditional on GRC_VIEWPORTS only,
   // see hooks_plan. Contiguous, kFirstViewportHook..kLastViewportHook.
@@ -3079,7 +3079,7 @@ void hook_add_mesh(void *self, RID item, const RID *mesh, const Transform2D *tra
     rs::materialize(mesh->id, rs::RefKind::Mesh);  // G8r: a pre-arm mesh is adopted at first reference
   }
   rs::materialize(texture.id, rs::RefKind::Texture, rs::TextureProof::Unknown, item.id);
-  // The /4 add_mesh (render-stream-4.md "Command") command, naming the
+  // The /4 add_mesh (render-stream.md "Draw commands") command, naming the
   // mirror's mesh table entry (an unknown mesh RID becomes `unsupported`/`unknown-mesh`).
   if (streaming()) {
     if (mesh != nullptr && transform != nullptr && modulate != nullptr) {
@@ -4348,7 +4348,7 @@ void hook_set_copy_to_backbuffer(void *self, RID item, bool enable, const Rect2 
   }
 }
 
-// --- UIT: canvas_item_set_use_identity_transform (render-stream-11.md "As built (UIT)") -------
+// --- UIT: canvas_item_set_use_identity_transform -------
 //
 // Conditional like PM1's hooks (/11 only). A global-coordinate CPUParticles2D sends true
 // (cpu_particles_2d.cpp:115 through canvas_item.cpp:1072-1088): its item then draws with the
@@ -4365,7 +4365,7 @@ void hook_set_use_identity_transform(void *self, RID item, bool enable) {
   }
 }
 
-// --- P3-CK: RenderingServer::draw, the shader clock's source (render-stream-10.md "Shader time")
+// --- P3-CK: RenderingServer::draw, the shader clock's source (render-stream.md "Transaction record")
 //
 // Conditional like CG1's setters (/10 only). GLES3's TIME adds exactly this call's frame_step
 // (rendering_server_default.cpp:68-69 -> rasterizer_gles3.cpp:97-107), whoever calls it: the main
@@ -4373,7 +4373,7 @@ void hook_set_use_identity_transform(void *self, RID item, bool enable) {
 // engine refuses a call off the main thread before drawing (rendering_server_default.cpp:420), so
 // only a main-thread call reaches the clock.
 
-// --- render-stream-15.md "Size override" -------------------------------------------------------
+// --- Texture size override (render-stream.md "Textures and variants") --------------------------
 //
 // CompressedTexture2D::load calls texture_set_size_override after every create or replace with the
 // size it imported (compressed_texture.cpp load), usually the stored size; a block-compressed image
@@ -7905,7 +7905,7 @@ std::string hooks_counters_json(uint64_t frames_total, uint64_t frames_armed) {
   json.key("texture_2d_update");
   write_image_captures(&json, s.updates, true);
   if (!g_skipped[kSetCanvasGroupMode] && !g_omitted[kSetCanvasGroupMode]) {
-    // CG1 (render-stream-10.md "Capture"): the out-of-range modes passed through unmirrored.
+    // CG1: the out-of-range modes passed through unmirrored.
     json.field("canvas_group_mode_invalid",
                static_cast<int64_t>(g_canvas_group_mode_invalid.load()));
   }

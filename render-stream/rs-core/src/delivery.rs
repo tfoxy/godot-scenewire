@@ -24,7 +24,7 @@ use crate::state::{EntryStatus, Hash, Texture, TextureKind, VariantEncoding};
 
 /// Godot's feature name for a block format (`RenderingServer.has_os_feature`):
 /// the family a `block` variant needs in `gpu_formats`. None for every format
-/// render-stream-9.md never offers as a variant.
+/// the host never offers as a variant.
 pub fn block_family(format: &str) -> Option<&'static str> {
     Some(match format {
         "DXT1" | "DXT3" | "DXT5" => "s3tc",
@@ -44,10 +44,10 @@ pub fn is_bc_family(family: &str) -> bool {
 
 /// The families [`block_family`] knows, in the order hellos list them.
 pub const FAMILIES: [&str; 5] = ["s3tc", "bptc", "rgtc", "etc2", "astc"];
-/// The encodings a hello may list (render-stream-9.md "Live transport").
+/// The encodings a hello may list (render-stream.md "Hello").
 pub const ENCODINGS: [&str; 4] = ["block", "uastc", "etc1s", "decoded"];
 
-/// `^[a-z0-9]+(,[a-z0-9]+)*$`, at most 96 characters (render-stream-9.md "Live transport").
+/// `^[a-z0-9]+(,[a-z0-9]+)*$`, at most 96 characters (render-stream.md "Hello").
 pub fn valid_list(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 96

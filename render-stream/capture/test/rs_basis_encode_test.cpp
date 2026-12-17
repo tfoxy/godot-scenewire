@@ -1,5 +1,5 @@
 // G8kv: rs_basis_encode on synthetic procedural images (no game content).
-//   rs_basis_encode_test              encode, validate the KTX2 against render-stream-9.md's `ktx2`
+//   rs_basis_encode_test encode, validate the KTX2 against the KTX2 variant rules
 //                                     profile, thread-safety and determinism, input refusals
 //   rs_basis_encode_test --emit DIR   also write DIR/<case>.ktx2, DIR/<case>.<level>.rgba and
 //                                     DIR/manifest.tsv for the Godot-transcoder round trip
@@ -106,7 +106,7 @@ uint32_t rd32(const grc::rs::PageBytes &b, size_t o) {
 }
 uint64_t rd64(const grc::rs::PageBytes &b, size_t o) { return rd32(b, o) | uint64_t(rd32(b, o + 4)) << 32; }
 
-// The `ktx2-header` rules of render-stream-9.md, plus `ktx2-shape` against the source chain.
+// The `ktx2-header` rules of plus `ktx2-shape` against the source chain.
 void validate(const std::string &name, const grc::rs::PageBytes &b, const std::vector<Img> &src) {
 	static const uint8_t id[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
 	CHECK(b.size() >= 80 && std::memcmp(b.data(), id, 12) == 0, "%s: identifier", name.c_str());

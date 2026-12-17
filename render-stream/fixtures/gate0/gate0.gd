@@ -14,7 +14,7 @@ extends Node
 
 ## A `Node2D` whose `_draw()` paints one axis-aligned rect and, when `circle` is set, one black
 ## circle on top -- the extra `canvas_item_add_circle` call the `unsupported` variant adds on the
-## Marker (an op gate 0's mirror did not model; see render-stream-0.md). Since G5d
+## Marker (an op gate 0's mirror did not model). Since G5d
 ## (render-stream/4) add_circle is a supported command, so the circle is wrapped
 ## in an animation slice spanning the whole period (`canvas_item_add_animation_slice`, still typed
 ## unsupported on /4): it draws every frame on a renderer, and the variant stays `unsupported`.

@@ -1,8 +1,6 @@
 # Gate 8 multimesh fixture (`gate8-mm`, PM1)
 
-The fixture for render-stream/11's multimesh table
-([`../../protocol/render-stream-11.md`](../../protocol/render-stream-11.md) "As built (PM1):
-decisions"). Every `CPUParticles2D` is a multimesh whose buffer it re-sets each frame from
+The fixture for the [multimesh table](../../protocol/render-stream.md#multimeshes). Every `CPUParticles2D` is a multimesh whose buffer it re-sets each frame from
 `RenderingServer.frame_pre_draw`; a `MultiMeshInstance2D` is one the game fills itself. The scene
 does not know about the capture. Gate 8's group `g8mm` runs it (`scripts/run-gate8.sh`,
 `scripts/lib/gate8-mm-checks.ts`). PM1 runs captures only, judged against their own hook log; PM2

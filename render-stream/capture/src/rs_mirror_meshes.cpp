@@ -48,8 +48,7 @@ std::int32_t clamp_count(std::int64_t value) {
 }
 
 // The offset of a GRM1 payload's first vertex float (magic, meta length, meta, the 40-byte
-// geometry block), or 0 when the payload has no whole first vertex x (render-stream-4.md
-// "Mesh payload").
+// geometry block), or 0 when the payload has no whole first vertex x (render-stream.md "Mesh payload").
 std::size_t first_vertex_offset(const PayloadBytes &payload) {
   if (payload.size() < 12) {
     return 0;
@@ -270,7 +269,7 @@ void Mirror::retire_mesh(std::uint32_t id) {
     meshes_.erase(id);
     return;
   }
-  // render-stream-4.md "Mesh table": a tombstone keeps its id and version, drops its surfaces;
+  // render-stream.md "Meshes": a tombstone keeps its id and version, drops its surfaces;
   // a command naming it draws nothing.
   mesh.status = MeshStatus::Freed;
   mesh.has_reason = false;
@@ -279,7 +278,7 @@ void Mirror::retire_mesh(std::uint32_t id) {
 
 namespace {
 
-// W11b (render-stream-11.md "Mesh entry"): a GRM1 payload without its 8-byte magic, its u32le
+// W11b (render-stream.md "Meshes"): a GRM1 payload without its 8-byte magic, its u32le
 // meta length and its meta -- the 40 geometry bytes, then the vertex, attribute, skin and index
 // bytes. Empty when `payload` is too short to hold its own header (never for a hook's payload).
 std::shared_ptr<const std::vector<std::uint8_t>> mesh_body(const PayloadBytes &payload) {
@@ -363,7 +362,7 @@ MeshEntry Mirror::wire_mesh(Mesh *mesh_ptr,
     out.custom_aabb = mesh.custom_aabb;
   }
   if (mesh.status == MeshStatus::Ok) {
-    // W11b: a dynamic entry's surfaces also carry their bodies (render-stream-11.md).
+    // W11b: a dynamic entry's surfaces also carry their bodies.
     const bool dynamic = mesh.dynamic && !mesh.surfaces.empty();
     // a static surface's hash names its payload on the wire, so it
     // is always computed (once per content); a dynamic one's only when something reads it.
@@ -618,7 +617,7 @@ void Mirror::add_mesh(std::uint64_t rid, std::uint64_t mesh_rid, const Xform &tr
   Command command;
   const Mesh *mesh = peek_mesh(mesh_rid);  // HC4b: a read, no mark
   if (mesh == nullptr) {
-    // render-stream-4.md "Command": a mesh the capture never saw created (or RID()).
+    // render-stream.md "Draw commands": a mesh the capture never saw created (or RID()).
     command.kind = CommandKind::Unsupported;
     command.name = kOp;
     command.unsupported_reason = UnsupportedCmdReason::UnknownMesh;
@@ -632,7 +631,7 @@ void Mirror::add_mesh(std::uint64_t rid, std::uint64_t mesh_rid, const Xform &tr
   push_command(item, std::move(command), frame);
 }
 
-// --- multimeshes (PM1; render-stream-11.md "As built (PM1): decisions") -----------------------
+// --- multimeshes (PM1) -----------------------
 
 namespace {
 

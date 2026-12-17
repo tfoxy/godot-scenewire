@@ -1,11 +1,10 @@
-// The content-addressed resource store directory (render-stream-2.md "Store directory (file recordings)").
+// The content-addressed resource store directory (render-stream.md "Out-of-band resources").
 //
 //   <dir>/sha256/<hash>.grt     one render-stream-texture/1 payload per hash, written once
 //                               (temporary file + rename)
-//   <dir>/sha256/<hash>.grm     one render-stream-mesh/1 payload per hash (G5e, render-stream-4.md
-//                               "Mesh payload"), the same way
+//   <dir>/sha256/<hash>.grm one render-stream-mesh/1 payload per hash (G5e, render-stream.md "Mesh payload"), the same way
 //   <dir>/sha256/<hash>.grp     one render-stream-shader/1 payload per hash (G55d,
-//                               render-stream-5.md "Shader payload"), the same way
+//                               render-stream.md "Shader payload"), the same way
 //   <dir>/index.jsonl           per hash, in the order they were stored:
 //                               {"hash","bytes","type":"texture-2d","format","width","height",
 //                               "mipmaps","first_frame"} or {"hash","bytes","type":"mesh-surface",
@@ -23,7 +22,7 @@
 //
 // Engine-free; main thread only (the frame callback), no lock.
 //
-// ServedResources (render-stream-2.md "HTTP (live)")
+// ServedResources (render-stream.md "Out-of-band resources")
 // is the live serving side: the set of
 // payloads a live host answers `GET <http_path><hash>` with, as the rs_ws ResourceSource. A hash
 // is retained (servable) while it is in the current captured state (the published snapshot's
@@ -90,7 +89,7 @@ class ResourceStore {
   // already holds that hash. `entry` supplies the index line's shape.
   Put put(const rs2::TextureEntry &entry, const PayloadPtr &payload, std::uint64_t frame,
           std::string *error);
-  // G8kp (render-stream-9.md "Texture entries"): stores a `block` variant's GRT1 payload (its
+  // G8kp (render-stream.md "Textures and variants"): stores a `block` variant's GRT1 payload (its
   // SHA-256 is `variant.hash`) as `<hash>.grt`, the index line naming the variant's block format
   // and the entry's shape, as put() does.
   Put put_variant(const rs2::TextureEntry &entry, const rs2::TextureVariant &variant,
@@ -100,8 +99,7 @@ class ResourceStore {
                   std::uint64_t frame, std::string *error);
   Put put_mesh(const rs2::MeshSurface &surface, const PayloadPtr &payload, std::uint64_t frame,
                std::string *error);
-  // Stores a complete GRP1 payload whose SHA-256 is `shader.hash` (G55d, render-stream-5.md
-  // "Shader payload"), as put() does: `<dir>/sha256/<hash>.grp`, index type "shader-code".
+  // Stores a complete GRP1 payload whose SHA-256 is `shader.hash` (G55d, render-stream.md "Shader payload"), as put() does: `<dir>/sha256/<hash>.grp`, index type "shader-code".
   Put put_shader(const rs2::ShaderEntry &shader, const PayloadPtr &payload, std::uint64_t frame,
                  std::string *error);
 
@@ -155,7 +153,7 @@ struct ServeEvent {
 // name). The served set is probed by every HTTP GET, every pin, every retirement candidate and the
 // budget, so its key is a content hash's 32 bytes rather than its 64-character spelling: no
 // allocation per node, none per lookup, and no string to copy. The only other key shape the wire
-// produces is a /11 dynamic surface's literal "hc3-key:<n>" (render-stream-11.md), kept byte for
+// produces is a /11 dynamic surface's literal "hc3-key:<n>", kept byte for
 // byte in the same slot (`ServedKey::wire()` spells either back).
 //
 // The order is the `std::string` order the full walk's pin and retire events use: a hash
@@ -284,7 +282,7 @@ class ServedResources : public live::ResourceSource {
   // before the first pin; unset, no sibling is ever made (a gzip-only request gets the identity).
   void set_sibling_submit(SiblingSubmit submit) { sibling_submit_ = std::move(submit); }
   bool contains(std::string_view hash) override;
-  // render-stream-15.md "The pin rule": the bodies hinted on some connection, servable besides
+  // render-stream.md "Resource hint and unhint records": the bodies hinted on some connection, servable besides
   // the retained set. retire() never touches them and they are not in retained_bytes() (they are
   // bodies the host holds at rest anyway, bounded by GRC_RESOURCE_HINT_BUDGET_BYTES). Replaces
   // the previous set; each newly hinted body queues its sibling encode through `submit` (the back

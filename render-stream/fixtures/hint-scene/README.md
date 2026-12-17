@@ -1,7 +1,7 @@
 # Gate 8 hint fixture (`hint-scene`, g8hint)
 
 The fixture for gate 8's group `g8hint`: render-stream/15's resource hints and the texture size
-override ([render-stream-15.md](../../protocol/render-stream-15.md)). One scene, `hint.tscn`, run by
+override. One scene, `hint.tscn`, run by
 the capture armed late (`GRC_ARM_DEFER_FRAMES=K-1`, `GRC_ADOPT=arm`), so its pre-arm textures reach
 the late-arm warm pass and its armed ones the create path. The scene does not know about the capture.
 

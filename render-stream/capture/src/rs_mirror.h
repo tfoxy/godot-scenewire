@@ -5,7 +5,7 @@
 // status and the payload bytes the hook copied.
 // The frame callback copies it into an rs::Captured (rs_captured.h:
 // an rs2::Snapshot plus the payloads it names) under the lock and encodes it
-// outside. The wire rules are in render-stream-1.md ("Invariant 9", "Unsupported reasons").
+// outside. The ordered state also determines which items need draw-index-tie diagnostics.
 //
 // The mirror is engine-free: RIDs are plain uint64 values and every value is
 // already in wire form (Xform/Color4/Rect4), so the unit test drives it without
@@ -44,7 +44,7 @@
 // unknown until it is freed, and every known item whose parent chain reaches an unknown RID is
 // kept (its state and commands are still recorded) but withheld from every snapshot. An item
 // that enters a withheld subtree after it was published gets a fresh wire id first, so a later
-// return to publication is a new id, never a reappearing one (render-stream-0.md `id-reused`).
+// return to publication is a new id, never a reappearing one.
 #ifndef GRC_RS_MIRROR_H
 #define GRC_RS_MIRROR_H
 
@@ -146,7 +146,7 @@ struct MirrorStats {
   std::uint64_t hc_dirty_marks_dropped_textures = 0;
   std::uint64_t hc_shadow_checked = 0;
   std::uint64_t hc_shadow_mismatches = 0;
-  // VS2 (render-stream-16.md "The viewport table", "Texture kinds"; zero unless viewports are live):
+  // VS2 (render-stream.md "Non-root viewports"; zero unless viewports are live):
   // the evidence block stream.gate8.viewports, field for field.
   std::uint64_t created = 0;    // viewports viewport_create made
   std::uint64_t adopted = 0;    // viewports adopt_viewport made
@@ -226,7 +226,7 @@ class Mirror {
 
   // While on, every snapshot's `unsupported` starts with the session-level
   // entry {op:"root_viewport_size", item:null, reason:"degenerate-host-size"}
-  // (render-stream-1.md "Unsupported reasons": present exactly when
+  // (present exactly when
   // host_size_status != match, and the first session-level entry). Survives
   // until reset().
   void set_degenerate_host_size(bool on);
@@ -254,7 +254,7 @@ class Mirror {
   // An empty `op` disables it. The names are those listed on each tap below.
   void set_omit_op(const std::string &op, std::uint64_t from_frame);
 
-  // perturb-glyph sabotage (render-stream-3.md "Sabotage"): from
+  // perturb-glyph sabotage: from
   // `from_frame` on, every add_texture_rect_region and add_msdf_texture_rect_region the mirror
   // records gets +0.25 on rect.x; the engine still gets the true arguments. 0 disables it.
   void set_perturb_glyph(std::uint64_t from_frame);
@@ -334,8 +334,7 @@ class Mirror {
   // `tex: null` (the engine's default white texture), or on a headless host
   // (set_canvas_texture_headless) an `unsupported` command with reason
   // `canvas-texture-headless`; any other RID becomes an
-  // `unsupported` command with reason `unknown-texture` (render-stream-2.md
-  // "Commands"). Both bump content_version like add_rect.
+  // `unsupported` command with reason `unknown-texture` (render-stream.md "Draw commands"). Both bump content_version like add_rect.
   void add_texture_rect(std::uint64_t item, const rs2::Rect4 &rect, std::uint64_t texture,
                         bool tile, const rs2::Color4 &modulate, bool transpose,
                         std::uint64_t frame);
@@ -343,7 +342,7 @@ class Mirror {
                                const rs2::Rect4 &src, const rs2::Color4 &modulate,
                                bool transpose, bool clip_uv, std::uint64_t frame);
   // canvas_item_add_msdf_texture_rect_region
-  // (render-stream-3.md "Command"): the /3 command with the engine's int outline_size, px_range
+  // (render-stream.md "Draw commands"): the /3 command with the engine's int outline_size, px_range
   // and scale; the same texture, unknown-texture, canvas-texture-headless, omit-op and
   // pre-existing-object rules as add_texture_rect_region.
   void add_msdf_texture_rect_region(std::uint64_t item, const rs2::Rect4 &rect,
@@ -351,8 +350,7 @@ class Mirror {
                                     const rs2::Color4 &modulate, std::int32_t outline_size,
                                     float px_range, float scale, std::uint64_t frame);
 
-  // --- render-stream/4 immediate geometry (render-stream-4.md
-  // "Command") --------------------------------------------------------------------------------
+  // --- render-stream/4 immediate geometry (render-stream.md "Draw commands") --------------------------------------------------------------------------------
   //
   // Each tap records the RenderingServer call argument for argument (every array whole, copied
   // by the hook on the calling thread), never its server-side lowering (D3), and bumps
@@ -395,12 +393,12 @@ class Mirror {
   void add_set_transform(std::uint64_t item, const rs2::Xform &transform, std::uint64_t frame);
   void add_clip_ignore(std::uint64_t item, bool ignore, std::uint64_t frame);
 
-  // perturb-vertex sabotage (render-stream-4.md "Sabotage"); 0 disables it.
+  // perturb-vertex sabotage; 0 disables it.
   // It also moves the first vertex's x of every mesh surface payload the mirror takes
   // from its frame on (a new copy, re-hashed); the hook log keeps the true hash.
   void set_perturb_vertex(std::uint64_t from_frame);
 
-  // P3-TM (render-stream-10.md "Shader time"): a /10 session carries the host's shader time.
+  // P3-TM (render-stream.md "Transaction record"): a /10 session carries the host's shader time.
   // set_carry_shader_time(true) once before arming; set_shader_time() at every frame callback,
   // before the snapshot. Each snapshot whose state holds an `ok` shader reading TIME carries the
   // value, and a new value is a mirror change (the epoch moves) only while such a shader exists, so
@@ -445,7 +443,7 @@ class Mirror {
   // The stale-dynamic sabotage always hashes (its patches compare them, as before HC3).
   void set_dynamic_hash_readers(bool readers);
 
-  // --- multimeshes (PM1; render-stream-11.md "As built (PM1): decisions") -------------------
+  // --- multimeshes (PM1) -------------------
   //
   // Set once before arming (survives reset(), like set_v11). `enabled` exactly when the session is
   // /11 and the capture planned the twelve multimesh hooks (hooks.h multimesh_hooks_planned()):
@@ -552,7 +550,7 @@ class Mirror {
   };
   std::vector<MultimeshStateNote> take_multimesh_states();
 
-  // --- particles (PM5; render-stream-12.md "Particles table", "The emit list") --------------
+  // --- particles (PM5; render-stream.md "Particles") --------------
   //
   // Set once before arming (survives reset()). `enabled` exactly when the session is /12 and the
   // capture planned the 33 particles hooks (hooks.h hooks_particles_planned()): add_particles then
@@ -609,7 +607,7 @@ class Mirror {
   // free() of an emitter: version + 1, a `freed` tombstone while still named, gone otherwise.
   ParticlesCall particles_free(std::uint64_t rid, std::uint64_t frame);
   bool knows_particles(std::uint64_t rid) const;
-  // PM7 (render-stream-12.md "As built (PM7)"), LAR5: an emitter that existed before arm, adopted
+  // PM7, LAR5: an emitter that existed before arm, adopted
   // at its first add_particles from the registry's record of every setter the hooks saw
   // (rs_adopt.cpp adopt_particles_ref): its configuration as the engine declared it, origin
   // `adopted`, the constructor's one restart (a joiner's emitter starts fresh). `material`,
@@ -654,7 +652,7 @@ class Mirror {
     rs2::ParticlesEntry entry;
   };
   std::vector<ParticlesStateNote> take_particles_states();
-  // The particle_process_material builtin (render-stream-12.md): the particles-mode shaders with
+  // The particle_process_material builtin: the particles-mode shaders with
   // code and no builtin yet, each with candidate (material RID, item RID) pairs: an emitter whose
   // process material is on the shader, drawn by the item. rs_adopt.cpp resolves them at the frame
   // boundary through the node map and calls set_shader_ppm().
@@ -705,7 +703,7 @@ class Mirror {
   std::uint64_t ppm_scans() const;
   void set_shader_ppm(std::uint64_t shader_rid, const rs2::BuiltinParticleProcessMaterial &key);
 
-  // --- meshes (render-stream-4.md "Mesh table") ------------
+  // --- meshes (render-stream.md "Meshes") ------------
   //
   // The mesh table: its own per-session id counter (from 1, never reused), `version` 1 at
   // creation and + 1 per accepted mutating call -- exactly the hook log's counting
@@ -754,7 +752,7 @@ class Mirror {
                 const rs2::Color4 &modulate, std::uint64_t texture, std::uint64_t frame);
 
   // --- shaders, materials, item and canvas material state
-  // (render-stream-5.md) ----------------------------------------------------------------------
+  //  ----------------------------------------------------------------------
   //
   // Two tables, each with its own per-session id counter (from 1, never reused) and `version` 1
   // at creation, + 1 per accepted mutating call -- the hook log's counting (rs_resource_log.h),
@@ -804,7 +802,7 @@ class Mirror {
                           std::uint64_t frame);
   // canvas_item_set_use_parent_material: the item field (D9).
   void set_use_parent_material(std::uint64_t item, bool enable, std::uint64_t frame);
-  // --- render-stream/10 (CG1, render-stream-10.md "Capture"): the two conditional hooks ------
+  // --- render-stream/10 (CG1): the two conditional hooks ------
   // canvas_item_set_canvas_group_mode: mode 0 (disabled) clears the item's canvas_group, 1-3
   // replace it whole. A mode outside 0-3 changes nothing (the hook counts it). Item state, never
   // content_version; canvas_item_clear keeps it.
@@ -815,7 +813,7 @@ class Mirror {
   // engine received it (Rect2() is the whole target, the receiver's rule).
   void set_copy_to_backbuffer(std::uint64_t item, bool enable, const rs2::Rect4 &rect,
                               std::uint64_t frame);
-  // --- render-stream/11 (UIT, render-stream-11.md "As built (UIT)"): conditional like PM1's ----
+  // --- render-stream/11 (UIT): conditional like PM1's ----
   // canvas_item_set_use_identity_transform: the item flag (renderer_canvas_cull.cpp:703-708). Item
   // state, never content_version; canvas_item_clear keeps it.
   void set_use_identity_transform(std::uint64_t item, bool enable, std::uint64_t frame);
@@ -999,7 +997,7 @@ class Mirror {
                                  std::uint64_t frame, bool bump = true);
   // Set once before arming (survives reset()): whether texture_set_size_override applies.
 
-  // --- render-stream-15.md "Resource hints": the `create` source --------------------------------
+  // --- render-stream.md "Resource hint and unhint records": the `create` source --------------------------------
   //
   // While the watch is on (a /15 host; reset() keeps the setting and forgets the watched ids),
   // every image texture created while armed is watched until its payload is at rest (its worker
@@ -1067,7 +1065,7 @@ class Mirror {
   // such a texture call out of the hook log's registry; rs_resource_log.h).
   bool omits(const char *op, std::uint64_t frame) const;
 
-  // --- viewport surfaces (VS2; render-stream-16.md "The viewport table", "Texture kinds") ---------
+  // --- viewport surfaces (VS2; render-stream.md "Non-root viewports") ---------
   //
   // Live exactly when the session speaks /16 and the 20 viewport hooks are planned
   // (set_viewports(true), before arming; survives reset()). Not live, every tap below
@@ -1144,19 +1142,17 @@ class Mirror {
 
   // --- publication -----------------------------------------------------------
 
-  // A complete copy of the current state, ordered as render-stream-0.md
-  // "Transaction" and render-stream-1.md "Unsupported reasons" require:
+  // A complete copy of the current state, ordered as render-stream.md "Transaction record" requires:
   // session-level `unsupported` entries first (degenerate-host-size, then the
   // others in first-observed order), then item-level entries (unsupported-op
   // per distinct command name, unsupported-state for a material, and
-  // draw-index-tie per render-stream-1.md "Invariant 9") by item id, then op
+  // draw-index-tie) by item id, then op
   // (byte order). `seq` and `frame` are copied into the snapshot.
   //
   // Since G2b2 the copy also holds the texture table (sorted by id; a `freed`
   // tombstone that no command names any more leaves the table here, at the
   // first snapshot in which nothing names it), the derived item-level
-  // `unknown-texture` / `unsupported-texture` entries (render-stream-2.md
-  // "Item-level unsupported entries"), the root's default filter and repeat,
+  // `unknown-texture` / `unsupported-texture` entries (render-stream.md "Unsupported operations"), the root's default filter and repeat,
   // and the payload of every `ok` image entry. Since G5e it also holds the mesh
   // table (sorted by id; a `freed` tombstone leaves at the first snapshot in
   // which no add_mesh names it), the derived `unsupported-mesh` entries, and
@@ -1252,7 +1248,7 @@ class Mirror {
     // HC2: the storage of the last re-record found equal to cv_commands (no other holder), reused
     // by the next canvas_item_clear so a steady identical re-record allocates nothing.
     rs2::SharedVector<rs2::Command> spare_commands;
-    // G55d (render-stream-5.md "Item"): the last canvas_item_set_material named a non-null RID
+    // G55d (render-stream.md "Canvases and items"): the last canvas_item_set_material named a non-null RID
     // the material table does not know -- `material: null` plus the derived `unknown-material`.
     bool unknown_material = false;
     std::uint64_t unknown_material_rid = 0;  // G8m: that RID (0 when none)
@@ -1281,7 +1277,7 @@ class Mirror {
     bool has_reason = false;
     rs2::TextureReason reason = rs2::TextureReason::UnsupportedFormat;
     std::uint64_t version = 1;
-    // G8r (render-stream-8.md "Resource tables"): `adopted` for a texture the capture met already
+    // G8r: `adopted` for a texture the capture met already
     // existing at arm; its adopted_content (None exactly when origin is Created).
     rs2::Origin origin = rs2::Origin::Created;
     rs2::AdoptedContent adopted_content = rs2::AdoptedContent::None;
@@ -1291,7 +1287,7 @@ class Mirror {
     PayloadPtr bytes;  // the payload while status is ok and kind image
     // G8kw: the worker delivering `copy.hash` and `bytes` (null once settled, or when synchronous).
     std::shared_ptr<TextureJob> job;
-    // G8kf (render-stream-9.md "Texture reasons"): `published_ok` once a snapshot carried this
+    // G8kf (render-stream.md "Textures and variants"): `published_ok` once a snapshot carried this
     // texture as an `ok` entry; `pending_version` the version a snapshot carried it at as
     // `delivery-pending` (0: none). The entry returns as `ok` at the next version.
     bool published_ok = false;
@@ -1317,11 +1313,11 @@ class Mirror {
     bool specular_set = false;  // a non-null specular channel is set
     rs2::Filter filter = rs2::Filter::Default;
     rs2::Repeat repeat = rs2::Repeat::Default;
-    // render-stream-15.md "Size override": texture_set_size_override's logical size (0 x 0: none).
+    // render-stream.md "Textures and variants": texture_set_size_override's logical size (0 x 0: none).
     // Kept across texture_2d_update; texture_replace takes the source's (GLES3 copies the struct).
     std::uint16_t override_w = 0;
     std::uint16_t override_h = 0;
-    // VS2 (render-stream-16.md "Texture kinds"): kind Viewport names its viewport (wire id; `rid`
+    // VS2 (render-stream.md "Non-root viewports"): kind Viewport names its viewport (wire id; `rid`
     // stays 0, the entry is the mirror's own); kind Proxy its target (has_target false: an
     // unresolved proxy) and whether the node route already tried it for this pointing.
     std::uint32_t viewport_id = 0;
@@ -1446,7 +1442,7 @@ class Mirror {
     std::uint64_t buffer_serial = 1;
     std::uint64_t noted_version = 0;  // the version of its last state note
   };
-  // VS2: one non-root viewport (render-stream-16.md "Viewport entry"). `entry` holds every wire
+  // VS2: one non-root viewport (render-stream.md "Non-root viewports"). `entry` holds every wire
   // field (renders_3d derived by update_3d); the rest is what that derivation reads.
   struct ViewportRec {
     rs2::ViewportEntry entry;
@@ -1546,7 +1542,7 @@ class Mirror {
   void count_route(int route, bool adopt);
   // A new proxy entry for `proxy` (a recycled RID's old entry retired first).
   Texture *make_proxy(std::uint64_t proxy, rs2::Origin origin);
-  // One hop through an `ok` proxy (render-stream-16.md "Derived unsupported-texture").
+  // One hop through an `ok` proxy.
   inline std::uint32_t read_through(std::uint32_t id) const;
   // The generalized root-only handlers' viewport resolution: 0 the root, 1 a live entry (*out),
   // 2 not live (non-root-viewport recorded), 3 unknown (unknown-RID rule applied).
@@ -1642,11 +1638,11 @@ class Mirror {
   // D9: the material id an item draws with (own, or up the parent chain while
   // use_parent_material), 0 for none.
   std::uint32_t effective_material(const Item &item) const;
-  // render-stream-5.md "Derived item-level entries": the effective material is unsupported,
+  // render-stream.md "Unsupported operations": the effective material is unsupported,
   // names an unsupported shader, or names a texture parameter or default texture whose entry is
   // unsupported (or unresolvable).
   bool material_unsupported(std::uint32_t material_id) const;
-  // render-stream-1.md "Invariant 9" over one container's child list.
+  // Iterates over one container's child list.
   void find_ties(const std::vector<std::uint32_t> &children,
                  std::vector<rs2::UnsupportedRef> *out) const;
 
@@ -1676,7 +1672,7 @@ class Mirror {
   void stamp_cv(const Item &item, rs2::ItemState *state) const;
   // ... or, for the shadow oracle, computes what it would be without touching the cache.
   void stamp_cv_fresh(const Item &item, rs2::ItemState *state) const;
-  // render-stream-2.md "Item-level unsupported entries", D9, PM1, PM5: an item's own entries (not
+  // render-stream.md "Unsupported operations", D9, PM1, PM5: an item's own entries (not
   // draw-index-tie). `memo` holds per-snapshot material verdicts.
   void own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
                    std::vector<rs2::UnsupportedRef> *out) const;
@@ -1745,7 +1741,7 @@ class Mirror {
   std::uint64_t perturb_vertex_frame_ = 0;
   bool carry_shader_time_ = false;  // P3-TM
   V11Options v11_;                  // W11b (survives reset())
-  bool hint_watch_ = false;         // render-stream-15.md hints (survives reset())
+  bool hint_watch_ = false;         // Resource hints (survives reset())
   bool viewports_live_ = false;     // VS2 (survives reset())
   std::map<std::uint32_t, ViewportRec> viewports_;  // by id
   std::unordered_map<std::uint64_t, std::uint32_t> viewport_by_rid_;
@@ -1971,7 +1967,7 @@ class Mirror {
   rs2::SharedTable<rs2::ItemState> pub_items_;
   rs2::SharedTable<rs2::CanvasState> pub_canvases_;
   std::unordered_map<std::uint32_t, PubItem> pub_;
-  // Draw-index ties (render-stream-1.md "Invariant 9"): each container's tie representatives, and
+  // Draw-index ties: each container's tie representatives, and
   // how many ties name each representative.
   std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> item_ties_;
   std::map<std::uint32_t, std::vector<std::uint32_t>> canvas_ties_;

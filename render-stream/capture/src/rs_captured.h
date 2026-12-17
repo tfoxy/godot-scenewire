@@ -187,12 +187,12 @@ struct PayloadRef {
 };
 
 // Every payload `state` names, in table order: the `ok` image textures by id, then each `ok`
-// mesh's surfaces by mesh id and surface index, then (G55d, render-stream-5.md) each `ok` shader
+// mesh's surfaces by mesh id and surface index, then (G55d) each `ok` shader
 // whose code travels as a payload (`source: "payload"`; never a `withheld` one, D4) by shader id
-// (render-stream-2.md "Resource record": inline records go out in table order). A hash may
+// (render-stream.md "Resource record": inline records go out in table order). A hash may
 // repeat.
 //
-// W11b (render-stream-11.md "Mesh entry"): with `skip_dynamic` (a /11 stream) the surfaces of a
+// W11b (render-stream.md "Meshes"): with `skip_dynamic` (a /11 stream) the surfaces of a
 // dynamic `ok` mesh are left out -- they travel in the transaction's `mesh_u8`, so they take no
 // resource record, store file or HTTP route. Every older stream names them as payloads, as the
 // snapshot still holds their GRM1 payload and hash for a /10 connection on a /11 host.

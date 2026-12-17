@@ -1,6 +1,5 @@
 extends RefCounted
-## The gate 8 texture fixture's own `render-stream-texture/1` encoder (a copy of fixtures/gate2/payload.gd) (render-stream-2.md "Texture
-## payload"): it builds the canonical GRT1 bytes of an `Image` and hashes them with
+## The gate 8 texture fixture's own `render-stream-texture/1` encoder (a copy of fixtures/gate2/payload.gd) (render-stream.md "Texture payload"): it builds the canonical GRT1 bytes of an `Image` and hashes them with
 ## `HashingContext` SHA-256, so oracle.gd computes an independent `payload_sha256` for every
 ## engine-decoded texture. check-gate8.ts compares those hashes with the ones the capture computed
 ## at the hook (C++), which is the `decode-oracle` check.

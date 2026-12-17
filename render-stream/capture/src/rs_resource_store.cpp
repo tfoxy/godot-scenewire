@@ -69,7 +69,7 @@ std::size_t ResourceStore::first_data_offset(const PageBytes &payload) {
 
 ResourceStore::Put ResourceStore::put(const rs2::TextureEntry &entry, const PayloadPtr &payload,
                                       std::uint64_t frame, std::string *error) {
-  // render-stream-4.md "Mesh payload": index lines gain "type" (texture-2d | mesh-surface).
+  // render-stream.md "Mesh payload": index lines gain "type" (texture-2d | mesh-surface).
   const std::string fields = ",\"type\":\"texture-2d\",\"format\":\"" + entry.format +
                              "\",\"width\":" + std::to_string(entry.width) +
                              ",\"height\":" + std::to_string(entry.height) +
@@ -83,7 +83,7 @@ ResourceStore::Put ResourceStore::put_variant(const rs2::TextureEntry &entry,
                                               std::uint64_t frame, std::string *error) {
   if (variant.encoding == rs2::VariantEncoding::Uastc ||
       variant.encoding == rs2::VariantEncoding::Etc1s) {
-    // G8ku (render-stream-9.md "KTX2 payload"): `<hash>.ktx2`, the index line naming the encoding
+    // G8ku (render-stream.md "Texture payload"): `<hash>.ktx2`, the index line naming the encoding
     // and params instead of a format.
     const std::string fields =
         std::string(",\"type\":\"texture-ktx2\",\"encoding\":\"") +
@@ -120,7 +120,7 @@ ResourceStore::Put ResourceStore::put_mesh(const rs2::MeshSurface &surface,
 ResourceStore::Put ResourceStore::put_shader(const rs2::ShaderEntry &shader,
                                              const PayloadPtr &payload_ptr, std::uint64_t frame,
                                              std::string *error) {
-  // render-stream-5.md "Shader payload": index lines gain type "shader-code". code_bytes is the
+  // render-stream.md "Shader payload": index lines gain type "shader-code". code_bytes is the
   // payload's own meta value (whole length minus magic, meta length and meta).
   const PageBytes &payload = *payload_ptr;
   std::uint64_t code_bytes = 0;
@@ -522,7 +522,7 @@ PayloadPtr ServedResources::held_locked(std::string_view hash) const {
   const auto it = served_.find(key);
   if (it == served_.end()) {
     if (!hinted_.empty()) {
-      const auto hinted = hinted_.find(key);  // render-stream-15.md: a hinted body
+      const auto hinted = hinted_.find(key);  // a hinted body
       if (hinted != hinted_.end()) {
         return hinted->second;
       }

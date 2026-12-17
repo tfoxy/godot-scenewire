@@ -479,10 +479,6 @@ judgeSpawnSync(process.execPath, ["-e", ${JSON.stringify(script)}], {encoding:"u
       fileURLToPath(new URL("../lib", import.meta.url)),
       join(scripts, "lib"),
     );
-    symlinkSync(
-      fileURLToPath(new URL("../make-features.ts", import.meta.url)),
-      join(scripts, "make-features.ts"),
-    );
     for (const fixture of ["gate6-scene", "gate6-hd"]) {
       const expected = JSON.parse(
         readFileSync(

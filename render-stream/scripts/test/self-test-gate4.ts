@@ -12,7 +12,7 @@
 // commands and page versions, a hook log with the census's creates and updates plus the engine's
 // hue strip, a payload store, env.json files and synthesized shots. Each check runs on it and
 // passes, then on at least one perturbation and fails. GRT1 hashing is checked against SHA-256
-// values computed independently (Python hashlib over the render-stream-2.md layout), and
+// values computed independently (Python hashlib over the wire layout), and
 // append-only on a hand-built 8x8 LA8 pair.
 //
 // Group g4c's cases (lib/gate4c-checks.ts, fixtures/gate4-layout) live in test/gate4c-cases.ts,
@@ -126,7 +126,7 @@ const fails = (name: string, problems: string[], needle?: string) =>
 // GRT1
 // ---------------------------------------------------------------------------------------------
 
-/** An independent render-stream-texture/1 encoder (render-stream-2.md "Texture payload"). */
+/** An independent render-stream-texture/1 encoder (render-stream.md "Texture payload"). */
 function grt1(
   format: string,
   width: number,

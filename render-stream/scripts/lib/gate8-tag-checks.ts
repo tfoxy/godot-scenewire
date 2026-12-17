@@ -369,7 +369,7 @@ function txsOf(path: string): Map<number, Tx> {
   if (!existsSync(path)) return out;
   const split = splitRecords(new Uint8Array(readFileSync(path)), 24);
   const frameOfSeq = new Map<number, number>();
-  for (const rec of rs13PlainRecords(split.records, 24)) {
+  for (const rec of rs13PlainRecords(split.records)) {
     const view = new DataView(
       rec.bytes.buffer,
       rec.bytes.byteOffset,

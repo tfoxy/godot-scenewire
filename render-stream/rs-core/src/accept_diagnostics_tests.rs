@@ -41,7 +41,7 @@ impl Validator {
                 }
             }
         }
-        // render-stream-16.md "Viewport entry": viewport ids, likewise. An entry with a wrong value
+        // render-stream.md "Non-root viewports": viewport ids, likewise. An entry with a wrong value
         // (a bad id included) is viewport-entry's, reported later, never id-reused.
         for (j, vp) in tx.viewports.iter().enumerate() {
             if vp.bad.is_none()

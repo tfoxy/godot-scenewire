@@ -1,5 +1,5 @@
 {
-  "doc": "VS5: an excerpt of a real gate 8 g8vp late capture (fixtures/viewport-scene, synthetic content; standby, armed through the API at frame 12): its evidence/resources.jsonl texture-identity lines (the viewport family's viewport_create, texture_proxy_create/update, node_route and adopt, texture creates and frees, and mesh lines whose ids collide with texture ids) and the resolved texture tables of eight of its transactions. Read by self-test-gate2.ts (textureLogDivergence). Cut from a capture whose publish-path lines carry the publishing frame (render-stream-16.md, Validators).",
+  "doc": "VS5: an excerpt of a real gate 8 g8vp late capture (fixtures/viewport-scene, synthetic content; standby, armed through the API at frame 12): its evidence/resources.jsonl texture-identity lines (the viewport family's viewport_create, texture_proxy_create/update, node_route and adopt, texture creates and frees, and mesh lines whose ids collide with texture ids) and the resolved texture tables of eight of its transactions. Read by self-test-gate2.ts (textureLogDivergence). Cut from a capture whose publish-path lines carry the publishing frame (Validators).",
   "lines": [
     {
       "frame": 13,

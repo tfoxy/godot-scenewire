@@ -180,7 +180,7 @@ function profile(data: Uint8Array, repeats: number, hash: "pure" | "node") {
     return decoded.record.meta.type === "transaction";
   });
   // The apply-only stage consumes the reconstructed blocks that the resolver sees.
-  const plainTransactions = rs13PlainRecords(txs, 24);
+  const plainTransactions = rs13PlainRecords(txs);
   const keys: (keyof Stages)[] = [
     "record_sha256",
     "meta_ascii",

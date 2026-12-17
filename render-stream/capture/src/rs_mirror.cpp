@@ -59,7 +59,7 @@ Mirror::Mirror(ProcessWide) : process_wide_(true) {
 void Mirror::reset() {
   std::lock_guard<std::mutex> lock(mutex_);
   ++epoch_;
-  hint_watched_.clear();  // render-stream-15.md: a new stream watches its own creates
+  hint_watched_.clear();  // a new stream watches its own creates
   recover_commands_ = false;
   recover_on_ = false;
   recover_republish_ = true;
@@ -156,7 +156,7 @@ void Mirror::reset() {
   hc_shadow_prev_captured_ = Captured();
 
   // Canvas 1 always exists, so every snapshot has its root canvas
-  // (render-stream-0.md invariant `root-canvas`, unchanged at /1), even when the root query
+  // (the root-canvas invariant), even when the root query
   // failed and no RID is bound to it.
   Canvas root;
   root.state.id = kRootCanvasId;
@@ -811,7 +811,7 @@ void Mirror::viewport_attach_canvas(std::uint64_t viewport, std::uint64_t canvas
   }
   Canvas &target = canvases_.at(it->second);
   target.state.attached = true;
-  // render-stream-6.md "Canvas": viewport_attach_canvas resets the stacking to (0,0)
+  // render-stream.md "Canvases and items": viewport_attach_canvas resets the stacking to (0,0)
   // (rv.cpp:1265-1266). Since G6b a canvas attached to the root viewport is supported: no
   // extra-canvas entry.
   target.state.layer = 0;

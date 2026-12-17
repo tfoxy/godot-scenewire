@@ -52,7 +52,7 @@ const f32 = (v: number): number => Math.fround(v);
 // Expected /4 commands from expected.json `calls`
 // ---------------------------------------------------------------------------------------------
 
-/** A resolved /4 command (render-stream-4.md "Decoded and resolved forms"), as plain values. */
+/** A resolved /4 command, as plain values. */
 export type WireCommand = Record<string, unknown> & { op: string };
 
 /** The `tex` of a call's `texture` argument: null for RID(), else the wire id the capture gave

@@ -1,5 +1,5 @@
 //! The resolved render-stream state, as `render-stream-2.ts`'s `ResolvedState` and
-//! `ResolvedTransaction.state` hold it (render-stream-2.md to -6.md, "Decoded and resolved forms").
+//! `ResolvedTransaction.state` hold it ("Decoded and resolved forms").
 //!
 //! This module is the contract between the decoder (`wire`, `meta`, `validate`) and its consumers
 //! (`canon` for the cross-checks, `apply` for D7's applier). The decoder fills it; nothing else
@@ -73,9 +73,9 @@ macro_rules! wire_enum {
 }
 
 wire_enum!(Origin { Created = "created", RootQuery = "root-query", Adopted = "adopted" });
-// render-stream-8.md "Resource tables": where an adopted texture's or mesh's content came from.
+// where an adopted texture's or mesh's content came from.
 wire_enum!(AdoptedContent { Current = "current", Creation = "creation" });
-// render-stream-9.md "Texture entries": the encoding of a texture variant, in wire (sorted) order.
+// render-stream.md "Textures and variants": the encoding of a texture variant, in wire (sorted) order.
 wire_enum!(VariantEncoding { Block = "block", Uastc = "uastc", Etc1s = "etc1s" });
 wire_enum!(ParentKind { Canvas = "canvas", Item = "item" });
 wire_enum!(Encoding { Full = "full", Patch = "patch" });
@@ -89,7 +89,7 @@ wire_enum!(Filter {
     NearestMipmapsAnisotropic = "nearest_mipmaps_anisotropic",
     LinearMipmapsAnisotropic = "linear_mipmaps_anisotropic",
 });
-// render-stream-10.md "Item": RS `CanvasGroupMode` 1, 2, 3 (0, disabled, is a null `canvas_group`).
+// render-stream.md "Canvases and items": RS `CanvasGroupMode` 1, 2, 3 (0, disabled, is a null `canvas_group`).
 wire_enum!(CanvasGroupMode {
     ClipOnly = "clip_only",
     ClipAndDraw = "clip_and_draw",
@@ -97,7 +97,7 @@ wire_enum!(CanvasGroupMode {
 });
 wire_enum!(Repeat { Default = "default", Disabled = "disabled", Enabled = "enabled", Mirror = "mirror" });
 wire_enum!(Axis { Stretch = "stretch", Tile = "tile", TileFit = "tile_fit" });
-// render-stream-16.md "Texture kinds": /16 adds `viewport` and `proxy` (meta-schema below /16).
+// render-stream.md "Non-root viewports": /16 adds `viewport` and `proxy` (meta-schema below /16).
 wire_enum!(TextureKind {
     Image = "image",
     Placeholder = "placeholder",
@@ -105,7 +105,7 @@ wire_enum!(TextureKind {
     Viewport = "viewport",
     Proxy = "proxy",
 });
-// render-stream-16.md "Viewport entry": Godot's update and clear modes.
+// render-stream.md "Non-root viewports": Godot's update and clear modes.
 wire_enum!(ViewportUpdate {
     Disabled = "disabled",
     Once = "once",
@@ -114,7 +114,7 @@ wire_enum!(ViewportUpdate {
     Always = "always",
 });
 wire_enum!(ViewportClear { Always = "always", Never = "never", NextFrame = "next_frame" });
-// render-stream-16.md "Session: `viewports`".
+// render-stream.md "Session record".
 wire_enum!(ViewportsMode { On = "on", Off = "off", Unavailable = "unavailable" });
 wire_enum!(EntryStatus { Ok = "ok", Unsupported = "unsupported", Freed = "freed" });
 wire_enum!(Primitive {
@@ -155,14 +155,14 @@ wire_enum!(UnsupportedCmdReason {
     CanvasTextureHeadless = "canvas-texture-headless",
     UnknownMesh = "unknown-mesh",
     SkinnedGeometry = "skinned-geometry",
-    // render-stream-11.md "As built (PM1)" rule 7: legal at /11 only.
+    // legal at /11 only.
     UnknownMultimesh = "unknown-multimesh",
-    // render-stream-12.md "The command": legal at /12 only.
+    // render-stream.md "Particles": legal at /12 only.
     UnknownParticles = "unknown-particles",
 });
-// render-stream-11.md "As built (PM1)" rule 2: a multimesh's transform format.
+// a multimesh's transform format.
 wire_enum!(MultimeshFormat { D2 = "2d", D3 = "3d" });
-// render-stream-12.md "Particles table": an emitter's mode, draw order and transform alignment.
+// render-stream.md "Particles": an emitter's mode, draw order and transform alignment.
 wire_enum!(ParticlesMode { D2 = "2d", D3 = "3d" });
 wire_enum!(ParticlesDrawOrder {
     Index = "index",
@@ -176,7 +176,7 @@ wire_enum!(ParticlesTransformAlign {
     YToVelocity = "y_to_velocity",
     ZBillboardYToVelocity = "z_billboard_y_to_velocity",
 });
-// render-stream-12.md "The `particle_process_material` builtin": `ParticleProcessMaterial`'s
+// render-stream.md "Particles": `ParticleProcessMaterial`'s
 // enums, in enum order (scene/resources/particle_process_material.h).
 wire_enum!(EmissionShape {
     Point = "point",
@@ -287,7 +287,7 @@ pub struct Span {
     pub len: u32,
 }
 
-/// One resolved command (render-stream-2.md to -4.md "Decoded and resolved forms"). Variable-length
+/// One resolved command. Variable-length
 /// data lives in the owning [`Commands`] arenas and is addressed by [`Span`].
 #[derive(Clone, PartialEq, Debug)]
 pub enum Command {
@@ -389,12 +389,12 @@ pub enum Command {
     ClipIgnore {
         ignore: bool,
     },
-    /// /11 (render-stream-11.md "As built (PM1)" rule 7): no floats, so no `f`.
+    /// /11: no floats, so no `f`.
     Multimesh {
         multimesh: Id,
         tex: Option<Id>,
     },
-    /// /12 (render-stream-12.md "The command"): no floats, so no `f`.
+    /// /12 (render-stream.md "Particles"): no floats, so no `f`.
     Particles {
         particles: Id,
         tex: Option<Id>,
@@ -473,7 +473,7 @@ pub struct Parent {
     pub id: Id,
 }
 
-/// render-stream-5.md "Decoded and resolved forms": a resolved `<param>`.
+/// a resolved `<param>`.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ParamValue {
     /// `"nil"`: JSON null.
@@ -531,11 +531,11 @@ pub struct Item {
     pub material: Option<Id>,
     pub use_parent_material: bool,
     pub instance_params: Vec<Param>,
-    /// /10 only (render-stream-10.md "Item"): `None` is `CANVAS_GROUP_MODE_DISABLED`.
+    /// /10 only (render-stream.md "Canvases and items"): `None` is `CANVAS_GROUP_MODE_DISABLED`.
     pub canvas_group: Option<CanvasGroup>,
     /// /10 only: the `canvas_item_set_copy_to_backbuffer` rect (x, y, w, h) while enabled.
     pub copy_to_backbuffer: Option<[f32; 4]>,
-    /// UIT, /11 only (render-stream-11.md "As built (UIT)"): the item made
+    /// UIT, /11 only: the item made
     /// `canvas_item_set_use_identity_transform(true)`: it draws with its canvas's transform alone,
     /// while its children keep the composed one.
     pub use_identity_transform: bool,
@@ -548,7 +548,7 @@ pub struct Item {
 }
 
 /// An item's `canvas_item_set_canvas_group_mode` state, in the setter's argument order
-/// (render-stream-10.md "Decoded and resolved forms").
+///.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct CanvasGroup {
     pub mode: CanvasGroupMode,
@@ -576,17 +576,17 @@ pub struct CanvasTexture {
     pub repeat: Repeat,
 }
 
-/// A texture-table entry, exactly as on the wire (render-stream-2.md "Texture").
+/// A texture-table entry, exactly as on the wire (render-stream.md "Textures and variants").
 #[derive(Clone, PartialEq, Debug)]
 pub struct Texture {
     pub id: Id,
-    /// `created` below /8; `created` or `adopted` at /8 (render-stream-8.md "Resource tables").
+    /// `created` below /8; `created` or `adopted` at /8.
     pub origin: Origin,
     /// /8 only: non-null exactly when `origin` is `adopted`.
     pub adopted_content: Option<AdoptedContent>,
     pub kind: TextureKind,
     pub status: EntryStatus,
-    /// The wire's texture reason spelling (render-stream-2.md "Texture reasons").
+    /// The wire's texture reason spelling (render-stream.md "Textures and variants").
     pub reason: Option<&'static str>,
     pub version: i64,
     pub hash: Option<Hash>,
@@ -598,15 +598,15 @@ pub struct Texture {
     pub height: i64,
     pub mipmaps: bool,
     pub payload_bytes: i64,
-    /// /9 only (render-stream-9.md "Texture entries"): the alternative payloads, sorted by
+    /// /9 only (render-stream.md "Textures and variants"): the alternative payloads, sorted by
     /// encoding, at most one each; empty below /9.
     pub variants: Vec<TextureVariant>,
-    /// /15 only (render-stream-15.md "Size override"): the logical `[width, height]` Godot draws an
+    /// /15 only (render-stream.md "Textures and variants"): the logical `[width, height]` Godot draws an
     /// `ok` image at when it differs from the payload's `width`/`height`; `None` otherwise (and
     /// always below /15). Texel-size math (region UVs, nine-patch, `TEXTURE_PIXEL_SIZE`) uses it;
     /// the payload keeps `width`/`height`.
     pub size_override: Option<[u32; 2]>,
-    /// /16 only (render-stream-16.md "Texture kinds"): a `viewport` entry's viewport id; `Some`
+    /// /16 only (render-stream.md "Non-root viewports"): a `viewport` entry's viewport id; `Some`
     /// exactly on kind `viewport` (written exactly there).
     pub viewport: Option<Id>,
     /// /16 only: a `proxy` entry's `target` (null on an unsupported proxy); the key is written
@@ -625,7 +625,7 @@ impl Texture {
     }
 }
 
-/// One alternative payload of an ok image texture (render-stream-9.md "Texture entries").
+/// One alternative payload of an ok image texture (render-stream.md "Textures and variants").
 #[derive(Clone, PartialEq, Debug)]
 pub struct TextureVariant {
     pub encoding: VariantEncoding,
@@ -641,8 +641,7 @@ pub struct TextureVariant {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct MeshSurface {
-    /// The surface's payload hash; `None` on a /11 dynamic surface (render-stream-11.md "Dynamic
-    /// mesh surfaces"), whose bytes travel in the transaction's `mesh_u8` block.
+    /// The surface's payload hash; `None` on a /11 dynamic surface (render-stream.md "Meshes"), whose bytes travel in the transaction's `mesh_u8` block.
     pub hash: Option<Hash>,
     /// /11 dynamic surfaces only: the SHA-256 of the surface's current body (the validator keeps
     /// the digest, not the bytes). `None` on a static surface and below /11. PH2: under
@@ -683,14 +682,13 @@ impl Mesh {
         self.surfaces.clone_from(&src.surfaces);
     }
 
-    /// /11: an `ok` mesh whose surfaces carry no payload hash (render-stream-11.md "Dynamic mesh
-    /// surfaces"). The validator guarantees all of its surfaces are dynamic, and that it has one.
+    /// /11: an `ok` mesh whose surfaces carry no payload hash (render-stream.md "Meshes"). The validator guarantees all of its surfaces are dynamic, and that it has one.
     pub fn is_dynamic(&self) -> bool {
         self.status == EntryStatus::Ok && self.surfaces.first().is_some_and(|s| s.hash.is_none())
     }
 }
 
-/// /11 (render-stream-11.md "As built (PM1)" rules 2 and 10): one resolved multimesh entry. The
+/// /11: one resolved multimesh entry. The
 /// validator keeps the digest of the buffer, not its floats ([`crate::validate::Validator::multimesh_buffers`]
 /// locates the floats of the transaction just accepted).
 #[derive(Clone, PartialEq, Debug)]
@@ -731,12 +729,12 @@ impl Multimesh {
     }
 }
 
-/// render-stream-11.md "As built (PM1)" rule 4: stride = 8 + 4·colors + 4·custom.
+/// stride = 8 + 4·colors + 4·custom.
 pub fn multimesh_stride(colors: bool, custom: bool) -> u64 {
     8 + 4 * colors as u64 + 4 * custom as u64
 }
 
-/// /12 (render-stream-12.md "Particles table"): one resolved emitter. The JSON fields are the
+/// /12 (render-stream.md "Particles"): one resolved emitter. The JSON fields are the
 /// host's last accepted `particles_*` values; `floats` is `None` exactly on `freed`.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Particles {
@@ -766,7 +764,7 @@ pub struct Particles {
     pub restarts: i64,
     pub emits: i64,
     pub process_requests: i64,
-    /// A material id (render-stream-12.md `particles-ref`), or none.
+    /// A material id, or none.
     pub process_material: Option<Id>,
     /// One slot per draw pass: the mesh id set for that pass, or none.
     pub draw_passes: Vec<Option<Id>>,
@@ -774,7 +772,7 @@ pub struct Particles {
     pub floats: Option<ParticleFloats>,
 }
 
-/// /12: an emitter's floats (render-stream-12.md "Particles table", offsets 0 to 31 + 12 x
+/// /12: an emitter's floats (render-stream.md "Particles", offsets 0 to 31 + 12 x
 /// `trail_poses`), in the resolved form's names. Transforms are `Transform3D` in memory order
 /// (`basis.rows[0..2]`, then `origin`).
 #[derive(Clone, PartialEq, Debug)]
@@ -795,12 +793,12 @@ pub struct ParticleFloats {
     pub trail_poses: Vec<[f32; 12]>,
 }
 
-/// render-stream-12.md: an entry's float count, 31 + 12 x `trail_poses`.
+/// an entry's float count, 31 + 12 x `trail_poses`.
 pub fn particles_float_count(trail_poses: i64) -> u64 {
     31u64.saturating_add((trail_poses.max(0) as u64).saturating_mul(12))
 }
 
-/// render-stream-12.md: the floats of one `particle_emits` element.
+/// the floats of one `particle_emits` element.
 pub const PARTICLE_EMIT_FLOATS: u64 = 23;
 
 impl ParticleFloats {
@@ -869,7 +867,7 @@ impl ParticleFloats {
     }
 }
 
-/// /12 (render-stream-12.md "The emit list"): one accepted `particles_emit` call of the
+/// /12 (render-stream.md "Particles"): one accepted `particles_emit` call of the
 /// transaction just accepted ([`crate::validate::Validator::particle_emits`]).
 #[derive(Clone, PartialEq, Debug)]
 pub struct ParticleEmit {
@@ -902,7 +900,7 @@ impl ParticleEmit {
     }
 }
 
-/// /12 (render-stream-12.md "The `particle_process_material` builtin"):
+/// /12 (render-stream.md "Particles"):
 /// `ParticleProcessMaterial::MaterialKey` spelled out. Lists hold the set bits in enum order.
 #[derive(Clone, PartialEq, Debug)]
 pub struct ProcessBuiltin {
@@ -949,9 +947,9 @@ pub struct Shader {
     pub source: Option<ShaderSource>,
     pub hash: Option<Hash>,
     pub payload_bytes: i64,
-    /// A `canvas_item_material` builtin (render-stream-5.md D4).
+    /// A `canvas_item_material` builtin.
     pub builtin: Option<Builtin>,
-    /// /12: a `particle_process_material` builtin (render-stream-12.md); never set together with
+    /// /12: a `particle_process_material` builtin; never set together with
     /// `builtin`.
     pub process: Option<ProcessBuiltin>,
     pub uses: Vec<ShaderUse>,
@@ -1044,7 +1042,7 @@ pub struct UnknownItems {
     pub unknown_calls: i64,
 }
 
-/// /16 (render-stream-16.md "Viewport entry"): one `canvases` row of a viewport entry.
+/// /16 (render-stream.md "Non-root viewports"): one `canvases` row of a viewport entry.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ViewportCanvas {
     pub canvas: Id,
@@ -1052,7 +1050,7 @@ pub struct ViewportCanvas {
     pub sublayer: i64,
 }
 
-/// /16 (render-stream-16.md "The viewport table"): one resolved non-root viewport, the entry's
+/// /16 (render-stream.md "Non-root viewports"): one resolved non-root viewport, the entry's
 /// JSON fields in wire order (without `f`) plus its `viewport_f32` floats.
 #[derive(Clone, PartialEq, Debug)]
 pub struct ViewportSurface {
@@ -1086,7 +1084,7 @@ pub struct ViewportSurface {
 }
 
 impl ViewportSurface {
-    /// Bitwise equality of the floats (render-stream-16.md "Patches": compared by bit pattern).
+    /// Bitwise equality of the floats.
     pub fn floats_bits_eq(&self, o: &ViewportSurface) -> bool {
         let b = |x: &[f32], y: &[f32]| {
             x.len() == y.len() && x.iter().zip(y).all(|(a, b)| a.to_bits() == b.to_bits())
@@ -1124,11 +1122,11 @@ pub struct ResolvedState {
     pub meshes: IdTable<Mesh>,
     pub shaders: IdTable<Shader>,
     pub materials: IdTable<Material>,
-    /// /11 (render-stream-11.md "As built (PM1)"): empty below /11.
+    /// /11: empty below /11.
     pub multimeshes: IdTable<Multimesh>,
-    /// /12 (render-stream-12.md "Particles table"): empty below /12.
+    /// /12 (render-stream.md "Particles"): empty below /12.
     pub particles: IdTable<Particles>,
-    /// /16 (render-stream-16.md "The viewport table"): empty below /16. Receivers ignore it so far.
+    /// /16 (render-stream.md "Non-root viewports"): empty below /16. Receivers ignore it so far.
     pub viewports: IdTable<ViewportSurface>,
 }
 

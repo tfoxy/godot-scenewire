@@ -115,17 +115,6 @@ while [ $# -gt 0 ]; do
 		export GATE7_CREDIT_WINDOW="$2"
 		shift 2
 		;;
-	--manifest-hello)
-		# G7z (Q11 manifest-matches-hello): every live receiver's /7 hello carries the sha256 of
-		# its kind's protocol/features/render-stream-7/<kind>.json (below).
-		MANIFEST_HELLO=1
-		shift
-		;;
-	--manifest-features)
-		# G8z: which protocol/features/render-stream-<N>/ the hellos' sha256 comes from (7|8).
-		MANIFEST_FEATURES="${2:-}"
-		shift 2
-		;;
 	--rs-build)
 		RS_BUILD="${2:-}"
 		shift 2
@@ -159,12 +148,6 @@ while [ $# -gt 0 ]; do
 done
 # G7wd (fork F1 resolved): a live run is at credit window 2 unless --credit-window 1 says otherwise.
 [ "$LIVE" = 1 ] && export GATE7_CREDIT_WINDOW="${GATE7_CREDIT_WINDOW:-2}"
-if [ "${MANIFEST_HELLO:-0}" = 1 ]; then
-	f="$EXPERIMENT_DIR/protocol/features/render-stream-${MANIFEST_FEATURES:-7}/native.json"
-	[ -f "$f" ] || { echo "run-gate7: --manifest-hello: $f missing" >&2; exit 2; }
-	export GATE7_MANIFEST_SHA256_NATIVE
-	GATE7_MANIFEST_SHA256_NATIVE="$(sha256sum "$f" | cut -d' ' -f1)"
-fi
 
 tool() {
 	(cd "$REPO_ROOT" && mise exec -- pnpm exec tsx --conditions=development "$SCRIPT_DIR/gate7-phone-tool.ts" "$@")

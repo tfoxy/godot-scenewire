@@ -1,6 +1,6 @@
 # Viewport surfaces fixture (`viewport-scene`, gate 8 group `g8vp`)
 
-The fixture for render-stream/16's viewport surfaces (`protocol/render-stream-16.md`): non-root
+The fixture for [viewport surfaces](../../protocol/render-stream.md#non-root-viewports): non-root
 viewports, their `viewport` textures and the `proxy` textures that show them. One scene,
 `viewport_scene.tscn`, is run two ways by the same loader autoload, so a capture that adopted the
 viewports at a late arm (`late`) can be compared with one that saw every viewport created (`born`).

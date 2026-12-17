@@ -574,7 +574,7 @@ class DrawFences {
   }
 }
 
-/** The ack the host's credit waits on (render-stream-1.md hello `credit_stage`). */
+/** The ack the host's credit waits on selected by the hello’s `credit_stage`. */
 export type CreditStage = "submitted" | "applied";
 /** Where a ready transaction is applied. */
 export type ApplyOn = "frame" | "message";

@@ -1,4 +1,4 @@
-; Gate 8 g8vp fixture (render-stream-16.md viewport surfaces): one scene, viewport_scene.tscn, run
+; Gate 8 g8vp fixture: one scene, viewport_scene.tscn, run
 ; `born` (res://born.tscn instantiates it after the capture armed) and `late` (the main scene,
 ; built while the capture waits in standby, armed through the capture's API at frame K). Synthetic
 ; content only; see README.md.

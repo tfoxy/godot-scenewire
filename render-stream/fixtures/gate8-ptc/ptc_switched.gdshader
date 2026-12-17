@@ -1,4 +1,4 @@
-// Gate 8 ptc's uniform-switched process shader (PSE, render-stream-12.md "As built (PSE)").
+// Gate 8 ptc's uniform-switched process shader (PSE).
 // Stock 4.5.1's ParticleProcessMaterial code for a 2D emitter (the key gate8-ptc's process
 // materials have: disable_z, attractors on, no texture), with two of MaterialKey's fields made
 // uniforms, as a shader shared by every key would keep them: `emission_shape` (sphere or box) and

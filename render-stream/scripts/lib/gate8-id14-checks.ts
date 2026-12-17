@@ -1,4 +1,4 @@
-// Gate 8 g8id14's checks (ID3, protocol/render-stream-14.md): item_meta v2 (`instance_id`, `mouse_filter`, re-stamped rows) on fixtures/tag-scene's
+// Gate 8 g8id14's checks (ID3): item_meta v2 (`instance_id`, `mouse_filter`, re-stamped rows) on fixtures/tag-scene's
 // RS_FIXTURE_TAG_V2 variant and the pure path on capture-scale and gate6-scene, judged on
 // run-gate8.sh run_g8id14's legs (under g8id14/):
 //
@@ -48,7 +48,7 @@ import {
 } from "./render-stream-2";
 import { RS_CORE_CHECK } from "./rs-core-tool";
 
-type Version = 14 | 24;
+type Version = 24;
 export const ID_REQUEST: ItemMetaRequest = {
   fields: ["class", "script", "scene", "path", "instance_id", "mouse_filter"],
   groups: ["rs_hand", "rs_text", "rs_none"],
@@ -705,7 +705,7 @@ function txsOf(path: string): Map<number, Tx> {
   if (!existsSync(path)) return out;
   const split = splitRecords(new Uint8Array(readFileSync(path)), 24);
   if (split.errors.length > 0) return out;
-  const plain = rs13PlainRecords(split.records, 24);
+  const plain = rs13PlainRecords(split.records);
   const frameOfSeq = new Map<number, number>();
   for (const rec of plain) {
     const m = metaOf(rec.bytes);
@@ -824,7 +824,7 @@ export function sharedProblems(leg: string): {
     problems.push("A and B have no item_meta record over the same range");
   // A and B against C: credit/ack arrival can put a viewer one transaction ahead even after
   // the hello barrier. seq, base_seq, envelope_seq and coding/predictor history are connection-local
-  // (render-stream-11.md "Sharing"). Compare common frames and base frames un-predicted,
+  //. Compare common frames and base frames un-predicted,
   // with seq/base_seq zeroed; still check raw and coded bytes when the seqs also agree.
   const ac = sameTransactions(join(leg, "a"), join(leg, "c"), "A/C");
   const bc = sameTransactions(join(leg, "b"), join(leg, "c"), "B/C");

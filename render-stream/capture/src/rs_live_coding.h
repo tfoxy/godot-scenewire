@@ -1,5 +1,4 @@
-// render-stream/11's live transport coding (W11t; protocol/render-stream-11.md "Transport:
-// base-prefix zstd" and "As built (W11t)"): the host half, over the vendored zstd 1.5.7
+// render-stream/11's live transport coding (W11t): the host half, over the vendored zstd 1.5.7
 // (capture/vendor/PROVENANCE.md). The receivers' half is rs-core's `coding` module.
 //
 // A /11 connection whose hello offered `live_coding` and whose host accepted a coding gets every

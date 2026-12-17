@@ -627,7 +627,7 @@ export async function runG8kp(
     checks.push(
       check(
         "block-exact",
-        "G8kp (D1 passthrough, render-stream-9.md \"Texture payload\"): every fixture texture whose .ctex holds a block format the host decodes (DXT1/5, BPTC, RGTC, ETC2, ASTC) carries exactly one `block` variant whose payload is that .ctex's own block bytes as GRT1 (hash, format, size and the store file equal the oracle's <name>.<family>.block.grt1), beside an unchanged `decoded` base (the oracle's decoded hash); the lossless control and engine textures carry none",
+        "G8kp (D1 passthrough, render-stream.md \"Texture payload\"): every fixture texture whose .ctex holds a block format the host decodes (DXT1/5, BPTC, RGTC, ETC2, ASTC) carries exactly one `block` variant whose payload is that .ctex's own block bytes as GRT1 (hash, format, size and the store file equal the oracle's <name>.<family>.block.grt1), beside an unchanged `decoded` base (the oracle's decoded hash); the lossless control and engine textures carry none",
         ran("capture") && ran("oracle") ? [...new Set(problems)] : null,
         `${blocks} block variants exact, ${plain} non-block textures without variants`,
         "g8kp/capture",

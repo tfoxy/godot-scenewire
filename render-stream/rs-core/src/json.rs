@@ -1,4 +1,4 @@
-//! A strict, fast JSON reader for render-stream meta text (render-stream-0.md "Canonical JSON").
+//! A strict, fast JSON reader for render-stream meta text (render-stream.md "Magic and framing").
 //!
 //! It parses the full JSON grammar exactly as `JSON.parse` accepts it, into an arena of nodes
 //! (no `HashMap`, no per-key `String`): a string is a slice of the source unless it carries an

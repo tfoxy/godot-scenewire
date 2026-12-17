@@ -51,7 +51,7 @@ bool double_vectors_equal_bits(const std::vector<double> &a, const std::vector<d
   return true;
 }
 
-// render-stream-5.md "Material table"/"Item": every JSON field of a <param> participates, plus
+// render-stream.md "Shaders and materials": every JSON field of a <param> participates, plus
 // its floats (bit-exact).
 bool param_equal(const Param &a, const Param &b) {
   if (a.name != b.name || a.type != b.type || a.n != b.n || a.has_tex != b.has_tex) {
@@ -80,7 +80,7 @@ bool params_equal(const SharedVector<Param> &a, const SharedVector<Param> &b) {
   return a.shares(b) || params_equal(a.vector(), b.vector());
 }
 
-// render-stream-1.md "Patch transactions", unchanged at /2: "An entry differs when any JSON
+// render-stream.md "Transaction record", unchanged at /2: "An entry differs when any JSON
 // value or any of its block floats differs; floats compare by their 32-bit pattern. `commands`
 // do not take part in the comparison; `content_version` stands for them." texture_filter/
 // texture_repeat are new JSON fields that participate like any other.
@@ -146,12 +146,12 @@ bool canvas_state_equal(const CanvasState &a, const CanvasState &b) {
   if (a.origin != b.origin || a.role != b.role || a.attached != b.attached || a.items != b.items) {
     return false;
   }
-  // new at /6: layer/sublayer participate too (render-stream-6.md "Canvas"); every pre-/6
+  // new at /6: layer/sublayer participate too (render-stream.md "Canvases and items"); every pre-/6
   // CanvasState leaves them at the default (0, 0), so this is a no-op for /2-/5 comparisons.
   if (a.layer != b.layer || a.sublayer != b.sublayer) {
     return false;
   }
-  // new at /5: canvas modulate participates too (render-stream-5.md "Canvas"); every pre-/5
+  // new at /5: canvas modulate participates too (render-stream.md "Canvases and items"); every pre-/5
   // CanvasState leaves it at the default kWhite, so this is a no-op for /2-/4 comparisons.
   return arrays_equal_bits(a.xform, b.xform) && arrays_equal_bits(a.modulate, b.modulate);
 }
@@ -166,7 +166,7 @@ bool canvas_texture_info_equal(const CanvasTextureInfo &a, const CanvasTextureIn
   return a.filter == b.filter && a.repeat == b.repeat;
 }
 
-// render-stream-2.md "Full and patch transactions": "Its `textures` lists exactly the entries
+// render-stream.md "Transaction record": "Its `textures` lists exactly the entries
 // that are new or differ in any JSON value." Textures carry no floats and no content_version
 // exemption, so every field participates.
 //
@@ -180,7 +180,7 @@ bool mesh_surface_equal(const MeshSurface &a, const MeshSurface &b) {
          a.format == b.format && a.vertex_count == b.vertex_count && a.index_count == b.index_count;
 }
 
-// render-stream-11.md "Mesh entry": a mesh whose surfaces travel as bodies (`ok`, flagged, with at
+// render-stream.md "Meshes": a mesh whose surfaces travel as bodies (`ok`, flagged, with at
 // least one surface).
 bool is_dynamic_mesh(const MeshEntry &m) {
   return m.dynamic && m.status == MeshStatus::Ok && !m.surfaces.empty();
@@ -201,7 +201,7 @@ bool same_mesh_shape(const MeshEntry &a, const MeshEntry &b) {
   return true;
 }
 
-// render-stream-11.md "Mesh entry" and "Capture policy" (the serial rule): a /11 patch entry for a
+// render-stream.md "Meshes" (the serial rule): a /11 patch entry for a
 // dynamic mesh sends its bodies (u8 non-null) unless the base's entry was already dynamic, with the
 // same surface count and shape fields, and the same content serial. A function of (B, T) alone.
 bool mesh_bodies_needed(const MeshEntry *base, const MeshEntry &cur) {
@@ -227,7 +227,7 @@ bool unsupported_equal(const std::vector<UnsupportedRef> &a, const std::vector<U
   return true;
 }
 
-// render-stream-4.md "Mesh table": "exactly the texture table's full/patch/resolve semantics",
+// render-stream.md "Meshes": "exactly the texture table's full/patch/resolve semantics",
 // so every JSON field participates (no content_version-style exemption, same as textures).
 //
 // A changed dynamic mesh body puts the mesh in the patch.
@@ -262,7 +262,7 @@ bool mesh_entry_equal(const MeshEntry &a, const MeshEntry &b) {
   return true;
 }
 
-// PM1 (render-stream-11.md "As built (PM1)" rule 9): a patch lists a multimesh entry that differs
+// PM1: a patch lists a multimesh entry that differs
 // in any JSON value other than the two offsets -- its custom AABB floats included (by bit
 // pattern), its buffer not (rule 3 decides that from the serials).
 bool multimesh_entry_equal(const MultimeshEntry &a, const MultimeshEntry &b) {
@@ -292,7 +292,7 @@ bool multimesh_buffer_needed(const MultimeshEntry *base, const MultimeshEntry &c
 
 const char kAddMultimeshOp[] = "canvas_item_add_multimesh";
 
-// render-stream-16.md "Patches": a patch lists a viewport entry that is new or differs from the
+// a patch lists a viewport entry that is new or differs from the
 // base's in any JSON value (`f` is derived, not stored) or any of its floats, by bit pattern.
 bool viewport_entry_equal(const ViewportEntry &a, const ViewportEntry &b) {
   if (a.id != b.id || a.origin != b.origin || a.has_parent != b.has_parent ||
@@ -320,7 +320,7 @@ bool viewport_entry_equal(const ViewportEntry &a, const ViewportEntry &b) {
   return true;
 }
 
-// PM5 (render-stream-12.md "Particles table"): a patch lists an entry whose JSON fields or floats
+// PM5 (render-stream.md "Particles"): a patch lists an entry whose JSON fields or floats
 // (by bit pattern) differ from the base's.
 bool particles_entry_equal(const ParticlesEntry &a, const ParticlesEntry &b) {
   if (a.status != b.status || a.has_reason != b.has_reason ||
@@ -361,7 +361,7 @@ void append_emits(const std::shared_ptr<const EmitTail> &tail, std::uint64_t aft
   }
 }
 
-// render-stream-5.md "Shader table"/"Material table": exactly the texture/mesh table's full,
+// render-stream.md "Shaders and materials": exactly the texture/mesh table's full,
 // patch and resolve semantics, so every JSON field participates.
 bool default_texture_ref_equal(const DefaultTextureRef &a, const DefaultTextureRef &b) {
   return a.name == b.name && a.index == b.index && a.tex == b.tex;
@@ -545,7 +545,7 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   t.particles = cur.particles;
   append_emits(cur.emit_tail, cur.frame - 1, cur.frame, &t.particle_emits);
   t.perturb_seed = meta.perturb_seed;
-  t.viewports = cur.viewports;  // render-stream-16.md: a full lists every entry, no removed
+  t.viewports = cur.viewports;  // a full lists every entry, no removed
   t.items.reserve(cur.items.size());
   for (const ItemState &item : cur.items) {
     t.items.push_back(full_entry(item));
@@ -765,7 +765,7 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
     }
   }
 
-  // PM5 (render-stream-12.md "Publication", "The emit list"): the entries new or differing
+  // PM5 ("The emit list"): the entries new or differing
   // since the base, the base ids the target no longer names, and the emits made in host frames
   // (B, T] that the target's tail still holds.
   t.perturb_seed = meta.perturb_seed;
@@ -784,7 +784,7 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
   append_emits(cur.emit_tail, base.frame, cur.frame, &t.particle_emits);
 
   if (!cur.viewports.empty() || !base.viewports.empty()) {
-    // render-stream-16.md "Patches": the entries new or differing since the base, and the base ids
+    // the entries new or differing since the base, and the base ids
     // the target no longer names.
     const IdIndex<ViewportEntry> base_vps(base.viewports);
     const IdIndex<ViewportEntry> cur_vps(cur.viewports);
@@ -947,7 +947,7 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
     (void)id;
     out.particles.push_back(p);
   }
-  // render-stream-16.md "Patches": base minus the removed ids, each listed entry replacing or
+  // base minus the removed ids, each listed entry replacing or
   // inserting.
   std::map<std::uint32_t, ViewportEntry> vps;
   for (const ViewportEntry &v : base.viewports) {

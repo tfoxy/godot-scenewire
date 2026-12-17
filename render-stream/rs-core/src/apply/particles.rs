@@ -1,4 +1,4 @@
-//! PM6b (render-stream-12.md "As built (PM6b)"): GSW's half of /12 GPU particles.
+//! PM6b: GSW's half of /12 GPU particles.
 //!
 //! GSW simulates each emitter itself (`packages/effects` `GodotGpuEmitter`, the shell's
 //! `particles.ts`): this module is what the applier and the shell share.
@@ -49,8 +49,7 @@ pub struct ParticleBuffers {
     serial: u64,
     pub described: Described,
     /// Evidence since the session began: buffers set, emitters first held and dropped, the wire's
-    /// emits consumed (gl_compatibility's `particles_emit` is a no-op: render-stream-12.md "As
-    /// built (PM6a)" rule 10) and, under the receiver sabotage `ignore-particle-emits`, dropped.
+    /// emits consumed (gl_compatibility's `particles_emit` is a no-op) and, under the receiver sabotage `ignore-particle-emits`, dropped.
     pub sets_total: u64,
     pub created_total: u64,
     pub freed_total: u64,
@@ -217,7 +216,7 @@ fn append_curve(px: &super::payloads::TexturePixels, out: &mut Vec<f32>) {
 /// and whether its shader code's switch declarations were known.
 type MaterialKey = (i64, usize, i64, bool);
 
-/// PSE (render-stream-12.md "As built (PSE)"): the `particle_process_material` key fields a
+/// PSE: the `particle_process_material` key fields a
 /// uniform-switched process shader reads from a uniform, by the uniform's name. Stock 4.5.1
 /// generates one shader per `MaterialKey`, with each field compiled in, so every material on a
 /// shader has the shader's key (the capture's builtin). A process shader may instead keep the
@@ -483,8 +482,8 @@ fn simulated(state: &ResolvedState) -> Vec<Id> {
 }
 
 /// The shell's sync message, or an empty string when nothing changed since the last call:
-/// `{"ids":[..], "emitters":[..], "materials":[..]}` (render-stream-12.md "As built (PM6b)").
-/// PFB (render-stream-12.md "As built (PFB)"): whether a host rendering with
+/// `{"ids":[..], "emitters":[..], "materials":[..]}`.
+/// PFB: whether a host rendering with
 /// `engine.rendering_method` uploads a particles material's colour uniforms in linear space.
 /// RendererRD (`forward_plus`, `mobile`) fills a particles material's uniform buffer with
 /// `p_use_linear_color` true unconditionally (particles_storage.cpp:1768): a `Color` value

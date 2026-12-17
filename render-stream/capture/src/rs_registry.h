@@ -308,7 +308,7 @@ struct RegistryTextureRecord {
 };
 void registry_note_texture_create(std::uint64_t rid, const RegistryTextureFacts &facts, bool released);
 void registry_note_texture_path(std::uint64_t rid, RegistryValue path);
-// render-stream-15.md "Size override": the logical size of a registered texture (a value outside
+// render-stream.md "Textures and variants": the logical size of a registered texture (a value outside
 // 1..16384 changes nothing, as GLES3 refuses it). It survives updates; a replace hands the target
 // the source's (texture_storage.cpp copies the struct).
 void registry_note_texture_size_override(std::uint64_t rid, std::int32_t width,

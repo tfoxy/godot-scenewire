@@ -314,22 +314,6 @@ They are not Darwin capability checks. The macOS selection reviews those targets
 
 ## Wire specs
 
-Each version extends the one before it; a receiver states the versions it speaks in its hello.
-
-| Spec                                             | Adds                                                                                                              |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| [render-stream-0](protocol/render-stream-0.md)   | Record framing, the session, transactions of canvas items and their draw commands.                                |
-| [render-stream-1](protocol/render-stream-1.md)   | Retained state with full and patch encodings, and the live WebSocket transport with acks and credit.              |
-| [render-stream-2](protocol/render-stream-2.md)   | Content-addressed texture payloads, the out-of-band resource store and HTTP payload GETs.                         |
-| [render-stream-3](protocol/render-stream-3.md)   | MSDF text draws.                                                                                                  |
-| [render-stream-4](protocol/render-stream-4.md)   | Immediate geometry ops, transforms and clip-ignore inside items, and meshes.                                      |
-| [render-stream-5](protocol/render-stream-5.md)   | Shaders and materials, instance parameters and canvas modulate.                                                   |
-| [render-stream-6](protocol/render-stream-6.md)   | Presentation size and stretch, and canvas layers.                                                                 |
-| [render-stream-7](protocol/render-stream-7.md)   | Browser live transport: hello with token, credit window and feature manifest (live only).                         |
-| [render-stream-8](protocol/render-stream-8.md)   | Late-join adoption, host-decoded block-compressed and float texture payloads.                                     |
-| [render-stream-9](protocol/render-stream-9.md)   | Texture delivery variants (`decoded`, `block`, KTX2 `uastc`) and the delivery hello keys.                         |
-| [render-stream-10](protocol/render-stream-10.md) | Canvas-group mode and copy-to-backbuffer item state.                                                              |
-| [render-stream-11](protocol/render-stream-11.md) | Pruned carried set, dynamic mesh surfaces by id, stable content versions, multimesh, live message coding.         |
-| [render-stream-12](protocol/render-stream-12.md) | Particle emitters (the receiver simulates them), and headless defaults for CanvasTexture and particle identities. |
-| [render-stream-13](protocol/render-stream-13.md) | A second syntax for `/12`'s model: binary transaction records and predicted mesh/multimesh blocks.                |
-| [render-stream-14](protocol/render-stream-14.md) | Item metadata v2 identity.                                                                                        |
+[render-stream/24](protocol/render-stream.md) specifies the canvas stream, including recording
+framing, live transport, resource delivery and feature negotiation. The host and receivers use
+this version. [Audio](protocol/render-stream-audio-1.md) has its own wire spec.

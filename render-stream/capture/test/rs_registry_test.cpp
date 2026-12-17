@@ -653,7 +653,7 @@ int main() {
 
   // Texture records preserve creation facts independently of content edits and paths.
   {
-    // render-stream-15.md "Size override": kept for a late arm; survives an update; a replace
+    // render-stream.md "Textures and variants": kept for a late arm; survives an update; a replace
     // hands the target the source's; a re-create, a free or GLES3's refused values reset or skip.
     registry_configure(true, RegistryFault::None);
     const RegistryTextureFacts facts{3368, 2048, 17, false, true};

@@ -26,8 +26,8 @@ inline void log_line(const std::string &text) {
   std::fflush(stdout);
 }
 
-// A command that names a texture-table entry through `tex` (render-stream-2.md "Commands";
-// render-stream-3.md "Command" adds the msdf region; render-stream-4.md "Command" the /4 ops
+// A command that names a texture-table entry through `tex` (render-stream.md "Draw commands";
+// render-stream.md "Draw commands" adds the msdf region; render-stream.md "Draw commands" the /4 ops
 // that carry `tex`, add_mesh included since G5e).
 inline bool names_texture(const Command &command) {
   switch (command.kind) {
@@ -105,7 +105,7 @@ inline void Mirror::retire_texture(std::uint32_t id) {
   // D11: a tombstone keeps its id and version; a receiver draws its commands with RID().
   texture.status = TextureStatus::Freed;
   texture.has_reason = false;
-  // render-stream-2.md "Texture" field table: a freed canvas entry's `canvas` is null on the wire,
+  // render-stream.md "Textures and variants" field table: a freed canvas entry's `canvas` is null on the wire,
   // so its tombstone names no diffuse. Drop the link too: the derived unsupported-texture rule and
   // tombstone retention read only what a receiver can see.
   texture.has_diffuse = false;
@@ -125,7 +125,7 @@ inline bool Mirror::resolve_pending(Texture *texture) {
     return false;  // the content changed meanwhile: the version already moved past the pending one
   }
   if (texture->kind == TextureKind::Image && texture->status == TextureStatus::Ok) {
-    texture->version += 1;  // render-stream-9.md: the recovery from delivery-pending is a new version
+    texture->version += 1;  // the recovery from delivery-pending is a new version
     return true;
   }
   return false;

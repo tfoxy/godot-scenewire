@@ -27,7 +27,7 @@ extends Node2D
 ##   RS_SCALE_MOVERS [100]        items whose transform changes every frame
 ##   RS_SCALE_REDRAWS [0]         drawing items cleared and re-recorded with identical commands every
 ##                                frame (round robin), as a game's CanvasItems redraw unchanged (W11b,
-##                                render-stream-11.md "Warm wire budget": STS2 redraws ~170 a frame)
+##                                STS2 redraws ~170 a frame)
 ##   RS_SCALE_REDRAW_VARY [0]     of those redraws, how many a frame record one float different from
 ##                                the item's last recording (its first add_rect's height toggles by
 ##                                0.5; needs RS_SCALE_CMDS >= 1): HC2's re-record that is a change

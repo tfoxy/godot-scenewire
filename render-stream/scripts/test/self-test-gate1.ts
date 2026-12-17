@@ -806,7 +806,7 @@ const G1E_TIE_FRAMES = [S + N * 11, S + N * 12];
  * will do, as long as the full and patch receivers agree. */
 const rsCallsOf = (seq: number): number => (seq * 7) % 13;
 
-/** A receiver's state dump: the resolved state in render-stream-2.md's key order. */
+/** A receiver's state dump: the resolved state in wire key order. */
 function resolvedState(summary: RecordingSummary, seq: number): unknown {
   const t = summary.transactions.find((x) => x.meta.seq === seq)?.meta;
   return t && resolvedStateOf(t);

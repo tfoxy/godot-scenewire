@@ -503,7 +503,7 @@ export function checkNoDrawIndexTies(full: RecordingSummary): {
   return {
     check: check(
       "no-draw-index-ties",
-      "the capture recording has no draw-index tie whose members' paint footprints overlap (render-stream-0.md invariant 9, G1b2's harmless rule); harmless ties are reported",
+      "the capture recording has no draw-index tie whose members' paint footprints overlap (G1b2's harmless rule); harmless ties are reported",
       problems,
       ties.length === 0
         ? "no draw-index ties"
@@ -891,7 +891,7 @@ export function checkClipStateInvariants(
 export function derivedOwnerTable(
   expected: Gate3Expected,
   /** a transaction's resolved meta, or (G3b) a receiver-patch state dump: both carry
-   * render-stream-2.md's resolved `canvases`/`items` shape directly. */
+   * the resolved `canvases`/`items` shape directly. */
   tx: DeriveInput,
   names: NameMap,
   cullMask?: number,
@@ -911,7 +911,7 @@ export function derivedOwnerTable(
 }
 
 /** G3b: `receiver-patch`'s resolved state dumps (RS_RECEIVER_STATE_SEQS, `state/seq-<n>.json`),
- * which carry render-stream-2.md's resolved `canvases`/`items` shape directly -- the same shape
+ * which carry the resolved `canvases`/`items` shape directly -- the same shape
  * `deriveClipRects` takes from a recording's transaction meta. `names` and `cullMask` are the
  * capture's own (G3b: wire ids are never renamed end to end). */
 export interface ReceiverPatchClipInput {

@@ -24,7 +24,7 @@ extends Node
 ##                                (reading from it counts as a fetch)
 ##   RS_RECEIVER_FETCH_TIMEOUT_MS live: a GET not complete this many
 ##                                ms after it was issued is resource-unavailable (default 10000)
-##   RS_RECEIVER_ACCEPT_ENCODING  G8kz (render-stream-2.md "HTTP (live)"): the Accept-Encoding a native
+##   RS_RECEIVER_ACCEPT_ENCODING  G8kz (render-stream.md "Out-of-band resources"): the Accept-Encoding a native
 ##                                receiver sends on payload GETs: auto (default, "zstd, gzip"),
 ##                                zstd, gzip, or off (no header: identity bodies). A coded body is
 ##                                decoded here and verified after decoding
@@ -206,7 +206,7 @@ extends Node
 ## fetches of GRP1 payloads with kind "shader", `unsupported` gaining the receiver's own
 ## shader-withheld entries; state dumps of a /5 stream gain the canvases' `modulate`, the items'
 ## `material`, `use_parent_material` and `instance_params`, and the `shaders` and `materials`
-## tables, all in render-stream-5.md's resolved shapes and key order.
+## tables, all in their resolved shapes and key order.
 ## render-stream-receiver-applied/6: /5's shape; `viewport` gains
 ## presentation_size, window_size, oversampling, presentation_check (ok | mismatch |
 ## skipped-headless) and stretch_applied; each transaction's `resources` (and resources_summary)
@@ -255,7 +255,7 @@ const SCHEMA: String = "render-stream-receiver-applied/7"
 const EXIT_OK: int = 0
 const EXIT_USAGE: int = 2
 const EXIT_REPLAY_FAILURE: int = 3
-# render-stream-13.md "Decoding and check order": the /13 codes a live receiver resyncs on (reason
+# render-stream.md "Limits and validation": the /13 codes a live receiver resyncs on (reason
 # `coding`): predict-check (W13d) and the zero-run codes (W13r).
 const _PREDICT_ERROR_CODES: Array[String] = ["predict-check", "zr-length", "zr-noncanonical"]
 ## RS_RECEIVER_SABOTAGE's accepted values.
@@ -264,7 +264,7 @@ const SABOTAGES: Array[String] = ["reupload", "ignore-cache", "wrong-http-token"
 const MATERIAL_COUNTERS: Array[String] = ["shaders_created", "shader_code_sets", "shader_payload_fetches", "materials_created", "param_sets", "instance_param_sets"]
 ## The three per-transaction `resources` counters render-stream-receiver-applied/6 adds (G6b).
 const CANVAS_COUNTERS: Array[String] = ["canvases_created", "canvas_attach", "canvas_stacking_sets"]
-## CG1 (render-stream-10.md "Receivers"): the core's canvas_item_set_canvas_group_mode and
+## CG1: the core's canvas_item_set_canvas_group_mode and
 ## canvas_item_set_copy_to_backbuffer calls, in each transaction's `resources` and in
 ## resources_summary of a /10 stream only (every older report keeps its shape).
 const BACKBUFFER_COUNTERS: Array[String] = ["canvas_group_sets", "backbuffer_copy_sets"]
@@ -460,7 +460,7 @@ var _coding_resyncs: int = 0
 ## `_coding_resyncs`, as they are W11t's `coding` resyncs).
 var _predict_resyncs: int = 0
 var _coding_reports: Array[Dictionary] = []
-## W11d (render-stream-11.md "Receiver retention"): the /11 store evidence, over the whole replay
+## W11d (render-stream.md "Resource record"): the /11 store evidence, over the whole replay
 ## (bounded; per transaction only under a full log): the most memory entries after an apply, the
 ## most beyond |names(S)| + |C|, and the hashes released.
 var _w11: Dictionary = {}
@@ -760,7 +760,7 @@ func _open_cache() -> bool:
 	return true
 
 
-## A resource record (render-stream-2.md "Resource record"), already verified by the core:
+## A resource record (render-stream.md "Resource record"), already verified by the core:
 ## its payload goes to memory. Returns false after failing the replay.
 func _receive_resource(record: Dictionary) -> bool:
 	var meta: Dictionary = record["meta"]
@@ -942,7 +942,7 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 		_w11_init()
 		_w11["dynamic_undrawn"] = RsWire.as_int(_w11["dynamic_undrawn"]) + RsWire.as_int(mesh_resources["meshes_dynamic_undrawn"])
 	if stats.has("multimesh_resources") or stats.has("multimesh_commands_undrawn"):
-		# PM2 (render-stream-11.md "As built (PM2)"): the /11 multimesh calls this apply made, summed
+		# PM2: the /11 multimesh calls this apply made, summed
 		# (the stats carry the key only when one is non-zero); `undrawn` is the pre-PM2 count.
 		_w11_init()
 		var mm_totals: Dictionary = _w11.get("multimesh", {})
@@ -953,13 +953,13 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 			mm_totals["undrawn"] = RsWire.as_int(mm_totals.get("undrawn", 0)) + RsWire.as_int(stats["multimesh_commands_undrawn"])
 		_w11["multimesh"] = mm_totals
 	if stats.has("particles_commands_undrawn"):
-		# PM5 (render-stream-12.md "Receivers"): the /12 add_particles commands this apply left
+		# PM5: the /12 add_particles commands this apply left
 		# undrawn until PM6, summed (the stats carry the key only when non-zero, so a stream without
 		# particles has no `particles_undrawn` in report.w11).
 		_w11_init()
 		_w11["particles_undrawn"] = RsWire.as_int(_w11.get("particles_undrawn", 0)) + RsWire.as_int(stats["particles_commands_undrawn"])
 	if stats.has("particles_resources"):
-		# PM6a (render-stream-12.md "As built (PM6a)"): the /12 emitter calls this apply made,
+		# PM6a: the /12 emitter calls this apply made,
 		# summed into report.w11.particles (the stats carry the key only when one is non-zero).
 		_w11_init()
 		var pt_totals: Dictionary = _w11.get("particles", {})
@@ -1057,7 +1057,7 @@ func _begin_session(accepted: Dictionary) -> bool:
 	_stream_report["stream_id"] = stream_meta["stream_id"]
 	_stream_report["connection"] = stream_meta["connection"]
 	if _live:
-		# G7l: the window the host granted (render-stream-7.md "Session": publication.credit_window).
+		# G7l: the window the host granted (render-stream.md "Session record": publication.credit_window).
 		var publication: Dictionary = meta["publication"]
 		var receiver_block: Dictionary = _report["receiver"]
 		receiver_block["credit_window"] = RsWire.as_int(publication["credit_window"])
@@ -1317,8 +1317,7 @@ func _process(_delta: float) -> void:
 		"tween", "flipbook":
 			pass  # Native clients never request evaluation.
 		"hint":
-			# A /15 resource_hint or resource_unhint: advisory (render-stream-15.md "Resource
-			# hints"); this receiver never prefetches, so nothing to apply.
+			# A /15 resource_hint or resource_unhint: advisory (render-stream.md "Resource hint and unhint records"); this receiver never prefetches, so nothing to apply.
 			pass
 		"end":
 			_finish()
@@ -1427,7 +1426,7 @@ func _log_memory(seq: int) -> void:
 		_applier.resident_meshes()])
 
 
-## Writes state/<name>.json: the resolved state just applied, in render-stream-2.md's resolved
+## Writes state/<name>.json: the resolved state just applied, in resolved
 ## `state` shape and key order (the core's). Returns false (after failing the replay) when it
 ## cannot write.
 func _dump_state(seq: int) -> bool:
@@ -2045,7 +2044,7 @@ func _drain_packets() -> void:
 			_fail(_last_seq_or_null(), "host-error", detail)
 			return
 		if _coding_on:
-			# W11d (render-stream-11.md "As built (W11t)" 7, 10): decoded before anything parses it.
+			# W11d: decoded before anything parses it.
 			var code: int = _applier.coding_decode(data)
 			if code == 0:
 				continue  # a based transaction the decoder skips until the resync's full: no accept, no ack
@@ -2162,7 +2161,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 		if kind == "transaction" or kind == "":
 			seq = RsWire.as_int(meta["seq"]) if RsWire.is_int(meta.get("seq")) else expected_seq
 		if RsWire.code_of(errors[0]) in _PREDICT_ERROR_CODES and seq != null:
-			# W13d (render-stream-13.md "Decoding and check order"): the reconstructed blocks
+			# W13d (render-stream.md "Limits and validation"): the reconstructed blocks
 			# missed `predict_check` (W13r: or a block's zero runs failed), so the core applied
 			# nothing; resync as W11t's coding does (reason `coding`), and the core holds every
 			# patch until the full transaction.
@@ -2184,7 +2183,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 		return
 	match kind:
 		"resource":
-			# Inline payloads (render-stream-2.md "Live transport"): kept for the transactions that
+			# Inline payloads: kept for the transactions that
 			# follow; no ack.
 			_receive_resource(record)
 		"transaction":
@@ -2212,7 +2211,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 			pass
 		"hint":
 			# A /15 resource_hint or resource_unhint: validated by the core, advisory, and never
-			# acked (render-stream-15.md "Resource hints"); this receiver does not prefetch.
+			# acked (render-stream.md "Resource hint and unhint records"); this receiver does not prefetch.
 			pass
 		_:
 			_fail(null, "live-framing", "unexpected %s record" % kind)
@@ -2580,7 +2579,7 @@ func _refuse_for_resync(entry: Dictionary) -> bool:
 
 
 ## {host, port} of a ws://127.0.0.1:<port>/... or ws://[::1]:<port>/... URL ({} otherwise): the
-## HTTP fetches go to the WebSocket's own host and port (render-stream-2.md "HTTP (live)").
+## HTTP fetches go to the WebSocket's own host and port (render-stream.md "Out-of-band resources").
 static func _url_origin(url: String) -> Dictionary:
 	var rest: String = url.trim_prefix("ws://")
 	var host: String = ""
@@ -2661,7 +2660,7 @@ func _new_applier() -> void:
 
 
 ## RS_RECEIVER_TEXTURE_ENCODINGS and
-## RS_RECEIVER_GPU_FORMAT_MASK, checked against render-stream-9.md's hello grammar and names, and
+## RS_RECEIVER_GPU_FORMAT_MASK, checked against the texture-format list in render-stream.md "Hello", and
 ## (G8ku) RS_RECEIVER_VARIANT_POLICY and RS_RECEIVER_TRANSCODE_LOG.
 ## Logs and returns false on a malformed value.
 func _parse_delivery_env() -> bool:

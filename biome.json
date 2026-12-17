@@ -9,7 +9,6 @@
     "includes": [
       "**",
       "!render-stream/protocol/golden-24",
-      "!render-stream/protocol/features",
       "!render-stream/fixtures/**/*.json"
     ]
   },

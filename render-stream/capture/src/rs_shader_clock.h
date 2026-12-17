@@ -1,6 +1,6 @@
 #pragma once
 
-// P3-TM (protocol/render-stream-10.md "Shader time"): the host's canvas shader time, as Godot
+// P3-TM (protocol/render-stream.md "Transaction record"): the host's canvas shader time, as Godot
 // 4.5.1's GLES3 rasterizer keeps it (drivers/gles3/rasterizer_gles3.cpp:97-107): every draw adds
 // its `frame_step` (`RenderingServer::draw(.., frame_step)`) and wraps at
 // `rendering/limits/time/time_rollover_secs`, in double. The rasterizer's total is not readable

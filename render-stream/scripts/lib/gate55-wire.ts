@@ -1,9 +1,5 @@
-// render-stream/5 recordings as gate 5.5's checks read them (render-stream-5.md): every transaction's wire form (a patch's partial lists, with
-// `shaders`/`materials`/`removed_*` and the `param_f64` block size) beside its resolved state
-// (the shader and material tables, items with `material`/`use_parent_material`/`instance_params`,
-// canvases with `modulate`). Always decoded at an explicit version -- 6 since G6b (the capture's
-// wire; its tables are /5's, canvases gain `layer`/`sublayer`), 5 before -- whatever
-// render-stream-2.ts's default is: gate 0's RecordingSummary carries neither table.
+// Gate 5.5 checks read each render-stream/24 transaction's wire lists and param_f64 block size
+// alongside the resolved shader and material tables, item material state and canvas modulate.
 //
 // Pure over bytes apart from loadWire5's one read; nothing launches a process.
 
@@ -74,7 +70,6 @@ function wire5FromBytesOnce(path: string, data: Uint8Array | undefined): Wire5 {
   }
   try {
     // render-stream/6 since G6b (/5 from G55d): gate 5.5's tables are /5's, unchanged at /6.
-    // G7l: a /7 live stream (received.rs7, a /7 host tap) reads as /7.
     const decoded = decodeRecording(data, wireVersionOf(data));
     const resolved = resolveRecording(data, wireVersionOf(data));
     let k = 0;

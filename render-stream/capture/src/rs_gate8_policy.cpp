@@ -67,7 +67,7 @@ bool parse_mesh_dynamic_policy(const char *mode, const char *frames, const char 
     parsed.frames = static_cast<std::int32_t>(v);
   }
   if (present(max_bytes)) {
-    // JSON's exact integers (canonical JSON, render-stream-0.md): at most 2^53 - 1.
+    // JSON's exact integers (canonical JSON): at most 2^53 - 1.
     if (!integer(max_bytes, 0, (std::uint64_t{1} << 53) - 1, &v)) {
       *error = std::string("invalid GRC_MESH_DYNAMIC_MAX_BYTES=") + max_bytes +
                " (expected an integer >= 0)";

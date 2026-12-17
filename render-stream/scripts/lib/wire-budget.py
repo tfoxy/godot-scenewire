@@ -6,7 +6,7 @@ item, canvas and mesh state, and reports per scene, per warm patch transaction:
 
 - bytes by category (framing, transaction header, item state JSON, item floats, command JSON and
   floats by op group, mesh table, mesh bodies, materials, ...), plus the churn behind them;
-- an approximation of the /11 message (render-stream-11.md "Dynamic mesh surfaces": changed mesh
+- an approximation of the /11 message (render-stream.md "Meshes": changed mesh
   bodies inline in `mesh_u8`, `hash: null` on dynamic surfaces);
 - that message under zstd (levels 3 and 9, with and without a dictionary trained on an earlier
   window of the same scene), permessage-deflate (context takeover) and streaming zstd (one context
@@ -1594,7 +1594,7 @@ class Schema13:
 
 # BIN-D measures a protocol 24 recording and compares the cost of two alternate encodings:
 #
-# - `b13`: the deferred binary transaction syntax (render-stream-13.md "The syntax"): the meta as
+# - `b13`: the deferred binary transaction syntax: the meta as
 #   Schema13's structure (learned, so within a byte or two an object of a fixed table), the blocks
 #   in the design's fixed order, each `uvarint len` + payload, no descriptors;
 # - `_zr`: a compact residual: each predicted block (`mesh_f32`, `mesh_u8`, `mm_f32`) as zero runs,

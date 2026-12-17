@@ -1,4 +1,4 @@
-// Unit tests for render-stream/24 on the host (protocol/render-stream-16.md):
+// Unit tests for render-stream/24 on the host:
 //
 // - the GRSO magic, the protocol string and the session's `viewports` key (last before blocks);
 // - a full and a patch built from snapshots through make_full / make_patch and written through the

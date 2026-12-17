@@ -1,4 +1,4 @@
-//! W11a property tests for render-stream/11's carried set (render-stream-11.md "Properties").
+//! W11a property tests for render-stream/11's carried set.
 //!
 //! A small /11 test encoder writes random state sequences (textures whose hashes leave and
 //! return, static and dynamic meshes, transitions, shape and body changes, AABB-only re-sends,

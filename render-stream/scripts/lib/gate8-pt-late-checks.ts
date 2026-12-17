@@ -1,4 +1,4 @@
-// Gate 8 g8pt late-arm checks (PM7, protocol/render-stream-12.md "As built (PM7)"): the capture
+// Gate 8 g8pt late-arm checks (PM7): the capture
 // arms at fixture frame 12 (fixtures/gate8-pt/loader.gd RS_FIXTURE_ARM=late), after every emitter,
 // process material, draw-pass mesh and texture exists, and adopts each GPUParticles2D emitter at
 // its first draw after the arm. Before PM7 every such draw was unknown-particles and a receiver

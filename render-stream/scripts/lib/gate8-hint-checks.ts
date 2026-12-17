@@ -1,4 +1,4 @@
-// Gate 8 g8hint checks (render-stream-15.md "Resource hints" and "Size override") on
+// Gate 8 g8hint checks (render-stream.md "Resource hint and unhint records") on
 // fixtures/hint-scene, armed late with GRC_ADOPT=arm. run-gate8.sh run_g8hint writes, under g8hint/:
 //
 //   honest/capture                      /24 file sinks (recording.rs24, recording-patch.rs24, the

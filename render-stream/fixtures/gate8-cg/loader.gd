@@ -5,8 +5,7 @@ extends Node
 ##                         texture, material and item of cg.tscn is created under the hooks (gate 0's
 ##                         rule; the `capture` and `capture-v9` legs)
 ##   RS_FIXTURE_ARM=late   in `_process` at fixture frame K = RS_FIXTURE_ARM_FRAME (default 12), after
-##                         the scene has drawn: the capture adopts it (GRC_ADOPT=arm, the `late` leg,
-##                         render-stream-10.md "Capture" -> "Adoption")
+##                         the scene has drawn: the capture adopts it (GRC_ADOPT=arm, the `late` leg)
 ##
 ## An autoload processes ahead of the main scene, so at frame K the capture arms before the scene's
 ## own `_process` of that frame. `GRC_EXTENSION` unset: nothing is loaded (the `reference` leg).

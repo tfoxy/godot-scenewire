@@ -81,7 +81,7 @@ int hex_value(char ch) {
   return -1;
 }
 
-// Exactly 64 lowercase hex characters (render-stream-2.md "Texture payload": a SHA-256 hex digest).
+// Exactly 64 lowercase hex characters (render-stream.md "Texture payload": a SHA-256 hex digest).
 bool is_sha256_hex(const std::string &s) {
   if (s.size() != 64) return false;
   for (char ch : s) {
@@ -1089,7 +1089,7 @@ struct Server::Impl {
     }
   }
 
-  // 200 OK with a body (render-stream-2.md "HTTP (live)"). `coding` (G8kz) is the content coding
+  // 200 OK with a body (render-stream.md "Out-of-band resources"). `coding` (G8kz) is the content coding
   // `body` is already in: a coded body carries Content-Encoding and the per-coding ETag. The body
   // is queued by reference (send_q holds the shared buffer until it is sent), never copied.
   void send_http_ok(Conn &c, const std::string &hash, std::shared_ptr<const rs::PageBytes> body_ref,
@@ -1097,7 +1097,7 @@ struct Server::Impl {
                     Coding coding = Coding::Identity, bool no_store = false) {
     const auto &body = *body_ref;
     std::string resp = "HTTP/1.1 200 OK\r\n";
-    // G8ku (render-stream-9.md "KTX2 payload"): a KTX2 body is `image/ktx2` (and never coded: only
+    // G8ku (render-stream.md "Texture payload"): a KTX2 body is `image/ktx2` (and never coded: only
     // GRT1 bodies are, ServedResources::lookup_coded); every other payload stays octet-stream.
     static const std::uint8_t kKtx2[12] = {0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32,
                                            0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
@@ -1194,7 +1194,7 @@ struct Server::Impl {
                                       : "\"" + hash + "-" + coding_token(coding) + "\"";
   }
 
-  // 304 Not Modified: the same cache headers as 200, no body (render-stream-2.md). `etag` is the
+  // 304 Not Modified: the same cache headers as 200, no body. `etag` is the
   // validator the client matched.
   void send_http_not_modified(Conn &c, const std::string &etag, bool keep_alive,
                               const std::vector<std::pair<std::string, std::string>> &cors) {
@@ -1225,7 +1225,7 @@ struct Server::Impl {
     return {{"Access-Control-Allow-Origin", origin}, {"Vary", "Origin"}};
   }
 
-  // Handles one resource GET (render-stream-2.md "HTTP (live)"). The
+  // Handles one resource GET (render-stream.md "Out-of-band resources"). The
   // path has already been confirmed to start with config.resource_prefix.
   void dispatch_resource_get(Conn &c, const ParsedRequest &req) {
     const bool keep_alive = !request_wants_close(req);
@@ -1379,7 +1379,7 @@ struct Server::Impl {
     // TRK1: nor is a track subprotocol (its credential travels in track-hello).
     if (!is_track && !contains(config.hello_token_subprotocols, up.subprotocol) &&
         !bearer_ok(req, config.auth_token)) {
-      // G2e: 401, never a close code (render-stream-2.md "Live transport"). reject() always
+      // G2e: 401, never a close code. reject() always
       // closes the TCP connection after flushing, which is fine here: an upgrade attempt is not a
       // request stream a client needs to keep open across a retry.
       push_event_locked(make_auth_rejected_event(c.id));

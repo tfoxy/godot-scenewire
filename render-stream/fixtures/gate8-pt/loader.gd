@@ -6,7 +6,7 @@ extends Node
 ##                         under the hooks (gate 0's rule; PM5's and PM6a's legs)
 ##   RS_FIXTURE_ARM=late   in `_process` at fixture frame K = RS_FIXTURE_ARM_FRAME (default 12),
 ##                         after every emitter has drawn: the capture adopts them (GRC_ADOPT=arm,
-##                         PM7's `late` legs, render-stream-12.md "As built (PM7)")
+##                         PM7's `late` legs)
 ##   RS_FIXTURE_ARM=deferred  in `_enter_tree` exactly as `born` (every create is registered under
 ##                         the hooks); the runner defers the arm to fixture frame K with
 ##                         GRC_ARM_DEFER_FRAMES=K-1, so every resource is adopted from the

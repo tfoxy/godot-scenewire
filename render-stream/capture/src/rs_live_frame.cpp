@@ -165,7 +165,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         c.session.stream.connection = c.s.connection;
         c.session.stream.transport = Transport::Websocket;
         c.session.stream.encoding = Encoding::Patch;
-        // render-stream-6.md "Publication": a live connection declares
+        // a live connection declares
         // GRC_PUBLISH_FPS; uncapped is every-frame/null, as every file sink.
         if (config_.publish_period_ns == 0) {
           c.session.publication.mode = PublicationMode::EveryFrame;
@@ -194,7 +194,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         // too, W11t), ahead of seq 1's records.
         c.form->coding = c.coding;
         batch_job(c).session = std::make_shared<const std::vector<std::uint8_t>>(std::move(message));
-        c.stats.bytes_total += c.job->session->size();  // the magic counts (render-stream-0.md)
+        c.stats.bytes_total += c.job->session->size();  // the magic counts
         c.stats.max_record_bytes =
             std::max<std::uint64_t>(c.stats.max_record_bytes, session_bytes.size());
         c.stats.encode_ns_total = saturating_add(c.stats.encode_ns_total, t1 - t0);
@@ -327,7 +327,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     }
     if (hints_ != nullptr && c.state == State::Streaming &&
         c.s.sent > 0) {
-      // render-stream-15.md "Placement and ordering": after the connection's first transaction,
+      // render-stream.md "Resource hint and unhint records": after the connection's first transaction,
       // at most kPerFrame records a callback, behind this callback's transaction.
       rs::hints::Diff d;
       rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d);
@@ -634,7 +634,7 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
     json.field_or_null("origin", s.origin);
     json.field_or_null("texture_encodings", s.texture_encodings);
     json.field_or_null("gpu_formats", s.gpu_formats);
-    // W11t: the live coding (render-stream-11.md "As built (W11t)").
+    // W11t: the live coding.
     json.key("live_coding").object_begin();
     if (s.has_live_coding) {
       json.field("offered", s.live_coding_offer);
@@ -654,7 +654,7 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
       json.field_null("wrong_prefix_seq");
     }
     json.object_end();
-    // W13b (render-stream-13.md "As built (W13b)"): the predicted blocks' coding.
+    // W13b: the predicted blocks' coding.
     json.key("predict").object_begin();
     json.field("formed", static_cast<int64_t>(s.predict_formed));
     json.field("shared", static_cast<int64_t>(s.predict_shared));

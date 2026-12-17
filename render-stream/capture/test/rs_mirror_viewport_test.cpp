@@ -1,6 +1,5 @@
 // Unit test for the mirror's viewport surfaces (VS2; src/rs_mirror.h "viewport surfaces",
-// protocol/render-stream-16.md "The viewport table", "Texture kinds", "Session-level unsupported
-// reasons").
+// protocol/render-stream.md "Non-root viewports" and "Session record").
 //
 // Drives a Mirror through its public API as the hooks and the adoption walk do, with plain uint64
 // RIDs and no engine:

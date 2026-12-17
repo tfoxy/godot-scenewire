@@ -17,7 +17,7 @@
 //  4. checkRssBounded: flat RSS passes; a rise past the host/receiver deltas or slopes fails;
 //     falls back to the engines' own self-reported rss_bytes when no /proc samples exist.
 //  5. checkCarriedGrowthBounded: a flat carried_size passes; growth at TEXA's own rate (the
-//     expected baseline under render-stream-2.md's resource-duplicate rule) passes; runaway
+//     expected baseline under the resource-duplicate rule) passes; runaway
 //     growth fails.
 
 import {
@@ -169,7 +169,7 @@ function evidenceFor(
     opts.hostShape === "growing" ? 1 : 0,
   );
   // "normal": 2/s (120/min), TEXA's own rate under `animate` -- the expected, passing baseline,
-  // not a failure (render-stream-2.md's resource-duplicate rule means `carried` never shrinks).
+  // not a failure (the resource-duplicate rule means `carried` never shrinks).
   // "runaway": 10x that, as if every frame wrongly minted a new entry instead of a bounded,
   // repeating set (MS/SM/CM/PB) that stops contributing once each hash has been seen once.
   const carriedPerSecond =

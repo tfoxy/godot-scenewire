@@ -1,5 +1,5 @@
 // The canonical texture payload, `render-stream-texture/1` (GRT1,
-// render-stream-2.md "Texture payload").
+// render-stream.md "Texture payload").
 //
 //   magic      8 bytes   47 52 54 31 0D 0A 1A 0A   ("GRT1\r\n\x1a\n")
 //   u32le      meta_len
@@ -72,7 +72,7 @@ std::vector<std::uint8_t> encode_payload(std::int64_t format, std::int64_t width
 struct FormatPolicy {
   bool permitted[kImageFormatCount] = {};
   std::vector<std::string> names;
-  // PM5 (render-stream-12.md "Curve textures"): RF, RGF, RGBF and RGBAF are permitted for
+  // PM5 (render-stream.md "Particles"): RF, RGF, RGBF and RGBAF are permitted for
   // textures at most kShortFloatMaxRows rows high (the /12 default policy only).
   bool short_float = false;
 };

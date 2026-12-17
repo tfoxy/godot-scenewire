@@ -307,7 +307,7 @@ void Mirror::canvas_texture_set_channel(std::uint64_t rid, std::int32_t channel,
     return;
   }
   canvas->version += 1;
-  // render-stream-2.md "Texture" reasons: a non-null normal/specular channel makes the entry
+  // render-stream.md "Textures and variants" reasons: a non-null normal/specular channel makes the entry
   // unsupported (canvas-texture-channel); clearing both back to null makes it ok again. An
   // unresolvable diffuse RID is unknown-texture, unless a channel reason already applies.
   const bool unsupported = canvas->normal_set || canvas->specular_set || canvas->diffuse_unknown;
@@ -703,7 +703,7 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
     return out;
   }
   if (!shader.has_code) {
-    return out;  // render-stream-5.md "Shader table": mode, source, hash null, payload_bytes 0
+    return out;  // render-stream.md "Shaders and materials": mode, source, hash null, payload_bytes 0
   }
   const ShaderCopy &copy = shader.copy;
   ShaderMode mode = ShaderMode::CanvasItem;
@@ -1193,7 +1193,7 @@ void Mirror::set_canvas_group_mode(std::uint64_t rid, std::int32_t mode, float c
                                    bool fit_empty, float fit_margin, bool blur_mipmaps,
                                    std::uint64_t frame) {
   if (mode < 0 || mode > 3) {
-    return;  // render-stream-10.md "Capture": unreachable from scene code; the hook counts it
+    return;  // unreachable from scene code; the hook counts it
   }
   std::lock_guard<std::mutex> lock(mutex_);
   if (dropped("canvas_item_set_canvas_group_mode", frame)) {

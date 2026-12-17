@@ -3,7 +3,7 @@
 // capture's listener. The listener stays loopback-only with its token (gate2-design D13); a product
 // that serves a phone on its LAN fronts the WebSocket and the resource GETs with its own server,
 // which owns TLS and exposure. Receivers fetch resources on the WebSocket's own host and port
-// (render-stream-2.md "resources.fetch"), so a reverse proxy that forwards both needs no wire
+// (render-stream.md "Out-of-band resources"), so a reverse proxy that forwards both needs no wire
 // change; gate 8's `g8l/proxy` leg proves it with this proxy.
 //
 // Unlike scripts/throttle-proxy.ts (an L4 byte pipe), this is an HTTP/1.1 reverse proxy, the shape

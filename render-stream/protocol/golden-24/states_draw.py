@@ -22,10 +22,10 @@ SHADER_PAYLOAD_SCHEMA = "render-stream-shader/1"
 
 ITEM_FLOATS = 18  # xform 6, modulate 4, self_modulate 4, custom_rect 4 -- unchanged from /2
 CANVAS_FLOATS = 6  # xform 6
-CANVAS_MODULATE_FLOATS = 4  # new at /5 (render-stream-5.md "Canvas"): canvas_f32 grows 6 -> 10
-MESH_AABB_FLOATS = 6  # position xyz, size xyz (render-stream-4.md "Mesh table")
+CANVAS_MODULATE_FLOATS = 4  # new at /5 (render-stream.md "Canvases and items"): canvas_f32 grows 6 -> 10
+MESH_AABB_FLOATS = 6  # position xyz, size xyz (render-stream.md "Meshes")
 
-# Fixed per-command float counts (render-stream-4.md "Command"); unchanged at /5 (no new ops).
+# Fixed per-command float counts (render-stream.md "Draw commands"); unchanged at /5 (no new ops).
 CMD_FLOATS_FIXED = {
     "add_rect": 8,
     "add_texture_rect": 8,
@@ -47,7 +47,7 @@ FILTERS = ["default", "nearest", "linear", "nearest_mipmaps", "linear_mipmaps",
            "nearest_mipmaps_anisotropic", "linear_mipmaps_anisotropic"]
 REPEATS = ["default", "disabled", "enabled", "mirror"]
 
-# render-stream-4.md Q1e-equivalent ARRAY_FORMAT_* bits, carried over unchanged (golden-5 still
+# Godot ARRAY_FORMAT_* bits (golden-5 still
 # builds golden-4's own mesh surfaces for states 1-11).
 ARRAY_FORMAT_COLOR = 1 << 3
 ARRAY_FORMAT_TEX_UV = 1 << 4
@@ -60,7 +60,7 @@ ARRAY_FLAG_COMPRESS_ATTRIBUTES = 1 << 29
 
 # Float64 components per element of a Variant type, in Godot's own member
 # order. "nil"/"rid" never contribute floats. As built (G55w): wire spellings are this codec's own
-# decision (snake_case, matching the engine's own type names) -- see render-stream-5.md "As built".
+# decision (snake_case, matching the engine's own type names).
 VARIANT_COMPONENTS = {
     "nil": 0, "bool": 1, "int": 1, "float": 1, "vector2": 2, "vector2i": 2,
     "rect2": 4, "rect2i": 4, "vector3": 3, "vector3i": 3, "transform2d": 6,
@@ -94,13 +94,13 @@ HOOKS_PLANNED = sorted(
     ]
 )
 
-# render-stream-4.md "Features": fifteen ops, unchanged at /5 (no new draw/state ops this gate).
+# fifteen ops, unchanged at /5 (no new draw/state ops this gate).
 FEATURE_OPS = sorted([
     "add_rect", "add_texture_rect", "add_texture_rect_region", "add_msdf_texture_rect_region",
     "add_line", "add_polyline", "add_multiline", "add_circle", "add_primitive", "add_polygon",
     "add_triangle_array", "add_nine_patch", "add_mesh", "add_set_transform", "add_clip_ignore",
 ])
-# render-stream-5.md "Session": item_state gains instance_params/material/use_parent_material.
+# render-stream.md "Session record": item_state gains instance_params/material/use_parent_material.
 FEATURE_ITEM_STATE = sorted(
     [
         "children", "clip", "custom_rect", "draw_index", "modulate", "parent", "self_modulate",
@@ -108,13 +108,12 @@ FEATURE_ITEM_STATE = sorted(
         "texture_filter", "texture_repeat", "material", "use_parent_material", "instance_params",
     ]
 )
-# render-stream-5.md "Session": a new features key, right after item_state. render-stream-6.md
-# "Features": gains "layer" at /6.
+# render-stream.md "Session record": the features key follows item_state.
 FEATURE_CANVAS_STATE = sorted(["modulate", "transform", "layer"])
-# render-stream-4.md's three plus "material" and "shader" (render-stream-5.md "Session").
+# Three base resource kinds plus "material" and "shader" (render-stream.md "Session record").
 FEATURE_RESOURCES = sorted(["texture_2d", "texture_2d_placeholder", "mesh", "material", "shader"])
 FEATURE_UNSUPPORTED_RESOURCES = []
-# /5's six (canvas_light_attach_to_canvas etc.) plus render-stream-6.md "Features"'s three new
+# /5's six (canvas_light_attach_to_canvas etc.) plus three
 # canvas ops (calibrator 9 hooks canvas_set_item_mirroring/_repeat/canvas_set_parent, which now
 # surface as observed-unsupported rather than unhooked).
 FEATURE_OBSERVED_UNSUPPORTED_OPS = sorted(
@@ -126,8 +125,7 @@ FEATURE_OBSERVED_UNSUPPORTED_OPS = sorted(
     ]
 )
 # /5's nineteen minus viewport_remove_canvas and viewport_set_global_canvas_transform (both now
-# hooked and session-level-observed at /6), plus canvas_set_disable_scale (render-stream-6.md
-# "Features": calibrator 9 hooks its five siblings but leaves slot 440 unhooked).
+# hooked and session-level-observed at /6), plus canvas_set_disable_scale (calibrator 9 hooks its five siblings but leaves slot 440 unhooked).
 FEATURE_UNOBSERVED = sorted(
     [
         "canvas_item_set_canvas_group_mode", "canvas_item_set_light_mask",
@@ -144,7 +142,7 @@ FEATURE_UNOBSERVED = sorted(
 PUBLICATION = "snapshot-or-patch"
 
 
-# render-stream-6.md "As built": the shortest fixed-point decimal that round-trips to the exact
+# the shortest fixed-point decimal that round-trips to the exact
 # float64 widening of a float32 value, matching JavaScript's own Number::toString in this
 # magnitude range (no trailing ".0" on a whole number) -- the only JSON-embedded float this wire
 # carries (font_oversampling). json.dumps()/repr() would print "1.0"; this prints "1".
@@ -175,7 +173,7 @@ NO_RECT = [0.0, 0.0, 0.0, 0.0]
 
 # --------------------------------------------------------------------------- encoding (framing)
 # Framing, canonical JSON and the u8/i32 block types are unchanged from /2-/4. The f64 block is
-# new at /5 (render-stream-5.md "Block type f64"): 8 bytes per value, legal only as a transaction's
+# new at /5 (render-stream.md "Magic and framing"): 8 bytes per value, legal only as a transaction's
 # sixth block, "param_f64".
 
 
@@ -217,10 +215,9 @@ def f32_pattern(values: list[float]) -> list[bytes]:
 
 
 def canonical_json(obj: object) -> bytes:
-    # render-stream-6.md "As built": json.dumps() has no per-value number-formatting hook, and
+    # json.dumps() has no per-value number-formatting hook, and
     # Python's own float repr prints "1.0" for a whole number where this wire wants "1"
-    # (font_oversampling is the only JSON-embedded float -- render-stream-0.md "Floats never
-    # appear in JSON" holds for everything else). Mark every _RawFloat with a unique sentinel
+    # in the fixture metadata. Mark every _RawFloat with a unique sentinel
     # STRING, dump normally, then splice the canonical unquoted digits back in at that exact
     # position.
     raw_floats: list[str] = []
@@ -400,7 +397,7 @@ def build_mesh_payload(
     vertex_data: bytes, attribute_data: bytes, skin_data: bytes, index_data: bytes,
     aabb: list[float], uv_scale: list[float],
 ) -> bytes:
-    """render-stream-4.md "Mesh payload": magic, meta, 40-byte geometry block, then the four
+    """render-stream.md "Mesh payload": magic, meta, 40-byte geometry block, then the four
     buffers concatenated. Carried over unchanged at /5."""
     meta = {
         "type": "mesh-surface",
@@ -453,7 +450,7 @@ def indices_u16(indices: list[int]) -> bytes:
     return bytes(out)
 
 
-# Mesh 1, surface A: a coloured triangle, no UVs, no index (render-stream-4.md "state 9").
+# Mesh 1, surface A: a coloured triangle, no UVs, no index.
 MESH1_SURFACE_A_FORMAT = ARRAY_FORMAT_COLOR | ARRAY_FLAG_USE_2D_VERTICES
 MESH1_SURFACE_A_VERTS = [(0.0, 0.0), (16.0, 0.0), (0.0, 16.0)]
 MESH1_SURFACE_A_COLORS = [(255, 102, 0, 255), (255, 102, 0, 255), (255, 102, 0, 255)]
@@ -506,7 +503,7 @@ HASH_MESH2_V2 = mesh_payload_sha256(MESH2_SURFACE_V2_PAYLOAD)
 
 
 def build_shader_payload(code: str) -> bytes:
-    """render-stream-5.md "Shader payload render-stream-shader/1": magic, u32 meta_len, canonical
+    """render-stream.md "Shader payload": magic, u32 meta_len, canonical
     JSON meta ({"type":"shader-code","code_bytes":<int>}), then the code as UTF-8, exactly the
     string the RenderingServer received. No geometry block (unlike GRM1) and no separate data_len
     (unlike GRT1): the payload simply ends where meta.code_bytes says it does."""
@@ -682,7 +679,7 @@ def canvas_differs(a: dict, b: dict) -> bool:
     for key in ("origin", "role", "attached", "items", "layer", "sublayer"):
         if a[key] != b[key]:
             return True
-    # new at /5: canvas modulate participates too (render-stream-5.md "Canvas").
+    # new at /5: canvas modulate participates too (render-stream.md "Canvases and items").
     return f32_pattern(a["xform"]) != f32_pattern(b["xform"]) or \
         f32_pattern(a["modulate"]) != f32_pattern(b["modulate"])
 
@@ -702,7 +699,7 @@ def mesh_differs(a: dict, b: dict) -> bool:
     return f32_pattern(a["custom_aabb"]) != f32_pattern(b["custom_aabb"])
 
 
-# render-stream-5.md "Shader table"/"Material table": exactly the texture/mesh table's full/patch
+# render-stream.md "Shaders and materials": exactly the texture/mesh table's full/patch
 # semantics, so every JSON field participates. Params carry float64 (Python floats are already
 # float64-precision), so plain equality is exact -- no bit-pattern helper is needed the way /2-/4
 # need one for float32.
@@ -909,7 +906,7 @@ def _mesh_json(mesh_id: int, m: dict, mesh_f32: list[float]) -> dict:
 
 
 def _param_json(p: dict, param_f64: list[float]) -> dict:
-    """render-stream-5.md "Material table": one <param> object. "f" is a running offset into
+    """render-stream.md "Shaders and materials": one <param> object. "f" is a running offset into
     param_f64 OVER MATERIALS IN TABLE ORDER FIRST, then items in item order
     -- callers must therefore build every material's params (in table order)
     before any item's instance_params."""
@@ -1260,7 +1257,7 @@ def root_canvas(items_list: list[int], modulate: list[float] = WHITE, *, layer: 
             "items": items_list, "modulate": modulate, "layer": layer, "sublayer": sublayer}
 
 
-# render-stream-6.md "Canvas"/"Golden vectors": a non-root canvas attached to the root viewport
+# render-stream.md "Canvases and items": a non-root canvas attached to the root viewport
 # (state 16-19), a new /6 capability.
 def canvas_entry(items_list: list[int], *, attached: bool = True, xform: list[float] = IDENTITY,
                   modulate: list[float] = WHITE, layer: int = 0, sublayer: int = 0) -> dict:
@@ -1765,7 +1762,7 @@ def item15_unsupported_material() -> dict:
 
 
 def item16_unknown_material() -> dict:
-    # render-stream-5.md "Item"/: an unknown non-null material RID -> wire
+    # render-stream.md "Canvases and items"/: an unknown non-null material RID -> wire
     # "material": null, plus the derived unknown-material entry.
     return item(
         parent=("canvas", 1), children=[], xform=[1.0, 0.0, 0.0, 1.0, 300.0, 0.0],
@@ -1812,7 +1809,7 @@ def state15() -> dict:
 
 
 # --- states 16-19, new at /6 (G6w): a second canvas, layer changes, removal, a stacking tie ----
-# render-stream-6.md "Golden vectors".
+#
 
 CANVAS2_XFORM = [1.0, 0.0, 0.0, 1.0, 50.0, 50.0]
 CANVAS2_MODULATE = [0.75, 0.625, 0.25, 1.0]
@@ -1891,7 +1888,7 @@ def state18() -> dict:
 
 def state19() -> dict:
     # Relative to 18: canvas 2 is reattached (layer 2/sublayer 0, never carrying forward its
-    # detached layer -1 -- render-stream-6.md "As built": a freshly (re)attached canvas's
+    # detached layer -1. A freshly (re)attached canvas's
     # layer/sublayer reset) and a third canvas (id 3, no items) is created at the SAME
     # (layer, sublayer) -- a canvas-stacking-tie -- and the session gains canvas-repeat,
     # canvas-follow-viewport and global-canvas-transform together.
@@ -2033,7 +2030,7 @@ def resolved_state(state: dict) -> dict:
 
 
 def _resolved_param(p: dict) -> dict:
-    """render-stream-5.md "Decoded and resolved forms": a <param> resolves to {"name","type",
+    """a <param> resolves to {"name","type",
     "value"}, with "value" a number (n=1, non-rid, non-nil), an array of numbers (a flat packed
     scalar array), an array of arrays (a packed vector/color array, grouped by component count),
     {"tex": <id>} (rid) or null (nil)."""

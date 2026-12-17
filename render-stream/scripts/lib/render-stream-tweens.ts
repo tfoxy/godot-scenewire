@@ -134,7 +134,7 @@ function stepSchema(raw: unknown, material: boolean): void {
   if (s.from !== null) integer(s.from);
   integer(s.to);
 }
-function eventSchema(raw: unknown, version: number): void {
+function eventSchema(raw: unknown): void {
   const e = object(raw);
   if (e.op === "cancel") {
     keys(e, ["op", "tween_id"]);
@@ -143,7 +143,6 @@ function eventSchema(raw: unknown, version: number): void {
   }
   if (e.op !== "begin") fail("meta-schema", "tween event");
   const material = Object.hasOwn(e, "material");
-  if (material && version < 19) fail("meta-schema", "material tween below /19");
   keys(e, [
     "op",
     "tween_id",
@@ -168,12 +167,8 @@ function poseSchema(raw: unknown): void {
     fail("meta-schema", "tween node kind");
 }
 
-/** /19 preflights all scalar schema before offsets; /17-/18 decode in wire traversal order. */
-export function checkTweenSchema(
-  meta: unknown,
-  version: number,
-  metaText: string,
-): string[] {
+/** Check the scalar schema before reading the values at the declared offsets. */
+export function checkTweenSchema(meta: unknown, metaText: string): string[] {
   try {
     const m = keys(meta, [
       "type",
@@ -184,17 +179,14 @@ export function checkTweenSchema(
       "poses",
       "blocks",
     ]);
-    if (version < 17 || m.type !== "tween")
-      fail("meta-schema", "tween version or type");
+    if (m.type !== "tween") fail("meta-schema", "tween version or type");
     // Tween decoders check canonical JSON after the ordered header, before scalar schema.
     if (JSON.stringify(m) !== metaText) fail("meta-noncanonical", "tween JSON");
     integer(m.seq, 1);
     integer(m.frame, 1);
     integer(m.t_us);
-    if (version >= 19) {
-      for (const e of array(m.events)) eventSchema(e, version);
-      for (const p of array(m.poses)) poseSchema(p);
-    }
+    for (const e of array(m.events)) eventSchema(e);
+    for (const p of array(m.poses)) poseSchema(p);
     for (const b of array(m.blocks)) {
       const block = keys(b, ["name", "type", "count"]);
       if (block.name !== "tween_f32" || block.type !== "f32")
@@ -211,7 +203,6 @@ export function checkTweenSchema(
 export function checkTweenValues(
   meta: TweenRecordMeta,
   floats: number[],
-  version: number,
 ): string[] {
   try {
     let next = 0;
@@ -225,31 +216,8 @@ export function checkTweenValues(
       return out;
     };
     for (const e of array(meta.events)) {
-      // /17 validates a step's timing scalars after its endpoints, as rs-core does.
       const event = object(e);
-      if (
-        version >= 19 ||
-        event.op !== "begin" ||
-        Object.hasOwn(event, "material")
-      ) {
-        eventSchema(e, version);
-      } else {
-        keys(event, [
-          "op",
-          "tween_id",
-          "item",
-          "order",
-          "begin_us",
-          "end_us",
-          "steps",
-        ]);
-        tweenId(event.tween_id);
-        id(event.item);
-        integer(event.order, 1);
-        integer(event.begin_us);
-        integer(event.end_us);
-        array(event.steps);
-      }
+      eventSchema(e);
       if (event.op !== "begin" || Object.hasOwn(event, "material")) continue;
       for (const raw of array(event.steps)) {
         const s = keys(raw, ["property", ...stepKeys]);
@@ -262,13 +230,9 @@ export function checkTweenValues(
         integer(s.duration_us);
       }
     }
-    let last = 0;
     for (const raw of array(meta.poses)) {
       const p = keys(raw, ["item", "kind", "f"]);
-      const item = id(p.item);
-      if (version < 19 && item <= last)
-        fail("tween-entry", "tween poses not ascending");
-      last = item;
+      id(p.item);
       if (p.kind !== "node2d" && p.kind !== "control")
         fail("meta-schema", "tween node kind");
       const values = take(p.f, 16);
@@ -303,12 +267,10 @@ export function checkTweenValues(
       }
       return Number(end);
     };
-    if (version >= 19) {
-      for (const e of meta.events) if (e.op === "begin") time(e);
-      for (let i = 1; i < meta.poses.length; i++)
-        if (meta.poses[i - 1].item >= meta.poses[i].item)
-          fail("tween-entry", "tween poses not ascending");
-    }
+    for (const e of meta.events) if (e.op === "begin") time(e);
+    for (let i = 1; i < meta.poses.length; i++)
+      if (meta.poses[i - 1].item >= meta.poses[i].item)
+        fail("tween-entry", "tween poses not ascending");
     for (const e of meta.events) {
       if (e.op !== "begin") continue;
       const end = time(e);

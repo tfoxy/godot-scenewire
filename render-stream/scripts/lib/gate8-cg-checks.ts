@@ -1,4 +1,4 @@
-// Gate 8 g8cg checks (CG1, protocol/render-stream-10.md): clip_children, CanvasGroup and
+// Gate 8 g8cg checks (CG1): clip_children, CanvasGroup and
 // BackBufferCopy carried as the /24 item keys `canvas_group` and `copy_to_backbuffer`, judged on
 // fixtures/gate8-cg. The pure helpers (wireStateProblems, toggleProblems, sessionProblems,
 // itemKeyProblems, hookCountProblems, cellProblems, modelProblems, exactProblems) are exported so
@@ -98,7 +98,7 @@ export interface G8cgReport {
 
 // ------------------------------------------------------------------------------------ the wire
 
-/** The /24 keys of an item as resolved (render-stream-10.md "Decoded and resolved forms"). */
+/** The /24 keys of an item as resolved. */
 export interface CgItem {
   id: number;
   canvas_group?: Record<string, unknown> | null;
@@ -837,7 +837,7 @@ export async function runG8cg(
     checks.push(
       check(
         "cg-adopt",
-        `a capture armed late (frame ${expected.arm_frame}, GRC_ADOPT=arm) adopts every clip_children, CanvasGroup and BackBufferCopy state from the nodes (render-stream-10.md "Adoption"): its items carry exactly expected.json's states at steps ${expected.late_steps.join(", ")}, and its native replay equals the reference exactly there`,
+        `a capture armed late (frame ${expected.arm_frame}, GRC_ADOPT=arm) adopts every clip_children, CanvasGroup and BackBufferCopy state from the nodes: its items carry exactly expected.json's states at steps ${expected.late_steps.join(", ")}, and its native replay equals the reference exactly there`,
         problems,
       ),
     );

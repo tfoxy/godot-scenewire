@@ -406,7 +406,7 @@ export interface ExtensionCore {
   setPickOrder(order: "drawn" | "tree"): void;
 }
 
-/** The hello's `item_meta` value (render-stream-13.md; the host's parser takes exactly these keys). */
+/** The hello's `item_meta` value (the host's parser takes exactly these keys). */
 export interface ItemMetaRequestJson {
   fields: ItemMetaField[];
   groups: string[];

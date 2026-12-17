@@ -1,8 +1,8 @@
-// Gate 8 g8w11's native receiver checks (W11d, protocol/render-stream-11.md "As built (W11d)"),
+// Gate 8 g8w11's native receiver checks (W11d),
 // judged on the legs run-gate8.sh's run_g8w11_native writes under <run>/g8w11/<leg>/receiver
 // (gate8-w11-tool.ts native-plan: W11c's GSW legs' captures, shot frames and sabotages):
 //
-//   native-w11-replays        every honest leg (the /24 legs and their /10 twins) replays its
+//   native-w11-replays        every honest leg replays its
 //                             whole recording: status ok, one applied transaction per recorded one
 //   native-dynamic-applied    at every applied /24 transaction the bodies the native receiver
 //                             draws its dynamic meshes from (applied.json `dynamic_sha256`, GSW's
@@ -11,8 +11,7 @@
 //                             undrawn (`w11.dynamic_undrawn`)
 //   native-w11-equals-mesh-off     each /24 leg's shots equal its non-dynamic control's at the same frames, pixel for
 //                             pixel; the `off` legs too, so a returning hash draws right
-//                             (resend-applied), and gate5-mesh's (`mesh`: g5c's and g5e's meshes at
-//                             /24 against the /10 path gate 5 judges against Godot)
+//                             (resend-applied). The mesh leg uses gate 5's mesh scenes
 //   native-store-bounded      after every apply the receiver's memory cache (RsResourceCache) holds
 //                             at most |names(S)| + |C| + 2 entries, on every /24 leg, scale-off
 //                             included (every pose a new inline hash), and the rule released some
@@ -177,13 +176,7 @@ export async function runG8w11Native(g: string): Promise<G8aCheck[]> {
       const [cap, sink] = CAPTURE[leg];
       const path = join(g, cap, sink);
       if (!existsSync(path)) return null;
-      recs.set(
-        leg,
-        resolveRecording(
-          new Uint8Array(await readFile(path)),
-          sink.endsWith(".rs24") ? 24 : 10,
-        ),
-      );
+      recs.set(leg, resolveRecording(new Uint8Array(await readFile(path)), 24));
     }
     return recs.get(leg) ?? null;
   };

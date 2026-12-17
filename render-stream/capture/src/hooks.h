@@ -114,7 +114,7 @@ void hooks_set_frame(uint64_t frame);
 // The current hook stamp (LATE-RES: a post-arm node_added adoption stamps its mirror taps with the
 // same frame the other hooks of the iteration use).
 uint64_t hooks_current_frame();
-// VS5 (render-stream-16.md Q3b(3)): while non-zero, the hook log stamps main-thread lines with this
+// VS5: while non-zero, the hook log stamps main-thread lines with this
 // frame instead of the hook stamp. The frame callback sets it to F around the publish path (the
 // node route and its registry re-resolution, which run after hooks_set_frame(F + 1) and before
 // stream_publish(F)), so their lines carry the frame of the transaction they are published in.
@@ -168,8 +168,8 @@ void hooks_adopt_viewport_texture(uint64_t viewport, uint64_t rt, uint64_t frame
 // viewport, under the texture order lock, so log ids and versions stay the mirror's.
 void hooks_reresolve_proxy(uint64_t proxy, uint64_t base, uint64_t viewport, uint64_t frame);
 
-// P3-TM (render-stream-10.md "Shader time"): set before arming when the session is /10. The
-// shader hooks then classify `TIME` as a use, not the `shader-time` reason.
+// Set before arming so the shader hooks capture uses of `TIME` and track the clock.
+// See render-stream.md "Transaction record".
 void hooks_set_shader_time_carried(bool carried);
 
 // Adoption (rs_adopt.h): registers a texture that existed before arm in the
@@ -227,7 +227,7 @@ void hooks_adopt_item_material(uint64_t item, uint64_t material);
 void hooks_adopt_material_shader(uint64_t material, uint64_t shader);
 void hooks_adopt_instance_param(uint64_t item, const std::string &name, const void *variant);
 
-// PM7 (render-stream-12.md "As built (PM7)"; rs_adopt.h adopt_particles_ref): pre-arm emitters.
+// PM7 (rs_adopt.h adopt_particles_ref): pre-arm emitters.
 // hooks_adopt_particles registers an adopted emitter (Mirror::particles_adopt) with its hook-log
 // line; hooks_adopt_particles_subemitter links an adopted emitter's subemitter once that one is
 // known, as particles_set_subemitter. (LAR4 removed hooks_internal_material: PM7's temporary

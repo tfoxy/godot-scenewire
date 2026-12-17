@@ -124,7 +124,7 @@ struct State {
   std::atomic<std::uint64_t> hold_generation{0};
   RidMap<RegistryValue> paths;
   // texture_set_size_override's logical size (width << 16 | height) of textures whose
-  // Entry::extra has kHasOverride (render-stream-15.md "Size override").
+  // Entry::extra has kHasOverride (render-stream.md "Textures and variants").
   RidMap<std::uint32_t> overrides;
   // Logical sizes outlive readable texture entries across a lean detach. No image payload.
   RidMap<std::uint32_t> lean_overrides;

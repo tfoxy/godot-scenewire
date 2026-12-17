@@ -18,6 +18,7 @@ import {
   resolveRecording,
   rs13ZrDecode,
   rs13ZrEncode,
+  splitRecords,
   validateRecording,
   validateTweenRecord,
   wireVersionOf,
@@ -175,7 +176,7 @@ async function runGolden24(): Promise<void> {
         24,
       );
       ok(
-        expectedDataBytes(format, width, height, mipmaps, 24) === data.length,
+        expectedDataBytes(format, width, height, mipmaps) === data.length,
         `${entry.file} has the expected format and mip-chain byte count`,
       );
     } else if (entry.file.endsWith(".grm")) {
@@ -227,6 +228,20 @@ async function runGolden24(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  for (const [protocol, magic] of [
+    [11, "GRSB"],
+    [19, "GRSJ"],
+  ] as const) {
+    const bytes = Buffer.from(`${magic}\r\n\x1a\n`, "ascii");
+    ok(
+      wireVersionOf(bytes) === null &&
+        splitRecords(bytes).errors[0]?.startsWith("bad-magic: unrecognized") ===
+          true &&
+        validateRecording(bytes)[0]?.startsWith("bad-magic: unrecognized") ===
+          true,
+      `recording magic for /${protocol} is rejected`,
+    );
+  }
   await runGolden24();
   console.log(`self-test-rs2: ${checks - failures}/${checks} checks passed`);
   if (failures > 0) process.exitCode = 1;

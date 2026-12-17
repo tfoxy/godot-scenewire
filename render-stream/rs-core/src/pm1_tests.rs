@@ -1,4 +1,4 @@
-//! PM1 (render-stream-11.md "As built (PM1): decisions"): the multimesh table, `add_multimesh`
+//! PM1: the multimesh table, `add_multimesh`
 //! and `mm_f32`. Each rejection mutates one record of scene-patch.rs24 and checks the error
 //! code. States 17 to 21 carry multimeshes.
 

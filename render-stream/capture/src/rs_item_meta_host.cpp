@@ -19,7 +19,7 @@ std::uint64_t now_ns() {
                                         .count());
 }
 
-// Every string the record carries is printable ASCII (render-stream-0.md); the host interns the
+// Every string the record carries is printable ASCII; the host interns the
 // canonical form, so two strings never share one wire spelling at two indices.
 std::string canonical(const std::string &raw) {
   std::string out = raw;

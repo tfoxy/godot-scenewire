@@ -28,6 +28,7 @@
 //                    forwarding headers' Host rewritten to its own, and the receiver's final shot
 //                    equals the direct tex leg's
 
+import { createHash } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -114,6 +115,8 @@ interface LiveSummary {
     version?: number;
     subprotocol?: string;
     gets?: number;
+    receiver_kind?: string;
+    manifest_sha256?: string | null;
   }>;
 }
 
@@ -398,33 +401,41 @@ export async function runG8l(
   const checks: G8aCheck[] = [];
   const report: G8lReport = { legs: {}, proxy: null };
   // Persist the runner's local selection so a later checker invocation judges the same legs.
-  const only = (await readJson<{ g8l_only?: unknown }>(join(out, "legs.json")))
-    ?.g8l_only;
-  if (only !== undefined) {
+  const selection = (
+    await readJson<{ g8l_only?: unknown }>(join(out, "legs.json"))
+  )?.g8l_only;
+  let only: string[] | undefined;
+  if (selection !== undefined) {
     if (
-      !Array.isArray(only) ||
-      only.length === 0 ||
-      only.some((name) => !["ext", "api", "trk", "inject"].includes(name))
+      !Array.isArray(selection) ||
+      selection.length === 0 ||
+      selection.some(
+        (name) => !["tex", "ext", "api", "trk", "inject"].includes(name),
+      )
     )
       throw new Error(
-        "legs.json g8l_only must select ext, api, trk and/or inject",
+        "legs.json g8l_only must select tex, ext, api, trk and/or inject",
       );
+    only = selection;
     for (const name of only)
       if (!existsSync(join(out, "g8l", name)))
         throw new Error(
           `G8L_ONLY selected ${name}, but its evidence is missing`,
         );
     report.not_applicable = Object.fromEntries(
-      G8L_FIXTURES.map((f) => [f, `G8L_ONLY=${only.join(",")}`]),
+      G8L_FIXTURES.filter((f) => !selection.includes(f)).map((f) => [
+        f,
+        `G8L_ONLY=${selection.join(",")}`,
+      ]),
     );
     checks.push(...(await runExtChecks(out)));
     checks.push(...(await runApiChecks(out)));
     checks.push(...(await runTrkChecks(out)));
-    return { checks, report };
   }
   const finalShot = (dir: string) => join(dir, "shots", "final.png");
 
   for (const f of G8L_FIXTURES) {
+    if (only && !only.includes(f)) continue;
     const v = 24;
     const leg = join(out, "g8l", f);
     // G8kb: a fixture the runner declared not applicable to this receiver (run-gate8.sh: the web
@@ -488,6 +499,31 @@ export async function runG8l(
           `port ${lr.host_port}, 1 connection at /${v}`,
         ),
       );
+      if (f === "tex") {
+        const fixture = await readFile(
+          new URL(
+            "../../fixtures/gate8-tex/hello-manifest.json",
+            import.meta.url,
+          ),
+        );
+        const digest = createHash("sha256").update(fixture).digest("hex");
+        const [conn] = conns;
+        const helloProblems = [];
+        if (conns.length !== 1 || conn?.receiver_kind !== "native")
+          helloProblems.push("expected exactly one native connection");
+        if (conn?.manifest_sha256 !== digest)
+          helloProblems.push(
+            `manifest_sha256 ${JSON.stringify(conn?.manifest_sha256)}, expected ${digest}`,
+          );
+        checks.push(
+          check(
+            "native-hello-manifest-digest",
+            "The native receiver's hello carries the configured manifest fixture's SHA-256",
+            missingHost ? null : helloProblems,
+            digest,
+          ),
+        );
+      }
     }
 
     // live receiver
@@ -690,6 +726,8 @@ export async function runG8l(
       }
     }
   }
+
+  if (only) return { checks, report };
 
   // D14: the proxy leg
   {

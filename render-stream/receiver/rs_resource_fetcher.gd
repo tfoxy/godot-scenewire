@@ -1,7 +1,7 @@
 class_name RsResourceFetcher
 extends RefCounted
 ## The live receiver's HTTP fetcher for out-of-band texture payloads ("Apply
-## order per transaction" step 2, G2c2; render-stream-2.md "HTTP (live)"): `GET <http_path><hash>`
+## order per transaction" step 2, G2c2; render-stream.md "Out-of-band resources"): `GET <http_path><hash>`
 ## on the WebSocket's own loopback host and port, sequentially, on ONE keep-alive HTTPClient
 ## (core/io/http_client_tcp.h:73, read chunk 65536), polled from the receiver's _process so the
 ## rendered loop keeps presenting the previous state while a fetch runs.
@@ -15,7 +15,7 @@ extends RefCounted
 ## `resource-unavailable` errors; the first error stops the queue. Verification, decoding and the
 ## cache are RsResourceCache's (add_fetched), never this class's.
 ##
-## G8kz (render-stream-2.md "HTTP (live)"): a native fetcher sends
+## G8kz (render-stream.md "Out-of-band resources"): a native fetcher sends
 ## `Accept-Encoding: <accept_encoding>` ("zstd, gzip" by default; "" sends none) and decodes a
 ## 200 whose `Content-Encoding` is zstd or gzip with PackedByteArray.decompress_dynamic
 ## (FileAccess.COMPRESSION_ZSTD / COMPRESSION_GZIP; core/io/compression.cpp). Godot's HTTPClient

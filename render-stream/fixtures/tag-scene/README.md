@@ -1,7 +1,6 @@
 # Item-identity fixture (`tag-scene`)
 
-The fixture for the capture's `item_meta` identity rows
-([`../../protocol/render-stream-13.md`](../../protocol/render-stream-13.md)).
+The fixture for the capture's [`item_meta` identity rows](../../protocol/render-stream.md#item-metadata-record).
 
 It is a scene tagged with Godot's own mechanisms only: groups, metadata, instance scenes and
 scripts. The capture resolves its canvas items into `item_meta` rows. The scene knows nothing about
@@ -100,7 +99,7 @@ item is freed in `_exit_tree`, after the last frame, so the client's last frame 
 ## Variant V2
 
 `RS_FIXTURE_TAG_V2` (any value; unset: the base scene exactly; no effect under `RS_FIXTURE_TAG_PICK`) is the fixture of item_meta
-v2 (`instance_id`, `mouse_filter`, re-stamped rows; [`../../protocol/render-stream-14.md`](../../protocol/render-stream-14.md)). In `_ready` it adds, owned by
+v2 (`instance_id`, `mouse_filter`, re-stamped rows). In `_ready` it adds, owned by
 the scene:
 
 | node                                                                                                                    | what it is for                                                 |

@@ -46,9 +46,9 @@ const CORE_SABOTAGES: Array[String] = [
 	"gl-particle-colors",
 	# PSE: a particles shader's emit_subparticle calls left in on gl_compatibility (pre-PSE).
 	"no-subparticle-stub", "no-process-variants",
-	# W11d (render-stream-11.md "As built (W11d)"): the /11 receiver sabotages the core implements.
+	# W11d: the /11 receiver sabotages the core implements.
 	"stale-dynamic-rx", "no-prune", "ignore-released",
-	# W13d (render-stream-13.md "As built (W13a)", "Sabotages"): a /13 full is un-predicted against
+	# W13d ("Sabotages"): a /13 full is un-predicted against
 	# the history like a patch.
 	"no-predict-reset",
 ]
@@ -185,7 +185,7 @@ func resource_payload() -> PackedByteArray:
 	return bytes
 
 
-## The resolved state as a state dump's JSON text (render-stream-2.md's resolved `state`).
+## The resolved state as a state dump's JSON text.
 func state_json() -> String:
 	var text: String = _core.call("state_json")
 	return text
@@ -310,7 +310,7 @@ func stage(hash: String, payload: PackedByteArray) -> String:
 	return staged
 
 
-## W11d (render-stream-11.md "Receiver retention"): the hashes the /11 retention rule dropped since
+## W11d (render-stream.md "Resource record"): the hashes the /11 retention rule dropped since
 ## the last call (the core ran it inside accept() and apply_state()); the cache forgets each.
 ## Always empty below /11.
 func take_released() -> Array:

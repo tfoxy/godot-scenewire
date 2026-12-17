@@ -674,8 +674,7 @@ export interface ShaderTableView {
  * at all; the refused variant (`refusedItems` non-empty) classifies `unsupported`, its only
  * unsupported op canvas_item_set_material, every entry item-level `unsupported-material`, naming at
  * every settle frame exactly the refused items (SDF, global uniform and spatial: their effective
- * material names an unsupported shader, render-stream-5.md "Derived
- * item-level entries"). In both, every shader-table entry (wire ids ascending paired with
+ * material names an unsupported shader, render-stream.md "Unsupported operations"). In both, every shader-table entry (wire ids ascending paired with
  * `shader_order`) is `ok` where `shader_scan` predicts no reason and `unsupported` with exactly the
  * predicted reason otherwise (shader-time, shader-screen-texture, shader-sdf,
  * shader-global-uniform, shader-mode); and no item's content_version moves over the run except

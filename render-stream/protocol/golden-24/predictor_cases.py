@@ -48,7 +48,7 @@ def _split_run(s: bytes) -> bytes:
 def zero_run_cases() -> dict:
     """zero-runs.json: the token format alone, for each implementation's unit tests. `valid`: a
     plain buffer and its canonical tokens; `invalid`: a token stream, the plain length it must
-    cover, and the code (render-stream-13.md "As built (W13r)")."""
+    cover, and the code."""
     plains = [
         b"", b"\x00", b"\x00\x00\x00", b"\x00" * 4, b"\x00" * 5, b"\x07", b"a\x00\x00\x00b",
         b"a\x00\x00\x00\x00b", b"\x00\x00\x00\x00ab", b"ab\x00\x00\x00\x00",

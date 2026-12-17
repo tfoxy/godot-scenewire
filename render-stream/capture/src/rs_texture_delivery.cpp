@@ -38,7 +38,7 @@ bool parse_int(const char *text, std::int64_t lo, std::int64_t hi, std::int64_t 
   return true;
 }
 
-// render-stream-9.md "Texture payload": block edge, right shift, family.
+// render-stream.md "Texture payload": block edge, right shift, family.
 struct BlockFormat {
   const char *name;
   int block;

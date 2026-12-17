@@ -119,7 +119,7 @@
 // value, or an engine without the Image binds and image_ptr
 // (image-access-unavailable), refuses to publish.
 //
-// Resources (render-stream-2.md):
+// Resources:
 // the mirror keeps every texture's payload, and each published snapshot names
 // the versions it needs. GRC_RESOURCE_INLINE_MAX_BYTES (default 0) is the
 // largest payload a file sink carries in band as a `resource` record; every
@@ -174,7 +174,7 @@
 // and predict-stale (the first patch at or after GRC_SABOTAGE_FRAME is predicted
 // from H2 as if it were H1),
 // and zr-overrun / zr-short-run (W13r: the same, but that patch carries the writer sabotage's
-// zero-run tokens instead, render-stream-13.md "As built (W13r)").
+// zero-run tokens instead).
 // GRC_LIVE_CODING (W11t) = zstd-base (default) | zstd | off: the coding a /11 hello that offers
 // `live_coding` gets; nothing below /11 is coded. They act on the listener only, never on a record, so the
 // wire declares no sabotage for them (the session's `sabotage` stays null): evidence/live.json
@@ -373,7 +373,7 @@ struct State {
   bool hold_written = false;
   std::uint64_t hold_last_write = 0, hold_written_gen = 0;
 
-  // PM5 (render-stream-12.md "Headless shims (opt-in)"): GRC_HEADLESS_PARTICLES and
+  // PM5: GRC_HEADLESS_PARTICLES and
   // GRC_PREDRAW_PUMP as given, parsed, and the pump's counters.
   std::string pt_shim_env;
   std::string pump_env;
@@ -1128,7 +1128,7 @@ std::string result_json() {
       json.field("rerecords_kept", static_cast<int64_t>(ms.cv_rerecords_kept));
       json.object_end();
       if (rs::mirror_instance().multimesh_options().enabled) {
-        // PM1 (render-stream-11.md "As built (PM1)"): additive, /11 with the multimesh hooks only.
+        // PM1: additive, /11 with the multimesh hooks only.
         json.key("multimesh").object_begin();
         json.field("live", static_cast<int64_t>(ms.live_multimeshes));
         json.field("unknown", static_cast<int64_t>(ms.multimesh_unknown));
@@ -1137,7 +1137,7 @@ std::string result_json() {
         json.object_end();
       }
       if (rs::mirror_instance().particles_options().enabled) {
-        // PM5 (render-stream-12.md "Hook log and counters"): additive, /12 with the hooks only.
+        // PM5: additive, /12 with the hooks only.
         const rs::PpmStats ppm = rs::adopt_particles_stats();
         json.key("particles").object_begin();
         json.field("live", static_cast<int64_t>(ms.live_particles));
@@ -1161,7 +1161,7 @@ std::string result_json() {
           json.field("frozen", true);
         }
         if (g_stream.gate8.adopt) {
-          // PM7 (render-stream-12.md "As built (PM7)"): pre-arm emitters, under GRC_ADOPT=arm.
+          // PM7: pre-arm emitters, under GRC_ADOPT=arm.
           const rs::EmitterAdoptStats e = rs::adopt_emitter_stats();
           json.key("adoption").object_begin();
           json.field("emitters", static_cast<int64_t>(e.emitters));
@@ -1254,7 +1254,7 @@ std::string result_json() {
       json.field("backbuffer_copies", static_cast<int64_t>(a.backbuffer_copies));
       if (std::find(g_state.plan.planned.begin(), g_state.plan.planned.end(),
                     "canvas_item_set_use_identity_transform") != g_state.plan.planned.end()) {
-        // UIT (render-stream-11.md "As built (UIT)"): additive, where the hook is planned only.
+        // UIT: additive, where the hook is planned only.
         json.field("identity_transforms", static_cast<int64_t>(a.identity_transforms));
       }
       json.field("non_root_viewports", static_cast<int64_t>(a.non_root_viewports));
@@ -1828,9 +1828,8 @@ void perf_timeline_tick(uint64_t now_ns) {
               ",\"credit_rtt_sum_us\":" + std::to_string(s.credit_rtt_sum_us) +
               ",\"credit_rtt_frames_sum\":" + std::to_string(s.credit_rtt_frames_sum) +
               // G6s (Q7e "soak-inline"): this connection's carried-hash set size, read fresh
-              // each tick (Hub::summaries()). It only ever grows (render-stream-2.md's
-              // resource-duplicate rule means a carried hash is never forgotten), so the check
-              // here is on its growth rate, not on it staying flat.
+              // each tick (Hub::summaries()). The soak fixture only adds carried hashes, so the check measures
+              // how fast the set grows.
               ",\"carried_size\":" + std::to_string(s.carried_size) +
               // P3-SP: transactions re-stamped from another connection's encode (shared
               // publication); 0 for a lone connection.
@@ -2649,7 +2648,7 @@ void stream_start() {
     std::fclose(g_hints.log);
   }
 #endif
-  g_hints = HintState();  // render-stream-15.md: every arm starts with an empty table
+  g_hints = HintState();  // every arm starts with an empty table
   // registration closes at the arm, whatever the
   // stream and live do next; a later grc_carrier_register returns -1 (`carrier-late`). Whatever
   // the set does not take is destroyed when this returns.
@@ -3095,7 +3094,7 @@ void stream_start() {
       }
     }
     if (error.empty() && env_string("GRC_RESOURCE_FORMATS").empty()) {
-      // PM5 (render-stream-12.md "Curve textures"): /12's default policy also permits the four
+      // PM5 (render-stream.md "Particles"): /12's default policy also permits the four
       // float formats for textures at most 4 rows high; nothing changes below /12, and an
       // explicit GRC_RESOURCE_FORMATS is honoured as written.
       rs::enable_short_float_formats(&formats);
@@ -3113,8 +3112,8 @@ void stream_start() {
       return;
     }
     hooks_set_resource_policy(formats, max_payload_bytes);
-    // P3-TM (render-stream-10.md "Shader time"): a /10 session carries the host's shader time, so
-    // TIME is a use, not a reason, from the first hooked (or adopted) shader on.
+    // Transactions carry the host shader clock once a hooked or adopted shader uses TIME.
+    // See render-stream.md "Transaction record".
     hooks_set_shader_time_carried(true);
     rs::mirror_instance().set_carry_shader_time(true);
     const rs::ShaderClock &clock = rs::shader_clock();
@@ -3221,7 +3220,7 @@ void stream_start() {
       why = "sabotage window-overrun: invalid GRC_SABOTAGE_FRAME (a positive frame)";
     } else if (!rs::live_coding::parse_env(rs::setting("GRC_LIVE_CODING"),
                                            &live_config.live_coding, &why)) {
-      // W11t (render-stream-11.md "As built (W11t)"): the /11 live coding, default zstd-base.
+      // W11t: the /11 live coding, default zstd-base.
       live_ok = false;
     } else if (g_live.listener_sabotage == "coding-wrong-prefix" &&
                live_config.live_coding != rs::live_coding::Coding::ZstdBase) {
@@ -3429,23 +3428,23 @@ void stream_start() {
   const bool ct_synthesized = rs::canvas_texture_shim().armed();
   session.features = rs2::base_features(headless_host && !ct_synthesized);
   session.resources.mesh_dynamic = g_stream.mesh_dynamic;  // W11b: encoded at /11 only
-  // render-stream-10.md "Features": each back-buffer setter leaves unobserved when its hook is
+  // each back-buffer setter leaves unobserved when its hook is
   // planned (a record without the slot omits the hook and keeps the method unobserved).
   rs2::observe_planned_backbuffer_setters(&session.features, session.capture.hooks_planned);
   if (hooks_multimesh_planned()) {
-    // render-stream-11.md "As built (PM1)" rule 8: add_multimesh, the multimesh resource, and
+    // add_multimesh, the multimesh resource, and
     // canvas_item_add_multimesh no longer an observed unsupported op.
     rs2::observe_multimesh_features(&session.features);
   }
   if (hooks_particles_planned()) {
-    // render-stream-12.md "Session record": add_particles, the particles resource, and
+    // render-stream.md "Session record": add_particles, the particles resource, and
     // canvas_item_add_particles no longer an observed unsupported op.
     rs2::observe_particles_features(&session.features);
   }
   if (sabotage.config.kind != rs2::SabotageKind::None) {
     session.sabotage.kind = sabotage.config.kind;
     session.sabotage.frame = sabotage.config.frame;
-    // render-stream-1.md "Session record": `op` is non-null exactly for omit-op.
+    // render-stream.md "Session record": `op` is non-null exactly for omit-op.
     session.sabotage.has_op = sabotage.config.kind == rs2::SabotageKind::OmitOp;
     session.sabotage.op = session.sabotage.has_op ? sabotage.config.op : std::string();
   }
@@ -3646,7 +3645,7 @@ void stream_start() {
 #endif
   bool enforce_ok = true;
   std::string enforce_detail;
-  // render-stream-6.md "Viewport": the declared presentation size -- the policy's W x H under
+  // render-stream.md "Session record": the declared presentation size -- the policy's W x H under
   // presentation:, the logical size otherwise.
   int32_t presentation_size[2] = {before.logical_size[0], before.logical_size[1]};
   if (policy == RootSizePolicy::Presentation) {
@@ -3697,7 +3696,7 @@ void stream_start() {
     }
   }
   if (host_status != rs2::HostSizeStatus::Match) {
-    // render-stream-1.md "Unsupported reasons": the session-level
+    // the session-level
     // degenerate-host-size entry is present exactly when status != match.
     rs::mirror_set_degenerate_host_size(true);
   }
@@ -3810,7 +3809,7 @@ void stream_start() {
   if (g_stream.shader_policy != rs2::ShaderPolicy::Source) {
     log_line(std::string("stream: shader_policy=") + rs2::to_wire(g_stream.shader_policy));
   }
-  // render-stream-1.md "Session record": `viewport` and the blocks, all read
+  // render-stream.md "Session record": `viewport` and the blocks, all read
   // after the root-size policy.
   fill_capture_session_viewport(session, root, policy, presentation_size, host_status);
   g_presentation = {policy, session.viewport.presentation_size, std::nullopt};
@@ -4414,7 +4413,7 @@ bool sibling_submit_to(std::function<void()> work, bool front) {
   }
   return front ? sibling_pool().submit_front(std::move(work)) : sibling_pool().submit(std::move(work));
 }
-// A served body's encode. With hints on (render-stream-15.md), a GET's demand goes ahead of the
+// A served body's encode. With hints on, a GET's demand goes ahead of the
 // encodes queued at hint time, which wait at the back (sibling_submit_back).
 bool sibling_submit(std::function<void()> work) {
   return sibling_submit_to(std::move(work), g_hints.on);
@@ -4665,7 +4664,7 @@ bool stream_finish_main(rs2::EndReason reason) {
   // connection and clears the change queue and the sweep (no frame forms a record after this);
   // live_close_and_stop then clears the rest of the union with g_meta, as TAG1 does.
   g_meta.host.v2_off();
-  hints_finish();  // render-stream-15.md: the disarm ends every hint (no unhint records needed)
+  hints_finish();  // the disarm ends every hint (no unhint records needed)
   live_finish(reason, reason == rs2::EndReason::Shutdown);
   if (g_stream.publisher == nullptr) {
     g_stream.status = "closed";
@@ -4965,7 +4964,7 @@ void live_hold_phase(uint64_t frame, uint64_t from, bool credit, uint64_t drain_
 // copy per frame either way). Without file sinks the snapshot is taken only
 // when the hub wants one.
 #if SCENEWIRE_DEV_PATHS
-// PM1 (render-stream-11.md "As built (PM1)" rule 12): the mirror's notes of the multimeshes whose
+// PM1: the mirror's notes of the multimeshes whose
 // version moved, as the hook log's `state` lines (each stamped with the frame of the snapshot that
 // took it). Taken at every publication so they never accumulate; written only with the log open.
 void multimesh_states_log() {
@@ -5008,7 +5007,7 @@ bool g_hc_pin_late = false;
 unsigned g_hc_pin_late_frames = 0;
 
 #if SCENEWIRE_DEV_PATHS
-// PM5 (render-stream-12.md "Hook log and counters"): the particles `state` lines, likewise.
+// PM5: the particles `state` lines, likewise.
 std::string particles_state_json(const rs2::ParticlesEntry &e) {
   rs::MultimeshArgs a;
   const bool freed = e.status == rs2::ParticlesStatus::Freed;
@@ -5116,7 +5115,7 @@ void item_meta_frame(uint64_t frame) {
   }
 }
 
-// --- render-stream-15.md "Resource hints" ------------------------------------------------------
+// --- render-stream.md "Resource hint and unhint records" ------------------------------------------------------
 //
 // One pass per armed frame callback, on the main thread, before the frame's snapshot is sent:
 // the sources (a create's payload now at rest, a warm body now at rest) join the table; entries
@@ -5189,7 +5188,7 @@ bool hints_registry_path(uint64_t rid, rs::RegistryTextureRecord *record) {
   return rs::registry_on() && rs::registry_texture(rid, record) && record->path != nullptr;
 }
 
-// The registry path of `rid` while the texture is pristine (render-stream-15.md "path"), or none.
+// The registry path of `rid` while the texture is pristine, or none.
 bool hints_path(uint64_t rid, std::string *out) {
   rs::RegistryTextureRecord record;
   if (!hints_registry_path(rid, &record) ||
@@ -5204,7 +5203,7 @@ void hints_add(const rs2::TextureEntry &entry, uint64_t rid, rs2::HintCause caus
                rs::PayloadPtr body, std::vector<std::pair<std::string, rs::PayloadPtr>> bodies,
                const rs::hints::SourceCandidate *integrator = nullptr) {
   if (!entry.has_hash || !entry.has_format || entry.payload_bytes <= g_hints.inline_max) {
-    ++g_hints.skipped_inline;  // render-stream-15.md: inline payloads are never hinted
+    ++g_hints.skipped_inline;  // inline payloads are never hinted
     return;
   }
   rs::hints::Source source;
@@ -5534,7 +5533,7 @@ void stream_publish(uint64_t frame) {
   }
   // P3-TM: this iteration's shader time (a mirror change only while a TIME reader exists).
   rs::mirror_instance().set_shader_time(rs::shader_clock().total);
-  hints_frame(frame);  // render-stream-15.md: off, one branch
+  hints_frame(frame);  // off, one branch
   const uint64_t epoch = rs::mirror_epoch();
   // With a live server the served set holds the current state's payloads, pinned
   // before a transaction naming them goes out. only while somebody
@@ -6670,7 +6669,7 @@ bool disarm_hooks(const char *phase) {
 
 void disarm_evidence() {
   if (rs::shader_clock().draw_hooked) {
-    // P3-CK: what the hooked clock summed (render-stream-10.md "Shader time").
+    // P3-CK: what the hooked clock summed (render-stream.md "Transaction record").
     const rs::ShaderClock &clock = rs::shader_clock();
     char total[64];
     std::snprintf(total, sizeof(total), "%.17g", clock.total);

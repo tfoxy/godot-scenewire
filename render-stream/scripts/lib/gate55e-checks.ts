@@ -259,7 +259,7 @@ export const G55E_SABOTAGES = [
 // ---------------------------------------------------------------------------------------------
 
 /** The hook log records what the hook saw (`source: payload` for every code it copied); the policy
- * is applied at publication (render-stream-5.md "Shader table", G55d amendment 3): under `params`
+ * is applied at publication (render-stream.md "Shaders and materials", G55d amendment 3): under `params`
  * and `exclude` a non-builtin shader with code is `withheld`, and under `exclude` an `ok` one is
  * `unsupported` / `shader-excluded` (a D11 reason wins). This maps each shader line to the view the
  * wire must carry, so materialLogDivergence compares like with like. */

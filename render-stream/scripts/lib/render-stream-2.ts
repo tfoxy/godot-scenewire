@@ -1,44 +1,6 @@
-// render-stream/2 wire decoder, validator and resolver: pure over Uint8Array, no file or network
-// I/O. render-stream/2 is render-stream/1 plus textures.
-//
-// The wire format (record framing, the new u8 block type, canonical JSON key order, float32 LE
-// blocks, the render-stream-texture/1 payload format) is specified in
-// ../../protocol/render-stream-2.md, which extends render-stream-1.md and, through it,
-// render-stream-0.md. This must agree with it byte for byte, and with the C++ encoder/diff
-// (../../capture/src/rs2_codec.cpp, rs2_diff.cpp) and the shared Rust core (../../rs-core).
-//
-// Structure mirrors render-stream-1.ts: splitRecords()/decodeRecord()/decodeRecording() extended
-// for the new "resource" record type and the u8 block (which decodes to
-// {"u8_bytes","sha256"} rather than an array of numbers -- render-stream-2.md "Decoded and
-// resolved forms"). validateRecording() resolves every transaction against a running state
-// (canvases, items AND textures now) to check cross-record invariants, including the new
-// texture-entry/texture-ref/texture-version/resource-* codes. resolveRecording() reuses the same
-// merge engine and additionally returns the stream's resource records in order.
-//
-// This file holds no texture-payload ENCODER: render-stream-texture/1 payloads are built
-// elsewhere (the capture's rs_texture_payload, G2a). decodeTexturePayload()/payloadSha256()/
-// expectedDataBytes() below are the read side, needed to validate `resource` records and
-// `payloads/*.grt` golden vectors.
-//
-// render-stream/3 (../../protocol/render-stream-3.md, G4e1), render-stream/4
-// (../../protocol/render-stream-4.md, G5w) and render-stream/5 (../../protocol/render-stream-5.md,
-// G55w) are implemented IN THIS SAME FILE behind an explicit `version: WireVersion` parameter
-// on every exported entry point (splitRecords/decodeRecording/validateRecording/
-// resolveRecording), rather than forked render-stream-3.ts/-4.ts/-5.ts modules -- /3 is /2 plus
-// one draw command (add_msdf_texture_rect_region) and one sabotage kind (perturb-glyph), /4 is /3
-// plus eleven new commands, a mesh table and the cmd_i32 block, and /5 is /4 plus a shader table,
-// a material table, canvas modulate, item material/use_parent_material/instance_params and the
-// param_f64 (f64) block -- too small a delta each (G4e1: "Renaming files is not
-// part of this contract") to justify duplicating this module. `version` selects the expected
-// magic and the decoded/resolved schema strings. Every command, sabotage kind, and mesh or
-// shader/material table is representable here regardless of `version`.
-//
-// The mesh payload format (render-stream-mesh/1, GRM1) and the shader payload format
-// (render-stream-shader/1, GRP1) each have their own module (render-stream-mesh.ts,
-// render-stream-shader.ts), parallel to how render-stream-texture/1 (GRT1) decode lives in THIS
-// file (decodeTexturePayload() below) rather than a separate one -- G5w's contract (carried
-// forward by G55w) calls for a new file per NEW payload format, to keep the payload-format growth
-// out of this already-large module.
+// Render-stream/24 decoder, validator and resolver for gate recordings.
+// The wire contract is in ../../protocol/render-stream.md.
+// All entry points operate on bytes without file or network I/O.
 
 import {
   type DecodedMeshPayload,
@@ -111,12 +73,12 @@ export function stretchVisibleSize(
 }
 
 export type Origin = "created" | "root-query" | "adopted";
-// render-stream-8.md "Resource tables": the texture, mesh, shader and material tables accept
+// the texture, mesh, shader and material tables accept
 // "adopted" beside "created" at /8 (items and canvases have accepted it since /0).
 export type TableOrigin = "created" | "adopted";
-/** render-stream-8.md "Resource tables": where an adopted texture or mesh's content came from. */
+/** Where an adopted texture or mesh's content came from. */
 export type AdoptedContent = "current" | "creation";
-/** render-stream-8.md "Session": the late-join adoption declaration (null when off). */
+/** render-stream.md "Session record": the late-join adoption declaration (null when off). */
 export interface AdoptionDeclaration {
   mode: "arm";
   frame: number;
@@ -151,19 +113,19 @@ export type UnsupportedReason =
   | "canvas-follow-viewport"
   | "global-canvas-transform"
   | "snap-2d"
-  // new at /11 (PM1, render-stream-11.md "As built (PM1)", 7)
+  // new at /11 (PM1, 7)
   | "unknown-multimesh"
   | "unsupported-multimesh"
-  // new at /12 (PM5, render-stream-12.md "The command")
+  // new at /12 (PM5, render-stream.md "Particles")
   | "unknown-particles"
   | "unsupported-particles"
-  // new at /16 (render-stream-16.md "Session-level unsupported reasons"), under "viewports":"on"
+  // new at /16 (render-stream.md "Session record"), under "viewports":"on"
   | "viewport-3d"
   | "viewport-hdr-2d"
   | "viewport-msaa-2d";
 /** canvas-texture-headless (G2d): a texture draw naming RID() on a headless host, whose dummy
  * storage never allocates a canvas texture.
- * unknown-mesh/skinned-geometry: new at /4 (render-stream-4.md "Command"). */
+ * unknown-mesh/skinned-geometry: new at /4 (render-stream.md "Draw commands"). */
 export type UnsupportedCmdReason =
   | "unsupported-op"
   | "unknown-texture"
@@ -172,7 +134,7 @@ export type UnsupportedCmdReason =
   | "skinned-geometry"
   // new at /11 (PM1, 7): an add_multimesh naming a RID the mirror never saw created.
   | "unknown-multimesh"
-  // new at /12 (PM5, render-stream-12.md "The command"): an add_particles naming an unknown RID.
+  // new at /12 (PM5, render-stream.md "Particles"): an add_particles naming an unknown RID.
   | "unknown-particles";
 export type SabotageKind =
   | "freeze-frame"
@@ -192,7 +154,7 @@ export type SabotageKind =
   | "perturb-vertex"
   | "perturb-shader"
   | "retain-superseded"
-  // new at /8 (render-stream-8.md "Sabotage kinds")
+  // new at /8
   | "adopt-skip-state"
   | "adopt-no-redraw"
   | "adopt-skip-layers"
@@ -200,14 +162,14 @@ export type SabotageKind =
   | "size-before-adopt"
   | "adopt-raw-shader-code"
   | "adopt-skip-params"
-  // new at /11 (W11b; render-stream-11.md "Sabotage kinds")
+  // new at /11 (W11b)
   | "cv-churn"
   | "stale-dynamic"
   | "keep-carried"
-  // new at /11 (PM1, render-stream-11.md "As built (PM1)", 11)
+  // new at /11 (PM1, 11)
   | "perturb-instance"
   | "stale-buffer"
-  // new at /12 (PM5, render-stream-12.md "Sabotages")
+  // new at /12 (PM5)
   | "perturb-seed"
   | "drop-restart"
   // new at /12 (FRZ-P): legal in a /12 session only
@@ -229,7 +191,7 @@ export type HostSizeStatus =
   | "match"
   | "degenerate-visible"
   | "degenerate-window";
-// --- new at /6 (render-stream-6.md "Publication") ----------------------------------------------
+// --- new at /6 ----------------------------------------------
 export type PublicationMode = "every-frame" | "rate";
 
 export type Filter =
@@ -244,7 +206,7 @@ export type Repeat = "default" | "disabled" | "enabled" | "mirror";
 export type Delivery = "out-of-band" | "inline" | "mixed";
 export type Fetch = "http" | "directory" | "none";
 export type Auth = "none" | "bearer";
-/** "viewport" and "proxy": new at /16 (render-stream-16.md "Texture kinds"). */
+/** "viewport" and "proxy": new at /16 (render-stream.md "Non-root viewports"). */
 export type TextureKind =
   | "image"
   | "placeholder"
@@ -260,14 +222,14 @@ export type TextureReason =
   | "layered-update"
   | "unknown-texture"
   | "canvas-texture-channel"
-  /** new at /9 (render-stream-9.md "Texture reasons"). */
+  /** new at /9 (render-stream.md "Textures and variants"). */
   | "delivery-pending"
-  /** new at /16 (render-stream-16.md "Texture kinds"): an unsupported proxy's only reason. */
+  /** new at /16 (render-stream.md "Non-root viewports"): an unsupported proxy's only reason. */
   | "proxy-unresolved";
 
-/** render-stream-4.md "Command": add_nine_patch's per-axis stretch mode. */
+/** render-stream.md "Draw commands": add_nine_patch's per-axis stretch mode. */
 export type AxisStretchMode = "stretch" | "tile" | "tile_fit";
-/** render-stream-4.md "Mesh payload": the five RenderingServer 2D primitive types. */
+/** render-stream.md "Mesh payload": the five RenderingServer 2D primitive types. */
 export type Primitive =
   | "points"
   | "lines"
@@ -280,11 +242,11 @@ export type MeshReason =
   | "mesh-blend-shapes"
   | "payload-too-large";
 
-// --- new at /5 (render-stream-5.md "Shader table"/"Material table") -----
+// --- new at /5 (render-stream.md "Shaders and materials") -----
 
 /** The Variant type names a material or instance-shader param may carry on the wire, plus the
  * numeric packed array types. As built (G55w): these wire spellings (snake_case, matching the
- * engine's own type names) are this codec's own decision -- see render-stream-5.md "As built". */
+ * engine's own type names). */
 export type VariantType =
   | "nil"
   | "bool"
@@ -331,7 +293,7 @@ export type ShaderReason =
   | "shader-excluded"
   | "payload-too-large"
   | "payload-unavailable"
-  /** new at /8 (render-stream-8.md "Resource tables"): an adopted shader whose code could not be
+  /** new at /8: an adopted shader whose code could not be
    * recovered. */
   | "shader-adopt-include";
 export type ShaderUse =
@@ -365,7 +327,7 @@ export interface BuiltinCanvasItemMaterial {
   particles_animation: boolean;
 }
 
-/** new at /12 (PM5, render-stream-12.md "The `particle_process_material` builtin"):
+/** new at /12 (PM5, render-stream.md "Particles"):
  * `ParticleProcessMaterial::MaterialKey` spelled out, keys in this order; `particle_flags` and
  * `textures` list the set bits in enum order. */
 export interface BuiltinParticleProcessMaterial {
@@ -440,7 +402,7 @@ export interface DefaultTextureRef {
   tex: number;
 }
 
-/** <param> on the wire (render-stream-5.md "Material table"). "f" is a running offset into
+/** <param> on the wire (render-stream.md "Shaders and materials"). "f" is a running offset into
  * param_f64 over materials in table order, then items in item order. */
 export interface TransactionParam {
   name: string;
@@ -477,8 +439,8 @@ export interface TransactionMaterial {
 
 export interface BlockDescriptor {
   name: string;
-  /** "i32" is new at /4 (render-stream-4.md "Block type i32"): legal only as a transaction's
-   * fourth block, "cmd_i32". "f64" is new at /5 (render-stream-5.md "Block type f64"): legal
+  /** "i32" is new at /4 (render-stream.md "Magic and framing"): legal only as a transaction's
+   * fourth block, "cmd_i32". "f64" is new at /5 (render-stream.md "Magic and framing"): legal
    * only as a transaction's sixth block, "param_f64". */
   type: "f32" | "u8" | "i32" | "f64";
   count: number;
@@ -486,11 +448,8 @@ export interface BlockDescriptor {
 
 export interface ResourcesMeta {
   hash: "sha256";
-  /** V2/V3: a single payload-schema string. V4/V5 (render-stream-4.md "Resources";
-   * render-stream-5.md "Session"): "payload" becomes "payloads", a sorted array of schema
-   * strings (mesh, shader and texture share one resource policy at /5). */
-  payload?: string;
-  payloads?: string[];
+  /** Sorted payload schemas covered by this resource policy. */
+  payloads: string[];
   delivery: Delivery;
   inline_max_bytes: number;
   max_payload_bytes: number;
@@ -498,20 +457,20 @@ export interface ResourcesMeta {
   fetch: Fetch;
   http_path: string | null;
   auth: Auth;
-  /** new at /8 (render-stream-8.md "Session"): the host's declared texture-decode policy. */
-  decode?: "off" | "engine";
-  /** new at /9 (render-stream-9.md "Session"): the host's declared texture-delivery mode. */
-  texture_delivery?: TextureDeliveryDeclaration;
+  /** The host's declared texture-decode policy. */
+  decode: "off" | "engine";
+  /** The host's declared texture-delivery mode. */
+  texture_delivery: TextureDeliveryDeclaration;
 }
 
-/** render-stream-9.md "Session": `resources.texture_delivery`. */
+/** render-stream.md "Session record": `resources.texture_delivery`. */
 export interface TextureDeliveryDeclaration {
   mode: "rgba" | "passthrough" | "basis-uastc" | "basis-etc1s";
   /** The params_id prefix of the Basis encoder (e.g. "basisu-1.60"), null when there is none. */
   encoder: string | null;
 }
 
-/** render-stream-5.md "Session": a new "materials" session key, right after "resources". */
+/** render-stream.md "Session record": a new "materials" session key, right after "resources". */
 export interface MaterialsMeta {
   shader_policy: ShaderPolicy;
 }
@@ -549,24 +508,20 @@ export interface SessionMeta {
     };
     stretch_applied_by: "receiver";
     root_size_policy: RootSizePolicy;
-    /** new at /6 (render-stream-6.md "Viewport"): present only when decoded at version 6, right
-     * after root_size_policy. Equals logical_size unless root_size_policy is "presentation". */
+    /** Equals logical_size unless root_size_policy is "presentation". */
     presentation_size?: [number, number];
     host_size_status: HostSizeStatus;
     host_window_size: [number, number];
-    /** new at /6: Viewport.get_oversampling(), a float32 widened to a JSON number -- the only
-     * JSON-embedded float this wire carries (render-stream-6.md "As built"). */
+    /** Viewport.get_oversampling() as a float32 widened to a JSON number. */
     font_oversampling?: number;
-    /** new at /6: the root's snap-to-pixel project settings. */
+    /** The root viewport's snap-to-pixel project settings. */
     snap_2d?: { transforms: boolean; vertices: boolean };
   };
   resources: ResourcesMeta;
-  /** new at /5 (render-stream-5.md "Session"): present only when decoded at version 5. */
   materials?: MaterialsMeta;
   features: {
     ops: string[];
     item_state: string[];
-    /** new at /5: present only when decoded at version 5, right after item_state. */
     canvas_state?: string[];
     resources: string[];
     /** G2d: resource kinds the host refuses, sorted by resource (a headless host:
@@ -576,35 +531,29 @@ export interface SessionMeta {
     unobserved: string[];
     publication: string;
   };
-  /** new at /6 (render-stream-6.md "Publication"): a new TOP-LEVEL session key, right after
-   * `features` -- distinct from features.publication above. Present only when decoded at
-   * version 6 or later. `credit_window` is new at /7 (render-stream-7.md "Session"), present only
-   * when decoded at version 7. */
+  /** The host's publication mode, target rate and transaction credit window. */
   publication?: {
     mode: PublicationMode;
     target_fps: number | null;
     credit_window?: number;
   };
   sabotage: { kind: SabotageKind; frame: number; op: string | null } | null;
-  /** : present (always "skip") only in a session that opted into
-   * skipping unknown canvas/item RIDs, right after `sabotage`, at /4 and /5. Absent = strict. */
+  /** Present when the session opts into skipping unknown canvas or item RIDs. */
   unknown_item_policy?: "skip";
-  /** render-stream-8.md "Session": always present at /8 (null = adoption off), right after
-   * `unknown_item_policy`/`sabotage`; absent below /8. */
+  /** Null when adoption is off. */
   adoption?: AdoptionDeclaration | null;
-  /** render-stream-16.md "Session: viewports": always present at /16, right after `adoption`. */
   viewports?: ViewportsMode;
-  /** /17+: present only when the session grants announced client tweens. */
+  /** Present when the session grants announced client tweens. */
   client_tweens?: true;
   loading_previews?: { page: 16 | 32 | 64; region: 0 | 16 | 32 };
   client_flipbooks?: true;
   blocks: BlockDescriptor[];
 }
 
-/** render-stream-16.md "Session: viewports". */
+/** render-stream.md "Session record". */
 export type ViewportsMode = "on" | "off" | "unavailable";
 
-/** render-stream-16.md "Viewport entry": one non-root viewport; its global canvas transform and one
+/** render-stream.md "Non-root viewports": one non-root viewport; its global canvas transform and one
  * transform per `canvases` row are in viewport_f32 at `f`. */
 export interface TransactionViewport {
   id: number;
@@ -678,7 +627,7 @@ export interface CommandAddTextureRectRegion {
   clip_uv: boolean;
   f: number;
 }
-/** render-stream-3.md "Command" (new at /3): tex/rect/src/modulate as add_texture_rect_region,
+/** render-stream.md "Draw commands" (new at /3): tex/rect/src/modulate as add_texture_rect_region,
  * plus the engine's int outline_size, px_range and size/msdf_size scale. */
 export interface CommandAddMsdfTextureRectRegion {
   op: "add_msdf_texture_rect_region";
@@ -691,7 +640,7 @@ export interface CommandUnsupported {
   name: string;
   reason: UnsupportedCmdReason;
 }
-// --- new at /4 (render-stream-4.md "Command") ------------------------------------------------
+// --- new at /4 (render-stream.md "Draw commands") ------------------------------------------------
 export interface CommandAddLine {
   op: "add_line";
   aa: boolean;
@@ -765,13 +714,13 @@ export interface CommandAddClipIgnore {
   op: "add_clip_ignore";
   ignore: boolean;
 }
-/** new at /11 (PM1, render-stream-11.md "As built (PM1)", 7): no floats, so no "f". */
+/** new at /11 (PM1, 7): no floats, so no "f". */
 export interface CommandAddMultimesh {
   op: "add_multimesh";
   multimesh: number;
   tex: number | null;
 }
-/** new at /12 (PM5, render-stream-12.md "The command"): no floats, so no "f". */
+/** new at /12 (PM5, render-stream.md "Particles"): no floats, so no "f". */
 export interface CommandAddParticles {
   op: "add_particles";
   particles: number;
@@ -812,22 +761,19 @@ export interface TransactionItem {
   visibility_layer: number;
   texture_filter: Filter;
   texture_repeat: Repeat;
-  /** new at /5 (render-stream-5.md "Item"): present only when decoded at version 5, in this
-   * order, before content_version. */
   material?: number | null;
   use_parent_material?: boolean;
   instance_params?: TransactionParam[];
-  /** new at /10 (render-stream-10.md "Item"): present only when decoded at version 10, in this
-   * order, after instance_params. "f" is the running offset into backbuffer_f32. */
+  /** The "f" field is an offset into backbuffer_f32. */
   canvas_group?: TransactionCanvasGroup | null;
   copy_to_backbuffer?: { f: number } | null;
-  /** UIT (render-stream-11.md "As built (UIT)"): /11 only, present only when true. */
+  /** Present only when true. */
   use_identity_transform?: true;
   content_version: number;
   commands: Command[] | null;
 }
 
-/** render-stream-10.md "Item": canvas_group on the wire; its floats (clear_margin, fit_margin)
+/** render-stream.md "Canvases and items": canvas_group on the wire; its floats (clear_margin, fit_margin)
  * are at f in backbuffer_f32. */
 export interface TransactionCanvasGroup {
   mode: CanvasGroupMode;
@@ -841,8 +787,6 @@ export interface TransactionCanvas {
   origin: Origin;
   role: CanvasRole;
   attached: boolean;
-  /** new at /6 (render-stream-6.md "Canvas"): present only when decoded at version 6, right
-   * after attached and before items. */
   layer?: number;
   sublayer?: number;
   items: number[];
@@ -871,13 +815,13 @@ export interface TransactionTexture {
   height: number;
   mipmaps: boolean;
   payload_bytes: number;
-  /** new at /9 (render-stream-9.md "Texture entries"): the alternative payloads, sorted by
+  /** new at /9 (render-stream.md "Textures and variants"): the alternative payloads, sorted by
    * encoding, at most one each; present only in a /9 stream. */
   variants?: TextureVariant[];
-  /** new at /15 (render-stream-15.md "Size override"): the logical size Godot draws an "ok"
+  /** new at /15 (render-stream.md "Textures and variants"): the logical size Godot draws an "ok"
    * image at, present only when it differs from width/height. */
   size_override?: [number, number];
-  /** new at /16 (render-stream-16.md "Texture kinds"): present exactly on a "viewport" entry, right
+  /** new at /16 (render-stream.md "Non-root viewports"): present exactly on a "viewport" entry, right
    * after variants: the viewport whose render target it is. */
   viewport?: number;
   /** new at /16: present exactly on a "proxy" entry, right after variants: the aliased texture
@@ -886,7 +830,7 @@ export interface TransactionTexture {
   canvas: CanvasTextureMeta | null;
 }
 
-/** render-stream-9.md "Texture entries": one alternative payload of an ok image texture. */
+/** render-stream.md "Textures and variants": one alternative payload of an ok image texture. */
 export interface TextureVariant {
   encoding: "block" | "uastc" | "etc1s";
   hash: string;
@@ -896,9 +840,9 @@ export interface TextureVariant {
   opacity?: { hash: string; payload_bytes: number };
 }
 
-/** render-stream-4.md "Mesh table": one mesh-table entry. `f` is null exactly for "freed". */
+/** render-stream.md "Meshes": one mesh-table entry. `f` is null exactly for "freed". */
 export interface TransactionMeshSurface {
-  /** render-stream-11.md "Mesh entry": null at runtime on a dynamic mesh's surface (its bytes
+  /** render-stream.md "Meshes": null at runtime on a dynamic mesh's surface (its bytes
    * travel in the transaction's mesh_u8 block); never null below /11. Typed `string` so the
    * /4-/10 checkers keep compiling unchanged; /11 code goes through `surfaceIsDynamic()`. */
   hash: string;
@@ -917,14 +861,14 @@ export interface TransactionMesh {
   reason: MeshReason | null;
   version: number;
   f: number | null;
-  /** new at /11 (render-stream-11.md "Mesh entry"): present only in a /11 stream. The offset in
+  /** new at /11 (render-stream.md "Meshes"): present only in a /11 stream. The offset in
    * mesh_u8 of a dynamic mesh's surface bodies, null for a static mesh (and on a dynamic patch
    * entry that keeps the bodies the receiver holds). */
   u8?: number | null;
   surfaces: TransactionMeshSurface[];
 }
 
-/** render-stream-11.md "Mesh entry": a surface is dynamic when its hash is null (only at /11). */
+/** render-stream.md "Meshes": a surface is dynamic when its hash is null (only at /11). */
 export function surfaceIsDynamic(s: { hash: string | null }): boolean {
   return s.hash === null;
 }
@@ -938,7 +882,7 @@ export type MultimeshReason =
   | "payload-too-large";
 export type MultimeshFormat = "2d" | "3d";
 
-/** new at /11 (PM1, render-stream-11.md "As built (PM1)", 2): one multimesh table entry. Its
+/** new at /11 (PM1, 2): one multimesh table entry. Its
  * six custom-AABB floats are at `aabb_f` in mm_f32 (null only when freed), and, when `buffer_f`
  * is non-null, its `instances x stride` buffer floats (stride 8 + 4*colors + 4*custom) at
  * `buffer_f`; a null `buffer_f` keeps the floats the receiver holds. */
@@ -967,7 +911,7 @@ export function multimeshStride(m: {
 }
 
 export type ParticlesStatus = "ok" | "unsupported" | "freed";
-/** render-stream-12.md "Particles table": the reasons, in priority order. */
+/** render-stream.md "Particles": the reasons, in priority order. */
 export type ParticlesReason =
   | "particles-3d"
   | "unknown-material"
@@ -985,12 +929,12 @@ export type ParticlesTransformAlign =
   | "y_to_velocity"
   | "z_billboard_y_to_velocity";
 
-/** new at /12 (PM5, render-stream-12.md "Particles table"): one emitter entry, keys in this
+/** new at /12 (PM5, render-stream.md "Particles"): one emitter entry, keys in this
  * order. Its `particlesFloatCount(trail_poses)` floats are at `f` in pt_f32 (null only when
  * freed; see PARTICLES_FLOAT_LAYOUT). */
 export interface TransactionParticles {
   id: number;
-  /** "adopted" for an emitter that existed before arm (PM7, render-stream-12.md "As built (PM7)"). */
+  /** "adopted" for an emitter that existed before arm (PM7). */
   origin: "created" | "adopted";
   status: ParticlesStatus;
   reason: ParticlesReason | null;
@@ -1017,7 +961,7 @@ export interface TransactionParticles {
   f: number | null;
 }
 
-/** new at /12 (PM5, render-stream-12.md "The emit list"): one accepted `particles_emit` call.
+/** new at /12 (PM5, render-stream.md "Particles"): one accepted `particles_emit` call.
  * Its PARTICLE_EMIT_FLOAT_COUNT floats (transform 12, velocity 3, colour 4, custom 4) are at
  * `f` in pt_f32, after every entry's. */
 export interface TransactionParticleEmit {
@@ -1027,13 +971,13 @@ export interface TransactionParticleEmit {
   f: number;
 }
 
-/** render-stream-12.md "Particles table": an entry's floats before its trail bind poses. */
+/** render-stream.md "Particles": an entry's floats before its trail bind poses. */
 export const PARTICLES_BASE_FLOAT_COUNT = 31;
-/** render-stream-12.md "Particles table": floats per trail bind pose (a Transform3D). */
+/** render-stream.md "Particles": floats per trail bind pose (a Transform3D). */
 export const PARTICLES_TRAIL_POSE_FLOATS = 12;
-/** render-stream-12.md "The emit list": floats per emit. */
+/** render-stream.md "Particles": floats per emit. */
 export const PARTICLE_EMIT_FLOAT_COUNT = 23;
-/** render-stream-12.md "Particles table": the float layout of an entry, `[name, offset,
+/** render-stream.md "Particles": the float layout of an entry, `[name, offset,
  * length]` (the trail bind poses follow at PARTICLES_BASE_FLOAT_COUNT, 12 each). A Transform3D
  * is `basis.rows[0..2]` (xyz each), then `origin`. */
 export const PARTICLES_FLOAT_LAYOUT: ReadonlyArray<
@@ -1053,7 +997,7 @@ export const PARTICLES_FLOAT_LAYOUT: ReadonlyArray<
   ["emission_transform", 16, 12],
   ["emitter_velocity", 28, 3],
 ];
-/** render-stream-12.md "Particles table": floats an entry with `trail_poses` poses carries,
+/** render-stream.md "Particles": floats an entry with `trail_poses` poses carries,
  * 31 + 12 x trail_poses. */
 export function particlesFloatCount(trailPoses: number): number {
   return PARTICLES_BASE_FLOAT_COUNT + PARTICLES_TRAIL_POSE_FLOATS * trailPoses;
@@ -1063,7 +1007,7 @@ export interface TransactionMeta {
   type: "transaction";
   seq: number;
   frame: number;
-  /** /17+: capture timestamp, mandatory exactly when client_tweens is granted. */
+  /** Capture timestamp, mandatory exactly when client_tweens is granted. */
   t_us?: number;
   encoding: Encoding;
   base_seq: number | null;
@@ -1074,49 +1018,42 @@ export interface TransactionMeta {
     item: number | null;
     reason: UnsupportedReason;
   }>;
-  /** : present exactly when the session declares
-   * `unknown_item_policy: "skip"` (/4 and /5), right after `unsupported`. */
+  /** Present exactly when the session declares `unknown_item_policy: "skip"`. */
   unknown_items?: UnknownItemsMeta;
-  /** P3-TM (render-stream-10.md "Shader time"): /10 only, right after `materials`, present
-   * exactly when the resolved state holds an ok shader that uses `time`: the host's shader time
-   * is param_f64's float at `f` (the last one). */
+  /** Present when an ok shader uses time. The host's shader time is the last param_f64 float. */
   shader_time?: { f: number };
-  /** new at /11 (PM1, render-stream-11.md "As built (PM1)", 1): present only when non-empty,
+  /** new at /11 (PM1, 1): present only when non-empty,
    * right after `materials` (then `removed_multimeshes`, then `shader_time`). */
   multimeshes?: TransactionMultimesh[];
   /** new at /11 (PM1, 1): a patch's removed multimesh ids, present only when non-empty. */
   removed_multimeshes?: number[];
-  /** new at /12 (PM5, render-stream-12.md "Particles table"): present only when non-empty,
+  /** new at /12 (PM5, render-stream.md "Particles"): present only when non-empty,
    * right after `removed_multimeshes` (or `multimeshes`, or `materials`), then
    * `removed_particles` and `particle_emits`, then `shader_time`. */
   particles?: TransactionParticles[];
   /** new at /12: a patch's removed particles ids, present only when non-empty. */
   removed_particles?: number[];
-  /** new at /12 (render-stream-12.md "The emit list"): present only when non-empty. */
+  /** new at /12 (render-stream.md "Particles"): present only when non-empty. */
   particle_emits?: TransactionParticleEmit[];
   default_texture_filter: Filter;
   default_texture_repeat: Repeat;
   removed_canvases: number[];
   removed_items: number[];
   removed_textures: number[];
-  /** new at /4 (render-stream-4.md "Mesh table"): present only when decoded at version 4. */
   removed_meshes?: number[];
-  /** new at /5: present only when decoded at version 5. */
   removed_shaders?: number[];
   removed_materials?: number[];
   canvases: TransactionCanvas[];
   items: TransactionItem[];
   textures: TransactionTexture[];
-  /** new at /4: present only when decoded at version 4. */
   meshes?: TransactionMesh[];
-  /** new at /5: present only when decoded at version 5. */
   shaders?: TransactionShader[];
   materials?: TransactionMaterial[];
-  /** new at /13 (W13a, render-stream-13.md "As built (W13a)"): on every transaction, right
+  /** new at /13 (W13a): on every transaction, right
    * before `blocks`: the XXH64 of the reconstructed mesh_f32 || mesh_u8 || mm_f32, 16 lowercase
    * hex digits. */
   predict_check?: string;
-  /** new at /16 (render-stream-16.md "The viewport table"): a patch's removed viewport ids, present
+  /** new at /16 (render-stream.md "Non-root viewports"): a patch's removed viewport ids, present
    * only when non-empty, after `shader_time` and before `predict_check`. */
   removed_viewports?: number[];
   /** new at /16: present only when non-empty, after `removed_viewports`. */
@@ -1164,7 +1101,7 @@ export interface ItemMetaRequest {
  * replaces the receiver's table; a `delta` (grant null) appends strings and upserts rows. A row is
  * `[id]` (an item with no node) or `[id, col...]`: per granted field a string index or null, the
  * groups bitmask when groups are granted, then per meta key a string index or null. ID3 (/14,
- * render-stream-14.md): the `instance_id` column is an inline decimal string or null and the
+ * The `instance_id` column is an inline decimal string or null and the
  * `mouse_filter` column an int in 0..6 or null; a delta row for a held id replaces it (a
  * re-stamp). */
 export interface ItemMetaRecordMeta {
@@ -1185,7 +1122,7 @@ export interface ItemMetaTable {
   rows: Map<number, Array<number | string | null> | null>;
 }
 
-/** render-stream-15.md "Records": a `resource_hint`'s cause, in the spec's spelling order. */
+/** render-stream.md "Resource hint and unhint records": a `resource_hint`'s cause, in the spec's spelling order. */
 export const HINT_CAUSES = [
   "create",
   "warm",
@@ -1194,7 +1131,7 @@ export const HINT_CAUSES = [
 ] as const;
 export type HintCause = (typeof HINT_CAUSES)[number];
 
-/** render-stream-15.md "Resource hints": a /15 `resource_hint` record (a JSON meta, no blocks):
+/** render-stream.md "Resource hint and unhint records": a /15 `resource_hint` record (a JSON meta, no blocks):
  * the `ok` image texture entry fields of `hash`, the texture's pristine `path`, the `cause` and
  * the `priority` (lower is sooner). */
 export interface ResourceHintMeta {
@@ -1214,7 +1151,7 @@ export interface ResourceHintMeta {
   blocks: BlockDescriptor[];
 }
 
-/** render-stream-15.md "Resource hints": a /15 `resource_unhint` record. */
+/** render-stream.md "Resource hint and unhint records": a /15 `resource_unhint` record. */
 export interface ResourceUnhintMeta {
   type: "resource_unhint";
   hash: string;
@@ -1274,167 +1211,29 @@ export type Rs2Meta =
 
 // --------------------------------------------------------------------------------------- constants
 
-export const MAGIC: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x32, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-3.md: the GRS3 magic, selected by `version: 3` on splitRecords()/
-// decodeRecording()/validateRecording()/resolveRecording(). MAGIC (GRS2) is selected by `version: 2`.
-export const MAGIC_V3: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x33, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-4.md: the GRS4 magic, selected by `version: 4`.
-export const MAGIC_V4: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x34, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-5.md: the GRS5 magic, selected by `version: 5`.
-export const MAGIC_V5: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x35, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-6.md: the GRS6 magic, selected by `version: 6` -- the default since G6b.
-export const MAGIC_V6: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x36, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-7.md: the GRS7 magic, selected by `version: 7`. /7 adds live transport changes.
-export const MAGIC_V7: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x37, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-8.md: the GRS8 magic, selected by `version: 8`.
-export const MAGIC_V8: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x38, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-9.md: the GRS9 magic, selected by `version: 9`.
-export const MAGIC_V9: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x39, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-10.md: the GRSA magic (byte 3 is the version as one uppercase hex digit from /10
-// on), selected by `version: 10`.
-export const MAGIC_V10: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x41, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-11.md "File layout": the GRSB magic (byte 3 'B' is 11), selected by `version: 11`.
-export const MAGIC_V11: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x42, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-12.md "File layout": the GRSC magic (byte 3 'C' is 12), selected by `version: 12`.
-export const MAGIC_V12: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x43, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-13.md "As built (W13a)": the GRSD magic (byte 3 'D' is 13), selected by
-// `version: 13`.
-export const MAGIC_V13: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x44, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-14.md (ID3): the GRSE magic (byte 3 'E' is 14), selected by `version: 14`.
-// /14 adds item_meta v2.
-export const MAGIC_V14: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x45, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-15.md: the GRSF magic (byte 3 'F' is 15), selected by `version: 15`.
-// /15 adds resource hints and the texture size override.
-export const MAGIC_V15: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x46, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-16.md: the GRSG magic (byte 3 'G' is 16), selected by `version: 16`.
-// /16 adds viewport surfaces: the viewport table, viewport_f32 and the viewport/proxy kinds.
-export const MAGIC_V16: Uint8Array = new Uint8Array([
-  0x47, 0x52, 0x53, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-export const MAGIC_V17 = new Uint8Array([
-  0x47, 0x52, 0x53, 0x48, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-18.md: /17 grammar with a wider credit range.
-export const MAGIC_V18 = new Uint8Array([
-  0x47, 0x52, 0x53, 0x49, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
-// render-stream-19.md: /18 plus announced material-parameter tweens.
-export const MAGIC_V19 = new Uint8Array([
-  0x47, 0x52, 0x53, 0x4a, 0x0d, 0x0a, 0x1a, 0x0a,
-]);
 export const MAGIC_V24 = new Uint8Array([
   0x47, 0x52, 0x53, 0x4f, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 
-const WIRE_MAGICS = {
-  2: MAGIC,
-  3: MAGIC_V3,
-  4: MAGIC_V4,
-  5: MAGIC_V5,
-  6: MAGIC_V6,
-  7: MAGIC_V7,
-  8: MAGIC_V8,
-  9: MAGIC_V9,
-  10: MAGIC_V10,
-  11: MAGIC_V11,
-  12: MAGIC_V12,
-  13: MAGIC_V13,
-  14: MAGIC_V14,
-  15: MAGIC_V15,
-  16: MAGIC_V16,
-  17: MAGIC_V17,
-  18: MAGIC_V18,
-  19: MAGIC_V19,
-  24: MAGIC_V24,
-};
-
-export type WireVersion = keyof typeof WIRE_MAGICS;
-type PredictiveWireVersion = Exclude<
-  WireVersion,
-  2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12
->;
-
 /** Identify a recording by its full magic, including the line-ending bytes. */
-export function wireVersionOf(
-  data: Uint8Array | undefined,
-): WireVersion | null {
-  if (!data || data.length < MAGIC.length) return null;
-  const header = data.subarray(0, MAGIC.length);
-  for (const [version, magic] of Object.entries(WIRE_MAGICS)) {
-    if (bytesEqual(header, magic)) return Number(version) as WireVersion;
-  }
-  return null;
+export function wireVersionOf(data: Uint8Array | undefined): 24 | null {
+  return data && bytesEqual(data.subarray(0, MAGIC_V24.length), MAGIC_V24)
+    ? 24
+    : null;
 }
 
 function unknownMagic(data: Uint8Array): string {
-  return `bad-magic: unrecognized recording magic ${toHex(data.subarray(0, MAGIC.length))}`;
+  return `bad-magic: unrecognized recording magic ${toHex(data.subarray(0, MAGIC_V24.length))}`;
 }
-/** render-stream-9.md "KTX2 payload": the 12-byte KTX2 file identifier (KTX 2.0 section 2.1). */
+/** render-stream.md "Texture payload": the 12-byte KTX2 file identifier (KTX 2.0 section 2.1). */
 export const KTX2_IDENTIFIER: Uint8Array = new Uint8Array([
   0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
 export const GRT1_MAGIC: Uint8Array = new Uint8Array([
   0x47, 0x52, 0x54, 0x31, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);
-
+// render-stream.md "Session record": a new "publication" key, right after "features".
 const SESSION_KEYS = [
-  "type",
-  "protocol",
-  "session_id",
-  "stream",
-  "engine",
-  "capture",
-  "viewport",
-  "resources",
-  "features",
-  "sabotage",
-  "blocks",
-];
-// render-stream-5.md "Session": a new "materials" key, right after "resources".
-const SESSION_KEYS_V5 = [
-  "type",
-  "protocol",
-  "session_id",
-  "stream",
-  "engine",
-  "capture",
-  "viewport",
-  "resources",
-  "materials",
-  "features",
-  "sabotage",
-  "blocks",
-];
-// render-stream-6.md "Session": a new "publication" key, right after "features".
-const SESSION_KEYS_V6 = [
   "type",
   "protocol",
   "session_id",
@@ -1458,19 +1257,9 @@ const ENGINE_KEYS = [
   "rendering_method",
 ];
 const CAPTURE_KEYS = ["calibrator_version", "hooks_planned", "hooks_omitted"];
-const VIEWPORT_KEYS = [
-  "canvas_cull_mask",
-  "root_canvas",
-  "logical_size",
-  "stretch",
-  "stretch_applied_by",
-  "root_size_policy",
-  "host_size_status",
-  "host_window_size",
-];
-// render-stream-6.md "Viewport": presentation_size (right after root_size_policy, before
+// render-stream.md "Session record": presentation_size (right after root_size_policy, before
 // host_size_status) plus font_oversampling/snap_2d (after host_window_size).
-const VIEWPORT_KEYS_V6 = [
+const VIEWPORT_KEYS = [
   "canvas_cull_mask",
   "root_canvas",
   "logical_size",
@@ -1485,25 +1274,11 @@ const VIEWPORT_KEYS_V6 = [
 ];
 const STRETCH_KEYS = ["mode", "aspect", "scale_mode"];
 const SNAP_2D_KEYS = ["transforms", "vertices"];
-// render-stream-6.md "Publication" (a new top-level session key, distinct from
-// features.publication).
-const PUBLICATION_KEYS = ["mode", "target_fps"];
-// render-stream-7.md "Session": publication gains "credit_window", right after "target_fps".
-const PUBLICATION_KEYS_V7 = ["mode", "target_fps", "credit_window"];
-const RESOURCES_KEYS = [
-  "hash",
-  "payload",
-  "delivery",
-  "inline_max_bytes",
-  "max_payload_bytes",
-  "permitted_formats",
-  "fetch",
-  "http_path",
-  "auth",
-];
-// render-stream-4.md "Resources": "payload" (a string) becomes "payloads" (a sorted array) at /4;
+// render-stream.md "Session record": publication gains "credit_window", right after "target_fps".
+const PUBLICATION_KEYS = ["mode", "target_fps", "credit_window"];
+// "payload" (a string) becomes "payloads" (a sorted array) at /4;
 // unchanged in shape at /5 (just one more schema string in the array).
-const RESOURCES_KEYS_V4 = [
+const BASE_RESOURCE_KEYS = [
   "hash",
   "payloads",
   "delivery",
@@ -1514,31 +1289,27 @@ const RESOURCES_KEYS_V4 = [
   "http_path",
   "auth",
 ];
-// render-stream-8.md "Session": "decode" (the declared host texture-decode policy) after "auth".
-const RESOURCES_KEYS_V8 = [...RESOURCES_KEYS_V4, "decode"];
-// render-stream-9.md "Session": "texture_delivery" after "decode" (the end of the resources object).
-const RESOURCES_KEYS_V9 = [...RESOURCES_KEYS_V8, "texture_delivery"];
-// render-stream-11.md "Session record": "mesh_dynamic" after "texture_delivery" (last).
-const RESOURCES_KEYS_V11 = [...RESOURCES_KEYS_V9, "mesh_dynamic"];
+// render-stream.md "Session record": "decode" (the declared host texture-decode policy) after "auth".
+
+// render-stream.md "Session record": "texture_delivery" after "decode" (the end of the resources object).
+
+// render-stream.md "Session record": "mesh_dynamic" after "texture_delivery" (last).
+const RESOURCES_KEYS = [
+  ...BASE_RESOURCE_KEYS,
+  "decode",
+  "texture_delivery",
+  "mesh_dynamic",
+];
 const MESH_DYNAMIC_KEYS = ["mode", "frames", "max_bytes"];
-/** render-stream-11.md "Session record": the capture's dynamic-mesh classification policy. */
+/** render-stream.md "Session record": the capture's dynamic-mesh classification policy. */
 export const MESH_DYNAMIC_MODES = ["auto", "off", "all"] as const;
 export interface MeshDynamicPolicy {
   mode: (typeof MESH_DYNAMIC_MODES)[number];
   frames: number;
   max_bytes: number;
 }
+// render-stream.md "Session record": a new "canvas_state" key, right after "item_state".
 const FEATURES_KEYS = [
-  "ops",
-  "item_state",
-  "resources",
-  "unsupported_resources",
-  "observed_unsupported_ops",
-  "unobserved",
-  "publication",
-];
-// render-stream-5.md "Session": a new "canvas_state" key, right after "item_state".
-const FEATURES_KEYS_V5 = [
   "ops",
   "item_state",
   "canvas_state",
@@ -1576,87 +1347,23 @@ const SABOTAGE_KINDS = [
   "size-before-adopt",
   "adopt-raw-shader-code",
   "adopt-skip-params",
-  // new at /11 (W11b, render-stream-11.md "Sabotage kinds"): legal in a /11 session only.
+  // new at /11 (W11b): legal in a /11 session only.
   "cv-churn",
   "stale-dynamic",
   "keep-carried",
-  // new at /11 (PM1, render-stream-11.md "As built (PM1)", 11): legal in a /11 session only.
+  // new at /11 (PM1, 11): legal in a /11 session only.
   "perturb-instance",
   "stale-buffer",
-  // new at /12 (PM5, render-stream-12.md "Sabotages"): legal in a /12 session only.
+  // new at /12 (PM5): legal in a /12 session only.
   "perturb-seed",
   "drop-restart",
   // new at /12 (FRZ-P): legal in a /12 session only.
   "freeze-drop-events",
   "freeze-send-positions",
 ] as const;
-const SABOTAGE_KINDS_V12_ONLY: readonly string[] = [
-  "perturb-seed",
-  "drop-restart",
-  "freeze-drop-events",
-  "freeze-send-positions",
-];
-const SABOTAGE_KINDS_V11_ONLY: readonly string[] = [
-  "cv-churn",
-  "stale-dynamic",
-  "keep-carried",
-  "perturb-instance",
-  "stale-buffer",
-];
-const SABOTAGE_KINDS_V8_ONLY: readonly string[] = [
-  "adopt-skip-state",
-  "adopt-no-redraw",
-  "adopt-skip-layers",
-  "perturb-decode",
-  "size-before-adopt",
-  "adopt-raw-shader-code",
-  "adopt-skip-params",
-];
-
-const TRANSACTION_KEYS = [
-  "type",
-  "seq",
-  "frame",
-  "encoding",
-  "base_seq",
-  "status",
-  "failures",
-  "unsupported",
-  "default_texture_filter",
-  "default_texture_repeat",
-  "removed_canvases",
-  "removed_items",
-  "removed_textures",
-  "canvases",
-  "items",
-  "textures",
-  "blocks",
-];
-// render-stream-4.md "Mesh table": removed_meshes after removed_textures, meshes after textures.
-const TRANSACTION_KEYS_V4 = [
-  "type",
-  "seq",
-  "frame",
-  "encoding",
-  "base_seq",
-  "status",
-  "failures",
-  "unsupported",
-  "default_texture_filter",
-  "default_texture_repeat",
-  "removed_canvases",
-  "removed_items",
-  "removed_textures",
-  "removed_meshes",
-  "canvases",
-  "items",
-  "textures",
-  "meshes",
-  "blocks",
-];
-// render-stream-5.md "Shader table"/"Material table": removed_shaders/removed_materials after
+// render-stream.md "Shaders and materials": removed_shaders/removed_materials after
 // removed_meshes, shaders/materials after meshes.
-const TRANSACTION_KEYS_V5 = [
+const TRANSACTION_KEYS = [
   "type",
   "seq",
   "frame",
@@ -1685,7 +1392,7 @@ const FAILURE_KEYS = ["reason", "detail"];
 // The session key (after "sabotage") and the transaction key
 // (after "unsupported") a skip session adds, at /4 and /5 only.
 const UNKNOWN_ITEM_POLICY_KEY = "unknown_item_policy";
-// render-stream-8.md "Session": the late-join adoption declaration, at /8 only.
+// render-stream.md "Session record": the late-join adoption declaration, at /8 only.
 const ADOPTION_KEY = "adoption";
 const ADOPTION_KEYS = ["mode", "frame"];
 const UNKNOWN_ITEMS_KEY = "unknown_items";
@@ -1707,9 +1414,8 @@ function keysWith(
   return out;
 }
 const UNSUPPORTED_KEYS = ["op", "item", "reason"];
-const CANVAS_KEYS = ["id", "origin", "role", "attached", "items"];
-// render-stream-6.md "Canvas": layer/sublayer, right after attached and before items.
-const CANVAS_KEYS_V6 = [
+// render-stream.md "Canvases and items": layer/sublayer, right after attached and before items.
+const CANVAS_KEYS = [
   "id",
   "origin",
   "role",
@@ -1718,27 +1424,9 @@ const CANVAS_KEYS_V6 = [
   "sublayer",
   "items",
 ];
-const ITEM_KEYS = [
-  "id",
-  "origin",
-  "parent",
-  "children",
-  "visible",
-  "draw_index",
-  "z_index",
-  "z_relative",
-  "behind",
-  "clip",
-  "custom_rect",
-  "visibility_layer",
-  "texture_filter",
-  "texture_repeat",
-  "content_version",
-  "commands",
-];
-// render-stream-5.md "Item": material, use_parent_material, instance_params -- in that order,
+// render-stream.md "Canvases and items": material, use_parent_material, instance_params -- in that order,
 // before content_version.
-const ITEM_KEYS_V5 = [
+const BASE_ITEM_KEYS = [
   "id",
   "origin",
   "parent",
@@ -1759,24 +1447,24 @@ const ITEM_KEYS_V5 = [
   "content_version",
   "commands",
 ];
-// render-stream-10.md "Item": canvas_group and copy_to_backbuffer, right after instance_params
+// render-stream.md "Canvases and items": canvas_group and copy_to_backbuffer, right after instance_params
 // and before content_version.
-const ITEM_KEYS_V10 = keysWith(
-  keysWith(ITEM_KEYS_V5, "instance_params", "canvas_group"),
+const ITEM_KEYS = keysWith(
+  keysWith(BASE_ITEM_KEYS, "instance_params", "canvas_group"),
   "canvas_group",
   "copy_to_backbuffer",
 );
-// UIT (render-stream-11.md "As built (UIT)"): an item that made
+// UIT: an item that made
 // canvas_item_set_use_identity_transform(true) carries "use_identity_transform": true right after
 // copy_to_backbuffer; the key is absent when false.
-const ITEM_KEYS_V11_IDENTITY = keysWith(
-  ITEM_KEYS_V10,
+const ITEM_KEYS_WITH_IDENTITY = keysWith(
+  ITEM_KEYS,
   "copy_to_backbuffer",
   "use_identity_transform",
 );
 const CANVAS_GROUP_KEYS = ["mode", "fit_empty", "blur_mipmaps", "f"];
 const COPY_TO_BACKBUFFER_KEYS = ["f"];
-/** render-stream-10.md "Item": RenderingServer's CanvasGroupMode 1, 2, 3 (0, disabled, is null). */
+/** render-stream.md "Canvases and items": RenderingServer's CanvasGroupMode 1, 2, 3 (0, disabled, is null). */
 export const CANVAS_GROUP_MODES = [
   "clip_only",
   "clip_and_draw",
@@ -1787,10 +1475,10 @@ const PARENT_KEYS = ["kind", "id"];
 const ADD_RECT_KEYS = ["op", "aa", "f"];
 const ADD_TEXTURE_RECT_KEYS = ["op", "tex", "tile", "transpose", "f"];
 const ADD_TEXTURE_RECT_REGION_KEYS = ["op", "tex", "transpose", "clip_uv", "f"];
-// render-stream-3.md "Command" (new at /3).
+// render-stream.md "Draw commands" (new at /3).
 const ADD_MSDF_TEXTURE_RECT_REGION_KEYS = ["op", "tex", "outline", "f"];
 const UNSUPPORTED_CMD_KEYS = ["op", "name", "reason"];
-// render-stream-4.md "Command" (new at /4): key order is "op", the extra meta keys in the order
+// render-stream.md "Draw commands" (new at /4): key order is "op", the extra meta keys in the order
 // the spec lists them, then "f" last (or, for add_clip_ignore, "ignore" last with no "f").
 const ADD_LINE_KEYS = ["op", "aa", "f"];
 const ADD_POLYLINE_KEYS = ["op", "aa", "n", "colors", "f"];
@@ -1818,24 +1506,9 @@ const ADD_NINE_PATCH_KEYS = [
 const ADD_MESH_KEYS = ["op", "mesh", "tex", "f"];
 const ADD_SET_TRANSFORM_KEYS = ["op", "f"];
 const ADD_CLIP_IGNORE_KEYS = ["op", "ignore"];
-const TEXTURE_KEYS = [
-  "id",
-  "origin",
-  "kind",
-  "status",
-  "reason",
-  "version",
-  "hash",
-  "format",
-  "width",
-  "height",
-  "mipmaps",
-  "payload_bytes",
-  "canvas",
-];
-// render-stream-8.md "Resource tables": adopted_content right after origin, source_format right
+// adopted_content right after origin, source_format right
 // after format (texture), adopted_content right after origin (mesh).
-const TEXTURE_KEYS_V8 = [
+const BASE_TEXTURE_KEYS = [
   "id",
   "origin",
   "adopted_content",
@@ -1852,32 +1525,32 @@ const TEXTURE_KEYS_V8 = [
   "payload_bytes",
   "canvas",
 ];
-// render-stream-9.md "Texture entries": "variants" right after "payload_bytes".
-const TEXTURE_KEYS_V9 = [
-  ...TEXTURE_KEYS_V8.slice(0, TEXTURE_KEYS_V8.indexOf("payload_bytes") + 1),
+// render-stream.md "Textures and variants": "variants" right after "payload_bytes".
+const TEXTURE_KEYS = [
+  ...BASE_TEXTURE_KEYS.slice(0, BASE_TEXTURE_KEYS.indexOf("payload_bytes") + 1),
   "variants",
   "canvas",
 ];
-// render-stream-15.md "Size override": the optional "size_override" right after "variants".
-const TEXTURE_KEYS_V15 = [
-  ...TEXTURE_KEYS_V9.slice(0, TEXTURE_KEYS_V9.indexOf("variants") + 1),
+// render-stream.md "Textures and variants": the optional "size_override" right after "variants".
+const TEXTURE_KEYS_WITH_SIZE_OVERRIDE = [
+  ...TEXTURE_KEYS.slice(0, TEXTURE_KEYS.indexOf("variants") + 1),
   "size_override",
   "canvas",
 ];
-/** render-stream-15.md "Size override": each side of a logical size is in 1..16384. */
+/** render-stream.md "Textures and variants": each side of a logical size is in 1..16384. */
 const SIZE_OVERRIDE_MAX = 16384;
-// render-stream-16.md "Texture kinds": a viewport or proxy entry's kind key ("viewport" or
+// render-stream.md "Non-root viewports": a viewport or proxy entry's kind key ("viewport" or
 // "target") right after "variants" and before "canvas" (never with size_override).
-function textureKeysV16(kindKey: "viewport" | "target"): string[] {
+function linkedTextureKeys(kindKey: "viewport" | "target"): string[] {
   return [
-    ...TEXTURE_KEYS_V9.slice(0, TEXTURE_KEYS_V9.indexOf("variants") + 1),
+    ...TEXTURE_KEYS.slice(0, TEXTURE_KEYS.indexOf("variants") + 1),
     kindKey,
     "canvas",
   ];
 }
-const TEXTURE_KEYS_V16_VIEWPORT = textureKeysV16("viewport");
-const TEXTURE_KEYS_V16_PROXY = textureKeysV16("target");
-// render-stream-16.md "Viewport entry": the key set, in exactly this order (meta-schema).
+const VIEWPORT_TEXTURE_KEYS = linkedTextureKeys("viewport");
+const PROXY_TEXTURE_KEYS = linkedTextureKeys("target");
+// render-stream.md "Non-root viewports": the key set, in exactly this order (meta-schema).
 const VIEWPORT_ENTRY_KEYS = [
   "id",
   "origin",
@@ -1910,7 +1583,7 @@ const VIEWPORT_UPDATE_MODES = [
 ] as const;
 const VIEWPORT_CLEAR_MODES = ["always", "never", "next_frame"] as const;
 export const VIEWPORTS_MODES = ["on", "off", "unavailable"] as const;
-/** render-stream-16.md "viewport_f32": a viewport's floats, its global canvas transform then one
+/** render-stream.md "Non-root viewports": a viewport's floats, its global canvas transform then one
  * transform per canvases row (6 floats each). */
 export function viewportFloatCount(rows: number): number {
   return 6 + 6 * rows;
@@ -1927,17 +1600,7 @@ const DELIVERY_MODE_ENCODINGS: Record<string, readonly string[]> = {
   "basis-etc1s": ["etc1s"],
 };
 const CANVAS_TEXTURE_KEYS = ["diffuse", "filter", "repeat"];
-// render-stream-4.md "Mesh table" (new at /4).
-const MESH_KEYS = [
-  "id",
-  "origin",
-  "status",
-  "reason",
-  "version",
-  "f",
-  "surfaces",
-];
-const MESH_KEYS_V8 = [
+const BASE_MESH_KEYS = [
   "id",
   "origin",
   "adopted_content",
@@ -1947,8 +1610,8 @@ const MESH_KEYS_V8 = [
   "f",
   "surfaces",
 ];
-// render-stream-11.md "Mesh entry": "u8" right after "f".
-const MESH_KEYS_V11 = keysWith(MESH_KEYS_V8, "f", "u8");
+// render-stream.md "Meshes": "u8" right after "f".
+const MESH_KEYS = keysWith(BASE_MESH_KEYS, "f", "u8");
 const MESH_SURFACE_KEYS = [
   "hash",
   "payload_bytes",
@@ -1958,7 +1621,7 @@ const MESH_SURFACE_KEYS = [
   "index_count",
 ];
 
-// render-stream-5.md "Shader table"/"Material table" (new at /5).
+// render-stream.md "Shaders and materials" (new at /5).
 const SHADER_KEYS = [
   "id",
   "origin",
@@ -1979,7 +1642,7 @@ const BUILTIN_KEYS = [
   "light_mode",
   "particles_animation",
 ];
-// new at /12 (PM5, render-stream-12.md "The `particle_process_material` builtin"): keys in this
+// new at /12 (PM5, render-stream.md "Particles"): keys in this
 // order, and the enum spellings in enum order.
 const PROCESS_BUILTIN_KEYS = [
   "kind",
@@ -2079,70 +1742,39 @@ const SESSION_BLOCK_NAMES = [
   "content_scale_factor",
 ];
 const SESSION_BLOCK_COUNTS = [4, 6, 4, 6, 1];
-const TRANSACTION_BLOCK_NAMES = ["item_f32", "canvas_f32", "cmd_f32"];
-// render-stream-4.md "Transaction blocks": five blocks; cmd_i32 is type "i32", the rest "f32".
-const TRANSACTION_BLOCK_NAMES_V4 = [
-  "item_f32",
-  "canvas_f32",
-  "cmd_f32",
-  "cmd_i32",
-  "mesh_f32",
-];
-const TRANSACTION_BLOCK_TYPES_V4: Array<"f32" | "i32"> = [
-  "f32",
-  "f32",
-  "f32",
-  "i32",
-  "f32",
-];
-// render-stream-5.md "Transaction blocks": six blocks; param_f64 is type "f64", the rest as /4.
-const TRANSACTION_BLOCK_NAMES_V5 = [
+const TRANSACTION_BLOCK_NAMES = [
   "item_f32",
   "canvas_f32",
   "cmd_f32",
   "cmd_i32",
   "mesh_f32",
   "param_f64",
+  "backbuffer_f32",
+  "mesh_u8",
+  "mm_f32",
 ];
-const TRANSACTION_BLOCK_TYPES_V5: Array<"f32" | "i32" | "f64"> = [
+const TRANSACTION_BLOCK_TYPES: Array<"f32" | "i32" | "f64" | "u8"> = [
   "f32",
   "f32",
   "f32",
   "i32",
   "f32",
   "f64",
-];
-// render-stream-10.md "Transaction blocks": seven blocks; backbuffer_f32 is type "f32".
-const TRANSACTION_BLOCK_NAMES_V10 = [
-  ...TRANSACTION_BLOCK_NAMES_V5,
-  "backbuffer_f32",
-];
-const TRANSACTION_BLOCK_TYPES_V10: Array<"f32" | "i32" | "f64"> = [
-  ...TRANSACTION_BLOCK_TYPES_V5,
   "f32",
-];
-// render-stream-11.md "Transaction blocks": nine blocks; mesh_u8 (type "u8", the one legal place
-// for a u8 block outside a resource record) and mm_f32 (type "f32", empty until PM1).
-const TRANSACTION_BLOCK_NAMES_V11 = [
-  ...TRANSACTION_BLOCK_NAMES_V10,
-  "mesh_u8",
-  "mm_f32",
-];
-const TRANSACTION_BLOCK_TYPES_V11: Array<"f32" | "i32" | "f64" | "u8"> = [
-  ...TRANSACTION_BLOCK_TYPES_V10,
   "u8",
   "f32",
 ];
-// render-stream-12.md "Transaction keys and blocks": /11's nine, then pt_f32 (type "f32") only
-// when it holds at least one float.
-const TRANSACTION_BLOCK_NAMES_V12 = [...TRANSACTION_BLOCK_NAMES_V11, "pt_f32"];
-const TRANSACTION_BLOCK_TYPES_V12: Array<"f32" | "i32" | "f64" | "u8"> = [
-  ...TRANSACTION_BLOCK_TYPES_V11,
-  "f32",
+// The optional pt_f32 block holds at least one float.
+const TRANSACTION_BLOCK_NAMES_WITH_PARTICLES = [
+  ...TRANSACTION_BLOCK_NAMES,
+  "pt_f32",
 ];
-/** render-stream-12.md: the index of the optional tenth transaction block, pt_f32. */
+const TRANSACTION_BLOCK_TYPES_WITH_PARTICLES: Array<
+  "f32" | "i32" | "f64" | "u8"
+> = [...TRANSACTION_BLOCK_TYPES, "f32"];
+/** The index of the particle float block, pt_f32. */
 export const PT_F32_BLOCK = 9;
-/** render-stream-16.md "viewport_f32": the optional last transaction block (after pt_f32 when
+/** render-stream.md "Non-root viewports": the optional last transaction block (after pt_f32 when
  * present), type "f32". */
 export const VIEWPORT_F32_NAME = "viewport_f32";
 /** The decoded index of pt_f32 in a transaction, or -1 when it has none (at /16 block 9 may be
@@ -2176,7 +1808,13 @@ const REPEATS = ["default", "disabled", "enabled", "mirror"] as const;
 const DELIVERIES = ["out-of-band", "inline", "mixed"] as const;
 const FETCHES = ["http", "directory", "none"] as const;
 const AUTHS = ["none", "bearer"] as const;
-const TEXTURE_KINDS = ["image", "placeholder", "canvas"] as const;
+const TEXTURE_KINDS = [
+  "image",
+  "placeholder",
+  "canvas",
+  "viewport",
+  "proxy",
+] as const;
 const TEXTURE_STATUSES = ["ok", "unsupported", "freed"] as const;
 const TEXTURE_REASONS = [
   "unsupported-format",
@@ -2186,13 +1824,7 @@ const TEXTURE_REASONS = [
   "layered-update",
   "unknown-texture",
   "canvas-texture-channel",
-] as const;
-// render-stream-9.md "Texture reasons": legal at /9 only.
-const TEXTURE_REASONS_V9 = [...TEXTURE_REASONS, "delivery-pending"] as const;
-// render-stream-16.md "Texture kinds": two kinds and one reason, legal at /16 only.
-const TEXTURE_KINDS_V16 = [...TEXTURE_KINDS, "viewport", "proxy"] as const;
-const TEXTURE_REASONS_V16 = [
-  ...TEXTURE_REASONS_V9,
+  "delivery-pending",
   "proxy-unresolved",
 ] as const;
 const UNSUPPORTED_CMD_REASONS = [
@@ -2201,20 +1833,12 @@ const UNSUPPORTED_CMD_REASONS = [
   "canvas-texture-headless",
   "unknown-mesh",
   "skinned-geometry",
-] as const;
-// new at /11 (PM1, render-stream-11.md "As built (PM1)", 7).
-const UNSUPPORTED_CMD_REASONS_V11 = [
-  ...UNSUPPORTED_CMD_REASONS,
   "unknown-multimesh",
-] as const;
-// new at /12 (PM5, render-stream-12.md "The command").
-const UNSUPPORTED_CMD_REASONS_V12 = [
-  ...UNSUPPORTED_CMD_REASONS_V11,
   "unknown-particles",
 ] as const;
 const ADD_MULTIMESH_KEYS = ["op", "multimesh", "tex"];
 const ADD_PARTICLES_KEYS = ["op", "particles", "tex"];
-// PM5, render-stream-12.md "Particles table": the entry, keys in this order.
+// PM5, render-stream.md "Particles": the entry, keys in this order.
 const PARTICLES_KEYS = [
   "id",
   "origin",
@@ -2262,7 +1886,7 @@ const PARTICLES_TRANSFORM_ALIGNS = [
   "z_billboard_y_to_velocity",
 ] as const;
 const PARTICLE_EMIT_KEYS = ["particles", "restarts", "flags", "f"];
-// PM1, render-stream-11.md "As built (PM1)", 2: the multimesh entry, keys in this order.
+// PM1, 2: the multimesh entry, keys in this order.
 const MULTIMESH_KEYS = [
   "id",
   "origin",
@@ -2288,26 +1912,7 @@ const MULTIMESH_REASONS = [
 ] as const;
 const UNSUPPORTED_RESOURCE_KEYS = ["resource", "reason"];
 const UNSUPPORTED_RESOURCE_REASONS = ["canvas-texture-headless"] as const;
-const SESSION_UNSUPPORTED_REASONS = [
-  "non-root-viewport",
-  "extra-canvas",
-  "degenerate-host-size",
-] as const;
 const ITEM_UNSUPPORTED_REASONS = [
-  "unsupported-op",
-  "unsupported-state",
-  "draw-index-tie",
-  "unknown-texture",
-  "unsupported-texture",
-  "canvas-texture-headless",
-  "unknown-mesh",
-  "skinned-geometry",
-  "unsupported-mesh",
-] as const;
-// render-stream-5.md "Decoders accept 'unsupported-state' for canvas_item_attach_skeleton only at
-// /5": canvas_item_set_material's unsupported-state no longer occurs (superseded by item-level
-// material state), so /5 decoders reject it --: "/5 decoders reject it."
-const ITEM_UNSUPPORTED_REASONS_V5 = [
   "unsupported-op",
   "unsupported-state",
   "draw-index-tie",
@@ -2320,31 +1925,13 @@ const ITEM_UNSUPPORTED_REASONS_V5 = [
   "unsupported-material",
   "unknown-material",
   "param-type",
-] as const;
-// new at /11 (PM1, render-stream-11.md "As built (PM1)", 7): the two multimesh item reasons.
-const ITEM_UNSUPPORTED_REASONS_V11 = [
-  ...ITEM_UNSUPPORTED_REASONS_V5,
   "unknown-multimesh",
   "unsupported-multimesh",
-] as const;
-// new at /12 (PM5, render-stream-12.md "The command"): the two particles item reasons.
-const ITEM_UNSUPPORTED_REASONS_V12 = [
-  ...ITEM_UNSUPPORTED_REASONS_V11,
   "unknown-particles",
   "unsupported-particles",
 ] as const;
-// new at /5: the session-level ("item": null) canvas-light entry.
-const SESSION_UNSUPPORTED_REASONS_V5 = [
-  "non-root-viewport",
-  "extra-canvas",
-  "degenerate-host-size",
-  "canvas-light",
-] as const;
-// new at /6 (render-stream-6.md "Session-level unsupported reasons"): five new session-level
-// entries. "extra-canvas" stays schema-legal (so a malformed vector naming it still gets the
-// specific unsupported-mismatch code, not a generic one) but is rejected semantically below --
-// it never legitimately occurs at /6 (render-stream-6.md "As built").
-const SESSION_UNSUPPORTED_REASONS_V6 = [
+// Keep "extra-canvas" schema-legal so it can be rejected with the specific unsupported-mismatch error.
+const SESSION_UNSUPPORTED_REASONS = [
   "non-root-viewport",
   "extra-canvas",
   "degenerate-host-size",
@@ -2354,11 +1941,6 @@ const SESSION_UNSUPPORTED_REASONS_V6 = [
   "canvas-follow-viewport",
   "global-canvas-transform",
   "snap-2d",
-] as const;
-// render-stream-16.md "Session-level unsupported reasons": three new session-level entries,
-// legal only at /16 (and, the validator's call, only under "viewports":"on"), each with one op.
-const SESSION_UNSUPPORTED_REASONS_V16 = [
-  ...SESSION_UNSUPPORTED_REASONS_V6,
   "viewport-3d",
   "viewport-hdr-2d",
   "viewport-msaa-2d",
@@ -2383,7 +1965,7 @@ const MESH_REASONS = [
   "payload-too-large",
 ] as const;
 
-// --- new at /5 (render-stream-5.md "Shader table"/"Material table") ---------------------------
+// --- new at /5 (render-stream.md "Shaders and materials") ---------------------------
 
 const VARIANT_TYPES = [
   "nil",
@@ -2465,7 +2047,7 @@ const SHADER_REASONS = [
   "shader-excluded",
   "payload-too-large",
   "payload-unavailable",
-  // render-stream-8.md "Resource tables": an adopted shader whose code could not be recovered;
+  // an adopted shader whose code could not be recovered;
   // legal at /8 on an adopted entry only.
   "shader-adopt-include",
 ] as const;
@@ -2495,11 +2077,11 @@ const MATERIAL_REASONS = [
   "param-range",
 ] as const;
 const SHADER_POLICIES = ["source", "params", "exclude"] as const;
-// render-stream-8.md "Session": resources.decode, the host's declared texture-decode policy.
+// render-stream.md "Session record": resources.decode, the host's declared texture-decode policy.
 const TEXTURE_DECODES = ["off", "engine"] as const;
-// render-stream-8.md "Resource tables": the adopted_content values.
+// the adopted_content values.
 const ADOPTED_CONTENTS = ["current", "creation"] as const;
-// render-stream-2.md "Texture payload": every Image.Format name, in enum order. A texture entry's
+// render-stream.md "Texture payload": every Image.Format name, in enum order. A texture entry's
 // source_format must be one of these.
 const IMAGE_FORMAT_NAMES: readonly string[] = [
   "L8",
@@ -2543,7 +2125,7 @@ const IMAGE_FORMAT_NAMES: readonly string[] = [
   "ASTC_8x8_HDR",
 ];
 
-// render-stream-2.md "Texture payload": pixel size (bytes/texel) of the permitted uncompressed
+// render-stream.md "Texture payload": pixel size (bytes/texel) of the permitted uncompressed
 // formats. Only these ever have an expected size computed.
 const PIXEL_SIZES: Record<string, number> = {
   L8: 1,
@@ -2553,7 +2135,7 @@ const PIXEL_SIZES: Record<string, number> = {
   RGB8: 3,
   RGBA8: 4,
 };
-// render-stream-8.md "Texture payload" (D9): the float formats, legal at /8 only, with Godot's
+// render-stream.md "Texture payload" (D9): the float formats, legal at /8 only, with Godot's
 // pixel sizes (RF 4, RGF 8, RGBF 12, RGBAF 16, RH 2, RGH 4, RGBH 6, RGBAH 8).
 const FLOAT_PIXEL_SIZES: Record<string, number> = {
   RF: 4,
@@ -2691,7 +2273,7 @@ function checkBlocksField(value: unknown, offset: number): string | null {
 }
 
 // A record type's blocks are a fixed, ordered set of names, always type "f32" for session/
-// transaction/end (render-stream-2.md "Record framing: the u8 block type": "A u8 block appears
+// transaction/end (render-stream.md "Magic and framing": "A u8 block appears
 // only as the single payload block of a resource record. Anywhere else it is meta-schema").
 function checkFixedBlockNames(
   blocks: BlockDescriptor[],
@@ -2706,7 +2288,7 @@ function checkFixedBlockNames(
     if (blocks[i].name !== names[i]) {
       return `meta-schema: record at offset ${offset}: block ${i} is named "${blocks[i].name}", expected "${names[i]}"`;
     }
-    // render-stream-4.md "Block type i32": a transaction's "cmd_i32" block is the one legal place
+    // render-stream.md "Magic and framing": a transaction's "cmd_i32" block is the one legal place
     // for type "i32"; every other fixed block (here, every one when `types` is omitted) is "f32".
     const expectedType = types ? types[i] : "f32";
     if (blocks[i].type !== expectedType) {
@@ -2727,51 +2309,20 @@ function intPair(value: unknown): value is [number, number] {
 
 // --------------------------------------------------------------------------------------- schema checks
 
-function checkResourcesSchema(
-  resources: unknown,
-  offset: number,
-  version: WireVersion,
-): string[] {
+function checkResourcesSchema(resources: unknown, offset: number): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: resources ${detail}`,
   ];
-  const isV4OrLater =
-    version === 4 ||
-    version === 5 ||
-    version === 6 ||
-    version === 7 ||
-    version === 8 ||
-    version === 9 ||
-    version === 10 ||
-    version === 11 ||
-    version === 12 ||
-    version >= 13;
-  const keys =
-    version >= 11
-      ? RESOURCES_KEYS_V11
-      : version >= 9
-        ? RESOURCES_KEYS_V9
-        : version === 8
-          ? RESOURCES_KEYS_V8
-          : isV4OrLater
-            ? RESOURCES_KEYS_V4
-            : RESOURCES_KEYS;
-  if (!isPlainObject(resources) || !hasExactKeys(resources, keys)) {
+  if (!isPlainObject(resources) || !hasExactKeys(resources, RESOURCES_KEYS)) {
     return err("has the wrong keys");
   }
   if (resources.hash !== "sha256") return err('"hash" must be "sha256"');
-  if (isV4OrLater) {
-    // render-stream-4.md "Resources": "payloads" is a sorted array of schema strings (mesh and
-    // texture share one resource policy; /5 adds shader to that set).
-    if (!isStringArray(resources.payloads)) {
-      return err('"payloads" is not an array of strings');
-    }
-    const sortedPayloads = [...resources.payloads].sort();
-    if (JSON.stringify(resources.payloads) !== JSON.stringify(sortedPayloads)) {
-      return err('"payloads" is not sorted ascending');
-    }
-  } else if (typeof resources.payload !== "string") {
-    return err('"payload" is not a string');
+  if (!isStringArray(resources.payloads)) {
+    return err('"payloads" is not an array of strings');
+  }
+  const sortedPayloads = [...resources.payloads].sort();
+  if (JSON.stringify(resources.payloads) !== JSON.stringify(sortedPayloads)) {
+    return err('"payloads" is not sorted ascending');
   }
   if (!isOneOf(resources.delivery, DELIVERIES))
     return err("has an invalid delivery");
@@ -2794,54 +2345,50 @@ function checkResourcesSchema(
     return err('"http_path" must be non-null exactly for fetch "http"');
   }
   if (!isOneOf(resources.auth, AUTHS)) return err("has an invalid auth");
-  if (version >= 8 && !isOneOf(resources.decode, TEXTURE_DECODES)) {
+  if (!isOneOf(resources.decode, TEXTURE_DECODES)) {
     return err('"decode" must be "off" or "engine"');
   }
-  if (version >= 9) {
-    // render-stream-9.md "Session": texture_delivery is {"mode":<D1 mode>,"encoder":null|<prefix>}.
-    const delivery = resources.texture_delivery;
-    if (
-      !isPlainObject(delivery) ||
-      !hasExactKeys(delivery, TEXTURE_DELIVERY_KEYS)
-    ) {
-      return err('"texture_delivery" has the wrong keys');
-    }
-    if (
-      typeof delivery.mode !== "string" ||
-      !(delivery.mode in DELIVERY_MODE_ENCODINGS)
-    ) {
-      return err(
-        '"texture_delivery.mode" must be "rgba", "passthrough", "basis-uastc" or "basis-etc1s"',
-      );
-    }
-    if (
-      !(
-        delivery.encoder === null ||
-        (typeof delivery.encoder === "string" &&
-          /^[a-z0-9][a-z0-9._-]*$/.test(delivery.encoder))
-      )
-    ) {
-      return err(
-        '"texture_delivery.encoder" is neither null nor a params_id prefix',
-      );
-    }
+  // render-stream.md "Session record": texture_delivery is {"mode":<D1 mode>,"encoder":null|<prefix>}.
+  const delivery = resources.texture_delivery;
+  if (
+    !isPlainObject(delivery) ||
+    !hasExactKeys(delivery, TEXTURE_DELIVERY_KEYS)
+  ) {
+    return err('"texture_delivery" has the wrong keys');
   }
-  if (version >= 11) {
-    // render-stream-11.md "Session record" (self-coded, like adoption-entry): exactly the three
-    // keys, one of the three modes, frames 1..60 and max_bytes >= 0.
-    const policy = resources.mesh_dynamic;
-    const policyErr = (detail: string) => [
-      `mesh-dynamic-policy: record at offset ${offset}: resources.mesh_dynamic ${detail}`,
-    ];
-    if (!isPlainObject(policy) || !hasExactKeys(policy, MESH_DYNAMIC_KEYS))
-      return policyErr("has the wrong keys");
-    if (!isOneOf(policy.mode, MESH_DYNAMIC_MODES))
-      return policyErr('"mode" must be "auto", "off" or "all"');
-    if (!isInt(policy.frames) || policy.frames < 1 || policy.frames > 60)
-      return policyErr('"frames" is not an integer in 1..60');
-    if (!isInt(policy.max_bytes) || policy.max_bytes < 0)
-      return policyErr('"max_bytes" is not a non-negative integer');
+  if (
+    typeof delivery.mode !== "string" ||
+    !(delivery.mode in DELIVERY_MODE_ENCODINGS)
+  ) {
+    return err(
+      '"texture_delivery.mode" must be "rgba", "passthrough", "basis-uastc" or "basis-etc1s"',
+    );
   }
+  if (
+    !(
+      delivery.encoder === null ||
+      (typeof delivery.encoder === "string" &&
+        /^[a-z0-9][a-z0-9._-]*$/.test(delivery.encoder))
+    )
+  ) {
+    return err(
+      '"texture_delivery.encoder" is neither null nor a params_id prefix',
+    );
+  }
+  // render-stream.md "Session record" (self-coded, like adoption-entry): exactly the three
+  // keys, one of the three modes, frames 1..60 and max_bytes >= 0.
+  const policy = resources.mesh_dynamic;
+  const policyErr = (detail: string) => [
+    `mesh-dynamic-policy: record at offset ${offset}: resources.mesh_dynamic ${detail}`,
+  ];
+  if (!isPlainObject(policy) || !hasExactKeys(policy, MESH_DYNAMIC_KEYS))
+    return policyErr("has the wrong keys");
+  if (!isOneOf(policy.mode, MESH_DYNAMIC_MODES))
+    return policyErr('"mode" must be "auto", "off" or "all"');
+  if (!isInt(policy.frames) || policy.frames < 1 || policy.frames > 60)
+    return policyErr('"frames" is not an integer in 1..60');
+  if (!isInt(policy.max_bytes) || policy.max_bytes < 0)
+    return policyErr('"max_bytes" is not a non-negative integer');
   const expectedDelivery: Delivery =
     resources.inline_max_bytes === 0
       ? "out-of-band"
@@ -2862,67 +2409,29 @@ function checkResourcesSchema(
 function checkSessionSchema(
   meta: Record<string, unknown>,
   offset: number,
-  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: ${detail}`,
   ];
-  // render-stream-11.md "Session record": /11's one new session key (resources.mesh_dynamic) is
-  // checked by checkResourcesSchema; here only the protocol string changes. /12 adds no session
-  // key either (render-stream-12.md "Session record": only the protocol and the features).
-  // render-stream-13.md "As built (W13a)": /13 is /12 plus the predicted blocks (isV12 means
-  // "V12 or later").
-  const isV13 = version >= 13;
-  const isV12 = version === 12 || isV13;
-  // isV11 means "V11 or later".
-  const isV11 = version === 11 || isV12;
-  // isV10 means "V10 or later".
-  const isV10 = version === 10 || isV11;
-  // isV9 means "V9 or later": /10 is /9 plus exactly render-stream-10.md's list (no new
-  // session key; only the protocol string and the features list change).
-  const isV9 = version === 9 || isV10;
-  // isV8 means "V8 or later": /9 is /8 plus exactly render-stream-9.md's list.
-  const isV8 = version === 8 || isV9;
-  // isV7 means "V7 or later": /8 is /7 plus exactly render-stream-8.md's list, so it keeps the
-  // publication credit_window.
-  const isV7 = version === 7 || isV8;
-  // isV6 means "V6 or later": /7 is a delta on /6 that keeps everything /6 added (presentation
-  // stretch declarations, the top-level publication key, canvas layer/sublayer) unless
-  // render-stream-7.md says otherwise.
-  const isV6 = isV7 || version === 6;
-  // isV5 means "V5 or later": /6 is a delta on /5 that keeps everything /5 added unless
-  // render-stream-6.md says otherwise.
-  const isV5 = isV6 || version === 5;
-  // An optional key, legal only at /4 and later.
-  const skipDeclared = version >= 4 && UNKNOWN_ITEM_POLICY_KEY in meta;
-  // /7 adds no new top-level session key (only publication's own shape changes), so SESSION_KEYS_V6
-  // covers /6 and /7 alike.
-  const sessionKeys = isV6
-    ? SESSION_KEYS_V6
-    : isV5
-      ? SESSION_KEYS_V5
-      : SESSION_KEYS;
-  // render-stream-8.md "Session": "adoption" is always present at /8, right after
+  const skipDeclared = UNKNOWN_ITEM_POLICY_KEY in meta;
+  // render-stream.md "Session record": "adoption" is always present at /8, right after
   // "unknown_item_policy" (or after "sabotage" when the policy key is absent).
   let expectedKeys: string[] = skipDeclared
-    ? keysWith(sessionKeys, "sabotage", UNKNOWN_ITEM_POLICY_KEY)
-    : [...sessionKeys];
-  if (isV8) {
-    expectedKeys = keysWith(
-      expectedKeys,
-      skipDeclared ? UNKNOWN_ITEM_POLICY_KEY : "sabotage",
-      ADOPTION_KEY,
-    );
-  }
-  // render-stream-16.md "Session: viewports": always present at /16, the last key before
+    ? keysWith(SESSION_KEYS, "sabotage", UNKNOWN_ITEM_POLICY_KEY)
+    : [...SESSION_KEYS];
+  expectedKeys = keysWith(
+    expectedKeys,
+    skipDeclared ? UNKNOWN_ITEM_POLICY_KEY : "sabotage",
+    ADOPTION_KEY,
+  );
+  // render-stream.md "Session record": always present at /16, the last key before
   // "blocks", right after "adoption".
-  if (version >= 16)
-    expectedKeys = keysWith(expectedKeys, ADOPTION_KEY, "viewports");
-  const hasClientTweens = version >= 17 && "client_tweens" in meta;
+  expectedKeys = keysWith(expectedKeys, ADOPTION_KEY, "viewports");
+  const hasClientTweens = "client_tweens" in meta;
   if (hasClientTweens)
     expectedKeys = keysWith(expectedKeys, "viewports", "client_tweens");
-  const hasPreviews = version >= 21 && "loading_previews" in meta;
-  const hasFlipbooks = version >= 22 && "client_flipbooks" in meta;
+  const hasPreviews = "loading_previews" in meta;
+  const hasFlipbooks = "client_flipbooks" in meta;
   expectedKeys.splice(
     expectedKeys.length - 1,
     0,
@@ -2945,36 +2454,13 @@ function checkSessionSchema(
   }
   if (hasFlipbooks && meta.client_flipbooks !== true)
     return err("client_flipbooks must be true when present");
-  if (version >= 16 && !isOneOf(meta.viewports, VIEWPORTS_MODES))
+  if (!isOneOf(meta.viewports, VIEWPORTS_MODES))
     return err(
       `"viewports" is ${JSON.stringify(meta.viewports)}, not "on", "off" or "unavailable"`,
     );
   if (skipDeclared && meta.unknown_item_policy !== "skip")
     return err('"unknown_item_policy" must be "skip" when present');
-  const expectedProtocol = isV13
-    ? `render-stream/${version}`
-    : isV12
-      ? "render-stream/12"
-      : isV11
-        ? "render-stream/11"
-        : isV10
-          ? "render-stream/10"
-          : isV9
-            ? "render-stream/9"
-            : isV8
-              ? "render-stream/8"
-              : isV7
-                ? "render-stream/7"
-                : isV6
-                  ? "render-stream/6"
-                  : isV5
-                    ? "render-stream/5"
-                    : version === 4
-                      ? "render-stream/4"
-                      : version === 3
-                        ? "render-stream/3"
-                        : "render-stream/2";
-  if (meta.protocol !== expectedProtocol)
+  if (meta.protocol !== "render-stream/24")
     return err(`unknown protocol ${JSON.stringify(meta.protocol)}`);
   if (typeof meta.session_id !== "string")
     return err('"session_id" is not a string');
@@ -3019,10 +2505,7 @@ function checkSessionSchema(
   }
 
   const viewport = meta.viewport;
-  if (
-    !isPlainObject(viewport) ||
-    !hasExactKeys(viewport, isV6 ? VIEWPORT_KEYS_V6 : VIEWPORT_KEYS)
-  ) {
+  if (!isPlainObject(viewport) || !hasExactKeys(viewport, VIEWPORT_KEYS)) {
     return err('"viewport" has the wrong keys');
   }
   if (
@@ -3031,12 +2514,11 @@ function checkSessionSchema(
     !intPair(viewport.logical_size) ||
     !intPair(viewport.host_window_size) ||
     !isOneOf(viewport.stretch_applied_by, ["receiver"] as const) ||
-    !isOneOf(
-      viewport.root_size_policy,
-      isV6
-        ? (["observe", "enforce-min-size", "presentation"] as const)
-        : (["observe", "enforce-min-size"] as const),
-    ) ||
+    !isOneOf(viewport.root_size_policy, [
+      "observe",
+      "enforce-min-size",
+      "presentation",
+    ] as const) ||
     !isOneOf(viewport.host_size_status, [
       "match",
       "degenerate-visible",
@@ -3045,28 +2527,26 @@ function checkSessionSchema(
   ) {
     return err('"viewport" has an invalid field');
   }
-  if (isV6) {
-    // render-stream-6.md "Viewport": presentation_size, font_oversampling, snap_2d.
-    if (!intPair(viewport.presentation_size)) {
-      return err('"viewport.presentation_size" is not a pair of integers');
-    }
-    if (
-      typeof viewport.font_oversampling !== "number" ||
-      !(viewport.font_oversampling > 0)
-    ) {
-      return [
-        `viewport-entry: record at offset ${offset}: "font_oversampling" is not a positive number`,
-      ];
-    }
-    const snap2d = viewport.snap_2d;
-    if (
-      !isPlainObject(snap2d) ||
-      !hasExactKeys(snap2d, SNAP_2D_KEYS) ||
-      typeof snap2d.transforms !== "boolean" ||
-      typeof snap2d.vertices !== "boolean"
-    ) {
-      return err('"viewport.snap_2d" has the wrong keys or an invalid field');
-    }
+  // render-stream.md "Session record": presentation_size, font_oversampling, snap_2d.
+  if (!intPair(viewport.presentation_size)) {
+    return err('"viewport.presentation_size" is not a pair of integers');
+  }
+  if (
+    typeof viewport.font_oversampling !== "number" ||
+    !(viewport.font_oversampling > 0)
+  ) {
+    return [
+      `viewport-entry: record at offset ${offset}: "font_oversampling" is not a positive number`,
+    ];
+  }
+  const snap2d = viewport.snap_2d;
+  if (
+    !isPlainObject(snap2d) ||
+    !hasExactKeys(snap2d, SNAP_2D_KEYS) ||
+    typeof snap2d.transforms !== "boolean" ||
+    typeof snap2d.vertices !== "boolean"
+  ) {
+    return err('"viewport.snap_2d" has the wrong keys or an invalid field');
   }
   const stretch = viewport.stretch;
   if (
@@ -3084,53 +2564,49 @@ function checkSessionSchema(
   ) {
     return err('"viewport.stretch" has the wrong keys or an invalid field');
   }
-  if (isV6) {
-    // render-stream-6.md "Viewport": presentation_size must equal logical_size unless the policy
-    // is "presentation", and even then must still equal it under stretch "disabled" (a
-    // presentation that differs from the logical size under disabled stretch would change
-    // layout -- refused at capture time as root-size-invalid, never observed on the wire).
-    const presentationSize = viewport.presentation_size as [number, number];
-    const logicalSize = viewport.logical_size as [number, number];
-    const samePair = (a: [number, number], b: [number, number]) =>
-      a[0] === b[0] && a[1] === b[1];
-    if (viewport.root_size_policy !== "presentation") {
-      if (!samePair(presentationSize, logicalSize)) {
-        return [
-          `viewport-entry: record at offset ${offset}: "presentation_size" differs from "logical_size" without root_size_policy "presentation"`,
-        ];
-      }
-    } else if (
-      (stretch as { mode: StretchMode }).mode === "disabled" &&
-      !samePair(presentationSize, logicalSize)
-    ) {
+  // render-stream.md "Session record": presentation_size must equal logical_size unless the policy
+  // is "presentation", and even then must still equal it under stretch "disabled" (a
+  // presentation that differs from the logical size under disabled stretch would change
+  // layout -- refused at capture time as root-size-invalid, never observed on the wire).
+  const presentationSize = viewport.presentation_size as [number, number];
+  const logicalSize = viewport.logical_size as [number, number];
+  const samePair = (a: [number, number], b: [number, number]) =>
+    a[0] === b[0] && a[1] === b[1];
+  if (viewport.root_size_policy !== "presentation") {
+    if (!samePair(presentationSize, logicalSize)) {
       return [
-        `viewport-entry: record at offset ${offset}: "presentation_size" differs from "logical_size" under stretch "disabled"`,
+        `viewport-entry: record at offset ${offset}: "presentation_size" differs from "logical_size" without root_size_policy "presentation"`,
       ];
     }
+  } else if (
+    (stretch as { mode: StretchMode }).mode === "disabled" &&
+    !samePair(presentationSize, logicalSize)
+  ) {
+    return [
+      `viewport-entry: record at offset ${offset}: "presentation_size" differs from "logical_size" under stretch "disabled"`,
+    ];
   }
 
-  const resourcesErr = checkResourcesSchema(meta.resources, offset, version);
+  const resourcesErr = checkResourcesSchema(meta.resources, offset);
   if (resourcesErr.length > 0) return resourcesErr;
 
-  if (isV5) {
-    // render-stream-5.md "Session": a new "materials" key, right after "resources".
-    const materials = meta.materials;
-    if (
-      !isPlainObject(materials) ||
-      !hasExactKeys(materials, MATERIALS_KEYS) ||
-      !isOneOf(materials.shader_policy, SHADER_POLICIES)
-    ) {
-      return err('"materials" has the wrong keys or an invalid field');
-    }
+  // render-stream.md "Session record": a new "materials" key, right after "resources".
+  const materials = meta.materials;
+  if (
+    !isPlainObject(materials) ||
+    !hasExactKeys(materials, MATERIALS_KEYS) ||
+    !isOneOf(materials.shader_policy, SHADER_POLICIES)
+  ) {
+    return err('"materials" has the wrong keys or an invalid field');
   }
 
   const features = meta.features;
   if (
     !isPlainObject(features) ||
-    !hasExactKeys(features, isV5 ? FEATURES_KEYS_V5 : FEATURES_KEYS) ||
+    !hasExactKeys(features, FEATURES_KEYS) ||
     !isStringArray(features.ops) ||
     !isStringArray(features.item_state) ||
-    (isV5 && !isStringArray(features.canvas_state)) ||
+    !isStringArray(features.canvas_state) ||
     !isStringArray(features.resources) ||
     !isUnsupportedResources(features.unsupported_resources) ||
     !isStringArray(features.observed_unsupported_ops) ||
@@ -3140,67 +2616,57 @@ function checkSessionSchema(
     return err('"features" has the wrong keys or an invalid field');
   }
 
-  if (isV6) {
-    // render-stream-6.md "Publication": a new top-level session key, distinct from
-    // features.publication above. render-stream-7.md adds "credit_window", checked only at /7.
-    const publication = meta.publication;
-    if (
-      !isPlainObject(publication) ||
-      !hasExactKeys(
-        publication,
-        isV7 ? PUBLICATION_KEYS_V7 : PUBLICATION_KEYS,
-      ) ||
-      !isOneOf(publication.mode, ["every-frame", "rate"] as const) ||
-      !(
-        publication.target_fps === null ||
-        (isInt(publication.target_fps) && publication.target_fps >= 1)
-      ) ||
-      (isV7 && !isInt(publication.credit_window))
-    ) {
-      return err('"publication" has the wrong keys or an invalid field');
-    }
-    if (
-      (publication.mode === "every-frame") !==
-      (publication.target_fps === null)
-    ) {
-      return [
-        `publication-entry: record at offset ${offset}: "every-frame" must carry target_fps null, and "rate" must carry a non-null target_fps`,
-      ];
-    }
-    if (
-      publication.mode === "rate" &&
-      (publication.target_fps as number) > 240
-    ) {
-      return [
-        `publication-entry: record at offset ${offset}: "rate"'s target_fps must be in 1..240`,
-      ];
-    }
-    if (
-      publication.mode === "rate" &&
-      (meta.stream as { transport?: string }).transport === "file"
-    ) {
-      return [
-        `publication-entry: record at offset ${offset}: a "file" stream must not declare publication "rate"`,
-      ];
-    }
-    if (isV7) {
-      // credit_window is 1..2 below /18 and 1..8 from /18; a file stream is always 1.
-      const creditWindow = publication.credit_window as number;
-      const maxWindow = version >= 18 ? 8 : 2;
-      if (creditWindow < 1 || creditWindow > maxWindow) {
-        return [
-          `publication-entry: record at offset ${offset}: publication.credit_window is ${creditWindow}, out of range 1..${maxWindow}`,
-        ];
-      }
-      if (
-        (meta.stream as { transport?: string }).transport === "file" &&
-        creditWindow !== 1
-      ) {
-        return [
-          `publication-entry: record at offset ${offset}: stream.transport is "file" but publication.credit_window is ${creditWindow}, not 1`,
-        ];
-      }
-    }
+  // a new top-level session key, distinct from
+  // features.publication above.
+  const publication = meta.publication;
+  if (
+    !isPlainObject(publication) ||
+    !hasExactKeys(publication, PUBLICATION_KEYS) ||
+    !isOneOf(publication.mode, ["every-frame", "rate"] as const) ||
+    !(
+      publication.target_fps === null ||
+      (isInt(publication.target_fps) && publication.target_fps >= 1)
+    ) ||
+    !isInt(publication.credit_window)
+  ) {
+    return err('"publication" has the wrong keys or an invalid field');
+  }
+  if (
+    (publication.mode === "every-frame") !==
+    (publication.target_fps === null)
+  ) {
+    return [
+      `publication-entry: record at offset ${offset}: "every-frame" must carry target_fps null, and "rate" must carry a non-null target_fps`,
+    ];
+  }
+  if (publication.mode === "rate" && (publication.target_fps as number) > 240) {
+    return [
+      `publication-entry: record at offset ${offset}: "rate"'s target_fps must be in 1..240`,
+    ];
+  }
+  if (
+    publication.mode === "rate" &&
+    (meta.stream as { transport?: string }).transport === "file"
+  ) {
+    return [
+      `publication-entry: record at offset ${offset}: a "file" stream must not declare publication "rate"`,
+    ];
+  }
+  // credit_window is 1..2 below /18 and 1..8 from /18; a file stream is always 1.
+  const creditWindow = publication.credit_window as number;
+  const maxWindow = 8;
+  if (creditWindow < 1 || creditWindow > maxWindow) {
+    return [
+      `publication-entry: record at offset ${offset}: publication.credit_window is ${creditWindow}, out of range 1..${maxWindow}`,
+    ];
+  }
+  if (
+    (meta.stream as { transport?: string }).transport === "file" &&
+    creditWindow !== 1
+  ) {
+    return [
+      `publication-entry: record at offset ${offset}: stream.transport is "file" but publication.credit_window is ${creditWindow}, not 1`,
+    ];
   }
 
   const sabotage = meta.sabotage;
@@ -3218,36 +2684,25 @@ function checkSessionSchema(
     if ((sabotage.kind === "omit-op") !== (sabotage.op !== null)) {
       return err('"sabotage.op" must be non-null exactly for kind "omit-op"');
     }
-    if (!isV8 && SABOTAGE_KINDS_V8_ONLY.includes(sabotage.kind)) {
-      return err(`"sabotage.kind" "${sabotage.kind}" is legal only at /8`);
-    }
-    if (!isV11 && SABOTAGE_KINDS_V11_ONLY.includes(sabotage.kind)) {
-      return err(`"sabotage.kind" "${sabotage.kind}" is legal only at /11`);
-    }
-    if (!isV12 && SABOTAGE_KINDS_V12_ONLY.includes(sabotage.kind)) {
-      return err(`"sabotage.kind" "${sabotage.kind}" is legal only at /12`);
-    }
   }
 
-  if (isV8) {
-    // render-stream-8.md "Session": adoption is null (off) or {"mode":"arm","frame":<int >= 1>}.
-    const adoption = meta[ADOPTION_KEY];
-    if (adoption !== null) {
-      if (
-        !isPlainObject(adoption) ||
-        !hasExactKeys(adoption, ADOPTION_KEYS) ||
-        adoption.mode !== "arm" ||
-        !isInt(adoption.frame)
-      ) {
-        return [
-          `adoption-entry: record at offset ${offset}: "adoption" is neither null nor {"mode":"arm","frame":<integer>}`,
-        ];
-      }
-      if (adoption.frame < 1) {
-        return [
-          `adoption-entry: record at offset ${offset}: adoption.frame is ${adoption.frame}, not >= 1`,
-        ];
-      }
+  // render-stream.md "Session record": adoption is null (off) or {"mode":"arm","frame":<int >= 1>}.
+  const adoption = meta[ADOPTION_KEY];
+  if (adoption !== null) {
+    if (
+      !isPlainObject(adoption) ||
+      !hasExactKeys(adoption, ADOPTION_KEYS) ||
+      adoption.mode !== "arm" ||
+      !isInt(adoption.frame)
+    ) {
+      return [
+        `adoption-entry: record at offset ${offset}: "adoption" is neither null nor {"mode":"arm","frame":<integer>}`,
+      ];
+    }
+    if (adoption.frame < 1) {
+      return [
+        `adoption-entry: record at offset ${offset}: adoption.frame is ${adoption.frame}, not >= 1`,
+      ];
     }
   }
 
@@ -3270,18 +2725,14 @@ function checkSessionSchema(
   return [];
 }
 
-// render-stream-8.md "Resource tables": the origin check shared by the four resource tables. At
-// <8 only "created" is legal; at /8 "adopted" too (D1).
-function checkTableOrigin(origin: unknown, version: number): string | null {
-  if (version >= 8) {
-    return origin === "created" || origin === "adopted"
-      ? null
-      : '"origin" must be "created" or "adopted"';
-  }
-  return origin === "created" ? null : '"origin" must be "created"';
+// the origin check shared by the four resource tables. At
+function checkTableOrigin(origin: unknown): string | null {
+  return origin === "created" || origin === "adopted"
+    ? null
+    : '"origin" must be "created" or "adopted"';
 }
 
-// render-stream-8.md "Resource tables": adopted_content is non-null exactly when origin is
+// adopted_content is non-null exactly when origin is
 // "adopted" (texture and mesh entries, /8 only).
 function checkAdoptedContent(
   e: Record<string, unknown>,
@@ -3305,15 +2756,12 @@ function checkAdoptedContent(
   return [];
 }
 
-function variantsSchemaProblem(
-  variants: unknown,
-  version: number,
-): string | null {
+function variantsSchemaProblem(variants: unknown): string | null {
   if (!Array.isArray(variants)) return '"variants" is not an array';
   for (const variant of variants) {
     if (!isPlainObject(variant))
       return 'has a "variants" entry with the wrong keys';
-    const hasOpacity = version >= 20 && "opacity" in variant;
+    const hasOpacity = "opacity" in variant;
     if (
       !hasExactKeys(
         variant,
@@ -3332,10 +2780,7 @@ function variantsSchemaProblem(
     if (!(variant.params === null || typeof variant.params === "string"))
       return 'has a variant "params" that is neither null nor a string';
     if (hasOpacity) {
-      if (
-        variant.encoding !== "block" &&
-        !(version >= 23 && variant.encoding === "uastc")
-      )
+      if (variant.encoding !== "block" && !(variant.encoding === "uastc"))
         return "has an opacity reference on an unsupported variant encoding";
       const opacity = variant.opacity;
       if (
@@ -3351,78 +2796,52 @@ function variantsSchemaProblem(
   return null;
 }
 
-function checkTextureEntrySchema(
-  t: unknown,
-  offset: number,
-  version: number,
-): string[] {
+function checkTextureEntrySchema(t: unknown, offset: number): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: a textures[] entry ${detail}`,
   ];
-  // render-stream-16.md "Texture kinds": a viewport or proxy entry carries its kind key (and never
+  // render-stream.md "Non-root viewports": a viewport or proxy entry carries its kind key (and never
   // size_override); every other kind never does.
   const kindKeyed =
-    version >= 16 &&
-    isPlainObject(t) &&
-    (t.kind === "viewport" || t.kind === "proxy");
-  // render-stream-15.md "Size override": an optional key, so the key list follows its presence.
-  const hasOverride =
-    version >= 15 && !kindKeyed && isPlainObject(t) && "size_override" in t;
+    isPlainObject(t) && (t.kind === "viewport" || t.kind === "proxy");
+  // render-stream.md "Textures and variants": an optional key, so the key list follows its presence.
+  const hasOverride = !kindKeyed && isPlainObject(t) && "size_override" in t;
   if (
     !isPlainObject(t) ||
     !hasExactKeys(
       t,
       kindKeyed
         ? t.kind === "viewport"
-          ? TEXTURE_KEYS_V16_VIEWPORT
-          : TEXTURE_KEYS_V16_PROXY
+          ? VIEWPORT_TEXTURE_KEYS
+          : PROXY_TEXTURE_KEYS
         : hasOverride
-          ? TEXTURE_KEYS_V15
-          : version >= 9
-            ? TEXTURE_KEYS_V9
-            : version >= 8
-              ? TEXTURE_KEYS_V8
-              : TEXTURE_KEYS,
+          ? TEXTURE_KEYS_WITH_SIZE_OVERRIDE
+          : TEXTURE_KEYS,
     )
   ) {
     return err("has the wrong keys");
   }
   if (!isInt(t.id) || t.id < 1) return err('"id" is not an integer >= 1');
-  const originError = checkTableOrigin(t.origin, version);
+  const originError = checkTableOrigin(t.origin);
   if (originError !== null) return err(originError);
-  if (version >= 8) {
-    const contentError = checkAdoptedContent(t, offset, "textures[]");
-    if (contentError.length > 0) return contentError;
-    if (
-      !(
-        t.source_format === null ||
-        (typeof t.source_format === "string" &&
-          IMAGE_FORMAT_NAMES.includes(t.source_format))
-      )
-    ) {
-      return err('"source_format" is neither null nor an Image format name');
-    }
-  }
-  if (!isOneOf(t.kind, version >= 16 ? TEXTURE_KINDS_V16 : TEXTURE_KINDS))
-    return err("has an invalid kind");
-  if (!isOneOf(t.status, TEXTURE_STATUSES)) return err("has an invalid status");
+  const contentError = checkAdoptedContent(t, offset, "textures[]");
+  if (contentError.length > 0) return contentError;
   if (
     !(
-      t.reason === null ||
-      isOneOf(
-        t.reason,
-        version >= 16
-          ? TEXTURE_REASONS_V16
-          : version >= 9
-            ? TEXTURE_REASONS_V9
-            : TEXTURE_REASONS,
-      )
+      t.source_format === null ||
+      (typeof t.source_format === "string" &&
+        IMAGE_FORMAT_NAMES.includes(t.source_format))
     )
   ) {
+    return err('"source_format" is neither null nor an Image format name');
+  }
+  if (!isOneOf(t.kind, TEXTURE_KINDS)) return err("has an invalid kind");
+  if (!isOneOf(t.status, TEXTURE_STATUSES)) return err("has an invalid status");
+  if (!(t.reason === null || isOneOf(t.reason, TEXTURE_REASONS))) {
     return err('"reason" is neither null nor a valid texture reason');
   }
   if (kindKeyed) {
-    // render-stream-16.md "Texture kinds": "viewport":<int >= 1>, "target":null|<int >= 1>.
+    // render-stream.md "Non-root viewports": "viewport":<int >= 1>, "target":null|<int >= 1>.
     if (t.kind === "viewport" && !(isInt(t.viewport) && t.viewport >= 1))
       return err('"viewport" is not an integer >= 1');
     if (
@@ -3447,10 +2866,8 @@ function checkTextureEntrySchema(
   if (!isInt(t.payload_bytes) || t.payload_bytes < 0) {
     return err('"payload_bytes" is not a non-negative integer');
   }
-  if (version >= 9) {
-    const problem = variantsSchemaProblem(t.variants, version);
-    if (problem !== null) return err(problem);
-  }
+  const problem = variantsSchemaProblem(t.variants);
+  if (problem !== null) return err(problem);
   if (hasOverride) {
     const so = t.size_override;
     if (
@@ -3482,23 +2899,19 @@ function checkTextureEntrySchema(
   return [];
 }
 
-// render-stream-4.md "Mesh table" (new at /4): the wire shape of one mesh entry, mirroring
+// render-stream.md "Meshes" (new at /4): the wire shape of one mesh entry, mirroring
 // checkTextureEntrySchema's structural checks. `mesh-entry`'s status/reason/f/surfaces coupling
 // is checked later, once the running mesh_f32 offset is known (checkResolvedInvariants).
-function checkMeshSurfaceSchema(
-  s: unknown,
-  offset: number,
-  version: number,
-): string[] {
+function checkMeshSurfaceSchema(s: unknown, offset: number): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: a meshes[].surfaces[] entry ${detail}`,
   ];
   if (!isPlainObject(s) || !hasExactKeys(s, MESH_SURFACE_KEYS)) {
     return err("has the wrong keys");
   }
-  // render-stream-11.md "Mesh entry": a dynamic surface's hash is null (mesh-dynamic checks the
+  // render-stream.md "Meshes": a dynamic surface's hash is null (mesh-dynamic checks the
   // coupling).
-  if (!(version >= 11 && s.hash === null) && !isLowerHex(s.hash, 64))
+  if (!(s.hash === null) && !isLowerHex(s.hash, 64))
     return err('"hash" is not 64 lowercase hex digits');
   if (!isInt(s.payload_bytes) || s.payload_bytes < 1) {
     return err('"payload_bytes" is not an integer >= 1');
@@ -3514,30 +2927,18 @@ function checkMeshSurfaceSchema(
   return [];
 }
 
-function checkMeshEntrySchema(
-  m: unknown,
-  offset: number,
-  version: number,
-): string[] {
+function checkMeshEntrySchema(m: unknown, offset: number): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: a meshes[] entry ${detail}`,
   ];
-  if (
-    !isPlainObject(m) ||
-    !hasExactKeys(
-      m,
-      version >= 11 ? MESH_KEYS_V11 : version >= 8 ? MESH_KEYS_V8 : MESH_KEYS,
-    )
-  ) {
+  if (!isPlainObject(m) || !hasExactKeys(m, MESH_KEYS)) {
     return err("has the wrong keys");
   }
   if (!isInt(m.id) || m.id < 1) return err('"id" is not an integer >= 1');
-  const originError = checkTableOrigin(m.origin, version);
+  const originError = checkTableOrigin(m.origin);
   if (originError !== null) return err(originError);
-  if (version >= 8) {
-    const contentError = checkAdoptedContent(m, offset, "meshes[]");
-    if (contentError.length > 0) return contentError;
-  }
+  const contentError = checkAdoptedContent(m, offset, "meshes[]");
+  if (contentError.length > 0) return contentError;
   if (!isOneOf(m.status, MESH_STATUSES)) return err("has an invalid status");
   if (!(m.reason === null || isOneOf(m.reason, MESH_REASONS))) {
     return err('"reason" is neither null nor a valid mesh reason');
@@ -3547,18 +2948,18 @@ function checkMeshEntrySchema(
   if (!(m.f === null || (isInt(m.f) && m.f >= 0))) {
     return err('"f" is neither null nor a non-negative integer');
   }
-  if (version >= 11 && !(m.u8 === null || (isInt(m.u8) && m.u8 >= 0))) {
+  if (!(m.u8 === null || (isInt(m.u8) && m.u8 >= 0))) {
     return err('"u8" is neither null nor a non-negative integer');
   }
   if (!Array.isArray(m.surfaces)) return err('"surfaces" is not an array');
   for (const s of m.surfaces) {
-    const surfaceErr = checkMeshSurfaceSchema(s, offset, version);
+    const surfaceErr = checkMeshSurfaceSchema(s, offset);
     if (surfaceErr.length > 0) return surfaceErr;
   }
   return [];
 }
 
-// render-stream-5.md "Material table" (new at /5): the wire shape of one <param> object.
+// render-stream.md "Shaders and materials" (new at /5): the wire shape of one <param> object.
 // "param-entry"'s type/n/tex coupling (tex non-null iff type "rid") is checked here; "param-
 // offset" (the running "f" sequence) needs the whole material/item context and is checked later
 // (checkResolvedInvariants).
@@ -3586,7 +2987,7 @@ function checkParamEntrySchema(
   return [];
 }
 
-/** render-stream-12.md "The `particle_process_material` builtin" (builtin-entry): exactly
+/** render-stream.md "Particles" (builtin-entry): exactly
  * PROCESS_BUILTIN_KEYS in order, these spellings, and each list strictly increasing in enum
  * order. Returns what is wrong, or null. */
 function checkProcessBuiltin(b: Record<string, unknown>): string | null {
@@ -3631,11 +3032,7 @@ function checkProcessBuiltin(b: Record<string, unknown>): string | null {
   return null;
 }
 
-function checkShaderEntrySchema(
-  s: unknown,
-  offset: number,
-  version: number,
-): string[] {
+function checkShaderEntrySchema(s: unknown, offset: number): string[] {
   const err = (detail: string) => [
     `shader-entry: record at offset ${offset}: a shaders[] entry ${detail}`,
   ];
@@ -3644,7 +3041,7 @@ function checkShaderEntrySchema(
   }
   if (!isInt(s.id) || s.id < 1) return err('"id" is not an integer >= 1');
   {
-    const originError = checkTableOrigin(s.origin, version);
+    const originError = checkTableOrigin(s.origin);
     if (originError !== null) return err(originError);
   }
   if (!isOneOf(s.status, SHADER_STATUSES)) return err("has an invalid status");
@@ -3656,7 +3053,7 @@ function checkShaderEntrySchema(
   }
   if (
     s.reason === "shader-adopt-include" &&
-    (version < 8 || s.origin !== "adopted" || s.hash !== null)
+    (s.origin !== "adopted" || s.hash !== null)
   ) {
     return err(
       '"reason" "shader-adopt-include" needs render-stream/8, origin "adopted" and no code',
@@ -3682,12 +3079,9 @@ function checkShaderEntrySchema(
   }
   const builtin = s.builtin;
   if (isPlainObject(builtin) && builtin.kind === "particle_process_material") {
-    // render-stream-12.md "The `particle_process_material` builtin": the kind is /12's only
+    // render-stream.md "Particles": the kind is /12's only
     // (below, meta-schema), self-coded builtin-entry, and only on a "particles"-mode shader.
-    if (version < 12)
-      return [
-        `meta-schema: record at offset ${offset}: a shaders[] entry's builtin kind "particle_process_material" needs render-stream/12`,
-      ];
+
     const builtinError = checkProcessBuiltin(builtin);
     if (builtinError !== null)
       return [
@@ -3751,11 +3145,7 @@ function checkShaderEntrySchema(
   return [];
 }
 
-function checkMaterialEntrySchema(
-  m: unknown,
-  offset: number,
-  version: number,
-): string[] {
+function checkMaterialEntrySchema(m: unknown, offset: number): string[] {
   const err = (detail: string) => [
     `material-entry: record at offset ${offset}: a materials[] entry ${detail}`,
   ];
@@ -3764,7 +3154,7 @@ function checkMaterialEntrySchema(
   }
   if (!isInt(m.id) || m.id < 1) return err('"id" is not an integer >= 1');
   {
-    const originError = checkTableOrigin(m.origin, version);
+    const originError = checkTableOrigin(m.origin);
     if (originError !== null) return err(originError);
   }
   if (!isOneOf(m.status, MATERIAL_STATUSES))
@@ -3795,7 +3185,7 @@ function checkMaterialEntrySchema(
   return [];
 }
 
-/** render-stream-12.md "Particles table": one particles[] entry's key set, order and value
+/** render-stream.md "Particles": one particles[] entry's key set, order and value
  * types (meta-schema); the shape rules are the validator's particles-entry. Returns what is
  * wrong, or null. */
 function checkParticlesEntrySchema(p: unknown): string | null {
@@ -3804,7 +3194,7 @@ function checkParticlesEntrySchema(p: unknown): string | null {
   const nonNegInt = (x: unknown) => isInt(x) && (x as number) >= 0;
   const optId = (x: unknown) => x === null || (isInt(x) && (x as number) >= 1);
   if (!isInt(p.id) || p.id < 1) return '"id" is not an integer >= 1';
-  // PM7 (render-stream-12.md "As built (PM7)"): an emitter that existed before arm is "adopted".
+  // PM7: an emitter that existed before arm is "adopted".
   if (p.origin !== "created" && p.origin !== "adopted")
     return '"origin" must be "created" or "adopted"';
   if (!isOneOf(p.status, PARTICLES_STATUSES)) return "has an invalid status";
@@ -3852,66 +3242,35 @@ function checkParticlesEntrySchema(p: unknown): string | null {
 function checkTransactionSchema(
   meta: Record<string, unknown>,
   offset: number,
-  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: ${detail}`,
   ];
-  // isV6 means "V6 or later" (render-stream-7.md: transactions are byte-identical to /6).
-  const isV6 =
-    version === 6 ||
-    version === 7 ||
-    version === 8 ||
-    version === 9 ||
-    version === 10 ||
-    version === 11 ||
-    version === 12 ||
-    version >= 13;
-  // render-stream-12.md: the particles table, the emit list, add_particles and the optional
-  // tenth block pt_f32.
-  // render-stream-13.md "As built (W13a)": /13 is /12 plus the predicted blocks (isV12 means
-  // "V12 or later").
-  const isV13 = version >= 13;
-  const isV12 = version === 12 || isV13;
-  // render-stream-11.md: dynamic mesh surfaces (mesh entry key u8, a null surface hash), the
-  // eighth and ninth blocks mesh_u8 (u8) and mm_f32, and a patch's null "unsupported" (isV11
-  // means "V11 or later").
-  const isV11 = version === 11 || isV12;
-  // render-stream-10.md "Item"/"Transaction blocks": the two back-buffer item keys and the
-  // seventh block, backbuffer_f32 (isV10 means "V10 or later").
-  const isV10 = version === 10 || isV11;
-  // isV5 means "V5 or later" (render-stream-6.md: transactions are byte-identical to /5).
-  const isV5 = isV6 || version === 5;
-  const isV4 = isV5 || version === 4;
-  const transactionKeys = isV5
-    ? TRANSACTION_KEYS_V5
-    : isV4
-      ? TRANSACTION_KEYS_V4
-      : TRANSACTION_KEYS;
+  const transactionKeys = TRANSACTION_KEYS;
   // Legal only at /4 and later; whether it must be
   // present is the session's call (validateRecording checks the coupling).
-  const hasUnknownItems = isV4 && UNKNOWN_ITEMS_KEY in meta;
-  // P3-TM (render-stream-10.md "Shader time"): /10's optional shader_time, right after materials.
-  const hasShaderTime = isV10 && "shader_time" in meta;
+  const hasUnknownItems = UNKNOWN_ITEMS_KEY in meta;
+  // P3-TM (render-stream.md "Transaction record"): /10's optional shader_time, right after materials.
+  const hasShaderTime = "shader_time" in meta;
   let expectedKeys: readonly string[] = hasUnknownItems
     ? keysWith(transactionKeys, "unsupported", UNKNOWN_ITEMS_KEY)
     : transactionKeys;
-  // PM1 (render-stream-11.md "As built (PM1)", 1): /11's optional multimeshes and
+  // PM1 (1): /11's optional multimeshes and
   // removed_multimeshes, right after materials and before shader_time, each only when non-empty.
-  const hasMultimeshes = isV11 && "multimeshes" in meta;
-  const hasRemovedMultimeshes = isV11 && "removed_multimeshes" in meta;
+  const hasMultimeshes = "multimeshes" in meta;
+  const hasRemovedMultimeshes = "removed_multimeshes" in meta;
   if (hasShaderTime)
     expectedKeys = keysWith(expectedKeys, "materials", "shader_time");
   if (hasRemovedMultimeshes)
     expectedKeys = keysWith(expectedKeys, "materials", "removed_multimeshes");
   if (hasMultimeshes)
     expectedKeys = keysWith(expectedKeys, "materials", "multimeshes");
-  // PM5 (render-stream-12.md "Transaction keys and blocks"): /12's optional particles,
+  // PM5: /12's optional particles,
   // removed_particles and particle_emits, right after removed_multimeshes (or multimeshes, or
   // materials) and before shader_time, each only when non-empty.
-  const hasParticles = isV12 && "particles" in meta;
-  const hasRemovedParticles = isV12 && "removed_particles" in meta;
-  const hasParticleEmits = isV12 && "particle_emits" in meta;
+  const hasParticles = "particles" in meta;
+  const hasRemovedParticles = "removed_particles" in meta;
+  const hasParticleEmits = "particle_emits" in meta;
   {
     const anchor = hasRemovedMultimeshes
       ? "removed_multimeshes"
@@ -3925,10 +3284,10 @@ function checkTransactionSchema(
     if (hasParticles)
       expectedKeys = keysWith(expectedKeys, anchor, "particles");
   }
-  // render-stream-16.md "The viewport table": the optional removed_viewports and viewports, after
+  // render-stream.md "Non-root viewports": the optional removed_viewports and viewports, after
   // shader_time (the last optional key so far) and before predict_check, each only when non-empty.
-  const hasRemovedViewports = version >= 16 && "removed_viewports" in meta;
-  const hasViewports = version >= 16 && "viewports" in meta;
+  const hasRemovedViewports = "removed_viewports" in meta;
+  const hasViewports = "viewports" in meta;
   for (const [present, key] of [
     [hasRemovedViewports, "removed_viewports"],
     [hasViewports, "viewports"],
@@ -3941,17 +3300,15 @@ function checkTransactionSchema(
       ...expectedKeys.slice(at),
     ];
   }
-  // W13a (render-stream-13.md "As built (W13a)"): predict_check on every /13 transaction, right
+  // W13a: predict_check on every /13 transaction, right
   // before "blocks".
-  if (isV13) {
-    const at = expectedKeys.indexOf("blocks");
-    expectedKeys = [
-      ...expectedKeys.slice(0, at),
-      "predict_check",
-      ...expectedKeys.slice(at),
-    ];
-  }
-  const hasTimestamp = version >= 17 && "t_us" in meta;
+  const at = expectedKeys.indexOf("blocks");
+  expectedKeys = [
+    ...expectedKeys.slice(0, at),
+    "predict_check",
+    ...expectedKeys.slice(at),
+  ];
+  const hasTimestamp = "t_us" in meta;
   if (hasTimestamp) expectedKeys = keysWith(expectedKeys, "frame", "t_us");
   if (!hasExactKeys(meta, expectedKeys))
     return err("transaction has the wrong top-level keys or order");
@@ -3960,7 +3317,7 @@ function checkTransactionSchema(
     (!Number.isSafeInteger(meta.t_us) || (meta.t_us as number) < 0)
   )
     return err('"t_us" must be a nonnegative exact integer');
-  if (isV13 && !isLowerHex(meta.predict_check, 16))
+  if (!isLowerHex(meta.predict_check, 16))
     return err('"predict_check" is not 16 lowercase hex digits');
   if (hasRemovedViewports) {
     if (
@@ -4115,13 +3472,13 @@ function checkTransactionSchema(
     }
   }
 
-  // render-stream-11.md "Patched unsupported" (WB): null in a patch means "as the base"; a full
+  // A null field in a patch means "as the base"; a full
   // transaction always carries the list.
   const unsupportedNull =
-    isV11 && meta.unsupported === null && meta.encoding === "patch";
+    meta.unsupported === null && meta.encoding === "patch";
   if (!unsupportedNull && !Array.isArray(meta.unsupported))
     return err(
-      isV11 && meta.unsupported === null
+      meta.unsupported === null
         ? '"unsupported" is null in a full transaction (legal in a patch only)'
         : '"unsupported" is not an array',
     );
@@ -4134,23 +3491,8 @@ function checkTransactionSchema(
     ) {
       return err("an unsupported[] entry is malformed");
     }
-    const allowedReasons = isV6
-      ? u.item === null
-        ? version >= 16
-          ? SESSION_UNSUPPORTED_REASONS_V16
-          : SESSION_UNSUPPORTED_REASONS_V6
-        : isV12
-          ? ITEM_UNSUPPORTED_REASONS_V12
-          : isV11
-            ? ITEM_UNSUPPORTED_REASONS_V11
-            : ITEM_UNSUPPORTED_REASONS_V5
-      : isV5
-        ? u.item === null
-          ? SESSION_UNSUPPORTED_REASONS_V5
-          : ITEM_UNSUPPORTED_REASONS_V5
-        : u.item === null
-          ? SESSION_UNSUPPORTED_REASONS
-          : ITEM_UNSUPPORTED_REASONS;
+    const allowedReasons =
+      u.item === null ? SESSION_UNSUPPORTED_REASONS : ITEM_UNSUPPORTED_REASONS;
     if (!isOneOf(u.reason, allowedReasons)) {
       return err("an unsupported[] entry is malformed");
     }
@@ -4175,11 +3517,11 @@ function checkTransactionSchema(
     return err('"removed_items" is not an array of integers');
   if (!isIntArray(meta.removed_textures))
     return err('"removed_textures" is not an array of integers');
-  if (isV4 && !isIntArray(meta.removed_meshes))
+  if (!isIntArray(meta.removed_meshes))
     return err('"removed_meshes" is not an array of integers');
   if (
-    isV5 &&
-    (!isIntArray(meta.removed_shaders) || !isIntArray(meta.removed_materials))
+    !isIntArray(meta.removed_shaders) ||
+    !isIntArray(meta.removed_materials)
   ) {
     return err(
       '"removed_shaders"/"removed_materials" is not an array of integers',
@@ -4190,7 +3532,7 @@ function checkTransactionSchema(
   for (const c of meta.canvases) {
     if (
       !isPlainObject(c) ||
-      !hasExactKeys(c, isV6 ? CANVAS_KEYS_V6 : CANVAS_KEYS) ||
+      !hasExactKeys(c, CANVAS_KEYS) ||
       !isInt(c.id) ||
       !isOneOf(c.origin, ["created", "root-query", "adopted"] as const) ||
       !(c.role === "root" || c.role === null) ||
@@ -4199,7 +3541,7 @@ function checkTransactionSchema(
     ) {
       return err("a canvases[] entry is malformed");
     }
-    if (isV6 && (!isInt(c.layer) || !isInt(c.sublayer))) {
+    if (!isInt(c.layer) || !isInt(c.sublayer)) {
       return [
         `canvas-entry: record at offset ${offset}: canvas ${String(c.id)}'s "layer"/"sublayer" must both be integers`,
       ];
@@ -4208,10 +3550,9 @@ function checkTransactionSchema(
 
   if (!Array.isArray(meta.items)) return err('"items" is not an array');
   for (const it of meta.items) {
-    // UIT (render-stream-11.md "As built (UIT)"): /11's optional use_identity_transform, right
+    // UIT: /11's optional use_identity_transform, right
     // after copy_to_backbuffer, present only when true (one spelling per state).
-    const hasIdentity =
-      isV11 && isPlainObject(it) && "use_identity_transform" in it;
+    const hasIdentity = isPlainObject(it) && "use_identity_transform" in it;
     if (hasIdentity && it.use_identity_transform !== true) {
       return err(
         'an items[] entry has an invalid "use_identity_transform" (only true is written)',
@@ -4219,16 +3560,7 @@ function checkTransactionSchema(
     }
     if (
       !isPlainObject(it) ||
-      !hasExactKeys(
-        it,
-        hasIdentity
-          ? ITEM_KEYS_V11_IDENTITY
-          : isV10
-            ? ITEM_KEYS_V10
-            : isV5
-              ? ITEM_KEYS_V5
-              : ITEM_KEYS,
-      ) ||
+      !hasExactKeys(it, hasIdentity ? ITEM_KEYS_WITH_IDENTITY : ITEM_KEYS) ||
       !isInt(it.id) ||
       !isOneOf(it.origin, ["created", "root-query", "adopted"] as const) ||
       typeof it.visible !== "boolean" ||
@@ -4247,63 +3579,59 @@ function checkTransactionSchema(
     ) {
       return err("an items[] entry is malformed");
     }
-    if (isV5) {
-      if (
-        !(it.material === null || (isInt(it.material) && it.material >= 1)) ||
-        typeof it.use_parent_material !== "boolean" ||
-        !Array.isArray(it.instance_params)
-      ) {
-        return err(
-          'an items[] entry has an invalid "material"/"use_parent_material"/"instance_params"',
-        );
-      }
-      let lastParamName: string | null = null;
-      for (const p of it.instance_params) {
-        const paramErr = checkParamEntrySchema(
-          p,
-          offset,
-          "items[].instance_params",
-        );
-        if (paramErr.length > 0) return paramErr;
-        const name = (p as { name: string }).name;
-        if (lastParamName !== null && !(lastParamName < name)) {
-          return err(
-            'an items[] entry\'s "instance_params" is not sorted strictly ascending by name',
-          );
-        }
-        lastParamName = name;
-      }
+    if (
+      !(it.material === null || (isInt(it.material) && it.material >= 1)) ||
+      typeof it.use_parent_material !== "boolean" ||
+      !Array.isArray(it.instance_params)
+    ) {
+      return err(
+        'an items[] entry has an invalid "material"/"use_parent_material"/"instance_params"',
+      );
     }
-    if (isV10) {
-      // render-stream-10.md "Transaction blocks": null or an object of exactly its keys, a mode
-      // among the three spellings, boolean flags and a non-negative integer f.
-      const cg = it.canvas_group;
-      if (
-        !(
-          cg === null ||
-          (isPlainObject(cg) &&
-            hasExactKeys(cg, CANVAS_GROUP_KEYS) &&
-            isOneOf(cg.mode, CANVAS_GROUP_MODES) &&
-            typeof cg.fit_empty === "boolean" &&
-            typeof cg.blur_mipmaps === "boolean" &&
-            isInt(cg.f) &&
-            cg.f >= 0)
-        )
-      ) {
-        return err('an items[] entry has an invalid "canvas_group"');
+    let lastParamName: string | null = null;
+    for (const p of it.instance_params) {
+      const paramErr = checkParamEntrySchema(
+        p,
+        offset,
+        "items[].instance_params",
+      );
+      if (paramErr.length > 0) return paramErr;
+      const name = (p as { name: string }).name;
+      if (lastParamName !== null && !(lastParamName < name)) {
+        return err(
+          'an items[] entry\'s "instance_params" is not sorted strictly ascending by name',
+        );
       }
-      const copy = it.copy_to_backbuffer;
-      if (
-        !(
-          copy === null ||
-          (isPlainObject(copy) &&
-            hasExactKeys(copy, COPY_TO_BACKBUFFER_KEYS) &&
-            isInt(copy.f) &&
-            copy.f >= 0)
-        )
-      ) {
-        return err('an items[] entry has an invalid "copy_to_backbuffer"');
-      }
+      lastParamName = name;
+    }
+    // render-stream.md "Transaction blocks": null or an object of exactly its keys, a mode
+    // among the three spellings, boolean flags and a non-negative integer f.
+    const cg = it.canvas_group;
+    if (
+      !(
+        cg === null ||
+        (isPlainObject(cg) &&
+          hasExactKeys(cg, CANVAS_GROUP_KEYS) &&
+          isOneOf(cg.mode, CANVAS_GROUP_MODES) &&
+          typeof cg.fit_empty === "boolean" &&
+          typeof cg.blur_mipmaps === "boolean" &&
+          isInt(cg.f) &&
+          cg.f >= 0)
+      )
+    ) {
+      return err('an items[] entry has an invalid "canvas_group"');
+    }
+    const copy = it.copy_to_backbuffer;
+    if (
+      !(
+        copy === null ||
+        (isPlainObject(copy) &&
+          hasExactKeys(copy, COPY_TO_BACKBUFFER_KEYS) &&
+          isInt(copy.f) &&
+          copy.f >= 0)
+      )
+    ) {
+      return err('an items[] entry has an invalid "copy_to_backbuffer"');
     }
     const parent = it.parent;
     if (
@@ -4469,8 +3797,8 @@ function checkTransactionSchema(
           ) {
             return err('a commands[] "add_clip_ignore" entry is malformed');
           }
-        } else if (cmd.op === "add_multimesh" && isV11) {
-          // PM1 (render-stream-11.md "As built (PM1)", 7); below /11 an unknown op.
+        } else if (cmd.op === "add_multimesh") {
+          // PM1 (7); below /11 an unknown op.
           if (
             !hasExactKeys(cmd, ADD_MULTIMESH_KEYS) ||
             !isInt(cmd.multimesh) ||
@@ -4479,8 +3807,8 @@ function checkTransactionSchema(
           ) {
             return err('a commands[] "add_multimesh" entry is malformed');
           }
-        } else if (cmd.op === "add_particles" && isV12) {
-          // PM5 (render-stream-12.md "The command"); below /12 an unknown op.
+        } else if (cmd.op === "add_particles") {
+          // PM5 (render-stream.md "Particles"); below /12 an unknown op.
           if (
             !hasExactKeys(cmd, ADD_PARTICLES_KEYS) ||
             !isInt(cmd.particles) ||
@@ -4493,14 +3821,7 @@ function checkTransactionSchema(
           if (
             !hasExactKeys(cmd, UNSUPPORTED_CMD_KEYS) ||
             typeof cmd.name !== "string" ||
-            !isOneOf(
-              cmd.reason,
-              isV12
-                ? UNSUPPORTED_CMD_REASONS_V12
-                : isV11
-                  ? UNSUPPORTED_CMD_REASONS_V11
-                  : UNSUPPORTED_CMD_REASONS,
-            )
+            !isOneOf(cmd.reason, UNSUPPORTED_CMD_REASONS)
           ) {
             return err('a commands[] "unsupported" entry is malformed');
           }
@@ -4515,38 +3836,33 @@ function checkTransactionSchema(
 
   if (!Array.isArray(meta.textures)) return err('"textures" is not an array');
   for (const t of meta.textures) {
-    const texErr = checkTextureEntrySchema(t, offset, version);
+    const texErr = checkTextureEntrySchema(t, offset);
     if (texErr.length > 0) return texErr;
   }
 
-  if (isV4) {
-    if (!Array.isArray(meta.meshes)) return err('"meshes" is not an array');
-    for (const m of meta.meshes) {
-      const meshErr = checkMeshEntrySchema(m, offset, version);
-      if (meshErr.length > 0) return meshErr;
-    }
+  if (!Array.isArray(meta.meshes)) return err('"meshes" is not an array');
+  for (const m of meta.meshes) {
+    const meshErr = checkMeshEntrySchema(m, offset);
+    if (meshErr.length > 0) return meshErr;
   }
 
-  if (isV5) {
-    if (!Array.isArray(meta.shaders)) return err('"shaders" is not an array');
-    for (const s of meta.shaders) {
-      const shaderErr = checkShaderEntrySchema(s, offset, version);
-      if (shaderErr.length > 0) return shaderErr;
-    }
-    if (!Array.isArray(meta.materials))
-      return err('"materials" is not an array');
-    for (const m of meta.materials) {
-      const materialErr = checkMaterialEntrySchema(m, offset, version);
-      if (materialErr.length > 0) return materialErr;
-    }
+  if (!Array.isArray(meta.shaders)) return err('"shaders" is not an array');
+  for (const s of meta.shaders) {
+    const shaderErr = checkShaderEntrySchema(s, offset);
+    if (shaderErr.length > 0) return shaderErr;
+  }
+  if (!Array.isArray(meta.materials)) return err('"materials" is not an array');
+  for (const m of meta.materials) {
+    const materialErr = checkMaterialEntrySchema(m, offset);
+    if (materialErr.length > 0) return materialErr;
   }
 
   const blocksError = checkBlocksField(meta.blocks, offset);
   if (blocksError !== null) return [blocksError];
-  // render-stream-16.md "viewport_f32": the optional last block, after every /15 block (its
+  // render-stream.md "Non-root viewports": the optional last block, after every /15 block (its
   // presence and count are viewport-offset's, checked by the validator).
   let txBlocks = meta.blocks as BlockDescriptor[];
-  if (version >= 16 && txBlocks.length > 9) {
+  if (txBlocks.length > 9) {
     const last = txBlocks[txBlocks.length - 1];
     if (last.name === VIEWPORT_F32_NAME) {
       if (last.type !== "f32")
@@ -4556,49 +3872,22 @@ function checkTransactionSchema(
       txBlocks = txBlocks.slice(0, -1);
     }
   }
-  // render-stream-12.md: pt_f32 is the optional tenth block (its presence and count are
+  // pt_f32 is the optional tenth block (its presence and count are
   // pt-offset's, checked by the validator).
-  const withPtF32 = isV12 && txBlocks.length === 10;
+  const withPtF32 = txBlocks.length === 10;
   const nameError = withPtF32
     ? checkFixedBlockNames(
         txBlocks,
-        TRANSACTION_BLOCK_NAMES_V12,
+        TRANSACTION_BLOCK_NAMES_WITH_PARTICLES,
         offset,
-        TRANSACTION_BLOCK_TYPES_V12,
+        TRANSACTION_BLOCK_TYPES_WITH_PARTICLES,
       )
-    : isV11
-      ? checkFixedBlockNames(
-          txBlocks,
-          TRANSACTION_BLOCK_NAMES_V11,
-          offset,
-          TRANSACTION_BLOCK_TYPES_V11,
-        )
-      : isV10
-        ? checkFixedBlockNames(
-            meta.blocks as BlockDescriptor[],
-            TRANSACTION_BLOCK_NAMES_V10,
-            offset,
-            TRANSACTION_BLOCK_TYPES_V10,
-          )
-        : isV5
-          ? checkFixedBlockNames(
-              meta.blocks as BlockDescriptor[],
-              TRANSACTION_BLOCK_NAMES_V5,
-              offset,
-              TRANSACTION_BLOCK_TYPES_V5,
-            )
-          : isV4
-            ? checkFixedBlockNames(
-                meta.blocks as BlockDescriptor[],
-                TRANSACTION_BLOCK_NAMES_V4,
-                offset,
-                TRANSACTION_BLOCK_TYPES_V4,
-              )
-            : checkFixedBlockNames(
-                meta.blocks as BlockDescriptor[],
-                TRANSACTION_BLOCK_NAMES,
-                offset,
-              );
+    : checkFixedBlockNames(
+        txBlocks,
+        TRANSACTION_BLOCK_NAMES,
+        offset,
+        TRANSACTION_BLOCK_TYPES,
+      );
   if (nameError !== null) return [nameError];
   return [];
 }
@@ -4688,12 +3977,11 @@ const RESOURCE_HINT_KEYS = [
 ];
 const RESOURCE_UNHINT_KEYS = ["type", "hash", "blocks"];
 
-/** render-stream-15.md "Records" (every failure is meta-schema; rs-core meta.rs
+/** render-stream.md "Resource hint and unhint records" (every failure is meta-schema; rs-core meta.rs
  * `check_resource_hint` is the same code). */
 function checkResourceHintSchema(
   meta: Record<string, unknown>,
   offset: number,
-  version: WireVersion,
 ): string[] {
   const err = (detail: string) => [
     `meta-schema: record at offset ${offset}: ${detail}`,
@@ -4720,7 +4008,7 @@ function checkResourceHintSchema(
     return err('"mipmaps" is not a boolean');
   if (!isInt(meta.payload_bytes) || meta.payload_bytes < 1)
     return err('"payload_bytes" is not an integer >= 1');
-  const problem = variantsSchemaProblem(meta.variants, version);
+  const problem = variantsSchemaProblem(meta.variants);
   if (problem !== null) return err(`resource_hint ${problem}`);
   // /9's order rule (sorted by encoding, at most one each) and a variant's payload_bytes >= 1.
   let previous = -1;
@@ -4745,7 +4033,7 @@ function checkResourceHintSchema(
   return [];
 }
 
-/** render-stream-15.md "Records": `resource_unhint`. */
+/** render-stream.md "Resource hint and unhint records": `resource_unhint`. */
 function checkResourceUnhintSchema(
   meta: Record<string, unknown>,
   offset: number,
@@ -4765,7 +4053,7 @@ function checkResourceUnhintSchema(
 // --------------------------------------------------------------------------------------- item_meta (TAG1)
 //
 // rs-core's item_meta.rs implements the same rules. /14 adds item_meta v2 columns
-// (render-stream-14.md).
+//.
 
 const ITEM_META_KEYS = [
   "type",
@@ -4796,22 +4084,13 @@ const FLIPBOOK_PREFIX = new TextEncoder().encode('{"type":"flipbook"');
 const TWEEN_PREFIX = new TextEncoder().encode('{"type":"tween"');
 const ITEM_META_PREFIX = new TextEncoder().encode('{"type":"item_meta",');
 
-/** The hello / grant list rules at `version` (default the newest): null when `r` is valid, else
- * what is wrong. Below /14 the v2 names are unknown fields. */
-export function itemMetaRequestProblem(
-  r: ItemMetaRequest,
-  version = 14,
-): string | null {
-  const known = version >= 14 ? ITEM_META_FIELDS.length : 4;
+/** The hello and grant lists require known fields in wire order without duplicates. */
+export function itemMetaRequestProblem(r: ItemMetaRequest): string | null {
   let last = -1;
-  for (const f of r.fields) {
-    const i = (ITEM_META_FIELDS.slice(0, known) as readonly string[]).indexOf(
-      f,
-    );
+  for (const field of r.fields) {
+    const i = (ITEM_META_FIELDS as readonly string[]).indexOf(field);
     if (i <= last)
-      return known === 4
-        ? '"fields" is not a subset of class, script, scene, path in that order without duplicates'
-        : '"fields" is not a subset of class, script, scene, path, instance_id, mouse_filter in that order without duplicates';
+      return '"fields" is not a subset of class, script, scene, path, instance_id, mouse_filter in that order without duplicates';
     last = i;
   }
   if (r.groups.length > 31) return '"groups" holds more than 31 names';
@@ -4916,7 +4195,6 @@ function itemMetaWithin(g: ItemMetaRequest, r: ItemMetaRequest): boolean {
 function checkItemMetaSchema(
   meta: Record<string, unknown>,
   offset: number,
-  version: number,
 ): string[] {
   const err = (code: string, detail: string) => [
     `${code}: record at offset ${offset}: ${detail}`,
@@ -4939,7 +4217,7 @@ function checkItemMetaSchema(
       if (!isStringArray(g[k])) return schema(`grant.${k} holds a non-string`);
     }
     grant = g as unknown as ItemMetaRequest;
-    const problem = itemMetaRequestProblem(grant, version);
+    const problem = itemMetaRequestProblem(grant);
     if (problem !== null) return schema(`grant: ${problem}`);
   } else if (meta.grant !== null) {
     return schema('a delta\'s "grant" is not null');
@@ -4963,11 +4241,9 @@ function checkItemMetaSchema(
     for (let k = 1; k < row.length; k++) {
       const c = row[k];
       if (c === null || (isInt(c) && c >= 0)) continue;
-      if (version >= 14 && typeof c === "string") continue;
+      if (typeof c === "string") continue;
       return schema(
-        version >= 14
-          ? `item ${id}'s row holds a column that is neither null, a non-negative integer nor a string`
-          : `item ${id}'s row holds a column that is neither null nor a non-negative integer`,
+        `item ${id}'s row holds a column that is neither null, a non-negative integer nor a string`,
       );
     }
   }
@@ -5169,29 +4445,23 @@ function checkFlipbookSchema(meta: Record<string, unknown>): string[] {
 function checkMetaSchema(
   meta: unknown,
   offset: number,
-  version: WireVersion,
   metaText: string,
 ): string[] {
   if (!isPlainObject(meta))
     return [
       `meta-schema: record at offset ${offset}: meta is not a JSON object`,
     ];
-  if (meta.type === "loading_preview" && version >= 21)
-    return checkLoadingPreviewSchema(meta);
-  if (meta.type === "flipbook" && version >= 22)
-    return checkFlipbookSchema(meta);
-  if (meta.type === "tween" && version >= 17)
-    return checkTweenSchema(meta, version, metaText);
-  if (meta.type === "session") return checkSessionSchema(meta, offset, version);
-  if (meta.type === "transaction")
-    return checkTransactionSchema(meta, offset, version);
+  if (meta.type === "loading_preview") return checkLoadingPreviewSchema(meta);
+  if (meta.type === "flipbook") return checkFlipbookSchema(meta);
+  if (meta.type === "tween") return checkTweenSchema(meta, metaText);
+  if (meta.type === "session") return checkSessionSchema(meta, offset);
+  if (meta.type === "transaction") return checkTransactionSchema(meta, offset);
   if (meta.type === "resource") return checkResourceSchema(meta, offset);
   if (meta.type === "end") return checkEndSchema(meta, offset);
-  if (meta.type === "item_meta" && version >= 13)
-    return checkItemMetaSchema(meta, offset, version);
-  if (meta.type === "resource_hint" && version >= 15)
-    return checkResourceHintSchema(meta, offset, version);
-  if (meta.type === "resource_unhint" && version >= 15)
+  if (meta.type === "item_meta") return checkItemMetaSchema(meta, offset);
+  if (meta.type === "resource_hint")
+    return checkResourceHintSchema(meta, offset);
+  if (meta.type === "resource_unhint")
     return checkResourceUnhintSchema(meta, offset);
   return [
     `meta-schema: record at offset ${offset}: unknown "type" ${JSON.stringify(meta.type)}`,
@@ -5208,28 +4478,20 @@ export interface RawRecord {
 
 export function splitRecords(
   data: Uint8Array,
-  version: WireVersion | null = 6,
+  version: 24 | null = 24,
 ): {
   records: RawRecord[];
   errors: string[];
 } {
-  if (version === null) return { records: [], errors: [unknownMagic(data)] };
-  const expectedMagic = WIRE_MAGICS[version];
   if (
-    data.length < expectedMagic.length ||
-    !bytesEqual(data.subarray(0, expectedMagic.length), expectedMagic)
-  ) {
-    const got = toHex(
-      data.subarray(0, Math.min(expectedMagic.length, data.length)),
-    );
-    return {
-      records: [],
-      errors: [`bad-magic: expected ${toHex(expectedMagic)}, got ${got}`],
-    };
-  }
+    version !== 24 ||
+    data.length < MAGIC_V24.length ||
+    !bytesEqual(data.subarray(0, MAGIC_V24.length), MAGIC_V24)
+  )
+    return { records: [], errors: [unknownMagic(data)] };
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const records: RawRecord[] = [];
-  let pos = expectedMagic.length;
+  let pos = MAGIC_V24.length;
   while (pos < data.length) {
     if (pos + 4 > data.length) {
       return {
@@ -5315,16 +4577,18 @@ export function withRecordMemo<T>(
 
 export function decodeRecord(
   raw: RawRecord,
-  version: WireVersion = 6,
+  version: 24 = 24,
   opts?: DecodeRecordOptions,
 ): DecodeRecordResult {
+  if (version !== 24)
+    return { errors: ["bad-magic: expected render-stream/24"] };
   const memo = recordMemo;
   if (!memo || raw.bytes.buffer !== memo.buffer)
-    return decodeRecordOnce(raw, version, opts);
-  const key = `${raw.offset}:${raw.byte_length}:${raw.bytes.byteOffset}:${raw.bytes.byteLength}:${version}:${opts?.recordDigest ?? "inline"}`;
+    return decodeRecordOnce(raw, opts);
+  const key = `${raw.offset}:${raw.byte_length}:${raw.bytes.byteOffset}:${raw.bytes.byteLength}:${opts?.recordDigest ?? "inline"}`;
   const hit = memo.decoded.get(key);
   if (!hit) {
-    const result = decodeRecordOnce(raw, version, opts);
+    const result = decodeRecordOnce(raw, opts);
     if (memo.uses > 1) memo.decoded.set(key, { result, left: memo.uses - 1 });
     return result;
   }
@@ -5334,7 +4598,6 @@ export function decodeRecord(
 
 function decodeRecordOnce(
   raw: RawRecord,
-  version: WireVersion,
   opts?: DecodeRecordOptions,
 ): DecodeRecordResult {
   const view = new DataView(
@@ -5381,8 +4644,8 @@ function decodeRecordOnce(
     };
   }
 
-  const tween = isPlainObject(meta) && meta.type === "tween" && version >= 17;
-  const schemaErrors = checkMetaSchema(meta, raw.offset, version, metaText);
+  const tween = isPlainObject(meta) && meta.type === "tween";
+  const schemaErrors = checkMetaSchema(meta, raw.offset, metaText);
   if (schemaErrors.length > 0) return { errors: schemaErrors };
   if (!tween && JSON.stringify(meta) !== metaText) {
     return {
@@ -5430,10 +4693,9 @@ function decodeRecordOnce(
         : descriptor.type === "f64"
           ? 8 * descriptor.count
           : descriptor.count;
-    // W13r (render-stream-13.md "As built (W13r)"): a /13 transaction's three predicted blocks
+    // W13r: a /13 transaction's three predicted blocks
     // carry zero-run token streams, whose length zr-length checks after the meta.
     const zeroRuns =
-      version >= 13 &&
       (meta as { type?: unknown }).type === "transaction" &&
       isRs13PredictedBlock(descriptor.name);
     if (blockLen !== expectedLen && !zeroRuns) {
@@ -5467,13 +4729,13 @@ function decodeRecordOnce(
         floats[f] = view.getFloat32(pos + f * 4, true);
       blocks.push(floats);
     } else if (descriptor.type === "i32") {
-      // render-stream-4.md "Block type i32": little-endian two's-complement 32-bit integers.
+      // render-stream.md "Magic and framing": little-endian two's-complement 32-bit integers.
       const ints = new Array<number>(descriptor.count);
       for (let f = 0; f < descriptor.count; f++)
         ints[f] = view.getInt32(pos + f * 4, true);
       blocks.push(ints);
     } else if (descriptor.type === "f64") {
-      // render-stream-5.md "Block type f64": little-endian IEEE 754 binary64.
+      // render-stream.md "Magic and framing": little-endian IEEE 754 binary64.
       const doubles = new Array<number>(descriptor.count);
       for (let f = 0; f < descriptor.count; f++)
         doubles[f] = view.getFloat64(pos + f * 8, true);
@@ -5497,7 +4759,6 @@ function decodeRecordOnce(
     const errors = checkTweenValues(
       meta as TweenRecordMeta,
       (blocks[0] as number[] | undefined) ?? [],
-      version,
     );
     if (errors.length > 0) return { errors };
   }
@@ -5517,21 +4778,17 @@ function decodeRecordOnce(
 
 export function decodeRecording(
   data: Uint8Array,
-  version: WireVersion | null = 6,
+  version: 24 | null = 24,
 ): {
-  schema: `render-stream-${WireVersion}-decoded/1`;
+  schema: "render-stream-24-decoded/1";
   magic: string;
   records: DecodedRecord[];
 } {
-  if (version === null) throw new Error(unknownMagic(data));
+  if (version !== 24) throw new Error(unknownMagic(data));
   const split = splitRecords(data, version);
   if (split.errors.length > 0) throw new Error(split.errors[0]);
-  // render-stream-13.md "Forms and transcode": /13's decoded form is /12's over the reconstructed
-  // blocks, each record's sha256 still the /13 record's own.
-  const plain =
-    version >= 13
-      ? rs13PlainRecords(split.records, version as PredictiveWireVersion)
-      : split.records;
+  // Decode reconstructed blocks and keep the wire record's length and digest.
+  const plain = rs13PlainRecords(split.records);
   const records: DecodedRecord[] = [];
   for (let r = 0; r < split.records.length; r++) {
     const raw = split.records[r];
@@ -5553,19 +4810,18 @@ export function decodeRecording(
     );
   }
   return {
-    schema: `render-stream-${version}-decoded/1`,
-    magic: toHex(WIRE_MAGICS[version]),
+    schema: "render-stream-24-decoded/1",
+    magic: toHex(MAGIC_V24),
     records,
   };
 }
 
 // --------------------------------------------------------------------------------------- render-stream/13 prediction
 //
-// W13a (render-stream-13.md "As built (W13a)": the wire). /13 is /12 plus the GRSD magic, the
+// The binary transaction metadata includes the
 // transaction key `predict_check` and three predicted blocks: mesh_u8, mesh_f32 and mm_f32 carry
 // residuals against the stream's two previous transactions. Decoding reconstructs the
-// three blocks before any /12 rule runs, so the decoded form, the resolved form and every /12
-// validator rule see /12's blocks.
+// three blocks before the normal validation and state resolution rules run.
 
 const XXH_M64 = (1n << 64n) - 1n;
 const XXH_P1 = 0x9e3779b185ebca87n;
@@ -5588,7 +4844,7 @@ function xxhMerge(acc: bigint, val: bigint): bigint {
   return (acc * XXH_P1 + XXH_P4) & XXH_M64;
 }
 
-/** XXH64 (xxHash 64-bit) of `data` with `seed` (render-stream-13.md: seed 0). */
+/** XXH64 (xxHash 64-bit) of `data` with `seed` (the wire uses seed 0). */
 export function xxh64(data: Uint8Array, seed = 0n): bigint {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const n = data.length;
@@ -5648,7 +4904,7 @@ export function xxh64Hex(data: Uint8Array): string {
   return xxh64(data).toString(16).padStart(16, "0");
 }
 
-// --- word arithmetic (render-stream-13.md "Units and the predictor") ---------------------------
+// --- word arithmetic (render-stream.md "Lossless transaction prediction") ---------------------------
 
 function rs13Ordered(u: number): number {
   return u < 0x80000000 ? (u ^ 0x80000000) >>> 0 : ~u >>> 0;
@@ -5752,7 +5008,7 @@ function rs13Concat(parts: readonly Uint8Array[]): Uint8Array {
   return out;
 }
 
-// --- body partition (render-stream-4.md "Mesh payload") ----------------------------------------
+// --- body partition (render-stream.md "Mesh payload") ----------------------------------------
 
 /** The reference codec reads metas with Python semantics: an integer (a bool counts as 0/1),
  * else the lookup "fails" (KeyError/TypeError there, null here). */
@@ -5836,7 +5092,7 @@ function rs13MmStride(e: Record<string, unknown>): number {
   );
 }
 
-// --- history (render-stream-13.md "History") -----------------------------------------------------
+// --- history -----------------------------------------------------
 
 interface Rs13Bodies {
   /** The shape (per surface primitive, format, vertex_count, index_count) as a comparable key. */
@@ -6300,7 +5556,7 @@ function rs13CheckHex(blocks12: Map<string, Uint8Array>): string {
 
 // --- zero runs (W13r) -----------------------------------------------------------------------------
 //
-// render-stream-13.md "As built (W13r)": each of mesh_u8, mesh_f32 and mm_f32 carries its W13a coded
+// each of mesh_u8, mesh_f32 and mm_f32 carries its W13a coded
 // bytes C (plain length L = the descriptor's count x width) as tokens `uvarint zeros, uvarint n, n
 // literal bytes` until L is covered. Canonical: every maximal run of RS13_ZR_MIN or more zero bytes
 // is one token's `zeros`, whole; everything else is literal (make_golden.py zr_encode/zr_decode).
@@ -6544,7 +5800,7 @@ interface Rs13ParsedRecord {
   blocks: Array<{ bytes: Uint8Array; pos: number }>;
 }
 
-/** (meta bytes, blocks) of one framed record (render-stream-0.md); throws on a framing error. */
+/** (meta bytes, blocks) of one framed record; throws on a framing error. */
 function rs13ParseRecord(rec: Uint8Array): Rs13ParsedRecord {
   const view = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
   const metaLen = view.getUint32(4, true);
@@ -6605,38 +5861,6 @@ function rs13WithCheck(metaBytes: Uint8Array, hex16: string): Uint8Array {
     throw new Error('meta-schema: a transaction meta without "blocks"');
   return rs13Unbinary(
     `${m.slice(0, i)}${RS13_CHECK_KEY}${hex16}"${m.slice(i)}`,
-  );
-}
-
-function rs13WithoutCheck(metaBytes: Uint8Array): [Uint8Array, string | null] {
-  const m = rs13Binary(metaBytes);
-  const i = m.lastIndexOf(RS13_BLOCKS_MARK);
-  const j = i - RS13_CHECK_KEY.length - 17;
-  if (
-    i < 0 ||
-    j < 0 ||
-    m.slice(j, j + RS13_CHECK_KEY.length) !== RS13_CHECK_KEY ||
-    m[i - 1] !== '"'
-  )
-    return [metaBytes, null];
-  return [
-    rs13Unbinary(m.slice(0, j) + m.slice(i)),
-    m.slice(j + RS13_CHECK_KEY.length, i - 1),
-  ];
-}
-
-function rs13SwapProtocol(
-  metaBytes: Uint8Array,
-  from: string,
-  to: string,
-): Uint8Array {
-  const m = rs13Binary(metaBytes);
-  const a = `"protocol":"${from}"`;
-  const at = m.indexOf(a);
-  if (at < 0)
-    throw new Error(`meta-schema: the session's protocol is not "${from}"`);
-  return rs13Unbinary(
-    `${m.slice(0, at)}"protocol":"${to}"${m.slice(at + a.length)}`,
   );
 }
 
@@ -6729,58 +5953,18 @@ function rs13FileRecords(data: Uint8Array, magic: Uint8Array): Uint8Array[] {
   return out;
 }
 
-export interface EncodeRs13Options {
-  /** render-stream-13.md "Sabotages" predict-stale: every patch predicts from H2 as if it were
-   * H1, first order. */
-  stale?: boolean;
-  /** When given, receives each transaction's predicted units in order. */
-  trace?: Array<{ seq: unknown; units: Rs13TraceUnit[] }>;
-  /** W13r writer sabotages (render-stream-13.md "As built (W13r)"): zr-overrun, zr-short-run. */
-  zrSabotage?: Rs13ZrSabotage;
-}
-
-/** render-stream-13.md "Forms and transcode": encode a /12 file as /13.
- * Throws on malformed input (bad magic, framing, meta JSON). */
-export function encodeRs13(
-  data12: Uint8Array,
-  opts: EncodeRs13Options = {},
-): Uint8Array {
-  return encodePredictedRecording(data12, MAGIC_V12, MAGIC_V13, opts);
-}
-
 /** Encode prediction for a protocol 24 test recording assembled with plain blocks. */
 export function encodeRs24PlainRecording(data: Uint8Array): Uint8Array {
-  return encodePredictedRecording(data, MAGIC_V24, MAGIC_V24);
-}
-
-function encodePredictedRecording(
-  data: Uint8Array,
-  inputMagic: Uint8Array,
-  outputMagic: Uint8Array,
-  opts: EncodeRs13Options = {},
-): Uint8Array {
   const hist = new Rs13History();
   const out: Uint8Array[] = [];
   const seen: Uint8Array[] = [];
-  for (const rec of rs13FileRecords(data, inputMagic)) {
+  for (const rec of rs13FileRecords(data, MAGIC_V24)) {
     const { metaBytes, blocks } = rs13ParseRecord(rec);
     const meta = JSON.parse(rs13Binary(metaBytes)) as Record<string, unknown>;
-    if (meta.type === "session" && inputMagic !== outputMagic) {
-      out.push(
-        rs13MakeRecord(
-          rs13SwapProtocol(metaBytes, "render-stream/12", "render-stream/13"),
-          blocks.map((b) => b.bytes),
-        ),
-      );
-    } else if (meta.type === "transaction") {
+    if (meta.type === "transaction") {
       const named = rs13NamedBlocks(meta, blocks);
-      const [h1, h2] = hist.refs(meta, { stale: opts.stale });
-      const units: Rs13TraceUnit[] | undefined = opts.trace ? [] : undefined;
-      const coded = rs13ZrBlocks(
-        rs13CodeBlocks(meta, named, h1, h2, false, units),
-        opts.zrSabotage,
-      );
-      if (opts.trace && units) opts.trace.push({ seq: meta.seq, units });
+      const [h1, h2] = hist.refs(meta);
+      const coded = rs13ZrBlocks(rs13CodeBlocks(meta, named, h1, h2, false));
       out.push(
         rs13MakeRecord(
           rs13WithCheck(metaBytes, rs13CheckHex(named)),
@@ -6800,69 +5984,15 @@ function encodePredictedRecording(
     }
     seen.push(rec);
   }
-  return rs13Concat([outputMagic, ...out]);
+  return rs13Concat([MAGIC_V24, ...out]);
 }
 
 export interface DecodeRs13Options {
-  /** render-stream-13.md "Sabotages" no-predict-reset: a full does not reset the history. */
+  /** `no-predict-reset`: a full does not reset the history. */
   noPredictReset?: boolean;
 }
 
-/** render-stream-13.md "Forms and transcode": decode a /13 file as /12.
- * Throws `meta-schema: ...` on a missing or malformed predict_check and
- * `predict-check: ... seq N ...` on a reconstruction mismatch; checks no /12 rule. */
-export function decodeRs13(
-  data13: Uint8Array,
-  opts: DecodeRs13Options = {},
-): Uint8Array {
-  const hist = new Rs13History();
-  const noReset = opts.noPredictReset === true;
-  const out: Uint8Array[] = [];
-  const seen: Uint8Array[] = [];
-  for (const rec of rs13FileRecords(data13, MAGIC_V13)) {
-    const { metaBytes, blocks } = rs13ParseRecord(rec);
-    const meta = JSON.parse(rs13Binary(metaBytes)) as Record<string, unknown>;
-    if (meta.type === "session") {
-      out.push(
-        rs13MakeRecord(
-          rs13SwapProtocol(metaBytes, "render-stream/13", "render-stream/12"),
-          blocks.map((b) => b.bytes),
-        ),
-      );
-    } else if (meta.type === "transaction") {
-      const [plain, check] = rs13WithoutCheck(metaBytes);
-      if (check === null || !/^[0-9a-f]*$/.test(check))
-        throw new Error(`meta-schema: seq ${String(meta.seq)}: predict_check`);
-      const named = rs13UnzrBlocks(
-        meta,
-        rs13NamedBlocks(meta, blocks),
-        `seq ${String(meta.seq)}`,
-      );
-      const [h1, h2] = hist.refs(meta, { noReset });
-      const decoded = rs13CodeBlocks(meta, named, h1, h2, true);
-      if (rs13CheckHex(decoded) !== check)
-        throw new Error(`predict-check: seq ${String(meta.seq)}`);
-      out.push(rs13MakeRecord(plain, rs13RebuildBlocks(meta, blocks, decoded)));
-      hist.accept(meta, decoded, { noReset });
-    } else if (meta.type === "item_meta") {
-      // TAG1: /12 has no item_meta record; dropped (the end record's stats follow).
-    } else if (meta.type === "end") {
-      out.push(
-        rs13MakeRecord(
-          rs13FixEnd(metaBytes, out, seen),
-          blocks.map((b) => b.bytes),
-        ),
-      );
-    } else {
-      out.push(rec);
-    }
-    seen.push(rec);
-  }
-  return rs13Concat([MAGIC_V12, ...out]);
-}
-
-/** A /13 decoder's un-prediction state over one stream (a file, or one live connection): feed
- * every transaction record in stream order, after decodeRecord() accepted its framing and meta. */
+/** Prediction history for one stream. Feed transactions in wire order after record validation. */
 export interface Rs13Unpredictor {
   /** The record with its three predicted blocks replaced by /12's (same offset; W13r: its own
    * byte_length, the plain blocks being longer than the token streams; the meta, predict_check
@@ -6917,13 +6047,10 @@ export function createRs13Unpredictor(
 
 /** Every record of a /13 (or /14) recording with its transactions' blocks un-predicted (the /12
  * blocks in the /13 framing); throws the first decode, meta or predict-check error. */
-export function rs13PlainRecords(
-  records: RawRecord[],
-  version: PredictiveWireVersion = 13,
-): RawRecord[] {
+export function rs13PlainRecords(records: RawRecord[]): RawRecord[] {
   const unpredictor = createRs13Unpredictor();
   return records.map((raw) => {
-    const decoded = decodeRecord(raw, version, { recordDigest: "deferred" });
+    const decoded = decodeRecord(raw, 24, { recordDigest: "deferred" });
     if (decoded.errors.length > 0 || decoded.record === undefined)
       throw new Error(
         decoded.errors[0] ??
@@ -7009,12 +6136,12 @@ export interface DecodedTexturePayload {
   data: Uint8Array;
 }
 
-// render-stream-2.md "Texture payload": GRT1 magic, u32 meta_len, canonical JSON meta, u32
+// render-stream.md "Texture payload": GRT1 magic, u32 meta_len, canonical JSON meta, u32
 // data_len (== meta.data_bytes), raw data. Throws "<code>: <detail>" on any decode failure
 // (payload-magic, payload-meta, payload-length, payload-size).
 export function decodeTexturePayload(
   bytes: Uint8Array,
-  version: number = 6,
+  _version: 24 = 24,
 ): DecodedTexturePayload {
   if (bytes.length < 16 || !bytesEqual(bytes.subarray(0, 8), GRT1_MAGIC)) {
     throw new Error("payload-magic: the first 8 bytes are not the GRT1 magic");
@@ -7078,7 +6205,6 @@ export function decodeTexturePayload(
     meta.width,
     meta.height,
     meta.mipmaps,
-    version,
   );
   if (expected !== null && expected !== dataLen) {
     throw new Error(
@@ -7100,7 +6226,7 @@ export function payloadSha256(bytes: Uint8Array): string {
 
 // Extracts a "resource" record's single u8 block's raw bytes directly from the raw record bytes
 // (decodeRecord()'s own decoded form replaces a u8 block with {u8_bytes, sha256}, discarding the
-// bytes -- render-stream-2.md "Decoded and resolved forms"). Assumes `raw` already passed
+// bytes). Assumes `raw` already passed
 // decodeRecord()'s schema checks (exactly one u8 block named "payload").
 function rawResourcePayload(raw: RawRecord): Uint8Array {
   const view = new DataView(
@@ -7133,7 +6259,7 @@ function mipChainTexelCount(
   return total;
 }
 
-// render-stream-2.md "Texture payload": the expected data_bytes for a permitted format's shape,
+// render-stream.md "Texture payload": the expected data_bytes for a permitted format's shape,
 // or null when `format` is not one of the six permitted uncompressed formats (no expected size
 // is computed for any other Image.Format name).
 export function expectedDataBytes(
@@ -7141,11 +6267,10 @@ export function expectedDataBytes(
   width: number,
   height: number,
   mipmaps: boolean,
-  version: number = 6,
 ): number {
-  const pixelSize = pixelSizeOf(format, version);
+  const pixelSize = pixelSizeOf(format);
   if (pixelSize === undefined) {
-    if (version >= 9 && format in BLOCK_FORMATS) {
+    if (format in BLOCK_FORMATS) {
       return blockDataBytes(format, width, height, mipmaps);
     }
     throw new Error(`expectedDataBytes: "${format}" is not a permitted format`);
@@ -7153,14 +6278,9 @@ export function expectedDataBytes(
   return pixelSize * mipChainTexelCount(width, height, mipmaps);
 }
 
-// The pixel size of a payload format, or undefined when none is computed: the six permitted
-// uncompressed formats at every version, the eight float formats at /8 and later only
-// (render-stream-8.md "Texture payload"; below /8 they stay unsized, exactly as before).
-function pixelSizeOf(format: string, version: number): number | undefined {
-  return (
-    PIXEL_SIZES[format] ??
-    (version >= 8 ? FLOAT_PIXEL_SIZES[format] : undefined)
-  );
+// Bytes per pixel for uncompressed texture formats. Block formats are sized separately.
+function pixelSizeOf(format: string): number | undefined {
+  return PIXEL_SIZES[format] ?? FLOAT_PIXEL_SIZES[format];
 }
 
 function expectedDataBytesOrNull(
@@ -7168,11 +6288,10 @@ function expectedDataBytesOrNull(
   width: number,
   height: number,
   mipmaps: boolean,
-  version: number = 6,
 ): number | null {
-  const pixelSize = pixelSizeOf(format, version);
+  const pixelSize = pixelSizeOf(format);
   if (pixelSize === undefined) {
-    if (version >= 9 && format in BLOCK_FORMATS) {
+    if (format in BLOCK_FORMATS) {
       return blockDataBytes(format, width, height, mipmaps);
     }
     return null;
@@ -7180,7 +6299,7 @@ function expectedDataBytesOrNull(
   return pixelSize * mipChainTexelCount(width, height, mipmaps);
 }
 
-// render-stream-9.md "Texture payload": the block formats legal as a `block` variant, with
+// render-stream.md "Texture payload": the block formats legal as a `block` variant, with
 // Godot's block edge and pixel right-shift (core/io/image.cpp get_format_block_size / _rshift, the
 // pixel size of every block format being 1), so one level is
 // ceil(w/block) * block * ceil(h/block) * block >> shift bytes. The swizzled *_RA_AS_RG formats and
@@ -7227,7 +6346,7 @@ function blockDataBytes(
   return total;
 }
 
-// ----------------------------------------------------------------- KTX2 payloads (render-stream-9.md)
+// ----------------------------------------------------------------- KTX2 payloads
 
 export interface DecodedKtx2Payload {
   width: number;
@@ -7246,7 +6365,7 @@ export function isKtx2Payload(bytes: Uint8Array): boolean {
   );
 }
 
-// render-stream-9.md "KTX2 payload" (D13): the header, level index and DFD of one 2D image, one
+// render-stream.md "Texture payload" (D13): the header, level index and DFD of one 2D image, one
 // face, no layers, vkFormat UNDEFINED, ETC1S + BasisLZ or UASTC LDR 4x4 + Zstandard, linear
 // transfer. Throws "ktx2-header: <detail>" on anything else. The entry-dependent half (pixel size,
 // levels, which of the two encodings) is checkKtx2Shape().
@@ -7358,7 +6477,7 @@ export function decodeKtx2Payload(bytes: Uint8Array): DecodedKtx2Payload {
   };
 }
 
-// The entry-dependent half of the KTX2 rules (render-stream-9.md "KTX2 payload"): pixel size and
+// The entry-dependent half of the KTX2 rules (render-stream.md "Texture payload"): pixel size and
 // level count equal the entry's, and the file's codec is the variant's encoding. Returns
 // "ktx2-shape: <detail>" or null.
 export function checkKtx2Shape(
@@ -7429,7 +6548,7 @@ export interface ResolvedCommand {
   scale?: number;
   name?: string;
   reason?: UnsupportedCmdReason;
-  // --- new at /4 (render-stream-4.md "Decoded and resolved forms") ----------------------------
+  // --- new at /4 ----------------------------
   from?: [number, number];
   to?: [number, number];
   colour?: [number, number, number, number];
@@ -7449,9 +6568,9 @@ export interface ResolvedCommand {
   mesh?: number;
   transform?: [number, number, number, number, number, number];
   ignore?: boolean;
-  // --- new at /11 (PM1, render-stream-11.md "As built (PM1)", 10): add_multimesh's id ----------
+  // --- new at /11 (PM1, 10): add_multimesh's id ----------
   multimesh?: number;
-  // --- new at /12 (PM5, render-stream-12.md "Resolved form"): add_particles' id ----------------
+  // --- new at /12 (PM5): add_particles' id ----------------
   particles?: number;
 }
 
@@ -7460,17 +6579,14 @@ export interface ResolvedCanvas {
   origin: Origin;
   role: CanvasRole;
   attached: boolean;
-  /** new at /6 (render-stream-6.md "Decoded and resolved forms"): present only when resolved at
-   * version 6, right after attached and before items. */
   layer?: number;
   sublayer?: number;
   items: number[];
   xform: [number, number, number, number, number, number];
-  /** new at /5 (render-stream-5.md "Canvas"): present only when resolved at version 5. */
   modulate?: [number, number, number, number];
 }
 
-/** render-stream-5.md "Decoded and resolved forms": a <param> resolves to {"name","type",
+/** a <param> resolves to {"name","type",
  * "value"}, with "value" a number (n=1, non-rid, non-nil), an array of numbers (a flat packed
  * scalar array), an array of arrays (a packed vector/color array, grouped by component count),
  * {"tex": <id>} (rid) or null (nil). */
@@ -7495,15 +6611,13 @@ export interface ResolvedItem {
   visibility_layer: number;
   texture_filter: Filter;
   texture_repeat: Repeat;
-  /** new at /5 (render-stream-5.md "Item"): present only when resolved at version 5. */
   material?: number | null;
   use_parent_material?: boolean;
   instance_params?: ResolvedParam[];
-  /** new at /10 (render-stream-10.md "Decoded and resolved forms"): present only when resolved
-   * at version 10, floats inline in the setter's argument order. */
+  /** Floats appear inline in the setter's argument order. */
   canvas_group?: ResolvedCanvasGroup | null;
   copy_to_backbuffer?: { rect: [number, number, number, number] } | null;
-  /** UIT (render-stream-11.md "As built (UIT)"): present (true) only when the item set it. */
+  /** UIT: present (true) only when the item set it. */
   use_identity_transform?: true;
   content_version: number;
   xform: [number, number, number, number, number, number];
@@ -7513,7 +6627,7 @@ export interface ResolvedItem {
   commands: ResolvedCommand[];
 }
 
-/** render-stream-10.md "Decoded and resolved forms": a resolved canvas_group. */
+/** a resolved canvas_group. */
 export interface ResolvedCanvasGroup {
   mode: CanvasGroupMode;
   clear_margin: number;
@@ -7524,12 +6638,12 @@ export interface ResolvedCanvasGroup {
 
 export type ResolvedTexture = TransactionTexture;
 
-/** render-stream-4.md "Decoded and resolved forms": a mesh table entry with "f" replaced by its
+/** a mesh table entry with "f" replaced by its
  * lifted custom AABB. */
 export interface ResolvedMesh {
   id: number;
   origin: TableOrigin;
-  /** new at /8 (render-stream-8.md "Decoded and resolved forms"): right after origin. */
+  /** new at /8: right after origin. */
   adopted_content?: AdoptedContent | null;
   status: MeshStatus;
   reason: MeshReason | null;
@@ -7538,9 +6652,7 @@ export interface ResolvedMesh {
   surfaces: ResolvedMeshSurface[];
 }
 
-/** render-stream-11.md "Resolution and resolved form": at /11 a resolved surface carries
- * `body_sha256` right after `hash` (the SHA-256 of a dynamic surface's current body, null on a
- * static one). Below /11 the key is absent and the surface is the wire's. */
+/** A dynamic surface carries the SHA-256 of its current body. A static surface carries null. */
 export interface ResolvedMeshSurface extends TransactionMeshSurface {
   body_sha256?: string | null;
 }
@@ -7559,7 +6671,7 @@ export interface ResolvedMaterial {
   params: ResolvedParam[];
 }
 
-/** new at /11 (PM1, render-stream-11.md "As built (PM1)", 10): a resolved multimesh entry.
+/** new at /11 (PM1, 10): a resolved multimesh entry.
  * `custom_aabb` is the six floats (null when freed); `buffer_sha256` is the SHA-256 of the
  * current buffer's little-endian f32 bytes (null unless ok; an ok entry with 0 instances hashes
  * the empty string). The floats themselves are not kept: `transactionMultimeshes()` reads them
@@ -7580,7 +6692,7 @@ export interface ResolvedMultimesh {
   buffer_sha256: string | null;
 }
 
-/** new at /12 (PM5, render-stream-12.md "Resolved form"): a resolved particles entry's floats,
+/** new at /12 (PM5): a resolved particles entry's floats,
  * by name (PARTICLES_FLOAT_LAYOUT; the trail bind poses as a list of 12-float lists). */
 export interface ResolvedParticlesFloats {
   amount_ratio: number;
@@ -7599,7 +6711,7 @@ export interface ResolvedParticlesFloats {
   trail_poses: number[][];
 }
 
-/** new at /12 (PM5, render-stream-12.md "Resolved form"): the entry's JSON fields (without `f`)
+/** new at /12 (PM5): the entry's JSON fields (without `f`)
  * plus its floats by name (null when freed). An entry a patch does not list keeps its floats. */
 export interface ResolvedParticles {
   id: number;
@@ -7630,7 +6742,7 @@ export interface ResolvedParticles {
   floats: ResolvedParticlesFloats | null;
 }
 
-/** new at /16 (render-stream-16.md "Forms"): a resolved viewport is the entry's JSON fields in
+/** new at /16: a resolved viewport is the entry's JSON fields in
  * wire order without `f`, plus its viewport_f32 floats by name. */
 export interface ResolvedViewport extends Omit<TransactionViewport, "f"> {
   floats: {
@@ -7639,7 +6751,7 @@ export interface ResolvedViewport extends Omit<TransactionViewport, "f"> {
   };
 }
 
-/** render-stream-16.md "Forms": lifts one viewport entry; its floats are viewport_f32's at `f`
+/** lifts one viewport entry; its floats are viewport_f32's at `f`
  * (a global transform, then one per canvases row). Tolerates a malformed entry (viewport-offset
  * and viewport-entry refuse it after the lift). */
 function liftViewport(
@@ -7669,7 +6781,7 @@ export interface ResolvedState {
   multimeshes: Map<number, ResolvedMultimesh>;
   /** new at /12 (PM5): empty below /12 and in a /12 stream that holds no emitter. */
   particles: Map<number, ResolvedParticles>;
-  /** new at /16 (render-stream-16.md "The viewport table"): empty below /16. */
+  /** new at /16 (render-stream.md "Non-root viewports"): empty below /16. */
   viewports: Map<number, ResolvedViewport>;
   default_texture_filter: Filter;
   default_texture_repeat: Repeat;
@@ -7691,7 +6803,7 @@ export function emptyResolvedState(): ResolvedState {
   };
 }
 
-// render-stream-5.md "Decoded and resolved forms": lifts one <param> from the wire's {name,type,
+// lifts one <param> from the wire's {name,type,
 // n,tex,f} into {name,type,value}, reading its floats out of paramF64 starting at `f`.
 function liftParam(p: TransactionParam, paramF64: number[]): ResolvedParam {
   const components = VARIANT_COMPONENTS[p.type] ?? 0;
@@ -7735,7 +6847,7 @@ function liftMaterial(
 }
 
 // `floats` is the canvas's full slice of canvas_f32: 6 floats (xform only) before /5, 10 at /5
-// (xform 6, modulate 4 -- render-stream-5.md "Canvas").
+// (xform 6, modulate 4 -- render-stream.md "Canvases and items").
 function liftCanvas(c: TransactionCanvas, floats: number[]): ResolvedCanvas {
   const xform = floats.slice(0, 6) as [
     number,
@@ -7745,7 +6857,7 @@ function liftCanvas(c: TransactionCanvas, floats: number[]): ResolvedCanvas {
     number,
     number,
   ];
-  // render-stream-6.md "Decoded and resolved forms": layer/sublayer are plain integers carried
+  // layer/sublayer are plain integers carried
   // straight from the wire's own TransactionCanvas (never block floats), spliced in right after
   // attached and before items to match the wire's key order exactly (statesEqual() is
   // JSON.stringify-based).
@@ -7838,7 +6950,7 @@ function liftCommand(
     };
   }
   if (cmd.op === "add_msdf_texture_rect_region") {
-    // render-stream-3.md "Command": 14 floats (rect 4, src 4, modulate 4, px_range, scale).
+    // render-stream.md "Draw commands": 14 floats (rect 4, src 4, modulate 4, px_range, scale).
     const rect = cmdF32.slice(cmd.f, cmd.f + 4) as [
       number,
       number,
@@ -8074,7 +7186,7 @@ function liftItem(
     texture_filter: it.texture_filter,
     texture_repeat: it.texture_repeat,
   };
-  // new at /5 (render-stream-5.md "Item"): material, use_parent_material, instance_params --
+  // new at /5 (render-stream.md "Canvases and items"): material, use_parent_material, instance_params --
   // right after texture_repeat and before content_version, matching the wire's own key order
   // (render-stream-2-resolved/1's statesEqual() comparison is JSON.stringify-based, so key
   // comparison depends on the canonical key order).
@@ -8090,7 +7202,7 @@ function liftItem(
           ),
         }
       : {};
-  // new at /10 (render-stream-10.md "Decoded and resolved forms"): canvas_group and
+  // new at /10: canvas_group and
   // copy_to_backbuffer, right after instance_params, their floats lifted inline.
   const backbufferFields =
     it.canvas_group !== undefined
@@ -8143,7 +7255,7 @@ function liftItem(
   };
 }
 
-// Applies one decoded transaction to `base`, per render-stream-2.md "Full and patch transactions":
+// Applies one decoded transaction to `base`, per render-stream.md "Transaction record":
 // textures are treated like items (full table on a full transaction, upsert+remove on a patch),
 // but every texture entry is complete on the wire (no null-commands-style partial form).
 function liftMesh(
@@ -8174,15 +7286,15 @@ function liftMesh(
     version: m.version,
     custom_aabb,
     surfaces:
-      m.u8 === undefined ? m.surfaces : liftSurfacesV11(m, meshU8, previous),
+      m.u8 === undefined ? m.surfaces : liftSurfaces(m, meshU8, previous),
   };
 }
 
-/** render-stream-11.md "Resolution and resolved form": a non-null u8 replaces every body of the
+/** a non-null u8 replaces every body of the
  * mesh (each surface's body is payload_bytes long, in surface order, from u8); a null one keeps
  * the previous entry's (same surface index). Static surfaces get body_sha256 null. A body the
  * caller has no bytes for (no `meshU8`, or a slice past its end) also resolves to null. */
-function liftSurfacesV11(
+function liftSurfaces(
   m: TransactionMesh,
   meshU8: Uint8Array | undefined,
   previous: ResolvedMesh | undefined,
@@ -8211,7 +7323,7 @@ function liftSurfacesV11(
   });
 }
 
-/** PM1 (render-stream-11.md "As built (PM1)", 10): the SHA-256 of a multimesh buffer's
+/** PM1 (10): the SHA-256 of a multimesh buffer's
  * little-endian f32 bytes, the resolved form's `buffer_sha256` (the empty buffer hashes the
  * empty string). Takes the floats as numbers (each written as its nearest float32). */
 export function multimeshBufferSha256(floats: readonly number[]): string {
@@ -8222,7 +7334,7 @@ export function multimeshBufferSha256(floats: readonly number[]): string {
   return hashBytes(bytes);
 }
 
-/** PM1 (render-stream-11.md "As built (PM1)", 10): lifts one multimesh entry. The custom AABB
+/** PM1 (10): lifts one multimesh entry. The custom AABB
  * comes from mm_f32 at aabb_f (null when freed). A non-null buffer_f hashes the entry's
  * `instances x stride` floats there (from `mmF32Bytes`, the raw block, when given, else from the
  * decoded floats); a null one keeps the previous entry's digest. */
@@ -8304,7 +7416,7 @@ export function transactionMultimeshes(
   }));
 }
 
-/** PM5 (render-stream-12.md "Resolved form"): an entry's floats by name, from its
+/** PM5: an entry's floats by name, from its
  * `particlesFloatCount(trail_poses)` floats in wire order. */
 export function particlesFloatsByName(
   floats: readonly number[],
@@ -8337,7 +7449,7 @@ export function particlesFloatsInWireOrder(
   return out;
 }
 
-/** PM5 (render-stream-12.md "Resolved form"): lifts one particles entry. Its floats come from
+/** PM5: lifts one particles entry. Its floats come from
  * pt_f32 at `f`; a freed entry's are null; an `f` null on a non-freed entry (which particles-entry
  * refuses) keeps the previous entry's. */
 function liftParticles(
@@ -8397,7 +7509,7 @@ export interface TransactionParticleEmitFloats {
   custom: number[];
 }
 
-/** PM5 (render-stream-12.md "The emit list"): a decoded /12 transaction's particle_emits, in
+/** PM5 (render-stream.md "Particles"): a decoded /12 transaction's particle_emits, in
  * list order (the order a receiver applies them), with their floats from pt_f32. Empty when the
  * transaction carries no "particle_emits" key. */
 export function transactionParticleEmits(
@@ -8462,8 +7574,6 @@ export function applyTransaction(
     meta.encoding === "full"
       ? new Map<number, ResolvedTexture>()
       : new Map(base.textures);
-  const isV4 = meta.meshes !== undefined;
-  const isV5 = meta.shaders !== undefined;
   const meshes =
     meta.encoding === "full"
       ? new Map<number, ResolvedMesh>()
@@ -8484,7 +7594,7 @@ export function applyTransaction(
     meta.encoding === "full"
       ? new Map<number, ResolvedParticles>()
       : new Map(base.particles);
-  // render-stream-16.md "Patches": a carried set, like canvases.
+  // a carried set, like canvases.
   const viewports =
     meta.encoding === "full"
       ? new Map<number, ResolvedViewport>()
@@ -8497,15 +7607,13 @@ export function applyTransaction(
     for (const id of meta.removed_canvases) canvases.delete(id);
     for (const id of meta.removed_items) items.delete(id);
     for (const id of meta.removed_textures) textures.delete(id);
-    if (isV4) for (const id of meta.removed_meshes ?? []) meshes.delete(id);
-    if (isV5) {
-      for (const id of meta.removed_shaders ?? []) shaders.delete(id);
-      for (const id of meta.removed_materials ?? []) materials.delete(id);
-    }
+    for (const id of meta.removed_meshes ?? []) meshes.delete(id);
+    for (const id of meta.removed_shaders ?? []) shaders.delete(id);
+    for (const id of meta.removed_materials ?? []) materials.delete(id);
   }
   const [itemF32, canvasF32, cmdF32, cmdI32, meshF32, paramF64, backbufferF32] =
     blocks;
-  const canvasStride = isV5 ? 10 : 6;
+  const canvasStride = 10;
   for (let i = 0; i < meta.canvases.length; i++) {
     const c = meta.canvases[i];
     canvases.set(
@@ -8516,12 +7624,10 @@ export function applyTransaction(
       ),
     );
   }
-  // render-stream-5.md "Material table" (D8 "param-offset"): materials claim their param_f64
+  // render-stream.md "Shaders and materials" (D8 "param-offset"): materials claim their param_f64
   // offsets before any item's instance_params, so lift them first.
-  if (isV5) {
-    for (const m of meta.materials ?? []) {
-      materials.set(m.id, liftMaterial(m, paramF64 ?? []));
-    }
+  for (const m of meta.materials ?? []) {
+    materials.set(m.id, liftMaterial(m, paramF64 ?? []));
   }
   for (let i = 0; i < meta.items.length; i++) {
     const raw = meta.items[i];
@@ -8529,8 +7635,8 @@ export function applyTransaction(
       raw,
       itemF32.slice(i * 18, i * 18 + 18),
       cmdF32,
-      isV4 ? (cmdI32 ?? []) : [],
-      isV5 ? (paramF64 ?? []) : [],
+      cmdI32 ?? [],
+      paramF64 ?? [],
       backbufferF32 ?? [],
     );
     if (raw.commands === null) {
@@ -8542,18 +7648,11 @@ export function applyTransaction(
   for (const t of meta.textures) {
     textures.set(t.id, t);
   }
-  if (isV4) {
-    for (const m of meta.meshes ?? []) {
-      meshes.set(
-        m.id,
-        liftMesh(m, meshF32 ?? [], meshU8, base.meshes.get(m.id)),
-      );
-    }
+  for (const m of meta.meshes ?? []) {
+    meshes.set(m.id, liftMesh(m, meshF32 ?? [], meshU8, base.meshes.get(m.id)));
   }
-  if (isV5) {
-    for (const s of meta.shaders ?? []) {
-      shaders.set(s.id, liftShader(s));
-    }
+  for (const s of meta.shaders ?? []) {
+    shaders.set(s.id, liftShader(s));
   }
   for (const m of meta.multimeshes ?? []) {
     multimeshes.set(
@@ -8686,7 +7785,7 @@ function textureEntryFieldErrors(
   const err = (detail: string) => [
     `texture-entry: record at offset ${offset}: texture ${t.id}: ${detail}`,
   ];
-  // render-stream-15.md "Size override": present exactly on an ok image whose logical size
+  // render-stream.md "Textures and variants": present exactly on an ok image whose logical size
   // differs from the payload's.
   if (t.size_override !== undefined) {
     if (t.kind !== "image" || t.status !== "ok")
@@ -8694,7 +7793,7 @@ function textureEntryFieldErrors(
     if (t.size_override[0] === t.width && t.size_override[1] === t.height)
       return err('"size_override" equals the payload\'s width and height');
   }
-  // render-stream-16.md "Texture kinds": proxy-unresolved only on an unsupported proxy.
+  // render-stream.md "Non-root viewports": proxy-unresolved only on an unsupported proxy.
   if (
     t.reason === "proxy-unresolved" &&
     !(t.kind === "proxy" && t.status === "unsupported")
@@ -8715,7 +7814,7 @@ function textureEntryFieldErrors(
         'a "freed" entry must have hash/format/canvas/reason null and width/height/payload_bytes 0, mipmaps false',
       );
     }
-    // render-stream-16.md "Texture kinds": a freed viewport or proxy keeps variants [].
+    // render-stream.md "Non-root viewports": a freed viewport or proxy keeps variants [].
     if (
       (t.kind === "viewport" || t.kind === "proxy") &&
       (t.variants ?? []).length > 0
@@ -8772,7 +7871,7 @@ function textureEntryFieldErrors(
     return [];
   }
   if (t.kind === "viewport" || t.kind === "proxy") {
-    // render-stream-16.md "Texture kinds": no bytes, no size, no canvas; a viewport entry is
+    // render-stream.md "Non-root viewports": no bytes, no size, no canvas; a viewport entry is
     // never unsupported, and an unsupported proxy's reason is proxy-unresolved.
     if (
       t.hash !== null ||
@@ -8832,7 +7931,7 @@ function variantsOnlyGrew(
   );
 }
 
-// render-stream-2.md "Texture invariants (resolved state)" texture-version: "within one stream,
+// Texture version: "within one stream,
 // an id's version never decreases; at an equal version the entry is identical except for a
 // change to status: 'freed' and the nulls that implies".
 function textureVersionRegressed(
@@ -8843,7 +7942,7 @@ function textureVersionRegressed(
   if (current.version < previous.version) return true;
   if (current.version > previous.version) return false;
   if (statesEqual(previous, current)) return false;
-  // render-stream-9.md: at an equal version `variants` may grow --
+  // at an equal version `variants` may grow --
   // every earlier variant stays identical and more may appear -- and nothing else changes.
   if (
     previous.status !== "freed" &&
@@ -8862,7 +7961,7 @@ function textureVersionRegressed(
   return false;
 }
 
-// render-stream-4.md "Mesh table" ("mesh-entry"): the same shape rule textureEntryFieldErrors()
+// render-stream.md "Meshes" ("mesh-entry"): the same shape rule textureEntryFieldErrors()
 // checks, mirrored for a mesh entry's status/reason/surfaces coupling. "f"/custom_aabb are
 // checked separately (mesh-offset, over the running mesh_f32 offset) since they need the whole
 // transaction's mesh list, not just one entry.
@@ -8891,7 +7990,7 @@ function meshEntryFieldErrors(m: ResolvedMesh, offset: number): string[] {
   return [];
 }
 
-// render-stream-4.md "Mesh table" ("mesh-version"): the texture-version rule, mirrored for
+// render-stream.md "Meshes" ("mesh-version"): the texture-version rule, mirrored for
 // meshes -- within one stream, an id's version never decreases; at an equal version the entry is
 // identical except for a transition into "freed".
 // Compares the RESOLVED (lifted) mesh, not the raw wire TransactionMesh: "f" is a running offset
@@ -8911,7 +8010,7 @@ function meshVersionRegressed(
   return false;
 }
 
-// render-stream-5.md "Shader table"/"Material table" ("shader-entry"/"material-entry"): status
+// render-stream.md "Shaders and materials" ("shader-entry"/"material-entry"): status
 // "ok" has reason null, "unsupported" has a non-null reason. checkShaderEntrySchema()/
 // checkMaterialEntrySchema() already enforce this at the raw-wire level; these mirror it over the
 // RESOLVED entry for symmetry with meshEntryFieldErrors(), though with the coupling already
@@ -8939,7 +8038,7 @@ function materialEntryFieldErrors(
   return [];
 }
 
-// render-stream-5.md ("shader-version"/"material-version"): the texture-version rule, mirrored
+// Shader and material versions follow the texture-version rule, applied
 // for shaders and materials -- within one stream, an id's version never decreases; at an equal
 // version the entry is identical.
 function shaderVersionRegressed(
@@ -8962,7 +8061,7 @@ function materialVersionRegressed(
   return !statesEqual(previous, current);
 }
 
-// render-stream-8.md "Resource tables" ("adoption-entry", "decode-entry"): the /8 rules that cross
+// These adoption and decode checks cross
 // the session and the resolved tables. An "adopted" origin on any canvas, item, texture, mesh,
 // shader or material needs a session that declares `adoption`; a texture's `source_format` is
 // non-null only on an ok image whose payload format differs from it, in a session whose
@@ -8972,7 +8071,7 @@ function checkAdoptionInvariants(
   adoptionDeclared: boolean,
   decodeEngine: boolean,
   offset: number,
-  /** The transaction's own texture entries (render-stream-16.md's adopted viewport/proxy rule). */
+  /** The transaction's own texture entries. */
   listedTextures: readonly TransactionTexture[] = [],
 ): string[] {
   if (!adoptionDeclared) {
@@ -9004,7 +8103,7 @@ function checkAdoptionInvariants(
       }
     }
   }
-  // render-stream-16.md "Texture kinds": an adopted viewport or proxy entry holds no bytes to
+  // render-stream.md "Non-root viewports": an adopted viewport or proxy entry holds no bytes to
   // distrust, so its adopted_content is "current".
   for (const t of listedTextures)
     if (
@@ -9036,7 +8135,7 @@ function checkAdoptionInvariants(
   return [];
 }
 
-// render-stream-9.md "Texture entries" (`delivery-entry`): the rules on `variants` and on what a
+// render-stream.md "Textures and variants" (`delivery-entry`): the rules on `variants` and on what a
 // block format may be. Variants sit only on an ok image; they are sorted by encoding with at most
 // one each; every one is an encoding the session's mode offers; a `block` variant carries a block
 // format and null params; a Basis variant carries null format and params that start with the
@@ -9116,14 +8215,11 @@ function checkResolvedInvariants(
   meta: TransactionMeta,
   state: ResolvedState,
   offset: number,
-  isV6 = false,
   snapDeclared = false,
-  /** render-stream-16.md: the session's "viewports" (null below /16). */
+  /** the session's "viewports" (null below /16). */
   viewportsMode: ViewportsMode | null = null,
 ): string[] {
   const where = `record at offset ${offset}, transaction seq ${meta.seq}`;
-  const isV16 = viewportsMode !== null;
-  const isV5 = meta.shaders !== undefined;
   const canvases = sortedResolvedCanvases(state);
   const items = sortedResolvedItems(state);
   const textures = sortedResolvedTextures(state);
@@ -9131,16 +8227,14 @@ function checkResolvedInvariants(
   const shaders = sortedResolvedShaders(state);
   const materials = sortedResolvedMaterials(state);
   const canvasIds = new Set(canvases.map((c) => c.id));
-  // render-stream-6.md "Session-level unsupported reasons": canvas-stacking-tie is derived
+  // render-stream.md "Session record": canvas-stacking-tie is derived
   // whenever two ATTACHED canvases in this transaction's resolved table share (layer, sublayer)
   // -- the renderer would otherwise order them by canvas RID, which no receiver can reproduce.
   const stackingGroups = new Map<string, number>();
-  if (isV6) {
-    for (const c of canvases) {
-      if (!c.attached) continue;
-      const key = `${c.layer ?? 0}:${c.sublayer ?? 0}`;
-      stackingGroups.set(key, (stackingGroups.get(key) ?? 0) + 1);
-    }
+  for (const c of canvases) {
+    if (!c.attached) continue;
+    const key = `${c.layer ?? 0}:${c.sublayer ?? 0}`;
+    stackingGroups.set(key, (stackingGroups.get(key) ?? 0) + 1);
   }
   const actualStackingTie = [...stackingGroups.values()].some((n) => n >= 2);
   const itemIds = new Set(items.map((i) => i.id));
@@ -9167,35 +8261,33 @@ function checkResolvedInvariants(
     const fieldErrors = materialEntryFieldErrors(m, offset);
     if (fieldErrors.length > 0) return fieldErrors;
   }
-  if (isV5) {
-    // shader-ref: every material's non-null "shader" must name an entry in the resolved shader
-    // table.
-    for (const m of materials) {
-      if (m.shader !== null && !shaderIds.has(m.shader)) {
-        return [
-          `shader-ref: ${where}: material ${m.id} names shader ${m.shader}, which has no entry`,
-        ];
-      }
+  // shader-ref: every material's non-null "shader" must name an entry in the resolved shader
+  // table.
+  for (const m of materials) {
+    if (m.shader !== null && !shaderIds.has(m.shader)) {
+      return [
+        `shader-ref: ${where}: material ${m.id} names shader ${m.shader}, which has no entry`,
+      ];
     }
-    // material-ref: every item's non-null "material" must name an entry in the resolved material
-    // table.
-    for (const item of items) {
-      if (
-        item.material !== undefined &&
-        item.material !== null &&
-        !materialIds.has(item.material)
-      ) {
-        return [
-          `material-ref: ${where}: item ${item.id} names material ${item.material}, which has no entry`,
-        ];
-      }
-    }
-    // canvas-offset itself (canvas_f32 must carry 10 floats per canvas) is checked earlier, in
-    // validateRecording(), alongside cmd-offset/mesh-offset/param-offset -- by the time
-    // checkResolvedInvariants() runs, every resolved canvas is already known to carry a
-    // `modulate` (liftCanvas() only omits it when its input slice is under 10 floats long, which
-    // that earlier check already catches and reports first).
   }
+  // material-ref: every item's non-null "material" must name an entry in the resolved material
+  // table.
+  for (const item of items) {
+    if (
+      item.material !== undefined &&
+      item.material !== null &&
+      !materialIds.has(item.material)
+    ) {
+      return [
+        `material-ref: ${where}: item ${item.id} names material ${item.material}, which has no entry`,
+      ];
+    }
+  }
+  // canvas-offset itself (canvas_f32 must carry 10 floats per canvas) is checked earlier, in
+  // validateRecording(), alongside cmd-offset/mesh-offset/param-offset -- by the time
+  // checkResolvedInvariants() runs, every resolved canvas is already known to carry a
+  // `modulate` (liftCanvas() only omits it when its input slice is under 10 floats long, which
+  // that earlier check already catches and reports first).
 
   const roots = canvases.filter((c) => c.role === "root");
   if (roots.length !== 1 || roots[0].id !== 1) {
@@ -9263,7 +8355,7 @@ function checkResolvedInvariants(
 
   // texture-ref: every command's non-null tex, and every canvas texture's non-null diffuse, must
   // name an entry that exists in the resolved table; a diffuse must name an image or placeholder.
-  // render-stream-4.md "Command": every new /4 op that carries a "tex" field follows the same
+  // render-stream.md "Draw commands": every new /4 op that carries a "tex" field follows the same
   // rule as the existing texture-rect ops.
   const TEX_BEARING_OPS = new Set([
     "add_texture_rect",
@@ -9276,7 +8368,7 @@ function checkResolvedInvariants(
     "add_mesh",
     // PM1 rule 7: add_multimesh's tex follows the same rule (absent below /11).
     "add_multimesh",
-    // render-stream-12.md "The command": add_particles' tex likewise (absent below /12).
+    // render-stream.md "Particles": add_particles' tex likewise (absent below /12).
     "add_particles",
   ]);
   for (const item of items) {
@@ -9302,20 +8394,20 @@ function checkResolvedInvariants(
           `texture-ref: ${where}: canvas texture ${t.id}'s diffuse names texture ${t.canvas.diffuse}, which has no entry`,
         ];
       }
-      // render-stream-16.md "Texture kinds": at /16 a diffuse may also name a viewport or proxy.
+      // render-stream.md "Non-root viewports": at /16 a diffuse may also name a viewport or proxy.
       if (
         diffuse.kind !== "image" &&
         diffuse.kind !== "placeholder" &&
-        !(isV16 && (diffuse.kind === "viewport" || diffuse.kind === "proxy"))
+        !(diffuse.kind === "viewport" || diffuse.kind === "proxy")
       ) {
         return [
-          `texture-ref: ${where}: canvas texture ${t.id}'s diffuse names texture ${diffuse.id}, whose kind is "${diffuse.kind}" (must be image or placeholder${isV16 ? ", viewport or proxy" : ""})`,
+          `texture-ref: ${where}: canvas texture ${t.id}'s diffuse names texture ${diffuse.id}, whose kind is "${diffuse.kind}" (must be image or placeholder${", viewport or proxy"})`,
         ];
       }
     }
   }
 
-  // mesh-ref (render-stream-4.md "Mesh table"): every add_mesh command's "mesh" id must name an
+  // mesh-ref (render-stream.md "Meshes"): every add_mesh command's "mesh" id must name an
   // entry present in the resolved mesh table (any status -- a "freed" tombstone counts, since
   // something still names it).
   for (const item of items) {
@@ -9376,7 +8468,6 @@ function checkResolvedInvariants(
   const readTexRef = (id: number): ResolvedTexture | undefined => {
     const t = textureById.get(id);
     if (
-      isV16 &&
       t !== undefined &&
       t.kind === "proxy" &&
       t.status === "ok" &&
@@ -9391,11 +8482,11 @@ function checkResolvedInvariants(
   // PM1 rule 7: unsupported-multimesh, one per (item, "canvas_item_add_multimesh") pair whose
   // add_multimesh names an unsupported multimesh (as unsupported-mesh for add_mesh).
   const actualUnsupportedMultimesh = new Set<string>();
-  // render-stream-12.md "The command": unsupported-particles, one per (item,
+  // render-stream.md "Particles": unsupported-particles, one per (item,
   // "canvas_item_add_particles") pair whose add_particles names an unsupported emitter (a freed
   // tombstone adds none).
   const actualUnsupportedParticles = new Set<string>();
-  // new at /5 (render-stream-5.md "Derived item-level entries"): unsupported-material is the
+  // new at /5 (render-stream.md "Unsupported operations"): unsupported-material is the
   // only one of the three new derived reasons that is independently reconstructable from the
   // resolved state (an item's effective material -- D9's use_parent_material walk, below; G55w
   // checked the item's own "material" only, G55d made it the effective one -- is unsupported, names an
@@ -9425,37 +8516,35 @@ function checkResolvedInvariants(
     }
     return material;
   };
-  if (isV5) {
-    for (const item of items) {
-      const effective = effectiveMaterial(item);
-      if (effective === null) continue;
-      const mat = materialById.get(effective);
-      if (mat === undefined) continue;
-      let unsupported = mat.status === "unsupported";
-      if (!unsupported && mat.shader !== null) {
-        const shaderEntry = state.shaders.get(mat.shader);
-        if (shaderEntry !== undefined) {
-          if (shaderEntry.status === "unsupported") unsupported = true;
-          for (const d of shaderEntry.default_textures) {
-            if (textureById.get(d.tex)?.status === "unsupported")
-              unsupported = true;
-          }
+  for (const item of items) {
+    const effective = effectiveMaterial(item);
+    if (effective === null) continue;
+    const mat = materialById.get(effective);
+    if (mat === undefined) continue;
+    let unsupported = mat.status === "unsupported";
+    if (!unsupported && mat.shader !== null) {
+      const shaderEntry = state.shaders.get(mat.shader);
+      if (shaderEntry !== undefined) {
+        if (shaderEntry.status === "unsupported") unsupported = true;
+        for (const d of shaderEntry.default_textures) {
+          if (textureById.get(d.tex)?.status === "unsupported")
+            unsupported = true;
         }
       }
-      for (const p of mat.params) {
-        if (
-          p.type === "rid" &&
-          p.value !== null &&
-          typeof p.value === "object" &&
-          "tex" in p.value &&
-          textureById.get(p.value.tex)?.status === "unsupported"
-        ) {
-          unsupported = true;
-        }
+    }
+    for (const p of mat.params) {
+      if (
+        p.type === "rid" &&
+        p.value !== null &&
+        typeof p.value === "object" &&
+        "tex" in p.value &&
+        textureById.get(p.value.tex)?.status === "unsupported"
+      ) {
+        unsupported = true;
       }
-      if (unsupported) {
-        actualUnsupportedMaterial.add(`${item.id}:canvas_item_set_material`);
-      }
+    }
+    if (unsupported) {
+      actualUnsupportedMaterial.add(`${item.id}:canvas_item_set_material`);
     }
   }
   for (const item of items) {
@@ -9481,7 +8570,7 @@ function checkResolvedInvariants(
         command.tex !== null &&
         command.tex !== undefined
       ) {
-        // render-stream-16.md "Derived unsupported-texture": a reference to an ok proxy reads
+        // a reference to an ok proxy reads
         // as a reference to its target, once, before /2's rule (the tex, and a canvas
         // texture's diffuse).
         const target = readTexRef(command.tex);
@@ -9496,7 +8585,7 @@ function checkResolvedInvariants(
           unsupportedViaDiffuse
         ) {
           // The derived entry's `op` is the RenderingServer method name, not the wire command's
-          // own op (render-stream-2.md "Item-level unsupported entries").
+          // own op (render-stream.md "Unsupported operations").
           const rsMethod = RS_METHOD_FOR_OP[command.op];
           actualUnsupportedTexture.add(`${item.id}:${rsMethod}`);
         }
@@ -9556,10 +8645,10 @@ function checkResolvedInvariants(
           `unsupported-mismatch: ${where}: canvas-light entry names op ${entry.op}, expected canvas_light_attach_to_canvas`,
         ];
       }
-      // render-stream-6.md "Session-level unsupported reasons": extra-canvas never legitimately
+      // render-stream.md "Session record": extra-canvas never legitimately
       // occurs at /6 (a canvas attached to the root viewport is supported) -- /6 decoders reject
       // it outright, exactly as /5 rejects unsupported-state naming canvas_item_set_material.
-      // render-stream-16.md: each viewport-* reason has one op, and under "viewports":"on" the
+      // each viewport-* reason has one op, and under "viewports":"on" the
       // host captures non-root viewports, so non-root-viewport never occurs.
       const viewportOp = VIEWPORT_REASON_OPS[entry.reason];
       if (viewportOp !== undefined && entry.op !== viewportOp) {
@@ -9572,7 +8661,7 @@ function checkResolvedInvariants(
           `unsupported-mismatch: ${where}: non-root-viewport entry (op ${entry.op}) under "viewports":"on"`,
         ];
       }
-      if (isV6 && entry.reason === "extra-canvas") {
+      if (entry.reason === "extra-canvas") {
         return [
           `unsupported-mismatch: ${where}: extra-canvas entry (op ${entry.op}) is never valid at /6 (a canvas attached to the root viewport is supported)`,
         ];
@@ -9680,12 +8769,9 @@ function checkResolvedInvariants(
       }
       declaredTieItems.add(entry.item);
     } else if (entry.reason === "unsupported-state") {
-      // unsupported-state covers canvas_item_set_material (/2-/4) and, new at /4, calibrator-7's
-      // canvas_item_attach_skeleton (render-stream-4.md "Decoders accept 'unsupported-state'
-      // for canvas_item_attach_skeleton as well as canvas_item_set_material"). render-stream-5.md
-      // "Derived item-level entries": /4's unsupported-state for canvas_item_set_material no
-      // longer occurs at /5 (superseded by item-level material state), and /5 decoders reject it.
-      if (isV5 && entry.op === "canvas_item_set_material") {
+      // `unsupported-state` covers canvas_item_attach_skeleton. Material state has its own
+      // `unsupported-material` and `unknown-material` reasons.
+      if (entry.op === "canvas_item_set_material") {
         return [
           `unsupported-mismatch: ${where}: unsupported-state entry for item ${entry.item} names canvas_item_set_material, which /5 decoders reject (superseded by unsupported-material/unknown-material)`,
         ];
@@ -9837,7 +8923,7 @@ function checkResolvedInvariants(
 
 // --------------------------------------------------------------------------------------- validateRecording
 
-/** render-stream-15.md `hint-meta`: the resolved ok image entries a transaction carries (`txIds`)
+/** For `hint-meta`,: the resolved ok image entries a transaction carries (`txIds`)
  * against every hint, and every entry against the hints made since the last transaction (an
  * untouched entry already held against the older ones); ascending id, the first disagreement. */
 function hintMetaError(
@@ -9898,7 +8984,7 @@ export interface RecordingValidator {
   finish(): string[];
   digestPending(): number[];
   digest(index: number): string;
-  /** render-stream-11.md decision 9 (`inline-fetch-zero`): null when a GET of `hash` is legal
+  /** For the `inline-fetch-zero` check, null when a GET of `hash` is legal
    * now, else the `inline-fetch-zero` error. Always null below /11. See checkInlineFetch(). */
   checkInlineFetch(hash: string): string | null;
   /** TAG1: the item_meta identity table as of the newest accepted transaction (empty, grant
@@ -9906,19 +8992,19 @@ export interface RecordingValidator {
   itemMeta?(): ItemMetaTable;
   /** TAG1: the accepted item_meta record awaiting its transaction, if any. */
   itemMetaPending?(): ItemMetaRecordMeta | null;
-  /** /15 (render-stream-15.md "Resource hints"): the hints in effect, by hash, in the order they
+  /** /15 (render-stream.md "Resource hint and unhint records"): the hints in effect, by hash, in the order they
    * were accepted (empty below /15). */
   hints?(): ReadonlyMap<string, ResourceHintMeta>;
 }
 
 /**
- * render-stream-11.md "As built (W11a)" decision 9: the `inline-fetch-zero` predicate, the same
+ * the `inline-fetch-zero` predicate, the same
  * question every /11 receiver asks before an HTTP GET (rs-core's `Validator::check_fetch`). A GET
  * of `hash` is refused when, over the validator's accepted records, `hash` is a non-variant name
  * of the newest accepted state (an ok image texture's hash, an ok mesh's static surface, an ok
  * payload shader) whose entry has `payload_bytes <= inline_max_bytes`, or is in the carried set C
  * with a record of `bytes <= inline_max_bytes`. A variant hash not in C may always be fetched
- * (render-stream-9.md: a variant is never required inline). Returns null when the GET is legal.
+ * (a variant is never required inline). Returns null when the GET is legal.
  */
 export function checkInlineFetch(
   validator: RecordingValidator,
@@ -9930,13 +9016,13 @@ export function checkInlineFetch(
 /** createRecordingValidator's options: DecodeRecordOptions plus a validator sabotage. */
 export interface RecordingValidatorOptions extends DecodeRecordOptions {
   /**
-   * render-stream-11.md decision 10, /11 only: "early-prune" prunes C to the BASE state's names
+   * /11 only: "early-prune" prunes C to the BASE state's names
    * when a transaction arrives, before resolving and checking it. That drops the records the
    * transaction brings, which can cause a resource-missing error.
    */
   sabotage?: "early-prune";
   /**
-   * render-stream-13.md "Sabotages", /13 only: no-predict-reset -- a full does not reset the
+   * /13 only: no-predict-reset -- a full does not reset the
    * prediction history (it is un-predicted against H1 and H2 like a patch), so predict.rs13 fails
    * predict-check at seq 7 and patch.rs13 at seq 16.
    */
@@ -9950,7 +9036,7 @@ export interface RecordingValidatorOptions extends DecodeRecordOptions {
   itemMeta?: ItemMetaRequest | null;
 }
 
-/** render-stream-11.md "Definitions": names(S), every payload hash the resolved state names --
+/** names(S), every payload hash the resolved state names --
  * each ok image texture's hash and its variants' hashes, each static surface of an ok mesh, and
  * each ok shader whose source is "payload". Dynamic surfaces (hash null) are not names. */
 export function resolvedStateNames(state: ResolvedState): Set<string> {
@@ -9994,7 +9080,7 @@ function nonVariantNameBytes(
   return undefined;
 }
 
-/** render-stream-11.md decision 7: JSON values equal, numbers by bit pattern (Object.is: -0 is not
+/** JSON values equal, numbers by bit pattern (Object.is: -0 is not
  * 0; every float here was read from an f32 block, so equal doubles are equal float32 bits). */
 function jsonBitEqual(a: unknown, b: unknown): boolean {
   if (typeof a === "number" || typeof b === "number") return Object.is(a, b);
@@ -10033,8 +9119,8 @@ function jsonBitEqual(a: unknown, b: unknown): boolean {
   return true;
 }
 
-/** render-stream-11.md "Dynamic mesh surfaces": a dynamic surface's body length from its shape,
- * render-stream-4.md's payload-size buffer rules plus the 40 geometry bytes. */
+/** render-stream.md "Meshes": a dynamic surface's body length from its shape,
+ * The mesh payload-size buffer rules plus the 40 geometry bytes. */
 export function meshBodyBytes(surface: {
   format: number;
   vertex_count: number;
@@ -10049,7 +9135,7 @@ export function meshBodyBytes(surface: {
 }
 
 /**
- * render-stream-11.md "Dynamic mesh surfaces", in decision 4's order over one /11 transaction's
+ * render-stream.md "Meshes", in decision 4's order over one /11 transaction's
  * mesh entries: mesh-dynamic (each entry), then mesh-u8-offset (over the entries, and the
  * mesh_u8 block's count), then payload-size (each dynamic surface's body length from its shape).
  * `base` is the state the transaction applies to (the u8-null rule reads its entry).
@@ -10134,7 +9220,7 @@ function checkDynamicMeshes(
 }
 
 /**
- * PM1 (render-stream-11.md "As built (PM1)", 2-6), in rule 5's order over one /11 transaction:
+ * PM1 (2-6), in rule 5's order over one /11 transaction:
  * multimesh-entry (each entry's shape, then the buffer_f rule), multimesh-version (against the
  * last entry seen for the id in this stream), mm-offset (every non-null offset is the running
  * float count, and mm_f32's count is the total; a float no entry claims included), then
@@ -10325,7 +9411,7 @@ const PARTICLES_VERSIONED_KEYS = PARTICLES_KEYS.filter(
 );
 
 /**
- * PM5 (render-stream-12.md "Validators: rule changes"), the pre-resolve half over one /12
+ * PM5, the pre-resolve half over one /12
  * transaction, in the contract's order: per particles entry particles-entry (the shape rules),
  * then particles-version's JSON half (against the entry the last transaction carrying the id
  * resolved to), then particle-emits (each emit names an `ok` or `unsupported` entry of the
@@ -10525,8 +9611,8 @@ function checkParticlesResolved(
   return [];
 }
 
-/** render-stream-11.md "Mesh entry" (mesh-dynamic): the four shape fields of two surfaces agree. */
-/** render-stream-16.md "Viewport entry": one entry's value rule (types, enums, ranges), or null.
+/** render-stream.md "Meshes" (mesh-dynamic): the four shape fields of two surfaces agree. */
+/** render-stream.md "Non-root viewports": one entry's value rule (types, enums, ranges), or null.
  * The key set and order were meta-schema's; the canvases rows' order and canvases are checked on
  * the resolved state (rs-core meta.rs `check_viewport` keeps the same first wrong value). */
 function viewportValueError(v: Record<string, unknown>): string | null {
@@ -10595,7 +9681,7 @@ function viewportValueError(v: Record<string, unknown>): string | null {
 }
 
 /**
- * render-stream-16.md "Codes", in its check order, after every /15 rule of the transaction:
+ * in its check order, after every /15 rule of the transaction:
  * viewport-offset (on the transaction), then on the resolved state viewport-entry,
  * viewport-parent-cycle, the viewport half of texture-ref and proxy-target. `vpFloatCount` is the
  * decoded viewport_f32's length (0 without the block).
@@ -10740,7 +9826,7 @@ function checkViewports(
   return [];
 }
 
-/** render-stream-16.md "Session: viewports": under "off" or "unavailable" a /16 transaction carries
+/** render-stream.md "Session record": under "off" or "unavailable" a /16 transaction carries
  * no viewport key, no viewport_f32, no viewport or proxy texture and no viewport-* reason
  * (meta-schema); returns what it carries, or null. */
 function viewportsOffWhat(meta: TransactionMeta): string | null {
@@ -10811,7 +9897,7 @@ export function setValidatorPhaseTimer(
 
 export function createRecordingValidator(
   records: RawRecord[],
-  version: WireVersion = 6,
+  version: 24 = 24,
   options?: RecordingValidatorOptions,
 ): RecordingValidator {
   const recordDigest = options?.recordDigest ?? "inline";
@@ -10823,32 +9909,11 @@ export function createRecordingValidator(
     digest: (i: number) => hashBytes(records[i].bytes),
     checkInlineFetch: () => null,
   });
-  // render-stream-11.md: the carried-set rules (C is pruned after every transaction,
-  // resource-unnamed), dynamic mesh surfaces, the empty mm_f32 block, content-version-stable and
-  // a patch's null "unsupported".
-  // render-stream-12.md: the particles rules (isV11 means "V11 or later").
-  // render-stream-13.md "As built (W13a)": /13 is /12 plus the predicted blocks (isV12 means
-  // "V12 or later").
-  const isV13 = version >= 13;
-  const isV12 = version === 12 || isV13;
-  const isV11 = version === 11 || isV12;
-  const earlyPrune = isV11 && options?.sabotage === "early-prune";
-  // W13a (render-stream-13.md "Decoding and check order"): a /13 transaction's blocks are
-  // un-predicted, and predict-check holds, before any /12 rule sees them.
-  const unpredictor = isV13
-    ? createRs13Unpredictor({ noPredictReset: options?.noPredictReset })
-    : null;
-  // isV6 means "V6 or later" (render-stream-7.md: transactions/items/commands/invariants are
-  // byte-identical to /6).
-  const isV10 = version === 10 || isV11;
-  const isV9 = version === 9 || isV10;
-  const isV8 = version === 8 || isV9;
-  const isV7 = version === 7 || isV8;
-  const isV6 = isV7 || version === 6;
-  // isV5 means "V5 or later" (render-stream-6.md: transactions/items/commands are byte-identical
-  // to /5).
-  const isV5 = isV6 || version === 5;
-  const isV4 = isV5 || version === 4;
+  const earlyPrune = options?.sabotage === "early-prune";
+  // Reconstruct predicted blocks and verify predict_check before checking scene state.
+  const unpredictor = createRs13Unpredictor({
+    noPredictReset: options?.noPredictReset,
+  });
   if (records.length === 0)
     return rejected(["missing-session: the recording has no records"]);
 
@@ -10866,54 +9931,50 @@ export function createRecordingValidator(
     ]);
   }
   const inlineMaxBytes = sessionMeta.resources.inline_max_bytes;
-  // render-stream-6.md "Viewport"/: host_size_status must be consistent with
+  // render-stream.md "Session record"/: host_size_status must be consistent with
   // host_window_size, presentation_size and the host_visible_rect session block ("match" iff
   // host_window_size == presentation_size and the visible rect's size equals logical_size;
   // "degenerate-visible" iff the visible size differs from logical_size; "degenerate-window"
   // otherwise). Needs the decoded host_visible_rect block (session blocks: clear_color[0],
   // root_canvas_xform[1], host_visible_rect[2], host_final_xform[3], content_scale_factor[4]),
   // so this can only be checked here, once the session record is fully decoded.
-  if (isV6) {
-    const hostVisibleRect = first.record.blocks[2] as number[];
-    const visibleSize: [number, number] = [
-      hostVisibleRect[2],
-      hostVisibleRect[3],
-    ];
-    const presentationSize =
-      sessionMeta.viewport.presentation_size ??
-      sessionMeta.viewport.logical_size;
-    // PRES-A: the visible size the stretch gives the
-    // presentation, the logical size unless expand/keep_width/keep_height widen it.
-    const expectedVisible = stretchVisibleSize(
-      sessionMeta.viewport.stretch,
-      sessionMeta.viewport.logical_size,
-      presentationSize,
-    );
-    const hostWindowSize = sessionMeta.viewport.host_window_size;
-    const samePair = (a: [number, number], b: [number, number]) =>
-      a[0] === b[0] && a[1] === b[1];
-    const expectedStatus =
-      samePair(hostWindowSize, presentationSize) &&
-      samePair(visibleSize, expectedVisible)
-        ? "match"
-        : !samePair(visibleSize, expectedVisible)
-          ? "degenerate-visible"
-          : "degenerate-window";
-    if (sessionMeta.viewport.host_size_status !== expectedStatus) {
-      return rejected([
-        `viewport-entry: session.viewport.host_size_status is "${sessionMeta.viewport.host_size_status}", expected "${expectedStatus}" from host_window_size/presentation_size/host_visible_rect`,
-      ]);
-    }
+  const hostVisibleRect = first.record.blocks[2] as number[];
+  const visibleSize: [number, number] = [
+    hostVisibleRect[2],
+    hostVisibleRect[3],
+  ];
+  const presentationSize =
+    sessionMeta.viewport.presentation_size ?? sessionMeta.viewport.logical_size;
+  // PRES-A: the visible size the stretch gives the
+  // presentation, the logical size unless expand/keep_width/keep_height widen it.
+  const expectedVisible = stretchVisibleSize(
+    sessionMeta.viewport.stretch,
+    sessionMeta.viewport.logical_size,
+    presentationSize,
+  );
+  const hostWindowSize = sessionMeta.viewport.host_window_size;
+  const samePair = (a: [number, number], b: [number, number]) =>
+    a[0] === b[0] && a[1] === b[1];
+  const expectedStatus =
+    samePair(hostWindowSize, presentationSize) &&
+    samePair(visibleSize, expectedVisible)
+      ? "match"
+      : !samePair(visibleSize, expectedVisible)
+        ? "degenerate-visible"
+        : "degenerate-window";
+  if (sessionMeta.viewport.host_size_status !== expectedStatus) {
+    return rejected([
+      `viewport-entry: session.viewport.host_size_status is "${sessionMeta.viewport.host_size_status}", expected "${expectedStatus}" from host_window_size/presentation_size/host_visible_rect`,
+    ]);
   }
-  // render-stream-6.md "Session-level unsupported reasons": snap-2d is a session-level constant
+  // render-stream.md "Session record": snap-2d is a session-level constant
   // (D17's setters are unhooked, so only the arm-time value is ever known), checked against every
   // transaction of the stream.
   const snapDeclared =
-    isV6 &&
-    (sessionMeta.viewport.snap_2d?.transforms === true ||
-      sessionMeta.viewport.snap_2d?.vertices === true);
+    sessionMeta.viewport.snap_2d?.transforms === true ||
+    sessionMeta.viewport.snap_2d?.vertices === true;
 
-  let bytesTotal = MAGIC.length + first.record.byte_length;
+  let bytesTotal = MAGIC_V24.length + first.record.byte_length;
   let maxRecordBytes = first.record.byte_length;
   let transactionCount = 0;
   let fullCount = 0;
@@ -10942,7 +10003,7 @@ export function createRecordingValidator(
     viewport: 0,
   };
   // Below /11: every hash ever carried in this stream. At /11: the carried set C
-  // (render-stream-11.md "Resource retention"), pruned to names(S) after every transaction.
+  // (render-stream.md "Resource record"), pruned to names(S) after every transaction.
   const carriedHashes = new Set<string>();
   // /11: each carried hash's record bytes (checkInlineFetch), and the hashes added since the
   // previous transaction (resource-unnamed).
@@ -10971,12 +10032,10 @@ export function createRecordingValidator(
   const lastSeenMaterial = new Map<number, ResolvedMaterial>();
   const lastSeenMultimesh = new Map<number, ResolvedMultimesh>();
   // PM1 rule 8: add_multimesh is legal only in a session whose features.ops lists it.
-  const multimeshOp =
-    isV11 && sessionMeta.features.ops.includes("add_multimesh");
-  // render-stream-12.md "Session record": the particles keys, particle_emits, pt_f32 and
+  const multimeshOp = sessionMeta.features.ops.includes("add_multimesh");
+  // render-stream.md "Session record": the particles keys, particle_emits, pt_f32 and
   // add_particles are legal only in a session whose features.ops lists add_particles.
-  const particlesOp =
-    isV12 && sessionMeta.features.ops.includes("add_particles");
+  const particlesOp = sessionMeta.features.ops.includes("add_particles");
   // PM5 (particles-version): each particles entry's resolved entry the last time a transaction
   // carried it.
   const lastSeenParticles = new Map<number, ResolvedParticles>();
@@ -10992,7 +10051,7 @@ export function createRecordingValidator(
           `item-meta-orphan: record at offset ${offset}: ${what} follows an item_meta record, not a transaction`,
         ]
       : undefined;
-  // /15 (render-stream-15.md "Resource hints"): the hints in effect, and the hashes hinted since
+  // /15 (render-stream.md "Resource hint and unhint records"): the hints in effect, and the hashes hinted since
   // the last accepted transaction (hint-meta checks those against the whole resolved state; the
   // entries a transaction carries are checked against every hint).
   const hints = new Map<string, ResourceHintMeta>();
@@ -11005,25 +10064,23 @@ export function createRecordingValidator(
     const timer = validatorPhaseTimer;
     const decodeT0 = timer ? timer.now() : 0;
     // TAG1 rules 1 and 2, from the canonical meta's prefix, before the record's own schema.
-    if (isV13) {
-      const b = records[i].bytes;
-      const n = ITEM_META_PREFIX.length;
-      if (
-        b.length >= 8 + n &&
-        new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(4, true) >=
-          n &&
-        ITEM_META_PREFIX.every((x, k) => b[8 + k] === x)
-      ) {
-        const offset = records[i].offset;
-        if (itemMetaAsk === null)
-          return [
-            `item-meta-unexpected: record at offset ${offset}: an item_meta record on a stream whose viewer did not ask for one`,
-          ];
-        if (imPending !== null)
-          return [
-            `item-meta-orphan: record at offset ${offset}: an item_meta record follows an item_meta record, not a transaction`,
-          ];
-      }
+    const b = records[i].bytes;
+    const n = ITEM_META_PREFIX.length;
+    if (
+      b.length >= 8 + n &&
+      new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(4, true) >=
+        n &&
+      ITEM_META_PREFIX.every((x, k) => b[8 + k] === x)
+    ) {
+      const offset = records[i].offset;
+      if (itemMetaAsk === null)
+        return [
+          `item-meta-unexpected: record at offset ${offset}: an item_meta record on a stream whose viewer did not ask for one`,
+        ];
+      if (imPending !== null)
+        return [
+          `item-meta-orphan: record at offset ${offset}: an item_meta record follows an item_meta record, not a transaction`,
+        ];
     }
     // As in rs-core, a grant failure precedes even endpoint decoding.
     const isTween =
@@ -11032,7 +10089,6 @@ export function createRecordingValidator(
     if (isTween && !sessionMeta.client_tweens)
       return ["meta-schema: tween without grant"];
     if (
-      version >= 22 &&
       !sessionMeta.client_flipbooks &&
       FLIPBOOK_PREFIX.every((x, k) => records[i].bytes[8 + k] === x)
     )
@@ -11040,7 +10096,6 @@ export function createRecordingValidator(
     let decoded = decodeRecord(records[i], version, { recordDigest });
     let pendingError: string[] | null = null;
     if (
-      version >= 19 &&
       isTween &&
       decoded.errors.some((e) =>
         /^(tween-offset|tween-time|tween-entry):/.test(e),
@@ -11106,7 +10161,7 @@ export function createRecordingValidator(
     }
     // The record the /12 rules read: /13's with its predicted blocks reconstructed.
     let raw = records[i];
-    if (unpredictor !== null && decoded.record.meta.type === "transaction") {
+    if (decoded.record.meta.type === "transaction") {
       const result = unpredictor.transaction(raw, decoded.record.meta);
       if ("error" in result) {
         if (timer) timer.decode_us += timer.now() - decodeT0;
@@ -11243,7 +10298,7 @@ export function createRecordingValidator(
     }
 
     if (meta.type === "resource_hint") {
-      // render-stream-15.md "Invariants and codes": hint-inline, then hint-duplicate. No seq, no
+      // render-stream.md "Resource hint and unhint records": hint-inline, then hint-duplicate. No seq, no
       // credit, not a resource record: it counts only in bytes_total and max_record_bytes.
       const orphan = imOrphan(offset, "a resource_hint record");
       if (orphan) return orphan;
@@ -11284,9 +10339,7 @@ export function createRecordingValidator(
       if (orphan) return orphan;
       if (carriedHashes.has(meta.hash)) {
         return [
-          isV11
-            ? `resource-duplicate: record at offset ${offset}: hash ${meta.hash} is still in the carried set`
-            : `resource-duplicate: record at offset ${offset}: hash ${meta.hash} already carried earlier in this stream`,
+          `resource-duplicate: record at offset ${offset}: hash ${meta.hash} is still in the carried set`,
         ];
       }
       const block = decoded.record.blocks[0];
@@ -11296,15 +10349,13 @@ export function createRecordingValidator(
         ];
       }
       const rawPayload = rawResourcePayload(records[i]);
-      // render-stream-4.md "Resources": mesh (GRM1), shader (GRP1, new at /5) and texture (GRT1)
+      // mesh (GRM1), shader (GRP1, new at /5) and texture (GRT1)
       // payloads share one hash namespace and one resource record shape; tell them apart by
       // their own 8-byte magic.
-      const isMeshPayload =
-        isV4 && bytesEqual(rawPayload.subarray(0, 8), GRM1_MAGIC);
-      const isShaderPayload =
-        isV5 && bytesEqual(rawPayload.subarray(0, 8), GRP1_MAGIC);
-      const isKtx2 = isV9 && isKtx2Payload(rawPayload);
-      if (version >= 20 && bytesEqual(rawPayload.subarray(0, 8), GOM1_MAGIC)) {
+      const isMeshPayload = bytesEqual(rawPayload.subarray(0, 8), GRM1_MAGIC);
+      const isShaderPayload = bytesEqual(rawPayload.subarray(0, 8), GRP1_MAGIC);
+      const isKtx2 = isKtx2Payload(rawPayload);
+      if (bytesEqual(rawPayload.subarray(0, 8), GOM1_MAGIC)) {
         let shape: ReturnType<typeof decodeOpacityPayload>;
         try {
           shape = decodeOpacityPayload(rawPayload);
@@ -11317,7 +10368,7 @@ export function createRecordingValidator(
           ];
         opacityShapes.set(meta.hash, { ...shape, length: block.u8_bytes });
       } else if (isKtx2) {
-        // render-stream-9.md "KTX2 payload": header, level index and DFD (ktx2-header); the
+        // render-stream.md "Texture payload": header, level index and DFD (ktx2-header); the
         // entry-dependent half runs once a variant names the hash (ktx2-shape).
         let decodedKtx2: DecodedKtx2Payload;
         try {
@@ -11366,7 +10417,7 @@ export function createRecordingValidator(
       } else {
         let decodedPayload: DecodedTexturePayload;
         try {
-          decodedPayload = decodeTexturePayload(rawPayload, version);
+          decodedPayload = decodeTexturePayload(rawPayload);
         } catch (e) {
           return [(e as Error).message];
         }
@@ -11379,15 +10430,13 @@ export function createRecordingValidator(
         // resource-payload is checked once every texture entry naming this hash is known:
         // deferred to the per-transaction texture pass below, via a stored decoded shape.
         resourcePayloadShapes.set(meta.hash, decodedPayload);
-        // payload_bytes is the whole payload's length (render-stream-2.md "Texture"), not its
+        // payload_bytes is the whole payload's length (render-stream.md "Textures and variants"), not its
         // data.
         resourcePayloadLengths.set(meta.hash, block.u8_bytes);
       }
       carriedHashes.add(meta.hash);
-      if (isV11) {
-        carriedBytes.set(meta.hash, meta.bytes);
-        addedSinceTransaction.push(meta.hash);
-      }
+      carriedBytes.set(meta.hash, meta.bytes);
+      addedSinceTransaction.push(meta.hash);
       resourceRecordCount += 1;
       resourceByteTotal += meta.bytes;
       bytesTotal += decoded.record.byte_length;
@@ -11397,7 +10446,7 @@ export function createRecordingValidator(
 
     if (meta.type === "transaction") {
       if (earlyPrune) {
-        // Sabotage early-prune (render-stream-11.md decision 10): prune against the BASE state
+        // Sabotage early-prune: prune against the BASE state
         // before this transaction is resolved or checked.
         const baseNames = resolvedStateNames(state);
         for (const h of carriedHashes)
@@ -11429,8 +10478,7 @@ export function createRecordingValidator(
         meta.t_us !== undefined &&
         prevTweenTime !== undefined &&
         meta.t_us < prevTweenTime;
-      if (version < 19 && decreasingTweenTime)
-        return [`tween-time: record at offset ${offset}: decreasing t_us`];
+
       if (
         tweenPending !== null &&
         (tweenPending.seq !== meta.seq ||
@@ -11465,53 +10513,45 @@ export function createRecordingValidator(
           meta.removed_textures,
           offset,
         ),
-        ...(isV4
-          ? [
-              ...checkIdOrdering("meshes", meta.meshes ?? [], offset),
-              ...checkIdListAscendingNoDup(
-                "removed_meshes",
-                meta.removed_meshes ?? [],
-                offset,
-              ),
-            ]
-          : []),
-        ...(isV5
-          ? [
-              ...checkIdOrdering("shaders", meta.shaders ?? [], offset),
-              ...checkIdOrdering("materials", meta.materials ?? [], offset),
-              ...checkIdListAscendingNoDup(
-                "removed_shaders",
-                meta.removed_shaders ?? [],
-                offset,
-              ),
-              ...checkIdListAscendingNoDup(
-                "removed_materials",
-                meta.removed_materials ?? [],
-                offset,
-              ),
-            ]
-          : []),
-        ...(isV11
-          ? [
-              ...checkIdOrdering("multimeshes", meta.multimeshes ?? [], offset),
-              ...checkIdListAscendingNoDup(
-                "removed_multimeshes",
-                meta.removed_multimeshes ?? [],
-                offset,
-              ),
-            ]
-          : []),
-        ...(isV12
-          ? [
-              ...checkIdOrdering("particles", meta.particles ?? [], offset),
-              ...checkIdListAscendingNoDup(
-                "removed_particles",
-                meta.removed_particles ?? [],
-                offset,
-              ),
-            ]
-          : []),
-        // render-stream-16.md: removed_viewports as the other removed lists (the viewports
+        ...[
+          ...checkIdOrdering("meshes", meta.meshes ?? [], offset),
+          ...checkIdListAscendingNoDup(
+            "removed_meshes",
+            meta.removed_meshes ?? [],
+            offset,
+          ),
+        ],
+        ...[
+          ...checkIdOrdering("shaders", meta.shaders ?? [], offset),
+          ...checkIdOrdering("materials", meta.materials ?? [], offset),
+          ...checkIdListAscendingNoDup(
+            "removed_shaders",
+            meta.removed_shaders ?? [],
+            offset,
+          ),
+          ...checkIdListAscendingNoDup(
+            "removed_materials",
+            meta.removed_materials ?? [],
+            offset,
+          ),
+        ],
+        ...[
+          ...checkIdOrdering("multimeshes", meta.multimeshes ?? [], offset),
+          ...checkIdListAscendingNoDup(
+            "removed_multimeshes",
+            meta.removed_multimeshes ?? [],
+            offset,
+          ),
+        ],
+        ...[
+          ...checkIdOrdering("particles", meta.particles ?? [], offset),
+          ...checkIdListAscendingNoDup(
+            "removed_particles",
+            meta.removed_particles ?? [],
+            offset,
+          ),
+        ],
+        // removed_viewports as the other removed lists (the viewports
         // list's own order is viewport-entry's).
         ...checkIdListAscendingNoDup(
           "removed_viewports",
@@ -11521,7 +10561,7 @@ export function createRecordingValidator(
       ];
       if (idOrderErrors.length > 0) return idOrderErrors;
       // PM1 rule 8: an add_multimesh in a session whose features.ops lacks it.
-      if (isV11 && !multimeshOp) {
+      if (!multimeshOp) {
         for (const it of meta.items)
           for (const c of it.commands ?? [])
             if (c.op === "add_multimesh")
@@ -11529,9 +10569,9 @@ export function createRecordingValidator(
                 `meta-schema: record at offset ${offset}: item ${it.id} carries add_multimesh, which the session's features.ops does not list`,
               ];
       }
-      // render-stream-12.md "Session record": a particles key, particle_emits, a pt_f32 block or
+      // render-stream.md "Session record": a particles key, particle_emits, a pt_f32 block or
       // an add_particles command in a session whose features.ops lacks add_particles.
-      if (isV12 && !particlesOp) {
+      if (!particlesOp) {
         const what =
           meta.particles !== undefined
             ? 'a "particles" key'
@@ -11553,9 +10593,9 @@ export function createRecordingValidator(
             `meta-schema: record at offset ${offset}: ${what} in a session whose features.ops lacks "add_particles"`,
           ];
       }
-      // render-stream-16.md "Session: viewports": every /16 addition is meta-schema under a
+      // render-stream.md "Session record": every /16 addition is meta-schema under a
       // "viewports" other than "on".
-      if (version >= 16 && sessionMeta.viewports !== "on") {
+      if (sessionMeta.viewports !== "on") {
         const what = viewportsOffWhat(meta);
         if (what !== null)
           return [
@@ -11576,8 +10616,6 @@ export function createRecordingValidator(
         prevSeq,
         sessionMeta.stream.encoding,
         state,
-        isV4,
-        isV5,
       );
       if (patchErrors.length > 0) return patchErrors;
       if (meta.frame <= prevFrame) {
@@ -11623,125 +10661,115 @@ export function createRecordingValidator(
         }
       }
       let totalMeshFloats = 0;
-      if (isV4) {
-        let runningMeshOffset = 0;
-        for (const m of meta.meshes ?? []) {
-          if (m.f === null) continue;
-          if (m.f !== runningMeshOffset) {
-            return [
-              `mesh-offset: record at offset ${offset}: mesh ${m.id} f=${m.f}, expected ${runningMeshOffset}`,
-            ];
-          }
-          runningMeshOffset += 6;
-          totalMeshFloats += 6;
+      let runningMeshOffset = 0;
+      for (const m of meta.meshes ?? []) {
+        if (m.f === null) continue;
+        if (m.f !== runningMeshOffset) {
+          return [
+            `mesh-offset: record at offset ${offset}: mesh ${m.id} f=${m.f}, expected ${runningMeshOffset}`,
+          ];
         }
+        runningMeshOffset += 6;
+        totalMeshFloats += 6;
       }
-      if (isV11) {
-        const meshErrors = checkDynamicMeshes(meta, state, offset);
-        if (meshErrors.length > 0) return meshErrors;
-        // PM1 (render-stream-11.md "As built (PM1)", 5): the multimesh rules, after the mesh
-        // rules; mm-offset generalises W11a's empty-table case (decision 3).
-        const mmErrors = checkMultimeshes(
-          meta,
-          state,
-          lastSeenMultimesh,
-          ((decoded.record.blocks as number[][])[8] ?? []).length,
-          offset,
-        );
-        if (mmErrors.length > 0) return mmErrors;
-      }
-      if (isV12) {
-        // PM5 (render-stream-12.md "Validators: rule changes"): particles-entry, the JSON half
-        // of particles-version, particle-emits and pt-offset, after /11's multimesh rules.
-        const ptErrors = checkParticlesPreResolve(
-          meta,
-          state,
-          lastSeenParticles,
-          ptF32Index(meta) >= 0
-            ? ((decoded.record.blocks as number[][])[ptF32Index(meta)] ?? [])
-                .length
-            : 0,
-          offset,
-        );
-        if (ptErrors.length > 0) return ptErrors;
-      }
-      // param-offset (render-stream-5.md "Material table"): a running
+      const meshErrors = checkDynamicMeshes(meta, state, offset);
+      if (meshErrors.length > 0) return meshErrors;
+      // PM1 (5): the multimesh rules, after the mesh
+      // rules; mm-offset generalises W11a's empty-table case (decision 3).
+      const mmErrors = checkMultimeshes(
+        meta,
+        state,
+        lastSeenMultimesh,
+        ((decoded.record.blocks as number[][])[8] ?? []).length,
+        offset,
+      );
+      if (mmErrors.length > 0) return mmErrors;
+      // PM5: particles-entry, the JSON half
+      // of particles-version, particle-emits and pt-offset, after /11's multimesh rules.
+      const ptErrors = checkParticlesPreResolve(
+        meta,
+        state,
+        lastSeenParticles,
+        ptF32Index(meta) >= 0
+          ? ((decoded.record.blocks as number[][])[ptF32Index(meta)] ?? [])
+              .length
+          : 0,
+        offset,
+      );
+      if (ptErrors.length > 0) return ptErrors;
+      // param-offset (render-stream.md "Shaders and materials"): a running
       // offset into param_f64 over materials IN TABLE ORDER FIRST, then items' instance_params
       // in item order -- mirroring cmd-offset/mesh-offset, but spanning two different arrays.
       let totalParamFloats = 0;
-      if (isV5) {
-        let runningParamOffset = 0;
-        const checkParam = (
-          p: TransactionParam,
-          where: string,
-        ): string[] | null => {
-          if (p.f !== runningParamOffset) {
-            return [
-              `param-offset: record at offset ${offset}: ${where} param "${p.name}" f=${p.f}, expected ${runningParamOffset}`,
-            ];
-          }
-          runningParamOffset += p.n * (VARIANT_COMPONENTS[p.type] ?? 0);
-          return null;
-        };
-        for (const m of meta.materials ?? []) {
-          for (const p of m.params) {
-            const err = checkParam(p, `material ${m.id}`);
-            if (err !== null) return err;
-          }
-        }
-        for (const it of meta.items) {
-          for (const p of it.instance_params ?? []) {
-            const err = checkParam(p, `item ${it.id} instance`);
-            if (err !== null) return err;
-          }
-        }
-        // P3-TM: the host's shader time is the last float.
-        if (meta.shader_time !== undefined) {
-          if (meta.shader_time.f !== runningParamOffset)
-            return [
-              `shader-time: record at offset ${offset}: shader_time f=${meta.shader_time.f}, expected ${runningParamOffset}`,
-            ];
-          runningParamOffset += 1;
-        }
-        totalParamFloats = runningParamOffset;
-      }
-      // backbuffer-offset (render-stream-10.md "Transaction blocks"): a running offset into
-      // backbuffer_f32 over items in entry order, canvas_group (2 floats) before
-      // copy_to_backbuffer (4 floats) within an item; the block's length is the final count.
-      if (isV10) {
-        let runningBackbufferOffset = 0;
-        for (const it of meta.items) {
-          for (const [key, value, width] of [
-            ["canvas_group", it.canvas_group, 2],
-            ["copy_to_backbuffer", it.copy_to_backbuffer, 4],
-          ] as const) {
-            if (value === null || value === undefined) continue;
-            if (value.f !== runningBackbufferOffset) {
-              return [
-                `backbuffer-offset: record at offset ${offset}: item ${it.id} ${key} f=${value.f}, expected ${runningBackbufferOffset}`,
-              ];
-            }
-            runningBackbufferOffset += width;
-          }
-        }
-        const declared = meta.blocks.find(
-          (b) => b.name === "backbuffer_f32",
-        )?.count;
-        const decodedLength = (decoded.record.blocks as number[][])[6]?.length;
-        if (
-          declared !== runningBackbufferOffset ||
-          decodedLength !== runningBackbufferOffset
-        ) {
+      let runningParamOffset = 0;
+      const checkParam = (
+        p: TransactionParam,
+        where: string,
+      ): string[] | null => {
+        if (p.f !== runningParamOffset) {
           return [
-            `backbuffer-offset: record at offset ${offset}: block "backbuffer_f32" declares count ${declared}, expected ${runningBackbufferOffset}`,
+            `param-offset: record at offset ${offset}: ${where} param "${p.name}" f=${p.f}, expected ${runningParamOffset}`,
           ];
         }
+        runningParamOffset += p.n * (VARIANT_COMPONENTS[p.type] ?? 0);
+        return null;
+      };
+      for (const m of meta.materials ?? []) {
+        for (const p of m.params) {
+          const err = checkParam(p, `material ${m.id}`);
+          if (err !== null) return err;
+        }
       }
-      const canvasStride = isV5 ? 10 : 6;
+      for (const it of meta.items) {
+        for (const p of it.instance_params ?? []) {
+          const err = checkParam(p, `item ${it.id} instance`);
+          if (err !== null) return err;
+        }
+      }
+      // P3-TM: the host's shader time is the last float.
+      if (meta.shader_time !== undefined) {
+        if (meta.shader_time.f !== runningParamOffset)
+          return [
+            `shader-time: record at offset ${offset}: shader_time f=${meta.shader_time.f}, expected ${runningParamOffset}`,
+          ];
+        runningParamOffset += 1;
+      }
+      totalParamFloats = runningParamOffset;
+      // backbuffer-offset (render-stream.md "Transaction blocks"): a running offset into
+      // backbuffer_f32 over items in entry order, canvas_group (2 floats) before
+      // copy_to_backbuffer (4 floats) within an item; the block's length is the final count.
+      let runningBackbufferOffset = 0;
+      for (const it of meta.items) {
+        for (const [key, value, width] of [
+          ["canvas_group", it.canvas_group, 2],
+          ["copy_to_backbuffer", it.copy_to_backbuffer, 4],
+        ] as const) {
+          if (value === null || value === undefined) continue;
+          if (value.f !== runningBackbufferOffset) {
+            return [
+              `backbuffer-offset: record at offset ${offset}: item ${it.id} ${key} f=${value.f}, expected ${runningBackbufferOffset}`,
+            ];
+          }
+          runningBackbufferOffset += width;
+        }
+      }
+      const declared = meta.blocks.find(
+        (b) => b.name === "backbuffer_f32",
+      )?.count;
+      const decodedLength = (decoded.record.blocks as number[][])[6]?.length;
+      if (
+        declared !== runningBackbufferOffset ||
+        decodedLength !== runningBackbufferOffset
+      ) {
+        return [
+          `backbuffer-offset: record at offset ${offset}: block "backbuffer_f32" declares count ${declared}, expected ${runningBackbufferOffset}`,
+        ];
+      }
+      const canvasStride = 10;
       const blockByName = new Map(
         meta.blocks.map((b) => [b.name, b.count] as const),
       );
-      // canvas-offset (render-stream-5.md "Canvas"): canvas_f32's own expected length gets its
+      // canvas-offset (render-stream.md "Canvases and items"): canvas_f32's own expected length gets its
       // own named code at /5 (10 floats per canvas: xform 6, modulate 4), checked ahead of the
       // generic block-count sweep below -- mirroring how cmd-offset/mesh-offset are distinct
       // named codes from the generic block-count check for the blocks that carry a per-entry
@@ -11749,26 +10777,18 @@ export function createRecordingValidator(
       const expectedCanvasFloats = canvasStride * meta.canvases.length;
       const actualCanvasFloats = blockByName.get("canvas_f32");
       if (actualCanvasFloats !== expectedCanvasFloats) {
-        return isV5
-          ? [
-              `canvas-offset: record at offset ${offset}: block "canvas_f32" declares count ${actualCanvasFloats}, expected ${expectedCanvasFloats} (10 floats per canvas: xform 6, modulate 4)`,
-            ]
-          : [
-              `block-count: record at offset ${offset}: block "canvas_f32" declares count ${actualCanvasFloats}, expected ${expectedCanvasFloats}`,
-            ];
+        return [
+          `canvas-offset: record at offset ${offset}: block "canvas_f32" declares count ${actualCanvasFloats}, expected ${expectedCanvasFloats} (10 floats per canvas: xform 6, modulate 4)`,
+        ];
       }
       const expectedBlocks: Array<[string, number]> = [
         ["item_f32", 18 * meta.items.length],
         ["cmd_f32", totalCmdFloats],
-        ...(isV4
-          ? ([
-              ["cmd_i32", totalCmdInts],
-              ["mesh_f32", totalMeshFloats],
-            ] as Array<[string, number]>)
-          : []),
-        ...(isV5
-          ? ([["param_f64", totalParamFloats]] as Array<[string, number]>)
-          : []),
+        ...([
+          ["cmd_i32", totalCmdInts],
+          ["mesh_f32", totalMeshFloats],
+        ] as Array<[string, number]>),
+        ...([["param_f64", totalParamFloats]] as Array<[string, number]>),
       ];
       for (const [name, count] of expectedBlocks) {
         if (blockByName.get(name) !== count) {
@@ -11791,10 +10811,9 @@ export function createRecordingValidator(
       if (
         itemF32.length !== 18 * meta.items.length ||
         canvasF32.length !== canvasStride * meta.canvases.length ||
-        (isV4 &&
-          ((cmdI32?.length ?? 0) !== totalCmdInts ||
-            (meshF32?.length ?? 0) !== totalMeshFloats)) ||
-        (isV5 && (paramF64?.length ?? 0) !== totalParamFloats)
+        (cmdI32?.length ?? 0) !== totalCmdInts ||
+        (meshF32?.length ?? 0) !== totalMeshFloats ||
+        (paramF64?.length ?? 0) !== totalParamFloats
       ) {
         return [
           `block-count: record at offset ${offset}: decoded block lengths disagree with items/canvases/commands/meshes/materials counts`,
@@ -11805,21 +10824,19 @@ export function createRecordingValidator(
         state,
         meta,
         decoded.record.blocks as number[][],
-        isV11 ? rawRecordBlock(raw, 7) : undefined,
-        isV11 ? rawRecordBlock(raw, 8) : undefined,
+        rawRecordBlock(raw, 7),
+        rawRecordBlock(raw, 8),
       );
       if (timer) timer.resolve_us += timer.now() - resolveT0;
-      if (isV12) {
-        // PM5: resolved, the float half of particles-version, then particles-ref.
-        const ptErrors = checkParticlesResolved(
-          meta,
-          nextState,
-          lastSeenParticles,
-          offset,
-        );
-        if (ptErrors.length > 0) return ptErrors;
-      }
-      // render-stream-11.md "Patched unsupported": a patch's null stands for the base's list.
+      // PM5: resolved, the float half of particles-version, then particles-ref.
+      const resolvedParticleErrors = checkParticlesResolved(
+        meta,
+        nextState,
+        lastSeenParticles,
+        offset,
+      );
+      if (resolvedParticleErrors.length > 0) return resolvedParticleErrors;
+      // a patch's null stands for the base's list.
       const unsupportedNow =
         meta.unsupported === null ? resolvedUnsupported : meta.unsupported;
       const resolvedErrors = checkResolvedInvariants(
@@ -11828,13 +10845,12 @@ export function createRecordingValidator(
           : meta,
         nextState,
         offset,
-        isV6,
         snapDeclared,
-        version >= 16 ? (sessionMeta.viewports ?? null) : null,
+        sessionMeta.viewports ?? null,
       );
       if (resolvedErrors.length > 0) return resolvedErrors;
-      if (isV11 && meta.encoding === "patch") {
-        // content-version-stable (render-stream-11.md "Stable content_version", decision 7): a
+      if (meta.encoding === "patch") {
+        // content-version-stable (decision 7): a
         // patch entry whose commands equal the base item's resolved commands keeps its version.
         for (const it of meta.items) {
           if (it.commands === null) continue;
@@ -11855,34 +10871,28 @@ export function createRecordingValidator(
           }
         }
       }
-      if (isV10) {
-        // P3-TM (render-stream-10.md "Shader time"): present exactly when the state reads TIME.
-        let reads = false;
-        for (const sh of nextState.shaders.values())
-          if (sh.status === "ok" && sh.uses.includes("time")) reads = true;
-        if (reads !== (meta.shader_time !== undefined))
-          return [
-            `shader-time: record at offset ${offset}: "shader_time" must be present exactly when the state holds an ok shader that uses time (it reads: ${reads})`,
-          ];
-      }
-      if (isV9) {
-        const deliveryErrors = checkDeliveryInvariants(
-          nextState,
-          sessionMeta.resources.texture_delivery as TextureDeliveryDeclaration,
-          offset,
-        );
-        if (deliveryErrors.length > 0) return deliveryErrors;
-      }
-      if (isV8) {
-        const adoptionErrors = checkAdoptionInvariants(
-          nextState,
-          sessionMeta.adoption !== null && sessionMeta.adoption !== undefined,
-          sessionMeta.resources.decode === "engine",
-          offset,
-          meta.textures,
-        );
-        if (adoptionErrors.length > 0) return adoptionErrors;
-      }
+      // P3-TM (render-stream.md "Transaction record"): present exactly when the state reads TIME.
+      let reads = false;
+      for (const sh of nextState.shaders.values())
+        if (sh.status === "ok" && sh.uses.includes("time")) reads = true;
+      if (reads !== (meta.shader_time !== undefined))
+        return [
+          `shader-time: record at offset ${offset}: "shader_time" must be present exactly when the state holds an ok shader that uses time (it reads: ${reads})`,
+        ];
+      const deliveryErrors = checkDeliveryInvariants(
+        nextState,
+        sessionMeta.resources.texture_delivery as TextureDeliveryDeclaration,
+        offset,
+      );
+      if (deliveryErrors.length > 0) return deliveryErrors;
+      const adoptionErrors = checkAdoptionInvariants(
+        nextState,
+        sessionMeta.adoption !== null && sessionMeta.adoption !== undefined,
+        sessionMeta.resources.decode === "engine",
+        offset,
+        meta.textures,
+      );
+      if (adoptionErrors.length > 0) return adoptionErrors;
 
       // texture-version / mesh-version, across the whole stream so far.
       for (const t of meta.textures) {
@@ -11893,40 +10903,36 @@ export function createRecordingValidator(
           ];
         }
       }
-      if (isV4) {
-        for (const m of meta.meshes ?? []) {
-          // Compare the RESOLVED mesh (lifted custom_aabb), not the raw wire entry: "f" is a
-          // position-dependent offset into mesh_f32, not content (see meshVersionRegressed()).
-          const resolvedMesh = nextState.meshes.get(m.id);
-          if (resolvedMesh === undefined) continue;
-          const previous = lastSeenMesh.get(m.id);
-          if (meshVersionRegressed(previous, resolvedMesh)) {
-            return [
-              `mesh-version: record at offset ${offset}: mesh ${m.id}'s version/content is inconsistent with its earlier entry`,
-            ];
-          }
+      for (const m of meta.meshes ?? []) {
+        // Compare the RESOLVED mesh (lifted custom_aabb), not the raw wire entry: "f" is a
+        // position-dependent offset into mesh_f32, not content (see meshVersionRegressed()).
+        const resolvedMesh = nextState.meshes.get(m.id);
+        if (resolvedMesh === undefined) continue;
+        const previous = lastSeenMesh.get(m.id);
+        if (meshVersionRegressed(previous, resolvedMesh)) {
+          return [
+            `mesh-version: record at offset ${offset}: mesh ${m.id}'s version/content is inconsistent with its earlier entry`,
+          ];
         }
       }
-      if (isV5) {
-        for (const s of meta.shaders ?? []) {
-          const resolvedShader = nextState.shaders.get(s.id);
-          if (resolvedShader === undefined) continue;
-          const previous = lastSeenShader.get(s.id);
-          if (shaderVersionRegressed(previous, resolvedShader)) {
-            return [
-              `shader-version: record at offset ${offset}: shader ${s.id}'s version/content is inconsistent with its earlier entry`,
-            ];
-          }
+      for (const s of meta.shaders ?? []) {
+        const resolvedShader = nextState.shaders.get(s.id);
+        if (resolvedShader === undefined) continue;
+        const previous = lastSeenShader.get(s.id);
+        if (shaderVersionRegressed(previous, resolvedShader)) {
+          return [
+            `shader-version: record at offset ${offset}: shader ${s.id}'s version/content is inconsistent with its earlier entry`,
+          ];
         }
-        for (const m of meta.materials ?? []) {
-          const resolvedMaterial = nextState.materials.get(m.id);
-          if (resolvedMaterial === undefined) continue;
-          const previous = lastSeenMaterial.get(m.id);
-          if (materialVersionRegressed(previous, resolvedMaterial)) {
-            return [
-              `material-version: record at offset ${offset}: material ${m.id}'s version/content is inconsistent with its earlier entry`,
-            ];
-          }
+      }
+      for (const m of meta.materials ?? []) {
+        const resolvedMaterial = nextState.materials.get(m.id);
+        if (resolvedMaterial === undefined) continue;
+        const previous = lastSeenMaterial.get(m.id);
+        if (materialVersionRegressed(previous, resolvedMaterial)) {
+          return [
+            `material-version: record at offset ${offset}: material ${m.id}'s version/content is inconsistent with its earlier entry`,
+          ];
         }
       }
       for (const m of meta.multimeshes ?? []) {
@@ -11979,7 +10985,7 @@ export function createRecordingValidator(
             `resource-payload: record at offset ${offset}: the resource for hash ${t.hash} decodes as ${shape?.format ?? "GOM1"} ${shape?.width ?? "?"}x${shape?.height ?? "?"}, texture ${t.id} declares ${t.format} ${t.width}x${t.height}`,
           ];
         }
-        // render-stream-9.md: a variant's payload, when this stream carries it, has the entry's
+        // a variant's payload, when this stream carries it, has the entry's
         // shape. Variants are never required to arrive as resource records.
         for (const v of t.variants ?? []) {
           if (!carriedHashes.has(v.hash)) continue;
@@ -12024,61 +11030,57 @@ export function createRecordingValidator(
           }
         }
       }
-      if (isV4) {
-        for (const m of sortedResolvedMeshes(nextState)) {
-          if (m.status !== "ok") continue;
-          for (const s of m.surfaces) {
-            // render-stream-11.md: a dynamic surface's bytes travel in mesh_u8, never as a record.
-            if (isV11 && surfaceIsDynamic(s)) continue;
-            if (s.payload_bytes > inlineMaxBytes) continue;
-            if (!carriedHashes.has(s.hash)) {
-              return [
-                `resource-missing: record at offset ${offset}: mesh ${m.id}'s surface hash ${s.hash} (payload_bytes ${s.payload_bytes} <= inline_max_bytes ${inlineMaxBytes}) never arrived as a resource record`,
-              ];
-            }
-            const shape = meshPayloadShapes.get(s.hash);
-            if (
-              shape !== undefined &&
-              (shape.primitive !== s.primitive ||
-                shape.format !== s.format ||
-                shape.vertex_count !== s.vertex_count ||
-                shape.index_count !== s.index_count ||
-                (meshPayloadLengths.get(s.hash) ?? -1) !== s.payload_bytes)
-            ) {
-              return [
-                `resource-payload: record at offset ${offset}: the resource for hash ${s.hash} decodes as ${shape.primitive} vertex_count ${shape.vertex_count}, mesh ${m.id} declares ${s.primitive} vertex_count ${s.vertex_count}`,
-              ];
-            }
-          }
-        }
-      }
-      if (isV5) {
-        // shader source "withheld" never has a resource record -- the
-        // policy deliberately keeps the code byte off the wire, the store and HTTP.
-        for (const s of sortedResolvedShaders(nextState)) {
-          if (s.status !== "ok" || s.hash === null || s.source !== "payload")
-            continue;
+      for (const m of sortedResolvedMeshes(nextState)) {
+        if (m.status !== "ok") continue;
+        for (const s of m.surfaces) {
+          // a dynamic surface's bytes travel in mesh_u8, never as a record.
+          if (surfaceIsDynamic(s)) continue;
           if (s.payload_bytes > inlineMaxBytes) continue;
           if (!carriedHashes.has(s.hash)) {
             return [
-              `resource-missing: record at offset ${offset}: shader ${s.id}'s hash ${s.hash} (payload_bytes ${s.payload_bytes} <= inline_max_bytes ${inlineMaxBytes}) never arrived as a resource record`,
+              `resource-missing: record at offset ${offset}: mesh ${m.id}'s surface hash ${s.hash} (payload_bytes ${s.payload_bytes} <= inline_max_bytes ${inlineMaxBytes}) never arrived as a resource record`,
             ];
           }
-          const shape = shaderPayloadShapes.get(s.hash);
+          const shape = meshPayloadShapes.get(s.hash);
           if (
             shape !== undefined &&
-            (shaderPayloadLengths.get(s.hash) ?? -1) !== s.payload_bytes
+            (shape.primitive !== s.primitive ||
+              shape.format !== s.format ||
+              shape.vertex_count !== s.vertex_count ||
+              shape.index_count !== s.index_count ||
+              (meshPayloadLengths.get(s.hash) ?? -1) !== s.payload_bytes)
           ) {
             return [
-              `resource-payload: record at offset ${offset}: the resource for hash ${s.hash} is ${shaderPayloadLengths.get(s.hash)} bytes, shader ${s.id} declares payload_bytes ${s.payload_bytes}`,
+              `resource-payload: record at offset ${offset}: the resource for hash ${s.hash} decodes as ${shape.primitive} vertex_count ${shape.vertex_count}, mesh ${m.id} declares ${s.primitive} vertex_count ${s.vertex_count}`,
             ];
           }
         }
       }
+      // shader source "withheld" never has a resource record -- the
+      // policy deliberately keeps the code byte off the wire, the store and HTTP.
+      for (const s of sortedResolvedShaders(nextState)) {
+        if (s.status !== "ok" || s.hash === null || s.source !== "payload")
+          continue;
+        if (s.payload_bytes > inlineMaxBytes) continue;
+        if (!carriedHashes.has(s.hash)) {
+          return [
+            `resource-missing: record at offset ${offset}: shader ${s.id}'s hash ${s.hash} (payload_bytes ${s.payload_bytes} <= inline_max_bytes ${inlineMaxBytes}) never arrived as a resource record`,
+          ];
+        }
+        const shape = shaderPayloadShapes.get(s.hash);
+        if (
+          shape !== undefined &&
+          (shaderPayloadLengths.get(s.hash) ?? -1) !== s.payload_bytes
+        ) {
+          return [
+            `resource-payload: record at offset ${offset}: the resource for hash ${s.hash} is ${shaderPayloadLengths.get(s.hash)} bytes, shader ${s.id} declares payload_bytes ${s.payload_bytes}`,
+          ];
+        }
+      }
 
-      // resource-unnamed (render-stream-11.md "Rules", decision 6): every record accepted since the
+      // resource-unnamed (decision 6): every record accepted since the
       // previous transaction names a hash this state names.
-      const names = isV11 ? resolvedStateNames(nextState) : null;
+      const names = resolvedStateNames(nextState);
       if (names !== null) {
         for (const h of addedSinceTransaction) {
           if (!names.has(h)) {
@@ -12122,11 +11124,9 @@ export function createRecordingValidator(
         ["mesh", currentMeshIds, previousMeshIds] as const,
         ["shader", currentShaderIds, previousShaderIds] as const,
         ["material", currentMaterialIds, previousMaterialIds] as const,
-        // render-stream-16.md "Viewport entry": viewport ids are never reused, as item ids.
+        // render-stream.md "Non-root viewports": viewport ids are never reused, as item ids.
         ["viewport", currentViewportIds, previousViewportIds] as const,
       ]) {
-        if (kind === "mesh" && !isV4) continue;
-        if ((kind === "shader" || kind === "material") && !isV5) continue;
         for (const id of currentIds) {
           if (!previousIds.has(id) && id <= maxIdSeen[kind]) {
             return [
@@ -12159,22 +11159,18 @@ export function createRecordingValidator(
         );
         if (hintError !== null) return [hintError];
       }
-      // render-stream-16.md "Codes": after every /15 rule, viewport-offset, then the resolved
+      // after every /15 rule, viewport-offset, then the resolved
       // viewport rules.
-      if (version >= 16) {
-        const vp = viewportF32Index(meta);
-        const vpErrors = checkViewports(
-          meta,
-          nextState,
-          vp >= 0
-            ? ((decoded.record.blocks as number[][])[vp] ?? []).length
-            : 0,
-          offset,
-        );
-        if (vpErrors.length > 0) return vpErrors;
-      }
-      if (version >= 19 && tweenError !== null) return tweenError;
-      if (version >= 19 && decreasingTweenTime)
+      const vp = viewportF32Index(meta);
+      const vpErrors = checkViewports(
+        meta,
+        nextState,
+        vp >= 0 ? ((decoded.record.blocks as number[][])[vp] ?? []).length : 0,
+        offset,
+      );
+      if (vpErrors.length > 0) return vpErrors;
+      if (tweenError !== null) return tweenError;
+      if (decreasingTweenTime)
         return [`tween-time: record at offset ${offset}: decreasing t_us`];
       const nextTweens =
         meta.t_us === undefined
@@ -12241,30 +11237,26 @@ export function createRecordingValidator(
       // Wire entries and nextState stage the histories until all scene/tween checks succeed.
       // Each table's ids were checked for duplicates before its version checks.
       for (const t of meta.textures) lastSeenTexture.set(t.id, t);
-      if (isV4)
-        for (const m of meta.meshes ?? []) {
-          const resolved = nextState.meshes.get(m.id);
-          if (resolved !== undefined) lastSeenMesh.set(m.id, resolved);
-        }
-      if (isV5) {
-        for (const s of meta.shaders ?? []) {
-          const resolved = nextState.shaders.get(s.id);
-          if (resolved !== undefined) lastSeenShader.set(s.id, resolved);
-        }
-        for (const m of meta.materials ?? []) {
-          const resolved = nextState.materials.get(m.id);
-          if (resolved !== undefined) lastSeenMaterial.set(m.id, resolved);
-        }
+      for (const m of meta.meshes ?? []) {
+        const resolved = nextState.meshes.get(m.id);
+        if (resolved !== undefined) lastSeenMesh.set(m.id, resolved);
+      }
+      for (const s of meta.shaders ?? []) {
+        const resolved = nextState.shaders.get(s.id);
+        if (resolved !== undefined) lastSeenShader.set(s.id, resolved);
+      }
+      for (const m of meta.materials ?? []) {
+        const resolved = nextState.materials.get(m.id);
+        if (resolved !== undefined) lastSeenMaterial.set(m.id, resolved);
       }
       for (const m of meta.multimeshes ?? []) {
         const resolved = nextState.multimeshes.get(m.id);
         if (resolved !== undefined) lastSeenMultimesh.set(m.id, resolved);
       }
-      if (isV12)
-        for (const p of meta.particles ?? []) {
-          const resolved = nextState.particles.get(p.id);
-          if (resolved !== undefined) lastSeenParticles.set(p.id, resolved);
-        }
+      for (const p of meta.particles ?? []) {
+        const resolved = nextState.particles.get(p.id);
+        if (resolved !== undefined) lastSeenParticles.set(p.id, resolved);
+      }
       Object.assign(maxIdSeen, nextMaxIdSeen);
       state = nextState;
       hintsFresh.clear();
@@ -12293,7 +11285,7 @@ export function createRecordingValidator(
     // meta.type === "end"
     const orphan = imOrphan(offset, "the end record");
     if (orphan) return orphan;
-    if (isV11 && addedSinceTransaction.length > 0) {
+    if (addedSinceTransaction.length > 0) {
       return [
         `resource-unnamed: end record at offset ${offset}: ${addedSinceTransaction.length} resource record(s) follow the last transaction (first: hash ${addedSinceTransaction[0]})`,
       ];
@@ -12343,7 +11335,6 @@ export function createRecordingValidator(
     itemMetaPending: () => imPending,
     hints: () => hints,
     checkInlineFetch: (hash: string): string | null => {
-      if (!isV11) return null;
       const nameBytes = nonVariantNameBytes(state, hash);
       if (nameBytes !== undefined && nameBytes <= inlineMaxBytes) {
         return `inline-fetch-zero: hash ${hash} is a name of the newest accepted state with payload_bytes ${nameBytes} <= inline_max_bytes ${inlineMaxBytes}`;
@@ -12373,7 +11364,7 @@ export function createRecordingValidator(
 /** Record-only golden check: decode_version, then the index's optional association. */
 export function validateTweenRecord(
   raw: RawRecord,
-  version: 17 | 18 | 19 | 24,
+  version: 24,
   options?: {
     association?: { seq: number; frame: number; t_us: number };
     grant?: boolean;
@@ -12402,10 +11393,10 @@ export function validateTweenRecord(
 /** Whole-file validation: `createRecordingValidator` over every record of `data`, in order. */
 export function validateRecording(
   data: Uint8Array,
-  version: WireVersion | null = 6,
+  version: 24 | null = 24,
   options?: RecordingValidatorOptions,
 ): string[] {
-  if (version === null) return [unknownMagic(data)];
+  if (version !== 24) return [unknownMagic(data)];
   const split = splitRecords(data, version);
   if (split.errors.length > 0) return [split.errors[0]];
   const validator = createRecordingValidator(split.records, version, options);
@@ -12424,8 +11415,6 @@ function checkPatchRules(
   prevSeq: number,
   sessionEncoding: Encoding,
   baseState: ResolvedState,
-  isV4: boolean,
-  isV5: boolean,
 ): string[] {
   if (meta.encoding === "full") {
     if (
@@ -12433,10 +11422,9 @@ function checkPatchRules(
       meta.removed_canvases.length > 0 ||
       meta.removed_items.length > 0 ||
       meta.removed_textures.length > 0 ||
-      (isV4 && (meta.removed_meshes?.length ?? 0) > 0) ||
-      (isV5 &&
-        ((meta.removed_shaders?.length ?? 0) > 0 ||
-          (meta.removed_materials?.length ?? 0) > 0)) ||
+      (meta.removed_meshes?.length ?? 0) > 0 ||
+      (meta.removed_shaders?.length ?? 0) > 0 ||
+      (meta.removed_materials?.length ?? 0) > 0 ||
       (meta.removed_multimeshes?.length ?? 0) > 0 ||
       (meta.removed_particles?.length ?? 0) > 0 ||
       (meta.removed_viewports?.length ?? 0) > 0
@@ -12526,71 +11514,67 @@ function checkPatchRules(
       ];
     }
   }
-  if (isV4) {
-    const removedMeshSet = new Set<number>();
-    for (const id of meta.removed_meshes ?? []) {
-      if (removedMeshSet.has(id)) {
-        return [
-          `patch-removed: record at offset ${offset}: mesh ${id} is removed twice`,
-        ];
-      }
-      removedMeshSet.add(id);
-      if (!baseState.meshes.has(id)) {
-        return [
-          `patch-removed: record at offset ${offset}: removed mesh ${id} is absent from the base`,
-        ];
-      }
+  const removedMeshSet = new Set<number>();
+  for (const id of meta.removed_meshes ?? []) {
+    if (removedMeshSet.has(id)) {
+      return [
+        `patch-removed: record at offset ${offset}: mesh ${id} is removed twice`,
+      ];
     }
-    for (const m of meta.meshes ?? []) {
-      if (removedMeshSet.has(m.id)) {
-        return [
-          `patch-removed: record at offset ${offset}: mesh ${m.id} is both removed and present`,
-        ];
-      }
+    removedMeshSet.add(id);
+    if (!baseState.meshes.has(id)) {
+      return [
+        `patch-removed: record at offset ${offset}: removed mesh ${id} is absent from the base`,
+      ];
     }
   }
-  if (isV5) {
-    const removedShaderSet = new Set<number>();
-    for (const id of meta.removed_shaders ?? []) {
-      if (removedShaderSet.has(id)) {
-        return [
-          `patch-removed: record at offset ${offset}: shader ${id} is removed twice`,
-        ];
-      }
-      removedShaderSet.add(id);
-      if (!baseState.shaders.has(id)) {
-        return [
-          `patch-removed: record at offset ${offset}: removed shader ${id} is absent from the base`,
-        ];
-      }
+  for (const m of meta.meshes ?? []) {
+    if (removedMeshSet.has(m.id)) {
+      return [
+        `patch-removed: record at offset ${offset}: mesh ${m.id} is both removed and present`,
+      ];
     }
-    for (const s of meta.shaders ?? []) {
-      if (removedShaderSet.has(s.id)) {
-        return [
-          `patch-removed: record at offset ${offset}: shader ${s.id} is both removed and present`,
-        ];
-      }
+  }
+  const removedShaderSet = new Set<number>();
+  for (const id of meta.removed_shaders ?? []) {
+    if (removedShaderSet.has(id)) {
+      return [
+        `patch-removed: record at offset ${offset}: shader ${id} is removed twice`,
+      ];
     }
-    const removedMaterialSet = new Set<number>();
-    for (const id of meta.removed_materials ?? []) {
-      if (removedMaterialSet.has(id)) {
-        return [
-          `patch-removed: record at offset ${offset}: material ${id} is removed twice`,
-        ];
-      }
-      removedMaterialSet.add(id);
-      if (!baseState.materials.has(id)) {
-        return [
-          `patch-removed: record at offset ${offset}: removed material ${id} is absent from the base`,
-        ];
-      }
+    removedShaderSet.add(id);
+    if (!baseState.shaders.has(id)) {
+      return [
+        `patch-removed: record at offset ${offset}: removed shader ${id} is absent from the base`,
+      ];
     }
-    for (const m of meta.materials ?? []) {
-      if (removedMaterialSet.has(m.id)) {
-        return [
-          `patch-removed: record at offset ${offset}: material ${m.id} is both removed and present`,
-        ];
-      }
+  }
+  for (const s of meta.shaders ?? []) {
+    if (removedShaderSet.has(s.id)) {
+      return [
+        `patch-removed: record at offset ${offset}: shader ${s.id} is both removed and present`,
+      ];
+    }
+  }
+  const removedMaterialSet = new Set<number>();
+  for (const id of meta.removed_materials ?? []) {
+    if (removedMaterialSet.has(id)) {
+      return [
+        `patch-removed: record at offset ${offset}: material ${id} is removed twice`,
+      ];
+    }
+    removedMaterialSet.add(id);
+    if (!baseState.materials.has(id)) {
+      return [
+        `patch-removed: record at offset ${offset}: removed material ${id} is absent from the base`,
+      ];
+    }
+  }
+  for (const m of meta.materials ?? []) {
+    if (removedMaterialSet.has(m.id)) {
+      return [
+        `patch-removed: record at offset ${offset}: material ${m.id} is both removed and present`,
+      ];
     }
   }
 
@@ -12616,7 +11600,7 @@ function checkPatchRules(
       ];
     }
   }
-  // render-stream-12.md "Particles table": removed_particles are ids of the base table, never
+  // render-stream.md "Particles": removed_particles are ids of the base table, never
   // also in particles.
   const removedParticlesSet = new Set<number>();
   for (const id of meta.removed_particles ?? []) {
@@ -12634,7 +11618,7 @@ function checkPatchRules(
       ];
     }
   }
-  // render-stream-16.md "Patches": removed_viewports are ids of the base table, never also in
+  // removed_viewports are ids of the base table, never also in
   // viewports.
   const removedViewportSet = new Set<number>();
   for (const id of meta.removed_viewports ?? []) {
@@ -12713,7 +11697,7 @@ export interface ResolvedTransaction {
     /** new at /12 (PM5, "Resolved form"): present only when the particles table is non-empty,
      * right after "multimeshes". */
     particles?: ResolvedParticles[];
-    /** new at /16 (render-stream-16.md "Forms"): present only when the viewport table is
+    /** new at /16: present only when the viewport table is
      * non-empty, right after "particles". */
     viewports?: ResolvedViewport[];
   };
@@ -12724,12 +11708,12 @@ export interface ResolvedResource {
   bytes: number;
   record_index: number;
   /** The seq of the transaction the record
-   * precedes, since a hash may be carried more than once (render-stream-11.md decision 2). */
+   * precedes, since a hash may be carried more than once. */
   before_seq?: number;
 }
 
 export interface ResolvedRecording {
-  schema: `render-stream-${WireVersion}-resolved/1`;
+  schema: "render-stream-24-resolved/1";
   session_id: string;
   stream_id: string;
   transactions: ResolvedTransaction[];
@@ -12738,22 +11722,17 @@ export interface ResolvedRecording {
 
 export function resolveRecording(
   data: Uint8Array,
-  version: WireVersion | null = 6,
+  version: 24 | null = 24,
 ): ResolvedRecording {
-  if (version === null) throw new Error(unknownMagic(data));
+  if (version !== 24) throw new Error(unknownMagic(data));
   const decoded = decodeRecording(data, version);
   const sessionRecord = decoded.records[0];
   if (sessionRecord?.meta.type !== "session")
     throw new Error("missing-session: the first record is not a session");
   const sessionMeta = sessionRecord.meta;
-  const isV11 = version === 11 || version === 12 || version >= 13;
-  // /11 reads each transaction's raw mesh_u8 block (body_sha256), which the decoded form drops;
-  // /13 its reconstructed /12 block.
-  const raws = isV11 ? splitRecords(data, version).records : [];
-  const plainRaws =
-    version >= 13
-      ? rs13PlainRecords(raws, version as PredictiveWireVersion)
-      : raws;
+  // Read the reconstructed mesh_u8 and mm_f32 bytes to resolve their body digests.
+  const raws = splitRecords(data, version).records;
+  const plainRaws = rs13PlainRecords(raws);
 
   let state = emptyResolvedState();
   const transactions: ResolvedTransaction[] = [];
@@ -12771,19 +11750,17 @@ export function resolveRecording(
     if (meta.type === "resource") {
       const entry = { hash: meta.hash, bytes: meta.bytes, record_index: i };
       resources.push(entry);
-      if (isV11) pendingResources.push(entry);
+      pendingResources.push(entry);
       continue;
     }
-    if (version === 24) {
-      if (meta.type === "item_meta") pendingItemMeta = meta;
-      if (meta.type === "flipbook") pendingFlipbook = meta.events;
-      if (meta.type === "tween") {
-        pendingTween = {
-          events: meta.events,
-          poses: meta.poses,
-          values: (record.blocks[0] as number[] | undefined) ?? [],
-        };
-      }
+    if (meta.type === "item_meta") pendingItemMeta = meta;
+    if (meta.type === "flipbook") pendingFlipbook = meta.events;
+    if (meta.type === "tween") {
+      pendingTween = {
+        events: meta.events,
+        poses: meta.poses,
+        values: (record.blocks[0] as number[] | undefined) ?? [],
+      };
     }
     if (meta.type !== "transaction") continue;
     for (const entry of pendingResources.splice(0)) entry.before_seq = meta.seq;
@@ -12791,17 +11768,17 @@ export function resolveRecording(
       state,
       meta,
       record.blocks as number[][],
-      isV11 ? rawRecordBlock(plainRaws[i], 7) : undefined,
-      isV11 ? rawRecordBlock(plainRaws[i], 8) : undefined,
+      rawRecordBlock(plainRaws[i], 7),
+      rawRecordBlock(plainRaws[i], 8),
     );
-    // render-stream-11.md "Patched unsupported": a patch's null resolves to the base's list.
+    // a patch's null resolves to the base's list.
     if (meta.unsupported !== null) unsupported = meta.unsupported;
-    if (version === 24) applyItemMeta(itemMeta, pendingItemMeta, meta);
+    applyItemMeta(itemMeta, pendingItemMeta, meta);
     transactions.push({
       seq: meta.seq,
       frame: meta.frame,
       encoding: meta.encoding,
-      ...(version === 24 && meta.t_us !== undefined ? { t_us: meta.t_us } : {}),
+      ...(meta.t_us !== undefined ? { t_us: meta.t_us } : {}),
       ...(pendingFlipbook === undefined ? {} : { flipbook: pendingFlipbook }),
       ...(pendingTween === undefined ? {} : { tween: pendingTween }),
       ...(itemMeta.grant === null
@@ -12835,13 +11812,11 @@ export function resolveRecording(
         canvases: sortedResolvedCanvases(state),
         items: internItems(sortedResolvedItems(state), lastItems),
         textures: sortedResolvedTextures(state),
-        ...(version >= 4 ? { meshes: sortedResolvedMeshes(state) } : {}),
-        ...(version >= 5
-          ? {
-              shaders: sortedResolvedShaders(state),
-              materials: sortedResolvedMaterials(state),
-            }
-          : {}),
+        ...{ meshes: sortedResolvedMeshes(state) },
+        ...{
+          shaders: sortedResolvedShaders(state),
+          materials: sortedResolvedMaterials(state),
+        },
         ...(state.multimeshes.size > 0
           ? { multimeshes: sortedResolvedMultimeshes(state) }
           : {}),
@@ -12858,7 +11833,7 @@ export function resolveRecording(
     pendingTween = undefined;
   }
   return {
-    schema: `render-stream-${version}-resolved/1`,
+    schema: "render-stream-24-resolved/1",
     session_id: sessionMeta.session_id,
     stream_id: sessionMeta.stream.stream_id,
     transactions,

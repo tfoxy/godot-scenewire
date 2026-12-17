@@ -300,7 +300,7 @@ void test_vectors_and_matrices() {
     check(d.type == "vector3i" && d.f.size() == 3 && d.f[1] == -2.0, "vector3i round-trips");
   }
   {
-    // Columns in order, x then y each (render-stream-0.md's Xform order, D8).
+    // Columns in order, x then y each.
     const grc::Transform2D value{{{1.0f, 2.0f}, {3.0f, 4.0f}, {5.0f, 6.0f}}};
     FakeVariant v = make_scalar(GDEXTENSION_VARIANT_TYPE_TRANSFORM2D, value);
     const grc::rs::DecodedParam d = grc::rs::decode_variant(&v);

@@ -73,11 +73,11 @@ pub struct Options {
     /// Verify a resource record's payload against its declared hash (`resource-hash`). `false` is
     /// the `skip-payload-hash` sabotage only.
     pub verify_payload_hashes: bool,
-    /// /11 sabotage `early-prune` (render-stream-11.md decision 10): prune C to the base state's
+    /// /11 sabotage `early-prune`: prune C to the base state's
     /// names when a transaction arrives, before resolving and checking it. `false` always, except
     /// in the sabotage.
     pub early_prune: bool,
-    /// /13 decoder sabotage `no-predict-reset` (render-stream-13.md "Sabotages"): a full does not
+    /// /13 decoder sabotage `no-predict-reset`: a full does not
     /// reset the prediction history (it is un-predicted against H1 and H2 like a patch). `false`
     /// always, except in the sabotage.
     pub no_predict_reset: bool,
@@ -211,7 +211,7 @@ fn rs_method(cmd: &Command) -> Option<u8> {
 struct TexIdx {
     status: EntryStatus,
     diffuse: Option<Id>,
-    /// /16: a proxy entry's `target` (render-stream-16.md "Texture kinds").
+    /// /16: a proxy entry's `target` (render-stream.md "Non-root viewports").
     target: Option<Id>,
     /// The texture makes a tex-bearing command derive `unsupported-texture` (it is unsupported, or
     /// a canvas texture whose diffuse is).
@@ -541,7 +541,7 @@ impl Carried {
     }
 }
 
-/// /11: how often the resolved state names a hash (render-stream-11.md "Definitions"): `all`
+/// /11: how often the resolved state names a hash: `all`
 /// counts names(S), `required` the non-variant names with `payload_bytes <= inline_max_bytes`.
 #[derive(Clone, Copy, Default, Debug)]
 struct NameRc {
@@ -599,7 +599,7 @@ fn shader_names(s: &Shader, inline_max: i64, f: &mut impl FnMut(Hash, bool)) {
     }
 }
 
-/// names(S) in **table order** (render-stream-11.md decision 2): textures by id (each texture's
+/// names(S) in **table order**: textures by id (each texture's
 /// `hash`, then its variants in list order), then meshes by id (static surfaces in order), then
 /// shaders by id, each hash at its first occurrence. The records a /11 host sends before a target
 /// T on a connection whose previous transaction was B are this list of T minus inline(B).
@@ -663,7 +663,7 @@ fn mm_floats_equal(a: &Multimesh, b: &Multimesh) -> bool {
     aabb && a.buffer_sha256 == b.buffer_sha256
 }
 
-/// /12: the JSON fields of a particles entry other than `f` (render-stream-12.md "`version`"),
+/// /12: the JSON fields of a particles entry other than `f`,
 /// for `particles-version`'s pre-resolve half.
 fn pt_fields_equal(a: &Particles, b: &meta::ParticlesMeta) -> bool {
     a.origin == b.origin
@@ -775,7 +775,7 @@ pub struct Validator {
     /// Per tx entry: it was absent from the previous state (canvases, items, textures, meshes,
     /// shaders, materials).
     was_new: [Vec<bool>; 6],
-    // ---- /11 (render-stream-11.md "Resource retention"); empty below /11.
+    // ---- /11 (render-stream.md "Resource record"); empty below /11.
     /// Reference counts of names(S) for the newest accepted state, updated from each delta.
     names: HashMap<Hash, NameRc>,
     /// The resource records accepted since the previous transaction (`resource-unnamed`).
@@ -794,7 +794,7 @@ pub struct Validator {
     mm_op_declared: bool,
     /// PM5: the last transaction's `particle_emits`, in list order, with their floats.
     pt_emits: Vec<ParticleEmit>,
-    /// render-stream-12.md "Session record": the session's `features.ops` lists `add_particles`.
+    /// render-stream.md "Session record": the session's `features.ops` lists `add_particles`.
     pt_op_declared: bool,
     /// `content-version-stable` (WB): the first patch item whose commands equal the base's under
     /// a moved `content_version`, found while resolving.
@@ -807,7 +807,7 @@ pub struct Validator {
     motion_geometry: Vec<(Id, Vec<Hash>, bool)>,
     /// With `motion`, the payload sets each static mesh showed recently (flipbook frames).
     motion_frames: crate::motion::MeshFrames,
-    // ---- /13 (render-stream-13.md "As built (W13a)"); unused below /13.
+    // ---- /13; unused below /13.
     /// The prediction history (H1, H2), advanced by each accepted transaction.
     history: crate::predict::History,
     pred_scratch: crate::predict::Scratch,
@@ -825,14 +825,14 @@ pub struct Validator {
     tween_registry: crate::tweens::Registry,
     tween_time: Option<i64>,
     flipbooks: Option<Box<crate::flipbooks::Validation>>,
-    // ---- /15 (render-stream-15.md "Resource hints"); empty below /15.
+    // ---- /15 (render-stream.md "Resource hint and unhint records"); empty below /15.
     /// The hints in effect: hinted and not unhinted since.
     hints: HashMap<Hash, Box<ResourceHint>>,
     /// Hashes hinted since the last accepted transaction, which `hint-meta` checks against the
     /// whole resolved state at the next one (the entries it touches are checked against every
     /// hint).
     hints_fresh: Vec<Hash>,
-    // ---- /16 (render-stream-16.md); unused below /16.
+    // ---- /16; unused below /16.
     /// The session's `viewports` is `on`.
     viewports_on: bool,
     /// The largest viewport id seen (`id-reused`).
@@ -880,7 +880,7 @@ fn variants_equal(a: &[TextureVariant], b: &[TextureVariant]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| variant_equal(x, y))
 }
 
-/// render-stream-9.md: at an equal version `variants` may grow --
+/// at an equal version `variants` may grow --
 /// every earlier variant stays identical and more may appear -- and nothing else changes.
 fn variants_only_grew(prev: &Texture, cur: &Texture) -> bool {
     prev.status != EntryStatus::Freed
@@ -1027,7 +1027,7 @@ fn texture_entry_error(t: &Texture) -> Option<&'static str> {
         && t.height == 0
         && !t.mipmaps
         && t.payload_bytes == 0;
-    // render-stream-15.md "Size override": present exactly on an ok image whose logical size
+    // render-stream.md "Textures and variants": present exactly on an ok image whose logical size
     // differs from the payload's.
     if let Some([w, h]) = t.size_override {
         if t.kind != Image || t.status != Ok {
@@ -1037,7 +1037,7 @@ fn texture_entry_error(t: &Texture) -> Option<&'static str> {
             return Some("\"size_override\" equals the payload's width and height");
         }
     }
-    // render-stream-16.md "Texture kinds": `proxy-unresolved` only on an unsupported proxy.
+    // render-stream.md "Non-root viewports": `proxy-unresolved` only on an unsupported proxy.
     if t.reason == Some("proxy-unresolved") && !(t.kind == Proxy && t.status == Unsupported) {
         return Some("reason \"proxy-unresolved\" needs an \"unsupported\" proxy entry");
     }
@@ -1406,7 +1406,7 @@ fn walk_eff(st: &ResolvedState, id: Id) -> Option<Id> {
     st.items.get(&cur).and_then(|i| i.material)
 }
 
-/// render-stream-16.md "Derived `unsupported-texture`": a reference to an `ok` proxy reads as a
+/// a reference to an `ok` proxy reads as a
 /// reference to its `target`, once (no proxy exists below /16, so this is the entry itself there).
 fn hop<'a>(st: &'a ResolvedState, t: &'a Texture) -> Option<&'a Texture> {
     match (t.kind, t.status, t.target) {
@@ -2027,7 +2027,7 @@ impl Validator {
         })
     }
 
-    /// /15: the hint in effect for `hash` (render-stream-15.md "Resource hints"), if any.
+    /// /15: the hint in effect for `hash` (render-stream.md "Resource hint and unhint records"), if any.
     pub fn loading_preview(&self) -> Option<&meta::LoadingPreview> {
         self.preview.as_ref()
     }
@@ -2212,7 +2212,7 @@ impl Validator {
     pub fn multimesh_buffers(&self) -> &[MmBufferRef] {
         &self.mm_buffers
     }
-    /// /12 (PM5, render-stream-12.md "Receivers"): the last accepted transaction's
+    /// /12 (PM5): the last accepted transaction's
     /// `particle_emits`, in list order, with their floats. A receiver applies each emitter's
     /// configuration, then a restart if `restarts` moved, then these. Empty after a resource or
     /// end record, and below /12.
@@ -2220,7 +2220,7 @@ impl Validator {
         &self.pt_emits
     }
 
-    /// /13 (render-stream-13.md "As built (W13a)"): the last accepted transaction as its /12
+    /// /13: the last accepted transaction as its /12
     /// record: the meta without `predict_check`, the three predicted blocks reconstructed. Every
     /// byte range this validator reports for that transaction ([`Validator::dynamic_bodies`],
     /// [`Validator::multimesh_buffers`]) indexes this record, not the /13 one `accept` was given,
@@ -2247,7 +2247,7 @@ impl Validator {
         &self.history
     }
 
-    /// render-stream-11.md decision 9, `inline-fetch-zero`: may a /11 receiver GET `hash` over
+    /// `inline-fetch-zero`: may a /11 receiver GET `hash` over
     /// HTTP now? Refused when `hash` is a non-variant name of the newest accepted state, or is in
     /// C, with `payload_bytes <= inline_max_bytes` (such a hash always arrives inline). Below /11
     /// every fetch is allowed.
@@ -2275,7 +2275,7 @@ impl Validator {
         Ok(())
     }
 
-    /// W11c receiver sabotage `no-prune` (render-stream-11.md, the W11c row): this receiver keeps
+    /// W11c receiver sabotage `no-prune` (the W11c row): this receiver keeps
     /// C lifelong at /11, as a /10 receiver does, so a hash that returns is refused
     /// `resource-duplicate` when the host re-carries it. names(S) and [`Validator::released`] are
     /// kept as usual; [`Validator::pruned`] stays empty.
@@ -2295,7 +2295,7 @@ impl Validator {
         self.skip_body_digests = on;
     }
 
-    /// W11d (render-stream-11.md "As built (W11d)"): the transport skipped one or more
+    /// W11d: the transport skipped one or more
     /// transactions (W11t's `coding` resync: a based message whose base is missing or that does
     /// not decode, and every based one after it until the full transaction the resync forces).
     /// The records that preceded them were accepted, but the states they named never were, so
@@ -2585,7 +2585,7 @@ impl Validator {
         Ok(Accepted::Resource { hash: r.hash })
     }
 
-    /// /15 `resource_hint` (render-stream-15.md "Invariants and codes"): `hint-inline`, then
+    /// /15 `resource_hint` (render-stream.md "Resource hint and unhint records"): `hint-inline`, then
     /// `hint-duplicate`. No `seq`, no credit, not a resource record: it counts only in
     /// `bytes_total` and `max_record_bytes`.
     fn accept_hint(
@@ -3113,7 +3113,7 @@ impl Validator {
                 "an add_multimesh command in a session whose features.ops lacks \"add_multimesh\"".into(),
             ));
         }
-        // render-stream-12.md "Session record": the particles keys, `particle_emits`, `pt_f32` and
+        // render-stream.md "Session record": the particles keys, `particle_emits`, `pt_f32` and
         // add_particles need a session whose features.ops lists add_particles.
         if !self.pt_op_declared {
             let what = if !tx.particles.is_empty() {
@@ -3135,7 +3135,7 @@ impl Validator {
                 )));
             }
         }
-        // render-stream-16.md "Session: `viewports`": under "off" or "unavailable" every /16
+        // render-stream.md "Session record": under "off" or "unavailable" every /16
         // addition is unknown.
         if !self.viewports_on {
             let what = if !tx.removed_viewports.is_empty() {
@@ -3212,7 +3212,7 @@ impl Validator {
         ordering("particles", &mut tx.particles.iter().map(|c| c.id as i64))?;
         ascending("removed_particles", &tx.removed_particles)?;
         // /16: `removed_viewports` as the other removed lists; the order of `viewports` is
-        // `viewport-entry`'s (render-stream-16.md "Codes").
+        // `viewport-entry`'s.
         ascending("removed_viewports", &tx.removed_viewports)?;
         // W11d: after a transport skip ([`Validator::transport_skip`]) the next transaction is
         // the full one the resync forces, at any later seq.
@@ -3321,7 +3321,7 @@ impl Validator {
                 }
             }
         }
-        // P3-TM (render-stream-10.md "Shader time"): the host's shader time is param_f64's last
+        // P3-TM (render-stream.md "Transaction record"): the host's shader time is param_f64's last
         // float, after the materials' and the items' instance parameters.
         if let Some(f) = tx.shader_time_f {
             if f != param_floats {
@@ -3332,7 +3332,7 @@ impl Validator {
             }
             param_floats += 1;
         }
-        // backbuffer-offset (render-stream-10.md "Transaction blocks").
+        // backbuffer-offset (render-stream.md "Transaction blocks").
         let mut backbuffer_floats = 0u64;
         for it in &tx.items {
             let slots = [
@@ -3405,7 +3405,7 @@ impl Validator {
         Ok(())
     }
 
-    /// /11 (render-stream-11.md "Dynamic mesh surfaces", decision 4): per mesh entry
+    /// /11 (render-stream.md "Meshes", decision 4): per mesh entry
     /// `mesh-dynamic`, then `mesh-u8-offset` over the entries and `mesh_u8`'s count, then
     /// `payload-size` on each body; then `mm-offset` (decision 3: no multimesh entry claims a
     /// float until PM1). Runs against the base state (before resolving).
@@ -3521,7 +3521,7 @@ impl Validator {
         Ok(())
     }
 
-    /// /11 (render-stream-11.md "As built (PM1)" rules 2-5): per multimesh entry
+    /// /11: per multimesh entry
     /// `multimesh-entry` (its shape, then the `buffer_f` rule), then `multimesh-version` (the JSON
     /// fields against the entry the last transaction carrying it resolved to), then `mm-offset`
     /// over the entries and `mm_f32`'s count. Runs against the base state (before resolving),
@@ -3661,7 +3661,7 @@ impl Validator {
     }
 
     /// `checkPatchRules`.
-    /// /12 (render-stream-12.md "Validators: rule changes"): per particles entry
+    /// /12: per particles entry
     /// `particles-entry` (shape), then `particles-version` (the JSON fields against the entry the
     /// last transaction carrying it resolved to), then `particle-emits` over the emit list, then
     /// `pt-offset` over the entries, the emits and `pt_f32`'s count. Runs against the base state
@@ -4343,7 +4343,7 @@ impl Validator {
         }
         for m in &tx.meshes {
             let custom_aabb = m.f.map(|f| mesh_f32.arr(f as usize)).unwrap_or([0.0; 6]);
-            // /11 (render-stream-11.md "Resolution"): a dynamic surface carries its body's
+            // /11: a dynamic surface carries its body's
             // digest; a non-null `u8` replaces every body, a null one keeps the base's.
             let dynamic =
                 m.status == EntryStatus::Ok && m.surfaces.iter().any(|s| s.hash.is_none());
@@ -4415,7 +4415,7 @@ impl Validator {
             undo.push(Undo::Shader(s.id, prev));
             d.shaders.push(s.id);
         }
-        // PM1 (render-stream-11.md "As built (PM1)" rule 10): an `ok` entry's buffer digest comes
+        // PM1: an `ok` entry's buffer digest comes
         // from `mm_f32` when `buffer_f` is non-null, else from the base entry (rule 3 guarantees
         // it is `ok` with the same shape); `custom_aabb` is null only on `freed`.
         {
@@ -4465,7 +4465,7 @@ impl Validator {
                 d.multimeshes.push(m.id);
             }
         }
-        // PM5 (render-stream-12.md "Particles table", "The emit list"): every listed `ok` or
+        // PM5 (render-stream.md "Particles"): every listed `ok` or
         // `unsupported` entry carries its floats at `f` in `pt_f32`; `freed` carries none. The emit
         // list is the transaction's, kept for [`Validator::particle_emits`].
         {
@@ -4517,7 +4517,7 @@ impl Validator {
                     .push(ParticleEmit::from_wire(e.particles, e.restarts, e.flags, &f));
             }
         }
-        // render-stream-16.md "The viewport table": a carried set (each listed entry replaces or
+        // render-stream.md "Non-root viewports": a carried set (each listed entry replaces or
         // inserts), its floats at `f` in `viewport_f32`. Offsets are judged after resolving
         // (`viewport-offset`), so a float past the block reads 0 here.
         self.viewport_new.clear();
@@ -5339,7 +5339,7 @@ impl Validator {
         self.pruned.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     }
 
-    /// P3-TM (render-stream-10.md "Shader time"; `shader-time`): a /10 transaction carries
+    /// P3-TM (render-stream.md "Transaction record"; `shader-time`): a /10 transaction carries
     /// `shader_time` exactly when its resolved state holds an `ok` shader whose `uses` names
     /// `time`.
     fn check_shader_time(&self, offset: usize) -> Result<(), Error> {
@@ -5359,7 +5359,7 @@ impl Validator {
         Ok(())
     }
 
-    /// `checkDeliveryInvariants` (render-stream-9.md "Texture entries"; `delivery-entry`): variants
+    /// `checkDeliveryInvariants` (render-stream.md "Textures and variants"; `delivery-entry`): variants
     /// sit only on an ok image; they are sorted by encoding with at most one each; every one is an
     /// encoding the session's mode offers; a `block` variant carries a block format and null
     /// params; a Basis variant carries null format and params that start with the session's
@@ -5446,7 +5446,7 @@ impl Validator {
         Ok(())
     }
 
-    /// `checkAdoptionInvariants` (render-stream-8.md "Resource tables"; `adoption-entry`,
+    /// `checkAdoptionInvariants` (`adoption-entry`,
     /// `decode-entry`), over what the transaction carries: an "adopted" origin on any canvas, item,
     /// texture, mesh, shader or material needs a session that declares `adoption`, and a texture's
     /// `source_format` is non-null only on an "ok" image whose payload format differs from it, in
@@ -5505,7 +5505,7 @@ impl Validator {
                 }
             }
         }
-        // render-stream-16.md "Texture kinds": an adopted viewport or proxy entry holds no bytes
+        // render-stream.md "Non-root viewports": an adopted viewport or proxy entry holds no bytes
         // to distrust, so its adopted_content is "current".
         for t in &tx.textures {
             if matches!(t.kind, TextureKind::Viewport | TextureKind::Proxy)
@@ -5784,7 +5784,7 @@ impl Validator {
             ));
         }
         let mut bad: Vec<Id> = Vec::new();
-        // render-stream-16.md "Texture kinds": at /16 a diffuse may also name a viewport or a
+        // render-stream.md "Non-root viewports": at /16 a diffuse may also name a viewport or a
         // proxy entry (neither kind exists below /16).
         let diffuse_ok = |t: Id| {
             st.textures.get(&t).is_some_and(|x| {
@@ -5854,7 +5854,7 @@ impl Validator {
                 format!("{w}: item {i}'s add_mesh names mesh {m}, which has no entry"),
             ));
         }
-        // multimesh-ref (/11, render-stream-11.md "As built (PM1)" rule 6).
+        // multimesh-ref (/11).
         {
             let mut bad: Vec<Id> = Vec::new();
             for &(i, cmds_changed) in &d.items {
@@ -5903,7 +5903,7 @@ impl Validator {
                 ));
             }
         }
-        // particles-ref (/12, render-stream-12.md "References"): every add_particles names a
+        // particles-ref (/12): every add_particles names a
         // resolved particles entry (any status); every entry's process material, draw passes and
         // subemitter name resolved entries.
         {
@@ -6016,7 +6016,7 @@ impl Validator {
                         "extra-canvas entry (op {op}) is never valid at /6 (a canvas attached to the root viewport is supported)"
                     )));
                 }
-                // render-stream-16.md "Session-level unsupported reasons": each `viewport-*`
+                // render-stream.md "Session record": each `viewport-*`
                 // reason has one op; under "viewports":"on" a non-root viewport is captured, so
                 // `non-root-viewport` never occurs.
                 let viewport_op = match reason {
@@ -6314,7 +6314,7 @@ impl Validator {
                 }
             }
         }
-        // PM5: the floats' half of `particles-version` (render-stream-12.md "`version`"): at an
+        // PM5: the floats' half of `particles-version`: at an
         // unmoved version every float is the earlier entry's, by bit pattern.
         for p in &tx.particles {
             if let Some(q) = self.last_particles.get(&p.id) {
@@ -6412,7 +6412,7 @@ impl Validator {
                 }
                 Some(_) => {}
             }
-            // render-stream-9.md: a variant's payload, when this stream carries it, has the
+            // a variant's payload, when this stream carries it, has the
             // entry's shape. Variants are never required to arrive as resource records.
             for v in &t.variants {
                 let Some(carried) = self.carried.get(&v.hash) else {
@@ -6547,7 +6547,7 @@ impl Validator {
         Ok(())
     }
 
-    /// /16 (render-stream-16.md "Codes"), after /15's rules: `viewport-offset` over the listed
+    /// /16, after /15's rules: `viewport-offset` over the listed
     /// entries and `viewport_f32`, then on the resolved state `viewport-entry`,
     /// `viewport-parent-cycle`, the viewport half of `texture-ref` and `proxy-target`. The
     /// whole-state rules run when the transaction touched a viewport, a texture or a canvas (an
@@ -6767,7 +6767,7 @@ impl Validator {
         check(self, 3, "mesh", offset, tx.meshes.iter().map(|c| c.id))?;
         check(self, 4, "shader", offset, tx.shaders.iter().map(|c| c.id))?;
         check(self, 5, "material", offset, tx.materials.iter().map(|c| c.id))?;
-        // render-stream-16.md "Viewport entry": viewport ids, likewise. An entry with a wrong value
+        // render-stream.md "Non-root viewports": viewport ids, likewise. An entry with a wrong value
         // (a bad id included) is viewport-entry's, reported later, never id-reused.
         for (j, vp) in tx.viewports.iter().enumerate() {
             if vp.bad.is_none()

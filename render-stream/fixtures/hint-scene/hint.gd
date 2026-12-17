@@ -1,5 +1,5 @@
 extends Node
-## Gate 8 g8hint fixture (render-stream-15.md "Resource hints" and "Size override"). One Node2D
+## Gate 8 g8hint fixture (render-stream.md "Resource hint and unhint records"). One Node2D
 ## (`Board`) draws every texture once it is shown; until then a texture exists undrawn. The capture
 ## arms late (GRC_ARM_DEFER_FRAMES=K-1, GRC_ADOPT=arm), so the pre-arm textures reach the host's
 ## late-arm warm pass and the armed ones its create path. K = RS_FIXTURE_ARM_FRAME (default 10).

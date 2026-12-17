@@ -544,7 +544,7 @@ function withSubwindow(
 // ------------------------------------------------------------------------------- vpEquivalence
 function recording(states: [number, State][]): ResolvedRecording {
   return {
-    schema: "render-stream-16-resolved/1",
+    schema: "render-stream-24-resolved/1",
     session_id: "0".repeat(32),
     stream_id: "1".repeat(32),
     transactions: states.map(([frame, state], i) => ({

@@ -1,5 +1,5 @@
 extends Node
-## Gate 8 multimesh fixture (PM1, render-stream-11.md "As built (PM1)", README.md). Eleven cells, each
+## Gate 8 multimesh fixture (PM1, README.md). Eleven cells, each
 ## multimesh with its own instance count (the checker finds a cell's multimesh in the hook log by
 ## its last allocation's count; CPUParticles2D's constructor first allocates 8, so no cell uses 8):
 ##

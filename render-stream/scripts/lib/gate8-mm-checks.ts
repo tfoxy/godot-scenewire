@@ -1,4 +1,4 @@
-// Gate 8 g8mm checks (PM1, protocol/render-stream-11.md "As built (PM1): decisions"; the fixture is
+// Gate 8 g8mm checks (PM1; the fixture is
 // fixtures/gate8-mm, its predictions expected.json). PM1 is the capture side only: every leg is a
 // capture, judged against its own hook log (rule 12, evidence/resources.jsonl, kind "multimesh")
 // and the fixture's own frame log (mm-frames.jsonl). Receivers are PM2's.
@@ -26,7 +26,7 @@
 //   mm-bytes                    (informational) mm_f32 bytes per transaction (mean, max) and per
 //                               frame, per honest /24 leg and sink (also in the report)
 //
-// PM2 (render-stream-11.md "As built (PM2)") adds the unarmed references and the native receiver
+// PM2 adds the unarmed references and the native receiver
 // (rs-core-capi re-issues multimesh_create/allocate_data/set_mesh/set_buffer/
 // set_visible_instances/set_custom_aabb and canvas_item_add_multimesh), judged on the shots by
 // expected.json's `pixels` cell grid:
@@ -564,7 +564,7 @@ export function traceMultimeshRecording(data: Uint8Array): MmTrace {
     if (errors.length > 0) return { ...traceFromTransactions([]), errors };
     let plain: ReturnType<typeof rs13PlainRecords>;
     try {
-      plain = rs13PlainRecords(split.records, 24);
+      plain = rs13PlainRecords(split.records);
     } catch (e) {
       return { ...traceFromTransactions([]), errors: [String(e)] };
     }

@@ -1,4 +1,4 @@
-// Gate 8 g8w11's live-coding checks (W11t, protocol/render-stream-11.md "As built (W11t)"), judged
+// Gate 8 g8w11's live-coding checks (W11t), judged
 // on the g8w11 group's /24 captures and its coding/ legs (run-gate8.sh run_g8w11_coding):
 //
 //   coding-wire            the golden-24 draw and prediction vectors and every honest g8w11 recording, coded by
@@ -205,10 +205,7 @@ function transactionsByFrame(data: Uint8Array): Map<string, string> {
   const frameOfSeq = new Map<number, number>();
   const decoder = new TextDecoder();
   let resources: Uint8Array[] = [];
-  for (const { bytes } of rs13PlainRecords(
-    splitRecords(data, 24).records,
-    24,
-  )) {
+  for (const { bytes } of rs13PlainRecords(splitRecords(data, 24).records)) {
     const metaLength = new DataView(
       bytes.buffer,
       bytes.byteOffset,

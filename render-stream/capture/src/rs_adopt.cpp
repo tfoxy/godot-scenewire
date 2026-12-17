@@ -88,7 +88,7 @@ void apply_adopted_item(Mirror &mirror, const AdoptedItem &item, AdoptSabotage s
   if (item.use_parent_material) {
     mirror.set_use_parent_material(item.rid, true, frame);
   }
-  // CG1: the back-buffer state a node set through its setters (render-stream-10.md "Capture").
+  // CG1: the back-buffer state a node set through its setters.
   if (item.canvas_group_mode != 0) {
     mirror.set_canvas_group_mode(item.rid, item.canvas_group_mode, item.clear_margin,
                                  item.fit_empty, item.fit_margin, item.blur_mipmaps, frame);
@@ -327,14 +327,14 @@ enum BindId : int {
   kParallaxLayerGetMirroring,
   kParallax2dGetRepeatSize,
   kParallax2dGetRepeatTimes,
-  // CG1 (render-stream-10.md "Capture"/"Adoption").
+  // CG1.
   kItemGetClipChildrenMode,
   kCanvasGroupGetClearMargin,
   kCanvasGroupGetFitMargin,
   kCanvasGroupIsUsingMipmaps,
   kBackBufferCopyGetCopyMode,
   kBackBufferCopyGetRect,
-  // UIT (render-stream-11.md "As built (UIT)").
+  // UIT.
   kCpuParticles2dGetUseLocalCoordinates,
   // G8r: lazy resource adoption (D6, D7).
   kRsTexture2dGet,
@@ -465,14 +465,14 @@ const BindSpec kBinds[kBindCount] = {
     {"ParallaxLayer", "get_mirroring", 3341600327LL},
     {"Parallax2D", "get_repeat_size", 3341600327LL},
     {"Parallax2D", "get_repeat_times", 3905245786LL},
-    // CG1 (render-stream-10.md "Capture"/"Adoption"), every one const.
+    // CG1, every one const.
     {"CanvasItem", "get_clip_children_mode", 3581808349LL},  // -> CanvasItem.ClipChildrenMode
     {"CanvasGroup", "get_clear_margin", 1740695150LL},       // -> float
     {"CanvasGroup", "get_fit_margin", 1740695150LL},         // -> float
     {"CanvasGroup", "is_using_mipmaps", 36873697LL},         // -> bool
     {"BackBufferCopy", "get_copy_mode", 3271169440LL},       // -> BackBufferCopy.CopyMode
     {"BackBufferCopy", "get_rect", 1639390495LL},            // -> Rect2
-    // UIT (render-stream-11.md "As built (UIT)"), const.
+    // UIT, const.
     {"CPUParticles2D", "get_use_local_coordinates", 36873697LL},  // -> bool
     // Every one read-only.
     {"RenderingServer", "texture_2d_get", 4206205781LL},          // (RID) -> Image
@@ -2881,7 +2881,7 @@ void adopt_texture_locked_out(std::uint64_t rid) {
     content = rs2::AdoptedContent::Current;  // LAR6: never updated, so the creation copy is current
     source = "registry";
   } else if (compressed) {
-    content = rs2::AdoptedContent::Current;  // never updated in place (D6, render-stream-8.md)
+    content = rs2::AdoptedContent::Current;  // never updated in place (D6)
     source = "cache";
   } else if (main) {
     RefSlot ts_holder;
@@ -5991,7 +5991,7 @@ bool predraw_pump_frame() {
   return error.error == GDEXTENSION_CALL_OK;
 }
 
-// --- PM7: pre-arm GPUParticles2D emitters (render-stream-12.md "As built (PM7)") --------------
+// --- PM7: pre-arm GPUParticles2D emitters --------------
 
 namespace {
 

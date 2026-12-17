@@ -15,9 +15,8 @@ namespace {
 
 // ----------------------------------------------------------------- bytes
 //
-// Record framing is unchanged from render-stream-0.md ("Record framing") except for the new u8
-// block type (render-stream-2.md "Record framing: the u8 block type"); these helpers extend
-// rs1_codec.cpp's.
+// These helpers encode the little-endian blocks and record lengths defined in
+// render-stream.md "Magic and framing".
 
 void append_u32le(std::string &out, std::uint32_t value) {
   out.push_back(static_cast<char>(value & 0xFF));
@@ -32,7 +31,7 @@ void append_f32le(std::string &out, float value) {
   append_u32le(out, bits);
 }
 
-// render-stream-4.md "Block type i32": little-endian two's-complement, same four-byte width as
+// render-stream.md "Magic and framing": little-endian two's-complement, same four-byte width as
 // f32/u32; the sign is just how the bytes are later interpreted.
 void append_i32le(std::string &out, std::int32_t value) {
   append_u32le(out, static_cast<std::uint32_t>(value));
@@ -44,7 +43,7 @@ void append_u64le(std::string &out, std::uint64_t value) {
   }
 }
 
-// render-stream-5.md "Block type f64": little-endian IEEE 754 binary64, 8 bytes per value.
+// render-stream.md "Magic and framing": little-endian IEEE 754 binary64, 8 bytes per value.
 void append_f64le(std::string &out, double value) {
   std::uint64_t bits = 0;
   std::memcpy(&bits, &value, sizeof(bits));
@@ -55,8 +54,7 @@ std::vector<std::uint8_t> to_bytes(const std::string &s) {
   return std::vector<std::uint8_t>(s.begin(), s.end());
 }
 
-// One block's payload, tagged by type (render-stream-2.md "Record framing: the u8 block type";
-// render-stream-4.md "Block type i32"; render-stream-5.md "Block type f64").
+// One block's payload, tagged by type (render-stream.md "Magic and framing").
 enum class BlockKind { F32, U8, I32, F64 };
 
 struct BlockPayload {
@@ -224,7 +222,7 @@ void append_blocks_descriptor(
   out += "]";
 }
 
-// render-stream-8.md "Resource tables": adopted_content is null for a created entry.
+// adopted_content is null for a created entry.
 void append_json_adopted_content(std::string &out, AdoptedContent v) {
   switch (v) {
   case AdoptedContent::None: out += "null"; return;
@@ -253,7 +251,7 @@ void append_canvas_texture(std::string &out, const TextureEntry &t) {
   out += "}";
 }
 
-// render-stream-4.md "Mesh table": appends one mesh entry's JSON, pushing its custom AABB (when
+// render-stream.md "Meshes": appends one mesh entry's JSON, pushing its custom AABB (when
 // present) onto `mesh_f32` and recording the resulting offset as "f" -- the same running-offset
 // pattern cmd_f32/"f" uses for commands, except here the stride is fixed (0 or 6 floats) rather
 // than kind-dependent.
@@ -267,7 +265,7 @@ void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<floa
   const bool dynamic = mesh.dynamic && mesh.status == MeshStatus::Ok;
   out += "{\"id\":";
   append_json_int(out, mesh.id);
-  // render-stream-8.md "Resource tables": origin may be "adopted"; adopted_content follows it.
+  // origin may be "adopted"; adopted_content follows it.
   out += ",\"origin\":";
   append_json_string(out, to_wire(mesh.origin));
   out += ",\"adopted_content\":";
@@ -379,7 +377,7 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
   append_json_optional_string(out, t.has_hash, t.hash);
   out += ",\"format\":";
   append_json_optional_string(out, t.has_format, t.format);
-  // render-stream-8.md "Resource tables": source_format, right after format.
+  // source_format, right after format.
   out += ",\"source_format\":";
   append_json_optional_string(out, t.has_source_format, t.source_format);
   out += ",\"width\":";
@@ -390,10 +388,10 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
   append_json_bool(out, t.mipmaps);
   out += ",\"payload_bytes\":";
   append_json_int(out, t.payload_bytes);
-  // render-stream-9.md "Texture entries": variants, right after payload_bytes.
+  // render-stream.md "Textures and variants": variants, right after payload_bytes.
   append_texture_variants(out, t.variants);
   if (t.size_override_w != 0) {
-    // render-stream-15.md "Size override": optional, after variants and before canvas.
+    // render-stream.md "Textures and variants": optional, after variants and before canvas.
     out += ",\"size_override\":[";
     append_json_int(out, t.size_override_w);
     out += ",";
@@ -401,7 +399,7 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
     out += "]";
   }
   if (t.kind == TextureKind::Viewport) {
-    // render-stream-16.md "Texture kinds": the kind key, after variants and before canvas.
+    // render-stream.md "Non-root viewports": the kind key, after variants and before canvas.
     out += ",\"viewport\":";
     append_json_int(out, t.viewport);
   } else if (t.kind == TextureKind::Proxy) {
@@ -416,7 +414,7 @@ void append_texture_entry(std::string &out, const TextureEntry &t) {
   out += "}";
 }
 
-// render-stream-16.md "The viewport table": one viewport entry in spec key order. Its floats go
+// render-stream.md "Non-root viewports": one viewport entry in spec key order. Its floats go
 // to `viewport_f32`: the global canvas transform (6), then 6 per `canvases` row; `f` is the
 // running float count.
 void append_viewport_entry(std::string &out, const ViewportEntry &v,
@@ -489,7 +487,7 @@ void append_viewport_entry(std::string &out, const ViewportEntry &v,
   }
 }
 
-// render-stream-5.md "Material table": appends one <param> object, pushing its floats onto
+// render-stream.md "Shaders and materials": appends one <param> object, pushing its floats onto
 // `param_f64` and recording the resulting offset as "f" -- the same running-offset pattern
 // cmd_f32/mesh_f32 use, but over param_f64 and across BOTH materials (table order) and items
 // (item order), since "f" is one running offset shared by the whole transaction
@@ -512,7 +510,7 @@ void append_param_entry(std::string &out, const Param &p, std::vector<double> &p
   param_f64.insert(param_f64.end(), p.floats.begin(), p.floats.end());
 }
 
-// render-stream-5.md "Shader table".
+// render-stream.md "Shaders and materials".
 void append_shader_entry(std::string &out, const ShaderEntry &s) {
   out += "{\"id\":";
   append_json_int(out, s.id);
@@ -628,7 +626,7 @@ void append_shader_entry(std::string &out, const ShaderEntry &s) {
   out += "]}";
 }
 
-// render-stream-5.md "Material table".
+// render-stream.md "Shaders and materials".
 void append_material_entry(std::string &out, const MaterialEntry &m, std::vector<double> &param_f64) {
   out += "{\"id\":";
   append_json_int(out, m.id);
@@ -660,7 +658,7 @@ void append_material_entry(std::string &out, const MaterialEntry &m, std::vector
   out += "]}";
 }
 
-// render-stream-10.md "Item": the two back-buffer keys, right after instance_params, each a
+// render-stream.md "Canvases and items": the two back-buffer keys, right after instance_params, each a
 // non-null object claiming its floats from `backbuffer_f32` at the running offset "f".
 void append_backbuffer_state(std::string &out, const ItemState &item,
                              std::vector<float> &backbuffer_f32) {
@@ -693,8 +691,8 @@ void append_backbuffer_state(std::string &out, const ItemState &item,
 }
 
 // The JSON array of an item's commands, with their floats appended to `cmd_f32` and (/4) their
-// indices to `cmd_i32`, the running offsets taken from those blocks' sizes (render-stream-1.md
-// "Commands"; the same at every version). W11b: also what command_list_digest() hashes.
+// indices to `cmd_i32`. Offsets are taken from those blocks' current sizes.
+// This is the layout command_list_digest() hashes.
 void append_commands(std::string &items_json, const std::vector<Command> &commands,
                      std::vector<float> &cmd_f32, std::vector<std::int32_t> &cmd_i32) {
   items_json += "[";
@@ -749,7 +747,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       cmd_f32.insert(cmd_f32.end(), command.modulate.begin(), command.modulate.end());
       break;
     case CommandKind::AddMsdfTextureRectRegion:
-      // render-stream-3.md "Command": 14 floats (rect 4, src 4, modulate 4, px_range, scale).
+      // render-stream.md "Draw commands": 14 floats (rect 4, src 4, modulate 4, px_range, scale).
       items_json += "{\"op\":\"add_msdf_texture_rect_region\",\"tex\":";
       if (command.has_tex) {
         append_json_int(items_json, command.tex);
@@ -768,7 +766,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       cmd_f32.push_back(command.msdf_scale);
       break;
     case CommandKind::AddLine:
-      // render-stream-4.md "Command": 9 floats (from 2, to 2, colour 4, width 1).
+      // render-stream.md "Draw commands": 9 floats (from 2, to 2, colour 4, width 1).
       items_json += "{\"op\":\"add_line\",\"aa\":";
       append_json_bool(items_json, command.antialiased);
       items_json += ",\"f\":";
@@ -781,7 +779,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       break;
     case CommandKind::AddPolyline:
     case CommandKind::AddMultiline:
-      // render-stream-4.md "Command": width 1, points 2n, colours 4 x colors.size().
+      // render-stream.md "Draw commands": width 1, points 2n, colours 4 x colors.size().
       items_json += command.kind == CommandKind::AddPolyline ? "{\"op\":\"add_polyline\",\"aa\":"
                                                       : "{\"op\":\"add_multiline\",\"aa\":";
       append_json_bool(items_json, command.antialiased);
@@ -801,7 +799,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       }
       break;
     case CommandKind::AddCircle:
-      // render-stream-4.md "Command": 7 floats (position 2, radius 1, colour 4).
+      // render-stream.md "Draw commands": 7 floats (position 2, radius 1, colour 4).
       items_json += "{\"op\":\"add_circle\",\"aa\":";
       append_json_bool(items_json, command.antialiased);
       items_json += ",\"f\":";
@@ -813,7 +811,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       break;
     case CommandKind::AddPrimitive:
     case CommandKind::AddPolygon:
-      // render-stream-4.md "Command": points 2n, colours 4 x colors.size(), uvs 2 x uvs.size().
+      // render-stream.md "Draw commands": points 2n, colours 4 x colors.size(), uvs 2 x uvs.size().
       items_json += command.kind == CommandKind::AddPrimitive ? "{\"op\":\"add_primitive\",\"tex\":"
                                                         : "{\"op\":\"add_polygon\",\"tex\":";
       if (command.has_tex) {
@@ -841,7 +839,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       }
       break;
     case CommandKind::AddTriangleArray:
-      // render-stream-4.md "Command": cmd_f32 as add_primitive; indices (int32) in cmd_i32.
+      // render-stream.md "Draw commands": cmd_f32 as add_primitive; indices (int32) in cmd_i32.
       items_json += "{\"op\":\"add_triangle_array\",\"tex\":";
       if (command.has_tex) {
         append_json_int(items_json, command.tex);
@@ -875,7 +873,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       cmd_i32.insert(cmd_i32.end(), command.indices.begin(), command.indices.end());
       break;
     case CommandKind::AddNinePatch:
-      // render-stream-4.md "Command": rect 4, source 4, margin tl 2, margin br 2, modulate 4.
+      // render-stream.md "Draw commands": rect 4, source 4, margin tl 2, margin br 2, modulate 4.
       items_json += "{\"op\":\"add_nine_patch\",\"tex\":";
       if (command.has_tex) {
         append_json_int(items_json, command.tex);
@@ -898,7 +896,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       cmd_f32.insert(cmd_f32.end(), command.modulate.begin(), command.modulate.end());
       break;
     case CommandKind::AddMesh:
-      // render-stream-4.md "Command": transform 6, modulate 4.
+      // render-stream.md "Draw commands": transform 6, modulate 4.
       items_json += "{\"op\":\"add_mesh\",\"mesh\":";
       append_json_int(items_json, command.mesh);
       items_json += ",\"tex\":";
@@ -914,20 +912,20 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       cmd_f32.insert(cmd_f32.end(), command.modulate.begin(), command.modulate.end());
       break;
     case CommandKind::AddSetTransform:
-      // render-stream-4.md "Command": transform 6 (x.x, x.y, y.x, y.y, origin.x, origin.y).
+      // render-stream.md "Draw commands": transform 6 (x.x, x.y, y.x, y.y, origin.x, origin.y).
       items_json += "{\"op\":\"add_set_transform\",\"f\":";
       append_json_int(items_json, cmd_f32.size());
       items_json += "}";
       cmd_f32.insert(cmd_f32.end(), command.transform.begin(), command.transform.end());
       break;
     case CommandKind::AddClipIgnore:
-      // render-stream-4.md "Command": no floats, no "f" key.
+      // render-stream.md "Draw commands": no floats, no "f" key.
       items_json += "{\"op\":\"add_clip_ignore\",\"ignore\":";
       append_json_bool(items_json, command.clip_ignore);
       items_json += "}";
       break;
     case CommandKind::AddMultimesh:
-      // render-stream-11.md "As built (PM1)" rule 7: no floats, no "f" key.
+      // no floats, no "f" key.
       items_json += "{\"op\":\"add_multimesh\",\"multimesh\":";
       append_json_int(items_json, command.multimesh);
       items_json += ",\"tex\":";
@@ -939,7 +937,7 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
       items_json += "}";
       break;
     case CommandKind::AddParticles:
-      // render-stream-12.md "The command": no floats, no "f" key.
+      // render-stream.md "Particles": no floats, no "f" key.
       items_json += "{\"op\":\"add_particles\",\"particles\":";
       append_json_int(items_json, command.particles);
       items_json += ",\"tex\":";
@@ -1032,7 +1030,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",\"stretch_applied_by\":\"receiver\"";
   m += ",\"root_size_policy\":";
   append_json_string(m, to_wire(session.viewport.root_size_policy));
-  // render-stream-6.md "Session": presentation_size, right after root_size_policy and before
+  // render-stream.md "Session record": presentation_size, right after root_size_policy and before
   // host_size_status.
   m += ",\"presentation_size\":[";
   append_json_int(m, session.viewport.presentation_size[0]);
@@ -1046,7 +1044,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",";
   append_json_int(m, session.viewport.host_window_size[1]);
   m += "]";
-  // render-stream-6.md "Session": font_oversampling and snap_2d, after host_window_size.
+  // render-stream.md "Session record": font_oversampling and snap_2d, after host_window_size.
   m += ",\"font_oversampling\":";
   append_json_float(m, session.viewport.font_oversampling);
   m += ",\"snap_2d\":{\"transforms\":";
@@ -1057,7 +1055,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += "}";
 
   m += ",\"resources\":{\"hash\":\"sha256\",";
-  // render-stream-5.md "Session": "payloads" gains "render-stream-shader/1", sorted ascending:
+  // render-stream.md "Session record": "payloads" gains "render-stream-shader/1", sorted ascending:
   // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
   m += "\"payloads\":";
   append_json_string_array(m, {kMeshPayloadSchema, kShaderPayloadSchema, kPayloadSchema});
@@ -1075,10 +1073,10 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_optional_string(m, session.resources.has_http_path, session.resources.http_path);
   m += ",\"auth\":";
   append_json_string(m, to_wire(session.resources.auth));
-  // render-stream-8.md "Session": decode, after auth (the end of the resources object).
+  // render-stream.md "Session record": decode, after auth (the end of the resources object).
   m += ",\"decode\":";
   append_json_string(m, to_wire(session.resources.decode));
-  // render-stream-9.md "Session": texture_delivery, right after decode (the end of resources).
+  // render-stream.md "Session record": texture_delivery, right after decode (the end of resources).
   // (The design text called it resources.delivery, a key /2 already uses for out-of-band.)
   m += ",\"texture_delivery\":{\"mode\":";
   append_json_string(m, session.resources.texture_delivery.mode);
@@ -1086,7 +1084,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_optional_string(m, session.resources.texture_delivery.has_encoder,
                               session.resources.texture_delivery.encoder);
   m += "}";
-  // render-stream-11.md "Session record": mesh_dynamic, last, right after texture_delivery.
+  // render-stream.md "Session record": mesh_dynamic, last, right after texture_delivery.
   m += ",\"mesh_dynamic\":{\"mode\":";
   append_json_string(m, to_wire(session.resources.mesh_dynamic.mode));
   m += ",\"frames\":";
@@ -1096,7 +1094,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += "}";
   m += "}";
 
-  // render-stream-5.md "Session": a new "materials" key, right after "resources".
+  // render-stream.md "Session record": a new "materials" key, right after "resources".
   m += ",\"materials\":{\"shader_policy\":";
   append_json_string(m, to_wire(session.materials.shader_policy));
   m += "}";
@@ -1105,7 +1103,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_string_array(m, session.features.ops);
   m += ",\"item_state\":";
   append_json_string_array(m, session.features.item_state);
-  // render-stream-5.md "Session": a new "canvas_state" key, right after "item_state".
+  // render-stream.md "Session record": a new "canvas_state" key, right after "item_state".
   m += ",\"canvas_state\":";
   append_json_string_array(m, session.features.canvas_state);
   m += ",\"resources\":";
@@ -1128,7 +1126,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_string(m, session.features.publication);
   m += "}";
 
-  // render-stream-6.md "Session": a new top-level "publication" key, right after "features"
+  // render-stream.md "Session record": a new top-level "publication" key, right after "features"
   // -- distinct from features.publication above.
   m += ",\"publication\":{\"mode\":";
   append_json_string(m, to_wire(session.publication.mode));
@@ -1138,7 +1136,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   } else {
     m += "null";
   }
-  // render-stream-7.md "Session": publication gains credit_window, right after target_fps.
+  // render-stream.md "Session record": publication gains credit_window, right after target_fps.
   m += ",\"credit_window\":";
   append_json_int(m, session.publication.credit_window);
   m += "}";
@@ -1163,8 +1161,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.unknown_item_policy == UnknownItemPolicy::Skip) {
     m += ",\"unknown_item_policy\":\"skip\"";
   }
-  // render-stream-8.md "Session": adoption, always present at /8, right after
-  // unknown_item_policy (or after sabotage when that key is absent).
+  // The adoption key follows unknown_item_policy or sabotage (render-stream.md "Session record").
   m += ",\"adoption\":";
   if (session.adoption.present) {
     m += "{\"mode\":\"arm\",\"frame\":";
@@ -1173,7 +1170,7 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   } else {
     m += "null";
   }
-  // render-stream-16.md "Session: viewports": always present at /16, the last key before blocks.
+  // The viewports key follows adoption (render-stream.md "Session record").
   m += ",\"viewports\":";
   append_json_string(m, to_wire(session.viewports));
   if (session.client_tweens) {
@@ -1290,7 +1287,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   append_json_id_array(m, transaction.removed_textures);
   m += ",\"removed_meshes\":";
   append_json_id_array(m, transaction.removed_meshes);
-  // render-stream-5.md "Shader table"/"Material table": removed_shaders/removed_materials
+  // render-stream.md "Shaders and materials": removed_shaders/removed_materials
   // follow removed_meshes, mirroring the mesh table's own position after removed_textures.
   m += ",\"removed_shaders\":";
   append_json_id_array(m, transaction.removed_shaders);
@@ -1316,7 +1313,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     m += ",\"attached\":";
     append_json_bool(m, canvas.attached);
-    // render-stream-6.md "Canvas": layer/sublayer, right after attached and before items.
+    // render-stream.md "Canvases and items": layer/sublayer, right after attached and before items.
     m += ",\"layer\":";
     append_json_int(m, canvas.layer);
     m += ",\"sublayer\":";
@@ -1325,7 +1322,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     append_json_id_array(m, canvas.items);
     m += "}";
     canvas_f32.insert(canvas_f32.end(), canvas.xform.begin(), canvas.xform.end());
-    // render-stream-5.md "Canvas": canvas_f32 grows from 6 to 10 floats per canvas (xform 6,
+    // render-stream.md "Canvases and items": canvas_f32 grows from 6 to 10 floats per canvas (xform 6,
     // modulate 4).
     canvas_f32.insert(canvas_f32.end(), canvas.modulate.begin(), canvas.modulate.end());
   }
@@ -1334,14 +1331,14 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   std::vector<float> item_f32;
   std::vector<float> cmd_f32;
   std::vector<std::int32_t> cmd_i32;  // new at /4: add_triangle_array's indices
-  // render-stream-5.md "Material table" (D8 "param-offset"): "f" is a running offset into
+  // render-stream.md "Shaders and materials" (D8 "param-offset"): "f" is a running offset into
   // param_f64 over MATERIALS IN TABLE ORDER FIRST, then items in item order -- so `materials_json`
   // is built (and claims its floats) before the items loop below, even though "materials" is the
   // LAST key in the transaction's JSON (after "shaders"). `m` only gains the pieces built so far
   // (through "canvases"); every later piece is assembled into its own buffer and spliced into `m`
   // in true JSON key order once all of them (and their floats) are known.
   std::vector<double> param_f64;
-  // render-stream-10.md "Transaction blocks": `f` runs over the items in entry order, within an
+  // render-stream.md "Transaction blocks": `f` runs over the items in entry order, within an
   // item canvas_group (2 floats) before copy_to_backbuffer (4 floats).
   std::vector<float> backbuffer_f32;
   std::string materials_json;
@@ -1397,7 +1394,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     append_json_string(items_json, to_wire(item.texture_filter));
     items_json += ",\"texture_repeat\":";
     append_json_string(items_json, to_wire(item.texture_repeat));
-    // render-stream-5.md "Item": material, use_parent_material, instance_params -- in that
+    // render-stream.md "Canvases and items": material, use_parent_material, instance_params -- in that
     // order, before content_version. instance_params' floats continue the SAME param_f64 the
     // material table above already claimed (materials in
     // table order, then items in item order).
@@ -1451,7 +1448,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   m += "]";
 
   std::vector<float> mesh_f32;
-  // render-stream-11.md "Transaction blocks": the dynamic surface bodies, `u8` running over the
+  // render-stream.md "Transaction blocks": the dynamic surface bodies, `u8` running over the
   // mesh entries in entry order.
   std::vector<std::uint8_t> mesh_u8;
   m += ",\"meshes\":[";
@@ -1466,7 +1463,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
   m += "]";
 
-  // render-stream-5.md "Shader table"/"Material table": shaders then materials, after meshes.
+  // render-stream.md "Shaders and materials": shaders then materials, after meshes.
   m += ",\"shaders\":[";
   for (std::size_t i = 0; i < transaction.shaders.size(); ++i) {
     if (i != 0) {
@@ -1476,7 +1473,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
   m += "]";
   m += materials_json;
-  // PM1 (render-stream-11.md "As built (PM1)" rules 1, 2 and 4): the multimesh table right after
+  // PM1: the multimesh table right after
   // the materials, then removed_multimeshes, each only when non-empty. mm_f32 runs over the
   // entries in entry order: the six custom-AABB floats at `aabb_f` (not for a freed entry), then,
   // when the buffer travels, its instances x stride floats at `buffer_f`.
@@ -1552,7 +1549,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     m += ",\"removed_multimeshes\":";
     append_json_id_array(m, transaction.removed_multimeshes);
   }
-  // PM5 (render-stream-12.md "Particles table", "The emit list"): particles, removed_particles
+  // PM5 (render-stream.md "Particles"): particles, removed_particles
   // and particle_emits right after removed_multimeshes, each only when non-empty; their floats in
   // the optional tenth block pt_f32 (entries in entry order, then the emits in list order).
   std::vector<float> pt_f32;
@@ -1673,7 +1670,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     m += "]";
   }
-  // P3-TM (render-stream-10.md "Shader time"): the host's shader time, last in param_f64, right
+  // P3-TM (render-stream.md "Transaction record"): the host's shader time, last in param_f64, right
   // after the materials; absent (no key) from a transaction whose state reads no TIME.
   if (transaction.shader_time.has_value()) {
     m += ",\"shader_time\":{\"f\":";
@@ -1681,7 +1678,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     m += "}";
     param_f64.push_back(*transaction.shader_time);
   }
-  // render-stream-16.md "The viewport table": removed_viewports and viewports after shader_time,
+  // render-stream.md "Non-root viewports": removed_viewports and viewports after shader_time,
   // each only when non-empty; their floats in the trailing block viewport_f32.
   std::vector<float> viewport_f32;
   if (!transaction.removed_viewports.empty()) {
@@ -1701,7 +1698,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
 
   m += ",";
   if (!viewport_f32.empty()) {
-    // render-stream-16.md: viewport_f32 after every other block (after pt_f32 when present),
+    // viewport_f32 after every other block (after pt_f32 when present),
     // exactly when `viewports` is non-empty.
     std::vector<std::tuple<const char *, const char *, std::size_t>> descriptor = {
         {"item_f32", "f32", item_f32.size()},

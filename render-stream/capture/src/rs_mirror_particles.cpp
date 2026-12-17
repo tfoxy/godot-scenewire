@@ -29,7 +29,7 @@ namespace rs {
 
 using namespace rs2;  // NOLINT: the wire types are the mirror's own types
 
-// --- particles (PM5; render-stream-12.md "Particles table", "The emit list") ------------------
+// --- particles (PM5; render-stream.md "Particles") ------------------
 
 namespace {
 

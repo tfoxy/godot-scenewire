@@ -9,7 +9,7 @@ extends RefCounted
 ## `render-stream-mesh/1` (GRM1) hash of what `RenderingServer.mesh_get_surface` returns: on GLES3
 ## the reference's own GPU buffers read back with glMapBufferRange
 ## (drivers/gles3/storage/mesh_storage.cpp:614-669). The GRM1 layout is capture/src/
-## rs_mesh_payload.cpp's (protocol/render-stream-4.md "Mesh payload").
+## rs_mesh_payload.cpp's (protocol/render-stream.md "Mesh payload").
 ##
 ## Polygon2D keeps its mesh RID private. The oracle derives it from the RID allocator's scheme
 ## (core/templates/rid_owner.h:160-175: id = validator << 32 | slot, validator = 1 + a global

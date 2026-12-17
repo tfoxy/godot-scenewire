@@ -912,7 +912,7 @@ def lowering_predictions(steps):
     return p
 
 
-# The /4 ops with a texture argument (render-stream-4.md "Command": `tex`), D11's scope.
+# The /4 ops with a texture argument (render-stream.md "Draw commands": `tex`), D11's scope.
 TEXTURE_ARG_OPS = {"canvas_item_add_primitive", "canvas_item_add_polygon", "canvas_item_add_triangle_array", "canvas_item_add_nine_patch"}
 
 GEOMETRY_OPS = {"canvas_item_add_line", "canvas_item_add_polyline", "canvas_item_add_multiline", "canvas_item_add_primitive", "canvas_item_add_polygon", "canvas_item_add_triangle_array"}

@@ -1536,7 +1536,7 @@ export function checkCaptureLegClass(e: Gate2LegEvaluation): Gate2Check {
   const ops = unsupportedOps(e.recording);
   if (ops.length > 0)
     problems.push(`the recording carries unsupported ${ops.join(",")}`);
-  // render-stream/2 carries the texture draws as commands (render-stream-2.md "Commands").
+  // render-stream/2 carries the texture draws as commands (render-stream.md "Draw commands").
   const drawn = new Set<string>();
   for (const t of e.recording.transactions)
     for (const item of t.meta.items)

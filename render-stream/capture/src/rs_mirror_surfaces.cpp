@@ -29,7 +29,7 @@ namespace rs {
 
 using namespace rs2;  // NOLINT: the wire types are the mirror's own types
 
-// --- viewport surfaces (VS2; render-stream-16.md "The viewport table", "Texture kinds") ----------
+// --- viewport surfaces (VS2; render-stream.md "Non-root viewports") ----------
 
 void Mirror::set_viewports(bool live) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -693,7 +693,7 @@ void Mirror::adopt_viewport(const AdoptedViewport &v, std::uint64_t frame) {
     e.update = static_cast<ViewportUpdate>(v.update_mode);
   }
   if (e.update == ViewportUpdate::Once) {
-    e.once_seq = 1;  // render-stream-16.md: an adopted `once` viewport has once_seq 1
+    e.once_seq = 1;  // an adopted `once` viewport has once_seq 1
   }
   if (v.clear_mode >= 0 && v.clear_mode <= static_cast<std::int32_t>(ViewportClear::NextFrame)) {
     e.clear = static_cast<ViewportClear>(v.clear_mode);

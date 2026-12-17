@@ -353,7 +353,7 @@ def texture_entry(texels, size):
 
 
 def grt1_sha256(texels, size):
-    """render-stream-2.md "Texture payload" of an RGBA8 image."""
+    """render-stream.md "Texture payload" of an RGBA8 image."""
     data = bytes(v for t in texels for v in t)
     meta = json.dumps({"type": "texture-2d", "format": "RGBA8", "width": size, "height": size, "mipmaps": False, "data_bytes": len(data)}, separators=(",", ":")).encode()
     payload = b"GRT1\r\n\x1a\n" + struct.pack("<I", len(meta)) + meta + struct.pack("<I", len(data)) + data

@@ -12,7 +12,7 @@
 //     `inline_max_bytes` (each sink for itself), so every recording is self-contained up to its
 //     declared threshold.
 //
-// Wire format: protocol/render-stream-2.md. Encoding goes through rs2_codec and the patch diff
+// The wire format is defined in render-stream.md. Encoding goes through rs2_codec and the patch diff
 // through rs2_diff; this file only sequences records, applies the publisher-side sabotages and
 // keeps per-sink stats.
 //
@@ -108,7 +108,7 @@ class MemoryRecordSink : public RecordSink {
 // GRC_SABOTAGE / GRC_SABOTAGE_FRAME / GRC_SABOTAGE_OP, already validated by parse_sabotage().
 struct SabotageConfig {
   SabotageKind kind = SabotageKind::None;
-  std::uint64_t frame = 21;  // render-stream-0.md "Environment" default
+  std::uint64_t frame = 21;  // Default frame
   std::string op;            // the RenderingServer method name; set only for OmitOp
 };
 
@@ -135,7 +135,7 @@ struct ParseResult {
 ParseResult parse_sabotage(const char *kind, const char *frame, const char *op);
 
 // 32 lowercase hex characters: 128 random bits from getrandom(). Used for both session_id and
-// stream_id (render-stream-1.md "Session record").
+// stream_id (render-stream.md "Session record").
 std::string generate_id();
 
 // Baseline session capabilities before adding features that depend on the hook plan.
@@ -152,15 +152,15 @@ struct ResourcePolicy {
   std::vector<std::string> permitted_formats;  // sorted ascending (byte order)
   std::uint64_t max_payload_bytes = 1;
   std::uint64_t inline_max_bytes = 0;
-  // render-stream-8.md "Session": the declared host texture-decode policy (GRC_TEXTURE_DECODE),
+  // render-stream.md "Session record": the declared host texture-decode policy (GRC_TEXTURE_DECODE),
   // encoded as resources.decode at /8 only.
   TextureDecode decode = TextureDecode::Off;
-  // render-stream-9.md "Session": the declared delivery mode, encoded as
+  // render-stream.md "Session record": the declared delivery mode, encoded as
   // resources.texture_delivery at /9 only (rs_texture_delivery.h).
   TextureDeliveryDeclaration texture_delivery;
 };
 
-// The session's `resources` object (render-stream-2.md "Session record"). `delivery` follows from
+// The session's `resources` object (render-stream.md "Session record"). `delivery` follows from
 // inline_max_bytes: out-of-band at 0, inline at or above max_payload_bytes, mixed otherwise.
 // `fetch` is none for inline, else `out_of_band_fetch` (directory for a file recording, http for
 // a live stream from G2c2 on); `http_path` is set exactly for http. `auth` is none.
@@ -267,11 +267,11 @@ class Publisher {
     Session session;
     std::uint64_t transactions = 0;
     EndStats stats;
-    // W11b (render-stream-11.md "Resource retention"): a /11 stream's records are
+    // W11b (render-stream.md "Resource record"): a /11 stream's records are
     // inline(T) \ inline(B), B the previous published snapshot (both sinks advance together), so
     // nothing is held -- unless the keep-carried sabotage makes the planner lifelong.
     std::unique_ptr<RecordPlanner> planner;
-    // W13b (render-stream-13.md "As built (W13b)"): a /13 sink's predictor, fed every transaction
+    // W13b: a /13 sink's predictor, fed every transaction
     // record in file order by write_transaction (the full lane's every record is full, so it
     // never predicts). Only the lane's formation touches it, in publication order.
     rs13::Predictor predictor;

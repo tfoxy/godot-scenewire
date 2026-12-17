@@ -154,7 +154,7 @@ SHAPE_KEYS = ("primitive", "format", "vertex_count", "index_count")
 
 def body_parts(s: dict) -> tuple[int, int, int, int, int, int, int]:
     """(vertex count, colour bytes per vertex, UV bytes per vertex, geometry, positions, skin,
-    indices) byte sizes of a surface body (render-stream-4.md "Mesh payload")."""
+    indices) byte sizes of a surface body (render-stream.md "Mesh payload")."""
     n, fmt, ic = s["vertex_count"], s["format"], s["index_count"]
     col = 4 if fmt & (1 << 3) else 0
     uv = 8 if fmt & (1 << 4) else 0
@@ -478,7 +478,7 @@ def check_hex(blocks12: dict[str, bytes]) -> str:
 
 # --------------------------------------------------------------------------- zero runs (W13r)
 #
-# The compact residual (render-stream-13.md "As built (W13r)"): each of mesh_u8, mesh_f32 and
+# The compact residual: each of mesh_u8, mesh_f32 and
 # mm_f32 carries its W13a coded bytes C (the plain length L = the descriptor's count x width) as
 # tokens `uvarint zeros, uvarint n, n literal bytes`, which expand to `zeros` zero bytes then the
 # literal, until L is covered. Canonical form: every maximal run of ZR_MIN or more zero bytes of C
@@ -647,7 +647,7 @@ def split_records(data: bytes, magic: bytes) -> list[bytes]:
 
 
 def parse_record(rec: bytes):
-    """(meta bytes, [(block bytes)]) of one record (framing as render-stream-0.md)."""
+    """(meta bytes, [(block bytes)]) of one record (see render-stream.md "Magic and framing")."""
     (meta_len,) = struct.unpack_from("<I", rec, 4)
     meta_b = rec[8:8 + meta_len]
     p = 8 + meta_len

@@ -362,7 +362,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   }
   // G8kf: the textures this snapshot carries as `delivery-pending` (see below). Decided first,
   // because an item naming one needs its derived unsupported-texture entry like any unsupported
-  // texture (render-stream-2.md "Item-level unsupported entries"). HC4b: only a texture with a
+  // texture (render-stream.md "Unsupported operations"). HC4b: only a texture with a
   // job can be pending, and those are all visited, so the set is kept and updated in place.
   std::set<std::uint32_t> &pending_ids = pending_ids_;
   ResMap<Texture>::Map &tex_map = textures_.unmarked();
@@ -508,9 +508,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   }
 
   // Session-level entries first: degenerate-host-size (observed at session
-  // start, so always the first one -- render-stream-1.md "Unsupported
-  // reasons"), then the others in first-observed order (render-stream-0.md
-  // "Transaction").
+  // start, so it is always first), then the others in first-observed order (render-stream.md "Transaction record").
   if (degenerate_host_size_) {
     UnsupportedRef ref;
     ref.op = "root_viewport_size";
@@ -709,7 +707,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   out.canvases = pub_canvases_;
   out.items = pub_items_;
   if (viewports_live_) {
-    // VS2 (render-stream-16.md "The viewport table"): every entry, by id (the codec assigns `f`).
+    // VS2 (render-stream.md "Non-root viewports"): every entry, by id (the codec assigns `f`).
     out.viewports.reserve(viewports_.size());
     for (const auto &entry : viewports_) {
       out.viewports.push_back(entry.second.entry);

@@ -1,5 +1,4 @@
-//! render-stream/11's live transport coding (W11t; render-stream-11.md "Transport: base-prefix
-//! zstd" and "As built (W11t)"): the receiver half, shared by every receiver (GSW's wasm, the
+//! render-stream/11's live transport coding (W11t): the receiver half, shared by every receiver (GSW's wasm, the
 //! native receiver and the web export through `rs-core-capi`).
 //!
 //! A connection whose hello offered `live_coding` and whose host accepted it receives every binary

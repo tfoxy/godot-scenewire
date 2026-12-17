@@ -59,7 +59,7 @@ struct TextureWorkerConfig {
   // GRC_TEXTURE_WORKER_FAULT=publish-before-ready (a fault knob for the sabotage leg, never on the
   // wire): a snapshot naming a pending texture is published at once, its hash all zeros.
   bool fault_publish_before_ready = false;
-  // GRC_TEXTURE_PENDING=publish|hold (G8kf, default hold; render-stream-9.md "Texture reasons"): at
+  // GRC_TEXTURE_PENDING=publish|hold (G8kf, default hold; render-stream.md "Textures and variants"): at
   // /9 a first-time texture whose hash is not ready is published as `unsupported` /
   // `delivery-pending` at once instead of holding the whole snapshot back, and returns as `ok` at
   // a raised version when the worker is done. Content changes of an already published texture

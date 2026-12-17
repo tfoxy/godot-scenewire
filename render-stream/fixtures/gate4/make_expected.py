@@ -30,7 +30,7 @@ modules/text_server_adv/text_server_adv.cpp):
 - Commands. Each glyph with ink is one add_texture_rect_region (ts_adv:4057-4061). The strings
   avoid fi/fl/ff and combining marks, so ink glyphs equal non-space codepoints.
 - Wire versions. Every hook call bumps a page's version; a transaction publishes the latest, so
-  two uploads in one frame publish one version (render-stream-2.md "Texture").
+  two uploads in one frame publish one version (render-stream.md "Textures and variants").
 - Pixels. Outside the text regions the frame is the clear colour, the panel P and the marker:
   exact (D8). A text region shows ink exactly when its node is visible with text, and it differs
   from the previous step exactly when the node's text, colour, position or visibility changed.

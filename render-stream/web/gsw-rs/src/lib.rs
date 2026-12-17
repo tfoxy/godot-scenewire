@@ -193,13 +193,13 @@ pub const ACCEPT_RESOURCE: i32 = 1;
 pub const ACCEPT_END: i32 = 2;
 pub const ACCEPT_NEEDS_PAYLOADS: i32 = 3;
 /// W13c: `live_accept` dropped a /13 patch that arrived while a `predict-check` resync awaits its
-/// full transaction (render-stream-13.md "As built (W13c)"): no apply, no ack.
+/// full transaction: no apply, no ack.
 pub const ACCEPT_HELD: i32 = 4;
 /// a /13 `item_meta` record. The validator holds it for
 /// the transaction it describes; nothing to apply, nothing to ack, not a transaction. GSW's
 /// receivers do not opt in, so this only keeps a stream that carries the records playable.
 pub const ACCEPT_ITEM_META: i32 = 5;
-/// A /15 `resource_hint` record (render-stream-15.md "Resource hints"), now in the validator's
+/// A /15 `resource_hint` record (render-stream.md "Resource hint and unhint records"), now in the validator's
 /// hint table: nothing to apply, nothing to ack, not a transaction. `hint_json` reads it.
 pub const ACCEPT_TWEEN: i32 = 8;
 pub const ACCEPT_LOADING_PREVIEW: i32 = 9;
@@ -613,7 +613,7 @@ struct Opts {
     /// evidence (no applied.json rows, mesh rows or parameter log), only running totals, so a
     /// long live run's wasm heap is bounded by the state.
     summary_log: bool,
-    /// W11c receiver sabotages (render-stream-11.md, the W11c row): `ignore-released` (the store
+    /// W11c receiver sabotages (the W11c row): `ignore-released` (the store
     /// never drops a hash that left H), `evict-carried` (a carried record is dropped on arrival,
     /// so the next apply needs a hash still in C: `inline-fetch-zero` at the fetcher),
     /// `stale-dynamic-rx` (a dynamic body is ignored when its surface's shape holds) and `no-prune`
@@ -642,7 +642,7 @@ struct Opts {
     /// takes the shader's builtin key (the first material's), as GSW did before PSE, even when
     /// the shader switches the key's fields by uniforms.
     shared_process_key: bool,
-    /// W13c: the /13 decoder sabotage `no-predict-reset` (render-stream-13.md "As built (W13a)",
+    /// W13c: the /13 decoder sabotage `no-predict-reset` (
     /// "Sabotages"): a full does not reset the prediction history, so the first full after units
     /// exist fails `predict-check` (rs-core `Options::no_predict_reset`).
     no_predict_reset: bool,
@@ -866,7 +866,7 @@ fn parse_options(json: &str) -> Result<Opts, String> {
     o.format_rgba8 = json.contains("\"format\":\"rgba8\"");
     // G7k (Q10 soak), live mode only; a file-mode caller never sends this key.
     o.memory_budget_bytes = find_number(json, "memory_budget_bytes");
-    // G8kp: the delivery preference, checked against render-stream-9.md's grammar and names.
+    // G8kp: the delivery preference, checked against the texture-delivery keys in render-stream.md "Hello".
     o.texture_encodings = find_str(json, "texture_encodings").filter(|t| !t.is_empty());
     if let Some(enc) = &o.texture_encodings {
         render_stream_core::delivery::DeliveryPrefs::parse(enc, "none")
@@ -1371,7 +1371,7 @@ pub struct GswRs {
     totals: Totals,
     /// G8g: the float payload formats (render-stream/8, D9) this receiver took as RGBA8 through
     /// rs-core's `texture_rgba8` quantization (GSW samples no float texture): the
-    /// `float-texture-quantized` caveat of its evidence (render-stream-8.md "As built (G8f)").
+    /// `float-texture-quantized` caveat of its evidence.
     quantized_float: std::collections::BTreeSet<String>,
     shot_buf: Vec<u8>,
     error: String,
@@ -2822,7 +2822,7 @@ impl GswRs {
                     self.payloads.dynamic.ingest(st, v.dynamic_bodies(), rec)
                 };
                 // PM6b: the transaction's emits. gl_compatibility's particles_emit is a no-op
-                // (render-stream-12.md "As built (PM6a)" rule 10), so GSW's simulation consumes
+                //, so GSW's simulation consumes
                 // them as one: counted, not simulated.
                 let emits = v.particle_emits().len() as u64;
                 if self.opts.ignore_particle_emits {
@@ -3062,7 +3062,7 @@ impl GswRs {
         let index = self.accepted.len();
         let code = self.accept_bytes(true, 0, byte_length, offset, index);
         if code < 0 {
-            // W13c (render-stream-13.md "Decoding and check order"): a /13 transaction whose
+            // W13c (render-stream.md "Limits and validation"): a /13 transaction whose
             // reconstructed blocks miss `predict_check` (W13r: or whose zero runs fail) applied
             // nothing; the caller resyncs it with reason `coding`, and the patches before the
             // full are dropped here.
@@ -3097,7 +3097,7 @@ impl GswRs {
         self.last_digest.as_ptr()
     }
 
-    /// GTS (rs-core `Validator::transport_skip`, render-stream-11.md "As built (W11d)" 1): the
+    /// GTS (rs-core `Validator::transport_skip`): the
     /// live coding skipped transactions (a `coding` resync, W11t), so the next one is the full
     /// transaction the resync forces, at a later seq than the last accepted + 1. The validator
     /// then accepts the seq jump and prunes C to names(S) after that full.
@@ -4015,7 +4015,7 @@ impl GswRs {
         )
     }
 
-    /// W11c (render-stream-11.md decision 9, `inline-fetch-zero`): may the fetcher GET `hash_hex`
+    /// W11c (`inline-fetch-zero`): may the fetcher GET `hash_hex`
     /// over HTTP now? "" when it may, otherwise the validator's refusal
     /// (`inline-fetch-zero: ...`), which the fetcher reports as a receiver failure.
     pub fn check_fetch(&self, hash_hex: &str) -> String {
@@ -4530,7 +4530,7 @@ impl GswRs {
 
     /// The `resource_hint` or `resource_unhint` record `live_accept` just returned
     /// `ACCEPT_RESOURCE_HINT` / `ACCEPT_RESOURCE_UNHINT` for: its meta JSON as received (canonical,
-    /// and already checked against render-stream-15.md "Records", so the page parses it as is).
+    /// and already checked against render-stream.md "Resource hint and unhint records", so the page parses it as is).
     /// Valid until the next `rx`.
     pub fn hint_json(&self) -> String {
         self.item_meta_json()
@@ -5448,8 +5448,7 @@ impl GswRs {
             }
             out.push('}');
         }
-        // G8g: the receiver-side caveat of a quantized float texture (render-stream-8.md "As built
-        // (G8f)"; no wire change), with the float formats it was taken for.
+        // G8g: the receiver-side caveat of a quantized float texture (no wire change), with the float formats it was taken for.
         let q: Vec<String> = self.quantized_float.iter().map(|f| format!("\"{f}\"")).collect();
         out.push(']');
         // PM6b: applied.json `w11.particles`, the native receiver's keys where GSW has them (the
@@ -5698,7 +5697,7 @@ impl GswRs {
                 w.first_mismatch_seq.map_or("null".to_string(), |s| s.to_string()),
                 w.dynamic_undrawn
             ));
-            // W13c: the /13 accept path's evidence (render-stream-13.md "As built (W13c)").
+            // W13c: the /13 accept path's evidence.
             let units = self
                 .validator
                 .as_ref()

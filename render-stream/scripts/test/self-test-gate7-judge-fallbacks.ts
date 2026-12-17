@@ -10,10 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gateJudgeSpawnSync, JudgeTimeout } from "../lib/gate7-judge-child";
-import {
-  defaultEvidenceRoot,
-  defaultEvidenceRoot8,
-} from "../lib/gate7z-checks";
 import { probeGamescopeVersion } from "../lib/provenance";
 import {
   makeSelfTestTempDir,
@@ -36,10 +32,7 @@ try {
   process.chdir(root);
   process.env.PATH = `${bin}:${previous.PATH}`;
   process.env.RS_JUDGE_OUT = out;
-  if (
-    !process.argv.includes("--git-only") &&
-    !process.argv.includes("--native-only")
-  ) {
+  if (!process.argv.includes("--native-only")) {
     writeFileSync(
       join(bin, "gamescope"),
       `#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 8\n`,
@@ -51,32 +44,7 @@ try {
       "PASS optional gamescope probe timeout returns null without judge marker",
     );
   }
-  if (
-    !process.argv.includes("--probe-only") &&
-    !process.argv.includes("--native-only")
-  ) {
-    const repo = join(root, "checkout");
-    mkdirSync(repo);
-    const own = join(repo, "artifacts", "render-stream", "gate7");
-    assert.equal(
-      existsSync(own),
-      false,
-      "fallback regression needs no own gate7 evidence",
-    );
-    for (const body of ["exit 128", "exit 0"]) {
-      writeFileSync(join(bin, "git"), `#!/bin/sh\n${body}\n`);
-      chmodSync(join(bin, "git"), 0o755);
-      assert.equal(defaultEvidenceRoot(repo), own);
-      assert.equal(defaultEvidenceRoot8(repo), join(repo, "artifacts"));
-    }
-    console.log(
-      "PASS failed and empty git probes preserve checkout-based evidence roots",
-    );
-  }
-  if (
-    !process.argv.includes("--probe-only") &&
-    !process.argv.includes("--git-only")
-  ) {
+  if (!process.argv.includes("--probe-only")) {
     delete process.env.RS_JUDGE_OUT;
     assert.throws(
       () =>

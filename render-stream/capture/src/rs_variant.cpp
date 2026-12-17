@@ -79,7 +79,7 @@ void push(std::vector<double> *f, const Vector3i &v) {
   f->push_back(v.y);
   f->push_back(v.z);
 }
-// render-stream-0.md's Xform order: each column's x, then y, in column order.
+// Transform column order: each column's x, then y, in column order.
 void push(std::vector<double> *f, const Transform2D &v) {
   for (const Vector2 &column : v.columns) {
     push(f, column);

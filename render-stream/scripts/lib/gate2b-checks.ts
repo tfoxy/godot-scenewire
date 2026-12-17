@@ -391,7 +391,7 @@ interface LogTexture {
   hash: string | null;
 }
 
-/** The texture-table kinds a hook-log `adopt` line can enter (render-stream-16.md "Texture kinds"). */
+/** The texture-table kinds a hook-log `adopt` line can enter (render-stream.md "Non-root viewports"). */
 const LOG_TEXTURE_KINDS: ReadonlySet<string> = new Set([
   "image",
   "placeholder",
@@ -454,7 +454,7 @@ function replayLog(lines: readonly HookLine[]): LogSnapshot[] {
       // its new version and status (an update line for a proxy the log never met has no id). Each
       // line carries the entry's state after the call, so it replaces the replica's. The publish
       // path's lines (the node route and its registry re-resolution, adoptions included) carry
-      // the frame of the transaction they are published in (render-stream-16.md Q3b(3)), so a
+      // the frame of the transaction they are published in, so a
       // transaction is exactly the replay of the lines at or before its frame, as before /16.
       case "viewport_create":
       case "texture_proxy_create":
@@ -1473,7 +1473,7 @@ export async function receiverCheckpoints(
   return out;
 }
 
-/** The session record's meta of a recording (render-stream-2.md "Session record"). */
+/** The session record's meta of a recording (render-stream.md "Session record"). */
 function sessionMeta(r: Resolved): Record<string, unknown> | null {
   const m = r.metas[0];
   return m && m.type === "session" ? m : null;
@@ -1586,7 +1586,7 @@ export function checkCanvasTextureHeadlessRefusal(
   );
 }
 
-/** render-stream-2.md: a CanvasTexture's own non-default filter/repeat override the item's
+/** a CanvasTexture's own non-default filter/repeat override the item's
  * At step 11 the `canvas` variant's SC asks for linear/disabled on the item
  * and nearest/enabled on its CanvasTexture; region sc of canvas-host's own rendered frame (a
  * GPU-backed host: host-renderer evidence, not headless support) equals synthesizeGate2's
@@ -1624,7 +1624,7 @@ export async function checkCanvasTextureOverride(
   );
 }
 
-/** render-stream-2.md "Texture" (kind canvas), on canvas-host (the rendered capture host of the
+/** render-stream.md "Textures and variants" (kind canvas), on canvas-host (the rendered capture host of the
  * `canvas` variant, the only kind of host that allocates a CanvasTexture): CT's wire entry at
  * step 11 is kind canvas, status ok, diffuse A's id, filter nearest, repeat enabled, and its
  * version is above 1 (each setter bumped it once from the create's 1). */

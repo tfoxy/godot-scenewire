@@ -3,7 +3,7 @@
 // RGBA8 mip levels in, one KTX2 file out: UASTC LDR 4x4 (level 0-4, default 1, no RDO) with Zstandard level 6
 // supercompression, `vkFormat` 0, a LINEAR DFD transfer, the levels given explicitly (basisu's
 // `m_mip_gen` is never used, so every level is the caller's, byte for byte, before quantization).
-// The result is a `render-stream-texture/ktx2` payload (render-stream-9.md "KTX2 payload").
+// The result is a `render-stream-texture/ktx2` payload (render-stream.md "Texture payload").
 //
 // G8ku calls it from the encode pool (rs_texture_delivery.h). This header includes no basisu header, so a TU
 // that only encodes does not see the third-party defines.
@@ -46,7 +46,7 @@ constexpr int kDefaultUastcLevel = 1;
 
 // The encoder revision and settings as a string, e.g. "basisu-1.60/uastc-l1/zstd6/linear": every
 // setting that changes bytes, the level included. It goes into a variant's `params`
-// (render-stream-9.md) and into any cache key (D7). nullptr for a level outside 0..4.
+//  and into any cache key (D7). nullptr for a level outside 0..4.
 const char *params_id(int uastc_level = kDefaultUastcLevel);
 
 // The encoder name a /9 session declares (`resources.texture_delivery.encoder`): every params_id

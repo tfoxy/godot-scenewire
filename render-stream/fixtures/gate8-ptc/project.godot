@@ -1,4 +1,4 @@
-; Gate 8 particle colour fixture (PFB, ../../protocol/render-stream-12.md "As built (PFB)"): 640x360,
+; Gate 8 particle colour fixture (PFB): 640x360,
 ; three GPUParticles2D cells whose colour comes from the process material. See README.md.
 
 config_version=5

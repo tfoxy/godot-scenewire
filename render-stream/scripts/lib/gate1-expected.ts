@@ -83,7 +83,7 @@ export interface Gate1Expected {
   /** items created later, in creation order, with the step that creates them */
   created_later: { name: string; step: number }[];
   steps: Gate1ExpectedStep[];
-  /** the draw-index ties (render-stream-1.md invariant 9) the capture must report, and no
+  /** the draw-index ties the capture must report, and no
    * others: at `step`'s applied frame + `frame_offset`, on canvas `canvas`, between `members`;
    * `harmless` when their paint footprints are disjoint */
   draw_index_ties?: {

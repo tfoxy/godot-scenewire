@@ -422,7 +422,7 @@ void run_scenario(const Scenario &sc, Outcome *out) {
           const std::uint64_t t_us = now / 1000;
           m.due.emplace(frame + 1, ack(m.sid, seq, "received", t_us));
           if (m.awaiting_full && !full) {
-            continue;  // ignored until a full transaction (render-stream-1.md)
+            continue;  // ignored until a full transaction
           }
           m.awaiting_full = false;
           if (sc.resync_odds != 0 && rng.one_in(sc.resync_odds)) {

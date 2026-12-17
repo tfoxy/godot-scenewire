@@ -166,7 +166,7 @@ CALIBRATOR8_OPS = [
 ]
 ENGINE_TEXTURES = 1
 # What the pre-/5 capture types: an item naming any material is item-level
-# {"op":"canvas_item_set_material","reason":"unsupported-state"} (render-stream-2.md); nothing else.
+# {"op":"canvas_item_set_material","reason":"unsupported-state"}; nothing else.
 TYPED_OPS = ["canvas_item_set_material"]
 
 

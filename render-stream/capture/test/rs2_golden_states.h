@@ -176,7 +176,7 @@ inline const std::vector<std::string> kFeatureOpsV4 = {
     "add_multiline", "add_nine_patch", "add_polygon", "add_polyline", "add_primitive", "add_rect",
     "add_set_transform", "add_texture_rect", "add_texture_rect_region", "add_triangle_array"};
 
-// new at /5 (G55w, render-stream-5.md "Session"): the fifteen ops unchanged; item_state gains
+// new at /5 (G55w, render-stream.md "Session record"): the fifteen ops unchanged; item_state gains
 // instance_params/material/use_parent_material; a new canvas_state key; resources gains
 // material/shader; observed_unsupported_ops loses canvas_item_set_material (now item state, never
 // unsupported-state at /5) and gains canvas_light_attach_to_canvas; unobserved loses
@@ -243,7 +243,7 @@ inline Session golden_session_v5(Encoding stream_encoding, const std::string &st
   return session;
 }
 
-// new at /6 (G6w, render-stream-6.md "Features"): canvas_state gains "layer";
+// new at /6 (G6w): canvas_state gains "layer";
 // observed_unsupported_ops gains three canvas ops; unobserved loses viewport_remove_canvas and
 // viewport_set_global_canvas_transform (both now hooked and session-level-observed) and gains
 // canvas_set_disable_scale. No hook/calibrator change (G6k's job): hooks_planned and
@@ -273,11 +273,11 @@ inline Session golden_session_v6(Encoding stream_encoding, const std::string &st
   session.features.canvas_state = kFeatureCanvasStateV6;
   session.features.observed_unsupported_ops = kFeatureObservedUnsupportedV6;
   session.features.unobserved = kFeatureUnobservedV6;
-  // render-stream-6.md "Viewport": presentation_size equal to logical_size, font_oversampling 1,
+  // render-stream.md "Session record": presentation_size equal to logical_size, font_oversampling 1,
   // snap_2d both false, root_size_policy "observe" (all already ViewportInfo's defaults).
   session.viewport.presentation_size = session.viewport.logical_size;
   session.viewport.font_oversampling = 1.0f;
-  // render-stream-6.md "Publication": a file sink is always every-frame/null (PublicationInfo's
+  // a file sink is always every-frame/null (PublicationInfo's
   // defaults).
   return session;
 }
@@ -337,7 +337,7 @@ inline Command unsupported_cmd(std::string name, UnsupportedCmdReason reason) {
   return c;
 }
 
-// new at /3 (render-stream-3.md "Command"): rect/src/modulate as add_texture_rect_region, plus
+// new at /3 (render-stream.md "Draw commands"): rect/src/modulate as add_texture_rect_region, plus
 // the engine's int outline_size, px_range and size/msdf_size scale.
 inline Command add_msdf_texture_rect_region(bool has_tex, std::uint32_t tex, std::int32_t outline,
                                              Rect4 rect, Rect4 src, float px_range, float scale,
@@ -355,7 +355,7 @@ inline Command add_msdf_texture_rect_region(bool has_tex, std::uint32_t tex, std
   return c;
 }
 
-// --- new at /4 (G5w, render-stream-4.md "Command"): the eleven new command builders ----------
+// --- new at /4 (G5w, render-stream.md "Draw commands"): the eleven new command builders ----------
 
 inline Command add_line(Point2 from, Point2 to, Color4 color, float width, bool aa = false) {
   Command c;
@@ -510,7 +510,7 @@ inline const UnsupportedRef kUnsupportedTextureItem5 = []() {
 inline const std::vector<UnsupportedRef> kBaseUnsupported = {kUnsupportedItem3, kUnsupportedTextureItem5};
 
 // new at /3, state 7: item 6's third msdf command names an RID the capture never saw
-// (render-stream-3.md "Command": unsupported/unknown-texture, as for the other texture commands).
+// (render-stream.md "Draw commands": unsupported/unknown-texture, as for the other texture commands).
 inline const UnsupportedRef kUnsupportedMsdfItem6 = []() {
   UnsupportedRef u;
   u.op = "canvas_item_add_msdf_texture_rect_region";
@@ -609,7 +609,7 @@ inline TextureEntry texture_a(std::uint64_t version, const std::string &hash) {
   t.format = "RGBA8";
   t.width = 16;
   t.height = 16;
-  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream-2.md "Texture")
+  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream.md "Textures and variants")
   return t;
 }
 
@@ -624,7 +624,7 @@ inline TextureEntry texture_atwin() {
   t.format = "RGBA8";
   t.width = 16;
   t.height = 16;
-  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream-2.md "Texture")
+  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream.md "Textures and variants")
   return t;
 }
 
@@ -702,7 +702,7 @@ inline TextureEntry texture_n() {
   t.format = "RGBA8";
   t.width = 16;
   t.height = 16;
-  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream-2.md "Texture")
+  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream.md "Textures and variants")
   return t;
 }
 
@@ -740,14 +740,13 @@ inline TextureEntry texture_page() {
   t.format = "RGBA8";
   t.width = 16;
   t.height = 16;
-  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream-2.md "Texture")
+  t.payload_bytes = 1135;  // the whole GRT1 payload (render-stream.md "Textures and variants")
   return t;
 }
 
 // --- item 7 and state 8, new at /4 (G5w): one of every new immediate op --------------------
 
-// ARRAY_FORMAT_*/ARRAY_FLAG_* bits this test needs (render-stream-4.md
-// "Mesh payload"), carried as plain ints, never as a Mesh.ArrayFormat enum.
+// ARRAY_FORMAT_*/ARRAY_FLAG_* bits this test needs (render-stream.md "Mesh payload"), carried as plain ints, never as a Mesh.ArrayFormat enum.
 inline constexpr std::int64_t kArrayFormatColor = 1 << 3;
 inline constexpr std::int64_t kArrayFormatTexUv = 1 << 4;
 inline constexpr std::int64_t kArrayFormatIndex = 1 << 12;
@@ -1154,7 +1153,7 @@ inline const std::vector<UnsupportedRef> kState15Unsupported = []() {
 inline const Xform kCanvas2Xform = {1.0f, 0.0f, 0.0f, 1.0f, 50.0f, 50.0f};
 inline const Color4 kCanvas2Modulate = {0.75f, 0.625f, 0.25f, 1.0f};
 
-// Non-root canvas builder (render-stream-6.md "Canvas"): origin "created", role None (-> JSON
+// Non-root canvas builder (render-stream.md "Canvases and items"): origin "created", role None (-> JSON
 // null), parameterized attached/layer/sublayer -- unlike root_canvas() above, which is always
 // origin root-query/role root/attached true/layer 0/sublayer 0.
 inline CanvasState canvas_entry(std::vector<std::uint32_t> items, bool attached = true,
@@ -1289,7 +1288,7 @@ inline Snapshot state(int n, int triangle_count = 1) {
     s.default_texture_filter = Filter::Linear;
     break;
   case 7:
-    // new at /3 (render-stream-3.md, G4e1): state 6 plus item 6 (three msdf commands) and
+    // new at /3 (G4e1): state 6 plus item 6 (three msdf commands) and
     // texture 7 ("the page").
     s.unsupported = kState7Unsupported;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6})};
@@ -1299,7 +1298,7 @@ inline Snapshot state(int n, int triangle_count = 1) {
     s.default_texture_filter = Filter::Linear;
     break;
   case 8:
-    // new at /4 (render-stream-4.md, G5w): state 7 plus item 7, one of every new immediate op.
+    // new at /4 (G5w): state 7 plus item 7, one of every new immediate op.
     s.unsupported = kState7Unsupported;
     s.canvases = {root_canvas({1, 2, 3, 4, 5, 6, 7})};
     s.items = {item1_v2(), item2(), item3(), item4_v2(), item5(), item6_msdf(),

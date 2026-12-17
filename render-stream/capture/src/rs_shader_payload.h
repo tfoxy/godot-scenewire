@@ -1,5 +1,5 @@
 // The canonical shader source payload, `render-stream-shader/1` (GRP1;
-// render-stream-5.md "Shader payload"), the token scan that types a shader's refused
+// render-stream.md "Shader payload"), the token scan that types a shader's refused
 // dependencies, and the `CanvasItemMaterial` template recognizer.
 //
 //   magic   8 bytes   47 52 50 31 0D 0A 1A 0A   ("GRP1\r\n\x1a\n")

@@ -1,6 +1,5 @@
 //! Resource payload decoders, pure over `&[u8]`: render-stream-texture/1 (GRT1,
-//! render-stream-2.md "Texture payload"), render-stream-mesh/1 (GRM1, render-stream-4.md "Mesh
-//! payload") and render-stream-shader/1 (GRP1, render-stream-5.md "Shader payload"). Errors carry
+//! render-stream.md "Texture payload"), render-stream-mesh/1 (GRM1, render-stream.md "Mesh payload") and render-stream-shader/1 (GRP1, render-stream.md "Shader payload"). Errors carry
 //! the TypeScript decoders' codes: `payload-magic`, `payload-meta`, `payload-length`,
 //! `payload-size`, `payload-utf8`.
 
@@ -47,7 +46,7 @@ fn payload_meta<T>(
 
 pub const GOM1_MAGIC: [u8; 8] = *b"GOM1\r\n\x1a\n";
 
-/// Typed failures of the GOM1 body grammar (render-stream-20.md).
+/// Typed failures of the GOM1 body grammar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpacityError {
     Magic,
@@ -162,7 +161,7 @@ pub fn decode_opacity(bytes: &[u8]) -> Result<OpacityMap<'_>, OpacityError> {
 
 // ------------------------------------------------------------------------------------- GRT1
 
-/// The six uncompressed formats with a known pixel size (render-stream-2.md "Texture payload").
+/// The six uncompressed formats with a known pixel size (render-stream.md "Texture payload").
 pub fn pixel_size(format: &str) -> Option<u64> {
     Some(match format {
         "L8" | "R8" => 1,
@@ -173,8 +172,7 @@ pub fn pixel_size(format: &str) -> Option<u64> {
     })
 }
 
-/// The eight float payload formats' pixel sizes, legal at /8 only (render-stream-8.md "Texture
-/// payload").
+/// The eight float payload formats' pixel sizes, legal at /8 only (render-stream.md "Texture payload").
 pub fn float_pixel_size(format: &str) -> Option<u64> {
     Some(match format {
         "RF" => 4,
@@ -206,13 +204,13 @@ fn mip_chain_texels(width: u64, height: u64, mipmaps: bool) -> u128 {
 pub fn expected_data_bytes(format: &str, width: u64, height: u64, mipmaps: bool) -> Option<u128> {
     let size = pixel_size(format).or_else(|| float_pixel_size(format));
     let Some(size) = size else {
-        // /9: the block formats are sized too (render-stream-9.md "Texture payload").
+        // /9: the block formats are sized too (render-stream.md "Texture payload").
         return block_data_bytes(format, width, height, mipmaps);
     };
     Some(size as u128 * mip_chain_texels(width, height, mipmaps))
 }
 
-/// The block formats legal as a `block` variant (render-stream-9.md "Texture payload"): Godot's
+/// The block formats legal as a `block` variant (render-stream.md "Texture payload"): Godot's
 /// block edge and pixel right-shift (`core/io/image.cpp` `get_format_block_size` / `_rshift`; the
 /// pixel size of every block format is 1), so one level is
 /// `ceil(w/block) * block * ceil(h/block) * block >> shift` bytes. The swizzled `*_RA_AS_RG` and
@@ -551,7 +549,7 @@ pub fn decode_mesh(bytes: &[u8]) -> Result<MeshPayload<'_>, Error> {
     })
 }
 
-/// render-stream-11.md "Mesh entry": a dynamic surface's body length (40 bytes of geometry, then
+/// render-stream.md "Meshes": a dynamic surface's body length (40 bytes of geometry, then
 /// the vertex, attribute, skin and index bytes), from its shape alone.
 pub fn mesh_body_bytes(format: i64, vertex_count: i64, index_count: i64) -> u128 {
     40 + expected_mesh_buffer_bytes(format, vertex_count, index_count)
@@ -702,7 +700,7 @@ pub const KTX2_IDENTIFIER: [u8; 12] = [
     0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
 ];
 
-/// A decoded `render-stream-texture/ktx2` payload's shape (render-stream-9.md "KTX2 payload").
+/// A decoded `render-stream-texture/ktx2` payload's shape (render-stream.md "Texture payload").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ktx2Payload {
     pub width: i64,

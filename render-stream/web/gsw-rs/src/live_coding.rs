@@ -1,4 +1,4 @@
-//! W11t (render-stream-11.md "As built (W11t)"): rs-core's live-coding decoder for the browser
+//! W11t: rs-core's live-coding decoder for the browser
 //! receivers. A `LiveCoding` sits beside a connection's `GswRs` and decodes each WebSocket message
 //! in place in its receive buffer (`decode_rx`), before `live_session` / `live_accept` parse it, so
 //! the coded path adds no copy across the wasm boundary. `decode` is the same over a byte slice,

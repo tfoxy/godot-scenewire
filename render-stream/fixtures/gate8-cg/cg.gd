@@ -1,5 +1,5 @@
 extends Node
-## Gate 8 canvas-group fixture (CG1, render-stream-10.md, README.md): one cell per construction of
+## Gate 8 canvas-group fixture (CG1, README.md): one cell per construction of
 ## the render-stream/10 item state (`canvas_group` from `clip_children` and `CanvasGroup`,
 ## `copy_to_backbuffer` from `BackBufferCopy`). Procedural textures only, nearest sampling at
 ## integer scales (or along a texture axis whose texels are all equal), so no pixel centre's

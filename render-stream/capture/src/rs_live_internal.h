@@ -75,7 +75,7 @@ inline void append_escaped(std::string &out, const std::string &value) {
         break;
       default:
         if (c < 0x20 || c > 0x7E) {
-          out.push_back('?');  // printable ASCII only, as the record meta (render-stream-0.md)
+          out.push_back('?');  // printable ASCII only, as the record meta
         } else {
           out.push_back(static_cast<char>(c));
         }
@@ -141,7 +141,7 @@ using namespace rs_live_impl;
 struct Hub::Conn {
   std::uint32_t id = 0;
   ConnectionSummary s;
-  rs::hints::Sent hint_sent;  // render-stream-15.md: the hashes hinted on this /15 connection
+  rs::hints::Sent hint_sent;  // the hashes hinted on this /15 connection
   ProtocolVersion version = ProtocolVersion::V24;
   State state = State::AwaitHello;
   std::uint64_t opened_ns = 0;
@@ -290,7 +290,7 @@ struct Hub::FormState {
   // W11t: the uncoded message of the last transaction formed on this connection (sent or
   // dropped): the next patch's coding prefix.
   std::shared_ptr<const std::vector<std::uint8_t>> last_tx;
-  // W13b (render-stream-13.md "As built (W13b)"): a /13 connection's predictor, H1 and H2 the
+  // W13b: a /13 connection's predictor, H1 and H2 the
   // prediction states after the last two transactions formed on it (sent or dropped), in job
   // order, as the receiver accepts them. A full transaction resets it (rs13::Predictor::encode),
   // so a resync needs nothing more. Unused below /13.
@@ -372,7 +372,7 @@ struct Hub::Job {
   // since the last submitted job (the callback's first job carries them).
   std::shared_ptr<const rs::item_meta::Request> meta_grant;
   std::vector<std::shared_ptr<const rs::item_meta::Batch>> meta_batches;
-  // render-stream-15.md: hint and unhint records, sent after the transaction (or alone).
+  // hint and unhint records, sent after the transaction (or alone).
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> hints;
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> previews;
   bool send = true;      // false: drop-message (formed, tapped, never sent)
@@ -419,7 +419,7 @@ struct Hub::CodedTx {
   std::shared_ptr<const std::vector<std::uint8_t>> coded;
 };
 
-// W13b (render-stream-13.md "As built (W13b)"): a /13 transaction coded in this frame callback.
+// W13b: a /13 transaction coded in this frame callback.
 // Its predicted blocks are a function of the /12 transaction (SharedTx's key: base, target,
 // version, frame, the perturb flags) and the predictor's history before it (H1, H2: the memo key
 // gains T-2), and its meta's leading fields are re-stamped like SharedTx's. Another connection

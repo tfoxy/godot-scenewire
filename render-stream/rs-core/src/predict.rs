@@ -636,13 +636,13 @@ pub struct Scratch {
 // --------------------------------------------------------------------------- zero runs (W13r)
 
 /// Whether an error code is a /13 coding failure a live receiver resyncs with reason `coding`
-/// (render-stream-13.md "Decoding and check order", "As built (W13r)"): `predict-check`,
+/// (render-stream.md "Lossless transaction prediction"): `predict-check`,
 /// `zr-length`, `zr-noncanonical`. The transaction applied nothing.
 pub fn is_coding_error(code: &str) -> bool {
     matches!(code, "predict-check" | "zr-length" | "zr-noncanonical")
 }
 
-/// The minimum zero run the compact residual elides (render-stream-13.md "As built (W13r)").
+/// The minimum zero run the compact residual elides.
 pub const ZR_MIN: usize = 4;
 
 /// W13r's writer sabotages (make_golden.py `zr_sabotage`): `Overrun` makes the first zero run of
@@ -796,7 +796,7 @@ fn has_zero_run(lit: &[u8]) -> bool {
 }
 
 /// The most plain bytes one predicted block may expand to (2^28): a decoder limit, not a wire
-/// rule. See render-stream-13.md "As built (W13r)".
+/// rule.
 pub const ZR_MAX_PLAIN: u64 = 1 << 28;
 
 /// `zr_decode`: replaces `out` by the `len` plain bytes of the token stream `s` (its storage

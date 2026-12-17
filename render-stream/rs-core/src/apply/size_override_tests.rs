@@ -1,4 +1,4 @@
-//! render-stream-15.md "Size override": a texture drawn at a logical size other than its payload's
+//! render-stream.md "Textures and variants": a texture drawn at a logical size other than its payload's
 //! normalizes texture coordinates by the logical size, as GLES3 does (texture_set_size_override
 //! sets the texture's width/height; the allocation keeps its own).
 

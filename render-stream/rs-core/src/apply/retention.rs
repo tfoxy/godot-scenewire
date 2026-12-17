@@ -1,4 +1,4 @@
-//! W11c (render-stream-11.md "Receiver retention", "Receivers"): a /11 receiver's payload store
+//! W11c (render-stream.md "Resource record"): a receiver's payload store
 //! holds the retention set H = names(S_d) ∪ C ∪ names(S_n) and nothing else, where S_n is the
 //! newest accepted state, C the validator's carried set and S_d the state the receiver displays
 //! (behind S_n between an accept and its apply, and over a credit-window-2 fold).

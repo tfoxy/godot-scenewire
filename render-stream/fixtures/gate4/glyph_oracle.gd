@@ -192,7 +192,7 @@ func _pages(ts: TextServer, key: String, font: Font) -> Array[Dictionary]:
 	return out
 
 
-## render-stream-2.md "Texture payload": GRT1 magic, u32le meta_len, canonical meta, u32le
+## render-stream.md "Texture payload": GRT1 magic, u32le meta_len, canonical meta, u32le
 ## data_len, Image.get_data().
 func _encode(image: Image) -> PackedByteArray:
 	var data: PackedByteArray = image.get_data()

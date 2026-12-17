@@ -24,7 +24,7 @@ struct Gate8Policy {
   bool float_formats = false;       // GRC_RESOURCE_FORMATS names a float payload format
 };
 
-// VS2 (viewport-surfaces-design.md D3; render-stream-16.md "Session: viewports"), read at load:
+// VS2 (viewport-surfaces-design.md D3; render-stream.md "Session record"), read at load:
 //   GRC_VIEWPORTS          on | off, default on. off: the twenty `viewport` hooks are not planned
 //                          and a /16 session says "viewports":"off".
 //   GRC_VIEWPORT_SABOTAGE  empty | no-adjacency | no-node-route | wrong-order (test knobs, never on

@@ -364,7 +364,7 @@ Snapshot backbuffer_state(int n) {
   return s;
 }
 
-// neither method is unobserved (render-stream-10.md "Features").
+// neither method is unobserved.
 Session backbuffer_session(Encoding encoding, const std::string &stream_id, const std::string &session_id,
                   Delivery delivery) {
   Session session = delivery_session(encoding, stream_id, session_id, delivery);

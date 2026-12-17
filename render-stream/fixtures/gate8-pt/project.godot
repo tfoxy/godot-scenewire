@@ -1,4 +1,4 @@
-; Gate 8 GPU particles fixture (PM5, ../../protocol/render-stream-12.md "Fixture and checks"): 640x360,
+; Gate 8 GPU particles fixture (PM5): 640x360,
 ; GPUParticles2D cells with ParticleProcessMaterial. See README.md.
 
 config_version=5

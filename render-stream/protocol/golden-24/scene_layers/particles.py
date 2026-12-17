@@ -75,7 +75,7 @@ def particles(*, version: int, status: str = "ok", reason: str | None = None, mo
 
 
 def freed_particles(p: dict, version: int) -> dict:
-    """The tombstone (render-stream-12.md "Shape rules"): reason null, no floats, no references;
+    """The tombstone: reason null, no floats, no references;
     every other JSON field keeps its last value."""
     return dict(p, status="freed", reason=None, version=version, process_material=None,
                 draw_passes=[], subemitter=None, floats=None)

@@ -53,7 +53,7 @@
 #                                  transaction before its resource records) under run-gate2.sh
 #                                  --legs g2a,g2b: the live-inline receiver (rs-core) fails
 #                                  resource-missing at seq 1, and so does gate 2's own validation
-#                                  of its received.rs2
+#                                  of its received.rs24
 #
 #   bash render-stream/scripts/run-hc1.sh --extension EXT [--out DIR] [--calibration PATH]
 #     [--binary PATH]

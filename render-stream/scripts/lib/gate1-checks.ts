@@ -344,7 +344,7 @@ export interface RootEvidence {
   enforce?: { called?: boolean; ok?: boolean; detail?: string | null };
 }
 
-/** The root geometry a session declares (render-stream-1.md "Session record", unchanged at /2). */
+/** The root geometry a session declares (render-stream.md "Session record", unchanged at /2). */
 export interface SessionRoot {
   policy: string | null;
   host_size_status: string | null;
@@ -715,7 +715,7 @@ export function sameState(
   return jsonKeyEqual(resolvedStateOf(a.meta), resolvedStateOf(b.meta));
 }
 
-/** The resolved `state` of a transaction, in render-stream-2.md's key order: exactly what a
+/** The resolved `state` of a transaction, in wire key order: exactly what a
  * receiver's state dump (state/seq-<n>.json) holds. */
 export function resolvedStateOf(
   t: RecordingSummary["transactions"][number]["meta"],
@@ -1529,7 +1529,7 @@ export function checkDrawIndexTies(
     ids.map((id) => names.byId.get(id) ?? `#${id}`).join("+");
   return check(
     "draw-index-ties",
-    "the capture recording's draw-index ties (render-stream-0.md invariant 9) are exactly expected.json's draw_index_ties -- the top-level item added at step 1 ties with P at index 0 for its applied frame only -- each declared on the wire, and each judged harmless exactly when declared so (pairwise disjoint paint footprints)",
+    "the capture recording's draw-index ties are exactly expected.json's draw_index_ties -- the top-level item added at step 1 ties with P at index 0 for its applied frame only -- each declared on the wire, and each judged harmless exactly when declared so (pairwise disjoint paint footprints)",
     problems,
     `${got.length} tie(s): ${got.map((t) => `frame ${t.frame} ${t.container} {${named(t.members)}}@${t.draw_index} ${t.harmless ? "harmless" : "overlapping"} footprints ${JSON.stringify(t.footprints)}`).join("; ")}`,
     [capture.full.path],
@@ -1860,7 +1860,7 @@ export function checkPatchTransformOnly(
       );
   }
   // A transaction that changes only transforms has empty textures and removed_textures
-  // (render-stream-2.md "Full and patch transactions").
+  // (render-stream.md "Transaction record").
   for (const [step, wire] of [
     [2, step2],
     [10, wireAt(10)],

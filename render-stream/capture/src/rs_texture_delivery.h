@@ -1,11 +1,11 @@
-// The texture-delivery seam (render-stream-9.md).
+// The texture-delivery seam.
 //
 // GRC_TEXTURE_DELIVERY=rgba|passthrough|basis-uastc|basis-etc1s (default rgba) names the
 // variants the host offers per texture. At /9 the session declares the mode and the encoder
 // (`resources.texture_delivery`), and each ok image texture entry lists the variants the host has
 // ready (`variants`). `passthrough`: a block-compressed source that the host decodes also keeps
 // its hooked bytes as a `block` variant, a GRT1 payload in the source's own block format
-// (render-stream-9.md "Texture payload"), hashed where the decoded payload is (the calling
+// (render-stream.md "Texture payload"), hashed where the decoded payload is (the calling
 // thread, or a worker). `basis-uastc`: on top of passthrough's variants, every eligible image gets
 // a `uastc` variant (a KTX2 payload), encoded lazily on the encode pool (rs_texture_basis.h) and
 // published as a patch entry with one more variant at an equal `version`. `basis-etc1s` stays
@@ -61,11 +61,11 @@ bool texture_delivery_block_enabled();
 // The gpu_formats family a block format belongs to (Godot's
 // feature names): "s3tc" for DXT1/DXT3/DXT5, "bptc" for BPTC_RGBA, "rgtc" for RGTC_R/RGTC_RG,
 // "etc2" for ETC and the unswizzled ETC2 family, "astc" for ASTC_4x4/ASTC_8x8. nullptr for every
-// other format, including the ones render-stream-9.md never offers as a variant (the
+// other format, including formats the host never offers as variants (the
 // `*_RA_AS_RG` swizzles, BPTC_RGBF/RGBFU and the ASTC HDR formats).
 const char *block_format_family(const std::string &format);
 
-// Godot's data size for a block format's shape (render-stream-9.md "Texture payload",
+// Godot's data size for a block format's shape (render-stream.md "Texture payload",
 // `Image::get_image_data_size`): per level, ceil(w/block)*block * ceil(h/block)*block bytes,
 // shifted right by the format's shift; -1 for a format block_format_family() refuses or a
 // non-positive size.
@@ -290,7 +290,7 @@ struct VariantRequest {
 
 // The variants the host has ready for this entry, sorted by encoding (block, uastc, etc1s), at
 // most one each: under a mode offering `block`, the request's block variant when it has one
-// (G8kp); under basis-uastc, the request's uastc variant when its encode finished (G8ku). Never a variant whose hash is the entry's own (render-stream-9.md invariant 4).
+// (G8kp); under basis-uastc, the request's uastc variant when its encode finished (G8ku). Never a variant whose hash is the entry's own.
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request);
 
 }  // namespace rs

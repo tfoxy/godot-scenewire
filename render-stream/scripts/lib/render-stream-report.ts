@@ -24,7 +24,7 @@
 // 2. "`recv_gpu_render_ms` is `measured` only for a rendered desktop-GL receiver" (D9, Q1g
 //    `is_gles_over_gl()`) has no boolean flag in the committed provenance shape to key off. This
 //    reads it from `provenance.receiver`: `rendering_method === "gl_compatibility"` (the existing
-//    session-level field name, protocol/render-stream-1.md) AND a non-empty `adapter.name` that
+//    session-level field name) AND a non-empty `adapter.name` that
 //    does not look like a headless placeholder. A real "is this receiver headless" flag would
 //    remove this guesswork; flagged for whichever increment finalizes receiver provenance.
 

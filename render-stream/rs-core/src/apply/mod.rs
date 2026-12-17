@@ -1095,7 +1095,7 @@ impl TableView<'_> {
                 .or_else(|| self.delivery.select(t).map(|s| s.hash))
             {
                 Some(h) if self.payloads.textures.contains_key(&h) => {
-                    // render-stream-15.md "Size override": Godot draws at the logical size
+                    // render-stream.md "Textures and variants": Godot draws at the logical size
                     // (GLES3 texture_set_size_override sets width/height, the allocation keeps
                     // its own), so region UVs, nine-patch and TEXTURE_PIXEL_SIZE follow it; the
                     // payload and its upload keep the entry's width/height.
@@ -1110,7 +1110,7 @@ impl TableView<'_> {
                 _ => TexDraw::Skip,
             },
             (EntryStatus::Ok, TextureKind::Canvas) => TexDraw::Skip,
-            // render-stream-16.md, viewport-surfaces-design.md Q5: a viewport's render target
+            // viewport-surfaces-design.md Q5: a viewport's render target
             // draws at the viewport's size (Godot's render-target texture; never mipmapped), its
             // texels the surface pass's, or transparent until one ran. A proxy draws its target,
             // one hop (Godot refuses a proxy of a proxy).
@@ -2538,7 +2538,7 @@ impl Applier {
                 push(h, out);
             }
         }
-        // PSE (render-stream-12.md "As built (PSE)"): a process material that sets a switch uniform
+        // PSE: a process material that sets a switch uniform
         // keys from its shader's declarations, so that shader's code is fetched too.
         if !state.particles.is_empty() {
             for h in particles::switch_candidate_shader_hashes(state) {
