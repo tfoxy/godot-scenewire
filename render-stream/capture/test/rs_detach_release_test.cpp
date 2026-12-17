@@ -44,10 +44,13 @@ void refused() {
         "failed cleanup does not release");
 }
 // Pin the production wiring as well as exercising its injected hook above.
-void wiring(const char *path) {
-  std::ifstream file(path);
-  const std::string source((std::istreambuf_iterator<char>(file)), {});
-  check(file.good() || file.eof(), "read entry source");
+void wiring(int argc, char **argv) {
+  std::string source;
+  for (int i = 1; i < argc; ++i) {
+    std::ifstream file(argv[i]);
+    source.append(std::istreambuf_iterator<char>(file), {});
+    check(file.good() || file.eof(), "read entry source");
+  }
   const auto start = source.find("bool attachment_detach() {");
   check(start != std::string::npos, "production detach exists");
   if (start == std::string::npos) return;
@@ -72,7 +75,7 @@ int main(int argc, char **argv) {
   lifecycle(false);
   lifecycle(true);  // arm_release's release_recorded early return must not skip the final release.
   refused();
-  if (argc > 1) wiring(argv[1]);
+  if (argc > 1) wiring(argc, argv);
   std::printf("rs_detach_release: %d/%d passed\n", checks - failures, checks);
   return failures ? 1 : 0;
 }

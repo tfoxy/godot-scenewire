@@ -1098,7 +1098,9 @@ target_link_libraries(rs_detach_release_test PRIVATE grc_warnings grc_platform T
 if(GRC_WINDOWS)
   grc_add_test(NAME rs_detach_release COMMAND rs_detach_release_test)
 else()
-  grc_add_test(NAME rs_detach_release COMMAND rs_detach_release_test ${CMAKE_CURRENT_SOURCE_DIR}/src/entry.cpp)
+  grc_add_test(NAME rs_detach_release COMMAND rs_detach_release_test
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/entry_internal.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/entry_frame.cpp)
 endif()
 
 # These standalone consumers share the same platform implementation as the capture.

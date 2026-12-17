@@ -16,6 +16,19 @@ set(GRC_LIVE_SOURCES
   src/rs_live_frame.cpp
 )
 
+set(GRC_ENTRY_SOURCES
+  src/entry_state.cpp
+  src/entry.cpp
+  src/entry_start.cpp
+  src/entry_frame.cpp
+  src/entry_arm.cpp
+  src/entry_evidence.cpp
+  src/entry_perf.cpp
+  src/entry_live.cpp
+  src/entry_hints.cpp
+  src/entry_finish.cpp
+)
+
 set(GRC_CAPTURE_SOURCES
   src/audio_driver_probe.cpp
   src/audio_driver_hook.cpp
@@ -25,7 +38,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs_platform_posix.cpp
   src/calib.cpp
   src/calib_fingerprint_posix.cpp
-  src/entry.cpp
+  ${GRC_ENTRY_SOURCES}
   src/hooks.cpp
   src/iface.cpp
   src/report.cpp

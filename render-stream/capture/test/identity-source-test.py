@@ -5,19 +5,35 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(os.environ.get("GRC_IDENTITY_SOURCE_ROOT", Path(__file__).resolve().parents[1] / "src"))
-ENTRY = (ROOT / "entry.cpp").read_text()
+ENTRY_FILES = (
+    "entry_internal.h",
+    "entry_state.cpp",
+    "entry.cpp",
+    "entry_start.cpp",
+    "entry_arm.cpp",
+    "entry_evidence.cpp",
+    "entry_perf.cpp",
+    "entry_live.cpp",
+    "entry_hints.cpp",
+    "entry_finish.cpp",
+    "entry_frame.cpp",
+)
+ENTRY_SOURCES = {name: (ROOT / name).read_text() for name in ENTRY_FILES}
+ENTRY = "\n".join(ENTRY_SOURCES.values())
+ARM = ENTRY_SOURCES["entry_arm.cpp"]
+FRAME = ENTRY_SOURCES["entry_frame.cpp"]
 
 
 class IdentitySource(unittest.TestCase):
     def test_pending_attempt_never_reaches_calibrated_checks(self):
-        attempt = ENTRY.split("bool attempt(const char *phase) {", 1)[1]
+        attempt = ARM.split("bool attempt(const char *phase) {", 1)[1]
         self.assertLess(attempt.index("if (g_state.identity_pending) return false;"),
                         attempt.index("check_fingerprint("))
         self.assertLess(attempt.index('return false;\n        } catch'),
                         attempt.index("check_slot_mask("))
 
     def test_derived_waits_for_identity_and_consumes_worker_digest(self):
-        attempt = ENTRY.split("bool attempt(const char *phase) {", 1)[1]
+        attempt = ARM.split("bool attempt(const char *phase) {", 1)[1]
         consumer = attempt.index("const auto &scan = result.scan;")
         self.assertLess(attempt.index("if (g_state.identity_pending) return false;"), consumer)
         self.assertLess(consumer, attempt.index("check_slot_mask("))
@@ -39,7 +55,7 @@ class IdentitySource(unittest.TestCase):
         self.assertIn('refuse("derive-failed");', derive)
 
     def test_async_scan_has_no_synchronous_fallback_and_checks_vptr(self):
-        attempt = ENTRY.split("bool attempt(const char *phase) {", 1)[1]
+        attempt = ARM.split("bool attempt(const char *phase) {", 1)[1]
         consumer = attempt.split("const auto &scan = result.scan;", 1)[1]
         consumer = consumer.split("} else if (!load_abi_table(", 1)[0]
         self.assertNotIn("derive_live_calibration(", consumer)
@@ -57,7 +73,7 @@ class IdentitySource(unittest.TestCase):
         self.assertLess(live.index(guard), live.index("sha256_file(fp.exe_path)"))
 
     def test_frames_skip_identity_attempts_without_polling_worker(self):
-        frame = ENTRY.split("void on_frame() {", 1)[1].split("void rearm_kept_release()", 1)[0]
+        frame = ENTRY.split("void on_frame() {", 1)[1].split("void on_shutdown() {", 1)[0]
         self.assertIn("if (g_state.identity_pending) return;", frame)
         self.assertLess(frame.index("if (g_state.identity_pending) return;"), frame.index('attempt("frame")'))
         self.assertNotIn("g_identity_digest.", frame)
@@ -72,9 +88,9 @@ class IdentitySource(unittest.TestCase):
 
     def test_both_shutdown_paths_join_before_engine_cleanup(self):
         for signature in ("void on_shutdown() {", "void deinitialize("):
-            shutdown = ENTRY.split(signature, 1)[1]
+            shutdown = FRAME.split(signature, 1)[1]
             self.assertLess(shutdown.index("g_identity_digest.shutdown();"), shutdown.index("audio::shutdown();"))
-        deinit = ENTRY.split("void deinitialize(", 1)[1]
+        deinit = FRAME.split("void deinitialize(", 1)[1]
         self.assertLess(deinit.index("g_identity_event.clear();"), deinit.index("cap::gd_capture_unregister();"))
 
     def test_shutdown_latch_avoids_macos_11_atomic_wait_apis(self):

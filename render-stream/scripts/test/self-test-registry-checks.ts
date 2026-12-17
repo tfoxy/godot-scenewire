@@ -909,7 +909,13 @@ expect(
     hooks.includes("registry_note_texture_update"),
     "LAR6: hooks.cpp records the updated bit",
   );
-  const entry = readFileSync(join(dir, "entry.cpp"), "utf8");
+  const entry = readdirSync(dir)
+    .filter(
+      (name) => /^entry.*\.cpp$/.test(name) || name === "entry_internal.h",
+    )
+    .sort()
+    .map((name) => readFileSync(join(dir, name), "utf8"))
+    .join("\n");
   expect(
     entry.includes("rs::adopt_frame_drain()") &&
       !entry.includes("rs::adopt_materials_resolve()"),

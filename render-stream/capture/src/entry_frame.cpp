@@ -1,0 +1,1468 @@
+#include "rs_platform.h"
+#include "rs_texture_preview_producer.h"
+#include "rs_detach_release.h"
+
+#include <sstream>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <unordered_set>
+#include <vector>
+
+#include "audio_driver_probe.h"
+#include "audio_driver_sample.h"
+#include "rs_audio_assets.h"
+#include "calib.h"
+#include "calib_live.h"
+#include "hooks.h"
+#include "iface.h"
+#include "report.h"
+#include "rs_adopt.h"
+#include "rs_canvas_texture_shim.h"
+#include "rs_particles_shim.h"
+#include "rs_registry.h"
+#include "rs_canvas_texture_resolver.h"
+#include "rs_gate8_policy.h"
+#include "rs_texture_basis.h"
+#include "rs_texture_delivery.h"
+#if SCENEWIRE_DEV_PATHS
+#include "rs_histogram.h"
+#endif
+#include "rs_carrier_ext.h"
+#include "rs_carrier_gd.h"
+#include "rs_capture_gd.h"
+#include "rs_tweens_host.h"
+#include "rs_flipbooks_host.h"
+#include "rs_carrier_set.h"
+#include "rs_net_module.h"
+#include "rs_expose.h"
+#include "rs_live.h"
+#include "rs2_diff.h"
+#include "rs_mirror.h"
+#include "rs_payload_rest.h"
+#include "rs_publish.h"
+#include "rs_resource_log.h"
+#include "rs_hints.h"
+#include "rs_resource_store.h"
+#include "rs_root_query.h"
+#include "rs_shader_clock.h"
+#include "rs_standby.h"
+#include "rs_setting.h"
+#include "rs_texture_cache.h"
+#include "rs_texture_decode.h"
+#include "rs_texture_payload.h"
+#include "rs_texture_release.h"
+#include "rs_evict.h"
+#include "rs_hold.h"
+#include "rs_item_meta_host.h"
+#include "rs_track_caps.h"
+#include "rs_tracks.h"
+#include "rs_tracks_gd.h"
+#include "rs_ws.h"
+#include "vtable.h"
+#include "pe_image.h"
+#include "rs_identity_event.h"
+#include "entry_internal.h"
+
+namespace grc {
+
+namespace {
+
+void live_close_async_begin();
+
+#if SCENEWIRE_DEV_PATHS
+// At arm: starts the clocks perf.json's deltas and perf-timeline.jsonl's seconds are measured
+// against.
+void perf_arm() {
+  g_perf.arm_ns = monotonic_ns();
+  g_perf.last_frame_ns = 0;
+  g_perf.timeline_last_second = -1;
+  g_perf.main_thread_clock.arm();
+}
+#endif
+
+}  // namespace
+
+namespace entry_impl {
+
+void rebase_mirror_viewport(const rs::RootInfo &root) {
+  rs::mirror_instance().set_snap_2d(root.snap_2d_transforms, root.snap_2d_vertices);
+  rs::mirror_instance().set_global_canvas_reference(root.final_transform);
+}
+
+}  // namespace entry_impl
+
+namespace {
+
+// Blocking teardown retains the carrier index order and the original evidence order.
+void live_close_and_stop() {
+  if (g_live.hub == nullptr || g_live.stopped) {
+    return;
+  }
+  live_close_begin();
+  if (g_live.carriers != nullptr) {
+    g_live.carriers->stop();  // ws: the 2-second flush budget
+  }
+  live_close_finish();
+}
+
+// One linger step: drain closes; stop once every receiver closed or the
+// linger ran out. `blocking` waits here (shutdown); otherwise the next frame
+// callback continues (disarm).
+void live_linger(bool blocking) {
+  if (!g_live.ending || g_live.stopped || g_live.closing) {
+    return;
+  }
+  for (;;) {
+    // CAR6: script carriers get the end records (and the hub's closes) while the linger waits,
+    // with no frame callback in between when blocking.
+    live::gd_carriers_flush();
+    live::gd_tracks_flush();  // TRK2: and track receivers their closed signals
+    live_drain(g_state.frames_total);
+    if (g_live.hub->open_connections() == 0 || monotonic_ns() >= g_live.linger_deadline_ns) {
+      if (g_live.close_async) live_close_async_begin();
+      else live_close_and_stop();
+      return;
+    }
+    if (!blocking) {
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+}
+
+}  // namespace
+
+namespace entry_impl {
+
+// Ends live delivery: the end record to every streaming connection
+// (rs2::Hub::finish), then the linger.
+void live_finish(rs2::EndReason reason, bool blocking) {
+  if (g_live.hub == nullptr || g_live.ending || g_live.stopped) {
+    return;
+  }
+  live_drain(g_state.frames_total);
+  if (g_live.tracks != nullptr) {
+    // TRK1 (T13): tracks end with live, at once, and never hold the linger open.
+    g_live.tracks->close_all(1001, "stream-ended");
+#if SCENEWIRE_DEV_PATHS
+    refresh_live_tracks();
+#endif
+  }
+  g_live.hub->finish(reason, g_state.frames_total, monotonic_ns());
+  g_live.ending = true;
+  g_live.linger_deadline_ns = monotonic_ns() + g_live.linger_ns;
+  live_linger(blocking);
+}
+
+}  // namespace entry_impl
+
+namespace {
+
+// The whole end on the calling thread (shutdown, unload, a self-ended stream, a failed arm).
+// Only the first call while the stream is open does anything.
+void stream_finish(rs2::EndReason reason) {
+  if (!stream_finish_main(reason) || g_stream.publisher == nullptr) {
+    return;
+  }
+  stream_sinks_end(reason);
+  stream_finish_after_sinks(reason);
+}
+
+// GRC_LIVE_AWAIT_HELLO_MS=<ms>
+// holds the host's whole timeline -- this frame callback, so the main loop, the fixture's frame
+// counter and every capture frame stamp -- at the first armed publish until a receiver's hello has
+// arrived, or for at most <ms>. Off (unset) by default, so a real-time host is byte for byte what
+// it was; the fast-frame correctness legs set it so a receiver's start-up costs no host frames and
+// a faster-than-real-time host cannot run its join window out before the receiver connects. Only
+// the first hold of a run waits: a reconnect or a second receiver joins a running timeline.
+struct LiveAwaitHello {
+  bool checked = false;
+  uint64_t timeout_ms = 0;
+};
+
+LiveAwaitHello g_live_await;
+
+// GRC_LIVE_AWAIT_HELLOS=N (default 1, a test knob beside GRC_LIVE_AWAIT_HELLO_MS) holds
+// the frame until N viewers' hellos were accepted, so viewers started together share their first
+// frame (and so number their transactions alike).
+uint64_t g_live_await_hellos = 1;
+
+bool live_any_hello() {
+  return g_live.hub->viewer_count() >= g_live_await_hellos;
+}
+
+void live_await_first_hello(uint64_t frame) {
+  if (g_live_await.checked) {
+    return;
+  }
+  g_live_await.checked = true;
+  if (g_live.hub == nullptr || g_live.carriers == nullptr || g_live.stopped) {
+    return;
+  }
+  if (!env_positive("GRC_LIVE_AWAIT_HELLO_MS", 0, &g_live_await.timeout_ms)) {
+    log_line("live: await-hello: ignoring an invalid GRC_LIVE_AWAIT_HELLO_MS (a positive ms)");
+    return;
+  }
+  if (!env_positive("GRC_LIVE_AWAIT_HELLOS", 1, &g_live_await_hellos)) {
+    g_live_await_hellos = 1;
+  }
+  if (g_live_await.timeout_ms == 0 || live_any_hello()) {
+    return;
+  }
+  const uint64_t start_ns = monotonic_ns();
+  const uint64_t deadline_ns = start_ns + g_live_await.timeout_ms * 1000000ull;
+  bool hello = false;
+  while (!hello && monotonic_ns() < deadline_ns) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    live_drain(frame);
+    hello = live_any_hello();
+  }
+  log_line("live: await-hello: held frame " + std::to_string(frame) + " for " +
+           std::to_string((monotonic_ns() - start_ns) / 1000000ull) + " ms, " +
+           (hello ? std::string("a hello arrived") : std::string("timed out")));
+}
+
+bool live_hold_on() {
+  live_hold_config();
+  return g_live.hub != nullptr && g_live.carriers != nullptr && !g_live.stopped && !g_live.ending;
+}
+
+// The latest `from` of the windows whose last frame is `frame` (a quit window `q-q` beside a shot
+// window ending at q wins: q itself must be applied), or 0 when none ends there.
+uint64_t live_hold_from(uint64_t frame) {
+  if (!live_hold_on()) {
+    return 0;
+  }
+  uint64_t from = 0;
+  for (const auto &w : g_live_hold.windows) {
+    if (w.second == frame) {
+      from = std::max<uint64_t>(from, std::max<uint64_t>(w.first, 1));
+    }
+  }
+  return from;
+}
+
+// After the publish of `frame`: the frame every receiver must have applied before the timeline
+// goes on -- the window's `from` when `frame` ends one, `frame` itself when this callback sent a
+// stall's recovery (GRC_LIVE_HOLD_RECOVERY_FRAMES) -- or 0 for no hold.
+uint64_t live_hold_after_publish(uint64_t frame) {
+  if (!live_hold_on()) {
+    return 0;
+  }
+  if (g_live_hold.recovery_frames != 0 &&
+      g_live.hub->backlog_sent_frames() >= g_live_hold.recovery_frames) {
+    return frame;
+  }
+  return live_hold_from(frame);
+}
+
+// HC1 test knob (see stream_publish): GRC_HC_SABOTAGE=pin-late, read at the first publish.
+bool g_hc_pin_late = false;
+
+unsigned g_hc_pin_late_frames = 0;
+
+// after the snapshot (so a new item's `published` says
+// whether this snapshot carries it), the union the granted viewers ask, then the items created
+// since the watermark, within the budget, handed to the hub's formation side.
+void item_meta_frame(uint64_t frame) {
+  const uint64_t version = g_live.hub != nullptr ? g_live.hub->item_meta_version() : 0;
+  if (version != g_meta.hub_version) {
+    g_meta.hub_version = version;
+    rs::item_meta::Request want =
+        g_live.hub != nullptr ? g_live.hub->item_meta_union() : rs::item_meta::Request();
+    const bool file = g_stream.publisher != nullptr && g_stream.publisher->item_meta_on();
+    if (file) {
+      // The file sinks' request joins the viewers' union.
+      const std::uint32_t fields = want.field_bits() | g_meta.file.field_bits();
+      want.fields.clear();
+      for (int i = 0; i < rs::item_meta::kFieldCount; ++i) {
+        if ((fields & rs::item_meta::field_bit(i)) != 0) {
+          want.fields.push_back(rs::item_meta::kFieldNames[i]);
+        }
+      }
+      for (const std::string &g : g_meta.file.groups) {
+        if (std::find(want.groups.begin(), want.groups.end(), g) == want.groups.end()) {
+          want.groups.push_back(g);
+        }
+      }
+      for (const std::string &k : g_meta.file.meta_keys) {
+        if (std::find(want.meta_keys.begin(), want.meta_keys.end(), k) == want.meta_keys.end()) {
+          want.meta_keys.push_back(k);
+        }
+      }
+    }
+    g_meta.host.set_union(want, frame);
+    g_meta.on = g_meta.host.on();
+  }
+  if (!g_meta.on) {
+    return;
+  }
+  std::shared_ptr<const rs::item_meta::Batch> batch = g_meta.host.pass(rs::mirror_instance(), frame);
+  if (batch == nullptr) {
+    return;
+  }
+  if (g_live.hub != nullptr) {
+    g_live.hub->item_meta_batch(batch);
+  }
+  if (g_stream.publisher != nullptr && g_stream.publisher->item_meta_on()) {
+    g_stream.publisher->item_meta_batch(batch);
+  }
+}
+
+void stream_publish(uint64_t frame) {
+  if (g_stream.status != "open") {
+    return;
+  }
+  if (g_presentation.pending) {
+    // Keep processing carrier events during relayout without capturing intermediate geometry.
+#if SCENEWIRE_DEV_PATHS
+    resources_drain();
+#endif
+    live_drain(frame);
+    return;
+  }
+  ++g_api_arm.published;
+  static const bool hc_knob = [] {
+    const char *v = grc::rs::env("GRC_HC_SABOTAGE");
+    g_hc_pin_late = v != nullptr && std::string(v) == "pin-late";
+    return true;
+  }();
+  (void)hc_knob;
+  if (g_stream.spurious_frame != 0 && frame == g_stream.spurious_frame) {
+    // spurious-texture-update: a version bump with identical bytes, and
+    // its own hook-log line marked "sabotage":true, so the log and the stream still agree.
+    const uint64_t rid = rs::mirror_instance().spurious_texture_update(frame);
+#if SCENEWIRE_DEV_PATHS
+    if (rid != 0) {
+      rs::TapContext ctx;
+      ctx.frame = frame;
+      ctx.t_ns = monotonic_ns();
+      ctx.main_thread = true;
+      rs::resource_log().spurious_update(ctx, rid);
+    }
+#endif
+    log_line("stream: spurious-texture-update at frame " + std::to_string(frame) + " rid=" +
+             std::to_string(rid));
+  }
+#if SCENEWIRE_DEV_PATHS
+  resources_drain();
+#endif
+  live_drain(frame);
+  live_await_first_hello(frame);  // GRT3: off unless GRC_LIVE_AWAIT_HELLO_MS
+  if (const uint64_t hold_from = live_hold_from(frame)) {  // LF1: off unless GRC_LIVE_HOLD_WINDOWS
+    live_hold_phase(frame, hold_from, true, frame);
+  }
+  // G6r: one steady-clock read shared by the due-tick check below and, when a snapshot is taken,
+  // by the hub's own on_frame() timing -- the quarter-period slack in tick_due() absorbs the few
+  // nanoseconds this function otherwise takes before the snapshot would have been copied.
+  const uint64_t now_ns = monotonic_ns();
+  const bool live_wants = g_live.hub != nullptr && g_live.hub->wants_snapshot(frame, now_ns);
+  // Preview demand names only bodies already published by the hub. Completion never changes
+  // the mirror epoch or delays a drawable transaction.
+  if (g_live.hub && (g_live.hub->has_preview_viewer() || g_live.previews)) {
+    if (!g_live.previews) g_live.previews = std::make_unique<rs::TexturePreviewProducer>(&rs::texture_cache());
+    g_live.previews->service_previews(frame, g_live.hub->preview_demand_epoch(),
+        []() -> const rs::PreviewDemand & { return g_live.hub->preview_demand(); },
+        [](rs::PreviewSource &s) { return rs::mirror_instance().preview_current(s.id, s.rid, s.version, s.hash, &s.version); },
+        [](const rs::PreviewKey &k, const rs::TexturePreview &p) {
+          return g_live.hub->offer_preview(k.hash, k.region, p.width, p.height, p.rgba, k.size);
+        }, &g_live.hub->preview_counters(), [](const std::string &line) { log_line(line); });
+  }
+  // G8ku (D6): start the lazy encodes this frame's state admits and attach the finished ones,
+  // before the epoch is read, so an attached variant is this callback's mutation. Under
+  // GRC_TEXTURE_ENCODE_WAIT_FRAME finished encodes wait for that frame, which waits for them all.
+  if (g_stream.basis) {
+    const uint64_t wait_frame = g_stream.basis_config.wait_frame;
+    const std::size_t attached = rs::mirror_instance().service_basis(
+        wait_frame == 0 || frame >= wait_frame, wait_frame != 0 && frame == wait_frame);
+    if (!g_stream.basis_prepare_rids.empty()) {
+      std::erase_if(g_stream.basis_prepare_rids, [](std::int64_t rid) {
+        const auto result = rs::mirror_instance().basis_prepare_result(static_cast<std::uint64_t>(rid));
+        if (result == rs::BasisResult::Pending) return false;
+        texture_prepare_emit(rid, result);
+        return true;
+      });
+    }
+    if (attached != 0 && wait_frame != 0 && frame == wait_frame) {
+      log_line("stream: attached " + std::to_string(attached) + " uastc variants at frame " +
+               std::to_string(frame));
+    }
+  }
+  if (g_stream.workers_started && g_stream.workers.publish_pending) {
+    rs::mirror_instance().service_pending();  // G8kf: a finished worker's texture returns as ok
+  }
+  // P3-TM: this iteration's shader time (a mirror change only while a TIME reader exists).
+  rs::mirror_instance().set_shader_time(rs::shader_clock().total);
+  hints_frame(frame);  // off, one branch
+  const uint64_t epoch = rs::mirror_epoch();
+  // With a live server the served set holds the current state's payloads, pinned
+  // before a transaction naming them goes out. only while somebody
+  // reads the stream. A listener with no connection that has sent a hello takes no snapshot of
+  // its own (a file sink's still runs), and the first hello's callback is a viewer callback, so
+  // its snapshot is pinned before that connection's first transaction is sent, exactly as when
+  // every callback snapshotted. Payloads an earlier viewer left in the served set stay servable
+  // (in-flight GETs of a viewer that just dropped) until the next viewer's retire() replaces them.
+  const bool serving = g_live.hub != nullptr && g_live.served != nullptr && !g_live.stopped &&
+                       g_live.hub->has_viewer();
+  if (g_live.hub && g_live.hub->tweens().on()) {
+    g_live.hub->tweens().observe_materials(rs::tweens::ticks_usec(),rs::tweens::resolve_material);
+  }
+  if (g_live.hub && !g_live.hub->has_flipbook_viewer() && g_live.hub->flipbooks().needs_binding()) {
+    g_live.hub->flipbooks().bind_pending(rs::tweens::ticks_usec(), rs::flipbooks::resolve_target);
+  }
+  if (g_stream.publisher == nullptr && !live_wants && !serving) {
+    // Credit and publish pacing must not move an omitted start to the next send.
+    if (g_live.hub && g_live.hub->tweens().on()) {
+      g_live.hub->tweens().announce_frame(rs::tweens::ticks_usec());
+    }
+#if SCENEWIRE_DEV_PATHS
+    multimesh_states_log();
+    particles_states_log();  // PM1: a free's last state, even without a snapshot
+#endif
+    if (g_live.hub != nullptr) {
+      g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+    }
+    return;
+  }
+  // Encoding dynamic mesh payloads computes their hashes on demand. The resource log needs
+  // them earlier so its serve events can name the payloads.
+#if SCENEWIRE_DEV_PATHS
+  rs::mirror_set_dynamic_hash_readers(rs::resource_log().wants_lines());
+#else
+  rs::mirror_set_dynamic_hash_readers(false);
+#endif
+  if (rs::adopt_stage_holds_publish()) {
+    // The existing pending-delivery hold: an incomplete adoption never enters HoldBack, so
+    // worker completion or teardown cannot publish an older snapshot with unknown textures.
+    if (g_live.hub) g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+    return;
+  }
+  const uint64_t t0 = monotonic_ns();
+  rs::Captured snapshot = rs::mirror_snapshot(0, frame);
+  uint64_t snapshot_ns = monotonic_ns() - t0;
+  if (g_live.hub && g_live.hub->tweens().on()) {
+    snapshot.tweens = std::make_shared<const rs::tweens::Frame>(
+        g_live.hub->tweens().snapshot(rs::tweens::ticks_usec(),rs::tweens::resolve_node,rs::tweens::resolve_material));
+  }
+  if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
+    snapshot.flipbook_time_us = snapshot.tweens ? snapshot.tweens->t_us : rs::tweens::ticks_usec();
+    auto &flipbooks = g_live.hub->flipbooks();
+    snapshot.flipbook_grant_epoch = flipbooks.grant_epoch();
+    snapshot.flipbooks = flipbooks.sample(snapshot, *snapshot.flipbook_time_us,
+                                         rs::flipbooks::texture_id, rs::flipbooks::read_image,
+                                         rs::flipbooks::source_alive);
+  }
+  if (g_meta.grant != 0) {
+    item_meta_frame(frame);  // TAG1: off, one branch; on, the frame's new items
+  }
+  if (g_hc_shadow) {
+    // HC4a: the shadow oracle found the persistent tables and the full walk apart (HC4b: or the
+    // budget's or serving's walks over the payload maps' differences, at an earlier callback).
+    std::string mismatch = rs::mirror_instance().hc_shadow_failure();
+    if (mismatch.empty() && !g_hc_shadow_budget.empty()) {
+      mismatch = g_hc_shadow_budget;
+    }
+    if (!mismatch.empty()) {
+      log_line("stream: hc-shadow-mismatch at frame " + std::to_string(frame) + ": " + mismatch);
+      g_stream.reason = "hc-shadow-mismatch: " + mismatch;
+      stream_finish(rs2::EndReason::Shutdown);
+      return;
+    }
+  }
+#if SCENEWIRE_DEV_PATHS
+  multimesh_states_log();
+  particles_states_log();  // PM1 rule 12: this frame's `state` lines
+  if (g_state.evidence_ready) {
+    g_perf.snapshot_us.add(snapshot_ns / 1000);  // Q3d snapshot_us (G6r)
+  }
+#endif
+  // the publication hold-back. A snapshot naming a texture
+  // whose worker has not delivered its hash is held; the newest ready one is published, stamped
+  // with its own frame for the file sinks, and the live hub gets it as this callback's state.
+  uint64_t publish_frame = frame;
+  uint64_t publish_epoch = epoch;
+  if (g_stream.workers_started) {
+    rs::HeldSnapshot offered;
+    offered.snapshot = std::move(snapshot);
+    offered.frame = frame;
+    offered.epoch = epoch;
+    offered.snapshot_ns = snapshot_ns;
+    rs::HeldSnapshot ready;
+    bool publish = false;
+    std::string error;
+    if (!g_stream.holdback.offer(std::move(offered), frame,
+                                 g_stream.workers.fault_publish_before_ready, &ready, &publish,
+                                 &error)) {
+      log_line("stream: " + error + " at frame " + std::to_string(frame));
+      g_stream.reason = error;
+      stream_finish(rs2::EndReason::Shutdown);
+      return;
+    }
+    if (!publish) {
+      if (g_live.hub != nullptr) {
+        g_live.hub->on_frame(frame, monotonic_ns(), nullptr, epoch, 0);
+      }
+      return;
+    }
+    snapshot = std::move(ready.snapshot);
+    publish_frame = ready.frame;
+    publish_epoch = ready.epoch;
+    snapshot_ns = ready.snapshot_ns;
+  }
+  if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
+    snapshot.flipbook_view = g_live.hub->flipbooks().project(snapshot);
+  }
+  // The retained payloads -- the mirror's current ones, those the previous
+  // publication still pins and (G2c2) those still servable over HTTP -- stay within
+  // GRC_RESOURCE_BUDGET_BYTES.
+  {
+    // P3-CAP: the union's bytes without copying the maps into one (payload_union_bytes).
+    const auto &payloads = snapshot.flipbook_view ? snapshot.flipbook_view->payloads : snapshot.payloads;
+    std::vector<const rs::PayloadMap *> retained = {&payloads};
+    if (g_stream.publisher != nullptr && g_stream.publisher->last_published() != nullptr) {
+      retained.push_back(&g_stream.publisher->last_published()->payloads);
+    }
+    uint64_t retained_bytes = rs::payload_union_bytes(retained);
+    if (g_hc_shadow && g_hc_shadow_budget.empty() &&
+        retained_bytes != rs::payload_union_bytes_full(retained)) {
+      // HC4b: the union over the maps' differences disagrees with the full walk's.
+      g_hc_shadow_budget = "budget: the retained union's bytes (" + std::to_string(retained_bytes) +
+                           ") differ from the full walk's (" +
+                           std::to_string(rs::payload_union_bytes_full(retained)) + ")";
+    }
+    if (serving) {
+      retained_bytes += g_live.served->retained_bytes_beyond(retained);
+      if (g_live.served_flipbook_extras && retained_bytes > g_stream.budget_bytes) {
+        const bool publishing_extras = snapshot.flipbook_view && snapshot.flipbooks &&
+                                      !snapshot.flipbooks->extras.empty();
+        retained_bytes = g_live.served->recount_after_flipbooks(retained, g_live.hub->base_payloads(),
+            retained_bytes, g_stream.budget_bytes, publish_frame, publishing_extras);
+      }
+    }
+    if (retained_bytes > g_stream.budget_bytes && snapshot.flipbook_view) {
+      // Supplemental textures must not cause the ordinary stream to hit the shared budget.
+      retained.front() = &snapshot.payloads;
+      g_live.hub->close_flipbook_viewers(publish_frame);
+      snapshot.flipbook_view.reset();
+      snapshot.flipbooks.reset();
+      retained_bytes = rs::payload_union_bytes(retained);
+      if (serving) {
+        g_live.served->retire(snapshot.payloads, g_live.hub->base_payloads(), publish_frame, nullptr);
+        g_live.served_flipbook_extras = false;
+        retained_bytes += g_live.served->retained_bytes_beyond(retained);
+      }
+    }
+    g_stream.retained_bytes_max = std::max(g_stream.retained_bytes_max, retained_bytes);
+    if (retained_bytes > g_stream.budget_bytes) {
+      log_line("stream: resource-budget-exceeded at frame " + std::to_string(frame) + ": " +
+               std::to_string(retained_bytes) + " > " + std::to_string(g_stream.budget_bytes));
+      g_stream.reason = "resource-budget-exceeded: " + std::to_string(retained_bytes) +
+                        " bytes retained, the budget is " + std::to_string(g_stream.budget_bytes);
+      stream_finish(rs2::EndReason::Shutdown);
+      return;
+    }
+  }
+  const rs::Captured *published = &snapshot;
+  if (g_stream.publisher != nullptr) {
+    if (!g_stream.publisher->publish(std::move(snapshot), publish_frame, snapshot_ns)) {
+      const std::string error = g_stream.publisher->error();
+      log_line("stream: write failed at frame " + std::to_string(frame) +
+               (error.empty() ? std::string() : " (" + error + ")"));
+      g_stream.reason = error.empty() ? std::string("transaction write failed") : error;
+      stream_finish(rs2::EndReason::Shutdown);
+      return;
+    }
+    published = g_stream.publisher->last_published();
+  } else {
+    snapshot.state.frame = publish_frame;
+  }
+  if (g_stream.gate8.adopt && rs::adopt_stage_stats().arm_to_first_publish_us == 0) {
+    rs::adopt_stage_published();
+    rs::mirror_instance().set_recover(
+        true, g_stream.adopt_fault != rs::AdoptFault::HoldOffSkipRepublish);
+  }
+  if (g_hints.on) {
+    g_hints.in_state = published->payloads;  // the next budget walk's captured state
+  }
+  if (g_live.hub != nullptr) {
+    // P3-SP: the hub holds the published snapshot shared (every connection's base is this one
+    // object, never a per-connection copy): moved in when there is no file sink, copied once when
+    // the publisher keeps its own.
+    std::shared_ptr<const rs::Captured> shared;
+    if (live_wants) {
+      if (g_stream.publisher == nullptr) {
+        shared = std::make_shared<const rs::Captured>(std::move(snapshot));
+      } else {
+        shared = g_stream.publisher->last_published_shared();  // HC5: no copy
+      }
+      published = shared.get();
+    }
+#if SCENEWIRE_DEV_PATHS
+    std::vector<rs::ServeEvent> events;
+    // SERVED-MAP: a serve event is only a hook-log line, and building one spells its key back out.
+    // With the log off (GRC_HOOK_LOG=off, HC1) nothing would read the events, so none is built.
+    std::vector<rs::ServeEvent> *const serve_events =
+        rs::resource_log().wants_lines() ? &events : nullptr;
+#else
+    constexpr std::vector<rs::ServeEvent> *serve_events = nullptr;
+#endif
+    // HC1 sabotage `pin-late` (env GRC_HC_SABOTAGE, a test knob, never declared on the wire): the
+    // first hello's snapshot is not pinned before the send -- no pin, no retire for the first 30
+    // callbacks with a viewer -- so the first transaction names payloads that answer 404.
+    const bool pin_late = serving && g_hc_pin_late && g_hc_pin_late_frames++ < 30;
+    if (serving && !pin_late) {
+      // wrong-hash (G2b2/G2c2): the store corrupted its copy at this publish; serve the same.
+      if (g_stream.store != nullptr && !g_stream.store->corrupted_hash().empty()) {
+        g_live.served->corrupt(g_stream.store->corrupted_hash());
+      }
+      // Phase 1: everything the hub may send now is servable before it goes out.
+      std::vector<const rs::PayloadMap *> sendable = g_live.hub->held_payloads();
+      const auto &payloads = published->flipbook_view ? published->flipbook_view->payloads : published->payloads;
+      if (published->flipbook_view && published->flipbooks && !published->flipbooks->extras.empty()) {
+        g_live.served_flipbook_extras = true;
+      }
+      sendable.insert(sendable.begin(), &payloads);
+      g_live.served->pin(sendable, frame, serve_events);
+    }
+    g_live.hub->on_frame_shared(frame, monotonic_ns(), shared, publish_epoch, snapshot_ns);
+    if (serving && !pin_late) {
+      // Phase 2: retained := current ∪ every connection's base; the rest is retired.
+      const bool retire_extras = g_live.served_flipbook_extras && !g_live.hub->has_flipbook_viewer();
+      const auto &payloads = !retire_extras && published->flipbook_view
+          ? published->flipbook_view->payloads : published->payloads;
+      g_live.served->retire(payloads, g_live.hub->base_payloads(), frame, serve_events);
+      if (retire_extras) g_live.served_flipbook_extras = false;
+      if (g_hc_shadow && g_hc_shadow_budget.empty()) {
+        g_hc_shadow_budget = g_live.served->shadow_failure();  // HC4b: serving's own oracle
+      }
+#if SCENEWIRE_DEV_PATHS
+      rs::TapContext ctx;
+      ctx.frame = frame;
+      ctx.t_ns = monotonic_ns();
+      ctx.main_thread = true;
+      for (const rs::ServeEvent &e : events) {
+        rs::resource_log().serve_event(ctx, e.op, e.hash, e.bytes, e.reason, 0, -1, e.sabotage);
+      }
+#endif
+    }
+  }
+}
+
+void do_disarm(const char *phase);
+
+void swap_cycle_armed();
+
+void api_arm_rollback(const std::string &reason) {
+  live::gd_tracks_builtin_discard_pending();
+  const bool opened = g_stream.status == "open";
+  stream_finish(rs2::EndReason::Disarm);
+  if (!opened) {
+    // Startup can begin resource work before a sink opens; stream_finish only closes open streams.
+    workers_finish();
+    encoders_finish();
+    if (rs::adopt_resources_active()) {
+      rs::adopt_warm_finish();
+#if SCENEWIRE_DEV_PATHS
+      emit("warm.json", rs::adopt_warm_json(g_rearm.arm_index, g_state.frames_total));
+      emit("refusals.json", rs::adopt_refusals_json(g_rearm.arm_index, g_state.frames_total));
+      emit("canvas-texture-resolver.json", rs::canvas_texture_resolver_json());
+#endif
+      rs::adopt_reload_finish();
+#if SCENEWIRE_DEV_PATHS
+      emit("reload.json", rs::adopt_reload_json(g_rearm.arm_index, g_state.frames_total));
+#endif
+      rs::adopt_resources_end();
+    }
+    rs::mirror_enable(false);
+  }
+  // LS3: a failed arm is torn down as a disarm is (Q3), on the main thread: a carrier that did
+  // start is stopped here (an error path, never the swap's), then everything is released.
+  g_live.close_async = false;
+  live_linger(true);
+  if (g_live.hub == nullptr && g_live.carriers != nullptr) {
+    g_live.carriers->stop();  // started carriers with no hub (the arm failed before it)
+  }
+  do_disarm("api");
+  inflight_ready(true);
+  arm_release();
+  g_state.evidence_dir = g_rearm.evidence_root;
+  g_state.standby = true;
+  decide("standby", "arm-failed: " + reason);
+  g_api->arm_failed(reason);
+  if (g_swap.on) {
+    log_line("swap-cycle: the arm failed (" + reason + "); the cycle stops");
+    g_swap.on = false;
+  }
+}
+
+// LS3: every arm starts from the state a capture that never armed has, but for the per-load
+// fields: the stream and live structs are rebuilt for a re-arm, each arm k >= 2 gets its own
+// evidence directory and recordings, and the one-shot flags of the frame path are cleared.
+bool arm_prepare() {
+  g_rearm.release_recorded = false;
+  const uint64_t k = g_rearm.arm_index;
+  g_state.evidence_dir = g_rearm.evidence_root;
+  if (k >= 2) {
+    Stream stream;
+    g_stream = std::move(stream);
+    Live live;
+    live.listen = g_live.listen;
+    live.net_module = g_live.net_module;  // loaded once, never unloaded (D8)
+    g_live = std::move(live);
+    if (g_state.evidence_ready) {
+      g_state.evidence_dir = path_join(g_rearm.evidence_root, "arm-" + std::to_string(k));
+      if (!make_directories(g_state.evidence_dir)) {
+        log_line("cannot create evidence directory " + g_state.evidence_dir);
+        return false;
+      }
+    }
+#if SCENEWIRE_DEV_PATHS
+    g_perf.frame_interval_us = Histogram();
+    g_perf.frame_callback_us = Histogram();
+    g_perf.snapshot_us = Histogram();
+#endif
+  }
+  const std::string suffix = k >= 2 ? ".arm-" + std::to_string(k) : std::string();
+  g_stream.path = g_rearm.stream_out.empty() ? std::string() : g_rearm.stream_out + suffix;
+  g_stream.patch_path = g_rearm.patch_out.empty() ? std::string() : g_rearm.patch_out + suffix;
+  g_state.frames_armed = 0;
+  g_state.disarmed = false;
+  g_state.disarm_frame = -1;
+  g_api_arm.published = 0;
+  g_live_await = LiveAwaitHello();
+  g_live_await_hellos = 1;
+  g_live_hold = LiveHold();
+  g_meta.hub_version = ~uint64_t{0};
+  g_hc_pin_late_frames = 0;
+  g_rearm.window_id = 0;
+  g_rearm.min_recorded = false;
+  g_rearm.min_written = false;
+  g_rearm.min_restore = "none";
+  // PM5: the predraw pump follows the arm (the callable is made once, the connection per arm).
+  if (g_state.pump && !g_state.pump_connected) {
+    std::string why;
+    g_state.pump_connected = rs::predraw_pump_connect(&why);
+    log_line(g_state.pump_connected ? std::string("predraw pump: connected")
+                                    : "predraw pump: " + why);
+  }
+  return true;
+}
+
+}  // namespace
+
+namespace entry_impl {
+
+void arm_now(const char *source) {
+  const bool api = std::string(source) == "api";
+  const uint64_t start_ns = monotonic_ns();
+  g_api_arm.frame = g_state.frames_total;
+  if (!api) g_api->arm_point();
+  if (!g_state.shadow.publish(ShadowVtable::Table::Armed)) {
+    log_line("arm: the singleton's vptr is not ours to replace");
+    if (api) api_arm_rollback("vtable-replaced");
+    else refuse("arm-failed");
+    return;
+  }
+  g_state.armed = true;
+  g_rearm.arm_index = g_api->arm_count();
+  if (!arm_prepare()) {
+    api_arm_rollback("evidence-dir");
+    return;
+  }
+#if SCENEWIRE_DEV_PATHS
+  perf_arm();
+#endif
+  stream_start();
+  // API clients need a usable ws descriptor even when another carrier started successfully.
+  const bool api_listener_ready = !api ||
+      (g_live.carriers != nullptr && g_live.carriers->started(live::kCarrierWs) &&
+       g_live.port > 0);
+  const bool ok = g_stream.status == "open" &&
+                  (g_live.listen.empty() || (g_live.status == "listening" && api_listener_ready));
+  if (api && !ok) {
+    api_arm_rollback(api_arm_failure());
+    return;
+  }
+#if SCENEWIRE_DEV_PATHS
+  if (g_state.evidence_ready) {
+    touch_file(path_join(g_state.evidence_dir, "armed.marker"));
+  }
+#endif
+  decide("armed", std::string());
+  g_api_arm.ms = double(monotonic_ns() - start_ns) / 1e6;
+  g_api->armed(api_arm_info(), !api || g_api_fault != "api-early-armed");
+  if (!ok) g_api->stream_ended(api_arm_failure());
+  if (g_swap.on) swap_cycle_armed();
+}
+
+}  // namespace entry_impl
+
+namespace {
+
+void api_arm_point() {
+  g_state.api_pending_arm = false;
+  g_state.standby = false;
+  rs::settings_install(g_api->arm_point());
+  arm_now("api");
+}
+
+void do_disarm(const char *phase) {
+  if (disarm_hooks(phase)) {
+    disarm_evidence();
+  }
+}
+
+// Only the built-in carrier joins leave main. Consumer stops may emit script signals.
+void live_close_async_begin() {
+  live_close_begin();
+  if (g_live.carriers != nullptr) g_live.carriers->stop_consumers();
+  g_live.closing = true;
+#if SCENEWIRE_DEV_PATHS
+  g_api_teardown.callback_phase = "carrier-stop";
+#endif
+  g_api_teardown.carrier_pending = true;
+  g_api_teardown.carriers.run([] {
+    if (g_live.carriers != nullptr) g_live.carriers->stop_builtin();
+  }, g_api_fault == "disarm-joins-on-main");
+}
+
+void api_disarm_post() {
+  g_api_teardown.active = false;
+#if SCENEWIRE_DEV_PATHS
+  g_api_teardown.last_frame = g_state.frames_total;
+#endif
+  g_live.close_async = false;
+  g_state.standby = true;
+  g_api->disarmed(g_api_arm.published);
+#if SCENEWIRE_DEV_PATHS
+  api_evidence();
+#endif
+  g_state.evidence_dir = g_rearm.evidence_root;  // standby's evidence is the load's
+  if (g_swap.on) {
+    ++g_swap.done;
+    g_swap.requested = false;
+    g_swap.idle_phase = true;
+    g_swap.phase_frame = g_state.frames_total;
+#if SCENEWIRE_DEV_PATHS
+    g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
+    g_swap.phase_callback_ns = 0;
+    g_swap.phase_callbacks = 0;
+#endif
+  }
+}
+
+bool teardown_ready(cap::TeardownThread &thread, bool blocking) {
+  if (!thread.done() && !blocking) return false;
+  thread.join();
+  return true;
+}
+
+}  // namespace
+
+namespace entry_impl {
+
+// LS3: the disarm, one step at a time (D1): the texture pool, the encode pool, the stream's end on
+// main, the file sinks, the evidence, the linger and the carriers, then the release and
+// `disarmed`. Each join runs on a teardown thread and is polled once a frame callback;
+// `blocking` (shutdown, unload) runs them inline instead.
+void api_teardown_advance(bool blocking) {
+  ApiTeardown &t = g_api_teardown;
+  const bool inline_joins = blocking || g_api_fault == "disarm-joins-on-main";
+  for (;;) {
+    switch (t.step) {
+    case TeardownStep::Idle:
+      return;
+    case TeardownStep::Workers:
+      if (!t.pool_pending && g_stream.workers_started) {
+#if SCENEWIRE_DEV_PATHS
+        t.callback_phase = "pool-wait";
+#endif
+        t.pool_pending = true;
+        rs::adopt_warm_cancel();
+        t.pool.run([] { rs::texture_worker_pool().stop(); }, inline_joins);
+      }
+      if (t.pool_pending) {
+        if (!teardown_ready(t.pool, blocking)) return;
+        t.pool_pending = false;
+        workers_finish();  // the held snapshot, published now that every job is done
+      }
+      t.step = TeardownStep::Encoders;
+      continue;
+    case TeardownStep::Encoders:
+      if (!t.encoders_pending && (g_stream.basis || siblings_started() || g_live.previews) && g_stream.status == "open") {
+#if SCENEWIRE_DEV_PATHS
+        t.callback_phase = "encode-wait";
+#endif
+        t.encoders_dropped = encoders_finish_begin();
+        t.encoders_pending = true;
+        t.pool.run([] { encoders_finish_wait(); }, inline_joins);
+      }
+      if (t.encoders_pending) {
+        if (!teardown_ready(t.pool, blocking)) return;
+        t.encoders_pending = false;
+        encoders_finish_end(t.encoders_dropped);  // stream_finish_main's own call is then a no-op
+      }
+      t.step = TeardownStep::Finish;
+      continue;
+    case TeardownStep::Finish:
+#if SCENEWIRE_DEV_PATHS
+      t.callback_phase = "stream-finish";
+#endif
+      if (stream_finish_main(rs2::EndReason::Disarm) && g_stream.publisher != nullptr) {
+        g_stream.status = "closing";
+        t.sinks_pending = true;
+        t.sinks.run([] { stream_sinks_end(rs2::EndReason::Disarm); }, inline_joins);
+      }
+      t.step = TeardownStep::Sinks;
+      continue;
+    case TeardownStep::Sinks:
+      if (t.sinks_pending) {
+#if SCENEWIRE_DEV_PATHS
+        t.callback_phase = "sinks-wait";
+#endif
+        if (!teardown_ready(t.sinks, blocking)) return;
+        t.sinks_pending = false;
+        stream_finish_after_sinks(rs2::EndReason::Disarm);
+      }
+      disarm_evidence();
+      t.evidence_done = true;
+      t.step = TeardownStep::Linger;
+      continue;
+    case TeardownStep::Linger:
+      if (t.carrier_pending) {
+        if (!teardown_ready(t.carriers, blocking)) return;
+        t.carrier_pending = false;
+#if SCENEWIRE_DEV_PATHS
+        t.callback_phase = "close-finish";
+#endif
+        live_close_finish();
+      }
+      if (g_live.hub != nullptr && !g_live.stopped) {
+        if (!g_live.ending && !g_live.closing) {
+          live_finish(rs2::EndReason::Disarm, false);  // a stream that ended by itself: the linger
+        }
+        if (!blocking) return;  // on_frame's live_linger advances it, then the carriers' join
+        g_live.close_async = false;
+        live_linger(true);
+        continue;
+      }
+      t.step = TeardownStep::Release;
+      continue;
+    case TeardownStep::Release:
+#if SCENEWIRE_DEV_PATHS
+      t.callback_phase = "inflight-wait";
+#endif
+      if (!inflight_ready(blocking)) return;
+#if SCENEWIRE_DEV_PATHS
+      t.callback_phase = "release";
+#endif
+      arm_release();
+      t.step = TeardownStep::Idle;
+      api_disarm_post();
+      return;
+    }
+  }
+}
+
+}  // namespace entry_impl
+
+namespace {
+
+void api_disarm_poll() {
+  if (!g_api_teardown.active) return;
+  api_teardown_advance(false);
+}
+
+// Shutdown/unload cannot leave a worker owning extension code or an engine Image.
+void api_teardown_finish_blocking() {
+  g_live.close_async = false;
+  if (!g_api_teardown.active) return;
+  api_teardown_advance(true);
+}
+
+void swap_cycle_phase(bool idle) {
+  g_swap.idle_phase = idle;
+  g_swap.phase_frame = g_state.frames_total;
+#if SCENEWIRE_DEV_PATHS
+  g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
+  g_swap.phase_callback_ns = 0;
+  g_swap.phase_callbacks = 0;
+#endif
+}
+
+void swap_cycle_armed() {
+  g_swap.requested = false;
+  swap_cycle_phase(false);
+}
+
+// End of every frame callback while GRC_SWAP_CYCLE runs (standby included).
+void swap_cycle_frame([[maybe_unused]] uint64_t frame_start_ns) {
+  if (g_state.frames_total == g_swap.phase_frame) {
+#if SCENEWIRE_DEV_PATHS
+    // The callback the phase began in (an arm, or a disarm's release) is not the phase's: its
+    // CPU and callback windows open at its end.
+    g_swap.phase_cpu_mark = g_perf.main_thread_clock.mark();
+    g_swap.phase_callback_ns = 0;
+    g_swap.phase_callbacks = 0;
+#endif
+    return;
+  }
+#if SCENEWIRE_DEV_PATHS
+  g_swap.phase_callback_ns += monotonic_ns() - frame_start_ns;
+  ++g_swap.phase_callbacks;
+#endif
+  if (g_swap.requested) return;
+  const uint64_t in_phase = g_state.frames_total - g_swap.phase_frame;
+  if (g_swap.idle_phase) {
+    if (in_phase < g_swap.idle) return;
+#if SCENEWIRE_DEV_PATHS
+    swap_cycle_sample("idle");
+#endif
+    if (g_swap.done >= g_swap.cycles) {
+      g_swap.on = false;  // every cycle ran; the capture stays in standby
+      log_line("swap-cycle: " + std::to_string(g_swap.done) + " cycles done at frame " +
+               std::to_string(g_state.frames_total));
+      return;
+    }
+    if (g_swap.control) {
+      swap_cycle_phase(false);
+      return;
+    }
+    // Test driver only: a leg with no viewer after arm 1 can override that arm's hello wait.
+    cap::Value::Object options;
+    const char *hello_ms = grc::rs::env("GRC_SWAP_CYCLE_REARM_AWAIT_HELLO_MS");
+    if (hello_ms != nullptr) options.emplace("GRC_LIVE_AWAIT_HELLO_MS", std::string(hello_ms));
+    const cap::Value code = api_invoke("arm", options);
+    if (std::get<std::int64_t>(code.data) == 0) {
+      g_swap.requested = true;
+    } else {
+      log_line("swap-cycle: arm refused (" + g_api->last_refusal() + "); the cycle stops");
+      g_swap.on = false;
+    }
+    return;
+  }
+  if (in_phase < g_swap.armed) return;
+#if SCENEWIRE_DEV_PATHS
+  swap_cycle_sample("armed");
+#endif
+  if (g_swap.control) {
+    ++g_swap.done;
+    swap_cycle_phase(true);
+    return;
+  }
+  const cap::Value code =
+      api_invoke("disarm", {{"reason", std::string("swap-cycle")}, {"linger_ms", std::int64_t(0)}});
+  if (std::get<std::int64_t>(code.data) == 0) {
+    g_swap.requested = true;
+  } else {
+    log_line("swap-cycle: disarm refused (" + g_api->last_refusal() + "); the cycle stops");
+    g_swap.on = false;
+  }
+}
+
+#if SCENEWIRE_DEV_PATHS
+void api_callback_record(uint64_t start_ns) {
+  if (g_api_teardown.first_frame == 0 ||
+      (g_api_teardown.last_frame != 0 && g_state.frames_total > g_api_teardown.last_frame)) return;
+  const uint64_t us = (monotonic_ns() - start_ns) / 1000;
+  ++g_api_teardown.callbacks;
+  g_api_teardown.max_callback_us = std::max(g_api_teardown.max_callback_us, us);
+  g_api_teardown.top.push_back({g_state.frames_total, us, g_api_teardown.callback_phase});
+  std::stable_sort(g_api_teardown.top.begin(), g_api_teardown.top.end(),
+                   [](const auto &a, const auto &b) { return a.us > b.us; });
+  if (g_api_teardown.top.size() > 8) g_api_teardown.top.resize(8);
+}
+#endif
+
+}  // namespace
+
+namespace entry_impl {
+
+bool attachment_detach_free() {
+  // No new thunk may touch attachment data, even if its vptr was fetched before restoration.
+  hooks_attachment_close();
+  if (g_state.shadow.built() && !g_state.shadow.publish(ShadowVtable::Table::Lean)) return false;
+  if (g_state.pump_connected) {
+    rs::predraw_pump_disconnect();
+    g_state.pump_connected = false;
+  }
+  while (!hooks_attachment_drained()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  api_teardown_finish_blocking();
+  stream_finish(rs2::EndReason::Disarm);
+  rs::adopt_materials_attachment_end();
+  rs::adopt_census_detach();
+  rs::canvas_texture_resolver_detach();
+  rs::adopt_warm_cancel();
+  rs::texture_worker_pool().stop();
+  encoders_finish();
+  rs::adopt_resources_end();  // also disconnect a failed arm's node-map signals
+  resources_finish();
+  hints_finish();
+  g_live.close_async = false;
+  live_linger(true);
+  if (g_live.carriers != nullptr) g_live.carriers->stop();
+  arm_release();
+  for (auto &r : live::carrier_registry().close()) r.vtable.destroy(r.vtable.self);
+  rs::registry_configure(true, rs::RegistryFault::None, rs::kRegistryDefaultCap, true);
+  rs::registry_names_release();
+  rs::hold_set_active(false);
+  rs::canvas_texture_shim().configure(rs::CanvasTextureShimMode::Off, g_state.display_server);
+  rs::particles_shim().configure(rs::ParticlesShimMode::Off);
+  hooks_release_placeholder_drop();
+  hooks_reset_texture_cache_notes();
+  hooks_attachment_release();
+#if SCENEWIRE_DEV_PATHS
+  g_meta.host.set_log(nullptr);
+  if (g_meta.log != nullptr) std::fclose(g_meta.log);
+  g_meta.log = nullptr;
+  g_meta = ItemMetaState();
+  perf_finish();
+#endif
+  attachment_callbacks(false);
+  return true;
+}
+
+}  // namespace entry_impl
+
+namespace {
+
+void api_presentation_point(std::uint64_t frame) {
+  if (!g_presentation.pending || g_api->disarm_pending() ||
+      g_api->phase() != cap::State::Armed) return;
+  const PresentationRequest request = *g_presentation.pending;
+  // A request can come from frame_pre_draw after Godot has flushed deferred layout work.
+  // Wait for the next process iteration's capture callback in that case too.
+  if (frame <= request.capture_frame ||
+      (request.process_frame >= 0 && rs::root_process_frame() == request.process_frame)) return;
+  g_presentation.pending.reset();
+
+  const rs::RootInfo root = rs::root_query_run();
+  if (!root.ok) {
+    log_line("presentation: root query failed (" + root.failed_step + ")");
+    g_stream.reason = "root-query-failed: " + root.failed_step;
+    stream_finish(rs2::EndReason::Shutdown);
+    return;
+  }
+  const RootSizePolicy policy = g_presentation.policy;
+  const auto size = policy == RootSizePolicy::Presentation
+      ? request.size : std::array<std::int32_t, 2>{root.logical_size[0], root.logical_size[1]};
+  if (policy == RootSizePolicy::Presentation && root.content_scale_mode == 0 &&
+      (size[0] != root.logical_size[0] || size[1] != root.logical_size[1])) {
+    g_stream.reason = "root-size-invalid: presentation differs from logical size under disabled stretch";
+    log_line("presentation: " + g_stream.reason);
+    stream_finish(rs2::EndReason::Shutdown);
+    return;
+  }
+  const rs2::HostSizeStatus host_status = rs::host_size_status(root, size.data());
+  rs::mirror_set_root(root.viewport_rid, root.canvas_rid, root.canvas_xform);
+  rs::mirror_set_degenerate_host_size(host_status != rs2::HostSizeStatus::Match);
+  rebase_mirror_viewport(root);
+  // Held captures and the hint budget's cached payload set belong to the old geometry.
+  g_stream.holdback.clear();
+  g_hints.in_state = rs::PayloadMap();
+  g_presentation.size = size;
+  g_api_arm.root_size = size_text(size.data());
+  if (g_live.hub) {
+    rs2::Session session = g_live.hub->session_template();
+    g_api_arm.session_id = rs2::generate_id();
+    session.session_id = g_api_arm.session_id;
+    fill_capture_session_viewport(session, root, policy, size.data(), host_status);
+    g_live.hub->set_session_template(std::move(session), frame);
+  }
+  g_api->presentation_changed(g_api_arm.root_size, g_api_arm.session_id);
+}
+
+void emit_hold([[maybe_unused]] bool final) {
+  const auto gen = rs::registry_hold_generation();
+  const auto stats = rs::registry_hold_stats();
+#if SCENEWIRE_DEV_PATHS
+  std::vector<rs::HoldRecord> records;
+  rs::registry_hold_records(&records, rs::kHoldRecordCap);
+  const auto omitted = stats.live.entries > records.size() ? stats.live.entries - records.size() : 0;
+  rs::HoldRings rings;
+  rs::registry_hold_rings(&rings);
+  emit_load("hold.json", rs::hold_json(stats, records, omitted, final, g_state.frames_total,
+                                    g_state.hold_state, g_state.hold_reason, g_state.hold_fault, rings));
+#endif
+  g_state.hold_written = true;
+  g_state.hold_last_write = g_state.frames_total;
+  g_state.hold_written_gen = gen;
+  std::uint64_t skipped = 0, dropped = 0;
+  for (const auto n : stats.skipped) skipped += n;
+  for (const auto n : stats.dropped) dropped += n;
+  log_line("hold: live=" + std::to_string(stats.live.entries) +
+           " bytes=" + std::to_string(stats.live.bytes) +
+           " taken=" + std::to_string(stats.taken.total) +
+           " skipped=" + std::to_string(skipped) + " dropped=" + std::to_string(dropped));
+}
+
+void hold_frame() {
+  if (rs::registry_hold_generation() == g_state.hold_written_gen ||
+      (g_state.hold_written &&
+       g_state.frames_total - g_state.hold_last_write < rs::kHoldEvidenceEveryFrames)) return;
+  emit_hold(false);
+}
+
+void evict_frame() {
+  const auto drained = rs::adopt_evict_drain(rs::kEvictDrainPerFrame, g_state.frames_total);
+  if (drained.released == 0 || (g_state.evict_written &&
+      g_state.frames_total - g_state.evict_last_write < rs::kEvictEvidenceEveryFrames)) return;
+  auto &evict = rs::evict_stats();
+  evict.queue = rs::evict_queue().counts();
+#if SCENEWIRE_DEV_PATHS
+  emit_load("evict.json", rs::evict_json(evict, false, g_state.frames_total, read_rss_bytes(),
+                                       rs::anon_reading()));
+#endif
+  g_state.evict_written = true;
+  g_state.evict_last_write = g_state.frames_total;
+  log_line("evict: released=" + std::to_string(evict.released) +
+           " bytes=" + std::to_string(evict.released_bytes) +
+           " pending=" + std::to_string(evict.queue.pending) +
+           " parked=" + std::to_string(evict.queue.parked) +
+           " drain_us_max=" + std::to_string(evict.drain_us_max));
+}
+
+}  // namespace
+
+namespace entry_impl {
+
+void on_frame() {
+  audio::sample_frame();
+#if SCENEWIRE_DEV_PATHS
+  const uint64_t frame_start_ns = monotonic_ns();
+#else
+  constexpr uint64_t frame_start_ns = 0;
+#endif
+  // P3-TM: the host's shader time follows every iteration from the first, armed or not.
+  if (!rs::shader_clock_tick() && !g_state.shader_clock_logged) {
+    g_state.shader_clock_logged = true;
+    log_line("shader-clock: unavailable (" + rs::shader_clock().unavailable + ")");
+  }
+#if SCENEWIRE_DEV_PATHS
+  // frame_interval_us: measured only while armed, from one armed callback to the
+  // next -- the unarmed/validate-mode callbacks before arming are not part of any measured arm
+  // (the `unarmed` arm is "no extension at all", so this code does not even run for it).
+  if (g_state.armed && g_state.evidence_ready) {
+    if (g_perf.last_frame_ns != 0) {
+      g_perf.frame_interval_us.add((frame_start_ns - g_perf.last_frame_ns) / 1000);
+    }
+    g_perf.last_frame_ns = frame_start_ns;
+  }
+#endif
+  ++g_state.frames_total;
+  if (g_state.identity_pending) return;
+  // LAR0: a registry timeline row for the calls this iteration carried (label frames_total, set
+  // by the previous callback's hooks_set_frame), when any changed it. Off: one relaxed load.
+  if (rs::registry_on()) {
+#if SCENEWIRE_DEV_PATHS
+    rs::registry_frame(g_state.frames_total);
+#endif
+    if (rs::hold_active()) hold_frame();
+  }
+  if (rs::evict_pending()) evict_frame();
+  if (g_state.standby && !g_state.api_pending_arm) {
+    // a standby callback runs the shader clock, the registry's row
+    // and the carriers' flush, plus a census slice until complete (then one relaxed load): no attempt, no
+    // linger, no live or track work (no hub exists to feed a track receiver before an arm).
+    rs::adopt_census_frame(g_stream.adopt_frame_budget_us);
+    hooks_set_frame(g_state.frames_total + 1);
+    live::gd_carriers_flush();
+    api_flush();
+    if (g_swap.on) swap_cycle_frame(frame_start_ns);
+    return;
+  }
+#if SCENEWIRE_DEV_PATHS
+  g_api_teardown.callback_phase = g_api_teardown.pool_pending ? "pool-wait" :
+      g_api_teardown.carrier_pending ? "carrier-wait" : "linger";
+#endif
+  live_linger(false);  // after a disarm: the receivers' closes, then the server stop
+  if (g_state.armed && g_stream.gate8.adopt) {
+    // the queues this iteration's hooked calls filled drain
+    // now, dated this frame, before the transaction is formed: off-main references, then G8m's
+    // material and shader references, then PM5's process-material keying.
+    rs::adopt_frame_drain();
+    if (rs::adopt_warm_poll()) {
+#if SCENEWIRE_DEV_PATHS
+      emit("warm.json", rs::adopt_warm_json(g_rearm.arm_index, g_state.frames_total));
+#endif
+      const auto warm = rs::adopt_warm_stats();
+      log_line("warm: complete ms=" + std::to_string(*warm.arm_to_warm_complete_ms) +
+               " cache_bytes=" + std::to_string(warm.warm_cache_bytes) +
+               " completed=" + std::to_string(warm.completed) + " promoted=" + std::to_string(warm.promoted));
+    }
+  }
+  if (g_state.armed && g_state.pump_connected) {
+    // PM5 (GRC_PREDRAW_PUMP=1): before the snapshot, frame_pre_draw when the engine did not emit
+    // it this iteration; the listeners' calls are stamped with this frame.
+    if (rs::predraw_pump_frame()) {
+      ++g_state.pump_fired;
+    } else {
+      ++g_state.pump_skipped;
+    }
+  }
+  hooks_set_frame(g_state.frames_total + 1);
+  // Only a library armed before this callback publishes for this frame: one
+  // armed by the deferred attempt below saw none of the frame's calls.
+  const bool armed_at_start = g_state.armed;
+  if (!g_state.decided) {
+    attempt("frame");
+  } else if (g_state.api_pending_arm) {
+    api_arm_point();
+  }
+  if (armed_at_start) {
+    // VS2 (viewport-surfaces-design.md Q3b(3), the node route): on the main thread, every armed
+    // frame, before this frame's snapshot (stream_publish). The arm's adoption ran inside the
+    // callback that armed (attempt/api_arm_point above, which publishes nothing), so on the first
+    // publishing frame it has already run; this frame's hooked calls and adopt_frame_drain too.
+    if (g_viewports.stream_live && g_stream.status == "open") {
+      ++g_viewports.node_route_calls;
+      // VS5: the node route and its re-resolution are this frame's publication, so their hook-log
+      // lines carry frames_total, not the next iteration's stamp set above.
+      hooks_set_log_frame(g_state.frames_total);
+      g_viewports.node_route_bound += rs::resolve_unresolved_proxies(g_state.frames_total);
+      hooks_set_log_frame(0);
+    }
+    api_presentation_point(g_state.frames_total);
+    stream_publish(g_state.frames_total);
+    if (g_stream.status == "closed" && g_api->phase() == cap::State::Armed) {
+      g_api->stream_ended(g_stream.reason);
+    }
+    const uint64_t frame = g_state.frames_total;
+    if (const uint64_t hold_from = live_hold_after_publish(frame)) {  // LF1: the window's apply
+      const bool quit_window = live_hold_from(frame) == frame;  // a `q-q` window: the last frame
+      live_hold_phase(frame, hold_from, false, quit_window ? frame : frame + 1);
+    }
+  }
+  if (g_state.armed) {
+    ++g_state.frames_armed;
+    if (g_state.disarm_after_frames >= 0 &&
+        static_cast<int64_t>(g_state.frames_armed) >= g_state.disarm_after_frames) {
+      if (!g_api->disarm_pending()) g_api->schedule_disarm({"frame", 1500});
+      api_disarm_point("frame");
+    }
+  }
+  if (g_api->disarm_pending()) api_disarm_point("api");
+  api_disarm_poll();
+#if SCENEWIRE_DEV_PATHS
+  if (armed_at_start && g_state.evidence_ready) {
+    const uint64_t now_ns = monotonic_ns();
+    g_perf.frame_callback_us.add((now_ns - frame_start_ns) / 1000);  // Q3d frame_callback_us
+    perf_timeline_tick(now_ns);
+  }
+  api_callback_record(frame_start_ns);
+#endif
+  // CAR6 (rs_carrier_gd.h): the hub's calls to script carriers this iteration, delivered as
+  // signals now, outside every hub call. One relaxed load when no RenderStreamCarrier registered.
+  live::gd_carriers_flush();
+  // TRK2 (rs_tracks_gd.h): the track hub's calls to RenderStreamTrack receivers, the same way. An
+  // input receiver's parse_input_event() here is applied at the next iteration's flush, before
+  // its process step. One relaxed load when no receiver was ever bound.
+  live::gd_tracks_flush();
+  api_flush();
+  if (g_swap.on) swap_cycle_frame(frame_start_ns);
+}
+
+void on_shutdown() {
+  g_identity_digest.shutdown();
+  g_root_finalized = true;  // SceneTree::finalize deletes root before shutdown_func runs.
+  log_line("shutdown: root-finalized");
+  audio::shutdown();
+  g_api->shutdown([] {
+    api_teardown_finish_blocking();
+    stream_finish(rs2::EndReason::Shutdown);
+    rs::adopt_warm_cancel();
+    rs::texture_worker_pool().stop();  // G8kw: also when the stream never opened after the pool ran
+    live_linger(true);  // a linger still running after a disarm ends here
+    do_disarm("shutdown");
+#if SCENEWIRE_DEV_PATHS
+    emit_load("counters.json", hooks_counters_json(g_state.frames_total, g_state.frames_armed));
+    emit_registry();
+    if (rs::texture_cache().enabled()) {
+      emit("texture-cache.json", hooks_texture_cache_json());  // G8kc
+    }
+    emit_canvas_texture_shim();
+    emit_headless_texture_release();
+#endif
+    if (g_state.htr_mode == rs::TextureReleaseMode::Always) {
+      auto &evict = rs::evict_stats();
+      evict.queue = rs::evict_queue().counts();
+#if SCENEWIRE_DEV_PATHS
+      emit_load("evict.json", rs::evict_json(evict, true, g_state.frames_total, read_rss_bytes(),
+                                           rs::anon_reading()));
+#endif
+      log_line("evict: released=" + std::to_string(evict.released) +
+               " bytes=" + std::to_string(evict.released_bytes) +
+               " pending=" + std::to_string(evict.queue.pending) +
+               " parked=" + std::to_string(evict.queue.parked) +
+               " drain_us_max=" + std::to_string(evict.drain_us_max));
+    }
+    if (g_state.hold_configured) emit_hold(true);
+#if SCENEWIRE_DEV_PATHS
+    emit_load("result.json", result_json());
+#endif
+    rearm_kept_release();
+    log_line("shutdown: frames_total=" + std::to_string(g_state.frames_total) +
+             " frames_armed=" + std::to_string(g_state.frames_armed) + " intercepted=" +
+             std::to_string(hooks_total_calls()));
+    return attachment_detach();
+  });
+}
+
+void deinitialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
+  if (level != GDEXTENSION_INITIALIZATION_SCENE) {
+    return;
+  }
+  g_identity_digest.shutdown();
+  g_identity_event.clear();
+  audio::shutdown();
+  g_api->shutdown([] {
+    api_teardown_finish_blocking();
+    // The shutdown callback normally gets here first; this is the backstop for an
+    // unload that happens without it.
+    stream_finish(rs2::EndReason::Shutdown);
+    rs::adopt_warm_cancel();
+    rs::texture_worker_pool().stop();  // G8kw: no worker (or engine Image) outlives the extension
+    live_linger(true);
+    do_disarm("deinitialize");
+    rearm_kept_release();
+    rs::registry_names_release();  // LS0: the parameter names' StringName keepalives go before the engine does
+    rs::registry_holds_release();
+    hooks_release_placeholder_drop();  // HTR
+    // CAR6: a capture that never armed still owns its registrations; each gets its one destroy().
+    for (live::RegisteredCarrier &r : live::carrier_registry().close()) {
+      r.vtable.destroy(r.vtable.self);
+    }
+    return attachment_detach();
+  });
+  hooks_attachment_close();
+  hooks_lean_close();
+  if (g_state.shadow.built()) g_state.shadow.publish(ShadowVtable::Table::Engine);
+  while (!hooks_attachment_drained()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  while (!hooks_lean_drained()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  rs::adopt_materials_attachment_end();
+  rs::adopt_process_reset();
+  rs::registry_configure(false, rs::RegistryFault::None);
+#if SCENEWIRE_DEV_PATHS
+  api_evidence();
+#endif
+  cap::gd_capture_unregister();
+  live::gd_carrier_class_unregister();
+  live::gd_track_class_unregister();
+}
+
+}  // namespace entry_impl
+
+}  // namespace grc

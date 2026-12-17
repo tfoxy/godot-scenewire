@@ -110,7 +110,7 @@ for knob in sorted(knobs - forbidden):
             sys.exit(f"Forbidden capture marker {marker!r} overlaps retained knob {knob!r}")
 histograms = set(re.findall(r"\bHistogram\s+(\w+)\s*(?:\[|[;{=])", "\n".join(code.values())))
 histogram_add = re.compile(r"\b(\w+)\s*(?:\[[^\]\n]+\])?\s*(?:\.|->)\s*add\s*\(")
-# These writers are local to entry.cpp. Other emit() functions send product signals or records.
+# The entry sources and their shared header contain the evidence writers.
 evidence_emit = re.compile(r"\bemit(?:_load)?\s*\(")
 directive = re.compile(r"^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)")
 failed = False
@@ -118,7 +118,7 @@ for path, source in code.items():
     guarded = []
     checked_calls = [match.start() for match in histogram_add.finditer(source)
                      if match[1] in histograms]
-    if path.name == "entry.cpp":
+    if path.name in ("entry.cpp", "entry_internal.h") or path.match("entry_*.cpp"):
         checked_calls.extend(match.start() for match in evidence_emit.finditer(source))
     checked_lines = {source.count("\n", 0, offset) + 1 for offset in checked_calls}
     for line_number, line in enumerate(source.splitlines(), 1):

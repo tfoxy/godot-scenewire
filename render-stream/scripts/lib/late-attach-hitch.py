@@ -366,7 +366,7 @@ def source(name, edits):
         assert text.count(old) == 1, (name,old,text.count(old))
         text = text.replace(old,new)
     (out/name).write_text(text)
-source('entry.cpp', [
+source('entry_frame.cpp', [
  ('void arm_now(const char *source) {', 'void arm_now(const char *source) {\n  hitch::arm();\n  hitch::Span hitch_arm("arm");'),
  ('void on_frame() {', 'void on_frame() {\n  hitch::Frame hitch_frame(g_state.frames_total + 1);'),
  ('void stream_publish(uint64_t frame) {', 'void stream_publish(uint64_t frame) {\n  hitch::Span hitch_publish("publish");'),
@@ -417,8 +417,8 @@ add_subdirectory("{cap}" capture)
 get_target_property(sources render_stream_capture SOURCES)
 set(profile_sources)
 foreach(source IN LISTS sources)
-  if(source STREQUAL "src/entry.cpp")
-    list(APPEND profile_sources "{out}/entry.cpp")
+  if(source STREQUAL "src/entry_frame.cpp")
+    list(APPEND profile_sources "{out}/entry_frame.cpp")
   elseif(source STREQUAL "src/rs_adopt.cpp")
     list(APPEND profile_sources "{out}/rs_adopt.cpp")
   else()
