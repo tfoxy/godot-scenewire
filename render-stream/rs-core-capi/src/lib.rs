@@ -183,7 +183,7 @@ pub extern "C" fn rsc_policy_caps(h: *mut RsCore) -> u32 {
     guard(h, 0, |_| 0)
 }
 
-/// The session record at `offset` of `data`, a render-stream/`version` stream (6 through 19):
+/// The session record at `offset` of `data`, with wire version 24:
 /// returns 4 (session) or 0 (error); vt holds the accept_record()-shaped Dictionary either way.
 ///
 /// # Safety

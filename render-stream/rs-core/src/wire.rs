@@ -1,7 +1,4 @@
-//! Record framing (render-stream-0.md "Record framing", -2.md "the u8 block type", -4.md "Block
-//! type i32", -5.md "Block type f64"): the per-version magic, splitting a recording into records,
-//! the u32 length prefixes, and little-endian block reads. Mirrors `splitRecords()`/`decodeRecord()`
-//! in `scripts/lib/render-stream-2.ts`, error code for error code.
+//! Render-stream/24 record framing, length prefixes and little-endian block reads.
 
 use crate::state::Hash;
 use sha2::{Digest, Sha256};
@@ -34,42 +31,19 @@ impl std::error::Error for Error {}
 
 pub const MAGIC_LEN: usize = 8;
 
-/// The newest render-stream version this crate decodes.
+/// The render-stream protocol version this crate decodes.
 pub const LATEST: u8 = 24;
+pub const PROTOCOL: &str = "render-stream/24";
+pub const MAGIC: [u8; MAGIC_LEN] = *b"GRSO\r\n\x1a\n";
 
-/// `render-stream/<version>`.
-pub fn protocol(version: u8) -> String {
-    format!("render-stream/{version}")
+/// The recording magic. The argument remains for the browser adapter.
+pub fn magic(_version: u8) -> [u8; MAGIC_LEN] {
+    MAGIC
 }
 
-/// `GRS<version>\r\n\x1a\n`, the version as one uppercase hex digit (render-stream-10.md "File
-/// layout": /10 is `GRSA`; render-stream-11.md: /11 is `GRSB`; render-stream-12.md: /12 is `GRSC`;
-/// render-stream-13.md: /13 is `GRSD`; render-stream-14.md: /14 is `GRSE`; render-stream-15.md:
-/// /15 is `GRSF`; render-stream-16.md: /16 is `GRSG`, the letters going on past `F`).
-pub fn magic(version: u8) -> [u8; 8] {
-    let digit = if version < 10 {
-        b'0' + version
-    } else {
-        b'A' + (version - 10)
-    };
-    [0x47, 0x52, 0x53, digit, 0x0d, 0x0a, 0x1a, 0x0a]
-}
-
-/// The protocol version (2 to [`LATEST`]) whose magic `data` starts with.
+/// The protocol version when the recording starts with the render-stream magic.
 pub fn version_of_magic(data: &[u8]) -> Option<u8> {
-    if data.len() < MAGIC_LEN {
-        return None;
-    }
-    let v = match data[3] {
-        d @ b'0'..=b'9' => d - b'0',
-        d @ b'A'..=b'Z' => d - b'A' + 10,
-        _ => return None,
-    };
-    if (2..=LATEST).contains(&v) && data[..MAGIC_LEN] == magic(v) {
-        Some(v)
-    } else {
-        None
-    }
+    data.starts_with(&MAGIC).then_some(LATEST)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -119,12 +93,11 @@ pub fn le_f64(d: &[u8], at: usize) -> f64 {
 
 /// `splitRecords()`: `bad-magic` or `truncated`.
 pub fn split_records(data: &[u8], version: u8) -> Result<Vec<RecordSpan>, Error> {
-    let expected = magic(version);
-    if data.len() < MAGIC_LEN || data[..MAGIC_LEN] != expected {
+    if version != LATEST || !data.starts_with(&MAGIC) {
         let got = hex(&data[..data.len().min(MAGIC_LEN)]);
         return Err(Error::new(
             "bad-magic",
-            format!("expected {}, got {}", hex(&expected), got),
+            format!("expected {}, got {}", hex(&MAGIC), got),
         ));
     }
     let mut records = Vec::new();
@@ -432,48 +405,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn magic_round_trip() {
-        for v in 2..=LATEST {
-            assert_eq!(version_of_magic(&magic(v)), Some(v));
+    fn only_current_magic_is_accepted() {
+        assert_eq!(version_of_magic(b"GRSO\r\n\x1a\n"), Some(24));
+        for magic in [b"GRSB\r\n\x1a\n", b"GRSN\r\n\x1a\n", b"GRSP\r\n\x1a\n"] {
+            assert_eq!(version_of_magic(magic), None);
+            assert_eq!(split_records(magic, 24).unwrap_err().code, "bad-magic");
         }
-        assert_eq!(&magic(10)[..4], b"GRSA");
-        assert_eq!(&magic(11)[..4], b"GRSB");
-        assert_eq!(&magic(12)[..4], b"GRSC");
-        assert_eq!(magic(13), [0x47, 0x52, 0x53, 0x44, 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(protocol(13), "render-stream/13");
-        assert_eq!(magic(14), [0x47, 0x52, 0x53, 0x45, 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(protocol(14), "render-stream/14");
-        assert_eq!(magic(15), [0x47, 0x52, 0x53, 0x46, 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(protocol(15), "render-stream/15");
-        assert_eq!(magic(16), [0x47, 0x52, 0x53, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-        assert_eq!(&magic(16)[..4], b"GRSG");
-        assert_eq!(protocol(16), "render-stream/16");
-        assert_eq!(magic(20), *b"GRSK\r\n\x1a\n");
-        assert_eq!(version_of_magic(&magic(20)), Some(20));
-        assert_eq!(magic(21), *b"GRSL\r\n\x1a\n");
-        assert_eq!(version_of_magic(&magic(21)), Some(21));
-        assert_eq!(magic(22), *b"GRSM\r\n\x1a\n");
-        assert_eq!(version_of_magic(&magic(22)), Some(22));
-        assert_eq!(magic(23), *b"GRSN\r\n\x1a\n");
-        assert_eq!(version_of_magic(&magic(23)), Some(23));
-        assert_eq!(magic(24), *b"GRSO\r\n\x1a\n");
-        assert_eq!(version_of_magic(&magic(24)), Some(24));
-        assert_eq!(version_of_magic(&magic(25)), None);
-        assert_eq!(version_of_magic(&magic(19)), Some(19));
-        assert_eq!(version_of_magic(b"GRSH\r\n\x1a\n"), Some(17));
-        assert_eq!(version_of_magic(b"GRSI\r\n\x1a\n"), Some(18));
-        assert_eq!(version_of_magic(b"GRS6"), None);
+        assert_eq!(version_of_magic(b"GRSO"), None);
     }
 
     #[test]
     fn split_errors() {
-        assert_eq!(split_records(b"nope", 6).unwrap_err().code, "bad-magic");
-        let mut d = magic(6).to_vec();
+        assert_eq!(split_records(b"nope", 24).unwrap_err().code, "bad-magic");
+        let mut d = MAGIC.to_vec();
         d.extend_from_slice(&[9, 0]);
-        assert_eq!(split_records(&d, 6).unwrap_err().code, "truncated");
-        let mut d = magic(6).to_vec();
+        assert_eq!(split_records(&d, 24).unwrap_err().code, "truncated");
+        let mut d = MAGIC.to_vec();
         d.extend_from_slice(&[9, 0, 0, 0, 1]);
-        assert_eq!(split_records(&d, 6).unwrap_err().code, "truncated");
-        assert_eq!(split_records(&magic(6), 6).unwrap(), vec![]);
+        assert_eq!(split_records(&d, 24).unwrap_err().code, "truncated");
+        assert_eq!(split_records(&MAGIC, 24).unwrap(), vec![]);
     }
 }

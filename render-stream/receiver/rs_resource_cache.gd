@@ -255,8 +255,8 @@ func _evict_memory_over_budget() -> void:
 			stager.unstage(hash)
 
 
-## Reuse rs-core's /11 rule through the existing capi/wasm API: bytes that cannot be
-## fetched again must survive an opt-in budget. release() still drops them when they leave H.
+## Keep payloads the core says cannot be fetched under the session's delivery policy.
+## release() drops them when they leave the protocol's retention set.
 func _must_retain_inline(hash: String) -> bool:
 	return retention_core != null and retention_core.check_fetch(hash) != ""
 
@@ -401,10 +401,9 @@ func cache_hashes() -> Array[String]:
 	return out
 
 
-## W11d (render-stream-11.md "Receiver retention"): `hash` left the /11 retention set H, so the
-## core dropped its staged copy and this forgets its bytes (RsRustApplier.take_released()). A disk
-## cache file stays: a returning out-of-band hash is read from it rather than fetched again, and a
-## returning inline-sized one arrives inline again. Nothing per hash is remembered, so memory is
+## When `hash` leaves the retention set, the core drops its staged copy and this forgets its
+## bytes (RsRustApplier.take_released()). The disk cache still serves returning out-of-band hashes.
+## Returning inline-sized hashes arrive inline again. Nothing per hash is remembered, so memory is
 ## bounded by H for as long as the stream runs. `released`/`released_bytes` count the drops.
 var released: int = 0
 var released_bytes: int = 0

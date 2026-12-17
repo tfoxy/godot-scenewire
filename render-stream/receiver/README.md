@@ -5,8 +5,8 @@ mode) or one live connection to a capture host (live mode), plus the texture, me
 payloads the stream names (inline resource records, a content-addressed cache directory, the
 capture's store directory, or HTTP GETs on the host). It replays the stream onto its own
 `RenderingServer` and writes `applied.json`. It has no autoload and no file from `fixtures/`. The
-bytes are the specs under [`../protocol/`](../protocol/); the receiver speaks `render-stream/6`
-through `/19` (live: the subprotocol it offers; file mode: whatever magic the recording carries).
+receiver accepts GRSO recordings and offers the WebSocket subprotocol `render-stream.24`.
+Both modes use [render-stream/24](../protocol/render-stream.md).
 
 Decoding, validation, resolution and the apply itself run in the shared Rust core (`../rs-core`,
 through `../rs-core-capi`), loaded as a GDExtension adapter from `ext/`. The GDScript in this
@@ -49,7 +49,7 @@ self-test's golden directory (default `../protocol/golden-24`).
 ## Run: file mode
 
 ```bash
-RS_RECEIVER_RECORDING=/abs/recording.rs2 RS_RECEIVER_OUT=/abs/leg/applied.json \
+RS_RECEIVER_RECORDING=/abs/recording.rs24 RS_RECEIVER_OUT=/abs/leg/applied.json \
 RS_RECEIVER_CACHE_DIR=/abs/leg/cache RS_RECEIVER_STORE_DIR=/abs/capture/store \
 RS_RECEIVER_SHOT_SEQS=1,2 RS_RECEIVER_STATE_SEQS=1,2 \
   <godot 4.5.1 binary or release template> --path render-stream/receiver
@@ -100,14 +100,14 @@ RS_RECEIVER_OUT=/abs/leg/applied.json RS_RECEIVER_SHOT_WINDOWS=0:307-359,1:367-4
 | Variable                                                     | Meaning                                                                                                                                                                                |
 | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RS_RECEIVER_URL`                                            | Required. Loopback only (`ws://127.0.0.1:<port>/…`, `ws://[::1]:<port>/…`); `RS_RECEIVER_ALLOW_LAN=1` also allows an IPv4 LAN address. The port is in the host's `evidence/live.json`. |
-| `RS_RECEIVER_PROTOCOL`                                       | The version offered: `6` (default) through `22`, or `24`.                                                                                                                              |
-| `RS_RECEIVER_CREDIT_WINDOW`                                  | `2` (default) or `1`, from `/7` on; the host grants at most its own maximum.                                                                                                           |
-| `RS_RECEIVER_LIVE_CODING`                                    | `/11`–`/13`: unset offers `zstd-base,zstd`; `zstd` or `off`.                                                                                                                           |
-| `RS_RECEIVER_TOKEN_FILE`                                     | File holding the bearer token. The receiver sends it according to the selected protocol.                                                                                               |
-| `RS_RECEIVER_MANIFEST_SHA256`                                | 64 hex: the hello's feature-manifest digest (from `/7`).                                                                                                                               |
+| `RS_RECEIVER_PROTOCOL`                                       | Optional. When set, must be `24`.                                                                                                                                                      |
+| `RS_RECEIVER_CREDIT_WINDOW`                                  | Requested credit window from `1` to `8` (default `2`). The host can grant a smaller window.                                                                                            |
+| `RS_RECEIVER_LIVE_CODING`                                    | Unset offers `zstd-base,zstd`. Set `zstd` to offer per-message zstd or `off` to omit the offer.                                                                                        |
+| `RS_RECEIVER_TOKEN_FILE`                                     | File holding the bearer token for the hello and resource requests.                                                                                                                     |
+| `RS_RECEIVER_MANIFEST_SHA256`                                | The hello's feature manifest digest as 64 lowercase hex digits.                                                                                                                        |
 | `RS_RECEIVER_SHOT_WINDOWS`                                   | CSV of `<step>:<from>-<to>` host-frame windows; the first applied transaction inside each is shot and dumped.                                                                          |
 | `RS_RECEIVER_SHOT_FINAL`                                     | `1`: after the end record, draw and shoot the last state once more (`shots/final.png`).                                                                                                |
-| `RS_RECEIVER_RECEIVED_OUT`, `RS_RECEIVER_RECEIVED_MAX_BYTES` | Where the received bytes are mirrored (default `<dir>/received.rs2`) and an optional cap.                                                                                              |
+| `RS_RECEIVER_RECEIVED_OUT`, `RS_RECEIVER_RECEIVED_MAX_BYTES` | Where the received bytes are mirrored (default `<dir>/received.rs24`) and an optional cap.                                                                                             |
 | `RS_RECEIVER_INBOUND_BYTES`                                  | `WebSocketPeer.inbound_buffer_size`, announced in the hello (default 16777216).                                                                                                        |
 | `RS_RECEIVER_CREDIT_STAGE`                                   | `submitted` (default) or `applied`; forced to `applied` headless.                                                                                                                      |
 | `RS_RECEIVER_CONNECT_TIMEOUT`                                | Milliseconds to reach the open state (default 10000; `live-connect-failed`).                                                                                                           |
@@ -127,7 +127,7 @@ taken and `submitted` is sent. After the end record the receiver closes with 100
 `WebSocketPeer` drops a message that arrives with the peer's close frame, so the host waits for the
 receiver's close), writes `applied.json` and exits 0. A close without an end record is
 `live-disconnected`; a host close with 1002, 1008 or 1009 is `host-error` with the host's reason. A
-reconnect writes `received-2.rs2`, a second `streams[]` entry and `shots/stream-2-seq-<n>.png`.
+reconnect writes `received-2.rs24`, a second `streams[]` entry and `shots/stream-2-seq-<n>.png`.
 
 ## Diagnostics and evidence
 

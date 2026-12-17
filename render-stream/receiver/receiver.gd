@@ -1,15 +1,8 @@
 extends Node
-## render-stream/5 receiver (/3 is /2 plus the msdf command; /4 adds the immediate geometry ops,
-## add_set_transform and add_clip_ignore, replayed in order, and the mesh table: every `ok` mesh a command names
-## is made resident from its GRM1 surface payloads and add_mesh replays; /5's shader and material
-## tables are compiled and created
-## natively from their GRP1 code, items get their material, use_parent_material and instance
-## parameters, canvas 1 its modulate). Its only input is a
-## render-stream/5 byte stream: a recording file (file mode) or the binary messages of one
-## WebSocket connection (live mode), plus the texture, mesh and shader payloads that stream names.
+## Render-stream/24 receiver for GRSO recordings and render-stream.24 WebSockets.
 ##
 ## File mode (RS_RECEIVER_MODE unset or "file"):
-##   RS_RECEIVER_RECORDING   absolute .rs2 path (required)
+##   RS_RECEIVER_RECORDING   absolute .rs24 path (required)
 ##   RS_RECEIVER_ABLATE      optional drop:<class>,plain:shader:<hash> diagnostic selector
 ##   RS_RECEIVER_OUT         absolute applied.json path (required); shots go to <dirname>/shots/,
 ##                           state dumps to <dirname>/state/
@@ -136,7 +129,7 @@ extends Node
 ##   RS_RECEIVER_SHOT_FINAL      1 (G6c): after the end record, shoot the last applied state once
 ##                               more (shots/final.png, a shot with "final": true and that
 ##                               transaction's seq and frame) before closing
-##   RS_RECEIVER_RECEIVED_OUT    absolute path of the received bytes (default <dirname>/received.rs2)
+##   RS_RECEIVER_RECEIVED_OUT    absolute path of the received bytes (default <dirname>/received.rs24)
 ##   RS_RECEIVER_RECEIVED_MAX_BYTES  (G7k) store at most this many received bytes in the received
 ##                               file (default: all); the stream report's received_truncated says so
 ##   RS_RECEIVER_INBOUND_BYTES   WebSocketPeer.inbound_buffer_size, set before connecting
@@ -149,7 +142,7 @@ extends Node
 ##                               before the `submitted` ack
 ##   RS_RECEIVER_RECONNECT       <step> (G1d): after the shot for <step> (and its submitted ack),
 ##                               close with 1000, free every RID the applier made, and connect
-##                               again: a fresh session on received-2.rs2
+##                               again: a fresh session on received-2.rs24
 ##   RS_RECEIVER_RECONNECT_MEMORY drop (default) or keep: what
 ##                               the payloads held in memory do across RS_RECEIVER_RECONNECT.
 ##                               drop: connection 2 takes them from its inline records, the
@@ -168,65 +161,16 @@ extends Node
 ##                               transaction arrives
 ##   RS_RECEIVER_ALLOW_LAN       "1" lets RS_RECEIVER_URL be
 ##                               ws://<IPv4>:<port>/... (the gate 8 lan leg); default: loopback only
-##   RS_RECEIVER_TOKEN_FILE      absolute path to a file holding the
-##                               bearer token, sent as "Authorization: Bearer <token>" on the
-##                               WebSocket upgrade and on every resource GET. Unset: no token sent
-##                               (the session must then declare resources.auth "none" or the host
-##                               refuses the upgrade with 401 -> replay-failure live-connect-failed)
-##                               Native only. At /7 the token goes in the hello instead of the
-##                               upgrade header (resource GETs keep the header).
-##   RS_RECEIVER_PROTOCOL        Live wire version. Native accepts 6 through 22 and 24 (default 6).
-##                               At /7 the
-##                               receiver offers subprotocol render-stream.7, sends the /7 hello
-##                               (render-stream-7.md "Hello"), and its received tap defaults to
-##                               received.rs7 (received-2.rs7 after a reconnect). A close 1008 (or
-##                               an `error`) with reason `unauthorized` before any session is
-##                               replay-failure live-connect-failed: the /7 analogue of /6's 401
-##                               upgrade.
-##                               G8g: 8 is render-stream/8's live transport (render-stream-8.md "Live transport"): subprotocol
-##                               render-stream.8, the /7 hello with protocol "render-stream/8",
-##                               received tap received.rs8. A gate 8 host offers only .8.
-##                               G8kp: 9 is render-stream/9 (/7's transport, the /9 hello with
-##                               texture_encodings and gpu_formats). CG1: 10 is render-stream/10
-##                               (render-stream-10.md "Live transport"): subprotocol
-##                               render-stream.10, /9's hello with protocol "render-stream/10",
-##                               received tap received.rs10. In file mode
-##                               a GRSA recording replays at /10. Either way the core re-issues
-##                               each item's canvas_group and copy_to_backbuffer.
-##                               W11d: 11 is render-stream/11 (render-stream-11.md "Live
-##                               transport"): subprotocol
-##                               render-stream.11, /10's hello
-##                               under "render-stream/11" plus W11t's `live_coding`, received tap
-##                               received.rs11 (decoded messages). In file mode a GRSB recording
-##                               replays at /11. Either way the core ingests dynamic mesh bodies
-##                               and draws them with region uploads, and the retention rule drops
-##                               every payload that leaves H from memory.
-##                               PM5: 12 is render-stream/12 (render-stream-12.md, /11's
-##                               transport and hello under "render-stream/12"): subprotocol
-##                               render-stream.12, received tap received.rs12. In file mode a GRSC
-##                               recording replays at /12. The core counts every add_particles as
-##                               particles_commands_undrawn (`particles-undrawn`) until PM6.
-##                               W13d: 13 is render-stream/13 (render-stream-13.md, /12's
-##                               transport and hello under "render-stream/13"): subprotocol render-stream.13, received tap received.rs13.
-##                               In file mode a GRSD recording replays at /13. The core
-##                               un-predicts every transaction to its /12 record at accept; live,
-##                               a `predict-check` failure sends `resync` (reason `coding`) and
-##                               the patches before the full are held (neither accepted nor acked).
-##                               15 is render-stream/15 (render-stream-15.md "Who speaks /15"): subprotocol render-stream.15,
-##                               /13's hello under "render-stream/15", received tap received.rs15.
-##                               The core accepts resource hints and ignores them (kind "hint",
-##                               no ack) and applies each texture's `size_override` with
-##                               texture_set_size_override. In file mode a GRSF recording replays
-##                               at /15 and a GRSE one at /14 (its item_meta v2 rows unread).
-##   RS_RECEIVER_LIVE_CODING     W11d (W11t's coding, /11 to /13 only): unset offers "zstd-base,zstd"
-##                               (base-prefix zstd, then per-message zstd), `zstd` offers zstd only,
-##                               `off` sends no live_coding. Every binary message is decoded by
-##                               the core before it is parsed; a `coding` error with a seq sends
-##                               `resync` (reason `coding`) and the transactions the decoder skips
-##                               until the full one are neither accepted nor acked.
-##                               receiver.credit_window records the grant from the session)
-##   RS_RECEIVER_MANIFEST_SHA256 G7e/G7l: 64 lowercase hex, sent as the /7 hello's manifest_sha256
-##                               (null when unset) and recorded in applied.json `receiver`
+##   RS_RECEIVER_TOKEN_FILE      absolute path to a file with the 64-digit lowercase hex bearer
+##                               token, sent in the hello and on each resource GET
+##   RS_RECEIVER_PROTOCOL        Must be 24 when set. The receiver offers render-stream.24
+##                               and sends a render-stream/24 hello.
+##   RS_RECEIVER_CREDIT_WINDOW   The credit window to request (1 to 8, default 2).
+##   RS_RECEIVER_LIVE_CODING     Unset offers "zstd-base,zstd"; "zstd" offers per-message zstd
+##                               and "off" omits the offer. A coding error with a seq causes a
+##                               resync, and skipped patches are neither accepted nor acked.
+##   RS_RECEIVER_MANIFEST_SHA256 64 lowercase hex digits, sent in the hello and recorded in applied.json
+##
 ##   RS_RECEIVER_LATE_POLL       1 moves the socket read,
 ##                               the fetch poll and the apply from _process to
 ##                               RenderingServer.frame_pre_draw (the same main-loop iteration, just
@@ -235,8 +179,6 @@ extends Node
 ##                               Rendered only: under --headless nothing draws, so it is a usage
 ##                               error there. applied.json `live.late_poll` is true only when set.
 ## (dpr_milli = round(scale * 1000)); a headless receiver sends the project's viewport size and 1000.
-## File mode replays a GRS7 recording (a live receiver's received.rs7) with the /7 decoder; every
-## other magic goes to the /6 decoder exactly as before.
 ## The three G1d options need a shot window for their step.
 ## On open it sends `hello`. Each binary message is appended to the received file, framed (the
 ## first is the magic and the session, every later one exactly one record), decoded and accepted
@@ -315,7 +257,7 @@ const EXIT_USAGE: int = 2
 const EXIT_REPLAY_FAILURE: int = 3
 # render-stream-13.md "Decoding and check order": the /13 codes a live receiver resyncs on (reason
 # `coding`): predict-check (W13d) and the zero-run codes (W13r).
-const _CODING_CODES_13: Array[String] = ["predict-check", "zr-length", "zr-noncanonical"]
+const _PREDICT_ERROR_CODES: Array[String] = ["predict-check", "zr-length", "zr-noncanonical"]
 ## RS_RECEIVER_SABOTAGE's accepted values.
 const SABOTAGES: Array[String] = ["reupload", "ignore-cache", "wrong-http-token", "ignore-clip", "clip-before-clear", "drop-msdf", "ignore-set-transform", "ignore-clip-ignore", "ignore-nine-patch-axis", "drop-mesh-surface", "stale-mesh", "refuse-canvas-texture", "ignore-material", "ignore-canvas-modulate", "stale-param", "stale-texture", "ignore-canvas-stacking", "screen-copy-per-reader", "vertex-flat-varyings", "shader-time-frozen", "drop-canvas-group", "full-backbuffer-copy", "ignore-presentation", "no-evict", "verify-in-frame", "stale-dynamic-rx", "no-prune", "evict-carried", "ignore-released", "undrawn-multimesh", "ignore-identity-transform", "undrawn-particles", "undrawn-particle-items", "ignore-particle-emits", "drop-particles-restart", "gl-particle-colors", "no-subparticle-stub", "no-process-variants", "no-predict-reset"]
 ## The six per-transaction `resources` counters render-stream-receiver-applied/5 adds (G55d).
@@ -467,9 +409,6 @@ var _received_base: String = ""  # stream 1's received path; stream n inserts "-
 var _connect_timeout_ms: int = DEFAULT_CONNECT_TIMEOUT_MS
 ## G2e: the bearer token read from RS_RECEIVER_TOKEN_FILE, or "" when unset (no auth).
 var _token: String = ""
-## G7l: the wire version (RS_RECEIVER_PROTOCOL in live mode; the recording's magic in file mode),
-## the hello's credit window and manifest sha256 ("" for null).
-var _wire_version: int = 6
 ## the delivery preference and the GPU families this
 ## receiver states (RS_RECEIVER_TEXTURE_ENCODINGS, RS_RECEIVER_GPU_FORMAT_MASK); gpu_formats is
 ## detected once the renderer exists (_new_applier).
@@ -569,65 +508,6 @@ func _ready() -> void:
 	if _data.is_empty() and FileAccess.get_open_error() != OK:
 		_fail(null, "recording-unreadable", "cannot read %s: %s" % [_recording_path, error_string(FileAccess.get_open_error())])
 		return
-	# G7l: a GRS7 recording (a /7 live receiver's received.rs7) replays at /7; any other magic
-	# stays at /6, which refuses everything but GRS6 exactly as before.
-	if _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V7_HEX:
-		_wire_version = 7
-		var receiver_block: Dictionary = _report["receiver"]
-		receiver_block["protocol"] = RsWire.PROTOCOL_V7
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V9_HEX:
-		# G8kp: a texture-delivery recording (render-stream/9 file sink) replays at /9; the core
-		# fetches and uploads each texture's payload by D3 (RS_RECEIVER_TEXTURE_ENCODINGS).
-		_wire_version = 9
-		var receiver_block_v9: Dictionary = _report["receiver"]
-		receiver_block_v9["protocol"] = "render-stream/9"
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V10_HEX:
-		# CG1: a back-buffer recording (render-stream/10 file sink, GRC_STREAM_VERSION=10) replays
-		# at /10 (/9's delivery included); the core re-issues canvas_group and copy_to_backbuffer.
-		_wire_version = 10
-		var receiver_block_v10: Dictionary = _report["receiver"]
-		receiver_block_v10["protocol"] = "render-stream/10"
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V11_HEX:
-		# W11d: a render-stream/11 recording (GRC_STREAM_VERSION=11) replays at /11: dynamic mesh
-		# bodies by mesh id, the retention rule, inline-fetch-zero.
-		_wire_version = 11
-		var receiver_block_v11: Dictionary = _report["receiver"]
-		receiver_block_v11["protocol"] = RsLiveClient.PROTOCOL_V11
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V12_HEX:
-		# PM5: a render-stream/12 recording (GRC_STREAM_VERSION=12) replays at /12: /11's paths,
-		# and every add_particles counted undrawn (particles_commands_undrawn) until PM6.
-		_wire_version = 12
-		var receiver_block_v12: Dictionary = _report["receiver"]
-		receiver_block_v12["protocol"] = RsLiveClient.PROTOCOL_V12
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V13_HEX:
-		# W13d: a render-stream/13 recording (GRC_STREAM_VERSION=13) replays at /13: the core
-		# un-predicts each transaction's mesh and multimesh blocks, then /12's paths.
-		_wire_version = 13
-		var receiver_block_v13: Dictionary = _report["receiver"]
-		receiver_block_v13["protocol"] = RsLiveClient.PROTOCOL_V13
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V14_HEX:
-		# A render-stream/14 recording replays at /14: /13's paths (the core holds item_meta v2
-		# rows for their transaction; nothing reads them).
-		_wire_version = 14
-		var receiver_block_v14: Dictionary = _report["receiver"]
-		receiver_block_v14["protocol"] = "render-stream/14"
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V15_HEX:
-		# A render-stream/15 recording (GRC_STREAM_VERSION=15) replays at /15: hints are ignored,
-		# and the core sets each texture's size_override on the Godot texture.
-		_wire_version = 15
-		var receiver_block_v15: Dictionary = _report["receiver"]
-		receiver_block_v15["protocol"] = RsLiveClient.PROTOCOL_V15
-	elif _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_V8_HEX:
-		# G8t: a gate 8 recording (render-stream/8 file sink) replays at /8; the core ignores /8's
-		# additions to the tables, so it draws exactly as a /6 recording would.
-		_wire_version = 8
-		var receiver_block_v8: Dictionary = _report["receiver"]
-		receiver_block_v8["protocol"] = "render-stream/8"
-	for version: int in [16, 17, 18, 19, 20, 21, 22, 24]:
-		if _data.size() >= 8 and _data.slice(0, 8).hex_encode() == RsWire.MAGIC_HEX_BY_VERSION[version]:
-			_wire_version = version
-			var receiver_block: Dictionary = _report["receiver"]
-			receiver_block["protocol"] = "render-stream/%d" % version
 	var sha256: String = RsWire.sha256_hex(_data)
 	_report["recording"] = {"path": _recording_path, "sha256": sha256, "bytes": _data.size()}
 	_stream_report = {
@@ -643,7 +523,7 @@ func _ready() -> void:
 	_streams.append(_stream_report)
 
 	# Framing first, over the whole file: a framing error stops everything before any RS call.
-	var split: Dictionary = RsWire.split_records(_data, _wire_version)
+	var split: Dictionary = RsWire.split_records(_data)
 	var split_errors: PackedStringArray = split["errors"]
 	if split_errors.size() > 0:
 		_fail_with_error(null, split_errors[0])
@@ -687,8 +567,8 @@ func _init_report(mode: String) -> String:
 			"kind": "native",
 			"build_sha256": _env_or_null("RS_RECEIVER_BUILD_SHA256"),
 			"manifest_sha256": _env_or_null("RS_RECEIVER_MANIFEST_SHA256"),
-			"protocol": "render-stream/%d" % _wire_version,
-			# G7l: at /7 replaced by the session's granted publication.credit_window.
+			"protocol": RsWire.PROTOCOL,
+			# The live session's publication.credit_window replaces this initial value.
 			"credit_window": 1 if mode == "live" else null,
 			# G7xn: which core decoded and applied; the Rust core is the only one since G7gd.
 			"core": "rust",
@@ -886,7 +766,7 @@ func _receive_resource(record: Dictionary) -> bool:
 	var meta: Dictionary = record["meta"]
 	var hash: String = meta["hash"]
 	var payload: PackedByteArray = _applier.resource_payload()
-	if _sabotage == "evict-carried" and _wire_version >= 11:
+	if _sabotage == "evict-carried":
 		# W11d receiver sabotage (W11c's): a carried record is dropped on arrival, so the next
 		# transaction that needs it asks the origin for an inline-sized hash: inline-fetch-zero.
 		_inline_since_applied += 1
@@ -923,7 +803,7 @@ func _obtain_needed(stream_index: int, seq: int, resources: Dictionary) -> Strin
 		var shader: bool = shader_hashes.has(hash)
 		var ktx2: bool = ktx2_hashes.has(hash)
 		var will_fetch: bool = _cache.ignore_cache or not _cache.cache_has(hash, mesh, shader, ktx2)
-		if will_fetch and _wire_version >= 11:
+		if will_fetch:
 			# W11d: inline-fetch-zero, before a read from the origin (the store directory).
 			var refused: String = _applier.check_fetch(hash)
 			if refused != "":
@@ -1104,10 +984,9 @@ func _fetch_and_apply(stream_index: int, seq: int, prefetched: Dictionary = {}) 
 	for key: String in CANVAS_COUNTERS:
 		resources[key] = canvas_resources[key]
 		_summary[key] = RsWire.as_int(_summary[key]) + RsWire.as_int(resources[key])
-	if _wire_version >= 10:
-		for key: String in BACKBUFFER_COUNTERS:
-			resources[key] = canvas_resources[key]
-			_summary[key] = RsWire.as_int(_summary.get(key, 0)) + RsWire.as_int(resources[key])
+	for key: String in BACKBUFFER_COUNTERS:
+		resources[key] = canvas_resources[key]
+		_summary[key] = RsWire.as_int(_summary.get(key, 0)) + RsWire.as_int(resources[key])
 	var skipped_shaders: Array = stats["skipped_shaders"]
 	for value: Variant in skipped_shaders:
 		var skip: Dictionary = value
@@ -1177,7 +1056,7 @@ func _begin_session(accepted: Dictionary) -> bool:
 	_stream_id = stream_meta["stream_id"]
 	_stream_report["stream_id"] = stream_meta["stream_id"]
 	_stream_report["connection"] = stream_meta["connection"]
-	if _live and _wire_version >= 7:
+	if _live:
 		# G7l: the window the host granted (render-stream-7.md "Session": publication.credit_window).
 		var publication: Dictionary = meta["publication"]
 		var receiver_block: Dictionary = _report["receiver"]
@@ -1322,7 +1201,7 @@ func _adopt_presentation(session_viewport: Dictionary, blocks: Array) -> void:
 				window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 		window.content_scale_stretch = Window.CONTENT_SCALE_STRETCH_INTEGER if scale_mode == "integer" else Window.CONTENT_SCALE_STRETCH_FRACTIONAL
 		window.content_scale_size = Vector2i(RsWire.as_int(logical[0]), RsWire.as_int(logical[1]))
-		# The session's content_scale_factor block (render-stream-1.md "Session record", blocks[4]).
+		# The last session block holds the host's content scale factor.
 		var factor: PackedFloat32Array = blocks[4]
 		window.content_scale_factor = factor[0]
 		window.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
@@ -1516,8 +1395,7 @@ func _note_applied(entry: Dictionary, meta: Dictionary, stats: Dictionary) -> vo
 				_unsupported.append({"seq": seq, "item": item, "name": unsupported_entry["op"], "reason": unsupported_entry["reason"]})
 				_log("seq %d: unsupported %s item %s (%s)" % [seq, unsupported_entry["op"], str(item), unsupported_entry["reason"]])
 		_previous_unsupported = current
-	if _wire_version >= 11:
-		_note_w11(entry)
+	_note_w11(entry)
 
 
 func _record_transaction(meta: Dictionary, record: Dictionary, stats: Dictionary) -> void:
@@ -1690,7 +1568,7 @@ func _ready_live() -> void:
 		return
 	_received_path = RsConfig.get_env("RS_RECEIVER_RECEIVED_OUT")
 	if _received_path == "":
-		_received_path = _out_path.get_base_dir().path_join(("received.rs%d" % _wire_version) if _wire_version >= 7 else "received.rs2")
+		_received_path = _out_path.get_base_dir().path_join("received.rs24")
 	elif not _received_path.is_absolute_path():
 		_log("error: RS_RECEIVER_RECEIVED_OUT must be absolute (got %s)" % JSON.stringify(_received_path))
 		_quit(EXIT_USAGE)
@@ -1719,8 +1597,8 @@ func _ready_live() -> void:
 			_log("error: RS_RECEIVER_TOKEN_FILE %s is empty" % JSON.stringify(token_file))
 			_quit(EXIT_USAGE)
 			return
-		if _wire_version >= 7 and not RsLiveClient.is_hex64(_token):
-			_log("error: RS_RECEIVER_TOKEN_FILE %s does not hold 64 lowercase hex (a /7 hello token)" % JSON.stringify(token_file))
+		if not RsLiveClient.is_hex64(_token):
+			_log("error: RS_RECEIVER_TOKEN_FILE %s does not hold 64 lowercase hex" % JSON.stringify(token_file))
 			_quit(EXIT_USAGE)
 			return
 	if has_descriptor:
@@ -1782,9 +1660,8 @@ func _ready_live() -> void:
 	}
 	_streams.append(_stream_report)
 	_log("mode live, url %s, out %s, received %s, credit %s, inbound %d, windows %s, stall %s, reconnect %s, resync %s, display %s" % [_url, _out_path, _received_path, _credit_stage, _inbound_bytes, JSON.stringify(_windows), "%d:%d" % [_stall_step, _stall_ms] if _stall_step >= 0 else "off", str(_reconnect_step) if _reconnect_step >= 0 else "off", str(_resync_step) if _resync_step >= 0 else "off", display_server])
-	if _wire_version >= 7:
-		# Never the token itself (token-not-logged): only whether one is held.
-		_log("protocol %s, credit window %d asked, token %s, manifest %s" % ["render-stream/%d" % _wire_version, _credit_window, "held" if _token != "" else "none", _manifest_sha256 if _manifest_sha256 != "" else "none"])
+	# Never the token itself (token-not-logged): only whether one is held.
+	_log("protocol %s, credit window %d asked, token %s, manifest %s" % [RsWire.PROTOCOL, _credit_window, "held" if _token != "" else "none", _manifest_sha256 if _manifest_sha256 != "" else "none"])
 	if display_server == "headless" and (not _windows.is_empty() or _shot_final):
 		_fail(null, "shot-unavailable", "shot windows were requested, but the display server is headless")
 		return
@@ -1804,7 +1681,7 @@ func _ready_live() -> void:
 		_client.queue_descriptor_hello(_native_hello_facts())
 	else:
 		_client = RsLiveClient.new()
-		opened = _client.open(_url, _inbound_bytes, _token, _wire_version)
+		opened = _client.open(_url, _inbound_bytes)
 	if opened != OK:
 		_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
 		return
@@ -1818,30 +1695,20 @@ func _ready_live() -> void:
 	set_process(true)
 
 
-## RS_RECEIVER_PROTOCOL selects the offered version and defaults to 6.
-## RS_RECEIVER_CREDIT_WINDOW (1 or 2, /7 only) and RS_RECEIVER_MANIFEST_SHA256 (64 lowercase hex,
-## checked at /7). Logs and returns false when one is malformed (a usage error).
+## Validates protocol, credit, coding and manifest configuration before opening the connection.
 func _parse_wire_env() -> bool:
-	var protocol_text: String = str(_client.version) if _client != null and not _client.descriptor.is_empty() else RsConfig.get_env("RS_RECEIVER_PROTOCOL").strip_edges()
-	if protocol_text == "":
-		protocol_text = "6"
-	if not ["6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "24"].has(protocol_text):
-		_log("error: RS_RECEIVER_PROTOCOL must be a version from 6 through 22 or 24 (got %s)" % JSON.stringify(protocol_text))
-		return false
-	_wire_version = protocol_text.to_int()
-	# G7wd (fork F1): a /7 hello asks for window 2 unless RS_RECEIVER_CREDIT_WINDOW=1; /6 has none.
-	_credit_window = 2 if _wire_version >= 7 else 1
+	if _client == null or _client.descriptor.is_empty():
+		var protocol_text: String = RsConfig.get_env("RS_RECEIVER_PROTOCOL").strip_edges()
+		if protocol_text != "" and protocol_text != str(RsWire.VERSION):
+			_log("error: RS_RECEIVER_PROTOCOL must be 24 (got %s)" % JSON.stringify(protocol_text))
+			return false
+	_credit_window = 2
 	var window_text: String = RsConfig.get_env("RS_RECEIVER_CREDIT_WINDOW").strip_edges()
 	if window_text != "":
-		var max_window: int = 8 if _wire_version >= 18 else 2
-		if not window_text.is_valid_int() or window_text.to_int() < 1 or window_text.to_int() > max_window:
-			_log("error: RS_RECEIVER_CREDIT_WINDOW must be in 1..%d (got %s)" % [max_window, JSON.stringify(window_text)])
-			return false
-		if _wire_version < 7 and window_text != "1":
-			_log("error: RS_RECEIVER_CREDIT_WINDOW %s needs RS_RECEIVER_PROTOCOL=7 (render-stream/6 has no window)" % window_text)
+		if not window_text.is_valid_int() or window_text.to_int() < 1 or window_text.to_int() > 8:
+			_log("error: RS_RECEIVER_CREDIT_WINDOW must be in 1..8 (got %s)" % JSON.stringify(window_text))
 			return false
 		_credit_window = window_text.to_int()
-	# W11d: W11t's live coding offer (/11 only).
 	var coding_text: String = RsConfig.get_env("RS_RECEIVER_LIVE_CODING").strip_edges()
 	match coding_text:
 		"":
@@ -1853,34 +1720,11 @@ func _parse_wire_env() -> bool:
 		_:
 			_log("error: RS_RECEIVER_LIVE_CODING must be zstd or off (got %s)" % JSON.stringify(coding_text))
 			return false
-	if coding_text != "" and _wire_version < 11:
-		_log("error: RS_RECEIVER_LIVE_CODING needs RS_RECEIVER_PROTOCOL=11, 12, 13 or 15")
-		return false
 	_manifest_sha256 = RsConfig.get_env("RS_RECEIVER_MANIFEST_SHA256").strip_edges()
-	if _wire_version >= 7 and _manifest_sha256 != "" and not RsLiveClient.is_hex64(_manifest_sha256):
+	if _manifest_sha256 != "" and not RsLiveClient.is_hex64(_manifest_sha256):
 		_log("error: RS_RECEIVER_MANIFEST_SHA256 must be 64 lowercase hex (got %s)" % JSON.stringify(_manifest_sha256))
 		return false
 	return true
-
-
-## G7l: the /7 hello for this receiver: kind, window, token, manifest and the presentation
-## integers (the window's backing size and the display scale; headless: the project's viewport
-## size and 1000).
-func _hello_v7() -> Dictionary:
-	var kind: String = "native"
-	var backing := Vector2i(0, 0)
-	var dpr_milli: int = 1000
-	if DisplayServer.get_name() == "headless":
-		var width: int = ProjectSettings.get_setting("display/window/size/viewport_width", 0)
-		var height: int = ProjectSettings.get_setting("display/window/size/viewport_height", 0)
-		backing = Vector2i(width, height)
-	else:
-		backing = DisplayServer.window_get_size()
-		var scale: float = DisplayServer.screen_get_scale()
-		if scale > 0.0:
-			dpr_milli = roundi(scale * 1000.0)
-	var css := Vector2i(backing.x * 1000 / dpr_milli, backing.y * 1000 / dpr_milli)
-	return RsLiveClient.hello_v7("gate1-receiver-%s" % DisplayServer.get_name(), kind, _credit_stage, _credit_window, _inbound_bytes, _token, _manifest_sha256, backing, css, dpr_milli, "render-stream/%d" % _wire_version)
 
 
 ## A positive integer environment value, or `fallback` when unset; -1 (after logging) when
@@ -1969,19 +1813,6 @@ func _window_of(step: int) -> Dictionary:
 	return {}
 
 
-## The pre-/16 hello used by the live connection, kept separate from transport setup.
-func _legacy_live_hello() -> Dictionary:
-	if _wire_version >= 9:
-		var hello_protocol: String = "render-stream/%d" % _wire_version
-		var hello: Dictionary = RsLiveClient.hello_v9(_hello_v7(), _hello_texture_encodings(), _gpu_formats, hello_protocol)
-		if _wire_version >= 11 and _live_coding != "":
-			hello["live_coding"] = _live_coding
-		return hello
-	if _wire_version >= 7:
-		return _hello_v7()
-	return RsLiveClient.hello("gate1-receiver-%s" % DisplayServer.get_name(), _credit_stage, _inbound_bytes)
-
-
 func _process_live() -> void:
 	if _finished:
 		return
@@ -1996,16 +1827,10 @@ func _process_live() -> void:
 				_live_phase = "streaming"
 				if _reconnect_record.has("opened_us") and _reconnect_record["opened_us"] == null:
 					_reconnect_record["opened_us"] = Time.get_ticks_usec()
-				if _wire_version >= 16:
-					_applier.coding_open(_live_coding, _inbound_bytes)
-					_coding_on = true
-					if _client.descriptor.is_empty():
-						_client.peer.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
-				else:
-					if _wire_version >= 11:
-						_applier.coding_open(_live_coding, _inbound_bytes)
-						_coding_on = true
-					_send(_legacy_live_hello())
+				_applier.coding_open(_live_coding, _inbound_bytes)
+				_coding_on = true
+				if _client.descriptor.is_empty():
+					_client.peer.send_text(_client.protocol_call("client_hello", JSON.stringify(_native_hello_facts())))
 				_log("connected to %s as connection %d (subprotocol %s); hello sent" % [_url, _conn_index, _client.peer.get_selected_protocol()])
 			elif Time.get_ticks_msec() > _deadline_msec:
 				_fail(null, "live-connect-failed", "no open connection to %s (state %d, close code %d)" % [_url, state, _client.close_code()])
@@ -2211,7 +2036,7 @@ func _drain_packets() -> void:
 	for packet: Dictionary in _client.take_packets():
 		var data: PackedByteArray = packet["data"]
 		if not packet["binary"]:
-			var parsed: Dictionary = _client.host_error(data.get_string_from_utf8()) if _wire_version >= 16 else RsLiveClient.parse_host_text(data.get_string_from_utf8())
+			var parsed: Dictionary = _client.host_error(data.get_string_from_utf8())
 			var detail: String = "%s: %s" % [parsed["reason"], parsed["detail"]] if parsed["ok"] else "unexpected text message %s" % JSON.stringify(data.get_string_from_utf8())
 			if parsed["ok"] and parsed["reason"] == "unauthorized" and not _session_seen:
 				# G7l: as the close 1008 `unauthorized` below (a browser may deliver both).
@@ -2242,12 +2067,8 @@ func _drain_packets() -> void:
 			return
 
 
-## W11d: forgets from memory every payload the /11 retention rule dropped (the core ran it in the
-## accept or apply just made); a no-op below /11, unless RS_RECEIVER_SABOTAGE=ignore-released (the
-## core then hands nothing back).
+## Releases cached payloads the core no longer references after accept or apply.
 func _take_released() -> void:
-	if _wire_version < 11:
-		return
 	for value: Variant in _applier.take_released():
 		var hash: String = value
 		_cache.release(hash)
@@ -2311,7 +2132,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 	_stream_report["received_bytes"] = _data_received_bytes
 	if not _session_seen:
 		# The first message is the magic followed by exactly the session record.
-		var split: Dictionary = RsWire.split_records(message, _wire_version)
+		var split: Dictionary = RsWire.split_records(message)
 		var split_errors: PackedStringArray = split["errors"]
 		if split_errors.size() > 0:
 			_fail_with_error(null, split_errors[0])
@@ -2340,7 +2161,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 		var seq: Variant = null
 		if kind == "transaction" or kind == "":
 			seq = RsWire.as_int(meta["seq"]) if RsWire.is_int(meta.get("seq")) else expected_seq
-		if _wire_version >= 13 and RsWire.code_of(errors[0]) in _CODING_CODES_13 and seq != null:
+		if RsWire.code_of(errors[0]) in _PREDICT_ERROR_CODES and seq != null:
 			# W13d (render-stream-13.md "Decoding and check order"): the reconstructed blocks
 			# missed `predict_check` (W13r: or a block's zero runs failed), so the core applied
 			# nothing; resync as W11t's coding does (reason `coding`), and the core holds every
@@ -2504,13 +2325,12 @@ func _begin_apply(entry: Dictionary, meta: Dictionary, resources: Dictionary) ->
 			break
 		_note_variant_fallbacks(refused, _conn_index, entry_seq)
 	var misses: Array[String] = _http_misses()
-	if _wire_version >= 11:
-		# W11d: inline-fetch-zero, before every GET.
-		for miss: String in misses:
-			var refused: String = _applier.check_fetch(miss)
-			if refused != "":
-				_fail_with_error(entry_seq, refused)
-				return
+	# W11d: inline-fetch-zero, before every GET.
+	for miss: String in misses:
+		var refused: String = _applier.check_fetch(miss)
+		if refused != "":
+			_fail_with_error(entry_seq, refused)
+			return
 	if not misses.is_empty():
 		_pending_apply = {"entry": entry, "meta": meta, "resources": resources}
 		_fetcher.start(misses)
@@ -2891,22 +2711,20 @@ func _apply_delivery() -> void:
 	_applier.set_transcode_log(_transcode_log)
 
 
-## A stream's first record (a session), at the stream's wire version (G7xwl: /6, or /7).
+## Accepts a render-stream/24 session and records the active delivery preferences.
 func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
-	if _wire_version >= 10:
-		for key: String in BACKBUFFER_COUNTERS:
-			if not _summary.has(key):
-				_summary[key] = 0
-	if _wire_version >= 9:
-		var receiver_block: Dictionary = _report["receiver"]
-		receiver_block["texture_delivery"] = {
-			"texture_encodings": _hello_texture_encodings(),
-			"gpu_formats": _gpu_formats,
-			"gpu_formats_detected": _gpu_formats_detected,
-			"gpu_format_mask": ",".join(_gpu_format_mask),
-			"variant_policy": "upgrade" if _variant_upgrade else "keep",
-		}
-	return _applier.accept_session(data, offset, _wire_version)
+	for key: String in BACKBUFFER_COUNTERS:
+		if not _summary.has(key):
+			_summary[key] = 0
+	var receiver_block: Dictionary = _report["receiver"]
+	receiver_block["texture_delivery"] = {
+		"texture_encodings": _hello_texture_encodings(),
+		"gpu_formats": _gpu_formats,
+		"gpu_formats_detected": _gpu_formats_detected,
+		"gpu_format_mask": ",".join(_gpu_format_mask),
+		"variant_policy": "upgrade" if _variant_upgrade else "keep",
+	}
+	return _applier.accept_session(data, offset)
 
 
 ## Any later record.
@@ -2918,7 +2736,7 @@ func _accept_record(data: PackedByteArray, offset: int) -> Dictionary:
 
 func _send(message: Dictionary) -> void:
 	var sent: Error
-	if _wire_version >= 16 and message.get("type") == "ack":
+	if message.get("type") == "ack":
 		sent = _client.send_ack(str(message["stream_id"]), RsWire.as_int(message["seq"]), str(message["stage"]), RsWire.as_int(message["t_us"]))
 	else:
 		sent = _client.send(message)
@@ -3001,14 +2819,13 @@ func _write_report() -> void:
 	_summary["evictions_memory"] = _cache.evictions_memory
 	_summary["evictions_disk"] = _cache.evictions_disk
 	_summary["refetch_after_evict"] = _cache.refetch_after_evict
-	if _wire_version >= 11:
-		# W11d: the /11 store evidence (bounded), and each connection's coding stats.
-		_report["w11"] = _w11
-		if _live and _coding_on and _applier != null:
-			var connections: Array[Dictionary] = _coding_reports.duplicate()
-			connections.append(_applier.coding_stats())
-			_live_report["coding"] = {"offer": _live_coding, "connections": connections, "resyncs": _coding_resyncs}
-	if _wire_version >= 13 and _applier != null:
+	# W11d: the /11 store evidence (bounded), and each connection's coding stats.
+	_report["w11"] = _w11
+	if _live and _coding_on and _applier != null:
+		var connections: Array[Dictionary] = _coding_reports.duplicate()
+		connections.append(_applier.coding_stats())
+		_live_report["coding"] = {"offer": _live_coding, "connections": connections, "resyncs": _coding_resyncs}
+	if _applier != null:
 		# W13d: the /13 accept path's evidence, in GSW's `w13` key names (W13c).
 		var w13: Dictionary = _applier.w13_counters()
 		w13["predict_resyncs"] = _predict_resyncs
@@ -3216,7 +3033,7 @@ func _native_hello_facts() -> Dictionary:
 		var size: Array = _client.descriptor["presentation"]
 		presentation = Vector2i(RsWire.as_int(size[0]), RsWire.as_int(size[1]))
 	return {
-		"protocol": _wire_version, "creditWindow": _credit_window, "creditStage": _credit_stage,
+		"protocol": RsWire.VERSION, "creditWindow": _credit_window, "creditStage": _credit_stage,
 		"token": null if _token == "" else _token, "backing": [presentation.x, presentation.y],
 		"css": [presentation.x, presentation.y], "dprMilli": 1000,
 		"textureEncodings": _hello_texture_encodings(), "gpuFormats": _gpu_formats,
@@ -3227,7 +3044,7 @@ func _native_hello_facts() -> Dictionary:
 
 
 func _reopen_live_client() -> Error:
-	var opened: Error = _client.open(_url, _inbound_bytes, _token, _wire_version)
+	var opened: Error = _client.open(_url, _inbound_bytes)
 	if opened == OK and not _client.descriptor.is_empty():
 		_client.queue_descriptor_hello(_native_hello_facts())
 	return opened

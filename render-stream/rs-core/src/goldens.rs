@@ -129,51 +129,43 @@ fn resolve_with_options(data: &[u8], opts: Options) -> Result<(J, J), Error> {
                 let state: J =
                     serde_json::from_slice(&buf).map_err(|e| Error::new("canon", e.to_string()))?;
                 let mut transaction = json!({"seq": st.seq, "frame": st.frame, "state": state});
-                if version == 24 {
-                    resolve_v24_metadata(
-                        &v,
-                        pending_tween.take(),
-                        pending_flipbook.take(),
-                        &mut transaction,
-                    )?;
-                }
+                resolve_side_records(
+                    &v,
+                    pending_tween.take(),
+                    pending_flipbook.take(),
+                    &mut transaction,
+                )?;
                 transactions.push(transaction);
-                if version >= 11 {
-                    for res in &mut resources[pending..] {
-                        res["before_seq"] = json!(st.seq);
-                    }
-                    pending = resources.len();
+                for res in &mut resources[pending..] {
+                    res["before_seq"] = json!(st.seq);
                 }
+                pending = resources.len();
             }
             Accepted::Resource { hash } => {
                 let bytes = v.inline_payload(&hash).map(|p| p.len()).unwrap_or(0);
                 resources.push(json!({"hash": hash.to_hex(), "bytes": bytes, "record_index": i}));
             }
-            Accepted::Tween if version == 24 => {
+            Accepted::Tween => {
                 pending_tween = Some(canon::decoded_record(r.bytes(data), r.offset, version)?);
             }
-            Accepted::Flipbook if version == 24 => {
+            Accepted::Flipbook => {
                 pending_flipbook = Some(canon::decoded_record(r.bytes(data), r.offset, version)?);
             }
             Accepted::End
-            | Accepted::Tween
-            | Accepted::Flipbook
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. }
             | Accepted::LoadingPreview { .. } => {}
         }
     }
-    if version == 24 {
-        v.finish()?;
-    }
+    v.finish()?;
     Ok((
-        json!({"schema": format!("render-stream-{version}-resolved/1"), "transactions": transactions}),
+        json!({"schema": "render-stream-24-resolved/1", "transactions": transactions}),
         J::Array(resources),
     ))
 }
 
-fn resolve_v24_metadata(
+fn resolve_side_records(
     v: &Validator,
     tween: Option<J>,
     flipbook: Option<J>,
@@ -759,7 +751,7 @@ pub fn run_all(read: ReadFn, only: Option<u8>, opts: GoldenOptions) -> Vec<Check
         opts,
         checks: Vec::new(),
     };
-    if only.is_some_and(|version| version != 24) {
+    if only.is_some_and(|version| version != wire::LATEST) {
         suite.ok(false, "suite selection", "only golden-24 is supported");
     } else if let Some(index) = suite.json("index.json") {
         suite.run(&index);

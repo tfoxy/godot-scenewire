@@ -28,33 +28,6 @@ const SESSION_KEYS: &[&str] = &[
     "capture",
     "viewport",
     "resources",
-    "features",
-    "sabotage",
-    "blocks",
-];
-const SESSION_KEYS_V5: &[&str] = &[
-    "type",
-    "protocol",
-    "session_id",
-    "stream",
-    "engine",
-    "capture",
-    "viewport",
-    "resources",
-    "materials",
-    "features",
-    "sabotage",
-    "blocks",
-];
-const SESSION_KEYS_V6: &[&str] = &[
-    "type",
-    "protocol",
-    "session_id",
-    "stream",
-    "engine",
-    "capture",
-    "viewport",
-    "resources",
     "materials",
     "features",
     "publication",
@@ -77,16 +50,6 @@ const VIEWPORT_KEYS: &[&str] = &[
     "stretch",
     "stretch_applied_by",
     "root_size_policy",
-    "host_size_status",
-    "host_window_size",
-];
-const VIEWPORT_KEYS_V6: &[&str] = &[
-    "canvas_cull_mask",
-    "root_canvas",
-    "logical_size",
-    "stretch",
-    "stretch_applied_by",
-    "root_size_policy",
     "presentation_size",
     "host_size_status",
     "host_window_size",
@@ -95,60 +58,10 @@ const VIEWPORT_KEYS_V6: &[&str] = &[
 ];
 const STRETCH_KEYS: &[&str] = &["mode", "aspect", "scale_mode"];
 const SNAP_2D_KEYS: &[&str] = &["transforms", "vertices"];
-const PUBLICATION_KEYS: &[&str] = &["mode", "target_fps"];
 /// render-stream-7.md "Publication": `credit_window` right after `target_fps`.
-const PUBLICATION_KEYS_V7: &[&str] = &["mode", "target_fps", "credit_window"];
-const RESOURCES_KEYS: &[&str] = &[
-    "hash",
-    "payload",
-    "delivery",
-    "inline_max_bytes",
-    "max_payload_bytes",
-    "permitted_formats",
-    "fetch",
-    "http_path",
-    "auth",
-];
-const RESOURCES_KEYS_V4: &[&str] = &[
-    "hash",
-    "payloads",
-    "delivery",
-    "inline_max_bytes",
-    "max_payload_bytes",
-    "permitted_formats",
-    "fetch",
-    "http_path",
-    "auth",
-];
-// render-stream-8.md "Session": "decode" after "auth" (the end of the resources object).
-const RESOURCES_KEYS_V8: &[&str] = &[
-    "hash",
-    "payloads",
-    "delivery",
-    "inline_max_bytes",
-    "max_payload_bytes",
-    "permitted_formats",
-    "fetch",
-    "http_path",
-    "auth",
-    "decode",
-];
-// render-stream-9.md "Session": "texture_delivery" after "decode" (the end of the resources object).
-const RESOURCES_KEYS_V9: &[&str] = &[
-    "hash",
-    "payloads",
-    "delivery",
-    "inline_max_bytes",
-    "max_payload_bytes",
-    "permitted_formats",
-    "fetch",
-    "http_path",
-    "auth",
-    "decode",
-    "texture_delivery",
-];
+const PUBLICATION_KEYS: &[&str] = &["mode", "target_fps", "credit_window"];
 // render-stream-11.md "Session record": "mesh_dynamic" after "texture_delivery" (last).
-const RESOURCES_KEYS_V11: &[&str] = &[
+const RESOURCES_KEYS: &[&str] = &[
     "hash",
     "payloads",
     "delivery",
@@ -177,19 +90,17 @@ pub fn mode_offers(mode: &str, encoding: VariantEncoding) -> bool {
         _ => false,
     }
 }
-const VARIANT_KEYS_V20: &[&str] = &["encoding", "hash", "payload_bytes", "format", "params", "opacity"];
+const VARIANT_KEYS_OPACITY: &[&str] = &[
+    "encoding",
+    "hash",
+    "payload_bytes",
+    "format",
+    "params",
+    "opacity",
+];
 const VARIANT_KEYS: &[&str] = &["encoding", "hash", "payload_bytes", "format", "params"];
 const ADOPTION_KEYS: &[&str] = &["mode", "frame"];
 const FEATURES_KEYS: &[&str] = &[
-    "ops",
-    "item_state",
-    "resources",
-    "unsupported_resources",
-    "observed_unsupported_ops",
-    "unobserved",
-    "publication",
-];
-const FEATURES_KEYS_V5: &[&str] = &[
     "ops",
     "item_state",
     "canvas_state",
@@ -241,69 +152,7 @@ pub const SABOTAGE_KINDS: &[&str] = &[
     "freeze-drop-events",
     "freeze-send-positions",
 ];
-const SABOTAGE_V12_ONLY: &[&str] = &[
-    "perturb-seed",
-    "drop-restart",
-    "freeze-drop-events",
-    "freeze-send-positions",
-];
-const SABOTAGE_V11_ONLY: &[&str] = &[
-    "cv-churn",
-    "stale-dynamic",
-    "keep-carried",
-    "perturb-instance",
-    "stale-buffer",
-];
-const SABOTAGE_V8_ONLY: &[&str] = &[
-    "adopt-skip-state",
-    "adopt-no-redraw",
-    "adopt-skip-layers",
-    "perturb-decode",
-    "size-before-adopt",
-    "adopt-raw-shader-code",
-    "adopt-skip-params",
-];
 const TRANSACTION_KEYS: &[&str] = &[
-    "type",
-    "seq",
-    "frame",
-    "encoding",
-    "base_seq",
-    "status",
-    "failures",
-    "unsupported",
-    "default_texture_filter",
-    "default_texture_repeat",
-    "removed_canvases",
-    "removed_items",
-    "removed_textures",
-    "canvases",
-    "items",
-    "textures",
-    "blocks",
-];
-const TRANSACTION_KEYS_V4: &[&str] = &[
-    "type",
-    "seq",
-    "frame",
-    "encoding",
-    "base_seq",
-    "status",
-    "failures",
-    "unsupported",
-    "default_texture_filter",
-    "default_texture_repeat",
-    "removed_canvases",
-    "removed_items",
-    "removed_textures",
-    "removed_meshes",
-    "canvases",
-    "items",
-    "textures",
-    "meshes",
-    "blocks",
-];
-const TRANSACTION_KEYS_V5: &[&str] = &[
     "type",
     "seq",
     "frame",
@@ -336,51 +185,11 @@ const UNKNOWN_ITEMS_KEYS: &[&str] = &[
     "unknown_calls",
 ];
 const UNSUPPORTED_KEYS: &[&str] = &["op", "item", "reason"];
-const CANVAS_KEYS: &[&str] = &["id", "origin", "role", "attached", "items"];
-const CANVAS_KEYS_V6: &[&str] = &[
+const CANVAS_KEYS: &[&str] = &[
     "id", "origin", "role", "attached", "layer", "sublayer", "items",
 ];
-const ITEM_KEYS: &[&str] = &[
-    "id",
-    "origin",
-    "parent",
-    "children",
-    "visible",
-    "draw_index",
-    "z_index",
-    "z_relative",
-    "behind",
-    "clip",
-    "custom_rect",
-    "visibility_layer",
-    "texture_filter",
-    "texture_repeat",
-    "content_version",
-    "commands",
-];
-const ITEM_KEYS_V5: &[&str] = &[
-    "id",
-    "origin",
-    "parent",
-    "children",
-    "visible",
-    "draw_index",
-    "z_index",
-    "z_relative",
-    "behind",
-    "clip",
-    "custom_rect",
-    "visibility_layer",
-    "texture_filter",
-    "texture_repeat",
-    "material",
-    "use_parent_material",
-    "instance_params",
-    "content_version",
-    "commands",
-];
 // render-stream-10.md "Item": canvas_group and copy_to_backbuffer right after instance_params.
-const ITEM_KEYS_V10: &[&str] = &[
+const ITEM_KEYS: &[&str] = &[
     "id",
     "origin",
     "parent",
@@ -405,7 +214,7 @@ const ITEM_KEYS_V10: &[&str] = &[
 ];
 // UIT (render-stream-11.md "As built (UIT)"): /11's optional `use_identity_transform` (only ever
 // `true`), right after copy_to_backbuffer.
-const ITEM_KEYS_V11_IDENTITY: &[&str] = &[
+const ITEM_KEYS_IDENTITY: &[&str] = &[
     "id",
     "origin",
     "parent",
@@ -534,42 +343,8 @@ pub(crate) const PROCESS_BUILTIN_KEYS: &[&str] = &[
     "collision_scale",
     "turbulence",
 ];
-const TEXTURE_KEYS: &[&str] = &[
-    "id",
-    "origin",
-    "kind",
-    "status",
-    "reason",
-    "version",
-    "hash",
-    "format",
-    "width",
-    "height",
-    "mipmaps",
-    "payload_bytes",
-    "canvas",
-];
-// render-stream-8.md "Resource tables": adopted_content right after origin, source_format right
-// after format (texture); adopted_content right after origin (mesh).
-const TEXTURE_KEYS_V8: &[&str] = &[
-    "id",
-    "origin",
-    "adopted_content",
-    "kind",
-    "status",
-    "reason",
-    "version",
-    "hash",
-    "format",
-    "source_format",
-    "width",
-    "height",
-    "mipmaps",
-    "payload_bytes",
-    "canvas",
-];
 // render-stream-9.md "Texture entries": "variants" right after "payload_bytes".
-const TEXTURE_KEYS_V9: &[&str] = &[
+const TEXTURE_KEYS: &[&str] = &[
     "id",
     "origin",
     "adopted_content",
@@ -588,7 +363,7 @@ const TEXTURE_KEYS_V9: &[&str] = &[
     "canvas",
 ];
 // render-stream-15.md "Size override": the optional "size_override" right after "variants".
-const TEXTURE_KEYS_V15: &[&str] = &[
+const TEXTURE_KEYS_SIZE_OVERRIDE: &[&str] = &[
     "id",
     "origin",
     "adopted_content",
@@ -609,7 +384,7 @@ const TEXTURE_KEYS_V15: &[&str] = &[
 ];
 // render-stream-16.md "Texture kinds": the kind key of a `viewport` or `proxy` entry, right after
 // "variants" (where /15's "size_override" stands on an ok image; the two never meet).
-const TEXTURE_KEYS_V16_VIEWPORT: &[&str] = &[
+const TEXTURE_KEYS_VIEWPORT: &[&str] = &[
     "id",
     "origin",
     "adopted_content",
@@ -628,7 +403,7 @@ const TEXTURE_KEYS_V16_VIEWPORT: &[&str] = &[
     "viewport",
     "canvas",
 ];
-const TEXTURE_KEYS_V16_PROXY: &[&str] = &[
+const TEXTURE_KEYS_PROXY: &[&str] = &[
     "id",
     "origin",
     "adopted_content",
@@ -674,21 +449,8 @@ const VIEWPORT_ENTRY_KEYS: &[&str] = &[
 /// render-stream-15.md "Size override": each side of a texture's logical size is in 1..=16384.
 pub const SIZE_OVERRIDE_MAX: i64 = 16384;
 const CANVAS_TEXTURE_KEYS: &[&str] = &["diffuse", "filter", "repeat"];
-const MESH_KEYS: &[&str] = &[
-    "id", "origin", "status", "reason", "version", "f", "surfaces",
-];
-const MESH_KEYS_V8: &[&str] = &[
-    "id",
-    "origin",
-    "adopted_content",
-    "status",
-    "reason",
-    "version",
-    "f",
-    "surfaces",
-];
 // render-stream-11.md "Mesh entry": "u8" right after "f".
-const MESH_KEYS_V11: &[&str] = &[
+const MESH_KEYS: &[&str] = &[
     "id",
     "origin",
     "adopted_content",
@@ -776,20 +538,7 @@ const TRANSACTION_BLOCK_TYPES: &[BlockType] = &[
     BlockType::F32,
 ];
 
-/// How many transaction blocks a version's transactions carry (render-stream-10.md "Transaction
-/// blocks": seven from /10; render-stream-11.md: nine from /11, `mesh_u8` and `mm_f32` last). At
-/// /12 a tenth, `pt_f32`, is optional ([`PT_F32_BLOCK`]).
-pub fn transaction_block_count(version: u8) -> usize {
-    match version {
-        11.. => 9,
-        10 => 7,
-        5..=9 => 6,
-        4 => 5,
-        _ => 3,
-    }
-}
-
-/// /12: the index of the optional tenth transaction block `pt_f32`.
+/// Number of required transaction blocks and index of the optional `pt_f32` block.
 pub const PT_F32_BLOCK: usize = 9;
 
 /// /16 (render-stream-16.md "`viewport_f32`"): the optional last transaction block, after every
@@ -802,28 +551,8 @@ const FAILURE_REASONS: &[&str] = &[
     "mirror-capacity",
     "root-size-enforce-failed",
 ];
-pub const TEXTURE_REASONS: &[&str] = &[
-    "unsupported-format",
-    "payload-too-large",
-    "payload-unavailable",
-    "update-shape-mismatch",
-    "layered-update",
-    "unknown-texture",
-    "canvas-texture-channel",
-];
-/// render-stream-9.md "Texture reasons": /9 adds `delivery-pending`.
-const TEXTURE_REASONS_V9: &[&str] = &[
-    "unsupported-format",
-    "payload-too-large",
-    "payload-unavailable",
-    "update-shape-mismatch",
-    "layered-update",
-    "unknown-texture",
-    "canvas-texture-channel",
-    "delivery-pending",
-];
 /// render-stream-16.md "Texture kinds": /16 adds `proxy-unresolved`.
-const TEXTURE_REASONS_V16: &[&str] = &[
+pub const TEXTURE_REASONS: &[&str] = &[
     "unsupported-format",
     "payload-too-large",
     "payload-unavailable",
@@ -835,52 +564,8 @@ const TEXTURE_REASONS_V16: &[&str] = &[
     "proxy-unresolved",
 ];
 const UNSUPPORTED_RESOURCE_REASONS: &[&str] = &["canvas-texture-headless"];
-const SESSION_UNSUPPORTED_REASONS: &[&str] =
-    &["non-root-viewport", "extra-canvas", "degenerate-host-size"];
-const ITEM_UNSUPPORTED_REASONS: &[&str] = &[
-    "unsupported-op",
-    "unsupported-state",
-    "draw-index-tie",
-    "unknown-texture",
-    "unsupported-texture",
-    "canvas-texture-headless",
-    "unknown-mesh",
-    "skinned-geometry",
-    "unsupported-mesh",
-];
-const ITEM_UNSUPPORTED_REASONS_V5: &[&str] = &[
-    "unsupported-op",
-    "unsupported-state",
-    "draw-index-tie",
-    "unknown-texture",
-    "unsupported-texture",
-    "canvas-texture-headless",
-    "unknown-mesh",
-    "skinned-geometry",
-    "unsupported-mesh",
-    "unsupported-material",
-    "unknown-material",
-    "param-type",
-];
-/// render-stream-11.md "As built (PM1)" rule 7: /11 adds the multimesh command and derived reasons.
-const ITEM_UNSUPPORTED_REASONS_V11: &[&str] = &[
-    "unsupported-op",
-    "unsupported-state",
-    "draw-index-tie",
-    "unknown-texture",
-    "unsupported-texture",
-    "canvas-texture-headless",
-    "unknown-mesh",
-    "skinned-geometry",
-    "unsupported-mesh",
-    "unsupported-material",
-    "unknown-material",
-    "param-type",
-    "unknown-multimesh",
-    "unsupported-multimesh",
-];
 /// render-stream-12.md "The command": /12 adds the particles command and derived reasons.
-const ITEM_UNSUPPORTED_REASONS_V12: &[&str] = &[
+const ITEM_UNSUPPORTED_REASONS: &[&str] = &[
     "unsupported-op",
     "unsupported-state",
     "draw-index-tie",
@@ -898,27 +583,11 @@ const ITEM_UNSUPPORTED_REASONS_V12: &[&str] = &[
     "unknown-particles",
     "unsupported-particles",
 ];
-const SESSION_UNSUPPORTED_REASONS_V5: &[&str] = &[
-    "non-root-viewport",
-    "extra-canvas",
-    "degenerate-host-size",
-    "canvas-light",
-];
-const SESSION_UNSUPPORTED_REASONS_V6: &[&str] = &[
-    "non-root-viewport",
-    "extra-canvas",
-    "degenerate-host-size",
-    "canvas-light",
-    "canvas-stacking-tie",
-    "canvas-repeat",
-    "canvas-follow-viewport",
-    "global-canvas-transform",
-    "snap-2d",
-];
 /// render-stream-16.md "Session-level unsupported reasons": /16 adds the three `viewport-*`
 /// reasons (legal only under `"viewports":"on"`, which the validator checks).
-pub const VIEWPORT_SESSION_REASONS: &[&str] = &["viewport-3d", "viewport-hdr-2d", "viewport-msaa-2d"];
-const SESSION_UNSUPPORTED_REASONS_V16: &[&str] = &[
+pub const VIEWPORT_SESSION_REASONS: &[&str] =
+    &["viewport-3d", "viewport-hdr-2d", "viewport-msaa-2d"];
+const SESSION_UNSUPPORTED_REASONS: &[&str] = &[
     "non-root-viewport",
     "extra-canvas",
     "degenerate-host-size",
@@ -1477,44 +1146,22 @@ pub struct Session {
     pub content_scale_factor: f32,
 }
 
-fn check_resources(ck: &mut Ck, v: Value, version: u8) -> Result<Resources, Error> {
+fn check_resources(ck: &mut Ck, v: Value) -> Result<Resources, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("resources {d}"));
-    let v4 = version >= 4;
-    let Some(f) = ck.fields(
-        v,
-        if version >= 11 {
-            RESOURCES_KEYS_V11
-        } else if version >= 9 {
-            RESOURCES_KEYS_V9
-        } else if version >= 8 {
-            RESOURCES_KEYS_V8
-        } else if v4 {
-            RESOURCES_KEYS_V4
-        } else {
-            RESOURCES_KEYS
-        },
-    ) else {
+
+    let Some(f) = ck.fields(v, RESOURCES_KEYS) else {
         return Err(err(ck, "has the wrong keys"));
     };
     if ck.string(f.at(0)) != Some(b"sha256") {
         return Err(err(ck, "\"hash\" must be \"sha256\""));
     }
-    let mut payload = None;
-    let mut payloads = Vec::new();
-    if v4 {
-        if !ck.is_string_array(f.at(1)) {
-            return Err(err(ck, "\"payloads\" is not an array of strings"));
-        }
-        if !ck.sorted_strings(ck.arr(f.at(1)).unwrap()) {
-            return Err(err(ck, "\"payloads\" is not sorted ascending"));
-        }
-        payloads = ck.string_vec(f.at(1));
-    } else {
-        match ck.string(f.at(1)) {
-            Some(s) => payload = Some(String::from_utf8_lossy(s).into_owned()),
-            None => return Err(err(ck, "\"payload\" is not a string")),
-        }
+    if !ck.is_string_array(f.at(1)) {
+        return Err(err(ck, "\"payloads\" is not an array of strings"));
     }
+    if !ck.sorted_strings(ck.arr(f.at(1)).unwrap()) {
+        return Err(err(ck, "\"payloads\" is not sorted ascending"));
+    }
+    let payloads = ck.string_vec(f.at(1));
     let Some(delivery) = ck.one_of_str(f.at(2), DELIVERIES) else {
         return Err(err(ck, "has an invalid delivery"));
     };
@@ -1549,15 +1196,11 @@ fn check_resources(ck: &mut Ck, v: Value, version: u8) -> Result<Resources, Erro
     let Some(auth) = ck.one_of_str(f.at(8), AUTHS) else {
         return Err(err(ck, "has an invalid auth"));
     };
-    let decode = if version >= 8 {
-        match ck.one_of_str(f.at(9), TEXTURE_DECODES) {
-            Some(d) => Some(d),
-            None => return Err(err(ck, "\"decode\" must be \"off\" or \"engine\"")),
-        }
-    } else {
-        None
+    let decode = match ck.one_of_str(f.at(9), TEXTURE_DECODES) {
+        Some(d) => Some(d),
+        None => return Err(err(ck, "\"decode\" must be \"off\" or \"engine\"")),
     };
-    let texture_delivery = if version >= 9 {
+    let texture_delivery = {
         let Some(d) = ck.fields(f.at(10), TEXTURE_DELIVERY_KEYS) else {
             return Err(err(ck, "\"texture_delivery\" has the wrong keys"));
         };
@@ -1582,11 +1225,9 @@ fn check_resources(ck: &mut Ck, v: Value, version: u8) -> Result<Resources, Erro
             ));
         };
         Some(TextureDelivery { mode, encoder })
-    } else {
-        None
     };
     // render-stream-11.md "Session record" (self-coded `mesh-dynamic-policy`, decision 8).
-    let mesh_dynamic = if version >= 11 {
+    let mesh_dynamic = {
         let md = (|| {
             let d = ck.fields(f.at(11), MESH_DYNAMIC_KEYS)?;
             Some(MeshDynamic {
@@ -1602,8 +1243,6 @@ fn check_resources(ck: &mut Ck, v: Value, version: u8) -> Result<Resources, Erro
             ));
         };
         Some(md)
-    } else {
-        None
     };
     let expected = if inline_max_bytes == 0 {
         "out-of-band"
@@ -1625,7 +1264,7 @@ fn check_resources(ck: &mut Ck, v: Value, version: u8) -> Result<Resources, Erro
         ));
     }
     Ok(Resources {
-        payload,
+        payload: None,
         payloads,
         delivery,
         inline_max_bytes,
@@ -1658,28 +1297,15 @@ fn lossy(ck: &Ck, v: Value) -> String {
 }
 
 /// `checkSessionSchema`, lifting the meta into a [`Session`] (blocks zeroed; the caller fills them).
-fn check_session(
-    ck: &mut Ck,
-    meta: Value,
-    version: u8,
-    blocks: &mut Vec<BlockDesc>,
-) -> Result<Session, Error> {
-    let v6 = version >= 6;
-    let v5 = version >= 5;
-    let skip_declared = version >= 4 && ck.has_key(meta, "unknown_item_policy");
-    let base = if v6 {
-        SESSION_KEYS_V6
-    } else if v5 {
-        SESSION_KEYS_V5
-    } else {
-        SESSION_KEYS
-    };
+fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc>) -> Result<Session, Error> {
+    let skip_declared = ck.has_key(meta, "unknown_item_policy");
+    let base = SESSION_KEYS;
     let mut keys: Vec<&str> = base.to_vec();
     if skip_declared {
         let at = keys.iter().position(|&k| k == "sabotage").unwrap() + 1;
         keys.insert(at, "unknown_item_policy");
     }
-    if version >= 8 {
+    {
         // render-stream-8.md "Session": "adoption" is always present, right after
         // "unknown_item_policy" (or after "sabotage" when that key is absent).
         let after = if skip_declared {
@@ -1690,23 +1316,23 @@ fn check_session(
         let at = keys.iter().position(|&k| k == after).unwrap() + 1;
         keys.insert(at, "adoption");
     }
-    if version >= 16 {
+    {
         // render-stream-16.md "Session: `viewports`": the last key before "blocks", after
         // "adoption"; always present.
         let at = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(at, "viewports");
     }
-    let client_tweens = version >= 17 && ck.has_key(meta, "client_tweens");
+    let client_tweens = ck.has_key(meta, "client_tweens");
     if client_tweens {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "client_tweens");
     }
-    let loading_previews = version >= 21 && ck.has_key(meta, "loading_previews");
+    let loading_previews = ck.has_key(meta, "loading_previews");
     if loading_previews {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "loading_previews");
     }
-    let client_flipbooks = version >= 22 && ck.has_key(meta, "client_flipbooks");
+    let client_flipbooks = ck.has_key(meta, "client_flipbooks");
     if client_flipbooks {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "client_flipbooks");
@@ -1733,8 +1359,7 @@ fn check_session(
     if client_flipbooks && ck.boolean(at("client_flipbooks")) != Some(true) {
         return Err(ck.schema("client_flipbooks must be true"));
     }
-    let expected_protocol = format!("render-stream/{version}");
-    if ck.string(at("protocol")) != Some(expected_protocol.as_bytes()) {
+    if ck.string(at("protocol")) != Some(wire::PROTOCOL.as_bytes()) {
         return Err(ck.schema(format!("unknown protocol {}", lossy(ck, at("protocol")))));
     }
     let Some(session_id) = ck.string(at("session_id")) else {
@@ -1797,16 +1422,12 @@ fn check_session(
         return Err(ck.schema("\"capture\" has the wrong keys or an invalid field"));
     };
 
-    let vkeys = if v6 { VIEWPORT_KEYS_V6 } else { VIEWPORT_KEYS };
+    let vkeys = VIEWPORT_KEYS;
     let Some(vp) = ck.fields(at("viewport"), vkeys) else {
         return Err(ck.schema("\"viewport\" has the wrong keys"));
     };
     let vat = |name: &str| vp.at(vkeys.iter().position(|&k| k == name).unwrap());
-    let policies: &[&'static str] = if v6 {
-        &["observe", "enforce-min-size", "presentation"]
-    } else {
-        &["observe", "enforce-min-size"]
-    };
+    let policies: &[&'static str] = &["observe", "enforce-min-size", "presentation"];
     let fields = (|| {
         Some((
             ck.int(vat("canvas_cull_mask"))?,
@@ -1833,32 +1454,25 @@ fn check_session(
     else {
         return Err(ck.schema("\"viewport\" has an invalid field"));
     };
-    let mut presentation_size = None;
-    let mut font_oversampling = None;
-    let mut snap_2d = None;
-    if v6 {
-        let Some(p) = ck.int_pair(vat("presentation_size")) else {
-            return Err(ck.schema("\"viewport.presentation_size\" is not a pair of integers"));
-        };
-        presentation_size = Some(p);
-        match ck.doc.as_num(vat("font_oversampling")) {
-            Some(x) if x > 0.0 => font_oversampling = Some(x),
-            _ => {
-                return Err(ck.err(
-                    "viewport-entry",
-                    "\"font_oversampling\" is not a positive number",
-                ));
-            }
+    let Some(presentation_size) = ck.int_pair(vat("presentation_size")) else {
+        return Err(ck.schema("\"viewport.presentation_size\" is not a pair of integers"));
+    };
+    let font_oversampling = match ck.doc.as_num(vat("font_oversampling")) {
+        Some(x) if x > 0.0 => x,
+        _ => {
+            return Err(ck.err(
+                "viewport-entry",
+                "\"font_oversampling\" is not a positive number",
+            ));
         }
-        let snap = (|| {
-            let s = ck.fields(vat("snap_2d"), SNAP_2D_KEYS)?;
-            Some((ck.boolean(s.at(0))?, ck.boolean(s.at(1))?))
-        })();
-        let Some(snap) = snap else {
-            return Err(ck.schema("\"viewport.snap_2d\" has the wrong keys or an invalid field"));
-        };
-        snap_2d = Some(snap);
-    }
+    };
+    let snap = (|| {
+        let s = ck.fields(vat("snap_2d"), SNAP_2D_KEYS)?;
+        Some((ck.boolean(s.at(0))?, ck.boolean(s.at(1))?))
+    })();
+    let Some(snap_2d) = snap else {
+        return Err(ck.schema("\"viewport.snap_2d\" has the wrong keys or an invalid field"));
+    };
     let stretch = (|| {
         let s = ck.fields(vat("stretch"), STRETCH_KEYS)?;
         Some(Stretch {
@@ -1873,26 +1487,23 @@ fn check_session(
     let Some(stretch) = stretch else {
         return Err(ck.schema("\"viewport.stretch\" has the wrong keys or an invalid field"));
     };
-    if let Some(p) = presentation_size {
-        if root_size_policy != "presentation" {
-            if p != logical_size {
-                return Err(ck.err(
-                    "viewport-entry",
-                    "\"presentation_size\" differs from \"logical_size\" without root_size_policy \"presentation\"",
-                ));
-            }
-        } else if stretch.mode == "disabled" && p != logical_size {
+    if root_size_policy != "presentation" {
+        if presentation_size != logical_size {
             return Err(ck.err(
                 "viewport-entry",
-                "\"presentation_size\" differs from \"logical_size\" under stretch \"disabled\"",
+                "\"presentation_size\" differs from \"logical_size\" without root_size_policy \"presentation\"",
             ));
         }
+    } else if stretch.mode == "disabled" && presentation_size != logical_size {
+        return Err(ck.err(
+            "viewport-entry",
+            "\"presentation_size\" differs from \"logical_size\" under stretch \"disabled\"",
+        ));
     }
 
-    let resources = check_resources(ck, at("resources"), version)?;
+    let resources = check_resources(ck, at("resources"))?;
 
-    let mut shader_policy = None;
-    if v5 {
+    let shader_policy = {
         let m = (|| {
             let m = ck.fields(at("materials"), MATERIALS_KEYS)?;
             ck.one_of_str(m.at(0), SHADER_POLICIES)
@@ -1900,20 +1511,16 @@ fn check_session(
         let Some(m) = m else {
             return Err(ck.schema("\"materials\" has the wrong keys or an invalid field"));
         };
-        shader_policy = Some(m);
-    }
+        Some(m)
+    };
 
-    let fkeys = if v5 { FEATURES_KEYS_V5 } else { FEATURES_KEYS };
+    let fkeys = FEATURES_KEYS;
     let features = (|| {
         let f = ck.fields(at("features"), fkeys)?;
         let fat = |name: &str| f.at(fkeys.iter().position(|&k| k == name).unwrap());
         let ops = string_vec_checked(ck, fat("ops"))?;
         let item_state = string_vec_checked(ck, fat("item_state"))?;
-        let canvas_state = if v5 {
-            Some(string_vec_checked(ck, fat("canvas_state"))?)
-        } else {
-            None
-        };
+        let canvas_state = Some(string_vec_checked(ck, fat("canvas_state"))?);
         let resources = string_vec_checked(ck, fat("resources"))?;
         let ur = ck.arr(fat("unsupported_resources"))?;
         let mut unsupported_resources = Vec::new();
@@ -1948,14 +1555,9 @@ fn check_session(
         return Err(ck.schema("\"features\" has the wrong keys or an invalid field"));
     };
 
-    let mut publication = None;
-    if v6 {
+    let publication = {
         let p = (|| {
-            let keys = if version >= 7 {
-                PUBLICATION_KEYS_V7
-            } else {
-                PUBLICATION_KEYS
-            };
+            let keys = PUBLICATION_KEYS;
             let p = ck.fields(at("publication"), keys)?;
             let mode = ck.one_of_str(p.at(0), &["every-frame", "rate"])?;
             let target_fps = if ck.null(p.at(1)) {
@@ -1965,11 +1567,7 @@ fn check_session(
             };
             // The wide shape check (an integer at all) is meta-schema; the 1..2 rule below is
             // publication-entry (render-stream-7.md "As built (G7w)").
-            let credit_window = if version >= 7 {
-                Some(ck.int_ge(p.at(2), 0)?)
-            } else {
-                None
-            };
+            let credit_window = Some(ck.int_ge(p.at(2), 0)?);
             Some(Publication {
                 mode,
                 target_fps,
@@ -1992,7 +1590,7 @@ fn check_session(
             ));
         }
         if let Some(w) = p.credit_window {
-            let max_window = if version >= 18 { 8 } else { 2 };
+            let max_window = 8;
             if !(1..=max_window).contains(&w) {
                 return Err(ck.err(
                     "publication-entry",
@@ -2012,8 +1610,8 @@ fn check_session(
                 "a \"file\" stream must not declare publication \"rate\"",
             ));
         }
-        publication = Some(p);
-    }
+        Some(p)
+    };
 
     let sab_v = at("sabotage");
     let mut sabotage = None;
@@ -2035,29 +1633,12 @@ fn check_session(
         if (s.kind == "omit-op") != s.op.is_some() {
             return Err(ck.schema("\"sabotage.op\" must be non-null exactly for kind \"omit-op\""));
         }
-        if version < 8 && SABOTAGE_V8_ONLY.contains(&s.kind) {
-            return Err(ck.schema(format!(
-                "\"sabotage.kind\" \"{}\" is legal only at /8",
-                s.kind
-            )));
-        }
-        if version < 11 && SABOTAGE_V11_ONLY.contains(&s.kind) {
-            return Err(ck.schema(format!(
-                "\"sabotage.kind\" \"{}\" is legal only at /11",
-                s.kind
-            )));
-        }
-        if version < 12 && SABOTAGE_V12_ONLY.contains(&s.kind) {
-            return Err(ck.schema(format!(
-                "\"sabotage.kind\" \"{}\" is legal only at /12",
-                s.kind
-            )));
-        }
+
         sabotage = Some(s);
     }
 
     let mut adoption = None;
-    if version >= 8 {
+    {
         // render-stream-8.md "Session": null, or {"mode":"arm","frame":<int >= 1>}.
         let av = at("adoption");
         if !ck.null(av) {
@@ -2084,16 +1665,20 @@ fn check_session(
         }
     }
 
-    let mut viewports = None;
-    if version >= 16 {
-        let Some(m) = enum_of(ck, at("viewports"), ViewportsMode::ALL, ViewportsMode::as_str) else {
+    let viewports = {
+        let Some(m) = enum_of(
+            ck,
+            at("viewports"),
+            ViewportsMode::ALL,
+            ViewportsMode::as_str,
+        ) else {
             return Err(ck.schema(format!(
                 "\"viewports\" must be \"on\", \"off\" or \"unavailable\", got {}",
                 lossy(ck, at("viewports"))
             )));
         };
-        viewports = Some(m);
-    }
+        Some(m)
+    };
 
     ck.blocks(at("blocks"), SESSION_BLOCK_NAMES, None, blocks)?;
     for (i, &expected) in SESSION_BLOCK_COUNTS.iter().enumerate() {
@@ -2106,8 +1691,8 @@ fn check_session(
     }
 
     Ok(Session {
-        version,
-        protocol: expected_protocol,
+        version: wire::LATEST,
+        protocol: wire::PROTOCOL.to_owned(),
         session_id,
         stream,
         engine,
@@ -2118,11 +1703,11 @@ fn check_session(
             logical_size,
             stretch,
             root_size_policy,
-            presentation_size,
+            presentation_size: Some(presentation_size),
             host_size_status,
             host_window_size,
-            font_oversampling,
-            snap_2d,
+            font_oversampling: Some(font_oversampling),
+            snap_2d: Some(snap_2d),
         },
         resources,
         shader_policy,
@@ -2688,20 +2273,16 @@ fn check_param(ck: &mut Ck, p: Value, wherein: &str) -> Result<ParamMeta, Error>
 
 /// The origin of a resource-table entry: "created" below /8, "created" or "adopted" from /8
 /// (render-stream-8.md "Resource tables").
-fn table_origin(ck: &Ck, v: Value, version: u8) -> Option<Origin> {
+fn table_origin(ck: &Ck, v: Value) -> Option<Origin> {
     match ck.string(v)? {
         b"created" => Some(Origin::Created),
-        b"adopted" if version >= 8 => Some(Origin::Adopted),
+        b"adopted" => Some(Origin::Adopted),
         _ => None,
     }
 }
 
-fn table_origin_message(version: u8) -> &'static str {
-    if version >= 8 {
-        "\"origin\" must be \"created\" or \"adopted\""
-    } else {
-        "\"origin\" must be \"created\""
-    }
+fn table_origin_message() -> &'static str {
+    "\"origin\" must be \"created\" or \"adopted\""
 }
 
 /// `adopted_content` of a /8 texture or mesh entry: null or "current"/"creation", non-null exactly
@@ -2744,15 +2325,22 @@ const IMAGE_FORMAT_NAMES: &[&str] = &[
 
 /// A /9 `variants` array, with /20 optional opacity references, `what` naming
 /// the holder in messages; the cross-entry rules are `delivery-entry` (validate.rs).
-fn check_variants(ck: &mut Ck, v: Value, what: &str, version: u8) -> Result<Vec<TextureVariant>, Error> {
+fn check_variants(ck: &mut Ck, v: Value, what: &str) -> Result<Vec<TextureVariant>, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("{what} {d}"));
     let mut variants = Vec::new();
     let Some(list) = ck.arr(v) else {
         return Err(err(ck, "\"variants\" is not an array"));
     };
     for &item in list {
-        let has_opacity = version >= 20 && ck.has_key(item, "opacity");
-        let Some(v) = ck.fields(item, if has_opacity { VARIANT_KEYS_V20 } else { VARIANT_KEYS }) else {
+        let has_opacity = ck.has_key(item, "opacity");
+        let Some(v) = ck.fields(
+            item,
+            if has_opacity {
+                VARIANT_KEYS_OPACITY
+            } else {
+                VARIANT_KEYS
+            },
+        ) else {
             return Err(err(ck, "has a \"variants\" entry with the wrong keys"));
         };
         let Some(encoding) = enum_of(ck, v.at(0), VariantEncoding::ALL, VariantEncoding::as_str)
@@ -2792,14 +2380,8 @@ fn check_variants(ck: &mut Ck, v: Value, what: &str, version: u8) -> Result<Vec<
             ));
         };
         let opacity = if has_opacity {
-            if encoding != VariantEncoding::Block
-                && !(version >= 23 && encoding == VariantEncoding::Uastc)
-            {
-                let detail = if version >= 23 {
-                    "opacity is only legal on block and uastc variants"
-                } else {
-                    "opacity is only legal on block variants"
-                };
+            if encoding != VariantEncoding::Block && !(encoding == VariantEncoding::Uastc) {
+                let detail = "opacity is only legal on block and uastc variants";
                 return Err(err(ck, detail));
             }
             let value = ck.fields(v.at(5), &["hash", "payload_bytes"])
@@ -2821,32 +2403,25 @@ fn check_variants(ck: &mut Ck, v: Value, what: &str, version: u8) -> Result<Vec<
 }
 
 /// `checkTextureEntrySchema`.
-fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
-    let stream_version = version;
+fn check_texture(ck: &mut Ck, t: Value) -> Result<Texture, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("a textures[] entry {d}"));
     // render-stream-8.md "Resource tables": at /8 `adopted_content` follows `origin` and
     // `source_format` follows `format`, so the later keys shift by one, then two.
-    let v8 = version >= 8;
-    let v9 = version >= 9;
+
     // render-stream-15.md "Size override": an optional key, so the key list follows its presence.
-    let so = version >= 15 && ck.has_key(t, "size_override");
+    let so = ck.has_key(t, "size_override");
     // render-stream-16.md "Texture kinds": a `viewport` entry's "viewport" or a `proxy` entry's
     // "target", in size_override's place (present exactly on its kind, checked below).
-    let vk = version >= 16 && ck.has_key(t, "viewport");
-    let pk = version >= 16 && ck.has_key(t, "target");
-    let (s1, s2) = if v8 { (1, 2) } else { (0, 0) };
+    let vk = ck.has_key(t, "viewport");
+    let pk = ck.has_key(t, "target");
     let Some(f) = ck.fields(
         t,
         if vk {
-            TEXTURE_KEYS_V16_VIEWPORT
+            TEXTURE_KEYS_VIEWPORT
         } else if pk {
-            TEXTURE_KEYS_V16_PROXY
+            TEXTURE_KEYS_PROXY
         } else if so {
-            TEXTURE_KEYS_V15
-        } else if v9 {
-            TEXTURE_KEYS_V9
-        } else if v8 {
-            TEXTURE_KEYS_V8
+            TEXTURE_KEYS_SIZE_OVERRIDE
         } else {
             TEXTURE_KEYS
         },
@@ -2856,31 +2431,23 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
     let Some(id) = ck.id1(f.at(0)) else {
         return Err(err(ck, "\"id\" is not an integer >= 1"));
     };
-    let origin = table_origin(ck, f.at(1), version).ok_or_else(|| {
-        err(
+    let origin = table_origin(ck, f.at(1))
+        .ok_or_else(|| err(ck, "\"origin\" must be \"created\" or \"adopted\""))?;
+    let adopted_content = check_adopted_content(ck, f.at(2), origin, "textures[]")?;
+    let source_format = if ck.null(f.at(9)) {
+        None
+    } else if let Some(name) = ck
+        .owned(f.at(9))
+        .filter(|n| IMAGE_FORMAT_NAMES.contains(&&**n))
+    {
+        Some(name)
+    } else {
+        return Err(err(
             ck,
-            if v8 {
-                "\"origin\" must be \"created\" or \"adopted\""
-            } else {
-                "\"origin\" must be \"created\""
-            },
-        )
-    })?;
-    let mut adopted_content = None;
-    let mut source_format = None;
-    if v8 {
-        adopted_content = check_adopted_content(ck, f.at(2), origin, "textures[]")?;
-        source_format = if ck.null(f.at(9)) {
-            None
-        } else if let Some(name) = ck.owned(f.at(9)).filter(|n| IMAGE_FORMAT_NAMES.contains(&&**n)) {
-            Some(name)
-        } else {
-            return Err(err(ck, "\"source_format\" is neither null nor an Image format name"));
-        };
-    }
-    let Some(kind) = enum_of(ck, f.at(2 + s1), TextureKind::ALL, TextureKind::as_str)
-        .filter(|k| version >= 16 || !matches!(k, TextureKind::Viewport | TextureKind::Proxy))
-    else {
+            "\"source_format\" is neither null nor an Image format name",
+        ));
+    };
+    let Some(kind) = enum_of(ck, f.at(3), TextureKind::ALL, TextureKind::as_str) else {
         return Err(err(ck, "has an invalid kind"));
     };
     if vk != (kind == TextureKind::Viewport) || pk != (kind == TextureKind::Proxy) {
@@ -2889,21 +2456,12 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
             "carries \"viewport\" or \"target\" other than exactly on its kind (render-stream/16)",
         ));
     }
-    let Some(status) = enum_of(ck, f.at(3 + s1), EntryStatus::ALL, EntryStatus::as_str) else {
+    let Some(status) = enum_of(ck, f.at(4), EntryStatus::ALL, EntryStatus::as_str) else {
         return Err(err(ck, "has an invalid status"));
     };
-    let reason = if ck.null(f.at(4 + s1)) {
+    let reason = if ck.null(f.at(5)) {
         None
-    } else if let Some(r) = ck.one_of_str(
-        f.at(4 + s1),
-        if version >= 16 {
-            TEXTURE_REASONS_V16
-        } else if v9 {
-            TEXTURE_REASONS_V9
-        } else {
-            TEXTURE_REASONS
-        },
-    ) {
+    } else if let Some(r) = ck.one_of_str(f.at(5), TEXTURE_REASONS) {
         Some(r)
     } else {
         return Err(err(
@@ -2911,12 +2469,12 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
             "\"reason\" is neither null nor a valid texture reason",
         ));
     };
-    let Some(version) = ck.int_ge(f.at(5 + s1), 1) else {
+    let Some(version) = ck.int_ge(f.at(6), 1) else {
         return Err(err(ck, "\"version\" is not an integer >= 1"));
     };
-    let hash = if ck.null(f.at(6 + s1)) {
+    let hash = if ck.null(f.at(7)) {
         None
-    } else if let Some(h) = ck.hash(f.at(6 + s1)) {
+    } else if let Some(h) = ck.hash(f.at(7)) {
         Some(h)
     } else {
         return Err(err(
@@ -2924,35 +2482,32 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
             "\"hash\" is neither null nor 64 lowercase hex digits",
         ));
     };
-    let format = if ck.null(f.at(7 + s1)) {
+    let format = if ck.null(f.at(8)) {
         None
-    } else if let Some(s) = ck.owned(f.at(7 + s1)) {
+    } else if let Some(s) = ck.owned(f.at(8)) {
         Some(s)
     } else {
         return Err(err(ck, "\"format\" is neither null nor a string"));
     };
-    let Some(width) = ck.int_ge(f.at(8 + s2), 0) else {
+    let Some(width) = ck.int_ge(f.at(10), 0) else {
         return Err(err(ck, "\"width\" is not a non-negative integer"));
     };
-    let Some(height) = ck.int_ge(f.at(9 + s2), 0) else {
+    let Some(height) = ck.int_ge(f.at(11), 0) else {
         return Err(err(ck, "\"height\" is not a non-negative integer"));
     };
-    let Some(mipmaps) = ck.boolean(f.at(10 + s2)) else {
+    let Some(mipmaps) = ck.boolean(f.at(12)) else {
         return Err(err(ck, "\"mipmaps\" is not a boolean"));
     };
-    let Some(payload_bytes) = ck.int_ge(f.at(11 + s2), 0) else {
+    let Some(payload_bytes) = ck.int_ge(f.at(13), 0) else {
         return Err(err(ck, "\"payload_bytes\" is not a non-negative integer"));
     };
     // render-stream-9.md "Texture entries": variants is an array of five-key objects; the
     // cross-entry rules are `delivery-entry` (validate.rs).
-    let mut variants = Vec::new();
-    if v9 {
-        variants = check_variants(ck, f.at(12 + s2), "a textures[] entry", stream_version)?;
-    }
-    let mut cs = if v9 { 1 } else { 0 };
+    let variants = check_variants(ck, f.at(14), "a textures[] entry")?;
+    let mut cs = 1;
     let mut size_override = None;
     if so {
-        let pair = ck.arr(f.at(12 + s2 + cs)).and_then(|a| match a {
+        let pair = ck.arr(f.at(14 + cs)).and_then(|a| match a {
             &[w, h] => Some((
                 ck.int(w).filter(|x| (1..=SIZE_OVERRIDE_MAX).contains(x))?,
                 ck.int(h).filter(|x| (1..=SIZE_OVERRIDE_MAX).contains(x))?,
@@ -2967,22 +2522,22 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
     }
     let (mut viewport, mut target) = (None, None);
     if vk {
-        let Some(v) = ck.id1(f.at(12 + s2 + cs)) else {
+        let Some(v) = ck.id1(f.at(14 + cs)) else {
             return Err(err(ck, "\"viewport\" is not an integer >= 1"));
         };
         viewport = Some(v);
         cs += 1;
     } else if pk {
-        let Some(v) = ck.opt_id1(f.at(12 + s2 + cs)) else {
+        let Some(v) = ck.opt_id1(f.at(14 + cs)) else {
             return Err(err(ck, "\"target\" is neither null nor an integer >= 1"));
         };
         target = v;
         cs += 1;
     }
-    let canvas = if ck.null(f.at(12 + s2 + cs)) {
+    let canvas = if ck.null(f.at(14 + cs)) {
         None
     } else {
-        let Some(c) = ck.fields(f.at(12 + s2 + cs), CANVAS_TEXTURE_KEYS) else {
+        let Some(c) = ck.fields(f.at(14 + cs), CANVAS_TEXTURE_KEYS) else {
             return Err(err(ck, "\"canvas\" has the wrong keys"));
         };
         let Some(diffuse) = ck.opt_id1(c.at(0)) else {
@@ -3027,45 +2582,25 @@ fn check_texture(ck: &mut Ck, t: Value, version: u8) -> Result<Texture, Error> {
 }
 
 /// `checkMeshEntrySchema` (with `checkMeshSurfaceSchema`).
-fn check_mesh(ck: &mut Ck, m: Value, version: u8) -> Result<MeshMeta, Error> {
+fn check_mesh(ck: &mut Ck, m: Value) -> Result<MeshMeta, Error> {
     let err = |ck: &Ck, d: &str| ck.schema(format!("a meshes[] entry {d}"));
-    let v8 = version >= 8;
-    let v11 = version >= 11;
-    let s1 = if v8 { 1 } else { 0 };
-    let keys = if v11 {
-        MESH_KEYS_V11
-    } else if v8 {
-        MESH_KEYS_V8
-    } else {
-        MESH_KEYS
-    };
+
+    let keys = MESH_KEYS;
     let Some(f) = ck.fields(m, keys) else {
         return Err(err(ck, "has the wrong keys"));
     };
     let Some(id) = ck.id1(f.at(0)) else {
         return Err(err(ck, "\"id\" is not an integer >= 1"));
     };
-    let origin = table_origin(ck, f.at(1), version).ok_or_else(|| {
-        err(
-            ck,
-            if v8 {
-                "\"origin\" must be \"created\" or \"adopted\""
-            } else {
-                "\"origin\" must be \"created\""
-            },
-        )
-    })?;
-    let adopted_content = if v8 {
-        check_adopted_content(ck, f.at(2), origin, "meshes[]")?
-    } else {
-        None
-    };
-    let Some(status) = enum_of(ck, f.at(2 + s1), EntryStatus::ALL, EntryStatus::as_str) else {
+    let origin = table_origin(ck, f.at(1))
+        .ok_or_else(|| err(ck, "\"origin\" must be \"created\" or \"adopted\""))?;
+    let adopted_content = check_adopted_content(ck, f.at(2), origin, "meshes[]")?;
+    let Some(status) = enum_of(ck, f.at(3), EntryStatus::ALL, EntryStatus::as_str) else {
         return Err(err(ck, "has an invalid status"));
     };
-    let reason = if ck.null(f.at(3 + s1)) {
+    let reason = if ck.null(f.at(4)) {
         None
-    } else if let Some(r) = ck.one_of_str(f.at(3 + s1), MESH_REASONS) {
+    } else if let Some(r) = ck.one_of_str(f.at(4), MESH_REASONS) {
         Some(r)
     } else {
         return Err(err(
@@ -3073,25 +2608,24 @@ fn check_mesh(ck: &mut Ck, m: Value, version: u8) -> Result<MeshMeta, Error> {
             "\"reason\" is neither null nor a valid mesh reason",
         ));
     };
-    let Some(version) = ck.int_ge(f.at(4 + s1), 1) else {
+    let Some(version) = ck.int_ge(f.at(5), 1) else {
         return Err(err(ck, "\"version\" is not an integer >= 1"));
     };
-    let fo = if ck.null(f.at(5 + s1)) {
+    let fo = if ck.null(f.at(6)) {
         None
-    } else if let Some(x) = ck.uint(f.at(5 + s1)) {
+    } else if let Some(x) = ck.uint(f.at(6)) {
         Some(x)
     } else {
         return Err(err(ck, "\"f\" is neither null nor a non-negative integer"));
     };
-    let s2 = v11 as usize;
-    let u8_offset = if !v11 || ck.null(f.at(6 + s1)) {
+    let u8_offset = if ck.null(f.at(7)) {
         None
-    } else if let Some(x) = ck.uint(f.at(6 + s1)) {
+    } else if let Some(x) = ck.uint(f.at(7)) {
         Some(x)
     } else {
         return Err(err(ck, "\"u8\" is neither null nor a non-negative integer"));
     };
-    let Some(surfs) = ck.arr(f.at(6 + s1 + s2)) else {
+    let Some(surfs) = ck.arr(f.at(8)) else {
         return Err(err(ck, "\"surfaces\" is not an array"));
     };
     let mut surfaces = Vec::with_capacity(surfs.len());
@@ -3101,17 +2635,15 @@ fn check_mesh(ck: &mut Ck, m: Value, version: u8) -> Result<MeshMeta, Error> {
             return Err(serr(ck, "has the wrong keys"));
         };
         // /11: a dynamic surface's hash is null (render-stream-11.md "Mesh entry").
-        let hash = if v11 && ck.null(sf.at(0)) {
+        let hash = if ck.null(sf.at(0)) {
             None
         } else if let Some(h) = ck.hash(sf.at(0)) {
             Some(h)
-        } else if v11 {
+        } else {
             return Err(serr(
                 ck,
                 "\"hash\" is neither null nor 64 lowercase hex digits",
             ));
-        } else {
-            return Err(serr(ck, "\"hash\" is not 64 lowercase hex digits"));
         };
         let Some(payload_bytes) = ck.int_ge(sf.at(1), 1) else {
             return Err(serr(ck, "\"payload_bytes\" is not an integer >= 1"));
@@ -3152,8 +2684,7 @@ fn check_mesh(ck: &mut Ck, m: Value, version: u8) -> Result<MeshMeta, Error> {
 }
 
 /// `checkShaderEntrySchema` (self-coded `shader-entry`).
-fn check_shader(ck: &mut Ck, s: Value, version: u8) -> Result<Shader, Error> {
-    let proto = version;
+fn check_shader(ck: &mut Ck, s: Value) -> Result<Shader, Error> {
     let err = |ck: &Ck, d: &str| ck.err("shader-entry", format!("a shaders[] entry {d}"));
     let Some(f) = ck.fields(s, SHADER_KEYS) else {
         return Err(err(ck, "has the wrong keys"));
@@ -3161,8 +2692,8 @@ fn check_shader(ck: &mut Ck, s: Value, version: u8) -> Result<Shader, Error> {
     let Some(id) = ck.id1(f.at(0)) else {
         return Err(err(ck, "\"id\" is not an integer >= 1"));
     };
-    let Some(origin) = table_origin(ck, f.at(1), version) else {
-        return Err(err(ck, table_origin_message(version)));
+    let Some(origin) = table_origin(ck, f.at(1)) else {
+        return Err(err(ck, table_origin_message()));
     };
     let Some(status) = ck.one_of(f.at(2), &["ok", "unsupported"]) else {
         return Err(err(ck, "has an invalid status"));
@@ -3186,7 +2717,7 @@ fn check_shader(ck: &mut Ck, s: Value, version: u8) -> Result<Shader, Error> {
         return Err(err(ck, "\"reason\" must be null exactly for status \"ok\""));
     }
     let adopt_include = reason == Some("shader-adopt-include");
-    if adopt_include && (version < 8 || origin != Origin::Adopted) {
+    if adopt_include && (origin != Origin::Adopted) {
         return Err(err(
             ck,
             "\"reason\" \"shader-adopt-include\" needs render-stream/8, origin \"adopted\" and no code",
@@ -3244,11 +2775,6 @@ fn check_shader(ck: &mut Ck, s: Value, version: u8) -> Result<Shader, Error> {
     } else if builtin_kind == Some(b"particle_process_material") {
         // render-stream-12.md: the kind is /12's only (below, `meta-schema`), and only on a
         // `particles`-mode shader (`builtin-entry`).
-        if proto < 12 {
-            return Err(ck.schema(
-                "a shaders[] entry's builtin kind \"particle_process_material\" needs render-stream/12",
-            ));
-        }
         let b = check_process_builtin(ck, f.at(9))?;
         if mode != Some(ShaderMode::Particles) {
             return Err(ck.err(
@@ -3349,7 +2875,6 @@ fn check_material(
     ck: &mut Ck,
     m: Value,
     params: &mut Vec<ParamMeta>,
-    version: u8,
 ) -> Result<MaterialMeta, Error> {
     let err = |ck: &Ck, d: &str| ck.err("material-entry", format!("a materials[] entry {d}"));
     let Some(f) = ck.fields(m, MATERIAL_KEYS) else {
@@ -3358,8 +2883,8 @@ fn check_material(
     let Some(id) = ck.id1(f.at(0)) else {
         return Err(err(ck, "\"id\" is not an integer >= 1"));
     };
-    let Some(origin) = table_origin(ck, f.at(1), version) else {
-        return Err(err(ck, table_origin_message(version)));
+    let Some(origin) = table_origin(ck, f.at(1)) else {
+        return Err(err(ck, table_origin_message()));
     };
     let Some(status) = ck.one_of(f.at(2), &["ok", "unsupported"]) else {
         return Err(err(ck, "has an invalid status"));
@@ -3419,7 +2944,7 @@ fn check_material(
 }
 
 /// One command of an item (inside `checkTransactionSchema`'s items loop).
-fn check_command(ck: &mut Ck, cmd: Value, version: u8) -> Result<CmdMeta, Error> {
+fn check_command(ck: &mut Ck, cmd: Value) -> Result<CmdMeta, Error> {
     if ck.doc.obj(cmd).is_none() {
         return Err(ck.schema("a commands[] entry is not an object"));
     }
@@ -3428,9 +2953,8 @@ fn check_command(ck: &mut Ck, cmd: Value, version: u8) -> Result<CmdMeta, Error>
     let op = op_v
         .and_then(|v| ck.string(v))
         .and_then(Op::parse)
-        .filter(|&op| version >= 11 || op != Op::Multimesh)
         // render-stream-12.md "The command": `add_particles` is an op from /12 only.
-        .filter(|&op| version >= 12 || op != Op::Particles);
+        ;
     let Some(op) = op else {
         let shown = op_v
             .map(|v| {
@@ -3547,9 +3071,7 @@ fn check_command(ck: &mut Ck, cmd: Value, version: u8) -> Result<CmdMeta, Error>
                     f.at(2),
                     UnsupportedCmdReason::ALL,
                     UnsupportedCmdReason::as_str,
-                )
-                .filter(|&r| version >= 11 || r != UnsupportedCmdReason::UnknownMultimesh)
-                .filter(|&r| version >= 12 || r != UnsupportedCmdReason::UnknownParticles)?;
+                )?;
                 // Deviation: a name with a lone surrogate cannot live in state.rs (reported here).
                 c.name = Some(ck.owned(f.at(1))?);
             }
@@ -3563,85 +3085,62 @@ fn check_command(ck: &mut Ck, cmd: Value, version: u8) -> Result<CmdMeta, Error>
 }
 
 /// `checkTransactionSchema`, filling `tx`.
-fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> Result<(), Error> {
+fn check_transaction(ck: &mut Ck, meta: Value, tx: &mut TxMeta) -> Result<(), Error> {
     tx.clear();
-    let v6 = version >= 6;
-    let v5 = version >= 5;
-    let v4 = version >= 4;
-    let base = if v5 {
-        TRANSACTION_KEYS_V5
-    } else if v4 {
-        TRANSACTION_KEYS_V4
-    } else {
-        TRANSACTION_KEYS
-    };
-    let has_unknown = v4 && ck.has_key(meta, "unknown_items");
+
+    let base = TRANSACTION_KEYS;
+    let has_unknown = ck.has_key(meta, "unknown_items");
     // P3-TM (render-stream-10.md "Shader time"): /10's optional `shader_time`, right before
     // `blocks`.
-    let has_time = version >= 10 && ck.has_key(meta, "shader_time");
+    let has_time = ck.has_key(meta, "shader_time");
     // PM1 (render-stream-11.md "As built (PM1)" rule 1): /11's optional `multimeshes` and
     // `removed_multimeshes`, right after `materials` and before `shader_time`. Below /11 either key
     // is `meta-schema` (the key list does not admit it).
-    let has_mm = version >= 11 && ck.has_key(meta, "multimeshes");
-    let has_rm = version >= 11 && ck.has_key(meta, "removed_multimeshes");
+    let has_mm = ck.has_key(meta, "multimeshes");
+    let has_rm = ck.has_key(meta, "removed_multimeshes");
     // render-stream-12.md "Transaction keys and blocks": /12's optional `particles`,
     // `removed_particles` and `particle_emits`, right after `removed_multimeshes`.
-    let has_pt = version >= 12 && ck.has_key(meta, "particles");
-    let has_rp = version >= 12 && ck.has_key(meta, "removed_particles");
-    let has_pe = version >= 12 && ck.has_key(meta, "particle_emits");
+    let has_pt = ck.has_key(meta, "particles");
+    let has_rp = ck.has_key(meta, "removed_particles");
+    let has_pe = ck.has_key(meta, "particle_emits");
     // render-stream-13.md "As built (W13a)": /13's `predict_check`, on every transaction, right
     // before `blocks` (after `shader_time` when present).
-    let has_pc = version >= 13;
     // render-stream-16.md "The viewport table": /16's optional `removed_viewports` and
     // `viewports`, after `shader_time` (when present) and before `predict_check`.
-    let has_rv = version >= 16 && ck.has_key(meta, "removed_viewports");
-    let has_vp = version >= 16 && ck.has_key(meta, "viewports");
-    let mut keys_buf: Vec<&str>;
-    let keys: &[&str] = if has_unknown
-        || has_time
-        || has_mm
-        || has_rm
-        || has_pt
-        || has_rp
-        || has_pe
-        || has_pc
-    {
-        keys_buf = base.to_vec();
-        if has_unknown {
-            let at = keys_buf.iter().position(|&k| k == "unsupported").unwrap() + 1;
-            keys_buf.insert(at, "unknown_items");
+    let has_rv = ck.has_key(meta, "removed_viewports");
+    let has_vp = ck.has_key(meta, "viewports");
+    let mut keys = base.to_vec();
+    if has_unknown {
+        let at = keys.iter().position(|&k| k == "unsupported").unwrap() + 1;
+        keys.insert(at, "unknown_items");
+    }
+    let mut at = keys.iter().position(|&k| k == "blocks").unwrap();
+    for (on, k) in [
+        (has_mm, "multimeshes"),
+        (has_rm, "removed_multimeshes"),
+        (has_pt, "particles"),
+        (has_rp, "removed_particles"),
+        (has_pe, "particle_emits"),
+        (has_time, "shader_time"),
+        (has_rv, "removed_viewports"),
+        (has_vp, "viewports"),
+        (true, "predict_check"),
+    ] {
+        if on {
+            keys.insert(at, k);
+            at += 1;
         }
-        let mut at = keys_buf.iter().position(|&k| k == "blocks").unwrap();
-        for (on, k) in [
-            (has_mm, "multimeshes"),
-            (has_rm, "removed_multimeshes"),
-            (has_pt, "particles"),
-            (has_rp, "removed_particles"),
-            (has_pe, "particle_emits"),
-            (has_time, "shader_time"),
-            (has_rv, "removed_viewports"),
-            (has_vp, "viewports"),
-            (has_pc, "predict_check"),
-        ] {
-            if on {
-                keys_buf.insert(at, k);
-                at += 1;
-            }
-        }
-            if version >= 17 && ck.has_key(meta, "t_us") {
-                let i = keys_buf.iter().position(|&k| k == "frame").unwrap() + 1;
-                keys_buf.insert(i, "t_us");
-            }
-            &keys_buf
-    } else {
-        base
-    };
-    let Some(f) = ck.fields(meta, keys) else {
+    }
+    if ck.has_key(meta, "t_us") {
+        let i = keys.iter().position(|&k| k == "frame").unwrap() + 1;
+        keys.insert(i, "t_us");
+    }
+    let Some(f) = ck.fields(meta, &keys) else {
         return Err(ck.schema("transaction has the wrong top-level keys or order"));
     };
     // Field positions (the optional unknown_items shifts every later key by one; the optional keys
     // before `blocks` shift it).
-    let stamp = usize::from(tx.t_us.is_some() || (version >= 17 && ck.has_key(meta, "t_us")));
+    let stamp = usize::from(ck.has_key(meta, "t_us"));
     let shift = has_unknown as usize;
     let before_blocks = has_time as usize
         + has_mm as usize
@@ -3651,7 +3150,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         + has_pe as usize
         + has_rv as usize
         + has_vp as usize
-        + has_pc as usize;
+        + 1;
     let pos = |name: &str| -> usize {
         let i = base.iter().position(|&k| k == name).unwrap();
         let i = if i >= 8 { i + shift } else { i };
@@ -3682,7 +3181,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         return Err(ck.schema("\"frame\" is not an integer >= 1"));
     };
     tx.frame = frame;
-    if version >= 17 && ck.has_key(meta, "t_us") {
+    if ck.has_key(meta, "t_us") {
         tx.t_us = Some(
             ck.int_ge(f.at(keys.iter().position(|&k| k == "t_us").unwrap()), 0)
                 .filter(|&n| n <= crate::tweens::MAX_INT)
@@ -3733,7 +3232,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
     }
 
     // WB (render-stream-11.md "Patched `unsupported`"): null is legal in a /11 patch only.
-    let unsupported_null = version >= 11 && ck.null(f.at(7 + stamp));
+    let unsupported_null = ck.null(f.at(7 + stamp));
     if unsupported_null && tx.encoding == Some(Encoding::Full) {
         return Err(
             ck.schema("a full transaction's \"unsupported\" is null (legal in a patch only)")
@@ -3763,25 +3262,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         let Some((op_v, item, reason_v)) = e else {
             return Err(ck.schema("an unsupported[] entry is malformed"));
         };
-        let allowed = if v6 {
-            if item.is_none() && version >= 16 {
-                SESSION_UNSUPPORTED_REASONS_V16
-            } else if item.is_none() {
-                SESSION_UNSUPPORTED_REASONS_V6
-            } else if version >= 12 {
-                ITEM_UNSUPPORTED_REASONS_V12
-            } else if version >= 11 {
-                ITEM_UNSUPPORTED_REASONS_V11
-            } else {
-                ITEM_UNSUPPORTED_REASONS_V5
-            }
-        } else if v5 {
-            if item.is_none() {
-                SESSION_UNSUPPORTED_REASONS_V5
-            } else {
-                ITEM_UNSUPPORTED_REASONS_V5
-            }
-        } else if item.is_none() {
+        let allowed = if item.is_none() {
             SESSION_UNSUPPORTED_REASONS
         } else {
             ITEM_UNSUPPORTED_REASONS
@@ -3817,12 +3298,11 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
     if !ck.int_array(f.at(pos("removed_textures")), &mut tx.removed_textures) {
         return Err(ck.schema("\"removed_textures\" is not an array of integers"));
     }
-    if v4 && !ck.int_array(f.at(pos("removed_meshes")), &mut tx.removed_meshes) {
+    if !ck.int_array(f.at(pos("removed_meshes")), &mut tx.removed_meshes) {
         return Err(ck.schema("\"removed_meshes\" is not an array of integers"));
     }
-    if v5
-        && (!ck.int_array(f.at(pos("removed_shaders")), &mut tx.removed_shaders)
-            || !ck.int_array(f.at(pos("removed_materials")), &mut tx.removed_materials))
+    if !ck.int_array(f.at(pos("removed_shaders")), &mut tx.removed_shaders)
+        || !ck.int_array(f.at(pos("removed_materials")), &mut tx.removed_materials)
     {
         return Err(
             ck.schema("\"removed_shaders\"/\"removed_materials\" is not an array of integers")
@@ -3832,7 +3312,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
     let Some(canvases) = ck.arr(f.at(pos("canvases"))) else {
         return Err(ck.schema("\"canvases\" is not an array"));
     };
-    let ckeys = if v6 { CANVAS_KEYS_V6 } else { CANVAS_KEYS };
+    let ckeys = CANVAS_KEYS;
     for &cv in canvases {
         let c = (|| {
             let cf = ck.fields(cv, ckeys)?;
@@ -3846,7 +3326,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
                 return None;
             };
             let attached = ck.boolean(cf.at(3))?;
-            let items_at = if v6 { 6 } else { 4 };
+            let items_at = 6;
             let items = ck.id_array(cf.at(items_at), &mut tx.ids)?;
             Some((
                 CanvasMeta {
@@ -3863,18 +3343,16 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         let Some((mut c, cf)) = c else {
             return Err(ck.schema("a canvases[] entry is malformed"));
         };
-        if v6 {
-            match (ck.int(cf.at(4)), ck.int(cf.at(5))) {
-                (Some(l), Some(s)) => c.layer = Some((l, s)),
-                _ => {
-                    return Err(ck.err(
-                        "canvas-entry",
-                        format!(
-                            "canvas {}'s \"layer\"/\"sublayer\" must both be integers",
-                            c.id
-                        ),
-                    ))
-                }
+        match (ck.int(cf.at(4)), ck.int(cf.at(5))) {
+            (Some(l), Some(s)) => c.layer = Some((l, s)),
+            _ => {
+                return Err(ck.err(
+                    "canvas-entry",
+                    format!(
+                        "canvas {}'s \"layer\"/\"sublayer\" must both be integers",
+                        c.id
+                    ),
+                ))
             }
         }
         tx.canvases.push(c);
@@ -3883,12 +3361,11 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
     let Some(items) = ck.arr(f.at(pos("items"))) else {
         return Err(ck.schema("\"items\" is not an array"));
     };
-    let v10 = version >= 10;
-    let v11 = version >= 11;
+
     for &iv in items {
         // UIT (render-stream-11.md "As built (UIT)"): one spelling per state, so a present key
         // must be `true`.
-        let identity = v11 && ck.has_key(iv, "use_identity_transform");
+        let identity = ck.has_key(iv, "use_identity_transform");
         if identity {
             let v = ck.doc.get(iv, "use_identity_transform");
             if v.and_then(|v| ck.boolean(v)) != Some(true) {
@@ -3898,23 +3375,11 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
             }
         }
         let ikeys = if identity {
-            ITEM_KEYS_V11_IDENTITY
-        } else if v10 {
-            ITEM_KEYS_V10
-        } else if v5 {
-            ITEM_KEYS_V5
+            ITEM_KEYS_IDENTITY
         } else {
             ITEM_KEYS
         };
-        let cv_at = if identity {
-            20
-        } else if v10 {
-            19
-        } else if v5 {
-            17
-        } else {
-            14
-        };
+        let cv_at = if identity { 20 } else { 19 };
         let it = (|| {
             let itf = ck.fields(iv, ikeys)?;
             let id = ck.id(itf.at(0))?;
@@ -3966,7 +3431,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         let Some((mut it, itf)) = it else {
             return Err(ck.schema("an items[] entry is malformed"));
         };
-        if v5 {
+        {
             let mv = (|| {
                 Some((
                     ck.opt_id1(itf.at(14))?,
@@ -3999,7 +3464,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
                 end: tx.params.len() as u32,
             };
         }
-        if v10 {
+        {
             let gv = itf.at(17);
             if !ck.null(gv) {
                 let g = (|| {
@@ -4047,7 +3512,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         if let Some(cmds) = ck.arr(cmds_v) {
             let start = tx.cmds.len() as u32;
             for &cmd in cmds {
-                let c = check_command(ck, cmd, version)?;
+                let c = check_command(ck, cmd)?;
                 tx.cmds.push(c);
             }
             it.commands = Some(Rng {
@@ -4062,31 +3527,31 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         return Err(ck.schema("\"textures\" is not an array"));
     };
     for &t in textures {
-        let t = check_texture(ck, t, version)?;
+        let t = check_texture(ck, t)?;
         tx.textures.push(t);
     }
-    if v4 {
+    {
         let Some(meshes) = ck.arr(f.at(pos("meshes"))) else {
             return Err(ck.schema("\"meshes\" is not an array"));
         };
         for &m in meshes {
-            let m = check_mesh(ck, m, version)?;
+            let m = check_mesh(ck, m)?;
             tx.meshes.push(m);
         }
     }
-    if v5 {
+    {
         let Some(shaders) = ck.arr(f.at(pos("shaders"))) else {
             return Err(ck.schema("\"shaders\" is not an array"));
         };
         for &s in shaders {
-            let s = check_shader(ck, s, version)?;
+            let s = check_shader(ck, s)?;
             tx.shaders.push(s);
         }
         let Some(materials) = ck.arr(f.at(pos("materials"))) else {
             return Err(ck.schema("\"materials\" is not an array"));
         };
         for &m in materials {
-            let m = check_material(ck, m, &mut tx.params, version)?;
+            let m = check_material(ck, m, &mut tx.params)?;
             tx.materials.push(m);
         }
     }
@@ -4211,7 +3676,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
             tx.viewports.push(v);
         }
     }
-    if has_pc {
+    {
         let at = keys.iter().position(|&k| k == "predict_check").unwrap();
         let v = ck
             .string(f.at(at))
@@ -4224,9 +3689,9 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         };
         tx.predict_check = Some(v);
     }
-    let mut n = transaction_block_count(version);
+    let mut n = PT_F32_BLOCK;
     let listed = ck.arr(f.at(pos("blocks"))).map_or(0, |a| a.len());
-    if version >= 16 && listed > n {
+    if listed > n {
         // render-stream-16.md "`viewport_f32`": after every /15 block (after `pt_f32` when
         // present); one extra block is `pt_f32` only when it is so named.
         let first_extra = ck
@@ -4236,7 +3701,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         let pt = listed == n + 2 || first_extra == Some(b"pt_f32".as_slice());
         tx.has_pt_f32 = pt;
         tx.has_viewport_f32 = listed == n + 2 || !pt;
-    } else if version >= 12 && listed == n + 1 {
+    } else if listed == n + 1 {
         // /12: the optional tenth block `pt_f32` (its presence and count are `pt-offset`'s).
         tx.has_pt_f32 = true;
     }
@@ -4254,7 +3719,7 @@ fn check_transaction(ck: &mut Ck, meta: Value, version: u8, tx: &mut TxMeta) -> 
         types_buf[n] = BlockType::F32;
         n += 1;
     }
-    let types = if v4 { Some(&types_buf[..n]) } else { None };
+    let types = Some(&types_buf[..n]);
     let r = ck.blocks(f.at(pos("blocks")), &names[..n], types, &mut tx.blocks);
     if r.is_err() {
         tx.has_pt_f32 = false;
@@ -4777,7 +4242,6 @@ fn check_resource_hint(
     ck: &mut Ck,
     meta: Value,
     blocks: &mut Vec<BlockDesc>,
-    version: u8,
 ) -> Result<ResourceHint, Error> {
     blocks.clear();
     let Some(f) = ck.fields(meta, RESOURCE_HINT_KEYS) else {
@@ -4814,7 +4278,7 @@ fn check_resource_hint(
     let Some(payload_bytes) = ck.int_ge(f.at(8), 1) else {
         return Err(ck.schema("\"payload_bytes\" is not an integer >= 1"));
     };
-    let variants = check_variants(ck, f.at(9), "resource_hint", version)?;
+    let variants = check_variants(ck, f.at(9), "resource_hint")?;
     // /9's order rule (sorted by encoding, at most one each) and a variant's payload_bytes >= 1.
     let mut previous: Option<usize> = None;
     for v in &variants {
@@ -5014,17 +4478,19 @@ pub fn decode_record_with(
     tx: &mut TxMeta,
     fast_path: bool,
 ) -> Result<Decoded, Error> {
+    if version != wire::LATEST {
+        return Err(Error::new(
+            "meta-schema",
+            format!("unknown protocol render-stream/{version}"),
+        ));
+    }
     let frame = wire::frame(record, offset)?;
     if frame.meta.starts_with(b"{\"type\":\"tween\"") {
-        if version < 17 {
-            return Err(Error::new("meta-schema", "tween below /17"));
-        }
-        return crate::tweens::decode_version(record, offset, version, bufs)
-            .map(|r| Decoded::Tween(Box::new(r)));
+        return crate::tweens::decode(record, offset, bufs).map(|r| Decoded::Tween(Box::new(r)));
     }
     if fast_path
         && frame.meta.starts_with(b"{\"type\":\"transaction\",")
-        && fast::transaction(frame.meta, version, tx).is_some()
+        && fast::transaction(frame.meta, tx).is_some()
     {
         let names = |i: usize| {
             TRANSACTION_BLOCK_NAMES
@@ -5041,7 +4507,7 @@ pub fn decode_record_with(
             &tx.blocks,
             &names,
             offset,
-            version >= 13,
+            true,
             &mut bufs.blocks,
         )?;
         return Ok(Decoded::Transaction);
@@ -5062,7 +4528,7 @@ pub fn decode_record_with(
             ));
         }
     };
-    let result = check_meta(&doc, offset, version, tx, &mut bufs.descs);
+    let result = check_meta(&doc, offset, tx, &mut bufs.descs);
     let canonical = doc.lexically_canonical();
     bufs.json = Some(doc.into_buffers());
     let (decoded, dups) = result?;
@@ -5091,7 +4557,7 @@ pub fn decode_record_with(
         }
     };
     let descs = std::mem::take(&mut bufs.descs);
-    let zero_runs = version >= 13 && matches!(decoded, Decoded::Transaction);
+    let zero_runs = matches!(decoded, Decoded::Transaction);
     let r = wire::read_blocks(
         record,
         &frame,
@@ -5122,10 +4588,32 @@ pub fn decode_record_with(
 }
 
 /// `checkMetaSchema`: returns the decoded kind and whether a checked object repeated a key.
+/// Reads the unpredicted transaction built by the synthetic writer in carried-state tests.
+#[cfg(test)]
+pub(crate) fn plain_transaction_for_test(
+    record: &[u8],
+    tx: &mut TxMeta,
+) -> Result<Vec<BlockRange>, Error> {
+    let frame = wire::frame(record, 0)?;
+    let doc = Doc::parse_with(frame.meta, Default::default())
+        .map_err(|e| Error::new("meta-json", e.message))?;
+    check_transaction(&mut Ck::new(&doc, 0), doc.root(), tx)?;
+    let mut blocks = Vec::new();
+    wire::read_blocks(
+        record,
+        &frame,
+        &tx.blocks,
+        &|i| tx.block_name(i).to_string(),
+        0,
+        false,
+        &mut blocks,
+    )?;
+    Ok(blocks)
+}
+
 fn check_meta(
     doc: &Doc,
     offset: usize,
-    version: u8,
     tx: &mut TxMeta,
     descs: &mut Vec<BlockDesc>,
 ) -> Result<(Decoded, bool), Error> {
@@ -5136,29 +4624,29 @@ fn check_meta(
     }
     let ty = doc.get(meta, "type").and_then(|v| doc.str_bytes(v));
     let decoded = match ty {
-        Some(b"session") => {
-            Decoded::Session(Box::new(check_session(&mut ck, meta, version, descs)?))
-        }
+        Some(b"session") => Decoded::Session(Box::new(check_session(&mut ck, meta, descs)?)),
         Some(b"transaction") => {
-            check_transaction(&mut ck, meta, version, tx)?;
+            check_transaction(&mut ck, meta, tx)?;
             descs.clear();
             descs.extend_from_slice(&tx.blocks);
             Decoded::Transaction
         }
         Some(b"resource") => Decoded::Resource(check_resource(&mut ck, meta, descs)?),
-        Some(b"loading_preview") if version >= 21 => Decoded::LoadingPreview(check_loading_preview(&mut ck, meta, descs)?),
-        Some(b"flipbook") if version >= 22 => {
+        Some(b"loading_preview") => {
+            Decoded::LoadingPreview(check_loading_preview(&mut ck, meta, descs)?)
+        }
+        Some(b"flipbook") => {
             descs.clear();
             Decoded::Flipbook(Box::new(crate::flipbooks::check_record(&mut ck, meta)?))
         }
         Some(b"end") => Decoded::End(check_end(&mut ck, meta, descs)?),
-        Some(b"item_meta") if version >= 13 => Decoded::ItemMeta(Box::new(
-            crate::item_meta::check_record(&mut ck, meta, version, descs)?,
-        )),
-        Some(b"resource_hint") if version >= 15 => {
-            Decoded::ResourceHint(Box::new(check_resource_hint(&mut ck, meta, descs, version)?))
+        Some(b"item_meta") => Decoded::ItemMeta(Box::new(crate::item_meta::check_record(
+            &mut ck, meta, descs,
+        )?)),
+        Some(b"resource_hint") => {
+            Decoded::ResourceHint(Box::new(check_resource_hint(&mut ck, meta, descs)?))
         }
-        Some(b"resource_unhint") if version >= 15 => {
+        Some(b"resource_unhint") => {
             Decoded::ResourceUnhint(check_resource_unhint(&mut ck, meta, descs)?)
         }
         _ => {
@@ -5227,7 +4715,7 @@ mod opacity_schema_tests {
     use super::*;
 
     #[test]
-    fn uastc_opacity_requires_version_twenty_three() {
+    fn only_uastc_can_carry_basis_opacity() {
         for encoding in ["uastc", "etc1s"] {
             let json = format!(
                 r#"[{{"encoding":"{encoding}","hash":"{}","payload_bytes":30,"format":null,"params":"basisu-1.60/uastc-l1/zstd6/linear","opacity":{{"hash":"{}","payload_bytes":18}}}}]"#,
@@ -5235,23 +4723,21 @@ mod opacity_schema_tests {
                 "22".repeat(32),
             );
             let doc = Doc::parse(json.as_bytes()).ok().unwrap();
-            for version in [19, 20, 22, 23, 24] {
-                let mut ck = Ck::new(&doc, 0);
-                let result = check_variants(&mut ck, doc.root(), "test", version);
-                if version >= 23 && encoding == "uastc" {
-                    assert_eq!(result.unwrap()[0].opacity, Some((Hash([0x22; 32]), 18)));
-                } else {
-                    assert_eq!(result.unwrap_err().code, "meta-schema");
-                }
+            let mut ck = Ck::new(&doc, 0);
+            let result = check_variants(&mut ck, doc.root(), "test");
+            if encoding == "uastc" {
+                assert_eq!(result.unwrap()[0].opacity, Some((Hash([0x22; 32]), 18)));
+            } else {
+                assert_eq!(result.unwrap_err().code, "meta-schema");
             }
         }
     }
 
     #[test]
-    fn opacity_variant_is_accepted_at_twenty() {
+    fn block_opacity_variant_is_accepted() {
         let bytes = br#"[{"encoding":"block","hash":"1111111111111111111111111111111111111111111111111111111111111111","payload_bytes":30,"format":"DXT5","params":null,"opacity":{"hash":"2222222222222222222222222222222222222222222222222222222222222222","payload_bytes":18}}]"#;
         let doc = Doc::parse(bytes).ok().unwrap();
         let mut ck = Ck::new(&doc, 0);
-        assert!(check_variants(&mut ck, doc.root(), "test", 20).is_ok());
+        assert!(check_variants(&mut ck, doc.root(), "test").is_ok());
     }
 }

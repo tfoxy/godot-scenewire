@@ -67,7 +67,7 @@ pub enum DigestPolicy {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Options {
-    /// The protocol version, 2 to [`wire::LATEST`].
+    /// Protocol requested by the adapter. Only the current version is accepted.
     pub version: u8,
     pub digest: DigestPolicy,
     /// Verify a resource record's payload against its declared hash (`resource-hash`). `false` is
@@ -1873,11 +1873,6 @@ impl Validator {
     /// `createRecordingValidator`'s session step: decodes the session record and checks
     /// `missing-session`, `root-canvas` and (/6) `viewport-entry`'s host-size rule.
     pub fn new(session_record: &[u8], offset: usize, opts: Options) -> Result<Validator, Error> {
-        assert!(
-            (2..=wire::LATEST).contains(&opts.version),
-            "render-stream version 2..={}",
-            wire::LATEST
-        );
         let mut bufs = DecodeBufs::default();
         let mut tx = TxMeta::default();
         let decoded =
@@ -1912,7 +1907,7 @@ impl Validator {
                 ),
             ));
         }
-        if opts.version >= 6 {
+        {
             let v = &session.viewport;
             let visible = [
                 session.host_visible_rect[2] as f64,
@@ -1944,12 +1939,9 @@ impl Validator {
                 ));
             }
         }
-        let snap_declared =
-            opts.version >= 6 && session.viewport.snap_2d.is_some_and(|(t, v)| t || v);
-        let mm_op_declared =
-            opts.version >= 11 && session.features.ops.iter().any(|o| o == "add_multimesh");
-        let pt_op_declared =
-            opts.version >= 12 && session.features.ops.iter().any(|o| o == "add_particles");
+        let snap_declared = session.viewport.snap_2d.is_some_and(|(t, v)| t || v);
+        let mm_op_declared = session.features.ops.iter().any(|o| o == "add_multimesh");
+        let pt_op_declared = session.features.ops.iter().any(|o| o == "add_particles");
         let session_viewports_on = session.viewports == Some(ViewportsMode::On);
         let digest = match opts.digest {
             DigestPolicy::Inline => Some(wire::record_sha256(session_record)),
@@ -2042,16 +2034,7 @@ impl Validator {
 
     /// An ok image entry or active hint names the decoded hash. Variants do not count.
     pub fn preview_named(&self, hash: &Hash) -> bool {
-        self.hints.contains_key(hash)
-            || if self.opts.version >= 11 {
-                self.names.get(hash).is_some_and(|n| n.preview_images > 0)
-            } else {
-                self.state.textures.values().any(|t| {
-                    t.kind == TextureKind::Image
-                        && t.status == EntryStatus::Ok
-                        && t.hash.as_ref() == Some(hash)
-                })
-            }
+        self.hints.contains_key(hash) || self.names.get(hash).is_some_and(|n| n.preview_images > 0)
     }
 
     /// Advances when a decoded image hash loses its last image and hint name.
@@ -2199,19 +2182,15 @@ impl Validator {
     /// /11: whether `hash` is in the carried set C right now (records accepted since the last
     /// transaction included).
     pub fn is_carried(&self, hash: &Hash) -> bool {
-        self.opts.version >= 11 && self.carried.contains_key(hash)
+        self.carried.contains_key(hash)
     }
     /// /11: the carried set C (unordered).
     pub fn carried(&self) -> impl Iterator<Item = &Hash> + '_ {
-        self.carried.keys().filter(move |_| self.opts.version >= 11)
+        self.carried.keys()
     }
     /// /11: |C|.
     pub fn carried_len(&self) -> usize {
-        if self.opts.version >= 11 {
-            self.carried.len()
-        } else {
-            0
-        }
+        self.carried.len()
     }
     /// /11: whether the newest accepted state names `hash` (names(S), variants included).
     pub fn names_contains(&self, hash: &Hash) -> bool {
@@ -2273,9 +2252,6 @@ impl Validator {
     /// C, with `payload_bytes <= inline_max_bytes` (such a hash always arrives inline). Below /11
     /// every fetch is allowed.
     pub fn check_fetch(&self, hash: &Hash) -> Result<(), Error> {
-        if self.opts.version < 11 {
-            return Ok(());
-        }
         let inline_max = self.session.resources.inline_max_bytes;
         let named = self.names.get(hash).is_some_and(|n| n.required > 0);
         let carried = self
@@ -2374,8 +2350,7 @@ impl Validator {
         }
         // TAG1: the ask and an orphan are judged from the canonical meta's prefix, before the
         // record's own schema (an unasked viewer is told `item-meta-unexpected` whatever it holds).
-        if self.opts.version >= 13
-            && record.len() >= 8 + item_meta::PREFIX.len()
+        if record.len() >= 8 + item_meta::PREFIX.len()
             && wire::le_u32(record, 4) as usize >= item_meta::PREFIX.len()
             && &record[8..8 + item_meta::PREFIX.len()] == item_meta::PREFIX
         {
@@ -2384,9 +2359,10 @@ impl Validator {
         if !self.session.client_tweens && record.get(8..).is_some_and(|m|m.starts_with(b"{\"type\":\"tween\"")) {
             return Err(Error::new("meta-schema","tween without grant"));
         }
-        if self.opts.version >= 22
-            && self.flipbooks.is_none()
-            && record.get(8..).is_some_and(|m| m.starts_with(b"{\"type\":\"flipbook\""))
+        if self.flipbooks.is_none()
+            && record
+                .get(8..)
+                .is_some_and(|m| m.starts_with(b"{\"type\":\"flipbook\""))
         {
             return Err(Error::new("meta-schema", "flipbook without grant"));
         }
@@ -2402,13 +2378,12 @@ impl Validator {
         let mut tween_error = None;
         let decoded = match decoded {
             Err(e)
-                if self.opts.version >= 19
-                    && record
-                        .get(8..)
-                        .is_some_and(|m| m.starts_with(b"{\"type\":\"tween\""))
+                if record
+                    .get(8..)
+                    .is_some_and(|m| m.starts_with(b"{\"type\":\"tween\""))
                     && matches!(e.code, "tween-offset" | "tween-time" | "tween-entry") =>
             {
-                let header = crate::tweens::schema19(record, offset)?;
+                let header = crate::tweens::check_schema(record, offset)?;
                 tween_error = Some(e);
                 Decoded::Tween(Box::new(header))
             }
@@ -2428,13 +2403,11 @@ impl Validator {
             ));
         }
         self.plain_ok = false;
-        if self.opts.version >= 11 {
-            self.pruned.clear();
-            self.released.clear();
-            self.bodies.clear();
-            self.mm_buffers.clear();
-            self.pt_emits.clear();
-        }
+        self.pruned.clear();
+        self.released.clear();
+        self.bodies.clear();
+        self.mm_buffers.clear();
+        self.pt_emits.clear();
         let accepted = match decoded {
             Decoded::LoadingPreview(p) => {
                 self.item_meta_orphan(offset, "a loading_preview record")?;
@@ -2506,10 +2479,7 @@ impl Validator {
                 self.item_meta_orphan(offset, "a resource record")?;
                 self.accept_resource(record, offset, r)?
             }
-            Decoded::Transaction if self.opts.version >= 13 => {
-                self.accept_transaction13(record, offset)?
-            }
-            Decoded::Transaction => self.accept_transaction(record, offset, record.len())?,
+            Decoded::Transaction => self.accept_transaction13(record, offset)?,
             Decoded::End(e) => {
                 self.item_meta_orphan(offset, "the end record")?;
                 self.accept_end(e)?
@@ -2545,17 +2515,10 @@ impl Validator {
             // after a transport skip the host may re-carry a hash a skipped transaction pruned.
             return Err(Error::new(
                 "resource-duplicate",
-                if self.opts.version >= 11 {
-                    format!(
-                        "record at offset {offset}: hash {} is still carried (in C)",
-                        r.hash.to_hex()
-                    )
-                } else {
-                    format!(
-                        "record at offset {offset}: hash {} already carried earlier in this stream",
-                        r.hash.to_hex()
-                    )
-                },
+                format!(
+                    "record at offset {offset}: hash {} is still carried (in C)",
+                    r.hash.to_hex()
+                ),
             ));
         }
         let b = self.bufs.blocks[0];
@@ -2609,9 +2572,7 @@ impl Validator {
             }
         }
         self.carried.insert(r.hash, carried);
-        if self.opts.version >= 11 {
-            self.since_tx.push(r.hash);
-        }
+        self.since_tx.push(r.hash);
         // P3-SP: reuse the last payload's buffer (one allocation per growth, not per record).
         let mut buf = self.last_inline.take().map(|(_, v)| v).unwrap_or_default();
         buf.clear();
@@ -2877,9 +2838,6 @@ impl Validator {
             return Err(Error::new("meta-schema", "t_us requires a tween grant"));
         }
         if let Some(time) = self.tx.t_us {
-            if self.opts.version < 19 && self.tween_time.is_some_and(|old| time < old) {
-                return Err(Error::new("tween-time", "decreasing t_us"));
-            }
             if self
                 .tween_pending
                 .as_ref()
@@ -2941,7 +2899,7 @@ impl Validator {
         }
         // /19 checks the ordinary scene first, then the associated tween's floats, timing
         // and entry references. A malformed record never reaches playback or commits scene state.
-        if result.is_ok() && self.opts.version >= 19 {
+        if result.is_ok() {
             if let Some(e) = &self.tween_error {
                 result = Err(e.clone());
             } else if self
@@ -3142,7 +3100,6 @@ impl Validator {
     /// Everything `accept` checks before `applyTransaction`, in order.
     fn pre_checks(&mut self, offset: usize) -> Result<(), Error> {
         let tx = &self.tx;
-        let v = self.opts.version;
         let schema =
             |d: String| Error::new("meta-schema", format!("record at offset {offset}: {d}"));
         if tx.unknown_items.is_some() != self.session.unknown_item_skip {
@@ -3151,14 +3108,14 @@ impl Validator {
             ));
         }
         // PM1 rule 8: an add_multimesh needs a session whose features.ops lists it.
-        if v >= 11 && !self.mm_op_declared && tx.cmds.iter().any(|c| c.op == Op::Multimesh) {
+        if !self.mm_op_declared && tx.cmds.iter().any(|c| c.op == Op::Multimesh) {
             return Err(schema(
                 "an add_multimesh command in a session whose features.ops lacks \"add_multimesh\"".into(),
             ));
         }
         // render-stream-12.md "Session record": the particles keys, `particle_emits`, `pt_f32` and
         // add_particles need a session whose features.ops lists add_particles.
-        if v >= 12 && !self.pt_op_declared {
+        if !self.pt_op_declared {
             let what = if !tx.particles.is_empty() {
                 Some("a \"particles\" key")
             } else if !tx.removed_particles.is_empty() {
@@ -3180,7 +3137,7 @@ impl Validator {
         }
         // render-stream-16.md "Session: `viewports`": under "off" or "unavailable" every /16
         // addition is unknown.
-        if v >= 16 && !self.viewports_on {
+        if !self.viewports_on {
             let what = if !tx.removed_viewports.is_empty() {
                 Some("a \"removed_viewports\" key")
             } else if !tx.viewports.is_empty() {
@@ -3241,29 +3198,22 @@ impl Validator {
         ascending("removed_canvases", &tx.removed_canvases)?;
         ascending("removed_items", &tx.removed_items)?;
         ascending("removed_textures", &tx.removed_textures)?;
-        if v >= 4 {
-            ordering("meshes", &mut tx.meshes.iter().map(|c| c.id as i64))?;
-            ascending("removed_meshes", &tx.removed_meshes)?;
-        }
-        if v >= 5 {
-            ordering("shaders", &mut tx.shaders.iter().map(|c| c.id as i64))?;
-            ordering("materials", &mut tx.materials.iter().map(|c| c.id as i64))?;
-            ascending("removed_shaders", &tx.removed_shaders)?;
-            ascending("removed_materials", &tx.removed_materials)?;
-        }
-        if v >= 11 {
-            ordering("multimeshes", &mut tx.multimeshes.iter().map(|c| c.id as i64))?;
-            ascending("removed_multimeshes", &tx.removed_multimeshes)?;
-        }
-        if v >= 12 {
-            ordering("particles", &mut tx.particles.iter().map(|c| c.id as i64))?;
-            ascending("removed_particles", &tx.removed_particles)?;
-        }
+        ordering("meshes", &mut tx.meshes.iter().map(|c| c.id as i64))?;
+        ascending("removed_meshes", &tx.removed_meshes)?;
+        ordering("shaders", &mut tx.shaders.iter().map(|c| c.id as i64))?;
+        ordering("materials", &mut tx.materials.iter().map(|c| c.id as i64))?;
+        ascending("removed_shaders", &tx.removed_shaders)?;
+        ascending("removed_materials", &tx.removed_materials)?;
+        ordering(
+            "multimeshes",
+            &mut tx.multimeshes.iter().map(|c| c.id as i64),
+        )?;
+        ascending("removed_multimeshes", &tx.removed_multimeshes)?;
+        ordering("particles", &mut tx.particles.iter().map(|c| c.id as i64))?;
+        ascending("removed_particles", &tx.removed_particles)?;
         // /16: `removed_viewports` as the other removed lists; the order of `viewports` is
         // `viewport-entry`'s (render-stream-16.md "Codes").
-        if v >= 16 {
-            ascending("removed_viewports", &tx.removed_viewports)?;
-        }
+        ascending("removed_viewports", &tx.removed_viewports)?;
         // W11d: after a transport skip ([`Validator::transport_skip`]) the next transaction is
         // the full one the resync forces, at any later seq.
         let skipped = self.skipping && tx.is_full() && tx.seq > self.prev_seq;
@@ -3332,23 +3282,21 @@ impl Validator {
             }
         }
         let mut mesh_floats = 0u64;
-        if v >= 4 {
-            for m in &tx.meshes {
-                let Some(f) = m.f else { continue };
-                if f != mesh_floats {
-                    return Err(Error::new(
-                        "mesh-offset",
-                        format!(
-                            "record at offset {offset}: mesh {} f={f}, expected {mesh_floats}",
-                            m.id
-                        ),
-                    ));
-                }
-                mesh_floats += 6;
+        for m in &tx.meshes {
+            let Some(f) = m.f else { continue };
+            if f != mesh_floats {
+                return Err(Error::new(
+                    "mesh-offset",
+                    format!(
+                        "record at offset {offset}: mesh {} f={f}, expected {mesh_floats}",
+                        m.id
+                    ),
+                ));
             }
+            mesh_floats += 6;
         }
         let mut param_floats = 0u64;
-        if v >= 5 {
+        {
             let mut check = |p: &meta::ParamMeta,
                              wherein: &dyn Fn() -> String|
              -> Result<(), Error> {
@@ -3386,43 +3334,33 @@ impl Validator {
         }
         // backbuffer-offset (render-stream-10.md "Transaction blocks").
         let mut backbuffer_floats = 0u64;
-        if v >= 10 {
-            for it in &tx.items {
-                let slots = [
-                    ("canvas_group", it.canvas_group.map(|g| g.f), 2u64),
-                    ("copy_to_backbuffer", it.copy_to_backbuffer, 4u64),
-                ];
-                for (key, f, n) in slots {
-                    let Some(f) = f else { continue };
-                    if f != backbuffer_floats {
-                        return Err(Error::new(
+        for it in &tx.items {
+            let slots = [
+                ("canvas_group", it.canvas_group.map(|g| g.f), 2u64),
+                ("copy_to_backbuffer", it.copy_to_backbuffer, 4u64),
+            ];
+            for (key, f, n) in slots {
+                let Some(f) = f else { continue };
+                if f != backbuffer_floats {
+                    return Err(Error::new(
                             "backbuffer-offset",
                             format!(
                                 "record at offset {offset}: item {} {key} f={f}, expected {backbuffer_floats}",
                                 it.id
                             ),
                         ));
-                    }
-                    backbuffer_floats += n;
                 }
+                backbuffer_floats += n;
             }
         }
-        let stride: u64 = if v >= 5 { 10 } else { 6 };
+        let stride: u64 = 10;
         let count = |i: usize| tx.blocks.get(i).map(|b| b.count);
-        if v >= 11 {
-            self.check_dynamic_meshes(offset)?;
-            self.check_multimeshes(offset)?;
-        }
-        if v >= 12 {
-            self.check_particles(offset)?;
-        }
+        self.check_dynamic_meshes(offset)?;
+        self.check_multimeshes(offset)?;
+        self.check_particles(offset)?;
         let expected_canvas = stride * tx.canvases.len() as u64;
         if count(1) != Some(expected_canvas) {
-            let code = if v >= 5 {
-                "canvas-offset"
-            } else {
-                "block-count"
-            };
+            let code = "canvas-offset";
             return Err(Error::new(
                 code,
                 format!(
@@ -3432,16 +3370,10 @@ impl Validator {
             ));
         }
         let mut expected: Vec<(usize, u64)> = vec![(0, 18 * tx.items.len() as u64), (2, running)];
-        if v >= 4 {
-            expected.push((3, running_int));
-            expected.push((4, mesh_floats));
-        }
-        if v >= 5 {
-            expected.push((5, param_floats));
-        }
-        if v >= 10 {
-            expected.push((6, backbuffer_floats));
-        }
+        expected.push((3, running_int));
+        expected.push((4, mesh_floats));
+        expected.push((5, param_floats));
+        expected.push((6, backbuffer_floats));
         for (i, n) in expected {
             if count(i) != Some(n) {
                 return Err(Error::new(
@@ -3901,7 +3833,6 @@ impl Validator {
     fn check_patch_rules(&self, offset: usize) -> Result<(), Error> {
         let tx = &self.tx;
         let st = &self.state;
-        let v = self.opts.version;
         let e = |code: &'static str, d: String| {
             Error::new(code, format!("record at offset {offset}: {d}"))
         };
@@ -3910,8 +3841,8 @@ impl Validator {
                 || !tx.removed_canvases.is_empty()
                 || !tx.removed_items.is_empty()
                 || !tx.removed_textures.is_empty()
-                || (v >= 4 && !tx.removed_meshes.is_empty())
-                || (v >= 5 && (!tx.removed_shaders.is_empty() || !tx.removed_materials.is_empty()))
+                || (!tx.removed_meshes.is_empty())
+                || (!tx.removed_shaders.is_empty() || !tx.removed_materials.is_empty())
                 || !tx.removed_multimeshes.is_empty()
                 || !tx.removed_particles.is_empty()
                 || !tx.removed_viewports.is_empty()
@@ -3992,56 +3923,46 @@ impl Validator {
             &tx.removed_textures,
             &mut tx.textures.iter().map(|c| c.id),
         ))?;
-        if v >= 4 {
-            pr(absent("mesh", &tx.removed_meshes, &st.meshes))?;
-            pr(both(
-                "mesh",
-                &tx.removed_meshes,
-                &mut tx.meshes.iter().map(|c| c.id),
-            ))?;
-        }
-        if v >= 5 {
-            pr(absent("shader", &tx.removed_shaders, &st.shaders))?;
-            pr(both(
-                "shader",
-                &tx.removed_shaders,
-                &mut tx.shaders.iter().map(|c| c.id),
-            ))?;
-            pr(absent("material", &tx.removed_materials, &st.materials))?;
-            pr(both(
-                "material",
-                &tx.removed_materials,
-                &mut tx.materials.iter().map(|c| c.id),
-            ))?;
-        }
-        if v >= 11 {
-            pr(absent(
-                "multimesh",
-                &tx.removed_multimeshes,
-                &st.multimeshes,
-            ))?;
-            pr(both(
-                "multimesh",
-                &tx.removed_multimeshes,
-                &mut tx.multimeshes.iter().map(|c| c.id),
-            ))?;
-        }
-        if v >= 12 {
-            pr(absent("particles", &tx.removed_particles, &st.particles))?;
-            pr(both(
-                "particles",
-                &tx.removed_particles,
-                &mut tx.particles.iter().map(|c| c.id),
-            ))?;
-        }
-        if v >= 16 {
-            pr(absent("viewport", &tx.removed_viewports, &st.viewports))?;
-            pr(both(
-                "viewport",
-                &tx.removed_viewports,
-                &mut tx.viewports.iter().map(|c| c.id),
-            ))?;
-        }
+        pr(absent("mesh", &tx.removed_meshes, &st.meshes))?;
+        pr(both(
+            "mesh",
+            &tx.removed_meshes,
+            &mut tx.meshes.iter().map(|c| c.id),
+        ))?;
+        pr(absent("shader", &tx.removed_shaders, &st.shaders))?;
+        pr(both(
+            "shader",
+            &tx.removed_shaders,
+            &mut tx.shaders.iter().map(|c| c.id),
+        ))?;
+        pr(absent("material", &tx.removed_materials, &st.materials))?;
+        pr(both(
+            "material",
+            &tx.removed_materials,
+            &mut tx.materials.iter().map(|c| c.id),
+        ))?;
+        pr(absent(
+            "multimesh",
+            &tx.removed_multimeshes,
+            &st.multimeshes,
+        ))?;
+        pr(both(
+            "multimesh",
+            &tx.removed_multimeshes,
+            &mut tx.multimeshes.iter().map(|c| c.id),
+        ))?;
+        pr(absent("particles", &tx.removed_particles, &st.particles))?;
+        pr(both(
+            "particles",
+            &tx.removed_particles,
+            &mut tx.particles.iter().map(|c| c.id),
+        ))?;
+        pr(absent("viewport", &tx.removed_viewports, &st.viewports))?;
+        pr(both(
+            "viewport",
+            &tx.removed_viewports,
+            &mut tx.viewports.iter().map(|c| c.id),
+        ))?;
         for it in &tx.items {
             if it.commands.is_none() {
                 match st.items.get(&it.id) {
@@ -4078,7 +3999,6 @@ impl Validator {
     /// `bl[9]` is /12's optional `pt_f32`, `bl[10]` /16's optional `viewport_f32` (each empty when
     /// absent).
     fn apply(&mut self, bl: [&[u8]; 11], u8_start: usize, mm_start: usize) {
-        let v = self.opts.version;
         // PH2: under `DigestPolicy::Never` the body digests are a cheaper identity.
         let body_digest = if self.opts.digest == DigestPolicy::Never {
             fast_identity
@@ -4109,7 +4029,7 @@ impl Validator {
         );
         let backbuffer_f32 = F32s(bl[6]);
         self.shader_time = tx.shader_time_f.map(|f| param_f64.get(f as usize));
-        let stride = if v >= 5 { 10 } else { 6 };
+        let stride = 10;
 
         let r = &mut self.removed;
         if tx.is_full() {
@@ -4269,41 +4189,39 @@ impl Validator {
             undo.push(Undo::Canvas(c.id, prev));
             d.canvases.push(c.id);
         }
-        if v >= 5 {
-            for m in &tx.materials {
-                // PH2: built into a recycled entry (its parameter names and floats reused).
-                let mut mat = self.material_pool.pop().unwrap_or_else(|| Material {
-                    id: 0,
-                    origin: Origin::Created,
-                    status: EntryStatus::Ok,
-                    reason: None,
-                    version: 0,
-                    shader: None,
-                    params: Vec::new(),
-                });
-                mat.id = m.id;
-                mat.origin = m.origin;
-                mat.status = m.status;
-                mat.reason = m.reason;
-                mat.version = m.version;
-                mat.shader = m.shader;
-                lift_params_into(&mut mat.params, m.params.of(&tx.params), param_f64);
-                if st
-                    .materials
-                    .get(&m.id)
-                    .is_some_and(|old| material_identical(old, &mat))
-                {
-                    self.was_new[5].push(false);
-                    if self.material_pool.len() < 1024 {
-                        self.material_pool.push(mat);
-                    }
-                    continue;
+        for m in &tx.materials {
+            // PH2: built into a recycled entry (its parameter names and floats reused).
+            let mut mat = self.material_pool.pop().unwrap_or_else(|| Material {
+                id: 0,
+                origin: Origin::Created,
+                status: EntryStatus::Ok,
+                reason: None,
+                version: 0,
+                shader: None,
+                params: Vec::new(),
+            });
+            mat.id = m.id;
+            mat.origin = m.origin;
+            mat.status = m.status;
+            mat.reason = m.reason;
+            mat.version = m.version;
+            mat.shader = m.shader;
+            lift_params_into(&mut mat.params, m.params.of(&tx.params), param_f64);
+            if st
+                .materials
+                .get(&m.id)
+                .is_some_and(|old| material_identical(old, &mat))
+            {
+                self.was_new[5].push(false);
+                if self.material_pool.len() < 1024 {
+                    self.material_pool.push(mat);
                 }
-                let prev = st.materials.insert(m.id, mat);
-                self.was_new[5].push(prev.is_none());
-                undo.push(Undo::Material(m.id, prev));
-                d.materials.push(m.id);
+                continue;
             }
+            let prev = st.materials.insert(m.id, mat);
+            self.was_new[5].push(prev.is_none());
+            undo.push(Undo::Material(m.id, prev));
+            d.materials.push(m.id);
         }
         for (i, it) in tx.items.iter().enumerate() {
             let base = 18 * i;
@@ -4367,8 +4285,7 @@ impl Validator {
                         Some(old) => {
                             // WB `content-version-stable` (/11, decision 7): a patch re-sends a
                             // list equal to the base's only under the base's content_version.
-                            if v >= 11
-                                && !tx.is_full()
+                            if !tx.is_full()
                                 && self.cv_stable.is_none()
                                 && old.content_version != item.content_version
                                 && commands_identical(&old.commands, &item.commands)
@@ -4424,90 +4341,84 @@ impl Validator {
             undo.push(Undo::Texture(t.id, prev));
             d.textures.push(t.id);
         }
-        if v >= 4 {
-            for m in &tx.meshes {
-                let custom_aabb = m.f.map(|f| mesh_f32.arr(f as usize)).unwrap_or([0.0; 6]);
-                // /11 (render-stream-11.md "Resolution"): a dynamic surface carries its body's
-                // digest; a non-null `u8` replaces every body, a null one keeps the base's.
-                let dynamic = v >= 11
-                    && m.status == EntryStatus::Ok
-                    && m.surfaces.iter().any(|s| s.hash.is_none());
-                let mut surfaces_buf;
-                let surfaces: &[MeshSurface] = if dynamic {
-                    surfaces_buf = m.surfaces.clone();
-                    match m.u8 {
-                        Some(at) => {
-                            let mut p = at as usize;
-                            for (k, s) in surfaces_buf.iter_mut().enumerate() {
-                                let n = s.payload_bytes as usize;
-                                let body = mesh_u8.get(p..p + n).unwrap_or(&[]);
-                                s.body_sha256 =
-                                    (!self.skip_body_digests).then(|| body_digest(body));
-                                self.bodies.push(BodyRef {
-                                    mesh: m.id,
-                                    surface: k as u32,
-                                    start: u8_start + p,
-                                    len: n,
-                                });
-                                p += n;
-                            }
+        for m in &tx.meshes {
+            let custom_aabb = m.f.map(|f| mesh_f32.arr(f as usize)).unwrap_or([0.0; 6]);
+            // /11 (render-stream-11.md "Resolution"): a dynamic surface carries its body's
+            // digest; a non-null `u8` replaces every body, a null one keeps the base's.
+            let dynamic =
+                m.status == EntryStatus::Ok && m.surfaces.iter().any(|s| s.hash.is_none());
+            let mut surfaces_buf;
+            let surfaces: &[MeshSurface] = if dynamic {
+                surfaces_buf = m.surfaces.clone();
+                match m.u8 {
+                    Some(at) => {
+                        let mut p = at as usize;
+                        for (k, s) in surfaces_buf.iter_mut().enumerate() {
+                            let n = s.payload_bytes as usize;
+                            let body = mesh_u8.get(p..p + n).unwrap_or(&[]);
+                            s.body_sha256 = (!self.skip_body_digests).then(|| body_digest(body));
+                            self.bodies.push(BodyRef {
+                                mesh: m.id,
+                                surface: k as u32,
+                                start: u8_start + p,
+                                len: n,
+                            });
+                            p += n;
                         }
-                        None => {
-                            if let Some(old) = st.meshes.get(&m.id) {
-                                for (s, o) in surfaces_buf.iter_mut().zip(&old.surfaces) {
-                                    s.body_sha256 = o.body_sha256;
-                                }
+                    }
+                    None => {
+                        if let Some(old) = st.meshes.get(&m.id) {
+                            for (s, o) in surfaces_buf.iter_mut().zip(&old.surfaces) {
+                                s.body_sha256 = o.body_sha256;
                             }
                         }
                     }
-                    &surfaces_buf
-                } else {
-                    &m.surfaces
-                };
-                if st.meshes.get(&m.id).is_some_and(|old| {
-                    old.origin == m.origin
-                        && old.adopted_content == m.adopted_content
-                        && old.status == m.status
-                        && old.reason == m.reason
-                        && old.version == m.version
-                        && bits_eq(&old.custom_aabb, &custom_aabb)
-                        && old.surfaces == surfaces
-                }) {
-                    self.was_new[3].push(false);
-                    continue;
                 }
-                let mesh = Mesh {
-                    id: m.id,
-                    origin: m.origin,
-                    adopted_content: m.adopted_content,
-                    status: m.status,
-                    reason: m.reason,
-                    version: m.version,
-                    custom_aabb,
-                    surfaces: surfaces.to_vec(),
-                };
-                let prev = st.meshes.insert(m.id, mesh);
-                self.was_new[3].push(prev.is_none());
-                undo.push(Undo::Mesh(m.id, prev));
-                d.meshes.push(m.id);
+                &surfaces_buf
+            } else {
+                &m.surfaces
+            };
+            if st.meshes.get(&m.id).is_some_and(|old| {
+                old.origin == m.origin
+                    && old.adopted_content == m.adopted_content
+                    && old.status == m.status
+                    && old.reason == m.reason
+                    && old.version == m.version
+                    && bits_eq(&old.custom_aabb, &custom_aabb)
+                    && old.surfaces == surfaces
+            }) {
+                self.was_new[3].push(false);
+                continue;
             }
+            let mesh = Mesh {
+                id: m.id,
+                origin: m.origin,
+                adopted_content: m.adopted_content,
+                status: m.status,
+                reason: m.reason,
+                version: m.version,
+                custom_aabb,
+                surfaces: surfaces.to_vec(),
+            };
+            let prev = st.meshes.insert(m.id, mesh);
+            self.was_new[3].push(prev.is_none());
+            undo.push(Undo::Mesh(m.id, prev));
+            d.meshes.push(m.id);
         }
-        if v >= 5 {
-            for s in &tx.shaders {
-                if st.shaders.get(&s.id) == Some(s) {
-                    self.was_new[4].push(false);
-                    continue;
-                }
-                let prev = st.shaders.insert(s.id, s.clone());
-                self.was_new[4].push(prev.is_none());
-                undo.push(Undo::Shader(s.id, prev));
-                d.shaders.push(s.id);
+        for s in &tx.shaders {
+            if st.shaders.get(&s.id) == Some(s) {
+                self.was_new[4].push(false);
+                continue;
             }
+            let prev = st.shaders.insert(s.id, s.clone());
+            self.was_new[4].push(prev.is_none());
+            undo.push(Undo::Shader(s.id, prev));
+            d.shaders.push(s.id);
         }
         // PM1 (render-stream-11.md "As built (PM1)" rule 10): an `ok` entry's buffer digest comes
         // from `mm_f32` when `buffer_f` is non-null, else from the base entry (rule 3 guarantees
         // it is `ok` with the same shape); `custom_aabb` is null only on `freed`.
-        if v >= 11 {
+        {
             let mm_f32 = F32s(bl[8]);
             for m in &tx.multimeshes {
                 let custom_aabb = m.aabb_f.map(|f| mm_f32.arr::<6>(f as usize));
@@ -4557,7 +4468,7 @@ impl Validator {
         // PM5 (render-stream-12.md "Particles table", "The emit list"): every listed `ok` or
         // `unsupported` entry carries its floats at `f` in `pt_f32`; `freed` carries none. The emit
         // list is the transaction's, kept for [`Validator::particle_emits`].
-        if v >= 12 {
+        {
             let pt_f32 = F32s(bl[9]);
             let slice = |at: u64, n: u64| -> Vec<f32> {
                 (at..at + n).map(|i| pt_f32.get(i as usize)).collect()
@@ -4610,7 +4521,7 @@ impl Validator {
         // inserts), its floats at `f` in `viewport_f32`. Offsets are judged after resolving
         // (`viewport-offset`), so a float past the block reads 0 here.
         self.viewport_new.clear();
-        if v >= 16 {
+        {
             let vf = bl[10];
             let at = |i: u64| -> f32 {
                 usize::try_from(i)
@@ -4740,7 +4651,6 @@ impl Validator {
     /// id is dirty (no propagation needed).
     fn reindex(&mut self, all: bool) {
         let st = &self.state;
-        let v = self.opts.version;
         let ix = &mut self.idx;
         let d = &self.dirty;
         ix.touched.clear();
@@ -4751,7 +4661,7 @@ impl Validator {
                 if root {
                     ix.root_count -= 1;
                 }
-                if attached && v >= 6 {
+                if attached {
                     ix.stack_remove(layer);
                 }
             }
@@ -4760,7 +4670,7 @@ impl Validator {
                 if c.root {
                     ix.root_count += 1;
                 }
-                if c.attached && v >= 6 {
+                if c.attached {
                     ix.stack_add(layer);
                 }
                 ix.canvas.insert(id, (c.root, c.attached, layer));
@@ -4822,7 +4732,7 @@ impl Validator {
             // /16: a texture's derived flag reads up to four entries (itself, its proxy target,
             // the diffuse of that, and the diffuse's proxy target), so every changed entry
             // re-checks the users three proxy/diffuse links away.
-            if v >= 16 {
+            {
                 let mut frontier: Vec<Id> = d.textures.clone();
                 for _ in 0..3 {
                     let mut next: Vec<Id> = Vec::new();
@@ -4886,86 +4796,84 @@ impl Validator {
         // Shaders and materials (/5).
         let mut mat_check: Vec<Id> = Vec::new();
         let mut mat_changed: Vec<Id> = Vec::new();
-        if v >= 5 {
-            for &id in &d.shaders {
-                if let Some(old) = ix.shader_texs.remove(&id) {
-                    for t in old {
-                        ix.shader_tex_users.remove(&(t, id));
-                    }
-                }
-                if let Some(s) = st.shaders.get(&id) {
-                    let mut texs: Vec<Id> = s.default_textures.iter().map(|d| d.tex).collect();
-                    sorted_dedup(&mut texs);
-                    for &t in &texs {
-                        ix.shader_tex_users.insert((t, id));
-                    }
-                    ix.shader_texs.insert(id, texs);
-                }
-                if !all {
-                    mat_check.extend(users(&ix.shader_users, id));
+        for &id in &d.shaders {
+            if let Some(old) = ix.shader_texs.remove(&id) {
+                for t in old {
+                    ix.shader_tex_users.remove(&(t, id));
                 }
             }
-            for &id in &d.materials {
-                let old = ix.mat.remove(&id);
-                let old_unsup = old.as_ref().is_some_and(|o| o.unsup);
-                if let Some(o) = old {
-                    if let Some(s) = o.shader {
-                        ix.shader_users.remove(&(s, id));
-                    }
-                    for t in o.texs {
-                        ix.mat_tex_users.remove(&(t, id));
-                    }
+            if let Some(s) = st.shaders.get(&id) {
+                let mut texs: Vec<Id> = s.default_textures.iter().map(|d| d.tex).collect();
+                sorted_dedup(&mut texs);
+                for &t in &texs {
+                    ix.shader_tex_users.insert((t, id));
                 }
-                match st.materials.get(&id) {
-                    Some(m) => {
-                        let mut texs: Vec<Id> = m
-                            .params
-                            .iter()
-                            .filter_map(|p| match p.value {
-                                ParamValue::Tex(t) if p.ty == VariantType::Rid => Some(t),
-                                _ => None,
-                            })
-                            .collect();
-                        sorted_dedup(&mut texs);
-                        if let Some(s) = m.shader {
-                            ix.shader_users.insert((s, id));
-                        }
-                        for &t in &texs {
-                            ix.mat_tex_users.insert((t, id));
-                        }
-                        ix.mat.insert(
-                            id,
-                            MatIdx {
-                                shader: m.shader,
-                                texs,
-                                unsup: old_unsup,
-                            },
-                        );
-                        mat_check.push(id);
-                    }
-                    None => {
-                        if old_unsup {
-                            mat_changed.push(id);
-                        }
-                    }
-                }
+                ix.shader_texs.insert(id, texs);
             }
             if !all {
-                for &t in &status_changed {
-                    mat_check.extend(users(&ix.mat_tex_users, t));
-                    let shaders: Vec<Id> = users(&ix.shader_tex_users, t).collect();
-                    for s in shaders {
-                        mat_check.extend(users(&ix.shader_users, s));
+                mat_check.extend(users(&ix.shader_users, id));
+            }
+        }
+        for &id in &d.materials {
+            let old = ix.mat.remove(&id);
+            let old_unsup = old.as_ref().is_some_and(|o| o.unsup);
+            if let Some(o) = old {
+                if let Some(s) = o.shader {
+                    ix.shader_users.remove(&(s, id));
+                }
+                for t in o.texs {
+                    ix.mat_tex_users.remove(&(t, id));
+                }
+            }
+            match st.materials.get(&id) {
+                Some(m) => {
+                    let mut texs: Vec<Id> = m
+                        .params
+                        .iter()
+                        .filter_map(|p| match p.value {
+                            ParamValue::Tex(t) if p.ty == VariantType::Rid => Some(t),
+                            _ => None,
+                        })
+                        .collect();
+                    sorted_dedup(&mut texs);
+                    if let Some(s) = m.shader {
+                        ix.shader_users.insert((s, id));
+                    }
+                    for &t in &texs {
+                        ix.mat_tex_users.insert((t, id));
+                    }
+                    ix.mat.insert(
+                        id,
+                        MatIdx {
+                            shader: m.shader,
+                            texs,
+                            unsup: old_unsup,
+                        },
+                    );
+                    mat_check.push(id);
+                }
+                None => {
+                    if old_unsup {
+                        mat_changed.push(id);
                     }
                 }
             }
-            for &m in &mat_check {
-                let nu = compute_mat_unsup(st, m);
-                if let Some(e) = ix.mat.get_mut(&m) {
-                    if e.unsup != nu {
-                        e.unsup = nu;
-                        mat_changed.push(m);
-                    }
+        }
+        if !all {
+            for &t in &status_changed {
+                mat_check.extend(users(&ix.mat_tex_users, t));
+                let shaders: Vec<Id> = users(&ix.shader_tex_users, t).collect();
+                for s in shaders {
+                    mat_check.extend(users(&ix.shader_users, s));
+                }
+            }
+        }
+        for &m in &mat_check {
+            let nu = compute_mat_unsup(st, m);
+            if let Some(e) = ix.mat.get_mut(&m) {
+                if e.unsup != nu {
+                    e.unsup = nu;
+                    mat_changed.push(m);
                 }
             }
         }
@@ -5195,8 +5103,8 @@ impl Validator {
         // multimesh whose status changed.
         // unsupported-particles (/12): likewise, with the users of every emitter whose status
         // changed.
-        let mut ptu_check = if v >= 12 { meshu_check.clone() } else { Vec::new() };
-        if v >= 11 {
+        let mut ptu_check = meshu_check.clone();
+        {
             let mut mmu_check = meshu_check;
             if !all {
                 for &m in &mm_changed {
@@ -5220,73 +5128,69 @@ impl Validator {
                 }
             }
         }
-        if v >= 12 {
-            if !all {
-                for &p in &pt_changed {
-                    ptu_check.extend(users(&ix.pt_users, p));
-                }
+        if !all {
+            for &p in &pt_changed {
+                ptu_check.extend(users(&ix.pt_users, p));
             }
-            for &id in &ptu_check {
-                let Some(e) = ix.item.get(&id) else { continue };
-                let nu = e
-                    .pts
-                    .iter()
-                    .any(|p| ix.pt.get(p) == Some(&EntryStatus::Unsupported));
-                let e = ix.item.get_mut(&id).unwrap();
-                if nu != e.pt_unsup {
-                    if nu {
-                        ix.n_pt_unsup += 1;
-                    } else {
-                        ix.n_pt_unsup -= 1;
-                    }
-                    e.pt_unsup = nu;
+        }
+        for &id in &ptu_check {
+            let Some(e) = ix.item.get(&id) else { continue };
+            let nu = e
+                .pts
+                .iter()
+                .any(|p| ix.pt.get(p) == Some(&EntryStatus::Unsupported));
+            let e = ix.item.get_mut(&id).unwrap();
+            if nu != e.pt_unsup {
+                if nu {
+                    ix.n_pt_unsup += 1;
+                } else {
+                    ix.n_pt_unsup -= 1;
                 }
+                e.pt_unsup = nu;
             }
         }
         // Effective materials and unsupported-material (/5).
-        if v >= 5 {
-            while let Some(id) = eff_work.pop() {
-                let Some(e) = ix.item.get(&id) else { continue };
-                let ne = walk_eff(st, id);
-                if ne == e.eff {
-                    if all {
-                        matu_check.push(id);
-                    }
-                    continue;
+        while let Some(id) = eff_work.pop() {
+            let Some(e) = ix.item.get(&id) else { continue };
+            let ne = walk_eff(st, id);
+            if ne == e.eff {
+                if all {
+                    matu_check.push(id);
                 }
-                if let Some(o) = e.eff {
-                    ix.eff_users.remove(&(o, id));
-                }
-                if let Some(n) = ne {
-                    ix.eff_users.insert((n, id));
-                }
-                ix.item.get_mut(&id).unwrap().eff = ne;
-                matu_check.push(id);
-                if !all {
-                    for c in users(&ix.claims, item_key(id)) {
-                        if ix.item.get(&c).is_some_and(|x| x.upm) {
-                            eff_work.push(c);
-                        }
-                    }
-                }
+                continue;
             }
+            if let Some(o) = e.eff {
+                ix.eff_users.remove(&(o, id));
+            }
+            if let Some(n) = ne {
+                ix.eff_users.insert((n, id));
+            }
+            ix.item.get_mut(&id).unwrap().eff = ne;
+            matu_check.push(id);
             if !all {
-                for &m in &mat_changed {
-                    matu_check.extend(users(&ix.eff_users, m));
+                for c in users(&ix.claims, item_key(id)) {
+                    if ix.item.get(&c).is_some_and(|x| x.upm) {
+                        eff_work.push(c);
+                    }
                 }
             }
-            for &id in &matu_check {
-                let Some(e) = ix.item.get(&id) else { continue };
-                let nu = e.eff.and_then(|m| ix.mat.get(&m)).is_some_and(|m| m.unsup);
-                let e = ix.item.get_mut(&id).unwrap();
-                if nu != e.mat_unsup {
-                    if nu {
-                        ix.n_mat_unsup += 1;
-                    } else {
-                        ix.n_mat_unsup -= 1;
-                    }
-                    e.mat_unsup = nu;
+        }
+        if !all {
+            for &m in &mat_changed {
+                matu_check.extend(users(&ix.eff_users, m));
+            }
+        }
+        for &id in &matu_check {
+            let Some(e) = ix.item.get(&id) else { continue };
+            let nu = e.eff.and_then(|m| ix.mat.get(&m)).is_some_and(|m| m.unsup);
+            let e = ix.item.get_mut(&id).unwrap();
+            if nu != e.mat_unsup {
+                if nu {
+                    ix.n_mat_unsup += 1;
+                } else {
+                    ix.n_mat_unsup -= 1;
                 }
+                e.mat_unsup = nu;
             }
         }
     }
@@ -5309,9 +5213,7 @@ impl Validator {
         self.check_resources(offset)?;
         self.check_unnamed(offset)?;
         self.check_id_reuse(offset)?;
-        if self.opts.version >= 16 {
-            self.check_viewports(offset)?;
-        }
+        self.check_viewports(offset)?;
         Ok(())
     }
 
@@ -5319,9 +5221,6 @@ impl Validator {
     /// removed entry's old names out, its new names in: O(delta)) into `names_delta`, then checks
     /// `resource-unnamed`: every record accepted since the previous transaction is in names(S).
     fn check_unnamed(&mut self, offset: usize) -> Result<(), Error> {
-        if self.opts.version < 11 {
-            return Ok(());
-        }
         let inline_max = self.session.resources.inline_max_bytes;
         let delta = &mut self.names_delta;
         delta.clear();
@@ -5444,9 +5343,6 @@ impl Validator {
     /// `shader_time` exactly when its resolved state holds an `ok` shader whose `uses` names
     /// `time`.
     fn check_shader_time(&self, offset: usize) -> Result<(), Error> {
-        if self.opts.version < 10 {
-            return Ok(());
-        }
         let reads = self
             .state
             .shaders
@@ -5470,9 +5366,6 @@ impl Validator {
     /// encoder; no variant repeats a hash of its entry; and a block format is never the base
     /// payload of an ok entry (legal only as a variant). Over what the transaction carries.
     fn check_delivery(&self, offset: usize) -> Result<(), Error> {
-        if self.opts.version < 9 {
-            return Ok(());
-        }
         let Some(delivery) = &self.session.resources.texture_delivery else {
             return Ok(());
         };
@@ -5560,9 +5453,6 @@ impl Validator {
     /// a session whose `resources.decode` is "engine". Any entry an earlier transaction carried
     /// was checked then, so this is the whole-state check TypeScript runs.
     fn check_adoption(&self, offset: usize) -> Result<(), Error> {
-        if self.opts.version < 8 {
-            return Ok(());
-        }
         let tx = &self.tx;
         let e = |code: &'static str, msg: String| {
             Error::new(code, format!("record at offset {offset}: {msg}"))
@@ -5672,7 +5562,6 @@ impl Validator {
         let ix = &self.idx;
         let d = &self.dirty;
         let r = &self.removed;
-        let v = self.opts.version;
         let w = std::format_args!("transaction seq {}", tx.seq);
         let first = |mut c: Vec<Id>| -> Option<Id> {
             c.sort_unstable();
@@ -5717,7 +5606,7 @@ impl Validator {
                 ));
             }
         }
-        if v >= 5 {
+        {
             let mut bad: Vec<Id> = tx
                 .materials
                 .iter()
@@ -5966,7 +5855,7 @@ impl Validator {
             ));
         }
         // multimesh-ref (/11, render-stream-11.md "As built (PM1)" rule 6).
-        if v >= 11 {
+        {
             let mut bad: Vec<Id> = Vec::new();
             for &(i, cmds_changed) in &d.items {
                 if !cmds_changed {
@@ -6017,7 +5906,7 @@ impl Validator {
         // particles-ref (/12, render-stream-12.md "References"): every add_particles names a
         // resolved particles entry (any status); every entry's process material, draw passes and
         // subemitter name resolved entries.
-        if v >= 12 {
+        {
             let mut bad: Vec<Id> = Vec::new();
             for &(i, cmds_changed) in &d.items {
                 if !cmds_changed {
@@ -6087,7 +5976,6 @@ impl Validator {
         let w = std::format_args!("transaction seq {}", tx.seq);
         let st = &self.state;
         let ix = &self.idx;
-        let v = self.opts.version;
         let mm = |d: String| Error::new("unsupported-mismatch", format!("{w}: {d}"));
         let mut last_item: i64 = -1;
         let mut last_op: &[u8] = b"";
@@ -6098,7 +5986,7 @@ impl Validator {
         let mut d_pt = 0usize;
         let mut declared_stack = false;
         let mut declared_snap = false;
-        let actual_stack = v >= 6 && ix.stack_ties > 0;
+        let actual_stack = ix.stack_ties > 0;
         // WB (/11): a patch's null `unsupported` resolves to the base's list, which must still
         // hold for the new state.
         let entries: Box<dyn Iterator<Item = (&str, Option<i64>, &'static str)>> =
@@ -6123,7 +6011,7 @@ impl Validator {
                         "canvas-light entry names op {op}, expected canvas_light_attach_to_canvas"
                     )));
                 }
-                if v >= 6 && reason == "extra-canvas" {
+                if reason == "extra-canvas" {
                     return Err(mm(format!(
                         "extra-canvas entry (op {op}) is never valid at /6 (a canvas attached to the root viewport is supported)"
                     )));
@@ -6251,7 +6139,7 @@ impl Validator {
                     d_ties += 1;
                 }
                 "unsupported-state" => {
-                    if v >= 5 && op == "canvas_item_set_material" {
+                    if op == "canvas_item_set_material" {
                         return Err(mm(format!(
                             "unsupported-state entry for item {item} names canvas_item_set_material, which /5 decoders reject (superseded by unsupported-material/unknown-material)"
                         )));
@@ -6314,7 +6202,7 @@ impl Validator {
                             "unknown-material entry for item {item} names {op}, expected canvas_item_set_material"
                         )));
                     }
-                    if v >= 5 && st.items[&id].material.is_some() {
+                    if st.items[&id].material.is_some() {
                         return Err(mm(format!("unknown-material entry for item {item}, whose resolved material is non-null")));
                     }
                 }
@@ -6359,7 +6247,7 @@ impl Validator {
                     .into(),
             ));
         }
-        if v >= 5 && d_mat != ix.n_mat_unsup {
+        if d_mat != ix.n_mat_unsup {
             return Err(mm(
                 "an item's effective material is unsupported, with no unsupported-material entry"
                     .into(),
@@ -6463,11 +6351,7 @@ impl Validator {
     fn check_resources(&self, offset: usize) -> Result<(), Error> {
         let tx = &self.tx;
         let inline_max = self.session.resources.inline_max_bytes;
-        let tail = if self.opts.version >= 11 {
-            "is not in the carried set C"
-        } else {
-            "never arrived as a resource record"
-        };
+        let tail = "is not in the carried set C";
         let missing = |what: String, h: &Hash, pb: i64| {
             Error::new(
                 "resource-missing",
@@ -6867,10 +6751,6 @@ impl Validator {
             offset: usize,
             ids: impl Iterator<Item = Id>,
         ) -> Result<(), Error> {
-            let v = validator.opts.version;
-            if k == 3 && v < 4 || k >= 4 && v < 5 {
-                return Ok(());
-            }
             for (j, id) in ids.enumerate() {
                 if validator.was_new[k][j] && id as i64 <= validator.max_id[k] {
                     return Err(Error::new(
@@ -7020,9 +6900,7 @@ impl Validator {
         } else {
             self.patch_count += 1;
         }
-        if self.opts.version >= 11 {
-            self.commit_names();
-        }
+        self.commit_names();
         self.skipping = false;
         if let Some((p, m)) = self.motion.as_mut() {
             let (geometry, frames) = (&mut self.motion_geometry, &mut self.motion_frames);

@@ -1729,7 +1729,7 @@ impl Applier {
             deferred: HashSet::default(),
             linking: HashSet::default(),
             restore_resized: Vec::new(),
-            stream_version: 6,
+            stream_version: crate::wire::LATEST,
             attach: Vec::new(),
             vertex_holes: 0,
             canvases: IdMap::default(),
@@ -3010,7 +3010,7 @@ impl Applier {
                         continue;
                     };
                     let hash = sel.hash;
-                    let encoding = (self.stream_version >= 9).then_some(sel.encoding);
+                    let encoding = Some(sel.encoding);
                     let old = self.resident.get(&id).cloned();
                     let same = old
                         .as_ref()

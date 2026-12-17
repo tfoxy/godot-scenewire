@@ -49,7 +49,7 @@ func _run() -> void:
 	_check("parsed seconds", view.get("_quit_after_s") == 2)
 	_check("join does not count", not view._maybe_finish_live(999999999))
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/draw-inline.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	view._receive_binary(data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"])))
 	_check("session alone does not start timer", view.get("_live_first_applied_us") == -1)
 	for index: int in range(1, records.size()):

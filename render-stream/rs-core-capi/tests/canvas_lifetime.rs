@@ -492,7 +492,6 @@ fn canvas_invalid_payload_preserves_ownership_and_dirty_tracking() {
                 dynamic: &Default::default(),
                 multimeshes: &Default::default(),
                 particle_emits: &[],
-                version: 6,
             };
             run.core.ops.clear();
             let error = run

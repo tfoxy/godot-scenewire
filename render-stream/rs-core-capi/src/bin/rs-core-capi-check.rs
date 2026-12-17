@@ -270,13 +270,7 @@ fn replay(
             out.ops
                 .push((core.ops.words.clone(), core.ops.arena.clone()));
         }
-        // G7xwl: a /7 live receiver's received.rs7 replays at /7; CG1: any receiver version
-        // (/8, /9, /10 files) at its own; everything else at /6.
-        let version = match wire::version_of_magic(data) {
-            Some(v) if rs_core_capi::core::VERSIONS.contains(&v) => v,
-            _ => 6,
-        };
-        let spans = match wire::split_records(data, version) {
+        let spans = match wire::split_records(data, wire::LATEST) {
             Ok(s) => s,
             Err(e) => {
                 out.error = Some(format!("split: {e}"));
@@ -287,7 +281,7 @@ fn replay(
         let want = applied_seqs.get(stream).unwrap_or(&empty);
         for (ri, span) in spans.iter().enumerate() {
             if ri == 0 {
-                if core.session(data, span.offset, version) == KIND_ERROR {
+                if core.session(data, span.offset, wire::LATEST) == KIND_ERROR {
                     out.error = Some(format!("session: {}", vt(&core)["errors"]));
                     return out;
                 }

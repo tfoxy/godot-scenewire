@@ -37,8 +37,6 @@ pub const FIELDS: [&str; 6] = [
 ];
 /// ID3: the item_meta v2 fields, grantable from render-stream/14 on.
 pub const V2_FIELDS: [&str; 2] = ["instance_id", "mouse_filter"];
-/// ID3: the first version whose grants may name [`V2_FIELDS`].
-pub const V2_VERSION: u8 = 14;
 /// ID3: the largest `mouse_filter` value (low two bits the filter, bit 4 `_has_point`).
 pub const MAX_MOUSE_FILTER: u32 = 6;
 pub const MAX_GROUPS: usize = 31;
@@ -88,15 +86,9 @@ impl ItemMetaRequest {
         self.fields.len() + usize::from(!self.groups.is_empty()) + self.meta_keys.len()
     }
 
-    /// The hello / grant list rules at the newest version: `None` when valid, else what is
-    /// wrong.
+    /// Returns the first invalid field, group or metadata-key selection.
     pub fn problem(&self) -> Option<&'static str> {
-        self.problem_at(crate::wire::LATEST)
-    }
-
-    /// The hello / grant list rules at `version`: below /14 the v2 names are unknown fields.
-    pub fn problem_at(&self, version: u8) -> Option<&'static str> {
-        let known = if version >= V2_VERSION { FIELDS.len() } else { 4 };
+        let known = FIELDS.len();
         let mut last = None;
         for f in &self.fields {
             match FIELDS[..known].iter().position(|x| x == f) {
@@ -465,7 +457,7 @@ fn uint_clamped(ck: &Ck, v: Value) -> Option<u32> {
     (x.is_finite() && x.fract() == 0.0 && x >= 0.0).then(|| x.min(u32::MAX as f64) as u32)
 }
 
-fn grant_of(ck: &mut Ck, v: Value, version: u8) -> Result<ItemMetaGrant, String> {
+fn grant_of(ck: &mut Ck, v: Value) -> Result<ItemMetaGrant, String> {
     // `fields` collapses a repeated key as JSON.parse does (and marks the meta non-canonical).
     let Some(f) = ck.fields(v, GRANT_KEYS) else {
         return Err("\"grant\" is not an object with fields, groups, meta_keys in that order".into());
@@ -487,7 +479,7 @@ fn grant_of(ck: &mut Ck, v: Value, version: u8) -> Result<ItemMetaGrant, String>
         groups: list(1)?,
         meta_keys: list(2)?,
     };
-    match g.problem_at(version) {
+    match g.problem() {
         Some(p) => Err(format!("grant: {p}")),
         None => Ok(g),
     }
@@ -501,7 +493,6 @@ fn grant_of(ck: &mut Ck, v: Value, version: u8) -> Result<ItemMetaGrant, String>
 pub(crate) fn check_record(
     ck: &mut Ck,
     meta: Value,
-    version: u8,
     blocks: &mut Vec<BlockDesc>,
 ) -> Result<ItemMetaRecord, Error> {
     blocks.clear();
@@ -514,7 +505,7 @@ pub(crate) fn check_record(
         None => return Err(schema(ck, "\"form\" is not \"full\" or \"delta\"")),
     };
     let grant = if full {
-        Some(grant_of(ck, f.at(2), version).map_err(|d| schema(ck, &d))?)
+        Some(grant_of(ck, f.at(2)).map_err(|d| schema(ck, &d))?)
     } else if ck.null(f.at(2)) {
         None
     } else {
@@ -561,17 +552,12 @@ pub(crate) fn check_record(
                 cols.push(ItemMetaCol::Null);
             } else if let Some(x) = uint_clamped(ck, c) {
                 cols.push(ItemMetaCol::Uint(x));
-            } else if let Some(s) = ck.string(c).filter(|_| version >= V2_VERSION) {
+            } else if let Some(s) = ck.string(c) {
                 cols.push(ItemMetaCol::Str(String::from_utf8_lossy(s).into()));
-            } else if version >= V2_VERSION {
-                return Err(schema(
-                    ck,
-                    &format!("item {id}'s row holds a column that is neither null, a non-negative integer nor a string"),
-                ));
             } else {
                 return Err(schema(
                     ck,
-                    &format!("item {id}'s row holds a column that is neither null nor a non-negative integer"),
+                    &format!("item {id}'s row holds a column that is neither null, a non-negative integer nor a string"),
                 ));
             }
         }
@@ -659,177 +645,6 @@ impl ItemMetaDump {
 }
 
 // --------------------------------------------------------------------------- ID3 transcode
-
-const PROTOCOL_13: &[u8] = b"\"protocol\":\"render-stream/13\"";
-const PROTOCOL_14: &[u8] = b"\"protocol\":\"render-stream/14\"";
-
-/// ID3: a recording at version `from` re-stamped `to`: the magic and the session's `protocol`,
-/// every other byte as it is (render-stream-14.md: /13 re-stamped /14 is the /14 stream of the
-/// same records, valid exactly when the /13 one is; a /14 stream with no v2 grant re-stamped /13
-/// is its /13 stream). Not validated.
-///
-/// render-stream-16.md "Validators and golden vectors": across /16 the session also gains or
-/// loses its last key before `blocks`, `"viewports":"on"` (any value is dropped going down), so
-/// every later record moves and the end record's `stats.bytes_total` and `max_record_bytes`
-/// follow ([`crate::predict::fix_end`]). A test re-stamp, not a transcode: a /16 stream that uses
-/// viewports does not become a valid lower stream by it.
-pub fn restamp(data: &[u8], from: u8, to: u8) -> Result<Vec<u8>, Error> {
-    let spans = crate::wire::split_records(data, from)?;
-    let key = |v: u8| format!("\"protocol\":\"{}\"", crate::wire::protocol(v));
-    let (old, new) = (key(from), key(to));
-    let viewports = (from >= 16) != (to >= 16);
-    let mut out = crate::wire::magic(to).to_vec();
-    out.reserve(data.len());
-    let (mut in_lens, mut out_lens) = (Vec::new(), Vec::new());
-    for (i, span) in spans.iter().enumerate() {
-        let rec = span.bytes(data);
-        let at = out.len();
-        if i == 0 {
-            if viewports {
-                let mut session = Vec::with_capacity(rec.len());
-                crate::predict::swap_protocol(rec, old.as_bytes(), new.as_bytes(), &mut session)?;
-                restamp_viewports(&session, to >= 16, &mut out)?;
-            } else {
-                crate::predict::swap_protocol(rec, old.as_bytes(), new.as_bytes(), &mut out)?;
-            }
-        } else if viewports && crate::wire::frame(rec, span.offset)?.meta.starts_with(b"{\"type\":\"end\"") {
-            crate::predict::fix_end(rec, &out_lens, &in_lens, &mut out);
-        } else {
-            out.extend_from_slice(rec);
-        }
-        out_lens.push(out.len() - at);
-        in_lens.push(rec.len());
-    }
-    Ok(out)
-}
-
-/// The session record `rec` with `,"viewports":"on"` inserted before `,"blocks":` (`add`), or
-/// with its `,"viewports":"<value>"` removed.
-fn restamp_viewports(rec: &[u8], add: bool, out: &mut Vec<u8>) -> Result<(), Error> {
-    const BLOCKS: &[u8] = b",\"blocks\":[";
-    const KEY: &[u8] = b",\"viewports\":\"";
-    let meta_len = crate::wire::le_u32(rec, 4) as usize;
-    let meta = &rec[8..8 + meta_len];
-    let body = &rec[8 + meta_len..];
-    let bad = || Error::new("meta-schema", "the session record has no \"blocks\" key to re-stamp around");
-    let b = meta.windows(BLOCKS.len()).rposition(|w| w == BLOCKS).ok_or_else(bad)?;
-    if add {
-        crate::predict::make_record(out, &[&meta[..b], b",\"viewports\":\"on\"", &meta[b..]], body);
-        return Ok(());
-    }
-    let Some(k) = meta[..b].windows(KEY.len()).rposition(|w| w == KEY) else {
-        return Err(Error::new(
-            "meta-schema",
-            "a render-stream/16 session record has no \"viewports\" key",
-        ));
-    };
-    crate::predict::make_record(out, &[&meta[..k], &meta[b..]], body);
-    Ok(())
-}
-
-/// ID3: a /13 recording re-stamped /14 ([`restamp`]).
-pub fn to14_from13(data13: &[u8]) -> Result<Vec<u8>, Error> {
-    restamp(data13, 13, 14)
-}
-
-/// ID3 `rs-core-check transcode --to 13` from /14 (render-stream-14.md "Tools"): validates the
-/// input (its first error is returned) and writes the /13 stream of it. The v2 columns and grant
-/// names are dropped; a `full` whose grant is left empty is dropped with every delta after it; a
-/// re-stamped delta row that equals the held row after the drop is dropped, and a delta left with
-/// no rows (and no strings) is dropped. The end record's stats follow, as `to12`'s do.
-pub fn to13_from14(data14: &[u8]) -> Result<Vec<u8>, Error> {
-    use crate::validate::{Accepted, Options, Validator};
-    let spans = crate::wire::split_records(data14, 14)?;
-    let first = spans
-        .first()
-        .ok_or_else(|| Error::new("missing-session", "the recording has no records"))?;
-    let mut v = Validator::new(first.bytes(data14), first.offset, Options::new(14))?;
-    let mut out = crate::wire::magic(13).to_vec();
-    out.reserve(data14.len());
-    crate::predict::swap_protocol(first.bytes(data14), PROTOCOL_14, PROTOCOL_13, &mut out)?;
-    let mut out_lens = vec![out.len() - crate::wire::MAGIC_LEN];
-    let mut in_lens = vec![first.bytes(data14).len()];
-    let mut dropping = false;
-    for span in &spans[1..] {
-        let rec = span.bytes(data14);
-        let at = out.len();
-        match v.accept(rec, span.offset)? {
-            Accepted::Tween | Accepted::Flipbook => {}
-            Accepted::ItemMeta => {
-                let p = v
-                    .item_meta_pending()
-                    .expect("an accepted item_meta record is pending");
-                if let Some(meta) = project_13(p, v.item_meta(), &mut dropping) {
-                    // Display is the compact (canonical) form; it shares the goldens' serializer.
-                    let meta = meta.to_string().into_bytes();
-                    let meta_len = crate::wire::le_u32(rec, 4) as usize;
-                    crate::predict::make_record(&mut out, &[&meta], &rec[8 + meta_len..]);
-                }
-            }
-            Accepted::End => crate::predict::fix_end(rec, &out_lens, &in_lens, &mut out),
-            Accepted::Transaction | Accepted::Resource { .. } => out.extend_from_slice(rec),
-            // A /14 stream has no hint records (unknown types below /15).
-            Accepted::ResourceHint { .. } | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {
-                unreachable!("hints at /14")
-            }
-        }
-        out_lens.push(out.len() - at);
-        in_lens.push(rec.len());
-    }
-    v.finish()?;
-    Ok(out)
-}
-
-/// The /13 projection of a pending /14 record against the table it lands on (`None`: dropped).
-/// `dropping` is whether the stream's grant has nothing left at /13 (set by each `full`).
-fn project_13(p: &ItemMetaRecord, held: &ItemMetaTable, dropping: &mut bool) -> Option<J> {
-    let g = if p.full { p.grant.as_ref() } else { held.grant.as_ref() }?;
-    let keep: Vec<usize> = (0..g.columns())
-        .filter(|&k| {
-            k >= g.fields.len() || !V2_FIELDS.contains(&g.fields[k].as_str())
-        })
-        .collect();
-    let g13 = ItemMetaGrant {
-        fields: g
-            .fields
-            .iter()
-            .filter(|f| !V2_FIELDS.contains(&f.as_str()))
-            .cloned()
-            .collect(),
-        groups: g.groups.clone(),
-        meta_keys: g.meta_keys.clone(),
-    };
-    if p.full {
-        *dropping = g13.columns() == 0;
-    }
-    if *dropping {
-        return None;
-    }
-    let project = |row: &ItemMetaRow| match row {
-        ItemMetaRow::NoNode => ItemMetaRow::NoNode,
-        ItemMetaRow::Node(c) => ItemMetaRow::Node(keep.iter().map(|&k| c[k].clone()).collect()),
-    };
-    let mut items = Vec::with_capacity(p.items.len());
-    for (id, row) in &p.items {
-        let r13 = project(row);
-        if !p.full && held.rows.get(id).is_some_and(|h| project(h) == r13) {
-            continue;
-        }
-        items.push(r13.to_json(*id));
-    }
-    if !p.full && items.is_empty() && p.strings.is_empty() {
-        return None;
-    }
-    Some(json!({
-        "type": "item_meta",
-        "form": if p.full { "full" } else { "delta" },
-        "grant": if p.full { g13.to_json() } else { J::Null },
-        "strings_from": p.strings_from,
-        "strings": p.strings,
-        "items": items,
-        "blocks": [],
-    }))
-}
 
 #[cfg(test)]
 mod tests {
@@ -947,8 +762,10 @@ mod tests {
         assert!(ok(r#"{"fields":["script","path"],"groups":["g"],"meta_keys":["k"]}"#).is_ok());
         // ID3: the v2 names, in order, after the /13 ones; a /13 grant may not name them.
         let r = ok(r#"{"fields":["class","path","instance_id","mouse_filter"],"groups":[],"meta_keys":[]}"#).unwrap();
-        assert!(r.has_v2() && r.problem_at(14).is_none() && r.problem_at(13).is_some());
-        assert!(ok(r#"{"fields":["mouse_filter","instance_id"],"groups":[],"meta_keys":[]}"#).is_err());
+        assert!(r.has_v2() && r.problem().is_none());
+        assert!(
+            ok(r#"{"fields":["mouse_filter","instance_id"],"groups":[],"meta_keys":[]}"#).is_err()
+        );
         assert!(ok(r#"{"fields":["instance_id","class"],"groups":[],"meta_keys":[]}"#).is_err());
     }
 

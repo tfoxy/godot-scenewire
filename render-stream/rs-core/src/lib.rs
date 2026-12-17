@@ -1,5 +1,5 @@
 //! `render-stream-core`: one crate that decodes, validates and
-//! resolves render-stream/2 to /6 behind one `version` parameter, keeps the retained state, and
+//! resolves render-stream/24 recordings, keeps the retained state, and
 //! lowers it through D7's applier to `gsw-canvas-draw-list`'s packed list. It depends only on that
 //! list, `sha2` and a JSON parser, with no wasm-bindgen, web-sys, wgpu or Godot crate, so every
 //! adapter (the browser's `rs-gsw-wasm`, later the GDExtension C ABI) links it unchanged.
@@ -32,7 +32,6 @@ pub mod payload;
 pub mod predict;
 pub mod prof;
 pub mod tweens;
-pub mod v15;
 pub mod validate;
 pub mod wire;
 
@@ -44,6 +43,8 @@ mod pm1_tests;
 mod pm5_tests;
 #[cfg(test)]
 mod predict_tests;
+#[cfg(test)]
+mod resource_hint_tests;
 #[cfg(test)]
 mod viewport_tests;
 

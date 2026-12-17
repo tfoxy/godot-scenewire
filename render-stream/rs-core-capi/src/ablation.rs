@@ -36,7 +36,7 @@ impl NativeAblation {
         for (&hash, bytes) in payloads.provided {
             if (shader_code && bytes.starts_with(b"GRP1")) || bytes.starts_with(b"GRM1") {
                 self.payloads
-                    .provide(bytes, &hash, payloads.version, false)
+                    .provide(bytes, &hash, render_stream_core::wire::LATEST, false)
                     .map_err(|e| format!("{}: {}", e.code, e.detail))?;
             }
         }
@@ -102,7 +102,6 @@ mod tests {
             dynamic: &dynamic,
             multimeshes: &mm,
             particle_emits: &[],
-            version: 10,
         };
         let projected = native.project(&s, &payloads, &full_delta(&s)).unwrap().0;
         let owner = &projected.items[&6];
@@ -152,7 +151,6 @@ mod tests {
             dynamic: &dynamic,
             multimeshes: &mm,
             particle_emits: &[],
-            version: 11,
         };
         let projected = native.project(&s, &payloads, &full_delta(&s)).unwrap().0;
         assert_eq!(projected.items[&1].custom_rect_rect, [0.0, 0.0, 8.0, 8.0]);
@@ -190,7 +188,6 @@ mod tests {
             dynamic: &dynamic,
             multimeshes: &mm,
             particle_emits: &[],
-            version: 10,
         };
         let projected = native
             .project(&s, &payloads, &full_delta(&s))
@@ -216,7 +213,7 @@ mod tests {
         planner.ablation = Some(native);
         let mut ops = crate::ops::OpBuf::default();
         let mut stats = crate::vt::Vt::new();
-        planner.begin_session(&mut ops, 10, [0.0; 4], geom::IDENTITY, u32::MAX as i64);
+        planner.begin_session(&mut ops, [0.0; 4], geom::IDENTITY, u32::MAX as i64);
         planner.apply(&s, &payloads, &mut ops, &mut stats).unwrap();
         assert!(stats
             .out

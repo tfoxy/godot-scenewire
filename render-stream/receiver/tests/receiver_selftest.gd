@@ -278,7 +278,7 @@ func _check_cache_budget() -> void:
 ## for a later scene while the needed set still belongs to the preceding apply.
 func _check_inline_budget(staged: bool = true) -> void:
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	var view := InputView.new()
 	root.add_child(view)
 	view._new_applier()
@@ -295,7 +295,7 @@ func _check_inline_budget(staged: bool = true) -> void:
 	policy["inline_max_bytes"] = 4096
 	policy["delivery"] = "mixed"
 	policy["fetch"] = "directory"
-	var session: Dictionary = applier.accept_session(_tap_record(session_record), 0, 24)
+	var session: Dictionary = applier.accept_session(_tap_record(session_record), 0)
 	if session["kind"] != "session":
 		_fail("inline budget session rejected: %s" % session["errors"])
 		view.free()
@@ -364,7 +364,7 @@ func _check_golden(dir: String) -> void:
 		var decoded: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(dir.path_join(str(entry["decoded"]["file"]))))
 		var expected: Array = decoded["records"]
 		var data: PackedByteArray = FileAccess.get_file_as_bytes(dir.path_join(name))
-		var split: Dictionary = RsWire.split_records(data, 24)
+		var split: Dictionary = RsWire.split_records(data)
 		var records: Array[Dictionary] = split["records"]
 		_checked += 1
 		var errors: PackedStringArray = split["errors"]
@@ -386,7 +386,7 @@ func _check_golden(dir: String) -> void:
 		if not FRAMING_CODES.has(code):
 			continue
 		var path: String = dir.path_join(str(entry["file"]))
-		var split: Dictionary = RsWire.split_records(FileAccess.get_file_as_bytes(path), 24)
+		var split: Dictionary = RsWire.split_records(FileAccess.get_file_as_bytes(path))
 		var errors: PackedStringArray = split["errors"]
 		_checked += 1
 		if errors.is_empty() or RsWire.code_of(errors[0]) != code:
@@ -623,7 +623,7 @@ func _check_view_tap_presentation(fitted: bool = false) -> void:
 	var saved_size: Vector2i = root.size
 	root.size = Vector2i(640, 480) if fitted else Vector2i(640, 360)
 	var applier := RsRustApplier.new(RID(), RID())
-	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 24)
+	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0)
 	var applied: Dictionary = applier.accept(_tap_record(transaction), 0)
 	var session_errors: PackedStringArray = accepted["errors"]
 	var apply_errors: PackedStringArray = applied["errors"]
@@ -687,7 +687,6 @@ func _check_view_tap_presentation(fitted: bool = false) -> void:
 		apply_errors = applied["errors"]
 		var fetcher := HeldHttpFetcher.new("127.0.0.1", 9, "/resources/sha256/", 1000, 60000)
 		view.set("_fetcher", fetcher)
-		view.set("_wire_version", 6)
 		var next_meta: Dictionary = transaction["meta"]
 		view._begin_apply({"seq": 2}, next_meta, {})
 		var pending: Dictionary = view.get("_pending_apply")
@@ -737,7 +736,7 @@ func _check_host_letterbox_presentation(subviewport: bool) -> void:
 	view.fit_presentation = not subviewport
 	target.add_child(view)
 	var applier := RsRustApplier.new(RID(), RID())
-	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 24)
+	var accepted: Dictionary = applier.accept_session(_tap_record(session), 0)
 	var errors: PackedStringArray = accepted["errors"]
 	_checked += 1
 	if not errors.is_empty():
@@ -829,7 +828,7 @@ func _check_fractional_host_content(subviewport: bool) -> void:
 		view.fit_presentation = not subviewport
 		target.add_child(view)
 		var applier := RsRustApplier.new(RID(), RID())
-		var accepted: Dictionary = applier.accept_session(_tap_record(session), 0, 24)
+		var accepted: Dictionary = applier.accept_session(_tap_record(session), 0)
 		var errors: PackedStringArray = accepted["errors"]
 		_checked += 1
 		if not errors.is_empty():
@@ -925,7 +924,7 @@ func _check_view_tapped() -> void:
 		_fail("receiver tree exit must dispose its core once")
 
 
-## Every native live allow-list entry offers and announces the same protocol version.
+## The native receiver offers and announces /24 and refuses unsupported versions.
 func _check_live_hello() -> void:
 	var saved: Dictionary = {}
 	for key: String in ["RS_RECEIVER_PROTOCOL", "RS_RECEIVER_CREDIT_WINDOW", "RS_RECEIVER_LIVE_CODING", "RS_RECEIVER_MANIFEST_SHA256"]:
@@ -933,10 +932,18 @@ func _check_live_hello() -> void:
 		OS.unset_environment(key)
 	var view := InputView.new()
 	var client: RsLiveClient = view.live_client()
+	_checked += 1
+	if not view._parse_wire_env() or view._native_hello_facts().get("protocol") != 24:
+		_fail("native receiver must default to protocol 24")
+	for version: String in ["11", "23", "25"]:
+		OS.set_environment("RS_RECEIVER_PROTOCOL", version)
+		_checked += 1
+		if view._parse_wire_env():
+			_fail("native receiver accepted unsupported protocol " + version)
 	OS.set_environment("RS_RECEIVER_PROTOCOL", "24")
 	_checked += 1
 	if view._parse_wire_env():
-		var opened: Error = client.open("ws://127.0.0.1:1/rs", 16777216, "", 24)
+		var opened: Error = client.open("ws://127.0.0.1:1/rs", 16777216)
 		_checked += 1
 		if opened != OK or client.peer.supported_protocols != PackedStringArray(["render-stream.24"]):
 			_fail("live subprotocol disagrees with protocol 24")
@@ -946,7 +953,7 @@ func _check_live_hello() -> void:
 			_fail("live hello for /24 sent %s" % str(hello.get("protocol")))
 		client.peer.close()
 	else:
-		_fail("live allow-list refused protocol 24")
+		_fail("native receiver refused protocol 24")
 	view.free()
 	for key: String in saved:
 		if saved[key] == null:
@@ -1000,7 +1007,7 @@ func _check_native_hello_delivery() -> void:
 	view.free()
 
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	# Keep every GPU family masked so the default preference has no usable block path.
 	for preference: String in ["decoded,block,uastc", ""]:
 		if preference.is_empty():
@@ -1009,7 +1016,6 @@ func _check_native_hello_delivery() -> void:
 			OS.set_environment("RS_RECEIVER_TEXTURE_ENCODINGS", preference)
 		var report_view := InputView.new()
 		root.add_child(report_view)
-		report_view.set("_wire_version", 24)
 		var label: String = preference if not preference.is_empty() else "default"
 		_checked += 1
 		if not report_view._parse_delivery_env():
@@ -1024,11 +1030,12 @@ func _check_native_hello_delivery() -> void:
 			_fail("texture delivery report session rejected for %s: %s" % [label, accepted.get("errors")])
 		var report: Dictionary = report_view.get("_report")
 		var stated: String = report["receiver"]["texture_delivery"]["texture_encodings"]
-		var native: String = report_view._native_hello_facts()["textureEncodings"]
-		var legacy: String = report_view._legacy_live_hello()["texture_encodings"]
+		var hello: Dictionary = JSON.parse_string(report_view.live_client().protocol_call(
+			"client_hello", JSON.stringify(report_view._native_hello_facts())))
+		var offered: String = hello.get("texture_encodings", "")
 		_checked += 1
-		if stated != native or stated != legacy:
-			_fail("texture delivery report for %s: %s, native hello: %s, legacy hello: %s" % [label, stated, native, legacy])
+		if stated != offered:
+			_fail("texture delivery report for %s: %s, native hello: %s" % [label, stated, offered])
 		report_view.free()
 	for key: String in saved:
 		if saved[key] == null:
@@ -1040,7 +1047,7 @@ func _check_native_hello_delivery() -> void:
 ## Full evidence stays byte-identical; opting out crosses the GDScript/C++/C boundary.
 func _check_digest_policies() -> void:
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-full.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	var core: RefCounted = ClassDB.instantiate("RsCore")
 	for policy: int in [0, 1, 2]:
 		_checked += 1
@@ -1105,7 +1112,7 @@ func _check_digest_policies() -> void:
 ## The receiver selects counts at creation; the native Variant tree preserves totals in both modes.
 func _check_summary_uploads() -> void:
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	var full_stats: Array[Dictionary] = []
 	var full_totals: Dictionary = {}
 	var texture_rows: int = 0
@@ -1114,10 +1121,9 @@ func _check_summary_uploads() -> void:
 		var view := InputView.new()
 		root.add_child(view)
 		view.set("_log_mode", mode)
-		view.set("_wire_version", 24)
 		view._new_applier()
 		var applier: RsRustApplier = view.get("_applier")
-		var session: Dictionary = applier.accept_session(data, RsWire.as_int(records[0]["offset"]), 24)
+		var session: Dictionary = applier.accept_session(data, RsWire.as_int(records[0]["offset"]))
 		_checked += 1
 		if session["kind"] != "session":
 			_fail("%s upload test session rejected" % mode)

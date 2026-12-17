@@ -122,7 +122,7 @@ pub fn components(s: &str) -> Option<Vec<usize>> {
 }
 /// Validate all /19 scalar schema before looking at endpoint bytes. The validator also uses
 /// the header to associate a record whose float/timing error must wait for its transaction.
-pub(crate) fn schema19(bytes: &[u8], offset: usize) -> Result<Record, Error> {
+pub(crate) fn check_schema(bytes: &[u8], offset: usize) -> Result<Record, Error> {
     let f = wire::frame(bytes, offset)?;
     let j: J = serde_json::from_slice(f.meta).map_err(|_| err("meta-json", "tween JSON"))?;
     keys(
@@ -211,24 +211,26 @@ pub(crate) fn schema19(bytes: &[u8], offset: usize) -> Result<Record, Error> {
     Ok(header)
 }
 
-/// Decode all values before publishing a record. Offsets must consume one contiguous float arena.
-pub fn decode(
-    bytes: &[u8],
-    offset: usize,
-    bufs: &mut crate::meta::DecodeBufs,
-) -> Result<Record, Error> {
-    decode_version(bytes, offset, 17, bufs)
-}
-
+/// Compatibility entry point for the browser adapter.
 pub fn decode_version(
     bytes: &[u8],
     offset: usize,
     version: u8,
     bufs: &mut crate::meta::DecodeBufs,
 ) -> Result<Record, Error> {
-    if version >= 19 {
-        schema19(bytes, offset)?;
+    if version != wire::LATEST {
+        return Err(err("meta-schema", "unknown tween protocol"));
     }
+    decode(bytes, offset, bufs)
+}
+
+/// Decode all values before publishing a record. Offsets must consume one contiguous float arena.
+pub fn decode(
+    bytes: &[u8],
+    offset: usize,
+    bufs: &mut crate::meta::DecodeBufs,
+) -> Result<Record, Error> {
+    check_schema(bytes, offset)?;
     let f = wire::frame(bytes, offset)?;
     let j: J = serde_json::from_slice(f.meta).map_err(|_| err("meta-json", "tween JSON"))?;
     keys(
@@ -301,9 +303,6 @@ pub fn decode_version(
                 r.events.push(Event::Cancel(tween_id(&e["tween_id"])?));
             }
             Some("begin") if e.get("material").is_some() => {
-                if version < 19 {
-                    return Err(err("meta-schema", "material tween below /19"));
-                }
                 // Phase three consumes these endpoints after all node poses.
                 let b = material::decode_begin(e)?;
                 material_events.push((r.events.len(), e));
@@ -367,14 +366,10 @@ pub fn decode_version(
             _ => return Err(err("meta-schema", "tween event")),
         }
     }
-    let mut last = 0;
     for p in array(&j["poses"])? {
         keys(p, &["item", "kind", "f"])?;
         let item = id(&p["item"])?;
-        if version < 19 && item <= last {
-            return Err(err("tween-entry", "tween poses not ascending"));
-        }
-        last = item;
+
         let kind = match p["kind"].as_str() {
             Some("node2d") => Kind::Node2d,
             Some("control") => Kind::Control,
@@ -404,29 +399,27 @@ pub fn decode_version(
     if next != fs.len() || (r.events.is_empty() && r.poses.is_empty()) {
         return Err(err("tween-offset", "unused tween floats or empty record"));
     }
-    if version >= 19 {
-        for e in &r.events {
-            let (begin, steps): (i64, Vec<&Step>) = match e {
-                Event::Begin(b) => (b.begin, b.steps.iter().collect()),
-                Event::MaterialBegin(b) => (b.begin, b.steps.iter().map(|s| &s.value).collect()),
-                Event::Cancel(_) => continue,
-            };
-            if begin > r.time {
-                return Err(err("tween-time", "future begin"));
-            }
-            for step in steps {
-                if begin
-                    .checked_add(step.start)
-                    .and_then(|v| v.checked_add(step.duration))
-                    .is_none_or(|v| v > MAX_INT)
-                {
-                    return Err(err("tween-time", "tween timing overflow"));
-                }
+    for e in &r.events {
+        let (begin, steps): (i64, Vec<&Step>) = match e {
+            Event::Begin(b) => (b.begin, b.steps.iter().collect()),
+            Event::MaterialBegin(b) => (b.begin, b.steps.iter().map(|s| &s.value).collect()),
+            Event::Cancel(_) => continue,
+        };
+        if begin > r.time {
+            return Err(err("tween-time", "future begin"));
+        }
+        for step in steps {
+            if begin
+                .checked_add(step.start)
+                .and_then(|v| v.checked_add(step.duration))
+                .is_none_or(|v| v > MAX_INT)
+            {
+                return Err(err("tween-time", "tween timing overflow"));
             }
         }
-        if r.poses.windows(2).any(|p| p[0].item >= p[1].item) {
-            return Err(err("tween-entry", "tween poses not ascending"));
-        }
+    }
+    if r.poses.windows(2).any(|p| p[0].item >= p[1].item) {
+        return Err(err("tween-entry", "tween poses not ascending"));
     }
     for e in &r.events {
         if let Event::MaterialBegin(b) = e {
@@ -979,142 +972,4 @@ impl Registry {
         }
         Ok(next)
     }
-}
-
-/// Strip /17's opted-in playback metadata, keeping /16 host transactions and predictor history.
-pub fn to16(data: &[u8]) -> Result<Vec<u8>, Error> {
-    use crate::validate::{Accepted, Options, Validator};
-    let records = wire::split_records(data, 17)?;
-    let first = records
-        .first()
-        .ok_or_else(|| err("missing-session", "no session"))?;
-    let mut v = Validator::new(first.bytes(data), first.offset, Options::new(17))?;
-    let mut out = wire::magic(16).to_vec();
-    let mut input_lens = Vec::new();
-    let mut output_lens = Vec::new();
-    for (i, span) in records.iter().enumerate() {
-        let rec = span.bytes(data);
-        let at = out.len();
-        let kind = if i == 0 {
-            None
-        } else {
-            Some(v.accept(rec, span.offset)?)
-        };
-        match kind {
-            Some(Accepted::Tween) => {}
-            Some(Accepted::End) => {
-                crate::predict::fix_end(rec, &output_lens, &input_lens, &mut out)
-            }
-            None | Some(Accepted::Transaction) => {
-                let frame = wire::frame(rec, span.offset)?;
-                let mut meta: J = serde_json::from_slice(frame.meta)
-                    .map_err(|_| err("meta-json", "transcode"))?;
-                let obj = meta.as_object_mut().unwrap();
-                if i == 0 {
-                    obj.insert("protocol".into(), J::String("render-stream/16".into()));
-                    obj.shift_remove("client_tweens");
-                } else {
-                    obj.shift_remove("t_us");
-                }
-                let json = serde_json::to_vec(&meta).unwrap();
-                crate::predict::make_record(&mut out, &[&json], &rec[8 + frame.meta.len()..]);
-            }
-            _ => out.extend_from_slice(rec),
-        }
-        input_lens.push(rec.len());
-        output_lens.push(out.len() - at);
-    }
-    v.finish()?;
-    Ok(out)
-}
-
-/// The only /19 downgrade: retain the node float prefix and ordinary host state.
-pub fn to18_from19(data: &[u8]) -> Result<Vec<u8>, Error> {
-    use crate::validate::{validate_recording, Accepted, Options};
-    // Association and scene errors take precedence over malformed endpoint data. Validate the
-    // whole input before indexing or retaining any of its float prefix.
-    validate_recording(data, Options::new(19))?;
-    let records = wire::split_records(data, 19)?;
-    let mut out = wire::magic(18).to_vec();
-    let mut material_ids = std::collections::BTreeSet::new();
-    let mut input_lens = Vec::new();
-    let mut output_lens = Vec::new();
-    for (i, span) in records.iter().enumerate() {
-        let record = span.bytes(data);
-        let at = out.len();
-        let frame = wire::frame(record, span.offset)?;
-        let kind = if i == 0 {
-            None
-        } else if frame.meta.starts_with(b"{\"type\":\"tween\"") {
-            Some(Accepted::Tween)
-        } else if frame.meta.starts_with(b"{\"type\":\"end\"") {
-            Some(Accepted::End)
-        } else {
-            Some(Accepted::Transaction)
-        };
-        match kind {
-            Some(Accepted::End) => {
-                crate::predict::fix_end(record, &output_lens, &input_lens, &mut out)
-            }
-            None | Some(Accepted::Tween) => {
-                let frame = wire::frame(record, span.offset)?;
-                let mut meta: J = serde_json::from_slice(frame.meta)
-                    .map_err(|_| err("meta-json", "transcode"))?;
-                let mut blocks = record[8 + frame.meta.len()..].to_vec();
-                let mut keep = true;
-                if i == 0 {
-                    meta["protocol"] = J::String("render-stream/18".into());
-                } else {
-                    let events = meta["events"].as_array_mut().unwrap();
-                    // Track kind per announcement, including reuse and begin/cancel in one record.
-                    events.retain(|e| {
-                        let id = tween_id(&e["tween_id"]).unwrap();
-                        if e["op"] == "begin" {
-                            if e.get("material").is_some() {
-                                material_ids.insert(id);
-                                false
-                            } else {
-                                material_ids.remove(&id);
-                                true
-                            }
-                        } else {
-                            !material_ids.remove(&id)
-                        }
-                    });
-                    let mut count = 0usize;
-                    for e in meta["events"].as_array().unwrap() {
-                        if e["op"] == "begin" {
-                            for step in e["steps"].as_array().unwrap() {
-                                count = step["to"].as_u64().unwrap() as usize
-                                    + components(step["property"].as_str().unwrap())
-                                        .unwrap()
-                                        .len();
-                            }
-                        }
-                    }
-                    for pose in meta["poses"].as_array().unwrap() {
-                        count = pose["f"].as_u64().unwrap() as usize + 16;
-                    }
-                    if count == 0 {
-                        meta["blocks"] = J::Array(vec![]);
-                        blocks = vec![0; 4];
-                    } else {
-                        meta["blocks"][0]["count"] = J::from(count);
-                        blocks.truncate(8 + count * 4);
-                        blocks[4..8].copy_from_slice(&((count * 4) as u32).to_le_bytes());
-                    }
-                    keep = !meta["events"].as_array().unwrap().is_empty()
-                        || !meta["poses"].as_array().unwrap().is_empty();
-                }
-                if keep {
-                    let json = serde_json::to_vec(&meta).unwrap();
-                    crate::predict::make_record(&mut out, &[&json], &blocks);
-                }
-            }
-            _ => out.extend_from_slice(record),
-        }
-        input_lens.push(record.len());
-        output_lens.push(out.len() - at);
-    }
-    Ok(out)
 }

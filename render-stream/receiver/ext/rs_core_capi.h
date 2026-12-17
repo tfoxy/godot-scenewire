@@ -62,8 +62,7 @@ void rsc_set_digest_deferred(RsCore *h, int32_t on);
 // Next session: 0 inline, 1 deferred, 2 never. Returns 0 for an invalid policy.
 int32_t rsc_set_digest_policy(RsCore *h, int32_t policy);
 int32_t rsc_record_digest(RsCore *h, const uint8_t *data, size_t len, size_t offset);
-// 4 (session) or 0 (error); vt: {record, errors, kind}. `version` is the stream's wire version,
-// 6 through 19.
+// 4 (session) or 0 (error); vt: {record, errors, kind}. The wire version must be 24.
 int32_t rsc_session(RsCore *h, const uint8_t *data, size_t len, size_t offset, uint32_t version);
 // Native picking is GUI tree order only, with no drawn-order fallback. With no filters,
 // rsc_pick returns -1 and rsc_to_game returns [-1, x, y] (no native overrides yet).

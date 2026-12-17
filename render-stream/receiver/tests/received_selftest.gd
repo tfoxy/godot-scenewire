@@ -28,7 +28,7 @@ func _check(label: String, ok: Variant) -> void:
 func _run() -> void:
 	var base: String = ProjectSettings.globalize_path("res://../../.local/received-selftest")
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/draw-inline.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	var session: PackedByteArray = data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"]))
 	var saved: Dictionary = {}
 	var settings: Dictionary = {

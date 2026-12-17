@@ -169,7 +169,7 @@ func _run() -> void:
 	OS.add_logger(rid_errors)
 	var base: String = ProjectSettings.globalize_path("res://../../.local/teardown-selftest")
 	var data: PackedByteArray = FileAccess.get_file_as_bytes("res://../protocol/golden-24/scene-inline.rs24")
-	var records: Array[Dictionary] = RsWire.split_records(data, 24)["records"]
+	var records: Array[Dictionary] = RsWire.split_records(data)["records"]
 	var session: PackedByteArray = data.slice(0, 8 + RsWire.as_int(records[0]["byte_length"]))
 	var transaction := PackedByteArray()
 	var transaction_record: Dictionary = {}

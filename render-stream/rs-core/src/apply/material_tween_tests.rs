@@ -440,12 +440,12 @@ fn material_payload_wait_refusal_and_rebuild_keep_timeline() {
 }
 
 #[test]
-fn material_begin_record_decodes_at_19() {
+fn material_begin_record_decodes() {
     let data = include_bytes!("../../../protocol/golden-24/records/material-begin.record");
     crate::meta::decode_record(
         data,
         0,
-        19,
+        crate::wire::LATEST,
         &mut Default::default(),
         &mut Default::default(),
     )

@@ -188,8 +188,6 @@ pub struct Payloads<'a> {
     /// PM6a: the `particle_emits` of every transaction accepted since the last apply, in accept
     /// and list order (`Core`'s, copied at accept); empty below /12.
     pub particle_emits: &'a [ParticleEmit],
-    /// The stream's wire version: from /8 a texture payload may be a float format (D9).
-    pub version: u8,
 }
 
 /// Fallible reads finish before any planner state changes. Payload bytes stay borrowed and each
@@ -204,7 +202,7 @@ struct Prepared<'a> {
 impl Payloads<'_> {
     fn texture(&self, h: &Hash) -> Result<TexturePayload<'_>, String> {
         let bytes = self.provided.get(h).ok_or_else(|| missing(h))?;
-        payload::decode_texture_v(bytes, self.version)
+        payload::decode_texture(bytes)
             .map_err(|e| format!("resource-invalid: {} {}", h.to_hex(), e))
     }
     /// a `uastc` variant's KTX2, checked
@@ -637,7 +635,7 @@ struct Named {
     rid_params: bool,
 }
 
-fn named_of(item: &Item, version: u8) -> Named {
+fn named_of(item: &Item) -> Named {
     let mut n = Named::default();
     for c in &item.commands.list {
         if let Some(t) = c.tex() {
@@ -653,17 +651,15 @@ fn named_of(item: &Item, version: u8) -> Named {
             n.particles.push(*particles);
         }
     }
-    if version >= 5 {
-        for p in &item.instance_params {
-            if p.ty == VariantType::Rid {
-                if let ParamValue::Tex(t) = p.value {
-                    n.textures.push(t);
-                    n.rid_params = true;
-                }
+    for p in &item.instance_params {
+        if p.ty == VariantType::Rid {
+            if let ParamValue::Tex(t) = p.value {
+                n.textures.push(t);
+                n.rid_params = true;
             }
         }
-        n.material = item.material;
     }
+    n.material = item.material;
     n.textures.sort_unstable();
     n.textures.dedup();
     n.meshes.sort_unstable();
@@ -881,7 +877,6 @@ pub struct Planner {
     /// `engine.rendering_method`). With [`Planner::gl_compatibility`], the planner sets a
     /// `particles` shader's material `color` parameters as the host's shader read them.
     pub host_linear_colors: bool,
-    version: u8,
     canvases: BTreeMap<Id, CanvasM>,
     items: BTreeMap<Id, ItemM>,
     textures: BTreeMap<Id, TexM>,
@@ -993,16 +988,14 @@ impl Planner {
     }
 
     /// `begin_session()`: clear colour, canvas 1 (the viewport's own canvas), its transform and the
-    /// cull mask. `version` is the stream's (it selects the /5 and /6 fields).
+    /// cull mask.
     pub fn begin_session(
         &mut self,
         ops: &mut OpBuf,
-        version: u8,
         clear: [f32; 4],
         root_xform: [f32; 6],
         cull_mask: i64,
     ) {
-        self.version = version;
         let ops_before = ops.rs_calls;
         ops.op(Op::SetDefaultClearColor, 1);
         ops.fs(&clear);
@@ -1082,7 +1075,7 @@ impl Planner {
             self.touched.items.iter().copied().collect()
         };
         for id in ids {
-            let new = st.items.get(&id).map(|i| named_of(i, self.version));
+            let new = st.items.get(&id).map(named_of);
             let old = self.named.get(&id);
             if old == new.as_ref() {
                 continue;
@@ -1778,7 +1771,6 @@ impl Planner {
         let mut mesh_uploads = MeshUploadRows::new(self.summary_uploads);
         let mut unsupported: Vec<UnsupportedCommand> = Vec::new();
         let mut skipped_shaders: Vec<SkippedShader> = Vec::new();
-        let v5 = self.version >= 5;
 
         let s = self.sync(st);
         let mats_now = self.named_materials(st, &s);
@@ -1972,7 +1964,7 @@ impl Planner {
                         continue;
                     };
                     let hash = chosen.hash;
-                    let encoding = (self.version >= 9).then_some(chosen.encoding);
+                    let encoding = Some(chosen.encoding);
                     let resident = self.textures.get(&id);
                     // D6 (G8ku): `keep` holds any payload of the current version (a variant
                     // appearing at an equal version is not refetched); `upgrade` switches.
@@ -2438,7 +2430,7 @@ impl Planner {
 
         // 6. Setters and 7. content (clip after content), for the items to visit.
         let mut visit: BTreeSet<Id> = item_ids;
-        if v5 && !self.full_scan {
+        if !self.full_scan {
             for m in &mat_rid_changed {
                 if let Some(set) = self.mat_items.get(m) {
                     visit.extend(set.iter().copied().filter(|id| st.items.contains_key(id)));
@@ -2543,7 +2535,7 @@ impl Planner {
             ops.fs(&root.xform);
             self.root_xform = Some(root.xform);
         }
-        if v5 && !feq(&root.modulate, &self.root_modulate) {
+        if !feq(&root.modulate, &self.root_modulate) {
             if !self.sab.ignore_canvas_modulate {
                 ops.op(Op::CanvasSetModulate, 1);
                 ops.rid(RidRef::RootCanvas);
@@ -2582,7 +2574,6 @@ impl Planner {
 
     fn apply_canvas(&mut self, id: Id, wire: &Canvas, ops: &mut OpBuf, c: &mut Counters) {
         let sab_stacking = self.sab.ignore_canvas_stacking;
-        let v5 = self.version >= 5;
         let st = self.canvases.get_mut(&id).unwrap();
         let rid = st.rid;
         if wire.attached && !st.attached {
@@ -2616,7 +2607,7 @@ impl Planner {
                 st.xform = wire.xform;
             }
         }
-        if v5 && !feq(&wire.modulate, &st.modulate) {
+        if !feq(&wire.modulate, &st.modulate) {
             ops.op(Op::CanvasSetModulate, 1);
             ops.rid(rid);
             ops.fs(&wire.modulate);
@@ -4101,7 +4092,6 @@ impl Planner {
     ) {
         let wire = &st.items[&id];
         let sab = self.sab;
-        let v5 = self.version >= 5;
         let visible = wire.visible && !self.skip_readers.as_ref().is_some_and(|s| s.hidden.contains_key(&id));
         let me = self.items.get_mut(&id).unwrap();
         let rid = RidRef::Item(me.handle);
@@ -4194,88 +4184,85 @@ impl Planner {
             ops.u(repeat_index(wire.texture_repeat));
             me.texture_repeat = wire.texture_repeat;
         }
-        if v5 {
-            // _apply_item_material
-            let mut material_rid: Option<u32> = None;
-            let mut reason = "";
-            if let Some(m) = wire.material {
-                if let Some(mm) = self.materials.get(&m) {
-                    material_rid = Some(mm.handle);
-                } else if st.materials.contains_key(&m) {
-                    reason = "unsupported-material";
-                } else {
-                    reason = "unknown-material";
-                }
+        // _apply_item_material
+        let mut material_rid: Option<u32> = None;
+        let mut reason = "";
+        if let Some(m) = wire.material {
+            if let Some(mm) = self.materials.get(&m) {
+                material_rid = Some(mm.handle);
+            } else if st.materials.contains_key(&m) {
+                reason = "unsupported-material";
+            } else {
+                reason = "unknown-material";
             }
-            let instance: Vec<(Vt, ParamKey)> = wire
-                .instance_params
-                .iter()
-                .map(|p| self.param(st, p))
-                .collect();
-            let me = self.items.get_mut(&id).unwrap();
-            let wire_changed = wire.material != me.material_wire;
-            if !reason.is_empty() && wire_changed {
-                unsupported.push(UnsupportedCommand {
-                    item: id,
-                    name: "canvas_item_set_material".into(),
-                    reason,
-                });
-            }
-            me.material_wire = wire.material;
-            if material_rid != me.material_rid {
-                if !sab.ignore_material {
-                    ops.op(Op::ItemSetMaterial, 1);
-                    ops.rid(rid);
-                    ops.rid(material_rid.map(RidRef::Material).unwrap_or(RidRef::None));
-                    c.material_sets += 1;
-                }
-                me.material_rid = material_rid;
-            }
-            if wire.use_parent_material != me.use_parent_material {
-                ops.op(Op::ItemSetUseParentMaterial, 1);
+        }
+        let instance: Vec<(Vt, ParamKey)> = wire
+            .instance_params
+            .iter()
+            .map(|p| self.param(st, p))
+            .collect();
+        let me = self.items.get_mut(&id).unwrap();
+        let wire_changed = wire.material != me.material_wire;
+        if !reason.is_empty() && wire_changed {
+            unsupported.push(UnsupportedCommand {
+                item: id,
+                name: "canvas_item_set_material".into(),
+                reason,
+            });
+        }
+        me.material_wire = wire.material;
+        if material_rid != me.material_rid {
+            if !sab.ignore_material {
+                ops.op(Op::ItemSetMaterial, 1);
                 ops.rid(rid);
-                ops.b(wire.use_parent_material);
-                me.use_parent_material = wire.use_parent_material;
-                c.use_parent_material_sets += 1;
+                ops.rid(material_rid.map(RidRef::Material).unwrap_or(RidRef::None));
+                c.material_sets += 1;
             }
-            let mut wanted: BTreeSet<&str> = BTreeSet::new();
-            for (p, (variant, key)) in wire.instance_params.iter().zip(instance) {
-                wanted.insert(&p.name);
-                if let Some(entry) = me.instance_params.iter_mut().find(|x| x.0 == p.name) {
-                    if entry.1 == key {
-                        continue;
-                    }
-                    entry.1 = key;
-                } else {
-                    me.instance_params.push((p.name.clone(), key));
+            me.material_rid = material_rid;
+        }
+        if wire.use_parent_material != me.use_parent_material {
+            ops.op(Op::ItemSetUseParentMaterial, 1);
+            ops.rid(rid);
+            ops.b(wire.use_parent_material);
+            me.use_parent_material = wire.use_parent_material;
+            c.use_parent_material_sets += 1;
+        }
+        let mut wanted: BTreeSet<&str> = BTreeSet::new();
+        for (p, (variant, key)) in wire.instance_params.iter().zip(instance) {
+            wanted.insert(&p.name);
+            if let Some(entry) = me.instance_params.iter_mut().find(|x| x.0 == p.name) {
+                if entry.1 == key {
+                    continue;
                 }
-                ops.op(Op::ItemSetInstanceParam, 1);
-                ops.rid(rid);
-                ops.bytes(p.name.as_bytes());
-                ops.bytes(&variant.out);
-                c.instance_param_sets += 1;
+                entry.1 = key;
+            } else {
+                me.instance_params.push((p.name.clone(), key));
             }
-            let stale: Vec<Box<str>> = me
-                .instance_params
-                .iter()
-                .filter(|x| !wanted.contains(&*x.0))
-                .map(|x| x.0.clone())
-                .collect();
-            for name in stale {
-                ops.op(Op::ItemSetInstanceParam, 1);
-                ops.rid(rid);
-                ops.bytes(name.as_bytes());
-                ops.bytes(&[crate::vt::T_NIL]);
-                me.instance_params.retain(|x| x.0 != name);
-                c.instance_param_sets += 1;
-            }
+            ops.op(Op::ItemSetInstanceParam, 1);
+            ops.rid(rid);
+            ops.bytes(p.name.as_bytes());
+            ops.bytes(&variant.out);
+            c.instance_param_sets += 1;
+        }
+        let stale: Vec<Box<str>> = me
+            .instance_params
+            .iter()
+            .filter(|x| !wanted.contains(&*x.0))
+            .map(|x| x.0.clone())
+            .collect();
+        for name in stale {
+            ops.op(Op::ItemSetInstanceParam, 1);
+            ops.rid(rid);
+            ops.bytes(name.as_bytes());
+            ops.bytes(&[crate::vt::T_NIL]);
+            me.instance_params.retain(|x| x.0 != name);
+            c.instance_param_sets += 1;
         }
 
         // CG1 (render-stream-10.md "Receivers"): re-issue the item's back-buffer state whenever it
         // differs from what this receiver last set; its own Godot does the rest.
-        let v10 = self.version >= 10;
         let me = self.items.get_mut(&id).unwrap();
-        let group = if v10 && !sab.drop_canvas_group {
+        let group = if !sab.drop_canvas_group {
             wire.canvas_group
         } else {
             None
@@ -4302,20 +4289,16 @@ impl Planner {
             me.canvas_group = group;
             c.canvas_group_sets += 1;
         }
-        let mut copy = if v10 {
-            wire.copy_to_backbuffer.map(|r| {
-                if sab.full_backbuffer_copy {
-                    [0.0; 4]
-                } else {
-                    r
-                }
-            })
-        } else {
-            None
-        };
+        let mut copy = wire.copy_to_backbuffer.map(|rect| {
+            if sab.full_backbuffer_copy {
+                [0.0; 4]
+            } else {
+                rect
+            }
+        });
         // P3-ST's `screen-copy-per-reader` sabotage: a full-target copy on each item whose own
         // material reads the screen, only where the wire sets no copy of its own.
-        if sab.screen_copy_per_reader && v5 && copy.is_none() {
+        if sab.screen_copy_per_reader && copy.is_none() {
             let reads_screen = wire
                 .material
                 .and_then(|m| st.materials.get(&m))
@@ -4347,7 +4330,7 @@ impl Planner {
         }
 
         // P3-ST: a refused screen reader draws nothing (drawn plain it would cover what it reads).
-        let screen_skip = v5 && self.refused_screen_reader(st, id);
+        let screen_skip = self.refused_screen_reader(st, id);
         let skip_changed = screen_skip != self.items[&id].screen_skip;
         self.items.get_mut(&id).unwrap().screen_skip = screen_skip;
         let me_version = self.items[&id].content_version;
@@ -5393,7 +5376,7 @@ mod tests {
         ];
         for steps in cases {
             let mut planner = Planner::new();
-            let mut state = ResolvedState::empty(19);
+            let mut state = ResolvedState::empty(render_stream_core::wire::LATEST);
             state.particles.insert(1, emitter());
             let payloads = Payloads {
                 provided: &HashMap::new(),
@@ -5401,7 +5384,6 @@ mod tests {
                 dynamic: &DynamicMeshes::default(),
                 multimeshes: &MmStore::default(),
                 particle_emits: &[],
-                version: 19,
             };
             for &(trails, length, emitted, skipped) in *steps {
                 let e = state.particles.get_mut(&1).unwrap();

@@ -890,7 +890,7 @@ impl PayloadStore {
         verify: bool,
     ) -> Result<(), crate::wire::Error> {
         if !self.opacity_maps
-            && crate::payload::payload_kind(bytes, version) == crate::payload::PayloadKind::OpacityMap
+            && crate::payload::classify_payload(bytes) == crate::payload::PayloadKind::OpacityMap
         {
             return Ok(());
         }
@@ -997,7 +997,7 @@ pub enum Decoded {
 pub fn verify_decode(
     bytes: &[u8],
     expected: &Hash,
-    version: u8,
+    _version: u8,
     verify: bool,
 ) -> Result<Decoded, crate::wire::Error> {
     use crate::prof;
@@ -1007,7 +1007,7 @@ pub fn verify_decode(
     }
     prof::add(prof::PAYLOAD_HASH, t);
     let t = prof::start();
-    let d = decode_payload(bytes, version)?;
+    let d = decode_payload(bytes)?;
     prof::add(prof::PAYLOAD_DECODE, t);
     Ok(d)
 }
@@ -1032,23 +1032,24 @@ fn bad_payload(e: String) -> crate::wire::Error {
 }
 
 /// [`verify_decode`]'s decode by magic, of bytes whose hash was already checked.
-fn decode_payload(bytes: &[u8], version: u8) -> Result<Decoded, crate::wire::Error> {
-    use crate::payload::{decode_mesh, decode_shader, decode_texture_v, payload_kind, PayloadKind};
+fn decode_payload(bytes: &[u8]) -> Result<Decoded, crate::wire::Error> {
+    use crate::payload::{
+        classify_payload, decode_mesh, decode_shader, decode_texture, PayloadKind,
+    };
     let bad = bad_payload;
-    Ok(match payload_kind(bytes, version) {
+    Ok(match classify_payload(bytes) {
         PayloadKind::OpacityMap => {
             crate::payload::decode_opacity(bytes)?;
             Decoded::OpacityMap(bytes.to_vec())
         }
         PayloadKind::Texture => {
-            let t = decode_texture_v(bytes, version)?;
+            let t = decode_texture(bytes)?;
             Decoded::Texture(texture_pixels(
                 &t.format,
                 t.width as u32,
                 t.height as u32,
                 t.mipmaps,
                 t.data,
-                version,
             )?)
         }
         PayloadKind::Mesh => {
@@ -1081,7 +1082,7 @@ fn decode_payload(bytes: &[u8], version: u8) -> Result<Decoded, crate::wire::Err
     })
 }
 
-/// A GRT1 texture's data bytes as the store holds them: block level 0 (/9), RGBA16F for a half
+/// A GRT1 texture's data bytes as the store holds them: block level 0, RGBA16F for a half
 /// format, else straight RGBA8.
 fn texture_pixels(
     format: &str,
@@ -1089,20 +1090,11 @@ fn texture_pixels(
     height: u32,
     mipmaps: bool,
     data: &[u8],
-    version: u8,
 ) -> Result<TexturePixels, crate::wire::Error> {
     let bad = bad_payload;
-    if version < 8 && crate::payload::float_pixel_size(format).is_some() {
-        return Err(bad(format!(
-            "texture format {format} is a float format, legal at /8 only"
-        )));
-    }
-    // G8kp: a block payload (legal only at /9, decode_texture_v sized it) stays compressed.
-    let block = if version >= 9 {
-        texture_block_level0(format, width, height, data)
-    } else {
-        None
-    };
+
+    // Block payloads stay compressed.
+    let block = texture_block_level0(format, width, height, data);
     // P3-CK: a half-float payload stays half (RGBA16F), as GLES3 keeps it.
     let block = block.or_else(|| texture_rgba16f(format, width, height, data));
     let mut px = match block {
@@ -1139,7 +1131,6 @@ enum StreamSplit {
 /// content-encoded body's decoded length differs from its `Content-Length`).
 pub struct PayloadStream {
     expected: Hash,
-    version: u8,
     verify: bool,
     hasher: Option<sha2::Sha256>,
     external_digest: Option<Hash>,
@@ -1151,11 +1142,10 @@ pub struct PayloadStream {
 }
 
 impl PayloadStream {
-    pub fn new(expected: Hash, version: u8, verify: bool, size_hint: usize) -> Self {
+    pub fn new(expected: Hash, _version: u8, verify: bool, size_hint: usize) -> Self {
         use sha2::Digest;
         PayloadStream {
             expected,
-            version,
             verify,
             hasher: verify.then(sha2::Sha256::new),
             external_digest: None,
@@ -1179,7 +1169,7 @@ impl PayloadStream {
     }
 
     pub fn is_opacity_map(&self) -> bool {
-        crate::payload::payload_kind(&self.buf, self.version) == crate::payload::PayloadKind::OpacityMap
+        crate::payload::classify_payload(&self.buf) == crate::payload::PayloadKind::OpacityMap
     }
 
     pub fn expected(&self) -> &Hash {
@@ -1283,10 +1273,10 @@ impl PayloadStream {
         let total = self.total;
         let d = match self.split {
             StreamSplit::Split => {
-                let h = crate::payload::texture_header_v(&self.header, total, self.version)?;
-                Decoded::Texture(texture_pixels_owned(h, self.buf, self.version)?)
+                let h = crate::payload::texture_header(&self.header, total)?;
+                Decoded::Texture(texture_pixels_owned(h, self.buf)?)
             }
-            _ => decode_payload(&self.buf, self.version)?,
+            _ => decode_payload(&self.buf)?,
         };
         prof::add(prof::PAYLOAD_DECODE, t);
         Ok((d, total))
@@ -1298,7 +1288,6 @@ impl PayloadStream {
 fn texture_pixels_owned(
     h: crate::payload::TextureHeader,
     mut data: Vec<u8>,
-    version: u8,
 ) -> Result<TexturePixels, crate::wire::Error> {
     let level0 = h.width as usize * h.height as usize * 4;
     if h.format == "RGBA8" && !h.mipmaps && data.len() == level0 {
@@ -1322,14 +1311,7 @@ fn texture_pixels_owned(
         }
         .with_opacity());
     }
-    texture_pixels(
-        &h.format,
-        h.width as u32,
-        h.height as u32,
-        h.mipmaps,
-        &data,
-        version,
-    )
+    texture_pixels(&h.format, h.width as u32, h.height as u32, h.mipmaps, &data)
 }
 
 /// G7o2: payloads verified and decoded when they arrive (a fetch completion, between frames),
@@ -1799,20 +1781,16 @@ mod tests {
     }
 
     #[test]
-    fn a_float_payload_is_legal_at_v8_only() {
+    fn a_float_payload_decodes_to_rgba() {
         let data = f32_bytes(&[0.25, 0.5, 0.75]);
         let bytes = grt1_float("RF", 3, &data);
         let hash = crate::wire::sha256(&bytes);
-        match verify_decode(&bytes, &hash, 8, true).unwrap() {
+        match verify_decode(&bytes, &hash, crate::wire::LATEST, true).unwrap() {
             Decoded::Texture(t) => {
                 assert_eq!(t.format, "RF");
                 assert_eq!(t.rgba[..], [64, 0, 0, 255, 128, 0, 0, 255, 191, 0, 0, 255]);
             }
             _ => panic!("a texture"),
-        }
-        for v in [6u8, 7] {
-            let e = verify_decode(&bytes, &hash, v, true).unwrap_err();
-            assert_eq!(e.code, "resource-payload", "/{v}");
         }
     }
 
@@ -1989,7 +1967,7 @@ mod tests {
     }
 
     /// Malformed bodies are refused with `verify_decode`'s very code and detail: a header cut
-    /// short, a body one byte short or long, a bad meta, a float format before /8, an empty body.
+    /// short, a body one byte short or long, a bad meta, an undersized float body, an empty body.
     #[test]
     fn a_malformed_streamed_payload_is_refused_as_the_whole_one() {
         let good = grt1_any("RGBA8", 3, 2, false, &noise(24, 5));
@@ -2000,7 +1978,10 @@ mod tests {
             (good[..good.len() - 1].to_vec(), 2),
             ([good.clone(), vec![0]].concat(), 2),
             (grt1_any("RGBA8", 3, 2, false, &noise(20, 6)), 2),
-            (grt1_any("RGBAF", 1, 1, false, &noise(16, 7)), 7),
+            (
+                grt1_any("RGBAF", 1, 1, false, &noise(12, 7)),
+                crate::wire::LATEST,
+            ),
             (grt1_any("PNG", 1, 1, false, &noise(4, 8)), 2),
         ];
         let mut long_meta = good.clone();

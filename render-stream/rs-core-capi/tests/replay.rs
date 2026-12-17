@@ -286,6 +286,34 @@ fn mentions(bytes: &[u8], needle: &str) -> bool {
 }
 
 #[test]
+fn session_abi_accepts_only_current_version() {
+    use rs_core_capi::{rsc_free, rsc_new, rsc_session, rsc_vt};
+
+    let recording = std::fs::read(golden().join("inline.rs24")).unwrap();
+    let handle = rsc_new();
+    unsafe {
+        assert_eq!(
+            rsc_session(handle, recording.as_ptr(), recording.len(), 8, 24),
+            KIND_SESSION
+        );
+        for version in [11, 22, 23, 25, 280] {
+            assert_eq!(
+                rsc_session(handle, recording.as_ptr(), recording.len(), 8, version),
+                KIND_ERROR
+            );
+            let mut len = 0;
+            let result = rsc_vt(handle, &mut len);
+            let diagnostic = std::slice::from_raw_parts(result, len);
+            assert!(
+                mentions(diagnostic, "bad-magic: the receiver core"),
+                "the ABI did not reject protocol {version} before decoding the session"
+            );
+        }
+        rsc_free(handle);
+    }
+}
+
+#[test]
 fn op_table_matches_the_shim() {
     // receiver/ext/rs_core_capi.h's OP_COUNT.
     assert_eq!(rs_core_capi::ops::OP_COUNT, 93);

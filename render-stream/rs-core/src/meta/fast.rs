@@ -252,12 +252,23 @@ fn param(
     Some(())
 }
 
-fn command(c: &mut Cur, out: &mut Vec<CmdMeta>, version: u8) -> O<()> {
+// Reasons outside this subset make the fast path fall back to the general parser.
+const FAST_SESSION_UNSUPPORTED_REASONS: &[&str] = &[
+    "non-root-viewport",
+    "extra-canvas",
+    "degenerate-host-size",
+    "canvas-light",
+    "canvas-stacking-tie",
+    "canvas-repeat",
+    "canvas-follow-viewport",
+    "global-canvas-transform",
+    "snap-2d",
+];
+
+fn command(c: &mut Cur, out: &mut Vec<CmdMeta>) -> O<()> {
     c.lit(b"{\"op\":")?;
     // PM1: `add_multimesh` is an op from /11 only (the general path's unknown op below).
-    let op = Op::parse(c.str()?)
-        .filter(|&op| version >= 11 || op != Op::Multimesh)
-        .filter(|&op| version >= 12 || op != Op::Particles)?;
+    let op = Op::parse(c.str()?)?;
     let mut m = CmdMeta::new(op);
     match op {
         Op::Rect | Op::Line | Op::Circle => {
@@ -358,10 +369,7 @@ fn command(c: &mut Cur, out: &mut Vec<CmdMeta>, version: u8) -> O<()> {
             c.lit(b",\"name\":")?;
             m.name = Some(c.owned()?);
             c.lit(b",\"reason\":")?;
-            m.reason = c
-                .enum_of(UnsupportedCmdReason::ALL, UnsupportedCmdReason::as_str)
-                .filter(|&r| version >= 11 || r != UnsupportedCmdReason::UnknownMultimesh)
-                .filter(|&r| version >= 12 || r != UnsupportedCmdReason::UnknownParticles)?;
+            m.reason = c.enum_of(UnsupportedCmdReason::ALL, UnsupportedCmdReason::as_str)?;
             c.lit(b"}")?;
             out.push(m);
             return Some(());
@@ -469,15 +477,10 @@ fn texture(c: &mut Cur) -> O<Texture> {
 /// W11c: from /8 a created mesh carries `"adopted_content":null` (an adopted one is the general
 /// path's), and from /11 `"u8"` after `"f"` and a dynamic surface's null `"hash"`; the
 /// `mesh-dynamic` rules over them are the validator's, as on the general path.
-fn mesh(c: &mut Cur, version: u8) -> O<MeshMeta> {
-    let v11 = version >= 11;
+fn mesh(c: &mut Cur) -> O<MeshMeta> {
     c.lit(b"{\"id\":")?;
     let id = c.id1()?;
-    if version >= 8 {
-        c.lit(b",\"origin\":\"created\",\"adopted_content\":null,\"status\":")?;
-    } else {
-        c.lit(b",\"origin\":\"created\",\"status\":")?;
-    }
+    c.lit(b",\"origin\":\"created\",\"adopted_content\":null,\"status\":")?;
     let status = c.enum_of(EntryStatus::ALL, EntryStatus::as_str)?;
     c.lit(b",\"reason\":")?;
     let reason = if c.null() {
@@ -489,25 +492,19 @@ fn mesh(c: &mut Cur, version: u8) -> O<MeshMeta> {
     let version = c.int_ge(1)?;
     c.lit(b",\"f\":")?;
     let f = if c.null() { None } else { Some(c.uint()?) };
-    let u8_offset = if v11 {
+    let u8_offset = {
         c.lit(b",\"u8\":")?;
         if c.null() {
             None
         } else {
             Some(c.uint()?)
         }
-    } else {
-        None
     };
     c.lit(b",\"surfaces\":")?;
     let mut surfaces = Vec::new();
     c.list(|c| {
         c.lit(b"{\"hash\":")?;
-        let hash = if v11 && c.null() {
-            None
-        } else {
-            Some(c.hash()?)
-        };
+        let hash = if c.null() { None } else { Some(c.hash()?) };
         c.lit(b",\"payload_bytes\":")?;
         let payload_bytes = c.int_ge(1)?;
         c.lit(b",\"primitive\":")?;
@@ -831,18 +828,15 @@ fn particles(c: &mut Cur) -> O<ParticlesMeta> {
     })
 }
 
-pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
+pub(super) fn transaction(meta: &[u8], tx: &mut TxMeta) -> O<()> {
     tx.clear();
-    let v4 = version >= 4;
-    let v5 = version >= 5;
-    let v6 = version >= 6;
-    let v10 = version >= 10;
+
     let c = &mut Cur { s: meta, p: 0 };
     c.lit(b"{\"type\":\"transaction\",\"seq\":")?;
     tx.seq = c.int_ge(1)?;
     c.lit(b",\"frame\":")?;
     tx.frame = c.int_ge(1)?;
-    if version >= 17 && c.s[c.p..].starts_with(b",\"t_us\":") {
+    if c.s[c.p..].starts_with(b",\"t_us\":") {
         c.lit(b",\"t_us\":")?;
         tx.t_us = Some(c.int_ge(0)?.min(crate::tweens::MAX_INT + 1));
         if tx.t_us? > crate::tweens::MAX_INT {
@@ -869,7 +863,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
     c.lit(b",\"unsupported\":")?;
     // WB (/11): a patch's null `unsupported` ("as the base"); a full's is the general path's
     // `meta-schema`.
-    let unsupported_null = version >= 11 && c.null();
+    let unsupported_null = c.null();
     if unsupported_null && tx.encoding != Some(Encoding::Patch) {
         return None;
     }
@@ -882,24 +876,8 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
             c.lit(b",\"item\":")?;
             let item = if c.null() { None } else { Some(c.int()?) };
             c.lit(b",\"reason\":")?;
-            let allowed = if v6 {
-                if item.is_none() {
-                    SESSION_UNSUPPORTED_REASONS_V6
-                } else if version >= 12 {
-                    ITEM_UNSUPPORTED_REASONS_V12
-                } else if version >= 11 {
-                    ITEM_UNSUPPORTED_REASONS_V11
-                } else {
-                    ITEM_UNSUPPORTED_REASONS_V5
-                }
-            } else if v5 {
-                if item.is_none() {
-                    SESSION_UNSUPPORTED_REASONS_V5
-                } else {
-                    ITEM_UNSUPPORTED_REASONS_V5
-                }
-            } else if item.is_none() {
-                SESSION_UNSUPPORTED_REASONS
+            let allowed = if item.is_none() {
+                FAST_SESSION_UNSUPPORTED_REASONS
             } else {
                 ITEM_UNSUPPORTED_REASONS
             };
@@ -909,7 +887,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
             Some(())
         })?;
     }
-    if v4 && c.lit(b",\"unknown_items\":{\"unknown_rids\":").is_some() {
+    if c.lit(b",\"unknown_items\":{\"unknown_rids\":").is_some() {
         let unknown_rids = c.int_ge(0)?;
         c.lit(b",\"withheld_items\":")?;
         let withheld_items = c.int_ge(0)?;
@@ -935,16 +913,12 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
     ints(c, &mut tx.removed_items)?;
     c.lit(b",\"removed_textures\":")?;
     ints(c, &mut tx.removed_textures)?;
-    if v4 {
-        c.lit(b",\"removed_meshes\":")?;
-        ints(c, &mut tx.removed_meshes)?;
-    }
-    if v5 {
-        c.lit(b",\"removed_shaders\":")?;
-        ints(c, &mut tx.removed_shaders)?;
-        c.lit(b",\"removed_materials\":")?;
-        ints(c, &mut tx.removed_materials)?;
-    }
+    c.lit(b",\"removed_meshes\":")?;
+    ints(c, &mut tx.removed_meshes)?;
+    c.lit(b",\"removed_shaders\":")?;
+    ints(c, &mut tx.removed_shaders)?;
+    c.lit(b",\"removed_materials\":")?;
+    ints(c, &mut tx.removed_materials)?;
 
     c.lit(b",\"canvases\":")?;
     let (canvases, ids_buf) = (&mut tx.canvases, &mut tx.ids);
@@ -962,13 +936,11 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         };
         c.lit(b",\"attached\":")?;
         let attached = c.boolean()?;
-        let layer = if v6 {
+        let layer = {
             c.lit(b",\"layer\":")?;
             let l = c.int()?;
             c.lit(b",\"sublayer\":")?;
             Some((l, c.int()?))
-        } else {
-            None
         };
         c.lit(b",\"items\":")?;
         let items = ids(c, ids_buf)?;
@@ -1025,52 +997,45 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         let texture_filter = filter(c)?;
         c.lit(b",\"texture_repeat\":")?;
         let texture_repeat = repeat(c)?;
-        let (mut material, mut use_parent_material, mut instance_params) =
-            (None, false, Rng::default());
-        if v5 {
-            c.lit(b",\"material\":")?;
-            material = c.opt_id1()?;
-            c.lit(b",\"use_parent_material\":")?;
-            use_parent_material = c.boolean()?;
-            c.lit(b",\"instance_params\":")?;
-            let start = params.len();
-            c.list(|c| param(c, params, spare, start))?;
-            instance_params = Rng {
-                start: start as u32,
-                end: params.len() as u32,
-            };
-        }
+        c.lit(b",\"material\":")?;
+        let material = c.opt_id1()?;
+        c.lit(b",\"use_parent_material\":")?;
+        let use_parent_material = c.boolean()?;
+        c.lit(b",\"instance_params\":")?;
+        let start = params.len();
+        c.list(|c| param(c, params, spare, start))?;
+        let instance_params = Rng {
+            start: start as u32,
+            end: params.len() as u32,
+        };
         let (mut canvas_group, mut copy_to_backbuffer) = (None, None);
-        if v10 {
-            c.lit(b",\"canvas_group\":")?;
-            if !c.null() {
-                c.lit(b"{\"mode\":")?;
-                let mode = c.enum_of(CanvasGroupMode::ALL, CanvasGroupMode::as_str)?;
-                c.lit(b",\"fit_empty\":")?;
-                let fit_empty = c.boolean()?;
-                c.lit(b",\"blur_mipmaps\":")?;
-                let blur_mipmaps = c.boolean()?;
-                c.lit(b",\"f\":")?;
-                let f = c.uint()?;
-                c.lit(b"}")?;
-                canvas_group = Some(CanvasGroupMeta {
-                    mode,
-                    fit_empty,
-                    blur_mipmaps,
-                    f,
-                });
-            }
-            c.lit(b",\"copy_to_backbuffer\":")?;
-            if !c.null() {
-                c.lit(b"{\"f\":")?;
-                copy_to_backbuffer = Some(c.uint()?);
-                c.lit(b"}")?;
-            }
+        c.lit(b",\"canvas_group\":")?;
+        if !c.null() {
+            c.lit(b"{\"mode\":")?;
+            let mode = c.enum_of(CanvasGroupMode::ALL, CanvasGroupMode::as_str)?;
+            c.lit(b",\"fit_empty\":")?;
+            let fit_empty = c.boolean()?;
+            c.lit(b",\"blur_mipmaps\":")?;
+            let blur_mipmaps = c.boolean()?;
+            c.lit(b",\"f\":")?;
+            let f = c.uint()?;
+            c.lit(b"}")?;
+            canvas_group = Some(CanvasGroupMeta {
+                mode,
+                fit_empty,
+                blur_mipmaps,
+                f,
+            });
+        }
+        c.lit(b",\"copy_to_backbuffer\":")?;
+        if !c.null() {
+            c.lit(b"{\"f\":")?;
+            copy_to_backbuffer = Some(c.uint()?);
+            c.lit(b"}")?;
         }
         // UIT (render-stream-11.md "As built (UIT)"): /11's optional key, only ever `true` (any
         // other spelling falls back to the general path, which reports it).
-        let use_identity_transform =
-            version >= 11 && c.lit(b",\"use_identity_transform\":true").is_some();
+        let use_identity_transform = c.lit(b",\"use_identity_transform\":true").is_some();
         c.lit(b",\"content_version\":")?;
         let content_version = c.int()?;
         c.lit(b",\"commands\":")?;
@@ -1078,7 +1043,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
             None
         } else {
             let start = cmds.len() as u32;
-            c.list(|c| command(c, cmds, version))?;
+            c.list(|c| command(c, cmds))?;
             Some(Rng {
                 start,
                 end: cmds.len() as u32,
@@ -1118,15 +1083,15 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         textures.push(texture(c)?);
         Some(())
     })?;
-    if v4 {
+    {
         c.lit(b",\"meshes\":")?;
         let meshes = &mut tx.meshes;
         c.list(|c| {
-            meshes.push(mesh(c, version)?);
+            meshes.push(mesh(c)?);
             Some(())
         })?;
     }
-    if v5 {
+    {
         c.lit(b",\"shaders\":")?;
         let shaders = &mut tx.shaders;
         c.list(|c| {
@@ -1144,7 +1109,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
     // PM1 (render-stream-11.md "As built (PM1)" rule 1): /11's optional `multimeshes` and
     // `removed_multimeshes`, each non-empty when present (an empty list is the general path's
     // `meta-schema`).
-    if version >= 11 && c.lit(b",\"multimeshes\":").is_some() {
+    if c.lit(b",\"multimeshes\":").is_some() {
         let mms = &mut tx.multimeshes;
         c.list(|c| {
             mms.push(multimesh(c)?);
@@ -1154,7 +1119,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
             return None;
         }
     }
-    if version >= 11 && c.lit(b",\"removed_multimeshes\":").is_some() {
+    if c.lit(b",\"removed_multimeshes\":").is_some() {
         ints(c, &mut tx.removed_multimeshes)?;
         if tx.removed_multimeshes.is_empty() {
             return None;
@@ -1162,7 +1127,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
     }
     // /12 (render-stream-12.md "Transaction keys and blocks"): the optional `particles`,
     // `removed_particles` and `particle_emits`, each non-empty when present.
-    if version >= 12 && c.lit(b",\"particles\":").is_some() {
+    if c.lit(b",\"particles\":").is_some() {
         let pts = &mut tx.particles;
         c.list(|c| {
             pts.push(particles(c)?);
@@ -1172,13 +1137,13 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
             return None;
         }
     }
-    if version >= 12 && c.lit(b",\"removed_particles\":").is_some() {
+    if c.lit(b",\"removed_particles\":").is_some() {
         ints(c, &mut tx.removed_particles)?;
         if tx.removed_particles.is_empty() {
             return None;
         }
     }
-    if version >= 12 && c.lit(b",\"particle_emits\":").is_some() {
+    if c.lit(b",\"particle_emits\":").is_some() {
         let es = &mut tx.particle_emits;
         c.list(|c| {
             c.lit(b"{\"particles\":")?;
@@ -1203,12 +1168,12 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         }
     }
     // P3-TM: /10's optional `shader_time` (render-stream-10.md "Shader time").
-    if v10 && c.lit(b",\"shader_time\":{\"f\":").is_some() {
+    if c.lit(b",\"shader_time\":{\"f\":").is_some() {
         tx.shader_time_f = Some(c.int_ge(0)? as u64);
         c.lit(b"}")?;
     }
     // W13a: /13's `predict_check` (16 lowercase hex digits).
-    if version >= 13 {
+    {
         c.lit(b",\"predict_check\":\"")?;
         let end = c.p + 16;
         let hex = c.s.get(c.p..end)?;
@@ -1220,7 +1185,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         c.lit(b"\"")?;
     }
     c.lit(b",\"blocks\":[")?;
-    let n = transaction_block_count(version);
+    let n = PT_F32_BLOCK;
     for i in 0..n {
         if i > 0 {
             c.lit(b",")?;
@@ -1228,11 +1193,7 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         c.lit(b"{\"name\":\"")?;
         c.lit(TRANSACTION_BLOCK_NAMES[i].as_bytes())?;
         c.lit(b"\",\"type\":\"")?;
-        let ty = if v4 {
-            TRANSACTION_BLOCK_TYPES[i]
-        } else {
-            BlockType::F32
-        };
+        let ty = TRANSACTION_BLOCK_TYPES[i];
         c.lit(ty.as_str().as_bytes())?;
         c.lit(b"\",\"count\":")?;
         let count = c.uint()?;
@@ -1240,7 +1201,9 @@ pub(super) fn transaction(meta: &[u8], version: u8, tx: &mut TxMeta) -> O<()> {
         tx.blocks.push(BlockDesc { ty, count });
     }
     // /12: the optional tenth block `pt_f32` (type f32).
-    if version >= 12 && c.lit(b",{\"name\":\"pt_f32\",\"type\":\"f32\",\"count\":").is_some() {
+    if c.lit(b",{\"name\":\"pt_f32\",\"type\":\"f32\",\"count\":")
+        .is_some()
+    {
         let count = c.uint()?;
         c.lit(b"}")?;
         tx.blocks.push(BlockDesc {

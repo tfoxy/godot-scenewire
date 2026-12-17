@@ -2,11 +2,9 @@
 //!
 //!   rs-core-check goldens [--dir render-stream/protocol] [--only 24]
 //!                         [--sabotage skip-payload-hash|early-prune|no-predict-reset]
-//!   rs-core-check transcode --to 12|13|14|16|18 [--stale] [--zr-sabotage overrun|short-run] <in> <out>
-//!   rs-core-check transcode --roundtrip <recording.rs12>...
 //!   rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]
 //!   rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]
-//!   rs-core-check validate <recording>... [--version 2..22] [--recover]
+//!   rs-core-check validate <recording>... [--version 24] [--recover]
 //!                          [--item-meta-asked <request json>|none] [--item-meta-dump <path>]
 //!   rs-core-check apply-bench <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--cover off] [--noop off] [--tiles off] [--programs synthetic] [--max-texture-side N]
 //!   rs-core-check pick-bench <recording> --store <dir> [--seq N] [--repeats N]
@@ -25,23 +23,12 @@
 //!   rs-core-check census <recording> --store <dir> [--from S --to E --every N] [--cover] [--vertex-bounds conservative|quad]
 //!   rs-core-check motion <recording> [--store <dir>] [--why]
 //!
-//! `goldens` runs golden-24 (exits non-zero on any failing check). `transcode` (W13a,
-//! render-stream-13.md "Forms and transcode") converts a /12 recording to /13 or back, refusing an
-//! invalid input with the decoder's error code. ID3 (render-stream-14.md "Tools"): `--to 13` of a
-//! /14 recording drops its item_meta v2 columns and grant names (and the records and re-stamped
-//! rows left with nothing to say), `--to 12` of a /14 recording goes through that /13 stream, and
-//! `--to 14` re-stamps a /13 recording (magic and protocol). render-stream-15.md "Tools": `--to 14`
-//! of a /15 recording drops both hint record types and every `size_override` key
-//! ([`render_stream_core::v15::to14_from15`]); `--to 13` and `--to 12` go on through that /14 stream.
-//! render-stream-16.md "Tools": there is no transcode to or from /16; a /16 input is refused.
-//! `--stale` is the encoder sabotage
-//! `predict-stale`, `--zr-sabotage` W13r's `zr-overrun` / `zr-short-run`; `--roundtrip` checks /12 → /13 → /12 byte for byte and reports the sizes and
-//! the predicted units by order. `diff` feeds every
+//! `goldens` runs golden-24 and exits non-zero on any failure. `diff` feeds every
 //! record of every input through the validator and writes one JSONL line per record (record sha256,
 //! and per transaction its seq, the sha256 of its canonical resolved JSON and its unsupported list),
 //! the native side of `scripts/test/self-test-rs-core.ts`. `bench` times `accept` per record.
 //! `validate` prints each recording's verdict (`ok`, or its first error), one tab-separated line
-//! per file; the version comes from `--version` or the file's magic. `--recover` instead skips every
+//! per file. `--recover` instead skips every
 //! rejected record and keeps going (the validator must leave its state untouched by a failed
 //! accept), printing the rejected and accepted record counts and a digest chaining the canonical
 //! JSON of every accepted transaction: a recording with a rejected record inserted must chain like
@@ -105,14 +92,12 @@ static GLOBAL: Counting = Counting;
 fn usage() -> ExitCode {
     eprintln!(
         "usage:\n  rs-core-check goldens [--dir <protocol dir>] [--only 24] [--sabotage skip-payload-hash|early-prune|no-predict-reset]\n  \
-         rs-core-check transcode --to 12|13|14|16|18 [--stale] [--zr-sabotage overrun|short-run] <in> <out>\n  \
-         rs-core-check transcode --roundtrip <recording.rs12>...\n  \
          rs-core-check diff --inputs <inputs.json> [--out <dir>] [--dump <input>:<seq>]\n  \
          rs-core-check bench (<recording> | --inputs <inputs.json>) [--repeats N] [--digest inline|deferred|none]\n  \
          rs-core-check apply-bench <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--missing fail|skip] [--repeats N] [--samples <jsonl>] [--from N --to N] [--programs synthetic]\n  \
          rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tile-memo-stats] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]\n  \
          rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]\n  \
-         rs-core-check validate <recording>... [--version 2..22] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
+         rs-core-check validate <recording>... [--version 24] [--item-meta-asked <json>|none] [--item-meta-dump <path>]\n  \
          rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]\n  \
          rs-core-check client-diff <recording>... [--store <dir>] [--sabotage ph2-skip-body-digest|ph2-skip-dep-texture|ph2-park-stale|ph2-skip-material-textures]\n  \
          rs-core-check draw-skip-diff <recording>... [--store <dir>] [--every N] [--sabotage ph3-drop-pending]\n  \
@@ -141,8 +126,6 @@ impl Args {
                 if let Some((k, v)) = name.split_once('=') {
                     flags.push((k.to_string(), v.to_string()));
                 } else if name == "recover"
-                    || name == "stale"
-                    || name == "roundtrip"
                     || name == "baseline"
                     || name == "why"
                     || name == "tile-memo-stats"
@@ -209,7 +192,6 @@ fn main() -> ExitCode {
         "motion" => cmd_motion(&args),
         "validate" => cmd_validate(&args),
         "live-decode" => cmd_live_decode(&args),
-        "transcode" => cmd_transcode(&args),
         _ => usage(),
     }
 }
@@ -380,7 +362,7 @@ fn cmd_diff(args: &Args) -> ExitCode {
         };
         let Some(version) = wire::version_of_magic(&data) else {
             eprintln!(
-                "rs-core-check diff: {}: not a render-stream/2..17 recording",
+                "rs-core-check diff: {}: not a render-stream/24 recording",
                 input.recording.display()
             );
             failed = true;
@@ -483,7 +465,7 @@ fn bench_one(
     digest: DigestPolicy,
 ) -> Result<(), wire::Error> {
     let version = wire::version_of_magic(data)
-        .ok_or_else(|| wire::Error::new("bad-magic", "not a render-stream/2..17 recording"))?;
+        .ok_or_else(|| wire::Error::new("bad-magic", "not a render-stream/24 recording"))?;
     let records = wire::split_records(data, version)?;
     let first = records
         .first()
@@ -601,143 +583,13 @@ fn cmd_bench(args: &Args) -> ExitCode {
     }
 }
 
-/// `transcode` (W13a): /12 <-> /13, or `--roundtrip` over /12 recordings; ID3: /14 -> /13 (and
-/// through it /12), /13 -> /14; /15 -> /14 (and through it /13, /12).
-fn cmd_transcode(args: &Args) -> ExitCode {
-    use render_stream_core::predict;
-    if args.get("roundtrip").is_some() {
-        if args.positional.is_empty() {
-            return usage();
-        }
-        let mut failed = false;
-        println!("file\tbytes12\tbytes13\tratio\ttransactions\traw\tfirst\tsecond\troundtrip");
-        for path in &args.positional {
-            let run = || -> Result<(usize, usize, usize, [usize; 3], bool), wire::Error> {
-                let d12 = std::fs::read(path)
-                    .map_err(|e| wire::Error::new("io-error", e.to_string()))?;
-                let mut trace = Vec::new();
-                let d13 = predict::to13(&d12, false, Some(&mut trace))?;
-                let back = predict::to12(&d13, false)?;
-                Ok((d12.len(), d13.len(), trace.len(), predict::order_counts(&trace), back == d12))
-            };
-            match run() {
-                Ok((b12, b13, txs, [o0, o1, o2], same)) => {
-                    failed |= !same;
-                    println!(
-                        "{path}\t{b12}\t{b13}\t{:.4}\t{txs}\t{o0}\t{o1}\t{o2}\t{}",
-                        b13 as f64 / b12.max(1) as f64,
-                        if same { "identical" } else { "DIFFERS" }
-                    );
-                }
-                Err(e) => {
-                    failed = true;
-                    println!("{path}\t{}\t{}", e.code, e.detail);
-                }
-            }
-        }
-        return if failed {
-            ExitCode::FAILURE
-        } else {
-            ExitCode::SUCCESS
-        };
-    }
-    let to = match args.get("to") {
-        Some("12") => 12u8,
-        Some("13") => 13u8,
-        Some("14") => 14u8,
-        Some("16") => 16u8,
-        Some("18") => 18u8,
-        _ => return usage(),
-    };
-    let [input, output] = args.positional.as_slice() else {
-        return usage();
-    };
-    let data = match std::fs::read(input) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("rs-core-check transcode: {input}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let zr = match args.get("zr-sabotage") {
-        None => predict::ZrSabotage::None,
-        Some("overrun") => predict::ZrSabotage::Overrun,
-        Some("short-run") => predict::ZrSabotage::ShortRun,
-        Some(_) => return usage(),
-    };
-    use render_stream_core::item_meta;
-    // render-stream-16.md "Tools": /16 has one client, which speaks only /16.
-    if wire::version_of_magic(&data) == Some(16) {
-        eprintln!(
-            "rs-core-check transcode: {input}: a render-stream/16 recording: there is no transcode to or from /16 (render-stream-16.md \"Tools\")"
-        );
-        return ExitCode::FAILURE;
-    }
-    // render-stream-15.md "Tools": a /15 input goes through its /14 stream (hint records and
-    // size_override keys dropped), then on as a /14 input.
-    let from15 = wire::version_of_magic(&data) == Some(15);
-    let from14 = wire::version_of_magic(&data) == Some(14);
-    let got = if wire::version_of_magic(&data) == Some(19) {
-        if to == 18 {
-            render_stream_core::tweens::to18_from19(&data)
-        } else {
-            Err(wire::Error::new(
-                "bad-magic",
-                "the /19 transcode target is /18",
-            ))
-        }
-    } else if to == 18 {
-        Err(wire::Error::new(
-            "bad-magic",
-            "the /18 transcode source is /19",
-        ))
-    } else if to == 16 && wire::version_of_magic(&data) == Some(17) {
-        render_stream_core::tweens::to16(&data)
-    } else if to == 16 || wire::version_of_magic(&data) == Some(17) {
-        Err(wire::Error::new("bad-magic", "the /17 transcode target is /16"))
-    } else if from15 {
-        render_stream_core::v15::to14_from15(&data).and_then(|d14| match to {
-            14 => Ok(d14),
-            13 => item_meta::to13_from14(&d14),
-            _ => item_meta::to13_from14(&d14).and_then(|d| predict::to12(&d, false)),
-        })
-    } else {
-        match to {
-            14 => render_stream_core::validate::validate_recording(&data, Options::new(13))
-                .and_then(|()| item_meta::to14_from13(&data)),
-            13 if from14 => item_meta::to13_from14(&data),
-            13 => predict::to13_with(&data, args.get("stale").is_some(), zr, None),
-            _ if from14 => item_meta::to13_from14(&data).and_then(|d| predict::to12(&d, false)),
-            _ => predict::to12(&data, false),
-        }
-    };
-    match got {
-        Ok(out) => {
-            if let Err(e) = std::fs::write(output, &out) {
-                eprintln!("rs-core-check transcode: {output}: {e}");
-                return ExitCode::FAILURE;
-            }
-            println!(
-                "{input}\t{}\t{output}\t{}\t{:.4}",
-                data.len(),
-                out.len(),
-                out.len() as f64 / data.len().max(1) as f64
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            println!("{input}\t{}\t{}", e.code, e.detail);
-            ExitCode::FAILURE
-        }
-    }
-}
-
 fn cmd_validate(args: &Args) -> ExitCode {
-    let forced = match args.get("version").map(|v| v.parse::<u8>()) {
-        None => None,
-        Some(Ok(v)) if (2..=wire::LATEST).contains(&v) => Some(v),
-        Some(_) => return usage(),
-    };
+    if args
+        .get("version")
+        .is_some_and(|v| v.parse::<u8>() != Ok(wire::LATEST))
+    {
+        return usage();
+    }
     if args.positional.is_empty() {
         return usage();
     }
@@ -770,11 +622,8 @@ fn cmd_validate(args: &Args) -> ExitCode {
                 continue;
             }
         };
-        let version = forced
-            .or_else(|| wire::version_of_magic(&data))
-            .unwrap_or(6);
         if args.get("recover").is_some() {
-            match recover_chain(&data, version) {
+            match recover_chain(&data) {
                 Ok((rejected, accepted, chain)) => {
                     println!("{path}\trecover\t{rejected}\t{accepted}\t{chain}")
                 }
@@ -787,7 +636,7 @@ fn cmd_validate(args: &Args) -> ExitCode {
         }
         let opts = Options {
             item_meta: ask.clone(),
-            ..Options::new(version)
+            ..Options::new(wire::LATEST)
         };
         let verdict = match dump {
             None => render_stream_core::validate::validate_recording(&data, opts),
@@ -850,12 +699,12 @@ fn validate_with_item_meta_dump(data: &[u8], opts: Options) -> (Result<(), wire:
 }
 
 /// `validate --recover`: (rejected records, accepted records, chained state digest).
-fn recover_chain(data: &[u8], version: u8) -> Result<(usize, usize, String), wire::Error> {
-    let records = wire::split_records(data, version)?;
+fn recover_chain(data: &[u8]) -> Result<(usize, usize, String), wire::Error> {
+    let records = wire::split_records(data, wire::LATEST)?;
     let first = records
         .first()
         .ok_or_else(|| wire::Error::new("missing-session", "no records"))?;
-    let mut v = Validator::new(first.bytes(data), first.offset, Options::new(version))?;
+    let mut v = Validator::new(first.bytes(data), first.offset, Options::new(wire::LATEST))?;
     let (mut rejected, mut accepted) = (0usize, 0usize);
     let mut chain: Vec<u8> = Vec::new();
     let mut buf = Vec::new();

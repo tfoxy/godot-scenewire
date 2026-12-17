@@ -1,25 +1,15 @@
-//! render-stream/13's predicted blocks (render-stream-13.md "As built (W13a): the wire"; the
-//! reference codec is the fixture generator).
+//! The predictor codes `mesh_u8`, `mesh_f32` and `mm_f32` as residuals against the two
+//! previous transactions, with history reset by a full transaction. The residual bytes travel
+//! as zero runs and expand into [`Scratch`] before [`unpredict_record`] reconstructs the blocks.
 //!
-//! /13 is /12 plus the magic `GRSD`, a `predict_check` transaction key and three predicted blocks:
-//! `mesh_u8`, `mesh_f32` and `mm_f32` travel as residuals against the stream's two previous
-//! transactions (H1 = R(T−1), H2 = R(T−2), reset by a full). This module holds both ends: the
-//! prediction state R and its [`History`], the block coder ([`code_blocks`], forward or inverse),
-//! the per-record un-predictor the validator calls ([`unpredict_record`]) and the /12 ↔ /13
-//! transcoders ([`to13`], [`to12`]).
-//!
-//! W13r ("As built (W13r)"): each predicted block travels as zero runs over its coded bytes
-//! ([`zr_encode`], [`zr_decode`]: `zr-length`, `zr-noncanonical`), expanded into
-//! [`Scratch`] before the un-predict reads it.
-//!
-//! The history keeps each unit's last two writes ([`History`]): advancing touches only the units a
-//! transaction carries or drops, and each write reuses the storage of the one it supersedes.
+//! [`History`] keeps each unit's last two writes. Advancing touches only the units a transaction
+//! carries or drops, and each write reuses the storage of the one it supersedes.
 
 use crate::coding::Xxh64;
-use crate::meta::{self, DecodeBufs, Decoded, MeshMeta, TxMeta};
+use crate::meta::{MeshMeta, TxMeta};
 use crate::state::{EntryStatus, Id, Primitive};
-use crate::validate::{IdHasher, Options, Validator};
-use crate::wire::{self, BlockRange, Error, MAGIC_LEN};
+use crate::validate::IdHasher;
+use crate::wire::{self, BlockRange, Error};
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 
@@ -30,14 +20,11 @@ pub const MESH_F32: usize = 4;
 pub const MESH_U8: usize = 7;
 pub const MM_F32: usize = 8;
 
-/// The `predict_check` key as it sits in a canonical /13 transaction meta, right before
+/// The `predict_check` key as it sits in a canonical transaction meta, right before
 /// `,"blocks":[`: `,"predict_check":"` + 16 lowercase hex digits + `"`.
 pub const CHECK_KEY: &[u8] = b",\"predict_check\":\"";
 pub const CHECK_BYTES: usize = 18 + 16 + 1;
 pub const BLOCKS_MARK: &[u8] = b",\"blocks\":[";
-
-const PROTOCOL_12: &[u8] = b"\"protocol\":\"render-stream/12\"";
-const PROTOCOL_13: &[u8] = b"\"protocol\":\"render-stream/13\"";
 
 type Shape = (Primitive, i64, i64, i64);
 
@@ -722,6 +709,7 @@ pub fn zr_encode(c: &[u8], sabotage: ZrSabotage, out: &mut Vec<u8>) {
 }
 
 /// The canonical tokens of `c` with `sabotage` applied when it changes them: `(tokens, acted)`.
+#[cfg(test)]
 fn zr_encode_sabotaged(c: &[u8], sabotage: ZrSabotage, out: &mut Vec<u8>) -> bool {
     let at = out.len();
     zr_encode(c, ZrSabotage::None, out);
@@ -2459,6 +2447,7 @@ fn blocks_mark(meta: &[u8]) -> Option<usize> {
 }
 
 /// A record with meta `meta` and the body (block count and blocks) `body`.
+#[cfg(test)]
 pub(crate) fn make_record(out: &mut Vec<u8>, meta_parts: &[&[u8]], body: &[u8]) {
     let meta_len: usize = meta_parts.iter().map(|p| p.len()).sum();
     out.extend_from_slice(&((4 + meta_len + body.len()) as u32).to_le_bytes());
@@ -2588,10 +2577,10 @@ pub fn unpredict_record(
     Ok((declared, computed))
 }
 
-/// The /13 record of the /12 transaction `record` (predicted against (H1, H2), then its
-/// predicted blocks as zero runs; `zr` a W13r writer sabotage, acting on the first block it
-/// changes).
-pub fn predict_record(
+/// Encodes a synthetic transaction against (H1, H2) and fills its prediction check.
+/// Optional zero-run sabotage affects the first block it changes.
+#[cfg(test)]
+pub(crate) fn predict_record(
     record: &[u8],
     tx: &TxMeta,
     blocks: &[BlockRange],
@@ -2604,7 +2593,9 @@ pub fn predict_record(
 ) {
     let meta_len = wire::le_u32(record, 4) as usize;
     let meta = &record[8..8 + meta_len];
-    let i = blocks_mark(meta).expect("a transaction meta has \"blocks\"");
+    let end = blocks_mark(meta).expect("a transaction meta has \"blocks\"") - 1;
+    let start = end - 16;
+    assert!(meta[..start].ends_with(CHECK_KEY));
     let src = blocks_of(record, blocks);
     let hex = check_hex(check(src));
     let mut coded = std::mem::take(&mut sc.coded);
@@ -2623,12 +2614,9 @@ pub fn predict_record(
     }
     let at = out.len();
     out.extend_from_slice(&[0; 8]);
-    out.extend_from_slice(&meta[..i]);
-    out.extend_from_slice(CHECK_KEY);
+    out.extend_from_slice(&meta[..start]);
     out.extend_from_slice(hex.as_bytes());
-    out.push(b'"');
-    out.extend_from_slice(&meta[i..]);
-    let new_meta_len = out.len() - at - 8;
+    out.extend_from_slice(&meta[end..]);
     let body = 8 + meta_len;
     out.extend_from_slice(&record[body..body + 4]);
     let mut sabotage = zr;
@@ -2648,31 +2636,12 @@ pub fn predict_record(
     }
     let rl = (out.len() - at - 4) as u32;
     out[at..at + 4].copy_from_slice(&rl.to_le_bytes());
-    out[at + 4..at + 8].copy_from_slice(&(new_meta_len as u32).to_le_bytes());
+    out[at + 4..at + 8].copy_from_slice(&(meta_len as u32).to_le_bytes());
     sc.coded = coded;
 }
 
-// --------------------------------------------------------------------------- transcode
-
-/// A session record with its `protocol` swapped (`from` → `to`, first occurrence).
-pub(crate) fn swap_protocol(record: &[u8], from: &[u8], to: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
-    let meta_len = wire::le_u32(record, 4) as usize;
-    let meta = &record[8..8 + meta_len];
-    let Some(i) = meta.windows(from.len()).position(|w| w == from) else {
-        return Err(Error::new(
-            "meta-schema",
-            "the session record's protocol is not the input version's",
-        ));
-    };
-    make_record(
-        out,
-        &[&meta[..i], to, &meta[i + from.len()..]],
-        &record[8 + meta_len..],
-    );
-    Ok(())
-}
-
 /// Replaces the canonical integer after `key` in `meta` (first occurrence) by `f(old)`.
+#[cfg(test)]
 fn edit_int(meta: &[u8], key: &[u8], f: impl FnOnce(i64) -> Option<i64>) -> Vec<u8> {
     let Some(i) = meta.windows(key.len()).position(|w| w == key) else {
         return meta.to_vec();
@@ -2702,6 +2671,7 @@ fn edit_int(meta: &[u8], key: &[u8], f: impl FnOnce(i64) -> Option<i64>) -> Vec<
 
 /// `_fix_end`: `stats.bytes_total` moves by the size change; `stats.max_record_bytes` becomes
 /// the output's own maximum when the input's was its own.
+#[cfg(test)]
 pub(crate) fn fix_end(record: &[u8], out_lens: &[usize], in_lens: &[usize], out: &mut Vec<u8>) {
     let meta_len = wire::le_u32(record, 4) as usize;
     let meta = &record[8..8 + meta_len];
@@ -2716,134 +2686,6 @@ pub(crate) fn fix_end(record: &[u8], out_lens: &[usize], in_lens: &[usize], out:
         }
     });
     make_record(out, &[&meta], &record[8 + meta_len..]);
-}
-
-/// Per-transaction units a transcode predicted.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TxTrace {
-    pub seq: i64,
-    pub units: Vec<Unit>,
-}
-
-/// `to13`: transcodes a /12 recording to /13 (the encoder). The input is validated first (its
-/// first error is returned). `stale` is the encoder sabotage `predict-stale`.
-pub fn to13(
-    data12: &[u8],
-    stale: bool,
-    trace: Option<&mut Vec<TxTrace>>,
-) -> Result<Vec<u8>, Error> {
-    to13_with(data12, stale, ZrSabotage::None, trace)
-}
-
-/// [`to13`] with a W13r writer sabotage (`zr-overrun`, `zr-short-run`) on every transaction.
-pub fn to13_with(
-    data12: &[u8],
-    stale: bool,
-    zr: ZrSabotage,
-    mut trace: Option<&mut Vec<TxTrace>>,
-) -> Result<Vec<u8>, Error> {
-    crate::validate::validate_recording(data12, Options::new(12))?;
-    let spans = wire::split_records(data12, 12)?;
-    let mut out = wire::magic(13).to_vec();
-    out.reserve(data12.len() + 64 * spans.len());
-    let (mut in_lens, mut out_lens) = (Vec::new(), Vec::new());
-    let mut hist = History::default();
-    let mut sc = Scratch::default();
-    let mut bufs = DecodeBufs::default();
-    let mut tx = TxMeta::default();
-    for span in &spans {
-        let rec = span.bytes(data12);
-        let at = out.len();
-        match meta::decode_record(rec, span.offset, 12, &mut bufs, &mut tx)? {
-            Decoded::Session(_) => swap_protocol(rec, PROTOCOL_12, PROTOCOL_13, &mut out)?,
-            Decoded::Transaction => {
-                let (h1, h2) = hist.refs(tx.is_full(), stale, false);
-                let mut units = Vec::new();
-                predict_record(
-                    rec,
-                    &tx,
-                    &bufs.blocks,
-                    h1,
-                    h2,
-                    &mut sc,
-                    trace.is_some().then_some(&mut units),
-                    zr,
-                    &mut out,
-                );
-                if let Some(t) = trace.as_deref_mut() {
-                    t.push(TxTrace { seq: tx.seq, units });
-                }
-                hist.accept(&tx, blocks_of(rec, &bufs.blocks), false, &mut sc);
-            }
-            Decoded::End(_) => fix_end(rec, &out_lens, &in_lens, &mut out),
-            Decoded::Resource(_) => out.extend_from_slice(rec),
-            // A /12 decode never yields an item_meta record (an unknown type below /13).
-            Decoded::Tween(_) | Decoded::Flipbook(_) => unreachable!("client animation record at /12"),
-            Decoded::ItemMeta(_) => unreachable!("item_meta at /12"),
-            // Nor a hint record (an unknown type below /15).
-            Decoded::ResourceHint(_) | Decoded::ResourceUnhint(_) | Decoded::LoadingPreview(_) => {
-                unreachable!("resource hints at /12")
-            }
-        }
-        out_lens.push(out.len() - at);
-        in_lens.push(rec.len());
-    }
-    Ok(out)
-}
-
-/// `to12`: transcodes a /13 recording to /12 (the decoder: the validator's
-/// [`Validator::plain_record`]). The input is validated as it goes (its first error is returned).
-/// `no_reset` is the decoder sabotage `no-predict-reset`.
-pub fn to12(data13: &[u8], no_reset: bool) -> Result<Vec<u8>, Error> {
-    let spans = wire::split_records(data13, 13)?;
-    let first = spans
-        .first()
-        .ok_or_else(|| Error::new("missing-session", "the recording has no records"))?;
-    let opts = Options {
-        no_predict_reset: no_reset,
-        ..Options::new(13)
-    };
-    let mut v = Validator::new(first.bytes(data13), first.offset, opts)?;
-    let mut out = wire::magic(12).to_vec();
-    out.reserve(data13.len());
-    swap_protocol(first.bytes(data13), PROTOCOL_13, PROTOCOL_12, &mut out)?;
-    let mut out_lens = vec![out.len() - MAGIC_LEN];
-    let mut in_lens = vec![first.bytes(data13).len()];
-    for span in &spans[1..] {
-        let rec = span.bytes(data13);
-        let at = out.len();
-        match v.accept(rec, span.offset)? {
-            crate::validate::Accepted::Transaction => {
-                out.extend_from_slice(v.plain_record().expect("a /13 transaction's plain record"))
-            }
-            crate::validate::Accepted::End => fix_end(rec, &out_lens, &in_lens, &mut out),
-            crate::validate::Accepted::Resource { .. } => out.extend_from_slice(rec),
-            // TAG1: /12 has no item_meta record; dropped, and the end record's bytes_total and
-            // max_record_bytes follow (`fix_end` over the output's record lengths).
-            crate::validate::Accepted::Tween | crate::validate::Accepted::Flipbook => {
-                unreachable!("client animation record at /13")
-            }
-            crate::validate::Accepted::ItemMeta => {}
-            // A /13 stream has no hint records (unknown types below /15).
-            crate::validate::Accepted::ResourceHint { .. }
-            | crate::validate::Accepted::ResourceUnhint { .. } | crate::validate::Accepted::LoadingPreview { .. } => unreachable!("hints at /13"),
-        }
-        out_lens.push(out.len() - at);
-        in_lens.push(rec.len());
-    }
-    v.finish()?;
-    Ok(out)
-}
-
-/// Units by order (raw, first, second) over a trace.
-pub fn order_counts(trace: &[TxTrace]) -> [usize; 3] {
-    let mut c = [0usize; 3];
-    for t in trace {
-        for u in &t.units {
-            c[u.order as usize] += 1;
-        }
-    }
-    c
 }
 
 #[cfg(test)]

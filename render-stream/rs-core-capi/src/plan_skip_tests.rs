@@ -28,7 +28,7 @@ fn apply(p: &mut Planner, st: &ResolvedState, touched: &[Id]) -> OpBuf {
     if p.items.is_empty() { p.touched.items.extend(st.items.keys()); p.touched.canvases.insert(1); }
     let payloads = Payloads { provided: &HashMap::new(), library: &HashMap::new(),
         dynamic: &DynamicMeshes::default(), multimeshes: &MmStore::default(),
-        particle_emits: &[], version: 6 };
+        particle_emits: &[] };
     let mut ops = OpBuf::default();
     p.apply(st, &payloads, &mut ops, &mut Vt::default()).unwrap();
     ops
@@ -276,7 +276,7 @@ fn unrelated_dynamic_mesh_does_not_reclaim_a_hidden_reader() {
     let provided = HashMap::new(); let library = HashMap::new();
     let dynamic = DynamicMeshes::default(); let mm = MmStore::default();
     let payloads = Payloads { provided: &provided, library: &library, dynamic: &dynamic,
-        multimeshes: &mm, particle_emits: &[], version: 19 };
+        multimeshes: &mm, particle_emits: &[] };
     let vertex: Vec<u8> = [[0.0f32, 0.0], [64.0, 0.0], [0.0, 32.0],
         [64.0, 0.0], [64.0, 32.0], [0.0, 32.0]].into_iter()
         .flatten().flat_map(f32::to_le_bytes).collect();
@@ -328,7 +328,7 @@ fn opacity_is_built_once_per_hash_even_when_the_occluder_is_invalidated() {
     let provided = HashMap::from([(h, body)]); let library = HashMap::new();
     let dynamic = DynamicMeshes::default(); let mm = MmStore::default();
     let payloads = Payloads { provided: &provided, library: &library, dynamic: &dynamic,
-        multimeshes: &mm, particle_emits: &[], version: 19 };
+        multimeshes: &mm, particle_emits: &[] };
     let hashes = |id| (id == 5).then_some(h);
     let mut skip = crate::skip_readers::SkipReaders::default();
     skip.update(&st, &Touched::default(), true, &payloads, &hashes, &|_| None,
@@ -461,7 +461,7 @@ fn animated_noncovering_mesh_backs_off_but_current_cover_reproves_now() {
     let provided = HashMap::new(); let library = HashMap::new();
     let dynamic = DynamicMeshes::default(); let mm = MmStore::default();
     let payloads = Payloads { provided: &provided, library: &library, dynamic: &dynamic,
-        multimeshes: &mm, particle_emits: &[], version: 19 };
+        multimeshes: &mm, particle_emits: &[] };
     let vertex: Vec<u8> = [[0.0f32, 0.0], [64.0, 0.0], [0.0, 32.0],
         [64.0, 0.0], [64.0, 32.0], [0.0, 32.0]].into_iter()
         .flatten().flat_map(f32::to_le_bytes).collect();

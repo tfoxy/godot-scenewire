@@ -592,7 +592,7 @@ impl SkipReaders {
             if let Some(h) = hashes(*tex) {
                 if let std::collections::hash_map::Entry::Vacant(slot) = self.opacity.entry(h) {
                     if let Some(bytes) = payloads.provided.get(&h) {
-                        let table = render_stream_core::payload::decode_texture_v(bytes, payloads.version)
+                        let table = render_stream_core::payload::decode_texture(bytes)
                             .ok().filter(|t| t.format == "RGBA8")
                             .map(|t| {
                                 #[cfg(test)]
@@ -723,7 +723,7 @@ mod local_tests {
         let dynamic = render_stream_core::apply::dynamic::DynamicMeshes::default();
         let mm = crate::mm::MmStore::default();
         let payloads = Payloads { provided: &provided, library: &library, dynamic: &dynamic,
-            multimeshes: &mm, particle_emits: &[], version: 19 };
+            multimeshes: &mm, particle_emits: &[] };
         skip.update(st, touched, full, &payloads, &|_| None, &|_| None,
             [0, 0, 64, 32], u32::MAX);
     }

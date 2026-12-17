@@ -507,7 +507,7 @@ fn params(w: &mut W, ps: &[Param]) {
     w.raw("]");
 }
 
-fn canvas(w: &mut W, c: &Canvas, v: u8) {
+fn canvas(w: &mut W, c: &Canvas) {
     w.raw("{");
     w.key("id");
     w.int(c.id as i64);
@@ -520,29 +520,25 @@ fn canvas(w: &mut W, c: &Canvas, v: u8) {
     w.raw(",");
     w.key("attached");
     w.bool(c.attached);
-    if v >= 6 {
-        w.raw(",");
-        w.key("layer");
-        w.int(c.layer);
-        w.raw(",");
-        w.key("sublayer");
-        w.int(c.sublayer);
-    }
+    w.raw(",");
+    w.key("layer");
+    w.int(c.layer);
+    w.raw(",");
+    w.key("sublayer");
+    w.int(c.sublayer);
     w.raw(",");
     w.key("items");
     w.ids(&c.items);
     w.raw(",");
     w.key("xform");
     w.floats(&c.xform);
-    if v >= 5 {
-        w.raw(",");
-        w.key("modulate");
-        w.floats(&c.modulate);
-    }
+    w.raw(",");
+    w.key("modulate");
+    w.floats(&c.modulate);
     w.raw("}");
 }
 
-fn item(w: &mut W, it: &Item, v: u8) {
+fn item(w: &mut W, it: &Item) {
     w.raw("{");
     w.key("id");
     w.int(it.id as i64);
@@ -594,52 +590,48 @@ fn item(w: &mut W, it: &Item, v: u8) {
     w.raw(",");
     w.key("texture_repeat");
     w.str(it.texture_repeat.as_str());
-    if v >= 5 {
-        w.raw(",");
-        w.key("material");
-        w.opt_id(it.material);
-        w.raw(",");
-        w.key("use_parent_material");
-        w.bool(it.use_parent_material);
-        w.raw(",");
-        w.key("instance_params");
-        params(w, &it.instance_params);
-    }
-    if v >= 10 {
-        // render-stream-10.md "Decoded and resolved forms": the floats inline, no `f`.
-        w.raw(",");
-        w.key("canvas_group");
-        match &it.canvas_group {
-            None => w.raw("null"),
-            Some(g) => {
-                w.raw("{");
-                w.key("mode");
-                w.str(g.mode.as_str());
-                w.raw(",");
-                w.key("clear_margin");
-                w.f32(g.clear_margin);
-                w.raw(",");
-                w.key("fit_empty");
-                w.bool(g.fit_empty);
-                w.raw(",");
-                w.key("fit_margin");
-                w.f32(g.fit_margin);
-                w.raw(",");
-                w.key("blur_mipmaps");
-                w.bool(g.blur_mipmaps);
-                w.raw("}");
-            }
+    w.raw(",");
+    w.key("material");
+    w.opt_id(it.material);
+    w.raw(",");
+    w.key("use_parent_material");
+    w.bool(it.use_parent_material);
+    w.raw(",");
+    w.key("instance_params");
+    params(w, &it.instance_params);
+    // render-stream-10.md "Decoded and resolved forms": the floats inline, no `f`.
+    w.raw(",");
+    w.key("canvas_group");
+    match &it.canvas_group {
+        None => w.raw("null"),
+        Some(g) => {
+            w.raw("{");
+            w.key("mode");
+            w.str(g.mode.as_str());
+            w.raw(",");
+            w.key("clear_margin");
+            w.f32(g.clear_margin);
+            w.raw(",");
+            w.key("fit_empty");
+            w.bool(g.fit_empty);
+            w.raw(",");
+            w.key("fit_margin");
+            w.f32(g.fit_margin);
+            w.raw(",");
+            w.key("blur_mipmaps");
+            w.bool(g.blur_mipmaps);
+            w.raw("}");
         }
-        w.raw(",");
-        w.key("copy_to_backbuffer");
-        match &it.copy_to_backbuffer {
-            None => w.raw("null"),
-            Some(rect) => {
-                w.raw("{");
-                w.key("rect");
-                w.floats(rect);
-                w.raw("}");
-            }
+    }
+    w.raw(",");
+    w.key("copy_to_backbuffer");
+    match &it.copy_to_backbuffer {
+        None => w.raw("null"),
+        Some(rect) => {
+            w.raw("{");
+            w.key("rect");
+            w.floats(rect);
+            w.raw("}");
         }
     }
     if it.use_identity_transform {
@@ -677,11 +669,7 @@ fn item(w: &mut W, it: &Item, v: u8) {
 
 /// The table entries' `origin` (and, at /8, `adopted_content`), right after `id`: "created" below
 /// /8, the entry's own origin from /8 (render-stream-8.md "Resource tables").
-fn table_origin(w: &mut W, origin: Origin, adopted: Option<Option<AdoptedContent>>, v: u8) {
-    if v < 8 {
-        w.raw(",\"origin\":\"created\",");
-        return;
-    }
+fn table_origin(w: &mut W, origin: Origin, adopted: Option<Option<AdoptedContent>>) {
     w.raw(",\"origin\":\"");
     w.raw(origin.as_str());
     w.raw("\",");
@@ -692,11 +680,11 @@ fn table_origin(w: &mut W, origin: Origin, adopted: Option<Option<AdoptedContent
     }
 }
 
-fn texture(w: &mut W, t: &Texture, v: u8) {
+fn texture(w: &mut W, t: &Texture) {
     w.raw("{");
     w.key("id");
     w.int(t.id as i64);
-    table_origin(w, t.origin, Some(t.adopted_content), v);
+    table_origin(w, t.origin, Some(t.adopted_content));
     w.key("kind");
     w.str(t.kind.as_str());
     w.raw(",");
@@ -715,11 +703,9 @@ fn texture(w: &mut W, t: &Texture, v: u8) {
     w.key("format");
     w.opt_str(t.format.as_deref());
     w.raw(",");
-    if v >= 8 {
-        w.key("source_format");
-        w.opt_str(t.source_format.as_deref());
-        w.raw(",");
-    }
+    w.key("source_format");
+    w.opt_str(t.source_format.as_deref());
+    w.raw(",");
     w.key("width");
     w.int(t.width);
     w.raw(",");
@@ -732,44 +718,42 @@ fn texture(w: &mut W, t: &Texture, v: u8) {
     w.key("payload_bytes");
     w.int(t.payload_bytes);
     w.raw(",");
-    if v >= 9 {
-        // render-stream-9.md "Texture entries": variants, right after payload_bytes.
-        w.key("variants");
-        w.raw("[");
-        for (i, variant) in t.variants.iter().enumerate() {
-            if i > 0 {
-                w.raw(",");
-            }
-            w.raw("{");
-            w.key("encoding");
-            w.str(variant.encoding.as_str());
+    // render-stream-9.md "Texture entries": variants, right after payload_bytes.
+    w.key("variants");
+    w.raw("[");
+    for (i, variant) in t.variants.iter().enumerate() {
+        if i > 0 {
             w.raw(",");
+        }
+        w.raw("{");
+        w.key("encoding");
+        w.str(variant.encoding.as_str());
+        w.raw(",");
+        w.key("hash");
+        w.hash(&Some(variant.hash));
+        w.raw(",");
+        w.key("payload_bytes");
+        w.int(variant.payload_bytes);
+        w.raw(",");
+        w.key("format");
+        w.opt_str(variant.format.as_deref());
+        w.raw(",");
+        w.key("params");
+        w.opt_str(variant.params.as_deref());
+        if let Some((hash, bytes)) = variant.opacity {
+            w.raw(",");
+            w.key("opacity");
+            w.raw("{");
             w.key("hash");
-            w.hash(&Some(variant.hash));
+            w.hash(&Some(hash));
             w.raw(",");
             w.key("payload_bytes");
-            w.int(variant.payload_bytes);
-            w.raw(",");
-            w.key("format");
-            w.opt_str(variant.format.as_deref());
-            w.raw(",");
-            w.key("params");
-            w.opt_str(variant.params.as_deref());
-            if let Some((hash, bytes)) = variant.opacity {
-                w.raw(",");
-                w.key("opacity");
-                w.raw("{");
-                w.key("hash");
-                w.hash(&Some(hash));
-                w.raw(",");
-                w.key("payload_bytes");
-                w.int(bytes as i64);
-                w.raw("}");
-            }
+            w.int(bytes as i64);
             w.raw("}");
         }
-        w.raw("],");
+        w.raw("}");
     }
+    w.raw("],");
     // render-stream-15.md "Size override": optional, right after variants (only /15 parses it).
     if let Some([sw, sh]) = t.size_override {
         w.key("size_override");
@@ -813,11 +797,11 @@ fn texture(w: &mut W, t: &Texture, v: u8) {
     w.raw("}");
 }
 
-fn mesh(w: &mut W, m: &Mesh, v: u8) {
+fn mesh(w: &mut W, m: &Mesh) {
     w.raw("{");
     w.key("id");
     w.int(m.id as i64);
-    table_origin(w, m.origin, Some(m.adopted_content), v);
+    table_origin(w, m.origin, Some(m.adopted_content));
     w.key("status");
     w.str(m.status.as_str());
     w.raw(",");
@@ -840,12 +824,10 @@ fn mesh(w: &mut W, m: &Mesh, v: u8) {
         w.key("hash");
         w.hash(&s.hash);
         w.raw(",");
-        if v >= 11 {
-            // render-stream-11.md "Resolution and resolved form": resolved-only, after `hash`.
-            w.key("body_sha256");
-            w.hash(&s.body_sha256);
-            w.raw(",");
-        }
+        // render-stream-11.md "Resolution and resolved form": resolved-only, after `hash`.
+        w.key("body_sha256");
+        w.hash(&s.body_sha256);
+        w.raw(",");
         w.key("payload_bytes");
         w.int(s.payload_bytes);
         w.raw(",");
@@ -1185,11 +1167,11 @@ fn viewport(w: &mut W, v: &ViewportSurface) {
     w.raw("}}");
 }
 
-fn shader(w: &mut W, s: &Shader, v: u8) {
+fn shader(w: &mut W, s: &Shader) {
     w.raw("{");
     w.key("id");
     w.int(s.id as i64);
-    table_origin(w, s.origin, None, v);
+    table_origin(w, s.origin, None);
     w.key("status");
     w.str(s.status.as_str());
     w.raw(",");
@@ -1260,11 +1242,11 @@ fn shader(w: &mut W, s: &Shader, v: u8) {
     w.raw("]}");
 }
 
-fn material(w: &mut W, m: &Material, v: u8) {
+fn material(w: &mut W, m: &Material) {
     w.raw("{");
     w.key("id");
     w.int(m.id as i64);
-    table_origin(w, m.origin, None, v);
+    table_origin(w, m.origin, None);
     w.key("status");
     w.str(m.status.as_str());
     w.raw(",");
@@ -1307,7 +1289,6 @@ pub fn write_state_godot(out: &mut Vec<u8>, st: &ResolvedState) {
 }
 
 fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
-    let v = st.version;
     let w = &mut W(out, godot);
     w.raw("{");
     w.key("status");
@@ -1368,40 +1349,36 @@ fn write_state_as(out: &mut Vec<u8>, st: &ResolvedState, godot: bool) {
     w.str(st.default_texture_repeat.as_str());
     w.raw(",");
     w.key("canvases");
-    list(w, st.canvases.values(), |w, c| canvas(w, c, v));
+    list(w, st.canvases.values(), canvas);
     w.raw(",");
     w.key("items");
-    list(w, st.items.values(), |w, i| item(w, i, v));
+    list(w, st.items.values(), item);
     w.raw(",");
     w.key("textures");
-    list(w, st.textures.values(), |w, t| texture(w, t, v));
-    if v >= 4 {
-        w.raw(",");
-        w.key("meshes");
-        list(w, st.meshes.values(), |w, m| mesh(w, m, v));
-    }
-    if v >= 5 {
-        w.raw(",");
-        w.key("shaders");
-        list(w, st.shaders.values(), |w, s| shader(w, s, v));
-        w.raw(",");
-        w.key("materials");
-        list(w, st.materials.values(), |w, m| material(w, m, v));
-    }
+    list(w, st.textures.values(), texture);
+    w.raw(",");
+    w.key("meshes");
+    list(w, st.meshes.values(), mesh);
+    w.raw(",");
+    w.key("shaders");
+    list(w, st.shaders.values(), shader);
+    w.raw(",");
+    w.key("materials");
+    list(w, st.materials.values(), material);
     // PM1 (render-stream-11.md "As built (PM1)" rule 10): only when the table is non-empty.
-    if v >= 11 && !st.multimeshes.is_empty() {
+    if !st.multimeshes.is_empty() {
         w.raw(",");
         w.key("multimeshes");
         list(w, st.multimeshes.values(), multimesh);
     }
     // PM5 (render-stream-12.md "Resolved form"): right after `multimeshes`, only when non-empty.
-    if v >= 12 && !st.particles.is_empty() {
+    if !st.particles.is_empty() {
         w.raw(",");
         w.key("particles");
         list(w, st.particles.values(), particles);
     }
     // render-stream-16.md "Forms": right after `particles`, only when non-empty.
-    if v >= 16 && !st.viewports.is_empty() {
+    if !st.viewports.is_empty() {
         w.raw(",");
         w.key("viewports");
         list(w, st.viewports.values(), viewport);
@@ -1502,7 +1479,7 @@ fn decoded_form(
 pub fn decoded_recording(data: &[u8], version: u8) -> Result<serde_json::Value, Error> {
     let records = wire::split_records(data, version)?;
     let mut out = Vec::with_capacity(records.len());
-    if version >= 13 {
+    {
         // render-stream-13-decoded/1: /12's decoded form, metas verbatim (predict_check
         // included), blocks the reconstructed /12 values (render-stream-13.md "Forms").
         let mut hist = crate::predict::History::default();
@@ -1535,10 +1512,6 @@ pub fn decoded_recording(data: &[u8], version: u8) -> Result<serde_json::Value, 
             }
             out.push(decoded_form(rec, r.offset, &bufs.descs, &plain, &bufs.blocks)?);
             hist.accept(&tx, crate::predict::blocks_of(&plain, &bufs.blocks), false, &mut sc);
-        }
-    } else {
-        for r in &records {
-            out.push(decoded_record(r.bytes(data), r.offset, version)?);
         }
     }
     Ok(serde_json::json!({

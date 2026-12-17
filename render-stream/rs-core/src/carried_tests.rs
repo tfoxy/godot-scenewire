@@ -431,7 +431,7 @@ fn encode(
         "{\"id\":1,\"origin\":\"root-query\",\"role\":\"root\",\"attached\":true,\"layer\":0,\"sublayer\":0,\"items\":[]}"
     };
     let meta = format!(
-        "{{\"type\":\"transaction\",\"seq\":{seq},\"frame\":{frame},\"encoding\":\"{enc}\",\"base_seq\":{base_seq},\"status\":\"ok\",\"failures\":[],\"unsupported\":{unsup},\"default_texture_filter\":\"nearest\",\"default_texture_repeat\":\"disabled\",\"removed_canvases\":[],\"removed_items\":[],\"removed_textures\":[{rm_tex}],\"removed_meshes\":[{rm_mesh}],\"removed_shaders\":[],\"removed_materials\":[],\"canvases\":[{canvases}],\"items\":[],\"textures\":[{textures}],\"meshes\":[{meshes}],\"shaders\":[],\"materials\":[],\"blocks\":[{{\"name\":\"item_f32\",\"type\":\"f32\",\"count\":0}},{{\"name\":\"canvas_f32\",\"type\":\"f32\",\"count\":{nc}}},{{\"name\":\"cmd_f32\",\"type\":\"f32\",\"count\":0}},{{\"name\":\"cmd_i32\",\"type\":\"i32\",\"count\":0}},{{\"name\":\"mesh_f32\",\"type\":\"f32\",\"count\":{nm}}},{{\"name\":\"param_f64\",\"type\":\"f64\",\"count\":0}},{{\"name\":\"backbuffer_f32\",\"type\":\"f32\",\"count\":0}},{{\"name\":\"mesh_u8\",\"type\":\"u8\",\"count\":{nu}}},{{\"name\":\"mm_f32\",\"type\":\"f32\",\"count\":0}}]}}",
+        "{{\"type\":\"transaction\",\"seq\":{seq},\"frame\":{frame},\"encoding\":\"{enc}\",\"base_seq\":{base_seq},\"status\":\"ok\",\"failures\":[],\"unsupported\":{unsup},\"default_texture_filter\":\"nearest\",\"default_texture_repeat\":\"disabled\",\"removed_canvases\":[],\"removed_items\":[],\"removed_textures\":[{rm_tex}],\"removed_meshes\":[{rm_mesh}],\"removed_shaders\":[],\"removed_materials\":[],\"canvases\":[{canvases}],\"items\":[],\"textures\":[{textures}],\"meshes\":[{meshes}],\"shaders\":[],\"materials\":[],\"predict_check\":\"0000000000000000\",\"blocks\":[{{\"name\":\"item_f32\",\"type\":\"f32\",\"count\":0}},{{\"name\":\"canvas_f32\",\"type\":\"f32\",\"count\":{nc}}},{{\"name\":\"cmd_f32\",\"type\":\"f32\",\"count\":0}},{{\"name\":\"cmd_i32\",\"type\":\"i32\",\"count\":0}},{{\"name\":\"mesh_f32\",\"type\":\"f32\",\"count\":{nm}}},{{\"name\":\"param_f64\",\"type\":\"f64\",\"count\":0}},{{\"name\":\"backbuffer_f32\",\"type\":\"f32\",\"count\":0}},{{\"name\":\"mesh_u8\",\"type\":\"u8\",\"count\":{nu}}},{{\"name\":\"mm_f32\",\"type\":\"f32\",\"count\":0}}]}}",
         frame = t.seq,
         enc = if patch { "patch" } else { "full" },
         base_seq = if base.is_some() {
@@ -503,15 +503,21 @@ fn session(inline_max: Option<usize>) -> Vec<u8> {
 fn predict(mut records: Vec<Vec<u8>>, v: &Validator) -> Vec<Vec<u8>> {
     use crate::{meta, predict};
     let plain = records.pop().unwrap();
-    let mut bufs = meta::DecodeBufs::default();
     let mut tx = meta::TxMeta::default();
     // The synthetic writer uses the shared plain transaction layout, before prediction.
-    meta::decode_record(&plain, 0, 12, &mut bufs, &mut tx).unwrap();
+    let blocks = meta::plain_transaction_for_test(&plain, &mut tx).unwrap();
     let (h1, h2) = v.prediction_history().refs(tx.is_full(), false, false);
     let mut coded = Vec::new();
     predict::predict_record(
-        &plain, &tx, &bufs.blocks, h1, h2, &mut predict::Scratch::default(),
-        None, predict::ZrSabotage::None, &mut coded,
+        &plain,
+        &tx,
+        &blocks,
+        h1,
+        h2,
+        &mut predict::Scratch::default(),
+        None,
+        predict::ZrSabotage::None,
+        &mut coded,
     );
     records.push(coded);
     records

@@ -204,32 +204,10 @@ fn mip_chain_texels(width: u64, height: u64, mipmaps: bool) -> u128 {
 
 /// `expectedDataBytes()`: None when the format has no known pixel size.
 pub fn expected_data_bytes(format: &str, width: u64, height: u64, mipmaps: bool) -> Option<u128> {
-    expected_data_bytes_v(format, width, height, mipmaps, 6)
-}
-
-/// [`expected_data_bytes`] at a protocol `version`: from /8 the float formats are sized too (below
-/// /8 they stay unsized, as before).
-pub fn expected_data_bytes_v(
-    format: &str,
-    width: u64,
-    height: u64,
-    mipmaps: bool,
-    version: u8,
-) -> Option<u128> {
-    let size = pixel_size(format).or_else(|| {
-        if version >= 8 {
-            float_pixel_size(format)
-        } else {
-            None
-        }
-    });
+    let size = pixel_size(format).or_else(|| float_pixel_size(format));
     let Some(size) = size else {
         // /9: the block formats are sized too (render-stream-9.md "Texture payload").
-        return if version >= 9 {
-            block_data_bytes(format, width, height, mipmaps)
-        } else {
-            None
-        };
+        return block_data_bytes(format, width, height, mipmaps);
     };
     Some(size as u128 * mip_chain_texels(width, height, mipmaps))
 }
@@ -279,12 +257,7 @@ pub struct TexturePayload<'a> {
 
 /// `decodeTexturePayload()` (at /6).
 pub fn decode_texture(bytes: &[u8]) -> Result<TexturePayload<'_>, Error> {
-    decode_texture_v(bytes, 6)
-}
-
-/// `decodeTexturePayload()` at a protocol `version` (the float formats are sized from /8).
-pub fn decode_texture_v(bytes: &[u8], version: u8) -> Result<TexturePayload<'_>, Error> {
-    let h = texture_header_v(bytes, bytes.len(), version)?;
+    let h = texture_header(bytes, bytes.len())?;
     Ok(TexturePayload {
         format: h.format,
         width: h.width,
@@ -292,6 +265,11 @@ pub fn decode_texture_v(bytes: &[u8], version: u8) -> Result<TexturePayload<'_>,
         mipmaps: h.mipmaps,
         data: &bytes[h.data_at..h.data_at + h.data_len],
     })
+}
+
+/// Compatibility entry point used by the native adapter.
+pub fn decode_texture_v(bytes: &[u8], _version: u8) -> Result<TexturePayload<'_>, Error> {
+    decode_texture(bytes)
 }
 
 /// A GRT1 payload's header, validated against the payload's whole length: everything
@@ -310,7 +288,7 @@ pub struct TextureHeader {
 /// its whole header, magic to `data_len` inclusive) and the payload's `total_len`. A streamed payload
 /// splits its header off this way and keeps the data bytes in their own buffer; the result, and every
 /// refusal, is the one [`decode_texture_v`] gives the contiguous bytes.
-pub fn texture_header_v(head: &[u8], total_len: usize, version: u8) -> Result<TextureHeader, Error> {
+pub fn texture_header(head: &[u8], total_len: usize) -> Result<TextureHeader, Error> {
     if total_len < 16 || head.len() < 16 || head[..8] != GRT1_MAGIC {
         return Err(err(
             "payload-magic",
@@ -326,7 +304,7 @@ pub fn texture_header_v(head: &[u8], total_len: usize, version: u8) -> Result<Te
     }
     assert!(
         12 + meta_len + 4 <= head.len(),
-        "texture_header_v needs the whole header"
+        "texture_header needs the whole header"
     );
     let (format, width, height, mipmaps, data_bytes) =
         payload_meta(&head[12..12 + meta_len], |ck, v| {
@@ -365,9 +343,7 @@ pub fn texture_header_v(head: &[u8], total_len: usize, version: u8) -> Result<Te
             "the trailing bytes do not equal data_len",
         ));
     }
-    if let Some(expected) =
-        expected_data_bytes_v(&format, width as u64, height as u64, mipmaps, version)
-    {
+    if let Some(expected) = expected_data_bytes(&format, width as u64, height as u64, mipmaps) {
         if expected != data_len as u128 {
             return Err(err(
                 "payload-size",
@@ -700,15 +676,19 @@ pub enum PayloadKind {
     OpacityMap,
 }
 
-pub fn payload_kind(bytes: &[u8], version: u8) -> PayloadKind {
+pub fn payload_kind(bytes: &[u8], _version: u8) -> PayloadKind {
+    classify_payload(bytes)
+}
+
+pub(crate) fn classify_payload(bytes: &[u8]) -> PayloadKind {
     let head = bytes.get(..8);
-    if version >= 20 && head == Some(&GOM1_MAGIC[..]) {
+    if head == Some(&GOM1_MAGIC[..]) {
         PayloadKind::OpacityMap
-    } else if version >= 9 && bytes.get(..12) == Some(&KTX2_IDENTIFIER[..]) {
+    } else if bytes.get(..12) == Some(&KTX2_IDENTIFIER[..]) {
         PayloadKind::Ktx2
-    } else if version >= 5 && head == Some(&GRP1_MAGIC[..]) {
+    } else if head == Some(&GRP1_MAGIC[..]) {
         PayloadKind::Shader
-    } else if version >= 4 && head == Some(&GRM1_MAGIC[..]) {
+    } else if head == Some(&GRM1_MAGIC[..]) {
         PayloadKind::Mesh
     } else {
         PayloadKind::Texture
@@ -913,8 +893,7 @@ mod tests {
         assert_eq!(block_data_bytes("RGTC_R", 1, 1, true), Some(8));
         assert_eq!(block_data_bytes("RGBA8", 4, 4, false), None);
         // Block formats are sized from /9 only.
-        assert_eq!(expected_data_bytes_v("DXT5", 4, 4, false, 8), None);
-        assert_eq!(expected_data_bytes_v("DXT5", 4, 4, false, 9), Some(16));
+        assert_eq!(expected_data_bytes("DXT5", 4, 4, false), Some(16));
     }
 
     #[test]
@@ -936,7 +915,6 @@ mod tests {
         srgb[dfd + 14] = 2; // transfer: sRGB
         assert_eq!(decode_ktx2(&srgb).unwrap_err().code, "ktx2-header");
         assert_eq!(payload_kind(good, 24), PayloadKind::Ktx2);
-        assert_eq!(payload_kind(good, 8), PayloadKind::Texture);
     }
 }
 
@@ -1096,7 +1074,6 @@ mod opacity_tests {
         assert_eq!(decode_opacity(good).unwrap().flags, 1);
         assert_eq!(decode_opacity(&good[..7]), Err(OpacityError::Magic));
         assert_eq!(decode_opacity(&good[..17]), Err(OpacityError::Length));
-        assert_eq!(payload_kind(good, 19), PayloadKind::Texture);
         assert_eq!(payload_kind(good, 24), PayloadKind::OpacityMap);
     }
 }

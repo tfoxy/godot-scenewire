@@ -13,7 +13,7 @@ void process() {
 "#;
 
 fn state() -> ResolvedState {
-    let mut st = ResolvedState::empty(12);
+    let mut st = ResolvedState::empty(render_stream_core::wire::LATEST);
     st.shader_time = Some(2.0);
     st.shaders.insert(
         10,
@@ -80,7 +80,6 @@ fn reconcile(
         dynamic: &dynamic,
         multimeshes: &multimeshes,
         particle_emits: &[],
-        version: 12,
     };
     let mut ops = OpBuf::default();
     let mut c = Counters::default();
@@ -535,7 +534,7 @@ fn psv_visit_cost() {
 #[test]
 fn borrowed_param_comparison_matches_owned_keys_bit_for_bit() {
     let planner = Planner::new();
-    let st = ResolvedState::empty(12);
+    let st = ResolvedState::empty(render_stream_core::wire::LATEST);
     let values = [
         ParamValue::Nil,
         ParamValue::Tex(1),
@@ -667,13 +666,12 @@ fn undrawn_particle_items_keeps_emitters_variants_and_other_canvas_ops() {
         dynamic: &dynamic,
         multimeshes: &multimeshes,
         particle_emits: &emits,
-        version: 12,
     };
     let mut honest = gl();
     let mut sabotaged = gl();
     sabotaged.sab = Sabotage::parse("undrawn-particle-items");
     for planner in [&mut honest, &mut sabotaged] {
-        planner.begin_session(&mut OpBuf::default(), 12, WHITE, IDENTITY, 1);
+        planner.begin_session(&mut OpBuf::default(), WHITE, IDENTITY, 1);
     }
     for round in 0..2 {
         honest.full_scan = true;

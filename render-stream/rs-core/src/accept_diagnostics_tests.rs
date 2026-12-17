@@ -23,7 +23,6 @@ impl Validator {
 
     fn legacy_check_id_reuse(&self, offset: usize) -> Result<(), Error> {
         let tx = &self.tx;
-        let v = self.opts.version;
         let lists: [(&str, Vec<Id>); 6] = [
             ("canvas", tx.canvases.iter().map(|c| c.id).collect()),
             ("item", tx.items.iter().map(|c| c.id).collect()),
@@ -33,9 +32,6 @@ impl Validator {
             ("material", tx.materials.iter().map(|c| c.id).collect()),
         ];
         for (k, (kind, ids)) in lists.iter().enumerate() {
-            if k == 3 && v < 4 || k >= 4 && v < 5 {
-                continue;
-            }
             for (j, &id) in ids.iter().enumerate() {
                 if self.was_new[k][j] && id as i64 <= self.max_id[k] {
                     return Err(Error::new(
@@ -95,17 +91,13 @@ fn diagnostic_oracles_preserve_complete_errors_and_precedence() {
         }
     }
     // Each table alone, and simultaneous failures: the first table and first wire id win.
-    for version in 2..=16 {
-        v.opts.version = version;
-        for failing in 0..=6 {
-            for k in 0..6 {
-                v.was_new[k].fill(failing == 6 || failing == k);
-                v.max_id[k] = i64::MAX;
-            }
-            assert_eq!(v.check_id_reuse(456), v.legacy_check_id_reuse(456));
+    for failing in 0..=6 {
+        for k in 0..6 {
+            v.was_new[k].fill(failing == 6 || failing == k);
+            v.max_id[k] = i64::MAX;
         }
+        assert_eq!(v.check_id_reuse(456), v.legacy_check_id_reuse(456));
     }
-    v.opts.version = 6;
     v.tx.seq = 42;
     let shader = &mut v.tx.shaders[0];
     shader.reason = if shader.status == EntryStatus::Ok { Some("bad".into()) } else { None };

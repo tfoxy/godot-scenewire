@@ -22,44 +22,6 @@ use render_stream_core::validate::{Accepted, DigestPolicy, Options, Validator};
 use render_stream_core::wire::{self, Error};
 use std::collections::HashMap;
 
-/// The receiver's file protocol (render-stream/6): the version a `Core` starts at.
-pub const VERSION: u8 = 6;
-
-/// The versions a receiver stream may be at (G7xwl): render-stream/6 (files, and native live by
-/// default) and render-stream/7 (live-transport-only). A /7 stream's records are /6's byte for
-/// byte; only the magic, the protocol string and `publication.credit_window` differ
-/// (render-stream-7.md), and rs-core's validator already gates all three on `version`. G8t adds
-/// render-stream/8 files (gate 8 recordings, render-stream-8.md): rs-core validates and resolves
-/// /8 since G8w, and the apply layer ignores /8's additions (`origin`, `adopted_content`,
-/// `source_format`), so a /8 stream applies like a /6 one. G8k9 adds render-stream/9 files the same
-/// way (render-stream-9.md): the apply layer ignores `variants` and the delivery declaration, so a
-/// /9 stream draws its `decoded` payloads exactly as /8 would. The live hello still offers .6/.7 only.
-/// CG1 adds render-stream/10 (render-stream-10.md): the planner re-issues each item's
-/// `canvas_group` and `copy_to_backbuffer` state and the receiver's Godot does the rest. W11a adds
-/// render-stream/11 (render-stream-11.md decision 12): rs-core validates the carried set and the
-/// dynamic meshes. W11d ("As built (W11d)"): the core ingests each transaction's dynamic bodies
-/// at accept (`DynamicMeshes`), the planner draws them by mesh id with region uploads, the
-/// retention rule hands every hash that left H back to the receiver's cache (`take_released`),
-/// and `check_fetch` is `inline-fetch-zero`; the live hello offers .11 under
-/// RS_RECEIVER_PROTOCOL=11. PM5 adds render-stream/12 (render-stream-12.md "Receivers"): rs-core
-/// validates and resolves the particles table and the emit list, and the planner counts every
-/// `add_particles` as `particles_commands_undrawn` (`particles-undrawn`) until PM6 replays it;
-/// the live hello offers .12 under RS_RECEIVER_PROTOCOL=12. W13d adds render-stream/13
-/// (render-stream-13.md "As built (W13d)"): rs-core un-predicts each transaction's mesh and
-/// multimesh blocks at accept into its /12 record (`Validator::record_view`), which is what the
-/// ingest reads, so the planner sees /12's model; a `predict-check` failure holds every patch
-/// until the full transaction (`KIND_HELD`); the live hello offers .13 under
-/// RS_RECEIVER_PROTOCOL=13. render-stream/14 adds item_meta v2 rows, which rs-core decodes; the native client can
-/// request mouse_filter rows for tree picking. /15
-/// (render-stream-15.md) adds resource hints, which this receiver accepts and ignores
-/// (`KIND_HINT`), and a texture entry's `size_override`, which the planner applies with
-/// `texture_set_size_override`; the live hello offers .15 under RS_RECEIVER_PROTOCOL=15.
-/// /16–/19 retain the native planner: viewport/proxy samples are counted unsupported,
-/// resource hints and announced tweens are accepted without client-side evaluation.
-pub const VERSIONS: [u8; 18] = [
-    6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 24,
-];
-
 pub const KIND_ERROR: i32 = 0;
 pub const KIND_RESOURCE: i32 = 1;
 pub const KIND_TRANSACTION: i32 = 2;
@@ -122,8 +84,6 @@ pub struct Core {
     pub text: Vec<u8>,
     session_meta: Vec<u8>,
     last_resource: Option<Hash>,
-    /// The current stream's wire version (the last `session()`'s; VERSION before any).
-    version: u8,
     /// G7o2 (D31): the next `session()` defers the per-record digest (`record.sha256` is "" in
     /// every answer; the caller fills it after the frame with `record_digest`).
     pub digest_deferred: bool,
@@ -215,7 +175,6 @@ impl Core {
     pub fn new() -> Core {
         Core {
             planner: Planner::new(),
-            version: VERSION,
             ..Core::default()
         }
     }
@@ -310,7 +269,7 @@ impl Core {
         let decode_failed = {
             let mut bufs = DecodeBufs::default();
             let mut tx = TxMeta::default();
-            meta::decode_record(record, offset, self.version, &mut bufs, &mut tx).is_err()
+            meta::decode_record(record, offset, wire::LATEST, &mut bufs, &mut tx).is_err()
         };
         let parsed: Option<serde_json::Value> = wire::frame(record, offset)
             .ok()
@@ -349,20 +308,18 @@ impl Core {
     }
 
     /// The session record at `offset` of `data` (a new stream: the validator restarts), of a
-    /// render-stream/`version` stream: one of VERSIONS, whose magic the caller has checked
-    /// (receiver.gd's `split_records`). Writes
+    /// render-stream/24 stream, whose magic the caller has checked. Writes
     /// `{record: {offset, byte_length, sha256, meta_json, blocks}, errors, kind}`.
     pub fn session(&mut self, data: &[u8], offset: usize, version: u8) -> i32 {
         self.validator = None;
-        if !VERSIONS.contains(&version) {
+        if version != wire::LATEST {
             let e = Error::new(
                 "bad-magic",
-                format!("the receiver core supports render-stream/6 through /22 and /24 (got /{version})"),
+                format!("the receiver core supports render-stream/24 (got /{version})"),
             );
             self.write_failure(&[], offset, &e);
             return KIND_ERROR;
         }
-        self.version = version;
         self.hit_filters.clear();
         self.provided.clear();
         self.library.clear();
@@ -383,7 +340,7 @@ impl Core {
             }
         };
         let opts = Options {
-            version,
+            version: wire::LATEST,
             digest: if self.digest_never {
                 DigestPolicy::Never
             } else if self.digest_deferred {
@@ -485,7 +442,6 @@ impl Core {
         }
         self.planner.begin_session(
             &mut self.ops,
-            self.version,
             s.clear_color,
             s.root_canvas_xform,
             s.viewport.canvas_cull_mask,
@@ -555,7 +511,7 @@ impl Core {
                 // reconstructed blocks miss `predict_check` (W13r: or whose zero runs fail)
                 // changed nothing; the receiver resyncs it (reason `coding`) and the patches
                 // before the full are held above.
-                if self.version >= 13 && render_stream_core::predict::is_coding_error(e.code) {
+                if render_stream_core::predict::is_coding_error(e.code) {
                     self.predict_await_full = true;
                     self.predict_failures += 1;
                 }
@@ -563,7 +519,7 @@ impl Core {
                 return KIND_ERROR;
             }
         };
-        if matches!(accepted, Accepted::Transaction) && self.version >= 11 {
+        if matches!(accepted, Accepted::Transaction) {
             if let Err(e) = self.ingest_dynamic(record) {
                 self.write_failure(record, offset, &e);
                 return KIND_ERROR;
@@ -933,8 +889,8 @@ impl Core {
                 bytes.len()
             ));
         }
-        let decoded = match payload::payload_kind(bytes, self.version) {
-            PayloadKind::Texture => payload::decode_texture_v(bytes, self.version).map(|_| ()),
+        let decoded = match payload::payload_kind(bytes, wire::LATEST) {
+            PayloadKind::Texture => payload::decode_texture(bytes).map(|_| ()),
             PayloadKind::Mesh => payload::decode_mesh(bytes).map(|_| ()),
             PayloadKind::Shader => payload::decode_shader(bytes).map(|_| ()),
             PayloadKind::Ktx2 => payload::decode_ktx2(bytes).map(|_| ()),
@@ -1026,7 +982,6 @@ impl Core {
             dynamic: &self.dynamic,
             multimeshes: &self.multimeshes,
             particle_emits: &self.particle_emits,
-            version: self.version,
         };
         let r = self
             .planner
@@ -1035,9 +990,7 @@ impl Core {
         self.provided.clear();
         self.library.clear();
         // W11d: what the apply stopped drawing may now leave the store.
-        if self.version >= 11 {
-            self.sweep();
-        }
+        self.sweep();
         r
     }
 
@@ -1078,10 +1031,9 @@ impl Core {
         v.clear();
         let pc = self.payloads;
         let staged_now = self.staged.len() as i64;
-        // W11d: the /11 retention and dynamic-geometry counters, at /11 only (the dictionary is
-        // unchanged below it).
+        // Retention and dynamic-geometry counters for the active session.
         let w11: Vec<(&str, i64)> = match self.validator.as_ref() {
-            Some(val) if self.version >= 11 => vec![
+            Some(val) => vec![
                 ("w11_names", val.names_len() as i64),
                 ("w11_carried", val.carried_len() as i64),
                 ("w11_dynamic_meshes", self.dynamic.len() as i64),
@@ -1096,9 +1048,9 @@ impl Core {
             ],
             _ => vec![],
         };
-        // W13d: the /13 accept path's counters, at /13 only (GSW's `w13` names, W13c).
+        // Prediction counters for the active session.
         let w13: Vec<(&str, i64)> = match self.validator.as_ref() {
-            Some(val) if self.version >= 13 => {
+            Some(val) => {
                 let (b, a, m) = val.prediction_history().h1().counts();
                 vec![
                     ("w13_predict_failures", self.predict_failures),
