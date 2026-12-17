@@ -5872,18 +5872,18 @@ impl Applier {
     // ------------------------------------------------------------------------------- rows-only
 
     /// Recompute the rows of `id`'s subtree after a transform or modulate change. Returns false
-    /// when the change needs the walk (a clipping item in the subtree, or the alpha cut flips).
+    /// when the change needs the walk (a clipping item in the subtree, or the alpha cut flips,
+    /// including for `id` itself when the last walk left it out).
     fn move_subtree(&mut self, state: &ResolvedState, id: Id) -> bool {
         let Some(it) = state.items.get(&id) else {
             return true;
         };
-        let Some(rec) = self.items.get(&id) else {
-            return true;
-        };
-        if rec.walked != self.walk_serial {
-            // Not drawn now; the change matters only once it becomes visible (structural then).
+        if !self.items.contains_key(&id) {
             return true;
         }
+        // An item the last walk did not reach is still checked against its walked parent's pose:
+        // a modulate-only change can raise it back over the alpha cut, and only the walk can add
+        // it (`move_rec` asks for it then). Under an unwalked parent it stays undrawn.
         let (parent_xf, parent_mod) = match it.parent {
             Some(p) if p.kind == crate::state::ParentKind::Item => match self.items.get(&p.id) {
                 Some(pr) if pr.walked == self.walk_serial => (pr.final_xform, pr.child_modulate),

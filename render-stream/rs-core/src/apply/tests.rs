@@ -1299,3 +1299,89 @@ fn viewport_resize_matches_fresh_replay() {
 
 #[path = "loading_placeholder_tests.rs"]
 pub(super) mod loading_placeholder_tests;
+
+/// A subtree that left the list through its own modulate alpha (under the 0.007 cut, so the walk
+/// never reached it) comes back when a later transaction raises the alpha, also when that
+/// transaction changes nothing but modulates (the rows-only path). The shape is a holder with a
+/// marker whose four children each carry a shadow child, and every step is compared with an
+/// applier that walks at every apply.
+#[test]
+fn a_subtree_under_the_alpha_cut_returns_when_a_modulate_only_change_raises_it() {
+    const HOLDER: Id = 10;
+    const MARKER: Id = 20;
+    const CORNERS: [Id; 4] = [21, 22, 23, 24];
+    const SHADOWS: [Id; 4] = [31, 32, 33, 34];
+    let child = |id: Id, parent: Id, x: f32| {
+        item(
+            id,
+            Parent {
+                kind: ParentKind::Item,
+                id: parent,
+            },
+            rect_cmds([x, 2.0, 3.0, 3.0], [1.0; 4]),
+        )
+    };
+    let build = |marker_alpha: f32| {
+        let mut holder = item(HOLDER, ON_ROOT, rect_cmds([0.0, 20.0, 8.0, 8.0], [1.0; 4]));
+        holder.children = vec![MARKER];
+        let mut marker = child(MARKER, HOLDER, 0.0);
+        marker.modulate[3] = marker_alpha;
+        marker.children = CORNERS.to_vec();
+        let mut items = vec![holder, marker];
+        for (i, (&c, &sh)) in CORNERS.iter().zip(&SHADOWS).enumerate() {
+            let mut corner = child(c, MARKER, 10.0 * i as f32 + 8.0);
+            corner.children = vec![sh];
+            let mut shadow = child(sh, c, 10.0 * i as f32 + 9.0);
+            shadow.self_modulate = [0.0, 0.0, 0.0, 0.502];
+            items.push(corner);
+            items.push(shadow);
+        }
+        state_with(items)
+    };
+    let subtree: Vec<Id> = [MARKER].into_iter().chain(CORNERS).chain(SHADOWS).collect();
+    // (which id changes alpha, which ids the transaction lists, the alpha steps)
+    let cases: [(&str, Id, Vec<Id>, f32, &[f32]); 6] = [
+        ("marker, alone", MARKER, vec![MARKER], 1.0, &[0.0, 1.0, 0.0, 1.0]),
+        ("marker first hidden", MARKER, vec![MARKER], 0.0, &[1.0, 0.0, 1.0]),
+        ("marker with its rows", MARKER, subtree.clone(), 0.0, &[1.0, 0.0, 1.0]),
+        ("faint, not zero", MARKER, vec![MARKER], 1.0, &[0.005, 0.5, 0.003, 1.0]),
+        ("one corner", CORNERS[2], vec![CORNERS[2]], 1.0, &[0.0, 1.0]),
+        ("holder", HOLDER, vec![HOLDER], 1.0, &[0.0, 1.0, 0.0, 1.0]),
+    ];
+    for (name, target, listed, start, steps) in cases {
+        let mut s = build(start);
+        let store = PayloadStore::default();
+        let mut inc = Applier::new(viewport());
+        let mut oracle = Applier::new(viewport());
+        oracle.always_walk = true;
+        for a in [&mut inc, &mut oracle] {
+            a.cover_walk = false;
+            let d = full_delta(&s);
+            a.prepare(&s, &d);
+            a.apply(&s, &d, &store);
+            a.list.consumed();
+        }
+        for &alpha in steps {
+            s.items.get_mut(&target).unwrap().modulate[3] = alpha;
+            let delta = TxDelta {
+                items_upserted: listed.clone(),
+                ..TxDelta::default()
+            };
+            inc.prepare(&s, &delta);
+            let st = inc.apply(&s, &delta, &store).clone();
+            oracle.prepare(&s, &delta);
+            let want = oracle.apply(&s, &delta, &store).emitted_draws;
+            assert_eq!(
+                st.emitted_draws, want,
+                "{name}: alpha {alpha} draws what a full walk draws"
+            );
+            assert_eq!(
+                inc.paint_digest(),
+                oracle.paint_digest(),
+                "{name}: alpha {alpha} paints what a full walk paints"
+            );
+            inc.list.consumed();
+            oracle.list.consumed();
+        }
+    }
+}

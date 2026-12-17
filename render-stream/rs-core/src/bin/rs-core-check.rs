@@ -14,7 +14,7 @@
 //!   rs-core-check apply-digests <recording> --store <dir> [--static-root <id>[,<id>]] [--ablate <selector>] [--time-hz HZ (0=live; logs TIME/seq)] [--missing fail|skip] [--apply-every N] [--programs synthetic|unregistered] [--group-cells omit] [--overrides off|synthetic] [--digest full|loose|off] [--recheck-every N] [--tiles on|off] [--tile-memo-stats] [--tiles-schedule N] [--cover eager|deferred] [--sabotage settle_skips_refresh]
 //!                              [--group-merge on|off|undo|verify] (undo hashes the unpermuted list)
 //!   rs-core-check ablate-compare <recording> --store <dir> --spec <selector> [--missing fail|skip]
-//!   rs-core-check walk-diff <recording>... [--store <dir>] [--digests <file>] [--cover 1 [--cover-every N]] [--cover-lists <file>] [--max-texture-side N]
+//!   rs-core-check walk-diff <recording>... [--store <dir>] [--missing fail|skip] [--digests <file>] [--cover 1 [--cover-every N]] [--cover-lists <file>] [--max-texture-side N]
 //!   rs-core-check material-diff <recording>... [--store <dir>] [--sabotage mra-skip-changed|mra-skip-binding] [--baseline]
 //!   rs-core-check scissors <recording> [--store <dir>]
 //!   rs-core-check lowered <recording> --seqs 8,18,... [--store <dir>]
@@ -1434,7 +1434,7 @@ fn cmd_profile(args: &Args) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// `walk-diff <recording>... [--store <dir>]` (G7o2): replays each recording through two
+/// `walk-diff <recording>... [--store <dir>] [--missing fail|skip]` (G7o2): replays each recording through two
 /// appliers in lockstep, the incremental one and one that walks and re-assembles at every apply
 /// (`Applier::always_walk`), and compares what their packed lists paint after every transaction
 /// (`Applier::paint_digest`). Prints one line per recording (transactions, how many took the
@@ -1482,6 +1482,8 @@ fn cmd_walk_diff(args: &Args) -> ExitCode {
         return usage();
     }
     let store = args.get("store").map(PathBuf::from);
+    // `--missing skip`: a payload absent from the store (or with no store) stays unprovided.
+    let missing_skip = args.get("missing") == Some("skip");
     // `--cover [N]`: also compare, every Nth transaction (`--cover-every`, default 1), the culled
     // list's per-pixel provenance with an uncut applier's.
     let cover_every: Option<usize> = args.get("cover").map(|_| {
@@ -1558,6 +1560,7 @@ fn cmd_walk_diff(args: &Args) -> ExitCode {
             });
             let mut payloads = PayloadStore::default();
             let mut need = Vec::new();
+            let mut skipped = std::collections::HashSet::new();
             let (mut n, mut walks, mut rows_only) = (0, 0, 0);
             let mut surfaces_compared = 0u64;
             let mut bad = Vec::new();
@@ -1594,21 +1597,28 @@ fn cmd_walk_diff(args: &Args) -> ExitCode {
                             }
                         }
                         for h in &need {
-                            let dir = store.as_ref().ok_or_else(|| {
-                                wire::Error::new("resource-unavailable", "no --store")
-                            })?;
-                            let b = ["grt", "grm", "grp"]
-                                .iter()
-                                .find_map(|ext| {
+                            let found = store.as_ref().and_then(|dir| {
+                                ["grt", "grm", "grp"].iter().find_map(|ext| {
                                     std::fs::read(
                                         dir.join("sha256").join(format!("{}.{ext}", h.to_hex())),
                                     )
                                     .ok()
                                 })
-                                .ok_or_else(|| {
-                                    wire::Error::new("resource-unavailable", h.to_hex())
-                                })?;
-                            payloads.provide(&b, h, version, true)?;
+                            });
+                            match found {
+                                Some(b) => payloads.provide(&b, h, version, true)?,
+                                // `--missing skip`: the payload stays unprovided in every applier
+                                // alike (as a client whose fetch failed).
+                                None if missing_skip => {
+                                    if skipped.insert(*h) {
+                                        eprintln!("missing payload skipped: {}", h.to_hex());
+                                    }
+                                }
+                                None => {
+                                    let why = if store.is_some() { h.to_hex() } else { "no --store".into() };
+                                    return Err(wire::Error::new("resource-unavailable", why));
+                                }
+                            }
                         }
                         if uncut.is_some() {
                             // `--cover`: screen readers and their copies must be what the walk
