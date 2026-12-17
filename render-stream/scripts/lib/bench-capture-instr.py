@@ -22,7 +22,7 @@ HOOK_ENTRY = re.compile(r"(?:^|::)AttachmentThunk<(.+)>::call\(")
 TEXTURE_CREATE_HOOK = re.compile(r"\bhook_texture_2d_create\b")
 MIN_ENTRY_SHARE = Fraction("0.005")
 UNRESOLVED_OBJECTS = ("", "???")
-SOURCE_ITEMS = {"src:rs_adopt": "rs_adopt*"}
+SOURCE_ITEMS = {"src:rs_adopt": "rs_adopt*", "src:hooks": "hooks*"}
 
 
 def expand_name(value, names):

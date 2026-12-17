@@ -482,7 +482,7 @@ assert adopt["adopt_frame_budget_us"] == run["adopt_frame_budget_us"] == run["ad
 assert run["frames"] == 230 and run["intervals"] == 120
 assert run["adoption"]["items"] >= run["scene"]["nodes"]
 assert run["adoption"]["items_with_materials"] == run["adoption"]["shader_materials"] == run["scene"]["node_materials"]
-assert run["source_items"] == {"src:rs_adopt": 831}
+assert run["source_items"] == {"src:rs_adopt": 831, "src:hooks": 0}
 assert run["top_sources"] == [
     {"name": "rs_adopt.cpp", "self_ir": 741},
     {"name": "entry.cpp", "self_ir": 110},
