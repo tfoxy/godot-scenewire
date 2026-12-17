@@ -661,8 +661,6 @@ for group in groups:
     for colocated in driver['COLOCATED']:
         assert set(colocated).isdisjoint(group) or set(colocated).issubset(group), group
 assert shard['name'] == 'windows-swap-${{ matrix.shard }}'
-assert shard['needs'] == ['plan', 'windows-bundle']
-assert judge['needs'] == ['plan', 'windows-bundle', 'windows-swap']
 assert judge['if'] == shard['if'] == "${{ !cancelled() && contains(fromJSON(inputs.runs), 'windows') }}"
 assert judge['runs-on'] == shard['runs-on'] == 'windows-latest'
 
@@ -671,14 +669,12 @@ def action(job, name):
 
 for job in (shard, judge):
     for step in job['steps']:
-        if 'uses' in step:
+        if 'uses' in step and step['uses'] != './.github/actions/wait-wbundle':
             assert re.fullmatch(r'actions/[^@]+@[a-f0-9]{40}', step['uses']), step
     runner, = [step for step in job['steps'] if 'w-run.py --suite swap' in step.get('run', '')]
     assert runner['shell'] == 'pwsh'
     assert '--id windows --label windows-swap' in runner['run']
     assert runner['env']['WSWAP_REPO_ROOT'] == '${{ github.workspace }}'
-    bundles = [step for step in action(job, 'download-artifact') if step['with'].get('name') == 'wbundle']
-    assert len(bundles) == 1
 
 shard_run, = [s for s in shard['steps'] if 'w-run.py --suite swap' in s.get('run', '')]
 assert shard_run['env']['WSWAP_LEGS'] == '${{ matrix.legs }}'
@@ -690,7 +686,8 @@ assert shard_upload['with']['name'] == 'wswap-legs-${{ matrix.shard }}'
 assert shard_upload['with']['path'] == '${{ runner.temp }}/art/artifacts/wswap'
 assert shard_upload['with']['retention-days'] == 1
 
-shard_inputs = [step for step in action(judge, 'download-artifact') if step['with'].get('name') != 'wbundle']
+shard_inputs = [step for step in action(judge, 'download-artifact')
+                if step['with']['name'] != '${{ steps.wait-wbundle.outputs.artifact }}']
 assert [step['with']['name'] for step in shard_inputs] == [f"wswap-legs-{entry['shard']}" for entry in matrix]
 for k, step in enumerate(shard_inputs, 1):
     assert step['continue-on-error'] is True
@@ -829,17 +826,17 @@ check "Windows job runs only the bundle, with sparse checkout and no setup or bu
 import sys, yaml
 w = yaml.safe_load(open(sys.argv[1]))
 j = w["jobs"]["windows"]
-assert j["runs-on"] == "windows-latest" and j["needs"] == ["plan", "windows-bundle"]
+assert j["runs-on"] == "windows-latest"
 assert "!cancelled()" in j["if"] and "'windows'" in j["if"]
 steps = j["steps"]
 assert not any("rs-setup" in s.get("uses", "") or "setup-python" in s.get("uses", "") or "cmake" in s.get("run", "") for s in steps)
 checkout = steps[0]["with"]
 assert checkout["persist-credentials"] is False and checkout["sparse-checkout-cone-mode"] is False
-assert checkout["sparse-checkout"].splitlines() == ["render-stream/scripts/lib/w-run.py", "render-stream/scripts/w-imports.py"]
+assert checkout["sparse-checkout"].splitlines() == [".github/actions/wait-wbundle", "render-stream/scripts/lib/w-run.py",
+                                                   "render-stream/scripts/w-imports.py"]
 run = next(s for s in steps if s.get("name") == "Windows tests")
 assert run["shell"] == "pwsh" and "python -I" in run["run"] and "--imports-tool" in run["run"]
 assert "windows" in w["jobs"]["merge"]["needs"]
-assert "^wbundle$" in w["jobs"]["cleanup"]["steps"][-1]["run"]
 PYTEST
 check "the Windows bundle has its own watchdog, artifacts and dependent jobs" python3 - "$ROOT/.github/workflows/remote-validate.yml" <<'PYTEST'
 import sys, yaml
@@ -890,17 +887,95 @@ trim = next(s for s in steps if s.get('name') == 'Trim artifact')
 matrix_trim = next(s for s in matrix_steps if s.get('name') == 'Trim artifact')
 assert trim['run'] == matrix_trim['run'] and trim['env'] == {'ID': 'windows', 'LABEL': 'windows'}
 artifacts = {s['with']['name']: s for s in steps if s.get('uses', '').startswith('actions/upload-artifact@')}
-assert set(artifacts) == {'job-windows', 'wbundle', 'wfile-linux'}
+assert set(artifacts) == {'job-windows', 'wbundle', 'wbundle-early', 'wfile-linux'}
+digest = next(s for s in steps if s.get('name') == 'Write early Windows bundle digest')
+assert digest['if'] == "${{ steps.windows-prebuild.outcome == 'success' }}"
+assert prebuild['id'] == 'windows-prebuild'
+early = artifacts['wbundle-early']
+assert early['id'] == 'wbundle-early'
+assert early['if'] == "${{ steps.wbundle-digest.outputs.ready == 'true' }}"
+assert early['with'] == {'name': 'wbundle-early', 'path': 'render-stream/capture/build-windows/bundle',
+                         'retention-days': 1, 'if-no-files-found': 'error'}
+verify = next(s for s in steps if s.get('name') == 'Check early Windows bundle digest')
+assert verify['if'] == 'always()'
+assert verify['env']['EARLY_UPLOAD_OUTCOME'] == '${{ steps.wbundle-early.outcome }}'
+assert steps.index(prebuild) + 1 == steps.index(digest) == steps.index(early) - 1
+assert steps.index(early) < steps.index(wait) and steps.index(run) < steps.index(verify) < steps.index(trim)
 for name, path in [('job-windows', '${{ runner.temp }}/art'), ('wbundle', 'render-stream/capture/build-windows/bundle'),
                    ('wfile-linux', 'render-stream/capture/build-windows/wfile-linux')]:
     artifact = artifacts[name]
     assert artifact['if'] == 'always()' and artifact['with']['path'] == path
     assert artifact['with']['retention-days'] == 1 and artifact['with']['if-no-files-found'] == 'ignore'
 assert all(s.get('with', {}).get('name') not in artifacts for s in matrix_steps)
-for name in ('windows', 'windows-live', 'windows-swap', 'windows-equiv'):
-    assert jobs[name]['needs'] == ['plan', 'windows-bundle'] + (['windows'] if name == 'windows-equiv' else [])
+equiv = jobs['windows-equiv']
+assert equiv['needs'] == ['plan', 'windows-bundle', 'windows']
+assert [s['with']['name'] for s in equiv['steps'] if s.get('uses', '').startswith('actions/download-artifact@')] == [
+    'wfile-linux', 'job-windows-win',
+]
 assert all('windows-bundle' in jobs[name]['needs'] for name in ('merge', 'cleanup'))
 assert any(step.get('with', {}).get('pattern') == 'job-*' for step in jobs['merge']['steps'])
+PYTEST
+check "a changed early bundle fails the merged Windows row" python3 - "$ROOT" <<'PYTEST'
+import json, os, shutil, subprocess, sys, tempfile, yaml
+from pathlib import Path
+
+root = Path(sys.argv[1])
+steps = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())['jobs']['windows-bundle']['steps']
+by_name = {s.get('name'): s['run'] for s in steps if 'run' in s}
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    runner = work / 'runner'
+    row = runner / 'v/validate-summary.json'
+    row.parent.mkdir(parents=True)
+    green = {'schema': 'render-stream-validate-summary/2', 'failed': 0, 'runs': [
+        {'id': 'windows', 'phase': 'setup', 'rc': '0', 'wall_s': 1, 'lock_wait_s': 0,
+         'lock_hold_s': 0, 'lock': {}, 'lock_summaries': 0, 'skipped_by_tier': 0,
+         'unavailable': [], 'failing': []}], 'phases': {}, 'skipped_targets': 0}
+    row.write_text(json.dumps(green))
+    bundle = work / 'render-stream/capture/build-windows/bundle'
+    bundle.mkdir(parents=True)
+    (work / 'render-stream/scripts').symlink_to(root / 'render-stream/scripts', target_is_directory=True)
+    dll = bundle / 'render_stream_net.dll'
+    dll.write_bytes(b'original')
+    editor_cache = bundle / 'wlive/imports/tag-scene/editor/filesystem_cache10'
+    editor_cache.parent.mkdir(parents=True)
+    editor_cache.write_text('pre-build directory timestamp')
+    env = dict(os.environ, RUNNER_TEMP=str(runner), GITHUB_OUTPUT=str(work / 'output'), ID='windows', LABEL='windows')
+
+    def step(name, outcome='success'):
+        return subprocess.run(['bash', '-eo', 'pipefail', '-c', by_name[name]], cwd=work,
+                              env=dict(env, EARLY_UPLOAD_OUTCOME=outcome), capture_output=True, text=True, timeout=5)
+
+    written = step('Write early Windows bundle digest')
+    assert written.returncode == 0, written
+    assert (work / 'output').read_text() == 'ready=true\n'
+    assert (bundle / 'wbundle-digest.json').read_bytes() == (runner / 'wbundle-digest.json').read_bytes()
+    shutil.rmtree(bundle)
+    bundle.mkdir()
+    dll.write_bytes(b'original')
+    editor_cache.parent.mkdir(parents=True)
+    editor_cache.write_text('final build directory timestamp')
+    verified = step('Check early Windows bundle digest')
+    assert verified.returncode == 0 and json.loads(row.read_text()) == green, verified
+    dll.write_bytes(b'changed')
+    for outcome, expected_rc in [('success', 1), ('failure', 1), ('skipped', 0)]:
+        row.write_text(json.dumps(green))
+        checked = step('Check early Windows bundle digest', outcome)
+        assert checked.returncode == expected_rc, (outcome, checked)
+        if expected_rc:
+            assert 'changed: render_stream_net.dll' in checked.stderr, checked
+        else:
+            assert 'early bundle upload was skipped' in checked.stdout, checked
+            assert json.loads(row.read_text()) == green
+        assert step('Trim artifact').returncode == 0
+        merged_dir = work / f'merged-{outcome}'
+        merged = subprocess.run([sys.executable, str(root / 'render-stream/scripts/lib/validate-summary.py'),
+                                 '--merge', '--out', str(merged_dir), '--expect', 'windows', str(runner / 'art')],
+                                capture_output=True, text=True, timeout=5)
+        assert merged.returncode == expected_rc, (outcome, merged)
+        result = json.loads((merged_dir / 'validate-summary.json').read_text())
+        assert result['failed'] == expected_rc and result['runs'][0]['rc'] == str(expected_rc), (outcome, result)
+        assert result['runs'][0]['failing'] == (['wbundle-digest'] if expected_rc else []), (outcome, result)
 PYTEST
 check "Windows waits for capture completion and falls through on missing jobs or timeout" python3 - "$ROOT/.github/workflows/remote-validate.yml" <<'PYTEST'
 import os, re, subprocess, sys, tempfile, yaml
@@ -939,6 +1014,113 @@ with tempfile.TemporaryDirectory() as tmp:
         assert ('::warning::' in result.stdout) == timed_out, result
         with open(path) as stream:
             assert stream.read() == 'unused\n', result
+PYTEST
+check "Windows consumers wait after setup and download the selected bundle" python3 - "$ROOT" <<'PYTEST'
+import sys, yaml
+from pathlib import Path
+
+root = Path(sys.argv[1])
+jobs = yaml.safe_load((root / '.github/workflows/remote-validate.yml').read_text())['jobs']
+action_path = '.github/actions/wait-wbundle'
+action = yaml.safe_load((root / action_path / 'action.yml').read_text())
+assert action['runs']['using'] == 'composite'
+step, = action['runs']['steps']
+assert step['id'] == 'wait' and step['shell'] == 'pwsh'
+assert step['env'] == {'GH_TOKEN': '${{ github.token }}', 'WBUNDLE_WAITER': '${{ github.action_path }}/wait.py'}
+assert step['run'] == 'python -I "$env:WBUNDLE_WAITER"'
+assert action['outputs']['artifact']['value'] == '${{ steps.wait.outputs.artifact }}'
+
+for name in ('windows', 'windows-live', 'windows-swap', 'windows-swap-judge'):
+    job = jobs[name]
+    assert job['needs'] == (['plan', 'windows-swap'] if name == 'windows-swap-judge' else ['plan']), name
+    assert job['timeout-minutes'] == 90 and job['runs-on'] == 'windows-latest', name
+    assert job['permissions'] == {'actions': 'read', 'contents': 'read'}, name
+    steps = job['steps']
+    wait, = [s for s in steps if s.get('uses') == f'./{action_path}']
+    assert wait == {'id': 'wait-wbundle', 'uses': f'./{action_path}'}, name
+    setup = steps[0] if name == 'windows' else next(s for s in steps if s.get('run') == 'pnpm install --frozen-lockfile')
+    assert steps.index(wait) == steps.index(setup) + 1, name
+    download = steps[steps.index(wait) + 1]
+    assert download['uses'].startswith('actions/download-artifact@') and download['continue-on-error'] is True, name
+    assert download['with'] == {'name': '${{ steps.wait-wbundle.outputs.artifact }}',
+                                'path': '${{ runner.temp }}/wbundle'}, name
+    run, = [s for s in steps if 'w-run.py' in s.get('run', '')]
+    assert steps.index(download) < steps.index(run), name
+
+cleanup = next(s['run'] for s in jobs['cleanup']['steps'] if s.get('name') == 'Delete between-job artifacts')
+assert '^wbundle-early$' in cleanup and '^wbundle$' in cleanup
+PYTEST
+check "Windows bundle wait selects early and fallback artifacts and bounds failures" \
+    python3 - "$ROOT/.github/actions/wait-wbundle/wait.py" <<'PYTEST'
+import io, os, runpy, subprocess, sys, tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+waiter = runpy.run_path(sys.argv[1])
+jobs = 'repos/fixture/repo/actions/runs/123/jobs'
+artifacts = 'repos/fixture/repo/actions/runs/123/artifacts'
+cases = (
+    ('early', [(jobs, ''), (artifacts, ''), (jobs, ''), (artifacts, 'wbundle-early\n')],
+     [10], 'wbundle-early', ''),
+    ('fallback after producer completes',
+     [(jobs, ''), (artifacts, 'wbundle\n'), (jobs, 'success\n'), (artifacts, 'wbundle\n')],
+     [10], 'wbundle', ''),
+    ('fallback after producer failure',
+     [(jobs, 'failure\n'), (artifacts, 'wbundle\n')], [], 'wbundle', ''),
+    ('producer failure without artifacts', [(jobs, 'failure\n'), (artifacts, '')], [], '',
+     'Windows bundle producer finished with failure without wbundle-early or wbundle'),
+    ('producer success without artifacts', [(jobs, 'success\n'), (artifacts, '')], [], '',
+     'Windows bundle producer finished with success without wbundle-early or wbundle'),
+    ('producer failure after publishing early',
+     [(jobs, 'failure\n'), (artifacts, 'wbundle\nwbundle-early\n')], [], 'wbundle-early', ''),
+    ('transient API failure',
+     [(jobs, ''), (artifacts, subprocess.TimeoutExpired('gh', 30)), (jobs, ''), (artifacts, 'wbundle-early\n')],
+     [10], 'wbundle-early', ''),
+    ('wait timeout', [(jobs, ''), (artifacts, '')] * 360, [10] * 360, '',
+     'Timed out after 60 minutes waiting for wbundle-early or wbundle'),
+)
+
+
+def exercise(output, name, replies, sleeps, artifact, error):
+    output.unlink(missing_ok=True)
+    elapsed, intervals, remaining = 0, [], iter(replies)
+
+    def sleep(seconds):
+        nonlocal elapsed
+        intervals.append(seconds)
+        elapsed += seconds
+
+    def api(command, *, timeout, encoding):
+        path, reply = next(remaining)
+        assert command[:5] == ['gh', 'api', '--paginate', path, '--jq'], (name, command)
+        assert timeout == min(30, 3600 - elapsed) and encoding == 'utf-8', (name, timeout)
+        if path == jobs:
+            assert '.name == "windows"' in command[5] and '.status == "completed"' in command[5], command
+        else:
+            assert '.expired == false' in command[5] and '"wbundle-early"' in command[5], command
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    stdout, stderr = io.StringIO(), io.StringIO()
+    env = {'GITHUB_REPOSITORY': 'fixture/repo', 'GITHUB_RUN_ID': '123', 'GITHUB_OUTPUT': str(output)}
+    with patch.dict(os.environ, env), patch('time.monotonic', side_effect=lambda: elapsed), \
+            patch('time.sleep', side_effect=sleep), patch('subprocess.check_output', side_effect=api), \
+            redirect_stdout(stdout), redirect_stderr(stderr):
+        rc = waiter['main']()
+    assert next(remaining, None) is None, name
+    assert intervals == sleeps, (name, intervals)
+    assert f'windows-bundle-wait: s={elapsed}' in stdout.getvalue(), (name, stdout.getvalue())
+    if error:
+        assert rc == 1 and f'::error::{error}' in stderr.getvalue() and not output.exists(), (name, rc, stderr.getvalue())
+    else:
+        assert rc == 0 and output.read_text() == f'artifact={artifact}\n', (name, rc, stderr.getvalue())
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    for case in cases:
+        exercise(Path(tmp) / 'output', *case)
 PYTEST
 check "llvm-mingw setup installs gnullvm on the pinned Rust toolchain before fetching crates" python3 - "$ROOT/.github/actions/rs-setup/action.yml" <<'PYTEST'
 import os, subprocess, sys, tempfile, yaml

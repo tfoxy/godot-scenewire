@@ -630,6 +630,7 @@
         "render-stream/rs-net/licenses/**",
         "render-stream/capture/cmake/windows-version.*",
         "render-stream/scripts/lib/w-run.py",
+        "render-stream/scripts/lib/wbundle-digest.py",
         "render-stream/scripts/fetch-cft-windows.py",
         "render-stream/scripts/lib/wlive-probe.html",
         "render-stream/scripts/lib/wlive-*.py",

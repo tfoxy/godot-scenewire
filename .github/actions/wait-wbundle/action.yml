@@ -1,0 +1,17 @@
+name: Wait for Windows bundle
+description: Select the early Windows bundle or the completed producer's fallback.
+
+outputs:
+  artifact:
+    description: Artifact name to download from this workflow run.
+    value: ${{ steps.wait.outputs.artifact }}
+
+runs:
+  using: composite
+  steps:
+    - id: wait
+      shell: pwsh
+      env:
+        GH_TOKEN: ${{ github.token }}
+        WBUNDLE_WAITER: ${{ github.action_path }}/wait.py
+      run: python -I "$env:WBUNDLE_WAITER"
