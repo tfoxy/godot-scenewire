@@ -791,11 +791,8 @@
       ]
     },
     {
-      "why": "Damage oracle replays recordings by hand on the browser harness; its bounded stream decoder has a pure self-test.",
-      "paths": [
-        "render-stream/scripts/damage-oracle.ts",
-        "render-stream/scripts/lib/self-test-damage-oracle.ts"
-      ],
+      "why": "Damage oracle replays recordings by hand on the browser harness.",
+      "paths": ["render-stream/scripts/damage-oracle.ts"],
       "reach": ["pure", "cargo:render-stream/web/gsw-rs"]
     },
     {
@@ -1333,7 +1330,6 @@
         "render-stream/scripts/gate7-phone-tool.ts",
         "render-stream/scripts/check-gate7.ts",
         "render-stream/scripts/lib/gate7-adapters.ts",
-        "render-stream/scripts/lib/gsw-tolerance.ts",
         "render-stream/fixtures/gsw-tolerance.json"
       ],
       "reach": ["g7:*@*", "g7live:*@*"]

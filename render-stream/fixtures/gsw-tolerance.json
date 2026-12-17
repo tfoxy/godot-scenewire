@@ -4,7 +4,7 @@
     "Q7: G against R. decided pixels: channel 0, pixels 0 (P-G1).",
     "delta1: translucent blends (straight-alpha blend unit vs premultiplied shader output, one rounding apart): channel <= 1, any count (P-G3).",
     "undecided: linearly filtered texture draws, and gate 3c's rotated-edge band: diffs only inside, counted and reported (P-G4).",
-    "Masks are derived from each gate's expected.json by scripts/lib/gsw-tolerance.ts, never from a GSW run; widening one to pass is forbidden (D8)."
+    "Masks are derived from each gate's expected.json, never from a GSW run; widening one to pass is forbidden (D8)."
   ],
   "gates": {
     "gate0": {
