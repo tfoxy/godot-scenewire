@@ -18,11 +18,7 @@
 namespace grc {
 namespace rs2 {
 
-// The 8-byte file magic ("GRS2\r\n\x1a\n"), copied from kMagic.
-std::vector<std::uint8_t> magic();
-
-// render-stream-3.md / render-stream-4.md: the 8-byte magic for `version` (kMagic for V2,
-// kMagicV3 for V3, kMagicV4 for V4). The no-argument overload returns kMagic.
+// The 8-byte render-stream/24 file magic.
 std::vector<std::uint8_t> magic(ProtocolVersion version);
 
 // Each function returns one complete wire record, length prefix included. Encoding is

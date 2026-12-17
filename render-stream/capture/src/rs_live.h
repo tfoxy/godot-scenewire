@@ -3,32 +3,14 @@
 // per-connection live log and tap, and the live summary
 // (protocol/render-stream-2.md "Live transport").
 //
-// Resources (inline or over HTTP): every live connection declares the
-// configured policy (the caller's session template): payloads of at most `inline_max_bytes` go
-// in band as `resource` records -- before a transaction goes out, each `ok` image hash of its
-// snapshot that this connection has not carried yet and that is small enough is sent as one
-// resource record per binary message, in the same credit window, in table (id) order; a resource
-// record larger than the message cap is `message-too-large` like a transaction; a resync keeps
-// what the connection already carried, a new connection carries everything again -- and every
-// larger payload is fetched by the receiver over HTTP (`fetch: "http"`) from the same listener.
-// `carried` is never pruned: render-stream-2.md's resource-duplicate rule ("each hash at most
-// once" per stream) makes that a correctness requirement, not an oversight (confirmed the hard
-// way: a hash that recurs, such as a mesh surface's periodic pose, must
-// never be carried a second time), so a long-running connection's set holds one entry per
-// distinct hash it has ever sent, for its whole life. Since P3-SP every connection's set lives in
-// one host-wide CarriedIndex (rs_carried.h: one compact entry per hash, a bit per connection).
+// Before each transaction, send the target's inline resources that the last sent snapshot
+// did not name, in table order. Larger payloads use HTTP. Dynamic mesh surface bodies travel
+// inside the transaction. Viewers sharing a base and target share the inline plan and encodes.
 //
-// render-stream/11 (W11b, render-stream-11.md "Resource retention: the carried set"): a /11
-// connection keeps no carried set. Its records before a target T are inline(T) \ inline(B), B the
-// last snapshot it sent (rs2_diff.h records_before: property L2), a function of (B, T) alone, so
-// connections in lockstep share the record list and its encodes like the transaction itself. The
-// host-wide CarriedIndex serves /6-/10 connections only. Dynamic mesh surfaces travel inside the
-// transaction (`mesh_u8`) and take no record.
-//
-// Shared publication: the published snapshot is held once
+//// Shared publication: the published snapshot is held once
 // (shared_ptr) by every connection whose base or pending target it is, never copied per
 // connection. Within one frame callback, connections that send the same transaction (the same
-// base snapshot, the same target, the same version) share its diff and encode: the first one forms
+// base snapshot and target) share its diff and encode: the first one forms
 // it, the others re-stamp only the meta's leading seq/frame/encoding/base_seq, so every connection
 // still gets exactly the bytes it would get alone. Inline resource records are encoded once per
 // hash per callback, and each target's payload hashes are looked up once.
@@ -114,13 +96,7 @@
 //   live-<connection>.jsonl   one line per frame callback while the connection exists, plus
 //                             event lines (open, hello, ack, resync, close, error, resource and,
 //                             since G2c2, http-get).
-// render-stream/7: every connection speaks the version
-// its WebSocket subprotocol chose (LiveEvent::subprotocol): `render-stream.7` makes it a /7
-// connection, anything else the template's version (/6 in production). Its version drives its
-// session record (magic, protocol string, `publication.credit_window`), the protocol its hello must
-// announce, and the hello's shape (parse_control). One published snapshot per frame still serves
-// every connection; records past the session are byte-identical between /6 and /7. On a /7
-// connection:
+// A render-stream.24 viewer starts with a render-stream/24 hello.
 //   - token: when LiveConfig::auth_token is set (a `resources.auth: "bearer"` session; the
 //     upgrade itself is not bearer-checked at /7, rs_ws.h), a hello whose `token` is null or
 //     differs (constant time) is the error `unauthorized` and close 1008 with reason
@@ -129,10 +105,10 @@
 //     (LiveConfig::token_ignored) skips the refusal; `token_ok` still records the comparison.
 //   - window: the host grants w = min(credit_window, LiveConfig::credit_window_max,
 //     kHostCreditWindow) and declares it as the session's `publication.credit_window`.
-//     GRC_LIVE_CREDIT_WINDOW_MAX defaults to 8; below /18 hellos still ask at most 2.
+//     GRC_LIVE_CREDIT_WINDOW_MAX defaults to 8.
 //   - window w (G7q; render-stream-7.md "Credit with window w"): up to w sent transactions hold a
 //     window slot each; a callback below the effective window (and, under rate control, due) sends.
-//     At /18 the effective window is ceil(srtt / host period) + 1, clamped to [min(2,w),w].
+//     The effective window is ceil(srtt / host period) + 1, clamped to [min(2,w),w].
 //     Both measurements use EWMA alpha 1/8. Before a credit RTT sample it is min(2,w).
 //     Each transaction is still a patch against the last one sent, so a receiver applies them in
 //     order, possibly several in one frame. Each slot returns on its own seq's credit-stage ack
@@ -142,12 +118,11 @@
 //     payloads (base_payloads), not only the last sent's. A windowed connection's frame lines
 //     add `in_flight_seqs` (every slot, oldest first; `in_flight` stays the newest). Window 1 is
 //     byte for byte the delivery above (test/rs_live_window_test.cpp's pinned transcripts).
-// A /6 connection is byte for byte what it was before G7n.
 //
 // Formation: the frame callback
 // decides everything that is frame-paired (which connections send, the target, the base, seq and
-// frame, credit, the window, rate ticks, pins, the below-/11 carried marks) and queues one job per
-// sending connection. A job forms what that decision implies -- the /11 record plan, the resource
+// frame, credit, the window, rate ticks and pins) and queues one job per
+// sending connection. A job forms what that decision implies -- the inline record plan, the resource
 // records, the transaction (make_full / make_patch, encode_transaction, or a re-stamp of a
 // lockstep connection's bytes), the live coding (zstd) -- and hands every message to the
 // transport in the hub's order: the session message (a connection's first), its resource records,
@@ -181,7 +156,6 @@
 #include "rs_captured.h"
 #include "rs_flipbooks.h"
 #include "rs_texture_preview_demand.h"
-#include "rs_carried.h"
 #include "rs_hints.h"
 #include "rs_dev_paths.h"
 #if SCENEWIRE_DEV_PATHS
@@ -258,22 +232,11 @@ struct ControlMessage {
   std::string detail;
 };
 
-// Parses one control message: a flat JSON object (no nesting, no arrays, no booleans, no null,
-// no floats), whose keys -- in any order, each exactly once -- are exactly the documented keys of
-// its `type`; numbers are non-negative integers <= 2^53 - 1. Whitespace between tokens is
-// allowed. `stream_id` is 32 lowercase hex; `seq` >= 1; `credit_stage` is submitted or applied;
-// `stage` is received, applied or submitted. Accepts the host's own `error` too (so the golden
-// error message parses), although the host treats one arriving from a receiver as a protocol
-// error. Returns false with *error set on anything else.
-// `version` (G4e2) selects the hello protocol a receiver must announce: "render-stream/2" (the
-// default), "render-stream/3" (render-stream-3.md "Live transport")
-// or "render-stream/4" (render-stream-4.md "Live transport").
-// At ProtocolVersion::V7 (and V8, whose live transport is /7's) the hello has nine more keys (render-stream-7.md "Hello"):
-// `receiver_kind`, `credit_window`, `token`, `manifest_sha256` and five presentation
-// integers; `token`/`manifest_sha256` may be JSON `null`, the only place this parser accepts it.
-// ID3: `v2_at_13` is the sabotage that accepts item_meta v2's fields below /14.
+// Parse one /24 control message. Required keys must occur exactly once, and integers are
+// non-negative and at most 2^53 - 1. The hello may include item metadata and feature offers.
+// Return false with an error detail if a message does not match its schema.
 bool parse_control(const std::string &text, ControlMessage *out, std::string *error,
-                   ProtocolVersion version = ProtocolVersion::V2, bool v2_at_13 = false);
+                   ProtocolVersion version = ProtocolVersion::V24, bool v2_at_13 = false);
 
 // {"type":"error","reason":<reason>,"detail":<detail>}, compact, keys in that order.
 std::string encode_error(const std::string &reason, const std::string &detail);
@@ -310,49 +273,12 @@ class ServerTransport : public LiveTransport {
 
 // ----------------------------------------------------------------------------- hub
 
-// The largest /18 credit window. Older hellos remain limited to 1..2.
+// The largest live credit window.
 // GRC_LIVE_CREDIT_WINDOW_MAX caps the grant (default 8); a hello asking 1 is still granted 1.
 inline constexpr std::uint64_t kHostCreditWindow = 8;
 
-// The subprotocol that makes a connection /7 (render-stream-7.md "Live transport").
-inline constexpr const char *kSubprotocolV7 = "render-stream.7";
-// The subprotocol that makes a connection /8 (render-stream-8.md "Live transport"):
-// /7's live transport with /8's session and tables. Opt-in; no receiver offers it by default.
-inline constexpr const char *kSubprotocolV8 = "render-stream.8";
-// The subprotocol that makes a connection /9 (render-stream-9.md "Live transport"):
-// /8's live transport with /9's hello keys `texture_encodings` and
-// `gpu_formats`. Opt-in (GRC_STREAM_VERSION=9); no receiver offers it yet.
-inline constexpr const char *kSubprotocolV9 = "render-stream.9";
-// The subprotocol that makes a connection /10 (render-stream-10.md "Live transport"): /9's live
-// transport and hello with /10's session and items. Opt-in (GRC_STREAM_VERSION=10).
-inline constexpr const char *kSubprotocolV10 = "render-stream.10";
-// The subprotocol that makes a connection /11 (render-stream-11.md "Live transport"): /10's live
-// transport and hello under render-stream/11, with /11's carried-set rules, dynamic mesh surfaces
-// and stable content_version. Opt-in (GRC_STREAM_VERSION=11).
-inline constexpr const char *kSubprotocolV11 = "render-stream.11";
-// PM5 (render-stream-12.md): /11's live transport under render-stream/12.
-inline constexpr const char *kSubprotocolV12 = "render-stream.12";
-// W13b (render-stream-13.md "As built (W13b)"): /12's live transport under render-stream/13, the
-// predicted blocks coded per connection (FormState's rs13::Predictor). Opt-in
-// (GRC_STREAM_VERSION=13).
-inline constexpr const char *kSubprotocolV13 = "render-stream.13";
-// ID3 (render-stream-14.md): /13's live transport under render-stream/14 (item_meta v2).
-inline constexpr const char *kSubprotocolV14 = "render-stream.14";
-// render-stream-15.md: /14's live transport under render-stream/15 (resource hints, size
-// override). Opt-in (GRC_STREAM_VERSION=15).
-inline constexpr const char *kSubprotocolV15 = "render-stream.15";
-// VS2 (render-stream-16.md "Who speaks /16"): /15's live transport under render-stream/16
-// (viewport surfaces). Opt-in (GRC_STREAM_VERSION=16), listed alone.
-inline constexpr const char *kSubprotocolV16 = "render-stream.16";
-inline constexpr const char *kSubprotocolV17 = "render-stream.17";
-// /18 retains /16 grammar and widens only the credit-window range.
-inline constexpr const char *kSubprotocolV20 = "render-stream.20";
-inline constexpr const char *kSubprotocolV21 = "render-stream.21";
-inline constexpr const char *kSubprotocolV22 = "render-stream.22";
-inline constexpr const char *kSubprotocolV23 = "render-stream.23";
+inline constexpr int kProtocolVersionNumber = 24;
 inline constexpr const char *kSubprotocolV24 = "render-stream.24";
-inline constexpr const char *kSubprotocolV19 = "render-stream.19";
-inline constexpr const char *kSubprotocolV18 = "render-stream.18";
 
 // HC5: where a frame callback's formation jobs run (rs_live.h header, "Formation").
 enum class Formation : std::uint8_t { Inline, Thread };
@@ -701,7 +627,6 @@ class Hub {
   // mesh tables name every surface by its SHA-256 (a /11 host then hashes its dynamic surfaces
   // too). Counted from the connection's open, before its hello, so the snapshot of its first
   // transaction already has them.
-  bool has_connection_below_v11() const;
 
   // the union of what the open, granted connections ask
   // (empty: nobody, so the capture resolves nothing), and a counter that moves whenever it may
@@ -886,16 +811,13 @@ class Hub {
   std::shared_ptr<const std::vector<std::uint8_t>> form_predicted(
       Job &job, const std::shared_ptr<const std::vector<std::uint8_t>> &plain,
       const rs13::PredictMeta *predict);
-  struct TargetRefs;  // a target's payload refs and their CarriedIndex ids
   struct SharedTx;    // an encoded transaction other connections may re-stamp
-  struct V11Records;  // W11b: the /11 records before a target, for one (base, target) pair
+  struct InlineRecords;
   struct CodedTx;     // W11t: a coded transaction, for one (base, target) message pair
   struct PredictedTx;  // W13b: a /13 transaction, for one /12 transaction and predictor history
-  const TargetRefs &target_refs(const std::shared_ptr<const rs::Captured> &target);
   // PM5: `lower` (a /11 connection of a /12 host) plans on the /11 view of both states.
-  const V11Records &v11_records(const std::shared_ptr<const rs::Captured> &base,
-                                const std::shared_ptr<const rs::Captured> &target,
-                                bool lower = false);
+  const InlineRecords &inline_records(const std::shared_ptr<const rs::Captured> &base,
+                                      const std::shared_ptr<const rs::Captured> &target);
 
   rs::tweens::Host tweens_;
   rs::flipbooks::Host flipbooks_;
@@ -918,8 +840,6 @@ class Hub {
   std::uint64_t backlog_sent_frames_ = 0;  // LF1: backlog_sent_frames()
   std::string finish_reason_;
   std::uint64_t frame_ = 0;  // the frame callback being processed (for log lines)
-  CarriedIndex carried_;     // P3-SP: every connection's carried hashes
-  std::vector<std::unique_ptr<TargetRefs>> frame_targets_;  // the callback's (below /11, main)
   // HC5: the formation side. `memo_` (Memo: P3-SP's shared transactions and below-/11 record
   // encodes, W11b's record plans and /11 record encodes, W11t's coded messages) and
   // `wrong_prefix_done_` belong to whichever thread runs the jobs; `batch_` is the jobs this

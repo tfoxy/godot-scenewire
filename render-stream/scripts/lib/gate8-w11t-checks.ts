@@ -17,6 +17,10 @@
 //                          uncoded bytes, with based frames
 //   w13-equiv              live: every coded viewer matches the uncoded viewer's un-predicted
 //                          bytes at common frames and bases, and resolved state at common frames
+//   coding-shared          live: reuse of zstd-base messages is counted per connection and bounded
+//                          by the number of coded messages, with some reuse on coding/live
+//   w13-predict-shared     live: each connection accounts for every transaction as formed or shared
+//                          with some sharing on coding/live
 //   coding-drop-base-caught    drop-message under zstd-base: the next transaction's base is
 //                              missing, a `coding` error, the viewer resyncs (reason coding), the
 //                              host logs it, a full transaction follows and decodes like the tap
@@ -109,6 +113,9 @@ interface HostConnection {
   stream_id: string | null;
   version: number;
   bytes_sent: number;
+  transactions: number;
+  live_coding?: { coding: string; messages?: number; shared?: number };
+  predict?: { formed?: number; shared?: number };
 }
 
 export interface Viewer {
@@ -129,7 +136,7 @@ async function bytesOf(path: string): Promise<Uint8Array | null> {
   }
 }
 
-export async function viewersOf(leg: string): Promise<Viewer[] | null> {
+async function viewerEvidenceOf(leg: string) {
   const host = join(leg, "host");
   const summary = await readText(join(host, "evidence", "live-summary.json"));
   if (summary === undefined) return null;
@@ -160,7 +167,11 @@ export async function viewersOf(leg: string): Promise<Viewer[] | null> {
         : [],
     });
   }
-  return out;
+  return { viewers: out, connections: conns };
+}
+
+export async function viewersOf(leg: string): Promise<Viewer[] | null> {
+  return (await viewerEvidenceOf(leg))?.viewers ?? null;
 }
 
 const equalBytes = (a: Uint8Array, b: Uint8Array): boolean =>
@@ -246,6 +257,10 @@ function expectedCoding(offer: string, host: string): string {
   if (host === "zstd-base" && tokens.includes("zstd-base")) return "zstd-base";
   if (host !== "off" && tokens.includes("zstd")) return "zstd";
   return "off";
+}
+
+function isCounter(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
 export async function runG8w11Coding(g: string): Promise<G8aCheck[]> {
@@ -355,14 +370,21 @@ export async function runG8w11Coding(g: string): Promise<G8aCheck[]> {
   // the live legs
   const liveDir = join(coding, "live");
   const liveSkipped = skipped(liveDir) || skipped(join(liveDir, "host"));
-  const live = liveSkipped ? null : await viewersOf(liveDir);
-  const hostOff = skipped(join(coding, "host-off"))
+  const liveEvidence = liveSkipped ? null : await viewerEvidenceOf(liveDir);
+  const live = liveEvidence?.viewers ?? null;
+  const hostOffEvidence = skipped(join(coding, "host-off"))
     ? null
-    : await viewersOf(join(coding, "host-off"));
+    : await viewerEvidenceOf(join(coding, "host-off"));
   const active = (
     [
-      ["live", live, "zstd-base", 4],
-      ["host-off", hostOff, "off", 1],
+      ["live", live, "zstd-base", 4, liveEvidence?.connections ?? []],
+      [
+        "host-off",
+        hostOffEvidence?.viewers ?? null,
+        "off",
+        1,
+        hostOffEvidence?.connections ?? [],
+      ],
     ] as const
   ).filter(
     ([leg]) =>
@@ -590,6 +612,86 @@ export async function runG8w11Coding(g: string): Promise<G8aCheck[]> {
             gating: false,
           }
         : check(id, criterion, problems, compared.join("; ")),
+    );
+  }
+  {
+    const codingProblems = [...missing];
+    const predictProblems = [...missing];
+    const codingTotals: string[] = [];
+    const predictTotals: string[] = [];
+    for (const [leg, viewers, hostCoding, , connections] of active) {
+      const matched = new Map<number, string>();
+      const expectedBased = new Set<number>();
+      let predictShared = 0;
+      for (const { dir, host, report } of viewers ?? []) {
+        if (!host || !report) {
+          const problem = `${dir}: missing host connection or viewer report`;
+          codingProblems.push(problem);
+          predictProblems.push(problem);
+          continue;
+        }
+        if (expectedCoding(report.offer, hostCoding) === "zstd-base")
+          expectedBased.add(host.connection);
+        const previous = matched.get(host.connection);
+        if (previous !== undefined) {
+          const problem = `${dir}: host connection ${host.connection} already matched by ${previous}`;
+          codingProblems.push(problem);
+          predictProblems.push(problem);
+          continue;
+        }
+        matched.set(host.connection, dir);
+        if (!host.predict) {
+          predictProblems.push(`${dir}: missing predict object`);
+          continue;
+        }
+        const { formed, shared } = host.predict;
+        if (
+          !isCounter(formed) ||
+          !isCounter(shared) ||
+          formed + shared !== host.transactions
+        )
+          predictProblems.push(
+            `${dir}: invalid predict.shared=${shared} and predict.formed=${formed} for transactions=${host.transactions}`,
+          );
+        else predictShared += shared;
+      }
+      const codedSharedByConnection = new Map<number, number>();
+      for (const { connection, live_coding: coding } of connections) {
+        if (coding?.coding !== "zstd-base" && !expectedBased.has(connection))
+          continue;
+        const shared = coding?.shared;
+        const messages = coding?.messages;
+        if (!isCounter(shared) || !isCounter(messages) || shared > messages) {
+          const label =
+            matched.get(connection) ?? `${leg}: host connection ${connection}`;
+          codingProblems.push(
+            `${label}: invalid live_coding.shared=${shared} for messages=${messages}`,
+          );
+        } else codedSharedByConnection.set(connection, shared);
+      }
+      let codedShared = 0;
+      for (const shared of codedSharedByConnection.values())
+        codedShared += shared;
+      if (leg === "live" && codedShared === 0)
+        codingProblems.push(`${leg}: total shared is zero`);
+      if (leg === "live" && predictShared === 0)
+        predictProblems.push(`${leg}: total shared is zero`);
+      codingTotals.push(`${leg}: ${codedShared} shared`);
+      predictTotals.push(`${leg}: ${predictShared} shared`);
+    }
+    checks.push(
+      check(
+        "coding-shared",
+        "Each zstd-base viewer reports a non-negative integer shared count bounded by its coded messages, and coding/live shares at least one message",
+        active.length > 0 ? codingProblems : null,
+        codingTotals.join("; "),
+      ),
+      check(
+        "w13-predict-shared",
+        "Each live viewer reports non-negative integer formed and shared counts that sum to its transactions, and coding/live shares at least one transaction",
+        active.length > 0 ? predictProblems : null,
+        predictTotals.join("; "),
+      ),
     );
   }
   // the sabotages, live

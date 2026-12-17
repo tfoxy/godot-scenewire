@@ -1,13 +1,3 @@
-// Retained canvas mirror (gate 0 WP1; render-stream/1 since gate 1 G1b2;
-// render-stream/2 with textures since gate 2 G2b2; render-stream/3's msdf command
-// since gate 4 G4e2; render-stream/4's immediate geometry, add_set_transform and
-// add_clip_ignore since gate 5 G5d -- every snapshot is stamped ProtocolVersion::V4 --
-// render-stream/4's mesh table and add_mesh since G5e; render-stream/5 since G55d: every
-// snapshot is stamped V5 and carries the shader and material tables, the item material fields and
-// the canvas modulate; render-stream/6 since G6b: every snapshot is stamped V6, canvases carry
-// `layer`/`sublayer`, extra canvases attached to the root viewport are supported, and the five
-// /6 session-level reasons are emitted).
-//
 // A tap on the RenderingServer hooks that keeps the canvas state a receiver
 // needs to rebuild the frame: canvases, canvas items, their parenting and
 // append order, per-item state and draw commands, and the texture
@@ -418,10 +408,7 @@ class Mirror {
   void set_carry_shader_time(bool carry);
   void set_shader_time(double time);
 
-  // --- render-stream/11 (W11b; render-stream-11.md "Capture policy", "Warm wire budget (WB)") --
-  //
-  // Set once before arming (survives reset(), like set_carry_shader_time). With `enabled` (a
-  // GRC_STREAM_VERSION=11 session) the snapshots carry:
+  // Set the mesh policy once before arming. It survives reset(). Snapshots carry:
   //   - dynamic meshes. A content change is a hook call that changes a mesh's surface bytes (a
   //     region update whose re-encoded payload hashes differently, a surface added or removed, a
   //     clear of a mesh with surfaces), counted once per host frame and never in the frame the
@@ -434,16 +421,14 @@ class Mirror {
   //   - a stable content_version: every item's is a 53-bit digest of its encoded command list
   //     (rs2_codec.h encode_command_list), so equal lists carry equal versions whatever lies
   //     between them, and a list that differs moves it.
-  //     HC2: an item whose counter moved since its digest compares its list with the published
+  //     An item whose counter moved since its digest compares its list with the published
   //     one (rs2_diff.h command_lists_equal_bits); equal, it publishes that very list and digest.
-  // Sabotages: `cv_churn` publishes the mirror's own counter instead (every re-record moves it,
-  // /10's rule); `stale_dynamic_frame` freezes the content serial of the first dynamic mesh that
+  // `cv_churn` publishes the mirror's own counter, which advances on every re-record.
+  // `stale_dynamic_frame` freezes the content serial of the first dynamic mesh that
   // changes at or after that frame, so its patches leave `u8` null over changed bytes;
-  // `rerecord_stale` (HC2, env GRC_HC_SABOTAGE=rerecord-stale, never on the wire) takes a re-record
+  // `rerecord_stale` (GRC_HC_SABOTAGE=rerecord-stale) takes a re-record
   // with the same command kinds as identical, so one differing float keeps the stale list.
-  // Disabled (every older stream) the snapshots are exactly what they were.
   struct V11Options {
-    bool enabled = false;
     rs2::MeshDynamicPolicy mesh_dynamic;
     bool cv_churn = false;
     std::uint64_t stale_dynamic_frame = 0;  // 0: off
@@ -586,7 +571,6 @@ class Mirror {
     std::uint64_t drop_restart_frame = 0;  // sabotage drop-restart (0: off)
     std::uint64_t drop_events_frame = 0;   // sabotage freeze-drop-events (0: off)
     std::uint64_t send_positions_frame = 0;  // sabotage freeze-send-positions (0: off)
-    bool param_arrays = false;  // /12: carry a plain-Array material parameter's packed form
   };
   void set_particles(const ParticlesOptions &options);
   const ParticlesOptions &particles_options() const { return pt_options_; }
@@ -1007,14 +991,13 @@ class Mirror {
   // no free call). b unknown: t becomes `unsupported` (`unknown-texture`). t
   // unknown: b's id leaves the table. t == b: nothing.
   void texture_replace(std::uint64_t texture, std::uint64_t by_texture, std::uint64_t frame);
-  // render-stream-15.md "Size override" (set_v15 only; otherwise nothing): the texture's logical
+  // Size override: the texture's logical
   // size. A change of the size the entry would carry (set only when it differs from the payload's)
   // moves the version when `bump`; adoption passes false for the size a pre-arm texture already
   // had. Outside 1..16384 (GLES3 refuses it) or an unknown RID: nothing.
   void texture_set_size_override(std::uint64_t rid, std::int32_t width, std::int32_t height,
                                  std::uint64_t frame, bool bump = true);
   // Set once before arming (survives reset()): whether texture_set_size_override applies.
-  void set_v15(bool on);
 
   // --- render-stream-15.md "Resource hints": the `create` source --------------------------------
   //
@@ -1087,7 +1070,7 @@ class Mirror {
   // --- viewport surfaces (VS2; render-stream-16.md "The viewport table", "Texture kinds") ---------
   //
   // Live exactly when the session speaks /16 and the 20 viewport hooks are planned
-  // (set_viewports(true), before arming; survives reset() like set_v15). Not live, every tap below
+  // (set_viewports(true), before arming; survives reset()). Not live, every tap below
   // is a no-op and the generalized root-only handlers (viewport_attach_canvas, ...) keep typing a
   // non-root viewport `non-root-viewport`, so a snapshot carries nothing new. Live, the mirror
   // keeps a viewport table (ids from 1, never reused; reset() restarts them) with Godot's
@@ -1097,7 +1080,7 @@ class Mirror {
   // ignored by the new taps; a call naming an unknown non-root viewport is the unknown-RID rule
   // (pre-existing-object, or counted under Skip) and counted in unknown_viewport_calls. Creates
   // (viewport_create, texture_proxy_create) are identity taps (omit-op only), the rest mutations.
-  void set_viewports(bool live);        // survives reset(), like set_v15
+  void set_viewports(bool live);        // survives reset()
   bool viewports_live() const;
   void viewport_create(std::uint64_t rid, std::uint64_t frame);   // new entry (origin created) + its `viewport` texture
   void viewport_get_texture(std::uint64_t viewport, std::uint64_t rt, std::uint64_t frame); // rt!=0: rt -> that viewport (rendered host)
@@ -1231,7 +1214,7 @@ class Mirror {
   // flags), and so must make_patch(previous, this)'s encoded bytes at `version` (the stream's).
   // The first difference is kept (hc_shadow_failure: "<table> id <id>: <what>"); the caller ends
   // the stream with it.
-  void set_hc_shadow(bool on, rs2::ProtocolVersion version);
+  void set_hc_shadow(bool on);
   std::string hc_shadow_failure() const;
   bool hc_shadow_enabled() const;
   // The HC4a sabotage this mirror runs ("hc-skip-dirty", "hc-stale-derived"; empty: none).
@@ -1263,8 +1246,6 @@ class Mirror {
     bool cv_digest_set = false;
     std::uint64_t cv_digest_of = 0;
     std::uint64_t cv_digest = 0;
-    std::uint64_t cv_digest_below = 0;  // PM1: the lowered list's digest (0: no multimesh command)
-    std::uint64_t cv_digest_below12 = 0;  // PM5: the /11 list's digest (0: no particles command)
     // HC2: the command list cv_digest describes (the one last published), shared with the
     // snapshots; a re-record equal to it publishes it again instead of its own copy.
     rs2::SharedVector<rs2::Command> cv_commands;
@@ -1416,10 +1397,6 @@ class Mirror {
     bool ok = true;
     rs2::MaterialReason reason = rs2::MaterialReason::ParamType;
     rs2::Param param;
-    // PM5: a plain Array's packed form (rs_variant.h array_form): /12 carries `v12_param`,
-    // older versions keep the refusal above.
-    bool v12_ok = false;
-    rs2::Param v12_param;
   };
   struct Material {
     std::uint32_t id = 0;
@@ -1442,12 +1419,6 @@ class Mirror {
       bool unsupported = false;              // some parameter is not ok ...
       rs2::MaterialReason reason = rs2::MaterialReason::ParamType;  // ... the first one's reason
       std::vector<std::uint32_t> textures;  // the texture ids of the ok rid parameters
-      // PM5: when a parameter has a /12-only form (v12_ok) and the mirror carries it, the /11
-      // form (params, refusal) for below_v12; `has_below` false otherwise.
-      bool has_below = false;
-      rs2::SharedVector<rs2::Param> below_params;
-      bool below_unsupported = false;
-      rs2::MaterialReason below_reason = rs2::MaterialReason::ParamType;
     };
     mutable WireParams wire;
   };
@@ -1680,13 +1651,10 @@ class Mirror {
                  std::vector<rs2::UnsupportedRef> *out) const;
 
   // --- the persistent published item and canvas state -----------
-  // What the item references of a snapshot's tables and flags read (the multimesh and particles
-  // tables' item half, PM1/PM5's lowering flags).
+  // Resource ids referenced by the published items' multimesh and particle commands.
   struct ItemsPublished {
     std::set<std::uint32_t> multimeshes;
     std::set<std::uint32_t> particles;
-    bool multimesh_commands = false;
-    bool particles_commands = false;
   };
   // What the published state holds of one item, by wire id: whether its entry is in pub_items_,
   // what it contributes to the counts (published only), its own item-level entries (in the order
@@ -1695,8 +1663,6 @@ class Mirror {
     bool counted = false;
     std::vector<std::uint32_t> multimeshes;  // add_multimesh ids, one per command
     std::vector<std::uint32_t> particles;    // add_particles ids, one per command
-    bool multimesh_command = false;          // lowered below /11 (PM1)
-    bool particles_command = false;          // lowered below /12 (PM5)
     std::vector<rs2::UnsupportedRef> own;
     std::uint32_t material = 0;  // the effective material it counts in material_users_ (0: none)
     bool has_material_key = false;
@@ -1734,7 +1700,6 @@ class Mirror {
     std::vector<std::uint32_t> jobs;  // the texture ids a worker still holds (Captured::pending)
     bool keyed_surfaces = false;
     bool time_read = false;
-    bool below_v12 = false;
   };
   void full_walk_items(const std::set<std::uint32_t> &withheld, FullWalk *out) const;
   void full_walk_resources(FullWalk *out) const;
@@ -1780,7 +1745,6 @@ class Mirror {
   std::uint64_t perturb_vertex_frame_ = 0;
   bool carry_shader_time_ = false;  // P3-TM
   V11Options v11_;                  // W11b (survives reset())
-  bool v15_ = false;                // render-stream-15.md size override (survives reset())
   bool hint_watch_ = false;         // render-stream-15.md hints (survives reset())
   bool viewports_live_ = false;     // VS2 (survives reset())
   std::map<std::uint32_t, ViewportRec> viewports_;  // by id
@@ -2016,12 +1980,9 @@ class Mirror {
   // their concatenation (rebuilt only when an item's entries changed).
   std::map<std::uint32_t, std::vector<rs2::UnsupportedRef>> level_;
   std::vector<rs2::UnsupportedRef> item_level_;
-  // Counts over the published items: multimesh and particles references, items holding a
-  // lowered command, items per effective material.
+  // Counts of resource references and items per effective material.
   std::map<std::uint32_t, std::uint32_t> mm_refs_;
   std::map<std::uint32_t, std::uint32_t> pt_refs_;
-  std::uint64_t mm_command_items_ = 0;
-  std::uint64_t pt_command_items_ = 0;
   std::map<std::uint32_t, std::uint32_t> material_users_;
   // The inputs other items' derived entries read, as of the last snapshot: a change recomputes
   // every item's entries (rare: a texture or mesh turning unsupported, a verdict moving). HC4b:
@@ -2068,8 +2029,6 @@ class Mirror {
   std::set<std::uint32_t> tex_jobbed_;
   std::unordered_set<std::uint32_t> keyed_meshes_;
   std::unordered_set<std::uint32_t> time_shaders_;
-  std::unordered_set<std::uint32_t> below_v12_shaders_;
-  std::unordered_set<std::uint32_t> below_v12_materials_;
   std::unordered_set<std::uint32_t> tex_tombstones_;
   std::unordered_set<std::uint32_t> mesh_tombstones_;
   bool res_dynamic_readers_ = true;  // the dynamic_hash_readers_ the published meshes were built at
@@ -2089,7 +2048,6 @@ class Mirror {
   bool hc_stale_derived_used_ = false;  // ... and spent
   // The shadow oracle (GRC_HC_SHADOW=1).
   bool hc_shadow_ = false;
-  rs2::ProtocolVersion hc_shadow_version_ = rs2::ProtocolVersion::V6;
   std::string hc_shadow_failure_;
   bool hc_shadow_have_prev_ = false;
   rs2::Snapshot hc_shadow_prev_;       // the previous snapshot as published

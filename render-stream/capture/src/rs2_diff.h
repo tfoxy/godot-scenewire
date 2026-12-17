@@ -36,7 +36,7 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur);
 // for a patch, base_seq. The live hub shares one published Snapshot between every connection and
 // passes each connection's seq here instead of stamping a per-connection copy of it.
 struct TxMeta {
-  ProtocolVersion version = ProtocolVersion::V2;
+  ProtocolVersion version = ProtocolVersion::V24;
   std::uint64_t seq = 0;
   std::uint64_t frame = 0;
   std::uint64_t base_seq = 0;  // patch only
@@ -50,20 +50,8 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta);
 Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &meta);
 Snapshot resolve(const Snapshot &base, const Transaction &txn);
 
-// ------------------------------------------------------------------ multimesh (/11, PM1)
-//
-// render-stream-11.md "As built (PM1): decisions". A /11 transaction carries the multimesh table
-// (make_full: every entry, every `ok` buffer; make_patch: rule 9's membership and rule 3's
-// buffer_f, decided from the entries' buffer serials, a function of (B, T) alone). Below /11 a
-// snapshot that holds multimesh commands is first lowered: make_full()/make_patch() call
-// lower_multimesh() on it themselves, so a /10 connection of a /11 host sees exactly what it saw
-// before PM1 (rule 7: "Below /11 ... the command is /10's unsupported/unsupported-op").
-
-// True when two
-// command lists are equal field by field, every field of every command whatever its kind, every
-// float by its 32-bit pattern (so 0.0 and -0.0 differ, equal NaN patterns are equal). Equal lists
-// encode to equal bytes (rs2_codec.h encode_command_list), so they carry equal /11 digests; a
-// field the encoder ignores for a kind only makes the answer stricter (a digest more), never wrong.
+// Compare every command field, with floats compared by their bit patterns. Equal lists
+// encode to equal bytes and carry equal command digests.
 bool command_lists_equal_bits(const std::vector<Command> &a, const std::vector<Command> &b);
 
 // The shadow oracle: the first field in which two entries differ,
@@ -71,63 +59,16 @@ bool command_lists_equal_bits(const std::vector<Command> &a, const std::vector<C
 // null when they are identical. The mirror republishes an item or canvas exactly when it differs.
 const char *item_state_difference(const ItemState &a, const ItemState &b);
 const char *canvas_state_difference(const CanvasState &a, const CanvasState &b);
-// HC4b: the same for the resource entries -- every field, the wire's and the host's own (a mesh
-// surface's body and key flag, a shader's or material's /11 form), whatever the version. The
-// mirror republishes a resource entry exactly when it differs.
+// Compare resource entries including host-only state such as a mesh surface's body and key flag.
+// The mirror republishes a resource entry exactly when it differs.
 const char *texture_entry_difference(const TextureEntry &a, const TextureEntry &b);
 const char *mesh_entry_difference(const MeshEntry &a, const MeshEntry &b);
 const char *shader_entry_difference(const ShaderEntry &a, const ShaderEntry &b);
 const char *material_entry_difference(const MaterialEntry &a, const MaterialEntry &b);
 
-// The command list as below /11: every add_multimesh, and every `unsupported` command named
-// canvas_item_add_multimesh (unknown-multimesh, unknown-texture, ...), becomes
-// {"op":"unsupported","name":"canvas_item_add_multimesh","reason":"unsupported-op"}. Returns
-// false (and leaves `out` untouched) when the list holds no such command.
-bool lower_multimesh_commands(const std::vector<Command> &commands, std::vector<Command> *out);
-
-// `state` as a connection below /11 sees it: no multimesh table, every item's commands lowered
-// (its content_version_below_v11 substituted where set), and the item-level entries of
-// canvas_item_add_multimesh replaced by one `unsupported-op` entry per item drawing one, in the
-// mirror's order (item id, then op, then reason). A state without multimesh commands is returned
-// unchanged.
-Snapshot lower_multimesh(const Snapshot &state);
-
-// Rule 8: features.ops gains "add_multimesh", features.resources "multimesh", and
-// features.observed_unsupported_ops loses "canvas_item_add_multimesh" (each list stays sorted).
-// unobserve_multimesh_features() is the inverse, for a /10 connection of a /11 host. Both are
-// idempotent.
+// Add the multimesh and particle capabilities to the advertised features when captured.
 void observe_multimesh_features(Features *features);
-void unobserve_multimesh_features(Features *features);
-
-// ------------------------------------------------------------------ particles (/12, PM5)
-//
-// render-stream-12.md. A /12 transaction carries the particles table (make_full: every entry and
-// the emits of the target's own frame; make_patch: the entries new or differing since the base,
-// removed_particles, and the emits of host frames (B, T] its emit tail still holds). Below /12 a
-// snapshot that holds particles commands (or /12-only shader/material forms) is first lowered:
-// make_full()/make_patch() call lower_particles() on it themselves.
-
-// The command list as /11 sees it: every add_particles, and every `unsupported` command named
-// canvas_item_add_particles, becomes /11's
-// {"op":"unsupported","name":"canvas_item_add_particles","reason":"unsupported-op"}. Returns false
-// (and leaves `out` untouched) when the list holds no such command.
-bool lower_particles_commands(const std::vector<Command> &commands, std::vector<Command> *out);
-
-// The command list as below /11 sees it: particles and multimesh commands lowered (the list a
-// /10 connection of a /12 host sees). Returns false when nothing lowers.
-bool lower_v11_commands(const std::vector<Command> &commands, std::vector<Command> *out);
-
-// `state` as a /11 connection sees it: no particles table and no emits, every item's commands
-// lowered (its content_version_below_v12 substituted where set), each shader and material
-// replaced by its below_v12 form where set, and the item-level entries of
-// canvas_item_add_particles replaced by one `unsupported-op` entry per item drawing one.
-Snapshot lower_particles(const Snapshot &state);
-
-// features.ops gains "add_particles", features.resources "particles", and
-// features.observed_unsupported_ops loses "canvas_item_add_particles" (each list stays sorted);
-// unobserve_particles_features() is the inverse, for a connection below /12 of a /12 host.
 void observe_particles_features(Features *features);
-void unobserve_particles_features(Features *features);
 
 // ------------------------------------------------------------------ resource records (/11)
 //
@@ -166,14 +107,12 @@ std::vector<PayloadName> inline_names(const Snapshot &state, const InlinePolicy 
 std::vector<PayloadName> records_before(const Snapshot *base, const Snapshot &target,
                                         const InlinePolicy &policy);
 
-// A stream's record planner. At /11 it is records_before() and holds nothing. With `keep_carried`
-// (the W11a codec sabotage, render-stream-11.md As built rule 10) or below /11 it keeps /10's
-// lifelong ever-carried set instead: a hash is recorded once per stream, so a hash that leaves the
-// state and returns is never re-carried (at /11 that stream fails `resource-missing`).
+// Plan records relative to the base. The keep-carried sabotage deliberately sends each hash
+// only once, so a hash that leaves and returns goes missing from the receiver.
 class RecordPlanner {
  public:
-  RecordPlanner(ProtocolVersion version, InlinePolicy policy, bool keep_carried = false)
-      : lifelong_(!is_v11_or_later(version) || keep_carried), policy_(policy) {}
+  RecordPlanner(ProtocolVersion, InlinePolicy policy, bool keep_carried = false)
+      : lifelong_(keep_carried), policy_(policy) {}
 
   // The records to send before `target`, given the stream's previous transaction `base` (null
   // for the first). Marks them carried when the planner is lifelong.

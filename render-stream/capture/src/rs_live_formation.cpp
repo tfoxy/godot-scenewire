@@ -93,57 +93,25 @@ bool restamp(const std::vector<std::uint8_t> &src, const TxMeta &src_meta, const
 
 }  // namespace
 
-const Hub::TargetRefs &Hub::target_refs(const std::shared_ptr<const rs::Captured> &target) {
-  for (const auto &t : frame_targets_) {
-    if (t->target == target) {
-      return *t;
-    }
-  }
-  auto t = std::make_unique<TargetRefs>();
-  t->target = target;
-  t->refs = rs::payload_refs(target->state);
-  t->ids.reserve(t->refs.size());
-  for (const rs::PayloadRef &ref : t->refs) {
-    t->ids.push_back(ref.payload_bytes > template_.resources.inline_max_bytes
-                         ? CarriedIndex::kNoId
-                         : carried_.intern(*ref.hash));
-  }
-  frame_targets_.push_back(std::move(t));
-  return *frame_targets_.back();
-}
-
-const Hub::V11Records &Hub::v11_records(const std::shared_ptr<const rs::Captured> &base,
-                                        const std::shared_ptr<const rs::Captured> &target,
-                                        bool lower) {
-  lower = lower && (target->state.particles_commands ||
-                    (base != nullptr && base->state.particles_commands));
-  for (const auto &r : memo_->v11) {
-    if (r->base == base && r->target == target && r->lowered == lower) {
+const Hub::InlineRecords &Hub::inline_records(
+    const std::shared_ptr<const rs::Captured> &base,
+    const std::shared_ptr<const rs::Captured> &target) {
+  for (const auto &r : memo_->inline_plans) {
+    if (r->base == base && r->target == target) {
       return *r;
     }
   }
   InlinePolicy policy;
   policy.inline_max_bytes = template_.resources.inline_max_bytes;
-  auto r = std::make_unique<V11Records>();
+  auto r = std::make_unique<InlineRecords>();
   r->base = base;
   r->target = target;
-  r->lowered = lower;
-  if (lower) {
-    // PM5: a /11 connection of a /12 host names what its own transactions name (a
-    // process-material shader that is `ok` only at /12 is no payload of its).
-    const Snapshot t = lower_particles(target->state);
-    const Snapshot b = base != nullptr ? lower_particles(base->state) : Snapshot();
-    r->records = records_before(base != nullptr ? &b : nullptr, t, policy);
-    r->inline_count = inline_names(t, policy).size();
-    memo_->v11.push_back(std::move(r));
-    return *memo_->v11.back();
-  }
   // HC4b: over the entries base and target do not share (rs_records.h).
   rs::RecordPlan plan = rs::plan_v11_records(base.get(), *target, policy);
   r->records = std::move(plan.records);
   r->inline_count = plan.inline_count;
-  memo_->v11.push_back(std::move(r));
-  return *memo_->v11.back();
+  memo_->inline_plans.push_back(std::move(r));
+  return *memo_->inline_plans.back();
 }
 
 std::shared_ptr<const std::vector<std::uint8_t>> Hub::coded_plain(
@@ -292,56 +260,22 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   job.snapshot_ns = snapshot_ns;
   job.stale_from = stale_from;
   job.reorder = config_.reorder_frame != 0 && frame >= config_.reorder_frame;
-  // G2b2: the inline payloads this connection has not carried yet, one resource record per
-  // message, ahead of the transaction that needs them (render-stream-2.md "Live transport");
-  // since G5e every `ok` mesh's surfaces too, after the textures. P3-SP: the hashes are looked up
-  // once per target and each record is encoded once per frame callback, whichever connection
-  // sends it first.
-  //
-  // W11b (render-stream-11.md "Resource retention"): a /11 connection sends the hashes of
-  // inline(T) not in inline(B), B the last snapshot it sent (rs2_diff.h records_before), in the
-  // same table order, and marks nothing: its carried set is inline(B) by L2. keep-carried keeps
-  // /10's set instead. HC5: the /11 plan is the job's (a function of (B, T) alone); the
-  // below-/11 walk marks the CarriedIndex here, so it stays on the frame callback's thread.
-  const bool v11 = is_v11_or_later(c.version);
-  job.v11 = v11;
-  if (v11) {
-    const std::shared_ptr<const rs::Captured> record_base = c.has_base ? c.base : nullptr;
-    if (c.keep_carried != nullptr) {
-      const std::vector<PayloadName> kept = c.keep_carried->next(
-          record_base != nullptr ? &record_base->state : nullptr, snapshot.state);
-      for (const PayloadName &name : kept) {
-        job.given.emplace_back(name.hash, CarriedIndex::kNoId);
-      }
-      c.carried_count = c.keep_carried->carried_count();
-    } else {
-      job.plan_v11 = true;
-      job.lower = !is_v12_or_later(c.version);
-      job.record_base = record_base;
+  // Send the target's newly named inline resources before its transaction. The keep-carried
+  // sabotage deliberately tracks each hash for the lifetime of the connection.
+  const std::shared_ptr<const rs::Captured> record_base = c.has_base ? c.base : nullptr;
+  if (c.keep_carried != nullptr) {
+    const std::vector<PayloadName> kept = c.keep_carried->next(
+        record_base != nullptr ? &record_base->state : nullptr, snapshot.state);
+    for (const PayloadName &name : kept) {
+      job.given.push_back(name.hash);
     }
+    c.carried_count = c.keep_carried->carried_count();
   } else {
-    const TargetRefs &refs = target_refs(target);
-    for (std::size_t i = 0; i < refs.refs.size(); ++i) {
-      const std::uint32_t id = refs.ids[i];
-      if (id == CarriedIndex::kNoId || carried_.carried(id, c.carried_slot)) {
-        continue;  // too large, or carried (also: a hash payload_refs names twice, just now)
-      }
-      if (refs.refs[i].shader != nullptr && refs.refs[i].shader->has_ppm) {
-        continue;  // PM5: a process-material shader is a payload only at /12 (lower_particles)
-      }
-      const auto payload = snapshot.payloads.find(*refs.refs[i].hash);
-      if (payload == snapshot.payloads.end() || payload->second == nullptr) {
-        continue;  // never happens: a Captured holds every payload its tables name
-      }
-      job.given.emplace_back(*refs.refs[i].hash, id);
-      carried_.mark(id, c.carried_slot);
-      ++c.carried_count;
-    }
+    job.plan_inline = true;
+    job.record_base = record_base;
   }
-  // /7 is byte-identical to /6 (render-stream-7.md) but faithful; /8 carries the new table fields
-  // (render-stream-8.md): a /7-or-later connection's own version stamps its transactions.
   TxMeta &meta = job.meta;
-  meta.version = is_v7_or_later(c.version) ? c.version : snapshot.state.version;
+  meta.version = ProtocolVersion::V24;
   meta.seq = c.next_seq;
   meta.frame = frame;
   if (c.client_tweens && snapshot.tweens) {
@@ -352,10 +286,10 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   }
   meta.base_seq = c.base_seq;
   // PM1 sabotage perturb-instance: a function of the frame, so lockstep viewers still share.
-  meta.perturb_instance = v11 && config_.perturb_instance_frame != 0 &&
+  meta.perturb_instance = config_.perturb_instance_frame != 0 &&
                           frame >= config_.perturb_instance_frame;
   // PM5 sabotage perturb-seed, likewise (a /12 connection only).
-  meta.perturb_seed = is_v12_or_later(c.version) && config_.perturb_seed_frame != 0 &&
+  meta.perturb_seed = config_.perturb_seed_frame != 0 &&
                       frame >= config_.perturb_seed_frame;
   const bool full = !c.has_base || c.resync;
   job.full = full;
@@ -438,7 +372,7 @@ std::shared_ptr<const std::vector<std::uint8_t>> Hub::form_predicted(
   if (!stale) {
     for (const auto &p : memo_->predicted) {
       if (p->full == full && p->base == job.tx_base && p->target == job.target &&
-          p->meta.version == meta.version && p->meta.frame == meta.frame &&
+          p->meta.frame == meta.frame &&
           p->meta.t_us == meta.t_us &&
           p->meta.perturb_instance == meta.perturb_instance &&
           p->meta.perturb_seed == meta.perturb_seed &&
@@ -911,9 +845,7 @@ void Hub::hint_sinks(std::vector<const rs::hints::Sent *> *out) const {
   for (const auto &entry : conns_) {
     const Conn &c = *entry.second;
     // Pin before on_frame_shared() can promote an accepted hello and send its first hints.
-    // VS2: a /16 connection gets hints like a /15 one (/16 contains /15's grammar).
-    if (is_v15_or_later(c.version) &&
-        (c.state == State::Streaming || (c.state == State::AwaitHello && c.hello_received))) {
+    if (c.state == State::Streaming || (c.state == State::AwaitHello && c.hello_received)) {
       out->push_back(&c.hint_sent);
     }
   }
@@ -967,17 +899,17 @@ void Hub::run_job(Job &job) {
   const std::uint64_t frame = job.frame;
   const std::uint64_t now_ns = job.now_ns;
 #endif
-  std::vector<std::pair<const std::string *, std::uint32_t>> to_send;  // (hash, CarriedIndex id)
-  if (job.plan_v11) {
-    const V11Records &records = v11_records(job.record_base, job.target, job.lower);
+  std::vector<const std::string *> to_send;
+  if (job.plan_inline) {
+    const InlineRecords &records = inline_records(job.record_base, job.target);
     for (const PayloadName &name : records.records) {
-      to_send.emplace_back(&name.hash, CarriedIndex::kNoId);
+      to_send.push_back(&name.hash);
     }
     job.planned = true;
-    job.inline_count = records.inline_count;  // C after this transaction is inline(T) (L2)
+    job.inline_count = records.inline_count;
   } else {
-    for (const auto &given : job.given) {
-      to_send.emplace_back(&given.first, given.second);
+    for (const std::string &hash : job.given) {
+      to_send.push_back(&hash);
     }
   }
   // HC5 sabotage reorder: the records formed, but held until the transaction went out.
@@ -1004,15 +936,13 @@ void Hub::run_job(Job &job) {
                             .take());
 #endif
   };
-  for (const auto &send : to_send) {
-    const std::string &hash = *send.first;
-    const std::uint32_t id = send.second;
+  for (const std::string *name : to_send) {
+    const std::string &hash = *name;
     const auto payload = snapshot.payloads.find(hash);
     if (payload == snapshot.payloads.end() || payload->second == nullptr) {
       continue;  // never happens: a Captured holds every payload its tables name
     }
-    std::shared_ptr<const std::vector<std::uint8_t>> &record_bytes =
-        job.v11 ? memo_->records_v11[hash] : memo_->records[id];
+    std::shared_ptr<const std::vector<std::uint8_t>> &record_bytes = memo_->records[hash];
     if (record_bytes == nullptr) {
       ResourceRecord record;
       record.hash = hash;
@@ -1096,7 +1026,7 @@ void Hub::run_job(Job &job) {
   SharedTx *shared = nullptr;
   for (const auto &tx : memo_->txs) {
     if (tx->full == full && tx->base == job.tx_base && tx->target == job.target &&
-        tx->meta.version == meta.version && tx->meta.frame == meta.frame &&
+        tx->meta.frame == meta.frame &&
         tx->meta.t_us == meta.t_us &&
         tx->meta.perturb_instance == meta.perturb_instance &&
         tx->meta.perturb_seed == meta.perturb_seed) {
@@ -1121,12 +1051,10 @@ void Hub::run_job(Job &job) {
                                          : make_patch(job.tx_base->state, snapshot.state, meta);
     t1 = monotonic_ns();
     encoded = std::make_shared<const std::vector<std::uint8_t>>(encode_transaction(transaction));
-    if (is_v13_or_later(meta.version)) {
-      std::shared_ptr<rs13::PredictMeta> typed = reuse_or_make(&f.spare_meta);  // W13f
-      rs13::predict_meta(transaction, typed.get());
-      f.spare_meta = typed;
-      predict = std::move(typed);
-    }
+    std::shared_ptr<rs13::PredictMeta> typed = reuse_or_make(&f.spare_meta);  // W13f
+    rs13::predict_meta(transaction, typed.get());
+    f.spare_meta = typed;
+    predict = std::move(typed);
     if (shared == nullptr) {
       auto tx = std::make_unique<SharedTx>();
       tx->base = job.tx_base;
@@ -1138,18 +1066,14 @@ void Hub::run_job(Job &job) {
       memo_->txs.push_back(std::move(tx));
     }
   }
-  if (is_v13_or_later(meta.version)) {
-    // W13b: the /12 transaction just formed (encode_transaction writes /12's form at V13) coded
-    // against this connection's history; the coding prefix, the tap and the end stats are the
-    // /13 message's.
-    encoded = form_predicted(job, encoded, predict.get());
-    if (encoded == nullptr) {
-      job.error = true;
-      job.error_detail = "transaction " + std::to_string(meta.seq) + " has no /13 coding";
-      job.error_reason = "protocol";
-      transport_->send_text(f.id, encode_error(job.error_reason, job.error_detail));
-      return;
-    }
+  // Code the transaction against this connection's predictor history.
+  encoded = form_predicted(job, encoded, predict.get());
+  if (encoded == nullptr) {
+    job.error = true;
+    job.error_detail = "transaction " + std::to_string(meta.seq) + " has no /13 coding";
+    job.error_reason = "protocol";
+    transport_->send_text(f.id, encode_error(job.error_reason, job.error_detail));
+    return;
   }
   const std::uint64_t t2 = monotonic_ns();
   const std::vector<std::uint8_t> &bytes = *encoded;
@@ -1172,9 +1096,7 @@ void Hub::run_job(Job &job) {
   }
   std::shared_ptr<const std::vector<std::uint8_t>> previous = std::move(f.last_tx);
   f.last_tx = encoded;
-  if (is_v13_or_later(meta.version)) {
-    f.spare_out = std::move(previous);  // W13f: the next /13 coding's buffer, once it is ours alone
-  }
+  f.spare_out = std::move(previous);  // W13f: the next /13 coding's buffer, once it is ours alone
   const auto deliver_transaction = [&](const std::vector<std::uint8_t> &message,
                                        const std::vector<std::uint8_t> *coded_message) {
 #if SCENEWIRE_DEV_PATHS

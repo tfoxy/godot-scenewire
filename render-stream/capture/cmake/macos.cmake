@@ -49,7 +49,6 @@ function(grc_macos_engine_free_tests)
   grc_macos_test(rs24_codec test/rs24_codec_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
     src/rs13_predict.cpp src/rs_sha256.cpp)
   target_link_libraries(rs24_codec_test PRIVATE grc_codecs)
-  grc_macos_test(rs24_equivalence test/rs24_equivalence_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
   grc_macos_test(rs15 test/rs15_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
     src/rs13_predict.cpp src/rs_hints.cpp)
   grc_macos_test(rs16 test/rs16_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "rs_canvas_texture_shim.h"
 #include "rs_gate8_policy.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_decode.h"
@@ -12,7 +13,6 @@
 namespace {
 
 using grc::rs::Gate8Policy;
-using grc::rs2::ProtocolVersion;
 
 int g_failures = 0;
 
@@ -31,16 +31,23 @@ bool parse(const char *version, const char *adopt, const char *decode, const cha
 void test_stream_policy() {
   Gate8Policy p;
   std::string error;
-  check(parse("", "", "", "", &p, &error) && !p.stream_version_set,
-        "empty variables are unset");
-  check(parse("24", "off", "off", "L8,RGBA8", &p, &error) && !p.any() &&
-            p.stream_version_set && p.file_version == ProtocolVersion::V24,
+  for (const char *version : {static_cast<const char *>(nullptr), "", "24"}) {
+    check(parse(version, nullptr, nullptr, nullptr, &p, &error) &&
+              p.decode_engine && !p.adopt && !p.float_formats,
+          "unset, empty and 24 use the same protocol 24 capture policy");
+    const bool defaults_on = grc::rs::headless_defaults_apply("headless");
+    check(grc::rs::resolve_headless_default(nullptr, defaults_on, "synthesize", "") == "synthesize" &&
+              grc::rs::resolve_headless_default(nullptr, defaults_on, "1", "") == "1",
+          "unset, empty and 24 enable the headless shims and pre-draw pump by default");
+  }
+  check(parse("24", "off", "off", "L8,RGBA8", &p, &error) &&
+            !p.adopt && !p.float_formats && !p.decode_engine,
         "explicit off values leave policy disabled on the protocol 24 file sink");
-  check(parse("24", "arm", nullptr, nullptr, &p, &error) && p.adopt && p.any(),
+  check(parse("24", "arm", nullptr, nullptr, &p, &error) && p.adopt,
         "GRC_ADOPT=arm enables the policy");
-  check(parse("24", nullptr, "engine", nullptr, &p, &error) && p.decode_engine && p.any(),
+  check(parse("24", nullptr, "engine", nullptr, &p, &error) && p.decode_engine,
         "GRC_TEXTURE_DECODE=engine enables the policy");
-  check(parse("24", nullptr, nullptr, "RGBA8,RGBAF", &p, &error) && p.float_formats && p.any(),
+  check(parse("24", nullptr, nullptr, "RGBA8,RGBAF", &p, &error) && p.float_formats,
         "a float format in GRC_RESOURCE_FORMATS enables the policy");
   check(!grc::rs::formats_name_float("RGBA8,RGBE9995,DXT1"), "non-float names are no policy");
   for (const char *name : {"RF", "RGF", "RGBF", "RGBAF", "RH", "RGH", "RGBH", "RGBAH"}) {
@@ -52,45 +59,37 @@ void test_decode_default() {
   Gate8Policy p;
   std::string error;
   for (const char *unset : {static_cast<const char *>(nullptr), ""}) {
-    check(parse("24", nullptr, unset, nullptr, &p, &error) && p.decode_engine &&
-              p.decode_default && !p.any(),
+    check(parse("24", nullptr, unset, nullptr, &p, &error) && p.decode_engine,
           "unset and empty decode use the engine default");
   }
-  check(parse("24", "arm", "off", nullptr, &p, &error) && !p.decode_engine &&
-            !p.decode_default && p.any(),
+  check(parse("24", "arm", "off", nullptr, &p, &error) && !p.decode_engine && p.adopt,
         "an explicit off overrides the engine default even with adoption on");
-  check(parse("24", nullptr, "engine", nullptr, &p, &error) && p.decode_engine &&
-            !p.decode_default && p.any(),
+  check(parse("24", nullptr, "engine", nullptr, &p, &error) && p.decode_engine,
         "an explicit engine decode enables the policy");
 }
 
 void test_protocol_offer() {
-  for (const char *adopt : {static_cast<const char *>(nullptr), "arm"}) {
-    Gate8Policy p;
-    std::string error;
-    check(parse("24", adopt, nullptr, nullptr, &p, &error), "protocol 24 policy parses");
-    check(grc::rs::gate8_policy_allows(p, true, &error),
-          "protocol 24 supports capture with or without adoption");
-    const auto offer = grc::rs::gate8_live_subprotocols(p);
-    check(!offer.empty() && offer.front() == "render-stream.24",
-          "protocol 24 is the first live offer");
-  }
+  check(grc::rs::gate8_live_subprotocols() == std::vector<std::string>{"render-stream.24"},
+        "protocol 24 is the only live view offer");
 }
 
 void test_invalid() {
   Gate8Policy p;
   std::string error;
-  check(!parse("x", nullptr, nullptr, nullptr, &p, &error), "GRC_STREAM_VERSION=x is invalid");
-  check(!parse("25", nullptr, nullptr, nullptr, &p, &error) &&
-            error.find("invalid GRC_STREAM_VERSION=25") == 0,
-        "the next protocol number is refused");
+  for (const char *version : {"23", "6", "abc", "024", " 24", "x", "25"}) {
+    const std::string expected = std::string("invalid GRC_STREAM_VERSION=") + version +
+        " (render-stream/24 is the only version; leave it unset or set 24)";
+    check(!parse(version, nullptr, nullptr, nullptr, &p, &error) && error == expected,
+          expected.c_str());
+  }
   check(!parse("24", "on", nullptr, nullptr, &p, &error) &&
             error.find("GRC_ADOPT=on") != std::string::npos,
         "GRC_ADOPT=on is invalid");
   check(!parse("24", nullptr, "gpu", nullptr, &p, &error) &&
             error.find("GRC_TEXTURE_DECODE=gpu") != std::string::npos,
         "GRC_TEXTURE_DECODE=gpu is invalid");
-  check(!p.any(), "a failed parse leaves the default policy");
+  check(!p.adopt && !p.decode_engine && !p.float_formats,
+        "a failed parse leaves the default policy");
 }
 
 void test_viewports_and_hints() {
@@ -345,18 +344,6 @@ void test_delivery_seam() {
   }
 }
 
-void test_hook_version_plan() {
-  using grc::rs::hook_version_plan;
-  for (const char *none : {static_cast<const char *>(nullptr), "", "x", "1x", "-12"}) {
-    const auto plan = hook_version_plan(none);
-    check(!plan.backbuffer && !plan.multimesh && !plan.particles && !plan.size_override,
-          "unset and unparsable values install no conditional hooks");
-  }
-  const auto plan = hook_version_plan("24");
-  check(plan.backbuffer && plan.multimesh && plan.particles && plan.size_override,
-        "protocol 24 installs all four conditional hook families");
-}
-
 void test_seams() {
   check(!grc::rs::texture_decode_enabled(), "texture decode is off by default");
   grc::rs::texture_decode_set_enabled(true);
@@ -378,7 +365,6 @@ int main() {
   test_mesh_dynamic_policy();
   test_delivery_seam();
   test_seams();
-  test_hook_version_plan();
   if (g_failures != 0) {
     std::fprintf(stderr, "%d failure(s)\n", g_failures);
     return 1;

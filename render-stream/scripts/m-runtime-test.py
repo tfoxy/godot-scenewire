@@ -39,11 +39,13 @@ class CalibrationJudge(unittest.TestCase):
     def fixture(self, target, leg):
         config = {'target': target, 'check_names': bundle.FINGERPRINTS[target] + bundle.CHECKS,
                   'expected_anchors': None}
-        names = config['check_names'] + ['hook_plan']
+        names = config['check_names']
         if leg == 'refuse-image':
             names = bundle.FINGERPRINTS[target]
         elif leg == 'refuse-shift':
-            names = names[:-2]
+            names = names[:-1]
+        elif leg == 'validate':
+            names = names + ['hook_plan', 'canvas_texture_shim', 'particles_shims']
         table = [{'name': name, 'ok': not (leg == 'refuse-image' and index == 0
                                          or leg == 'refuse-shift' and name == 'anchors_implemented')}
                  for index, name in enumerate(names)]
@@ -57,7 +59,7 @@ class CalibrationJudge(unittest.TestCase):
     def write(self, name, data):
         (self.directory / 'evidence' / name).write_text(json.dumps(data))
 
-    def test_macos_validate_checks_all_15_and_hook_plan(self):
+    def test_macos_validate_checks_all_15_and_headless_checks(self):
         config, _ = self.fixture('macos', 'validate')
         checks = evaluate(self.directory, 'validate', config)
         self.assertTrue(all(ok for _, ok, _ in checks), checks)
@@ -72,7 +74,7 @@ class CalibrationJudge(unittest.TestCase):
         checks = evaluate(self.directory, 'refuse-shift', config)
         self.assertTrue(all(ok for _, ok, _ in checks), checks)
 
-    def test_linux_unchanged_checks_and_negative_tests(self):
+    def test_linux_calibration_checks_all_three_legs(self):
         for leg in ('validate', 'refuse-image', 'refuse-shift'):
             with self.subTest(leg=leg):
                 config, _ = self.fixture('linux', leg)

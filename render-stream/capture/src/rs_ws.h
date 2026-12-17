@@ -110,15 +110,13 @@
 // disables the check entirely: every request is treated as authorized,
 // exactly as before G2e.
 //
-// Two subprotocols, origin and CORS:
+// Subprotocols, origin and CORS:
 //   - ServerConfig::subprotocols lists every subprotocol the upgrade accepts, most preferred
-//     first; the upgrade chooses the first one of them the client offered (render-stream.7 over
-//     render-stream.6 when both are), echoes it, and reports it on the Opened event. A client
-//     offering none of them -> 400, as before.
+//     first. The upgrade echoes the first match and reports it on the Opened event. An offer
+//     with no match gets HTTP 400. The capture host offers only render-stream.24.
 //   - ServerConfig::hello_token_subprotocols: an upgrade that chose one of these skips the bearer
-//     check above -- render-stream/7 carries its token in the hello (a browser WebSocket cannot
-//     set an Authorization header), which the layer above checks. Every other subprotocol keeps
-//     the G2e upgrade check. Resource GETs keep `Authorization: Bearer` whatever the subprotocol.
+//     check above. A capture viewer sends its token in the hello because browser WebSockets
+//     cannot set an Authorization header. Resource GETs still use `Authorization: Bearer`.
 //   - Origin: a request with no `Origin` header is exactly as before G7n. A request whose
 //     `Origin` is not one of ServerConfig::allowed_origins (exact string match; the list is empty
 //     by default) gets 403 on the WebSocket path and on the resource route, whatever its method,
@@ -236,7 +234,7 @@ struct ServerConfig {
   std::size_t max_inbound_text = 4096;
   std::string path = "/render-stream";
   // Every accepted subprotocol, most preferred first (G7n; was one `subprotocol` before).
-  std::vector<std::string> subprotocols = {"render-stream.1"};
+  std::vector<std::string> subprotocols = {"render-stream.24"};
   std::size_t max_queued_bytes = 64u << 20;  // safety net, closes 1008.
   std::string resource_prefix = "/resources/sha256/";
   std::size_t max_http_clients = 8;  // concurrent HTTP (non-WebSocket) connections.

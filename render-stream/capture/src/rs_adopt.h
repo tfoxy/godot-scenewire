@@ -144,9 +144,8 @@ struct AdoptConfig {
   // frame counter with Engine.get_process_frames() under GRC_ADOPT=arm).
   std::uint64_t arm_frame = 1;
   AdoptSabotage sabotage = AdoptSabotage::None;
-  // CG1 (render-stream-10.md "Capture"/"Adoption"): read each back-buffer state only when its
-  // conditional hook is planned (GRC_STREAM_VERSION=10 and the record names the slot), so a
-  // session that declares the setter unobserved never carries adopted state for it.
+  // Adopt back-buffer state only when its setter is hooked, so the session can also track
+  // changes to that state after adoption.
   bool canvas_group = false;        // canvas_item_set_canvas_group_mode is hooked
   bool copy_to_backbuffer = false;  // canvas_item_set_copy_to_backbuffer is hooked
   // UIT (render-stream-11.md "As built (UIT)"): canvas_item_set_use_identity_transform is hooked
@@ -282,7 +281,7 @@ AdoptStats adopt_at_arm(const AdoptConfig &config);
 const std::unordered_map<std::uint64_t, std::uint64_t> &adopted_item_nodes();
 
 // VS2 (viewport-surfaces-design.md Q3b, Q4): called at stream start (main thread) with
-// `viewports live` (speaks_v16 && hooks_viewports_planned). Live: the arm walk descends into
+// `viewports live` (all viewport hooks are available and enabled). Live: the arm walk descends into
 // non-root viewports, and the node map (CanvasItem RID -> node) is kept current through
 // SceneTree.node_added even without GRC_ADOPT=arm, for the node route. Not live: today's behaviour.
 // The connection leaves with the stream (adopt_resources_end).

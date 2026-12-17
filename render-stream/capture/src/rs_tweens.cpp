@@ -204,9 +204,8 @@ void u32(std::vector<std::uint8_t> &out, std::uint32_t v) {
   for (int i = 0; i < 4; ++i) out.push_back(static_cast<std::uint8_t>(v >> (8*i)));
 }
 }  // namespace
-void Host::grant(std::uint32_t connection, rs2::ProtocolVersion version) {
-  if (!rs2::is_v17_or_later(version)) return;
-  viewers_.try_emplace(connection).first->second.version = version;
+void Host::grant(std::uint32_t connection, rs2::ProtocolVersion) {
+  viewers_.try_emplace(connection);
 }
 void Host::leave(std::uint32_t connection) {
   viewers_.erase(connection);
@@ -218,8 +217,7 @@ void Host::resync(std::uint32_t connection) {
   const auto it = viewers_.find(connection);
   if (it != viewers_.end()) {
     for (auto &p : publication_) if (p.eligible) p.eligible->erase(connection);
-    const auto version = it->second.version;
-    it->second = Viewer(); it->second.version = version;
+    it->second = Viewer();
     release_unobserved_materials();
   }
 }
@@ -248,12 +246,6 @@ void Host::drop(const char *scope, const std::string &reason) {
   else add(stats_.cancels_dropped);
   add(stats_.drops_by_reason[reason]);
 }
-void Host::filter_material_event() {
-  for (const auto &v : viewers_) if (v.second.version < rs2::ProtocolVersion::V19) {
-    const char *version = v.second.version == rs2::ProtocolVersion::V18 ? rs2::kProtocolV18 : rs2::kProtocolV17;
-    add(stats_.material_events_filtered_by_version[version]);
-  }
-}
 void Host::begin(const Value &value, std::uint64_t now_us, const Resolve &resolve,
                  const ResolveMaterial &materials) {
   if (!on()) return;
@@ -277,13 +269,9 @@ void Host::begin(const Value &value, std::uint64_t now_us, const Resolve &resolv
   Material material;
   bool is_material = false, unpublished = false;
   if (materials) {
-    const bool allowed = std::any_of(viewers_.begin(),viewers_.end(),[](const auto &v) {
-      return v.second.version >= rs2::ProtocolVersion::V19;
-    });
-    const auto reason = materials(static_cast<std::uint64_t>(*obj),&material,allowed);
+    const auto reason = materials(static_cast<std::uint64_t>(*obj),&material);
     if (reason != "node") {
       if (!reason.empty() && reason != "pending-material") {
-        if (reason == "material-version") filter_material_event();
         drop("begin",reason); return;
       }
       is_material = true; unpublished = reason == "pending-material";
@@ -371,8 +359,7 @@ void Host::begin(const Value &value, std::uint64_t now_us, const Resolve &resolv
     // Retain the API timestamp and canonical endpoints; no ownership moves until publication.
     live.implicit_start = false;
     live.eligible.emplace();
-    for (const auto &v : viewers_) if (!is_material || v.second.version >= rs2::ProtocolVersion::V19)
-      live.eligible->insert(v.first);
+    for (const auto &v : viewers_) live.eligible->insert(v.first);
     publication_.push_back(std::move(live));
     return;
   }
@@ -395,10 +382,8 @@ void Host::accept(Live live, std::uint64_t now_us) {
       retire(id,now_us);
     } else if (older.claims.empty()) it = live_.erase(it); else ++it;
   }
-  if (is_material) filter_material_event();
   for (auto &viewer : viewers_) {
     if (live.eligible && !live.eligible->count(viewer.first)) continue;
-    if (is_material && viewer.second.version < rs2::ProtocolVersion::V19) continue;
     auto &v = viewer.second;
     Pending pending{event,live.announced_us,implicit,{}};
     const auto inherit = [&](const Generation &source, Claims transferred) {
@@ -433,7 +418,6 @@ void Host::accept(Live live, std::uint64_t now_us) {
 void Host::retire(std::int64_t id, std::uint64_t now_us) {
   const auto it = live_.find(id);
   if (it == live_.end()) return;
-  if (it->second.event.material) filter_material_event();
   for (auto &viewer : viewers_) {
     auto &v = viewer.second;
     auto item = v.known.find(target(it->second.event));
@@ -472,7 +456,7 @@ void Host::observe_materials(std::uint64_t t_us, const ResolveMaterial &material
     if (!live.event.material || !live.associated) continue;
     if (!current.count(live.object) && !missing.count(live.object)) {
       Material material;
-      if (materials(live.object,&material,true).empty()) current.emplace(live.object,std::move(material));
+      if (materials(live.object,&material).empty()) current.emplace(live.object,std::move(material));
       else missing.insert(live.object);
     }
     const auto m = current.find(live.object);
@@ -556,7 +540,7 @@ Frame Host::snapshot(std::uint64_t t_us, const Resolve &resolve, const ResolveMa
     std::string reason;
     if (live.event.material) {
       Material material;
-      reason = materials ? materials(live.object,&material,true) : "unpublished-material";
+      reason = materials ? materials(live.object,&material) : "unpublished-material";
       if (reason.empty() && material.id != live.event.material) reason = "target-gone";
       if (reason == "pending-material") reason = "unpublished-material";
     } else {
@@ -580,7 +564,7 @@ Frame Host::snapshot(std::uint64_t t_us, const Resolve &resolve, const ResolveMa
     if (object.first.first) {
       if (materials) {
         Material m;
-        materials(object.second,&m,true);
+        materials(object.second,&m);
         if (m.id == object.first.second) frame.materials.emplace(m.id,std::move(m));
       }
       continue;
@@ -757,11 +741,9 @@ void Host::sent(const Record &r) {
   if (r.empty()) return;
   add(stats_.records_sent); add(stats_.poses_sent,r.poses.size());
 }
-capture::Value::Object Host::state(bool material_fields) const {
+capture::Value::Object Host::state() const {
   capture::Value::Object drops;
   for (const auto &p : stats_.drops_by_reason) drops[p.first] = static_cast<std::int64_t>(p.second);
-  capture::Value::Object filtered;
-  for (const auto &p : stats_.material_events_filtered_by_version) filtered[p.first] = static_cast<std::int64_t>(p.second);
   std::uint64_t material_live = 0, material_owned = 0;
   for (const auto &p : live_) if (p.second.event.material) { add(material_live); add(material_owned,bits(p.second.claims)); }
   std::uint64_t owned = 0;
@@ -777,14 +759,12 @@ capture::Value::Object Host::state(bool material_fields) const {
     {"poses_sent",static_cast<std::int64_t>(stats_.poses_sent)},
     {"live_tweens",static_cast<std::int64_t>(live_.size())},
     {"owned_components",static_cast<std::int64_t>(owned)}, {"drops_by_reason",std::move(drops)}};
-  if (material_fields) {
-    out.emplace("material_begins_accepted",static_cast<std::int64_t>(stats_.material_begins_accepted));
-    out.emplace("material_steps_accepted",static_cast<std::int64_t>(stats_.material_steps_accepted));
-    out.emplace("material_tweens_retired",static_cast<std::int64_t>(stats_.material_tweens_retired));
-    out.emplace("live_material_tweens",static_cast<std::int64_t>(material_live));
-    out.emplace("owned_material_components",static_cast<std::int64_t>(material_owned));
-    out.emplace("material_events_filtered_by_version",std::move(filtered));
-  }
+  out.emplace("material_begins_accepted",static_cast<std::int64_t>(stats_.material_begins_accepted));
+  out.emplace("material_steps_accepted",static_cast<std::int64_t>(stats_.material_steps_accepted));
+  out.emplace("material_tweens_retired",static_cast<std::int64_t>(stats_.material_tweens_retired));
+  out.emplace("live_material_tweens",static_cast<std::int64_t>(material_live));
+  out.emplace("owned_material_components",static_cast<std::int64_t>(material_owned));
+  out.emplace("material_events_filtered_by_version",capture::Value::Object{});
   return out;
 }
 std::vector<std::uint8_t> encode(const Record &record, std::uint64_t seq,

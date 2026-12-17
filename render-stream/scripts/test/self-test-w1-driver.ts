@@ -9,7 +9,6 @@ import {
 } from "../lib/self-test-temp";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
-const tool = join(root, "render-stream/scripts/lib/w1-driver.py");
 mkdirSync(join(root, ".local"), { recursive: true });
 const scratch = makeSelfTestTempDir(join(root, ".local/w1-judge-"));
 const expected = JSON.parse(
@@ -23,11 +22,18 @@ let failed = 0;
 const legs = ["control", "validate", "arm", "refuse-shift", "refuse-image"];
 const suffix =
   "singleton_available concrete_vptr slot_indices_in_range anchors_implemented hooked_slots_pure_in_abstract hooked_slots_implemented_in_concrete slot_count_tail behaviour_probe";
-for (const target of ["linux", "windows"]) {
-  const names =
-    `${target === "windows" ? "image_sha256 version_string codeview_id aslr_and_bias platform" : "exe_sha256 version_string build_id pie_and_bias platform"} ${suffix}`.split(
-      " ",
-    );
+const fingerprintChecks = {
+  linux: "exe_sha256 version_string build_id pie_and_bias platform",
+  windows: "image_sha256 version_string codeview_id aslr_and_bias platform",
+  macos:
+    "slice_sha256 uuid cpu slice_extent version_string pie_and_bias platform",
+};
+for (const target of ["linux", "windows", "macos"] as const) {
+  const tool = join(
+    root,
+    `render-stream/scripts/lib/${target === "macos" ? "m1" : "w1"}-driver.py`,
+  );
+  const names = `${fingerprintChecks[target]} ${suffix}`.split(" ");
   const config = join(scratch, "config.json");
   writeFileSync(
     config,
@@ -58,10 +64,10 @@ for (const target of ["linux", "windows"]) {
       },
       calibration: {
         checks: (leg === "refuse-image"
-          ? names.slice(0, 5)
+          ? names.slice(0, names.indexOf("singleton_available"))
           : leg === "refuse-shift"
-            ? names.slice(0, 12)
-            : [...names, "hook_plan"]
+            ? names.slice(0, names.indexOf("behaviour_probe"))
+            : [...names, "hook_plan", "canvas_texture_shim", "particles_shims"]
         ).map((name, i) => ({
           name,
           ok:
@@ -206,7 +212,7 @@ for (const target of ["linux", "windows"]) {
       "missing hook_plan",
       "arm",
       (s) => {
-        s.calibration.checks.pop();
+        s.calibration.checks.splice(names.length, 1);
       },
       "calibration-checks",
     ],
@@ -214,7 +220,15 @@ for (const target of ["linux", "windows"]) {
       "failed hook_plan",
       "validate",
       (s) => {
-        s.calibration.checks[13].ok = false;
+        s.calibration.checks[names.length].ok = false;
+      },
+      "calibration-checks",
+    ],
+    [
+      "missing headless shim checks",
+      "validate",
+      (s) => {
+        s.calibration.checks.length = names.length + 1;
       },
       "calibration-checks",
     ],
@@ -333,8 +347,13 @@ for (const target of ["linux", "windows"]) {
       "script-cache",
     ],
   ];
-  for (const [name, leg, mutate, want] of mutations)
-    run(name, leg, mutate, [want]);
+  for (const [name, leg, mutate, want] of mutations) {
+    const checks =
+      target === "macos" && want === "shift-anchors"
+        ? ["calibration-checks", want]
+        : [want];
+    run(name, leg, mutate, checks);
+  }
 }
 console.log(`w1-driver self-test: ${passed} passed, ${failed} failed`);
 if (!failed) removeSelfTestTempDir(scratch);

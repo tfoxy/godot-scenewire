@@ -13,6 +13,7 @@ import re
 import sys
 
 LEGS = ("control", "validate", "arm", "refuse-shift", "refuse-image")
+HEADLESS_CHECKS = ["hook_plan", "canvas_texture_shim", "particles_shims"]
 
 
 def read_json(path, default=None):
@@ -50,9 +51,9 @@ def evaluate(directory, leg, config):
     check("capture-decision", result.get("status") == expected_status and (reason is None or result.get("reason") == reason), json.dumps(result))
     check("vptr-written", result.get("vptr_written") is (leg == "arm"), f"vptr_written={result.get('vptr_written')}")
     table = read_json(evidence / "calibration-check.json", {}).get("checks", [])
-    # Success reaches the hook plan after all 13 calibration checks. A shifted
-    # record stops after the 12 slot-mask checks; an image mismatch stops at 5.
-    names = config["check_names"] + ["hook_plan"]
+    # Success checks the hook plan and the default headless shims. A shifted record
+    # stops at the slot-mask checks, and an image mismatch stops at the fingerprint.
+    names = config["check_names"] + HEADLESS_CHECKS
     expected_ok = [True] * len(names)
     if leg == "refuse-image":
         names = config["check_names"][:5]

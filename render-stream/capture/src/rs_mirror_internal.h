@@ -70,7 +70,7 @@ inline void variant_bodies_of(const rs2::TextureEntry &entry, const PayloadCopy 
 using namespace rs_mirror_impl;
 
 inline bool Mirror::dynamic_hashes_read() const {
-  return dynamic_hash_readers_ || !v11_.enabled || v11_.stale_dynamic_frame != 0;
+  return dynamic_hash_readers_ || v11_.stale_dynamic_frame != 0;
 }
 
 inline bool Mirror::omit_op_matches(const char *op, std::uint64_t frame) const {

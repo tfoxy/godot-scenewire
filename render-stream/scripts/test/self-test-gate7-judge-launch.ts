@@ -92,6 +92,8 @@ try {
       "coding-applies-as-off",
       "coding-smaller",
       "w13-equiv",
+      "coding-shared",
+      "w13-predict-shared",
       "coding-drop-base-caught",
       "coding-wrong-prefix-caught",
     ],
@@ -103,7 +105,7 @@ try {
   }
   assert.equal(existsSync(join(root, "judge-timeout.json")), false);
   console.log(
-    "PASS missing encoder: runG8w11Coding returns all 10 named checks with coding-wire failures",
+    "PASS missing encoder: runG8w11Coding returns all 12 named checks with coding-wire failures",
   );
 } finally {
   if (previousOut === undefined) delete process.env.RS_JUDGE_OUT;

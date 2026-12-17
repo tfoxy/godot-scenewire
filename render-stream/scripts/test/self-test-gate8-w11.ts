@@ -371,6 +371,35 @@ async function main(): Promise<void> {
       checks.find((check) => check.id === "coding-negotiated")?.passed === true,
       "/24 negotiation uses the host hello log",
     );
+    expect(
+      checks.find((check) => check.id === "w13-predict-shared")?.status ===
+        "fail",
+      "prediction requires a summary even with live coding off",
+    );
+    await writeFile(
+      join(host, "evidence", "live-summary.json"),
+      JSON.stringify({
+        connections: [
+          {
+            connection: 1,
+            stream_id: "test",
+            version: 24,
+            transactions: 4,
+            live_coding: { coding: "off", shared: 0, messages: 0 },
+            predict: { formed: 4, shared: 0 },
+          },
+        ],
+      }),
+    );
+    const hostOffChecks = await runG8w11Coding(root);
+    for (const id of ["coding-shared", "w13-predict-shared"]) {
+      const result = hostOffChecks.find((check) => check.id === id);
+      expect(
+        result?.status === "pass" &&
+          result.detail?.includes("host-off: 0 shared") === true,
+        `${id} allows zero shared on the host-off leg`,
+      );
+    }
     const runCheck = async (id: string) =>
       (await runG8w11Coding(root)).find((check) => check.id === id);
     await rm(helloLog);
@@ -398,6 +427,186 @@ async function main(): Promise<void> {
       missingLive?.passed === false &&
         !!missingLive.detail?.includes("expected 4"),
       "live equivalence fails without its expected viewer recordings",
+    );
+
+    const evidence = join(live, "host", "evidence");
+    await mkdir(evidence, { recursive: true });
+    const connections = ["zstd-base", "zstd-base", "off", "zstd"].map(
+      (coding, i) => ({
+        connection: i + 1,
+        stream_id: `test-${i + 1}`,
+        transactions: 4,
+        live_coding: {
+          coding,
+          shared: i === 0 ? 4 : 0,
+          messages: coding === "off" ? 0 : 4,
+        },
+        predict: { shared: i === 0 ? 4 : 0, formed: i === 0 ? 0 : 4 },
+      }),
+    );
+    for (const {
+      connection,
+      stream_id,
+      live_coding: { coding },
+    } of connections) {
+      const viewerDir = join(live, `viewer-${connection}`);
+      await mkdir(viewerDir);
+      await writeFile(
+        join(viewerDir, "coding-receiver.json"),
+        JSON.stringify({ stream_id, offer: coding === "off" ? "" : coding }),
+      );
+    }
+    await writeFile(join(leg, "skipped-by-tier.txt"), "self-test");
+    const writeSummary = async (index: number, override: object = {}) => {
+      await writeFile(
+        join(evidence, "live-summary.json"),
+        JSON.stringify({
+          connections: connections.map((c, i) =>
+            i === index ? { ...c, ...override } : c,
+          ),
+        }),
+      );
+    };
+    await writeSummary(0);
+    const sharedChecks = await runG8w11Coding(root);
+    for (const id of ["coding-shared", "w13-predict-shared"]) {
+      const result = sharedChecks.find((check) => check.id === id);
+      expect(
+        result?.status === "pass" &&
+          result.gating !== false &&
+          result.detail?.includes("live: 4 shared") === true,
+        `${id} gates and reports the sum when one viewer accounts for all sharing`,
+      );
+    }
+    for (const [id, index, override, message, label] of [
+      [
+        "coding-shared",
+        0,
+        { live_coding: { coding: "zstd-base", shared: 0, messages: 4 } },
+        "live: total shared is zero",
+        "zero live total",
+      ],
+      [
+        "w13-predict-shared",
+        0,
+        { predict: { formed: 4, shared: 0 } },
+        "live: total shared is zero",
+        "zero live total",
+      ],
+      [
+        "coding-shared",
+        0,
+        { live_coding: { coding: "zstd-base", messages: 4 } },
+        "live_coding.shared",
+        "missing shared counter",
+      ],
+      [
+        "coding-shared",
+        1,
+        { live_coding: { coding: "zstd-base", shared: 5, messages: 4 } },
+        "live_coding.shared",
+        "shared exceeds messages",
+      ],
+      [
+        "coding-shared",
+        1,
+        { live_coding: { coding: "zstd-base", shared: -1, messages: 4 } },
+        "live_coding.shared",
+        "shared is negative",
+      ],
+      [
+        "coding-shared",
+        1,
+        { live_coding: { coding: "zstd-base", shared: 0.5, messages: 4 } },
+        "live_coding.shared",
+        "shared is fractional",
+      ],
+      [
+        "w13-predict-shared",
+        0,
+        { predict: { formed: 0 } },
+        "predict.shared",
+        "missing shared counter",
+      ],
+      [
+        "w13-predict-shared",
+        2,
+        { predict: { formed: 3, shared: 0 } },
+        "transactions",
+        "formed plus shared differs from transactions",
+      ],
+      [
+        "w13-predict-shared",
+        2,
+        { predict: { formed: -1, shared: 5 } },
+        "predict.formed",
+        "formed is negative despite a matching sum",
+      ],
+      [
+        "w13-predict-shared",
+        3,
+        { predict: undefined },
+        "missing predict",
+        "missing predict object",
+      ],
+    ] as const) {
+      await writeSummary(index, override);
+      const result = await runCheck(id);
+      const rejected =
+        result?.status === "fail" &&
+        result.gating !== false &&
+        result.detail?.includes(message) === true;
+      expect(rejected, `${id} fails under sabotage (${label})`);
+      if (rejected) console.log(`PASS ${id} rejected ${label}`);
+    }
+
+    const secondReport = join(live, "viewer-2", "coding-receiver.json");
+    const originalReport = await readFile(secondReport);
+    await writeFile(
+      secondReport,
+      JSON.stringify({ stream_id: "test-1", offer: "zstd-base" }),
+    );
+    await writeSummary(1, {
+      live_coding: { coding: "zstd-base", messages: 4 },
+      predict: undefined,
+    });
+    const duplicate = await runG8w11Coding(root);
+    for (const id of ["coding-shared", "w13-predict-shared"]) {
+      const result = duplicate.find((check) => check.id === id);
+      expect(
+        result?.status === "fail" &&
+          result.detail?.includes("host connection 1 already matched by") ===
+            true,
+        `${id} rejects duplicate viewer matches`,
+      );
+      console.log(
+        `${id} with duplicate viewer: ${result?.status}, ${result?.detail}`,
+      );
+    }
+    await writeFile(secondReport, originalReport);
+    await writeFile(
+      join(evidence, "live-summary.json"),
+      JSON.stringify({
+        connections: [
+          ...connections,
+          {
+            connection: 5,
+            stream_id: "test-5",
+            live_coding: { coding: "zstd-base", shared: 5, messages: 4 },
+          },
+        ],
+      }),
+    );
+    const unmatched = await runCheck("coding-shared");
+    expect(
+      unmatched?.status === "fail" &&
+        unmatched.detail?.includes(
+          "host connection 5: invalid live_coding.shared=5 for messages=4",
+        ) === true,
+      "coding-shared rejects an invalid unmatched host connection",
+    );
+    console.log(
+      `coding-shared with unmatched connection: ${unmatched?.status}, ${unmatched?.detail}`,
     );
   } finally {
     removeSelfTestTempDir(root);

@@ -173,22 +173,14 @@ WANTED_SLOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # nor omitted without it. It adds no calibrator version: the version is echoed in every
     # session record, and a run with no cache directory must stay byte-identical to before.
     ("texture_set_path", ("texture_set_path",)),
-    # CG1 (render-stream-10.md) -- the back-buffer item
-    # state: canvas-group mode (`clip_children`, CanvasGroup) and copy-to-backbuffer
-    # (BackBufferCopy). Hooked only by a /10 session (GRC_STREAM_VERSION=10), so like
-    # texture_set_path they add no calibrator version: below /10 they are neither planned nor
-    # omitted, and every /2-/9 session record stays byte-identical.
+    # Back-buffer item state: canvas-group mode (clip_children, CanvasGroup) and
+    # copy-to-backbuffer (BackBufferCopy).
     ("canvas_item_set_copy_to_backbuffer", ("canvas_item_set_copy_to_backbuffer",)),
     ("canvas_item_set_canvas_group_mode", ("canvas_item_set_canvas_group_mode",)),
-    # P3-CK (render-stream-10.md "Shader time") -- RenderingServer::draw(swap_buffers,
-    # frame_step), whose frame_step is the step GLES3's TIME adds (main.cpp:4825-4829 pass the
-    # main loop's unclamped scaled_step; the tree's process delta is clamped after a stall).
-    # Hooked only by a /10 session, like CG1's two: it adds no calibrator version.
+    # RenderingServer::draw passes the unclamped frame step that advances shader TIME.
     ("draw", ("draw",)),
-    # calibrator 11 (PM1, render-stream-11.md "As built (PM1)") -- the multimesh_* mutators: the
-    # instance buffer every CPUParticles2D sets each frame, its allocation and the per-instance
-    # setters. Hooked only by a /11 session (GRC_STREAM_VERSION=11), like CG1's: they add no
-    # calibrator version, and below /11 they are neither planned nor omitted.
+    # Multimesh mutators record the instance buffer CPUParticles2D sets each frame, its
+    # allocation and the per-instance setters.
     ("multimesh_create", ("multimesh_create",)),
     ("multimesh_allocate_data", ("multimesh_allocate_data",)),
     ("multimesh_set_mesh", ("multimesh_set_mesh",)),
@@ -201,10 +193,7 @@ WANTED_SLOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("multimesh_set_buffer_interpolated", ("multimesh_set_buffer_interpolated",)),
     ("multimesh_set_physics_interpolated", ("multimesh_set_physics_interpolated",)),
     ("multimesh_set_visible_instances", ("multimesh_set_visible_instances",)),
-    # calibrator 12 (PM5, render-stream-12.md "Calibration") -- the 33 particles_* mutators of
-    # servers/rendering_server.h:770-842 (the getters are not hooked). Hooked only by a /12 session
-    # (GRC_STREAM_VERSION=12), like PM1's: they add no calibrator version, and below /12 they are
-    # neither planned nor omitted.
+    # The 33 particles mutators in servers/rendering_server.h:770-842.
     ("particles_create", ("particles_create",)),
     ("particles_set_mode", ("particles_set_mode",)),
     ("particles_set_emitting", ("particles_set_emitting",)),
@@ -238,21 +227,12 @@ WANTED_SLOTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("particles_set_emission_transform", ("particles_set_emission_transform",)),
     ("particles_set_emitter_velocity", ("particles_set_emitter_velocity",)),
     ("particles_set_interp_to_end", ("particles_set_interp_to_end",)),
-    # UIT (render-stream-11.md "As built (UIT)") -- canvas_item_set_use_identity_transform, the
-    # call a global-coordinate CPUParticles2D makes. Hooked only by a /11 session, like PM1's:
-    # it adds no calibrator version, and below /11 it is neither planned nor omitted.
+    # CPUParticles2D calls this when it uses global coordinates.
     ("canvas_item_set_use_identity_transform", ("canvas_item_set_use_identity_transform",)),
-    # render-stream-15.md "Size override" -- texture_set_size_override(rid, w, h), the logical size
-    # a CompressedTexture2D draws at when its stored image is padded. Hooked only by a /15 session
-    # (GRC_STREAM_VERSION=15), like PM1's: it adds no calibrator version, and below /15 it is
-    # neither planned nor omitted.
+    # The logical size CompressedTexture2D draws at when its stored image is padded.
     ("texture_set_size_override", ("texture_set_size_override",)),
-    # viewport-surfaces design (render-stream-16.md) -- the viewport family: texture proxies and
-    # the viewport create/configure/get_texture calls, plus instance_set_scenario. Planned by
-    # capability under GRC_VIEWPORTS (default on) at every stream version, not by version; the
-    # family is indivisible, so a record or engine missing one of them leaves the whole family
-    # unplanned. It adds no calibrator version, and with GRC_VIEWPORTS=off it is neither planned
-    # nor omitted.
+    # Viewport capture requires every hook in this family: texture proxies, viewport creation,
+    # configuration and texture lookup, and instance_set_scenario. GRC_VIEWPORTS=off skips them.
     ("texture_proxy_create", ("texture_proxy_create",)),
     ("texture_proxy_update", ("texture_proxy_update",)),
     ("viewport_create", ("viewport_create",)),

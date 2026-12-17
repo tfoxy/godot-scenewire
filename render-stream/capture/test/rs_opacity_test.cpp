@@ -53,7 +53,7 @@ void test_uastc_hint_opacity(const std::string &hash, std::size_t map_size) {
   table.walk();
   hints::Sent sent;
   hints::Diff diff;
-  hints::diff(table, &sent, 1, hints::Sabotage::None, 8, &diff, ProtocolVersion::V24);
+  hints::diff(table, &sent, 1, hints::Sabotage::None, 8, &diff);
   const std::string ref = ",\"opacity\":{\"hash\":\"" + hash + "\",\"payload_bytes\":" +
                           std::to_string(map_size) + "}";
   const auto has_reference = [&](const std::vector<std::uint8_t> &record) {
@@ -145,7 +145,7 @@ int main(int argc, char **argv) {
   table.walk();
   hints::Sent sent;
   hints::Diff diff;
-  hints::diff(table, &sent, 1, hints::Sabotage::None, 8, &diff, ProtocolVersion::V24);
+  hints::diff(table, &sent, 1, hints::Sabotage::None, 8, &diff);
   const auto encoded = encode_resource_hint(hint);
   check(diff.records.size() == 1 && *diff.records[0] == encoded &&
             std::search(encoded.begin(), encoded.end(), hash.begin(), hash.end()) != encoded.end(),

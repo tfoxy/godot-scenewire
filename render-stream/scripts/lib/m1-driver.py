@@ -25,7 +25,7 @@ def evaluate(directory, leg, config):
     checks = portable.evaluate(directory, leg, config)
     if leg == 'control':
         return checks
-    names = config['check_names'] + ['hook_plan']
+    names = config['check_names'] + portable.HEADLESS_CHECKS
     if leg == 'refuse-image':
         names = names[:names.index('singleton_available')]
     elif leg == 'refuse-shift':

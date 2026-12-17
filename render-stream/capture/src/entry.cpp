@@ -8,10 +8,8 @@
 // identical checks and writes the identical evidence, but never touches the
 // vptr.
 //
-// With GRC_STREAM_OUT and/or GRC_STREAM_PATCH_OUT set and the library armed,
-// it also publishes render-stream/5 recordings (protocol/render-stream-5.md: /4 plus the shader
-// and material tables, item material state, canvas modulate and GRP1 shader payloads; /4 added the
-// immediate geometry ops, add_set_transform, add_clip_ignore and meshes; /3 the msdf command).
+// An armed capture publishes render-stream/24 recordings to GRC_STREAM_OUT and
+// GRC_STREAM_PATCH_OUT when set.
 // The shader source policy GRC_SHADER_POLICY (source | params | exclude, default source) is read
 // at arm and declared in the session's `materials`: GRC_STREAM_OUT is
 // the `full`-encoding file sink, GRC_STREAM_PATCH_OUT the `patch`-encoding
@@ -157,31 +155,24 @@
 // only with GRC_LIVE_LISTEN. `token` generates 32 random bytes as 64 lowercase hex, writes them
 // to evidence/live-token (mode 0600, refused as resource-store-missing-equivalent
 // `live-token-unwritable` without GRC_EVIDENCE_DIR), declares the session's
-// `resources.auth: "bearer"`, and requires it on the WebSocket upgrade and on every resource GET
-// (rs_ws.h ServerConfig::auth_token). A rejected upgrade is logged (never the token itself) as an
-// AuthRejected event; a rejected GET is an ordinary HttpGet event with http_status 401, already
-// covered by the existing hook-log path.
-//
-// render-stream/7: the listener accepts both
-// subprotocols, render-stream.7 preferred, and each connection speaks the one it chose
-// (rs_live.h); file sinks stay on /6. On a /7 connection the token travels in the hello, never
-// in an upgrade header (rs_ws.h hello_token_subprotocols; rs_live.h checks it).
+// `resources.auth: "bearer"`, and requires the token in the viewer hello and on every resource GET.
+// The listener offers render-stream.24. Its hello carries the token so browser clients can
+// authenticate without setting an Authorization header on the WebSocket upgrade.
 // GRC_LIVE_ALLOWED_ORIGINS (a comma list of exact scheme://host:port origins, default empty;
 // anything else refuses the listener as `origin-config-invalid`) is the Origin allowlist: a
 // request carrying any other Origin gets 403 on every route, logged to stdout.log as
 // `live: 403 origin <origin> ...` (an OriginRejected event), and an allowed origin's resource
 // GETs and preflights speak CORS. A preflight is an http-get hook-log line with
-// "method":"OPTIONS". GRC_LIVE_CREDIT_WINDOW_MAX (1..8, default 8) caps the hello's window
-// (/18 accepts up to 8; older hellos remain limited to 2). Listener sabotages (GRC_SABOTAGE, all need
+// "method":"OPTIONS". GRC_LIVE_CREDIT_WINDOW_MAX (1..8, default 8) caps the hello's window.
+// Listener sabotages (GRC_SABOTAGE, all need
 // GRC_LIVE_LISTEN): no-cors (no Access-Control-* header at all), accept-any-origin (the
 // allowlist is ignored), token-ignored (a wrong /7 hello token is not refused; needs
 // GRC_LIVE_AUTH=token) and window-overrun (G7q: from GRC_SABOTAGE_FRAME on, default 1, every
 // connection keeps publishing at each due tick past its effective credit window), and
-// coding-wrong-prefix (W11t: needs GRC_STREAM_VERSION=11
-// and GRC_LIVE_CODING=zstd-base; from GRC_SABOTAGE_FRAME on, default 1, the first based /11
-// transaction is coded against its base plus one byte, render-stream-11.md "As built (W11t)"),
-// and predict-stale (W13b: needs GRC_STREAM_VERSION=13; from GRC_SABOTAGE_FRAME on, default 1,
-// the first /13 patch is predicted from H2 as if it were H1, render-stream-13.md "Sabotages"),
+// coding-wrong-prefix (needs GRC_LIVE_CODING=zstd-base; the first based transaction
+// at or after GRC_SABOTAGE_FRAME is coded against its base plus one byte),
+// and predict-stale (the first patch at or after GRC_SABOTAGE_FRAME is predicted
+// from H2 as if it were H1),
 // and zr-overrun / zr-short-run (W13r: the same, but that patch carries the writer sabotage's
 // zero-run tokens instead, render-stream-13.md "As built (W13r)").
 // GRC_LIVE_CODING (W11t) = zstd-base (default) | zstd | off: the coding a /11 hello that offers
@@ -393,7 +384,7 @@ struct State {
   uint64_t pump_skipped = 0;
 };
 
-// The render-stream/2 file publication (G1b2, G2b2). `status` is result.json
+// The render-stream/24 file publication. `status` is result.json
 // `stream.status`: off | open | closed | refused | open-failed.
 struct Stream {
   uint64_t arm_t0_ns = 0;
@@ -406,10 +397,9 @@ struct Stream {
   rs2::UnknownItemPolicy unknown_item_policy = rs2::UnknownItemPolicy::Strict;
   // GRC_SHADER_POLICY, read at arm (source | params | exclude).
   rs2::ShaderPolicy shader_policy = rs2::ShaderPolicy::Source;
-  // GRC_STREAM_VERSION, GRC_ADOPT, GRC_TEXTURE_DECODE and the float-format
-  // request, read at arm; and what the adoption seam reported (G8w: nothing).
+  // Adoption, texture decoding and float formats are selected at arm.
   rs::Gate8Policy gate8;
-  // W11b (render-stream-11.md): GRC_MESH_DYNAMIC*, read at arm; used at /11 only.
+  // GRC_MESH_DYNAMIC*, read at arm.
   rs2::MeshDynamicPolicy mesh_dynamic;
   rs::AdoptStats adopt_stats;
   // G8r: GRC_ADOPT_FAULT (lazy resource adoption's fault knob), read at arm.
@@ -569,18 +559,17 @@ struct ViewportsState {
 };
 ViewportsState g_viewports;
 
-// render-stream-16.md "Session: viewports": the session's mode, at any version (encoded at /16).
+// The session distinguishes an explicit opt-out from missing viewport hooks.
 rs2::ViewportsMode viewports_mode() {
   if (!g_viewports.policy.on) return rs2::ViewportsMode::Off;
   return hooks_viewports_planned() ? rs2::ViewportsMode::On : rs2::ViewportsMode::Unavailable;
 }
 
-// render-stream-15.md "Resource hints": the hint table, the file sinks' hinted set and the
-// evidence. Only a GRC_STREAM_VERSION=15 stream whose payloads are not all inline turns it on;
-// otherwise none of this runs.
+// The hint table, the file sinks' hinted set and the evidence. Hints cover payloads a viewer
+// can fetch ahead of time, so they are disabled for inline-only delivery.
 struct HintState {
   bool on = false;
-  // GRC_RESOURCE_HINTS and GRC_RESOURCE_HINT_PATHS, read at arm for /15 and later.
+  // GRC_RESOURCE_HINTS and GRC_RESOURCE_HINT_PATHS, read at arm.
   rs::ResourceHintMode mode = rs::ResourceHintMode::On;
   rs::ResourceHintPaths paths;
   std::vector<bool> integrator_seen;  // indexed by paths.index
@@ -1048,30 +1037,10 @@ std::string result_json() {
   } else {
     json.field_null("unknown_items");
   }
-  // Additive: present only when a /8 sink or a gate 8 policy is in play,
-  // so every run without them keeps its result.json unchanged.
-  if (g_stream.gate8.speaks_v8()) {
+  {
     json.key("gate8").object_begin();
-    json.field("file_stream_version", static_cast<int64_t>(
-                   g_stream.gate8.file_version == rs2::ProtocolVersion::V24 ? 24
-                   : g_stream.gate8.file_version == rs2::ProtocolVersion::V23 ? 23
-                   : g_stream.gate8.file_version == rs2::ProtocolVersion::V22 ? 22
-                   : g_stream.gate8.speaks_v19()   ? 19
-                   : g_stream.gate8.speaks_v18()   ? 18
-                   : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? 17
-                   : g_stream.gate8.speaks_v16() ? 16
-                   : g_stream.gate8.speaks_v15() ? 15
-                   : g_stream.gate8.speaks_v14() ? 14
-                   : g_stream.gate8.speaks_v13() ? 13
-                   : g_stream.gate8.speaks_v12() ? 12
-                   : g_stream.gate8.speaks_v11() ? 11
-                   : g_stream.gate8.speaks_v10()
-                       ? 10
-                       : g_stream.gate8.speaks_v9()
-                       ? 9
-                       : (g_stream.gate8.file_version == rs2::ProtocolVersion::V8 ? 8 : 6)));
-    if (g_stream.gate8.speaks_v15()) {
-      // render-stream-15.md "Resource hints": additive, /15 streams only.
+    json.field("file_stream_version", static_cast<int64_t>(rs2::kProtocolVersionNumber));
+    {
       json.key("hints").object_begin();
       json.field("on", g_hints.on);
       json.field("budget_bytes", static_cast<int64_t>(g_hints.budget));
@@ -1129,7 +1098,7 @@ std::string result_json() {
       json.field("renders_3d", static_cast<int64_t>(ms.renders_3d));
       json.object_end();
     }
-    if (g_stream.gate8.speaks_v10()) {
+    {
       // LAR7: where the carried shader clock began (rs_shader_clock.h). Evidence only: the wire
       // carries the clock's total per transaction and nothing about its origin.
       const rs::ShaderClock &clock = rs::shader_clock();
@@ -1143,8 +1112,7 @@ std::string result_json() {
       json.field("draws", static_cast<int64_t>(clock.draws));
       json.object_end();
     }
-    if (g_stream.gate8.speaks_v11()) {
-      // W11b (render-stream-11.md "Capture policy"): additive, /11 streams only.
+    {
       const rs::MirrorStats ms = rs::mirror_stats();
       json.key("mesh_dynamic").object_begin();
       json.field("mode", std::string(rs2::to_wire(g_stream.mesh_dynamic.mode)));
@@ -1218,7 +1186,7 @@ std::string result_json() {
         json.object_end();
       }
     }
-    if (g_stream.gate8.speaks_v9()) {
+    {
       json.field("texture_delivery", rs::texture_delivery_policy().mode);
       const rs::DeliveryStats delivery = rs::texture_delivery_stats();
       json.key("delivery_stats").object_begin();
@@ -1282,11 +1250,8 @@ std::string result_json() {
       json.field("canvas_modulates", static_cast<int64_t>(a.canvas_modulates));
       json.field("lights", static_cast<int64_t>(a.lights));
       json.field("materials", static_cast<int64_t>(a.materials));
-      if (g_stream.gate8.speaks_v10()) {
-        // CG1 (render-stream-10.md "Capture"/"Adoption"): additive, /10 streams only.
-        json.field("canvas_groups", static_cast<int64_t>(a.canvas_groups));
-        json.field("backbuffer_copies", static_cast<int64_t>(a.backbuffer_copies));
-      }
+      json.field("canvas_groups", static_cast<int64_t>(a.canvas_groups));
+      json.field("backbuffer_copies", static_cast<int64_t>(a.backbuffer_copies));
       if (std::find(g_state.plan.planned.begin(), g_state.plan.planned.end(),
                     "canvas_item_set_use_identity_transform") != g_state.plan.planned.end()) {
         // UIT (render-stream-11.md "As built (UIT)"): additive, where the hook is planned only.
@@ -1753,6 +1718,14 @@ void decide(const std::string &status, const std::string &reason) {
 
 void refuse(const std::string &reason) { decide("refused", reason); }
 
+bool check_stream_version() {
+  std::string error;
+  if (rs::validate_stream_version(rs::env("GRC_STREAM_VERSION"), &error)) return true;
+  log_line(error);
+  refuse("stream-version-invalid");
+  return false;
+}
+
 uint64_t monotonic_ns() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch())
@@ -1847,9 +1820,8 @@ void perf_timeline_tick(uint64_t now_ns) {
               // credit round trip's running totals (a window's mean RTT, in us and host frames).
               ",\"acks\":[" + std::to_string(s.acks[0]) + "," + std::to_string(s.acks[1]) + "," +
               std::to_string(s.acks[2]) + "]" +
-              (s.version >= 18 ? ",\"w_eff\":" + std::to_string(s.w_eff) +
-                                     ",\"srtt_us\":" + std::to_string(s.srtt_us)
-                               : std::string()) +
+              ",\"w_eff\":" + std::to_string(s.w_eff) +
+              ",\"srtt_us\":" + std::to_string(s.srtt_us) +
               ",\"max_in_flight\":" + std::to_string(s.max_in_flight) +
               ",\"max_queued_bytes\":" + std::to_string(s.max_queued_bytes) +
               ",\"credit_rtt_count\":" + std::to_string(s.credit_rtt_count) +
@@ -2203,8 +2175,7 @@ void item_meta_configure() {
   file.groups = comma_names(env_string("GRC_ITEM_META_FILE_GROUPS"));
   file.meta_keys = comma_names(env_string("GRC_ITEM_META_FILE_KEYS"));
   if (g_meta.config_ok && !file.empty()) {
-    // ID3: a /14 file sink may record the v2 fields (render-stream-14.md); a /13 one may not.
-    const std::string problem = rs::item_meta::request_problem(file, g_stream.gate8.speaks_v14());
+    const std::string problem = rs::item_meta::request_problem(file, true);
     if (!problem.empty()) {
       g_meta.config_ok = false;
       why = "GRC_ITEM_META_FILE: " + problem;
@@ -2760,17 +2731,14 @@ void stream_start() {
     }
     return;
   }
-  // GRC_STREAM_VERSION, GRC_ADOPT, GRC_TEXTURE_DECODE and a float format
-  // in GRC_RESOURCE_FORMATS. A gate 8 policy needs /8, so a file sink that is not /8 refuses.
+  // Validate the stream version and apply the adoption and texture policies.
   {
     rs::Gate8Policy gate8;
     std::string error;
     const bool parsed = rs::parse_gate8_policy(
         grc::rs::env("GRC_STREAM_VERSION"), grc::rs::env("GRC_ADOPT"),
         grc::rs::env("GRC_TEXTURE_DECODE"), grc::rs::env("GRC_RESOURCE_FORMATS"), &gate8, &error);
-    gate8.v8_sabotage = parsed && sabotage.ok && rs::sabotage_needs_v8(sabotage.config.kind);
-    gate8.apply_decode_default();  // TDE (F3): after every field that makes the stream speak /8
-    if (!parsed || !rs::gate8_policy_allows(gate8, files, &error)) {
+    if (!parsed) {
       log_line("stream: refused gate 8 policy (" + error + ")");
       g_stream.status = "refused";
       g_stream.reason = error;
@@ -2805,14 +2773,11 @@ void stream_start() {
       }
       return;
     }
-    // W11b (render-stream-11.md "Opt-in and version policy"): the dynamic-mesh classification
-    // policy, declared by a /11 session only and ignored below it (so never refused there).
     rs2::MeshDynamicPolicy mesh_dynamic;
-    if (gate8.speaks_v11() &&
-        !rs::parse_mesh_dynamic_policy(grc::rs::env("GRC_MESH_DYNAMIC"),
-                                       grc::rs::env("GRC_MESH_DYNAMIC_FRAMES"),
-                                       grc::rs::env("GRC_MESH_DYNAMIC_MAX_BYTES"), &mesh_dynamic,
-                                       &error)) {
+    if (!rs::parse_mesh_dynamic_policy(grc::rs::env("GRC_MESH_DYNAMIC"),
+                                      grc::rs::env("GRC_MESH_DYNAMIC_FRAMES"),
+                                      grc::rs::env("GRC_MESH_DYNAMIC_MAX_BYTES"), &mesh_dynamic,
+                                      &error)) {
       log_line("stream: refused mesh dynamic policy (" + error + ")");
       g_stream.status = "refused";
       g_stream.reason = error;
@@ -2822,8 +2787,6 @@ void stream_start() {
       return;
     }
     g_stream.mesh_dynamic = mesh_dynamic;
-    // GRC_TEXTURE_DELIVERY, declared by a /9 session only; at
-    // every other version the decoded payload is all there is, so it changes nothing there.
     rs::DeliveryPolicy delivery;
     if (!rs::parse_delivery_policy(rs::setting("GRC_TEXTURE_DELIVERY"), &delivery, &error)) {
       log_line("stream: refused texture delivery policy (" + error + ")");
@@ -2834,9 +2797,7 @@ void stream_start() {
       }
       return;
     }
-    // G8kp: a /9 stream declares the mode, so it must be one this build honours (the Basis modes
-    // are refused typed until G8ku/G8ke). Below /9 the mode is ignored, as G8k9 left it.
-    if (gate8.speaks_v9() && !rs::delivery_mode_implemented(delivery, &error)) {
+    if (!rs::delivery_mode_implemented(delivery, &error)) {
       log_line("stream: refused texture delivery policy (" + error + ")");
       g_stream.status = "refused";
       g_stream.reason = error;
@@ -2852,14 +2813,13 @@ void stream_start() {
       g_stream.reason = error;
       return;
     }
-    rs::texture_opacity_set_enabled(opacity_maps && gate8.file_version >= rs2::ProtocolVersion::V20);
+    rs::texture_opacity_set_enabled(opacity_maps);
     rs::texture_delivery_set_policy(delivery);
     g_stream.policy.texture_delivery = rs::declare_texture_delivery(delivery);
-    // G8kp: the hooks keep a block-compressed source's own bytes (the `block` variant) only on a
-    // /9 stream whose mode offers it.
-    rs::texture_delivery_set_block(gate8.speaks_v9() && rs::mode_offers_block(delivery.mode));
-    // G8ku: a /9 basis-uastc stream encodes lazily on its own pool (rs_texture_basis.h).
-    g_stream.basis = gate8.speaks_v9() && delivery.mode == "basis-uastc";
+    // Keep a block-compressed source's bytes when the selected delivery mode offers them.
+    rs::texture_delivery_set_block(rs::mode_offers_block(delivery.mode));
+    // Basis UASTC variants encode lazily on their own pool.
+    g_stream.basis = delivery.mode == "basis-uastc";
     g_stream.basis_config = rs::BasisConfig();
     if (g_stream.basis &&
         !rs::parse_basis_config(grc::rs::env("GRC_TEXTURE_UASTC_LEVEL"),
@@ -2876,8 +2836,7 @@ void stream_start() {
       }
       return;
     }
-    g_stream.basis_config.astc_opacity =
-        prepare_only || (opacity_maps && gate8.file_version >= rs2::ProtocolVersion::V23);
+    g_stream.basis_config.astc_opacity = prepare_only || opacity_maps;
     rs::texture_delivery_set_basis(g_stream.basis, g_stream.basis_config);
     // VS2 (viewport-surfaces-design.md D3): a bad GRC_VIEWPORTS / GRC_VIEWPORT_SABOTAGE (read at
     // load) refuses the stream here, like every other GRC_* value.
@@ -2890,25 +2849,20 @@ void stream_start() {
       }
       return;
     }
-    // Viewports live: speaks /16 and all twenty hooks planned (GRC_VIEWPORTS=on implied).
-    g_viewports.stream_live = gate8.speaks_v16() && hooks_viewports_live();
+    // Viewport capture requires all twenty hooks and GRC_VIEWPORTS enabled.
+    g_viewports.stream_live = hooks_viewports_live();
     g_stream.gate8 = gate8;
     g_stream.policy.decode = gate8.decode_engine ? rs2::TextureDecode::Engine : rs2::TextureDecode::Off;
     rs::texture_decode_set_enabled(gate8.decode_engine);
   }
-  // GRC_TEXTURE_WORKERS, valid at every version (the
-  // hold-back changes when a frame is published, never what a transaction says).
+  // Texture workers can defer publication while a frame's resources are still pending.
   {
     rs::TextureWorkerConfig workers;
     std::string error;
-    bool workers_ok = rs::parse_texture_workers(
+    const bool workers_ok = rs::parse_texture_workers(
         grc::rs::env("GRC_TEXTURE_WORKERS"), grc::rs::env("GRC_TEXTURE_WORKER_MIN_BYTES"),
         grc::rs::env("GRC_TEXTURE_WORKER_DELAY_MS"), grc::rs::env("GRC_TEXTURE_WORKER_FAULT"), &workers,
         &error, rs::setting("GRC_TEXTURE_PENDING"));
-    if (workers_ok && workers.publish_pending && !g_stream.gate8.speaks_v9()) {
-      error = "GRC_TEXTURE_PENDING=publish needs render-stream/9 (delivery-pending is a /9 reason)";
-      workers_ok = false;
-    }
     if (!workers_ok) {
       log_line("stream: refused texture workers (" + error + ")");
       g_stream.status = "refused";
@@ -3099,34 +3053,29 @@ void stream_start() {
     } else if (!env_positive("GRC_RESOURCE_BUDGET_BYTES", 512ull << 20,
                              &g_stream.budget_bytes)) {
       error = "invalid GRC_RESOURCE_BUDGET_BYTES (a decimal integer >= 1)";
-    } else if (g_stream.gate8.speaks_v15() &&
-               !env_positive("GRC_RESOURCE_HINT_BUDGET_BYTES", rs::hints::kDefaultBudgetBytes,
+    } else if (!env_positive("GRC_RESOURCE_HINT_BUDGET_BYTES", rs::hints::kDefaultBudgetBytes,
                              &g_hints.budget)) {
       error = "invalid GRC_RESOURCE_HINT_BUDGET_BYTES (a decimal integer >= 1)";
-    } else if (g_stream.gate8.speaks_v15() &&
-               !rs::hints::parse_sabotage(grc::rs::env("GRC_HINT_SABOTAGE"), &g_hints.sabotage,
+    } else if (!rs::hints::parse_sabotage(grc::rs::env("GRC_HINT_SABOTAGE"), &g_hints.sabotage,
                                           &error)) {
       // error names the variable
-    } else if (g_stream.gate8.speaks_v15() &&
-               !rs::parse_resource_hints(grc::rs::env("GRC_RESOURCE_HINTS"),
+    } else if (!rs::parse_resource_hints(grc::rs::env("GRC_RESOURCE_HINTS"),
                                          &g_hints.mode, &error)) {
       // error names the variable
     } else {
-      if (g_stream.gate8.speaks_v15()) {
-        const char *paths = rs::env("GRC_RESOURCE_HINT_PATHS");
-        if (g_hints.mode == rs::ResourceHintMode::Integrator) {
-          g_hints.paths = rs::parse_resource_hint_paths(paths);
-          g_hints.integrator_seen.resize(g_hints.paths.index.size());
-          if (g_hints.paths.dropped != 0) {
-            log_line("hints: GRC_RESOURCE_HINT_PATHS dropped " +
-                     std::to_string(g_hints.paths.dropped) + " empty or non-res:// entries");
-          }
-          if (g_hints.paths.index.empty()) {
-            log_line("hints: off because GRC_RESOURCE_HINT_PATHS has no res:// entries");
-          }
-        } else if (g_hints.mode == rs::ResourceHintMode::On && paths != nullptr) {
-          log_line("hints: GRC_RESOURCE_HINT_PATHS ignored with GRC_RESOURCE_HINTS=on");
+      const char *paths = rs::env("GRC_RESOURCE_HINT_PATHS");
+      if (g_hints.mode == rs::ResourceHintMode::Integrator) {
+        g_hints.paths = rs::parse_resource_hint_paths(paths);
+        g_hints.integrator_seen.resize(g_hints.paths.index.size());
+        if (g_hints.paths.dropped != 0) {
+          log_line("hints: GRC_RESOURCE_HINT_PATHS dropped " +
+                   std::to_string(g_hints.paths.dropped) + " empty or non-res:// entries");
         }
+        if (g_hints.paths.index.empty()) {
+          log_line("hints: off because GRC_RESOURCE_HINT_PATHS has no res:// entries");
+        }
+      } else if (g_hints.mode == rs::ResourceHintMode::On && paths != nullptr) {
+        log_line("hints: GRC_RESOURCE_HINT_PATHS ignored with GRC_RESOURCE_HINTS=on");
       }
       g_stream.store_dir = env_string("GRC_RESOURCE_STORE_DIR");
       if (!g_stream.store_dir.empty() && g_rearm.arm_index >= 2) {
@@ -3145,8 +3094,7 @@ void stream_start() {
         error = "resource-store-missing";
       }
     }
-    if (error.empty() && g_stream.gate8.speaks_v12() &&
-        env_string("GRC_RESOURCE_FORMATS").empty()) {
+    if (error.empty() && env_string("GRC_RESOURCE_FORMATS").empty()) {
       // PM5 (render-stream-12.md "Curve textures"): /12's default policy also permits the four
       // float formats for textures at most 4 rows high; nothing changes below /12, and an
       // explicit GRC_RESOURCE_FORMATS is honoured as written.
@@ -3167,16 +3115,14 @@ void stream_start() {
     hooks_set_resource_policy(formats, max_payload_bytes);
     // P3-TM (render-stream-10.md "Shader time"): a /10 session carries the host's shader time, so
     // TIME is a use, not a reason, from the first hooked (or adopted) shader on.
-    if (g_stream.gate8.speaks_v10()) {
-      hooks_set_shader_time_carried(true);
-      rs::mirror_instance().set_carry_shader_time(true);
-      const rs::ShaderClock &clock = rs::shader_clock();
-      log_line(std::string("shader-clock: carried; source=") + rs::shader_clock_source() +
-               (clock.tree_delta_fault ? " (GRC_SHADER_CLOCK_FAULT=tree-delta)" : "") +
-               " rollover=" + std::to_string(clock.rollover) +
-               " start_frames_drawn=" + std::to_string(clock.start_drawn) + " ticks=" +
-               std::to_string(clock.ticks) + " advanced=" + std::to_string(clock.advanced));
-    }
+    hooks_set_shader_time_carried(true);
+    rs::mirror_instance().set_carry_shader_time(true);
+    const rs::ShaderClock &clock = rs::shader_clock();
+    log_line(std::string("shader-clock: carried; source=") + rs::shader_clock_source() +
+             (clock.tree_delta_fault ? " (GRC_SHADER_CLOCK_FAULT=tree-delta)" : "") +
+             " rollover=" + std::to_string(clock.rollover) +
+             " start_frames_drawn=" + std::to_string(clock.start_drawn) + " ticks=" +
+             std::to_string(clock.ticks) + " advanced=" + std::to_string(clock.advanced));
   }
   if (!sabotage.ok && !g_live.listen.empty()) {
     live_decided("refused", "sabotage refused: " + sabotage.error);
@@ -3278,17 +3224,13 @@ void stream_start() {
       // W11t (render-stream-11.md "As built (W11t)"): the /11 live coding, default zstd-base.
       live_ok = false;
     } else if (g_live.listener_sabotage == "coding-wrong-prefix" &&
-               (live_config.live_coding != rs::live_coding::Coding::ZstdBase ||
-                !g_stream.gate8.speaks_v11())) {
+               live_config.live_coding != rs::live_coding::Coding::ZstdBase) {
       live_ok = false;
-      why = "sabotage coding-wrong-prefix needs GRC_STREAM_VERSION=11 and GRC_LIVE_CODING=zstd-base";
+      why = "sabotage coding-wrong-prefix needs GRC_LIVE_CODING=zstd-base";
     } else if (g_live.listener_sabotage == "coding-wrong-prefix" &&
                !env_positive("GRC_SABOTAGE_FRAME", 1, &live_config.coding_wrong_prefix_frame)) {
       live_ok = false;
       why = "sabotage coding-wrong-prefix: invalid GRC_SABOTAGE_FRAME (a positive frame)";
-    } else if (is_predict_sabotage(g_live.listener_sabotage) && !g_stream.gate8.speaks_v13()) {
-      live_ok = false;
-      why = "sabotage " + g_live.listener_sabotage + " needs GRC_STREAM_VERSION=13";
     } else if (is_predict_sabotage(g_live.listener_sabotage) &&
                !env_positive("GRC_SABOTAGE_FRAME", 1, &live_config.predict_stale_frame)) {
       live_ok = false;
@@ -3399,18 +3341,12 @@ void stream_start() {
     } else if (kind == rs2::SabotageKind::WrongHash &&
                (!files || g_stream.store_dir.empty())) {
       why = "wrong-hash acts on the resource store; set a file sink and GRC_RESOURCE_STORE_DIR";
-    } else if (rs::sabotage_needs_v12(kind) && !g_stream.gate8.speaks_v12()) {
-      // PM5 (render-stream-12.md "Sabotages"): declared by a /12 session only.
-      why = std::string(rs2::to_wire(kind)) + " acts on render-stream/12; set GRC_STREAM_VERSION=12";
     } else if ((kind == rs2::SabotageKind::FreezeDropEvents ||
                 kind == rs2::SabotageKind::FreezeSendPositions) &&
                !g_stream.freeze_particles) {
       // they act on a particle-frozen seat only.
       why = std::string(rs2::to_wire(kind)) +
             " acts on a particle-frozen seat; set GRC_FREEZE_PARTICLES=on";
-    } else if (rs::sabotage_needs_v11(kind) && !g_stream.gate8.speaks_v11()) {
-      // W11b (render-stream-11.md "Sabotage kinds"): declared by a /11 session only.
-      why = std::string(rs2::to_wire(kind)) + " acts on render-stream/11; set GRC_STREAM_VERSION=11";
     } else if (kind == rs2::SabotageKind::PerturbDecode && !g_stream.gate8.decode_engine) {
       // it perturbs host-decoded payloads only.
       why = "perturb-decode acts on host-decoded textures; set GRC_TEXTURE_DECODE=engine";    } else if (kind == rs2::SabotageKind::SizeBeforeAdopt &&
@@ -3468,37 +3404,12 @@ void stream_start() {
   }
 
   rs2::Session session;
-  // The capture speaks render-stream/6 (render-stream-6.md). The mirror stamps its snapshots V6 to match.
-  // /8 only when a file sink asked for it (GRC_STREAM_VERSION=8) or a
-  // gate 8 policy needs it; /6 otherwise, and every /2-/7 byte stays as it was.
-  // G8k9: GRC_STREAM_VERSION=9 selects /9 (render-stream-9.md); the seam declares the delivery mode.
-  // CG1: GRC_STREAM_VERSION=10 selects /10 (render-stream-10.md).
-  // W11b: GRC_STREAM_VERSION=11 selects /11 (render-stream-11.md).
-  // PM5: GRC_STREAM_VERSION=12 selects /12 (render-stream-12.md).
-  // W13b: GRC_STREAM_VERSION=13 selects /13 (render-stream-13.md "As built (W13b)"): /12's
-  // snapshots, each sink and connection predicting its own blocks.
-  // ID3: GRC_STREAM_VERSION=14 selects /14 (render-stream-14.md): /13 plus item_meta v2.
-  // GRC_STREAM_VERSION=15 selects /15 (render-stream-15.md): /14 plus hints and size_override.
-  // VS2: GRC_STREAM_VERSION=16 selects /16 (render-stream-16.md): /15 plus viewport surfaces.
-  session.version = g_stream.gate8.file_version >= rs2::ProtocolVersion::V20 ? g_stream.gate8.file_version
-                    : g_stream.gate8.speaks_v19() ? rs2::ProtocolVersion::V19
-                    : g_stream.gate8.speaks_v18()   ? rs2::ProtocolVersion::V18
-                    : g_stream.gate8.file_version == rs2::ProtocolVersion::V17 ? rs2::ProtocolVersion::V17
-                    : g_stream.gate8.speaks_v16() ? rs2::ProtocolVersion::V16
-                    : g_stream.gate8.speaks_v15() ? rs2::ProtocolVersion::V15
-                    : g_stream.gate8.speaks_v14() ? rs2::ProtocolVersion::V14
-                    : g_stream.gate8.speaks_v13() ? rs2::ProtocolVersion::V13
-                    : g_stream.gate8.speaks_v12() ? rs2::ProtocolVersion::V12
-                    : g_stream.gate8.speaks_v11() ? rs2::ProtocolVersion::V11
-                    : g_stream.gate8.speaks_v10() ? rs2::ProtocolVersion::V10
-                    : g_stream.gate8.speaks_v9() ? rs2::ProtocolVersion::V9
-                    : g_stream.gate8.speaks_v8() ? rs2::ProtocolVersion::V8
-                                                 : rs2::ProtocolVersion::V6;
+  session.version = rs2::ProtocolVersion::V24;
   session.materials.shader_policy = g_stream.shader_policy;
   session.session_id = rs2::generate_id();
   g_api_arm.session_id = session.session_id;
   g_api_arm.token = live_auth_token;
-  g_api_arm.stream_version = 2 + static_cast<int>(session.version);
+  g_api_arm.stream_version = rs2::kProtocolVersionNumber;
   session.engine.version_string = g_state.fp.version_string;
   session.engine.sha256 = g_state.fp.exe_sha256;
   session.engine.display_server = g_state.display_server;
@@ -3516,20 +3427,17 @@ void stream_start() {
   // on a headless host (a CanvasTexture created before arming, or no texture).
   const bool headless_host = g_state.display_server == "headless";
   const bool ct_synthesized = rs::canvas_texture_shim().armed();
-  // /7 and /8 change no feature list (render-stream-7.md, render-stream-8.md): ask for /6's.
-  session.features = rs2::gate2_features(headless_host && !ct_synthesized, rs2::ProtocolVersion::V6);
+  session.features = rs2::base_features(headless_host && !ct_synthesized);
   session.resources.mesh_dynamic = g_stream.mesh_dynamic;  // W11b: encoded at /11 only
-  if (rs2::is_v10_or_later(session.version)) {
-    // render-stream-10.md "Features": each back-buffer setter leaves unobserved when its hook is
-    // planned (a record without the slot omits the hook and keeps the method unobserved).
-    rs2::observe_planned_backbuffer_setters(&session.features, session.capture.hooks_planned);
-  }
-  if (rs2::is_v11_or_later(session.version) && hooks_multimesh_planned()) {
+  // render-stream-10.md "Features": each back-buffer setter leaves unobserved when its hook is
+  // planned (a record without the slot omits the hook and keeps the method unobserved).
+  rs2::observe_planned_backbuffer_setters(&session.features, session.capture.hooks_planned);
+  if (hooks_multimesh_planned()) {
     // render-stream-11.md "As built (PM1)" rule 8: add_multimesh, the multimesh resource, and
     // canvas_item_add_multimesh no longer an observed unsupported op.
     rs2::observe_multimesh_features(&session.features);
   }
-  if (rs2::is_v12_or_later(session.version) && hooks_particles_planned()) {
+  if (hooks_particles_planned()) {
     // render-stream-12.md "Session record": add_particles, the particles resource, and
     // canvas_item_add_particles no longer an observed unsupported op.
     rs2::observe_particles_features(&session.features);
@@ -3542,8 +3450,6 @@ void stream_start() {
     session.sabotage.op = session.sabotage.has_op ? sabotage.config.op : std::string();
   }
   session.unknown_item_policy = g_stream.unknown_item_policy;
-  // render-stream-16.md "Session: viewports" (encoded at /16 only): off under GRC_VIEWPORTS=off,
-  // unavailable when the record lacks a slot of the family, on otherwise.
   session.viewports = viewports_mode();
 
   if (!stream_open_sink(g_stream.path, &g_stream.full_sink) ||
@@ -3630,12 +3536,8 @@ void stream_start() {
   rs::mirror_enable(true);  // off -> on: a fresh mirror session
   // Before the root query, so every hook call the session sees is under the declared policy.
   rs::mirror_set_unknown_item_policy(g_stream.unknown_item_policy);
-  // VS2: the viewport table, viewport/proxy textures and the viewport-* reasons only when live
-  // (speaks /16 and the twenty hooks planned); otherwise every snapshot is /15's. Here, not beside
-  // set_v15 below: the root query's hooked calls and the adoption walk (adopt_viewport,
-  // adopt_proxy) tap the viewport table already. The hook log starts after the walk
-  // (resources_start), so its viewport taps are held until then and replayed first, keeping its
-  // texture ids the mirror's. (adopt_set_viewports_live ran before the adoption readiness check.)
+  // The root query and adoption walk can record viewport and proxy textures. Buffer viewport
+  // taps until the hook log opens so it uses the same texture ids as the mirror.
   rs::mirror_instance().set_viewports(g_viewports.stream_live);
   if (g_viewports.stream_live) {
     rs::resource_log().hold_viewports_until_start();
@@ -3848,10 +3750,7 @@ void stream_start() {
     rs::mirror_set_perturb_shader(sabotage.config.frame);
   }
   {
-    // W11b (render-stream-11.md "Capture policy", WB "Stable content_version"): the mirror's /11
-    // behaviours, off below /11 (every older snapshot is unchanged).
     rs::Mirror::V11Options v11;
-    v11.enabled = g_stream.gate8.speaks_v11();
     v11.mesh_dynamic = g_stream.mesh_dynamic;
     v11.cv_churn = sabotage.config.kind == rs2::SabotageKind::CvChurn;
     v11.stale_dynamic_frame =
@@ -3860,10 +3759,6 @@ void stream_start() {
     const char *hc_sabotage = grc::rs::env("GRC_HC_SABOTAGE");
     v11.rerecord_stale = hc_sabotage != nullptr && std::string(hc_sabotage) == "rerecord-stale";
     rs::mirror_instance().set_v11(v11);
-    // render-stream-15.md "Size override": the mirror carries it at /15 only.
-    rs::mirror_instance().set_v15(g_stream.gate8.speaks_v15());
-    // VS2: set_viewports runs beside mirror_enable above, before the root query and the adoption
-    // walk, whose viewport taps must already see it.
     hints_start();
     // HC4a test knobs (never declared on the wire): the shadow oracle, GRC_HC_SHADOW=1 (every
     // snapshot also built by the full walk and compared, the stream ended at the first
@@ -3872,15 +3767,7 @@ void stream_start() {
     const char *hc_shadow = grc::rs::env("GRC_HC_SHADOW");
     g_hc_shadow = hc_shadow != nullptr && std::string(hc_shadow) == "1";
     g_hc_shadow_budget.clear();
-    const rs2::ProtocolVersion shadow_version =
-        g_stream.gate8.speaks_v13()   ? rs2::ProtocolVersion::V13
-        : g_stream.gate8.speaks_v12() ? rs2::ProtocolVersion::V12
-        : g_stream.gate8.speaks_v11() ? rs2::ProtocolVersion::V11
-        : g_stream.gate8.speaks_v10() ? rs2::ProtocolVersion::V10
-        : g_stream.gate8.speaks_v9()  ? rs2::ProtocolVersion::V9
-        : g_stream.gate8.file_version == rs2::ProtocolVersion::V8 ? rs2::ProtocolVersion::V8
-                                                                   : rs2::ProtocolVersion::V6;
-    rs::mirror_instance().set_hc_shadow(g_hc_shadow, shadow_version);
+    rs::mirror_instance().set_hc_shadow(g_hc_shadow);
     const std::string hc_sabotage_name = hc_sabotage != nullptr ? hc_sabotage : "";
     rs::mirror_instance().set_hc_sabotage(hc_sabotage_name == "hc-skip-dirty",
                                           hc_sabotage_name == "hc-stale-derived");
@@ -3891,10 +3778,9 @@ void stream_start() {
       log_line("stream: hc4a shadow=" + std::string(g_hc_shadow ? "on" : "off") +
                (hc_sabotage_name.empty() ? std::string() : " sabotage=" + hc_sabotage_name));
     }
-    // PM1 (render-stream-11.md "As built (PM1)"): the multimesh table, exactly when the session
-    // declares it (rule 8). Off below /11 and without the twelve hooks: no snapshot changes.
+    // Capture multimeshes when their full hook family is available.
     rs::Mirror::MultimeshOptions mm;
-    mm.enabled = g_stream.gate8.speaks_v11() && hooks_multimesh_planned();
+    mm.enabled = hooks_multimesh_planned();
     mm.max_payload_bytes = g_stream.policy.max_payload_bytes;
     mm.stale_buffer_frame =
         sabotage.config.kind == rs2::SabotageKind::StaleBuffer ? sabotage.config.frame : 0;
@@ -3902,11 +3788,9 @@ void stream_start() {
     mm.state_notes = mm.enabled;
 #endif
     rs::mirror_set_multimesh(mm);
-    // PM5 (render-stream-12.md): the particles table and emit log, exactly when the session
-    // declares add_particles; off below /12 and without the 33 hooks. /12 also carries a plain
-    // Array material parameter's packed form (the process materials' param-type cause).
+    // Capture particle commands when their full hook family is available.
     rs::Mirror::ParticlesOptions pt;
-    pt.enabled = g_stream.gate8.speaks_v12() && hooks_particles_planned();
+    pt.enabled = hooks_particles_planned();
 #if SCENEWIRE_DEV_PATHS
     pt.state_notes = pt.enabled;
 #endif
@@ -3916,7 +3800,6 @@ void stream_start() {
         sabotage.config.kind == rs2::SabotageKind::FreezeDropEvents ? sabotage.config.frame : 0;
     pt.send_positions_frame =
         sabotage.config.kind == rs2::SabotageKind::FreezeSendPositions ? sabotage.config.frame : 0;
-    pt.param_arrays = g_stream.gate8.speaks_v12();
     rs::mirror_set_particles(pt);
   }
   // perturb-decode acts in the decode seam, before the hook hashes.
@@ -3944,7 +3827,7 @@ void stream_start() {
         g_stream.full_sink.get(), g_stream.patch_sink.get(), sabotage.config, g_stream.policy,
         g_stream.store.get());
     item_meta_configure();
-    if (!g_meta.file.empty() && g_stream.gate8.speaks_v13()) {
+    if (!g_meta.file.empty()) {
       g_stream.publisher->set_item_meta(g_meta.file);  // TAG1: GRC_ITEM_META_FILE (a /13 sink)
     }
 #if SCENEWIRE_DEV_PATHS
@@ -3991,38 +3874,10 @@ void stream_start() {
     server_config.max_clients = static_cast<std::size_t>(live_max_connections);
     server_config.tls = g_live.tls.get();  // CAR4 (D12): wss beside ws when a pair is set
     server_config.lan_plaintext = g_live.lan_plaintext;  // D12: plain ws for LAN pages too
-    // /7 preferred when both are offered; the /7 token travels in
-    // the hello (rs_live.h), so its upgrade is not bearer-checked.
-    // render-stream.8 is offered last by default (the default stays /7),
-    // first under GRC_STREAM_VERSION=8, and alone under a gate 8 policy. A /8 upgrade carries the
-    // token in the hello like /7's.
-    server_config.subprotocols = rs::gate8_live_subprotocols(g_stream.gate8);
-    // ID3 (render-stream-14.md "Who speaks /14"): render-stream.14 is listed first only when the
-    // grant names a v2 field and the listener speaks /13; otherwise the list is unchanged. A /16
-    // list ({render-stream.16}) names no .13, so the insertion never touches it.
-    item_meta_configure();
-    if ((g_meta.grant & rs::item_meta::kV2Fields) != 0 &&
-        std::find(server_config.subprotocols.begin(), server_config.subprotocols.end(),
-                  rs2::kSubprotocolV13) != server_config.subprotocols.end() &&
-        std::find(server_config.subprotocols.begin(), server_config.subprotocols.end(),
-                  rs2::kSubprotocolV14) == server_config.subprotocols.end()) {
-      // render-stream-15.md "Who speaks /15": under GRC_STREAM_VERSION=15 .14 follows .15.
-      const bool after_v15 = !server_config.subprotocols.empty() &&
-                             server_config.subprotocols.front() == rs2::kSubprotocolV15;
-      server_config.subprotocols.insert(server_config.subprotocols.begin() + (after_v15 ? 1 : 0),
-                                        rs2::kSubprotocolV14);
-    }
-    server_config.hello_token_subprotocols = {rs2::kSubprotocolV7, rs2::kSubprotocolV8,
-                                                   rs2::kSubprotocolV9, rs2::kSubprotocolV10,
-                                                   rs2::kSubprotocolV11, rs2::kSubprotocolV12,
-                                                   rs2::kSubprotocolV13, rs2::kSubprotocolV14,
-                                                   rs2::kSubprotocolV15, rs2::kSubprotocolV16,
-                                                   rs2::kSubprotocolV17, rs2::kSubprotocolV18,
-                                                   rs2::kSubprotocolV19, rs2::kSubprotocolV20,
-                                                   rs2::kSubprotocolV21, rs2::kSubprotocolV22,
-                                                   rs2::kSubprotocolV23, rs2::kSubprotocolV24};
+    server_config.subprotocols = rs::gate8_live_subprotocols();
+    server_config.hello_token_subprotocols = server_config.subprotocols;
     {
-      // ID3: the list itself, for the pure-path check (identical without a v2 grant).
+      // Report the view offer before adding any track subprotocols.
       std::string names;
       for (const std::string &name : server_config.subprotocols) {
         names += (names.empty() ? "" : ",") + name;
@@ -5151,9 +5006,6 @@ void multimesh_states_log() {
 // HC1 test knob (see stream_publish): GRC_HC_SABOTAGE=pin-late, read at the first publish.
 bool g_hc_pin_late = false;
 unsigned g_hc_pin_late_frames = 0;
-// HC3 test knob (never declared on the wire): GRC_HC_SABOTAGE=dyn-hash-unread -- a viewer below /11
-// does not count as a reader of dynamic mesh hashes (run-hc1.sh's late-join-v8-on-v11 catches it).
-bool g_hc_dyn_hash_unread = false;
 
 #if SCENEWIRE_DEV_PATHS
 // PM5 (render-stream-12.md "Hook log and counters"): the particles `state` lines, likewise.
@@ -5275,9 +5127,8 @@ void item_meta_frame(uint64_t frame) {
 void hints_start() {
   const bool inline_only = g_stream.policy.inline_max_bytes >= g_stream.policy.max_payload_bytes;
   const bool integrator = g_hints.mode == rs::ResourceHintMode::Integrator;
-  g_hints.on = g_stream.gate8.speaks_v15() && !inline_only &&
-               (g_hints.mode == rs::ResourceHintMode::On ||
-                (integrator && !g_hints.paths.index.empty()));
+  g_hints.on = !inline_only && (g_hints.mode == rs::ResourceHintMode::On ||
+                               (integrator && !g_hints.paths.index.empty()));
   g_hints.inline_max = g_stream.policy.inline_max_bytes;
   g_hints.table.configure(g_hints.budget);
   rs::mirror_instance().set_hint_watch(g_hints.on);
@@ -5391,7 +5242,7 @@ void hints_file(uint64_t frame) {
   }
   rs::hints::Diff d;
   rs::hints::diff(g_hints.table, &g_hints.file_sent, frame, g_hints.sabotage,
-                  rs::hints::kPerFrame, &d, g_stream.gate8.file_version);
+                  rs::hints::kPerFrame, &d);
   if (d.records.empty()) {
     return;
   }
@@ -5615,7 +5466,6 @@ void stream_publish(uint64_t frame) {
   static const bool hc_knob = [] {
     const char *v = grc::rs::env("GRC_HC_SABOTAGE");
     g_hc_pin_late = v != nullptr && std::string(v) == "pin-late";
-    g_hc_dyn_hash_unread = v != nullptr && std::string(v) == "dyn-hash-unread";
     return true;
   }();
   (void)hc_knob;
@@ -5715,13 +5565,13 @@ void stream_publish(uint64_t frame) {
     }
     return;
   }
-  // a /11 snapshot hashes its dynamic mesh surfaces only for a
-  // reader of those hashes -- the hook log (its serve events name payloads) or a viewer below /11.
-  rs::mirror_set_dynamic_hash_readers(
+  // Encoding dynamic mesh payloads computes their hashes on demand. The resource log needs
+  // them earlier so its serve events can name the payloads.
 #if SCENEWIRE_DEV_PATHS
-      rs::resource_log().wants_lines() ||
+  rs::mirror_set_dynamic_hash_readers(rs::resource_log().wants_lines());
+#else
+  rs::mirror_set_dynamic_hash_readers(false);
 #endif
-      (g_live.hub != nullptr && !g_hc_dyn_hash_unread && g_live.hub->has_connection_below_v11()));
   if (rs::adopt_stage_holds_publish()) {
     // The existing pending-delivery hold: an incomplete adoption never enters HoldBack, so
     // worker completion or teardown cannot publish an older snapshot with unknown textures.
@@ -6372,9 +6222,8 @@ bool attempt(const char *phase) {
   // it does not name (a record from an older calibrator) is left out and
   // reported, not refused. Pure bookkeeping: nothing is called or written.
   HookPlan &plan = g_state.plan;
-  // VS2 (viewport-surfaces-design.md D3, D6): GRC_VIEWPORTS and GRC_VIEWPORT_SABOTAGE, read here at
-  // load. The `viewport` family is planned by capability at every GRC_STREAM_VERSION unless
-  // GRC_VIEWPORTS=off. A bad value keeps the defaults for the plan and refuses the stream at arm.
+  // Plan viewport hooks when enabled and available. Invalid settings keep the default hook
+  // plan and refuse the stream at arm.
   if (!rs::parse_viewports_policy(grc::rs::env("GRC_VIEWPORTS"),
                                   grc::rs::env("GRC_VIEWPORT_SABOTAGE"), &g_viewports.policy,
                                   &g_viewports.error)) {
@@ -6384,22 +6233,12 @@ bool attempt(const char *phase) {
                       g_viewports.policy.sabotage == rs::ViewportSabotage::NoAdjacency);
   const bool plan_ok = hooks_plan(g_state.calib, &plan);
   {
-    // Viewports live = speaks /16 (GRC_STREAM_VERSION=16, as the arm will parse it) and all twenty
-    // hooks planned. Decided at load, so the standby registry records the two new kinds.
-    rs::Gate8Policy version;
-    std::string version_error;
-    const bool v16 = rs::parse_gate8_policy(grc::rs::env("GRC_STREAM_VERSION"), nullptr, nullptr,
-                                            nullptr, &version, &version_error) &&
-                     version.speaks_v16();
-    hooks_set_viewports_live(v16);
+    hooks_set_viewports_live();
     g_viewports.live = hooks_viewports_live();
-    if (v16 || !g_viewports.policy.on ||
-        g_viewports.policy.sabotage != rs::ViewportSabotage::None) {
-      log_line(std::string("viewports: mode=") + rs2::to_wire(viewports_mode()) +
-               " hooked=" + (hooks_viewports_planned() ? "true" : "false") +
-               " live=" + (g_viewports.live ? "true" : "false") + " sabotage=" +
-               rs::viewport_sabotage_name(g_viewports.policy.sabotage));
-    }
+    log_line(std::string("viewports: mode=") + rs2::to_wire(viewports_mode()) +
+             " hooked=" + (hooks_viewports_planned() ? "true" : "false") +
+             " live=" + (g_viewports.live ? "true" : "false") + " sabotage=" +
+             rs::viewport_sabotage_name(g_viewports.policy.sabotage));
   }
   g_state.checks.push_back({"hook_plan", plan_ok, hooks_plan_detail(plan)});
   if (!plan.omitted.empty()) {
@@ -6414,16 +6253,12 @@ bool attempt(const char *phase) {
   g_state.identity_checked = true;
   }  // process identity and immutable hook plan
 
-  // HSD (render-stream-12.md "Headless defaults (HSD)"): GRC_HEADLESS_CANVAS_TEXTURE,
-  // GRC_HEADLESS_PARTICLES and GRC_PREDRAW_PUMP unset (or `auto`) default on for a headless host at
-  // /12+ and off otherwise; an explicit value is taken as given. Resolved here, where the display
-  // server is known, so validate predicts arm.
+  // Resolve the shim and pre-draw pump defaults once the display server is known.
   {
     const char *ct = grc::rs::env("GRC_HEADLESS_CANVAS_TEXTURE");
     const char *pt = grc::rs::env("GRC_HEADLESS_PARTICLES");
     const char *pump = grc::rs::env("GRC_PREDRAW_PUMP");
-    const bool on =
-        rs::headless_defaults_apply(g_state.display_server, grc::rs::env("GRC_STREAM_VERSION"));
+    const bool on = rs::headless_defaults_apply(g_state.display_server);
     g_state.headless_defaults = on;
     g_state.ct_shim_defaulted = on && (ct == nullptr || std::strcmp(ct, "auto") == 0);
     g_state.ct_shim_env = rs::resolve_headless_default(ct, on, "synthesize", "");
@@ -6431,13 +6266,13 @@ bool attempt(const char *phase) {
     g_state.pt_shim_env = rs::resolve_headless_default(pt, on, "synthesize", "");
     g_state.pump_env = rs::resolve_headless_default(pump, on, "1", "");
     if (on) {
-      log_line("headless defaults (/12+ on a headless host): GRC_HEADLESS_CANVAS_TEXTURE=" +
+      log_line("headless defaults: GRC_HEADLESS_CANVAS_TEXTURE=" +
                g_state.ct_shim_env + " GRC_HEADLESS_PARTICLES=" + g_state.pt_shim_env +
                " GRC_PREDRAW_PUMP=" + g_state.pump_env);
     }
   }
 
-  // The headless CanvasTexture shim (the default on a headless host at /12+). It hands the engine RIDs the server never returned, which only the dummy rasterizer
+  // The CanvasTexture shim hands the engine RIDs the server never returned. Only the dummy rasterizer
   // of a `headless` display server ignores, so an opt-in on any other host refuses the whole
   // capture -- typed, before anything is hooked -- rather than arming without it. Decided in both
   // modes, so validate predicts arm.
@@ -6467,9 +6302,7 @@ bool attempt(const char *phase) {
     }
   }
 
-  // PM5 (render-stream-12.md "Headless shims (opt-in)"): the particles RID shim and the pre-draw
-  // pump, both off by default and armed only on a `headless` display server; an invalid value, or
-  // either asked for on another display server, refuses the capture like the canvas-texture shim.
+  // The particles RID shim and pre-draw pump can arm only on a headless display server.
   {
     std::string why;
     bool ok = rs::parse_particles_shim_mode(g_state.pt_shim_env.c_str(), &g_state.pt_shim_mode,
@@ -7614,11 +7447,10 @@ cap::Value::Object api_state() {
     for (const auto &[name, count] : *threads->named) own += count;
     snapshot["capture_threads"] = own;
   }
-  if (g_live.hub) snapshot["client_tweens"] =
-      g_live.hub->tweens().state(g_stream.gate8.file_version >= rs2::ProtocolVersion::V19);
-  if (g_live.hub && g_stream.gate8.file_version >= rs2::ProtocolVersion::V22)
+  if (g_live.hub) snapshot["client_tweens"] = g_live.hub->tweens().state();
+  if (g_live.hub)
     snapshot["client_flipbooks"] = g_live.hub->flipbooks().state();
-  if (g_live.hub && g_stream.gate8.file_version >= rs2::ProtocolVersion::V21) {
+  if (g_live.hub) {
     const auto &p = g_live.hub->preview_counters();
     cap::Value::Array times;
     for (auto us : p.compute_us) times.emplace_back(static_cast<std::int64_t>(us));
@@ -7748,6 +7580,7 @@ bool attachment_detach() {
 }
 
 bool attachment_attach() {
+  if (!check_stream_version()) return false;
   // The immutable tables belong to this process's RenderingServer, never a fresh singleton.
   if (g_state.shadow.built() &&
       (singleton_object("RenderingServer") != g_state.facts.singleton ||
@@ -8372,8 +8205,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
         }, [](std::optional<std::int64_t> id) {
           g_live.hub->flipbooks().cancel(id, rs::flipbooks::resolve_target, rs::flipbooks::source_alive);
         }, []() {
-          return std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub &&
-                 g_stream.gate8.file_version >= rs2::ProtocolVersion::V22;
+          return std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub;
         })) {
       log_line("capture class: " + why);
     }
@@ -8395,6 +8227,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
            " arm_defer_frames=" + std::to_string(g_state.defer_arm_frames) +
            " stream=" + (g_stream.path.empty() ? std::string("<off>") : g_stream.path) +
            " live=" + (g_live.listen.empty() ? std::string("<off>") : g_live.listen));
+  if (!check_stream_version()) return;
   audio::initialize(g_state.evidence_dir);
   attempt("scene-init");
 }

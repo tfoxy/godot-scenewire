@@ -250,11 +250,6 @@ void Mirror::set_v11(const V11Options &options) {
   pub_valid_ = false;  // HC4a: the published content_versions depend on it; rebuild
 }
 
-void Mirror::set_v15(bool on) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  v15_ = on;
-}
-
 void Mirror::set_dynamic_hash_readers(bool readers) {
   std::lock_guard<std::mutex> lock(mutex_);
   dynamic_hash_readers_ = readers;

@@ -88,9 +88,7 @@ bool params_equal(const SharedVector<Param> &a, const SharedVector<Param> &b) {
 // content_version, so they participate here unconditionally, exactly like texture_filter/
 // texture_repeat, never exempted by a content_version match the way `commands` is.
 //
-// render-stream-10.md "Item": canvas_group and copy_to_backbuffer are item state too, but they
-// exist on the wire at /10 only, so they take part only when `v10`: below /10 a patch stays exactly
-// what it was (the keys are not encoded, so an entry for them alone would be an unchanged entry).
+// Canvas groups and back-buffer copies participate in item equality.
 bool canvas_group_equal(const CanvasGroupState &a, const CanvasGroupState &b) {
   if (a.mode != b.mode) {
     return false;
@@ -112,12 +110,11 @@ bool backbuffer_state_equal(const ItemState &a, const ItemState &b) {
          arrays_equal_bits(a.copy_to_backbuffer_rect, b.copy_to_backbuffer_rect);
 }
 
-bool item_state_equal(const ItemState &a, const ItemState &b, bool v10, bool v11) {
-  if (v10 && !backbuffer_state_equal(a, b)) {
+bool item_state_equal(const ItemState &a, const ItemState &b) {
+  if (!backbuffer_state_equal(a, b)) {
     return false;
   }
-  // UIT (render-stream-11.md "As built (UIT)"): use_identity_transform is on the wire at /11 only.
-  if (v11 && a.use_identity_transform != b.use_identity_transform) {
+  if (a.use_identity_transform != b.use_identity_transform) {
     return false;
   }
   if (a.parent.kind != b.parent.kind) {
@@ -233,15 +230,13 @@ bool unsupported_equal(const std::vector<UnsupportedRef> &a, const std::vector<U
 // render-stream-4.md "Mesh table": "exactly the texture table's full/patch/resolve semantics",
 // so every JSON field participates (no content_version-style exemption, same as textures).
 //
-// render-stream-11.md "Dynamic mesh surfaces": at /11 a dynamic mesh's class and content serial
-// are part of the entry too (a changed body puts the entry in the patch); below /11 neither exists
-// on the wire, so they never take part.
-bool mesh_entry_equal(const MeshEntry &a, const MeshEntry &b, bool v11) {
+// A changed dynamic mesh body puts the mesh in the patch.
+bool mesh_entry_equal(const MeshEntry &a, const MeshEntry &b) {
   if (a.origin != b.origin || a.adopted_content != b.adopted_content) {
     return false;
   }
-  if (v11 && (is_dynamic_mesh(a) != is_dynamic_mesh(b) ||
-              (is_dynamic_mesh(a) && a.content_serial != b.content_serial))) {
+  if (is_dynamic_mesh(a) != is_dynamic_mesh(b) ||
+      (is_dynamic_mesh(a) && a.content_serial != b.content_serial)) {
     return false;
   }
   if (a.status != b.status || a.has_reason != b.has_reason) {
@@ -296,11 +291,6 @@ bool multimesh_buffer_needed(const MultimeshEntry *base, const MultimeshEntry &c
 }
 
 const char kAddMultimeshOp[] = "canvas_item_add_multimesh";
-
-bool lowers(const Command &command) {
-  return command.kind == CommandKind::AddMultimesh ||
-         (command.kind == CommandKind::Unsupported && command.name == kAddMultimeshOp);
-}
 
 // render-stream-16.md "Patches": a patch lists a viewport entry that is new or differs from the
 // base's in any JSON value (`f` is derived, not stored) or any of its floats, by bit pattern.
@@ -357,11 +347,6 @@ bool particles_entry_equal(const ParticlesEntry &a, const ParticlesEntry &b) {
 }
 
 const char kAddParticlesOp[] = "canvas_item_add_particles";
-
-bool lowers_particles(const Command &command) {
-  return command.kind == CommandKind::AddParticles ||
-         (command.kind == CommandKind::Unsupported && command.name == kAddParticlesOp);
-}
 
 // The emits of the chunks in (after, upto] of `tail`, in call order.
 void append_emits(const std::shared_ptr<const EmitTail> &tail, std::uint64_t after,
@@ -535,12 +520,6 @@ Transaction make_full(const Snapshot &cur) {
 }
 
 Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
-  if (!is_v12_or_later(meta.version) && cur.particles_commands) {
-    return make_full(lower_particles(cur), meta);  // PM5: /11's lowering
-  }
-  if (!is_v11_or_later(meta.version) && cur.multimesh_commands) {
-    return make_full(lower_multimesh(cur), meta);  // PM1 rule 7
-  }
   Transaction t;
   t.version = meta.version;
   t.seq = meta.seq;
@@ -556,32 +535,17 @@ Transaction make_full(const Snapshot &cur, const TxMeta &meta) {
   t.default_texture_repeat = cur.default_texture_repeat;
   t.canvases = cur.canvases.vector();
   t.textures = cur.textures.vector();
-  if (t.version == ProtocolVersion::V4 || t.version == ProtocolVersion::V5 ||
-      t.version == ProtocolVersion::V6 || t.version == ProtocolVersion::V7 ||
-      t.version == ProtocolVersion::V8 || t.version == ProtocolVersion::V9 ||
-      is_v10_or_later(t.version)) {
-    t.meshes = cur.meshes.vector();  // /11: a full sends every dynamic body (mesh_bodies_held empty)
-  }
-  if (t.version == ProtocolVersion::V5 || t.version == ProtocolVersion::V6 ||
-      t.version == ProtocolVersion::V7 || t.version == ProtocolVersion::V8 ||
-      t.version == ProtocolVersion::V9 || is_v10_or_later(t.version)) {
-    t.shaders = cur.shaders.vector();
-    t.materials = cur.materials.vector();
-  }
-  if (is_v11_or_later(t.version)) {
-    // PM1 rules 1 and 3: every entry, every `ok` buffer (multimesh_buffers_held stays empty).
-    t.multimeshes = cur.multimeshes;
-    t.perturb_instance = meta.perturb_instance;
-  }
-  if (is_v12_or_later(t.version)) {
-    // PM5: every entry; the emits of T's own frame only (a joiner does not replay history).
-    t.particles = cur.particles;
-    append_emits(cur.emit_tail, cur.frame - 1, cur.frame, &t.particle_emits);
-    t.perturb_seed = meta.perturb_seed;
-  }
-  if (is_v16(t.version)) {
-    t.viewports = cur.viewports;  // render-stream-16.md: a full lists every entry, no removed
-  }
+  t.meshes = cur.meshes.vector();  // A full sends every dynamic body.
+  t.shaders = cur.shaders.vector();
+  t.materials = cur.materials.vector();
+  // PM1 rules 1 and 3: every entry, every `ok` buffer (multimesh_buffers_held stays empty).
+  t.multimeshes = cur.multimeshes;
+  t.perturb_instance = meta.perturb_instance;
+  // PM5: every entry; the emits of T's own frame only (a joiner does not replay history).
+  t.particles = cur.particles;
+  append_emits(cur.emit_tail, cur.frame - 1, cur.frame, &t.particle_emits);
+  t.perturb_seed = meta.perturb_seed;
+  t.viewports = cur.viewports;  // render-stream-16.md: a full lists every entry, no removed
   t.items.reserve(cur.items.size());
   for (const ItemState &item : cur.items) {
     t.items.push_back(full_entry(item));
@@ -699,12 +663,6 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur) {
 }
 
 Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &meta) {
-  if (!is_v12_or_later(meta.version) && (cur.particles_commands || base.particles_commands)) {
-    return make_patch(lower_particles(base), lower_particles(cur), meta);  // PM5: /11's lowering
-  }
-  if (!is_v11_or_later(meta.version) && (cur.multimesh_commands || base.multimesh_commands)) {
-    return make_patch(lower_multimesh(base), lower_multimesh(cur), meta);  // PM1 rule 7
-  }
   Transaction t;
   t.version = meta.version;
   t.seq = meta.seq;
@@ -730,22 +688,14 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
           t.canvases.push_back(canvas);
         }
       });
-  const bool v10 = is_v10_or_later(t.version);  // "V10 or later"
-  const bool v11 = is_v11_or_later(t.version);
-  // render-stream-11.md "Patched `unsupported`": null when the list equals the base's.
-  t.unsupported_as_base = v11 && unsupported_equal(base.unsupported, cur.unsupported);
-  // is_v5 means "V5 or later" (render-stream-6.md/-7.md are a delta on /5's tables, carrying
-  // its shader/material tables and mesh table forward unchanged).
-  const bool is_v5 = t.version == ProtocolVersion::V5 || t.version == ProtocolVersion::V6 ||
-                      t.version == ProtocolVersion::V7 || t.version == ProtocolVersion::V8 ||
-                      t.version == ProtocolVersion::V9 || v10;
-  const bool is_v4_or_later = is_v5 || t.version == ProtocolVersion::V4;
+  // A patch inherits the base unsupported list when the lists match.
+  t.unsupported_as_base = unsupported_equal(base.unsupported, cur.unsupported);
 
   diff_tables(
       base.items, cur.items, [&t](std::uint32_t id) { t.removed_items.push_back(id); },
-      [&t, v10, v11](const ItemState &item, const ItemState *prev) {
+      [&t](const ItemState &item, const ItemState *prev) {
         const bool exists_in_base = prev != nullptr;
-        if (exists_in_base && item_state_equal(*prev, item, v10, v11)) {
+        if (exists_in_base && item_state_equal(*prev, item)) {
           return;
         }
         ItemEntry entry;
@@ -767,42 +717,38 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
         }
       });
 
-  if (is_v4_or_later) {
-    diff_tables(
-        base.meshes, cur.meshes, [&t](std::uint32_t id) { t.removed_meshes.push_back(id); },
-        [&t, v11](const MeshEntry &mesh, const MeshEntry *prev) {
-          if (prev != nullptr && mesh_entry_equal(*prev, mesh, v11)) {
-            return;
-          }
-          if (v11 && is_dynamic_mesh(mesh) && !mesh_bodies_needed(prev, mesh)) {
-            t.mesh_bodies_held.push_back(mesh.id);
-          }
-          t.meshes.push_back(mesh);
-        });
-  }
+  diff_tables(
+      base.meshes, cur.meshes, [&t](std::uint32_t id) { t.removed_meshes.push_back(id); },
+      [&t](const MeshEntry &mesh, const MeshEntry *prev) {
+        if (prev != nullptr && mesh_entry_equal(*prev, mesh)) {
+          return;
+        }
+        if (is_dynamic_mesh(mesh) && !mesh_bodies_needed(prev, mesh)) {
+          t.mesh_bodies_held.push_back(mesh.id);
+        }
+        t.meshes.push_back(mesh);
+      });
 
-  if (is_v5) {
-    diff_tables(
-        base.shaders, cur.shaders, [&t](std::uint32_t id) { t.removed_shaders.push_back(id); },
-        [&t](const ShaderEntry &shader, const ShaderEntry *prev) {
-          if (prev == nullptr || !shader_entry_equal(*prev, shader)) {
-            t.shaders.push_back(shader);
-          }
-        });
-    diff_tables(
-        base.materials, cur.materials,
-        [&t](std::uint32_t id) { t.removed_materials.push_back(id); },
-        [&t](const MaterialEntry &material, const MaterialEntry *prev) {
-          if (prev == nullptr || !material_entry_equal(*prev, material)) {
-            t.materials.push_back(material);
-          }
-        });
-  }
+  diff_tables(
+      base.shaders, cur.shaders, [&t](std::uint32_t id) { t.removed_shaders.push_back(id); },
+      [&t](const ShaderEntry &shader, const ShaderEntry *prev) {
+        if (prev == nullptr || !shader_entry_equal(*prev, shader)) {
+          t.shaders.push_back(shader);
+        }
+      });
+  diff_tables(
+      base.materials, cur.materials,
+      [&t](std::uint32_t id) { t.removed_materials.push_back(id); },
+      [&t](const MaterialEntry &material, const MaterialEntry *prev) {
+        if (prev == nullptr || !material_entry_equal(*prev, material)) {
+          t.materials.push_back(material);
+        }
+      });
 
-  if (v11 && (!cur.multimeshes.empty() || !base.multimeshes.empty())) {
+  t.perturb_instance = meta.perturb_instance;
+  if (!cur.multimeshes.empty() || !base.multimeshes.empty()) {
     // PM1 rules 3 and 9: the entries that are new or differ, or whose buffer the target writes;
     // removed_multimeshes the base ids the target no longer names.
-    t.perturb_instance = meta.perturb_instance;
     const IdIndex<MultimeshEntry> base_mms(base.multimeshes);
     const IdIndex<MultimeshEntry> cur_mms(cur.multimeshes);
     base_mms.removed_from(cur_mms, &t.removed_multimeshes);
@@ -817,31 +763,27 @@ Transaction make_patch(const Snapshot &base, const Snapshot &cur, const TxMeta &
       }
       t.multimeshes.push_back(mm);
     }
-  } else if (v11) {
-    t.perturb_instance = meta.perturb_instance;
   }
 
-  if (is_v12_or_later(t.version)) {
-    // PM5 (render-stream-12.md "Publication", "The emit list"): the entries new or differing
-    // since the base, the base ids the target no longer names, and the emits made in host frames
-    // (B, T] that the target's tail still holds.
-    t.perturb_seed = meta.perturb_seed;
-    if (!cur.particles.empty() || !base.particles.empty()) {
-      const IdIndex<ParticlesEntry> base_pts(base.particles);
-      const IdIndex<ParticlesEntry> cur_pts(cur.particles);
-      base_pts.removed_from(cur_pts, &t.removed_particles);
-      for (const ParticlesEntry &p : cur.particles) {
-        const ParticlesEntry *prev = base_pts.find(p.id);
-        if (prev != nullptr && particles_entry_equal(*prev, p)) {
-          continue;
-        }
-        t.particles.push_back(p);
+  // PM5 (render-stream-12.md "Publication", "The emit list"): the entries new or differing
+  // since the base, the base ids the target no longer names, and the emits made in host frames
+  // (B, T] that the target's tail still holds.
+  t.perturb_seed = meta.perturb_seed;
+  if (!cur.particles.empty() || !base.particles.empty()) {
+    const IdIndex<ParticlesEntry> base_pts(base.particles);
+    const IdIndex<ParticlesEntry> cur_pts(cur.particles);
+    base_pts.removed_from(cur_pts, &t.removed_particles);
+    for (const ParticlesEntry &p : cur.particles) {
+      const ParticlesEntry *prev = base_pts.find(p.id);
+      if (prev != nullptr && particles_entry_equal(*prev, p)) {
+        continue;
       }
+      t.particles.push_back(p);
     }
-    append_emits(cur.emit_tail, base.frame, cur.frame, &t.particle_emits);
   }
+  append_emits(cur.emit_tail, base.frame, cur.frame, &t.particle_emits);
 
-  if (is_v16(t.version) && (!cur.viewports.empty() || !base.viewports.empty())) {
+  if (!cur.viewports.empty() || !base.viewports.empty()) {
     // render-stream-16.md "Patches": the entries new or differing since the base, and the base ids
     // the target no longer names.
     const IdIndex<ViewportEntry> base_vps(base.viewports);
@@ -871,31 +813,15 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   out.default_texture_filter = txn.default_texture_filter;
   out.default_texture_repeat = txn.default_texture_repeat;
 
-  // is_v5 means "V5 or later" (see make_patch()'s comment above).
-  const bool is_v5 = txn.version == ProtocolVersion::V5 || txn.version == ProtocolVersion::V6 ||
-                      txn.version == ProtocolVersion::V7 || txn.version == ProtocolVersion::V8 ||
-                      txn.version == ProtocolVersion::V9 || is_v10_or_later(txn.version);
-  const bool is_v4_or_later = is_v5 || txn.version == ProtocolVersion::V4;
-
   if (txn.encoding == Encoding::Full) {
     out.canvases = txn.canvases;
     out.textures = txn.textures;
-    if (is_v4_or_later) {
-      out.meshes = txn.meshes;
-    }
-    if (is_v5) {
-      out.shaders = txn.shaders;
-      out.materials = txn.materials;
-    }
-    if (is_v11_or_later(txn.version)) {
-      out.multimeshes = txn.multimeshes;
-    }
-    if (is_v12_or_later(txn.version)) {
-      out.particles = txn.particles;
-    }
-    if (is_v16(txn.version)) {
-      out.viewports = txn.viewports;
-    }
+    out.meshes = txn.meshes;
+    out.shaders = txn.shaders;
+    out.materials = txn.materials;
+    out.multimeshes = txn.multimeshes;
+    out.particles = txn.particles;
+    out.viewports = txn.viewports;
     out.items.reserve(txn.items.size());
     for (const ItemEntry &entry : txn.items) {
       out.items.push_back(entry.state);
@@ -944,39 +870,35 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
   }
 
   std::map<std::uint32_t, MeshEntry> meshes;
-  if (is_v4_or_later) {
-    for (const MeshEntry &mesh : base.meshes) {
-      meshes[mesh.id] = mesh;
-    }
-    for (std::uint32_t id : txn.removed_meshes) {
-      meshes.erase(id);
-    }
-    for (const MeshEntry &mesh : txn.meshes) {
-      meshes[mesh.id] = mesh;
-    }
+  for (const MeshEntry &mesh : base.meshes) {
+    meshes[mesh.id] = mesh;
+  }
+  for (std::uint32_t id : txn.removed_meshes) {
+    meshes.erase(id);
+  }
+  for (const MeshEntry &mesh : txn.meshes) {
+    meshes[mesh.id] = mesh;
   }
 
   std::map<std::uint32_t, ShaderEntry> shaders;
   std::map<std::uint32_t, MaterialEntry> materials;
-  if (is_v5) {
-    for (const ShaderEntry &shader : base.shaders) {
-      shaders[shader.id] = shader;
-    }
-    for (std::uint32_t id : txn.removed_shaders) {
-      shaders.erase(id);
-    }
-    for (const ShaderEntry &shader : txn.shaders) {
-      shaders[shader.id] = shader;
-    }
-    for (const MaterialEntry &material : base.materials) {
-      materials[material.id] = material;
-    }
-    for (std::uint32_t id : txn.removed_materials) {
-      materials.erase(id);
-    }
-    for (const MaterialEntry &material : txn.materials) {
-      materials[material.id] = material;
-    }
+  for (const ShaderEntry &shader : base.shaders) {
+    shaders[shader.id] = shader;
+  }
+  for (std::uint32_t id : txn.removed_shaders) {
+    shaders.erase(id);
+  }
+  for (const ShaderEntry &shader : txn.shaders) {
+    shaders[shader.id] = shader;
+  }
+  for (const MaterialEntry &material : base.materials) {
+    materials[material.id] = material;
+  }
+  for (std::uint32_t id : txn.removed_materials) {
+    materials.erase(id);
+  }
+  for (const MaterialEntry &material : txn.materials) {
+    materials[material.id] = material;
   }
 
   out.canvases.reserve(canvases.size());
@@ -1009,61 +931,55 @@ Snapshot resolve(const Snapshot &base, const Transaction &txn) {
     (void)id;
     out.materials.push_back(material);
   }
-  if (is_v12_or_later(txn.version)) {
-    // PM5: as the multimesh table (a listed entry always carries its floats).
-    std::map<std::uint32_t, ParticlesEntry> pts;
-    for (const ParticlesEntry &p : base.particles) {
-      pts[p.id] = p;
-    }
-    for (std::uint32_t id : txn.removed_particles) {
-      pts.erase(id);
-    }
-    for (const ParticlesEntry &p : txn.particles) {
-      pts[p.id] = p;
-    }
-    out.particles.reserve(pts.size());
-    for (auto &[id, p] : pts) {
-      (void)id;
-      out.particles.push_back(p);
-    }
+  // PM5: as the multimesh table (a listed entry always carries its floats).
+  std::map<std::uint32_t, ParticlesEntry> pts;
+  for (const ParticlesEntry &p : base.particles) {
+    pts[p.id] = p;
   }
-  if (is_v16(txn.version)) {
-    // render-stream-16.md "Patches": base minus the removed ids, each listed entry replacing or
-    // inserting.
-    std::map<std::uint32_t, ViewportEntry> vps;
-    for (const ViewportEntry &v : base.viewports) {
-      vps[v.id] = v;
-    }
-    for (std::uint32_t id : txn.removed_viewports) {
-      vps.erase(id);
-    }
-    for (const ViewportEntry &v : txn.viewports) {
-      vps[v.id] = v;
-    }
-    out.viewports.reserve(vps.size());
-    for (auto &[id, v] : vps) {
-      (void)id;
-      out.viewports.push_back(v);
-    }
+  for (std::uint32_t id : txn.removed_particles) {
+    pts.erase(id);
   }
-  if (is_v11_or_later(txn.version)) {
-    // PM1: as the mesh table; an entry whose buffer_f is null keeps the floats the base held,
-    // which a capture's entry already carries (its buffer pointer is the target's own).
-    std::map<std::uint32_t, MultimeshEntry> mms;
-    for (const MultimeshEntry &mm : base.multimeshes) {
-      mms[mm.id] = mm;
-    }
-    for (std::uint32_t id : txn.removed_multimeshes) {
-      mms.erase(id);
-    }
-    for (const MultimeshEntry &mm : txn.multimeshes) {
-      mms[mm.id] = mm;
-    }
-    out.multimeshes.reserve(mms.size());
-    for (auto &[id, mm] : mms) {
-      (void)id;
-      out.multimeshes.push_back(mm);
-    }
+  for (const ParticlesEntry &p : txn.particles) {
+    pts[p.id] = p;
+  }
+  out.particles.reserve(pts.size());
+  for (auto &[id, p] : pts) {
+    (void)id;
+    out.particles.push_back(p);
+  }
+  // render-stream-16.md "Patches": base minus the removed ids, each listed entry replacing or
+  // inserting.
+  std::map<std::uint32_t, ViewportEntry> vps;
+  for (const ViewportEntry &v : base.viewports) {
+    vps[v.id] = v;
+  }
+  for (std::uint32_t id : txn.removed_viewports) {
+    vps.erase(id);
+  }
+  for (const ViewportEntry &v : txn.viewports) {
+    vps[v.id] = v;
+  }
+  out.viewports.reserve(vps.size());
+  for (auto &[id, v] : vps) {
+    (void)id;
+    out.viewports.push_back(v);
+  }
+  // PM1: as the mesh table; an entry whose buffer_f is null keeps the floats the base held,
+  // which a capture's entry already carries (its buffer pointer is the target's own).
+  std::map<std::uint32_t, MultimeshEntry> mms;
+  for (const MultimeshEntry &mm : base.multimeshes) {
+    mms[mm.id] = mm;
+  }
+  for (std::uint32_t id : txn.removed_multimeshes) {
+    mms.erase(id);
+  }
+  for (const MultimeshEntry &mm : txn.multimeshes) {
+    mms[mm.id] = mm;
+  }
+  out.multimeshes.reserve(mms.size());
+  for (auto &[id, mm] : mms) {
+    (void)id;
+    out.multimeshes.push_back(mm);
   }
   return out;
 }
@@ -1146,10 +1062,10 @@ bool param_identical(const Param &a, const Param &b) {
 // Tripwire: a field added to ItemState or CanvasState must join the difference functions below
 // (a field left out would let the shadow oracle, and the mirror's republish test, miss it).
 #if defined(__x86_64__) && defined(__GLIBCXX__)
-static_assert(sizeof(ItemState) == 264, "ItemState changed: update item_state_difference, then this size");
+static_assert(sizeof(ItemState) == 248, "ItemState changed: update item_state_difference, then this size");
 static_assert(sizeof(CanvasState) == 80, "CanvasState changed: update canvas_state_difference, then this size");
 #elif defined(_LIBCPP_VERSION) && ((defined(__x86_64__) && defined(_WIN32)) || defined(__APPLE__))
-static_assert(sizeof(ItemState) == 264, "ItemState changed: update item_state_difference, then this size");
+static_assert(sizeof(ItemState) == 248, "ItemState changed: update item_state_difference, then this size");
 static_assert(sizeof(CanvasState) == 80, "CanvasState changed: update canvas_state_difference, then this size");
 #endif
 
@@ -1160,15 +1076,15 @@ static_assert(sizeof(TextureEntry) == 216, "TextureEntry changed: update texture
 static_assert(sizeof(TextureVariant) == 168, "TextureVariant changed: update texture_entry_difference");
 static_assert(sizeof(MeshEntry) == 96, "MeshEntry changed: update mesh_entry_difference");
 static_assert(sizeof(MeshSurface) == 88, "MeshSurface changed: update mesh_entry_difference");
-static_assert(sizeof(ShaderEntry) == 160, "ShaderEntry changed: update shader_entry_difference");
-static_assert(sizeof(MaterialEntry) == 56, "MaterialEntry changed: update material_entry_difference");
+static_assert(sizeof(ShaderEntry) == 144, "ShaderEntry changed: update shader_entry_difference");
+static_assert(sizeof(MaterialEntry) == 40, "MaterialEntry changed: update material_entry_difference");
 #elif defined(_LIBCPP_VERSION) && ((defined(__x86_64__) && defined(_WIN32)) || defined(__APPLE__))
 static_assert(sizeof(TextureEntry) == 192, "TextureEntry changed: update texture_entry_difference");
 static_assert(sizeof(TextureVariant) == 136, "TextureVariant changed: update texture_entry_difference");
 static_assert(sizeof(MeshEntry) == 96, "MeshEntry changed: update mesh_entry_difference");
 static_assert(sizeof(MeshSurface) == 80, "MeshSurface changed: update mesh_entry_difference");
-static_assert(sizeof(ShaderEntry) == 152, "ShaderEntry changed: update shader_entry_difference");
-static_assert(sizeof(MaterialEntry) == 56, "MaterialEntry changed: update material_entry_difference");
+static_assert(sizeof(ShaderEntry) == 136, "ShaderEntry changed: update shader_entry_difference");
+static_assert(sizeof(MaterialEntry) == 40, "MaterialEntry changed: update material_entry_difference");
 #endif
 
 const char *texture_entry_difference(const TextureEntry &a, const TextureEntry &b) {
@@ -1188,7 +1104,7 @@ const char *mesh_entry_difference(const MeshEntry &a, const MeshEntry &b) {
   if (a.dynamic != b.dynamic || a.content_serial != b.content_serial) {
     return "dynamic";
   }
-  if (!mesh_entry_equal(a, b, true)) {
+  if (!mesh_entry_equal(a, b)) {
     return "entry";
   }
   for (std::size_t i = 0; i < a.surfaces.size(); ++i) {
@@ -1212,13 +1128,6 @@ const char *shader_entry_difference(const ShaderEntry &a, const ShaderEntry &b) 
   if (!shader_entry_equal(a, b)) {
     return "entry";
   }
-  if ((a.below_v12 == nullptr) != (b.below_v12 == nullptr)) {
-    return "below_v12";
-  }
-  if (a.below_v12 != nullptr && a.below_v12 != b.below_v12 &&
-      shader_entry_difference(*a.below_v12, *b.below_v12) != nullptr) {
-    return "below_v12";
-  }
   return nullptr;
 }
 
@@ -1228,13 +1137,6 @@ const char *material_entry_difference(const MaterialEntry &a, const MaterialEntr
   }
   if (!material_entry_equal(a, b)) {
     return "entry";
-  }
-  if ((a.below_v12 == nullptr) != (b.below_v12 == nullptr)) {
-    return "below_v12";
-  }
-  if (a.below_v12 != nullptr && a.below_v12 != b.below_v12 &&
-      material_entry_difference(*a.below_v12, *b.below_v12) != nullptr) {
-    return "below_v12";
   }
   return nullptr;
 }
@@ -1281,8 +1183,6 @@ const char *item_state_difference(const ItemState &a, const ItemState &b) {
     return "copy_to_backbuffer";
   }
   if (a.use_identity_transform != b.use_identity_transform) return "use_identity_transform";
-  if (a.content_version_below_v11 != b.content_version_below_v11) return "content_version_below_v11";
-  if (a.content_version_below_v12 != b.content_version_below_v12) return "content_version_below_v12";
   return nullptr;
 }
 
@@ -1296,92 +1196,6 @@ const char *canvas_state_difference(const CanvasState &a, const CanvasState &b) 
   if (a.items != b.items) return "items";
   if (!bits_equal(a.modulate, b.modulate)) return "modulate";
   return nullptr;
-}
-
-bool lower_multimesh_commands(const std::vector<Command> &commands, std::vector<Command> *out) {
-  bool any = false;
-  for (const Command &command : commands) {
-    if (lowers(command)) {
-      any = true;
-      break;
-    }
-  }
-  if (!any) {
-    return false;
-  }
-  out->clear();
-  out->reserve(commands.size());
-  for (const Command &command : commands) {
-    if (!lowers(command)) {
-      out->push_back(command);
-      continue;
-    }
-    Command lowered;
-    lowered.kind = CommandKind::Unsupported;
-    lowered.name = kAddMultimeshOp;
-    lowered.unsupported_reason = UnsupportedCmdReason::UnsupportedOp;
-    out->push_back(std::move(lowered));
-  }
-  return true;
-}
-
-Snapshot lower_multimesh(const Snapshot &state) {
-  Snapshot out = state;
-  out.multimeshes.clear();
-  if (!state.multimesh_commands) {
-    return out;
-  }
-  out.multimesh_commands = false;
-  std::vector<std::uint32_t> drawing;  // the items drawing a lowered command, ascending
-  // HC4a: only the lowered items are copied; every other entry stays shared with `state`.
-  std::vector<ItemState> lowered_items;
-  for (const ItemState &item : out.items) {
-    std::vector<Command> lowered;
-    if (!lower_multimesh_commands(item.commands.vector(), &lowered)) {
-      continue;
-    }
-    ItemState copy = item;
-    copy.commands = std::move(lowered);
-    if (copy.content_version_below_v11 != 0) {
-      copy.content_version = copy.content_version_below_v11;
-    }
-    drawing.push_back(copy.id);
-    lowered_items.push_back(std::move(copy));
-  }
-  for (ItemState &item : lowered_items) {
-    out.items.set(std::move(item));
-  }
-  std::vector<UnsupportedRef> session_level;
-  std::vector<UnsupportedRef> item_level;
-  for (const UnsupportedRef &ref : out.unsupported) {
-    if (!ref.has_item) {
-      session_level.push_back(ref);
-    } else if (ref.op != kAddMultimeshOp) {
-      item_level.push_back(ref);
-    }
-  }
-  for (std::uint32_t id : drawing) {
-    UnsupportedRef ref;
-    ref.op = kAddMultimeshOp;
-    ref.has_item = true;
-    ref.item = id;
-    ref.reason = UnsupportedReason::UnsupportedOp;
-    item_level.push_back(std::move(ref));
-  }
-  // The mirror's order (rs_mirror.cpp snapshot()): item id, then op, then reason, byte order.
-  std::stable_sort(item_level.begin(), item_level.end(),
-                   [](const UnsupportedRef &a, const UnsupportedRef &b) {
-                     if (a.item != b.item) {
-                       return a.item < b.item;
-                     }
-                     if (a.op != b.op) {
-                       return a.op < b.op;
-                     }
-                     return std::string(to_wire(a.reason)) < std::string(to_wire(b.reason));
-                   });
-  out.unsupported = std::move(session_level);
-  out.unsupported.insert(out.unsupported.end(), item_level.begin(), item_level.end());
-  return out;
 }
 
 namespace {
@@ -1401,162 +1215,16 @@ void erase_name(std::vector<std::string> *list, const char *name) {
 
 }  // namespace
 
-bool lower_particles_commands(const std::vector<Command> &commands, std::vector<Command> *out) {
-  bool any = false;
-  for (const Command &command : commands) {
-    if (lowers_particles(command)) {
-      any = true;
-      break;
-    }
-  }
-  if (!any) {
-    return false;
-  }
-  out->clear();
-  out->reserve(commands.size());
-  for (const Command &command : commands) {
-    if (!lowers_particles(command)) {
-      out->push_back(command);
-      continue;
-    }
-    Command lowered;
-    lowered.kind = CommandKind::Unsupported;
-    lowered.name = kAddParticlesOp;
-    lowered.unsupported_reason = UnsupportedCmdReason::UnsupportedOp;
-    out->push_back(std::move(lowered));
-  }
-  return true;
-}
-
-bool lower_v11_commands(const std::vector<Command> &commands, std::vector<Command> *out) {
-  std::vector<Command> particles_lowered;
-  const bool particles = lower_particles_commands(commands, &particles_lowered);
-  const std::vector<Command> &in = particles ? particles_lowered : commands;
-  std::vector<Command> both;
-  if (lower_multimesh_commands(in, &both)) {
-    *out = std::move(both);
-    return true;
-  }
-  if (particles) {
-    *out = std::move(particles_lowered);
-    return true;
-  }
-  return false;
-}
-
-Snapshot lower_particles(const Snapshot &state) {
-  Snapshot out = state;
-  out.particles.clear();
-  out.emit_tail.reset();
-  if (!state.particles_commands) {
-    return out;
-  }
-  out.particles_commands = false;
-  out.shaders.mutate_if(
-      [](const ShaderEntry &shader) { return shader.below_v12 != nullptr || shader.has_ppm; },
-      [](ShaderEntry &shader) {
-        if (shader.below_v12 != nullptr) {
-          const std::shared_ptr<const ShaderEntry> below = shader.below_v12;
-          shader = *below;
-        }
-        shader.has_ppm = false;
-      });
-  out.materials.mutate_if(
-      [](const MaterialEntry &material) { return material.below_v12 != nullptr; },
-      [](MaterialEntry &material) {
-        const std::shared_ptr<const MaterialEntry> below = material.below_v12;
-        material = *below;
-      });
-  if (out.shader_time.has_value()) {
-    // The host's shader time travels only when an `ok` shader reads TIME (render-stream-10.md);
-    // a process-material shader that is `ok` only at /12 does not count below it.
-    bool read = false;
-    for (const ShaderEntry &shader : out.shaders) {
-      read = read || (shader.status == ShaderStatus::Ok &&
-                      std::find(shader.uses.begin(), shader.uses.end(), ShaderUse::Time) !=
-                          shader.uses.end());
-    }
-    if (!read) {
-      out.shader_time.reset();
-    }
-  }
-  std::vector<std::uint32_t> drawing;  // the items drawing a lowered command, ascending
-  // HC4a: only the lowered items are copied; every other entry stays shared with `state`.
-  std::vector<ItemState> lowered_items;
-  for (const ItemState &item : out.items) {
-    std::vector<Command> lowered;
-    if (!lower_particles_commands(item.commands.vector(), &lowered)) {
-      continue;
-    }
-    ItemState copy = item;
-    copy.commands = std::move(lowered);
-    if (copy.content_version_below_v12 != 0) {
-      copy.content_version = copy.content_version_below_v12;
-    }
-    drawing.push_back(copy.id);
-    lowered_items.push_back(std::move(copy));
-  }
-  for (ItemState &item : lowered_items) {
-    out.items.set(std::move(item));
-  }
-  if (drawing.empty()) {
-    return out;  // only shader/material forms differed: the unsupported list is /11's already
-  }
-  std::vector<UnsupportedRef> session_level;
-  std::vector<UnsupportedRef> item_level;
-  for (const UnsupportedRef &ref : out.unsupported) {
-    if (!ref.has_item) {
-      session_level.push_back(ref);
-    } else if (ref.op != kAddParticlesOp) {
-      item_level.push_back(ref);
-    }
-  }
-  for (std::uint32_t id : drawing) {
-    UnsupportedRef ref;
-    ref.op = kAddParticlesOp;
-    ref.has_item = true;
-    ref.item = id;
-    ref.reason = UnsupportedReason::UnsupportedOp;
-    item_level.push_back(std::move(ref));
-  }
-  // The mirror's order (rs_mirror.cpp snapshot()): item id, then op, then reason, byte order.
-  std::stable_sort(item_level.begin(), item_level.end(),
-                   [](const UnsupportedRef &a, const UnsupportedRef &b) {
-                     if (a.item != b.item) {
-                       return a.item < b.item;
-                     }
-                     if (a.op != b.op) {
-                       return a.op < b.op;
-                     }
-                     return std::string(to_wire(a.reason)) < std::string(to_wire(b.reason));
-                   });
-  out.unsupported = std::move(session_level);
-  out.unsupported.insert(out.unsupported.end(), item_level.begin(), item_level.end());
-  return out;
-}
-
 void observe_multimesh_features(Features *features) {
   insert_sorted(&features->ops, "add_multimesh");
   insert_sorted(&features->resources, "multimesh");
   erase_name(&features->observed_unsupported_ops, kAddMultimeshOp);
 }
 
-void unobserve_multimesh_features(Features *features) {
-  erase_name(&features->ops, "add_multimesh");
-  erase_name(&features->resources, "multimesh");
-  insert_sorted(&features->observed_unsupported_ops, kAddMultimeshOp);
-}
-
 void observe_particles_features(Features *features) {
   insert_sorted(&features->ops, "add_particles");
   insert_sorted(&features->resources, "particles");
   erase_name(&features->observed_unsupported_ops, kAddParticlesOp);
-}
-
-void unobserve_particles_features(Features *features) {
-  erase_name(&features->ops, "add_particles");
-  erase_name(&features->resources, "particles");
-  insert_sorted(&features->observed_unsupported_ops, kAddParticlesOp);
 }
 
 namespace {

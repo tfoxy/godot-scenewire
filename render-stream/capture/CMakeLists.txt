@@ -609,7 +609,8 @@ add_executable(rs_live_test
   src/rs_sha1.cpp
   src/rs_ws.cpp
 )
-target_sources(rs_live_test PRIVATE src/rs_texture_preview_producer.cpp src/rs_texture_worker.cpp
+target_sources(rs_live_test PRIVATE src/rs_carrier_set.cpp
+  src/rs_texture_preview_producer.cpp src/rs_texture_worker.cpp
   src/rs_texture_cache.cpp src/rs_texture_delivery.cpp src/rs_texture_payload.cpp src/rs_sha256.cpp)
 target_include_directories(rs_live_test PRIVATE src test)
 target_link_libraries(rs_live_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
@@ -750,11 +751,6 @@ target_include_directories(rs2_diff_test PRIVATE src test)
 target_link_libraries(rs2_diff_test PRIVATE grc_warnings)
 grc_add_test(NAME rs2_diff COMMAND rs2_diff_test)
 
-add_executable(rs24_equivalence_test test/rs24_equivalence_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp)
-target_include_directories(rs24_equivalence_test PRIVATE src test)
-target_link_libraries(rs24_equivalence_test PRIVATE grc_warnings)
-grc_add_test(NAME rs24_equivalence COMMAND rs24_equivalence_test)
-
 # The hint records, size_override and the hint table.
 add_executable(rs15_test test/rs15_test.cpp src/rs2_codec.cpp src/rs2_diff.cpp
   src/rs13_predict.cpp src/rs_hints.cpp)
@@ -771,10 +767,10 @@ grc_add_test(NAME rs16 COMMAND rs16_test)
 
 # Capture policy parsing, the live protocol 24 offer, and the texture delivery and decode seams.
 add_executable(rs_gate8_policy_test
-  test/rs_gate8_policy_test.cpp src/rs_gate8_policy.cpp
+  test/rs_gate8_policy_test.cpp src/rs_gate8_policy.cpp src/rs_canvas_texture_shim.cpp src/report.cpp
   src/rs_texture_decode.cpp src/rs_texture_delivery.cpp src/iface.cpp)
 target_include_directories(rs_gate8_policy_test PRIVATE src vendor)
-target_link_libraries(rs_gate8_policy_test PRIVATE grc_warnings)
+target_link_libraries(rs_gate8_policy_test PRIVATE grc_warnings grc_platform Threads::Threads)
 grc_add_test(NAME rs_gate8_policy COMMAND rs_gate8_policy_test)
 
 # ID3 (render-stream-14.md): item_meta v2's pure half -- the v2 names, grant bits, columns and
@@ -817,7 +813,11 @@ grc_add_test(NAME rs_flipbooks_godot COMMAND bash
   ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_flipbooks_godot_test.sh
   ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
 set_tests_properties(rs_flipbooks_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45)
-set_tests_properties(rs_texture_prepare rs_flipbooks_godot PROPERTIES LABELS dev-paths)
+grc_add_test(NAME rs_stream_version_godot COMMAND bash
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_stream_version_godot_test.sh
+  ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
+set_tests_properties(rs_stream_version_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 150)
+set_tests_properties(rs_texture_prepare rs_flipbooks_godot rs_stream_version_godot PROPERTIES LABELS dev-paths)
 endif()
 endif()
 

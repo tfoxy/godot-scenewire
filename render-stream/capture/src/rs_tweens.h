@@ -48,8 +48,7 @@ struct Material {
   std::map<std::string, rs2::Param> params;
 };
 // Classify CanvasItems as "node"; "pending-material" supplies a tracked unpublished material.
-// Check the material-version gate before looking up params.
-using ResolveMaterial = std::function<std::string(std::uint64_t, Material *, bool)>;
+using ResolveMaterial = std::function<std::string(std::uint64_t, Material *)>;
 using Claims = std::map<std::string, std::uint16_t>;
 using Target = std::pair<bool, std::uint32_t>;  // material vs item, then stream id
 struct Step {
@@ -87,13 +86,12 @@ struct Stats {
   std::uint64_t begins_dropped = 0, steps_dropped = 0, cancels_dropped = 0;
   std::uint64_t claims_replaced = 0, records_sent = 0, poses_sent = 0;
   std::uint64_t material_begins_accepted = 0, material_steps_accepted = 0, material_tweens_retired = 0;
-  std::map<std::string, std::uint64_t> material_events_filtered_by_version;
   std::map<std::string, std::uint64_t> drops_by_reason;
 };
 class Host {
  public:
   // Called only after a successful hello grant. Reset on resync, erase on disconnect.
-  void grant(std::uint32_t connection, rs2::ProtocolVersion version = rs2::ProtocolVersion::V17);
+  void grant(std::uint32_t connection, rs2::ProtocolVersion version = rs2::ProtocolVersion::V24);
   void leave(std::uint32_t connection);
   void resync(std::uint32_t connection);
   void reset() { *this = Host(); }
@@ -112,7 +110,7 @@ class Host {
   Record take(std::uint32_t connection, const Frame &frame);
   void sent(const Record &record);
   const Stats &stats() const { return stats_; }
-  capture::Value::Object state(bool material_fields = true) const;
+  capture::Value::Object state() const;
  private:
   using Generation = std::pair<std::int64_t, std::uint64_t>;
   using Transfers = std::map<Generation, Claims>;
@@ -138,7 +136,6 @@ class Host {
     bool retired = false;
   };
   struct Viewer {
-    rs2::ProtocolVersion version = rs2::ProtocolVersion::V17;
     std::vector<Pending> pending;
     std::map<Target, std::map<std::int64_t, Known>> known;
     std::set<std::uint64_t> suppressed;
@@ -146,7 +143,6 @@ class Host {
   void accept(Live live, std::uint64_t now_us);
   void expire(std::uint64_t now_us);
   void release_unobserved_materials();
-  void filter_material_event();
   void retire(std::int64_t id, std::uint64_t now_us);
   void associate(Event &event, const Frame &frame, Viewer &viewer);
   void drop(const char *scope, const std::string &reason);

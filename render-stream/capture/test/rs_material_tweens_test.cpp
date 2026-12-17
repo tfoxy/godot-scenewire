@@ -35,9 +35,8 @@ struct Fixture {
   int reads = 0;
   std::string reason;
   Resolve node = [](std::uint64_t, Pose *p) { p->item = 7; return std::string(); };
-  ResolveMaterial resolve = [&](std::uint64_t object, Material *out, bool allowed) {
+  ResolveMaterial resolve = [&](std::uint64_t object, Material *out) {
     if (object == 7) return std::string("node");
-    if (!allowed) return std::string("material-version");
     ++reads;
     *out = material;
     if (object == 43) out->id = 8;

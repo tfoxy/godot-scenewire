@@ -1158,7 +1158,6 @@ struct V11Scene {
     m.reset();
     m.set_root(kRootViewport, kRootCanvas, kIdentityXform);
     grc::rs::Mirror::V11Options o;
-    o.enabled = true;  // auto, K = 4
     m.set_v11(o);
   }
   // Mesh 600 changes every frame from 2 (dynamic at 3); mesh 601 goes s(100) -> s(200) at 5 and
@@ -1288,7 +1287,6 @@ void test_particles_file_sink() {
     m.reset();
     m.set_root(kRootViewport, kRootCanvas, kIdentityXform);
     grc::rs::Mirror::V11Options o;
-    o.enabled = true;
     m.set_v11(o);
     grc::rs::Mirror::ParticlesOptions po;
     po.enabled = true;
@@ -1361,7 +1359,6 @@ void test_v11_multimesh_file_sink() {
     m.reset();
     m.set_root(kRootViewport, kRootCanvas, kIdentityXform);
     grc::rs::Mirror::V11Options o;
-    o.enabled = true;
     m.set_v11(o);
     grc::rs::Mirror::MultimeshOptions mo;
     mo.enabled = true;
@@ -1437,7 +1434,6 @@ std::vector<std::vector<std::uint8_t>> predictive_sink_writes(bool former, bool 
   m.reset();
   m.set_root(kRootViewport, kRootCanvas, kIdentityXform);
   grc::rs::Mirror::V11Options o;
-  o.enabled = true;
   m.set_v11(o);
   grc::rs::Mirror::MultimeshOptions mo;
   mo.enabled = true;

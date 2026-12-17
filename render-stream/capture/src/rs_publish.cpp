@@ -187,8 +187,6 @@ ParseResult parse_sabotage(const char *kind, const char *frame, const char *op) 
       {"perturb-vertex", SabotageKind::PerturbVertex},
       {"perturb-shader", SabotageKind::PerturbShader},
       {"retain-superseded", SabotageKind::RetainSuperseded},
-      // New at /8; declared on the wire here, acted on by the adoption, decode and
-      // material sabotages (they need a /8 sink: rs_gate8_policy.h).
       {"adopt-skip-state", SabotageKind::AdoptSkipState},
       {"adopt-no-redraw", SabotageKind::AdoptNoRedraw},
       {"adopt-skip-layers", SabotageKind::AdoptSkipLayers},
@@ -196,18 +194,14 @@ ParseResult parse_sabotage(const char *kind, const char *frame, const char *op) 
       {"size-before-adopt", SabotageKind::SizeBeforeAdopt},
       {"adopt-raw-shader-code", SabotageKind::AdoptRawShaderCode},
       {"adopt-skip-params", SabotageKind::AdoptSkipParams},
-      // New at /11 (W11b, render-stream-11.md "Sabotage kinds"; they need GRC_STREAM_VERSION=11:
-      // rs_gate8_policy.h sabotage_needs_v11).
       {"cv-churn", SabotageKind::CvChurn},
       {"stale-dynamic", SabotageKind::StaleDynamic},
       {"keep-carried", SabotageKind::KeepCarried},
-      // New at /11 (PM1, render-stream-11.md "As built (PM1)" rule 11; GRC_STREAM_VERSION=11).
       {"perturb-instance", SabotageKind::PerturbInstance},
       {"stale-buffer", SabotageKind::StaleBuffer},
-      // New at /12 (PM5, render-stream-12.md "Sabotages"; GRC_STREAM_VERSION=12).
       {"perturb-seed", SabotageKind::PerturbSeed},
       {"drop-restart", SabotageKind::DropRestart},
-      // New at /12; they need GRC_FREEZE_PARTICLES=on too.
+      // Both freeze sabotages require GRC_FREEZE_PARTICLES=on.
       {"freeze-drop-events", SabotageKind::FreezeDropEvents},
       {"freeze-send-positions", SabotageKind::FreezeSendPositions},
   };
@@ -279,152 +273,51 @@ std::string generate_id() {
   return out;
 }
 
-Features gate2_features(bool headless_host, ProtocolVersion version) {
+Features base_features(bool headless_host) {
   Features features;
-  features.ops = {"add_rect", "add_texture_rect", "add_texture_rect_region"};
-  if (version == ProtocolVersion::V3) {
-    // render-stream-3.md "Features": sorted ascending by byte value.
-    features.ops.insert(features.ops.begin(), "add_msdf_texture_rect_region");
-  } else if (version == ProtocolVersion::V4 || version == ProtocolVersion::V5 ||
-             version == ProtocolVersion::V6) {
-    // render-stream-4.md "Features": /3's four plus the eleven /4 ops, sorted by byte value
-    // (render-stream-5.md and render-stream-6.md "Features": unchanged at /5 and /6).
-    features.ops = {"add_circle",         "add_clip_ignore",
-                    "add_line",           "add_mesh",
-                    "add_msdf_texture_rect_region",
-                    "add_multiline",      "add_nine_patch",
-                    "add_polygon",        "add_polyline",
-                    "add_primitive",      "add_rect",
-                    "add_set_transform",  "add_texture_rect",
-                    "add_texture_rect_region",
-                    "add_triangle_array"};
-  }
-  features.item_state = {"behind",         "children",         "clip",           "custom_rect",
-                         "draw_index",     "modulate",         "parent",         "self_modulate",
-                         "texture_filter", "texture_repeat",   "transform",      "visibility_layer",
-                         "visible",        "z_index",          "z_relative"};
-  const bool v5_or_later = version == ProtocolVersion::V5 || version == ProtocolVersion::V6;
-  if (v5_or_later) {
-    // render-stream-5.md "Features": /4's list plus instance_params, material and
-    // use_parent_material, re-sorted; canvas_state is new.
-    features.item_state.push_back("instance_params");
-    features.item_state.push_back("material");
-    features.item_state.push_back("use_parent_material");
-    std::sort(features.item_state.begin(), features.item_state.end());
-    features.canvas_state = {"modulate", "transform"};
-    if (version == ProtocolVersion::V6) {
-      // render-stream-6.md "Features": canvas_state gains "layer", re-sorted.
-      features.canvas_state = {"layer", "modulate", "transform"};
-    }
-  }
+  features.ops = {"add_circle", "add_clip_ignore", "add_line", "add_mesh",
+                  "add_msdf_texture_rect_region", "add_multiline", "add_nine_patch",
+                  "add_polygon", "add_polyline", "add_primitive", "add_rect",
+                  "add_set_transform", "add_texture_rect", "add_texture_rect_region",
+                  "add_triangle_array"};
+  features.item_state = {"behind", "children", "clip", "custom_rect", "draw_index",
+                         "instance_params", "material", "modulate", "parent", "self_modulate",
+                         "texture_filter", "texture_repeat", "transform", "use_parent_material",
+                         "visibility_layer", "visible", "z_index", "z_relative"};
+  features.canvas_state = {"layer", "modulate", "transform"};
+  features.resources = {"material", "mesh", "shader", "texture_2d", "texture_2d_placeholder"};
   if (headless_host) {
-    features.resources = {"texture_2d", "texture_2d_placeholder"};
     features.unsupported_resources = {{"canvas_texture", "canvas-texture-headless"}};
   } else {
-    features.resources = {"canvas_texture", "texture_2d", "texture_2d_placeholder"};
-  }
-  if (version == ProtocolVersion::V4 || v5_or_later) {
-    // render-stream-4.md "Features": `resources` gains "mesh", kept sorted by byte value.
-    features.resources.push_back("mesh");
-    if (v5_or_later) {
-      // render-stream-5.md "Features": and "material" and "shader".
-      features.resources.push_back("material");
-      features.resources.push_back("shader");
-    }
-    std::sort(features.resources.begin(), features.resources.end());
+    features.resources.insert(features.resources.begin(), "canvas_texture");
   }
   features.observed_unsupported_ops = {"canvas_item_add_animation_slice",
-                                       "canvas_item_add_circle",
-                                       "canvas_item_add_clip_ignore",
                                        "canvas_item_add_lcd_texture_rect_region",
-                                       "canvas_item_add_line",
-                                       "canvas_item_add_mesh",
-                                       "canvas_item_add_msdf_texture_rect_region",
-                                       "canvas_item_add_multiline",
                                        "canvas_item_add_multimesh",
-                                       "canvas_item_add_nine_patch",
                                        "canvas_item_add_particles",
-                                       "canvas_item_add_polygon",
-                                       "canvas_item_add_polyline",
-                                       "canvas_item_add_primitive",
-                                       "canvas_item_add_set_transform",
-                                       "canvas_item_add_triangle_array",
                                        "canvas_item_attach_skeleton",
-                                       "canvas_item_set_material"};
-  if (version == ProtocolVersion::V3) {
-    // render-stream-3.md "Features": a supported op now, no longer a refused one.
-    features.observed_unsupported_ops.erase(
-        std::find(features.observed_unsupported_ops.begin(),
-                  features.observed_unsupported_ops.end(),
-                  "canvas_item_add_msdf_texture_rect_region"));
-  } else if (version == ProtocolVersion::V4) {
-    // render-stream-4.md "Features": the ten ops that became commands leave; six remain.
-    features.observed_unsupported_ops = {"canvas_item_add_animation_slice",
-                                         "canvas_item_add_lcd_texture_rect_region",
-                                         "canvas_item_add_multimesh",
-                                         "canvas_item_add_particles",
-                                         "canvas_item_attach_skeleton",
-                                         "canvas_item_set_material"};
-  } else if (v5_or_later) {
-    // render-stream-5.md "Features": /4's six lose canvas_item_set_material (item state now) and
-    // gain canvas_light_attach_to_canvas.
-    features.observed_unsupported_ops = {"canvas_item_add_animation_slice",
-                                         "canvas_item_add_lcd_texture_rect_region",
-                                         "canvas_item_add_multimesh",
-                                         "canvas_item_add_particles",
-                                         "canvas_item_attach_skeleton",
-                                         "canvas_light_attach_to_canvas"};
-    if (version == ProtocolVersion::V6) {
-      // render-stream-6.md "Features": calibrator 9's three typed canvas ops,
-      // sorted by byte value.
-      features.observed_unsupported_ops.push_back("canvas_set_item_mirroring");
-      features.observed_unsupported_ops.push_back("canvas_set_item_repeat");
-      features.observed_unsupported_ops.push_back("canvas_set_parent");
-    }
-  }
+                                       "canvas_light_attach_to_canvas",
+                                       "canvas_set_item_mirroring",
+                                       "canvas_set_item_repeat",
+                                       "canvas_set_parent"};
   features.unobserved = {"canvas_item_set_canvas_group_mode",
-                         "canvas_item_set_instance_shader_parameter",
+                         "canvas_item_set_copy_to_backbuffer",
                          "canvas_item_set_light_mask",
                          "canvas_item_set_sort_children_by_y",
                          "canvas_item_set_visibility_notifier",
-                         "canvas_set_modulate",
+                         "canvas_set_disable_scale",
                          "canvas_texture_set_shading_parameters",
+                         "global_shader_parameter_add",
+                         "global_shader_parameter_remove",
+                         "global_shader_parameter_set",
+                         "global_shader_parameter_set_override",
+                         "material_set_next_pass",
+                         "material_set_render_priority",
+                         "shader_set_path_hint",
                          "texture_set_size_override",
-                         "viewport_remove_canvas",
                          "viewport_set_canvas_cull_mask",
-                         "viewport_set_global_canvas_transform"};
-  if (version == ProtocolVersion::V4 || v5_or_later) {
-    // render-stream-4.md "Features": the two snap-to-pixel settings.
-    features.unobserved.push_back("viewport_set_snap_2d_transforms_to_pixel");
-    features.unobserved.push_back("viewport_set_snap_2d_vertices_to_pixel");
-  }
-  if (v5_or_later) {
-    // render-stream-5.md "Features": canvas_item_set_instance_shader_parameter and
-    // canvas_set_modulate are observed state now; D16's declared-unobserved names join, sorted.
-    const auto drop = [&features](const char *name) {
-      const auto it = std::find(features.unobserved.begin(), features.unobserved.end(), name);
-      if (it != features.unobserved.end()) {
-        features.unobserved.erase(it);
-      }
-    };
-    drop("canvas_item_set_instance_shader_parameter");
-    drop("canvas_set_modulate");
-    for (const char *name :
-         {"canvas_item_set_copy_to_backbuffer", "global_shader_parameter_add",
-          "global_shader_parameter_remove", "global_shader_parameter_set",
-          "global_shader_parameter_set_override", "material_set_next_pass",
-          "material_set_render_priority", "shader_set_path_hint"}) {
-      features.unobserved.push_back(name);
-    }
-    if (version == ProtocolVersion::V6) {
-      // render-stream-6.md "Features": calibrator 9 hooks viewport_remove_canvas and
-      // viewport_set_global_canvas_transform; slot 440 stays unhooked.
-      drop("viewport_remove_canvas");
-      drop("viewport_set_global_canvas_transform");
-      features.unobserved.push_back("canvas_set_disable_scale");
-    }
-    std::sort(features.unobserved.begin(), features.unobserved.end());
-  }
+                         "viewport_set_snap_2d_transforms_to_pixel",
+                         "viewport_set_snap_2d_vertices_to_pixel"};
   features.publication = kPublication;
   return features;
 }
@@ -501,8 +394,7 @@ void Publisher::add_hint_records(
         if (variant.hash == body.first && !store_->has(variant.hash)) {
           const auto put = store_->put_variant(shape, variant, body.second, frame, &error);
           on_put(put, error);
-        } else if (stamp_version_ >= ProtocolVersion::V23 &&
-                   variant.encoding == VariantEncoding::Uastc &&
+        } else if (variant.encoding == VariantEncoding::Uastc &&
                    variant.opacity_hash == body.first && !store_->has(variant.opacity_hash)) {
           const auto put = store_->put_opacity(variant.opacity_hash, body.second, frame, &error);
           on_put(put, error);
@@ -521,9 +413,6 @@ bool Publisher::start(const Session &tmpl) {
   }
   bool ok = true;
   const std::vector<std::uint8_t> magic_bytes = magic(tmpl.version);
-  // G8w: a /8 file sink publishes /8 transactions (the mirror stamps its snapshots V6).
-  stamp_v8_ = is_v8_or_later(tmpl.version);
-  stamp_version_ = tmpl.version;
   for (Lane &lane : lanes_) {
     if (lane.sink == nullptr) {
       continue;
@@ -536,12 +425,10 @@ bool Publisher::start(const Session &tmpl) {
     lane.session.stream.encoding = lane.encoding;
     lane.session.resources = resources_info(policy_, Fetch::Directory);
     lane.session.resources.mesh_dynamic = tmpl.resources.mesh_dynamic;  // W11b (encoded at /11)
-    if (is_v11_or_later(tmpl.version)) {
-      InlinePolicy inline_policy;
-      inline_policy.inline_max_bytes = policy_.inline_max_bytes;
-      lane.planner = std::make_unique<RecordPlanner>(
-          tmpl.version, inline_policy, sabotage_.kind == SabotageKind::KeepCarried);
-    }
+    InlinePolicy inline_policy;
+    inline_policy.inline_max_bytes = policy_.inline_max_bytes;
+    lane.planner = std::make_unique<RecordPlanner>(
+        tmpl.version, inline_policy, sabotage_.kind == SabotageKind::KeepCarried);
     const std::uint64_t t0 = monotonic_ns();
     const std::vector<std::uint8_t> session_bytes = encode_session(lane.session);
     const std::uint64_t t1 = monotonic_ns();
@@ -562,12 +449,7 @@ bool Publisher::write_transaction(Lane *lane, const Transaction &transaction,
                                   std::uint64_t form_ns, std::uint64_t diff_ns,
                                   std::uint64_t snapshot_ns, bool direct) {
   const std::uint64_t t0 = monotonic_ns();
-  // W13b: a /13 sink codes the /12 transaction (encode_transaction writes /12's form at V13)
-  // against its own history.
-  const std::vector<std::uint8_t> bytes = is_v13_or_later(transaction.version)
-                                              ? rs13::encode_transaction(transaction,
-                                                                         &lane->predictor)
-                                              : encode_transaction(transaction);
+  const std::vector<std::uint8_t> bytes = rs13::encode_transaction(transaction, &lane->predictor);
   const std::uint64_t t1 = monotonic_ns();
   if (direct ? !lane->sink->write_direct(bytes) || !lane->sink->flush_direct()
              : !lane->sink->write(bytes) || !lane->sink->flush()) {
@@ -590,43 +472,22 @@ bool Publisher::plan_inline(Lane *lane, const rs::Captured &published,
   if (policy_.inline_max_bytes == 0) {
     return true;
   }
-  if (lane->planner != nullptr) {
-    // W11b (render-stream-11.md "Resource retention"): inline(T) \ inline(B) in table order.
-    // HC4b: a /11 planner holds nothing, so it plans over the entries B and T do not share.
-    std::vector<PayloadName> names;
-    if (lane->planner->lifelong()) {
-      names = lane->planner->next(has_previous_ ? &previous_->state : nullptr, published.state);
-    } else {
-      InlinePolicy policy;
-      policy.inline_max_bytes = policy_.inline_max_bytes;
-      names = rs::plan_v11_records(has_previous_ ? previous_.get() : nullptr, published, policy)
-                  .records;
-    }
-    for (const PayloadName &name : names) {
-      const auto payload = published.payloads.find(name.hash);
-      if (payload == published.payloads.end() || payload->second == nullptr) {
-        error_ = "resource-store-failed: no payload for hash " + name.hash;
-        return false;
-      }
-      records->push_back(name.hash);
-    }
-    return true;
+  std::vector<PayloadName> names;
+  if (lane->planner->lifelong()) {
+    names = lane->planner->next(has_previous_ ? &previous_->state : nullptr, published.state);
+  } else {
+    InlinePolicy policy;
+    policy.inline_max_bytes = policy_.inline_max_bytes;
+    names = rs::plan_v11_records(has_previous_ ? previous_.get() : nullptr, published, policy)
+                .records;
   }
-  // render-stream-2.md "Resource record": one record per hash the stream has not carried yet,
-  // before the first transaction whose resolved table holds it, in table (id) order -- textures,
-  // then (G5e, render-stream-4.md) every `ok` mesh's surfaces.
-  for (const rs::PayloadRef &ref : rs::payload_refs(published.state)) {
-    const std::string &hash = *ref.hash;
-    if (ref.payload_bytes > policy_.inline_max_bytes || lane->carried.count(hash) != 0) {
-      continue;
-    }
-    const auto payload = published.payloads.find(hash);
+  for (const PayloadName &name : names) {
+    const auto payload = published.payloads.find(name.hash);
     if (payload == published.payloads.end() || payload->second == nullptr) {
-      error_ = "resource-store-failed: no payload for hash " + hash;
+      error_ = "resource-store-failed: no payload for hash " + name.hash;
       return false;
     }
-    lane->carried.insert(hash);
-    records->push_back(hash);
+    records->push_back(name.hash);
   }
   return true;
 }
@@ -721,8 +582,7 @@ bool Publisher::form_lane(const LaneJob &job, bool direct) {
 }
 
 bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t frame) {
-  // W11b: a /11 stream's dynamic surfaces travel in its transactions, never in the store.
-  const bool v11 = stamp_v8_ && is_v11_or_later(stamp_version_);
+  // Dynamic surfaces travel in the transactions.
   // every payload the previous publication
   // named was stored (or, without a store, checked) when it was published, and the store only
   // grows, so only the entries this publication does not share with it can name a new payload.
@@ -775,7 +635,7 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
     return store_ref(ref);
   };
   const auto mesh_refs = [&](const MeshEntry &mesh) {
-    if (mesh.status != rs2::MeshStatus::Ok || (v11 && mesh.dynamic && !mesh.surfaces.empty())) {
+    if (mesh.status != rs2::MeshStatus::Ok || (mesh.dynamic && !mesh.surfaces.empty())) {
       return true;
     }
     for (const MeshSurface &surface : mesh.surfaces) {
@@ -842,7 +702,7 @@ bool Publisher::store_payloads(const rs::Captured &published, std::uint64_t fram
       continue;
     }
     for (const rs2::TextureVariant &variant : entry.variants) {
-      if (stamp_version_ >= ProtocolVersion::V23 && variant.encoding == rs2::VariantEncoding::Uastc &&
+      if (variant.encoding == rs2::VariantEncoding::Uastc &&
           !variant.opacity_hash.empty() && !store_->has(variant.opacity_hash)) {
         const auto map = published.payloads.find(variant.opacity_hash);
         if (map == published.payloads.end() || map->second == nullptr) {
@@ -995,9 +855,7 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
   }
   published.state.seq = next_seq_++;
   published.state.frame = frame;
-  if (stamp_v8_) {
-    published.state.version = stamp_version_;
-  }
+  published.state.version = ProtocolVersion::V24;
 
   // Out of band first: every payload the transactions below name is in the store before any
   // sink can be read.
@@ -1012,13 +870,11 @@ bool Publisher::publish(rs::Captured captured, std::uint64_t frame, std::uint64_
   // PM1 sabotage perturb-instance (render-stream-11.md "As built (PM1)" rule 11): the encoder
   // adds 1.0 to the first multimesh buffer float of every /11 transaction from the frame on.
   const bool perturb_instance = sabotage_.kind == SabotageKind::PerturbInstance &&
-                                sabotage_frame_reached &&
-                                is_v11_or_later(target->state.version);
+                                sabotage_frame_reached;
   // PM5 sabotage perturb-seed (render-stream-12.md "Sabotages"): the encoder adds 1 to the seed of
   // the first particles entry of every /12 transaction from the frame on.
   const bool perturb_seed = sabotage_.kind == SabotageKind::PerturbSeed &&
-                            sabotage_frame_reached &&
-                            is_v12_or_later(target->state.version);
+                            sabotage_frame_reached;
   // Full sink: its new inline records, then make_full every frame. Patch sink: its new inline
   // records, then make_full the first time and make_patch(previous, published) after it, under
   // patch-drop-item without the highest-id item at exactly the sabotage frame.

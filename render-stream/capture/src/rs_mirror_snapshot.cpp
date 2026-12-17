@@ -45,8 +45,6 @@ void Mirror::res_clear() {
   tex_jobbed_.clear();
   keyed_meshes_.clear();
   time_shaders_.clear();
-  below_v12_shaders_.clear();
-  below_v12_materials_.clear();
   tex_tombstones_.clear();
   mesh_tombstones_.clear();
   tex_key_.clear();
@@ -272,7 +270,6 @@ void Mirror::res_publish_resources(
       }
       drop_share(&shader_share_, id);
       time_shaders_.erase(id);
-      below_v12_shaders_.erase(id);
       continue;
     }
     ++stats_.hc_resources_visited;
@@ -283,11 +280,6 @@ void Mirror::res_publish_resources(
       time_shaders_.insert(id);
     } else {
       time_shaders_.erase(id);
-    }
-    if (wire.below_v12 != nullptr) {
-      below_v12_shaders_.insert(id);
-    } else {
-      below_v12_shaders_.erase(id);
     }
     ResShare share;
     if (wire.status == ShaderStatus::Ok && wire.has_source &&
@@ -310,16 +302,10 @@ void Mirror::res_publish_resources(
       if (pub_materials_.erase(id)) {
         ++stats_.hc_resources_republished;
       }
-      below_v12_materials_.erase(id);
       continue;
     }
     ++stats_.hc_resources_visited;
     MaterialEntry entry = wire_material(it->second);
-    if (entry.below_v12 != nullptr) {
-      below_v12_materials_.insert(id);
-    } else {
-      below_v12_materials_.erase(id);
-    }
     const MaterialEntry *old = pub_materials_.find(id);
     if (old == nullptr || material_entry_difference(*old, entry) != nullptr) {
       pub_materials_.set(std::move(entry));
@@ -339,7 +325,7 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   // top of /4's mesh table and cmd_i32 / mesh_f32 blocks.
   // render-stream/6 -- canvases carry layer/sublayer and the /6
   // session-level reasons; every table above is /5's.
-  out.version = ProtocolVersion::V6;
+  out.version = ProtocolVersion::V24;
   out.seq = seq;
   out.frame = frame;
   out.failures = failures_;
@@ -636,8 +622,6 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   }
   std::set<std::uint32_t> &multimeshes_published = refs.multimeshes;
   std::set<std::uint32_t> &particles_published = refs.particles;
-  out.multimesh_commands = refs.multimesh_commands;
-  out.particles_commands = refs.particles_commands;
   // `referenced` is read only to drop texture tombstones, so (HC4b) the rest of it is gathered
   // only while one exists: a canvas texture's diffuse (G2d), material rid parameters and shader
   // default textures (G55d).
@@ -754,9 +738,6 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
   captured.names_inline_max = inline_max_;
   captured.inline_count = inline_count_;
   captured.inline_count_variants = inline_count_variants_;
-  if (!below_v12_shaders_.empty() || !below_v12_materials_.empty()) {
-    out.particles_commands = true;  // PM5: a /11 connection sees the /11 form
-  }
   if (carry_shader_time_ && !time_shaders_.empty()) {
     out.shader_time = shader_time_;  // P3-TM
   }

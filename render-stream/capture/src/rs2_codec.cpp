@@ -258,25 +258,20 @@ void append_canvas_texture(std::string &out, const TextureEntry &t) {
 // pattern cmd_f32/"f" uses for commands, except here the stride is fixed (0 or 6 floats) rather
 // than kind-dependent.
 //
-// render-stream-11.md "Mesh entry" (`mesh_u8` non-null exactly at /11): the key `u8` right after
+// The mesh entry places `u8` right after
 // `f`. A dynamic `ok` mesh writes `hash: null` per surface and, unless `bodies_held`, appends its
 // surface bodies (in surface order) to `mesh_u8`, recording the running offset as `u8`. Every
 // other entry (static, unsupported, freed) writes `"u8":null`.
 void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<float> &mesh_f32,
-                       bool v8, std::vector<std::uint8_t> *mesh_u8 = nullptr,
-                       bool bodies_held = false) {
-  const bool dynamic = mesh_u8 != nullptr && mesh.dynamic && mesh.status == MeshStatus::Ok;
+                       std::vector<std::uint8_t> &mesh_u8, bool bodies_held) {
+  const bool dynamic = mesh.dynamic && mesh.status == MeshStatus::Ok;
   out += "{\"id\":";
   append_json_int(out, mesh.id);
-  if (v8) {
-    // render-stream-8.md "Resource tables": origin may be "adopted"; adopted_content follows it.
-    out += ",\"origin\":";
-    append_json_string(out, to_wire(mesh.origin));
-    out += ",\"adopted_content\":";
-    append_json_adopted_content(out, mesh.adopted_content);
-  } else {
-    out += ",\"origin\":\"created\"";
-  }
+  // render-stream-8.md "Resource tables": origin may be "adopted"; adopted_content follows it.
+  out += ",\"origin\":";
+  append_json_string(out, to_wire(mesh.origin));
+  out += ",\"adopted_content\":";
+  append_json_adopted_content(out, mesh.adopted_content);
   out += ",\"status\":";
   append_json_string(out, to_wire(mesh.status));
   out += ",\"reason\":";
@@ -294,18 +289,16 @@ void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<floa
   } else {
     out += "null";
   }
-  if (mesh_u8 != nullptr) {
-    out += ",\"u8\":";
-    if (dynamic && !bodies_held) {
-      append_json_int(out, mesh_u8->size());
-      for (const MeshSurface &s : mesh.surfaces) {
-        if (s.body != nullptr) {
-          mesh_u8->insert(mesh_u8->end(), s.body->begin(), s.body->end());
-        }
+  out += ",\"u8\":";
+  if (dynamic && !bodies_held) {
+    append_json_int(out, mesh_u8.size());
+    for (const MeshSurface &s : mesh.surfaces) {
+      if (s.body != nullptr) {
+        mesh_u8.insert(mesh_u8.end(), s.body->begin(), s.body->end());
       }
-    } else {
-      out += "null";
     }
+  } else {
+    out += "null";
   }
   out += ",\"surfaces\":[";
   for (std::size_t i = 0; i < mesh.surfaces.size(); ++i) {
@@ -320,8 +313,7 @@ void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<floa
       append_json_string(out, s.hash);
     }
     out += ",\"payload_bytes\":";
-    // W11b: a dynamic surface's payload_bytes is its body's length; the snapshot keeps the GRM1
-    // payload's for a /10 connection on the same host (rs_captured.h payload_refs).
+    // A dynamic surface names its inline body length when it has a body.
     append_json_int(out, dynamic && s.body != nullptr ? s.body->size() : s.payload_bytes);
     out += ",\"primitive\":";
     append_json_string(out, to_wire(s.primitive));
@@ -336,8 +328,7 @@ void append_mesh_entry(std::string &out, const MeshEntry &mesh, std::vector<floa
   out += "]}";
 }
 
-void append_texture_variants(std::string &out, const std::vector<TextureVariant> &variants,
-                             ProtocolVersion version) {
+void append_texture_variants(std::string &out, const std::vector<TextureVariant> &variants) {
   out += ",\"variants\":[";
   for (std::size_t i = 0; i < variants.size(); ++i) {
     const TextureVariant &v = variants[i];
@@ -352,8 +343,7 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
     out += ",\"params\":";
     append_json_optional_string(out, v.has_params, v.params);
     const bool opacity_allowed =
-        (v.encoding == VariantEncoding::Block && version >= ProtocolVersion::V20) ||
-        (v.encoding == VariantEncoding::Uastc && version >= ProtocolVersion::V23);
+        v.encoding == VariantEncoding::Block || v.encoding == VariantEncoding::Uastc;
     if (opacity_allowed && !v.opacity_hash.empty()) {
       out += ",\"opacity\":{\"hash\":";
       append_json_string(out, v.opacity_hash);
@@ -366,18 +356,13 @@ void append_texture_variants(std::string &out, const std::vector<TextureVariant>
   out += "]";
 }
 
-void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool v9, bool v15,
-                          bool v16, ProtocolVersion version) {
+void append_texture_entry(std::string &out, const TextureEntry &t) {
   out += "{\"id\":";
   append_json_int(out, t.id);
-  if (v8) {
-    out += ",\"origin\":";
-    append_json_string(out, to_wire(t.origin));
-    out += ",\"adopted_content\":";
-    append_json_adopted_content(out, t.adopted_content);
-  } else {
-    out += ",\"origin\":\"created\"";
-  }
+  out += ",\"origin\":";
+  append_json_string(out, to_wire(t.origin));
+  out += ",\"adopted_content\":";
+  append_json_adopted_content(out, t.adopted_content);
   out += ",\"kind\":";
   append_json_string(out, to_wire(t.kind));
   out += ",\"status\":";
@@ -394,11 +379,9 @@ void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool
   append_json_optional_string(out, t.has_hash, t.hash);
   out += ",\"format\":";
   append_json_optional_string(out, t.has_format, t.format);
-  if (v8) {
-    // render-stream-8.md "Resource tables": source_format, right after format.
-    out += ",\"source_format\":";
-    append_json_optional_string(out, t.has_source_format, t.source_format);
-  }
+  // render-stream-8.md "Resource tables": source_format, right after format.
+  out += ",\"source_format\":";
+  append_json_optional_string(out, t.has_source_format, t.source_format);
   out += ",\"width\":";
   append_json_int(out, t.width);
   out += ",\"height\":";
@@ -407,11 +390,9 @@ void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool
   append_json_bool(out, t.mipmaps);
   out += ",\"payload_bytes\":";
   append_json_int(out, t.payload_bytes);
-  if (v9) {
-    // render-stream-9.md "Texture entries": variants, right after payload_bytes.
-    append_texture_variants(out, t.variants, version);
-  }
-  if (v15 && t.size_override_w != 0) {
+  // render-stream-9.md "Texture entries": variants, right after payload_bytes.
+  append_texture_variants(out, t.variants);
+  if (t.size_override_w != 0) {
     // render-stream-15.md "Size override": optional, after variants and before canvas.
     out += ",\"size_override\":[";
     append_json_int(out, t.size_override_w);
@@ -419,11 +400,11 @@ void append_texture_entry(std::string &out, const TextureEntry &t, bool v8, bool
     append_json_int(out, t.size_override_h);
     out += "]";
   }
-  if (v16 && t.kind == TextureKind::Viewport) {
+  if (t.kind == TextureKind::Viewport) {
     // render-stream-16.md "Texture kinds": the kind key, after variants and before canvas.
     out += ",\"viewport\":";
     append_json_int(out, t.viewport);
-  } else if (v16 && t.kind == TextureKind::Proxy) {
+  } else if (t.kind == TextureKind::Proxy) {
     out += ",\"target\":";
     if (t.has_target) {
       append_json_int(out, t.target);
@@ -532,15 +513,11 @@ void append_param_entry(std::string &out, const Param &p, std::vector<double> &p
 }
 
 // render-stream-5.md "Shader table".
-void append_shader_entry(std::string &out, const ShaderEntry &s, bool v8) {
+void append_shader_entry(std::string &out, const ShaderEntry &s) {
   out += "{\"id\":";
   append_json_int(out, s.id);
-  if (v8) {
-    out += ",\"origin\":";
-    append_json_string(out, to_wire(s.origin));
-  } else {
-    out += ",\"origin\":\"created\"";
-  }
+  out += ",\"origin\":";
+  append_json_string(out, to_wire(s.origin));
   out += ",\"status\":";
   append_json_string(out, to_wire(s.status));
   out += ",\"reason\":";
@@ -569,8 +546,6 @@ void append_shader_entry(std::string &out, const ShaderEntry &s, bool v8) {
   append_json_int(out, s.payload_bytes);
   out += ",\"builtin\":";
   if (s.has_ppm) {
-    // PM5 (render-stream-12.md "The `particle_process_material` builtin"): only on a /12
-    // transaction (lower_particles() replaces such an entry below /12).
     const BuiltinParticleProcessMaterial &b = s.ppm;
     out += "{\"kind\":\"particle_process_material\",\"emission_shape\":";
     append_json_string(out, ppm_emission_shape_wire(b.emission_shape));
@@ -654,16 +629,11 @@ void append_shader_entry(std::string &out, const ShaderEntry &s, bool v8) {
 }
 
 // render-stream-5.md "Material table".
-void append_material_entry(std::string &out, const MaterialEntry &m, std::vector<double> &param_f64,
-                           bool v8) {
+void append_material_entry(std::string &out, const MaterialEntry &m, std::vector<double> &param_f64) {
   out += "{\"id\":";
   append_json_int(out, m.id);
-  if (v8) {
-    out += ",\"origin\":";
-    append_json_string(out, to_wire(m.origin));
-  } else {
-    out += ",\"origin\":\"created\"";
-  }
+  out += ",\"origin\":";
+  append_json_string(out, to_wire(m.origin));
   out += ",\"status\":";
   append_json_string(out, to_wire(m.status));
   out += ",\"reason\":";
@@ -999,121 +969,14 @@ void encode_command_list(const std::vector<Command> &commands, std::string *json
   append_commands(*json, commands, *cmd_f32, *cmd_i32);
 }
 
-std::vector<std::uint8_t> magic() {
-  return std::vector<std::uint8_t>(kMagic.begin(), kMagic.end());
-}
-
-std::vector<std::uint8_t> magic(ProtocolVersion version) {
-  if (version == ProtocolVersion::V24) {
-    return std::vector<std::uint8_t>(kMagicV24.begin(), kMagicV24.end());
-  }
-  if (version == ProtocolVersion::V23) {
-    return std::vector<std::uint8_t>(kMagicV23.begin(), kMagicV23.end());
-  }
-  if (version == ProtocolVersion::V22) {
-    return std::vector<std::uint8_t>(kMagicV22.begin(), kMagicV22.end());
-  }
-  if (version == ProtocolVersion::V21) {
-    return std::vector<std::uint8_t>(kMagicV21.begin(), kMagicV21.end());
-  }
-  if (version == ProtocolVersion::V20) {
-    return std::vector<std::uint8_t>(kMagicV20.begin(), kMagicV20.end());
-  }
-  if (version == ProtocolVersion::V19) {
-    return std::vector<std::uint8_t>(kMagicV19.begin(), kMagicV19.end());
-  }
-  if (version == ProtocolVersion::V18) {
-    return std::vector<std::uint8_t>(kMagicV18.begin(), kMagicV18.end());
-  }
-  if (is_v17_or_later(version)) {
-    return std::vector<std::uint8_t>(kMagicV17.begin(), kMagicV17.end());
-  }
-  if (version == ProtocolVersion::V16) {
-    return std::vector<std::uint8_t>(kMagicV16.begin(), kMagicV16.end());
-  }
-  if (version == ProtocolVersion::V15) {
-    return std::vector<std::uint8_t>(kMagicV15.begin(), kMagicV15.end());
-  }
-  if (version == ProtocolVersion::V14) {
-    return std::vector<std::uint8_t>(kMagicV14.begin(), kMagicV14.end());
-  }
-  if (version == ProtocolVersion::V13) {
-    return std::vector<std::uint8_t>(kMagicV13.begin(), kMagicV13.end());
-  }
-  if (version == ProtocolVersion::V12) {
-    return std::vector<std::uint8_t>(kMagicV12.begin(), kMagicV12.end());
-  }
-  if (version == ProtocolVersion::V11) {
-    return std::vector<std::uint8_t>(kMagicV11.begin(), kMagicV11.end());
-  }
-  if (version == ProtocolVersion::V10) {
-    return std::vector<std::uint8_t>(kMagicV10.begin(), kMagicV10.end());
-  }
-  if (version == ProtocolVersion::V9) {
-    return std::vector<std::uint8_t>(kMagicV9.begin(), kMagicV9.end());
-  }
-  if (version == ProtocolVersion::V8) {
-    return std::vector<std::uint8_t>(kMagicV8.begin(), kMagicV8.end());
-  }
-  if (version == ProtocolVersion::V7) {
-    return std::vector<std::uint8_t>(kMagicV7.begin(), kMagicV7.end());
-  }
-  if (version == ProtocolVersion::V6) {
-    return std::vector<std::uint8_t>(kMagicV6.begin(), kMagicV6.end());
-  }
-  if (version == ProtocolVersion::V5) {
-    return std::vector<std::uint8_t>(kMagicV5.begin(), kMagicV5.end());
-  }
-  if (version == ProtocolVersion::V4) {
-    return std::vector<std::uint8_t>(kMagicV4.begin(), kMagicV4.end());
-  }
-  return version == ProtocolVersion::V3
-             ? std::vector<std::uint8_t>(kMagicV3.begin(), kMagicV3.end())
-             : std::vector<std::uint8_t>(kMagic.begin(), kMagic.end());
+std::vector<std::uint8_t> magic(ProtocolVersion) {
+  return {kMagicV24.begin(), kMagicV24.end()};
 }
 
 std::vector<std::uint8_t> encode_session(const Session &session) {
   std::string m;
   m += "{\"type\":\"session\",\"protocol\":";
-  const char *protocol =
-      session.version == ProtocolVersion::V24 ? kProtocolV24 :
-      session.version == ProtocolVersion::V23 ? kProtocolV23 :
-      session.version == ProtocolVersion::V22 ? kProtocolV22 :
-      session.version == ProtocolVersion::V21 ? kProtocolV21 :
-      session.version == ProtocolVersion::V20 ? kProtocolV20 :
-      session.version == ProtocolVersion::V19 ? kProtocolV19 :
-      session.version == ProtocolVersion::V18
-          ? kProtocolV18
-          : is_v17_or_later(session.version) ? kProtocolV17
-          : session.version == ProtocolVersion::V16
-          ? kProtocolV16
-          : session.version == ProtocolVersion::V15
-          ? kProtocolV15
-          : session.version == ProtocolVersion::V14
-          ? kProtocolV14
-          : session.version == ProtocolVersion::V13
-          ? kProtocolV13
-          : session.version == ProtocolVersion::V12
-          ? kProtocolV12
-          : session.version == ProtocolVersion::V11
-          ? kProtocolV11
-          : session.version == ProtocolVersion::V10
-          ? kProtocolV10
-          : session.version == ProtocolVersion::V9
-          ? kProtocolV9
-          : session.version == ProtocolVersion::V8
-          ? kProtocolV8
-          : session.version == ProtocolVersion::V7
-          ? kProtocolV7
-          : (session.version == ProtocolVersion::V6
-                 ? kProtocolV6
-                 : (session.version == ProtocolVersion::V5
-                        ? kProtocolV5
-                        : (session.version == ProtocolVersion::V4
-                               ? kProtocolV4
-                               : (session.version == ProtocolVersion::V3 ? kProtocolV3
-                                                                          : kProtocol))));
-  append_json_string(m, protocol);
+  append_json_string(m, kProtocolV24);
   m += ",\"session_id\":";
   append_json_string(m, session.session_id);
 
@@ -1151,24 +1014,6 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_string_array(m, sorted_copy(session.capture.hooks_omitted));
   m += "}";
 
-  // is_v9 means "V9 or later": /10 is /9 plus render-stream-10.md's list, none of it in the
-  // session but the protocol string and the features (which the caller computes).
-  const bool is_v9 = is_v9_or_later(session.version);
-  // is_v8 means "V8 or later": /9 is /8 plus render-stream-9.md's list.
-  const bool is_v8 = is_v9 || session.version == ProtocolVersion::V8;
-  // is_v7 means "V7 or later": /8 is /7 plus render-stream-8.md's list, so it keeps the
-  // publication credit_window.
-  const bool is_v7 = is_v8 || session.version == ProtocolVersion::V7;
-  // is_v6 means "V6 or later": /7 is a delta on /6 that keeps everything /6 added (presentation
-  // stretch declarations, the top-level publication key, canvas layer/sublayer) unless
-  // render-stream-7.md says otherwise.
-  const bool is_v6 = is_v7 || session.version == ProtocolVersion::V6;
-  // is_v5 means "V5 or later": /6 is a delta on /5 that keeps everything /5 added (shader/
-  // material tables, canvas modulate, item material state) unless render-stream-6.md says
-  // otherwise.
-  const bool is_v5 = is_v6 || session.version == ProtocolVersion::V5;
-  const bool is_v4_or_later = is_v5 || session.version == ProtocolVersion::V4;
-
   m += ",\"viewport\":{\"canvas_cull_mask\":";
   append_json_int(m, session.viewport.canvas_cull_mask);
   m += ",\"root_canvas\":";
@@ -1187,15 +1032,13 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",\"stretch_applied_by\":\"receiver\"";
   m += ",\"root_size_policy\":";
   append_json_string(m, to_wire(session.viewport.root_size_policy));
-  if (is_v6) {
-    // render-stream-6.md "Session": presentation_size, right after root_size_policy and before
-    // host_size_status.
-    m += ",\"presentation_size\":[";
-    append_json_int(m, session.viewport.presentation_size[0]);
-    m += ",";
-    append_json_int(m, session.viewport.presentation_size[1]);
-    m += "]";
-  }
+  // render-stream-6.md "Session": presentation_size, right after root_size_policy and before
+  // host_size_status.
+  m += ",\"presentation_size\":[";
+  append_json_int(m, session.viewport.presentation_size[0]);
+  m += ",";
+  append_json_int(m, session.viewport.presentation_size[1]);
+  m += "]";
   m += ",\"host_size_status\":";
   append_json_string(m, to_wire(session.viewport.host_size_status));
   m += ",\"host_window_size\":[";
@@ -1203,33 +1046,21 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   m += ",";
   append_json_int(m, session.viewport.host_window_size[1]);
   m += "]";
-  if (is_v6) {
-    // render-stream-6.md "Session": font_oversampling and snap_2d, after host_window_size.
-    m += ",\"font_oversampling\":";
-    append_json_float(m, session.viewport.font_oversampling);
-    m += ",\"snap_2d\":{\"transforms\":";
-    append_json_bool(m, session.viewport.snap_2d.transforms);
-    m += ",\"vertices\":";
-    append_json_bool(m, session.viewport.snap_2d.vertices);
-    m += "}";
-  }
+  // render-stream-6.md "Session": font_oversampling and snap_2d, after host_window_size.
+  m += ",\"font_oversampling\":";
+  append_json_float(m, session.viewport.font_oversampling);
+  m += ",\"snap_2d\":{\"transforms\":";
+  append_json_bool(m, session.viewport.snap_2d.transforms);
+  m += ",\"vertices\":";
+  append_json_bool(m, session.viewport.snap_2d.vertices);
+  m += "}";
   m += "}";
 
   m += ",\"resources\":{\"hash\":\"sha256\",";
-  if (is_v5) {
-    // render-stream-5.md "Session": "payloads" gains "render-stream-shader/1", sorted ascending:
-    // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
-    m += "\"payloads\":";
-    append_json_string_array(m, {kMeshPayloadSchema, kShaderPayloadSchema, kPayloadSchema});
-  } else if (is_v4_or_later) {
-    // render-stream-4.md "Resources": "payload" (one schema string) becomes "payloads" (a sorted
-    // array): the mesh and texture payload formats share one resource policy.
-    m += "\"payloads\":";
-    append_json_string_array(m, {kMeshPayloadSchema, kPayloadSchema});
-  } else {
-    m += "\"payload\":";
-    append_json_string(m, kPayloadSchema);
-  }
+  // render-stream-5.md "Session": "payloads" gains "render-stream-shader/1", sorted ascending:
+  // render-stream-mesh/1, render-stream-shader/1, render-stream-texture/1.
+  m += "\"payloads\":";
+  append_json_string_array(m, {kMeshPayloadSchema, kShaderPayloadSchema, kPayloadSchema});
   m += ",\"delivery\":";
   append_json_string(m, to_wire(session.resources.delivery));
   m += ",\"inline_max_bytes\":";
@@ -1244,49 +1075,39 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_optional_string(m, session.resources.has_http_path, session.resources.http_path);
   m += ",\"auth\":";
   append_json_string(m, to_wire(session.resources.auth));
-  if (is_v8) {
-    // render-stream-8.md "Session": decode, after auth (the end of the resources object).
-    m += ",\"decode\":";
-    append_json_string(m, to_wire(session.resources.decode));
-  }
-  if (is_v9) {
-    // render-stream-9.md "Session": texture_delivery, right after decode (the end of resources).
-    // (The design text called it resources.delivery, a key /2 already uses for out-of-band.)
-    m += ",\"texture_delivery\":{\"mode\":";
-    append_json_string(m, session.resources.texture_delivery.mode);
-    m += ",\"encoder\":";
-    append_json_optional_string(m, session.resources.texture_delivery.has_encoder,
-                                session.resources.texture_delivery.encoder);
-    m += "}";
-  }
-  if (is_v11_or_later(session.version)) {
-    // render-stream-11.md "Session record": mesh_dynamic, last, right after texture_delivery.
-    m += ",\"mesh_dynamic\":{\"mode\":";
-    append_json_string(m, to_wire(session.resources.mesh_dynamic.mode));
-    m += ",\"frames\":";
-    append_json_int(m, session.resources.mesh_dynamic.frames);
-    m += ",\"max_bytes\":";
-    append_json_int(m, session.resources.mesh_dynamic.max_bytes);
-    m += "}";
-  }
+  // render-stream-8.md "Session": decode, after auth (the end of the resources object).
+  m += ",\"decode\":";
+  append_json_string(m, to_wire(session.resources.decode));
+  // render-stream-9.md "Session": texture_delivery, right after decode (the end of resources).
+  // (The design text called it resources.delivery, a key /2 already uses for out-of-band.)
+  m += ",\"texture_delivery\":{\"mode\":";
+  append_json_string(m, session.resources.texture_delivery.mode);
+  m += ",\"encoder\":";
+  append_json_optional_string(m, session.resources.texture_delivery.has_encoder,
+                              session.resources.texture_delivery.encoder);
+  m += "}";
+  // render-stream-11.md "Session record": mesh_dynamic, last, right after texture_delivery.
+  m += ",\"mesh_dynamic\":{\"mode\":";
+  append_json_string(m, to_wire(session.resources.mesh_dynamic.mode));
+  m += ",\"frames\":";
+  append_json_int(m, session.resources.mesh_dynamic.frames);
+  m += ",\"max_bytes\":";
+  append_json_int(m, session.resources.mesh_dynamic.max_bytes);
+  m += "}";
   m += "}";
 
-  if (is_v5) {
-    // render-stream-5.md "Session": a new "materials" key, right after "resources".
-    m += ",\"materials\":{\"shader_policy\":";
-    append_json_string(m, to_wire(session.materials.shader_policy));
-    m += "}";
-  }
+  // render-stream-5.md "Session": a new "materials" key, right after "resources".
+  m += ",\"materials\":{\"shader_policy\":";
+  append_json_string(m, to_wire(session.materials.shader_policy));
+  m += "}";
 
   m += ",\"features\":{\"ops\":";
   append_json_string_array(m, session.features.ops);
   m += ",\"item_state\":";
   append_json_string_array(m, session.features.item_state);
-  if (is_v5) {
-    // render-stream-5.md "Session": a new "canvas_state" key, right after "item_state".
-    m += ",\"canvas_state\":";
-    append_json_string_array(m, session.features.canvas_state);
-  }
+  // render-stream-5.md "Session": a new "canvas_state" key, right after "item_state".
+  m += ",\"canvas_state\":";
+  append_json_string_array(m, session.features.canvas_state);
   m += ",\"resources\":";
   append_json_string_array(m, session.features.resources);
   m += ",\"unsupported_resources\":[";
@@ -1307,24 +1128,20 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   append_json_string(m, session.features.publication);
   m += "}";
 
-  if (is_v6) {
-    // render-stream-6.md "Session": a new top-level "publication" key, right after "features"
-    // -- distinct from features.publication above.
-    m += ",\"publication\":{\"mode\":";
-    append_json_string(m, to_wire(session.publication.mode));
-    m += ",\"target_fps\":";
-    if (session.publication.has_target_fps) {
-      append_json_int(m, session.publication.target_fps);
-    } else {
-      m += "null";
-    }
-    if (is_v7) {
-      // render-stream-7.md "Session": publication gains credit_window, right after target_fps.
-      m += ",\"credit_window\":";
-      append_json_int(m, session.publication.credit_window);
-    }
-    m += "}";
+  // render-stream-6.md "Session": a new top-level "publication" key, right after "features"
+  // -- distinct from features.publication above.
+  m += ",\"publication\":{\"mode\":";
+  append_json_string(m, to_wire(session.publication.mode));
+  m += ",\"target_fps\":";
+  if (session.publication.has_target_fps) {
+    append_json_int(m, session.publication.target_fps);
+  } else {
+    m += "null";
   }
+  // render-stream-7.md "Session": publication gains credit_window, right after target_fps.
+  m += ",\"credit_window\":";
+  append_json_int(m, session.publication.credit_window);
+  m += "}";
 
   m += ",\"sabotage\":";
   if (session.sabotage.kind == SabotageKind::None) {
@@ -1342,35 +1159,30 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
     }
     m += "}";
   }
-  // Present only in a skip session, only at /4 and /5;
-  // a strict session encodes exactly as before the policy existed.
-  if (session.unknown_item_policy == UnknownItemPolicy::Skip && is_v4_or_later) {
+  // Strict sessions omit the skip policy.
+  if (session.unknown_item_policy == UnknownItemPolicy::Skip) {
     m += ",\"unknown_item_policy\":\"skip\"";
   }
-  if (is_v8) {
-    // render-stream-8.md "Session": adoption, always present at /8, right after
-    // unknown_item_policy (or after sabotage when that key is absent).
-    m += ",\"adoption\":";
-    if (session.adoption.present) {
-      m += "{\"mode\":\"arm\",\"frame\":";
-      append_json_int(m, session.adoption.frame);
-      m += "}";
-    } else {
-      m += "null";
-    }
+  // render-stream-8.md "Session": adoption, always present at /8, right after
+  // unknown_item_policy (or after sabotage when that key is absent).
+  m += ",\"adoption\":";
+  if (session.adoption.present) {
+    m += "{\"mode\":\"arm\",\"frame\":";
+    append_json_int(m, session.adoption.frame);
+    m += "}";
+  } else {
+    m += "null";
   }
-  if (is_v16(session.version)) {
-    // render-stream-16.md "Session: viewports": always present at /16, the last key before blocks.
-    m += ",\"viewports\":";
-    append_json_string(m, to_wire(session.viewports));
-  }
-  if (is_v17_or_later(session.version) && session.client_tweens) {
+  // render-stream-16.md "Session: viewports": always present at /16, the last key before blocks.
+  m += ",\"viewports\":";
+  append_json_string(m, to_wire(session.viewports));
+  if (session.client_tweens) {
     m += ",\"client_tweens\":true";
   }
-  if (session.version >= ProtocolVersion::V21 && session.loading_previews) {
+  if (session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
   }
-  if (session.version >= ProtocolVersion::V22 && session.client_flipbooks) {
+  if (session.client_flipbooks) {
     m += ",\"client_flipbooks\":true";
   }
   m += ",";
@@ -1392,25 +1204,12 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
 }
 
 std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
-  // render-stream-7.md: transactions are byte-identical to /6, so is_v6
-  // (meaning "V6 or later") is only needed for the unknown_items version gate below and the
-  // canvas layer/sublayer keys /6 added.
-  // render-stream-10.md: /10 is /9 plus the two back-buffer item keys and the backbuffer_f32 block.
-  // v10 means "V10 or later"; render-stream-11.md: /11 is /10 plus the mesh `u8` key, null dynamic
-  // surface hashes, a patched `unsupported` and the blocks mesh_u8 and mm_f32.
-  const bool v12 = is_v12_or_later(transaction.version);
-  const bool v11 = is_v11_or_later(transaction.version);
-  const bool v10 = v11 || transaction.version == ProtocolVersion::V10;
-  const bool v9 = v10 || transaction.version == ProtocolVersion::V9;
-  const bool v8 = v9 || transaction.version == ProtocolVersion::V8;
-  const bool is_v6 = transaction.version == ProtocolVersion::V6 ||
-                      transaction.version == ProtocolVersion::V7 || v8;
   std::string m;
   m += "{\"type\":\"transaction\",\"seq\":";
   append_json_int(m, transaction.seq);
   m += ",\"frame\":";
   append_json_int(m, transaction.frame);
-  if (is_v17_or_later(transaction.version) && transaction.t_us) {
+  if (transaction.t_us) {
     m += ",\"t_us\":";
     append_json_int(m, *transaction.t_us);
   }
@@ -1439,9 +1238,9 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
   m += "]";
 
-  // render-stream-11.md "Patched `unsupported`": null in a /11 patch whose list equals the base's.
+  // A patch inherits the base list when `unsupported` is null.
   const bool unsupported_null =
-      v11 && transaction.encoding == Encoding::Patch && transaction.unsupported_as_base;
+      transaction.encoding == Encoding::Patch && transaction.unsupported_as_base;
   m += unsupported_null ? ",\"unsupported\":null" : ",\"unsupported\":[";
   for (std::size_t i = 0; !unsupported_null && i < transaction.unsupported.size(); ++i) {
     if (i != 0) {
@@ -1464,12 +1263,8 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     m += "]";
   }
 
-  // In a session that declares
-  // `unknown_item_policy: "skip"` (and only then, at /4, /5 and /6), every transaction carries
-  // what it left out, right after `unsupported`. Complete in full and patch transactions alike.
-  if (transaction.unknown_items.present && (transaction.version == ProtocolVersion::V4 ||
-                                            transaction.version == ProtocolVersion::V5 ||
-                                            is_v6)) {
+  // Skip sessions report the omissions in each transaction, including patches.
+  if (transaction.unknown_items.present) {
     const UnknownItems &unknown = transaction.unknown_items;
     m += ",\"unknown_items\":{\"unknown_rids\":";
     append_json_int(m, unknown.unknown_rids);
@@ -1487,28 +1282,20 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   m += ",\"default_texture_repeat\":";
   append_json_string(m, to_wire(transaction.default_texture_repeat));
 
-  // is_v5 means "V5 or later" (see rs2_diff.cpp's make_patch() comment).
-  const bool is_v5 = is_v6 || transaction.version == ProtocolVersion::V5;
-  const bool is_v4 = is_v5 || transaction.version == ProtocolVersion::V4;
-
   m += ",\"removed_canvases\":";
   append_json_id_array(m, transaction.removed_canvases);
   m += ",\"removed_items\":";
   append_json_id_array(m, transaction.removed_items);
   m += ",\"removed_textures\":";
   append_json_id_array(m, transaction.removed_textures);
-  if (is_v4) {
-    m += ",\"removed_meshes\":";
-    append_json_id_array(m, transaction.removed_meshes);
-  }
-  if (is_v5) {
-    // render-stream-5.md "Shader table"/"Material table": removed_shaders/removed_materials
-    // follow removed_meshes, mirroring the mesh table's own position after removed_textures.
-    m += ",\"removed_shaders\":";
-    append_json_id_array(m, transaction.removed_shaders);
-    m += ",\"removed_materials\":";
-    append_json_id_array(m, transaction.removed_materials);
-  }
+  m += ",\"removed_meshes\":";
+  append_json_id_array(m, transaction.removed_meshes);
+  // render-stream-5.md "Shader table"/"Material table": removed_shaders/removed_materials
+  // follow removed_meshes, mirroring the mesh table's own position after removed_textures.
+  m += ",\"removed_shaders\":";
+  append_json_id_array(m, transaction.removed_shaders);
+  m += ",\"removed_materials\":";
+  append_json_id_array(m, transaction.removed_materials);
 
   std::vector<float> canvas_f32;
   m += ",\"canvases\":[";
@@ -1529,22 +1316,18 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     m += ",\"attached\":";
     append_json_bool(m, canvas.attached);
-    if (is_v6) {
-      // render-stream-6.md "Canvas": layer/sublayer, right after attached and before items.
-      m += ",\"layer\":";
-      append_json_int(m, canvas.layer);
-      m += ",\"sublayer\":";
-      append_json_int(m, canvas.sublayer);
-    }
+    // render-stream-6.md "Canvas": layer/sublayer, right after attached and before items.
+    m += ",\"layer\":";
+    append_json_int(m, canvas.layer);
+    m += ",\"sublayer\":";
+    append_json_int(m, canvas.sublayer);
     m += ",\"items\":";
     append_json_id_array(m, canvas.items);
     m += "}";
     canvas_f32.insert(canvas_f32.end(), canvas.xform.begin(), canvas.xform.end());
-    if (is_v5) {
-      // render-stream-5.md "Canvas": canvas_f32 grows from 6 to 10 floats per canvas (xform 6,
-      // modulate 4).
-      canvas_f32.insert(canvas_f32.end(), canvas.modulate.begin(), canvas.modulate.end());
-    }
+    // render-stream-5.md "Canvas": canvas_f32 grows from 6 to 10 floats per canvas (xform 6,
+    // modulate 4).
+    canvas_f32.insert(canvas_f32.end(), canvas.modulate.begin(), canvas.modulate.end());
   }
   m += "]";
 
@@ -1562,16 +1345,14 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   // item canvas_group (2 floats) before copy_to_backbuffer (4 floats).
   std::vector<float> backbuffer_f32;
   std::string materials_json;
-  if (is_v5) {
-    materials_json += ",\"materials\":[";
-    for (std::size_t i = 0; i < transaction.materials.size(); ++i) {
-      if (i != 0) {
-        materials_json += ",";
-      }
-      append_material_entry(materials_json, transaction.materials[i], param_f64, v8);
+  materials_json += ",\"materials\":[";
+  for (std::size_t i = 0; i < transaction.materials.size(); ++i) {
+    if (i != 0) {
+      materials_json += ",";
     }
-    materials_json += "]";
+    append_material_entry(materials_json, transaction.materials[i], param_f64);
   }
+  materials_json += "]";
   std::string items_json;
   items_json += ",\"items\":[";
   for (std::size_t i = 0; i < transaction.items.size(); ++i) {
@@ -1616,34 +1397,29 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     append_json_string(items_json, to_wire(item.texture_filter));
     items_json += ",\"texture_repeat\":";
     append_json_string(items_json, to_wire(item.texture_repeat));
-    if (is_v5) {
-      // render-stream-5.md "Item": material, use_parent_material, instance_params -- in that
-      // order, before content_version. instance_params' floats continue the SAME param_f64 the
-      // material table above already claimed (materials in
-      // table order, then items in item order).
-      items_json += ",\"material\":";
-      if (item.has_material) {
-        append_json_int(items_json, item.material);
-      } else {
-        items_json += "null";
-      }
-      items_json += ",\"use_parent_material\":";
-      append_json_bool(items_json, item.use_parent_material);
-      items_json += ",\"instance_params\":[";
-      for (std::size_t p = 0; p < item.instance_params.size(); ++p) {
-        if (p != 0) {
-          items_json += ",";
-        }
-        append_param_entry(items_json, item.instance_params[p], param_f64);
-      }
-      items_json += "]";
+    // render-stream-5.md "Item": material, use_parent_material, instance_params -- in that
+    // order, before content_version. instance_params' floats continue the SAME param_f64 the
+    // material table above already claimed (materials in
+    // table order, then items in item order).
+    items_json += ",\"material\":";
+    if (item.has_material) {
+      append_json_int(items_json, item.material);
+    } else {
+      items_json += "null";
     }
-    if (v10) {
-      append_backbuffer_state(items_json, item, backbuffer_f32);
+    items_json += ",\"use_parent_material\":";
+    append_json_bool(items_json, item.use_parent_material);
+    items_json += ",\"instance_params\":[";
+    for (std::size_t p = 0; p < item.instance_params.size(); ++p) {
+      if (p != 0) {
+        items_json += ",";
+      }
+      append_param_entry(items_json, item.instance_params[p], param_f64);
     }
-    if (v11 && item.use_identity_transform) {
-      // UIT (render-stream-11.md "As built (UIT)"): an optional key, present only when true, so
-      // a /11 stream whose host never makes the call is byte-identical to before UIT.
+    items_json += "]";
+    append_backbuffer_state(items_json, item, backbuffer_f32);
+    if (item.use_identity_transform) {
+      // Omit this optional key when false.
       items_json += ",\"use_identity_transform\":true";
     }
     items_json += ",\"content_version\":";
@@ -1670,9 +1446,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     if (i != 0) {
       m += ",";
     }
-    append_texture_entry(m, transaction.textures[i], v8, v9,
-                         is_v15_or_later(transaction.version),
-                         is_v16(transaction.version), transaction.version);
+    append_texture_entry(m, transaction.textures[i]);
   }
   m += "]";
 
@@ -1680,38 +1454,34 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   // render-stream-11.md "Transaction blocks": the dynamic surface bodies, `u8` running over the
   // mesh entries in entry order.
   std::vector<std::uint8_t> mesh_u8;
-  if (is_v4) {
-    m += ",\"meshes\":[";
-    for (std::size_t i = 0; i < transaction.meshes.size(); ++i) {
-      if (i != 0) {
-        m += ",";
-      }
-      const MeshEntry &mesh = transaction.meshes[i];
-      const bool held = v11 && std::binary_search(transaction.mesh_bodies_held.begin(),
-                                                  transaction.mesh_bodies_held.end(), mesh.id);
-      append_mesh_entry(m, mesh, mesh_f32, v8, v11 ? &mesh_u8 : nullptr, held);
+  m += ",\"meshes\":[";
+  for (std::size_t i = 0; i < transaction.meshes.size(); ++i) {
+    if (i != 0) {
+      m += ",";
     }
-    m += "]";
+    const MeshEntry &mesh = transaction.meshes[i];
+    const bool held = std::binary_search(transaction.mesh_bodies_held.begin(),
+                                                transaction.mesh_bodies_held.end(), mesh.id);
+    append_mesh_entry(m, mesh, mesh_f32, mesh_u8, held);
   }
+  m += "]";
 
-  if (is_v5) {
-    // render-stream-5.md "Shader table"/"Material table": shaders then materials, after meshes.
-    m += ",\"shaders\":[";
-    for (std::size_t i = 0; i < transaction.shaders.size(); ++i) {
-      if (i != 0) {
-        m += ",";
-      }
-      append_shader_entry(m, transaction.shaders[i], v8);
+  // render-stream-5.md "Shader table"/"Material table": shaders then materials, after meshes.
+  m += ",\"shaders\":[";
+  for (std::size_t i = 0; i < transaction.shaders.size(); ++i) {
+    if (i != 0) {
+      m += ",";
     }
-    m += "]";
-    m += materials_json;
+    append_shader_entry(m, transaction.shaders[i]);
   }
+  m += "]";
+  m += materials_json;
   // PM1 (render-stream-11.md "As built (PM1)" rules 1, 2 and 4): the multimesh table right after
   // the materials, then removed_multimeshes, each only when non-empty. mm_f32 runs over the
   // entries in entry order: the six custom-AABB floats at `aabb_f` (not for a freed entry), then,
   // when the buffer travels, its instances x stride floats at `buffer_f`.
   std::vector<float> mm_f32;
-  if (v11 && !transaction.multimeshes.empty()) {
+  if (!transaction.multimeshes.empty()) {
     bool perturb = transaction.perturb_instance;
     m += ",\"multimeshes\":[";
     for (std::size_t i = 0; i < transaction.multimeshes.size(); ++i) {
@@ -1778,7 +1548,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     m += "]";
   }
-  if (v11 && !transaction.removed_multimeshes.empty()) {
+  if (!transaction.removed_multimeshes.empty()) {
     m += ",\"removed_multimeshes\":";
     append_json_id_array(m, transaction.removed_multimeshes);
   }
@@ -1786,7 +1556,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   // and particle_emits right after removed_multimeshes, each only when non-empty; their floats in
   // the optional tenth block pt_f32 (entries in entry order, then the emits in list order).
   std::vector<float> pt_f32;
-  if (v12 && !transaction.particles.empty()) {
+  if (!transaction.particles.empty()) {
     bool perturb = transaction.perturb_seed;
     m += ",\"particles\":[";
     for (std::size_t i = 0; i < transaction.particles.size(); ++i) {
@@ -1879,11 +1649,11 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     m += "]";
   }
-  if (v12 && !transaction.removed_particles.empty()) {
+  if (!transaction.removed_particles.empty()) {
     m += ",\"removed_particles\":";
     append_json_id_array(m, transaction.removed_particles);
   }
-  if (v12 && !transaction.particle_emits.empty()) {
+  if (!transaction.particle_emits.empty()) {
     m += ",\"particle_emits\":[";
     for (std::size_t i = 0; i < transaction.particle_emits.size(); ++i) {
       if (i != 0) {
@@ -1905,7 +1675,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
   // P3-TM (render-stream-10.md "Shader time"): the host's shader time, last in param_f64, right
   // after the materials; absent (no key) from a transaction whose state reads no TIME.
-  if (v10 && transaction.shader_time.has_value()) {
+  if (transaction.shader_time.has_value()) {
     m += ",\"shader_time\":{\"f\":";
     append_json_int(m, static_cast<std::int64_t>(param_f64.size()));
     m += "}";
@@ -1914,11 +1684,11 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   // render-stream-16.md "The viewport table": removed_viewports and viewports after shader_time,
   // each only when non-empty; their floats in the trailing block viewport_f32.
   std::vector<float> viewport_f32;
-  if (is_v16(transaction.version) && !transaction.removed_viewports.empty()) {
+  if (!transaction.removed_viewports.empty()) {
     m += ",\"removed_viewports\":";
     append_json_id_array(m, transaction.removed_viewports);
   }
-  if (is_v16(transaction.version) && !transaction.viewports.empty()) {
+  if (!transaction.viewports.empty()) {
     m += ",\"viewports\":[";
     for (std::size_t i = 0; i < transaction.viewports.size(); ++i) {
       if (i != 0) {
@@ -1932,7 +1702,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   m += ",";
   if (!viewport_f32.empty()) {
     // render-stream-16.md: viewport_f32 after every other block (after pt_f32 when present),
-    // exactly when `viewports` is non-empty (is_v16 gates viewport_f32 itself).
+    // exactly when `viewports` is non-empty.
     std::vector<std::tuple<const char *, const char *, std::size_t>> descriptor = {
         {"item_f32", "f32", item_f32.size()},
         {"canvas_f32", "f32", canvas_f32.size()},
@@ -1948,7 +1718,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
     }
     descriptor.emplace_back("viewport_f32", "f32", viewport_f32.size());
     append_blocks_descriptor(m, descriptor);
-  } else if (v12 && !pt_f32.empty()) {
+  } else if (!pt_f32.empty()) {
     // PM5: the tenth block pt_f32, present only when it holds a float.
     append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
                                   {"canvas_f32", "f32", canvas_f32.size()},
@@ -1960,7 +1730,7 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
                                   {"mesh_u8", "u8", mesh_u8.size()},
                                   {"mm_f32", "f32", mm_f32.size()},
                                   {"pt_f32", "f32", pt_f32.size()}});
-  } else if (v11) {
+  } else {
     // The ninth block mm_f32: the multimesh floats (PM1 rule 4).
     append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
                                   {"canvas_f32", "f32", canvas_f32.size()},
@@ -1971,51 +1741,18 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
                                   {"backbuffer_f32", "f32", backbuffer_f32.size()},
                                   {"mesh_u8", "u8", mesh_u8.size()},
                                   {"mm_f32", "f32", mm_f32.size()}});
-  } else if (v10) {
-    append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
-                                  {"canvas_f32", "f32", canvas_f32.size()},
-                                  {"cmd_f32", "f32", cmd_f32.size()},
-                                  {"cmd_i32", "i32", cmd_i32.size()},
-                                  {"mesh_f32", "f32", mesh_f32.size()},
-                                  {"param_f64", "f64", param_f64.size()},
-                                  {"backbuffer_f32", "f32", backbuffer_f32.size()}});
-  } else if (is_v5) {
-    append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
-                                  {"canvas_f32", "f32", canvas_f32.size()},
-                                  {"cmd_f32", "f32", cmd_f32.size()},
-                                  {"cmd_i32", "i32", cmd_i32.size()},
-                                  {"mesh_f32", "f32", mesh_f32.size()},
-                                  {"param_f64", "f64", param_f64.size()}});
-  } else if (is_v4) {
-    append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
-                                  {"canvas_f32", "f32", canvas_f32.size()},
-                                  {"cmd_f32", "f32", cmd_f32.size()},
-                                  {"cmd_i32", "i32", cmd_i32.size()},
-                                  {"mesh_f32", "f32", mesh_f32.size()}});
-  } else {
-    append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
-                                  {"canvas_f32", "f32", canvas_f32.size()},
-                                  {"cmd_f32", "f32", cmd_f32.size()}});
   }
   m += "}";
 
   std::vector<BlockPayload> blocks = {f32_payload(item_f32), f32_payload(canvas_f32),
-                                       f32_payload(cmd_f32)};
-  if (is_v4) {
-    blocks.push_back(i32_payload(cmd_i32));
-    blocks.push_back(f32_payload(mesh_f32));
-  }
-  if (is_v5) {
-    blocks.push_back(f64_payload(param_f64));
-  }
-  if (v10) {
-    blocks.push_back(f32_payload(backbuffer_f32));
-  }
-  if (v11) {
-    blocks.push_back(u8_payload(std::move(mesh_u8)));
-    blocks.push_back(f32_payload(std::move(mm_f32)));
-  }
-  if (v12 && !pt_f32.empty()) {
+                                      f32_payload(cmd_f32)};
+  blocks.push_back(i32_payload(cmd_i32));
+  blocks.push_back(f32_payload(mesh_f32));
+  blocks.push_back(f64_payload(param_f64));
+  blocks.push_back(f32_payload(backbuffer_f32));
+  blocks.push_back(u8_payload(std::move(mesh_u8)));
+  blocks.push_back(f32_payload(std::move(mm_f32)));
+  if (!pt_f32.empty()) {
     blocks.push_back(f32_payload(std::move(pt_f32)));
   }
   if (!viewport_f32.empty()) {
@@ -2072,7 +1809,7 @@ std::vector<std::uint8_t> encode_resource_hint(const ResourceHint &hint) {
   append_json_bool(m, hint.mipmaps);
   m += ",\"payload_bytes\":";
   append_json_int(m, hint.payload_bytes);
-  append_texture_variants(m, hint.variants, hint.wire_version);
+  append_texture_variants(m, hint.variants);
   m += ",\"path\":";
   append_json_optional_string(m, hint.has_path, hint.path);
   m += ",\"cause\":";

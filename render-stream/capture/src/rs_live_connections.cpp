@@ -36,10 +36,6 @@ namespace {
 
 std::size_t stage_index(AckStage stage) { return static_cast<std::size_t>(stage); }
 
-std::uint32_t version_number(ProtocolVersion version) {
-  return 2u + static_cast<std::uint32_t>(version);  // V2 is the enum's first value
-}
-
 }  // namespace
 
 const char *to_wire(AckStage stage) {
@@ -119,8 +115,6 @@ void Hub::release_closed(Conn &c) {
     ++item_meta_version_;  // TAG1: the union may shrink to nothing
   }
   // P3-SP: a closed connection pins nothing and carries nothing any more.
-  carried_.release(c.carried_slot);
-  c.carried_slot = CarriedIndex::kNoSlot;
   c.keep_carried.reset();
   c.base.reset();
   c.window_payloads.clear();
@@ -202,61 +196,24 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
   }
   switch (event.kind) {
     case LiveEvent::Opened: {
+      // A consumer carrier can report an open without a WebSocket upgrade.
+      if (event.subprotocol != kSubprotocolV24) {
+        transport_->close(event.conn, 1002, "missing subprotocol");
+        return;
+      }
       auto conn = std::make_unique<Conn>();
       Conn &c = *conn;
       c.id = event.conn;
       c.s.connection = next_connection_++;
       c.s.stream_id = generate_id();
       c.opened_ns = event.t_ns;
-      // G7n: the subprotocol decides the connection's version (render-stream.7 -> /7).
-      // G8w: render-stream.8 -> /8 (render-stream-8.md "Live transport").
-      // G8k9: render-stream.9 -> /9 (render-stream-9.md "Live transport").
-      // CG1: render-stream.10 -> /10 (render-stream-10.md "Live transport").
-      // W11b: render-stream.11 -> /11 (render-stream-11.md "Live transport").
-      // PM5: render-stream.12 -> /12 (render-stream-12.md).
-      // W13b: render-stream.13 -> /13 (render-stream-13.md "As built (W13b)").
-      // ID3: render-stream.14 -> /14 (render-stream-14.md), listed only under a v2 grant.
-      // render-stream.15 -> /15 (render-stream-15.md), listed only under GRC_STREAM_VERSION=15.
-      // VS2: render-stream.16 -> /16 (render-stream-16.md), listed only under GRC_STREAM_VERSION=16.
-      c.version = event.subprotocol == kSubprotocolV24 ? ProtocolVersion::V24
-                : event.subprotocol == kSubprotocolV23 ? ProtocolVersion::V23
-                : event.subprotocol == kSubprotocolV22 ? ProtocolVersion::V22
-                : event.subprotocol == kSubprotocolV21 ? ProtocolVersion::V21
-                : event.subprotocol == kSubprotocolV20 ? ProtocolVersion::V20
-                  : event.subprotocol == kSubprotocolV19 ? ProtocolVersion::V19
-                  : event.subprotocol == kSubprotocolV18   ? ProtocolVersion::V18
-                  : event.subprotocol == kSubprotocolV17 ? ProtocolVersion::V17
-                  : event.subprotocol == kSubprotocolV16 ? ProtocolVersion::V16
-                  : event.subprotocol == kSubprotocolV15 ? ProtocolVersion::V15
-                  : event.subprotocol == kSubprotocolV14 ? ProtocolVersion::V14
-                  : event.subprotocol == kSubprotocolV13 ? ProtocolVersion::V13
-                  : event.subprotocol == kSubprotocolV12 ? ProtocolVersion::V12
-                  : event.subprotocol == kSubprotocolV11 ? ProtocolVersion::V11
-                  : event.subprotocol == kSubprotocolV10 ? ProtocolVersion::V10
-                  : event.subprotocol == kSubprotocolV9  ? ProtocolVersion::V9
-                  : event.subprotocol == kSubprotocolV8 ? ProtocolVersion::V8
-                  : event.subprotocol == kSubprotocolV7 ? ProtocolVersion::V7
-                  : is_v8_or_later(template_.version) ? ProtocolVersion::V6
-                                                      : template_.version;
-      c.s.version = version_number(c.version);
+      c.version = ProtocolVersion::V24;
+      c.s.version = kProtocolVersionNumber;
       c.s.origin = event.origin;
-      if (!config_.auth_token.empty() && !is_v7_or_later(c.version)) {
-        // Below /7 the token is the upgrade's bearer header, checked by the transport before the
-        // connection ever opened (rs_ws.h); an open connection passed it.
-        c.s.token_checked = true;
-        c.s.token_ok = true;
-      }
 #if SCENEWIRE_DEV_PATHS
       if (!config_.tap_dir.empty() && make_directories(config_.tap_dir)) {
         const std::string n = std::to_string(c.s.connection);
-        const char *suffix = c.version == ProtocolVersion::V24 ? ".rs24"
-                           : c.version == ProtocolVersion::V23 ? ".rs23"
-                           : c.version == ProtocolVersion::V22 ? ".rs22"
-                           : c.version == ProtocolVersion::V21 ? ".rs21"
-                           : c.version == ProtocolVersion::V20 ? ".rs20"
-                           : c.version == ProtocolVersion::V19 ? ".rs19"
-                                                               : ".rs2";
-        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + suffix), "wb");
+        c.tap = grc::rs::open_file(path_join(config_.tap_dir, "stream-" + n + ".rs24"), "wb");
         c.log = grc::rs::open_file(path_join(config_.tap_dir, "live-" + n + ".jsonl"), "wb");
         // P3-SP: the stream copy is one frame's messages per flush (flush_taps), so a buffer
         // that holds them keeps it to about one write per frame.
@@ -349,12 +306,6 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         protocol_error(c, "second hello", frame, event.t_ns);
         return;
       }
-      const char *const protocol = protocol_string(c.version);
-      if (message.protocol != protocol) {
-        protocol_error(c, "hello.protocol \"" + message.protocol + "\" is not " + protocol,
-                       frame, event.t_ns);
-        return;
-      }
       c.credit_stage = message.credit_stage;
       c.s.receiver = message.receiver;
       c.s.credit_stage = to_wire(message.credit_stage);
@@ -371,88 +322,82 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
           .num("max_message_bytes", c.s.max_message_bytes);
 #endif
       bool refuse = false;
-      if (is_v7_or_later(c.version)) {
-        // render-stream-7.md "Hello": record every key but `token`.
-        c.s.has_hello7 = true;
-        c.s.receiver_kind = message.receiver_kind;
-        c.s.credit_window_requested = message.credit_window;
-        c.s.credit_window =
-            std::min({message.credit_window, config_.credit_window_max, kHostCreditWindow});
-        c.window_slots = c.s.credit_window;
-        c.s.manifest_sha256 = message.has_manifest_sha256 ? message.manifest_sha256 : "";
-        c.s.presentation_backing_w = message.presentation_backing_w;
-        c.s.presentation_backing_h = message.presentation_backing_h;
-        c.s.presentation_css_w = message.presentation_css_w;
-        c.s.presentation_css_h = message.presentation_css_h;
-        c.s.dpr_milli = message.dpr_milli;
-        c.s.texture_encodings = message.texture_encodings;
-        c.s.gpu_formats = message.gpu_formats;
-        if (!config_.auth_token.empty()) {
-          // D3: compared in constant time, as the G2e upgrade check is.
-          c.s.token_checked = true;
-          c.s.token_ok =
-              message.has_token && live::constant_time_equals(message.token, config_.auth_token);
-          refuse = !c.s.token_ok && !config_.token_ignored;
+      // render-stream-7.md "Hello": record every key but `token`.
+      c.s.has_hello7 = true;
+      c.s.receiver_kind = message.receiver_kind;
+      c.s.credit_window_requested = message.credit_window;
+      c.s.credit_window =
+          std::min({message.credit_window, config_.credit_window_max, kHostCreditWindow});
+      c.window_slots = c.s.credit_window;
+      c.s.manifest_sha256 = message.has_manifest_sha256 ? message.manifest_sha256 : "";
+      c.s.presentation_backing_w = message.presentation_backing_w;
+      c.s.presentation_backing_h = message.presentation_backing_h;
+      c.s.presentation_css_w = message.presentation_css_w;
+      c.s.presentation_css_h = message.presentation_css_h;
+      c.s.dpr_milli = message.dpr_milli;
+      c.s.texture_encodings = message.texture_encodings;
+      c.s.gpu_formats = message.gpu_formats;
+      if (!config_.auth_token.empty()) {
+        // D3: compared in constant time, as the G2e upgrade check is.
+        c.s.token_checked = true;
+        c.s.token_ok =
+            message.has_token && live::constant_time_equals(message.token, config_.auth_token);
+        refuse = !c.s.token_ok && !config_.token_ignored;
+      }
+#if SCENEWIRE_DEV_PATHS
+      hello.str("protocol", message.protocol)
+          .str("receiver_kind", message.receiver_kind)
+          .num("credit_window", message.credit_window)
+          .num("credit_window_granted", c.s.credit_window);
+      if (message.has_manifest_sha256) {
+        hello.str("manifest_sha256", message.manifest_sha256);
+      } else {
+        hello.null("manifest_sha256");
+      }
+      hello.num("presentation_backing_w", message.presentation_backing_w)
+          .num("presentation_backing_h", message.presentation_backing_h)
+          .num("presentation_css_w", message.presentation_css_w)
+          .num("presentation_css_h", message.presentation_css_h)
+          .num("dpr_milli", message.dpr_milli);
+      hello.str("texture_encodings", message.texture_encodings)
+          .str("gpu_formats", message.gpu_formats);
+      if (c.s.token_checked) {
+        hello.boolean("token_ok", c.s.token_ok);
+      } else {
+        hello.null("token_ok");
+      }
+#endif
+      // W11t: the receiver offers, the host chooses (rs_live_coding.h negotiate).
+      c.s.has_live_coding = message.has_live_coding;
+      c.s.live_coding_offer = message.live_coding;
+      c.coding = message.has_live_coding
+                     ? rs::live_coding::negotiate(config_.live_coding, message.live_coding)
+                     : rs::live_coding::Coding::Off;
+      c.s.live_coding = rs::live_coding::to_token(c.coding);
+#if SCENEWIRE_DEV_PATHS
+      if (message.has_live_coding) {
+        hello.str("live_coding", message.live_coding);
+      } else {
+        hello.null("live_coding");
+      }
+      hello.str("live_coding_chosen", c.s.live_coding);
+#endif
+      if (message.has_item_meta) {
+        // the operator's grant caps what is asked; an
+        // empty grant is a refusal (the viewer's fulls then arrive with no record before them).
+        c.s.has_item_meta = true;
+        c.s.item_meta_request = message.item_meta;
+        c.s.item_meta_grant = rs::item_meta::grant_for(config_.item_meta_grant, message.item_meta);
+        if (!c.s.item_meta_grant.empty()) {
+          c.meta_grant = std::make_shared<const rs::item_meta::Request>(c.s.item_meta_grant);
+          ++item_meta_version_;
         }
 #if SCENEWIRE_DEV_PATHS
-        hello.str("protocol", message.protocol)
-            .str("receiver_kind", message.receiver_kind)
-            .num("credit_window", message.credit_window)
-            .num("credit_window_granted", c.s.credit_window);
-        if (message.has_manifest_sha256) {
-          hello.str("manifest_sha256", message.manifest_sha256);
-        } else {
-          hello.null("manifest_sha256");
-        }
-        hello.num("presentation_backing_w", message.presentation_backing_w)
-            .num("presentation_backing_h", message.presentation_backing_h)
-            .num("presentation_css_w", message.presentation_css_w)
-            .num("presentation_css_h", message.presentation_css_h)
-            .num("dpr_milli", message.dpr_milli);
-        if (is_v9_or_later(c.version)) {
-          hello.str("texture_encodings", message.texture_encodings)
-              .str("gpu_formats", message.gpu_formats);
-        }
-        if (c.s.token_checked) {
-          hello.boolean("token_ok", c.s.token_ok);
-        } else {
-          hello.null("token_ok");
-        }
+        hello.str("item_meta", rs::item_meta::grant_json(message.item_meta))
+            .str("item_meta_grant", c.meta_grant != nullptr
+                                        ? rs::item_meta::grant_json(c.s.item_meta_grant)
+                                        : std::string("refused"));
 #endif
-        if (is_v11_or_later(c.version)) {
-          // W11t: the receiver offers, the host chooses (rs_live_coding.h negotiate).
-          c.s.has_live_coding = message.has_live_coding;
-          c.s.live_coding_offer = message.live_coding;
-          c.coding = message.has_live_coding
-                         ? rs::live_coding::negotiate(config_.live_coding, message.live_coding)
-                         : rs::live_coding::Coding::Off;
-          c.s.live_coding = rs::live_coding::to_token(c.coding);
-#if SCENEWIRE_DEV_PATHS
-          if (message.has_live_coding) {
-            hello.str("live_coding", message.live_coding);
-          } else {
-            hello.null("live_coding");
-          }
-          hello.str("live_coding_chosen", c.s.live_coding);
-#endif
-        }
-        if (message.has_item_meta) {
-          // the operator's grant caps what is asked; an
-          // empty grant is a refusal (the viewer's fulls then arrive with no record before them).
-          c.s.has_item_meta = true;
-          c.s.item_meta_request = message.item_meta;
-          c.s.item_meta_grant = rs::item_meta::grant_for(config_.item_meta_grant, message.item_meta);
-          if (!c.s.item_meta_grant.empty()) {
-            c.meta_grant = std::make_shared<const rs::item_meta::Request>(c.s.item_meta_grant);
-            ++item_meta_version_;
-          }
-#if SCENEWIRE_DEV_PATHS
-          hello.str("item_meta", rs::item_meta::grant_json(message.item_meta))
-              .str("item_meta_grant", c.meta_grant != nullptr
-                                          ? rs::item_meta::grant_json(c.s.item_meta_grant)
-                                          : std::string("refused"));
-#endif
-        }
       }
 #if SCENEWIRE_DEV_PATHS
       log_line(c, hello.take());
@@ -696,16 +641,6 @@ rs::item_meta::Request Hub::item_meta_union() const {
     }
   }
   return out;
-}
-
-bool Hub::has_connection_below_v11() const {
-  for (const auto &entry : conns_) {
-    const Conn &c = *entry.second;
-    if (c.state != State::Closed && !is_v11_or_later(c.version)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 void Hub::note_pending_age(Conn &c, std::uint64_t frame, std::uint64_t now_ns) {

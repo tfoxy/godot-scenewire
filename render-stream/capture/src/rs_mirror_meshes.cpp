@@ -301,9 +301,6 @@ std::shared_ptr<const std::vector<std::uint8_t>> mesh_body(const PayloadBytes &p
 }  // namespace
 
 void Mirror::mesh_changed(Mesh *mesh, std::uint64_t frame) {
-  if (!v11_.enabled) {
-    return;
-  }
   ++stats_.mesh_content_changes;
   // stale-dynamic: the first dynamic mesh that changes at or after the frame keeps its serial.
   const bool stale = v11_.stale_dynamic_frame != 0 && frame >= v11_.stale_dynamic_frame &&
@@ -326,7 +323,7 @@ void Mirror::mesh_changed(Mesh *mesh, std::uint64_t frame) {
 }
 
 void Mirror::classify_mesh(Mesh *mesh) {
-  const bool wanted = v11_.enabled && !mesh->dynamic &&
+  const bool wanted = !mesh->dynamic &&
                       (v11_.mesh_dynamic.mode == MeshDynamicMode::All ||
                        (v11_.mesh_dynamic.mode == MeshDynamicMode::Auto && mesh->promote));
   mesh->promote = false;
@@ -367,7 +364,7 @@ MeshEntry Mirror::wire_mesh(Mesh *mesh_ptr,
   }
   if (mesh.status == MeshStatus::Ok) {
     // W11b: a dynamic entry's surfaces also carry their bodies (render-stream-11.md).
-    const bool dynamic = v11_.enabled && mesh.dynamic && !mesh.surfaces.empty();
+    const bool dynamic = mesh.dynamic && !mesh.surfaces.empty();
     // a static surface's hash names its payload on the wire, so it
     // is always computed (once per content); a dynamic one's only when something reads it.
     const bool hashed = !dynamic || dynamic_hashes_read();
@@ -427,7 +424,7 @@ MeshEntry Mirror::wire_mesh_peek(const Mesh &mesh,
     out.custom_aabb = mesh.custom_aabb;
   }
   if (mesh.status == MeshStatus::Ok) {
-    const bool dynamic = v11_.enabled && mesh.dynamic && !mesh.surfaces.empty();
+    const bool dynamic = mesh.dynamic && !mesh.surfaces.empty();
     const bool hashed = !dynamic || dynamic_hashes_read();
     for (const MeshSurf &surface : mesh.surfaces) {
       MeshSurface wire;

@@ -25,6 +25,7 @@
 #include "rs2_codec.h"
 #include "rs2_diff.h"
 #include "rs_flipbooks.h"
+#include "rs_command_digest.h"
 #include "rs_mesh_payload.h"
 #include "rs_registry.h"
 #include "rs_mirror.h"
@@ -170,7 +171,8 @@ void test_ids_and_recycled_rid() {
             canvas(s, 2)->role == grc::rs2::CanvasRole::None && !canvas(s, 2)->attached,
         "a created canvas gets id 2 (after the root), role none, not attached");
   check(item(s, 1)->visibility_layer == 0xFFFFFFFFu && item(s, 1)->visible &&
-            item(s, 1)->modulate == grc::rs2::kWhite && item(s, 1)->content_version == 0 &&
+            item(s, 1)->modulate == grc::rs2::kWhite &&
+            item(s, 1)->content_version == grc::rs::command_list_digest({}) &&
             item(s, 1)->parent.kind == ParentKind::None,
         "a new item has the RenderingServer defaults");
 
@@ -200,9 +202,6 @@ void test_flipbook_idle_redraw() {
     const bool first_draw_after_binding = scenario == 5;
     Mirror m;
     bind_root(&m);
-    Mirror::V11Options content_versions;
-    content_versions.enabled = true;
-    m.set_v11(content_versions);
     m.canvas_item_create(100, 1);
     m.set_parent(100, kRootCanvas, 1);
     m.texture_2d_placeholder_create(200, 1);
@@ -328,9 +327,6 @@ void test_flipbook_replacement_cancels_previous_id() {
   const auto run = [](Replacement replacement, const std::string &scenario) {
     Mirror m;
     bind_root(&m);
-    Mirror::V11Options content_versions;
-    content_versions.enabled = true;
-    m.set_v11(content_versions);
     m.canvas_item_create(100, 1);
     m.set_parent(100, kRootCanvas, 1);
     m.texture_2d_placeholder_create(200, 1);
@@ -534,7 +530,9 @@ void test_content_versions() {
   m.add_rect(100, kRect, kRed, false, 1);
   Snapshot s = m.snapshot(1, 1).state;
   const auto *it = item(s, 1);
-  check(it->content_version == 2, "clear + add_rect bump content_version to 2");
+  const auto version = it->content_version;
+  check(version == grc::rs::command_list_digest(it->commands.vector()),
+        "clear and add_rect publish the digest of the new command list");
   check(it->commands.size() == 1 && it->commands[0].kind == CommandKind::AddRect &&
             it->commands[0].rect == kRect && it->commands[0].color == kRed &&
             !it->commands[0].antialiased,
@@ -543,13 +541,13 @@ void test_content_versions() {
   // A transform-only change does not touch content_version.
   m.set_transform(100, {1, 0, 0, 1, 288, 96}, 2);
   s = m.snapshot(2, 2).state;
-  check(item(s, 1)->content_version == 2, "set_transform leaves content_version alone");
+  check(item(s, 1)->content_version == version, "set_transform leaves content_version alone");
   check(item(s, 1)->xform[4] == 288.0f && item(s, 1)->xform[5] == 96.0f, "transform stored");
 
   m.clear(100, 3);
   m.add_rect(100, kRect, kGreen, true, 3);
   s = m.snapshot(3, 3).state;
-  check(item(s, 1)->content_version == 4, "a redraw bumps content_version twice more");
+  check(item(s, 1)->content_version != version, "a changed command list changes content_version");
   check(item(s, 1)->commands.size() == 1 && item(s, 1)->commands[0].color == kGreen &&
             item(s, 1)->commands[0].antialiased,
         "clear empties the commands before the new add_rect");
@@ -599,7 +597,8 @@ void test_unsupported_and_material() {
             two->commands[1].name == "canvas_item_add_line" &&
             two->commands[2].name == "canvas_item_add_circle",
         "unsupported commands keep their place in command order");
-  check(two->content_version == 4, "each add_* bumps content_version (material does not)");
+  check(two->content_version == grc::rs::command_list_digest(two->commands.vector()),
+        "content_version covers the recorded draw commands");
   check(has_material_entry(s, 2), "an unknown material RID gives an unknown-material entry");
   check(!item(s, 2)->has_material, "an unknown material RID is material: null on the wire");
 
@@ -830,13 +829,14 @@ void test_capacity() {
   s = n.snapshot(1, 1).state;
   check(s.failures.empty() && item(s, 1)->commands.size() == grc::rs2::kMaxCommandsPerItem,
         "exactly the command cap is fine");
+  const auto cap_version = item(s, 1)->content_version;
   n.add_rect(100, kRect, kGreen, false, 2);
   n.add_unsupported(100, "canvas_item_add_line", 2);
   s = n.snapshot(2, 2).state;
   check(item(s, 1)->commands.size() == grc::rs2::kMaxCommandsPerItem,
         "commands over the cap are dropped");
-  check(item(s, 1)->content_version == grc::rs2::kMaxCommandsPerItem,
-        "dropped commands do not bump content_version");
+  check(item(s, 1)->content_version == cap_version,
+        "dropped commands leave content_version unchanged");
   check(s.failures.size() == 1 && s.failures[0].reason == FailureReason::MirrorCapacity &&
             s.failures[0].detail == "commands > 1024 item=1 frame=2",
         "commands over the cap -> mirror-capacity");
@@ -1026,7 +1026,7 @@ void test_hc4a_shadow_sabotages() {
   // hc-skip-dirty: every 16th mark lost, so some item's change never reaches its entry.
   {
     Mirror m;
-    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
+    m.set_hc_shadow(true);
     m.set_hc_sabotage(true, false);
     build_hc4a_scene(&m);
     Xform moved = kRootXform;
@@ -1046,7 +1046,7 @@ void test_hc4a_shadow_sabotages() {
   // hc-stale-derived: one item keeps its stale item-level entries.
   {
     Mirror m;
-    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
+    m.set_hc_shadow(true);
     m.set_hc_sabotage(false, true);
     build_hc4a_scene(&m);
     m.snapshot(1, 1);
@@ -1060,7 +1060,7 @@ void test_hc4a_shadow_sabotages() {
   // The honest twin: the same drive with the oracle on finds nothing.
   {
     Mirror m;
-    m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
+    m.set_hc_shadow(true);
     build_hc4a_scene(&m);
     Xform moved = kRootXform;
     for (uint64_t frame = 2; frame < 6; ++frame) {
@@ -1655,7 +1655,7 @@ void test_hc4b_resource_tables() {
 void test_hc4b_skip_dirty_texture() {
   // hc-skip-dirty-texture: the first published texture marked loses its marks; the oracle sees it.
   Mirror m;
-  m.set_hc_shadow(true, grc::rs2::ProtocolVersion::V24);
+  m.set_hc_shadow(true);
   m.set_hc_sabotage_texture(true);
   bind_root(&m);
   grc::rs::PayloadPtr a_bytes;
@@ -1673,22 +1673,7 @@ void test_hc4b_skip_dirty_texture() {
 
 // render-stream-15.md "Size override" and the hint watch (the `create` source).
 void test_v15_size_override_and_hint_watch() {
-  {
-    // Below /15 (set_v15 off) the call changes nothing: no key, no version.
-    Mirror m;
-    bind_root(&m);
-    grc::rs::PayloadPtr a;
-    const auto a_copy = rgba8_copy(8, 4, fill(8, 4, 1), &a);
-    m.texture_2d_create(500, a_copy, a, 1);
-    drawing_item(&m, 100, 500, 1);
-    m.texture_set_size_override(500, 6, 4, 1);
-    const Snapshot s = m.snapshot(1, 1).state;
-    check(texture(s, 1) != nullptr && texture(s, 1)->size_override_w == 0 &&
-              texture(s, 1)->version == 1,
-          "v15 off: texture_set_size_override is ignored");
-  }
   Mirror m;
-  m.set_v15(true);
   bind_root(&m);
   grc::rs::PayloadPtr a;
   const auto a_copy = rgba8_copy(8, 4, fill(8, 4, 1), &a);
@@ -1854,7 +1839,7 @@ void test_texture_ids_versions_and_payloads() {
             i->commands[1].kind == CommandKind::AddTextureRectRegion && i->commands[1].tex == 3 &&
             i->commands[1].transpose && i->commands[1].clip_uv &&
             i->commands[2].kind == CommandKind::AddTextureRect && !i->commands[2].has_tex &&
-            i->commands[2].tile && i->content_version == 3,
+            i->commands[2].tile && i->content_version == grc::rs::command_list_digest(i->commands.vector()),
         "texture draws keep their raw arguments and name wire ids (RID() -> null)");
   check(item_entries(s).empty(), "no unsupported entry for supported textures");
 
@@ -1985,7 +1970,8 @@ void test_texture_unsupported_copies_and_filters() {
         "an unsupported-format copy is an unsupported entry with its shape and no hash");
   check(item(s, 1)->texture_filter == grc::rs2::Filter::Linear &&
             item(s, 1)->texture_repeat == grc::rs2::Repeat::Mirror &&
-            item(s, 1)->content_version == 2,
+            item(s, 1)->content_version ==
+                grc::rs::command_list_digest(item(s, 1)->commands.vector()),
         "item filter/repeat are item fields, not content");
   check(s.default_texture_filter == grc::rs2::Filter::Linear &&
             s.default_texture_repeat == grc::rs2::Repeat::Disabled,
@@ -2202,7 +2188,8 @@ void test_clear_resets_clip() {
   check(!it->clip, "set_clip(true), clear: clip is false");
   check(it->custom_rect && it->custom_rect_rect == Rect4{0, 0, 64, 48},
         "clear keeps custom_rect and its rect");
-  check(it->commands.empty() && it->content_version == 2, "clear empties and bumps as before");
+  check(it->commands.empty() && it->content_version == grc::rs::command_list_digest({}),
+        "clear publishes the empty command list and its digest");
 }
 
 void test_clear_then_reassert_clip() {
@@ -2279,7 +2266,8 @@ void test_clip_ignore_tap() {
             it->commands[1].clip_ignore && it->commands[3].kind == CommandKind::AddClipIgnore &&
             !it->commands[3].clip_ignore,
         "add_clip_ignore keeps its place between the two add_rects, with its bool, both directions");
-  check(it->content_version == 4, "each call bumps content_version like any add");
+  check(it->content_version == grc::rs::command_list_digest(it->commands.vector()),
+        "the digest includes clip-ignore commands");
   check(s.unsupported.empty(), "no item-level entry any more (D10: supported in /4)");
 
   m.set_omit_op("canvas_item_add_clip_ignore", 2);
@@ -2288,8 +2276,8 @@ void test_clip_ignore_tap() {
   const Snapshot s2 = m.snapshot(2, 2).state;
   check(item(s2, 1)->commands.size() == 5 &&
             item(s2, 1)->commands[4].kind == CommandKind::AddRect &&
-            item(s2, 1)->content_version == 5,
-        "omit-op canvas_item_add_clip_ignore drops the call: no command and no content_version bump");
+            item(s2, 1)->content_version == grc::rs::command_list_digest(item(s2, 1)->commands.vector()),
+        "omit-op leaves only the delivered commands in the list and digest");
   check(m.stats().dropped_omit_op == 1, "the drop is counted");
 
   m.set_omit_op("", 0);
@@ -2325,8 +2313,9 @@ void test_geometry_taps() {
   grc::rs::Captured c = m.snapshot(1, 1);
   const Snapshot &s = c.state;
   const auto *it = item(s, 1);
-  check(it != nullptr && it->commands.size() == 10 && it->content_version == 10,
-        "ten taps, ten commands, ten content_version bumps");
+  check(it != nullptr && it->commands.size() == 10 && it->content_version ==
+            grc::rs::command_list_digest(it->commands.vector()),
+        "ten taps produce ten commands and a digest of that list");
   if (it == nullptr || it->commands.size() != 10) return;
   const auto &c0 = it->commands[0];
   check(c0.kind == CommandKind::AddLine && c0.line_from == Point2{8, 8.5f} &&
@@ -2522,8 +2511,9 @@ void test_msdf_command_with_outline() {
   m.add_msdf_texture_rect_region(100, flipped, 500, src, kGreen, 4, 24.0f, 0.5f, 1);
   const grc::rs::Captured c = m.snapshot(1, 1);
   const auto *it = item(c.state, 1);
-  check(it != nullptr && it->commands.size() == 2 && it->content_version == 2,
-        "two msdf commands, each bumps content_version");
+  check(it != nullptr && it->commands.size() == 2 && it->content_version ==
+            grc::rs::command_list_digest(it->commands.vector()),
+        "both MSDF commands contribute to the digest");
   if (it == nullptr || it->commands.size() != 2) return;
   const auto &a = it->commands[0];
   const auto &b = it->commands[1];
@@ -2590,10 +2580,11 @@ void test_msdf_omit_op() {
   m.set_parent(100, kRootCanvas, 1);
   m.set_omit_op("canvas_item_add_msdf_texture_rect_region", 2);
   m.add_msdf_texture_rect_region(100, kRect, 500, kRect, kRed, 0, 24.0f, 1.0f, 1);
+  const auto version = item(m.snapshot(1, 1).state, 1)->content_version;
   const uint64_t e = m.epoch();
   m.add_msdf_texture_rect_region(100, kRect, 500, kRect, kRed, 0, 24.0f, 1.0f, 2);
   const Snapshot s = m.snapshot(1, 2).state;
-  check(item(s, 1)->commands.size() == 1 && item(s, 1)->content_version == 1 && m.epoch() == e,
+  check(item(s, 1)->commands.size() == 1 && item(s, 1)->content_version == version && m.epoch() == e,
         "omit-op drops the msdf draw from its frame on: no command, no bump, no epoch");
   check(m.stats().dropped_omit_op == 1, "the dropped msdf draw is counted");
 }
@@ -2646,15 +2637,16 @@ void test_attach_skeleton_tap() {
   m.canvas_item_create(100, 1);
   m.set_parent(100, kRootCanvas, 1);
   m.add_rect(100, kRect, kGreen, false, 1);
+  const auto version = item(m.snapshot(1, 1).state, 1)->content_version;
   m.attach_skeleton(100, 0, 1);  // RID(): free, no state change
   Snapshot s = m.snapshot(1, 1).state;
   check(!has_skeleton_entry(s, 1), "a null skeleton gives no unsupported-state entry");
-  check(item(s, 1)->content_version == 1, "attach_skeleton never bumps content_version");
+  check(item(s, 1)->content_version == version, "the null skeleton leaves content_version unchanged");
 
   m.attach_skeleton(100, 0x55, 2);
   s = m.snapshot(2, 2).state;
   check(has_skeleton_entry(s, 1), "a non-null skeleton gives an unsupported-state entry");
-  check(item(s, 1)->content_version == 1, "still no content_version bump");
+  check(item(s, 1)->content_version == version, "the unsupported skeleton leaves content_version unchanged");
   check(s.unsupported.size() == 1 && s.unsupported[0].op == "canvas_item_attach_skeleton" &&
             s.unsupported[0].reason == UnsupportedReason::UnsupportedState,
         "one item-level entry, reason unsupported-state");
@@ -3310,7 +3302,8 @@ void test_material_tables_lifecycle() {
             mat->params[0].floats == std::vector<double>{1.0},
         "material: version 1 + 3 params + set_shader = 5, params sorted by name, typed values");
   const auto *it = item(s, 1);
-  check(it != nullptr && it->has_material && it->material == 1 && it->content_version == 1,
+  check(it != nullptr && it->has_material && it->material == 1 &&
+            it->content_version == grc::rs::command_list_digest(it->commands.vector()),
         "the item names material 1; setting a material does not redraw (D9)");
   check(s.unsupported.empty(), "a supported material gives no unsupported entry (/5)");
 
@@ -3465,7 +3458,7 @@ void test_material_unresolved_shader_defaults() {
   for (bool adopted : {false, true}) {
     Mirror m;
     bind_root(&m);
-    m.set_hc_shadow(true, ProtocolVersion::V24);
+    m.set_hc_shadow(true);
     m.set_recover(true, true, true);
     // The adopter stages missing texture RIDs before binding defaults; these are scheduling
     // dependencies, rather than the owner-deduplicated diagnostic refusal notes.
@@ -3564,10 +3557,9 @@ void test_material_unresolved_default() {
   using namespace grc::rs2;
   Mirror m;
   bind_root(&m);
-  m.set_hc_shadow(true, ProtocolVersion::V24);
+  m.set_hc_shadow(true);
   Mirror::ParticlesOptions options;
   options.enabled = true;
-  options.param_arrays = true;
   m.set_particles(options);
   m.shader_create_from_code(0x800, shader_input(kTint), 1);
   m.material_create_from_shader(0x700, 0x800, 1);
@@ -3643,7 +3635,7 @@ void test_material_items_and_derived_entries() {
             four->instance_params.size() == 2 && four->instance_params[0].name == "inst_color" &&
             four->instance_params[1].name == "unset" &&
             four->instance_params[1].type == grc::rs2::VariantType::Nil &&
-            four->content_version == 0,
+            four->content_version == grc::rs::command_list_digest({}),
         "instance params: supported ones carried sorted, NIL kept as nil, a param-type entry");
   check(s.unsupported.size() == 4, "exactly four item-level entries");
   // The child stops inheriting: its entry leaves.
@@ -3879,10 +3871,10 @@ void test_backbuffer_state() {
   check(item(s, 1)->canvas_group.mode == grc::rs2::CanvasGroupMode::Transparent &&
             item(s, 1)->canvas_group.clear_margin == 10.0f && item(s, 1)->canvas_group.fit_empty &&
             item(s, 1)->canvas_group.fit_margin == 10.0f && item(s, 1)->canvas_group.blur_mipmaps &&
-            item(s, 1)->content_version == 0,
+            item(s, 1)->content_version == grc::rs::command_list_digest({}),
         "set_canvas_group_mode: the whole state, content_version untouched");
   check(item(s, 2)->copy_to_backbuffer && item(s, 2)->copy_to_backbuffer_rect[2] == 200.0f &&
-            item(s, 2)->content_version == 0,
+            item(s, 2)->content_version == grc::rs::command_list_digest({}),
         "set_copy_to_backbuffer: enabled with its rect, content_version untouched");
   m.set_canvas_group_mode(100, 4, 1.0f, false, 1.0f, false, 2);
   m.set_canvas_group_mode(100, -1, 1.0f, false, 1.0f, false, 2);
@@ -3892,8 +3884,9 @@ void test_backbuffer_state() {
   check(item(s, 1)->canvas_group.mode == grc::rs2::CanvasGroupMode::Transparent &&
             item(s, 1)->canvas_group.fit_margin == 10.0f,
         "an out-of-range mode changes nothing; canvas_item_clear keeps the group");
-  check(item(s, 2)->copy_to_backbuffer && item(s, 1)->content_version == 1,
-        "canvas_item_clear keeps the copy (and bumps content_version as always)");
+  check(item(s, 2)->copy_to_backbuffer &&
+            item(s, 1)->content_version == grc::rs::command_list_digest({}),
+        "canvas_item_clear keeps the copy and the already empty command digest");
   m.set_canvas_group_mode(100, 1, 5.0f, false, 0.0f, false, 3);
   s = m.snapshot(3, 3).state;
   check(item(s, 1)->canvas_group.mode == grc::rs2::CanvasGroupMode::ClipOnly &&
@@ -3930,7 +3923,6 @@ void test_backbuffer_state() {
 grc::rs::Mirror::V11Options v11_options(grc::rs2::MeshDynamicMode mode, int frames = 4,
                                         uint64_t max_bytes = 65536) {
   grc::rs::Mirror::V11Options o;
-  o.enabled = true;
   o.mesh_dynamic.mode = mode;
   o.mesh_dynamic.frames = frames;
   o.mesh_dynamic.max_bytes = max_bytes;
@@ -4188,17 +4180,6 @@ void test_v11_mesh_modes() {
     check(!mesh(m.snapshot(1, 3).state, 1)->dynamic, "a mesh over max_bytes stays static");
   }
   {
-    Mirror m;  // V11Options off: the snapshot is /10's
-    bind_root(&m);
-    m.mesh_create(0x500, 1);
-    m.mesh_add_surface(0x500, mesh_input(0), 1);
-    update_vertices(&m, 0x500, 1, 2);
-    update_vertices(&m, 0x500, 2, 3);
-    const grc::rs2::MeshEntry *e = mesh(m.snapshot(1, 3).state, 1);
-    check(!e->dynamic && e->content_serial == 0 && e->surfaces[0].body == nullptr,
-          "disabled: no dynamic flag, serial or body");
-  }
-  {
     Mirror m;  // stale-dynamic: the first dynamic mesh changing from frame 6 keeps its serial
     bind_root(&m);
     grc::rs::Mirror::V11Options o = v11_options(MeshDynamicMode::All);
@@ -4262,12 +4243,11 @@ void test_v11_stable_content_version() {
   const uint64_t a = item(churn.snapshot(1, 1).state, 1)->content_version;
   draw(&churn, kRed, 2);
   check(item(churn.snapshot(2, 2).state, 1)->content_version == a + 2,
-        "cv-churn: the counter moves on every re-record, as below /11");
+        "cv-churn: the counter moves on every re-record");
 }
 
-// the mirror's command lists are shared with its snapshots; a /11
-// identical re-record publishes the published list again with no digest; any other change, and
-// every re-record below /11, publishes the new list.
+// The mirror shares command lists with its snapshots. An identical re-record reuses the
+// published list without hashing it again.
 void test_hc2_shared_command_lists() {
   using grc::rs2::MeshDynamicMode;
   const auto draw = [](Mirror *m, const grc::rs2::Color4 &color, uint64_t frame) {
@@ -4275,7 +4255,7 @@ void test_hc2_shared_command_lists() {
     m->add_rect(100, kRect, color, false, frame);
   };
   {
-    Mirror m;  // below /11
+    Mirror m;
     bind_root(&m);
     m.canvas_item_create(100, 1);
     draw(&m, kRed, 1);
@@ -4292,14 +4272,11 @@ void test_hc2_shared_command_lists() {
     draw(&m, kRed, 4);
     const Snapshot s4 = m.snapshot(4, 4).state;
     check(item(s4, 1)->commands.size() == 1 && item(s3, 1)->commands.size() == 2 &&
-              !item(s4, 1)->commands.shares(item(s1, 1)->commands) &&
-              item(s4, 1)->content_version != item(s1, 1)->content_version,
-          "below /11 an identical re-record is still a change (the counter is the wire's)");
-    check(m.stats().cv_digests == 0 && m.stats().cv_rerecords_kept == 0,
-          "below /11 no digest is made");
+              item(s4, 1)->content_version == item(s1, 1)->content_version,
+          "restoring a command list preserves the prior snapshot and recovers the original digest");
   }
   {
-    Mirror m;  // /11
+    Mirror m;
     bind_root(&m);
     m.set_v11(v11_options(MeshDynamicMode::Auto));
     m.canvas_item_create(100, 1);
@@ -4406,7 +4383,6 @@ void test_multimesh_shadow_and_versions() {
             std::all_of(e->buffer->begin(), e->buffer->end(), [](float v) { return v == 0.0f; }),
         "allocate: a zero buffer of instances x stride (2 x 16)");
   const uint64_t serial1 = e != nullptr ? e->buffer_serial : 0;
-  check(c1.state.multimesh_commands, "a snapshot with an add_multimesh is flagged for lowering");
 
   const std::vector<float> zeros(32, 0.0f);
   auto r = m.multimesh_set_buffer(0x700, zeros.data(), zeros.size(), 2);
@@ -4601,8 +4577,7 @@ void test_multimesh_publication_and_free() {
         "the free's note");
   m.clear(100, 5);
   grc::rs::Captured c5 = m.snapshot(5, 5);
-  check(c5.state.multimeshes.empty() && m.stats().live_multimeshes == 1 &&
-            !c5.state.multimesh_commands,
+  check(c5.state.multimeshes.empty() && m.stats().live_multimeshes == 1,
         "unnamed, the tombstone leaves (the never-drawn multimesh stays in the mirror)");
   m.free_rid(0x701, 6);
   notes = m.take_multimesh_states();
@@ -4699,7 +4674,6 @@ grc::rs::Mirror::ParticlesOptions pt_options(uint64_t drop_restart = 0) {
   o.enabled = true;
   o.state_notes = true;
   o.drop_restart_frame = drop_restart;
-  o.param_arrays = true;
   return o;
 }
 
@@ -4882,7 +4856,6 @@ void test_particles_defaults_and_versions() {
             (*e->floats)[15] == 8.0f && (*e->floats)[16] == 1.0f && (*e->floats)[20] == 1.0f &&
             (*e->floats)[24] == 1.0f,
         "default floats: ratios 1, collision_base_size 0.01, AABB (-4,-4,-4,8,8,8), identity transform");
-  check(s1.particles_commands, "a snapshot with an add_particles is flagged for lowering");
   auto r = m.particles_call(0x900, PtOp::SetAmount, pt_i(8), 2);
   check(r.known && r.accepted && r.changed && r.version == 3, "set_amount 8: version 3");
   r = m.particles_call(0x900, PtOp::SetAmount, pt_i(8), 2);
@@ -5069,7 +5042,7 @@ void test_particles_builtin_and_array() {
   off.particles_create(0x900, 1);
   off.add_particles(100, 0x900, 0, 1);
   Snapshot o = off.snapshot(1, 1).state;
-  check(o.particles.empty() && !o.particles_commands && item(o, 1)->commands.size() == 1 &&
+  check(o.particles.empty() && item(o, 1)->commands.size() == 1 &&
             item(o, 1)->commands[0].kind == CommandKind::Unsupported,
         "disabled: no table, the command is unsupported-op");
 }

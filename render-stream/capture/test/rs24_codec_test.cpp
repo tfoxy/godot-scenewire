@@ -529,7 +529,6 @@ UnsupportedRef mm_ref(std::uint32_t item, UnsupportedReason reason) {
 // make_golden.py's buffers change (multimesh 1 at 18 and 19; multimesh 2 never).
 void add_multimesh_states(Snapshot *state, int n) {
   Snapshot &s = *state;
-  s.multimesh_commands = true;
   MultimeshEntry mm1 = multimesh(1, 4, 3, true, true, mm1_buffer(17, 3), 1);
   mm1.has_mesh = true;
   mm1.mesh = 1;
@@ -764,13 +763,6 @@ ShaderEntry ppm_shader() {
   s.ppm.emission_shape = 3;   // box
   s.ppm.textures = 1u << 8;   // PARAM_SCALE
   s.ppm.color_ramp = true;
-  // What /11 saw before PM5 (render-stream-12.md "Effect"): unsupported/shader-mode.
-  ShaderEntry below = s;
-  below.has_ppm = false;
-  below.status = ShaderStatus::Unsupported;
-  below.has_reason = true;
-  below.reason = ShaderReason::ShaderMode;
-  s.below_v12 = std::make_shared<const ShaderEntry>(below);
   return s;
 }
 
@@ -830,9 +822,6 @@ std::shared_ptr<const EmitTail> golden_tail() {
   return tail;
 }
 
-// The digest content_version stands in for (the golden carries small integers): the /11 view of
-// items 18 and 19 must keep its own content versions, which make_golden.py's as_v11() recording
-// never exercises, so the golden test sets no below_v12 and the lowering test sets its own.
 Snapshot scene_state(int n) {
   Snapshot s = dynamic_state(n <= 21 ? n : 21);
   s.version = ProtocolVersion::V24;
@@ -842,7 +831,6 @@ Snapshot scene_state(int n) {
     return s;
   }
   // 22: shader 2, material 2, emitters 1 and 2, items 18 and 19.
-  s.particles_commands = true;
   s.shaders.push_back(ppm_shader());
   s.materials.push_back(ppm_material());
   ParticlesEntry e1;
@@ -1111,7 +1099,6 @@ Snapshot predict_state(int s) {
     st.multimeshes.push_back(multimesh(2, static_cast<std::uint64_t>(s), 1, false, false,
                                        mm2_buffer(s, 1), static_cast<std::uint64_t>(s)));
   }
-  st.multimesh_commands = true;
   ItemState item = bb_item(1, ParentRef{ParentKind::Canvas, 1}, {}, 0.0f, 0, commands);
   item.content_version = s < 8 ? 1 : 2;
   st.items.push_back(item);

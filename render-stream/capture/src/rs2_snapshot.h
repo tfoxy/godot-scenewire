@@ -49,230 +49,16 @@ namespace rs2 {
 
 // ----------------------------------------------------------------------------------- constants
 
-// "GRS2\r\n\x1a\n". A different byte 3 is a different major version.
-inline constexpr std::array<std::uint8_t, 8> kMagic = {0x47, 0x52, 0x53, 0x32,
-                                                       0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocol = "render-stream/2";
 inline constexpr const char *kPublication = "snapshot-or-patch";
 inline constexpr const char *kPayloadSchema = "render-stream-texture/1";
 
-// render-stream/3 (G4e1, render-stream-3.md): /2 plus one draw command
-// (AddMsdfTextureRectRegion) and one host sabotage kind (PerturbGlyph). Rather than fork this
-// whole module the way rs1 forked from rs0, /3 is implemented AS a protocol-version switch on
-// Session (Session::version) inside the same rs2_* modules (renaming files
-// is not part of this contract). encode_session() picks the magic/protocol string from
-// Session::version; everything else -- the new CommandKind and SabotageKind values -- is always
-// representable, since a /2 session simply never uses them.
-inline constexpr std::array<std::uint8_t, 8> kMagicV3 = {0x47, 0x52, 0x53, 0x33,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV3 = "render-stream/3";
-
-// render-stream/4 (G5w, render-stream-4.md): /3 plus eleven new draw/state commands, a mesh
-// table, a new `i32` block (`cmd_i32`), a new `mesh_f32` transaction block and a new mesh payload
-// format (`render-stream-mesh/1`). As with /3, /4 is a protocol-version
-// switch on Session, not a fork.
-inline constexpr std::array<std::uint8_t, 8> kMagicV4 = {0x47, 0x52, 0x53, 0x34,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV4 = "render-stream/4";
 inline constexpr const char *kMeshPayloadSchema = "render-stream-mesh/1";
-
-// render-stream/5 (G55w, render-stream-5.md): /4 plus a shader table, a material table, canvas
-// modulate, item material/use_parent_material/instance_params and a new `f64` block
-// (`param_f64`). As with /3 and /4, /5 is a protocol-version switch on
-// Session, not a fork: the capture and the receiver keep speaking /4 until G55d.
-inline constexpr std::array<std::uint8_t, 8> kMagicV5 = {0x47, 0x52, 0x53, 0x35,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV5 = "render-stream/5";
 inline constexpr const char *kShaderPayloadSchema = "render-stream-shader/1";
 
-// render-stream/6 (render-stream-6.md): a session-and-canvas delta on /5:
-// presentation stretch declarations (`presentation_size`, `font_oversampling`, `snap_2d`),
-// a new session key `publication`, canvas `layer`/`sublayer`, and five new session-level
-// unsupported reasons. Transactions, blocks, items, commands, payloads, HTTP and control messages
-// are byte-identical to /5 apart from the magic/protocol/subprotocol strings. As with /3 to /5
-// (memory: g4e1-rs3-version-switch-pattern), /6 is a protocol-version switch on Session, not a
-// fork: the capture and the receiver keep speaking /5 until G6b.
-inline constexpr std::array<std::uint8_t, 8> kMagicV6 = {0x47, 0x52, 0x53, 0x36,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV6 = "render-stream/6";
-
-// render-stream/7 (render-stream-7.md): a live-transport delta on /6:
-// the hello gains receiver_kind/credit_window/token/manifest_sha256/presentation geometry, the
-// session's new top-level `publication` key gains `credit_window`, `error.reason` gains
-// `unauthorized`, and HTTP gains CORS. Records, transactions, payloads and HTTP routes are
-// byte-identical to /6 apart from the magic/protocol/subprotocol strings. As with /3 to /6
-// (memory: g4e1-rs3-version-switch-pattern), /7 is a protocol-version switch on Session, not a
-// fork: the capture and the receiver keep speaking /6 until G7n.
-inline constexpr std::array<std::uint8_t, 8> kMagicV7 = {0x47, 0x52, 0x53, 0x37,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV7 = "render-stream/7";
-
-// render-stream/8: /7 plus the late-join and
-// compressed-texture wire delta: the session keys `adoption` and `resources.decode`, "adopted"
-// origins in the texture/mesh/shader/material tables, `adopted_content` on texture and mesh
-// entries, `source_format` on texture entries, the eight float payload formats and seven sabotage
-// kinds. As with /3 to /7 it is a protocol-version switch on Session, not a fork, and it is
-// opt-in: file sinks and the live listener speak it only when asked (GRC_STREAM_VERSION=8, a
-// gate 8 policy, or a client offering render-stream.8).
-inline constexpr std::array<std::uint8_t, 8> kMagicV8 = {0x47, 0x52, 0x53, 0x38,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV8 = "render-stream/8";
-
-// render-stream/9 (render-stream-9.md): /8 plus the
-// texture-delivery wire delta: the session key `resources.texture_delivery`, texture-entry
-// `variants`, `block` GRT1 payloads and `render-stream-texture/ktx2` payloads (as variants only),
-// the texture reason `delivery-pending`, and the hello keys `texture_encodings` / `gpu_formats`.
-// Same version-switch pattern as /3 to /8, and opt-in: file sinks speak it only with
-// GRC_STREAM_VERSION=9, the live listener offers `render-stream.9` only then, and no receiver's
-// hello offers it yet.
-inline constexpr std::array<std::uint8_t, 8> kMagicV9 = {0x47, 0x52, 0x53, 0x39,
-                                                          0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV9 = "render-stream/9";
-
-// render-stream/10 (CG1, render-stream-10.md): /9 plus the back-buffer item state: the item keys
-// `canvas_group` and `copy_to_backbuffer` (right after instance_params), the seventh transaction
-// block `backbuffer_f32`, and features.unobserved losing the two setters when they are hooked.
-// Byte 3 of the magic is the version as one uppercase hex digit from /10 on ("GRSA"). Opt-in like
-// /8 and /9: file sinks speak it only with GRC_STREAM_VERSION=10, which also installs the two
-// conditional hooks, and the live listener offers `render-stream.10` only then.
-inline constexpr std::array<std::uint8_t, 8> kMagicV10 = {0x47, 0x52, 0x53, 0x41,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV10 = "render-stream/10";
-
-// render-stream/11 (W11a, render-stream-11.md): /10 plus the carried-set rules (records are a
-// function of a transaction's base and target, rs2_diff.h records_before()), dynamic mesh surfaces
-// (the mesh entry key `u8`, a null surface `hash`, the eighth block `mesh_u8`), the ninth block
-// `mm_f32` (empty until PM1), the session key resources.mesh_dynamic and a patched `unsupported`
-// (null in a patch means "as the base"). Magic "GRSB".
-inline constexpr std::array<std::uint8_t, 8> kMagicV11 = {0x47, 0x52, 0x53, 0x42,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV11 = "render-stream/11";
-
-// render-stream/12 (PM5, render-stream-12.md): /11 plus the particles table (`particles`,
-// `removed_particles`), the transaction key `particle_emits`, the add_particles command, the
-// optional tenth block `pt_f32` (present only when it holds a float) and the shader builtin
-// `particle_process_material`. Magic "GRSC". Opt-in like /8 to /11 (GRC_STREAM_VERSION=12).
-inline constexpr std::array<std::uint8_t, 8> kMagicV12 = {0x47, 0x52, 0x53, 0x43,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV12 = "render-stream/12";
-
-// render-stream/13 (W13a, render-stream-13.md "As built (W13a): the wire"): /12 plus the magic
-// "GRSD", the transaction key `predict_check` and the predicted blocks mesh_u8, mesh_f32 and mm_f32
-// (rs13_predict.h). encode_transaction() at V13 writes the /12 form; rs13::encode_transaction()
-// predicts it. Every "/12 or later" cascade includes V13.
-inline constexpr std::array<std::uint8_t, 8> kMagicV13 = {0x47, 0x52, 0x53, 0x44,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV13 = "render-stream/13";
-
-// render-stream/14 (ID3, render-stream-14.md): /13 plus item_meta v2 (the `instance_id` and
-// `mouse_filter` columns, re-stamped rows). Every record but `item_meta` is /13's byte for byte,
-// apart from the magic "GRSE" and the protocol strings, so every "/13 or later" cascade includes
-// V14. Offered only to a viewer that asks for a v2 field (or a GRC_STREAM_VERSION=14 file sink).
-inline constexpr std::array<std::uint8_t, 8> kMagicV14 = {0x47, 0x52, 0x53, 0x45,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV14 = "render-stream/14";
-
-// render-stream/15 (render-stream-15.md): /14 plus the `resource_hint` / `resource_unhint` records
-// and a texture entry's optional `size_override`. A /15 transaction with no override is /14's byte
-// for byte, apart from the magic "GRSF" and the protocol strings, so every "/13 or later" cascade
-// includes V15. Spoken only under GRC_STREAM_VERSION=15.
-inline constexpr std::array<std::uint8_t, 8> kMagicV15 = {0x47, 0x52, 0x53, 0x46,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV15 = "render-stream/15";
-
-// render-stream/16 (render-stream-16.md): /15 plus the session's `viewports` key, the viewport
-// table (`removed_viewports`, `viewports`, the `viewport_f32` block) and the `viewport` / `proxy`
-// texture kinds. A /16 transaction with none of those is /15's byte for byte, so every "/15 or
-// later" cascade includes V16. Spoken only under GRC_STREAM_VERSION=16.
-inline constexpr std::array<std::uint8_t, 8> kMagicV16 = {0x47, 0x52, 0x53, 0x47,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV16 = "render-stream/16";
-
-inline constexpr std::array<std::uint8_t, 8> kMagicV17 = {0x47, 0x52, 0x53, 0x48,
-                                                           0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV17 = "render-stream/17";
-
-// /18 widens only the live credit window; every /17 feature remains available.
-inline constexpr std::array<std::uint8_t, 8> kMagicV18 = {0x47, 0x52, 0x53, 0x49,
-                                                       0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV18 = "render-stream/18";
-
-inline constexpr std::array<std::uint8_t, 8> kMagicV19 = {0x47, 0x52, 0x53, 0x4A,
-                                                       0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV19 = "render-stream/19";
-
-inline constexpr std::array<std::uint8_t, 8> kMagicV20 = {0x47, 0x52, 0x53, 0x4B,
-                                                       0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV20 = "render-stream/20";
-
-inline constexpr std::array<std::uint8_t, 8> kMagicV21 = {0x47, 0x52, 0x53, 0x4C, 0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV21 = "render-stream/21";
-
-inline constexpr std::array<std::uint8_t, 8> kMagicV22 = {0x47, 0x52, 0x53, 0x4D, 0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV22 = "render-stream/22";
-inline constexpr std::array<std::uint8_t, 8> kMagicV23 = {0x47, 0x52, 0x53, 0x4E, 0x0D, 0x0A, 0x1A, 0x0A};
-inline constexpr const char *kProtocolV23 = "render-stream/23";
 inline constexpr std::array<std::uint8_t, 8> kMagicV24 = {0x47, 0x52, 0x53, 0x4F, 0x0D, 0x0A, 0x1A, 0x0A};
 inline constexpr const char *kProtocolV24 = "render-stream/24";
 
-enum class ProtocolVersion : std::uint8_t {
-  V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24
-};
-
-// True for /7 to /11, the versions whose live transport is the /7 one (token hello, credit
-// window, CORS). /8 is /7 plus render-stream-8.md's list, /9 is /8 plus render-stream-9.md's and
-// /10 is /9 plus render-stream-10.md's, so every "V7" cascade means "V7 or later".
-inline constexpr bool is_v7_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V7;
-}
-
-// True for /8 to /11: the versions that carry render-stream-8.md's keys.
-inline constexpr bool is_v8_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V8;
-}
-
-// True for /9 to /11: the versions that carry render-stream-9.md's keys.
-inline constexpr bool is_v9_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V9;
-}
-
-// True for /10 and /11: the versions that carry render-stream-10.md's keys.
-inline constexpr bool is_v10_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V10;
-}
-
-// True for /11 and /12: the versions that carry render-stream-11.md's keys (PM5: every "/11"
-// cascade means "/11 or later").
-inline constexpr bool is_v11_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V11;
-}
-
-// True for /12: the versions that carry render-stream-12.md's keys.
-inline constexpr bool is_v12_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V12;
-}
-
-// ID3: /13 to /16, the versions whose transactions are predicted (rs13_predict.h) and whose
-// hello may carry `item_meta`.
-inline constexpr bool is_v13_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V13;
-}
-
-// /14 to /16: the versions whose item_meta may carry the v2 fields (render-stream-14.md).
-inline constexpr bool is_v14_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V14;
-}
-
-// /15 and /16: the versions that carry render-stream-15.md's keys (`size_override`).
-inline constexpr bool is_v15_or_later(ProtocolVersion v) {
-  return v >= ProtocolVersion::V15;
-}
-
-// /16 or later (render-stream-16.md): the viewport table, `viewport_f32` and the two texture kinds.
-inline constexpr bool is_v16(ProtocolVersion v) { return v >= ProtocolVersion::V16; }
-
-inline constexpr bool is_v17_or_later(ProtocolVersion v) { return v >= ProtocolVersion::V17; }
-inline constexpr bool is_v18_or_later(ProtocolVersion v) { return v >= ProtocolVersion::V18; }
+enum class ProtocolVersion : std::uint8_t { V24 };
 
 // Floats per entry in the transaction blocks (render-stream-2.md "Transaction record"). Item and
 // canvas float layouts are unchanged from /1; texture entries carry no floats at all.
@@ -1156,9 +942,7 @@ struct PreviewGrant {
 using PreviewRegion = std::optional<std::array<std::uint32_t, 4>>;
 
 struct Session {
-  // Which wire format encode_session()/encode_transaction() produce (render-stream-3.md
-  // "render-stream/3"). Defaults to V2.
-  ProtocolVersion version = ProtocolVersion::V2;
+  ProtocolVersion version = ProtocolVersion::V24;
   bool client_tweens = false;  // Live hello grant only; ordinary file sinks leave it off.
   std::optional<PreviewGrant> loading_previews;  // /21 live hello grant only.
   bool client_flipbooks = false;  // Live hello grant only.
@@ -1752,10 +1536,6 @@ struct ShaderEntry {
   BuiltinParticleProcessMaterial ppm;
   std::vector<ShaderUse> uses;                      // sorted ascending by wire spelling (As built)
   std::vector<DefaultTextureRef> default_textures;  // sorted by (name, index)
-  // PM5: never encoded. The entry a connection below /12 sees when it differs from this one (a
-  // resolved particle_process_material builtin is /11's `unsupported`/`shader-mode`), null when
-  // it does not differ. rs2_diff.h lower_particles() substitutes it.
-  std::shared_ptr<const ShaderEntry> below_v12;
 };
 
 // --- new at /5: the material table (render-stream-5.md "Material table") ----------------------
@@ -1772,9 +1552,6 @@ struct MaterialEntry {
   bool has_shader = false;
   std::uint32_t shader = 0;
   SharedVector<Param> params;  // sorted by name (byte order); shared, P3-CAP
-  // PM5: never encoded. The entry a connection below /12 sees when it differs (a parameter /12
-  // carries that older versions refuse as `param-type`: a plain Array), null when it does not.
-  std::shared_ptr<const MaterialEntry> below_v12;
 };
 
 // render-stream-10.md "Item": canvas_item_set_canvas_group_mode's state. Disabled is the RS's
@@ -1845,17 +1622,6 @@ struct ItemState {
   // state, never content_version; kept by canvas_item_clear. Encoded at /11 only, and only when
   // true ("use_identity_transform": true after copy_to_backbuffer; absent when false).
   bool use_identity_transform = false;
-  // PM1 (render-stream-11.md "As built (PM1)" rule 7): never encoded. The content_version a
-  // connection below /11 sees, when it differs from `content_version` (0: it does not): the digest
-  // of the command list as it is lowered there (add_multimesh as /10's `unsupported-op` command),
-  // so a /10 viewer of a /11 host gets the versions it got before PM1. rs2_diff.h
-  // lower_multimesh() substitutes it.
-  std::uint64_t content_version_below_v11 = 0;
-  // PM5 (render-stream-12.md "The command"): likewise the content_version a /11 connection sees
-  // (add_particles lowered to /11's `unsupported-op` command), 0 when it does not differ. When the
-  // list also holds multimesh commands, content_version_below_v11 is the digest of the list with
-  // both lowered.
-  std::uint64_t content_version_below_v12 = 0;
 };
 
 struct CanvasState {
@@ -2226,11 +1992,7 @@ struct UnknownItems {
 
 // The mirror's complete captured state for one frame.
 struct Snapshot {
-  // Which wire format make_full()/make_patch() (rs2_diff.cpp) produce from this Snapshot, exactly
-  // mirroring Transaction::version's reasoning: V2 and V3 are byte-identical here, so this only
-  // ever needs to distinguish V4 (meshes) and V5 (shaders/materials) from everything before them.
-  // Defaults to V2.
-  ProtocolVersion version = ProtocolVersion::V2;
+  ProtocolVersion version = ProtocolVersion::V24;
   std::uint64_t seq = 0;
   std::uint64_t frame = 0;
   std::vector<Failure> failures;
@@ -2255,17 +2017,9 @@ struct Snapshot {
   // PM1 (render-stream-11.md "As built (PM1)" rule 9): the multimeshes an add_multimesh command
   // of this state names, sorted by id ascending. Encoded at /11 only.
   std::vector<MultimeshEntry> multimeshes;
-  // PM1: true when some item's commands hold an add_multimesh or an `unknown-multimesh`
-  // unsupported command, so a connection below /11 must lower them (rs2_diff.h lower_multimesh);
-  // false keeps every older transaction a plain copy, as before PM1.
-  bool multimesh_commands = false;
   // PM5 (render-stream-12.md "Publication"): the emitters an add_particles of this state names, or
   // a published entry names as its subemitter, sorted by id ascending. Encoded at /12 only.
   std::vector<ParticlesEntry> particles;
-  // PM5: true when some item's commands hold an add_particles or an `unknown-particles`
-  // unsupported command, or a shader/material holds a /12-only form (below_v12), so a connection
-  // below /12 must lower this snapshot (rs2_diff.h lower_particles).
-  bool particles_commands = false;
   // PM5: the emit log's tail as of this frame (null: no emit yet). make_full() lists the chunk of
   // this frame, make_patch() the chunks in (base.frame, frame].
   std::shared_ptr<const EmitTail> emit_tail;
@@ -2287,14 +2041,7 @@ struct ItemEntry {
 // complete, never patched (render-stream-2.md "Transaction record": "Both are present in full and
 // in patch transactions").
 struct Transaction {
-  // Which wire format encode_transaction() produces (render-stream-5.md): V2 and V3 transactions
-  // are byte-identical in shape (/3 added only a command kind and a sabotage kind, never touching
-  // the transaction's own keys or blocks), so this only ever needs to distinguish V4 (the mesh
-  // table, removed_meshes, cmd_i32, mesh_f32) and V5 (shader/material tables, removed_shaders,
-  // removed_materials, param_f64, item material/use_parent_material/instance_params, canvas
-  // modulate) from everything before them. Defaults to V2, so every existing /2 and /3 caller
-  // that never sets this field is unaffected.
-  ProtocolVersion version = ProtocolVersion::V2;
+  ProtocolVersion version = ProtocolVersion::V24;
   std::uint64_t seq = 0;
   std::uint64_t frame = 0;
   std::optional<std::uint64_t> t_us;  // Only on a granted /17 connection.
@@ -2382,7 +2129,7 @@ inline const char *to_wire(HintCause c) {
 // A `resource_hint` record: the `ok` image entry's shape fields for `hash` (kind is always
 // `texture`), its resource path while pristine, the cause and the priority.
 struct ResourceHint {
-  ProtocolVersion wire_version = ProtocolVersion::V15;
+  ProtocolVersion wire_version = ProtocolVersion::V24;
   std::string hash;  // 64 lowercase hex
   std::string format;
   bool has_source_format = false;  // false -> "source_format": null

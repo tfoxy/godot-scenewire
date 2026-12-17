@@ -1,6 +1,6 @@
 // The headless CanvasTexture shim.
-// GRC_HEADLESS_CANVAS_TEXTURE=synthesize, or unset/`auto` on a headless host at
-// render-stream/12+ (HSD, headless_defaults_apply below). `off` or empty, or `auto` below /12, keeps
+// GRC_HEADLESS_CANVAS_TEXTURE=synthesize, or unset/`auto` on a headless host,
+// enables the shim (see headless_defaults_apply). `off` or empty keeps
 // the typed refusal (canvas-texture-headless) and leaves this module inert.
 //
 // A headless host runs the dummy rasterizer, whose canvas_texture_allocate() returns RID()
@@ -41,16 +41,9 @@ enum class CanvasTextureShimMode { Off, Synthesize };
 bool parse_canvas_texture_shim_mode(const char *value, CanvasTextureShimMode *out,
                                     std::string *error);
 
-// HSD (render-stream-12.md "Headless defaults (HSD)"): the default of the three headless
-// compensations -- this shim, the particles RID shim and the pre-draw pump -- when their variable
-// is unset or `auto`. They default ON exactly for a `headless` display server whose stream is
-// render-stream/12 or later (GRC_STREAM_VERSION, a plain decimal); everything else (a rendered
-// host, an older stream, an unparsable version) defaults off, so a rendered host's wire and every
-// pre-/12 headless recording are unchanged. A headless seat without them streams no
-// CanvasTexture draw (every spine), no GPU-particles emitter, no CPUParticles2D buffer and no
-// AnimatedTexture frame: a dummy renderer allocates none of those identities and never emits
-// frame_pre_draw.
-bool headless_defaults_apply(const std::string &display_server, const char *stream_version);
+// On a headless display server, the CanvasTexture and particles RID shims and the pre-draw
+// pump default on because the dummy renderer assigns no RIDs and emits no frame_pre_draw.
+bool headless_defaults_apply(const std::string &display_server);
 
 // The effective value of one of those variables: `value` itself when it is set to anything but
 // "auto"; otherwise `on_value` when `defaults_on`, else `off_value`. (An explicitly empty value

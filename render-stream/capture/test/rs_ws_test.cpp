@@ -318,7 +318,6 @@ struct Handshake {
 
 grc::live::ServerConfig test_server_config() {
   grc::live::ServerConfig config;
-  config.subprotocols = {"render-stream.24"};
   return config;
 }
 

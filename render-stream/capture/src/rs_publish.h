@@ -138,33 +138,12 @@ ParseResult parse_sabotage(const char *kind, const char *frame, const char *op);
 // stream_id (render-stream-1.md "Session record").
 std::string generate_id();
 
-// The constant gate-2 session `features` (render-stream-2.md "Session record"): ops add_rect and
-// the two texture-rect draws; item_state gate 1's plus texture_filter and texture_repeat;
-// resources texture_2d and texture_2d_placeholder; observed_unsupported_ops gate 1's without the
-// two texture-rect draws, plus canvas_item_add_lcd_texture_rect_region and (G3d, calibrator 6)
-// canvas_item_add_clip_ignore; unobserved gate 1's without the item default filter/repeat
-// setters, plus canvas_texture_set_shading_parameters, texture_set_size_override and (G3d)
-// canvas_item_set_visibility_notifier. Each array sorted ascending by byte value; publication
-// "snapshot-or-patch". G2d: resources adds canvas_texture, except on a headless host
-// (`headless_host`), where unsupported_resources lists it with reason canvas-texture-headless
-// instead. `version` V3 (render-stream-3.md
-// "Features") adds add_msdf_texture_rect_region to ops and drops
-// canvas_item_add_msdf_texture_rect_region from observed_unsupported_ops. `version` V4 (G5d,
-// render-stream-4.md "Features"): fifteen ops, `resources` gains mesh, observed_unsupported_ops
-// keeps the six still-refused methods and `unobserved` gains the two snap-to-pixel settings.
-// `version` V5 (G55d, render-stream-5.md "Features"): item_state gains instance_params, material
-// and use_parent_material, canvas_state is ["modulate","transform"], resources gains material and
-// shader, observed_unsupported_ops swaps canvas_item_set_material for
-// canvas_light_attach_to_canvas, and unobserved loses the instance-parameter and canvas-modulate
-// setters and gains D16's names. The capture publishes V5 since G55d (V4 from G5d, V3 from
-// G4e2); V2-V4 remain for golden-shaped tests.
-// `version` selects the feature lists of /2 to /6; /7 and /8 change none of them (render-stream-7.md,
-// render-stream-8.md), so a caller speaking either asks for V6's.
-Features gate2_features(bool headless_host = false, ProtocolVersion version = ProtocolVersion::V2);
+// Baseline session capabilities before adding features that depend on the hook plan.
+// Lists are sorted by byte value. Without the canvas texture shim, a headless host
+// declares that resource unsupported.
+Features base_features(bool headless_host);
 
-// render-stream-10.md "Features": a /10 session's features.unobserved is /9's (gate2_features at
-// V6) minus canvas_item_set_canvas_group_mode and canvas_item_set_copy_to_backbuffer, each only
-// when `hooks_planned` names it. Keeps the list sorted (it only removes).
+// A back-buffer setter is observed only when its hook was planned.
 void observe_planned_backbuffer_setters(Features *features,
                                         const std::vector<std::string> &hooks_planned);
 
@@ -288,7 +267,6 @@ class Publisher {
     Session session;
     std::uint64_t transactions = 0;
     EndStats stats;
-    std::set<std::string> carried;  // hashes this stream already carried inline (/2-/10)
     // W11b (render-stream-11.md "Resource retention"): a /11 stream's records are
     // inline(T) \ inline(B), B the previous published snapshot (both sinks advance together), so
     // nothing is held -- unless the keep-carried sabotage makes the planner lifelong.
@@ -342,8 +320,6 @@ class Publisher {
   ResourceEventFn events_;
   std::string error_;
   std::uint64_t next_seq_ = 1;
-  bool stamp_v8_ = false;  // G8w: the session template speaks /8, /9 or /10 (start())
-  ProtocolVersion stamp_version_ = ProtocolVersion::V6;  // the version to stamp when stamp_v8_
   bool finished_ = false;
   // The previous published snapshot: the patch sink's base and last_published(). HC5: shared, so
   // a lane formation task and the live hub hold it without a copy.

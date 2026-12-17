@@ -627,8 +627,8 @@ std::optional<tweens::Material> Mirror::tween_material(std::uint64_t rid, bool u
   out.shader = material->shader;
   out.supported = material->has_shader && !material->shader_unknown;
   for (const auto &entry : material->params) {
-    out.params.emplace(entry.first, entry.second.v12_ok ? entry.second.v12_param : entry.second.param);
-    if (!entry.second.ok && !entry.second.v12_ok) out.supported = false;
+    out.params.emplace(entry.first, entry.second.param);
+    if (!entry.second.ok) out.supported = false;
   }
   const auto *shader = shaders_.find(material->shader);
   if (shader) {
@@ -759,16 +759,12 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
     }
   }
   if (shader.has_ppm && pt_options_.enabled && mode == ShaderMode::Particles) {
-    // PM5 (render-stream-12.md "Effect"): a particles-mode shader keyed by the
-    // particle_process_material builtin is `ok` at /12, its code never withheld or excluded;
-    // below /12 it is what it was (below_v12).
-    const auto below = std::make_shared<const ShaderEntry>(out);
+    // A resolved particle process material supplies its builtin even when source is withheld.
     out.status = ShaderStatus::Ok;
     out.has_reason = false;
     out.source = ShaderSource::Payload;
     out.has_ppm = true;
     out.ppm = shader.ppm;
-    out.below_v12 = below;
   }
   return out;
 }
@@ -807,28 +803,11 @@ MaterialEntry Mirror::wire_material(const Material &material) const {
     out.reason = MaterialReason::UnknownTexture;
   }
   const Material::WireParams &wire = wire_params(material);
-  const MaterialStatus status = out.status;
-  const bool has_reason = out.has_reason;
-  const MaterialReason reason = out.reason;
   out.params = wire.params;
   if (wire.unsupported && out.status == MaterialStatus::Ok) {
     out.status = MaterialStatus::Unsupported;
     out.has_reason = true;
     out.reason = wire.reason;
-  }
-  if (wire.has_below) {
-    // PM5: what a connection below /12 sees (the Array parameter refused, as before PM5).
-    MaterialEntry below = out;
-    below.status = status;
-    below.has_reason = has_reason;
-    below.reason = reason;
-    below.params = wire.below_params;
-    if (wire.below_unsupported && below.status == MaterialStatus::Ok) {
-      below.status = MaterialStatus::Unsupported;
-      below.has_reason = true;
-      below.reason = wire.below_reason;
-    }
-    out.below_v12 = std::make_shared<const MaterialEntry>(std::move(below));
   }
   return out;
 }
@@ -843,30 +822,9 @@ const Mirror::Material::WireParams &Mirror::wire_params(const Material &material
   wire.unsupported = false;
   wire.reason = MaterialReason::ParamType;
   wire.textures.clear();
-  // PM5: /12 carries a plain Array parameter's packed form (v12_ok); the /11 form is kept apart.
-  wire.has_below = false;
-  for (const auto &entry : material.params) {
-    if (entry.second.v12_ok) {
-      wire.has_below = true;
-      break;
-    }
-  }
-  std::vector<Param> below_params;
-  wire.below_unsupported = false;
-  wire.below_reason = MaterialReason::ParamType;
   for (const auto &entry : material.params) {
     const MaterialParam &param = entry.second;
-    if (wire.has_below) {
-      if (param.ok) {
-        below_params.push_back(param.param);
-      } else if (!wire.below_unsupported) {
-        wire.below_unsupported = true;
-        wire.below_reason = param.reason;
-      }
-    }
-    if (wire.has_below && param.v12_ok) {
-      params.push_back(param.v12_param);
-    } else if (param.ok) {
+    if (param.ok) {
       params.push_back(param.param);
       if (param.param.has_tex) {
         wire.textures.push_back(param.param.tex);
@@ -876,7 +834,6 @@ const Mirror::Material::WireParams &Mirror::wire_params(const Material &material
       wire.reason = param.reason;
     }
   }
-  wire.below_params = std::move(below_params);
   wire.params = std::move(params);
   wire.version = material.version;
   return wire;
@@ -1154,15 +1111,19 @@ void Mirror::material_set_param(std::uint64_t rid, const std::string &name,
     param.unknown_tex_rid = value.tex_rid;
     note_recover_locked(value.tex_rid, {material->id, 0, nullptr});
   }
-  if (!param.ok && pt_options_.param_arrays && value.type == "array" && value.array_form) {
-    // PM5: the packed form GLES3 converts the Array to, carried at /12 (wire_params()).
+  if (!param.ok && value.type == "array" && value.array_form) {
+    // Carry the packed form GLES3 converts the Array to.
     DecodedParam packed;
     packed.type = value.array_type;
     packed.packed = true;
     packed.n = value.array_n;
     packed.f = value.array_f;
     MaterialReason ignored = MaterialReason::ParamType;
-    param.v12_ok = to_param(name, packed, &param.v12_param, &ignored);
+    Param converted;
+    if (to_param(name, packed, &converted, &ignored)) {
+      param.ok = true;
+      param.param = std::move(converted);
+    }
   }
   if (param.ok && param.param.has_tex) note_proxy_use(param.param.tex, 0);  // VS2: no item
   material->params[name] = std::move(param);

@@ -293,6 +293,9 @@ std::string scrub(std::string text, const std::vector<std::string> &sids) {
   static const std::regex kSentBytes(R"("bytes_sent": \d+)");
   static const std::regex kEndBytes(R"(("event":"end".*"bytes":)\d+)");
   text = std::regex_replace(text, kNs, "\"$1_ns_total\":0");
+  // Live coding and prediction also report measured encode time in the summary.
+  static const std::regex kEncodeUs(R"("encode_us": \d+)");
+  text = std::regex_replace(text, kEncodeUs, "\"encode_us\": 0");
   text = std::regex_replace(text, kSentBytes, "\"bytes_sent\": X");
   return std::regex_replace(text, kEndBytes, "$1X");
 }

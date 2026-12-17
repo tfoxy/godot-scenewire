@@ -22,7 +22,6 @@
 #include "report.h"
 #include "rs_canvas_texture_shim.h"
 #include "rs_mesh_payload.h"
-#include "rs_gate8_policy.h"
 #include "rs_mirror.h"
 #include "rs_standby.h"
 #include "rs_particles_shim.h"
@@ -80,23 +79,19 @@ using FnTexture2dUpdate = void (*)(void *, RID, const Ref *, int);
 //   compressed_texture.cpp:91-96, :158-161; installed only under GRC_TEXTURE_CACHE_DIR)
 using FnTextureSetPath = void (*)(void *, RID, const void *);
 //   159: virtual void texture_set_size_override(RID p_texture, int p_width, int p_height) = 0;
-//   (render-stream-15.md "Size override": installed only under GRC_STREAM_VERSION=15)
 using FnTextureSetSizeOverride = void (*)(void *, RID, int, int);
 //   virtual void canvas_item_set_canvas_group_mode(RID p_item, CanvasGroupMode p_mode,
 //       float p_clear_margin = 5.0, bool p_fit_empty = false, float p_fit_margin = 0.0,
 //       bool p_blur_mipmaps = false) = 0;
-//   (CG1, slot 495, render-stream-10.md "Capture": installed only under GRC_STREAM_VERSION=10;
-//   canvas_item_set_copy_to_backbuffer, slot 484, is FnSetCustomRect's shape)
+//   canvas_item_set_copy_to_backbuffer has the same signature as FnSetCustomRect.
 using FnSetCanvasGroupMode = void (*)(void *, RID, int32_t, float, bool, float, bool);
 //   1780: virtual void draw(bool p_swap_buffers = true, double frame_step = 0.0) = 0;
-//   (P3-CK, slot 552, render-stream-10.md "Shader time": installed only under
-//   GRC_STREAM_VERSION=10; its frame_step is the step RasterizerGLES3::begin_frame adds to TIME)
+//   RasterizerGLES3::begin_frame adds frame_step to shader TIME.
 using FnDraw = void (*)(void *, bool, double);
 //   1770: virtual void free(RID) = 0;
 using FnFree = void (*)(void *, RID);
 //
-// --- PM1 (render-stream-11.md "As built (PM1)"): the multimesh API, rendering_server.h:466-517,
-// installed only under GRC_STREAM_VERSION=11 (hooks_plan) ----------------------------------------
+// Multimesh API (rendering_server.h:466-517).
 //
 //   468: virtual RID multimesh_create() = 0;                                   (FnCreate)
 //   484: virtual void multimesh_allocate_data(RID p_multimesh, int p_instances,
@@ -128,8 +123,7 @@ using FnMultimeshSetBufferInterpolated = void (*)(void *, RID, const Vector<floa
 //   515: virtual void multimesh_set_visible_instances(RID p_multimesh, int p_visible) = 0;
 //        (FnRidInt)
 //
-// --- PM5 (render-stream-12.md "Calibration"): the particles API, rendering_server.h:770-842,
-// installed only under GRC_STREAM_VERSION=12 (hooks_plan) ------------------------------------
+// Particles API (rendering_server.h:770-842).
 //
 //   particles_create (FnCreate); set_mode/set_transform_align/set_draw_order (FnRidEnum);
 //   set_emitting/set_one_shot/set_use_local_coordinates/set_interpolate/set_fractional_delta
@@ -338,8 +332,8 @@ using FnCanvasSetItemRepeat = void (*)(void *, RID, const Point2 *, int32_t);
 //   1529: virtual void canvas_set_parent(RID p_canvas, RID p_parent, float p_scale) = 0;
 using FnCanvasSetParent = void (*)(void *, RID, RID, float);
 //
-// --- VS2 (viewport-surfaces-design.md Q3a): family `viewport`, planned by capability (every
-// GRC_STREAM_VERSION) unless GRC_VIEWPORTS=off --------------------------------------------------
+// The viewport hooks are planned as a family when calibration provides every slot and
+// GRC_VIEWPORTS is enabled.
 //
 //    140: virtual RID texture_proxy_create(RID p_base) = 0;
 //   1016: virtual RID viewport_get_texture(RID p_viewport) const = 0;
@@ -550,10 +544,12 @@ enum HookId : size_t {
 
 constexpr HookId kFirstMultimeshHook = kMultimeshCreate;
 constexpr HookId kLastMultimeshHook = kMultimeshSetVisibleInstances;
-bool is_multimesh_hook(size_t id) { return id >= kFirstMultimeshHook && id <= kLastMultimeshHook; }
 constexpr HookId kFirstParticlesHook = kParticlesCreate;
 constexpr HookId kLastParticlesHook = kParticlesSetInterpToEnd;
+#if SCENEWIRE_DEV_PATHS
+bool is_multimesh_hook(size_t id) { return id >= kFirstMultimeshHook && id <= kLastMultimeshHook; }
 bool is_particles_hook(size_t id) { return id >= kFirstParticlesHook && id <= kLastParticlesHook; }
+#endif
 constexpr HookId kFirstViewportHook = kTextureProxyCreate;
 constexpr HookId kLastViewportHook = kInstanceSetScenario;
 constexpr size_t kViewportHookCount = 20;
@@ -569,8 +565,7 @@ std::atomic<uint64_t> g_count[kHookCount];
 bool g_omitted[kHookCount] = {};
 size_t g_hooks_total = kHookCount;
 bool g_skipped[kHookCount] = {};  // conditional hooks left out by configuration (not omitted)
-// render-stream-15.md: texture_set_size_override is planned (GRC_STREAM_VERSION=15), so an adopted
-// texture takes the logical size the registry kept for it.
+// When the size-override hook is planned, adoption restores the registry's logical texture size.
 bool g_size_override_hooked = false;
 void adopt_size_override(uint64_t rid);
 // PM1: all twelve multimesh hooks are planned (hooks_plan), so canvas_item_add_multimesh records
@@ -582,8 +577,7 @@ std::atomic<uint64_t> g_mm_seen[kHookCount];
 std::atomic<uint64_t> g_mm_accepted[kHookCount];
 std::atomic<uint64_t> g_mm_changed[kHookCount];
 #endif
-// PM5: all 33 particles hooks are planned (GRC_STREAM_VERSION=12), so canvas_item_add_particles
-// records /12's add_particles command (hooks_particles_planned()); and the census counters.
+// The full particles hook family is required to record add_particles commands.
 bool g_particles_hooked = false;
 #if SCENEWIRE_DEV_PATHS
 std::atomic<uint64_t> g_pt_seen[kHookCount];
@@ -592,10 +586,8 @@ std::atomic<uint64_t> g_pt_changed[kHookCount];
 #endif
 std::vector<std::string> g_planned_names;
 std::vector<std::string> g_omitted_names;
-// VS2 (family `viewport`): GRC_VIEWPORTS!=off (set before hooks_plan; off: the twenty hooks are
-// skipped), all twenty planned (hooks_viewports_planned()), viewports live (speaks /16 and all
-// planned; hooks_set_viewports_live, at load: the registry records the two new kinds only then,
-// standby included), and GRC_VIEWPORT_SABOTAGE=no-adjacency (never on the wire).
+// The registry tracks viewports and proxies when all viewport hooks are available, including in
+// standby. GRC_VIEWPORTS=off skips the whole family.
 bool g_viewports_enabled = true;
 bool g_viewports_hooked = false;
 std::atomic<bool> g_viewports_live{false};
@@ -4321,11 +4313,8 @@ void hook_set_clip(void *self, RID item, bool clip) {
   original<FnRidBool>(kSetClip)(self, item, clip);
 }
 
-// --- CG1: the two back-buffer setters (render-stream-10.md "Capture") ------------------------
-//
-// Conditional: installed only under GRC_STREAM_VERSION=10 (hooks_plan), so every /2-/9 session,
-// plan and counters.json is what it was. Each passes the call through first, then sets the item's
-// mirror state as the engine does (renderer_canvas_cull.cpp:1871-1886, :2015-2033). A canvas group
+// Back-buffer hooks pass the call through first, then set the item's mirror state as the
+// engine does (renderer_canvas_cull.cpp:1871-1886, :2015-2033). A canvas group
 // mode outside 0-3 cannot come from scene code (canvas_item.cpp:1690); it passes through, leaves
 // the mirror unchanged and is counted in counters.json `captured.canvas_group_mode_invalid`.
 
@@ -4389,7 +4378,7 @@ void hook_set_use_identity_transform(void *self, RID item, bool enable) {
 // CompressedTexture2D::load calls texture_set_size_override after every create or replace with the
 // size it imported (compressed_texture.cpp load), usually the stored size; a block-compressed image
 // padded to a multiple of 4 is drawn at the smaller one. The registry keeps it for a texture that a
-// late arm adopts (also in standby); the mirror carries it at /15. Conditional: /15 only.
+// late arm adopts, and the mirror carries the override alongside the stored size.
 
 // An adopted texture's logical size from before the arm (or before its adoption), as the
 // registry kept it. Under g_texture_order, right after the mirror adopted `rid`.
@@ -4735,14 +4724,9 @@ void hook_draw(void *self, bool swap_buffers, double frame_step) {
   original<FnDraw>(kDraw)(self, swap_buffers, frame_step);
 }
 
-// --- PM1: the twelve multimesh hooks (render-stream-11.md "As built (PM1): decisions") -------
-//
-// Conditional like CG1's setters: planned only under GRC_STREAM_VERSION=11 (hooks_plan), so every
-// /2-/10 session, plan and counters.json is what it was. Each passes the call through first, then
-// records it in the mirror (the GLES3 shadow, rs_mirror.h "multimeshes") and, with a stream's hook
-// log open, writes its `kind: "multimesh"` line (rule 12) with the mirror's verdict. counters.json
-// counts every call (`counts`) and, under `captured.multimesh`, how many the mirror saw, accepted
-// and changed (`mm-hook-census`).
+// Multimesh hooks pass the call through first, then record it in the mirror. With the hook log
+// open, they write a `kind: "multimesh"` line with the mirror's verdict. counters.json counts
+// every call and reports how many the mirror saw, accepted and changed under `captured.multimesh`.
 
 #if SCENEWIRE_DEV_PATHS
 const char *hook_name(HookId id);
@@ -5063,11 +5047,9 @@ void hook_multimesh_set_visible_instances(void *self, RID multimesh, int visible
   }
 }
 
-// --- PM5: the 33 particles hooks (render-stream-12.md "Calibration", "Hook log and counters") --
-//
-// Conditional like PM1's: planned only under GRC_STREAM_VERSION=12 (hooks_plan). Each passes the
-// call through first (particles_create: then the RID shim), then records it in the mirror and,
-// with a stream's hook log open, writes its `kind: "particles"` line with the mirror's verdict.
+// Particles hooks pass the call through first. particles_create then applies the RID shim.
+// Each hook records the call in the mirror and, with the hook log open, writes a `kind: "particles"`
+// line with the mirror's verdict.
 // counters.json counts every call (`counts`) and, under `captured.particles`, how many the mirror
 // saw, accepted and changed.
 
@@ -7070,8 +7052,8 @@ void hooks_set_viewports(bool enabled, bool no_adjacency) {
 
 bool hooks_viewports_planned() { return g_viewports_hooked; }
 
-void hooks_set_viewports_live(bool live) {
-  g_viewports_live.store(live && g_viewports_hooked, std::memory_order_relaxed);
+void hooks_set_viewports_live() {
+  g_viewports_live.store(g_viewports_hooked, std::memory_order_relaxed);
 }
 
 bool hooks_viewports_live() { return g_viewports_live.load(std::memory_order_relaxed); }
@@ -7565,16 +7547,6 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
   // texture_set_path hook itself is planned always, so session.capture.hooks_planned names it.
   const char *cache_dir = grc::rs::env("GRC_TEXTURE_CACHE_DIR");
   g_path_hook_records = cache_dir != nullptr && cache_dir[0] != '\0';
-  // CG1: the back-buffer hooks exist for /10's item keys only (GRC_STREAM_VERSION=10; W11b: and
-  // /11, which carries them too).
-  const char *stream_version = grc::rs::env("GRC_STREAM_VERSION");
-  // PM5: /12 installs /10's and /11's conditional hooks too, plus the 33 particles hooks; /15 adds
-  // texture_set_size_override. Every later version carries them (hook_version_plan's thresholds).
-  const grc::rs::HookVersionPlan version_plan = grc::rs::hook_version_plan(stream_version);
-  const bool v15_wanted = version_plan.size_override;
-  const bool backbuffer_hooks_wanted = version_plan.backbuffer;
-  const bool multimesh_hooks_wanted = version_plan.multimesh;
-  const bool particles_hooks_wanted = version_plan.particles;
   g_canvas_group_mode_invalid.store(0);
 #if SCENEWIRE_DEV_PATHS
   for (size_t i = 0; i < kHookCount; ++i) {
@@ -7592,39 +7564,6 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
     const bool required = spec.id < kRequiredHookCount;
     g_omitted[spec.id] = false;
     g_skipped[spec.id] = false;
-    if ((spec.id == kSetCopyToBackbuffer || spec.id == kSetCanvasGroupMode ||
-         spec.id == kDraw) &&
-        !backbuffer_hooks_wanted) {
-      // CG1 (render-stream-10.md "Capture"): conditional like texture_set_path; neither planned
-      // nor omitted below /10. P3-CK's draw (the shader clock) is /10's too.
-      g_skipped[spec.id] = true;
-      --g_hooks_total;
-      continue;
-    }
-    if (spec.id == kTextureSetSizeOverride && !v15_wanted) {
-      // render-stream-15.md: conditional like PM1's; neither planned nor omitted below /15.
-      g_skipped[spec.id] = true;
-      --g_hooks_total;
-      continue;
-    }
-    if (spec.id == kSetUseIdentityTransform && !multimesh_hooks_wanted) {
-      // UIT: conditional like PM1's (the /11 item key); neither planned nor omitted below /11.
-      g_skipped[spec.id] = true;
-      --g_hooks_total;
-      continue;
-    }
-    if (is_multimesh_hook(spec.id) && !multimesh_hooks_wanted) {
-      // PM1: conditional like CG1's; neither planned nor omitted below /11.
-      g_skipped[spec.id] = true;
-      --g_hooks_total;
-      continue;
-    }
-    if (is_particles_hook(spec.id) && !particles_hooks_wanted) {
-      // PM5: conditional like PM1's; neither planned nor omitted below /12.
-      g_skipped[spec.id] = true;
-      --g_hooks_total;
-      continue;
-    }
     if (is_viewport_hook(spec.id) && !g_viewports_enabled) {
       // VS2 (viewport-surfaces-design.md D3, D6): planned by capability at every version;
       // GRC_VIEWPORTS=off leaves the family neither planned nor omitted.
@@ -7656,20 +7595,17 @@ bool hooks_plan(const Calibration &calib, HookPlan *plan) {
   g_planned_names = plan->planned;
   g_omitted_names = plan->omitted;
   g_size_override_hooked = !g_skipped[kTextureSetSizeOverride] && !g_omitted[kTextureSetSizeOverride];
-  // PM1: the /11 command needs every multimesh hook (a record that names only some of them keeps
-  // canvas_item_add_multimesh `unsupported-op`, and the session's features as before PM1).
-  g_multimesh_hooked = multimesh_hooks_wanted;
+  // Advertise multimesh support only when the calibration supplies the whole hook family.
+  g_multimesh_hooked = true;
   for (size_t id = kFirstMultimeshHook; id <= kLastMultimeshHook; ++id) {
     g_multimesh_hooked = g_multimesh_hooked && !g_skipped[id] && !g_omitted[id];
   }
-  // PM5: likewise /12's command needs every particles hook.
-  g_particles_hooked = particles_hooks_wanted;
+  // Particle commands likewise need the whole hook family.
+  g_particles_hooked = true;
   for (size_t id = kFirstParticlesHook; id <= kLastParticlesHook; ++id) {
     g_particles_hooked = g_particles_hooked && !g_skipped[id] && !g_omitted[id];
   }
-  // VS2: the family is indivisible: viewports are hooked only when every one of the twenty is
-  // planned (a record lacking any slot gives the session's `unavailable`). Whether they are live
-  // (/16) is set by the caller after the plan (hooks_set_viewports_live).
+  // The viewport hook family is indivisible. A missing slot makes viewport capture unavailable.
   g_viewports_hooked = g_viewports_enabled;
   for (size_t id = kFirstViewportHook; id <= kLastViewportHook; ++id) {
     g_viewports_hooked = g_viewports_hooked && !g_skipped[id] && !g_omitted[id];

@@ -2,11 +2,9 @@
 
 A reference for a product that embeds the capture in a running game (a "streaming host": a Godot
 process that keeps running its scene while the capture mirrors it) and for whoever operates the
-receivers in front of it. The wire is specified in `render-stream-N.md`. The native Godot
-receiver has a [feature manifest](features/render-stream-8/native.json). The production browser
-client is [@scenewire/render-stream-client](../../packages/render-stream-client/README.md) and
-supports [render-stream/16](render-stream-16.md). The retained `gsw-canvas.json` manifests record
-historical gate results for the retired canvas receiver.
+receivers in front of it. The host records and streams `render-stream/24`. The native Godot
+receiver is documented in the [receiver guide](../receiver/README.md). The production browser
+client is [@scenewire/render-stream-client](../../packages/render-stream-client/README.md).
 
 Every `GRC_*` name below is read by the capture source (`capture/src/`); the pure self-test
 `scripts/test/self-test-gate8z.ts` fails if this page names a variable the source does not.
@@ -168,9 +166,9 @@ the WebTransport certificate fingerprint, and derived calibration.
 | `GRC_CALIBRATION` | The calibration record for the exact engine binary. The hooks install only when it matches. |
 | `GRC_MODE` | `validate` (default: check the seam, publish nothing), `arm` (hook and stream now), `standby` (load attached and wait for an arm), or `detached` (load with lean descriptor tracking; call `attach()` before `arm()`). |
 | `GRC_EVIDENCE_DIR` | Directory for host credentials, derived calibration, and diagnostic evidence such as `result.json` in development builds. |
-| `GRC_STREAM_VERSION` | Wire version of the sinks (default `6`; `6`, `8` to `23`). Later versions are opt-in. Up to `15` the live listener offers the chosen version first and older ones after it; `18` lists `.18`, `.17`, then `.16`; `17` lists `.17` then `.16`; `16` lists only `.16`. Each connection uses its selected subprotocol's version. `15` adds resource hints and the texture size override ([render-stream-15.md](render-stream-15.md)); `16` adds viewport surfaces ([render-stream-16.md](render-stream-16.md)); `17` adds client tweens ([render-stream-17.md](render-stream-17.md)); `18` widens the credit window to 1..8 ([render-stream-18.md](render-stream-18.md)). |
-| `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. On, the capture mirrors non-root viewports (a `SubViewport`, a `SubViewportContainer`, an embedded window) and a `GRC_STREAM_VERSION=16`, `17` or `18` stream carries them; the session says `"viewports":"on"`, or `"unavailable"` when the calibration record lacks a hook of the viewport family (the behaviour is then the off one). `off` keeps the typed `non-root-viewport` behaviour of earlier versions and sends an empty viewport table. A client's `viewports: false` option is the receiver-side switch; the stream is the same either way, so the host needs no restart to try either. |
-| `GRC_RESOURCE_HINTS` | On `/15` or later, `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
+| `GRC_STREAM_VERSION` | Leave unset or empty, or set `24`. File sinks write `render-stream/24`, and the live listener accepts only `render-stream.24`. Any other value refuses the load before hooks install, including in validate-only and sinkless modes. |
+| `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. With `on`, the capture mirrors non-root viewports such as a `SubViewport`, a `SubViewportContainer`, or an embedded window. If calibration lacks a viewport hook, the session reports `"viewports":"unavailable"` and behaves as with `off`. With `off`, the host sends an empty viewport table and reports unsupported uses as `non-root-viewport`. The client can disable its viewport rendering with `viewports: false` without restarting the host. |
+| `GRC_RESOURCE_HINTS` | `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
 | `GRC_RESOURCE_HINT_PATHS` | Comma-separated `res://` texture paths, highest priority first. The host trims whitespace, logs and drops empty entries and entries without the `res://` prefix, and keeps the first occurrence of each path. List order applies to sources ready in the same frame. An unset or empty list after parsing disables integrator hints. The host logs and ignores this setting in `on` mode. |
 | `GRC_STREAM_OUT`, `GRC_STREAM_PATCH_OUT` | File sinks: a recording with full transactions, and one with patches. |
 | `GRC_RESOURCE_STORE_DIR` | The out-of-band payload store a file sink's resources are written to. |
@@ -180,11 +178,11 @@ the WebTransport certificate fingerprint, and derived calibration.
 | `GRC_MIRROR_MAX_ITEMS`, `GRC_MIRROR_MAX_COMMANDS` | Mirror caps (items; commands per item). A scene over a cap ends the stream with a typed reason, so raise them for a large game. |
 | `GRC_RESOURCE_MAX_PAYLOAD_BYTES`, `GRC_RESOURCE_BUDGET_BYTES` | Per-payload ceiling and the host resource store's budget. |
 | `GRC_RESOURCE_INLINE_MAX_BYTES` | Live: payloads up to this size ride the connection as resource records ahead of their transaction instead of being fetched by GET (default 0, off). Worth setting for content that creates many small payloads per frame, such as skeletal meshes. |
-| `GRC_RESOURCE_HINT_BUDGET_BYTES` | `GRC_STREAM_VERSION=15` only: the at-rest bytes (coded body, its gzip sibling once made, variant bodies) of hinted payloads the current state does not name yet (default 268435456, 256 MiB). Hints past it, in priority order, are not sent (or are unhinted). Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
-| `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block variants from /20 and for UASTC variants from [render-stream/23](render-stream-23.md). UASTC maps prove opacity for the ASTC 4x4 transcode. Default `off`. |
-| `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry (off by default; needs `/8` or later). |
+| `GRC_RESOURCE_HINT_BUDGET_BYTES` | Budget for the at-rest bytes of hinted payloads the current state does not name yet (default 268435456, 256 MiB). This includes the coded body, its gzip sibling once made, and variant bodies. The host omits hints beyond the budget in priority order and withdraws any it already sent. Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
+| `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block and UASTC variants. UASTC maps prove opacity for the ASTC 4x4 transcode. Default `off`. |
+| `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry. Default `off`. |
 | `GRC_SHADER_POLICY` | `source` (default) serves game shader code to receivers; `params` and `exclude` do not. |
-| `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names; `/14` adds identity columns). |
+| `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names, including identity columns). |
 | `GRC_PERF_TIMELINE_MAX_BYTES` | Development builds only. Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
 
 Integrator mode hints eligible listed textures that already exist when the stream arms, using the
@@ -220,18 +218,18 @@ oversampling. The existing session retains its recorded geometry and may report
 
 | Variable | Effect |
 | -------- | ------ |
-| `GRC_TEXTURE_DECODE` | `engine`: block-compressed textures (BC, RGTC, ETC2, ASTC) are decoded on the host with the engine's own `Image::decompress`, so every receiver can draw them. The default on `/8` and later. |
+| `GRC_TEXTURE_DECODE` | `engine` (default) decodes block-compressed textures (BC, RGTC, ETC2, ASTC) on the host with the engine's own `Image::decompress`, so every receiver can draw them. |
 | `GRC_TEXTURE_WORKERS` | `sync` (default) or a pool size: copy, decode and hash textures on capture-owned workers instead of the calling thread. Worker recordings are not reproducible run to run. |
 | `GRC_TEXTURE_PENDING` | With workers: `hold` (default) keeps a transaction back until its decodes finish; `publish` sends unfinished entries as `delivery-pending` and supplies them later. |
 | `GRC_HEADLESS_TEXTURE_RELEASE` | `off` (default) or `on`: on a `headless` display server, a VRAM-compressed texture the capture has copied reaches the dummy renderer as a 1x1 placeholder. Pre-arm textures (which adoption reads back), refused textures and non-VRAM textures keep their data. Ignored on a rendered host (reported `not-headless`). The stream is unchanged. |
-| `GRC_HEADLESS_CANVAS_TEXTURE`, `GRC_HEADLESS_PARTICLES`, `GRC_PREDRAW_PUMP` | Leave unset (`auto`). Godot's headless dummy renderer allocates no `CanvasTexture` or GPU-particles identity and never emits `frame_pre_draw`; from `/12` on, a headless host synthesizes them by default (render-stream-12.md "Headless defaults (HSD)"). `off` restores the refusal. |
+| `GRC_HEADLESS_CANVAS_TEXTURE`, `GRC_HEADLESS_PARTICLES`, `GRC_PREDRAW_PUMP` | Unset (`auto`) enables the headless defaults. Godot's headless dummy renderer allocates no `CanvasTexture` or GPU-particles identity and never emits `frame_pre_draw`, so the capture supplies them. `off` disables the corresponding default. |
 
-Delivery variants and the host cache (`/9`):
+#### Delivery variants and the host cache
 
 | Variable | Effect |
 | -------- | ------ |
 | `GRC_HTTP_ENCODING` | `zstd,gzip` (default), a single `zstd` or `gzip`, either order of the two, or `off`: the content codings of payload GETs, most preferred first, negotiated per request (a request that takes neither gets identity bytes). The first is how texture bodies are held at rest. With a second one, each coded texture a live listener serves is also coded in it once, on background threads after publication (for the default pair, a parallel level-3 deflate on up to four threads), and kept beside the first (two small coded bodies, never an identity copy); a request that takes only the second coding while that copy is being made is answered at once with a chunked response that follows the encode, and gets identity bytes only when the copy cannot be made. Browsers send `zstd` only to loopback and https origins, and a plain-http LAN page sends `gzip, deflate`, so the default serves such a page gzip. Before the default listed both codings, that page got identity bytes. |
-| `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only) or `basis-uastc` (adds a KTX2 UASTC variant). `decoded` is always offered. Needs `GRC_STREAM_VERSION=9` or later. |
+| `GRC_TEXTURE_DELIVERY` | `passthrough` (default: `decoded` plus the game's own `block` bytes where the host decodes), `rgba` (`decoded` only) or `basis-uastc` (adds a KTX2 UASTC variant). `decoded` is always offered. |
 | `GRC_TEXTURE_PREPARE_ONLY` | Set to `1` to arm the texture hooks and warm a persistent cache without starting a recording, live listener or resource store. UASTC preparation also derives its opacity maps. Set `GRC_TEXTURE_CACHE_DIR` and omit the sink and store settings. |
 | `GRC_TEXTURE_ENCODE_WORKERS` | UASTC encode pool size, from 0 to 64 (default 2). A prepare instance can set this to the host's available hardware threads, up to 64. With 0, one background worker looks up and verifies cached UASTC variants without encoding. On a miss the host offers `decoded` and, when available, `block`. |
 | `GRC_TEXTURE_UASTC_LEVEL`, `GRC_TEXTURE_BASIS_MIN_PX` | Encoder level (part of the cache key) and the smallest texture that gets a Basis variant. |
@@ -245,9 +243,9 @@ When several processes encode the same cold texture at once, the first write det
 cached payload. Other processes use that payload if it is still available and verifies. Set
 `GRC_TEXTURE_CACHE_ENCODINGS=uastc` in every process sharing a UASTC-only cache. The CLI accepts
 the same allowlist as `--cache-encodings uastc`.
-To persist /23 UASTC opacity maps with that allowlist, use `uastc,opacity` in both the prepare
+To persist UASTC opacity maps with that allowlist, use `uastc,opacity` in both the prepare
 and streaming processes. A cache entry prepared without a map gains one on its first lookup
-with `GRC_OPACITY_MAPS=on` on a /23 host. The cached KTX2 can be reused as is.
+with `GRC_OPACITY_MAPS=on`. The cached KTX2 can be reused as is.
 
 `scripts/prepare-textures.sh --cache <dir> (--project <dir> | --images <dir> | --list <file>)`
 warms that cache before any session, headless on the pinned template, computing the same source
@@ -261,7 +259,7 @@ payloads only to the cache. Set these variables before loading the extension.
 ```sh
 GRC_MODE=arm
 GRC_CALIBRATION=/absolute/path/to/calibration.json
-GRC_STREAM_VERSION=9
+GRC_STREAM_VERSION=24
 GRC_TEXTURE_PREPARE_ONLY=1
 GRC_TEXTURE_DECODE=engine
 GRC_TEXTURE_CACHE_DIR=/absolute/shared/texture-cache
@@ -322,9 +320,9 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 | `GRC_LIVE_AUTH` | `none` or `token`: a bearer token the receivers present in their hello and on every GET. |
 | `GRC_LIVE_ALLOWED_ORIGINS` | The browser origins allowed to connect (origin check and CORS). |
 | `GRC_LIVE_MAX_CONNECTIONS`, `GRC_LIVE_MAX_MESSAGE_BYTES` | Admitted viewers (1..4, default 1; viewers share each published snapshot) and the message ceiling. |
-| `GRC_LIVE_CREDIT_WINDOW_MAX` | The largest credit window granted to a receiver: 1..8, default 8. Below `/18`, hellos remain limited to 1..2. |
-| `GRC_LIVE_CODING` | Live message coding offered from `/11` on: `zstd-base` (default), `zstd` or `off`. |
-| `GRC_PUBLISH_FPS` | `uncapped` or a target rate 1..240 for publication. Every version uses this global period with a separate schedule per connection; credit back-pressure may publish more slowly. |
+| `GRC_LIVE_CREDIT_WINDOW_MAX` | The largest credit window granted to a receiver, from 1 to 8. Default 8. |
+| `GRC_LIVE_CODING` | Live message coding. Use `zstd-base` (default), `zstd` or `off`. |
+| `GRC_PUBLISH_FPS` | `uncapped` or a target rate from 1 to 240 for publication. Each connection schedules against that period independently and may publish more slowly when it runs out of credit. |
 | `GRC_LIVE_TLS_CERT`, `GRC_LIVE_TLS_KEY` | The product's certificate pair: the WebSocket listener also serves `wss`. Needs the net module (`scripts/build-rs-net.sh`). |
 | `GRC_LIVE_LAN_PLAINTEXT` | Whether the WebSocket listener also serves plaintext to LAN peers beside `wss`. |
 | `GRC_LIVE_CARRIERS` | Which carriers start: `ws`, `wt` (WebTransport, in the net module), and consumer carriers registered through `grc_carrier_register` (`capture/src/grc_carrier.h`) or the `RenderStreamCarrier` engine class. |
@@ -335,18 +333,14 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 
 ## Receivers
 
-`/18` does not pace publication to the viewer's draw rate. Its adaptive effective window
-`w_eff` bounds transactions in flight at the negotiated credit stage; credit at `applied`
-bounds only transactions not yet applied. A viewer that draws more slowly than the host
-publishes folds the surplus, as `/16` already does at short RTT. The client's two-undrawn
-gate can defer application, but a draw can release several transactions together, so credits
-can outrun draws. Pacing to viewer-reported draw capacity is future work, outside `/18`.
-`GRC_PUBLISH_FPS` remains an explicit host publication limit.
+The adaptive effective window `w_eff` bounds transactions in flight at the negotiated credit
+stage. Credit at `applied` counts only transactions the viewer has yet to apply. A slow viewer can
+fold several applied transactions into one draw. Use `GRC_PUBLISH_FPS` to cap host publication.
 
-A receiver states the version it speaks in its hello; it must speak one the host offers.
+A receiver connecting to the host uses `render-stream.24` and sends `render-stream/24` in its hello.
 
-- `RS_RECEIVER_PROTOCOL=<n>` selects the version on the native receiver. The browser client uses
-  its endpoint's `protocol` option. From `/9` the hello carries `texture_encodings` and `gpu_formats`.
+- Use `RS_RECEIVER_PROTOCOL=24` on the native receiver or the browser client's endpoint `protocol`
+  option to select `/24` explicitly. The hello carries `texture_encodings` and `gpu_formats`.
 - Variant choice is the same rule everywhere (rs-core `delivery.rs`): the first encoding in the
   receiver's `texture_encodings` that the entry lists, `block` only when the format's family is in
   its `gpu_formats`, `decoded` last. `RS_RECEIVER_TEXTURE_ENCODINGS`, `RS_RECEIVER_GPU_FORMAT_MASK`
@@ -354,7 +348,7 @@ A receiver states the version it speaks in its hello; it must speak one the host
 - The browser client transcodes `uastc` in a Web Worker to whatever its WebGL context can upload (ASTC, ETC, BC or
   RGBA8), verifying the KTX2 first. A failed transcode (`delivery-transcode-failed`) falls back to
   `decoded` on every receiver.
-- `RS_RECEIVER_CREDIT_WINDOW=2` (the default from `/7`) lets a receiver keep two transactions in
+- `RS_RECEIVER_CREDIT_WINDOW=2` (the default) lets a receiver keep two transactions in
   flight. Every viewer costs the host its own copy of every message.
 - A receiver's memory grows with payload churn; `RS_RECEIVER_MEMORY_BUDGET_BYTES` bounds the store,
   and a reconnect starts the receiver's sets afresh.

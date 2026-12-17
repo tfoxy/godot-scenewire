@@ -1754,13 +1754,27 @@ export async function checkOlderRecord(
 ): Promise<Criterion> {
   const id = "older-record-loads";
   const description =
-    "a calibrator-1 record (gate -1 slots only) arms: required hooks counted, every optional hook (calibrators 2 and 3) in hooks_omitted with a null count and named by calibration-check.json's hook_plan, clean disarm";
+    "a calibrator-1 record (gate -1 slots only) arms: required hooks counted, every optional hook in hooks_omitted with a null count and named by calibration-check.json's hook_plan, clean disarm";
   const legDir = join(outDir, "old-record");
   const resultPath = join(legDir, "evidence", "result.json");
   const countersPath = join(legDir, "evidence", "counters.json");
   const checkPath = join(legDir, "evidence", "calibration-check.json");
   const disarmPath = join(legDir, "evidence", "disarm.json");
-  const evidence = [resultPath, countersPath, checkPath, disarmPath].join(", ");
+  const fullCountersPath = join(
+    outDir,
+    "headless-armed",
+    "evidence",
+    "counters.json",
+  );
+  const oldRecordPath = join(legDir, "calibrator-v1-record.json");
+  const evidence = [
+    resultPath,
+    countersPath,
+    checkPath,
+    disarmPath,
+    fullCountersPath,
+    oldRecordPath,
+  ].join(", ");
 
   const result = await readJson<ResultJson>(resultPath);
   const counters = await readJson<CountersJson>(countersPath);
@@ -1778,17 +1792,41 @@ export async function checkOlderRecord(
       `disarmed=${disarm?.disarmed}, vptr_restored=${disarm?.vptr_restored}`,
     );
   }
+  const full = await readJson<CountersJson>(fullCountersPath);
+  const oldRecord = await readJson<{ slots?: Record<string, number> }>(
+    oldRecordPath,
+  );
+  // The clear-color slot is for the calibration behavior probe.
+  const required = new Set(
+    Object.keys(oldRecord?.slots ?? {}).filter(
+      (name) => name !== "get_default_clear_color",
+    ),
+  );
+  if (!full?.hooks_planned?.length || required.size === 0) {
+    problems.push("missing hook plan for the full or calibrator-1 record");
+  }
+  const planned = counters?.hooks_planned ?? [];
+  if (
+    planned.length !== required.size ||
+    [...required].some((name) => !planned.includes(name))
+  ) {
+    problems.push("the old record must plan exactly the slots it names");
+  }
   const omitted = [...(counters?.hooks_omitted ?? [])].sort();
-  const wanted = [...expected.optional_hooks].sort();
+  const wanted = [
+    ...new Set([
+      ...expected.optional_hooks,
+      ...(full?.hooks_planned ?? []).filter((name) => !required.has(name)),
+      ...(full?.hooks_omitted ?? []),
+    ]),
+  ].sort();
   if (JSON.stringify(omitted) !== JSON.stringify(wanted)) {
     problems.push(
       `hooks_omitted=${JSON.stringify(omitted)}, expected every optional hook`,
     );
   }
   const counts = counters?.counts ?? {};
-  const notNull = expected.optional_hooks.filter(
-    (name) => counts[name] !== null,
-  );
+  const notNull = wanted.filter((name) => counts[name] !== null);
   if (notNull.length > 0)
     problems.push(`omitted hooks with a non-null count: ${notNull.join(",")}`);
   for (const name of ["canvas_item_add_rect", "canvas_item_add_polygon"]) {
@@ -1798,7 +1836,7 @@ export async function checkOlderRecord(
   const plan = check?.checks?.find((entry) => entry.name === "hook_plan");
   if (
     plan?.ok !== true ||
-    !expected.optional_hooks.every((name) => plan.detail?.includes(name))
+    !wanted.every((name) => plan.detail?.includes(name))
   ) {
     problems.push(
       `calibration-check.json hook_plan=${JSON.stringify(plan)}, expected ok with every omitted hook named`,

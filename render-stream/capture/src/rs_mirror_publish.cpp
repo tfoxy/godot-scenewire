@@ -157,10 +157,9 @@ UnsupportedRef tie_entry(std::uint32_t item) {
 
 }  // namespace
 
-void Mirror::set_hc_shadow(bool on, ProtocolVersion version) {
+void Mirror::set_hc_shadow(bool on) {
   std::lock_guard<std::mutex> lock(mutex_);
   hc_shadow_ = on;
-  hc_shadow_version_ = version;
   hc_shadow_failure_.clear();
   hc_shadow_have_prev_ = false;
   hc_shadow_prev_ = Snapshot();
@@ -326,7 +325,7 @@ void Mirror::own_entries(const Item &item, std::map<std::uint32_t, bool> *memo,
 }
 
 void Mirror::refresh_cv(Item *item) {
-  if (!v11_.enabled || v11_.cv_churn) {
+  if (v11_.cv_churn) {
     return;
   }
   // The stable content_version, recomputed only when the item recorded something since
@@ -351,22 +350,6 @@ void Mirror::refresh_cv(Item *item) {
     ++stats_.cv_rerecords_kept;
   } else {
     held.cv_digest = command_list_digest(now.vector());
-    // PM1: what a connection below /11 sees of a list with multimesh commands (rs2_diff.h
-    // lower_multimesh): the digest of the lowered list, as before PM1.
-    held.cv_digest_below = 0;
-    held.cv_digest_below12 = 0;
-    std::vector<Command> lowered;
-    if (pt_options_.enabled) {
-      // PM5: /11's view (particles lowered) and /10's (both lowered).
-      if (lower_particles_commands(now.vector(), &lowered)) {
-        held.cv_digest_below12 = command_list_digest(lowered);
-      }
-      if (lower_v11_commands(now.vector(), &lowered)) {
-        held.cv_digest_below = command_list_digest(lowered);
-      }
-    } else if (mm_options_.enabled && lower_multimesh_commands(now.vector(), &lowered)) {
-      held.cv_digest_below = command_list_digest(lowered);
-    }
     held.cv_commands = now;
     ++stats_.cv_digests;
   }
@@ -375,15 +358,13 @@ void Mirror::refresh_cv(Item *item) {
 }
 
 void Mirror::stamp_cv(const Item &item, ItemState *state) const {
-  if (v11_.enabled && !v11_.cv_churn) {
+  if (!v11_.cv_churn) {
     state->content_version = item.cv_digest;
-    state->content_version_below_v11 = item.cv_digest_below;
-    state->content_version_below_v12 = item.cv_digest_below12;
   }
 }
 
 void Mirror::stamp_cv_fresh(const Item &item, ItemState *state) const {
-  if (!v11_.enabled || v11_.cv_churn) {
+  if (v11_.cv_churn) {
     return;
   }
   if (item.cv_digest_set && item.cv_digest_of == item.state.content_version) {
@@ -403,19 +384,6 @@ void Mirror::stamp_cv_fresh(const Item &item, ItemState *state) const {
     return;
   }
   state->content_version = command_list_digest(now.vector());
-  state->content_version_below_v11 = 0;
-  state->content_version_below_v12 = 0;
-  std::vector<Command> lowered;
-  if (pt_options_.enabled) {
-    if (lower_particles_commands(now.vector(), &lowered)) {
-      state->content_version_below_v12 = command_list_digest(lowered);
-    }
-    if (lower_v11_commands(now.vector(), &lowered)) {
-      state->content_version_below_v11 = command_list_digest(lowered);
-    }
-  } else if (mm_options_.enabled && lower_multimesh_commands(now.vector(), &lowered)) {
-    state->content_version_below_v11 = command_list_digest(lowered);
-  }
 }
 
 bool Mirror::flipbook_target(std::uint64_t rid, flipbooks::Target *target) const {
@@ -453,8 +421,6 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
     item_level_.clear();
     mm_refs_.clear();
     pt_refs_.clear();
-    mm_command_items_ = 0;
-    pt_command_items_ = 0;
     material_users_.clear();
     mm_verdicts_.clear();
     pt_verdicts_.clear();
@@ -521,12 +487,8 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
         pt_refs_.erase(it);
       }
     }
-    mm_command_items_ -= pub->multimesh_command ? 1 : 0;
-    pt_command_items_ -= pub->particles_command ? 1 : 0;
     pub->multimeshes.clear();
     pub->particles.clear();
-    pub->multimesh_command = false;
-    pub->particles_command = false;
     pub->counted = false;
   };
 
@@ -572,17 +534,7 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
         pub->particles.push_back(command.particles);
         ++pt_refs_[command.particles];
       }
-      if (command.kind == CommandKind::AddMultimesh ||
-          (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_multimesh")) {
-        pub->multimesh_command = true;
-      }
-      if (command.kind == CommandKind::AddParticles ||
-          (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_particles")) {
-        pub->particles_command = true;
-      }
     }
-    mm_command_items_ += pub->multimesh_command ? 1 : 0;
-    pt_command_items_ += pub->particles_command ? 1 : 0;
     pub->counted = true;
     // D9: what decides the effective material of this item and of every descendant that uses its
     // parent's material. When it moved, those descendants' entries are rederived too.
@@ -885,8 +837,6 @@ void Mirror::publish_items(const std::set<std::uint32_t> &withheld, ItemsPublish
   for (const auto &entry : pt_refs_) {
     out->particles.insert(out->particles.end(), entry.first);
   }
-  out->multimesh_commands = mm_options_.enabled && mm_command_items_ != 0;
-  out->particles_commands = pt_options_.enabled && pt_command_items_ != 0;
 }
 
 void Mirror::full_walk_items(const std::set<std::uint32_t> &withheld, FullWalk *out) const {
@@ -909,16 +859,6 @@ void Mirror::full_walk_items(const std::set<std::uint32_t> &withheld, FullWalk *
         out->refs.multimeshes.insert(command.multimesh);
       } else if (command.kind == CommandKind::AddParticles) {
         out->refs.particles.insert(command.particles);
-      }
-      if (pt_options_.enabled &&
-          (command.kind == CommandKind::AddParticles ||
-           (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_particles"))) {
-        out->refs.particles_commands = true;
-      }
-      if (mm_options_.enabled &&
-          (command.kind == CommandKind::AddMultimesh ||
-           (command.kind == CommandKind::Unsupported && command.name == "canvas_item_add_multimesh"))) {
-        out->refs.multimesh_commands = true;
       }
     }
     out->items.push_back(std::move(state));
@@ -988,13 +928,11 @@ void Mirror::full_walk_resources(FullWalk *out) const {
         wire.source == ShaderSource::Payload && wire.has_hash && shader.bytes != nullptr) {
       out->payloads.emplace(wire.hash, shader.bytes);
     }
-    out->below_v12 = out->below_v12 || wire.below_v12 != nullptr;
     shader_entry_names(wire, count_name);
     out->shaders.push_back(std::move(wire));
   }
   for (const auto &entry : materials_.all()) {
     out->materials.push_back(wire_material(entry.second));
-    out->below_v12 = out->below_v12 || out->materials.back().below_v12 != nullptr;
   }
 }
 
@@ -1041,10 +979,6 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
   }
   if (diff.empty() && walk.refs.particles != refs.particles) {
     diff = "particles: the items' references differ";
-  }
-  if (diff.empty() && (walk.refs.multimesh_commands != refs.multimesh_commands ||
-                       walk.refs.particles_commands != refs.particles_commands)) {
-    diff = "flags: multimesh_commands/particles_commands differ";
   }
   // HC4b: the resource tables entry by entry, the payload map, the name index and the flags they
   // derive.
@@ -1132,9 +1066,6 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
       diff = "flags: keyed_surfaces differs";
     } else if (out->shader_time.has_value() != walk.time_read) {
       diff = "flags: shader_time differs";
-    } else if (out->particles_commands !=
-               (walk.refs.particles_commands || walk.below_v12)) {
-      diff = "flags: particles_commands (resources) differs";
     }
   }
   // The full walk's snapshot: this one with its items, canvases and item-level entries replaced
@@ -1150,7 +1081,6 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
   full.unsupported.insert(full.unsupported.end(), walk.item_level.begin(), walk.item_level.end());
   if (diff.empty()) {
     TxMeta meta;
-    meta.version = hc_shadow_version_;
     meta.seq = out->seq;
     meta.frame = out->frame;
     std::vector<std::uint8_t> a;

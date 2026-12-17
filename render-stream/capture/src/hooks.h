@@ -121,29 +121,26 @@ uint64_t hooks_current_frame();
 // The hook log only: the mirror's own stamps, hence the wire, do not move.
 void hooks_set_log_frame(uint64_t frame);
 
-// PM1 (render-stream-11.md "As built (PM1)" rule 8): the last hooks_plan() planned all twelve
-// multimesh hooks (GRC_STREAM_VERSION=11 and a record naming every slot), so the session declares
-// add_multimesh and the mirror's multimesh table is on.
+// When calibration provides all twelve multimesh slots, the session declares add_multimesh
+// and the mirror enables its multimesh table.
 bool hooks_multimesh_planned();
 
-// PM5 (render-stream-12.md "Session record"): the last hooks_plan() planned all 33 particles hooks
-// (GRC_STREAM_VERSION=12 and a record naming every slot), so the session declares add_particles
-// and the mirror's particles table is on.
+// When calibration provides all 33 particles slots, the session declares add_particles
+// and the mirror enables its particles table.
 bool hooks_particles_planned();
 
-// VS2 (viewport-surfaces-design.md D3, D6, Q3a): family `viewport`, twenty optional hooks planned
-// by capability at every GRC_STREAM_VERSION.
+// Viewport capture requires all twenty viewport slots.
 //   hooks_set_viewports       before hooks_plan(), at load: GRC_VIEWPORTS!=off (`enabled`; off: the
 //                             family is skipped, neither planned nor omitted) and
 //                             GRC_VIEWPORT_SABOTAGE=no-adjacency (the proxy hooks' adjacent
 //                             viewport is always 0; a test knob, never on the wire).
 //   hooks_viewports_planned   the last hooks_plan() planned all twenty (the family is indivisible).
-//   hooks_set_viewports_live  after hooks_plan(), at load: speaks /16 (and all twenty planned). Only
-//                             then does the registry record the Viewport and TextureProxy kinds
-//                             (standby included).
+//   hooks_set_viewports_live  after hooks_plan(), activates the family when all twenty hooks
+//                             were planned. The registry can then track viewports and proxies
+//                             in standby as well as while armed.
 void hooks_set_viewports(bool enabled, bool no_adjacency);
 bool hooks_viewports_planned();
-void hooks_set_viewports_live(bool live);
+void hooks_set_viewports_live();
 bool hooks_viewports_live();
 // VS2: the mirror taps that mint or re-version a texture id outside a hooked call
 // (Mirror::adopt_viewport with its default proxy, Mirror::adopt_proxy,

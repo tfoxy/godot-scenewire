@@ -25,13 +25,12 @@ std::uint64_t ticks_usec() {
   if (time) read(time,"Time","get_ticks_usec",3905245786LL,&ticks);
   return static_cast<std::uint64_t>(ticks);
 }
-std::string resolve_material(std::uint64_t object, Material *out, bool allowed) {
+std::string resolve_material(std::uint64_t object, Material *out) {
   void *resource = !g_root_finalized && g_iface.object_get_instance_from_id
       ? g_iface.object_get_instance_from_id(object) : nullptr;
   if (!resource) return "unresolved-object";
   if (cast(resource,"CanvasItem")) return "node";
   if (!cast(resource,"ShaderMaterial")) return "unsupported-target";
-  if (!allowed) return "material-version";
   std::uint64_t rid = 0;
   if (!read(resource,"Resource","get_rid",2944877500LL,&rid)) return "unpublished-material";
   const auto material = mirror_instance().tween_material(rid,true);

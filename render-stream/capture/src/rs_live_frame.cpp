@@ -32,23 +32,6 @@
 namespace grc {
 namespace rs2 {
 
-namespace {
-
-// render-stream-10.md "Features": below /10 both back-buffer setters stay in features.unobserved,
-// even on a host whose /10 session dropped them because it hooks them. Sorted, as the list is.
-void declare_backbuffer_unobserved(Features *features) {
-  for (const char *name :
-       {"canvas_item_set_canvas_group_mode", "canvas_item_set_copy_to_backbuffer"}) {
-    std::vector<std::string> &list = features->unobserved;
-    const auto it = std::lower_bound(list.begin(), list.end(), std::string(name));
-    if (it == list.end() || *it != name) {
-      list.insert(it, name);
-    }
-  }
-}
-
-}  // namespace
-
 void Hub::begin_presentation_change() {
   sync();
   presentation_changing_ = true;
@@ -142,8 +125,6 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
   frame_ = frame;
   backlog_sent_frames_ = 0;
   if (presentation_changing_) return;
-  carried_.maintain();
-  frame_targets_.clear();
   for (auto &entry : conns_) {
     Conn &c = *entry.second;
     if (c.state == State::Closed) {
@@ -173,34 +154,11 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         if (snapshot == nullptr) {
           continue;  // the caller did not provide one; try at the next callback
         }
-        if (snapshot->keyed_surfaces && !is_v11_or_later(c.version)) {
-          // HC3: a snapshot taken before this connection opened (G8kw's hold-back publishes an
-          // older one) left dynamic surfaces unhashed; every snapshot since is hashed for it.
-          continue;
-        }
         c.session = template_;
         c.session.client_tweens = c.client_tweens;
         c.session.loading_previews = c.loading_previews;
         c.session.client_flipbooks = c.flipbook_grant_epoch != 0;
-        // G7n: the connection's own version (render-stream.7 -> /7: the GRS7 magic, the /7
-        // protocol string and publication.credit_window, the grant).
         c.session.version = c.version;
-        if (is_v10_or_later(template_.version) && !is_v10_or_later(c.version)) {
-          // render-stream-10.md "Live transport": a /9-or-older connection on a /10 (or /11) host
-          // gets its own version's session, which still declares both back-buffer setters
-          // unobserved.
-          declare_backbuffer_unobserved(&c.session.features);
-        }
-        if (is_v12_or_later(template_.version) && !is_v12_or_later(c.version)) {
-          // PM5: below /12 the session of a /12 host declares canvas_item_add_particles unsupported, as before
-          // PM5 (make_full/make_patch lower its transactions: rs2_diff.h lower_particles).
-          unobserve_particles_features(&c.session.features);
-        }
-        if (!is_v11_or_later(c.version)) {
-          // PM1 rule 8: below /11 the session declares canvas_item_add_multimesh unsupported, as
-          // before PM1 (make_full/make_patch lower its transactions: rs2_diff.h lower_multimesh).
-          unobserve_multimesh_features(&c.session.features);
-        }
         c.session.publication.credit_window = static_cast<std::int32_t>(c.s.credit_window);
         c.session.stream.stream_id = c.s.stream_id;
         c.session.stream.has_connection = true;
@@ -241,9 +199,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
             std::max<std::uint64_t>(c.stats.max_record_bytes, session_bytes.size());
         c.stats.encode_ns_total = saturating_add(c.stats.encode_ns_total, t1 - t0);
         c.state = State::Streaming;
-        if (!is_v11_or_later(c.version)) {
-          c.carried_slot = carried_.acquire();  // a fresh connection has carried nothing
-        } else if (config_.keep_carried) {
+        if (config_.keep_carried) {
           // W11b sabotage keep-carried: /10's lifelong set on a /11 connection.
           InlinePolicy policy;
           policy.inline_max_bytes = template_.resources.inline_max_bytes;
@@ -369,12 +325,12 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     if (c.state == State::Closed) {
       continue;  // closed by an error above (logged there)
     }
-    if (hints_ != nullptr && is_v15_or_later(c.version) && c.state == State::Streaming &&
+    if (hints_ != nullptr && c.state == State::Streaming &&
         c.s.sent > 0) {
       // render-stream-15.md "Placement and ordering": after the connection's first transaction,
       // at most kPerFrame records a callback, behind this callback's transaction.
       rs::hints::Diff d;
-      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d, c.version);
+      rs::hints::diff(*hints_, &c.hint_sent, frame, hint_sabotage_, rs::hints::kPerFrame, &d);
       if (!d.records.empty()) {
         Job &job = batch_job(c);
         if (!job.has_tx) {
@@ -425,7 +381,6 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     }
   }
   if (!previews_.empty()) prune_previews(snapshot.get());
-  frame_targets_.clear();  // P3-SP: the shared work holds snapshots; it lives for one callback
   submit_batch();
 #if SCENEWIRE_DEV_PATHS
   // HC5: the live logs are flushed here (and at each sync), the taps by the jobs' batch end.
@@ -610,48 +565,42 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
   JsonWriter json;
   json.object_begin();
   json.field("schema", std::string("render-stream-live-summary/1"));
-  if (is_v17_or_later(template_.version)) {
-    json.key("client_tweens").object_begin();
-    for (const auto &field : tweens_.state(template_.version >= ProtocolVersion::V19)) {
-      if (const auto *n = std::get_if<std::int64_t>(&field.second.data)) {
-        json.field(field.first, *n);
-      } else if (const auto *drops = std::get_if<rs::capture::Value::Object>(&field.second.data)) {
-        json.key(field.first).object_begin();
-        for (const auto &reason : *drops) {
-          json.field(reason.first, std::get<std::int64_t>(reason.second.data));
-        }
-        json.object_end();
+  json.key("client_tweens").object_begin();
+  for (const auto &field : tweens_.state()) {
+    if (const auto *n = std::get_if<std::int64_t>(&field.second.data)) {
+      json.field(field.first, *n);
+    } else if (const auto *drops = std::get_if<rs::capture::Value::Object>(&field.second.data)) {
+      json.key(field.first).object_begin();
+      for (const auto &reason : *drops) {
+        json.field(reason.first, std::get<std::int64_t>(reason.second.data));
       }
+      json.object_end();
     }
-    json.object_end();
   }
-  if (template_.version >= ProtocolVersion::V21) {
-    json.key("loading_previews").object_begin();
-    json.field("computed", static_cast<std::int64_t>(preview_counters_.computed));
-    json.field("cache_hits", static_cast<std::int64_t>(preview_counters_.cache_hits));
-    json.field("records_sent", static_cast<std::int64_t>(preview_counters_.records_sent));
-    json.field("bytes_sent", static_cast<std::int64_t>(preview_counters_.bytes_sent));
-    json.field("stale_dropped", static_cast<std::int64_t>(preview_counters_.stale_dropped));
-    json.key("compute_us").array_begin();
-    for (auto us : preview_counters_.compute_us) json.integer(static_cast<std::int64_t>(us));
-    json.array_end();
-    json.object_end();
-  }
-  if (template_.version >= ProtocolVersion::V22) {
-    json.key("client_flipbooks").object_begin();
-    for (const auto &field : flipbooks_.state()) {
-      if (const auto *n = std::get_if<std::int64_t>(&field.second.data)) {
-        json.field(field.first, *n);
-      } else if (const auto *drops = std::get_if<rs::capture::Value::Object>(&field.second.data)) {
-        json.key(field.first).object_begin();
-        for (const auto &reason : *drops) {
-          json.field(reason.first, std::get<std::int64_t>(reason.second.data));
-        }
-        json.object_end();
+  json.object_end();
+  json.key("loading_previews").object_begin();
+  json.field("computed", static_cast<std::int64_t>(preview_counters_.computed));
+  json.field("cache_hits", static_cast<std::int64_t>(preview_counters_.cache_hits));
+  json.field("records_sent", static_cast<std::int64_t>(preview_counters_.records_sent));
+  json.field("bytes_sent", static_cast<std::int64_t>(preview_counters_.bytes_sent));
+  json.field("stale_dropped", static_cast<std::int64_t>(preview_counters_.stale_dropped));
+  json.key("compute_us").array_begin();
+  for (auto us : preview_counters_.compute_us) json.integer(static_cast<std::int64_t>(us));
+  json.array_end();
+  json.object_end();
+  json.key("client_flipbooks").object_begin();
+  for (const auto &field : flipbooks_.state()) {
+    if (const auto *n = std::get_if<std::int64_t>(&field.second.data)) {
+      json.field(field.first, *n);
+    } else if (const auto *drops = std::get_if<rs::capture::Value::Object>(&field.second.data)) {
+      json.key(field.first).object_begin();
+      for (const auto &reason : *drops) {
+        json.field(reason.first, std::get<std::int64_t>(reason.second.data));
       }
+      json.object_end();
     }
-    json.object_end();
   }
+  json.object_end();
   json.key("connections").array_begin();
   for (const ConnectionSummary &s : summaries()) {
     json.object_begin();
@@ -683,52 +632,43 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
       }
     }
     json.field_or_null("origin", s.origin);
-    if (s.version == 9 || s.version == 10 || s.version == 11 || s.version == 12 ||
-        s.version == 13) {
-      // render-stream-9.md "Hello": the /9 hello's delivery preferences, /9 to /11 connections
-      // only (render-stream-10.md and -11.md: their hellos are /9's).
-      json.field_or_null("texture_encodings", s.texture_encodings);
-      json.field_or_null("gpu_formats", s.gpu_formats);
+    json.field_or_null("texture_encodings", s.texture_encodings);
+    json.field_or_null("gpu_formats", s.gpu_formats);
+    // W11t: the live coding (render-stream-11.md "As built (W11t)").
+    json.key("live_coding").object_begin();
+    if (s.has_live_coding) {
+      json.field("offered", s.live_coding_offer);
+    } else {
+      json.field_null("offered");
     }
-    if (s.version == 11 || s.version == 12 || s.version == 13) {
-      // W11t: the live coding (render-stream-11.md "As built (W11t)").
-      json.key("live_coding").object_begin();
-      if (s.has_live_coding) {
-        json.field("offered", s.live_coding_offer);
-      } else {
-        json.field_null("offered");
-      }
-      json.field("coding", s.live_coding);
-      json.field("messages", static_cast<int64_t>(s.coded_messages));
-      json.field("prefixed", static_cast<int64_t>(s.coded_prefixed));
-      json.field("shared", static_cast<int64_t>(s.coded_shared));
-      json.field("input_bytes", static_cast<int64_t>(s.coded_input_bytes));
-      json.field("wire_bytes", static_cast<int64_t>(s.coded_wire_bytes));
-      json.field("encode_us", static_cast<int64_t>(s.coding_ns / 1000));
-      if (s.wrong_prefix_seq != 0) {
-        json.field("wrong_prefix_seq", static_cast<int64_t>(s.wrong_prefix_seq));
-      } else {
-        json.field_null("wrong_prefix_seq");
-      }
-      json.object_end();
+    json.field("coding", s.live_coding);
+    json.field("messages", static_cast<int64_t>(s.coded_messages));
+    json.field("prefixed", static_cast<int64_t>(s.coded_prefixed));
+    json.field("shared", static_cast<int64_t>(s.coded_shared));
+    json.field("input_bytes", static_cast<int64_t>(s.coded_input_bytes));
+    json.field("wire_bytes", static_cast<int64_t>(s.coded_wire_bytes));
+    json.field("encode_us", static_cast<int64_t>(s.coding_ns / 1000));
+    if (s.wrong_prefix_seq != 0) {
+      json.field("wrong_prefix_seq", static_cast<int64_t>(s.wrong_prefix_seq));
+    } else {
+      json.field_null("wrong_prefix_seq");
     }
-    if (s.version == 13) {
-      // W13b (render-stream-13.md "As built (W13b)"): the predicted blocks' coding.
-      json.key("predict").object_begin();
-      json.field("formed", static_cast<int64_t>(s.predict_formed));
-      json.field("shared", static_cast<int64_t>(s.predict_shared));
-      json.field("plain_bytes", static_cast<int64_t>(s.predict_plain_bytes));
-      json.field("bytes", static_cast<int64_t>(s.predict_bytes));
-      json.field("encode_us", static_cast<int64_t>(s.predict_ns / 1000));
-      json.field("states_reused", static_cast<int64_t>(s.predict_states_reused));  // W13f
-      json.field("states_made", static_cast<int64_t>(s.predict_states_made));
-      if (s.predict_stale_seq != 0) {
-        json.field("stale_seq", static_cast<int64_t>(s.predict_stale_seq));
-      } else {
-        json.field_null("stale_seq");
-      }
-      json.object_end();
+    json.object_end();
+    // W13b (render-stream-13.md "As built (W13b)"): the predicted blocks' coding.
+    json.key("predict").object_begin();
+    json.field("formed", static_cast<int64_t>(s.predict_formed));
+    json.field("shared", static_cast<int64_t>(s.predict_shared));
+    json.field("plain_bytes", static_cast<int64_t>(s.predict_plain_bytes));
+    json.field("bytes", static_cast<int64_t>(s.predict_bytes));
+    json.field("encode_us", static_cast<int64_t>(s.predict_ns / 1000));
+    json.field("states_reused", static_cast<int64_t>(s.predict_states_reused));  // W13f
+    json.field("states_made", static_cast<int64_t>(s.predict_states_made));
+    if (s.predict_stale_seq != 0) {
+      json.field("stale_seq", static_cast<int64_t>(s.predict_stale_seq));
+    } else {
+      json.field_null("stale_seq");
     }
+    json.object_end();
     if (s.has_item_meta) {
       // The hello's request, the grant
       // (null: refused) and the records this connection got.
@@ -767,10 +707,8 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
     json.field("max_pending_age_us", static_cast<int64_t>(s.max_pending_age_us));
     json.field("sent_without_credit", static_cast<int64_t>(s.sent_without_credit));
     json.field("stale_sent", static_cast<int64_t>(s.stale_sent));
-    if (s.version >= 18) {
-      json.field("w_eff", static_cast<int64_t>(s.w_eff));
-      json.field("srtt_us", static_cast<int64_t>(s.srtt_us));
-    }
+    json.field("w_eff", static_cast<int64_t>(s.w_eff));
+    json.field("srtt_us", static_cast<int64_t>(s.srtt_us));
     json.field("max_in_flight", static_cast<int64_t>(s.max_in_flight));
     json.field("ticks_due", static_cast<int64_t>(s.ticks_due));
     json.field("ticks_sent", static_cast<int64_t>(s.ticks_sent));

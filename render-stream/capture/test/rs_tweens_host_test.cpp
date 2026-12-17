@@ -21,7 +21,6 @@ struct Node {
   grc::Color modulate{1,0.5f,0.25f,0.75f}, self{0.25f,0.5f,1,1};
 } node;
 Node resource, cloned_resource;
-int resource_reads = 0;
 bool alive = true;
 int lookups = 0, hash_errors = 0;
 const char *name(GDExtensionConstStringNamePtr p) {
@@ -82,7 +81,7 @@ int tween_host_tests() {
       const GDExtensionConstTypePtr *,GDExtensionTypePtr out) {
     const auto &target=*static_cast<const Node *>(object);
     const auto method=static_cast<const char *>(bind);
-    if (!std::strcmp(method,"get_rid")) { ++resource_reads; *static_cast<std::uint64_t *>(out)=static_cast<Node *>(object)->rid; return; }
+    if (!std::strcmp(method,"get_rid")) { *static_cast<std::uint64_t *>(out)=static_cast<Node *>(object)->rid; return; }
     if (!std::strcmp(method,"get_canvas_item")) *static_cast<std::uint64_t *>(out)=target.rid;
     else if (!std::strcmp(method,"get_parent")) *static_cast<void **>(out)=target.parent;
     else if (!std::strcmp(method,"is_set_as_top_level")) *static_cast<bool *>(out)=target.top_level;
@@ -147,11 +146,8 @@ int tween_host_tests() {
   resource.canvas=false; resource.node2d=false; resource.shader_material=true; resource.rid=700;
   cloned_resource=resource; cloned_resource.rid=701;
   tweens::Material material;
-  const auto reads=resource_reads;
-  check(tweens::resolve_material(84,&material,false)=="material-version" && resource_reads==reads,
-    "old-only grants classify resource before RID or param reads");
-  check(tweens::resolve_material(42,&material,true)=="node","material classifier preserves CanvasItem resolver chain");
-  check(tweens::resolve_material(84,&material,true)=="unpublished-material","unpublished material rejected");
+  check(tweens::resolve_material(42,&material)=="node","material classifier preserves CanvasItem resolver chain");
+  check(tweens::resolve_material(84,&material)=="unpublished-material","unpublished material rejected");
   const auto setup=[&]() {
     mirror.reset(); mirror.set_root(1,2,grc::rs2::kIdentityXform);
     mirror.snapshot(0,0);
@@ -168,7 +164,7 @@ int tween_host_tests() {
   check(!mirror.tween_material(700),"RID is not published before scene snapshot");
   mirror.snapshot(1,1);
   const auto before_stats=mirror.stats();
-  check(tweens::resolve_material(84,&material,true).empty() && material.id==1 &&
+  check(tweens::resolve_material(84,&material).empty() && material.id==1 &&
     material.params.at("threshold").type==grc::rs2::VariantType::Float,"direct ShaderMaterial ObjectID RID id and hook params");
   mirror.snapshot(2,2);
   check(mirror.stats().hc_resources_visited==before_stats.hc_resources_visited,
@@ -199,17 +195,16 @@ int tween_host_tests() {
   mirror.material_create_from_shader(700,800,5);
   DecodedParam restored; restored.type="float"; restored.n=1; restored.f={0.75};
   mirror.material_set_param(700,"threshold",restored,5); mirror.set_material(100,700,5); mirror.snapshot(5,5);
-  check(tweens::resolve_material(84,&material,true).empty() && material.id!=old_id,
+  check(tweens::resolve_material(84,&material).empty() && material.id!=old_id,
     "recycled material RID receives a fresh stream identity");
   check(host.take(1,host.snapshot(5000,tweens::resolve_node,tweens::resolve_material)).empty(),
     "recycled material has no inherited tween ownership");
-  // /12+ converts plain numeric Arrays to packed params. Expose that exact table to the host.
+  // The host reads the same packed form as the receiver.
   setup(); mirror.snapshot(1,1);
-  auto options=mirror.particles_options(); options.param_arrays=true; mirror.set_particles(options);
   DecodedParam array; array.type="array"; array.array_form=true;
   array.array_type="float64"; array.array_n=2; array.array_f={1,2};
   mirror.material_set_param(700,"threshold",array,2); mirror.snapshot(2,2);
-  check(tweens::resolve_material(84,&material,true).empty() &&
+  check(tweens::resolve_material(84,&material).empty() &&
     material.params.at("threshold").type==grc::rs2::VariantType::PackedFloat64Array,
     "material accessor retains resolved packed form of explicit Array");
   tweens::Host arrays; arrays.grant(1,grc::rs2::ProtocolVersion::V24);

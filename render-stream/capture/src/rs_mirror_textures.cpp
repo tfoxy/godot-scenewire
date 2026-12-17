@@ -1190,7 +1190,7 @@ void Mirror::texture_set_size_override(std::uint64_t rid, std::int32_t width,
                                        std::int32_t height, std::uint64_t frame, bool bump) {
   (void)frame;
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!v15_ || width < 1 || width > 16384 || height < 1 || height > 16384) {
+  if (width < 1 || width > 16384 || height < 1 || height > 16384) {
     return;
   }
   const auto it = texture_by_rid_.find(rid);

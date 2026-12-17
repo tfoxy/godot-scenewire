@@ -35,8 +35,10 @@
 #include "rs2_diff.h"
 #include "rs2_golden_states.h"
 #include "rs2_snapshot.h"
+#include "rs_carrier_set.h"
 #include "rs_command_digest.h"
 #include "rs_http_coding.h"
+#include "rs_carried.h"
 #include "rs_live.h"
 #include "rs_publish.h"
 #include "rs_payload_rest.h"
@@ -1948,7 +1950,7 @@ void test_live_session_features() {
   tmpl.adoption.frame = 7;
   tmpl.resources.decode = TextureDecode::Engine;
   tmpl.resources.texture_delivery.mode = "passthrough";
-  tmpl.features = gate2_features(false, ProtocolVersion::V24);
+  tmpl.features = base_features(false);
   tmpl.capture.hooks_planned.push_back("canvas_item_set_canvas_group_mode");
   tmpl.capture.hooks_planned.push_back("canvas_item_set_copy_to_backbuffer");
   observe_planned_backbuffer_setters(&tmpl.features, tmpl.capture.hooks_planned);
@@ -2639,7 +2641,6 @@ std::shared_ptr<const Captured> pm1_state(std::uint64_t frame) {
       std::vector<float>{1, 0, 0, static_cast<float>(serial), 0, 1, 0, 0});
   mm.buffer_serial = serial;
   c->state.multimeshes = {mm};
-  c->state.multimesh_commands = true;
   Command add;
   add.kind = CommandKind::AddMultimesh;
   add.multimesh = 1;
@@ -2674,7 +2675,6 @@ std::shared_ptr<const Captured> pm5_state(std::uint64_t frame) {
   p.emits = frame;
   p.floats = std::make_shared<const std::vector<float>>(std::vector<float>(31, 1.0f));
   c->state.particles = {p};
-  c->state.particles_commands = true;
   auto tail = std::make_shared<EmitTail>();
   for (std::uint64_t f = 1; f <= frame; ++f) {
     auto chunk = std::make_shared<EmitChunk>();
@@ -2787,7 +2787,6 @@ std::shared_ptr<const Captured> w13_state(std::uint64_t frame) {
   mm.buffer = std::make_shared<const std::vector<float>>(std::move(buffer));
   mm.buffer_serial = frame;
   c->state.multimeshes = {mm};
-  c->state.multimesh_commands = true;
   c->state.items.mut(0).commands.push_back(golden::add_mesh(1, kIdentityXform));
   Command add;
   add.kind = CommandKind::AddMultimesh;
@@ -2810,7 +2809,8 @@ std::string offered_hello(const std::string &offer) {
 // Every binary message of each connection (by connection index, 1-based), with the summaries.
 std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> w13_run(
     const std::vector<W13Conn> &conns, const LiveConfig &config,
-    std::vector<ConnectionSummary> *summaries, std::uint64_t *main_releases = nullptr) {
+    std::vector<ConnectionSummary> *summaries, std::uint64_t *main_releases = nullptr,
+    std::string *summary_json = nullptr) {
   const std::uint64_t released0 = grc::rs13::states_released_here();
   FakeTransport transport;
   Session tmpl = make_template(Delivery::Inline);
@@ -2847,6 +2847,9 @@ std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> w13_run(
     *main_releases = grc::rs13::states_released_here() - released0;
   }
   hub.finish(EndReason::Shutdown, 41, 41 * 16000000ULL);
+  if (summary_json != nullptr) {
+    *summary_json = hub.summary_json();
+  }
   std::map<std::uint32_t, std::vector<std::vector<std::uint8_t>>> out;
   for (const Sent &x : transport.of(Sent::Binary)) {
     out[x.conn].push_back(x.bytes);
@@ -3163,9 +3166,10 @@ void test_w13_connections() {
     LiveConfig coded;
     coded.live_coding = grc::rs::live_coding::Coding::ZstdBase;
     std::vector<ConnectionSummary> cs;
+    std::string summary_json;
     const auto cw = w13_run({{1, 0, "zstd-base,zstd"}, {1, 0, "zstd-base,zstd"},
                              {1, 17, "zstd-base,zstd"}},
-                            coded, &cs);
+                            coded, &cs, nullptr, &summary_json);
     const auto uw = w13_run({{1, 0, ""}, {1, 0, ""}, {1, 17, ""}}, LiveConfig(), nullptr);
     for (std::uint32_t i = 1; i <= 3; ++i) {
       std::vector<std::vector<std::uint8_t>> decoded;
@@ -3179,6 +3183,26 @@ void test_w13_connections() {
     check(cs.at(1).coded_shared > 30 && cs.at(1).predict_shared > 30,
           "W13b: lockstep coded /24 viewers share the coding and the coded bytes (" +
               std::to_string(cs.at(1).coded_shared) + ")");
+    summary_json.erase(std::remove_if(summary_json.begin(), summary_json.end(), [](char c) {
+                         return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+                       }),
+                       summary_json.end());
+    const ConnectionSummary &shared = cs.at(1);
+    const std::string coding_counters = "\"coding\":\"zstd-base\",\"messages\":" +
+        std::to_string(shared.coded_messages) + ",\"prefixed\":" +
+        std::to_string(shared.coded_prefixed) + ",\"shared\":" +
+        std::to_string(shared.coded_shared);
+    check(summary_json.find("\"live_coding\":{") != std::string::npos &&
+              summary_json.find(coding_counters) != std::string::npos,
+          "/24 summary reports the shared coding count for zstd-base");
+    const std::string predict_counters = "\"predict\":{\"formed\":" +
+        std::to_string(shared.predict_formed) + ",\"shared\":" +
+        std::to_string(shared.predict_shared);
+    check(summary_json.find(predict_counters) != std::string::npos,
+          "/24 summary reports the formed and shared prediction counts");
+    check(summary_json.find("\"texture_encodings\":") != std::string::npos &&
+              summary_json.find("\"gpu_formats\":") != std::string::npos,
+          "/24 summary reports the texture delivery preferences");
   }
 
   // predict-stale: exactly one patch is predicted from H2 as if it were H1; the receiver fails
@@ -3796,9 +3820,8 @@ void test_material_tween_peers() {
       Material material; material.id=7; material.shader=3; material.shader_version=1; material.supported=true;
       Param param; param.name="threshold"; param.type=VariantType::Float; param.floats={1};
       material.params[param.name]=param;
-      ResolveMaterial resolve=[&](std::uint64_t object,Material *out,bool allowed) {
+      ResolveMaterial resolve=[&](std::uint64_t object,Material *out) {
         if (object!=42) return std::string("node");
-        if (!allowed) return std::string("material-version");
         *out=material; return std::string();
       };
       const auto begin=[&](int id,bool mat,const char *property,double to,std::uint64_t t) {
@@ -3840,6 +3863,13 @@ void test_material_tween_peers() {
       check(has(hub.summary_json(),"\"material_begins_accepted\"") &&
         has(hub.summary_json(),"\"material_events_filtered_by_version\""),
         "host summary exposes material counters");
+      const auto tween_state = hub.tweens().state();
+      const auto filtered = tween_state.find("material_events_filtered_by_version");
+      const auto *version_counts = filtered == tween_state.end()
+          ? nullptr
+          : std::get_if<grc::rs::capture::Value::Object>(&filtered->second.data);
+      check(version_counts != nullptr && version_counts->empty(),
+            "/24 host reports no material events filtered by wire version");
       const auto through_tx=transport.sent;
       hub.finish(EndReason::Shutdown,6,6000000);
       for (std::uint32_t id=1;id<=3;++id) {
@@ -3863,8 +3893,6 @@ void test_material_tween_peers() {
     check(mixed.stats.material_begins_accepted==2 && mixed.stats.material_steps_accepted==2 &&
       mixed.stats.material_tweens_retired==1 && mixed.stats.cancels_dropped==0,
       "mixed Hub accepts reused ID after host invalidation without unknown cancels");
-    check(mixed.stats.material_events_filtered_by_version.empty(),
-          "no material events filtered by wire version");
     const auto &expected = baseline.wire.at(3);
     const auto &actual = mixed.wire.at(3);
     check(expected.size() > 5 && expected.size() == actual.size() &&
@@ -4027,6 +4055,63 @@ void test_hello_window_range() {
             "hub refuses the invalid window with protocol / close 1002");
     }
   }
+}
+
+// Inject a view open at the carrier seam, where a transport can bypass the WebSocket upgrade.
+class ViewOpenCarrier final : public grc::live::Carrier {
+ public:
+  std::string name() const override { return "test-view"; }
+  bool start(grc::live::CarrierContext &, std::string *) override { return true; }
+  void stop() override {}
+  std::vector<grc::live::Event> take_events() override { return std::exchange(events, {}); }
+  bool send_binary(std::uint32_t, std::vector<std::uint8_t>) override { return false; }
+  bool send_text(std::uint32_t, std::string) override { return false; }
+  void close(std::uint32_t conn, std::uint16_t code, std::string reason) override {
+    closes.push_back(Sent{Sent::Close, conn, {}, std::move(reason), code});
+  }
+  std::uint64_t queued_bytes(std::uint32_t) const override { return 0; }
+  std::uint64_t max_queued_bytes(std::uint32_t) const override { return 0; }
+  grc::live::CarrierInfo info() const override { return {}; }
+
+  void open(std::uint32_t conn, const char *subprotocol) {
+    grc::live::Event event{};
+    event.kind = grc::live::Event::Opened;
+    event.conn = conn;
+    event.subprotocol = subprotocol;
+    events.push_back(std::move(event));
+  }
+  std::vector<grc::live::Event> events;
+  std::vector<Sent> closes;
+};
+
+void test_carrier_view_subprotocol() {
+  grc::live::CarrierSet carriers(1, {});
+  auto carrier = std::make_unique<ViewOpenCarrier>();
+  auto &view = *carrier;
+  std::string error;
+  const bool started = carriers.add(grc::live::kCarrierFirstRegistered, std::move(carrier), &error) &&
+                       carriers.start(&error);
+  check(started, "view carrier started: " + error);
+  if (!started) return;
+
+  Hub hub(&carriers, LiveConfig(), make_template());
+  view.open(1, "render-stream.23");
+  view.open(2, "unknown.1");
+  view.open(3, "");
+  for (const auto &event : carriers.take_events()) hub.on_event(to_live_event(event), 0);
+  check(hub.summaries().empty(), "unsupported view opens never acquire a version or summary");
+  check(view.closes.size() == 3, "every unsupported view is closed by its carrier");
+  for (std::size_t i = 0; i < view.closes.size(); ++i) {
+    const auto &close = view.closes[i];
+    check(close.conn == i + 1 && close.code == 1002 && close.text == "missing subprotocol",
+          "unsupported subprotocol is closed with the carrier's local connection id");
+  }
+
+  view.open(4, kSubprotocolV24);
+  for (const auto &event : carriers.take_events()) hub.on_event(to_live_event(event), 0);
+  const auto summaries = hub.summaries();
+  check(summaries.size() == 1 && summaries[0].connection == 1 && summaries[0].version == 24,
+        "the first accepted view reports /24 and uses the first public id");
 }
 
 void test_v24_subprotocol_and_hello() {
@@ -4861,6 +4946,7 @@ int main(int argc, char **argv) {
   test_preflight_attribution();
   test_control_parser();
   test_hello_window_range();
+  test_carrier_view_subprotocol();
   test_v24_subprotocol_and_hello();
   test_null_hello_fields();
   test_hello_and_first_transaction();

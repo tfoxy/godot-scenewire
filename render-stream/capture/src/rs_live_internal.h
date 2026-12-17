@@ -134,8 +134,6 @@ class Line {
   std::string out_;
 };
 
-const char *protocol_string(ProtocolVersion version);
-
 }  // namespace rs_live_impl
 
 using namespace rs_live_impl;
@@ -144,8 +142,7 @@ struct Hub::Conn {
   std::uint32_t id = 0;
   ConnectionSummary s;
   rs::hints::Sent hint_sent;  // render-stream-15.md: the hashes hinted on this /15 connection
-  // G7n: the protocol this connection speaks, from its subprotocol (the template's otherwise).
-  ProtocolVersion version = ProtocolVersion::V2;
+  ProtocolVersion version = ProtocolVersion::V24;
   State state = State::AwaitHello;
   std::uint64_t opened_ns = 0;
   bool hello_received = false;
@@ -209,9 +206,6 @@ struct Hub::Conn {
   std::uint64_t pending_since_ns = 0;
   // stale-coalesce: the first missed target since the last send
   std::shared_ptr<const rs::Captured> stale;
-  // G2b2: the payload hashes this connection already carried inline are the CarriedIndex entries
-  // with this slot's bit (P3-SP); `carried_count` is their number.
-  unsigned carried_slot = CarriedIndex::kNoSlot;
   std::uint64_t carried_count = 0;
   // W11b: a /11 connection's carried set is inline(base) (L2), never held; only the keep-carried
   // sabotage gives it a lifelong RecordPlanner. `carried_count` then reports |inline(base)|.
@@ -262,23 +256,13 @@ struct Hub::Conn {
 #endif
 };
 
-// P3-SP: a target's payload refs (payload_refs, table order) and, for each one at or under
-// inline_max_bytes, its CarriedIndex id (kNoId above it) -- looked up once per target per frame.
-struct Hub::TargetRefs {
-  std::shared_ptr<const rs::Captured> target;
-  std::vector<rs::PayloadRef> refs;
-  std::vector<std::uint32_t> ids;
-};
-
-// W11b (render-stream-11.md "Multiple viewers"): the records a /11 connection sends before
-// `target` when its last sent snapshot is `base` (null: the stream's first transaction), with
-// |inline(target)| for the summary's carried size -- computed once per pair per frame callback.
-struct Hub::V11Records {
+// The records before `target` relative to the last sent snapshot `base` (null for the first
+// transaction). The plan also counts the inline resources held after the transaction.
+struct Hub::InlineRecords {
   std::shared_ptr<const rs::Captured> base;
   std::shared_ptr<const rs::Captured> target;
   std::vector<PayloadName> records;
   std::uint64_t inline_count = 0;
-  bool lowered = false;  // PM5: planned on the /11 view (lower_particles) of both states
 };
 
 // P3-SP: a transaction one connection formed and encoded in this frame callback. Another connection
@@ -375,14 +359,10 @@ struct Hub::Job {
   // The transaction (every job but a batch end has one).
   bool has_tx = false;
   std::shared_ptr<const rs::Captured> target;
-  bool v11 = false;
-  // /11 without keep-carried: the runner plans the records before `target` from `record_base`
-  // (W11b, HC4b plan_v11_records); otherwise `given` are the hashes the main thread chose (the
-  // below-/11 CarriedIndex walk, keep-carried's planner) with their CarriedIndex ids.
-  bool plan_v11 = false;
-  bool lower = false;
+  // Plan inline records from the last sent snapshot, except under keep-carried.
+  bool plan_inline = false;
   std::shared_ptr<const rs::Captured> record_base;
-  std::vector<std::pair<std::string, std::uint32_t>> given;
+  std::vector<std::string> given;
   TxMeta meta;
   rs::tweens::Record tweens;
   std::vector<rs::flipbooks::Event> flipbooks;
@@ -461,10 +441,9 @@ struct Hub::PredictedTx {
 // snapshots, so a batch end hands it back to the main thread to release.
 struct Hub::Memo {
   std::vector<std::unique_ptr<SharedTx>> txs;
-  std::map<std::uint32_t, std::shared_ptr<const std::vector<std::uint8_t>>> records;  // by id
   // W11b: the record list of each (base, target) pair and each /11 record's encode by hash.
-  std::vector<std::unique_ptr<V11Records>> v11;
-  std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> records_v11;
+  std::vector<std::unique_ptr<InlineRecords>> inline_plans;
+  std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> records;
   // W11t: the callback's coded transactions, and each /11 record's plain-coded bytes by hash.
   std::vector<std::unique_ptr<CodedTx>> coded;
   std::map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> records_coded;

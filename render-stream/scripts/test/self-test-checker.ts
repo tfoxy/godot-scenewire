@@ -361,13 +361,30 @@ async function buildGoodEvidence(
   expected: ExpectedJson,
 ): Promise<void> {
   drawingSamples = expected.draw_paths.visible_samples.samples;
+  const requiredHooks = [
+    "canvas_item_add_rect",
+    "canvas_item_add_texture_rect",
+    "canvas_item_add_texture_rect_region",
+    "canvas_item_add_msdf_texture_rect_region",
+    "canvas_item_add_polygon",
+    "texture_2d_create",
+    "texture_2d_update",
+    "free",
+  ];
+  const optionalHooks = [
+    ...expected.optional_hooks,
+    "canvas_item_set_copy_to_backbuffer",
+    "multimesh_create",
+    "particles_create",
+    "texture_set_size_override",
+  ];
   const armedDir = join(dir, "headless-armed");
   await writeJson(join(armedDir, "evidence", "counters.json"), {
     schema: "render-stream-gate-minus1-counters/1",
     validation_log: "on",
     frames_total: 400,
     frames_armed: 340,
-    hooks_planned: [],
+    hooks_planned: [...requiredHooks, ...optionalHooks],
     hooks_omitted: [],
     counts: {
       canvas_item_add_rect: 2,
@@ -525,24 +542,23 @@ async function buildGoodEvidence(
     vptr_restored: true,
     frame: 60,
   });
+  await writeJson(join(oldDir, "..", "calibrator-v1-record.json"), {
+    slots: Object.fromEntries(
+      [...requiredHooks, "get_default_clear_color"].map((name, index) => [
+        name,
+        index,
+      ]),
+    ),
+  });
   await writeJson(join(oldDir, "counters.json"), {
     frames_total: 400,
     frames_armed: 60,
-    hooks_planned: [
-      "canvas_item_add_rect",
-      "canvas_item_add_texture_rect",
-      "canvas_item_add_texture_rect_region",
-      "canvas_item_add_msdf_texture_rect_region",
-      "canvas_item_add_polygon",
-      "texture_2d_create",
-      "texture_2d_update",
-      "free",
-    ],
-    hooks_omitted: expected.optional_hooks,
+    hooks_planned: requiredHooks,
+    hooks_omitted: optionalHooks,
     counts: {
       canvas_item_add_rect: 62,
       canvas_item_add_polygon: 61,
-      ...optionalCounts(expected, null),
+      ...Object.fromEntries(optionalHooks.map((name) => [name, null])),
     },
     captured: {},
   });
@@ -551,7 +567,7 @@ async function buildGoodEvidence(
       {
         name: "hook_plan",
         ok: true,
-        detail: `8 of ${8 + expected.optional_hooks.length} hooks named by the record; omitted (record predates them): ${expected.optional_hooks.join(",")}`,
+        detail: `8 of ${requiredHooks.length + optionalHooks.length} hooks named by the record; omitted (record predates them): ${optionalHooks.join(",")}`,
       },
     ],
   });
@@ -1065,13 +1081,14 @@ const scenarios: Scenario[] = [
       await buildGoodEvidence(dir, expected);
       const oldDir = join(dir, "old-record", "evidence");
       const counters = await readCounters(join(oldDir, "counters.json"));
-      counters.hooks_omitted = [...expected.optional_hooks].reverse();
+      counters.hooks_omitted = (counters.hooks_omitted as string[]).reverse();
       await writeJson(join(oldDir, "counters.json"), counters);
     },
     run: async (dir, expected) => [await checkOlderRecord(dir, expected)],
     expect: { "older-record-loads": "pass" },
   },
   ...[
+    "particles_create",
     "canvas_texture_set_shading_parameters",
     "material_set_next_pass",
     "material_set_render_priority",

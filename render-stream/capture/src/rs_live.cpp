@@ -374,44 +374,8 @@ bool stage_from(const std::string &text, AckStage *out) {
 
 }  // namespace
 
-namespace rs_live_impl {
-
-// The hello `protocol` string of a version (render-stream-N.md "Live transport").
-const char *protocol_string(ProtocolVersion version) {
-  return version == ProtocolVersion::V24 ? kProtocolV24
-       : version == ProtocolVersion::V23 ? kProtocolV23
-       : version == ProtocolVersion::V22 ? kProtocolV22
-       : version == ProtocolVersion::V21 ? kProtocolV21
-       : version == ProtocolVersion::V20 ? kProtocolV20
-         : version == ProtocolVersion::V19 ? kProtocolV19
-         : version == ProtocolVersion::V18   ? kProtocolV18
-         : is_v17_or_later(version) ? kProtocolV17
-         : version == ProtocolVersion::V16 ? kProtocolV16
-         : version == ProtocolVersion::V15 ? kProtocolV15
-         : version == ProtocolVersion::V14 ? kProtocolV14
-         : version == ProtocolVersion::V13 ? kProtocolV13
-         : version == ProtocolVersion::V12 ? kProtocolV12
-         : version == ProtocolVersion::V11 ? kProtocolV11
-         : version == ProtocolVersion::V10 ? kProtocolV10
-         : version == ProtocolVersion::V9  ? kProtocolV9
-         : version == ProtocolVersion::V8 ? kProtocolV8
-         : version == ProtocolVersion::V7 ? kProtocolV7
-         : version == ProtocolVersion::V6 ? kProtocolV6
-         : version == ProtocolVersion::V5 ? kProtocolV5
-         : version == ProtocolVersion::V4 ? kProtocolV4
-         : version == ProtocolVersion::V3 ? kProtocolV3
-                                          : kProtocol;
-}
-
-}  // namespace rs_live_impl
-
-namespace {
-
-}  // namespace
-
 bool parse_control(const std::string &text, ControlMessage *out, std::string *error,
-                   ProtocolVersion version, bool v2_at_13) {
-  const char *const protocol = protocol_string(version);
+                   ProtocolVersion, bool) {
   std::vector<std::pair<std::string, Value>> fields;
   Parser parser(text);
   if (!parser.parse(&fields, error)) {
@@ -439,32 +403,22 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   ControlMessage message;
   if (type->text == "hello") {
     message.type = ControlType::Hello;
-    if (is_v7_or_later(version)) {
-      // render-stream-7.md "Hello": /6's five keys plus receiver_kind, credit_window, token,
-      // manifest_sha256 and five presentation integers.
-      keys = {"type",
-              "protocol",
-              "receiver",
-              "receiver_kind",
-              "credit_stage",
-              "credit_window",
-              "inbound_buffer_bytes",
-              "token",
-              "manifest_sha256",
-              "presentation_backing_w",
-              "presentation_backing_h",
-              "presentation_css_w",
-              "presentation_css_h",
-              "dpr_milli"};
-      if (is_v9_or_later(version)) {
-        // render-stream-9.md "Hello": /8's keys plus texture_encodings and gpu_formats (and
-        // render-stream-10.md: /10's hello is /9's under its own protocol string).
-        keys.push_back("texture_encodings");
-        keys.push_back("gpu_formats");
-      }
-    } else {
-      keys = {"type", "protocol", "receiver", "credit_stage", "inbound_buffer_bytes"};
-    }
+    keys = {"type",
+            "protocol",
+            "receiver",
+            "receiver_kind",
+            "credit_stage",
+            "credit_window",
+            "inbound_buffer_bytes",
+            "token",
+            "manifest_sha256",
+            "presentation_backing_w",
+            "presentation_backing_h",
+            "presentation_css_w",
+            "presentation_css_h",
+            "dpr_milli",
+            "texture_encodings",
+            "gpu_formats"};
   } else if (type->text == "ack") {
     message.type = ControlType::Ack;
     keys = {"type", "stream_id", "seq", "stage", "t_us"};
@@ -477,18 +431,11 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   } else {
     return fail("unknown type \"" + type->text + "\"");
   }
-  // W11t (render-stream-11.md "As built (W11t)"): a /11 hello may carry `live_coding`; the only
-  // optional key of any control message.
-  const bool optional_live_coding =
-      message.type == ControlType::Hello && is_v11_or_later(version);
-  // a /13 hello may also carry `item_meta`; below /13
-  // the key is unknown (a hello error), as every other key is.
-  const bool optional_item_meta =
-      message.type == ControlType::Hello && is_v13_or_later(version);
+  const bool hello = message.type == ControlType::Hello;
   for (const auto &field : fields) {
-    if (message.type == ControlType::Hello && version >= ProtocolVersion::V21 && field.first == "loading_previews") {
+    if (hello && field.first == "loading_previews") {
       if (!field.second.preview_grant) return fail("loading_previews requires sizes");
-      const bool before_flipbooks = version >= ProtocolVersion::V22 && fields.back().first == "client_flipbooks" &&
+      const bool before_flipbooks = fields.back().first == "client_flipbooks" &&
                                     fields[fields.size() - 2].first == "loading_previews";
       if (fields.back().first != "loading_previews" && !before_flipbooks) {
         return fail("loading_previews must be last");
@@ -496,23 +443,22 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
       message.loading_previews = field.second.preview_grant;
       continue;
     }
-    if (message.type == ControlType::Hello && version >= ProtocolVersion::V22 && field.first == "client_flipbooks") {
+    if (hello && field.first == "client_flipbooks") {
       if (!field.second.is_bool || field.second.number != 1) return fail("client_flipbooks must be true");
       if (fields.back().first != "client_flipbooks") return fail("client_flipbooks must be last");
       message.client_flipbooks = true;
       continue;
     }
-    if (message.type == ControlType::Hello && is_v17_or_later(version) &&
-        field.first == "client_tweens") {
+    if (hello && field.first == "client_tweens") {
       if (!field.second.is_bool || field.second.number != 1) return fail("client_tweens must be true");
       message.client_tweens = true;
       continue;
     }
     if (field.second.is_bool) return fail("unexpected boolean");
-    if (optional_live_coding && field.first == "live_coding") {
+    if (hello && field.first == "live_coding") {
       continue;
     }
-    if (optional_item_meta && field.first == "item_meta") {
+    if (hello && field.first == "item_meta") {
       continue;
     }
     if (std::find(keys.begin(), keys.end(), field.first) == keys.end()) {
@@ -555,109 +501,100 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
       } else {
         return fail("credit_stage \"" + stage + "\" is not submitted or applied");
       }
-      if (is_v7_or_later(version)) {
-        if (!str("receiver_kind", &message.receiver_kind)) {
+      if (!str("receiver_kind", &message.receiver_kind)) {
+        return false;
+      }
+      if (message.receiver_kind != "native" && message.receiver_kind != "web-export" &&
+          message.receiver_kind != "gsw-canvas") {
+        return fail("receiver_kind \"" + message.receiver_kind +
+                     "\" is not native, web-export or gsw-canvas");
+      }
+      if (!num("credit_window", &message.credit_window)) {
+        return false;
+      }
+      if (message.credit_window < 1 || message.credit_window > 8) {
+        return fail("credit_window " + std::to_string(message.credit_window) + " is not in 1..8");
+      }
+      const Value *token_value = find("token");
+      if (token_value->is_null) {
+        message.has_token = false;
+        message.token.clear();
+      } else if (token_value->is_string && is_lower_hex(token_value->text, 64)) {
+        message.has_token = true;
+        message.token = token_value->text;
+      } else {
+        return fail("\"token\" must be 64 lowercase hex or null");
+      }
+      const Value *manifest_value = find("manifest_sha256");
+      if (manifest_value->is_null) {
+        message.has_manifest_sha256 = false;
+        message.manifest_sha256.clear();
+      } else if (manifest_value->is_string && is_lower_hex(manifest_value->text, 64)) {
+        message.has_manifest_sha256 = true;
+        message.manifest_sha256 = manifest_value->text;
+      } else {
+        return fail("\"manifest_sha256\" must be 64 lowercase hex or null");
+      }
+      if (!num("presentation_backing_w", &message.presentation_backing_w) ||
+          !num("presentation_backing_h", &message.presentation_backing_h) ||
+          !num("presentation_css_w", &message.presentation_css_w) ||
+          !num("presentation_css_h", &message.presentation_css_h) ||
+          !num("dpr_milli", &message.dpr_milli)) {
+        return false;
+      }
+      if (!str("texture_encodings", &message.texture_encodings) ||
+          !str("gpu_formats", &message.gpu_formats)) {
+        return false;
+      }
+      if (!is_flat_list(message.texture_encodings)) {
+        return fail("\"texture_encodings\" is not a comma list of [a-z0-9] names, <= 96 chars");
+      }
+      if (!is_flat_list(message.gpu_formats)) {
+        return fail("\"gpu_formats\" is not a comma list of [a-z0-9] names, <= 96 chars");
+      }
+      if (find("live_coding") != nullptr) {
+        if (!str("live_coding", &message.live_coding)) {
           return false;
         }
-        if (message.receiver_kind != "native" && message.receiver_kind != "web-export" &&
-            message.receiver_kind != "gsw-canvas") {
-          return fail("receiver_kind \"" + message.receiver_kind +
-                       "\" is not native, web-export or gsw-canvas");
+        if (!rs::live_coding::valid_offer(message.live_coding)) {
+          return fail("\"live_coding\" is not a comma list of [a-z0-9-] names, <= 96 chars");
         }
-        if (!num("credit_window", &message.credit_window)) {
-          return false;
+        message.has_live_coding = true;
+      }
+      if (find("item_meta") != nullptr) {
+        const Value *value = find("item_meta");
+        if (!value->is_object) {
+          return fail("\"item_meta\" must be an object (null is not \"not asked\": omit it)");
         }
-        const std::uint64_t max_window = is_v18_or_later(version) ? 8 : 2;
-        if (message.credit_window < 1 || message.credit_window > max_window) {
-          return fail("credit_window " + std::to_string(message.credit_window) +
-                       (is_v18_or_later(version) ? " is not in 1..8" : " is not 1 or 2"));
+        rs::item_meta::Request request;
+        const char *names[3] = {"fields", "groups", "meta_keys"};
+        std::vector<std::string> *lists[3] = {&request.fields, &request.groups,
+                                              &request.meta_keys};
+        if (value->object.size() != 3) {
+          return fail("\"item_meta\" must have exactly fields, groups and meta_keys");
         }
-        const Value *token_value = find("token");
-        if (token_value->is_null) {
-          message.has_token = false;
-          message.token.clear();
-        } else if (token_value->is_string && is_lower_hex(token_value->text, 64)) {
-          message.has_token = true;
-          message.token = token_value->text;
-        } else {
-          return fail("\"token\" must be 64 lowercase hex or null");
-        }
-        const Value *manifest_value = find("manifest_sha256");
-        if (manifest_value->is_null) {
-          message.has_manifest_sha256 = false;
-          message.manifest_sha256.clear();
-        } else if (manifest_value->is_string && is_lower_hex(manifest_value->text, 64)) {
-          message.has_manifest_sha256 = true;
-          message.manifest_sha256 = manifest_value->text;
-        } else {
-          return fail("\"manifest_sha256\" must be 64 lowercase hex or null");
-        }
-        if (!num("presentation_backing_w", &message.presentation_backing_w) ||
-            !num("presentation_backing_h", &message.presentation_backing_h) ||
-            !num("presentation_css_w", &message.presentation_css_w) ||
-            !num("presentation_css_h", &message.presentation_css_h) ||
-            !num("dpr_milli", &message.dpr_milli)) {
-          return false;
-        }
-        if (is_v9_or_later(version)) {
-          if (!str("texture_encodings", &message.texture_encodings) ||
-              !str("gpu_formats", &message.gpu_formats)) {
-            return false;
-          }
-          if (!is_flat_list(message.texture_encodings)) {
-            return fail("\"texture_encodings\" is not a comma list of [a-z0-9] names, <= 96 chars");
-          }
-          if (!is_flat_list(message.gpu_formats)) {
-            return fail("\"gpu_formats\" is not a comma list of [a-z0-9] names, <= 96 chars");
-          }
-        }
-        if (optional_live_coding && find("live_coding") != nullptr) {
-          if (!str("live_coding", &message.live_coding)) {
-            return false;
-          }
-          if (!rs::live_coding::valid_offer(message.live_coding)) {
-            return fail("\"live_coding\" is not a comma list of [a-z0-9-] names, <= 96 chars");
-          }
-          message.has_live_coding = true;
-        }
-        if (optional_item_meta && find("item_meta") != nullptr) {
-          const Value *value = find("item_meta");
-          if (!value->is_object) {
-            return fail("\"item_meta\" must be an object (null is not \"not asked\": omit it)");
-          }
-          rs::item_meta::Request request;
-          const char *names[3] = {"fields", "groups", "meta_keys"};
-          std::vector<std::string> *lists[3] = {&request.fields, &request.groups,
-                                                &request.meta_keys};
-          if (value->object.size() != 3) {
-            return fail("\"item_meta\" must have exactly fields, groups and meta_keys");
-          }
-          for (int k = 0; k < 3; ++k) {
-            bool found = false;
-            for (const auto &entry : value->object) {
-              if (entry.first == names[k]) {
-                *lists[k] = entry.second;
-                found = true;
-              }
-            }
-            if (!found) {
-              return fail(std::string("\"item_meta\" has no \"") + names[k] + "\"");
+        for (int k = 0; k < 3; ++k) {
+          bool found = false;
+          for (const auto &entry : value->object) {
+            if (entry.first == names[k]) {
+              *lists[k] = entry.second;
+              found = true;
             }
           }
-          // ID3 (render-stream-14.md): instance_id and mouse_filter are fields at /14 only (the
-          // sabotage v2-at-13 accepts them at /13 too).
-          const std::string problem = rs::item_meta::request_problem(
-              request, is_v14_or_later(version) || v2_at_13);
-          if (!problem.empty()) {
-            return fail(problem);
+          if (!found) {
+            return fail(std::string("\"item_meta\" has no \"") + names[k] + "\"");
           }
-          message.has_item_meta = true;
-          message.item_meta = std::move(request);
         }
+        const std::string problem = rs::item_meta::request_problem(request, true);
+        if (!problem.empty()) {
+          return fail(problem);
+        }
+        message.has_item_meta = true;
+        message.item_meta = std::move(request);
       }
       // render-stream-2.md "Golden vectors": a hello for another version is invalid.
-      if (message.protocol != protocol) {
-        return fail("hello.protocol \"" + message.protocol + "\" is not " + protocol);
+      if (message.protocol != kProtocolV24) {
+        return fail("hello.protocol \"" + message.protocol + "\" is not " + kProtocolV24);
       }
       break;
     }
