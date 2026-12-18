@@ -574,10 +574,6 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "rs_live_host: track-keepalive-invalid\n");
       return 2;
     }
-    if (evidence_dir.empty()) {
-      std::fprintf(stderr, "rs_live_host: tracks-need-evidence-dir\n");
-      return 2;
-    }
     track_config.rate_per_s = static_cast<std::uint32_t>(track_rate);
     track_config.burst = static_cast<std::uint32_t>(track_rate * 2);
     track_config.keepalive_ms = static_cast<std::uint32_t>(track_keepalive_ms);
@@ -586,7 +582,9 @@ int main(int argc, char **argv) {
     track_config.tap_dir = tap_dir;
     track_config.sabotage = track_sabotage;
     track_config.view_token = token;
-    grc::make_directories(evidence_dir);
+    // As the capture: credentials stay in memory; files only with an evidence folder.
+    const bool files = !evidence_dir.empty();
+    if (files) grc::make_directories(evidence_dir);
     if (!track_caps.empty() && track_caps != "hmac") {
       std::fprintf(stderr, "rs_live_host: track-caps-invalid\n");
       return 2;
@@ -595,12 +593,16 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "rs_live_host: sabotage %s needs --track-caps=hmac\n", sabotage.c_str());
       return 2;
     }
+    if (track_caps == "hmac" && !files) {  // as the capture: the cap key exists only as a file
+      std::fprintf(stderr, "rs_live_host: track-caps-need-evidence-dir\n");
+      return 2;
+    }
     if (track_caps == "hmac") {
       track_config.caps = grc::rs::tracks::CapsMode::Hmac;
       std::string key;
       while (key.empty() || grc::rs::tracks::caps::key_to_hex(key) == token) key = grc::rs::tracks::caps::generate_key();
       const std::string path = evidence_dir + "/live-track-cap-key";
-      if (!grc::rs::tracks::write_secret_file(path, grc::rs::tracks::caps::key_to_hex(key))) {
+      if (files && !grc::rs::tracks::write_secret_file(path, grc::rs::tracks::caps::key_to_hex(key))) {
         std::fprintf(stderr, "rs_live_host: track-token-write-failed: %s\n", path.c_str());
         return 2;
       }
@@ -611,7 +613,7 @@ int main(int argc, char **argv) {
       std::string credential;
       while (credential.empty() || credential == token) credential = grc::rs::tracks::generate_credential();
       const std::string path = evidence_dir + "/live-track-" + kind + "-token";
-      if (!grc::rs::tracks::write_secret_file(path, credential)) {
+      if (files && !grc::rs::tracks::write_secret_file(path, credential)) {
         std::fprintf(stderr, "rs_live_host: track-token-write-failed: %s\n", path.c_str());
         return 2;
       }
@@ -848,7 +850,7 @@ int main(int argc, char **argv) {
   std::unique_ptr<grc::rs::tracks::TrackHub> tracks;
   std::unique_ptr<grc::audio::ReferenceLink> reference_link;
   const auto write_tracks_json = [&]() {
-    if (tracks == nullptr) return;
+    if (tracks == nullptr || evidence_dir.empty()) return;  // files only with --evidence-dir
     grc::rs::tracks::TrackHub::Extras extras;
     extras.max_tracks = max_tracks;
     extras.admitted_max = transport.admitted_tracks_max();
@@ -922,7 +924,9 @@ int main(int argc, char **argv) {
     print("RS_LIVE_HOST_CERT_SHA256 " + info.cert_sha256);
   }
   if (tls != nullptr) print("RS_LIVE_HOST_TLS_SHA256 " + tls->cert_sha256());
-  if (track_config.caps == grc::rs::tracks::CapsMode::Hmac) {
+  if (evidence_dir.empty()) {
+    // No credential files to name: the credentials stay in memory.
+  } else if (track_config.caps == grc::rs::tracks::CapsMode::Hmac) {
     print("RS_LIVE_HOST_TRACK_CAP_KEY_FILE " + evidence_dir + "/live-track-cap-key");
   } else {
     for (const std::string &kind : track_config.kinds) {

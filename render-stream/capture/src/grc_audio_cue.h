@@ -14,7 +14,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define GRC_AUDIO_CUE_ABI_VERSION 1u
+#define GRC_AUDIO_CUE_ABI_VERSION 2u
 typedef struct grc_audio_gain { const char *group; size_t group_len; float gain; } grc_audio_gain;
 typedef struct grc_audio_cue_v1 {
   uint32_t abi_version, size;
@@ -32,9 +32,19 @@ typedef struct grc_audio_cue_v1 {
   int (*groups)(const grc_audio_gain *gains, size_t n, int snapshot);
   /* SHA-256(0x01 || key), first 16 bytes. 1 success, -1 invalid key/output. */
   int (*key_id)(const char *key, size_t key_len, uint8_t out[16]);
+  /* ABI 2. Copies the current arm's audio track credential (the secret a seat's
+   * audio track connection presents) into out, without a terminator, when
+   * view_token/len equals the view token of the arm that credential belongs to
+   * (an empty token matches an arm served without one). Returns the byte count;
+   * 0 when nothing matches: another arm's token, no armed credential, hmac track
+   * capabilities, no audio track kind, or after the arm ended; -1 for invalid
+   * arguments or a cap too small for the matching credential. The credential is
+   * set before the arm is reported armed and cleared when it disarms, rolls
+   * back, finishes or detaches. Never allocates. */
+  int (*credential)(const char *view_token, size_t len, char *out, size_t cap);
 } grc_audio_cue_v1;
-/* Fills the v1 table; returns 1, or -1 for NULL. Discover with dlsym on the
- * already-loaded capture handle, as grc_carrier_register. */
+/* Fills the table (name kept from ABI 1; check abi_version and size); returns 1, or -1 for NULL.
+ * Discover with dlsym on the already-loaded capture handle, as grc_carrier_register. */
 GRC_AUDIO_CUE_API int grc_audio_cue_get_v1(grc_audio_cue_v1 *out);
 #ifdef __cplusplus
 }

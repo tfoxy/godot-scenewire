@@ -69,6 +69,14 @@ class CueIngress {
 CueIngress &grant_cues();
 bool cue_attached();
 int cue_key_id(const char *key, std::size_t len, std::uint8_t *out);
+// The current arm's audio track credential, behind the ABI 2 `credential` entry. Fixed storage
+// under a lock: set, clear and the ABI read never allocate. Set fails (and clears) when either
+// value exceeds cue_credential_bytes.
+inline constexpr std::size_t cue_credential_bytes = 128;
+bool cue_credential_set(const char *view_token, std::size_t view_len, const char *credential,
+                        std::size_t credential_len);
+void cue_credential_clear();
+int cue_credential(const char *view_token, std::size_t len, char *out, std::size_t cap);
 std::string cue_text(const CueRecord &record);
 std::string fmod_snapshot(const std::string &bankset, const std::string &groups,
                           const std::string &lanes);

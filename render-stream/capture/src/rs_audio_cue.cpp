@@ -7,7 +7,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstddef>
 #include <memory>
+// The cue table's ABI 2 layout on the 64-bit targets; consumers mirror it field for field.
+static_assert(sizeof(void *) != 8 || sizeof(grc_audio_cue_v1) == 56, "grc_audio_cue_v1 layout");
+static_assert(sizeof(void *) != 8 || offsetof(grc_audio_cue_v1, key_id) == 40, "grc_audio_cue_v1 layout");
+static_assert(sizeof(void *) != 8 || offsetof(grc_audio_cue_v1, credential) == 48, "grc_audio_cue_v1 layout");
 namespace grc::audio {
 namespace {
 std::atomic<CueIngress *> active_ingress{nullptr}, installed{nullptr};
@@ -45,6 +50,18 @@ int api_groups(const grc_audio_gain *gains, std::size_t n, int snapshot) {
   auto *ingress = installed.load(std::memory_order_acquire);
   return ingress ? ingress->groups(gains, n, snapshot) : 0;
 }
+struct CredentialSlot {
+  std::mutex mu;
+  std::array<char, cue_credential_bytes> view{}, secret{};
+  std::size_t view_len = 0, secret_len = 0;
+  bool set = false;
+  void wipe() {  // mu held
+    volatile char *v = view.data(), *c = secret.data();
+    for (std::size_t i = 0; i < cue_credential_bytes; ++i) { v[i] = 0; c[i] = 0; }
+    view_len = secret_len = 0; set = false;
+  }
+};
+CredentialSlot &credential_slot() { static CredentialSlot slot; return slot; }
 std::string quoted(const char *text, std::size_t len) {
   JsonWriter j; j.string(std::string(text, len)); auto out = j.take(); out.pop_back(); return out;
 }
@@ -88,6 +105,36 @@ bool cue_attached() { return attached.load(std::memory_order_relaxed); }
 int cue_key_id(const char *key, std::size_t len, std::uint8_t *out) {
   if (!out || (len && !key_valid(key, len))) return -1;
   const auto digest = key_digest(std::string_view(key ? key : "", len)); std::memcpy(out, digest.data(), 16); return 1;
+}
+bool cue_credential_set(const char *view, std::size_t view_len, const char *credential,
+                        std::size_t credential_len) {
+  auto &slot = credential_slot();
+  std::lock_guard lock(slot.mu);
+  slot.wipe();
+  if ((!view && view_len) || !credential || !credential_len || view_len > cue_credential_bytes ||
+      credential_len > cue_credential_bytes) return false;
+  if (view_len) std::memcpy(slot.view.data(), view, view_len);
+  std::memcpy(slot.secret.data(), credential, credential_len);
+  slot.view_len = view_len; slot.secret_len = credential_len; slot.set = true;
+  return true;
+}
+void cue_credential_clear() {
+  auto &slot = credential_slot();
+  std::lock_guard lock(slot.mu);
+  slot.wipe();
+}
+int cue_credential(const char *view, std::size_t len, char *out, std::size_t cap) {
+  if ((!view && len) || !out) return -1;
+  auto &slot = credential_slot();
+  std::lock_guard lock(slot.mu);
+  if (!slot.set || len != slot.view_len) return 0;
+  unsigned char diff = 0;  // the whole token is compared whatever the first mismatch
+  for (std::size_t i = 0; i < len; ++i)
+    diff |= static_cast<unsigned char>(view[i] ^ slot.view[i]);
+  if (diff) return 0;
+  if (cap < slot.secret_len) return -1;
+  std::memcpy(out, slot.secret.data(), slot.secret_len);
+  return static_cast<int>(slot.secret_len);
 }
 void CueIngress::bind(void *self, Wake wake) {
   std::lock_guard lock(mu_); self_ = self; wake_ = wake;
@@ -202,6 +249,7 @@ extern "C" GRC_EXPORT int grc_audio_cue_get_v1(grc_audio_cue_v1 *out) {
   if (!out) return -1;
   using namespace grc::audio;
   attached.store(true, std::memory_order_relaxed);
-  *out = {GRC_AUDIO_CUE_ABI_VERSION, sizeof(grc_audio_cue_v1), api_active, now_us, api_cue, api_groups, cue_key_id};
+  *out = {GRC_AUDIO_CUE_ABI_VERSION, sizeof(grc_audio_cue_v1), api_active, now_us, api_cue, api_groups, cue_key_id,
+          cue_credential};
   return 1;
 }

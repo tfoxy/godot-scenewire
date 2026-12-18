@@ -19,7 +19,9 @@ fn layouts_match_the_c_headers() {
     assert_eq!(offset_of!(GrcNetWtInfoV1, sessions_refused), 160);
     assert_eq!(size_of::<GrcNetModuleV1>(), 48);
     assert_eq!(offset_of!(GrcNetModuleV1, features), 40);
-    assert_eq!(size_of::<GrcNetTlsV1>(), 112);
+    assert_eq!(size_of::<GrcNetTlsV1>(), 120);
     assert_eq!(offset_of!(GrcNetTlsV1, feed), 56);
     assert_eq!(offset_of!(GrcNetTlsV1, close_notify), 104);
+    assert_eq!(offset_of!(GrcNetTlsV1, config_create_pem), 112);
+    assert_eq!(GRC_NET_TLS_ABI_VERSION, 2);
 }

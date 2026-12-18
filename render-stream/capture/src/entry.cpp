@@ -74,12 +74,13 @@
 //
 // Tracks: GRC_LIVE_TRACKS (a comma list of kinds; `/1` builds
 // `input`) opens render-stream-track.1 connections on the same listener, admitted from their own
-// pool (GRC_LIVE_MAX_TRACKS, 1..16, default 4), each authorized by its kind's credential in
-// evidence/live-track-<kind>-token (mode 0600, never the view token). live_drain hands every
-// track connection to rs::tracks::TrackHub (rs_tracks.h) before the view Hub sees it; the hub
-// never parses a payload. GRC_LIVE_TRACK_RATE (1..10000/s, burst twice it) and
+// pool (GRC_LIVE_MAX_TRACKS, 1..16, default 4), each authorized by its kind's credential (never
+// the view token), kept in memory and served for `audio` by the audio cue ABI's `credential`
+// entry; with GRC_EVIDENCE_DIR also written to evidence/live-track-<kind>-token (mode 0600).
+// live_drain hands every track connection to rs::tracks::TrackHub (rs_tracks.h) before the view
+// Hub sees it; the hub never parses a payload. GRC_LIVE_TRACK_RATE (1..10000/s, burst twice it) and
 // GRC_LIVE_TRACK_KEEPALIVE_MS (250..30000) tune it; a bad setting refuses live as a whole
-// (tracks-invalid, tracks-reserved, tracks-need-evidence-dir, track-*-invalid,
+// (tracks-invalid, tracks-reserved, track-*-invalid, track-caps-need-evidence-dir,
 // track-token-write-failed). evidence/live-tracks.json (render-stream-live-tracks/1) is written
 // at listen, after any frame that opened or closed a track, and at stop. Unset: nothing changes
 // (T3) -- no track subprotocol, no config key, no token file, no live-tracks.json. Sabotages
@@ -95,10 +96,14 @@
 // render-stream-wt/1) on GRC_LIVE_WT_LISTEN (UDP <host>:<port>, same syntax and exposure rule as
 // GRC_LIVE_LISTEN, `wt-listen-invalid` when malformed; default GRC_LIVE_LISTEN's host and port).
 // GRC_LIVE_WT_CERT=self (default: a generated ECDSA P-256 certificate, 14 days, its SHA-256 in
-// evidence/live-cert-sha256) or tls (GRC_LIVE_TLS_CERT/GRC_LIVE_TLS_KEY, PEM paths, both or
-// neither; `tls-config-invalid` otherwise). Without `wt` or a pair nothing new is loaded.
+// evidence/live-cert-sha256 when GRC_EVIDENCE_DIR is set) or tls (the consumer's pair: PEM paths
+// in GRC_LIVE_TLS_CERT/GRC_LIVE_TLS_KEY or PEM text in GRC_LIVE_TLS_CERT_PEM/GRC_LIVE_TLS_KEY_PEM;
+// each pair both or neither, never both pairs; `tls-config-invalid` otherwise, naming variables,
+// never their values). Without `wt` or a pair nothing new is loaded. The PEM text is read again
+// at every arm (the environment is never unset); the capture's copies are zeroed once the
+// carriers have started.
 //
-// wss: GRC_LIVE_TLS_CERT/GRC_LIVE_TLS_KEY also load the net
+// wss: either pair also loads the net
 // module (with or without `wt`) and turn `ws` into ws+wss on its one port: a connection whose
 // first byte is a TLS handshake record runs through the module's TLS session (the upgrade and
 // every resource GET then are wss/https); plaintext is served only to loopback peers and refused
@@ -152,9 +157,9 @@
 // `stream.unknown_items` holds the final counters.
 //
 // Authorization: GRC_LIVE_AUTH is `none` (default) or `token`, read
-// only with GRC_LIVE_LISTEN. `token` generates 32 random bytes as 64 lowercase hex, writes them
-// to evidence/live-token (mode 0600, refused as resource-store-missing-equivalent
-// `live-token-unwritable` without GRC_EVIDENCE_DIR), declares the session's
+// only with GRC_LIVE_LISTEN. `token` generates 32 random bytes as 64 lowercase hex (handed to API
+// consumers in the `armed` info), writes them to evidence/live-token (mode 0600) when
+// GRC_EVIDENCE_DIR is set, declares the session's
 // `resources.auth: "bearer"`, and requires the token in the viewer hello and on every resource GET.
 // The listener offers render-stream.24. Its hello carries the token so browser clients can
 // authenticate without setting an Authorization header on the WebSocket upgrade.

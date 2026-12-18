@@ -105,7 +105,10 @@ impl Fault {
 
 pub enum CertMode {
     SelfSigned,
+    /// PEM file paths (GRC_LIVE_TLS_CERT / GRC_LIVE_TLS_KEY).
     Consumer { cert: String, key: String },
+    /// PEM text (GRC_LIVE_TLS_CERT_PEM / GRC_LIVE_TLS_KEY_PEM); taken out of the config at start.
+    ConsumerPem { cert: String, key: String },
 }
 
 pub struct Config {
@@ -187,9 +190,22 @@ impl Config {
         let max_queued_bytes = num("max_queued_bytes", 64 << 20)?;
         let cert = match host.config("wt_cert").as_deref().unwrap_or("self") {
             "self" => CertMode::SelfSigned,
-            "tls" => match (host.config("tls_cert"), host.config("tls_key")) {
-                (Some(cert), Some(key)) => CertMode::Consumer { cert, key },
-                _ => return Err("tls-config-invalid: GRC_LIVE_WT_CERT=tls without a certificate pair".into()),
+            "tls" => match (
+                host.config("tls_cert"),
+                host.config("tls_key"),
+                host.config("tls_cert_pem"),
+                host.config("tls_key_pem"),
+            ) {
+                (Some(cert), Some(key), None, None) => CertMode::Consumer { cert, key },
+                (None, None, Some(cert), Some(key)) => CertMode::ConsumerPem { cert, key },
+                (None, None, None, None) | (Some(_), None, None, None) | (None, Some(_), None, None) => {
+                    return Err("tls-config-invalid: GRC_LIVE_WT_CERT=tls without a certificate pair".into())
+                }
+                _ => {
+                    return Err("tls-config-invalid: GRC_LIVE_WT_CERT=tls needs one certificate pair: the PEM \
+                                paths or the PEM text, both halves of it"
+                        .into())
+                }
             },
             other => return Err(format!("tls-config-invalid: GRC_LIVE_WT_CERT={other} (self or tls)")),
         };
@@ -629,7 +645,7 @@ pub struct Running {
 
 impl Running {
     pub fn start(host: Arc<Host>) -> Result<Self, String> {
-        let cfg = Config::from_host(&host)?;
+        let mut cfg = Config::from_host(&host)?;
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("grc-net-wt")
@@ -639,7 +655,17 @@ impl Running {
         let cert = match &cfg.cert {
             CertMode::SelfSigned => cert::self_signed(cfg.listen.ip())?,
             CertMode::Consumer { cert, key } => rt.block_on(cert::consumer(cert, key))?,
+            CertMode::ConsumerPem { cert, key } => cert::consumer_pem(cert.as_bytes(), key.as_bytes())?,
         };
+        if let CertMode::ConsumerPem { key, .. } = &mut cfg.cert {
+            // The identity holds the key from here; the text copy is zeroed before it is freed.
+            // SAFETY: only NUL bytes are written, which keeps the String valid UTF-8.
+            for b in unsafe { key.as_mut_vec() }.iter_mut() {
+                unsafe { std::ptr::write_volatile(b, 0) };
+            }
+            key.clear();
+            key.shrink_to_fit();
+        }
         let mut transport = TransportConfig::default();
         transport
             .max_concurrent_bidi_streams(QVarInt::from_u32(MAX_BIDI_STREAMS))

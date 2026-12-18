@@ -301,6 +301,33 @@ unsafe extern "C" fn tls_config_create(cert: *const c_char, key: *const c_char, 
     })
 }
 
+unsafe extern "C" fn tls_config_create_pem(
+    cert: *const u8,
+    cert_len: usize,
+    key: *const u8,
+    key_len: usize,
+    error: *mut c_char,
+    cap: usize,
+) -> *mut c_void {
+    catch_unwind(AssertUnwindSafe(|| {
+        if cert.is_null() || key.is_null() || cert_len == 0 || key_len == 0 {
+            write_error(error, cap, "tls-config-invalid: the certificate and key PEM must be non-empty");
+            return std::ptr::null_mut();
+        }
+        match tls::TlsConfig::from_pem_bytes(bytes(cert, cert_len), bytes(key, key_len)) {
+            Ok(c) => Box::into_raw(Box::new(c)) as *mut c_void,
+            Err(e) => {
+                write_error(error, cap, &e);
+                std::ptr::null_mut()
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        write_error(error, cap, "tls-config-invalid: panic while loading the pair");
+        std::ptr::null_mut()
+    })
+}
+
 unsafe extern "C" fn tls_config_cert_sha256(config: *const c_void, out: *mut c_char, cap: usize) -> c_int {
     catch_unwind(AssertUnwindSafe(|| {
         let Some(c) = (config as *const tls::TlsConfig).as_ref() else { return 0 };
@@ -419,6 +446,7 @@ static TLS: GrcNetTlsV1 = GrcNetTlsV1 {
     state: tls_state,
     error: tls_error,
     close_notify: tls_close_notify,
+    config_create_pem: tls_config_create_pem,
 };
 
 /// CAR4's entry (grc_net_module.h, struct grc_net_tls_table_v1): the sans-IO TLS server session.

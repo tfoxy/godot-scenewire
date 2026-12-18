@@ -29,6 +29,11 @@ What the patch adds, and why:
 5. **`SessionRequest::reject_with_status(u16)`**: any HTTP status (400 and 503); upstream
    offers 403, 404 and 429 only.
 6. **`ConnectingError::SessionRejectedStatus(u16)`**: the client sees the status (the crate tests).
+7. **`CertificateChain::from_pem_slice` and `PrivateKey::from_pem_slice`**, with
+   `PemLoadError::InvalidPem`: the consumer's certificate pair given as PEM text
+   (`GRC_LIVE_TLS_CERT_PEM` / `GRC_LIVE_TLS_KEY_PEM`) instead of files. Upstream loads PEM only
+   from a file; the chain keeps every certificate (intermediates included), and an error never
+   quotes the input, so key bytes cannot reach a refusal.
 
 To refresh: unpack the new crate, re-apply `wtransport.patch` by hand, run
 `scripts/build-rs-net.sh` (the crate tests cover every patched path) and

@@ -830,6 +830,21 @@ grc_add_test(NAME rs_stream_version_godot COMMAND bash
 set_tests_properties(rs_stream_version_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 150)
 set_tests_properties(rs_texture_prepare rs_flipbooks_godot rs_stream_version_godot PROPERTIES LABELS dev-paths)
 endif()
+# Seat track credentials in memory with no evidence folder, in ON and OFF builds alike: the probe
+# is LD_PRELOADed into the template to read the cue ABI's `credential` entry for the script.
+add_library(rs_track_credential_probe MODULE test/rs_track_credential_probe.c)
+target_include_directories(rs_track_credential_probe PRIVATE src)
+target_link_libraries(rs_track_credential_probe PRIVATE ${CMAKE_DL_LIBS})
+grc_add_test(NAME rs_track_credential_godot COMMAND bash
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_track_credential_godot_test.sh
+  ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension
+  $<TARGET_FILE:rs_track_credential_probe>)
+set_tests_properties(rs_track_credential_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+# wss from the TLS pair given as PEM text, over two API arms (needs build-rs-net.sh's module).
+grc_add_test(NAME rs_tls_pem_godot COMMAND bash
+  ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_tls_pem_godot_test.sh
+  ${CMAKE_CURRENT_BINARY_DIR}/render_stream_capture.gdextension)
+set_tests_properties(rs_tls_pem_godot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 endif()
 
 # the arm-time adoption pass: a born-armed hook sequence and the

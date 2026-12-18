@@ -156,8 +156,15 @@ Development diagnostics are enabled in the default build. To build without diagn
 taps, latency tracing, or perf histograms, pass `--no-dev-paths` to both
 `render-stream/scripts/build-capture.sh` and `render-stream/scripts/build-rs-net.sh`. The equivalent
 build settings are CMake `SCENEWIRE_DEV_PATHS=OFF` and Rust's `--no-default-features` (keep any
-transport features the build needs). These builds still use `GRC_EVIDENCE_DIR` for credentials,
-the WebTransport certificate fingerprint, and derived calibration.
+transport features the build needs).
+
+`GRC_EVIDENCE_DIR` is optional in both builds. Without it the capture writes nothing to disk:
+the live token reaches API consumers in the `armed` info, track credentials stay in memory (the
+`audio` one is served by the audio cue ABI's `credential` entry, `capture/src/grc_audio_cue.h`),
+and the TLS pair can come from the environment as PEM text. With it set, the capture also writes
+`live-token`, `live-track-<kind>-token` (or `live-track-cap-key` with `GRC_LIVE_TRACK_CAPS=hmac`),
+the WebTransport certificate fingerprint `live-cert-sha256`, `derived-calibration.json`, and, in
+development builds, diagnostic evidence; files are mode 0600 where they hold a secret.
 
 ### Arming and the stream
 
@@ -165,7 +172,7 @@ the WebTransport certificate fingerprint, and derived calibration.
 | -------- | ------ |
 | `GRC_CALIBRATION` | The calibration record for the exact engine binary. The hooks install only when it matches. |
 | `GRC_MODE` | `validate` (default: check the seam, publish nothing), `arm` (hook and stream now), `standby` (load attached and wait for an arm), or `detached` (load with lean descriptor tracking; call `attach()` before `arm()`). |
-| `GRC_EVIDENCE_DIR` | Directory for host credentials, derived calibration, and diagnostic evidence such as `result.json` in development builds. |
+| `GRC_EVIDENCE_DIR` | Optional. Directory for credential files, derived calibration, and diagnostic evidence such as `result.json` in development builds. Unset, nothing is written and credentials stay in memory. |
 | `GRC_STREAM_VERSION` | Leave unset or empty, or set `24`. File sinks write `render-stream/24`, and the live listener accepts only `render-stream.24`. Any other value refuses the load before hooks install, including in validate-only and sinkless modes. |
 | `GRC_VIEWPORTS` | `on` (default) or `off`, read at load. With `on`, the capture mirrors non-root viewports such as a `SubViewport`, a `SubViewportContainer`, or an embedded window. If calibration lacks a viewport hook, the session reports `"viewports":"unavailable"` and behaves as with `off`. With `off`, the host sends an empty viewport table and reports unsupported uses as `non-root-viewport`. The client can disable its viewport rendering with `viewports: false` without restarting the host. |
 | `GRC_RESOURCE_HINTS` | `on` (default) sends `create` and `warm` hints for eligible out-of-band textures, `off` disables hints, and `integrator` hints only pristine textures listed in `GRC_RESOURCE_HINT_PATHS`, with cause `integrator`. Integrator mode requires the texture registry (`GRC_ADOPT=arm`), even on hosts that arm immediately. Clients keep hints when the `resourceHints` option is enabled. |
@@ -323,10 +330,11 @@ that version activated if it lives outside `~/.cache/godot-render-stream/emsdk`.
 | `GRC_LIVE_CREDIT_WINDOW_MAX` | The largest credit window granted to a receiver, from 1 to 8. Default 8. |
 | `GRC_LIVE_CODING` | Live message coding. Use `zstd-base` (default), `zstd` or `off`. |
 | `GRC_PUBLISH_FPS` | `uncapped` or a target rate from 1 to 240 for publication. Each connection schedules against that period independently and may publish more slowly when it runs out of credit. |
-| `GRC_LIVE_TLS_CERT`, `GRC_LIVE_TLS_KEY` | The product's certificate pair: the WebSocket listener also serves `wss`. Needs the net module (`scripts/build-rs-net.sh`). |
+| `GRC_LIVE_TLS_CERT`, `GRC_LIVE_TLS_KEY` | The product's certificate pair as PEM file paths: the WebSocket listener also serves `wss`. Needs the net module (`scripts/build-rs-net.sh`). |
+| `GRC_LIVE_TLS_CERT_PEM`, `GRC_LIVE_TLS_KEY_PEM` | The same pair as PEM text (the certificate chain, leaf first, and its key), so no file is needed. Both or neither, and never together with the path pair. A refusal names the variable, never its contents. The capture leaves the environment alone (a re-arm reads it again) and drops its own copies once the carriers start. |
 | `GRC_LIVE_LAN_PLAINTEXT` | Whether the WebSocket listener also serves plaintext to LAN peers beside `wss`. |
 | `GRC_LIVE_CARRIERS` | Which carriers start: `ws`, `wt` (WebTransport, in the net module), and consumer carriers registered through `grc_carrier_register` (`capture/src/grc_carrier.h`) or the `RenderStreamCarrier` engine class. |
-| `GRC_LIVE_WT_LISTEN`, `GRC_LIVE_WT_CERT` | WebTransport's listen address (same syntax and loopback rule as `GRC_LIVE_LISTEN`) and certificate (`self`, a hash-pinned self-signed one, or `tls`, the pair above). |
+| `GRC_LIVE_WT_LISTEN`, `GRC_LIVE_WT_CERT` | WebTransport's listen address (same syntax and loopback rule as `GRC_LIVE_LISTEN`) and certificate (`self`, a hash-pinned self-signed one, or `tls`, the pair above, as paths or as PEM text). |
 | `GRC_LIVE_NET_MODULE` | Path of the net module when it is not beside the capture library. |
 | `GRC_LIVE_TRACKS` | Opt-in tracks beside the view connection (for example the input track carrying `gsw-input/1`, `docs/input.md`). Ignored without `GRC_LIVE_LISTEN`. |
 | `GRC_LIVE_TAP_DIR` | Development builds only. Keep a copy of the uncoded live messages here. A tap closed for a presentation change ends without an end record. |

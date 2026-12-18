@@ -122,7 +122,7 @@ const grc_net_tls_table_v1 *net_tls_table(void *handle, const std::string &path,
       t->config_create == nullptr || t->config_cert_sha256 == nullptr || t->config_destroy == nullptr ||
       t->session_create == nullptr || t->session_destroy == nullptr || t->feed == nullptr ||
       t->read == nullptr || t->write == nullptr || t->take == nullptr || t->state == nullptr ||
-      t->error == nullptr || t->close_notify == nullptr) {
+      t->error == nullptr || t->close_notify == nullptr || t->config_create_pem == nullptr) {
     *error = "net-module-abi: " + path + "'s TLS table is not version " + std::to_string(GRC_NET_TLS_ABI_VERSION);
     return nullptr;
   }
@@ -178,7 +178,24 @@ std::unique_ptr<NetTlsContext> NetTlsContext::create(const grc_net_tls_table_v1 
     return nullptr;
   }
   char why[512] = {0};
-  grc_net_tls_config *config = table->config_create(cert_path.c_str(), key_path.c_str(), why, sizeof why);
+  return adopt(table, table->config_create(cert_path.c_str(), key_path.c_str(), why, sizeof why), why, error);
+}
+
+std::unique_ptr<NetTlsContext> NetTlsContext::create_pem(const grc_net_tls_table_v1 *table, const std::string &cert_pem,
+                                                         const std::string &key_pem, std::string *error) {
+  if (table == nullptr) {
+    *error = "net-module-missing: no TLS table";
+    return nullptr;
+  }
+  char why[512] = {0};
+  return adopt(table,
+               table->config_create_pem(cert_pem.data(), cert_pem.size(), key_pem.data(), key_pem.size(), why,
+                                        sizeof why),
+               why, error);
+}
+
+std::unique_ptr<NetTlsContext> NetTlsContext::adopt(const grc_net_tls_table_v1 *table, grc_net_tls_config *config,
+                                                    const char *why, std::string *error) {
   if (config == nullptr) {
     *error = why[0] != '\0' ? std::string(why) : std::string("tls-config-invalid: the module refused the pair");
     return nullptr;
@@ -290,7 +307,8 @@ static_assert(offsetof(grc_net_wt_info_v1, port) == 72, "grc_net_wt_info_v1 layo
 static_assert(offsetof(grc_net_wt_info_v1, sessions_refused) == 160, "grc_net_wt_info_v1 layout");
 static_assert(sizeof(grc_net_module_table_v1) == 48, "grc_net_module_table_v1 layout");
 static_assert(offsetof(grc_net_module_table_v1, features) == 40, "grc_net_module_table_v1 layout");
-static_assert(sizeof(grc_net_tls_table_v1) == 112, "grc_net_tls_table_v1 layout");
+static_assert(sizeof(grc_net_tls_table_v1) == 120, "grc_net_tls_table_v1 layout");
+static_assert(offsetof(grc_net_tls_table_v1, config_create_pem) == 112, "grc_net_tls_table_v1 layout");
 static_assert(offsetof(grc_net_tls_table_v1, feed) == 56, "grc_net_tls_table_v1 layout");
 static_assert(offsetof(grc_net_tls_table_v1, close_notify) == 104, "grc_net_tls_table_v1 layout");
 

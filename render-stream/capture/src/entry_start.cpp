@@ -24,6 +24,7 @@
 #include "audio_driver_probe.h"
 #include "audio_driver_sample.h"
 #include "rs_audio_assets.h"
+#include "rs_audio_cue.h"
 #include "calib.h"
 #include "calib_live.h"
 #include "hooks.h"
@@ -176,12 +177,27 @@ bool live_carriers_ok(std::string *why) {
            ", which is neither built in nor registered before the capture armed";
     return false;
   }
-  // D11: the consumer's pair, both or neither. It makes `ws` serve wss too (CAR4, D12) and, with
-  // GRC_LIVE_WT_CERT=tls, is `wt`'s certificate.
+  // D11: the consumer's pair, both or neither, as PEM file paths or as PEM text (never both). It
+  // makes `ws` serve wss too (CAR4, D12) and, with GRC_LIVE_WT_CERT=tls, is `wt`'s certificate.
+  // Refusals name the variables only, never their values.
   g_live.tls_cert = env_string("GRC_LIVE_TLS_CERT");
   g_live.tls_key = env_string("GRC_LIVE_TLS_KEY");
+  g_live.tls_cert_pem = env_string("GRC_LIVE_TLS_CERT_PEM");
+  g_live.tls_key_pem = env_string("GRC_LIVE_TLS_KEY_PEM");
+  const bool tls_paths = !g_live.tls_cert.empty() || !g_live.tls_key.empty();
+  const bool tls_text = !g_live.tls_cert_pem.empty() || !g_live.tls_key_pem.empty();
+  if (tls_paths && tls_text) {
+    scrub_tls_pem();
+    *why = "tls-config-invalid: GRC_LIVE_TLS_CERT/KEY and GRC_LIVE_TLS_CERT_PEM/KEY_PEM are exclusive";
+    return false;
+  }
   if (g_live.tls_cert.empty() != g_live.tls_key.empty()) {
     *why = "tls-config-invalid: GRC_LIVE_TLS_CERT and GRC_LIVE_TLS_KEY go together";
+    return false;
+  }
+  if (g_live.tls_cert_pem.empty() != g_live.tls_key_pem.empty()) {
+    scrub_tls_pem();
+    *why = "tls-config-invalid: GRC_LIVE_TLS_CERT_PEM and GRC_LIVE_TLS_KEY_PEM go together";
     return false;
   }
   // D12: whether `ws` also serves plaintext to LAN peers beside wss (rs_expose.h).
@@ -195,18 +211,22 @@ bool live_carriers_ok(std::string *why) {
     *why = "tls-config-invalid: GRC_LIVE_WT_CERT must be self or tls (got " + wt_cert + ")";
     return false;
   }
-  if (g_live.wt_cert == "tls" && g_live.tls_cert.empty()) {
-    *why = "tls-config-invalid: GRC_LIVE_WT_CERT=tls needs GRC_LIVE_TLS_CERT and GRC_LIVE_TLS_KEY";
+  if (g_live.wt_cert == "tls" && !tls_paths && !tls_text) {
+    *why = "tls-config-invalid: GRC_LIVE_WT_CERT=tls needs GRC_LIVE_TLS_CERT and GRC_LIVE_TLS_KEY "
+           "(or GRC_LIVE_TLS_CERT_PEM and GRC_LIVE_TLS_KEY_PEM)";
     return false;
   }
-  if (!g_live.tls_cert.empty()) {
+  if (tls_paths || tls_text) {
     // D8, D12: a pair loads the net module even without `wt`; its TLS session serves wss on ws.
     const grc_net_tls_table_v1 *tls = live::load_net_tls(grc::rs::env("GRC_LIVE_NET_MODULE"), why);
     if (tls == nullptr) {
+      scrub_tls_pem();
       return false;
     }
-    g_live.tls = live::NetTlsContext::create(tls, g_live.tls_cert, g_live.tls_key, why);
+    g_live.tls = tls_text ? live::NetTlsContext::create_pem(tls, g_live.tls_cert_pem, g_live.tls_key_pem, why)
+                          : live::NetTlsContext::create(tls, g_live.tls_cert, g_live.tls_key, why);
     if (g_live.tls == nullptr) {
+      scrub_tls_pem();
       return false;
     }
   }
@@ -247,6 +267,17 @@ void rearm_record_min_size(void *window, const int32_t set[2]) {
 
 namespace entry_impl {
 
+// Zeroes and drops this arm's copies of the PEM text. The environment is left alone: a re-arm
+// reads it again. Idempotent; stream_start runs it on every exit, arm_release again.
+void scrub_tls_pem() {
+  for (std::string *s : {&g_live.tls_cert_pem, &g_live.tls_key_pem}) {
+    volatile char *p = s->data();
+    for (std::size_t i = 0; i < s->size(); ++i) p[i] = '\0';
+    s->clear();
+    s->shrink_to_fit();
+  }
+}
+
 void stream_start() {
   g_stream.arm_t0_ns = monotonic_ns();
 #if SCENEWIRE_DEV_PATHS
@@ -262,6 +293,14 @@ void stream_start() {
   struct DropUnstarted {
     ~DropUnstarted() { ext_carriers_drop_unstarted(); }
   } drop_unstarted;
+  // Every exit: an arm that did not end open with its track hub serves no track credential (the
+  // successful arm keeps the one tracks_write_credentials set), and no exit keeps the PEM copies.
+  struct ArmExit {
+    ~ArmExit() {
+      if (!(g_stream.status == "open" && g_live.tracks != nullptr)) grc::audio::cue_credential_clear();
+      scrub_tls_pem();
+    }
+  } arm_exit;
   const bool files = !g_stream.path.empty() || !g_stream.patch_path.empty();
   const std::string prepare_mode = env_string("GRC_TEXTURE_PREPARE_ONLY");
   const bool prepare_only = prepare_mode == "1";
@@ -880,23 +919,20 @@ void stream_start() {
     }
     // G2e: generated only once every other live setting is known good, so a usage error never
     // burns a token or writes evidence/live-token for a listener that will not actually start.
+    // The token reaches API consumers in the `armed` info; evidence/live-token is written only
+    // when an evidence folder is set.
     if (live_ok && auth_mode == "token") {
-      if (!g_state.evidence_ready) {
+      live_auth_token = generate_live_token();
+      const std::string token_path = path_join(g_state.evidence_dir, "live-token");
+      if (g_state.evidence_ready && !write_file(token_path, live_auth_token)) {
         live_ok = false;
-        why = "GRC_LIVE_AUTH=token needs GRC_EVIDENCE_DIR (the token is written to evidence/live-token)";
+        why = "cannot write " + token_path;
+        live_auth_token.clear();
       } else {
-        live_auth_token = generate_live_token();
-        const std::string token_path = path_join(g_state.evidence_dir, "live-token");
-        if (!write_file(token_path, live_auth_token)) {
-          live_ok = false;
-          why = "cannot write " + token_path;
-          live_auth_token.clear();
-        } else {
-          grc::rs::restrict_to_owner(token_path);
-          live_auth = rs2::Auth::Bearer;
-          live_config.auth_token = live_auth_token;  // G7n: checked against a /7 hello's token
-          live_config.token_ignored = g_live.listener_sabotage == "token-ignored";
-        }
+        if (g_state.evidence_ready) grc::rs::restrict_to_owner(token_path);
+        live_auth = rs2::Auth::Bearer;
+        live_config.auth_token = live_auth_token;  // G7n: checked against a /7 hello's token
+        live_config.token_ignored = g_live.listener_sabotage == "token-ignored";
       }
     }
     if (live_ok && !g_live.track_config.kinds.empty() &&
@@ -904,6 +940,8 @@ void stream_start() {
       live_ok = false;
     }
     if (!live_ok) {
+      grc::audio::cue_credential_clear();
+      scrub_tls_pem();
       g_live.track_config = rs::tracks::TrackConfig();
       live::gd_tracks_builtin_discard();  // TRK6: a prepared injector with no stream to serve
       live_decided("refused", why);
@@ -1568,6 +1606,12 @@ void stream_start() {
           c["tls_cert"] = g_live.tls_cert;
           c["tls_key"] = g_live.tls_key;
         }
+        // The PEM text reaches a carrier only when `wt` serves the consumer's certificate, and
+        // only while it starts (CarrierSet scrubs start-only keys once start() returns).
+        if (!g_live.tls_cert_pem.empty() && g_live.wt_cert == "tls") {
+          c["tls_cert_pem"] = g_live.tls_cert_pem;
+          c["tls_key_pem"] = g_live.tls_key_pem;
+        }
         if (g_state.evidence_ready) c["evidence_dir"] = g_state.evidence_dir;
         if (tracks_on) c["track_subprotocols"] = join(server_config.track_subprotocols);  // TRK1
       }
@@ -1628,7 +1672,9 @@ void stream_start() {
       if (!added && error.empty()) error = "no carrier could be added";
       if (!added) g_live.ws = nullptr;
     }
-    if (g_live.carriers == nullptr || !g_live.carriers->start(&error)) {
+    const bool carriers_started = g_live.carriers != nullptr && g_live.carriers->start(&error);
+    scrub_tls_pem();  // the TLS context and the started carriers hold what they need
+    if (!carriers_started) {
 #if SCENEWIRE_DEV_PATHS
       emit_live_carriers();
 #endif

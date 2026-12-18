@@ -24,6 +24,7 @@
 #include "audio_driver_probe.h"
 #include "audio_driver_sample.h"
 #include "rs_audio_assets.h"
+#include "rs_audio_cue.h"
 #include "calib.h"
 #include "calib_live.h"
 #include "hooks.h"
@@ -283,8 +284,10 @@ bool tracks_configure(std::string *why) {
     *why = "sabotage " + g_live.listener_sabotage + " needs GRC_LIVE_TRACK_CAPS=hmac";
     return false;
   }
-  if (!g_state.evidence_ready) {
-    *why = "tracks-need-evidence-dir";
+  // The hmac cap key reaches its consumer only as evidence/live-track-cap-key; nothing serves it
+  // from memory, so it still needs the folder.
+  if (caps == "hmac" && !g_state.evidence_ready) {
+    *why = "track-caps-need-evidence-dir: GRC_LIVE_TRACK_CAPS=hmac needs GRC_EVIDENCE_DIR";
     return false;
   }
   if (!inject.empty()) {
@@ -303,15 +306,22 @@ bool tracks_configure(std::string *why) {
   return true;
 }
 
-// one credential per granted kind, after every live and track
-// setting passed and after the view token, never equal to it, mode 0600. TRK5: with
-// GRC_LIVE_TRACK_CAPS=hmac one key, evidence/live-track-cap-key (64 lowercase hex, never equal to
-// the view token), instead. The other mode's files are removed, so a consumer that finds a file
-// finds the mode this run serves.
+// One credential per granted kind, after every live and track setting passed and after the view
+// token, never equal to it. They live in memory (g_live.track_config; the audio one also behind the
+// audio cue ABI's `credential` entry). With an evidence folder each is also written to
+// evidence/live-track-<kind>-token, mode 0600. TRK5: with GRC_LIVE_TRACK_CAPS=hmac one key
+// (written as evidence/live-track-cap-key, 64 lowercase hex, never equal to the view token)
+// instead. The other mode's files are removed, so a consumer that finds a file finds the mode this
+// run serves. Without an evidence folder nothing is written.
 bool tracks_write_credentials(const std::string &view_token, std::string *why) {
-  // Consumers read the current arm's track credentials from the stable evidence root.
+  // The audio cue ABI's `credential` entry serves this arm's audio credential from memory; it is
+  // replaced here, before the arm is reported armed, and empty unless this arm grants audio.
+  grc::audio::cue_credential_clear();
+  // With an evidence folder, consumers find the current arm's files at the stable evidence root.
   const std::string &evidence_root = g_rearm.evidence_root;
-  const auto replace_credential = [](const std::string &path, const std::string &secret) {
+  const bool files = g_state.evidence_ready;
+  const auto replace_credential = [files](const std::string &path, const std::string &secret) {
+    if (!files) return true;
     const std::string tmp = path + ".tmp";
     if (rs::tracks::write_secret_file(tmp, secret) && grc::rs::replace_file(tmp, path)) {
       return true;
@@ -332,13 +342,13 @@ bool tracks_write_credentials(const std::string &view_token, std::string *why) {
       return false;
     }
     for (const std::string &kind : g_live.track_config.kinds) {
-      grc::rs::remove_file(path_join(evidence_root, "live-track-" + kind + "-token"));
+      if (files) grc::rs::remove_file(path_join(evidence_root, "live-track-" + kind + "-token"));
     }
     g_live.track_config.cap_key = key;
     g_live.track_config.view_token = view_token;
     return true;
   }
-  grc::rs::remove_file(key_path);
+  if (files) grc::rs::remove_file(key_path);
   for (const std::string &kind : g_live.track_config.kinds) {
     std::string credential;
     for (int attempt = 0; attempt < 4 && (credential.empty() || credential == view_token); ++attempt) {
@@ -350,6 +360,13 @@ bool tracks_write_credentials(const std::string &view_token, std::string *why) {
       return false;
     }
     g_live.track_config.credentials[kind] = credential;
+  }
+  const auto audio = g_live.track_config.credentials.find(rs::tracks::kKindAudio);
+  if (audio != g_live.track_config.credentials.end() &&
+      !grc::audio::cue_credential_set(view_token.data(), view_token.size(), audio->second.data(),
+                                      audio->second.size())) {
+    *why = "track-token-write-failed: audio credential";
+    return false;
   }
   g_live.track_config.view_token = view_token;
   return true;

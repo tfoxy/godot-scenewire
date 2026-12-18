@@ -114,7 +114,9 @@ typedef struct grc_carrier_host_v1 {
    * "path", "subprotocols" and "hello_token_subprotocols" (comma lists, most preferred first),
    * "max_inbound_text", "max_queued_bytes" (decimal), "tls_cert", "tls_key", "wt_listen",
    * "wt_cert", "evidence_dir"; TRK1: "track_subprotocols" (a comma list, render-stream-track.1,
-   * NULL unless GRC_LIVE_TRACKS grants a kind; never listed in "subprotocols"). The pointer stays
+   * NULL unless GRC_LIVE_TRACKS grants a kind; never listed in "subprotocols"); "tls_cert_pem",
+   * "tls_key_pem" (the consumer's pair as PEM text, only with "wt_cert" tls): start-only, read
+   * them inside start(); once every carrier has started they read as "". The pointer stays
    * valid until stop() returns. */
   const char *(*config)(void *host, const char *key);
 

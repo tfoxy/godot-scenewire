@@ -50,8 +50,46 @@ int main() {
   check(allocations.exchange(0) == 1, "allocation counter detects producer-thread allocation");
   grc_audio_cue_v1 api{};
   check(grc_audio_cue_get_v1(nullptr) == -1, "null ABI output refused");
-  check(grc_audio_cue_get_v1(&api) == 1 && api.abi_version == 1 && api.size == sizeof(api) &&
-      api.active && api.now_us && api.cue && api.groups && api.key_id, "complete v1 ABI table");
+  check(grc_audio_cue_get_v1(&api) == 1 && api.abi_version == 2 && api.size == sizeof(api) &&
+      api.active && api.now_us && api.cue && api.groups && api.key_id && api.credential,
+      "complete ABI 2 table");
+  {
+    // The arm's audio credential: set before armed, read only with that arm's view token.
+    const std::string view1(64, 'a'), audio1(64, '1'), view2(64, 'b'), audio2(64, '2');
+    char out[a::cue_credential_bytes] = {};
+    check(api.credential(view1.data(), view1.size(), out, sizeof(out)) == 0, "no credential before an arm");
+    check(a::cue_credential_set(view1.data(), view1.size(), audio1.data(), audio1.size()), "arm 1 credential set");
+    count_allocations = true;
+    const int got1 = api.credential(view1.data(), view1.size(), out, sizeof(out));
+    const bool got1_ok = got1 == 64 && std::memcmp(out, audio1.data(), 64) == 0;
+    const int other = api.credential(view2.data(), view2.size(), out, sizeof(out));
+    const int prefix = api.credential(view1.data(), 63, out, sizeof(out));
+    const int empty = api.credential(nullptr, 0, out, sizeof(out));
+    const int small = api.credential(view1.data(), view1.size(), out, 63);
+    const int null_out = api.credential(view1.data(), view1.size(), nullptr, sizeof(out));
+    const int null_view = api.credential(nullptr, 64, out, sizeof(out));
+    count_allocations = false;
+    check(got1_ok, "matching view token reads the arm's audio credential");
+    check(other == 0 && prefix == 0 && empty == 0, "another or truncated view token reads nothing");
+    check(small == -1 && null_out == -1 && null_view == -1, "too-small cap and invalid arguments refused");
+    // Re-arm rotates both values; the old token no longer matches.
+    check(a::cue_credential_set(view2.data(), view2.size(), audio2.data(), audio2.size()), "arm 2 credential set");
+    check(api.credential(view1.data(), view1.size(), out, sizeof(out)) == 0, "re-arm retires the old view token");
+    check(api.credential(view2.data(), view2.size(), out, sizeof(out)) == 64 &&
+        std::memcmp(out, audio2.data(), 64) == 0, "re-arm serves the new credential");
+    count_allocations = true;
+    a::cue_credential_clear();
+    const int cleared = api.credential(view2.data(), view2.size(), out, sizeof(out));
+    count_allocations = false;
+    check(cleared == 0, "disarm clears the credential");
+    // An arm served without a view token matches the empty token only.
+    check(a::cue_credential_set(nullptr, 0, audio1.data(), audio1.size()) &&
+        api.credential(nullptr, 0, out, sizeof(out)) == 64 &&
+        api.credential(view1.data(), view1.size(), out, sizeof(out)) == 0, "tokenless arm matches the empty token");
+    const std::string oversized(a::cue_credential_bytes + 1, 'c');
+    check(!a::cue_credential_set(view1.data(), view1.size(), oversized.data(), oversized.size()) &&
+        api.credential(nullptr, 0, out, sizeof(out)) == 0, "oversized credential refused and slot cleared");
+  }
   check(api.active() == 0 && api.cue(0, nullptr, nullptr, 9999, nullptr, 9999, 0, 0, 0) == 0,
       "ungranted/dormant returns before reading producer input");
   const std::string key = "event:/test/cue|value=1";

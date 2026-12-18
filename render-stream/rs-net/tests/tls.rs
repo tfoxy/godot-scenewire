@@ -387,3 +387,149 @@ fn null_handles_are_harmless() {
         assert!((t.session_create)(std::ptr::null(), err.as_mut_ptr(), err.len()).is_null());
     }
 }
+
+fn config_pem(t: &GrcNetTlsV1, cert: &[u8], key: &[u8]) -> Result<*mut c_void, String> {
+    let mut err = [0 as c_char; 512];
+    let p = unsafe {
+        (t.config_create_pem)(cert.as_ptr(), cert.len(), key.as_ptr(), key.len(), err.as_mut_ptr(), err.len())
+    };
+    if p.is_null() {
+        Err(unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy().into_owned())
+    } else {
+        Ok(p)
+    }
+}
+
+/// A handshake plus one request/response through `cfg`, with the client trusting `root` only.
+fn serve_once(t: &'static GrcNetTlsV1, cfg: *mut c_void, root: CertificateDer<'static>) {
+    let mut roots = RootCertStore::empty();
+    roots.add(root).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let ccfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut c = ClientConnection::new(Arc::new(ccfg), ServerName::try_from("localhost").unwrap()).unwrap();
+    let s = Server::new(t, cfg);
+    let mut got = Vec::new();
+    pump(&mut c, &s, 4096, 65536, &mut got);
+    assert!(!c.is_handshaking(), "handshake did not finish: {}", s.error());
+    c.writer().write_all(b"ping").unwrap();
+    pump(&mut c, &s, 4096, 65536, &mut got);
+    assert_eq!(got, b"ping");
+    assert_eq!(s.write(b"pong"), 4);
+    let mut to_client = Vec::new();
+    pump2(&mut c, &s, 4096, 65536, &mut got, &mut to_client);
+    assert_eq!(to_client, b"pong");
+}
+
+#[test]
+fn a_pem_text_pair_serves_like_the_files() {
+    let p = pki("pem");
+    let t = table();
+    let cert = std::fs::read(p.dir.join("cert.pem")).unwrap();
+    let key = std::fs::read(p.dir.join("key.pem")).unwrap();
+    let cfg = config_pem(t, &cert, &key).unwrap();
+    let files = config(t, &p.path("cert.pem"), &p.path("key.pem")).unwrap();
+    let (mut a, mut b) = ([0 as c_char; 65], [0 as c_char; 65]);
+    unsafe {
+        assert_eq!((t.config_cert_sha256)(cfg, a.as_mut_ptr(), a.len()), 1);
+        assert_eq!((t.config_cert_sha256)(files, b.as_mut_ptr(), b.len()), 1);
+    }
+    let sha = unsafe { CStr::from_ptr(a.as_ptr()) }.to_str().unwrap().to_owned();
+    assert_eq!(sha, unsafe { CStr::from_ptr(b.as_ptr()) }.to_str().unwrap());
+    let digest = ring::digest::digest(&ring::digest::SHA256, &p.leaf_der);
+    let want: String = digest.as_ref().iter().map(|x| format!("{x:02x}")).collect();
+    assert_eq!(sha, want);
+    serve_once(t, cfg, p.ca_der.clone());
+    unsafe {
+        (t.config_destroy)(files);
+        (t.config_destroy)(cfg);
+    }
+}
+
+#[test]
+fn a_pem_text_chain_keeps_its_intermediate() {
+    // root -> intermediate -> leaf; the server sends leaf + intermediate, the client trusts the root.
+    let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut root_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    root_params.distinguished_name.push(DnType::CommonName, "render-stream test root");
+    root_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let root = root_params.self_signed(&root_key).unwrap();
+    let root_issuer = Issuer::new(root_params, root_key);
+    let mid_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut mid_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    mid_params.distinguished_name.push(DnType::CommonName, "render-stream test intermediate");
+    mid_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mid = mid_params.signed_by(&mid_key, &root_issuer).unwrap();
+    let mid_issuer = Issuer::new(mid_params, mid_key);
+    let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut leaf_params = CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+    leaf_params.distinguished_name.push(DnType::CommonName, "localhost");
+    let leaf = leaf_params.signed_by(&leaf_key, &mid_issuer).unwrap();
+    let chain = pem("CERTIFICATE", leaf.der()) + &pem("CERTIFICATE", mid.der());
+    let key = pem("PRIVATE KEY", &leaf_key.serialize_der());
+    let t = table();
+    let cfg = config_pem(t, chain.as_bytes(), key.as_bytes()).unwrap();
+    serve_once(t, cfg, root.der().clone());
+    unsafe { (t.config_destroy)(cfg) };
+    // The leaf alone does not reach the root: the intermediate is what the chain test proves.
+    let alone = config_pem(t, pem("CERTIFICATE", leaf.der()).as_bytes(), key.as_bytes()).unwrap();
+    let mut roots = RootCertStore::empty();
+    roots.add(root.der().clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let ccfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let mut c = ClientConnection::new(Arc::new(ccfg), ServerName::try_from("localhost").unwrap()).unwrap();
+    let s = Server::new(t, alone);
+    let mut to_server = Vec::new();
+    while c.wants_write() {
+        c.write_tls(&mut to_server).unwrap();
+    }
+    assert!(s.feed(&to_server) > 0);
+    let from_server = s.take_all(65536);
+    let mut rd = &from_server[..];
+    let mut refused = false;
+    while !rd.is_empty() && !refused {
+        c.read_tls(&mut rd).unwrap();
+        refused = c.process_new_packets().is_err();
+    }
+    assert!(refused, "a leaf without its intermediate must not verify");
+    drop(s);
+    unsafe { (t.config_destroy)(alone) };
+}
+
+#[test]
+fn a_bad_pem_text_pair_is_refused_without_its_bytes() {
+    let p = pki("pem-bad");
+    let t = table();
+    let read = |name: &str| std::fs::read(p.dir.join(name)).unwrap();
+    let (cert, key, other) = (read("cert.pem"), read("key.pem"), read("other-key.pem"));
+    let marker = b"-----BEGIN PRIVATE KEY-----\nSECRETSECRET\n-----END PRIVATE KEY-----\n".to_vec();
+    let mut bad_start = b"-----BEGIN PRIVATE KEY SECRETSECRET\n".to_vec();
+    bad_start.extend_from_slice(&key);
+    let cases: [(&[u8], &[u8]); 7] = [
+        (&cert, &other),
+        (&cert, b"not a pem"),
+        (b"not a pem", &key),
+        (&read("garbage.pem"), &key),
+        (&cert, &marker),
+        (&cert, &bad_start),
+        (&key, &cert),
+    ];
+    for (i, (c, k)) in cases.iter().enumerate() {
+        let e = config_pem(t, c, k).map(|cfg| unsafe { (t.config_destroy)(cfg) });
+        let e = e.expect_err(&format!("case {i} must be refused"));
+        assert!(e.starts_with("tls-config-invalid: "), "case {i}: {e}");
+        assert!(!e.contains("SECRET") && !e.contains("BEGIN"), "case {i} quotes its input: {e}");
+    }
+    let mut err = [0 as c_char; 128];
+    let n = unsafe { (t.config_create_pem)(std::ptr::null(), 0, key.as_ptr(), key.len(), err.as_mut_ptr(), err.len()) };
+    assert!(n.is_null());
+    let n = unsafe { (t.config_create_pem)(cert.as_ptr(), cert.len(), std::ptr::null(), 0, err.as_mut_ptr(), err.len()) };
+    assert!(n.is_null());
+}

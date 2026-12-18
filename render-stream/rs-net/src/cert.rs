@@ -73,6 +73,20 @@ pub fn self_signed(bound: IpAddr) -> Result<Cert, String> {
     Ok(Cert { identity, sha256, tls: "self-signed", not_after: Some(not_after) })
 }
 
+/// The consumer's pair as PEM text: every certificate in `cert` (leaf first, intermediates kept)
+/// and the first key in `key`. Failures name the half, never its bytes.
+pub fn consumer_pem(cert: &[u8], key: &[u8]) -> Result<Cert, String> {
+    let chain = CertificateChain::from_pem_slice(cert)
+        .map_err(|e| format!("tls-config-invalid: the certificate PEM: {e}"))?;
+    if chain.as_slice().is_empty() {
+        return Err("tls-config-invalid: the certificate PEM holds no certificate".into());
+    }
+    let key = PrivateKey::from_pem_slice(key).map_err(|e| format!("tls-config-invalid: the key PEM: {e}"))?;
+    let identity = Identity::new(chain, key);
+    let sha256 = leaf_sha256(&identity);
+    Ok(Cert { identity, sha256, tls: "consumer", not_after: None })
+}
+
 /// The consumer's PEM pair.
 pub async fn consumer(cert: &str, key: &str) -> Result<Cert, String> {
     let identity = Identity::load_pemfiles(cert, key)

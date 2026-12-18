@@ -112,7 +112,8 @@ int main(int argc, char **argv) {
   const grc_net_tls_table_v1 *tls = load_net_tls(nullptr, &error);
   check(tls != nullptr && tls->abi_version == GRC_NET_TLS_ABI_VERSION && tls->module_version != nullptr &&
             std::strcmp(tls->module_version, m->module_version) == 0,
-        "CAR4: the real module's grc_net_tls_v1, version 1, same module version (" + error + ")");
+        "CAR4: the real module's grc_net_tls_v1, version " + std::to_string(GRC_NET_TLS_ABI_VERSION) +
+            ", same module version (" + error + ")");
   if (tls != nullptr) {
     error.clear();
     check(NetTlsContext::create(tls, "/nonexistent/cert.pem", "/nonexistent/key.pem", &error) == nullptr &&

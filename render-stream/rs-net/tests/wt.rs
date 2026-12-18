@@ -1099,6 +1099,82 @@ fn self_signed_certificate_is_pinnable_and_written() {
     assert!(h.fake.logs.lock().unwrap().iter().any(|l| l.contains(&h.hash)));
 }
 
+/// A leaf for localhost / 127.0.0.1 (valid 10 days, so a hash pin accepts it) signed by an
+/// intermediate signed by a root: (leaf + intermediate PEM, leaf key PEM).
+fn pem_chain() -> (String, String) {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256};
+    fn pem(label: &str, der: &[u8]) -> String {
+        const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b = String::new();
+        for c in der.chunks(3) {
+            let n = (u32::from(c[0]) << 16) | (u32::from(*c.get(1).unwrap_or(&0)) << 8) | u32::from(*c.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                b.push(if i <= c.len() { A[((n >> (18 - 6 * i)) & 63) as usize] as char } else { '=' });
+            }
+        }
+        let mut out = format!("-----BEGIN {label}-----\n");
+        for line in b.as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(line).unwrap());
+            out.push('\n');
+        }
+        out + &format!("-----END {label}-----\n")
+    }
+    let ca = |cn: &str| {
+        let mut p = CertificateParams::new(Vec::<String>::new()).unwrap();
+        p.distinguished_name.push(DnType::CommonName, cn);
+        p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        p
+    };
+    let root_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let root_params = ca("render-stream test root");
+    root_params.self_signed(&root_key).unwrap();
+    let root = Issuer::new(root_params, root_key);
+    let mid_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mid_params = ca("render-stream test intermediate");
+    let mid = mid_params.signed_by(&mid_key, &root).unwrap();
+    let mid_issuer = Issuer::new(mid_params, mid_key);
+    let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut leaf_params = CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()]).unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    leaf_params.not_before = now - time::Duration::hours(1);
+    leaf_params.not_after = now + time::Duration::days(10);
+    let leaf = leaf_params.signed_by(&leaf_key, &mid_issuer).unwrap();
+    (pem("CERTIFICATE", leaf.der()) + &pem("CERTIFICATE", mid.der()), pem("PRIVATE KEY", &leaf_key.serialize_der()))
+}
+
+#[test]
+fn consumer_pem_chain_serves_and_needs_no_config_after_start() {
+    let (chain, key) = pem_chain();
+    let mut h = Harness::start(Opts {
+        extra: vec![("wt_cert", "tls".to_string()), ("tls_cert_pem", chain), ("tls_key_pem", key)],
+        ..Opts::default()
+    });
+    assert_eq!(cstr(&h.info().tls), "consumer");
+    // As the capture's CarrierSet does once start() returns: the start-only keys are zeroed in
+    // place, so a pointer the carrier kept would read "".
+    for k in ["tls_cert_pem", "tls_key_pem"] {
+        let v = h.fake.config.get_mut(k).unwrap();
+        let p = v.as_ptr() as *mut u8;
+        for i in 0..v.as_bytes().len() {
+            unsafe { std::ptr::write_volatile(p.add(i), 0) };
+        }
+    }
+    for k in ["tls_cert_pem", "tls_key_pem"] {
+        let key = CString::new(k).unwrap();
+        let got = unsafe { CStr::from_ptr(h_config(&*h.fake as *const Fake as *mut c_void, key.as_ptr())) };
+        assert!(got.to_bytes().is_empty(), "{k} reads empty after start");
+    }
+    // The session still completes its handshake against the leaf of the PEM chain.
+    let rt = rt();
+    let c = rt.block_on(async {
+        let c = connect(&h).await;
+        let _ = open_live(&c).await;
+        c
+    });
+    h.wait_opened(0);
+    drop(c);
+}
+
 #[test]
 fn start_refusals_are_typed() {
     for (extra, want) in [

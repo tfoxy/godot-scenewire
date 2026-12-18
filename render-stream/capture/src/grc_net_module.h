@@ -2,7 +2,7 @@
  *
  * The module is a Rust cdylib (rs-net/) that
  * holds every QUIC and TLS byte. The capture dlopen()s it (RTLD_NOW | RTLD_LOCAL) only when
- * GRC_LIVE_CARRIERS lists `wt` or GRC_LIVE_TLS_CERT is set (CAR4), from GRC_LIVE_NET_MODULE or
+ * GRC_LIVE_CARRIERS lists `wt` or a TLS pair is set (CAR4), from GRC_LIVE_NET_MODULE or
  * beside the capture's own .so, and never dlclose()s it. It exports exactly one symbol family,
  * `grc_net_*`, with two entries:
  *
@@ -87,13 +87,15 @@ typedef const grc_net_module_table_v1 *(*grc_net_module_table_v1_fn)(void);
  * (bounded CPU work, well under a millisecond for a P-256 key). TLS 1.3 only (rustls, `ring`);
  * ALPN `http/1.1`.
  *
- * A config is the consumer's PEM pair (GRC_LIVE_TLS_CERT / GRC_LIVE_TLS_KEY), parsed once and
- * shared by every session made from it; config_* may be called from any thread. A session is
- * single-threaded: one thread drives it from create to destroy. Every entry catches panics (D17):
- * a panic inside a session call fails that session alone (GRC_TLS_FAILED, error "panic in ...").
- * Handles are opaque; a null handle is harmless (feed/read/write return -1, take 0). */
+ * A config is the consumer's PEM pair, as file paths (GRC_LIVE_TLS_CERT / GRC_LIVE_TLS_KEY,
+ * config_create) or as PEM text (GRC_LIVE_TLS_CERT_PEM / GRC_LIVE_TLS_KEY_PEM, ABI 2's
+ * config_create_pem), parsed once and shared by every session made from it; config_* may be called
+ * from any thread. A session is single-threaded: one thread drives it from create to destroy. Every
+ * entry catches panics (D17): a panic inside a session call fails that session alone
+ * (GRC_TLS_FAILED, error "panic in ..."). Handles are opaque; a null handle is harmless
+ * (feed/read/write return -1, take 0). */
 
-#define GRC_NET_TLS_ABI_VERSION 1u
+#define GRC_NET_TLS_ABI_VERSION 2u
 #define GRC_NET_TLS_ENTRY "grc_net_tls_v1"
 
 typedef struct grc_net_tls_config grc_net_tls_config;   /* opaque */
@@ -138,6 +140,11 @@ typedef struct grc_net_tls_table_v1 {
   size_t (*error)(const grc_net_tls_session *session, char *out, size_t out_cap);
   /* Queues close_notify for take(); nothing can be written after it. */
   void (*close_notify)(grc_net_tls_session *session);
+  /* ABI 2. config_create for the pair as PEM text (pointer and length each, no NUL needed): every
+   * certificate in cert in order (leaf first, intermediates kept) and the first key in key. The
+   * error never quotes either input. The module keeps no reference to the buffers. */
+  grc_net_tls_config *(*config_create_pem)(const char *cert_pem, size_t cert_len, const char *key_pem,
+                                           size_t key_len, char *error, size_t error_cap);
 } grc_net_tls_table_v1;
 
 typedef const grc_net_tls_table_v1 *(*grc_net_tls_table_v1_fn)(void);

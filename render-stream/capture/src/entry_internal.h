@@ -310,6 +310,10 @@ struct Live {
   std::string wt_cert = "self";
   std::string tls_cert;
   std::string tls_key;
+  // GRC_LIVE_TLS_CERT_PEM / GRC_LIVE_TLS_KEY_PEM: the pair as text instead of paths. Scrubbed once
+  // the carriers have started (scrub_tls_pem); the environment itself is left for a re-arm.
+  std::string tls_cert_pem;
+  std::string tls_key_pem;
   std::unique_ptr<rs2::Hub> hub;
   std::unique_ptr<rs::TexturePreviewProducer> previews;
   // the track grant and its hub, built only when GRC_LIVE_TRACKS
@@ -742,6 +746,8 @@ void refresh_live_tracks();
 bool tracks_configure(std::string *why);
 
 bool tracks_write_credentials(const std::string &view_token, std::string *why);
+
+void scrub_tls_pem();
 
 void ext_carriers_drop_unstarted();
 

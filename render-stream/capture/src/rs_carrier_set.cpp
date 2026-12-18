@@ -872,6 +872,13 @@ bool CarrierSet::start(std::string *error) {
       if (first_error.empty()) first_error = why.empty() ? slot->name + " failed" : why;
     }
   }
+  // Start-only keys (grc_carrier.h): zeroed in place, so a pointer a carrier kept reads "".
+  for (const char *key : {"tls_cert_pem", "tls_key_pem"}) {
+    const auto it = services_.config.find(key);
+    if (it == services_.config.end()) continue;
+    volatile char *p = it->second.data();
+    for (std::size_t i = 0; i < it->second.size(); ++i) p[i] = '\0';
+  }
   if (!any) {
     *error = first_error.empty() ? std::string("no carrier") : first_error;
   }

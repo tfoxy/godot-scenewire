@@ -52,6 +52,31 @@ impl TlsConfig {
             return Err(invalid(format!("{cert_path} holds no certificate")));
         }
         let key = PrivateKeyDer::from_pem_file(key_path).map_err(|e| invalid(format!("{key_path}: {e}")))?;
+        Self::from_parts(chain, key, &format!("{cert_path} / {key_path}"))
+    }
+
+    /// The same pair given as PEM text (GRC_LIVE_TLS_CERT_PEM / GRC_LIVE_TLS_KEY_PEM): every
+    /// certificate in `cert` in order (leaf first, intermediates kept) and the first key in `key`.
+    /// Failures name the variable, never its bytes.
+    pub fn from_pem_bytes(cert: &[u8], key: &[u8]) -> Result<TlsConfig, String> {
+        let invalid = |what: String| format!("tls-config-invalid: {what}");
+        let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert)
+            .collect::<Result<_, _>>()
+            .map_err(|e| invalid(format!("the certificate PEM: {}", pem_error(&e))))?;
+        if chain.is_empty() {
+            return Err(invalid("the certificate PEM holds no certificate".into()));
+        }
+        let key = PrivateKeyDer::from_pem_slice(key)
+            .map_err(|e| invalid(format!("the key PEM: {}", pem_error(&e))))?;
+        Self::from_parts(chain, key, "the PEM pair")
+    }
+
+    fn from_parts(
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+        what: &str,
+    ) -> Result<TlsConfig, String> {
+        let invalid = |what: String| format!("tls-config-invalid: {what}");
         let sha256 = hex(ring::digest::digest(&ring::digest::SHA256, chain[0].as_ref()).as_ref());
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
@@ -60,9 +85,21 @@ impl TlsConfig {
             .with_no_client_auth()
             // Checks that the key is the leaf certificate's (InconsistentKeys::KeyMismatch).
             .with_single_cert(chain, key)
-            .map_err(|e| invalid(format!("{cert_path} / {key_path}: {e}")))?;
+            .map_err(|e| invalid(format!("{what}: {e}")))?;
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(TlsConfig { config: Arc::new(config), sha256 })
+    }
+}
+
+/// A PEM error's kind without any input bytes: the parser's messages may quote what it read.
+pub(crate) fn pem_error(e: &rustls::pki_types::pem::Error) -> &'static str {
+    use rustls::pki_types::pem::Error;
+    match e {
+        Error::MissingSectionEnd { .. } => "a section is not closed",
+        Error::IllegalSectionStart { .. } => "a malformed section start",
+        Error::Base64Decode(_) => "invalid base64",
+        Error::NoItemsFound => "no matching PEM section",
+        _ => "unreadable PEM",
     }
 }
 

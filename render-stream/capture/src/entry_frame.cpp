@@ -24,6 +24,7 @@
 #include "audio_driver_probe.h"
 #include "audio_driver_sample.h"
 #include "rs_audio_assets.h"
+#include "rs_audio_cue.h"
 #include "calib.h"
 #include "calib_live.h"
 #include "hooks.h"
@@ -154,6 +155,7 @@ void live_finish(rs2::EndReason reason, bool blocking) {
     return;
   }
   live_drain(g_state.frames_total);
+  grc::audio::cue_credential_clear();  // a finished stream serves no track
   if (g_live.tracks != nullptr) {
     // TRK1 (T13): tracks end with live, at once, and never hold the linger open.
     g_live.tracks->close_all(1001, "stream-ended");
@@ -666,6 +668,7 @@ void do_disarm(const char *phase);
 void swap_cycle_armed();
 
 void api_arm_rollback(const std::string &reason) {
+  grc::audio::cue_credential_clear();
   live::gd_tracks_builtin_discard_pending();
   const bool opened = g_stream.status == "open";
   stream_finish(rs2::EndReason::Disarm);
@@ -713,6 +716,7 @@ void api_arm_rollback(const std::string &reason) {
 // evidence directory and recordings, and the one-shot flags of the frame path are cleared.
 bool arm_prepare() {
   g_rearm.release_recorded = false;
+  grc::audio::cue_credential_clear();  // nothing of an earlier arm is served to this one
   const uint64_t k = g_rearm.arm_index;
   g_state.evidence_dir = g_rearm.evidence_root;
   if (k >= 2) {
@@ -796,6 +800,8 @@ void arm_now(const char *source) {
     api_arm_rollback(api_arm_failure());
     return;
   }
+  // An arm that comes up ended serves no track credential, before `armed` / `stream_ended` queue.
+  if (!ok) grc::audio::cue_credential_clear();
 #if SCENEWIRE_DEV_PATHS
   if (g_state.evidence_ready) {
     touch_file(path_join(g_state.evidence_dir, "armed.marker"));
@@ -1094,6 +1100,7 @@ namespace entry_impl {
 bool attachment_detach_free() {
   // No new thunk may touch attachment data, even if its vptr was fetched before restoration.
   hooks_attachment_close();
+  grc::audio::cue_credential_clear();
   if (g_state.shadow.built() && !g_state.shadow.publish(ShadowVtable::Table::Lean)) return false;
   if (g_state.pump_connected) {
     rs::predraw_pump_disconnect();

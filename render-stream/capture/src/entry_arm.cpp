@@ -24,6 +24,7 @@
 #include "audio_driver_probe.h"
 #include "audio_driver_sample.h"
 #include "rs_audio_assets.h"
+#include "rs_audio_cue.h"
 #include "calib.h"
 #include "calib_live.h"
 #include "hooks.h"
@@ -966,6 +967,7 @@ namespace entry_impl {
 
 bool disarm_hooks(const char *phase) {
   g_presentation.pending.reset();
+  grc::audio::cue_credential_clear();  // the arm's track credential ends with it
   if (!g_state.armed) {
     restore_unarmed(phase);
     return false;
@@ -1101,6 +1103,7 @@ void arm_release() {
   }
   g_live.carriers.reset();  // closes the listen sockets and wake pipes; destroys v1 carriers
   g_live.tls.reset();
+  scrub_tls_pem();
   if (rearm_fault("keep-served") && g_live.served != nullptr) {
     g_rearm.kept_served.push_back(std::move(g_live.served));
   }

@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_int, c_void};
 pub const GRC_CARRIER_ABI_VERSION: u32 = 1;
 pub const GRC_CARRIER_LOCAL_MAX: u32 = 0x00FF_FFFF;
 pub const GRC_NET_MODULE_ABI_VERSION: u32 = 1;
-pub const GRC_NET_TLS_ABI_VERSION: u32 = 1;
+pub const GRC_NET_TLS_ABI_VERSION: u32 = 2;
 
 pub const GRC_CODING_IDENTITY: c_int = 0;
 pub const GRC_CODING_GZIP: c_int = 1;
@@ -185,6 +185,9 @@ pub struct GrcNetTlsV1 {
     pub state: unsafe extern "C" fn(*const c_void) -> u32,
     pub error: unsafe extern "C" fn(*const c_void, *mut c_char, usize) -> usize,
     pub close_notify: unsafe extern "C" fn(*mut c_void),
+    /// ABI 2: the pair as PEM text (pointer and length each, not NUL-terminated).
+    pub config_create_pem:
+        unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut c_char, usize) -> *mut c_void,
 }
 
 unsafe impl Sync for GrcNetTlsV1 {}

@@ -1,10 +1,11 @@
 // rs_net_module: the capture's side of the net module, librender_stream_net .
 //
-// The module is loaded only when GRC_LIVE_CARRIERS lists `wt` or (CAR4) GRC_LIVE_TLS_CERT is set: dlopen(RTLD_NOW | RTLD_LOCAL) of
-// GRC_LIVE_NET_MODULE, else of librender_stream_net.so beside the binary this code is linked
-// into (dladdr: the capture's .so, or a test host's executable). It is never dlclose()d. Its
-// entry is grc_net_module_v1() (grc_net_module.h); a module without it, or with another ABI
-// version, is refused as `net-module-abi`; a module that cannot be loaded as `net-module-missing`.
+// The module is loaded only when GRC_LIVE_CARRIERS lists `wt` or (CAR4) a TLS pair is set:
+// dlopen(RTLD_NOW | RTLD_LOCAL) of GRC_LIVE_NET_MODULE, else of librender_stream_net.so beside
+// the binary this code is linked into (dladdr: the capture's .so, or a test host's executable).
+// It is never dlclose()d. Its entry is grc_net_module_v1() (grc_net_module.h); a module without
+// it, or with another ABI version, is refused as `net-module-abi`; a module that cannot be loaded
+// as `net-module-missing`.
 //
 // The `wt` carrier it makes is a grc_carrier_v1 like any consumer's, adopted by AbiCarrier;
 // NetWtCarrier adds what only the module knows to evidence/live-carriers.json (the bound UDP
@@ -51,6 +52,10 @@ class NetTlsContext final : public TlsContext {
   // Null with *error ("tls-config-invalid: ...") when the module refuses the pair.
   static std::unique_ptr<NetTlsContext> create(const grc_net_tls_table_v1 *table, const std::string &cert_path,
                                                const std::string &key_path, std::string *error);
+  // The same pair as PEM text (GRC_LIVE_TLS_CERT_PEM / GRC_LIVE_TLS_KEY_PEM). The module copies
+  // what it needs; the caller may scrub its buffers afterwards.
+  static std::unique_ptr<NetTlsContext> create_pem(const grc_net_tls_table_v1 *table, const std::string &cert_pem,
+                                                   const std::string &key_pem, std::string *error);
   ~NetTlsContext() override;
   NetTlsContext(const NetTlsContext &) = delete;
   NetTlsContext &operator=(const NetTlsContext &) = delete;
@@ -60,6 +65,8 @@ class NetTlsContext final : public TlsContext {
  private:
   NetTlsContext(const grc_net_tls_table_v1 *table, grc_net_tls_config *config, std::string sha256)
       : table_(table), config_(config), sha256_(std::move(sha256)) {}
+  static std::unique_ptr<NetTlsContext> adopt(const grc_net_tls_table_v1 *table, grc_net_tls_config *config,
+                                              const char *why, std::string *error);
   const grc_net_tls_table_v1 *table_;
   grc_net_tls_config *config_;
   std::string sha256_;

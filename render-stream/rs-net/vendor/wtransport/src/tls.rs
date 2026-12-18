@@ -160,6 +160,16 @@ impl PrivateKey {
         Ok(Self(private_key))
     }
 
+    /// render-stream patch: the *first* private key in PEM text. Errors never carry the input.
+    pub fn from_pem_slice(pem: &[u8]) -> Result<Self, PemLoadError> {
+        PrivateKeyDer::from_pem_slice(pem)
+            .map(Self)
+            .map_err(|error| match error {
+                rustls_pki_types::pem::Error::NoItemsFound => PemLoadError::NoPrivateKeySection,
+                _ => PemLoadError::InvalidPem,
+            })
+    }
+
     /// Stores the private key in PEM format into a file asynchronously.
     ///
     /// If the file does not exist, it will be created. If the file exists,
@@ -232,6 +242,26 @@ impl CertificateChain {
                     file: filepath.as_ref().to_path_buf(),
                     error: std::io::Error::other(error),
                 }),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(Self(certificates))
+    }
+
+    /// render-stream patch: the chain from PEM text, every certificate in order (leaf first,
+    /// intermediates kept). Errors never carry the input: a malformed section is
+    /// [`PemLoadError::InvalidPem`].
+    pub fn from_pem_slice(pem: &[u8]) -> Result<Self, PemLoadError> {
+        let certificates = CertificateDer::pem_slice_iter(pem)
+            .enumerate()
+            .map(|(index, maybe_der)| match maybe_der {
+                Ok(der) => Certificate::from_der(der.to_vec()).map_err(|invalid_certificate| {
+                    PemLoadError::InvalidCertificateChain {
+                        index,
+                        error: invalid_certificate,
+                    }
+                }),
+                Err(_) => Err(PemLoadError::InvalidPem),
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -947,6 +977,10 @@ pub mod error {
         /// Cannot load the certificate as the PEM file does not contain it.
         #[error("no certificate section found in PEM file")]
         NoCertificateSection,
+
+        /// render-stream patch: PEM text that does not parse (the input is not quoted).
+        #[error("invalid PEM data")]
+        InvalidPem,
 
         /// I/O operation encoding/decoding PEM file failed.
         #[error("error on file '{}': {}", .file.display(), error)]
