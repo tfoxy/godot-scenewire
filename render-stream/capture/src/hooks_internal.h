@@ -1133,6 +1133,7 @@ extern constinit thread_local std::string *t_internal_code;
 extern constinit thread_local uint64_t *t_internal_rid;
 extern std::mutex g_array_params_mutex;
 extern std::map<std::string, std::map<std::string, uint64_t>> g_array_params;
+rs::MaterialParamCopy describe_material_param(const rs::DecodedParam &decoded, uint64_t decode_ns);
 rs::MaterialParamCopy decode_material_param(const void *value_ptr, rs::DecodedParam *decoded_out);
 
 struct CacheNote {

@@ -940,7 +940,9 @@ void hook_set_default_texture_filter(void *self, RID item, int32_t filter) {
     mirror().set_texture_filter(item.id, filter, current_frame());
   }
   original<FnRidEnum>(kSetDefaultTextureFilter)(self, item, filter);
+#if SCENEWIRE_DEV_PATHS
   resources().canvas_item_set_default_texture_filter(tap_context(), item.id, filter);
+#endif
 }
 
 void hook_set_default_texture_repeat(void *self, RID item, int32_t repeat) {
@@ -952,7 +954,9 @@ void hook_set_default_texture_repeat(void *self, RID item, int32_t repeat) {
     mirror().set_texture_repeat(item.id, repeat, current_frame());
   }
   original<FnRidEnum>(kSetDefaultTextureRepeat)(self, item, repeat);
+#if SCENEWIRE_DEV_PATHS
   resources().canvas_item_set_default_texture_repeat(tap_context(), item.id, repeat);
+#endif
 }
 
 void hook_add_lcd_texture_rect_region(void *self, RID item, const Rect2 *rect, RID texture,

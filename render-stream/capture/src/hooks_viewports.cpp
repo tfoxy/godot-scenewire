@@ -109,9 +109,11 @@ void hook_viewport_remove_canvas(void *self, RID viewport, RID canvas) {
   if (streaming()) {
     mirror().viewport_remove_canvas(viewport.id, canvas.id, current_frame());
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().viewport_remove_canvas(tap_context(), viewport.id, canvas.id);
   }
+#endif
   original<FnSetMaterial>(kViewportRemoveCanvas)(self, viewport, canvas);
 }
 
@@ -130,10 +132,12 @@ void hook_viewport_set_global_canvas_transform(void *self, RID viewport,
       mirror().viewport_set_global_canvas_transform(viewport.id, to_xform(*transform),
                                                     current_frame());
     }
+#if SCENEWIRE_DEV_PATHS
     if (log_active()) {
       resources().viewport_set_global_canvas_transform(tap_context(), viewport.id,
                                                         &transform->columns[0].x);
     }
+#endif
   }
   original<FnViewportSetGlobalCanvasTransform>(kViewportSetGlobalCanvasTransform)(self, viewport,
                                                                                    transform);
@@ -155,10 +159,12 @@ void hook_viewport_set_canvas_stacking(void *self, RID viewport, RID canvas, int
     mirror().viewport_set_canvas_stacking(viewport.id, canvas.id, layer, sublayer,
                                           current_frame());
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().viewport_set_canvas_stacking(tap_context(), viewport.id, canvas.id, layer,
                                               sublayer);
   }
+#endif
   original<FnViewportSetCanvasStacking>(kViewportSetCanvasStacking)(self, viewport, canvas, layer,
                                                                      sublayer);
 }
@@ -180,9 +186,11 @@ void hook_canvas_set_item_mirroring(void *self, RID canvas, RID item, const Poin
       mirror().canvas_set_item_mirroring(canvas.id, item.id, mirroring->x, mirroring->y,
                                          current_frame());
     }
+#if SCENEWIRE_DEV_PATHS
     if (log_active()) {
       resources().canvas_set_item_mirroring(tap_context(), canvas.id, item.id, &mirroring->x);
     }
+#endif
   }
   original<FnCanvasSetItemMirroring>(kCanvasSetItemMirroring)(self, canvas, item, mirroring);
 }
@@ -203,9 +211,11 @@ void hook_canvas_set_item_repeat(void *self, RID item, const Point2 *repeat_size
       mirror().canvas_set_item_repeat(item.id, repeat_size->x, repeat_size->y, repeat_times,
                                       current_frame());
     }
+#if SCENEWIRE_DEV_PATHS
     if (log_active()) {
       resources().canvas_set_item_repeat(tap_context(), item.id, &repeat_size->x, repeat_times);
     }
+#endif
   }
   original<FnCanvasSetItemRepeat>(kCanvasSetItemRepeat)(self, item, repeat_size, repeat_times);
 }
@@ -223,9 +233,11 @@ void hook_canvas_set_parent(void *self, RID canvas, RID parent, float scale) {
   if (streaming()) {
     mirror().canvas_set_parent(canvas.id, parent.id, current_frame());
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().canvas_set_parent(tap_context(), canvas.id, parent.id);
   }
+#endif
   original<FnCanvasSetParent>(kCanvasSetParent)(self, canvas, parent, scale);
 }
 
@@ -575,7 +587,9 @@ void hook_viewport_set_default_texture_filter(void *self, RID viewport, int32_t 
     mirror().viewport_set_texture_filter(viewport.id, filter, current_frame());
   }
   original<FnRidEnum>(kViewportSetDefaultTextureFilter)(self, viewport, filter);
+#if SCENEWIRE_DEV_PATHS
   resources().viewport_set_default_texture_filter(tap_context(), viewport.id, filter);
+#endif
 }
 
 void hook_viewport_set_default_texture_repeat(void *self, RID viewport, int32_t repeat) {
@@ -587,7 +601,9 @@ void hook_viewport_set_default_texture_repeat(void *self, RID viewport, int32_t 
     mirror().viewport_set_texture_repeat(viewport.id, repeat, current_frame());
   }
   original<FnRidEnum>(kViewportSetDefaultTextureRepeat)(self, viewport, repeat);
+#if SCENEWIRE_DEV_PATHS
   resources().viewport_set_default_texture_repeat(tap_context(), viewport.id, repeat);
+#endif
 }
 }  // namespace
 

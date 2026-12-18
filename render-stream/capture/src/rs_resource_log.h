@@ -395,6 +395,7 @@ class ResourceLog {
   // spurious-texture-update sabotage (G2b2): `rid`'s version + 1 with the same
   // payload, logged as a texture_2d_update marked "sabotage":true.
   void spurious_update(const TapContext &ctx, std::uint64_t rid);
+#if SCENEWIRE_DEV_PATHS
   // A publisher event (G2b2): op "store" (a payload written to the store
   // directory) or "inline" (a resource record written to a stream), with its
   // hash, payload size and status ("ok" or "failed"); `conn` is the live
@@ -407,6 +408,13 @@ class ResourceLog {
                    std::uint64_t payload_bytes, const char *reason, std::uint64_t conn,
                    std::int64_t http_status, bool sabotage, const char *method = nullptr,
                    const char *coding = nullptr, std::uint64_t coded_bytes = 0);
+#else
+  void resource_event(const TapContext &, const char *, const std::string &,
+                      std::uint64_t, const char *, std::uint64_t = 0) {}
+  void serve_event(const TapContext &, const char *, const std::string &, std::uint64_t,
+                   const char *, std::uint64_t, std::int64_t, bool, const char * = nullptr,
+                   const char * = nullptr, std::uint64_t = 0) {}
+#endif
   // `omitted` (G2d, as the other texture taps): the omit-op sabotage dropped this call; the
   // registry is left unchanged and the line is marked "sabotage":true,"omitted":true.
   // A create returning RID(), or a set_* on RID() (a headless host, whose dummy storage never
@@ -420,6 +428,7 @@ class ResourceLog {
                                  std::int32_t filter, bool omitted = false);
   void canvas_texture_set_repeat(const TapContext &ctx, std::uint64_t canvas_texture,
                                  std::int32_t repeat, bool omitted = false);
+#if SCENEWIRE_DEV_PATHS
   void canvas_item_set_default_texture_filter(const TapContext &ctx, std::uint64_t item,
                                               std::int32_t filter);
   void canvas_item_set_default_texture_repeat(const TapContext &ctx, std::uint64_t item,
@@ -428,6 +437,12 @@ class ResourceLog {
                                            std::int32_t filter);
   void viewport_set_default_texture_repeat(const TapContext &ctx, std::uint64_t viewport,
                                            std::int32_t repeat);
+#else
+  void canvas_item_set_default_texture_filter(const TapContext &, std::uint64_t, std::int32_t) {}
+  void canvas_item_set_default_texture_repeat(const TapContext &, std::uint64_t, std::int32_t) {}
+  void viewport_set_default_texture_filter(const TapContext &, std::uint64_t, std::int32_t) {}
+  void viewport_set_default_texture_repeat(const TapContext &, std::uint64_t, std::int32_t) {}
+#endif
 
   // --- meshes -------------------------------------
   //
@@ -500,6 +515,7 @@ class ResourceLog {
   void material_set_param(const TapContext &ctx, std::uint64_t material, const std::string &name,
                           const MaterialParamCopy &copy, bool omitted = false);
 
+#if SCENEWIRE_DEV_PATHS
   // --- item and canvas material state: no mirror field yet (G55d), so these are presence-only
   // lines; the StringName/Variant content of an instance parameter is on this line alone. -------
   //
@@ -534,6 +550,22 @@ class ResourceLog {
                               const float *repeat_size, std::int32_t repeat_times);
   // `scale` is not logged (see the header comment above); only `parent`'s presence matters here.
   void canvas_set_parent(const TapContext &ctx, std::uint64_t canvas, std::uint64_t parent);
+#else
+  // These taps keep no registry state.
+  void canvas_item_set_material(const TapContext &, std::uint64_t, std::uint64_t) {}
+  void canvas_item_set_use_parent_material(const TapContext &, std::uint64_t, bool) {}
+  void canvas_item_set_instance_shader_parameter(const TapContext &, std::uint64_t,
+                                                const std::string &, const MaterialParamCopy &) {}
+  void canvas_set_modulate(const TapContext &, std::uint64_t) {}
+  void canvas_light_attach_to_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
+  void viewport_remove_canvas(const TapContext &, std::uint64_t, std::uint64_t) {}
+  void viewport_set_global_canvas_transform(const TapContext &, std::uint64_t, const float *) {}
+  void viewport_set_canvas_stacking(const TapContext &, std::uint64_t, std::uint64_t,
+                                    std::int32_t, std::int32_t) {}
+  void canvas_set_item_mirroring(const TapContext &, std::uint64_t, std::uint64_t, const float *) {}
+  void canvas_set_item_repeat(const TapContext &, std::uint64_t, const float *, std::int32_t) {}
+  void canvas_set_parent(const TapContext &, std::uint64_t, std::uint64_t) {}
+#endif
 
   // PM1 (rule 12): one hooked multimesh call (`call` its method name), and one `state` line.
   void multimesh_call(const TapContext &ctx, const char *call, std::uint64_t rid,
@@ -596,8 +628,13 @@ class ResourceLog {
   void proxy_node_route_locked(const TapContext &ctx, std::uint64_t proxy, std::uint64_t viewport);
   // Mirror::resolve_proxy: the target texture id, or 0 (unresolved).
   std::uint64_t resolve_proxy(std::uint64_t base, std::uint64_t viewport) const;
+#if SCENEWIRE_DEV_PATHS
   void emit_proxy(const TapContext &ctx, const char *op, std::uint64_t proxy, std::uint64_t base,
                   const Entry &entry);
+#else
+  static void emit_proxy(const TapContext &, const char *, std::uint64_t, std::uint64_t,
+                         const Entry &) {}
+#endif
   void free_viewport_locked(std::uint64_t viewport);
   // True (queuing `tap`) when the log is inactive and holding.
   bool queue_viewport_tap(std::function<void()> tap);
@@ -671,6 +708,7 @@ class ResourceLog {
   // Recomputes `status`/`reason` from `shader_rid` alone.
   void recompute_material_status(MaterialEntry *entry);
 
+  friend struct ResourceLogTestAccess;
   mutable std::mutex mutex_;
   // HC6: written under mutex_, read without it by active() (a hook's gate, re-checked under the
   // lock by every method).

@@ -1021,6 +1021,21 @@ target_include_directories(rs_resource_log_test PRIVATE src)
 target_link_libraries(rs_resource_log_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_resource_log COMMAND rs_resource_log_test)
 
+add_executable(rs_resource_log_no_dev_paths_test
+  test/rs_resource_log_no_dev_paths_test.cpp src/rs_resource_log.cpp)
+target_include_directories(rs_resource_log_no_dev_paths_test PRIVATE src)
+target_compile_definitions(rs_resource_log_no_dev_paths_test PRIVATE SCENEWIRE_DEV_PATHS=0)
+target_link_libraries(rs_resource_log_no_dev_paths_test PRIVATE grc_warnings Threads::Threads)
+grc_add_test(NAME rs_resource_log_no_dev_paths COMMAND rs_resource_log_no_dev_paths_test)
+set_tests_properties(rs_resource_log_no_dev_paths PROPERTIES TIMEOUT 45)
+if(NOT GRC_WINDOWS)
+  grc_add_test(NAME rs_resource_log_hook_guards COMMAND ${Python3_EXECUTABLE} -I
+    ${CMAKE_CURRENT_SOURCE_DIR}/test/rs_resource_log_hook_guards.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/src)
+else()
+  grc_linux_only("rs_resource_log_hook_guards" "Python source-tree check runs on the build host.")
+endif()
+
 # Gate 5: the GRM1 mesh payload encoder and its format classification.
 add_executable(rs_mesh_payload_test
   test/rs_mesh_payload_test.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp)

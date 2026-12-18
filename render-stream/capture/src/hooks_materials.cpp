@@ -260,17 +260,12 @@ void note_array_param(const std::string &name, const rs::DecodedParam &d) {
 
 namespace hooks_impl {
 
-// A material or instance parameter's Variant value (D8), classified applied/rejected/unknown
-// (D6) for the hook log; the decoded name and value never reach counters.json (Q2).
-rs::MaterialParamCopy decode_material_param(const void *value_ptr,
-                                            rs::DecodedParam *decoded_out = nullptr) {
-  const uint64_t t0 = now_ns();
-  rs::DecodedParam decoded = rs::decode_variant(value_ptr);
-  const uint64_t t1 = now_ns();
+// The hook log classifies the value without recording the decoded value itself.
+rs::MaterialParamCopy describe_material_param(const rs::DecodedParam &decoded, uint64_t decode_ns) {
   rs::MaterialParamCopy copy;
   copy.type = decoded.type;
   copy.n = decoded.n;
-  copy.decode_ns = static_cast<int64_t>(t1 - t0);
+  copy.decode_ns = static_cast<int64_t>(decode_ns);
   if (decoded.status == "ok") {
     copy.outcome = "applied";
   } else if (decoded.type == "object") {
@@ -278,9 +273,14 @@ rs::MaterialParamCopy decode_material_param(const void *value_ptr,
   } else {
     copy.outcome = "unknown";
   }
-  if (decoded_out != nullptr) {
-    *decoded_out = std::move(decoded);  // G55d: the mirror keeps the value itself
-  }
+  return copy;
+}
+
+rs::MaterialParamCopy decode_material_param(const void *value_ptr, rs::DecodedParam *decoded_out) {
+  const uint64_t t0 = now_ns();
+  rs::DecodedParam decoded = rs::decode_variant(value_ptr);
+  const auto copy = describe_material_param(decoded, now_ns() - t0);
+  *decoded_out = std::move(decoded);
   return copy;
 }
 }  // namespace hooks_impl
@@ -551,9 +551,11 @@ void hook_set_canvas_modulate(void *self, RID canvas, const Color *color) {
       mirror().canvas_set_modulate(canvas.id, to_color(*color), current_frame());
     }
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().canvas_set_modulate(tap_context(), canvas.id);
   }
+#endif
   original<FnSetModulate>(kSetCanvasModulate)(self, canvas, color);
 }
 
@@ -565,34 +567,46 @@ void hook_set_use_parent_material(void *self, RID item, bool enable) {
   if (streaming()) {
     mirror().set_use_parent_material(item.id, enable, current_frame());
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().canvas_item_set_use_parent_material(tap_context(), item.id, enable);
   }
+#endif
   original<FnRidBool>(kSetUseParentMaterial)(self, item, enable);
 }
 
-// canvas_item_set_instance_shader_parameter: counters.json keeps only the item RID (Q2); the
-// decoded name and value go to the hook log alone.
 void hook_set_instance_shader_parameter(void *self, RID item, const void *name,
                                         const void *value) {
   OffmainGuard inflight;
 
   bump(kSetInstanceShaderParameter);
   log_entry(&g_set_instance_shader_parameters, rids(item.id));
-  if (log_active() || streaming()) {
+  if (
+#if SCENEWIRE_DEV_PATHS
+      log_active() ||
+#endif
+      streaming()) {
     const std::string param_name = rs::decode_string_name(name);
-    rs::DecodedParam decoded;
-    const rs::MaterialParamCopy copy = decode_material_param(value, &decoded);
+#if SCENEWIRE_DEV_PATHS
+    const uint64_t decode_start = now_ns();
+#endif
+    const rs::DecodedParam decoded = rs::decode_variant(value);
+#if SCENEWIRE_DEV_PATHS
+    const uint64_t decode_ns = now_ns() - decode_start;
+#endif
     if (decoded.type == "rid" && decoded.status == "ok") {
       rs::materialize_param_texture(decoded.tex_rid);  // G8r
     }
     if (streaming()) {
       mirror().set_instance_shader_parameter(item.id, param_name, decoded, current_frame());
     }
+#if SCENEWIRE_DEV_PATHS
     if (log_active()) {
+      const rs::MaterialParamCopy copy = describe_material_param(decoded, decode_ns);
       resources().canvas_item_set_instance_shader_parameter(tap_context(), item.id, param_name,
                                                              copy);
     }
+#endif
   }
   original<FnMaterialSetParam>(kSetInstanceShaderParameter)(self, item, name, value);
 }
@@ -605,9 +619,11 @@ void hook_canvas_light_attach_to_canvas(void *self, RID light, RID canvas) {
   if (streaming()) {
     mirror().canvas_light_attach_to_canvas(light.id, canvas.id, current_frame());
   }
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().canvas_light_attach_to_canvas(tap_context(), light.id, canvas.id);
   }
+#endif
   original<FnSetMaterial>(kCanvasLightAttachToCanvas)(self, light, canvas);
 }
 }  // namespace

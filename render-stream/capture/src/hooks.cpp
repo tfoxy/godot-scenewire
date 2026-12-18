@@ -654,9 +654,11 @@ void hooks_adopt_item_material(uint64_t item, uint64_t material) {
     return;
   }
   mirror().set_material(item, material, current_frame());
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
     resources().canvas_item_set_material(tap_context(), item, material);
   }
+#endif
 }
 
 void hooks_adopt_material_shader(uint64_t material, uint64_t shader) {
@@ -676,15 +678,23 @@ void hooks_adopt_instance_param(uint64_t item, const std::string &name, const vo
   if (!streaming()) {
     return;
   }
-  rs::DecodedParam decoded;
-  const rs::MaterialParamCopy copy = decode_material_param(variant, &decoded);
+#if SCENEWIRE_DEV_PATHS
+  const uint64_t decode_start = now_ns();
+#endif
+  const rs::DecodedParam decoded = rs::decode_variant(variant);
+#if SCENEWIRE_DEV_PATHS
+  const uint64_t decode_ns = now_ns() - decode_start;
+#endif
   if (decoded.type == "rid" && decoded.status == "ok") {
     rs::materialize_param_texture(decoded.tex_rid);
   }
   mirror().set_instance_shader_parameter(item, name, decoded, current_frame());
+#if SCENEWIRE_DEV_PATHS
   if (log_active()) {
+    const rs::MaterialParamCopy copy = describe_material_param(decoded, decode_ns);
     resources().canvas_item_set_instance_shader_parameter(tap_context(), item, name, copy);
   }
+#endif
 }
 
 bool hooks_plan(const Calibration &calib, HookPlan *plan) {

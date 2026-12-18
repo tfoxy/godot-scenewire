@@ -768,7 +768,9 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
     emit(line);
     return;
   }
+#if SCENEWIRE_DEV_PATHS
   std::vector<std::uint64_t> redirected;  // VS2: proxy RIDs, each logged after this line
+#endif
   if (t != nullptr && b != nullptr) {
     // VS2 (as the mirror): the storage redirects b's `ok` proxies to t, each a new version.
     for (auto &entry : by_rid_) {
@@ -776,7 +778,9 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
       if (proxy.kind == "proxy" && proxy.status == "ok" && proxy.target_id == b->id) {
         proxy.target_id = t->id;
         ++proxy.version;
+#if SCENEWIRE_DEV_PATHS
         redirected.push_back(entry.first);
+#endif
       }
     }
   }
@@ -812,9 +816,11 @@ void ResourceLog::texture_replace(const TapContext &ctx, std::uint64_t texture,
     by_rid_.erase(by_texture);
   }
   emit(line, replaced_job);
+#if SCENEWIRE_DEV_PATHS
   for (std::uint64_t proxy : redirected) {
     emit_proxy(ctx, "texture_replace", proxy, texture, by_rid_.at(proxy));
   }
+#endif
 }
 
 void ResourceLog::free_rid(const TapContext &ctx, std::uint64_t rid, bool omitted) {
@@ -977,6 +983,7 @@ void ResourceLog::spurious_update(const TapContext &ctx, std::uint64_t rid) {
   emit(line, entry->job);
 }
 
+#if SCENEWIRE_DEV_PATHS
 void ResourceLog::resource_event(const TapContext &ctx, const char *op, const std::string &hash,
                                  std::uint64_t payload_bytes, const char *status,
                                  std::uint64_t conn) {
@@ -1016,6 +1023,7 @@ void ResourceLog::serve_event(const TapContext &ctx, const char *op, const std::
   line.coded_bytes = coded_bytes;
   emit(line);
 }
+#endif
 
 // A canvas_texture_set_* call on RID(): the CanvasTexture of a headless host (see
 // canvas_texture_create). Logged as the same typed refusal, with no id.
@@ -1208,6 +1216,7 @@ void ResourceLog::canvas_texture_set_repeat(const TapContext &ctx, std::uint64_t
   emit(line);
 }
 
+#if SCENEWIRE_DEV_PATHS
 void ResourceLog::canvas_item_set_default_texture_filter(const TapContext &ctx,
                                                          std::uint64_t item, std::int32_t filter) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -1269,6 +1278,7 @@ void ResourceLog::viewport_set_default_texture_repeat(const TapContext &ctx,
   line.root = viewport != 0 && viewport == root_viewport_;
   emit(line);
 }
+#endif
 
 // --- meshes --------------------------------------
 
@@ -1949,6 +1959,7 @@ void ResourceLog::material_set_param(const TapContext &ctx, std::uint64_t materi
   emit(line);
 }
 
+#if SCENEWIRE_DEV_PATHS
 void ResourceLog::canvas_item_set_material(const TapContext &ctx, std::uint64_t item,
                                            std::uint64_t material) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -2150,6 +2161,7 @@ void ResourceLog::canvas_set_parent(const TapContext &ctx, std::uint64_t canvas,
   }
   emit(line);
 }
+#endif
 
 #if SCENEWIRE_DEV_PATHS
 // --- PM1: multimesh lines (rule 12) -----------------------------------------------------------
@@ -2530,6 +2542,7 @@ std::uint64_t ResourceLog::resolve_proxy(std::uint64_t base, std::uint64_t viewp
   return 0;
 }
 
+#if SCENEWIRE_DEV_PATHS
 void ResourceLog::emit_proxy(const TapContext &ctx, const char *op, std::uint64_t proxy,
                              std::uint64_t base, const Entry &entry) {
   Line line = base_line(ctx, op);
@@ -2544,6 +2557,7 @@ void ResourceLog::emit_proxy(const TapContext &ctx, const char *op, std::uint64_
   line.ref_id = entry.status == "ok" ? entry.target_id : 0;
   emit(line);
 }
+#endif
 
 void ResourceLog::viewport_create_locked(const TapContext &ctx, std::uint64_t viewport,
                                          bool omitted) {
