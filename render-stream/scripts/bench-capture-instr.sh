@@ -17,8 +17,8 @@
 # Its entry arcs are skipped. The report records both caller counts and the skipped costs.
 # The verdict checks median Ir for the total, the frame callback, the recording hooks as a
 # group (excluding texture creation), entry points at or above the baseline share cutoff, and
-# capture-library self Ir attributed to adoption source files; a source item below the same share
-# cutoff is reported, not judged.
+# capture-library self Ir attributed to source file families (src:rs_adopt, src:hooks); a source item
+# below its own, lower share cutoff is reported, not judged.
 # Separate checks catch regressions hidden by the total. For every item, including the total, the
 # limit is the larger of --threshold and three times that item's spread across old runs.
 # Runs alternate old and new. --out must be absent or empty. It receives bench-capture-instr.json,

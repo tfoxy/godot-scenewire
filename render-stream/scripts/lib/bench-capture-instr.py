@@ -21,6 +21,9 @@ FRAME_ENTRY = re.compile(r"(?:^|::)on_frame\(\)$")
 HOOK_ENTRY = re.compile(r"(?:^|::)AttachmentThunk<(.+)>::call\(")
 TEXTURE_CREATE_HOOK = re.compile(r"\bhook_texture_2d_create\b")
 MIN_ENTRY_SHARE = Fraction("0.005")
+# Source items are smaller than whole entry points by construction (one file family's own lines), so they use
+# a lower cutoff: high enough that an item with only a sliver of capture work is reported, not judged.
+MIN_SOURCE_SHARE = Fraction("0.001")
 UNRESOLVED_OBJECTS = ("", "???")
 SOURCE_ITEMS = {"src:rs_adopt": "rs_adopt*", "src:hooks": "hooks*"}
 
@@ -410,12 +413,13 @@ def compare_items(old_runs, new_runs, threshold):
                            [run["groups"][name] for run in new_runs], threshold)
         for name in ("frame", "hooks")
     }
-    # Entry points and source items share one cutoff: below it an item is reported, not judged, since a
-    # percentage limit on a sliver of capture work flags a few instructions per call.
+    # Below its cutoff an item is reported, not judged: a percentage limit on a sliver of capture work flags a
+    # few instructions per call.
     minimum = Fraction(total["old_median_ir"]) * MIN_ENTRY_SHARE
+    source_minimum = Fraction(total["old_median_ir"]) * MIN_SOURCE_SHARE
     sources = {
         name: item_verdict([run["source_items"][name] for run in old_runs],
-                           [run["source_items"][name] for run in new_runs], threshold, minimum)
+                           [run["source_items"][name] for run in new_runs], threshold, source_minimum)
         for name in SOURCE_ITEMS
     }
     for item in sources.values():

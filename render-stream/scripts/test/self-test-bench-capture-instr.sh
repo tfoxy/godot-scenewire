@@ -503,7 +503,7 @@ source = hidden["sources"]["src:rs_adopt"]
 assert source["judged"] and not source["passed"] and source["limit_pct"] == 1
 assert source["new_median_ir"] == 841 and result("hidden-source")["failed_items"] == ["src:rs_adopt"]
 
-# A source item below the entry share cutoff (0.5% of the old total) is reported but not judged; at or
+# A source item below the source share cutoff (0.1% of the old total) is reported but not judged; at or
 # above it, the same growth fails.
 import importlib.util
 spec = importlib.util.spec_from_file_location("bench_capture_instr", sys.argv[2])
@@ -515,7 +515,7 @@ def source_case(source_ir):
                 "source_items": {name: source_ir + growth for name in helper.SOURCE_ITEMS}}
     items = helper.compare_items([run(0), run(0)], [run(source_ir // 10)] * 2, 1)
     return items["sources"]["src:rs_adopt"]
-small = source_case(1_000)
+small = source_case(500)
 assert not small["judged"] and small["passed"] is None and small["delta_pct"] == 10, small
 large = source_case(10_000)
 assert large["judged"] and large["passed"] is False, large

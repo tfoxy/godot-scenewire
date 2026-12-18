@@ -195,9 +195,9 @@ The verdict compares medians for the total, the frame callback, the recording ho
 
 Both workloads also report `src:rs_adopt`, the self instruction count within the capture library
 attributed to source filenames matching `rs_adopt*`. Callgrind's line attribution includes inlined
-code under its original source file. Like an entry point, it is judged only at or above the share
-cutoff: the adoption workload judges it, while arming at birth runs too little adoption code for a
-percentage limit to mean anything. For each judged item, the growth limit is the larger of the
+code under its original source file. A source item is judged only when it is at least 0.1% of
+capture instructions: the adoption workload judges `src:rs_adopt` and `src:hooks`, while arming at
+birth runs too little of that code for a percentage limit to mean anything. For each judged item, the growth limit is the larger of the
 configured threshold (1% by default) and three times that item's spread across baseline runs.
 To measure same-build spread, pass the same extension on both sides and compute
 `(max - min) / min` across all runs for the item.
