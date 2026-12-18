@@ -9,7 +9,7 @@ publishes it as render-stream records. Build it with `render-stream/scripts/buil
 | Files                                                                                                        | Owns                                                                                                                    |
 | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
 | `entry*.cpp`, `entry_internal.h`                                                                             | GDExtension entry point, the arming decision, stream start and stop, the per-frame callback, evidence files, live setup |
-| `hooks.cpp`, `vtable.*`, `iface.*`                                                                           | The recording hooks on the engine's rendering server, shadow vtables, the GDExtension C interface subset                |
+| `hooks*.*`, `vtable.*`, `iface.*`                                                                            | The recording hooks on the engine's rendering server, shadow vtables, the GDExtension C interface subset                |
 | `calib*.cpp`, `macho_image.*`, `pe_image.*`, `rs_canvas_texture_derive.*`                                    | Calibration records, process fingerprints and the live checks that gate any write into engine memory                    |
 | `rs_registry.*`, `rs_adopt*.*`, `rs_reload.*`, `rs_warm.*`, `rs_standby.*`                                   | The late-arm resource registry and arm-time adoption of existing resources                                              |
 | `rs2_codec.*`, `rs2_diff.*`, `rs13_predict.*`, `rs_publish.*`, `rs_item_meta*.*`, `rs_gate8_policy.*`        | Wire encoding, diffing, record sinks, item metadata and the policy that selects the wire features                       |
@@ -82,6 +82,26 @@ publishes it as render-stream records. Build it with `render-stream/scripts/buil
 
 `rs_adopt_internal.h` holds the shared types, the `extern` state declarations, and 19 inline helpers.
 
+## The hooks
+
+| Source                | Owns                                                                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `hooks.cpp`           | Hook planning, image bindings, placeholders, `OffmainGuard`, test controls, counter access, and resource adoption, release, and reset |
+| `hooks_state.cpp`     | Shared state, startup initialization, and the `kSpecs` hook table                                                                     |
+| `hooks_canvas.cpp`    | Canvas item creation, clearing, drawing and setters, and their capture helpers                                                        |
+| `hooks_textures.cpp`  | Texture payloads and their worker, texture and CanvasTexture hooks, and texture cache reporting                                       |
+| `hooks_meshes.cpp`    | Mesh payloads, mesh hooks, and mesh adoption                                                                                          |
+| `hooks_materials.cpp` | Shader and material hooks, shader source and material parameter capture, canvas modulation, and light attachment                      |
+| `hooks_viewports.cpp` | Viewport and canvas hooks, texture proxies, scenarios, and the draw hook                                                              |
+| `hooks_particles.cpp` | Multimesh and particle hooks and their recording helpers                                                                              |
+| `hooks_lean.cpp`      | Registry-only thunks and the hooks shared by both thunk kinds                                                                         |
+| `hooks_json.cpp`      | Counter snapshots and JSON writers                                                                                                    |
+
+`hooks_internal.h` holds the shared types, `extern` state declarations, `thunk_ptr` declarations,
+and 24 inline helpers. The source file that defines a hook also defines its `thunk_ptr<Id>()`.
+`kSpecs` takes the hook's `AttachmentThunk` through that accessor so the thunk can inline the
+hook in the same translation unit.
+
 ## Finding an entry point
 
 Search for a definition by symbol with `rg -n -m1 -F 'void stream_start(' src/entry_start.cpp`.
@@ -102,9 +122,11 @@ Search for a definition by symbol with `rg -n -m1 -F 'void stream_start(' src/en
 | Texture preparation                                  | `texture_prepare_emit(`                                | `entry_finish.cpp`       |
 | Re-arm and release                                   | `rearm_kept_release()`                                 | `entry.cpp`              |
 | Teardown                                             | `deinitialize(`                                        | `entry_frame.cpp`        |
-| Which engine functions are hooked                    | `kSpecs`                                               | `hooks.cpp`              |
-| A texture hook                                       | `texture_2d_create`                                    | `hooks.cpp`              |
-| Registry on resource creation                        | `registry_create`                                      | `hooks.cpp`              |
+| Which engine functions are hooked                    | `kSpecs`                                               | `hooks_state.cpp`        |
+| A texture hook                                       | `hook_texture_2d_create`                               | `hooks_textures.cpp`     |
+| Registry on resource creation                        | `registry_create`                                      | `hooks_internal.h`       |
+| Recording `canvas_item_add_rect`                     | `hook_add_rect`                                        | `hooks_canvas.cpp`       |
+| Planning which hooks to attach                       | `hooks_plan`                                           | `hooks.cpp`              |
 | Live frame delivery                                  | `on_frame_shared`                                      | `rs_live_frame.cpp`      |
 | Reset the canvas mirror                              | `Mirror::reset()`                                      | `rs_mirror.cpp`          |
 | Arm-time adoption                                    | `adopt_at_arm`                                         | `rs_adopt.cpp`           |
@@ -118,7 +140,7 @@ Search for a definition by symbol with `rg -n -m1 -F 'void stream_start(' src/en
 
 ## Reading this directory
 
-- `hooks.cpp` is thousands of lines. Search the symbol first
+- The hooks files are each at most 1,800 lines. Search the symbol first
   (`rg -n -m1 <symbol> <file>`), then read the function's range.
 - For other searches use `rg -l` or `rg -c` first, name one file, and cap with `-m`.
 - Build output goes to a log; read its tail.

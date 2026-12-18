@@ -782,13 +782,18 @@ add_executable(rs_item_meta_test test/rs_item_meta_test.cpp test/rs_item_meta_ho
 target_include_directories(rs_item_meta_test PRIVATE src)
 target_link_libraries(rs_item_meta_test PRIVATE grc_warnings grc_codecs Threads::Threads)
 grc_add_test(NAME rs_item_meta COMMAND rs_item_meta_test)
-# Linux-only: Python source-tree check runs on the build host.
+# Linux-only: Python source-tree checks run on the build host.
 if(NOT GRC_WINDOWS)
 grc_add_test(NAME rs_item_meta_reentry_source
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/reentry-source-test.py)
+grc_add_test(NAME hooks_thunk_source
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/hooks-thunk-source-test.py)
+grc_add_test(NAME hooks_thunk_source_self_test
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test/hooks-thunk-source-test.py --self-test)
 
 else()
-  grc_linux_only("rs_item_meta_reentry_source" "Python source-tree check runs on the build host.")
+  grc_linux_only("rs_item_meta_reentry_source;hooks_thunk_source;hooks_thunk_source_self_test"
+    "Python source-tree checks run on the build host.")
 endif()
 
 # G8kw: the texture worker pool, the publication hold-back and the held hook-log lines
@@ -934,7 +939,7 @@ grc_add_test(NAME rs_reload COMMAND rs_reload_test)
 # the two shadow tables. rs_vtable_test builds both over a
 # polymorphic fake, checks which slots each replaces, the restore from either and the refusal of a
 # foreign vptr, then flips the vptr 10^6 times under 4 caller threads (neither table freed).
-# rs_standby_test is `standby-slot-census`: the standby set (rs_standby.cpp) against hooks.cpp's own
+# rs_standby_test is `standby-slot-census`: the standby set (rs_standby.cpp) against the hooks pieces' own
 # hook bodies (a hook that reaches the registry or a shim is in it; nothing else but
 # texture_set_path and draw) and against the expected list.
 # Linux-only: GCC devirtualization flags and source-tree census.
@@ -950,7 +955,9 @@ grc_add_test(NAME rs_vtable COMMAND rs_vtable_test)
 add_executable(rs_standby_test test/rs_standby_test.cpp src/rs_standby.cpp)
 target_include_directories(rs_standby_test PRIVATE src)
 target_link_libraries(rs_standby_test PRIVATE grc_warnings)
-grc_add_test(NAME rs_standby COMMAND rs_standby_test ${CMAKE_CURRENT_SOURCE_DIR}/src/hooks.cpp)
+set(standby_hooks_sources ${GRC_HOOKS_SOURCES})
+list(TRANSFORM standby_hooks_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+grc_add_test(NAME rs_standby COMMAND rs_standby_test ${standby_hooks_sources})
 
 else()
   grc_linux_only("rs_vtable_test;rs_standby_test" "GCC devirtualization flags and source-tree census.")

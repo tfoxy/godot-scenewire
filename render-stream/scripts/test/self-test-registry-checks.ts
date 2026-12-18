@@ -7,7 +7,7 @@
 // evidence); and registry-cost on synthetic samples: within noise passes, a registry that costs
 // more than the noise fails against both references, a missing config fails. And K1's coverage pin
 // for LAR0 and LAR1: every create hook REGISTRY_CREATE_HOOKS names records into the registry
-// (capture/src/hooks.cpp: its hook_<name> body records a kind of that family), and
+// (in the capture hook sources, its hook_<name> body records a kind of that family), and
 // hook_free / hook_texture_replace erase.
 //
 //   mise exec -- pnpm exec tsx --conditions=development \
@@ -51,6 +51,16 @@ function readAdoptSources(dir: string): string {
         /^rs_adopt.*\.cpp$/.test(name) || name === "rs_adopt_internal.h",
     )
     .sort()
+    .map((name) => readFileSync(join(dir, name), "utf8"))
+    .join("\n");
+}
+
+function readHookSources(dir: string): string {
+  const pieces = readdirSync(dir)
+    .filter((name) => /^hooks.*\.cpp$/.test(name))
+    .sort();
+  // Search the hook bodies before the header declarations.
+  return [...pieces, "hooks_internal.h"]
     .map((name) => readFileSync(join(dir, name), "utf8"))
     .join("\n");
 }
@@ -552,10 +562,10 @@ expect(
   );
 }
 
-// K1 coverage pin (source scan of hooks.cpp).
+// K1 coverage pin (scan of the capture hook sources).
 {
   const here = dirname(fileURLToPath(import.meta.url));
-  const src = readFileSync(join(here, "../../capture/src/hooks.cpp"), "utf8");
+  const src = readHookSources(join(here, "../../capture/src"));
   const body = (name: string): string | null => {
     const m = new RegExp(`\\n(?:RID|void) hook_${name}\\(`).exec(src);
     if (!m) return null;
@@ -612,7 +622,7 @@ expect(
   // registry, and the adoption hands the mirror exactly the recorded fields, so the registry's
   // field set equals canvas_texture_adopt's arguments.
   const setters = [
-    ...src.matchAll(/\nvoid hook_(canvas_texture_set_\w+)\(/g),
+    ...src.matchAll(/\nvoid hook_(canvas_texture_set_\w+)\([^;{]*\{/g),
   ].map((m) => m[1]);
   expect(
     setters.length === 4,
@@ -719,7 +729,7 @@ expect(
 // binding and params from the registry, with no epoch scan of the node map.
 {
   const here = dirname(fileURLToPath(import.meta.url));
-  const src = readFileSync(join(here, "../../capture/src/hooks.cpp"), "utf8");
+  const src = readHookSources(join(here, "../../capture/src"));
   const body = (name: string): string => {
     const m = new RegExp(`\\n(?:RID|void) hook_${name}\\(`).exec(src);
     if (!m) return "";
@@ -830,7 +840,7 @@ expect(
     note.includes("RegistryFault::DropBinding"),
     "LAR4: registry_note_material_shader checks RegistryFault::DropBinding",
   );
-  const hooks = readFileSync(join(dir, "hooks.cpp"), "utf8");
+  const hooks = readHookSources(dir);
   for (const gone of ["t_internal_shader", "t_internal_param_names"])
     expect(!hooks.includes(gone), `LAR4: hooks.cpp no longer contains ${gone}`);
   const mirror = readdirSync(dir)
@@ -864,7 +874,7 @@ expect(
     );
   for (const present of ["registry_particles(", "refused_preload_particles"])
     expect(adopt.includes(present), `LAR5: rs_adopt.cpp contains ${present}`);
-  const hooks = readFileSync(join(dir, "hooks.cpp"), "utf8");
+  const hooks = readHookSources(dir);
   for (const gone of ["t_pt_surface_mesh", "adopt_particles_note_draw"])
     expect(!hooks.includes(gone), `LAR5: hooks.cpp no longer contains ${gone}`);
   // LAR6 merged adopt_process_material_ref into materialize (RefKind::ProcessMaterial).
@@ -905,7 +915,7 @@ expect(
     "textures_registry",
   ])
     expect(adopt.includes(present), `LAR6: rs_adopt.cpp contains ${present}`);
-  const hooks = readFileSync(join(dir, "hooks.cpp"), "utf8");
+  const hooks = readHookSources(dir);
   expect(
     !/rs::adopt_[a-z_]+_ref\(/.test(hooks),
     "LAR6: hooks.cpp calls no adopt_*_ref (materialize only)",

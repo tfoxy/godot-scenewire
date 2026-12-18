@@ -1,0 +1,631 @@
+#include "rs_dev_paths.h"
+#include "rs_opacity.h"
+#include "rs_hook_admission.h"
+#include "rs_platform.h"
+#include "hooks.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+
+#include "abi.h"
+#include "iface.h"
+#include "report.h"
+#include "rs_canvas_texture_shim.h"
+#include "rs_mesh_payload.h"
+#include "rs_mirror.h"
+#include "rs_standby.h"
+#include "rs_particles_shim.h"
+#include "rs_registry.h"
+#include "rs_resource_log.h"
+#include "rs_sha256.h"
+#include "rs_shader_clock.h"
+#include "rs_shader_payload.h"
+#include "rs_texture_decode.h"
+#include "rs_texture_cache.h"
+#include "rs_texture_delivery.h"
+#include "rs_texture_payload.h"
+#include "rs_texture_release.h"
+#include "rs_evict.h"
+#include "rs_payload_rest.h"
+#include "rs_texture_worker.h"
+#include "rs_variant.h"
+
+#include "hooks_internal.h"
+
+namespace grc {
+
+namespace {
+//    231: virtual RID shader_create_from_code(const String &, const String &) = 0;
+//         (Strings not decoded)
+using FnShaderCreateFromCode = RID (*)(void *, const void *, const void *);
+//    233: virtual void shader_set_code(RID, const String &) = 0;   (String not decoded)
+using FnShaderSetCode = void (*)(void *, RID, const void *);
+//    267: virtual void material_set_param(RID, const StringName &, const Variant &) = 0;
+//         (StringName and Variant not decoded)
+using FnMaterialSetParam = void (*)(void *, RID, const void *, const void *);
+
+struct HeldVariant {
+  alignas(8) unsigned char data[40] = {};  // a Variant (24 B; 40 B on a double-precision build)
+  bool made = false;
+  // LS0: the held type cannot own an Object (anything but Object, Callable, Signal, Dictionary and
+  // Array), so destroying it cannot free one and re-enter a hook: the registry may store a later
+  // value over it under its lock.
+  bool plain = false;
+  HeldVariant() = default;
+  HeldVariant(const HeldVariant &) = delete;
+  HeldVariant &operator=(const HeldVariant &) = delete;
+  ~HeldVariant() {
+    if (made && g_iface.variant_destroy != nullptr) g_iface.variant_destroy(data);
+  }
+};
+
+bool variant_type_plain(GDExtensionVariantType type) {
+  return type != GDEXTENSION_VARIANT_TYPE_OBJECT && type != GDEXTENSION_VARIANT_TYPE_CALLABLE &&
+         type != GDEXTENSION_VARIANT_TYPE_SIGNAL && type != GDEXTENSION_VARIANT_TYPE_DICTIONARY &&
+         type != GDEXTENSION_VARIANT_TYPE_ARRAY;
+}
+
+rs::RegistryValue registry_held_variant(const void *variant, GDExtensionVariantType type) {
+  if (variant == nullptr || g_iface.variant_new_copy == nullptr) {
+    return nullptr;
+  }
+  auto held = std::make_shared<HeldVariant>();
+  g_iface.variant_new_copy(held->data, variant);
+  held->made = true;
+  held->plain = variant_type_plain(type);
+  return rs::RegistryValue(held, held->data);
+}
+
+// LS0: the registry's store-over-the-latest-value hook (rs::RegistryOverwrite). `held` is a
+// registry-only HeldVariant; both it and the new value must be plain.
+bool registry_overwrite_variant(const void *held, const void *variant) {
+  HeldVariant *h = const_cast<HeldVariant *>(static_cast<const HeldVariant *>(held));
+  const GDExtensionVariantType type = g_iface.variant_get_type(const_cast<GDExtensionVariantPtr>(variant));
+  if (!h->made || !h->plain || !variant_type_plain(type)) {
+    return false;
+  }
+  g_iface.variant_destroy(h->data);
+  g_iface.variant_new_copy(h->data, variant);
+  return true;
+}
+
+// LS0: a StringName copy that keeps a parameter name's identity (its data pointer) naming one string.
+struct HeldStringName {
+  alignas(8) unsigned char data[8] = {};
+  bool made = false;
+  HeldStringName() = default;
+  HeldStringName(const HeldStringName &) = delete;
+  HeldStringName &operator=(const HeldStringName &) = delete;
+  ~HeldStringName() {
+    if (made) {
+      const GDExtensionPtrDestructor dtor =
+          g_iface.variant_get_ptr_destructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME);
+      if (dtor != nullptr) dtor(data);
+    }
+  }
+};
+
+rs::RegistryValue registry_held_string_name(const void *name) {
+  if (g_iface.variant_get_ptr_constructor == nullptr) {
+    return nullptr;
+  }
+  const GDExtensionPtrConstructor copy =
+      g_iface.variant_get_ptr_constructor(GDEXTENSION_VARIANT_TYPE_STRING_NAME, 1);
+  if (copy == nullptr) {
+    return nullptr;
+  }
+  auto held = std::make_shared<HeldStringName>();
+  const GDExtensionConstTypePtr args[1] = {name};
+  copy(held->data, args);
+  held->made = true;
+  return rs::RegistryValue(held, held->data);
+}
+
+// A StringName is one pointer to the engine's interned data: equal pointers are equal names.
+std::uintptr_t string_name_key(const void *name) {
+  return name == nullptr ? 0 : *static_cast<const std::uintptr_t *>(name);
+}
+
+// LAR3: material_set_param into the registry as the server keeps it (material_storage.cpp): NIL
+// and RID() erase the parameter, an Object is refused (no change), anything else is the value.
+// LS0: the name is interned by the StringName's identity, and a plain value is stored over the
+// parameter's previous one in place; the first sighting of a name decodes it once.
+void registry_param(uint64_t material, const void *name, const void *value) {
+  if (value == nullptr || g_iface.variant_get_type == nullptr) {
+    return;
+  }
+  const GDExtensionVariantType type =
+      g_iface.variant_get_type(const_cast<GDExtensionVariantPtr>(value));
+  if (type == GDEXTENSION_VARIANT_TYPE_OBJECT) {
+    return;
+  }
+  bool erase = type == GDEXTENSION_VARIANT_TYPE_NIL;
+  if (type == GDEXTENSION_VARIANT_TYPE_RID && g_iface.get_variant_to_type_constructor != nullptr) {
+    uint64_t id = 0;
+    g_iface.get_variant_to_type_constructor(GDEXTENSION_VARIANT_TYPE_RID)(
+        &id, const_cast<GDExtensionVariantPtr>(value));
+    erase = id == 0;
+  }
+  const std::uintptr_t key = string_name_key(name);
+  rs::RegistryName interned;
+  if (!erase) {
+    switch (rs::registry_note_param_fast(material, key, value, &registry_overwrite_variant,
+                                         &interned)) {
+      case rs::RegistryParamFast::Recorded:
+        return;
+      case rs::RegistryParamFast::NeedValue:
+        rs::registry_note_material_param(material, interned, registry_held_variant(value, type));
+        return;
+      case rs::RegistryParamFast::NeedName:
+        break;
+    }
+  }
+  interned = rs::registry_name_find(key);
+  if (!interned) {
+    interned = rs::registry_name_intern(key, rs::decode_string_name(name),
+                                        key != 0 ? registry_held_string_name(name) : nullptr);
+  }
+  if (erase) {
+    rs::registry_note_material_param(material, interned, nullptr);
+    return;
+  }
+  rs::RegistryValue held = registry_held_variant(value, type);
+  if (held != nullptr) {
+    rs::registry_note_material_param(material, interned, std::move(held));
+  }
+}
+}  // namespace
+
+namespace hooks_impl {
+
+// --- shader code and material parameter decode at the hook
+// -----------------------------
+//
+// shader_create_from_code and shader_set_code copy the code as UTF-8, build the render-stream-
+// shader/1 (GRP1) payload and hash it, exactly as copy_payload does for a texture's Image bytes
+// and copy_mesh_surface does for a mesh surface. A D11 reason (TIME, screen texture, SDF, global
+// uniform, a shader_type other than canvas_item) makes the shader `unsupported`; the D7
+// CanvasItemMaterial recognizer runs regardless (a recognized engine-generated shader is never
+// refused by D11, Q1e). `copy_ns` covers the UTF-8 decode and the payload encode, `scan_ns` the
+// token scan and the template comparison, `hash_ns` the SHA-256 alone.
+rs::ShaderCopy copy_shader_code_text(const std::string &code, uint64_t t0,
+                                     rs::PayloadPtr *payload_out = nullptr) {
+  rs::ShaderCopy copy;
+  copy.code_bytes = static_cast<int64_t>(code.size());
+  const uint64_t t_decode = now_ns();
+  const rs::ShaderScan scan =
+      rs::scan_shader_code(code, g_shader_time_carried.load(std::memory_order_relaxed));
+  const rs::CanvasItemMaterialBuiltin builtin = rs::recognize_canvas_item_material(code);
+  const uint64_t t_scan = now_ns();
+  copy.mode = scan.mode;
+  copy.uses = scan.uses;
+  copy.builtin = builtin.recognized;
+  copy.builtin_blend_mode = builtin.blend_mode;
+  copy.builtin_light_mode = builtin.light_mode;
+  copy.builtin_particles_animation = builtin.particles_animation;
+  copy.scan_ns = static_cast<int64_t>(t_scan - t_decode);
+  if (!scan.reason.empty()) {
+    copy.status = "unsupported";
+    copy.reason = scan.reason;
+  } else {
+    copy.status = "ok";
+  }
+  const std::string meta = rs::payload_meta(static_cast<uint64_t>(code.size()));
+  if (rs::shader_payload_size(meta, static_cast<uint64_t>(code.size())) >
+      g_resource_policy.max_payload_bytes) {
+    copy.status = "unsupported";
+    copy.reason = "payload-too-large";
+    copy.copy_ns = static_cast<int64_t>(t_decode - t0);
+    return copy;
+  }
+  auto payload = std::make_shared<rs::PayloadBytes>(rs::encode_payload(code));
+  const uint64_t t_encode = now_ns();
+  copy.hash = sha256_hex(payload->data(), payload->size());
+  const uint64_t t_hash = now_ns();
+  copy.payload_bytes = static_cast<int64_t>(payload->size());
+  copy.copy_ns = static_cast<int64_t>((t_decode - t0) + (t_encode - t_scan));
+  copy.hash_ns = static_cast<int64_t>(t_hash - t_encode);
+  if (payload_out != nullptr) {
+    *payload_out = std::move(payload);  // G55d: the mirror's shader table shares these bytes
+  }
+  return copy;
+}
+}  // namespace hooks_impl
+
+namespace {
+
+rs::ShaderCopy copy_shader_code(const void *code_ptr, rs::PayloadPtr *payload_out = nullptr) {
+  const uint64_t t0 = now_ns();
+  return copy_shader_code_text(rs::decode_string(code_ptr), t0, payload_out);
+}
+
+void note_array_param(const std::string &name, const rs::DecodedParam &d) {
+  const std::string key = (d.array_elements.empty() ? std::string("empty") : d.array_elements) +
+                          " x" + std::to_string(d.array_n) + " -> " +
+                          (d.array_form ? d.array_type : std::string("param-type"));
+  std::lock_guard<std::mutex> lock(g_array_params_mutex);
+  ++g_array_params[name][key];
+}
+}  // namespace
+
+namespace hooks_impl {
+
+// A material or instance parameter's Variant value (D8), classified applied/rejected/unknown
+// (D6) for the hook log; the decoded name and value never reach counters.json (Q2).
+rs::MaterialParamCopy decode_material_param(const void *value_ptr,
+                                            rs::DecodedParam *decoded_out = nullptr) {
+  const uint64_t t0 = now_ns();
+  rs::DecodedParam decoded = rs::decode_variant(value_ptr);
+  const uint64_t t1 = now_ns();
+  rs::MaterialParamCopy copy;
+  copy.type = decoded.type;
+  copy.n = decoded.n;
+  copy.decode_ns = static_cast<int64_t>(t1 - t0);
+  if (decoded.status == "ok") {
+    copy.outcome = "applied";
+  } else if (decoded.type == "object") {
+    copy.outcome = "rejected";
+  } else {
+    copy.outcome = "unknown";
+  }
+  if (decoded_out != nullptr) {
+    *decoded_out = std::move(decoded);  // G55d: the mirror keeps the value itself
+  }
+  return copy;
+}
+}  // namespace hooks_impl
+
+namespace {
+
+RID hook_shader_create_from_code(void *self, const void *code, const void *path_hint) {
+  OffmainGuard inflight;
+
+  if (internal_work()) {  // The capture's temporary Shader needs only a valid empty server RID.
+    RID made{};
+    if (!g_omitted[kShaderCreate]) {
+      made = original<FnCreate>(kShaderCreate)(self);
+    } else {
+      // Older calibrations omit this optional hook, so the bind dispatches the untouched
+      // engine slot. Never dispatch through the bind when the create hook is installed.
+      const auto bind = method_bind("RenderingServer", "shader_create", 529393457LL);
+      if (bind != nullptr && g_iface.object_method_bind_ptrcall != nullptr) {
+        g_iface.object_method_bind_ptrcall(bind, self, nullptr, &made);
+      }
+    }
+    if (t_internal_code != nullptr) {
+      *t_internal_code = rs::decode_string(code);
+    }
+    if (t_internal_rid != nullptr) {
+      *t_internal_rid = made.id;
+    }
+    return made;
+  }
+  bump(kShaderCreateFromCode);
+  const RID result =
+      original<FnShaderCreateFromCode>(kShaderCreateFromCode)(self, code, path_hint);
+  rs::adopt_materials_forget(result.id);
+  registry_create(result.id, rs::RegistryKind::Shader);
+  if (rs::registry_on() && result.id != 0) {  // LAR3: the code the server was given, by reference
+    rs::registry_note_shader_code(result.id, registry_held_string(code));
+  }
+  log_entry(&g_shader_creates, rids(result.id));
+  if (log_active()) {
+    rs::ShaderCodeInput input;
+    input.copy = copy_shader_code(code, &input.bytes);
+    // Loader threads create shaders too (Q1g): one order for the mirror's and the log's ids.
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("shader_create_from_code");
+    if (streaming()) {
+      mirror().shader_create_from_code(result.id, input, current_frame());  // omit-op inside
+    }
+    resources().shader_create_from_code(tap_context(), result.id, input.copy, omit);
+  }
+  return result;
+}
+
+void hook_shader_set_code(void *self, RID shader, const void *code) {
+  OffmainGuard inflight(true, "shader-set-code");
+
+  if (internal_work()) {  // G8m (D4)
+    original<FnShaderSetCode>(kShaderSetCode)(self, shader, code);
+    return;
+  }
+  bump(kShaderSetCode);
+  log_entry(&g_shader_codes, rids(shader.id));
+  if (log_active()) {
+    rs::ShaderCodeInput input;
+    input.copy = copy_shader_code(code, &input.bytes);
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("shader_set_code");
+    if (streaming()) {
+      mirror().shader_set_code(shader.id, input, current_frame());
+    }
+    resources().shader_set_code(tap_context(), shader.id, input.copy, omit);
+  }
+  original<FnShaderSetCode>(kShaderSetCode)(self, shader, code);
+  if (rs::registry_on()) {  // LAR3: the last code wins (R5)
+    rs::registry_note_shader_code(shader.id, registry_held_string(code));
+  }
+  rs::adopt_materials_forget(shader.id);
+}
+
+void hook_material_set_param(void *self, RID material, const void *name, const void *value) {
+  OffmainGuard inflight;
+
+  if (internal_work()) {  // G8m: the capture's own temporary objects pass straight through
+    original<FnMaterialSetParam>(kMaterialSetParam)(self, material, name, value);
+    return;
+  }
+  bump(kMaterialSetParam);
+  log_entry(&g_material_params, rids(material.id));
+  std::string param_name;
+  if (log_active()) {
+    param_name = rs::decode_string_name(name);
+    rs::DecodedParam decoded;
+    const rs::MaterialParamCopy copy = decode_material_param(value, &decoded);
+    if (decoded.type == "rid" && decoded.status == "ok") {
+      rs::materialize_param_texture(decoded.tex_rid);  // G8r
+    }
+    if (decoded.type == "array") {
+      note_array_param(param_name, decoded);  // PM7: counters.json captured.array_params
+    }
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("material_set_param");
+    if (streaming()) {
+      mirror().material_set_param(material.id, param_name, decoded, current_frame());
+    }
+    resources().material_set_param(tap_context(), material.id, param_name, copy, omit);
+  }
+  original<FnMaterialSetParam>(kMaterialSetParam)(self, material, name, value);
+  if (rs::registry_on()) {  // LAR3
+    registry_param(material.id, name, value);
+  }
+  // Invalidate after forwarding: a getter between hook entry and the engine mutation must
+  // not leave an old value cached after this setter completes.
+  rs::adopt_materials_param_changed(material.id, name);
+}
+
+// --- calibrator 8 hooks --------------------------------
+
+RID hook_shader_create(void *self) {
+  OffmainGuard inflight;
+
+  bump(kShaderCreate);
+  const RID result = original<FnCreate>(kShaderCreate)(self);
+  rs::adopt_materials_forget(result.id);
+  registry_create(result.id, rs::RegistryKind::Shader);
+  log_entry(&g_shader_create_calls, rids(result.id));
+  if (log_active()) {
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("shader_create");
+    if (streaming()) {
+      mirror().shader_create(result.id, current_frame());
+    }
+    resources().shader_create(tap_context(), result.id, omit);
+  }
+  return result;
+}
+
+void hook_shader_set_default_texture_parameter(void *self, RID shader, const void *name,
+                                               RID texture, int32_t index) {
+  OffmainGuard inflight;
+
+  bump(kShaderSetDefaultTextureParameter);
+  ShaderDefaultTextureKey key;
+  zero(&key);
+  key.shader = shader.id;
+  key.texture = texture.id;
+  key.index = index;
+  log_entry(&g_shader_default_textures, pod(key));
+  if (log_active()) {
+    const std::string param_name = rs::decode_string_name(name);
+    rs::materialize(texture.id, rs::RefKind::Texture);
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("shader_set_default_texture_parameter");
+    if (streaming()) {
+      mirror().shader_set_default_texture_parameter(shader.id, param_name, texture.id, index,
+                                                    current_frame());
+    }
+    resources().shader_set_default_texture_parameter(tap_context(), shader.id, param_name,
+                                                      texture.id, index, omit);
+  } else {
+    rs::materialize(texture.id, rs::RefKind::Texture);
+  }
+  original<FnShaderSetDefaultTextureParameter>(kShaderSetDefaultTextureParameter)(
+      self, shader, name, texture, index);
+  if (rs::registry_on()) {  // LAR3
+    rs::registry_note_shader_default_texture(shader.id, rs::decode_string_name(name), texture.id,
+                                             index);
+  }
+  rs::adopt_materials_forget(shader.id);
+}
+
+RID hook_material_create(void *self) {
+  OffmainGuard inflight;
+
+  if (internal_work()) {  // G8m: the capture's own temporary objects pass straight through
+    return original<FnCreate>(kMaterialCreate)(self);
+  }
+  bump(kMaterialCreate);
+  const RID result = original<FnCreate>(kMaterialCreate)(self);
+  rs::adopt_materials_forget(result.id);
+  registry_create(result.id, rs::RegistryKind::Material);
+  log_entry(&g_material_create_calls, rids(result.id));
+  if (log_active()) {
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("material_create");
+    if (streaming()) {
+      mirror().material_create(result.id, current_frame());
+    }
+    resources().material_create(tap_context(), result.id, omit);
+  }
+  return result;
+}
+
+RID hook_material_create_from_shader(void *self, RID next_pass, int32_t priority, RID shader) {
+  OffmainGuard inflight;
+
+  if (internal_work()) {  // G8m: the capture's own temporary objects pass straight through
+    return original<FnMaterialCreateFromShader>(kMaterialCreateFromShader)(self, next_pass,
+                                                                            priority, shader);
+  }
+  bump(kMaterialCreateFromShader);
+  const RID result = original<FnMaterialCreateFromShader>(kMaterialCreateFromShader)(
+      self, next_pass, priority, shader);
+  rs::adopt_materials_forget(result.id);
+  registry_create(result.id, rs::RegistryKind::Material);
+  if (rs::registry_on()) {
+    rs::registry_note_material_next_pass(result.id, next_pass.id);
+    rs::registry_note_material_priority(result.id, priority);
+    if (shader.id != 0) {
+      rs::registry_note_material_shader(result.id, shader.id);  // LAR3
+    }
+    rs::materialize(shader.id, rs::RefKind::Shader);  // LAR3 (R4): a registered shader the mirror does not know
+  }
+  MaterialShaderKey key;
+  zero(&key);
+  key.material = result.id;
+  key.shader = shader.id;
+  log_entry(&g_material_create_from_shader_calls, pod(key));
+  if (log_active()) {
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("material_create_from_shader");
+    if (streaming()) {
+      mirror().material_create_from_shader(result.id, shader.id, current_frame());
+    }
+    resources().material_create_from_shader(tap_context(), result.id, shader.id, omit);
+  }
+  return result;
+}
+
+void hook_material_set_shader(void *self, RID material, RID shader) {
+  OffmainGuard inflight;
+
+  if (internal_work()) {  // G8m: the capture's own temporary objects pass straight through
+    original<FnSetMaterial>(kMaterialSetShader)(self, material, shader);
+    return;
+  }
+  bump(kMaterialSetShader);
+  log_entry(&g_material_set_shaders, rids(material.id, shader.id));
+  if (rs::registry_on()) {
+    rs::registry_note_material_shader(material.id, shader.id);  // LAR3
+    rs::materialize(shader.id, rs::RefKind::Shader);  // LAR3 (R4): a registered shader the mirror does not know
+  }
+  if (log_active()) {
+    std::lock_guard<std::mutex> order(g_texture_order);
+    const bool omit = omitted("material_set_shader");
+    if (streaming()) {
+      mirror().material_set_shader(material.id, shader.id, current_frame());
+    }
+    resources().material_set_shader(tap_context(), material.id, shader.id, omit);
+  }
+  original<FnSetMaterial>(kMaterialSetShader)(self, material, shader);
+  rs::adopt_materials_forget(material.id);
+}
+
+// canvas_set_modulate: the colour itself is not a material parameter (Q2's "never to
+// counters.json" rule does not cover it), so it is captured fully here, as canvas_item_set_
+// modulate/_self_modulate already are; the hook log's own line (kind:"item-material") is
+// presence-only. Since G55d the mirror keeps it as the canvas's `modulate` (D10).
+void hook_set_canvas_modulate(void *self, RID canvas, const Color *color) {
+  OffmainGuard inflight;
+
+  bump(kSetCanvasModulate);
+  if (color != nullptr) {
+    ItemColorKey key;
+    zero(&key);
+    key.item = canvas.id;
+    key.color = *color;
+    log_entry(&g_canvas_set_modulates, pod(key));
+    if (streaming()) {
+      mirror().canvas_set_modulate(canvas.id, to_color(*color), current_frame());
+    }
+  }
+  if (log_active()) {
+    resources().canvas_set_modulate(tap_context(), canvas.id);
+  }
+  original<FnSetModulate>(kSetCanvasModulate)(self, canvas, color);
+}
+
+void hook_set_use_parent_material(void *self, RID item, bool enable) {
+  OffmainGuard inflight;
+
+  bump(kSetUseParentMaterial);
+  log_entry(&g_set_use_parent_materials, item_value(item, enable ? 1 : 0));
+  if (streaming()) {
+    mirror().set_use_parent_material(item.id, enable, current_frame());
+  }
+  if (log_active()) {
+    resources().canvas_item_set_use_parent_material(tap_context(), item.id, enable);
+  }
+  original<FnRidBool>(kSetUseParentMaterial)(self, item, enable);
+}
+
+// canvas_item_set_instance_shader_parameter: counters.json keeps only the item RID (Q2); the
+// decoded name and value go to the hook log alone.
+void hook_set_instance_shader_parameter(void *self, RID item, const void *name,
+                                        const void *value) {
+  OffmainGuard inflight;
+
+  bump(kSetInstanceShaderParameter);
+  log_entry(&g_set_instance_shader_parameters, rids(item.id));
+  if (log_active() || streaming()) {
+    const std::string param_name = rs::decode_string_name(name);
+    rs::DecodedParam decoded;
+    const rs::MaterialParamCopy copy = decode_material_param(value, &decoded);
+    if (decoded.type == "rid" && decoded.status == "ok") {
+      rs::materialize_param_texture(decoded.tex_rid);  // G8r
+    }
+    if (streaming()) {
+      mirror().set_instance_shader_parameter(item.id, param_name, decoded, current_frame());
+    }
+    if (log_active()) {
+      resources().canvas_item_set_instance_shader_parameter(tap_context(), item.id, param_name,
+                                                             copy);
+    }
+  }
+  original<FnMaterialSetParam>(kSetInstanceShaderParameter)(self, item, name, value);
+}
+
+void hook_canvas_light_attach_to_canvas(void *self, RID light, RID canvas) {
+  OffmainGuard inflight;
+
+  bump(kCanvasLightAttachToCanvas);
+  log_entry(&g_canvas_light_attaches, rids(light.id, canvas.id));
+  if (streaming()) {
+    mirror().canvas_light_attach_to_canvas(light.id, canvas.id, current_frame());
+  }
+  if (log_active()) {
+    resources().canvas_light_attach_to_canvas(tap_context(), light.id, canvas.id);
+  }
+  original<FnSetMaterial>(kCanvasLightAttachToCanvas)(self, light, canvas);
+}
+}  // namespace
+
+namespace hooks_impl {
+
+template <> void *thunk_ptr<kShaderCreateFromCode>() { return as_ptr(&AttachmentThunk<kShaderCreateFromCode, &hook_shader_create_from_code>::call); }
+template <> void *thunk_ptr<kShaderSetCode>() { return as_ptr(&AttachmentThunk<kShaderSetCode, &hook_shader_set_code>::call); }
+template <> void *thunk_ptr<kMaterialSetParam>() { return as_ptr(&AttachmentThunk<kMaterialSetParam, &hook_material_set_param>::call); }
+template <> void *thunk_ptr<kShaderCreate>() { return as_ptr(&AttachmentThunk<kShaderCreate, &hook_shader_create>::call); }
+template <> void *thunk_ptr<kShaderSetDefaultTextureParameter>() { return as_ptr(&AttachmentThunk<kShaderSetDefaultTextureParameter, &hook_shader_set_default_texture_parameter>::call); }
+template <> void *thunk_ptr<kMaterialCreate>() { return as_ptr(&AttachmentThunk<kMaterialCreate, &hook_material_create>::call); }
+template <> void *thunk_ptr<kMaterialCreateFromShader>() { return as_ptr(&AttachmentThunk<kMaterialCreateFromShader, &hook_material_create_from_shader>::call); }
+template <> void *thunk_ptr<kMaterialSetShader>() { return as_ptr(&AttachmentThunk<kMaterialSetShader, &hook_material_set_shader>::call); }
+template <> void *thunk_ptr<kSetCanvasModulate>() { return as_ptr(&AttachmentThunk<kSetCanvasModulate, &hook_set_canvas_modulate>::call); }
+template <> void *thunk_ptr<kSetUseParentMaterial>() { return as_ptr(&AttachmentThunk<kSetUseParentMaterial, &hook_set_use_parent_material>::call); }
+template <> void *thunk_ptr<kSetInstanceShaderParameter>() { return as_ptr(&AttachmentThunk<kSetInstanceShaderParameter, &hook_set_instance_shader_parameter>::call); }
+template <> void *thunk_ptr<kCanvasLightAttachToCanvas>() { return as_ptr(&AttachmentThunk<kCanvasLightAttachToCanvas, &hook_canvas_light_attach_to_canvas>::call); }
+}  // namespace hooks_impl
+
+}  // namespace grc

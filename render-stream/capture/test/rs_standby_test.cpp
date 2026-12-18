@@ -1,7 +1,7 @@
 // LS1 `standby-slot-census`: the standby table's set (rs_standby.cpp)
-// against hooks.cpp itself, given as argv[1].
+// against the hook sources, given in source-list order.
 //
-//   1. Every hook in hooks.cpp's kSpecs table whose body reaches the late-arm registry (a
+//   1. Every hook in the kSpecs table whose body reaches the late-arm registry (a
 //      registry_note_*, registry_create, registry_param or registry_particles call) or a shim
 //      (`_shim().`), directly or through pt_tap, is in the standby set; texture_set_path and draw
 //      are in it by rule (D5, the shader clock); no other hook is. A new tracked hook that is not
@@ -70,30 +70,50 @@ bool tracks(const std::string &body) {
   return false;
 }
 
-void census(const char *path) {
-  std::ifstream file(path);
-  expect(file.good(), std::string("cannot read ") + path);
+void census(int file_count, char **paths) {
   std::vector<std::string> lines;
-  std::string line;
-  while (std::getline(file, line)) {
-    lines.push_back(line);
+  for (int i = 0; i < file_count; ++i) {
+    std::ifstream file(paths[i]);
+    expect(file.good(), std::string("cannot read ") + paths[i]);
+    std::string line;
+    while (std::getline(file, line)) {
+      lines.push_back(line);
+    }
   }
-  // kSpecs entries wrap every hook with attachment admission, possibly over two lines.
-  std::string all;
-  for (const std::string &l : lines) {
-    all += l + "\n";
+  // Each kSpecs entry points to an accessor that names the hook used by the attachment thunk.
+  const std::regex accessor(
+      R"(thunk_ptr<(k\w+)>\(\) \{ return as_ptr\(&AttachmentThunk<(k\w+), &(hook_\w+)>::call\); \})");
+  std::map<std::string, std::string> hooks;  // HookId -> hook function
+  for (const std::string &line : lines) {
+    if (line.find("thunk_ptr<") == std::string::npos) {
+      continue;
+    }
+    std::smatch match;
+    if (std::regex_search(line, match, accessor)) {
+      const std::string id = match[1].str();
+      expect(id == match[2].str(), "thunk_ptr<" + id + "> names the matching AttachmentThunk");
+      expect(hooks.emplace(id, match[3].str()).second, "one accessor for " + id);
+    }
   }
-  const size_t start = all.find("const HookSpec kSpecs[] = {");
-  const size_t end = all.find("\n};", start);
-  expect(start != std::string::npos && end != std::string::npos, "kSpecs table found");
-  if (start == std::string::npos || end == std::string::npos) {
+  const auto start = std::find(lines.begin(), lines.end(), "const HookSpec kSpecs[] = {");
+  const auto end = std::find(start, lines.end(), "};");
+  expect(start != lines.end() && end != lines.end(), "kSpecs table found");
+  if (start == lines.end() || end == lines.end()) {
     return;
   }
-  const std::string table = all.substr(start, end - start);
-  const std::regex entry(R"spec(\{k[A-Za-z0-9]+,\s*"([a-z0-9_]+)",\s*as_ptr\(&AttachmentThunk<k[A-Za-z0-9]+,\s*&(hook_[a-z0-9_]+)>::call\)\})spec");
+  const std::regex entry(R"spec(\{(k\w+),\s*"([a-z0-9_]+)",\s*thunk_ptr<(k\w+)>\(\)\})spec");
   std::map<std::string, std::string> specs;  // method name -> hook function
-  for (std::sregex_iterator it(table.begin(), table.end(), entry), stop; it != stop; ++it) {
-    specs[(*it)[1].str()] = (*it)[2].str();
+  for (auto it = start + 1; it != end; ++it) {
+    std::smatch match;
+    if (std::regex_search(*it, match, entry)) {
+      const std::string id = match[1].str();
+      expect(id == match[3].str(), "kSpecs entry for " + id + " names the matching accessor");
+      const auto hook = hooks.find(id);
+      expect(hook != hooks.end(), "accessor for " + id + " found");
+      if (hook != hooks.end()) {
+        specs[match[2].str()] = hook->second;
+      }
+    }
   }
   expect(specs.size() >= 149, "kSpecs parsed (" + std::to_string(specs.size()) + " hooks)");
 
@@ -101,7 +121,7 @@ void census(const char *path) {
   for (const auto &spec : specs) {
     const std::string body = body_of(lines, spec.second);
     expect(!body.empty(), "body of " + spec.second + " found");
-    // VS2: instance_set_scenario keeps the hooks' scenario count (hooks.cpp scenario_note), not a registry tap.
+    // VS2: instance_set_scenario keeps the hooks' scenario count via scenario_note.
     const bool by_rule = spec.first == "texture_set_path" || spec.first == "draw" ||
                          spec.first == "instance_set_scenario";
     if (by_rule || tracks(body)) {
@@ -117,8 +137,8 @@ void census(const char *path) {
     expect(specs.count(name) == 1, name + " is in the standby set but is no hook of kSpecs");
     expect(want.count(name) == 1, name + " is in the standby set but its hook neither tracks nor is a rule slot");
   }
-  std::printf("rs_standby: %zu hooks, %zu in standby (census of %s)\n", specs.size(), want.size(),
-              path);
+  std::printf("rs_standby: %zu hooks, %zu in standby (census of %s, %d files)\n", specs.size(),
+              want.size(), paths[0], file_count);
 }
 
 void expected_list() {
@@ -232,10 +252,10 @@ void faults() {
 
 int main(int argc, char **argv) {
   if (argc < 2) {
-    std::fprintf(stderr, "usage: rs_standby_test <capture/src/hooks.cpp>\n");
+    std::fprintf(stderr, "usage: rs_standby_test <capture/src/hooks*.cpp ...>\n");
     return 2;
   }
-  census(argv[1]);
+  census(argc - 1, argv + 1);
   expected_list();
   faults();
   if (g_failures != 0) {

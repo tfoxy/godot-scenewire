@@ -40,6 +40,19 @@ set(GRC_ADOPT_SOURCES
   src/rs_adopt_nodes.cpp
 )
 
+set(GRC_HOOKS_SOURCES
+  src/hooks_state.cpp
+  src/hooks.cpp
+  src/hooks_canvas.cpp
+  src/hooks_textures.cpp
+  src/hooks_meshes.cpp
+  src/hooks_materials.cpp
+  src/hooks_viewports.cpp
+  src/hooks_particles.cpp
+  src/hooks_lean.cpp
+  src/hooks_json.cpp
+)
+
 set(GRC_CAPTURE_SOURCES
   src/audio_driver_probe.cpp
   src/audio_driver_hook.cpp
@@ -50,7 +63,7 @@ set(GRC_CAPTURE_SOURCES
   src/calib.cpp
   src/calib_fingerprint_posix.cpp
   ${GRC_ENTRY_SOURCES}
-  src/hooks.cpp
+  ${GRC_HOOKS_SOURCES}
   src/iface.cpp
   src/report.cpp
   src/rs2_codec.cpp
