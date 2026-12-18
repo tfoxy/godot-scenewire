@@ -576,6 +576,11 @@ void test_message_too_large() {
     const std::vector<Sent> closes = transport.of(Sent::Close);
     check(closes.size() == 1 && closes[0].code == 1009, "the oversize seq 1 closes 1009");
     check(hub.summaries().at(0).error_sent == "message-too-large", "summary error_sent");
+    const ConnectionSummary cs = hub.summaries().at(0);
+    check(cs.predict_formed + cs.predict_shared == cs.transactions,
+          "a too-large transaction is not counted as formed or shared (" +
+              std::to_string(cs.predict_formed) + " formed, " + std::to_string(cs.predict_shared) +
+              " shared, " + std::to_string(cs.transactions) + " transactions)");
   }
 }
 

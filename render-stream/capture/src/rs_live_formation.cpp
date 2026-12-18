@@ -1171,8 +1171,6 @@ void Hub::complete(Job &job) {
   if (o.wrong_prefix_seq != 0) {
     c.s.wrong_prefix_seq = o.wrong_prefix_seq;
   }
-  c.s.predict_formed += o.predict_formed;
-  c.s.predict_shared += o.predict_shared;
   c.s.predict_plain_bytes += o.predict_plain_bytes;
   c.s.predict_bytes += o.predict_bytes;
   c.s.predict_ns = saturating_add(c.s.predict_ns, o.predict_ns);
@@ -1235,6 +1233,10 @@ void Hub::complete(Job &job) {
     frame_ = frame_saved;
     return;
   }
+  // Counted only for a transaction that went out, so formed + shared == transactions holds
+  // on a connection that closed with message-too-large.
+  c.s.predict_formed += o.predict_formed;
+  c.s.predict_shared += o.predict_shared;
   if (job.tx_formed) {
     ++c.s.transactions;
     if (job.full) {
