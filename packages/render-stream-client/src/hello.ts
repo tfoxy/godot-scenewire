@@ -131,8 +131,8 @@ export function coreStartOptions(
       ? { loading_previews: previewRequest(previews) }
       : {}),
     log: "summary",
-    // render-stream/16 (viewport-surfaces-design.md D3): the key is there only when off, so every
-    // other option string is byte for byte what it was.
+    // The key is sent only when off, so a client that keeps the default sends the same
+    // options as one that predates the option.
     ...(viewports ? {} : { viewports: false }),
     ...(transparentClear ? { transparent_clear: true } : {}),
     ...(damageRedraw ? { damage_redraw: true } : {}),

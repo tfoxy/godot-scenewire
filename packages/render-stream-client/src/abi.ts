@@ -190,7 +190,8 @@ export interface GswRs {
   particles_set_scratch?(id: number, floats: number): void;
   // Client extensions (render-stream.md "Item metadata record").
   item_meta_json(): string;
-  // render-stream/15 resource hints (only a `resourceHints` client calls these).
+  // Resource hints (render-stream.md "Resource hint and unhint records"); only a `resourceHints`
+  // client calls these.
   /** The hint or unhint record just accepted: its meta JSON as received. */
   hint_json(): string;
   /** Bit 0: the payload is in the store or staged; bit 1: the accepted state names it. */
@@ -319,7 +320,7 @@ export const STAT_FIELDS = [
   "stream",
   "why",
   "back_buffer_items",
-  // render-stream/16 viewport surfaces: passes rendered, surfacesSkipped (the `viewports: false`
+  // Viewport surfaces: passes rendered, surfacesSkipped (the `viewports: false`
   // option), due surfaces kept unchanged, targets held and their pixels.
   "surfaces_rendered",
   "surfaces_skipped",

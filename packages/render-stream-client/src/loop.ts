@@ -265,7 +265,7 @@ export interface RenderStreamStats {
   /** Items in the last applied state holding a canvas group or a back-buffer copy. `stats()`
    * always sets it (optional as `carrier`). */
   backBufferItems?: number;
-  /** render-stream/16 viewport surfaces, as of the last apply (`stats()` always sets them;
+  /** Viewport surfaces (render-stream.md "Non-root viewports"), as of the last apply (`stats()` always sets them;
    * optional as `carrier`): surface passes the frame draws (`surfacesRendered`), surfaces the
    * frame reaches that the client did not build because the client was created with
    * `viewports: false` (`surfacesSkipped`; their viewport textures draw transparent), due surfaces

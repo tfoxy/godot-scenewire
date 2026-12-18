@@ -369,7 +369,7 @@ export interface CoreApplyStats {
   why: number;
   /** Items holding a canvas group or a back-buffer copy. */
   backBufferItems: number;
-  /** render-stream/16 viewport surfaces after the apply (`RenderStreamStats.surfacesRendered` and
+  /** Viewport surfaces after the apply (`RenderStreamStats.surfacesRendered` and
    * the four after it); absent from a core without them. */
   surfacesRendered?: number;
   surfacesSkipped?: number;

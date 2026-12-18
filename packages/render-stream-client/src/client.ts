@@ -279,7 +279,7 @@ export interface RenderStreamClientOptions {
   prefetchMaxInFlight?: number;
   /** Per-connection hint payload byte budget, completed plus in flight (default 64 MiB). */
   prefetchBudgetBytes?: number;
-  /** Draw the host's non-root viewports (render-stream/16 surfaces: a `SubViewport`'s own picture
+  /** Draw the host's non-root viewports (render-stream.md "Non-root viewports": a `SubViewport`'s own picture
    * shown through a `ViewportTexture`, a `SubViewportContainer`, an embedded window). Default
    * true. `false` builds no surface pass: the viewport table is still applied, every viewport
    * texture draws transparent, and `stats().surfacesSkipped` counts the surfaces the frame reached
