@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop audioSinkProtocol.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop audioSinkProtocol.ts; copyright 2026 Tomás Fox, Apache-2.0.
 import type { AudioStage } from "./mainEngine";
 import type { Take } from "./takeStore";
 import type { AudioCue, Block, LinkLane } from "./wire";

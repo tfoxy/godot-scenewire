@@ -1,4 +1,4 @@
-// Ported from sts2-couch-coop keepAlive.ts; copyright 2026 Tomás Fox, MIT.
+// Ported from sts2-couch-coop keepAlive.ts; copyright 2026 Tomás Fox, Apache-2.0.
 export interface KeepAliveState {
   voices: number;
   activeLanes: number;

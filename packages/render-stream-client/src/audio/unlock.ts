@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop audioUnlock.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop audioUnlock.ts; copyright 2026 Tomás Fox, Apache-2.0.
 // Called synchronously in the opening gesture, before waiting for the worklet module.
 export function playAudioPrelude(): () => void {
   if (typeof document === "undefined") return () => {};

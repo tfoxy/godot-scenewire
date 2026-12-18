@@ -1,7 +1,7 @@
 {
   "name": "@scenewire/render-stream-client",
   "version": "0.2.0",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "private": true,
   "description": "Browser client for Scenewire streams: plays a live render-stream session on a WebGL2 canvas over the shared Rust core compiled to WebAssembly.",
@@ -52,6 +52,8 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
+    "LICENSE",
+    "NOTICE",
     "THIRD-PARTY-NOTICES"
   ],
   "scripts": {

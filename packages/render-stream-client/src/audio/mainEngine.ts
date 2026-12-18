@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop mainSink.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop mainSink.ts; copyright 2026 Tomás Fox, Apache-2.0.
 // Arrival-time one-shots, streaming takes and clocked lanes share the same node lifecycle.
 import { createKeepAlive, type KeepAliveHandle } from "./keepAlive";
 import {

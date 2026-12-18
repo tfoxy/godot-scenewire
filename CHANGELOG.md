@@ -11,6 +11,13 @@ on commits — see [docs/commit-and-release.md](docs/commit-and-release.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Scenewire is now licensed under the [Apache License, Version 2.0](LICENSE), and every package in
+  `packages/` ships the `LICENSE` and `NOTICE` files. The NOTICE file travels with copies, and
+  Apache-2.0 has an express patent grant. Releases up to and including 0.2.0 were released under the
+  MIT License.
+
 ## [0.2.0] - 2026-12-11
 
 First release as Scenewire. This repository was godot-scene-web; in December 2026 the scene renderer

@@ -1,6 +1,6 @@
 # Contributing
 
-Small, focused bug-fix PRs for Scenewire are welcome. Please discuss features and substantial changes in an issue first. Include reproduction steps, tests performed, and known limitations. AI-assisted contributions are welcome, but the submitter must review and take responsibility for them. Disclose copied code and new dependencies. Contributions are submitted under MIT, and you must have the right to submit them. Review and acceptance are not guaranteed.
+Small, focused bug-fix PRs for Scenewire are welcome. Please discuss features and substantial changes in an issue first. Include reproduction steps, tests performed, and known limitations. AI-assisted contributions are welcome, but the submitter must review and take responsibility for them. Disclose copied code and new dependencies. Contributions are submitted under Apache-2.0, and you must have the right to submit them. Review and acceptance are not guaranteed.
 
 Submit from a fork and keep each PR focused on one fix. Maintainers handle release tags.
 

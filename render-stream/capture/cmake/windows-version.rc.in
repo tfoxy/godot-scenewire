@@ -25,7 +25,7 @@ BEGIN
       VALUE "FileDescription", L"@SCENEWIRE_FILE_DESCRIPTION@"
       VALUE "FileVersion", L"@SCENEWIRE_VERSION@"
       VALUE "InternalName", L"@SCENEWIRE_INTERNAL_NAME@"
-      VALUE "LegalCopyright", L"Copyright (c) 2026 Tom\x00E1s Fox. MIT License."
+      VALUE "LegalCopyright", L"Copyright (c) 2026 Tom\x00E1s Fox. Apache License 2.0."
       VALUE "OriginalFilename", L"@SCENEWIRE_FILE_NAME@"
       VALUE "ProductName", L"Scenewire"
       VALUE "ProductVersion", L"@SCENEWIRE_VERSION@"

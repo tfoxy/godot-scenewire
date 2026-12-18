@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop mixer.worklet.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop mixer.worklet.ts; copyright 2026 Tomás Fox, Apache-2.0.
 import { MixerCore } from "./mixerCore";
 import type { SinkEnvelope } from "./sinkProtocol";
 

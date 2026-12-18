@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop audioPath.ts/workletSink.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop audioPath.ts/workletSink.ts; copyright 2026 Tomás Fox, Apache-2.0.
 
 import { webSocketUrl } from "../endpoint";
 import type { TrackCloseInfo, TrackState } from "../track";

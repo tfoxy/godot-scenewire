@@ -63,4 +63,4 @@ Small, focused bug-fix PRs are welcome. Please discuss features and larger chang
 
 ## License
 
-Scenewire is released under the [MIT License](LICENSE). The optional FMOD module includes no FMOD code; see [NOTICE](NOTICE).
+Scenewire is released under the [Apache License, Version 2.0](LICENSE). Redistributions must keep the [NOTICE](NOTICE) file, which also explains that the optional FMOD module includes no FMOD code.

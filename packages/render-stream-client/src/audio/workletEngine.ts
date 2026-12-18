@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop audioTransportCore.ts sink output; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop audioTransportCore.ts sink output; copyright 2026 Tomás Fox, Apache-2.0.
 import type { AudioSessionRuntime } from "./session";
 import type { SinkCommand, SinkEnvelope } from "./sinkProtocol";
 import type { Take } from "./takeStore";

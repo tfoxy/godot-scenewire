@@ -4,7 +4,7 @@ The audio session, main/worklet sinks, mixer, unlock prelude, take store,
 lane jitter buffer and keep-alive adapt
 code from sts2-couch-coop/frontend/src/audio (mainSink.ts, takeStore.ts,
 laneJitterBuffer.ts and keepAlive.ts), copyright 2026 Tomás Fox.
-The author has relicensed these ports under MIT, the license of this repository.
+The author licenses these ports under Apache-2.0, the license of this repository.
 Product-specific settings, routes and transport DTOs are excluded.
 
 Godot sample playback port

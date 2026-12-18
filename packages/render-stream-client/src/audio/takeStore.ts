@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop takeStore.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop takeStore.ts; copyright 2026 Tomás Fox, Apache-2.0.
 // The product-independent store has no HTTP route, index or settings dependency.
 import { SampleCache } from "./sampleCache";
 import type { Block } from "./wire";

@@ -1,7 +1,7 @@
 {
   "name": "@scenewire/direct-peer",
   "version": "0.2.0",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "private": true,
   "description": "Serverless WebRTC data channels to an ICE-lite peer.",
@@ -25,7 +25,8 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "../../scripts/heavy.sh @scenewire/direct-peer:build -- tsdown",

@@ -88,7 +88,7 @@ def strings(**overrides):
         "FileDescription": "Scenewire capture GDExtension",
         "FileVersion": VERSION,
         "InternalName": "render_stream_capture",
-        "LegalCopyright": "Copyright (c) 2026 Tomás Fox. MIT License.",
+        "LegalCopyright": "Copyright (c) 2026 Tomás Fox. Apache License 2.0.",
         "OriginalFilename": NAME,
         "ProductName": "Scenewire",
         "ProductVersion": VERSION,

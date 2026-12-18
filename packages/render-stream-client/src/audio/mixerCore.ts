@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop mixerCore.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop mixerCore.ts; copyright 2026 Tomás Fox, Apache-2.0.
 // Segment interpolation, take lead/underrun fades, group smoothing and idle DC follow its mixer.
 // Track groups and lane ids replace product buses; capture-clock deadlines replace lane reanchoring.
 import {

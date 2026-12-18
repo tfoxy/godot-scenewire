@@ -1,4 +1,4 @@
-// Adapted from sts2-couch-coop audioTransportCore.ts; copyright 2026 Tomás Fox, MIT.
+// Adapted from sts2-couch-coop audioTransportCore.ts; copyright 2026 Tomás Fox, Apache-2.0.
 // Sockets, wire decoding, clocks, take assembly and have/lanes bookkeeping stay in this Worker.
 
 import type { TrackCredentialContext } from "../track";
