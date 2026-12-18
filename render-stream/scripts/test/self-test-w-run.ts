@@ -497,6 +497,7 @@ print(json.dumps(results))
         "synthetic-cargo",
         templatePath,
         fakeStrip,
+        "true",
       ],
       { encoding: "utf8" },
     );

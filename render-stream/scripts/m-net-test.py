@@ -56,7 +56,10 @@ class Build(unittest.TestCase):
         for host, host_triple in (("arm64", "aarch64-apple-darwin"), ("x86_64", "x86_64-apple-darwin")):
             for no_test in (False, True):
                 with self.subTest(host=host, no_test=no_test), tempfile.TemporaryDirectory() as directory:
-                    root = Path(directory)
+                    checkout = Path(directory) / "checkout"
+                    checkout.mkdir()
+                    root = Path(directory) / "linked-checkout"
+                    root.symlink_to(checkout, target_is_directory=True)
                     scripts, net, tools = root / "scripts", root / "rs-net", root / "tools"
                     for path in (scripts, net, tools):
                         path.mkdir()
@@ -118,7 +121,14 @@ elif name == "python3":
                     report = json.loads((out / "rs-net-build.json").read_text())
                     self.assertEqual(report["tests"], {"target": host_triple, "ran": not no_test})
                     self.assertEqual(len(report["slices"]), 2)
-                    self.assertEqual(report["checks"]["path"], str(out / "librender_stream_net.dylib"))
+                    library = str(out / "librender_stream_net.dylib")
+                    self.assertEqual(report["checks"]["path"], library)
+                    self.assertEqual(report["checks"]["signature"]["path"], library)
+                    self.assertEqual(report["library"], library)
+                    self.assertEqual(report["probe"]["path"], str(out / "rs-net-probe"))
+                    self.assertEqual([s["path"] for s in report["slices"]], [
+                        str(net / "target" / s["target"] / "release/librender_stream_net.dylib") for s in report["slices"]
+                    ])
                     self.assertEqual(len(report["library_sha256"]), 64)
 
 

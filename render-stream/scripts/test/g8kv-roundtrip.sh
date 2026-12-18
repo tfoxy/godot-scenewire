@@ -8,10 +8,23 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXP="$(cd "$HERE/../.." && pwd)"
 REPO="$(cd "$EXP/.." && pwd)"
-OUT="${1:-$EXP/capture/build/g8kv-roundtrip}"
+# CTest runs from the active capture build directory.
+build="$EXP/capture/build"
+if [ -f "$PWD/CMakeCache.txt" ]; then
+  capture_source="$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$PWD/CMakeCache.txt")"
+  if [ "$capture_source" -ef "$EXP/capture" ]; then
+    build="$PWD"
+  fi
+fi
+encoder="$build/rs_basis_encode_test"
+if [ ! -f "$encoder" ] || [ ! -x "$encoder" ]; then
+  printf 'g8kv-roundtrip: encoder is missing or not executable: %s\n' "$encoder" >&2
+  exit 1
+fi
+OUT="${1:-$build/g8kv-roundtrip}"
 rm -rf "$OUT" && mkdir -p "$OUT"
 
-"$EXP/capture/build/rs_basis_encode_test" --emit "$OUT" > "$OUT/encode.log" 2>&1 || { cat "$OUT/encode.log"; exit 1; }
+"$encoder" --emit "$OUT" > "$OUT/encode.log" 2>&1 || { cat "$OUT/encode.log"; exit 1; }
 (cd "$REPO" && mise exec -- pnpm exec tsx --conditions=development "$HERE/g8kv-validate-ktx2.ts" "$OUT") | tee "$OUT/ts-validate.log"
 [ "${PIPESTATUS[0]}" = 0 ] || exit 1
 if ! (cd "$REPO" && mise exec -- godot --version) >/dev/null 2>&1; then echo "godot unavailable: skip"; exit 77; fi

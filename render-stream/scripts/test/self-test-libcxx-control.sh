@@ -112,4 +112,43 @@ assert len((p / 'build-failure/build-libcxx.log').read_text().splitlines()) == 4
 verdict = json.loads((p / 'build-failure/libcxx-control.json').read_text())
 assert verdict['rc'] == 1 and 'libcxx-build-failed' in verdict['errors']
 PY
-echo 'self-test-libcxx-control: 7/7 passed (15 stub legs)'
+# Exercise build-capture's libc++ routing with the compiler-presence stub above.
+cp "$HERE/build-capture.sh" "$S/"
+cat >"$TMP/bin/record-cmake" <<'CMAKE'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >>"$CAPTURE_CALLS"
+if [ "$1" = -S ]; then mkdir -p "$4"; fi
+CMAKE
+cat >"$TMP/bin/ctest" <<'CTEST'
+#!/usr/bin/env bash
+printf 'ctest %s %s\n' "$PWD" "$*" >>"$CAPTURE_CALLS"
+CTEST
+cat >"$S/check-dev-paths-strings.sh" <<'SCAN'
+printf 'scan %s\n' "$*" >>"$CAPTURE_CALLS"
+SCAN
+chmod +x "$TMP/bin/"{record-cmake,ctest}
+export CAPTURE_CALLS="$TMP/capture-calls" CMAKE_BUILD_PARALLEL_LEVEL=1
+CAPTURE_DIR="$TMP/repo/render-stream/capture"
+mkdir -p "$CAPTURE_DIR"
+for mode in ON OFF; do
+    args=()
+    build="$CAPTURE_DIR/build-libcxx"
+    if [ "$mode" = OFF ]; then
+        args+=(--no-dev-paths)
+        build="$build/no-dev-paths"
+    fi
+    : >"$CAPTURE_CALLS"
+    RS_QUIET_BUILD_WRAPPED=1 CMAKE="$TMP/bin/record-cmake" \
+        bash "$S/build-capture.sh" --target linux-libcxx "${args[@]}"
+    {
+        echo "-S $CAPTURE_DIR -B $build -DCMAKE_TOOLCHAIN_FILE=$CAPTURE_DIR/cmake/clang-libcxx-linux.cmake -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCENEWIRE_DEV_PATHS=$mode"
+        echo "--build $build -j1"
+        if [ "$mode" = OFF ]; then
+            echo "scan --kind capture $build/librender_stream_capture.so"
+        fi
+        echo "ctest $build --output-on-failure"
+    } >"$TMP/capture-expected"
+    diff -u "$TMP/capture-expected" "$CAPTURE_CALLS"
+done
+echo 'self-test-libcxx-control: 9/9 passed (15 stub legs and 2 capture modes)'

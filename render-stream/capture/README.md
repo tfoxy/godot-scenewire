@@ -4,6 +4,25 @@ The Godot extension (a GDExtension plus the hooks it installs) that records what
 publishes it as render-stream records. Build it with `render-stream/scripts/build-capture.sh`; tests are in
 `test/` and run through ctest.
 
+## Build output paths
+
+Capture and rs-net both accept `--no-dev-paths`. Use the same mode for both builds so
+the capture can load the net module from its own build tree.
+
+| Target       | Default capture directory | Capture directory with `--no-dev-paths` |
+| ------------ | ------------------------- | --------------------------------------- |
+| Linux        | `build/`                  | `build/no-dev-paths/`                   |
+| Linux libc++ | `build-libcxx/`           | `build-libcxx/no-dev-paths/`            |
+| Windows      | `build-windows/`          | `build-windows/no-dev-paths/`           |
+| macOS        | `build/macos/`            | `build/macos/no-dev-paths/`             |
+
+The directories are relative to `render-stream/capture/`. In the default Linux
+toolchain's build directory, rs-net installs `librender_stream_net.so`. The Windows
+build installs `rs-net/render_stream_net.dll` and stages a copy in `bundle/bin/`
+beside the capture DLL. The macOS build installs `bundle/librender_stream_net.dylib`.
+Each rs-net install records the mode in the `dev_paths` field of `rs-net-build.json`
+beside the library.
+
 ## What lives where (`src/`)
 
 | Files                                                                                                        | Owns                                                                                                                    |

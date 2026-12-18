@@ -34,6 +34,8 @@ if [ "$BUILD_TYPE" = invalid ] || [[ "$TARGET" != linux && "$TARGET" != windows 
 fi
 BUILD_TYPE="${BUILD_TYPE:-RelWithDebInfo}"
 CMAKE="${CMAKE:-/snap/bin/cmake}"
+mode_suffix=
+[ "$DEV_PATHS" = ON ] || mode_suffix=/no-dev-paths
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CAPTURE="$(cd "${HERE}/../capture" && pwd)"
 
@@ -51,8 +53,7 @@ if [ "$TARGET" = macos ]; then
 	CMAKE="${CMAKE:-cmake}"
 	# The Linux default above is intentionally unchanged.
 	[ "$CMAKE" != /snap/bin/cmake ] || CMAKE=cmake
-	B="$CAPTURE/build/macos"
-	[ "$DEV_PATHS" = ON ] || B="$B/no-dev-paths"
+	B="$CAPTURE/build/macos$mode_suffix"
 	JOBS="${CMAKE_BUILD_PARALLEL_LEVEL:-$(sysctl -n hw.ncpu)}"
 	for arch in arm64 x86_64; do
 		minimum=10.15
@@ -112,7 +113,7 @@ if [ "$TARGET" = linux-libcxx ]; then
 		echo 'build-capture: install clang-20 libc++-20-dev libc++abi-20-dev' >&2
 		exit 2
 	fi
-	B="$CAPTURE/build-libcxx"
+	B="$CAPTURE/build-libcxx$mode_suffix"
 	"${CMAKE}" -S "$CAPTURE" -B "$B" \
 		-DCMAKE_TOOLCHAIN_FILE="$CAPTURE/cmake/clang-libcxx-linux.cmake" \
 		-DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
@@ -125,7 +126,7 @@ fi
 if [ "$TARGET" = windows ]; then
 	. "$HERE/lib/llvm-mingw.sh"
 	llvm_mingw_ensure
-	B="$CAPTURE/build-windows"
+	B="$CAPTURE/build-windows$mode_suffix"
 	"${CMAKE}" -S "$CAPTURE" -B "$B" \
 		-DCMAKE_TOOLCHAIN_FILE="$CAPTURE/cmake/llvm-mingw-x86_64.cmake" \
 		-DGRC_LLVM_MINGW_ROOT="$LLVM_MINGW_ROOT" \
@@ -266,13 +267,14 @@ PYCOUNT
 	exit 0
 fi
 
-"${CMAKE}" -S "${CAPTURE}" -B "${CAPTURE}/build" -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
-"${CMAKE}" --build "${CAPTURE}/build" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
-scan_dev_paths "${CAPTURE}/build/librender_stream_capture.so"
-(cd "${CAPTURE}/build" && ctest --output-on-failure)
+B="$CAPTURE/build$mode_suffix"
+"${CMAKE}" -S "$CAPTURE" -B "$B" -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DSCENEWIRE_DEV_PATHS="$DEV_PATHS"
+"${CMAKE}" --build "$B" -j"${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
+scan_dev_paths "$B/librender_stream_capture.so"
+(cd "$B" && ctest --output-on-failure)
 # G8sha: which SHA-256 path this CPU dispatches to (payload hashes are bit-identical on both).
-"${CAPTURE}/build/rs_sha256_bench" --which
+"$B/rs_sha256_bench" --which
 
 echo
-echo "library:      ${CAPTURE}/build/librender_stream_capture.so"
-echo "gdextension:  ${CAPTURE}/build/render_stream_capture.gdextension"
+echo "library:      $B/librender_stream_capture.so"
+echo "gdextension:  $B/render_stream_capture.gdextension"

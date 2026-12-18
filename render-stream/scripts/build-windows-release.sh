@@ -55,7 +55,7 @@ llvm_mingw_ensure
 "$CMAKE" -S "$CAPTURE" -B "$B" \
 	-DCMAKE_TOOLCHAIN_FILE="$CAPTURE/cmake/llvm-mingw-x86_64.cmake" \
 	-DGRC_LLVM_MINGW_ROOT="$LLVM_MINGW_ROOT" \
-	-DCMAKE_BUILD_TYPE=RelWithDebInfo
+	-DCMAKE_BUILD_TYPE=RelWithDebInfo -DSCENEWIRE_DEV_PATHS=ON
 "$CMAKE" --build "$B" --target render_stream_capture -j"$JOBS"
 bash "$HERE/build-rs-net.sh" --target windows
 fmod="$B/release-fmod"
