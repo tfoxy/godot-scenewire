@@ -1,0 +1,514 @@
+//! Frame application, drawing and particles.
+
+use crate::*;
+
+#[wasm_bindgen]
+impl GswRs {
+    /// Step 3: the accepted transaction to the packed list.
+    pub fn apply(&mut self) -> i32 {
+        if self.provide_cursor < self.needed.len() {
+            self.error = format!(
+                "apply: {} needed payload(s) not provided",
+                self.needed.len() - self.provide_cursor
+            );
+            return -1;
+        }
+        let (Some(v), Some(a)) = (self.validator.as_ref(), self.applier.as_mut()) else {
+            self.error = "apply before start".into();
+            return -1;
+        };
+        self.payloads.prepare_opacity_maps(v.state());
+        // A deferred payload that reached the store since (`defer_payload`) is drawn by this apply.
+        a.absorb_deferred(v.state(), &self.payloads);
+        a.pinned_shader_time = self.pinned_shader_time;
+        let st = if let Some(ablation) = self.opts.ablation.as_mut() {
+            render_stream_core::apply::ablation::apply_web(
+                ablation, v.state(), v.delta(), &self.payloads, a,
+            );
+            a.stats.clone()
+        } else {
+            a.apply(v.state(), v.delta(), &self.payloads).clone()
+        };
+        if self.opts.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
+            self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);
+        }
+        self.transaction_pending = false;
+        // W11c: the display moved to S_n, so what only the old display held leaves now.
+        if !self.opts.ignore_released {
+            let shown = &*a;
+            let held = &self.held;
+            self.retention
+                .sweep(v, &mut self.payloads, || {
+                    let mut referenced = shown.referenced_payload_hashes();
+                    held.protect_payloads(&mut referenced);
+                    referenced
+                });
+        }
+        let mut dynamic_sha = None;
+        let w = &mut self.w11;
+        let entries = self.payloads.len() as u64;
+        w.store_max_entries = w.store_max_entries.max(entries);
+        w.store_max_excess = w
+            .store_max_excess
+            .max(entries as i64 - (v.names_len() + v.carried_len()) as i64);
+        w.dynamic_undrawn += a.meshes.dynamic_undrawn;
+        // PH2: `"digest":"none"` keeps body identities, not SHA-256s, so it has no
+        // `dynamic-applied` evidence to give.
+        if !self.opts.summary_log && !self.opts.digest_never {
+            let st = v.state();
+            let mut ids: Vec<Id> = st
+                .meshes
+                .iter()
+                .filter(|(_, m)| m.is_dynamic())
+                .map(|(id, _)| *id)
+                .collect();
+            ids.sort_unstable();
+            let mut digest = Vec::new();
+            for id in ids {
+                let m = &st.meshes[&id];
+                let held = self.payloads.dynamic.get(id);
+                for (k, s) in m.surfaces.iter().enumerate() {
+                    let got = held
+                        .and_then(|d| d.surfaces.get(k))
+                        .and_then(|g| g.as_ref())
+                        .map(render_stream_core::apply::dynamic::body_sha256);
+                    w.dynamic_checked += 1;
+                    if got != s.body_sha256 {
+                        w.dynamic_mismatched += 1;
+                        w.first_mismatch_seq.get_or_insert(st.seq);
+                    }
+                    digest.extend_from_slice(&id.to_le_bytes());
+                    digest.extend_from_slice(&(k as u32).to_le_bytes());
+                    digest.extend_from_slice(&got.map_or([0u8; 32], |h| h.0));
+                }
+            }
+            dynamic_sha = Some(wire::sha256(&digest));
+        }
+        // G7k (Q10 soak): live mode, a budget set, `no-evict` not sabotaging it. Evicting after
+        // `apply` (not before) means this transaction's own newly-resident hashes are always in
+        // `referenced_payload_hashes` and so can never be the entries evicted to make room for
+        // them (G6s's native rule: never evict the needed set).
+        if self.live && !self.opts.no_evict {
+            if let Some(budget) = self.opts.memory_budget_bytes {
+                // D29 amendment: the budget counts the store's payload bytes plus the GL textures
+                // the resident textures hold; only the store's unreferenced entries can go.
+                let mut referenced = a.referenced_payload_hashes();
+                // Budgeted definitions still need this code after the apply's cache sweep.
+                self.held.protect_payloads(&mut referenced);
+                self.payloads.protect_opacity_maps(v.state(), &mut referenced);
+                // The same shared predicate native uses: named/carried inline bytes cannot
+                // be fetched again, even when no currently drawn command references them.
+                referenced.extend(
+                    self.payloads.hashes().filter(|h| v.check_fetch(h).is_err()).copied(),
+                );
+                let gl: std::collections::HashSet<_> = a.resident_texture_hashes().collect();
+                let store_budget = budget.saturating_sub(gl.iter().filter_map(|h| self.payloads.textures.get(h))
+                    .map(|px| px.level0_bytes).sum());
+                let evicted = self.payloads.evict_unreferenced(&referenced, store_budget);
+                self.totals.residency_evictions += evicted as u64;
+            }
+        }
+        let t = prof::start();
+        // applied.json evidence (no serialization here: `applied_json_parts` does it later).
+        let state = v.state();
+        let tx = TxEvidence {
+            stream: self.stream_index,
+            seq: state.seq,
+            frame: state.frame,
+            encoding: state.encoding.as_str(),
+            record: self.last_tx_record,
+            created: st.created,
+            freed: st.freed,
+            commands_replayed: st.commands_replayed,
+            msdf_commands: st.msdf_commands,
+            mesh_commands: st.mesh_commands,
+            canvases_created: st.canvases_created,
+            canvas_attach: st.canvas_attach,
+            canvas_stacking_sets: st.canvas_stacking_sets,
+            tex: std::mem::take(&mut a.account),
+            mat: a.material_counts,
+            meshes: std::mem::take(&mut a.meshes.uploads),
+            dynamic_sha256: dynamic_sha,
+        };
+        if self.opts.summary_log {
+            // W11c: a summary log keeps only what `dispose_json` sums.
+            let (created, freed) = tx_dispose_counts(&tx);
+            if self.summary_dispose.0 != self.stream_index {
+                self.summary_dispose = (self.stream_index, 0, 0);
+            }
+            self.summary_dispose.1 += created;
+            self.summary_dispose.2 += freed;
+        } else {
+            self.evidence.push(tx);
+        }
+        let mut now = HashSet::with_capacity(state.unsupported.len());
+        for u in &state.unsupported {
+            let key = (u.op.clone(), u.item, u.reason);
+            if !self.prev_unsupported.contains(&key) && !now.contains(&key) {
+                self.unsupported_out.push(UnsupportedOut {
+                    seq: state.seq,
+                    item: u.item,
+                    name: u.op.clone(),
+                    reason: u.reason,
+                    shader: None,
+                    detail: None,
+                });
+            }
+            now.insert(key);
+        }
+        self.prev_unsupported = now;
+        // G7s: shaders drawn without their code, once per (shader, hash), in the native
+        // receiver's shape (`shader_set_code` / `shader-withheld`, plus `gsw-shader-transpile`).
+        for r in a.shader_refusals.drain(..) {
+            self.unsupported_out.push(UnsupportedOut {
+                seq: state.seq,
+                item: None,
+                name: "shader_set_code".into(),
+                reason: r.reason,
+                shader: Some(r.shader),
+                detail: (r.reason != "shader-withheld").then_some(r.detail),
+            });
+        }
+        for &slot in a.bindings_changed.iter().filter(|_| !self.opts.summary_log) {
+            self.param_log.push(ParamLogEntry {
+                seq: state.seq,
+                slot,
+                key: a.binding_key(slot),
+                binding: a.list.bindings[slot as usize].clone(),
+            });
+        }
+        // Receiver-typed refusals: a shortcut that fired for the first time this transaction.
+        for (k, n) in &a.shortcut_totals {
+            if *n == 0 {
+                continue;
+            }
+            if let Some(reason) = typed_reason(k) {
+                if self.typed_seen.insert(reason) {
+                    self.unsupported_out.push(UnsupportedOut {
+                        seq: state.seq,
+                        item: None,
+                        name: (*k).into(),
+                        reason,
+                        shader: None,
+                        detail: None,
+                    });
+                }
+            }
+        }
+        self.first_tx = false;
+        self.totals.transactions += 1;
+        self.totals.structural += u64::from(st.structural);
+        self.totals.relowered += u64::from(st.relowered);
+        self.totals.relowered_in_place += u64::from(st.relowered_in_place);
+        self.stats.structural = u32::from(st.structural);
+        self.stats.why = st.why;
+        self.stats.back_buffer_items = st.back_buffer_items;
+        self.stats.relowered = st.relowered;
+        self.stats.rows_written = st.rows_written;
+        self.stats.lowered_draws = st.lowered_draws;
+        self.stats.assembly_skips = st.assembly_skips;
+        self.stats.emitted_draws = st.emitted_draws;
+        self.stats.vertices = st.vertex_count;
+        self.stats.indices = st.index_count;
+        self.stats.draws = st.emitted_draws;
+        self.stats.set_expected(a);
+        prof::add(prof::ADAPTER, t);
+        0
+    }
+
+    /// Install browser timer query hooks around the primary executor.
+    pub fn lat_gpu_hooks(&mut self, start: js_sys::Function, end: js_sys::Function) {
+        self.lat_gpu = Some((start, end));
+    }
+
+    /// Last draw's CPU phases in milliseconds and actual issue count.
+    pub fn lat_take(&self) -> Vec<f64> {
+        vec![
+            prof::get(prof::COVER) / 1000.0,
+            self.lat_exec[0],
+            self.lat_exec[1],
+            self.lat_exec[2],
+            self.lat_exec[3],
+        ]
+    }
+
+    /// Step 4: texture ops, dirty uploads, draws, blit. 1 when upload refusal changed the
+    /// fetches the shell should make (`take_upload_fallback`), 0 otherwise, -1 on an error.
+    pub fn draw(&mut self) -> i32 {
+        if self.lat_gpu.is_some() {
+            self.draw_inner::<true>()
+        } else {
+            self.draw_inner::<false>()
+        }
+    }
+
+    /// After draw returned 1, take the refused and missing replacement hashes.
+    pub fn take_upload_fallback(&mut self) -> String {
+        std::mem::take(&mut self.upload_fallback)
+    }
+
+    fn draw_inner<const LAT: bool>(&mut self) -> i32 {
+        if LAT {
+            self.lat_exec = [0.0; 4];
+        }
+        let (Some(a), Some(x)) = (self.applier.as_mut(), self.executor.as_mut()) else {
+            self.error = "draw before start".into();
+            return -1;
+        };
+        let cover_t = if LAT { prof::start() } else { None };
+        a.settle_cover();
+        if LAT {
+            prof::add(prof::COVER, cover_t);
+        }
+        self.stats.set_expected(a);
+        self.stats.emitted_draws = a.stats.emitted_draws;
+        self.stats.draws = a.stats.emitted_draws;
+        let t = prof::start();
+        if self.opts.no_execute || self.ff_no_execute {
+            self.deferred_frees.collect(a);
+            consume_without_execute(a);
+            self.last_exec = ExecStats::default();
+            self.last_upload_bytes = (0, 0);
+            self.stats.expected_calls = 0;
+            self.stats.executed_calls = 0;
+            prof::add(prof::EXECUTE, t);
+            return 0;
+        }
+        let deferred_surface_frees: Vec<u32> = self.deferred_frees.surfaces.iter().copied().collect();
+        let mut expected = expected_calls(a);
+        if LAT {
+            if let Some((begin, _)) = &self.lat_gpu {
+                let _ = begin.call0(&JsValue::NULL);
+            }
+        }
+        let restore_before_draw = self.draw_loss.as_ref().is_some_and(|watch| {
+            watch.lost() && x.context_state() != ContextState::Lost && watch.take_restored()
+        });
+        self.last_upload_bytes = (0, 0);
+        let first_result = (!restore_before_draw).then(|| {
+            self.last_upload_bytes = a.list.queued_texture_bytes();
+            let result =
+                execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+            if LAT {
+                self.lat_exec = x.lat_take();
+            }
+            result
+        });
+        // Restored GL objects need the entire list and every resident texture. Requeue them
+        // before executing when the loss was observed, or retry if execution discovered it.
+        let mut result = match first_result {
+            Some(result)
+                if !matches!(result, Err(ExecError::NeedsFullUpload))
+                    && !matches!(&result, Ok(es) if es.restored == 1)
+                    && x.context_state() != ContextState::Restored =>
+            {
+                self.last_restore_draw = false;
+                result
+            }
+            _ => {
+                restore_applier(&mut self.opacity_resolve, a, &self.payloads);
+                let cover_t = if LAT { prof::start() } else { None };
+                a.settle_cover();
+                if LAT {
+                    prof::add(prof::COVER, cover_t);
+                }
+                self.stats.set_expected(a);
+                self.stats.emitted_draws = a.stats.emitted_draws;
+                self.stats.draws = a.stats.emitted_draws;
+                let (arena, shared) = a.list.queued_texture_bytes();
+                self.last_upload_bytes.0 += arena;
+                self.last_upload_bytes.1 += shared;
+                self.totals.restores += 1;
+                self.last_restore_draw = true;
+                expected = expected_calls(a);
+                let result =
+                    execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+                if LAT {
+                    for (total, part) in self.lat_exec.iter_mut().zip(x.lat_take()) {
+                        *total += part;
+                    }
+                }
+                result
+            }
+        };
+        let mut fallback = None;
+        if let (Err(ExecError::OversizedCompressedTexture { max_side }), Some(v)) =
+            (&result, self.validator.as_ref())
+        {
+            // GL validated the whole frame before issuing any uploads. Retry the retained list
+            // after removing the rejected uploads and re-lowering their draws and dependents.
+            let (refused, mut replacements) =
+                a.refuse_oversized_uploads(v.state(), &self.payloads, *max_side);
+            replacements.retain(|hash| !self.payloads.has_pixels(hash));
+            fallback = Some((refused, replacements));
+            a.revisit(v.state(), &self.payloads);
+            a.settle_cover();
+            self.stats.set_expected(a);
+            self.stats.emitted_draws = a.stats.emitted_draws;
+            self.stats.draws = a.stats.emitted_draws;
+            self.last_upload_bytes = a.list.queued_texture_bytes();
+            expected = expected_calls(a);
+            result = execute_lists::<LAT>(x, a, self.opts.transparent_clear, &deferred_surface_frees);
+            if LAT {
+                for (total, part) in self.lat_exec.iter_mut().zip(x.lat_take()) {
+                    *total += part;
+                }
+            }
+        }
+        if LAT {
+            if let Some((_, end)) = &self.lat_gpu {
+                let _ = end.call0(&JsValue::NULL);
+            }
+            let [prep, issue, blit, _] = self.lat_exec;
+            for (phase, ms) in [
+                (prof::EXEC_PREP, prep),
+                (prof::EXEC_ISSUE, issue),
+                (prof::EXEC_BLIT, blit),
+            ] {
+                prof::sub(phase, -ms * 1000.0);
+            }
+        }
+        match result {
+            Ok(es) => {
+                if let Some(o) = self.oracle.as_mut() {
+                    if let Err(e) = execute_lists::<false>(&mut o.executor, a, self.opts.transparent_clear, &deferred_surface_frees)
+                        .and_then(|_| o.observe(x, &es, self.stats.frame, self.stats.seq, a.viewport().width, a.viewport().height)) {
+                        self.opacity_resolve.clear();
+                        self.error = format!("damage oracle: {e:?}");
+                        return -1;
+                    }
+                }
+                finish_successful_draw(
+                    a,
+                    self.opts.group_pass_inventory.then_some(&mut self.last_group_passes),
+                );
+                queue_uploaded(
+                    &mut self.opacity_resolve,
+                    &mut self.payloads,
+                    a,
+                    self.validator.as_ref().map(Validator::state),
+                    self.release_uploaded,
+                );
+                self.deferred_frees.clear();
+                self.last_exec = es;
+                self.last_exec_items = (self.query.gen, a.items_epoch());
+                self.stats.damage_mode = es.damage_mode;
+                self.stats.damage_us = es.damage_us;
+                self.stats.damage_permille = es.damage_permille;
+                self.stats.damage_regions = es.damage_regions;
+                self.stats.damage_reason = es.damage_reason;
+                self.stats.screen_copies = es.screen_copies;
+                self.stats.surface_passes = es.surface_passes;
+                self.stats.damage_trigger_kind = es.damage_trigger_kind;
+                self.stats.damage_trigger_id = es.damage_trigger_id;
+                self.stats.damage_trigger_detail = es.damage_trigger_detail;
+                self.stats.executed_calls = es.draw_calls;
+                self.stats.merged_draws = es.draws_merged;
+                self.stats.texture_uploads = es.texture_uploads;
+                self.stats.texture_upload_bytes = es.texture_upload_bytes;
+                self.stats.item_bytes = es.item_bytes;
+                self.stats.vertex_bytes = es.vertex_bytes;
+                self.stats.index_bytes = es.index_bytes;
+                self.stats.slot_calls = es.slot_calls;
+                self.stats.slot_bytes = es.slot_bytes;
+                self.stats.slot_fallbacks = es.slot_fallbacks;
+                self.stats.use_programs = es.use_programs;
+                // The independent K=1 expectation predates the executor's COPY boundaries.
+                // Slot accounting below already includes those splits in draws_merged.
+                expected += es.copy_splits;
+                if es.slot_calls != 0 { expected = es.draws - es.draws_skipped - es.draws_merged; }
+                self.totals.draw_calls += u64::from(es.draw_calls);
+                self.totals.texture_uploads += u64::from(es.texture_uploads);
+                // draw-count-parity: planned calls = lowered draws - typed skips - merges, over
+                // the lists this execution ran (the root's and its surface passes'), counted
+                // before they are consumed. Skip frames plan no calls and retain the prior picture.
+                self.stats.expected_calls = expected;
+                if es.parity_violation(expected) {
+                    self.stats.parity_violations += 1;
+                    self.totals.parity_violations += 1;
+                }
+                prof::add(prof::EXECUTE, t);
+                self.release_step(OPACITY_RESOLVE_SLICE_PX as u32);
+                if let Some((refused, replacements)) = fallback.filter(|(r, _)| !r.is_empty()) {
+                    for &hash in &refused {
+                        self.remove_needed(hash);
+                    }
+                    let encode = |hashes: Vec<Hash>| -> String {
+                        hashes.into_iter().map(|hash| hash.to_hex()).collect()
+                    };
+                    self.upload_fallback = format!("{}\n{}", encode(refused), encode(replacements));
+                    return 1;
+                }
+                0
+            }
+            Err(e) => {
+                self.opacity_resolve.clear();
+                self.error = format!("execute: {e:?}");
+                -1
+            }
+        }
+    }
+
+    /// The emitters this receiver simulates and what changed since the last call: metadata JSON
+    /// with curve offsets into `particles_curves_ptr`, or empty when nothing did. Call after
+    /// transactions are accepted and before `apply`, and copy the curves before other wasm calls.
+    pub fn particles_sync(&mut self) -> String {
+        self.particles_curves.clear();
+        let Some(v) = self.validator.as_ref() else {
+            return String::new();
+        };
+        let st = v.state();
+        self.payloads.particles.retain(st);
+        if st.particles.is_empty() && self.payloads.particles.is_empty() {
+            return String::new();
+        }
+        // PFB: a RendererRD host's process shader read its colour uniforms linearized.
+        let linear = !self.opts.gl_particle_colors
+            && render_stream_core::apply::particles::host_linearizes_particle_colors(
+                &v.session().engine.rendering_method,
+            );
+        render_stream_core::apply::particles::describe_with_curves(
+            st,
+            &mut self.payloads,
+            linear,
+            self.opts.shared_process_key,
+            &mut self.particles_curves,
+        )
+    }
+
+    /// Curve arena from the most recent `particles_sync`, addressed in f32 units by its JSON.
+    /// Copy into durable JS arrays before any other wasm call can grow memory or replace it.
+    pub fn particles_curves_ptr(&self) -> *const f32 {
+        self.particles_curves.as_ptr()
+    }
+
+    /// PM6b: the host's shader time for the newest accepted state (the process material reads
+    /// `TIME`, so a /12 stream with an emitter carries it), or NaN without one.
+    pub fn shader_time(&self) -> f64 {
+        self.validator
+            .as_ref()
+            .and_then(|v| v.state().shader_time)
+            .unwrap_or(f64::NAN)
+    }
+
+    /// PM6b: emitter `id`'s simulated instances (16 floats each), for the next `apply`.
+    pub fn particles_set(&mut self, id: u32, data: &[f32]) {
+        self.payloads.particles.set(id, data);
+    }
+
+    /// The scratch buffer for `floats` instance floats (grown, never shrunk): the glue packs one
+    /// emitter into a view on it, then calls `particles_set_scratch`. The pointer is valid until
+    /// the next call that may grow wasm memory.
+    pub fn particles_scratch(&mut self, floats: usize) -> *mut f32 {
+        if self.particles_scratch.len() < floats {
+            self.particles_scratch.resize(floats, 0.0);
+        }
+        self.particles_scratch.as_mut_ptr()
+    }
+
+    /// `particles_set` with the first `floats` floats of the scratch buffer.
+    pub fn particles_set_scratch(&mut self, id: u32, floats: usize) {
+        let n = floats.min(self.particles_scratch.len());
+        self.payloads.particles.set(id, &self.particles_scratch[..n]);
+    }
+}

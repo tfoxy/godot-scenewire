@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import libRs from "../../../render-stream/web/gsw-rs/src/lib.rs?raw";
 import {
   ACCEPT_NEEDS_PAYLOADS,
   ACCEPT_RESOURCE_HINT,
@@ -21,6 +20,14 @@ import { ParentEdges } from "../src/parent-edges";
 import type { ParticleBurstPacing } from "../src/particles";
 import { flush, harness as loopHarness, msg, session, tx } from "./fakes";
 import { programHost } from "./program-host";
+
+const libRs = Object.values(
+  import.meta.glob("../../../render-stream/web/gsw-rs/src/**/*.rs", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  }),
+).join("\n");
 
 /** `motion`: the fake core has the motion measure (a core built before it has not); `animation`:
  * its facts block holds the animation measures too (`motion_len`). */
