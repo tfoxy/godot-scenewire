@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write THIRD_PARTY_LICENSES.txt for the Windows release DLLs.
+"""Write THIRD_PARTY_LICENSES.txt for the Windows release DLLs or the receiver's GDExtension adapter.
 
 The DLLs statically link third-party code, and its licences (zstd's BSD licence, for one) require
 the notices in binary redistributions. One text file carries every licence text, in sections:
@@ -16,10 +16,19 @@ the notices in binary redistributions. One text file carries every licence text,
   a LICENSES/ directory); for a package
   that ships none, rs-net/licenses/sources.json names an upstream copy checked by sha256.
 
+With --adapter, the file covers the native receiver adapter (librs_core_ext.so for Android arm64,
+rs_core_ext.dll for Windows x86_64) instead: the GDExtension interface header, the statically linked
+toolchain runtimes (the Android NDK's LLVM notices, or llvm-mingw's as above), the Rust standard
+library and the crates rs-core-capi links for that target. Scenewire's own crates are not listed.
+The adapter build scripts write it beside the library, so an app that ships the adapter ships its
+notices.
+
 Any component without a licence text fails the run. Standard library only, so it adds no
 dependency; grc_fmod.dll links nothing third-party beyond the toolchain runtimes.
 
 usage: third-party-licenses.py --llvm-mingw-root DIR --out FILE
+       third-party-licenses.py --adapter android-arm64 --ndk-root DIR --out FILE
+       third-party-licenses.py --adapter windows-x86_64 --llvm-mingw-root DIR --out FILE
 """
 
 import argparse
@@ -36,6 +45,12 @@ import textwrap
 RS = Path(__file__).resolve().parents[1]
 NET = RS / "rs-net"
 TARGET = "x86_64-pc-windows-gnullvm"
+# adapter: (Rust target, library file name)
+ADAPTERS = {
+    "android-arm64": ("aarch64-linux-android", "librs_core_ext.so"),
+    "windows-x86_64": (TARGET, "rs_core_ext.dll"),
+}
+NDK_LLVM_NOTICE = "toolchains/llvm/prebuilt/linux-x86_64/NOTICE"
 LICENSE_FILE = re.compile(r"^(licen[cs]e|copying|notice)", re.IGNORECASE)
 RULE = "=" * 100
 
@@ -107,16 +122,23 @@ def load_overrides():
     return {crate: texts[source] for crate, source in data["crates"].items()}
 
 
-def linked_crates():
-    """Normal dependencies of render-stream-net for the Windows target: (linked, proc_macros)."""
-    metadata = json.loads(subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
-         "--filter-platform", TARGET, "--features", "rtc", "--manifest-path", str(NET / "Cargo.toml")],
-        check=True, capture_output=True, text=True).stdout)
+def own_crate(pkg):
+    """A path dependency outside a vendor/ directory is Scenewire's own code, under LICENSE."""
+    return pkg.get("source") is None and "vendor" not in Path(pkg["manifest_path"]).parts
+
+
+def linked_crates(manifest=NET / "Cargo.toml", root_name="render-stream-net", target=TARGET,
+                  features=("rtc",)):
+    """Normal third-party dependencies of a crate for one target: (linked, proc_macros)."""
+    command = ["cargo", "metadata", "--format-version", "1", "--locked", "--offline",
+               "--filter-platform", target, "--manifest-path", str(manifest)]
+    if features:
+        command += ["--features", ",".join(features)]
+    metadata = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
     root = metadata["resolve"]["root"]
-    if packages[root]["name"] != "render-stream-net":
+    if packages[root]["name"] != root_name:
         raise LicenseError(f"unexpected root package {packages[root]['name']}")
     reached, stack = set(), [root]
     while stack:
@@ -124,6 +146,9 @@ def linked_crates():
         if node in reached:
             continue
         reached.add(node)
+        # A procedural macro's own dependencies run in the compiler, not in the built library.
+        if any("proc-macro" in target["kind"] for target in packages[node]["targets"]):
+            continue
         for dep in nodes[node]["deps"]:
             if any(kind["kind"] is None for kind in dep["dep_kinds"]):
                 stack.append(dep["pkg"])
@@ -131,6 +156,8 @@ def linked_crates():
     linked, macros = [], []
     for identity in reached:
         pkg = packages[identity]
+        if own_crate(pkg):
+            continue
         if any("proc-macro" in target["kind"] for target in pkg["targets"]):
             macros.append(pkg)
         else:
@@ -139,7 +166,7 @@ def linked_crates():
     return sorted(linked, key=key), sorted(macros, key=key)
 
 
-def crate_section(pkg, overrides):
+def crate_section(pkg, overrides, used_by="render_stream_net.dll"):
     name, version = pkg["name"], pkg["version"]
     declared = pkg.get("license") or pkg.get("license_file")
     if not declared:
@@ -162,7 +189,51 @@ def crate_section(pkg, overrides):
                            "rs-net/licenses/sources.json has no upstream copy for it")
     source = "vendored in render-stream/rs-net/vendor" if pkg.get("source") is None else "crates.io"
     return section(f"Rust crate {name} {version} ({source}); declared licence: {declared}",
-                   "render_stream_net.dll", texts)
+                   used_by, texts)
+
+
+def llvm_mingw_sections(llvm, used_by):
+    return [
+        section("LLVM runtimes from llvm-mingw (libc++, libc++abi, libunwind, compiler-rt builtins)",
+                used_by, [("llvm-mingw LICENSE.TXT", read_text(llvm / "LICENSE.TXT"))]),
+        section("mingw-w64 runtime (CRT startup and import libraries, from llvm-mingw)", used_by,
+                [("COPYING.MinGW-w64-runtime.txt",
+                  read_text(llvm / "x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt"))]),
+    ]
+
+
+def macro_note(macros, library):
+    if not macros:
+        return []
+    listed = ", ".join(f"{p['name']} {p['version']}" for p in macros)
+    return [RULE, *textwrap.wrap(f"Procedural macros used to build {library} "
+                                 f"(compile-time only, not contained in it): {listed}", 100), RULE, ""]
+
+
+def build_adapter(adapter, toolchain_root):
+    target, library = ADAPTERS[adapter]
+    linked, macros = linked_crates(RS / "rs-core-capi/Cargo.toml", "rs-core-capi", target, ())
+    overrides = load_overrides()
+    parts = [
+        f"Third-party licences for the Scenewire receiver adapter {library} ({target})",
+        "",
+        f"{library} is Scenewire (see its LICENSE and NOTICE) and statically links the third-party",
+        "code below. Each section names the component and its licence texts.",
+        "",
+    ]
+    title, _, path = VENDORED[0]
+    parts.append(section(title, library, [(path, read_text(RS / path))]))
+    root = Path(toolchain_root)
+    if adapter == "android-arm64":
+        parts.append(section(
+            "LLVM runtimes from the Android NDK (libc++, libc++abi, libunwind, compiler-rt builtins)",
+            library, [(f"NDK {NDK_LLVM_NOTICE}", read_text(root / NDK_LLVM_NOTICE))]))
+    else:
+        parts += llvm_mingw_sections(root, library)
+    parts.append(section("Rust standard library", library, rust_std_texts()))
+    parts += [crate_section(pkg, overrides, library) for pkg in linked]
+    parts += macro_note(macros, library)
+    return "\n".join(parts) + "\n", len(linked)
 
 
 def build(llvm_mingw_root):
@@ -179,40 +250,34 @@ def build(llvm_mingw_root):
     ]
     for title, used_by, path in VENDORED:
         parts.append(section(title, used_by, [(path, read_text(RS / path))]))
-    parts.append(section(
-        "LLVM runtimes from llvm-mingw (libc++, libc++abi, libunwind, compiler-rt builtins)",
-        "render_stream_capture.dll, render_stream_net.dll, grc_fmod.dll",
-        [("llvm-mingw LICENSE.TXT", read_text(llvm / "LICENSE.TXT"))]))
-    parts.append(section(
-        "mingw-w64 runtime (CRT startup and import libraries, from llvm-mingw)",
-        "render_stream_capture.dll, render_stream_net.dll, grc_fmod.dll",
-        [("COPYING.MinGW-w64-runtime.txt",
-          read_text(llvm / "x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt"))]))
+    parts += llvm_mingw_sections(llvm, "render_stream_capture.dll, render_stream_net.dll, grc_fmod.dll")
     parts.append(section("Rust standard library", "render_stream_net.dll", rust_std_texts()))
     for pkg in linked:
         parts.append(crate_section(pkg, overrides))
-    if macros:
-        listed = ", ".join(f"{p['name']} {p['version']}" for p in macros)
-        parts += [RULE, *textwrap.wrap("Procedural macros used to build render_stream_net.dll "
-                                       f"(compile-time only, not contained in the DLL): {listed}", 100),
-                  RULE, ""]
+    parts += macro_note(macros, "render_stream_net.dll")
     return "\n".join(parts) + "\n", len(linked)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--llvm-mingw-root", type=Path, default=os.environ.get("LLVM_MINGW_ROOT"),
-                        required=not os.environ.get("LLVM_MINGW_ROOT"))
+    parser.add_argument("--adapter", choices=sorted(ADAPTERS))
+    parser.add_argument("--llvm-mingw-root", type=Path, default=os.environ.get("LLVM_MINGW_ROOT"))
+    parser.add_argument("--ndk-root", type=Path, default=os.environ.get("ANDROID_NDK_HOME"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
+    android = args.adapter == "android-arm64"
+    toolchain = args.ndk_root if android else args.llvm_mingw_root
+    if toolchain is None:
+        parser.error(f"{'--ndk-root' if android else '--llvm-mingw-root'} is required")
     try:
-        text, crates = build(args.llvm_mingw_root)
+        text, crates = build_adapter(args.adapter, toolchain) if args.adapter else build(toolchain)
     except (LicenseError, subprocess.CalledProcessError) as error:
         detail = getattr(error, "stderr", None) or ""
         print(f"third-party-licenses: {error}\n{detail}".rstrip(), file=sys.stderr)
         return 1
     args.out.write_text(text, encoding="utf-8")
-    print(f"third-party-licenses: {args.out}: {len(VENDORED)} vendored sources, toolchain runtimes, "
+    vendored = 1 if args.adapter else len(VENDORED)
+    print(f"third-party-licenses: {args.out}: {vendored} vendored sources, toolchain runtimes, "
           f"Rust std, {crates} crates ({len(text.encode())} bytes)")
     return 0
 

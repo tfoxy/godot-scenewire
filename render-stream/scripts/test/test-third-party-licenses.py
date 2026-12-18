@@ -2,14 +2,51 @@
 """third-party-licenses.py without cargo or a toolchain: crate licence lookup (files, a LICENSES/
 directory, the checked upstream copies) and the refusal of a component with no licence text."""
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("third_party_licenses", HERE.parent / "third-party-licenses.py")
 tpl = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tpl)
+
+
+def package(name, kinds=("lib",), source="registry+https://github.com/rust-lang/crates.io-index",
+            manifest=None):
+    return dict(id=name, name=name, version="1.0.0", source=source,
+                manifest_path=manifest or f"/registry/{name}/Cargo.toml",
+                targets=[dict(kind=list(kinds))])
+
+
+class LinkedCrates(unittest.TestCase):
+    def linked(self, packages, edges, root="root"):
+        metadata = dict(packages=packages, resolve=dict(root=root, nodes=[
+            dict(id=p["id"], deps=[dict(pkg=d, dep_kinds=[dict(kind=None)]) for d in edges.get(p["id"], [])])
+            for p in packages]))
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps(metadata), stderr="")
+        with mock.patch.object(tpl.subprocess, "run", return_value=done):
+            linked, macros = tpl.linked_crates(Path("Cargo.toml"), root, "x86_64-unknown-linux-gnu", ())
+        return [p["name"] for p in linked], [p["name"] for p in macros]
+
+    def test_macro_dependencies_are_not_linked(self):
+        packages = [package("root", source=None, manifest="/repo/root/Cargo.toml"), package("serde"),
+                    package("derive", ("proc-macro",)), package("syn")]
+        linked, macros = self.linked(packages, {"root": ["serde", "derive"], "derive": ["syn"]})
+        self.assertEqual((linked, macros), (["serde"], ["derive"]))
+
+    def test_own_path_crates_are_skipped_but_vendored_ones_kept(self):
+        packages = [package("root", source=None, manifest="/repo/root/Cargo.toml"),
+                    package("core", source=None, manifest="/repo/core/Cargo.toml"),
+                    package("patched", source=None, manifest="/repo/rs-net/vendor/patched/Cargo.toml")]
+        linked, _ = self.linked(packages, {"root": ["core", "patched"]})
+        self.assertEqual(linked, ["patched"])
+
+    def test_every_adapter_names_its_library(self):
+        self.assertEqual({lib for _, lib in tpl.ADAPTERS.values()}, {"librs_core_ext.so", "rs_core_ext.dll"})
 
 
 class CrateTexts(unittest.TestCase):

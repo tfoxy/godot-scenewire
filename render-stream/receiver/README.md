@@ -324,4 +324,7 @@ render-stream/scripts/build-rs-core-ext-windows.sh   # x86_64, llvm-mingw, stati
 ```
 
 Each build checks that the library exports only `rs_core_ext_init` and links only system
-libraries. Rebuild them after receiver or core changes, before building the shell.
+libraries. The Android and Windows builds also write `THIRD_PARTY_LICENSES.txt` beside the library,
+with the licence texts of the toolchain runtimes, the Rust standard library and the crates it
+statically links; an app that ships the adapter ships that file with it. Rebuild them after receiver
+or core changes, before building the shell.

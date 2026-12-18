@@ -53,4 +53,7 @@ print('windows adapter: sole export rs_core_ext_init; imports: ' + ', '.join(imp
 PY
 mv "$OUT/rs_core_ext.dll.tmp" "$OUT/rs_core_ext.dll"
 llvm_mingw_record "$OUT/toolchain.json"
+# Apps that ship the adapter ship this file with it.
+python3 -I "$HERE/third-party-licenses.py" --adapter windows-x86_64 --llvm-mingw-root "$LLVM_MINGW_ROOT" \
+  --out "$OUT/THIRD_PARTY_LICENSES.txt"
 sha256sum "$OUT/rs_core_ext.dll"

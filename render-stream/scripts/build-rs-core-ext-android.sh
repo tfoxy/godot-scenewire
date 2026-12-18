@@ -39,5 +39,8 @@ while read -r needed; do
     *) echo "unexpected Android dependency: $needed" >&2; exit 1 ;;
   esac
 done < <(sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p' "$OUT/dynamic.txt")
+# Apps that ship the adapter ship this file with it.
+python3 -I "$HERE/third-party-licenses.py" --adapter android-arm64 --ndk-root "$NDK" \
+  --out "$OUT/THIRD_PARTY_LICENSES.txt"
 sha256sum "$OUT/librs_core_ext.so"
 echo "android adapter: aarch64, sole export rs_core_ext_init, system libraries only"
