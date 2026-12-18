@@ -18,6 +18,7 @@ case $kind in
 capture)
 	required=(GRC_EVIDENCE_DIR live-token live-track-)
 	retained=(derived-calibration.json)
+	dev_present=result.json
 	forbidden=(
 		GRC_HOOK_LOG GRC_ITEM_META_LOG GRC_VALIDATION_LOG GRC_VALIDATION_LOG_SABOTAGE
 		GRC_LATENCY_TRACE GRC_LIVE_TAP_DIR GRC_PERF_TIMELINE_MAX_BYTES
@@ -40,6 +41,7 @@ capture)
 net)
 	required=(live-cert-sha256)
 	retained=(GRC_NET_FAULT)
+	dev_present=wt-audio.json
 	forbidden=(wt-audio.json GRC_NET_DEBUG_STATS_MS)
 	;;
 *) usage ;;
@@ -76,6 +78,9 @@ if [[ $# = 3 ]]; then
 			failed=1
 		fi
 	done
+elif ! has_marker "$dev_present"; then
+	printf '%s: missing development %s marker %q\n' "$lib" "$kind" "$dev_present" >&2
+	failed=1
 fi
 
 if [[ $kind = capture ]]; then
