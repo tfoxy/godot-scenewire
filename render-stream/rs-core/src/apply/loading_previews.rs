@@ -171,3 +171,81 @@ pub(super) fn page_gpu(
         .get(&(t.hash?, None, t.logical_size().map(|n| n.max(1) as u32)))
         .map(|p| p.id)
 }
+
+impl Applier {
+    /// Enable offline text identity. Forces assembly on census applies so changes in any
+    /// atlas user's commands are reflected even when the text geometry stays cached.
+    pub fn set_census_text(&mut self, enabled: bool) {
+        if self.census_text != enabled {
+            self.census_text = enabled;
+            self.force_walk = true;
+            if !enabled {
+                for rec in self.items.values_mut() {
+                    for d in &mut rec.lowered.draws {
+                        if d.text == lower::TextKind::Glyph {
+                            d.text = lower::TextKind::None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Read-only advisory image store; full payload delivery remains unchanged.
+    pub fn loading_preview(&self, hash: &Hash) -> Option<&crate::meta::LoadingPreview> {
+        self.loading_preview_region(hash, None)
+    }
+
+    /// Lookup an exact region key, or the page when `region` is `None`.
+    pub fn loading_preview_region(&self, hash: &Hash, region: Option<crate::meta::PreviewRegion>) -> Option<&crate::meta::LoadingPreview> {
+        self.loading_previews.get(&(*hash, region)).map(std::sync::Arc::as_ref)
+    }
+
+    /// Changes on insertion, replacement or removal, independently of drawing.
+    pub fn loading_preview_revision(&self) -> u64 {
+        self.loading_preview_revision
+    }
+
+    /// Call after accepting a preview, transaction or unhint, even before the next draw.
+    /// The same validator tracks name removals for the lifetime of this preview store.
+    pub fn accept_loading_previews(&mut self, v: &crate::validate::Validator, accepted: crate::validate::Accepted) {
+        if let crate::validate::Accepted::LoadingPreview { .. } = accepted {
+            let p = v.loading_preview().expect("accepted preview");
+            self.loading_previews.insert((p.hash, p.region), std::sync::Arc::new(p.clone()));
+            // Check the new entry on the next prune even if the validator removed no names.
+            self.loading_previews_pruned_at = None;
+            self.loading_preview_revision = self.loading_preview_revision.wrapping_add(1);
+        }
+        if matches!(accepted, crate::validate::Accepted::Transaction | crate::validate::Accepted::ResourceUnhint { .. }) {
+            self.prune_loading_previews(v);
+        }
+    }
+
+    /// Carry advisory CPU pixels across a rebuild, independently of GPU residency.
+    /// Prune against current names because the old applier may predate accepted transactions.
+    pub fn inherit_loading_previews(&mut self, old: &mut Applier, v: &crate::validate::Validator) {
+        self.carry_loading_previews(old);
+        self.prune_loading_previews(v);
+    }
+
+    pub(super) fn carry_loading_previews(&mut self, old: &mut Applier) {
+        self.loading_previews = std::mem::take(&mut old.loading_previews);
+        self.loading_preview_revision = old.loading_preview_revision;
+        self.loading_previews_pruned_at = None;
+    }
+
+    fn prune_loading_previews(&mut self, v: &crate::validate::Validator) {
+        let removals = v.preview_name_removals();
+        if self.loading_previews_pruned_at == Some(removals) {
+            return;
+        }
+        self.loading_previews_pruned_at = Some(removals);
+        if !self.loading_previews.is_empty() {
+            let before = self.loading_previews.len();
+            self.loading_previews.retain(|(h, _), _| v.preview_named(h));
+            if self.loading_previews.len() != before {
+                self.loading_preview_revision = self.loading_preview_revision.wrapping_add(1);
+            }
+        }
+    }
+}

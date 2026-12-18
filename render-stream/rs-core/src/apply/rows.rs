@@ -1,0 +1,186 @@
+//! Lowering installation and row and vertex storage.
+use super::*;
+
+impl Applier {
+    pub(super) fn count_commands(&mut self, it: &Item) {
+        self.stats.commands_replayed += it.commands.list.len() as u32;
+        for c in &it.commands.list {
+            match c {
+                crate::state::Command::MsdfTextureRectRegion { .. } => {
+                    self.stats.msdf_commands += 1
+                }
+                crate::state::Command::Mesh { .. } => self.stats.mesh_commands += 1,
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn note(&mut self, s: &'static str, n: u64) {
+        *self.shortcut_totals.entry(s).or_insert(0) += n;
+    }
+
+    pub(super) fn alloc_row(&mut self) -> u32 {
+        if let Some(r) = self.free_rows.pop() {
+            r
+        } else {
+            self.list.items.push(Row::default());
+            self.list.items.len() as u32 - 1
+        }
+    }
+
+    /// Writes `lowered`'s vertices for `id` into its slab range (in place when it fits), returning
+    /// whether the range moved.
+    pub(super) fn place_vertices(list: &mut DrawList, rec: &mut ItemRec, holes: &mut u32) -> bool {
+        let n = rec.lowered.verts.len() as u32;
+        let moved = n > rec.vcap;
+        if moved {
+            *holes += rec.vcap;
+            rec.vstart = list.vertices.len() as u32;
+            rec.vcap = n;
+            list.vertices.extend_from_slice(&rec.lowered.verts);
+        } else {
+            let start = rec.vstart as usize;
+            list.vertices[start..start + n as usize].copy_from_slice(&rec.lowered.verts);
+        }
+        let row = rec.row;
+        for v in &mut list.vertices[rec.vstart as usize..(rec.vstart + n) as usize] {
+            v.item = row;
+        }
+        if n > 0 {
+            list.dirty.vertices.add(rec.vstart, rec.vstart + n);
+        }
+        moved
+    }
+
+    /// G7o4: a re-lowering that changes whether the item is untextured ([`row_flags`]) rewrites
+    /// the flags of its row when the last walk wrote that row (a walk later in this apply writes
+    /// the whole row again; an unwalked row is written by the walk that first visits it).
+    pub(super) fn sync_row_flags(list: &mut DrawList, rec: &ItemRec, walk_serial: u64, stats: &mut ApplyStats) {
+        if rec.walked != walk_serial {
+            return;
+        }
+        let flags = row_flags(&rec.lowered);
+        let r = rec.row as usize;
+        if list.items[r].flags != flags {
+            list.items[r].flags = flags;
+            list.dirty.items.add(rec.row, rec.row + 1);
+            stats.rows_written += 1;
+        }
+    }
+
+    /// Re-pack every item's vertices contiguously (when the slab's holes outgrow its use).
+    pub(super) fn compact(&mut self) {
+        let mut verts = Vec::with_capacity(self.list.vertices.len() - self.vertex_holes as usize);
+        let mut ids: Vec<Id> = self.items.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let rec = self.items.get_mut(&id).unwrap();
+            let n = rec.lowered.verts.len();
+            let start = rec.vstart as usize;
+            let new_start = verts.len() as u32;
+            verts.extend_from_slice(&self.list.vertices[start..start + n]);
+            rec.vstart = new_start;
+            rec.vcap = n as u32;
+        }
+        // CG3: the synthesized group rects keep four vertices each (the walk that follows a
+        // compaction rewrites them).
+        let mut owners: Vec<Id> = self.group_quads.keys().copied().collect();
+        owners.sort_unstable();
+        for id in owners {
+            let start = verts.len() as u32;
+            verts.extend_from_slice(&[Vertex::default(); 4]);
+            self.group_quads.insert(id, start);
+        }
+        for bake in self.static_render.bakes.values_mut() {
+            let start = verts.len() as u32;
+            verts.extend_from_slice(
+                &self.list.vertices[bake.vstart as usize..bake.vstart as usize + 4],
+            );
+            bake.vstart = start;
+        }
+        self.list.vertices = verts;
+        self.vertex_holes = 0;
+        self.list.dirty.all = true;
+    }
+
+    pub(super) fn lower_item(
+        &mut self,
+        it: &Item,
+        tables: &TableView<'_>,
+    ) -> (Lowered, TexDraws, Vec<(Id, i64)>) {
+        let t = prof::start();
+        let spare = std::mem::take(&mut self.spare);
+        let selected = self.flipbooks.as_ref().and_then(|books| books.selected(it));
+        let mut lowered = match selected {
+            Some((command, frame))
+                if flipbook::frame_resident(tables.state, &self.resident, frame.texture) =>
+            {
+                lower::lower_flipbook(
+                    &it.commands,
+                    tables,
+                    self.sabotage.lower,
+                    spare.lowered,
+                    command,
+                    frame,
+                )
+            }
+            _ => lower::lower_reusing(&it.commands, tables, self.sabotage.lower, spare.lowered),
+        };
+        // The selected page is a dependency even when the original command is the fallback.
+        if let Some((_, frame)) = selected {
+            if !lowered.texture_deps.contains(&frame.texture) {
+                lowered.texture_deps.push(frame.texture);
+            }
+        }
+        // Availability and UV scale depend on a canvas texture's diffuse and a proxy's target.
+        // Keep those dependencies before payloads exist so image arrivals re-lower their users.
+        if !self.sabotage.canvas_texture_deps_dropped {
+            for i in 0..lowered.texture_deps.len() {
+                for dep in texture_links(tables.state, lowered.texture_deps[i])
+                    .into_iter()
+                    .flatten()
+                {
+                    if !lowered.texture_deps.contains(&dep) {
+                        lowered.texture_deps.push(dep);
+                    }
+                }
+            }
+        }
+        prof::add(prof::LOWER, t);
+        for (s, n) in &lowered.shortcuts {
+            *self.shortcut_totals.entry(s.as_str()).or_insert(0) += u64::from(*n);
+        }
+        self.multimesh_commands += u64::from(lowered.multimesh_drawn);
+        self.particles_commands += u64::from(lowered.particles_drawn);
+        let mut tex_draws = spare.tex_draws;
+        tex_draws.clear();
+        tex_draws.extend(
+            lowered
+                .texture_deps
+                .iter()
+                .map(|id| (*id, lower::Tables::texture_draw(tables, *id))),
+        );
+        let mut mesh_versions = spare.mesh_versions;
+        mesh_versions.clear();
+        mesh_versions.extend(lowered.mesh_deps.iter().map(|id| {
+            (
+                *id,
+                tables.state.meshes.get(id).map(|m| m.version).unwrap_or(-1),
+            )
+        }));
+        (lowered, tex_draws, mesh_versions)
+    }
+
+    /// G7o3: install a re-lowering in `rec`, keeping the replaced buffers as the next spare.
+    pub(super) fn install_lowering(
+        spare: &mut Spare,
+        rec: &mut ItemRec,
+        lowered: Lowered,
+        tex_draws: TexDraws,
+        mesh_versions: Vec<(Id, i64)>,
+    ) {
+        spare.lowered = std::mem::replace(&mut rec.lowered, lowered);
+        spare.tex_draws = std::mem::replace(&mut rec.tex_draws, tex_draws);
+        spare.mesh_versions = std::mem::replace(&mut rec.mesh_versions, mesh_versions);
+    }
+}
