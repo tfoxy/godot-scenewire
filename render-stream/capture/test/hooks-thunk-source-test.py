@@ -43,6 +43,26 @@ def hook_ids(header: str) -> list[str]:
     return [names[index] for index in range(next_index - 1)]
 
 
+def conditional_thunk_lines(file: str, text: str) -> list[str]:
+    """thunk_ptr lines under #if/#ifdef: a build without that condition would lose the accessor,
+    declaration or kSpecs row, and the hook would silently fall back to an extra call per hooked call."""
+    lines = text.splitlines()
+    directives = [line.strip() for line in lines if line.strip().startswith("#")]
+    # A header's include guard (#ifndef X / #define X) is the one conditional it may sit under.
+    guarded = (file == HEADER and len(directives) >= 2 and re.fullmatch(r"#\s*ifndef\s+(\w+)", directives[0])
+               and directives[1].split()[-1] == directives[0].split()[-1])
+    base, depth, found = (1 if guarded else 0), 0, []
+    for line in lines:
+        stripped = line.strip()
+        if re.match(r"#\s*if", stripped):
+            depth += 1
+        elif re.match(r"#\s*endif", stripped):
+            depth -= 1
+        elif "thunk_ptr" in stripped and depth > base:
+            found.append(stripped)
+    return found
+
+
 def check(sources: dict[str, str]) -> int:
     # Keep strings such as kSpecs method names while removing C++ comments.
     without_comments = {}
@@ -53,6 +73,11 @@ def check(sources: dict[str, str]) -> int:
             text,
             flags=re.DOTALL,
         )
+    for file, text in without_comments.items():
+        for line in conditional_thunk_lines(file, text):
+            hook_id = re.search(rf"thunk_ptr<({HOOK_ID})>", line)
+            name = hook_id[1] if hook_id else "the thunk_ptr primary template"
+            raise ValueError(f"{name} in {file} sits under a preprocessor conditional: {line}")
     header = without_comments[HEADER]
     ids = hook_ids(header)
     if HIDDEN_PRIMARY not in header.splitlines():
@@ -191,6 +216,16 @@ def self_test() -> None:
         ("same-signature hooks swapped",
          {canvas: swapped_hooks},
          "kSetVisible (hook_set_clip) in hooks_canvas.cpp must call bump(kSetVisible) exactly once"),
+        ("declaration under a dev-paths conditional",
+         {HEADER: header.replace("template <> void *thunk_ptr<kSetClip>();\n",
+                                 "#if SCENEWIRE_DEV_PATHS\ntemplate <> void *thunk_ptr<kSetClip>();\n#endif\n")},
+         "kSetClip in hooks_internal.h sits under a preprocessor conditional"),
+        ("accessor under a conditional",
+         {canvas: canvas_text.replace(visible_def, "#ifdef GRC_X\n" + visible_def + "#endif\n")},
+         "kSetVisible in hooks_canvas.cpp sits under a preprocessor conditional"),
+        ("kSpecs row under a conditional",
+         {STATE: state.replace(specs["kSetClip"], "#if SCENEWIRE_DEV_PATHS\n" + specs["kSetClip"] + "#endif\n")},
+         "kSetClip in hooks_state.cpp sits under a preprocessor conditional"),
         ("particles rows swapped",
          {STATE: state.replace(mode + emitting, emitting + mode)},
          "for kParticlesSetMode (hook_particles_set_mode) contains kParticlesSetEmitting"),
