@@ -373,7 +373,8 @@ source('entry_frame.cpp', [
  ('    rs::adopt_frame_drain();', '    { hitch::Span span("adopt-drain"); rs::adopt_frame_drain(); }'),
  ('    if (rs::adopt_warm_poll()) {', '    if (hitch::call("warm-poll", [&] { return rs::adopt_warm_poll(); })) {'),
  ('  live_linger(false);', '  hitch::call("linger", [&] { live_linger(false); });'),
- ('  resources_drain();\n  live_drain(frame);', '  hitch::call("resources-drain", [&] { resources_drain(); });\n  hitch::call("live-drain", [&] { live_drain(frame); });'),
+ ('#if SCENEWIRE_DEV_PATHS\n  resources_drain();\n#endif\n  live_drain(frame);',
+  '#if SCENEWIRE_DEV_PATHS\n  hitch::call("resources-drain", [&] { resources_drain(); });\n#endif\n  hitch::call("live-drain", [&] { live_drain(frame); });'),
  ('    rs::mirror_instance().service_pending();', '    hitch::call("worker-delivery", [&] { rs::mirror_instance().service_pending(); });'),
  ('  hints_frame(frame);', '  hitch::call("hints", [&] { hints_frame(frame); });'),
  ('  rs::Captured snapshot = rs::mirror_snapshot(0, frame);', '  rs::Captured snapshot = hitch::call("snapshot", [&] { return rs::mirror_snapshot(0, frame); });'),
@@ -382,7 +383,7 @@ source('entry_frame.cpp', [
   '    g_live.hub->on_frame_shared(frame, monotonic_ns(), shared, publish_epoch, snapshot_ns);\n    if (shared) hitch::published = true;'),
 ])
 source('rs_adopt_resources.cpp', [
- ('bool materialize(std::uint64_t rid, RefKind ref) {', 'bool materialize(std::uint64_t rid, RefKind ref) {\n  hitch::Span hitch_materialize("materialize");'),
+ ('bool materialize(std::uint64_t rid, RefKind ref, TextureProof proof, std::uint64_t item) {', 'bool materialize(std::uint64_t rid, RefKind ref, TextureProof proof, std::uint64_t item) {\n  hitch::Span hitch_materialize("materialize");'),
 ])
 source('rs_adopt_internal.h', [
  ('  g_iface.object_method_bind_ptrcall(g_bind[id], instance, args, ret);', r'''  const bool measured = hitch::active &&
@@ -405,8 +406,12 @@ source('rs_adopt_internal.h', [
         hitch::row("unsupported-material-payload", start, end);
       bytes = 24; // Returned Godot Variant slot, not the referenced texture's storage.
     } else if (id == kRsMultimeshGetBuffer) {
+      // Only a PackedFloat32Array return reaches here; launder the pointer so GCC does not
+      // check this branch against the 8-byte RefSlot returns of the other bind ids.
+      const uint8_t *packed = static_cast<const uint8_t *>(ret);
+      asm("" : "+r"(packed));
       const uint8_t *cow = nullptr;
-      std::memcpy(&cow, static_cast<uint8_t *>(ret) + 8, sizeof(cow));
+      std::memcpy(&cow, packed + 8, sizeof(cow));
       if (cow) { int64_t count = 0; std::memcpy(&count, cow - 8, 8); bytes = count * 4; }
     }
     hitch::row(id == kRsTexture2dGet ? "readback-texture" : id == kRsMultimeshGetBuffer ? "readback-multimesh" : id == kRsShaderGetCode ? "readback-shader" : id == kRsMaterialGetParam ? "readback-material" : "readback-mesh", start, end, bytes > 0 ? bytes : 0);
