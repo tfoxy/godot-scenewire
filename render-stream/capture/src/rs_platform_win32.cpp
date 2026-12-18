@@ -2,6 +2,7 @@
 #error "the Win32 platform layer requires Windows"
 #endif
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -52,7 +53,7 @@ enum class FileFault { None, NarrowPath, PlainRename };
 FileFault file_fault() {
   // Read only on the first open or replacement, never during module initialization.
   static const auto fault = [] {
-    const char *value = env("GRC_PLATFORM_FAULT");
+    const char *value = GRC_TEST_SWITCH("GRC_PLATFORM_FAULT");
     if (value && std::strcmp(value, "narrow-path") == 0)
       return FileFault::NarrowPath;
     if (value && std::strcmp(value, "plain-rename") == 0)
@@ -64,7 +65,7 @@ FileFault file_fault() {
 bool plain_load() {
   // Read only on the first library open, never during module initialization.
   static const bool fault = [] {
-    const char *value = env("GRC_PLATFORM_FAULT");
+    const char *value = GRC_TEST_SWITCH("GRC_PLATFORM_FAULT");
     return value && std::strcmp(value, "plain-load") == 0;
   }();
   return fault;
@@ -73,7 +74,11 @@ enum class SocketFault { None, ReuseAddr, NoWake };
 SocketFault socket_fault() {
   // Lazy: arming and wake signalling are the only callers.
   static const auto fault = [] {
+#if SCENEWIRE_DEV_PATHS
     const char *value = std::getenv("GRC_PLATFORM_FAULT");
+#else
+    const char *value = nullptr;  // release builds read no fault switch
+#endif
     if (value && std::strcmp(value, "reuseaddr") == 0) return SocketFault::ReuseAddr;
     if (value && std::strcmp(value, "no-wake") == 0) return SocketFault::NoWake;
     return SocketFault::None;

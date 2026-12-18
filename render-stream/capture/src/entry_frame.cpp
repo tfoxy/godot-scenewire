@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
 
@@ -338,7 +339,7 @@ void stream_publish(uint64_t frame) {
   }
   ++g_api_arm.published;
   static const bool hc_knob = [] {
-    const char *v = grc::rs::env("GRC_HC_SABOTAGE");
+    const char *v = GRC_TEST_SWITCH("GRC_HC_SABOTAGE");
     g_hc_pin_late = v != nullptr && std::string(v) == "pin-late";
     return true;
   }();

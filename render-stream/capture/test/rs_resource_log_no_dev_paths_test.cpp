@@ -83,6 +83,15 @@ int main() {
 
   returns_with_mutex_held("emit_proxy took the mutex",
                           [&] { ResourceLogTestAccess::emit_proxy(log, ctx); });
+  // A headless host's CanvasTexture is RID(): its create and setters change nothing in OFF.
+  returns_with_mutex_held("canvas_texture_create(RID()) took the mutex",
+                          [&] { log.canvas_texture_create(ctx, 0); });
+  returns_with_mutex_held("canvas_texture_set_channel(RID()) took the mutex",
+                          [&] { log.canvas_texture_set_channel(ctx, 0, 0, 7); });
+  returns_with_mutex_held("canvas_texture_set_filter(RID()) took the mutex",
+                          [&] { log.canvas_texture_set_filter(ctx, 0, 1); });
+  returns_with_mutex_held("canvas_texture_set_repeat(RID()) took the mutex",
+                          [&] { log.canvas_texture_set_repeat(ctx, 0, 1); });
 
   expect(log.active() && !log.wants_lines(), "start enables the registry with logging off");
   log.texture_2d_placeholder_create(ctx, 7);

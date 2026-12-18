@@ -71,7 +71,9 @@ pub fn wt_error_to_h3(n: u32) -> u64 {
     0x52e4_a40f_a8db + u64::from(n) + u64::from(n) / 0x1e
 }
 
-/// GRC_NET_FAULT: test-only sabotages.
+/// GRC_NET_FAULT: test-only sabotages. Builds without `dev-paths` compile the type, its parser and
+/// every name for it out: no release module carries a switch whose only job is to inject faults.
+#[cfg(feature = "dev-paths")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fault {
     None,
@@ -88,6 +90,22 @@ pub enum Fault {
     NoTakeReset,
 }
 
+/// Whether the carrier runs test-only fault `$f`; always false without `dev-paths`.
+#[cfg(feature = "dev-paths")]
+macro_rules! net_fault {
+    ($cfg:expr, $f:ident) => {
+        $cfg.fault == Fault::$f
+    };
+}
+#[cfg(not(feature = "dev-paths"))]
+macro_rules! net_fault {
+    ($cfg:expr, $f:ident) => {{
+        let _ = &$cfg;
+        false
+    }};
+}
+
+#[cfg(feature = "dev-paths")]
 impl Fault {
     pub fn parse(s: &str) -> Result<Self, String> {
         Ok(match s {
@@ -124,6 +142,7 @@ pub struct Config {
     pub max_queued_bytes: u64,
     pub cert: CertMode,
     pub evidence_dir: Option<PathBuf>,
+    #[cfg(feature = "dev-paths")]
     pub fault: Fault,
     /// GRC_NET_DEBUG_STATS_MS (diagnostic, CAR10): every so many ms each session logs its
     /// inbound live counters and QUIC statistics through the host log. 0 (default) is off.
@@ -211,6 +230,7 @@ impl Config {
         };
         let evidence_dir = host.config("evidence_dir").filter(|d| !d.is_empty()).map(PathBuf::from);
         // GRC_NET_FAULT (test-only); the crate's tests set it per carrier through "net_fault".
+        #[cfg(feature = "dev-paths")]
         let fault = Fault::parse(
             &host.config("net_fault").unwrap_or_else(|| std::env::var("GRC_NET_FAULT").unwrap_or_default()),
         )?;
@@ -229,6 +249,7 @@ impl Config {
             max_queued_bytes,
             cert,
             evidence_dir,
+            #[cfg(feature = "dev-paths")]
             fault,
             #[cfg(feature = "dev-paths")]
             debug_stats_ms,
@@ -453,7 +474,7 @@ impl Shared {
             return;
         }
         *conn.local_close.lock().unwrap() = Some((code, truncate_utf8(reason, MAX_REASON).to_string()));
-        if self.cfg.fault == Fault::NoDrainClose {
+        if net_fault!(self.cfg, NoDrainClose) {
             // The sabotage: close the session at once, ahead of everything still queued.
             conn.connection.close(VarInt::from_u32(u32::from(code)), reason.as_bytes());
             return;
@@ -464,6 +485,7 @@ impl Shared {
     // ------------------------------------------------------------------ hot calls (main thread)
 
     pub fn send(&self, local: u32, kind: u8, buf: HostBuf) -> bool {
+        #[cfg(feature = "dev-paths")]
         if self.cfg.fault == Fault::PanicSend && kind == KIND_BINARY {
             panic!("GRC_NET_FAULT=panic-send");
         }
@@ -512,7 +534,7 @@ impl Shared {
                         if media.takes.contains_key(&stream) { return false; }
                         media.takes.insert(stream, Take { key, tx: None, abandoned: Arc::new(tokio::sync::Notify::new()) });
                     }
-                    Some(TakeControl::Unavailable(key)) if self.cfg.fault != Fault::NoTakeReset => {
+                    Some(TakeControl::Unavailable(key)) if !net_fault!(self.cfg, NoTakeReset) => {
                         media.takes.retain(|_, take| {
                             if take.key != key { return true; }
                             take.abandoned.notify_one();
@@ -723,6 +745,7 @@ impl Running {
                 shared.cfg.path, info.tls, info.cert_sha256
             ),
         );
+        #[cfg(feature = "dev-paths")]
         if shared.cfg.fault != Fault::None {
             shared.host.log(GRC_LOG_WARN, &format!("wt: sabotage GRC_NET_FAULT={:?}", shared.cfg.fault));
         }
@@ -933,6 +956,7 @@ async fn run_session(shared: Arc<Shared>, incoming: IncomingSession) {
     });
     shared.conns.lock().unwrap().insert(local, conn.clone());
     shared.host.opened(local, &protocol, origin.as_deref().filter(|o| !o.is_empty()));
+    #[cfg(feature = "dev-paths")]
     if shared.cfg.fault == Fault::PanicSession {
         panic!("GRC_NET_FAULT=panic-session");
     }
@@ -1255,7 +1279,7 @@ async fn writer(
         match m {
             Out::Msg { kind, buf, counted } => {
                 if !broken {
-                    let len = buf.len() as u32 + u32::from(shared.cfg.fault == Fault::LenOffByOne);
+                    let len = buf.len() as u32 + u32::from(net_fault!(shared.cfg, LenOffByOne));
                     let mut head = [0u8; 5];
                     head[0] = kind;
                     head[1..5].copy_from_slice(&len.to_le_bytes());
@@ -1340,7 +1364,7 @@ async fn take_writer(shared: Arc<Shared>, conn: Arc<Conn>, key: [u8; 16], abando
 /// a new segment, a reliable take, or the control stream.
 async fn lane_writer(shared: Arc<Shared>, conn: Arc<Conn>, lane: u8, state: Arc<LaneState>, mut rx: mpsc::UnboundedReceiver<TakeBlock>) {
     let expired = async {
-        if shared.cfg.fault == Fault::NoLaneReset {
+        if net_fault!(shared.cfg, NoLaneReset) {
             std::future::pending::<()>().await;
         }
         lane_expired(&shared.host, &state).await;

@@ -1,4 +1,5 @@
 #include "rs_canvas_texture_resolver.h"
+#include "rs_dev_paths.h"
 #include "rs_canvas_texture_derive.h"
 #include "rs_canvas_texture_liveness.h"
 #include "rs_platform.h"
@@ -193,7 +194,7 @@ class DeriveReader final : public CanvasTextureDeriveReader {
       std::memcpy(&create_code_, out, sizeof(create_code_));
     // Probe-only sabotage changes a local copy, never engine memory. It must refuse before
     // the global/storage pointer is read, and exercises the ordinary decoder refusal path.
-    const char *sabotage = rs::env("GRC_CTRES_SABOTAGE");
+    const char *sabotage = GRC_TEST_SWITCH("GRC_CTRES_SABOTAGE");
     if (kind == Range::code && address == create_code_ && sabotage &&
         std::strcmp(sabotage, "derive-create-opcode") == 0)
       static_cast<unsigned char *>(out)[0] ^= 1;
@@ -236,7 +237,7 @@ static void attach_once(const Calibration &calib, const ProcessFingerprint &fp) 
       if (!validate_canvas_texture_record(reader, record, &why)) {
         resolver.attach(true, nullptr, why); return;
       }
-      record = canvas_texture_record_probe_copy(record, rs::env("GRC_CTRES_SABOTAGE"));
+      record = canvas_texture_record_probe_copy(record, GRC_TEST_SWITCH("GRC_CTRES_SABOTAGE"));
     }
   } else {
     storage_source = "derived";

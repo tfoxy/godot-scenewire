@@ -1,4 +1,5 @@
 #include "rs_gate8_policy.h"
+#include "rs_dev_paths.h"
 
 #include <cstdint>
 #include <cstring>
@@ -155,6 +156,7 @@ bool parse_viewports_policy(const char *viewports, const char *sabotage, Viewpor
       return false;
     }
   }
+#if SCENEWIRE_DEV_PATHS
   if (sabotage != nullptr && *sabotage != '\0') {
     const std::string text(sabotage);
     if (text == "no-adjacency") {
@@ -169,6 +171,9 @@ bool parse_viewports_policy(const char *viewports, const char *sabotage, Viewpor
       return false;
     }
   }
+#else
+  (void)sabotage;  // release builds read no sabotage switch (GRC_TEST_SWITCH): always unset
+#endif
   *out = parsed;
   return true;
 }

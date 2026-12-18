@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
 
@@ -549,7 +550,7 @@ bool attempt(const char *phase) {
   // Plan viewport hooks when enabled and available. Invalid settings keep the default hook
   // plan and refuse the stream at arm.
   if (!rs::parse_viewports_policy(grc::rs::env("GRC_VIEWPORTS"),
-                                  grc::rs::env("GRC_VIEWPORT_SABOTAGE"), &g_viewports.policy,
+                                  GRC_TEST_SWITCH("GRC_VIEWPORT_SABOTAGE"), &g_viewports.policy,
                                   &g_viewports.error)) {
     log_line("viewports: " + g_viewports.error + " (the stream will refuse)");
   }
@@ -661,7 +662,7 @@ bool attempt(const char *phase) {
   // arm.
   {
     const char *htr = grc::rs::env("GRC_HEADLESS_TEXTURE_RELEASE");
-    const char *fault = grc::rs::env("GRC_HEADLESS_TEXTURE_RELEASE_FAULT");
+    const char *fault = GRC_TEST_SWITCH("GRC_HEADLESS_TEXTURE_RELEASE_FAULT");
     g_state.htr_env_set = htr != nullptr;
     g_state.htr_env = htr != nullptr ? htr : "";
     std::string why;
@@ -701,16 +702,18 @@ bool attempt(const char *phase) {
     }
   }
 
+#if SCENEWIRE_DEV_PATHS
   g_api_fault = env_string("GRC_API_FAULT");
   if (!g_api_fault.empty() && g_api_fault != "api-early-armed" &&
       g_api_fault != "disarm-joins-on-main") {
     refuse("api-fault-invalid");
     return true;
   }
+#endif
   // LS1: GRC_STANDBY_FAULT, parsed in every mode so validate predicts arm and standby.
   {
     std::string why;
-    if (!rs::parse_standby_fault(grc::rs::env("GRC_STANDBY_FAULT"), &g_state.standby_fault, &why)) {
+    if (!rs::parse_standby_fault(GRC_TEST_SWITCH("GRC_STANDBY_FAULT"), &g_state.standby_fault, &why)) {
       log_line("standby: " + why);
       refuse("standby-fault-invalid");
       return true;
@@ -782,7 +785,7 @@ bool attempt(const char *phase) {
       rs::AdoptFault fault = rs::AdoptFault::None;
       std::string fault_error;
       rs::RegistryFault registry_fault = rs::RegistryFault::None;
-      if (rs::parse_adopt_fault(grc::rs::env("GRC_ADOPT_FAULT"), adopt, &fault, &fault_error)) {
+      if (rs::parse_adopt_fault(GRC_TEST_SWITCH("GRC_ADOPT_FAULT"), adopt, &fault, &fault_error)) {
         if (fault == rs::AdoptFault::RegistryOff) {
           registry_fault = rs::RegistryFault::Off;
         } else if (fault == rs::AdoptFault::RegistryKeepFreed) {

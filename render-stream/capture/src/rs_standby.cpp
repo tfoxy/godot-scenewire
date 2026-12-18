@@ -1,4 +1,5 @@
 #include "rs_standby.h"
+#include "rs_dev_paths.h"
 
 #include <algorithm>
 #include <cstring>
@@ -118,6 +119,7 @@ bool parse_standby_fault(const char *value, StandbyFault *out, std::string *why)
   if (value == nullptr || value[0] == '\0') {
     return true;
   }
+#if SCENEWIRE_DEV_PATHS
   if (std::strcmp(value, "full-table") == 0) {
     *out = StandbyFault::FullTable;
   } else if (std::strcmp(value, "drop-tracked") == 0) {
@@ -130,6 +132,11 @@ bool parse_standby_fault(const char *value, StandbyFault *out, std::string *why)
     return false;
   }
   return true;
+#else
+  // Release builds read no fault switch (GRC_TEST_SWITCH), so `value` is always unset there.
+  (void)why;
+  return true;
+#endif
 }
 
 const char *standby_fault_name(StandbyFault fault) {

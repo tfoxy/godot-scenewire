@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
 
@@ -154,7 +155,11 @@ void item_meta_configure() {
   }
   g_meta.configured = true;
   std::string why;
+#if SCENEWIRE_DEV_PATHS
   const std::string sabotage = env_string("GRC_ITEM_META_SABOTAGE");
+#else
+  const std::string sabotage;  // test-only sabotage, absent from release builds
+#endif
   if (!rs::item_meta::parse_grant_env(env_string("GRC_ITEM_META"), &g_meta.grant, &why)) {
     g_meta.config_ok = false;
   } else if (!env_positive("GRC_ITEM_META_BUDGET_US", 2000, &g_meta.budget_us)) {
@@ -164,6 +169,7 @@ void item_meta_configure() {
     // Controls whose mouse_filter is re-read a frame.
     g_meta.config_ok = false;
     why = "GRC_ITEM_META_SWEEP is not a non-negative number of Controls";
+#if SCENEWIRE_DEV_PATHS
   } else if (!sabotage.empty() && sabotage != "in-shared" && sabotage != "skip-full" &&
              sabotage != "id-off-by-one" && sabotage != "before-ready" &&
              sabotage != "restamp-skip" && sabotage != "raw-filter" &&
@@ -173,6 +179,7 @@ void item_meta_configure() {
     why = "GRC_ITEM_META_SABOTAGE \"" + sabotage +
           "\" is not in-shared, skip-full, id-off-by-one, before-ready, restamp-skip, raw-filter, "
           "instance-of-root, leak-connections, v2-at-13 or no-reentry";
+#endif
   }
   rs::item_meta::Request file;
   file.fields = comma_names(env_string("GRC_ITEM_META_FILE"));

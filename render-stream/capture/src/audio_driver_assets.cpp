@@ -1,4 +1,5 @@
 #include "audio_driver_assets.h"
+#include "rs_dev_paths.h"
 #include "iface.h"
 #include "rs_audio_assets.h"
 #include "rs_audio_slab.h"
@@ -190,7 +191,7 @@ class Source final : public VariantSupplier {
       if (std::string_view(codec) == "mp3") bytes = data_bytes(job.ref, "AudioStreamMP3");
       else if (std::string_view(codec) == "ogg-vorbis") {
         bytes = ogg_bytes(job.ref, &job.sample);
-        if (rs::env("GRC_AUDIO_TEST_OGG_REMUX_FAIL")) bytes.clear();
+        if (GRC_TEST_SWITCH("GRC_AUDIO_TEST_OGG_REMUX_FAIL")) bytes.clear();
       }
       // Compressed AudioSample structs retain Godot defaults rather than the
       // source rate/channels. Read the codec header, not those defaults.

@@ -1,5 +1,6 @@
 // HTR: the pure half of the opt-in headless texture release (rs_texture_release.h).
 #include "rs_texture_release.h"
+#include "rs_dev_paths.h"
 
 #include <cstring>
 
@@ -62,6 +63,7 @@ bool parse_texture_release_fault(const char *value, TextureReleaseFault *out, st
     *out = TextureReleaseFault::None;
     return true;
   }
+#if SCENEWIRE_DEV_PATHS
   if (is(value, "ignore-predicate")) {
     *out = TextureReleaseFault::IgnorePredicate;
     return true;
@@ -71,6 +73,12 @@ bool parse_texture_release_fault(const char *value, TextureReleaseFault *out, st
            " (expected ignore-predicate)";
   }
   return false;
+#else
+  // Release builds read no fault switch (GRC_TEST_SWITCH), so `value` is always unset there.
+  (void)why;
+  *out = TextureReleaseFault::None;
+  return true;
+#endif
 }
 
 const char *texture_release_fault_name(TextureReleaseFault fault) {

@@ -1,4 +1,5 @@
 #include "rs_publish.h"
+#include "rs_dev_paths.h"
 
 #include "rs_platform.h"
 
@@ -39,11 +40,13 @@ void note_record_bytes(EndStats *stats, const std::vector<std::uint8_t> &bytes) 
       std::max(stats->max_record_bytes, static_cast<std::uint64_t>(bytes.size()));
 }
 
+#if SCENEWIRE_DEV_PATHS
 bool is_op_name(const std::string &op) {
   return !op.empty() && std::all_of(op.begin(), op.end(), [](unsigned char c) {
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
   });
 }
+#endif
 
 bool is_ok_image(const TextureEntry &entry) {
   return entry.kind == TextureKind::Image && entry.status == TextureStatus::Ok && entry.has_hash;
@@ -168,6 +171,7 @@ ParseResult parse_sabotage(const char *kind, const char *frame, const char *op) 
     result.config.kind = SabotageKind::None;
     return result;
   }
+#if SCENEWIRE_DEV_PATHS
   const std::string kind_text(kind);
   static const std::pair<const char *, SabotageKind> kKinds[] = {
       {"freeze-frame", SabotageKind::FreezeFrame},
@@ -258,6 +262,12 @@ ParseResult parse_sabotage(const char *kind, const char *frame, const char *op) 
   }
   result.config.frame = value;
   return result;
+#else
+  // Release builds read no sabotage switch (GRC_TEST_SWITCH), so `kind` is always unset there.
+  (void)frame;
+  (void)op;
+  return result;
+#endif
 }
 
 std::string generate_id() {

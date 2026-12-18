@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_adopt.h"
 
 #include <algorithm>
@@ -706,7 +707,7 @@ std::size_t resolve_unresolved_proxies(std::uint64_t frame) {
     g_res_stats.proxies_reresolved += static_cast<std::uint32_t>(reresolved);
     uses = mirror.still_unresolved(std::move(uses));
   }
-  const char *sabotage = grc::rs::env("GRC_VIEWPORT_SABOTAGE");
+  const char *sabotage = GRC_TEST_SWITCH("GRC_VIEWPORT_SABOTAGE");
   if (uses.empty() || (sabotage != nullptr && std::strcmp(sabotage, "no-node-route") == 0)) {
     return 0;
   }

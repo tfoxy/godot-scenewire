@@ -318,7 +318,9 @@ bool start_sample(const Probe &probe, const Abi &abi, std::string *error) {
   }
   if (!sample_default()) { stop_sample(); *error = "ProjectSettings.set_setting failed"; return false; }
   godot_slab().playback_position = [](uint64_t k, uint64_t t) { return playback_clock.position(k, t); };
+#if SCENEWIRE_DEV_PATHS
   sabotage_no_end = rs::env("GRC_AUDIO_TEST_NO_END") && std::string_view(rs::env("GRC_AUDIO_TEST_NO_END")) == "audio-no-end";
+#endif
   if (!begin_stop_probe()) { finish_stop_probe(); stop_sample(); *error = "no-stop-entry"; return false; }
   sample_assets_begin();
 #if SCENEWIRE_DEV_PATHS

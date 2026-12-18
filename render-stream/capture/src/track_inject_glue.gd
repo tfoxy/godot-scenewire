@@ -75,7 +75,7 @@ signal closed(source: int, code: int, reason: String)
 signal received(source: int, bytes: int, result: String)
 
 var injector: RsBuiltinInputInjector
-## "no-release": `closed` does not release (GRC_SABOTAGE=track-inject-no-release).
+## "no-release": `closed` does not release (the track-inject-no-release listener sabotage).
 var sabotage: String = ""
 
 

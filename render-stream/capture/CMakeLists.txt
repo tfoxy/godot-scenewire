@@ -59,6 +59,8 @@ add_library(grc_codecs STATIC
   src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp)
 target_include_directories(grc_codecs PUBLIC vendor/zstd vendor/zlib src)
 target_compile_definitions(grc_codecs PRIVATE ZSTD_DISABLE_ASM=1 ZSTD_LEGACY_SUPPORT=0)
+# The capture links this archive: GRC_AT_REST_FAULT follows the build mode (rs_payload_rest.cpp).
+target_compile_definitions(grc_codecs PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
 target_compile_options(grc_codecs PRIVATE -w -O2)
 set_source_files_properties(src/rs_http_coding.cpp src/rs_live_coding.cpp src/rs_payload_rest.cpp PROPERTIES
   COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
@@ -458,7 +460,7 @@ add_executable(rs_ws_platform_test test/rs_ws_platform_test.cpp src/rs_ws.cpp sr
 target_include_directories(rs_ws_platform_test PRIVATE src)
 target_link_libraries(rs_ws_platform_test PRIVATE grc_warnings grc_platform grc_codecs Threads::Threads)
 grc_add_test(NAME rs_ws_platform COMMAND rs_ws_platform_test)
-if(GRC_WINDOWS)
+if(GRC_WINDOWS AND SCENEWIRE_DEV_PATHS)
   grc_add_test(NAME rs_ws_platform_reuseaddr_sabotage
     COMMAND rs_ws_platform_test --expect-fail port-steal)
   set_tests_properties(rs_ws_platform_reuseaddr_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=reuseaddr)
@@ -568,10 +570,12 @@ if(GRC_WINDOWS)
   add_dependencies(rs_library_search_test rs_library_search_module)
   grc_add_test(NAME rs_library_search COMMAND rs_library_search_test
     test-data/library-search bin/render_stream_net.dll)
-  grc_add_test(NAME rs_library_search_plain_load_sabotage COMMAND rs_library_search_test
-    test-data/library-search bin/render_stream_net.dll
-    --expect-fail dll-load-dir,cwd-not-searched)
-  set_tests_properties(rs_library_search_plain_load_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=plain-load)
+  if(SCENEWIRE_DEV_PATHS)
+    grc_add_test(NAME rs_library_search_plain_load_sabotage COMMAND rs_library_search_test
+      test-data/library-search bin/render_stream_net.dll
+      --expect-fail dll-load-dir,cwd-not-searched)
+    set_tests_properties(rs_library_search_plain_load_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=plain-load)
+  endif()
 endif()
 
 # Test-only echo server for the Node and Godot interop self-tests

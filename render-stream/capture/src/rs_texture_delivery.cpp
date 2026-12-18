@@ -1,4 +1,5 @@
 #include "rs_texture_delivery.h"
+#include "rs_dev_paths.h"
 
 #include <algorithm>
 #include <atomic>
@@ -245,6 +246,7 @@ bool parse_basis_config(const char *level, const char *min_px, const char *worke
     }
     out->wait_frame = static_cast<std::uint64_t>(v);
   }
+#if SCENEWIRE_DEV_PATHS
   if (fault != nullptr && *fault != '\0') {
     if (std::string(fault) != "perturb-ktx2" && std::string(fault) != "corrupt-ktx2") {
       *error = std::string("invalid GRC_TEXTURE_ENCODE_FAULT=") + fault +
@@ -254,6 +256,9 @@ bool parse_basis_config(const char *level, const char *min_px, const char *worke
     out->fault_perturb = std::string(fault) == "perturb-ktx2";
     out->fault_corrupt = std::string(fault) == "corrupt-ktx2";
   }
+#else
+  (void)fault;  // release builds read no fault switch (GRC_TEST_SWITCH): always unset
+#endif
   if (drain != nullptr && *drain != '\0') {
     if (std::string(drain) != "0" && std::string(drain) != "1") {
       *error = std::string("invalid GRC_TEXTURE_ENCODE_DRAIN=") + drain + " (expected 0 or 1)";

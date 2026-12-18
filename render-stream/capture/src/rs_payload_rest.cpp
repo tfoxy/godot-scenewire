@@ -1,5 +1,6 @@
 // TDR: payload bodies compressed at rest (rs_payload_rest.h).
 #include "rs_page_allocator.h"
+#include "rs_dev_paths.h"
 #include "rs_payload_rest.h"
 
 #include <algorithm>
@@ -99,12 +100,18 @@ bool parse_rest_fault(const char *value, bool *keep_identity, std::string *error
   if (value == nullptr || value[0] == '\0') {
     return true;
   }
+#if SCENEWIRE_DEV_PATHS
   if (std::strcmp(value, "keep-identity") == 0) {
     *keep_identity = true;
     return true;
   }
   *error = std::string("GRC_AT_REST_FAULT must be keep-identity or unset, got '") + value + "'";
   return false;
+#else
+  // Release builds read no fault switch (GRC_TEST_SWITCH), so `value` is always unset there.
+  (void)error;
+  return true;
+#endif
 }
 
 bool rest_codable(const std::uint8_t *data, std::size_t size) {

@@ -1036,6 +1036,13 @@ void ResourceLog::null_canvas_texture(Line *line) {
 }
 
 void ResourceLog::canvas_texture_create(const TapContext &ctx, std::uint64_t rid, bool omitted) {
+#if !SCENEWIRE_DEV_PATHS
+  // Release builds keep no lines, and a null id (a headless host's CanvasTexture) has no registry
+  // entry to change: return before the lock the render hooks would contend on.
+  if (rid == 0) {
+    return;
+  }
+#endif
   std::lock_guard<std::mutex> lock(mutex_);
   if (!active_) {
     return;
@@ -1076,6 +1083,13 @@ void ResourceLog::canvas_texture_create(const TapContext &ctx, std::uint64_t rid
 void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_t canvas_texture,
                                              std::int32_t channel, std::uint64_t texture,
                                              bool omitted) {
+#if !SCENEWIRE_DEV_PATHS
+  // Release builds keep no lines, and a null id (a headless host's CanvasTexture) has no registry
+  // entry to change: return before the lock the render hooks would contend on.
+  if (canvas_texture == 0) {
+    return;
+  }
+#endif
   std::lock_guard<std::mutex> lock(mutex_);
   if (!active_) {
     return;
@@ -1138,6 +1152,13 @@ void ResourceLog::canvas_texture_set_channel(const TapContext &ctx, std::uint64_
 
 void ResourceLog::canvas_texture_set_filter(const TapContext &ctx, std::uint64_t canvas_texture,
                                             std::int32_t filter, bool omitted) {
+#if !SCENEWIRE_DEV_PATHS
+  // Release builds keep no lines, and a null id (a headless host's CanvasTexture) has no registry
+  // entry to change: return before the lock the render hooks would contend on.
+  if (canvas_texture == 0) {
+    return;
+  }
+#endif
   std::lock_guard<std::mutex> lock(mutex_);
   if (!active_) {
     return;
@@ -1178,6 +1199,13 @@ void ResourceLog::canvas_texture_set_filter(const TapContext &ctx, std::uint64_t
 
 void ResourceLog::canvas_texture_set_repeat(const TapContext &ctx, std::uint64_t canvas_texture,
                                             std::int32_t repeat, bool omitted) {
+#if !SCENEWIRE_DEV_PATHS
+  // Release builds keep no lines, and a null id (a headless host's CanvasTexture) has no registry
+  // entry to change: return before the lock the render hooks would contend on.
+  if (canvas_texture == 0) {
+    return;
+  }
+#endif
   std::lock_guard<std::mutex> lock(mutex_);
   if (!active_) {
     return;

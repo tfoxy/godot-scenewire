@@ -1,4 +1,5 @@
 #include "rs_hints.h"
+#include "rs_dev_paths.h"
 
 #include <algorithm>
 #include <cstring>
@@ -15,6 +16,7 @@ bool parse_sabotage(const char *value, Sabotage *out, std::string *why) {
   if (value == nullptr || value[0] == '\0') {
     return true;
   }
+#if SCENEWIRE_DEV_PATHS
   if (std::strcmp(value, "hint-unknown-hash") == 0) {
     *out = Sabotage::UnknownHash;
   } else if (std::strcmp(value, "hint-early-unhint") == 0) {
@@ -27,6 +29,11 @@ bool parse_sabotage(const char *value, Sabotage *out, std::string *why) {
     return false;
   }
   return true;
+#else
+  // Release builds read no sabotage switch (GRC_TEST_SWITCH), so `value` is always unset there.
+  (void)why;
+  return true;
+#endif
 }
 
 const char *sabotage_name(Sabotage sabotage) {

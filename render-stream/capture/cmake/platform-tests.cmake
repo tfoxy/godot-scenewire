@@ -9,6 +9,8 @@ add_library(grc_platform STATIC ${GRC_PLATFORM_SOURCE})
 if(GRC_WINDOWS)
   target_include_directories(grc_platform PUBLIC src)
   target_compile_definitions(grc_platform PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 PSAPI_VERSION=2)
+  # GRC_PLATFORM_FAULT is a test-only switch: release builds compile it out.
+  target_compile_definitions(grc_platform PRIVATE SCENEWIRE_DEV_PATHS=$<BOOL:${SCENEWIRE_DEV_PATHS}>)
   target_link_libraries(grc_platform PRIVATE grc_warnings PUBLIC ws2_32 bcrypt advapi32)
 else()
   set_target_properties(grc_platform PROPERTIES
@@ -40,12 +42,14 @@ target_link_libraries(rs_platform_paths_test PRIVATE grc_warnings grc_platform)
 if(GRC_WINDOWS)
   target_link_libraries(rs_platform_paths_test PRIVATE grc_static_runtime)
   target_compile_definitions(rs_platform_paths_test PRIVATE GRC_TEST_TMP_DIR="rs_platform_paths_test_tmp")
-  grc_add_test(NAME rs_platform_paths_narrow_path_sabotage
-    COMMAND rs_platform_paths_test --expect-fail non-ascii)
-  set_tests_properties(rs_platform_paths_narrow_path_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=narrow-path)
-  grc_add_test(NAME rs_platform_paths_plain_rename_sabotage
-    COMMAND rs_platform_paths_test --expect-fail replace-twice)
-  set_tests_properties(rs_platform_paths_plain_rename_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=plain-rename)
+  if(SCENEWIRE_DEV_PATHS)
+    grc_add_test(NAME rs_platform_paths_narrow_path_sabotage
+      COMMAND rs_platform_paths_test --expect-fail non-ascii)
+    set_tests_properties(rs_platform_paths_narrow_path_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=narrow-path)
+    grc_add_test(NAME rs_platform_paths_plain_rename_sabotage
+      COMMAND rs_platform_paths_test --expect-fail replace-twice)
+    set_tests_properties(rs_platform_paths_plain_rename_sabotage PROPERTIES ENVIRONMENT GRC_PLATFORM_FAULT=plain-rename)
+  endif()
 else()
   target_compile_definitions(rs_platform_paths_test PRIVATE
     GRC_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/rs_platform_paths_test_tmp")

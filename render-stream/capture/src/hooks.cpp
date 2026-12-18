@@ -800,7 +800,7 @@ std::size_t hooks_mesh_buffers_held() {
 void hooks_set_test_inflight_delay_ms(uint32_t ms, bool materialize, bool admission) {
   g_test_admission_probe = admission && ms != 0;
   g_test_admission_delay_ms.store(admission ? ms : 0, std::memory_order_relaxed);
-  const char *fault = grc::rs::env("GRC_REARM_FAULT");
+  const char *fault = GRC_TEST_SWITCH("GRC_REARM_FAULT");
   g_test_standby_view_off = admission && fault != nullptr && std::strcmp(fault, "standby-view-off") == 0;
   g_test_hot_view_off = admission && fault != nullptr && std::strcmp(fault, "hot-view-off") == 0;
   if (admission) ms = 0;

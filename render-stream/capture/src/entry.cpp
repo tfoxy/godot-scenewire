@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
 // GDExtension entry point and the arming decision.
@@ -375,6 +376,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
   g_rearm.evidence_root = g_state.evidence_dir;
   g_rearm.stream_out = g_stream.path;
   g_rearm.patch_out = g_stream.patch_path;
+#if SCENEWIRE_DEV_PATHS
   g_rearm.fault = env_string("GRC_REARM_FAULT");
   if (!g_rearm.fault.empty()) {
     static const char *kFaults[] = {"keep-served", "keep-listener", "keep-hub", "skip-mirror-reset",
@@ -397,6 +399,7 @@ void initialize(void * /*userdata*/, GDExtensionInitializationLevel level) {
       log_line("init: test inflight delay " + std::to_string(delay) + " ms (off-main texture creates)");
     }
   }
+#endif
   swap_cycle_configure();
 #if SCENEWIRE_DEV_PATHS
   // GRC_VALIDATION_LOG=on|off, per load, default off. The

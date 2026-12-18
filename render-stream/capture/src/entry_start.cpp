@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_texture_preview_producer.h"
 #include "rs_detach_release.h"
 
@@ -323,9 +324,9 @@ void stream_start() {
   if (!prepare_only && !files && g_live.listen.empty()) {
     return;
   }
-  const char *sabotage_kind = grc::rs::env("GRC_SABOTAGE");
-  const char *sabotage_frame = grc::rs::env("GRC_SABOTAGE_FRAME");
-  const char *sabotage_op = grc::rs::env("GRC_SABOTAGE_OP");
+  const char *sabotage_kind = GRC_TEST_SWITCH("GRC_SABOTAGE");
+  const char *sabotage_frame = GRC_TEST_SWITCH("GRC_SABOTAGE_FRAME");
+  const char *sabotage_op = GRC_TEST_SWITCH("GRC_SABOTAGE_OP");
   // G7n: a listener sabotage never reaches the stream's sabotage parser (nor the wire).
   if (is_listener_sabotage(sabotage_kind)) {
     g_live.listener_sabotage = sabotage_kind;
@@ -393,7 +394,7 @@ void stream_start() {
     }
     // G8r: GRC_ADOPT_FAULT needs GRC_ADOPT=arm (rs_adopt.h AdoptFault).
     rs::AdoptFault adopt_fault = rs::AdoptFault::None;
-    if (!rs::parse_adopt_fault(grc::rs::env("GRC_ADOPT_FAULT"), gate8.adopt, &adopt_fault, &error)) {
+    if (!rs::parse_adopt_fault(GRC_TEST_SWITCH("GRC_ADOPT_FAULT"), gate8.adopt, &adopt_fault, &error)) {
       log_line("stream: refused adoption fault (" + error + ")");
       g_stream.status = "refused";
       g_stream.reason = error;
@@ -470,7 +471,7 @@ void stream_start() {
                                 grc::rs::env("GRC_TEXTURE_BASIS_MIN_PX"),
                                 grc::rs::env("GRC_TEXTURE_ENCODE_WORKERS"),
                                 grc::rs::env("GRC_TEXTURE_ENCODE_WAIT_FRAME"),
-                                grc::rs::env("GRC_TEXTURE_ENCODE_FAULT"), &g_stream.basis_config,
+                                GRC_TEST_SWITCH("GRC_TEXTURE_ENCODE_FAULT"), &g_stream.basis_config,
                                 &error, grc::rs::env("GRC_TEXTURE_ENCODE_DRAIN"))) {
       log_line("stream: refused texture delivery policy (" + error + ")");
       g_stream.status = "refused";
@@ -505,7 +506,7 @@ void stream_start() {
     std::string error;
     const bool workers_ok = rs::parse_texture_workers(
         grc::rs::env("GRC_TEXTURE_WORKERS"), grc::rs::env("GRC_TEXTURE_WORKER_MIN_BYTES"),
-        grc::rs::env("GRC_TEXTURE_WORKER_DELAY_MS"), grc::rs::env("GRC_TEXTURE_WORKER_FAULT"), &workers,
+        grc::rs::env("GRC_TEXTURE_WORKER_DELAY_MS"), GRC_TEST_SWITCH("GRC_TEXTURE_WORKER_FAULT"), &workers,
         &error, rs::setting("GRC_TEXTURE_PENDING"));
     if (!workers_ok) {
       log_line("stream: refused texture workers (" + error + ")");
@@ -529,12 +530,14 @@ void stream_start() {
     std::string error;
     rs::RestConfig rest;
     bool rest_ok = parse_http_encoding(grc::rs::env("GRC_HTTP_ENCODING"), &codings, &error) &&
-                   rs::parse_rest_fault(grc::rs::env("GRC_AT_REST_FAULT"), &rest.keep_identity,
+                   rs::parse_rest_fault(GRC_TEST_SWITCH("GRC_AT_REST_FAULT"), &rest.keep_identity,
                                         &error);
+#if SCENEWIRE_DEV_PATHS
     if (rest_ok && rest.keep_identity && codings.empty()) {
       error = "GRC_AT_REST_FAULT=keep-identity needs GRC_HTTP_ENCODING=zstd or gzip";
       rest_ok = false;
     }
+#endif
     if (!rest_ok) {
       log_line("stream: refused at-rest coding (" + error + ")");
       g_stream.status = "refused";
@@ -700,7 +703,7 @@ void stream_start() {
     } else if (!env_positive("GRC_RESOURCE_HINT_BUDGET_BYTES", rs::hints::kDefaultBudgetBytes,
                              &g_hints.budget)) {
       error = "invalid GRC_RESOURCE_HINT_BUDGET_BYTES (a decimal integer >= 1)";
-    } else if (!rs::hints::parse_sabotage(grc::rs::env("GRC_HINT_SABOTAGE"), &g_hints.sabotage,
+    } else if (!rs::hints::parse_sabotage(GRC_TEST_SWITCH("GRC_HINT_SABOTAGE"), &g_hints.sabotage,
                                           &error)) {
       // error names the variable
     } else if (!rs::parse_resource_hints(grc::rs::env("GRC_RESOURCE_HINTS"),
@@ -763,7 +766,9 @@ void stream_start() {
     rs::mirror_instance().set_carry_shader_time(true);
     const rs::ShaderClock &clock = rs::shader_clock();
     log_line(std::string("shader-clock: carried; source=") + rs::shader_clock_source() +
+#if SCENEWIRE_DEV_PATHS
              (clock.tree_delta_fault ? " (GRC_SHADER_CLOCK_FAULT=tree-delta)" : "") +
+#endif
              " rollover=" + std::to_string(clock.rollover) +
              " start_frames_drawn=" + std::to_string(clock.start_drawn) + " ticks=" +
              std::to_string(clock.ticks) + " advanced=" + std::to_string(clock.advanced));
@@ -852,6 +857,7 @@ void stream_start() {
     } else if (!parse_http_encoding(grc::rs::env("GRC_HTTP_ENCODING"), &g_live.http_codings,
                                     &why)) {
       live_ok = false;
+#if SCENEWIRE_DEV_PATHS
     } else if (g_live.listener_sabotage == "corrupt-coded-body" && g_live.http_codings.empty()) {
       live_ok = false;
       why = "sabotage corrupt-coded-body needs GRC_HTTP_ENCODING=zstd or gzip";
@@ -863,10 +869,12 @@ void stream_start() {
       // G7q: the frame the overrun starts at (default 1, from the first send).
       live_ok = false;
       why = "sabotage window-overrun: invalid GRC_SABOTAGE_FRAME (a positive frame)";
+#endif
     } else if (!rs::live_coding::parse_env(rs::setting("GRC_LIVE_CODING"),
                                            &live_config.live_coding, &why)) {
       // W11t: the /11 live coding, default zstd-base.
       live_ok = false;
+#if SCENEWIRE_DEV_PATHS
     } else if (g_live.listener_sabotage == "coding-wrong-prefix" &&
                live_config.live_coding != rs::live_coding::Coding::ZstdBase) {
       live_ok = false;
@@ -880,6 +888,7 @@ void stream_start() {
       live_ok = false;
       why = "sabotage " + g_live.listener_sabotage +
             ": invalid GRC_SABOTAGE_FRAME (a positive frame)";
+#endif
     } else if ((item_meta_configure(), !g_meta.config_ok)) {
       // the operator's grant, empty by default.
       live_ok = false;
@@ -903,7 +912,7 @@ void stream_start() {
                                   ? rs2::Formation::Inline
                                   : rs2::Formation::Thread;
       live_config.formation_wait = false;
-      const char *hc = grc::rs::env("GRC_HC_SABOTAGE");
+      const char *hc = GRC_TEST_SWITCH("GRC_HC_SABOTAGE");
       live_config.reorder_frame = hc != nullptr && std::string(hc) == "reorder" ? 1 : 0;
       log_line(std::string("live: formation ") +
                (live_config.formation == rs2::Formation::Thread ? "thread" : "inline") +
@@ -1399,7 +1408,7 @@ void stream_start() {
     v11.stale_dynamic_frame =
         sabotage.config.kind == rs2::SabotageKind::StaleDynamic ? sabotage.config.frame : 0;
     // HC2 test knob (never declared on the wire): GRC_HC_SABOTAGE=rerecord-stale.
-    const char *hc_sabotage = grc::rs::env("GRC_HC_SABOTAGE");
+    const char *hc_sabotage = GRC_TEST_SWITCH("GRC_HC_SABOTAGE");
     v11.rerecord_stale = hc_sabotage != nullptr && std::string(hc_sabotage) == "rerecord-stale";
     rs::mirror_instance().set_v11(v11);
     hints_start();
@@ -1553,7 +1562,7 @@ void stream_start() {
     g_live.served->set_sibling_submit(sibling_submit);
     // HC4b: the serve-skip sabotage and the serving half of the shadow oracle.
     {
-      const char *hc = grc::rs::env("GRC_HC_SABOTAGE");
+      const char *hc = GRC_TEST_SWITCH("GRC_HC_SABOTAGE");
       g_live.served->set_serve_skip(hc != nullptr && std::string(hc) == "serve-skip");
       const char *shadow = grc::rs::env("GRC_HC_SHADOW");
       g_live.served->set_shadow(shadow != nullptr && std::string(shadow) == "1");

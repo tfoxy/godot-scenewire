@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_adopt.h"
 
 #include <algorithm>
@@ -205,7 +206,7 @@ void apply_adopt_plan(Mirror &mirror, const AdoptPlan &plan, AdoptSabotage sabot
   // item parenting to a surface's world canvas name known objects. A viewport whose parent is not
   // in the plan hangs off the root (or an unknown viewport); those runs start in plan order.
   if (!plan.viewports.empty()) {
-    const char *vs = grc::rs::env("GRC_VIEWPORT_SABOTAGE");
+    const char *vs = GRC_TEST_SWITCH("GRC_VIEWPORT_SABOTAGE");
     const bool reverse = vs != nullptr && std::strcmp(vs, "wrong-order") == 0;
     std::vector<bool> done(plan.viewports.size(), false);
     std::set<std::uint64_t> in_plan, to_adopt;

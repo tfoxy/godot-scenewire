@@ -1,4 +1,5 @@
 #include "rs_texture_worker.h"
+#include "rs_dev_paths.h"
 
 #include "rs_texture_delivery.h"
 
@@ -62,6 +63,7 @@ bool parse_texture_workers(const char *workers, const char *min_bytes, const cha
     }
     config.delay_ms = std::strtoull(delay_ms, nullptr, 10);
   }
+#if SCENEWIRE_DEV_PATHS
   if (fault != nullptr && *fault != '\0') {
     if (std::strcmp(fault, "publish-before-ready") != 0) {
       *error = std::string("invalid GRC_TEXTURE_WORKER_FAULT=") + fault +
@@ -75,6 +77,9 @@ bool parse_texture_workers(const char *workers, const char *min_bytes, const cha
     }
     config.fault_publish_before_ready = true;
   }
+#else
+  (void)fault;  // release builds read no fault switch (GRC_TEST_SWITCH): always unset
+#endif
   if (pending != nullptr && *pending != '\0') {
     if (std::strcmp(pending, "hold") != 0 && std::strcmp(pending, "publish") != 0) {
       *error = std::string("invalid GRC_TEXTURE_PENDING=") + pending + " (expected hold or publish)";

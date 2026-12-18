@@ -616,6 +616,7 @@ fn framing_split_and_coalesced_both_ways_and_drain_before_close() {
 }
 
 #[test]
+#[cfg(feature = "dev-paths")]  // net_fault is a dev-paths switch
 fn sabotage_len_off_by_one_fails_the_framing_check() {
     let h = Harness::start(Opts { extra: vec![("net_fault", "len-off-by-one".into())], ..Default::default() });
     let rt = rt();
@@ -632,6 +633,7 @@ fn sabotage_len_off_by_one_fails_the_framing_check() {
 }
 
 #[test]
+#[cfg(feature = "dev-paths")]  // net_fault is a dev-paths switch
 fn sabotage_no_drain_close_loses_the_last_message() {
     let h = Harness::start(Opts { extra: vec![("net_fault", "no-drain-close".into())], ..Default::default() });
     let rt = rt();
@@ -1006,6 +1008,7 @@ fn send_queue_cap_closes_1008() {
 }
 
 #[test]
+#[cfg(feature = "dev-paths")]  // net_fault is a dev-paths switch
 fn panic_in_send_is_contained() {
     let h = Harness::start(Opts { extra: vec![("net_fault", "panic-send".into())], ..Default::default() });
     let rt = rt();
@@ -1020,6 +1023,7 @@ fn panic_in_send_is_contained() {
 }
 
 #[test]
+#[cfg(feature = "dev-paths")]  // net_fault is a dev-paths switch
 fn panic_in_a_session_task_is_contained() {
     let h = Harness::start(Opts { extra: vec![("net_fault", "panic-session".into())], ..Default::default() });
     let rt = rt();
@@ -2009,6 +2013,7 @@ fn audio_abandoned_take_resets_releases_state_and_returns_stream_credit() {
 }
 
 #[test]
+#[cfg(feature = "dev-paths")]  // net_fault is a dev-paths switch
 fn sabotage_no_take_reset_exhausts_stream_credit() {
     let mut opts = audio_opts();
     opts.extra.push(("net_fault", "no-take-reset".into()));

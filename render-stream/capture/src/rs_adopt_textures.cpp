@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_adopt.h"
 
 #include <algorithm>
@@ -643,7 +644,7 @@ void adopt_texture_locked_out(std::uint64_t rid) {
       // ERR_RENDER_THREAD_GUARD). This attached callback runs on the main thread and
       // capture has no calibrated render-thread submission/callback lifetime path.
       // Keep the synchronous getter here, inside the per-frame adoption budget.
-#ifdef GRC_GL_READBACK_PROBE
+#if defined(GRC_GL_READBACK_PROBE) && SCENEWIRE_DEV_PATHS
       // Probe builds intercept the hazardous RID before entering the engine getter.
       const char *probe_rid = rs::env("GRC_TEST_NON2D_RID");
       if (probe_rid && std::strtoull(probe_rid, nullptr, 10) == rid) {

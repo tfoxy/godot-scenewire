@@ -36,19 +36,27 @@ capture)
 		audio-probe.json audio-commands.jsonl voice-clock-round.json audio-messages.jsonl
 		reader-after-release.json reader-delay-arm- admission-texture-hot.json
 		admission-adopted-code.txt
+		GRC_ADOPT_FAULT GRC_API_FAULT GRC_AT_REST_FAULT GRC_HEADLESS_TEXTURE_RELEASE_FAULT
+		GRC_PLATFORM_FAULT GRC_REARM_FAULT GRC_SHADER_CLOCK_FAULT GRC_STANDBY_FAULT
+		GRC_TEXTURE_ENCODE_FAULT GRC_TEXTURE_WORKER_FAULT
+		GRC_SABOTAGE GRC_SABOTAGE_FRAME GRC_SABOTAGE_OP GRC_CTRES_SABOTAGE GRC_HC_SABOTAGE
+		GRC_HINT_SABOTAGE GRC_ITEM_META_SABOTAGE GRC_VIEWPORT_SABOTAGE
+		GRC_TEST_ALLOW_RD_READBACK GRC_TEST_NON2D_RID GRC_TEST_INFLIGHT_DELAY_MS
+		GRC_TEST_INFLIGHT_SITE GRC_TEST_TRIM_AT_DISARM
+		GRC_AUDIO_TEST_NO_END GRC_AUDIO_TEST_OGG_REMUX_FAIL
 	)
 	;;
 net)
 	required=(live-cert-sha256)
-	retained=(GRC_NET_FAULT)
+	retained=()
 	dev_present=wt-audio.json
-	forbidden=(wt-audio.json GRC_NET_DEBUG_STATS_MS)
+	forbidden=(wt-audio.json GRC_NET_DEBUG_STATS_MS GRC_NET_FAULT)
 	;;
 *) usage ;;
 esac
 
 for marker in "${forbidden[@]}"; do
-	for keep in "${required[@]}" "${retained[@]}"; do
+	for keep in "${required[@]}" ${retained[@]+"${retained[@]}"}; do
 		if [[ $keep = *"$marker"* ]]; then
 			printf 'Forbidden %s marker %q overlaps retained marker %q\n' "$kind" "$marker" "$keep" >&2
 			exit 2

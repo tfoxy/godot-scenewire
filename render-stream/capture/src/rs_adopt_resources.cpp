@@ -1,4 +1,5 @@
 #include "rs_platform.h"
+#include "rs_dev_paths.h"
 #include "rs_adopt.h"
 
 #include <algorithm>
@@ -191,6 +192,7 @@ bool parse_adopt_fault(const char *value, bool adopt, AdoptFault *out, std::stri
   if (text.empty()) {
     return true;
   }
+#if SCENEWIRE_DEV_PATHS
   if (text == "hold-off-skip-republish") {
     *out = AdoptFault::HoldOffSkipRepublish;
   } else if (text == "hold-off") {
@@ -240,6 +242,12 @@ bool parse_adopt_fault(const char *value, bool adopt, AdoptFault *out, std::stri
     return false;
   }
   return true;
+#else
+  // Release builds read no fault switch (GRC_TEST_SWITCH), so `value` is always unset there.
+  (void)adopt;
+  (void)error;
+  return true;
+#endif
 }
 
 const char *adopt_fault_name(AdoptFault f) {
