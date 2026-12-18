@@ -210,9 +210,13 @@ std::shared_ptr<const Batch> Host::pass(const Mirror &mirror, std::uint64_t fram
       ++stats_.rekey_copies;
     } else {
       Identity identity;
+#if SCENEWIRE_DEV_PATHS
       const std::uint64_t r0 = now_ns();
+#endif
       const bool found = item_identity(rid, &identity, w.reentry);
+#if SCENEWIRE_DEV_PATHS
       stats_.resolve_ns += now_ns() - r0;
+#endif
       ++items;
       if (!found) {
         if (w.reentry) {
@@ -306,16 +310,18 @@ std::shared_ptr<const Batch> Host::pass(const Mirror &mirror, std::uint64_t fram
   if (log_ != nullptr && made > 0) {
     std::fflush(log_);
   }
-#endif
   const std::uint64_t ns = now_ns() - t0;
+#endif
   if (!batch->entries.empty() || items > 0) {
     ++stats_.passes;
+    stats_.max_pass_items = std::max<std::uint64_t>(stats_.max_pass_items, made);
+#if SCENEWIRE_DEV_PATHS
     stats_.pass_ns += ns;
     stats_.max_pass_ns = std::max(stats_.max_pass_ns, ns);
-    stats_.max_pass_items = std::max<std::uint64_t>(stats_.max_pass_items, made);
     if (made >= 16 && stats_.bursts.size() < 256) {
       stats_.bursts.push_back({frame, made, ns});
     }
+#endif
   }
   stats_.strings = strings_.size();
   if (batch->entries.empty() && batch->strings.empty() && batch->group_names.empty() &&
@@ -329,9 +335,13 @@ void Host::watch(std::uint64_t rid, std::uint64_t instance_id, std::int32_t filt
   if (watched_slot_.find(rid) != watched_slot_.end()) {
     return;  // a union reset re-resolved it: still watched
   }
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t t0 = now_ns();
+#endif
   const bool connected = filter_watch(instance_id, rid);
+#if SCENEWIRE_DEV_PATHS
   stats_.watch_ns += now_ns() - t0;
+#endif
   stats_.watches += connected ? 1 : 0;
   watched_slot_.emplace(rid, watched_.size());
   watched_.push_back({rid, instance_id, (filter & kHasPointBit) != 0});
@@ -387,7 +397,9 @@ bool Host::restamp(const Mirror &mirror, std::uint64_t rid, std::int32_t value,
 // robin (mouse_behavior_recursive emits nothing).
 void Host::filter_pass(const Mirror &mirror, std::uint64_t frame, Batch *batch) {
   const bool raw = v2_options_.raw_filter;
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t t0 = now_ns();
+#endif
   filter_take_changed(&changed_);
   for (const std::uint64_t rid : changed_) {
     const auto slot = watched_slot_.find(rid);
@@ -403,10 +415,12 @@ void Host::filter_pass(const Mirror &mirror, std::uint64_t frame, Batch *batch) 
     stats_.restamps_signal += restamp(mirror, rid, value, frame, batch) ? 1 : 0;
   }
   stats_.changed += changed_.size();
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t t1 = now_ns();
   if (!changed_.empty()) {
     stats_.changed_ns += t1 - t0;
   }
+#endif
   const std::size_t n = std::min<std::size_t>(v2_options_.sweep, watched_.size());
   if (n == 0) {
     return;
@@ -426,22 +440,28 @@ void Host::filter_pass(const Mirror &mirror, std::uint64_t frame, Batch *batch) 
     stats_.restamps_sweep += restamp(mirror, w.rid, value, frame, batch) ? 1 : 0;
     ++cursor_;
   }
-  const std::uint64_t ns = now_ns() - t1;
   ++stats_.sweep_frames;
   stats_.sweep_reads += read;
+#if SCENEWIRE_DEV_PATHS
+  const std::uint64_t ns = now_ns() - t1;
   stats_.sweep_ns += ns;
   stats_.sweep_max_ns = std::max(stats_.sweep_max_ns, ns);
   if (stats_.sweep_frame_ns.size() < 65536) {
     stats_.sweep_frame_ns.push_back(static_cast<std::uint32_t>(std::min<std::uint64_t>(ns, ~0u)));
   }
+#endif
 }
 
 // ID-D9: the union dropped to nothing (live_close_and_stop, or the last asker left): every
 // connection undone, the queue, the sweep and its cursor cleared.
 void Host::filter_off() {
+#if SCENEWIRE_DEV_PATHS
   const std::uint64_t t0 = now_ns();
+#endif
   stats_.unwatched += filter_unwatch_all(v2_options_.leak_connections);
+#if SCENEWIRE_DEV_PATHS
   stats_.unwatch_ns += now_ns() - t0;
+#endif
   ++stats_.unwatch_calls;
   stats_.watched_after_off = filter_watch_count();
   watched_.clear();
@@ -451,6 +471,7 @@ void Host::filter_off() {
   v2_filter_ = false;
 }
 
+#if SCENEWIRE_DEV_PATHS
 std::string Host::stats_json() const {
   const HostStats &s = stats_;
   std::string out = "{\n";
@@ -520,6 +541,8 @@ std::string Host::stats_json() const {
   out += "]\n}\n";
   return out;
 }
+
+#endif
 
 }  // namespace item_meta
 }  // namespace rs

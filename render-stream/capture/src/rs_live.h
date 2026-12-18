@@ -696,11 +696,13 @@ class Hub {
   void close_open(std::uint64_t frame);
 
   std::vector<ConnectionSummary> summaries() const;
+#if SCENEWIRE_DEV_PATHS
   // render-stream-live-summary/1: {"schema", "connections":[...]} (pretty-printed).
   // `resources`, when given, is written as the summary's `resources` object (G2c2: the host's
   // serving totals, entry.cpp). `publication` (G6r) is always written: {"mode", "target_fps"}
   // from the hub's own LiveConfig (evidence form; not itself a wire field until G6b).
   std::string summary_json(const ServingSummary *resources = nullptr) const;
+#endif
   std::size_t connections() const { return conns_.size(); }
 
 #if SCENEWIRE_DEV_PATHS

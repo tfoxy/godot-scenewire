@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
+
+#if SCENEWIRE_DEV_PATHS
 #include <iomanip>
 #include <locale>
 #include <sstream>
-#include <thread>
 
 #include "report.h"
+#endif
 
 namespace grc::rs {
 namespace {
@@ -16,11 +19,13 @@ void note_last(std::atomic<std::uint64_t> &last, std::uint64_t now) {
   while (old < now && !last.compare_exchange_weak(old, now, std::memory_order_relaxed)) {}
 }
 std::uint64_t size_of(const PayloadPtr &bytes) { return bytes ? bytes->size() : 0; }
+#if SCENEWIRE_DEV_PATHS
 std::string quoted(const std::string &text) {
   auto result = JsonWriter().string(text).take();
   result.pop_back();
   return result;
 }
+#endif
 }  // namespace
 
 const char *warm_source_name(WarmSource source) {
@@ -103,6 +108,7 @@ bool warm_balanced(const WarmStats &s) {
       s.queued == s.served + s.discarded_stale + s.discarded_freed + s.discarded_superseded +
           s.dropped_unreferenced + (s.final ? 0 : s.held_entries);
 }
+#if SCENEWIRE_DEV_PATHS
 std::string warm_json(const WarmStats &s) {
   std::ostringstream j;
   j.imbue(std::locale::classic());
@@ -185,4 +191,5 @@ std::string warm_json(const WarmStats &s) {
   j << "}\n";
   return j.str();
 }
+#endif
 }  // namespace grc::rs

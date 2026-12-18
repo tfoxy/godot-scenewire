@@ -5,7 +5,9 @@
 #include <cstring>
 #include <string_view>
 
+#if SCENEWIRE_DEV_PATHS
 #include "report.h"
+#endif
 #include "rs_json_lite.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_payload.h"
@@ -24,6 +26,7 @@ bool nonnegative_int(const json_lite::JValue *v, std::int64_t *out) {
   const auto result = std::from_chars(v->text.data(), v->text.data() + v->text.size(), *out);
   return result.ec == std::errc{} && result.ptr == v->text.data() + v->text.size();
 }
+#if SCENEWIRE_DEV_PATHS
 void count(JsonWriter &j, const char *key, std::uint64_t value) {
   j.key(key).unsigned_integer(value);
 }
@@ -34,6 +37,7 @@ void shape_json(JsonWriter &j, const Shape &shape) {
   j.field("width", shape.width).field("height", shape.height).field("mipmaps", shape.mipmaps);
   j.object_end();
 }
+#endif
 }  // namespace
 
 const char *reload_refusal_name(ReloadRefusal refusal) {
@@ -47,6 +51,7 @@ const char *reload_refusal_name(ReloadRefusal refusal) {
   }
   return "reload-failed";
 }
+#if SCENEWIRE_DEV_PATHS
 const char *reload_cause_name(ReloadCause cause) {
   switch (cause) {
     case ReloadCause::Released: return "released";
@@ -55,6 +60,7 @@ const char *reload_cause_name(ReloadCause cause) {
   }
   return "released";
 }
+#endif
 bool reload_path_valid(const std::string &utf8) {
   return !utf8.empty() && utf8.find("::") == std::string::npos;
 }
@@ -109,6 +115,7 @@ std::int64_t vram_data_bytes(int format, int w, int h, bool mipmaps) {
   const char *name = image_format_name(format);
   return name ? block_data_bytes(name, w, h, mipmaps) : -1;
 }
+#if SCENEWIRE_DEV_PATHS
 std::string reload_json(const ReloadStats &s, const std::vector<ReloadEntry> &entries,
                          std::size_t dropped_entries) {
   JsonWriter j;
@@ -184,5 +191,6 @@ std::string htr_restore_json(const HtrRestoreStats &s) {
   j.field_or_null("skipped", s.skipped).object_end();
   return j.take();
 }
+#endif
 }  // namespace rs
 }  // namespace grc

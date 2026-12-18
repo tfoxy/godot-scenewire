@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "rs_captured.h"
+#include "rs_dev_paths.h"
 #include "rs_texture_worker.h"
 
 namespace grc::rs {
@@ -112,7 +113,9 @@ struct WarmStats {
   std::uint64_t warm_cache_bytes = 0, warm_queue_us = 0, warm_work_us = 0, reload_us = 0, census_us = 0;
 };
 bool warm_balanced(const WarmStats &stats);
+#if SCENEWIRE_DEV_PATHS
 std::string warm_json(const WarmStats &stats);
+#endif
 
 }  // namespace grc::rs
 #endif  // GRC_RS_WARM_H

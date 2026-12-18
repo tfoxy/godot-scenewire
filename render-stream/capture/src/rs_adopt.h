@@ -85,6 +85,7 @@
 #ifndef GRC_RS_ADOPT_H
 #define GRC_RS_ADOPT_H
 
+#include "rs_dev_paths.h"
 #include "rs_warm.h"
 #include "rs_refusal.h"
 
@@ -476,7 +477,9 @@ bool adopt_warm_alive(std::uint64_t rid);
 WarmStats adopt_warm_stats();
 void adopt_warm_cancel();
 WarmStats adopt_warm_finish();
+#if SCENEWIRE_DEV_PATHS
 std::string adopt_warm_json(std::uint64_t arm_index, std::uint64_t frame);
+#endif
 std::size_t adopt_warm_entries_held();
 std::uint64_t adopt_warm_cache_bytes();
 ReloadStats adopt_reload_finish();
@@ -487,7 +490,9 @@ HtrRestoreStats adopt_htr_restore(AdoptFault fault, bool root_finalized = false)
 struct EvictDrainResult { std::size_t examined = 0, released = 0; std::uint64_t us = 0; };
 EvictDrainResult adopt_evict_drain(std::size_t max, std::uint64_t frame);
 std::size_t adopt_reload_sources_held();
+#if SCENEWIRE_DEV_PATHS
 std::string adopt_reload_json(std::uint64_t arm_index, std::uint64_t frame);
+#endif
 // LS3: after adopt_resources_end at a disarm, frees what the arm left: the refused map, the
 // census, the off-main queue, the emitter waits, the material residuals, the walk's lists and
 // (with no tag acquire holding it) the node map. Returns the entries it freed.

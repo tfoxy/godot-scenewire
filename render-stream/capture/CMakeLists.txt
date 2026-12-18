@@ -775,13 +775,19 @@ grc_add_test(NAME rs_gate8_policy COMMAND rs_gate8_policy_test)
 
 # ID3: item_meta v2's pure half -- the v2 names, grant bits, columns and
 # re-stamped rows -- beside TAG1's /13 rows.
-add_executable(rs_item_meta_test test/rs_item_meta_test.cpp test/rs_item_meta_host_test.cpp
-  src/rs_item_meta.cpp src/rs_item_meta_host.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
-  src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp
-  src/rs2_diff.cpp src/rs2_codec.cpp)
-target_include_directories(rs_item_meta_test PRIVATE src)
-target_link_libraries(rs_item_meta_test PRIVATE grc_warnings grc_codecs Threads::Threads)
+function(grc_item_meta_test target dev_paths)
+  add_executable(${target} test/rs_item_meta_test.cpp test/rs_item_meta_host_test.cpp
+    src/rs_item_meta.cpp src/rs_item_meta_host.cpp ${GRC_MIRROR_SOURCES} src/rs_texture_delivery.cpp
+    src/rs_shader_payload.cpp src/rs_texture_payload.cpp src/rs_mesh_payload.cpp src/rs_sha256.cpp
+    src/rs2_diff.cpp src/rs2_codec.cpp)
+  target_compile_definitions(${target} PRIVATE SCENEWIRE_DEV_PATHS=${dev_paths})
+  target_include_directories(${target} PRIVATE src)
+  target_link_libraries(${target} PRIVATE grc_warnings grc_codecs Threads::Threads)
+endfunction()
+grc_item_meta_test(rs_item_meta_test 1)
+grc_item_meta_test(rs_item_meta_no_dev_paths_test 0)
 grc_add_test(NAME rs_item_meta COMMAND rs_item_meta_test)
+grc_add_test(NAME rs_item_meta_no_dev_paths COMMAND rs_item_meta_no_dev_paths_test)
 # Linux-only: Python source-tree checks run on the build host.
 if(NOT GRC_WINDOWS)
 grc_add_test(NAME rs_item_meta_reentry_source

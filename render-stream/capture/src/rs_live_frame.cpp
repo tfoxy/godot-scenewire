@@ -505,6 +505,7 @@ std::vector<ConnectionSummary> Hub::summaries() const {
   return out;
 }
 
+#if SCENEWIRE_DEV_PATHS
 namespace {
 
 void write_latency(JsonWriter *json, const std::string &name, const LatencyStats &stats) {
@@ -523,6 +524,7 @@ void write_latency(JsonWriter *json, const std::string &name, const LatencyStats
 }
 
 }  // namespace
+#endif
 
 namespace {
 
@@ -561,6 +563,7 @@ std::vector<const rs::PayloadMap *> Hub::held_payloads() const {
   return out;
 }
 
+#if SCENEWIRE_DEV_PATHS
 std::string Hub::summary_json(const ServingSummary *resources) const {
   JsonWriter json;
   json.object_begin();
@@ -797,6 +800,8 @@ std::string Hub::summary_json(const ServingSummary *resources) const {
   json.object_end();
   return json.take();
 }
+
+#endif
 
 }  // namespace rs2
 }  // namespace grc

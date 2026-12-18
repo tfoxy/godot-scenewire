@@ -26,7 +26,7 @@ capture)
 		GRC_AUDIO_TEST_BENCH_VALIDATE
 		result.json calibration-check.json fingerprint.json registry.json
 		counters.json perf.json perf-timeline.jsonl live.json live-carriers.json
-		live-tracks.json live-audio.json live-summary.json item-meta.json root.json
+		live-tracks.json live-audio.json live-summary.json item-meta.json v2_sweep_p95_ns root.json
 		reload.json warm.json refusals.json canvas-texture-resolver.json at-rest.json
 		disarm.json texture-cache.json teardown.json headless-texture-release.json
 		canvas-texture-shim.json hold.json evict.json capture-api.json armed.marker

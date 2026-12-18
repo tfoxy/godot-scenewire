@@ -1,8 +1,11 @@
 // Exercise the real host and mirror with engine identity/watch calls replaced by test doubles.
+#include <chrono>
 #include <cstdio>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "rs_dev_paths.h"
 #include "rs_item_meta_host.h"
 #include "rs_mirror.h"
 
@@ -14,6 +17,7 @@ std::unordered_set<std::uint64_t> entered;
 std::unordered_set<std::uint64_t> detached;
 std::unordered_set<std::uint64_t> watches;
 std::vector<std::uint64_t> changed;
+bool slow_engine = false;
 int failures = 0;
 int checks = 0;
 void expect(bool ok, const char *what) {
@@ -44,7 +48,7 @@ Request request() {
   r.meta_keys = {"rs_pick"};
   return r;
 }
-void setup(Mirror &m, Host &h) {
+void setup(Mirror &m, Host &h, std::uint32_t sweep = 0) {
   identities.clear();
   entered.clear();
   detached.clear();
@@ -56,9 +60,103 @@ void setup(Mirror &m, Host &h) {
   m.snapshot(1, 1);
   h.configure(1000000, false);
   Host::V2Options options;
-  options.sweep = 0;
+  options.sweep = sweep;
   h.configure_v2(options);
   h.set_union(request(), 1);
+}
+
+void engine_delay() {
+  if (slow_engine) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+}
+
+void add_control(Mirror &m, std::uint64_t rid) {
+  m.canvas_item_create(rid, 1);
+  m.set_parent(rid, 2, 1);
+  Identity i = identity();
+  i.node_id = i.instance_id = rid;
+  identities.emplace(rid, std::move(i));
+}
+
+void test_dev_path_timing() {
+  Mirror m;
+  Host h;
+  constexpr std::uint64_t count = 16;
+  setup(m, h, count);
+  h.configure(5'000'000, false);
+  identities[100] = identity();
+  for (std::uint64_t rid = 101; rid < 100 + count; ++rid) {
+    add_control(m, rid);
+  }
+  m.snapshot(2, 2);
+  slow_engine = true;
+  auto b = h.pass(m, 2);
+  const HostStats &s = h.stats();
+  expect(b && b->entries.size() == count && s.resolved == count &&
+             s.watches == count && watches.size() == count,
+         "one pass resolves and watches 16 Controls");
+
+  identities.at(100).mouse_filter = 1;
+  identities.at(101).mouse_filter = 2;
+  changed.push_back(100);
+  b = h.pass(m, 3);
+  expect(b && b->entries.size() == 2 && b->entries[0].stamp == 3 &&
+             b->entries[0].mouse_filter == 1 && b->entries[1].stamp == 3 &&
+             b->entries[1].mouse_filter == 2 && s.restamps_signal == 1 &&
+             s.restamps_sweep == 1 && s.sweep_reads == count,
+         "queued signal and sweep both publish updated rows");
+
+  identities.erase(102);
+  changed.push_back(102);
+  h.pass(m, 4);
+  expect(s.gone == 1 && watches.count(102) == 0 && watches.size() == count - 1,
+         "a gone Control is unwatched");
+  h.set_union(Request(), 5);
+  slow_engine = false;
+  expect(s.unwatch_calls == 1 && s.unwatched == count - 1 &&
+             s.watched_after_off == 0 && watches.empty(),
+         "disconnect clears remaining watches");
+
+#if SCENEWIRE_DEV_PATHS
+  expect(s.resolve_ns > 0 && s.pass_ns > 0 && s.max_pass_ns > 0,
+         "ON records identity and pass timings");
+  expect(s.watch_ns > 0 && s.unwatch_ns > 0 && s.changed_ns > 0,
+         "ON records watch, unwatch and changed-queue timings");
+  expect(s.sweep_ns > 0 && s.sweep_max_ns > 0 && s.sweep_frame_ns.size() == 2 &&
+             s.sweep_frame_ns.front() > 0,
+         "ON records sweep timings and samples");
+  expect(s.bursts.size() == 1 && s.bursts.front().items == count && s.bursts.front().ns > 0,
+         "ON records the 16-row burst");
+#else
+  expect(s.resolve_ns == 0 && s.pass_ns == 0 && s.max_pass_ns == 0,
+         "OFF skips identity and pass timings");
+  expect(s.watch_ns == 0 && s.unwatch_ns == 0 && s.changed_ns == 0,
+         "OFF skips watch, unwatch and changed-queue timings");
+  expect(s.sweep_ns == 0 && s.sweep_max_ns == 0 && s.sweep_frame_ns.empty(),
+         "OFF skips sweep timings and samples");
+  expect(s.bursts.empty(), "OFF skips burst collection");
+#endif
+}
+
+void test_elapsed_budget() {
+  Mirror m;
+  Host h;
+  setup(m, h);
+  identities[100] = identity();
+  add_control(m, 101);
+  m.snapshot(2, 2);
+  // A positive budget forces pass() to check elapsed time after the slow identity read.
+  h.configure(1'000, false);
+  slow_engine = true;
+  auto b = h.pass(m, 2);
+  expect(b && b->entries.size() == 1 && h.stats().budget_stops == 1,
+         "a slow identity read exhausts the positive frame budget");
+  b = h.pass(m, 3);
+  slow_engine = false;
+  expect(b && b->entries.size() == 1 && h.stats().resolved == 2,
+         "the next pass resolves the remaining item");
+  h.set_union(Request(), 4);
 }
 }  // namespace
 
@@ -73,16 +171,21 @@ void tag_take_entered(std::unordered_set<std::uint64_t> *out) {
   out->swap(entered);
 }
 bool item_identity(std::uint64_t rid, Identity *out, bool reentry) {
+  engine_delay();
   if (reentry && detached.count(rid) != 0) return false;
   auto it = identities.find(rid);
   if (it == identities.end()) return false;
   *out = it->second;
   return true;
 }
-bool filter_watch(std::uint64_t id, std::uint64_t) { return watches.insert(id).second; }
+bool filter_watch(std::uint64_t id, std::uint64_t) {
+  engine_delay();
+  return watches.insert(id).second;
+}
 void filter_forget(std::uint64_t id) { watches.erase(id); }
 void filter_take_changed(std::vector<std::uint64_t> *out) { out->swap(changed); changed.clear(); }
 bool filter_read(std::uint64_t id, bool, bool, std::int32_t *value, bool *has_point) {
+  engine_delay();
   for (const auto &row : identities) {
     if (row.second.node_id == id) {
       *value = row.second.mouse_filter;
@@ -92,7 +195,12 @@ bool filter_read(std::uint64_t id, bool, bool, std::int32_t *value, bool *has_po
   }
   return false;
 }
-std::size_t filter_unwatch_all(bool) { auto n = watches.size(); watches.clear(); return n; }
+std::size_t filter_unwatch_all(bool) {
+  engine_delay();
+  const auto n = watches.size();
+  watches.clear();
+  return n;
+}
 std::size_t filter_watch_count() { return watches.size(); }
 }  // namespace grc::rs
 
@@ -234,6 +342,8 @@ int item_meta_host_tests() {
                h.stats().reentry_rows == 2, "budget remainder resumes on the following pass");
     h.set_union(Request(), 5);
   }
+  test_dev_path_timing();
+  test_elapsed_budget();
   std::printf("host: %d checks, %d failure(s)\n", checks, failures);
   return failures;
 }

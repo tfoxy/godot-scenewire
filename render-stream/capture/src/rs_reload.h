@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "rs_dev_paths.h"
 #include "rs_registry.h"
 
 namespace grc {
@@ -24,7 +25,9 @@ enum class ReloadRefusal {
 };
 const char *reload_refusal_name(ReloadRefusal refusal);
 enum class ReloadCause { Released, Evicted, Residual };
+#if SCENEWIRE_DEV_PATHS
 const char *reload_cause_name(ReloadCause cause);
+#endif
 
 bool reload_path_valid(const std::string &utf8);
 bool evicted_signature(const Shape &dummy, const RegistryTextureFacts &record);
@@ -80,16 +83,20 @@ struct ReloadEntry {
   bool adopted = false;
 };
 constexpr std::size_t kReloadEntryCap = 4096;
+#if SCENEWIRE_DEV_PATHS
 // Counts are complete; only entries are capped. Empty optional texts are written as null.
 std::string reload_json(const ReloadStats &stats, const std::vector<ReloadEntry> &entries,
                          std::size_t dropped_entries);
+#endif
 
 struct HtrRestoreStats {
   std::uint64_t candidates = 0, restored = 0, unavailable = 0, mismatch = 0;
   std::uint64_t not_placeholder = 0, skipped_fault = 0, skipped_shutdown = 0;
   std::string skipped;
 };
+#if SCENEWIRE_DEV_PATHS
 std::string htr_restore_json(const HtrRestoreStats &stats);
+#endif
 
 }  // namespace rs
 }  // namespace grc

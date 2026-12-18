@@ -589,6 +589,7 @@ WarmStats adopt_warm_stats() {
   warm_snapshot_locked();
   return g_warm_stats;
 }
+#if SCENEWIRE_DEV_PATHS
 std::string adopt_warm_json(std::uint64_t arm_index, std::uint64_t frame) {
   std::lock_guard<std::mutex> lock(g_res_mutex);
   g_warm_stats.arm_index = arm_index;
@@ -596,6 +597,7 @@ std::string adopt_warm_json(std::uint64_t arm_index, std::uint64_t frame) {
   warm_snapshot_locked();
   return warm_json(g_warm_stats);
 }
+#endif
 std::size_t adopt_warm_entries_held() {
   std::lock_guard<std::mutex> lock(g_res_mutex);
   return g_warm.size();
@@ -908,12 +910,14 @@ std::size_t adopt_reload_sources_held() {
   return g_reload_sources.size();
 }
 
+#if SCENEWIRE_DEV_PATHS
 std::string adopt_reload_json(std::uint64_t arm_index, std::uint64_t frame) {
   std::lock_guard<std::mutex> lock(g_res_mutex);
   g_reload_stats.arm_index = arm_index;
   g_reload_stats.frame = frame;
   return reload_json(g_reload_stats, g_reload_entries, g_reload_entries_dropped);
 }
+#endif
 
 void node_map_disconnect();  // G8m, below
 

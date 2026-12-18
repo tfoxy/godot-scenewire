@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "rs_adopt.h"
+#include "rs_dev_paths.h"
 #include "rs_item_meta.h"
 
 namespace grc {
@@ -125,7 +126,9 @@ class Host {
   // added nothing.
   std::shared_ptr<const Batch> pass(const Mirror &mirror, std::uint64_t frame);
   const HostStats &stats() const { return stats_; }
+#if SCENEWIRE_DEV_PATHS
   std::string stats_json() const;
+#endif
 
  private:
   struct Work {
