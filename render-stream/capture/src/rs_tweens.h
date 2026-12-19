@@ -39,6 +39,7 @@ struct Pose {
 };
 // Empty reason means published; "pending-item" supplies API context for a tracked unpublished item.
 using Resolve = std::function<std::string(std::uint64_t, Pose *)>;
+using ItemPresent = std::function<bool(std::uint32_t)>;
 // Copied from the mirror on the Godot main thread. No engine objects cross into encoding.
 struct Material {
   std::uint32_t id = 0, shader = 0;
@@ -105,7 +106,7 @@ class Host {
   void announce_frame(std::uint64_t t_us);
   // Main-thread snapshot: finalizes omitted start times and reads current components once.
   Frame snapshot(std::uint64_t t_us, const Resolve &resolve,
-             const ResolveMaterial &materials = {});
+             const ResolveMaterial &materials = {}, const ItemPresent &present = {});
   // Called only when a transaction using this snapshot is actually selected for sending.
   Record take(std::uint32_t connection, const Frame &frame);
   void sent(const Record &record);
@@ -152,6 +153,7 @@ class Host {
   std::vector<Live> publication_;
   std::map<std::int64_t, Live> live_;
   std::map<std::uint32_t, Viewer> viewers_;
+  std::map<Target, Pose> last_pose_;
 };
 std::vector<std::uint8_t> encode(const Record &record, std::uint64_t seq,
                                 std::uint64_t frame, std::uint64_t t_us);

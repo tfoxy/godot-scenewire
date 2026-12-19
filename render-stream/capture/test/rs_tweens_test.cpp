@@ -242,6 +242,173 @@ void run() {
   check(record.poses.size()==1 && record.poses[0].f[6]==17 && record.poses[0].f[7]==23,
     "Control pivot components survive snapshot");
   h.reset();
+  // A target freed after a held snapshot was taken must still be posed in that snapshot:
+  // its transaction still holds the item, so the receiver still owns the live tween.
+  h.grant(1); pose.kind=Kind::Node2D; pose.item=7;
+  h.begin(begin(11),850000,resolve);
+  check(h.take(1,h.snapshot(850000,resolve)).poses.size()==1,"begin delivered with its pose");
+  const auto held=h.snapshot(860000,resolve);
+  resolution="unresolved-object";
+  const auto gone=h.snapshot(870000,resolve);
+  check(drop(h,"target-gone")==1,"freed live target counted once");
+  h.snapshot(875000,resolve);
+  check(drop(h,"target-gone")==1,"repeated snapshot of freed target does not count another drop");
+  record=h.take(1,held);
+  check(record.poses.size()==1 && record.poses[0].item==7,
+    "held snapshot taken before the target was freed still carries its pose");
+  record=h.take(1,gone);
+  check(record.empty(),"snapshot after the free carries no pose and no cancel");
+  resolution.clear();
+  check(h.take(1,h.snapshot(880000,resolve)).empty(),"freed target retired from later records");
+  // A begin not yet sent when its target is freed: delivered with a snapshot taken before the free, and
+  // neither sent nor cancelled in a snapshot taken after it.
+  h.grant(1); pose.item=7;
+  h.begin(begin(12),900000,resolve);
+  const auto held2=h.snapshot(900000,resolve);
+  resolution="unresolved-object";
+  const auto gone2=h.snapshot(910000,resolve);
+  record=h.take(1,held2);
+  check(record.events.size()==1 && !record.events[0].cancel && record.poses.size()==1,
+    "unsent begin delivered with a held snapshot taken before the free");
+  check(h.take(1,gone2).empty(),"no pose after the free of a just-delivered target");
+  resolution.clear();
+  h.begin(begin(13),920000,resolve); h.cancel(13,925000);
+  resolution="unresolved-object";
+  check(h.take(1,h.snapshot(930000,resolve)).empty(),
+    "unsent begin of a freed target sends neither begin nor cancel");
+  resolution.clear();
+  h.reset();
+  // Transient resolution failures keep the last successfully sampled pose and the live binding.
+  const ItemPresent present7=[](std::uint32_t id) { return id==7; };
+  h.grant(1); pose.f[0]=11;
+  h.begin(begin(14),940000,resolve);
+  record=h.take(1,h.snapshot(940000,resolve,{},present7));
+  check(record.events.size()==1 && !record.events[0].cancel && record.poses.size()==1 && record.poses[0].f[0]==11,
+    "transient failure case starts with a delivered begin and pose");
+  pose.f[0]=99;
+  resolution="invalid-record";
+  record=h.take(1,h.snapshot(945000,resolve,{},present7));
+  check(record.events.empty() && record.poses.size()==1 && record.poses[0].f[0]==11,
+    "transient failure retains last good pose without a cancel");
+  check(drop(h,"stale-pose")==1 && h.stats().begins_dropped==0,"stale pose counted without dropping the begin");
+  resolution.clear();
+  pose.f[0]=22;
+  record=h.take(1,h.snapshot(950000,resolve,{},present7));
+  check(record.events.empty() && record.poses.size()==1 && record.poses[0].f[0]==22,
+    "recovered snapshot resumes fresh poses without events");
+  pose.item=8; pose.f[0]=99;
+  record=h.take(1,h.snapshot(951000,resolve,{},present7));
+  check(record.events.empty() && record.poses.size()==1 && record.poses[0].item==7 && record.poses[0].f[0]==22 &&
+    drop(h,"stale-pose")==2 && h.stats().begins_dropped==0,"item mismatch uses updated last good pose");
+  pose.item=7;
+  h.cancel(14,952000);
+  h.take(1,h.snapshot(953000,resolve));
+  h.snapshot(954000,resolve);
+  h.begin(begin(18),955000,resolve);
+  resolution="invalid-record";
+  check(h.take(1,h.snapshot(956000,resolve)).empty() && drop(h,"stale-pose")==2,
+    "last pose is discarded after the target is no longer known");
+  resolution.clear();
+  h.reset();
+  // A begin suppressed because its first taken snapshot had no pose was never delivered to that
+  // viewer: it owes that viewer neither later poses nor a cancel.
+  const ItemPresent none=[](std::uint32_t) { return false; };
+  for (int variant=0; variant<3; ++variant) {
+    h.grant(1); h.grant(2); pose.item=7;
+    h.begin(begin(20),960000,resolve);
+    resolution="invalid-record";
+    record=h.take(1,h.snapshot(961000,resolve,{},present7));
+    check(record.empty() && drop(h,"unposed")==1,"unposed first snapshot suppresses the begin");
+    if (variant<2) h.cancel(20,962000);
+    resolution=variant==0 ? "unresolved-object" : "";
+    const auto next=h.snapshot(963000,resolve,{},variant==0 ? none : present7);
+    record=h.take(1,next);
+    check(record.empty(),variant==0 ? "suppressed begin: cancel then free sends nothing" :
+      variant==1 ? "suppressed begin: cancel while present sends nothing" :
+      "suppressed begin: recovery sends no orphan pose");
+    if (variant==2) {
+      record=h.take(2,next);
+      check(record.events.size()==1 && !record.events[0].cancel && record.poses.size()==1,
+        "a viewer that skipped the unposed snapshot still gets begin and pose on recovery");
+      check(h.take(1,h.snapshot(964000,resolve,{},present7)).empty(),
+        "suppressed begin stays orphan-free on later snapshots");
+    }
+    resolution.clear();
+    h.reset();
+  }
+  // A full-claim replacement can be delivered with the last good pose during a resolution failure.
+  h.grant(1); pose.f[0]=33;
+  h.begin(begin(15),970000,resolve);
+  record=h.take(1,h.snapshot(970000,resolve));
+  check(record.events.size()==1 && !record.events[0].cancel && record.events[0].id==15 && record.poses.size()==1,
+    "replacement case starts with a delivered begin and pose");
+  h.begin(begin(16),975000,resolve);
+  pose.f[0]=99;
+  resolution="invalid-record";
+  record=h.take(1,h.snapshot(980000,resolve));
+  check(record.events.size()==1 && !record.events[0].cancel && record.events[0].id==16 &&
+    record.poses.size()==1 && record.poses[0].f[0]==33,"unsent replacement is delivered with last good pose and no cancel");
+  resolution.clear();
+  h.reset();
+  // A transient failure and later ID reuse must not discard the pose of a held picture.
+  h.grant(1); pose.f[0]=44;
+  h.begin(begin(1),1000000,resolve);
+  record=h.take(1,h.snapshot(1000000,resolve));
+  check(record.events.size()==1 && !record.events[0].cancel && record.poses.size()==1,"ID reuse case starts with delivered tween");
+  pose.f[0]=45;
+  const auto held3=h.snapshot(1010000,resolve);
+  resolution="invalid-record";
+  h.snapshot(1020000,resolve);
+  resolution.clear();
+  pose.f[0]=46;
+  h.snapshot(1030000,resolve);
+  h.cancel(1,1040000);
+  h.begin(begin(1),1050000,resolve);
+  record=h.take(1,held3);
+  check(record.events.empty() && record.poses.size()==1 && record.poses[0].f[0]==45,
+    "held snapshot retains its pose across transient failure and delivered ID reuse");
+  record=h.take(1,h.snapshot(1060000,resolve));
+  check(record.events.size()==2 && record.events[0].cancel && !record.events[1].cancel && record.poses.size()==1,
+    "reused ID events wait for the newer snapshot");
+  h.reset();
+  // With no successfully sampled pose, an unsent begin can wait for a recovered snapshot.
+  h.grant(1);
+  h.begin(begin(17),1070000,resolve);
+  resolution="invalid-record";
+  const auto unposed=h.snapshot(1080000,resolve,{},present7);
+  check(unposed.poses.empty(),"first snapshot failure without last pose has no pose");
+  check(drop(h,"stale-pose")==0 && drop(h,"unposed")==1 && drop(h,"target-gone")==0,
+    "first snapshot failure of present item counts unposed without retirement");
+  resolution.clear();
+  record=h.take(1,h.snapshot(1090000,resolve,{},present7));
+  check(record.events.size()==1 && !record.events[0].cancel && record.poses.size()==1,
+    "unsent begin survives an unposed snapshot and is delivered on recovery");
+  record=h.take(1,h.snapshot(1100000,resolve,{},present7));
+  check(record.events.empty() && record.poses.size()==1,"recovered begin keeps receiving poses");
+  h.reset();
+  // A live object can lose or change its stream item while a snapshot is held.
+  for (const char *reason : {"pending-item",""}) for (bool take_held : {true,false}) {
+    h.grant(1); pose.item=1;
+    bool published=true;
+    const ItemPresent present=[&](std::uint32_t id) { return published && id==1; };
+    h.begin(begin(19),1110000,resolve);
+    const auto before=h.snapshot(1110000,resolve,{},present);
+    published=false;
+    resolution=reason;
+    if (resolution.empty()) pose.item=2;
+    const auto after=h.snapshot(1120000,resolve,{},present);
+    check(drop(h,"target-gone")==1 && drop(h,"stale-pose")==0,
+      "absent stream item retires the begin despite a live object");
+    if (take_held) {
+      record=h.take(1,before);
+      check(record.events.size()==1 && !record.events[0].cancel && record.events[0].item==1 &&
+        record.poses.size()==1 && record.poses[0].item==1,"held snapshot still delivers begin and pose for absent item");
+    }
+    check(h.take(1,after).empty(),"newer snapshot sends neither begin nor pose for absent stream item");
+    resolution.clear();
+    h.reset();
+  }
+  pose.item=7;
   // Reject malformed producer input before touching engine objects or accepting any step.
   h.grant(1);
   const auto invalid_record = [&](Value value) {

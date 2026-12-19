@@ -210,7 +210,7 @@ void Host::grant(std::uint32_t connection, rs2::ProtocolVersion) {
 void Host::leave(std::uint32_t connection) {
   viewers_.erase(connection);
   for (auto &p : publication_) if (p.eligible) p.eligible->erase(connection);
-  if (!on()) { live_.clear(); publication_.clear(); }
+  if (!on()) { live_.clear(); publication_.clear(); last_pose_.clear(); }
   else release_unobserved_materials();
 }
 void Host::resync(std::uint32_t connection) {
@@ -409,7 +409,11 @@ void Host::accept(Live live, std::uint64_t now_us) {
       return !p.event.cancel && p.event.order > event.order;
     });
     v.pending.insert(next,std::move(pending));
-    known[event.id] = {live.object,event.end_us,live.announced_us,event.order,live.claims,false};
+    // A reused node ID can still owe poses to held snapshots from its earlier announcement.
+    const auto previous = known.find(event.id);
+    const auto announced_us = !is_material && previous != known.end()
+        ? std::min(previous->second.announced_us,live.announced_us) : live.announced_us;
+    known[event.id] = {live.object,event.end_us,announced_us,event.order,live.claims,false};
   }
   add(stats_.begins_accepted); add(stats_.steps_accepted,event.steps.size());
   if (is_material) { add(stats_.material_begins_accepted); add(stats_.material_steps_accepted,event.steps.size()); }
@@ -530,7 +534,8 @@ void Host::announce_frame(std::uint64_t t_us) {
     if (live.claims.empty()) it = live_.erase(it); else ++it;
   }
 }
-Frame Host::snapshot(std::uint64_t t_us, const Resolve &resolve, const ResolveMaterial &materials) {
+Frame Host::snapshot(std::uint64_t t_us, const Resolve &resolve, const ResolveMaterial &materials,
+                     const ItemPresent &present) {
   Frame frame; frame.t_us = t_us;
   if (!on()) return frame;
   auto publication = std::move(publication_);
@@ -571,21 +576,39 @@ Frame Host::snapshot(std::uint64_t t_us, const Resolve &resolve, const ResolveMa
     }
     Pose pose;
     const auto reason = resolve(object.second, &pose);
-    if (reason.empty() && pose.item == object.first.second) frame.poses.emplace(pose.item,pose);
-    else {
+    const auto previous = last_pose_.find(object.first);
+    if (reason.empty() && pose.item == object.first.second) {
+      frame.poses.emplace(pose.item,pose);
+      last_pose_[object.first] = pose;
+      continue;
+    }
+    const bool absent = present ? !present(object.first.second) : reason == "unresolved-object";
+    if (absent) {
+      last_pose_.erase(object.first);
       for (auto it = live_.begin(); it != live_.end();) {
         if (target(it->second.event) == object.first) {
           drop("begin","target-gone"); it = live_.erase(it);
         } else ++it;
       }
+      // The item left this snapshot's state, so the receiver drops its bindings.
+      // Held snapshots taken before the removal still carry their poses.
       for (auto &v : viewers_) {
-        auto &pending = v.second.pending;
-        pending.erase(std::remove_if(pending.begin(),pending.end(),[&](const Pending &p) {
-          return !p.event.cancel && target(p.event) == object.first;
-        }),pending.end());
-        v.second.known.erase(object.first);
+        auto item = v.second.known.find(object.first);
+        if (item == v.second.known.end()) continue;
+        for (auto &known : item->second) {
+          known.second.end_us = std::min(known.second.end_us,t_us);
+          known.second.retired = true;
+        }
       }
+    } else if (previous != last_pose_.end()) {
+      frame.poses.emplace(object.first.second,previous->second);
+      add(stats_.drops_by_reason["stale-pose"]);
+    } else {
+      add(stats_.drops_by_reason["unposed"]);
     }
+  }
+  for (auto previous = last_pose_.begin(); previous != last_pose_.end();) {
+    if (!objects.count(previous->first)) previous = last_pose_.erase(previous); else ++previous;
   }
   expire(t_us);
   return frame;
@@ -702,6 +725,16 @@ Record Host::take(std::uint32_t connection, const Frame &frame) {
   auto it = pending.begin();
   while (it != pending.end() && it->announced_us <= frame.t_us && !it->implicit_start) {
     Event event = it->event;
+    if (!event.cancel && !event.material && !frame.poses.count(event.item)) {
+      // Never delivered to this viewer: it owes this generation no poses and no cancel.
+      event.steps.clear();
+      const auto item = v.known.find(target(event));
+      if (item != v.known.end()) {
+        const auto known = item->second.find(event.id);
+        if (known != item->second.end() && known->second.order == event.order) item->second.erase(known);
+        if (item->second.empty()) v.known.erase(item);
+      }
+    }
     if (!event.cancel && event.steps.empty()) v.suppressed.insert(event.order);
     if (event.cancel) {
       if (!v.suppressed.erase(event.order)) record.events.push_back(std::move(event));

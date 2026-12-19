@@ -459,7 +459,8 @@ void stream_publish(uint64_t frame) {
   uint64_t snapshot_ns = monotonic_ns() - t0;
   if (g_live.hub && g_live.hub->tweens().on()) {
     snapshot.tweens = std::make_shared<const rs::tweens::Frame>(
-        g_live.hub->tweens().snapshot(rs::tweens::ticks_usec(),rs::tweens::resolve_node,rs::tweens::resolve_material));
+        g_live.hub->tweens().snapshot(rs::tweens::ticks_usec(),rs::tweens::resolve_node,rs::tweens::resolve_material,
+                                     [&snapshot](std::uint32_t id) { return snapshot.state.items.find(id) != nullptr; }));
   }
   if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
     snapshot.flipbook_time_us = snapshot.tweens ? snapshot.tweens->t_us : rs::tweens::ticks_usec();
