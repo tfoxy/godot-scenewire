@@ -110,6 +110,8 @@ void Hub::release_closed(Conn &c) {
     --preview_viewers_;
     ++preview_demand_epoch_;
     c.preview_demand_base.reset();
+    c.preview_hint_table = nullptr;
+    c.preview_hints.clear();
   }
   if (c.meta_grant != nullptr) {
     ++item_meta_version_;  // TAG1: the union may shrink to nothing

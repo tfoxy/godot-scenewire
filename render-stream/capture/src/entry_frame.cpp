@@ -382,7 +382,8 @@ void stream_publish(uint64_t frame) {
         [](rs::PreviewSource &s) { return rs::mirror_instance().preview_current(s.id, s.rid, s.version, s.hash, &s.version); },
         [](const rs::PreviewKey &k, const rs::TexturePreview &p) {
           return g_live.hub->offer_preview(k.hash, k.region, p.width, p.height, p.rgba, k.size);
-        }, &g_live.hub->preview_counters(), [](const std::string &line) { log_line(line); });
+        }, &g_live.hub->preview_counters(), [](const std::string &line) { log_line(line); },
+        g_live.hub->preview_publication_epoch());
   }
   // G8ku (D6): start the lazy encodes this frame's state admits and attach the finished ones,
   // before the epoch is read, so an attached variant is this callback's mutation. Under

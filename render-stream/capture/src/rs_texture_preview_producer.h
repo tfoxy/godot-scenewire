@@ -22,7 +22,7 @@ class TexturePreviewProducer {
   ~TexturePreviewProducer();
   void service_previews(std::uint64_t frame, std::uint64_t epoch,
       const std::function<const PreviewDemand &()> &demand, const Current &current,
-      const Offer &offer, PreviewCounters *counters, const Log &log = {});
+      const Offer &offer, PreviewCounters *counters, const Log &log = {}, std::uint64_t publication_epoch = 0);
   void discard_queued();
   void stop();
   bool started() const { return started_; }
@@ -40,7 +40,9 @@ class TexturePreviewProducer {
   TextureWorkerPool pool_{"grc-prev"};
   bool started_ = false;
   bool publication_deferred_ = false;
+  bool retry_on_publication_ = false;
   std::uint64_t epoch_ = 0;
+  std::uint64_t publication_epoch_ = 0;
   std::map<PreviewKey, TexturePreview> cache_;
   // A failed source is terminal until its identity changes or its hash leaves demand.
   using SourceIdentity = std::tuple<std::uint32_t, std::uint64_t, std::uint64_t>;

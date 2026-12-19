@@ -154,6 +154,8 @@ struct Hub::Conn {
   std::set<PreviewKey> previews_pending;
   std::set<std::string> preview_names;
   std::shared_ptr<const rs::Captured> preview_demand_base;
+  const rs::hints::Table *preview_hint_table = nullptr;
+  std::map<std::string, std::optional<std::uint64_t>> preview_hints;
   std::map<std::string, std::uint64_t> preview_first_frame;
   Session session;
   std::uint64_t next_seq = 1;

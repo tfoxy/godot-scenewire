@@ -612,9 +612,11 @@ class Hub {
   bool offer_preview(const std::string &hash, PreviewRegion region, std::uint32_t width, std::uint32_t height,
                      const std::vector<std::uint8_t> &rgba, std::uint32_t granted_size = 0);
   using PreviewCounters = rs::PreviewCounters;
-  // Read only, main-thread demand from already published connection state. The epoch changes
-  // on publication, grant, departure, and outbox handoff; ungranted callbacks cost one branch.
+  // Read only, main-thread demand from already published connection state. The demand epoch
+  // changes with preview inputs, grants, departures and outbox handoffs. The publication epoch
+  // advances on new bases so the producer can retry temporarily unavailable sources.
   std::uint64_t preview_demand_epoch() const { return preview_demand_epoch_; }
+  std::uint64_t preview_publication_epoch() const { return preview_publication_epoch_; }
   const rs::PreviewDemand &preview_demand();
   PreviewCounters &preview_counters() { return preview_counters_; }
   bool has_viewer() const;
@@ -734,6 +736,7 @@ class Hub {
                             std::uint64_t t_ns, std::uint64_t frame, bool preflight = false);
 
  private:
+  friend struct PreviewDemandTestAccess;
   enum class State : std::uint8_t { AwaitHello, Streaming, Closed };
   struct Conn;
 
@@ -848,9 +851,13 @@ class Hub {
   bool predict_stale_done_ = false;  // W13b: predict-stale acted (once per host)
   // the job's hint and unhint records, after its transaction (or alone).
   void form_hints(Job &job);
-  void queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
-  void form_previews(Job &job);
   using PreviewKey = rs::PreviewKey;
+  void queue_previews(Conn &c, std::uint64_t frame, std::uint64_t now_ns);
+  bool refresh_preview_hints(Conn &c);
+  bool preview_inputs_changed(const Conn &c) const;
+  // Number of held regions, or no value if this connection cannot request the key.
+  std::optional<std::size_t> preview_held_regions(const Conn &c, const PreviewKey &key) const;
+  void form_previews(Job &job);
   // Size selects the granted producer result; wire width/height may be smaller.
   struct PreviewValue {
     std::uint32_t width = 0, height = 0;
@@ -862,6 +869,7 @@ class Hub {
   PreviewCounters preview_counters_;
   std::size_t preview_viewers_ = 0;
   std::uint64_t preview_demand_epoch_ = 0, preview_demand_cached_epoch_ = ~std::uint64_t(0);
+  std::uint64_t preview_publication_epoch_ = 0;
   rs::PreviewDemand preview_demand_;
   const rs::hints::Table *hints_ = nullptr;
   rs::hints::Sabotage hint_sabotage_ = rs::hints::Sabotage::None;

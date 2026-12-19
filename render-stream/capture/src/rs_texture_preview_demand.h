@@ -27,6 +27,7 @@ struct PreviewDemand {
   std::set<std::string> retained;
 };
 struct PreviewCounters {
+  std::uint64_t demand_rebuilds = 0;
   std::uint64_t computed = 0, cache_hits = 0, records_sent = 0, bytes_sent = 0, stale_dropped = 0;
   std::vector<std::uint64_t> compute_us;
 };

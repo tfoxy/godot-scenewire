@@ -16,6 +16,7 @@ struct Fixture {
   std::vector<std::pair<PreviewKey, TexturePreview>> offered;
   std::vector<std::string> logs;
   bool valid = true;
+  bool accepts_offer = true;
   std::set<std::uint32_t> stale_ids;
   unsigned queries = 0, submissions = 0;
   PreviewSource source;
@@ -40,11 +41,13 @@ struct Fixture {
     demand.requests[PreviewKey{source.hash, std::array<std::uint32_t,4>{x,y,w,h}, n}].push_back(source);
   }
   TexturePreviewProducer::Submit submit() { return [this](std::function<void()> f) { ++submissions; queue.push_back(std::move(f)); return true; }; }
-  void service(TexturePreviewProducer &p, std::uint64_t frame, std::uint64_t epoch) {
+  void service(TexturePreviewProducer &p, std::uint64_t frame, std::uint64_t epoch, std::uint64_t publication = 0) {
     p.service_previews(frame, epoch, [this]() -> const PreviewDemand & { ++queries; return demand; },
         [this](PreviewSource &s) { return valid && !stale_ids.count(s.id) && s.version == source.version && s.hash == source.hash; },
-        [this](const PreviewKey &k, const TexturePreview &v) { offered.emplace_back(k,v); return true; },
-        &counters, [this](const std::string &line) { logs.push_back(line); });
+        [this](const PreviewKey &k, const TexturePreview &v) {
+          if (!accepts_offer) return false;
+          offered.emplace_back(k,v); return true;
+        }, &counters, [this](const std::string &line) { logs.push_back(line); }, publication);
   }
   void complete() { auto jobs = std::move(queue); queue.clear(); for (auto &j : jobs) j(); }
 };
@@ -65,6 +68,27 @@ void publication_frame() {
   EXPECT(p.started() && f.queue.size() == 1);
   f.complete(); f.service(p, 12, 1);
   EXPECT(f.offered.size() == 1);
+}
+void publication_retry() {
+  Fixture f; f.page(32); f.valid = false;
+  TexturePreviewProducer p(nullptr, f.submit());
+  f.service(p, 11, 1, 1);
+  EXPECT(f.queries == 1 && f.queue.empty());
+  f.valid = true;
+  f.service(p, 12, 1, 1);
+  EXPECT(f.queries == 1 && f.queue.empty());
+  f.service(p, 13, 1, 2);
+  EXPECT(f.queries == 2 && f.queue.size() == 1);
+  f.service(p, 14, 1, 3);
+  EXPECT(f.queries == 2 && f.queue.size() == 1);
+  f.complete(); f.accepts_offer = false;
+  f.service(p, 15, 1, 3);
+  EXPECT(f.queries == 3 && f.offered.empty() && p.cached() == 1);
+  f.accepts_offer = true;
+  f.service(p, 16, 1, 3);
+  EXPECT(f.queries == 3 && f.offered.empty());
+  f.service(p, 17, 1, 4);
+  EXPECT(f.queries == 4 && f.offered.size() == 1 && f.counters.cache_hits == 1);
 }
 void batching_and_cache(TextureCache *cache) {
   Fixture f; f.page(16); f.page(64); f.region(125,93,3,3);
@@ -225,7 +249,7 @@ int main() {
   std::filesystem::remove_all(dir);
   TextureCache cache; std::string error;
   EXPECT(cache.open({dir.string(), 0}, &error));
-  ungranted(); publication_frame(); mapping(); batching_and_cache(&cache); warm(&cache); per_key_geometry(); per_key_stale(); stale(); unsupported_format(); failed_source(); pool();
+  ungranted(); publication_frame(); publication_retry(); mapping(); batching_and_cache(&cache); warm(&cache); per_key_geometry(); per_key_stale(); stale(); unsupported_format(); failed_source(); pool();
   cache.close(); std::filesystem::remove_all(dir);
   std::printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;
