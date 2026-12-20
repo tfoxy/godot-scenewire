@@ -16,6 +16,7 @@ struct Variant {
 using Dict = std::map<std::string, Variant>;
 using Array = std::vector<Variant>;
 GDExtensionClassMethodInfo begin_method{}, flipbook_begin{}, flipbook_cancel{};
+GDExtensionClassMethodInfo mark_input_applied{};
 bool vector3_bound = false, vector4_bound = false;
 const char *name(const void *p) { return *static_cast<const char *const *>(p); }
 void destroy(void *) {}
@@ -63,6 +64,7 @@ GDExtensionInterfaceFunctionPtr proc(const char *symbol) {
     if (!std::strcmp(name(m->name), "tween_begin")) begin_method = *m;
     if (!std::strcmp(name(m->name), "flipbook_begin")) flipbook_begin = *m;
     if (!std::strcmp(name(m->name), "flipbook_cancel")) flipbook_cancel = *m;
+    if (!std::strcmp(name(m->name), "mark_input_applied")) mark_input_applied = *m;
   });
   BIND("classdb_register_extension_class_signal", [](void *, const void *, const void *, const GDExtensionPropertyInfo *, GDExtensionInt) {});
   BIND("classdb_unregister_extension_class", [](void *, const void *) {});
@@ -140,7 +142,15 @@ int main() {
   std::optional<std::int64_t> stopped;
   unsigned book_calls = 0;
   std::string why;
-  check(capture::gd_capture_register({}, false, &why,
+  capture::Value::Object report;
+  unsigned reports = 0;
+  const auto invoke = [&](const std::string &method, const capture::Value::Object &info) {
+    check(method == "mark_input_applied", "input report dispatched to mark_input_applied");
+    report = info;
+    ++reports;
+    return capture::Value{};
+  };
+  check(capture::gd_capture_register(invoke, false, &why,
     [&](const std::string &method, const tweens::Value &v) { check(method == "tween_begin", "begin method dispatched"); decoded = v; },
     [&] { return enabled; }, [&](const std::optional<flipbooks::Request> &value) {
       book = value;
@@ -218,6 +228,51 @@ int main() {
     const void *cancel_args[]{&id};
     flipbook_cancel.ptrcall_func(flipbook_cancel.method_userdata, nullptr, cancel_args, nullptr);
     check(stopped == id, "flip-book cancel ptrcall preserves the signed id");
+  }
+  const auto &mark = mark_input_applied;
+  check(mark.call_func && mark.ptrcall_func, "mark_input_applied bound for call and ptrcall");
+  if (mark.call_func && mark.ptrcall_func) {
+    const char *stream = "0123456789abcdef0123456789abcdef";
+    const double run = 1.0, seq = 3.0;
+    GDExtensionBool verified = true;
+    const Dict info{{"stream_id", {GDEXTENSION_VARIANT_TYPE_STRING, stream}},
+                    {"run", {GDEXTENSION_VARIANT_TYPE_FLOAT, &run}},
+                    {"seq", {GDEXTENSION_VARIANT_TYPE_FLOAT, &seq}},
+                    {"verified", {GDEXTENSION_VARIANT_TYPE_BOOL, &verified}}};
+    const Variant dict{GDEXTENSION_VARIANT_TYPE_DICTIONARY, &info};
+    const void *args[]{&dict, &dict};
+    const void *native_args[]{&info};
+    Variant result;
+    GDExtensionCallError error{};
+    const auto matches = [&] {
+      const auto *id = std::get_if<std::string>(&report["stream_id"].data);
+      const auto *r = std::get_if<double>(&report["run"].data);
+      const auto *s = std::get_if<double>(&report["seq"].data);
+      const auto *flag = std::get_if<bool>(&report["verified"].data);
+      return id && *id == stream && r && *r == run && s && *s == seq && flag && *flag == bool(verified);
+    };
+    for (bool value : {true, false}) {
+      verified = value;
+      const unsigned before = reports;
+      mark.call_func(mark.method_userdata, nullptr, args, 1, &result, &error);
+      check(error.error == GDEXTENSION_CALL_OK && reports == before + 1 && matches(),
+            value ? "call preserves float IDs and true" : "call preserves float IDs and false");
+      report.clear();
+      mark.ptrcall_func(mark.method_userdata, nullptr, native_args, nullptr);
+      check(reports == before + 2 && matches(),
+            value ? "ptrcall preserves float IDs and true" : "ptrcall preserves float IDs and false");
+    }
+    mark.call_func(mark.method_userdata, nullptr, nullptr, 0, &result, &error);
+    check(error.error == GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS && error.expected == 1,
+          "mark_input_applied requires an argument");
+    mark.call_func(mark.method_userdata, nullptr, args, 2, &result, &error);
+    check(error.error == GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS && error.expected == 1,
+          "mark_input_applied rejects extra arguments");
+    const void *bad_args[]{&info.at("seq")};
+    mark.call_func(mark.method_userdata, nullptr, bad_args, 1, &result, &error);
+    check(error.error == GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT && error.argument == 0 &&
+          error.expected == GDEXTENSION_VARIANT_TYPE_DICTIONARY && reports == 4,
+          "mark_input_applied requires a Dictionary and never dispatches invalid calls");
   }
   capture::gd_capture_unregister();
   std::printf("rs_tweens_gd: %d checks, %d failures\n", checks, failures);

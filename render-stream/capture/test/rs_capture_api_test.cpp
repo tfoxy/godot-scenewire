@@ -2,6 +2,9 @@
 #include "rs_hook_admission.h"
 
 #include <atomic>
+#include <cstdint>
+#include <string>
+#include <utility>
 #include <cstdio>
 #include <thread>
 
@@ -504,7 +507,51 @@ void test_teardown() {
   }
 }
 }
+// render-stream.md "Input echo": mark_input_applied's Dictionary, input-echo-vectors.json `applied`.
+void test_input_applied() {
+  const std::string id = "0123456789abcdef0123456789abcdef";
+  const Value::Object applied{{"stream_id", id}, {"run", std::int64_t(1)}, {"seq", std::int64_t(3)},
+                              {"verified", true}};
+  const auto parsed = parse_input_applied(applied);
+  check(parsed && parsed->stream_id == id && parsed->run == 1 && parsed->seq == 3 && parsed->verified,
+        "input applied vector parses");
+  Value::Object plain = applied;
+  plain["verified"] = false;
+  plain["extra"] = std::string("ignored");
+  const auto delivery = parse_input_applied(plain);
+  check(delivery && !delivery->verified && delivery->seq == 3, "plain delivery parses and extra keys are ignored");
+  Value::Object floats = applied;
+  floats["run"] = 2.0;
+  floats["seq"] = 9007199254740991.0;
+  const auto from_json = parse_input_applied(floats);
+  check(from_json && from_json->run == 2 && from_json->seq == 9007199254740991ULL,
+        "integral floats from a script's JSON parse as tag integers");
+  floats["verified"] = false;
+  const auto unverified = parse_input_applied(floats);
+  check(unverified && unverified->stream_id == id && unverified->run == 2 &&
+            unverified->seq == 9007199254740991ULL && !unverified->verified,
+        "unverified delivery preserves the stream and both integral float IDs");
+  const std::pair<const char *, Value> bad[] = {
+      {"run", std::int64_t(0)},          {"seq", std::int64_t(0)},
+      {"seq", std::int64_t(-1)},         {"seq", std::int64_t(9007199254740992LL)},
+      {"seq", 1.5},                      {"run", 9007199254740992.0},
+      {"run", std::string("1")},         {"verified", std::int64_t(1)},
+      {"stream_id", std::string(32, 'A')}, {"stream_id", std::string(31, 'a')},
+      {"stream_id", std::int64_t(1)},
+  };
+  for (const auto &entry : bad) {
+    Value::Object broken = applied;
+    broken[entry.first] = entry.second;
+    check(!parse_input_applied(broken), "a malformed input applied report is refused");
+  }
+  for (const char *key : {"stream_id", "run", "seq", "verified"}) {
+    Value::Object missing = applied;
+    missing.erase(key);
+    check(!parse_input_applied(missing), "an input applied report without a required key is refused");
+  }
+}
 int main() {
+  test_input_applied();
   test_presentation();
   test_env_disarm();
   test_refusals();

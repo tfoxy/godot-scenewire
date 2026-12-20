@@ -428,6 +428,9 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
   } else if (type->text == "error") {
     message.type = ControlType::Error;
     keys = {"type", "reason", "detail"};
+  } else if (type->text == "input_echo") {
+    message.type = ControlType::InputEcho;
+    keys = {"type", "stream_id", "run"};
   } else {
     return fail("unknown type \"" + type->text + "\"");
   }
@@ -623,6 +626,17 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
     case ControlType::Error:
       if (!str("reason", &message.reason) || !str("detail", &message.detail)) {
         return false;
+      }
+      break;
+    case ControlType::InputEcho:
+      if (!str("stream_id", &message.stream_id) || !num("run", &message.run)) {
+        return false;
+      }
+      if (find("run")->is_object || find("run")->preview_grant) {
+        return fail("\"run\" must be an integer");
+      }
+      if (!is_lower_hex(message.stream_id, 32)) {
+        return fail("stream_id is not 32 lowercase hex");
       }
       break;
   }

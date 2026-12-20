@@ -2,6 +2,7 @@
 
 #include "rs_platform.h"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <utility>
@@ -327,6 +328,49 @@ void TeardownThread::run(std::function<void()> fn, bool inline_on_main) {
   }
 }
 void TeardownThread::join() { if (thread_.joinable()) thread_.join(); }
+namespace {
+// A tag integer: 1..2^53 - 1, as an int or an integral float (a script's JSON numbers).
+bool tag_integer(const Value &value, std::uint64_t *out) {
+  constexpr std::uint64_t kMax = 9007199254740991ULL;
+  if (const auto *i = std::get_if<std::int64_t>(&value.data)) {
+    if (*i < 1 || static_cast<std::uint64_t>(*i) > kMax) return false;
+    *out = static_cast<std::uint64_t>(*i);
+    return true;
+  }
+  if (const auto *d = std::get_if<double>(&value.data)) {
+    // NaN fails both comparisons; the range check precedes the conversion.
+    if (!(*d >= 1.0 && *d <= static_cast<double>(kMax))) return false;
+    const auto n = static_cast<std::uint64_t>(*d);
+    if (static_cast<double>(n) != *d) return false;
+    *out = n;
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
+std::optional<InputApplied> parse_input_applied(const Value::Object &info) {
+  InputApplied out;
+  const auto stream = info.find("stream_id");
+  const auto run = info.find("run");
+  const auto seq = info.find("seq");
+  const auto verified = info.find("verified");
+  if (stream == info.end() || run == info.end() || seq == info.end() || verified == info.end()) {
+    return std::nullopt;
+  }
+  const auto *id = std::get_if<std::string>(&stream->second.data);
+  const auto *flag = std::get_if<bool>(&verified->second.data);
+  if (id == nullptr || flag == nullptr || id->size() != 32 ||
+      !std::all_of(id->begin(), id->end(),
+                   [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) ||
+      !tag_integer(run->second, &out.run) || !tag_integer(seq->second, &out.seq)) {
+    return std::nullopt;
+  }
+  out.stream_id = *id;
+  out.verified = *flag;
+  return out;
+}
+
 Value::Object teardown_join_info(const TeardownThread &thread, bool pending,
                                 bool encoders_pending) {
   return {{"ran", thread.ran}, {"on_main", thread.on_main},

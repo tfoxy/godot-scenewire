@@ -130,6 +130,22 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
     if (c.state == State::Closed) {
       continue;
     }
+    if (c.echo != nullptr) {
+      expire_input_echo(c, now_ns);
+      if (!c.echo->ready_sent) {
+        // render-stream.md "Input echo": one ready record per activated run, consuming no
+        // credit, ahead of anything else this callback sends the connection.
+        Job &job = batch_job(c);
+        if (!job.has_tx) {
+          job.frame = frame;
+          job.now_ns = now_ns;
+          job.max_message_bytes = c.s.max_message_bytes;
+        }
+        job.echo_ready = std::make_shared<const std::vector<std::uint8_t>>(
+            encode_input_echo_ready(c.s.stream_id, c.echo->run));
+        c.echo->ready_sent = true;
+      }
+    }
     // A held snapshot may predate this viewer's grant. Wait for its original capture
     // timestamp before sending either a granted session or any associated transaction.
     if (snapshot != nullptr &&

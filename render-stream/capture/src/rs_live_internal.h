@@ -138,6 +138,27 @@ class Line {
 
 using namespace rs_live_impl;
 
+// render-stream.md "Input echo": one connection's active positive run. Allocated by the run
+// control and freed by run 0, close or session replacement; it holds only the client's integers
+// and the host's own times, never input contents.
+struct Hub::InputEcho {
+  std::uint64_t run = 0;
+  bool ready_sent = false;  // the run's one ready record is queued
+  struct Entry {
+    std::uint64_t seq = 0;
+    bool verified = false;
+    // The newest frame callback when the game delivered the tag: only a snapshot captured at a
+    // later frame can show it, so a held or stale target never gains it.
+    std::uint64_t after_frame = 0;
+    std::uint64_t marked_ns = 0;
+    // The first sent transaction whose echo record carried it (0: none yet). An applied or
+    // submitted acknowledgement at or past it drops the tag; until then every eligible
+    // transaction repeats it.
+    std::uint64_t carried_seq = 0;
+  };
+  std::deque<Entry> entries;  // delivery order, at most kInputEchoMaxIds
+};
+
 struct Hub::Conn {
   std::uint32_t id = 0;
   ConnectionSummary s;
@@ -149,6 +170,8 @@ struct Hub::Conn {
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;
   bool input_echo = false;
+  std::unique_ptr<InputEcho> echo;  // null: no active run (nothing allocated)
+  std::uint64_t echo_last_run = 0;  // the newest positive run; repeating it never re-activates
   std::optional<PreviewGrant> loading_previews;
   std::uint64_t flipbook_grant_epoch = 0;
   std::map<std::string, std::set<PreviewRegion>> previews_sent;
@@ -369,6 +392,8 @@ struct Hub::Job {
   TxMeta meta;
   rs::tweens::Record tweens;
   std::vector<rs::flipbooks::Event> flipbooks;
+  // render-stream.md "Input echo": this viewer's record, first in the associated sequence.
+  std::optional<InputEchoRecord> echo;
   bool full = false;
   std::shared_ptr<const rs::Captured> tx_base;  // null for a full transaction
   // TAG1: the connection's grant (null: no records), and the identities the main thread resolved
@@ -378,6 +403,9 @@ struct Hub::Job {
   // hint and unhint records, sent after the transaction (or alone).
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> hints;
   std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> previews;
+  // render-stream.md "Input echo": the run's ready record, sent first, outside the transaction's
+  // associated record sequence (null: none this callback).
+  std::shared_ptr<const std::vector<std::uint8_t>> echo_ready;
   bool send = true;      // false: drop-message (formed, tapped, never sent)
   bool reorder = false;  // HC5 sabotage: the transaction goes out before its records
   // The frame line (log_frame), written when the job completes.

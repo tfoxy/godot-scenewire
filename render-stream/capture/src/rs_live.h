@@ -178,7 +178,7 @@ namespace rs2 {
 enum class AckStage : std::uint8_t { Received, Applied, Submitted };
 const char *to_wire(AckStage stage);
 
-enum class ControlType : std::uint8_t { Hello, Ack, Resync, Error };
+enum class ControlType : std::uint8_t { Hello, Ack, Resync, Error, InputEcho };
 
 // One parsed control message (render-stream.md "Control and credit" and "Hello"). Only the
 // fields for its `type` are meaningful.
@@ -218,9 +218,11 @@ struct ControlMessage {
   bool client_flipbooks = false;
   bool has_item_meta = false;
   rs::item_meta::Request item_meta;
-  // ack, resync
+  // ack, resync, input_echo
   std::string stream_id;
   std::uint64_t seq = 0;
+  // input_echo: the viewer's echo run, 0 to stop (render-stream.md "Input echo")
+  std::uint64_t run = 0;
   // ack
   AckStage stage = AckStage::Received;
   std::uint64_t t_us = 0;
@@ -632,6 +634,25 @@ class Hub {
   // (empty: nobody, so the capture resolves nothing), and a counter that moves whenever it may
   // have changed, so the frame callback's check is one compare.
   std::uint64_t item_meta_version() const { return item_meta_version_; }
+
+  // render-stream.md "Input echo". The game's input path reports one delivered tag. The host
+  // keeps it only for the open, granted connection whose stream ID and active positive run
+  // match; anything else is ignored. A connection retains at most kInputEchoMaxIds tags
+  // (the oldest goes first) for at most kInputEchoRetainNs of `now_ns`, the steady clock of
+  // on_frame. Main thread only. It reads only main-thread state, so it never waits for the
+  // formation thread.
+  static constexpr std::size_t kInputEchoMaxIds = 64;
+  static constexpr std::uint64_t kInputEchoRetainNs = 5000000000ULL;
+  void mark_input_applied(const std::string &stream_id, std::uint64_t run, std::uint64_t seq,
+                          bool verified, std::uint64_t now_ns);
+  // A connection's echo state, by transport connection id (allocated only for a positive run).
+  struct InputEchoView {
+    bool allocated = false;
+    std::uint64_t run = 0;
+    std::size_t ids = 0;
+    bool ready_sent = false;
+  };
+  InputEchoView input_echo_view(std::uint32_t conn_id) const;
   rs::item_meta::Request item_meta_union() const;
   // The frame's identities, handed to the formation side with the callback's first job.
   void item_meta_batch(std::shared_ptr<const rs::item_meta::Batch> batch) {
@@ -740,8 +761,12 @@ class Hub {
   friend struct PreviewDemandTestAccess;
   enum class State : std::uint8_t { AwaitHello, Streaming, Closed };
   struct Conn;
+  struct InputEcho;  // a connection's echo run and tag table (render-stream.md "Input echo")
 
   Conn *find(std::uint32_t conn_id);
+  void handle_input_echo(Conn &c, const ControlMessage &message, const LiveEvent &event,
+                         std::uint64_t frame);
+  void expire_input_echo(Conn &c, std::uint64_t now_ns);
   void handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame);
   void protocol_error(Conn &c, const std::string &detail, std::uint64_t frame, std::uint64_t t_ns);
   // G7n: error `reason` with `detail`, logged, then close `code` with `reason` as its reason.

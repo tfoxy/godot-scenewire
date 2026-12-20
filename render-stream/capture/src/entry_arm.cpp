@@ -1529,6 +1529,17 @@ namespace entry_impl {
 
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options) {
   if (method == "prepare_texture") return api_prepare_texture(options);
+  if (method == "mark_input_applied") {
+    // render-stream.md "Input echo": the game's main-thread report of one delivered tag. The
+    // hub ignores tags of no active viewer run; a malformed report does nothing.
+    if (std::this_thread::get_id() == g_api_main && g_state.armed && g_live.hub) {
+      if (const auto applied = cap::parse_input_applied(options)) {
+        g_live.hub->mark_input_applied(applied->stream_id, applied->run, applied->seq,
+                                       applied->verified, monotonic_ns());
+      }
+    }
+    return cap::Value(std::int64_t(0));
+  }
 #if SCENEWIRE_DEV_PATHS
   if (method == "state" && std::this_thread::get_id() == g_api_main) test_memory_snapshot();
 #endif

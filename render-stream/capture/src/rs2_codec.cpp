@@ -1832,6 +1832,44 @@ std::vector<std::uint8_t> encode_resource_unhint(const std::string &hash) {
   return assemble_record(m, {});
 }
 
+std::vector<std::uint8_t> encode_input_echo_ready(const std::string &stream_id, std::uint64_t run) {
+  std::string m;
+  m += "{\"type\":\"input_echo_ready\",\"stream_id\":";
+  append_json_string(m, stream_id);
+  m += ",\"run\":";
+  append_json_int(m, run);
+  m += ",";
+  append_blocks_descriptor(m, {});
+  m += "}";
+  return assemble_record(m, {});
+}
+
+std::vector<std::uint8_t> encode_input_echo(const InputEchoRecord &record) {
+  const auto ids = [](std::string &out, const std::vector<std::uint64_t> &values) {
+    out.push_back('[');
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (i != 0) out.push_back(',');
+      append_json_int(out, values[i]);
+    }
+    out.push_back(']');
+  };
+  std::string m;
+  m += "{\"type\":\"input_echo\",\"seq_txn\":";
+  append_json_int(m, record.seq_txn);
+  m += ",\"frame\":";
+  append_json_int(m, record.frame);
+  m += ",\"run\":";
+  append_json_int(m, record.run);
+  m += ",\"ids\":";
+  ids(m, record.ids);
+  m += ",\"verified_ids\":";
+  ids(m, record.verified_ids);
+  m += ",";
+  append_blocks_descriptor(m, {});
+  m += "}";
+  return assemble_record(m, {});
+}
+
 std::vector<std::uint8_t> encode_resource(const ResourceRecord &record) {
   std::string m;
   m += "{\"type\":\"resource\",\"hash\":";

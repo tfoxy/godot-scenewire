@@ -1704,6 +1704,44 @@ void test_input_echo_session() {
         "session encodes input echo between tween and preview grants, before flip-books");
 }
 
+// render-stream.md "Input echo": the ready record of input-echo-vectors.json `ready`, framed as
+// every zero-block live record (length, meta length, meta, zero block count).
+void test_input_echo_ready_record() {
+  const std::string stream_id = "0123456789abcdef0123456789abcdef";
+  const Bytes ready = encode_input_echo_ready(stream_id, 1);
+  const std::string meta =
+      R"({"type":"input_echo_ready","stream_id":"0123456789abcdef0123456789abcdef","run":1,"blocks":[]})";
+  check(metadata(ready) == meta, "input echo ready meta matches the vector");
+  check(ready.size() == meta.size() + 12 && u32(ready.data()) == meta.size() + 8 &&
+            u32(ready.data() + 8 + meta.size()) == 0,
+        "input echo ready is one zero-block record");
+  check(metadata(encode_input_echo_ready(stream_id, 9007199254740991ULL)) ==
+            R"({"type":"input_echo_ready","stream_id":"0123456789abcdef0123456789abcdef","run":9007199254740991,"blocks":[]})",
+        "input echo ready spells the largest run as an integer");
+}
+
+// render-stream.md "Input echo": the per-viewer record of input-echo-vectors.json `echo`.
+void test_input_echo_record() {
+  InputEchoRecord record;
+  record.seq_txn = 12;
+  record.frame = 42;
+  record.run = 1;
+  record.ids = {1, 3};
+  record.verified_ids = {3};
+  const Bytes echo = encode_input_echo(record);
+  const std::string meta =
+      R"({"type":"input_echo","seq_txn":12,"frame":42,"run":1,"ids":[1,3],"verified_ids":[3],"blocks":[]})";
+  check(metadata(echo) == meta, "input echo record meta matches the vector");
+  check(echo.size() == meta.size() + 12 && u32(echo.data()) == meta.size() + 8 &&
+            u32(echo.data() + 8 + meta.size()) == 0,
+        "input echo record is one zero-block record");
+  record.verified_ids.clear();
+  record.ids = {9007199254740991ULL};
+  check(metadata(encode_input_echo(record)) ==
+            R"({"type":"input_echo","seq_txn":12,"frame":42,"run":1,"ids":[9007199254740991],"verified_ids":[],"blocks":[]})",
+        "input echo record spells an empty verified list and the largest seq");
+}
+
 void test_predictor() {
   auto session = scene_session(Encoding::Patch, std::string(32, 'e'), std::string(32, 'd'),
                                Delivery::OutOfBand);
@@ -1978,6 +2016,8 @@ int main() {
   test_multimesh_patch_rules();
   test_session_options();
   test_input_echo_session();
+  test_input_echo_ready_record();
+  test_input_echo_record();
   test_refilled_session_viewport();
   test_predictor();
   test_invalid();

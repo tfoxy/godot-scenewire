@@ -48,6 +48,18 @@ struct PresentationOptions {
   std::optional<std::int32_t> width, height;
 };
 
+// render-stream.md "Input echo": RenderStreamCapture.mark_input_applied(info). `info` carries
+// the receiver's tag (`stream_id`, 32 lowercase hex; positive integer `run` and `seq` up to
+// 2^53 - 1, which a script may hold as an integral float) and the boolean `verified`. Other
+// keys are ignored; anything else malformed yields nullopt, and the call does nothing.
+struct InputApplied {
+  std::string stream_id;
+  std::uint64_t run = 0;
+  std::uint64_t seq = 0;
+  bool verified = false;
+};
+std::optional<InputApplied> parse_input_applied(const Value::Object &info);
+
 // All state transitions are main-thread only. Off-main methods touch only last_refusal, under
 // the leaf mutex. Validation of setting values belongs to entry.cpp's existing policy parsers.
 class Api {

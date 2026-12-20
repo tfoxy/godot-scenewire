@@ -105,6 +105,7 @@ void Hub::close_files(Conn &c) {
 
 #endif
 void Hub::release_closed(Conn &c) {
+  c.echo.reset();  // render-stream.md "Input echo": freed on disconnect or session replacement
   if (c.flipbook_grant_epoch) flipbooks_.leave(c.s.connection);
   if (c.loading_previews) {
     --preview_viewers_;
@@ -303,6 +304,9 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
     case ControlType::Error:
       protocol_error(c, "a receiver sent an error message", frame, event.t_ns);
       return;
+    case ControlType::InputEcho:
+      handle_input_echo(c, message, event, frame);
+      return;
     case ControlType::Hello: {
       if (c.hello_received) {
         protocol_error(c, "second hello", frame, event.t_ns);
@@ -454,6 +458,18 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
               (message.stage == AckStage::Applied || message.stage == AckStage::Submitted)) {
             c.acked_frame = std::max(c.acked_frame, sent->second.frame);
           }
+          if (c.echo != nullptr &&
+              (message.stage == AckStage::Applied || message.stage == AckStage::Submitted)) {
+            // render-stream.md "Input echo": the receiver applied a transaction carrying these
+            // tags (submitted follows applied), so they are not repeated.
+            auto &entries = c.echo->entries;
+            entries.erase(std::remove_if(entries.begin(), entries.end(),
+                                         [&](const InputEcho::Entry &entry) {
+                                           return entry.carried_seq != 0 &&
+                                                  entry.carried_seq <= message.seq;
+                                         }),
+                          entries.end());
+          }
           if (sent != c.sent_at.end()) {
             const unsigned bit = 1u << stage_index(message.stage);
             if ((sent->second.acked & bit) == 0) {
@@ -563,6 +579,102 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
       return;
     }
   }
+}
+
+void Hub::handle_input_echo(Conn &c, const ControlMessage &message, const LiveEvent &event,
+                            std::uint64_t frame) {
+  if (!c.input_echo) {
+    protocol_error(c, "input_echo without its grant", frame, event.t_ns);
+    return;
+  }
+  if (c.state != State::Streaming) {
+    protocol_error(c, "input_echo before the stream started", frame, event.t_ns);
+    return;
+  }
+  // The control belongs to the connection it arrived on: another stream's ID changes nothing.
+  const char *ignored = nullptr;
+  if (message.stream_id != c.s.stream_id) {
+    ignored = "stream-id";
+  } else if (message.run == 0) {
+    c.echo.reset();
+  } else if (message.run == c.echo_last_run) {
+    ignored = "stale";  // the active run again, or a stopped run reused: no second ready
+  } else {
+    // A new positive run replaces the previous run and its tags.
+    c.echo = std::make_unique<InputEcho>();
+    c.echo->run = message.run;
+    c.echo_last_run = message.run;
+  }
+#if SCENEWIRE_DEV_PATHS
+  Line line;
+  line.num("frame", frame)
+      .num("t_us", event.t_ns / 1000)
+      .str("event", "input_echo")
+      .num("run", message.run);
+  if (ignored == nullptr) {
+    line.null("ignored");
+  } else {
+    line.str("ignored", ignored);
+  }
+  log_line(c, line.take());
+#else
+  (void)ignored;
+#endif
+}
+
+void Hub::expire_input_echo(Conn &c, std::uint64_t now_ns) {
+  auto &entries = c.echo->entries;
+  while (!entries.empty() && now_ns > entries.front().marked_ns &&
+         now_ns - entries.front().marked_ns > kInputEchoRetainNs) {
+    entries.pop_front();
+  }
+}
+
+void Hub::mark_input_applied(const std::string &stream_id, std::uint64_t run, std::uint64_t seq,
+                             bool verified, std::uint64_t now_ns) {
+  if (run == 0 || seq == 0 || seq > kMaxInteger) {
+    return;
+  }
+  for (auto &entry : conns_) {
+    Conn &c = *entry.second;
+    if (c.state != State::Streaming || c.echo == nullptr || c.s.stream_id != stream_id) {
+      continue;
+    }
+    if (c.echo->run != run) {
+      return;  // a stale run
+    }
+    expire_input_echo(c, now_ns);
+    auto &entries = c.echo->entries;
+    for (const InputEcho::Entry &held : entries) {
+      if (held.seq == seq) {
+        return;  // delivered IDs are distinct
+      }
+    }
+    if (entries.size() >= kInputEchoMaxIds) {
+      entries.pop_front();
+    }
+    InputEcho::Entry added;
+    added.seq = seq;
+    added.verified = verified;
+    added.after_frame = frame_;
+    added.marked_ns = now_ns;
+    entries.push_back(added);
+    return;
+  }
+}
+
+Hub::InputEchoView Hub::input_echo_view(std::uint32_t conn_id) const {
+  InputEchoView view;
+  const auto it = conns_.find(conn_id);
+  if (it == conns_.end() || it->second->echo == nullptr) {
+    return view;
+  }
+  const InputEcho &echo = *it->second->echo;
+  view.allocated = true;
+  view.run = echo.run;
+  view.ids = echo.entries.size();
+  view.ready_sent = echo.ready_sent;
+  return view;
 }
 
 bool Hub::wants_snapshot(std::uint64_t frame, std::uint64_t now_ns) const {

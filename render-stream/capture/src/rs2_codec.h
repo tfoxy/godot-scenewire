@@ -46,6 +46,12 @@ std::vector<std::uint8_t> encode_resource(const ResourceRecord &record);
 std::vector<std::uint8_t> encode_resource_hint(const ResourceHint &hint);
 std::vector<std::uint8_t> encode_resource_unhint(const std::string &hash);
 
+// render-stream.md "Input echo": the zero-block ready record a viewer gets once per activated
+// positive run. `stream_id` and `run` are written verbatim.
+std::vector<std::uint8_t> encode_input_echo_ready(const std::string &stream_id, std::uint64_t run);
+// The zero-block per-viewer `input_echo` record, keys in the spec's order. Nothing is validated.
+std::vector<std::uint8_t> encode_input_echo(const InputEchoRecord &record);
+
 }  // namespace rs2
 }  // namespace grc
 

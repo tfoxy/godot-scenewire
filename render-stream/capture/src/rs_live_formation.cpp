@@ -305,6 +305,29 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   job.drop = drop;
   job.send = !drop;
   job.meta_grant = c.meta_grant;  // TAG1
+  if (c.echo != nullptr && !c.echo->entries.empty()) {
+    // render-stream.md "Input echo": the tags delivered before the target was captured. A target
+    // captured earlier (held or stale) does not gain later deliveries. Unacknowledged tags repeat
+    // on every eligible transaction; per-viewer bytes, so the shared transaction is untouched.
+    InputEchoRecord record;
+    std::vector<InputEcho::Entry *> carried;
+    for (InputEcho::Entry &entry : c.echo->entries) {
+      if (entry.after_frame < snapshot.state.frame) carried.push_back(&entry);
+    }
+    std::sort(carried.begin(), carried.end(),
+              [](const InputEcho::Entry *a, const InputEcho::Entry *b) { return a->seq < b->seq; });
+    for (InputEcho::Entry *entry : carried) {
+      record.ids.push_back(entry->seq);
+      if (entry->verified) record.verified_ids.push_back(entry->seq);
+      if (!drop && entry->carried_seq == 0) entry->carried_seq = meta.seq;
+    }
+    if (!record.ids.empty()) {
+      record.seq_txn = meta.seq;
+      record.frame = meta.frame;
+      record.run = c.echo->run;
+      job.echo = std::move(record);
+    }
+  }
 
   const std::uint64_t seq = meta.seq;
   const bool had_credit = c.credit;
@@ -1073,6 +1096,16 @@ void Hub::run_job(Job &job) {
     }
     form_deliver(job, *job.session, true, wire.get());
   }
+  if (job.echo_ready != nullptr) {
+    // Between transactions, outside any associated record sequence; it consumes no credit.
+    std::shared_ptr<const std::vector<std::uint8_t>> wire;
+    if (coded) {
+      wire = coded_plain(&o.coded_shared, &o.coding_ns, *job.echo_ready, "");
+    }
+    form_deliver(job, *job.echo_ready, true, wire.get());
+    o.record_bytes_total += job.echo_ready->size();
+    o.max_record_bytes = std::max<std::uint64_t>(o.max_record_bytes, job.echo_ready->size());
+  }
   if (!job.has_tx) {
     form_hints(job);  // a frame with no transaction still sends its hints
     form_previews(job);
@@ -1164,6 +1197,21 @@ void Hub::run_job(Job &job) {
   }
   const TxMeta &meta = job.meta;
   const bool full = job.full;
+  if (job.echo) {
+    // render-stream.md "Associated record order": input_echo, then flipbook, tween, item_meta.
+    const auto bytes = encode_input_echo(*job.echo);
+    if (bytes.size() > job.max_message_bytes) {
+      job.error = true;
+      job.error_detail = "input echo record exceeds message cap";
+      transport_->send_text(f.id, encode_error("message-too-large", job.error_detail));
+      return;
+    }
+    std::shared_ptr<const std::vector<std::uint8_t>> wire;
+    if (coded) wire = coded_plain(&o.coded_shared, &o.coding_ns, bytes, "");
+    form_deliver(job, bytes, job.send, wire.get());
+    o.record_bytes_total += bytes.size();
+    o.max_record_bytes = std::max<std::uint64_t>(o.max_record_bytes, bytes.size());
+  }
   if (!job.flipbooks.empty()) {
     const auto bytes = rs::flipbooks::encode(job.flipbooks, meta.seq, meta.frame, *meta.t_us);
     if (bytes.size() > job.max_message_bytes) {

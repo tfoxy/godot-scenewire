@@ -2138,6 +2138,16 @@ struct ResourceHint {
   std::uint64_t priority = 0;
 };
 
+// render-stream.md "Input echo": one viewer's echo record for the transaction `seq_txn` at
+// `frame`. `ids` are distinct positive tag sequences; `verified_ids` is a subset of them.
+struct InputEchoRecord {
+  std::uint64_t seq_txn = 0;
+  std::uint64_t frame = 0;
+  std::uint64_t run = 0;
+  std::vector<std::uint64_t> ids;
+  std::vector<std::uint64_t> verified_ids;
+};
+
 // ----------------------------------------------------------------------------------- end
 
 struct EndStats {

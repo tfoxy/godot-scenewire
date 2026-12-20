@@ -101,9 +101,14 @@ Value::Object options(GDExtensionConstVariantPtr v) {
     if (f.type(&key.v) != kString) { out["<non-string-key>"] = {}; continue; }
     f.get(v, &key.v, &val.v, &valid);
     Value result;
-    if (f.type(&val.v) == kString) result = read_string(&val.v);
-    else if (f.type(&val.v) == kInt) {
+    const auto type = f.type(&val.v);
+    if (type == kString) result = read_string(&val.v);
+    else if (type == kInt) {
       std::int64_t n = 0; f.to[kInt](&n, &val.v); result = n;
+    } else if (type == kBool) {
+      GDExtensionBool b = false; f.to[kBool](&b, &val.v); result = b != 0;
+    } else if (type == kFloat) {
+      double n = 0; f.to[kFloat](&n, &val.v); result = n;
     }
     out[read_string(&key.v)] = std::move(result);
   }
@@ -261,14 +266,32 @@ struct Method {
   bool tween = false;
   bool cancel = false;
   bool flipbook = false;
+  bool report = false;  // a required Dictionary argument and no return value
 };
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
                     {"set_presentation", false}, {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
-                    {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true}};
+                    {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true},
+                    {"mark_input_applied",false,false,false,false,true}};
 void call(void *data, GDExtensionClassInstancePtr,
           const GDExtensionConstVariantPtr *args, GDExtensionInt argc,
           GDExtensionVariantPtr ret, GDExtensionCallError *error) {
   auto &m = *static_cast<Method *>(data);
+  if (m.report) {
+    if (argc != 1) {
+      error->error = argc < 1 ? GDEXTENSION_CALL_ERROR_TOO_FEW_ARGUMENTS
+                              : GDEXTENSION_CALL_ERROR_TOO_MANY_ARGUMENTS;
+      error->expected = 1; return;
+    }
+    if (f.type(args[0]) != kDictionary) {
+      error->error = GDEXTENSION_CALL_ERROR_INVALID_ARGUMENT;
+      error->argument = 0; error->expected = kDictionary; return;
+    }
+    error->error = GDEXTENSION_CALL_OK;
+    GDExtensionCallError e{};
+    f.construct(GDEXTENSION_VARIANT_TYPE_NIL, ret, nullptr, 0, &e);
+    g_invoke(m.name, options(args[0]));
+    return;
+  }
   if (m.flipbook) {
     error->error = GDEXTENSION_CALL_OK;
     GDExtensionCallError e{};
@@ -298,6 +321,12 @@ void call(void *data, GDExtensionClassInstancePtr,
 void ptrcall(void *data, GDExtensionClassInstancePtr,
              const GDExtensionConstTypePtr *args, GDExtensionTypePtr ret) {
   auto &m = *static_cast<Method *>(data);
+  if (m.report) {
+    Var arg;
+    f.from[kDictionary](&arg.v, const_cast<void *>(args[0]));
+    g_invoke(m.name, options(&arg.v));
+    return;
+  }
   if (m.flipbook) {
     if (!g_flipbook_enabled || !g_flipbook_enabled()) return;
     Var value;
@@ -419,18 +448,18 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
   ci.is_exposed = true; ci.create_instance_func = create; ci.free_instance_func = free_instance;
   f.register_class(g_iface.library, cls.ptr(), parent.ptr(), &ci);
   for (auto &m : methods) {
-    StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.flipbook ? "flipbook_id" : "tween_id") : "options");
+    StringName name(m.name); Prop result(m.state ? kDictionary : kInt, ""), arg(m.cancel ? kInt : kDictionary, m.cancel ? (m.flipbook ? "flipbook_id" : "tween_id") : m.report ? "info" : "options");
     GDExtensionClassMethodInfo mi{};
     mi.name = const_cast<void *>(name.ptr()); mi.method_userdata = &m;
     mi.call_func = call; mi.ptrcall_func = ptrcall; mi.method_flags = GDEXTENSION_METHOD_FLAGS_DEFAULT;
-    mi.has_return_value = !m.tween && !m.flipbook; mi.return_value_info = &result.info;
+    mi.has_return_value = !m.tween && !m.flipbook && !m.report; mi.return_value_info = &result.info;
     mi.return_value_metadata = m.state ? GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE : GDEXTENSION_METHOD_ARGUMENT_METADATA_INT_IS_INT64;
     GDExtensionClassMethodArgumentMetadata meta = GDEXTENSION_METHOD_ARGUMENT_METADATA_NONE;
     Var default_arg; write(Value::Object{}, &default_arg.v);
     GDExtensionVariantPtr defaults[] = {&default_arg.v};
     if (!m.state) {
       mi.argument_count = 1; mi.arguments_info = &arg.info; mi.arguments_metadata = &meta;
-      mi.default_argument_count = m.tween || m.flipbook ? 0 : 1; mi.default_arguments = defaults;
+      mi.default_argument_count = m.tween || m.flipbook || m.report ? 0 : 1; mi.default_arguments = defaults;
     }
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }

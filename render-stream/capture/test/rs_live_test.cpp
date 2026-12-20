@@ -23,6 +23,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <string>
@@ -4851,6 +4852,422 @@ void test_input_echo_negotiation() {
   }
 }
 
+// ----------------------------------------------------------------- input echo (render-stream.md)
+
+std::string echo_hello(bool grant, int window = 1) {
+  std::string h = hello24("null", window, "submitted", 16777216, "gsw-canvas");
+  h.pop_back();
+  if (grant) h += R"(,"input_echo":true)";
+  return h + "}";
+}
+
+std::string echo_control(const std::string &stream_id, std::uint64_t run) {
+  return std::string(R"({"type":"input_echo","stream_id":")") + stream_id + R"(","run":)" +
+         std::to_string(run) + "}";
+}
+
+// One frame callback with a snapshot captured at `frame` (golden state 1 or 2, alternating so
+// every send is a patch with content), then each streaming connection's newest transaction is
+// acknowledged at `stage` (received and applied stages return no submitted credit).
+void echo_frame(Hub &hub, std::uint64_t frame, const char *stage = "submitted",
+                std::uint64_t now_ns = 0) {
+  Captured snapshot = captured_state(frame % 2 == 0 ? 2 : 1);
+  snapshot.state.frame = frame;
+  hub.on_frame(frame, now_ns != 0 ? now_ns : frame * 16000000ULL, &snapshot, frame, 1000);
+  hub.sync();
+  for (const auto &s : hub.summaries()) {
+    if (s.close_code < 0 && s.transactions > 0) {
+      hub.on_event(text(s.connection, ack(s.stream_id, s.transactions, stage)), frame);
+    }
+  }
+}
+
+std::string stream_of(const Hub &hub, std::uint32_t connection) {
+  for (const auto &s : hub.summaries()) {
+    if (s.connection == connection) return s.stream_id;
+  }
+  return std::string();
+}
+
+// The metas of the binary messages a connection got (the first one's after the magic).
+std::vector<std::string> metas_of(const FakeTransport &t, std::uint32_t conn) {
+  std::vector<std::string> out;
+  for (const Sent &s : of_conn(t, Sent::Binary, conn)) {
+    out.push_back(meta_at(s.bytes, out.empty() ? 8 : 0));
+  }
+  return out;
+}
+
+std::size_t count_type(const std::vector<std::string> &metas, const std::string &type) {
+  std::size_t n = 0;
+  for (const auto &meta : metas) {
+    if (meta.rfind(R"({"type":")" + type + "\"", 0) == 0) ++n;
+  }
+  return n;
+}
+
+void test_input_echo_control() {
+  // The control vectors parse; anything else is refused.
+  for (const char *wire : {R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":1})",
+                           R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":0})"}) {
+    ControlMessage parsed;
+    check(parse_control(wire, &parsed, nullptr) && parsed.type == ControlType::InputEcho &&
+              parsed.stream_id == "0123456789abcdef0123456789abcdef" &&
+              parsed.run == (std::string(wire).find("\"run\":1") != std::string::npos ? 1u : 0u),
+          std::string("input echo control vector parses: ") + wire);
+  }
+  ControlMessage largest;
+  check(parse_control(echo_control(std::string(32, 'a'), 9007199254740991ULL), &largest, nullptr) &&
+            largest.run == 9007199254740991ULL,
+        "input echo control accepts the largest run");
+  for (const char *bad : {R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef"})",
+                          R"({"type":"input_echo","run":1})",
+                          R"({"type":"input_echo","stream_id":"0123456789ABCDEF0123456789abcdef","run":1})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef","run":1})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":"1"})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":-1})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":1.5})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":true})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":null})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":9007199254740992})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":1,"seq":1})",
+                          R"({"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":1,"run":2})"}) {
+    ControlMessage parsed;
+    check(!parse_control(bad, &parsed, nullptr), std::string("input echo control refused: ") + bad);
+  }
+
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), make_template());
+  for (std::uint32_t conn = 1; conn <= 4; ++conn) {
+    hub.on_event(opened(conn), 0);
+    if (conn != 4) hub.on_event(text(conn, echo_hello(conn != 3)), 0);
+  }
+  // Connection 4 has no hello yet: its control comes before its stream started.
+  hub.on_event(text(4, echo_hello(true)), 0);
+  hub.on_event(text(4, echo_control(std::string(32, 'a'), 1)), 0);
+  check(of_conn(transport, Sent::Close, 4).size() == 1 && of_conn(transport, Sent::Close, 4)[0].code == 1002,
+        "input echo before the stream started is a protocol error");
+  echo_frame(hub, 1);
+  const std::string one = stream_of(hub, 1), two = stream_of(hub, 2), three = stream_of(hub, 3);
+  check(one.size() == 32 && two.size() == 32 && one != two, "two granted viewers stream");
+  const auto baseline = metas_of(transport, 2);
+
+  // Without the grant, the control is a protocol error.
+  hub.on_event(text(3, echo_control(three, 1)), 1);
+  check(of_conn(transport, Sent::Close, 3).size() == 1 && of_conn(transport, Sent::Close, 3)[0].code == 1002 &&
+            !hub.input_echo_view(3).allocated,
+        "input echo without its grant is a protocol error");
+
+  // Bound to its connection: another viewer's stream ID changes nothing anywhere.
+  hub.on_event(text(2, echo_control(one, 1)), 1);
+  echo_frame(hub, 2);
+  check(!hub.input_echo_view(1).allocated && !hub.input_echo_view(2).allocated &&
+            of_conn(transport, Sent::Close, 2).empty(),
+        "a control naming another connection's stream is ignored, not applied to it");
+  check(count_type(metas_of(transport, 1), "input_echo_ready") == 0 &&
+            count_type(metas_of(transport, 2), "input_echo_ready") == 0,
+        "an ignored control sends no ready record");
+
+  // Ready once per run, on that connection only, without consuming credit.
+  hub.on_event(text(1, echo_control(one, 1)), 2);
+  check(hub.input_echo_view(1).allocated && hub.input_echo_view(1).run == 1 &&
+            !hub.input_echo_view(1).ready_sent,
+        "a positive run allocates the viewer's echo state");
+  const auto before = hub.summaries();
+  echo_frame(hub, 3);
+  auto metas = metas_of(transport, 1);
+  const std::string ready =
+      R"({"type":"input_echo_ready","stream_id":")" + one + R"(","run":1,"blocks":[]})";
+  check(count_type(metas, "input_echo_ready") == 1 && metas.size() >= 2 &&
+            metas[metas.size() - 2] == ready && has(metas.back(), R"("type":"transaction")"),
+        "the run's ready record goes out once, ahead of the callback's transaction");
+  check(hub.summaries()[0].transactions == before[0].transactions + 1 &&
+            hub.summaries()[0].credits == before[0].credits + 1 && hub.summaries()[0].sent == before[0].sent + 1,
+        "the ready record consumes no credit");
+  check(count_type(metas_of(transport, 2), "input_echo_ready") == 0, "the other viewer gets no ready record");
+  hub.on_event(text(1, echo_control(one, 1)), 3);
+  echo_frame(hub, 4);
+  echo_frame(hub, 5);
+  check(count_type(metas_of(transport, 1), "input_echo_ready") == 1 && hub.input_echo_view(1).run == 1,
+        "repeating the active run sends no second ready record");
+
+  // A stale run's tags are ignored; the active run's are kept.
+  hub.mark_input_applied(one, 2, 1, false, 5 * 16000000ULL);
+  hub.mark_input_applied(two, 1, 1, false, 5 * 16000000ULL);
+  hub.mark_input_applied(std::string(32, 'f'), 1, 1, false, 5 * 16000000ULL);
+  check(hub.input_echo_view(1).ids == 0 && !hub.input_echo_view(2).allocated,
+        "tags of an unknown stream or a stale run are ignored");
+  hub.mark_input_applied(one, 1, 1, true, 5 * 16000000ULL);
+  hub.mark_input_applied(one, 1, 0, true, 5 * 16000000ULL);
+  check(hub.input_echo_view(1).ids == 1, "the active run's tag is kept; seq 0 is not a tag");
+
+  // A new run replaces the previous run and its tags, with its own ready record.
+  hub.on_event(text(1, echo_control(one, 2)), 5);
+  check(hub.input_echo_view(1).run == 2 && hub.input_echo_view(1).ids == 0, "a new run clears the table");
+  hub.mark_input_applied(one, 1, 2, false, 5 * 16000000ULL);
+  check(hub.input_echo_view(1).ids == 0, "the replaced run's tags are stale");
+  echo_frame(hub, 6);
+  metas = metas_of(transport, 1);
+  check(count_type(metas, "input_echo_ready") == 2 &&
+            std::find(metas.begin(), metas.end(),
+                      R"({"type":"input_echo_ready","stream_id":")" + one + R"(","run":2,"blocks":[]})") != metas.end(),
+        "the new run gets its own ready record");
+
+  // Run 0 frees the state; the stopped run cannot come back.
+  hub.on_event(text(1, echo_control(one, 0)), 6);
+  check(!hub.input_echo_view(1).allocated, "run 0 frees the viewer's echo state");
+  hub.mark_input_applied(one, 2, 3, false, 6 * 16000000ULL);
+  hub.on_event(text(1, echo_control(one, 2)), 6);
+  echo_frame(hub, 7);
+  check(!hub.input_echo_view(1).allocated && count_type(metas_of(transport, 1), "input_echo_ready") == 2,
+        "a stopped run reused is stale: no state and no ready record");
+
+  // The viewer that never activated got exactly the transactions it would without the feature.
+  const auto other = metas_of(transport, 2);
+  check(other.size() > baseline.size() && count_type(other, "transaction") == other.size() - 1,
+        "a granted viewer without a run gets no echo bytes");
+
+  // Disconnect frees the state.
+  hub.on_event(text(2, echo_control(two, 5)), 7);
+  check(hub.input_echo_view(2).allocated, "the second viewer activates its own run");
+  hub.on_event(closed(2, 1000), 7);
+  check(!hub.input_echo_view(2).allocated, "disconnect frees the viewer's echo state");
+}
+
+void test_input_echo_bounds() {
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), make_template());
+  hub.on_event(opened(1), 0);
+  hub.on_event(text(1, echo_hello(true)), 0);
+  echo_frame(hub, 1);
+  const std::string one = stream_of(hub, 1);
+  hub.mark_input_applied(one, 1, 1, false, 1);
+  check(!hub.input_echo_view(1).allocated, "run 0 allocates nothing and keeps no tag");
+  hub.on_event(text(1, echo_control(one, 7)), 1);
+  echo_frame(hub, 2);
+
+  // At most 64 tags: the oldest go first. Delivered IDs are distinct.
+  const std::uint64_t t0 = 2 * 16000000ULL;
+  for (std::uint64_t seq = 1; seq <= 70; ++seq) hub.mark_input_applied(one, 7, seq, seq % 2 == 0, t0);
+  hub.mark_input_applied(one, 7, 70, true, t0);
+  check(hub.input_echo_view(1).ids == Hub::kInputEchoMaxIds, "the table keeps at most 64 tags");
+
+  // At most 5 seconds: a callback past the bound drops them, one within it keeps them.
+  echo_frame(hub, 3, "received", t0 + Hub::kInputEchoRetainNs);
+  check(hub.input_echo_view(1).ids == Hub::kInputEchoMaxIds, "tags survive exactly 5 seconds");
+  hub.mark_input_applied(one, 7, 100, false, t0 + 4000000000ULL);
+  echo_frame(hub, 4, "received", t0 + Hub::kInputEchoRetainNs + 1);
+  check(hub.input_echo_view(1).ids == 1, "tags older than 5 seconds are dropped at the next callback");
+  hub.mark_input_applied(one, 7, 101, false, t0 + 9000000001ULL);
+  check(hub.input_echo_view(1).ids == 1, "a new delivery also drops tags older than 5 seconds");
+  hub.on_event(text(1, echo_control(one, 0)), 4);
+  check(!hub.input_echo_view(1).allocated, "run 0 frees the table");
+}
+
+// One frame callback whose snapshot was captured at frame `capture` (a held snapshot when it is
+// earlier than `frame`).
+void echo_publish(Hub &hub, std::uint64_t frame, std::uint64_t capture) {
+  Captured snapshot = captured_state(frame % 2 == 0 ? 2 : 1);
+  snapshot.state.frame = capture;
+  hub.on_frame(frame, frame * 16000000ULL, &snapshot, frame, 1000);
+  hub.sync();
+}
+
+void echo_ack(Hub &hub, std::uint32_t conn, std::uint64_t seq, const char *stage, std::uint64_t frame) {
+  hub.on_event(text(conn, ack(stream_of(hub, conn), seq, stage)), frame);
+}
+
+void echo_ack_all(Hub &hub, std::uint64_t seq, std::uint64_t frame) {
+  for (const auto &s : hub.summaries()) {
+    if (s.close_code >= 0) continue;
+    for (const char *stage : {"received", "applied", "submitted"}) echo_ack(hub, s.connection, seq, stage, frame);
+  }
+}
+
+std::vector<std::uint8_t> last_binary(const FakeTransport &t, std::uint32_t conn) {
+  const auto sent = of_conn(t, Sent::Binary, conn);
+  return sent.empty() ? std::vector<std::uint8_t>() : sent.back().bytes;
+}
+
+// Every input_echo record precedes a transaction with its seq and frame, with distinct ids and
+// verified_ids a subset of them.
+void check_echo_records(const std::vector<std::string> &metas, const std::string &what) {
+  using grc::rs::json_lite::JValue;
+  using grc::rs::json_lite::Reader;
+  bool ok = true;
+  std::size_t records = 0;
+  for (std::size_t i = 0; i < metas.size(); ++i) {
+    if (metas[i].rfind(R"({"type":"input_echo",)", 0) != 0) continue;
+    ++records;
+    JValue echo, tx;
+    if (i + 1 >= metas.size() || !Reader(metas[i]).parse(&echo) || !Reader(metas[i + 1]).parse(&tx)) {
+      ok = false;
+      continue;
+    }
+    const auto *ids = echo.get("ids");
+    const auto *verified = echo.get("verified_ids");
+    const auto *type = tx.get("type");
+    ok = ok && ids && verified && type && type->text == "transaction" &&
+         echo.get("seq_txn")->text == tx.get("seq")->text &&
+         echo.get("frame")->text == tx.get("frame")->text && !ids->items.empty() &&
+         ids->items.size() <= Hub::kInputEchoMaxIds;
+    if (!ok) continue;
+    std::set<std::string> all;
+    for (const auto &id : ids->items) {
+      ok = ok && id.kind == JValue::Number && id.text != "0" && all.insert(id.text).second;
+    }
+    std::set<std::string> subset;
+    for (const auto &id : verified->items) ok = ok && all.count(id.text) && subset.insert(id.text).second;
+  }
+  check(ok && records > 0, what);
+}
+
+void test_input_echo_records() {
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), make_template());
+  for (std::uint32_t conn = 1; conn <= 3; ++conn) {
+    hub.on_event(opened(conn), 0);
+    hub.on_event(text(conn, echo_hello(true, 2)), 0);
+  }
+  echo_publish(hub, 1, 1);
+  echo_ack_all(hub, 1, 1);
+  const std::string one = stream_of(hub, 1), two = stream_of(hub, 2), three = stream_of(hub, 3);
+  // Two viewers with different runs; the third never activates.
+  hub.on_event(text(1, echo_control(one, 1)), 1);
+  hub.on_event(text(2, echo_control(two, 5)), 1);
+  echo_publish(hub, 2, 2);
+  echo_ack_all(hub, 2, 2);
+  const std::uint64_t t = 2 * 16000000ULL;
+  hub.mark_input_applied(one, 1, 1, false, t);
+  hub.mark_input_applied(one, 1, 3, true, t);
+  hub.mark_input_applied(two, 5, 1, true, t);
+  hub.mark_input_applied(two, 1, 2, true, t);    // a stale run for that viewer
+  hub.mark_input_applied(three, 1, 1, true, t);  // no active run
+  check(hub.input_echo_view(1).ids == 2 && hub.input_echo_view(2).ids == 1 &&
+            !hub.input_echo_view(3).allocated,
+        "each viewer keeps only its own run's tags");
+
+  // A snapshot captured before the deliveries (a held one) cannot gain them.
+  echo_publish(hub, 3, 2);
+  check(count_type(metas_of(transport, 1), "input_echo") == 0 &&
+            count_type(metas_of(transport, 2), "input_echo") == 0,
+        "a snapshot captured before a delivery carries no echo record");
+  echo_ack_all(hub, 3, 3);
+
+  // The next snapshot carries them: one record per viewer, just before its transaction.
+  echo_publish(hub, 4, 4);
+  auto m1 = metas_of(transport, 1), m2 = metas_of(transport, 2), m3 = metas_of(transport, 3);
+  check(m1.size() >= 2 &&
+            m1[m1.size() - 2] ==
+                R"({"type":"input_echo","seq_txn":4,"frame":4,"run":1,"ids":[1,3],"verified_ids":[3],"blocks":[]})" &&
+            m1.back().rfind(R"({"type":"transaction","seq":4,"frame":4,)", 0) == 0,
+        "the first viewer's tags ride the next snapshot's transaction");
+  check(m2.size() >= 2 &&
+            m2[m2.size() - 2] ==
+                R"({"type":"input_echo","seq_txn":4,"frame":4,"run":5,"ids":[1],"verified_ids":[1],"blocks":[]})" &&
+            m2.back().rfind(R"({"type":"transaction","seq":4,"frame":4,)", 0) == 0,
+        "the second viewer's record names its own run and tags");
+  check(count_type(m3, "input_echo") == 0, "a viewer without a run gets no echo record");
+  check(last_binary(transport, 1) == last_binary(transport, 3) &&
+            last_binary(transport, 2) == last_binary(transport, 3),
+        "echo records leave the shared transaction bytes identical across viewers");
+
+  // Unacknowledged tags repeat on the next eligible transaction, joined by a later delivery.
+  for (std::uint32_t conn = 1; conn <= 3; ++conn) echo_ack(hub, conn, 4, "received", 4);
+  hub.mark_input_applied(one, 1, 4, false, 4 * 16000000ULL);
+  echo_publish(hub, 5, 5);
+  m1 = metas_of(transport, 1);
+  m2 = metas_of(transport, 2);
+  check(m1.size() >= 2 &&
+            m1[m1.size() - 2] ==
+                R"({"type":"input_echo","seq_txn":5,"frame":5,"run":1,"ids":[1,3,4],"verified_ids":[3],"blocks":[]})" &&
+            m1.back().rfind(R"({"type":"transaction","seq":5,"frame":5,)", 0) == 0,
+        "tags repeat until an applied acknowledgement covers a transaction carrying them");
+  check(m2.size() >= 2 &&
+            m2[m2.size() - 2] ==
+                R"({"type":"input_echo","seq_txn":5,"frame":5,"run":5,"ids":[1],"verified_ids":[1],"blocks":[]})",
+        "the second viewer repeats its unacknowledged tag");
+  check(last_binary(transport, 1) == last_binary(transport, 3) &&
+            last_binary(transport, 2) == last_binary(transport, 3),
+        "repeated echo records leave the shared transaction bytes identical");
+
+  // An applied acknowledgement of seq 4 drops what seq 4 carried; tag 4 rode seq 5 only.
+  for (std::uint32_t conn = 1; conn <= 3; ++conn) echo_ack(hub, conn, 4, "applied", 5);
+  check(hub.input_echo_view(1).ids == 1 && hub.input_echo_view(2).ids == 0,
+        "an applied acknowledgement drops the tags its transaction carried");
+  for (std::uint32_t conn = 1; conn <= 3; ++conn) {
+    echo_ack(hub, conn, 4, "submitted", 5);
+    echo_ack(hub, conn, 5, "received", 5);
+  }
+  echo_publish(hub, 6, 6);
+  m1 = metas_of(transport, 1);
+  m2 = metas_of(transport, 2);
+  check(m1.size() >= 2 &&
+            m1[m1.size() - 2] ==
+                R"({"type":"input_echo","seq_txn":6,"frame":6,"run":1,"ids":[4],"verified_ids":[],"blocks":[]})",
+        "the remaining tag repeats with an empty verified list");
+  check(m2.size() >= 2 && m2[m2.size() - 2].rfind(R"({"type":"input_echo",)", 0) != 0 &&
+            m2.back().rfind(R"({"type":"transaction","seq":6,)", 0) == 0 &&
+            count_type(m2, "input_echo") == 2,
+        "a viewer with every tag acknowledged sends no record");
+  echo_ack_all(hub, 5, 6);
+  check(hub.input_echo_view(1).ids == 0, "a submitted acknowledgement also covers the carrying transaction");
+  echo_ack_all(hub, 6, 6);
+  echo_publish(hub, 7, 7);
+  check(count_type(metas_of(transport, 1), "input_echo") == 3, "no record once every tag is acknowledged");
+  check_echo_records(metas_of(transport, 1), "first viewer's records match their transactions");
+  check_echo_records(metas_of(transport, 2), "second viewer's records match their transactions");
+
+  // Run 0: nothing allocated and zero echo bytes from then on.
+  hub.on_event(text(1, echo_control(one, 0)), 7);
+  hub.mark_input_applied(one, 1, 9, true, 7 * 16000000ULL);
+  const std::size_t sent1 = of_conn(transport, Sent::Binary, 1).size();
+  const std::size_t sent3 = of_conn(transport, Sent::Binary, 3).size();
+  echo_ack_all(hub, 7, 7);
+  echo_publish(hub, 8, 8);
+  check(!hub.input_echo_view(1).allocated &&
+            of_conn(transport, Sent::Binary, 1).size() - sent1 == of_conn(transport, Sent::Binary, 3).size() - sent3 &&
+            last_binary(transport, 1) == last_binary(transport, 3),
+        "after run 0 the viewer's bytes equal an inactive viewer's");
+}
+
+void test_input_echo_order() {
+  using namespace grc::rs::tweens;
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), make_template());
+  hub.on_event(opened(1), 0);
+  hub.on_event(text(1, kHelloSubmitted.substr(0, kHelloSubmitted.size() - 1) +
+                           R"(,"client_tweens":true,"input_echo":true})"), 0);
+  Pose pose;
+  pose.item = 1;
+  Resolve resolve = [&](std::uint64_t, Pose *p) { *p = pose; return std::string(); };
+  auto snapshot = captured_state(1);
+  snapshot.state.frame = 1;
+  snapshot.tweens = std::make_shared<const Frame>(hub.tweens().snapshot(101000, resolve));
+  hub.on_frame(1, 101000000, &snapshot, 1, 1000);
+  hub.sync();
+  const std::string one = stream_of(hub, 1);
+  hub.on_event(text(1, ack(one, 1, "submitted")), 1);
+  hub.on_event(text(1, echo_control(one, 3)), 1);
+  hub.mark_input_applied(one, 3, 2, true, 101000000);
+  const Value::Object step = {{"property", "rotation"}, {"to", 1.0}, {"start_ms", 0},
+                              {"duration_ms", 1000}, {"trans", 0}, {"ease", 0}};
+  const Value::Object begin = {{"tween_id", 42}, {"object_id", 7}, {"started_usec", 1000},
+                               {"steps", Value::Array{step}}};
+  hub.tweens().begin(begin, 102000, resolve);
+  snapshot = captured_state(2);
+  snapshot.state.frame = 2;
+  snapshot.tweens = std::make_shared<const Frame>(hub.tweens().snapshot(103000, resolve));
+  hub.on_frame(2, 103000000, &snapshot, 2, 1000);
+  hub.sync();
+  const auto metas = metas_of(transport, 1);
+  check(metas.size() == 6 && metas[2].rfind(R"({"type":"input_echo_ready",)", 0) == 0 &&
+            metas[3] == R"({"type":"input_echo","seq_txn":2,"frame":2,"run":3,"ids":[2],"verified_ids":[2],"blocks":[]})" &&
+            metas[4].rfind(R"({"type":"tween",)", 0) == 0 &&
+            metas[5].rfind(R"({"type":"transaction","seq":2,"frame":2,)", 0) == 0,
+        "ready goes first; the echo record leads the associated records before its transaction");
+}
+
 std::string flipbook_hello(bool grant) {
   std::string h = hello24("null", 1, "submitted", 16777216, "gsw-canvas");
   h.pop_back();
@@ -5513,6 +5930,10 @@ int main(int argc, char **argv) {
   test_loading_previews();
   test_flipbook_negotiation();
   test_input_echo_negotiation();
+  test_input_echo_control();
+  test_input_echo_bounds();
+  test_input_echo_records();
+  test_input_echo_order();
   test_presentation_transition();
   test_flipbook_number_spelling();
   test_flipbook_retention();
