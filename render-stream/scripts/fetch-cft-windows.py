@@ -415,6 +415,9 @@ def temporary_browser_directory():
 def cleanup_profile(profile, evidence, deadline, facts):
     def remove_read_only_entry(remove, path, exc_info):
         error = exc_info[1]
+        # The browser lock can disappear between profile enumeration and unlink.
+        if isinstance(error, FileNotFoundError) and remove is os.unlink and Path(path) == profile / "lockfile":
+            return
         if (not isinstance(error, PermissionError) or getattr(error, "winerror", None) != 5
                 or remove not in (os.unlink, os.rmdir)):
             raise error

@@ -322,6 +322,8 @@ def probe_profile_cleanup(name, *, profile_lock=None, bad_probe=False, tree_time
         profile = Path(next(arg.split('=', 1)[1] for arg in argv if arg.startswith('--user-data-dir=')))
         profiles.append(profile)
         (profile / 'DevToolsActivePort').write_text(port_contents, encoding='utf-8')
+        if profile_lock == 'vanished-lock':
+            (profile / 'lockfile').touch()
         if profile_lock in ('read-only', 'access-denied'):
             entry = profile / read_only_entry
             entry.parent.mkdir()
@@ -354,6 +356,14 @@ def probe_profile_cleanup(name, *, profile_lock=None, bad_probe=False, tree_time
         if (child_running or profile_lock == 'persistent'
                 or (profile_lock == 'transient' and len(removals) == 1)):
             raise sharing_violation(path / 'Default/Cache/Cache_Data/sqldb0')
+        if profile_lock == 'vanished-lock':
+            # Python 3.12 calls onerror if Chrome removes the lock after enumeration.
+            lock = path / 'lockfile'
+            unlink(lock)
+            try:
+                unlink(lock)
+            except FileNotFoundError as exc:
+                kwargs['onerror'](os.unlink, str(lock), (type(exc), exc, exc.__traceback__))
         return rmtree(path, *args, **kwargs)
 
     def unlink_entry(path, *, dir_fd=None):
@@ -521,6 +531,8 @@ def probe_profile_cleanup(name, *, profile_lock=None, bad_probe=False, tree_time
                 and not profiles[0].exists() and 'cleanup_error' not in launch)
     return len(removals) == 1 and not profiles[0].exists() and 'cleanup_error' not in launch
 
+results.append(['Chrome accepts a profile lock that disappears during cleanup',
+                probe_profile_cleanup('profile-vanished-lock', profile_lock='vanished-lock')])
 results.append(['Chrome waits for a surviving child before removing the profile',
                 probe_profile_cleanup('profile-child-exit')])
 results.append(['Chrome retries a transient profile sharing violation after shutdown',
