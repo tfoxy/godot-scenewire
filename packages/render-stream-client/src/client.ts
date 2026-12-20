@@ -213,6 +213,10 @@ export interface RenderStreamClientOptions {
   /** Fetch WebSocket resources in a dedicated worker (default true). False keeps HTTP reads
    * on the main thread. Ignored by WebTransport and custom transport factories. */
   fetchInWorker?: boolean;
+  /** Reject redirects on resource GETs in both built-in HTTP paths. */
+  rejectResourceRedirects?: boolean;
+  /** Ignore all shader source, including library and warm cache entries. */
+  shaderMode?: "parametersOnly";
   /** Offer UASTC texture variants once the KTX2 transcoder worker is ready. If startup
    * fails or exceeds coreLoadTimeoutMs, connect with the default texture offer. */
   textureTranscoder?: TextureTranscoderOptions;
@@ -594,6 +598,15 @@ export function validateClientOptions(options: ClientOptions) {
   checkBooleanSetting("lowLatencyGate", options.lowLatencyGate ?? false);
   checkLowLatencyContext(options.lowLatencyContext);
   checkBooleanSetting("measureGpuLag", options.measureGpuLag ?? false);
+  checkBooleanSetting(
+    "rejectResourceRedirects",
+    options.rejectResourceRedirects ?? false,
+  );
+  if (
+    options.shaderMode !== undefined &&
+    options.shaderMode !== "parametersOnly"
+  )
+    throw new TypeError("render-stream client: invalid shaderMode");
   checkBooleanSetting("clientFlipbooks", options.clientFlipbooks ?? false);
   if (typeof (options.clientTweens ?? false) !== "boolean")
     throw new TypeError("render-stream client: clientTweens must be a boolean");
@@ -823,7 +836,10 @@ class Client implements RenderStreamClient {
     else this.latProbe = latProbeEnabled() ? new LatProbe() : null;
     this.carrierFactory =
       o.transport ??
-      carrierTransport(o.carrier ?? "auto", { fetchInWorker: o.fetchInWorker });
+      carrierTransport(o.carrier ?? "auto", {
+        fetchInWorker: o.fetchInWorker,
+        rejectResourceRedirects: o.rejectResourceRedirects,
+      });
     this.pacing = o.pacing ?? null;
     this.frameCap = o.frameCap ?? "off";
     this.staticParticles = o.staticParticles ?? false;
@@ -1265,6 +1281,7 @@ class Client implements RenderStreamClient {
               ? undefined
               : textureVariantPolicy(textureGpuFormats),
             this.o.clientFlipbooks,
+            this.o.shaderMode,
           ),
         );
       } catch (e) {
@@ -1279,6 +1296,10 @@ class Client implements RenderStreamClient {
         throw new CoreLoadError(`the core refused the canvas: ${String(e)}`);
       }
       try {
+        if (this.o.shaderMode === "parametersOnly" && !g.parameters_only?.())
+          throw new CoreLoadError(
+            "parametersOnly requires a compatible wasm core",
+          );
         if (
           this.o.clientFlipbooks &&
           (!g.flipbook_tick || !g.needed_flipbook_count)

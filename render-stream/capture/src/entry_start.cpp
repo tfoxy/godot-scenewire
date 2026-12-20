@@ -99,6 +99,10 @@ bool parse_shader_policy(const char *value, rs2::ShaderPolicy *out) {
     *out = rs2::ShaderPolicy::Source;
     return true;
   }
+  if (std::strcmp(value, "parametersOnly") == 0) {
+    *out = rs2::ShaderPolicy::ParametersOnly;
+    return true;
+  }
   if (std::strcmp(value, "params") == 0) {
     *out = rs2::ShaderPolicy::Params;
     return true;
@@ -350,10 +354,10 @@ void stream_start() {
     }
     return;
   }
-  const char *shader_policy = grc::rs::env("GRC_SHADER_POLICY");
+  const char *shader_policy = grc::rs::setting("GRC_SHADER_POLICY");
   if (!parse_shader_policy(shader_policy, &g_stream.shader_policy)) {
     const std::string error = std::string("invalid GRC_SHADER_POLICY=") + shader_policy +
-                              " (expected source, params or exclude)";
+                              " (expected source, params, parametersOnly or exclude)";
     log_line("stream: refused shader policy (" + error + ")");
     g_stream.shader_policy = rs2::ShaderPolicy::Source;
     g_stream.status = "refused";

@@ -3,9 +3,44 @@
 use super::*;
 
 impl Validator {
+    /// Select parameters-only playback at construction, before any record or cache lookup.
+    /// A new validator is required to change policy.
+    pub fn parameters_only(mut self) -> Self {
+        assert_eq!(self.tx_count, 0);
+        self.wire_shaders = Some(IdTable::default());
+        self
+    }
+
     /// Validates and applies one record (`record` includes its u32 length prefix; `offset` is its
     /// place in the recording, for messages). On an error nothing changes.
     pub fn accept(&mut self, record: &[u8], offset: usize) -> Result<Accepted, Error> {
+        let Some(mut playback) = self.wire_shaders.take() else {
+            return self.accept_wire(record, offset);
+        };
+        std::mem::swap(&mut playback, &mut self.state.shaders);
+        let result = self.accept_wire(record, offset);
+        if matches!(result, Ok(Accepted::Transaction)) {
+            if self.delta.full {
+                playback.clear();
+            }
+            for id in &self.delta.shaders_removed {
+                playback.remove(id);
+            }
+            for &id in &self.delta.shaders_upserted {
+                let mut shader = self.state.shaders[&id].clone();
+                // No source or lookup key, even for a warm hash, a local library,
+                // an animated canvas builtin or a particle switch declaration.
+                shader.source = None;
+                shader.hash = None;
+                shader.payload_bytes = 0;
+                playback.insert(id, shader);
+            }
+        }
+        self.wire_shaders = Some(std::mem::replace(&mut self.state.shaders, playback));
+        result
+    }
+
+    fn accept_wire(&mut self, record: &[u8], offset: usize) -> Result<Accepted, Error> {
         if self.end_seen {
             return Err(Error::new(
                 "trailing-bytes",

@@ -147,6 +147,54 @@ fn replay_data_options(
 }
 
 #[test]
+fn parameters_only_never_emits_shader_code_even_with_a_warm_stage() {
+    use render_stream_core::payload::{payload_kind, PayloadKind};
+    for name in ["scene-patch", "scene-inline", "draw-inline", "params"] {
+        let data = std::fs::read(golden().join(format!("{name}.rs24"))).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
+        for warm in [false, true] {
+            let mut store = payloads();
+            let mut core = Core::new();
+            if warm {
+                for (hash, bytes) in &store {
+                    if payload_kind(bytes, 24) == PayloadKind::Shader {
+                        core.stage(&hash.to_hex(), bytes).unwrap();
+                        core.provide_library(&hash.to_hex(), true, "shader_type canvas_item;");
+                    }
+                }
+            }
+            assert!(core.enable_parameters_only());
+            assert_eq!(core.session(&data, spans[0].offset, 24), KIND_SESSION);
+            core.begin_session();
+            let mut applied = 0;
+            for span in &spans[1..] {
+                match core.accept(&data, span.offset) {
+                    KIND_ERROR => panic!("{name}: record at {}", span.offset),
+                    KIND_RESOURCE => {
+                        assert!(core.resource_payload());
+                        store.insert(wire::sha256(&core.text), core.text.clone());
+                    }
+                    KIND_TRANSACTION => {
+                        let (hashes, library) = needed(&mut core);
+                        assert!(library.is_empty());
+                        for h in hashes {
+                            let bytes = &store[&Hash::from_hex(&h).unwrap()];
+                            assert_ne!(payload_kind(bytes, 24), PayloadKind::Shader);
+                            core.provide(&h, bytes).unwrap();
+                        }
+                        core.apply().unwrap();
+                        assert_eq!(stat_int(&core.vt.out, "shader_code_sets"), 0);
+                        applied += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(applied > 0, "{name}");
+        }
+    }
+}
+
+#[test]
 fn opens_and_applies_golden_24() {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../protocol/golden-24/uastc-opacity.rs24");

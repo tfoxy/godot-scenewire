@@ -749,7 +749,7 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
       out.reason = ShaderReason::PayloadUnavailable;
     }
   }
-  // D4: the policy never touches engine-generated CanvasItemMaterial code (D7).
+  // Legacy params and exclude preserve engine-generated CanvasItemMaterial code.
   if (!out.has_builtin && shader_policy_ != ShaderPolicy::Source) {
     out.source = ShaderSource::Withheld;
     if (shader_policy_ == ShaderPolicy::Exclude && out.status == ShaderStatus::Ok) {
@@ -765,6 +765,10 @@ ShaderEntry Mirror::wire_shader(const Shader &shader) const {
     out.source = ShaderSource::Payload;
     out.has_ppm = true;
     out.ppm = shader.ppm;
+  }
+  // Apply last: both canvas templates and resolved process materials otherwise carry code.
+  if (shader_policy_ == ShaderPolicy::ParametersOnly) {
+    out.source = ShaderSource::Withheld;
   }
   return out;
 }

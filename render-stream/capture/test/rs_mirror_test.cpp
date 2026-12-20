@@ -3812,6 +3812,20 @@ void test_shader_policy_and_perturb() {
               cap.payloads.size() == 1 && cap.payloads.count(cim.copy.hash) == 1,
           "the builtin CanvasItemMaterial shader still travels as a payload (D4, D7)");
   }
+  {
+    Mirror strict;
+    bind_root(&strict);
+    strict.set_shader_policy(grc::rs2::ShaderPolicy::ParametersOnly);
+    strict.shader_create_from_code(0x800, shader_input(kTint), 1);
+    strict.shader_create(0x801, 1);
+    strict.shader_set_code(0x801, shader_input(kCimAdd, "ok", "", true, "add"), 1);
+    const auto cap = strict.snapshot(1, 1);
+    check(cap.state.shaders.size() == 2 && cap.state.shaders[1].has_builtin &&
+              cap.state.shaders[0].source == ShaderSource::Withheld &&
+              cap.state.shaders[1].source == ShaderSource::Withheld && cap.payloads.empty() &&
+              std::string(grc::rs2::to_wire(grc::rs2::ShaderPolicy::ParametersOnly)) == "params",
+          "parametersOnly withholds custom and builtin canvas source on /24");
+  }
   // perturb-shader (Q3c): from its frame, a non-builtin code with fragment() ending in } moves.
   Mirror m;
   bind_root(&m);
@@ -5034,6 +5048,12 @@ void test_particles_builtin_and_array() {
             t.shaders[0].status == ShaderStatus::Ok &&
             t.materials[0].status == grc::rs2::MaterialStatus::Ok,
         "the full transaction carries the particles, builtin shader and material");
+  m.set_shader_policy(grc::rs2::ShaderPolicy::ParametersOnly);
+  const auto strict = m.snapshot(3, 3);
+  check(strict.state.shaders[0].has_ppm &&
+            strict.state.shaders[0].source == grc::rs2::ShaderSource::Withheld &&
+            strict.payloads.count(input.copy.hash) == 0,
+        "parametersOnly keeps the particle key without its process code");
   // Disabled particle capture still marks the drawing command unsupported.
   Mirror off;
   bind_root(&off);

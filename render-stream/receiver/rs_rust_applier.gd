@@ -108,6 +108,10 @@ func _init(viewport: RID, root_canvas: RID) -> void:
 	_core = made
 
 
+func enable_parameters_only() -> bool:
+	return _core.has_method("enable_parameters_only") and _core.call("enable_parameters_only") == true
+
+
 ## The first record of a stream (file mode: the recording's first record; live: the first
 ## message): a fresh core stream. A {record, errors, kind} Dictionary, record.meta parsed from
 ## the session's meta JSON and float blocks.

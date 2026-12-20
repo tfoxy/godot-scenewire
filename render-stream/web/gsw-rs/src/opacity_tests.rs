@@ -149,6 +149,83 @@ pub fn regression_opacity_maps_toggle_does_not_fetch_carried_body() {
 
 #[test]
 #[wasm_bindgen]
+pub fn regression_parameters_only() {
+    assert!(!GswRs::new_without_canvas("{}").unwrap().parameters_only());
+    assert!(parse_options(r#"{"shaderMode":"unknown"}"#).is_err());
+    let options = r#"{"live_protocol":24,"shaderMode":"parametersOnly"}"#;
+    for data in [
+        include_bytes!("../../../protocol/golden-24/draw-inline.rs24").as_slice(),
+        include_bytes!("../../../protocol/golden-24/params.rs24").as_slice(),
+    ] {
+        for warm in [false, true] {
+            let mut g = GswRs::new_without_canvas(options).unwrap();
+            assert!(g.parameters_only());
+            let code = include_bytes!(
+                "../../../protocol/golden-24/sha256/2cddecf7b1807011d26b84efe026b9df11696cac8ee15cea238f4f90030d225b.grp"
+            );
+            let hash = wire::sha256(code);
+            // A shader response to a different request must still report a mismatch.
+            let other = Hash([0; 32]);
+            g.payload_buf = code.to_vec();
+            assert_eq!(g.stage_payload(code.len(), &other.to_hex()), -1);
+            assert!(g.error().contains("resource-hash"));
+            let mut mismatch = PayloadStream::new(other, 24, true, code.len());
+            mismatch.write(code);
+            g.streams.insert(76, mismatch);
+            assert_eq!(g.stream_finish(76), -1);
+            assert!(g.error().contains("resource-hash"));
+            assert!(!g.stage.has(&other));
+            g.payload_buf = code.to_vec();
+            assert_eq!(g.stage_payload(code.len(), &hash.to_hex()), 0);
+            let mut stream = PayloadStream::with_digest(hash, 24, hash, code.len());
+            stream.write(code);
+            g.streams.insert(77, stream);
+            assert_eq!(g.stream_finish(77), 0);
+            assert!(!g.stage.has(&hash));
+            g.data = data.to_vec();
+            let count = g.load(data.len());
+            assert!(count > 1);
+            g.validator = Some(g.session_validator().unwrap());
+            let vp = Viewport {
+                width: 640, height: 360, clear: [0.; 4], global_xform: geom::IDENTITY,
+                cull_mask: u32::MAX, format: Format::Rgba8,
+            };
+            g.viewport = Some(vp);
+            g.applier = Some(Applier::new(vp));
+            let mut applied = 0;
+            for i in 1..count as usize {
+                let result = g.accept(i);
+                assert!(result >= 0, "{}", g.error());
+                if result == ACCEPT_RESOURCE {
+                    assert!(g.payloads.shaders.is_empty());
+                }
+                if result != ACCEPT_TRANSACTION && result != ACCEPT_NEEDS_PAYLOADS {
+                    continue;
+                }
+                assert!(!g.needed_kinds.contains(&2));
+                if warm {
+                    // Simulate a pre-existing library/cache entry, bypassing normal insertion.
+                    for hash in [
+                        "2c874800cd97ba181708fd009b2ec9ab5c49e666c285a39427cf5f8ccf761310",
+                        "2cddecf7b1807011d26b84efe026b9df11696cac8ee15cea238f4f90030d225b",
+                    ] {
+                        g.payloads.shaders.insert(Hash::from_hex(hash).unwrap(), "shader_type canvas_item;".into());
+                    }
+                }
+                assert_eq!(g.pending_shaders(), 0);
+                assert!(g.pending_code(0).is_none());
+                assert!(g.apply() >= 0, "{}", g.error());
+                assert_eq!(g.applier.as_ref().unwrap().material_counts.shader_code_sets, 0);
+                g.payloads.shaders.clear();
+                applied += 1;
+            }
+            assert!(applied > 0);
+        }
+    }
+}
+
+#[test]
+#[wasm_bindgen]
 pub fn protocol20_options_session_and_apply() {
     assert!(parse_options(r#"{"live_protocol":24}"#).unwrap().live_configured);
     for version in [11, 23, 25, 280] {

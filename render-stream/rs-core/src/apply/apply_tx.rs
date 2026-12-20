@@ -304,7 +304,13 @@ impl Applier {
         self.note_shader_refusals(state);
         {
             let named_materials = self.names.named_materials(state);
-            let named_shaders = self.names.named_shaders(state);
+            // A parameters-only receiver creates no shader programs. Material parameters
+            // and locally implemented builtins still participate in the draw.
+            let named_shaders = if payloads.parameters_only {
+                Default::default()
+            } else {
+                self.names.named_shaders(state)
+            };
             let programs = &self.programs;
             self.material_counts = self.material_residency.apply(
                 state,

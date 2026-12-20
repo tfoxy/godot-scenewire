@@ -137,6 +137,40 @@ fn run_with_delta_check(data: &[u8], version: u8) -> usize {
 }
 
 #[test]
+fn parameters_only_keeps_wire_validation_and_materials_across_patches() {
+    for name in ["scene-patch", "scene-inline", "draw-inline", "params"] {
+        let data = std::fs::read(protocol_dir().join(format!("golden-24/{name}.rs24"))).unwrap();
+        let spans = wire::split_records(&data, 24).unwrap();
+        let new = || Validator::new(spans[0].bytes(&data), 8, Options::new(24)).unwrap();
+        let mut original = new();
+        let mut local = new().parameters_only();
+        let mut seen = 0;
+        for span in &spans[1..] {
+            let record = span.bytes(&data);
+            let accepted = original.accept(record, span.offset).unwrap();
+            assert_eq!(local.accept(record, span.offset).unwrap(), accepted);
+            if accepted != Accepted::Transaction {
+                continue;
+            }
+            assert_eq!(local.names_len(), original.names_len());
+            assert_eq!(local.state().materials, original.state().materials);
+            for (&id, s) in original.state().shaders.iter() {
+                let mut expected = s.clone();
+                expected.source = None;
+                expected.hash = None;
+                expected.payload_bytes = 0;
+                assert_eq!(local.state().shaders[&id], expected);
+                seen += usize::from(s.hash.is_some());
+            }
+            assert!(local.accept(&[], span.offset).is_err());
+            assert!(local.state().shaders.values().all(|s| s.hash.is_none()));
+        }
+        local.finish().unwrap();
+        assert!(seen > 0, "{name}");
+    }
+}
+
+#[test]
 fn goldens_pass() {
     let dir = protocol_dir();
     let read = |rel: &str| std::fs::read(dir.join(rel)).ok();

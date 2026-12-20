@@ -100,6 +100,18 @@ callback. With `GRC_ADOPT=arm`, the next arm recovers the current scene and rend
 using the retained descriptors, as described below. Consumer carriers destroyed by detach must
 be registered again before arming.
 
+Check `state()["supports_parameters_only"]` before requesting
+`arm({"GRC_SHADER_POLICY": "parametersOnly"})`. This is the only per-arm shader override.
+Confirm `shader_mode` in `armed(info)` or the active state. The selection applies to every
+viewer of that arm. Receivers must enforce their own policy even on source streams.
+
+Set `parameters_only` and `reject_resource_redirects` on the native receiver before it
+enters the tree. On web pass `shaderMode: "parametersOnly"` and
+`rejectResourceRedirects: true` to the client. Redirect rejection covers built-in HTTP
+resource requests, including the worker fallback. Custom transports own their requests.
+Source-dependent effects such as custom fragment shading and particle animation may be
+absent. Web playback can still use local blend modes and particle process keys.
+
 `state()["attachment_state"]` is `attached`, `detaching`, `detached`, `attaching` or `refused`.
 It is independent of `state()["state"]`, the stream phase; after a successful detach the stream
 phase can still read `standby`, while `can_arm` is false. A failed teardown or rebuild sets the
@@ -202,7 +214,7 @@ development builds, diagnostic evidence; files are mode 0600 where they hold a s
 | `GRC_RESOURCE_HINT_BUDGET_BYTES` | Budget for the at-rest bytes of hinted payloads the current state does not name yet (default 268435456, 256 MiB). This includes the coded body, its gzip sibling once made, and variant bodies. The host omits hints beyond the budget in priority order and withdraws any it already sent. Hinted bodies do not count toward `GRC_RESOURCE_BUDGET_BYTES`. |
 | `GRC_OPACITY_MAPS` | `on` enables GOM1 opacity maps for block and UASTC variants. UASTC maps prove opacity for the ASTC 4x4 transcode. Default `off`. |
 | `GRC_RESOURCE_FORMATS` | Float texture formats a stream may carry. Default `off`. |
-| `GRC_SHADER_POLICY` | `source` (default) serves game shader code to receivers; `params` and `exclude` do not. |
+| `GRC_SHADER_POLICY` | `source` (default) serves game shader code. `params` and `exclude` can still serve engine templates. `parametersOnly` withholds all source, including canvas and particle templates, and retains parameter data. On /24 it uses the existing `params` wire spelling. |
 | `GRC_ITEM_META` | Opt-in per-item metadata, as comma-separated grants (`groups`, `meta`, or column names, including identity columns). |
 | `GRC_PERF_TIMELINE_MAX_BYTES` | Development builds only. Bounds the perf timeline evidence file by rotating it (unbounded when unset). Set it on a long-running host. |
 

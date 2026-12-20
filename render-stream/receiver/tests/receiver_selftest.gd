@@ -43,12 +43,14 @@ func _init() -> void:
 func _run_checks() -> void:
 	_check_scripts()
 	_check_fetcher_coding()
+	await _check_redirect_rejection()
 	_check_resource_base()
 	_check_tapped()
 	_check_folded_full()
 	_check_row_log()
 	_check_cache_budget()
 	_check_native_queries()
+	_check_parameters_only()
 	_check_inline_budget()
 	_check_inline_budget(false)
 	_check_digest_policies()
@@ -344,6 +346,101 @@ func _check_inline_budget(staged: bool = true) -> void:
 		_fail("inline pins survived session memory reset")
 	view._dispose_applier()
 	view.free()
+
+
+func _check_redirect_rejection() -> void:
+	var origin := TCPServer.new()
+	var target := TCPServer.new()
+	if origin.listen(0, "127.0.0.1") != OK or target.listen(0, "127.0.0.1") != OK:
+		_fail("redirect test could not bind loopback sockets")
+		return
+	var fetcher := RsResourceFetcher.new("127.0.0.1", origin.get_local_port(), "/resources/", 3000, 0)
+	fetcher.reject_redirects = true
+	fetcher.start(["test"])
+	var peer: StreamPeerTCP
+	var request: String = ""
+	var sent: bool = false
+	while not fetcher.poll():
+		if peer == null and origin.is_connection_available():
+			peer = origin.take_connection()
+		if peer != null and not sent:
+			peer.poll()
+			var available: int = peer.get_available_bytes()
+			if available > 0:
+				request += peer.get_utf8_string(available)
+			if request.contains("\r\n\r\n"):
+				# Leave the body outstanding. Strict mode must fail at headers.
+				var response: String = "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:%d/target\r\nContent-Length: 10\r\n\r\n" % target.get_local_port()
+				sent = peer.put_data(response.to_ascii_buffer()) == OK
+		await process_frame
+	_checked += 1
+	if not sent or not fetcher.error.contains("redirect rejected (HTTP 307)") or target.is_connection_available():
+		_fail("resource redirect was not refused at headers: %s" % fetcher.error)
+	origin.stop()
+	target.stop()
+
+
+func _check_parameters_only() -> void:
+	var base: String = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
+	for name: String in ["draw-inline", "params"]:
+		var data: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join(name + ".rs24"))
+		var records: Array[Dictionary] = RsWire.split_records(data)["records"]
+		for warm: bool in [false, true]:
+			var view := InputView.new()
+			view.parameters_only = true
+			root.add_child(view)
+			var cache: RsResourceCache = view.get("_cache")
+			if warm:
+				cache.library_dir = base
+				cache.dir = base
+				if not cache.cache_has("2cddecf7b1807011d26b84efe026b9df11696cac8ee15cea238f4f90030d225b", false, true):
+					_fail("missing warm shader fixture")
+				for file: String in DirAccess.get_files_at(base.path_join("sha256")):
+					if file.ends_with(".grp"):
+						var hash: String = file.get_basename()
+						var bytes: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join("sha256").path_join(file))
+						if cache.add_inline(hash, bytes) != "" or not cache.has_in_memory(hash):
+							_fail("failed to seed warm cache")
+			view._new_applier()
+			if warm:
+				var code_hash: String = "2cddecf7b1807011d26b84efe026b9df11696cac8ee15cea238f4f90030d225b"
+				if cache.has_in_memory(code_hash) or cache.cache_has(code_hash, false, true) or cache.library_code(code_hash)["ok"]:
+					_fail("parametersOnly exposed warm shader source")
+			view._init_report("file")
+			var applier: RsRustApplier = view.get("_applier")
+			var session: Dictionary = view._accept_session(data, RsWire.as_int(records[0]["offset"]))
+			if session["kind"] != "session":
+				_fail("parametersOnly session failed: %s" % session["errors"])
+				view.free()
+				return
+			applier.begin_session()
+			var applied: int = 0
+			for i: int in range(1, records.size()):
+				var accepted: Dictionary = applier.accept(data, RsWire.as_int(records[i]["offset"]))
+				var errors: PackedStringArray = accepted["errors"]
+				if not errors.is_empty():
+					_fail("parametersOnly record failed: %s" % errors)
+					break
+				if accepted["kind"] == "resource":
+					var record: Dictionary = accepted["record"]
+					if not view._receive_resource(record):
+						_fail("parametersOnly inline resource failed")
+				elif accepted["kind"] == "transaction":
+					var need: Dictionary = applier.needed()
+					var shaders: Array = need["shader_hashes"]
+					var library: Array = need["library"]
+					if not shaders.is_empty() or not library.is_empty():
+						_fail("parametersOnly requested shader code")
+					var stats: Dictionary = applier.apply_state(cache)
+					if stats.has("error") or stats["material_resources"]["shader_code_sets"] != 0:
+						_fail("parametersOnly apply failed or sent source: %s" % stats.get("error", ""))
+						break
+					applied += 1
+			_checked += 1
+			if applied == 0:
+				_fail("parametersOnly replay applied no transactions")
+			view._dispose_applier()
+			view.free()
 
 
 func _check_scripts() -> void:

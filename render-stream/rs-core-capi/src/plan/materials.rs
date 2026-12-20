@@ -52,7 +52,7 @@ impl Planner {
         ops: &mut OpBuf,
         c: &mut Counters,
     ) -> Option<u32> {
-        if !self.gl_compatibility || self.sab.no_process_variants {
+        if self.parameters_only || !self.gl_compatibility || self.sab.no_process_variants {
             return None;
         }
         let entry = self.shaders.get(&shader)?;
@@ -123,6 +123,9 @@ impl Planner {
         touched: &Touched,
         named: &BTreeSet<Id>,
     ) {
+        if self.parameters_only {
+            return;
+        }
         let free: Vec<Id> = if self.full_scan {
             self.shaders.keys().copied().collect()
         } else {

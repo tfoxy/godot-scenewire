@@ -219,10 +219,12 @@ inline const char *to_wire(MaterialReason v) {
 }
 
 // The session's declared shader-source policy.
-enum class ShaderPolicy : std::uint8_t { Source, Params, Exclude };
+enum class ShaderPolicy : std::uint8_t { Source, Params, Exclude, ParametersOnly };
 inline const char *to_wire(ShaderPolicy v) {
   switch (v) {
   case ShaderPolicy::Source: return "source";
+  // The stricter local choice still uses the /24 params wire spelling.
+  case ShaderPolicy::ParametersOnly:
   case ShaderPolicy::Params: return "params";
   case ShaderPolicy::Exclude: return "exclude";
   }

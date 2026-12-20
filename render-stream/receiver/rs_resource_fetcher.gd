@@ -52,6 +52,8 @@ var scheme: String = "http"
 var path_prefix: String = "/resources/sha256/"
 var timeout_ms: int = 10000
 var delay_ms: int = 0
+## HTTPClient never follows Location. Strict callers reject at headers, before reading a body.
+var reject_redirects: bool = false
 var auth_token: String = ""
 ## G8kz: the Accept-Encoding value sent by the native HTTPClient path ("" = none).
 var accept_encoding: String = "zstd, gzip"
@@ -220,6 +222,10 @@ func _poll_once() -> bool:
 		"requesting":
 			if status == HTTPClient.STATUS_BODY or status == HTTPClient.STATUS_CONNECTED:
 				_headers_ready()
+				var code: int = _current["status"]
+				if reject_redirects and code >= 300 and code < 400:
+					_fail("resource redirect rejected (HTTP %d)" % code)
+					return true
 				_phase = "body"
 				_read_body(status)
 			elif status != HTTPClient.STATUS_REQUESTING:

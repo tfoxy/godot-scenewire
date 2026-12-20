@@ -661,6 +661,7 @@ struct Opts {
     no_viewports: bool,
     client_tweens: bool,
     loading_previews: Option<render_stream_core::meta::PreviewGrant>,
+    parameters_only: bool,
     client_flipbooks: bool,
     loading_placeholder: render_stream_core::apply::LoadingPlaceholder,
     /// Client-only root clear override; neither the session nor offscreen surfaces change.
@@ -1125,6 +1126,9 @@ impl GswRs {
     fn new_with_canvas(canvas: GlCanvas, options: &str) -> Result<Self, JsValue> {
         let opts = parse_options(options).map_err(|e| JsValue::from_str(&e))?;
         let mut payloads = PayloadStore::default();
+        if opts.parameters_only {
+            payloads.disable_shader_source();
+        }
         if opts.transcoder {
             payloads.set_opacity_maps(true);
         }

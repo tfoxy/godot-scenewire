@@ -215,7 +215,7 @@ struct Stream {
   std::string reason;  // empty -> null
   // GRC_UNKNOWN_ITEM, read at arm.
   rs2::UnknownItemPolicy unknown_item_policy = rs2::UnknownItemPolicy::Strict;
-  // GRC_SHADER_POLICY, read at arm (source | params | exclude).
+  // GRC_SHADER_POLICY, read at arm (source | params | parametersOnly | exclude).
   rs2::ShaderPolicy shader_policy = rs2::ShaderPolicy::Source;
   // Adoption, texture decoding and float formats are selected at arm.
   rs::Gate8Policy gate8;

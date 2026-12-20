@@ -55,6 +55,16 @@ const GRM1_MAGIC_HEX: String = "47524d310d0a1a0a"
 var dir: String = ""
 var mode: String = "fresh"
 var store_dir: String = ""
+## The core still validates inline records. Keep their code out of playback storage.
+var parameters_only: bool = false:
+	set(value):
+		if value and not parameters_only:
+			for hash: String in _memory.keys():
+				if is_shader_payload(raw(hash)):
+					if stager != null:
+						stager.unstage(hash)
+					release(hash)
+		parameters_only = value
 ## RS_RECEIVER_SHADER_LIBRARY (G55d): the operator-local GRP1 library for `withheld` shaders.
 var library_dir: String = ""
 ## RS_RECEIVER_SABOTAGE=ignore-cache: a cache hit is fetched from the origin anyway.
@@ -308,6 +318,8 @@ func has_in_memory(hash: String) -> bool:
 ## Returns "" or a resource-invalid error. An inline record may also carry a render-stream-mesh/1
 ## (GRM1) payload (since G5d) or GRP1 shader code (since G55d).
 func add_inline(hash: String, payload: PackedByteArray) -> String:
+	if parameters_only and is_shader_payload(payload):
+		return ""
 	var decoded: Dictionary = _verified(hash, payload, "inline payload %s" % hash, false)
 	if not decoded["ok"]:
 		return decoded["error"]
@@ -357,6 +369,8 @@ static func file_name(hash: String, mesh: bool, shader: bool = false, ktx2: bool
 ## Whether the cache directory holds a file for `hash` (a hit for obtain(), unless ignore_cache).
 ## `mesh`: the hash names a mesh surface (G5e); `shader`: GRP1 shader code (G55d).
 func cache_has(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false) -> bool:
+	if parameters_only and shader:
+		return false
 	return dir != "" and FileAccess.file_exists(dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, mesh, shader, ktx2)))
 
 
@@ -365,6 +379,8 @@ func cache_has(hash: String, mesh: bool = false, shader: bool = false, ktx2: boo
 ## code: String, detail: String ("" when ok)}. Never an error of the replay: a shader whose code
 ## is not in the library is skipped and recorded `shader-withheld` by the caller.
 func library_code(hash: String) -> Dictionary:
+	if parameters_only:
+		return {"ok": false, "code": "", "detail": "parametersOnly"}
 	if library_dir == "":
 		return {"ok": false, "code": "", "detail": "RS_RECEIVER_SHADER_LIBRARY is unset"}
 	var path: String = library_dir.path_join(CACHE_SUBDIR).path_join(file_name(hash, false, true))
@@ -466,6 +482,8 @@ func _verified(hash: String, payload: PackedByteArray, origin: String, check_has
 
 func _verify(hash: String, payload: PackedByteArray, origin: String, check_hash: bool, mismatch_detail: String) -> Dictionary:
 	var mismatch: String = mismatch_detail if mismatch_detail != "" else "%s (%d bytes) does not hash to its name" % [origin, payload.size()]
+	if parameters_only and is_shader_payload(payload):
+		return {"ok": false, "mismatch": false, "error": RsWire.err("resource-invalid", "unexpected shader payload")}
 	if stager != null:
 		var refused: String = stager.stage(hash, payload)
 		if refused == "":
@@ -506,6 +524,8 @@ static func _kept(payload: PackedByteArray) -> Dictionary:
 ## directory, verified, decoded and written to the cache. `mesh`: the hash names a mesh surface
 ## (G5e), whose files are `<hash>.grm`; `shader`: GRP1 shader code (G55d), `<hash>.grp`.
 func obtain(hash: String, mesh: bool = false, shader: bool = false, ktx2: bool = false) -> Dictionary:
+	if parameters_only and shader:
+		return {"error": RsWire.err("resource-invalid", "unexpected shader lookup"), "verified": false, "source": "none", "bytes": 0, "start_us": 0, "end_us": 0}
 	var out: Dictionary = {"error": "", "source": "memory", "bytes": 0, "verified": true, "start_us": 0, "end_us": 0}
 	if _memory.has(hash):
 		out["bytes"] = _lengths[hash]

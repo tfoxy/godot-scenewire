@@ -103,6 +103,7 @@ int Api::arm(const Value::Object &options, const Validator &validate) {
     return refuse(44, "busy");
   Settings settings;
   static const std::vector<std::string> keys = {
+      "GRC_SHADER_POLICY",
       "GRC_ROOT_SIZE", "GRC_TEXTURE_DELIVERY", "GRC_TEXTURE_PENDING", "GRC_LIVE_CODING",
       "GRC_LIVE_MAX_CONNECTIONS", "GRC_LIVE_AWAIT_HELLO_MS", "GRC_LIVE_AWAIT_HELLOS"};
   for (const auto &[key, value] : options) {
@@ -118,6 +119,12 @@ int Api::arm(const Value::Object &options, const Validator &validate) {
       detail_ = key + " must be a String or int";
       return refuse(31, "arm-config-invalid");
     }
+  }
+  // A viewer can request stricter playback without enabling source on a restricted host.
+  if (const auto policy = settings.find("GRC_SHADER_POLICY");
+      policy != settings.end() && policy->second != "parametersOnly") {
+    detail_ = "per-arm GRC_SHADER_POLICY must be parametersOnly";
+    return refuse(31, "arm-config-invalid");
   }
   if (validate && !validate(settings, &detail_)) return refuse(31, "arm-config-invalid");
   settings_ = std::move(settings);
@@ -205,10 +212,12 @@ Value::Object Api::state(std::uint64_t frame, Value::Object registry) const {
   Value::Object identity_failures;
   for (const auto &[reason, count] : identity_failures_)
     identity_failures[reason] = std::int64_t(count);
+  out["supports_parameters_only"] = true;
   out["identity_failures"] = std::move(identity_failures);
   out["requests_queued_on_identity"] = std::int64_t(requests_queued_on_identity_);
   if (state_ == State::Armed || state_ == State::Ended || state_ == State::Disarming) {
-    for (const char *key : {"listen", "token", "wt_cert_hash", "root_size", "stream_version"}) {
+    for (const char *key : {"listen", "token", "wt_cert_hash", "root_size", "stream_version",
+                            "shader_mode"}) {
       const auto it = info_.find(key);
       if (it != info_.end()) out[key] = it->second;
     }

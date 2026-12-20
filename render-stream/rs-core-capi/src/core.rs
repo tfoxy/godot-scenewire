@@ -184,6 +184,20 @@ impl Core {
         }
     }
 
+    /// One-way selection on a fresh receiver. Reconnects keep the policy.
+    pub fn enable_parameters_only(&mut self) -> bool {
+        if self.validator.is_some() {
+            return self.planner.parameters_only;
+        }
+        self.staged
+            .retain(|_, bytes| payload::payload_kind(bytes, wire::LATEST) != PayloadKind::Shader);
+        self.provided
+            .retain(|_, bytes| payload::payload_kind(bytes, wire::LATEST) != PayloadKind::Shader);
+        self.library.clear();
+        self.planner.parameters_only = true;
+        true
+    }
+
     /// Select the next session's digest policy: 0 inline, 1 deferred, 2 never.
     /// Invalid values leave the selection unchanged.
     pub fn set_digest_policy(&mut self, policy: i32) -> bool {
@@ -365,6 +379,9 @@ impl Core {
                 return KIND_ERROR;
             }
         };
+        if self.planner.parameters_only {
+            validator = validator.parameters_only();
+        }
         validator.set_no_prune(self.w11_sab.no_prune);
         self.session_meta = wire::frame(record, offset)
             .map(|f| f.meta.to_vec())
@@ -931,6 +948,9 @@ impl Core {
         let decoded = match payload::payload_kind(bytes, wire::LATEST) {
             PayloadKind::Texture => payload::decode_texture(bytes).map(|_| ()),
             PayloadKind::Mesh => payload::decode_mesh(bytes).map(|_| ()),
+            PayloadKind::Shader if self.planner.parameters_only => {
+                return Err("resource-invalid: unexpected shader payload".into());
+            }
             PayloadKind::Shader => payload::decode_shader(bytes).map(|_| ()),
             PayloadKind::Ktx2 => payload::decode_ktx2(bytes).map(|_| ()),
             PayloadKind::OpacityMap => Ok(()),
@@ -998,6 +1018,9 @@ impl Core {
 
     /// RsResourceCache.library_code()'s answer for a `withheld` shader's hash.
     pub fn provide_library(&mut self, hash_hex: &str, ok: bool, code_or_detail: &str) {
+        if self.planner.parameters_only {
+            return;
+        }
         let r = if ok {
             Library::Ok(code_or_detail.to_string())
         } else {

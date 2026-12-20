@@ -227,6 +227,13 @@ pub(super) fn parse_options(json: &str) -> Result<Opts, String> {
             }
             o.live_configured = true;
         }
+        if key == "shaderMode" {
+            if value != r#""parametersOnly""# {
+                return Err("shaderMode must be parametersOnly".into());
+            }
+            o.parameters_only = true;
+            continue;
+        }
         if key == "client_flipbooks" {
             if value != "true" {
                 return Err("meta-schema: client_flipbooks must be true".into());

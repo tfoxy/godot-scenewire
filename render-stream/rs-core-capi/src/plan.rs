@@ -851,6 +851,8 @@ struct SkippedShader {
 
 #[derive(Default)]
 pub struct Planner {
+    /// Fixed before the first session. Neither regular nor process shaders get a RID.
+    pub(crate) parameters_only: bool,
     pub sab: Sabotage,
     pub skip_readers: Option<Box<crate::skip_readers::SkipReaders>>,
     pub skip_viewport: [i32; 4],

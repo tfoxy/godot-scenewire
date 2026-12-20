@@ -17,6 +17,7 @@ self.onmessage = async ({ data: m }) => {
   requests.set(m.id, controller);
   try {
     const res = await fetch(m.url, {
+      ...(m.rejectResourceRedirects && { redirect: "error" }),
       headers: m.headers, cache: "default", credentials: "omit", signal: controller.signal,
     });
     const length = Number(res.headers.get("content-length") ?? "");
@@ -107,6 +108,7 @@ self.postMessage({ type: "ready" });
 `;
 
 export interface ResourceWorkerOptions {
+  rejectResourceRedirects?: boolean;
   fetchInWorker?: boolean;
   /** Internal test seam; production uses a Blob URL with no imported code. */
   createWorker?: () => Worker;
@@ -121,6 +123,7 @@ interface Pending {
     type: "fetch";
     id: number;
     url: string;
+    rejectResourceRedirects?: boolean;
     headers: Record<string, string>;
   };
   resolve: (response: ResourceResponse) => void;
@@ -251,7 +254,15 @@ export class ResourceWorker {
       };
       this.pending.set(id, {
         worker: null,
-        request: { type: "fetch", id, url, headers },
+        request: {
+          type: "fetch",
+          id,
+          url,
+          headers,
+          ...(this.options.rejectResourceRedirects && {
+            rejectResourceRedirects: true,
+          }),
+        },
         resolve,
         reject,
         progress,

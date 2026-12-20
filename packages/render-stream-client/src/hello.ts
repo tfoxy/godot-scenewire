@@ -112,6 +112,7 @@ export function coreStartOptions(
   loadingPreviews?: LoadingPreviewRequest,
   variantPolicy?: ReturnType<typeof textureVariantPolicy>,
   clientFlipbooks = false,
+  shaderMode?: "parametersOnly",
 ): string {
   const previews =
     loadingPlaceholder === "preview"
@@ -137,6 +138,7 @@ export function coreStartOptions(
     ...(transparentClear ? { transparent_clear: true } : {}),
     ...(damageRedraw ? { damage_redraw: true } : {}),
     ...(clientTweens ? { client_tweens: true } : {}),
+    ...(shaderMode ? { shaderMode } : {}),
     ...(clientFlipbooks ? { client_flipbooks: true } : {}),
     ...(coverTiles ? {} : { coverTiles: false }),
     ...(backingScale === 1 ? {} : { backing: String(backingScale) }),

@@ -106,6 +106,9 @@ export function createWebSocketTransport(
               headers,
               signal: init.signal,
               cache: "default",
+              ...(options.rejectResourceRedirects && {
+                redirect: "error" as const,
+              }),
               credentials: "omit",
             });
             if (
@@ -181,6 +184,7 @@ export const UPLINK_STALLED = "uplink-stalled";
 
 export interface CarrierDeps {
   websocket?: RenderStreamTransportFactory;
+  rejectResourceRedirects?: boolean;
   fetchInWorker?: boolean;
   /** The WebTransport factory (default: `createWebTransportTransport()` from the lazily imported
    * `./webtransport`, one cache per carrier). */
@@ -206,7 +210,10 @@ export function carrierTransport(
 ): RenderStreamTransportFactory {
   const ws =
     deps.websocket ??
-    createWebSocketTransport({ fetchInWorker: deps.fetchInWorker });
+    createWebSocketTransport({
+      fetchInWorker: deps.fetchInWorker,
+      rejectResourceRedirects: deps.rejectResourceRedirects,
+    });
   if (carrier === "websocket") return ws;
   let loaded: Promise<RenderStreamTransportFactory> | null = null;
   const load = () =>

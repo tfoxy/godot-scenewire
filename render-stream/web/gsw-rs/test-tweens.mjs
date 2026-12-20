@@ -43,6 +43,7 @@ const names = [
   "regression_opacity_maps_fetch_kind_is_opt_in",
   "regression_opacity_maps_staging_and_streams_obey_switch",
   "regression_opacity_maps_toggle_does_not_fetch_carried_body",
+  "regression_parameters_only",
   "regression_policy_json",
   "regression_policy_options",
   "regression_policy_shims_and_atomic_setter",

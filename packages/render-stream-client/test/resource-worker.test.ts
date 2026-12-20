@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { createHash, webcrypto } from "node:crypto";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
@@ -123,6 +124,46 @@ afterEach(() => {
 });
 
 describe("worker resource GETs", () => {
+  it.each([
+    true,
+    false,
+  ])("rejects redirects before reaching the target (worker=%s)", async (fetchInWorker) => {
+    const networkFetch = globalThis.fetch;
+    const paths: string[] = [];
+    const server = createServer((req, res) => {
+      paths.push(req.url ?? "");
+      if (req.url === "/r/a") res.writeHead(307, { Location: "/target" });
+      res.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("no port");
+      const base = `http://127.0.0.1:${address.port}/r`;
+      const strict = setup(
+        { fetchInWorker, rejectResourceRedirects: true },
+        base,
+      );
+      vi.stubGlobal("fetch", networkFetch);
+      strict.runWorkers(networkFetch);
+      await expect(strict.request()).rejects.toThrow();
+      expect(paths).toEqual(["/r/a"]);
+      strict.t.close(1000, "done");
+      const legacy = setup({ fetchInWorker }, base);
+      vi.stubGlobal("fetch", networkFetch);
+      legacy.runWorkers(networkFetch);
+      expect((await legacy.request()).status).toBe(200);
+      expect(paths).toEqual(["/r/a", "/r/a", "/target"]);
+      legacy.t.close(1000, "done");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("counts main-thread progress and body message work without counting the wait", async () => {
     const s = setup();
     let now = 0;

@@ -6,6 +6,11 @@ use crate::*;
 impl GswRs {
     // ------------------------------------------------------------------ G7s: shader programs
 
+    /// Confirms the local policy to clients that may load an older wasm build.
+    pub fn parameters_only(&self) -> bool {
+        self.opts.parameters_only
+    }
+
     /// After `accept` (and every `provide`): the custom shaders the transaction's named materials
     /// name that have no program yet (`Applier::pending_shaders_held`: not one whose code a live
     /// client deferred and the store does not hold yet). Each must be answered with

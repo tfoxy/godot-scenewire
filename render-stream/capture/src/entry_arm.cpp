@@ -182,6 +182,8 @@ cap::Value::Object api_arm_info() {
   return {{"arm_index", std::int64_t(g_api->arm_count())}, {"session_id", g_api_arm.session_id},
       {"listen", g_live.port > 0 ? g_live.address + ":" + std::to_string(g_live.port) : ""},
       {"token", g_api_arm.token}, {"wt_cert_hash", cert}, {"root_size", g_api_arm.root_size},
+      {"shader_mode", g_stream.shader_policy == rs2::ShaderPolicy::ParametersOnly
+                          ? "parametersOnly" : rs2::to_wire(g_stream.shader_policy)},
       {"stream_version", g_api_arm.stream_version}, {"arm_ms", g_api_arm.ms},
       {"arm_frame", std::int64_t(g_api_arm.frame)},
       {"fingerprint_hash_count", std::int64_t(g_state.fingerprint_hash_count)},
@@ -1234,6 +1236,8 @@ bool api_validate(const rs::Settings &settings, std::string *detail) {
     if (key == "GRC_ROOT_SIZE") {
       RootSizePolicy policy; int32_t wh[2]{};
       ok = parse_root_size_policy(value.c_str(), &policy, wh);
+    } else if (key == "GRC_SHADER_POLICY") {
+      continue;  // Api::arm already checked the sole permitted override.
     } else if (key == "GRC_TEXTURE_DELIVERY") {
       rs::DeliveryPolicy policy;
       ok = rs::parse_delivery_policy(value.c_str(), &policy, detail);

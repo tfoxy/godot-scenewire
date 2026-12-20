@@ -587,6 +587,7 @@ pub type HashBuild = std::hash::BuildHasherDefault<crate::validate::IdHasher>;
 #[derive(Default)]
 pub struct PayloadStore {
     pub textures: HashMap<Hash, TexturePixels, HashBuild>,
+    pub(super) parameters_only: bool,
     opacity_maps: bool,
     maps: HashMap<Hash, Vec<u8>, HashBuild>,
     map_tables: HashMap<Hash, std::sync::Arc<gsw_canvas_draw_list::opacity::Opacity>, HashBuild>,
@@ -878,6 +879,14 @@ impl PayloadStore {
         }
     }
 
+    /// Discard warm source and ignore subsequent inline, staged and restored code.
+    pub fn disable_shader_source(&mut self) {
+        self.parameters_only = true;
+        for hash in self.shaders.keys().copied().collect::<Vec<_>>() {
+            self.release(&hash);
+        }
+    }
+
     /// Verify and ingest one payload (Q14c `provide`): its SHA-256 must equal `expected` (the hash
     /// the wire named; `verify == false` is the `skip-payload-hash` sabotage only), then it is
     /// decoded by its own magic with the decoder's checks (`payload-*` codes) and converted.
@@ -901,6 +910,9 @@ impl PayloadStore {
     /// A payload [`verify_decode`] already checked against `hash` (G7o2: a staged payload moving
     /// into the store when its transaction is applied).
     pub fn insert(&mut self, hash: Hash, d: Decoded) {
+        if self.parameters_only && matches!(&d, Decoded::Shader(_)) {
+            return;
+        }
         if matches!(&d, Decoded::OpacityMap(_)) && !self.opacity_maps { return; }
         // A re-provide replaces the held entry and moves the hash to the back (its old slot goes
         // stale), as the scan-and-remove this replaces did.
@@ -1165,6 +1177,10 @@ impl PayloadStream {
         stream.verify = true;
         stream.external_digest = Some(digest);
         stream
+    }
+
+    pub fn is_shader(&self) -> bool {
+        crate::payload::classify_payload(&self.buf) == crate::payload::PayloadKind::Shader
     }
 
     pub fn is_opacity_map(&self) -> bool {

@@ -745,6 +745,9 @@ pub struct Validator {
     preview: Option<meta::LoadingPreview>,
     preview_name_removals: u64,
     snap_declared: bool,
+    // In parameters-only playback, state holds the code-free view between accepts.
+    // Keep the original table for wire identity, inline retention and shader-time checks.
+    wire_shaders: Option<IdTable<Shader>>,
     state: ResolvedState,
     delta: TxDelta,
     idx: Index,
@@ -972,6 +975,7 @@ impl Validator {
             preview: None,
             preview_name_removals: 0,
             snap_declared,
+            wire_shaders: None,
             state: ResolvedState::empty(version),
             delta: TxDelta::default(),
             idx: Index::default(),

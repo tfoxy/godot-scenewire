@@ -165,17 +165,23 @@ void test_lifecycle() {
   api.loaded(State::Arming);
   check(api.disarm() == 0 && api.can_arm(), "environment deferral cancel");
   api.take_signals();
-  check(api.arm({{"GRC_LIVE_MAX_CONNECTIONS", 2}, {"GRC_ROOT_SIZE", ""}}) == 0, "arm accepted");
+  check(std::get<bool>(api.state().at("supports_parameters_only").data), "shader policy available");
+  check(api.arm({{"GRC_SHADER_POLICY", "source"}}) == 31, "cannot enable source per arm");
+  check(api.arm({{"GRC_SHADER_POLICY", "parametersOnly"}, {"GRC_LIVE_MAX_CONNECTIONS", 2},
+                 {"GRC_ROOT_SIZE", ""}}) == 0, "arm accepted");
   auto settings = api.arm_point();
+  check(settings.at("GRC_SHADER_POLICY") == "parametersOnly", "shader policy reaches arm");
   check(settings.at("GRC_LIVE_MAX_CONNECTIONS") == "2" && settings.at("GRC_ROOT_SIZE").empty() &&
       api.arm_count() == 1 && !api.arm_pending(), "arm point normalizes settings and consumes arm");
   api.armed({{"listen", "127.0.0.1:1234"}, {"token", ""}, {"wt_cert_hash", ""},
-      {"root_size", "640x360"}, {"stream_version", 8}});
+      {"root_size", "640x360"}, {"stream_version", 8}, {"shader_mode", "parametersOnly"}});
   check(api.phase() == State::Armed && api.any(), "armed queues signal");
   api.client_connected(1, {{"carrier", "ws"}});
   api.client_connected(2, {{"carrier", "gd"}});
   api.client_left(2, "hello-timeout");
   auto snapshot = api.state(42, {{"texture", Value::Object{{"entries", 1}}}});
+  check(std::get<std::string>(snapshot.at("shader_mode").data) == "parametersOnly",
+        "armed shader mode visible to the host");
   check(std::get<std::int64_t>(snapshot.at("clients").data) == 1 &&
       std::get<std::int64_t>(snapshot.at("frame").data) == 42 && snapshot.contains("registry") &&
       std::get<std::string>(snapshot.at("root_size").data) == "640x360", "active snapshot");

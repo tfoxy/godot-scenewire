@@ -11,7 +11,7 @@
 //
 // An armed capture publishes render-stream/24 recordings to GRC_STREAM_OUT and
 // GRC_STREAM_PATCH_OUT when set.
-// The shader source policy GRC_SHADER_POLICY (source | params | exclude, default source) is read
+// The shader source policy GRC_SHADER_POLICY (source | params | parametersOnly | exclude, default source) is read
 // at arm and declared in the session's `materials`: GRC_STREAM_OUT is
 // the `full`-encoding file sink, GRC_STREAM_PATCH_OUT the `patch`-encoding
 // one; either or both.

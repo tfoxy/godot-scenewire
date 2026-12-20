@@ -104,7 +104,7 @@ impl GswRs {
         }
     }
 
-    fn start_inner(&mut self) -> Result<(), String> {
+    pub(crate) fn session_validator(&self) -> Result<Validator, String> {
         let span = *self.spans.first().ok_or("missing-session: no records")?;
         let opts = Options {
             version: wire::LATEST,
@@ -124,7 +124,15 @@ impl GswRs {
             item_meta: Default::default(),
         };
         let mut v = Validator::new(span.bytes(&self.data), span.offset, opts).map_err(fail)?;
+        if self.opts.parameters_only {
+            v = v.parameters_only();
+        }
         v.set_no_prune(self.opts.no_prune);
+        Ok(v)
+    }
+
+    fn start_inner(&mut self) -> Result<(), String> {
+        let v = self.session_validator()?;
         let s = v.session();
         if self.opts.client_tweens && !s.client_tweens {
             return Err("meta-schema: missing client_tweens grant".into());

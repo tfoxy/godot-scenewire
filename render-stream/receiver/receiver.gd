@@ -355,6 +355,9 @@ var _shot_final: bool = false
 var _final_shot_done: bool = false
 var _last_applied_frame: int = -1
 var _fetch_kind: String = ""
+## Local /24 playback options. Set before adding the receiver to the tree.
+var parameters_only: bool = false
+var reject_resource_redirects: bool = false
 var _fetcher: RsResourceFetcher = null
 ## The transaction waiting for its fetches: {entry, meta, resources (its fetch counters so far)}.
 var _pending_apply: Dictionary = {}
@@ -1130,6 +1133,7 @@ func _begin_session(accepted: Dictionary) -> bool:
 			if _fetcher.configure_base(_client.resource_base) != OK:
 				_fail(null, "resource-unavailable", "descriptor resourceBase must be an HTTP(S) origin or path prefix")
 				return false
+		_fetcher.reject_redirects = reject_resource_redirects
 		_fetcher.accept_encoding = _accept_encoding
 	var blocks: Array = record["blocks"]
 	_applier.sabotage = _sabotage + (";ablate=" + _ablate if _ablate != "" else "")
@@ -2671,6 +2675,7 @@ func _parse_core_env() -> bool:
 func _new_applier() -> void:
 	var viewport: RID = get_viewport().get_viewport_rid()
 	var canvas: RID = get_viewport().find_world_2d().canvas
+	_cache.parameters_only = parameters_only
 	_applier = RsRustApplier.new(viewport, canvas)
 	_applier.set_digest_policy(2 if _digest_none else 0)
 	_applier.set_summary_uploads(_log_mode == "summary")
@@ -2745,6 +2750,8 @@ func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
 		"gpu_format_mask": ",".join(_gpu_format_mask),
 		"variant_policy": "upgrade" if _variant_upgrade else "keep",
 	}
+	if parameters_only and not _applier.enable_parameters_only():
+		return {"kind": "error", "errors": PackedStringArray(["unsupported: parametersOnly requires a compatible receiver core"])}
 	return _applier.accept_session(data, offset)
 
 

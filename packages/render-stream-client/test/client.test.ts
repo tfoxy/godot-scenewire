@@ -525,6 +525,8 @@ describe("endpoint changes and rendering options", () => {
     loadingPlaceholder?: "white" | "none" | "preview",
     loadingPreview?: { page?: 16 | 32 | 64; region?: 0 | 16 | 32 },
     damageLimits?: RenderStreamDamageLimits | null,
+    shaderMode?: "parametersOnly",
+    supportsShaderMode = true,
   ) {
     vi.useFakeTimers();
     const memory = new WebAssembly.Memory({ initial: 1 });
@@ -533,6 +535,7 @@ describe("endpoint changes and rendering options", () => {
     const instances: GswRs[] = [];
     class GswRs extends base.GswRs {
       readonly options: {
+        shaderMode?: "parametersOnly";
         live_protocol: number;
         viewports?: boolean;
         transparent_clear?: boolean;
@@ -540,6 +543,11 @@ describe("endpoint changes and rendering options", () => {
         backing?: string;
       };
       readonly free = vi.fn();
+      parameters_only() {
+        return (
+          supportsShaderMode && this.options.shaderMode === "parametersOnly"
+        );
+      }
       readonly set_window = vi.fn();
       readonly set_cover_tiles = vi.fn();
       readonly set_damage_limits = vi.fn();
@@ -644,6 +652,7 @@ describe("endpoint changes and rendering options", () => {
       ...(staticParticles !== undefined ? { staticParticles } : {}),
       ...(staticShaders !== undefined ? { staticShaders } : {}),
       ...(damageRedraw !== undefined ? { damageRedraw } : {}),
+      ...(shaderMode !== undefined ? { shaderMode } : {}),
       ...(damageLimits !== undefined ? { damageLimits } : {}),
       ...(drawBatching !== undefined ? { drawBatching } : {}),
       ...(coverTiles !== undefined ? { coverTiles } : {}),
@@ -845,6 +854,34 @@ describe("endpoint changes and rendering options", () => {
     expect(hello.item_meta.fields).toEqual(["instance_id"]);
     expect("hintsReceived" in h.c.stats()).toBe(true);
     h.c.dispose();
+  });
+
+  it("requires confirmation from wasm before parametersOnly playback", async () => {
+    for (const supported of [false, true]) {
+      const h = mount(
+        [],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "parametersOnly",
+        supported,
+      );
+      h.c.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.instances[0].options.shaderMode).toBe("parametersOnly");
+      expect(h.connections).toHaveLength(supported ? 1 : 0);
+      if (!supported) expect(h.instances[0].free).toHaveBeenCalled();
+      h.c.dispose();
+    }
   });
 
   it("builds the core with viewports on unless the option says false", async () => {

@@ -289,6 +289,12 @@ pub extern "C" fn rsc_set_summary_uploads(h: *mut RsCore, on: i32) {
     guard(h, (), |c| c.planner.summary_uploads = on != 0);
 }
 
+/// Disable shader source for the lifetime of a fresh receiver.
+#[no_mangle]
+pub extern "C" fn rsc_enable_parameters_only(h: *mut RsCore) -> i32 {
+    guard(h, 0, |c| i32::from(c.enable_parameters_only()))
+}
+
 /// Select the next session's digest policy (0 inline, 1 deferred, 2 never).
 /// Returns 1 on success, 0 for an invalid policy, leaving the selection unchanged.
 #[no_mangle]

@@ -136,6 +136,15 @@ impl GswRs {
                 return -1;
             };
             let bytes = &self.payload_buf[..len];
+            if self.opts.parameters_only
+                && render_stream_core::payload::payload_kind(bytes, wire::LATEST)
+                    == render_stream_core::payload::PayloadKind::Shader
+            {
+                // Even discarded bodies must match the resource the caller requested.
+                let result = render_stream_core::apply::payloads::verify_decode(
+                    bytes, &hash, wire::LATEST, !self.opts.skip_payload_hash);
+                return self.discard_shader(result.map(|_| ()));
+            }
             if !self.payloads.opacity_maps_enabled()
                 && render_stream_core::payload::payload_kind(bytes, wire::LATEST)
                     == render_stream_core::payload::PayloadKind::OpacityMap {
@@ -240,6 +249,9 @@ impl GswRs {
             self.error = format!("resource-unavailable: payload stream {id} is not open");
             return -1;
         };
+        if self.opts.parameters_only && s.is_shader() {
+            return self.discard_shader(s.finish().map(|_| ()));
+        }
         if !self.payloads.opacity_maps_enabled() && s.is_opacity_map() { return 0; }
         let hash = *s.expected();
         match self.stage.stage_stream(s) {
@@ -866,5 +878,17 @@ impl GswRs {
             es.index_bytes,
             es.draw_calls
         )
+    }
+}
+
+
+impl GswRs {
+    fn discard_shader(&mut self, result: Result<(), wire::Error>) -> i32 {
+        if let Err(error) = result {
+            self.verify.refused += 1;
+            self.error = fail(error);
+            return -1;
+        }
+        0
     }
 }
