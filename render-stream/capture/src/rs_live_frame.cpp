@@ -156,6 +156,7 @@ void Hub::on_frame_shared(std::uint64_t frame, std::uint64_t now_ns,
         }
         c.session = template_;
         c.session.client_tweens = c.client_tweens;
+        c.session.input_echo = c.input_echo;
         c.session.loading_previews = c.loading_previews;
         c.session.client_flipbooks = c.flipbook_grant_epoch != 0;
         c.session.version = c.version;

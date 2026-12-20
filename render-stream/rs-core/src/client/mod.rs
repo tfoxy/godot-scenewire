@@ -128,6 +128,9 @@ impl HelloParams {
         if f["clientTweens"] == true {
             out["client_tweens"] = true.into();
         }
+        if f["inputEcho"] == true {
+            out["input_echo"] = true.into();
+        }
         if let Some(request) = f.get("loadingPreviews") {
             let keys: Vec<_> = request.as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
             if keys != ["page", "region"]
@@ -204,6 +207,7 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
             "protocol",
             "presentation",
             "webTransport",
+            "inputEcho",
         ]
         .contains(&k.as_str())
         {
@@ -275,6 +279,9 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
             }
         }
     }
+    if e.get("inputEcho").is_some_and(|v| !v.is_boolean()) {
+        return Err(fail("inputEcho must be a boolean"));
+    }
     let base = endpoint::origin(origin).map_err(resolution_error("origin"))?;
     let ws = endpoint::socket(url, &base).map_err(resolution_error("url"))?;
     let http = endpoint::resource(resource, &base).map_err(resolution_error("resourceBase"))?;
@@ -292,6 +299,9 @@ pub fn resolve_descriptor(value: &Value, origin: &str) -> Result<Value, Endpoint
     }
     if let Some(w) = e.get("webTransport") {
         out["webTransport"] = w.clone();
+    }
+    if let Some(input_echo) = e.get("inputEcho") {
+        out["inputEcho"] = input_echo.clone();
     }
     Ok(out)
 }
@@ -526,6 +536,26 @@ mod tests {
             assert_eq!(
                 resolve_descriptor(&value, "https://h"),
                 Err(EndpointError::Resolution { field: "url", code })
+            );
+        }
+    }
+
+    #[test]
+    fn input_echo_vectors() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../protocol/input-echo-vectors.json"
+        )).unwrap();
+        for v in vectors["hello"].as_array().unwrap() {
+            let wire = HelloParams { facts: v["facts"].clone() }.encode().unwrap();
+            assert_eq!(wire, v["wire"].as_str().unwrap(), "{}", v["name"]);
+            let hello: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(hello.get("input_echo"), v["sessionGrant"].get("input_echo"));
+        }
+        for v in vectors["descriptors"].as_array().unwrap() {
+            assert_eq!(
+                resolve_descriptor(&v["descriptor"], v["origin"].as_str().unwrap()).unwrap(),
+                v["resolved"],
+                "{}", v["name"]
             );
         }
     }

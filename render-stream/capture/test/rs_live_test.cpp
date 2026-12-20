@@ -42,6 +42,7 @@
 #include "rs_carried.h"
 #include "rs_live.h"
 #include "rs_live_internal.h"
+#include "rs_json_lite.h"
 #include "rs_publish.h"
 #include "rs_payload_rest.h"
 #include "rs_resource_store.h"
@@ -4771,6 +4772,85 @@ void test_flipbook_negotiation() {
   check(!hub.has_flipbook_viewer(), "closing the last grant deactivates the capture clock");
 }
 
+void test_input_echo_negotiation() {
+  using grc::rs::json_lite::JValue;
+  using grc::rs::json_lite::Reader;
+  const auto json = read_file(std::string(GRC_GOLDEN24_DIR) + "/../input-echo-vectors.json");
+  JValue vectors;
+  const bool valid = Reader(json).parse(&vectors);
+  const auto *hellos = vectors.get("hello");
+  check(valid && hellos && hellos->kind == JValue::Array && hellos->items.size() == 3,
+        "input echo hello vectors load");
+  if (!valid || !hellos || hellos->items.size() != 3) return;
+
+  Session tmpl = make_template();
+  tmpl.resources.inline_max_bytes = 0;
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig(), tmpl);
+  std::uint32_t conn = 0;
+  std::vector<bool> grants;
+  for (const auto &fixture : hellos->items) {
+    const auto *name = fixture.get("name");
+    const auto *wire = fixture.get("wire");
+    const auto *grant = fixture.get("sessionGrant");
+    const bool valid_fixture = name && name->kind == JValue::String &&
+                              wire && wire->kind == JValue::String &&
+                              grant && grant->kind == JValue::Object;
+    check(valid_fixture, "input echo vector has a name, hello bytes and session grant");
+    if (!valid_fixture) return;
+    const auto *echo = grant->get("input_echo");
+    const bool expected = echo && echo->kind == JValue::Bool && echo->b;
+    grants.push_back(expected);
+    ControlMessage parsed;
+    std::string why;
+    check(parse_control(wire->text, &parsed, &why, ProtocolVersion::V24) &&
+              parsed.input_echo == expected && parsed.loading_previews && parsed.client_flipbooks,
+          "input echo hello vector parses with its other grants: " + name->text);
+    ++conn;
+    hub.on_event(opened_with(conn, kSubprotocolV24), 0);
+    hub.on_event(text(conn, wire->text), 0);
+  }
+
+  // The two preview/flip-book requests must still come last, even with input echo enabled.
+  for (const char *bad : {R"(,"input_echo":false)", R"(,"input_echo":1)",
+                          R"(,"input_echo":"true")", R"(,"input_echo":null)",
+                          R"(,"input_echo":true,"input_echo":true)",
+                          R"(,"loading_previews":{"page":32,"region":16},"input_echo":true)",
+                          R"(,"client_flipbooks":true,"input_echo":true)"}) {
+    auto hello = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
+    hello.pop_back();
+    ControlMessage parsed;
+    check(!parse_control(hello + bad + "}", &parsed, nullptr, ProtocolVersion::V24),
+          std::string("input echo rejects invalid hello: ") + bad);
+  }
+
+  for (int n = 1; n <= 2; ++n) {
+    auto snapshot = captured_state(n);
+    snapshot.flipbook_time_us = n * 16000;
+    snapshot.flipbook_grant_epoch = hub.flipbooks().grant_epoch();
+    hub.on_frame(n, n * 16000000ULL, &snapshot, n, 1000);
+    hub.sync();
+    for (const auto &s : hub.summaries())
+      hub.on_event(text(s.connection, ack(s.stream_id, s.transactions, "submitted")), n);
+  }
+  const auto baseline = of_conn(transport, Sent::Binary, 1);
+  for (std::uint32_t id = 1; id <= conn; ++id) {
+    const auto messages = of_conn(transport, Sent::Binary, id);
+    check(messages.size() == 3, "input echo before activation sends only session and two transactions");
+    if (messages.size() != 3 || baseline.size() != 3) continue;
+    const auto session = meta_at(messages[0].bytes, 8);
+    check(has(session, R"("input_echo")") == grants[id - 1] &&
+              (!grants[id - 1] || has(session, R"("input_echo":true,"loading_previews":)")) &&
+              has(session, R"("loading_previews":{"page":32,"region":16},"client_flipbooks":true,"blocks")"),
+          "session echoes just the requested input echo grant alongside the other grants");
+    for (std::size_t i = 1; i < messages.size(); ++i) {
+      check(has(meta_at(messages[i].bytes, 0), R"("type":"transaction")") &&
+                messages[i].bytes == baseline[i].bytes,
+            "input echo before activation keeps transaction bytes identical for every viewer");
+    }
+  }
+}
+
 std::string flipbook_hello(bool grant) {
   std::string h = hello24("null", 1, "submitted", 16777216, "gsw-canvas");
   h.pop_back();
@@ -5432,6 +5512,7 @@ int main(int argc, char **argv) {
   test_preview_hint_replacement();
   test_loading_previews();
   test_flipbook_negotiation();
+  test_input_echo_negotiation();
   test_presentation_transition();
   test_flipbook_number_spelling();
   test_flipbook_retention();

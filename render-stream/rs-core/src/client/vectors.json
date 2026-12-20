@@ -3540,5 +3540,47 @@
     "op": "resolve_descriptor",
     "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"presentation\":[640.0,360.0]},\"origin\":\"https://h\"}",
     "output": "{\"url\":\"wss://h/rs\",\"resourceBase\":\"https://h\",\"token\":null,\"protocol\":24,\"presentation\":[640,360]}"
+  },
+  {
+    "name": "descriptor-input-echo-omitted",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24},\"origin\":\"http://127.0.0.1:5190\"}",
+    "output": "{\"url\":\"ws://127.0.0.1:5190/rs\",\"resourceBase\":\"http://127.0.0.1:5190\",\"token\":null,\"protocol\":24}"
+  },
+  {
+    "name": "descriptor-input-echo-disabled",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":false},\"origin\":\"http://127.0.0.1:5190\"}",
+    "output": "{\"url\":\"ws://127.0.0.1:5190/rs\",\"resourceBase\":\"http://127.0.0.1:5190\",\"token\":null,\"protocol\":24,\"inputEcho\":false}"
+  },
+  {
+    "name": "descriptor-input-echo-enabled",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":true},\"origin\":\"http://127.0.0.1:5190\"}",
+    "output": "{\"url\":\"ws://127.0.0.1:5190/rs\",\"resourceBase\":\"http://127.0.0.1:5190\",\"token\":null,\"protocol\":24,\"inputEcho\":true}"
+  },
+  {
+    "name": "descriptor-input-echo-null",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":null},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: inputEcho must be a boolean"
+  },
+  {
+    "name": "descriptor-input-echo-number",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":1},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: inputEcho must be a boolean"
+  },
+  {
+    "name": "descriptor-input-echo-string",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":\"true\"},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: inputEcho must be a boolean"
+  },
+  {
+    "name": "descriptor-input-echo-object",
+    "op": "resolve_descriptor",
+    "input": "{\"descriptor\":{\"url\":\"/rs\",\"resourceBase\":\"\",\"token\":null,\"protocol\":24,\"inputEcho\":{}},\"origin\":\"http://127.0.0.1:5190\"}",
+    "error": "render-stream endpoint: inputEcho must be a boolean"
   }
 ]

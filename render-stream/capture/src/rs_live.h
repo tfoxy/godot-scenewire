@@ -213,6 +213,7 @@ struct ControlMessage {
   // hello, /13 only, optional: the identity the viewer
   // asks for. Absent: not asked (the hello is byte for byte a no-extension client's).
   bool client_tweens = false;
+  bool input_echo = false;
   std::optional<PreviewGrant> loading_previews;
   bool client_flipbooks = false;
   bool has_item_meta = false;

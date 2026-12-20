@@ -26,6 +26,8 @@ export interface RenderStreamEndpoint {
    * each) pin a self-signed host certificate (`serverCertificateHashes`); omit them for a
    * certificate the browser trusts. `url` above stays required: it is the WebSocket fallback. */
   webTransport?: { url: string; certificateHashes?: string[] };
+  /** Whether the host advertises the optional input echo hello grant. */
+  inputEcho?: boolean;
 }
 
 const KEYS = new Set([
@@ -35,6 +37,7 @@ const KEYS = new Set([
   "protocol",
   "presentation",
   "webTransport",
+  "inputEcho",
 ]);
 const WT_KEYS = new Set(["url", "certificateHashes"]);
 
@@ -124,6 +127,9 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
       ...(certificateHashes ? { certificateHashes } : {}),
     });
   }
+  const inputEcho = e.inputEcho;
+  if (inputEcho !== undefined && typeof inputEcho !== "boolean")
+    return fail("inputEcho must be a boolean");
   return Object.freeze({
     url,
     resourceBase,
@@ -131,6 +137,7 @@ export function validateEndpoint(value: unknown): RenderStreamEndpoint {
     protocol,
     ...(presentation ? { presentation } : {}),
     ...(webTransport ? { webTransport } : {}),
+    ...(inputEcho !== undefined ? { inputEcho } : {}),
   });
 }
 
@@ -144,6 +151,7 @@ export function sameEndpoint(
     a.resourceBase === b.resourceBase &&
     a.token === b.token &&
     a.protocol === b.protocol &&
+    (a.inputEcho === true) === (b.inputEcho === true) &&
     a.presentation?.[0] === b.presentation?.[0] &&
     a.presentation?.[1] === b.presentation?.[1] &&
     a.webTransport?.url === b.webTransport?.url &&

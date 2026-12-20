@@ -454,6 +454,11 @@ bool parse_control(const std::string &text, ControlMessage *out, std::string *er
       message.client_tweens = true;
       continue;
     }
+    if (hello && field.first == "input_echo") {
+      if (!field.second.is_bool || field.second.number != 1) return fail("input_echo must be true");
+      message.input_echo = true;
+      continue;
+    }
     if (field.second.is_bool) return fail("unexpected boolean");
     if (hello && field.first == "live_coding") {
       continue;

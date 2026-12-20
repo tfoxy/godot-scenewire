@@ -412,6 +412,7 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
         return;
       }
       c.client_tweens = message.client_tweens;
+      c.input_echo = message.input_echo;
       c.loading_previews = message.loading_previews;
       if (message.client_flipbooks) c.flipbook_grant_epoch = flipbooks_.grant(c.s.connection);
       if (c.loading_previews) { ++preview_viewers_; ++preview_demand_epoch_; }

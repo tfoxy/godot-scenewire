@@ -100,6 +100,7 @@ host's `GRC_LIVE_MAX_MESSAGE_BYTES` setting, which defaults to 16 MiB.
 | `live_coding` | A nonempty comma-separated offer whose tokens use `[a-z0-9-]`, at most 96 characters total. The first binary message distinguishes identity from zstd. The transaction envelope's `base_seq` signals prefix use. |
 | `item_meta` | An object with exactly `fields`, `groups` and `meta_keys`, each an array of strings. Host policy `GRC_ITEM_META` grants individual field names and the whole requested `groups` or `meta_keys` list when its `groups` or `meta` permission is enabled. An empty grant suppresses metadata records. |
 | `client_tweens` | `true`. The host grants it by echoing `true` in the session. |
+| `input_echo` | `true`. The host grants it by echoing `true` in the session. Place it before any preview or flip-book request. |
 | `loading_previews` | Use the exact spelling `{"page":<n>,"region":<n>}` with no whitespace or leading zeros. Page is 16, 32 or 64. Region is 0, 16 or 32, with 0 disabling region previews. The host echoes the object bytes verbatim as the session grant. Place this last, or immediately before `client_flipbooks`. |
 | `client_flipbooks` | `true`. The host grants it by echoing `true` in the session. This key must be last. |
 
@@ -261,7 +262,7 @@ The ordered keys are:
 ```text
 type, protocol, session_id, stream, engine, capture, viewport, resources,
 materials, features, publication, sabotage, [unknown_item_policy], adoption,
-viewports, [client_tweens], [loading_previews], [client_flipbooks], blocks
+viewports, [client_tweens], [input_echo], [loading_previews], [client_flipbooks], blocks
 ```
 
 Square brackets around a key denote an omission permitted by its rule. `type` is
@@ -282,7 +283,7 @@ or live connection.
 | `unknown_item_policy` | When present, `"skip"`, with the transaction counters described below. |
 | `adoption` | Null or `{"mode":"arm","frame":<positive integer>}`. An adopted object was already present when capture attached. |
 | `viewports` | `"on"`, `"off"` or `"unavailable"`. Only `on` permits non-root viewport state and its texture kinds. |
-| `client_tweens`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
+| `client_tweens`, `input_echo`, `loading_previews`, `client_flipbooks` | Optional live grants as defined in [Hello](#hello). An ordinary file sink omits them. A live tap preserves them. |
 
 Diagnostic kinds are `freeze-frame`, `omit-update`, `perturb-transform`,
 `omit-op`, `patch-drop-item`, `drop-message`, `ignore-credit`, `stale-coalesce`,
@@ -1176,10 +1177,105 @@ textures named while the book is live.
 The captured command, predictor history and record hashes are
 independent of playback.
 
+### Input echo
+
+Input echo measures the delay from a player's own tap to the picture showing its effect.
+It is an optional live feature, enabled only while the player's statistics surface is visible.
+It does not change the input protocol or transaction credit. The examples below have matching
+vectors in [input-echo-vectors.json](input-echo-vectors.json).
+
+**Negotiation.** The product's stream descriptor may include the boolean `inputEcho`.
+Only an explicit `true` advertises host support. Omission and `false` leave the feature
+unavailable, and a non-boolean value is invalid. A receiver that sees `inputEcho: true`
+requests `"input_echo":true` in its hello. The host accepts the literal `true` only and
+echoes it in the session grant, before any preview or flip-book grants. Without the grant,
+the receiver reports Input unavailable.
+
+**Activation.** After a granted session, send this upstream control when opening the
+statistics surface:
+
+```json
+{"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":1}
+```
+
+The `stream_id` is the viewer connection's session stream ID, 32 lowercase hex characters.
+The control belongs to that authorized connection. Each opening uses a fresh positive
+`run` unique within that stream. Closing the surface sends:
+
+```json
+{"type":"input_echo","stream_id":"0123456789abcdef0123456789abcdef","run":0}
+```
+
+The host frees the viewer's echo state on run 0, disconnect or session replacement.
+A new positive run replaces the previous run. For each activated positive run the host
+sends a one-time standalone zero-block ready record on that connection:
+
+```json
+{"type":"input_echo_ready","stream_id":"0123456789abcdef0123456789abcdef","run":1,"blocks":[]}
+```
+
+Ready uses the normal live record framing and consumes no credit. It may appear between
+transactions, outside the associated record sequence. A receiver may mint tags only after
+the ready record for its current stream and run. It discards ready and echo state for an
+inactive run. Run 0 or an absent grant means no echo state allocation and no echo bytes
+added to frames.
+
+**Tagging and delivery.** The receiver mints a tag on demand, without changing the existing
+tap signal or callback arguments:
+
+```json
+{"stream_id":"0123456789abcdef0123456789abcdef","run":1,"seq":3}
+```
+
+All run and sequence numbers are JSON integers in 0–2⁵³ − 1. Tag sequences are positive,
+unique and increasing within a run. Native `RsLiveClient.take_tap_echo()` uses the timestamp
+of the tap the existing `tapped` signal just emitted. Browser `nextTapEcho(tapMs?, sendMs?)`
+mints synchronously from its cached ready `{streamId, run}`. The caller supplies the time
+of its tap and optionally the send time, in the receiver's monotonic milliseconds. Both
+methods return null without a grant, a matching ready record or with run 0.
+
+The game's own input path carries the tag. On successful game-thread delivery it calls
+`RenderStreamCapture.mark_input_applied(info: Dictionary)` with the tag and a boolean
+`verified`:
+
+```json
+{"stream_id":"0123456789abcdef0123456789abcdef","run":1,"seq":3,"verified":true}
+```
+
+Set `verified` to true only when the game also marked the visual state showing the tap's
+effect before capture. Plain input delivery uses false. The host checks the tag against
+its active viewer stream and run, ignores unknown or stale tags, and freezes the delivered
+IDs with the next snapshot. A captured snapshot cannot gain IDs from later deliveries.
+
+**Associated record.** For a viewer with an active run, emit at most one `input_echo` record
+before the associated flip-book, tween, metadata and transaction records:
+
+```json
+{"type":"input_echo","seq_txn":12,"frame":42,"run":1,"ids":[1,3],"verified_ids":[3],"blocks":[]}
+```
+
+The keys are ordered as shown. `seq_txn` and `frame` must equal the associated transaction's
+`seq` and `frame`. The positive `run` identifies the viewer's echo run. `ids` lists distinct
+positive delivered tag sequences (including verified deliveries), excluding refused gaps.
+`verified_ids` is a distinct subset of `ids` and may be empty. Omit the record if there are
+no IDs. Both arrays have at most 64 IDs. The host repeats unacknowledged IDs on eligible
+snapshots until an applied acknowledgement covers a transaction carrying those IDs, retaining
+at most 64 IDs for at most 5 seconds. This per-viewer zero-block record uses normal live
+framing, adds no transaction credit and preserves the shared transaction bytes sent to other
+viewers.
+
+The receiver associates the IDs with the transaction, retaining the local tap time until its
+picture is presented. It measures elapsed time on its own monotonic clock and reports
+`basis: "presented"` for a verified ID and `basis: "estimate"` for a delivery-only ID.
+Report each matching tag once, using the first presented picture that carries its effect
+(or delivery estimate). Discard unaccepted associated records on transport recovery as
+with other transaction auxiliaries. A receiver retains at most a few seconds of measurements
+in memory and clears them when the surface closes.
+
 ### Associated record order
 
 After any resource records for a transaction, send at most one
-`flipbook`, then at most one `tween`, then at most one `item_meta`,
+`input_echo`, then at most one `flipbook`, then at most one `tween`, then at most one `item_meta`,
 then the transaction. Omit optional records without applicable
 data. No record may intervene within this sequence. A tween or
 flip-book record requires its grant and must match the transaction's
@@ -1222,6 +1318,7 @@ maximum record size, including the check that full and patch counts sum to
 | Texture size overrides | Always on | The host captures the logical size override as `size_override` on an `ok` image when its logical and physical sizes differ. |
 | Client and material tweens | Hello key `client_tweens` | Session echoes the grant and both begin schemas are legal. |
 | Loading previews | Hello key `loading_previews` | Session echoes the granted page and region sizes. |
+| Input echo | Descriptor `inputEcho: true`, hello key `input_echo` and a positive upstream run while statistics are visible. | Session echoes the grant. |
 | Flip-books | Hello key `client_flipbooks` | Session echoes the grant. |
 | Live coding | Hello key `live_coding` | The host grants coding under `GRC_LIVE_CODING`. The first binary message distinguishes identity from zstd. The transaction envelope's `base_seq` signals prefix use. |
 | Item metadata | Hello key `item_meta` for live connections. Host settings `GRC_ITEM_META_FILE`, `GRC_ITEM_META_FILE_GROUPS` and `GRC_ITEM_META_FILE_KEYS` for file sinks. | A full `item_meta` record carries the intersection of the request and `GRC_ITEM_META` policy. All six field names are legal. |

@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { type AckStage, AckWriter } from "../src/ack";
-import { validateEndpoint, webSocketUrl } from "../src/endpoint";
+import { sameEndpoint, validateEndpoint, webSocketUrl } from "../src/endpoint";
 import {
   type ClientHelloFacts,
   clientHello,
   clientProtocol,
+  type LoadingPreviewRequest,
 } from "../src/hello";
 import { StreamLoop } from "../src/loop";
 
@@ -71,6 +72,7 @@ function run(v: Vector): string {
         protocol: e.protocol,
         ...(e.presentation ? { presentation: e.presentation } : {}),
         ...(e.webTransport ? { webTransport: e.webTransport } : {}),
+        ...(e.inputEcho !== undefined ? { inputEcho: e.inputEcho } : {}),
       });
     }
     case "encode_ack":
@@ -93,4 +95,63 @@ describe("shared Rust/browser client protocol vectors", () => {
       else expect(run(v)).toBe(v.output);
     });
   }
+});
+
+interface EchoVectors {
+  hello: {
+    name: string;
+    facts: ClientHelloFacts & { loadingPreviews?: LoadingPreviewRequest };
+    wire: string;
+    sessionGrant: { input_echo?: true };
+  }[];
+  descriptors: {
+    name: string;
+    descriptor: unknown;
+    origin: string;
+    resolved: unknown;
+  }[];
+}
+
+const echoVectors = JSON.parse(
+  readFileSync(
+    resolve(process.cwd(), "render-stream/protocol/input-echo-vectors.json"),
+    "utf8",
+  ),
+) as EchoVectors;
+
+describe("input echo vectors", () => {
+  for (const { name, facts, wire, sessionGrant } of echoVectors.hello) {
+    it(`encodes the ${name} hello`, () => {
+      const hello = clientHello(facts, facts.loadingPreviews);
+      expect(JSON.stringify(hello)).toBe(wire);
+      expect(hello.input_echo).toBe(sessionGrant.input_echo);
+    });
+  }
+
+  for (const {
+    name,
+    descriptor,
+    origin,
+    resolved,
+  } of echoVectors.descriptors) {
+    it(`resolves the ${name} descriptor`, () => {
+      expect(
+        run({
+          name,
+          op: "resolve_descriptor",
+          input: JSON.stringify({ descriptor, origin }),
+        }),
+      ).toBe(JSON.stringify(resolved));
+    });
+  }
+
+  it("compares advertised support when deciding to reconnect", () => {
+    const [omitted, disabled, enabled] = echoVectors.descriptors.map((v) =>
+      validateEndpoint(v.descriptor),
+    );
+    expect(sameEndpoint(omitted, disabled)).toBe(true);
+    expect(sameEndpoint(omitted, enabled)).toBe(false);
+    expect(sameEndpoint(disabled, enabled)).toBe(false);
+    expect(sameEndpoint(enabled, enabled)).toBe(true);
+  });
 });

@@ -148,6 +148,7 @@ struct Hub::Conn {
   bool hello_received = false;
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;
+  bool input_echo = false;
   std::optional<PreviewGrant> loading_previews;
   std::uint64_t flipbook_grant_epoch = 0;
   std::map<std::string, std::set<PreviewRegion>> previews_sent;

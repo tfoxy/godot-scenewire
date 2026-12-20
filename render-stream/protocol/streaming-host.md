@@ -51,6 +51,20 @@ header is ready, it closes existing view connections with WebSocket or WebTransp
 session ID matching `presentation_changed(info)`. Held hellos and reconnecting viewers receive
 that header followed by a full transaction starting at sequence 1.
 
+## Reporting input delivery
+
+A host supporting [input echo](render-stream.md#input-echo) advertises `inputEcho: true`
+in its product's stream descriptor. The receiver negotiates the feature and activates a run
+while its input-delay readout is visible.
+
+When the game's input path successfully delivers a tagged tap on the main thread, call
+`RenderStreamCapture.mark_input_applied(info: Dictionary)` with the received tag's
+`stream_id`, `run` and `seq`, plus `verified`. Set `verified` to false for plain delivery.
+Set it to true only when the game also marked the visual state showing that tap's effect
+before capture. The host checks the stream and run against its active viewers and attaches
+the delivered IDs to the next snapshot. Games pass the tag through unchanged and do not need
+to mint or track stream IDs.
+
 ## Resident attachment lifecycle
 
 `Engine.get_singleton("RenderStreamCapture")` exposes `attach(options: Dictionary = {}) -> int`,

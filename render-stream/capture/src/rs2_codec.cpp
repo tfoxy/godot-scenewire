@@ -1176,6 +1176,9 @@ std::vector<std::uint8_t> encode_session(const Session &session) {
   if (session.client_tweens) {
     m += ",\"client_tweens\":true";
   }
+  if (session.input_echo) {
+    m += ",\"input_echo\":true";
+  }
   if (session.loading_previews) {
     m += ",\"loading_previews\":" + session.loading_previews->json;
   }

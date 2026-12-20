@@ -1678,6 +1678,32 @@ void test_session_options() {
   test_recording("params.rs24", params, {first});
 }
 
+void test_input_echo_session() {
+  auto session = draw_session(Encoding::Patch, std::string(32, '1'), std::string(32, '2'),
+                              Delivery::OutOfBand);
+  const auto ordinary = metadata(encode_session(session));
+  check(ordinary.find("\"input_echo\"") == std::string::npos,
+        "ordinary session omits the input echo grant");
+  session.input_echo = true;
+  const auto granted = metadata(encode_session(session));
+  auto expected = ordinary;
+  expected.insert(expected.find(",\"blocks\":"), ",\"input_echo\":true");
+  check(granted == expected, "input echo grant alone precedes blocks");
+
+  session.client_tweens = true;
+  session.loading_previews = PreviewGrant{32, 16, R"({"page":32,"region":16})"};
+  session.client_flipbooks = true;
+  session.input_echo = false;
+  expected = metadata(encode_session(session));
+  check(expected.find(R"("client_tweens":true,"loading_previews":{"page":32,"region":16},"client_flipbooks":true,"blocks":)") != std::string::npos &&
+            expected.find("\"input_echo\"") == std::string::npos,
+        "session with other grants omits input echo when unrequested");
+  expected.insert(expected.find(",\"loading_previews\":"), ",\"input_echo\":true");
+  session.input_echo = true;
+  check(metadata(encode_session(session)) == expected,
+        "session encodes input echo between tween and preview grants, before flip-books");
+}
+
 void test_predictor() {
   auto session = scene_session(Encoding::Patch, std::string(32, 'e'), std::string(32, 'd'),
                                Delivery::OutOfBand);
@@ -1951,6 +1977,7 @@ int main() {
   test_records_from_base_and_target();
   test_multimesh_patch_rules();
   test_session_options();
+  test_input_echo_session();
   test_refilled_session_viewport();
   test_predictor();
   test_invalid();

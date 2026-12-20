@@ -1522,6 +1522,17 @@
       "exclusive": true
     },
     {
+      "why": "Input echo negotiation and record vectors shared by the client encoders and capture host",
+      "paths": ["render-stream/protocol/input-echo-vectors.json"],
+      "reach": [
+        "pure",
+        "capture-build",
+        "cargo:render-stream/rs-core",
+        "pnpm-test"
+      ],
+      "exclusive": true
+    },
+    {
       "why": "AUD1 audio wire vectors: protocol/audio-vectors.json is judged by the rs_audio_wire ctest (capture build) and the render-stream-client audio wire vitest (pnpm test); nothing live reads it yet",
       "paths": ["render-stream/protocol/audio-vectors.json"],
       "reach": ["pure", "capture-build", "pnpm-test"],

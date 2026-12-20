@@ -148,6 +148,8 @@ export function coreStartOptions(
 
 /** What the client's hello states about itself. */
 export interface ClientHelloFacts {
+  /** Host support advertised by the stream descriptor. */
+  inputEcho?: boolean;
   clientTweens?: boolean;
   clientFlipbooks?: boolean;
   protocol: RenderStreamProtocol;
@@ -220,6 +222,7 @@ export function clientHello(
     };
   }
   if (f.clientTweens) hello.client_tweens = true;
+  if (f.inputEcho === true) hello.input_echo = true;
   if (loadingPreviews !== undefined)
     hello.loading_previews = previewRequest(loadingPreviews);
   if (f.clientFlipbooks) hello.client_flipbooks = true;

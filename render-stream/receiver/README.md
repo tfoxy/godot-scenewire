@@ -237,9 +237,10 @@ else:
 ```
 
 `connect_descriptor(d: Dictionary) -> Error` takes `{url, resourceBase, token, protocol,
-presentation: [width, height]}`. Set `origin` first to resolve host-relative URLs. `token` is
+presentation: [width, height], inputEcho?: boolean}`. Set `origin` first to resolve host-relative URLs. `token` is
 `null` or 64 lowercase hex digits; `protocol` is 16 through 19. `presentation` is optional and
-defaults to 640×360. The shared Rust helpers validate and resolve the descriptor, construct the
+defaults to 640×360. Only `inputEcho: true` advertises support for the optional
+[input echo](../protocol/render-stream.md#input-echo) hello request. The shared Rust helpers validate and resolve the descriptor, construct the
 hello and encode acknowledgements. The view supplies its actual credit stage and buffer size
 before the first poll, uses the existing window of 2, and never requests `client_tweens`.
 Descriptor URLs use a strict subset: an HTTP(S) `origin` with an ASCII hostname, IPv4 or

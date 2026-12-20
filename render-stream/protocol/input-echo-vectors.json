@@ -1,0 +1,155 @@
+{
+  "hello": [
+    {
+      "name": "omitted",
+      "facts": {
+        "protocol": 24,
+        "creditWindow": 2,
+        "token": null,
+        "backing": [640, 360],
+        "css": [640, 360],
+        "dprMilli": 1000,
+        "gpuFormats": "none",
+        "loadingPreviews": {
+          "page": 32,
+          "region": 16
+        },
+        "clientFlipbooks": true
+      },
+      "wire": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\",\"loading_previews\":{\"page\":32,\"region\":16},\"client_flipbooks\":true}",
+      "sessionGrant": {}
+    },
+    {
+      "name": "disabled",
+      "facts": {
+        "protocol": 24,
+        "creditWindow": 2,
+        "token": null,
+        "backing": [640, 360],
+        "css": [640, 360],
+        "dprMilli": 1000,
+        "gpuFormats": "none",
+        "inputEcho": false,
+        "loadingPreviews": {
+          "page": 32,
+          "region": 16
+        },
+        "clientFlipbooks": true
+      },
+      "wire": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\",\"loading_previews\":{\"page\":32,\"region\":16},\"client_flipbooks\":true}",
+      "sessionGrant": {}
+    },
+    {
+      "name": "enabled",
+      "facts": {
+        "protocol": 24,
+        "creditWindow": 2,
+        "token": null,
+        "backing": [640, 360],
+        "css": [640, 360],
+        "dprMilli": 1000,
+        "gpuFormats": "none",
+        "inputEcho": true,
+        "loadingPreviews": {
+          "page": 32,
+          "region": 16
+        },
+        "clientFlipbooks": true
+      },
+      "wire": "{\"type\":\"hello\",\"protocol\":\"render-stream/24\",\"receiver\":\"gsw-render-stream-client\",\"receiver_kind\":\"gsw-canvas\",\"credit_stage\":\"submitted\",\"credit_window\":2,\"inbound_buffer_bytes\":16777216,\"token\":null,\"manifest_sha256\":null,\"presentation_backing_w\":640,\"presentation_backing_h\":360,\"presentation_css_w\":640,\"presentation_css_h\":360,\"dpr_milli\":1000,\"texture_encodings\":\"decoded\",\"gpu_formats\":\"none\",\"live_coding\":\"zstd-base,zstd\",\"input_echo\":true,\"loading_previews\":{\"page\":32,\"region\":16},\"client_flipbooks\":true}",
+      "sessionGrant": {
+        "input_echo": true
+      }
+    }
+  ],
+  "descriptors": [
+    {
+      "name": "omitted",
+      "descriptor": {
+        "url": "/rs",
+        "resourceBase": "",
+        "token": null,
+        "protocol": 24
+      },
+      "origin": "http://127.0.0.1:5190",
+      "resolved": {
+        "url": "ws://127.0.0.1:5190/rs",
+        "resourceBase": "http://127.0.0.1:5190",
+        "token": null,
+        "protocol": 24
+      }
+    },
+    {
+      "name": "disabled",
+      "descriptor": {
+        "url": "/rs",
+        "resourceBase": "",
+        "token": null,
+        "protocol": 24,
+        "inputEcho": false
+      },
+      "origin": "http://127.0.0.1:5190",
+      "resolved": {
+        "url": "ws://127.0.0.1:5190/rs",
+        "resourceBase": "http://127.0.0.1:5190",
+        "token": null,
+        "protocol": 24,
+        "inputEcho": false
+      }
+    },
+    {
+      "name": "enabled",
+      "descriptor": {
+        "url": "/rs",
+        "resourceBase": "",
+        "token": null,
+        "protocol": 24,
+        "inputEcho": true
+      },
+      "origin": "http://127.0.0.1:5190",
+      "resolved": {
+        "url": "ws://127.0.0.1:5190/rs",
+        "resourceBase": "http://127.0.0.1:5190",
+        "token": null,
+        "protocol": 24,
+        "inputEcho": true
+      }
+    }
+  ],
+  "control": {
+    "type": "input_echo",
+    "stream_id": "0123456789abcdef0123456789abcdef",
+    "run": 1
+  },
+  "stop": {
+    "type": "input_echo",
+    "stream_id": "0123456789abcdef0123456789abcdef",
+    "run": 0
+  },
+  "ready": {
+    "type": "input_echo_ready",
+    "stream_id": "0123456789abcdef0123456789abcdef",
+    "run": 1,
+    "blocks": []
+  },
+  "tag": {
+    "stream_id": "0123456789abcdef0123456789abcdef",
+    "run": 1,
+    "seq": 3
+  },
+  "applied": {
+    "stream_id": "0123456789abcdef0123456789abcdef",
+    "run": 1,
+    "seq": 3,
+    "verified": true
+  },
+  "echo": {
+    "type": "input_echo",
+    "seq_txn": 12,
+    "frame": 42,
+    "run": 1,
+    "ids": [1, 3],
+    "verified_ids": [3],
+    "blocks": []
+  }
+}
