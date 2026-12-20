@@ -66,6 +66,7 @@ import type { BasisTranscoder } from "../../../render-stream/web/basis-transcode
 import { type AckStage, AckWriter } from "./ack";
 import { type ColdPayload, ColdTracker } from "./cold";
 import type {
+  InputEchoAnswer,
   Needed,
   RenderStreamCoverStats,
   RenderStreamResidency,
@@ -487,6 +488,31 @@ export interface LoopOptions {
   frameCap?: RenderStreamFrameCap;
   /** What still counts as ambient under the cap (frame-cap.ts defaults). */
   frameCapBounds?: RenderStreamFrameCapBounds;
+  /** Input echo: the statistics run to start with (default 0: off). */
+  inputEchoRun?: number;
+  /** Input echo: one tagged tap's first presentation, times in this thread's clock (µs). */
+  onInputPresented?: InputPresentedCallback;
+  /** Input echo: tags can be minted for `streamId` and `run` (the ready record arrived), or
+   * not any more (`streamId` null: a run change or a new session). */
+  onInputEchoReady?: (streamId: string | null, run: number) => void;
+}
+
+/** One tagged tap's first presentation (render-stream.md "Input echo"): microsecond times on
+ * the receiving page's monotonic clock; `sendUs` is null when the caller gave no send time. */
+export type InputPresentedCallback = (
+  run: number,
+  seq: number,
+  tapUs: number,
+  presentUs: number,
+  basis: "presented" | "estimate",
+  sendUs: number | null,
+) => void;
+
+/** A tag for the game's own input path to carry (render-stream.md "Input echo"). */
+export interface RenderStreamTapEcho {
+  stream_id: string;
+  run: number;
+  seq: number;
 }
 
 type CanvasContext = Pick<
@@ -689,6 +715,12 @@ export class StreamLoop {
   private lastAppliedSeq = 0;
   private lastAppliedFrame = 0;
   private holding = false;
+  /** Input echo: the statistics run (0: off, no echo work), whether this connection's ready
+   * record arrived, an echo record came since the last transaction, and tags wait for a draw. */
+  private echoRun = 0;
+  private echoReady = false;
+  private echoRecord = false;
+  private echoPending = false;
   /** IN12: the transaction on screen (the last draw's), null before one in this session; a
    * pointer target's `frame`. */
   drawnSeq: number | null = null;
@@ -786,6 +818,7 @@ export class StreamLoop {
 
   constructor(private readonly o: LoopOptions) {
     this.endpoint = o.endpoint;
+    this.echoRun = o.inputEchoRun ?? 0;
     this.configureItemUploads();
     this.drawFences =
       (o.lowLatencyCanvas || o.measureGpuLag) && o.canvasContext
@@ -1341,6 +1374,7 @@ export class StreamLoop {
           itemMeta: this.ext?.request ?? null,
           clientTweens: this.o.clientTweens,
           clientFlipbooks: this.o.clientFlipbooks,
+          inputEcho: this.endpoint.inputEcho === true,
         },
         this.o.loadingPreviews,
       ),
@@ -1474,7 +1508,15 @@ export class StreamLoop {
         this.flipbookRecordPending = this.o.clientFlipbooks === true;
         return;
       case "tween":
+        return;
       case "held":
+        // Plain-coded auxiliaries can still arrive before each skipped patch.
+        if (m.coding) this.o.core.transportSkip();
+        this.echoRecord = false;
+        this.flipbookRecordPending = false;
+        return;
+      case "input_echo":
+        if (this.echoRun > 0) this.echoRecordTaken(conn);
         return;
       case "resource":
         if (this.flipbookStatus & FLIPBOOK_VISIBLE)
@@ -1485,6 +1527,7 @@ export class StreamLoop {
         // applier applies (the applier is delta-driven); the full may jump the seq.
         this.rebuildDue = true;
         this.resetFlipbooks();
+        this.echoRecord = false;
         this.o.core.transportSkip();
         this.send({
           type: "resync",
@@ -1501,6 +1544,7 @@ export class StreamLoop {
         this.endSeen = true;
         return;
       case "transaction":
+        if (this.echoRecord) this.echoTransaction();
         // A hold must draw the accepted transaction before pacing can reopen the connection.
         if (this.o.holdAtSeq !== undefined && m.seq >= this.o.holdAtSeq) {
           this.holding = true;
@@ -1629,6 +1673,7 @@ export class StreamLoop {
     this.drawnSeq = null;
     this.cap.activity(this.o.clock.now(), "session");
     this.ext?.beginSession(conn.sessionId, conn.streamId, conn.presentation);
+    if (this.echoRun > 0) this.echoSession();
     this.grantedWindow = session.publication?.credit_window ?? 1;
     const res = session.resources ?? {};
     const fetchKind = res.fetch ?? "none";
@@ -2082,6 +2127,10 @@ export class StreamLoop {
     this.executorNeedsBegin = false;
     const conn = this.conn;
     this.conn = null;
+    if (conn?.sessionSeen && this.echoRun > 0) {
+      this.o.core.inputEcho?.({ op: "end" });
+      this.clearEchoReady();
+    }
     if (conn?.transport) conn.transport.close(code, reason);
     if (this.timerId !== null) this.o.clock.clearTimeout(this.timerId);
     this.timerId = null;
@@ -2941,7 +2990,118 @@ export class StreamLoop {
     // Before the present observer runs: its callback may read stats(), and the sample's time must
     // be the draw's, not the callback's end.
     this.sampleDamage(this.o.clock.now());
+    if (this.echoPending) this.echoPresented(seq);
     this.notifyPresent(seq);
+  }
+
+  // ----------------------------------------------------------------------- input echo
+
+  /** The statistics surface opened with a fresh positive run, or closed (0). A change drops the
+   * previous run's tags and, on a granted session, sends the run control. At 0 nothing echo
+   * related runs per frame or per record. */
+  setInputEcho(run: number): void {
+    if (run === this.echoRun) return;
+    this.echoRun = run;
+    this.clearEchoReady();
+    this.sendEchoControl(this.o.core.inputEcho?.({ op: "run", run }));
+  }
+
+  private clearEchoReady(): void {
+    this.echoReady = false;
+    this.echoRecord = false;
+    this.echoPending = false;
+    this.o.onInputEchoReady?.(null, this.echoRun);
+  }
+
+  /** A tag for a tap at `tapMs` (default now; this thread's clock), or null without a grant, a
+   * ready record or a run. `sendMs` is kept for diagnostics. */
+  nextTapEcho(tapMs?: number, sendMs?: number): RenderStreamTapEcho | null {
+    if (this.echoRun === 0 || !this.echoReady) return null;
+    const answer = this.o.core.inputEcho?.({
+      op: "mint",
+      tap_us: Math.round((tapMs ?? this.o.clock.now()) * 1000),
+      send_us: sendMs === undefined ? null : Math.round(sendMs * 1000),
+    });
+    const tag = answer?.tag;
+    return tag
+      ? { stream_id: tag.stream_id, run: tag.run, seq: tag.seq }
+      : null;
+  }
+
+  /** A tag minted on another thread from the ready record this loop announced
+   * (`onInputEchoReady`), with times already on this thread's clock. */
+  registerTapEcho(
+    run: number,
+    seq: number,
+    tapMs: number,
+    sendMs?: number,
+  ): boolean {
+    if (this.echoRun === 0 || !this.echoReady) return false;
+    const answer = this.o.core.inputEcho?.({
+      op: "register",
+      run,
+      seq,
+      tap_us: Math.round(tapMs * 1000),
+      send_us: sendMs === undefined ? null : Math.round(sendMs * 1000),
+    });
+    return answer?.ok === true;
+  }
+
+  /** The control a granted session owes the host while a run is active: a core new to the run
+   * answers it to `run`, a core that kept the run answers it to `take_control`. */
+  private echoSession(): void {
+    this.clearEchoReady();
+    const core = this.o.core;
+    let answer = core.inputEcho?.({ op: "run", run: this.echoRun });
+    if (answer && answer.control == null)
+      answer = core.inputEcho?.({ op: "take_control" });
+    this.sendEchoControl(answer);
+  }
+
+  /** Controls go only on a connection whose session arrived (never ahead of the hello). */
+  private sendEchoControl(answer: InputEchoAnswer | undefined): void {
+    const control = answer?.control;
+    if (typeof control === "string" && this.conn?.sessionSeen)
+      this.conn.transport?.send(control);
+  }
+
+  private echoRecordTaken(conn: Connection): void {
+    this.echoRecord = true;
+    if (this.echoReady) return;
+    if (this.o.core.inputEcho?.({ op: "state" }).ready === true) {
+      this.echoReady = true;
+      this.o.onInputEchoReady?.(conn.streamId, this.echoRun);
+    }
+  }
+
+  private echoTransaction(): void {
+    this.echoRecord = false;
+    if (this.echoRun === 0) return;
+    this.echoPending =
+      (this.o.core.inputEcho?.({ op: "state" }).pending ?? 0) > 0;
+  }
+
+  /** The draw of the state through `seq` presents every tag associated with it or with a
+   * transaction folded into it, once; independent of the credit stage. */
+  private echoPresented(seq: number): void {
+    const core = this.o.core;
+    const answer = core.inputEcho?.({
+      op: "present",
+      through: seq,
+      present_us: Math.round(this.o.clock.now() * 1000),
+    });
+    this.echoPending = (core.inputEcho?.({ op: "state" }).pending ?? 0) > 0;
+    const notify = this.o.onInputPresented;
+    if (!notify || !answer?.samples) return;
+    for (const s of answer.samples) {
+      // An earlier callback in this batch may have stopped or replaced the run.
+      if (this.echoRun <= 0 || s.run !== this.echoRun) continue;
+      try {
+        notify(s.run, s.seq, s.tap_us, s.present_us, s.basis, s.send_us);
+      } catch {
+        /* Observation cannot fail playback. */
+      }
+    }
   }
 
   private notifyPresent(seq: number): void {

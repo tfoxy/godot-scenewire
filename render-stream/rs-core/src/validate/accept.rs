@@ -30,6 +30,13 @@ impl Validator {
         {
             return Err(Error::new("meta-schema", "flipbook without grant"));
         }
+        if !self.session.input_echo
+            && record
+                .get(8..)
+                .is_some_and(|m| m.starts_with(b"{\"type\":\"input_echo"))
+        {
+            return Err(Error::new("meta-schema", "input_echo without grant"));
+        }
         let t = prof::start();
         let decoded = meta::decode_record(
             record,
@@ -53,6 +60,19 @@ impl Validator {
             }
             other => other?,
         };
+        // render-stream.md "Associated record order": input_echo, flipbook, tween, item_meta,
+        // then the transaction, with nothing in between.
+        if self.input_echo_pending.is_some()
+            && !matches!(
+                decoded,
+                Decoded::Transaction | Decoded::ItemMeta(_) | Decoded::Tween(_) | Decoded::Flipbook(_)
+            )
+        {
+            return Err(Error::new(
+                "input-echo-association",
+                "orphan or interposed input_echo record",
+            ));
+        }
         if self.flipbooks.as_ref().is_some_and(|f| f.pending.is_some())
             && !matches!(decoded, Decoded::Transaction | Decoded::ItemMeta(_) | Decoded::Tween(_))
         {
@@ -72,7 +92,33 @@ impl Validator {
         self.bodies.clear();
         self.mm_buffers.clear();
         self.pt_emits.clear();
+        self.input_echo_tx = None;
+        self.input_echo_ready = None;
         let accepted = match decoded {
+            Decoded::InputEchoReady(r) => {
+                // Standalone: outside any associated record sequence (an open one is refused
+                // above, or here when an item_meta record is waiting).
+                self.item_meta_orphan(offset, "an input_echo_ready record")?;
+                self.bytes_total += record.len() as u64;
+                self.max_record_bytes = self.max_record_bytes.max(record.len() as u64);
+                self.input_echo_ready = Some(r);
+                Accepted::InputEchoReady { run: r.run }
+            }
+            Decoded::InputEcho(r) => {
+                self.item_meta_orphan(offset, "an input_echo record")?;
+                if self.tween_pending.is_some()
+                    || self.flipbooks.as_ref().is_some_and(|f| f.pending.is_some())
+                {
+                    return Err(Error::new(
+                        "input-echo-association",
+                        "input_echo must come first in its associated records",
+                    ));
+                }
+                self.bytes_total += record.len() as u64;
+                self.max_record_bytes = self.max_record_bytes.max(record.len() as u64);
+                self.input_echo_pending = Some(r);
+                Accepted::InputEcho
+            }
             Decoded::LoadingPreview(p) => {
                 self.item_meta_orphan(offset, "a loading_preview record")?;
                 if self.session.loading_previews.is_none() {
@@ -501,6 +547,16 @@ impl Validator {
         } else if !self.session.client_tweens && self.tx.t_us.is_some() {
             return Err(Error::new("meta-schema", "t_us requires a tween grant"));
         }
+        if self
+            .input_echo_pending
+            .as_ref()
+            .is_some_and(|r| r.seq_txn != self.tx.seq || r.frame != self.tx.frame)
+        {
+            return Err(Error::new(
+                "input-echo-association",
+                "input_echo transaction mismatch",
+            ));
+        }
         if let Some(time) = self.tx.t_us {
             if self
                 .tween_pending
@@ -608,6 +664,7 @@ impl Validator {
         }
         self.tween_time = self.tx.t_us;
         self.tween_ready = self.tween_pending.take();
+        self.input_echo_tx = self.input_echo_pending.take();
         self.tween_error = None;
         self.hints_fresh.clear();
         if self.item_meta_pending.is_some() || !self.item_meta.rows.is_empty() {

@@ -17,6 +17,9 @@ extends SceneTree
 ##      resource-invalid.
 ##   5. (P3-HX) RsRowLog keeps evidence rows as bytes (equal rows, keys in order) and writes the
 ##      report exactly as `JSON.stringify(report, "  ", false) + "\n"` would, rows streamed.
+##   (Input echo) the shared matcher replay (rs-core/tests/input_echo_replay.json) through the
+##      adapter's `input_echo` call, granted ready and echo records through the core, and the
+##      view's run, tap tagging and presentation hooks, with no echo calls at run 0.
 ##   6. (P3-SP) RsResourceCache's memory budget: a running byte total and least-recently-used
 ##      eviction that never drops a needed hash, a re-touched hash moving to the back.
 ##
@@ -62,6 +65,9 @@ func _run_checks() -> void:
 	_check_fractional_host_content(true)
 	_check_live_hello()
 	_check_native_hello_delivery()
+	_check_input_echo_replay()
+	_check_input_echo_records()
+	_check_input_echo_view()
 	var golden_dir: String = OS.get_environment("RS_SELFTEST_GOLDEN_DIR").strip_edges()
 	if golden_dir == "":
 		golden_dir = ProjectSettings.globalize_path("res://../protocol/golden-24").simplify_path()
@@ -1209,3 +1215,349 @@ func _check_subviewport_presentation() -> void:
 	root.content_scale_mode = before_mode
 	root.content_scale_size = before_size
 	host.free()
+
+
+## Input echo: the rs-core matcher replay through the GDExtension's `input_echo` String call,
+## one core per viewer, compared with the Rust and browser tests' expectations.
+func _check_input_echo_replay() -> void:
+	if RsRustApplier.load_core(RsRustApplier.DEFAULT_EXTENSION) != "":
+		_fail("input echo: the adapter is unavailable")
+		return
+	var path: String = ProjectSettings.globalize_path("res://../rs-core/tests/input_echo_replay.json")
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not parsed is Dictionary:
+		_fail("input echo: the replay vectors are unreadable")
+		return
+	var doc: Dictionary = parsed
+	for case_value: Variant in doc["cases"]:
+		var case: Dictionary = case_value
+		var viewers: Dictionary = {}
+		var steps: Array = case["steps"]
+		for index: int in steps.size():
+			var step: Dictionary = steps[index]
+			var at: String = "input echo replay %s step %d" % [case["name"], index]
+			var viewer: String = step.get("viewer", "a")
+			if not viewers.has(viewer):
+				viewers[viewer] = RsRustApplier.new(RID(), RID())
+			var applier: RsRustApplier = viewers[viewer]
+			var op: String = step["op"]
+			var answer: Dictionary = applier.input_echo({"op": "state"} if op == "capacity" else step)
+			_checked += 1
+			var got: Variant = null
+			var want: Variant = null
+			match op:
+				"session", "run", "take_control":
+					got = answer.get("control")
+					want = step["control"]
+				"ready":
+					got = answer.get("ok")
+					want = step["ok"]
+				"mint":
+					var tag: Variant = answer.get("tag")
+					got = tag["seq"] if tag is Dictionary else null
+					want = step["seq"]
+				"present":
+					got = answer.get("samples")
+					want = step["samples"]
+				"capacity":
+					got = answer.get("capacity")
+					want = step["capacity"]
+				_:
+					got = answer
+					want = {}
+			if JSON.stringify(got, "", true) != JSON.stringify(want, "", true):
+				_fail("%s: got %s, want %s" % [at, JSON.stringify(got), JSON.stringify(want)])
+
+
+func _echo_record(meta: String) -> PackedByteArray:
+	var text: PackedByteArray = meta.to_utf8_buffer()
+	var bytes := PackedByteArray()
+	bytes.resize(8)
+	bytes.encode_u32(0, 8 + text.size())
+	bytes.encode_u32(4, text.size())
+	bytes.append_array(text)
+	bytes.append_array(PackedByteArray([0, 0, 0, 0]))
+	return bytes
+
+
+## Input echo: a granted session's ready and echo records reach the matcher through the core's
+## own accept, as in a live stream.
+func _check_input_echo_records() -> void:
+	if RsRustApplier.load_core(RsRustApplier.DEFAULT_EXTENSION) != "":
+		return
+	var data: PackedByteArray = FileAccess.get_file_as_bytes(ProjectSettings.globalize_path("res://../protocol/golden-24/rate-window2.rs24"))
+	var split: Dictionary = RsWire.split_records(data)
+	var records: Array[Dictionary] = split["records"]
+	var session: Dictionary = records[0]
+	var offset: int = RsWire.as_int(session["offset"])
+	var meta_len: int = data.decode_u32(offset + 4)
+	var meta: String = data.slice(offset + 8, offset + 8 + meta_len).get_string_from_utf8()
+	var stream_id: String = JSON.parse_string(meta)["stream"]["stream_id"]
+	var at: int = meta.rfind("\"blocks\"")
+	meta = meta.substr(0, at) + "\"input_echo\":true," + meta.substr(at)
+	var text: PackedByteArray = meta.to_utf8_buffer()
+	var body: PackedByteArray = data.slice(offset + 8 + meta_len, offset + RsWire.as_int(session["byte_length"]))
+	var stream: PackedByteArray = data.slice(0, 8)
+	var head := PackedByteArray()
+	head.resize(8)
+	head.encode_u32(0, 4 + text.size() + body.size())
+	head.encode_u32(4, text.size())
+	stream.append_array(head)
+	stream.append_array(text)
+	stream.append_array(body)
+	var applier := RsRustApplier.new(RID(), RID())
+	var accepted: Dictionary = applier.accept_session(stream, 8)
+	_checked += 1
+	if accepted["kind"] != "session":
+		_fail("input echo: the granted session was refused: %s" % str(accepted["errors"]))
+		return
+	var control: Dictionary = applier.input_echo({"op": "run", "run": 1})
+	_checked += 1
+	if control.get("control") != '{"type":"input_echo","stream_id":"%s","run":1}' % stream_id:
+		_fail("input echo: run 1 control %s" % str(control))
+	var ready: Dictionary = applier.accept(_echo_record('{"type":"input_echo_ready","stream_id":"%s","run":1,"blocks":[]}' % stream_id), 0)
+	_checked += 1
+	if ready["kind"] != "input_echo":
+		_fail("input echo: the ready record came back %s %s" % [ready["kind"], str(ready["errors"])])
+	var client := RsLiveClient.new()
+	client.input_echo_active = true
+	client.tap(Vector2(1, 1), applier)
+	var tag: Variant = client.take_tap_echo()
+	_checked += 1
+	if not tag is Dictionary or tag != {"stream_id": stream_id, "run": 1, "seq": 1}:
+		_fail("input echo: take_tap_echo minted %s" % str(tag))
+	_checked += 1
+	if client.get("_echo_core") != null:
+		_fail("input echo: a successful take retained the applier")
+	_checked += 1
+	if client.take_tap_echo() != null:
+		_fail("input echo: one tap minted two tags")
+	var tx: Dictionary = records[1]
+	var tx_offset: int = RsWire.as_int(tx["offset"])
+	_check_echo_coding_skip(stream, data.slice(tx_offset, tx_offset + RsWire.as_int(tx["byte_length"])))
+	var tx_meta: Dictionary = JSON.parse_string(data.slice(tx_offset + 8, tx_offset + 8 + data.decode_u32(tx_offset + 4)).get_string_from_utf8())
+	var seq: int = RsWire.as_int(tx_meta["seq"])
+	var echo: Dictionary = applier.accept(_echo_record('{"type":"input_echo","seq_txn":%d,"frame":%d,"run":1,"ids":[1],"verified_ids":[1],"blocks":[]}' % [seq, RsWire.as_int(tx_meta["frame"])]), 0)
+	var transaction: Dictionary = applier.accept(data.slice(tx_offset, tx_offset + RsWire.as_int(tx["byte_length"])), 0)
+	_checked += 1
+	if echo["kind"] != "input_echo" or transaction["kind"] != "transaction":
+		_fail("input echo: echo %s / transaction %s" % [echo["kind"], str(transaction["errors"])])
+	var presented: Dictionary = applier.input_echo({"op": "present", "through": seq, "present_us": 999999})
+	var samples: Array = presented.get("samples", [])
+	_checked += 1
+	if samples.size() != 1 or samples[0]["basis"] != "presented" or RsWire.as_int(samples[0]["seq"]) != 1 or RsWire.as_int(samples[0]["present_us"]) != 999999:
+		_fail("input echo: presented %s" % str(presented))
+	var view := InputView.new()
+	root.add_child(view)
+	view.set("_applier", applier)
+	client = view.live_client()
+	view.set_input_echo(1)
+	client.tap(Vector2.ONE, applier)
+	view.set_input_echo(0)
+	_checked += 1
+	if client.get("_echo_core") != null or client.get("_echo_tap_us") != -1:
+		_fail("input echo: run 0 retained the tap context")
+	view.set_input_echo(2)
+	ready = applier.accept(_echo_record('{"type":"input_echo_ready","stream_id":"%s","run":2,"blocks":[]}' % stream_id), 0)
+	_checked += 1
+	if ready["kind"] != "input_echo" or not applier.input_echo({"op": "state"}).get("ready"):
+		_fail("input echo: run 2 did not become ready")
+	_checked += 1
+	if client.take_tap_echo() != null:
+		_fail("input echo: run 2 minted a tag for the tap from run 1")
+	client.tap(Vector2.ONE, applier)
+	view.set_input_echo(3)
+	_checked += 1
+	if client.get("_echo_core") != null or client.get("_echo_tap_us") != -1:
+		_fail("input echo: replacing an active run retained the tap context")
+	client.tap(Vector2.ONE, applier)
+	_checked += 1
+	if client.take_tap_echo() != null or client.get("_echo_core") != null:
+		_fail("input echo: a take before ready minted a tag or retained the applier")
+	applier.accept(_echo_record('{"type":"input_echo_ready","stream_id":"%s","run":3,"blocks":[]}' % stream_id), 0)
+	_checked += 1
+	if not applier.input_echo({"op": "state"}).get("ready"):
+		_fail("input echo: expected a ready stream before close")
+	client.tap(Vector2.ONE, applier)
+	client.close(1000, "reconnect")
+	_checked += 1
+	if client.get("_echo_core") != null or client.get("_echo_tap_us") != -1:
+		_fail("input echo: close retained the tap context")
+	_checked += 1
+	if client.take_tap_echo() != null or applier.input_echo({"op": "state"}).get("ready"):
+		_fail("input echo: connection close kept the old stream ready")
+	view.free()
+
+
+class CodingClient extends RsLiveClient:
+	var packets: Array[Dictionary] = []
+	var controls: Array[Dictionary] = []
+
+	func take_packets() -> Array[Dictionary]:
+		var batch := packets
+		packets = []
+		return batch
+
+	func send(message: Dictionary) -> Error:
+		controls.append(message)
+		return OK
+
+	# The first base is missing and later based envelopes are skipped before decompression.
+	func queue_based(seq: int) -> void:
+		var envelope := PackedByteArray()
+		envelope.resize(24)
+		envelope.encode_u32(0, 0x184D2A5B)
+		envelope.encode_u32(4, 16)
+		envelope.encode_u64(8, seq)
+		envelope.encode_u64(16, seq - 1)
+		packets.append({"binary": true, "data": envelope})
+
+
+class CodingApplier extends RsRustApplier:
+	var skips := 0
+
+	func transport_skip() -> void:
+		skips += 1
+		super.transport_skip()
+
+
+## Replay through the real validator, with both based envelopes handled by the live receiver.
+func _check_echo_coding_skip(stream: PackedByteArray, first: PackedByteArray) -> void:
+	var meta_len := first.decode_u32(4)
+	var meta := first.slice(8, 8 + meta_len).get_string_from_utf8()
+	var updated := meta.replace('"seq":1,"frame":1', '"seq":4,"frame":4').to_utf8_buffer()
+	var recovery := first.slice(0, 8) + updated + first.slice(8 + meta_len)
+	for with_echo: bool in [true, false]:
+		var view := InputView.new()
+		root.add_child(view)
+		var client := CodingClient.new()
+		var applier := CodingApplier.new(RID(), RID())
+		view.set("_client", client)
+		view.set("_applier", applier)
+		view.set("_coding_on", true)
+		applier.coding_open("zstd-base,zstd", 1048576)
+		_checked += 1
+		if applier.accept_session(stream, 8)["kind"] != "session" or applier.accept(first, 0)["kind"] != "transaction":
+			_fail("input echo: could not start the coding replay")
+			view.free()
+			return
+		client.queue_based(2)
+		view._drain_packets()
+		var echo := '{"type":"input_echo","seq_txn":%d,"frame":%d,"run":1,"ids":[1],"verified_ids":[],"blocks":[]}'
+		_checked += 1
+		if applier.accept(_echo_record(echo % [3, 3]), 0)["kind"] != "input_echo":
+			_fail("input echo: refused the record before the skipped patch")
+		client.queue_based(3)
+		view._drain_packets()
+		_checked += 1
+		if applier.skips != 2 or client.controls.size() != 1 or client.controls[0]["type"] != "resync":
+			_fail("input echo: expected two discards and one resync, got %d and %s" % [applier.skips, client.controls])
+		var accepted: Dictionary
+		if with_echo:
+			accepted = applier.accept(_echo_record(echo % [4, 4]), 0)
+		if not with_echo or (accepted["kind"] == "input_echo" and (accepted["errors"] == PackedStringArray())):
+			accepted = applier.accept(recovery, 0)
+		_checked += 1
+		if accepted["kind"] != "transaction" or not (accepted["errors"] == PackedStringArray()):
+			_fail("input echo: recovery full (echo %s) refused: %s" % [with_echo, accepted["errors"]])
+		view.free()
+
+
+class EchoCore extends TapCore:
+	var echo_calls: Array[String] = []
+	var pending: int = 0
+
+	func input_echo(text: String) -> String:
+		var op: Dictionary = JSON.parse_string(text)
+		echo_calls.append(str(op["op"]))
+		match str(op["op"]):
+			"run":
+				return '{"control":"ctl-%d"}' % RsWire.as_int(op["run"])
+			"mint":
+				return '{"tag":{"stream_id":"s","run":4,"seq":1}}'
+			"state":
+				return '{"pending":%d}' % pending
+			"present":
+				var samples: Array[Dictionary] = []
+				for seq in range(1, pending + 1):
+					samples.append({"run": 4, "seq": seq, "tap_us": 10, "send_us": null, "present_us": op["present_us"], "basis": "estimate"})
+				return JSON.stringify({"samples": samples})
+		return "{}"
+
+
+## Input echo in the view: nothing reaches the core at run 0; a run tags taps without changing
+## the 3-argument `tapped` signal, and one presentation reports its tags once.
+func _check_input_echo_view() -> void:
+	var view := InputView.new()
+	root.add_child(view)
+	var client: RsLiveClient = view.live_client()
+	var core := EchoCore.new()
+	core.point = PackedFloat64Array([7, 10, 20])
+	var applier := RsRustApplier.new(RID(), RID())
+	applier.set("_core", core)
+	view.set("_applier", applier)
+	view.set("_last_applied_frame", 1)
+	var taps: Array[int] = []
+	client.tapped.connect(func(_screen: Vector2, item: int, _game: Vector2) -> void:
+		taps.append(item)
+	)
+	var presented: Array[Array] = []
+	view.input_presented.connect(func(run: int, seq: int, tap_us: int, present_us: int, basis: String) -> void:
+		presented.append([run, seq, tap_us, present_us, basis])
+	)
+	var touch := InputEventScreenTouch.new()
+	touch.position = Vector2(2, 3)
+	touch.pressed = false
+	# Run 0: taps, drops and a repeated stop make no echo call and keep no tap.
+	view.set_input_echo(0)
+	view._unhandled_input(touch)
+	view.call("_echo_drop", 3)
+	_checked += 1
+	if taps != [7] or client.take_tap_echo() != null or not core.echo_calls.is_empty() or client.get("_echo_core") != null:
+		_fail("input echo at run 0 did work: calls %s" % str(core.echo_calls))
+	view.set_input_echo(4)
+	_checked += 1
+	if core.echo_calls != ["run"] or not client.input_echo_active:
+		_fail("input echo run 4 made calls %s" % str(core.echo_calls))
+	view._unhandled_input(touch)
+	var tag: Variant = client.take_tap_echo()
+	_checked += 1
+	if taps != [7, 7] or tag != {"stream_id": "s", "run": 4, "seq": 1}:
+		_fail("input echo tag %s after taps %s" % [str(tag), str(taps)])
+	core.pending = 0
+	var hook := Callable(view, "_echo_presented")
+	view.call("_echo_applied", 5)
+	_checked += 1
+	if RenderingServer.frame_post_draw.is_connected(hook):
+		_fail("input echo hooked a presentation with nothing pending")
+	core.pending = 1
+	view.call("_echo_applied", 6)
+	view.call("_echo_applied", 7)
+	_checked += 1
+	if not RenderingServer.frame_post_draw.is_connected(hook) or view.get("_echo_through") != 7 or core.echo_calls.count("state") != 2:
+		_fail("input echo presentation hook: calls %s" % str(core.echo_calls))
+	view.call("_echo_presented")
+	_checked += 1
+	if presented.size() != 1 or presented[0][0] != 4 or presented[0][1] != 1 or presented[0][2] != 10 or presented[0][4] != "estimate":
+		_fail("input echo presented %s" % str(presented))
+	presented.clear()
+	core.pending = 2
+	view.input_presented.connect(func(_run: int, _seq: int, _tap_us: int, _present_us: int, _basis: String) -> void:
+		view.set_input_echo(0)
+	, CONNECT_ONE_SHOT)
+	view.call("_echo_applied", 8)
+	view.call("_echo_presented")
+	_checked += 1
+	if presented.size() != 1:
+		_fail("input echo delivered %d samples when the first stopped the run" % presented.size())
+	_checked += 1
+	if RenderingServer.frame_post_draw.is_connected(hook) or client.input_echo_active or core.echo_calls.back() != "run":
+		_fail("input echo stop left the hook or tagging on: %s" % str(core.echo_calls))
+	var calls: int = core.echo_calls.size()
+	view._unhandled_input(touch)
+	view.call("_echo_drop", 8)
+	client.take_tap_echo()
+	_checked += 1
+	if core.echo_calls.size() != calls:
+		_fail("input echo after stop made calls %s" % str(core.echo_calls.slice(calls)))
+	view.free()

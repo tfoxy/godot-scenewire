@@ -46,6 +46,8 @@ fn run(data: &[u8]) -> Result<(usize, u64), wire::Error> {
             Accepted::End
             | Accepted::Tween
             | Accepted::Flipbook
+            | Accepted::InputEchoReady { .. }
+            | Accepted::InputEcho
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

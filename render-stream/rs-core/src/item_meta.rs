@@ -601,7 +601,7 @@ impl ItemMetaDump {
     pub fn observe(&mut self, v: &crate::validate::Validator, accepted: crate::validate::Accepted) {
         use crate::validate::Accepted;
         match accepted {
-            Accepted::Tween | Accepted::Flipbook => {}
+            Accepted::Tween | Accepted::Flipbook | Accepted::InputEchoReady { .. } | Accepted::InputEcho => {}
             Accepted::ItemMeta => self.held = v.item_meta_pending().cloned(),
             Accepted::Transaction => {
                 if let Some(r) = self.held.take() {

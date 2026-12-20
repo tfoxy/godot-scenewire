@@ -314,6 +314,8 @@ fn record_type(r: &Accepted) -> &'static str {
         Accepted::ItemMeta => "item_meta",
         Accepted::Tween => "tween",
         Accepted::Flipbook => "flipbook",
+        Accepted::InputEchoReady { .. } => "input_echo_ready",
+        Accepted::InputEcho => "input_echo",
         Accepted::ResourceHint { .. } => "resource_hint",
         Accepted::ResourceUnhint { .. } => "resource_unhint",
         Accepted::LoadingPreview { .. } => "loading_preview",
@@ -817,6 +819,8 @@ fn cmd_pick_bench(args: &Args) -> ExitCode {
                 Accepted::End
                 | Accepted::Tween
                 | Accepted::Flipbook
+                | Accepted::InputEchoReady { .. }
+                | Accepted::InputEcho
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -1021,6 +1025,8 @@ fn cmd_apply_bench(args: &Args) -> ExitCode {
                 Accepted::End
                 | Accepted::Tween
                 | Accepted::Flipbook
+                | Accepted::InputEchoReady { .. }
+                | Accepted::InputEcho
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -1425,6 +1431,8 @@ fn cmd_walk_diff(args: &Args) -> ExitCode {
                     Accepted::End
                     | Accepted::Tween
                     | Accepted::Flipbook
+                    | Accepted::InputEchoReady { .. }
+                    | Accepted::InputEcho
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }
@@ -1753,6 +1761,8 @@ fn cmd_material_diff(args: &Args) -> ExitCode {
                     Accepted::End
                     | Accepted::Tween
                     | Accepted::Flipbook
+                    | Accepted::InputEchoReady { .. }
+                    | Accepted::InputEcho
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }
@@ -2015,6 +2025,8 @@ fn cmd_client_diff(args: &Args) -> ExitCode {
                     Accepted::End
                     | Accepted::Tween
                     | Accepted::Flipbook
+                    | Accepted::InputEchoReady { .. }
+                    | Accepted::InputEcho
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }
@@ -2328,6 +2340,8 @@ fn cmd_scissors(args: &Args) -> ExitCode {
                 Accepted::End
                 | Accepted::Tween
                 | Accepted::Flipbook
+                | Accepted::InputEchoReady { .. }
+                | Accepted::InputEcho
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -2420,6 +2434,8 @@ fn cmd_lowered(args: &Args) -> ExitCode {
                 Accepted::End
                 | Accepted::Tween
                 | Accepted::Flipbook
+                | Accepted::InputEchoReady { .. }
+                | Accepted::InputEcho
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. }
@@ -3044,6 +3060,8 @@ fn cmd_draw_skip_diff(args: &Args) -> ExitCode {
                     Accepted::End
                     | Accepted::Tween
                     | Accepted::Flipbook
+                    | Accepted::InputEchoReady { .. }
+                    | Accepted::InputEcho
                     | Accepted::ItemMeta
                     | Accepted::ResourceHint { .. }
                     | Accepted::ResourceUnhint { .. }

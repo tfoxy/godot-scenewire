@@ -6,6 +6,17 @@ extends RefCounted
 const CREDIT_STAGES: Array[String] = ["submitted", "applied"]
 
 signal tapped(screen_pos: Vector2, item: int, game_pos: Vector2)
+signal input_echo_ended
+
+## Input echo: the receiver sets this while its statistics run is positive. Off, taps keep no
+## echo state and take_tap_echo() does nothing.
+var input_echo_active: bool = false:
+	set(active):
+		# A new positive run can replace another without passing through run 0.
+		_clear_tap_echo()
+		input_echo_active = active
+var _echo_tap_us: int = -1
+var _echo_core: Object = null
 
 ## Set the descriptor's page/origin before connect_descriptor for host-relative URLs.
 var origin: String = "http://127.0.0.1/"
@@ -34,6 +45,8 @@ func open(target_url: String, inbound_bytes: int) -> Error:
 func poll() -> void:
 	if peer != null:
 		peer.poll()
+		if input_echo_active and peer.get_ready_state() in [WebSocketPeer.STATE_CLOSING, WebSocketPeer.STATE_CLOSED]:
+			end_input_echo()
 		if not _descriptor_hello.is_empty() and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 			peer.send_text(_descriptor_hello)
 			_descriptor_hello = ""
@@ -66,8 +79,15 @@ func send(message: Dictionary) -> Error:
 
 
 func close(code: int, reason: String) -> void:
+	end_input_echo()
 	if peer != null and peer.get_ready_state() == WebSocketPeer.STATE_OPEN:
 		peer.close(code, reason)
+
+
+func end_input_echo() -> void:
+	if input_echo_active:
+		input_echo_active = false
+		input_echo_ended.emit()
 
 
 func close_code() -> int:
@@ -137,6 +157,7 @@ func connect_descriptor(d: Dictionary) -> Error:
 		"protocol": RsWire.VERSION, "creditWindow": 2, "token": descriptor["token"],
 		"backing": presentation, "css": presentation, "dprMilli": 1000, "gpuFormats": "none",
 		"itemMeta": {"fields": ["mouse_filter"], "groups": [], "meta_keys": []},
+		"inputEcho": descriptor.get("inputEcho") == true,
 	}))
 	last_error = ""
 	return OK
@@ -146,7 +167,40 @@ func connect_descriptor(d: Dictionary) -> Error:
 func tap(screen_pos: Vector2, core: Object) -> void:
 	var point: PackedFloat64Array = core.call("to_game", screen_pos.x, screen_pos.y)
 	if point.size() == 3:
+		if input_echo_active:
+			# The tap's recognition time, on the clock presentation is measured with.
+			_echo_tap_us = Time.get_ticks_usec()
+			_echo_core = core
 		tapped.emit(screen_pos, int(point[0]), Vector2(point[1], point[2]))
+
+
+func _clear_tap_echo() -> void:
+	_echo_tap_us = -1
+	_echo_core = null
+
+
+## Input echo: a tag {stream_id, run, seq} for the tap `tapped` just emitted, for the game's own
+## input path to carry (render-stream.md "Input echo"). One tag per tap; null without a grant,
+## a ready record, an active run or a tap to tag. The call time is kept as the send time.
+func take_tap_echo() -> Variant:
+	var tap_us: int = _echo_tap_us
+	var core: Object = _echo_core
+	_clear_tap_echo()
+	if not input_echo_active or tap_us < 0 or core == null:
+		return null
+	var answer: Dictionary = core.call("input_echo", {"op": "mint", "tap_us": tap_us, "send_us": Time.get_ticks_usec()})
+	var tag: Variant = answer.get("tag")
+	if not tag is Dictionary:
+		return null
+	var minted: Dictionary = tag
+	return {"stream_id": str(minted["stream_id"]), "run": RsWire.as_int(minted["run"]), "seq": RsWire.as_int(minted["seq"])}
+
+
+## Sends a control message the Rust core encoded.
+func send_text(text: String) -> Error:
+	if peer == null or peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
+		return ERR_CONNECTION_ERROR
+	return peer.send_text(text)
 
 
 func send_ack(stream_id: String, seq: int, stage: String, t_us: int) -> Error:

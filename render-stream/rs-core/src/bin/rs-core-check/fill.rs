@@ -203,6 +203,8 @@ pub(crate) fn replay(
                 Accepted::End
                 | Accepted::Tween
                 | Accepted::Flipbook
+                | Accepted::InputEchoReady { .. }
+                | Accepted::InputEcho
                 | Accepted::ItemMeta
                 | Accepted::ResourceHint { .. }
                 | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

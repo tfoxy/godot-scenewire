@@ -138,6 +138,7 @@ impl GswRs {
         if self.live && self.opts.client_flipbooks != s.client_flipbooks {
             return Err("meta-schema: client_flipbooks grant differs from request".into());
         }
+        self.echo.begin_session(&s.stream.stream_id, s.input_echo);
         let vp = &s.viewport;
         let size = vp.presentation_size.unwrap_or(vp.logical_size);
         let pres = [size[0].max(1) as u32, size[1].max(1) as u32];
@@ -396,6 +397,19 @@ impl GswRs {
         if let Some(Some(d)) = v.record_digests().last() {
             self.last_digest = d.0;
         }
+        match accepted {
+            Accepted::InputEchoReady { .. } => {
+                if let Some(r) = v.input_echo_ready() {
+                    self.echo.on_ready(r);
+                }
+            }
+            Accepted::Transaction => {
+                if let Some(r) = v.input_echo() {
+                    self.echo.on_transaction(r);
+                }
+            }
+            _ => {}
+        }
         self.accepted.push(index);
         self.stats.accepted_records = self.accepted.len() as u32;
         match accepted {
@@ -415,6 +429,7 @@ impl GswRs {
             Accepted::ItemMeta => ACCEPT_ITEM_META,
             Accepted::Tween => ACCEPT_TWEEN,
             Accepted::Flipbook => ACCEPT_FLIPBOOK,
+            Accepted::InputEchoReady { .. } | Accepted::InputEcho => ACCEPT_INPUT_ECHO,
             Accepted::ResourceHint { .. } => ACCEPT_RESOURCE_HINT,
             Accepted::ResourceUnhint { .. } => ACCEPT_RESOURCE_UNHINT,
             Accepted::LoadingPreview { .. } => ACCEPT_LOADING_PREVIEW,
@@ -728,6 +743,12 @@ impl GswRs {
             return -1;
         }
         code
+    }
+
+    /// Input echo: one JSON operation on this connection's matcher (rs-core
+    /// `input_echo::call`). Times are the caller's monotonic microseconds.
+    pub fn input_echo(&mut self, op: &str) -> String {
+        render_stream_core::input_echo::call(&mut self.echo, op.as_bytes())
     }
 
     /// The last accepted transaction's host capture time, when the session grants tweens.

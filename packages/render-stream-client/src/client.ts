@@ -53,10 +53,12 @@ import {
   type ApplyOn,
   type CreditStage,
   type HelloCanvas,
+  type InputPresentedCallback,
   type LoopClock,
   type PacingObserver,
   type RenderStreamStats,
   type RenderStreamStatus,
+  type RenderStreamTapEcho,
   StreamLoop,
 } from "./loop";
 import { checkPacing, type RenderStreamPacing, resolvePacing } from "./pacing";
@@ -332,6 +334,11 @@ export interface RenderStreamClientOptions {
   onStatus?: (s: RenderStreamStatus) => void;
   /** The first drawn frame for a changed presentation size or session ID. Size is in host pixels. */
   onPresentation?: (presentation: [number, number], sessionId: string) => void;
+  /** Input echo (render-stream.md "Input echo"), while `setInputEcho` has a positive run: once
+   * per tag from `nextTapEcho`, at the first draw showing the tap's effect. Times are
+   * microseconds on this page's `performance.now()` clock (a worker receiver's are translated);
+   * `basis` is `presented` for a verified delivery, else `estimate`. */
+  onInputPresented?: InputPresentedCallback;
 }
 
 /** A point in the game's input space (the host window's px) and the item drawn there. */
@@ -417,6 +424,14 @@ export interface RenderStreamClient {
   setCoverTiles?(on: boolean): void;
   /** Change the canvas backing scale in (0, 1]; a rare settings change costing one full redraw. */
   setBackingScale?(scale: number): void;
+  /** Input echo: a fresh positive run when a statistics surface opens, 0 when it closes. On a
+   * granted session the run control is sent (again for each new session while the run is
+   * active); at 0 no echo work runs. Always present on created clients. */
+  setInputEcho?(run: number): void;
+  /** Input echo: a tag `{stream_id, run, seq}` for a tap at `tapMs` (default now), on this page's
+   * `performance.now()` clock, minted synchronously; `sendMs` is kept for diagnostics. null
+   * without a grant, before the host's ready record, or at run 0. */
+  nextTapEcho?(tapMs?: number, sendMs?: number): RenderStreamTapEcho | null;
   getBackingScale?(): RenderStreamBackingInfo | null;
 }
 
@@ -456,6 +471,7 @@ type ClientScope =
       document?: undefined;
       onHintsChanged?: undefined;
       onSession?: undefined;
+      onInputEchoReady?: undefined;
     }
   | {
       canvas: OffscreenCanvas;
@@ -465,6 +481,7 @@ type ClientScope =
       latProbe: LatProbe | null;
       onHintsChanged?(): void;
       onSession?(keepStreaming: boolean): void;
+      onInputEchoReady?(streamId: string | null, run: number): void;
       takeLoadedCore?(): Awaited<ReturnType<typeof loadCore>> | undefined;
     };
 
@@ -750,6 +767,7 @@ class Client implements RenderStreamClient {
   private damageLimits: CoreDamageLimits | null;
   private coverTiles: boolean;
   private backingScale: number;
+  private inputEchoRun = 0;
   /** Its bounds (the loop's, once there is one). */
   private frameCapBounds: RenderStreamFrameCapBounds | undefined;
   /** The document the wake listeners are on (null: none, the cap is off). */
@@ -893,6 +911,33 @@ class Client implements RenderStreamClient {
 
   setVisible(visible: boolean): void {
     if (visible && this.pacing === "saver") this.loop?.resetSaver();
+  }
+
+  setInputEcho(run: number): void {
+    checkInputEchoRun(run);
+    if (this.disposed || this.inputEchoRun === run) return;
+    this.inputEchoRun = run;
+    this.loop?.setInputEcho(run);
+  }
+
+  nextTapEcho(tapMs?: number, sendMs?: number): RenderStreamTapEcho | null {
+    checkEchoTime("tapMs", tapMs);
+    checkEchoTime("sendMs", sendMs);
+    if (this.disposed) return null;
+    return this.loop?.nextTapEcho(tapMs, sendMs) ?? null;
+  }
+
+  /** @internal A tag a worker's owner minted, its times on this thread's clock. */
+  registerTapEcho(
+    run: number,
+    seq: number,
+    tapMs: number,
+    sendMs?: number,
+  ): boolean {
+    return (
+      !this.disposed &&
+      (this.loop?.registerTapEcho(run, seq, tapMs, sendMs) ?? false)
+    );
   }
 
   setCoverTiles(on: boolean): void {
@@ -1351,6 +1396,9 @@ class Client implements RenderStreamClient {
         this.scope.onSession?.(keepStreaming);
       },
       onPresentation: (size, sessionId) => this.present(size, sessionId),
+      inputEchoRun: this.inputEchoRun,
+      onInputPresented: this.o.onInputPresented,
+      onInputEchoReady: this.scope.onInputEchoReady,
       onStatus: (s) => this.status(s),
       clock,
       canvasContext: gl,
@@ -1385,6 +1433,21 @@ class Client implements RenderStreamClient {
     this.loading = null;
     this.loop.connect();
   }
+}
+
+/** @internal A statistics run: an integer from 0 to 2^53 - 1. */
+export function checkInputEchoRun(run: number): void {
+  if (!Number.isSafeInteger(run) || run < 0)
+    throw new TypeError(
+      "render-stream client: input echo run must be an integer from 0 to 2^53 - 1",
+    );
+}
+
+function checkEchoTime(name: string, value: number | undefined): void {
+  if (value !== undefined && !Number.isFinite(value))
+    throw new TypeError(
+      `render-stream client: ${name} must be a finite number`,
+    );
 }
 
 class NoWebgl2 extends StreamFailure {

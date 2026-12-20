@@ -1160,7 +1160,7 @@ describe("render-stream client loop", () => {
     }
   });
 
-  it("a coding failure asks a coding resync and rebuilds for the full", () => {
+  it("discards a skipped patch's echo and rebuilds for the full after one coding resync", () => {
     const h = streaming();
     const t = h.last();
     t.on.message(tx(1));
@@ -1173,7 +1173,11 @@ describe("render-stream client loop", () => {
       seq: 2,
       reason: "coding",
     });
-    t.on.message(msg({ kind: "held" }));
+    t.on.message(msg({ kind: "input_echo" }));
+    t.on.message(msg({ kind: "held", coding: true }));
+    expect(h.core.calls.filter((c) => c === "transport_skip")).toHaveLength(2);
+    expect(t.sent.filter((m) => m.type === "resync")).toHaveLength(1);
+    t.on.message(msg({ kind: "input_echo" }));
     t.on.message(tx(4, [], true));
     h.clock.frame();
     expect(h.core.calls.slice(-3)).toEqual(["rebuild 4", "apply 4", "draw 4"]);

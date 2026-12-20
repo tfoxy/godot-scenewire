@@ -451,6 +451,8 @@ fn gsw_counts_every_add_particles_undrawn() {
             Accepted::End
             | Accepted::Tween
             | Accepted::Flipbook
+            | Accepted::InputEchoReady { .. }
+            | Accepted::InputEcho
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

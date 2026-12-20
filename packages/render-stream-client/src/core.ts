@@ -12,6 +12,7 @@ import {
   ACCEPT_END,
   ACCEPT_FLIPBOOK,
   ACCEPT_HELD,
+  ACCEPT_INPUT_ECHO,
   ACCEPT_ITEM_META,
   ACCEPT_LOADING_PREVIEW,
   ACCEPT_NEEDS_PAYLOADS,
@@ -169,13 +170,15 @@ export type CoreMessage =
     }
   | { kind: "resource" }
   | { kind: "end" }
-  /** W11t: a based transaction while a coding resync is pending (no apply, no ack). */
-  | { kind: "held" }
+  /** A skipped patch. Only a coding decoder skip bypasses the validator's discard. */
+  | { kind: "held"; coding: boolean }
   /** An item_meta record (identities for extensions): nothing to apply, no ack. */
   | { kind: "item_meta" }
   | { kind: "tween" }
   | { kind: "loading_preview" }
   | { kind: "flipbook" }
+  /** An input echo ready or associated record, already taken by the core's matcher. */
+  | { kind: "input_echo" }
   /** W11t: a based message that did not decode: ask the host for a `coding` resync. */
   | { kind: "coding-resync"; seq: number; error: string }
   /** A `resource_hint` is advisory and requires no apply or ack. `held`:
@@ -184,6 +187,24 @@ export type CoreMessage =
   | { kind: "hint"; hint: ResourceHintRecord; held: boolean; named: boolean }
   /** A /15 `resource_unhint`: the host stops serving `hash` under the pin rule. */
   | { kind: "unhint"; hash: string };
+
+/** A matcher answer (rs-core `input_echo::call`); `error` on a malformed operation. */
+export interface InputEchoAnswer {
+  control?: string | null;
+  tag?: { stream_id: string; run: number; seq: number } | null;
+  ok?: boolean;
+  samples?: {
+    run: number;
+    seq: number;
+    tap_us: number;
+    send_us: number | null;
+    present_us: number;
+    basis: "presented" | "estimate";
+  }[];
+  ready?: boolean;
+  pending?: number;
+  error?: string;
+}
 
 /** The session record's parts the loop reads (`GswRs.session_meta`). */
 export interface SessionMeta {
@@ -227,6 +248,9 @@ export interface StreamCore {
   hintSelect?(hash: string): HintSelection | null;
   /** The coding skipped transactions; the next full may jump the seq. */
   transportSkip(): void;
+  /** Input echo: one operation on the connection's matcher (rs-core `input_echo::call`), with
+   * times in this thread's monotonic microseconds. Absent: a core without input echo. */
+  inputEcho?(op: Record<string, unknown>): InputEchoAnswer;
   /** A fresh applier over the whole resolved state (inheriting the GPU residency); returns
    * the newest transaction's needed set. */
   rebuild(seq: number): Needed[];
@@ -802,7 +826,7 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     this.decoded = null;
     if (this.coding !== null) {
       const n = this.coding.decode_rx(g, len);
-      if (n === 0) return { kind: "held" };
+      if (n === 0) return { kind: "held", coding: true };
       if (n < 0) {
         const seq = this.coding.seq();
         const error = this.coding.error();
@@ -857,9 +881,10 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     // One compare for a transaction (0 or 3) to pass the codes from ACCEPT_HELD up.
     if (code >= ACCEPT_HELD) {
       // W13c: a patch dropped while a predict-check resync awaits its full.
-      if (code === ACCEPT_HELD) return { kind: "held" };
+      if (code === ACCEPT_HELD) return { kind: "held", coding: false };
       if (code === 8) return { kind: "tween" };
       if (code === ACCEPT_FLIPBOOK) return { kind: "flipbook" };
+      if (code === ACCEPT_INPUT_ECHO) return { kind: "input_echo" };
       if (code === ACCEPT_LOADING_PREVIEW) return { kind: "loading_preview" };
       if (code === ACCEPT_ITEM_META) return { kind: "item_meta" };
       return this.hintMessage(code === ACCEPT_RESOURCE_HINT);
@@ -928,6 +953,13 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     const out: string[] = [];
     for (let i = 0; i + 64 <= s.length; i += 64) out.push(s.slice(i, i + 64));
     return out;
+  }
+
+  inputEcho(op: Record<string, unknown>): InputEchoAnswer {
+    const g = this.g;
+    if (typeof g.input_echo !== "function")
+      return { error: "input_echo: this core has no input echo" };
+    return JSON.parse(g.input_echo(JSON.stringify(op))) as InputEchoAnswer;
   }
 
   transportSkip(): void {

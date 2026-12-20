@@ -49,6 +49,7 @@ export type PlainOptions = Omit<
   | "onStatus"
   | "onPresentation"
   | "onHeldFrame"
+  | "onInputPresented"
 >;
 
 export type SetterName = Extract<keyof RenderStreamClient, `set${string}`>;
@@ -90,6 +91,15 @@ export type Command =
   | { k: "visible"; visible: boolean }
   | { k: "wake" }
   | { k: "noteLocalInput" }
+  /** Input echo: a tag the page minted, its times already on the worker's clock (ms). */
+  | {
+      k: "echo-tap";
+      streamId: string;
+      run: number;
+      seq: number;
+      tapMs: number;
+      sendMs: number | null;
+    }
   | { k: "control"; ext: string; msg: unknown }
   | { k: "test"; op: TestContextOp }
   | { k: "dispose" };
@@ -109,6 +119,18 @@ export type Event =
   | FrameSnapshot
   | { k: "hints"; conn: number; hints: readonly HintEntry[] }
   | { k: "held-frame"; frame: HeldFrame }
+  /** Input echo: tags can be minted for `streamId` and `run`, or not any more (null). */
+  | { k: "echo-ready"; streamId: string | null; run: number }
+  /** Input echo: one tagged tap's first presentation, times on the worker's clock (µs). */
+  | {
+      k: "input-presented";
+      run: number;
+      seq: number;
+      tapUs: number;
+      presentUs: number;
+      basis: "presented" | "estimate";
+      sendUs: number | null;
+    }
   | { k: "disposed"; stats: RenderStreamStats; lat?: WorkerLatencyRows };
 
 export type TransactionArrival = Parameters<

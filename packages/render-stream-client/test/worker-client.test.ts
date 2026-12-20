@@ -1305,3 +1305,138 @@ it("keeps hints posted before the first frame and exposes final latency rows aft
   ]);
   expect(page.__latProbe).toBeUndefined();
 });
+
+it.each([
+  { change: "none", expected: 5 },
+  { change: "before connect", expected: 6 },
+  { change: "during startup", expected: 6 },
+])("sends only the latest pre-connect echo run on adoption (change: $change)", async ({
+  change,
+  expected,
+}) => {
+  const { client, fake } = launch();
+  client.setInputEcho?.(5);
+  if (change === "before connect") client.setInputEcho?.(6);
+  client.connect();
+  if (change === "during startup") client.setInputEcho?.(6);
+  await fake.event(ready());
+  expect(
+    fake.commands.filter((c) => c.k === "set" && c.key === "setInputEcho"),
+  ).toEqual([{ k: "set", key: "setInputEcho", value: [expected] }]);
+});
+
+it.each([
+  0, 6,
+])("ignores queued samples after switching to run %i", async (run) => {
+  const onInputPresented = vi.fn();
+  const { client, fake } = launch({ onInputPresented });
+  client.connect();
+  client.setInputEcho?.(5);
+  await fake.event(ready(800));
+  await fake.event({ k: "echo-ready", streamId: "ab", run: 5 });
+  client.setInputEcho?.(run);
+  await fake.event({
+    k: "input-presented",
+    run: 5,
+    seq: 1,
+    tapUs: 200000,
+    presentUs: 285000,
+    basis: "estimate",
+    sendUs: null,
+  });
+  expect(onInputPresented).not.toHaveBeenCalled();
+});
+
+it("stops minting input echo tags when the worker fails", async () => {
+  const { client, fake } = launch();
+  client.connect();
+  client.setInputEcho?.(5);
+  await fake.event(ready());
+  await fake.event({ k: "echo-ready", streamId: "ab", run: 5 });
+  expect(client.nextTapEcho?.()).toEqual({ stream_id: "ab", run: 5, seq: 1 });
+  fake.onerror?.(new ErrorEvent("error", { message: "worker gone" }));
+  expect(client.nextTapEcho?.()).toBeNull();
+});
+
+it("waits for fresh echo readiness only when the endpoint changes", async () => {
+  const { client, fake } = launch();
+  client.connect();
+  client.setInputEcho?.(5);
+  await fake.event(ready());
+  await fake.event({ k: "echo-ready", streamId: "ab", run: 5 });
+  client.setEndpoint({ ...endpoint });
+  expect(client.nextTapEcho?.()).toEqual({ stream_id: "ab", run: 5, seq: 1 });
+  client.setEndpoint({ ...endpoint, url: "../new" });
+  expect(client.nextTapEcho?.()).toBeNull();
+  await fake.event({ k: "echo-ready", streamId: null, run: 5 });
+  expect(client.nextTapEcho?.()).toBeNull();
+  await fake.event({ k: "echo-ready", streamId: "cd", run: 5 });
+  expect(client.nextTapEcho?.()).toEqual({ stream_id: "cd", run: 5, seq: 1 });
+});
+
+it("mints input echo tags on the page and translates the worker clock both ways", async () => {
+  const onInputPresented = vi.fn();
+  const { client, fake } = launch({ onInputPresented });
+  client.connect();
+  expect(fake.commands[0]).toMatchObject({ k: "init" });
+  expect((fake.commands[0] as { options: object }).options).not.toHaveProperty(
+    "onInputPresented",
+  );
+  client.setInputEcho?.(5);
+  expect(client.nextTapEcho?.(100)).toBeNull();
+  await fake.event(ready(800));
+  expect(fake.commands).toContainEqual({
+    k: "set",
+    key: "setInputEcho",
+    value: [5],
+  });
+  // No ready record yet, then a stale run's.
+  expect(client.nextTapEcho?.(1000)).toBeNull();
+  await fake.event({ k: "echo-ready", streamId: "ab", run: 4 });
+  expect(client.nextTapEcho?.(1000)).toBeNull();
+  await fake.event({ k: "echo-ready", streamId: "ab", run: 5 });
+  expect(client.nextTapEcho?.(1000, 1002)).toEqual({
+    stream_id: "ab",
+    run: 5,
+    seq: 1,
+  });
+  expect(client.nextTapEcho?.(1010)).toEqual({
+    stream_id: "ab",
+    run: 5,
+    seq: 2,
+  });
+  // Page times move to the worker's clock (its origin is 800 ms later).
+  expect(fake.commands.filter((c) => c.k === "echo-tap")).toEqual([
+    { k: "echo-tap", streamId: "ab", run: 5, seq: 1, tapMs: 200, sendMs: 202 },
+    { k: "echo-tap", streamId: "ab", run: 5, seq: 2, tapMs: 210, sendMs: null },
+  ]);
+  // And samples come back on the page's.
+  await fake.event({
+    k: "input-presented",
+    run: 5,
+    seq: 1,
+    tapUs: 200000,
+    presentUs: 285000,
+    basis: "presented",
+    sendUs: 202000,
+  });
+  expect(onInputPresented).toHaveBeenCalledWith(
+    5,
+    1,
+    1000000,
+    1085000,
+    "presented",
+    1002000,
+  );
+  // A new session or run clears the stream until its ready record.
+  await fake.event({ k: "echo-ready", streamId: null, run: 5 });
+  expect(client.nextTapEcho?.(1020)).toBeNull();
+  client.setInputEcho?.(0);
+  expect(fake.commands.at(-1)).toEqual({
+    k: "set",
+    key: "setInputEcho",
+    value: [0],
+  });
+  expect(() => client.setInputEcho?.(-1)).toThrow(TypeError);
+  expect(() => client.nextTapEcho?.(Number.NaN)).toThrow(TypeError);
+});

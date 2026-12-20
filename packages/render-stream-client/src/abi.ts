@@ -198,6 +198,9 @@ export interface GswRs {
   hint_state(hash: string): number;
   /** The selected hinted payload as {hash, encoding, bytes}, or "". Older cores lack it. */
   hint_select?(hash: string): string;
+  /** Input echo (render-stream.md "Input echo"): one JSON operation on the connection's
+   * matcher, answered in JSON (rs-core `input_echo::call`). Older cores lack it. */
+  input_echo?(op: string): string;
   /** The hinted hashes the last accepted transaction's upserted textures carry (64 hex each,
    * concatenated). */
   hint_refs(): string;
@@ -289,6 +292,9 @@ export const ACCEPT_RESOURCE_UNHINT = 7;
 /** A /21 loading preview, retained by rs-core without drawing or credit. */
 export const ACCEPT_LOADING_PREVIEW = 9;
 export const ACCEPT_FLIPBOOK = 10;
+/** An `input_echo_ready` or associated `input_echo` record: the core's matcher took it;
+ * nothing to apply, nothing to ack. */
+export const ACCEPT_INPUT_ECHO = 11;
 
 /** lib.rs `Stats`, `#[repr(C)]`, all u32, in this order. */
 export const STAT_FIELDS = [

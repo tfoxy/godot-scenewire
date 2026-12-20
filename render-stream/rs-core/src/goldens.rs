@@ -155,7 +155,9 @@ fn resolve_with_options(data: &[u8], opts: Options) -> Result<(J, J), Error> {
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. }
-            | Accepted::LoadingPreview { .. } => {}
+            | Accepted::LoadingPreview { .. }
+            | Accepted::InputEchoReady { .. }
+            | Accepted::InputEcho => {}
         }
     }
     v.finish()?;

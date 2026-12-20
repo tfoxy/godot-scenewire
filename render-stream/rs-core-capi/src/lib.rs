@@ -774,6 +774,18 @@ fn client_call(h: *mut RsCore, operation: &str, data: *const u8, len: usize) -> 
     })
 }
 
+/// Input echo (render-stream.md "Input echo"): one JSON operation on this stream's matcher
+/// (rs-core `input_echo::call`), answered in text. 1 success, 0 error.
+/// # Safety
+/// `data` contains `len` readable bytes; `h` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_input_echo(h: *mut RsCore, data: *const u8, len: usize) -> i32 {
+    guard(h, 0, |c| {
+        let input = unsafe { bytes(data, len) };
+        c.input_echo(input)
+    })
+}
+
 /// Pure client helper: 1 success, 0 error; result (or JSON error) is in text.
 /// # Safety
 /// `data` contains `len` readable bytes; `h` is a live handle.

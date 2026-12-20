@@ -271,6 +271,17 @@ with no picked item emits `item = -1`. `RsCore.hit_test(x, y)` returns the GUI t
 mouse filters, and `RsCore.to_game(x, y)` returns a `PackedFloat64Array` containing
 `[item_or_minus_one, game_x, game_y]`, or an empty array when the mapping is unavailable.
 
+**Input echo** ([contract](../protocol/render-stream.md#input-echo)) measures tap-to-screen delay
+while a statistics surface is open. `view.set_input_echo(run)` takes a fresh positive run when the
+surface opens and 0 when it closes. On a granted session it sends the run control (again for each
+new session while the run is active). In a `tapped` handler, `client.take_tap_echo()` returns one
+tag `{stream_id, run, seq}` for that tap. It returns `null` without a grant, before the host's
+ready record, at run 0, or when that tap was already tagged. The game's input path carries the
+tag. The view emits `input_presented(run, seq, tap_us, present_us, basis)` once per tag, at the
+first `frame_post_draw` that shows its transaction, independent of the credit stage. `basis` is
+`presented` for a verified delivery and `estimate` otherwise. Times are `Time.get_ticks_usec()`.
+At run 0 no echo state is kept and no echo call is made. `tapped` keeps its three arguments.
+
 ### Fit directly in an owned window
 
 For a receiver that owns the presentation of its containing `Window`, set

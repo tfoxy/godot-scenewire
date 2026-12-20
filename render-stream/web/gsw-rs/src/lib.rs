@@ -210,6 +210,9 @@ pub const ACCEPT_ITEM_META: i32 = 5;
 pub const ACCEPT_TWEEN: i32 = 8;
 pub const ACCEPT_LOADING_PREVIEW: i32 = 9;
 pub const ACCEPT_FLIPBOOK: i32 = 10;
+/// An `input_echo_ready` or associated `input_echo` record (render-stream.md "Input echo"):
+/// nothing to apply, nothing to ack, not a transaction.
+pub const ACCEPT_INPUT_ECHO: i32 = 11;
 pub const ACCEPT_RESOURCE_HINT: i32 = 6;
 /// A /15 `resource_unhint` record: the hash left the hint table. `hint_json` reads it.
 pub const ACCEPT_RESOURCE_UNHINT: i32 = 7;
@@ -904,6 +907,9 @@ pub struct GswRs {
     /// W13c: `predict-check` failures and the patches dropped while awaiting their fulls.
     predict_failures: u32,
     predict_dropped: u32,
+    /// Input echo (render-stream.md "Input echo"): this connection's matcher, fed by the ready
+    /// and echo records `live_accept` takes.
+    echo: render_stream_core::input_echo::Matcher,
     stream_index: u32,
     last_digest: [u8; 32],
     /// The session viewport, kept so a resync can rebuild the applier (`live_rebuild`).
@@ -1196,6 +1202,7 @@ impl GswRs {
             predict_await_full: false,
             predict_failures: 0,
             predict_dropped: 0,
+            echo: Default::default(),
             stream_index: 1,
             last_digest: [0; 32],
             viewport: None,

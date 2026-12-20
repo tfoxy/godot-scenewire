@@ -114,6 +114,8 @@ function makeClient() {
     setStaticShaders: vi.fn(),
     setCoverTiles: vi.fn(),
     setBackingScale: vi.fn(),
+    setInputEcho: vi.fn(),
+    registerTapEcho: vi.fn(() => true),
     getBackingScale: vi.fn(() => ({
       scale: 0.5,
       backingWidth: 320,
@@ -239,6 +241,56 @@ it("transfers the held framebuffer bytes only when requested", async () => {
     k: "held-frame",
     frame: { ...frame, rgba: Uint8Array.of(1, 2, 3, 4) },
   });
+});
+
+it("forwards input echo runs and page tags, and posts readiness and samples", async () => {
+  const p = pair();
+  await adopt(p);
+  p.send({ k: "set", key: "setInputEcho", value: [3] });
+  clientOptions.onInputEchoReady?.("ab", 3);
+  p.send({
+    k: "echo-tap",
+    streamId: "old",
+    run: 3,
+    seq: 1,
+    tapMs: 4,
+    sendMs: null,
+  });
+  p.send({
+    k: "echo-tap",
+    streamId: "ab",
+    run: 3,
+    seq: 1,
+    tapMs: 5.5,
+    sendMs: null,
+  });
+  p.send({
+    k: "echo-tap",
+    streamId: "ab",
+    run: 3,
+    seq: 2,
+    tapMs: 6,
+    sendMs: 7,
+  });
+  expect(await p.receive()).toEqual({
+    k: "echo-ready",
+    streamId: "ab",
+    run: 3,
+  });
+  clientOptions.onInputPresented?.(3, 1, 5500, 9000, "estimate", null);
+  expect(await p.receive()).toEqual({
+    k: "input-presented",
+    run: 3,
+    seq: 1,
+    tapUs: 5500,
+    presentUs: 9000,
+    basis: "estimate",
+    sendUs: null,
+  });
+  expect(host.setInputEcho).toHaveBeenCalledExactlyOnceWith(3);
+  expect(host.registerTapEcho).toHaveBeenCalledTimes(2);
+  expect(host.registerTapEcho).toHaveBeenNthCalledWith(1, 3, 1, 5.5, undefined);
+  expect(host.registerTapEcho).toHaveBeenNthCalledWith(2, 3, 2, 6, 7);
 });
 
 describe("worker receiver handshake over MessageChannel", () => {

@@ -475,3 +475,13 @@ func hit_test(x: float, y: float) -> int:
 func to_game(x: float, y: float) -> PackedFloat64Array:
 	var point: PackedFloat64Array = _core.call("to_game", x, y)
 	return point
+
+
+## Input echo (render-stream.md "Input echo"): one operation on the core's matcher, as rs-core
+## `input_echo::call` defines it (op, then its fields; integers on the receiver's microsecond
+## clock). Answers a Dictionary; an `error` key on a malformed operation.
+func input_echo(op: Dictionary) -> Dictionary:
+	var parsed: Variant = JSON.parse_string(str(_core.call("input_echo", JSON.stringify(op))))
+	if parsed is Dictionary:
+		return parsed
+	return {"error": "input_echo: the core answered no object"}

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  ACCEPT_INPUT_ECHO,
   ACCEPT_NEEDS_PAYLOADS,
   ACCEPT_RESOURCE_HINT,
   ACCEPT_RESOURCE_UNHINT,
@@ -246,6 +247,24 @@ describe("WasmStreamCore flip-books", () => {
       expect(core.flipbookTick(1.25, true)).toBe(7);
       expect(tick).toHaveBeenCalledWith(1250, true);
     }
+  });
+});
+
+describe("WasmStreamCore input echo", () => {
+  it("names echo records and passes matcher operations as JSON", () => {
+    const { core, instances } = harness();
+    core.beginConnection(24);
+    const g = instances[0];
+    core.receive(bytes, false);
+    g.code = ACCEPT_INPUT_ECHO;
+    expect(core.receive(bytes, true)).toEqual({ kind: "input_echo" });
+    expect(core.inputEcho({ op: "state" })).toEqual({
+      error: "input_echo: this core has no input echo",
+    });
+    const echo = vi.fn((_op: string) => '{"control":null}');
+    Object.assign(g, { input_echo: echo });
+    expect(core.inputEcho({ op: "run", run: 2 })).toEqual({ control: null });
+    expect(echo).toHaveBeenCalledWith('{"op":"run","run":2}');
   });
 });
 

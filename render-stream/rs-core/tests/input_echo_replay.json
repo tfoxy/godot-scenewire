@@ -1,0 +1,850 @@
+{
+  "note": "Matcher replay shared by the rs-core, native receiver and browser client tests: each case runs its steps in order on fresh per-viewer matchers (viewer defaults to \"a\"). Times are receiver monotonic microseconds.",
+  "cases": [
+    {
+      "name": "run 0 holds nothing",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 0,
+          "control": null
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": false
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": null
+        },
+        {
+          "op": "echo",
+          "seq_txn": 1,
+          "frame": 1,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": []
+        },
+        {
+          "op": "present",
+          "through": 1,
+          "present_us": 2000,
+          "samples": []
+        },
+        {
+          "op": "capacity",
+          "capacity": 0
+        }
+      ]
+    },
+    {
+      "name": "no grant",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": false,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": null
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": false
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": 1100,
+          "seq": null
+        },
+        {
+          "op": "run",
+          "run": 0,
+          "control": null
+        },
+        {
+          "op": "capacity",
+          "capacity": 0
+        }
+      ]
+    },
+    {
+      "name": "estimate and presented basis with a refused gap",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "mint",
+          "tap_us": 500,
+          "send_us": null,
+          "seq": null
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": 1200,
+          "seq": 1
+        },
+        {
+          "op": "mint",
+          "tap_us": 2000,
+          "send_us": 2100,
+          "seq": 2
+        },
+        {
+          "op": "mint",
+          "tap_us": 3000,
+          "send_us": null,
+          "seq": 3
+        },
+        {
+          "op": "echo",
+          "seq_txn": 12,
+          "frame": 42,
+          "run": 1,
+          "ids": [1, 3],
+          "verified_ids": [3]
+        },
+        {
+          "op": "present",
+          "through": 11,
+          "present_us": 40000,
+          "samples": []
+        },
+        {
+          "op": "present",
+          "through": 12,
+          "present_us": 90000,
+          "samples": [
+            {
+              "run": 1,
+              "seq": 1,
+              "tap_us": 1000,
+              "send_us": 1200,
+              "present_us": 90000,
+              "basis": "estimate"
+            },
+            {
+              "run": 1,
+              "seq": 3,
+              "tap_us": 3000,
+              "send_us": null,
+              "present_us": 90000,
+              "basis": "presented"
+            }
+          ]
+        },
+        {
+          "op": "echo",
+          "seq_txn": 13,
+          "frame": 43,
+          "run": 1,
+          "ids": [1, 3],
+          "verified_ids": [3]
+        },
+        {
+          "op": "present",
+          "through": 13,
+          "present_us": 100000,
+          "samples": []
+        },
+        {
+          "op": "present",
+          "through": 14,
+          "present_us": 5002001,
+          "samples": []
+        },
+        {
+          "op": "echo",
+          "seq_txn": 15,
+          "frame": 45,
+          "run": 1,
+          "ids": [2],
+          "verified_ids": []
+        },
+        {
+          "op": "present",
+          "through": 15,
+          "present_us": 5003000,
+          "samples": []
+        },
+        {
+          "op": "run",
+          "run": 0,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":0}"
+        },
+        {
+          "op": "run",
+          "run": 0,
+          "control": null
+        },
+        {
+          "op": "capacity",
+          "capacity": 0
+        }
+      ]
+    },
+    {
+      "name": "stale run",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "take_control",
+          "control": null
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "run",
+          "run": 2,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":2}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": false
+        },
+        {
+          "op": "mint",
+          "tap_us": 2000,
+          "send_us": null,
+          "seq": null
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 2,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 3000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "echo",
+          "seq_txn": 4,
+          "frame": 4,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "present",
+          "through": 4,
+          "present_us": 4000,
+          "samples": []
+        },
+        {
+          "op": "echo",
+          "seq_txn": 5,
+          "frame": 5,
+          "run": 2,
+          "ids": [1],
+          "verified_ids": []
+        },
+        {
+          "op": "present",
+          "through": 5,
+          "present_us": 5000,
+          "samples": [
+            {
+              "run": 2,
+              "seq": 1,
+              "tap_us": 3000,
+              "send_us": null,
+              "present_us": 5000,
+              "basis": "estimate"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "folded IDs present together",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 3,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":3}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 3,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "mint",
+          "tap_us": 1500,
+          "send_us": null,
+          "seq": 2
+        },
+        {
+          "op": "echo",
+          "seq_txn": 5,
+          "frame": 5,
+          "run": 3,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "echo",
+          "seq_txn": 6,
+          "frame": 6,
+          "run": 3,
+          "ids": [1, 2],
+          "verified_ids": [1]
+        },
+        {
+          "op": "drop",
+          "seq_txn": 4
+        },
+        {
+          "op": "present",
+          "through": 6,
+          "present_us": 20000,
+          "samples": [
+            {
+              "run": 3,
+              "seq": 1,
+              "tap_us": 1000,
+              "send_us": null,
+              "present_us": 20000,
+              "basis": "presented"
+            },
+            {
+              "run": 3,
+              "seq": 2,
+              "tap_us": 1500,
+              "send_us": null,
+              "present_us": 20000,
+              "basis": "estimate"
+            }
+          ]
+        },
+        {
+          "op": "echo",
+          "seq_txn": 7,
+          "frame": 7,
+          "run": 3,
+          "ids": [1, 2],
+          "verified_ids": [1]
+        },
+        {
+          "op": "present",
+          "through": 7,
+          "present_us": 30000,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "name": "resync drop",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "mint",
+          "tap_us": 1100,
+          "send_us": null,
+          "seq": 2
+        },
+        {
+          "op": "echo",
+          "seq_txn": 5,
+          "frame": 5,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": []
+        },
+        {
+          "op": "echo",
+          "seq_txn": 6,
+          "frame": 6,
+          "run": 1,
+          "ids": [1, 2],
+          "verified_ids": [2]
+        },
+        {
+          "op": "drop",
+          "seq_txn": 6
+        },
+        {
+          "op": "present",
+          "through": 6,
+          "present_us": 7000,
+          "samples": [
+            {
+              "run": 1,
+              "seq": 1,
+              "tap_us": 1000,
+              "send_us": null,
+              "present_us": 7000,
+              "basis": "estimate"
+            }
+          ]
+        },
+        {
+          "op": "echo",
+          "seq_txn": 9,
+          "frame": 9,
+          "run": 1,
+          "ids": [2],
+          "verified_ids": [2]
+        },
+        {
+          "op": "present",
+          "through": 9,
+          "present_us": 9000,
+          "samples": [
+            {
+              "run": 1,
+              "seq": 2,
+              "tap_us": 1100,
+              "send_us": null,
+              "present_us": 9000,
+              "basis": "presented"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "run change clears",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "echo",
+          "seq_txn": 3,
+          "frame": 3,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "run",
+          "run": 0,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":0}"
+        },
+        {
+          "op": "capacity",
+          "capacity": 0
+        },
+        {
+          "op": "present",
+          "through": 3,
+          "present_us": 4000,
+          "samples": []
+        },
+        {
+          "op": "mint",
+          "tap_us": 5000,
+          "send_us": null,
+          "seq": null
+        },
+        {
+          "op": "run",
+          "run": 4,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":4}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 4,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 6000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "session",
+          "stream_id": "fedcba9876543210fedcba9876543210",
+          "granted": true,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"run\":4}"
+        },
+        {
+          "op": "take_control",
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"run\":4}"
+        },
+        {
+          "op": "take_control",
+          "control": null
+        },
+        {
+          "op": "capacity",
+          "capacity": 0
+        },
+        {
+          "op": "mint",
+          "tap_us": 7000,
+          "send_us": null,
+          "seq": null
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 4,
+          "ok": false
+        },
+        {
+          "op": "ready",
+          "stream_id": "fedcba9876543210fedcba9876543210",
+          "run": 4,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 8000,
+          "send_us": null,
+          "seq": 1
+        }
+      ]
+    },
+    {
+      "name": "two viewers",
+      "steps": [
+        {
+          "op": "session",
+          "viewer": "a",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "session",
+          "viewer": "b",
+          "stream_id": "fedcba9876543210fedcba9876543210",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "viewer": "a",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "run",
+          "viewer": "b",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"fedcba9876543210fedcba9876543210\",\"run\":1}"
+        },
+        {
+          "op": "ready",
+          "viewer": "b",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": false
+        },
+        {
+          "op": "mint",
+          "viewer": "b",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": null
+        },
+        {
+          "op": "ready",
+          "viewer": "a",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "viewer": "a",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "echo",
+          "viewer": "b",
+          "seq_txn": 2,
+          "frame": 2,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "present",
+          "viewer": "b",
+          "through": 2,
+          "present_us": 3000,
+          "samples": []
+        },
+        {
+          "op": "echo",
+          "viewer": "a",
+          "seq_txn": 2,
+          "frame": 2,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "present",
+          "viewer": "a",
+          "through": 2,
+          "present_us": 3500,
+          "samples": [
+            {
+              "run": 1,
+              "seq": 1,
+              "tap_us": 1000,
+              "send_us": null,
+              "present_us": 3500,
+              "basis": "presented"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "repeated ID after dropping the first transaction",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "echo",
+          "seq_txn": 10,
+          "frame": 10,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": []
+        },
+        {
+          "op": "echo",
+          "seq_txn": 11,
+          "frame": 11,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "drop",
+          "seq_txn": 10
+        },
+        {
+          "op": "present",
+          "through": 11,
+          "present_us": 11000,
+          "samples": [
+            {
+              "run": 1,
+              "seq": 1,
+              "tap_us": 1000,
+              "send_us": null,
+              "present_us": 11000,
+              "basis": "presented"
+            }
+          ]
+        },
+        {
+          "op": "present",
+          "through": 12,
+          "present_us": 12000,
+          "samples": []
+        }
+      ]
+    },
+    {
+      "name": "repeated ID after presenting the first transaction",
+      "steps": [
+        {
+          "op": "session",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "granted": true,
+          "control": null
+        },
+        {
+          "op": "run",
+          "run": 1,
+          "control": "{\"type\":\"input_echo\",\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"run\":1}"
+        },
+        {
+          "op": "ready",
+          "stream_id": "0123456789abcdef0123456789abcdef",
+          "run": 1,
+          "ok": true
+        },
+        {
+          "op": "mint",
+          "tap_us": 1000,
+          "send_us": null,
+          "seq": 1
+        },
+        {
+          "op": "echo",
+          "seq_txn": 10,
+          "frame": 10,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": []
+        },
+        {
+          "op": "echo",
+          "seq_txn": 11,
+          "frame": 11,
+          "run": 1,
+          "ids": [1],
+          "verified_ids": [1]
+        },
+        {
+          "op": "present",
+          "through": 10,
+          "present_us": 10000,
+          "samples": [
+            {
+              "run": 1,
+              "seq": 1,
+              "tap_us": 1000,
+              "send_us": null,
+              "present_us": 10000,
+              "basis": "estimate"
+            }
+          ]
+        },
+        {
+          "op": "present",
+          "through": 11,
+          "present_us": 11000,
+          "samples": []
+        }
+      ]
+    }
+  ]
+}

@@ -523,6 +523,8 @@ pub struct Session {
     /// /16 only (render-stream.md "Session record"): always `Some` at /16.
     pub viewports: Option<ViewportsMode>,
     pub client_tweens: bool,
+    /// The session granted input echo (render-stream.md "Input echo").
+    pub input_echo: bool,
     /// /21: opt-in advisory loading previews.
     pub loading_previews: Option<PreviewGrant>,
     pub client_flipbooks: bool,
@@ -1113,6 +1115,10 @@ pub enum Decoded {
     /// /15 only: a `resource_unhint` record's hash.
     ResourceUnhint(Hash),
     LoadingPreview(LoadingPreview),
+    /// An `input_echo_ready` record ([`crate::input_echo`]).
+    InputEchoReady(crate::input_echo::Ready),
+    /// An associated `input_echo` record ([`crate::input_echo`]).
+    InputEcho(Box<crate::input_echo::Record>),
 }
 
 /// Reusable storage for [`decode_record`].
@@ -1240,7 +1246,9 @@ pub fn decode_record_with(
             | Decoded::End(_)
             | Decoded::ItemMeta(_)
             | Decoded::ResourceHint(_)
-            | Decoded::ResourceUnhint(_) => "?".to_string(),
+            | Decoded::ResourceUnhint(_)
+            | Decoded::InputEchoReady(_)
+            | Decoded::InputEcho(_) => "?".to_string(),
         }
     };
     let descs = std::mem::take(&mut bufs.descs);
@@ -1325,6 +1333,14 @@ fn check_meta(
         Some(b"flipbook") => {
             descs.clear();
             Decoded::Flipbook(Box::new(crate::flipbooks::check_record(&mut ck, meta)?))
+        }
+        Some(b"input_echo_ready") => {
+            descs.clear();
+            Decoded::InputEchoReady(crate::input_echo::check_ready(&mut ck, meta)?)
+        }
+        Some(b"input_echo") => {
+            descs.clear();
+            Decoded::InputEcho(Box::new(crate::input_echo::check_record(&mut ck, meta)?))
         }
         Some(b"end") => Decoded::End(check_end(&mut ck, meta, descs)?),
         Some(b"item_meta") => Decoded::ItemMeta(Box::new(crate::item_meta::check_record(

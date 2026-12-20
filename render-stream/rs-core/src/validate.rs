@@ -133,6 +133,12 @@ pub enum Accepted {
     /// /15: a `resource_unhint` for `hash`, now gone from [`Validator::hints`]. Nothing to apply.
     ResourceUnhint { hash: Hash },
     LoadingPreview { hash: Hash },
+    /// An `input_echo_ready` record for `run` ([`Validator::input_echo_ready`] reads it).
+    /// Standalone and advisory: nothing to apply, nothing to acknowledge.
+    InputEchoReady { run: i64 },
+    /// An associated `input_echo` record, awaiting its transaction, which then exposes it as
+    /// [`Validator::input_echo`].
+    InputEcho,
 }
 
 // ------------------------------------------------------------------------------------- id hashing
@@ -834,6 +840,11 @@ pub struct Validator {
     item_meta_pending: Option<Box<ItemMetaRecord>>,
     tween_pending: Option<Box<crate::tweens::Record>>,
     tween_ready: Option<Box<crate::tweens::Record>>,
+    /// render-stream.md "Input echo": the associated record awaiting its transaction, the one
+    /// the last accepted transaction carried, and the last accepted ready record.
+    input_echo_pending: Option<Box<crate::input_echo::Record>>,
+    input_echo_tx: Option<Box<crate::input_echo::Record>>,
+    input_echo_ready: Option<crate::input_echo::Ready>,
     tween_error: Option<Error>,
     tween_registry: crate::tweens::Registry,
     tween_time: Option<i64>,
@@ -890,6 +901,8 @@ impl Validator {
                     Decoded::Tween(_) => "tween",
                     Decoded::Flipbook(_) => "flipbook",
                     Decoded::LoadingPreview(_) => "loading_preview",
+                    Decoded::InputEchoReady(_) => "input_echo_ready",
+                    Decoded::InputEcho(_) => "input_echo",
                 };
                 return Err(Error::new(
                     "missing-session",
@@ -1014,6 +1027,9 @@ impl Validator {
             item_meta_pending: None,
             tween_pending: None,
             tween_ready: None,
+            input_echo_pending: None,
+            input_echo_tx: None,
+            input_echo_ready: None,
             tween_error: None,
             tween_registry: Default::default(),
             tween_time: None,
@@ -1070,6 +1086,7 @@ impl Validator {
     /// `full` record comes again before the full transaction that ends the resync.
     pub fn discard_item_meta_pending(&mut self) {
         self.item_meta_pending = None;
+        self.input_echo_pending = None;
         self.tween_pending = None;
         self.tween_error = None;
         self.tween_ready = None;
@@ -1077,6 +1094,16 @@ impl Validator {
         if let Some(flipbooks) = &mut self.flipbooks {
             flipbooks.reset();
         }
+    }
+    /// The `input_echo` record associated with the last accepted transaction (read right after
+    /// `accept` returns `Accepted::Transaction`).
+    pub fn input_echo(&self) -> Option<&crate::input_echo::Record> {
+        self.input_echo_tx.as_deref()
+    }
+    /// The ready record just accepted (read right after `accept` returns
+    /// `Accepted::InputEchoReady`).
+    pub fn input_echo_ready(&self) -> Option<&crate::input_echo::Ready> {
+        self.input_echo_ready.as_ref()
     }
     pub fn tween_record(&self) -> Option<&crate::tweens::Record> {
         self.tween_ready.as_deref()
@@ -1308,6 +1335,7 @@ impl Validator {
         self.skipping = true;
         // TAG1: a pending item_meta record described a transaction the transport skipped.
         self.item_meta_pending = None;
+        self.input_echo_pending = None;
         self.tween_pending = None;
         self.tween_error = None;
         self.tween_ready = None;
@@ -1328,6 +1356,8 @@ impl Validator {
             Err(Error::new("tween-association", "orphan tween at end of input"))
         } else if self.flipbooks.as_ref().is_some_and(|f| f.pending.is_some()) {
             Err(Error::new("flipbook-association", "orphan flipbook at end of input"))
+        } else if self.input_echo_pending.is_some() {
+            Err(Error::new("input-echo-association", "orphan input_echo at end of input"))
         } else if self.end_seen {
             Ok(())
         } else {

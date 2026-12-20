@@ -1,6 +1,7 @@
 import {
   checkBooleanSetting,
   checkFrameCap,
+  checkInputEchoRun,
   checkPacingSetter,
   createRenderStreamClient,
   drawBatchingMask,
@@ -45,7 +46,11 @@ import {
   latProbeEnabled,
 } from "./lat-probe";
 import type { RenderStreamCore } from "./loader";
-import type { RenderStreamStats, RenderStreamStatus } from "./loop";
+import type {
+  RenderStreamStats,
+  RenderStreamStatus,
+  RenderStreamTapEcho,
+} from "./loop";
 import type { RenderStreamPacing } from "./pacing";
 import { pickAt, pickItemAt } from "./pick-walk";
 import {
@@ -205,7 +210,15 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   private unlisten = false;
   private listeningForWake = false;
   private wakePending = false;
+  /** Worker clock minus page clock, in ms (worker `performance.now()` + offset = page time). */
   private offset = 0;
+  /** Input echo on the page side of a worker receiver: the run, and the stream the worker's
+   * ready record named (null: tags cannot be minted yet), with the last tag minted. */
+  private echo: { run: number; streamId: string | null; lastSeq: number } = {
+    run: 0,
+    streamId: null,
+    lastSeq: 0,
+  };
   private frame: Pick<
     FrameSnapshot,
     "conn" | "seq" | "tMs" | "presentation" | "backing"
@@ -234,6 +247,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       onStatus: _status,
       onPresentation: _presentation,
       onHeldFrame: _heldFrame,
+      onInputPresented: _inputPresented,
       receiverThread,
       hits: _hits,
       worker: _worker,
@@ -426,6 +440,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     const next = validateClientEndpoint(this.options, endpoint);
     const absolute = absoluteEndpoint(next, this.document.URL);
     if (this.disposed || sameEndpoint(absolute, this.absolute)) return;
+    this.echo.streamId = null;
     this.endpoint = next;
     this.absolute = absolute;
     if (this.thread === "worker") this.postEndpoint();
@@ -546,6 +561,51 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   wake(): void {
     if (this.main) this.main.wake?.();
     else this.onInput();
+  }
+
+  setInputEcho(run: number): void {
+    if (this.main) {
+      this.main.setInputEcho?.(run);
+      return;
+    }
+    checkInputEchoRun(run);
+    if (this.disposed || run === this.echo.run) return;
+    this.echo = { run, streamId: null, lastSeq: 0 };
+    if (this.thread === "worker") this.postInputEcho();
+  }
+
+  /** Minted here, synchronously, from the stream and run the worker's ready record named; the
+   * worker learns the tag with its times moved to the worker's clock. */
+  nextTapEcho(tapMs?: number, sendMs?: number): RenderStreamTapEcho | null {
+    if (this.main) return this.main.nextTapEcho?.(tapMs, sendMs) ?? null;
+    for (const [name, value] of [
+      ["tapMs", tapMs],
+      ["sendMs", sendMs],
+    ] as const) {
+      if (value !== undefined && !Number.isFinite(value))
+        throw new TypeError(
+          `render-stream client: ${name} must be a finite number`,
+        );
+    }
+    const echo = this.echo;
+    if (
+      this.disposed ||
+      this.thread !== "worker" ||
+      this.worker === null ||
+      echo.run === 0 ||
+      echo.streamId === null
+    )
+      return null;
+    const seq = ++echo.lastSeq;
+    this.post({
+      k: "echo-tap",
+      streamId: echo.streamId,
+      run: echo.run,
+      seq,
+      tapMs: (tapMs ?? this.page.performance.now()) - this.offset,
+      sendMs: sendMs === undefined ? null : sendMs - this.offset,
+    });
+    return { stream_id: echo.streamId, run: echo.run, seq };
   }
 
   noteLocalInput(): void {
@@ -680,7 +740,9 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       onStatus: (status) => this.status(status),
       onPresentation: this.options.onPresentation,
       onHeldFrame: this.options.onHeldFrame,
+      onInputPresented: this.options.onInputPresented,
     });
+    if (this.echo.run > 0) this.main.setInputEcho?.(this.echo.run);
     this.mainSplit = adapter;
     this.thread = "main";
     for (const { ext, msg } of this.pendingControls) adapter.control(ext, msg);
@@ -727,6 +789,8 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     }
     for (const setter of this.pendingSetters.values()) this.post(setter);
     this.pendingSetters.clear();
+    // The run can be set before connect(), before there is a worker to queue for.
+    if (this.echo.run > 0) this.postInputEcho();
     for (const command of this.pendingControls) this.post(command);
     this.pendingControls.length = 0;
     this.postEndpoint();
@@ -779,6 +843,25 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
       case "held-frame":
         this.notify(() => this.options.onHeldFrame?.(data.frame));
         break;
+      case "echo-ready":
+        if (data.run === this.echo.run)
+          this.echo = { run: data.run, streamId: data.streamId, lastSeq: 0 };
+        break;
+      case "input-presented": {
+        if (this.echo.run <= 0 || data.run !== this.echo.run) break;
+        const page = (us: number) => Math.round(us + this.offset * 1000);
+        this.notify(() =>
+          this.options.onInputPresented?.(
+            data.run,
+            data.seq,
+            page(data.tapUs),
+            page(data.presentUs),
+            data.basis,
+            data.sendUs === null ? null : page(data.sendUs),
+          ),
+        );
+        break;
+      }
     }
   };
 
@@ -853,6 +936,10 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
     );
   }
 
+  private postInputEcho(): void {
+    this.post({ k: "set", key: "setInputEcho", value: [this.echo.run] });
+  }
+
   private postEndpoint(): void {
     if (this.sentEndpoint && sameEndpoint(this.absolute, this.sentEndpoint))
       return;
@@ -866,6 +953,7 @@ class WorkerClient<I> implements WorkerRenderStreamClient {
   }
 
   private stopWorker(): void {
+    this.echo.streamId = null;
     this.clearTimer();
     this.pendingSetters.clear();
     if (this.disposed) {

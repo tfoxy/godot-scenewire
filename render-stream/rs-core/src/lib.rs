@@ -24,6 +24,7 @@ pub mod delivery;
 pub mod flipbooks;
 pub mod goldens;
 pub mod idtable;
+pub mod input_echo;
 pub mod item_meta;
 pub mod json;
 pub mod meta;

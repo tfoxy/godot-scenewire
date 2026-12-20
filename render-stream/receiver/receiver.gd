@@ -247,6 +247,12 @@ extends Node
 ## whatever the session says and skips (3), so it presents the top-left of the logical frame at
 ## scale 1 (it exists only to fail pixel checks).
 
+## Input echo (render-stream.md "Input echo"): once per tag minted by
+## RsLiveClient.take_tap_echo(), when the first picture showing the tap's effect was drawn.
+## `basis` is "presented" when the game marked the effect before capture, else "estimate" (the
+## first picture drawn after the host delivered the tap). Times are Time.get_ticks_usec().
+signal input_presented(run: int, seq: int, tap_us: int, present_us: int, basis: String)
+
 ## Opt in before entering the tree when this receiver owns its Window's presentation.
 ## Fits the host content rect with letterbox, directly in the window's render target.
 @export var fit_presentation: bool = false
@@ -390,6 +396,10 @@ var _received_stored: int = 0
 var _data_received_bytes: int = 0
 var _session_seen: bool = false
 var _stream_id: String = ""
+## Input echo: the statistics run (0: off, no echo work at all) and the newest applied
+## transaction the pending presentation hook reports through.
+var _echo_run: int = 0
+var _echo_through: int = 0
 var _windows: Array[Dictionary] = []  # {step, from, to, shot: bool}
 var _waiting: Array[Dictionary] = []  # accepted, not yet applied: {entry, meta}
 var _submit_pending: bool = false
@@ -1055,6 +1065,8 @@ func _begin_session(accepted: Dictionary) -> bool:
 	var stream_meta: Dictionary = meta["stream"]
 	_stream_id = stream_meta["stream_id"]
 	_stream_report["stream_id"] = stream_meta["stream_id"]
+	if _echo_run > 0:
+		_echo_session()
 	_stream_report["connection"] = stream_meta["connection"]
 	if _live:
 		# G7l: the window the host granted (render-stream.md "Session record": publication.credit_window).
@@ -1679,7 +1691,7 @@ func _ready_live() -> void:
 	if has_descriptor:
 		_client.queue_descriptor_hello(_native_hello_facts())
 	else:
-		_client = RsLiveClient.new()
+		_client = _make_live_client()
 		opened = _client.open(_url, _inbound_bytes)
 	if opened != OK:
 		_fail(null, "live-connect-failed", "connect_to_url(%s): %s" % [_url, error_string(opened)])
@@ -2047,6 +2059,8 @@ func _drain_packets() -> void:
 			# W11d: decoded before anything parses it.
 			var code: int = _applier.coding_decode(data)
 			if code == 0:
+				# Plain-coded records may have arrived for this patch since the resync.
+				_applier.transport_skip()
 				continue  # a based transaction the decoder skips until the resync's full: no accept, no ack
 			if code < 0:
 				var coding_seq: int = _applier.coding_seq()
@@ -2209,6 +2223,9 @@ func _receive_binary(message: PackedByteArray) -> void:
 			# TAG1: this receiver never asks for item_meta (no hello key); a record is still
 			# validated and held by the core for its transaction. Nothing to apply, no ack.
 			pass
+		"input_echo":
+			# Input echo: the core's matcher took the ready or echo record. Nothing to apply, no ack.
+			pass
 		"hint":
 			# A /15 resource_hint or resource_unhint: validated by the core, advisory, and never
 			# acked (render-stream.md "Resource hint and unhint records"); this receiver does not prefetch.
@@ -2258,6 +2275,7 @@ func _end_wait_on_folded_full(newest_entry: Dictionary) -> void:
 	for index: int in range(_coalesced.size()):
 		if index < at:
 			_coalesced[index]["skipped"] = "resync"
+			_echo_drop(RsWire.as_int(_coalesced[index]["seq"]))
 		else:
 			kept.append(_coalesced[index])
 	_coalesced = kept
@@ -2277,6 +2295,7 @@ func _refuse_coalesced() -> void:
 	for folded: Dictionary in _coalesced:
 		folded.erase("coalesced_into")
 		folded["skipped"] = "resync"
+		_echo_drop(RsWire.as_int(folded["seq"]))
 		_send(RsLiveClient.resync(_stream_id, RsWire.as_int(folded["seq"]), "injected"))
 	_coalesced.clear()
 
@@ -2432,6 +2451,8 @@ func _finish_apply(entry: Dictionary, meta: Dictionary, prefetched: Dictionary) 
 	_coalesced = []
 	_send(RsLiveClient.ack(_stream_id, seq, "applied", now_us))
 	_acks_sent["applied"] = RsWire.as_int(_acks_sent["applied"]) + 1
+	if _echo_run > 0:
+		_echo_applied(seq)
 	if _conn_index == 1 and not _marked_first_applied:
 		_marked_first_applied = true
 	var step: int = -1
@@ -2573,6 +2594,7 @@ func _refuse_for_resync(entry: Dictionary) -> bool:
 	else:
 		return false
 	entry["skipped"] = "resync"
+	_echo_drop(seq)
 	_send(RsLiveClient.resync(_stream_id, seq, "injected"))
 	_log("resync: refused seq %d (frame %d) unapplied; ignoring patches until a full transaction" % [seq, frame])
 	return true
@@ -2934,6 +2956,8 @@ func _exit_tree() -> void:
 
 
 func _dispose_applier() -> void:
+	if _client != null:
+		_client.end_input_echo()
 	if _applier != null:
 		_note_payload_counters()
 		var freed: int = _applier.dispose()
@@ -3006,10 +3030,96 @@ func _tap_local_point(local: Vector2) -> void:
 	_client.tap(presentation, _applier)
 
 
+func _make_live_client() -> RsLiveClient:
+	var client := RsLiveClient.new()
+	client.input_echo_active = _echo_run > 0
+	client.input_echo_ended.connect(_echo_end_session)
+	return client
+
+
 func live_client() -> RsLiveClient:
 	if _client == null:
-		_client = RsLiveClient.new()
+		_client = _make_live_client()
 	return _client
+
+
+## Input echo: the statistics surface opened with a fresh positive run, or closed (0). A change
+## sends the run control on a granted session, drops every tag of the previous run, and turns
+## tap tagging (RsLiveClient.take_tap_echo) on or off. At run 0 no echo work runs at all.
+func set_input_echo(run: int) -> void:
+	if run < 0 or run == _echo_run:
+		return
+	_echo_run = run
+	if _client != null:
+		_client.input_echo_active = run > 0
+	if run == 0 and RenderingServer.frame_post_draw.is_connected(_echo_presented):
+		RenderingServer.frame_post_draw.disconnect(_echo_presented)
+	if _applier != null:
+		_echo_send(_applier.input_echo({"op": "run", "run": run}))
+
+
+## A session began while a run is active: a new core takes the run (its control comes back), and
+## a reused core answers the control its new stream owes.
+func _echo_session() -> void:
+	if _client != null:
+		_client.input_echo_active = true
+	var answer: Dictionary = _applier.input_echo({"op": "run", "run": _echo_run})
+	if answer.get("control") == null:
+		answer = _applier.input_echo({"op": "take_control"})
+	_echo_send(answer)
+
+
+## Invalidate the closing stream immediately, even if recovery waits for a pending draw.
+func _echo_end_session() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_echo_presented):
+		RenderingServer.frame_post_draw.disconnect(_echo_presented)
+	_echo_through = 0
+	if _applier != null:
+		_applier.input_echo({"op": "end"})
+
+
+## Controls go only on a connection whose session arrived (never ahead of the hello); a
+## session owes the control of a run set before it (_echo_session).
+func _echo_send(answer: Dictionary) -> void:
+	var control: Variant = answer.get("control")
+	if control is String and _client != null and _session_seen:
+		var text: String = control
+		var sent: Error = _client.send_text(text)
+		if sent != OK:
+			_log("warning: could not send %s (%s)" % [control, error_string(sent)])
+
+
+## An applied transaction: when tags wait for a presentation, the next frame_post_draw reports
+## every one associated with it or a transaction folded into it. Independent of the credit stage.
+func _echo_applied(seq: int) -> void:
+	_echo_through = seq
+	if RenderingServer.frame_post_draw.is_connected(_echo_presented):
+		return
+	var state: Dictionary = _applier.input_echo({"op": "state"})
+	if RsWire.as_int(state.get("pending", 0)) == 0:
+		return
+	RenderingServer.frame_post_draw.connect(_echo_presented, CONNECT_ONE_SHOT)
+
+
+func _echo_presented() -> void:
+	if _echo_run == 0 or _applier == null:
+		return
+	var answer: Dictionary = _applier.input_echo({"op": "present", "through": _echo_through, "present_us": Time.get_ticks_usec()})
+	var samples: Array = answer.get("samples", [])
+	for value: Variant in samples:
+		var sample: Dictionary = value
+		# A signal handler can stop or replace the run mid-batch.
+		var run: int = RsWire.as_int(sample["run"])
+		if _echo_run <= 0 or run != _echo_run:
+			continue
+		input_presented.emit(run, RsWire.as_int(sample["seq"]), RsWire.as_int(sample["tap_us"]), RsWire.as_int(sample["present_us"]), str(sample["basis"]))
+
+
+## A transaction that will never be presented (refused or skipped for a resync) loses its tags'
+## associations; a repeated ID can still match a later transaction.
+func _echo_drop(seq: int) -> void:
+	if _echo_run > 0 and _applier != null:
+		_applier.input_echo({"op": "drop", "seq_txn": seq})
 
 
 ## List the encodings the delivery selector can reach, including its decoded fallback.
@@ -3039,6 +3149,7 @@ func _native_hello_facts() -> Dictionary:
 		"receiver": "godot-receiver", "receiverKind": "native", "inboundBufferBytes": _inbound_bytes,
 		"manifestSha256": null if _manifest_sha256 == "" else _manifest_sha256, "liveCoding": _live_coding,
 		"itemMeta": {"fields": ["mouse_filter"], "groups": [], "meta_keys": []},
+		"inputEcho": _client != null and _client.descriptor.get("inputEcho") == true,
 	}
 
 

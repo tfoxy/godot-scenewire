@@ -220,6 +220,11 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
         keys.insert(i, "client_tweens");
     }
+    let input_echo = ck.has_key(meta, "input_echo");
+    if input_echo {
+        let i = keys.iter().position(|&k| k == "blocks").unwrap();
+        keys.insert(i, "input_echo");
+    }
     let loading_previews = ck.has_key(meta, "loading_previews");
     if loading_previews {
         let i = keys.iter().position(|&k| k == "blocks").unwrap();
@@ -239,6 +244,9 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
     }
     if client_tweens && ck.boolean(at("client_tweens")) != Some(true) {
         return Err(ck.schema("client_tweens must be true"));
+    }
+    if input_echo && ck.boolean(at("input_echo")) != Some(true) {
+        return Err(ck.schema("input_echo must be true"));
     }
     let loading_previews = if loading_previews {
         let f = ck.fields(at("loading_previews"), &["page", "region"])
@@ -610,6 +618,7 @@ pub(super) fn check_session(ck: &mut Ck, meta: Value, blocks: &mut Vec<BlockDesc
         adoption,
         unknown_item_skip: skip_declared,
         client_tweens,
+        input_echo,
         loading_previews,
         client_flipbooks,
         viewports,

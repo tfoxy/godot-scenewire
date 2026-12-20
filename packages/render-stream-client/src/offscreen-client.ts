@@ -26,6 +26,7 @@ export type OffscreenClientOptions = Omit<
     latProbe?: boolean;
     onHintsChanged?(): void;
     onSession?(keepStreaming: boolean): void;
+    onInputEchoReady?(streamId: string | null, run: number): void;
   };
 
 /** A worker receives page layout from its owner and owns the canvas backing. */
@@ -43,6 +44,7 @@ export function createOffscreenClient(
     | "pickSnapshot"
     | "readDrawState"
     | "setVisible"
+    | "registerTapEcho"
   > & {
     takeLatencyRows(final?: boolean): (LatRows & { gpu_timer: boolean }) | null;
     testContext(op: TestContextOp): void;
@@ -65,6 +67,7 @@ export function createOffscreenClient(
       latProbe,
       onHintsChanged: options.onHintsChanged,
       onSession: options.onSession,
+      onInputEchoReady: options.onInputEchoReady,
       takeLoadedCore: () => {
         const core = loadedCore;
         loadedCore = undefined;

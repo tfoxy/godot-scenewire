@@ -133,6 +133,7 @@ export function startRenderStreamWorker<I>(
   let load: AbortController | undefined;
   let loaded: Awaited<ReturnType<typeof loadCore>> | undefined;
   let client: Client | undefined;
+  let echoStreamId: string | null = null;
   let lastDrawState: DrawState | undefined;
   let split: SplitExtensionHost | undefined;
   let extensionSource: WorkerPointerTargetSource | undefined;
@@ -612,6 +613,22 @@ export function startRenderStreamWorker<I>(
           pacingObserver: observer,
           onStatus: status,
           onSession: beginSession,
+          onInputEchoReady: (streamId, run) => {
+            echoStreamId = streamId;
+            if (!closed) scope.postMessage({ k: "echo-ready", streamId, run });
+          },
+          onInputPresented: (run, seq, tapUs, presentUs, basis, sendUs) => {
+            if (!closed)
+              scope.postMessage({
+                k: "input-presented",
+                run,
+                seq,
+                tapUs,
+                presentUs,
+                basis,
+                sendUs,
+              });
+          },
           onHintsChanged: command.options.resourceHints
             ? hintsChanged
             : undefined,
@@ -703,6 +720,9 @@ export function startRenderStreamWorker<I>(
           case "setBackingScale":
             client.setBackingScale?.(...data.value);
             break;
+          case "setInputEcho":
+            client.setInputEcho?.(...data.value);
+            break;
         }
         break;
       }
@@ -714,6 +734,15 @@ export function startRenderStreamWorker<I>(
         break;
       case "noteLocalInput":
         client?.noteLocalInput?.();
+        break;
+      case "echo-tap":
+        if (echoStreamId === null || data.streamId !== echoStreamId) break;
+        client?.registerTapEcho(
+          data.run,
+          data.seq,
+          data.tapMs,
+          data.sendMs ?? undefined,
+        );
         break;
       case "control":
         if (split?.control(data.ext, data.msg)) annotationsDirty = true;

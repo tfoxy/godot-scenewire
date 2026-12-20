@@ -301,6 +301,8 @@ pub fn replay_every_with_programs(
             Accepted::End
             | Accepted::Tween
             | Accepted::Flipbook
+            | Accepted::InputEchoReady { .. }
+            | Accepted::InputEcho
             | Accepted::ItemMeta
             | Accepted::ResourceHint { .. }
             | Accepted::ResourceUnhint { .. } | Accepted::LoadingPreview { .. } => {}

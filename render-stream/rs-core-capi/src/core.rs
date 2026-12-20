@@ -43,6 +43,9 @@ pub const KIND_HINT: i32 = 7;
 /// Recorded announced tweens are validated but never evaluated by the native receiver.
 pub const KIND_TWEEN: i32 = 8;
 pub const KIND_FLIPBOOK: i32 = 9;
+/// An `input_echo_ready` or associated `input_echo` record (kind "input_echo"; `record.meta`
+/// carries `type`). The core's matcher consumes both: nothing to apply, nothing to ack.
+pub const KIND_INPUT_ECHO: i32 = 10;
 
 /// W13d (as GSW's W13c `peek_transaction`): a transaction record's `seq` and whether it is full,
 /// read from its meta's canonical prefix (`{"type":"transaction","seq":N,"frame":N,"encoding":"…"`,
@@ -121,6 +124,8 @@ pub struct Core {
     /// them, since the core was made.
     predict_failures: i64,
     predict_dropped: i64,
+    /// Input echo: this stream's matcher, fed by the ready and echo records accepted here.
+    echo: render_stream_core::input_echo::Matcher,
 }
 
 /// W11d: the /11 receiver sabotages the core implements (`evict-carried` is receiver.gd's).
@@ -365,6 +370,7 @@ impl Core {
             .map(|f| f.meta.to_vec())
             .unwrap_or_default();
         let s = validator.session();
+        self.echo.begin_session(&s.stream.stream_id, s.input_echo);
         // PFB: whether the host's particles shaders read their colour uniforms linearized.
         self.planner.host_linear_colors =
             render_stream_core::apply::particles::host_linearizes_particle_colors(
@@ -526,6 +532,19 @@ impl Core {
             }
         }
         let validator = self.validator.as_ref().unwrap();
+        match accepted {
+            Accepted::InputEchoReady { .. } => {
+                if let Some(r) = validator.input_echo_ready() {
+                    self.echo.on_ready(r);
+                }
+            }
+            Accepted::Transaction => {
+                if let Some(r) = validator.input_echo() {
+                    self.echo.on_transaction(r);
+                }
+            }
+            _ => {}
+        }
         if matches!(accepted, Accepted::Transaction) {
             for id in &validator.delta().items_removed {
                 self.hit_filters.remove(id);
@@ -569,6 +588,16 @@ impl Core {
                 v.dict(1);
                 v.key("type");
                 v.str("flipbook");
+            }
+            Accepted::InputEchoReady { .. } | Accepted::InputEcho => {
+                kind = KIND_INPUT_ECHO;
+                v.dict(1);
+                v.key("type");
+                v.str(if matches!(accepted, Accepted::InputEcho) {
+                    "input_echo"
+                } else {
+                    "input_echo_ready"
+                });
             }
             Accepted::Tween => {
                 kind = KIND_TWEEN;
@@ -668,6 +697,7 @@ impl Core {
             KIND_HINT => "hint",
             KIND_TWEEN => "tween",
             KIND_FLIPBOOK => "flipbook",
+            KIND_INPUT_ECHO => "input_echo",
             _ => "transaction",
         });
         kind
@@ -743,6 +773,15 @@ impl Core {
                 true
             },
         );
+    }
+
+    /// Input echo: one JSON operation on the matcher (rs-core `input_echo::call`). The answer
+    /// goes to `text`; 1 success, 0 error.
+    pub fn input_echo(&mut self, input: &[u8]) -> i32 {
+        let answer = render_stream_core::input_echo::call(&mut self.echo, input);
+        let ok = !answer.starts_with("{\"error\"");
+        self.text = answer.into_bytes();
+        i32::from(ok)
     }
 
     /// W11d: the hashes the retention rule dropped since the last call (hex, into `vt` as an

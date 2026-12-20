@@ -1940,6 +1940,7 @@ enum Method : int {
   M_PARSE_HOST_ERROR,
   M_ENCODE_ACK,
   M_SUBPROTOCOL,
+  M_INPUT_ECHO,
   M_COUNT,
 };
 
@@ -1994,6 +1995,7 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"parse_host_error", 1}, // UTF-8 JSON/text -> String
     {"encode_ack", 1}, // UTF-8 JSON/text -> String
     {"subprotocol", 1}, // UTF-8 JSON/text -> String
+    {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
 };
 
 void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDExtensionConstVariantPtr *args,
@@ -2323,6 +2325,7 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     case M_PARSE_HOST_ERROR:
     case M_ENCODE_ACK:
     case M_SUBPROTOCOL:
+    case M_INPUT_ECHO:
     {
       if (!arg_is(args[0], GDEXTENSION_VARIANT_TYPE_STRING)) {
         ret_string(ret, "{\"error\":\"render-stream client: expected String\"}");
@@ -2347,6 +2350,9 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
           break;
         case M_SUBPROTOCOL:
           rsc_subprotocol(inst->core, data, input.size());
+          break;
+        case M_INPUT_ECHO:
+          rsc_input_echo(inst->core, data, input.size());
           break;
         default:
           break;

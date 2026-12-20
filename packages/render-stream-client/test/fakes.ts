@@ -24,12 +24,16 @@ export function msg(m: CoreMessage): ArrayBuffer {
   return new TextEncoder().encode(JSON.stringify(m)).buffer as ArrayBuffer;
 }
 
-export const session = (window = 2, fetch = "http"): ArrayBuffer =>
+export const session = (
+  window = 2,
+  fetch = "http",
+  streamId = "st",
+): ArrayBuffer =>
   msg({
     kind: "session",
     meta: {
       session_id: "s",
-      stream: { stream_id: "st" },
+      stream: { stream_id: streamId },
       resources: { fetch, http_path: "/resources/sha256/" },
       publication: { credit_window: window },
     },
@@ -387,6 +391,9 @@ export function harness(
     | "canvasContext"
     | "pacingObserver"
     | "onPresentation"
+    | "inputEchoRun"
+    | "onInputPresented"
+    | "onInputEchoReady"
   > = {},
   core: FakeCore = new FakeCore(),
   endpoint: RenderStreamEndpoint = ENDPOINT,

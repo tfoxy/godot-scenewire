@@ -65,11 +65,13 @@ export { type CoreBuild, CoreLoadError, type RenderStreamCore } from "./loader";
 export {
   type ApplyOn,
   type CreditStage,
+  type InputPresentedCallback,
   RECONNECT_BACKOFF_MS,
   RESOURCE_LOG_MAX,
   type RenderStreamFailureReason,
   type RenderStreamStats,
   type RenderStreamStatus,
+  type RenderStreamTapEcho,
   type ResourceDiagnostic,
   type ResourceDiagnostics,
   type ResourceUnavailableReason,
