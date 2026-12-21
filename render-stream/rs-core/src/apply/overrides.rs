@@ -361,6 +361,11 @@ impl Applier {
         if materials.is_empty() {
             return;
         }
+        // A restore can evict a cover sampler between transactions. Re-lower before a local assembly.
+        if !self.opaque_shader_items.is_empty() && !self.restore_resized.is_empty() && !self.first {
+            self.reapply(state, payloads);
+            return;
+        }
         let pending_changed = self.refresh_bindings(
             state,
             &TxDelta {
@@ -511,6 +516,10 @@ impl Applier {
         self.sync_frozen(state);
         if self.prepared || self.first {
             return Refresh::Deferred;
+        }
+        if !self.opaque_shader_items.is_empty() && !self.restore_resized.is_empty() {
+            self.reapply(state, payloads);
+            return Refresh::Walked;
         }
         let static_active = !self.static_cache.is_empty() || self.static_render.released;
         if static_active {

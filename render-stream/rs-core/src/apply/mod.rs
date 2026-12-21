@@ -34,6 +34,7 @@ pub mod meshes;
 mod moves;
 pub mod multimesh;
 pub mod occlusion;
+mod opaque_shader_fallback;
 pub mod overrides;
 pub mod movement;
 pub mod particles;
@@ -602,8 +603,7 @@ struct Attach {
     /// Whether its lowered draws are emitted (a `copy_to_backbuffer` entry is attached for its
     /// copy even when it draws nothing).
     emit: bool,
-    /// CG3: a `fit_empty` owner without commands draws the rect Godot synthesizes for it
-    /// (`CANVAS_RECT_IS_GROUP`), from [`Applier::group_quads`].
+    /// Draws a synthesized rectangle for an empty canvas group or an opaque shader fallback.
     synth: bool,
     /// PH2: whether it emits when on screen (`emit` is this and on screen).
     would_emit: bool,
@@ -969,7 +969,7 @@ pub struct Applier {
     pub back_buffer_always_walks: bool,
     /// CG3: the last walk's group owners with a range.
     groups: IdMap<GroupInfo>,
-    /// CG3: the four vertices of each `fit_empty` owner's synthesized rect: their first index in
+    /// The four vertices of each synthesized rectangle: their first index in
     /// `list.vertices`.
     group_quads: IdMap<u32>,
     /// CG3: [`Applier::assemble`]'s scratch lists, reused.
@@ -1062,6 +1062,9 @@ pub struct Applier {
     /// A surface applier's rows changed: the next apply walks.
     force_walk: bool,
     withheld_fills: occlusion::WithheldFills,
+    opaque_shader_items: IntegerIdSet,
+    opaque_shader_items_changed: bool,
+    opaque_shader_rects: IdMap<Rect>,
     /// A payload reached the store after an apply that went without it (deferred, restored): the
     /// next apply rebuilds every surface applier (they keep no deferred set of their own).
     surfaces_rebuild: bool,
@@ -1235,6 +1238,9 @@ impl Applier {
             programs_epoch: 0,
             force_walk: false,
             withheld_fills: Default::default(),
+            opaque_shader_items: IntegerIdSet::default(),
+            opaque_shader_items_changed: false,
+            opaque_shader_rects: IdMap::default(),
             surfaces_rebuild: false,
         }
     }

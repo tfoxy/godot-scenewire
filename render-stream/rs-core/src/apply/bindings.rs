@@ -1,6 +1,31 @@
 //! Binding slots, shader refusals and binding refresh.
 use super::*;
 
+pub(super) fn sampler_texture(
+    params: &ParamIndex<'_>,
+    shader: Option<&crate::state::Shader>,
+    name: &str,
+) -> Option<Id> {
+    match params.get(name).map(|p| &p.value) {
+        Some(crate::state::ParamValue::Tex(id)) => Some(*id),
+        _ => shader.and_then(|s| {
+            s.default_textures
+                .iter()
+                .find(|d| &*d.name == name && d.index == 0)
+                .map(|d| d.tex)
+        }),
+    }
+}
+
+pub(super) fn sampler_binding_id(state: &ResolvedState, wire: Id) -> Id {
+    match state.textures.get(&wire) {
+        Some(e) if e.kind == TextureKind::Canvas => {
+            e.canvas.as_ref().and_then(|c| c.diffuse).unwrap_or(0)
+        }
+        _ => proxy_hop(state, wire),
+    }
+}
+
 impl Applier {
     /// The binding slot of `key`, allocated on first use (a walk-time call).
     pub(super) fn binding_slot(&mut self, key: BindingKey) -> u32 {
@@ -239,15 +264,7 @@ impl Applier {
             .samplers
             .iter()
             .map(|s| {
-                let wire = match by_name.get(&s.name).map(|p| &p.value) {
-                    Some(crate::state::ParamValue::Tex(t)) => Some(*t),
-                    _ => shader.and_then(|sh| {
-                        sh.default_textures
-                            .iter()
-                            .find(|d| *d.name == *s.name && d.index == 0)
-                            .map(|d| d.tex)
-                    }),
-                };
+                let wire = sampler_texture(&by_name, shader, &s.name);
                 // P3-TM: an unset sampler takes GLES3's default for its hint
                 // (material_storage.cpp:928-953). A canvas texture samples its diffuse; a set
                 // texture that is not resident draws white, as GLES3 draws a texture it cannot
@@ -286,13 +303,7 @@ impl Applier {
                         texs.push(id);
                     }
                 }
-                let gpu = Some(wire)
-                    .map(|t| match state.textures.get(&t) {
-                        Some(e) if e.kind == TextureKind::Canvas => {
-                            e.canvas.as_ref().and_then(|c| c.diffuse).unwrap_or(0)
-                        }
-                        _ => proxy_hop(state, t),
-                    })
+                let gpu = Some(sampler_binding_id(state, wire))
                     .inspect(|g| texs.push(*g))
                     .filter(|g| self.resident.get(g).is_some_and(|r| bindable(r.kind)))
                     .unwrap_or(WHITE_TEXTURE);

@@ -295,7 +295,8 @@ impl Applier {
             why |= Why::TEXTURE_SIZE;
         }
         // G7s: a program registered or replaced decides blends, light modes and bindings.
-        if std::mem::take(&mut self.programs_dirty) {
+        let programs_changed = std::mem::take(&mut self.programs_dirty);
+        if programs_changed {
             why |= Why::MATERIAL;
             self.programs_changed = true;
         }
@@ -815,6 +816,10 @@ impl Applier {
             );
             self.force_walk |= !changed.is_empty();
         }
+        let sampler_resources_changed = !resized.is_empty()
+            || !self.account.uploads.is_empty()
+            || dep_texture_changed;
+        self.refresh_opaque_shader_rects(state, delta, sampler_resources_changed, programs_changed);
         if std::mem::take(&mut self.force_walk) {
             why |= Why::CANVAS;
         }

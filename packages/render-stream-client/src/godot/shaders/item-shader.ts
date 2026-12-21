@@ -26,7 +26,7 @@
 //
 // The subset is deliberately the one a renderer can execute EXACTLY: COLOR, UV, TEXTURE,
 // TEXTURE_PIXEL_SIZE, AT_LIGHT_PASS, PI/TAU/E, user uniforms (bool, int, float, vec/ivec 2-4, and
-// arrays of them), sampler2D uniforms with filter/repeat/default-white hints, `instance uniform`s,
+// arrays of them), sampler2D uniforms with color/filter/repeat/default hints, `instance uniform`s,
 // helper functions and constants, `render_mode` blend_*/unshaded/light_only, the screen: SCREEN_UV,
 // SCREEN_PIXEL_SIZE and `hint_screen_texture` samplers (see `screenTexture` below), and a
 // `vertex()` with varyings (see `vertexGlsl` below). Anything else throws `UnsupportedShaderError`
@@ -288,8 +288,10 @@ const VERTEX_REFUSED: Record<string, string> = {
  *  renamed `gsw_vary_<name>` so the two never collide. */
 const RENDERER_NAME = /^(a_|u_|v_|gsw_)/;
 
+// Canvas GLES3 samples source colors directly. The hint does not change filtering,
+// wrapping or the fallback texture.
 const ALLOWED_SAMPLER_HINTS =
-  /^(filter_nearest|filter_linear|repeat_enable|repeat_disable|hint_default_white|hint_default_black|hint_default_transparent|hint_normal|hint_roughness_normal|hint_anisotropy)$/;
+  /^(source_color|filter_nearest|filter_linear|repeat_enable|repeat_disable|hint_default_white|hint_default_black|hint_default_transparent|hint_normal|hint_roughness_normal|hint_anisotropy)$/;
 
 /** GLES3's unset-sampler texture for a `sampler2D`'s hints (material_storage.cpp:928-953). */
 function samplerDefault(hints: readonly string[]): ItemSamplerDefault {

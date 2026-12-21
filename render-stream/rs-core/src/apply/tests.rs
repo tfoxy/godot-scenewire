@@ -59,7 +59,7 @@ fn root() -> Canvas {
     }
 }
 
-fn viewport() -> Viewport {
+pub(super) fn viewport() -> Viewport {
     Viewport {
         width: 64,
         height: 32,
@@ -83,7 +83,7 @@ fn state_with(items: Vec<Item>) -> ResolvedState {
     s
 }
 
-fn full_delta(s: &ResolvedState) -> TxDelta {
+pub(super) fn full_delta(s: &ResolvedState) -> TxDelta {
     TxDelta {
         full: true,
         canvases_upserted: s.canvases.keys().copied().collect(),

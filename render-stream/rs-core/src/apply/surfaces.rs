@@ -537,6 +537,9 @@ impl Applier {
         self.stream_version = root.stream_version;
         self.half_instances = root.half_instances;
         self.cover_walk = root.cover_walk;
+        if self.opaque_shader_items != root.opaque_shader_items {
+            self.set_opaque_shader_items(root.opaque_shader_items.clone());
+        }
         self.loading_placeholder = root.loading_placeholder;
         if self.loading_placeholder == super::LoadingPlaceholder::Preview {
             self.loading_previews.clone_from(&root.loading_previews);

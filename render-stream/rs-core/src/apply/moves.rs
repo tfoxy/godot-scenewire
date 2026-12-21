@@ -125,7 +125,9 @@ impl Applier {
             _ => own_xf.unwrap_or(final_xf),
         };
         if let Some(rec) = self.items.get(&id) {
-            let rect = if it.custom_rect {
+            let rect = if let Some(rect) = self.opaque_shader_rects.get(&id) {
+                *rect
+            } else if it.custom_rect {
                 it.custom_rect_rect
             } else {
                 rec.lowered.rect

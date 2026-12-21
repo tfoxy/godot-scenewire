@@ -152,18 +152,22 @@ impl Applier {
         let Some(it) = state.items.get(&id) else {
             return;
         };
-        let modulate = mul4(
-            mul4(rec.child_modulate,
-                self.tweens
-                    .display
-                    .get(&id)
-                    .filter(|_| {
-                        !(self.ov_sabotage.frozen_still_applies && self.frozen.contains_key(&id))
-                    })
-                    .map_or(it.self_modulate, |d| d.self_modulate),
-            ),
-            rec.canvas_modulate,
-        );
+        let modulate = if self.opaque_shader_rects.contains_key(&id) {
+            WHITE
+        } else {
+            mul4(
+                mul4(rec.child_modulate,
+                    self.tweens
+                        .display
+                        .get(&id)
+                        .filter(|_| {
+                            !(self.ov_sabotage.frozen_still_applies && self.frozen.contains_key(&id))
+                        })
+                        .map_or(it.self_modulate, |d| d.self_modulate),
+                ),
+                rec.canvas_modulate,
+            )
+        };
         let row = Row {
             xform: rec.draw_xform,
             modulate,
@@ -544,7 +548,7 @@ impl Applier {
                     );
                     continue;
                 }
-                // CG3: the owner's synthesized `CANVAS_RECT_IS_GROUP` rect (white, untextured).
+                // An opaque shader fallback or the group's synthesized white rectangle.
                 if let Some(&base) = self.group_quads.get(&a.item) {
                     lowered_draws += 1;
                     let first = self.list.indices.len() as u32;

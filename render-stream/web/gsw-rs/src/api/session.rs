@@ -402,6 +402,9 @@ impl GswRs {
         } else {
             &self.data[a..b]
         };
+        let item_meta_pending = v.item_meta_pending().map(|record| {
+            (!record.full).then(|| record.items.iter().map(|(id, _)| *id).collect::<Vec<_>>())
+        });
         let accepted = match v.accept(bytes, offset) {
             Ok(a) => a,
             Err(e) => {
@@ -411,6 +414,12 @@ impl GswRs {
         };
         if let Some(a) = self.applier.as_mut() {
             a.accept_loading_previews(v, accepted);
+            if let (Some(rows), Accepted::Transaction) = (item_meta_pending, accepted) {
+                match rows {
+                    Some(ids) => a.update_opaque_shader_rows(v.item_meta(), &ids),
+                    None => a.update_opaque_shader_items(v.item_meta()),
+                }
+            }
         }
         if let Some(Some(d)) = v.record_digests().last() {
             self.last_digest = d.0;
@@ -863,6 +872,7 @@ impl GswRs {
         for (_, hash, _) in self.held.iter() {
             applier.mark_linking(*hash);
         }
+        applier.update_opaque_shader_items(v.item_meta());
         applier.prepare(v.state(), v.delta());
         if v.session().client_flipbooks {
             applier.prepare_flipbooks(v.state(), v.flipbook_begins());

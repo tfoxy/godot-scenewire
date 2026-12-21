@@ -205,6 +205,45 @@ describe("transpileGodotItemShader (item-space module)", () => {
     expect(t.lightMode).toBe("unshaded");
   });
 
+  it("keeps indexed vector arrays, a scalar and both samplers in an item program", () => {
+    const shader = transpileGodotItemShader(`shader_type canvas_item;
+      uniform vec3 cells[121];
+      uniform vec3 palette[8];
+      uniform float cutoff = 0.25;
+      uniform sampler2D paper : source_color, filter_linear, repeat_enable;
+      uniform sampler2D grain : filter_nearest, repeat_disable, hint_default_black;
+      void fragment() {
+        int cell = int(clamp(floor(UV.x * 121.0), 0.0, 120.0));
+        vec3 entry = cells[cell];
+        int shade = int(clamp(entry.y, 0.0, 7.0));
+        vec3 surface = texture(paper, UV).rgb * texture(grain, UV).r;
+        COLOR = vec4(surface * palette[shade], step(cutoff, entry.x));
+      }`);
+    expect(
+      shader.uniforms.map(({ name, components, arrayLength, unset }) => [
+        name,
+        components,
+        arrayLength,
+        unset,
+      ]),
+    ).toEqual([
+      ["cells", 3, 121, Array(363).fill(0)],
+      ["palette", 3, 8, Array(24).fill(0)],
+      ["cutoff", 1, undefined, [0.25]],
+    ]);
+    expect(shader.samplers).toEqual([
+      { name: "paper", filter: "linear", repeat: true, default: "white" },
+      { name: "grain", filter: "nearest", repeat: false, default: "black" },
+    ]);
+    expect(shader.glsl).toContain("uniform vec3 cells[121];");
+    expect(shader.glsl).toContain("uniform vec3 palette[8];");
+    expect(shader.glsl).toContain("uniform sampler2D paper;");
+    expect(shader.glsl).toContain("uniform sampler2D grain;");
+    expect(shader.glsl).toContain("cells[cell]");
+    expect(shader.glsl).toContain("palette[shade]");
+    expect(shader.glsl).not.toContain("source_color");
+  });
+
   it("drops light(), which runs only per light", () => {
     const t = transpileGodotItemShader(
       "shader_type canvas_item;\nvoid fragment() { COLOR.a = 1.0; }\nvoid light() { LIGHT = vec4(1.0); }\n",

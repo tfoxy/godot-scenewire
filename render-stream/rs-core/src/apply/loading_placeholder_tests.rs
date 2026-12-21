@@ -624,7 +624,7 @@ fn loading_texture_repoint_pending_to_pending_then_arrive() {
     }
 }
 
-fn override_pose(a: &mut Applier, visible: bool, x: f32) {
+pub(in crate::apply) fn override_pose(a: &mut Applier, visible: bool, x: f32) {
     a.set_overrides(
         &[2],
         &[

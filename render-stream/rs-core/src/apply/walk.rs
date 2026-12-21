@@ -96,12 +96,14 @@ impl Applier {
             }
         }
         self.record_attach_positions();
-        // CG3: a synthesized group rect no owner draws any more gives its vertices back.
+        // Free synthesized rectangles no longer needed by a group or shader fallback.
         if !self.group_quads.is_empty() {
             let groups = &self.groups;
             let before = self.group_quads.len();
-            self.group_quads
-                .retain(|id, _| groups.get(id).is_some_and(|g| g.synth));
+            let fallbacks = &self.opaque_shader_rects;
+            self.group_quads.retain(|id, _| {
+                fallbacks.contains_key(id) || groups.get(id).is_some_and(|g| g.synth)
+            });
             self.vertex_holes += 4 * (before - self.group_quads.len()) as u32;
         }
         // Release unused bindings by slot: this orders dirty ranges, change reports and the

@@ -222,8 +222,10 @@ impl Applier {
             Some(r) => (r.lowered.rect, !r.lowered.draws.is_empty(), r.clip_eff),
             None => ([0.0; 4], false, false),
         };
-        let Some(own_clip) = self.cull_clip(id, it, clip, draw_xf, content_rect, clip_eff, ov)
-        else {
+        let fallback_rect = self.opaque_shader_rects.get(&id).copied();
+        let Some(own_clip) = self.cull_clip(
+            id, it, clip, draw_xf, fallback_rect.unwrap_or(content_rect), clip_eff, ov,
+        ) else {
             return;
         };
         let z = if ov { self.movement_order.get(&id).copied() } else { None }
@@ -231,7 +233,15 @@ impl Applier {
         let attach_z = (raised, z as i32);
         // The material owner and its material (the owner is this item or a walked ancestor).
         let owner = Self::cull_material_owner(id, it, material_owner);
-        let eff = self.material_of(state, owner.1);
+        let eff = if fallback_rect.is_some() {
+            MaterialEff {
+                blend: Blend::Disabled,
+                unshaded: true,
+                ..NO_MATERIAL
+            }
+        } else {
+            self.material_of(state, owner.1)
+        };
         let MaterialEff {
             blend,
             unshaded,
@@ -239,7 +249,7 @@ impl Applier {
             skip,
             ..
         } = eff;
-        let skip = skip || self.withheld_fills.contains(id);
+        let skip = skip || (fallback_rect.is_none() && self.withheld_fills.contains(id));
         let canvas = cv.id;
         // CG3 (renderer_canvas_cull.cpp:458-478): an item with a canvas group and commands (or
         // `fit_empty`) culls every child, behind or not, before it attaches, and its range is
@@ -290,8 +300,8 @@ impl Applier {
         } else {
             content_rect
         };
-        let mut global_rect = geom::xform_rect(&draw_xf, &own_rect);
-        let mut synth_rect: Option<Rect> = None;
+        let mut global_rect = geom::xform_rect(&draw_xf, &fallback_rect.unwrap_or(own_rect));
+        let mut synth_rect = fallback_rect;
         let mut ranged = false;
         if let (true, Some(g)) = (use_group, group) {
             let mut first: Option<usize> = None;
@@ -309,7 +319,7 @@ impl Applier {
             }
             if let Some(k) = first {
                 ranged = true;
-                if g.fit_empty && !has_commands {
+                if g.fit_empty && !has_commands && fallback_rect.is_none() {
                     if accum == [0.0; 4] {
                         accum = [0.0, 0.0, 1.0, 1.0];
                     }
@@ -380,19 +390,24 @@ impl Applier {
             // The item's row (write_row's), now that its walk results are set.
             let row = Row {
                 xform: rec.draw_xform,
-                modulate: mul4(
-                    mul4(rec.child_modulate,
-                        self.tweens
-                            .display
-                            .get(&id)
-                            .filter(|_| {
-                                !(self.ov_sabotage.frozen_still_applies
-                                    && self.frozen.contains_key(&id))
-                            })
-                            .map_or(it.self_modulate, |d| d.self_modulate),
-                    ),
-                    rec.canvas_modulate,
-                ),
+                modulate: if fallback_rect.is_some() {
+                    WHITE
+                } else {
+                    mul4(
+                        mul4(
+                            rec.child_modulate,
+                            self.tweens
+                                .display
+                                .get(&id)
+                                .filter(|_| {
+                                    !(self.ov_sabotage.frozen_still_applies
+                                        && self.frozen.contains_key(&id))
+                                })
+                                .map_or(it.self_modulate, |d| d.self_modulate),
+                        ),
+                        rec.canvas_modulate,
+                    )
+                },
                 flags: row_flags(&rec.lowered),
                 reserved: 0,
             };

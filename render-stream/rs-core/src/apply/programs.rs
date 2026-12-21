@@ -12,7 +12,7 @@
 #[path = "alpha_range.rs"]
 pub(super) mod alpha_range;
 
-use crate::state::{BlendMode, LightMode, Param, ParamValue};
+use crate::state::{BlendMode, LightMode, Param, ParamValue, VariantType};
 use gsw_canvas_draw_list::cover::AlphaUniform;
 use gsw_canvas_draw_list::{
     ANISOTROPY_TEXTURE, BLACK_TEXTURE, NORMAL_TEXTURE, TRANSPARENT_TEXTURE, UniformValue,
@@ -1318,11 +1318,20 @@ fn numbers(value: &ParamValue) -> Option<&[f64]> {
 /// toward zero (Variant's float to int), bools any non-zero. Unset: [`UniformDecl::unset`].
 pub fn uniform_value(decl: &UniformDecl, param: Option<&Param>) -> UniformValue {
     let len = decl.len();
-    let source: Vec<f64> = match param.and_then(|p| numbers(&p.value)) {
-        Some(v) => {
+    let source: Vec<f64> = match param.and_then(|p| numbers(&p.value).map(|v| (p.ty, v))) {
+        Some((ty, v)) => {
             let n = decl.components as usize;
             let mut out = vec![0.0; len];
-            if decl.array.is_some() {
+            if decl.array.is_some()
+                && ty == VariantType::PackedColorArray
+                && decl.kind == UniformKind::Float
+                && n == 3
+            {
+                // A Color converts to RGB for vec3. Consume its alpha at the source stride.
+                for (dst, rgba) in out.chunks_exact_mut(n).zip(v.chunks_exact(4)) {
+                    dst.copy_from_slice(&rgba[..n]);
+                }
+            } else if decl.array.is_some() {
                 // Whole elements only; the rest stay zero.
                 let whole = v.len() / n * n;
                 let k = whole.min(len);
