@@ -21,7 +21,7 @@ RECONNECT_BACKOFF_MS RESOURCE_LOG_MAX RS_CLOSE_PRESENTATION RS_CLOSE_PRESENTATIO
 FRAME_CAP_QUIET_MS IDLE_ANIMATION_COLOR_STEP_MAX IDLE_ANIMATION_MAX_PX IDLE_COLOR_STEP_MAX IDLE_MOTION_MAX_PX
 webTransportAvailable isAndroidPage invertAffine mulAffine createRecorder
 computeSpreadItem containerHAlignFactor createSpreadExtension fieldDx rootSpreadContext spreadDelta
-pointerTargetIdentity pointerTargetResolver
+pointerTargetIdentity pointerTargetResolver MovementReceiver
 ITEM_ROW_STRIDE queryEpoch queryItemRows queryVisibleMany
 `
   .trim()
@@ -39,7 +39,7 @@ PointerTargetResolverOptions RenderStreamPointerTarget RenderStreamPointerTarget
 ColdPayload ResourceDiagnostic ResourceDiagnostics ResourceUnavailableReason
 HintEntry HintLead HintState ResourceHintRecord ResourceHintVariant
 RenderStreamFrameCap RenderStreamFrameCapBounds RenderStreamPacing StaticCacheStats TextureTranscoderOptions
-InputPresentedCallback RenderStreamTapEcho
+InputPresentedCallback RenderStreamTapEcho MovementHit MovementPicture MovementPose MovementRoot MovementRow
 `
   .trim()
   .split(/\s+/);

@@ -103,7 +103,7 @@ int Api::arm(const Value::Object &options, const Validator &validate) {
     return refuse(44, "busy");
   Settings settings;
   static const std::vector<std::string> keys = {
-      "GRC_SHADER_POLICY",
+      "GRC_SHADER_POLICY", "GRC_CAPTURE_FRAMES",
       "GRC_ROOT_SIZE", "GRC_TEXTURE_DELIVERY", "GRC_TEXTURE_PENDING", "GRC_LIVE_CODING",
       "GRC_LIVE_MAX_CONNECTIONS", "GRC_LIVE_AWAIT_HELLO_MS", "GRC_LIVE_AWAIT_HELLOS"};
   for (const auto &[key, value] : options) {
@@ -124,6 +124,11 @@ int Api::arm(const Value::Object &options, const Validator &validate) {
   if (const auto policy = settings.find("GRC_SHADER_POLICY");
       policy != settings.end() && policy->second != "parametersOnly") {
     detail_ = "per-arm GRC_SHADER_POLICY must be parametersOnly";
+    return refuse(31, "arm-config-invalid");
+  }
+  if (const auto frames = settings.find("GRC_CAPTURE_FRAMES"); frames != settings.end() &&
+      (frames->second != "1" || !settings.contains("GRC_SHADER_POLICY"))) {
+    detail_ = "GRC_CAPTURE_FRAMES requires 1 and a parametersOnly arm";
     return refuse(31, "arm-config-invalid");
   }
   if (validate && !validate(settings, &detail_)) return refuse(31, "arm-config-invalid");
@@ -217,7 +222,7 @@ Value::Object Api::state(std::uint64_t frame, Value::Object registry) const {
   out["requests_queued_on_identity"] = std::int64_t(requests_queued_on_identity_);
   if (state_ == State::Armed || state_ == State::Ended || state_ == State::Disarming) {
     for (const char *key : {"listen", "token", "wt_cert_hash", "root_size", "stream_version",
-                            "shader_mode"}) {
+                            "shader_mode", "capture_frames"}) {
       const auto it = info_.find(key);
       if (it != info_.end()) out[key] = it->second;
     }

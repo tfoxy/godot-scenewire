@@ -1519,6 +1519,10 @@ export class WasmStreamCore implements StreamCore, ExtensionCore {
     return out;
   }
 
+  movementRequest(json: string): string {
+    return this.instance?.movement_request?.(json) ?? "null";
+  }
+
   setLogRemoved(on: boolean): void {
     this.logRemoved = on;
     this.instance?.set_log_removed(on);

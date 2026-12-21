@@ -1529,6 +1529,7 @@ export class StreamLoop {
         this.resetFlipbooks();
         this.echoRecord = false;
         this.o.core.transportSkip();
+        this.ext?.resync();
         this.send({
           type: "resync",
           stream_id: conn.streamId,

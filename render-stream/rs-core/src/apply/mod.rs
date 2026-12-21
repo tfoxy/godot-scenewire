@@ -35,6 +35,7 @@ mod moves;
 pub mod multimesh;
 pub mod occlusion;
 pub mod overrides;
+pub mod movement;
 pub mod particles;
 pub mod payloads;
 pub mod pick_snapshot;
@@ -995,6 +996,7 @@ pub struct Applier {
     /// the client's override table, the ids changed
     /// since it was last composed, and whether a change needs the walk (visibility, clip, raise).
     overrides: IdMap<overrides::Override>,
+    movement_order: IdMap<i64>,
     /// Opt-in cached-subtree registration and shared lifecycle diagnostics.
     pub static_cache: static_cache::StaticCache,
     static_render: static_render::StaticRender,
@@ -1204,6 +1206,7 @@ impl Applier {
             pt_mesh: IdMap::default(),
             pt_membership: 0,
             overrides: IdMap::default(),
+            movement_order: IdMap::default(),
             static_cache: static_cache::StaticCache::default(),
             static_render: static_render::StaticRender::default(),
             ov_changed: Vec::new(),

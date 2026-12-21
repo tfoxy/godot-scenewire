@@ -6,6 +6,30 @@ use crate::*;
 impl GswRs {
     // ------------------------------------------------------------- TAG2: client extensions
 
+    /// Opt in before the session, when the hello requests identity and pointer filters.
+    pub fn enable_movement(&mut self) {
+        if self.validator.is_none() {
+            self.movement = Some(Box::default());
+        }
+    }
+
+    /// Only a successful replace or clear replies true. Install that whole table
+    /// and compose it immediately when the applier has no waiting transaction.
+    pub fn movement_request(&mut self, json: &str) -> String {
+        let (Some(m), Some(a)) = (self.movement.as_mut(), self.applier.as_mut()) else {
+            return "null".into();
+        };
+        let reply = m.request(json);
+        if reply == "true" {
+            if let Err(error) = m.install(a) {
+                self.error = error;
+                return "false".into();
+            }
+            self.refresh_overrides();
+        }
+        reply
+    }
+
     /// the `item_meta` record `live_accept` just
     /// returned `ACCEPT_ITEM_META` for: its meta JSON, read from the receive buffer (valid until
     /// the next `rx`). Empty when the buffer holds no record.

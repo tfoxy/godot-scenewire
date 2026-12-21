@@ -247,6 +247,11 @@ extends Node
 ## whatever the session says and skips (3), so it presents the top-left of the logical frame at
 ## scale 1 (it exists only to fail pixel checks).
 
+## The applied host picture, independently of local redraws or statistics.
+signal movement_applied(frame: int, sequence: int)
+## The current picture lost continuity. Its roots and poses are already invalid.
+signal movement_invalidated
+
 ## Input echo (render-stream.md "Input echo"): once per tag minted by
 ## RsLiveClient.take_tap_echo(), when the first picture showing the tap's effect was drawn.
 ## `basis` is "presented" when the game marked the effect before capture, else "estimate" (the
@@ -357,6 +362,7 @@ var _last_applied_frame: int = -1
 var _fetch_kind: String = ""
 ## Local /24 playback options. Set before adding the receiver to the tree.
 var parameters_only: bool = false
+var _movement_active: bool = false
 var reject_resource_redirects: bool = false
 var _fetcher: RsResourceFetcher = null
 ## The transaction waiting for its fetches: {entry, meta, resources (its fetch counters so far)}.
@@ -1383,6 +1389,8 @@ func _note_applied(entry: Dictionary, meta: Dictionary, stats: Dictionary) -> vo
 	var seq: int = entry["seq"]
 	_last_applied_seq = seq
 	_last_applied_frame = entry["frame"]
+	if _movement_active:
+		movement_applied.emit(_last_applied_frame, seq)
 	entry["process_frame"] = Engine.get_process_frames()
 	entry["created"] = stats["created"]
 	entry["freed"] = stats["freed"]
@@ -2046,6 +2054,13 @@ func _start_next_connection() -> void:
 	_deadline_msec = Time.get_ticks_msec() + _connect_timeout_ms
 
 
+func _transport_skip() -> void:
+	var had_picture: bool = _movement_active and not movement_picture().is_empty()
+	_applier.transport_skip()
+	if had_picture:
+		movement_invalidated.emit()
+
+
 ## Receives every available packet (binary records, or the host's error text).
 func _drain_packets() -> void:
 	for packet: Dictionary in _client.take_packets():
@@ -2064,7 +2079,7 @@ func _drain_packets() -> void:
 			var code: int = _applier.coding_decode(data)
 			if code == 0:
 				# Plain-coded records may have arrived for this patch since the resync.
-				_applier.transport_skip()
+				_transport_skip()
 				continue  # a based transaction the decoder skips until the resync's full: no accept, no ack
 			if code < 0:
 				var coding_seq: int = _applier.coding_seq()
@@ -2073,7 +2088,7 @@ func _drain_packets() -> void:
 					_fail_with_error(_last_seq_or_null(), coding_error)
 					return
 				_coding_resyncs += 1
-				_applier.transport_skip()
+				_transport_skip()
 				_send(RsLiveClient.resync(_stream_id, coding_seq, "coding"))
 				_log("coding: seq %d did not decode (%s); resync asked" % [coding_seq, coding_error])
 				continue
@@ -2185,7 +2200,7 @@ func _receive_binary(message: PackedByteArray) -> void:
 			# patch until the full transaction.
 			_predict_resyncs += 1
 			_coding_resyncs += 1
-			_applier.transport_skip()
+			_transport_skip()
 			_send(RsLiveClient.resync(_stream_id, RsWire.as_int(seq), "coding"))
 			_log("predict: seq %d failed predict-check (%s); resync asked" % [RsWire.as_int(seq), errors[0]])
 			_data = PackedByteArray()
@@ -2750,6 +2765,8 @@ func _accept_session(data: PackedByteArray, offset: int) -> Dictionary:
 		"gpu_format_mask": ",".join(_gpu_format_mask),
 		"variant_policy": "upgrade" if _variant_upgrade else "keep",
 	}
+	if _movement_active and not _applier.enable_movement():
+		return {"kind": "error", "errors": PackedStringArray(["unsupported: movement requires a compatible receiver core"])}
 	if parameters_only and not _applier.enable_parameters_only():
 		return {"kind": "error", "errors": PackedStringArray(["unsupported: parametersOnly requires a compatible receiver core"])}
 	return _applier.accept_session(data, offset)
@@ -3037,8 +3054,51 @@ func _tap_local_point(local: Vector2) -> void:
 	_client.tap(presentation, _applier)
 
 
+## Enable before connecting. A local redraw never enters the apply or credit paths.
+func enable_movement() -> void:
+	_movement_active = true
+	if _client != null:
+		_client.movement_active = true
+
+
+func _movement(request: Dictionary) -> Variant:
+	if not _movement_active or _applier == null:
+		return null
+	return _applier.movement(request)
+
+
+func movement_picture() -> Dictionary:
+	var result: Variant = _movement({"op": "picture"})
+	return result if result is Dictionary else {}
+
+
+func movement_roots(ids: Array) -> Array:
+	var result: Variant = _movement({"op": "roots", "ids": ids})
+	return result if result is Array else []
+
+
+## Host transforms from the applied picture, before any local overrides.
+func movement_poses(ids: Array) -> Array:
+	var result: Variant = _movement({"op": "poses", "ids": ids})
+	return result if result is Array else []
+
+
+func movement_apply(frame: int, rows: Array) -> bool:
+	return _movement({"op": "replace", "frame": frame, "rows": rows}) == true
+
+
+func movement_pick(point: Vector2, handle: String = "") -> Dictionary:
+	var result: Variant = _movement({"op": "pick", "point": [point.x, point.y], "handle": handle})
+	return result if result is Dictionary else {}
+
+
+func movement_clear() -> void:
+	_movement({"op": "clear"})
+
+
 func _make_live_client() -> RsLiveClient:
 	var client := RsLiveClient.new()
+	client.movement_active = _movement_active
 	client.input_echo_active = _echo_run > 0
 	client.input_echo_ended.connect(_echo_end_session)
 	return client
@@ -3155,7 +3215,7 @@ func _native_hello_facts() -> Dictionary:
 		"textureEncodings": _hello_texture_encodings(), "gpuFormats": _gpu_formats,
 		"receiver": "godot-receiver", "receiverKind": "native", "inboundBufferBytes": _inbound_bytes,
 		"manifestSha256": null if _manifest_sha256 == "" else _manifest_sha256, "liveCoding": _live_coding,
-		"itemMeta": {"fields": ["mouse_filter"], "groups": [], "meta_keys": []},
+		"itemMeta": {"fields": ["instance_id", "mouse_filter"] if _movement_active else ["mouse_filter"], "groups": [], "meta_keys": []},
 		"inputEcho": _client != null and _client.descriptor.get("inputEcho") == true,
 	}
 

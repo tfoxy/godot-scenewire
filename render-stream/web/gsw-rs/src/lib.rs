@@ -801,6 +801,7 @@ pub struct GswRs {
     framed_stream: bool,
     spans: Vec<RecordSpan>,
     validator: Option<Validator>,
+    movement: Option<Box<render_stream_core::apply::movement::Movement>>,
     applier: Option<Applier>,
     /// The executor still owns these textures while the next session handshakes.
     previous_applier: Option<Applier>,
@@ -1146,6 +1147,7 @@ impl GswRs {
             framed_stream: false,
             spans: Vec::new(),
             validator: None,
+            movement: None,
             applier: None,
             previous_applier: None,
             retired_textures: BTreeSet::new(),

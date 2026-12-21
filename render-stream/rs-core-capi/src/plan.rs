@@ -888,6 +888,8 @@ pub struct Planner {
     pub host_linear_colors: bool,
     canvases: BTreeMap<Id, CanvasM>,
     items: BTreeMap<Id, ItemM>,
+    // Local transforms are a separate layer. ItemM always describes the latest host apply.
+    movement_items: BTreeMap<Id, bool>,
     textures: BTreeMap<Id, TexM>,
     meshes: BTreeMap<Id, MeshM>,
     shaders: BTreeMap<Id, ShaderM>,
@@ -969,6 +971,52 @@ impl Planner {
         Planner {
             root_modulate: WHITE,
             ..Planner::default()
+        }
+    }
+
+    // Restore the exact host state for removed overrides and emit only retained item ops.
+    // No payload work, statistics, sequence advancement or new transaction is involved.
+    pub(crate) fn redraw_movement(
+        &mut self, movement: &render_stream_core::apply::movement::Movement, ops: &mut OpBuf,
+    ) {
+        self.redraw_movement_rows(movement.native(), ops);
+    }
+
+    fn redraw_movement_rows(
+        &mut self,
+        rows: impl Iterator<Item = (Id, [f32; 6], Option<i64>, bool)>,
+        ops: &mut OpBuf,
+    ) {
+        let mut previous = std::mem::take(&mut self.movement_items);
+        let emit = |ops: &mut OpBuf, item: &ItemM, xf: &[f32; 6], z: Option<i64>, restore: bool, visible: bool| {
+            let rid = RidRef::Item(item.handle);
+            ops.op(Op::ItemSetTransform, 1);
+            ops.rid(rid);
+            ops.fs(xf);
+            // A normal pose update must not replace the inherited host z. Restore
+            // the latest host values once when a previously raised item is lowered.
+            if z.is_some() || restore {
+                ops.op(Op::ItemSetZRelative, 1);
+                ops.rid(rid);
+                ops.b(z.is_none() && item.z_relative);
+                ops.op(Op::ItemSetZIndex, 1);
+                ops.rid(rid);
+                ops.i64(z.unwrap_or(item.z_index));
+            }
+            ops.op(Op::ItemSetVisible, 1);
+            ops.rid(rid);
+            ops.b(item.visible && visible);
+        };
+        for (id, xf, z, visible) in rows {
+            if let Some(item) = self.items.get(&id) {
+                emit(ops, item, &xf, z, previous.remove(&id).unwrap_or(false), visible);
+                self.movement_items.insert(id, z.is_some());
+            }
+        }
+        for (id, raised) in previous {
+            if let Some(item) = self.items.get(&id) {
+                emit(ops, item, &item.xform, None, raised, true);
+            }
         }
     }
 

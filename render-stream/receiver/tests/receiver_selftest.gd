@@ -50,6 +50,7 @@ func _run_checks() -> void:
 	_check_row_log()
 	_check_cache_budget()
 	_check_native_queries()
+	_check_movement()
 	_check_parameters_only()
 	_check_inline_budget()
 	_check_inline_budget(false)
@@ -1657,4 +1658,122 @@ func _check_input_echo_view() -> void:
 	_checked += 1
 	if core.echo_calls.size() != calls:
 		_fail("input echo after stop made calls %s" % str(core.echo_calls.slice(calls)))
+	view.free()
+
+
+## Real session, metadata and transaction records through the native adapter.
+func _check_movement() -> void:
+	var view := InputView.new()
+	view.enable_movement()
+	root.add_child(view)
+	view._new_applier()
+	view._init_report("file")
+	var path: String = ProjectSettings.globalize_path("res://../rs-core/tests/data/movement-replay.json")
+	var replay: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
+	var base: String = ProjectSettings.globalize_path("res://../protocol/golden-24")
+	var fixture: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(base.path_join("draw-full.decoded.json")))
+	var session_record: Dictionary = fixture["records"][0]
+	var session: Dictionary = view._accept_session(_tap_record(session_record), 0)
+	var applier: RsRustApplier = view.get("_applier")
+	var cache: RsResourceCache = view.get("_cache")
+	if session["kind"] != "session":
+		_fail("movement session: %s" % session["errors"])
+		view.free()
+		return
+	applier.begin_session()
+	for file: String in DirAccess.get_files_at(base.path_join("sha256")):
+		if file.ends_with(".grt"):
+			var bytes: PackedByteArray = FileAccess.get_file_as_bytes(base.path_join("sha256").path_join(file))
+			cache.add_inline(file.get_basename(), bytes)
+	var rows: Array = replay["fixture"]["objects"]
+	var ids: Array = [rows[0]["instanceId"], rows[1]["instanceId"]]
+	var metadata: Dictionary = {"meta": {"type": "item_meta", "form": "full",
+		"grant": {"fields": ["instance_id", "mouse_filter"], "groups": [], "meta_keys": []},
+		"strings_from": 0, "strings": [], "items": [[1, ids[0], 0], [2, ids[1], 0], [3], [4], [5]],
+		"blocks": []}, "blocks": []}
+	var tx: Dictionary = fixture["records"][1]
+	var meta: Dictionary = tx["meta"]
+	meta["frame"] = 7
+	meta["canvases"][0]["items"] = [1, 3, 4, 5]
+	meta["items"][0]["children"] = [2]
+	meta["items"][1]["parent"] = {"kind": "item", "id": 1}
+	var transforms: Array = [[1, 0, 0, 1, 20, 30], [0, 1, -1, 0, 60, -10]]
+	for i: int in 2:
+		meta["items"][i]["custom_rect"] = true
+		for j: int in 6:
+			tx["blocks"][0][18 * i + j] = transforms[i][j]
+		for j: int in 4:
+			tx["blocks"][0][18 * i + 14 + j] = rows[i]["bounds"][j]
+	var events: Array = []
+	view.movement_applied.connect(func(frame: int, sequence: int) -> void: events.append([frame, sequence]))
+	var invalidations: Array = []
+	view.movement_invalidated.connect(func() -> void: invalidations.append(view.movement_poses(ids)))
+	for seq: int in [1, 2, 3]:
+		meta["seq"] = seq
+		meta["frame"] = seq + 6
+		if seq == 2:
+			meta["canvases"][0]["items"] = [1, 2, 3, 4, 5]
+			meta["items"][0]["children"] = []
+			meta["items"][1]["parent"] = {"kind": "canvas", "id": 1}
+		if seq == 3:
+			metadata["meta"]["items"][1][1] = "101"
+		var accepted: Dictionary = applier.accept(_tap_record(metadata), 0)
+		if accepted["kind"] == "item_meta":
+			accepted = applier.accept(_tap_record(tx), 0)
+		if accepted["kind"] != "transaction":
+			_fail("movement record: %s" % accepted["errors"])
+			break
+		if seq == 2 and view.movement_pick(Vector2(45, 18)).get("handle") != "b":
+			_fail("an accepted but unapplied transaction changed picking")
+		var stats: Dictionary = applier.apply_state(cache)
+		if stats.has("error"):
+			_fail("movement apply: %s" % stats["error"])
+			break
+		view._note_applied({"seq": seq, "frame": seq + 6}, meta, stats)
+		var roots: Array = view.movement_roots(ids)
+		_checked += 1
+		if seq > 1:
+			if view.movement_apply(seq + 6, rows) or not view.movement_pick(Vector2(45, 18)).is_empty():
+				_fail("stale movement binding survived reparent or replacement")
+			if seq == 3 and (roots.size() != 1 or roots[0]["instanceId"] != ids[0] or view.movement_poses(ids).size() != 1):
+				_fail("replacement must keep only the unchanged instance")
+			continue
+		if roots.size() != 2:
+			_fail("missing movement roots")
+			break
+		var cases: Array = replay["transforms"]
+		if cases.is_empty():
+			_fail("empty movement replay")
+		for sample: Dictionary in cases:
+			for i: int in 2:
+				var row: Dictionary = rows[i]
+				var binding: Dictionary = roots[i]
+				row.merge(binding, true)
+				var pose: Array = row["pose"]
+				var drawn: Array = pose.duplicate()
+				drawn[5] += sample["offset"][1]
+				rows[i]["drawn"] = drawn
+				rows[i]["raised"] = sample["offset"][1] != 0
+			var x: float = sample["drawn"][0]
+			var y: float = sample["drawn"][1]
+			var point := Vector2(x, y)
+			if not view.movement_apply(7, rows):
+				_fail("movement replace: %s" % sample["name"])
+			var hit: Dictionary = view.movement_pick(point)
+			var poses: Array = view.movement_poses(ids)
+			_checked += 1
+			if poses.size() != 2 or poses[1]["pose"] != rows[1]["pose"] or "pose" in roots[1]:
+				_fail("local redraw changed the host pose or the root schema")
+			if hit.get("handle") != sample["pick"] or hit.get("local") != sample["local"] or hit.get("mapped") != sample["mapped"]:
+				_fail("movement replay %s returned %s" % [sample["name"], hit])
+			if events.size() != 1 or view.movement_picture().get("frame") != 7:
+				_fail("movement redraw reported a new picture")
+	view._transport_skip()
+	view._transport_skip()
+	if invalidations != [[]] or not view.movement_picture().is_empty() or not view.movement_roots(ids).is_empty():
+		_fail("transport loss did not invalidate movement exactly once")
+	view.movement_clear()
+	if events != [[7, 1], [8, 2], [9, 3]]:
+		_fail("movement applied events: %s" % [events])
+	view._dispose_applier()
 	view.free()

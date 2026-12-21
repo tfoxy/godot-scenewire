@@ -464,7 +464,8 @@ bool gd_capture_register(Invoke invoke, bool singleton, std::string *why,
     f.register_method(g_iface.library, cls.ptr(), &mi);
   }
   for (const char *signal : {"armed", "disarmed", "arm_failed", "stream_ended", "client_connected", "client_left",
-                             "texture_prepare_done", "presentation_changed"}) {
+                             "texture_prepare_done", "presentation_changed",
+                             "capture_sample", "capture_selected"}) {
     StringName name(signal);
     bool client = std::strncmp(signal, "client_", 7) == 0;
     bool reason = std::strcmp(signal, "arm_failed") == 0 || std::strcmp(signal, "stream_ended") == 0;

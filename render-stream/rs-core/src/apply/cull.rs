@@ -226,7 +226,8 @@ impl Applier {
         else {
             return;
         };
-        let z = absolute_z(z, it);
+        let z = if ov { self.movement_order.get(&id).copied() } else { None }
+            .unwrap_or_else(|| absolute_z(z, it));
         let attach_z = (raised, z as i32);
         // The material owner and its material (the owner is this item or a walked ancestor).
         let owner = Self::cull_material_owner(id, it, material_owner);

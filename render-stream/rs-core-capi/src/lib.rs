@@ -780,6 +780,18 @@ fn client_call(h: *mut RsCore, operation: &str, data: *const u8, len: usize) -> 
     })
 }
 
+/// Local retained movement. The JSON reply is in text. A positive result requests
+/// execution of the local op buffer without submitting or acknowledging a picture.
+/// # Safety
+/// `data` contains `len` readable bytes; `h` is a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn rsc_movement(h: *mut RsCore, data: *const u8, len: usize) -> i32 {
+    guard(h, 0, |c| {
+        let request = unsafe { text(data, len) };
+        i32::from(c.movement_request(request))
+    })
+}
+
 /// Input echo (render-stream.md "Input echo"): one JSON operation on this stream's matcher
 /// (rs-core `input_echo::call`), answered in text. 1 success, 0 error.
 /// # Safety

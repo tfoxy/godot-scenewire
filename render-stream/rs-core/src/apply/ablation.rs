@@ -774,6 +774,14 @@ impl Tables for SharedTables<'_> {
     }
 }
 
+/// The per-item fallback for a clip or input node without an explicit rectangle.
+/// State provides texture dimensions. Payload-only geometry contributes no guessed bounds.
+pub(super) fn movement_content_rect(state: &ResolvedState, item: &Item) -> geom::Rect {
+    let payloads = PayloadStore::default();
+    let tables = SharedTables(state, &payloads, &payloads.dynamic, false);
+    lower::lower(&item.commands, &tables).rect
+}
+
 /// Classes available to every receiver. Neither shader reflection nor cover participates.
 /// The lowering reads texture dimensions and mesh geometry, never GPU resources.
 pub fn classify_shared(

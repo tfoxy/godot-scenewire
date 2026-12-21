@@ -253,6 +253,10 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
                            std::uint64_t snapshot_ns, bool first, [[maybe_unused]] std::uint64_t capture_ns,
                            std::uint64_t stale_from) {
   const rs::Captured &snapshot = *target;
+  // Credit and pacing follow the delivery callback. A delayed picture and
+  // its associated records must instead identify the original snapshot.
+  // A resync still needs a strictly newer frame, even for a full send.
+  if (config_.capture_selected && c.base && snapshot.state.frame <= c.base->state.frame) return;
   Job &job = batch_job(c);
   job.frame = frame;
   job.now_ns = now_ns;
@@ -279,7 +283,7 @@ void Hub::send_transaction(Conn &c, const std::shared_ptr<const rs::Captured> &t
   TxMeta &meta = job.meta;
   meta.version = ProtocolVersion::V24;
   meta.seq = c.next_seq;
-  meta.frame = frame;
+  meta.frame = config_.capture_selected ? snapshot.state.frame : frame;
   if (c.client_tweens && snapshot.tweens) {
     meta.t_us = snapshot.tweens->t_us;
     job.tweens = tweens_.take(c.s.connection, *snapshot.tweens);
@@ -494,12 +498,13 @@ bool Hub::form_deliver(Job &job, const std::vector<std::uint8_t> &message, bool 
   o.bytes_sent += out.size();
 #if SCENEWIRE_DEV_PATHS
   const std::uint64_t t0 = monotonic_ns();
-  const bool ok = transport_->send_binary(f.id, out);
-  o.enqueue_us.push_back((monotonic_ns() - t0) / 1000);  // Q3d enqueue_us (G6r)
-  return ok;
-#else
-  return transport_->send_binary(f.id, out);
 #endif
+  const bool ok = transport_->send_binary(f.id, out);
+#if SCENEWIRE_DEV_PATHS
+  o.enqueue_us.push_back((monotonic_ns() - t0) / 1000);  // Q3d enqueue_us (G6r)
+#endif
+  if (!ok) job.enqueue_failed = true;
+  return ok;
 }
 
 void Hub::form_item_meta(Job &job, bool full,
@@ -1383,6 +1388,9 @@ void Hub::complete(Job &job) {
   }
   Conn &c = *job.conn;
   if (!job.error && job.send) {
+    if (config_.capture_selected && job.tx_formed && !job.enqueue_failed) {
+      config_.capture_selected(c.session, job.meta.frame, job.meta.seq);
+    }
     tweens_.sent(job.tweens);
     if (!job.flipbooks.empty()) flipbooks_.sent(job.full);
   }

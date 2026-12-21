@@ -430,6 +430,7 @@ struct Hub::Job {
   // which encode_transaction's own output never does.
   std::string error_reason = "message-too-large";
   bool tx_formed = false;
+  bool enqueue_failed = false;
   std::uint64_t tx_bytes = 0;
   std::uint64_t diff_ns = 0;
   std::uint64_t encode_ns = 0;

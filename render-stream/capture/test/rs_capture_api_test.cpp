@@ -167,14 +167,21 @@ void test_lifecycle() {
   api.take_signals();
   check(std::get<bool>(api.state().at("supports_parameters_only").data), "shader policy available");
   check(api.arm({{"GRC_SHADER_POLICY", "source"}}) == 31, "cannot enable source per arm");
-  check(api.arm({{"GRC_SHADER_POLICY", "parametersOnly"}, {"GRC_LIVE_MAX_CONNECTIONS", 2},
+  check(api.arm({{"GRC_CAPTURE_FRAMES", 1}}) == 31, "capture frames need a strict arm");
+  check(api.arm({{"GRC_CAPTURE_FRAMES", "0"}, {"GRC_SHADER_POLICY", "parametersOnly"}}) == 31,
+        "invalid capture frame opt-in");
+  check(api.arm({{"GRC_CAPTURE_FRAMES", 1}, {"GRC_SHADER_POLICY", "parametersOnly"},
+                 {"GRC_LIVE_MAX_CONNECTIONS", 2},
                  {"GRC_ROOT_SIZE", ""}}) == 0, "arm accepted");
   auto settings = api.arm_point();
   check(settings.at("GRC_SHADER_POLICY") == "parametersOnly", "shader policy reaches arm");
+  check(settings.at("GRC_CAPTURE_FRAMES") == "1", "capture frame opt-in reaches arm");
   check(settings.at("GRC_LIVE_MAX_CONNECTIONS") == "2" && settings.at("GRC_ROOT_SIZE").empty() &&
       api.arm_count() == 1 && !api.arm_pending(), "arm point normalizes settings and consumes arm");
   api.armed({{"listen", "127.0.0.1:1234"}, {"token", ""}, {"wt_cert_hash", ""},
-      {"root_size", "640x360"}, {"stream_version", 8}, {"shader_mode", "parametersOnly"}});
+      {"root_size", "640x360"}, {"stream_version", 8}, {"shader_mode", "parametersOnly"},
+      {"capture_frames", true}});
+  check(std::get<bool>(api.state().at("capture_frames").data), "armed capture frames reported");
   check(api.phase() == State::Armed && api.any(), "armed queues signal");
   api.client_connected(1, {{"carrier", "ws"}});
   api.client_connected(2, {{"carrier", "gd"}});
@@ -212,6 +219,7 @@ void test_lifecycle() {
       api.arm_pending(), "re-arm schedules");
   {
     const auto second = api.arm_point();
+    check(!second.contains("GRC_CAPTURE_FRAMES"), "ordinary re-arm clears capture frame selection");
     api.armed({{"listen", std::string("127.0.0.1:2")}});
     signals = api.take_signals();
     const auto &again = std::get<Value::Object>(signals.back().args[0].data);

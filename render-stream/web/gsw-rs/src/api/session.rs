@@ -38,6 +38,7 @@ impl GswRs {
         self.prefix_memo.reset_hits();
         if let Some(ablation) = self.opts.ablation.as_mut() { ablation.reset_totals(); }
         self.validator = None;
+        if let Some(m) = self.movement.as_mut() { m.invalidate(); }
         self.pick_snapshot = PickSnapshotCache::default();
         self.deferred_frees.clear();
         self.query.gen += 1;
@@ -121,7 +122,16 @@ impl GswRs {
             verify_payload_hashes: !self.opts.skip_payload_hash,
             early_prune: false,
             no_predict_reset: self.opts.no_predict_reset,
-            item_meta: Default::default(),
+            item_meta: if self.movement.is_some() {
+                use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
+                ItemMetaAsk::Asked(ItemMetaRequest {
+                    fields: V2_FIELDS.iter().map(|name| name.to_string()).collect(),
+                    groups: Vec::new(),
+                    meta_keys: Vec::new(),
+                })
+            } else {
+                Default::default()
+            },
         };
         let mut v = Validator::new(span.bytes(&self.data), span.offset, opts).map_err(fail)?;
         if self.opts.parameters_only {
@@ -442,6 +452,10 @@ impl GswRs {
             Accepted::ResourceUnhint { .. } => ACCEPT_RESOURCE_UNHINT,
             Accepted::LoadingPreview { .. } => ACCEPT_LOADING_PREVIEW,
             Accepted::Transaction => {
+                // Observe intermediate identity breaks even when this picture is folded away.
+                if let Some(m) = self.movement.as_mut() {
+                    m.observe(v.state(), v.item_meta(), v.session());
+                }
                 self.transaction_pending = true;
                 if self.opts.client_tweens {
                     if let Some(r) = v.tween_record() {
@@ -778,6 +792,17 @@ impl GswRs {
     /// transaction the resync forces, at a later seq than the last accepted + 1. The validator
     /// then accepts the seq jump and prunes C to names(S) after that full.
     pub fn transport_skip(&mut self) {
+        // The next full may be delayed. Restore the host's retained pose and
+        // order now, before the extension requests a redraw of this picture.
+        if let Some(m) = self.movement.as_mut() {
+            m.invalidate();
+            if let Some(a) = self.applier.as_mut() {
+                if let Err(error) = m.install(a) {
+                    self.error = error;
+                }
+                self.refresh_overrides();
+            }
+        }
         // A resync ends old playback before accepting its new full and announcements.
         self.tween_records.clear();
         self.tween_picture = false;
@@ -897,6 +922,7 @@ impl GswRs {
         self.flipbook_picture = false;
         self.needed_flipbook_count = 0;
         self.validator = None;
+        if let Some(m) = self.movement.as_mut() { m.invalidate(); }
         self.pick_snapshot = PickSnapshotCache::default();
         self.query.gen += 1;
         let outgoing = self.applier.take();

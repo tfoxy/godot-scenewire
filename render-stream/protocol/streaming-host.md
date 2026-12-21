@@ -51,6 +51,28 @@ header is ready, it closes existing view connections with WebSocket or WebTransp
 session ID matching `presentation_changed(info)`. Held hellos and reconnecting viewers receive
 that header followed by a full transaction starting at sequence 1.
 
+## Associating host data with a captured picture
+
+Hosts can check for both signals below before passing `"GRC_CAPTURE_FRAMES": "1"`
+alongside `"GRC_SHADER_POLICY": "parametersOnly"` to `arm`. Confirm `capture_frames` in
+`armed(info)`. This option lasts one arm and affects every viewer of it. It dates live
+transactions and their associated records by the original snapshot frame, including
+when a texture worker delays publication. Other arms keep delivery callback numbering.
+
+* `capture_sample(info)` runs synchronously on the main thread immediately after capture,
+  before publication. Read the scene without changing it or calling back into capture.
+  Save a bounded immutable sample keyed by `session_id` (String) and `frame` (int).
+  This can precede the first `client_connected` signal.
+* `capture_selected(info)` reports the same pair plus `connection` (int, as in
+  `client_connected`), `stream_id` (String) and transaction `seq` (int). Capture emits
+  this on the main thread after successful transport enqueue, possibly at the next
+  frame callback. A selection does not establish receiver application or display.
+
+Use only a matching sample for each viewer. Defer network writes, discard unmatched
+or expired samples and clear state on disconnect, presentation replacement and disarm.
+A sample may never be selected, or may be selected by several viewers with different
+credit. Neither signal depends on input echo or timing instrumentation.
+
 ## Static textures for withheld effects
 
 In a `parametersOnly` arm, a host can replace one custom shader's input quad with a still image

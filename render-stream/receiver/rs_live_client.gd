@@ -8,6 +8,8 @@ const CREDIT_STAGES: Array[String] = ["submitted", "applied"]
 signal tapped(screen_pos: Vector2, item: int, game_pos: Vector2)
 signal input_echo_ended
 
+var movement_active: bool = false
+
 ## Input echo: the receiver sets this while its statistics run is positive. Off, taps keep no
 ## echo state and take_tap_echo() does nothing.
 var input_echo_active: bool = false:
@@ -156,7 +158,7 @@ func connect_descriptor(d: Dictionary) -> Error:
 	_descriptor_hello = protocol_call("client_hello", JSON.stringify({
 		"protocol": RsWire.VERSION, "creditWindow": 2, "token": descriptor["token"],
 		"backing": presentation, "css": presentation, "dprMilli": 1000, "gpuFormats": "none",
-		"itemMeta": {"fields": ["mouse_filter"], "groups": [], "meta_keys": []},
+		"itemMeta": {"fields": ["instance_id", "mouse_filter"] if movement_active else ["mouse_filter"], "groups": [], "meta_keys": []},
 		"inputEcho": descriptor.get("inputEcho") == true,
 	}))
 	last_error = ""

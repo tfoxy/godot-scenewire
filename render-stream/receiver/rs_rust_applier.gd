@@ -108,6 +108,14 @@ func _init(viewport: RID, root_canvas: RID) -> void:
 	_core = made
 
 
+func enable_movement() -> bool:
+	return _core.has_method("movement") and _core.call("movement", "enable") == "true"
+
+
+func movement(request: Dictionary) -> Variant:
+	return JSON.parse_string(str(_core.call("movement", JSON.stringify(request, "", false, true))))
+
+
 func enable_parameters_only() -> bool:
 	return _core.has_method("enable_parameters_only") and _core.call("enable_parameters_only") == true
 

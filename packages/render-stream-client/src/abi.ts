@@ -30,6 +30,8 @@ export interface GswRs {
   needed_ptr(): number;
   needed_kinds_ptr(): number;
   parameters_only?(): boolean;
+  enable_movement?(): void;
+  movement_request?(json: string): string;
   needed_flipbook_count?(): number;
   alloc_payload(len: number): number;
   provide(len: number): number;

@@ -1941,6 +1941,7 @@ enum Method : int {
   M_PARSE_HOST_ERROR,
   M_ENCODE_ACK,
   M_SUBPROTOCOL,
+  M_MOVEMENT,
   M_INPUT_ECHO,
   M_COUNT,
 };
@@ -1997,6 +1998,7 @@ constexpr MethodSpec METHODS[M_COUNT] = {
     {"parse_host_error", 1}, // UTF-8 JSON/text -> String
     {"encode_ack", 1}, // UTF-8 JSON/text -> String
     {"subprotocol", 1}, // UTF-8 JSON/text -> String
+    {"movement", 1}, // local presentation query or redraw
     {"input_echo", 1}, // UTF-8 JSON operation -> String (rs-core input_echo::call)
 };
 
@@ -2240,6 +2242,7 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     }
     case M_TRANSPORT_SKIP:
       rsc_transport_skip(inst->core);
+      execute(inst);  // restore the retained host pose after a lost transaction
       return;
     case M_DYNAMIC_SHA256:
       rsc_dynamic_sha256(inst->core);
@@ -2330,6 +2333,7 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
     case M_PARSE_HOST_ERROR:
     case M_ENCODE_ACK:
     case M_SUBPROTOCOL:
+    case M_MOVEMENT:
     case M_INPUT_ECHO:
     {
       if (!arg_is(args[0], GDEXTENSION_VARIANT_TYPE_STRING)) {
@@ -2355,6 +2359,9 @@ void method_call(void *userdata, GDExtensionClassInstancePtr instance, const GDE
           break;
         case M_SUBPROTOCOL:
           rsc_subprotocol(inst->core, data, input.size());
+          break;
+        case M_MOVEMENT:
+          if (rsc_movement(inst->core, data, input.size()) == 1) execute(inst);
           break;
         case M_INPUT_ECHO:
           rsc_input_echo(inst->core, data, input.size());

@@ -1,0 +1,293 @@
+{
+  "fixture": {
+    "viewGeneration": 1,
+    "frame": 7,
+    "sequence": 1,
+    "receivedMs": 0,
+    "presentation": [1280, 720],
+    "logicalScale": 1,
+    "objects": [
+      {
+        "handle": "a",
+        "generation": 1,
+        "instanceId": "9007199254740993",
+        "parent": null,
+        "group": "g",
+        "order": 3,
+        "flags": 15,
+        "bits": 0,
+        "bounds": [0, 0, 30, 40],
+        "pose": [1, 0, 0, 1, 20, 30],
+        "focus": [0, 0],
+        "lift": [0, -12]
+      },
+      {
+        "handle": "b",
+        "generation": 1,
+        "instanceId": "9007199254740992",
+        "parent": "a",
+        "group": "g",
+        "order": 3,
+        "flags": 15,
+        "bits": 0,
+        "bounds": [0, 0, 30, 40],
+        "pose": [0, 1, -1, 0, 80, 20],
+        "focus": [0, 0],
+        "lift": [0, -12]
+      }
+    ],
+    "roots": [
+      { "instanceId": "9007199254740993", "root": "ra", "itemGeneration": 1 },
+      { "instanceId": "9007199254740992", "root": "rb", "itemGeneration": 1 }
+    ]
+  },
+  "transforms": [
+    {
+      "name": "overlap",
+      "group": "g",
+      "offset": [0, 0],
+      "order": ["a", "b"],
+      "drawn": [45, 30],
+      "pick": "b",
+      "local": [10, 35],
+      "mapped": [45, 30],
+      "submitted": false
+    },
+    {
+      "name": "lifted descendant",
+      "group": "g",
+      "offset": [0, -12],
+      "order": ["a", "b"],
+      "drawn": [45, 18],
+      "pick": "b",
+      "local": [10, 35],
+      "mapped": [45, 30],
+      "submitted": false
+    },
+    {
+      "name": "lifted parent",
+      "group": "g",
+      "offset": [0, -12],
+      "order": ["a", "b"],
+      "drawn": [30, 22],
+      "pick": "a",
+      "local": [10, 4],
+      "mapped": [30, 34],
+      "submitted": false
+    },
+    {
+      "name": "half-open child edge",
+      "group": "g",
+      "offset": [0, -12],
+      "order": ["a", "b"],
+      "drawn": [40, 18],
+      "pick": "a",
+      "local": [20, 0],
+      "mapped": [40, 30],
+      "submitted": false
+    }
+  ],
+  "gestures": {
+    "peek without click": [
+      { "ms": 0, "event": "down", "at": [45, 30], "capture": "b" },
+      { "ms": 99, "event": "tick", "lift": [0, 0] },
+      { "ms": 100, "event": "tick", "lift": [0, -12], "raised": "g" },
+      {
+        "ms": 105,
+        "event": "up",
+        "at": [45, 30],
+        "capture": null,
+        "lift": [0, 0],
+        "raised": null
+      }
+    ],
+    "peek to drag and remove": [
+      { "ms": 0, "event": "down", "at": [45, 30], "capture": "b" },
+      { "ms": 100, "event": "tick", "lift": [0, -12] },
+      { "ms": 101, "event": "move", "at": [53, 30], "drag": false },
+      {
+        "ms": 102,
+        "event": "move",
+        "at": [54, 30],
+        "drag": true,
+        "edges": ["press"]
+      },
+      {
+        "ms": 103,
+        "event": "remove",
+        "handle": "b",
+        "capture": null,
+        "edges": ["release"]
+      },
+      { "ms": 104, "event": "cancel", "capture": null },
+      { "ms": 105, "event": "up", "at": [54, 30], "capture": null }
+    ],
+    "capture expires": [
+      { "ms": 0, "event": "down", "at": [45, 30], "capture": "b" },
+      {
+        "ms": 1,
+        "event": "move",
+        "at": [45, 39],
+        "drag": true,
+        "edges": ["press"]
+      },
+      { "ms": 499, "event": "tick", "capture": "b" },
+      { "ms": 500, "event": "tick", "capture": null, "edges": ["release"] },
+      { "ms": 501, "event": "tick", "capture": null }
+    ],
+    "access loss": [
+      { "ms": 0, "event": "down", "at": [45, 30], "capture": "b" },
+      {
+        "ms": 1,
+        "event": "move",
+        "at": [45, 39],
+        "drag": true,
+        "edges": ["press"]
+      },
+      { "ms": 2, "event": "accessLost", "capture": null, "edges": ["release"] },
+      { "ms": 3, "event": "cancel", "capture": null }
+    ],
+    "debounce": [
+      { "ms": 0, "event": "down", "at": [45, 30], "capture": "b" },
+      { "ms": 1, "event": "up", "at": [45, 30], "focus": "b" },
+      { "ms": 199, "event": "down", "at": [45, 30] },
+      { "ms": 200, "event": "up", "at": [45, 30], "focus": "b" },
+      { "ms": 201, "event": "down", "at": [45, 30] },
+      {
+        "ms": 202,
+        "event": "up",
+        "at": [45, 30],
+        "edges": ["press", "release"]
+      }
+    ],
+    "shell priority": [
+      {
+        "ms": 0,
+        "event": "down",
+        "at": [45, 30],
+        "shell": true,
+        "capture": null
+      },
+      { "ms": 100, "event": "tick", "lift": [0, 0] },
+      {
+        "ms": 101,
+        "event": "up",
+        "at": [45, 30],
+        "shell": true,
+        "capture": null
+      }
+    ]
+  },
+  "prediction": {
+    "out of order before classification": [
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 1,
+        "edge": "press",
+        "at": [45, 30]
+      },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 2,
+        "edge": "motion",
+        "at": [45, 39]
+      },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 3,
+        "edge": "motion",
+        "at": [45, 27]
+      },
+      {
+        "event": "result",
+        "requestId": 3,
+        "outcome": "refused",
+        "hostFrame": 8
+      },
+      { "event": "result", "requestId": 2, "outcome": "ok", "hostFrame": 8 },
+      { "event": "crossing", "gesture": 1, "requestId": 2, "matched": "ok" },
+      {
+        "event": "crossing",
+        "gesture": 1,
+        "requestId": 3,
+        "matched": "refused"
+      },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 4,
+        "edge": "release",
+        "at": [45, 27]
+      },
+      { "event": "picture", "transaction": 2, "frame": 8, "settled": [] },
+      { "event": "redraw", "submitted": false, "settled": [] },
+      { "event": "picture", "transaction": 3, "frame": 9, "settled": [2, 3] }
+    ],
+    "cancel before outcome": [
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 1,
+        "edge": "press",
+        "at": [45, 30]
+      },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 2,
+        "edge": "motion",
+        "at": [45, 39]
+      },
+      { "event": "cancel", "gesture": 1 },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 3,
+        "edge": "release",
+        "at": [45, 39]
+      },
+      {
+        "event": "result",
+        "requestId": 2,
+        "outcome": "ok",
+        "hostFrame": 8,
+        "ignored": true
+      },
+      { "event": "picture", "transaction": 2, "frame": 9, "settled": [] }
+    ],
+    "unknown host frame": [
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 1,
+        "edge": "press",
+        "at": [45, 30]
+      },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 2,
+        "edge": "motion",
+        "at": [45, 39]
+      },
+      { "event": "crossing", "gesture": 1, "requestId": 2, "matched": null },
+      {
+        "event": "result",
+        "requestId": 2,
+        "outcome": "ok",
+        "hostFrame": 4294967295
+      },
+      {
+        "event": "send",
+        "gesture": 1,
+        "requestId": 3,
+        "edge": "release",
+        "at": [45, 39]
+      },
+      { "event": "picture", "transaction": 2, "frame": 9, "settled": [] }
+    ]
+  }
+}

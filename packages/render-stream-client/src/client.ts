@@ -61,6 +61,7 @@ import {
   type RenderStreamTapEcho,
   StreamLoop,
 } from "./loop";
+import { BIND_MOVEMENT, MovementReceiver } from "./movement";
 import { checkPacing, type RenderStreamPacing, resolvePacing } from "./pacing";
 import {
   clientToPresentation,
@@ -564,6 +565,15 @@ export function validateClientOptions(options: ClientOptions) {
       "render-stream client: coreLoadTimeoutMs must be a positive number of ms (at most 2^31 - 1)",
     );
   const exts = options.extensions ?? [];
+  if (
+    exts.some((e) => e instanceof MovementReceiver) &&
+    (exts.length !== 1 ||
+      options.clientTweens ||
+      (options.backingScale ?? 1) !== 1)
+  )
+    throw new TypeError(
+      "render-stream client: retained movement requires one writer, host poses and presentation-scale rendering",
+    );
   const ids = new Set<string>();
   for (const e of exts) {
     if (typeof e?.id !== "string" || e.id === "" || ids.has(e.id))
@@ -896,6 +906,10 @@ class Client implements RenderStreamClient {
   setBackingScale(scale: number): void {
     checkBackingScale(scale);
     if (this.disposed || this.backingScale === scale) return;
+    if (this.o.extensions?.[0] instanceof MovementReceiver && scale !== 1)
+      throw new TypeError(
+        "retained movement requires presentation-scale rendering",
+      );
     this.core?.setBackingScale(scale);
     this.backingScale = scale;
     this.loop?.wake();
@@ -1296,6 +1310,13 @@ class Client implements RenderStreamClient {
         throw new CoreLoadError(`the core refused the canvas: ${String(e)}`);
       }
       try {
+        if (this.o.extensions?.[0] instanceof MovementReceiver) {
+          if (!g.enable_movement || !g.movement_request)
+            throw new CoreLoadError(
+              "retained movement requires a compatible wasm core",
+            );
+          g.enable_movement();
+        }
         if (this.o.shaderMode === "parametersOnly" && !g.parameters_only?.())
           throw new CoreLoadError(
             "parametersOnly requires a compatible wasm core",
@@ -1355,6 +1376,11 @@ class Client implements RenderStreamClient {
     this.core.setCoverTiles(this.coverTiles);
     this.core.setBackingScale(this.backingScale);
     this.ext?.bind(this.core);
+    const movement = this.o.extensions?.[0];
+    if (movement instanceof MovementReceiver)
+      movement[BIND_MOVEMENT](
+        (json) => this.core?.movementRequest(json) ?? "null",
+      );
     // This can precede the session's executor: create its context with the same attributes.
     const gl =
       textureGl === undefined

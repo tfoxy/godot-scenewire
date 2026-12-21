@@ -579,3 +579,32 @@ fn parameters_only_replays_inherited_fill_when_coverage_or_shader_changes() {
     p.touched.materials.insert(1);
     assert!(has(&apply(&mut p, &st, &[]), Op::AddRect));
 }
+
+#[test]
+fn ordinary_movement_never_sets_z_and_lowering_restores_the_latest_host_values_once() {
+    let mut st = scene();
+    let mut p = planner(false);
+    apply(&mut p, &st, &[]);
+    let rid = RidRef::Item(p.items[&10].handle).word();
+    let operations = |p: &mut Planner, z| {
+        let mut ops = OpBuf::default();
+        p.redraw_movement_rows(std::iter::once((10, geom::IDENTITY, z, true)), &mut ops);
+        ops
+    };
+    let ordinary = operations(&mut p, None);
+    assert_eq!(ordinary.rs_calls, 2, "transform and visibility only");
+    let raised = operations(&mut p, Some(4096));
+    assert_eq!(raised.rs_calls, 4);
+    assert!(raised.words.windows(3).any(|w| w == [Op::ItemSetZRelative as u32, rid, 0]));
+    let wire = st.items.get_mut(&10).unwrap();
+    wire.z_index = 5;
+    wire.z_relative = true;
+    apply(&mut p, &st, &[10]);
+    let lowered = operations(&mut p, None);
+    assert!(lowered.words.windows(3).any(|w| w == [Op::ItemSetZRelative as u32, rid, 1]));
+    assert!(lowered.words.windows(4).any(|w| w == [Op::ItemSetZIndex as u32, rid, 5, 0]));
+    assert_eq!(operations(&mut p, None).rs_calls, 2);
+    let mut cleared = OpBuf::default();
+    p.redraw_movement_rows(std::iter::empty(), &mut cleared);
+    assert_eq!(cleared.rs_calls, 2);
+}

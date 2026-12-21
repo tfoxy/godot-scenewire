@@ -179,7 +179,7 @@ cap::Value::Object api_arm_info() {
   if (g_live.carriers && g_live.carriers->started(live::kCarrierWt)) {
     cert = g_live.carriers->carrier(live::kCarrierWt)->info().cert_sha256;
   }
-  return {{"arm_index", std::int64_t(g_api->arm_count())}, {"session_id", g_api_arm.session_id},
+  cap::Value::Object info{{"arm_index", std::int64_t(g_api->arm_count())}, {"session_id", g_api_arm.session_id},
       {"listen", g_live.port > 0 ? g_live.address + ":" + std::to_string(g_live.port) : ""},
       {"token", g_api_arm.token}, {"wt_cert_hash", cert}, {"root_size", g_api_arm.root_size},
       {"shader_mode", g_stream.shader_policy == rs2::ShaderPolicy::ParametersOnly
@@ -195,6 +195,8 @@ cap::Value::Object api_arm_info() {
       {"adopted", cap::Value::Object{{"canvases", std::int64_t(a.canvases)},
           {"layers", std::int64_t(a.layers)}, {"items", std::int64_t(a.items)},
           {"materials", std::int64_t(a.materials)}, {"lights", std::int64_t(a.lights)}}}};
+  if (g_api_arm.capture_frames) info["capture_frames"] = true;
+  return info;
 }
 
 }  // namespace entry_impl
@@ -1588,9 +1590,13 @@ cap::Value api_invoke(const std::string &method, const cap::Value::Object &optio
 
 void api_flush() {
   if (!g_api->any()) return;
-  for (const auto &signal : g_api->take_signals()) cap::gd_capture_emit(signal);
+  const auto signals = g_api->take_signals();
+  for (const auto &signal : signals) cap::gd_capture_emit(signal);
 #if SCENEWIRE_DEV_PATHS
-  api_evidence();
+  // A picture notification alone must not start per-frame evidence collection.
+  if (std::any_of(signals.begin(), signals.end(), [](const auto &signal) {
+        return signal.name != "capture_selected";
+      })) api_evidence();
 #endif
 }
 

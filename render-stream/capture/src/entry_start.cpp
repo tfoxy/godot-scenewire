@@ -1714,6 +1714,16 @@ void stream_start() {
       tmpl.resources = rs2::resources_info(g_stream.policy, rs2::Fetch::Http);
       tmpl.resources.auth = live_auth;  // G2e: "bearer" exactly when GRC_LIVE_AUTH=token.
       tmpl.resources.mesh_dynamic = g_stream.mesh_dynamic;  // W11b: encoded at /11 only
+      if (g_api_arm.capture_frames) {
+        live_config.capture_selected = [](const rs2::Session &selected, std::uint64_t frame,
+                                          std::uint64_t seq) {
+          if (g_api->phase() != cap::State::Armed || selected.session_id != g_api_arm.session_id) return;
+          g_api->queue({"capture_selected", {cap::Value::Object{
+              {"session_id", selected.session_id}, {"frame", std::int64_t(frame)},
+              {"connection", std::int64_t(selected.stream.connection)},
+              {"stream_id", selected.stream.stream_id}, {"seq", std::int64_t(seq)}}}});
+        };
+      }
       g_live.hub = std::make_unique<rs2::Hub>(g_live.carriers.get(), live_config, tmpl);
       g_live.hub->set_observer([](const rs2::ConnEvent &e) {
         if (e.kind == rs2::ConnEvent::Connected) {

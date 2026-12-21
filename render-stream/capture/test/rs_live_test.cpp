@@ -42,6 +42,7 @@
 #include "rs_http_coding.h"
 #include "rs_carried.h"
 #include "rs_live.h"
+#include "rs_texture_worker.h"
 #include "rs_live_internal.h"
 #include "rs_json_lite.h"
 #include "rs_publish.h"
@@ -89,6 +90,7 @@ struct Sent {
 class FakeTransport : public LiveTransport {
  public:
   bool send_binary(std::uint32_t conn, std::vector<std::uint8_t> message) override {
+    if (refuse_binary) return false;
     sent.push_back(Sent{Sent::Binary, conn, std::move(message), "", 0});
     return true;
   }
@@ -111,6 +113,7 @@ class FakeTransport : public LiveTransport {
     }
     return out;
   }
+  bool refuse_binary = false;
   std::vector<Sent> sent;
   std::uint64_t queued = 0;
 };
@@ -453,6 +456,100 @@ void test_null_hello_fields() {
               &m, nullptr, ProtocolVersion::V24),
           "a bad null spelling (\"nul\") is refused");
   }
+}
+
+void test_capture_frames() {
+  // A worker finishes frame 7 during callback 9. Frame 8 is still waiting
+  // for a different job. Only frame 7 can supply the first transaction.
+  grc::rs::HoldBack hold;
+  grc::rs::PayloadCopy copy;
+  copy.status = "ok";
+  copy.hash = std::string(64, 'a');
+  auto first = std::make_shared<grc::rs::TextureJob>(copy);
+  auto pending = std::make_shared<grc::rs::TextureJob>(copy);
+  grc::rs::HeldSnapshot ready;
+  for (std::uint64_t frame = 7; frame <= 9; ++frame) {
+    grc::rs::HeldSnapshot offered;
+    offered.frame = frame;
+    offered.snapshot = captured_state(1);
+    offered.snapshot.state.frame = frame;
+    offered.snapshot.state.textures = {golden::texture_a(1, copy.hash)};
+    offered.snapshot.pending.push_back({0, frame == 7 ? first : pending});
+    if (frame == 9) {
+      first->finish(copy, std::make_shared<grc::rs::PayloadBytes>(
+          std::vector<std::uint8_t>(offered.snapshot.state.textures[0].payload_bytes, 1)));
+    }
+    bool publish = false;
+    std::string error;
+    check(hold.offer(std::move(offered), frame, false, &ready, &publish, &error) &&
+              publish == (frame == 9), "credit cannot force a pending texture to publish");
+  }
+  check(ready.frame == 7 && ready.snapshot.state.frame == 7, "hold-back preserves the source frame");
+  hold.clear();
+  const auto main = std::this_thread::get_id();
+  struct Selected {
+    std::uint32_t connection;
+    std::string stream;
+    std::uint64_t frame, seq;
+  };
+  std::vector<Selected> selected;
+  LiveConfig config;
+  config.capture_selected = [&](const Session &session, std::uint64_t frame, std::uint64_t seq) {
+    check(std::this_thread::get_id() == main && session.session_id == golden::kFullSessionId,
+          "selection reports the correct session on the main thread");
+    selected.push_back({session.stream.connection, session.stream.stream_id, frame, seq});
+  };
+  Rig rig(config);
+  for (const auto id : {11, 12}) {
+    rig.hub.on_event(opened(id), 6);
+    rig.hub.on_event(text(id, kHelloSubmitted), 6);
+  }
+  const auto send = [&](std::uint64_t callback, std::uint64_t source) {
+    ready.snapshot.state.frame = source;
+    rig.hub.on_frame(callback, callback * 16000000, &ready.snapshot, callback, 1000);
+    rig.hub.sync();
+  };
+  send(9, 7);
+  const auto binary = rig.transport.of(Sent::Binary);
+  check(binary.size() == 4 && has(meta_at(binary[1].bytes, 0), "\"frame\":7,") &&
+            has(meta_at(binary[3].bytes, 0), "\"frame\":7,"),
+        "live transactions identify the held picture, not the delivery callback");
+  check(selected.size() == 2, "both viewers get the first selection");
+  if (selected.size() != 2) return;
+  const auto summaries = rig.hub.summaries();
+  for (const auto &event : selected) {
+    check(event.seq == 1 && event.frame == 7 && event.connection >= 1 && event.connection <= 2 &&
+              summaries.at(event.connection - 1).stream_id == event.stream,
+          "selection carries the wire connection, stream and transaction identity");
+  }
+  send(10, 8);
+  check(selected.size() == 2, "coalescing without credit publishes no selection");
+  rig.hub.on_event(text(12, ack(summaries[1].stream_id, 1, "submitted")), 10);
+  send(11, 9);
+  check(selected.size() == 3 && selected.back().connection == 2 && selected.back().frame == 9 &&
+            selected.back().seq == 2, "only the credited viewer gets the newest picture");
+  rig.hub.on_event(text(11, resync(summaries[0].stream_id, 1)), 11);
+  send(12, 7);
+  check(selected.size() == 3 && rig.transport.of(Sent::Binary).size() == 5,
+        "resync cannot reuse a frame or consume credit on a stale target");
+  send(13, 10);
+  check(selected.size() == 4 && selected.back().connection == 1 && selected.back().frame == 10 &&
+            selected.back().seq == 2 &&
+            has(meta_at(rig.transport.of(Sent::Binary).back().bytes, 0), "\"encoding\":\"full\""),
+        "resync sends a fresh full transaction");
+  rig.hub.on_event(text(11, ack(summaries[0].stream_id, 2, "submitted")), 13);
+  rig.transport.refuse_binary = true;
+  send(14, 11);
+  check(selected.size() == 4, "a refused transport enqueue cannot publish a selection");
+
+  Rig legacy;
+  legacy.hub.on_event(opened(11), 6);
+  legacy.hub.on_event(text(11, kHelloSubmitted), 6);
+  legacy.hub.on_frame(14, 14 * 16000000, &ready.snapshot, 1, 1000);
+  legacy.hub.sync();
+  const auto ordinary = legacy.transport.of(Sent::Binary);
+  check(ordinary.size() == 2 && has(meta_at(ordinary[1].bytes, 0), "\"frame\":14,"),
+        "ordinary arms retain delivery callback numbering");
 }
 
 void test_credit_stages() {
@@ -5960,6 +6057,7 @@ int main(int argc, char **argv) {
   test_null_hello_fields();
   test_hello_and_first_transaction();
   test_viewer_count();
+  test_capture_frames();
   test_credit_stages();
   test_resync();
   test_message_too_large();

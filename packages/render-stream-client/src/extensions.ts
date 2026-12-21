@@ -245,6 +245,8 @@ export interface RenderStreamExtension {
     metaKeys?: readonly string[];
   };
   onSession?(s: ExtensionSession): void;
+  /** A lost transaction broke identity continuity. No new picture was applied. */
+  onResync?(): void;
   /** At receipt, before the transaction it precedes applies. */
   onItemMeta?(batch: ItemMetaBatch): void;
   /** At apply. */
@@ -1106,6 +1108,10 @@ export class ExtensionHost {
       pickOrder: (order) => this.pickOrder(order),
     };
     for (const e of this.exts) this.call(() => e.onSession?.(s));
+  }
+
+  resync(): void {
+    for (const e of this.exts) this.call(() => e.onResync?.());
   }
 
   /** A transaction arrived (before it applies): a session with no full record was refused. */

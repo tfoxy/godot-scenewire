@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { constants, zstdCompressSync } from "node:zlib";
 import { chromium } from "@playwright/test";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
@@ -16,7 +17,11 @@ const root = fileURLToPath(new URL("../../..", import.meta.url));
 const enabled = process.env.GSW_STREAM_CLEAR_PIXEL === "1";
 
 /** A resource-free rectangle over the unchanged golden session's host clear colour. */
-async function recording(live = false, clip = false): Promise<string> {
+async function recording(
+  live = false,
+  clip = false,
+  movement?: { sequence: number; frame: number; reparent: boolean },
+): Promise<string> {
   const dir = join(root, "render-stream/protocol/golden-24");
   const original = await readFile(join(dir, "draw-full.rs24"));
   const decoded = JSON.parse(
@@ -74,6 +79,39 @@ async function recording(live = false, clip = false): Promise<string> {
       2,
       ...floats.item_f32!,
     ];
+  }
+  if (movement) {
+    tx.seq = movement.sequence;
+    tx.frame = movement.frame;
+    const parent = tx.items[0];
+    const child = structuredClone(parent);
+    parent.children = movement.reparent ? [] : [2];
+    if (movement.reparent) tx.canvases[0].items.push(2);
+    else child.parent = { kind: "item", id: 1 };
+    child.id = 2;
+    child.draw_index = 1;
+    child.commands[0].f = 8;
+    tx.items.push(child);
+    const control = [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 30, 40];
+    parent.custom_rect = true;
+    child.custom_rect = true;
+    // The child's local transform composes with the parent's (20,30).
+    floats.item_f32 = [
+      1,
+      0,
+      0,
+      1,
+      20,
+      30,
+      ...control,
+      0,
+      1,
+      -1,
+      0,
+      ...(movement.reparent ? [80, 20] : [60, -10]),
+      ...control,
+    ];
+    floats.cmd_f32 = [0, 0, 30, 40, 1, 0, 0, 1, 0, 0, 30, 40, 0, 1, 0, 1];
   }
   const blocks = tx.blocks.map((b: { name: string; count: number }) => {
     const values = floats[b.name] ?? [];
@@ -280,6 +318,115 @@ it.skipIf(!enabled)(
       expect(widened.horizontalBand[3]).toBeGreaterThan(0);
       expect(widened.verticalBand).toEqual([0, 0, 0, 0]);
       expect(widened.glError).toBe(0);
+      const trace = JSON.parse(
+        await readFile(
+          join(root, "render-stream/rs-core/tests/data/movement-replay.json"),
+          "utf8",
+        ),
+      );
+      const { frame, sequence, objects } = trace.fixture;
+      const metadata = Buffer.from(
+        JSON.stringify({
+          type: "item_meta",
+          form: "full",
+          grant: {
+            fields: ["instance_id", "mouse_filter"],
+            groups: [],
+            meta_keys: [],
+          },
+          strings_from: 0,
+          strings: [],
+          items: objects.map((o: { instanceId: string }, i: number) => [
+            i + 1,
+            o.instanceId,
+            0,
+          ]),
+          blocks: [],
+        }),
+      );
+      const record = Buffer.alloc(metadata.length + 12);
+      record.writeUInt32LE(metadata.length + 8, 0);
+      record.writeUInt32LE(metadata.length, 4);
+      metadata.copy(record, 8);
+      // A live coded connection lets the receiver exercise a real missing-base
+      // resync while the host deliberately withholds its next full picture.
+      const encode = (body: Buffer) =>
+        zstdCompressSync(body, {
+          params: { [constants.ZSTD_c_checksumFlag]: 1 },
+        });
+      const source = Buffer.from(
+        await recording(true, false, { frame, sequence, reparent: false }),
+        "base64",
+      );
+      const second = Buffer.from(
+        await recording(true, false, {
+          frame: frame + 1,
+          sequence: sequence + 1,
+          reparent: true,
+        }),
+        "base64",
+      );
+      const end = (buf: Buffer) => 12 + buf.readUInt32LE(8);
+      const tx = (data: Buffer, seq: number, base = 0) => {
+        const envelope = Buffer.alloc(24);
+        envelope.writeUInt32LE(0x184d2a5b, 0);
+        envelope.writeUInt32LE(16, 4);
+        envelope.writeBigUInt64LE(BigInt(seq), 8);
+        envelope.writeBigUInt64LE(BigInt(base), 16);
+        return Buffer.concat([
+          envelope,
+          encode(data.subarray(end(data))),
+        ]).toString("base64");
+      };
+      const result = await page.evaluate(
+        (input) => window.productionMovementProbe(input),
+        {
+          session: encode(source.subarray(0, end(source))).toString("base64"),
+          identity: encode(record).toString("base64"),
+          trace,
+          initial: tx(source, sequence),
+          reparent: tx(second, sequence + 1),
+          missingBase: tx(second, sequence + 3, sequence + 2),
+        },
+      );
+      expect(result.request).toEqual(["instance_id", "mouse_filter"]);
+      expect(result.hits).toHaveLength(4);
+      for (const [i, item] of objects.entries()) {
+        expect(result.poses[i]).toMatchObject({
+          instanceId: item.instanceId,
+          pose: item.pose,
+        });
+      }
+      for (const [i, t] of trace.transforms.entries()) {
+        expect(result.hits[i], t.name).toMatchObject({
+          handle: t.pick,
+          drawn: t.drawn,
+          local: t.local,
+          mapped: t.mapped,
+        });
+      }
+      console.log("movement pixels:", JSON.stringify(result));
+      expect(result.original).toEqual([0, 255, 0, 255]);
+      expect(result.before).toEqual([0, 0, 0, 0]);
+      expect(result.vacated).toEqual([0, 0, 0, 0]);
+      expect(result.lifted).toEqual([0, 255, 0, 255]);
+      expect(result.redrawCounts).toEqual([1, 1]);
+      expect(result.pictures).toEqual([
+        { frame, sequence },
+        { frame: frame + 1, sequence: sequence + 1 },
+        null,
+      ]);
+      expect(result.resyncs).toBe(1);
+      expect(result.invalidated).toBe(true);
+      expect(result.liftedAgain).toEqual([0, 255, 0, 255]);
+      expect(result.restored).toEqual([
+        [0, 0, 0, 0],
+        [0, 255, 0, 255],
+      ]);
+      expect(result.rejected).toBe(true);
+      expect(result.reparented).toBe(true);
+      expect(result.cleared).toBe(true);
+      expect(result.submissions).toBe(2);
       console.log(
         "clipOutset pixels:",
         JSON.stringify({ clipped, zero, widened }),

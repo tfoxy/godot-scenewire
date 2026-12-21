@@ -461,6 +461,13 @@ void stream_publish(uint64_t frame) {
   g_stream.static_textures.project(g_stream.shader_policy, snapshot.state,
                                    rs::flipbooks::resolve_static_texture);
   uint64_t snapshot_ns = monotonic_ns() - t0;
+  // Sample the same main-thread state as the picture, before texture workers
+  // can delay its publication. A consumer must only read here.
+  if (g_api_arm.capture_frames && (live_wants || serving) &&
+      g_api->phase() == cap::State::Armed) {
+    cap::gd_capture_emit({"capture_sample", {cap::Value::Object{
+        {"session_id", g_api_arm.session_id}, {"frame", std::int64_t(frame)}}}});
+  }
   if (g_live.hub && g_live.hub->tweens().on()) {
     snapshot.tweens = std::make_shared<const rs::tweens::Frame>(
         g_live.hub->tweens().snapshot(rs::tweens::ticks_usec(),rs::tweens::resolve_node,rs::tweens::resolve_material,
@@ -780,7 +787,10 @@ void arm_now(const char *source) {
   const bool api = std::string(source) == "api";
   const uint64_t start_ns = monotonic_ns();
   g_api_arm.frame = g_state.frames_total;
-  if (!api) g_api->arm_point();
+  if (!api) {
+    g_api->arm_point();
+    g_api_arm.capture_frames = false;
+  }
   if (!g_state.shadow.publish(ShadowVtable::Table::Armed)) {
     log_line("arm: the singleton's vptr is not ours to replace");
     if (api) api_arm_rollback("vtable-replaced");
@@ -828,7 +838,9 @@ namespace {
 void api_arm_point() {
   g_state.api_pending_arm = false;
   g_state.standby = false;
-  rs::settings_install(g_api->arm_point());
+  auto settings = g_api->arm_point();
+  g_api_arm.capture_frames = settings.contains("GRC_CAPTURE_FRAMES");
+  rs::settings_install(std::move(settings));
   arm_now("api");
 }
 

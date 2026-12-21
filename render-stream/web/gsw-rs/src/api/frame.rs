@@ -17,6 +17,13 @@ impl GswRs {
             self.error = "apply before start".into();
             return -1;
         };
+        if let Some(m) = self.movement.as_mut() {
+            m.applied();
+            if let Err(error) = m.install(a) {
+                self.error = error;
+                return -1;
+            }
+        }
         self.payloads.prepare_opacity_maps(v.state());
         // A deferred payload that reached the store since (`defer_payload`) is drawn by this apply.
         a.absorb_deferred(v.state(), &self.payloads);

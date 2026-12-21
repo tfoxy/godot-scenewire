@@ -345,6 +345,10 @@ struct LiveConfig {
   // HC5 sabotage `reorder` (GRC_HC_SABOTAGE=reorder, a test knob, never on the wire): from this
   // frame on, a job sends its transaction before its resource records (0: off).
   std::uint64_t reorder_frame = 0;
+  // Opt in to original capture frame numbers on live transactions. The
+  // main thread reports each successfully queued picture at completion.
+  // Copy the selected identity only, without calling back into the hub.
+  std::function<void(const Session &, std::uint64_t frame, std::uint64_t seq)> capture_selected;
 };
 
 // One connection's transport-level event, as the caller drains it from the server. `t_ns` is

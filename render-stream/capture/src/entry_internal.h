@@ -512,6 +512,7 @@ struct PresentationState {
 namespace cap = rs::capture;
 
 struct ApiArmInfo {
+  bool capture_frames = false;
   std::string session_id, token, root_size;
   int stream_version = 0;
   uint64_t frame = 0;

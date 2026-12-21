@@ -728,3 +728,397 @@ fn the_order_survives_a_coding_resync() {
     assert!(PickOrder::from_code(2).is_err());
     assert_eq!(PickOrder::from_code(1), Ok(PickOrder::Tree));
 }
+
+#[test]
+fn retained_movement_replays_applied_pictures_and_coalesced_identity_breaks() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use serde_json::{json, Value};
+    let trace: Value =
+        serde_json::from_str(include_str!("../../tests/data/movement-replay.json")).unwrap();
+    let mut rows = trace["fixture"]["objects"].clone();
+    let mut scene = state(vec![
+        control(1, in_canvas(CANVAS), 0, at(20., 30.), [30., 40.], true),
+        control(
+            2,
+            in_item(1),
+            1,
+            [0., 1., -1., 0., 60., -10.],
+            [30., 40.],
+            true,
+        ),
+    ]);
+    scene.frame = 7;
+    scene.seq = 1;
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut ids = vec![];
+    for (i, row) in rows.as_array_mut().unwrap().iter_mut().enumerate() {
+        let id = (i + 1) as u32;
+        ids.push(row["instanceId"].clone());
+        meta.rows.insert(
+            id,
+            ItemMetaRow::Node(Box::new([
+                ItemMetaCol::Str(row["instanceId"].as_str().unwrap().into()),
+                ItemMetaCol::Uint(0),
+            ])),
+        );
+        row["root"] = json!(id.to_string());
+        row["itemGeneration"] = json!(1);
+    }
+    let mut m = movement::Movement::default();
+    let observe = |m: &mut movement::Movement, scene: &ResolvedState, meta: &ItemMetaTable| {
+        m.observe_scene(scene, meta, geom::IDENTITY, [640., 360.], u32::MAX);
+    };
+    observe(&mut m, &scene, &meta);
+    assert_eq!(m.picture(), json!({}));
+    m.applied();
+    let ids = Value::Array(ids);
+    let roots = m.roots(&ids);
+    assert_eq!(roots[0]["instanceId"], "9007199254740993");
+    assert!(roots[0].get("pose").is_none());
+    let host = m.poses(&ids);
+    assert_eq!(host[1]["pose"], json!([0., 1., -1., 0., 80., 20.]));
+    assert_eq!(m.poses(&json!([ids[0], "missing"])), json!([host[0]]));
+    assert_eq!(m.poses(&json!([ids[0], ids[0]])), json!([]));
+    assert_eq!(m.poses(&json!(vec!["missing"; 65])), json!([]));
+    assert_eq!(m.roots(&json!([ids[0], "missing"])), json!([roots[0]]));
+    assert_eq!(m.roots(&json!([ids[0], ids[0]])), json!([]));
+    let mut a = applied(&scene, &[(1, STOP), (2, STOP)], Some(PickOrder::Tree));
+    let cases = trace["transforms"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        for row in rows.as_array_mut().unwrap() {
+            let mut drawn = row["pose"].clone();
+            drawn[5] = json!(drawn[5].as_i64().unwrap() + case["offset"][1].as_i64().unwrap());
+            row["drawn"] = drawn;
+            row["raised"] = json!(case["offset"][1] != 0);
+        }
+        assert!(m.replace(7, &rows));
+        assert_eq!(
+            m.poses(&ids),
+            host,
+            "a local redraw must not change host poses"
+        );
+        m.install(&mut a).unwrap();
+        a.refresh_overrides(&scene, &PayloadStore::default());
+        let x = case["drawn"][0].as_f64().unwrap() as f32;
+        let y = case["drawn"][1].as_f64().unwrap() as f32;
+        let hit = m.pick(x, y);
+        assert_eq!(hit["handle"], case["pick"]);
+        assert_eq!(
+            a.pick_tree(&scene, x, y),
+            Some(if case["pick"] == "b" { 2 } else { 1 })
+        );
+        for field in ["local", "mapped"] {
+            for k in 0..2 {
+                assert_eq!(hit[field][k].as_f64(), case[field][k].as_f64());
+            }
+        }
+        let poses: Vec<_> = m.native().collect();
+        assert_eq!(poses[1].1, scene.items[&2].xform);
+        if case["offset"][1] == 0 {
+            assert!(poses.iter().all(|row| row.2.is_none()));
+        } else {
+            assert!(poses[1].2.unwrap() > poses[0].2.unwrap());
+        }
+        assert_eq!(m.picture(), json!({"frame":7,"sequence":1}));
+    }
+    let mut bad = rows.clone();
+    bad[0]["drawn"] = json!([0, 0, 0, 0, 0, 0]);
+    assert!(!m.replace(7, &bad));
+    assert!(!m.replace(8, &rows));
+    assert_eq!(m.pick(45., 18.)["handle"], "b");
+    // Reparent and restore between applies. The currently displayed picture must
+    // still be selectable until apply, then the old generation must fail.
+    let original = scene.items[&2].parent;
+    scene.items.get_mut(&2).unwrap().parent = Some(in_canvas(CANVAS));
+    observe(&mut m, &scene, &meta);
+    assert_eq!(
+        m.poses(&ids),
+        host,
+        "a pending transaction is not displayed"
+    );
+    scene.items.get_mut(&2).unwrap().parent = original;
+    observe(&mut m, &scene, &meta);
+    assert_eq!(m.roots(&ids), roots);
+    m.applied();
+    assert_ne!(
+        m.roots(&ids)[1]["itemGeneration"],
+        roots[1]["itemGeneration"]
+    );
+    assert!(!m.replace(7, &rows));
+    assert_eq!(m.pick(45., 18.), json!({}));
+    let stale = m.roots(&ids);
+    let removed = scene.items.remove(&1).unwrap();
+    observe(&mut m, &scene, &meta);
+    scene.items.insert(1, removed);
+    observe(&mut m, &scene, &meta);
+    m.applied();
+    assert_ne!(
+        m.roots(&ids)[1]["itemGeneration"],
+        stale[1]["itemGeneration"]
+    );
+    meta.rows.insert(2, meta.rows[&1].clone());
+    observe(&mut m, &scene, &meta);
+    m.applied();
+    assert_eq!(m.roots(&ids), json!([]));
+    m.invalidate();
+    assert_eq!(m.picture(), json!({}));
+    assert_eq!(m.poses(&ids), json!([]));
+}
+
+#[test]
+fn movement_requires_visible_input_geometry_and_a_representable_order() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use serde_json::json;
+    let mut parent = node(
+        1,
+        in_canvas(CANVAS),
+        0,
+        geom::IDENTITY,
+        Some([0., 0., 16., 14.]),
+        None,
+    );
+    parent.clip = true;
+    // A Control with disable_visibility_clip keeps its input box, while its
+    // draw scissor comes from the actual content.
+    parent.custom_rect_rect = [0., 0., 90., 90.];
+    let mut root = control(2, in_item(1), 1, geom::IDENTITY, [12., 18.], false);
+    root.custom_rect = false;
+    let mut decoration = node(
+        3,
+        in_item(2),
+        1,
+        geom::IDENTITY,
+        Some([0., 0., 12., 18.]),
+        None,
+    );
+    decoration.z_relative = false;
+    decoration.z_index = -50;
+    let mut s = state(vec![
+        parent,
+        root,
+        decoration,
+        control(4, in_canvas(CANVAS), 2, geom::IDENTITY, [20., 20.], true),
+        control(5, in_canvas(OVER), 0, geom::IDENTITY, [20., 20.], true),
+    ]);
+    s.frame = 1;
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for id in [2, 5] {
+        meta.rows.insert(
+            id,
+            ItemMetaRow::Node(Box::new([
+                ItemMetaCol::Str(id.to_string().into()),
+                ItemMetaCol::Uint(0),
+            ])),
+        );
+    }
+    let mut m = movement::Movement::default();
+    let apply_scene = |m: &mut movement::Movement, scene: &ResolvedState, meta: &ItemMetaTable| {
+        m.observe_scene(scene, meta, geom::IDENTITY, [640., 360.], u32::MAX);
+        m.applied();
+    };
+    apply_scene(&mut m, &s, &meta);
+    let row = json!({"root":"2","instanceId":"2","itemGeneration":1,"handle":"target","generation":1,
+        "order":1,"flags":3,"bounds":[0,0,90,90],"pose":[1,0,0,1,0,0],"drawn":[1,0,0,1,0,0],"raised":true});
+    let rows = json!([row]);
+    assert!(m.replace(1, &rows));
+    assert_eq!(m.pick(11., 13.)["handle"], "target");
+    assert_eq!(
+        m.pick(12., 13.),
+        json!({}),
+        "the grant cannot enlarge the root's hit box"
+    );
+    assert_eq!(
+        m.pick(11., 14.),
+        json!({}),
+        "drawn content clips despite a larger input box"
+    );
+    let native: Vec<_> = m.native().collect();
+    assert_eq!(native[0].2, Some(4096));
+    assert_eq!(
+        native[1].2, Some(4095),
+        "absolute-z decoration stays below its raised root"
+    );
+    let mut a = applied(&s, &[(2, STOP)], Some(PickOrder::Tree));
+    m.install(&mut a).unwrap();
+    assert_eq!(a.movement_order[&3], 4095);
+    let mut mismatch = rows.clone();
+    mismatch[0]["pose"][4] = json!(1);
+    assert!(!m.replace(1, &mismatch));
+    mismatch[0]["pose"][4] = json!(0.001);
+    assert!(m.replace(1, &mismatch));
+    let mut other = row.clone();
+    other["root"] = json!("5");
+    other["instanceId"] = json!("5");
+    other["handle"] = json!("other");
+    assert!(
+        !m.replace(1, &json!([row, other])),
+        "canvas layers cannot be reordered"
+    );
+    assert!(m.replace(1, &rows));
+
+    s.items.get_mut(&1).unwrap().modulate[3] = 0.05;
+    s.items.get_mut(&2).unwrap().modulate[3] = 0.1;
+    apply_scene(&mut m, &s, &meta);
+    assert_eq!(
+        m.pick(11., 13.),
+        json!({}),
+        "combined alpha is below the draw threshold"
+    );
+    s.items.get_mut(&2).unwrap().modulate[3] = 1.;
+    s.items.get_mut(&2).unwrap().xform = at(3., 0.);
+    apply_scene(&mut m, &s, &meta);
+    assert_eq!(
+        m.pick(11., 13.)["handle"],
+        "target",
+        "continuous reflow keeps its grant"
+    );
+    let response = m.request(r#"{"op":"poses","ids":["2"]}"#);
+    let result: serde_json::Value = serde_json::from_str(&response).unwrap();
+    assert_eq!(result[0]["pose"], json!(at(3., 0.)));
+    m.clear();
+    assert_eq!(
+        m.poses(&json!(["2"])),
+        result,
+        "pose queries need no active grant"
+    );
+    let mut reflow = rows.clone();
+    reflow[0]["pose"] = result[0]["pose"].clone();
+    reflow[0]["drawn"] = result[0]["pose"].clone();
+    assert!(m.replace(1, &reflow));
+    s.items.get_mut(&2).unwrap().xform = geom::IDENTITY;
+    s.items.get_mut(&4).unwrap().z_index = 4096;
+    apply_scene(&mut m, &s, &meta);
+    assert!(
+        !m.replace(1, &rows),
+        "there is no z value above the competing sibling"
+    );
+    assert!(m.native().next().is_none());
+    s.items.get_mut(&4).unwrap().z_index = 0;
+    // An inputless visual root can be picked through its input descendant.
+    let mut input = meta.rows.remove(&2).unwrap();
+    if let ItemMetaRow::Node(ref mut columns) = input {
+        columns[1] = ItemMetaCol::Uint(2);
+    }
+    meta.rows.insert(2, input);
+    meta.rows.insert(
+        3,
+        ItemMetaRow::Node(Box::new([ItemMetaCol::Null, ItemMetaCol::Uint(0)])),
+    );
+    apply_scene(&mut m, &s, &meta);
+    assert!(m.replace(1, &rows));
+    assert_eq!(m.pick(11., 13.)["handle"], "target");
+    assert_eq!(
+        m.pick(12., 13.),
+        json!({}),
+        "descendant uses its drawn rectangle"
+    );
+}
+
+#[test]
+fn movement_ordinary_grants_keep_host_stacking_and_pick_order() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use serde_json::json;
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut rows = vec![];
+    for id in [1u32, 2] {
+        meta.rows.insert(
+            id,
+            ItemMetaRow::Node(Box::new([
+                ItemMetaCol::Str(id.to_string().into()),
+                ItemMetaCol::Uint(0),
+            ])),
+        );
+        rows.push(
+            json!({"root":id.to_string(),"instanceId":id.to_string(),"itemGeneration":1,
+            "handle":id.to_string(),"generation":1,"order":3-id,"flags":3,"bounds":[0,0,30,30],
+            "pose":geom::IDENTITY,"drawn":geom::IDENTITY,"raised":false}),
+        );
+    }
+    let mut container = control(10, in_canvas(CANVAS), 0, geom::IDENTITY, [30., 30.], false);
+    container.z_index = 10;
+    let child = control(1, in_item(10), 0, geom::IDENTITY, [30., 30.], true);
+    let mut sibling = control(2, in_canvas(CANVAS), 1, geom::IDENTITY, [30., 30.], true);
+    sibling.z_index = 5;
+    let mut s = state(vec![container, child, sibling]);
+    s.frame = 1;
+    let mut m = movement::Movement::default();
+    let observe = |m: &mut movement::Movement, s: &ResolvedState| {
+        m.observe_scene(s, &meta, geom::IDENTITY, [640., 360.], u32::MAX);
+        m.applied();
+    };
+    observe(&mut m, &s);
+    assert!(m.replace(1, &json!(rows)));
+    let mut a = applied(&s, &[], None);
+    m.install(&mut a).unwrap();
+    a.refresh_overrides(&s, &PayloadStore::default());
+    assert!(a.movement_order.is_empty());
+    assert!(m.native().all(|(_, _, z, _)| z.is_none()));
+    assert_eq!(a.hit_test(1., 1.), Some(1));
+    assert_eq!(
+        m.pick(1., 1.)["handle"],
+        "1",
+        "inherited z 10 is above sibling z 5"
+    );
+    s.items.get_mut(&10).unwrap().z_index = 0;
+    observe(&mut m, &s);
+    assert_eq!(
+        m.pick(1., 1.)["handle"],
+        "2",
+        "next picture updates effective host z"
+    );
+
+    let first = control(1, in_canvas(CANVAS), 0, geom::IDENTITY, [30., 30.], true);
+    let second = control(2, in_canvas(CANVAS), 1, geom::IDENTITY, [30., 30.], true);
+    let overlay = control(3, in_canvas(CANVAS), 2, at(15., 0.), [15., 30.], true);
+    let mut s = state(vec![second, first, overlay]);
+    s.frame = 1;
+    let mut m = movement::Movement::default();
+    observe(&mut m, &s);
+    assert!(m.replace(1, &json!(rows)));
+    let mut a = applied(&s, &[], None);
+    m.install(&mut a).unwrap();
+    a.refresh_overrides(&s, &PayloadStore::default());
+    assert_eq!(a.hit_test(1., 1.), Some(2));
+    assert_eq!(
+        m.pick(1., 1.)["handle"],
+        "2",
+        "host draw order takes priority over grant order"
+    );
+    assert_eq!(
+        a.hit_test(16., 1.),
+        Some(3),
+        "later ordinary overlay remains on top"
+    );
+    rows[0]["raised"] = json!(true);
+    assert!(m.replace(1, &json!(rows)));
+    m.install(&mut a).unwrap();
+    a.refresh_overrides(&s, &PayloadStore::default());
+    assert_eq!(a.movement_order.len(), 1);
+    assert_eq!(a.hit_test(16., 1.), Some(1));
+    assert_eq!(m.pick(16., 1.)["handle"], "1");
+    rows[0]["raised"] = json!(false);
+    assert!(m.replace(1, &json!(rows)));
+    m.install(&mut a).unwrap();
+    a.refresh_overrides(&s, &PayloadStore::default());
+    assert!(a.movement_order.is_empty());
+    assert_eq!(a.hit_test(16., 1.), Some(3));
+}

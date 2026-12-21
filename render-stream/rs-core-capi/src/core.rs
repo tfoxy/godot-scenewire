@@ -69,6 +69,7 @@ pub struct Core {
     /// GUI filters are client-owned; native picking has no drawn-order fallback.
     hit_filters: HashMap<u32, u8>,
     pick_snapshot: PickSnapshotCache,
+    movement: Option<render_stream_core::apply::movement::Movement>,
     pub planner: Planner,
     provided: HashMap<Hash, Vec<u8>>,
     /// G7o3 (D31): payloads verified and checked when they arrived (`stage`, the receiver's fetch
@@ -331,6 +332,9 @@ impl Core {
     /// `{record: {offset, byte_length, sha256, meta_json, blocks}, errors, kind}`.
     pub fn session(&mut self, data: &[u8], offset: usize, version: u8) -> i32 {
         self.validator = None;
+        if let Some(movement) = &mut self.movement {
+            movement.invalidate();
+        }
         if version != wire::LATEST {
             let e = Error::new(
                 "bad-magic",
@@ -370,7 +374,15 @@ impl Core {
             verify_payload_hashes: true,
             early_prune: false,
             no_predict_reset: self.w11_sab.no_predict_reset,
-            item_meta: Default::default(),
+            item_meta: if self.movement.is_some() {
+                use render_stream_core::item_meta::{ItemMetaAsk, ItemMetaRequest, V2_FIELDS};
+                ItemMetaAsk::Asked(ItemMetaRequest {
+                    fields: V2_FIELDS.iter().map(|name| name.to_string()).collect(),
+                    ..Default::default()
+                })
+            } else {
+                Default::default()
+            },
         };
         let mut validator = match Validator::new(record, offset, opts) {
             Ok(v) => v,
@@ -563,6 +575,9 @@ impl Core {
             _ => {}
         }
         if matches!(accepted, Accepted::Transaction) {
+            if let Some(movement) = &mut self.movement {
+                movement.observe(validator.state(), validator.item_meta(), validator.session());
+            }
             for id in &validator.delta().items_removed {
                 self.hit_filters.remove(id);
             }
@@ -824,6 +839,11 @@ impl Core {
     /// W11d (rs-core `Validator::transport_skip`): the live coding skipped transactions (a
     /// `coding` resync); the next must be the full transaction the resync forces.
     pub fn transport_skip(&mut self) {
+        self.ops.clear();
+        if let Some(movement) = &mut self.movement {
+            movement.invalidate();
+            self.planner.redraw_movement(movement, &mut self.ops);
+        }
         if let Some(v) = self.validator.as_mut() {
             v.transport_skip();
         }
@@ -1048,6 +1068,12 @@ impl Core {
         let r = self
             .planner
             .apply(v.state(), &payloads, &mut self.ops, &mut self.vt);
+        if r.is_ok() {
+            if let Some(movement) = &mut self.movement {
+                movement.applied();
+                self.planner.redraw_movement(movement, &mut self.ops);
+            }
+        }
         self.particle_emits.clear();
         self.provided.clear();
         self.library.clear();
@@ -1179,9 +1205,8 @@ impl render_stream_core::apply::overrides::PickSource for Core {
     fn display_local_xform(&self, _id: u32, item: &render_stream_core::state::Item) -> [f32; 6] {
         item.xform
     }
-    // Extension overrides can be supplied here when the native client supports them.
-    fn override_of(&self, _id: u32) -> Option<render_stream_core::apply::overrides::Override> {
-        None
+    fn override_of(&self, id: u32) -> Option<render_stream_core::apply::overrides::Override> {
+        self.movement.as_ref()?.override_of(id)
     }
     fn drawn_rect(&self, _id: u32) -> Option<[f32; 4]> {
         None
@@ -1193,11 +1218,30 @@ impl render_stream_core::apply::overrides::PickSource for Core {
             .map_or([1., 0., 0., 1., 0., 0.], |v| v.session().host_final_xform)
     }
     fn has_overrides(&self) -> bool {
-        false
+        self.movement.as_ref().is_some_and(|m| m.native().next().is_some())
     }
 }
 
 impl Core {
+    /// Returns true only when the native adapter has local drawing operations to execute.
+    pub fn movement_request(&mut self, request: &str) -> bool {
+        self.ops.clear();
+        if request == "enable" && self.validator.is_none() {
+            self.movement.get_or_insert_with(Default::default);
+            self.text = b"true".to_vec();
+            return false;
+        }
+        let Some(movement) = self.movement.as_mut() else {
+            self.text = b"false".to_vec();
+            return false;
+        };
+        self.text = movement.request(request).into_bytes();
+        if self.text == b"true" {
+            self.planner.redraw_movement(movement, &mut self.ops);
+        }
+        !self.ops.words.is_empty()
+    }
+
     pub fn set_hit_filters(&mut self, ids: &[u32], filters: &[u8]) -> Result<(), String> {
         render_stream_core::apply::overrides::check_hit_filters(ids, filters)?;
         self.hit_filters.clear();

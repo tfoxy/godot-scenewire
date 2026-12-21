@@ -142,6 +142,8 @@ int32_t rsc_check_fetch(RsCore *h, const uint8_t *hash, size_t hlen);
 void rsc_transport_skip(RsCore *h);
 // Evidence; text: GSW's `dynamic_sha256` digest (hex) of the dynamic bodies held.
 void rsc_dynamic_sha256(RsCore *h);
+// One movement request. A positive result means execute the local op buffer.
+int32_t rsc_movement(RsCore *h, const uint8_t *data, size_t len);
 // Input echo: one JSON operation on the stream's matcher; text: the JSON answer. 1 ok, 0 error.
 int32_t rsc_input_echo(RsCore *h, const uint8_t *data, size_t len);
 
