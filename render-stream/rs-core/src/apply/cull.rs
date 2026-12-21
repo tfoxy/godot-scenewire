@@ -238,6 +238,7 @@ impl Applier {
             skip,
             ..
         } = eff;
+        let skip = skip || self.withheld_fills.contains(id);
         let canvas = cv.id;
         // CG3 (renderer_canvas_cull.cpp:458-478): an item with a canvas group and commands (or
         // `fit_empty`) culls every child, behind or not, before it attaches, and its range is

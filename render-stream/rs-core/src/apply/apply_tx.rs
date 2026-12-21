@@ -802,6 +802,19 @@ impl Applier {
         if self.census_text {
             self.force_walk = true;
         }
+        // A move or a same-shape content edit normally reuses the attachment list.
+        // Rebuild it when a plain fallback starts or stops covering the viewport.
+        if payloads.parameters_only && self.surface.is_none() {
+            let vp = self.viewport;
+            let changed = self.withheld_fills.update(
+                state,
+                self.first || reconcile || delta.full,
+                delta.items_upserted.iter().chain(&delta.items_removed).copied(),
+                [vp.width, vp.height],
+                vp.global_xform,
+            );
+            self.force_walk |= !changed.is_empty();
+        }
         if std::mem::take(&mut self.force_walk) {
             why |= Why::CANVAS;
         }

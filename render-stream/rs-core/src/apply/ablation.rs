@@ -453,6 +453,7 @@ impl Projection {
         out.unsupported.clone_from(&state.unsupported);
         out.unknown_items.clone_from(&state.unknown_items);
         out.shader_time = state.shader_time;
+        out.withheld_shaders.clone_from(&state.withheld_shaders);
         out.default_texture_filter = state.default_texture_filter;
         out.default_texture_repeat = state.default_texture_repeat;
         sync_delta_table(

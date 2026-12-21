@@ -35,6 +35,101 @@ fn material(path: &[&Item]) -> Option<Id> {
     owner
 }
 
+/// Parameters-only playback cannot reconstruct the output of a withheld full-screen
+/// effect. Keep its item and children, but omit the opaque input quad's plain fallback.
+/// Index local candidates by item delta. Recheck their chains even on resource-only
+/// updates because the effective shader, transform or opacity can change independently.
+#[derive(Default)]
+pub struct WithheldFills {
+    initialized: bool,
+    candidates: HashSet<Id>,
+    omitted: HashSet<Id>,
+}
+
+impl WithheldFills {
+    pub fn contains(&self, id: Id) -> bool {
+        self.omitted.contains(&id)
+    }
+
+    /// Return only ids whose retained draw decisions changed.
+    pub fn update(
+        &mut self,
+        st: &ResolvedState,
+        full: bool,
+        touched: impl Iterator<Item = Id>,
+        size: [u32; 2],
+        global: Xform,
+    ) -> Vec<Id> {
+        let candidate = |it: &Item| {
+            (it.material.is_some() || it.use_parent_material)
+                && matches!(it.commands.list.as_slice(),
+                    [Command::Rect { aa: false, color, .. }] if color[3] == 1.0)
+        };
+        if full || !self.initialized {
+            self.candidates.clear();
+            self.candidates.extend(st.items.values().filter(|it| candidate(it)).map(|it| it.id));
+            self.initialized = true;
+        } else {
+            for id in touched {
+                if st.items.get(&id).is_some_and(candidate) {
+                    self.candidates.insert(id);
+                } else {
+                    self.candidates.remove(&id);
+                }
+            }
+        }
+        let mut changed = Vec::new();
+        self.omitted.retain(|id| {
+            let keep = self.candidates.contains(id);
+            if !keep { changed.push(*id); }
+            keep
+        });
+        for &id in &self.candidates {
+            let omit = withheld_fill(st, id, size, global);
+            let flipped = if omit { self.omitted.insert(id) } else { self.omitted.remove(&id) };
+            if flipped {
+                changed.push(id);
+            }
+        }
+        changed
+    }
+}
+
+fn withheld_fill(st: &ResolvedState, id: Id, [w, h]: [u32; 2], global: Xform) -> bool {
+    use crate::state::ShaderMode;
+    let Some((canvas, path)) = chain(st, id) else { return false };
+    let Some(mat) = material(&path).and_then(|mid| st.materials.get(&mid)) else { return false };
+    let Some(shader) = mat.shader.and_then(|sid| st.shaders.get(&sid)) else { return false };
+    if mat.status != EntryStatus::Ok || shader.status != EntryStatus::Ok
+        || shader.mode != Some(ShaderMode::CanvasItem) || shader.builtin.is_some()
+        || !(shader.source == Some(ShaderSource::Withheld)
+            || (shader.source.is_none() && st.withheld_shaders.contains(&shader.id)))
+        || !canvas.attached || canvas.modulate[3] != 1.0 || w == 0 || h == 0
+    {
+        return false;
+    }
+    let it = path[path.len() - 1];
+    let [Command::Rect { rect, .. }] = it.commands.list.as_slice() else { return false };
+    if it.self_modulate[3] != 1.0 || rect[2] <= 0.0 || rect[3] <= 0.0 {
+        return false;
+    }
+    let mut xf = geom::mul(&global, &canvas.xform);
+    for node in path {
+        if node.clip || node.canvas_group.is_some() || node.modulate[3] != 1.0 {
+            return false;
+        }
+        if !it.use_identity_transform {
+            xf = geom::mul(&xf, &node.xform);
+        }
+    }
+    // A rotated or sheared bounding box can cover the target while missing corners.
+    if xf[1] != 0.0 || xf[2] != 0.0 || !xf.iter().all(|v| v.is_finite()) {
+        return false;
+    }
+    let [x, y, width, height] = geom::xform_rect(&xf, rect);
+    x <= 0.0 && y <= 0.0 && x + width >= w as f32 && y + height >= h as f32
+}
+
 fn cover_context<'a>(st: &'a ResolvedState, id: Id, viewport: [i32; 4], cull_mask: u32)
     -> Option<(&'a Canvas, Vec<&'a Item>, [f32; 6], [f32; 4], MaterialEff)>
 {

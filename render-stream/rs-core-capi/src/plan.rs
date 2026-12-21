@@ -856,6 +856,7 @@ pub struct Planner {
     pub sab: Sabotage,
     pub skip_readers: Option<Box<crate::skip_readers::SkipReaders>>,
     pub skip_viewport: [i32; 4],
+    withheld_fills: render_stream_core::apply::occlusion::WithheldFills,
     pub skip_cull_mask: u32,
     pub ablation: Option<crate::ablation::NativeAblation>,
     pub ablation_error: Option<String>,

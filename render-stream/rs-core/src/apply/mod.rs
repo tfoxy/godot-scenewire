@@ -1059,6 +1059,7 @@ pub struct Applier {
     programs_epoch: u64,
     /// A surface applier's rows changed: the next apply walks.
     force_walk: bool,
+    withheld_fills: occlusion::WithheldFills,
     /// A payload reached the store after an apply that went without it (deferred, restored): the
     /// next apply rebuilds every surface applier (they keep no deferred set of their own).
     surfaces_rebuild: bool,
@@ -1230,6 +1231,7 @@ impl Applier {
             surface_aliases: IdMap::default(),
             programs_epoch: 0,
             force_walk: false,
+            withheld_fills: Default::default(),
             surfaces_rebuild: false,
         }
     }

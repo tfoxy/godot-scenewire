@@ -257,7 +257,7 @@ impl Planner {
         }
 
         // P3-ST: a refused screen reader draws nothing (drawn plain it would cover what it reads).
-        let screen_skip = self.refused_screen_reader(st, id);
+        let screen_skip = self.refused_screen_reader(st, id) || self.withheld_fills.contains(id);
         let skip_changed = screen_skip != self.items[&id].screen_skip;
         self.items.get_mut(&id).unwrap().screen_skip = screen_skip;
         let me_version = self.items[&id].content_version;
@@ -669,6 +669,7 @@ impl Planner {
     pub fn dispose(&mut self, ops: &mut OpBuf) -> i64 {
         let mut n = 0i64;
         let ops_before = ops.rs_calls;
+        self.withheld_fills = Default::default();
         let items = std::mem::take(&mut self.items);
         for m in items.values() {
             ops.op(Op::FreeRid, 1);

@@ -548,3 +548,34 @@ fn inherited_reader_is_discovered_when_a_rejected_ancestor_changes() {
     apply(&mut p, &st, &[5]);
     assert!(p.items[&10].visible);
 }
+
+#[test]
+fn parameters_only_replays_inherited_fill_when_coverage_or_shader_changes() {
+    let mut st = scene();
+    let shader = st.shaders.get_mut(&1).unwrap();
+    shader.uses.clear();
+    shader.source = Some(ShaderSource::Withheld);
+    let parent = st.items.get_mut(&10).unwrap();
+    parent.children.push(20);
+    parent.commands = Commands::default();
+    st.canvases.get_mut(&1).unwrap().items.retain(|id| *id != 20);
+    let child = st.items.get_mut(&20).unwrap();
+    child.parent = Some(Parent { kind: ParentKind::Item, id: 10 });
+    child.use_parent_material = true;
+    let mut p = planner(false);
+    p.parameters_only = true;
+    let first = apply(&mut p, &st, &[]);
+    let rid = RidRef::Item(p.items[&20].handle).word();
+    let has = |ops: &OpBuf, op: Op| ops.words.windows(2).any(|w| w == [op as u32, rid]);
+    assert!(!has(&first, Op::AddRect));
+    assert!(p.items[&20].screen_skip);
+    st.items.get_mut(&10).unwrap().xform[4] = 1.0;
+    assert!(has(&apply(&mut p, &st, &[10]), Op::AddRect));
+    st.items.get_mut(&10).unwrap().xform[4] = 0.0;
+    let cleared = apply(&mut p, &st, &[10]);
+    assert!(has(&cleared, Op::ItemClear));
+    assert!(!has(&cleared, Op::AddRect));
+    st.materials.get_mut(&1).unwrap().shader = None;
+    p.touched.materials.insert(1);
+    assert!(has(&apply(&mut p, &st, &[]), Op::AddRect));
+}

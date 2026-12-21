@@ -445,3 +445,85 @@ fn recording_claims_and_order_match_the_full_walk() {
     assert_eq!(checked, seqs.len(), "every requested seq was reached");
     eprintln!("occlusion-model: ran {checked} seqs of {path}: {items} items checked, {claims} claims, {pairs} pairs; {inline} inline resources, {} missing store payloads", missing.len());
 }
+
+fn withheld_scene() -> ResolvedState {
+    let mut st = state();
+    builtin(&mut st, BlendMode::Mix, LightMode::Normal);
+    st.shaders.get_mut(&2).unwrap().builtin = None;
+    st.withheld_shaders.insert(2);
+    let parent = st.items.get_mut(&10).unwrap();
+    parent.material = Some(3);
+    parent.xform[4] = -8.0;
+    parent.commands.list = vec![Command::Rect {
+        aa: false, rect: [0.0, 0.0, 80.0, 32.0], color: WHITE,
+    }];
+    let child = st.items.get_mut(&20).unwrap();
+    child.material = None;
+    child.use_parent_material = true;
+    st
+}
+
+#[test]
+fn parameters_only_omits_withheld_fill_but_keeps_child_and_rechecks_moves() {
+    let mut st = withheld_scene();
+    let vp = Viewport { width: 64, height: 32, clear: WHITE,
+        global_xform: geom::IDENTITY, cull_mask: u32::MAX, format: Format::Rgba8 };
+    let mut store = PayloadStore::default();
+    let full = TxDelta { full: true, ..TxDelta::default() };
+    let mut legacy = Applier::new(vp);
+    legacy.cover_walk = false;
+    legacy.apply(&st, &full, &store);
+    assert_eq!(legacy.paint_order().len(), 3);
+
+    store.disable_shader_source();
+    let mut a = Applier::new(vp);
+    a.cover_walk = false;
+    a.apply(&st, &full, &store);
+    let ids = |a: &Applier| a.paint_order().into_iter().map(|v| v.0).collect::<Vec<_>>();
+    assert_eq!(ids(&a), [20, 30]);
+    let moved = TxDelta { items_upserted: vec![10], ..TxDelta::default() };
+    st.items.get_mut(&10).unwrap().xform[4] = 1.0;
+    a.apply(&st, &moved, &store);
+    assert_eq!(ids(&a), [10, 20, 30]);
+    st.items.get_mut(&10).unwrap().xform[4] = -8.0;
+    a.apply(&st, &moved, &store);
+    assert_eq!(ids(&a), [20, 30]);
+    st.withheld_shaders.clear();
+    a.apply(&st, &TxDelta { shaders_upserted: vec![2], ..TxDelta::default() }, &store);
+    assert_eq!(ids(&a), [10, 20, 30]);
+}
+
+#[test]
+fn parameters_only_preserves_unproven_and_non_custom_fills() {
+    let omitted = |st: &ResolvedState| {
+        let mut fills = occlusion::WithheldFills::default();
+        fills.update(st, true, std::iter::empty(), [64, 32], geom::IDENTITY);
+        fills.contains(10)
+    };
+    let mut st = withheld_scene();
+    assert!(omitted(&st));
+    st.items.get_mut(&10).unwrap().material = None;
+    assert!(!omitted(&st));
+    builtin(&mut st, BlendMode::Mix, LightMode::Normal);
+    st.items.get_mut(&10).unwrap().material = Some(3);
+    assert!(!omitted(&st));
+    let mut st = withheld_scene();
+    st.canvases.get_mut(&1).unwrap().modulate[3] = 0.5;
+    assert!(!omitted(&st));
+    st.canvases.get_mut(&1).unwrap().modulate = WHITE;
+    st.items.get_mut(&10).unwrap().xform[2] = 1.0;
+    assert!(!omitted(&st));
+    let mut st = withheld_scene();
+    let rect = [0.0, 0.0, 80.0, 32.0];
+    for cmd in [
+        Command::Rect { aa: false, rect, color: [1.0, 1.0, 1.0, 0.9] },
+        Command::TextureRect { tex: Some(5), tile: false, transpose: false, rect, modulate: WHITE },
+    ] {
+        st.items.get_mut(&10).unwrap().commands.list = vec![cmd];
+        assert!(!omitted(&st));
+    }
+    let mut st = withheld_scene();
+    st.items.get_mut(&10).unwrap().commands.list.push(
+        Command::Rect { aa: false, rect, color: WHITE });
+    assert!(!omitted(&st));
+}

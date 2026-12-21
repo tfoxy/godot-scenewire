@@ -162,6 +162,8 @@ pub struct ResolvedState {
     pub textures: IdTable<Texture>,
     pub meshes: IdTable<Mesh>,
     pub shaders: IdTable<Shader>,
+    /// Playback-only provenance after parameters-only acceptance strips source and hash.
+    pub(crate) withheld_shaders: std::collections::BTreeSet<Id>,
     pub materials: IdTable<Material>,
     /// /11: empty below /11.
     pub multimeshes: IdTable<Multimesh>,
@@ -190,6 +192,7 @@ impl ResolvedState {
             textures: IdTable::new(),
             meshes: IdTable::new(),
             shaders: IdTable::new(),
+            withheld_shaders: Default::default(),
             materials: IdTable::new(),
             multimeshes: IdTable::new(),
             particles: IdTable::new(),

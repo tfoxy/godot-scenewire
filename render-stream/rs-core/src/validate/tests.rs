@@ -156,6 +156,10 @@ fn parameters_only_keeps_wire_validation_and_materials_across_patches() {
             assert_eq!(local.state().materials, original.state().materials);
             for (&id, s) in original.state().shaders.iter() {
                 let mut expected = s.clone();
+                assert_eq!(
+                    local.state().withheld_shaders.contains(&id),
+                    s.source == Some(ShaderSource::Withheld),
+                );
                 expected.source = None;
                 expected.hash = None;
                 expected.payload_bytes = 0;

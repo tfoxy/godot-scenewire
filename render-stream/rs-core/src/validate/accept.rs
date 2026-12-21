@@ -22,14 +22,21 @@ impl Validator {
         if matches!(result, Ok(Accepted::Transaction)) {
             if self.delta.full {
                 playback.clear();
+                self.state.withheld_shaders.clear();
             }
             for id in &self.delta.shaders_removed {
                 playback.remove(id);
+                self.state.withheld_shaders.remove(id);
             }
             for &id in &self.delta.shaders_upserted {
                 let mut shader = self.state.shaders[&id].clone();
                 // No source or lookup key, even for a warm hash, a local library,
                 // an animated canvas builtin or a particle switch declaration.
+                if shader.source == Some(ShaderSource::Withheld) {
+                    self.state.withheld_shaders.insert(id);
+                } else {
+                    self.state.withheld_shaders.remove(&id);
+                }
                 shader.source = None;
                 shader.hash = None;
                 shader.payload_bytes = 0;

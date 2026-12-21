@@ -986,6 +986,17 @@ impl Planner {
                 self.skip_viewport, self.skip_cull_mask);
             visit.extend(skip.changed.iter().copied().filter(|id| st.items.contains_key(id)));
         }
+        if self.parameters_only {
+            let [_, _, w, h] = self.skip_viewport;
+            let changed = self.withheld_fills.update(
+                st,
+                self.full_scan,
+                touched.items.iter().copied(),
+                [w.max(0) as u32, h.max(0) as u32],
+                render_stream_core::apply::geom::IDENTITY,
+            );
+            visit.extend(changed.into_iter().filter(|id| st.items.contains_key(id)));
+        }
         for id in visit {
             self.apply_item(
                 st,
