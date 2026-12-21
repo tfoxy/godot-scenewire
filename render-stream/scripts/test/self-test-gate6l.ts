@@ -23,6 +23,8 @@ import type { HookLine } from "../lib/gate2b-checks";
 import {
   type ConnTimeline,
   type G2cHost,
+  meshTableHashes,
+  okMeshHashes,
   pinsReport,
 } from "../lib/gate2c-checks";
 import { connTimelinesAtCallback } from "../lib/gate5f-checks";
@@ -46,7 +48,11 @@ import {
   windowsWithoutCandidate,
   wireSends,
 } from "../lib/gate6l-checks";
-import type { ResolvedTransaction } from "../lib/render-stream-2";
+import type {
+  ResolvedMesh,
+  ResolvedMeshSurface,
+  ResolvedTransaction,
+} from "../lib/render-stream-2";
 
 export interface SelfTestHooks {
   assert: (name: string, ok: boolean, detail?: string) => void;
@@ -791,6 +797,113 @@ export function selfTestG6l(e: Gate6Expected, h: SelfTestHooks): void {
       "pinsReport: a pin with no viewer is reported (SWO)",
       pinnedUnviewed.unviewed.some((m) => m.startsWith("frame 5: pin")),
       JSON.stringify(pinnedUnviewed.unviewed),
+    );
+  }
+
+  // 8. A viewer can hold dynamic mesh bodies alongside static store payloads.
+  {
+    const staticHash = "ab".repeat(32);
+    const staticSurface: ResolvedMeshSurface = {
+      hash: staticHash,
+      body_sha256: null,
+      payload_bytes: 64,
+      primitive: "triangles",
+      format: 0,
+      vertex_count: 3,
+      index_count: 0,
+    };
+    const staticMesh: ResolvedMesh = {
+      id: 1,
+      origin: "created",
+      status: "ok",
+      reason: null,
+      version: 1,
+      custom_aabb: [0, 0, 0, 0, 0, 0],
+      surfaces: [staticSurface],
+    };
+    const dynamicMesh: ResolvedMesh = {
+      ...staticMesh,
+      id: 2,
+      surfaces: [
+        {
+          ...staticSurface,
+          // The frozen decoder types hash as string, including for runtime nulls.
+          hash: null as unknown as string,
+          body_sha256: "cd".repeat(32),
+          payload_bytes: 36,
+        },
+      ],
+    };
+    const tx = (
+      frame: number,
+      meshes: ResolvedMesh[],
+    ): ResolvedTransaction => ({
+      seq: frame,
+      frame,
+      encoding: "full",
+      state: {
+        status: "ok",
+        failures: [],
+        unsupported: [],
+        default_texture_filter: "nearest",
+        default_texture_repeat: "disabled",
+        canvases: [],
+        items: [],
+        textures: [],
+        meshes,
+      },
+    });
+    const base = tx(1, [staticMesh, dynamicMesh]);
+    const full = [base, tx(2, [])];
+    const conns: ConnTimeline[] = [
+      { n: 1, sends: [base], closed: null, hello: 1 },
+    ];
+    const pin = {
+      frame: 1,
+      op: "pin",
+      hash: staticHash,
+      payload_bytes: staticSurface.payload_bytes,
+    } as HookLine;
+    const retained = pinsReport([pin], full, conns, 1000, okMeshHashes);
+    assert(
+      "pinsReport: only the static payload counts while the viewer holds both meshes",
+      retained.frames_compared === 2 &&
+        retained.retained_max === 1 &&
+        retained.retained_bytes_max === staticSurface.payload_bytes &&
+        retained.missing.length === 0 &&
+        retained.late.length === 0,
+      JSON.stringify(retained),
+    );
+    const missing = pinsReport(
+      [pin, { ...pin, frame: 2, op: "retire" }],
+      full,
+      conns,
+      1000,
+      okMeshHashes,
+    );
+    assert(
+      "pinsReport: a missing static payload still identifies the frame and hash",
+      missing.missing.length === 1 &&
+        missing.missing[0] ===
+          `frame 2: ${staticHash.slice(0, 12)} must be servable`,
+      JSON.stringify(missing.missing),
+    );
+    for (const hashesOf of [okMeshHashes, meshTableHashes]) {
+      const hashes = hashesOf(base);
+      assert(
+        `${hashesOf.name}: only the static hash counts when a dynamic body is held`,
+        hashes.size === 1 && hashes.has(staticHash),
+        JSON.stringify([...hashes]),
+      );
+    }
+    // Synthetic non-ok entry with a hash isolates the selectors' status rules.
+    const unsupported = tx(1, [
+      { ...staticMesh, status: "unsupported", reason: "mesh-format" },
+    ]);
+    assert(
+      "meshTableHashes includes hashes on non-ok entries and okMeshHashes excludes them",
+      meshTableHashes(unsupported).has(staticHash) &&
+        okMeshHashes(unsupported).size === 0,
     );
   }
 }

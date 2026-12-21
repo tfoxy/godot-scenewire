@@ -68,8 +68,11 @@ import {
   textureIdsByName,
   textureLogDivergence,
 } from "./gate2b-checks";
-import type { ResolvedTransaction } from "./render-stream-2";
-import { statesEqual } from "./render-stream-2";
+import {
+  type ResolvedTransaction,
+  statesEqual,
+  surfaceIsDynamic,
+} from "./render-stream-2";
 
 // ---------------------------------------------------------------------------------------------
 // The live timeline and the legs
@@ -451,21 +454,21 @@ export function tableHashes(t: ResolvedTransaction): Set<string> {
   return out;
 }
 
-/** G5f: the `ok` mesh surface hashes of a resolved state (every surface of every mesh the table
- * resolves `ok`, which is exactly what the store must keep servable -- the mesh
- * table has no single per-mesh hash, since a mesh may hold several surfaces). */
+/** The static surface hashes of `ok` meshes are the mesh payloads the store must keep servable.
+ * Dynamic surfaces carry their bodies in the stream and have null hashes. */
 export function okMeshHashes(t: ResolvedTransaction | undefined): Set<string> {
   const out = new Set<string>();
   for (const m of t?.state.meshes ?? [])
-    if (m.status === "ok") for (const s of m.surfaces) out.add(s.hash);
+    if (m.status === "ok")
+      for (const s of m.surfaces) if (!surfaceIsDynamic(s)) out.add(s.hash);
   return out;
 }
 
-/** G5f: every surface hash a transaction's mesh table names (any status), for gets-advertised. */
+/** Every static surface hash the mesh table names (any status), for gets-advertised. */
 export function meshTableHashes(t: ResolvedTransaction): Set<string> {
   const out = new Set<string>();
   for (const m of t.state.meshes ?? [])
-    for (const s of m.surfaces) out.add(s.hash);
+    for (const s of m.surfaces) if (!surfaceIsDynamic(s)) out.add(s.hash);
   return out;
 }
 
@@ -594,7 +597,7 @@ export interface PinsReport {
  * each frame callback with what D7 says it must be: the full recording's state at that frame
  * (the mirror's payloads) united with every open connection's base (its last tapped transaction).
  * Pure. `hashesOf` extracts the resource kind's servable hashes from a resolved transaction
- * (default: image textures); G5f passes `okMeshHashes` for GRM1 mesh surfaces.
+ * (default: image textures); mesh checks use `okMeshHashes` for stored GRM1 surfaces.
  *
  * SWO: D7's rule holds at viewer callbacks only. HC1 pins and retires
  * nothing while no connection is a viewer (from a close to the next hello, ConnTimeline.hello):
