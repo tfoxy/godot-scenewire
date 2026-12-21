@@ -428,6 +428,11 @@ void test_full_and_patch(const char *out_path) {
     check(has(pt.meta, "{\"name\":\"pt_f32\",\"type\":\"f32\",\"count\":2},"
                        "{\"name\":\"viewport_f32\",\"type\":\"f32\",\"count\":36}]}"),
           "viewport_f32 comes after pt_f32: " + pt.meta);
+    check(pt.blocks.size() == 11 && pt.blocks[9].size() == 2 * 4 &&
+              float_at(pt.blocks[9], 0) == 1.0f && float_at(pt.blocks[9], 1) == 2.0f,
+          "the tenth block carries the two particle floats");
+    check(pt.blocks.size() == 11 && pf.blocks.size() == 10 && pt.blocks[10] == pf.blocks[9],
+          "the eleventh block carries the same viewport bytes as the viewport-only full");
   }
 
   if (out_path != nullptr) {

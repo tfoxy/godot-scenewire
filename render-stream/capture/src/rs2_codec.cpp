@@ -960,6 +960,204 @@ void append_commands(std::string &items_json, const std::vector<Command> &comman
   items_json += "]";
 }
 
+void append_multimesh_tables(std::string &m, const Transaction &transaction,
+                             std::vector<float> &mm_f32) {
+  // Each entry writes its six custom AABB floats unless freed, then its buffer when sent.
+  if (!transaction.multimeshes.empty()) {
+    bool perturb = transaction.perturb_instance;
+    m += ",\"multimeshes\":[";
+    for (std::size_t i = 0; i < transaction.multimeshes.size(); ++i) {
+      if (i != 0) {
+        m += ",";
+      }
+      const MultimeshEntry &mm = transaction.multimeshes[i];
+      const bool ok = mm.status == MultimeshStatus::Ok;
+      const bool held =
+          ok && std::binary_search(transaction.multimesh_buffers_held.begin(),
+                                   transaction.multimesh_buffers_held.end(), mm.id);
+      m += "{\"id\":";
+      append_json_int(m, mm.id);
+      m += ",\"origin\":";
+      append_json_string(m, to_wire(mm.origin));
+      m += ",\"status\":";
+      append_json_string(m, to_wire(mm.status));
+      m += ",\"reason\":";
+      if (mm.status == MultimeshStatus::Unsupported && mm.has_reason) {
+        append_json_string(m, to_wire(mm.reason));
+      } else {
+        m += "null";
+      }
+      m += ",\"version\":";
+      append_json_int(m, mm.version);
+      m += ",\"mesh\":";
+      if (mm.has_mesh && mm.status != MultimeshStatus::Freed) {
+        append_json_int(m, mm.mesh);
+      } else {
+        m += "null";
+      }
+      m += ",\"format\":";
+      append_json_string(m, to_wire(mm.format));
+      m += ",\"colors\":";
+      append_json_bool(m, mm.colors);
+      m += ",\"custom\":";
+      append_json_bool(m, mm.custom);
+      m += ",\"instances\":";
+      append_json_int(m, mm.instances);
+      m += ",\"visible\":";
+      append_json_int(m, mm.visible);
+      m += ",\"aabb_f\":";
+      if (mm.status == MultimeshStatus::Freed) {
+        m += "null";
+      } else {
+        append_json_int(m, mm_f32.size());
+        mm_f32.insert(mm_f32.end(), mm.custom_aabb.begin(), mm.custom_aabb.end());
+      }
+      m += ",\"buffer_f\":";
+      if (ok && !held) {
+        append_json_int(m, mm_f32.size());
+        const std::size_t first = mm_f32.size();
+        if (mm.buffer != nullptr) {
+          mm_f32.insert(mm_f32.end(), mm.buffer->begin(), mm.buffer->end());
+        }
+        if (perturb && mm_f32.size() > first) {
+          mm_f32[first] += 1.0f;  // rule 11: the first buffer float this transaction writes
+          perturb = false;
+        }
+      } else {
+        m += "null";
+      }
+      m += "}";
+    }
+    m += "]";
+  }
+  if (!transaction.removed_multimeshes.empty()) {
+    m += ",\"removed_multimeshes\":";
+    append_json_id_array(m, transaction.removed_multimeshes);
+  }
+}
+
+void append_particle_tables(std::string &m, const Transaction &transaction,
+                            std::vector<float> &pt_f32) {
+  // The float block holds particle floats in entry order, followed by floats in emit order.
+  if (!transaction.particles.empty()) {
+    bool perturb = transaction.perturb_seed;
+    m += ",\"particles\":[";
+    for (std::size_t i = 0; i < transaction.particles.size(); ++i) {
+      if (i != 0) {
+        m += ",";
+      }
+      const ParticlesEntry &p = transaction.particles[i];
+      const bool freed = p.status == ParticlesStatus::Freed;
+      m += "{\"id\":";
+      append_json_int(m, p.id);
+      m += ",\"origin\":";
+      append_json_string(m, to_wire(p.origin));  // PM7: "adopted" for an adopted emitter
+      m += ",\"status\":";
+      append_json_string(m, to_wire(p.status));
+      m += ",\"reason\":";
+      if (p.status == ParticlesStatus::Unsupported && p.has_reason) {
+        append_json_string(m, to_wire(p.reason));
+      } else {
+        m += "null";
+      }
+      m += ",\"version\":";
+      append_json_int(m, p.version);
+      m += ",\"mode\":";
+      m += p.mode_2d ? "\"2d\"" : "\"3d\"";
+      m += ",\"emitting\":";
+      append_json_bool(m, p.emitting);
+      m += ",\"amount\":";
+      append_json_int(m, p.amount);
+      m += ",\"one_shot\":";
+      append_json_bool(m, p.one_shot);
+      m += ",\"fixed_fps\":";
+      append_json_int(m, p.fixed_fps);
+      m += ",\"interpolate\":";
+      append_json_bool(m, p.interpolate);
+      m += ",\"fractional_delta\":";
+      append_json_bool(m, p.fractional_delta);
+      m += ",\"local\":";
+      append_json_bool(m, p.local);
+      m += ",\"draw_order\":";
+      append_json_string(m, particles_draw_order_wire(p.draw_order));
+      m += ",\"transform_align\":";
+      append_json_string(m, particles_transform_align_wire(p.transform_align));
+      m += ",\"trails\":";
+      append_json_bool(m, p.trails);
+      m += ",\"trail_poses\":";
+      append_json_int(m, p.trail_poses);
+      m += ",\"seed\":";
+      // Sabotage perturb-seed: + 1 on the first entry this transaction writes (mod 2^32).
+      append_json_int(m, static_cast<std::uint32_t>(p.seed + (perturb ? 1u : 0u)));
+      perturb = false;
+      m += ",\"restarts\":";
+      append_json_int(m, p.restarts);
+      m += ",\"emits\":";
+      append_json_int(m, p.emits);
+      m += ",\"process_requests\":";
+      append_json_int(m, p.process_requests);
+      m += ",\"process_material\":";
+      if (!freed && p.process_material != 0) {
+        append_json_int(m, p.process_material);
+      } else {
+        m += "null";
+      }
+      m += ",\"draw_passes\":[";
+      if (!freed) {
+        for (std::size_t k = 0; k < p.draw_passes.size(); ++k) {
+          if (k != 0) {
+            m += ",";
+          }
+          if (p.draw_passes[k] != 0) {
+            append_json_int(m, p.draw_passes[k]);
+          } else {
+            m += "null";
+          }
+        }
+      }
+      m += "],\"subemitter\":";
+      if (!freed && p.subemitter != 0) {
+        append_json_int(m, p.subemitter);
+      } else {
+        m += "null";
+      }
+      m += ",\"f\":";
+      if (freed || p.floats == nullptr) {
+        m += "null";
+      } else {
+        append_json_int(m, pt_f32.size());
+        pt_f32.insert(pt_f32.end(), p.floats->begin(), p.floats->end());
+      }
+      m += "}";
+    }
+    m += "]";
+  }
+  if (!transaction.removed_particles.empty()) {
+    m += ",\"removed_particles\":";
+    append_json_id_array(m, transaction.removed_particles);
+  }
+  if (!transaction.particle_emits.empty()) {
+    m += ",\"particle_emits\":[";
+    for (std::size_t i = 0; i < transaction.particle_emits.size(); ++i) {
+      if (i != 0) {
+        m += ",";
+      }
+      const ParticleEmit &e = transaction.particle_emits[i];
+      m += "{\"particles\":";
+      append_json_int(m, e.particles);
+      m += ",\"restarts\":";
+      append_json_int(m, e.restarts);
+      m += ",\"flags\":";
+      append_json_int(m, e.flags);
+      m += ",\"f\":";
+      append_json_int(m, pt_f32.size());
+      m += "}";
+      pt_f32.insert(pt_f32.end(), e.floats.begin(), e.floats.end());
+    }
+    m += "]";
+  }
+}
+
 }  // namespace
 
 void encode_command_list(const std::vector<Command> &commands, std::string *json,
@@ -1476,203 +1674,10 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
   m += "]";
   m += materials_json;
-  // PM1: the multimesh table right after
-  // the materials, then removed_multimeshes, each only when non-empty. mm_f32 runs over the
-  // entries in entry order: the six custom-AABB floats at `aabb_f` (not for a freed entry), then,
-  // when the buffer travels, its instances x stride floats at `buffer_f`.
   std::vector<float> mm_f32;
-  if (!transaction.multimeshes.empty()) {
-    bool perturb = transaction.perturb_instance;
-    m += ",\"multimeshes\":[";
-    for (std::size_t i = 0; i < transaction.multimeshes.size(); ++i) {
-      if (i != 0) {
-        m += ",";
-      }
-      const MultimeshEntry &mm = transaction.multimeshes[i];
-      const bool ok = mm.status == MultimeshStatus::Ok;
-      const bool held =
-          ok && std::binary_search(transaction.multimesh_buffers_held.begin(),
-                                   transaction.multimesh_buffers_held.end(), mm.id);
-      m += "{\"id\":";
-      append_json_int(m, mm.id);
-      m += ",\"origin\":";
-      append_json_string(m, to_wire(mm.origin));
-      m += ",\"status\":";
-      append_json_string(m, to_wire(mm.status));
-      m += ",\"reason\":";
-      if (mm.status == MultimeshStatus::Unsupported && mm.has_reason) {
-        append_json_string(m, to_wire(mm.reason));
-      } else {
-        m += "null";
-      }
-      m += ",\"version\":";
-      append_json_int(m, mm.version);
-      m += ",\"mesh\":";
-      if (mm.has_mesh && mm.status != MultimeshStatus::Freed) {
-        append_json_int(m, mm.mesh);
-      } else {
-        m += "null";
-      }
-      m += ",\"format\":";
-      append_json_string(m, to_wire(mm.format));
-      m += ",\"colors\":";
-      append_json_bool(m, mm.colors);
-      m += ",\"custom\":";
-      append_json_bool(m, mm.custom);
-      m += ",\"instances\":";
-      append_json_int(m, mm.instances);
-      m += ",\"visible\":";
-      append_json_int(m, mm.visible);
-      m += ",\"aabb_f\":";
-      if (mm.status == MultimeshStatus::Freed) {
-        m += "null";
-      } else {
-        append_json_int(m, mm_f32.size());
-        mm_f32.insert(mm_f32.end(), mm.custom_aabb.begin(), mm.custom_aabb.end());
-      }
-      m += ",\"buffer_f\":";
-      if (ok && !held) {
-        append_json_int(m, mm_f32.size());
-        const std::size_t first = mm_f32.size();
-        if (mm.buffer != nullptr) {
-          mm_f32.insert(mm_f32.end(), mm.buffer->begin(), mm.buffer->end());
-        }
-        if (perturb && mm_f32.size() > first) {
-          mm_f32[first] += 1.0f;  // rule 11: the first buffer float this transaction writes
-          perturb = false;
-        }
-      } else {
-        m += "null";
-      }
-      m += "}";
-    }
-    m += "]";
-  }
-  if (!transaction.removed_multimeshes.empty()) {
-    m += ",\"removed_multimeshes\":";
-    append_json_id_array(m, transaction.removed_multimeshes);
-  }
-  // PM5 (render-stream.md "Particles"): particles, removed_particles
-  // and particle_emits right after removed_multimeshes, each only when non-empty; their floats in
-  // the optional tenth block pt_f32 (entries in entry order, then the emits in list order).
+  append_multimesh_tables(m, transaction, mm_f32);
   std::vector<float> pt_f32;
-  if (!transaction.particles.empty()) {
-    bool perturb = transaction.perturb_seed;
-    m += ",\"particles\":[";
-    for (std::size_t i = 0; i < transaction.particles.size(); ++i) {
-      if (i != 0) {
-        m += ",";
-      }
-      const ParticlesEntry &p = transaction.particles[i];
-      const bool freed = p.status == ParticlesStatus::Freed;
-      m += "{\"id\":";
-      append_json_int(m, p.id);
-      m += ",\"origin\":";
-      append_json_string(m, to_wire(p.origin));  // PM7: "adopted" for an adopted emitter
-      m += ",\"status\":";
-      append_json_string(m, to_wire(p.status));
-      m += ",\"reason\":";
-      if (p.status == ParticlesStatus::Unsupported && p.has_reason) {
-        append_json_string(m, to_wire(p.reason));
-      } else {
-        m += "null";
-      }
-      m += ",\"version\":";
-      append_json_int(m, p.version);
-      m += ",\"mode\":";
-      m += p.mode_2d ? "\"2d\"" : "\"3d\"";
-      m += ",\"emitting\":";
-      append_json_bool(m, p.emitting);
-      m += ",\"amount\":";
-      append_json_int(m, p.amount);
-      m += ",\"one_shot\":";
-      append_json_bool(m, p.one_shot);
-      m += ",\"fixed_fps\":";
-      append_json_int(m, p.fixed_fps);
-      m += ",\"interpolate\":";
-      append_json_bool(m, p.interpolate);
-      m += ",\"fractional_delta\":";
-      append_json_bool(m, p.fractional_delta);
-      m += ",\"local\":";
-      append_json_bool(m, p.local);
-      m += ",\"draw_order\":";
-      append_json_string(m, particles_draw_order_wire(p.draw_order));
-      m += ",\"transform_align\":";
-      append_json_string(m, particles_transform_align_wire(p.transform_align));
-      m += ",\"trails\":";
-      append_json_bool(m, p.trails);
-      m += ",\"trail_poses\":";
-      append_json_int(m, p.trail_poses);
-      m += ",\"seed\":";
-      // Sabotage perturb-seed: + 1 on the first entry this transaction writes (mod 2^32).
-      append_json_int(m, static_cast<std::uint32_t>(p.seed + (perturb ? 1u : 0u)));
-      perturb = false;
-      m += ",\"restarts\":";
-      append_json_int(m, p.restarts);
-      m += ",\"emits\":";
-      append_json_int(m, p.emits);
-      m += ",\"process_requests\":";
-      append_json_int(m, p.process_requests);
-      m += ",\"process_material\":";
-      if (!freed && p.process_material != 0) {
-        append_json_int(m, p.process_material);
-      } else {
-        m += "null";
-      }
-      m += ",\"draw_passes\":[";
-      if (!freed) {
-        for (std::size_t k = 0; k < p.draw_passes.size(); ++k) {
-          if (k != 0) {
-            m += ",";
-          }
-          if (p.draw_passes[k] != 0) {
-            append_json_int(m, p.draw_passes[k]);
-          } else {
-            m += "null";
-          }
-        }
-      }
-      m += "],\"subemitter\":";
-      if (!freed && p.subemitter != 0) {
-        append_json_int(m, p.subemitter);
-      } else {
-        m += "null";
-      }
-      m += ",\"f\":";
-      if (freed || p.floats == nullptr) {
-        m += "null";
-      } else {
-        append_json_int(m, pt_f32.size());
-        pt_f32.insert(pt_f32.end(), p.floats->begin(), p.floats->end());
-      }
-      m += "}";
-    }
-    m += "]";
-  }
-  if (!transaction.removed_particles.empty()) {
-    m += ",\"removed_particles\":";
-    append_json_id_array(m, transaction.removed_particles);
-  }
-  if (!transaction.particle_emits.empty()) {
-    m += ",\"particle_emits\":[";
-    for (std::size_t i = 0; i < transaction.particle_emits.size(); ++i) {
-      if (i != 0) {
-        m += ",";
-      }
-      const ParticleEmit &e = transaction.particle_emits[i];
-      m += "{\"particles\":";
-      append_json_int(m, e.particles);
-      m += ",\"restarts\":";
-      append_json_int(m, e.restarts);
-      m += ",\"flags\":";
-      append_json_int(m, e.flags);
-      m += ",\"f\":";
-      append_json_int(m, pt_f32.size());
-      m += "}";
-      pt_f32.insert(pt_f32.end(), e.floats.begin(), e.floats.end());
-    }
-    m += "]";
-  }
+  append_particle_tables(m, transaction, pt_f32);
   // P3-TM (render-stream.md "Transaction record"): the host's shader time, last in param_f64, right
   // after the materials; absent (no key) from a transaction whose state reads no TIME.
   if (transaction.shader_time.has_value()) {
@@ -1700,48 +1705,25 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   }
 
   m += ",";
-  if (!viewport_f32.empty()) {
-    // viewport_f32 after every other block (after pt_f32 when present),
-    // exactly when `viewports` is non-empty.
-    std::vector<std::tuple<const char *, const char *, std::size_t>> descriptor = {
-        {"item_f32", "f32", item_f32.size()},
-        {"canvas_f32", "f32", canvas_f32.size()},
-        {"cmd_f32", "f32", cmd_f32.size()},
-        {"cmd_i32", "i32", cmd_i32.size()},
-        {"mesh_f32", "f32", mesh_f32.size()},
-        {"param_f64", "f64", param_f64.size()},
-        {"backbuffer_f32", "f32", backbuffer_f32.size()},
-        {"mesh_u8", "u8", mesh_u8.size()},
-        {"mm_f32", "f32", mm_f32.size()}};
-    if (!pt_f32.empty()) {
-      descriptor.emplace_back("pt_f32", "f32", pt_f32.size());
-    }
-    descriptor.emplace_back("viewport_f32", "f32", viewport_f32.size());
-    append_blocks_descriptor(m, descriptor);
-  } else if (!pt_f32.empty()) {
-    // PM5: the tenth block pt_f32, present only when it holds a float.
-    append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
-                                  {"canvas_f32", "f32", canvas_f32.size()},
-                                  {"cmd_f32", "f32", cmd_f32.size()},
-                                  {"cmd_i32", "i32", cmd_i32.size()},
-                                  {"mesh_f32", "f32", mesh_f32.size()},
-                                  {"param_f64", "f64", param_f64.size()},
-                                  {"backbuffer_f32", "f32", backbuffer_f32.size()},
-                                  {"mesh_u8", "u8", mesh_u8.size()},
-                                  {"mm_f32", "f32", mm_f32.size()},
-                                  {"pt_f32", "f32", pt_f32.size()}});
-  } else {
-    // The ninth block mm_f32: the multimesh floats (PM1 rule 4).
-    append_blocks_descriptor(m, {{"item_f32", "f32", item_f32.size()},
-                                  {"canvas_f32", "f32", canvas_f32.size()},
-                                  {"cmd_f32", "f32", cmd_f32.size()},
-                                  {"cmd_i32", "i32", cmd_i32.size()},
-                                  {"mesh_f32", "f32", mesh_f32.size()},
-                                  {"param_f64", "f64", param_f64.size()},
-                                  {"backbuffer_f32", "f32", backbuffer_f32.size()},
-                                  {"mesh_u8", "u8", mesh_u8.size()},
-                                  {"mm_f32", "f32", mm_f32.size()}});
+  std::vector<std::tuple<const char *, const char *, std::size_t>> descriptor;
+  descriptor.reserve(11);
+  descriptor.emplace_back("item_f32", "f32", item_f32.size());
+  descriptor.emplace_back("canvas_f32", "f32", canvas_f32.size());
+  descriptor.emplace_back("cmd_f32", "f32", cmd_f32.size());
+  descriptor.emplace_back("cmd_i32", "i32", cmd_i32.size());
+  descriptor.emplace_back("mesh_f32", "f32", mesh_f32.size());
+  descriptor.emplace_back("param_f64", "f64", param_f64.size());
+  descriptor.emplace_back("backbuffer_f32", "f32", backbuffer_f32.size());
+  descriptor.emplace_back("mesh_u8", "u8", mesh_u8.size());
+  // The multimesh block is required even when empty.
+  descriptor.emplace_back("mm_f32", "f32", mm_f32.size());
+  if (!pt_f32.empty()) {
+    descriptor.emplace_back("pt_f32", "f32", pt_f32.size());
   }
+  if (!viewport_f32.empty()) {
+    descriptor.emplace_back("viewport_f32", "f32", viewport_f32.size());
+  }
+  append_blocks_descriptor(m, descriptor);
   m += "}";
 
   std::vector<BlockPayload> blocks = {f32_payload(item_f32), f32_payload(canvas_f32),
