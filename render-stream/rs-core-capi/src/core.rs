@@ -1071,6 +1071,9 @@ impl Core {
         if r.is_ok() {
             if let Some(movement) = &mut self.movement {
                 movement.applied();
+                movement.capture_native_bounds(v.state(), v.flipbook_begins().map(|b| b.item), |id| {
+                    self.planner.movement_texture_available(v.state(), id)
+                });
                 self.planner.redraw_movement(movement, &mut self.ops);
             }
         }

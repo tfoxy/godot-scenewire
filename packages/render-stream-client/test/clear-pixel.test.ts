@@ -391,6 +391,10 @@ it.skipIf(!enabled)(
       );
       expect(result.request).toEqual(["instance_id", "mouse_filter"]);
       expect(result.hits).toHaveLength(4);
+      expect(result.bounds).toMatchObject([
+        { instanceId: objects[0].instanceId, bounds: [20, 20, 60, 50] },
+        { instanceId: objects[1].instanceId, bounds: [40, 20, 40, 30] },
+      ]);
       for (const [i, item] of objects.entries()) {
         expect(result.poses[i]).toMatchObject({
           instanceId: item.instanceId,

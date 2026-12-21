@@ -1761,7 +1761,12 @@ func _check_movement() -> void:
 				_fail("movement replace: %s" % sample["name"])
 			var hit: Dictionary = view.movement_pick(point)
 			var poses: Array = view.movement_poses(ids)
-			_checked += 1
+			var bounds: Array = view.movement_bounds(ids)
+			_checked += 2
+			# The golden texture commands are 16 px squares, with the
+			# rotated child's draw offset 32 px along its local X axis.
+			if bounds.size() != 2 or bounds[0]["bounds"] != [20.0, 30.0, 60.0, 38.0] or bounds[1]["bounds"] != [64.0, 52.0, 16.0, 16.0]:
+				_fail("movement host command bounds: %s" % [bounds])
 			if poses.size() != 2 or poses[1]["pose"] != rows[1]["pose"] or "pose" in roots[1]:
 				_fail("local redraw changed the host pose or the root schema")
 			if hit.get("handle") != sample["pick"] or hit.get("local") != sample["local"] or hit.get("mapped") != sample["mapped"]:

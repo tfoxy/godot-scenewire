@@ -29,6 +29,19 @@ project does configuration, I/O, the live client, evidence and shots.
 | `ext/`                        | The adapter: `rs_core_ext.cpp` (C++ over the raw `gdextension_interface.h`, no godot-cpp), `rs_core_capi.h`, `rs_core.gdextension`, and a `.gdignore` so the editor never registers it. Built into the ignored `ext/build/`.                     |
 | `tests/`                      | `receiver_selftest.gd` (every script compiles; golden recordings frame as listed; framing errors fail with their code), `ws_selftest.gd` and `http_selftest.gd` (interop with the capture's `rs_ws` echo server).                                |
 
+## Applied drawing bounds
+
+After `enable_movement()`, call `movement_bounds(ids)` with up to 64 instance ID strings.
+Each returned row contains `instanceId`, `root`, `itemGeneration` and `bounds` in presentation
+pixels as `[x, y, width, height]`. The browser equivalent is `MovementReceiver.movementBounds(ids)`.
+
+The receiver unions the root's own command bounds with those of its visible descendants,
+even if the root is hidden. Control hitboxes, input filters, local movement and pending
+transactions have no effect. The query needs no grant and issues no redraw. Missing or
+empty subtrees are omitted. The receiver also omits the whole row when any included node
+has unsupported commands, a mesh, multimesh, particles, an active flipbook or a viewport
+or proxy texture. Check that all required rows are present before using the results.
+
 ## Build
 
 ```bash

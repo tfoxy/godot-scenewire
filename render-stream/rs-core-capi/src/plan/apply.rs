@@ -93,6 +93,11 @@ impl Planner {
         answer
     }
 
+    /// A read-only geometry lookup must not increment the planner's texture skips.
+    pub(crate) fn movement_texture_available(&self, st: &ResolvedState, id: Id) -> bool {
+        self.texture_for_inner(st, Some(id)).0
+    }
+
     fn texture_for_inner(&self, st: &ResolvedState, tex: Option<Id>) -> (bool, RidRef, &'static str) {
         let Some(id) = tex else {
             return (true, RidRef::None, "");

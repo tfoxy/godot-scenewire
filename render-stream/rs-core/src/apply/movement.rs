@@ -3,14 +3,29 @@
 //! No commands, textures or protocol acknowledgements are copied into this table.
 use super::geom::{self, affine_inverse, mul, xform_point, Rect, Xform};
 use super::overrides::{contains_rect, Override, HIT_INPUT};
-use super::{Applier, IdMap};
+use super::{lower, Applier, IdMap};
 use crate::item_meta::ItemMetaTable;
 use crate::meta::Session;
-use crate::state::{Id, Parent, ParentKind, ResolvedState};
+use crate::state::{
+    Command, EntryStatus, Id, Item, Parent, ParentKind, ResolvedState, TextureKind,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 const LIMIT: usize = 64;
+
+enum Query {
+    Root,
+    Pose,
+    Bounds,
+}
+
+// Empty geometry still allows a child's drawing to contribute. Unknown geometry
+// invalidates the entire subtree so callers never receive a partial union.
+enum Drawing {
+    Unknown,
+    Known(Option<Rect>),
+}
 
 struct Node {
     parent: Option<Parent>,
@@ -19,6 +34,8 @@ struct Node {
     epoch: u32,
     local: Xform,
     visible: bool,
+    host_visible: bool,
+    drawing: Drawing,
     input: bool,
     rect: Rect,
     clip: Option<Rect>,
@@ -141,6 +158,39 @@ impl Picture {
         let (_, path) = self.chain(id)?;
         let generation = path.iter().map(|id| self.nodes[id].epoch).max()?;
         Some((id, generation))
+    }
+
+    // Match query_subtree_rect: the root itself need not be visible. Below
+    // it only the host's visible flag matters, independent of GUI pick rules.
+    fn subtree_bounds(&self, root: Id) -> Option<Rect> {
+        let (canvas, path) = self.chain(root)?;
+        let mut pose = canvas;
+        for id in path {
+            pose = mul(&pose, &self.nodes.get(&id)?.local);
+        }
+        let mut stack = vec![(root, pose)];
+        let mut out: Option<Rect> = None;
+        while let Some((id, xf)) = stack.pop() {
+            let n = self.nodes.get(&id)?;
+            let Drawing::Known(own) = &n.drawing else {
+                return None;
+            };
+            if let Some(rect) = own {
+                let draw = if n.identity { &canvas } else { &xf };
+                let bounds = geom::xform_rect(draw, rect);
+                if !bounds.iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+                out = Some(out.map_or(bounds, |prev| geom::merge(&prev, &bounds)));
+            }
+            for child in &n.children {
+                let item = self.nodes.get(child)?;
+                if item.host_visible {
+                    stack.push((*child, mul(&xf, &item.local)));
+                }
+            }
+        }
+        out.filter(|r| r.iter().all(|v| v.is_finite()))
     }
 
     // Compute the local transform required by Godot and the left factor required by
@@ -420,6 +470,8 @@ impl Movement {
                     epoch: prior.map_or(epoch, |n| n.epoch),
                     local: item.xform,
                     visible: item.visible && item.visibility_layer & mask != 0,
+                    host_visible: item.visible,
+                    drawing: Drawing::Unknown,
                     input,
                     rect: if control {
                         item.custom_rect_rect
@@ -509,6 +561,87 @@ impl Movement {
         }
     }
 
+    /// Freeze the applied command geometry, without retaining any command or
+    /// texture buffers. Both adapters exclude payload-dependent geometry.
+    pub fn capture_bounds(
+        &mut self,
+        state: &ResolvedState,
+        animated: impl Iterator<Item = Id>,
+        mut drawn: impl FnMut(&Item) -> Option<Rect>,
+    ) {
+        let Some(p) = self
+            .displayed
+            .as_mut()
+            .filter(|p| p.sequence == state.seq && p.frame == state.frame)
+        else {
+            return;
+        };
+        for (id, node) in &mut p.nodes {
+            node.drawing = Drawing::Unknown;
+            let Some(item) = state.items.get(id) else {
+                continue;
+            };
+            let unsupported = item.commands.list.iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    Command::Mesh { .. }
+                        | Command::Multimesh { .. }
+                        | Command::Particles { .. }
+                        | Command::Unsupported { .. }
+                ) || cmd
+                    .tex()
+                    .and_then(|id| state.textures.get(&id))
+                    .is_some_and(|t| {
+                        matches!(t.kind, TextureKind::Viewport | TextureKind::Proxy)
+                            || t.canvas
+                                .as_ref()
+                                .and_then(|c| c.diffuse)
+                                .and_then(|d| state.textures.get(&d))
+                                .is_some_and(|d| {
+                                    matches!(d.kind, TextureKind::Viewport | TextureKind::Proxy)
+                                })
+                    })
+            });
+            if unsupported {
+                continue;
+            }
+            node.drawing = if item.commands.list.is_empty() {
+                Drawing::Known(None)
+            } else {
+                Drawing::Known(drawn(item))
+            };
+        }
+        for id in animated {
+            if let Some(node) = p.nodes.get_mut(&id) {
+                node.drawing = Drawing::Unknown;
+            }
+        }
+    }
+
+    /// Native apply issues RenderingServer calls and retains no packed draw
+    /// list. Reuse the same lowering scratch for every supported item.
+    pub fn capture_native_bounds(
+        &mut self,
+        state: &ResolvedState,
+        animated: impl Iterator<Item = Id>,
+        available: impl Fn(Id) -> bool,
+    ) {
+        let tables = AppliedTextures {
+            state,
+            available: &available,
+        };
+        let mut scratch = lower::Lowered::default();
+        self.capture_bounds(state, animated, |item| {
+            scratch = lower::lower_reusing(
+                &item.commands,
+                &tables,
+                Default::default(),
+                std::mem::take(&mut scratch),
+            );
+            (!scratch.draws.is_empty()).then_some(scratch.rect)
+        });
+    }
+
     pub fn picture(&self) -> Value {
         self.displayed.as_ref().map_or_else(
             || json!({}),
@@ -517,16 +650,20 @@ impl Movement {
     }
 
     pub fn roots(&self, ids: &Value) -> Value {
-        self.resolve_rows(ids, false)
+        self.resolve_rows(ids, Query::Root)
     }
 
     /// Global host poses at the displayed picture. Deliberately independent of the
     /// active grant, pending metadata and any local lift or presentation override.
     pub fn poses(&self, ids: &Value) -> Value {
-        self.resolve_rows(ids, true)
+        self.resolve_rows(ids, Query::Pose)
     }
 
-    fn resolve_rows(&self, ids: &Value, with_pose: bool) -> Value {
+    pub fn bounds(&self, ids: &Value) -> Value {
+        self.resolve_rows(ids, Query::Bounds)
+    }
+
+    fn resolve_rows(&self, ids: &Value, query: Query) -> Value {
         let Some((p, ids)) = self
             .displayed
             .as_ref()
@@ -550,7 +687,12 @@ impl Movement {
             }
             let mut row =
                 json!({"instanceId":instance,"root":root.to_string(),"itemGeneration":generation});
-            if with_pose {
+            if matches!(query, Query::Bounds) {
+                let Some(bounds) = p.subtree_bounds(root) else {
+                    continue;
+                };
+                row["bounds"] = json!(bounds);
+            } else if matches!(query, Query::Pose) {
                 let Some((mut pose, path)) = p.chain(root) else {
                     continue;
                 };
@@ -695,6 +837,7 @@ impl Movement {
             Some("picture") => self.picture(),
             Some("roots") => self.roots(&v["ids"]),
             Some("poses") => self.poses(&v["ids"]),
+            Some("bounds") => self.bounds(&v["ids"]),
             Some("pick") => array(&v["point"])
                 .and_then(|point| self.hit(point, name(&v["handle"])))
                 .unwrap_or_else(|| json!({})),
@@ -761,5 +904,51 @@ impl Movement {
             applier.ov_walk = true;
         }
         Ok(())
+    }
+}
+
+struct AppliedTextures<'a> {
+    state: &'a ResolvedState,
+    available: &'a dyn Fn(Id) -> bool,
+}
+
+impl lower::Tables for AppliedTextures<'_> {
+    fn texture_draw(&self, id: Id) -> lower::TexDraw {
+        use lower::TexDraw;
+        let Some(t) = self.state.textures.get(&id) else {
+            return TexDraw::Skip;
+        };
+        if !(self.available)(id) {
+            return TexDraw::Skip;
+        }
+        if t.status == EntryStatus::Freed {
+            return TexDraw::White;
+        }
+        match t.kind {
+            TextureKind::Canvas => {
+                let diffuse = t
+                    .canvas
+                    .as_ref()
+                    .and_then(|c| c.diffuse)
+                    .and_then(|id| self.state.textures.get(&id));
+                match diffuse
+                    .filter(|d| d.kind != TextureKind::Canvas)
+                    .map(|d| self.texture_draw(d.id))
+                {
+                    Some(size @ TexDraw::Sized(..)) => size,
+                    _ => TexDraw::White,
+                }
+            }
+            TextureKind::Image => {
+                let [w, h] = t.logical_size();
+                TexDraw::Sized(w as u32, h as u32, t.mipmaps)
+            }
+            TextureKind::Placeholder => TexDraw::Sized(4, 4, false),
+            TextureKind::Viewport | TextureKind::Proxy => TexDraw::Skip,
+        }
+    }
+
+    fn mesh(&self, _id: Id) -> Option<(Vec<&super::payloads::MeshGeometry>, Rect)> {
+        None
     }
 }

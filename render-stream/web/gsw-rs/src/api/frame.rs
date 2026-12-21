@@ -36,6 +36,10 @@ impl GswRs {
         } else {
             a.apply(v.state(), v.delta(), &self.payloads).clone()
         };
+        if let Some(m) = self.movement.as_mut() {
+            use render_stream_core::apply::overrides::PickSource;
+            m.capture_bounds(v.state(), v.flipbook_begins().map(|b| b.item), |item| a.drawn_rect(item.id));
+        }
         if self.opts.policy.shader_time == ShaderTime::Pinned && self.pinned_shader_time.is_none() {
             self.pinned_shader_time = v.state().shader_time.map(|time| time as f32);
         }

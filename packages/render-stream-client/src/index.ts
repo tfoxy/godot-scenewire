@@ -79,6 +79,7 @@ export {
   RS_CLOSE_PRESENTATION_REASON,
 } from "./loop";
 export {
+  type MovementBounds,
   type MovementHit,
   type MovementPicture,
   type MovementPose,

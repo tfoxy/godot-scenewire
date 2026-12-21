@@ -1122,3 +1122,101 @@ fn movement_ordinary_grants_keep_host_stacking_and_pick_order() {
     assert!(a.movement_order.is_empty());
     assert_eq!(a.hit_test(16., 1.), Some(3));
 }
+
+#[test]
+fn movement_bounds_follow_applied_commands_even_under_a_hidden_root() {
+    use crate::item_meta::{ItemMetaCol, ItemMetaGrant, ItemMetaRow, ItemMetaTable};
+    use serde_json::json;
+    let mut root = control(1, in_canvas(CANVAS), 0, at(20., 30.), [500., 500.], false);
+    root.visible = false;
+    let mut child = node(
+        2,
+        in_item(1),
+        0,
+        [0., 1., -1., 0., 60., -10.],
+        None,
+        Some([900., 900.]),
+    );
+    child.commands.list.push(Command::TextureRect {
+        tex: None,
+        tile: false,
+        transpose: true,
+        rect: [0., 0., -40., 30.],
+        modulate: [0.; 4],
+    });
+    // The query follows visible descendants, independent of the picker's cull mask.
+    child.visibility_layer = 2;
+    let mut decoration = control(3, in_item(2), 0, at(100., 10.), [5., 5.], true);
+    decoration.use_identity_transform = true;
+    let mut hidden = control(4, in_item(1), 1, at(900., 900.), [20., 20.], true);
+    hidden.visible = false;
+    hidden.commands.list.push(Command::Particles {
+        particles: 1,
+        tex: None,
+    });
+    let mut scene = state(vec![root, child, decoration, hidden]);
+    let mut meta = ItemMetaTable {
+        grant: Some(ItemMetaGrant {
+            fields: vec!["instance_id".into(), "mouse_filter".into()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for id in [1, 2, 3] {
+        meta.rows.insert(
+            id,
+            ItemMetaRow::Node(Box::new([
+                ItemMetaCol::Str(id.to_string().into()),
+                ItemMetaCol::Uint(0),
+            ])),
+        );
+    }
+    let mut movement = movement::Movement::default();
+    let observe = |m: &mut movement::Movement, scene: &ResolvedState| {
+        m.observe_scene(scene, &meta, geom::IDENTITY, [640., 360.], 1);
+    };
+    let ids = json!(["1", "2", "3"]);
+    observe(&mut movement, &scene);
+    assert_eq!(movement.bounds(&ids), json!([]));
+    movement.applied();
+    movement.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+    let initial = movement.bounds(&ids);
+    assert_eq!(initial[0]["bounds"], json!([0., 0., 80., 50.]));
+    assert_eq!(initial[2]["bounds"], json!([0., 0., 5., 5.]));
+    let a = applied(&scene, &[], None);
+    for (i, row) in initial.as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            row["bounds"],
+            json!(a.query_subtree_rect(&scene, i as u32 + 1))
+        );
+    }
+    assert_eq!(
+        movement.bounds(&json!(["missing", "2"])),
+        json!([initial[1]])
+    );
+    assert_eq!(movement.bounds(&json!(["1", "1"])), json!([]));
+    assert_eq!(movement.bounds(&json!(vec!["1"; 65])), json!([]));
+    scene.seq += 1;
+    scene.items.get_mut(&2).unwrap().xform[4] += 20.;
+    observe(&mut movement, &scene);
+    assert_eq!(movement.bounds(&ids), initial);
+    movement.applied();
+    movement.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+    assert_eq!(
+        movement.bounds(&ids)[0]["bounds"],
+        json!([0., 0., 100., 50.])
+    );
+
+    // A known sibling remains usable, but no partial union of the parent can escape.
+    scene.items.get_mut(&4).unwrap().visible = true;
+    observe(&mut movement, &scene);
+    movement.applied();
+    movement.capture_native_bounds(&scene, std::iter::empty(), |_| true);
+    let rows = movement.bounds(&ids);
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["instanceId"], "2");
+    movement.capture_native_bounds(&scene, std::iter::once(2), |_| true);
+    assert_eq!(movement.bounds(&ids), json!([initial[2]]));
+    movement.invalidate();
+    assert_eq!(movement.bounds(&ids), json!([]));
+}

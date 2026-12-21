@@ -23,6 +23,11 @@ export interface MovementPose extends MovementRoot {
   readonly pose: Affine2D;
 }
 
+export interface MovementBounds extends MovementRoot {
+  /** Applied host subtree in presentation pixels, [x, y, width, height]. */
+  readonly bounds: readonly [number, number, number, number];
+}
+
 export interface MovementRow extends MovementPose {
   readonly handle: string;
   readonly generation: number;
@@ -114,6 +119,13 @@ export class MovementReceiver implements RenderStreamExtension {
     if (ids.length > 64 || !this.movementPicture()) return [];
     const poses = this.call({ op: "poses", ids });
     return Array.isArray(poses) ? poses : [];
+  }
+
+  /** Omit empty or incomplete subtrees. Ignores local movement and hitboxes. */
+  movementBounds(ids: readonly string[]): MovementBounds[] {
+    if (ids.length > 64 || !this.movementPicture()) return [];
+    const rows = this.call({ op: "bounds", ids });
+    return Array.isArray(rows) ? rows : [];
   }
 
   /** Replace all grants atomically. A failed update leaves the old table alone. */

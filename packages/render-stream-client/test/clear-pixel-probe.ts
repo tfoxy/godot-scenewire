@@ -288,6 +288,7 @@ async function replayMovement(input: {
       hits.push(receiver.movementPick(t.drawn));
     }
     const poses = receiver.movementPoses(ids);
+    const bounds = receiver.movementBounds(ids);
     const stale = rowsFor([0, -12]);
     const rejected =
       !receiver.movementApply(frame, [stale[0], stale[0]]) &&
@@ -317,6 +318,7 @@ async function replayMovement(input: {
     const invalidated =
       receiver.movementPicture() === null &&
       receiver.movementPoses(ids).length === 0 &&
+      receiver.movementBounds(ids).length === 0 &&
       receiver.movementPick([45, 18]) === null &&
       !receiver.movementApply(frame + 1, again);
     receiver.movementClear();
@@ -328,6 +330,7 @@ async function replayMovement(input: {
       request,
       hits,
       poses,
+      bounds,
       original,
       vacated,
       before,

@@ -3083,6 +3083,13 @@ func movement_poses(ids: Array) -> Array:
 	return result if result is Array else []
 
 
+## Presentation-space command bounds on the applied host picture. Omit
+## empty or incomplete subtrees even when a Control supplies a hitbox.
+func movement_bounds(ids: Array) -> Array:
+	var result: Variant = _movement({"op": "bounds", "ids": ids})
+	return result if result is Array else []
+
+
 func movement_apply(frame: int, rows: Array) -> bool:
 	return _movement({"op": "replace", "frame": frame, "rows": rows}) == true
 
