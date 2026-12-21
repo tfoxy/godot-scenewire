@@ -19,7 +19,8 @@ func _initialize() -> void:
 		print("[fetcher-close-selftest] FAIL: cannot listen on loopback")
 		quit(1)
 		return
-	for i: int in 131101:
+	# Leave a short tail after eight complete HTTPClient chunks.
+	for i: int in 8 * RsResourceFetcher.READ_CHUNK + 7914:
 		_body.append(i % 251)
 	_run.call_deferred()
 

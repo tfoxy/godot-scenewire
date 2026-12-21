@@ -211,6 +211,14 @@ func _poll_once() -> bool:
 	if Time.get_ticks_msec() > _deadline_msec:
 		_fail("GET %s%s: no complete response within %d ms (RS_RECEIVER_FETCH_TIMEOUT_MS)" % [path_prefix, _current["hash"], timeout_ms])
 		return true
+	# Read buffered data before checking the connection again. A TLS peer
+	# can close after sending the final record while HTTPClient still has
+	# more than one read chunk to drain. poll() may discard that tail.
+	if _phase == "body" and _client.get_status() == HTTPClient.STATUS_BODY:
+		var before := _current_size()
+		_read_body(HTTPClient.STATUS_BODY)
+		if _phase != "body" or _current_size() != before:
+			return done()
 	_http_poll_error = _client.poll()
 	var status: HTTPClient.Status = _client.get_status()
 	match _phase:
