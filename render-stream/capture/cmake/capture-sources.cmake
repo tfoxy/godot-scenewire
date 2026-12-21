@@ -93,6 +93,7 @@ set(GRC_CAPTURE_SOURCES
   src/rs_tweens_host.cpp
   src/rs_flipbooks.cpp
   src/rs_flipbooks_host.cpp
+  src/rs_static_textures.cpp
   src/rs_hints.cpp
   src/rs_audio_link.cpp
   src/rs_audio_cue.cpp

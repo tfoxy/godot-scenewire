@@ -971,6 +971,7 @@ void restore_unarmed(const char *phase) {
 namespace entry_impl {
 
 bool disarm_hooks(const char *phase) {
+  g_stream.static_textures.clear();
   g_presentation.pending.reset();
   grc::audio::cue_credential_clear();  // the arm's track credential ends with it
   if (!g_state.armed) {
@@ -1532,6 +1533,11 @@ bool api_request_presentation(const cap::PresentationOptions &options, std::stri
 namespace entry_impl {
 
 cap::Value api_invoke(const std::string &method, const cap::Value::Object &options) {
+  if (method == "set_static_texture") {
+    if (std::this_thread::get_id() != g_api_main) return 2;
+    if (!g_state.armed || g_api->phase() != cap::State::Armed || g_api->disarm_pending()) return 3;
+    return g_stream.static_textures.set(g_stream.shader_policy, options, rs::flipbooks::bind_static_texture);
+  }
   if (method == "prepare_texture") return api_prepare_texture(options);
   if (method == "mark_input_applied") {
     // render-stream.md "Input echo": the game's main-thread report of one delivered tag. The

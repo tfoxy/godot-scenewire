@@ -25,6 +25,7 @@
 #include "rs2_codec.h"
 #include "rs2_diff.h"
 #include "rs_flipbooks.h"
+#include "rs_static_textures.h"
 #include "rs_command_digest.h"
 #include "rs_mesh_payload.h"
 #include "rs_registry.h"
@@ -3785,6 +3786,135 @@ void test_canvas_session_entries() {
   check(m.snapshot(5, 5).state.unsupported.empty(), "reset clears snap, the reference and stickies");
 }
 
+void test_static_textures() {
+  namespace stills = grc::rs::stills;
+  using grc::rs2::ShaderPolicy;
+  using Options = grc::rs::capture::Value::Object;
+  constexpr auto strict = ShaderPolicy::ParametersOnly;
+  Mirror m;
+  bind_root(&m);
+  m.set_shader_policy(strict);
+  stills::Registry registry;
+  const Options request{{"object_id", 100}, {"material_id", -700}, {"texture_id", -501},
+                        {"x", 1}, {"y", 2}, {"width", 40}, {"height", 50},
+                        {"opacity_param", "amount"}, {"opacity_min", 0.125}, {"opacity_full", 0.5}};
+  const auto bind = [](stills::Binding &b) {
+    b.item_rid = b.object;
+    b.material_rid = 700;
+    b.shader_rid = 800;
+    b.texture_rid = b.texture ? 501 : 0;
+    return true;
+  };
+  const auto resolve = [&](const stills::Binding &b) { return m.static_texture_ids(b); };
+  for (auto policy : {ShaderPolicy::Source, ShaderPolicy::Params, ShaderPolicy::Exclude}) {
+    check(registry.set(policy, request, bind) == 3, "only strict arms accept stills");
+  }
+  Options bad = request;
+  bad["opacity_full"] = 0;
+  check(registry.set(strict, bad, bind) == 31, "invalid opacity range rejected");
+  check(registry.set(strict, request, bind) == 0, "bind before publication");
+  Snapshot empty;
+  registry.project(strict, empty, resolve);
+  grc::rs::PayloadPtr a, b;
+  const auto input = rgba8_copy(4, 4, fill(4, 4, 10), &a);
+  const auto output = rgba8_copy(4, 4, fill(4, 4, 99), &b);
+  m.texture_2d_create(500, input, a, 1);
+  m.texture_2d_create(501, output, b, 1);
+  m.shader_create_from_code(800, shader_input(kTint, "unsupported", "shader-time"), 1);
+  m.material_create_from_shader(700, 800, 1);
+  m.canvas_item_create(100, 1);
+  m.set_parent(100, kRootCanvas, 1);
+  m.set_material(100, 700, 1);
+  m.set_modulate(100, kGreen, 1);
+  m.add_texture_rect(100, kRect, 500, false, {1, 0, 0, 0.5f}, false, 1);
+  m.canvas_item_create(101, 1);
+  m.set_parent(101, 100, 1);
+  const auto project = [&](int frame) {
+    auto snapshot = m.snapshot(frame, frame);
+    registry.project(strict, snapshot.state, resolve);
+    return snapshot;
+  };
+  auto missing = project(1);
+  const auto &hidden = missing.state.items.front();
+  check(hidden.commands.empty() && hidden.children == ids({2}) &&
+            hidden.content_version == grc::rs::command_list_digest({}), "missing parameter hides own draw only");
+  int frame = 1;
+  for (double value : {0.124, 0.125, 0.25, 0.5, 1.0}) {
+    ++frame;
+    m.material_set_param(700, "amount", scalar("float", {value}), frame);
+    auto capture = m.snapshot(frame, frame);
+    auto snapshot = capture.state;
+    registry.project(ShaderPolicy::Params, snapshot, resolve);
+    const auto &ordinary = capture.state.items.front();
+    check(snapshot.items.front().commands.shares(ordinary.commands), "legacy snapshot unchanged");
+    registry.project(strict, snapshot, resolve);
+    const auto &row = snapshot.items.front();
+    check(row.modulate == kGreen && row.children == ids({2}) && ordinary.commands.front().tex == 1 &&
+              capture.payloads.count(output.hash) && capture.payloads.size() == 2 &&
+              row.content_version == grc::rs::command_list_digest(row.commands.vector()) &&
+              row.content_version != ordinary.content_version, "projection preserves tree, mirror and payloads");
+    if (value < 0.125) check(row.commands.empty(), "below threshold");
+    else check(row.commands.size() == 1 && row.commands.front().tex == 2 &&
+                   row.commands.front().rect == Rect4{1, 2, 40, 50} &&
+                   row.commands.front().modulate == Color4{1, 0, 0, static_cast<float>(std::min(0.5, value))},
+               "threshold, tween and clamped opacity scale the original draw");
+  }
+  // A layered update marks the input unsupported. Only the projected
+  // command loses its diagnostic, even if another item shares that image.
+  m.add_texture_rect(101, kRect, 500, false, kGreen, false, 7);
+  m.texture_2d_update(500, input, a, 1, 7);
+  auto unsupported = m.snapshot(7, 7).state;
+  const auto reports_input = [](const Snapshot &state, std::uint32_t id) {
+    return has_entry(state, id, "canvas_item_add_texture_rect", UnsupportedReason::UnsupportedTexture);
+  };
+  const auto original_count = item_entries(unsupported).size();
+  check(reports_input(unsupported, 1) && reports_input(unsupported, 2),
+        "both draws report the unsupported input");
+  registry.project(strict, unsupported, resolve);
+  check(!reports_input(unsupported, 1) && reports_input(unsupported, 2) &&
+            item_entries(unsupported).size() + 1 == original_count,
+        "only the remaining unsupported draw is reported");
+  auto hidden_input = m.snapshot(7, 7).state;
+  registry.project(strict, hidden_input, [&](const stills::Binding &binding) {
+    auto ids = resolve(binding);
+    ids.texture = 0;
+    return ids;
+  });
+  check(hidden_input.items.front().commands.empty() &&
+            item_entries(hidden_input) == item_entries(unsupported),
+        "missing replacement also removes only its own diagnostic");
+  m.texture_2d_update(500, input, a, 0, 7);
+  auto recovered = project(7);
+  check(!reports_input(recovered.state, 1) && !reports_input(recovered.state, 2),
+        "recovered source has no stale texture diagnostic");
+  Options omit = request;
+  omit["texture_id"] = 0;
+  check(registry.set(strict, omit, bind) == 0 && project(7).state.items.front().commands.empty(),
+        "explicit absent image never exposes raw texture");
+  check(registry.set(strict, {{"object_id", 100}}, bind) == 0 &&
+            project(8).state.items.front().commands.front().tex == 1, "unregister restores normal capture");
+  registry.set(strict, request, bind);
+  m.free_rid(501, 9);
+  auto lost = project(9);
+  check(lost.state.items.front().commands.empty() && !lost.payloads.count(output.hash),
+        "freed image neither drawn nor retained");
+  m.shader_create_from_code(801, shader_input(kTint), 10);
+  m.material_set_shader(700, 801, 10);
+  check(project(10).state.items.front().commands.size() == 1, "different shader is untouched");
+  m.material_set_shader(700, 800, 11);
+  check(project(11).state.items.front().commands.size() == 1, "invalidated entry cannot return");
+  registry.set(strict, request, bind);
+  m.add_rect(100, kRect, kGreen, false, 12);
+  check(project(12).state.items.front().commands.size() == 2, "multi-command draw untouched");
+  for (int i = 1; i <= 129; ++i) {
+    auto copy = request;
+    copy["object_id"] = i;
+    check(registry.set(strict, copy, bind) == (i <= 128 ? 0 : 44), "registration bound");
+  }
+  check(registry.set(strict, {}, bind) == 0 && registry.set(strict, request, bind) == 0,
+        "clear releases all registrations");
+}
+
 void test_shader_policy_and_perturb() {
   using grc::rs2::ShaderSource;
   using grc::rs2::ShaderStatus;
@@ -5952,6 +6082,7 @@ int main() {
   test_canvas_modulate_and_light();
   test_canvas_layers();
   test_canvas_session_entries();
+  test_static_textures();
   test_shader_policy_and_perturb();
   test_material_omit_op();
   if (shadow_on) {

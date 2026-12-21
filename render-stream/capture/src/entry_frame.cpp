@@ -456,6 +456,10 @@ void stream_publish(uint64_t frame) {
   }
   const uint64_t t0 = monotonic_ns();
   rs::Captured snapshot = rs::mirror_snapshot(0, frame);
+  // Only rewrite the outgoing item table. All resources, payloads and names
+  // still belong to the normal snapshot and follow its publication hold-back.
+  g_stream.static_textures.project(g_stream.shader_policy, snapshot.state,
+                                   rs::flipbooks::resolve_static_texture);
   uint64_t snapshot_ns = monotonic_ns() - t0;
   if (g_live.hub && g_live.hub->tweens().on()) {
     snapshot.tweens = std::make_shared<const rs::tweens::Frame>(

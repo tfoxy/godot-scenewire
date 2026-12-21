@@ -269,7 +269,7 @@ struct Method {
   bool report = false;  // a required Dictionary argument and no return value
 };
 Method methods[] = {{"arm", false}, {"disarm", false}, {"detach", false}, {"attach", false}, {"state", true},
-                    {"set_presentation", false}, {"prepare_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
+                    {"set_presentation", false}, {"prepare_texture", false}, {"set_static_texture", false}, {"tween_begin",false,true}, {"tween_cancel",false,true,true},
                     {"flipbook_begin",false,false,false,true}, {"flipbook_cancel",false,false,true,true},
                     {"mark_input_applied",false,false,false,false,true}};
 void call(void *data, GDExtensionClassInstancePtr,

@@ -217,6 +217,7 @@ struct Stream {
   rs2::UnknownItemPolicy unknown_item_policy = rs2::UnknownItemPolicy::Strict;
   // GRC_SHADER_POLICY, read at arm (source | params | parametersOnly | exclude).
   rs2::ShaderPolicy shader_policy = rs2::ShaderPolicy::Source;
+  rs::stills::Registry static_textures;
   // Adoption, texture decoding and float formats are selected at arm.
   rs::Gate8Policy gate8;
   // GRC_MESH_DYNAMIC*, read at arm.

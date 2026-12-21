@@ -2,6 +2,7 @@
 
 #include "rs_command_digest.h"
 #include "rs_flipbooks.h"
+#include "rs_static_textures.h"
 #include "rs_texture_delivery.h"
 #include "rs_texture_release.h"
 #include "rs_texture_worker.h"
@@ -613,6 +614,19 @@ void Mirror::shader_rebind(std::uint64_t old_rid, std::uint64_t new_rid) {
 Mirror::Shader *Mirror::find_shader(std::uint64_t rid) {
   const auto it = shader_by_rid_.find(rid);
   return it == shader_by_rid_.end() ? nullptr : shaders_.mut(it->second);  // HC4b: marks
+}
+
+stills::Ids Mirror::static_texture_ids(const stills::Binding &binding) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  stills::Ids ids;
+  ids.item = published_item_id(binding.item_rid);
+  const auto material = material_by_rid_.find(binding.material_rid);
+  const auto shader = shader_by_rid_.find(binding.shader_rid);
+  const auto texture = texture_by_rid_.find(binding.texture_rid);
+  if (material != material_by_rid_.end()) ids.material = material->second;
+  if (shader != shader_by_rid_.end()) ids.shader = shader->second;
+  if (binding.texture_rid && texture != texture_by_rid_.end()) ids.texture = texture->second;
+  return ids;
 }
 
 std::optional<tweens::Material> Mirror::tween_material(std::uint64_t rid, bool unpublished) const {

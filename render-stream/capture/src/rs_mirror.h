@@ -73,6 +73,8 @@
 namespace grc {
 namespace rs {
 
+namespace stills { struct Binding; struct Ids; }
+
 // Counters that are not on the wire. Read for evidence and tests.
 struct MirrorStats {
   std::uint64_t free_unknown = 0;          // free() of a RID the mirror does not know (textures, meshes, ...)
@@ -902,6 +904,7 @@ class Mirror {
     return item && item->published ? item->state.id : 0;
   }
 
+  stills::Ids static_texture_ids(const stills::Binding &) const;
   bool flipbook_target(std::uint64_t rid, flipbooks::Target *target) const;
   std::uint32_t flipbook_texture_id(std::uint64_t rid) const;
   static flipbooks::Image flipbook_image(const PayloadCopy &, PayloadPtr, std::int32_t width,

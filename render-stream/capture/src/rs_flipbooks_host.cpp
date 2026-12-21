@@ -123,4 +123,37 @@ ImageRead read_image(const Source &source) {
   }
   return result;
 }
+
+// Bind once, before the first snapshot if necessary. The consumer owns the
+// detached image. Only weak instance IDs and the original RIDs survive the call.
+bool bind_static_texture(stills::Binding &binding) {
+  void *node = page_instance(binding.object);
+  void *material = page_instance(binding.material);
+  if (!cast_to(node, "CanvasItem") || !cast_to(material, "ShaderMaterial")) return false;
+  static const auto canvas = method_bind("CanvasItem", "get_canvas_item", 2944877500LL);
+  static const auto get_rid = method_bind("Resource", "get_rid", 2944877500LL);
+  static const auto get_shader = method_bind("ShaderMaterial", "get_shader", 2078273437LL);
+  RefHolder shader;
+  RID item{}, mat{}, code{};
+  if (!read(canvas, node, item) || !item.id ||
+      !read(get_rid, material, mat) || !mat.id ||
+      !shader.call(get_shader, material) || !read(get_rid, shader.object(), code) || !code.id) return false;
+  binding.item_rid = item.id;
+  binding.material_rid = mat.id;
+  binding.shader_rid = code.id;
+  if (binding.texture) {
+    void *image = page_instance(binding.texture);
+    RID texture{};
+    if (!cast_to(image, "ImageTexture") || !read(get_rid, image, texture) || !texture.id) return false;
+    binding.texture_rid = texture.id;
+  }
+  return true;
+}
+
+std::optional<stills::Ids> resolve_static_texture(const stills::Binding &binding) {
+  if (!page_instance(binding.object) || !page_instance(binding.material)) return {};
+  auto ids = mirror_instance().static_texture_ids(binding);
+  if (binding.texture && !page_instance(binding.texture)) ids.texture = 0;
+  return ids;
+}
 }  // namespace grc::rs::flipbooks

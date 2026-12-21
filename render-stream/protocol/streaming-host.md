@@ -51,6 +51,28 @@ header is ready, it closes existing view connections with WebSocket or WebTransp
 session ID matching `presentation_changed(info)`. Held hellos and reconnecting viewers receive
 that header followed by a full transaction starting at sequence 1.
 
+## Static textures for withheld effects
+
+In a `parametersOnly` arm, a host can replace one custom shader's input quad with a still image
+in the outgoing stream. Call `RenderStreamCapture.set_static_texture(options: Dictionary) -> int`
+on the main thread. Supply these ten fields.
+
+- `object_id`, `material_id` and `texture_id` are the integer Godot instance IDs of the CanvasItem,
+  its ShaderMaterial and a detached ImageTexture created during this arm. Preserve all 64 bits.
+  Keep the image alive and unchanged. Use zero for the image to suppress the draw.
+- `x`, `y`, `width` and `height` give the node-local destination. Coordinates must be finite and
+  within ±16384, dimensions positive and at most 16384.
+- `opacity_param` names a float material parameter (1–128 bytes). `opacity_min` and `opacity_full`
+  are finite numbers with `0 <= min <= full` and `full > 0`. Below the minimum, or without a value
+  or an available image, omit the item's draw. Otherwise multiply the original draw alpha by
+  `min(1, value / full)`. Supply a neutral straight-alpha image to retain the original tint.
+
+Only a sole non-tiled, non-transposed texture rectangle with the expected direct material and shader
+qualifies. Other draws and children keep their ordinary behavior. Re-register after changing the
+material or shader. Pass only `object_id` to remove a registration, or an empty dictionary to clear
+all. Disarming clears all registrations. The result is 0 on acceptance, 2 off the main thread,
+3 outside a strict arm, 31 for an invalid request and 44 at the 128-target limit.
+
 ## Reporting input delivery
 
 A host supporting [input echo](render-stream.md#input-echo) advertises `inputEcho: true`
