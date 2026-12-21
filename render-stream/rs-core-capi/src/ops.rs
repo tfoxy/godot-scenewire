@@ -69,7 +69,141 @@ macro_rules! opcodes {
         #[repr(u32)]
         pub enum Op { $($name = $n),+ }
         pub const OP_COUNT: u32 = [$($n),+].len() as u32 + 1;
+
+        #[cfg(test)]
+        #[test]
+        fn opcode_numbers_match_cpp_header() {
+            let header = include_str!("../../receiver/ext/rs_core_capi.h");
+            let expected = [$( (stringify!($name), Op::$name as u32), )+
+                ("OP_COUNT", OP_COUNT)];
+            if let Err(mismatch) = compare_cpp_opcodes(header, &expected) {
+                panic!("{mismatch}");
+            }
+
+            let sample = [("First", 1), ("Second", 2), ("OP_COUNT", 3)];
+            assert_eq!(
+                compare_cpp_opcodes(
+                    "enum\tOp:uint32_t // ignored };\n{ First =\n1, Second=2, OP_COUNT=3 } ;",
+                    &sample,
+                ),
+                Ok(())
+            );
+            for (header, mismatch) in [
+                (
+                    "enum Op : uint32_t { First=2, Second=1, OP_COUNT=3 };",
+                    "C++ enum Op entry 1: expected First = 1, found First = 2",
+                ),
+                (
+                    "enum Op : uint32_t { First=1, OP_COUNT=3 };",
+                    "C++ enum Op entry 2: expected Second = 2, found OP_COUNT = 3",
+                ),
+                (
+                    "enum Op : uint32_t { First=1, Second=2, OP_COUNT=4 };",
+                    "C++ enum Op entry 3: expected OP_COUNT = 3, found OP_COUNT = 4",
+                ),
+                (
+                    concat!(
+                        "#if 0\nenum Op : uint32_t { First=1, Second=2, OP_COUNT=3 };\n#endif\n",
+                        "enum Op : uint32_t { First=2, Second=1, OP_COUNT=3 };",
+                    ),
+                    "unsupported preprocessor directive `#if 0` in rs_core_capi.h",
+                ),
+                (
+                    concat!(
+                        "/*\nenum Op : uint32_t { First=1, Second=2, OP_COUNT=3 };\n*/\n",
+                        "enum Op : std::uint32_t { First=2, Second=1, OP_COUNT=3 };",
+                    ),
+                    "unsupported block comment in rs_core_capi.h",
+                ),
+                (
+                    concat!(
+                        "#if 0\nenum Op : uint32_t { First=1, Second=2, OP_COUNT=3 };\n#endif\n",
+                        "enum Op : std::uint32_t { First=2, Second=1, OP_COUNT=3 };",
+                    ),
+                    "unsupported preprocessor directive `#if 0` in rs_core_capi.h",
+                ),
+            ] {
+                assert_eq!(compare_cpp_opcodes(header, &sample).expect_err(header), mismatch);
+            }
+        }
     };
+}
+
+#[cfg(test)]
+fn compare_cpp_opcodes(header: &str, expected: &[(&str, u32)]) -> Result<(), String> {
+    let mut code = header
+        .lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if code.contains("/*") || code.contains("*/") {
+        return Err("unsupported block comment in rs_core_capi.h".into());
+    }
+    for line in code.lines().map(str::trim) {
+        let Some(directive) = line.strip_prefix('#') else {
+            continue;
+        };
+        let name = directive
+            .trim_start()
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .next();
+        if !matches!(name, Some("pragma" | "include")) {
+            return Err(format!(
+                "unsupported preprocessor directive `{line}` in rs_core_capi.h"
+            ));
+        }
+    }
+    for mark in [':', '{', '}', '=', ',', ';'] {
+        code = code.replace(mark, &format!(" {mark} "));
+    }
+    let tokens: Vec<_> = code.split_ascii_whitespace().collect();
+    let opening = ["enum", "Op", ":", "uint32_t", "{"];
+    let mut openings = tokens
+        .windows(opening.len())
+        .enumerate()
+        .filter_map(|(index, window)| (window == opening).then_some(index));
+    let start = openings
+        .next()
+        .ok_or("missing `enum Op : uint32_t {` in rs_core_capi.h")?;
+    let count = 1 + openings.count();
+    if count != 1 {
+        return Err(format!(
+            "found {count} `enum Op : uint32_t {{` declarations in rs_core_capi.h. Expected exactly one."
+        ));
+    }
+    let body = &tokens[start + opening.len()..];
+    let end = body
+        .iter()
+        .position(|token| matches!(*token, "{" | "}" | ";"))
+        .filter(|&end| body[end..].starts_with(&["}", ";"]))
+        .ok_or("missing `};` after enum Op in rs_core_capi.h")?;
+    let body = &body[..end];
+    let body = body.strip_suffix(&[","]).unwrap_or(body);
+    let mut entries = body.split(|&token| token == ",");
+
+    // Each entry is an explicit decimal assignment.
+    for (index, &(name, value)) in expected.iter().enumerate() {
+        let entry = entries.next().unwrap_or_default();
+        if entry != [name, "=", &value.to_string()] {
+            let actual = if entry.is_empty() {
+                "<missing>".to_owned()
+            } else {
+                entry.join(" ")
+            };
+            return Err(format!(
+                "C++ enum Op entry {}: expected {name} = {value}, found {actual}",
+                index + 1
+            ));
+        }
+    }
+    if let Some(extra) = entries.next() {
+        return Err(format!(
+            "C++ enum Op entry {}: expected end of enum, found {:?}",
+            expected.len() + 1,
+            extra.join(" ")
+        ));
+    }
+    Ok(())
 }
 
 // Operands per op, in order (see receiver/ext/rs_core_capi.h for the executor's view).
