@@ -103,6 +103,7 @@ void Mirror::reset() {
   canvas_by_rid_.clear();
   item_by_rid_.clear();
   untracked_items_.clear();
+  clear_live_basis();
   textures_.clear();
   texture_by_rid_.clear();
   next_texture_id_ = 1;

@@ -313,6 +313,25 @@ oversampling. The existing session retains its recorded geometry and may report
 | `GRC_TEXTURE_CACHE_DIR`, `GRC_TEXTURE_CACHE_MAX_BYTES` | A persistent cache for decoded payloads and KTX2 files with an optional LRU byte budget. Must be outside any git repository. The cache keys files by source, encoding and encoder parameters and verifies them before serving. Later sessions reuse those payloads and hashes while they remain cached. |
 | `GRC_TEXTURE_CACHE_ENCODINGS` | Comma-separated encodings to persist, such as `uastc` to reserve the budget for KTX2. By default all encodings can be written. Existing entries remain readable. Host decodes missing from the cache are regenerated and served as usual. |
 
+In a live-only `basis-uastc` stream, the host looks up or encodes UASTC when at least one
+connected receiver has an accepted hello that can select it. The host follows the receiver's
+encoding order. A receiver that prefers `decoded`, or that prefers an available `block` with
+a supported format and size, has no UASTC demand for that texture. The host accounts for
+WebGL's BC alignment requirement when evaluating those choices. An unavailable or unsupported
+block can still make UASTC the first choice.
+
+A late hello or reconnect can start work on textures the host already holds. The host admits
+deferred textures in order, with at most twice the configured worker count outstanding,
+counting one worker in lookup-only mode. When the last interested receiver leaves, the host
+stops starting work and abandons jobs still waiting to run. Jobs already running can finish and
+attach to their original texture version if it is still current.
+
+Decoded textures publish as soon as they are ready. Even a warm cache lookup runs in the
+background. A UASTC variant can be selected if it is available by the first fetch or on rejoin.
+A receiver keeping its decoded texture may continue to use it after UASTC becomes available.
+Recordings, prepare-only sessions, and sessions with an explicit encode drain or test wait
+frame prepare UASTC independently of live hellos.
+
 Capture processes on the same host can share a cache directory on a local filesystem. Use a
 capture build with shared-cache support in every process and set the same byte budget for
 predictable eviction. Leave the cache's index and lock files in place while any process uses it.

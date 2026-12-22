@@ -45,6 +45,7 @@ TextureWorkerPool &texture_encode_pool() {
 }
 
 void run_basis_job(BasisJob *job, const BasisConfig &config) {
+  if (!job->try_start()) return;
   BasisJob::Outcome out;
   // G8kc (D7, D8): a persisted encode of this source at these params is served instead of encoding
   // (verified against its name by the cache); a miss or a corrupt file encodes and stores.
@@ -141,8 +142,8 @@ void run_basis_job(BasisJob *job, const BasisConfig &config) {
   job->finish(std::move(out));
 }
 
-bool submit_basis_job(const BasisJobPtr &job, const BasisConfig &config) {
-  return texture_encode_pool().submit([job, config] { run_basis_job(job.get(), config); });
+bool submit_basis_job(const BasisJobPtr &job, const BasisConfig &config, std::size_t limit) {
+  return texture_encode_pool().submit([job, config] { run_basis_job(job.get(), config); }, true, limit);
 }
 
 }  // namespace rs

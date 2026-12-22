@@ -177,7 +177,18 @@ void perf_timeline_tick(uint64_t now_ns) {
               "}";
     }
   }
-  line += "]}";
+  line += "]";
+  if (g_stream.basis) {
+    const auto basis = rs::texture_delivery_basis_stats();
+    const auto live_basis = rs::mirror_instance().live_basis_stats();
+    line += ",\"basis\":{\"encodes_submitted\":" + std::to_string(basis.encodes_submitted) +
+            ",\"encodes_run\":" + std::to_string(basis.encodes_run) +
+            ",\"uastc_built\":" + std::to_string(basis.uastc_built) +
+            ",\"uastc_demand_skips\":" + std::to_string(live_basis.skipped) +
+            ",\"uastc_demand_reactivations\":" + std::to_string(live_basis.reactivated) +
+            ",\"cache_hits\":" + std::to_string(basis.cache_hits) + "}";
+  }
+  line += "}";
   std::fwrite(line.data(), 1, line.size(), g_perf.timeline_file);
   std::fputc('\n', g_perf.timeline_file);
   std::fflush(g_perf.timeline_file);

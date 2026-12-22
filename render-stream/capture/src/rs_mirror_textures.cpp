@@ -156,6 +156,7 @@ bool Mirror::texture_referenced(std::uint32_t id) const {
 }
 
 void Mirror::reset_basis(Texture *texture) {
+  invalidate_live_basis(*texture);
   texture->basis.reset();
   texture->uastc_hash.clear();
   texture->uastc_params.clear();
@@ -164,9 +165,74 @@ void Mirror::reset_basis(Texture *texture) {
   texture->basis_result = BasisResult::Pending;
 }
 
-void Mirror::set_basis_submit(BasisSubmit submit) {
+void Mirror::set_basis_submit(BasisSubmit submit, bool live_only) {
   std::lock_guard<std::mutex> lock(mutex_);
+  clear_live_basis();
+  live_basis_jobs_.clear();
   basis_submit_ = std::move(submit);
+  live_basis_only_ = live_only && static_cast<bool>(basis_submit_);
+  if (basis_submit_) live_basis_stats_ = {};
+  if (live_basis_only_) {
+    live_basis_config_ = texture_delivery_basis_config();
+    for (auto &entry : textures_.unmarked()) {
+      entry.second.basis_skipped_for_demand = false;
+    }
+  }
+}
+
+Mirror::LiveBasisStats Mirror::live_basis_stats() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return live_basis_stats_;
+}
+
+void Mirror::invalidate_live_basis(Texture &texture) {
+  texture.basis_skipped_for_demand = false;
+  if (!live_basis_only_) return;
+  if (texture.basis_deferred) {
+    live_basis_deferred_.erase(*texture.basis_deferred);
+    texture.basis_deferred.reset();
+  }
+  live_basis_unsettled_.erase(texture.id);
+  if (texture.basis && texture.basis->abandon()) ++live_basis_stats_.abandoned;
+}
+
+void Mirror::clear_live_basis() {
+  auto &textures = textures_.unmarked();
+  for (const auto id : live_basis_deferred_) {
+    textures.at(id).basis_deferred.reset();
+  }
+  live_basis_deferred_.clear();
+  live_basis_unsettled_.clear();
+  for (const auto &job : live_basis_jobs_) {
+    if (job->abandon()) ++live_basis_stats_.abandoned;
+    const auto it = textures.find(job->id());
+    if (it != textures.end() && it->second.basis == job) {
+      it->second.basis.reset();
+    }
+  }
+  live_basis_demand_ = {};
+  live_basis_rescan_ = false;
+}
+
+void Mirror::consider_live_basis(Texture &texture) {
+  if (!live_basis_only_ || texture.kind != TextureKind::Image || texture.status != TextureStatus::Ok ||
+      texture.basis_result != BasisResult::Pending || texture.basis || texture.basis_deferred) {
+    return;
+  }
+  if (texture.job) {
+    live_basis_unsettled_.insert(texture.id);  // classify the actual copy even without demand
+    return;
+  }
+  // A prior demand skip already established eligibility for this content.
+  if (!texture.bytes || (!texture.basis_skipped_for_demand && decline_basis(texture, live_basis_config_))) {
+    return;
+  }
+  if (!live_basis_demand_.wants(texture.copy)) {
+    if (!std::exchange(texture.basis_skipped_for_demand, true)) ++live_basis_stats_.skipped;
+    return;
+  }
+  texture.basis_deferred = live_basis_deferred_.insert(live_basis_deferred_.end(), texture.id);
+  if (std::exchange(texture.basis_skipped_for_demand, false)) ++live_basis_stats_.reactivated;
 }
 
 std::vector<BasisJobPtr> Mirror::basis_jobs() const {
@@ -225,6 +291,7 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
   if (!basis_submit_) {
     return 0;
   }
+  if (live_basis_only_) return service_live_basis();
   const BasisConfig config = texture_delivery_basis_config();
   if (wait) {
     // G8kf: the test knob's frame first waits for the texture workers too, so every image has its
@@ -249,25 +316,7 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
         texture.bytes == nullptr || texture.job != nullptr) {
       continue;
     }
-    const char *format = image_format_name(texture.copy.format);
-    const std::string name = format != nullptr ? format : "";
-    const bool mipmaps = texture.copy.mipmaps_known && texture.copy.mipmaps;
-    const BasisResult decline = basis_decline(name, texture.copy.width, texture.copy.height,
-                                               texture.updated, config.min_px);
-    if (decline != BasisResult::Pending) {
-      texture.basis_result = decline;
-      texture_delivery_note_basis_decline(decline);
-      continue;
-    }
-    BasisJobPtr job = std::make_shared<BasisJob>(texture.id, texture.version, texture.copy.hash,
-                                                 texture.bytes, name, texture.copy.width,
-                                                 texture.copy.height, mipmaps,
-                                                 texture.copy.source_key);
-    if (!basis_submit_(job)) {
-      continue;  // the pool is not running: try again at the next callback
-    }
-    texture_delivery_note_basis_submit();
-    texture.basis = std::move(job);
+    if (!decline_basis(texture, config)) submit_basis(texture);
   }
   // 2. Wait (outside the lock: hooks on other threads keep going; workers never take it).
   if (wait) {
@@ -294,40 +343,146 @@ std::size_t Mirror::service_basis(bool attach, bool wait) {
       continue;
     }
     const BasisJobPtr job = std::move(texture.basis);
-    texture.basis.reset();
-    const BasisJob::Outcome &outcome = job->outcome();
-    if (outcome.error == "abandoned") {
-      continue;
-    }
-    const bool current = texture.kind == TextureKind::Image &&
-                         texture.status == TextureStatus::Ok &&
-                         texture.version == job->version() &&
-                         texture.copy.hash == job->source_hash();
-    if (!current) {
-      texture_delivery_note_basis_result(false, true, *job);
-      continue;  // the content changed meanwhile and reset its Basis result
-    }
-    if (!outcome.ok || outcome.ktx2 == nullptr || outcome.hash == texture.copy.hash) {
-      texture.basis_result = outcome.lookup_miss ? BasisResult::CacheMiss : BasisResult::Failed;
-      texture_delivery_note_basis_result(false, false, *job);
-      continue;
-    }
-    textures_.mark(entry.first, &texture);  // HC4b: a new variant
-    texture.uastc_hash = outcome.hash;
-    texture.uastc_params = outcome.params;
-    texture.uastc_bytes = outcome.ktx2;
-    texture.uastc_opacity = outcome.opacity;
-    if (outcome.store_failed) {
-      texture.basis_result = BasisResult::StoreFailed;
-    } else {
-      texture.basis_result = outcome.cache == "hit" ? BasisResult::CacheHit : BasisResult::Encoded;
-    }
-    texture_delivery_note_basis_result(true, false, *job);
-    ++attached;
+    if (attach_basis(texture, entry.first, *job)) ++attached;
   }
   if (attached != 0) {
     ++epoch_;
   }
+  return attached;
+}
+
+bool Mirror::decline_basis(Texture &texture, const BasisConfig &config) {
+  const char *format = image_format_name(texture.copy.format);
+  const BasisResult decline = basis_decline(format != nullptr ? format : "", texture.copy.width,
+                                            texture.copy.height, texture.updated, config.min_px);
+  if (decline == BasisResult::Pending) return false;
+  texture.basis_result = decline;
+  texture_delivery_note_basis_decline(decline);
+  return true;
+}
+
+bool Mirror::submit_basis(Texture &texture) {
+  auto job = std::make_shared<BasisJob>(texture.id, texture.version, texture.copy.hash, texture.bytes,
+                                       image_format_name(texture.copy.format), texture.copy.width,
+                                       texture.copy.height,
+                                       texture.copy.mipmaps_known && texture.copy.mipmaps,
+                                       texture.copy.source_key);
+  if (!basis_submit_(job)) return false;
+  texture_delivery_note_basis_submit();
+  texture.basis = std::move(job);
+  return true;
+}
+
+bool Mirror::attach_basis(Texture &texture, std::uint32_t id, const BasisJob &job) {
+  const auto &outcome = job.outcome();
+  if (outcome.error == "abandoned") return false;
+  if (texture.kind != TextureKind::Image || texture.status != TextureStatus::Ok ||
+      texture.version != job.version() || texture.copy.hash != job.source_hash()) {
+    texture_delivery_note_basis_result(false, true, job);
+    return false;
+  }
+  if (!outcome.ok || outcome.ktx2 == nullptr || outcome.hash == texture.copy.hash) {
+    texture.basis_result = outcome.lookup_miss ? BasisResult::CacheMiss : BasisResult::Failed;
+    texture_delivery_note_basis_result(false, false, job);
+    return false;
+  }
+  textures_.mark(id, &texture);
+  texture.uastc_hash = outcome.hash;
+  texture.uastc_params = outcome.params;
+  texture.uastc_bytes = outcome.ktx2;
+  texture.uastc_opacity = outcome.opacity;
+  texture.basis_result = outcome.store_failed ? BasisResult::StoreFailed :
+      outcome.cache == "hit" ? BasisResult::CacheHit : BasisResult::Encoded;
+  texture_delivery_note_basis_result(true, false, job);
+  return true;
+}
+
+void Mirror::update_live_basis_demand(BasisDemand demand) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto previous = live_basis_demand_.cases;
+  if (!live_basis_only_ || previous == demand.cases) return;
+  live_basis_demand_ = demand;
+  live_basis_rescan_ = demand.cases != 0 && (live_basis_rescan_ || (demand.cases & ~previous) != 0);
+  if ((previous & ~demand.cases) == 0) return;
+
+  auto &textures = textures_.unmarked();
+  for (const auto &job : live_basis_jobs_) {
+    const auto it = textures.find(job->id());
+    if ((it == textures.end() || !demand.wants(it->second.copy)) && job->abandon()) {
+      ++live_basis_stats_.abandoned;
+    }
+  }
+  for (auto it = live_basis_deferred_.begin(); it != live_basis_deferred_.end();) {
+    auto &texture = textures.at(*it);
+    if (demand.wants(texture.copy)) {
+      ++it;
+    } else {
+      texture.basis_deferred.reset();
+      it = live_basis_deferred_.erase(it);
+      texture.basis_skipped_for_demand = true;
+      ++live_basis_stats_.skipped;
+    }
+  }
+}
+
+std::size_t Mirror::service_live_basis() {
+  auto &textures = textures_.unmarked();
+  const bool rescan = std::exchange(live_basis_rescan_, false);
+  std::size_t attached = 0;
+  auto collect = [&](bool reconsider) {
+    std::erase_if(live_basis_jobs_, [&](const BasisJobPtr &job) {
+      if (!job->done()) return false;
+      const auto it = textures.find(job->id());
+      if (it != textures.end() && it->second.basis == job) {
+        auto &texture = it->second;
+        texture.basis.reset();
+        if (attach_basis(texture, it->first, *job)) ++attached;
+        if (reconsider) consider_live_basis(texture);  // a stale version can still be eligible
+      } else if (job->outcome().error != "abandoned") {
+        texture_delivery_note_basis_result(false, true, *job);
+      }
+      return true;
+    });
+  };
+  collect(!rescan);
+  if (rescan) {
+    // Keep already deferred work in place; append newly eligible resident images in capture order.
+    std::vector<std::uint32_t> ids;
+    for (const auto &entry : textures) {
+      const auto &texture = entry.second;
+      if (texture.kind == TextureKind::Image && texture.status == TextureStatus::Ok &&
+          texture.basis_result == BasisResult::Pending && !texture.basis && !texture.basis_deferred) {
+        ids.push_back(entry.first);
+      }
+    }
+    std::sort(ids.begin(), ids.end());
+    for (auto id : ids) {
+      consider_live_basis(textures.at(id));
+    }
+  }
+  for (auto it = live_basis_unsettled_.begin(); it != live_basis_unsettled_.end();) {
+    auto &texture = textures.at(*it);
+    if (texture.job && !texture.job->done()) {
+      ++it;
+      continue;
+    }
+    it = live_basis_unsettled_.erase(it);
+    settle(&texture);
+    if (texture.job) continue;  // a mispredict stays with the decoded publication path
+    if (live_basis_demand_.cases != 0 && resolve_pending(&texture)) ++epoch_;
+    consider_live_basis(texture);
+  }
+  const auto limit = static_cast<std::size_t>(2 * std::max(1, live_basis_config_.encode_workers));
+  while (!live_basis_deferred_.empty() && live_basis_jobs_.size() < limit) {
+    auto &texture = textures.at(live_basis_deferred_.front());
+    if (!submit_basis(texture)) break;
+    live_basis_deferred_.pop_front();
+    texture.basis_deferred.reset();
+    live_basis_jobs_.push_back(texture.basis);
+  }
+  // A completed lookup may be included in this frame. An unfinished lookup never holds it.
+  collect(true);
+  if (attached != 0) ++epoch_;
   return attached;
 }
 
@@ -937,6 +1092,7 @@ void Mirror::texture_2d_create(std::uint64_t rid, const PayloadCopy &copy, Paylo
   if (hint_watch_ && texture.status == TextureStatus::Ok) {
     hint_watched_.push_back({texture.id, texture.job, texture.bytes});
   }
+  consider_live_basis(texture);
   texture_by_rid_[rid] = texture.id;
   textures_.emplace(texture.id, std::move(texture));
 }
@@ -1055,6 +1211,7 @@ RecoverInfo Mirror::texture_adopt(std::uint64_t rid, const PayloadCopy &copy, Pa
   if (texture.status == TextureStatus::Ok && job != nullptr) {
     texture.job = std::move(job);
   }
+  consider_live_basis(texture);
   texture_by_rid_[rid] = texture.id;
   const auto id = texture.id;
   textures_.emplace(texture.id, std::move(texture));
@@ -1163,6 +1320,7 @@ void Mirror::texture_2d_update(std::uint64_t rid, const PayloadCopy &copy, Paylo
     if (texture->status == TextureStatus::Ok && job != nullptr) {
       texture->job = std::move(job);
     }
+    consider_live_basis(*texture);
   }
 }
 
@@ -1215,6 +1373,11 @@ void Mirror::texture_set_size_override(std::uint64_t rid, std::int32_t width,
                (after && (old_w != texture->override_w || old_h != texture->override_h)))) {
     ++epoch_;
     texture->version += 1;  // the entry's size_override changed
+    if (live_basis_only_ && texture->basis) {
+      invalidate_live_basis(*texture);
+      texture->basis.reset();
+      consider_live_basis(*texture);
+    }
   }
 }
 
@@ -1233,6 +1396,10 @@ bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
   t.adopted_content =
       b->origin == Origin::Adopted ? b->adopted_content : AdoptedContent::Current;
   copy_texture_content(&t, b);
+  if (live_basis_only_) {
+    t.basis.reset();  // an unfinished job still belongs to the old id
+    consider_live_basis(t);
+  }
   ++epoch_;
   const auto b_id = b->id;
   texture_by_rid_[t_rid] = t.id;
@@ -1274,7 +1441,12 @@ void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint
   if (t != nullptr) {
     t->version += 1;
     if (b != nullptr) {
+      invalidate_live_basis(*t);
       copy_texture_content(t, b);
+      if (live_basis_only_) {
+        t->basis.reset();
+        consider_live_basis(*t);
+      }
       // G8r: t's content is now b's; an adopted t keeps origin and inherits b's trust.
       if (t->origin == Origin::Adopted) {
         t->adopted_content =

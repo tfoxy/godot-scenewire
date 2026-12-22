@@ -167,6 +167,7 @@ struct Hub::Conn {
   State state = State::AwaitHello;
   std::uint64_t opened_ns = 0;
   bool hello_received = false;
+  rs::BasisDemand basis_demand;
   AckStage credit_stage = AckStage::Submitted;
   bool client_tweens = false;
   bool input_echo = false;

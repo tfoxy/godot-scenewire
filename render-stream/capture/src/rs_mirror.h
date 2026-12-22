@@ -52,9 +52,11 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -1167,14 +1169,20 @@ class Mirror {
   // `submit` queues an encode (rs_texture_basis.h submit_basis_job); null (the default, and every
   // stream but /9 basis-uastc) means no encode is ever started. Survives reset().
   using BasisSubmit = std::function<bool(const BasisJobPtr &)>;
-  void set_basis_submit(BasisSubmit submit);
-  // Called by the frame callback before the snapshot (main thread). Starts an encode for every
-  // settled ok image that D12 admits and has none for its current content, and attaches every
-  // finished one whose content is still current (one more variant at an equal `version`, D6: the
-  // epoch advances, so the next transaction carries a patch entry). `attach` false keeps finished
-  // results for later (GRC_TEXTURE_ENCODE_WAIT_FRAME before its frame); `wait` first waits for
-  // every encode in flight (that frame itself). Returns the number of variants attached.
+  void set_basis_submit(BasisSubmit submit, bool live_only = false);
+  // Revokes obsolete live work immediately. Reactivation and publication wait for service_basis().
+  void update_live_basis_demand(BasisDemand demand);
+  // Runs before the snapshot. Live-only mode applies the accepted hellos to a bounded queue
+  // and attaches completed variants without waiting. The eager path starts work on every
+  // eligible image. It can hold completed variants (`attach` false) or wait for every job
+  // (`wait` true) for the fixed-frame fixture. Returns the number of current variants attached.
   std::size_t service_basis(bool attach, bool wait);
+  struct LiveBasisStats {
+    std::int64_t skipped = 0;
+    std::int64_t reactivated = 0;
+    std::int64_t abandoned = 0;
+  };
+  LiveBasisStats live_basis_stats() const;
   // The current image outcome for a prepare request, read after service_basis on the main thread.
   BasisResult basis_prepare_result(std::uint64_t rid) const;
   // Read-only: never settle a publication job to validate a preview. A version-zero hint
@@ -1299,7 +1307,9 @@ class Mirror {
     // the encode of the current content while it runs; the attached uastc variant; and
     // the Basis result for the current content.
     bool updated = false;
+    bool basis_skipped_for_demand = false;
     BasisJobPtr basis;
+    std::optional<std::list<std::uint32_t>::iterator> basis_deferred;
     std::string uastc_hash;
     std::string uastc_params;
     PayloadPtr uastc_bytes;
@@ -1556,8 +1566,24 @@ class Mirror {
   // G8kf: a texture a snapshot carried as `delivery-pending`, once its job is gone, takes its next
   // version (true when it did). Needs the lock.
   static inline bool resolve_pending(Texture *texture);
-  static void reset_basis(Texture *texture);  // G8ku: a content change drops the Basis state
+  void reset_basis(Texture *texture);
+  void invalidate_live_basis(Texture &texture);
+  void clear_live_basis();
+  void consider_live_basis(Texture &texture);
+  static bool decline_basis(Texture &texture, const BasisConfig &config);
+  bool submit_basis(Texture &texture);
+  bool attach_basis(Texture &texture, std::uint32_t id, const BasisJob &job);
+  std::size_t service_live_basis();
   BasisSubmit basis_submit_;
+  bool live_basis_only_ = false;
+  BasisConfig live_basis_config_;
+  BasisDemand live_basis_demand_;
+  bool live_basis_rescan_ = false;
+  LiveBasisStats live_basis_stats_;
+  std::list<std::uint32_t> live_basis_deferred_;
+  std::set<std::uint32_t> live_basis_unsettled_;
+  // Retain even superseded running jobs until completion so they still occupy a slot.
+  std::vector<BasisJobPtr> live_basis_jobs_;
   // Meshes (G5e).
   Mesh *find_mesh(std::uint64_t rid);  // HC4b: marks the mesh (a write)
   const Mesh *peek_mesh(std::uint64_t rid) const;

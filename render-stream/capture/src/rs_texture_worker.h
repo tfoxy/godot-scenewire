@@ -166,7 +166,8 @@ class TextureWorkerPool {
 
   bool start(int workers, std::uint64_t delay_ms);
   bool running() const;
-  bool submit(std::function<void()> work, bool pool_delay = true);
+  // Zero leaves the limit to the caller. Otherwise refuse at this many queued and running jobs.
+  bool submit(std::function<void()> work, bool pool_delay = true, std::size_t limit = 0);
   // Queue referenced work ahead of work that has not started. Same refusal and stats as submit.
   bool submit_front(std::function<void()> work, bool pool_delay = true);
   // Configured before workers start; unchanged until stop() joins them.

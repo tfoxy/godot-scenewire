@@ -26,7 +26,7 @@ TextureWorkerPool &texture_encode_pool();
 void run_basis_job(BasisJob *job, const BasisConfig &config);
 
 // Queues a Basis job. False if the pool is unavailable, with the job untouched.
-bool submit_basis_job(const BasisJobPtr &job, const BasisConfig &config);
+bool submit_basis_job(const BasisJobPtr &job, const BasisConfig &config, std::size_t limit = 0);
 
 }  // namespace rs
 }  // namespace grc

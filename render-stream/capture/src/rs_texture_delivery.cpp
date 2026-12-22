@@ -1,5 +1,6 @@
 #include "rs_texture_delivery.h"
 #include "rs_dev_paths.h"
+#include "rs_resource_log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -118,6 +119,23 @@ const char *block_format_family(const std::string &format) {
   return f != nullptr ? f->family : nullptr;
 }
 
+namespace {
+const char *offered_block_family(const std::string &decoded, const std::string &block,
+                                 const std::string &format, std::uint64_t bytes) {
+  return !block.empty() && block != decoded && bytes > 0 ? block_format_family(format) : nullptr;
+}
+}  // namespace
+
+bool BasisDemand::wants(const PayloadCopy &copy) const {
+  if (cases == 0) return false;
+  const char *family = copy.block_bytes && copy.block_payload_bytes > 0 ?
+      offered_block_family(copy.hash, copy.block_hash, copy.block_format,
+                           static_cast<std::uint64_t>(copy.block_payload_bytes)) : nullptr;
+  const auto size_case = copy.width % 4 != 0 || copy.height % 4 != 0 ? kBlockCases : 0;
+  const auto family_case = family == nullptr ? 0 : block_case(family);
+  return (cases & (1u << (size_case + family_case))) != 0;
+}
+
 std::int64_t block_data_bytes(const std::string &format, std::int64_t width, std::int64_t height,
                               bool mipmaps) {
   const BlockFormat *f = find_block(format);
@@ -178,9 +196,9 @@ bool texture_opacity_enabled() { return g_opacity_enabled.load(); }
 std::vector<rs2::TextureVariant> texture_variants(const VariantRequest &request) {
   std::vector<rs2::TextureVariant> out;
   // G8kp: `block` (the hooked bytes); G8ku adds `uastc`, G8ke `etc1s`.
-  if (!request.block.hash.empty() && request.block.hash != request.hash &&
-      request.block.payload_bytes > 0 && mode_offers_block(texture_delivery_policy().mode) &&
-      block_format_family(request.block.format) != nullptr) {
+  if (offered_block_family(request.hash, request.block.hash, request.block.format,
+                           request.block.payload_bytes) != nullptr &&
+      mode_offers_block(texture_delivery_policy().mode)) {
     rs2::TextureVariant block;
     block.encoding = rs2::VariantEncoding::Block;
     block.hash = request.block.hash;

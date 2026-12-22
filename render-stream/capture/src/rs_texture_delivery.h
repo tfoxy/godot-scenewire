@@ -6,7 +6,7 @@
 // ready (`variants`). `passthrough`: a block-compressed source that the host decodes also keeps
 // its hooked bytes as a `block` variant, a GRT1 payload in the source's own block format
 // (render-stream.md "Texture payload"), hashed where the decoded payload is (the calling
-// thread, or a worker). `basis-uastc`: on top of passthrough's variants, every eligible image gets
+// thread, or a worker). `basis-uastc`: on top of passthrough's variants, an eligible image can get
 // a `uastc` variant (a KTX2 payload), encoded lazily on the encode pool (rs_texture_basis.h) and
 // published as a patch entry with one more variant at an equal `version`. `basis-etc1s` stays
 // refused at /9 (`delivery_mode_implemented`). Below /9 nothing here runs: the hooks build a
@@ -23,9 +23,11 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "rs2_snapshot.h"
+#include "rs_basis_demand.h"
 #include "rs_captured.h"
 
 namespace grc {
@@ -208,11 +210,14 @@ class BasisJob {
     std::unique_lock<std::mutex> lock(mutex_);
     cv_.wait(lock, [this] { return done_.load(std::memory_order_acquire); });
   }
-  // Marks the job abandoned (the stream ended before a worker took it): wait() returns.
-  void abandon() {
+  // Claim the job before touching its source. Cancellation can only win before the worker.
+  bool try_start() { return !claimed_.exchange(true, std::memory_order_acq_rel); }
+  bool abandon() {
+    if (done() || !try_start()) return false;
     Outcome out;
     out.error = "abandoned";
     finish(std::move(out));
+    return true;
   }
 
   std::uint32_t id() const { return id_; }
@@ -242,6 +247,7 @@ class BasisJob {
   mutable std::mutex mutex_;
   mutable std::condition_variable cv_;
   std::atomic<bool> done_{false};
+  std::atomic<bool> claimed_{false};
   Outcome outcome_;
 };
 using BasisJobPtr = std::shared_ptr<BasisJob>;

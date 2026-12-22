@@ -451,6 +451,7 @@ void Hub::finish(EndReason reason, std::uint64_t frame, [[maybe_unused]] std::ui
   }
   finished_ = true;
   finish_reason_ = to_wire(reason);
+  if (basis_demand_observer_ && basis_demand_.cases != 0) basis_demand_observer_({});
 #if SCENEWIRE_DEV_PATHS
   flush_taps();
 #endif

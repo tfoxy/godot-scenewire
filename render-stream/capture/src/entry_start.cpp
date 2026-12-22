@@ -1165,19 +1165,21 @@ void stream_start() {
              (g_stream.workers_started ? "" : " (pool failed to start: copies stay synchronous)"));
   }
   // G8ku: the encode pool, and the mirror's way to it, before the mirror sees any call.
+  const bool live_basis_only = g_stream.basis && !files && !prepare_only &&
+      !g_stream.basis_config.drain && g_stream.basis_config.wait_frame == 0;
   if (g_stream.basis) {
     const rs::BasisConfig config = g_stream.basis_config;
     const int worker_count = std::max(1, config.encode_workers);
+    const auto limit = static_cast<std::size_t>(worker_count) * 2;
     g_stream.encoders_started = rs::texture_encode_pool().start(worker_count, 0);
     // G8kf: under GRC_TEXTURE_ENCODE_DRAIN the submit waits for room first (at most two jobs per
     // worker beside the mirror); it runs under the mirror's lock, which the encode workers never take.
-    rs::mirror_instance().set_basis_submit([config, worker_count](const rs::BasisJobPtr &job) {
+    rs::mirror_instance().set_basis_submit([config, live_basis_only, limit](const rs::BasisJobPtr &job) {
       if (config.drain) {
-        rs::texture_encode_pool().wait_outstanding_at_most(
-            static_cast<std::size_t>(worker_count) * 2 - 1);
+        rs::texture_encode_pool().wait_outstanding_at_most(limit - 1);
       }
-      return rs::submit_basis_job(job, config);
-    });
+      return rs::submit_basis_job(job, config, live_basis_only ? limit : 0);
+    }, live_basis_only);
     log_line("stream: basis-uastc encode_workers=" +
              std::to_string(g_stream.basis_config.encode_workers) + " uastc_level=" +
              std::to_string(config.uastc_level) + " min_px=" + std::to_string(g_stream.basis_config.min_px) +
@@ -1725,6 +1727,11 @@ void stream_start() {
         };
       }
       g_live.hub = std::make_unique<rs2::Hub>(g_live.carriers.get(), live_config, tmpl);
+      if (live_basis_only) {
+        g_live.hub->set_basis_demand_observer([](rs::BasisDemand demand) {
+          rs::mirror_instance().update_live_basis_demand(demand);
+        });
+      }
       g_live.hub->set_observer([](const rs2::ConnEvent &e) {
         if (e.kind == rs2::ConnEvent::Connected) {
           g_api->client_connected(e.connection, {{"carrier", e.carrier},

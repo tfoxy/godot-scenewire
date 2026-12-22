@@ -99,6 +99,7 @@ inline void Mirror::retire_texture(std::uint32_t id) {
   unresolved_untried_.erase(id);  // VS2: a retired proxy is no longer routed
   proxy_uses_.erase(id);
   if (!texture_referenced(id)) {
+    invalidate_live_basis(texture);
     textures_.erase(id);
     return;
   }

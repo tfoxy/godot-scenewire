@@ -140,6 +140,7 @@
 #ifndef GRC_RS_LIVE_H
 #define GRC_RS_LIVE_H
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -155,6 +156,7 @@
 #include "rs2_snapshot.h"
 #include "rs_captured.h"
 #include "rs_flipbooks.h"
+#include "rs_basis_demand.h"
 #include "rs_texture_preview_demand.h"
 #include "rs_hints.h"
 #include "rs_dev_paths.h"
@@ -623,6 +625,12 @@ class Hub {
   // changes with preview inputs, grants, departures and outbox handoffs. The publication epoch
   // advances on new bases so the producer can retry temporarily unavailable sources.
   std::uint64_t preview_demand_epoch() const { return preview_demand_epoch_; }
+  rs::BasisDemand basis_demand() const { return finished_ ? rs::BasisDemand{} : basis_demand_; }
+  // Called on the main thread when the aggregate changes, even between publications.
+  void set_basis_demand_observer(std::function<void(rs::BasisDemand)> observer) {
+    basis_demand_observer_ = std::move(observer);
+    if (basis_demand_observer_) basis_demand_observer_(basis_demand());
+  }
   std::uint64_t preview_publication_epoch() const { return preview_publication_epoch_; }
   const rs::PreviewDemand &preview_demand();
   PreviewCounters &preview_counters() { return preview_counters_; }
@@ -901,6 +909,10 @@ class Hub {
   std::uint64_t preview_demand_epoch_ = 0, preview_demand_cached_epoch_ = ~std::uint64_t(0);
   std::uint64_t preview_publication_epoch_ = 0;
   rs::PreviewDemand preview_demand_;
+  void set_basis_demand(Conn &c, rs::BasisDemand demand);
+  rs::BasisDemand basis_demand_;
+  std::array<std::size_t, rs::BasisDemand::kCases> basis_demand_counts_{};
+  std::function<void(rs::BasisDemand)> basis_demand_observer_;
   const rs::hints::Table *hints_ = nullptr;
   rs::hints::Sabotage hint_sabotage_ = rs::hints::Sabotage::None;
 #if SCENEWIRE_DEV_PATHS

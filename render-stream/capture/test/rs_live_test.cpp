@@ -42,6 +42,7 @@
 #include "rs_http_coding.h"
 #include "rs_carried.h"
 #include "rs_live.h"
+#include "rs_mirror.h"
 #include "rs_texture_worker.h"
 #include "rs_live_internal.h"
 #include "rs_json_lite.h"
@@ -4259,6 +4260,319 @@ void test_v24_subprotocol_and_hello() {
         "render-stream.24 rejects a render-stream/25 hello");
 }
 
+std::string basis_hello(const char *encodings, const char *gpu, const char *kind = "gsw-canvas",
+                        const std::string &token = "null") {
+  auto hello = hello24(token, 1, "submitted", 16777216, kind);
+  hello.replace(hello.find("\"decoded\"") + 1, 7, encodings);
+  hello.replace(hello.find("\"rgba8\"") + 1, 5, gpu);
+  return hello;
+}
+
+void test_basis_hello_demand() {
+  using namespace grc::rs;
+  FakeTransport transport;
+  LiveConfig cfg;
+  cfg.auth_token = kToken;
+  Hub hub(&transport, cfg, make_template());
+  auto connect = [&](std::uint32_t id, const char *encodings, const char *gpu, const char *kind) {
+    LiveEvent event = opened_with(id, kSubprotocolV24);
+    const char *carriers[] = {"webtransport", "ws", "gdswap"};
+    event.carrier = carriers[id % std::size(carriers)];
+    hub.on_event(event, 1);
+    hub.on_event(text(id, basis_hello(encodings, gpu, kind, "\"" + kToken + "\"")), 1);
+  };
+  PayloadCopy copy;
+  copy.width = copy.height = 16;
+  copy.hash = std::string(64, 'a');
+  copy.block_hash = std::string(64, 'b');
+  copy.block_payload_bytes = 16;
+  copy.block_bytes = std::make_shared<const PayloadBytes>(16, 0);
+  copy.block_format = "BPTC_RGBA";
+
+  hub.on_event(opened_with(1, kSubprotocolV24), 1);
+  check(hub.basis_demand().cases == 0, "an open carrier without a hello contributes no Basis demand");
+  hub.on_event(text(1, basis_hello("uastc,decoded", "bptc")), 1);
+  check(hub.basis_demand().cases == 0 && hub.open_connections() == 0,
+        "a rejected hello contributes no Basis demand");
+  for (const auto *field : {",\"gpu_formats\":\"bptc\"", ",\"texture_encodings\":\"uastc,decoded\""}) {
+    hub.on_event(opened_with(2, kSubprotocolV24), 1);
+    auto missing = basis_hello("uastc,decoded", "bptc", "gsw-canvas", "\"" + kToken + "\"");
+    const std::string_view required = field;
+    missing.erase(missing.find(required), required.size());
+    hub.on_event(text(2, missing), 1);
+    check(hub.basis_demand().cases == 0 && hub.open_connections() == 0,
+          "both texture capability fields are still mandatory");
+  }
+  connect(3, "decoded", "none", "gsw-canvas");
+  check(hub.basis_demand().cases == 0 && hub.has_viewer(), "decoded-only hello is still accepted");
+  connect(4, "block,decoded", "bptc", "gsw-canvas");
+  connect(5, "decoded,uastc,block", "bptc", "gsw-canvas");
+  check(hub.basis_demand().cases == 0, "no transcoder or decoded before UASTC has no demand");
+
+  connect(6, "block,uastc,decoded", "bptc", "gsw-canvas");
+  check(!hub.basis_demand().wants(copy), "supported aligned first-choice block skips UASTC");
+  copy.width = 15;
+  check(hub.basis_demand().wants(copy), "canvas can still use UASTC when WebGL refuses unaligned BC");
+  copy.width = 16;
+  copy.block_format = "ASTC_4x4";
+  check(hub.basis_demand().wants(copy), "BC viewer can use UASTC when the block family is unsupported");
+  copy.block_bytes.reset();
+  check(hub.basis_demand().wants(copy), "a source block with no offered body does not suppress UASTC");
+  copy.block_bytes = std::make_shared<const PayloadBytes>(16, 0);
+  connect(7, "block,uastc,decoded", "astc", "gsw-canvas");
+  check(hub.basis_demand().wants(copy), "another viewer can need UASTC even when ASTC is offered");
+  hub.on_event(closed(6, 1000), 2);
+  check(!hub.basis_demand().wants(copy), "ASTC viewer uses its native block after the BC viewer leaves");
+  connect(6, "block,uastc,decoded", "bptc", "gsw-canvas");
+  connect(11, "block,uastc,decoded", "bptc", "gsw-canvas");
+  hub.on_event(closed(6, 1000), 2);
+  check(hub.basis_demand().wants(copy), "a late BC viewer keeps demand after an equivalent viewer leaves");
+  hub.on_event(closed(11, 1000), 2);
+  check(!hub.basis_demand().wants(copy), "disconnecting both BC viewers revokes their demand");
+  copy.block_format = "ETC2_RGBA8";
+  connect(7, "block,uastc,decoded", "etc2", "gsw-canvas");
+  check(!hub.basis_demand().wants(copy), "replacement hello uses its ETC2 capability");
+  connect(8, "uastc,block,decoded", "etc2", "gsw-canvas");
+  check(hub.basis_demand().wants(copy), "UASTC before block wins even with a supported block");
+  hub.on_event(text(8, basis_hello("uastc", "etc2")), 2);
+  check(!hub.basis_demand().wants(copy), "a protocol close revokes the previous hello");
+  hub.on_event(closed(7, 1000), 2);
+  copy.block_format = "BPTC_RGBA";
+  copy.width = 15;
+  connect(9, "block,uastc,decoded", "bptc", "native");
+  check(!hub.basis_demand().wants(copy), "native accepts an unaligned BC block");
+  connect(9, "block,uastc,decoded", "bptc", "web-export");
+  check(!hub.basis_demand().wants(copy), "web export skips an unaligned BC transcode");
+  connect(10, "uastc,decoded", "none", "gsw-canvas");
+  check(hub.basis_demand().wants(copy), "an offered canvas transcoder can produce RGBA");
+  hub.on_event(opened_with(10, kSubprotocolV24), 2);
+  check(!hub.basis_demand().wants(copy), "replacing a carrier clears the old hello before the next one");
+  hub.on_event(text(10, basis_hello("uastc,decoded", "none", "gsw-canvas",
+                                    "\"" + kToken + "\"")), 2);
+  const auto snapshot = captured_state(1);
+  hub.on_frame(2, 32000000, &snapshot, 1, 0);
+  hub.sync();
+  check(hub.basis_demand().wants(copy), "the replacement hello contributes demand");
+  hub.finish(EndReason::Shutdown, 3, 48000000);
+  check(hub.basis_demand().cases == 0, "finish removes all demand before the carriers close");
+}
+
+void test_live_basis_async_reactivation() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.encode_workers = 1;
+  texture_delivery_set_basis(true, config);
+  std::vector<BasisJobPtr> jobs;
+  Mirror mirror;
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig{}, make_template());
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    jobs.push_back(job);
+    return true;
+  }, true);
+  hub.set_basis_demand_observer([&](BasisDemand demand) { mirror.update_live_basis_demand(demand); });
+
+  auto copy_image = [&](std::uint64_t rid, std::int64_t size, char hash_digit, bool update = false) {
+    PayloadCopy copy;
+    copy.status = "ok";
+    copy.format = 5;
+    copy.width = copy.height = size;
+    const auto bytes = std::make_shared<const PayloadBytes>(32, 0);
+    copy.payload_bytes = bytes->size();
+    auto job = std::make_shared<TextureJob>(copy);
+    if (update) {
+      mirror.texture_2d_update(rid, copy, nullptr, 0, 1, job);
+    } else {
+      mirror.texture_2d_create(rid, copy, nullptr, 1, job);
+    }
+    copy.hash = std::string(64, hash_digit);
+    job->finish(copy, bytes);
+  };
+
+  hub.on_event(opened_with(1, kSubprotocolV24), 1);
+  const auto initial = texture_delivery_basis_stats();
+  copy_image(1, 128, 'a');
+  copy_image(2, 16, 'b');
+  check(mirror.live_basis_stats().skipped == 0,
+        "unsettled copies do not count as skipped");
+  mirror.service_basis(true, false);
+  check(jobs.empty() && mirror.live_basis_stats().skipped == 1,
+        "only the eligible settled copy is skipped while the connection awaits its hello");
+  check(mirror.basis_prepare_result(2) == BasisResult::Small &&
+            texture_delivery_basis_stats().declined_small == initial.declined_small + 1,
+        "the undersized copy declines once before the hello");
+  hub.on_event(text(1, basis_hello("uastc,decoded", "none")), 2);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 1 && jobs[0]->source_hash() == std::string(64, 'a'),
+        "the delayed hello admits one submission using the settled copy");
+  const auto late = mirror.live_basis_stats();
+  check(late.skipped == 1 && late.reactivated == 1 &&
+            texture_delivery_basis_stats().declined_small == initial.declined_small + 1,
+        "the delayed hello reactivates only the eligible copy without repeating the decline");
+
+  copy_image(3, 128, 'c');
+  mirror.service_basis(true, false);
+  check(jobs.size() == 2 && jobs[1]->source_hash() == std::string(64, 'c'),
+        "a fresh asynchronous copy submits under active demand");
+
+  copy_image(4, 128, 'd');
+  copy_image(4, 128, 'e', true);
+  mirror.service_basis(true, false);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 2 && mirror.basis_prepare_result(4) == BasisResult::Updated &&
+            texture_delivery_basis_stats().declined_updated == initial.declined_updated + 1,
+        "a same-shape async update under steady demand declines once when its copy settles");
+  const auto fresh = mirror.live_basis_stats();
+  check(fresh.skipped == late.skipped && fresh.reactivated == late.reactivated,
+        "a fresh asynchronous copy leaves the skip and reactivation counts unchanged");
+  texture_delivery_set_basis(false, BasisConfig{});
+}
+
+void test_live_basis_scheduling() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.min_px = 1;
+  config.encode_workers = 1;
+  texture_delivery_set_basis(true, config);
+  DeliveryPolicy policy;
+  policy.mode = "basis-uastc";
+  texture_delivery_set_policy(policy);
+  Mirror mirror;
+  mirror.set_root(100, 200, kIdentityXform);
+  Session tmpl = make_template();
+  tmpl.resources.texture_delivery = declare_texture_delivery(policy);
+  FakeTransport transport;
+  Hub hub(&transport, LiveConfig{}, tmpl);
+  std::vector<BasisJobPtr> jobs;
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    jobs.push_back(job);
+    return true;
+  }, true);
+  hub.set_basis_demand_observer([&](BasisDemand demand) { mirror.update_live_basis_demand(demand); });
+  const std::string decoded_hash(64, 'a');
+  const std::string uastc_hash(64, 'f');
+  const std::string params = tmpl.resources.texture_delivery.encoder + "/uastc-l1/zstd6/linear";
+  auto add = [&](std::uint64_t rid) {
+    PayloadCopy copy;
+    copy.status = "ok";
+    copy.format = 5;
+    copy.width = copy.height = 16;
+    copy.hash = std::string(64, static_cast<char>('a' + rid - 1));
+    auto bytes = std::make_shared<const PayloadBytes>(32, 0);
+    copy.payload_bytes = bytes->size();
+    mirror.texture_2d_create(rid, copy, bytes, 1);
+    mirror.canvas_item_create(300 + rid, 1);
+    mirror.set_parent(300 + rid, 200, 1);
+    mirror.add_texture_rect(300 + rid, {0, 0, 16, 16}, rid, false, {1, 1, 1, 1}, false, 1);
+  };
+  auto frame = [&](std::uint64_t n) {
+    mirror.service_basis(true, false);
+    auto snapshot = mirror.snapshot(n, n);
+    hub.on_frame(n, n * 16000000, &snapshot, mirror.epoch(), 1000);
+    hub.sync();
+    return snapshot;
+  };
+  auto complete = [&](const BasisJobPtr &job, std::string hash) {
+    BasisJob::Outcome result;
+    result.ok = true;
+    result.hash = std::move(hash);
+    result.params = params;
+    result.ktx2 = std::make_shared<const PayloadBytes>(32, 1);
+    job->finish(std::move(result));
+  };
+  auto transaction = [&](std::uint32_t conn, std::size_t seq) {
+    const auto binary = of_conn(transport, Sent::Binary, conn);
+    if (binary.size() <= seq) return std::string{};
+    const auto decoded = decoded_transaction(binary, seq);
+    return decoded.empty() ? std::string{} : meta_at(decoded, 0);
+  };
+  auto texture_meta = [&](const std::string &meta) {
+    // Find the base image at version 1 and read only its variants array.
+    const auto start = meta.find("\"version\":1,\"hash\":\"" + decoded_hash + "\"");
+    if (start == std::string::npos) return std::string{};
+    const auto end = meta.find(']', start);
+    if (end == std::string::npos) return std::string{};
+    return meta.substr(start, end - start + 1);
+  };
+  const std::string variant = "\"variants\":[{\"encoding\":\"uastc\",\"hash\":\"" + uastc_hash + "\"";
+  add(1);
+  add(2);
+  add(3);
+  add(4);
+  hub.on_event(opened_with(1, kSubprotocolV24), 1);
+  frame(1);
+  check(jobs.empty() && transport.of(Sent::Binary).empty(),
+        "live-only capture submits and publishes nothing before a delayed hello");
+  hub.on_event(text(1, basis_hello("block,uastc,decoded", "bptc")), 2);
+  frame(2);
+  check(jobs.size() == 2 && jobs[0]->id() == 1 && jobs[1]->id() == 2,
+        "a late hello admits two jobs in capture order");
+  const auto first_messages = of_conn(transport, Sent::Binary, 1);
+  const std::string declaration = "\"texture_delivery\":{\"mode\":\"basis-uastc\",\"encoder\":\"" +
+                                  tmpl.resources.texture_delivery.encoder + "\"}";
+  check(first_messages.size() == 2 &&
+            has(meta_at(first_messages.front().bytes, 8), declaration),
+        "the delayed viewer receives the Basis delivery declaration and its first transaction");
+  const auto first = transaction(1, 1);
+  check(has(first, "\"encoding\":\"full\"") && has(first, "\"base_seq\":null") &&
+            has(texture_meta(first), "\"variants\":[]"),
+        "the first full transaction publishes decoded version 1 without waiting for UASTC");
+  if (jobs.size() >= 2) {
+    hub.on_event(text(1, ack(hub.summaries().front().stream_id, 1, "submitted")), 2);
+    check(jobs[0]->try_start(), "first live job is in flight");
+    complete(jobs[0], uastc_hash);
+    frame(3);
+    check(jobs.size() == 3 && jobs[2]->id() == 3, "completion admits the oldest deferred texture");
+    const auto patch = transaction(1, 2);
+    const auto patched_texture = texture_meta(patch);
+    check(has(patch, "\"seq\":2,") && has(patch, "\"encoding\":\"patch\"") && has(patch, "\"base_seq\":1,") &&
+              has(patched_texture, variant) && has(patched_texture, "\"params\":\"" + params + "\""),
+          "the credited patch publishes UASTC for the unchanged decoded hash and version");
+
+    check(jobs[1]->try_start(), "hold the second texture's job in flight");
+    const auto before_disconnect = transport.of(Sent::Binary).size();
+    // Pending presentation drains events without calling service_basis or publishing a frame.
+    hub.on_event(closed(1, 1000), 4);
+    check(jobs.size() == 3 && !jobs[1]->done() && jobs[2]->done() &&
+              jobs[2]->outcome().error == "abandoned" && !jobs[2]->try_start(),
+          "receiver disconnect while publication is paused abandons the queued job before the running job exits");
+    check(transport.of(Sent::Binary).size() == before_disconnect, "receiver disconnect does not publish during the pause");
+    const std::string running_hash(64, 'e');
+    complete(jobs[1], running_hash);
+    const auto idle = frame(4);
+    check(jobs.size() == 3 && idle.payloads.count(running_hash) == 1,
+          "the in-flight job can finish and attach while demand is zero");
+    hub.on_event(opened_with(2, kSubprotocolV24), 5);
+    hub.on_event(text(2, basis_hello("uastc,block,decoded", "astc")), 5);
+    check(jobs.size() == 3 && transport.of(Sent::Binary).size() == before_disconnect,
+          "reconnect admission leaves work and publication for the next frame");
+    frame(5);
+    check(jobs.size() == 5 && jobs[3]->id() == 3 && jobs[4]->id() == 4,
+          "rejoin reactivates the abandoned and deferred textures in order");
+    const auto rejoin = transaction(2, 1);
+    check(has(rejoin, "\"seq\":1,") && has(rejoin, "\"encoding\":\"full\"") && has(rejoin, "\"base_seq\":null") &&
+              has(texture_meta(rejoin), variant),
+          "the rejoining viewer's first full transaction includes the same UASTC variant");
+    if (jobs.size() == 5) {
+      check(jobs[3]->try_start(), "hold the rejoined viewer's first job in flight");
+      const auto before_pause = transport.of(Sent::Binary).size();
+      hub.close_open(6);
+      check(of_conn(transport, Sent::Close, 2).size() == 1 && jobs.size() == 5 &&
+                !jobs[3]->done() && jobs[4]->done() && jobs[4]->outcome().error == "abandoned" &&
+                !jobs[4]->try_start(),
+            "host close while publication is paused abandons the queued job before the running job exits");
+      complete(jobs[3], std::string(64, '0'));
+      check(transport.of(Sent::Binary).size() == before_pause, "host close does not publish a frame during the pause");
+      hub.on_event(opened_with(3, kSubprotocolV24), 7);
+      hub.on_event(text(3, basis_hello("uastc,block,decoded", "astc")), 7);
+      frame(7);
+      check(jobs.size() == 6 && jobs[5]->id() == 4, "rejoin after host close reactivates the cancelled job");
+    }
+  }
+  texture_delivery_set_basis(false, BasisConfig{});
+  texture_delivery_set_policy(DeliveryPolicy{});
+}
+
 void test_preview_demand() {
   auto hello = [](const char *grant) {
     std::string h = hello24("null", 2, "submitted", 16777216, "gsw-canvas");
@@ -6018,6 +6332,9 @@ int main(int argc, char **argv) {
       grc::rs2::set_default_formation(grc::rs2::Formation::Thread, true);
     }
   }
+  test_basis_hello_demand();
+  test_live_basis_async_reactivation();
+  test_live_basis_scheduling();
   test_preview_demand();
   test_preview_animated_demand();
   test_preview_duplicate_glyph_demand();

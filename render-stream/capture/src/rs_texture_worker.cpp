@@ -127,10 +127,10 @@ bool TextureWorkerPool::running() const {
   return running_ && !stopping_;
 }
 
-bool TextureWorkerPool::submit(std::function<void()> work, bool pool_delay) {
+bool TextureWorkerPool::submit(std::function<void()> work, bool pool_delay, std::size_t limit) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_ || stopping_) {
+    if (!running_ || stopping_ || (limit != 0 && queue_.size() + in_flight_ >= limit)) {
       return false;
     }
     queue_.push_back({std::move(work), pool_delay});

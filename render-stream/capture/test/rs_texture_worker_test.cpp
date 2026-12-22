@@ -100,7 +100,30 @@ void drawing_item(Mirror *m, std::uint64_t item, std::uint64_t tex, std::uint64_
   m->add_texture_rect(item, kRect, tex, false, kRed, false, frame);
 }
 
-void test_basis_lookup_only() {
+void test_live_basis_without_hello() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  int submitted = 0;
+  mirror.set_basis_submit([&](const BasisJobPtr &) {
+    ++submitted;
+    return true;
+  }, true);
+  PayloadPtr bytes;
+  const auto copy = sync_copy(16, 16, 51, &bytes);
+  mirror.texture_2d_create(400, copy, bytes, 1);
+  drawing_item(&mirror, 600, 400, 1);
+  mirror.service_basis(true, false);
+  check(submitted == 0, "live-only Basis does not submit before a hello");
+  check(mirror.snapshot(1, 1).payloads.count(copy.hash) == 1,
+        "decoded publication is independent of Basis demand");
+  texture_delivery_set_basis(false, BasisConfig());
+}
+
+void test_basis_lookup_only(bool live_only) {
   using namespace grc::rs;
   const std::string dir = grc::test::temp_directory("grc-basis-lookup");
   std::string error;
@@ -144,25 +167,41 @@ void test_basis_lookup_only() {
     if (!submit_basis_job(job, config)) return false;
     submitted.push_back(job);
     return true;
-  });
+  }, live_only);
   mirror.texture_2d_create(400, warm, warm_bytes, 1);
   mirror.texture_2d_create(500, cold, cold_bytes, 1);
   drawing_item(&mirror, 600, 400, 1);
   drawing_item(&mirror, 601, 500, 1);
+  if (live_only) {
+    mirror.service_basis(true, false);
+    check(submitted.empty(), "live-only zero-worker mode does no cache lookup before a hello");
+    mirror.update_live_basis_demand(BasisDemand::from_hello("block,uastc,decoded", "bptc", "gsw-canvas"));
+  }
   // The only worker is blocked. A completed job here would have run inline on this thread.
   check(mirror.service_basis(true, false) == 0 && submitted.size() == 2 &&
             !submitted[0]->done() && !submitted[1]->done(),
         "service_basis leaves both lookups on the worker queue");
+  const auto initial = mirror.snapshot(1, 1);
+  check(initial.payloads.count(warm.hash) == 1 &&
+            initial.payloads.count(seed.outcome().hash) == 0,
+        "even a warm cache lookup cannot delay decoded publication");
   release_worker.set_value();
-  check(mirror.service_basis(true, true) == 1 && mirror.service_basis(true, false) == 0,
+  if (live_only) {
+    for (const auto &job : submitted) job->wait();
+  } else {
+    check(mirror.service_basis(false, true) == 0 &&
+              mirror.snapshot(2, 2).payloads.count(seed.outcome().hash) == 0,
+          "the wait fixture waits for the lookups and can hold the finished variant");
+  }
+  check(mirror.service_basis(true, false) == 1 && mirror.service_basis(true, false) == 0,
         "only the warm entry attaches a variant");
   check(mirror.basis_prepare_result(400) == BasisResult::CacheHit &&
             mirror.basis_prepare_result(500) == BasisResult::CacheMiss,
         "prepare observes a verified cache hit and a cold lookup independently");
-  const auto frame = mirror.snapshot(1, 1);
+  const auto frame = mirror.snapshot(3, 3);
   const auto payload = frame.payloads.find(seed.outcome().hash);
   check(frame.state.textures.size() == 2, "snapshot includes both textures");
-  if (frame.state.textures.size() == 2) {
+  if (frame.state.textures.size() == 2 && submitted.size() == 2) {
     const auto &warm_state = frame.state.textures[0];
     const auto &cold_state = frame.state.textures[1];
     check(warm_state.hash == warm.hash && warm_state.variants.size() == 1 &&
@@ -225,6 +264,112 @@ void test_basis_prepare_result() {
               mirror.basis_prepare_result(400) == BasisResult::Encoded,
           "prepare reports the attached encode after completion");
   }
+  texture_delivery_set_basis(false, BasisConfig());
+}
+
+void test_live_basis_copy_settlement() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.min_px = 1;
+  texture_delivery_set_basis(true, config);
+  DeliveryPolicy policy;
+  policy.mode = "basis-uastc";
+  texture_delivery_set_policy(policy);
+  Mirror mirror;
+  mirror.set_root(kRootViewport, kRootCanvas, kRootXform);
+  mirror.set_publish_pending(true);
+  std::vector<BasisJobPtr> jobs;
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    jobs.push_back(job);
+    return true;
+  }, true);
+  const auto bc = BasisDemand::from_hello("block,uastc,decoded", "s3tc", "gsw-canvas");
+  PayloadPtr bytes;
+  auto copy = sync_copy(8, 8, 63, &bytes);
+  const auto prediction = predicted(copy);
+  auto async = std::make_shared<TextureJob>(prediction);
+  const PageBytes blocks(32, 0x53);
+  copy.block_bytes = std::make_shared<PayloadBytes>(
+      encode_payload(17, 8, 8, false, blocks.data(), blocks.size()));
+  copy.block_hash = grc::sha256_hex(copy.block_bytes->data(), copy.block_bytes->size());
+  copy.block_format = "DXT1";
+  copy.block_payload_bytes = static_cast<std::int64_t>(copy.block_bytes->size());
+  mirror.update_live_basis_demand(bc);
+  mirror.texture_2d_create(200, prediction, nullptr, 1, async);
+  drawing_item(&mirror, 600, 200, 1);
+  mirror.service_basis(true, false);
+  check(jobs.empty(), "an unfinished decoded copy cannot start Basis work");
+  mirror.snapshot(1, 1);
+  async->finish(copy, bytes);
+  mirror.service_basis(true, false);
+  const auto settled = mirror.snapshot(2, 2);
+  check(jobs.empty() && settled.payloads.count(copy.hash) == 1 &&
+            settled.payloads.count(copy.block_hash) == 1,
+        "a settled copy publishes its actual native block and suppresses the encode");
+  const auto astc = BasisDemand::from_hello("block,uastc,decoded", "astc", "gsw-canvas");
+  mirror.update_live_basis_demand(astc);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 1 && jobs[0]->source_hash() == copy.hash,
+        "changed demand admits the settled image when its block is unusable");
+  texture_delivery_set_basis(false, BasisConfig());
+  texture_delivery_set_policy(DeliveryPolicy());
+}
+
+void test_live_basis_obsolete_work() {
+  using namespace grc::rs;
+  BasisConfig config;
+  config.min_px = 1;
+  config.encode_workers = 1;
+  texture_delivery_set_basis(true, config);
+  Mirror mirror;
+  std::vector<BasisJobPtr> jobs;
+  mirror.set_basis_submit([&](const BasisJobPtr &job) {
+    jobs.push_back(job);
+    return true;
+  }, true);
+  const auto demand = BasisDemand::from_hello("uastc,decoded", "bptc", "gsw-canvas");
+  mirror.update_live_basis_demand(demand);
+  PayloadPtr bytes;
+  const auto copy = sync_copy(8, 8, 72, &bytes);
+  PayloadPtr replacement_bytes;
+  const auto replacement = sync_copy(8, 8, 73, &replacement_bytes);
+  for (const auto rid : {100, 200, 300}) mirror.texture_2d_create(rid, copy, bytes, 1);
+  mirror.texture_2d_create(400, replacement, replacement_bytes, 1);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 2, "live work saturates with two waiting or running jobs");
+  if (jobs.size() != 2) return;
+  check(jobs[0]->try_start(), "claim the job before updating its texture");
+  const auto updated = texture_delivery_basis_stats().declined_updated;
+  mirror.texture_2d_update(100, replacement, replacement_bytes, 0, 2);
+  mirror.free_rid(300, 2);
+  mirror.texture_replace(200, 400, 2);
+  mirror.service_basis(true, false);
+  check(jobs[1]->done() && jobs[1]->outcome().error == "abandoned" &&
+            jobs.size() == 3 && jobs[2]->id() == 2 && jobs[2]->source_hash() == replacement.hash,
+        "free removes a deferred ID and replacement cancels the obsolete job before requeueing");
+  if (jobs.size() != 3) return;
+  const auto stale = texture_delivery_basis_stats().uastc_stale;
+  jobs[0]->finish({});
+  mirror.service_basis(true, false);
+  check(texture_delivery_basis_stats().uastc_stale == stale + 1 && jobs.size() == 3,
+        "the in-flight job from before the update is discarded and the updated image stays ineligible");
+  check(mirror.basis_prepare_result(100) == BasisResult::Updated &&
+            texture_delivery_basis_stats().declined_updated == updated + 1,
+        "a synchronous update under steady demand records one permanent decline");
+
+  check(jobs[2]->try_start(), "claim the replacement job before reset");
+  mirror.reset();
+  mirror.update_live_basis_demand(demand);
+  mirror.texture_2d_create(100, copy, bytes, 3);
+  mirror.texture_2d_create(200, replacement, replacement_bytes, 3);
+  mirror.service_basis(true, false);
+  check(jobs.size() == 4 && jobs[3]->id() == 1,
+        "reset reuses IDs but the old in-flight job still counts against the bound");
+  jobs[2]->finish({});
+  mirror.service_basis(true, false);
+  check(jobs.size() == 5 && jobs[4]->id() == 2 && jobs[4] != jobs[2] &&
+            texture_delivery_basis_stats().uastc_stale == stale + 2,
+        "a completion from before reset cannot attach to a reused ID");
   texture_delivery_set_basis(false, BasisConfig());
 }
 
@@ -333,6 +478,21 @@ void test_pool() {
   job->wait();
   const auto waited = std::chrono::steady_clock::now() - t0;
   check(waited >= std::chrono::milliseconds(35), "GRC_TEXTURE_WORKER_DELAY_MS delays the result");
+  pool.stop();
+}
+
+void test_pool_bounded_admission() {
+  TextureWorkerPool pool;
+  check(pool.start(1, 0), "start a worker for bounded admission");
+  std::promise<void> release;
+  auto gate = release.get_future();
+  check(pool.submit([&gate] { gate.wait(); }, false, 2), "first job fits the live bound");
+  check(pool.submit([] {}, false, 2), "second job fits the live bound");
+  check(!pool.submit([] {}, false, 2), "the worker pool refuses a third job without waiting");
+  release.set_value();
+  pool.drain();
+  const auto stats = pool.stats();
+  check(stats.submitted == 2 && stats.completed == 2, "drain finishes both admitted jobs");
   pool.stop();
 }
 
@@ -741,11 +901,16 @@ void test_log_order() {
 }  // namespace
 
 int main() {
-  test_basis_lookup_only();
+  test_live_basis_without_hello();
+  test_basis_lookup_only(false);
+  test_basis_lookup_only(true);
   test_basis_prepare_result();
+  test_live_basis_copy_settlement();
+  test_live_basis_obsolete_work();
   test_preview_current();
   test_parse();
   test_pool();
+  test_pool_bounded_admission();
   test_submit_front();
   test_entry_delay();
   test_stop_race();

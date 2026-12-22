@@ -411,6 +411,10 @@ std::string result_json() {
         json.field("uastc_declined_small", basis.declined_small);
         json.field("encodes_submitted", basis.encodes_submitted);
         json.field("encodes_run", basis.encodes_run);
+        const auto live_basis = rs::mirror_instance().live_basis_stats();
+        json.field("uastc_demand_skips", live_basis.skipped);
+        json.field("uastc_demand_reactivations", live_basis.reactivated);
+        json.field("uastc_abandoned", live_basis.abandoned);
         json.field("cache_hits", basis.cache_hits);
         json.field("encode_workers", static_cast<int64_t>(g_stream.basis_config.encode_workers));
         json.field("encode_us_total", static_cast<int64_t>(basis.encode_ns_total / 1000));

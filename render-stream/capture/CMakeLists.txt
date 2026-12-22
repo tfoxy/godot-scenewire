@@ -615,7 +615,8 @@ add_executable(rs_live_test
 )
 target_sources(rs_live_test PRIVATE src/rs_carrier_set.cpp
   src/rs_texture_preview_producer.cpp src/rs_texture_worker.cpp
-  src/rs_texture_cache.cpp src/rs_texture_delivery.cpp src/rs_texture_payload.cpp src/rs_sha256.cpp)
+  src/rs_texture_cache.cpp src/rs_texture_delivery.cpp src/rs_texture_payload.cpp src/rs_sha256.cpp
+  ${GRC_MIRROR_SOURCES} src/rs_resource_log.cpp src/rs_shader_payload.cpp src/rs_mesh_payload.cpp)
 target_include_directories(rs_live_test PRIVATE src test)
 target_link_libraries(rs_live_test PRIVATE grc_warnings grc_codecs grc_platform Threads::Threads)
 target_compile_definitions(rs_live_test PRIVATE

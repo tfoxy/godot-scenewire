@@ -104,7 +104,29 @@ void Hub::close_files(Conn &c) {
 }
 
 #endif
+void Hub::set_basis_demand(Conn &c, rs::BasisDemand demand) {
+  const auto changed = c.basis_demand.cases ^ demand.cases;
+  if (changed == 0) return;
+  const auto previous = basis_demand_.cases;
+  for (std::size_t slot = 0; slot < basis_demand_counts_.size(); ++slot) {
+    const auto bit = static_cast<std::uint16_t>(1u << slot);
+    if (!(changed & bit)) continue;
+    auto &count = basis_demand_counts_[slot];
+    if (demand.cases & bit) {
+      ++count;
+      basis_demand_.cases |= bit;
+    } else if (--count == 0) {
+      basis_demand_.cases &= static_cast<std::uint16_t>(~bit);
+    }
+  }
+  c.basis_demand = demand;
+  if (!finished_ && basis_demand_observer_ && previous != basis_demand_.cases) {
+    basis_demand_observer_(basis_demand_);
+  }
+}
+
 void Hub::release_closed(Conn &c) {
+  set_basis_demand(c, {});
   c.echo.reset();  // render-stream.md "Input echo": freed on disconnect or session replacement
   if (c.flipbook_grant_epoch) flipbooks_.leave(c.s.connection);
   if (c.loading_previews) {
@@ -230,6 +252,14 @@ void Hub::on_event(const LiveEvent &event, std::uint64_t frame) {
 #if SCENEWIRE_DEV_PATHS
       c.form->tap = c.tap;
 #endif
+      if (Conn *previous = find(event.conn); previous != nullptr && previous->state != State::Closed) {
+        // The carrier handle already names the replacement. Retire the old session locally.
+        tweens_.leave(previous->s.connection);
+        release_closed(*previous);
+#if SCENEWIRE_DEV_PATHS
+        close_files(*previous);
+#endif
+      }
       conns_[event.conn] = std::move(conn);
       if (observer_) observer_(ConnEvent{ConnEvent::Connected, c.s.connection, c.s.version,
           event.carrier, event.origin, 0, ""});
@@ -415,6 +445,8 @@ void Hub::handle_text(Conn &c, const LiveEvent &event, std::uint64_t frame) {
                     1008, frame, event.t_ns);
         return;
       }
+      set_basis_demand(c, rs::BasisDemand::from_hello(message.texture_encodings, message.gpu_formats,
+                                                     message.receiver_kind));
       c.client_tweens = message.client_tweens;
       c.input_echo = message.input_echo;
       c.loading_previews = message.loading_previews;
