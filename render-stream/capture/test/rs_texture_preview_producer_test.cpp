@@ -260,6 +260,72 @@ void failed_source() {
     EXPECT(f.offered.size() == 1 && f.counters.computed == 1 && p.cached() == 1);
   }
 }
+// A job inflates only up to its last row, and gives what the whole image gives.
+void partial_inflate() {
+  using R = std::array<std::uint32_t, 4>;
+  constexpr std::uint32_t kW = 512, kH = 600;
+  const auto inflated = [] { return rest_stats().inflate[static_cast<unsigned>(InflateSite::Preview)].identity_bytes; };
+  for (const bool mipmaps : {false, true}) {
+    std::vector<std::uint8_t> pixels;
+    std::uint32_t noise = 1;
+    for (std::uint32_t w = kW, h = kH;; w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+      for (std::size_t i = 0; i < std::size_t(w) * h * 4; ++i) {
+        noise = noise * 1664525 + 1013904223;
+        pixels.push_back(std::uint8_t((noise >> 24) & 0x3f) + std::uint8_t(i / 4 % 97));
+      }
+      if (!mipmaps || (w == 1 && h == 1)) break;
+    }
+    const auto bytes = encode_payload(5, kW, kH, mipmaps, pixels.data(), pixels.size());
+    const std::vector<std::vector<grc::rs2::PreviewRegion>> jobs = {
+        {std::nullopt}, {R{0,0,40,30}}, {R{100,290,64,20}}, {R{400,560,112,40}},
+        {R{0,0,512,1}}, {R{511,599,1,1}}, {R{10,10,20,20}, R{300,200,50,50}, R{5,90,9,9}}};
+    for (const auto &regions : jobs) for (const unsigned damage : {0u, 1u, 2u}) {
+      Fixture f;
+      f.source.body = std::make_shared<const PayloadBytes>(bytes);
+      f.source.hash = grc::sha256_hex(bytes.data(), bytes.size());
+      code_at_rest(&f.source.body);
+      EXPECT(f.source.body->coded());
+      if (damage != 0) {  // cut off at the end, or in the middle
+        auto cut = std::make_shared<PayloadBytes>(*f.source.body);
+        cut->resize(damage == 1 ? cut->size() - 1 : cut->size() / 2);
+        f.source.body = cut;
+      }
+      f.source.width = f.source.logical_width = kW;
+      f.source.height = f.source.logical_height = kH;
+      f.demand.retained = {f.source.hash};
+      std::size_t last_row = 0;
+      for (const auto &region : regions) {
+        f.demand.requests[PreviewKey{f.source.hash, region, 32}].push_back(f.source);
+        last_row = std::max<std::size_t>(last_row, region ? (*region)[1] + (*region)[3] : kH);
+      }
+      const auto before = inflated();
+      const auto refused = rest_stats().inflate_failed;
+      TexturePreviewProducer p(nullptr, f.submit());
+      f.service(p, 11, 1); f.complete(); f.service(p, 12, 1);
+      if (damage != 0) {
+        EXPECT(f.offered.empty() && p.cached() == 0 && rest_stats().inflate_failed == refused + 1);
+        continue;
+      }
+      EXPECT(f.offered.size() == regions.size());
+      for (const auto &[key, preview] : f.offered) {
+        TexturePreview whole;
+        EXPECT(texture_preview(pixels.data(), pixels.size(), 5, kW, kH, 32, key.region, &whole));
+        EXPECT(preview.width == whole.width && preview.height == whole.height && preview.rgba == whole.rgba);
+      }
+      EXPECT(inflated() - before >= last_row * kW * 4 - kW * 4);
+      if (last_row < kH / 2) EXPECT(inflated() - before < bytes.size() * 3 / 4);
+    }
+  }
+}
+void extent() {
+  using R = std::array<std::uint32_t, 4>;
+  EXPECT(texture_preview_extent(5, 10, 8, std::nullopt) == 320);
+  EXPECT(texture_preview_extent(5, 10, 8, R{2,3,4,2}) == (4 * 10 + 6) * 4);
+  EXPECT(texture_preview_extent(2, 10, 8, R{9,7,1,1}) == 80);
+  EXPECT(texture_preview_extent(5, 10, 8, R{9,7,2,1}) == 0 && texture_preview_extent(5, 10, 8, R{0,0,0,1}) == 0);
+  EXPECT(texture_preview_extent(8, 10, 8, std::nullopt) == 0 && texture_preview_extent(5, 0, 8, std::nullopt) == 0);
+  EXPECT(texture_preview_extent(15, 0xffffffffu, 0xffffffffu, std::nullopt) == 0);
+}
 void pool() {
   Fixture f; f.page(32);
   TexturePreviewProducer p(nullptr);
@@ -280,7 +346,7 @@ int main() {
   std::filesystem::remove_all(dir);
   TextureCache cache; std::string error;
   EXPECT(cache.open({dir.string(), 0}, &error));
-  ungranted(); publication_frame(); publication_retry(); unchanged_demand_visits(); refused_submission(); mapping(); batching_and_cache(&cache); warm(&cache); per_key_geometry(); per_key_stale(); stale(); unsupported_format(); failed_source(); pool();
+  ungranted(); publication_frame(); publication_retry(); unchanged_demand_visits(); refused_submission(); mapping(); batching_and_cache(&cache); warm(&cache); per_key_geometry(); per_key_stale(); stale(); unsupported_format(); failed_source(); partial_inflate(); extent(); pool();
   cache.close(); std::filesystem::remove_all(dir);
   std::printf("%d passed, %d failed\n", passed, failed);
   return failed ? 1 : 0;

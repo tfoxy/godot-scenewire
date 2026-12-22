@@ -155,6 +155,11 @@ bool zstd_decompress_progressive(const std::uint8_t *data, std::size_t size, std
   return ok && o.pos == out_size && in.pos == size;
 }
 
+bool zstd_frame_whole(const std::uint8_t *data, std::size_t size, std::size_t out_size) {
+  return ZSTD_getFrameContentSize(data, size) == out_size &&
+         ZSTD_findFrameCompressedSize(data, size) == size;
+}
+
 bool gzip_parallel_pages(const std::uint8_t *data, std::size_t size, const GzipParallel &config,
                    const std::function<void(PageBytes &&)> &emit,
                    const std::atomic<bool> *cancel) {

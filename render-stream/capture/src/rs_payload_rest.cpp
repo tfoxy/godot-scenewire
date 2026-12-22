@@ -221,6 +221,46 @@ std::shared_ptr<const PageBytes> identity_of(const PayloadPtr &body,
   return out;
 }
 
+IdentityFront identity_front(
+    const PayloadPtr &body, InflateSite site,
+    const std::function<std::size_t(const std::uint8_t *data, std::size_t ready)> &needed) {
+  IdentityFront out;
+  const std::size_t size = body != nullptr ? static_cast<std::size_t>(body->identity_size()) : 0;
+  if (body == nullptr || body->rest != RestCoding::Zstd || body->kept_identity != nullptr ||
+      !http_coding::zstd_frame_whole(body->data(), body->size(), size)) {
+    const std::shared_ptr<const PageBytes> whole = identity_of(body, site);
+    if (whole != nullptr) {
+      out = {whole, whole->data(), whole->size(), whole->size()};
+    }
+    return out;
+  }
+  AtomicStats &s = stats();
+  const std::uint64_t t0 = now_ns();
+  // Raw pages, not a vector: only the pages the inflate reaches are ever touched.
+  const std::shared_ptr<std::uint8_t> bytes(
+      PageAllocator<std::uint8_t>().allocate(size),
+      [size](std::uint8_t *p) { PageAllocator<std::uint8_t>().deallocate(p, size); });
+  std::size_t ready = 0;
+  bool enough = false;
+  const bool whole = http_coding::zstd_decompress_progressive(
+      body->data(), body->size(), bytes.get(), size, [&](std::size_t written) {
+        ready = written;
+        enough = written >= needed(bytes.get(), written);
+        return !enough;
+      });
+  if (!whole && !enough) {
+    s.inflate_failed.fetch_add(1, std::memory_order_relaxed);
+    return out;
+  }
+  AtomicInflate &slot = s.inflate[static_cast<std::size_t>(site)];
+  slot.count.fetch_add(1, std::memory_order_relaxed);
+  slot.coded_bytes.fetch_add(body->size(), std::memory_order_relaxed);
+  slot.identity_bytes.fetch_add(ready, std::memory_order_relaxed);
+  slot.ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
+  out = {bytes, bytes.get(), size, ready};
+  return out;
+}
+
 RestStats rest_stats() {
   const AtomicStats &s = stats();
   RestStats out;

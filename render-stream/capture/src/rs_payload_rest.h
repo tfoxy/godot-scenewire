@@ -113,6 +113,23 @@ const char *inflate_site_name(InflateSite site);
 std::shared_ptr<const PageBytes> identity_of(const PayloadPtr &body,
                                                              InflateSite site);
 
+// The front of a body's identity payload: `size` is the whole payload's, `ready` how many leading
+// bytes of `data` are valid (the rest must not be read).
+struct IdentityFront {
+  std::shared_ptr<const void> hold;  // owns `data`; null when there is no payload
+  const std::uint8_t *data = nullptr;
+  std::size_t size = 0;
+  std::size_t ready = 0;
+};
+// identity_of() for a reader that wants leading bytes only. `needed(data, ready)` is asked, as the
+// payload appears, how many leading bytes are wanted; it may first want the header and then more.
+// The inflate stops once they are there. Null for a null body or a failed inflate, a cut-off body
+// included wherever it is cut; damage inside the coded blocks is noticed only in the part that was
+// inflated. A body not held in zstd is given whole. Counted under `site` with the bytes inflated.
+IdentityFront identity_front(
+    const PayloadPtr &body, InflateSite site,
+    const std::function<std::size_t(const std::uint8_t *data, std::size_t ready)> &needed);
+
 struct RestStats {
   std::uint64_t coded = 0;        // bodies kept coded
   std::uint64_t not_smaller = 0;  // GRT1 bodies tried whose coding did not shrink them

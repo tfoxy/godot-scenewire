@@ -28,9 +28,15 @@ rs2::PreviewRegion preview_region_key(double x, double y, double w, double h,
 rs2::PreviewRegion preview_physical_region(rs2::PreviewRegion logical, std::uint32_t logical_width,
     std::uint32_t logical_height, std::uint32_t physical_width, std::uint32_t physical_height);
 
+// How many leading bytes of level zero texture_preview() reads for `region`: up to the last texel of
+// the box's last row. 0 for arguments it refuses.
+std::uint64_t texture_preview_extent(std::int64_t format, std::uint32_t width, std::uint32_t height,
+                                     rs2::PreviewRegion region);
+
 // `pixels` starts at level zero, without the GRT1 header. Formats are Godot Image::Format ints:
 // L8, LA8, R8, RG8, RGB8, RGBA8, RGBH and RGBAH. `region`, when set, is an integer physical
 // texel box inside this image. False for an unsupported format, invalid box or truncated input.
+// `bytes` is the size of the level data; of it, only texture_preview_extent() bytes are read.
 // The output dimensions use ties-to-even aspect rounding; source box boundaries round ties up.
 // Each cell stores alpha-weighted straight RGB and sqrt(coverage) alpha, quantized ties-to-even.
 bool texture_preview(const std::uint8_t *pixels, std::size_t bytes, std::int64_t format,

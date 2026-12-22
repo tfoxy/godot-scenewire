@@ -30,6 +30,23 @@ void evict_unretained(std::map<PreviewKey, T> *entries, const std::set<std::stri
     else { hash = nullptr; it = entries->erase(it); }
   }
 }
+// A GRT1 payload whose first `pixels` bytes of level data (and all before them) are readable.
+IdentityFront inflate_front(const PayloadPtr &body, std::uint64_t pixels) {
+  // Stopping a little before the end saves nothing: such a body is inflated in one piece.
+  constexpr std::uint64_t kWorthwhile = 64u << 10;
+  const std::uint64_t total = body ? body->identity_size() : 0;
+  if (pixels >= total || total - pixels < kWorthwhile) {
+    const auto whole = identity_of(body, InflateSite::Preview);
+    return whole ? IdentityFront{whole, whole->data(), whole->size(), whole->size()} : IdentityFront{};
+  }
+  return identity_front(body, InflateSite::Preview, [&](const std::uint8_t *data, std::size_t ready) {
+    if (ready < 16) return std::size_t(16);
+    const std::uint64_t meta = u32(data + 8);
+    if (std::memcmp(data, kPayloadMagic, 8) != 0 || meta + 16 > total) return ready;  // refused by the caller
+    if (ready < meta + 16) return std::size_t(meta + 16);
+    return std::size_t(std::min(total, meta + 16 + pixels));
+  });
+}
 CacheKey persistent_key(const PreviewKey &k) { return {k.hash, "preview", "b1/" + std::to_string(k.size)}; }
 }
 TexturePreviewProducer::TexturePreviewProducer(TextureCache *cache, Submit submit)
@@ -39,10 +56,14 @@ void TexturePreviewProducer::discard_queued() { pool_.discard_queued(); }
 void TexturePreviewProducer::stop() { pool_.stop(); }
 
 void TexturePreviewProducer::compute(const std::shared_ptr<Job> &job) {
-  std::shared_ptr<const PageBytes> source;
+  IdentityFront source;
   std::size_t offset = 0;
   bool tried = false;
-  for (const auto &[key, published] : job->sources) {
+  const auto box_of = [](const PreviewKey &key, const PreviewSource &s) {
+    return preview_physical_region(key.region, s.logical_width, s.logical_height, s.width, s.height);
+  };
+  for (auto at = job->sources.begin(); at != job->sources.end(); ++at) {
+    const auto &[key, published] = *at;
     const auto start = std::chrono::steady_clock::now();
     Result result; result.key = key; result.source = published;
     if (!key.region && persistent_ && persistent_->enabled()) {
@@ -58,18 +79,25 @@ void TexturePreviewProducer::compute(const std::shared_ptr<Job> &job) {
     if (!result.hit) {
       if (!tried) {
         tried = true;
-        source = identity_of(published.body, InflateSite::Preview);
-        if (source && source->size() >= 16 && std::memcmp(source->data(), kPayloadMagic, 8) == 0) {
-          const std::uint64_t meta = u32(source->data() + 8);
-          if (meta + 16 <= source->size()) {
+        // The pixels this key and every later one read; the earlier ones were served.
+        std::uint64_t pixels = 0;
+        for (auto rest = at; rest != job->sources.end(); ++rest) {
+          const auto &s = rest->second;
+          pixels = std::max(pixels, texture_preview_extent(image_format_from_name(s.format),
+              s.width, s.height, box_of(rest->first, s)));
+        }
+        source = inflate_front(published.body, pixels);
+        if (source.hold && source.size >= 16 && std::memcmp(source.data, kPayloadMagic, 8) == 0) {
+          const std::uint64_t meta = u32(source.data + 8);
+          if (meta + 16 <= source.size) {
             offset = std::size_t(meta + 16);
-            if (u32(source->data() + meta + 12) != source->size() - offset) source.reset();
-          } else source.reset();
-        } else source.reset();
+            if (u32(source.data + meta + 12) != source.size - offset) source = {};
+          } else source = {};
+        } else source = {};
       }
       const auto &s = published;
-      const auto box = preview_physical_region(key.region, s.logical_width, s.logical_height, s.width, s.height);
-      if (!source || !texture_preview(source->data() + offset, source->size() - offset,
+      const auto box = box_of(key, s);
+      if (!source.hold || !texture_preview(source.data + offset, source.size - offset,
           image_format_from_name(s.format), s.width, s.height, key.size, box, &result.preview)) result.failed = true;
       if (!result.failed && !key.region && persistent_ && persistent_->enabled()) {
         std::vector<std::uint8_t> bytes;

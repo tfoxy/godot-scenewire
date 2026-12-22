@@ -57,6 +57,11 @@ struct GzipParallel {
 bool zstd_decompress_progressive(const std::uint8_t *data, std::size_t size, std::uint8_t *out,
                                  std::size_t out_size, const std::function<bool(std::size_t)> &progress);
 
+// Whether `data` is exactly one zstd frame of `out_size` content bytes with every block present, read
+// from the headers alone: a cut-off or padded body is refused without decoding it. It does not
+// look inside the blocks.
+bool zstd_frame_whole(const std::uint8_t *data, std::size_t size, std::size_t out_size);
+
 // Capture-owned streaming chunks and worker scratch use page-backed storage.
 bool gzip_parallel_pages(const std::uint8_t *data, std::size_t size, const GzipParallel &config,
                          const std::function<void(PageBytes &&)> &emit,

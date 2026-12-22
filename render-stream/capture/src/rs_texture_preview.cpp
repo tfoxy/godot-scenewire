@@ -142,6 +142,17 @@ rs2::PreviewRegion preview_physical_region(rs2::PreviewRegion logical, std::uint
   return std::array<std::uint32_t, 4>{x[0], y[0], x[1], y[1]};
 }
 
+std::uint64_t texture_preview_extent(std::int64_t format, std::uint32_t width, std::uint32_t height,
+                                     rs2::PreviewRegion region) {
+  const std::uint64_t stride = pixel_size(format);
+  if (stride == 0 || width == 0 || height == 0 ||
+      std::uint64_t(width) * height > std::numeric_limits<std::uint64_t>::max() / stride) return 0;
+  const auto box = region.value_or(std::array<std::uint32_t, 4>{0, 0, width, height});
+  const std::uint64_t right = std::uint64_t(box[0]) + box[2], bottom = std::uint64_t(box[1]) + box[3];
+  if (box[2] == 0 || box[3] == 0 || right > width || bottom > height) return 0;
+  return ((bottom - 1) * width + right) * stride;
+}
+
 bool texture_preview(const std::uint8_t *pixels, std::size_t bytes, std::int64_t format,
                      std::uint32_t width, std::uint32_t height, std::uint32_t size,
                      rs2::PreviewRegion region, TexturePreview *out) {
