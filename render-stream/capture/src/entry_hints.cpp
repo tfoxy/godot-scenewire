@@ -458,7 +458,7 @@ void hints_frame(uint64_t frame) {
     }
     std::vector<rs::WarmHint> warm;
     if (rs::adopt_resources_active()) {
-      rs::adopt_warm_hint_sources(&g_hints.warm_offered, &warm);
+      rs::adopt_warm_hint_sources(&g_hints.warm_cursor, &warm);
       // Warm order: RIDs grow with creation, so the oldest texture is hinted first.
       std::sort(warm.begin(), warm.end(),
                 [](const rs::WarmHint &a, const rs::WarmHint &b) { return a.rid < b.rid; });
@@ -508,9 +508,9 @@ void hints_frame(uint64_t frame) {
                             std::move(now.variant_bodies));
     }
   }
-  g_hints.table.set_in_state(
-      [](const std::string &hash) { return g_hints.in_state.count(hash) != 0; });
-  g_hints.budget_drops += g_hints.table.walk(rs::sibling_held_bytes);
+  g_hints.budget_drops += g_hints.refresh.walk(
+      &g_hints.table, [](const std::string &hash) { return g_hints.in_state.count(hash) != 0; },
+      g_hints.in_state_revision, rs::sibling_held_bytes, rs::sibling_generation());
   g_hints.table_peak = std::max<uint64_t>(g_hints.table_peak, g_hints.table.size());
   g_hints.admitted_bytes_max = std::max(g_hints.admitted_bytes_max, g_hints.table.admitted_bytes());
   hints_file(frame);
@@ -521,11 +521,12 @@ void hints_frame(uint64_t frame) {
     g_live.hub->set_hints(&g_hints.table, g_hints.sabotage);
     g_live.hub->hint_sinks(&sinks);
     std::map<std::string, rs::PayloadPtr> pins;
-    if (!sinks.empty()) {
-      rs::hints::pinned(g_hints.table, sinks, &pins);  // only while a /15 viewer is open
+    // Pins exist only while a /15 viewer is open. Handing over the pins `served` already has would
+    // change nothing: it queues siblings for new hashes only.
+    if (g_hints.refresh.pins(g_hints.table, sinks, g_live.served.get(), &pins)) {
+      g_hints.pinned_max = std::max<uint64_t>(g_hints.pinned_max, pins.size());
+      g_live.served->set_hinted(std::move(pins));
     }
-    g_hints.pinned_max = std::max<uint64_t>(g_hints.pinned_max, pins.size());
-    g_live.served->set_hinted(std::move(pins));
   }
   sinks.push_back(&g_hints.file_sent);
   g_hints.table.collect([&sinks](const std::string &hash) {
@@ -583,8 +584,9 @@ void hints_finish() {
     g_live.served->set_hinted({});
   }
   rs::mirror_instance().set_hint_watch(false);
-  g_hints.warm_offered.clear();
-  g_hints.in_state = rs::PayloadMap();
+  g_hints.warm_cursor = rs::WarmHintCursor();
+  g_hints.set_in_state(rs::PayloadMap());
+  g_hints.refresh = rs::hints::Refresh();  // the pins above were dropped behind its back
 #if SCENEWIRE_DEV_PATHS
   if (g_hints.log != nullptr) {
     std::fclose(g_hints.log);

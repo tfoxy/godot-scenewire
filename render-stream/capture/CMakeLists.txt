@@ -1015,6 +1015,11 @@ target_compile_definitions(rs_texture_payload_test PRIVATE
 target_link_libraries(rs_texture_payload_test PRIVATE grc_warnings)
 grc_add_test(NAME rs_texture_payload COMMAND rs_texture_payload_test)
 
+add_executable(rs_hints_test test/rs_hints_test.cpp src/rs_hints.cpp src/rs2_codec.cpp)
+target_include_directories(rs_hints_test PRIVATE src)
+target_link_libraries(rs_hints_test PRIVATE grc_warnings)
+grc_add_test(NAME rs_hints COMMAND rs_hints_test)
+
 add_executable(rs_texture_preview_test test/rs_texture_preview_test.cpp
   src/rs_texture_preview.cpp src/rs_sha256.cpp)
 target_include_directories(rs_texture_preview_test PRIVATE src)

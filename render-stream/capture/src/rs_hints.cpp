@@ -2,6 +2,7 @@
 #include "rs_dev_paths.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <random>
 
@@ -123,6 +124,11 @@ void encode_records(Entry *entry) {
   entry->passthrough_record = dropped != 0 ? encode(plain) : entry->record;
 }
 
+void touch(Sent *sent) {
+  static std::atomic<std::uint64_t> last{0};
+  sent->revision = last.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 std::shared_ptr<Entry> make_entry(Source source, std::uint64_t priority) {
   auto entry = std::make_shared<Entry>();
   entry->hint = std::move(source.hint);
@@ -147,6 +153,7 @@ bool Table::add(Source source, Sabotage sabotage) {
   if (source.hint.hash.empty() || by_hash_.count(source.hint.hash) != 0) {
     return false;
   }
+  ++revision_;
   // A removed entry of the same hash may still be referenced; the new one shares its hash, so
   // collect() lets the removed one go once nothing needs it apart.
   const bool first = next_priority_ == 0;
@@ -186,6 +193,7 @@ void Table::refresh(const std::string &hash, std::uint64_t version, const Genera
   const auto it = by_hash_.find(hash);
   if (it == by_hash_.end()) return;
   Entry &entry = *it->second;
+  ++revision_;  // the pins and the budget read the bodies replaced here
   entry.version = version;
   entry.hold = hold;
   for (auto &body : entry.variant_bodies) {
@@ -202,6 +210,7 @@ bool Table::remove(const std::string &hash) {
   if (it == by_hash_.end()) {
     return false;
   }
+  ++revision_;
   it->second->removed = true;
   it->second->admitted = false;
   removed_[hash] = it->second;
@@ -210,6 +219,7 @@ bool Table::remove(const std::string &hash) {
 }
 
 void Table::clear() {
+  ++revision_;
   for (auto &entry : by_hash_) {
     entry.second->removed = true;
     entry.second->admitted = false;
@@ -229,36 +239,48 @@ std::uint64_t Table::walk(const SiblingBytes &sibling) {
   std::uint64_t dropped = 0;
   std::uint64_t total = 0;
   bool full = false;
+  bool changed = false;
+  const auto admit = [&changed](Entry &entry, bool admitted) {
+    changed = changed || entry.admitted != admitted;
+    entry.admitted = admitted;
+  };
   for (const std::shared_ptr<Entry> &entry : order_) {
     if (entry->removed) {
       continue;
     }
     if (entry->in_state) {
-      entry->admitted = true;
+      admit(*entry, true);
       continue;
     }
     const std::uint64_t bytes = at_rest_bytes(*entry, sibling);
     const bool fits = !full && total + bytes <= budget_;
     if (fits) {
       total += bytes;
-      entry->admitted = true;
+      admit(*entry, true);
       continue;
     }
     full = true;  // a strict priority prefix: nothing after the first misfit is admitted
     if (entry->admitted) {
       ++dropped;
     }
-    entry->admitted = false;
+    admit(*entry, false);
+  }
+  if (changed) {
+    ++revision_;
   }
   admitted_bytes_ = total;
   return dropped;
 }
 
 void Table::collect(const std::function<bool(const std::string &)> &referenced) {
+  if (removed_.empty()) {
+    return;  // every removed entry of order_ is held by removed_ until this lets it go
+  }
   for (auto it = removed_.begin(); it != removed_.end();) {
     const bool shadowed = by_hash_.count(it->first) != 0;
     if (shadowed || !referenced(it->first)) {
       it = removed_.erase(it);
+      ++revision_;
     } else {
       ++it;
     }
@@ -309,7 +331,12 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     const Entry *entry = table.find(it->first);
     if (it->second.spent) {
       // Forget a spent hash once its entry is gone, so a later entry of it may be hinted again.
-      it = entry == nullptr ? sent->hinted.erase(it) : std::next(it);
+      if (entry == nullptr) {
+        it = sent->hinted.erase(it);
+        touch(sent);
+      } else {
+        ++it;
+      }
       continue;
     }
     const bool gone = entry == nullptr || !entry->admitted;
@@ -324,6 +351,7 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     out->records.push_back(
         std::make_shared<const std::vector<std::uint8_t>>(rs2::encode_resource_unhint(it->first)));
     out->unhinted.push_back(it->first);
+    touch(sent);
     if (early) {
       it->second.spent = true;
       ++it;
@@ -343,6 +371,7 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
     out->records.push_back(viewer.astc ? entry->record : entry->passthrough_record);
     out->hinted.push_back(entry);
     sent->hinted[entry->hint.hash] = Sent::Hinted{frame, false};
+    touch(sent);
   }
 }
 
@@ -357,7 +386,9 @@ void pinned(const Table &table, const std::vector<const Sent *> &sinks,
     for (const auto *bodies : {&entry.variant_bodies, &entry.earlier_bodies}) {
       for (const auto &variant : *bodies) {
         if (variant.second != nullptr) {
-          (*out)[variant.first] = variant.second;
+          // The first body under a hash is the one at_rest_bytes() counts, so it is the one served:
+          // a sibling is made beside the served body.
+          out->emplace(variant.first, variant.second);
         }
       }
     }
@@ -381,6 +412,46 @@ void pinned(const Table &table, const std::vector<const Sent *> &sinks,
       }
     }
   }
+}
+
+std::uint64_t Refresh::walk(Table *table, const std::function<bool(const std::string &)> &in_state,
+                            std::uint64_t state_revision, const SiblingBytes &sibling,
+                            std::uint64_t sibling_generation) {
+  if (walked_ && walk_table_ == table->revision() && walk_state_ == state_revision &&
+      walk_siblings_ == sibling_generation) {
+    return 0;  // the same walk again admits the same entries and drops none
+  }
+  ++walks_;
+  table->set_in_state(in_state);
+  const std::uint64_t dropped = table->walk(sibling);
+  walked_ = true;
+  walk_table_ = table->revision();
+  walk_state_ = state_revision;
+  walk_siblings_ = sibling_generation;
+  return dropped;
+}
+
+bool Refresh::pins(const Table &table, const std::vector<const Sent *> &sinks, const void *holder,
+                   std::map<std::string, PayloadPtr> *out) {
+  std::vector<std::uint64_t> revisions;
+  revisions.reserve(sinks.size());
+  for (const Sent *sink : sinks) {
+    revisions.push_back(sink != nullptr ? sink->revision : 0);
+  }
+  // With no sink nothing is pinned, whatever the table holds.
+  if (holder == pin_holder_ && revisions == pin_sinks_ &&
+      (revisions.empty() || pin_table_ == table.revision())) {
+    return false;
+  }
+  ++pin_builds_;
+  out->clear();
+  if (!sinks.empty()) {
+    pinned(table, sinks, out);
+  }
+  pin_holder_ = holder;
+  pin_table_ = table.revision();
+  pin_sinks_ = std::move(revisions);
+  return true;
 }
 
 }  // namespace hints

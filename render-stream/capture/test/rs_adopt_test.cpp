@@ -21,6 +21,7 @@
 #include "fake_godot_iface.h"
 #include "hooks.h"
 #include "rs_adopt.h"
+#include "rs_adopt_internal.h"
 #include "rs_canvas_texture_resolver.h"
 #include "rs_evict.h"
 #include "rs_json_lite.h"
@@ -2549,6 +2550,65 @@ void test_warm_free_during_pass() {
   grc::rs::registry_configure(false, grc::rs::RegistryFault::None); w.reset_calls();
 }
 
+// The warm hint sources through one cursor kept across calls equal those of a walk over every entry,
+// and entries are looked at again only after an insertion or while their worker is unsettled.
+void test_warm_hint_cursor() {
+  using namespace grc::rs;
+  PayloadCopy ok;
+  ok.status = "ok";
+  const auto body = std::make_shared<const PayloadBytes>(8);
+  const auto put = [&](std::uint64_t rid, const TextureJobPtr &job, const PayloadCopy &copy) {
+    WarmEntry entry;
+    entry.body.copy = copy;
+    entry.body.job = job;
+    if (job == nullptr) entry.body.bytes = body;
+    std::lock_guard<std::mutex> lock(g_res_mutex);
+    warm_put_locked(rid, std::move(entry));
+  };
+  const auto erase = [](std::uint64_t rid) {
+    std::lock_guard<std::mutex> lock(g_res_mutex);
+    g_warm.erase(rid);
+  };
+  WarmHintCursor cursor;
+  std::unordered_set<std::uint64_t> taken;  // the same history for the walk over every entry
+  const auto poll = [&] {
+    WarmHintCursor whole;
+    whole.offered = taken;
+    std::vector<WarmHint> got, want;
+    adopt_warm_hint_sources(&cursor, &got);
+    adopt_warm_hint_sources(&whole, &want);
+    taken = whole.offered;
+    std::set<std::uint64_t> a, b;
+    for (const auto &h : got) a.insert(h.rid);
+    for (const auto &h : want) b.insert(h.rid);
+    check(a == b && cursor.offered == taken, "warm hints: the cursor gives the full walk's sources");
+    return a;
+  };
+  using Rids = std::set<std::uint64_t>;
+  check(poll().empty(), "warm hints: nothing warm");
+  const auto job = std::make_shared<TextureJob>(ok), wrong = std::make_shared<TextureJob>(ok),
+             dropped = std::make_shared<TextureJob>(ok);
+  PayloadCopy refused;
+  put(5, nullptr, ok); put(4, job, ok); put(3, nullptr, refused); put(2, wrong, ok); put(1, dropped, ok);
+  check(poll() == Rids{5}, "warm hints: a settled insertion is a source");
+  auto examined = cursor.examined;
+  check(poll().empty() && cursor.examined == examined + 3, "warm hints: only unsettled entries are looked at");
+  job->finish(ok, body);
+  wrong->finish(refused, nullptr);
+  erase(1);
+  dropped->finish(ok, body);
+  check(poll() == Rids{4}, "warm hints: a settled worker is a source, a mispredict or an erased entry is not");
+  put(1, nullptr, ok);
+  check(poll() == Rids{1}, "warm hints: an entry inserted again is a source");
+  erase(5); put(5, nullptr, ok);
+  check(poll().empty(), "warm hints: a source is offered once");
+  erase(2); poll();
+  examined = cursor.examined;
+  for (int i = 0; i < 10; ++i) poll();
+  check(cursor.examined == examined, "warm hints: settled entries are not looked at again");
+  for (const std::uint64_t rid : {1, 3, 4, 5}) erase(rid);
+}
+
 void test_warm_held_images() {
   auto &w = fake::world();
   constexpr uint64_t rid = 0xcafe3000;
@@ -4285,6 +4345,7 @@ int main() {
   test_sliced_census();
   test_warm_census_revalidation();
   test_warm_retained_census();
+  test_warm_hint_cursor();
   test_warm_held_images();
   test_refusal_records_and_recovery();
   test_viewport_plan();

@@ -474,6 +474,9 @@ struct RefSlot {
 
 extern RidMap<std::unique_ptr<RefSlot>> g_reload_sources;
 extern RidMap<WarmEntry> g_warm;
+extern std::uint64_t g_warm_insertions;  // warm_put_locked() calls, never reset
+// The only way an entry gets into g_warm (with g_res_mutex held): counted for WarmHintCursor.
+void warm_put_locked(std::uint64_t rid, WarmEntry entry);
 extern WarmStats g_warm_stats;
 extern bool g_warm_census_at_warm;
 

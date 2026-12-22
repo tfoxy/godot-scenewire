@@ -277,6 +277,7 @@ std::atomic<bool> g_sibling_cancel{false};
 std::atomic<int> g_sibling_level{kSiblingGzipLevel};
 std::atomic<std::size_t> g_sibling_block{kSiblingBlockBytes};
 std::atomic<int> g_sibling_threads{0};  // 0: default_sibling_threads()
+std::atomic<std::uint64_t> g_sibling_generation{0};
 
 // Ends a sibling encode: Ready with `bytes`, or Failed (none kept, never retried for this body).
 // The stream's readers are left to the caller (they finish their copy either way).
@@ -285,6 +286,7 @@ void sibling_end(const std::shared_ptr<RestSibling> &sib, std::shared_ptr<const 
   sib->bytes = std::move(bytes);
   sib->state = sib->bytes != nullptr ? RestSibling::State::Ready : RestSibling::State::Failed;
   sib->stream.reset();  // readers already following it keep their own reference
+  g_sibling_generation.fetch_add(1, std::memory_order_release);
 }
 
 void count_inflate(InflateSite site, std::uint64_t coded_bytes, std::uint64_t identity_bytes, std::uint64_t ns) {
@@ -567,6 +569,12 @@ bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &
   auto turn = std::make_shared<SiblingTurn>(queue, sib);
   sib.reset();
   return queue->submit([turn] { turn->run(); });
+}
+
+std::uint64_t sibling_generation() {
+  // Under the mutex, so a body sibling_held_bytes() would already count has moved the generation.
+  std::lock_guard<std::mutex> lock(g_sibling_mutex);
+  return g_sibling_generation.load(std::memory_order_acquire);
 }
 
 std::uint64_t sibling_held_bytes(const PayloadPtr &body) {

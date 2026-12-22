@@ -395,8 +395,16 @@ struct HintState {
   rs::hints::Sabotage sabotage = rs::hints::Sabotage::None;  // GRC_HINT_SABOTAGE (never on the wire)
   rs::hints::Table table;
   rs::hints::Sent file_sent;  // both file sinks write the same records
-  std::unordered_set<uint64_t> warm_offered;
-  rs::PayloadMap in_state;  // the last published state's payloads
+  rs::hints::Refresh refresh;
+  rs::WarmHintCursor warm_cursor;
+  rs::PayloadMap in_state;  // the last published state's payloads (set_in_state())
+  uint64_t in_state_revision = 0;
+  void set_in_state(const rs::PayloadMap &payloads) {
+    if (!in_state.same(payloads)) {
+      in_state = payloads;
+      ++in_state_revision;
+    }
+  }
 #if SCENEWIRE_DEV_PATHS
   std::FILE *log = nullptr;  // GRC_EVIDENCE_DIR/hints.jsonl
 #endif

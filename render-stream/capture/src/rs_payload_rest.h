@@ -193,6 +193,9 @@ bool start_sibling(const PayloadPtr &body, const std::shared_ptr<SiblingQueue> &
 // The bytes `body` holds in the host's second coding, 0 when none is made. A size probe for memory
 // accounting: it is not a request, so it counts nothing and starts nothing.
 std::uint64_t sibling_held_bytes(const PayloadPtr &body);
+// Moves after any body's sibling_held_bytes() changed. A caller that reads it before the sizes
+// can keep a sum of them until it moves.
+std::uint64_t sibling_generation();
 
 // `body` in `coding` when that is its sibling and made. Otherwise null, and when `stream` is given
 // and the encode is still running, *stream is set to it (follow it: counted as streamed). Never

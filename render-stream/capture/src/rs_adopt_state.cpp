@@ -116,6 +116,13 @@ std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> g_texture_draw_ite
 // Held images are moved out before any engine reference is released.
 RidMap<std::unique_ptr<RefSlot>> g_reload_sources;
 RidMap<WarmEntry> g_warm;
+
+std::uint64_t g_warm_insertions = 0;
+
+void warm_put_locked(std::uint64_t rid, WarmEntry entry) {
+  g_warm[rid] = std::move(entry);
+  ++g_warm_insertions;
+}
 WarmStats g_warm_stats;
 bool g_warm_census_at_warm = false;
 

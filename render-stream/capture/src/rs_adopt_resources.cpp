@@ -423,7 +423,7 @@ WarmStats adopt_warm_at_arm(std::uint64_t arm_t0_ns, const std::string &workers)
     }
     {
       std::lock_guard<std::mutex> lock(g_res_mutex);
-      g_warm[rec.rid] = {source, rec.updated, std::move(body), hold.rec.seq};
+      warm_put_locked(rec.rid, {source, rec.updated, std::move(body), hold.rec.seq});
     }
   }
   // Cached textures can predate the registry. Only a census built or refreshed this arm
@@ -465,7 +465,7 @@ WarmStats adopt_warm_at_arm(std::uint64_t arm_t0_ns, const std::string &workers)
       prepare(WarmSource::Cache, image.object(), &body);
     }
     std::lock_guard<std::mutex> lock(g_res_mutex);
-    g_warm[rid] = {WarmSource::Cache, false, std::move(body)};
+    warm_put_locked(rid, {WarmSource::Cache, false, std::move(body)});
   }
   RidMap<std::unique_ptr<RefSlot>> residual;
   {
@@ -481,7 +481,7 @@ WarmStats adopt_warm_at_arm(std::uint64_t arm_t0_ns, const std::string &workers)
     prepare(WarmSource::Reload, image->object(), &body);
     image.reset();
     std::lock_guard<std::mutex> lock(g_res_mutex);
-    g_warm[rid] = {WarmSource::Reload, false, std::move(body)};
+    warm_put_locked(rid, {WarmSource::Reload, false, std::move(body)});
   }
   const auto end = warm_now_ns();
   std::lock_guard<std::mutex> lock(g_res_mutex);
@@ -523,26 +523,42 @@ bool adopt_warm_poll() {
   return true;
 }
 
-void adopt_warm_hint_sources(std::unordered_set<std::uint64_t> *offered,
-                             std::vector<WarmHint> *out) {
+void adopt_warm_hint_sources(WarmHintCursor *cursor, std::vector<WarmHint> *out) {
   std::lock_guard<std::mutex> lock(g_res_mutex);
-  g_warm.for_each([&](const auto &entry) {
-    if (offered->count(entry.first) != 0) return;
-    const WarmBody &body = entry.second.body;
+  // An entry not offered yet can become a source only by being inserted or by its worker settling.
+  // One that was erased (adopted, freed or replaced) is a source again only once inserted again.
+  std::vector<std::uint64_t> unsettled;
+  const auto consider = [&](std::uint64_t rid, const WarmEntry &entry) {
+    ++cursor->examined;
+    if (cursor->offered.count(rid) != 0) return;
+    const WarmBody &body = entry.body;
+    if (body.job != nullptr && (!body.job->done() || body.job->mispredict())) {
+      unsettled.push_back(rid);
+      return;
+    }
     WarmHint hint;
-    hint.rid = entry.first;
+    hint.rid = rid;
     hint.copy = body.copy;
     if (body.job != nullptr) {
-      if (!body.job->done() || body.job->mispredict()) return;
       body.job->fill(&hint.copy);
       hint.body = body.job->bytes();
     } else {
       hint.body = body.bytes;
     }
-    offered->insert(entry.first);
+    cursor->offered.insert(rid);
     if (hint.copy.status != "ok" || hint.body == nullptr) return;
     out->push_back(std::move(hint));
-  });
+  };
+  if (cursor->insertions != g_warm_insertions) {
+    cursor->insertions = g_warm_insertions;
+    g_warm.for_each([&](const auto &entry) { consider(entry.first, entry.second); });
+  } else {
+    for (const std::uint64_t rid : cursor->pending) {
+      const auto it = g_warm.find(rid);
+      if (it != g_warm.end()) consider(rid, it->second);
+    }
+  }
+  cursor->pending.swap(unsettled);
 }
 
 bool adopt_warm_alive(std::uint64_t rid) {

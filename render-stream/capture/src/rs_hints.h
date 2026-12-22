@@ -123,7 +123,10 @@ std::uint64_t at_rest_bytes(const Entry &entry, const SiblingBytes &sibling);
 
 class Table {
  public:
-  void configure(std::uint64_t budget_bytes) { budget_ = budget_bytes; }
+  void configure(std::uint64_t budget_bytes) {
+    budget_ = budget_bytes;
+    ++revision_;
+  }
   std::uint64_t budget() const { return budget_; }
 
   // Adds a candidate with the next priority. False when its hash is in the table already.
@@ -153,10 +156,14 @@ class Table {
   // The admitted, not-in-state at-rest bytes after the last walk.
   std::uint64_t admitted_bytes() const { return admitted_bytes_; }
   std::uint64_t next_priority() const { return next_priority_; }
+  // Moves whenever an entry joined, left, was refreshed or let go, an admission changed or the budget
+  // was set.
+  std::uint64_t revision() const { return revision_; }
 
  private:
   std::uint64_t budget_ = kDefaultBudgetBytes;
   std::uint64_t next_priority_ = 0;
+  std::uint64_t revision_ = 0;
   std::uint64_t admitted_bytes_ = 0;
   std::vector<std::shared_ptr<Entry>> order_;  // ascending priority, removed ones included
   std::unordered_map<std::string, std::shared_ptr<Entry>> by_hash_;  // live
@@ -170,6 +177,9 @@ struct Sent {
     bool spent = false;       // hint-early-unhint: unhinted already, never hinted again
   };
   std::map<std::string, Hinted> hinted;
+  // 0 while nothing was ever hinted; otherwise a value no other change of any Sent has, so equal
+  // revisions mean equal hashes. diff(), the only writer of `hinted`, moves it.
+  std::uint64_t revision = 0;
   bool contains(const std::string &hash) const {
     const auto it = hinted.find(hash);
     return it != hinted.end() && !it->second.spent;
@@ -198,6 +208,34 @@ void diff(const Table &table, Sent *sent, std::uint64_t frame, Sabotage sabotage
 // with the body to serve. Entries with no body (the unknown-hash sabotage) are left out.
 void pinned(const Table &table, const std::vector<const Sent *> &sinks,
             std::map<std::string, PayloadPtr> *out);
+
+// The budget walk and the pins, recomputed only when one of their inputs moved. One per table.
+class Refresh {
+ public:
+  // table->set_in_state(in_state) and table->walk(sibling). `state_revision` moves whenever
+  // `in_state` may answer differently, `sibling_generation` (read before the call) whenever
+  // `sibling` may. Only Table::refresh() changes an entry's own bodies. Returns the admitted entries it dropped.
+  std::uint64_t walk(Table *table, const std::function<bool(const std::string &)> &in_state,
+                     std::uint64_t state_revision, const SiblingBytes &sibling,
+                     std::uint64_t sibling_generation);
+  // pinned() into `out` for the holder `holder`, or false (and `out` untouched) when that holder
+  // was given the same pins by the last call.
+  bool pins(const Table &table, const std::vector<const Sent *> &sinks, const void *holder,
+            std::map<std::string, PayloadPtr> *out);
+  std::uint64_t walks() const { return walks_; }
+  std::uint64_t pin_builds() const { return pin_builds_; }
+
+ private:
+  bool walked_ = false;
+  std::uint64_t walk_table_ = 0;
+  std::uint64_t walk_state_ = 0;
+  std::uint64_t walk_siblings_ = 0;
+  std::uint64_t walks_ = 0;
+  const void *pin_holder_ = nullptr;
+  std::uint64_t pin_table_ = 0;
+  std::vector<std::uint64_t> pin_sinks_;
+  std::uint64_t pin_builds_ = 0;
+};
 
 }  // namespace hints
 }  // namespace rs

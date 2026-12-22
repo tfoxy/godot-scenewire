@@ -617,7 +617,7 @@ void stream_publish(uint64_t frame) {
         true, g_stream.adopt_fault != rs::AdoptFault::HoldOffSkipRepublish);
   }
   if (g_hints.on) {
-    g_hints.in_state = published->payloads;  // the next budget walk's captured state
+    g_hints.set_in_state(published->payloads);  // the next budget walk's captured state
   }
   if (g_live.hub != nullptr) {
     // P3-SP: the hub holds the published snapshot shared (every connection's base is this one
@@ -1208,7 +1208,7 @@ void api_presentation_point(std::uint64_t frame) {
   rebase_mirror_viewport(root);
   // Held captures and the hint budget's cached payload set belong to the old geometry.
   g_stream.holdback.clear();
-  g_hints.in_state = rs::PayloadMap();
+  g_hints.set_in_state(rs::PayloadMap());
   g_presentation.size = size;
   g_api_arm.root_size = size_text(size.data());
   if (g_live.hub) {

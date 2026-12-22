@@ -463,15 +463,23 @@ ReloadStats adopt_reload_at_arm();
 WarmStats adopt_warm_at_arm(std::uint64_t arm_t0_ns, const std::string &workers);
 bool adopt_warm_poll();
 // render-stream.md "Resource hint and unhint records", the `warm` source: each warm entry whose body is at rest
-// now (a finished, well-predicted worker or a synchronous copy) and not in `offered` yet, with the
+// now (a finished, well-predicted worker or a synchronous copy) and not in `cursor->offered` yet, with the
 // settled copy and body adoption would publish (nothing is copied, decoded or hashed). Its RID is
-// added to `offered`. Main thread.
+// added to `cursor->offered`. Main thread.
 struct WarmHint {
   std::uint64_t rid = 0;
   PayloadCopy copy;
   PayloadPtr body;
 };
-void adopt_warm_hint_sources(std::unordered_set<std::uint64_t> *offered, std::vector<WarmHint> *out);
+// What one consumer has taken. The warm entries are walked again only after one was inserted;
+// between insertions only `pending` (entries whose worker had not settled) is looked at.
+struct WarmHintCursor {
+  std::unordered_set<std::uint64_t> offered;
+  std::vector<std::uint64_t> pending;
+  std::uint64_t insertions = 0;  // the warm insertions `pending` accounts for
+  std::uint64_t examined = 0;    // entries looked at, over every call
+};
+void adopt_warm_hint_sources(WarmHintCursor *cursor, std::vector<WarmHint> *out);
 // Whether the warm entry of `rid` is still one adoption would take (present, and not stale).
 bool adopt_warm_alive(std::uint64_t rid);
 WarmStats adopt_warm_stats();
