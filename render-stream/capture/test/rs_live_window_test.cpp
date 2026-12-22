@@ -36,6 +36,7 @@
 #include "rs_gate8_policy.h"
 #include "rs_live.h"
 #include "rs_publish.h"
+#include "rs_resource_store.h"
 #include "rs_sha256.h"
 
 namespace {
@@ -865,6 +866,103 @@ void test_window2_pins_every_in_flight() {
   check(pinned() == hb, "w2 pins: seq 1's payloads unpin once its credit returned");
 }
 
+void test_window_pins_static_owners_of_dynamic_backing() {
+  using grc::rs::PayloadMap;
+  using grc::rs::ServedResources;
+  LiveConfig config;
+  config.stale_coalesce_frame = 3;
+  W2Rig rig(2, config);
+  ServedResources served;
+  served.set_shadow(true);
+  const std::string shared(64, 'a');
+  const std::string inline_only = "hc3-key:24";
+  auto body = std::make_shared<grc::rs::PayloadBytes>(96, 0);
+  auto other = std::make_shared<grc::rs::PayloadBytes>(48, 0);
+  Captured named = state_at(1, false);
+  named.payloads.set(shared, body);
+  Captured inline_frame = named;
+  inline_frame.payloads.set(inline_only, other);
+  inline_frame.dynamic_only.emplace(shared, true);
+  inline_frame.dynamic_only.emplace(inline_only, true);
+  inline_frame.serving_source = inline_frame.payloads;
+
+  const auto refs = [](const std::vector<PayloadMap> &maps) {
+    std::vector<const PayloadMap *> out;
+    for (const auto &map : maps) {
+      out.push_back(&map);
+    }
+    return out;
+  };
+  const auto step = [&](const Captured &capture, bool publish = true) {
+    const auto current = capture.serving_payloads();
+    const auto held = rig.hub.held_serving_payloads();
+    auto sendable = refs(held);
+    sendable.insert(sendable.begin(), &current);
+    const auto frame = ++rig.frame;
+    if (publish) {
+      served.pin(sendable, frame, nullptr);
+    }
+    rig.hub.on_frame(frame, frame * kHostPeriodNs, publish ? &capture : nullptr,
+                     ++rig.epoch, 1000);
+    if (publish) {
+      const auto outstanding = rig.hub.outstanding_serving_payloads();
+      served.retire(current, refs(outstanding), frame, nullptr);
+    }
+  };
+
+  step(named);
+  step(inline_frame);
+  check(served.lookup(shared) == body && served.lookup(inline_only) == nullptr,
+        "a window-2 static base protects its body while newer inline-only bodies are excluded");
+  const auto filtered = inline_frame.serving_payloads();
+  {
+    W2Rig budget(2);
+    Captured older = state_at(1, false);
+    older.payloads.set("hc3-key:older", body);
+    older.dynamic_only.emplace("hc3-key:older", true);
+    Captured newer = state_at(1, false);
+    newer.payloads.set(inline_only, other);
+    newer.dynamic_only.emplace(inline_only, true);
+    const auto publish = [&](const Captured &capture) {
+      const auto frame = ++budget.frame;
+      budget.hub.on_frame(frame, frame * kHostPeriodNs, &capture, ++budget.epoch, 1000);
+    };
+    publish(older);
+    publish(newer);
+    std::uint64_t bytes = 0;
+    const auto fits = [&](std::uint64_t limit) {
+      return grc::rs2::publication_fits(newer, &newer, &budget.hub, nullptr, limit, bytes, nullptr);
+    };
+    check(!fits(100) && bytes == 144 && fits(144),
+          "the older in-flight backing alone pushes the publication over budget");
+    budget.send_ack(1);
+    publish(newer);
+    check(fits(100) && bytes == 48, "credit releases the older backing from the budget");
+  }
+  check(served.retained_bytes_beyond({&filtered, &inline_frame.payloads}) == 0 &&
+            served.retained_bytes_beyond({&filtered}) == 96,
+        "budget accounting includes a previously served body unless raw backing already counts it");
+
+  const std::string stale_only(64, 'b');
+  Captured pending = state_at(1, false);
+  pending.payloads.set(stale_only, other);
+  step(pending);  // Only the pending stale target owns this hash.
+  step(inline_frame);
+  check(served.lookup(stale_only) == other && rig.hub.held_serving_payloads().size() == 1,
+        "the held stale target keeps its static body servable");
+  rig.send_ack(1);
+  step(inline_frame, false);  // The stale target can send without a new publication.
+  check(served.lookup(stale_only) == other && rig.summary().stale_sent == 1,
+        "the stale send can fetch its body on a callback without a new snapshot");
+  rig.send_ack(2);
+  rig.send_ack(3);
+  step(inline_frame);
+  check(served.lookup(stale_only) == nullptr && served.lookup(shared) == nullptr &&
+            served.lookup(inline_only) == nullptr &&
+            served.shadow_failure().empty(),
+        "after the last static use expires, both backing keys answer 404");
+}
+
 void test_window_overrun_sabotage() {
   {
     LiveConfig config;
@@ -1346,6 +1444,7 @@ int main(int argc, char **argv) {
   test_window2_grant_and_two_in_flight();
   test_window2_resync_earlier_seq();
   test_window2_pins_every_in_flight();
+  test_window_pins_static_owners_of_dynamic_backing();
   test_window_overrun_sabotage();
   test_window_model(2);
   test_window_model(4);

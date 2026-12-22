@@ -1210,10 +1210,50 @@ void test_v11_file_sink() {
                    "\"mesh_dynamic\":{\"mode\":\"auto\",\"frames\":4,\"max_bytes\":65536}"),
           "the /11 file session declares resources.mesh_dynamic");
     V11Scene scene;
+    scene.m.set_dynamic_hash_readers(!keep);
+    MemoryRecordSink baseline_full;
+    MemoryRecordSink baseline_patch;
+    baseline_full.open("memory://baseline-full");
+    baseline_patch.open("memory://baseline-patch");
+    Publisher baseline(&baseline_full, &baseline_patch, sabotage, golden_policy(16777216), nullptr);
+    check(baseline.start(tmpl), "baseline publisher starts");
     for (int f = 1; f <= 16; ++f) {
-      check(publisher.publish(scene.frame(f), static_cast<std::uint64_t>(f), 0),
-            "a /11 publish " + std::to_string(f));
+      auto captured = scene.frame(f);
+      auto raw_only = captured;
+      raw_only.dynamic_only.clear();
+      raw_only.serving_source.clear();
+      raw_only.serving_map.clear();
+      if (f == 3) {
+        const auto &surface = captured.state.meshes.front().surfaces.front();
+        const auto &hash = surface.hash;
+        const auto serving = captured.serving_payloads();
+        grc::rs::ServedResources old_pins;
+        old_pins.pin({&captured.payloads}, f, nullptr);
+        grc::rs::ServedResources pins;
+        pins.pin({&serving}, f, nullptr);
+        check(surface.hash_is_key == keep && captured.payloads.count(hash) == 1 &&
+                  old_pins.lookup(hash) != nullptr && pins.lookup(hash) == nullptr,
+              "a newly promoted mesh used to pin its GRM1 backing, with a SHA or private key");
+        captured.names_valid = false;  // Exercise the planner's table-walk fallback as well.
+      }
+      check(baseline.publish(std::move(raw_only), static_cast<std::uint64_t>(f), 0) &&
+                publisher.publish(std::move(captured), static_cast<std::uint64_t>(f), 0),
+            "a /24 publish " + std::to_string(f));
     }
+    const auto records_equal = [](const MemoryRecordSink &a, const MemoryRecordSink &b) {
+      if (a.writes.size() != b.writes.size()) {
+        return false;
+      }
+      for (std::size_t i = 2; i < a.writes.size(); ++i) {
+        if (nth_write(a, i) != nth_write(b, i)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    check(records_equal(full, baseline_full) && records_equal(patch, baseline_patch),
+          "serving membership and invalidated names preserve full and patch bytes");
+    baseline.finish(EndReason::Shutdown);
     publisher.finish(EndReason::Shutdown);
     // f1: s0, s100; f2: s4; f3, f4 (600 dynamic): none; f5: s200; f15: s100 again (not keep).
     const std::string expect = std::string("rrtrtttrt") + std::string(9, 't') +

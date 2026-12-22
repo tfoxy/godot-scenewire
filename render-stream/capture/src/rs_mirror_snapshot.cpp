@@ -39,6 +39,9 @@ void Mirror::res_clear() {
   shader_share_.clear();
   pub_payloads_.clear();
   payload_users_.clear();
+  pub_dynamic_surfaces_ = 0;
+  pub_dynamic_only_.clear();
+  pub_serving_.clear();
   pub_names_.clear();
   inline_count_ = 0;
   inline_count_variants_ = 0;
@@ -84,8 +87,44 @@ void Mirror::res_names_add(const ResName &name, int delta) {
   }
 }
 
+void Mirror::res_refresh_serving(const std::string &hash) {
+  if (!serving_index_ || (pub_dynamic_surfaces_ == 0 && pub_dynamic_only_.empty())) {
+    return;
+  }
+  const auto users = payload_users_.find(hash);
+  const bool excluded = users != payload_users_.end() &&
+                        users->second.dynamic == users->second.total &&
+                        pub_names_.count(hash) == 0;
+  if (excluded) {
+    if (pub_dynamic_only_.count(hash) != 0) {
+      return;
+    }
+    if (pub_dynamic_only_.empty()) {
+      pub_serving_ = pub_payloads_;
+    }
+    pub_dynamic_only_.emplace(hash, true);
+    pub_serving_.erase(hash);
+  } else {
+    pub_dynamic_only_.erase(hash);
+    if (pub_dynamic_only_.empty()) {
+      pub_serving_.clear();
+      return;
+    }
+    const auto *body = pub_payloads_.find_entry(hash);
+    if (body == nullptr) {
+      pub_serving_.erase(hash);
+    } else {
+      const auto *served = pub_serving_.find_entry(hash);
+      if (served == nullptr || served->second != body->second) {
+        pub_serving_.set(hash, body->second);
+      }
+    }
+  }
+}
+
 void Mirror::res_share_update(ResShare *old, ResShare now) {
-  bool same_payloads = old->payloads.size() == now.payloads.size();
+  bool same_payloads = old->dynamic_mesh == now.dynamic_mesh &&
+                       old->payloads.size() == now.payloads.size();
   for (std::size_t i = 0; same_payloads && i < now.payloads.size(); ++i) {
     same_payloads = old->payloads[i].first == now.payloads[i].first &&
                     old->payloads[i].second == now.payloads[i].second;
@@ -95,7 +134,9 @@ void Mirror::res_share_update(ResShare *old, ResShare now) {
     // published with are the ones the map holds (the same content, a fresh copy: the
     // spurious-texture-update sabotage's re-copy, say).
     for (const auto &entry : now.payloads) {
-      ++payload_users_[entry.first];
+      PayloadUsers &users = payload_users_[entry.first];
+      ++users.total;
+      users.dynamic += now.dynamic_mesh;
       const PayloadMap::value_type *held = pub_payloads_.find_entry(entry.first);
       if (held == nullptr || held->second != entry.second) {
         pub_payloads_.set(entry.first, entry.second);
@@ -103,12 +144,18 @@ void Mirror::res_share_update(ResShare *old, ResShare now) {
     }
     for (const auto &entry : old->payloads) {
       const auto it = payload_users_.find(entry.first);
-      if (it != payload_users_.end() && --it->second == 0) {
+      it->second.dynamic -= old->dynamic_mesh;
+      if (--it->second.total == 0) {
         payload_users_.erase(it);
         pub_payloads_.erase(entry.first);
       }
     }
-    old->payloads = std::move(now.payloads);
+    if (now.dynamic_mesh) {
+      pub_dynamic_surfaces_ += now.payloads.size();
+    }
+    if (old->dynamic_mesh) {
+      pub_dynamic_surfaces_ -= old->payloads.size();
+    }
   }
   bool same_names = old->names.size() == now.names.size();
   for (std::size_t i = 0; same_names && i < now.names.size(); ++i) {
@@ -123,7 +170,23 @@ void Mirror::res_share_update(ResShare *old, ResShare now) {
     for (const ResName &name : old->names) {
       res_names_add(name, -1);
     }
+    for (const ResName &name : now.names) {
+      res_refresh_serving(name.hash);
+    }
+    for (const ResName &name : old->names) {
+      res_refresh_serving(name.hash);
+    }
     old->names = std::move(now.names);
+  }
+  if (!same_payloads) {
+    for (const auto &entry : now.payloads) {
+      res_refresh_serving(entry.first);
+    }
+    for (const auto &entry : old->payloads) {
+      res_refresh_serving(entry.first);
+    }
+    old->payloads = std::move(now.payloads);
+    old->dynamic_mesh = now.dynamic_mesh;
   }
 }
 
@@ -250,6 +313,7 @@ void Mirror::res_publish_resources(
     } else {
       keyed_meshes_.erase(id);
     }
+    share.dynamic_mesh = entry.dynamic;
     mesh_entry_names(entry, name_adder(&share));
     const MeshEntry *old = pub_meshes_.find(id);
     if (old == nullptr || mesh_entry_difference(*old, entry) != nullptr) {
@@ -730,6 +794,11 @@ Captured Mirror::snapshot(std::uint64_t seq, std::uint64_t frame) {
     captured.pending.push_back(std::move(pending));
   }
   captured.payloads = pub_payloads_;
+  captured.dynamic_only = pub_dynamic_only_;
+  if (!captured.dynamic_only.empty()) {
+    captured.serving_source = pub_payloads_;
+    captured.serving_map = pub_serving_;
+  }
   captured.keyed_surfaces = !keyed_meshes_.empty();
   captured.names = pub_names_;
   captured.names_valid = true;

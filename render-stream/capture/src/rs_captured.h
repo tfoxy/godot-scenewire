@@ -1,16 +1,9 @@
-// One captured frame as the publishers see it (gate 2, G2b2): the mirror's render-stream/2
-// snapshot plus the payload bytes of every `ok` image entry it names, keyed by content hash --
-// and, since G5e (render-stream/4), of every surface of every `ok` mesh entry, and since G55d
-// (render-stream/5) the GRP1 code payload of every `ok` shader with `source: "payload"`: GRT1,
-// GRM1 and GRP1 payloads share one content-addressed map, store, inline threshold and HTTP
-// path.
+// A captured frame holds its wire state and the resource bodies needed to publish it.
+// Bodies are shared across snapshots, so publication bases and stale snapshots keep their
+// versions alive. Inline dynamic mesh backing also stays in the raw map for updates and budget
+// accounting. The serving view limits which bodies are pinned for HTTP.
 //
-// The payloads are the GRT1 byte sequences the texture hooks copied at the call
-// (rs_texture_payload.h), shared, never copied again: a snapshot keeps the
-// versions it names alive for as long as anything holds it (a publisher's patch base, a live
-// connection's base, a stale-coalesce copy). That is how payload pinning is implemented
-//
-// Engine-free, header-only.
+//// Engine-free, header-only.
 #ifndef GRC_RS_CAPTURED_H
 #define GRC_RS_CAPTURED_H
 
@@ -83,6 +76,7 @@ struct SharedMapWeight<PayloadPtr> {
   }
 };
 using PayloadMap = SharedStrMap<PayloadPtr>;
+using PayloadKeys = SharedStrMap<bool>;
 
 // how many
 // entries of a state name a payload hash, by the rule of rs2_diff.h payload_names() -- `main` as
@@ -156,10 +150,35 @@ struct Captured {
   std::shared_ptr<const Captured> flipbook_view;
   std::shared_ptr<const rs2::Snapshot> flipbook_unprojected_state;
   rs2::Snapshot state;
-  // Exactly the hashes payload_refs(state) names: the `ok` image entries in `state.textures`,
-  // the surfaces of the `ok` entries in `state.meshes` and the `ok` payload-source shaders in
-  // `state.shaders` -- except the entries listed in `pending` (G8kw), which are not ready yet.
+  // Ready resource bodies, including the backing for inline dynamic mesh surfaces.
   PayloadMap payloads;
+  // A copy inherits the exclusion set, even when projection or worker completion invalidates
+  // its name index and adds bodies. The mirror shares the filtered map for its original state.
+  PayloadKeys dynamic_only;
+  PayloadMap serving_source;
+  PayloadMap serving_map;
+
+  PayloadMap serving_payloads() const {
+    if (dynamic_only.empty()) {
+      return payloads;
+    }
+    PayloadMap result = serving_map;
+    const auto remove = [&](const PayloadMap::value_type &entry) {
+      result.erase(entry.first);
+    };
+    const auto add = [&](const PayloadMap::value_type &entry) {
+      if (dynamic_only.count(entry.first) == 0) {
+        result.set(entry.first, entry.second);
+      }
+    };
+    diff_shared_maps(serving_source, payloads, remove, add,
+        [&](const PayloadMap::value_type &before, const PayloadMap::value_type &after) {
+          if (before.second != after.second) {
+            add(after);
+          }
+        });
+    return result;
+  }
   // Empty unless GRC_TEXTURE_WORKERS=<N> left a texture's content to a worker (G8kw).
   std::vector<PendingTexture> pending;
   // some dynamic mesh surface of `state` carries a payload key, not

@@ -14,10 +14,9 @@
 // it, the others re-stamp only the meta's leading seq/frame/encoding/base_seq, so every connection
 // still gets exactly the bytes it would get alone. Inline resource records are encoded once per
 // hash per callback, and each target's payload hashes are looked up once.
-// The hub does not serve HTTP itself: it reports what each connection pins (the payloads of its
-// base, the last transaction sent on it; base_payloads()) so the caller's ServedResources
-// (rs_resource_store.h) keeps them servable until the next transaction, and it attributes every
-// GET the server answered to the connection streaming at the time (on_http_get).
+// The hub reports which snapshots may still be sent or applied. The caller pins their serving
+// payloads with ServedResources (rs_resource_store.h). The hub attributes HTTP GETs to the
+// connection streaming at the time (on_http_get).
 //
 // Engine-free and transport-agnostic: the Hub drives an abstract LiveTransport (production:
 // ServerTransport over grc::live::Server, rs_ws.h; tests: a fake), and takes snapshots that the
@@ -167,6 +166,8 @@
 #include "rs_live_coding.h"
 
 namespace grc {
+
+namespace rs { class ServedResources; }
 
 namespace live {
 class Server;
@@ -756,10 +757,13 @@ class Hub {
   }
 #endif
 
-  // Pins: the payloads of the last transaction sent on every connection
-  // that is not closed (its base), and of every stale-coalesce copy a connection may still send.
+  // Raw maps for bases and in-flight transactions, and for pending stale targets.
   std::vector<const rs::PayloadMap *> base_payloads() const;
   std::vector<const rs::PayloadMap *> held_payloads() const;
+  std::vector<const rs::PayloadMap *> outstanding_payloads() const;
+  // HTTP pinning before formation and retention after formation.
+  std::vector<rs::PayloadMap> held_serving_payloads() const;
+  std::vector<rs::PayloadMap> outstanding_serving_payloads() const;
   void close_flipbook_viewers(std::uint64_t frame);
   // G2c2: one resource GET the server answered. It is attributed to the connection streaming at
   // the time (one receiver at a time), counted in its summary and logged as an `http-get` event
@@ -773,6 +777,8 @@ class Hub {
   friend struct PreviewDemandTestAccess;
   enum class State : std::uint8_t { AwaitHello, Streaming, Closed };
   struct Conn;
+  void collect_base_captures(std::vector<const rs::Captured *> &out) const;
+  void collect_held_captures(std::vector<const rs::Captured *> &out) const;
   struct InputEcho;  // a connection's echo run and tag table (render-stream.md "Input echo")
 
   Conn *find(std::uint32_t conn_id);
@@ -932,6 +938,12 @@ class Hub {
   std::vector<std::unique_ptr<Job>> batch_;
   std::unique_ptr<Former> former_;
 };
+
+// Count raw published and outstanding backing once, then any HTTP-only retention.
+// The texture preparation queue precedes publication and has its own bounds.
+bool publication_fits(const rs::Captured &current, const rs::Captured *previous, const Hub *hub,
+                      const rs::ServedResources *served, std::uint64_t limit,
+                      std::uint64_t &bytes, std::string *shadow_failure);
 
 }  // namespace rs2
 }  // namespace grc

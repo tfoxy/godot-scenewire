@@ -1748,12 +1748,20 @@ void test_v15_size_override_and_hint_watch() {
         "ok_image_entry carries the copy's shape (" + warm.format + ")");
 }
 
+grc::rs::MeshSurfaceInput mesh_input(float x0, uint32_t n);
+
 void test_flipbook_supplemental_update() {
   namespace books = grc::rs::flipbooks;
   Mirror m;
   bind_root(&m);
   m.canvas_item_create(100, 1);
   m.set_parent(100, kRootCanvas, 1);
+  Mirror::V11Options options;
+  options.mesh_dynamic.mode = grc::rs2::MeshDynamicMode::All;
+  options.mesh_dynamic.max_bytes = 1 << 20;
+  m.set_v11(options);
+  m.mesh_create(500, 1);
+  m.mesh_add_surface(500, mesh_input(0, 3), 1);
   m.texture_2d_placeholder_create(200, 1);
   m.add_texture_rect(100, kRect, 200, false, kRed, false, 1);
   grc::rs::PayloadPtr original, updated;
@@ -1784,6 +1792,11 @@ void test_flipbook_supplemental_update() {
   check(first && first->flipbooks && first->flipbooks->live.size() == 1,
         "supplemental page is published before the mirror knows its RID");
   if (!first || !first->flipbooks || first->flipbooks->live.empty()) return;
+  const std::string &mesh_hash = first->state.meshes.front().surfaces.front().hash;
+  check(!first->names_valid && first->payloads.count(mesh_hash) == 1 &&
+            first->serving_payloads().count(mesh_hash) == 0 &&
+            first->serving_payloads().count(a.hash) == 1,
+        "projected extra is servable with an invalid name index and inline mesh backing");
   const auto id = first->flipbooks->live.front().frames.front().texture;
   const auto *before = first->state.textures.find(id);
   check(before && before->hash == a.hash, "the first supplemental entry names its initial pixels");
@@ -4151,6 +4164,41 @@ std::vector<uint8_t> with_vertices(const grc::rs::MeshSurfaceInput &base,
   return out;
 }
 
+void test_mesh_serving_owners() {
+  Mirror m;
+  bind_root(&m);
+  const auto a = mesh_input(0);
+  const auto b = mesh_input(4);
+  m.set_v11(v11_options(grc::rs2::MeshDynamicMode::All, 4, vertex_write(a).size + 40));
+  m.mesh_create(0x500, 1);
+  m.mesh_add_surface(0x500, a, 1);
+  m.mesh_create_from_surfaces(0x600, {a, b, b}, 1);
+  const auto shared = m.snapshot(1, 1);
+  check(mesh(shared.state, 1)->dynamic && !mesh(shared.state, 2)->dynamic &&
+            shared.serving_payloads().count(a.copy.hash) == 1,
+        "a static owner serves identical dynamic backing bytes");
+  m.mesh_clear(0x600, 2);
+  const auto dynamic = m.snapshot(2, 2);
+  check(dynamic.payloads.count(a.copy.hash) == 1 &&
+            dynamic.dynamic_only.count(a.copy.hash) == 1 &&
+            dynamic.serving_payloads().empty() &&
+            shared.serving_payloads().count(a.copy.hash) == 1,
+        "losing the last static owner excludes backing only from newer snapshots");
+  m.set_dynamic_hash_readers(true, false);
+  const auto file = m.snapshot(3, 3);
+  check(file.payloads.count(a.copy.hash) == 1 && file.dynamic_only.empty(),
+        "file-only capture keeps backing without an HTTP index");
+  m.set_dynamic_hash_readers(true, true);
+  const auto live = m.snapshot(4, 4);
+  check(live.payloads.count(a.copy.hash) == 1 && live.serving_payloads().empty(),
+        "enabling HTTP rebuilds ownership for unchanged dynamic surfaces");
+  m.free_rid(0x500, 5);
+  const auto deleted = m.snapshot(5, 5);
+  check(deleted.payloads.empty() && deleted.dynamic_only.empty() &&
+            dynamic.payloads.count(a.copy.hash) == 1 && m.hc_shadow_failure().empty(),
+        "free removes ownership without changing a held snapshot");
+}
+
 void test_hc3_lazy_mesh_surfaces() {
   using grc::rs2::MeshDynamicMode;
   // A /11 mirror nobody reads dynamic hashes from: keys, no SHA-256, copy-on-write payloads.
@@ -4175,6 +4223,8 @@ void test_hc3_lazy_mesh_surfaces() {
   check(m.stats().mesh_surface_hashes == 0 && m.stats().dynamic_surface_hashes == 0,
         "HC3: no SHA-256 for it");
   const std::string key1 = e->surfaces[0].hash;
+  check(s1.dynamic_only.count(key1) == 1 && s1.serving_payloads().empty(),
+        "a private dynamic backing key stays out of the serving map");
   const uint64_t serial1 = e->content_serial;
   const uint64_t changes1 = m.stats().mesh_content_changes;
 
@@ -4212,6 +4262,8 @@ void test_hc3_lazy_mesh_surfaces() {
   check(!e->surfaces[0].hash_is_key && e->surfaces[0].hash == sha_c && !s4.keyed_surfaces &&
             s4.payloads.count(sha_c) == 1 && m.stats().dynamic_surface_hashes == 1,
         "HC3: with a reader the dynamic surface carries its SHA-256");
+  check(s4.dynamic_only.count(sha_c) == 1 && s4.serving_payloads().empty(),
+        "a logged dynamic backing hash stays out of the serving map");
   m.snapshot(5, 5);
   check(m.stats().dynamic_surface_hashes == 1 && m.stats().mesh_surface_hashes == 1,
         "HC3: an unchanged surface is not hashed again");
@@ -6004,6 +6056,7 @@ int main() {
   test_v11_mesh_modes();
   test_v11_stable_content_version();
   test_hc2_shared_command_lists();
+  test_mesh_serving_owners();
   test_hc3_lazy_mesh_surfaces();
   test_backbuffer_state();
   test_fresh_session();

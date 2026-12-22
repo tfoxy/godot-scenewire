@@ -1,4 +1,5 @@
 #include "rs_live.h"
+#include "rs_resource_store.h"
 
 #if SCENEWIRE_DEV_PATHS
 #include "rs_latency_probe.h"
@@ -546,39 +547,119 @@ void write_latency(JsonWriter *json, const std::string &name, const LatencyStats
 
 namespace {
 
-// P3-SP: connections in lockstep share one snapshot, so its payload map is listed once.
-void push_unique(std::vector<const rs::PayloadMap *> *out, const rs::PayloadMap *map) {
-  if (std::find(out->begin(), out->end(), map) == out->end()) {
-    out->push_back(map);
+// Connections in lockstep share one snapshot.
+void push_unique(std::vector<const rs::Captured *> &out, const rs::Captured *capture) {
+  if (capture != nullptr && std::find(out.begin(), out.end(), capture) == out.end()) {
+    out.push_back(capture);
   }
+}
+
+std::vector<const rs::PayloadMap *> raw_maps(const std::vector<const rs::Captured *> &captures) {
+  std::vector<const rs::PayloadMap *> out;
+  out.reserve(captures.size());
+  for (const rs::Captured *capture : captures) {
+    out.push_back(&capture->payloads);
+  }
+  return out;
+}
+
+std::vector<rs::PayloadMap> serving_maps(const std::vector<const rs::Captured *> &captures) {
+  std::vector<rs::PayloadMap> out;
+  out.reserve(captures.size());
+  for (const rs::Captured *capture : captures) {
+    out.push_back(capture->serving_payloads());
+  }
+  return out;
 }
 
 }  // namespace
 
-std::vector<const rs::PayloadMap *> Hub::base_payloads() const {
-  std::vector<const rs::PayloadMap *> out;
+bool publication_fits(const rs::Captured &current, const rs::Captured *previous, const Hub *hub,
+                      const rs::ServedResources *served, std::uint64_t limit,
+                      std::uint64_t &bytes, std::string *shadow_failure) {
+  std::vector<const rs::PayloadMap *> retained = {&current.payloads};
+  if (previous) retained.push_back(&previous->payloads);
+  if (hub) {
+    const auto outstanding = hub->outstanding_payloads();
+    retained.insert(retained.end(), outstanding.begin(), outstanding.end());
+  }
+  bytes = rs::payload_union_bytes(retained);
+  if (shadow_failure && shadow_failure->empty()) {
+    const auto full = rs::payload_union_bytes_full(retained);
+    if (bytes != full) {
+      *shadow_failure = "budget: the retained union's bytes (" + std::to_string(bytes) +
+                        ") differ from the full walk's (" + std::to_string(full) + ")";
+    }
+  }
+  if (served) {
+    // Put the serving view first for chunk sharing. The raw maps still suppress
+    // double-counting backing that an older publication served.
+    const auto view = current.serving_payloads();
+    if (!view.same(current.payloads)) retained.insert(retained.begin(), &view);
+    bytes += served->retained_bytes_beyond(retained);
+  }
+  return bytes <= limit;
+}
+
+void Hub::collect_base_captures(std::vector<const rs::Captured *> &out) const {
   for (const auto &entry : conns_) {
     const Conn &c = *entry.second;
     if (c.state != State::Closed && c.has_base && c.base != nullptr) {
-      push_unique(&out, &c.base->payloads);
-      // G7q: every other in-flight transaction's payloads (window >= 2; none at window 1).
+      push_unique(out, c.base.get());
+      // Every other in-flight transaction at window >= 2.
       for (const auto &held : c.window_payloads) {
-        push_unique(&out, &held.second->payloads);
+        push_unique(out, held.second.get());
       }
     }
   }
-  return out;
+}
+
+void Hub::collect_held_captures(std::vector<const rs::Captured *> &out) const {
+  for (const auto &entry : conns_) {
+    const Conn &c = *entry.second;
+    if (c.state != State::Closed) {
+      push_unique(out, c.stale.get());
+    }
+  }
+}
+
+std::vector<const rs::PayloadMap *> Hub::base_payloads() const {
+  std::vector<const rs::Captured *> captures;
+  collect_base_captures(captures);
+  return raw_maps(captures);
 }
 
 std::vector<const rs::PayloadMap *> Hub::held_payloads() const {
-  std::vector<const rs::PayloadMap *> out;
+  std::vector<const rs::Captured *> captures;
+  collect_held_captures(captures);
+  return raw_maps(captures);
+}
+
+std::vector<const rs::PayloadMap *> Hub::outstanding_payloads() const {
+  std::vector<const rs::Captured *> captures;
+  collect_base_captures(captures);
+  collect_held_captures(captures);
+  // A stale replay can also have a reference outside the window after a credit.
   for (const auto &entry : conns_) {
-    const Conn &c = *entry.second;
-    if (c.state != State::Closed && c.stale != nullptr) {
-      push_unique(&out, &c.stale->payloads);
+    if (entry.second->state != State::Closed) {
+      push_unique(captures, entry.second->stale_held.get());
     }
   }
-  return out;
+  return raw_maps(captures);
+}
+
+std::vector<rs::PayloadMap> Hub::outstanding_serving_payloads() const {
+  std::vector<const rs::Captured *> captures;
+  collect_base_captures(captures);
+  // A pending stale snapshot can send on a callback without a new publication.
+  collect_held_captures(captures);
+  return serving_maps(captures);
+}
+
+std::vector<rs::PayloadMap> Hub::held_serving_payloads() const {
+  std::vector<const rs::Captured *> captures;
+  collect_held_captures(captures);
+  return serving_maps(captures);
 }
 
 #if SCENEWIRE_DEV_PATHS

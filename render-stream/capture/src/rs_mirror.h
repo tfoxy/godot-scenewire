@@ -438,14 +438,11 @@ class Mirror {
   };
   void set_v11(const V11Options &options);
 
-  // whether anything outside a /11 connection reads the SHA-256 of a
-  // dynamic mesh's surfaces -- a viewer below /11 (its tables name them by hash) or the hook log
-  // (its serve events name the payloads). Set before each snapshot; true by default and after
-  // reset(). False, a /11 snapshot leaves those hashes uncomputed: the surface's `hash` is then a
-  // capture-local payload key (MeshSurface::hash_is_key), which no /11 transaction, record, store
-  // file or log line carries. Static meshes are always hashed (the hash names their payload).
+  // Whether diagnostics read the SHA-256 of dynamic mesh surfaces. Set before each snapshot,
+  // true by default and after reset(). Without a reader, the surface uses a capture-local
+  // backing key (MeshSurface::hash_is_key). Static meshes always use a content hash.
   // The stale-dynamic sabotage always hashes (its patches compare them, as before HC3).
-  void set_dynamic_hash_readers(bool readers);
+  void set_dynamic_hash_readers(bool readers, bool serving = true);
 
   // --- multimeshes (PM1) -------------------
   //
@@ -1788,6 +1785,7 @@ class Mirror {
   };
   std::vector<HintWatch> hint_watched_;
   std::uint32_t stale_dynamic_mesh_ = 0;  // W11b stale-dynamic: the frozen mesh (0: none yet)
+  bool serving_index_ = true;
   bool dynamic_hash_readers_ = true;      // HC3: set_dynamic_hash_readers (reset() restores it)
   std::uint64_t next_surface_key_ = 1;    // HC3: MeshSurf::key (never reused in a session)
   double shader_time_ = 0.0;        // P3-TM: the last set_shader_time()
@@ -2032,6 +2030,7 @@ class Mirror {
   struct ResShare {
     std::vector<std::pair<std::string, PayloadPtr>> payloads;
     std::vector<ResName> names;
+    bool dynamic_mesh = false;
   };
   rs2::SharedTable<rs2::TextureEntry> pub_textures_;
   rs2::SharedTable<rs2::MeshEntry> pub_meshes_;
@@ -2043,8 +2042,15 @@ class Mirror {
   // The payload map every snapshot shares (copy-on-write), with each hash's number of entries
   // naming it, and the name index (NameIndex) with its inline counts under `inline_max_`.
   PayloadMap pub_payloads_;
-  std::unordered_map<std::string, std::uint32_t> payload_users_;
+  struct PayloadUsers {
+    std::uint32_t total = 0;
+    std::uint32_t dynamic = 0;
+  };
+  std::unordered_map<std::string, PayloadUsers> payload_users_;
   NameIndex pub_names_;
+  std::size_t pub_dynamic_surfaces_ = 0;
+  PayloadKeys pub_dynamic_only_;
+  PayloadMap pub_serving_;
   std::uint64_t inline_max_ = 0;
   std::uint64_t inline_count_ = 0;
   std::uint64_t inline_count_variants_ = 0;
@@ -2059,6 +2065,7 @@ class Mirror {
   bool res_dynamic_readers_ = true;  // the dynamic_hash_readers_ the published meshes were built at
   std::vector<std::uint32_t> tex_recheck_;  // textures the last snapshot erased (key recheck)
   void res_share_update(ResShare *old, ResShare now);
+  void res_refresh_serving(const std::string &hash);
   void res_names_add(const ResName &name, int delta);
   // The published resource state cleared (the next snapshot rebuilds every entry).
   void res_clear();
@@ -2223,8 +2230,8 @@ void mirror_set_drop_frame(std::uint64_t frame);
 void mirror_set_omit_op(const std::string &op, std::uint64_t from_frame);
 void mirror_set_perturb_glyph(std::uint64_t from_frame);
 void mirror_set_perturb_vertex(std::uint64_t from_frame);
-// HC3: Mirror::set_dynamic_hash_readers on the process-wide mirror.
-void mirror_set_dynamic_hash_readers(bool readers);
+// Configure dynamic hash logging and HTTP payload indexing on the process-wide mirror.
+void mirror_set_payload_readers(bool hash_log, bool serving);
 void mirror_set_perturb_shader(std::uint64_t from_frame);
 void mirror_set_shader_policy(rs2::ShaderPolicy policy);
 void mirror_set_multimesh(const Mirror::MultimeshOptions &options);

@@ -132,6 +132,7 @@ void Mirror::reset() {
   perturb_shader_frame_ = 0;
   stale_dynamic_mesh_ = 0;
   dynamic_hash_readers_ = true;  // HC3
+  serving_index_ = true;
   default_filter_ = Filter::Linear;
   default_repeat_ = Repeat::Disabled;
   viewports_.clear();  // VS2 (viewports_live_ survives)
@@ -251,9 +252,13 @@ void Mirror::set_v11(const V11Options &options) {
   pub_valid_ = false;  // HC4a: the published content_versions depend on it; rebuild
 }
 
-void Mirror::set_dynamic_hash_readers(bool readers) {
+void Mirror::set_dynamic_hash_readers(bool readers, bool serving) {
   std::lock_guard<std::mutex> lock(mutex_);
   dynamic_hash_readers_ = readers;
+  if (serving_index_ != serving) {
+    serving_index_ = serving;
+    pub_valid_ = false;  // Rebuild ownership even when the mesh itself is unchanged.
+  }
 }
 
 void Mirror::set_carry_shader_time(bool carry) {
@@ -1333,8 +1338,8 @@ void mirror_set_perturb_vertex(std::uint64_t from_frame) {
   mirror_instance().set_perturb_vertex(from_frame);
 }
 
-void mirror_set_dynamic_hash_readers(bool readers) {
-  mirror_instance().set_dynamic_hash_readers(readers);
+void mirror_set_payload_readers(bool hash_log, bool serving) {
+  mirror_instance().set_dynamic_hash_readers(hash_log, serving);
 }
 
 void mirror_set_perturb_shader(std::uint64_t from_frame) {

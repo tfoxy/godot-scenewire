@@ -1022,6 +1022,32 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
       }
     }
   }
+  if (diff.empty() && serving_index_) {
+    std::set<std::string> excluded;
+    for (const MeshEntry &entry : walk.meshes) {
+      if (!entry.dynamic || entry.status != MeshStatus::Ok) {
+        continue;
+      }
+      for (const MeshSurface &surface : entry.surfaces) {
+        if (walk.payloads.count(surface.hash) != 0 && walk.names.count(surface.hash) == 0) {
+          excluded.insert(surface.hash);
+        }
+      }
+    }
+    const auto serving = captured->serving_payloads();
+    if (captured->dynamic_only.size() != excluded.size() ||
+        serving.size() != walk.payloads.size() - excluded.size()) {
+      diff = "serving: payload membership count differs from the full walk";
+    }
+    for (const auto &entry : walk.payloads) {
+      const bool exclude = excluded.count(entry.first) != 0;
+      if ((captured->dynamic_only.count(entry.first) != 0) != exclude ||
+          (serving.count(entry.first) == 0) != exclude) {
+        diff = "serving: payload membership differs from the full walk";
+        break;
+      }
+    }
+  }
   if (diff.empty() && captured->payloads.weight() != [&walk]() {
         std::uint64_t total = 0;
         for (const auto &entry : walk.payloads) {

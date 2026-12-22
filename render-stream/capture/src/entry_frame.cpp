@@ -441,12 +441,13 @@ void stream_publish(uint64_t frame) {
     }
     return;
   }
-  // Encoding dynamic mesh payloads computes their hashes on demand. The resource log needs
-  // them earlier so its serve events can name the payloads.
+  // File-only capture needs the backing but has no HTTP consumer. Keep the index for
+  // queued snapshots that may be published later and for full-walk comparisons.
+  const bool serving_index = g_live.hub != nullptr || g_stream.workers_started || g_hc_shadow;
 #if SCENEWIRE_DEV_PATHS
-  rs::mirror_set_dynamic_hash_readers(rs::resource_log().wants_lines());
+  rs::mirror_set_payload_readers(rs::resource_log().wants_lines(), serving_index);
 #else
-  rs::mirror_set_dynamic_hash_readers(false);
+  rs::mirror_set_payload_readers(false, serving_index);
 #endif
   if (rs::adopt_stage_holds_publish()) {
     // The existing pending-delivery hold: an incomplete adoption never enters HoldBack, so
@@ -541,48 +542,52 @@ void stream_publish(uint64_t frame) {
   if (g_live.hub && g_live.hub->has_flipbook_viewer()) {
     snapshot.flipbook_view = g_live.hub->flipbooks().project(snapshot);
   }
-  // The retained payloads -- the mirror's current ones, those the previous
-  // publication still pins and (G2c2) those still servable over HTTP -- stay within
-  // GRC_RESOURCE_BUDGET_BYTES.
+  const auto map_refs = [](const std::vector<rs::PayloadMap> &maps) {
+    std::vector<const rs::PayloadMap *> refs;
+    refs.reserve(maps.size());
+    for (const auto &map : maps) {
+      refs.push_back(&map);
+    }
+    return refs;
+  };
+  const auto retire = [&](const rs::Captured &current, uint64_t at,
+                          std::vector<rs::ServeEvent> *events) {
+    const auto outstanding = g_live.hub->outstanding_serving_payloads();
+    g_live.served->retire(current.serving_payloads(), map_refs(outstanding), at, events);
+  };
+  // Account for raw backing in the capture and outstanding states, plus distinct HTTP bodies
+  // retained from previous publications.
   {
-    // P3-CAP: the union's bytes without copying the maps into one (payload_union_bytes).
-    const auto &payloads = snapshot.flipbook_view ? snapshot.flipbook_view->payloads : snapshot.payloads;
-    std::vector<const rs::PayloadMap *> retained = {&payloads};
-    if (g_stream.publisher != nullptr && g_stream.publisher->last_published() != nullptr) {
-      retained.push_back(&g_stream.publisher->last_published()->payloads);
-    }
-    uint64_t retained_bytes = rs::payload_union_bytes(retained);
-    if (g_hc_shadow && g_hc_shadow_budget.empty() &&
-        retained_bytes != rs::payload_union_bytes_full(retained)) {
-      // HC4b: the union over the maps' differences disagrees with the full walk's.
-      g_hc_shadow_budget = "budget: the retained union's bytes (" + std::to_string(retained_bytes) +
-                           ") differ from the full walk's (" +
-                           std::to_string(rs::payload_union_bytes_full(retained)) + ")";
-    }
-    if (serving) {
-      retained_bytes += g_live.served->retained_bytes_beyond(retained);
-      if (g_live.served_flipbook_extras && retained_bytes > g_stream.budget_bytes) {
-        const bool publishing_extras = snapshot.flipbook_view && snapshot.flipbooks &&
-                                      !snapshot.flipbooks->extras.empty();
-        retained_bytes = g_live.served->recount_after_flipbooks(retained, g_live.hub->base_payloads(),
-            retained_bytes, g_stream.budget_bytes, publish_frame, publishing_extras);
+    uint64_t retained_bytes = 0;
+    const auto fits = [&](const rs::Captured &current) {
+      return rs2::publication_fits(current,
+          g_stream.publisher ? g_stream.publisher->last_published() : nullptr,
+          g_live.hub.get(), serving ? g_live.served.get() : nullptr, g_stream.budget_bytes,
+          retained_bytes, g_hc_shadow ? &g_hc_shadow_budget : nullptr);
+    };
+    const auto &current = snapshot.flipbook_view ? *snapshot.flipbook_view : snapshot;
+    bool accepted = fits(current);
+    if (!accepted && serving && g_live.served_flipbook_extras) {
+      const bool publishing_extras = snapshot.flipbook_view && snapshot.flipbooks &&
+                                     !snapshot.flipbooks->extras.empty();
+      if (!publishing_extras) {
+        retire(current, publish_frame, nullptr);
+        accepted = fits(current);
       }
     }
-    if (retained_bytes > g_stream.budget_bytes && snapshot.flipbook_view) {
+    if (!accepted && snapshot.flipbook_view) {
       // Supplemental textures must not cause the ordinary stream to hit the shared budget.
-      retained.front() = &snapshot.payloads;
       g_live.hub->close_flipbook_viewers(publish_frame);
       snapshot.flipbook_view.reset();
       snapshot.flipbooks.reset();
-      retained_bytes = rs::payload_union_bytes(retained);
       if (serving) {
-        g_live.served->retire(snapshot.payloads, g_live.hub->base_payloads(), publish_frame, nullptr);
+        retire(snapshot, publish_frame, nullptr);
         g_live.served_flipbook_extras = false;
-        retained_bytes += g_live.served->retained_bytes_beyond(retained);
       }
+      accepted = fits(snapshot);
     }
     g_stream.retained_bytes_max = std::max(g_stream.retained_bytes_max, retained_bytes);
-    if (retained_bytes > g_stream.budget_bytes) {
+    if (!accepted) {
       log_line("stream: resource-budget-exceeded at frame " + std::to_string(frame) + ": " +
                std::to_string(retained_bytes) + " > " + std::to_string(g_stream.budget_bytes));
       g_stream.reason = "resource-budget-exceeded: " + std::to_string(retained_bytes) +
@@ -645,8 +650,10 @@ void stream_publish(uint64_t frame) {
         g_live.served->corrupt(g_stream.store->corrupted_hash());
       }
       // Phase 1: everything the hub may send now is servable before it goes out.
-      std::vector<const rs::PayloadMap *> sendable = g_live.hub->held_payloads();
-      const auto &payloads = published->flipbook_view ? published->flipbook_view->payloads : published->payloads;
+      const auto held = g_live.hub->held_serving_payloads();
+      auto sendable = map_refs(held);
+      const auto &current = published->flipbook_view ? *published->flipbook_view : *published;
+      const auto payloads = current.serving_payloads();
       if (published->flipbook_view && published->flipbooks && !published->flipbooks->extras.empty()) {
         g_live.served_flipbook_extras = true;
       }
@@ -655,11 +662,11 @@ void stream_publish(uint64_t frame) {
     }
     g_live.hub->on_frame_shared(frame, monotonic_ns(), shared, publish_epoch, snapshot_ns);
     if (serving && !pin_late) {
-      // Phase 2: retained := current ∪ every connection's base; the rest is retired.
+      // Phase 2: keep current and outstanding resources, including pending stale targets.
       const bool retire_extras = g_live.served_flipbook_extras && !g_live.hub->has_flipbook_viewer();
-      const auto &payloads = !retire_extras && published->flipbook_view
-          ? published->flipbook_view->payloads : published->payloads;
-      g_live.served->retire(payloads, g_live.hub->base_payloads(), frame, serve_events);
+      const auto &current = !retire_extras && published->flipbook_view
+          ? *published->flipbook_view : *published;
+      retire(current, frame, serve_events);
       if (retire_extras) g_live.served_flipbook_extras = false;
       if (g_hc_shadow && g_hc_shadow_budget.empty()) {
         g_hc_shadow_budget = g_live.served->shadow_failure();  // HC4b: serving's own oracle
