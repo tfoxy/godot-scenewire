@@ -1,6 +1,6 @@
 // G8sha: SHA-256 throughput microbench (not a ctest: it measures, it does not judge).
 //
-//   rs_sha256_bench [--path portable|sha-ni|default] [--json]
+//   rs_sha256_bench [--path portable|sha-ni|avx2|default] [--json]
 //   rs_sha256_bench --which    (prints the CPU's SHA-NI support and the default path, then exits)
 //
 // Hashes a 16 MiB buffer (the size of a 2048x2048 RGBA8 GRT1 payload, G8t's decode-cost texture)
@@ -79,6 +79,12 @@ int main(int argc, char **argv) {
           return 2;
         }
         paths.push_back(static_cast<int>(grc::Sha256Path::sha_ni));
+      } else if (name == "avx2") {
+        if (!grc::sha256_path_available(grc::Sha256Path::avx2)) {
+          std::fprintf(stderr, "rs_sha256_bench: avx2 is not available on this CPU\n");
+          return 2;
+        }
+        paths.push_back(static_cast<int>(grc::Sha256Path::avx2));
       } else {
         std::fprintf(stderr, "rs_sha256_bench: unknown path %s\n", name.c_str());
         return 2;
@@ -89,7 +95,7 @@ int main(int argc, char **argv) {
 #endif
     } else {
       std::fprintf(stderr,
-                   "usage: rs_sha256_bench [--path portable|sha-ni|default] [--json] | --which\n");
+                   "usage: rs_sha256_bench [--path portable|sha-ni|avx2|default] [--json] | --which\n");
       return 2;
     }
   }
@@ -98,6 +104,9 @@ int main(int argc, char **argv) {
     paths.push_back(static_cast<int>(grc::Sha256Path::portable));
     if (grc::sha256_path_available(grc::Sha256Path::sha_ni)) {
       paths.push_back(static_cast<int>(grc::Sha256Path::sha_ni));
+    }
+    if (grc::sha256_path_available(grc::Sha256Path::avx2)) {
+      paths.push_back(static_cast<int>(grc::Sha256Path::avx2));
     }
 #else
     paths.push_back(-1);

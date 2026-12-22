@@ -80,11 +80,14 @@ int main() {
   };
 
   const bool sha_ni = grc::sha256_path_available(grc::Sha256Path::sha_ni);
-  // Built whole, never grown: GCC 15's -Warray-bounds misreads a push_back onto a one-element
+  const bool avx2 = grc::sha256_path_available(grc::Sha256Path::avx2);
+  // Reserved, then grown: GCC 15's -Warray-bounds misreads a push_back onto a one-element
   // initializer-list vector.
-  std::vector<grc::Sha256Path> paths =
-      sha_ni ? std::vector<grc::Sha256Path>{grc::Sha256Path::portable, grc::Sha256Path::sha_ni}
-             : std::vector<grc::Sha256Path>{grc::Sha256Path::portable};
+  std::vector<grc::Sha256Path> paths;
+  paths.reserve(4);
+  paths.push_back(grc::Sha256Path::portable);
+  if (sha_ni) paths.push_back(grc::Sha256Path::sha_ni);
+  if (avx2) paths.push_back(grc::Sha256Path::avx2);
 #if defined(__APPLE__)
   const bool arm_sha2 = grc::sha256_path_available(grc::Sha256Path::arm_sha2);
   if (arm_sha2) paths.push_back(grc::Sha256Path::arm_sha2);
@@ -92,10 +95,12 @@ int main() {
   constexpr bool arm_sha2 = false;
 #endif
   const grc::Sha256Path def = grc::sha256_default_path();
-  std::printf("rs_sha256_test: sha-ni %s, default path %s\n",
-              sha_ni ? "available" : "NOT available (fallback only)", grc::sha256_path_name(def));
+  std::printf("rs_sha256_test: sha-ni %s, avx2 %s, default path %s\n",
+              sha_ni ? "available" : "NOT available (fallback only)",
+              avx2 ? "available" : "NOT available", grc::sha256_path_name(def));
   // Dispatch: the default is the fastest available path, and never an unavailable one.
-  const auto expected = sha_ni ? grc::Sha256Path::sha_ni : grc::Sha256Path::portable;
+  const auto expected = sha_ni ? grc::Sha256Path::sha_ni
+                        : avx2 ? grc::Sha256Path::avx2 : grc::Sha256Path::portable;
 #if defined(__APPLE__)
   if (def != (arm_sha2 ? grc::Sha256Path::arm_sha2 : expected)) {
 #else

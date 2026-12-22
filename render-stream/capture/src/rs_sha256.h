@@ -5,10 +5,12 @@
 // RenderingServer, right after copying it, so this is plain, allocation-free
 // and reentrant: one Sha256 object per hash, no shared state.
 //
-// G8sha: the compression function has two paths with bit-identical output. `portable` is the
-// original plain C++ (~345 MB/s); `sha_ni` uses the x86 SHA extensions (sha256rnds2/msg1/msg2,
-// ~2 GB/s on Zen 3). A default-constructed Sha256 uses sha256_default_path(): sha_ni when CPUID
-// says the CPU has SHA, SSSE3 and SSE4.1, else portable, decided once per process, never failing.
+// G8sha: the compression function's paths have bit-identical output. `portable` is the original
+// plain C++; `sha_ni` uses the x86 SHA extensions (sha256rnds2/msg1/msg2); `avx2` vectorizes the
+// message schedule for x86-64 CPUs that lack them. A default-constructed Sha256 uses
+// sha256_default_path(): sha_ni when CPUID says the CPU has SHA, SSSE3 and SSE4.1, else avx2 when
+// the CPU has AVX2 and BMI2 and the OS saves the wide registers, else portable, decided once per
+// process, never failing.
 // Apple arm64 uses ARMv8 SHA2 when compiled with __ARM_FEATURE_SHA2; its results match the
 // portable path. Other builds retain their existing dispatch and baseline instruction set.
 #ifndef GRC_RS_SHA256_H
@@ -24,6 +26,7 @@ namespace grc {
 enum class Sha256Path : std::uint8_t {
   portable,
   sha_ni,
+  avx2,
 #if defined(__APPLE__)
   arm_sha2,
 #endif
@@ -34,7 +37,7 @@ enum class Sha256Path : std::uint8_t {
 bool sha256_path_available(Sha256Path path);
 // The path a default-constructed Sha256 uses (detected once, then cached).
 Sha256Path sha256_default_path();
-// "portable" or "sha-ni".
+// "portable", "sha-ni" or "avx2".
 const char *sha256_path_name(Sha256Path path);
 
 class Sha256 {

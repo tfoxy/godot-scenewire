@@ -137,6 +137,120 @@ __attribute__((target("sha,sse4.1"))) void blocks_sha_ni(std::uint32_t state[8],
   _mm_storeu_si128(reinterpret_cast<__m128i *>(&state[4]), state1);
 }
 
+// The AVX2 + BMI2 path, for x86-64 CPUs without the SHA extensions: the message schedules of two
+// consecutive blocks are expanded together, one block per 128-bit lane, and the rounds run on
+// scalar registers with rorx. Only ever called after avx2_supported() said yes.
+__attribute__((target("avx2"))) inline __m256i sigma1_even(__m256i pairs) {
+  // `pairs` holds each word twice, so a 64-bit shift rotates it into the low half.
+  return _mm256_xor_si256(_mm256_srli_epi32(pairs, 10),
+                          _mm256_xor_si256(_mm256_srli_epi64(pairs, 17),
+                                           _mm256_srli_epi64(pairs, 19)));
+}
+
+__attribute__((target("avx2,bmi2"))) inline void rounds_avx2(std::uint32_t *state,
+                                                              const std::uint32_t *wk) {
+  std::uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+  std::uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+  // b ^ c of a round is a ^ b of the round before it, so maj needs one new xor per round.
+  std::uint32_t bc = b ^ c;
+  const auto round = [&bc](std::uint32_t ra, std::uint32_t rb, std::uint32_t &rd, std::uint32_t re,
+                           std::uint32_t rf, std::uint32_t rg, std::uint32_t &rh,
+                           std::uint32_t word) __attribute__((target("avx2,bmi2"), always_inline)) {
+    rh += word + ((re & rf) + (~re & rg)) + (rotr(re, 6) ^ rotr(re, 11) ^ rotr(re, 25));
+    rd += rh;
+    const std::uint32_t ab = ra ^ rb;
+    rh += (rotr(ra, 2) ^ rotr(ra, 13) ^ rotr(ra, 22)) + (rb ^ (ab & bc));
+    bc = ab;
+  };
+  // One 128-bit lane of each schedule vector: four words, then the other block's four.
+  for (int i = 0; i < 128; i += 16) {
+    round(a, b, d, e, f, g, h, wk[i + 0]);
+    round(h, a, c, d, e, f, g, wk[i + 1]);
+    round(g, h, b, c, d, e, f, wk[i + 2]);
+    round(f, g, a, b, c, d, e, wk[i + 3]);
+    round(e, f, h, a, b, c, d, wk[i + 8]);
+    round(d, e, g, h, a, b, c, wk[i + 9]);
+    round(c, d, f, g, h, a, b, wk[i + 10]);
+    round(b, c, e, f, g, h, a, wk[i + 11]);
+  }
+  state[0] += a;
+  state[1] += b;
+  state[2] += c;
+  state[3] += d;
+  state[4] += e;
+  state[5] += f;
+  state[6] += g;
+  state[7] += h;
+}
+
+__attribute__((target("avx2,bmi2"))) void blocks_avx2(std::uint32_t state[8],
+                                                       const std::uint8_t *data,
+                                                       std::size_t blocks) {
+  const __m256i kBswap = _mm256_broadcastsi128_si256(
+      _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL));
+  // The low words of the two 64-bit halves, moved to words 0-1 or 2-3, zeros elsewhere.
+  const __m256i kLow = _mm256_broadcastsi128_si256(_mm_set_epi64x(-1, 0x0b0a090803020100LL));
+  const __m256i kHigh = _mm256_broadcastsi128_si256(_mm_set_epi64x(0x0b0a090803020100LL, -1));
+  alignas(32) std::uint32_t wk[128];
+  while (blocks > 0) {
+    const std::uint8_t *second = blocks > 1 ? data + 64 : data;  // a last single block: its lane is unused
+    __m256i w[4];
+    for (int i = 0; i < 4; ++i) {
+      w[i] = _mm256_shuffle_epi8(
+          _mm256_inserti128_si256(
+              _mm256_castsi128_si256(
+                  _mm_loadu_si128(reinterpret_cast<const __m128i *>(data + 16 * i))),
+              _mm_loadu_si128(reinterpret_cast<const __m128i *>(second + 16 * i)), 1),
+          kBswap);
+    }
+#pragma GCC unroll 16
+    for (int j = 0; j < 16; ++j) {
+      if (j >= 4) {
+        const __m256i w16 = w[j % 4], w12 = w[(j + 1) % 4], w8 = w[(j + 2) % 4], w4 = w[(j + 3) % 4];
+        const __m256i w15 = _mm256_alignr_epi8(w12, w16, 4);
+        const __m256i sigma0 = _mm256_xor_si256(
+            _mm256_xor_si256(
+                _mm256_or_si256(_mm256_srli_epi32(w15, 7), _mm256_slli_epi32(w15, 25)),
+                _mm256_or_si256(_mm256_srli_epi32(w15, 18), _mm256_slli_epi32(w15, 14))),
+            _mm256_srli_epi32(w15, 3));
+        __m256i t = _mm256_add_epi32(_mm256_add_epi32(w16, sigma0), _mm256_alignr_epi8(w4, w8, 4));
+        t = _mm256_add_epi32(
+            t, _mm256_shuffle_epi8(sigma1_even(_mm256_shuffle_epi32(w4, 0xFA)), kLow));
+        t = _mm256_add_epi32(
+            t, _mm256_shuffle_epi8(sigma1_even(_mm256_shuffle_epi32(t, 0x50)), kHigh));
+        w[j % 4] = t;
+      }
+      const __m256i k = _mm256_broadcastsi128_si256(
+          _mm_load_si128(reinterpret_cast<const __m128i *>(&kK[4 * j])));
+      _mm256_store_si256(reinterpret_cast<__m256i *>(&wk[8 * j]), _mm256_add_epi32(w[j % 4], k));
+    }
+    rounds_avx2(state, wk);
+    if (blocks == 1) {
+      return;
+    }
+    rounds_avx2(state, wk + 4);
+    data += 128;
+    blocks -= 2;
+  }
+}
+
+// CPUID leaf 1 ECX bits 27 (OSXSAVE) and 28 (AVX), XCR0 bits 1-2 (the OS saves YMM state), leaf 7
+// EBX bits 5 (AVX2) and 8 (BMI2).
+bool avx2_supported() {
+  unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+  constexpr unsigned kOsAvx = (1u << 27) | (1u << 28);
+  if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) == 0 || (ecx & kOsAvx) != kOsAvx) {
+    return false;
+  }
+  unsigned xcr0 = 0, high = 0;
+  __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(high) : "c"(0));
+  if ((xcr0 & 6u) != 6u || __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) == 0) {
+    return false;
+  }
+  constexpr unsigned kAvx2Bmi2 = (1u << 5) | (1u << 8);
+  return (ebx & kAvx2Bmi2) == kAvx2Bmi2;
+}
+
 // CPUID: leaf 7 EBX bit 29 (SHA), leaf 1 ECX bits 9 (SSSE3, pshufb/palignr) and 19 (SSE4.1,
 // pblendw). XMM state needs no OS opt-in on x86-64, so no XGETBV check.
 bool sha_ni_supported() {
@@ -195,6 +309,9 @@ Sha256Path detect_default_path() {
   if (sha_ni_supported()) {
     return Sha256Path::sha_ni;
   }
+  if (avx2_supported()) {
+    return Sha256Path::avx2;
+  }
 #endif
   return Sha256Path::portable;
 }
@@ -209,6 +326,9 @@ Sha256::BlocksFn blocks_for(Sha256Path path) {
 #if defined(__x86_64__)
   if (path == Sha256Path::sha_ni && sha256_path_available(Sha256Path::sha_ni)) {
     return blocks_sha_ni;
+  }
+  if (path == Sha256Path::avx2 && sha256_path_available(Sha256Path::avx2)) {
+    return blocks_avx2;
   }
 #endif
   (void)path;
@@ -243,6 +363,14 @@ bool sha256_path_available(Sha256Path path) {
       return false;
 #endif
     }
+    case Sha256Path::avx2: {
+#if defined(__x86_64__)
+      static const bool supported = avx2_supported();
+      return supported;
+#else
+      return false;
+#endif
+    }
   }
   return false;
 }
@@ -263,6 +391,8 @@ const char *sha256_path_name(Sha256Path path) {
       return "portable";
     case Sha256Path::sha_ni:
       return "sha-ni";
+    case Sha256Path::avx2:
+      return "avx2";
   }
   return "unknown";
 }
