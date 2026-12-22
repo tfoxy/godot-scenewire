@@ -3,8 +3,11 @@
 #include "rs_json_number.h"
 
 #include <algorithm>
+#include <bit>
+#include <charconv>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -16,42 +19,38 @@ namespace {
 // ----------------------------------------------------------------- bytes
 //
 // These helpers encode the little-endian blocks and record lengths defined in
-// render-stream.md "Magic and framing".
+// render-stream.md "Magic and framing". Each writes at `out` and returns the end; the caller has
+// sized the record.
 
-void append_u32le(std::string &out, std::uint32_t value) {
-  out.push_back(static_cast<char>(value & 0xFF));
-  out.push_back(static_cast<char>((value >> 8) & 0xFF));
-  out.push_back(static_cast<char>((value >> 16) & 0xFF));
-  out.push_back(static_cast<char>((value >> 24) & 0xFF));
-}
-
-void append_f32le(std::string &out, float value) {
-  std::uint32_t bits = 0;
-  std::memcpy(&bits, &value, sizeof(bits));
-  append_u32le(out, bits);
-}
-
-// render-stream.md "Magic and framing": little-endian two's-complement, same four-byte width as
-// f32/u32; the sign is just how the bytes are later interpreted.
-void append_i32le(std::string &out, std::int32_t value) {
-  append_u32le(out, static_cast<std::uint32_t>(value));
-}
-
-void append_u64le(std::string &out, std::uint64_t value) {
-  for (int i = 0; i < 8; ++i) {
-    out.push_back(static_cast<char>((value >> (8 * i)) & 0xFF));
+std::uint8_t *put_u32le(std::uint8_t *out, std::uint32_t value) {
+  for (int i = 0; i < 4; ++i) {
+    out[i] = static_cast<std::uint8_t>(value >> (8 * i));
   }
+  return out + 4;
 }
 
-// render-stream.md "Magic and framing": little-endian IEEE 754 binary64, 8 bytes per value.
-void append_f64le(std::string &out, double value) {
-  std::uint64_t bits = 0;
-  std::memcpy(&bits, &value, sizeof(bits));
-  append_u64le(out, bits);
+std::uint8_t *put_bytes(std::uint8_t *out, const void *data, std::size_t size) {
+  if (size != 0) {
+    std::memcpy(out, data, size);
+  }
+  return out + size;
 }
 
-std::vector<std::uint8_t> to_bytes(const std::string &s) {
-  return std::vector<std::uint8_t>(s.begin(), s.end());
+// render-stream.md "Magic and framing": f32 (IEEE 754 binary32), i32 (two's complement) and f64
+// (binary64) blocks are the values' little-endian bytes, so a little-endian host copies them.
+template <typename T>
+std::uint8_t *put_values_le(std::uint8_t *out, const std::vector<T> &values) {
+  if constexpr (std::endian::native == std::endian::little) {
+    return put_bytes(out, values.data(), values.size() * sizeof(T));
+  } else {
+    for (const T &value : values) {
+      std::uint8_t raw[sizeof(T)];
+      std::memcpy(raw, &value, sizeof(T));
+      std::reverse_copy(raw, raw + sizeof(T), out);
+      out += sizeof(T);
+    }
+    return out;
+  }
 }
 
 // One block's payload, tagged by type (render-stream.md "Magic and framing").
@@ -93,65 +92,61 @@ BlockPayload f64_payload(std::vector<double> values) {
   return p;
 }
 
+std::size_t payload_size(const BlockPayload &block) {
+  switch (block.kind) {
+  case BlockKind::F32: return block.floats.size() * sizeof(float);
+  case BlockKind::U8: return block.bytes.size();
+  case BlockKind::I32: return block.ints.size() * sizeof(std::int32_t);
+  case BlockKind::F64: return block.doubles.size() * sizeof(double);
+  }
+  return 0;
+}
+
 std::vector<std::uint8_t> assemble_record(const std::string &meta,
                                            const std::vector<BlockPayload> &blocks) {
-  std::string body;
-  append_u32le(body, static_cast<std::uint32_t>(meta.size()));
-  body += meta;
-  append_u32le(body, static_cast<std::uint32_t>(blocks.size()));
+  std::size_t body = 4 + meta.size() + 4;
   for (const BlockPayload &block : blocks) {
-    if (block.kind == BlockKind::U8) {
-      append_u32le(body, static_cast<std::uint32_t>(block.bytes.size()));
-      body.append(reinterpret_cast<const char *>(block.bytes.data()), block.bytes.size());
-    } else if (block.kind == BlockKind::I32) {
-      std::string payload;
-      payload.reserve(block.ints.size() * 4);
-      for (std::int32_t value : block.ints) {
-        append_i32le(payload, value);
-      }
-      append_u32le(body, static_cast<std::uint32_t>(payload.size()));
-      body += payload;
-    } else if (block.kind == BlockKind::F64) {
-      std::string payload;
-      payload.reserve(block.doubles.size() * 8);
-      for (double value : block.doubles) {
-        append_f64le(payload, value);
-      }
-      append_u32le(body, static_cast<std::uint32_t>(payload.size()));
-      body += payload;
-    } else {
-      std::string payload;
-      payload.reserve(block.floats.size() * 4);
-      for (float value : block.floats) {
-        append_f32le(payload, value);
-      }
-      append_u32le(body, static_cast<std::uint32_t>(payload.size()));
-      body += payload;
+    body += 4 + payload_size(block);
+  }
+  std::vector<std::uint8_t> record(4 + body);
+  std::uint8_t *w = put_u32le(record.data(), static_cast<std::uint32_t>(body));
+  w = put_u32le(w, static_cast<std::uint32_t>(meta.size()));
+  w = put_bytes(w, meta.data(), meta.size());
+  w = put_u32le(w, static_cast<std::uint32_t>(blocks.size()));
+  for (const BlockPayload &block : blocks) {
+    w = put_u32le(w, static_cast<std::uint32_t>(payload_size(block)));
+    switch (block.kind) {
+    case BlockKind::F32: w = put_values_le(w, block.floats); break;
+    case BlockKind::U8: w = put_bytes(w, block.bytes.data(), block.bytes.size()); break;
+    case BlockKind::I32: w = put_values_le(w, block.ints); break;
+    case BlockKind::F64: w = put_values_le(w, block.doubles); break;
     }
   }
-  std::string record;
-  record.reserve(4 + body.size());
-  append_u32le(record, static_cast<std::uint32_t>(body.size()));
-  record += body;
-  return to_bytes(record);
+  return record;
 }
 
 // ------------------------------------------------------------- canonical JSON
 
-void append_json_string(std::string &out, const std::string &value) {
-  out.push_back('"');
+// Escaped into a local buffer and appended in pieces: a std::string append per byte is a library
+// call per byte.
+void append_json_string(std::string &out, std::string_view value) {
+  char buf[256];
+  std::size_t n = 0;
+  buf[n++] = '"';
   for (unsigned char c : value) {
-    if (c == '"') {
-      out += "\\\"";
-    } else if (c == '\\') {
-      out += "\\\\";
-    } else if (c >= 0x20 && c <= 0x7E) {
-      out.push_back(static_cast<char>(c));
+    if (n + 3 > sizeof(buf)) {  // room for an escape and the closing quote
+      out.append(buf, n);
+      n = 0;
+    }
+    if (c == '"' || c == '\\') {
+      buf[n++] = '\\';
+      buf[n++] = static_cast<char>(c);
     } else {
-      out.push_back('?');
+      buf[n++] = c >= 0x20 && c <= 0x7E ? static_cast<char>(c) : '?';
     }
   }
-  out.push_back('"');
+  buf[n++] = '"';
+  out.append(buf, n);
 }
 
 void append_json_optional_string(std::string &out, bool present, const std::string &value) {
@@ -164,7 +159,9 @@ void append_json_optional_string(std::string &out, bool present, const std::stri
 
 template <typename T>
 void append_json_int(std::string &out, T value) {
-  out += std::to_string(value);
+  char buf[24];
+  const char *end = std::to_chars(buf, buf + sizeof(buf), value).ptr;
+  out.append(buf, static_cast<std::size_t>(end - buf));
 }
 
 void append_json_bool(std::string &out, bool value) { out += value ? "true" : "false"; }
@@ -187,15 +184,23 @@ void append_json_string_array(std::string &out, const std::vector<std::string> &
   out.push_back(']');
 }
 
-void append_json_id_array(std::string &out, const std::vector<std::uint32_t> &values) {
-  out.push_back('[');
+template <typename T>
+void append_json_id_array(std::string &out, const std::vector<T> &values) {
+  char buf[256];
+  std::size_t n = 0;
+  buf[n++] = '[';
   for (std::size_t i = 0; i < values.size(); ++i) {
-    if (i != 0) {
-      out.push_back(',');
+    if (n + 24 > sizeof(buf)) {  // room for a comma, a 64-bit integer and the closing bracket
+      out.append(buf, n);
+      n = 0;
     }
-    append_json_int(out, values[i]);
+    if (i != 0) {
+      buf[n++] = ',';
+    }
+    n = static_cast<std::size_t>(std::to_chars(buf + n, buf + sizeof(buf), values[i]).ptr - buf);
   }
-  out.push_back(']');
+  buf[n++] = ']';
+  out.append(buf, n);
 }
 
 std::vector<std::string> sorted_copy(const std::vector<std::string> &values) {
@@ -1732,12 +1737,13 @@ std::vector<std::uint8_t> encode_transaction(const Transaction &transaction) {
   append_blocks_descriptor(m, descriptor);
   m += "}";
 
-  std::vector<BlockPayload> blocks = {f32_payload(item_f32), f32_payload(canvas_f32),
-                                      f32_payload(cmd_f32)};
-  blocks.push_back(i32_payload(cmd_i32));
-  blocks.push_back(f32_payload(mesh_f32));
-  blocks.push_back(f64_payload(param_f64));
-  blocks.push_back(f32_payload(backbuffer_f32));
+  std::vector<BlockPayload> blocks = {f32_payload(std::move(item_f32)),
+                                      f32_payload(std::move(canvas_f32)),
+                                      f32_payload(std::move(cmd_f32))};
+  blocks.push_back(i32_payload(std::move(cmd_i32)));
+  blocks.push_back(f32_payload(std::move(mesh_f32)));
+  blocks.push_back(f64_payload(std::move(param_f64)));
+  blocks.push_back(f32_payload(std::move(backbuffer_f32)));
   blocks.push_back(u8_payload(std::move(mesh_u8)));
   blocks.push_back(f32_payload(std::move(mm_f32)));
   if (!pt_f32.empty()) {
@@ -1833,14 +1839,6 @@ std::vector<std::uint8_t> encode_input_echo_ready(const std::string &stream_id, 
 }
 
 std::vector<std::uint8_t> encode_input_echo(const InputEchoRecord &record) {
-  const auto ids = [](std::string &out, const std::vector<std::uint64_t> &values) {
-    out.push_back('[');
-    for (std::size_t i = 0; i < values.size(); ++i) {
-      if (i != 0) out.push_back(',');
-      append_json_int(out, values[i]);
-    }
-    out.push_back(']');
-  };
   std::string m;
   m += "{\"type\":\"input_echo\",\"seq_txn\":";
   append_json_int(m, record.seq_txn);
@@ -1849,9 +1847,9 @@ std::vector<std::uint8_t> encode_input_echo(const InputEchoRecord &record) {
   m += ",\"run\":";
   append_json_int(m, record.run);
   m += ",\"ids\":";
-  ids(m, record.ids);
+  append_json_id_array(m, record.ids);
   m += ",\"verified_ids\":";
-  ids(m, record.verified_ids);
+  append_json_id_array(m, record.verified_ids);
   m += ",";
   append_blocks_descriptor(m, {});
   m += "}";

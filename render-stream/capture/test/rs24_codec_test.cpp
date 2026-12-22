@@ -1928,6 +1928,42 @@ void test_input_echo_record() {
         "input echo record spells an empty verified list and the largest seq");
 }
 
+// The canonical JSON writers against a byte-by-byte spelling, at every length around their buffer's
+// edges and with an escape or a replaced byte at every position.
+void test_json_spelling() {
+  const auto spelled = [](const std::string &value) {
+    std::string out = "\"";
+    for (const unsigned char c : value) {
+      if (c == '"' || c == '\\') out += '\\';
+      out += c >= 0x20 && c <= 0x7E ? static_cast<char>(c) : '?';
+    }
+    return out + "\"";
+  };
+  bool strings = true;
+  for (std::size_t n = 0; n < 600; ++n) {
+    for (const char odd : {'x', '"', '\\', '\n', '\xc3'}) {
+      std::string value(n, 'a');
+      for (std::size_t i = n % 7; i < n; i += 7) value[i] = odd;
+      strings = strings && metadata(encode_resource_unhint(value)) ==
+                               "{\"type\":\"resource_unhint\",\"hash\":" + spelled(value) + ",\"blocks\":[]}";
+    }
+  }
+  check(strings, "strings are spelled the same whatever their length");
+  bool lists = true;
+  for (std::size_t n = 0; n < 200; ++n) {
+    for (const std::uint64_t first : {std::uint64_t{0}, std::uint64_t{9}, ~std::uint64_t{0}}) {
+      InputEchoRecord record;
+      std::string want;
+      for (std::size_t i = 0; i < n; ++i) {
+        record.ids.push_back(first - i);
+        want += (i == 0 ? "" : ",") + std::to_string(first - i);
+      }
+      lists = lists && metadata(encode_input_echo(record)).find("\"ids\":[" + want + "],") != std::string::npos;
+    }
+  }
+  check(lists, "integer lists are spelled the same whatever their length");
+}
+
 void test_predictor() {
   auto session = scene_session(Encoding::Patch, std::string(32, 'e'), std::string(32, 'd'),
                                Delivery::OutOfBand);
@@ -2206,6 +2242,7 @@ int main() {
   test_input_echo_session();
   test_input_echo_ready_record();
   test_input_echo_record();
+  test_json_spelling();
   test_refilled_session_viewport();
   test_predictor();
   test_invalid();
