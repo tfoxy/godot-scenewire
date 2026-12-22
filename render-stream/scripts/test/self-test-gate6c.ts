@@ -504,6 +504,32 @@ export function selfTestGate6c(h: SelfTestHooks): void {
     };
     passes("g6c evaluatePendingBounded", evaluatePendingBounded(honest));
     passes("g6c evaluateQueueBounded", evaluateQueueBounded(honest));
+    const pendingOnly = { ...honest, max_in_flight: 2 };
+    fails(
+      "g6c evaluatePendingBounded: window 1, two in flight",
+      evaluatePendingBounded(pendingOnly),
+      "max_in_flight 2",
+    );
+    passes(
+      "g6c evaluateQueueBounded: extra in-flight work alone",
+      evaluateQueueBounded(pendingOnly),
+    );
+    const atQueueLimit = {
+      ...honest,
+      max_queued_bytes: honest.max_message_sent + 65_536,
+    };
+    passes(
+      "g6c evaluateQueueBounded: largest message plus 64 KiB",
+      evaluateQueueBounded(atQueueLimit),
+    );
+    fails(
+      "g6c evaluateQueueBounded: one byte over the limit",
+      evaluateQueueBounded({
+        ...atQueueLimit,
+        max_queued_bytes: atQueueLimit.max_queued_bytes + 1,
+      }),
+      `max_queued_bytes ${atQueueLimit.max_queued_bytes + 1}`,
+    );
     const flooded = {
       max_pending: 1,
       max_in_flight: 300,

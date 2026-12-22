@@ -38,9 +38,11 @@ G6C_BURN_CEILING=64000
 G6C_CALIBRATION_ROUNDS=5
 G6C_CALIBRATION_QUIT_FRAME=480
 # The constrained sabotage: ignore-credit from game time ~15 s (after step 9 freed TEXA), and a
-# later quit so the backlog it builds in front of the 4 Mbit/s link drains after step 11's freeze.
+# slower link to expose host queue growth. The later quit gives the backlog time to drain after
+# step 11's freeze.
 G6C_SABOTAGE_FRAME=900
-G6C_SABOTAGE_QUIT_S=75
+G6C_SABOTAGE_RATE_BYTES_PER_S=250000
+G6C_SABOTAGE_QUIT_S=110
 # Every payload inline on the sabotage leg: over HTTP, D7's pin ("the last transaction sent")
 # assumes credit, so ignore-credit on a slow link retires payloads before the receiver fetches
 # them (HTTP 404, resource-unavailable: measured), which is not the queue this leg is for.
@@ -301,7 +303,7 @@ g6c_finish_host() {
 
 # g6c_leg <leg> <host max fps> <receiver max fps> [receiver godot args...]: one scene host (the
 # G6C_HOST_ENV words added) and one receiver on it; G6C_PROXY=1 puts the constrained proxy between
-# (G6C_PROXY_RATE, when set, its rate). All three reset after each leg.
+# (G6C_PROXY_RATE, when set, its rate). The timeout override is also scoped to this leg.
 G6C_HOST_ENV=()
 G6C_PROXY=0
 G6C_PROXY_RATE=""
@@ -653,11 +655,12 @@ run_g6c() {
 	fi
 	if g6c_wanted sabotage-constrained-ignore-credit; then
 		# Q3d: a sabotage never runs with the hook log off.
-		echo "run-gate6: g6c: sabotage-constrained-ignore-credit (ignore-credit @$G6C_SABOTAGE_FRAME, quit at ${G6C_SABOTAGE_QUIT_S} s, inline payloads, through the proxy)"
+		echo "run-gate6: g6c: sabotage-constrained-ignore-credit (ignore-credit @$G6C_SABOTAGE_FRAME, quit at ${G6C_SABOTAGE_QUIT_S} s, inline payloads, through the proxy at ${G6C_SABOTAGE_RATE_BYTES_PER_S} B/s)"
 		G6C_HOST_ENV=(GRC_PUBLISH_FPS=60 GRC_SABOTAGE=ignore-credit GRC_SABOTAGE_FRAME="$G6C_SABOTAGE_FRAME"
 			GRC_HOOK_LOG=on RS_FIXTURE_QUIT_TIME="$G6C_SABOTAGE_QUIT_S"
 			GRC_RESOURCE_INLINE_MAX_BYTES="$G6C_INLINE_MAX_BYTES" GRC_RESOURCE_MAX_PAYLOAD_BYTES="$G6C_INLINE_MAX_BYTES")
 		G6C_PROXY=1
+		G6C_PROXY_RATE="$G6C_SABOTAGE_RATE_BYTES_PER_S"
 		G6C_HOST_TIMEOUT_OVERRIDE=$((G6C_SABOTAGE_QUIT_S + 60))
 		g6c_leg sabotage-constrained-ignore-credit 60 60
 	fi
