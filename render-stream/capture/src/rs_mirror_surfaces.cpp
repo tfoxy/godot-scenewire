@@ -208,11 +208,13 @@ void Mirror::count_route(int route, bool adopt) {
 bool Mirror::point_proxy(std::uint32_t id, Texture *t, bool ok, std::uint32_t target) {
   const bool was_ok = t->status == TextureStatus::Ok;
   const bool changed = was_ok != ok || (ok && (!t->has_target || t->target_id != target));
+  count_refs(*t, false);
   t->status = ok ? TextureStatus::Ok : TextureStatus::Unsupported;
   t->has_reason = !ok;
   t->reason = TextureReason::ProxyUnresolved;
   t->has_target = ok;
   t->target_id = ok ? target : 0;
+  count_refs(*t, true);
   if (ok) {
     unresolved_untried_.erase(id);
     proxy_uses_.erase(id);

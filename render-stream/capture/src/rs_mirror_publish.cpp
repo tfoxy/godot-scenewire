@@ -185,6 +185,85 @@ std::string Mirror::hc_sabotage() const {
                                   : "";
 }
 
+std::string Mirror::reference_count_difference() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return reference_difference();
+}
+
+// Written out over the tables instead of through count_refs, so an error there shows as well.
+std::string Mirror::reference_difference() const {
+  std::map<std::uint32_t, std::uint32_t> textures, meshes, multimeshes, particles;
+  for (const auto &entry : items_.all()) {
+    for (const Command &command : entry.second.state.commands) {
+      if (names_texture(command) && command.has_tex) ++textures[command.tex];
+      if (command.kind == CommandKind::AddMesh) ++meshes[command.mesh];
+      if (command.kind == CommandKind::AddMultimesh) ++multimeshes[command.multimesh];
+      if (command.kind == CommandKind::AddParticles) ++particles[command.particles];
+    }
+    for (const auto &param : entry.second.instance_params) {
+      if (param.second.has_tex) ++textures[param.second.tex];
+    }
+  }
+  for (const auto &entry : materials_) {
+    for (const auto &param : entry.second.params) {
+      if (param.second.ok && param.second.param.has_tex) ++textures[param.second.param.tex];
+    }
+  }
+  for (const auto &entry : shaders_) {
+    for (const auto &ref : entry.second.default_textures) ++textures[ref.second];
+  }
+  for (const auto &entry : textures_) {
+    const Texture &texture = entry.second;
+    if (texture.kind == TextureKind::Canvas && texture.has_diffuse) ++textures[texture.diffuse_id];
+    if (texture.kind == TextureKind::Proxy && texture.status != TextureStatus::Freed &&
+        texture.has_target) {
+      ++textures[texture.target_id];
+    }
+  }
+  for (const auto &entry : multimeshes_) {
+    const Multimesh &mm = entry.second;
+    if (!mm.freed && !mm.unknown_mesh && mm.mesh_id != 0) ++meshes[mm.mesh_id];
+  }
+  for (const auto &entry : particles_) {
+    const Particles &pt = entry.second;
+    for (std::size_t k = 0; !pt.freed && k < pt.pass_ids.size(); ++k) {
+      if (!pt.pass_unknown[k] && pt.pass_ids[k] != 0) ++meshes[pt.pass_ids[k]];
+    }
+    if (!pt.freed && !pt.unknown_sub && pt.sub_id != 0) ++particles[pt.sub_id];
+  }
+  const auto differs = [](const char *what, const RefCounts &held,
+                          const std::map<std::uint32_t, std::uint32_t> &want) -> std::string {
+    const std::size_t end = std::max<std::size_t>(
+        held.holders.size(), want.empty() ? 0 : static_cast<std::size_t>(want.rbegin()->first) + 1);
+    for (std::size_t id = 0; id < end; ++id) {
+      const std::uint32_t have = id < held.holders.size() ? held.holders[id] : 0;
+      const auto it = want.find(static_cast<std::uint32_t>(id));
+      const std::uint32_t expected = it != want.end() ? it->second : 0;
+      if (have != expected) {
+        return std::string("references: ") + what + " " + u64(id) + " counts " + u64(have) +
+               " holders, the full scan " + u64(expected);
+      }
+    }
+    return std::string();
+  };
+  std::string diff = differs("texture", refs_.textures, textures);
+  if (diff.empty()) diff = differs("mesh", refs_.meshes, meshes);
+  if (diff.empty()) diff = differs("multimesh", refs_.multimeshes, multimeshes);
+  if (diff.empty()) diff = differs("particles", refs_.particles, particles);
+  return diff;
+}
+
+void Mirror::shadow_references() const {
+  if (!hc_shadow_) {
+    return;
+  }
+  const std::string diff = reference_difference();
+  if (!diff.empty()) {
+    g_hc_shadow_mismatches.fetch_add(1);
+    log_line("hc-shadow-mismatch: " + diff);
+  }
+}
+
 void Mirror::set_default_hc_shadow(bool on) { g_default_hc_shadow.store(on); }
 
 std::uint64_t Mirror::hc_shadow_mismatches_total() { return g_hc_shadow_mismatches.load(); }
@@ -344,6 +423,11 @@ void Mirror::refresh_cv(Item *item) {
                             : command_lists_equal_bits(now.vector(), held.cv_commands.vector())));
   if (same) {
     if (!now.shares(held.cv_commands)) {
+      if (v11_.rerecord_stale) {
+        // Only the kinds are known to match: the published list may name other resources.
+        count_refs(now, false);
+        count_refs(held.cv_commands, true);
+      }
       held.spare_commands = std::move(held.state.commands);  // no snapshot holds it yet
     }
     held.state.commands = held.cv_commands;
@@ -1153,6 +1237,9 @@ void Mirror::shadow_compare(const FullWalk &walk, const ItemsPublished &refs, Ca
         break;
       }
     }
+  }
+  if (diff.empty()) {
+    diff = reference_difference();
   }
   hc_shadow_prev_ = *out;
   hc_shadow_prev_full_ = std::move(full);

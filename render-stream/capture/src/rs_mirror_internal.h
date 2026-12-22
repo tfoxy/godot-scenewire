@@ -88,6 +88,85 @@ inline bool Mirror::dropped_identity(const char *op, std::uint64_t frame) {
   return false;
 }
 
+inline void Mirror::count_refs(const Command &command, bool retain) {
+  if (command.has_tex && names_texture(command)) {
+    refs_.textures.count(command.tex, retain);
+  }
+  if (command.kind == CommandKind::AddMesh) {
+    refs_.meshes.count(command.mesh, retain);
+  } else if (command.kind == CommandKind::AddMultimesh) {
+    refs_.multimeshes.count(command.multimesh, retain);
+  } else if (command.kind == CommandKind::AddParticles) {
+    refs_.particles.count(command.particles, retain);
+  }
+}
+
+inline void Mirror::count_refs(const SharedVector<Command> &commands, bool retain) {
+  for (const Command &command : commands) {
+    count_refs(command, retain);
+  }
+}
+
+inline void Mirror::count_refs(const Param &param, bool retain) {
+  if (param.has_tex) {
+    refs_.textures.count(param.tex, retain);
+  }
+}
+
+inline void Mirror::count_refs(const Item &item, bool retain) {
+  count_refs(item.state.commands, retain);
+  for (const auto &param : item.instance_params) {
+    count_refs(param.second, retain);
+  }
+}
+
+// A canvas texture names its diffuse, a live proxy its target. Both depend on `kind`, so a change
+// of kind or status is a change of reference too.
+inline void Mirror::count_refs(const Texture &texture, bool retain) {
+  if (texture.kind == TextureKind::Canvas) {
+    if (texture.has_diffuse) {
+      refs_.textures.count(texture.diffuse_id, retain);
+    }
+  } else if (texture.kind == TextureKind::Proxy && texture.status != TextureStatus::Freed &&
+             texture.has_target) {
+    refs_.textures.count(texture.target_id, retain);
+  }
+}
+
+inline void Mirror::count_refs(const Material &material, bool retain) {
+  for (const auto &param : material.params) {
+    if (param.second.ok) {
+      count_refs(param.second.param, retain);
+    }
+  }
+}
+
+inline void Mirror::count_refs(const Shader &shader, bool retain) {
+  for (const auto &ref : shader.default_textures) {
+    refs_.textures.count(ref.second, retain);
+  }
+}
+
+inline void Mirror::count_refs(const Multimesh &mm, bool retain) {
+  if (!mm.freed && !mm.unknown_mesh && mm.mesh_id != 0) {
+    refs_.meshes.count(mm.mesh_id, retain);
+  }
+}
+
+inline void Mirror::count_refs(const Particles &p, bool retain) {
+  if (p.freed) {
+    return;
+  }
+  for (std::size_t k = 0; k < p.pass_ids.size(); ++k) {
+    if (!p.pass_unknown[k] && p.pass_ids[k] != 0) {
+      refs_.meshes.count(p.pass_ids[k], retain);
+    }
+  }
+  if (!p.unknown_sub && p.sub_id != 0) {
+    refs_.particles.count(p.sub_id, retain);
+  }
+}
+
 inline void Mirror::retire_texture(std::uint32_t id) {
   Texture *found = textures_.mut(id);
   if (found == nullptr) {
@@ -104,9 +183,11 @@ inline void Mirror::retire_texture(std::uint32_t id) {
     invalidate_live_basis(texture);
     astc_pending_.erase(id);
     for (const Generated &made : texture.generated) live_basis_stats_.pending_fallback += made.pending;
+    count_refs(texture, false);
     textures_.erase(id);
     return;
   }
+  count_refs(texture, false);  // a tombstone names nothing itself
   // D11: a tombstone keeps its id and version; a receiver draws its commands with RID().
   texture.status = TextureStatus::Freed;
   texture.has_reason = false;

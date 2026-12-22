@@ -1251,6 +1251,9 @@ class Mirror {
   // number of mismatches every Mirror has found so far.
   static void set_default_hc_shadow(bool on);
   static std::uint64_t hc_shadow_mismatches_total();
+  // Tests and the shadow oracle: recounts every resource reference from the tables and compares it
+  // with the maintained counts. Empty when they agree, else the first difference.
+  std::string reference_count_difference() const;
   // HC4a sabotages (env GRC_HC_SABOTAGE, never on the wire): `skip_dirty` drops every 16th dirty
   // mark (the item's change waits for its next mark); `stale_derived` skips one item's
   // item-level unsupported recompute (the first that would change its entries).
@@ -1540,7 +1543,8 @@ class Mirror {
   // Appends one command (cap checked) and bumps content_version.
   void push_command(Item *item, rs2::Command &&command, std::uint64_t frame);
   // HC6: appends a default command (the capacity check of push_command first) and returns it to
-  // be filled in place; null when the item is at its command cap.
+  // be filled in place; null when the item is at its command cap. A caller that makes it name a
+  // resource counts the reference (count_refs) once it is filled.
   rs2::Command *emplace_command(Item *item, std::uint64_t frame);
   bool command_room(Item *item, std::uint64_t frame);  // false: the cap's failure is recorded
   // `rect` with perturb-glyph applied when it is active at `frame`.
@@ -1558,6 +1562,46 @@ class Mirror {
   bool texture_ref(std::uint64_t rid, bool *has_tex, std::uint32_t *tex) const;
   Texture *find_texture(std::uint64_t rid);
   bool texture_referenced(std::uint32_t id) const;
+  struct Particles;
+  // How many holders name each id of one resource table. Ids are dense and never reused within a
+  // session, so an id indexes the vector; an id past its end has no holder.
+  struct RefCounts {
+    std::vector<std::uint32_t> holders;
+    void count(std::uint32_t id, bool retain) {
+      if (retain) {
+        if (id >= holders.size()) {
+          holders.resize(static_cast<std::size_t>(id) + 1, 0);
+        }
+        ++holders[id];
+      } else if (id < holders.size() && holders[id] != 0) {
+        --holders[id];
+      }
+    }
+    bool any(std::uint32_t id) const { return id < holders.size() && holders[id] != 0; }
+  };
+  // The references that keep a freed resource's tombstone. Every change to a holder's referencing
+  // state goes through count_refs(): release what it named before the change (or before the holder
+  // leaves its table), retain what it names after.
+  struct References {
+    RefCounts textures;
+    RefCounts meshes;
+    RefCounts multimeshes;
+    RefCounts particles;
+  };
+  References refs_;
+  inline void count_refs(const rs2::Command &command, bool retain);
+  inline void count_refs(const rs2::SharedVector<rs2::Command> &commands, bool retain);
+  inline void count_refs(const rs2::Param &param, bool retain);
+  inline void count_refs(const Item &item, bool retain);
+  inline void count_refs(const Texture &texture, bool retain);
+  inline void count_refs(const Material &material, bool retain);
+  inline void count_refs(const Shader &shader, bool retain);
+  inline void count_refs(const Multimesh &mm, bool retain);
+  inline void count_refs(const Particles &p, bool retain);
+  // reference_count_difference() with mutex_ held.
+  std::string reference_difference() const;
+  // The shadow oracle's check of one *_referenced answer.
+  void shadow_references() const;
   // Takes `id` out of the table: a `freed` tombstone while a command names it,
   // gone otherwise.
   inline void retire_texture(std::uint32_t id);
@@ -1704,7 +1748,6 @@ class Mirror {
   rs2::MultimeshEntry wire_multimesh(const Multimesh &mm) const;
   void note_multimesh(const Multimesh &mm, std::uint64_t frame);
   // Particles (PM5).
-  struct Particles;
   Particles *find_particles(std::uint64_t rid);
   bool particles_referenced(std::uint32_t id) const;
   inline void particles_moved(Particles *p, ParticlesCall *out);

@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -6017,6 +6018,295 @@ void test_recover_index_bounds() {
         "unresolved report is capped at 32 RIDs");
 }
 
+// --- resource reference counts ------------------------------------------------
+
+// A freed resource of each kind stays as a tombstone while something names it, and leaves with its
+// last holder, whether the holder re-records, changes its binding or is freed.
+void test_reference_tombstones() {
+  using Op = Mirror::ParticlesOp;
+  grc::rs::PayloadPtr bytes;
+  const auto copy = rgba8_copy(4, 4, fill(4, 4, 7), &bytes);
+  for (const bool free_item : {false, true}) {
+    Mirror m;
+    bind_root(&m);
+    m.set_multimesh(mm_options());
+    Mirror::ParticlesOptions pt;
+    pt.enabled = true;
+    m.set_particles(pt);
+    m.canvas_item_create(100, 1);
+    m.set_parent(100, kRootCanvas, 1);
+    m.texture_2d_create(0x500, copy, bytes, 1);
+    m.mesh_create(0x600, 1);
+    m.multimesh_create(0x700, 1);
+    m.particles_create(0x800, 1);
+    m.add_texture_rect(100, kRect, 0x500, false, kRed, false, 1);
+    m.add_mesh(100, 0x600, kRootXform, kRed, 0, 1);
+    m.add_multimesh(100, 0x700, 0, 1);
+    m.add_particles(100, 0x800, 0, 1);
+    m.snapshot(1, 1);
+    for (const uint64_t rid : {0x500, 0x600, 0x700, 0x800}) {
+      m.free_rid(rid, 2);
+    }
+    Snapshot s = m.snapshot(2, 2).state;
+    check(texture(s, 1) != nullptr && texture(s, 1)->status == grc::rs2::TextureStatus::Freed &&
+              mesh(s, 1) != nullptr && mesh(s, 1)->status == grc::rs2::MeshStatus::Freed &&
+              s.multimeshes.size() == 1 && s.particles.size() == 1,
+          "a freed resource an item names stays as a tombstone (all four kinds)");
+    // The recycled RIDs are new objects: naming them leaves the tombstones' holders alone.
+    m.texture_2d_create(0x500, copy, bytes, 3);
+    m.mesh_create(0x600, 3);
+    m.multimesh_create(0x700, 3);
+    m.particles_create(0x800, 3);
+    if (free_item) {
+      m.free_rid(100, 3);
+    } else {
+      m.clear(100, 3);
+    }
+    s = m.snapshot(3, 3).state;
+    check(texture(s, 1) == nullptr && mesh(s, 1) == nullptr && s.multimeshes.empty() &&
+              s.particles.empty() && texture(s, 2) != nullptr && mesh(s, 2) != nullptr,
+          "the tombstones leave with their last holder; the recycled RIDs stay");
+    // The holders other than commands: a multimesh and a draw pass keep a mesh.
+    m.multimesh_set_mesh(0x700, 0x600, 4);
+    Mirror::ParticlesArgs args;
+    args.i = 1;
+    m.particles_call(0x800, Op::SetDrawPasses, args, 4);
+    args.i = 0;
+    args.rid = 0x600;
+    m.particles_call(0x800, Op::SetDrawPassMesh, args, 4);
+    m.free_rid(0x600, 4);
+    m.multimesh_free(0x700, 4);
+    s = m.snapshot(4, 4).state;
+    check(mesh(s, 2) != nullptr && mesh(s, 2)->status == grc::rs2::MeshStatus::Freed,
+          "a draw pass keeps its freed mesh after the multimesh naming it is gone");
+    args.i = 0;
+    args.rid = 0;
+    m.particles_call(0x800, Op::SetDrawPasses, args, 5);
+    s = m.snapshot(5, 5).state;
+    check(mesh(s, 2) == nullptr, "dropping the draw pass drops the mesh");
+    check(m.reference_count_difference().empty(), m.reference_count_difference());
+  }
+}
+
+// Under rerecord-stale the published list replaces a re-record that names other resources, so the
+// references are the published list's again.
+void test_reference_counts_stale_rerecord() {
+  grc::rs::PayloadPtr bytes;
+  const auto copy = rgba8_copy(4, 4, fill(4, 4, 5), &bytes);
+  Mirror m;
+  bind_root(&m);
+  Mirror::V11Options v11;
+  v11.rerecord_stale = true;
+  m.set_v11(v11);
+  m.texture_2d_create(0x500, copy, bytes, 1);
+  m.texture_2d_create(0x501, copy, bytes, 1);
+  drawing_item(&m, 100, 0x500, 1);
+  m.snapshot(1, 1);
+  m.clear(100, 2);
+  m.add_texture_rect(100, kRect, 0x501, false, kRed, false, 2);
+  const Snapshot s = m.snapshot(2, 2).state;
+  check(item(s, 1)->commands[0].tex == 1, "rerecord-stale keeps the list naming the first texture");
+  const std::string diff = m.reference_count_difference();
+  check(diff.empty(), "the counts follow the list that was kept: " + diff);
+}
+
+// Every way the mirror changes what names a resource, in random order over small RID pools, so
+// RIDs recycle and holders outlive what they name. The counts are compared with a full recount
+// after every step.
+void test_reference_counts_randomized() {
+  using Op = Mirror::ParticlesOp;
+  grc::rs::PayloadPtr bytes;
+  const auto copy = rgba8_copy(4, 4, fill(4, 4, 9), &bytes);
+  for (uint32_t seed = 1; seed <= 8; ++seed) {
+    std::mt19937 random(seed);
+    const auto pick = [&random](uint32_t n) { return static_cast<uint32_t>(random() % n); };
+    const bool recover = seed % 2 == 0;
+    Mirror m;
+    const auto arm = [&m, recover, seed] {
+      bind_root(&m);
+      m.set_unknown_item_policy(grc::rs2::UnknownItemPolicy::Skip);
+      m.set_multimesh(mm_options());
+      Mirror::ParticlesOptions pt;
+      pt.enabled = true;
+      m.set_particles(pt);
+      m.set_viewports(true);
+      if (recover) {
+        m.set_recover(true, true, true);
+      }
+      Mirror::V11Options v11;
+      v11.rerecord_stale = seed % 4 == 3;
+      m.set_v11(v11);
+    };
+    arm();
+    // RID 0 (none) and RIDs nothing created are in reach of every argument.
+    const auto item_rid = [&pick] { return 0x100u + pick(7); };
+    const auto tex_rid = [&pick] { return pick(12) == 0 ? 0u : 0x500u + pick(9); };
+    const auto mesh_rid = [&pick] { return pick(12) == 0 ? 0u : 0x600u + pick(4); };
+    const auto mm_rid = [&pick] { return 0x700u + pick(4); };
+    const auto pt_rid = [&pick] { return pick(12) == 0 ? 0u : 0x800u + pick(4); };
+    const auto mat_rid = [&pick] { return 0x900u + pick(3); };
+    const auto shader_rid = [&pick] { return 0xA00u + pick(3); };
+    const auto vp_rid = [&pick] { return 0xB00u + pick(3); };
+    const auto name = [&pick] { return std::string(1, static_cast<char>('a' + pick(3))); };
+    const auto value = [&pick, &tex_rid] {
+      grc::rs::DecodedParam v;
+      const uint32_t kind = pick(8);
+      v.type = kind == 0 ? "nil" : kind == 1 ? "float" : kind == 2 ? "string" : "rid";
+      v.n = 1;
+      if (kind == 1) {
+        v.f = {0.5};
+      } else if (kind == 2) {
+        v.status = "unsupported";
+        v.reason = "param-type";
+      } else if (kind > 2) {
+        v.tex_rid = tex_rid();
+      }
+      return v;
+    };
+    std::string diff;
+    uint64_t frame = 1;
+    uint32_t op = 0;
+    for (uint32_t step = 0; step < 6000 && diff.empty(); ++step) {
+      op = pick(46);
+      switch (op) {
+        case 0: case 1: {
+          const uint64_t rid = item_rid();
+          if (!m.knows_item(rid)) m.canvas_item_create(rid, frame);
+          m.set_parent(rid, pick(3) == 0 ? item_rid() + 0x4000u : kRootCanvas, frame);
+          break;
+        }
+        case 2: m.free_rid(item_rid(), frame); break;
+        case 3: case 4: case 5: m.clear(item_rid(), frame); break;
+        case 6: m.add_texture_rect(item_rid(), kRect, tex_rid(), false, kRed, false, frame); break;
+        case 7:
+          m.add_texture_rect_region(item_rid(), kRect, tex_rid(), kRect, kRed, false, false, frame);
+          break;
+        case 8:
+          m.add_msdf_texture_rect_region(item_rid(), kRect, tex_rid(), kRect, kRed, 0, 4, 1, frame);
+          break;
+        case 9:
+          m.add_primitive(item_rid(), {{0, 0}, {1, 0}, {0, 1}}, {kRed}, {}, tex_rid(), pick(2) == 0,
+                          frame);
+          break;
+        case 10: case 11:
+          m.add_mesh(item_rid(), mesh_rid(), kRootXform, kRed, tex_rid(), frame);
+          break;
+        case 12: case 13: m.add_multimesh(item_rid(), mm_rid(), tex_rid(), frame); break;
+        case 14: case 15: m.add_particles(item_rid(), pt_rid(), tex_rid(), frame); break;
+        case 16: m.add_rect(item_rid(), kRect, kRed, false, frame); break;
+        case 17: m.texture_2d_create(tex_rid(), copy, bytes, frame); break;
+        case 18: m.canvas_texture_create(0x500u + pick(9), frame); break;
+        case 19:
+          m.canvas_texture_adopt(tex_rid(), tex_rid(), 0, 0, 0, 0, frame);
+          break;
+        case 20: case 21:
+          m.canvas_texture_set_channel(tex_rid(), static_cast<int32_t>(pick(2)), tex_rid(), frame);
+          break;
+        case 22: m.texture_adopt(tex_rid(), copy, bytes, grc::rs2::AdoptedContent::Current, frame); break;
+        case 23: m.texture_replace(tex_rid(), tex_rid(), frame); break;
+        case 24: {
+          grc::rs::RecoverInfo info;
+          m.texture_replace_recover(0x500u + pick(9), tex_rid(), frame, &info);
+          break;
+        }
+        case 25: m.texture_stage_pending(0x500u + pick(9)); break;
+        case 26: case 27: m.free_rid(tex_rid(), frame); break;
+        case 28: m.mesh_create(mesh_rid(), frame); break;
+        case 29: m.free_rid(mesh_rid(), frame); break;
+        case 30: m.multimesh_create(mm_rid(), frame); break;
+        case 31: {
+          Mirror::MultimeshAdopt a;
+          a.mesh = mesh_rid();
+          m.multimesh_adopt(mm_rid(), a, frame);
+          break;
+        }
+        case 32: m.multimesh_set_mesh(mm_rid(), mesh_rid(), frame); break;
+        case 33:
+          if (pick(2) == 0) {
+            m.multimesh_free(mm_rid(), frame);
+          } else {
+            m.free_rid(mm_rid(), frame);
+          }
+          break;
+        case 34:
+          if (pick(2) == 0) {
+            m.particles_create(pt_rid(), frame);
+          } else {
+            Mirror::ParticlesAdopt a;
+            a.passes = {mesh_rid(), mesh_rid()};
+            a.subemitter = pt_rid();
+            a.floats.assign(31, 0.0f);
+            m.particles_adopt(pt_rid(), a, frame);
+          }
+          break;
+        case 35:
+          if (pick(2) == 0) {
+            m.particles_free(pt_rid(), frame);
+          } else {
+            m.free_rid(pt_rid(), frame);
+          }
+          break;
+        case 36: case 37: {
+          Mirror::ParticlesArgs args;
+          const uint32_t which = pick(3);
+          args.i = pick(3);
+          args.rid = which == 0 ? pt_rid() : which == 1 ? mesh_rid() : 0;
+          m.particles_call(pt_rid(), which == 0   ? Op::SetSubemitter
+                                     : which == 1 ? Op::SetDrawPassMesh
+                                                  : Op::SetDrawPasses,
+                           args, frame);
+          break;
+        }
+        case 38:
+          m.material_create(mat_rid(), frame);
+          m.shader_create(shader_rid(), frame);
+          break;
+        case 39: case 40: m.material_set_param(mat_rid(), name(), value(), frame); break;
+        case 41: m.set_instance_shader_parameter(item_rid(), name(), value(), frame); break;
+        case 42:
+          m.shader_set_default_texture_parameter(shader_rid(), name(), tex_rid(), 0, frame);
+          break;
+        case 43: m.free_rid(pick(2) == 0 ? mat_rid() : shader_rid(), frame); break;
+        case 44: {
+          const uint32_t which = pick(7);
+          if (which == 0) {
+            m.viewport_create(vp_rid(), frame);
+          } else if (which == 1) {
+            m.free_rid(vp_rid(), frame);
+          } else if (which == 2) {
+            m.texture_proxy_create(0x500u + pick(9), tex_rid(), pick(2) == 0 ? vp_rid() : 0, frame);
+          } else if (which == 3) {
+            m.texture_proxy_update(tex_rid(), tex_rid(), pick(2) == 0 ? vp_rid() : 0, frame);
+          } else if (which == 4) {
+            m.adopt_proxy(tex_rid(), tex_rid(), vp_rid(), frame);
+          } else if (which == 5) {
+            m.proxy_node_route_result(tex_rid(), vp_rid(), frame);
+          } else {
+            Mirror::AdoptedViewport v;
+            v.rid = vp_rid();
+            v.default_proxy = tex_rid();
+            m.adopt_viewport(v, frame);
+          }
+          break;
+        }
+        default:
+          if (pick(40) == 0) {
+            arm();  // the ids restart, and nothing of the old session is counted
+          } else {
+            m.snapshot(frame, frame);
+            ++frame;
+          }
+          break;
+      }
+      diff = m.reference_count_difference();
+    }
+    check(diff.empty(), "reference counts equal the full scan (seed " + std::to_string(seed) +
+                            ", after op " + std::to_string(op) + "): " + diff);
+    m.reset();
+    check(m.reference_count_difference().empty(), "reset leaves no counted reference");
+  }
+}
+
 int main() {
   // HC4a: RS_MIRROR_TEST_SHADOW=1 (the rs_mirror_shadow ctest) runs every case with the shadow
   // oracle on: every snapshot of every Mirror is also built by the full walk and compared.
@@ -6138,6 +6428,9 @@ int main() {
   test_static_textures();
   test_shader_policy_and_perturb();
   test_material_omit_op();
+  test_reference_tombstones();
+  test_reference_counts_stale_rerecord();
+  test_reference_counts_randomized();
   if (shadow_on) {
     check(Mirror::hc_shadow_mismatches_total() == g_expected_shadow_mismatches,
           "HC4a shadow oracle: every snapshot of every case equals the full walk");

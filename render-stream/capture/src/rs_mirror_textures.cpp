@@ -108,51 +108,8 @@ bool Mirror::texture_ref(std::uint64_t rid, bool *has_tex, std::uint32_t *tex) c
 }
 
 bool Mirror::texture_referenced(std::uint32_t id) const {
-  for (const auto &entry : items_.all()) {
-    for (const Command &command : entry.second.state.commands) {
-      if (names_texture(command) && command.has_tex && command.tex == id) {
-        return true;
-      }
-    }
-  }
-  // G55d: a material's rid parameter, an item's rid instance parameter and a shader's default
-  // texture also keep it (each names it by id on the wire).
-  for (const auto &entry : materials_) {
-    for (const auto &param : entry.second.params) {
-      if (param.second.ok && param.second.param.has_tex && param.second.param.tex == id) {
-        return true;
-      }
-    }
-  }
-  for (const auto &entry : items_.all()) {
-    for (const auto &param : entry.second.instance_params) {
-      if (param.second.has_tex && param.second.tex == id) {
-        return true;
-      }
-    }
-  }
-  for (const auto &entry : shaders_) {
-    for (const auto &ref : entry.second.default_textures) {
-      if (ref.second == id) {
-        return true;
-      }
-    }
-  }
-  // G2d: a canvas texture's diffuse channel also keeps its target alive (a
-  // freed image a CanvasTexture still names becomes a tombstone too).
-  for (const auto &entry : textures_) {
-    const Texture &texture = entry.second;
-    if (texture.kind == TextureKind::Canvas && texture.has_diffuse &&
-        texture.diffuse_id == id) {
-      return true;
-    }
-    // VS2 (VS1 decision 3): a proxy keeps its target, a freed one included, as a tombstone.
-    if (texture.kind == TextureKind::Proxy && texture.status != TextureStatus::Freed &&
-        texture.has_target && texture.target_id == id) {
-      return true;
-    }
-  }
-  return false;
+  shadow_references();
+  return refs_.textures.any(id);
 }
 
 void Mirror::reset_basis(Texture *texture) {
@@ -948,6 +905,7 @@ void Mirror::add_texture_rect(std::uint64_t rid, const Rect4 &rect, std::uint64_
   } else {
     note_proxy_use(command.tex, item->rid);  // VS2: an unresolved proxy gains a consumer
     command.kind = CommandKind::AddTextureRect;
+    count_refs(command, true);
   }
   command.tile = tile;
   command.transpose = transpose;
@@ -986,6 +944,7 @@ void Mirror::add_texture_rect_region(std::uint64_t rid, const Rect4 &rect, std::
   } else {
     note_proxy_use(command.tex, item->rid);  // VS2: an unresolved proxy gains a consumer
     command.kind = CommandKind::AddTextureRectRegion;
+    count_refs(command, true);
   }
   command.transpose = transpose;
   command.clip_uv = clip_uv;
@@ -1026,6 +985,7 @@ void Mirror::add_msdf_texture_rect_region(std::uint64_t rid, const Rect4 &rect,
   } else {
     note_proxy_use(command.tex, item->rid);  // VS2: an unresolved proxy gains a consumer
     command.kind = CommandKind::AddMsdfTextureRectRegion;
+    count_refs(command, true);
   }
   command.rect = perturbed_glyph(rect, frame);
   command.src = src;
@@ -1764,13 +1724,16 @@ bool Mirror::texture_replace_recover(std::uint64_t t_rid, std::uint64_t b_rid,
   const auto b_id = b->id;
   texture_by_rid_[t_rid] = t.id;
   const std::uint32_t t_id = t.id;
+  // t names nothing: the copied content brings no diffuse, and a proxy was refused above.
   textures_.emplace(t.id, std::move(t));
   for (auto &entry : textures_.unmarked()) {  // VS2: b's proxies now alias t (texture_storage.cpp)
     Texture &proxy = entry.second;
     if (proxy.kind == TextureKind::Proxy && proxy.status == TextureStatus::Ok &&
         proxy.has_target && proxy.target_id == b_id) {
       textures_.mark(entry.first, &proxy);
+      count_refs(proxy, false);
       proxy.target_id = t_id;
+      count_refs(proxy, true);
       ++proxy.version;
     }
   }
@@ -1802,7 +1765,9 @@ void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint
     t->version += 1;
     if (b != nullptr) {
       invalidate_live_basis(*t);
+      count_refs(*t, false);  // the copied kind decides whether t's channels count
       copy_texture_content(t, b);
+      count_refs(*t, true);
       if (live_basis_only_) {
         for (Generated &made : t->generated) made.job.reset();
         consider_live_basis(*t);
@@ -1830,7 +1795,9 @@ void Mirror::texture_replace(std::uint64_t t_rid, std::uint64_t b_rid, std::uint
       if (proxy.kind == TextureKind::Proxy && proxy.status == TextureStatus::Ok &&
           proxy.has_target && proxy.target_id == b_id) {
         textures_.mark(entry.first, &proxy);
+        count_refs(proxy, false);
         proxy.target_id = t_id;
+        count_refs(proxy, true);
         ++proxy.version;
       }
     }

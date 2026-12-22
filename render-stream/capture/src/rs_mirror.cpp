@@ -100,6 +100,9 @@ void Mirror::reset() {
   root_viewport_rid_ = 0;
   canvases_.clear();
   items_.clear();
+  for (RefCounts *counts : {&refs_.textures, &refs_.meshes, &refs_.multimeshes, &refs_.particles}) {
+    counts->holders.clear();  // the tables below restart their ids
+  }
   canvas_by_rid_.clear();
   item_by_rid_.clear();
   untracked_items_.clear();
@@ -623,6 +626,7 @@ void Mirror::free_rid(std::uint64_t rid, std::uint64_t frame) {
     }
     const std::uint32_t id = item->state.id;
     item_by_rid_.erase(rid);
+    count_refs(*item, false);
     items_.erase(id);
     for (auto &use : proxy_uses_) {
       if (use.second == rid) use.second = 0;  // VS2: a freed consumer has no node to search
@@ -696,6 +700,7 @@ void Mirror::free_rid(std::uint64_t rid, std::uint64_t frame) {
     // PM1 (rule 2): version + 1, a `freed` tombstone while an add_multimesh names it.
     MultimeshCall ignored;
     multimesh_by_rid_.erase(rid);
+    count_refs(*mm, false);
     mm->rid = 0;
     mm->freed = true;
     mm->buffer.reset();
@@ -745,6 +750,9 @@ void Mirror::free_rid(std::uint64_t rid, std::uint64_t frame) {
       }
     }
     shader_by_rid_.erase(shader_it);
+    if (const Shader *shader = std::as_const(shaders_).find(id)) {
+      count_refs(*shader, false);
+    }
     shaders_.erase(id);
     return;
   }
@@ -775,6 +783,9 @@ void Mirror::free_rid(std::uint64_t rid, std::uint64_t frame) {
       }
     }
     material_by_rid_.erase(material_it);
+    if (const Material *material = std::as_const(materials_).find(id)) {
+      count_refs(*material, false);
+    }
     materials_.erase(id);
     return;
   }
@@ -1170,6 +1181,7 @@ void Mirror::clear(std::uint64_t rid, std::uint64_t frame) {
     // clip after a redraw is the set_clip that follows the clear, and a raw item that clears
     // without re-asserting it stops clipping.
     ++item->command_generation;
+    count_refs(item->state.commands, false);
     item->state.commands.clear_for_rerecord(&item->spare_commands);
     item->state.clip = false;
     ++item->state.content_version;
@@ -1217,6 +1229,7 @@ void Mirror::push_command(Item *item, Command &&command, std::uint64_t frame) {
   if (!command_room(item, frame)) {
     return;
   }
+  count_refs(command, true);
   item->state.commands.push_back(std::move(command));
   ++item->state.content_version;
 }

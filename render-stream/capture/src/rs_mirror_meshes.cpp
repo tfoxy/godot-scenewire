@@ -229,30 +229,8 @@ void Mirror::recompute_mesh_status(Mesh *mesh) {
 }
 
 bool Mirror::mesh_referenced(std::uint32_t id) const {
-  for (const auto &entry : items_.all()) {
-    for (const Command &command : entry.second.state.commands) {
-      if (command.kind == CommandKind::AddMesh && command.mesh == id) {
-        return true;
-      }
-    }
-  }
-  // PM1 (rule 6, multimesh-ref): a multimesh's mesh keeps its tombstone too.
-  for (const auto &entry : multimeshes_) {
-    const Multimesh &mm = entry.second;
-    if (!mm.freed && !mm.unknown_mesh && mm.mesh_id == id) {
-      return true;
-    }
-  }
-  // PM5 (particles-ref): so does an emitter's draw pass mesh.
-  for (const auto &entry : particles_) {
-    const Particles &pt = entry.second;
-    for (std::size_t k = 0; !pt.freed && k < pt.pass_ids.size(); ++k) {
-      if (!pt.pass_unknown[k] && pt.pass_ids[k] == id) {
-        return true;
-      }
-    }
-  }
-  return false;
+  shadow_references();
+  return refs_.meshes.any(id);
 }
 
 void Mirror::retire_mesh(std::uint32_t id) {
@@ -681,14 +659,8 @@ std::uint32_t Mirror::multimesh_stride(const Multimesh &mm) {
 }
 
 bool Mirror::multimesh_referenced(std::uint32_t id) const {
-  for (const auto &entry : items_.all()) {
-    for (const Command &command : entry.second.state.commands) {
-      if (command.kind == CommandKind::AddMultimesh && command.multimesh == id) {
-        return true;
-      }
-    }
-  }
-  return false;
+  shadow_references();
+  return refs_.multimeshes.any(id);
 }
 
 void Mirror::multimesh_buffer_moved(Multimesh *mm, std::uint64_t frame) {
@@ -752,6 +724,7 @@ Mirror::MultimeshCall Mirror::multimesh_create(std::uint64_t rid, std::uint64_t 
     MultimeshCall ignored;
     Multimesh &old = multimeshes_.at(stale->second);
     multimesh_by_rid_.erase(stale);
+    count_refs(old, false);
     old.rid = 0;
     old.freed = true;
     old.buffer.reset();
@@ -803,6 +776,7 @@ Mirror::MultimeshCall Mirror::multimesh_adopt(std::uint64_t rid, MultimeshAdopt 
   const Mesh *mesh = peek_mesh(a.mesh);
   mm.unknown_mesh = a.mesh != 0 && mesh == nullptr;
   mm.mesh_id = mesh != nullptr ? mesh->id : 0;
+  count_refs(mm, true);
   mm.buffer = std::make_shared<std::vector<float>>(std::move(a.buffer));  // the read-back, moved
   mm.too_large = mm.buffer->size() * sizeof(float) > mm_options_.max_payload_bytes;
   multimesh_by_rid_[rid] = mm.id;
@@ -877,8 +851,10 @@ Mirror::MultimeshCall Mirror::multimesh_set_mesh(std::uint64_t rid, std::uint64_
   }
   mm->mesh_rid = mesh_rid;
   const Mesh *mesh = peek_mesh(mesh_rid);  // HC4b: a read, no mark
+  count_refs(*mm, false);
   mm->unknown_mesh = mesh == nullptr;
   mm->mesh_id = mesh != nullptr ? mesh->id : 0;
+  count_refs(*mm, true);
   multimesh_moved(mm, &out);
   return out;
 }
@@ -1115,6 +1091,7 @@ Mirror::MultimeshCall Mirror::multimesh_free(std::uint64_t rid, std::uint64_t fr
   }
   out.accepted = true;
   multimesh_by_rid_.erase(rid);
+  count_refs(*mm, false);
   mm->rid = 0;
   mm->freed = true;
   mm->buffer.reset();

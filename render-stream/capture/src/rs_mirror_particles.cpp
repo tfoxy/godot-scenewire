@@ -73,24 +73,14 @@ std::uint32_t Mirror::mesh_id_of(std::uint64_t rid) const {
 }
 
 bool Mirror::particles_referenced(std::uint32_t id) const {
-  for (const auto &entry : items_.all()) {
-    for (const Command &command : entry.second.state.commands) {
-      if (command.kind == CommandKind::AddParticles && command.particles == id) {
-        return true;
-      }
-    }
-  }
-  for (const auto &entry : particles_) {
-    if (!entry.second.freed && !entry.second.unknown_sub && entry.second.sub_id == id) {
-      return true;
-    }
-  }
-  return false;
+  shadow_references();
+  return refs_.particles.any(id);
 }
 
 void Mirror::retire_particles(Particles *p, std::uint64_t frame) {
   ParticlesCall ignored;
   particles_by_rid_.erase(p->rid);
+  count_refs(*p, false);
   p->rid = 0;
   p->freed = true;
   p->floats.reset();
@@ -198,6 +188,7 @@ Mirror::ParticlesCall Mirror::particles_adopt(std::uint64_t rid, const Particles
   out.id = p.id;
   out.version = p.version;
   out.restarts = p.restarts;
+  count_refs(p, true);
   particles_.emplace(p.id, std::move(p));
   return out;
 }
@@ -431,9 +422,11 @@ Mirror::ParticlesCall Mirror::particles_call(std::uint64_t rid, ParticlesOp op,
       const std::uint32_t id = out.ref_id;
       const bool unknown = args.rid != 0 && id == 0;
       changed = p->sub_rid != args.rid || p->sub_id != id || p->unknown_sub != unknown;
+      count_refs(*p, false);
       p->sub_rid = args.rid;
       p->sub_id = id;
       p->unknown_sub = unknown;
+      count_refs(*p, true);
       break;
     }
     case ParticlesOp::SetDrawPasses: {
@@ -443,9 +436,11 @@ Mirror::ParticlesCall Mirror::particles_call(std::uint64_t rid, ParticlesOp op,
       }
       const std::size_t n = static_cast<std::size_t>(args.i);
       changed = p->pass_rids.size() != n;
+      count_refs(*p, false);
       p->pass_rids.resize(n, 0);
       p->pass_ids.resize(n, 0);
       p->pass_unknown.resize(n, false);
+      count_refs(*p, true);
       break;
     }
     case ParticlesOp::SetDrawPassMesh: {
@@ -457,9 +452,11 @@ Mirror::ParticlesCall Mirror::particles_call(std::uint64_t rid, ParticlesOp op,
       const std::uint32_t id = out.ref_id;
       const bool unknown = args.rid != 0 && id == 0;
       changed = p->pass_rids[k] != args.rid || p->pass_ids[k] != id || p->pass_unknown[k] != unknown;
+      count_refs(*p, false);
       p->pass_rids[k] = args.rid;
       p->pass_ids[k] = id;
       p->pass_unknown[k] = unknown;
+      count_refs(*p, true);
       break;
     }
   }

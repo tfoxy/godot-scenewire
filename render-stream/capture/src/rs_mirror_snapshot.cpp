@@ -1042,6 +1042,7 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
           canvas->pending_diffuse_rid != rid) continue;
       canvas->has_diffuse = true;
       canvas->diffuse_id = out.published_id;
+      count_refs(*canvas, true);  // an unknown diffuse named nothing
       canvas->diffuse_unknown = false;
       canvas->pending_diffuse_rid = 0;
       const bool unsupported = canvas->normal_set || canvas->specular_set;
@@ -1067,7 +1068,9 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
       const bool was_unresolved = !shader->unresolvable_defaults.empty();
       for (auto it = shader->unresolvable_defaults.begin(); it != shader->unresolvable_defaults.end();) {
         if (it->second != rid) { ++it; continue; }
+        // unresolvable_defaults and default_textures never hold the same key.
         shader->default_textures[it->first] = out.published_id;
+        refs_.textures.count(out.published_id, true);
         it = shader->unresolvable_defaults.erase(it);
         ++shader->version;
       }
@@ -1082,7 +1085,10 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
       bool changed = false;
       for (auto it = item->instance_param_unsupported.begin(); it != item->instance_param_unsupported.end();) {
         if (it->second != rid) { ++it; continue; }
-        item->instance_params[it->first] = {it->first, VariantType::Rid, 1, true, out.published_id, {}};
+        // instance_param_unsupported and instance_params never hold the same name.
+        Param &param = item->instance_params[it->first];
+        param = {it->first, VariantType::Rid, 1, true, out.published_id, {}};
+        count_refs(param, true);
         it = item->instance_param_unsupported.erase(it);
         changed = true;
       }
@@ -1112,6 +1118,7 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
         if (p != particles_.end() && ppm_needs_locked(p->second))
           queue_ppm(p->first, item->rid);
       }
+      count_refs(command, true);  // the `unsupported` one it replaces named nothing
       item->state.commands.replace(dep.command, std::move(command));
       ++item->state.content_version;
       note_proxy_use(out.published_id, item->rid);
@@ -1128,6 +1135,7 @@ RecoverInfo Mirror::resolve_recover_locked(std::uint64_t rid, RecoverBy path) {
       param.ok = true;
       param.reason = MaterialReason::ParamType;
       param.unknown_tex_rid = 0;
+      count_refs(param.param, true);  // a refused parameter named nothing
       changed = true;
       ++out.params;
       note_proxy_use(out.published_id, 0);  // VS2: an unresolved proxy gains a consumer

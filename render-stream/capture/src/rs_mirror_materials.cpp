@@ -255,6 +255,7 @@ void Mirror::canvas_texture_adopt(std::uint64_t rid, std::uint64_t diffuse, std:
                        ? TextureReason::CanvasTextureChannel
                        : TextureReason::UnknownTexture;
   texture_by_rid_[rid] = texture.id;
+  count_refs(texture, true);
   textures_.emplace(texture.id, std::move(texture));
   if (!recover_index_.empty() || !staged_recover_index_.empty())
     resolve_recover_locked(rid, RecoverBy::Adopt);
@@ -290,8 +291,10 @@ void Mirror::canvas_texture_set_channel(std::uint64_t rid, std::int32_t channel,
     const std::uint32_t new_diffuse_id = new_has_diffuse ? tex_id : 0;
     if (canvas->has_diffuse != new_has_diffuse || canvas->diffuse_id != new_diffuse_id ||
         canvas->diffuse_unknown != new_unknown) {
+      count_refs(*canvas, false);
       canvas->has_diffuse = new_has_diffuse;
       canvas->diffuse_id = new_diffuse_id;
+      count_refs(*canvas, true);
       canvas->diffuse_unknown = new_unknown;
       changed = true;
       if (new_has_diffuse) note_proxy_use(new_diffuse_id, 0);  // VS2: a proxy's consumer
@@ -1015,12 +1018,17 @@ void Mirror::shader_set_default_texture_parameter(std::uint64_t rid, const std::
   }
   const auto key = std::make_pair(name, index);
   const bool was_unresolved = !shader->unresolvable_defaults.empty();
-  shader->default_textures.erase(key);
+  if (const auto held = shader->default_textures.find(key);
+      held != shader->default_textures.end()) {
+    refs_.textures.count(held->second, false);
+    shader->default_textures.erase(held);
+  }
   shader->unresolvable_defaults.erase(key);
   if (texture != 0) {
     const auto it = texture_by_rid_.find(texture);
     if (it != texture_by_rid_.end()) {
       shader->default_textures[key] = it->second;
+      refs_.textures.count(it->second, true);
     } else {
       shader->unresolvable_defaults[key] = texture;
       if (recover_commands_) note_recover_locked(texture, {shader->id, 2, nullptr});
@@ -1118,7 +1126,12 @@ void Mirror::material_set_param(std::uint64_t rid, const std::string &name,
                                                 value.tex_rid == 0))) {
     // D6: NIL erases (g3ms.cpp:2460-2461). RID() is erased too: GLES3 then falls back to the
     // shader's default texture exactly as for an unset sampler (g3ms.cpp:2302-2326).
-    material->params.erase(name);
+    if (const auto held = material->params.find(name); held != material->params.end()) {
+      if (held->second.ok) {
+        count_refs(held->second.param, false);
+      }
+      material->params.erase(held);
+    }
     ++material->version;
     return;
   }
@@ -1144,7 +1157,14 @@ void Mirror::material_set_param(std::uint64_t rid, const std::string &name,
     }
   }
   if (param.ok && param.param.has_tex) note_proxy_use(param.param.tex, 0);  // VS2: no item
-  material->params[name] = std::move(param);
+  MaterialParam &slot = material->params[name];
+  if (slot.ok) {
+    count_refs(slot.param, false);  // a new slot names nothing
+  }
+  slot = std::move(param);
+  if (slot.ok) {
+    count_refs(slot.param, true);
+  }
   ++material->version;
 }
 
@@ -1276,13 +1296,17 @@ void Mirror::set_instance_shader_parameter(std::uint64_t rid, const std::string 
   }
   Param param;
   MaterialReason reason;
-  item->instance_params.erase(name);
+  if (const auto held = item->instance_params.find(name); held != item->instance_params.end()) {
+    count_refs(held->second, false);
+    item->instance_params.erase(held);
+  }
   item->instance_param_unsupported.erase(name);
   // Q3b: NIL is kept as type nil and replayed as such (the server then restores its default).
   // A rid names the texture table like a material parameter; an unresolvable one is a param-type
   // entry (the wire has no instance-level unknown-texture reason).
   if (to_param(name, value, &param, &reason)) {
     if (param.has_tex) note_proxy_use(param.tex, item->rid);  // VS2: a proxy's consumer
+    count_refs(param, true);
     item->instance_params[name] = std::move(param);
   } else {
     const bool pending = recover_commands_ && value.type == "rid" &&
