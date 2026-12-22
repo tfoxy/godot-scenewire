@@ -122,6 +122,7 @@ const MS_TOP_COLOR: Color = Color(1, 0.8, 0.2, 1)
 const MS_BOTTOM_COLOR: Color = Color(0.2, 0.4, 1, 1)
 ## `animate` (Q6d).
 const ANIMATE_TEXA_FRAMES: int = 30
+const SOAK_TEXA_BURST_FRAMES: int = 10
 const ANIMATE_LB_FRAMES: int = 30
 const ANIMATE_SCROLL_PERIOD: int = 152
 const ANIMATE_CD_FRAMES: int = 15
@@ -305,6 +306,7 @@ var rf_time_shader: Shader
 var rf_lcd_font: FontFile
 
 var frozen: bool = false
+var _texa_period_frames: int = ANIMATE_TEXA_FRAMES
 var _last_texa_period: int = -1
 var _last_lb_period: int = -1
 var _last_cd_period: int = -1
@@ -313,12 +315,13 @@ var _ms_pose_frame: int = -1
 
 ## Builds the scene under `parent` (the plain root `Node`). Construction order below is the wire
 ## id order; do not reorder it without regenerating expected.json.
-func build(parent: Node, at: Vector2, cell_index: int, phase_frames: int, variant_name: String, realtime_mode: bool) -> void:
+func build(parent: Node, at: Vector2, cell_index: int, phase_frames: int, variant_name: String, realtime_mode: bool, soak_texa_burst: bool = false) -> void:
 	origin = at
 	cell = cell_index
 	phase = phase_frames
 	variant = variant_name
 	realtime = realtime_mode
+	_texa_period_frames = SOAK_TEXA_BURST_FRAMES if soak_texa_burst else ANIMATE_TEXA_FRAMES
 
 	# Textures first (after the engine's hue strip): TEXN, TEXA(0 + 100c), TEXB.
 	texn = ImageTexture.create_from_image(texn_image())
@@ -731,13 +734,14 @@ func on_frame(f: int) -> void:
 		_animate(f)
 
 
-## `animate` (Q6d): unique TEXA content every 30 frames, the label every 30, the scroll as a
-## triangle wave (period 152) and CD's k every 15. Each write happens once per period.
+## `animate` (Q6d): unique TEXA content every 30 frames (10 in the soak burst), the label
+## every 30, the scroll as a triangle wave (period 152) and CD's k every 15.
 func _animate(f: int) -> void:
-	var texa_period: int = f / ANIMATE_TEXA_FRAMES
+	var texa_period: int = f / _texa_period_frames
 	if texa_period != _last_texa_period:
 		_last_texa_period = texa_period
-		if f % ANIMATE_TEXA_FRAMES == 0 and texa != null:
+		# The soak burst also writes when realtime pacing skips the exact boundary frame.
+		if texa != null and (_texa_period_frames == SOAK_TEXA_BURST_FRAMES or f % _texa_period_frames == 0):
 			texa_content = texa_period + 2 + TEXA_CELL_OFFSET * cell
 			texa.update(texa_image(texa_content))
 	var lb_period: int = f / ANIMATE_LB_FRAMES

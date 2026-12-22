@@ -10,6 +10,7 @@ extends Node
 ##   RS_FIXTURE_VARIANT      "" (default), `animate` or `refused` (Q6d)
 ##   RS_FIXTURE_TIME         `steps` (default for file/live) or `realtime` (default for rate/soak) (D6)
 ##   RS_FIXTURE_TIMELINE     `file` (default), `live`, `rate` or `soak` (Q6c)
+##   RS_FIXTURE_SOAK_TEXA_BURST  `1`: update TEXA every 10 game frames (animate + soak only)
 ##   RS_FIXTURE_START_FRAME / RS_FIXTURE_STEP_FRAMES   override S / N (file and live)
 ##   RS_FIXTURE_QUIT_FRAME   >= the timeline's default quit frame (file and live)
 ##   RS_FIXTURE_STEP_LOG     absolute path: one JSONL line per step at its applied frame
@@ -73,6 +74,7 @@ var _next_step: int = 1
 ## Time-indexed timelines: the frame at which each applied step settles (-1 until applied).
 var _settle_at: Dictionary[int, int] = {}
 var _quit_time: float = 0.0
+var _soak_texa_burst: bool = false
 ## G7v: RS_FIXTURE_TIME_OFFSET_S (rate and soak timelines).
 var _time_offset: float = 0.0
 ## G6c: the frozen leftovers to apply after step 11 (empty: none).
@@ -85,7 +87,7 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 	inst = Builder.new()
-	inst.build(self, Vector2.ZERO, 0, 0, _variant, _realtime)
+	inst.build(self, Vector2.ZERO, 0, 0, _variant, _realtime, _soak_texa_burst)
 	# Step 0 is the `_ready` state, applied at the frame stamp of everything that runs during
 	# `initialize()` (1), settled at S + 7 (file and live) or 7 frames in (rate and soak).
 	var settle0: int = (_start_frame if _frame_indexed() else 1) + SETTLE_OFFSET
@@ -187,6 +189,10 @@ func _read_environment() -> bool:
 			_error("RS_FIXTURE_TIMELINE must be one of %s (got %s)" % [JSON.stringify(TIMELINES), JSON.stringify(timeline)])
 			return false
 		_timeline = timeline
+	_soak_texa_burst = OS.get_environment("RS_FIXTURE_SOAK_TEXA_BURST") == "1"
+	if _soak_texa_burst and (_variant != "animate" or _timeline != "soak"):
+		_error("RS_FIXTURE_SOAK_TEXA_BURST=1 needs the animate variant and soak timeline")
+		return false
 	_realtime = not _frame_indexed()
 	if OS.has_environment("RS_FIXTURE_TIME"):
 		var mode: String = OS.get_environment("RS_FIXTURE_TIME")

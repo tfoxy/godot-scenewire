@@ -405,13 +405,22 @@ export function selfTestG6s(hooks: SelfTestHooks): void {
     // perfectly flat afterward, so first-third-max-vs-last-third-max alone never sees it. These
     // cases reproduce that shape and prove the budget-derived-bound half catches it anyway.
     const retainFlatElevated = evidenceFor(RETAIN, { hostShape: "flat" });
-    for (const line of retainFlatElevated.hostTimeline)
-      line.host_retained = 139;
-    const retainFlatCheck = checkResidencyBounded(RETAIN, retainFlatElevated);
+    for (const line of retainFlatElevated.hostTimeline) {
+      line.mirror_textures = 7; // 7 textures + 1 mesh + 2 materials gives a bound of 56.
+      line.host_retained = 56;
+    }
+    const retainAtBound = checkResidencyBounded(RETAIN, retainFlatElevated);
     assert(
-      "checkResidencyBounded catches retain-superseded's plateau via the budget-derived bound",
-      retainFlatCheck.passed,
-      retainFlatCheck.detail,
+      "checkResidencyBounded does not detect retain-superseded at the host bound of 56",
+      !retainAtBound.passed,
+      retainAtBound.detail,
+    );
+    for (const line of retainFlatElevated.hostTimeline) line.host_retained = 57;
+    const retainAboveBound = checkResidencyBounded(RETAIN, retainFlatElevated);
+    assert(
+      "checkResidencyBounded detects retain-superseded one payload above the host bound",
+      retainAboveBound.passed,
+      retainAboveBound.detail,
     );
     const noEvictFlatElevated = evidenceFor(NO_EVICT, { hostShape: "flat" });
     for (const line of noEvictFlatElevated.receiverPerf?.timeline ?? [])
@@ -426,8 +435,10 @@ export function selfTestG6s(hooks: SelfTestHooks): void {
       noEvictFlatCheck.detail,
     );
     const honestFlatElevated = evidenceFor(HONEST, { hostShape: "flat" });
-    for (const line of honestFlatElevated.hostTimeline)
-      line.host_retained = 139;
+    for (const line of honestFlatElevated.hostTimeline) {
+      line.mirror_textures = 7;
+      line.host_retained = 57;
+    }
     const honestFlatCheck = checkResidencyBounded(HONEST, honestFlatElevated);
     fails(
       "checkResidencyBounded fails an honest leg whose host-retained plateau exceeds the bound",

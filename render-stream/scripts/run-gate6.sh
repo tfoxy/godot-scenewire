@@ -775,19 +775,22 @@ g6s_windows() {
 	echo "$out"
 }
 
-# start_soak_scene_host <dir> [extra env words...]: the gate6-scene host (headless, armed, the
+# start_soak_scene_host <dir> <leg> [extra env words...]: the gate6-scene host (headless, armed, the
 # soak timeline, animate variant, GRC_HOOK_LOG=off, the live listener, --max-fps 60) serving on
 # 127.0.0.1:0 in the background. Waits for evidence/live.json and sets LIVE_PORT ("" when the host
 # is not listening).
 start_soak_scene_host() {
-	local dir="$1" waited=0
-	shift
+	local dir="$1" leg="$2" waited=0 texa_burst=0
+	shift 2
+	case "$leg" in
+	soak-scene | sabotage-soak-no-evict | sabotage-soak-retain-superseded) texa_burst=1 ;;
+	esac
 	mkdir -p "$dir/evidence"
 	LEG_ENV=(
 		GRC_EXTENSION="$EXTENSION" GRC_CALIBRATION="$CALIBRATION" GRC_MODE=arm GRC_STREAM_VERSION=24
 		GRC_EVIDENCE_DIR="$dir/evidence" GRC_ROOT_SIZE=enforce-min-size GRC_HOOK_LOG=off
 		GRC_LIVE_LISTEN=127.0.0.1:0 RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=soak
-		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" "$@"
+		RS_FIXTURE_STEP_LOG="$dir/steps.jsonl" RS_FIXTURE_SOAK_TEXA_BURST="$texa_burst" "$@"
 	)
 	start_headless_bg "$dir" -- "$BINARY" --headless --max-fps 60 --path "$SCENE_FIXTURE_DIR"
 	LIVE_HOST_PID="$BG_PID"
@@ -837,7 +840,7 @@ g6s_leg() {
 	done
 	[ $# -gt 0 ] && shift
 	receiver_words=("$@")
-	start_soak_scene_host "$G6S/$leg/host" ${host_words[@]+"${host_words[@]}"}
+	start_soak_scene_host "$G6S/$leg/host" "$leg" ${host_words[@]+"${host_words[@]}"}
 	local sampler_pid=""
 	if [ -n "$LIVE_HOST_PID" ]; then
 		(
@@ -891,6 +894,7 @@ run_g6s() {
 	mkdir -p "$G6S/reference-step11/shots"
 	LEG_ENV=(
 		RS_FIXTURE_VARIANT=animate RS_FIXTURE_TIMELINE=soak
+		RS_FIXTURE_SOAK_TEXA_BURST=0
 		RS_FIXTURE_SHOT_DIR="$G6S/reference-step11/shots" RS_FIXTURE_STEP_LOG="$G6S/reference-step11/steps.jsonl"
 	)
 	RENDERED_EXTRA_ARGS=(--max-fps 60)
