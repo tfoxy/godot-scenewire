@@ -6,6 +6,7 @@
 #include "rs_gate8_policy.h"
 #include "rs_sha256.h"
 #include "rs_hints.h"
+#include "rs_http_coding.h"
 #include "rs_texture_worker.h"
 #include "rs_payload_rest.h"
 #include <chrono>
@@ -119,6 +120,10 @@ int main(int argc, char **argv) {
   RestConfig rest; rest.coding = RestCoding::Zstd; set_rest_config(rest);
   code_at_rest(&coded);
   check(coded->coded(), "GOM1 coded at rest");
+  PageBytes default_zstd;
+  check(http_coding::zstd_compress(large_map.data(), large_map.size(), &default_zstd) &&
+            coded->rest == RestCoding::Zstd && *coded == default_zstd,
+        "GOM1 uses default Zstd coding at rest");
   const auto identity = identity_of(coded, InflateSite::Get);
   check(identity && std::equal(identity->begin(), identity->end(), large_map.begin(), large_map.end()),
       "resource coding preserves GOM1 exactly");

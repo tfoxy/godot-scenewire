@@ -136,9 +136,14 @@ void code_at_rest(PayloadPtr *bytes) {
   AtomicStats &s = stats();
   const std::uint64_t t0 = now_ns();
   PageBytes out;
-  const bool ok = coding == RestCoding::Zstd
-                      ? http_coding::zstd_compress(identity->data(), identity->size(), &out)
-                      : http_coding::gzip_compress(identity->data(), identity->size(), &out);
+  bool ok;
+  if (coding == RestCoding::Zstd) {
+    const bool grt1 = std::equal(kGrt1, kGrt1 + sizeof(kGrt1), identity->data());
+    ok = grt1 ? http_coding::zstd_compress_grt1_at_rest(identity->data(), identity->size(), &out)
+              : http_coding::zstd_compress(identity->data(), identity->size(), &out);
+  } else {
+    ok = http_coding::gzip_compress(identity->data(), identity->size(), &out);
+  }
   s.code_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
   if (std::this_thread::get_id() == g_main_thread.load(std::memory_order_relaxed)) {
     s.code_main_thread.fetch_add(1, std::memory_order_relaxed);

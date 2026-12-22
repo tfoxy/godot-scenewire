@@ -1,6 +1,7 @@
 // HTTP content codings for resource GETs
-// (render-stream.md "Out-of-band resources"): zstd (level 3) and gzip (level 6) over the vendored zstd 1.5.7
-// and zlib 1.3.1 (capture/vendor/PROVENANCE.md). Engine-free and thread-safe (no shared state).
+// (render-stream.md "Out-of-band resources"): zstd (level 3 by default) and gzip (level 6).
+// Uses vendored zstd 1.5.7 and zlib 1.3.1 (capture/vendor/PROVENANCE.md).
+// Engine-free and thread-safe (no shared state).
 // The decoders exist for the tests and the sabotage checks; the host only compresses.
 #ifndef GRC_RS_HTTP_CODING_H
 #define GRC_RS_HTTP_CODING_H
@@ -23,6 +24,8 @@ constexpr int kGzipLevel = 6;
 // CRC32), what browsers and Godot's COMPRESSION_GZIP read.
 bool zstd_compress(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t> *out);
 bool zstd_compress(const std::uint8_t *data, std::size_t size, PageBytes *out);
+// Only the primary at-rest encoding of GRT1 uses Zstd level 2 to reduce encode CPU.
+bool zstd_compress_grt1_at_rest(const std::uint8_t *data, std::size_t size, PageBytes *out);
 bool gzip_compress(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t> *out);
 bool gzip_compress(const std::uint8_t *data, std::size_t size, PageBytes *out);
 bool zstd_decompress(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t> *out);

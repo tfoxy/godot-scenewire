@@ -16,10 +16,10 @@ namespace rs {
 namespace http_coding {
 
 template <typename Buffer>
-bool zstd_compress_buffer(const std::uint8_t *data, std::size_t size, Buffer *out) {
+bool zstd_compress_buffer(const std::uint8_t *data, std::size_t size, Buffer *out, int level) {
   out->clear();
   out->resize(ZSTD_compressBound(size));
-  const std::size_t n = ZSTD_compress(out->data(), out->size(), data, size, kZstdLevel);
+  const std::size_t n = ZSTD_compress(out->data(), out->size(), data, size, level);
   if (ZSTD_isError(n)) {
     out->clear();
     return false;
@@ -94,10 +94,13 @@ bool gzip_decompress_buffer(const std::uint8_t *data, std::size_t size, Buffer *
 }
 
 bool zstd_compress(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t> *out) {
-  return zstd_compress_buffer(data, size, out);
+  return zstd_compress_buffer(data, size, out, kZstdLevel);
 }
 bool zstd_compress(const std::uint8_t *data, std::size_t size, PageBytes *out) {
-  return zstd_compress_buffer(data, size, out);
+  return zstd_compress_buffer(data, size, out, kZstdLevel);
+}
+bool zstd_compress_grt1_at_rest(const std::uint8_t *data, std::size_t size, PageBytes *out) {
+  return zstd_compress_buffer(data, size, out, 2);
 }
 bool gzip_compress(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t> *out) {
   return gzip_compress_buffer(data, size, out);

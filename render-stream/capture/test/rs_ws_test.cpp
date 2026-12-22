@@ -87,6 +87,7 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
+#include <zstd.h>
 
 #include "rs_http_coding.h"
 #include "rs_net_module.h"
@@ -1562,6 +1563,43 @@ grc::rs::PayloadPtr grt1_body(std::size_t len, bool compressible) {
   }
   b.insert(b.end(), data.begin(), data.end());
   return std::make_shared<grc::rs::PayloadBytes>(std::move(b));
+}
+
+void test_texture_at_rest_zstd() {
+  using namespace grc::rs;
+  const RestConfig previous = rest_config();
+  RestConfig rest;
+  rest.coding = RestCoding::Zstd;
+  set_rest_config(rest);
+
+  const PayloadPtr identity = grt1_body(150000, true);
+  const auto encode = [&](int level) {
+    PageBytes out(ZSTD_compressBound(identity->size()));
+    const std::size_t size = ZSTD_compress(out.data(), out.size(), identity->data(), identity->size(), level);
+    check(!ZSTD_isError(size), "reference Zstd encoding succeeds");
+    out.resize(size);
+    return out;
+  };
+  const auto level2 = encode(2);
+  const auto level3 = encode(3);
+  check(level2 != level3, "GRT1 fixture distinguishes Zstd levels 2 and 3");
+
+  PayloadPtr stored = identity;
+  code_at_rest(&stored);
+  check(stored->rest == RestCoding::Zstd && stored->size() < identity->size(), "GRT1 stored as smaller Zstd");
+  check(*stored == level2, "GRT1 uses Zstd level 2 at rest");
+  const auto decoded = identity_of(stored, InflateSite::Get);
+  check(decoded && *decoded == *identity, "GRT1 round-trips through at-rest Zstd");
+
+  PageBytes default_zstd;
+  check(http_coding::zstd_compress(identity->data(), identity->size(), &default_zstd) && default_zstd == level3,
+        "default Zstd coding uses level 3");
+
+  const PayloadPtr noise = grt1_body(4000, false);
+  stored = noise;
+  code_at_rest(&stored);
+  check(stored == noise && stored->rest_tried, "incompressible GRT1 stays identity after the coding attempt");
+  set_rest_config(previous);
 }
 
 // The test's own sibling pool: queued work runs only when the test says so.
@@ -4237,6 +4275,7 @@ int main(int argc, char **argv) {
   test_parse_http_codings();
   test_gzip_parallel_roundtrip();
   test_http_follow_stream();
+  test_texture_at_rest_zstd();
   test_http_dual_coding_sibling();
   test_http_keep_alive_two_requests_one_connection();
   test_http_connection_close_honoured();
